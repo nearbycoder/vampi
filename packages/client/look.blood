@@ -69,6 +69,12 @@ pub fn Palette.named(p: Palette, name: str) -> Option<ui.Color> {
     else { hex(name) }
 }
 
+priv fn Palette.bits(p: Palette) -> u64 {
+    let h: u64 = 0
+    for c in [p.bg, p.surface, p.raised, p.line, p.text, p.muted, p.accent, p.accent_text, p.good, p.warn, p.bad] { h = stamp_of([h, tint_bits(c)]) }
+    h
+}
+
 priv fn Palette.over(p: Palette, theme: std.json.Value) -> Palette {
     Palette {
         bg: tint(theme, "bg", p.bg), surface: tint(theme, "surface", p.surface), raised: tint(theme, "raised", p.raised)
@@ -118,6 +124,10 @@ pub struct Look {
     plain: Skin
     input: Skin
     card: Skin
+    /// Changes when anything above does.
+    stamp: u64 = 0
+    /// The [[copy_mark]] of what was copied a moment ago, or 0.
+    copied: u64 = 0
     /// Counts up while something on screen is busy.
     beat: u64 = 0
     /// How wide each character is, when the shell knows better than the engine. See [[measured]].
@@ -180,7 +190,7 @@ pub fn Look.read(p: Palette, stored: std.json.Value, narrow: bool) -> Look {
     let round = s.num("radius.control", 0.0, 64.0)
     let card = s.num("radius.card", 0.0, 64.0)
     Look {
-        p, narrow, sizes, control: s.num("control", 24.0, 96.0), touch: s.num("touch", 32.0, 96.0), field: s.num("input.height", 24.0, 96.0), gap: s.num("gap", 0.0, 64.0)
+        p, narrow, sizes, stamp: std.hash.fnv1a("$narrow ${p.bits()} ${stored.encode()}"), control: s.num("control", 24.0, 96.0), touch: s.num("touch", 32.0, 96.0), field: s.num("input.height", 24.0, 96.0), gap: s.num("gap", 0.0, 64.0)
         primary: s.skin(p, "button.primary", round), quiet: s.skin(p, "button.quiet", round), danger: s.skin(p, "button.danger", round)
         plain: s.skin(p, "button.plain", round), input: s.skin(p, "input", round), card: s.skin(p, "card", card)
     }
@@ -219,15 +229,32 @@ pub const WIDTHS: u64 = 95
 
 /// How wide `text` is at `pt`. Exact for ASCII where the shell gave widths, about right elsewhere.
 pub fn Look.text_w(k: Look, text: str, pt: f32, face: u8) -> f32 {
-    let row = face.to_u64() * WIDTHS
+    let bytes = std.bytes.of_str(text)
+    k.bytes_w(bytes, 0, bytes.len(), pt, face)
+}
+
+/// How wide `bytes[from..to]` is.
+pub fn Look.bytes_w(k: Look, bytes: [u8], from: u64, to: u64, pt: f32, face: u8) -> f32 {
+    let row = width_row(face)
     let known = k.widths.len() >= row + WIDTHS
     let sum: f32 = 0.0
-    for i in 0..text.len() {
-        let b = text.byte(i)
+    for i in from..to {
+        let b = bytes[i]
         if known && b >= 32 && b < 127 { sum += k.widths[row + (b - 32).to_u64()] }
-        else if ui.utf8_is_lead(b) { sum += if b >= 0xe0 { 1.0 } else if face == ui.FACE_MONO { 0.6 } else { 0.54 } }
+        else if ui.utf8_is_lead(b) { sum += other_w(face, b, 0.54) }
     }
     sum * pt
+}
+
+/// Where the widths of `face` start in [[Look.widths]]. Slanted text is as wide as upright text.
+pub fn width_row(face: u8) -> u64 {
+    (if face == FACE_ITALIC { ui.FACE_REGULAR } else if face == FACE_BOLD_ITALIC { ui.FACE_BOLD } else { face }).to_u64() * WIDTHS
+}
+
+/// About how wide a character that starts with byte `b` is at 1 point, when nobody measured it.
+/// In mono all but the widest scripts and emoji take one column.
+pub fn other_w(face: u8, b: u8, usual: f32) -> f32 {
+    if face == ui.FACE_MONO { if b >= 0xe3 { 1.2 } else { 0.6 } } else if b >= 0xe0 { 1.0 } else { usual }
 }
 
 pub fn lift(k: Look, base: ui.Color, by: f32) -> ui.Color { ui.Color.over_srgb(base, k.p.text, by) }

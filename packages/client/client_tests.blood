@@ -456,13 +456,92 @@ test "Markdown shows its paragraphs, lists, bold and code" {
     assert b.len() == 7
     assert b[0].spans.len() == 3 && b[0].spans[1].bold && b[0].spans[1].text == "two"
     assert b[1].mark == "•" && b[1].spans[1].code && b[1].spans[1].text == "views/board"
-    assert b[2].spans[0].text == "5 * 3 stays" && b[3].mark == "1." && b[4].spans[0].text == "a = 1\n  b"
-    assert b[5].spans[0].bold && b[6].spans[0].text == "last line"
+    assert b[2].spans[0].text == "5 * 3 stays" && b[3].mark == "1." && b[4].code == "a = 1\n  b"
+    assert b[5].level == 1 && b[6].spans[0].text == "last line"
     assert md.spans("a ** b").len() == 1 && md.spans("`open").len() == 1 && md.spans("****").len() == 1
 
     let r = Rig.board(390.0, r#"{"type":"text","key":"t","md":true,"text":"A long line of words with **something bold** in the middle, so that it has to break somewhere.\n- one `thing`"}"#)
     assert r.sees("something bold") && r.sees("thing") && r.sees("•")
     for i in 0..r.w.slab.v.decl.len() { let at = r.w.slab.shown.presented[i]; assert at.x + at.w <= 391.0 }
+}
+
+priv fn answer(text: str) -> str { std.json.encode<str>(text) }
+
+test "a link opens, code copies whole, and a button says what it copied" {
+    let r = Rig.board(700.0, "{\"type\":\"col\",\"key\":\"c\",\"children\":[{\"type\":\"text\",\"key\":\"t\",\"md\":true,\"text\":${answer("See [the docs](https://a.b/c) now.\n```js\nlet a\n\tb\n```")}},{\"type\":\"button\",\"key\":\"b\",\"text\":\"Copy answer\",\"do\":[{\"copy\":\"a {form.title} b\"}]},$NEW_CARD]}")
+    r.type_in(field_id(r.anchor_of(.Input)), "typed")
+    r.press("the docs")
+    assert sent(mut r) == r#"{"t":"open","url":"https://a.b/c"}"#
+    r.press("Copy")
+    assert sent(mut r) == r#"{"t":"copy","text":"let a\n\tb"}"# && r.sees("Copied") && r.sees("js")
+    r.wait(1500)
+    assert !r.sees("Copied")
+    r.press("Copy answer")
+    // Words to copy are not filled in, use up no draft, and never reach the server.
+    assert sent(mut r) == r#"{"t":"copy","text":"a {form.title} b"}"# && r.sees("Copied")
+    assert r.m.sessions[0].keep.draft("title") == "typed"
+}
+
+/// The middle of the first bar of a sideways scroll.
+priv fn Rig.bar_y(r: Rig) -> f32 {
+    for i in 0..r.w.slab.v.decl.len() { let at = r.w.slab.shown.presented[i]; if at.h == 10.0 && at.w > 600.0 { return at.y + 5.0 } }
+    -1.0
+}
+
+test "a table and code that are too wide slide, by wheel and by their bar, and keep their place as an answer grows" {
+    let row: str = ""
+    for i in 0..8 { row.push("| column number $i ") }
+    let table = "$row|\n${"|---".repeat(8)}|\n$row|\n"
+    let long = "```\n${"0123456789".repeat(20)}\nend\n```\n"
+    let node = "{\"type\":\"text\",\"key\":\"t\",\"md\":true,\"text\":"
+    let r = Rig.board(800.0, "$node${answer("$table\n${long}tail")}}")
+    let first = r.x_of("column number 0")
+    r.input(.Wheel { x: 200.0, y: r.bar_y() - 20.0, dy: 0.0, dx: 120.0 })
+    assert r.x_of("column number 0") == first - 120.0
+    r.show("$node${answer("$table\n${long}tail and more")}}")
+    assert r.x_of("column number 0") == first - 120.0 && r.sees("tail and more")
+    // A mouse takes the bar by its middle, which was under the table, and lets go of it far away.
+    let y = r.bar_y()
+    r.input(.Move { x: 300.0, y })
+    assert r.x_of("column number 0") == first - 120.0
+    r.input(.Down { x: 300.0, y })
+    r.input(.Move { x: 0.0, y })
+    assert r.x_of("column number 0") == first
+    r.input(.Move { x: 700.0, y: 300.0 })
+    r.input(.Up { x: 700.0, y: 300.0 })
+    let end = r.x_of("column number 0")
+    r.input(.Move { x: 20.0, y })
+    assert end < first - 120.0 && r.x_of("column number 0") == end
+}
+
+test "code keeps its lines, shows as many as asked, and stays at its end when told" {
+    let body: str = ""
+    for i in 0..200 { body.push("line $i\n") }
+    let r = Rig.board(700.0, "{\"type\":\"code\",\"key\":\"k\",\"text\":${answer(body)},\"lang\":\"log\",\"lines\":10,\"stick\":\"end\"}")
+    let id = anchor_id(r.anchor_of(.Code))
+    let at = r.w.scroll_of(id)
+    assert at > 1000.0 && r.sees("log")
+    r.show("{\"type\":\"code\",\"key\":\"k\",\"text\":${answer("${body}more\nmore\nmore")},\"lang\":\"log\",\"lines\":10,\"stick\":\"end\"}")
+    assert anchor_id(r.anchor_of(.Code)) == id && r.w.scroll_of(id) > at
+    let (rows, cols) = md.extent("a\tb\n héé\n")
+    assert rows == 3 && cols == 5 && md.untab("a\tb\n\tc") == "a   b\n    c"
+}
+
+test "columns share what room there is, and none gets too thin" {
+    let w: Vec<f32> = [50.0, 400.0, 300.0]
+    assert fit(mut w, 450.0, 100.0) == 450.0 && w[0] == 50.0 && w[1] == 200.0 && w[2] == 200.0
+    let w: Vec<f32> = [50.0, 100.0]
+    assert fit(mut w, 450.0, 100.0) == 150.0
+    let w: Vec<f32> = [200.0, 200.0, 200.0]
+    assert fit(mut w, 300.0, 140.0) == 420.0
+}
+
+test "a line breaks at spaces only, whatever changes style, and a word longer than a line breaks inside" {
+    let k = Model.new().wide.clone()
+    let spans = md.spans("one (`two`) **thr**ee ${"x".repeat(60)}")
+    let said: Vec<str> = []
+    for l in lay(k, spans, 10.0, 0, 60.0) { let s: str = ""; for r in l { s.push(spans[r.span].text[r.from..r.to]) }; said.push(move s) }
+    assert said[0] == "one (two) " && said[1] == "three " && said.len() > 6
 }
 
 priv fn wall() -> str {

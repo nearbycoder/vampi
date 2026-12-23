@@ -65,7 +65,7 @@ function tell(message) {
   guard(() => e.tell_client(handle, put(bytes), bytes.length))
   host.send()
 }
-const jobs = { connect, disconnect, pair, act, save, open }
+const jobs = { connect, disconnect, pair, act, save, open, copy }
 let draining = false
 host.after = () => {
   if (draining) return
@@ -96,6 +96,18 @@ function dress() {
 
 function save({ environments }) { try { localStorage.setItem(KEY, JSON.stringify(environments)) } catch {} }
 function open({ url }) { if (/^(https?|mailto):/i.test(url)) window.open(url, '_blank', 'noopener,noreferrer') }
+// Without `navigator.clipboard`, which plain http does not have, a field nobody sees is copied from.
+function copy({ text }) {
+  const by = () => {
+    const was = document.activeElement, box = document.createElement('textarea')
+    box.value = text
+    box.style.cssText = 'position:fixed;top:0;opacity:0'
+    document.body.append(box)
+    box.select()
+    try { document.execCommand('copy') } finally { box.remove(); was?.focus?.() }
+  }
+  navigator.clipboard ? navigator.clipboard.writeText(text).catch(by) : by()
+}
 
 // Network
 

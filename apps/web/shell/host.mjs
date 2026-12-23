@@ -33,6 +33,8 @@ const changes = {
   ],
   'editor.js': [["  b.autocomplete = 'off'\n", "  b.autocomplete = 'off'\n  b.enterKeyHint = 'go'\n"]],
   'render.js': [
+    // Slanted text: FACE_ITALIC and FACE_BOLD_ITALIC of packages/client/prose.blood.
+    ["const FACES = {\n", "const FACES = {\n  16: 'italic 400 {s}px system-ui,sans-serif',\n  17: 'italic 700 {s}px system-ui,sans-serif',\n"],
     ["import {\n  STRIDE, QUAD,", "import { drawLines } from './paint.js'\nimport {\n  STRIDE, QUAD,"],
     ['function readClipSlot(', 'export function readClipSlot('],
     ['function linToSrgbByte(', 'export function linToSrgbByte('],

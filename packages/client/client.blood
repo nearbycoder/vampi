@@ -24,7 +24,12 @@ pub enum Msg {
     Flush { env: str, name: str, turn: u64 }
     /// A sideways scroll moved.
     Slide { anchor: str, to: f32, own: bool }
+    /// The bar of a sideways scroll was taken hold of, or with "" let go.
+    Hold { anchor: str, own: bool }
     Open { url: str }
+    Copy { text: str }
+    /// The time to say that something was copied is over.
+    Uncopy { turn: u64 }
     Escape
     /// The time for another Escape has passed.
     Calm { turn: u64 }
@@ -64,6 +69,8 @@ pub struct Store {
     drafts: Vec<Draft> = []
     live: Vec<Live> = []
     slides: Vec<Slide> = []
+    /// The sideways scroll whose bar is held.
+    held: str = ""
 }
 
 /// One environment and everything this device knows about it.
@@ -121,6 +128,9 @@ pub struct Model {
     news: u64 = 0
     beat: u64 = 0
     beating: bool = false
+    /// The [[copy_mark]] of what was copied last, while its button says so.
+    copied: u64 = 0
+    copies: u64 = 0
     outbox: Vec<str> = []
 }
 
@@ -260,13 +270,15 @@ priv fn reads(act: str, name: str) -> bool { act.contains("{form.$name}") || act
 
 /// Actions this device carries out itself. The server never sees them.
 priv fn is_local(a: std.json.Value) -> bool {
-    for name in ["env", "connect", "cancel", "pair", "forget", "menu"] { if a.get_view(name) is .Some(_) { return true } }
+    for name in ["env", "connect", "cancel", "pair", "forget", "menu", "copy"] { if a.get_view(name) is .Some(_) { return true } }
     false
 }
 
 priv fn Model.press(mut s: Model, act: str, own: bool) {
     let given = std.json.Value.parse(act) ?? std.json.Value.Null
     let mine: Vec<std.json.Value> = []
+    // Words to copy may well be a view with "{form.x}" in it. They read nothing.
+    let asks: str = ""
     let list: buf<std.json.Value> = std.buf.new()
     let online = s.sessions.len() > 0
     let i = s.now
@@ -274,6 +286,8 @@ priv fn Model.press(mut s: Model, act: str, own: bool) {
     if online { for l in mut s.sessions[i].keep.live { if l.unsent { list.push(l.send()) } } }
     for k in 0..given.len() {
         let .Some(a) = given.at_view(k) else { continue }
+        if a.get_view("copy") is .Some(words) { s.put_away(show(words)); s.copied = copy_mark(act); continue }
+        asks.push(a.encode())
         if is_local(a) { mine.push(a.to_owned()); continue }
         if a.get_view("safe") is .Some(on) { s.safe = truthy(on); s.look_again() }
         list.push(a.to_owned())
@@ -294,7 +308,7 @@ priv fn Model.press(mut s: Model, act: str, own: bool) {
         if own {
             // The pairing form's words, a code among them, leave this device only where an action asks.
             let form = std.json.object()
-            for d in s.own.drafts { if reads(act, d.name) { form.push(d.name, text(d.text)) } }
+            for d in s.own.drafts { if reads(asks, d.name) { form.push(d.name, text(d.text)) } }
             s.act_with(.List { items: move list }, (move form).finish())
         } else { s.act(.List { items: move list }) }
     }
@@ -302,8 +316,19 @@ priv fn Model.press(mut s: Model, act: str, own: bool) {
     let from = if own || !online { s.own.drafts.clone() } else { s.sessions[i].keep.drafts.clone() }
     for d in from { form.push(d.name, text(d.text)) }
     let form = (move form).finish()
-    if online && !own { s.sessions[i].keep.used(act) }
+    if online && !own { s.sessions[i].keep.used(asks) }
     for a in mine { s.obey(glamour.fill_form(form, a)) }
+}
+
+/// What stands for `text` while a button says that it was copied.
+pub fn copy_mark(text: str) -> u64 { std.hash.fnv1a(text) | 1 }
+
+priv fn Model.put_away(mut s: Model, words: str) {
+    let o = message("copy")
+    o.push("text", text(words))
+    s.post(move o)
+    s.copied = copy_mark(words)
+    s.copies += 1
 }
 
 /// Clears the drafts `act` read.
@@ -540,6 +565,7 @@ priv fn Model.on_screen(mut s: Model, m: std.json.Value) {
         let .Some(value) = n.value else { continue }
         s.sessions[i].keep.hear(n.bind, value)
     }
+    next.carry(mut s.sessions[i].screen)
     s.sessions[i].screen = move next
     s.sessions[i].link = .Online
     s.sessions[i].lost = false
@@ -600,6 +626,8 @@ pub fn Store.slide(e: Store, anchor: str) -> f32 {
 /// How long typing must pause before a live input is sent.
 pub const PAUSE_MS: i64 = 120
 priv const BEAT_MS: i64 = 260
+/// How long a button says "Copied".
+priv const COPIED_MS: i64 = 1400
 /// How quickly Escape must follow Escape.
 priv const ESCAPE_MS: i64 = 700
 
@@ -617,7 +645,17 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.beating = s.busy()
             if s.beating { cmds.after(std.time.millis(BEAT_MS), .Beat) }
         }
-        .Press { act, own } => s.press(act, own)
+        .Press { act, own } => {
+            let copies = s.copies
+            s.press(act, own)
+            if s.copies != copies { cmds.after(std.time.millis(COPIED_MS), .Uncopy { turn: s.copies }) }
+        }
+        .Copy { text } => {
+            s.put_away(text)
+            cmds.after(std.time.millis(COPIED_MS), .Uncopy { turn: s.copies })
+        }
+        .Uncopy { turn } => { if turn == s.copies { s.copied = 0 } }
+        .Hold { anchor, own } => { if own || s.sessions.len() == 0 { s.own.held = move anchor } else { s.sessions[s.now].keep.held = move anchor } }
         .Draft { name, text, own } => {
             if own || s.sessions.len() == 0 { s.own.write(name, text); s.pair.why = "" }
             else { s.sessions[s.now].keep.write(name, text) }
