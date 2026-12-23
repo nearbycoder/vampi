@@ -173,7 +173,8 @@ priv fn input(k: Look, n: Node, keep: Store, w: ui.Sizing, room: f32, mut v: ui.
     }
     let t = keep.typing(n.anchor)
     let value = held_in(n, keep)
-    let side = k.input.pad + 1.0
+    // The page's own fields have a border around their padding.
+    let side = k.input.pad + (if k.roomy { 1.0 } else { 0.0 })
     let line = k.field_line()
     let wide = if t.room > 0.0 { t.room } else { std.num.max<f32>(inner(k, n, room) - side * 2.0, 40.0) }
     let shown = if n.secret { dots(value) } else { value.clone() }
@@ -209,23 +210,23 @@ priv fn input(k: Look, n: Node, keep: Store, w: ui.Sizing, room: f32, mut v: ui.
         let (a, b) = lines[i]
         let r = v.open_row_ix(i, ui.Box { h: .Fixed { pt: line }, align: .Center })
         if value.len() == 0 && !composing {
-            if t.on { caret_mark(k, line, mut v) }
-            v.text("hint", label, v.style(ui.Style { font, color: .Some(k.p.muted.with_alpha(0.8)) }))
+            piece(k, "hint", label, v.style(ui.Style { font, color: .Some(k.p.muted.with_alpha(0.8)) }), line, t.on, mut v)
             v.end(move r)
             break
         }
         let (s, e) = if t.on { (std.num.clamp<u64>(mark_from, a, b), std.num.clamp<u64>(mark_to, a, b)) } else { (b, b) }
         let c = if t.on && i == here { caret } else { shown.len() + 1 }
         if s > a { v.text("a", shown[a..s], ink) }
-        if c == s { caret_mark(k, line, mut v) }
         if e > s {
-            let m = v.open_row("m", ui.Box { w: .Hug, h: .Fixed { pt: line }, align: .Center, style: v.style(ui.Style { bg: if composing { .None } else { .Some(k.p.text.with_alpha(0.2)) } }) })
+            let m = v.open_row("m", ui.Box { w: .Hug, h: .Fixed { pt: line }, style: v.style(ui.Style { bg: if composing { .None } else { .Some(ui.Color.mix_srgb(k.p.bg, k.p.text, 0.26)) } }) })
             if composing { v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: line - 3.0, w: k.text_w(shown[s..e].clone(), k.field_pt(), ui.FACE_REGULAR), h: 1.0 }, fill: k.p.muted }) }
-            v.text("t", shown[s..e], ink)
+            let mid = if c > s && c < e { c } else { s }
+            if mid > s { piece(k, "t", shown[s..mid], ink, line, false, mut v) }
+            piece(k, "u", shown[mid..e], ink, line, c == mid, mut v)
             v.end(move m)
         }
-        if c != s && c >= e && c <= b { caret_mark(k, line, mut v) }
-        if b > e { v.text("b", shown[e..b], ink) }
+        let last = c == e && (c != s || e == s)
+        if b > e || last { piece(k, "b", shown[e..b], ink, line, last, mut v) }
         v.end(move r)
     }
     v.end(move c)
@@ -250,11 +251,12 @@ priv fn input(k: Look, n: Node, keep: Store, w: ui.Sizing, room: f32, mut v: ui.
     }
 }
 
-/// Takes no room, so that text does not move when the caret does.
-priv fn caret_mark(k: Look, line: f32, mut v: ui.View<Msg>) {
-    let c = v.open_row("caret", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: line } })
-    v.paint_rect(ui.PaintRect { at: ui.Rect { x: -0.5, y: 2.0, w: 1.5, h: line - 4.0 }, fill: k.p.accent })
-    v.end(move c)
+/// Part of a line. The caret before it takes no room, so that text does not move when the caret does.
+priv fn piece(k: Look, key: str, words: str, ink: ui.StyleId, line: f32, caret: bool, mut v: ui.View<Msg>) {
+    let g = v.open_row(key, ui.Box { w: if words.len() > 0 { .Hug } else { .Fixed { pt: 2.0 } }, h: .Fixed { pt: line }, align: .Center })
+    if caret { v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 1.0, w: 1.5, h: line - 2.0 }, fill: k.p.accent }) }
+    if words.len() > 0 { v.text("t", words, ink) }
+    v.end(move g)
 }
 
 priv fn stroke(n: Node, keep: Store, move what: Stroke) -> Msg { .Stroke { anchor: n.anchor.clone(), own: keep.own, stroke: move what } }
@@ -300,7 +302,7 @@ priv fn Model.store(s: Model, own: bool) -> Store { if own || s.sessions.len() =
 pub fn Model.look(s: Model, wide: f32) -> Look {
     let base = if wide < PHONE { s.slim.clone() } else { s.wide.clone() }
     let desk = s.platform == "linux" || s.platform == "macos" || s.platform == "windows"
-    Look { beat: s.beat, copied: s.copied, hot: s.over.hot, widths: s.widths.clone(), roomy: s.roomy, finger: s.touch || s.platform == "ios" || s.platform == "android", clips: desk, ..base }
+    Look { beat: s.beat, copied: s.copied, hot: s.over.hot, widths: s.widths.clone(), roomy: s.roomy, mono_line: s.mono_line, finger: s.touch || s.platform == "ios" || s.platform == "android", clips: desk, ..base }
 }
 
 /// The byte of a text that byte `at` of what is shown for it stands for.

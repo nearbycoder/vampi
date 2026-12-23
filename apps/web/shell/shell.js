@@ -125,7 +125,7 @@ function copy({ text }) {
 // Network
 
 // These names mean something to the core, so a server may not send them as events.
-const OURS = new Set(['boot', 'size', 'link', 'paired', 'pair_failed', 't', 'env'])
+const OURS = new Set(['boot', 'size', 'link', 'paired', 'pair_failed', 'pasted', 't', 'env'])
 const lines = new Map() // environment id -> its connection
 const WAITS = [500, 1000, 2000, 4000, 8000, 15000]
 const SILENCE = 40000 // the server speaks at least every 15 seconds
