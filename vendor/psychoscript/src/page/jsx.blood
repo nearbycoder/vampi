@@ -1,0 +1,386 @@
+namespace ps
+
+// JSX, read by the ordinary expression parser when `Parser.page` is set. `<Row gap={8}>a</Row>` becomes the
+// call `$el(Row, { gap: 8 }, "a")` with every node at its own place in the source, so an error names the line
+// the person or agent wrote. Text follows the rules every JSX compiler shares: lines are trimmed, blank lines
+// vanish, the rest is joined by one space, entities are decoded.
+//
+// Tags are not tokens of JavaScript, so this file reads bytes from the lexer's source and hands back to the
+// lexer (`lex_rescan_at`) for what stands between braces.
+
+/// The element whose `<` is the current token. Leaves the token after it as the current one.
+priv fn jsx_parse(mut p: Parser) -> u32 {
+    let was: bool = p.allow_in
+    p.allow_in = true
+    let (id, end) = jsx_element(mut p, p.lex.cur.start.to_u64())
+    p.allow_in = was
+    if !p.has_err { lex_rescan_at(mut p.lex, end) }
+    id
+}
+
+@inline
+priv fn jsx_byte(p: Parser, at: u64) -> u8 { if at < p.lex.len { p.lex.src.byte(at) } else { 0u8 } }
+
+/// Past white space and comments.
+priv fn jsx_skip(p: Parser, from: u64) -> u64 {
+    let i: u64 = from
+    loop {
+        let b: u8 = jsx_byte(p, i)
+        if b == ' ' || b == '\n' || b == '\t' || b == '\r' {
+            i += 1u64
+        } else if b == '/' && jsx_byte(p, i + 1u64) == '*' {
+            i += 2u64
+            while i < p.lex.len && !(jsx_byte(p, i) == '*' && jsx_byte(p, i + 1u64) == '/') { i += 1u64 }
+            i += 2u64
+        } else if b == '/' && jsx_byte(p, i + 1u64) == '/' {
+            while i < p.lex.len && jsx_byte(p, i) != '\n' { i += 1u64 }
+        } else {
+            break
+        }
+    }
+    i
+}
+
+@inline
+priv fn jsx_name_byte(b: u8) -> bool { b == '-' || (b != LEX_BACKSLASH && lex_is_ident_part(b)) }
+
+priv fn jsx_word(p: Parser, from: u64) -> (str, u64) {
+    let i: u64 = from
+    if !lex_is_ident_start(jsx_byte(p, i)) { return ("", i) }
+    while jsx_name_byte(jsx_byte(p, i)) { i += 1u64 }
+    (p.lex.src[from..i].clone(), i)
+}
+
+/// A tag's name as written, `""` when there is none: `Row`, `a.b`, `x:y`.
+priv fn jsx_tag_text(p: Parser, from: u64) -> (str, u64) {
+    let (name, i) = jsx_word(p, from)
+    while name.len() > 0u64 && (jsx_byte(p, i) == '.' || jsx_byte(p, i) == ':') {
+        let (more, j) = jsx_word(p, i + 1u64)
+        name.push(p.lex.src[i..(i + 1u64)])
+        name.push(more)
+        i = j
+    }
+    (name, i)
+}
+
+priv fn jsx_str(mut p: Parser, text: str, pos: u32) -> u32 {
+    let n: ExprNode = pe_expr_shell(EXPR_STR, pos)
+    n.str_val = text.clone()
+    ast_push_expr(mut p.arena, move n)
+}
+
+priv fn jsx_ident(mut p: Parser, name: str, pos: u32) -> u32 {
+    let n: ExprNode = pe_expr_shell(EXPR_IDENT, pos)
+    n.str_val = name.clone()
+    n.end_pos = pos + name.len().to_u32()
+    ast_push_expr(mut p.arena, move n)
+}
+
+/// What `$el` gets as its first argument: `"div"` for a tag of HTML, otherwise the component's own name.
+priv fn jsx_tag(mut p: Parser, name: str, pos: u32) -> u32 {
+    let b: u8 = name.byte(0u64)
+    let dotted: bool = name.contains(".")
+    if name.contains("-") || name.contains(":") || (b >= 'a' && b <= 'z' && !dotted) { return jsx_str(mut p, name, pos) }
+    let parts: Vec<str> = name.split(".")
+    let id: u32 = jsx_ident(mut p, parts[0], pos)
+    for i in 1u64..parts.len() {
+        let n: ExprNode = pe_expr_shell(EXPR_MEMBER, pos)
+        n.a = id
+        n.str_val = parts[i].clone()
+        id = ast_push_expr(mut p.arena, move n)
+    }
+    id
+}
+
+/// What stands between `{` (at `from`) and its `}`: the expression (`AST_NONE` for an empty one), whether it is
+/// spread, and where the text goes on.
+priv fn jsx_braces(mut p: Parser, from: u64) -> (u32, bool, u64) {
+    lex_rescan_at(mut p.lex, from + 1u64)
+    if p.lex.cur.kind == TOK_RBRACE { return (AST_NONE, false, p.lex.cur.end.to_u64()) }
+    let spread: bool = p.lex.cur.kind == TOK_ELLIPSIS
+    if spread { let _ = pe_take(mut p) }
+    let id: u32 = pe_parse_expr(mut p)
+    if !p.has_err && p.lex.cur.kind != TOK_RBRACE { pe_error(mut p, "Expected '}'.", p.lex.cur.start) }
+    (id, spread, p.lex.cur.end.to_u64())
+}
+
+priv fn jsx_element(mut p: Parser, at: u64) -> (u32, u64) {
+    let pos: u32 = at.to_u32()
+    if !pe_enter(mut p, pos) { return (pe_bad_expr(mut p, pos), at) }
+    let out: (u32, u64) = jsx_element_inner(mut p, at)
+    pe_leave(mut p)
+    out
+}
+
+priv fn jsx_element_inner(mut p: Parser, at: u64) -> (u32, u64) {
+    let pos: u32 = at.to_u32()
+    let args: Vec<u32> = []
+    let props: Vec<ObjPropNode> = []
+    let i: u64 = jsx_skip(p, at + 1u64)
+    let (tag, after) = jsx_tag_text(p, i)
+    let closed: bool = false
+    if tag.len() == 0u64 {
+        if jsx_byte(p, i) != '>' {
+            pe_error(mut p, "Expected the name of a component after '<'.", i.to_u32())
+            return (AST_NONE, i)
+        }
+        args.push(jsx_ident(mut p, "Fragment", pos))
+        i += 1u64
+    } else {
+        args.push(jsx_tag(mut p, tag, i.to_u32()))
+        i = after
+        loop {
+            i = jsx_skip(p, i)
+            let b: u8 = jsx_byte(p, i)
+            if b == '>' {
+                i += 1u64
+                break
+            }
+            if b == '/' {
+                i = jsx_skip(p, i + 1u64)
+                if jsx_byte(p, i) != '>' { pe_error(mut p, "Expected '>' after '/'.", i.to_u32()) }
+                i += 1u64
+                closed = true
+                break
+            }
+            i = jsx_attribute(mut p, i, tag, mut props)
+            if p.has_err { return (AST_NONE, i) }
+        }
+    }
+    if props.len() == 0u64 {
+        args.push(ast_push_expr(mut p.arena, pe_expr_shell(EXPR_NULL, pos)))
+    } else {
+        let slice: (u32, u32) = ast_push_props(mut p.arena, move props)
+        let o: ExprNode = pe_expr_shell(EXPR_OBJECT, pos)
+        o.c = slice.0
+        o.d = slice.1
+        args.push(ast_push_expr(mut p.arena, move o))
+    }
+    if !closed { i = jsx_children(mut p, i, tag, pos, mut args) }
+    if p.has_err { return (AST_NONE, i) }
+    let f: u32 = jsx_ident(mut p, "$$el", pos)
+    let slice: (u32, u32) = ast_push_ids(mut p.arena, args)
+    let n: ExprNode = pe_expr_shell(EXPR_CALL, pos)
+    n.a = f
+    n.c = slice.0
+    n.d = slice.1
+    n.end_pos = i.to_u32()
+    (ast_push_expr(mut p.arena, move n), i)
+}
+
+/// One property of a tag, or `{...more}`.
+priv fn jsx_attribute(mut p: Parser, at: u64, tag: str, mut props: Vec<ObjPropNode>) -> u64 {
+    let pos: u32 = at.to_u32()
+    if jsx_byte(p, at) == '{' {
+        let (id, spread, end) = jsx_braces(mut p, at)
+        if !p.has_err && !spread { pe_error(mut p, "Properties in braces need three dots: {...more}.", pos) }
+        let pr: ObjPropNode = pe_prop_shell(PROP_KIND_SPREAD, pos)
+        pr.val_expr = id
+        props.push(move pr)
+        return end
+    }
+    let (name, i) = jsx_word(p, at)
+    if name.len() == 0u64 {
+        pe_error(mut p, if at >= p.lex.len { "<${tag}> is never closed." } else { "Expected a property of <${tag}>, or '>'." }, pos)
+        return at
+    }
+    if jsx_byte(p, i) == ':' {
+        let (more, j) = jsx_word(p, i + 1u64)
+        name = "${name}:${more}"
+        i = j
+    }
+    let pr: ObjPropNode = pe_prop_shell(PROP_KIND_INIT, pos)
+    pr.key_str = name.clone()
+    let next: u64 = jsx_skip(p, i)
+    if jsx_byte(p, next) != '=' {
+        let n: ExprNode = pe_expr_shell(EXPR_BOOL, pos)
+        n.flag_a = true
+        pr.val_expr = ast_push_expr(mut p.arena, move n)
+        props.push(move pr)
+        return i
+    }
+    i = jsx_skip(p, next + 1u64)
+    let b: u8 = jsx_byte(p, i)
+    if b == '{' {
+        let (id, spread, end) = jsx_braces(mut p, i)
+        if !p.has_err && (spread || id == AST_NONE) { pe_error(mut p, "'${name}' needs a value between its braces.", i.to_u32()) }
+        pr.val_expr = id
+        i = end
+    } else if b == '"' || b == '\'' {
+        let end: u64 = i + 1u64
+        while end < p.lex.len && jsx_byte(p, end) != b { end += 1u64 }
+        if end >= p.lex.len { pe_error(mut p, "This string is never closed.", i.to_u32()) }
+        let acc: LexAcc = lex_acc_new(end - i)
+        jsx_decode(mut acc, p.lex.src, i + 1u64, end)
+        pr.val_expr = jsx_text_node(mut p, move acc, i, end)
+        i = end + 1u64
+    } else if b == '<' {
+        let (id, end) = jsx_element(mut p, i)
+        pr.val_expr = id
+        i = end
+    } else {
+        pe_error(mut p, "'${name}' needs a \"string\" or a {value} after '='.", i.to_u32())
+    }
+    props.push(move pr)
+    i
+}
+
+/// Everything up to and with the closing tag; pushes each child onto `args`.
+priv fn jsx_children(mut p: Parser, from: u64, tag: str, open: u32, mut args: Vec<u32>) -> u64 {
+    let i: u64 = from
+    loop {
+        let start: u64 = i
+        while i < p.lex.len {
+            let b: u8 = p.lex.src.byte(i)
+            if b == '<' || b == '{' { break }
+            if b == '>' || b == '}' {
+                pe_error(mut p, if b == '>' { "Write '>' in text as {'>'}." } else { "Write '}' in text as {'}'}." }, i.to_u32())
+                return i
+            }
+            i += 1u64
+        }
+        if i > start {
+            let acc: LexAcc = lex_acc_new(i - start)
+            jsx_lines(mut acc, p.lex.src, start, i)
+            if acc.units.len() > 0u64 { args.push(jsx_text_node(mut p, move acc, start, i)) }
+        }
+        if i >= p.lex.len {
+            pe_error(mut p, "<${tag}> is never closed.", open)
+            return i
+        }
+        if p.lex.src.byte(i) == '{' {
+            let pos: u32 = i.to_u32()
+            let (id, spread, end) = jsx_braces(mut p, i)
+            if p.has_err { return end }
+            if spread {
+                let n: ExprNode = pe_expr_shell(EXPR_SPREAD, pos)
+                n.a = id
+                args.push(ast_push_expr(mut p.arena, move n))
+            } else if id != AST_NONE {
+                args.push(id)
+            }
+            i = end
+            continue
+        }
+        let j: u64 = jsx_skip(p, i + 1u64)
+        if jsx_byte(p, j) != '/' {
+            let (id, end) = jsx_element(mut p, i)
+            if p.has_err { return end }
+            args.push(id)
+            i = end
+            continue
+        }
+        j = jsx_skip(p, j + 1u64)
+        let (name, after) = jsx_tag_text(p, j)
+        if !name.eq(tag) {
+            let (line, _) = ps_line_col(p.lex.src, open)
+            pe_error(mut p, "</${name}> closes <${tag}>, which starts on line ${line}.", i.to_u32())
+            return i
+        }
+        after = jsx_skip(p, after)
+        if jsx_byte(p, after) != '>' { pe_error(mut p, "Expected '>'.", after.to_u32()) }
+        return after + 1u64
+    }
+}
+
+priv fn jsx_text_node(mut p: Parser, move acc: LexAcc, start: u64, end: u64) -> u32 {
+    let t: Token = lex_acc_token(move acc, TOK_STR, start, end)
+    let n: ExprNode = pe_expr_shell(EXPR_STR, start.to_u32())
+    n.flag_b = t.has_utf16
+    n.end_pos = end.to_u32()
+    n.str_val = t.str_val
+    n.utf16_val = t.utf16_val
+    ast_push_expr(mut p.arena, move n)
+}
+
+/// The words of `src[from..to]` with the layout of the source taken out.
+priv fn jsx_lines(mut acc: LexAcc, src: str, from: u64, to: u64) {
+    let first: u64 = from
+    let has_first: bool = true
+    let last: u64 = 0u64
+    let i: u64 = from
+    while i < to {
+        let (cp, w) = lex_decode_at(src, i)
+        if cp == 10u32 || cp == 13u32 || cp == 0x2028u32 || cp == 0x2029u32 {
+            if has_first && last > 0u64 {
+                if acc.units.len() > 0u64 { lex_acc_char(mut acc, 32u32) }
+                jsx_decode(mut acc, src, first, last)
+            }
+            has_first = false
+        } else if cp != 32u32 && cp != 9u32 && !lex_is_unicode_space(cp) && cp != 11u32 && cp != 12u32 {
+            last = i + w
+            if !has_first {
+                has_first = true
+                first = i
+            }
+        }
+        i += w
+    }
+    if has_first {
+        if acc.units.len() > 0u64 { lex_acc_char(mut acc, 32u32) }
+        jsx_decode(mut acc, src, first, to)
+    }
+}
+
+/// Adds `src[from..to]` with `&amp;`, `&#65;` and `&#x41;` decoded. What is no entity stays as it is.
+priv fn jsx_decode(mut acc: LexAcc, src: str, from: u64, to: u64) {
+    let i: u64 = from
+    while i < to {
+        let (cp, w) = lex_decode_at(src, i)
+        if cp == 38u32 {
+            let end: u64 = i + 1u64
+            while end < to && end < i + 12u64 && src.byte(end) != ';' { end += 1u64 }
+            if end < to && src.byte(end) == ';' && end > i + 1u64 {
+                let found: u32 = jsx_entity(src[(i + 1u64)..end])
+                if found != 0u32 {
+                    lex_acc_char(mut acc, found)
+                    i = end + 1u64
+                    continue
+                }
+            }
+        }
+        if cp > 0xFFFFu32 {
+            let v: u32 = cp - 0x1_0000u32
+            lex_acc_char(mut acc, 0xD800u32 + v / 1024u32)
+            lex_acc_char(mut acc, 0xDC00u32 + v % 1024u32)
+        } else {
+            lex_acc_char(mut acc, cp)
+        }
+        i += w
+    }
+}
+
+/// The character an entity stands for, 0 when there is none of that name.
+priv fn jsx_entity(name: str) -> u32 {
+    if name.byte(0u64) == '#' {
+        let hex: bool = name.len() > 1u64 && name.byte(1u64) == 'x'
+        let v: u32 = 0u32
+        let i: u64 = if hex { 2u64 } else { 1u64 }
+        if i >= name.len() { return 0u32 }
+        while i < name.len() {
+            let d: u32 = lex_hex_digit(name.byte(i)).to_u32()
+            let base: u32 = if hex { 16u32 } else { 10u32 }
+            if d >= base { return 0u32 }
+            v = v * base + d
+            if v > LEX_MAX_SCALAR { return 0u32 }
+            i += 1u64
+        }
+        return v
+    }
+    let all: str = JSX_ENTITIES
+    let i: u64 = 0u64
+    while i < all.len() {
+        let hit: bool = i + name.len() < all.len() && all.byte(i + name.len()) == ':' && all[i..(i + name.len())] == name
+        let j: u64 = i
+        while j < all.len() && all.byte(j) != ':' { j += 1u64 }
+        j += 1u64
+        let v: u32 = 0u32
+        while j < all.len() && all.byte(j) != ' ' {
+            v = v * 16u32 + lex_hex_digit(all.byte(j)).to_u32()
+            j += 1u64
+        }
+        if hit { return v }
+        i = j + 1u64
+    }
+    0u32
+}

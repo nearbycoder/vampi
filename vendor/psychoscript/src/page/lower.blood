@@ -1,0 +1,286 @@
+namespace ps
+
+// Turns a parsed module of docs/PAGES.md into a program that returns one function,
+//
+//     function ($exports, $require) { … }
+//
+// so that the engine can run a module without module loading in the language itself. Imports become constants
+// taken from `$require("path")`, exports become fields of `$exports`. Functions are exported before the imports
+// run, so two modules may import each other's components.
+//
+// `const [open, setOpen] = useState(false)` becomes `$useState("open", false)` while it is parsed
+// (`page_name_hook`): the value is kept under the name `open`, so an edit that adds or moves another one loses
+// nothing.
+
+priv const PAGE_HOOKS: str = " useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen "
+
+/// Called for every declarator of a page: gives a hook the name its result is kept under.
+priv fn page_name_hook(mut p: Parser, pat: u32, init: u32) {
+    if p.has_err || pat == AST_NONE || init == AST_NONE || p.arena.exprs[init].kind != EXPR_CALL { return }
+    let callee: u32 = p.arena.exprs[init].a
+    if callee == AST_NONE || p.arena.exprs[callee].kind != EXPR_IDENT { return }
+    let hook: str = p.arena.exprs[callee].str_val.clone()
+    if !hook.starts_with("use") || !PAGE_HOOKS.contains(" ${hook} ") { return }
+    let named: u32 = pat
+    if p.arena.pats[pat].kind == PAT_ARRAY {
+        if p.arena.pats[pat].b == 0u32 { return }
+        named = p.arena.id_pool[p.arena.pats[pat].a]
+    }
+    if p.arena.pats[named].kind != PAT_IDENT { return }
+    let name: str = p.arena.pats[named].str_val.clone()
+    let pos: u32 = p.arena.exprs[init].pos
+    let args: Vec<u32> = [jsx_str(mut p, name, pos)]
+    for i in 0u32..p.arena.exprs[init].d { args.push(p.arena.id_pool[p.arena.exprs[init].c + i]) }
+    let (start, len) = ast_push_ids(mut p.arena, args)
+    p.arena.exprs[init].c = start
+    p.arena.exprs[init].d = len
+    p.arena.exprs[callee].str_val = "$$${hook}"
+}
+
+/// Parses a page's module as it is written: JSX on, imports and exports still in place.
+priv fn page_parse(src: str, max_source_bytes: u64) -> ParseResult {
+    if src.len() > max_source_bytes {
+        return ParseResult { ok: false, arena: ast_arena_new(), body_start: 0, body_len: 0, error: ps_diag("The file is larger than ${max_source_bytes} bytes.", src, 0) }
+    }
+    let p: Parser = Parser {
+        lex: lex_new(src),
+        arena: ast_arena_new(),
+        depth: 0,
+        has_err: false,
+        err: ps_diag("", src, 0),
+        in_async: false,
+        in_gen: false,
+        in_loop: 0,
+        in_switch: 0,
+        allow_in: true,
+        allow_esm: true,
+        page: true,
+    }
+    let (body_start, body_len) = ps_parse_stmt_list(mut p, TOK_EOF, true)
+    ParseResult { ok: !p.has_err, body_start: body_start, body_len: body_len, error: p.err, arena: p.arena }
+}
+
+/// The name an unnamed default export gets: `board_default` for `pages/board`.
+priv fn page_default_name(path: str) -> str {
+    let parts: Vec<str> = path.split("/")
+    let base: str = ""
+    base.push(parts[parts.len() - 1u64])
+    let dot: i64 = -1i64
+    for i in 0u64..base.len() { if base.byte(i) == '.' { dot = i.to_i64() } }
+    if dot > 0i64 { base = base[0u64..dot.to_u64()].clone() }
+    if base == "index" && parts.len() > 1u64 { base = parts[parts.len() - 2u64].clone() }
+    let out: str = ""
+    let gap: bool = false
+    for i in 0u64..base.len() {
+        let b: u8 = base.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (out.len() > 0u64 && lex_is_digit(b)) {
+            if gap { out.push("_") }
+            gap = false
+            out.push_byte(b)
+        } else if out.len() > 0u64 {
+            gap = true
+        }
+    }
+    if out.len() == 0u64 { "__default" } else { "${out}_default" }
+}
+
+priv fn low_ident(mut a: AstArena, name: str, pos: u32) -> u32 {
+    let n: ExprNode = pe_expr_shell(EXPR_IDENT, pos)
+    n.str_val = name.clone()
+    ast_push_expr(mut a, move n)
+}
+
+priv fn low_pat(mut a: AstArena, name: str, pos: u32) -> u32 {
+    let n: PatNode = pe_pat_shell(PAT_IDENT, pos)
+    n.str_val = name.clone()
+    ast_push_pat(mut a, move n)
+}
+
+/// `$require("source")`
+priv fn low_require(mut a: AstArena, source: str, pos: u32) -> u32 {
+    let s: ExprNode = pe_expr_shell(EXPR_STR, pos)
+    s.str_val = source.clone()
+    let arg: u32 = ast_push_expr(mut a, move s)
+    let f: u32 = low_ident(mut a, "$$require", pos)
+    let (start, len) = ast_push_ids(mut a, [arg])
+    let n: ExprNode = pe_expr_shell(EXPR_CALL, pos)
+    n.a = f
+    n.c = start
+    n.d = len
+    ast_push_expr(mut a, move n)
+}
+
+priv fn low_expr_stmt(mut a: AstArena, e: u32, pos: u32) -> u32 {
+    let s: StmtNode = ps_stmt(STMT_EXPR, pos, pos)
+    s.a = e
+    ast_push_stmt(mut a, move s)
+}
+
+priv fn low_const(mut a: AstArena, pat: u32, init: u32, pos: u32) -> u32 {
+    let (start, len) = ast_push_decls(mut a, [VarDeclNode { pos: pos, pat: pat, init: init }])
+    let s: StmtNode = ps_stmt(STMT_VAR, pos, pos)
+    s.sub_kind = VAR_CONST
+    s.a = start
+    s.b = len
+    ast_push_stmt(mut a, move s)
+}
+
+/// `$exports.name = value`
+priv fn low_export(mut a: AstArena, name: str, value: u32, pos: u32) -> u32 {
+    let m: ExprNode = pe_expr_shell(EXPR_MEMBER, pos)
+    m.a = low_ident(mut a, "$$exports", pos)
+    m.str_val = name.clone()
+    let target: PatNode = pe_pat_shell(PAT_EXPR, pos)
+    target.a = ast_push_expr(mut a, move m)
+    let n: ExprNode = pe_expr_shell(EXPR_ASSIGN, pos)
+    n.op = TOK_EQ
+    n.a = ast_push_pat(mut a, move target)
+    n.b = value
+    low_expr_stmt(mut a, ast_push_expr(mut a, move n), pos)
+}
+
+/// Every name a pattern binds.
+priv fn low_names(a: AstArena, pat: u32, mut out: Vec<str>) {
+    if pat == AST_NONE { return }
+    let k: u8 = a.pats[pat].kind
+    if k == PAT_IDENT {
+        out.push(a.pats[pat].str_val.clone())
+    } else if k == PAT_ARRAY {
+        for i in 0u32..a.pats[pat].b { low_names(a, a.id_pool[a.pats[pat].a + i], mut out) }
+    } else if k == PAT_OBJECT {
+        for i in 0u32..a.pats[pat].b { low_names(a, a.props[a.pats[pat].a + i].val_expr, mut out) }
+    } else if k == PAT_ASSIGN || k == PAT_REST {
+        low_names(a, a.pats[pat].a, mut out)
+    }
+}
+
+/// Rewrites a module parsed by `page_parse` in place.
+priv fn page_lower(mut r: ParseResult, src: str, path: str) {
+    let first: Vec<u32> = []
+    let imports: Vec<u32> = []
+    let body: Vec<u32> = []
+    let last: Vec<u32> = []
+    for at in 0u32..r.body_len {
+        let id: u32 = r.arena.id_pool[r.body_start + at]
+        let kind: u8 = r.arena.stmts[id].kind
+        let pos: u32 = r.arena.stmts[id].pos
+        let sub: u8 = r.arena.stmts[id].sub_kind
+        let a: u32 = r.arena.stmts[id].a
+        let specs: u32 = r.arena.stmts[id].c
+        let source: str = r.arena.stmts[id].str_val.clone()
+        if kind == STMT_IMPORT {
+            let n: u32 = r.arena.stmts[id].d
+            if n == 0u32 {
+                let call: u32 = low_require(mut r.arena, source, pos)
+                imports.push(low_expr_stmt(mut r.arena, call, pos))
+                continue
+            }
+            let props: Vec<ObjPropNode> = []
+            for i in 0u32..n {
+                let local: str = r.arena.import_specs[specs + i].local.clone()
+                let imported: str = r.arena.import_specs[specs + i].imported.clone()
+                let pat: u32 = low_pat(mut r.arena, local, pos)
+                if imported == "*" {
+                    let call: u32 = low_require(mut r.arena, source, pos)
+                    imports.push(low_const(mut r.arena, pat, call, pos))
+                    continue
+                }
+                let pr: ObjPropNode = pe_prop_shell(PROP_KIND_INIT, pos)
+                pr.key_str = imported
+                pr.val_expr = pat
+                props.push(move pr)
+            }
+            if props.len() > 0u64 {
+                let (start, len) = ast_push_props(mut r.arena, move props)
+                let o: PatNode = pe_pat_shell(PAT_OBJECT, pos)
+                o.a = start
+                o.b = len
+                let pat: u32 = ast_push_pat(mut r.arena, move o)
+                let call: u32 = low_require(mut r.arena, source, pos)
+                imports.push(low_const(mut r.arena, pat, call, pos))
+            }
+            continue
+        }
+        if kind != STMT_EXPORT {
+            body.push(id)
+            continue
+        }
+        if sub == 0u8 || (sub == 1u8 && !r.arena.stmts[id].flag_a) {
+            body.push(a)
+            let inner: u8 = r.arena.stmts[a].kind
+            if inner == STMT_FUNC || inner == STMT_CLASS {
+                let name: str = r.arena.stmts[a].str_val.clone()
+                let v: u32 = low_ident(mut r.arena, name, pos)
+                let s: u32 = low_export(mut r.arena, if sub == 1u8 { "default" } else { name }, v, pos)
+                if inner == STMT_FUNC { first.push(s) } else { body.push(s) }
+            } else {
+                let names: Vec<str> = []
+                for i in 0u32..r.arena.stmts[a].b { low_names(r.arena, r.arena.var_decls[r.arena.stmts[a].a + i].pat, mut names) }
+                for name in names {
+                    let v: u32 = low_ident(mut r.arena, name, pos)
+                    body.push(low_export(mut r.arena, name, v, pos))
+                }
+            }
+        } else if sub == 1u8 {
+            let name: str = page_default_name(path)
+            let pat: u32 = low_pat(mut r.arena, name, pos)
+            body.push(low_const(mut r.arena, pat, a, pos))
+            let v: u32 = low_ident(mut r.arena, name, pos)
+            body.push(low_export(mut r.arena, "default", v, pos))
+        } else if sub == 2u8 || sub == 3u8 {
+            for i in 0u32..r.arena.stmts[id].d {
+                let exported: str = r.arena.import_specs[specs + i].local.clone()
+                let own: str = r.arena.import_specs[specs + i].imported.clone()
+                let v: u32 = if sub == 2u8 { low_ident(mut r.arena, own, pos) } else {
+                    let m: ExprNode = pe_expr_shell(EXPR_MEMBER, pos)
+                    m.a = low_require(mut r.arena, source, pos)
+                    m.str_val = own
+                    ast_push_expr(mut r.arena, move m)
+                }
+                last.push(low_export(mut r.arena, exported, v, pos))
+            }
+        } else {
+            r.ok = false
+            r.error = ps_diag("Name what you export: 'export *' does not work here.", src, pos)
+            return
+        }
+    }
+    let all: Vec<u32> = []
+    for x in first { all.push(x) }
+    for x in imports { all.push(x) }
+    for x in body { all.push(x) }
+    for x in last { all.push(x) }
+    let (start, len) = ast_push_ids(mut r.arena, all)
+    let e: u32 = low_pat(mut r.arena, "$$exports", 0u32)
+    let q: u32 = low_pat(mut r.arena, "$$require", 0u32)
+    let (params, count) = ast_push_ids(mut r.arena, [e, q])
+    let f: ExprNode = pe_expr_shell(EXPR_FUNC, 0u32)
+    f.c = start
+    f.a = len
+    f.b = params
+    f.d = count
+    f.end_pos = src.len().to_u32()
+    let s: StmtNode = ps_stmt(STMT_RETURN, 0u32, src.len().to_u32())
+    s.a = ast_push_expr(mut r.arena, move f)
+    let ret: u32 = ast_push_stmt(mut r.arena, move s)
+    let (bs, bl) = ast_push_ids(mut r.arena, [ret])
+    r.body_start = bs
+    r.body_len = bl
+}
+
+/// Compiles one module of a page. The result does not depend on a VM: a server or a client keeps it and gives it
+/// to every screen that uses the module.
+priv fn page_compile(path: str, src: str, max_source_bytes: u64) -> Result<ps.Compiled, Diagnostic> {
+    let parsed: ParseResult = page_parse(src, max_source_bytes)
+    if parsed.ok { page_lower(mut parsed, src, path) }
+    if !parsed.ok { return .Err(parsed.error) }
+    let strs: StrTable = str_table_new()
+    let ParseResult { arena, body_start, body_len, .. } = parsed
+    let done: CompileResult = comp_compile_ast_full(arena, body_start, body_len, src, path, false, true, [], mut strs)
+    if !done.ok { return .Err(done.error) }
+    let tail: Vec<StrEntry> = []
+    for i in ATOM_BASE_COUNT.to_u64()..strs.entries.len() { tail.push(strs.entries[i].clone()) }
+    let prog: ProgramData = move done.program
+    prog.line_starts = diag_build_line_starts(prog.source)
+    .Ok(ps.Compiled { program: move prog, strings: move tail, is_module: true, labels: false, source_bytes: src.len(), source_hash: compiled_key_hash(true, false, path, src) })
+}
