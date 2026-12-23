@@ -2,7 +2,7 @@
 /// `agents/<id>` is what every screen about agents reads; docs/ARCHITECTURE.md lists its fields.
 namespace coven
 
-pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
+pub fn default_agent() -> str needs { crypt.Crypt } fails { crypt.Broken } {
     let picked = crypt.meta("agent")? ?? ""
     // One that has gone since it was picked gives way to one that is here.
     if picked.len() > 0 && veins.str_at(crypt.get("agents", picked)? ?? empty(), "status") != "missing" { return picked }
@@ -10,50 +10,81 @@ pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
     "claude"
 }
 
-/// `{"agent":"claude","model":"opus","effort":"high"}`: any of the three. It changes this screen's
-/// chat, and is what new chats start with. A blank model or effort is the vendor's default.
-/// A model by itself keeps the effort that was chosen, where the model has it.
-///
-/// With `"for":"new"` it leaves the open chat alone. An agent by itself is then the one new chats
-/// use; with a model or effort, that is what new chats with this agent start with.
-priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let chat = veins.str_at(seat(who)?, "chat")
-    let agent = if has(a, "agent") { veins.str_at(a, "agent") } else if chat.len() > 0 { chat_field(chat, "agent")? } else { default_agent()? }
+/// The model and level a chat has after `fields` are laid over what it has. Another agent brings the ones it was last used
+/// with. A model by itself keeps the level that was chosen, where it has that.
+priv fn chosen(agent: str, now: std.json.Value, fields: std.json.Value) -> (str, str) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
     let .Some(found) = crypt.get("agents", agent)? else { fail Refused { why: "there is no agent called `$agent` here" } }
     if veins.str_at(found, "status") == "missing" { fail Refused { why: "${agent_name(found)} is not installed yet" } }
-    let picked = std.json.object()
-    for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(veins.str_at(a, name))) } }
-    if has(a, "model") && !has(a, "effort") {
-        // Another model keeps the level of reasoning that was chosen, where it has that level.
-        let now = if veins.str_at(a, "for") == "new" || chat.len() == 0 { veins.str_at(found, "effort") } else { chat_field(chat, "effort")? }
-        picked.push("effort", text(if takes_effort(found, veins.str_at(a, "model"), now) { now } else { "" }))
-    }
-    let picked = picked.finish()
-    if veins.str_at(a, "for") == "new" {
-        if picked.len() == 0 { return crypt.set_meta("agent", agent)? }
-        return update("agents", agent, picked)?
-    }
-    if chat.len() > 0 && chat_field(chat, "status")? == "running" { fail Refused { why: "wait for the agent to finish, or stop it first" } }
-    crypt.set_meta("agent", agent)?
-    update("agents", agent, picked)?
-    if chat.len() == 0 { return }
-    let now = crypt.get("agents", agent)? ?? empty()
-    let o = std.json.object()
-    o.push("agent", text(agent))
-    o.push("model", veins.at(now, "model"))
-    o.push("effort", veins.at(now, "effort"))
-    update_chat(chat, o.finish())?
+    let from = if veins.str_at(now, "agent") == agent { now.clone() } else { found.clone() }
+    let model = if has(fields, "model") { veins.str_at(fields, "model") } else { veins.str_at(from, "model") }
+    if has(fields, "effort") { return (model, veins.str_at(fields, "effort")) }
+    let effort = veins.str_at(from, "effort")
+    (model, if !has(fields, "model") || takes_effort(found, model, effort) { effort } else { "" })
 }
 
-/// `{"setup":"codex","task":"install"}`: installs, updates or signs in to an agent. Tasks: `look`
+/// What new chats start with from here on.
+priv fn remember_choice(agent: str, model: str, effort: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    crypt.set_meta("agent", agent)?
+    let o = std.json.object()
+    o.push("model", text(model))
+    o.push("effort", text(effort))
+    update("agents", agent, o.finish())?
+}
+
+/// A person changed what new chats with an agent start with, or that it may use Vampi's tools unasked.
+priv fn put_agent(id: str, fields: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let .Some(now) = crypt.get("agents", id)? else { fail Refused { why: "there is no agent called `$id` here" } }
+    for name in veins.keys(fields) {
+        if name == "model" || name == "effort" || name == "id" { continue }
+        if name != "trusted" { fail Refused { why: "`$name` of an agent cannot be written" } }
+        // On comes only from answering a real question, so no page can slip it in.
+        if veins.truthy(veins.at(fields, name)) { fail Refused { why: "an agent is trusted from its own question, not from a page" } }
+        trust(id, false)?
+    }
+    if !has(fields, "model") && !has(fields, "effort") { return }
+    let (model, effort) = chosen(id, crypt.set_field(now, "agent", text(id)), fields)?
+    let o = std.json.object()
+    o.push("model", text(model))
+    o.push("effort", text(effort))
+    update("agents", id, o.finish())?
+}
+
+/// The model a chat runs on, by its title.
+priv fn model_title(chat: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let agent = crypt.get("agents", veins.str_at(chat, "agent"))? ?? one("id", veins.at(chat, "agent"))
+    let id = veins.str_at(chat, "model")
+    if id.len() == 0 { return agent_name(agent) }
+    for m in listed(veins.at(agent, "models")) { if veins.str_at(m, "id") == id { return veins.str_at(m, "name") } }
+    id
+}
+
+/// The kind `agents`: the record of each, without what only Vampi uses.
+priv fn agents() -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
+    let looking = (crypt.meta("looking")? ?? "").len() > 0
+    let out: Vec<std.json.Value> = []
+    for a in crypt.all("agents")? {
+        let o = std.json.object()
+        // Its models are a kind of their own.
+        o.push("models", .Null)
+        // Where it can be found out from again while nobody knows yet.
+        if looking && veins.str_at(a, "status").len() == 0 { o.push("status", text("looking")) }
+        if veins.str_at(a, "account").len() == 0 { o.push("account", text("unknown")) }
+        out.push(crypt.merge(a, o.finish()))
+    }
+    out
+}
+
+/// `{"agent":"codex","task":"install"}`: installs, updates or signs in to an agent. Tasks: `look`
 /// (every agent), `models`, `account`, `usage`, `install`, `update`, `sign_in` with `method`, `code` with the
 /// one-time `code`, `sign_out` and `cancel`. The record shows the task at once, so a press is felt
 /// before the work starts, and [[on_news]] takes it off again.
-priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let agent = veins.str_at(a, "setup")
+priv fn agent_task(a: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let agent = veins.str_at(a, "agent")
     let task = veins.str_at(a, "task")
     if task == "look" {
         crypt.set_meta("looking", "1")?
+        touched("machine")
+        touched("agents")
         fx.push(.Chore { agent: "", task, value: "" })
         return
     }
@@ -92,7 +123,7 @@ priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cl
 
 /// Asks what is left of every agent's plan, for a screen that shows it. The harness asks a vendor at
 /// most every few minutes, so opening the screen often costs nothing.
-priv fn check_usage(mut fx: Vec<Effect>) needs { sql.Db } fails { sql.Error } {
+priv fn check_usage(mut fx: Vec<Effect>) needs { crypt.Crypt } fails { crypt.Broken } {
     for v in crypt.all("agents")? { if veins.str_at(v, "status") == "ready" { fx.push(.Chore { agent: veins.str_at(v, "id"), task: "usage", value: "" }) } }
 }
 
@@ -121,20 +152,20 @@ priv fn task_fields(task: str, step: str, trouble: str) -> std.json.Value {
     o.finish()
 }
 
-priv fn works_in_a_chat(agent: str) -> bool needs { sql.Db } fails { sql.Error } {
-    for c in crypt.all("chats")? { if veins.str_at(c, "status") == "running" && veins.str_at(c, "agent") == agent { return true } }
+priv fn works_in_a_chat(agent: str) -> bool needs { crypt.Crypt } fails { crypt.Broken } {
+    for c in crypt.all("chats")? { if veins.str_at(c, "status") != "idle" && veins.str_at(c, "agent") == agent { return true } }
     false
 }
 
 /// Refuses a prompt while its agent's program is being replaced or its login changed.
-priv fn check_free(agent: str) needs { sql.Db } fails { sql.Error, Refused } {
+priv fn check_free(agent: str) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
     let now = crypt.get("agents", agent)? ?? return
     let doing = veins.str_at(now, "task")
     if doing.len() > 0 && doing != "models" { fail Refused { why: "${agent_name(now)} is ${busy_words(doing)}. Ask again when that is done." } }
 }
 
 /// News about an agent from the host: fields to lay over its record.
-pub fn on_news(agent: str, fields: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+pub fn on_news(agent: str, fields: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let now = crypt.get("agents", agent)? ?? empty()
     let next = fields.clone()
     if has(fields, "models") {
@@ -152,10 +183,10 @@ pub fn on_news(agent: str, fields: std.json.Value) needs { sql.Db, std.sys.Clock
 }
 
 /// A chat of this agent failed because nobody is signed in.
-pub fn on_signed_out(agent: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } { update("agents", agent, one("account", text("out")))? }
+pub fn on_signed_out(agent: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } { update("agents", agent, one("account", text("out")))? }
 
 /// Takes off tasks that an earlier server never finished.
-priv fn recover_agents() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn recover_agents() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     for v in crypt.all("agents")? {
         let task = veins.str_at(v, "task")
         if task.len() == 0 { continue }
@@ -164,24 +195,12 @@ priv fn recover_agents() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     }
 }
 
-/// The answer Vampi adds to a vendor's question about one of Vampi's own tools.
-priv const ALWAYS: str = "vampi-always"
-
-priv fn with_always(options: std.json.Value) -> std.json.Value {
-    let o = std.json.object()
-    o.push("id", text(ALWAYS))
-    o.push("name", text("Always allow Vampi's own tools"))
-    let all = nodes_in(options)
-    all.push(o.finish())
-    list_of(all)
-}
-
 /// Whether the person said that this agent may use Vampi's own tools without asking.
-priv fn is_trusted(agent: str) -> bool needs { sql.Db } fails { sql.Error } {
+priv fn is_trusted(agent: str) -> bool needs { crypt.Crypt } fails { crypt.Broken } {
     veins.truthy(veins.at(crypt.get("agents", agent)? ?? empty(), "trusted"))
 }
 
-/// Turned on by answering a question with `ALWAYS`, and off by `{"trust":"antigravity","on":false}`.
-priv fn trust(agent: str, on: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+/// Turned on by answering a question with `always`, and off by writing `trusted`.
+priv fn trust(agent: str, on: bool) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     if crypt.get("agents", agent)? is .Some(_) { update("agents", agent, one("trusted", if on { flag(true) } else { .Null }))? }
 }

@@ -1,0 +1,401 @@
+/// Who is connected and what each client was told. A [[Room]] is kept by the host in memory, and the same one serves the
+/// server and the demo in a browser. It only decides what is sent: the host carries it. See docs/WIRE.md.
+namespace coven
+
+/// How much a client may be sent before it says that it has seen it, and from how much on it is asked to say so.
+priv const WINDOW: u64 = 16_384
+priv const ASK_ACK: u64 = 4_096
+/// How long a client that dropped can come back without loss.
+priv const AWAY_MS: i64 = 120_000
+priv const WANTS: u64 = 200
+/// How many pages of the navigation are sent ahead of being opened.
+priv const AHEAD: u64 = 60
+
+/// One event for one client: `event`, `id` and `data` of a server-sent event.
+pub struct Out { client: str, device: str, event: str, id: i64, data: str }
+
+/// A query of a client. `at` is the state of the view it was last told, -1 when it was told nothing.
+priv struct Want { q: str, view: str, at: i64 = -1, need: Vec<(u64, u64)> = [], trouble: str = "" }
+
+priv struct Turndown { n: i64, why: str }
+
+priv struct Seat {
+    who: Who
+    /// Whether it is connected now, and since when it is not.
+    here: bool = true, left_ms: i64 = 0
+    wants: Vec<Want> = []
+    /// Modules it asked for beside those everyone has, and the pages it was sent ahead.
+    loads: Vec<str> = [], sent_ahead: Vec<str> = [], ahead: Vec<str> = []
+    /// Hashes whose source it has, those it misses, and the hash it was told of each path.
+    has: Set<str> = Set.new(), lack: Vec<str> = [], told: Map<str, str> = Map.new()
+    /// The state of modules, and of the open questions, that it was last told.
+    code_at: i64 = -1, asks_at: i64 = -1
+    app: std.json.Value = .Null, app_stale: bool = true
+    refused: Vec<Turndown> = [], say: Vec<str> = []
+    /// The last step that was run, and the last that it was told of.
+    done: i64 = 0, done_told: i64 = -1
+    /// Events since the last one it has seen.
+    out: Vec<Out> = [], unseen: u64 = 0, last: i64 = 0
+}
+
+pub struct Room {
+    priv seats: Vec<Seat> = [], views: Vec<View> = [], places: Map<str, u64> = Map.new()
+    /// What each root module needs, until some module changes. `code` counts those changes.
+    priv needs: Map<str, Vec<Mod>> = Map.new(), code: i64 = 0
+    priv asks: str = "[]", asks_at: i64 = 0, asks_stale: bool = true
+    /// Numbers events. It starts at the time of the start, so a client that was here before a restart cannot name one of ours.
+    priv last: i64 = 0
+}
+
+/// A room for a server that starts `now`.
+pub fn Room.new(now: i64) -> Room { Room { last: now } }
+
+priv fn Room.find(r: Room, who: Who) -> Option<u64> {
+    for i in 0..r.seats.len() { if r.seats[i].who.client == who.client && r.seats[i].who.device == who.device { return .Some(i) } }
+    .None
+}
+
+/// The devices that are connected.
+pub fn Room.devices(r: Room) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in r.seats { if s.here && !out.contains(s.who.device) { out.push(s.who.device.clone()) } }
+    out
+}
+
+/// A client connected. `have` are hashes whose source it keeps, and `last` is the last event it took in. What it is sent
+/// comes from [[Room.next]].
+pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    if r.find(who) is .Some(i) {
+        // Everything after `last` is still here, so it goes on as if nothing had happened.
+        if last > 0 && (last == r.seats[i].last || r.seats[i].out.any({ o => o.id == last })) {
+            see(mut r.seats[i], last)
+            r.seats[i].here = true
+            for o in mut r.seats[i].out { o.event = again(o.event) }
+            return
+        }
+        r.forget(i)
+    }
+    let s = Seat { who: Who { device: who.device.clone(), client: who.client.clone() }, done: int_at(seat(who)?, "n") }
+    for h in have { if s.has.len() < 400 { s.has.insert(h.clone()) } }
+    for p in pages()? { if s.ahead.len() < AHEAD && !veins.truthy(veins.at(p, "hidden")) { s.ahead.push(veins.str_at(p, "path")) } }
+    let hello = environment(VERSION)?
+    let o = std.json.object()
+    let env = std.json.object()
+    for f in ["id", "name", "version"] { env.push(f, veins.at(hello, f)) }
+    o.push("env", env.finish())
+    o.push("device", text(who.device))
+    o.push("fresh", flag(true))
+    r.last += 1
+    post_out(mut s, "hello", r.last, o.finish().encode())
+    r.seats.push(s)
+}
+
+/// An event that is to be sent once more.
+priv fn again(event: str) -> str { if event.starts_with("+") { event.clone() } else { "+$event" } }
+
+priv fn post_out(mut s: Seat, event: str, id: i64, data: str) {
+    s.unseen += data.len()
+    s.last = id
+    // A plus says that the host has not taken it yet.
+    s.out.push(Out { client: s.who.client.clone(), device: s.who.device.clone(), event: "+$event", id, data: data.clone() })
+}
+
+/// The client has seen everything up to event `id`.
+priv fn see(mut s: Seat, id: i64) {
+    s.out.retain { o => o.id > id }
+    s.unseen = 0
+    for o in s.out { s.unseen += o.data.len() }
+}
+
+/// The connection of a client is gone. Its place is kept for a while.
+pub fn Room.leave(mut r: Room, who: Who) needs { std.sys.Clock } {
+    if r.find(who) is .Some(i) { r.seats[i].here = false; r.seats[i].left_ms = crypt.now_ms() }
+}
+
+priv fn Room.forget(mut r: Room, i: u64) {
+    for w in r.seats[i].wants { r.leave_view(w.view) }
+    let _ = try r.seats.remove(i)
+    r.sweep()
+}
+
+priv fn Room.leave_view(mut r: Room, name: str) { if r.places.lookup(name) is .Some(at) { r.views[at].users -= 1 } }
+
+/// Lets go of views that nobody watches.
+priv fn Room.sweep(mut r: Room) {
+    if !r.views.any({ v => v.users == 0 }) { return }
+    r.views.retain { v => v.users > 0 }
+    r.places = Map.new()
+    for i in 0..r.views.len() { r.places.insert(r.views[i].name.clone(), i) }
+}
+
+/// Makes `raw` the query `q` of a client.
+priv fn Room.want(mut r: Room, i: u64, q: str, raw: std.json.Value) {
+    r.drop(i, q)
+    let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
+    let w = Want { q: q.clone(), view: "" }
+    if r.seats[i].wants.len() >= WANTS { w.trouble = "a client may ask for $WANTS things at a time" } else {
+        let name = view_name(who, raw)
+        w.view = name.clone()
+        match r.places.lookup(name) {
+            .Some(at) => r.views[at].users += 1,
+            .None => {
+                let v = try { view_of(name, who, raw)? } catch { Refused { why } => View { name: name.clone(), who, query: crypt.Query { kind: "" }, way: .Made, from: [], stale: false, trouble: why } }
+                v.users = 1
+                r.places.insert(name, r.views.len())
+                r.views.push(v)
+            }
+        }
+    }
+    r.seats[i].wants.push(w)
+}
+
+priv fn Room.drop(mut r: Room, i: u64, q: str) {
+    let gone: Vec<str> = [w.view.clone() for w in r.seats[i].wants if w.q == q]
+    if gone.len() == 0 { return }
+    r.seats[i].wants = [w.clone() for w in r.seats[i].wants if w.q != q]
+    for name in gone { r.leave_view(name) }
+}
+
+/// Takes in what a client posted, as docs/WIRE.md has it, and gives the answer. Host work lands in `fx`. `.None` when it
+/// asks for something that needs a live connection and has none.
+pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect>) -> Option<std.json.Value> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let at = r.find(who)
+    if at is .None && ["want", "need", "load", "lack"].any({ f => veins.at(body, f).len() > 0 }) { return .None }
+    if has(body, "size") { resize(who, veins.at(veins.at(body, "size"), "width").as_f64() ?? 0.0, veins.at(veins.at(body, "size"), "height").as_f64() ?? 0.0)? }
+    if at is .Some(i) {
+        if has(body, "seen") { see(mut r.seats[i], int_at(body, "seen")) }
+        for q in words_in(veins.at(body, "drop")) { r.drop(i, q) }
+        let need = veins.at(body, "need")
+        for q in veins.keys(need) {
+            for w in mut r.seats[i].wants {
+                if w.q != q { continue }
+                for x in listed(veins.at(need, q)) {
+                    let (from, to) = (veins.at(x, "0").as_u64() ?? 0, veins.at(x, "1").as_u64() ?? 0)
+                    if x is .List { items } && items.len() == 2 { from = items.get(0).as_u64() ?? 0; to = items.get(1).as_u64() ?? 0 }
+                    if to > from && w.need.len() < 20 { w.need.push((from, std.num.min(to, from + 500))) }
+                }
+            }
+        }
+        let want = veins.at(body, "want")
+        for q in veins.keys(want) { r.want(i, q, veins.at(want, q)) }
+        r.sweep()
+        for path in words_in(veins.at(body, "unload")) { r.seats[i].loads = [p.clone() for p in r.seats[i].loads if p != path] }
+        for path in words_in(veins.at(body, "load")) { if r.seats[i].loads.len() < 200 && !r.seats[i].loads.contains(path) { r.seats[i].loads.push(path.clone()); r.seats[i].code_at = -1 } }
+        for h in words_in(veins.at(body, "lack")) { r.seats[i].lack.push(h.clone()) }
+    }
+    let refused: Vec<std.json.Value> = []
+    let done = if at is .Some(i) { r.seats[i].done } else { int_at(seat(who)?, "n") }
+    let before = done
+    for s in listed(veins.at(body, "steps")) {
+        let n = int_at(s, "n")
+        // One that was sent again has been done.
+        if n <= done { continue }
+        done = n
+        let trouble = try {
+            if has(s, "trusted") { agree(who, veins.at(s, "trusted"), veins.str_at(s, "proof"), veins.at(s, "given"), mut fx)? } else { act(who, veins.at(s, "do"), mut fx)? }
+            ""
+        } catch { Refused { why } => why, _ => ? }
+        if trouble.len() == 0 { continue }
+        let o = std.json.object()
+        o.push("n", num(n))
+        o.push("why", text(trouble))
+        refused.push(o.finish())
+        if at is .Some(i) { r.seats[i].refused.push(Turndown { n, why: trouble }) }
+    }
+    if done > before {
+        // A step is not run twice, also not after a restart.
+        set_seat(who, one("n", num(done)))?
+        if at is .Some(i) { r.seats[i].done = done; r.seats[i].app_stale = true }
+    }
+    .Some(one("refused", list_of(refused)))
+}
+
+/// Tells a client something for a moment.
+pub fn Room.tell(mut r: Room, who: Who, words: str) { if r.find(who) is .Some(i) { r.seats[i].say.push(words.clone()) } }
+
+/// Works out what changed since the last time. Call it before [[Room.next]], once for all that happened together. `true` when some of it has to
+/// wait a little.
+pub fn Room.settle(mut r: Room) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let now = crypt.now_ms()
+    let journal = false
+    for s in crypt.Index.stirred() {
+        for v in mut r.views { v.touch(s.kind, s.id) }
+        if s.kind == "asks" || s.kind == "calls" { r.asks_stale = true }
+        if is_code(s.kind) || s.kind == "drafts" { r.needs = Map.new(); r.code += 1 }
+        if s.kind == "settings" || s.kind == "machine" || s.kind == "styles" || s.kind == "pages" { for x in mut r.seats { x.app_stale = true } }
+        if crypt.is_journaled(s.kind) || is_code(s.kind) { journal = true }
+    }
+    if journal { for v in mut r.views { v.touch("journal", "") } }
+    if r.asks_stale {
+        r.asks_stale = false
+        let now = list_of(questions()?).encode()
+        if now != r.asks { r.asks = now; r.asks_at += 1 }
+    }
+    let waits = false
+    for v in mut r.views { if !v.refresh(now)? { waits = true } }
+    let i: u64 = 0
+    while i < r.seats.len() {
+        if !r.seats[i].here && r.seats[i].left_ms + AWAY_MS < now { r.forget(i) } else { i += 1 }
+    }
+    waits
+}
+
+/// What a module at `root` needs, itself first.
+priv fn Room.needed(mut r: Room, root: str) -> Vec<Mod> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if r.needs.lookup(root) is .Some(list) { return list }
+    let list = closure([root.clone()])?
+    r.needs.insert(root.clone(), list.clone())
+    list
+}
+
+/// The part `app` of the news, as it is now.
+priv fn app_now(who: Who) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let seat = seat(who)?
+    let id = veins.str_at(seat, "page")
+    let path = path_of(id)?
+    let p = std.json.object()
+    p.push("id", text(id))
+    p.push("path", text(path))
+    p.push("params", if veins.at(seat, "params").is_object() { veins.at(seat, "params") } else { empty() })
+    p.push("seeded", flag(path.starts_with("screens/") || is_seeded(split_path(path[0..path.find("@") ?? path.len()]).1)?))
+    let o = std.json.object()
+    o.push("page", p.finish())
+    o.push("back", std.json.Value.from_u64(veins.at(seat, "back").len()))
+    o.push("chat", veins.at(seat, "chat"))
+    let look = empty()
+    for s in settings()? { if veins.str_at(s, "id") == "look" { look = s.clone() } }
+    o.push("style", text("styles/${veins.str_at(look, "style")}"))
+    o.push("look", if veins.at(look, "over").len() > 0 { veins.at(look, "over") } else { .Null })
+    o.push("name", text(env_name()?))
+    o.push("back_url", text(crypt.meta("back_url")? ?? ""))
+    o.finish()
+}
+
+/// The next event for some client that is ready to take one, or `.None` when there is nothing to send now.
+pub fn Room.next(mut r: Room) -> Option<Out> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    for i in 0..r.seats.len() {
+        if !r.seats[i].here { continue }
+        for o in mut r.seats[i].out {
+            if !o.event.starts_with("+") { continue }
+            o.event = o.event[1..o.event.len()].clone()
+            return .Some(o.clone())
+        }
+        if r.seats[i].unseen >= WINDOW { continue }
+        let data = r.news(i)?
+        if data.len() == 0 { continue }
+        let ack = r.seats[i].unseen + data.len() >= ASK_ACK
+        r.last += 1
+        post_out(mut r.seats[i], "news", r.last, if ack { "{\"ack\":true,$data}" } else { "{$data}" })
+        let last = r.seats[i].out.len() - 1
+        r.seats[i].out[last].event = "news"
+        return .Some(r.seats[i].out[last].clone())
+    }
+    .None
+}
+
+/// Everything client `i` has not been told, as the inside of a JSON object. Blank when it knows all there is.
+priv fn Room.news(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let parts: Vec<str> = []
+    let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
+    if r.seats[i].done != r.seats[i].done_told { r.seats[i].done_told = r.seats[i].done; parts.push("\"done\":${r.seats[i].done}") }
+    if r.seats[i].app_stale {
+        r.seats[i].app_stale = false
+        let now = app_now(who)?
+        let o = std.json.object()
+        let any = false
+        for f in veins.keys(now) { if !same(veins.at(r.seats[i].app, f), veins.at(now, f)) { o.push(f, veins.at(now, f)); any = true } }
+        if any { parts.push("\"app\":${o.finish().encode()}"); r.seats[i].code_at = -1 }
+        r.seats[i].app = now
+    }
+    let code = r.modules(i)?
+    if code.len() > 0 { parts.push("\"modules\":$code") }
+    let rows: Vec<str> = []
+    for k in 0..r.seats[i].wants.len() {
+        let w = r.seats[i].wants[k].clone()
+        if w.view.len() == 0 {
+            if w.at < 0 { rows.push("{\"q\":${text(w.q).encode()},\"error\":${text(w.trouble).encode()}}"); r.seats[i].wants[k].at = 0 }
+            continue
+        }
+        let at = r.places.lookup(w.view) ?? continue
+        if r.views[at].ver > w.at || (r.views[at].trouble.len() > 0 && w.at < 0) {
+            // Nobody has seen it yet when it was only just asked for and is not made.
+            if r.views[at].stale && r.views[at].ver == 0 { continue }
+            rows.push(r.views[at].entry(w.q, w.at)?)
+            r.seats[i].wants[k].at = r.views[at].ver
+        }
+        for n in w.need {
+            let some = r.views[at].piece(n.0, n.1)?
+            rows.push("{\"q\":${text(w.q).encode()},\"rows\":[${std.text.join([x.encode() for x in some], ",")}],\"from\":${n.0},\"count\":${r.views[at].count}}")
+        }
+        if w.need.len() > 0 { r.seats[i].wants[k].need = [] }
+    }
+    if rows.len() > 0 { parts.push("\"rows\":[${std.text.join(rows, ",")}]") }
+    if r.seats[i].asks_at != r.asks_at {
+        if r.seats[i].asks_at >= 0 || r.asks != "[]" { parts.push("\"asks\":${r.asks}") }
+        r.seats[i].asks_at = r.asks_at
+    }
+    let refused = std.mem.take(mut r.seats[i].refused)
+    if refused.len() > 0 { parts.push("\"refused\":[${std.text.join(["{\"n\":${t.n},\"why\":${text(t.why).encode()}}" for t in refused], ",")}]") }
+    let say = std.mem.take(mut r.seats[i].say)
+    if say.len() > 0 { parts.push("\"say\":${texts(say).encode()}") }
+    if parts.len() == 0 && r.seats[i].unseen == 0 && r.seats[i].ahead.len() > 0 {
+        // The line is quiet, so the next page comes before somebody opens it.
+        let path = r.seats[i].ahead[0].clone()
+        r.seats[i].ahead = r.seats[i].ahead.slice(1, r.seats[i].ahead.len())
+        r.seats[i].sent_ahead.push(path)
+        r.seats[i].code_at = -1
+        let code = r.modules(i)?
+        return if code.len() > 0 { "\"modules\":$code" } else { r.news(i)? }
+    }
+    std.text.join(parts, ",")
+}
+
+/// The part `modules` of the news, or blank.
+priv fn Room.modules(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let sources: Vec<str> = []
+    for h in std.mem.take(mut r.seats[i].lack) {
+        let source = crypt.source(h)?
+        if source is .None { for path in r.seats[i].told.keys() { if source is .None && r.seats[i].told.lookup(path) == .Some(h.clone()) && module(path)? is .Some(m) { source = source_of(m)? } } }
+        if source is .Some(s) { sources.push("${text(h).encode()}:${text(s).encode()}"); r.seats[i].has.insert(h.clone()) }
+    }
+    let paths: Vec<str> = []
+    let gone: Vec<str> = []
+    if r.seats[i].code_at != r.code {
+        r.seats[i].code_at = r.code
+        let roots = basis()?
+        roots.push(veins.str_at(r.seats[i].app, "style"))
+        roots.push(veins.str_at(veins.at(r.seats[i].app, "page"), "path"))
+        for p in r.seats[i].loads { roots.push(p.clone()) }
+        for p in r.seats[i].sent_ahead { roots.push(p.clone()) }
+        let known: Set<str> = Set.new()
+        for root in roots {
+            for m in r.needed(root)? {
+                if !known.insert(m.path.clone()) || r.seats[i].told.lookup(m.path) == .Some(m.hash.clone()) { continue }
+                r.seats[i].told.insert(m.path.clone(), m.hash.clone())
+                paths.push("${text(m.path).encode()}:${text(m.hash).encode()}")
+                if !r.seats[i].has.insert(m.hash.clone()) { continue }
+                if source_of(m)? is .Some(s) { sources.push("${text(m.hash).encode()}:${text(s).encode()}") }
+            }
+            if !known.contains(root) && root.len() > 0 && known.insert("- $root") && r.seats[i].told.lookup(root) != .Some("") { r.seats[i].told.insert(root.clone(), ""); gone.push(text(root).encode()) }
+        }
+    }
+    let out: Vec<str> = []
+    if paths.len() > 0 { out.push("\"paths\":{${std.text.join(paths, ",")}}") }
+    if gone.len() > 0 { out.push("\"gone\":[${std.text.join(gone, ",")}]") }
+    if sources.len() > 0 { out.push("\"sources\":{${std.text.join(sources, ",")}}") }
+    if out.len() == 0 { "" } else { "{${std.text.join(out, ",")}}" }
+}
+
+/// The connected clients of devices that were removed. The host tells them `bye` and closes their connections.
+pub fn Room.removed(mut r: Room) -> Vec<Out> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<Out> = []
+    let i: u64 = 0
+    while i < r.seats.len() {
+        if crypt.has("devices", r.seats[i].who.device)? { i += 1; continue }
+        let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
+        r.last += 1
+        out.push(Out { client: who.client, device: who.device, event: "bye", id: r.last, data: one("why", text(farewell()?)).encode() })
+        r.forget(i)
+    }
+    out
+}

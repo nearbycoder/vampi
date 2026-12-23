@@ -18,7 +18,7 @@ priv const STEP_MS: i64 = 120_000
 /// Where a browser goes back to. A machine with a public https address is reached there from any
 /// device. Otherwise only a browser on this very machine gets back by itself; from another device
 /// the person copies the address they ended on.
-priv fn back_url() -> str needs { sql.Db } fails { sql.Error } {
+priv fn back_url() -> str needs { crypt.Crypt } fails { crypt.Broken } {
     let address = crypt.meta("address")? ?? ""
     if !address.starts_with("https://") { return "http://127.0.0.1:${crypt.meta("port")? ?? "1897"}/bond/back" }
     "${if address.ends_with("/") { address[0..address.len() - 1].clone() } else { address }}/bond/back"
@@ -30,7 +30,7 @@ pub struct Landing { title: str, words: str }
 // --- Starting ---
 
 /// The server of `b` wants a sign-in. `call` is the call it turned away for that.
-priv fn on_turned_away(b: std.json.Value, where: str, scope: str, call: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn on_turned_away(b: std.json.Value, where: str, scope: str, call: str, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let id = veins.str_at(b, "id")
     let title = veins.str_at(b, "title")
     let notes = bond_notes(id)?
@@ -59,7 +59,7 @@ priv fn has_key(notes: std.json.Value, signs_in: bool) -> bool {
 }
 
 /// Nothing goes on until the person signs in.
-priv fn wants_person(id: str, why: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn wants_person(id: str, why: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let o = std.json.object()
     o.push("status", text("sign_in"))
     o.push("why", text(clip(scrub(id, why)?, 300)))
@@ -69,17 +69,17 @@ priv fn wants_person(id: str, why: str) needs { sql.Db, std.sys.Clock } fails { 
 }
 
 /// Lays `fields` over the part `part` of what is known about a bond.
-priv fn note_part(id: str, part: str, fields: std.json.Value) needs { sql.Db } fails { sql.Error } {
+priv fn note_part(id: str, part: str, fields: std.json.Value) needs { crypt.Crypt } fails { crypt.Broken } {
     note_bond(id, one(part, crypt.merge(veins.at(bond_notes(id)?, part), fields)))?
 }
 
 /// Shows that we wait for the server and not for the person, for as long as one step may take.
-priv fn busy(id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn busy(id: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     note_bond(id, one("due", num(crypt.now_ms() + STEP_MS)))?
     set_status(id, "connecting", "")?
 }
 
-priv fn find_sign_in(b: std.json.Value, where: str, scope: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn find_sign_in(b: std.json.Value, where: str, scope: str, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let id = veins.str_at(b, "id")
     let tie = "s${crypt.next_seq()?}"
     let s = std.json.object()
@@ -95,7 +95,7 @@ priv fn find_sign_in(b: std.json.Value, where: str, scope: str, mut fx: Vec<Effe
 }
 
 /// The app to sign in as: one the person made, or the one we registered.
-priv fn client_of(id: str) -> bond.Client needs { sql.Db } fails { sql.Error } {
+priv fn client_of(id: str) -> bond.Client needs { crypt.Crypt } fails { crypt.Broken } {
     let notes = bond_notes(id)?
     let keys = veins.at(notes, "keys")
     let own = veins.str_at(keys, "client_id")
@@ -114,7 +114,7 @@ priv fn tokens_of(part: std.json.Value) -> bond.Grant { std.json.decode<bond.Gra
 // --- The person's part ---
 
 /// The page is found. It is good once and for a while.
-priv fn on_page(b: std.json.Value, tie: str, t: bond.Terms) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn on_page(b: std.json.Value, tie: str, t: bond.Terms) needs { crypt.Crypt, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
     let id = veins.str_at(b, "id")
     let made = try { (std.enc.hex_str(random(32)?), std.enc.base64_str(random(32)?, .UrlNoPad)) } catch { Refused { why } => return wants_person(id, why)? }
     let (state, verifier) = move made
@@ -139,7 +139,7 @@ priv fn on_page(b: std.json.Value, tie: str, t: bond.Terms) needs { sql.Db, std.
     show_page(b, s)?
 }
 
-priv fn show_page(b: std.json.Value, s: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn show_page(b: std.json.Value, s: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let id = veins.str_at(b, "id")
     let t = terms_of(s)
     let words = [w.clone() for w in t.scope.split(" ") if w.len() > 0 && w != "offline_access"]
@@ -150,7 +150,7 @@ priv fn show_page(b: std.json.Value, s: std.json.Value) needs { sql.Db, std.sys.
 
 /// A browser came to `/bond/back`. Anybody can send one there, so only the `state` that we made for
 /// one sign-in counts, once.
-pub fn on_back(query: str, mut fx: Vec<Effect>) -> Landing needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+pub fn on_back(query: str, mut fx: Vec<Effect>) -> Landing needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let back = bond.read_back(query)
     for b in crypt.all("bonds")? {
         if !is_waited_for(veins.str_at(b, "id"), back)? { continue }
@@ -163,21 +163,21 @@ pub fn on_back(query: str, mut fx: Vec<Effect>) -> Landing needs { sql.Db, std.s
 }
 
 /// The person pasted the address they ended on.
-priv fn paste_back(b: std.json.Value, value: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+priv fn paste_back(b: std.json.Value, value: str, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
     let back = bond.read_back(value)
     if back.state.len() == 0 { fail Refused { why: "paste the whole address of the page you ended on. It has `state=` in it" } }
     if !is_waited_for(veins.str_at(b, "id"), back)? { fail Refused { why: "that address belongs to a sign-in that is over. Start again" } }
     let _ = take_back(b, back, mut fx)?
 }
 
-priv fn is_waited_for(id: str, back: bond.Back) -> bool needs { sql.Db } fails { sql.Error } {
+priv fn is_waited_for(id: str, back: bond.Back) -> bool needs { crypt.Crypt } fails { crypt.Broken } {
     let s = veins.at(bond_notes(id)?, "signing")
     let state = veins.str_at(s, "state")
     veins.str_at(s, "stage") == "waiting" && state.len() > 0 && std.crypto.ct_eq(std.bytes.of_str(state), std.bytes.of_str(back.state))
 }
 
 /// Uses what the person came back with. It says why when that is no sign-in.
-priv fn take_back(b: std.json.Value, back: bond.Back, mut fx: Vec<Effect>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn take_back(b: std.json.Value, back: bond.Back, mut fx: Vec<Effect>) -> str needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let id = veins.str_at(b, "id")
     let title = veins.str_at(b, "title")
     let s = veins.at(bond_notes(id)?, "signing")
@@ -208,7 +208,7 @@ priv fn take_back(b: std.json.Value, back: bond.Back, mut fx: Vec<Effect>) -> st
 
 /// A step is done. One that nobody waits for any more changes nothing, and tokens it brought are
 /// given back.
-priv fn on_signed(id: str, tie: str, what: bond.Signed, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn on_signed(id: str, tie: str, what: bond.Signed, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
     let notes = bond_notes(id)?
     let found = crypt.get("bonds", id)?
     let first = veins.str_at(veins.at(notes, "signing"), "tie") == tie
@@ -247,7 +247,7 @@ priv fn on_signed(id: str, tie: str, what: bond.Signed, mut fx: Vec<Effect>) nee
     }
 }
 
-priv fn keep_tokens(id: str, tie: str, t: bond.Terms, g: bond.Grant) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn keep_tokens(id: str, tie: str, t: bond.Terms, g: bond.Grant) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let now = crypt.now_ms()
     let o = std.json.object()
     o.push("tie", text(tie))
@@ -265,22 +265,22 @@ priv fn keep_tokens(id: str, tie: str, t: bond.Terms, g: bond.Grant) needs { sql
 }
 
 /// The server let us in, so the next trouble is a new one.
-priv fn sign_in_works(id: str) needs { sql.Db } fails { sql.Error } {
+priv fn sign_in_works(id: str) needs { crypt.Crypt } fails { crypt.Broken } {
     note_bond(id, one("asked", .Null))?
     if veins.at(bond_notes(id)?, "grant").is_object() { note_part(id, "grant", one("tried", .Null))? }
 }
 
 /// The token for requests to `id`, or blank.
-priv fn token_of(id: str) -> str needs { sql.Db } fails { sql.Error } { tokens_of(veins.at(bond_notes(id)?, "grant")).access }
+priv fn token_of(id: str) -> str needs { crypt.Crypt } fails { crypt.Broken } { tokens_of(veins.at(bond_notes(id)?, "grant")).access }
 
-priv fn renew(id: str, g: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn renew(id: str, g: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     note_part(id, "grant", one("renewing", num(crypt.now_ms() + STEP_MS)))?
     fx.push(.Sign { step: .Renew { id: id.clone(), tie: veins.str_at(g, "tie"), terms: terms_of(g), grant: tokens_of(g) } })
 }
 
 /// The server turned away a token. It may only be old: then a new one is fetched, once and never
 /// two at a time, and the call that was turned away is made again.
-priv fn on_stale(b: std.json.Value, g: std.json.Value, call: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn on_stale(b: std.json.Value, g: std.json.Value, call: str, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let id = veins.str_at(b, "id")
     let now = crypt.now_ms()
     let turned = veins.at(calls()?, call)
@@ -305,7 +305,7 @@ priv fn on_stale(b: std.json.Value, g: std.json.Value, call: str, mut fx: Vec<Ef
 }
 
 /// The tokens are worthless, so the person has to sign in again.
-priv fn sign_in_lost(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn sign_in_lost(b: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let id = veins.str_at(b, "id")
     let why = "Your sign-in to ${veins.str_at(b, "title")} has ended. Sign in again"
     note_bond(id, one("grant", .Null))?
@@ -315,7 +315,7 @@ priv fn sign_in_lost(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std
 
 /// Sets calls aside until there is a new token: the one the server turned away, and those that only
 /// read. Another that writes may have been done, so it is not made again.
-priv fn park(id: str, call: str) needs { sql.Db } fails { sql.Error } {
+priv fn park(id: str, call: str) needs { crypt.Crypt } fails { crypt.Broken } {
     let tools = all_tools(false)?
     for c in call_ids()? {
         let x = veins.at(calls()?, c)
@@ -329,18 +329,18 @@ priv fn park(id: str, call: str) needs { sql.Db } fails { sql.Error } {
     }
 }
 
-priv fn parked(id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+priv fn parked(id: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } {
     let all = calls()?
     [c.clone() for c in call_ids()? if veins.str_at(veins.at(all, c), "bond") == id && veins.str_at(veins.at(all, c), "state") == "parked"]
 }
 
-priv fn fail_parked(id: str, why: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn fail_parked(id: str, why: str, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let words = scrub(id, why)?
     for c in parked(id)? { finish_call(c, "This was not done. $words", true, mut fx)? }
 }
 
 /// Renews tokens before they end, and takes away pages that ran out. `true` when a screen changed.
-priv fn tick_sign_ins(now: i64, mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn tick_sign_ins(now: i64, mut fx: Vec<Effect>) -> bool needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let any = false
     for b in crypt.all("bonds")? {
         if !veins.truthy(veins.at(b, "on")) { continue }
@@ -361,7 +361,7 @@ priv fn tick_sign_ins(now: i64, mut fx: Vec<Effect>) -> bool needs { sql.Db, std
 // --- Ending ---
 
 /// Forgets a sign-in under way. One that is done stays.
-priv fn drop_signing(id: str) needs { sql.Db } fails { sql.Error } {
+priv fn drop_signing(id: str) needs { crypt.Crypt } fails { crypt.Broken } {
     let o = std.json.object()
     o.push("asked", .Null)
     o.push("signing", .Null)
@@ -369,7 +369,7 @@ priv fn drop_signing(id: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// The bond is about to be forgotten, so its server may forget its tokens too.
-priv fn give_back(id: str, mut fx: Vec<Effect>) needs { sql.Db } fails { sql.Error } {
+priv fn give_back(id: str, mut fx: Vec<Effect>) needs { crypt.Crypt } fails { crypt.Broken } {
     let g = veins.at(bond_notes(id)?, "grant")
     if g.is_object() { fx.push(.Sign { step: .Revoke { terms: terms_of(g), grant: tokens_of(g) } }) }
 }

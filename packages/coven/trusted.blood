@@ -1,0 +1,293 @@
+/// What only a person may do. A page can name such a thing in `<Trusted do={…}/>` and no more: the client asks here for its
+/// words, draws them itself, and sends a press with a `proof` that stands for exactly those words and this action.
+namespace coven
+
+/// What is asked before something is done. `off` says why it cannot be done now. `lines` and `title` are blank for what a
+/// press may do at once.
+priv struct Words {
+    button: str, title: str = "", lines: Vec<(str, str)> = [], tone: str = ""
+    /// Inputs that the client draws itself: `name`, `label`, `secret`, `about`, `optional`.
+    fields: Vec<std.json.Value> = []
+    off: str = ""
+}
+
+priv fn field(name: str, label: str, about: str, secret: bool, optional: bool = false) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", text(name))
+    o.push("label", text(label))
+    o.push("about", text(about))
+    if secret { o.push("secret", flag(true)) }
+    if optional { o.push("optional", flag(true)) }
+    o.finish()
+}
+
+/// The answer to a query for the words of `action`: one row.
+priv fn words_row(action: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let w = try { words_for(action)? } catch { Refused { why } => Words { button: "Not possible", off: why }, _ => ? }
+    let o = std.json.object()
+    o.push("id", text("words"))
+    o.push("button", text(w.button))
+    if w.title.len() > 0 { o.push("title", text(w.title)) }
+    if w.lines.len() > 0 {
+        let all: Vec<std.json.Value> = []
+        for l in w.lines { let x = std.json.object(); x.push("name", text(l.0)); x.push("value", text(l.1)); all.push(x.finish()) }
+        o.push("lines", list_of(all))
+    }
+    if w.tone.len() > 0 { o.push("tone", text(w.tone)) }
+    if w.fields.len() > 0 { o.push("fields", list_of(w.fields)) }
+    if w.off.len() > 0 { o.push("off", text(w.off)) }
+    let row = o.finish()
+    crypt.set_field(row, "proof", text(proof_of(action, row)))
+}
+
+/// Stands for one action and the words it was shown with.
+priv fn proof_of(action: std.json.Value, row: std.json.Value) -> str { digest("${veins.fingerprint(action)} ${row.encode()}")[0..24].clone() }
+
+/// The options of a question with what a press on each has to bring.
+priv fn proven(ask: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if veins.str_at(ask, "kind") != "allow" { return ask.clone() }
+    let out: Vec<std.json.Value> = []
+    for x in listed(veins.at(ask, "options")) {
+        let o = std.json.object()
+        o.push("ask", veins.at(ask, "id"))
+        o.push("answer", veins.at(x, "id"))
+        out.push(crypt.set_field(x, "proof", veins.at(words_row(o.finish())?, "proof")))
+    }
+    crypt.set_field(ask, "options", list_of(out))
+}
+
+/// Every open question as the client draws it over everything.
+pub fn questions() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } { [outward(proven(a)?) for a in crypt.all("asks")?] }
+
+priv fn agent_named(id: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken, Refused } { crypt.get("agents", id)? ?? fail Refused { why: "there is no agent called `$id` here" } }
+
+priv fn service_named(id: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken, Refused } { crypt.get("bonds", id)? ?? fail Refused { why: "that integration is not here any more" } }
+
+/// The keys `b` asks for as fields: the one called `name`, or those it cannot do without.
+priv fn key_fields(b: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for n in listed(veins.at(b, "needs")) {
+        let wanted = if name.len() > 0 { veins.str_at(n, "name") == name } else { !veins.truthy(veins.at(n, "optional")) && !veins.truthy(veins.at(n, "set")) }
+        if wanted { out.push(field(veins.str_at(n, "name"), veins.str_at(n, "label"), veins.str_at(n, "about"), !veins.truthy(veins.at(n, "plain")))) }
+    }
+    out
+}
+
+/// `lines` that show in full what is added when it is not from the catalog.
+priv fn spec_lines(spec: std.json.Value) -> Vec<(str, str)> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<(str, str)> = []
+    if veins.str_at(spec, "url").len() > 0 { out.push(("Connects to", veins.str_at(spec, "url"))) }
+    if veins.str_at(spec, "command").len() > 0 {
+        let line = veins.str_at(spec, "command")
+        for x in words_in(veins.at(spec, "args")) { line = if x.len() == 0 || x.contains(" ") { "$line ${text(x).encode()}" } else { "$line $x" } }
+        out.push(("Runs on ${env_name()?}, with your access to it", line))
+    }
+    out
+}
+
+priv fn words_for(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
+    let task = veins.str_at(a, "task")
+    if has(a, "agent") {
+        let v = agent_named(veins.str_at(a, "agent"))?
+        let name = agent_name(v)
+        let doing = veins.str_at(v, "task")
+        let off = if doing.len() > 0 && task != "code" { "$name is ${busy_words(doing)}" } else { "" }
+        return match task {
+            "install" => Words { button: "Install $name", title: "Install $name?", lines: [("Runs on ${env_name()?}", veins.str_at(v, "how"))], off },
+            "update" => Words { button: "Update $name", off },
+            "sign_in" => {
+                let how = ""
+                for m in listed(veins.at(v, "methods")) { if veins.str_at(m, "id") == veins.str_at(a, "method") { how = veins.str_at(m, "name") } }
+                Words { button: if how.len() == 0 { "Sign in" } else if how.starts_with("Sign") { how } else { "Sign in with $how" }, off }
+            }
+            "sign_out" => Words { button: "Sign out", title: "Sign out of $name?", tone: "bad", off },
+            "code" => Words { button: "Enter the code", fields: [field("code", "One-time code", "Shown on the page where you signed in", false)], off: if doing != "sign_in" { "$name is not waiting for a code" } else { "" } },
+            _ => fail Refused { why: "there is no agent task called `$task`" },
+        }
+    }
+    if has(a, "connection") {
+        let id = veins.str_at(a, "connection")
+        if task == "paste" { return Words { button: "Paste a configuration", fields: [field("text", "What the server's page says to add", "It may hold keys. They stay on ${env_name()?}", true)] } }
+        if task == "add" {
+            let spec = spec_of(id, veins.at(a, "fields"))?
+            let title = veins.str_at(spec, "title")
+            let here = crypt.has("bonds", veins.str_at(spec, "id"))?
+            let known = from_catalog(id) is .Some(_)
+            return Words {
+                button: if known { "Connect $title" } else if veins.str_at(spec, "url").len() > 0 { "Add $title from ${host_of(veins.str_at(spec, "url"))}" } else { "Run it on ${env_name()?}" }
+                title: if known { "" } else { "Add \"$title\"? It is not in Vampi's catalog, so add it only if you know it." }
+                lines: if known { [] } else { spec_lines(spec)? }
+                fields: key_fields(spec, ""), off: if here { "$title is already here" } else { "" }
+            }
+        }
+        let b = service_named(id)?
+        let title = veins.str_at(b, "title")
+        return match task {
+            "connect" => Words { button: "Turn on $title", fields: key_fields(b, "") },
+            "sign_in" => Words { button: "Sign in to $title" },
+            "remove" => Words { button: "Remove $title", title: "Remove $title? Its keys are deleted.", tone: "bad" },
+            "key" => {
+                let f = key_fields(b, veins.str_at(a, "name"))
+                Words { button: if f.len() == 1 { "Enter the ${veins.str_at(f[0], "label")}" } else { "Enter its keys" }, off: if f.len() == 0 { "$title asks for no such key" } else { "" }, fields: f }
+            }
+            "forget" => {
+                let f = key_fields(b, veins.str_at(a, "name"))
+                if f.len() == 0 { fail Refused { why: "$title asks for no such key" } }
+                Words { button: "Delete the ${veins.str_at(f[0], "label")}", title: "Delete the ${veins.str_at(f[0], "label")} of $title?", tone: "bad" }
+            }
+            "back" => Words { button: "Paste the address", fields: [field("address", "The address the sign-in ended on", "From the address bar of your browser", true)] },
+            "mode" => {
+                if veins.str_at(a, "mode") != "auto" { fail Refused { why: "a page can do that by itself" } }
+                if has(a, "tool") {
+                    let there = listed(veins.at(b, "tools")).any({ t => veins.str_at(t, "name") == veins.str_at(a, "tool") })
+                    Words { button: "Let agents use ${in_words(veins.str_at(a, "tool"))} without asking", lines: [("Service", title.clone())], off: if there { "" } else { "$title has no such tool" } }
+                } else if veins.str_at(a, "all") == "writes" { Words { button: "Let agents change things in $title without asking", title: "Agents could then change anything your account in $title can. Go on?", tone: "bad" } }
+                else { Words { button: "Let agents read $title without asking" } }
+            }
+            _ => fail Refused { why: "there is nothing called `$task` to do with an integration" },
+        }
+    }
+    if has(a, "automation") {
+        let (kind, id) = split_path(veins.str_at(a, "automation"))
+        if !is_tide(kind) { fail Refused { why: "that automation is gone" } }
+        let v = crypt.get(kind, id)? ?? fail Refused { why: "that automation is gone" }
+        let title = clip(one_line(veins.str_at(v, "title")), 60)
+        let old = if has(a, "terms") && veins.str_at(a, "terms") != terms(kind, v) { "it has changed since; read it again first" } else { "" }
+        return match task {
+            "allow" => {
+                let (first, rest) = first_line(request_words(kind, v)?)
+                Words { button: "Allow $title", title: first, lines: if rest.len() > 0 { [("It does", rest)] } else { [] }, off: old }
+            }
+            "refuse" => Words { button: "Don't allow", off: old },
+            "run" => Words { button: "Run now" },
+            "resume" => Words { button: "Resume" },
+            "when" => Words { button: "Run it ${lower_first(veins.when_words(veins.str_at(a, "when")))}", off: if veins.when_words(veins.str_at(a, "when")).starts_with("Never") { "that is not a time it can run at" } else { "" } },
+            _ => fail Refused { why: "there is nothing called `$task` to do with an automation" },
+        }
+    }
+    if has(a, "ask") {
+        let q = crypt.get("asks", veins.str_at(a, "ask"))? ?? fail Refused { why: "that question was answered or is over" }
+        for x in listed(veins.at(q, "options")) {
+            if veins.str_at(x, "id") != veins.str_at(a, "answer") { continue }
+            let lines: Vec<(str, str)> = [("Question", veins.str_at(q, "title"))]
+            if veins.str_at(q, "detail").len() > 0 { lines.push(("With", veins.str_at(q, "detail"))) }
+            // The question itself is on screen around the button.
+            return Words { button: veins.str_at(x, "name"), lines, tone: if veins.str_at(x, "id") == "no" { "quiet" } else { "" } }
+        }
+        fail Refused { why: "that is not one of the answers" }
+    }
+    if has(a, "live") {
+        let part = veins.str_at(a, "live")
+        if part != "pages" && part != "screens" && part != "styles" { fail Refused { why: "there is no such setting" } }
+        return Words { button: "Let changes to $part go live" }
+    }
+    if has(a, "publish") { return Words { button: "Put it live", lines: [("Page", title_at(veins.str_at(a, "publish"))?)], off: if draft_of(veins.str_at(a, "publish"))? is .None { "there is no draft of that any more" } else { "" } } }
+    if has(a, "pair") { return Words { button: "Pair a device", off: if (crypt.meta("open")? ?? "").len() == 0 && (crypt.meta("address")? ?? "").len() == 0 { "other devices cannot reach this machine" } else { "" } } }
+    if has(a, "device") {
+        let d = crypt.get("devices", veins.str_at(a, "device"))? ?? fail Refused { why: "that device is gone" }
+        if task != "remove" { fail Refused { why: "there is nothing called `$task` to do with a device" } }
+        let name = veins.str_at(d, "name")
+        return Words { button: "Remove $name", title: "Remove \"$name\"? It has to be paired again to come back.", tone: "bad" }
+    }
+    if has(a, "delete_page") {
+        let id = veins.str_at(a, "delete_page")
+        if !crypt.has("pages", id)? { fail Refused { why: "that page is gone, or came with Vampi and cannot be deleted" } }
+        let title = title_at("pages/$id")?
+        return Words { button: "Delete $title", title: "Delete $title? Its records stay, and undo brings it back.", tone: "bad" }
+    }
+    if has(a, "restore") {
+        let path = veins.str_at(a, "restore")
+        if path.starts_with("copies/") { return Words { button: "Put everything back", off: "stop Vampi and start it with `--from` and this copy to put everything back" } }
+        let n = int_at(a, "version")
+        if version_of(path, n)? is .None { fail Refused { why: "that version is gone" } }
+        return Words { button: if n == 0 { "Put ${title_at(path)?} back to how it came" } else { "Put ${title_at(path)?} back to version $n" } }
+    }
+    if has(a, "copy") { return Words { button: "Make a copy" } }
+    if has(a, "update") { return Words { button: "Update Vampi", off: "Vampi is updated the way it was installed" } }
+    if has(a, "rule") || has(a, "flow") { return Words { button: "Allow", off: "there is no such rule" } }
+    fail Refused { why: "there is nothing like that to agree to" }
+}
+
+priv fn lower_first(s: str) -> str { if s.len() == 0 { "" } else { "${lower_case(s[0..1].clone())}${s[1..s.len()]}" } }
+
+priv fn host_of(url: str) -> str {
+    let from = (url.find("://") ?? return url.clone()) + 3
+    url[from..url.find_from("/", from) ?? url.len()].clone()
+}
+
+/// A real press on what [[words_row]] gave. Refused when the words are others by now, so nobody agrees to what they did not read.
+pub fn agree(who: Who, action: std.json.Value, proof: str, given: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    let row = words_row(action)?
+    if has(row, "off") { fail Refused { why: veins.str_at(row, "off") } }
+    if veins.str_at(row, "proof") != proof { fail Refused { why: "this has changed since you read it. Read it again first" } }
+    let a = action.clone()
+    if has(a, "agent") {
+        if veins.str_at(a, "task") == "code" { a = crypt.set_field(a, "code", veins.at(given, "code")) }
+        return agent_task(a, mut fx)?
+    }
+    if has(a, "connection") { return bond_task(a, given, mut fx)? }
+    if has(a, "automation") { return tide_task(veins.str_at(a, "automation"), a)? }
+    if has(a, "ask") { return answer(who, veins.str_at(a, "ask"), veins.str_at(a, "answer"), mut fx)? }
+    if has(a, "live") { crypt.drop_meta("draft:${veins.str_at(a, "live")}")?; return touched("settings") }
+    if has(a, "publish") { return publish(veins.str_at(a, "publish"))? }
+    if has(a, "pair") {
+        let o = std.json.object()
+        o.push("code", text(invite()?))
+        o.push("until", num(crypt.now_ms() + PAIR_MS))
+        set_seat(who, one("pairing", o.finish()))?
+        return touched("pairing")
+    }
+    if has(a, "device") { return crypt.delete("devices", veins.str_at(a, "device"), by("you"))? }
+    if has(a, "delete_page") { return delete_page(veins.str_at(a, "delete_page"))? }
+    if has(a, "restore") { return restore(veins.str_at(a, "restore"), int_at(a, "version"))? }
+    if has(a, "copy") { fx.push(.Copy); return }
+    fail Refused { why: "there is nothing like that to agree to" }
+}
+
+/// The code that lets another device in, for the screen that asked for it and nobody else.
+priv fn pairing(who: Who) -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
+    let p = veins.at(seat(who)?, "pairing")
+    let open = std.json.Value.parse(crypt.meta("pair")? ?? "") ?? return []
+    // Another screen may have made a newer one, or a device used it.
+    let code = veins.str_at(p, "code")
+    if code.len() == 0 || veins.str_at(open, "hash") != digest(plain_code(code)) { return [] }
+    let link = "${crypt.meta("address")? ?? ""}/#pair=$code"
+    let o = std.json.object()
+    o.push("id", text("now"))
+    o.push("code", text(code))
+    o.push("link", text(link))
+    o.push("until_ms", veins.at(open, "until"))
+    o.push("qr", qr_rows(link))
+    [o.finish()]
+}
+
+// --- What was allowed ---
+
+/// Remembers that the person allowed something, for Settings.
+priv fn grant(who: Who, ask: std.json.Value, option: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let o = std.json.object()
+    o.push("words", veins.at(ask, "title"))
+    for f in ["service", "icon", "from"] { o.push(f, veins.at(ask, f)) }
+    o.push("device", text(veins.str_at(crypt.get("devices", who.device)? ?? empty(), "name")))
+    o.push("when", text(local(crypt.now_ms())?))
+    o.push("at_ms", num(crypt.now_ms()))
+    o.push("for", text(if option == "always" { "always" } else { "once" }))
+    o.push("on", flag(option == "always"))
+    let key = veins.str_at(ask, "_ask")
+    if key.starts_with(CALL_ASK) {
+        let call = veins.at(calls()?, key[CALL_ASK.len()..key.len()])
+        o.push("_tool", text("${veins.str_at(call, "bond")}/${veins.str_at(call, "tool")}"))
+    } else if has(ask, "_own") { o.push("_agent", text(chat_field(veins.str_at(ask, "chat"), "agent")?)) }
+    let _ = make("grants", "", o.finish(), by("vampi"))?
+}
+
+/// The person thought again: what was allowed for good asks again.
+priv fn take_back_grant(id: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let g = crypt.get("grants", id)? ?? return
+    if has(g, "_tool") {
+        let (of, tool) = split_path(veins.str_at(g, "_tool"))
+        if crypt.get("bonds", of)? is .Some(b) { set_mode(b, tool, "ask")? }
+    }
+    if has(g, "_agent") { trust(veins.str_at(g, "_agent"), false)? }
+    update("grants", id, one("on", flag(false)))?
+}

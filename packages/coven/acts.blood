@@ -1,64 +1,45 @@
+/// What people do, as docs/WIRE.md lists it. Everything here is asked for by a page, and page code is not trusted: what only a
+/// person may do is in trusted.blood.
 namespace coven
 
 /// Kinds only the server writes. Agents never may, or one could mark its own permission question
-/// as answered; people reach them through their own actions such as `ask`.
-priv fn is_kept(kind: str) -> bool { !crypt.is_journaled(kind) || kind == "catalog" || is_made(kind) }
+/// as answered; people change some of their fields, each in its own way.
+priv fn is_kept(kind: str) -> bool { !crypt.is_journaled(kind) || is_code(kind) || is_made(kind) || kind == "settings" }
+
+/// The most one record may hold.
+priv const RECORD_BYTES: u64 = 512_000
 
 priv fn check_name(kind: str, id: str) fails { Refused } {
-    if !crypt.is_name(kind) { fail Refused { why: "`$kind` is not a usable kind; use letters, digits, - and _" } }
-    if id.len() > 0 && !crypt.is_name(id) { fail Refused { why: "`$id` is not a usable id; use letters, digits, - and _" } }
-}
-
-/// Why `view` cannot be stored as `views/<id>`, one line per problem.
-priv fn view_problems(id: str, view: std.json.Value) -> Vec<str> {
-    let out: Vec<str> = []
-    if view.get_view("title") is .None { out.push("the view needs a `title`") }
-    if veins.str_at(view, "about").len() > 48 { out.push("`about` is one short line on Home: at most 48 letters") }
-    let .Some(root) = view.get_view("root") else {
-        out.push("the view needs a `root` node")
-        return out
-    }
-    for p in veins.check(root) { out.push("${p.path}: ${p.message}") }
-    if id == "shell" && !root.encode().contains("\"outlet\"") {
-        out.push("the shell needs an `outlet` node, or no view could be seen")
-    }
-    out
+    if !crypt.is_kind(kind) { fail Refused { why: "`$kind` is not a usable kind; use letters, digits, - and _, and a / after the page it belongs to" } }
+    if id.len() > 0 && !crypt.is_id(id) { fail Refused { why: "`$id` is not a usable id" } }
 }
 
 /// Lays `fields` over a record a person or agent may write, and returns its id. `chat` is where a
 /// question about it would be asked.
-pub fn write(kind: str, id: str, fields: std.json.Value, author: str, chat: str = "") -> str
-    needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused }
+pub fn write(kind: str, id: str, fields: std.json.Value, who: crypt.By, chat: str = "") -> str
+    needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused }
 {
     check_name(kind, id)?
     if is_kept(kind) { fail Refused { why: "`$kind` belongs to Vampi and cannot be written directly" } }
     if !fields.is_object() { fail Refused { why: "`fields` must be an object" } }
-    if kind == "views" {
-        if id.len() == 0 { fail Refused { why: "a view needs an id" } }
-        let next = crypt.merge(crypt.get(kind, id)? ?? empty(), fields)
-        let bad = view_problems(id, next)
-        hand_problems(id, next, mut bad)?
-        call_view_problems(id, next, mut bad)?
-        if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
-    }
+    if fields.encode().len() > RECORD_BYTES { fail Refused { why: "that is too much for one record" } }
     if is_tide(kind) {
         let old = crypt.get(kind, id)? ?? empty()
         let next = crypt.merge(old, fields)
         let bad = tide_problems(kind, next)
-        if author != "you" && is_paused(old) && !is_paused(next) { bad.push(ONLY_YOU_RESUME.clone()) }
-        if bad.len() == 0 { bond_tide_problems(kind, old, next, author != "you", mut bad)? }
+        if who.who != "you" && is_paused(old) && !is_paused(next) { bad.push(ONLY_YOU_RESUME.clone()) }
+        if bad.len() == 0 { bond_tide_problems(kind, old, next, who.who != "you", mut bad)? }
         if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     }
-    let name = crypt.patch(kind, id, without_id(fields), author)?
-    if is_tide(kind) { propose(kind, name, chat)? }
+    let name = make(kind, id, without_id(fields), who)?
+    if is_tide(kind) { propose(kind, name, chat)?; touched("tides") }
     name
 }
 
 /// Deletes a record a person or agent may delete.
-pub fn remove(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+pub fn remove(kind: str, id: str, who: crypt.By) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     check_name(kind, id)?
     if is_kept(kind) { fail Refused { why: "`$kind` belongs to Vampi and cannot be deleted directly" } }
-    if kind == "views" && is_built_in(id) { fail Refused { why: "${veins.str_at(crypt.get(kind, id)? ?? one("title", text(id)), "title")} is a part of Vampi. It can be changed, and not deleted." } }
     if is_tide(kind) {
         close_own_asks(kind, id)?
         // One made again under this name is asked about again.
@@ -67,193 +48,251 @@ pub fn remove(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } f
         o.push("asked", .Null)
         set_tide(kind, id, o.finish())?
     }
-    crypt.delete(kind, id, author)?
+    crypt.delete(kind, id, who)?
 }
 
+// --- With nobody there ---
+
+/// What may run with nobody at a screen, as feeds and crons do.
+/// Such an action names one of these and nothing else that does something: `{"refresh":"x","answer":"y"}`
+/// must not pass as a refresh.
+priv const QUIET: [str; 7] = ["add", "put", "del", "toggle", "ask", "refresh", "call"]
+priv const BESIDE: [str; 6] = ["id", "fields", "field", "page", "args", "then"]
+
+priv fn is_quiet(a: std.json.Value) -> bool {
+    let .Object { keys, .. } = a else { return false }
+    let verbs: u64 = 0
+    for i in 0..keys.len() {
+        if QUIET.any({ q => q == keys.get(i) }) { verbs += 1 } else if !BESIDE.any({ b => b == keys.get(i) }) { return false }
+    }
+    verbs == 1
+}
+
+/// `cards/c7` or `board/cards/c7` as its kind and id.
 priv fn split_ref(at: str) -> (str, str) fails { Refused } {
-    let parts = at.split("/")
-    if parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 {
-        fail Refused { why: "`$at` should look like kind/id" }
-    }
-    (parts[0].clone(), parts[1].clone())
+    let cut = at.len()
+    while cut > 0 && at.byte(cut - 1) != '/' { cut -= 1 }
+    if cut < 2 || cut == at.len() { fail Refused { why: "`$at` should look like kind/id" } }
+    (at[0..cut - 1].clone(), at[cut..at.len()].clone())
 }
 
-/// `true` when a draft the action asked for was left blank, so pressing Add on nothing adds nothing.
-priv fn is_blank_draft(raw: std.json.Value, filled: std.json.Value) -> bool {
-    match raw {
-        .Str { value } => value.starts_with("{form.") && veins.show(filled).trim().len() == 0,
-        .Object { keys, .. } => {
-            for i in 0..keys.len() {
-                if is_blank_draft(veins.at(raw, keys.get(i)), veins.at(filled, keys.get(i))) { return true }
-            }
-            false
+/// Runs the actions of a feed or cron. `name` is `crons-brief`, and its chat has the same, so that its agent remembers
+/// earlier runs.
+priv fn act_alone(name: str, title: str, actions: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let who = Who { device: "vampi", client: name.clone() }
+    for a in listed(actions) {
+        if !is_quiet(a) { fail Refused { why: "only a person at a screen can do that" } }
+        if has(a, "add") { let _ = write(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), by(name))? }
+        else if has(a, "put") { let (kind, id) = split_ref(veins.str_at(a, "put"))?; let _ = write(kind, id, veins.at(a, "fields"), by(name))? }
+        else if has(a, "del") { let (kind, id) = split_ref(veins.str_at(a, "del"))?; remove(kind, id, by(name))? }
+        else if has(a, "toggle") {
+            let (kind, id) = split_ref(veins.str_at(a, "toggle"))?
+            let field = veins.str_at(a, "field")
+            let _ = write(kind, id, one(field, flag(!veins.truthy(veins.at(crypt.get(kind, id)? ?? empty(), field)))), by(name))?
         }
-        _ => false,
-    }
-}
-
-/// Runs a person's `actions` in order. Host work lands in `fx`.
-pub fn act(who: Who, actions: std.json.Value, form: std.json.Value, mut fx: Vec<Effect>)
-    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused }
-{
-    let n = actions.len()
-    if !actions.is_array() || n > 50 { fail Refused { why: "`do` must be a list of at most 50 actions" } }
-    for i in 0..n {
-        let raw = match actions.at_view(i) { .Some(a) => a.to_owned(), .None => std.json.Value.Null }
-        // A live input is as good as a draft: `{form.q}` is `state.q` as it is now, after what this press sent first.
-        let state = veins.at(seat(who)?, "state")
-        let a = veins.fill_form(crypt.merge(state, form), raw)
-        // A code that lets a device or a program in is for the screen that asked for it, and a record
-        // or a prompt would show it to agents.
-        for code in [veins.str_at(state, "invite"), veins.str_at(veins.at(state, "hook"), "secret")] {
-            if code.len() > 0 && a.encode().contains(code) { fail Refused { why: "a code from this screen cannot be saved or sent on" } }
+        else if has(a, "refresh") { refresh(veins.str_at(a, "refresh"))? }
+        else if has(a, "call") { call_alone(name, a, mut fx)? }
+        else {
+            let o = std.json.object()
+            o.push("chat", text(name))
+            o.push("page", veins.at(a, "page"))
+            if !crypt.has("chats", name)? { let _ = new_chat(name, clip(title, 48), empty())? }
+            let _ = ask(who, veins.str_at(a, "ask"), o.finish(), mut fx)?
         }
-        act_one(who, raw, a, mut fx)?
     }
 }
 
-priv fn has(a: std.json.Value, name: str) -> bool { a.get_view(name) is .Some(_) }
+// --- At a screen ---
 
-priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Effect>)
-    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused }
-{
+/// Runs a person's `actions` in order. Host work lands in `fx`. One that is refused ends them; those before it stand.
+pub fn act(who: Who, actions: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    if !actions.is_array() || actions.len() > 1000 { fail Refused { why: "`do` must be a list of at most 1,000 actions" } }
+    for a in listed(actions) { act_one(who, a, mut fx)? }
+}
+
+priv fn act_one(who: Who, a: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     let verb = match a { .Object { keys, .. } => if keys.len() > 0 { keys.get(0).clone() } else { "" }, _ => "" }
-    // Feeds and crons run as this device.
-    let alone = who.device == "vampi"
-    if alone && !is_quiet(a) { fail Refused { why: "only a person at a screen can do `$verb`" } }
-    let by = if alone { who.client.clone() } else { "you" }
-    if has(a, "add") {
-        if is_blank_draft(veins.at(raw, "fields"), veins.at(a, "fields")) { return }
-        let _ = write(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), by, veins.str_at(seat(who)?, "chat"))?
-    } else if has(a, "put") {
-        let (kind, id) = split_ref(veins.str_at(a, "put"))?
-        let _ = write(kind, id, veins.at(a, "fields"), by, veins.str_at(seat(who)?, "chat"))?
-    } else if has(a, "del") {
-        let (kind, id) = split_ref(veins.str_at(a, "del"))?
-        if alone { remove(kind, id, by)? }
-        else if kind == "chats" { delete_chat(id, mut fx)? }
-        else if kind == "devices" { crypt.delete(kind, id, "you")? }
-        else { remove(kind, id, "you")? }
-    } else if has(a, "toggle") {
-        let (kind, id) = split_ref(veins.str_at(a, "toggle"))?
-        let field = veins.str_at(a, "field")
-        let now = veins.truthy(veins.at(crypt.get(kind, id)? ?? empty(), field))
-        let _ = write(kind, id, one(field, flag(!now)), by)?
-    } else if has(a, "set") {
-        set_state(who, veins.at(a, "set"))?
-        if veins.str_at(veins.at(a, "set"), "section") == "agents" { check_usage(mut fx)? }
-    } else if has(a, "go") {
-        go(who, veins.str_at(a, "go"))?
-        if veins.str_at(a, "go").starts_with("settings") { check_usage(mut fx)? }
-    } else if has(a, "ask") {
-        ask(who, veins.str_at(a, "ask"), veins.str_at(a, "about"), mut fx)?
-    } else if has(a, "stop") {
-        stop(who, mut fx)?
-    } else if has(a, "retry") {
-        again(who, "", mut fx)?
-    } else if has(a, "unqueue") {
-        unqueue(veins.str_at(a, "unqueue"))?
-    } else if has(a, "resend") {
-        let words = veins.str_at(a, "resend").trim()
-        if words.len() > 0 { again(who, words, mut fx)? }
-    } else if has(a, "rename") {
-        rename_chat(veins.str_at(a, "rename"), veins.str_at(a, "title"))?
-    } else if has(a, "pin") {
-        flip_chat(who, veins.str_at(a, "pin"), "pinned")?
-    } else if has(a, "archive") {
-        flip_chat(who, veins.str_at(a, "archive"), "archived")?
-    } else if has(a, "new_chat") {
-        set_seat(who, "chat", text(""))?
-    } else if has(a, "chat") {
-        let id = veins.str_at(a, "chat")
-        if crypt.get("chats", id)? is .None { fail Refused { why: "that chat is gone" } }
-        set_seat(who, "chat", text(id))?
-    } else if has(a, "star") {
-        star(veins.str_at(a, "star"))?
-    } else if has(a, "trust") {
-        // On comes only from answering a real question, so no button can slip it in.
-        if veins.truthy(veins.at(a, "on")) { fail Refused { why: "an agent is trusted from its own question, not from a button" } }
-        trust(veins.str_at(a, "trust"), false)?
-    } else if has(a, "setup") {
-        setup(a, mut fx)?
-    } else if has(a, "agent") || has(a, "model") || has(a, "effort") {
-        pick_agent(who, a)?
-    } else if has(a, "pick") {
-        pick_mode(who, veins.truthy(veins.at(a, "pick")))?
-    } else if has(a, "page") {
-        page_task(who, a)?
-    } else if has(a, "found") {
-        choose_found(who, veins.str_at(a, "found"), mut fx)?
-    } else if veins.str_at(a, "picked") == "around" {
-        pick_around(who)?
-    } else if has(a, "picked") {
-        pick_one(who, veins.at(a, "picked"))?
-    } else if has(a, "unpick") {
-        unpick(who, veins.at(a, "unpick"))?
-    } else if has(a, "bond") {
-        bond_task(who, a, mut fx)?
-    } else if has(a, "call") {
-        press_call(who, raw, a, mut fx)?
-    } else if has(a, "undo") {
-        if veins.str_at(a, "undo") == "turn" { undo_turn(who)? } else { undo_what(veins.at(a, "undo"))? }
-    } else if has(a, "tide") {
-        tide_task(veins.str_at(a, "tide"), a)?
-    } else if has(a, "machine") {
-        rename_machine(veins.str_at(a, "machine"))?
-    } else if has(a, "look") {
-        set_look(veins.at(a, "look"))?
-    } else if has(a, "original") {
-        restore(veins.str_at(a, "original"))?
-    } else if has(a, "backup") {
-        fx.push(.Copy)
-    } else if has(a, "answer") {
-        let id = veins.str_at(a, "answer")
-        if is_press(id)? { answer_press(who, id, veins.str_at(a, "option"), mut fx)? } else { answer(id, veins.str_at(a, "option"), mut fx)? }
-    } else if has(a, "invite") {
-        set_state(who, one("invite", text(invite()?)))?
-    } else if has(a, "refresh") {
-        refresh(veins.str_at(a, "refresh"))?
-    } else if has(a, "hook") {
-        let feed = veins.str_at(a, "hook")
-        let o = std.json.object()
-        o.push("path", text("/hook/$feed"))
-        o.push("secret", text(hook_secret(feed)?))
-        set_state(who, one("hook", o.finish()))?
-    } else if has(a, "safe") {
-        set_seat(who, "safe", flag(veins.truthy(veins.at(a, "safe"))))?
-    } else if has(a, "screen") {
-        let s = veins.at(a, "screen")
-        resize(who, veins.at(s, "width").as_f64() ?? 0.0, veins.at(s, "height").as_f64() ?? 0.0)?
-    } else {
-        fail Refused { why: "there is no action called `$verb`" }
+    match verb {
+        "add" => add_row(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"))?,
+        "put" => put_row(who, veins.str_at(a, "put"), veins.str_at(a, "id"), veins.at(a, "fields"), mut fx)?,
+        "del" => del_row(veins.str_at(a, "del"), veins.str_at(a, "id"), mut fx)?,
+        "seed" => seed(veins.str_at(a, "seed"), veins.at(a, "records"))?,
+        "keep" => keep_state(veins.str_at(a, "keep"), veins.at(a, "set"))?,
+        "open" => go(who, veins.str_at(a, "open"), veins.at(a, "params"), veins.truthy(veins.at(a, "replace")))?,
+        "back" => go_back(who)?,
+        "style" => set_style(veins.str_at(a, "style"))?,
+        "ask" => {
+            let chat = ask(who, veins.str_at(a, "ask"), a, mut fx)?
+            if !veins.truthy(veins.at(a, "quiet")) { set_seat(who, one("chat", text(chat)))? }
+        }
+        "failed" => failed(veins.str_at(a, "failed"), a)?,
+        "do" => act_named(who, veins.str_at(a, "do"), a, mut fx)?,
+        "agent" => {
+            let task = veins.str_at(a, "task")
+            if task != "look" && task != "models" && task != "cancel" && task != "usage" { fail Refused { why: "only a press on Vampi's own button can do that" } }
+            agent_task(a, mut fx)?
+        }
+        "connection" => {
+            let task = veins.str_at(a, "task")
+            if task != "check" && task != "cancel" { fail Refused { why: "only a press on Vampi's own button can do that" } }
+            bond_task(a, .Null, mut fx)?
+        }
+        "undo" => undo(veins.show(veins.at(a, "undo")))?,
+        _ => fail Refused { why: "there is no action called `$verb`, or only a press on Vampi's own button can do it" },
     }
 }
 
-/// Lays `values` over this screen's live state. A blank value clears a name.
-pub fn set_state(who: Who, values: std.json.Value) needs { sql.Db } fails { sql.Error } {
-    let clean = std.json.object()
-    match values {
-        .Object { keys, values } => {
-            for i in 0..keys.len() {
-                let v = values.get(i)
-                clean.push(keys.get(i), if v.as_str() == .Some("") { std.json.Value.Null } else { v.clone() })
+/// `app.do('name', { … })`.
+priv fn act_named(who: Who, name: str, a: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    match name {
+        "undo" => undo(veins.show(veins.at(a, "change")))?,
+        "keep" => {
+            let id = keep_app(veins.str_at(a, "app"), veins.str_at(a, "instead"))?
+            go(who, id, .Null, true)?
+            if veins.str_at(a, "ask").trim().len() > 0 {
+                let o = std.json.object()
+                o.push("page", text(id))
+                o.push("chat", veins.at(a, "chat"))
+                let _ = ask(who, veins.str_at(a, "ask"), o.finish(), mut fx)?
             }
         }
-        _ => {}
+        "load_models" => {
+            let o = std.json.object()
+            o.push("agent", veins.at(a, "agent"))
+            o.push("task", text("models"))
+            agent_task(o.finish(), mut fx)?
+        }
+        _ => fail Refused { why: "there is nothing called `$name` to do" },
     }
-    set_seat(who, "state", crypt.merge(veins.at(seat(who)?, "state"), clean.finish()))?
 }
 
-/// Tells this screen why its last action was refused, as `state.notice`. A blank `why` clears it.
-pub fn notice(who: Who, why: str) needs { sql.Db } fails { sql.Error } {
-    if why.len() > 0 || has(veins.at(seat(who)?, "state"), "notice") { set_state(who, one("notice", text(why)))? }
+/// `.add` of a page.
+priv fn add_row(kind: str, id: str, fields: std.json.Value) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    if kind == "pages" { let _ = copy_page(veins.str_at(fields, "copy"), id)?; return }
+    if kind == "chats" {
+        if !crypt.is_name(id) || id.contains(".") || crypt.has("chats", id)? { fail Refused { why: "that chat is here already" } }
+        let _ = new_chat(id, veins.str_at(fields, "title"), fields)?
+        return
+    }
+    if id.len() > 0 && crypt.has(kind, id)? { fail Refused { why: "there is a record `$id` already" } }
+    let _ = write(kind, id, fields, by("you"))?
 }
 
-/// Opens a view on this screen.
-pub fn go(who: Who, view: str) needs { sql.Db } fails { sql.Error, Refused } {
-    if view == "shell" || crypt.get("views", view)? is .None { fail Refused { why: "there is no view called `$view`" } }
-    // A phone opens the chat to talk about the view it came from.
-    let open = veins.str_at(seat(who)?, "view")
-    if view == "chat" && open != "chat" { set_seat(who, "from", text(open))? }
-    set_seat(who, "view", text(view))?
+/// `.put` of a page: on a kind of the server's own only the fields docs/SCREENS.md gives to pages.
+priv fn put_row(who: Who, kind: str, id: str, fields: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    if id.len() == 0 { fail Refused { why: "name the record with its id" } }
+    match kind {
+        "chats" => put_chat(id, fields, mut fx)?,
+        "messages" => requeue(id, .Some(veins.str_at(fields, "text")))?,
+        "asks" => choose(id, fields, mut fx)?,
+        "changes" => undo(id, !veins.truthy(only(fields, "undone")?))?,
+        "models" => star(id, veins.truthy(only(fields, "star")?))?,
+        "agents" => put_agent(id, fields)?,
+        "settings" => put_settings(id, fields)?,
+        "connections" => {
+            if veins.truthy(only(fields, "on")?) { fail Refused { why: "only a press on Vampi's own button turns an integration on" } }
+            disconnect(crypt.get("bonds", id)? ?? fail Refused { why: "that integration is not here any more" }, mut fx)?
+        }
+        "tools" => put_tool(id, fields)?,
+        "automations" => {
+            if !veins.truthy(only(fields, "paused")?) { fail Refused { why: "only a press on Vampi's own button lets an automation go on" } }
+            let (of, name) = split_path(id)
+            if !is_tide(of) || !crypt.has(of, name)? { fail Refused { why: "that automation is gone" } }
+            let _ = write(of, name, one("paused", flag(true)), by("you"))?
+        }
+        "grants" => {
+            if veins.truthy(only(fields, "on")?) { fail Refused { why: "only an answer to a question allows something" } }
+            take_back_grant(id)?
+        }
+        "machine" => rename_machine(veins.show(only(fields, "name")?))?,
+        "devices" => {
+            let name = clip(one_line(veins.show(only(fields, "name")?)), 60)
+            if crypt.has("devices", id)? && name.len() > 0 { update("devices", id, one("name", text(name)))? }
+        }
+        "pages" => {
+            if !crypt.has("pages", id)? { fail Refused { why: "that page came with Vampi and cannot be moved or renamed here" } }
+            let o = std.json.object()
+            for f in veins.keys(fields) {
+                match f {
+                    "title" | "icon" => o.push(f, text(clip(one_line(veins.str_at(fields, f)), 80))),
+                    "hidden" => o.push(f, if veins.truthy(veins.at(fields, f)) { flag(true) } else { .Null }),
+                    "order" => o.push(f, veins.at(fields, f)),
+                    "id" => {}
+                    _ => fail Refused { why: "`$f` of a page cannot be written" },
+                }
+            }
+            crypt.patch("pages", id, o.finish(), by("you"))?
+        }
+        "rules" | "flows" => fail Refused { why: "there is no such rule" },
+        _ => { let _ = write(kind, id, fields, by("you"))? }
+    }
+    let _ = who
+}
+
+/// The value of the one field that may be written.
+priv fn only(fields: std.json.Value, name: str) -> std.json.Value fails { Refused } {
+    for f in veins.keys(fields) { if f != name && f != "id" { fail Refused { why: "`$f` cannot be written here" } } }
+    veins.at(fields, name)
+}
+
+priv fn del_row(kind: str, id: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    match kind {
+        "chats" => delete_chat(id, mut fx)?,
+        "messages" => requeue(id, .None)?,
+        "drafts" => drop_draft(id)?,
+        "automations" => { let (of, name) = split_path(id); if !is_tide(of) { fail Refused { why: "that automation is gone" } }; remove(of, name, by("you"))? }
+        "styles" => {
+            if Shelf.item("styles/$id") is .Some(_) { fail Refused { why: "that style came with Vampi and stays" } }
+            crypt.delete("styles", id, by("you"))?
+            if style_now()? == id { set_style("night")? }
+        }
+        _ => remove(kind, id, by("you"))?,
+    }
+}
+
+/// The `samples` of page `home`, the first time it is opened anywhere.
+priv fn seed(home: str, records: std.json.Value) needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
+    if crypt.meta("seeded:$home")? is .Some(_) { return }
+    let path = path_of(home)?
+    if path.starts_with("screens/") || module(path)? is .None { fail Refused { why: "`$home` is no page with samples" } }
+    crypt.set_meta("seeded:$home", "1")?
+    let .Object { keys, values } = records else { return }
+    for i in 0..std.num.min<u64>(keys.len(), 40) {
+        let kind = keys.get(i)
+        if !crypt.is_kind(kind) || is_kept(kind) || is_tide(kind) || crypt.count(kind)? > 0 { continue }
+        let rows = listed(values.get(i))
+        for j in 0..std.num.min<u64>(rows.len(), 1000) {
+            let id = if crypt.is_id(veins.str_at(rows[j], "id")) { veins.str_at(rows[j], "id") } else { "s${j + 1}" }
+            crypt.pour(kind, id, .Some(rows[j].clone()))?
+        }
+    }
+}
+
+pub fn is_seeded(home: str) -> bool needs { crypt.Crypt } fails { crypt.Broken } { crypt.meta("seeded:$home")? is .Some(_) }
+
+/// `useSaved`.
+priv fn keep_state(home: str, set: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    if !crypt.is_id(home) || !set.is_object() { fail Refused { why: "that cannot be kept" } }
+    if set is .Object { keys, values } { for i in 0..keys.len() { if values.get(i).encode().len() > 262_144 { fail Refused { why: "`${keys.get(i)}` is too much to keep. Use records for what grows" } } } }
+    update("kept", home, set)?
+}
+
+/// The person chose among an agent's answers. Nothing is allowed by it.
+priv fn choose(id: str, fields: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let a = crypt.get("asks", id)? ?? return
+    if veins.str_at(a, "kind") != "choose" { fail Refused { why: "only a press on Vampi's own button answers this" } }
+    let given = veins.at(fields, "answer")
+    let picks = words_in(veins.at(given, "picks"))
+    let names = [veins.str_at(o, "name") for o in listed(veins.at(a, "options")) if picks.contains(veins.str_at(o, "id"))]
+    let words = veins.str_at(given, "words").trim()
+    if words.len() > 0 { names.push(words) }
+    if names.len() == 0 { fail Refused { why: "choose something first" } }
+    let chat = veins.str_at(a, "chat")
+    end_ask(chat, id)?
+    let m = message(chat, "asked", veins.str_at(a, "title"), "done")
+    m.push("detail", text(std.text.join(names, ", ")))
+    let _ = add_message(chat, m.finish())?
+    let key = veins.str_at(a, "_ask")
+    if key.starts_with(CALL_ASK) { return finish_call(key[CALL_ASK.len()..key.len()].clone(), "The person answered: ${std.text.join(names, ", ")}", false, mut fx)? }
+    fx.push(.Answer { ask: key, option: if picks.len() > 0 { picks[0].clone() } else { "" } })
 }

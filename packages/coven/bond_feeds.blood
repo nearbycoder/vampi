@@ -11,7 +11,7 @@ priv const BUSY_MS: i64 = 300_000
 priv const SEEN: u64 = 40
 
 /// The tool a feed reads with, or why it cannot now.
-priv fn feed_tool(source: std.json.Value) -> Reach needs { sql.Db } fails { sql.Error, Refused } {
+priv fn feed_tool(source: std.json.Value) -> Reach needs { crypt.Crypt } fails { crypt.Broken, Refused } {
     let id = veins.str_at(source, "bond")
     if crypt.get("bonds", id)? is .Some(b) && veins.str_at(b, "status") != "ready" { fail Refused { why: not_ready(b) } }
     let t = reach_of("$id/${veins.str_at(source, "tool")}")?
@@ -21,7 +21,7 @@ priv fn feed_tool(source: std.json.Value) -> Reach needs { sql.Db } fails { sql.
 }
 
 /// Starts the read of a feed that is due, already marked busy. `true` when a screen may have changed.
-priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> bool needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let feed = veins.str_at(f, "id")
     let source = veins.at(f, "source")
     let tool = feed_tool(source) catch {
@@ -53,7 +53,7 @@ priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> 
 
 /// A feed's read was answered.
 priv fn on_read(call: std.json.Value, words: str, failed: bool, data: std.json.Value, zone: time.TimeZone, mut fx: Vec<Effect>)
-    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error }
+    needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken }
 {
     let feed = veins.str_at(call, "feed")
     let f = crypt.get("feeds", feed)? ?? empty()
@@ -68,14 +68,14 @@ priv fn on_read(call: std.json.Value, words: str, failed: bool, data: std.json.V
     let got: veins.Got = try {
         let items = items_in(data, words, veins.at(f, "source"))?
         keyed(items, veins.str_at(f, "key"))?
-        let state = veins.fingerprint(.List { items: list_buf(items) })
+        let state = veins.fingerprint(list_of(items))
         if state == veins.str_at(tide("feeds", feed)?, "state") { .Unchanged { state, wait_ms: 0 } } else { .Items { items, state, wait_ms: 0 } }
     } catch { Refused { why } => .Failed { why: clip("$service answered, but $why", 900), wait_ms: BUSY_MS }, _ => ? }
     on_got(feed, got, zone, mut fx)?
 }
 
 /// A read ended without an answer: it may start again, at once or after a while when it says `why`.
-priv fn lose_read(call: std.json.Value, why: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn lose_read(call: std.json.Value, why: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let o = std.json.object()
     o.push("busy", .Null)
     if why.len() > 0 {
@@ -168,7 +168,7 @@ priv fn shape_words(s: std.json.Value) -> str {
 }
 
 /// Remembers what an agent was answered, so the feed it writes next can be checked against it.
-priv fn remember_shape(call: std.json.Value, data: std.json.Value) needs { sql.Db } fails { sql.Error } {
+priv fn remember_shape(call: std.json.Value, data: std.json.Value) needs { crypt.Crypt } fails { crypt.Broken } {
     let seen = crypt.merge(std.json.Value.parse(crypt.meta("bond-seen")? ?? "{}") ?? empty(), one(veins.str_at(call, "terms"), .Null))
     let o = std.json.object()
     if seen is .Object { keys, values } {
@@ -181,7 +181,7 @@ priv fn remember_shape(call: std.json.Value, data: std.json.Value) needs { sql.D
 
 /// What is wrong with a feed or cron as far as connected services go. An agent has to have seen an
 /// answer before it says what to take from it: a person would only find an empty list.
-priv fn bond_tide_problems(kind: str, old: std.json.Value, next: std.json.Value, by_agent: bool, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
+priv fn bond_tide_problems(kind: str, old: std.json.Value, next: std.json.Value, by_agent: bool, mut out: Vec<str>) needs { crypt.Crypt } fails { crypt.Broken } {
     call_problems(old, veins.at(next, if kind == "feeds" { "then" } else { "do" }), true, mut out)?
     let source = veins.at(next, "source")
     let same = veins.at(old, "source") == source && veins.at(old, "fields") == veins.at(next, "fields") && veins.at(old, "key") == veins.at(next, "key")
@@ -216,7 +216,7 @@ priv fn item_names(template: str, mut out: Vec<str>) {
 }
 
 /// What a feed reads, for the question that allows it, and what it sends a connected service for that.
-priv fn source_words(source: std.json.Value) -> (str, str) needs { sql.Db } fails { sql.Error } {
+priv fn source_words(source: std.json.Value) -> (str, str) needs { crypt.Crypt } fails { crypt.Broken } {
     if !has(source, "bond") { return (veins.describe(source), "") }
     let b = crypt.get("bonds", veins.str_at(source, "bond"))? ?? empty()
     let tool = veins.str_at(source, "tool")

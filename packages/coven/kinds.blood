@@ -1,0 +1,116 @@
+/// The kinds that are put together when somebody asks for them, as docs/SCREENS.md lists them, and how any query is read.
+namespace coven
+
+/// What is made, and the kinds of record it is made from. When one of those changes it is made again.
+priv fn sources(kind: str) -> Option<Vec<str>> {
+    .Some(match kind {
+        "pages" => ["pages", "opens", "screens"],
+        "versions" | "modules" => ["pages", "screens", "styles", "parts", "kit"],
+        "styles" => ["styles"],
+        "library" => ["pages"],
+        "topics" | "found" | "runs" | "flows" | "rules" => [],
+        "changes" => ["journal", "changes", "edits"],
+        "models" => ["models", "agents"],
+        "agents" => ["agents"],
+        "connections" | "catalog" | "tools" => ["bonds"],
+        "automations" => ["feeds", "crons", "tides", "asks", "pages"],
+        "settings" => ["settings", "agents"],
+        "machine" => ["machine", "settings"],
+        "devices" => ["devices"],
+        "drafts" => ["drafts"],
+        "copies" => ["copies"],
+        "pairing" => ["pairing", "devices"],
+        _ => return .None,
+    })
+}
+
+priv fn is_made(kind: str) -> bool { sources(kind) is .Some(_) }
+
+/// Kinds no page may read as they are stored. What a page may know of them is in a made kind.
+priv const HIDDEN: [str; 6] = ["bonds", "opens", "edits", "kit", "parts", "screens"]
+
+/// Every row of the made kind of `q`, before `q` picks from them.
+priv fn made(who: Who, q: crypt.Query) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    match q.kind {
+        "pages" => pages()?,
+        "versions" => { let out: Vec<std.json.Value> = []; for path in values_of(q, "of") { for v in versions(path)? { out.push(v.clone()) } }; out }
+        "modules" => changed_modules()?,
+        "styles" => styles()?,
+        "library" => { let kept = kept_apps()?; [app_row(it, kept) for i in Shelf.apps(q.find, "") if Shelf.app(i) is .Some(it)] }
+        "topics" => topics(),
+        "found" => search(q.find, std.num.max(q.limit, 1).to_u64())?,
+        "changes" => { let chats = values_of(q, "chat"); if chats.len() > 0 { chat_changes(chats)? } else { changes()? } }
+        "models" => models()?,
+        "agents" => agents()?,
+        "connections" => connections()?,
+        "catalog" => catalog()?,
+        "tools" => tools_of_all()?,
+        "automations" => automations()?,
+        "settings" => settings()?,
+        "machine" => [machine()?],
+        "devices" => devices(who.device)?,
+        "drafts" => drafts()?,
+        "copies" => { let all = crypt.all("copies")?; all.reverse(); all }
+        "pairing" => pairing(who)?,
+        "chats" => find_chats(q.find)?,
+        _ => [],
+    }
+}
+
+/// The values that `q` wants for `field`, as words.
+priv fn values_of(q: crypt.Query, field: str) -> Vec<str> {
+    for w in q.where { if w.0 == field { return [veins.show(v) for v in w.1] } }
+    []
+}
+
+/// How many rows a limit means, which is negative for the last ones.
+priv fn size_of(limit: i64) -> u64 { (if limit < 0 { 0 - limit } else { limit }).to_u64() }
+
+/// The rows of `all` that `q` asks for, in its order, and how many match in all.
+priv fn narrowed(all: Vec<std.json.Value>, q: crypt.Query) -> (Vec<std.json.Value>, u64) {
+    let spots: Vec<(Vec<u8>, u64)> = []
+    for i in 0..all.len() { if q.place(crypt.Rec { n: i.to_i64(), body: all[i].clone() }) is .Some(key) { spots.push((key, i)) } }
+    spots.sort_by({ (a: (Vec<u8>, u64), b: (Vec<u8>, u64)) -> std.Ordering => std.bytes.cmp(a.0, b.0) })
+    let count = spots.len()
+    if q.limit != 0 { spots.truncate(size_of(q.limit)) }
+    if q.limit < 0 { spots.reverse() }
+    ([all[s.1].clone() for s in spots], count)
+}
+
+/// Reads `{"kind","where","find","sort","limit"}`.
+priv fn query_of(raw: std.json.Value) -> crypt.Query fails { Refused } {
+    let kind = veins.str_at(raw, "kind")
+    if !crypt.is_kind(kind) || HIDDEN.any({ h => h == kind }) { fail Refused { why: "there is no kind `$kind` to read" } }
+    let q = crypt.Query { kind: kind.clone(), find: crypt.words_of(veins.str_at(raw, "find")), limit: int_at(raw, "limit") }
+    let sort = veins.str_at(raw, "sort")
+    q.down = sort.starts_with("-")
+    q.sort = if q.down { sort[1..sort.len()].clone() } else { sort }
+    let where = veins.at(raw, "where")
+    if where.len() > 12 { fail Refused { why: "that is too much in `where`" } }
+    for f in veins.keys(where) {
+        let v = veins.at(where, f)
+        if v is .Object { .. } { fail Refused { why: "`where` compares `$f` with a value or a list of values" } }
+        q.where.push((f.clone(), if v is .List { .. } { listed(v) } else { [v] }))
+    }
+    q
+}
+
+/// A row as others may have it: without fields that begin with `_`.
+priv fn outward(v: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    let hidden = false
+    for i in 0..keys.len() { if keys.get(i).starts_with("_") { hidden = true } }
+    if !hidden { return v.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() { if !keys.get(i).starts_with("_") { o.push(keys.get(i), values.get(i).clone()) } }
+    o.finish()
+}
+
+/// A stored record as a row of its kind.
+priv fn row_of(kind: str, body: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if kind == "messages" { return outward(with_tail(body.clone())?) }
+    if kind != "chats" { return outward(body) }
+    let page = veins.str_at(body, "page")
+    if page.len() == 0 { return outward(body) }
+    outward(crypt.set_field(body, "page_title", text(title_at(path_of(page)?)?)))
+}
