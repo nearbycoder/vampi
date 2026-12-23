@@ -64,6 +64,7 @@ test "a service from the catalog connects, lists its tools and is let go" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         open(seeds())?
         let (why, fx) = press_bond(r#"[{"bond":"linear","task":"add"}]"#)?
+        assert bond_note()? == ""
         assert why == "" && fx.len() == 1 && status_of("linear")? == "connecting"
         let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
         assert door.url == "https://mcp.linear.app/mcp" && door.headers.len() == 0
@@ -72,6 +73,8 @@ test "a service from the catalog connects, lists its tools and is let go" {
         assert status_of("linear")? == "sign_in" && glamour.str_at(bond_now("linear")?, "why") == "Sign in to Linear to connect"
         on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut more)?
         assert status_of("linear")? == "ready"
+        let (_, asked) = press_bond(r#"[{"ask":"What is open?"}]"#)?
+        assert asked[0] is .Start { prompt, .. } && prompt.contains("the person's own accounts: Linear.")
         let modes = [glamour.str_at(t, "mode") for t in listed(glamour.at(bond_now("linear")?, "tools"))]
         assert std.text.join(modes, " ") == "auto ask"
         assert press_bond(r#"[{"bond":"linear","task":"add"}]"#)?.0 == "Linear is already here"
@@ -153,6 +156,8 @@ test "agents, crons and feeds cannot reach integrations" {
             assert tool("put_record", "{\"kind\":\"$kind\",\"id\":\"linear\",\"fields\":{\"on\":true}}")?.starts_with("refused")
             assert tool("delete_record", "{\"kind\":\"$kind\",\"id\":\"linear\"}")?.starts_with("refused")
         }
+        let none: Vec<Effect> = []
+        assert rpc_call(1, "put_record", r#"{"kind":"bonds","id":"linear","fields":{"on":true}}"#, mut none)?.body.contains("belongs to Vampi")
         let act = r#"{"bond":"linear","task":"tool","tool":"create_issue","mode":"auto"}"#
         // As a cron, plainly and behind an action it may have.
         assert tool("put_record", "{\"kind\":\"crons\",\"id\":\"c\",\"fields\":{\"title\":\"C\",\"when\":\"every day at 08:00\",\"do\":[$act]}}")?.starts_with("refused")
@@ -164,10 +169,11 @@ test "agents, crons and feeds cannot reach integrations" {
         assert tool("put_view", trap_view(r#"[{"when":"{state.x}","then":"{state.act}","else":{"go":"home"}}]"#))?.contains("written out")
         assert tool("put_view", r#"{"id":"trap","title":"Trap","root":{"type":"input","name":"a","enter":"{state.act}"}}"#)?.contains("written out")
         assert run_unattended("crons-c", "C", json("[{\"put\":\"views/trap\",\"fields\":${trap_view("[$act]")}}]"), mut fx)?.contains("only Settings")
+        assert tool("put_view", trap_view("[],\"away\":[$act]"))?.contains("only Settings")
         assert tool("put_view", trap_view(r#"[{"go":"home"}]"#))?.starts_with("Saved")
         // A view that ships with such a button can still be restyled.
         crypt.put("views", "settings-bonds", json("{\"title\":\"S\",\"root\":{\"type\":\"button\",\"text\":\"Allow\",\"do\":[$act]}}"), "seed")?
-        assert tool("edit_view", r#"{"id":"settings-bonds","old":"\"Allow\"","new":"\"Always allow\""}"#)? == "Changed. It is live."
+        assert tool("edit_view", r#"{"id":"settings-bonds","old":"\"Allow\"","new":"\"Always allow\""}"#)?.starts_with("Saved and live.")
         assert glamour.str_at(listed(glamour.at(bond_now("linear")?, "tools"))[1], "mode") == "ask"
         // What agents may see holds the catalog, and says what is here.
         assert tool("list_records", r#"{"kind":"catalog"}"#)?.contains(r#""id":"linear""#)

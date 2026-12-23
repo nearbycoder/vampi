@@ -1,0 +1,158 @@
+/// Installing and updating with fake programs: a `curl` that hands out an install script, and an
+/// `agy` that the script puts in place. Nothing here reaches the network or the real home folder.
+namespace harness
+
+/// The start of a fake `curl`. A look at the newest version asks for `manifests/`.
+priv const CURL: str = r#"#!/bin/sh
+case "$*" in *manifests/*) echo '{"version":"2.0.0"}'; exit;; esac
+"#
+
+/// An install script that puts a program of version 1.0.0 in place.
+priv const GOOD: str = r#"cat <<'END'
+echo '⠋ Downloading release package...'
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\necho agy v1.0.0\n' > "$HOME/.local/bin/agy"
+chmod +x "$HOME/.local/bin/agy"
+echo 'Extracting binary from archive...'
+sleep 0.3
+END
+"#
+
+/// An install script that never ends, and says so in files when it starts and when it is asked to end.
+priv const ENDLESS: str = r#"cat <<'END'
+trap 'echo tidied > "$HOME/tidied"; exit 143' TERM
+sleep 300 &
+echo $! > "$HOME/pid"
+touch "$HOME/started"
+wait
+END
+"#
+
+/// An `agy` whose version is in a file that `agy update` may change.
+priv const AGY: str = r#"#!/bin/sh
+v=$(cat "$HOME/v" 2>/dev/null || echo 1.9.0)
+if [ "$1" = update ]; then UPDATE; else echo "$v"; fi
+"#
+
+/// Runs one chore about Antigravity in a home folder of its own, with these scripts as its `curl`
+/// and `agy` (blank for none), and returns its news, one line each. `stop` cancels it once the
+/// script has made the file `started`. The last line then says whether that script tidied up, and
+/// whether anything it started still runs.
+priv fn staged(task: str, curl: str, agy: str, stop: bool = false) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("vampi-install")?
+    defer std.r#test.TempDir.close(move dir)?
+    let home = dir.path()
+    std.sys.Fs.make_dir_all("$home/bin")?
+    if !curl.is_empty() { program("$home/bin", "curl", "$CURL$curl")? }
+    if !agy.is_empty() { program("$home/.local/bin", "agy", agy)? }
+    let path = if curl.is_empty() { "$home/bin" } else { "$home/bin:/usr/bin:/bin" }
+    let env = std.sys.EnvMap.from([("PATH", path), ("HOME", home.clone())]) ?? std.sys.EnvMap.empty()
+    let control = provide { std.sys.Env.Fixed(env) } { Control.new() }
+    let ch: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    let sink = ch.sink()
+    let c = Chore { agent: "antigravity", task: task.clone() }
+    if stop { chore_and_stop(c, sink, control, "$home/started") } else { chore(c, sink, control) }
+    std.sync.Sink.release(move sink)
+    Control.release(move control)
+    let out = [n.fields.encode() for n in std.sync.Channel.into_vec(move ch)]
+    if stop {
+        let look = std.sys.command("/bin/sh")
+        // One that was killed still counts for a moment, until the system has collected it.
+        look.args = ["-c", r#"cat tidied; p=$(cat pid); for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || exit; sleep 0.5; done; echo alive"#]
+        look.cwd = home.clone()
+        out.push(std.sys.Process.run_status(look)?.stdout.replace("\n", " ").trim())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn program(dir: str, name: str, script: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/$name", script)?
+    let cmd = std.sys.command("/bin/chmod")
+    cmd.args = ["755", "$dir/$name"]
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
+/// The control is a parameter because a thread may borrow only a whole one.
+priv fn chore_and_stop(c: Chore, sink: std.sync.Sink<News>, control: Control, mark: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let t = fork { stop_at(control, mark) }
+        chore(c, sink, control)
+        std.tasks.Task.join_ok(move t)
+    }
+}
+
+priv fn stop_at(control: Control, mark: str) needs { std.sys.Fs, std.sys.Clock } {
+    for _i in 0..1000 {
+        if std.sys.Fs.exists(mark) ?? false { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    control.stop(chore_name("antigravity"))
+}
+
+test "an install tells its steps and ends with a program that answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = staged("install", GOOD, "")?
+        assert said.contains(r#"{"step":"Downloading"}"#) && said.contains(r#"{"step":"Installing"}"#)
+        assert said.ends_with(r#"{"task":"","step":"","trouble":"","status":"ready","version":"1.0.0"}"#)
+    }
+}
+
+test "an installer that fails says why in plain words, and never counts as done" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert staged("install", "", "")?.contains("needs `curl`")
+        assert staged("install", "echo 'curl: (6) Could not resolve host: antigravity.google' >&2; exit 6", "")?.contains("could not be reached")
+        assert staged("install", r#"echo "echo 'tar: write error: No space left on device'; exit 1""#, "")?.contains("disk is full")
+        let said = staged("install", r#"echo "echo 'Fatal: Unsupported architecture: riscv64'; echo Bye; exit 1""#, "")?
+        assert said.contains("It said: Fatal: Unsupported architecture: riscv64") && !said.contains("ready")
+        // Exit code 0, but nothing was installed.
+        assert staged("install", "echo 'echo All done'", "")?.contains("It said: All done")
+        assert staged("install", GOOD.replace("echo agy v1.0.0", "exit 3"), "")?.contains("but does not start")
+    }
+}
+
+test "a cancel ends everything the installer started and lets it tidy up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let began = std.sys.Clock.now()
+        let said = staged("install", ENDLESS, "", true)?
+        let lines = said.lines()
+        assert lines[lines.len() - 2] == r#"{"task":"","step":"","trouble":""}"#
+        assert lines[lines.len() - 1] == "tidied"
+        assert std.sys.Clock.now() - began < 30_000_000_000
+    }
+}
+
+test "an update runs the vendor's updater and says when that changed nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert staged("update", GOOD, AGY.replace("UPDATE", r#"echo 2.0.0 > "$HOME/v""#))?.ends_with(r#""trouble":"","status":"ready","version":"2.0.0"}"#)
+        assert staged("update", GOOD, AGY.replace("UPDATE", "echo Use your package manager"))?.contains("made no change. It said: Use your package manager")
+        let failed = staged("update", GOOD, AGY.replace("UPDATE", "echo 'error: no permission' >&2; exit 1"))?
+        assert failed.contains("It said: error: no permission") && failed.contains(r#""status":"ready","version":"1.9.0""#)
+        assert staged("update", GOOD, "")?.contains("is not installed")
+    }
+}
+
+test "a look says what is there, then what is newest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = staged("look", "exit 22", AGY)?
+        assert said.contains(r#"{"name":"Antigravity","status":"ready","how":"curl -fsSL https://antigravity.google/cli/install.sh | bash""#)
+        assert said.contains(r#""version":"1.9.0"}"#) && said.ends_with("{}\n{\"latest\":\"2.0.0\"}")
+        assert staged("look", "exit 22", AGY.replace("else echo", "else exit 4; echo"))?.contains("but does not start")
+        // Someone ahead of the newest version has nothing to update to.
+        assert staged("look", "exit 22", AGY.replace("1.9.0", "2.1.0-beta"))?.contains(r#"{"latest":"2.1.0-beta"}"#)
+    }
+}
+
+test "steps and reasons come out of messy output" {
+    assert step_in("Installing opencode version: 2.6.7\n\r#### 5.0%\r######   45.2%") == "Downloading, 45%"
+    assert step_in("\x1b[31mhello\x1b[0m") == ""
+    assert shown_lines("\x1b[31mhello\x1b[0m\r\n\x1b[2K there ") == ["hello", "there"]
+    assert reason_in("Error: no luck\nTry `claude doctor`") == "Error: no luck"
+}
+
+test "only a real version counts as the newest" {
+    assert newest_in(" 2.1.356\n") == "2.1.356"
+    assert newest_in(r#"{"channel":"latest","version":"2.6.7"}"#) == "2.6.7"
+    assert newest_in("<!doctype html>") == "" && newest_in("{}") == "" && newest_in("") == ""
+    assert is_older("1.9.0", "1.10.0") && !is_older("1.10.0", "1.9.0") && !is_older("1.9.0", "1.9.0") && !is_older("", "1.0.0")
+}

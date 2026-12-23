@@ -50,18 +50,6 @@ test "Claude Code signed out fails in its own words" {
     assert !said.contains("text ")
 }
 
-test "Codex: messages are separate paragraphs and only real tools show" {
-    let said = heard("codex", CODEX_TURN)
-    assert said.contains("list the available tool names.;tool ping running;tool ping done;text \n\n;text apply_patch")
-    assert said.ends_with("ok;done;")
-}
-
-test "Codex refusing a model fails once, in its own words" {
-    let said = heard("codex", CODEX_REFUSED)
-    assert said.split("failed").len() == 2
-    assert said.ends_with("failed The 'no-such-model' model is not supported when using Codex with a ChatGPT account.;")
-}
-
 test "an error wrapped as JSON text is unwrapped" {
     assert words(r#"{"type":"error","status":429,"error":{"message":"You've hit your usage limit."}}"#) == "You've hit your usage limit."
     assert words("plain words") == "plain words"
@@ -72,7 +60,7 @@ test "Antigravity: the question reaches the person and their answer goes back" {
     j.model = "gemini-helium"
     j.system = "be kind"
     let (a, said) = play(j, ANTIGRAVITY_TURN)
-    assert said.starts_with("session id-1;tool ping running;ask askx1 Run mcp_vampi_ping 2;tool ping done;text pong")
+    assert said.starts_with("session id-1;tool ping running;ask askx1 Use ping 2;tool ping done = pong;text pong")
     assert said.ends_with("done;")
     acp_answer(mut a, "askx1", "allow")
     assert a.out.len() == 5
@@ -89,7 +77,7 @@ test "OpenCode: a tool, then text; system words travel in the first prompt" {
     j.model = "openai/gpt-5.6-luna"
     j.system = "be kind"
     let (a, said) = play(j, OPENCODE_TURN)
-    assert said == "session id-1;tool ping running;tool ping done;text functions;text .vampi_ping\n;text multi_tool_use.parallel\nok;done;"
+    assert said == "session id-1;tool ping running;tool ping done = pong;text functions;text .vampi_ping\n;text multi_tool_use.parallel\nok;done;"
     assert a.out[3].contains(r#""prompt":[{"type":"text","text":"be kind"},{"type":"text","text":"hello"}]"#)
 }
 
@@ -102,7 +90,7 @@ test "OpenCode at its limit fails in its own words" {
 
 test "a resumed session keeps its id, and a cancelled turn is done" {
     let j = job("opencode")
-    j.model = "openai/gpt-5.6-luna"
+    j.model = "opencode/deepseek-v4.1-flash-free"
     j.session = "ses1"
     let (a, said) = play(j, OPENCODE_CANCEL)
     assert said == "session ses1;done;"
@@ -113,7 +101,7 @@ test "a model the agent does not offer is named, not swapped" {
     let j = job("opencode")
     j.model = "nope"
     let (_, said) = play(j, OPENCODE_TURN)
-    assert said == "session id-1;failed opencode offers no model named nope;"
+    assert said == "session id-1;failed OpenCode no longer offers the model nope. Choose another model.;"
 }
 
 test "history an agent replays while loading is not this turn's text" {
@@ -154,10 +142,8 @@ test "no command line holds the token, and settings keep their quotes" {
         let line = std.text.join(arguments(j), "\u{1f}")
         assert !line.contains("secret")
         if name == "claude" { assert line.contains(r#""Authorization":"Bearer ${VAMPI_MCP_TOKEN}""#) }
-        if name == "codex" {
-            assert line.contains(r#"developer_instructions="say \"hi\"\nthen stop""#)
-            assert line.starts_with("exec\u{1f}resume\u{1f}") && line.ends_with("\u{1f}old\u{1f}-")
-        }
+        // Codex hears about the chat over stdin.
+        if name == "codex" { assert line.starts_with("app-server\u{1f}") && !line.contains("say") }
     }
 }
 
@@ -220,13 +206,6 @@ priv fn stage(agent: str, program: str, script: str, stop: bool) -> str needs { 
     Control.release(move control)
     let all = [e.1.clone() for e in std.sync.Channel.into_vec(move events)]
     told(all)
-}
-
-test "a run gives the token by environment and the prompt by stdin" {
-    provide { std.sys.Host } {
-        let said = stage("codex", "codex", r#"read p; echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$p $VAMPI_MCP_TOKEN\"}}"; echo '{"type":"turn.completed"}'; echo '{"type":"turn.failed"}'"#, false)?
-        assert said == "text hello secret;done;"
-    }
 }
 
 test "an agent that dies is one failure with its last words" {

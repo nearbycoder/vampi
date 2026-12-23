@@ -1,4 +1,5 @@
-/// `harness-probe` lists the agents found here. `harness-probe AGENT CWD PROMPT` runs a turn.
+/// `harness-probe` lists the agents found here, and `harness-probe codex` the models Codex offers.
+/// `harness-probe AGENT CWD PROMPT [PROMPT]..` runs a turn for each prompt, on one open program.
 /// Settings come from the environment: `PROBE_MODEL`, `PROBE_SESSION`, `PROBE_SYSTEM`,
 /// `PROBE_MCP_URL`, `PROBE_MCP_TOKEN` and `PROBE_STOP_MS` (stop after this long). When the agent
 /// asks something, type the id of an option; an empty line stops the run.
@@ -29,9 +30,47 @@ priv fn typed() -> str needs { std.sys.Stdio } {
     (b.to_str() ?? "").trim()
 }
 
+/// Runs one turn and prints it. `false` when it failed. The next one continues its session.
+priv fn turn(mut job: harness.Job, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control, stop_ms: u64) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let session = job.session.clone()
+    let good = false
+    scope {
+        let task = fork { work(job, events, control) }
+        let start = std.sys.Clock.now()
+        loop {
+            match events.recv_timeout(50_000_000) {
+                .Ok((_, e)) => {
+                    print("${(std.sys.Clock.now() - start) / 1_000_000}ms ${show(e)}")
+                    if e is .Ask { id, title: _, options: _ } { if !control.answer(id, typed()) { control.stop("probe") } }
+                    if e is .Session { id } { session = id.clone() }
+                    if e is .Done { good = true }
+                    if e is .Done || e is .Failed { message: _ } { break }
+                }
+                .Err(_) => {}
+            }
+            if stop_ms > 0 && (std.sys.Clock.now() - start) / 1_000_000 > stop_ms { control.stop("probe") }
+        }
+        std.tasks.Task.join_ok(move task)
+    }
+    job.session = session
+    good
+}
+
+priv fn work(job: harness.Job, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let sink = events.sink()
+    let theirs = control.share()
+    harness.run(job, sink, theirs)
+    std.sync.Sink.release(move sink)
+    harness.Control.release(move theirs)
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
+        if args.len() == 1 && args[0] == "codex" {
+            for m in harness.codex_models() { print("${m.id}\t${m.name}\t${std.text.join(m.efforts, ",")}\t${m.effort}\t${m.about}") }
+            return 0
+        }
         if args.len() < 3 {
             for f in harness.detect() { print("${f.agent}\t${f.name}\t${f.version}\t${f.path}") }
             return 0
@@ -44,30 +83,14 @@ pub fn main() -> u8 {
         let stop_ms = std.num.parse_u64(setting("PROBE_STOP_MS")) ?? 0
         let control = harness.Control.new()
         let events: std.sync.Channel<(str, harness.Event)> = std.sync.Channel.unbounded()
+        // The last sink to go closes the channel, so one stays for the turns to come.
+        let open = events.sink()
         let failed = false
-        scope {
-            let task = fork {
-                let sink = events.sink()
-                let theirs = control.share()
-                harness.run(job, sink, theirs)
-                std.sync.Sink.release(move sink)
-                harness.Control.release(move theirs)
-            }
-            let start = std.sys.Clock.now()
-            loop {
-                match events.recv_timeout(50_000_000) {
-                    .Ok((_, e)) => {
-                        print("${(std.sys.Clock.now() - start) / 1_000_000}ms ${show(e)}")
-                        if e is .Ask { id, title: _, options: _ } { if !control.answer(id, typed()) { control.stop("probe") } }
-                        if e is .Failed { message: _ } { failed = true }
-                        if e is .Done || e is .Failed { message: _ } { break }
-                    }
-                    .Err(_) => {}
-                }
-                if stop_ms > 0 && (std.sys.Clock.now() - start) / 1_000_000 > stop_ms { control.stop("probe") }
-            }
-            std.tasks.Task.join_ok(move task)
+        for i in 2..args.len() {
+            job.prompt = args[i].clone()
+            if !turn(mut job, events, control, stop_ms) { failed = true }
         }
+        std.sync.Sink.release(move open)
         std.sync.Channel.release(move events)
         harness.Control.release(move control)
         if failed { 1 } else { 0 }

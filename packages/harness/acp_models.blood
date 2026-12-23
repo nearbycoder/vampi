@@ -1,0 +1,81 @@
+/// Which models Antigravity and OpenCode offer, read from each program's own list. Neither read
+/// starts a session, but both can take several seconds, so call this in the background.
+namespace harness
+
+/// The models of `antigravity` or `opencode`, in the vendor's order. Empty when the program is
+/// missing, signed out or does not answer.
+priv fn acp_models(agent: str) -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if agent == "antigravity" { return antigravity_models(printed("agy", ["models"])) }
+    // OpenCode answers with an empty or partial list while it is still loading its providers.
+    let last = ""
+    for _ in 0..8 {
+        let now = printed("opencode", ["api", "model.list"])
+        let settled = now == last
+        last = now
+        if settled && !opencode_models(last, "").is_empty() { break }
+    }
+    opencode_models(last, printed("opencode", ["api", "provider.list"]))
+}
+
+priv fn printed(program: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(path) = locate(program) else { return "" }
+    let cmd = std.sys.command(path)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 20_000_000_000
+    try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => "" }
+}
+
+/// Reads `agy models`: an id, a tab and a name on each line. It lists a model once per effort,
+/// as `gemini-4-neon-high`, `Gemini Neon (High)`. Those become one model, `gemini-4-neon`, which is
+/// also the name the agent's protocol uses.
+priv fn antigravity_models(printed: str) -> Vec<Model> {
+    let out: Vec<Model> = []
+    for line in printed.lines() {
+        let parts = line.split("\t")
+        if parts.len() < 2 { continue }
+        let id = parts[0].trim()
+        let name = parts[1].trim()
+        let effort = ""
+        for e in EFFORTS {
+            let tail = " (${label(e)})"
+            if id.ends_with("-$e") && name.ends_with(tail) {
+                effort = e.clone()
+                id = id[0..id.len() - e.len() - 1].clone()
+                name = name[0..name.len() - tail.len()].clone()
+                break
+            }
+        }
+        let at = out.len()
+        for i in 0..out.len() { if out[i].id == id { at = i } }
+        if at == out.len() { out.push(Model { id, name, about: "", efforts: [], effort: "" }) }
+        if !effort.is_empty() { out[at].efforts.push(effort) }
+    }
+    // They come in no order: high, xhigh, medium, low.
+    for m in mut out { m.efforts = [e.clone() for e in EFFORTS if m.efforts.contains(e)] }
+    out
+}
+
+/// Efforts as Antigravity names them, least first.
+priv const EFFORTS: [str; 6] = ["none", "low", "medium", "high", "xhigh", "max"]
+
+priv fn label(effort: str) -> str {
+    match effort { "none" => "None", "low" => "Low", "medium" => "Medium", "high" => "High", "xhigh" => "XHigh", _ => "Max" }
+}
+
+/// Reads OpenCode's `model.list` and `provider.list`. Its order is newest first.
+priv fn opencode_models(models: str, providers: str) -> Vec<Model> {
+    let names = list(std.json.Value.parse(providers) ?? std.json.Value.Null, "data")
+    let out: Vec<Model> = []
+    for m in list(std.json.Value.parse(models) ?? std.json.Value.Null, "data") {
+        // Vampi reaches a model only through tools.
+        if !truth(m, "enabled") || text(m, "status") == "deprecated" || !truth(field(m, "capabilities"), "tools") { continue }
+        let from = text(m, "providerID")
+        let about = from.clone()
+        for p in names { if text(p, "id") == from { about = text(p, "name") } }
+        out.push(Model {
+            id: "$from/${text(m, "id")}", name: text(m, "name"), about,
+            efforts: [text(v, "id") for v in list(m, "variants")], effort: text(field(m, "experimental"), "defaultVariant"),
+        })
+    }
+    out
+}
