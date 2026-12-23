@@ -64,7 +64,7 @@ device can hold several servers and switch between them from the name at the top
 
 GitHub builds the Linux, macOS and Windows apps when their code changes on `main`. Signed in to
 GitHub, you find them at the end of each [desktop run](https://github.com/nearbycoder/vampi/actions/workflows/desktop.yml?query=branch%3Amain+is%3Asuccess).
-The macOS app is not signed by Apple yet, so the first time, allow it in System Settings → Privacy & Security.
+The macOS app is signed and checked by Apple, so it opens like any other.
 
 `scripts/test.sh` runs every test.
 
