@@ -1,6 +1,6 @@
 // All of Vampi is one outline. Every line has a number, folds and unfolds, and a page opens inside its own line.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -19,7 +19,6 @@ export const style = {
 }
 const MARKED = '#fff0a3', STEP = 26, NUM = 46
 const SECTIONS = [['agents', 'Agents'], ['integrations', 'Integrations'], ['automations', 'Automations'], ['safety', 'Safety'], ['look', 'Look'], ['devices', 'Devices'], ['data', 'Data'], ['about', 'About']]
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The lines there are: { id, n, title, note, end, go, kids }. `open` is the path to what is on screen.
 function useOutline(frame) {
@@ -92,8 +91,8 @@ export function WideFrame({ frame }) {
   const o = useOutline(frame), { group, kid, here } = o, W = screen.width, H = screen.height, row = 25, at = o.list.indexOf(group), less = frame.slim
   const before = less ? [] : o.list.slice(0, at), after = less ? [] : o.list.slice(at + 1), kids = kid ? group.kids.filter(k => k !== kid) : [], shown = !less && kids.length > 0 && o.unfolded.more
   const left = NUM + here.deep * STEP + (here.deep ? 18 : 9), dock = frame.docked ? Math.min(400, W * 0.4) : 0, w = W - left - 10, lines = 1 + (kid ? 1 : 0) + before.length + after.length + (kids.length && !less ? 1 : 0)
-  const high = useRoom(frame, H - 42 - lines * row - 20), i = kid ? group.kids.indexOf(kid) : 0, step = by => kid && group.kids[(i + by + group.kids.length) % group.kids.length].go()
-  useKey('mod+b', () => {}); useKey('mod+up', () => step(-1)); useKey('mod+down', () => step(1))
+  const high = frame.room(H - 42 - lines * row - 20), i = kid ? group.kids.indexOf(kid) : 0, step = by => kid && group.kids[(i + by + group.kids.length) % group.kids.length].go()
+  useCommands(frame, [{ id: 'side', title: less ? 'Show the lines around the page' : 'Hide the lines around the page', icon: 'list', keys: 'mod+b', also: 'toggle outline navigation', run: () => frame.fold(!less) }, ...(kid ? [{ id: 'up', title: 'The line before', icon: 'arrow-up', keys: 'mod+up', run: () => step(-1) }, { id: 'down', title: 'The next line', icon: 'arrow-down', keys: 'mod+down', run: () => step(1) }] : [])])
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">
       <Root frame={frame} o={o} h={42} />
@@ -123,7 +122,7 @@ export function WideFrame({ frame }) {
 
 // On a phone the page's own line stands over it, and the rest of the outline folds into one line under it.
 export function PhoneFrame({ frame }) {
-  const o = useOutline(frame), W = screen.width, high = useRoom(frame, screen.height - 48 - 48 - 52)
+  const o = useOutline(frame), W = screen.width, high = frame.room(screen.height - 48 - 48 - 52)
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">
       <Root frame={frame} o={o} h={48} />

@@ -1,6 +1,6 @@
 // A hand of cards. The open one lies in front; the others show their edges on both sides, and one press or a swipe turns to them.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -32,7 +32,7 @@ function useDeck(frame) {
 
 export function WideFrame({ frame }) {
   const d = useDeck(frame), here = useRecord('session', 'this'), W = screen.width, H = screen.height, n = d.cards.length, room = W - 28, front = Math.min(room - (n - 1) * 26, frame.slim ? room - (n - 1) * 26 : Math.max(room * 0.66, room - (n - 1) * 58)), edge = Math.floor((room - front) / (n - 1)), top = 62, high = H - top - 14, dock = frame.docked ? Math.min(400, front * 0.44) : 0
-  useKey('mod+left', () => d.turn(-1)); useKey('mod+right', () => d.turn(1))
+  useCommands(frame, [{ id: 'side', title: frame.slim ? 'Fan the cards out' : 'Push the cards together' }, { id: 'left', title: 'The card before', icon: 'arrow-left', keys: 'mod+left', run: () => d.turn(-1) }, { id: 'right', title: 'The next card', icon: 'arrow-right', keys: 'mod+right', run: () => d.turn(1) }])
   return (
     <Stack w="fill" h="fill" bg={CLOTH}>
       <Row w="fill" h={top} gap={8} pad={[18, 0]}>

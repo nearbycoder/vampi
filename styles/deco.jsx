@@ -1,6 +1,6 @@
 // Black, brass and one green enamel. Everything stands on an axis: the name in the middle, what there is on both sides of it.
 import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -74,6 +74,7 @@ function Name({ frame, w, h }) {
   return <Stack w={w} h={h}><Row w={w} h={h} gap={11} justify="center" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={18} /><Caps size={27} track={6} weight={400} maxW={w - 60}>{here?.env_name ?? 'Vampi'}</Caps>{here && here.link !== 'online' && <Gem size={9} color="warn" />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names of the pages` }])
   const { pages, waits, busy, asks } = usePlaces(), W = screen.width, dock = frame.docked ? Math.min(400, Math.round(W * 0.34)) : 0, w = W - 40 - (dock ? dock + 14 : 0), high = 70, name = 250, tight = W < 1000
   const go = (id, title, mark) => <Wing title={title} on={frame.at === id} mark={mark} onPress={() => frame.go(id, {})} />, room = pages.reduce((n, p) => n + p.title.length * 9.4 + 46, 0) < W - 60
   const strip = pages.map((p, i) => <Fragment key={p.id}>{i > 0 && <Gem size={6} color="line" />}<Row h={36} gap={6} pad={[14, 0]} label={p.title} onPress={() => frame.go(p.id)}><Caps size={15} track={1.2} color={frame.at === p.id ? 'accent' : p.broken ? 'bad' : 'muted'} hover={{ color: 'text' }}>{p.title}</Caps></Row></Fragment>)

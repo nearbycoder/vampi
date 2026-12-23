@@ -1,6 +1,6 @@
 // One warm clay. Things you press stand up from it, things you fill are pressed into it, and nothing has a line round it.
 import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -63,6 +63,7 @@ function Stone({ icon, title, on, mark, slim, size = 44, onPress }) {
   return <Row w="fill" h={size + 8} gap={13} pad={[4, 0]} radius={99} bg={on ? { from: 'line', to: 'raised', angle: 165 } : undefined} hover={on ? undefined : { bg: 'raised' }} label={title} onPress={onPress}>{mound}<Text weight={on ? 800 : 600} size={15} lines={1} grow>{title}</Text></Row>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, slim = frame.slim, side = slim ? 84 : 250, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - side - 18 - (dock ? dock + 18 : 0), size = Math.max(32, Math.min(44, Math.floor((H - 190) / (pages.length + 5)) - 10))
   const stone = (id, icon, title, mark) => <Stone key={id} icon={icon} title={title} mark={mark} slim={slim} size={size} on={frame.at === id} onPress={() => frame.go(id, {})} />
   return (

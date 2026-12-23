@@ -1,6 +1,6 @@
 // Night behind glass: deep fields of colour far off, thin lit edges, and a bar of light at the foot that holds every place.
 import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -55,6 +55,7 @@ function Light({ icon, title, on, mark, name, onPress }) {
   return <Row h={42} minW={42} gap={9} justify="center" pad={[on || name ? 14 : 0, 0]} radius={99} bg={on ? '#ffffff26' : undefined} border={on ? '#ffffff55' : '#ffffff00'} hover={{ bg: '#ffffff1f' }} motion="spring" label={title} tip={title} onPress={onPress}><Stack w={20} h={20} align="center" justify="center"><Icon name={icon} size={18} color={on ? '#7df0dc' : WHITE} />{mark && <Col x={15} y={-2} w={8} h={8} radius={4} bg={mark} shadow={{ y: 0, blur: 8, color: mark }} />}</Stack>{(on || name) && <Text size={14} weight={500} lines={1} color={WHITE}>{title}</Text>}</Row>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - 28 - (dock ? dock + 12 : 0), foot = 72
   // Names stand beside the signs while there is room for all of them.
   const named = !frame.slim && 760 + pages.reduce((n, p) => n + p.title.length * 8 + 60, 0) < W, place = (id, icon, title, mark) => <Light key={id} icon={icon} title={title} on={frame.at === id} mark={mark} name={named} onPress={() => frame.go(id, {})} />, bar = <Col w={1} h={24} bg="#ffffff40" />

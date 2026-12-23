@@ -1,6 +1,6 @@
 // An endless plane. Pages, chats and places lie on it as cards; the open one is the card you stand close to, and its neighbours look in at the edges.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -38,8 +38,6 @@ function usePlane(frame) {
   return { cards: all, cur, asks, waits, pathOf, tidy: Object.keys(moved).length ? () => setMoved({}) : null, move: (c, x, y) => setMoved({ ...moved, [c.id]: { x: Math.round(x), y: Math.round(y) } }), open: c => (c.chat ? frame.go('chat', { chat: c.chat.id }) : c.id === at ? frame.setBrowse(false) : frame.go(c.id)) }
 }
 
-// How high the page may be: a number while nothing stands above or below it, so that it is composed for exactly that room.
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 function Dots({ w, h, x, y }) {
   const step = 26, ox = ((x % step) + step) % step, oy = ((y % step) + step) % step
@@ -91,14 +89,15 @@ function Plane({ frame }) {
   const z = ZOOMS[zoom], xs = cards.map(c => c.x), ys = cards.map(c => c.y), whole = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
   const v = look ?? ((Math.max(...xs) - Math.min(...xs) + CARD) * z < W ? whole : { x: cur.x + (phone ? 143 : 120), y: phone ? whole.y : cur.y + 120 }), at = c => ({ x: W / 2 + (c.x - v.x) * z, y: (H - 40) / 2 + (c.y - v.y) * z })
   const mx = phone ? 12 : 74, top = phone ? 12 : 40, foot = phone ? 70 : 68, sw = W - mx * 2, sh = H - top - (frame.bar && phone ? 8 : foot), dock = frame.docked ? Math.min(400, sw * 0.42) : 0
-  const high = useRoom(frame, sh - (phone ? 48 : 42))
+  const high = frame.room(sh - (phone ? 48 : 42))
   const near = c => { const dx = c.x - cur.x, dy = c.y - cur.y, push = (d, room, wide) => d + Math.sign(d) * Math.max(0, room / 2 - wide.b / 2) * Math.min(1, Math.abs(d) / ((wide.a + wide.b) / 2)); return { x: W / 2 + push(dx, sw, { a: c.w, b: cur.w }) + pan.x, y: top + sh / 2 + push(dy, sh, { a: c.h, b: cur.h }) + pan.y } }
   const slide = e => { if (e.phase === 'start') { setHeld(far ? v : pan); return } const from = held ?? (far ? v : pan); if (far) setLook({ x: from.x - e.dx / z, y: from.y - e.dy / z }); else setPan({ x: from.x + e.dx, y: from.y + e.dy }); if (e.phase === 'end') setHeld(null) }
   const carry = c => e => { if (e.phase === 'start') { setHeld({ x: c.x, y: c.y }); setLook(v); return } const from = held ?? c; plane.move(c, from.x + e.dx / z, from.y + e.dy / z); if (e.phase === 'end') setHeld(null) }
   // Keys, from afar: the arrows go to the next card that way, enter opens it.
   const chosen = cards.find(c => c.id === pick) ?? cur, step = (x, y) => { if (!far) return; const best = cards.filter(c => c !== chosen && (c.x - chosen.x) * x + (c.y - chosen.y) * y > 20).sort((a, b) => way(a) - way(b))[0]; function way(c) { const dx = c.x - chosen.x, dy = c.y - chosen.y; return Math.abs(dx) * (x ? 1 : 2.5) + Math.abs(dy) * (y ? 1 : 2.5) } if (best) { setPick(best.id); setLook({ x: best.x, y: best.y }) } }
   useKey('left', () => step(-1, 0)); useKey('right', () => step(1, 0)); useKey('up', () => step(0, -1)); useKey('down', () => step(0, 1))
-  useKey('enter', () => far && plane.open(chosen)); useKey('escape', () => far && frame.setBrowse(false)); useKey('mod+b', () => frame.setBrowse(!far))
+  useKey('enter', () => far && plane.open(chosen)); useKey('escape', () => far && frame.setBrowse(false))
+  useCommands(frame, [{ id: 'side', title: far ? 'Back to the page' : 'See all cards', icon: 'grid', keys: 'mod+b', also: 'overview zoom out canvas', run: () => frame.setBrowse(!far) }])
   const size = by => { if (!far) { if (by < 0) frame.setBrowse(true); return } if (by > 0 && zoom === 3) { plane.open(chosen); return } setLook(v); setZoom(Math.max(0, Math.min(3, zoom + by))) }
   const out = far ? 'Back to the open card' : 'Pages and chats on the plane'
   const envs = <Stack w="hug"><Row h={phone ? 44 : 34} gap={9} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={17} /><Text size={14} weight={600} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>

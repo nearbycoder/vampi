@@ -1,6 +1,6 @@
 // Brown, orange and cream. Five stripes run up beside the places, turn the corner and go on over the page.
 import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -57,6 +57,7 @@ function Place({ icon, title, on, mark, slim, h, onPress }) {
   return <Row w={slim ? 48 : 'fill'} h={h} gap={12} justify={slim ? 'center' : 'start'} pad={[slim ? 0 : 15, 0]} radius={99} bg={on ? GOLD : undefined} hover={on ? undefined : { bg: '#6b3417' }} label={title} tip={slim ? title : undefined} onPress={onPress}><Icon name={icon} size={18} stroke={2.4} color={on ? BROWN : GOLD} />{!slim && <Fat size={17} lines={1} grow color={on ? BROWN : CREAM}>{title}</Fat>}{mark && <Col w={10} h={10} radius={5} bg={on ? RUST : mark} />}</Row>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, slim = frame.slim, side = slim ? 72 : 224, b = 11, turn = 96, in_ = b * 4, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - side - in_ - dock, h = Math.max(32, Math.min(44, Math.floor((H - 170) / (pages.length + 6))))
   const place = (id, icon, title, mark) => <Place key={id} icon={icon} title={title} mark={mark} slim={slim} h={h} on={frame.at === id} onPress={() => frame.go(id, {})} />, tool = (icon, label, go) => <Stack w={46} h={44} radius={22} align="center" justify="center" hover={{ bg: '#6b3417' }} label={label} tip={label} onPress={go}><Icon name={icon} size={18} stroke={2.4} color={CREAM} /></Stack>
   return (

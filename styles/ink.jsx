@@ -30,7 +30,7 @@ export function Input({ icon, label, wide = true, w, grow, end, h, ...rest }) {
 export function Card({ children, onPress, hover, ...rest }) {
   return <Col w="fill" gap={10} pad={16} bg="surface" border="text" borderW={1.5} radius={C} onPress={onPress} hover={onPress ? hover ?? { bg: 'raised' } : hover} {...rest}>{children}</Col>
 }
-export function Check({ checked, onChange, children, label, off, ...rest }) {
+export function Check({ checked, onChange, children, label, round, off, ...rest }) {
   return <Row gap={11} minH={screen.narrow ? 42 : 28} opacity={off ? 0.6 : 1} label={label ?? (typeof children === 'string' ? children : 'Tick')} onPress={off ? undefined : () => onChange?.(!checked)} {...rest}>
     <Draw w={22} h={22}><Path d="M3 4L18 3L19 18L4 19Z" stroke="text" strokeW={1.6} />{checked && <Path d="M5 11L10 17Q14 7 21 1" stroke="bad" strokeW={2.8} />}</Draw>
     {children !== undefined && (typeof children === 'string' ? <Text strike={checked} color={checked ? 'muted' : 'text'}>{children}</Text> : children)}

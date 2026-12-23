@@ -1,3 +1,4 @@
+import { footRadius } from 'kit/layout'
 import { count, thousands } from 'kit/words'
 
 // Apps to start from: found by words or topic, shown as they are, opened to try, and kept as a page that is then one's own.
@@ -134,7 +135,7 @@ export function AppPanel({ app: a, onClose, onNext }) {
   useKey('left', () => onNext(-1)); useKey('right', () => onNext(1))
   return (
     <Layer dim place={phone ? 'bottom' : 'center'} onClose={onClose}>
-      <Scroll w={phone ? screen.width : wide} maxH={screen.height - (phone ? 40 : 32)} gap={20} pad={phone ? [20, 20, 28, 20] : 24} bg="surface" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" frost={28} enter="rise">
+      <Scroll w={phone ? screen.width : wide} maxH={screen.height - (phone ? 40 : 32)} gap={20} pad={phone ? [20, 20, 28, 20] : 24} bg="surface" border="line" borderW={s.line} radius={phone ? footRadius(s) : 'card'} shadow="pop" frost={28} enter="rise">
         <Row w="fill" gap={4}>
           <Col grow gap={2}><Text size="xl" font="title" weight={s.weights.title} lines={1}>{a.title}</Text><Text color="muted" lines={2}>{a.about}</Text></Col>
           {!phone && <><Button kind="quiet" icon="chevron-left" label="The one before" onPress={() => onNext(-1)} /><Button kind="quiet" icon="chevron-right" label="The next one" onPress={() => onNext(1)} /></>}

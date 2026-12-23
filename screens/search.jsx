@@ -19,7 +19,7 @@ export const samples = {
 }
 
 // What can be done from anywhere. `also` are other words to find it by, `keys` how it is done without searching.
-export const commandsOf = frame => [
+const common = frame => [
   { id: 'change', title: 'Change this page', icon: 'edit', keys: 'mod E', also: 'edit ask prompt', run: () => frame.setBar(true) },
   { id: 'select', title: 'Select things on this page', icon: 'target', keys: 'mod shift E', also: 'pick point', run: frame.select },
   { id: 'new-chat', title: 'New chat', icon: 'plus', keys: 'mod shift O', also: 'conversation agent', run: frame.newChat },
@@ -33,6 +33,13 @@ export const commandsOf = frame => [
   !frame.phone && { id: 'side', title: frame.slim ? 'Show the sidebar' : 'Hide the sidebar', icon: 'sidebar', keys: 'mod B', also: 'toggle navigation', run: () => frame.fold(!frame.slim) },
   !frame.phone && { id: 'keys', title: 'Keyboard shortcuts', icon: 'keyboard', keys: '?', also: 'help', run: () => frame.setOver('keys') },
 ].filter(Boolean)
+// `mod+shift+e` as `Kbd` writes it.
+const written = keys => keys?.split('+').map(k => (k.length === 1 ? k.toUpperCase() : k)).join(' ')
+// Those, and what the frame has of its own (`useCommands` of `screens/shell`).
+export const commandsOf = frame => { const own = (!frame.phone && frame.own) || []; 
+  const all = common(frame), rest = own.filter(o => o.title && !all.some(c => c.id === o.id))
+  return [...all.map(c => { const o = own.find(o => o.id === c.id); return !o ? c : o.title && { ...c, ...o, keys: written(o.keys) ?? c.keys } }).filter(Boolean), ...rest.map(c => ({ ...c, keys: written(c.keys) }))]
+}
 
 // 0 when it does not match; more for a beginning than for a middle.
 export const score = (words, title, also = '') => {
@@ -121,9 +128,8 @@ export function SearchRow({ row, on, onPress }) {
   )
 }
 
-export function ShortcutsLayer({ onClose }) {
-  const none = () => {}, frame = { phone: false, go: none }
-  const rows = [{ title: 'Search', keys: 'mod K' }, ...commandsOf(frame).filter(c => c.keys && c.id !== 'keys').map(c => ({ title: c.id === 'chat' ? 'Show or hide the chat' : c.id === 'side' ? 'Show or hide the sidebar' : c.title, keys: c.keys })), { title: 'Close what is on top', keys: 'esc' }, { title: 'Safe mode, if the screen breaks', keys: 'esc esc esc' }]
+export function ShortcutsLayer({ onClose, frame = { phone: false, go: () => {} } }) {
+  const rows = [{ title: 'Search', keys: 'mod K' }, ...commandsOf(frame).filter(c => c.keys && c.id !== 'keys').map(c => ({ title: c.id === 'chat' ? 'Show or hide the chat' : / the sidebar$/.test(c.title) ? 'Show or hide the sidebar' : c.title, keys: c.keys })), { title: 'Close what is on top', keys: 'esc' }, { title: 'Safe mode, if the screen breaks', keys: 'esc esc esc' }]
   return (
     <Dialog title="Keyboard shortcuts" onClose={onClose}>
       <Col w="fill" gap={0}>{rows.map(r => <Row key={r.title} w="fill" h={36} border="line" borders="b"><Text size="sm" grow>{r.title}</Text><Kbd>{r.keys}</Kbd></Row>)}</Col>

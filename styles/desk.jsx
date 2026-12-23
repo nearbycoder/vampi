@@ -1,6 +1,6 @@
 // A desktop: icons, a bar, and pages in windows that are moved, sized and put in front of each other.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -66,6 +66,7 @@ function Window({ frame, title, icon, x, y, w, h, front, menu, onFront, onDrag, 
 const place = (id, n, W, H, left) => id === 'chat' ? { id, x: W - 470, y: 118, w: 440, h: Math.min(660, H - 150) } : { id, x: left + n % 6 * 34, y: 26 + n % 6 * 30, w: Math.min(960, W - left - 100), h: Math.min(720, H - 100) }
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', keys: 'mod+b' }])
   const { pages, waits, busy, asks, pathOf } = usePlaces(), W = screen.width, H = screen.height - BAR, at = frame.at
   const list = [...FIXED.map(([id, icon, title]) => ({ id, icon, title })), ...pages], per = Math.max(1, Math.floor((H - 16) / 84)), left = 24 + Math.min(3, Math.ceil(list.length / per)) * 92
   const [wins, setWins] = useState(() => { const last = [...pages].sort((a, b) => (b.opened_ms ?? 0) - (a.opened_ms ?? 0)).find(p => p.id !== at); return [last && place(last.id, 0, W, H, left), at !== 'chat' && place('chat', 1, W, H, left)].filter(Boolean) })

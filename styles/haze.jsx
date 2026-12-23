@@ -47,7 +47,7 @@ export function Card({ children, onPress, hover, ...rest }) { return <Col w="fil
 export function Switch({ checked, onChange, children, label, off }) {
   return <Row gap={12} minH={screen.narrow ? 42 : 30} opacity={off ? 0.6 : 1} label={label ?? (typeof children === 'string' ? children : 'Switch')} onPress={off ? undefined : () => onChange?.(!checked)}><Stack w={54} h={30} radius={15} bg={checked ? 'accent' : '#6f87a3'} motion="smooth"><Col x={checked ? 25 : 3} y={3} w={26} h={24} radius={12} bg="#ffffff" shadow={LOW} motion="spring" /></Stack>{typeof children === 'string' ? <Text>{children}</Text> : children}</Row>
 }
-export function Check({ checked, onChange, children, label, off, ...rest }) {
+export function Check({ checked, onChange, children, label, round, off, ...rest }) {
   return <Row gap={12} minH={screen.narrow ? 42 : 30} opacity={off ? 0.6 : 1} label={label ?? (typeof children === 'string' ? children : 'Tick')} onPress={off ? undefined : () => onChange?.(!checked)} {...rest}><Stack w={24} h={24} radius={12} bg={checked ? 'accent' : '#ffffff'} border={checked ? 'accent' : '#6f87a3'} borderW={1.5} align="center" justify="center" motion="spring">{checked && <Icon name="check" size={14} color="onAccent" stroke={2.4} />}</Stack>{children !== undefined && (typeof children === 'string' ? <Text color={checked ? 'muted' : 'text'}>{children}</Text> : children)}</Row>
 }
 const optionOf = o => (o !== null && typeof o === 'object' ? o : { value: o, label: String(o) })

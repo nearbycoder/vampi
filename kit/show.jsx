@@ -10,7 +10,7 @@ export function Badge({ tone, icon, children, color, ...rest }) {
   )
 }
 
-const KEYS = { mod: ['Ctrl', 'Cmd'], alt: ['Alt', 'Option'], shift: ['Shift', 'Shift'], esc: ['Esc', 'Esc'] }
+const KEYS = { mod: ['Ctrl', 'Cmd'], alt: ['Alt', 'Option'], shift: ['Shift', 'Shift'], esc: ['Esc', 'Esc'], left: ['Left', 'Left'], right: ['Right', 'Right'], up: ['Up', 'Up'], down: ['Down', 'Down'], enter: ['Enter', 'Return'] }
 // `<Kbd>mod K</Kbd>` says Ctrl or Cmd, whichever this machine has. `plain` leaves out the box.
 export function Kbd({ children, plain }) {
   const s = useStyle(), words = String(children).split(' ').map(k => KEYS[k]?.[app.mac ? 1 : 0] ?? k).join(' ')

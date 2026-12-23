@@ -1,6 +1,6 @@
 // A terminal. What is typed on the left drives everything; the page stands in the pane beside it.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { commandsOf, score } from 'screens/search'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -92,6 +92,7 @@ const Cap = ({ children, label, on, onPress }) => <Row h={26} pad={[8, 0]} hover
 const where = frame => `~/${frame.at.replace(/^apps\//, 'library/')}`
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the command pane` }])
   const t = useTerminal(frame), here = useRecord('session', 'this'), W = screen.width, side = frame.slim ? 0 : Math.round(Math.min(460, W * 0.33)), dock = frame.docked && frame.roomy ? 400 : 0, name = (here?.env_name ?? 'vampi').toLowerCase(), at = useNow(20000)
   const wide = W - 16 - (side ? side + 8 : 0) - (dock ? dock + 8 : 0)
   return (

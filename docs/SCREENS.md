@@ -69,7 +69,11 @@ Every part of the frame gets `frame` (from `useFrame` in `screens/shell`), so a 
 | `at`, `title` | The page on screen: its id and its name |
 | `phone`, `roomy`, `slim`, `docked`, `listed` | The room there is: a phone, a wide window, the rail in place of the sidebar, a chat beside the page, the page lists the chats itself |
 | `bar`, `menu`, `over`, `chat`, `browse`, with `setBar` and so on | What is open: the page bar, the page's menu, `search` or `keys`, the chat beside the page, the phone's list of pages |
+| `room(h)` | How high the page is: `h`, or `fill` while a line stands over it or the page bar under it. Give it to the `Outlet`, so that a page knows its room |
 | `go(id, params)`, `select()`, `fold()`, `openChat(id)`, `newChat()`, `toggleChat()` | What a person does |
+
+A frame names what it does besides with `useCommands(frame, [{ id, title, icon, keys: 'mod+left', also, run }])` of `screens/shell`: search finds it, `?` lists it and its
+key does it. One with the `id` of a common command says it otherwise (`{ id: 'side', title: 'Hide the names' }`), and without a `title` it takes it away.
 
 A frame of one's own also has `usePlaces()` of `screens/shell`: `pages`, `chats`, `waits`, `busy`, `asks` (how many questions are open) and `pathOf(id)`,
 what an `<Outlet page>` takes. A `Home` of one's own has `useHome()` of `screens/home`: `pages`, `chats`, `asks`, `working`, `trouble`, `agents`, `able`, `words`, `setWords`, `send`.

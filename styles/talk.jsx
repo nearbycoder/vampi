@@ -1,6 +1,6 @@
 // A conversation first. What is said stands on the left, always, and the page it is about lies beside it.
 import { useHome } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { AppCard, Picture } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -24,6 +24,7 @@ const Pill = ({ icon, title, on, mark, onPress }) => <Row h={screen.narrow ? 42 
 const Round = ({ icon, label, on, onPress, h = 38 }) => <Stack w={h} h={h} radius={h / 2} align="center" justify="center" bg={on ? 'accent' : 'surface'} hover={on ? undefined : { bg: 'raised' }} label={label} tip={label} onPress={onPress}><Icon name={icon} size={18} color={on ? 'onAccent' : 'text'} /></Stack>
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the talk` }])
   const { pages, asks, busy } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, alone = frame.at === 'chat', talk = alone || frame.slim && !frame.docked ? 0 : Math.round(Math.max(360, Math.min(520, W * 0.36))), sheet = W - 28 - (talk ? talk + 14 : 0)
   return (
     <Col w="fill" h="fill" gap={12} pad={[12, 14, 14, 14]} bg={GROUND}>

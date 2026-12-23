@@ -1,6 +1,6 @@
 // A large dial. Everything there is to open sits on a ring behind the page; turn it, and what stops at the mark opens.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -21,7 +21,6 @@ export const style = {
 const DEEP = '#170a11', BAND = '#3a2030', EDGE = '#6b4257'
 const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const rad = a => a * Math.PI / 180
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // What sits on the ring, in its order, and how far it is turned. A turn lets go at the nearest thing, and opens it.
 function useDial(frame) {
@@ -58,14 +57,14 @@ function Env({ frame, children }) {
 }
 
 export function WideFrame({ frame }) {
-  const d = useDial(frame), W = screen.width, H = screen.height, cx = W / 2, cy = H / 2 + 4, R = Math.max(cx - 46, 380), thick = 96, side = 128, dock = frame.docked ? Math.min(400, (W - side * 2) * 0.42) : 0, w = W - side * 2, h = H - 92, high = useRoom(frame, h)
+  const d = useDial(frame), W = screen.width, H = screen.height, cx = W / 2, cy = H / 2 + 4, R = Math.max(cx - 46, 380), thick = 96, side = 128, dock = frame.docked ? Math.min(400, (W - side * 2) * 0.42) : 0, w = W - side * 2, h = H - 92, high = frame.room(h)
   // Only as many as stand clear of the page.
   const every = 66 / R * 180 / Math.PI, reach = Math.min(5, Math.floor((H / 2 - 60) / 66), Math.floor(Math.sqrt(R * R - (R - 38) * (R - 38)) / 64)), spot = a => ({ x: cx + R * Math.cos(rad(a)), y: cy + R * Math.sin(rad(a)) }), spin = d.drag(66, 1)
   // The left half is what there is to open, with the mark in its middle; the right half is what to do, and the last chats.
   const left = Array.from({ length: Math.min(d.n, reach * 2 + 1) }, (_, k) => k - Math.floor(Math.min(d.n, reach * 2 + 1) / 2)), tools = [
     { icon: 'search', title: 'Search', go: () => frame.setOver('search') }, { icon: 'edit', title: 'Change', on: frame.bar, go: () => frame.setBar(!frame.bar) }, frame.at !== 'chat' && { icon: 'chat', title: 'Beside', label: frame.docked ? 'Hide the chat' : 'Chat beside the page', on: frame.docked, go: frame.toggleChat }, { icon: 'undo', title: 'Undo', label: 'Undo the last change', go: () => app.do('undo') }, { icon: 'plus', title: 'New chat', go: frame.newChat },
     ...d.chats.slice(0, Math.max(0, reach * 2 - 4)).map(c => ({ key: c.id, icon: c.waits ? 'help' : c.status === 'running' ? 'activity' : 'note', title: c.title || 'New chat', hot: c.waits || c.unread, go: () => frame.openChat(c.id) }))].filter(Boolean)
-  useKey('mod+up', () => d.open(d.list[d.wrap(d.here - 1)])); useKey('mod+down', () => d.open(d.list[d.wrap(d.here + 1)])); useKey('mod+b', () => frame.setBrowse(!frame.browse))
+  useCommands(frame, [{ id: 'up', title: 'Turn back by one', icon: 'arrow-up', keys: 'mod+up', run: () => d.open(d.list[d.wrap(d.here - 1)]) }, { id: 'down', title: 'Turn on by one', icon: 'arrow-down', keys: 'mod+down', run: () => d.open(d.list[d.wrap(d.here + 1)]) }, { id: 'side', title: frame.browse ? 'Back to the page' : 'The whole ring', icon: 'target', keys: 'mod+b', also: 'overview dial all', run: () => frame.setBrowse(!frame.browse) }])
   if (frame.browse) return <Dial frame={frame} d={d} />
   return (
     <Stack w="fill" h="fill" bg={DEEP} clip={!frame.menu && !frame.over}>
@@ -119,7 +118,7 @@ function Dial({ frame, d }) {
 
 // On a phone the dial rises from the foot of the screen, under the thumb.
 export function PhoneFrame({ frame }) {
-  const d = useDial(frame), W = screen.width, H = screen.height, R = 330, cx = W / 2, foot = 118, cy = H - foot + R + 12, every = 14.5, spin = d.drag(R * rad(every), -1), high = useRoom(frame, H - 52 - foot)
+  const d = useDial(frame), W = screen.width, H = screen.height, R = 330, cx = W / 2, foot = 118, cy = H - foot + R + 12, every = 14.5, spin = d.drag(R * rad(every), -1), high = frame.room(H - 52 - foot)
   if (frame.browse) return <Dial frame={frame} d={d} />
   const spot = k => { const a = -90 + (k - d.turn) * every; return { x: cx + (R - 34) * Math.cos(rad(a)), y: cy + (R - 34) * Math.sin(rad(a)) } }
   return (

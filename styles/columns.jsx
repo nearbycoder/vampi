@@ -1,6 +1,6 @@
 // Every thing that is opened stands in a column of its own, to the right of where it was opened from. Columns slide sideways, and are made narrow, wide or put away.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -24,7 +24,6 @@ const hueOf = (id, pages) => { const i = pages.findIndex(p => p.id === id); retu
 const iconOf = (id, pages) => PLACES.find(p => p[0] === id)?.[1] ?? pages.find(p => p.id === id)?.icon ?? 'file'
 const nameOf = (id, pages) => PLACES.find(p => p[0] === id)?.[2] ?? pages.find(p => p.id === id)?.title ?? id.split('/').pop().replaceAll('-', ' ')
 const STRIP = 92, HEAD = 52
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The columns that are open, in their order. What is opened goes to the right of the one in use, unless it has a column already.
 function useColumns(frame) {
@@ -53,8 +52,8 @@ export function WideFrame({ frame }) {
   const cur = set.find(c => c.id === at), end = cur.x + cur.wide + beside, most = Math.max(0, x - room), off = Math.max(0, Math.min(most, slid ?? (end > room ? end - room : 0)))
   const slide = e => { if (e.phase === 'start') { setHeld(off); return } setSlid((held ?? off) - e.dx); if (e.phase === 'end') setHeld(null) }
   const size = c => e => { if (e.phase === 'start') { setHeld(c.wide); return } t.set(c.id, { w: Math.max(300, Math.min(room, (held ?? c.wide) + e.dx)) }); if (e.phase === 'end') setHeld(null) }
-  useKey('mod+left', () => t.i > 0 && t.show(t.all[t.i - 1])); useKey('mod+right', () => t.i < t.all.length - 1 && t.show(t.all[t.i + 1])); useKey('mod+w', () => t.shut(at))
-  const high = H - (most > 0 ? 14 : 0), body = useRoom(frame, high - HEAD)
+  useCommands(frame, [{ id: 'side', title: frame.slim ? 'Make the first column wide' : 'Make the first column narrow' }, { id: 'left', title: 'The column to the left', icon: 'arrow-left', keys: 'mod+left', run: () => t.i > 0 && t.show(t.all[t.i - 1]) }, { id: 'right', title: 'The column to the right', icon: 'arrow-right', keys: 'mod+right', run: () => t.i < t.all.length - 1 && t.show(t.all[t.i + 1]) }, { id: 'shut', title: 'Close this column', icon: 'close', keys: 'mod+w', run: () => t.shut(at) }])
+  const high = H - (most > 0 ? 14 : 0), body = frame.room(high - HEAD)
   return (
     <Row w="fill" h="fill" gap={0} align="stretch">
       <Index frame={frame} w={side} open={t.all.map(c => c.id)} />
@@ -113,7 +112,7 @@ function Index({ frame, w, open }) {
 
 // On a phone one column fills the screen between the edges of its neighbours. The row of colours at the foot is all that is open.
 export function PhoneFrame({ frame }) {
-  const { pages, waits, asks } = usePlaces(), t = useColumns(frame), W = screen.width, hue = hueOf(frame.at, pages), before = t.all[t.i - 1], after = t.all[t.i + 1], edge = 10, w = W - (before ? edge : 0) - (after ? edge : 0), high = useRoom(frame, screen.height - 56 - 58)
+  const { pages, waits, asks } = usePlaces(), t = useColumns(frame), W = screen.width, hue = hueOf(frame.at, pages), before = t.all[t.i - 1], after = t.all[t.i + 1], edge = 10, w = W - (before ? edge : 0) - (after ? edge : 0), high = frame.room(screen.height - 56 - 58)
   const [slide, setSlide] = useState(0)
   const swipe = e => { if (e.phase !== 'end') { setSlide(e.dx); return } setSlide(0); const to = e.dx > 60 ? before : e.dx < -60 ? after : null; if (to) t.show(to) }
   const side = c => c && <Col w={edge} h="fill" bg={hueOf(c.id, pages)} label={`Go to ${nameOf(c.id, pages)}`} onPress={() => t.show(c)} />

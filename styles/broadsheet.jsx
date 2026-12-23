@@ -1,6 +1,6 @@
 // A newspaper: a nameplate, sections across the page, and a front page set in columns with rules between them.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { Picture } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -47,6 +47,7 @@ function Nameplate({ frame, asks, busy }) {
 }
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', keys: 'mod+b' }])
   const { pages, asks, busy } = usePlaces(), W = screen.width, side = 36, dock = frame.docked ? (frame.roomy ? 400 : Math.min(400, W * 0.44)) : 0
   const few = Math.max(2, Math.floor((W - 640) / 120)), sections = [{ id: 'home', title: 'Front page' }, ...pages.slice(0, few)]
   return (

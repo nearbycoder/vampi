@@ -1,6 +1,6 @@
 // Red and black lacquer with a thin line of gold. Places are the tiers of a stacked box; pages stand as the panels of a screen.
 import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -64,6 +64,7 @@ function Tier({ icon, title, on, mark, w, h, first, last, onPress }) {
 const Key = ({ icon, label, on, size = 38, onPress }) => <Stack w={size} h={size} radius={size / 2} align="center" justify="center" bg={on ? RED : BLACK} border={GOLD} hover={{ opacity: 0.85 }} label={label} tip={label} onPress={onPress}><Icon name={icon} size={16} stroke={1.4} color={PALE} /></Stack>
 function Name({ frame, h = 50 }) { const here = useRecord('session', 'this'); return <Stack w="hug"><Row h={h} gap={11} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={18} color={GOLD} /><Text font="didone" size={24} lines={1} color={PALE}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack> }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), W = screen.width, H = screen.height, slim = frame.slim, side = slim ? 74 : 240, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - side - 18 - (dock ? dock + 12 : 0)
   const tiers = [{ id: 'home', icon: 'home', title: 'Home' }, { id: 'library', icon: 'grid', title: 'Library' }, { id: 'chat', icon: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, icon: p.icon ?? 'file', title: p.title, mark: p.broken && 'bad' })), { id: 'styles', icon: 'palette', title: 'Styles' }, { id: 'settings', icon: 'settings', title: 'Settings' }]
   const h = Math.max(36, Math.min(54, Math.floor((H - 250) / tiers.length)))

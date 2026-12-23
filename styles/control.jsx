@@ -1,6 +1,6 @@
 // A control room: the page in use on the large screen, others beside it on small ones, and lamps and a log around them.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu, linkOf } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -43,6 +43,7 @@ function useLog() {
 const LogLine = ({ l }) => <Row w="fill" h={screen.narrow ? 40 : 24} gap={12} pad={[12, 0]} hover={{ bg: 'raised' }} label={l.text} onPress={l.go}><Text mono size={12} color="muted" w={50} lines={1}>{!l.at ? '' : daysAgo(l.at) ? date(l.at) : clock(l.at)}</Text><Col w={8} h={8} radius={4} bg={l.tone} /><Text size={15} lines={1}>{l.text}</Text><Text size={15} color="muted" lines={1} grow>{l.more}</Text></Row>
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the small screens` }])
   const { pages, waits, busy, asks, pathOf } = usePlaces(), here = useRecord('session', 'this'), at = useNow(1000), log = useLog(), W = screen.width, H = screen.height, link = linkOf(here?.link ?? 'online')
   const wall = frame.slim ? 0 : Math.max(210, Math.min(290, Math.round(W * 0.2))), others = pages.filter(p => p.id !== frame.at), dock = frame.docked ? Math.min(390, W * 0.36) : 0, main = W - 24 - (wall ? wall + 10 : 0) - (dock ? dock + 10 : 0), d = new Date(at)
   return (

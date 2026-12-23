@@ -1,6 +1,6 @@
 // A card catalogue. Drawers down the side hold one card for each page and chat; the card that is pulled out is the page.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -20,7 +20,6 @@ export const style = {
 const WOOD = '#5a3823', EDGE = '#3c2415', DARK = '#24150c', BRASS = '#c9a45c', TABLE = '#cdbfa6', RULE = '#c4473a', LINE = '#bcd0dd', LABEL = '#fbf3dc', INK = '#2a2018'
 const DRAWERS = [['pages', 'Pages'], ['chat', 'Chats'], ['home', 'Home'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']]
 const PLACES = ['home', 'library', 'styles', 'settings', 'questions', 'search', 'run', 'models']
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // Every card there is: a number, a title, and what else is known.
 function useCards(frame) {
@@ -54,10 +53,10 @@ function Drawer({ id, title, open, hot, cards, h, onPress, onNew }) {
 }
 
 export function WideFrame({ frame }) {
-  const W = screen.width, H = screen.height, { cards, waits, busy, asks } = useCards(frame), at = frame.at, [pull, setPull] = useState(at === 'chat' ? 'chat' : 'pages'), side = W < 1000 ? 212 : 246, w = W - side - 14, h = H - 26, dock = frame.docked ? Math.min(390, w * 0.4) : 0, high = useRoom(frame, h - 50)
+  const W = screen.width, H = screen.height, { cards, waits, busy, asks } = useCards(frame), at = frame.at, [pull, setPull] = useState(at === 'chat' ? 'chat' : 'pages'), side = W < 1000 ? 212 : 246, w = W - side - 14, h = H - 26, dock = frame.docked ? Math.min(390, w * 0.4) : 0, high = frame.room(h - 50)
   useEffect(() => setPull(at === 'chat' ? 'chat' : cards.pages.some(p => p.id === at) ? 'pages' : pull), [at])
   const numbers = n => () => cards.pages[n - 1]?.go(), step = n => { const l = cards.pages, i = l.findIndex(p => p.on); l[(i + n + l.length) % l.length]?.go() }
-  useKey('mod+1', numbers(1)); useKey('mod+2', numbers(2)); useKey('mod+3', numbers(3)); useKey('mod+4', numbers(4)); useKey('mod+up', () => step(-1)); useKey('mod+down', () => step(1)); useKey('mod+b', () => frame.setBrowse(!frame.browse)); useKey('escape', () => frame.browse && frame.setBrowse(false))
+  useKey('mod+1', numbers(1)); useKey('mod+2', numbers(2)); useKey('mod+3', numbers(3)); useKey('mod+4', numbers(4)); useCommands(frame, [{ id: 'up', title: 'The card before', icon: 'arrow-up', keys: 'mod+up', run: () => step(-1) }, { id: 'down', title: 'The next card', icon: 'arrow-down', keys: 'mod+down', run: () => step(1) }, { id: 'side', title: frame.browse ? 'Back to the page' : 'Lay out all cards', icon: 'grid', keys: 'mod+b', also: 'overview drawers', run: () => frame.setBrowse(!frame.browse) }]); useKey('escape', () => frame.browse && frame.setBrowse(false))
   const deep = H - 48 - 58 - 6 * 4 - 46 * 2 - 48 - (asks ? 46 : 0), here = cards.pages.find(p => p.on)
   return (
     <Row w="fill" h="fill" gap={0} align="stretch" bg={TABLE}>
@@ -110,7 +109,7 @@ function Cards({ frame, first, w, h }) {
 
 // On a phone the cabinet is at the foot: a drawer front, with the plates to pull.
 export function PhoneFrame({ frame }) {
-  const { cards, waits, asks } = useCards(frame), W = screen.width, H = screen.height, foot = 64, high = useRoom(frame, H - 52 - foot), at = frame.at, here = cards.pages.find(p => p.on), kind = at === 'chat' ? 'chat' : 'pages'
+  const { cards, waits, asks } = useCards(frame), W = screen.width, H = screen.height, foot = 64, high = frame.room(H - 52 - foot), at = frame.at, here = cards.pages.find(p => p.on), kind = at === 'chat' ? 'chat' : 'pages'
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">
       {frame.browse ? <>

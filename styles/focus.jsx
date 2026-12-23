@@ -1,6 +1,6 @@
 // One thing at a time. The page has the whole window; one line at the foot goes, finds, asks and changes. Pressed, it is all there is.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { useSearch, commandsOf } from 'screens/search'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -20,7 +20,6 @@ export const style = {
   shadow: { card: null, pop: { y: 18, blur: 60, color: '#1a201a33' } }, chart: ['accent', '#b0713f', '#4e8a86', '#a5536e', '#7f8a45', '#4f584d'], motion: 'smooth',
 }
 const LINE = 52
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 function Title({ frame, size }) {
   return <Stack w="hug"><Row h={44} gap={8} pad={[12, 0]} radius={12} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={size} weight={600} lines={1}>{frame.title}</Text><Icon name="chevron-up" size={14} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
@@ -28,8 +27,8 @@ function Title({ frame, size }) {
 const Waits = ({ asks, onPress }) => <Row h={36} gap={9} pad={[14, 0]} radius={18} bg="accent" label="Open questions" onPress={onPress}><Text size={14} weight={600} color="onAccent" lines={1}>{asks === 1 ? 'One question' : `${asks} questions`}</Text></Row>
 
 export function WideFrame({ frame }) {
-  const { pages, asks, busy } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, bare = frame.slim, foot = bare ? 14 : LINE, dock = frame.docked ? Math.min(440, W * 0.4) : 0, high = useRoom(frame, H - foot), i = pages.findIndex(p => p.id === frame.at), step = n => { const to = pages[(i + n + pages.length) % pages.length]; if (to) frame.go(to.id) }
-  useKey('mod+left', () => step(-1)); useKey('mod+right', () => step(1))
+  const { pages, asks, busy } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, bare = frame.slim, foot = bare ? 14 : LINE, dock = frame.docked ? Math.min(440, W * 0.4) : 0, high = frame.room(H - foot), i = pages.findIndex(p => p.id === frame.at), step = n => { const to = pages[(i + n + pages.length) % pages.length]; if (to) frame.go(to.id) }
+  useCommands(frame, [{ id: 'left', title: 'The page before', icon: 'arrow-left', keys: 'mod+left', run: () => step(-1) }, { id: 'right', title: 'The next page', icon: 'arrow-right', keys: 'mod+right', run: () => step(1) }, { id: 'side', title: bare ? 'Show the line at the foot' : 'Hide the line at the foot', icon: 'minus', keys: 'mod+b', also: 'toggle bar', run: () => frame.fold(!bare) }])
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">
       <Row w="fill" h="fill" gap={0} align="stretch">
@@ -49,7 +48,7 @@ export function WideFrame({ frame }) {
 }
 
 export function PhoneFrame({ frame }) {
-  const { asks, waits } = usePlaces(), W = screen.width, H = screen.height, foot = 60, high = useRoom(frame, H - foot)
+  const { asks, waits } = usePlaces(), W = screen.width, H = screen.height, foot = 60, high = frame.room(H - foot)
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">
       <OfflineBar /><PageTrouble page={frame.at} /><Outlet w={W} h={high} /><TryBar />
@@ -72,7 +71,7 @@ export function SearchLayer({ frame, onClose }) {
   const rows = words ? found : [
     ...(asks ? [go('questions', asks === 1 ? 'One question waits' : `${asks} questions wait`, 'help')] : []), ...pages.filter(p => p.id !== frame.at).slice(0, 12).map(p => ({ id: p.id, title: p.title, icon: p.icon ?? 'file', group: 'Page', detail: ago(p.opened_ms), run: () => frame.go(p.id) })),
     go('home', 'Home', 'home'), go('chat', 'Chats', 'chat'), go('library', 'Library', 'grid'), go('styles', 'Styles', 'palette'), go('settings', 'Settings', 'settings'),
-    ...commandsOf(frame).filter(c => !['home', 'library', 'styles', 'settings', 'side'].includes(c.id)).map(c => ({ ...c, group: 'Do' })), { id: 'env', title: `${here?.env_name ?? 'Vampi'}, change environment`, icon: 'server', group: 'Do', run: () => frame.setOver('environments') },
+    ...commandsOf(frame).filter(c => !['home', 'library', 'styles', 'settings'].includes(c.id)).map(c => ({ ...c, group: 'Do' })), { id: 'env', title: `${here?.env_name ?? 'Vampi'}, change environment`, icon: 'server', group: 'Do', run: () => frame.setOver('environments') },
     ...chats.slice(0, 6).map(c => ({ id: 'c' + c.id, title: c.title || 'New chat', icon: 'chat', group: 'Chat', detail: c.waits ? 'Needs you' : ago(c.at_ms), run: () => frame.openChat(c.id) })),
   ]
   const on = Math.min(at, rows.length - 1), first = Math.max(0, on - 5), run = r => { if (!r) return; onClose(); r.run() }, size = phone ? 23 : 30, side = phone ? 20 : Math.round(W * 0.16)

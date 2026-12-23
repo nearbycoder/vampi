@@ -49,11 +49,14 @@ export function useFrame() {
   const [bar, setBar] = useState(false)
   const [menu, setMenu] = useState('')
   const [browse, setBrowse] = useState(false)
+  const here = useRecord('session', 'this'), broken = useRecord('pages', idOf(app.page.id))?.broken
   const phone = screen.narrow, roomy = screen.width >= 1100, at = idOf(app.page.id)
   const alone = at === 'chat'
   const go = (id, params) => { setBrowse(false); setOver(''); setMenu(''); app.open(id, params) }
   return {
     phone, roomy, at, bar, menu, over, chat, browse,
+    // How high the page is: `h`, or what is left while a line about the page or the server stands over it, or the page bar under it.
+    room: h => (bar || broken || here?.trying || (here && !['online', 'connecting'].includes(here.link)) ? 'fill' : h),
     // The chat has its own list beside it when there is room, so the sidebar leaves it out then.
     listed: alone && screen.width - 244 >= 1000,
     title: app.page.title || 'Untitled', slim: side === 'slim' || (!side && screen.width < 900), docked: dock && !alone && !phone,
@@ -66,6 +69,14 @@ export function useFrame() {
     toggleChat: () => (phone || alone ? go(alone ? 'home' : 'chat', {}) : setDock(!dock)),
     select: () => { setBar(true); app.do('pick', { on: !app.picking }) },
   }
+}
+
+// What this frame does besides: `[{ id, title, icon, keys, also, run }]`, each found by searching, listed under `?` and done by its key.
+// One with the `id` of a common command (`screens/search`) says what is different about it; without a title it takes it away.
+export function useCommands(frame, list) {
+  frame.own = list
+  const keyed = list.filter(c => c.keys)
+  useKey(keyed.map(c => c.keys), k => keyed.find(c => c.keys === k)?.run?.())
 }
 
 // Where there is to go, and what waits, for frames that are not this one.
@@ -93,7 +104,7 @@ export default function Shell() {
       {frame.phone ? <PhoneFrame frame={frame} /> : <WideFrame frame={frame} />}
       <NoticeStack frame={frame} />
       {frame.over === 'search' && <SearchLayer frame={frame} onClose={() => frame.setOver('')} />}
-      {frame.over === 'keys' && <ShortcutsLayer onClose={() => frame.setOver('')} />}
+      {frame.over === 'keys' && <ShortcutsLayer frame={frame} onClose={() => frame.setOver('')} />}
     </Stack>
   )
 }

@@ -1,6 +1,6 @@
 // Circle, square and triangle in red, blue and yellow, heavy small letters, and a black column on the right to steer by.
 import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Picture } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -74,6 +74,7 @@ function Mark({ frame, w, h }) {
   return <Stack w={w} h={h}><Stack w={w} h={h} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Draw w={w} h={h} bg={SUN}><Rect x={0} y={0} w={w * 0.4} h={h} fill={BLUE} /><Circle cx={w * 0.4} cy={h * 0.42} r={h * 0.36} fill={RED} /><Path d={`M${w * 0.62} ${h}L${w} ${h * 0.3}V${h}Z`} fill={INK} /></Draw><Row x={0} y={h - 36} w={w} h={36} pad={[16, 0]} gap={9} bg={INK} justify={frame.slim ? 'center' : 'start'}><Logo size={15} color={SUN} />{!frame.slim && <Heavy size={18} color={PAPER} lines={1} grow>{here?.env_name ?? 'Vampi'}</Heavy>}{here && here.link !== 'online' && <Form form="peak" color={SUN} size={11} />}</Row></Stack>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, chats, waits, busy, asks } = usePlaces(), side = frame.slim ? 64 : 226, dock = frame.docked ? Math.min(390, Math.round(screen.width * 0.32)) : 0, w = screen.width - side - dock, slim = frame.slim
   const own = [['home', 'Home', 'home'], ['library', 'Library', 'grid'], ['chat', 'Chats', 'chat'], ['styles', 'Styles', 'palette'], ['settings', 'Settings', 'settings']]
   return (

@@ -1,6 +1,6 @@
 // A raw grid. Every thing stands in a cell, every cell has a line, and names are as large as their cell allows.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -30,6 +30,7 @@ function Cell({ n, title, on, end, h = 40, grow, w, onPress, size = 14, tone }) 
 }
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the index` }])
   const { pages, asks, waits, busy } = usePlaces(), here = useRecord('session', 'this'), at = useNow(20000), W = screen.width, side = frame.slim ? 0 : 250, dock = frame.docked ? Math.min(400, W * 0.42) : 0, small = W < 1100
   const name = frame.title.toUpperCase(), head = 112
   return (

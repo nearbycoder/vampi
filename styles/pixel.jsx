@@ -1,6 +1,6 @@
 // A low screen of four tones. Every edge is a hard step, places are slots along the foot, and Vampi speaks in boxes.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Picture } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -69,6 +69,7 @@ export function SettingGroup({ title, about, action, children, plain }) {
 const Slot = ({ sign, title, on, mark, w = 104, onPress }) => <Col w={w} h={70} align="center" justify="center" gap={5} bg={on ? PALE : MID} border={on ? WARM : INK} borderW={P} hover={on ? undefined : { bg: INK }} label={title} tip={title} onPress={onPress}><Stack w={34} h={26} align="center"><Sprite id={sign} size={24} color={on ? INK : PALE} />{mark && <Col x={30} y={0} w={8} h={8} bg={WARM} />}</Stack><Text size={17} leading={1} lines={1} color={on ? INK : PALE} maxW={w - 14}>{title}</Text></Col>
 const Say = ({ children, label, on, onPress }) => <Row h={36} pad={[12, 0]} bg={on ? WARM : undefined} color={on ? INK : PALE} hover={{ bg: WARM, color: INK }} label={label} onPress={onPress}><Text size={20} lines={1}>{children}</Text></Row>
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the slots` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, dock = frame.docked ? Math.min(400, Math.round(W * 0.34)) : 0, w = W - dock, n = pages.length + 5, each = Math.max(92, Math.min(150, Math.floor((W - 32 - n * 4) / n))), go = (id, title, mark, sign = id) => <Slot key={id} w={each} sign={sign} title={title} mark={mark} on={frame.at === id} onPress={() => frame.go(id, {})} />
   return (
     <Col w="fill" h="fill" gap={0}>

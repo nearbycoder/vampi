@@ -1,6 +1,6 @@
 // A book: the contents on the left page, what is read on the right, and leaves to turn.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -49,6 +49,7 @@ function Contents({ frame, book, big }) {
 const Small = ({ children, label, on, tone, onPress }) => <Row h={screen.narrow ? 44 : 34} label={label ?? children} onPress={onPress}><Text size={15} italic lines={1} color={tone ?? (on ? 'accent' : 'muted')} weight={on ? 600 : 400} hover={{ color: 'accent' }}>{children}</Text></Row>
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the contents` }])
   const book = useBook(frame), here = useRecord('session', 'this'), W = screen.width, H = screen.height, pad = 22, single = frame.slim, left = single ? 0 : Math.round(Math.max(300, Math.min(430, W * 0.29))), dock = frame.docked ? Math.min(390, W * 0.32) : 0, right = W - pad * 2 - left - (dock ? dock + 12 : 0), high = H - pad * 2
   return (
     <Row w="fill" h="fill" gap={12} pad={pad} bg={CLOTH} align="stretch">

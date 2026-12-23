@@ -1,6 +1,6 @@
 // The person's day is the way around: a band of sky from midnight to midnight, and everything stands at the hour it was last used.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -24,7 +24,6 @@ const hourOf = ms => { const d = new Date(ms); return d.getHours() + d.getMinute
 const dayName = ms => { const n = daysAgo(ms); return n < 1 ? 'Today' : n === 1 ? 'Yesterday' : n < 7 ? DAYS[new Date(ms).getDay()] : date(ms) }
 // The colour over the hour, between the two it lies between.
 function sky(ms) { const h = hourOf(ms), i = SKY.findIndex(s => s[0] > h), [a, from] = SKY[i - 1], [b, to] = SKY[i], k = (h - a) / (b - a), part = (c, n) => parseInt(c.slice(n, n + 2), 16); return '#' + [1, 3, 5].map(n => Math.round(part(from, n) + (part(to, n) - part(from, n)) * k).toString(16).padStart(2, '0')).join('') }
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // Pages and chats as moments, the last one first. The page that is open is always now.
 function useMoments(frame, at) {
@@ -67,8 +66,8 @@ function Band({ frame, at, w, nx }) {
 }
 
 export function WideFrame({ frame }) {
-  const W = screen.width, H = screen.height, at = useNow(20000), { pages, busy } = useMoments(frame, at), top = 44 + BAND + 27, dock = frame.docked ? Math.min(400, W * 0.38) : 0, high = useRoom(frame, H - top), step = n => { const i = pages.findIndex(p => p.on), to = pages[i + n] ?? pages[n > 0 ? 0 : pages.length - 1]; if (to && !to.on) to.go() }
-  useKey('mod+left', () => step(1)); useKey('mod+right', () => step(-1)); useKey('mod+b', () => frame.setBrowse(!frame.browse)); useKey('escape', () => frame.browse && frame.setBrowse(false))
+  const W = screen.width, H = screen.height, at = useNow(20000), { pages, busy } = useMoments(frame, at), top = 44 + BAND + 27, dock = frame.docked ? Math.min(400, W * 0.38) : 0, high = frame.room(H - top), step = n => { const i = pages.findIndex(p => p.on), to = pages[i + n] ?? pages[n > 0 ? 0 : pages.length - 1]; if (to && !to.on) to.go() }
+  useCommands(frame, [{ id: 'left', title: 'Earlier', icon: 'arrow-left', keys: 'mod+left', also: 'before past page', run: () => step(1) }, { id: 'right', title: 'Later', icon: 'arrow-right', keys: 'mod+right', also: 'next page', run: () => step(-1) }, { id: 'side', title: frame.browse ? 'Back to the page' : 'All days', icon: 'calendar', keys: 'mod+b', also: 'overview history', run: () => frame.setBrowse(!frame.browse) }]); useKey('escape', () => frame.browse && frame.setBrowse(false))
   const head = (
     <Row w="fill" h={44} gap={2} pad={[8, 0]} bg="surface">
       <Env frame={frame} /><Row gap={2} pad={[6, 0]}>{PLACES.map(([id, icon, title]) => <Knob key={id} icon={icon} label={title} on={frame.at === id && !frame.browse} onPress={() => frame.go(id, {})} />)}<Knob icon="calendar" label="All days" on={frame.browse} onPress={() => frame.setBrowse(!frame.browse)} /></Row>
@@ -118,7 +117,7 @@ function Days({ frame, at }) {
 
 // On a phone the band lies at the foot with the last things used; pressed, the days stand upright and run back from now.
 export function PhoneFrame({ frame }) {
-  const W = screen.width, H = screen.height, at = useNow(20000), { all, asks, waits } = useMoments(frame, at), foot = 72, high = useRoom(frame, H - 52 - foot), last = all.filter(m => !m.on && m.t).slice(0, Math.max(2, Math.floor((W - 206) / 48))).reverse(), from = last[0]?.t ?? at - HOUR
+  const W = screen.width, H = screen.height, at = useNow(20000), { all, asks, waits } = useMoments(frame, at), foot = 72, high = frame.room(H - 52 - foot), last = all.filter(m => !m.on && m.t).slice(0, Math.max(2, Math.floor((W - 206) / 48))).reverse(), from = last[0]?.t ?? at - HOUR
   return (
     <Col w="fill" h="fill" gap={0} bg="surface">
       <Row w="fill" h={52} gap={0} pad={[4, 0]}>{frame.browse ? <Env frame={frame} /> : <Title frame={frame} size={21} />}<Space />{frame.browse ? <Knob icon="undo" label="Undo the last change" onPress={() => app.do('undo')} /> : <Knob icon="edit" label="Change this page" on={frame.bar} onPress={() => frame.setBar(!frame.bar)} />}<Knob icon="search" label="Search" onPress={() => frame.setOver('search')} /></Row>

@@ -1,6 +1,6 @@
 // The screen is shared out between panes. Split one, swap two, pull the line between them; every move has a key, and the foot says which.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -19,7 +19,6 @@ export const style = {
 }
 const GAP = 5, BACK = '#141618', HEAD = 28, BAR = 30
 const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // ---- the division: a leaf is a pane's number, a branch is { d: 'x' or 'y', r: the share of the first, a, b }
 const leaves = t => (typeof t === 'number' ? [t] : [...leaves(t.a), ...leaves(t.b)])
@@ -59,10 +58,12 @@ const Key = ({ k, children, onPress, on, label }) => <Row h={24} gap={6} pad={[7
 const Knob = ({ icon, label, front, on, onPress }) => <Stack w={24} h={22} align="center" justify="center" radius={3} bg={on ? '#0c1a2633' : undefined} hover={{ bg: front ? '#0c1a2626' : 'line' }} label={label} tip={label} onPress={onPress}><Icon name={icon} size={14} color={front ? 'onAccent' : 'muted'} stroke={1.9} /></Stack>
 
 export function WideFrame({ frame }) {
-  const W = screen.width - GAP * 2, H = screen.height - BAR - GAP, t = usePanes(frame, W, H), here = useRecord('session', 'this'), at = useNow(20000), [held, setHeld] = useState(null), mod = app.mac ? '⌘' : 'Ctrl', body = useRoom(frame, t.panes.find(p => p.n === t.cur).h - HEAD - 2)
+  const W = screen.width - GAP * 2, H = screen.height - BAR - GAP, t = usePanes(frame, W, H), here = useRecord('session', 'this'), at = useNow(20000), [held, setHeld] = useState(null), mod = app.mac ? '⌘' : 'Ctrl', body = frame.room(t.panes.find(p => p.n === t.cur).h - HEAD - 2)
   const name = id => (id === frame.at ? frame.title : PLACES.find(p => p[0] === id)?.[2] ?? t.pages.find(p => p.id === id)?.title ?? id.split('/').pop()), icon = id => PLACES.find(p => p[0] === id)?.[1] ?? t.pages.find(p => p.id === id)?.icon ?? 'file'
-  useKey('mod+d', () => t.split('x')); useKey('mod+shift+d', () => t.split('y')); useKey('mod+w', () => t.shut(t.cur)); useKey('mod+x', () => {}); useKey('mod+shift+x', t.swap); useKey('mod+b', t.whole); useKey('mod+enter', t.whole)
-  useKey('mod+left', () => t.step(-1, 0)); useKey('mod+right', () => t.step(1, 0)); useKey('mod+up', () => t.step(0, -1)); useKey('mod+down', () => t.step(0, 1))
+  useKey('mod+x', () => {}); useKey('mod+b', t.whole)
+  useCommands(frame, [{ id: 'side', title: t.big ? 'Show all panes' : 'This pane alone', icon: 'maximize', keys: 'mod+enter', also: 'zoom full', run: t.whole }, { id: 'split', title: 'Split to the right', icon: 'columns', keys: 'mod+d', also: 'pane divide', run: () => t.split('x') }, { id: 'split-down', title: 'Split downwards', icon: 'layout', keys: 'mod+shift+d', also: 'pane divide', run: () => t.split('y') },
+    { id: 'swap', title: 'Swap with the next pane', icon: 'refresh', keys: 'mod+shift+x', run: t.swap }, { id: 'shut', title: 'Close this pane', icon: 'close', keys: 'mod+w', run: () => t.shut(t.cur) }, { id: 'left', title: 'The pane to the left', icon: 'arrow-left', keys: 'mod+left', run: () => t.step(-1, 0) }, { id: 'right', title: 'The pane to the right', icon: 'arrow-right', keys: 'mod+right', run: () => t.step(1, 0) },
+    { id: 'up', title: 'The pane above', icon: 'arrow-up', keys: 'mod+up', run: () => t.step(0, -1) }, { id: 'down', title: 'The pane below', icon: 'arrow-down', keys: 'mod+down', run: () => t.step(0, 1) }])
   useKey('mod+1', () => t.number(1)); useKey('mod+2', () => t.number(2)); useKey('mod+3', () => t.number(3)); useKey('mod+4', () => t.number(4))
   const pull = l => e => { if (e.phase === 'start') { setHeld(l.r); return } t.pull(l, (held ?? l.r) + (l.across ? e.dx : e.dy) / l.full); if (e.phase === 'end') setHeld(null) }
   return (
@@ -105,7 +106,7 @@ export function PhoneFrame({ frame }) {
   const { pages, waits, asks, chats, pathOf } = usePlaces(), W = screen.width, H = screen.height, here = useRecord('session', 'this'), room = H - 54, at = frame.at
   const [two, setTwo] = useState(false), [other, setOther] = useState('home'), [r, setR] = useState(0.5), [held, setHeld] = useState(null), [flip, setFlip] = useState(false)
   const low = other === at ? at === 'home' ? 'chat' : 'home' : other, name = id => (id === at ? frame.title : PLACES.find(p => p[0] === id)?.[2] ?? pages.find(p => p.id === id)?.title ?? id), split = two && !frame.bar && !frame.browse
-  const full = room - 26, mine = split ? Math.round(full * (flip ? 1 - r : r)) : room, high = useRoom(frame, mine - 44)
+  const full = room - 26, mine = split ? Math.round(full * (flip ? 1 - r : r)) : room, high = frame.room(mine - 44)
   const pull = e => { if (e.phase === 'start') { setHeld(r); return } const to = Math.max(0.08, Math.min(0.92, (held ?? r) + e.dy / full)); setR(to); if (e.phase === 'end') { setHeld(null); if (to < 0.16 || to > 0.84) { setTwo(false); setR(0.5); if ((to < 0.16) !== flip) { setOther(at); setFlip(false); frame.go(low) } } } }
   const Tab = ({ icon, title, on, hot, onPress }) => <Col grow h={54} align="center" justify="center" gap={3} label={title} onPress={onPress}><Icon name={icon} size={19} color={hot ? 'warn' : on ? 'accent' : 'text'} /><Text size={12} weight={500} lines={1} color={hot ? 'warn' : on ? 'accent' : 'muted'}>{title}</Text></Col>
   const mark = (icon, label, go, on) => <Stack w={42} h={44} align="center" justify="center" label={label} onPress={go}><Icon name={icon} size={18} color="onAccent" stroke={1.9} opacity={on === false ? 0.5 : 1} /></Stack>
@@ -140,7 +141,7 @@ export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, of
   const skin = off ? { bg: 'surface', color: 'muted' } : { primary: { bg: 'accent', color: 'onAccent', hover: { opacity: 0.9 } }, plain: { bg: 'raised', color: 'text', hover: { bg: 'line' } }, outline: { color: 'text', border: 'line', hover: { bg: 'raised' } }, quiet: { color: 'muted', hover: { bg: 'raised', color: 'text' } }, danger: { color: 'bad', border: 'bad', hover: { bg: 'bad/15' } } }[kind]
   return <Row h={screen.narrow ? Math.max(high, 40) : high} minW={words ? undefined : high} pad={[words ? (size === 'sm' ? 8 : s.control.pad) : 0, 0]} gap={6} justify="center" radius="control" w={wide ? 'fill' : 'hug'} label={label} onPress={off ? undefined : onPress} {...skin} {...rest}>{icon && <Icon name={icon} size={14} />}{words && <Text size="sm" weight={600} lines={1}>{children}</Text>}{iconEnd && <Icon name={iconEnd} size={14} />}</Row>
 }
-export function Kbd({ children }) { const mac = app.mac; return <Text font="mono" size={11} weight={500} color="accent" lines={1}>{String(children).replace('mod', mac ? '⌘' : 'Ctrl').replace('shift', '⇧')}</Text> }
+export function Kbd({ children }) { const mac = app.mac; return <Text font="mono" size={11} weight={500} color="accent" lines={1}>{String(children).replace('mod', mac ? '⌘' : 'Ctrl').replace('shift', '⇧').replace(/\b[a-z]/g, l => l.toUpperCase())}</Text> }
 
 // Home is divided like the rest: a pane to ask in, and one each for pages, chats and what goes on.
 export function Home() {

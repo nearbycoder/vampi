@@ -1,6 +1,6 @@
 // Printed labels and tickets: black on white, one roll of paper down the side, holes where things tear, and a code on everything.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -65,6 +65,7 @@ function Tag({ id, no, title, icon, on, mark, onPress }) {
   return <Row w="fill" h={37} gap={10} pad={[14, 0]} bg={on ? 'text' : undefined} hover={on ? undefined : { bg: 'raised' }} label={title} onPress={onPress}><Text size={12} color={ink} w={24}>{no}</Text><Text font="condensed" size={18} weight={600} lines={1} grow color={ink}>{title}</Text>{mark ? <Row h={18} pad={[5, 0]} bg={on ? 'surface' : mark}><Text font="condensed" size={13} weight={700} color={on ? 'text' : 'surface'}>{mark === 'bad' ? 'STOP' : 'WAITS'}</Text></Row> : on ? <Bars of={id} w={46} h={16} color="surface" /> : <Icon name={icon} size={15} stroke={1.8} color="muted" />}</Row>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the roll` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, side = frame.slim ? 0 : 244, dock = frame.docked ? Math.min(380, Math.round(W * 0.33)) : 0, left = side ? side + 32 : 16, w = W - left - 16 - (dock ? dock + 12 : 0)
   const tag = (id, no, title, icon, mark) => <Tag key={id} id={id} no={no} title={title} icon={icon} mark={mark} on={frame.at === id} onPress={() => frame.go(id, {})} />, two = n => String(n).padStart(2, '0'), n = pages.length
   const quick = (icon, label, tip, go) => <Row grow h={36} justify="center" hover={{ bg: 'raised' }} label={label} tip={tip} onPress={go}><Icon name={icon} size={17} stroke={2} /></Row>

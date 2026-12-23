@@ -1,6 +1,6 @@
 // Vampi as the map of a railway. Each kind of thing is a line, each page and chat a station on it, and Home is where all lines meet.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -19,7 +19,6 @@ export const style = {
 }
 const INK = '#12161b', LINES = { ask: '#f0b400', place: '#0a7f49', page: '#d3272f', chat: '#0f57bd' }, NAMES = { ask: 'Needs you', place: 'Vampi', page: 'Pages', chat: 'Chats' }
 const PLACES = [['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The network: every line with its stations, and where the person is on it.
 function useNetwork(frame, most = 8) {
@@ -63,8 +62,8 @@ function Strip({ net, frame, w }) {
 }
 
 export function WideFrame({ frame }) {
-  const net = useNetwork(frame), W = screen.width, H = screen.height, side = W < 1000 ? 232 : 268, w = W - side, dock = frame.docked ? Math.min(400, w * 0.4) : 0, high = useRoom(frame, H - 64), at = useNow(20000)
-  useKey('mod+up', () => net.step(-1)); useKey('mod+down', () => net.step(1)); useKey('mod+b', () => frame.setBrowse(!frame.browse)); useKey('escape', () => frame.browse && frame.setBrowse(false))
+  const net = useNetwork(frame), W = screen.width, H = screen.height, side = W < 1000 ? 232 : 268, w = W - side, dock = frame.docked ? Math.min(400, w * 0.4) : 0, high = frame.room(H - 64), at = useNow(20000)
+  useCommands(frame, [{ id: 'up', title: 'The stop before', icon: 'arrow-up', keys: 'mod+up', run: () => net.step(-1) }, { id: 'down', title: 'The next stop', icon: 'arrow-down', keys: 'mod+down', run: () => net.step(1) }, { id: 'side', title: frame.browse ? 'Back to the page' : 'The whole network', icon: 'map', keys: 'mod+b', also: 'map all pages', run: () => frame.setBrowse(!frame.browse) }]); useKey('escape', () => frame.browse && frame.setBrowse(false))
   if (frame.browse) return <Map frame={frame} net={net} />
   return (
     <Row w="fill" h="fill" gap={0} align="stretch" bg="bg">
@@ -117,7 +116,7 @@ function Map({ frame, net }) {
 
 // On a phone the line the person is on runs along the foot, with the stations before and after under the thumbs.
 export function PhoneFrame({ frame }) {
-  const net = useNetwork(frame, 12), W = screen.width, H = screen.height, foot = 76, high = useRoom(frame, H - 58 - foot), near = net.near.length ? net.near : [{ id: 'home', title: 'Home', on: true, go: () => {} }, ...net.lines.find(l => l.id === 'page')?.stops.slice(0, 1) ?? []], third = (W - 104) / 3, off = net.near.length && near[0].on ? 1 : 0
+  const net = useNetwork(frame, 12), W = screen.width, H = screen.height, foot = 76, high = frame.room(H - 58 - foot), near = net.near.length ? net.near : [{ id: 'home', title: 'Home', on: true, go: () => {} }, ...net.lines.find(l => l.id === 'page')?.stops.slice(0, 1) ?? []], third = (W - 104) / 3, off = net.near.length && near[0].on ? 1 : 0
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">
       {frame.browse ? <>

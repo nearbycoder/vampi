@@ -1,6 +1,6 @@
 // A sea chart on the table: places are marks along a course, pages are islands with their depths, and magenta says what matters.
 import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -71,6 +71,7 @@ function Sea({ w, h }) {
   return <Draw x={0} y={0} w={w} h={h}><Rect x={0} y={0} w={w} h={h} fill={DEEP} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 42)} fill={MID} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 18)} fill={SHOAL} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5)} fill={LAND} stroke={INK} strokeW={1.2} /><Path d={[-14, -28, -42].map(o => shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, o)).join('')} stroke="#a58a4a" strokeW={0.8} />{deep.map(([x, y], i) => y < h * 0.72 && <Label key={i} x={x} y={y} size={11} color="#41707d">{String(Math.round(4 + noise(i, 9) * 38))}</Label>)}</Draw>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, t = 6, slim = frame.slim, side = slim ? 82 : 244, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - t * 2 - side - dock
   const all = [{ id: 'home', title: 'Home' }, { id: 'library', title: 'Library' }, { id: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, title: p.title, mark: p.broken && 'bad' })), { id: 'styles', title: 'Styles' }, { id: 'settings', title: 'Settings' }], h = Math.max(32, Math.min(50, Math.floor((H - 190) / all.length))), now = all.findIndex(p => p.id === frame.at), at = i => `${reach(i)} ${h * (i + 0.5)}`
   const tool = (icon, label, go) => <Stack w={slim ? 50 : 44} h={slim ? 34 : 40} align="center" justify="center" hover={{ bg: 'raised' }} label={label} tip={label} onPress={go}><Icon name={icon} size={17} stroke={1.6} /></Stack>

@@ -1,6 +1,6 @@
 // A strip of open pages and one line that says where you are. The same line goes anywhere, finds anything and asks.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { useSearch } from 'screens/search'
 import { Picture } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -62,6 +62,7 @@ function Address({ frame, icon, big }) {
 const Knob = ({ icon, label, on, mark, h = 36, onPress }) => <Stack w={h} h={h} align="center" justify="center" radius={999} bg={on ? 'accent/15' : undefined} hover={{ bg: 'raised' }} label={label} tip={label} onPress={onPress}><Icon name={icon} size={18} color={on ? 'accent' : 'text'} />{mark && <Col x={h - 14} y={6} w={9} h={9} radius={5} bg="warn" border="surface" borderW={1.5} />}</Stack>
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the row of pages` }])
   const t = useTabs(frame), here = useRecord('session', 'this'), W = screen.width, dock = frame.docked ? Math.min(400, W * 0.42) : 0, wide = Math.max(64, Math.min(220, (W - 170) / t.tabs.length)), loose = t.pages.filter(p => !frame.slim)
   return (
     <Col w="fill" h="fill" gap={0} bg={STRIP}>

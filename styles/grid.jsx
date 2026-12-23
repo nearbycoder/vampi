@@ -1,6 +1,6 @@
 // All of Vampi in cells. Columns have letters and rows have numbers, a page fills a merged range, and the bar on top takes what is typed.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -20,7 +20,6 @@ export const style = {
 const HEAD = '#eceef1', EDGE = '#b9bfc6', ROW = 28, NUM = 40, COL = 100, A = 128, B = 90
 const PLACES = [['home', 'Home'], ['chat', 'Chats'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']]
 const letter = n => (n < 26 ? '' : String.fromCharCode(64 + Math.floor(n / 26))) + String.fromCharCode(65 + (n % 26))
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The letters over the columns, and the numbers down the side. What the open range covers is lit.
 const Letters = ({ xs, lit, h = 24 }) => <Row w="fill" h={h} gap={0} bg={HEAD} border={EDGE} borders="b">{xs.map((w, i) => <Stack key={i} w={w} h={h} align="center" justify="center" bg={lit(i) ? '#f3dbe8' : undefined} border={i ? EDGE : undefined} borders="l"><Text size={12} weight={lit(i) ? 700 : 500} color={lit(i) ? 'accent' : 'muted'}>{letter(i)}</Text></Stack>)}</Row>
@@ -50,9 +49,9 @@ function Formula({ frame, h }) {
 export function WideFrame({ frame }) {
   const { pages, chats, waits, busy, asks } = usePlaces(), W = screen.width, H = screen.height, at = useNow(20000), here = frame.at, top = 34 + 34 + 24, foot = 34, h = H - top - foot, across = W - NUM, dock = frame.docked ? 4 * COL : 0
   // The first two columns hold the lists; the page is merged over all that is left of them.
-  const side = frame.slim ? 0 : 2, px = side ? A + B : 0, more = Math.ceil((across - px) / COL), cols = side + more, xs = [...(side ? [A, B] : []), ...Array.from({ length: more }, (_, i) => Math.min(COL, across - px - i * COL))], w = across - px - dock, high = useRoom(frame, h), last = letter(cols - 1 - (dock ? 4 : 0)), range = `${letter(side)}1:${last}${Math.ceil(h / ROW)}`
+  const side = frame.slim ? 0 : 2, px = side ? A + B : 0, more = Math.ceil((across - px) / COL), cols = side + more, xs = [...(side ? [A, B] : []), ...Array.from({ length: more }, (_, i) => Math.min(COL, across - px - i * COL))], w = across - px - dock, high = frame.room(h), last = letter(cols - 1 - (dock ? 4 : 0)), range = `${letter(side)}1:${last}${Math.ceil(h / ROW)}`
   const sheets = [...PLACES.slice(0, 1).map(([id, title]) => ({ id, title })), ...(here === 'home' || pages.some(p => p.id === here) ? [] : [{ id: here, title: frame.title }]), ...pages], i = sheets.findIndex(s => s.id === here), step = n => frame.go(sheets[(i + n + sheets.length) % sheets.length].id)
-  useKey('mod+left', () => step(-1)); useKey('mod+right', () => step(1))
+  useCommands(frame, [{ id: 'left', title: 'The sheet before', icon: 'arrow-left', keys: 'mod+left', run: () => step(-1) }, { id: 'right', title: 'The next sheet', icon: 'arrow-right', keys: 'mod+right', run: () => step(1) }, { id: 'side', title: frame.slim ? 'Show the first columns' : 'Hide the first columns', icon: 'sidebar', keys: 'mod+b', also: 'toggle navigation lists', run: () => frame.fold(!frame.slim) }])
   const cells = [
     ...(asks ? [{ id: 'questions', a: 'Questions', b: `${asks} open`, hot: true, go: () => frame.go('questions') }] : []), ...PLACES.map(([id, title]) => ({ id, a: title, b: id === 'chat' && waits ? 'Needs you' : '', hot: id === 'chat' && waits, on: here === id, go: () => frame.go(id, {}) })), null,
     { head: 'Pages', b: 'Used' }, ...pages.map(p => ({ id: p.id, a: p.title, b: p.broken ? 'Broken' : ago(p.opened_ms), hot: p.broken, on: p.id === here, go: () => frame.go(p.id) })), null,
@@ -87,7 +86,7 @@ export function WideFrame({ frame }) {
 
 // On a phone: the bar on top, the letters, the page in its range, and the sheets under the thumb.
 export function PhoneFrame({ frame }) {
-  const { pages, chats, waits, asks } = usePlaces(), W = screen.width, H = screen.height, here = frame.at, top = 48 + 22, foot = 52, high = useRoom(frame, H - top - foot), n = 4, xs = Array.from({ length: n }, () => W / n)
+  const { pages, chats, waits, asks } = usePlaces(), W = screen.width, H = screen.height, here = frame.at, top = 48 + 22, foot = 52, high = frame.room(H - top - foot), n = 4, xs = Array.from({ length: n }, () => W / n)
   const sheets = [{ id: 'home', title: 'Home' }, { id: 'chat', title: 'Chats', hot: waits }, ...(['home', 'chat'].includes(here) || pages.some(p => p.id === here) ? [] : [{ id: here, title: frame.title }]), ...pages], first = sheets.filter(s => s.id === here), rest = sheets.filter(s => s.id !== here)
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">

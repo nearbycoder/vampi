@@ -1,6 +1,6 @@
 // A wall of tiles. Everything there is has a tile of its own colour; a page opens in the colour of its tile.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -90,6 +90,7 @@ function Band({ frame, h }) {
 }
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', keys: 'mod+b' }])
   const dock = frame.docked ? Math.min(410, screen.width * 0.45) : 0
   return (
     <Col w="fill" h="fill" gap={0}>
