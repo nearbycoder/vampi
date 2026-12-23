@@ -3132,7 +3132,7 @@ priv fn bi_core_math(mut vm: Vm, op: u64, args: Vec<Slot>) -> Slot needs { ps.Ho
     if op == BI_M_ATAN2 {
         let y: f64 = bi_core_opt_num(mut vm, bi_core_arg(args, 0u64))
         let x: f64 = bi_core_opt_num(mut vm, bi_core_arg(args, 1u64))
-        return val_num(y.atan2(x))
+        return val_num(fd_atan2(y, x))
     }
     if op == BI_M_POW {
         let b: f64 = bi_core_opt_num(mut vm, bi_core_arg(args, 0u64))
@@ -3170,34 +3170,34 @@ priv fn bi_core_math(mut vm: Vm, op: u64, args: Vec<Slot>) -> Slot needs { ps.Ho
 /// rest of the chain, which is where the interpreter spends its Math op time.
 priv fn bi_core_math_one(x: f64, op: u64) -> f64 {
     if op == BI_M_FROUND { return val_fround(x) }
-    if op == BI_M_COS { return x.cos() }
-    if op == BI_M_SIN { return x.sin() }
+    if op == BI_M_COS { return fd_cos(x) }
+    if op == BI_M_SIN { return fd_sin(x) }
     if op == BI_M_FLOOR { return x.floor() }
     if op == BI_M_ABS { return x.abs() }
     if op == BI_M_SQRT { return x.sqrt() }
     if op == BI_M_TRUNC { return x.trunc() }
     if op == BI_M_ROUND { return bi_core_math_round(x) }
     if op == BI_M_CEIL { return x.ceil() }
-    if op == BI_M_ACOS { return x.acos() }
-    if op == BI_M_ACOSH { return bi_core_acosh(x) }
-    if op == BI_M_ASIN { return x.asin() }
-    if op == BI_M_ASINH { return bi_core_asinh(x) }
-    if op == BI_M_ATAN { return x.atan() }
-    if op == BI_M_ATANH { return bi_core_atanh(x) }
-    if op == BI_M_CBRT { return x.cbrt() }
+    if op == BI_M_ACOS { return fd_acos(x) }
+    if op == BI_M_ACOSH { return fd_acosh(x) }
+    if op == BI_M_ASIN { return fd_asin(x) }
+    if op == BI_M_ASINH { return fd_asinh(x) }
+    if op == BI_M_ATAN { return fd_atan(x) }
+    if op == BI_M_ATANH { return fd_atanh(x) }
+    if op == BI_M_CBRT { return fd_cbrt(x) }
     if op == BI_M_CLZ32 { return bi_core_clz32(x) }
-    if op == BI_M_COSH { return bi_core_cosh(x) }
-    if op == BI_M_EXP { return x.exp() }
-    if op == BI_M_EXPM1 { return bi_core_expm1(x) }
+    if op == BI_M_COSH { return fd_cosh(x) }
+    if op == BI_M_EXP { return fd_exp(x) }
+    if op == BI_M_EXPM1 { return fd_expm1(x) }
     if op == BI_M_F16ROUND { return val_f16round(x) }
-    if op == BI_M_LOG { return x.ln() }
-    if op == BI_M_LOG1P { return bi_core_log1p(x) }
-    if op == BI_M_LOG10 { return x.log10() }
-    if op == BI_M_LOG2 { return x.log2() }
+    if op == BI_M_LOG { return fd_log(x) }
+    if op == BI_M_LOG1P { return fd_log1p(x) }
+    if op == BI_M_LOG10 { return fd_log10(x) }
+    if op == BI_M_LOG2 { return fd_log2(x) }
     if op == BI_M_SIGN { return bi_core_math_sign(x) }
-    if op == BI_M_SINH { return bi_core_sinh(x) }
-    if op == BI_M_TAN { return x.tan() }
-    if op == BI_M_TANH { return bi_core_tanh(x) }
+    if op == BI_M_SINH { return fd_sinh(x) }
+    if op == BI_M_TAN { return fd_tan(x) }
+    if op == BI_M_TANH { return fd_tanh(x) }
     std.f64.NAN
 }
 
@@ -3208,7 +3208,9 @@ priv fn bi_core_math_round(x: f64) -> f64 {
     if x == 0.0 { return x }
     if x > 0.0 && x < 0.5 { return 0.0 }
     if x < 0.0 && x >= -0.5 { return -0.0 }
-    (x + 0.5).floor()
+    // `x + 0.5` may be rounded itself.
+    let down: f64 = x.floor()
+    if x - down >= 0.5 { down + 1.0 } else { down }
 }
 
 /// `Math.sign`, preserving the sign of a zero.
@@ -3253,11 +3255,16 @@ priv fn bi_core_math_hypot(mut vm: Vm, args: Vec<Slot>) -> Slot needs { ps.Host,
     if any_inf { return val_num(std.f64.INFINITY) }
     if any_nan { return val_num(std.f64.NAN) }
     if max == 0.0 { return val_num(0.0) }
+    // Summed as Kahan does it, like other engines.
     let sum: f64 = 0.0
+    let lost: f64 = 0.0
     let j: u64 = 0u64
     while j < vals.len() {
         let q: f64 = vals[j] / max
-        sum = sum + q * q
+        let more: f64 = q * q - lost
+        let next: f64 = sum + more
+        lost = (next - sum) - more
+        sum = next
         j = j + 1u64
     }
     val_num(max * sum.sqrt())
@@ -3528,84 +3535,6 @@ priv fn bi_core_math_sum_precise(mut vm: Vm, args: Vec<Slot>) -> Slot needs { ps
         i = i + 1u64
     }
     val_num(bi_xsum_compute(mut xsum))
-}
-
-/// `Math.acosh`, the inverse hyperbolic cosine.
-priv fn bi_core_acosh(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if x < 1.0 { return std.f64.NAN }
-    if std.f64.is_infinite(x) { return std.f64.INFINITY }
-    (x + (x * x - 1.0).sqrt()).ln()
-}
-
-/// `Math.asinh`, the inverse hyperbolic sine.
-priv fn bi_core_asinh(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if std.f64.is_infinite(x) { return x }
-    if x == 0.0 { return x }
-    let a: f64 = x.abs()
-    let r: f64 = (a + (a * a + 1.0).sqrt()).ln()
-    if x < 0.0 { -r } else { r }
-}
-
-/// `Math.atanh`, the inverse hyperbolic tangent.
-priv fn bi_core_atanh(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if x == 1.0 { return std.f64.INFINITY }
-    if x == -1.0 { return std.f64.NEG_INFINITY }
-    if x > 1.0 || x < -1.0 { return std.f64.NAN }
-    0.5 * ((1.0 + x) / (1.0 - x)).ln()
-}
-
-/// `Math.sinh`, the hyperbolic sine.
-priv fn bi_core_sinh(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if std.f64.is_infinite(x) { return x }
-    if x == 0.0 { return x }
-    let e: f64 = x.exp()
-    if std.f64.is_infinite(e) { return if x < 0.0 { std.f64.NEG_INFINITY } else { std.f64.INFINITY } }
-    (e - 1.0 / e) * 0.5
-}
-
-/// `Math.cosh`, the hyperbolic cosine.
-priv fn bi_core_cosh(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if std.f64.is_infinite(x) { return std.f64.INFINITY }
-    let e: f64 = x.abs().exp()
-    (e + 1.0 / e) * 0.5
-}
-
-/// `Math.tanh`, the hyperbolic tangent.
-priv fn bi_core_tanh(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if x == 0.0 { return x }
-    if std.f64.is_infinite(x) { return if x < 0.0 { -1.0 } else { 1.0 } }
-    let e: f64 = (2.0 * x).exp()
-    if std.f64.is_infinite(e) { return 1.0 }
-    1.0 - 2.0 / (e + 1.0)
-}
-
-/// `Math.expm1`: `e^x - 1`, with a series for tiny `x` so the result does not vanish.
-priv fn bi_core_expm1(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if x == 0.0 { return x }
-    if x.abs() < 0.00001 {
-        let x2: f64 = x * x
-        return x + x2 * 0.5 + x2 * x / 6.0
-    }
-    x.exp() - 1.0
-}
-
-/// `Math.log1p`: `ln(1 + x)`, with a series for tiny `x`.
-priv fn bi_core_log1p(x: f64) -> f64 {
-    if std.f64.is_nan(x) { return std.f64.NAN }
-    if x == 0.0 { return x }
-    if x < -1.0 { return std.f64.NAN }
-    if x == -1.0 { return std.f64.NEG_INFINITY }
-    if x.abs() < 0.0001 {
-        return x - x * x * 0.5 + x * x * x / 3.0
-    }
-    (1.0 + x).ln()
 }
 
 // ---------------------------------------------------------------------------

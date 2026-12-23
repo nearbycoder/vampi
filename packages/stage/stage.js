@@ -447,6 +447,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // A limit stops the engine at once: no `finally` runs. What was under way is put right before the next call.
   let going = false
   const righted = () => { while (undo.length) undo.pop()(); frame = owner = run = null; depth = again = 0; going = false; whole = true }
+  let passing = null
   const timers = () => new Map(top ? each(top, 'timers', []) : [])
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
@@ -469,7 +470,15 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     // Runs what a person did: `n.on.press` and so on hold the number of what to run.
     fire(id, ...args) { acted = true; const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
     key(k) { acted = true; for (const [q, f] of top ? each(top, 'keys', []) : []) if (q === k || q === '*') f(k); return state.dirty },
-    pass(ms) { acted = true; const end = clock + ms; let now = timers(); const due = new Map([...now].map(([k, t]) => [k, clock + t.ms])); while (true) { const next = [...due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > end) break; clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); due.set(next[0], clock + t.ms) } else due.delete(next[0]); if (state.dirty) { engine.draw(); now = timers() } } clock = end; acted = true },
+    pass(ms, most = Infinity) {
+      acted = true; let now = timers(); const p = passing ??= { end: clock + ms, due: new Map([...now].map(([k, t]) => [k, clock + t.ms])) }
+      for (let i = 0; i < most; i++) {
+        const next = [...p.due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > p.end) { clock = p.end; passing = null; return false }
+        clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); p.due.set(next[0], clock + t.ms) } else p.due.delete(next[0])
+        if (state.dirty) { engine.draw(); now = timers() }
+      }
+      return true
+    },
     resize(w, h) { size.width = w; size.height = h; changed(screen, { width: w, height: h, narrow: w < 720 }); state.dirty = true },
 
     // ---- for a client, which has the time, the records and the sizes

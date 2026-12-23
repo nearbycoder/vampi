@@ -34,7 +34,7 @@ Changes:
   - `src/builtin/collections.blood`: keys are compared and kept without labels; their labels are reported.
 - **Pages** (`packages/stage`). `src/page/` is new and holds nearly all of it: lowering of JSX, natives for `stage.js`, typed nodes, limits, time
   zones, and numbers, dates and words the way of a place. Everything it changes elsewhere asks `vm.page.on` first and is off for other programs,
-  but for the three marked with *.
+  but for those marked with *.
   - `src/parser/expr.blood`, `src/parser/stmt.blood`: `Parser.page` turns on JSX and names hooks (`const [x] = useState(0)` becomes `$useState('x', 0)`).
   - `src/vm.blood`: the field `page`; natives from 2000 on go to `page_dispatch`, others through `page_builtin`, which counts what a built-in walks
     through as steps; setting a variable of a module is noticed (`page_cell_set`); texts are joined without measuring the heap, up to `text_cap`; the
@@ -43,13 +43,18 @@ Changes:
   - `src/vm/gc.blood`: fills those free lists, and traces `bound_this_cell` and `older`.
   - `src/vm/ops.blood`: putting an object into an array does not look for a cycle.
   - `src/strings.blood`: `made` counts the bytes of texts that were made.
-  - `src/builtin/date.blood`: local time has a zone (`page_local`, `page_utc`); `src/builtin/core.blood`, `src/builtin/string.blood`: `toLocaleString`
+  - `src/builtin/date.blood`: local time has a zone (`page_local`, `page_utc`), and dates are read as V8 reads them (`page_date_words`); `src/builtin/core.blood`, `src/builtin/string.blood`: `toLocaleString`
     takes a place and options, `localeCompare` and `normalize` do what they say. Upstream has UTC, American English, and texts as they are.
   - * `src/compiler/compiled.blood`: a module put into a running VM interns all of its constants. Others were lost at the next collection.
   - * `src/builtin/array.blood`: `sort` asks the comparator about the later item first, as V8 does, so that `(a, b) => a < b ? -1 : 1` keeps equal
-    items in their order.
+    items in their order. Fewer than 64 items are sorted the way V8 does it (`bi_arr_sort_short`), so a shuffle by `sort` is the same.
+  - * `src/vm/value.blood`: `toString(2)` and the like write long numbers out, without a power, and end them in zeros as V8 does.
   - * `src/vm/gc.blood`: a cell that only `bound_this_cell` holds is reached.
-  - * `src/builtin/core.blood`: `toFixed` goes by what a number is exactly, so `1.95.toFixed(1)` is `1.9`.
+  - * `src/builtin/core.blood`: `toFixed` goes by what a number is exactly, so `1.95.toFixed(1)` is `1.9`. `Math.round` does not
+    round `x + 0.5` first, and `Math.hypot` sums as V8 does.
+  - * `src/builtin/fdlibm.blood` is new: `Math.sin`, `exp`, `log` and the like by the formulas of fdlibm (Sun's licence is in the file), for
+    `src/builtin/core.blood` and the short way in `src/vm.blood`. Every client gets the same digits, V8's own; a
+    Node that was built to join multiplying and adding (FMA) differs in the last one now and then. `src/vm/ops.blood`: `x ** n` is no longer multiplied step by step.
   - **What costs steps.** A page is stopped by steps alone, so whatever takes long has to count: `heap.work` and `strs.made` hold what no instruction
     tells of (objects, properties, errors, collections, texts), and `vm_check_limits` adds them on pages (`page_work`). `page_builtin` counts what
     built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns. Whole numbers with `n` end at

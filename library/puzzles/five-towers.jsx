@@ -6,17 +6,18 @@ export const samples = { './built': [{ n: 4, secs: 121 }, { n: 4, secs: 98 }, { 
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 const seen = l => { let top = 0, n = 0; for (const h of l) if (h > top) { top = h; n++ } return n }
 const orders = n => { const o = []; const go = l => { if (l.length === n) { o.push(l); return } for (let v = 1; v <= n; v++) if (!l.includes(v)) go([...l, v]) }; go([]); return o }
-const ROWS = { 4: orders(4), 5: orders(5) }
+// Every order of a row, what is seen of it from the left and the right, and as one number a bit for each height in each place.
+const ROWS = Object.fromEntries([4, 5].map(n => [n, orders(n).map(l => ({ l, left: seen(l), right: seen([...l].reverse()), bits: l.reduce((b, h, x) => b | 1 << x * n + h - 1, 0) }))]))
 // Looks: 0 to n-1 down from the back, then the same up from the front, from the left, and from the right.
 const lineOf = (n, k) => { const s = Math.floor(k / n), i = k % n; return Array.from({ length: n }, (_, q) => s === 0 ? q * n + i : s === 1 ? (n - 1 - q) * n + i : s === 2 ? i * n + q : i * n + n - 1 - q) }
 function count(n, looks, most) {
-  const rows = Array.from({ length: n }, (_, y) => ROWS[n].filter(l => (!looks[2 * n + y] || seen(l) === looks[2 * n + y]) && (!looks[3 * n + y] || seen([...l].reverse()) === looks[3 * n + y])))
+  const rows = Array.from({ length: n }, (_, y) => ROWS[n].filter(r => (!looks[2 * n + y] || r.left === looks[2 * n + y]) && (!looks[3 * n + y] || r.right === looks[3 * n + y])))
   const g = []; let found = 0
-  const go = y => {
+  const go = (y, taken) => {
     if (y === n) { for (let x = 0; x < n; x++) { const c = g.map(l => l[x]); if (looks[x] && seen(c) !== looks[x]) return; if (looks[n + x] && seen(c.reverse()) !== looks[n + x]) return } found++; return }
-    for (const l of rows[y]) { if (found >= most) return; let ok = true; for (let q = 0; q < y && ok; q++) for (let x = 0; x < n; x++) if (g[q][x] === l[x]) { ok = false; break } if (ok) { g[y] = l; go(y + 1); g.length = y } }
+    for (const r of rows[y]) if (!(taken & r.bits)) { g[y] = r.l; go(y + 1, taken | r.bits); if (found >= most) return }
   }
-  go(0)
+  go(0, 0)
   return found
 }
 function plan(n, seed) {

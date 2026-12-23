@@ -497,13 +497,9 @@ priv fn val_half_ulp(a: f64) -> f64 {
     val_pow2(e - 53i64)
 }
 
-/// Number.prototype.toString(radix) for radix in 2 ..= 36.
-///
-/// The integer part is exact for every finite f64; the fraction stops as soon as the rest
-/// is under half an ulp, which is the shortest string reading back as x for a
-/// power-of-two radix and a near-shortest one otherwise (the spec leaves non-decimal
-/// radices partly implementation-defined).
-@overflow(wrap)
+/// Number.prototype.toString(radix) for radix in 2 ..= 36, digit for digit as V8 writes it: the fraction stops once
+/// the rest is under half of what the number tells apart, and digits of a long number that it does not hold are zeros.
+/// Never with a power, unlike the decimal form.
 priv fn val_f64_to_radix(x: f64, radix: u32) -> str {
     let r: u32 = if radix < 2u32 || radix > 36u32 { 10u32 } else { radix }
     if r == 10u32 { return val_f64_to_str(x) }
@@ -511,57 +507,47 @@ priv fn val_f64_to_radix(x: f64, radix: u32) -> str {
     if x == std.f64.INFINITY { return "Infinity" }
     if x == std.f64.NEG_INFINITY { return "-Infinity" }
     if x == 0.0 { return "0" }
-    let neg: bool = x < 0.0
-    let a: f64 = if neg { -x } else { x }
     let rf: f64 = r.to_f64()
-    let ip: f64 = a.floor()
-    let int_digits: Vec<u8> = []
-    let fin: f64 = ip
-    let going: bool = true
-    while going && fin >= 1.0 && int_digits.len() < 1200u64 {
-        let rem: f64 = fin % rf
-        int_digits.push(rem.to_u8())
-        let next: f64 = (fin - rem) / rf
-        if next >= fin { going = false } else { fin = next }
-    }
-    let frac_digits: Vec<u8> = []
-    let frac: f64 = a - ip
-    let dsc: f64 = val_half_ulp(a)
-    let counting: bool = true
-    while counting && frac > 0.0 && frac_digits.len() < 1100u64 {
-        let scaled: f64 = frac * rf
-        let d: f64 = scaled.floor()
-        frac_digits.push(d.to_u64().to_u8())
-        let rest: f64 = scaled - d
-        let ndsc: f64 = dsc * rf
-        if rest == 0.0 {
-            counting = false
-        } else if ndsc >= 0.5 {
-            let last: u8 = frac_digits[frac_digits.len() - 1u64]
-            let up: bool = rest > 0.5 || (rest == 0.5 && (last % 2u8) == 1u8)
-            if up {
-                let over: bool = val_digits_inc_tail(mut frac_digits, r)
-                if over { val_digits_inc_head(mut int_digits, r) }
-            }
-            counting = false
-        } else {
-            frac = rest
-            dsc = ndsc
+    let a: f64 = x.abs()
+    let whole: f64 = a.floor()
+    let rest: f64 = a - whole
+    let least: f64 = val_half_ulp(a)
+    if least < 5.0e-324 { least = 5.0e-324 }
+    let after: Vec<u8> = []
+    while rest >= least {
+        rest = rest * rf
+        least = least * rf
+        let d: f64 = rest.floor()
+        after.push(d.to_u64().to_u8())
+        rest = rest - d
+        if (rest > 0.5 || rest == 0.5 && d % 2.0 == 1.0) && rest + least > 1.0 {
+            // One more in the last digit, carried as far as it goes.
+            while after.len() > 0u64 && after[after.len() - 1u64].to_u32() + 1u32 >= r { after.truncate(after.len() - 1u64) }
+            if after.len() == 0u64 { whole = whole + 1.0 } else { after[after.len() - 1u64] = after[after.len() - 1u64] + 1u8 }
+            break
         }
     }
-    let n: i64 = if int_digits.len() > 0u64 {
-        int_digits.len().to_i64()
-    } else {
-        0i64 - val_lead_zeros(frac_digits).to_i64()
+    let before: Vec<u8> = []
+    while whole / rf >= 9007199254740992.0 {
+        before.push(0u8)
+        whole = whole / rf
     }
-    let digits: Vec<u8> = val_radix_join(int_digits, frac_digits)
-    let lead: u64 = val_lead_zeros(digits)
-    if lead >= digits.len() { return "0" }
-    if lead > 0u64 { digits.drop_front(lead) }
-    let keep: u64 = digits.len()
-    while keep > 1u64 && digits[keep - 1u64] == 0u8 { keep = keep - 1u64 }
-    if keep < digits.len() { digits.truncate(keep) }
-    val_radix_layout(digits, n, neg)
+    loop {
+        let d: f64 = whole % rf
+        before.push(d.to_u64().to_u8())
+        whole = (whole - d) / rf
+        if !(whole > 0.0) { break }
+    }
+    let out: str = std.text.with_capacity(before.len() + after.len() + 2u64)
+    if x < 0.0 { out.push_byte('-') }
+    let i: u64 = before.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(val_digit_byte(before[i]) & 127u8)
+    }
+    if after.len() > 0u64 { out.push_byte('.') }
+    for d in after { out.push_byte(val_digit_byte(d) & 127u8) }
+    out
 }
 
 /// How many leading zero digits v starts with.
@@ -569,54 +555,6 @@ priv fn val_lead_zeros(v: Vec<u8>) -> u64 {
     let i: u64 = 0u64
     while i < v.len() && v[i] == 0u8 { i = i + 1u64 }
     i
-}
-
-/// Adds one to v (most significant first), returning whether it carried out of the top.
-@overflow(wrap)
-priv fn val_digits_inc_tail(mut v: Vec<u8>, radix: u32) -> bool {
-    let i: u64 = v.len()
-    let carrying: bool = true
-    while carrying && i > 0u64 {
-        i = i - 1u64
-        let d: u32 = v[i].to_u32() + 1u32
-        if d < radix {
-            val_put8(mut v, i, d.to_u8())
-            carrying = false
-        } else {
-            val_put8(mut v, i, 0u8)
-        }
-    }
-    carrying
-}
-
-/// Adds one to v (least significant first), pushing a new digit when it carries out.
-@overflow(wrap)
-priv fn val_digits_inc_head(mut v: Vec<u8>, radix: u32) {
-    let i: u64 = 0u64
-    let carrying: bool = true
-    while carrying && i < v.len() {
-        let d: u32 = v[i].to_u32() + 1u32
-        if d < radix {
-            val_put8(mut v, i, d.to_u8())
-            carrying = false
-        } else {
-            val_put8(mut v, i, 0u8)
-        }
-        i = i + 1u64
-    }
-    if carrying { v.push(1u8) }
-}
-
-/// The integer digits (least significant first) reversed, then the fraction digits.
-priv fn val_radix_join(idig: Vec<u8>, fdig: Vec<u8>) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(idig.len() + fdig.len() + 1u64)
-    let i: u64 = idig.len()
-    while i > 0u64 {
-        i = i - 1u64
-        out.push(idig[i])
-    }
-    for j in 0..fdig.len() { out.push(fdig[j]) }
-    out
 }
 
 /// v[i] = x; the index always exists, so the NotFound branch never fires.

@@ -3263,6 +3263,7 @@ priv fn bi_arr_sort_vec(mut vm: Vm, mut vals: Vec<Slot>, cmp: Slot, sort_name: s
     // which is the one that then owns the reusable two-slot buffer.
     let fast_cb: VmFastCb = vm_prepare_fast_cb(vm, cmp, SLOT_UNDEF)
     let call_args: Vec<Slot> = if fast_cb.valid { Vec.new<Slot>() } else { Vec.filled<Slot>(2u64, SLOT_UNDEF) }
+    if n >= 2u64 && n < 64u64 && !val_is_undef(cmp) { return bi_arr_sort_short(mut vm, mut vals, cmp, mut call_args, fast_cb) }
     // Pass 1 (width 1 -> 2): one comparison per adjacent pair, in place. A pair already in order
     // is left untouched, and so is a tie, so the pass is stable and never moves a slot for free.
     let pair: u64 = 0
@@ -3310,6 +3311,48 @@ priv fn bi_arr_sort_vec(mut vm: Vm, mut vals: Vec<Slot>, cmp: Slot, sort_name: s
             if has_keys { keys[i] = scratch_keys[i] }
             i += 1u64
         }
+    }
+    true
+}
+
+/// Fewer than 64 items: the run they begin with (from 8 on), then each of the others put in its place by halving. V8
+/// asks a comparator in this order too, so `sort(() => Math.random() - 0.5)` shuffles alike.
+priv fn bi_arr_sort_short(mut vm: Vm, mut vals: Vec<Slot>, cmp: Slot, mut call_args: Vec<Slot>, fast_cb: VmFastCb) -> bool needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    let n: u64 = vals.len()
+    if !vm_check_limits(mut vm, n * 8u64) { return false }
+    let at: u64 = 1u64
+    if n >= 8u64 {
+        let .Some(up) = bi_arr_sort_leq(mut vm, vals[0], vals[1], cmp, false, ATOM_EMPTY, ATOM_EMPTY, mut call_args, fast_cb) else { return false }
+        at = 2u64
+        while at < n {
+            let .Some(on) = bi_arr_sort_leq(mut vm, vals[at - 1u64], vals[at], cmp, false, ATOM_EMPTY, ATOM_EMPTY, mut call_args, fast_cb) else { return false }
+            if on != up { break }
+            at += 1u64
+        }
+        if !up {
+            for i in 0u64..at / 2u64 {
+                let held: Slot = vals[i]
+                vals[i] = vals[at - 1u64 - i]
+                vals[at - 1u64 - i] = held
+            }
+        }
+    }
+    while at < n {
+        let one: Slot = vals[at]
+        let left: u64 = 0u64
+        let right: u64 = at
+        while left < right {
+            let mid: u64 = left + (right - left) / 2u64
+            let .Some(after) = bi_arr_sort_leq(mut vm, vals[mid], one, cmp, false, ATOM_EMPTY, ATOM_EMPTY, mut call_args, fast_cb) else { return false }
+            if after { left = mid + 1u64 } else { right = mid }
+        }
+        let i: u64 = at
+        while i > left {
+            vals[i] = vals[i - 1u64]
+            i -= 1u64
+        }
+        vals[left] = one
+        at += 1u64
     }
     true
 }
