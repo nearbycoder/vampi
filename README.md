@@ -29,16 +29,35 @@ vendor's own program and never sees your login.
 
 ## Quick start
 
-<!-- INTEGRATOR: replace this whole block with exact, tested commands. -->
+You need [Blood 0.0.19](https://github.com/anomalyco/blood#install), Node 20 or newer for the web
+build, and at least one agent that is already signed in: Claude Code, Codex, Antigravity or OpenCode.
 
-> **Placeholder.** The exact commands go here once the server and clients are joined up:
->
-> 1. Install Blood 0.0.19.
-> 2. Install at least one agent and sign in to it.
-> 3. Start the Vampi server.
-> 4. Open the address it prints and enter the pairing code.
+```sh
+git clone https://github.com/nearbycoder/vampi && cd vampi
+scripts/build-web.sh                              # the web client, into dist/web
+blood build vampi.main -o dist/bin/vampi          # the server
+dist/bin/vampi                                    # prints a link that pairs your browser
+```
 
-<!-- END INTEGRATOR -->
+Your data lives in `~/.local/share/vampi`. `dist/bin/vampi --help` lists the options.
+
+**Other devices.** Start the server with `--listen` and its Tailscale or local address, or `--listen
+0.0.0.0` for all of them, then open the link it prints there. `--pair` makes a new code later. A
+device can hold several servers and switch between them from the name at the top left.
+
+**Live GitHub data** goes through [`gh`](https://cli.github.com), so sign in with `gh auth login`.
+
+### Apps
+
+| | Build it | How far it has been tried |
+|---|---|---|
+| Web | `scripts/build-web.sh` | In Chrome at desktop and phone sizes, against the real server |
+| Linux | `scripts/desktop.sh run`, or `bundle` for an archive | On one machine |
+| Android | `scripts/build-android.sh` (downloads about 5 GB of tools) | On an emulator, not on a phone |
+| macOS, Windows | `.github/workflows/desktop.yml` | Never run |
+| iOS | `scripts/build-ios.sh`, on a Mac with Xcode | Never run |
+
+`scripts/test.sh` runs every test.
 
 Then open Home and choose a suggestion. Filters on the board is a good first one.
 
