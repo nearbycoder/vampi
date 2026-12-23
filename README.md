@@ -51,6 +51,7 @@ Then open Home and choose a suggestion. Filters on the board is a good first one
 | `packages/harness` | Runs the agents |
 | `packages/client` | What every app shares: state and drawing |
 | `packages/coven` | Pairing, chats, actions and the tools agents use |
+| `packages/veins`, `packages/tap` | Live data: GitHub, web feeds, webhooks and schedules |
 | `packages/lair` | The mark, the icons, the theme and the screens you start with |
 | `apps/` | The server, and the web, desktop, Android and iOS apps |
 | `assets/` | The logo, app icon and banner. `scripts/build-icons.sh` renders the PNGs |
