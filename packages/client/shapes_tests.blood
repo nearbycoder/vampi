@@ -123,3 +123,41 @@ test "moving a shape cuts nothing" {
     }
     assert s.made() == 1
 }
+
+test "round parts of an outline are known as such" {
+    let p = Path {}
+    p.read(std.bytes.of_str("M10 50a40 40 0 0 1 80 0h20a20 10 0 0 1 40 0").view_of(), 0.02)
+    // The half circle, and not the half ellipse.
+    assert p.rounds.len() == 1
+    let r = p.rounds[0]
+    assert near(r.r, 40.0, 0.001) && near(r.m.x, 50.0, 0.001) && near(r.m.y, 50.0, 0.001)
+    assert near(std.f32.abs(r.by), 3.14159, 0.001) && r.from == 0
+    let q = Path {}
+    q.rect(0.0, 0.0, 50.0, 40.0, 8.0)
+    assert q.rounds.len() == 4
+}
+
+test "translucent colours look as in a browser" {
+    assert even(0xffffffff, 1.0, 0x000000ff) == 1.0 && even(0xffffffff, 0.0, 0x000000ff) == 0.0
+    // Half of white over black is #808080, which is 0.214 of the light.
+    assert near(even(0xffffffff, 0.5, 0x000000ff), 0.214, 0.01)
+    assert near(even(0x000000ff, 0.5, 0xffffffff), 0.786, 0.01)
+    // Nothing to see.
+    assert even(0x336699ff, 0.3, 0x336699ff) == 0.3
+}
+
+test "a Draw of a page is a drawing" {
+    let t = vampi_client.sheet.Tree.read("{\"kids\":[{\"t\":\"draw\",\"view\":[100,50],\"kids\":[{\"t\":\"circle\",\"cx\":20,\"cy\":25,\"r\":10,\"fill\":\"#ff0000\",\"on\":{\"press\":4}},{\"t\":\"label\",\"x\":50,\"y\":10,\"text\":\"Noon\",\"anchor\":\"center\"},{\"t\":\"poly\",\"points\":[0,0,10,0,10,10],\"stroke\":\"#00ff00\",\"strokeW\":2}]}]}")
+    let s = Shapes.new(false, 2.0)
+    let i: u64 = 0
+    while !(t.nodes[i].kind is .Draw) { i += 1 }
+    let d = s.of_node(t, i, 9, 200.0, 100.0, 0x112233ff)
+    let ball = s.shown(d, 0)
+    assert ball.form is .Circle && ball.fill.stops == 1 && ball.fill.from == 0xff0000ff && ball.hot
+    let label = s.shown(d, 1)
+    assert label.form is .Label && label.fill == Ink.of(0x112233ff) && label.size == 12.0 && label.anchor == 1
+    assert s.shown(d, 2).form is .Poly
+    // Two points of the page to a unit.
+    assert s.hit(d, 40.0, 50.0).shape == .Some(0) && s.hit(d, 40.0, 50.0).x == 20.0
+    assert s.hit(d, 80.0, 50.0).shape is .None
+}
