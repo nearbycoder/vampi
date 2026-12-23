@@ -1704,8 +1704,7 @@ priv fn vm_push_closure_frame(mut vm: Vm, callee: Slot, this_val: Slot, args: Ve
             this_final = vm.heap.closures[payload].bound_this
         }
     } else if vm.program.protos[at].class_kind == CLASS_DERIVED {
-        tcell = vm.cells.len().to_i32()
-        vm.cells.push(this_final)
+        tcell = page_new_cell(mut vm, this_final).to_i32()
     }
     let args_obj: i32 = -1i32
     if has_arguments {
@@ -3565,7 +3564,7 @@ priv fn vm_collect_roots(vm: Vm) -> Vec<Slot> {
         i += 1u64
     }
     i = 0u64
-    n = vm.cells.len()
+    n = if vm.page.resting { 0u64 } else { vm.cells.len() }
     while i < n {
         roots.push(vm.cells[i])
         i += 1u64
@@ -3699,6 +3698,7 @@ priv fn vm_set_heap_fatal(mut vm: Vm) {
         return
     }
     vm.has_fatal = true
+    if vm.page.on { page_stopped_at(mut vm) }
     let limit: u64 = vm.limits.max_heap_bytes
     let msg: str = match diag_limit_name_opt(vm.limits.names.max_heap_bytes) {
         .Some(setting) => "Execution exceeded its memory limit of ${limit} bytes; raise ${setting}.",
@@ -3835,9 +3835,21 @@ priv fn vm_intern_key(mut vm: Vm, text: str) -> Option<u32> {
     .Some(str_intern(mut vm.strs, text))
 }
 
+/// Whether text may be made without asking the limits first. A page has a limit of its own for what it makes between
+/// two collections: past it the slow path stops it.
+@inline
+priv fn vm_text_fast(vm: Vm) -> bool {
+    if vm.page.on { return vm.strs.made < vm.page.text_cap }
+    !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings
+}
+
 /// Allocates UTF-8 string `text` with `max_strings` and `max_heap_bytes` checks.
 priv fn vm_str_alloc_checked(mut vm: Vm, text: str) -> Option<u32> {
     if text.len() == 0u64 { return .Some(ATOM_EMPTY) }
+    if vm.page.on && vm.strs.made >= vm.page.text_cap {
+        vm_set_heap_fatal(mut vm)
+        return .None
+    }
     if !vm_check_str_limit(mut vm) { return .None }
     if vm.limits.has_max_heap_bytes {
         gc_meter_charge(mut vm.meter, STRING_BYTES + text.len())
@@ -3849,6 +3861,10 @@ priv fn vm_str_alloc_checked(mut vm: Vm, text: str) -> Option<u32> {
 priv fn vm_str_utf16_checked(mut vm: Vm, move units: Vec<u16>) -> Option<u32> {
     let n: u64 = units.len()
     if n == 0u64 { return .Some(ATOM_EMPTY) }
+    if vm.page.on && vm.strs.made >= vm.page.text_cap {
+        vm_set_heap_fatal(mut vm)
+        return .None
+    }
     if !vm_check_str_limit(mut vm) { return .None }
     if vm.limits.has_max_heap_bytes {
         gc_meter_charge(mut vm.meter, STRING_BYTES + n * 2u64)
@@ -3902,6 +3918,10 @@ priv fn vm_str_concat_checked(mut vm: Vm, a: u32, b: u32) -> Option<u32> {
     }
     if la == 0u64 { return .Some(b) }
     if lb == 0u64 { return .Some(a) }
+    if vm.page.on && vm.strs.made >= vm.page.text_cap {
+        vm_set_heap_fatal(mut vm)
+        return .None
+    }
     if !vm_check_str_limit(mut vm) { return .None }
     if vm.limits.has_max_heap_bytes {
         gc_meter_charge(mut vm.meter, STRING_BYTES + la + lb)
@@ -3911,7 +3931,8 @@ priv fn vm_str_concat_checked(mut vm: Vm, a: u32, b: u32) -> Option<u32> {
 
 /// Collects when the meter says the heap grew enough to be worth a walk.
 priv fn vm_gc_if_needed(mut vm: Vm) {
-    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
+    let due: bool = vm.page.on && vm.strs.made > vm.page.text_seen + gc_meter_slack(vm.meter)
+    if !due && !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
         return
     }
     let roots: Vec<Slot> = vm_collect_roots(vm)
@@ -3935,6 +3956,7 @@ priv fn vm_gc_if_needed(mut vm: Vm) {
     let lbytes: u64 = if vm.labels.live { vm.labels.table.bytes } else { 0u64 }
     let measured: u64 = gc_measure_bytes(vm.heap, vm.strs, vm.cells, again, vm.log_bytes + queued + lbytes)
     let over: bool = gc_meter_record(mut vm.meter, measured, vm.heap.objs.len(), vm.strs.entries.len())
+    if vm.page.on { page_collected(mut vm) }
     if over {
         vm_set_heap_fatal(mut vm)
     }
@@ -3984,6 +4006,13 @@ priv fn vm_check_heap_limit(mut vm: Vm) -> bool {
     if !vm.limits.has_max_heap_bytes {
         return true
     }
+    // Builtins ask after every call. A page is measured where it is collected; here it is only stopped when it made
+    // far too much since then.
+    if vm.page.on {
+        if vm.strs.made < vm.page.text_cap && vm.meter.spent < vm.limits.max_heap_bytes * 4u64 { return true }
+        vm_set_heap_fatal(mut vm)
+        return false
+    }
     let queued: u64 = vm_job_queue_bytes(vm)
     let lbytes: u64 = if vm.labels.live { vm.labels.table.bytes } else { 0u64 }
     let log_bytes: u64 = vm.log_bytes + queued + lbytes
@@ -4015,6 +4044,7 @@ priv fn vm_check_limits(mut vm: Vm, step_cost: u64) -> bool needs { std.sys.Cloc
     if vm.limits.has_max_steps {
         if vm.steps > vm.limits.max_steps {
             vm.has_fatal = true
+            if vm.page.on { page_stopped_at(mut vm) }
             vm.fatal = diag_new(DIAG_STEP_EXCEEDED, "Execution exceeded the configured maxSteps budget.")
             return false
         }
@@ -5416,7 +5446,7 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
                     vm.stack.truncate(n - 1u64)
                     continue
                 }
-                if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(lhs) {
+                if vm_text_fast(vm) && val_is_str(lhs) {
                     if val_is_str(rhs) {
                         let joined: u32 = str_concat(mut vm.strs, val_as_id(lhs), val_as_id(rhs))
                         vm.stack[n - 2u64] = val_str(joined)
@@ -5575,7 +5605,7 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
             }
             95u8 => { // OP_CONCAT
                 let n: u64 = vm.stack.len()
-                if n >= 2u64 && !vm.limits.has_max_heap_bytes {
+                if n >= 2u64 && vm_text_fast(vm) {
                     let lhs: Slot = vm.stack[n - 2u64]
                     let rhs: Slot = vm.stack[n - 1u64]
                     // The two shapes a string builder spends its time in: two strings joined, and a
@@ -6112,7 +6142,7 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
                     vm.stack[slot] = vm_val_num(vm_val_as_num(cur) + vm_val_as_num(rhs))
                     continue
                 }
-                if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(cur) {
+                if vm_text_fast(vm) && val_is_str(cur) {
                     if val_is_str(rhs) {
                         vm.stack[slot] = val_str(str_concat(mut vm.strs, val_as_id(cur), val_as_id(rhs)))
                         continue
@@ -6520,7 +6550,7 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
                         vm.stack.truncate(n - 1u64)
                         continue
                     }
-                    if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(cur) && val_is_str(rhs) {
+                    if vm_text_fast(vm) && val_is_str(cur) && val_is_str(rhs) {
                         let joined: u32 = if b == 1u32 {
                             str_concat_sole(mut vm.strs, val_as_id(cur), val_as_id(rhs))
                         } else {
@@ -6530,7 +6560,7 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
                         vm.stack.truncate(n - 1u64)
                         continue
                     }
-                    if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(cur) && vm_val_is_num(rhs) {
+                    if vm_text_fast(vm) && val_is_str(cur) && vm_val_is_num(rhs) {
                         let x: f64 = vm_val_as_num(rhs)
                         if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x {
                             let joined: u32 = str_concat_str_i64(mut vm.strs, val_as_id(cur), x.to_i64())
@@ -7041,7 +7071,7 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
                                     if val_is_str(a0) {
                                         res = a0
                                         answered = true
-                                    } else if !vm.limits.has_max_strings && !vm.limits.has_max_heap_bytes && vm_val_is_num(a0) {
+                                    } else if vm_text_fast(vm) && vm_val_is_num(a0) {
                                         let fx: f64 = vm_val_as_num(a0)
                                         if fx >= -2147483648.0f64 && fx <= 2147483647.0f64 && fx.trunc() == fx {
                                             res = val_str(str_alloc_i64(mut vm.strs, fx.to_i64()))
@@ -8915,8 +8945,7 @@ priv fn vm_exec_cold(mut vm: Vm, ins: Inst, fi: u64, base: u64) -> u8 needs { ps
         let slot: u64 = base + a.to_u64()
         if slot < vm.stack.len() {
             let cur: Slot = vm.stack[slot]
-            let cid: u32 = vm.cells.len().to_u32()
-            vm.cells.push(cur)
+            let cid: u32 = page_new_cell(mut vm, cur)
             vm.stack[slot] = val_u32(cid)
         }
     } else if op == OP_GET_CELL {
@@ -9346,8 +9375,7 @@ priv fn vm_exec_cold(mut vm: Vm, ins: Inst, fi: u64, base: u64) -> u8 needs { ps
             vm.stack[slot] = inst
         }
         if a != 0u32 {
-            let cid: u32 = vm.cells.len().to_u32()
-            vm.cells.push(inst)
+            let cid: u32 = page_new_cell(mut vm, inst)
             if slot < vm.stack.len() {
                 vm.stack[slot] = val_u32(cid)
             }

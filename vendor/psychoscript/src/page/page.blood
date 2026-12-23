@@ -50,8 +50,9 @@ priv fn page_diagnostic(d: Diagnostic, path: str) -> ps.PageTrouble {
 /// A new VM with `stage` (stage.js, compiled) in it. `steps` and `bytes` are what one draw or press may use.
 pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page, ps.PageTrouble> {
     let lim: VmLimits = diag_limits_default()
-    lim.has_max_heap_bytes = false
+    lim.has_max_heap_bytes = true
     lim.max_heap_bytes = bytes
+    lim.max_array_length = 1_000_000u64
     lim.has_max_steps = true
     lim.max_steps = 100_000_000u64
     provide { PageClock(0.0, 0i64), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
@@ -60,6 +61,8 @@ pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page,
         vm_init_builtins(mut vm)
         vm_load_program(mut vm, bc_program_new("", ""))
         vm.page.on = true
+        vm.heap.recycle = true
+        page_collected(mut vm)
         let p: ps.Page = ps.Page { vm: move vm, make: SLOT_UNDEF, engine: SLOT_UNDEF, now: 0.0, zone: 0i64 }
         let entry: u32 = compiled_merge_module_into_vm(mut p.vm, stage, "stage.js", stage.program.source)
         p.vm.page.stage_protos = p.vm.program.protos.len().to_u32()
@@ -116,7 +119,9 @@ priv fn page_trouble(mut vm: Vm) -> Option<ps.PageTrouble> needs { ps.Host, ps.S
     if vm.has_fatal {
         let d: Diagnostic = vm.fatal.clone()
         page_rest(mut vm)
-        return .Some(ps.PageTrouble { why: d.message.clone(), line: d.line, column: d.col, over: true })
+        let at: view ps.PageTrouble = vm.page.stopped
+        let why: str = if d.kind == DIAG_STEP_EXCEEDED { "The page takes too long" } else if d.kind == DIAG_MEMORY_LIMIT_EXCEEDED { "The page uses too much memory" } else { d.message.clone() }
+        return .Some(ps.PageTrouble { why: move why, path: at.path.clone(), line: at.line, column: at.column, over: true })
     }
     if !vm.has_exception { return .None }
     let e: Slot = vm.exception
@@ -262,4 +267,72 @@ pub fn ps.Page.call_json(mut p: ps.Page, name: str, args: str) -> Result<str, ps
         let out: Slot = page_call(mut p, name, given)?
         .Ok(bi_json_stringify_slot(mut p.vm, out, 1000u32) ?? "null")
     }
+}
+
+// ---- limits and memory
+
+/// A cell for a variable that functions keep, in the place of one nobody holds any more when there is one.
+@inline
+priv fn page_new_cell(mut vm: Vm, v: Slot) -> u32 {
+    if heap_free_place(mut vm.page.free_cells) is .Some(at) {
+        vm.cells[at.to_u64()] = v
+        return at
+    }
+    vm.cells.push(v)
+    (vm.cells.len() - 1u64).to_u32()
+}
+
+/// Says from where on a page has made too much, counted from the collection that just ran.
+priv fn page_collected(mut vm: Vm) {
+    vm.page.text_seen = vm.strs.made
+    vm.page.text_cap = vm.strs.made + vm.limits.max_heap_bytes * 2u64
+}
+
+/// Remembers the innermost place in a page's own code, for the trouble that follows.
+priv fn page_stopped_at(mut vm: Vm) {
+    vm.page.stopped = ps.PageTrouble { why: "" }
+    let i: u64 = vm.frames.len()
+    while i > 0u64 {
+        i -= 1u64
+        let proto: u32 = vm.frames[i].proto_id
+        if proto < vm.page.stage_protos { continue }
+        let pc: u64 = vm.frames[i].pc.to_u64()
+        let code: u64 = vm.program.protos[proto.to_u64()].pos.len()
+        if code == 0u64 { continue }
+        let at: u64 = if pc == 0u64 { 0u64 } else if pc > code { code - 1u64 } else { pc - 1u64 }
+        let offset: u32 = vm.program.protos[proto.to_u64()].pos[at]
+        let where: (u32, u32, str, u32, bool) = vm_proto_line_col(mut vm, proto, offset)
+        vm.page.stopped = ps.PageTrouble { why: "", path: where.2.clone(), line: where.0, column: where.1 }
+        return
+    }
+}
+
+/// Whether a function that stopped half way (a generator) may still hold cells by their numbers.
+priv fn page_has_paused(vm: Vm) -> bool {
+    if vm.frames.len() > 0u64 || vm.coroutines.len() > 0u64 { return true }
+    for i in 0u64..vm.heap.generators.len() { if vm.heap.generators[i].state != GEN_COMPLETED && vm.heap.generators[i].saved.locals.len() > 0u64 { return true } }
+    false
+}
+
+/// Takes what nobody can reach any more. Call it when nothing else is to be done.
+pub fn ps.Page.rest(mut p: ps.Page) {
+    p.vm.stack.clear()
+    if page_has_paused(p.vm) {
+        vm_gc_force(mut p.vm)
+        page_collected(mut p.vm)
+        return
+    }
+    p.vm.page.resting = true
+    vm_gc_force(mut p.vm)
+    p.vm.page.resting = false
+    p.vm.page.free_cells.clear()
+    let marked: u64 = p.vm.gc.cell_marked.len()
+    for i in 0u64..p.vm.cells.len() {
+        if i < marked && p.vm.gc.cell_marked[i] != GC_WHITE { continue }
+        p.vm.cells[i] = SLOT_UNDEF
+        p.vm.page.free_cells.push(i.to_u32())
+        if i < p.vm.page.module_cells.len() { p.vm.page.module_cells[i] = 0u8 }
+    }
+    page_collected(mut p.vm)
+    let _: bool = gc_meter_record(mut p.vm.meter, 0u64, p.vm.heap.objs.len(), p.vm.strs.entries.len())
 }
