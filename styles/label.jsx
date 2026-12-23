@@ -1,5 +1,5 @@
 // Printed labels and tickets: black on white, one roll of paper down the side, holes where things tear, and a code on everything.
-import { useHome, SetUp } from 'screens/home'
+import { useHome, SetUp, Start } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -112,6 +112,7 @@ export function Home() {
         {(asks.length > 0 || trouble.length > 0) && <Col grow={3} minW={280} gap={12}>{asks[0] && <Col w="fill" gap={0} bg="surface"><Row w="fill" h={38} pad={[14, 0]} bg="warn"><Up size={20} grow color="surface">Waits for you</Up>{asks.length > 1 && <Row h={36} label="See all questions" onPress={() => app.open('questions')}><Text size="sm" color="surface" underline>{`All ${asks.length}`}</Text></Row>}</Row><Col w="fill" pad={14}><Question ask={asks[0]} /></Col></Col>}{trouble.map(t => <Row key={t.id} w="fill" gap={12} pad={14} bg="surface" border="bad" borderW={2} hover={{ bg: 'raised' }} label={t.title} onPress={() => app.open('settings', { section: 'automations', item: t.id })}><Icon name="alert" size={18} color="bad" /><Col grow gap={2}><Text weight={700}>{t.title}</Text><Text size="xs" color="muted">{t.why}</Text></Col></Row>)}</Col>}
         {more.length > 0 && <Col grow={2} minW={280} gap={0}><Col w="fill" gap={0} bg="surface" pad={[6, 14, 12, 14]}><Row w="fill" h={36}><Up size={20} grow>Chats</Up><Button kind="quiet" size="sm" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button></Row>{more.map(c => <Row key={c.id} w="fill" h={phone ? 48 : 38} gap={10} border="line" borders="t" hover={{ bg: 'raised' }} label={c.title} onPress={() => app.open('chat', { chat: c.id })}><Text size="sm" lines={1} grow>{c.title || 'New chat'}</Text><ChatState chat={c} /><Text size="xs" color="muted">{ago(c.at_ms)}</Text></Row>)}</Col><Torn /></Col>}
       </Row>}
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       {pages.length > 0 && <Section title="Pages" action={<Text size="xs" color="muted">{pages.length}</Text>}><Grid w="fill" cols={cols} gap={gap}>{pages.slice(0, 9).map(p => <Ticket key={p.id} p={p} w={each} onPress={() => app.open(p.id)} />)}</Grid></Section>}
     </Col></Col>
   )

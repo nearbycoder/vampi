@@ -1,5 +1,5 @@
 // A strip of open pages and one line that says where you are. The same line goes anywhere, finds anything and asks.
-import { useHome, SetUp } from 'screens/home'
+import { useHome, SetUp, Start } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
 import { useSearch } from 'screens/search'
 import { Picture } from 'screens/library'
@@ -143,6 +143,7 @@ export function Home() {
         {able ? <Row w="fill" minH={56} gap={12} pad={[22, 10]} radius={28} bg="surface" border="line" shadow={{ y: 3, blur: 14, color: '#161c261f' }}><Entry grow lines={words.length > 60 ? 3 : 1} focus={!phone} size={17} label="Ask for anything" placeholder={phone ? 'What do you want to make?' : 'What do you want to make, change or know?'} value={words} onChange={setWords} onEnter={send} /><Stack w={36} h={36} radius={18} align="center" justify="center" bg={words.trim() ? 'accent' : 'raised'} label="Ask" onPress={send}><Icon name="arrow-up" size={18} color={words.trim() ? 'onAccent' : 'muted'} /></Stack></Row> : <SetUp agents={agents} />}
       </Col>
       {asks[0] && <Col w={Math.min(w, 680)} pad={18} radius={14} bg="surface" border="warn" borderW={1.5}><Question ask={asks[0]} />{asks.length > 1 && <Row pad={[0, 8]}><Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length} questions`}</Button></Row>}</Col>}
+      {!pages.length && <Col w={w}><Start onPick={able && setWords} w={w} /></Col>}
       <Row w={w} gap={gap} wrap align="start">{pages.slice(0, 8).map(p => <Col key={p.id} w={each} gap={8} label={`Open ${p.title}`} hover={{ opacity: 0.88 }} onPress={() => app.open(p.id)}><Picture of={p} w={each} view={phone ? [390, 300] : [960, 600]} /><Row w="fill" gap={7} pad={[2, 0]}><Icon name={p.icon ?? 'file'} size={14} color="muted" /><Text size="sm" weight={500} lines={1} grow>{p.title}</Text></Row></Col>)}</Row>
       <Col w={w} gap={0} radius={14} border="line" clip>
         {working.map(c => row(c.id, <Spinner size={16} />, c.title, c.activity || 'Working', () => app.open('chat', { chat: c.id })))}{trouble.map(t => row(t.id, <Icon name="alert" size={16} color="bad" />, t.title, t.why, () => app.open('settings', { section: 'automations', item: t.id })))}

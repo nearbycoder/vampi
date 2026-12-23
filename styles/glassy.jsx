@@ -1,5 +1,5 @@
 // Night behind glass: deep fields of colour far off, thin lit edges, and a bar of light at the foot that holds every place.
-import { useHome, SetUp, NowRow } from 'screens/home'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -99,6 +99,7 @@ export function Home() {
       <Col w="fill" align="center" pad={[phone ? 34 : 64, pad, 64, pad]}><Col w={w} gap={phone ? 30 : 44}>
         <Col w="fill" align="center" gap={phone ? 20 : 28}><Text align="center" size={phone ? 38 : 62} weight={300} leading={1.02} track={phone ? -1 : -2.4} color={WHITE}>What do you want to make?</Text>
           {able ? <Col w="fill" maxW={740} pad={1.5} radius={30} bg={GLOW} shadow={{ y: 0, blur: 50, color: '#7df0dc4d' }}><Row w="fill" gap={10} pad={[12, 10, 10, 24]} radius={29} align="end" bg="#0b0d20"><Col grow pad={[0, 8]}><Entry w="fill" lines={2} focus={!phone} color={WHITE} size={phone ? 17 : 19} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /></Col><Stack w={50} h={50} radius={25} align="center" justify="center" bg={words.trim() ? '#7df0dc' : '#262846'} label="Ask" onPress={send}><Icon name="arrow-up" size={21} color={words.trim() ? '#04201c' : WHITE} /></Stack></Row></Col> : <SetUp agents={agents} />}</Col>
+        {!pages.length && <Start onPick={able && setWords} w={w} />}
         {first && <Row w="fill" gap={gap} align="start" wrap><Pane p={first} w={left} h={phone ? 210 : high * 2 + gap} big onPress={() => app.open(first.id)} /><Row w={split ? w - left - gap : w} gap={gap} wrap>{rest.slice(0, 4).map(p => <Pane key={p.id} p={p} w={small} h={high} onPress={() => app.open(p.id)} />)}</Row>{split && rest.slice(4, 8).map(p => <Pane key={p.id} p={p} w={Math.floor((w - gap * 3) / 4)} h={high} onPress={() => app.open(p.id)} />)}</Row>}
         <Row w="fill" gap={36} align="start" wrap={!split}>
           {(asks.length > 0 || trouble.length > 0) && <Col grow minW={280}><Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length}`}</Button>}>{asks[0] && <Card border="warn/70"><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section></Col>}

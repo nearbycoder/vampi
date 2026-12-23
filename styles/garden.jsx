@@ -1,5 +1,5 @@
 // A plate from a book of plants: pale paper, deep green ink, and a stem that everything grows from.
-import { useHome, SetUp, NowRow } from 'screens/home'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, ChatState, SidebarRow as PlainRow } from 'screens/shell'
 import { Picture } from 'screens/library'
 import { PageMenu } from 'screens/page-bar'
@@ -77,16 +77,18 @@ function Stem({ n, on, w = 46, high = HIGH, bad = [] }) {
 }
 export function SidebarPages({ frame }) {
   const { pages } = usePlaces(), [all, setAll] = useState(false), shown = all ? pages : pages.slice(0, 9)
-  if (!pages.length) return <Text size="sm" italic color="muted">Pages you make or keep grow here.</Text>
+  const head = <Row w="fill" h={30} pad={[6, 0, 0, 10]}><Small color="muted" grow>Pages</Small><Button kind="quiet" size="sm" h={26} minW={30} icon="plus" label="New page" onPress={() => frame.go('home')} /></Row>
+  if (!pages.length) return <Col w="fill" gap={0} pad={[10, 0, 0, 0]}>{head}<SidebarNote>No pages yet</SidebarNote></Col>
   return (
     <Col w="fill" gap={0} pad={[10, 0, 0, 0]}>
-      <Row w="fill" h={30} pad={[6, 0, 0, 10]}><Small color="muted" grow>Pages</Small><Button kind="quiet" size="sm" h={26} minW={30} icon="plus" label="New page" onPress={() => frame.go('home')} /></Row>
+      {head}
       <Row w="fill" gap={4} align="start"><Stem n={shown.length} on={shown.findIndex(p => p.id === frame.at)} bad={shown.map((p, i) => p.broken ? i : -1)} /><Col grow gap={0}>{shown.map(p => <Row key={p.id} w="fill" h={HIGH} label={p.title} onPress={() => frame.go(p.id)}><Text size="md" lines={1} italic={frame.at === p.id} weight={frame.at === p.id ? 600 : 400} color={frame.at === p.id ? 'accent' : 'text'} hover={{ color: 'accent' }}>{p.title}</Text></Row>)}</Col></Row>
       {pages.length > 9 && <PlainRow title={all ? 'Show fewer' : `Show all ${pages.length}`} tone="muted" onPress={() => setAll(!all)} />}
     </Col>
   )
 }
 export function SidebarRow({ icon, title, on, end, onPress, tone, label, about }) { return <Row w="fill" minH={31} gap={12} pad={[12, about ? 5 : 0]} radius={[16, 2, 16, 2]} bg={on ? 'raised' : undefined} hover={on ? undefined : { bg: 'raised/60' }} label={label ?? title} onPress={onPress}>{icon && <Icon name={icon} size={16} stroke={1.4} color="accent" />}<Col grow gap={0}><Text size={up(15)} lines={1} italic={on} color={tone ?? 'text'} weight={on ? 600 : 400}>{title}</Text>{about && <Text size="xs" lines={1} italic color="muted">{about}</Text>}</Col>{end}</Row> }
+export function SidebarNote({ children }) { return <Row w="fill" minH={31} pad={[12, 0]}><Text size="sm" italic lines={1} color="muted">{children}</Text></Row> }
 export function SidebarSection({ title, action, children }) { return <Col w="fill" gap={0} pad={[14, 0, 0, 0]}><Row w="fill" h={28} pad={[12, 0]}><Small color="muted" grow>{title}</Small>{action}</Row>{children}</Col> }
 // The sheet: two thin lines round it, and what it shows written under it.
 export function PageSheet({ w }) {
@@ -111,6 +113,7 @@ export function Home() {
       <Col w="fill" align="center" gap={14}><Sprig w={150} h={34} pairs={6} /><Text italic align="center" size={phone ? 34 : 50} weight={400} leading={1.05} track={-0.6}>What do you want to make?</Text>
         {able ? <Col w="fill" maxW={660} gap={0} bg="surface" border="accent" radius={[44, 4, 44, 4]}><Entry w="fill" lines={2} focus={!phone} size={18} pad={[22, 26, 4, 30]} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /><Row w="fill" justify="end" pad={[0, 14, 14, 14]}><Button kind="primary" off={!words.trim()} onPress={send}>Ask</Button></Row></Col> : <SetUp agents={agents} />}</Col>
       {(asks.length > 0 || trouble.length > 0) && <Row w="fill" gap={24} align="start" wrap>{asks[0] && <Col grow={3} minW={280} gap={8}><Card border="warn"><Question ask={asks[0]} /></Card>{asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length} questions`}</Button>}</Col>}{trouble.length > 0 && <Col grow={2} minW={240}>{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Col>}</Row>}
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       {rows > 0 && <Stack w={w} h={h + 70}>
         <Col x={phone ? 0 : each} y={0} w={mid} h={h + 40}><Draw w={mid} h={h + 40}><Path d={stem} stroke={LEAF} strokeW={2.4} /><Path d={twigs.map(t => t.d).join('')} stroke={LEAF} strokeW={1.5} /><Path d={twigs.map(t => leaf(sway(t.y - 34), t.y - 34, phone ? 15 : 34, t.left ? -30 : -150, phone ? 5 : 9) + leaf(sway(t.y - 8), t.y - 8, phone ? 13 : 27, t.left ? 24 : 156, phone ? 4 : 7)).join('') + leaf(sway(8), 14, phone ? 14 : 22, -90, 6)} fill={PALE} stroke={LEAF} strokeW={1} /><Path d={twigs.map(t => leaf(t.left ? 22 : mid - 22, t.y - 21, phone ? 12 : 22, t.left ? 150 : 20, phone ? 4 : 6)).join('')} fill={LEAF} /></Draw></Col>
         {some.map((p, i) => { const left = twigs[i].left; return <Row key={p.id} x={left ? 0 : phone ? mid : each + mid} y={yOf(i)} w={each} h={high - 14} gap={16} justify={left ? 'end' : 'start'} label={`Open ${p.title}`} hover={{ color: 'accent' }} onPress={() => app.open(p.id)}>{left && <Col grow align="end" gap={1}><Text italic size={21} leading={1.1} align="end" lines={2}>{p.title}</Text><Text size="sm" color="muted" align="end" lines={2}>{p.about}</Text></Col>}<Col w={thumb}><Picture of={p} w={thumb} view={[900, 640]} /></Col>{!left && <Col grow gap={1}><Text italic size={up(phone ? 19 : 21)} leading={1.1} lines={2}>{p.title}</Text><Text size="sm" color="muted" lines={2}>{p.about}</Text></Col>}</Row> })}

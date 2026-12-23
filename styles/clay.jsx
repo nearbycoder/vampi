@@ -1,5 +1,5 @@
 // One warm clay. Things you press stand up from it, things you fill are pressed into it, and nothing has a line round it.
-import { useHome, SetUp, NowRow } from 'screens/home'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -95,6 +95,7 @@ export function Home() {
     <Col w="fill" align="center" pad={[phone ? 18 : 34, pad, 64, pad]}><Col w={w} gap={phone ? 34 : 44}>
       <Col w="fill" gap={phone ? 18 : 24} align="center"><Text align="center" size={phone ? 34 : 54} weight={800} leading={1.04} track={phone ? -0.8 : -1.8}>What do you want to make?</Text>
         {able ? <Up maxW={820} radius={44} inner={{ pad: 13 }}><Row w="fill" gap={12} pad={[12, 12, 12, 24]} align="end" radius={32} bg={WELL} color="#40190f"><Col grow pad={[0, 10]}><Entry w="fill" lines={2} focus={!phone} color="#40190f" size={phone ? 17 : 19} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /></Col><Stack w={56} h={56} radius={28} align="center" justify="center" bg="accent" shadow={{ x: 3, y: 6, blur: 12, color: '#7a2a1499' }} hover={{ y: -1 }} press={{ y: 1 }} label="Ask" onPress={send}><Icon name="arrow-up" size={23} stroke={2.6} color="onAccent" /></Stack></Row></Up> : <SetUp agents={agents} />}</Col>
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       {pages.length > 0 && <Grid w="fill" cols={cols} gap={gap}>{pages.slice(0, 8).map(p => <Up key={p.id} w={each} radius={30} inner={{ pad: 10 }} hover={{ y: -3 }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}><Preview page={p.path ?? ''} w={each - 20} h={Math.round(each * 0.56)} view={phone ? [390, Math.round(390 * each * 0.56 / (each - 20))] : [860, Math.round(860 * each * 0.56 / (each - 20))]} radius={21} label={p.title}><Cover look={p.look} name={p.title} w={each - 20} h={Math.round(each * 0.56)} /></Preview><Col w="fill" gap={1} pad={[8, 11, 8, 8]}><Text weight={800} size={up(phone ? 15 : 16)} lines={1}>{p.title}</Text><Text size="xs" color="muted" lines={1}>{ago(p.opened_ms)}</Text></Col></Up>)}</Grid>}
       <Row w="fill" gap={32} align="start" wrap={!split}>
         {(asks.length > 0 || trouble.length > 0) && <Col grow minW={280}><Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length}`}</Button>}>{asks[0] && <Card><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={17} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section></Col>}

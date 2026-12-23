@@ -1,5 +1,5 @@
 // A sea chart on the table: places are marks along a course, pages are islands with their depths, and magenta says what matters.
-import { useHome, SetUp, NowRow } from 'screens/home'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -128,6 +128,7 @@ export function Home() {
     <Col w="fill" align="center" pad={[phone ? 24 : 36, pad, 60, pad]}><Col w={w} gap={phone ? 28 : 36}>
       <Row w="fill" gap={40}><Col grow gap={phone ? 16 : 20}><Name size={phone ? 35 : 52} leading={1.04} track={-0.6}>What do you want to make?</Name>
         {able ? <Col w="fill" pad={4} border="text" radius={2} bg="surface"><Row w="fill" gap={12} pad={[10, 10, 10, 16]} align="end" border="line"><Col grow pad={[0, 5]}><Entry w="fill" lines={2} focus={!phone} size={phone ? 16 : 17} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /></Col><Button kind="primary" size="lg" onPress={send}>Ask</Button></Row></Col> : <SetUp agents={agents} />}</Col>{w > 760 && <Rose size={190} />}</Row>
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       {pages.length > 0 && <Chart pages={pages} w={w} />}
       <Row w="fill" gap={36} align="start" wrap={!split}>
         {(asks.length > 0 || trouble.length > 0) && <Col grow minW={280}><Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length}`}</Button>}>{asks[0] && <Card border="accent"><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section></Col>}

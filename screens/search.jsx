@@ -96,7 +96,7 @@ export function SearchPanel({ frame, onClose, maxH }) {
     <>
       <Row w="fill" h={56} gap={12} pad={[0, 10, 0, 18]} border="line" borders="b">
         <Icon name="search" size={17} color="muted" />
-        <Entry grow focus size="lg" label="Search" placeholder="Find anything, or say what to change" value={q} onChange={v => { setQ(v); setAt(0) }} onEnter={() => run(rows[on])} />
+        <Entry grow focus size="lg" label="Search" placeholder={screen.narrow ? 'Find or ask anything' : 'Find anything, or say what to change'} value={q} onChange={v => { setQ(v); setAt(0) }} onEnter={() => run(rows[on])} />
         {onClose && (screen.narrow ? <Button kind="quiet" onPress={onClose}>Close</Button> : <Kbd>esc</Kbd>)}
       </Row>
       <Scroll w="fill" h={maxH ? undefined : 'fill'} maxH={maxH} gap={0} pad={8}>

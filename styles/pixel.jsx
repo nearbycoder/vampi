@@ -1,5 +1,5 @@
 // A low screen of four tones. Every edge is a hard step, places are slots along the foot, and Vampi speaks in boxes.
-import { useHome, SetUp } from 'screens/home'
+import { useHome, SetUp, Start } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Picture } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -115,6 +115,7 @@ export function Home() {
           {(asks.length > 0 || trouble.length > 0) && <Col grow={3} minW={280} gap={12}>{asks[0] && <Card><Row gap={10}><Sprite id="alert" size={24} color="accent" /><Big size={12}>{asks.length === 1 ? 'A question' : `${asks.length} questions`}</Big></Row><Question ask={asks[0]} />{asks.length > 1 && <Row><Button kind="quiet" size="sm" onPress={() => app.open('questions')}>See all of them</Button></Row>}</Card>}{trouble.map(t => line(t.id, 'alert', t.title, t.why, () => app.open('settings', { section: 'automations', item: t.id })))}</Col>}
           {more.length > 0 && <Col grow={2} minW={280}><Section title="Chats" gap={4} action={<Button kind="quiet" size="sm" onPress={() => app.open('chat', { chat: 'new' })}>New</Button>}><Col w="fill" gap={0}>{more.map(c => line(c.id, 'chat', c.title || 'New chat', '', () => app.open('chat', { chat: c.id }), <ChatState chat={c} />))}</Col></Section></Col>}
         </Row>
+        {!pages.length && <Start onPick={able && setWords} w={w} />}
         {pages.length > 0 && <Section title="Pages"><Grid w="fill" cols={cols} gap={gap}>{pages.slice(0, 8).map(p => <Box key={p.id} w={each} bg="raised" label={`Open ${p.title}`} hover={{ opacity: 0.85 }} onPress={() => app.open(p.id)}><Picture of={p} w={each - 8} view={phone ? [390, 280] : [900, 600]} /><Row w="fill" gap={10} pad={[10, 8]}><Sprite id={p.icon} size={24} /><Col grow gap={0}><Text lines={1} leading={1.1}>{p.title}</Text><Text size="xs" lines={1} leading={1.1}>{ago(p.opened_ms)}</Text></Col></Row></Box>)}</Grid></Section>}
       </Col>
     </Col>

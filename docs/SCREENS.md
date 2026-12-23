@@ -77,6 +77,7 @@ key does it. One with the `id` of a common command says it otherwise (`{ id: 'si
 
 A frame of one's own also has `usePlaces()` of `screens/shell`: `pages`, `chats`, `waits`, `busy`, `asks` (how many questions are open) and `pathOf(id)`,
 what an `<Outlet page>` takes. A `Home` of one's own has `useHome()` of `screens/home`: `pages`, `chats`, `asks`, `working`, `trouble`, `agents`, `able`, `words`, `setWords`, `send`.
+While there are no pages it shows `<Start onPick={able && setWords} w={w} />` of `screens/home`: things to ask for, and apps of the library.
 
 The library's grid is `Tiles` of `kit/layout`: `count`, `w`, `minW`, `gap`, `rowGap`, `itemH(w)`, `item(i, w)`. It draws the rows on screen and no more.
 

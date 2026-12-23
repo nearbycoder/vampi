@@ -1,5 +1,5 @@
 // Red and black lacquer with a thin line of gold. Places are the tiers of a stacked box; pages stand as the panels of a screen.
-import { useHome, SetUp, NowRow } from 'screens/home'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -116,6 +116,7 @@ export function Home() {
     <Col w="fill" align="center" pad={[phone ? 26 : 40, pad, 64, pad]}><Col w={w} gap={phone ? 30 : 38}>
       <Col w="fill" gap={18}><Text font="didone" size={phone ? 34 : 46} weight={400} leading={1.06}>What do you want to make?</Text>
         {able ? <Row w="fill" gap={12} pad={10} align="stretch" radius={12} bg={RED} border={GOLD} shadow={{ y: 10, blur: 26, color: '#00000080' }}><Col grow bg="#100605" radius={6} border="#5c1a14"><Entry w="fill" lines={phone ? 3 : 2} focus={!phone} color={PALE} size={phone ? 17 : 18} pad={[18, 14]} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /></Col><Stack w={phone ? 58 : 84} h="fill" align="center" justify="center" radius={6} bg={BLACK} border={GOLD} hover={{ opacity: 0.88 }} label="Ask" onPress={send}><Text font="didone" size={phone ? 18 : 22} color={PALE}>Ask</Text></Stack></Row> : <SetUp agents={agents} />}</Col>
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       {pages.length > 0 && <Screen pages={pages} w={w} />}
       <Row w="fill" gap={40} align="start" wrap={!split}>
         {(asks.length > 0 || trouble.length > 0) && <Col grow minW={280} gap={14}><Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>All</Button>}>{asks[0] && <Card border="warn"><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section></Col>}

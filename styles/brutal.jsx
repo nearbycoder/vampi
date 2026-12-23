@@ -1,5 +1,5 @@
 // A raw grid. Every thing stands in a cell, every cell has a line, and names are as large as their cell allows.
-import { useHome, SetUp } from 'screens/home'
+import { useHome, SetUp, Start } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -110,6 +110,7 @@ export function Home() {
         {asks[0] && <Col w={phone ? W : W - each * (cols - 1)} pad={phone ? 14 : 20} gap={12} bg="raised" border="line" borderW={L} borders="b"><Question ask={asks[0]} />{asks.length > 1 && <Text weight={700} underline onPress={() => app.open('questions')}>{`All ${asks.length} questions`}</Text>}</Col>}
       </Row>
       {trouble.map(t => <Row key={t.id} w="fill" minH={48} gap={14} pad={[phone ? 14 : 20, 8]} bg="bad" color="#ffffff" border="line" borderW={L} borders="b" label={t.title} onPress={() => app.open('settings', { section: 'automations', item: t.id })}><Text font="black" size={20}>!</Text><Text weight={700} grow>{`${t.title}. ${t.why}`}</Text></Row>)}
+      {!pages.length && <Col w="fill" pad={phone ? 14 : 20}><Start onPick={able && setWords} w={W - (phone ? 28 : 40)} /></Col>}
       <Grid cols={cols} gap={0}>
         {pages.map((p, i) => (
           <Col key={p.id} h={phone ? 96 : 172} pad={phone ? 14 : 18} justify="between" {...cell} hover={{ bg: 'raised' }} label={p.title} onPress={() => app.open(p.id)}>

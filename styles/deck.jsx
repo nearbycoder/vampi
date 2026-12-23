@@ -1,5 +1,5 @@
 // A hand of cards. The open one lies in front; the others show their edges on both sides, and one press or a swipe turns to them.
-import { useHome, SetUp } from 'screens/home'
+import { useHome, SetUp, Start } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -110,6 +110,7 @@ export function Home() {
     <Col w="fill" align="center" pad={[phone ? 18 : 32, 14, 48, 14]}><Col w={w} gap={phone ? 24 : 32}>
       {able ? <Col w="fill" gap={12} pad={phone ? 16 : 22} radius={16} bg="#f3ead8" color="#231c10"><Text font="slab" size={phone ? 24 : 30} weight={700} leading={1.1}>What do you want to make?</Text><Row w="fill" gap={12} align="end"><Entry grow lines={2} focus={!phone} size={17} label="Ask for anything" placeholder="A page, a change to one, an answer, or something to do" value={words} onChange={setWords} onEnter={send} /><Row h={42} pad={[20, 0]} radius={10} bg={words.trim() ? '#231c10' : '#dccfb4'} label="Ask" onPress={send}><Text weight={700} color={words.trim() ? '#f3ead8' : '#5a4d34'}>Ask</Text></Row></Row></Col> : <SetUp agents={agents} />}
       {asks[0] && <Col w="fill" pad={18} radius={14} bg="surface" border="accent" borderW={2}><Question ask={asks[0]} /></Col>}
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       <Row w="fill" gap={gap} wrap align="start">{pages.map((p, i) => { const [bg, ink] = suit(p.id, [...pages].sort((a, b) => a.order - b.order).indexOf(p) + 1); return (
         <Col key={p.id} w={each} h={Math.round(each * 1.32)} pad={14} justify="between" radius={14} bg={bg} color={ink} shadow={{ y: 6, blur: 16, color: '#00000055' }} hover={{ opacity: 0.94 }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}>
           <Row w="fill"><Icon name={p.icon ?? 'file'} size={22} color={ink} stroke={1.8} /><Space /><Text size="xs" weight={600} color={ink}>{ago(p.opened_ms)}</Text></Row>

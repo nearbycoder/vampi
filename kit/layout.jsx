@@ -64,7 +64,7 @@ export function Empty({ icon = 'inbox', title = 'Nothing here yet', children, ac
       <Icon name={icon} size={26} color="muted" />
       <Text weight={500}>{title}</Text>
       {children && <Text color="muted" size="sm" align="center" maxW={320}>{children}</Text>}
-      {action}
+      {action && <Col w="hug" pad={[8, 0, 0, 0]}>{action}</Col>}
     </Col>
   )
 }

@@ -235,6 +235,9 @@ export function SidebarSection({ title, action, children }) {
   )
 }
 
+// In place of rows, and as high as one.
+export function SidebarNote({ children }) { return <Row w="fill" minH={30} pad={[8, 0]}><Text size="sm" lines={1} color="muted">{children}</Text></Row> }
+
 const FEW = 9
 export function SidebarPages({ frame }) {
   const pages = useRecords('pages', { sort: 'order' }).filter(p => !p.hidden && !p.ships)
@@ -244,7 +247,7 @@ export function SidebarPages({ frame }) {
     <SidebarSection title="Pages" action={<Button kind="quiet" size="sm" h={24} minW={28} icon="plus" label="New page" tip="New page" onPress={() => frame.go('home')} />}>
       {shown.map(p => <SidebarRow key={p.id} icon={p.icon ?? 'file'} title={p.title} on={frame.at === p.id} end={p.broken && <Dot tone="bad" label="Cannot be drawn" />} onPress={() => frame.go(p.id)} />)}
       {pages.length > FEW && <SidebarRow title={all ? 'Show fewer' : `Show all ${pages.length}`} tone="muted" onPress={() => setAll(!all)} />}
-      {pages.length === 0 && <Text size="sm" color="muted">Pages you make or keep stand here.</Text>}
+      {pages.length === 0 && <SidebarNote>No pages yet</SidebarNote>}
     </SidebarSection>
   )
 }
@@ -261,7 +264,7 @@ export function SidebarChats({ frame }) {
   const chats = useRecords('chats', { sort: '-at_ms' }).filter(c => !c.archived)
   const groups = groupChats(chats.slice(0, many))
   const action = <Button kind="quiet" size="sm" h={24} minW={28} icon="plus" label="New chat" tip="New chat (mod+shift+o)" onPress={frame.newChat} />
-  if (!groups.length) return <SidebarSection title="Chats" action={action}><Text size="sm" color="muted">No chats yet.</Text></SidebarSection>
+  if (!groups.length) return <SidebarSection title="Chats" action={action}><SidebarNote>No chats yet</SidebarNote></SidebarSection>
   const open = frame.docked ? frame.chat : frame.at === 'chat' ? app.params.chat : undefined
   return (
     <>
@@ -400,7 +403,8 @@ export function PhoneBrowse({ frame }) {
         <BrowseTile icon="undo" title="Undo" onPress={() => app.do('undo')} />
       </Grid>
       <Col w="fill" gap={4}>
-        <Row w="fill"><Text size="lg" weight={s.weights.title} grow>Pages</Text><Text size="sm" color="muted">{count(pages.length, 'page')}</Text></Row>
+        <Row w="fill"><Text size="lg" weight={s.weights.title} grow>Pages</Text>{pages.length > 0 && <Text size="sm" color="muted">{count(pages.length, 'page')}</Text>}</Row>
+        {!pages.length && <Empty icon="layers" title="No pages yet" action={<Button icon="plus" onPress={() => frame.go('home')}>Make a page</Button>}>Say what it should do, or take one from the library.</Empty>}
         {pages.map(p => <BrowseRow key={p.id} page={p} on={frame.at === p.id} onPress={() => frame.go(p.id)} />)}
       </Col>
     </Scroll>
@@ -424,3 +428,6 @@ export function BrowseRow({ page, on, onPress }) {
     </Row>
   )
 }
+
+// A further picture for the lab.
+export const states = { 'nothing yet': { records: { pages: [], chats: [], asks: [] } } }

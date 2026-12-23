@@ -1,5 +1,5 @@
 // Brown, orange and cream. Five stripes run up beside the places, turn the corner and go on over the page.
-import { useHome, SetUp, NowRow } from 'screens/home'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
@@ -96,6 +96,7 @@ export function Home() {
       <Stack w="fill" h={high}><Sweep w={screen.width} h={high} /><Col x={(screen.width - w) / 2} y={phone ? 22 : 24} w={phone ? w * 0.72 : w * 0.62}><Fat size={phone ? 42 : Math.min(74, w * 0.075)} leading={0.95}>What do you want to make?</Fat></Col></Stack>
       <Col w={w} gap={phone ? 32 : 38}>
         {able ? <Row w="fill" gap={12} pad={[10, 10, 10, 24]} align="end" radius={34} bg="surface" border="text" borderW={3}><Col grow pad={[0, 9]}><Entry w="fill" lines={2} focus={!phone} size={phone ? 17 : 19} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /></Col><Button kind="primary" size="lg" onPress={send}>Ask</Button></Row> : <SetUp agents={agents} />}
+        {!pages.length && <Start onPick={able && setWords} w={w} />}
         {pages.length > 0 && <Grid w="fill" cols={cols} gap={gap}>{pages.slice(0, 8).map((p, i) => { const [bg, ink] = PANELS[(i + Math.floor(i / cols)) % 4]; return <Col key={p.id} w={each} gap={10} pad={12} radius={26} bg={bg} hover={{ y: -3 }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}><Preview page={p.path ?? ''} w={each - 24} h={Math.round(each * 0.56)} view={phone ? [390, Math.round(390 * each * 0.56 / (each - 24))] : [860, Math.round(860 * each * 0.56 / (each - 24))]} radius={17} label={p.title}><Cover look={p.look} name={p.title} w={each - 24} h={Math.round(each * 0.56)} /></Preview><Col w="fill" gap={2} pad={[5, 2]}><Fat size={phone ? 17 : 19} lines={1} color={ink}>{p.title}</Fat><Text size="xs" color={ink}>{ago(p.opened_ms)}</Text></Col></Col> })}</Grid>}
         <Row w="fill" gap={32} align="start" wrap={!split}>
           {(asks.length > 0 || trouble.length > 0) && <Col grow minW={280}><Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length}`}</Button>}>{asks[0] && <Card border="accent"><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={17} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section></Col>}

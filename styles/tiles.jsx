@@ -105,7 +105,7 @@ export function WideFrame({ frame }) {
   )
 }
 export function PhoneFrame({ frame }) {
-  const { waits } = usePlaces(), tab = (id, icon, title, go, on, mark) => { const [bg, ink] = glaze(id); return <Stack grow h={60} bg={bg} align="center" justify="center" label={title} opacity={1} onPress={go}><Col w="hug" align="center" gap={2}><Icon name={icon} size={20} color={ink} /><Text size="xs" weight={600} color={ink}>{title}</Text></Col>{on && <Col x={0} y={0} w={200} h={4} bg="#f0b429" />}{mark && <Col x={12} y={12} w={10} h={10} radius={5} bg="#f0b429" border="#211a14" borderW={1.5} />}</Stack> }
+  const { waits } = usePlaces(), tab = (id, icon, title, go, on, mark) => { const [bg, ink] = glaze(id); return <Stack grow h={60} bg={bg} align="center" justify="center" label={title} opacity={1} onPress={go}><Col w="hug" align="center" gap={2}><Icon name={icon} size={20} color={ink} /><Text size="xs" weight={600} color={ink}>{title}</Text></Col>{on && <Col x={0} y={0} w="fill" h={4} bg="#f0b429" />}{mark && <Col x={12} y={12} w={10} h={10} radius={5} bg="#f0b429" border="#211a14" borderW={1.5} />}</Stack> }
   return (
     <Col w="fill" h="fill" gap={0}>
       <Band frame={frame} h={54} />
