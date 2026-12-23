@@ -74,6 +74,16 @@ const LOOK = () => {
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth < 40 && el.textContent.length > 5) say('is cut to almost nothing', el)
     const s = getComputedStyle(el), b = behind(el); if (b && +s.opacity > .6 && s.color !== 'rgba(0, 0, 0, 0)') { const f = rgba(s.color), m = [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3])), a = lum(m), c = lum(b), k = (Math.max(a, c) + .05) / (Math.min(a, c) + .05); if (k < 2.6) say(`is hard to read (${k.toFixed(1)}:1)`, el) }
   }
+  // Words broken in the middle for want of room, and words that lie over other words.
+  const lines = [], tree = document.createTreeWalker(document.querySelector('#v'), 4), range = document.createRange()
+  for (let t; t = tree.nextNode();) { const el = t.parentElement; if (!t.data.trim() || el.closest('[data-still], .md, pre, textarea, option')) continue; let o = 1; for (let e = el; e; e = e.parentElement) o *= +getComputedStyle(e).opacity; if (o < .4) continue
+    for (const m of t.data.matchAll(/[\p{L}\p{N}]{2,16}/gu)) { range.setStart(t, m.index); range.setEnd(t, m.index + m[0].length); const r = [...range.getClientRects()].filter(r => r.width > 1); if (r.length > 1 && Math.abs(r[0].top - r[r.length - 1].top) > 4 && r[0].bottom > 0 && r[0].top < innerHeight) { say(`breaks the word "${m[0]}"`, el); break } }
+    range.selectNodeContents(t); for (const r of range.getClientRects()) if (r.width > 4 && r.height > 6 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= W) lines.push({ el, x: r.left + 1, X: r.right - 1, y: r.top + r.height * .3, Y: r.bottom - r.height * .3 }) }
+  for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) { const a = lines[i], b = lines[j]; if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue
+    const w = Math.min(a.X, b.X) - Math.max(a.x, b.x), h = Math.min(a.Y, b.Y) - Math.max(a.y, b.y); if (w < 3 || h < 1 || w * h < .15 * Math.min((a.X - a.x) * (a.Y - a.y), (b.X - b.x) * (b.Y - b.y))) continue
+    const at = document.elementsFromPoint(Math.max(a.x, b.x) + w / 2, Math.max(a.y, b.y) + h / 2), p = at.indexOf(a.el), q = at.indexOf(b.el); if (p < 0 || q < 0) continue
+    if (at.slice(Math.min(p, q), Math.max(p, q)).some(e => rgba(getComputedStyle(e).backgroundColor)[3] > .8)) continue
+    say(`lies over "${(at.indexOf(a.el) < at.indexOf(b.el) ? b : a).el.textContent.trim().slice(0, 24)}"`, (p < q ? a : b).el) }
   const v = document.querySelector('#v'); if (v && !v.innerText.trim() && !v.querySelector('svg')) out.push('draws nothing')
   return out.slice(0, 8)
 }

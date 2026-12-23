@@ -167,7 +167,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const inside = (kids, path, scope, at, home, up) => {
     const out = []; let run = null
     const add = (x, i) => {
-      if (x == null || x === true || x === false) return
+      if (x == null || x === true || x === false || x === '') return
       if (Array.isArray(x)) { x.forEach((y, j) => add(y, y?.props?.key !== undefined ? `${i}` : `${i}.${j}`)); return }
       if (typeof x === 'string' || typeof x === 'number') { if (run) run.text += words(x); else out.push(run = { bare: true, text: words(x) }); return }
       if (typeof x === 'function') throw Error(`${path}: a function cannot be shown; call it or give it to a component`)
