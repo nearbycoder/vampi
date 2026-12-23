@@ -26,7 +26,37 @@ function advance(face, weight) {
   const four = Array.from({ length: subs }, (_, i) => table.cmap + b.readUInt32BE(table.cmap + 8 + i * 8)).find(at => b.readUInt16BE(at) === 4), n = b.readUInt16BE(four + 6)
   const glyph = c => { for (let i = 0; i < n; i += 2) if (c <= b.readUInt16BE(four + 14 + i)) { const start = b.readUInt16BE(four + 16 + n + i); if (c < start) return 0; const delta = b.readUInt16BE(four + 16 + 2 * n + i), at = four + 16 + 3 * n + i, off = b.readUInt16BE(at); if (!off) return c + delta & 65535; const g = b.readUInt16BE(at + off + (c - start) * 2); return g && g + delta & 65535 } return 0 }
   const f = text => [...text].reduce((w, c) => w + b.readUInt16BE(table.hmtx + Math.min(glyph(c.codePointAt(0)), count - 1) * 4) / unit, 0)
-  widths.set(file, f); return f
+  widths.set(file, f); drawings.set(`${face}-${weight}`, { b, table, unit, glyph, wide: g => b.readUInt16BE(table.hmtx + Math.min(g, count - 1) * 4) }); return f
+}
+// Words as a drawing in the letters of a face: [viewBox, path], all about as large to the eye. For a list where each name stands in its own.
+const drawings = new Map()
+export function outline(face, weight, words) {
+  advance(face, weight); const { b, table, unit, glyph, wide } = drawings.get(`${face}-${weight}`), long = b.readInt16BE(table.head + 50), at = g => table.glyf + (long ? b.readUInt32BE(table.loca + g * 4) : b.readUInt16BE(table.loca + g * 2) * 2)
+  // Contours of points [x, y, on the line]. A letter may be put together from others.
+  const shape = g => {
+    let p = at(g); if (p === at(g + 1)) return []
+    const n = b.readInt16BE(p); p += 10
+    if (n < 0) { const all = []; for (let flags = 32; flags & 32;) {
+      flags = b.readUInt16BE(p); const part = b.readUInt16BE(p + 2); p += 4; const two = flags & 1, x = two ? b.readInt16BE(p) : b.readInt8(p), y = two ? b.readInt16BE(p + 2) : b.readInt8(p + 1); p += two ? 4 : 2
+      const f = () => { p += 2; return b.readInt16BE(p - 2) / 16384 }; let m = [1, 0, 0, 1]; if (flags & 8) { const k = f(); m = [k, 0, 0, k] } else if (flags & 64) m = [f(), 0, 0, f()]; else if (flags & 128) m = [f(), f(), f(), f()]
+      all.push(...shape(part).map(c => c.map(([u, v, on]) => [u * m[0] + v * m[2] + x, u * m[1] + v * m[3] + y, on])))
+    } return all }
+    const ends = Array.from({ length: n }, (_, i) => b.readUInt16BE(p + i * 2)), many = ends.at(-1) + 1, flags = []; p += n * 2; p += 2 + b.readUInt16BE(p)
+    while (flags.length < many) { const f = b[p++]; flags.push(f); if (f & 8) for (let k = b[p++]; k; k--) flags.push(f) }
+    const line = (short, same) => { let v = 0; return flags.map(f => { if (f & short) v += f & same ? b[p++] : -b[p++]; else if (!(f & same)) { v += b.readInt16BE(p); p += 2 } return v }) }, x = line(2, 16), y = line(4, 32)
+    return ends.map((e, i) => flags.slice(i ? ends[i - 1] + 1 : 0, e + 1).map((f, k) => { const j = k + (i ? ends[i - 1] + 1 : 0); return [x[j], y[j], f & 1] }))
+  }
+  const high = Math.max(...shape(glyph(120)).flat().map(q => q[1])) / unit, size = 100 * Math.max(.85, Math.min(1.4, .5 / high)) / unit; let pen = 0, d = ''
+  for (const c of words) {
+    const g = glyph(c.codePointAt(0)), r = ([x, y]) => `${Math.round((pen + x) * size * 2) / 2} ${Math.round(-y * size * 2) / 2}`, half = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 1]
+    for (const line of shape(g)) {
+      const l = line.flatMap((q, i) => { const next = line[(i + 1) % line.length]; return q[2] || next[2] ? [q] : [q, half(q, next)] }), i = l.findIndex(q => q[2]), all = [...l.slice(i), ...l.slice(0, i + 1)]; d += `M${r(all[0])}`
+      for (let k = 1; k < all.length; k++) d += all[k][2] ? `L${r(all[k])}` : `Q${r(all[k])} ${r(all[++k])}`
+      d += 'Z'
+    }
+    pen += wide(g)
+  }
+  return [`0 -100 ${Math.ceil(pen * size)} 140`, d]
 }
 // The two faces the site itself has. One file of Hanken holds all of its weights.
 const OURS = { gloock: 'gloock', hanken: 'hanken' }, OWN = new URL('page/fonts/', import.meta.url)

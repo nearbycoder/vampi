@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Is the site smooth? It is used as a person would, in real time, and every frame and every task of the page is taken down.
-//   node site/smooth.mjs dist/site [--slow 4] [--only idle,scroll,change,depth,live,apps,designs] [--wide|--phone] [--all] [--ids a,b] [--why] [--gpu]
+//   node site/smooth.mjs dist/site [--slow 4] [--only idle,scroll,change,depth,drops,live,apps,designs] [--wide|--phone] [--all] [--ids a,b] [--why] [--gpu]
 // Parts can run at the same time, each in a process of its own. Without --gpu all is drawn by the processor, which is the harder test and
 // does not depend on who else has the graphics card.
 // Two numbers for each thing that is done. `task`: the longest the page was busy at one go, in processor time, which does not
@@ -68,6 +68,21 @@ for (const size of SIZES) {
     // From the start to all there is, and back.
     if (wants('depth')) { await v.p.evaluate(() => scrollTo(0, 0)); for (const n of [1, 2, 3, 4, 3, 2, 1, 0]) { const to = k => v.p.evaluate(k => { const r = document.querySelector('.depth input'); r.value = k; r.dispatchEvent(new Event('input', { bubbles: true })) }, k), had = await v.p.evaluate(() => document.querySelector('.depth input').value); await check(v, `${n > had ? 'more' : 'less'} is shown, ${n} of 4`, () => to(n), 900, async () => { await to(had); await v.p.waitForTimeout(900) }) } }
     await v.c.close()
+  }
+  if (wants('drops')) {
+    const v = await open('?depth=4', size), p = v.p, shown = () => p.evaluate(() => !!document.querySelector('.over:not([inert])')), shut = async () => { if (await shown()) await p.keyboard.press('Escape'); await p.waitForTimeout(500) }
+    await p.waitForSelector('.make .drop'); await p.locator('.make .drop').scrollIntoViewIfNeeded(); await p.waitForTimeout(600)
+    const opens = q => () => p.evaluate(q => document.querySelector(q).click(), q)
+    const drags = async () => { const r = await p.locator('.plane').boundingBox(); await p.mouse.move(r.x + 9, r.y + 9); await p.mouse.down(); for (let i = 0; i < 60; i++) { await p.mouse.move(r.x + r.width * (.5 + .45 * Math.sin(i / 7)), r.y + r.height * (.5 + .45 * Math.cos(i / 11))); await p.waitForTimeout(16) } await p.mouse.up() }
+    const all = async word => {
+      await check(v, `${word}dropdown opens`, opens('.make .drop'), 500, shut)
+      await check(v, `${word}letters tried`, async () => { for (let i = 0; i < 5; i++) { await p.keyboard.press('ArrowDown'); await p.waitForTimeout(260) } }, 200, nothing); await shut()
+      await opens('.make .any')(); await p.waitForTimeout(400); await check(v, `${word}colour dragged`, drags, 400, nothing); await shut()
+    }
+    await all(''); await start(v); await p.waitForTimeout(1200); await all('live, '); await v.c.close()
+    const d = await open('apps/', size); await d.p.locator('.card > a').first().click(); await d.p.waitForSelector('dialog.view .drop'); await d.p.waitForTimeout(1500)
+    await check(d, 'dropdown of designs opens', () => d.p.evaluate(() => document.querySelector('dialog.view .drop').click()), 500, async () => { await d.p.keyboard.press('Escape'); await d.p.waitForTimeout(400) })
+    await check(d, 'a design is searched', async () => { if (size.w) await d.p.locator('.asked').focus(); await d.p.keyboard.type('garden', { delay: 70 }); for (let i = 0; i < 6; i++) { await d.p.keyboard.press('Backspace'); await d.p.waitForTimeout(70) } }, 200, nothing); await d.c.close()
   }
   if (wants('live')) {
     const v = await open('', size); await check(v, 'the live app starts', () => start(v), 800)

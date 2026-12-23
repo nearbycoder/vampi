@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import { readPack } from './split.mjs'
-import { GROUPS, HEADLINE, apart, fileOf, hueOf, small, wear } from './wear.mjs'
+import { GROUPS, HEADLINE, apart, fileOf, hueOf, outline, small, wear } from './wear.mjs'
 import { FEATURED, SHOW, NEXT, TOPIC_WORDS } from './chosen.mjs'
 
 const out = process.argv[2] ?? 'dist/site', page = f => new URL(`page/${f}`, import.meta.url), text = f => fs.readFileSync(page(f), 'utf8')
@@ -300,7 +300,9 @@ write('gallery/index.html', `<!doctype html><html lang="en"><meta charset="utf-8
 const day = new Date().toISOString().slice(0, 10), urls = ['', 'apps/', 'designs/', 'show/', ...topics.map(t => `topics/${t.id}/`), ...worn.map(d => `designs/${d.id}/`), ...apps.map(a => `apps/${a.id}/`)]
 write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u => `<url><loc>${HOME}${u}</loc><lastmod>${day}</lastmod></url>`).join('\n')}\n</urlset>\n`)
 write('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${HOME}sitemap.xml\n`)
-write('designs.json', JSON.stringify(worn.map(d => [d.id, d.title, d.about])))
+write('designs.json', JSON.stringify(worn.map(d => [d.id, d.title, d.about, [d.look.ground, d.look.text, d.look.accent].map(c => c.slice(1, 7)).join('')])))
+// The names of the letters to choose from, each drawn in its own.
+write('letters.json', JSON.stringify(Object.fromEntries([...text('make.js').matchAll(/(\w+): \['([^']+)', (\d+)\]/g)].map(([, f, name, w]) => [f, outline(f, +w, name)]))))
 write('show.json', JSON.stringify(SHOW.map(x => { const [app, style] = [x].flat(), a = appOf.get(app), d = worn.find(o => o.id === (style ?? app)); return { app: a?.id, style: d?.id, title: [a?.title, d?.title].filter(Boolean).join(', in '), about: (a ?? d).about } })))
 
 write('base.css', small(text('base.css')))

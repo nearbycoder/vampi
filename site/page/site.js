@@ -151,8 +151,15 @@ function ways(name) {
 const inSight = e => { const r = e.getBoundingClientRect(); return r.width && r.top < innerHeight && r.bottom > 0 }
 const drawn = id => Promise.all($$('.frames .glass:not(.on)').filter(inSight).map(g => { const i = new Image(); i.src = picture(id, g.classList.contains('tall')); return i.decode().catch(() => {}) }))
 // What is below the window is set aside while the design changes, and is dressed part by part when all has come to rest.
-let aside = []
+let aside = [], rests = false
 const back = l => { for (const e of l) e.style.contentVisibility = e.style.containIntrinsicSize = '' }
+// The same while something is tried on the page, a colour or letters: what is not seen need not follow each step.
+export function rest(on) {
+  if (rests === on) return
+  rests = on; if (!on) return unfoldRest()
+  const l = $$('main > section:not(.first), .foot').filter(e => !e.style.contentVisibility).map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.top > innerHeight + 40)
+  for (const [e, r] of l) { e.style.contentVisibility = 'hidden'; e.style.containIntrinsicSize = `auto ${Math.round(r.height)}px`; aside.unshift([e]) }
+}
 function setAside() {
   // A long list of cards comes six at a time.
   const cards = $$('main > section .cards > li:nth-child(n+7)'), groups = [...$$('main > section:not(.first), .foot').map(e => [e]), ...cards.flatMap((_, i) => i % 6 ? [] : [cards.slice(i, i + 6)])]
@@ -166,7 +173,7 @@ function setAside() {
 }
 function unfoldRest() {
   // Whoever scrolls there sees them at once.
-  const all = () => { for (const l of aside.splice(0)) back(l) }, next = () => { if (moving) return; const l = aside.shift(); if (!l) { unruled(); return removeEventListener('scroll', all) }; back(l); requestAnimationFrame(() => setTimeout(next, 30)) }
+  const all = () => { for (const l of aside.splice(0)) back(l) }, next = () => { if (moving) return; if (rests) return; const l = aside.shift(); if (!l) { unruled(); return removeEventListener('scroll', all) }; back(l); requestAnimationFrame(() => setTimeout(next, 30)) }
   addEventListener('scroll', all, { once: true, passive: true }); setTimeout(next, 80)
 }
 function put(id) {

@@ -34,7 +34,9 @@ node site/budget.mjs "$out" ${BUDGET:-}
 # times slower. In processor time, so another user of the machine does not matter much.
 node site/smooth.mjs "$out" --wide & wide=$!
 node site/smooth.mjs "$out" --phone & phone=$!
-node site/smooth.mjs "$out" --phone --slow 4 --only change,depth,live & slow=$!
-wait $wide; wait $phone; wait $slow
+node site/smooth.mjs "$out" --phone --slow 4 --only change,depth,drops,live & slow=$!
+# What drops down, used with keys, a mouse and a finger, and read in every design.
+node site/drops.mjs "$out" & drops=$!
+wait $wide; wait $phone; wait $slow; wait $drops
 echo "$out is ready"
 [ "${1:-}" != serve ] || exec node site/serve.mjs "$out" 8080

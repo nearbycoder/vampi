@@ -1,8 +1,9 @@
 // An app of the catalog, open and live: over the page it was pressed on, or on a page of its own. As it was made, or in any design.
 import { Glass, hear, spare } from './live.js'
+import { drop } from './pick.js'
 import { $, $$, BASE, calm, copy, root, textOf } from './site.js'
 const catalog = fetch(new URL('catalog.json', BASE)).then(r => r.json()), designs = fetch(new URL('designs.json', BASE)).then(r => r.json())
-const FACES = { search: '', }, path = id => new URL(`apps/${id}/`, BASE).href
+const path = id => new URL(`apps/${id}/`, BASE).href
 
 // The worlds are kept from app to app, so the second one opens at once. One without a frame, and one with, for designs.
 class Stage {
@@ -23,22 +24,27 @@ class Stage {
   close() { for (const g of this.on.values()) g.close(); this.on.clear() }
 }
 const loading = host => { const b = host.appendChild(Object.assign(document.createElement('i'), { className: 'load' })), off = hear(({ came, whole, broken }) => { if (whole) b.style.setProperty('--got', Math.min(1, came / whole).toFixed(3)); if (broken) { host.classList.add('broken'); host.dataset.why = 'Vampi could not start in this browser. This is a picture of the app.' } if (!b.isConnected || broken) off() }) }
-const choices = async select => { select.innerHTML = '<option value="">As it was made</option>' + (await designs).map(([id, title]) => `<option value="${id}">In ${title.replace(/&/g, '&amp;')}</option>`).join('') }
+// Any design to see an app in. The ones used last stand first.
+const LAST = 'vampi-designs', used = () => { try { return JSON.parse(localStorage[LAST] ?? '[]') } catch { return [] } }, use = id => { if (id) try { localStorage[LAST] = JSON.stringify([id, ...used().filter(o => o !== id)].slice(0, 5)) } catch {} }
+const chooser = (value, choose) => drop({
+  label: 'The design it is shown in', search: 'Find a design', value, choose: v => { use(v); choose(v) },
+  list: designs.then(l => [{ value: '', title: 'As it was made' }, ...l.map(([id, title, about, c]) => ({ value: id, title, said: `In ${title}`, about, colors: c.match(/.{6}/g).map(h => '#' + h) }))]),
+  order: ([own, ...l]) => { const had = used().map(id => l.find(o => o.value === id)).filter(Boolean); return [own, ...had.map(o => ({ ...o, group: 'Used last' })), ...l.filter(o => !had.includes(o)).map(o => ({ ...o, group: 'All designs' }))] },
+})
 
-let box, stage, at, list, before
+let box, stage, pick, at, list, before
 async function build() {
   // The address is that of the app while one is open, so what is on the page behind it says in full where it leads.
   for (const [q, k] of [['a[href]', 'href'], ['link[rel~=icon]', 'href'], ['img[src]', 'src']]) for (const e of $$(q)) if (!e.getAttribute(k).startsWith('#')) e[k] = e[k]
   for (const i of $$('img[data-src]')) for (const k of ['src', 'tall']) if (i.dataset[k]) i.dataset[k] = new URL(i.dataset[k], document.baseURI).href
-  box = Object.assign(document.createElement('dialog'), { className: 'view', innerHTML: `<div class="bar"><p class="now" aria-live="polite"><b></b><span></span></p><select aria-label="The design it is shown in"></select><button class="plain" data-go="-1" aria-label="The app before">‹</button><button class="plain" data-go="1" aria-label="The next app">›</button><button class="solid" data-do-copy>Copy page</button><button class="plain" data-close aria-label="Close">✕</button></div><div class="glass"><img alt=""><button class="touch" tabindex="-1" aria-label="Use it"></button></div>` })
-  document.body.append(box); stage = new Stage($('.glass', box)); choices($('select', box))
+  box = Object.assign(document.createElement('dialog'), { className: 'view', innerHTML: `<div class="bar"><p class="now" aria-live="polite"><b></b><span></span></p><button class="plain" data-go="-1" aria-label="The app before">‹</button><button class="plain" data-go="1" aria-label="The next app">›</button><button class="solid" data-do-copy>Copy page</button><button class="plain" data-close aria-label="Close">✕</button></div><div class="glass"><img alt=""><button class="touch" tabindex="-1" aria-label="Use it"></button></div>` })
+  document.body.append(box); stage = new Stage($('.glass', box)); pick = chooser('', () => { state(); live(); address(true) }); $('.now', box).after(pick)
   box.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(+g.dataset.go); if (e.target.closest('[data-close]')) shut(); const c = e.target.closest('[data-do-copy]'); if (c) take(c); if (e.target.closest('.touch')) live() })
-  $('select', box).addEventListener('change', () => { state(); live(); address(true) })
   box.addEventListener('cancel', e => { e.preventDefault(); shut() })
-  box.addEventListener('keydown', e => { if (e.target.closest('select') || e.ctrlKey || e.metaKey || e.altKey) return; if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'c') take($('[data-do-copy]', box)); else return; e.preventDefault() })
+  box.addEventListener('keydown', e => { if (e.ctrlKey || e.metaKey || e.altKey) return; if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'c') take($('[data-do-copy]', box)); else return; e.preventDefault() })
   addEventListener('popstate', e => { const v = e.state?.view; if (v) showApp(v, true); else if (box.open) close() })
 }
-const style = () => $('select', box).value, what = () => `page/${at}${style() ? ` style/${style()}` : ''}`, take = b => copy(what(), b)
+const style = () => pick.value, what = () => `page/${at}${style() ? ` style/${style()}` : ''}`, take = b => copy(what(), b)
 const state = () => { const b = $('[data-do-copy]', box); b.textContent = style() ? 'Copy both' : 'Copy page'; delete b.dataset.words; for (const w of what().split(' ')) textOf(w).catch(() => {}) }
 const address = again => { const u = path(at) + (style() ? `?in=${style()}` : ''); history[again ? 'replaceState' : 'pushState']({ view: at }, '', u) }
 const live = () => { if (!$('.load', box)) loading($('.glass', box)); return stage.open(at, style()) }
@@ -69,9 +75,8 @@ let own
 export async function here(id) {
   const host = $('.glass.app'); if (own) return own.use()
   own = new Stage(host); loading(host)
-  const button = $('[data-do=open]'), pick = document.createElement('select'); pick.setAttribute('aria-label', 'The design it is shown in'); button.replaceWith(pick); await choices(pick)
-  const first = new URLSearchParams(location.search).get('in'); if (first && [...pick.options].some(o => o.value === first)) pick.value = first
+  const button = $('[data-do=open]'), pick = chooser('', () => { const u = new URL(location); if (pick.value) u.searchParams.set('in', pick.value); else u.searchParams.delete('in'); history.replaceState(history.state, '', u); now() }); button.replaceWith(pick); await pick.known
+  const first = new URLSearchParams(location.search).get('in'); if (first && (await designs).some(d => d[0] === first)) pick.value = first
   const now = () => { const b = $('.title [data-copy]'); b.dataset.copy = `page/${id}${pick.value ? ` style/${pick.value}` : ''}`; b.textContent = pick.value ? 'Copy both' : 'Copy page'; delete b.dataset.words; return own.open(id, pick.value) }
-  pick.onchange = () => { const u = new URL(location); if (pick.value) u.searchParams.set('in', pick.value); else u.searchParams.delete('in'); history.replaceState(history.state, '', u); now() }
   if (await now()) own.use()
 }

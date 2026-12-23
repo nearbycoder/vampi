@@ -6,6 +6,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { chromium } from '../lab/node_modules/playwright-core/index.mjs'
+import { legible } from './legible.mjs'
 import { serve } from './serve.mjs'
 
 const args = process.argv.slice(2), t = args.indexOf('--tour'), tour = t < 0 ? 0 : +args.splice(t, 2)[1], out = args[0] ?? 'dist/site', bad = [], from = Date.now()
@@ -39,6 +40,11 @@ for (const u of listed) if (!there(path.join(out, u))) fail('sitemap.xml', `${u}
 if (listed.length !== titles.size) fail('sitemap.xml', `lists ${listed.length} of ${titles.size} pages`)
 if (!fs.existsSync(`${out}/shots/styles`)) console.warn('The pictures are not there yet, so links to them were not looked at.')
 for (const [id] of catalog.apps) if (!fs.existsSync(`${out}/code/page/${id}.txt`)) fail(id, 'has nothing to copy')
+// What drops down is drawn by the site, never by the browser: site/page/pick.js. The app of Vampi itself has a file of its own for that.
+for (const f of fs.readdirSync(out, { recursive: true }).filter(f => /\.(html|js)$/.test(f) && !/^(app|demo)\//.test(f))) {
+  const text = fs.readFileSync(path.join(out, f), 'utf8').replace(/<(pre|textarea)\b[^>]*>[^]*?<\/\1>/g, ''), own = /<(?:select|datalist)\b|createElement\(['"`](?:select|datalist)|type(?:=|: ?|', ?)["'`]?(?:color|date|time|datetime-local|month|week)\b/.exec(text)
+  if (own) fail(f, `has a control that the browser draws: ${own[0]}`)
+}
 console.log(`${pages.length} pages, ${titles.size} of them listed. ${bad.length} wrong`)
 
 // ---- what is live, in Chrome
@@ -80,24 +86,7 @@ async function dressed(w, some) {
   const phone = w < 700, c = await b.newContext({ viewport: { width: w, height: 900 }, isMobile: phone, hasTouch: phone, deviceScaleFactor: 1, reducedMotion: 'reduce' }), p = await c.newPage(); let n = 0
   for (const id of some) {
     await p.goto(`${s.url}?design=${id}&depth=3`, { waitUntil: 'load' }); await p.evaluate(() => Promise.race([document.fonts.ready, new Promise(f => setTimeout(f, 3000))]))
-    const picture = (await p.screenshot({ fullPage: true })).toString('base64'), l = await p.evaluate(async ([width, picture]) => {
-      const map = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob()), g = new OffscreenCanvas(map.width, map.height).getContext('2d', { willReadFrequently: true }); g.drawImage(map, 0, 0)
-      const probe = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true }), read = (color, under) => { probe.fillStyle = `rgb(${under})`; probe.fillRect(0, 0, 1, 1); probe.fillStyle = color; probe.fillRect(0, 0, 1, 1); return [...probe.getImageData(0, 0, 1, 1).data].slice(0, 3) }
-      const bright = c => { const [r, g, b] = c.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b }, ratio = (a, b) => { const [x, y] = [bright(a), bright(b)].sort((p, q) => q - p); return (x + .05) / (y + .05) }
-      const bad = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange(); let t
-      while ((t = walk.nextNode())) {
-        const e = t.parentElement; if (!t.textContent.trim() || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || e.closest('.unseen, .skip, .dock, :disabled, .open .strip, script, style')) continue
-        range.selectNodeContents(t); const r = [...range.getClientRects()].find(r => r.width > 3 && r.height > 3); if (!r) continue
-        const x = Math.max(0, r.left + scrollX - 4), y = Math.max(0, r.top + scrollY - 1), w = Math.min(r.width + 8, map.width - x), h = r.height + 2; if (w < 4 || y + h > map.height) continue
-        // Cut off by something it can be scrolled in.
-        let cut = false; for (let q = e; q && q !== document.body; q = q.parentElement) if (getComputedStyle(q).overflowX !== 'visible') { const o = q.getBoundingClientRect(); if (r.right > o.right + 2 || r.left < o.left - 2 || r.bottom > o.bottom + 2) cut = true } if (cut) continue
-        const d = g.getImageData(x, y, w, h).data, many = new Map(); for (let i = 0; i < d.length; i += 4) { const k = (d[i] >> 3) << 10 | (d[i + 1] >> 3) << 5 | d[i + 2] >> 3, m = many.get(k); if (m) m[0]++; else many.set(k, [1, d[i], d[i + 1], d[i + 2]]) }
-        const s = getComputedStyle(e), size = parseFloat(s.fontSize), large = size >= 24 || size >= 18.6 && +s.fontWeight >= 700, own = read(s.color, [128, 128, 128]), all = [...many.values()].sort((a, b) => b[0] - a[0]), alike = m => Math.hypot(m[1] - own[0], m[2] - own[1], m[3] - own[2]) < 14, ground = (alike(all[0]) && all[0][0] < d.length / 4 * .6 && all.find(m => !alike(m)) || all[0]).slice(1), is = ratio(read(s.color, ground), ground)
-        if (is < (large ? 3 : 4.5) - .06) bad.push(`${is.toFixed(1)}:1 for "${t.textContent.trim().slice(0, 24)}" (${(e.className || e.tagName)}, ${ground})`)
-      }
-      if (document.documentElement.scrollWidth > width) bad.push(`is ${document.documentElement.scrollWidth} wide`)
-      return [...new Set(bad)]
-    }, [w, picture])
+    const picture = (await p.screenshot({ fullPage: true })).toString('base64'), l = await p.evaluate(legible, [w, picture])
     if (l.length) fail(`the design ${id} at ${w}`, l.slice(0, 5).join(', ')); else n++
   }
   console.log(`${n} of ${some.length} designs can be read (${w} wide)`); await c.close()
