@@ -10,8 +10,10 @@ Changes:
 - `src/durable.blood` is new: `ps.hold`, `ps.Held.settle/save/fork/logs`, `ps.thaw`, `ps.trouble`. A run stops at host
   calls that are answered later, on the typed and labeled interface.
 - `src/api.blood`, `src/host.blood`: `ps.Return.Later { id }` answers such a call.
+- `src/api.blood`: a value too large to copy out to the host is refused. What did not fit was left out without a word.
 - `src/snapshot.blood`, `src/snapshot/decode.blood`: a snapshot is read with the labels and TypeScript setting of its run
   (`snap_from_bytes_as`); with labels on, the program went on at the wrong instruction.
+- `src/builtin/json.blood`: writing JSON checks the limits as it goes, so an object whose parts are shared cannot run for ever.
 - Labels held on in more places, all proven by `packages/spell/washing_tests.blood`:
   - `src/labels.blood`: labels that a native cannot keep on its answer are reported to `Host.decide` as a `builtin`
     decision named `conversion` ("spilled"), before the next host call and at the end. Walks over shared parts visit each
