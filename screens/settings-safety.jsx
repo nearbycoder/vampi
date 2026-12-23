@@ -1,11 +1,13 @@
 // Safety: what agents and services may do, what always asks, whether changes go live, and what was allowed when.
+import { ago } from 'kit/words'
+import { AskAllow } from 'screens/run'
 import { useSettingsPlace, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingMore, ServiceMark, ModePick, count } from 'screens/settings-parts'
 
 export const page = { title: 'Safety', icon: 'shield', about: 'What may happen without asking you' }
 
 export default function SettingsSafety({ place }) {
   const own = useSettingsPlace(), { go } = place ?? own
-  const asks = useRecords('asks'), connections = useRecords('connections'), flows = useRecords('flows'), rules = useRecords('rules'), drafts = useRecords('drafts'), grants = useRecords('grants', { sort: '-at_ms' })
+  const asks = useRecords('asks', { where: { status: 'pending', kind: 'allow' }, sort: '-at_ms' }), connections = useRecords('connections'), flows = useRecords('flows'), rules = useRecords('rules'), drafts = useRecords('drafts'), grants = useRecords('grants', { sort: '-at_ms' })
   return (
     <SettingsColumn title="Safety" about="Agents read, build and change pages by themselves. What reaches further goes through you, and nobody but you can loosen it.">
       <OpenQuestions asks={asks} />
@@ -24,21 +26,16 @@ export function OpenQuestions({ asks }) {
 }
 
 export function QuestionRow({ ask: a }) {
-  const s = useStyle()
+  const s = useStyle(), chat = useRecord('chats', a.chat ?? '')
   return (
     <Row w="fill" gap={12} align="start" pad={16}>
       <ServiceMark icon={a.icon} />
       <Col grow gap={12}>
         <Col w="fill" gap={3}>
           <Text weight={s.weights.title}>{a.title}</Text>
-          {a.detail && <Text size="sm" select>{a.detail}</Text>}
-          <Text size="sm" color="muted">{[a.service, a.from, a.when].filter(Boolean).join(' · ')}</Text>
+          <Text size="sm" color="muted">{[a.service, chat?.title, ago(a.at_ms)].filter(Boolean).join(' · ')}</Text>
         </Col>
-        <SettingActs>
-          <Trusted do={{ ask: a.id, answer: 'once' }} kind="primary" />
-          {a.always && <Trusted do={{ ask: a.id, answer: 'always' }} />}
-          <Trusted do={{ ask: a.id, answer: 'no' }} />
-        </SettingActs>
+        <AskAllow ask={a} />
       </Col>
     </Row>
   )
@@ -172,7 +169,8 @@ const NOW = Date.UTC(2026, 11, 23, 9, 41)
 const G = (id, words, service, icon, from, when, ago, f) => ({ id, words, service, icon, from, device: 'MacBook', when, at_ms: NOW - ago * 36e5, for: 'always', on: true, ...f })
 const FIXED = (...l) => l.map((title, i) => ({ id: 'f' + i, title, fixed: true, on: true }))
 export const samples = {
-  asks: [{ id: 'q1', title: 'Post a message to #launch in Slack', detail: '"The build is green. We ship at 15:00."', service: 'Slack', icon: 'hash', from: 'Launch checklist', when: '2 minutes ago', always: true }],
+  asks: [{ id: 'q1', title: 'Post a message to #launch in Slack', detail: '"The build is green. We ship at 15:00."', service: 'Slack', icon: 'hash', chat: 'c2', kind: 'allow', status: 'pending', at_ms: 1798018860000 - 12e4, options: [{ id: 'once', name: 'Allow once' }, { id: 'no', name: 'Do not allow' }, { id: 'always', name: 'Always allow', always: true }] }],
+  chats: [{ id: 'c2', title: 'Launch checklist' }],
   connections: [
     { id: 'linear', title: 'Linear', icon: 'layers', status: 'ready', reads: 'auto', writes: 'mixed', used: '4 minutes ago' }, { id: 'gmail', title: 'Gmail', icon: 'mail', status: 'ready', reads: 'ask', writes: 'ask', used: 'yesterday' },
     { id: 'slack', title: 'Slack', icon: 'hash', status: 'ready', reads: 'auto', writes: 'ask', used: '2 minutes ago' }, { id: 'postgres', title: 'Postgres', icon: 'database', status: 'failed', reads: 'auto', writes: 'off' },

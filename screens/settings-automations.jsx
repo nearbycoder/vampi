@@ -1,4 +1,5 @@
 // Automations: what runs by itself and when, what it may do, and what it did.
+import { took } from 'screens/run'
 import { useSettingsPlace, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingNote, SettingActs, SettingFact, SettingAsk, SettingMore, ServiceMark, count } from 'screens/settings-parts'
 
 export const page = { title: 'Automations', icon: 'clock', about: 'What runs by itself, and when' }
@@ -7,12 +8,12 @@ const HOUR = 36e5
 const STATES = {
   on: { words: 'On', tone: 'good' }, running: { words: 'Running now', busy: true }, paused: { words: 'Paused', tone: 'muted/50' }, waiting: { words: 'Waits for you', tone: 'warn' }, refused: { words: 'Not allowed', tone: 'muted/50' }, failing: { words: 'Failing', tone: 'bad' },
 }
-const RUNS = { done: { words: 'Done', tone: 'good' }, failed: { words: 'Failed', tone: 'bad' }, running: { words: 'Running', busy: true }, asking: { words: 'Asked you', tone: 'warn' } }
+const RUNS = { done: { words: 'Done', tone: 'good' }, failed: { words: 'Failed', tone: 'bad' }, running: { words: 'Running', busy: true }, waiting: { words: 'Waits for you', tone: 'warn' }, stopped: { words: 'Stopped', tone: 'muted' } }
 export const automationState = a => STATES[a.status] ?? STATES.on
 
 export default function SettingsAutomations({ place }) {
   const own = useSettingsPlace(), { item, go } = place ?? own
-  const all = useRecords('automations', { sort: 'title' }), runs = useRecords('runs', { sort: '-at_ms' }), one = all.get(item)
+  const all = useRecords('automations', { sort: 'title' }), runs = useRecords('runs', { sort: '-started_ms' }), one = all.get(item)
   if (one) return <Automation automation={one} runs={runs.filter(r => r.automation === one.id)} onBack={() => go('automations')} />
   const asks = all.filter(a => a.status === 'waiting'), rest = all.filter(a => a.status !== 'waiting')
   return (
@@ -50,7 +51,7 @@ export function DayLine({ automations, runs, onOpen }) {
                   <Fragment key={a.id}>
                     <Label x={16} y={screen.narrow ? y - 14 : y} base="middle" size={screen.narrow ? s.sizes.xs : s.sizes.sm} color={off ? 'muted' : 'text'}>{a.title.length > 20 ? a.title.slice(0, 19) + '…' : a.title}</Label>
                     {often && !off ? <Line x1={at + 8} x2={w - 16} y1={y} y2={y} stroke="muted" strokeW={1.5} dash={[1, 5]} /> : !off && next.map(n => <Circle key={n} cx={x(n)} cy={y} r={4.5} stroke="muted" strokeW={1.5} fill={s.card.bg ?? 'bg'} />)}
-                    {runs.filter(r => r.automation === a.id && r.at_ms > from && r.at_ms <= t).slice(0, 60).sort((p, q) => (p.status === 'failed') - (q.status === 'failed')).map(r => <Rect key={r.id} x={x(r.at_ms) - 1.5} y={y - 6} w={3} h={12} r={1.5} fill={(RUNS[r.status] ?? RUNS.done).tone ?? 'text'} />)}
+                    {runs.filter(r => r.automation === a.id && r.started_ms > from && r.started_ms <= t).slice(0, 60).sort((p, q) => (p.status === 'failed') - (q.status === 'failed')).map(r => <Rect key={r.id} x={x(r.at_ms) - 1.5} y={y - 6} w={3} h={12} r={1.5} fill={(RUNS[r.status] ?? RUNS.done).tone ?? 'text'} />)}
                   </Fragment>
                 )
               })}
@@ -224,16 +225,17 @@ export function RunRow({ run: r, open, onPress }) {
   const s = RUNS[r.status] ?? RUNS.done, calls = r.calls ?? []
   return (
     <SettingRow icon={<Col w={18} align="center">{s.busy ? <Spinner size={14} /> : <Col w={7} h={7} radius={4} bg={s.tone} />}</Col>} title={r.when} label={`${r.when}, ${s.words}`} open={open} onPress={onPress}
-      about={r.status === 'failed' ? r.why : r.said} tone={r.status === 'failed' ? 'bad' : undefined} end={screen.narrow ? undefined : [r.status !== 'done' && s.words, count(calls.length, 'call'), r.took].filter(Boolean).join(', ')}>
-      {screen.narrow && <Text size="sm" color="muted">{[s.words, count(calls.length, 'call'), r.took].filter(Boolean).join(', ')}</Text>}
+      about={r.status === 'failed' ? r.trouble : r.said} tone={r.status === 'failed' ? 'bad' : undefined} end={screen.narrow ? undefined : [r.status !== 'done' && s.words, count(calls.length, 'call'), took(r.took_ms)].filter(Boolean).join(', ')}>
+      {screen.narrow && <Text size="sm" color="muted">{[s.words, count(calls.length, 'call'), took(r.took_ms)].filter(Boolean).join(', ')}</Text>}
       <CallList calls={calls} />
+      <SettingActs><Button kind="quiet" size="sm" iconEnd="arrow-right" onPress={() => app.open('run', { run: r.id })}>All it sent and got back</Button></SettingActs>
     </SettingRow>
   )
 }
 
 // What a run called, in order. What changed something outside stands out.
 export function CallList({ calls }) {
-  const longest = Math.max(1, ...calls.map(c => c.ms ?? 0))
+  const longest = Math.max(1, ...calls.map(c => c.took_ms ?? 0))
   if (!calls.length) return <Text size="sm" color="muted">It called nothing outside Vampi.</Text>
   return (
     <Col w="fill" gap={0}>
@@ -241,11 +243,11 @@ export function CallList({ calls }) {
         <Row key={i} w="fill" gap={10} align="start" pad={[0, 7]}>
           <Icon name={c.icon ?? 'link'} size={15} color={c.status === 'failed' ? 'bad' : 'muted'} />
           <Col grow gap={1}>
-            <Text size="sm">{c.does}{c.writes && <Text color="warn" weight={500}>{'  changed something'}</Text>}</Text>
+            <Text size="sm">{c.text}{c.writes && <Text color="warn" weight={500}>{'  changed something'}</Text>}</Text>
             {c.detail && <Text size="sm" color={c.status === 'failed' ? 'bad' : 'muted'}>{c.detail}</Text>}
           </Col>
-          {!screen.narrow && c.ms !== undefined && <Col w={64} pad={[8, 0, 0, 0]} align="end"><Col w={Math.max(2, Math.round(64 * c.ms / longest))} h={3} radius={2} bg={c.status === 'failed' ? 'bad' : 'line'} /></Col>}
-          <Text size="xs" color="muted" minW={44} align="end">{c.took}</Text>
+          {!screen.narrow && c.took_ms !== undefined && <Col w={64} pad={[8, 0, 0, 0]} align="end"><Col w={Math.max(2, Math.round(64 * c.took_ms / longest))} h={3} radius={2} bg={c.status === 'failed' ? 'bad' : 'line'} /></Col>}
+          <Text size="xs" color="muted" minW={44} align="end">{took(c.took_ms)}</Text>
         </Row>
       ))}
     </Col>
@@ -281,8 +283,8 @@ export function NewAutomation({ first }) {
 }
 
 const NOW = Date.UTC(2026, 11, 23, 9, 41), at = (h, m = 0, day = 23) => Date.UTC(2026, 11, day, h, m), PER = (every, n) => Array.from({ length: n }, (_, i) => NOW + (i + 1) * every * 6e4)
-const CALL = (service, icon, does, detail, ms, f) => ({ service, icon, does, detail, ms, took: ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`, status: 'done', ...f })
-const BRIEF = (id, h, day, when, f) => ({ id, automation: 'brief', at_ms: at(h, 0, day), when, took: '21 s', status: 'done', said: '4 tasks due, 1 stuck on a review', calls: [CALL('Vampi', 'check', 'Read tasks', '38 records', 12), CALL('Linear', 'check', 'List issues', 'assigned to me, open', 840), CALL('Google Calendar', 'calendar', 'List events', 'Wednesday', 610), CALL('Vampi', 'file', 'Write the summary', 'briefings/today', 9)], ...f })
+const CALL = (service, icon, text, detail, took_ms, f) => ({ id: text, service, icon, text, detail, took_ms, status: 'done', ...f })
+const BRIEF = (id, h, day, when, f) => ({ id, automation: 'brief', started_ms: at(h, 0, day), when, took_ms: 21000, status: 'done', said: '4 tasks due, 1 stuck on a review', calls: [CALL('Vampi', 'check', 'Read tasks', '38 records', 12), CALL('Linear', 'check', 'List issues', 'assigned to me, open', 840), CALL('Google Calendar', 'calendar', 'List events', 'Wednesday', 610), CALL('Vampi', 'file', 'Write the summary', 'briefings/today', 9)], ...f })
 export const samples = {
   automations: [
     { id: 'brief', title: 'Morning brief', about: 'Reads your tasks, Linear issues and calendar, and writes a short summary on Briefing.', icon: 'sun', who: 'Claude Code', status: 'on', when: '0 8 * * 1-5', words: 'Weekdays at 08:00', next: 'tomorrow at 08:00', last: 'today at 08:00', next_ms: [at(8, 0, 24)], page: 'briefing', page_title: 'Briefing',
@@ -296,9 +298,9 @@ export const samples = {
   ],
   runs: [
     BRIEF('b1', 8, 23, 'Today at 08:00'), BRIEF('b2', 8, 22, 'Yesterday at 08:00', { said: '6 tasks due' }),
-    BRIEF('b3', 8, 21, 'Monday at 08:00', { status: 'failed', why: 'Claude Code: the weekly limit was reached', took: '4 s', calls: [CALL('Vampi', 'check', 'Read tasks', '35 records', 11), CALL('Linear', 'check', 'List issues', 'Linear took longer than 30 seconds', 30000, { status: 'failed' })] }),
-    ...Array.from({ length: 5 }, (_, i) => ({ id: 'p' + i, automation: 'pulls', at_ms: NOW - (2 + i * 5) * 6e4, when: `${2 + i * 5} minutes ago`, took: '0.4 s', status: i < 2 ? 'failed' : 'done', why: i < 2 ? 'GitHub did not accept the key' : '', said: '7 pull requests, nothing new', calls: [CALL('GitHub', 'git-merge', 'List pull requests', i < 2 ? '401, bad credentials' : '7 found', 390, i < 2 ? { status: 'failed' } : {})] })),
-    ...[3, 6, 9].map(h => ({ id: 'i' + h, automation: 'inbox', at_ms: at(h), when: `Today at 0${h}:00`, took: '14 s', status: 'done', said: h === 9 ? '2 drafts written' : 'Nothing to answer', calls: [CALL('Gmail', 'mail', 'Search mail', '3 found', 720), ...(h === 9 ? [CALL('Gmail', 'mail', 'Create draft', 'To Ana Ruiz: Contract for January', 940, { writes: true }), CALL('Gmail', 'mail', 'Create draft', 'To Ben Osei: Re: Invoice 2209', 910, { writes: true })] : [])] })),
+    BRIEF('b3', 8, 21, 'Monday at 08:00', { status: 'failed', trouble: 'Claude Code: the weekly limit was reached', took_ms: 34000, calls: [CALL('Vampi', 'check', 'Read tasks', '35 records', 11), CALL('Linear', 'check', 'List issues', 'Linear took longer than 30 seconds', 30000, { status: 'failed' })] }),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: 'p' + i, automation: 'pulls', started_ms: NOW - (2 + i * 5) * 6e4, when: `${2 + i * 5} minutes ago`, took_ms: 400, status: i < 2 ? 'failed' : 'done', trouble: i < 2 ? 'GitHub did not accept the key' : '', said: '7 pull requests, nothing new', calls: [CALL('GitHub', 'git-merge', 'List pull requests', i < 2 ? '401, bad credentials' : '7 found', 390, i < 2 ? { status: 'failed' } : {})] })),
+    ...[3, 6, 9].map(h => ({ id: 'i' + h, automation: 'inbox', started_ms: at(h), when: `Today at 0${h}:00`, took_ms: 14000, status: 'done', said: h === 9 ? '2 drafts written' : 'Nothing to answer', calls: [CALL('Gmail', 'mail', 'Search mail', '3 found', 720), ...(h === 9 ? [CALL('Gmail', 'mail', 'Create draft', 'To Ana Ruiz: Contract for January', 940, { writes: true }), CALL('Gmail', 'mail', 'Create draft', 'To Ben Osei: Re: Invoice 2209', 910, { writes: true })] : [])] })),
   ],
 }
 const go = item => ({ params: { section: 'automations', item } })
@@ -309,5 +311,5 @@ export const states = {
   failing: { ...go('pulls'), press: ['The program'] },
   'what it changed': { ...go('inbox'), press: ['Today at 09:00, Done'] },
   waiting: go('digest'), paused: { ...go('water'), press: ['Delete it'] }, 'by a hook': go('deploys'),
-  'running now': { ...go('brief'), records: { automations: samples.automations.map(a => a.id === 'brief' ? { ...a, status: 'running', next: '' } : a), runs: [BRIEF('b0', 9, 23, 'Now', { status: 'running', said: 'Reading Linear', took: '3 s', calls: [CALL('Vampi', 'check', 'Read tasks', '38 records', 12)] }), ...samples.runs] } },
+  'running now': { ...go('brief'), records: { automations: samples.automations.map(a => a.id === 'brief' ? { ...a, status: 'running', next: '' } : a), runs: [BRIEF('b0', 9, 23, 'Now', { status: 'running', said: 'Reading Linear', took_ms: 3000, calls: [CALL('Vampi', 'check', 'Read tasks', '38 records', 12)] }), ...samples.runs] } },
 }

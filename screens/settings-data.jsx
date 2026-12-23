@@ -38,7 +38,7 @@ export function SpaceUsed({ machine: m }) {
 
 export function Activity({ changes }) {
   const [sort, setSort] = useState('all'), [find, setFind] = useState(''), [most, setMost] = useState(8), words = find.trim().toLowerCase()
-  const hits = changes.filter(c => (sort === 'all' || c.sort === sort) && (!words || `${c.title} ${c.of} ${c.who}`.toLowerCase().includes(words))), shown = hits.slice(0, most)
+  const hits = changes.filter(c => (sort === 'all' || c.sort === sort) && (!words || `${c.title} ${c.text ?? ''} ${c.of} ${c.who}`.toLowerCase().includes(words))), shown = hits.slice(0, most)
   const days = [...new Set(shown.map(c => c.day))]
   return (
     <SettingGroup plain title="Activity" about="What you and your agents changed. Taking one back leaves the later ones as they are.">
@@ -62,11 +62,12 @@ export function ActivityDay({ day, changes }) {
   return <Col w="fill" gap={8} pad={[4, 0, 0, 0]}><Text size="sm" color="muted">{day}</Text><SettingGroup>{changes.map(c => <ChangeRow key={c.id} change={c} />)}</SettingGroup></Col>
 }
 
+const DID = { made: ['plus', 'Added'], changed: ['edit', 'Changed'], removed: ['trash', 'Deleted'] }
 export function ChangeRow({ change: c }) {
-  const rows = useRecords('changes')
+  const rows = useRecords('changes'), what = c.text || c.title, [icon, did] = DID[c.did] ?? DID.changed, line = `${did} by ${c.who === 'You' ? 'you' : c.who} in ${c.text ? c.title : c.of}, ${c.when}`
   return (
-    <SettingRow icon={{ added: 'plus', deleted: 'trash' }[c.did] ?? 'edit'} title={<Text weight={500} color={c.undone ? 'muted' : 'text'} strike={c.undone}>{c.title}</Text>} about={`${c.did[0].toUpperCase()}${c.did.slice(1)} by ${c.who === 'You' ? 'you' : c.who} in ${c.of}, ${c.when}`}
-      end={c.undone ? 'Taken back' : c.clear ? <Button size="sm" icon="undo" label={`Undo: ${c.title}`} onPress={() => app.do({ undo: Number(c.id) })}>Undo</Button> : screen.narrow ? undefined : 'Changed again since'} />
+    <SettingRow icon={icon} title={<Text weight={500} color={c.undone ? 'muted' : 'text'} strike={c.undone}>{what}</Text>} about={c.trouble || line} tone={c.trouble ? 'bad' : undefined}
+      end={c.undone ? <Button size="sm" kind="quiet" icon="redo" label={`Bring back: ${what}`} onPress={() => rows.put(c.id, { undone: false })}>Bring back</Button> : c.clear ? <Button size="sm" icon="undo" label={`Undo: ${what}`} onPress={() => rows.put(c.id, { undone: true })}>Undo</Button> : screen.narrow ? undefined : 'Changed again since'} />
   )
 }
 
@@ -143,15 +144,15 @@ export function Copies({ copies, machine }) {
 
 const NOW = Date.UTC(2026, 11, 23, 9, 41)
 let n = 120
-const CH = (title, of, who, sort, did, when, day, ago, f) => ({ id: String(n--), title, of, who, sort, did, when, day, at_ms: NOW - ago * 6e4, clear: true, ...f })
+const CH = (what, of, who, sort, did, when, day, ago, f) => ({ id: String(n--), ...(sort === 'agent' ? { title: of, text: what, of: 'Pages' } : { title: what, of }), who, sort, did, when, day, at_ms: NOW - ago * 6e4, clear: true, ...f })
 const V = (of, k, who, when, about, more, less, f) => ({ id: `${of}@${k}`, of, n: k, who, when, about, more, less, ...f })
 const M = (id, title, sort, k, when, f) => ({ id, title, sort, count: k, when, ...f })
 export const samples = {
   machine: [{ id: 'here', name: 'Studio', records: 4812, chats: 63, pages: 21, space: [{ name: 'Records', bytes: 18.4e6 }, { name: 'Chats', bytes: 11.2e6 }, { name: 'Pictures', bytes: 42e6 }, { name: 'Versions', bytes: 3.1e6 }] }],
   settings: [{ id: 'copies', every: 'day', keep: 7 }],
   changes: [
-    CH('Shows the calendar above the pages', 'Home', 'Claude Code', 'agent', 'changed', '09:21', 'Today', 20), CH('Renew the passport', 'Tasks', 'You', 'you', 'added', '09:02', 'Today', 39), CH('Today', 'Briefing', 'Morning brief', 'automation', 'changed', '08:00', 'Today', 101, { clear: false }), CH('Old invoices', 'Money', 'You', 'you', 'deleted', '07:48', 'Today', 113, { undone: true }),
-    CH('Filters by person and by label', 'Board', 'Codex', 'agent', 'changed', '18:12', 'Yesterday', 930), CH('Sourdough, second try', 'Recipes', 'You', 'you', 'added', '17:40', 'Yesterday', 960), CH('Paper', 'Look', 'You', 'you', 'changed', '12:15', 'Yesterday', 1290), CH('A page for the trip to Porto', 'Pages', 'Claude Code', 'agent', 'added', '10:03', 'Yesterday', 1420), CH('Budget for January', 'Money', 'You', 'you', 'changed', '09:30', 'Yesterday', 1450),
+    CH('Shows the calendar above the pages', 'Home', 'Claude Code', 'agent', 'changed', '09:21', 'Today', 20), CH('Renew the passport', 'Tasks', 'You', 'you', 'made', '09:02', 'Today', 39), CH('Today', 'Briefing', 'Morning brief', 'automation', 'changed', '08:00', 'Today', 101, { clear: false }), CH('Old invoices', 'Money', 'You', 'you', 'removed', '07:48', 'Today', 113, { undone: true }),
+    CH('Filters by person and by label', 'Board', 'Codex', 'agent', 'changed', '18:12', 'Yesterday', 930), CH('Sourdough, second try', 'Recipes', 'You', 'you', 'made', '17:40', 'Yesterday', 960), CH('Paper', 'Look', 'You', 'you', 'changed', '12:15', 'Yesterday', 1290), CH('A page for the trip to Porto', 'Pages', 'Claude Code', 'agent', 'made', '10:03', 'Yesterday', 1420), CH('Budget for January', 'Money', 'You', 'you', 'changed', '09:30', 'Yesterday', 1450),
   ],
   modules: [
     M('screens/home', 'Home', 'screen', 4, '20 minutes ago', { ships: true, differs: true }), M('pages/board', 'Board', 'page', 12, 'yesterday'), M('pages/money', 'Money', 'page', 9, '19 December'), M('styles/night', 'Night', 'style', 2, '2 December', { ships: true, differs: true }), M('pages/briefing', 'Briefing', 'page', 3, '1 December'), M('screens/chat', 'Chat', 'screen', 1, '4 November', { ships: true }), M('pages/porto', 'Porto', 'page', 1, 'yesterday'),
@@ -165,5 +166,6 @@ export const samples = {
 export const states = {
   'versions open': { press: ['Versions of Home', 'Version 3'] }, 'a long history and a copy': { press: ['Versions of Board', 'Version 9', 'Copy of Yesterday at 03:00'] },
   'only automations': { press: ['Automations'] }, 'nothing yet': { records: { changes: [], modules: [], versions: [], copies: [], machine: [{ id: 'here', name: 'Studio' }] } },
+  'an undo was refused': { records: { changes: samples.changes.map((c, i) => i ? c : { ...c, trouble: 'Home was changed again since. Go back to an earlier version instead.' }) } },
   'a copy failed': { records: { copies: [{ id: 'c4', at_ms: NOW, when: 'Today at 09:40', why: 'No space left on Studio. The copy needs 75 MB.' }, ...samples.copies] } },
 }

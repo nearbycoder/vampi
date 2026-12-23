@@ -2,7 +2,7 @@
 
 // Where in Settings we are. The frame hands its own down; a section drawn by itself keeps one.
 export const useSettingsPlace = () => {
-  const { section = '', item = '' } = app.params ?? {}
+  const p = app.params ?? {}, section = p.section ?? '', item = p.item ?? p.agent ?? p.automation ?? ''
   const asked = `${section}/${item}`
   const [place, setPlace] = useState({ asked, section, item })
   useEffect(() => { if (place.asked !== asked) setPlace({ asked, section, item }) }, [asked])

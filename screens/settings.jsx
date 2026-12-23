@@ -25,7 +25,7 @@ const SECTIONS = [
 
 // How each section is doing: a few words, and `needs` when it waits for the person.
 export const useSettingsNews = () => {
-  const agents = useRecords('agents'), connections = useRecords('connections'), automations = useRecords('automations'), asks = useRecords('asks'), drafts = useRecords('drafts'), settings = useRecords('settings'), styles = useRecords('styles'), devices = useRecords('devices'), copies = useRecords('copies', { sort: '-at_ms' }), machine = useRecord('machine', 'here') ?? {}
+  const agents = useRecords('agents'), connections = useRecords('connections'), automations = useRecords('automations'), asks = useRecords('asks', { where: { status: 'pending', kind: 'allow' } }), drafts = useRecords('drafts'), settings = useRecords('settings'), styles = useRecords('styles'), devices = useRecords('devices'), copies = useRecords('copies', { sort: '-at_ms' }), machine = useRecord('machine', 'here') ?? {}
   const n = (k, one, many = one) => k === 1 ? one : `${k} ${many}`, ready = agents.filter(a => a.status === 'ready' && a.account !== 'out'), out = agents.filter(a => a.status === 'ready' && a.account === 'out')
   const broken = connections.filter(c => ['refused', 'failed', 'sign_in', 'key'].includes(c.status)), waits = automations.filter(a => a.status === 'waiting'), fails = automations.filter(a => a.status === 'failing'), here = devices.filter(d => d.this || d.here)
   const look = settings.get('look') ?? {}
@@ -45,9 +45,9 @@ export default function Settings() {
   const place = useSettingsPlace(), { go } = place, news = useSettingsNews(), wide = screen.width >= 860
   const now = SECTIONS.find(s => s.id === place.section) ?? (wide ? SECTIONS[0] : null)
   if (!now) return <SettingsHome place={place} news={news} />
-  const Body = now.Body
+  const Body = now.Body, inner = place.item && ['integrations', 'automations'].includes(now.id) // they have their own way back
   const body = <Scroll key={`${now.id}/${place.item}`} grow h="fill"><Body place={{ ...place, section: now.id }} /></Scroll>
-  if (!wide) return <Col w="fill" h="fill">{!place.item && <SettingsBar onBack={() => go('')} />}{body}</Col>
+  if (!wide) return <Col w="fill" h="fill">{!inner && <SettingsBar onBack={() => go('')} />}{body}</Col>
   return <Row w="fill" h="fill" gap={0} align="stretch"><SettingsRail now={now.id} place={place} news={news} />{body}</Row>
 }
 
