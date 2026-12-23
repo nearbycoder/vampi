@@ -56,6 +56,8 @@ adb('install', '-r', join(root, 'dist/vampi-android-arm64-debug.apk'))
 adb('install', '-r', join(out, 'test.apk'))
 adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1')
 for (const name of names.length ? names : all) {
+  // A walk that failed may have left the phone in another shape.
+  for (const back of ['wm size reset', 'wm density reset', 'settings put system font_scale 1.0', 'cmd connectivity airplane-mode disable']) adb('shell', ...back.split(' '))
   adb('shell', 'pm', 'clear', 'dev.vampi.app')
   adb('shell', 'pm', 'grant', 'dev.vampi.app', 'android.permission.POST_NOTIFICATIONS')
   const s = await serve({ library: Number(process.env.VAMPI_LIBRARY ?? 0) })
