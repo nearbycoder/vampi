@@ -298,10 +298,21 @@ pub fn View.in_place(mut v: View, id: str) -> bool needs { crypt.Crypt, Shelf } 
     true
 }
 
+/// From when on a view counts as one that takes long, and how many times as long it then rests.
+priv const COSTLY_MS: i64 = 2
+priv const REST_FACTOR: i64 = 30
+
 /// Takes in what changed since the last time. `false` when it has to wait a little.
 pub fn View.refresh(mut v: View, now: i64) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     if !v.stale && v.stirs.len() == 0 { return true }
-    try { v.refresh_now(now)? } catch { crypt.Growing { .. } => { v.stale = true; false }, _ => ? }
+    if v.way is .Every || v.way is .Some || v.way is .Under { .. } { return try { v.refresh_now(now)? } catch { crypt.Growing { .. } => { v.stale = true; false }, _ => ? } }
+    // What is put together anew each time takes longest, and changes with nearly everything. It comes at once when it was quiet for a while,
+    // and otherwise as often as leaves most of the time to others.
+    let from = crypt.now_ms()
+    let whole = try { v.refresh_now(now)? } catch { crypt.Growing { .. } => { v.stale = true; false }, _ => ? }
+    let took = crypt.now_ms() - from
+    if took >= COSTLY_MS && v.not_before < from + took * REST_FACTOR { v.not_before = from + std.num.min(took * REST_FACTOR, 1000) }
+    whole
 }
 
 priv fn View.refresh_now(mut v: View, now: i64) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, crypt.Growing } {
