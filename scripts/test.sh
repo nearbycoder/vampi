@@ -8,6 +8,7 @@ trap 'rm -rf "$logs"' EXIT
 start() { name=$1; shift; { "$@" >"$logs/$name" 2>&1; echo $? >"$logs/$name.code"; } & }
 start core blood test packages/crypt packages/pulse packages/veins packages/spell packages/tap packages/harness packages/bond
 start coven blood test packages/coven
+start stage blood test packages/stage
 start client scripts/test-client.sh
 [ "$(uname)" = Linux ] && command -v bwrap >/dev/null && start phones scripts/test-client.sh apps/android/shell
 start desktop scripts/desktop.sh test
