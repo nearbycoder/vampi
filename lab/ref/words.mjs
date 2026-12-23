@@ -1,22 +1,22 @@
 // Every component, property, hook and method a page may use. Blood's engine takes the same list.
 const set = s => new Set(s.trim().split(/\s+/))
-const BOX = 'w h minW maxW minH maxH grow gap pad align justify bg color border borderW borders radius shadow opacity frost clip x y hover press motion enter label tip cursor onPress onDrag onHover'
-export const EVENTS = set('onPress onDrag onHover onChange onEnter onClose onSize')
+const BOX = 'w h minW maxW minH maxH grow gap pad align justify bg color border borderW borders radius shadow opacity frost clip x y hover press motion enter label tip cursor onPress onDrag onHover onWheel'
+export const EVENTS = set('onPress onDrag onHover onChange onEnter onClose onSize onWheel')
 export const PRIMS = new Map(Object.entries({
-  Col: BOX, Row: BOX + ' wrap', Grid: BOX + ' cols minCol', Stack: BOX, Scroll: BOX + ' dir stick',
-  List: BOX + ' items item itemH stick', Layer: BOX + ' place dim onClose',
-  Text: 'size weight font color bg italic underline strike upper lines align leading track w minW maxW grow opacity x y select label onPress hover tip mono',
-  Entry: 'value onChange onEnter placeholder label type lines focus w h minW maxW grow size font color bg border borderW radius pad align weight off',
+  Col: BOX, Row: BOX + ' wrap', Grid: BOX + ' cols minCol', Stack: BOX, Scroll: BOX + ' dir stick to',
+  List: BOX + ' items item itemH stick to', Layer: BOX + ' place dim onClose',
+  Text: 'size weight font color bg italic underline strike upper lines align leading track w minW maxW minH grow pad opacity x y turn select label onPress hover tip mono',
+  Entry: 'value onChange onEnter placeholder label type lines focus w h minW maxW grow size font color bg border borderW borders radius pad align weight italic leading track mono off',
   Icon: 'name size color label opacity x y stroke spin tip onPress',
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
-  Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover cursor clip',
+  Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover onWheel cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
-  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style radius border borderW label x y', Trusted: 'do kind w label size icon off',
+  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style frame radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
-const INK = 'fill stroke strokeW cap dash opacity motion onPress'
+const INK = 'fill stroke strokeW cap dash opacity motion turn onPress'
 export const SHAPES = new Map(Object.entries({
-  Path: INK + ' d', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
-  Poly: INK + ' points closed', Label: 'x y size weight font color anchor base opacity italic track',
+  Path: INK + ' d evenodd', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
+  Poly: INK + ' points closed evenodd', Label: 'x y size weight font color anchor base opacity italic track turn', Group: 'x y turn clip',
 }).map(([k, v]) => [k, set(v)]))
 export const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
 export const NAMES = set('Math JSON Object Array String Number Boolean Date Map Set RegExp Error parseInt parseFloat isNaN isFinite NaN Infinity undefined console app screen today now Fragment Styled')

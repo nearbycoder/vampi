@@ -61,7 +61,7 @@ export default function BenchNotebook() {
             {s.n > 1 && <Draw w="fill" h={104} label="Readings on a line">{strip}</Draw>}
             {s.odd !== null && s.n > 1 && <Text color="accent">{s.odd} {run.unit} stands far from the rest. Measure again before you strike it out.</Text>}
             <Grid cols={n ? 4 : 8} gap={[12, 6]}>{run.values.map((v, i) => <Row key={i} gap={4} minH={34} border="text" borders="b" label={`Strike ${v}`} onPress={run.signed ? undefined : () => runs.put(run.id, { values: run.values.filter((_, k) => k !== i) })}><Text grow color={v === s.odd ? 'accent' : 'text'}>{v}</Text></Row>)}</Grid>
-            {!run.signed && <Row w="fill" gap={8}><Input w={n ? 200 : 300} placeholder="Add readings: 4.02 4.05" value={words} onChange={setWords} onEnter={add} /><Button kind="primary" onPress={add}>Write down</Button></Row>}
+            {!run.signed && <Row w="fill" gap={8}><Input w={n ? 200 : 300} placeholder="Such as 4.02 4.05" value={words} onChange={setWords} onEnter={add} /><Button kind="primary" onPress={add}>Write down</Button></Row>}
             {!run.signed && run.values.length > 0 && <Text size="sm" color="muted">Press a reading to strike it out.</Text>}
           </Col>)}
       </Stack>

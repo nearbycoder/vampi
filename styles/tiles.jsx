@@ -1,6 +1,6 @@
 // A wall of tiles. Everything there is has a tile of its own colour; a page opens in the colour of its tile.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -17,9 +17,11 @@ export const style = {
   radius: { control: 3, card: 3, pill: 3 }, control: { h: 38, touch: 48, pad: 16 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: null },
   shadow: { card: null, pop: { y: 12, blur: 30, color: '#211a1444' } }, chart: ['#c2391c', '#1d4f91', '#1f6b45', '#b57a00', '#6b3a78', '#211a14'], motion: 'spring',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 // Glazes: the ground of a tile and the words on it.
 const GLAZE = [['#c2391c', '#ffffff'], ['#1d4f91', '#ffffff'], ['#f0b429', '#211a14'], ['#1f6b45', '#ffffff'], ['#6b3a78', '#ffffff'], ['#f3a7a0', '#211a14'], ['#211a14', '#fff6e6'], ['#8fc5c9', '#211a14']]
-const OWN = { home: 6, library: 3, styles: 5, settings: 6, chat: 1, questions: 2, search: 7 }
+const OWN = { home: 6, paste: 3, styles: 5, settings: 6, chat: 1, questions: 2, search: 7 }
 const glaze = id => GLAZE[OWN[id] ?? [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 9973, 7) % GLAZE.length]
 
 function Tile({ id, icon, title, note, x, y, w, h, onPress, children }) {
@@ -28,7 +30,7 @@ function Tile({ id, icon, title, note, x, y, w, h, onPress, children }) {
     <Stack x={x} y={y} w={w} h={h} bg={bg} color={ink} clip label={note ? `${title}, ${note}` : title} hover={{ opacity: 0.93 }} motion="spring" enter="pop" onPress={onPress}>
       {icon && <Col x={w - (big ? 132 : small ? 50 : 74)} y={small ? h / 2 - 17 : big ? 18 : 12} w="hug" opacity={big ? 0.9 : 1}><Icon name={icon} size={big ? 112 : small ? 34 : 56} stroke={big ? 1 : 1.3} color={ink} /></Col>}
       <Col w={w} h={h} pad={big ? 20 : 14} justify={small ? 'center' : 'end'} gap={2}>
-        {children ?? <><Text font="condensed" size={big ? 46 : small ? 23 : w > 200 ? 32 : Math.min(25, Math.floor((w - 92) / (Math.max(...String(title).split(' ').map(word => word.length)) * 0.5)))} weight={600} leading={1} lines={2} color={ink} maxW={small ? w - 80 : big ? w - 28 : w - 92}>{title}</Text>{note && !small && <Text size={big ? 16 : 13} color={ink} lines={big ? 2 : 1}>{note}</Text>}</>}
+        {children ?? <><Text font="condensed" size={big ? 46 : small ? 23 : w > 200 ? 32 : Math.min(25, Math.floor((w - 92) / (Math.max(...String(title).split(' ').map(word => word.length)) * 0.5)))} weight={600} leading={1} lines={2} color={ink} maxW={small ? w - 80 : big ? w - 28 : w - 92}>{title}</Text>{note && !small && <Text size={up(big ? 16 : 13)} color={ink} lines={big ? 2 : 1}>{note}</Text>}</>}
       </Col>
     </Stack>
   )
@@ -47,7 +49,7 @@ export function Home() {
     ...pages.map((p, i) => ({ id: p.id, icon: p.icon ?? 'file', title: p.title, note: p.broken ? 'Its last change does not work' : i < 4 || !p.opened_ms ? p.about : ago(p.opened_ms), tw: i === 0 && !phone ? 3 : 2, th: i === 0 ? 2 : i % 5 === 3 && !phone ? 2 : phone ? 2 : 1, go: open(p.id) })),
     { id: 'chat', icon: 'chat', title: working.length ? working[0].title : chats.find(c => c.unread)?.title ?? 'Chats', note: working.length ? working[0].activity || 'Working' : chats.find(c => c.unread) ? 'A new answer' : count(chats.length, 'chat'), tw: 2, th: phone ? 2 : 1, go: open('chat', {}) },
     ...trouble.map(t => ({ id: 'home', key: t.id, icon: 'alert', title: t.title, note: t.why, tw: 2, th: phone ? 2 : 1, go: open('settings', { section: 'automations', item: t.id }) })),
-    { id: 'library', icon: 'grid', title: 'Library', note: 'Apps to keep', tw: 2, th: phone ? 2 : 1, go: open('library') }, { id: 'clock', tw: phone ? 4 : 2, th: phone ? 2 : 1, clock: true },
+    { id: 'paste', icon: 'clipboard', title: 'Paste', note: 'A copied page or style', tw: 2, th: phone ? 2 : 1, go: () => app.do('paste') }, { id: 'clock', tw: phone ? 4 : 2, th: phone ? 2 : 1, clock: true },
     { id: 'styles', icon: 'palette', title: 'Styles', tw: 2, th: 1, go: open('styles') }, { id: 'settings', icon: 'settings', title: 'Settings', tw: 2, th: 1, go: open('settings') }, { id: 'new', icon: 'plus', title: 'New chat', tw: 2, th: 1, go: open('chat', { chat: 'new' }) }, { id: 'undo', icon: 'undo', title: 'Undo', tw: 2, th: 1, go: () => app.do('undo') },
   ]
   const { out, rows } = lay(list, cols)
@@ -90,6 +92,7 @@ function Band({ frame, h }) {
 }
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', keys: 'mod+b' }])
   const dock = frame.docked ? Math.min(410, screen.width * 0.45) : 0
   return (
     <Col w="fill" h="fill" gap={0}>
@@ -102,12 +105,12 @@ export function WideFrame({ frame }) {
   )
 }
 export function PhoneFrame({ frame }) {
-  const { waits } = usePlaces(), tab = (id, icon, title, go, on, mark) => { const [bg, ink] = glaze(id); return <Stack grow h={60} bg={bg} align="center" justify="center" label={title} opacity={1} onPress={go}><Col w="hug" align="center" gap={2}><Icon name={icon} size={20} color={ink} /><Text size={12} weight={600} color={ink}>{title}</Text></Col>{on && <Col x={0} y={0} w={200} h={4} bg="#f0b429" />}{mark && <Col x={12} y={12} w={10} h={10} radius={5} bg="#f0b429" border="#211a14" borderW={1.5} />}</Stack> }
+  const { waits } = usePlaces(), tab = (id, icon, title, go, on, mark) => { const [bg, ink] = glaze(id); return <Stack grow h={60} bg={bg} align="center" justify="center" label={title} opacity={1} onPress={go}><Col w="hug" align="center" gap={2}><Icon name={icon} size={20} color={ink} /><Text size="xs" weight={600} color={ink}>{title}</Text></Col>{on && <Col x={0} y={0} w="fill" h={4} bg="#f0b429" />}{mark && <Col x={12} y={12} w={10} h={10} radius={5} bg="#f0b429" border="#211a14" borderW={1.5} />}</Stack> }
   return (
     <Col w="fill" h="fill" gap={0}>
       <Band frame={frame} h={54} />
       <OfflineBar /><PageTrouble page={frame.at} /><Outlet w={screen.width} h="fill" /><TryBar />
-      {frame.bar ? <PageBar frame={frame} onClose={() => frame.setBar(false)} /> : <Row w="fill" gap={0}>{tab('home', 'layout', 'Wall', () => frame.go('home'), frame.at === 'home')}{tab('library', 'edit', 'Change', () => frame.setBar(true))}{tab('chat', 'chat', waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), frame.at === 'chat', waits)}</Row>}
+      {frame.bar ? <PageBar frame={frame} onClose={() => frame.setBar(false)} /> : <Row w="fill" gap={0}>{tab('home', 'layout', 'Wall', () => frame.go('home'), frame.at === 'home')}{tab('paste', 'edit', 'Change', () => frame.setBar(true))}{tab('chat', 'chat', waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), frame.at === 'chat', waits)}</Row>}
     </Col>
   )
 }

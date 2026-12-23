@@ -1,0 +1,201 @@
+/// What becomes of a page or a style that is pasted here, and copying one out. The text is read on the device and shown by
+/// `screens/paste` with pictures of it; nothing of it runs but in those, where code sees no record and can do nothing
+/// (packages/stage). Adding is an action of a person: the server gives the words of its button, checks the sources as it does those of
+/// an agent, and only then they are pages and styles.
+namespace vampi_client.core
+
+const PASTE: str = "screens/paste"
+
+/// `why` is a word of docs/COPY.md, or `other` for a clipboard with something else, `empty`, and `ask` when this shell may not read it
+/// and a field has to take it.
+struct Pasting {
+    n: u64, all: Vec<Carried> = [], title: str = "", why: str = ""
+    /// It came out of a field a person writes in, as this text.
+    text: str = "", field: bool = false
+    /// The step that adds it, 0 when none is under way, and what came of the last.
+    step: u64 = 0, refused: str = ""
+}
+
+/// The mark at the end of the path of a module that is only looked at.
+fn is_pasted(path: str) -> bool { path.contains("@paste") }
+
+/// What a copied text is known by, however a field keeps its line ends and the blanks around it.
+priv fn told_by(text: str) -> str { hash_of(text.replace("\r\n", "\n").trim()) }
+
+/// Takes `text` for what it holds. False when it is no page and no style, or a person pastes it a second time, to have it as text.
+priv fn Core.takes(mut c: Core, text: str, field: bool) -> bool {
+    if c.front == NOWHERE || c.linking || (field && c.passed.len() > 0 && c.passed == told_by(text)) { return false }
+    let .Some(x) = copied(text) else { return false }
+    c.sheet_for(Pasting { n: 0, all: x.modules.clone(), title: x.title.clone(), why: x.why.clone(), text: if field { text.clone() } else { "" }, field })
+    true
+}
+priv fn Core.sheet_for(mut c: Core, move p: Pasting) {
+    c.unpaste()
+    c.pastes += 1
+    p.n = c.pastes
+    for m in p.all {
+        // The parts that came with it are those it takes, whatever is here under their names.
+        let source = m.source.clone()
+        for x in p.all { if x.kind == "part" { for mark in ["'", "\""] { source = source.replace("${mark}parts/${x.id}$mark", "${mark}parts/${x.id}@paste${p.n}$mark") } } }
+        c.stock.put("paste ${shown_at(m, p.n)}", source)
+    }
+    c.paste = .Some(move p)
+    c.mods = true
+}
+/// Where the picture of a module finds it. A page stands under `apps/`, so that it shows its samples.
+priv fn shown_at(m: Carried, n: u64) -> str { "${if m.kind == "page" { "apps" } else if m.kind == "style" { "styles" } else { "parts" }}/${m.id}@paste$n" }
+
+/// Lets go of what was pasted, and of its code.
+fn Core.unpaste(mut c: Core) {
+    let .Some(p) = std.mem.replace(mut c.paste, Option.None) else { return }
+    if p.field { c.passed = told_by(p.text) }
+    for m in p.all {
+        let path = shown_at(m, p.n)
+        c.stock.drop("paste $path")
+        let _ = c.placed.remove(path)
+        let _ = c.before.remove(path)
+        c.world.forget(path)
+    }
+    c.wished = [w.clone() for w in c.wished if !is_pasted(w)]
+    c.mods = true
+}
+
+/// The clipboard, after [[Order.Paste]] or because a person pasted where the shell hears of it: with a field or with none. Blank
+/// when nothing is in it. True when it was taken; a shell with fields of its own lets the text go into its field otherwise.
+pub fn Core.pasted(mut c: Core, text: str, now: f64) -> bool {
+    c.at(now)
+    let asked = std.mem.replace(mut c.asked_paste, false)
+    let field = !asked && c.sheet.writes()
+    let took = c.takes(text, field)
+    if !took && asked { c.sheet_for(Pasting { n: 0, why: if text.trim().len() == 0 { "empty" } else { "other" } }); took = true }
+    // What is pasted into a field counts as typed there.
+    if !took && field { c.hand = true; took = c.sheet.write(text) }
+    let _ = c.after(took)
+    took
+}
+/// The shell may not read the clipboard, or was not let: a field asks for it.
+pub fn Core.unread(mut c: Core, now: f64) { c.at(now); if std.mem.replace(mut c.asked_paste, false) { c.sheet_for(Pasting { n: 0, why: "ask" }); let _ = c.after(true) } }
+
+/// Whether a person just did something: only then the clipboard is read.
+priv fn Core.by_hand(c: Core) -> bool { c.hand_at > 0.0 && c.desk.now - c.hand_at < 120.0 }
+fn Core.ask_paste(mut c: Core) { if c.by_hand() { c.asked_paste = true; c.desk.out.push(Order.Paste) } }
+
+/// Text that got into a field some other way. Gives what is left without a whole copied text in it, which is offered instead.
+fn Core.cut_pasted(mut c: Core, text: str) -> Option<str> {
+    let end = text.find("\n//@ end ") ?? return .None
+    let from = text.find("// vampi ") ?? text.find("//@ ") ?? return .None
+    if from > end { return .None }
+    let to = text.find_from("\n", end + 1) ?? text.len()
+    let piece = text[from..to].clone()
+    if !c.takes(piece, true) { return .None }
+    .Some("${text[0..from]}${text[std.num.min<u64>(to + 1, text.len())..text.len()]}")
+}
+
+/// The kind `pasted`: one row, or none.
+fn Core.pasted_rows(c: Core) -> str {
+    let .Some(p) = c.paste else { return "[]" }
+    let b = "{\"id\":\"now\",\"n\":${p.n},\"title\":${q(p.title)}"
+    if p.why.len() > 0 { b.push(",\"why\":${q(p.why)}") }
+    if p.field { b.push(",\"field\":true") }
+    if p.step > 0 { b.push(",\"adding\":true") }
+    if p.refused.len() > 0 { b.push(",\"refused\":${q(p.refused)}") }
+    let parts: u64 = 0
+    for m in p.all {
+        if m.kind == "part" { parts += 1; continue }
+        let path = shown_at(m, p.n)
+        b.push(",${q(m.kind)}:{\"id\":${q(m.id)},\"path\":${q(if m.kind == "style" { path[7..path.len()].clone() } else { path.clone() })},\"title\":${q(title_in(m.source, m.kind))},\"about\":${q(word_in(m.source, m.kind, "about"))},\"hash\":\"${hash_of(m.source)}\"")
+        if m.kind == "page" { b.push(",\"icon\":${q(word_in(m.source, m.kind, "icon"))}"); if line_with(m.source, "export const samples") is .Some(_) { b.push(",\"samples\":true") } }
+        if c.stock.find("paste $path") is .Some(i) && c.stock.all[i].why.len() > 0 { b.push(",\"trouble\":${q(c.stock.all[i].why)}") }
+        b.push("}")
+    }
+    if parts > 0 { b.push(",\"parts\":$parts") }
+    "[$b}]"
+}
+
+/// `{"add":"page"}` of a trusted button as the server is told of it, `{"add":[{path,hash}…]}`, and the sources that go with a press.
+/// All others stay as they are. Blank when what it is about is gone.
+fn Core.whole(c: Core, act: str) -> (str, str) {
+    if !act.contains("\"add\"") { return (act.clone(), "") }
+    let v = parsed(act)
+    let what = text_in(v, "add")
+    if what.len() == 0 { return (act.clone(), "") }
+    let .Some(p) = c.paste else { return ("", "") }
+    if int_in(v, "paste") != p.n || p.why.len() > 0 { return ("", "") }
+    let take: Vec<str> = []
+    for m in p.all { if m.kind == what || (what == "both" && m.kind != "part") { take.push(m.path()) } }
+    if take.len() == 0 { return ("", "") }
+    // The parts these need, and with both all there are.
+    let i: u64 = 0
+    while i < take.len() {
+        for m in p.all { if m.path() == take[i] { for x in stage.facts(m.source).imports { if x.starts_with("parts/") && !take.contains(x) { take.push(x.clone()) } } } }
+        i += 1
+    }
+    let list: Vec<str> = []
+    let sources: Vec<str> = []
+    for m in p.all {
+        if !take.contains(m.path()) && !(what == "both") { continue }
+        let hash = hash_of(m.source)
+        list.push("{\"path\":${q(m.path())},\"hash\":\"$hash\"}")
+        sources.push("\"$hash\":${q(m.source)}")
+    }
+    let out = "{\"add\":[${joined(list)}]"
+    for (name, cut) in fields_of(act) { if name == "replace" || name == "empty" { out.push(",${q(name)}:${act[cut.from..cut.to]}") } }
+    ("$out}", "{\"sources\":{${joined(sources)}}}")
+}
+
+/// The step that adds came back: it is there, or `why` not. False when it was another step.
+fn Core.added(mut c: Core, why: str) {
+    if why.len() == 0 { c.passed = ""; if c.paste is .Some(p) { if p.step > 0 { c.unpaste(); c.passed = "" } }; return }
+    let .Some(p) = std.mem.replace(mut c.paste, Option.None) else { c.notify(why, "bad", ""); return }
+    p.step = 0
+    p.refused = why.clone()
+    c.paste = .Some(move p)
+}
+
+// Copying out
+
+/// Puts the page, the style or both that `v` names on the clipboard, with the parts they take: sources and nothing else. What is not
+/// here yet is fetched first.
+fn Core.copy_out(mut c: Core, v: std.json.Value) {
+    if c.front == NOWHERE { return }
+    let roots: Vec<str> = []
+    let page = text_in(v, "page")
+    if page.len() > 0 {
+        let path = if page.contains("/") { page.clone() } else { c.path_of(page, "{}") }
+        if path.len() == 0 { path = "pages/$page" }
+        if path.starts_with("screens/") { c.notify("That page came with Vampi, and every Vampi has it.", "", ""); return }
+        roots.push(path)
+    }
+    let style = text_in(v, "style")
+    if style.len() > 0 { roots.push(if style.contains("/") { style } else { "styles/$style" }) }
+    if roots.len() == 0 { return }
+    c.copying = roots
+    c.copy_now()
+}
+/// Again each time modules came.
+fn Core.copy_now(mut c: Core) {
+    if c.copying.len() == 0 || c.front == NOWHERE { return }
+    let site: view Site = c.lines[c.front].site
+    let all: Vec<Carried> = []
+    let todo = c.copying.clone()
+    let i: u64 = 0
+    let waits = ""
+    while i < todo.len() && i < 40 {
+        let path = todo[i].clone()
+        i += 1
+        let hash = site.paths.lookup(path) ?? ""
+        let source = ""
+        if hash.len() > 0 && c.stock.find(hash) is .Some(k) { source = c.stock.all[k].text.clone() }
+        else if site.gone.contains(path) { c.copying = []; c.notify("${path[(path.find("/") ?? 0) + 1..path.len()]} is not here any more.", "bad", ""); return }
+        if source.len() == 0 { waits = path; continue }
+        let kind = if path.starts_with("styles/") { "style" } else if path.starts_with("parts/") { "part" } else { "page" }
+        for x in stage.facts(source).imports { if x.starts_with("parts/") && !todo.contains(x) { todo.push(x.clone()) } }
+        all.push(Carried { kind, id: path[(path.find("/") ?? 0) + 1..path.len()].clone(), source })
+    }
+    if waits.len() > 0 { c.load(waits); return }
+    c.copying = []
+    let text = copy_of(all)
+    if copied(text) is .Some(x) && x.why == "large" { c.notify("That is too much to copy: ${text.len() / 1000} KB.", "bad", ""); return }
+    c.desk.out.push(Order.Copy { text })
+    c.notify("Copied. Paste it into any Vampi.", "", "")
+}

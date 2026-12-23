@@ -7,28 +7,30 @@ export const samples = { './times': [
 const GIVEN = { Gentle: 40, Steady: 33, Severe: 27 }
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-const ALL = Array.from({ length: 81 }, (_, i) => i)
+const ALL = Array.from({ length: 81 }, (_, i) => i), DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9]
 const boxOf = i => Math.floor(i / 27) * 3 + Math.floor(i % 9 / 3)
 const sees = (a, b) => a !== b && (a % 9 === b % 9 || Math.floor(a / 9) === Math.floor(b / 9) || boxOf(a) === boxOf(b))
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 const rng = s => () => (s = (s * 16807 + 11) % 2147483647) / 2147483647
 const mix = (list, r) => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]] } return a }
 
+// For each square its row, column and box, and for each set of digits how many are still free.
+const ROW = ALL.map(i => Math.floor(i / 9)), COL = ALL.map(i => i % 9), BOX = ALL.map(boxOf), FREE = Array(512).fill(9)
+for (let m = 1; m < 512; m++) FREE[m] = FREE[m >> 1] - (m & 1)
 // Fills the grid, trying the tightest cell first. Counts solutions up to `most`.
 function solve(cells, most, order) {
   const row = Array(9).fill(0), col = Array(9).fill(0), box = Array(9).fill(0), open = []
-  cells.forEach((v, i) => { if (!v) { open.push(i); return } const b = 1 << v; row[Math.floor(i / 9)] |= b; col[i % 9] |= b; box[boxOf(i)] |= b })
+  for (let i = 0; i < 81; i++) { const v = cells[i]; if (!v) { open.push(i); continue } const b = 1 << v; row[ROW[i]] |= b; col[COL[i]] |= b; box[BOX[i]] |= b }
   let found = 0
   const step = left => {
     if (!left) { found++; return found >= most }
     let best = -1, few = 10, used = 0
     for (let k = 0; k < left; k++) {
-      const i = open[k], m = row[Math.floor(i / 9)] | col[i % 9] | box[boxOf(i)]
-      let n = 0; for (let v = 1; v < 10; v++) if (!(m >> v & 1)) n++
+      const i = open[k], m = row[ROW[i]] | col[COL[i]] | box[BOX[i]], n = FREE[m >> 1]
       if (n < few) { few = n; best = k; used = m; if (n < 2) break }
     }
     if (!few) return false
-    const i = open[best], y = Math.floor(i / 9), x = i % 9, z = boxOf(i)
+    const i = open[best], y = ROW[i], x = COL[i], z = BOX[i]
     open[best] = open[left - 1]; open[left - 1] = i
     for (const v of order) if (!(used >> v & 1)) {
       const b = 1 << v
@@ -44,18 +46,20 @@ function solve(cells, most, order) {
 }
 function print(seed, level) {
   const r = rng(seed), full = Array(81).fill(0)
-  mix([1, 2, 3, 4, 5, 6, 7, 8, 9], r).forEach((v, i) => { full[i] = v })
-  solve(full, 1, mix([1, 2, 3, 4, 5, 6, 7, 8, 9], r))
+  mix(DIGITS, r).forEach((v, i) => { full[i] = v })
+  solve(full, 1, mix(DIGITS, r))
   const given = [...full]
   let left = 81
   for (const i of mix(ALL, r)) {
     if (left <= GIVEN[level]) break
-    given[i] = 0
-    if (solve([...given], 2, [1, 2, 3, 4, 5, 6, 7, 8, 9]) > 1) given[i] = full[i]; else left--
+    // A square may go when no other digit in its place leads to an answer.
+    let used = 0; for (let k = 0; k < 9; k++) used |= 1 << given[ROW[i] * 9 + k] | 1 << given[k * 9 + COL[i]] | 1 << given[Math.floor(ROW[i] / 3) * 27 + Math.floor(COL[i] / 3) * 3 + Math.floor(k / 3) * 9 + k % 3]
+    let only = true
+    for (let v = 1; v < 10 && only; v++) if (!(used >> v & 1)) { const other = [...given]; other[i] = v; only = !solve(other, 1, DIGITS) }
+    if (only) { given[i] = 0; left-- }
   }
   return { seed, level, given, cells: given, notes: {}, done: 0 }
 }
-const daySeed = d => Number(d.replaceAll('-', ''))
 
 function Sheet9({ size, game, at, onPick }) {
   const c = size / 9, same = game.cells[at]

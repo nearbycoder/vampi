@@ -260,6 +260,60 @@ test "a list of 50,000 rows asks for those it shows and keeps its place" {
     assert stands(d.at("r49999"), 0.0, 560.0, 400.0, 40.0)
 }
 
+test "the wheel is for what listens to it, and what scrolls goes before that" {
+    let d = desk(400.0, 300.0, true)
+    d.show(r##"{"t":"draw","k":"v","w":200,"h":100,"view":[100,50],"on":{"wheel":7},"kids":[]},{"t":"scroll","k":"s","h":100,"on":{"wheel":9},"kids":[{"t":"col","k":"in","h":500}]}"##)
+    assert d.s.wheel(50.0, 50.0, 0.0, 30.0, false, d.now)
+    assert d.says() == "{\"fire\":7,\"args\":[{\"dx\":0,\"dy\":15,\"zoom\":1,\"x\":25,\"y\":25,\"w\":100,\"h\":50}]}\n"
+    assert d.s.zoom(50.0, 50.0, 1.25, d.now) && d.says().contains("\"zoom\":1.25")
+    d.wait(400.0)
+    assert !d.s.zoom(50.0, 250.0, 1.25, d.now) && d.says() == ""
+}
+
+fn going(place: str, goal: str) -> str { "{\"t\":\"scroll\",\"k\":\"s\",\"h\":100,\"to\":\"$place\",\"goal\":$goal,\"kids\":[{\"t\":\"col\",\"k\":\"a\",\"h\":300},{\"t\":\"col\",\"k\":\"b\",\"h\":50},{\"t\":\"col\",\"h\":300}]}" }
+test "a scroll goes to a place, and a person may leave it" {
+    let d = desk(400.0, 300.0, true)
+    d.show(going("b", "[1]"))
+    let at = d.at("b").y
+    assert at >= -0.5 && at <= 50.5
+    // The same place again leaves it where somebody scrolled it to.
+    d.wait(400.0)
+    let _ = d.s.wheel(100.0, 50.0, 0.0, -200.0, false, d.now)
+    d.wait(16.0)
+    let was = d.at("a").y
+    d.show(going("b", "[1]"))
+    assert std.f32.abs(d.at("a").y - was) < 0.5 && d.at("b").y > 60.0
+    d.show(going("40", "40"))
+    d.wait(1000.0)
+    assert std.f32.abs(d.at("a").y + 40.0) < 0.5
+}
+
+fn number_field(v: str) -> str { "{\"t\":\"entry\",\"k\":\"e\",\"type\":\"number\",\"w\":300,\"h\":40,\"value\":\"$v\",\"on\":{\"change\":1}}" }
+test "a number keeps the way it is typed until the field is left" {
+    let d = desk(400.0, 300.0, false)
+    d.show(number_field(""))
+    d.tap(100.0, 20.0)
+    let _ = d.s.write("1.0")
+    let _ = d.says()
+    d.show(number_field("1"))
+    assert d.s.writing() is .Some(("1.0", 3, 3))
+    let _ = d.s.write("5")
+    assert d.says() == "{\"fire\":1,\"args\":[\"1.05\"]}\n"
+    // Another number is what the page wants.
+    d.show(number_field("7"))
+    let .Some((now, _, _)) = d.s.writing() else { assert false; return }
+    assert now == "7"
+}
+
+test "a field that goes away with the cursor in it lets go of the keys" {
+    let d = desk(400.0, 300.0, true)
+    d.show(page_of("", ""))
+    d.s.edits(.Some(0))
+    assert d.s.writes()
+    d.show("{\"t\":\"col\",\"k\":\"c\",\"h\":40}")
+    assert !d.s.writes()
+}
+
 fn page_of(above: str, value: str) -> str { "$above{\"t\":\"entry\",\"k\":\"e\",\"w\":300,\"h\":40,\"value\":\"$value\",\"on\":{\"change\":1,\"enter\":2}},{\"t\":\"scroll\",\"k\":\"s\",\"h\":100,\"kids\":[{\"t\":\"col\",\"k\":\"in\",\"h\":500}]}" }
 test "scroll, focus and typed text stay while other trees come" {
     let d = desk(400.0, 300.0, false)

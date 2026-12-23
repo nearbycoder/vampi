@@ -1,7 +1,7 @@
 // Black, brass and one green enamel. Everything stands on an axis: the name in the middle, what there is on both sides of it.
-import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
+import { Cover } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -74,6 +74,7 @@ function Name({ frame, w, h }) {
   return <Stack w={w} h={h}><Row w={w} h={h} gap={11} justify="center" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={18} /><Caps size={27} track={6} weight={400} maxW={w - 60}>{here?.env_name ?? 'Vampi'}</Caps>{here && here.link !== 'online' && <Gem size={9} color="warn" />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names of the pages` }])
   const { pages, waits, busy, asks } = usePlaces(), W = screen.width, dock = frame.docked ? Math.min(400, Math.round(W * 0.34)) : 0, w = W - 40 - (dock ? dock + 14 : 0), high = 70, name = 250, tight = W < 1000
   const go = (id, title, mark) => <Wing title={title} on={frame.at === id} mark={mark} onPress={() => frame.go(id, {})} />, room = pages.reduce((n, p) => n + p.title.length * 9.4 + 46, 0) < W - 60
   const strip = pages.map((p, i) => <Fragment key={p.id}>{i > 0 && <Gem size={6} color="line" />}<Row h={36} gap={6} pad={[14, 0]} label={p.title} onPress={() => frame.go(p.id)}><Caps size={15} track={1.2} color={frame.at === p.id ? 'accent' : p.broken ? 'bad' : 'muted'} hover={{ color: 'text' }}>{p.title}</Caps></Row></Fragment>)
@@ -81,7 +82,7 @@ export function WideFrame({ frame }) {
     <Col w="fill" h="fill" gap={0} align="center">
       <Stack w="fill" h={high}>
         <Draw x={0} y={0} w={W} h={high} bg={ENAMEL}><Path d={rays(W / 2, high + 6, 124, W, 40, Math.PI, 2 * Math.PI, 0.22)} fill="#1b4f45" /><Path d={rays(W / 2, high + 6, 0, 132, 1, Math.PI, 2 * Math.PI, 1)} fill={ENAMEL} /><Rect x={0} y={high - 4} w={W} h={1.5} fill="accent" /><Rect x={0} y={high - 1} w={W} h={1} fill="accent" /></Draw>
-        <Row w={W} h={high - 4} gap={0} color="#f4ead4"><Row grow h="fill" gap={tight ? 16 : 34} justify="end" pad={[tight ? 8 : 26, 0]}>{go('home', 'Home')}{go('library', 'Library')}{go('chat', 'Chats', waits)}</Row><Name frame={frame} w={name} h={high - 4} /><Row grow h="fill" gap={tight ? 16 : 34} pad={[tight ? 8 : 26, 0]}>{go('styles', 'Styles')}{go('settings', 'Settings')}<Wing title="Search" onPress={() => frame.setOver('search')} /></Row></Row>
+        <Row w={W} h={high - 4} gap={0} color="#f4ead4"><Row grow h="fill" gap={tight ? 16 : 34} justify="end" pad={[tight ? 8 : 26, 0]}>{go('home', 'Home')}{go('chat', 'Chats', waits)}</Row><Name frame={frame} w={name} h={high - 4} /><Row grow h="fill" gap={tight ? 16 : 34} pad={[tight ? 8 : 26, 0]}>{go('styles', 'Styles')}{go('settings', 'Settings')}<Wing title="Search" onPress={() => frame.setOver('search')} /></Row></Row>
       </Stack>
       {!frame.slim && pages.length > 0 && (room ? <Row w="fill" h={38} justify="center" gap={0}>{strip}</Row> : <Scroll dir="x" w="fill" h={38} align="center" gap={0} pad={[16, 0]}>{strip}</Scroll>)}
       <Row w={W - 40} h="fill" gap={14} align="stretch" pad={[0, frame.slim ? 16 : 0, 16, 0]}>
@@ -119,12 +120,12 @@ export function Home() {
       <Col w="fill" align="center" gap={phone ? 16 : 18}><Fan w={fan} h={fan / 2} n={phone ? 15 : 19} /><Text upper align="center" size={phone ? 32 : 46} weight={300} track={phone ? 3 : 8} leading={1.1}>What do you want to make?</Text>
         {able ? <Stack w="fill" maxW={700}><Steps /><Col w="fill" gap={6} pad={[20, 26]}><Entry w="fill" lines={2} focus={!phone} size={phone ? 18 : 20} align="center" label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /><Row w="fill" justify="center"><Button kind="primary" off={!words.trim()} onPress={send}>Ask</Button></Row></Col></Stack> : <SetUp agents={agents} />}</Col>
       {(asks.length > 0 || trouble.length > 0) && <Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>All</Button>}>{asks[0] && <Card><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section>}
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       {pages.length > 0 && <Col w="fill" gap={20}><Between><Caps size={20} track={5} weight={400}>Pages</Caps></Between><Row w="fill" gap={[gap, 26]} wrap justify="center">{pages.slice(0, cols * 2).map(p => <Arch key={p.id} p={p} w={each} h={Math.round(each * 1.18)} onPress={() => app.open(p.id)} />)}</Row></Col>}
       {more.length > 0 && <Col w="fill" gap={14}><Between><Caps size={20} track={5} weight={400}>Chats</Caps></Between><Grid cols={phone ? 1 : 2} gap={[40, 0]}>{more.map(c => <Row key={c.id} w="fill" h={phone ? 50 : 42} gap={12} border="line" borders="b" label={c.title} hover={{ border: 'accent' }} onPress={() => app.open('chat', { chat: c.id })}><Text lines={1} grow>{c.title || 'New chat'}</Text><ChatState chat={c} /><Text size="xs" color="muted">{ago(c.at_ms)}</Text></Row>)}</Grid><Row w="fill" justify="center"><Button onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button></Row></Col>}
     </Col></Col>
   )
 }
-export function LibraryHead({ q, onChange, n, pad }) { const phone = screen.narrow; return <Col w="fill" align="center" gap={14} pad={[phone ? 16 : 28, pad, phone ? 12 : 22, pad]}>{!phone && <Text upper size={46} weight={300} track={8} leading={1.05}>Library</Text>}<Input icon="search" label="Search the library" placeholder={`Search ${n} apps`} value={q} onChange={onChange} w={phone ? 'fill' : 420} end={q ? <Icon name="close" size={14} label="Clear" onPress={() => onChange('')} /> : null} /></Col> }
 export function Prompt({ message, last, onEdit }) { return <Col w="fill" align="center" gap={10} pad={[0, 8]}><Between><Text select align="center" size={21} weight={400} leading={1.25} color="accent" maxW={screen.narrow ? 240 : 470}>{message.text}</Text></Between>{last && <Button kind="quiet" size="sm" label="Edit and send again" onPress={onEdit}>Edit</Button>}</Col> }
 export function DayLine({ children }) { return <Between><Caps size={13} color="muted">{children}</Caps></Between> }
 export function MenuRow({ icon, title, end, danger, onPress }) { return <Row w="fill" h={screen.narrow ? 46 : 34} gap={12} pad={[12, 0]} hover={{ bg: 'accent', color: 'onAccent' }} color={danger ? 'bad' : 'text'} label={title} onPress={onPress}><Icon name={icon} size={15} stroke={1.3} /><Text upper size="sm" track={1.2} weight={500} grow>{title}</Text>{end}</Row> }

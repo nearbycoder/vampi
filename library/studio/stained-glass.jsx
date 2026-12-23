@@ -7,11 +7,18 @@ const H = 160, GLASS = ['#b3202c', '#e0622a', '#f0b43c', '#f4e3b0', '#6fa04a', '
 const FRAME = `M0 ${H}V62C0 34 20 12 50 0C80 12 100 34 100 62V${H}Z`, EDGE = [[0, H], [0, 62], [2.2, 49], [8, 36], [17, 24], [30, 11.5], [50, 0], [70, 11.5], [83, 24], [92, 36], [97.8, 49], [100, 62], [100, H]]
 const clip = (poly, a, b) => {
   // Keep the side of the line halfway from a to b that is nearer to a.
-  const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, nx = b[0] - a[0], ny = b[1] - a[1], side = p => (p[0] - mx) * nx + (p[1] - my) * ny, out = []
-  poly.forEach((p, i) => { const q = poly[(i + 1) % poly.length], u = side(p), v = side(q); if (u <= 0) out.push(p); if (u * v < 0) { const t = u / (u - v); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]) } })
+  const nx = b[0] - a[0], ny = b[1] - a[1], far = (a[0] + b[0]) / 2 * nx + (a[1] + b[1]) / 2 * ny, out = []
+  let p = poly[0], u = p[0] * nx + p[1] * ny - far
+  for (let i = 1; i <= poly.length; i++) { const q = poly[i < poly.length ? i : 0], v = q[0] * nx + q[1] * ny - far; if (u <= 0) out.push(p); if (u * v < 0) { const t = u / (u - v); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]) } p = q; u = v }
   return out
 }
-const cells = seeds => seeds.map((a, i) => seeds.reduce((poly, b, j) => (i === j || !poly.length ? poly : clip(poly, a, b)), EDGE))
+// A seed more than twice as far away as the pane reaches takes nothing from it.
+const cells = seeds => seeds.map((a, i) => {
+  let poly = EDGE, reach = Infinity
+  for (let j = 0; j < seeds.length && poly.length; j++) { const b = seeds[j], dx = b[0] - a[0], dy = b[1] - a[1]; if (j === i || dx * dx + dy * dy > reach) continue
+    poly = clip(poly, a, b); reach = 0; for (const p of poly) { const u = p[0] - a[0], v = p[1] - a[1]; reach = Math.max(reach, (u * u + v * v) * 4) } }
+  return poly
+})
 const pathOf = c => (c.length ? 'M' + c.map(p => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('L') + 'Z' : '')
 const area = c => Math.abs(c.reduce((n, p, i) => { const q = c[(i + 1) % c.length]; return n + p[0] * q[1] - q[0] * p[1] }, 0) / 2)
 // A sun over hills and water: rings of seeds around the sun, then rows below it.
@@ -23,8 +30,8 @@ const RIVER = (() => {
 })()
 const ROSE = [[50, 78, 2], ...[[8, 14, [0, 9], 0], [8, 28, [7, 6], 0.5], [16, 43, [8, 7, 0, 7], 0.5], [16, 60, [5, 7], 0], [14, 76, [8, 5], 0.5]].flatMap(([n, r, cs, t]) => Array.from({ length: n }, (_, i) => { const a = (i + t) / n * 6.283; return [50 + Math.cos(a) * r, 78 + Math.sin(a) * r, cs[i % cs.length]] })).filter(q => q[0] > 1 && q[0] < 99 && q[1] > 5 && q[1] < 158)]
 export const samples = { './windows': [{ name: 'River chapel', seeds: RIVER }, { name: 'North rose', seeds: ROSE }] }
-function Glass({ seeds, w, lead = 1.5, dots, held, children, ...rest }) {
-  const made = useMemo(() => cells(seeds).map(pathOf), [seeds])
+function Glass({ seeds, panes, w, lead = 1.5, dots, held, children, ...rest }) {
+  const made = useMemo(() => (panes ?? cells(seeds)).map(pathOf), [panes ?? seeds])
   const by = GLASS.map((_, c) => made.filter((_, i) => seeds[i][2] === c).join(''))
   return (
     <Draw w={w} h={w * 1.6} view={[100, 160]} {...rest}>
@@ -44,7 +51,7 @@ export default function StainedGlass() {
   const [drag, setDrag] = useState(null)
   const slim = screen.narrow, q = windows.get(openId) ?? windows[0], w = slim ? 270 : Math.min(450, (screen.height - 50) / 1.6)
   const add = () => { setOpenId(windows.add({ name: 'New window', seeds: Array.from({ length: 24 }, (_, i) => [(i % 4 + 0.5) * 25 + (Math.random() - 0.5) * 14, Math.floor(i / 4) * 26 + 16 + (Math.random() - 0.5) * 14, [10, 3, 6][i % 3]]) })); setTool('Colour') }
-  const seeds = drag?.seeds ?? q?.seeds ?? [], sizes = useMemo(() => cells(seeds).map(area), [seeds])
+  const seeds = drag?.seeds ?? q?.seeds ?? [], places = seeds.map(s => `${s[0]} ${s[1]}`).join(), panes = useMemo(() => cells(seeds), [places]), sizes = panes.map(area)
   if (!q) return <Col w="fill" h={screen.height} justify="center"><Empty icon="sun" title="No windows" action={<Button kind="primary" onPress={add}>Cut a window</Button>} /></Col>
   const near = (x, y) => { let at = 0, d = 1e9; seeds.forEach((s, i) => { const v = (s[0] - x) ** 2 + (s[1] - y) ** 2; if (v < d) { d = v; at = i } }); return at }
   const save = next => windows.put(q.id, { seeds: next })
@@ -55,7 +62,7 @@ export default function StainedGlass() {
     else if (e.phase === 'start') { if (tool === 'Cut' && seeds.length < 110) save([...seeds, [Math.round(x * 10) / 10, Math.round(y * 10) / 10, ink]]); if (tool === 'Join' && seeds.length > 2) save(seeds.filter((_, k) => k !== i)) }
   }
   const count = GLASS.map((_, c) => sizes.reduce((n, a, i) => n + (seeds[i][2] === c ? a : 0), 0)), total = count.reduce((a, b) => a + b, 1), tiny = sizes.filter(a => a < 22).length
-  const pane = <Col w="hug" ><Glass seeds={seeds} w={w} dots={tool === 'Move' || tool === 'Join'} held={drag?.i} label={`${q.name}. ${HOW[tool]}`} cursor="crosshair" onDrag={touch} /></Col>
+  const pane = <Col w="hug" ><Glass seeds={seeds} panes={panes} w={w} dots={tool === 'Move' || tool === 'Join'} held={drag?.i} label={`${q.name}. ${HOW[tool]}`} cursor="crosshair" onDrag={touch} /></Col>
   const tools = (
     <Col w={slim ? 'fill' : 400} gap={slim ? 20 : 28}>
       <Row w="fill"><Entry grow value={q.name} label="Name" font="title" size={slim ? 36 : 50} onChange={name => windows.put(q.id, { name })} /><Button kind="quiet" icon="trash" label="Break this window" onPress={() => windows.remove(q.id)} /></Row>

@@ -25,6 +25,10 @@ priv layer PageClock(ms: f64): std.sys.Clock {
     fn sleep(_d: std.time.Duration) {}
 }
 
+/// How deep a page may go through built-ins that call it back (`map`, `sort`, a getter, a spread call, a generator). WebAssembly has
+/// a stack of 1 MiB, and one that overflows ends the whole client, not the page.
+priv const PAGE_NATIVE_MOST: u32 = 44u32
+
 /// A VM with the stage in it.
 pub struct ps.Page {
     priv vm: Vm
@@ -83,6 +87,7 @@ pub fn ps.page_new(stage: stage.Module, seed: u64, bytes: u64) -> Result<ps.Page
         vm_init_builtins(mut vm)
         vm_load_program(mut vm, bc_program_new("", ""))
         vm.page.on = true
+        vm.native_most = PAGE_NATIVE_MOST
         vm.meter.roomy = true
         vm.page.builtins = vm.heap.objs.len()
         vm.heap.recycle = true
@@ -429,6 +434,22 @@ priv fn page_too_big(mut vm: Vm, r: Option<BigIntVal>) -> bool {
     false
 }
 
+/// A call that runs in a loop of its own (a getter, a spread call, `super`, `toString`): takes one of the levels a page has.
+priv fn page_goes_deeper(mut vm: Vm) -> bool {
+    if vm.native_depth >= vm.native_most {
+        vm_throw_range(mut vm, "Maximum call stack size exceeded")
+        return false
+    }
+    vm.native_depth += 1u32
+    true
+}
+
+/// The end of such a call.
+@inline
+priv fn page_comes_back(mut vm: Vm) {
+    if vm.page.on && vm.native_depth > 0u32 { vm.native_depth -= 1u32 }
+}
+
 /// The steps for what was done since the last check that no instruction tells of: objects and properties made, texts
 /// written, what a collection walked through.
 @inline
@@ -458,8 +479,10 @@ priv fn page_compared(mut vm: Vm, a: Slot, b: Slot) needs { std.sys.Clock } {
 /// Runs a built-in of JavaScript and counts what it was given as steps, eight letters or items to one: a loop over
 /// them would otherwise go on far longer than its steps say.
 priv fn page_builtin(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
-    let much: u64 = page_weight(vm, this_val)
-    for a in args { much += page_weight(vm, a) }
+    // These look at one end of a list, however long it is.
+    let ends: bool = (native_id == BI_ARR_PUSH || native_id == BI_ARR_POP || native_id == BI_ARR_AT) && bi_arr_is_dense(vm, this_val)
+    let much: u64 = if ends { args.len() * 4u64 } else { page_weight(vm, this_val) }
+    if !ends && native_id != BI_ARR_IS_ARRAY { for a in args { much += page_weight(vm, a) } }
     // Looking for a long text in another goes through that one unit by unit (`str_find_long`).
     if args.len() > 0u64 && val_is_str(this_val) && val_is_str(args[0]) && str_len_utf16(vm.strs, val_as_id(args[0])) > 16u64 { much *= 3u64 }
     let out: Slot = vm_route_native(mut vm, native_id, data, this_val, args, is_ctor)

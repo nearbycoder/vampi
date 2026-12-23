@@ -5,10 +5,22 @@ const near = /^(localhost|127\.|\[::1\])/.test(location.hostname)
 const FILES = ['./', 'manifest.json', 'shell.css', 'client.js', 'core.js', 'view.js', 'sheet.js', 'faces.js', 'icons.txt', 'icon.svg', near ? 'core.wasm' : 'core.wasm.gz']
 const base = new URL('./', location.href).href
 
+const FONT = /^fonts\/[\w-]+\.woff2$/
+// Fonts are more than the client itself. Those a person's styles use are kept, and nothing fails without them.
+const keepFonts = async names => {
+  const kept = await caches.open(BUILD)
+  await Promise.all(names.filter(n => FONT.test(n)).map(async n => { try { if (!await kept.match(n)) { const got = await fetch(n); if (got.ok) await kept.put(n, got) } } catch {} }))
+}
+
 addEventListener('install', e => {
   skipWaiting()
-  e.waitUntil(caches.open(BUILD).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-store' })))))
+  e.waitUntil((async () => {
+    const had = []
+    for (const name of await caches.keys()) if (name !== BUILD) for (const r of await (await caches.open(name)).keys()) if (r.url.startsWith(base)) had.push(r.url.slice(base.length))
+    await Promise.all([caches.open(BUILD).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-store' })))), keepFonts(had)])
+  })())
 })
+addEventListener('message', e => { if (Array.isArray(e.data?.fonts)) e.waitUntil(keepFonts(e.data.fonts.map(f => 'fonts/' + f))) })
 addEventListener('activate', e => e.waitUntil((async () => {
   for (const name of await caches.keys()) if (name !== BUILD) await caches.delete(name)
   await clients.claim()
@@ -16,7 +28,7 @@ addEventListener('activate', e => e.waitUntil((async () => {
 addEventListener('fetch', e => {
   const { request } = e, url = request.url.split(/[?#]/)[0]
   if (request.method !== 'GET' || !url.startsWith(base)) return
-  const name = url.slice(base.length) || './', font = /^fonts\/[\w-]+\.woff2$/.test(name)
+  const name = url.slice(base.length) || './', font = FONT.test(name)
   if (!font && !FILES.includes(name)) return
   e.respondWith((async () => {
     const kept = await caches.open(BUILD), had = await kept.match(name)

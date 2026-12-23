@@ -8,7 +8,7 @@ export class Core extends Sheet {
   static async open(answer, about) {
     const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(answer, {}).catch(async () => WebAssembly.instantiate(await (await answer).arrayBuffer(), {}))
     e.__wasm_call_ctors?.()
-    return new Core(e, about)
+    return new Core(e, await about)
   }
   begin() { const n = this.put(JSON.stringify(this.about)); return this.e.open_core(this.ptr, n, performance.now(), Date.now()) }
   bytes(data) { this.take(data.length + 1); new Uint8Array(this.e.memory.buffer, this.ptr, this.room).set(data); return data.length }
@@ -33,8 +33,11 @@ export class Core extends Sheet {
   visit(address) { this.happens(4, address) }
   back() { return this.happens(5) }
   help() { this.happens(6) }
+  pasted(text) { return this.happens(7, text) }
+  unread() { this.happens(8) }
 
   key(name, shift, mod, real) { const n = this.put(name); return !!this.e.key_sheet(this.h, shift ? 1 : 0, mod ? 1 : 0, real ? 1 : 0, this.ptr, n, performance.now()) }
+  released(name) { const n = this.put(name); return !!this.e.released_sheet(this.h, this.ptr, n, performance.now()) }
   type(i, enter, value) { const n = this.put(value); this.e.type_sheet(this.h, i, enter ? 1 : 0, this.ptr, n, performance.now()) }
 
   // Everything that is due, and when to come back. `fetch` then brings the picture into `U` and `F`, `n` steps, with the words in `said`.

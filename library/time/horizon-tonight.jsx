@@ -42,7 +42,7 @@ export default function Horizon() {
     <Circle cx={mx} cy={sy} r={r} fill="#ffb35c" /><Circle cx={mx} cy={my} r={r} fill="#4a3f6b" /><Path d={moonD} fill="#fff6e2" />
     <Rect x={0} y={line} w={W} h={H - line} fill="#120e26" opacity={0.86} /><Path d={[0, 1, 2, 3, 4, 5, 6].map(i => `M0 ${line + i * i * (H - line) / 40}H${W}`).join('')} stroke="#ffb35c" strokeW={1.5} opacity={0.5} />
     <Line x1={mx} x2={mx} y1={0} y2={H - 30} stroke="text" strokeW={1} opacity={0.5} />
-    {[12, 15, 18, 21, 24, 27, 30, 33].map(h => (!n || h % 6 === 0) && <Label key={h} x={px(h) + (h === 12 ? 10 : 0)} y={H - 10} anchor={h === 12 ? 'start' : 'center'} size={13} color="muted">{show(h)}</Label>)}
+    {[12, 15, 18, 21, 24, 27, 30, 33].map(h => (!n || h % 6 === 0) && <Label key={h} x={px(h) + (h === 12 ? 10 : 0)} y={H - 10} anchor={h === 12 ? 'start' : 'center'} size={13}>{show(h)}</Label>)}
     {marks.map(([h, w], i) => h && <Fragment key={w}><Circle cx={px(h)} cy={line} r={4} fill={i < 2 ? '#ffb35c' : '#f8e9cf'} />{!n && <Label x={Math.min(W - 60, Math.max(60, px(h)))} y={line + (i < 2 ? 26 : 48)} anchor="center" size={14} weight={600}>{w} {show(h)}</Label>}</Fragment>)}</>
   return (
     <Col w="fill" minH={screen.height} gap={0}>

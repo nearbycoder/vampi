@@ -2,9 +2,9 @@ export const page = { title: 'Chore wheel', icon: 'refresh', about: 'A turn a we
   dark: false, colors: { bg: '#f3ead9', surface: '#fbf6ea', raised: '#e9dcc3', line: '#d8c7a7', text: '#2c2a26', muted: '#6f6654', accent: '#bf4e30', onAccent: '#fff8ec', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 999, card: 0 }, sizes: { md: 15 } } }
 export const samples = {
-  './people': [{ name: 'Nora', color: '#bf4e30' }, { name: 'Idris', color: '#d99a2b' }, { name: 'Lena', color: '#5c7f6b' }, { name: 'Papa', color: '#35506b' }],
+  './people': [{ name: 'Nora', color: '#bf4e30' }, { name: 'Idris', color: '#b87a14' }, { name: 'Lena', color: '#5c7f6b' }, { name: 'Papa', color: '#35506b' }],
   './chores': ['Bathroom', 'Hoovering', 'Kitchen floor', 'Bins', 'Laundry', 'Dishwasher', 'Shopping', 'Stairs'].map(name => ({ name })) }
-const INKS = ['#bf4e30', '#d99a2b', '#5c7f6b', '#35506b', '#a8577e', '#7a6a4f'], C = 260
+const INKS = ['#bf4e30', '#b87a14', '#5c7f6b', '#35506b', '#a8577e', '#7a6a4f'], C = 260
 const weekOf = d => Math.floor((Date.parse(d) / 864e5 + 3) / 7)
 const at = (r, deg) => [C + r * Math.cos(deg * Math.PI / 180), C + r * Math.sin(deg * Math.PI / 180)]
 const slice = (r0, r1, a, b) => { const p = (r, d) => at(r, d).map(v => v.toFixed(1)).join(' '), big = b - a > 180 ? 1 : 0

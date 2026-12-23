@@ -6,14 +6,14 @@ struct State { core: vampi_client.core.Core, out: Vec<u8> = [], orders: Vec<u8> 
 
 priv fn text(data: [u8]) -> str { std.text.from_utf8_lossy(data) }
 
-/// `about` is `{"seed","name","mac","from"}`; `seed` is hex. 0 when it cannot begin.
+/// `about` is `{"seed","name","mac","from","seat"}`; `seed` is hex. 0 when it cannot begin.
 @export("open_core")
 pub fn open_core(about: [u8], now: f64, wall: f64) -> u64 {
     let v = std.json.Value.parse(text(about)) ?? std.json.Value.Null
     let seed: u64 = 1
     let hex = vampi_client.str_at(v, "seed")
     for i in 0..hex.len() { let b = hex.byte(i); seed = seed.wrapping_mul(16).wrapping_add((if b >= 'a' { b - 'a' + 10 } else { b - '0' }).to_u64()) }
-    let device = vampi_client.core.Device { seed, name: vampi_client.str_at(v, "name"), mac: vampi_client.str_at(v, "mac") == "true", fields: true, from: vampi_client.str_at(v, "from") }
+    let device = vampi_client.core.Device { seed, name: vampi_client.str_at(v, "name"), mac: vampi_client.str_at(v, "mac") == "true", fields: true, from: vampi_client.str_at(v, "from"), seat: vampi_client.str_at(v, "seat") }
     match vampi_client.core.Core.new(device, now, wall) {
         .Ok(core) => std.hot.box_new<State>(State { core: move core })
         .Err(_) => 0
@@ -77,7 +77,7 @@ pub fn answered_core(handle: u64, n: f64, status: u32, body: [u8], now: f64) {
     s.core.answered(n.to_u64(), status, text(body), now)
 }
 /// What else happens: 0 the client is out of sight, 1 it is back, 2 there is a network, 3 the clock says `word` at `now`, 4 the
-/// person went to address `word`, 5 back, 6 safe mode. True when it did something.
+/// person went to address `word`, 5 back, 6 safe mode, 7 `word` was pasted, 8 the clipboard may not be read. True when it did something.
 @export("tell_core")
 pub fn tell_core(handle: u64, what: u32, word: [u8], now: f64) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
@@ -87,6 +87,8 @@ pub fn tell_core(handle: u64, what: u32, word: [u8], now: f64) -> bool {
         3 => s.core.clock(now, std.num.parse_f64(text(word)) ?? now)
         4 => s.core.visit(text(word), now)
         5 => return s.core.back(now)
+        7 => return s.core.pasted(text(word), now)
+        8 => s.core.unread(now)
         _ => s.core.help()
     }
     true
@@ -186,6 +188,20 @@ pub fn wheel_sheet(handle: u64, x: f32, y: f32, dx: f32, dy: f32, eased: bool, n
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     s.core.wheel(x, y, dx, dy, eased, now)
+}
+/// Two fingers on a pad spread by a factor. False when no page wants it.
+@export("zoom_sheet")
+pub fn zoom_sheet(handle: u64, x: f32, y: f32, by: f32, now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.zoom(x, y, by, now)
+}
+/// A key came up again, or with "" all of them.
+@export("released_sheet")
+pub fn released_sheet(handle: u64, name: [u8], now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.released(text(name), now)
 }
 @export("key_sheet")
 pub fn key_sheet(handle: u64, shift: bool, mod: bool, real: bool, name: [u8], now: f64) -> bool {

@@ -53,16 +53,16 @@ const compare = page => {
     let said = false; time = NOW; const did = [], say = what => { said = true; bad++; console.log(`${page} ${screen.width}: ${what}\n    after ${did.slice(-last).join(', ') || 'opening'}`) }
     let a, b, roll = 7 * seed; const dice = n => (roll = roll * 48271 % 2147483647) % n
     const x0 = attempt(() => { a = open({ files: new Map(F), page, screen, now: NOW, random: numbers() }) }), y0 = attempt(() => { b = wasm(page, screen) })
-    if (x0 || y0) { if (x0 !== y0) say(`node ${x0}, engine ${y0}`); continue }
+    if (x0 || y0) { say(`node ${x0}, engine ${y0}`); continue }
     for (let s = 0; s <= steps; s++) {
       const x = attempt(() => a.draw()), y = attempt(() => b.draw())
-      if (x || y) { if (!(x && y)) say(`node ${x}, engine ${y}`); break }
+      if (x || y) { if (!(x && y)) say(`node ${x}, engine ${y}`); else if (!s) say(`opens in neither: ${x}`); break }
       const t = JSON.parse(a.plain()), u = b.tree(), d = first(clean(typed(page0(t))), clean(typed({ ...u, k: undefined }))); if (d) { say(d); break }
       const on = [], keys = []; each(t.kids, n => { for (const k in n.on ?? {}) on.push([k, n]) }); each(u.kids, n => { for (const k in n.on ?? {}) keys.push(n.k) })
       const roll = dice(10); let go
       if (roll === 0 || !on.length) { const ms = [50, 1000, 61000][dice(3)]; did.push(`waiting ${ms}`); const from = time; go = e => { if (e.pass) e.pass(ms); else while (e.call('pass', ms, 4)) e.rest(); time = from + ms; e.at?.(time) } }
-      else if (roll === 1) { const k = ['left', 'right', 'up', 'down', 'space', 'enter', 'escape', 'a'][dice(8)]; did.push(`key ${k}`); go = e => e.key ? e.key(k) : e.call('key', k) }
-      else { const i = dice(on.length), [k, n] = on[i], arg = k === 'press' ? { x: 3, y: 4, w: 20, h: 10 } : k === 'hover' ? { x: 5, y: 5, in: true } : k === 'drag' ? { x: 9, y: 9, dx: 4, dy: 0, w: 100, h: 50, phase: ['start', 'move', 'end'][dice(3)] } : k === 'size' ? { w: 100, h: 50 } : n.type === 'number' ? '7' : n.type === 'date' ? '2026-03-1' + dice(9) : 'Ana ' + dice(9); did.push(`${k} ${n.label ?? n.k}`); go = e => e.fireAt ? e.fireAt(n.k, k, arg) : e.call('fireAt', keys[i], k, arg) }
+      else if (roll === 1) { const k = ['left', 'right', 'up', 'down', 'space', 'enter', 'escape', 'a'][dice(8)]; did.push(`key ${k}`); go = e => { for (const what of ['key', 'released']) e.key ? e[what](k) : e.call(what, k) } }
+      else { const i = dice(on.length), [k, n] = on[i], arg = k === 'press' ? { x: 3, y: 4, w: 20, h: 10 } : k === 'hover' ? { x: 5, y: 5, in: true } : k === 'drag' ? { x: 9, y: 9, dx: 4, dy: 0, w: 100, h: 50, phase: ['start', 'move', 'end'][dice(3)] } : k === 'wheel' ? { dx: 0, dy: 40, zoom: [1, 1.2, 0.8][dice(3)], x: 9, y: 9, w: 100, h: 50 } : k === 'size' ? { w: 100, h: 50 } : n.type === 'number' ? '7' : n.type === 'date' ? '2026-03-1' + dice(9) : 'Ana ' + dice(9); did.push(`${k} ${n.label ?? n.k}`); go = e => e.fireAt ? e.fireAt(n.k, k, arg) : e.call('fireAt', keys[i], k, arg) }
       const p = attempt(() => go(a)), q = attempt(() => go(b)); if (!p !== !q) { say(`node ${p}, engine ${q}`); break } if (p) break; b.rest()
     }
     if (!said) { const p = JSON.stringify(clean(a.acts, false)), q = JSON.stringify(clean(b.call('take') ?? [], false)); if (!near(p, q)) say(`asked for other things${apart(p, q)}`) }

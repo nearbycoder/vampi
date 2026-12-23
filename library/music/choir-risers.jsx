@@ -1,7 +1,7 @@
 export const page = { title: 'Choir risers', icon: 'users', about: 'Who stands where, so that everyone can be seen', style: {
   dark: false, colors: { bg: '#f3cfd0', surface: '#fbe6e4', raised: '#e8b6b9', line: '#cf8f97', text: '#33111f', muted: '#7c4354', accent: '#33111f', onAccent: '#fbe6e4', bad: '#b3122e' },
   fonts: { body: 'rounded', title: 'rounded' }, sizes: { md: 15, sm: 13 }, radius: { control: 18, card: 16 } } }
-const VOICES = { S: ['Soprano', '#d9304f'], A: ['Alto', '#ef8a2c'], T: ['Tenor', '#2c6e8f'], B: ['Bass', '#3a2a63'] }, COLS = 8
+const VOICES = { S: ['Soprano', '#d9304f'], A: ['Alto', '#d8701a'], T: ['Tenor', '#2c6e8f'], B: ['Bass', '#3a2a63'] }, COLS = 8
 export const samples = { './singers': 'Ada S 162,Bea S 168,Carla S 171,Dora S 158,Elin S 166,Fay S 174,Gwen S 163,Hana A 169,Ines A 160,Jude A 176,Kaya A 165,Lena A 172,Mona A 167,Nora A 163,Omar T 178,Paul T 171,Quinn T 183,Remy T 175,Sami T 180,Tom B 186,Uli B 179,Vic B 174,Will B 190,Yan B 182'.split(',').map((x, at) => { const [name, voice, cm] = x.split(' '); return { name, voice, cm: +cm, spot: at } }) }
 
 // Blocks: each voice takes whole files from left to right, its tallest at the back. Mixed: tall at the back, voices taking turns.

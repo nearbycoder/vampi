@@ -13,9 +13,9 @@ pub struct Reply { status: u16, body: str, held: str = "", token: str = "" }
 
 priv const TOOLS: str = r##"[
 {"name":"edit","description":"Changes a module by exact replacement. Put every change in one call: all `edits` are made in order, or none. `old` must occur exactly once in the source as you have it; keep it short but unique, or add \"all\":true to change every place. It is checked before it goes live. A broken change is refused with the line, the reason and what would be right, and nothing changes.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"such as pages/board"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}},"required":["old","new"]}}},"required":["path","edits"]},"annotations":{"destructiveHint":false}},
-{"name":"write","description":"Makes a module, or replaces one whole. Give `source`, or `from` to start from another one, such as apps/board from the library, with `edits` to change it on the way. Checked like `edit`. `open` shows the page to the person; only for a new page.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"pages/ID, parts/ID, styles/ID, screens/ID or kit/ID; small letters, digits and dashes"},"source":{"type":"string"},"from":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}},"required":["old","new"]}},"open":{"type":"boolean"}},"required":["path"]},"annotations":{"destructiveHint":false}},
+{"name":"write","description":"Makes a module, or replaces one whole. Give `source`, or `from` to start from another one, such as screens/home or another page, with `edits` to change it on the way. Checked like `edit`. `open` shows the page to the person; only for a new page.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"pages/ID, parts/ID, styles/ID, screens/ID or kit/ID; small letters, digits and dashes"},"source":{"type":"string"},"from":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}},"required":["old","new"]}},"open":{"type":"boolean"}},"required":["path"]},"annotations":{"destructiveHint":false}},
 {"name":"read","description":"The source of modules, whole. Only for what you were not given. `from` and `to` are lines, for a long one.","inputSchema":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},"from":{"type":"integer"},"to":{"type":"integer"}},"required":["paths"]},"annotations":{"readOnlyHint":true}},
-{"name":"find","description":"Finds modules by words: the person's pages, styles, shared parts, screens, the kit, and the library of ready apps. Look in the library before you write a new app.","inputSchema":{"type":"object","properties":{"find":{"type":"string"},"limit":{"type":"integer"}},"required":["find"]},"annotations":{"readOnlyHint":true}},
+{"name":"find","description":"Finds modules by words: the person's pages, styles and shared parts, the screens and the kit. Look here before you make something they may have already.","inputSchema":{"type":"object","properties":{"find":{"type":"string"},"limit":{"type":"integer"}},"required":["find"]},"annotations":{"readOnlyHint":true}},
 {"name":"put_records","description":"Adds or changes any number of records in one call. `fields` are laid over the record with that `id`; a null field is removed. Leave `id` out for a new record. A page's own './days' is the kind `ID/days`, such as board/days for pages/board.","inputSchema":{"type":"object","properties":{"records":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"id":{"type":"string"},"fields":{"type":"object"}},"required":["kind","fields"]}}},"required":["records"]},"annotations":{"destructiveHint":false}},
 {"name":"records","description":"Records of one kind, like useRecords: `where` {FIELD: value or list}, `find` words, `sort` a field or \"-field\", `limit`. Without `kind`, the kinds there are and how many of each.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"where":{"type":"object"},"find":{"type":"string"},"sort":{"type":"string"},"limit":{"type":"integer"}}},"annotations":{"readOnlyHint":true}},
 {"name":"remove","description":"Deletes one record. It can be undone.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"id":{"type":"string"}},"required":["kind","id"]},"annotations":{"destructiveHint":true}},
@@ -34,7 +34,7 @@ priv const RESULT_BYTES: u64 = 60_000
 /// Kinds an agent may look at. The rest hold the person's devices and other conversations.
 priv fn is_readable(kind: str) -> bool {
     if is_code(kind) { return false }
-    (crypt.is_journaled(kind) && !is_made(kind)) || ["agents", "connections", "catalog", "automations", "library", "styles", "pages", "models"].any({ k => k == kind })
+    (crypt.is_journaled(kind) && !is_made(kind)) || ["agents", "connections", "catalog", "automations", "styles", "pages", "models"].any({ k => k == kind })
 }
 
 /// `v` as an agent may see it. A sign-in that is under way is the person's alone: with its page and
@@ -276,7 +276,7 @@ priv fn read_modules(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Sh
     out
 }
 
-/// Modules by words: what is the person's own first, then the library.
+/// Modules by words, what is the person's own first.
 priv fn found_modules(words: str, limit: u64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let want = crypt.words_of(words)
     let most = std.num.min<u64>(std.num.max<u64>(limit, 1), 40)
@@ -293,11 +293,8 @@ priv fn found_modules(words: str, limit: u64) -> str needs { crypt.Crypt, Shelf 
         o.push("words", text(std.text.join(words_in(veins.at(m.meta, "parts")), " ")))
         if crypt.holds(o.finish(), want) && lines.len() < most { lines.push(module_line(path, m)) }
     }
-    let (apps, count) = Shelf.best(want, most)
-    for it in apps { lines.push("${it.path}: ${brief(it.meta)}") }
     if lines.len() == 0 { return "Nothing has all of these words. Try fewer, or others." }
-    let more = if count > apps.len() { "\nThe library has $count that match; these are the first ${apps.len()}." } else { "" }
-    "${std.text.join(lines, "\n")}$more"
+    std.text.join(lines, "\n")
 }
 
 priv fn module_line(path: str, m: Mod) -> str { "$path: ${brief(m.meta.encode())}" }

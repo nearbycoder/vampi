@@ -8,13 +8,30 @@ const W = 17, H = 11, MID = (W * H - 1) / 2
 const beside = Array.from({ length: W * H }, (_, i) => [i % W ? i - 1 : -1, i % W < W - 1 ? i + 1 : -1, i - W, i + W].filter(j => j >= 0 && j < W * H))
 function patch(g) { const seen = new Set([MID]), q = [MID]; for (let k = 0; k < q.length; k++) for (const j of beside[q[k]]) if (g[j] === g[MID] && !seen.has(j)) { seen.add(j); q.push(j) } return seen }
 const pour = (g, c) => { const p = patch(g); return g.map((v, i) => p.has(i) ? c : v) }
+// Knots of one colour that touch are one piece. A piece knows its colour, its size and the pieces beside it.
+function pieces(g) {
+  const of = Array(W * H).fill(-1), all = []
+  for (let i = 0; i < W * H; i++) { if (of[i] >= 0) continue
+    const q = [i], n = all.length; of[i] = n
+    for (let k = 0; k < q.length; k++) for (const j of beside[q[k]]) if (of[j] < 0 && g[j] === g[i]) { of[j] = n; q.push(j) }
+    all.push({ c: g[i], size: q.length, near: q }) }
+  for (const p of all) { const near = new Set(); for (const i of p.near) for (const j of beside[i]) if (of[j] !== of[i]) near.add(of[j]); p.near = [...near] }
+  return { all, mid: of[MID] }
+}
 // The dyer: takes the colour that brings most in, looking one dip further.
 function dyer(g, knots) {
-  let n = 0
-  while (g.some(v => v !== g[0]) && n < 60) {
+  const { all, mid } = pieces(g), own = all.map((_, i) => i === mid)
+  let edge = all[mid].near, size = all[mid].size, now = all[mid].c, n = 0
+  while (edge.length && n < 60) {
     let best = -1, pick = 0
-    for (let c = 0; c < knots; c++) { if (c === g[MID]) continue; const a = pour(g, c); let most = 0; for (let d = 0; d < knots; d++) if (d !== c) most = Math.max(most, patch(pour(a, d)).size); most += patch(a).size / 1000; if (most > best) { best = most; pick = c } }
-    g = pour(g, pick); n++
+    for (let c = 0; c < knots; c++) { if (c === now) continue
+      const gain = Array(knots).fill(0), seen = new Set(); let more = 0
+      for (const i of edge) { const p = all[i]; if (p.c !== c) { if (!seen.has(i)) { seen.add(i); gain[p.c] += p.size } continue } more += p.size; for (const j of p.near) if (!own[j] && !seen.has(j)) { seen.add(j); gain[all[j].c] += all[j].size } }
+      const most = size + more + Math.max(...gain) + (size + more) / 1000
+      if (most > best) { best = most; pick = c } }
+    const next = new Set()
+    for (const i of edge) { const p = all[i]; if (p.c !== pick) { next.add(i); continue } own[i] = true; size += p.size; for (const j of p.near) if (!own[j]) next.add(j) }
+    edge = [...next].filter(i => !own[i]); now = pick; n++
   }
   return n
 }

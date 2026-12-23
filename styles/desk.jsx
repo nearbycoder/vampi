@@ -1,6 +1,6 @@
 // A desktop: icons, a bar, and pages in windows that are moved, sized and put in front of each other.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -17,8 +17,10 @@ export const style = {
   radius: { control: 5, card: 4, pill: 5 }, control: { h: 30, touch: 44, pad: 13 }, card: { bg: 'surface', border: 'line', pad: 14, shadow: null },
   shadow: { card: { y: 1, blur: 2, color: '#17211d22' }, pop: { y: 14, blur: 34, color: '#0d1a1555' } }, chart: ['accent', '#c0622b', '#48708f', '#8a7a1f', '#7c4f86', '#4f8a72'],
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const GROUND = '#a9beb4', RINGS = '#9ab1a6', BAR = 44
-const FIXED = [['home', 'home', 'Start'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const FIXED = [['home', 'home', 'Start'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const iconOf = (id, pages) => FIXED.find(f => f[0] === id)?.[1] ?? pages.find(p => p.id === id)?.icon ?? 'file'
 const nameOf = (id, pages) => FIXED.find(f => f[0] === id)?.[2] ?? pages.find(p => p.id === id)?.title ?? id.split('/').pop()
 
@@ -34,7 +36,7 @@ function DeskIcon({ icon, title, on, mark, w = 88, onPress }) {
         <Icon name={icon} size={19} color={on ? 'onAccent' : 'text'} />
         {mark && <Col x={33} y={-4} w={11} h={11} radius={6} bg="warn" border="surface" borderW={2} />}
       </Stack>
-      <Text size={12} weight={600} align="center" lines={1} color="#10201a">{title}</Text>
+      <Text size={up(12)} weight={600} align="center" lines={1} color="#10201a">{title}</Text>
     </Col>
   )
 }
@@ -48,7 +50,7 @@ function Window({ frame, title, icon, x, y, w, h, front, menu, onFront, onDrag, 
     <Col x={x} y={y} w={w} h={h} gap={0} bg="surface" border={front ? '#123a31' : '#6d8278'} radius={7} shadow={front ? 'pop' : { y: 5, blur: 14, color: '#0d1a1533' }} clip={!menu}>
       <Row w="fill" h={32} gap={2} pad={[4, 0, 4, 10]} bg={front ? 'accent' : 'raised'} radius={[6, 6, 0, 0]}>
         <Row grow h="fill" gap={8} cursor="move" onDrag={onDrag} onPress={onFront} label={`${title}: window`}>
-          <Icon name={icon} size={14} color={front ? 'onAccent' : 'muted'} /><Text size={13} weight={600} lines={1} color={front ? 'onAccent' : 'muted'}>{title}</Text>
+          <Icon name={icon} size={14} color={front ? 'onAccent' : 'muted'} /><Text size="md" weight={600} lines={1} color={front ? 'onAccent' : 'muted'}>{title}</Text>
         </Row>
         {menu && <Stack w="hug"><Knob icon="more" label={`${title}: page menu`} front={front} onPress={() => frame.setMenu(frame.menu ? '' : 'main')} />{frame.menu && <PageMenu frame={frame} />}</Stack>}
         {menu && <Knob icon="edit" label="Change this page" front={front} onPress={() => frame.setBar(!frame.bar)} />}
@@ -66,6 +68,7 @@ function Window({ frame, title, icon, x, y, w, h, front, menu, onFront, onDrag, 
 const place = (id, n, W, H, left) => id === 'chat' ? { id, x: W - 470, y: 118, w: 440, h: Math.min(660, H - 150) } : { id, x: left + n % 6 * 34, y: 26 + n % 6 * 30, w: Math.min(960, W - left - 100), h: Math.min(720, H - 100) }
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', keys: 'mod+b' }])
   const { pages, waits, busy, asks, pathOf } = usePlaces(), W = screen.width, H = screen.height - BAR, at = frame.at
   const list = [...FIXED.map(([id, icon, title]) => ({ id, icon, title })), ...pages], per = Math.max(1, Math.floor((H - 16) / 84)), left = 24 + Math.min(3, Math.ceil(list.length / per)) * 92
   const [wins, setWins] = useState(() => { const last = [...pages].sort((a, b) => (b.opened_ms ?? 0) - (a.opened_ms ?? 0)).find(p => p.id !== at); return [last && place(last.id, 0, W, H, left), at !== 'chat' && place('chat', 1, W, H, left)].filter(Boolean) })
@@ -104,7 +107,7 @@ export function WideFrame({ frame }) {
           </Window>
         )}
       </Stack>
-      <DeskBar frame={frame} asks={asks} waits={waits} busy={busy}>
+      <DeskBar frame={frame} asks={asks} busy={busy}>
         {all.map(w => <BarWindow key={w.id} icon={iconOf(w.id, pages)} title={nameOf(w.id, pages)} on={w.id === at && !w.low} low={w.low} onPress={() => (w.id === at && !w.low ? set(at, { low: true }) : go(w))} />)}
       </DeskBar>
     </Col>
@@ -112,7 +115,7 @@ export function WideFrame({ frame }) {
 }
 
 const BarWindow = ({ icon, title, on, low, onPress }) => (
-  <Row h={30} maxW={170} gap={7} pad={[10, 0]} radius={5} bg={on ? 'surface' : undefined} border={on ? 'line' : '#a9b4ae00'} hover={{ bg: 'surface' }} label={title} onPress={onPress}><Icon name={icon} size={14} color={on ? 'accent' : 'muted'} /><Text size={12} weight={on ? 600 : 500} lines={1} color={low ? 'muted' : 'text'}>{title}</Text></Row>
+  <Row h={30} maxW={170} gap={7} pad={[10, 0]} radius={5} bg={on ? 'surface' : undefined} border={on ? 'line' : '#a9b4ae00'} hover={{ bg: 'surface' }} label={title} onPress={onPress}><Icon name={icon} size={14} color={on ? 'accent' : 'muted'} /><Text size={up(12)} weight={on ? 600 : 500} lines={1} color={low ? 'muted' : 'text'}>{title}</Text></Row>
 )
 
 function DeskBar({ frame, asks, busy, children }) {
@@ -120,7 +123,7 @@ function DeskBar({ frame, asks, busy, children }) {
   return (
     <Row w="fill" h={BAR} gap={6} pad={[8, 0]} bg="#dfe6e0" border="#6d8278" borders="t">
       <Stack w="hug">
-        <Row h={32} gap={8} pad={[10, 0]} radius={5} bg="accent" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={15} color="onAccent" /><Text size={13} weight={600} color="onAccent" lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="#ffd27a" size={8} />}</Row>
+        <Row h={32} gap={8} pad={[10, 0]} radius={5} bg="accent" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={15} color="onAccent" /><Text size="md" weight={600} color="onAccent" lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="#ffd27a" size={8} />}</Row>
         {frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}
       </Stack>
       <Col w={1} h={24} bg="line" />
@@ -130,7 +133,7 @@ function DeskBar({ frame, asks, busy, children }) {
       <Button kind="quiet" size="sm" icon="search" label="Search" tip="Search (mod+k)" onPress={() => frame.setOver('search')} />
       <Button kind="quiet" size="sm" icon="chat" label={frame.docked ? 'Hide the chat' : 'Chat beside this page'} tip="Chat about this page (mod+j)" onPress={frame.toggleChat} />
       <Button kind="quiet" size="sm" icon="undo" label="Undo the last change" tip="Undo the last change" onPress={() => app.do('undo')} />
-      <Text size={13} weight={600}>{clock(at)}</Text><Space w={4} />
+      <Text size="md" weight={600}>{clock(at)}</Text><Space w={4} />
     </Row>
   )
 }
@@ -145,7 +148,7 @@ export function PhoneFrame({ frame }) {
           <Ground w={W} h={screen.height} />
           <Scroll w="fill" h="fill" gap={14} pad={[14, 12, 20, 12]}>
             <Stack w="hug">
-              <Row h={44} gap={9} pad={[14, 0]} radius={6} bg="accent" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver('environments')}><Logo size={17} color="onAccent" /><Text size={15} weight={600} color="onAccent">{here?.env_name ?? 'Vampi'}</Text><Icon name="chevron-down" size={14} color="onAccent" /></Row>
+              <Row h={44} gap={9} pad={[14, 0]} radius={6} bg="accent" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver('environments')}><Logo size={17} color="onAccent" /><Text size="lg" weight={600} color="onAccent">{here?.env_name ?? 'Vampi'}</Text><Icon name="chevron-down" size={14} color="onAccent" /></Row>
               {frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}
             </Stack>
             {asks > 0 && <Row w="fill" h={48} gap={10} pad={[14, 0]} radius={6} bg="surface" border="warn" borderW={1.5} label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={18} color="warn" /><Text weight={600} grow>{asks === 1 ? 'One question waits for you' : `${asks} questions wait for you`}</Text><Icon name="chevron-right" size={16} color="muted" /></Row>}
@@ -156,7 +159,7 @@ export function PhoneFrame({ frame }) {
         <Col w="fill" h="fill" pad={[6, 6, 0, 6]}>
           <Col w="fill" h="fill" gap={0} radius={[8, 8, 0, 0]} border="#123a31" bg="surface">
             <Row w="fill" h={44} pad={[0, 2, 0, 12]} gap={2} bg="accent" radius={[7, 7, 0, 0]}>
-              <Icon name={iconOf(frame.at, pages)} size={16} color="onAccent" /><Space w={6} /><Text size={15} weight={600} color="onAccent" lines={1} grow>{frame.title === 'Home' ? 'Start' : frame.title}</Text>
+              <Icon name={iconOf(frame.at, pages)} size={16} color="onAccent" /><Space w={6} /><Text size="lg" weight={600} color="onAccent" lines={1} grow>{frame.title === 'Home' ? 'Start' : frame.title}</Text>
               <Stack w="hug"><PhoneKnob icon="more" label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')} />{frame.menu && <PageMenu frame={frame} />}</Stack>
               <PhoneKnob icon="close" label="Close, and show the desk" onPress={() => frame.setBrowse(true)} />
             </Row>
@@ -177,7 +180,7 @@ export function PhoneFrame({ frame }) {
   )
 }
 const PhoneKnob = ({ icon, label, onPress }) => <Stack w={42} h={42} align="center" justify="center" label={label} onPress={onPress}><Icon name={icon} size={18} color="onAccent" stroke={2} /></Stack>
-const BarTab = ({ icon, title, on, mark, onPress }) => <Col grow h={46} align="center" justify="center" gap={3} radius={6} bg={on ? 'surface' : undefined} border={on ? 'line' : '#a9b4ae00'} label={title} onPress={onPress}><Icon name={icon} size={18} color={mark ? 'warn' : on ? 'accent' : 'text'} /><Text size={11} weight={600} lines={1} color={mark ? 'warn' : 'text'}>{title}</Text></Col>
+const BarTab = ({ icon, title, on, mark, onPress }) => <Col grow h={46} align="center" justify="center" gap={3} radius={6} bg={on ? 'surface' : undefined} border={on ? 'line' : '#a9b4ae00'} label={title} onPress={onPress}><Icon name={icon} size={18} color={mark ? 'warn' : on ? 'accent' : 'text'} /><Text size="xs" weight={600} lines={1} color={mark ? 'warn' : 'text'}>{title}</Text></Col>
 
 // ---- parts
 
@@ -205,7 +208,7 @@ export function Home() {
       {asks.length > 0 && box(asks.length === 1 ? 'One question waits for you' : `${asks.length} questions wait for you`, asks.length > 1 && <Button size="sm" kind="quiet" onPress={() => app.open('questions')}>All</Button>, <Col w="fill" pad={12} border="line" borders="t"><Question ask={asks[0]} /></Col>)}
       {(working.length > 0 || trouble.length > 0) && box('Going on', null, <Col w="fill" gap={0}>{working.map(c => <Row key={c.id} w="fill" minH={34} pad={[12, 4]} gap={10} border="line" borders="t" label={c.title} onPress={() => app.open('chat', { chat: c.id })}><Spinner size={14} /><Text size="sm" weight={500} lines={1}>{c.title}</Text><Text size="sm" color="muted" lines={1} grow>{c.activity || 'Working'}</Text></Row>)}
         {trouble.map(t => <Row key={t.id} w="fill" minH={34} pad={[12, 4]} gap={10} border="line" borders="t" label={t.title} onPress={() => app.open('settings', { section: 'automations', item: t.id })}><Icon name="alert" size={14} color="bad" /><Text size="sm" weight={500} lines={1}>{t.title}</Text><Text size="sm" color="muted" lines={1} grow>{t.why}</Text></Row>)}</Col>)}
-      {box('Pages', <Button size="sm" kind="quiet" onPress={() => app.open('library')}>From the library</Button>, <Col w="fill" gap={0} border="line" borders="t">{head('Name', 'What it is', 'Opened')}{pages.map(p => file(p.id, p.icon ?? 'file', p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Row pad={12}><Text size="sm" color="muted">Pages you make or keep stand here.</Text></Row>}</Col>)}
+      {box('Pages', <Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button>, <Col w="fill" gap={0} border="line" borders="t">{head('Name', 'What it is', 'Opened')}{pages.map(p => file(p.id, p.icon ?? 'file', p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Row pad={12}><Text size="sm" color="muted">Pages you make or paste stand here.</Text></Row>}</Col>)}
       {box('Chats', <Button size="sm" kind="quiet" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button>, <Col w="fill" gap={0} border="line" borders="t">{chats.slice(0, 6).map(c => file(c.id, 'chat', c.title || 'New chat', c.page_title ?? '', ago(c.at_ms), () => app.open('chat', { chat: c.id }), c.unread && <Dot label="New answer" />))}{!chats.length && <Row pad={12}><Text size="sm" color="muted">No chats yet.</Text></Row>}</Col>)}
     </Col>
   )

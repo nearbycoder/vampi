@@ -56,7 +56,7 @@ export default function SeedPosters() {
   const card = (
     <Col w={slim ? 'fill' : 230} gap={10} bg="surface" pad={18} shadow={{ y: 2, blur: 6, color: '#1d1d1b22' }}>
       <Text font="title" size={26} weight={600} leading={1.05}>{`No. ${seed}`}</Text><Text size="sm" color="muted">{`${kind}, ${only ? 'chosen by hand' : 'chosen by the seed'}. The same number always gives the same print.`}</Text>
-      <Row w="fill" gap={6}><Entry grow value={words} label="A number or a name" placeholder="A number or a name" onChange={setWords} onEnter={plant} border="line" borderW={1} radius={999} pad={[12, 8]} /><Button icon="sprout" label="Plant" kind="primary" onPress={plant} /></Row>
+      <Row w="fill" gap={6}><Entry grow value={words} label="A number or a name" placeholder="Any words" onChange={setWords} onEnter={plant} border="line" borderW={1} radius={999} pad={[12, 8]} /><Button icon="sprout" label="Plant" kind="primary" onPress={plant} /></Row>
       <Row w="fill" gap={8}><Button icon="shuffle" grow onPress={() => setSeed(1 + Math.floor(Math.random() * 99998))}>Any</Button><Button icon={had ? 'check' : 'plus'} grow onPress={() => (had ? kept.remove(had.id) : kept.add({ seed, only }))}>{had ? 'Kept' : 'Keep'}</Button></Row>
     </Col>
   )

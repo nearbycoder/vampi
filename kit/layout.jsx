@@ -6,6 +6,9 @@ export function titleSize(s, title, beside = 0) {
   return screen.narrow ? Math.min(s.sizes.title, Math.max(24, Math.floor((screen.width - 32 - beside) / (long * 0.72)))) : s.sizes.title
 }
 
+// The corners of what comes up from the foot of a phone: rounder than a card by half, square where cards are.
+export const footRadius = s => { const r = Math.min(30, Math.round((s.radius.card ?? 0) * 1.5)); return [r, r, 0, 0] }
+
 export function Page({ title, about, actions, children, maxW = 1080, pad, gap = 24, ...rest }) {
   const s = useStyle()
   return (
@@ -61,7 +64,7 @@ export function Empty({ icon = 'inbox', title = 'Nothing here yet', children, ac
       <Icon name={icon} size={26} color="muted" />
       <Text weight={500}>{title}</Text>
       {children && <Text color="muted" size="sm" align="center" maxW={320}>{children}</Text>}
-      {action}
+      {action && <Col w="hug" pad={[8, 0, 0, 0]}>{action}</Col>}
     </Col>
   )
 }
@@ -81,12 +84,12 @@ export function ListRow({ icon, title, about, end, onPress, on, ...rest }) {
 }
 
 export function Dialog({ open = true, title, children, onClose, actions, w = 420 }) {
-  const { card, line } = useStyle()
+  const s = useStyle(), { card, line } = s
   if (!open) return null
   return (
     <Layer dim place={screen.narrow ? 'bottom' : 'center'} onClose={onClose}>
       <Col w={screen.narrow ? screen.width : w} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" frost={28} enter="rise"
-        radius={screen.narrow ? [18, 18, 0, 0] : 'card'}>
+        radius={screen.narrow ? footRadius(s) : 'card'}>
         {title && (
           <Row w="fill" gap={8}>
             <Text size="lg" weight={600} grow>{title}</Text>
@@ -101,11 +104,12 @@ export function Dialog({ open = true, title, children, onClose, actions, w = 420
 }
 
 export function Sheet({ open = true, title, children, onClose, side = 'right', w = 380 }) {
+  const s = useStyle()
   if (!open) return null
   return (
     <Layer dim place={screen.narrow ? 'bottom' : side} onClose={onClose}>
       <Scroll w={screen.narrow ? screen.width : w} h={screen.narrow ? undefined : 'fill'} maxH={screen.narrow ? screen.height * 0.85 : undefined}
-        gap={16} pad={22} bg="surface" shadow="pop" frost={28} enter="slide" radius={screen.narrow ? [18, 18, 0, 0] : 0}>
+        gap={16} pad={22} bg="surface" shadow="pop" frost={28} enter="slide" radius={screen.narrow ? footRadius(s) : 0}>
         <Row w="fill" gap={8}>
           <Text size="lg" weight={600} grow>{title}</Text>
           <Button kind="quiet" size="sm" icon="close" label="Close" onPress={onClose} />

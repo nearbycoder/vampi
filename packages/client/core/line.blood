@@ -3,7 +3,9 @@
 namespace vampi_client.core
 
 /// An environment this device is paired with.
-pub struct Home { id: str, name: str, url: str, token: str, client: str }
+pub struct Home { id: str, name: str, url: str, token: str, client: str, seat: str = "" }
+/// What the server knows this window by: see [[Device]].`seat`.
+fn Home.called(h: Home) -> str { "${h.client}${h.seat}" }
 
 @derive(Copy, Eq)
 pub enum Link { Connecting, Online, Reconnecting, Offline, Denied }
@@ -146,7 +148,7 @@ fn Line.met_by(mut l: Line, mut d: Desk, status: u32, body: str) {
     l.number = d.number()
     l.heard_at = d.now
     let have = d.have()
-    let url = "${l.home.url}/api/live?client=${l.home.client}&width=${d.width.to_u32()}&height=${d.height.to_u32()}"
+    let url = "${l.home.url}/api/live?client=${l.home.called()}&width=${d.width.to_u32()}&height=${d.height.to_u32()}"
     if have.len() > 0 { url.push("&have=$have") }
     if l.last.len() > 0 { url.push("&last=${l.last}") }
     d.out.push(Order.Listen { line: l.number, url, token: l.home.token.clone() })
@@ -210,7 +212,7 @@ priv fn Line.event(mut l: Line, block: str, mut told: Vec<Told>, mut d: Desk) {
         if list.len() > 0 { l.asks = list; l.asked = items_of(l.asks).len() }
         let done = field_in(data, "done")
         if done.len() > 0 { l.done(std.num.parse_u64(done) ?? 0, mut told) }
-        if field_in(data, "ack") == "true" { d.out.push(Order.Send { n: d.number(), url: "${l.home.url}/api/act", token: l.home.token.clone(), body: "{\"client\":${q(l.home.client)},\"seen\":${if id.len() > 0 { id.clone() } else { "0" }}}" }) }
+        if field_in(data, "ack") == "true" { d.out.push(Order.Send { n: d.number(), url: "${l.home.url}/api/act", token: l.home.token.clone(), body: "{\"client\":${q(l.home.called())},\"seen\":${if id.len() > 0 { id.clone() } else { "0" }}}" }) }
         told.push(.News { body: data })
     } else if name == "bye" {
         d.out.push(Order.Hush { line: l.number })
@@ -253,7 +255,7 @@ priv fn quoted_all(l: Vec<str>) -> str { joined([q(x) for x in l]) }
 fn Line.flush(mut l: Line, mut d: Desk) {
     if l.phase != .Open || l.post != 0 || !l.sure || d.now < l.post_at || (l.parcel.empty() && l.steps.len() == 0) { return }
     let p = std.mem.replace(mut l.parcel, Parcel {})
-    let b = "{\"client\":${q(l.home.client)}"
+    let b = "{\"client\":${q(l.home.called())}"
     if p.size { b.push(",\"size\":{\"width\":${d.width.to_u32()},\"height\":${d.height.to_u32()}}") }
     if p.drop.len() > 0 { b.push(",\"drop\":[${quoted_all(p.drop)}]") }
     if p.need.len() > 0 { b.push(",\"need\":{${joined([{ let (n, r) = x; "${q(n)}:$r" } for x in p.need])}}") }

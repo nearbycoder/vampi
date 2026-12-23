@@ -4,7 +4,7 @@ namespace vampi_client.core
 /// Something to tell the person for a moment. `tone` is `bad`, `good` or blank, and `undo` the id of a change that can be taken back.
 fn Core.notify(mut c: Core, text: str, tone: str, undo: str) {
     // The same thing is not said twice in a row.
-    if c.notices.len() > 0 { let l = c.notices.len() - 1; if c.notices[l].text == text { c.notices[l].at = c.wall(); return } }
+    if c.notices.len() > 0 { let l = c.notices.len() - 1; if c.notices[l].text == text && c.notices[l].undo == undo { c.notices[l].at = c.wall(); return } }
     if c.notices.len() > 20 { c.notices = c.notices.slice(1, c.notices.len()) }
     let id = c.desk.name(8)
     c.notices.push(Notice { id, text: text.clone(), tone: tone.clone(), at: c.wall(), undo: undo.clone() })
@@ -38,7 +38,7 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
     match a {
         .Change(x) => {
             if x.kind == "notices" { if x.what is .Remove { c.notices = c.notices.filter({ n => n.id != x.id }) }; return }
-            if x.kind == "session" || x.kind == "environments" { return }
+            if x.kind == "session" || x.kind == "environments" || x.kind == "pasted" { return }
             let word = match x.what { .Add => "add", .Put => "put", .Remove => "del" }
             c.todo.push("{\"$word\":${q(x.kind)},\"id\":${q(x.id)}${if x.what is .Remove { "" } else { ",\"fields\":${or(x.fields, "{}")}" }}}")
         }
@@ -55,8 +55,8 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
             if c.picks.len() > 0 { b.push(",\"picked\":[${joined([p.all.clone() for p in c.picks])}]"); c.picks = [] }
             b.push("}")
             c.todo.push(b)
-            // The chat is not opened, so it is said here, unless the frame asked, which shows it itself.
-            if field_in(more, "quiet") == "true" && !["screens/", "styles/", "kit/"].any({ p => c.pressed_in.starts_with(p) }) { c.notify("Asked an agent: ${brief(words)}", "", "") }
+            // The chat is not opened, so it is said here, unless a screen of Vampi asked, which shows it itself. A style may be a stranger's.
+            if field_in(more, "quiet") == "true" && !["screens/", "kit/"].any({ p => c.pressed_in.starts_with(p) }) { c.notify("Asked an agent: ${brief(words)}", "", "") }
         }
         .Copy(text) => { c.desk.out.push(Order.Copy { text: text.clone() }); c.notify("Copied", "", "") }
         .Link(url) => c.browse(url)
@@ -104,6 +104,9 @@ priv fn Core.does(mut c: Core, name: str, v: std.json.Value) -> bool {
         "switch" => { let to = text_in(v, "env"); for i in 0..c.lines.len() { if c.lines[i].home.id == to && i != c.front { c.commit(); c.enter(i); return true } } }
         "retry" => { c.sick = ""; c.sick_why = ""; c.tame = false; c.bare = false; c.broken = Set.new<str>(); c.mods = true; if c.front != NOWHERE { c.lines[c.front].retry(mut c.desk) } }
         "add_environment" => { c.linking = true; c.pair_why = "" }
+        "paste" => c.ask_paste()
+        "close_paste" => { c.unpaste(); if c.passed.len() > 0 && vampi_client.at(v, "for_good") is .Bool { value: _ } { c.passed = "" } }
+        "copy_out" => c.copy_out(v)
         "cancel_pairing" => { c.linking = false; c.pairing = false; c.pair_why = "" }
         _ => return false
     }
@@ -233,6 +236,8 @@ fn Core.tell(mut c: Core) {
     for i in 0..c.lines.len() { let l: view Line = c.lines[i]; rows.push("{\"id\":${q(l.home.id)},\"name\":${q(l.home.name)},\"url\":${q(host_of(l.home.url))},\"link\":\"${l.link.word()}\",\"current\":${i == c.front},\"asks\":${l.asked}}") }
     c.tell_rows("environments", "[${joined(rows)}]")
     c.tell_rows("notices", "[${joined([{ "{\"id\":${q(n.id)},\"text\":${q(n.text)},\"at_ms\":${n.at}${if n.tone.len() > 0 { ",\"tone\":${q(n.tone)}" } else { "" }}${if n.undo.len() > 0 { ",\"undo\":${q(n.undo)}" } else { "" }}}" } for n in c.notices])}]")
+    let pasted = c.pasted_rows()
+    c.tell_rows("pasted", pasted)
     let facts = "{\"mac\":${c.device.mac},\"picking\":${c.picking},\"picked\":[${joined([{ "{\"id\":${q(p.id)},\"words\":${q(p.words)},\"rec\":${q(p.rec)},\"page\":${q(p.page)}}" } for p in c.picks])}]}"
     if (c.told.lookup("about") ?? "") != facts { let _ = c.world.about(facts); c.told.insert("about", facts) }
 }
@@ -265,7 +270,7 @@ fn Core.paired(mut c: Core, status: u32, body: str) {
         return
     }
     let client = c.desk.name(20)
-    let home = Home { id: id.clone(), name: or(text_in(env, "name"), host_of(c.pair_url)), url: c.pair_url.clone(), token, client }
+    let home = Home { id: id.clone(), name: or(text_in(env, "name"), host_of(c.pair_url)), url: c.pair_url.clone(), token, client, seat: c.device.seat.clone() }
     let at = c.lines.len()
     for i in 0..c.lines.len() { if c.lines[i].home.id == id { at = i } }
     if at < c.lines.len() { c.lines[at].shut(mut c.desk); let site = c.lines[at].site.clone(); c.lines[at] = Line { site, ..Line.of(home, c.lines[at].front) } } else { c.lines.push(Line.of(home, false)) }
@@ -310,7 +315,10 @@ fn Core.trusted(mut c: Core, act: str, proof: str, given: str) {
     if vampi_client.at(v, "pair") is .Str { value } { c.pair(value, text_in(v, "code")); return }
     if text_in(v, "forget").len() > 0 && vampi_client.at(v, "connection") is .Null { c.forget(text_in(v, "forget")); return }
     if c.front == NOWHERE { return }
-    let _ = c.lines[c.front].step("\"trusted\":$act,\"proof\":${or(proof, "\"\"")},\"given\":${or(given, "{}")}")
+    let (whole, sources) = c.whole(act)
+    if whole.len() == 0 { return }
+    let n = c.lines[c.front].step("\"trusted\":$whole,\"proof\":${or(proof, "\"\"")},\"given\":${if sources.len() > 0 { sources.clone() } else { or(given, "{}") }}")
+    if sources.len() > 0 { if std.mem.replace(mut c.paste, Option.None) is .Some(p) { p.step = n; p.refused = ""; c.paste = .Some(move p) } }
 }
 
 // The way out

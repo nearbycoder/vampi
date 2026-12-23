@@ -30,6 +30,8 @@ pub struct Edit {
     priv told_at: f64 = 0.0
     /// The page's last word.
     priv last: u64 = 0
+    /// What the page says in a field for a number, when that is written in another way: it shows when the field is left.
+    priv means: Vec<u8> = []
     // Texts before this one, one after the other in `old`, and those that were taken back.
     priv old: Vec<u8> = [], priv steps: Vec<Step> = []
     priv new: Vec<u8> = [], priv undone: Vec<Step> = []
@@ -56,6 +58,8 @@ priv fn Edit.cursor(e: Edit) -> u64 { if e.pre.len() == 0 { e.at } else { e.low(
 
 /// Whether somebody is in a field, or chooses for one.
 pub fn Sheet.writes(s: Sheet) -> bool { s.typing != 0 || s.pick.field != 0 || s.writing() is .Some(_) }
+/// Whether somebody chooses a day, a time or a colour for a field.
+pub fn Sheet.chooses(s: Sheet) -> bool { s.pick.field != 0 }
 /// Someone writes in field `i` from now on. `all` chooses what is in it, as Tab does.
 pub fn Sheet.begin_edit(mut s: Sheet, i: u64, all: bool) {
     let n = s.tree.nodes[i]
@@ -73,6 +77,7 @@ pub fn Sheet.begin_edit(mut s: Sheet, i: u64, all: bool) {
 pub fn Sheet.end_edit(mut s: Sheet) {
     if s.edit.key == 0 { return }
     if s.focus == s.edit.key { s.focus = 0 }
+    if s.edit.means.len() > 0 && s.find(s.edit.key) is .Some(i) { let w = s.tree.keep(s.edit.means.view_of()); s.tree.nodes[i].value = w }
     s.edit = Edit {}
     s.typing = 0
     s.flow.typing = 0
@@ -105,6 +110,11 @@ fn Sheet.follow(mut s: Sheet) {
     if n.kind != .Entry || n.off { s.end_edit(); return }
     let value = s.tree.text_of(n.value)
     let h = hash_of(value)
+    if s.tree.is(n.sort, "number") {
+        let same = same_number(s.edit.text.view_of(), value) && s.edit.pre.len() == 0
+        s.edit.means.clear()
+        if same { s.edit.means.push_bytes(value); s.edit.sent.clear(); s.edit.last = h; s.show_edit(i); return }
+    }
     let known = false
     let q = s.edit.sent.len()
     while q > 0 {
@@ -129,6 +139,38 @@ fn Sheet.follow(mut s: Sheet) {
         s.edit.from = s.edit.at
     }
     s.show_edit(i)
+}
+/// Whether what a person has written so far is the number in `value`. A page has no way to say `1.` or `-`, and one that
+/// counts with nothing has 0.
+fn same_number(text: [u8], value: [u8]) -> bool {
+    if std.bytes.eq(text, value) { return false }
+    let (a, b) = (number_in(text), number_in(value))
+    if value.len() > 0 && b is .None { return false }
+    (a ?? 0.0) == (b ?? 0.0) && (a != .None || text.len() == 0 || text[text.len() - 1] == '-' || text[text.len() - 1] == '+' || text[text.len() - 1] == '.' || text[text.len() - 1] == ',')
+}
+/// The number that is written there, up to an exponent that is not finished.
+priv fn number_in(text: [u8]) -> Option<f64> {
+    let (i, whole, part, digits) = (0u64, 0.0f64, 0.0f64, 0u32)
+    let minus = text.len() > 0 && text[0] == '-'
+    if text.len() > 0 && (text[0] == '-' || text[0] == '+') { i = 1 }
+    while i < text.len() && text[i] >= '0' && text[i] <= '9' { whole = whole * 10.0 + (text[i] - '0').to_f64(); digits += 1; i += 1 }
+    if i < text.len() && (text[i] == '.' || text[i] == ',') {
+        i += 1
+        let unit: f64 = 1.0
+        while i < text.len() && text[i] >= '0' && text[i] <= '9' { part = part * 10.0 + (text[i] - '0').to_f64(); unit *= 10.0; digits += 1; i += 1 }
+        whole += part / unit
+    }
+    if digits == 0 { return .None }
+    if i < text.len() && (text[i] == 'e' || text[i] == 'E') {
+        i += 1
+        let down = i < text.len() && text[i] == '-'
+        if i < text.len() && (text[i] == '-' || text[i] == '+') { i += 1 }
+        let by: u32 = 0
+        while i < text.len() && text[i] >= '0' && text[i] <= '9' { by = std.num.min<u32>(by * 10 + (text[i] - '0').to_u32(), 400); i += 1 }
+        for _ in 0..by { whole = if down { whole / 10.0 } else { whole * 10.0 } }
+    }
+    if i < text.len() { return .None }
+    .Some(if minus { -whole } else { whole })
 }
 /// The page did not answer: then it wants what it said last.
 priv fn Sheet.show_edit(mut s: Sheet, i: u64) {

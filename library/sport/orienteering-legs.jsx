@@ -8,6 +8,12 @@ const blob = (cx, cy, r, seed, wob = 0.16) => { const p = Array.from({ length: 1
 
 function Map({ w, h, done, at, onAt }) {
   const X = v => v / 100 * w, Y = v => v / 100 * h, r = w < 420 ? 11 : 19, S = Math.min(w, h) / 100, ink = 'accent'
+  // A number stands on the side of its control where no leg goes.
+  const beside = i => {
+    const [x, y] = COURSE[i], away = [COURSE[i - 1], COURSE[i + 1]].filter(Boolean).map(([a, b]) => { const dx = X(x) - X(a), dy = Y(y) - Y(b), l = Math.hypot(dx, dy); return [dx / l, dy / l] })
+    let dx = away.reduce((n, v) => n + v[0], 0), dy = away.reduce((n, v) => n + v[1], 0), l = Math.hypot(dx, dy); if (l < 0.4) { dx = -away[0][1]; dy = away[0][0]; l = 1 }
+    return [X(x) + dx / l * (r + 14), Y(y) + dy / l * (r + 14)]
+  }
   return (
     <Draw w={w} h={h} label="Map. Tap a control" cursor="pointer" onPress={e => { const i = COURSE.findIndex(([x, y]) => Math.hypot(X(x) - e.x / e.w * w, Y(y) - e.y / e.h * h) < r * 1.7); if (i > 0) onAt(i) }}>
       <Rect x={0} y={0} w={w} h={h} fill="#fffdf2" />
@@ -20,7 +26,7 @@ function Map({ w, h, done, at, onAt }) {
       {[[30, 52], [64, 66], [66, 68], [28, 30], [82, 36], [50, 20], [9, 14]].map(([x, y]) => <Circle key={x} cx={X(x)} cy={Y(y)} r={2.6} fill="#231f20" />)}
       {COURSE.map(([x, y], i) => { if (!i) return null; const [a, b] = COURSE[i - 1], t = Math.atan2(Y(y) - Y(b), X(x) - X(a)), c = Math.cos(t) * (r + 3), s = Math.sin(t) * (r + 3); return <Line key={i} x1={X(a) + c} y1={Y(b) + s} x2={X(x) - c} y2={Y(y) - s} stroke={ink} strokeW={i === at ? 4.5 : 2} opacity={i <= done || i === at ? 1 : 0.6} /> })}
       {COURSE.map(([x, y], i) => i === 0 ? <Poly key={i} closed points={[-90, 30, 150].map(a => [X(x) + r * 1.15 * Math.cos(a * Math.PI / 180), Y(y) + r * 1.15 * Math.sin(a * Math.PI / 180)])} stroke={ink} strokeW={2.5} />
-        : <Fragment key={i}>{i <= done && <Circle cx={X(x)} cy={Y(y)} r={r} fill="#a626aa33" />}<Circle cx={X(x)} cy={Y(y)} r={r} stroke={ink} strokeW={i === at ? 4.5 : 2.5} />{i === COURSE.length - 1 ? <Circle cx={X(x)} cy={Y(y)} r={r * 0.68} stroke={ink} strokeW={2} /> : <Label x={X(x) + r + 4} y={Y(y) - r * 0.6} font="condensed" size={r > 12 ? 25 : 17} weight={700} color={ink}>{i}</Label>}</Fragment>)}
+        : <Fragment key={i}>{i <= done && <Circle cx={X(x)} cy={Y(y)} r={r} fill="#a626aa33" />}<Circle cx={X(x)} cy={Y(y)} r={r} stroke={ink} strokeW={i === at ? 4.5 : 2.5} />{i === COURSE.length - 1 ? <Circle cx={X(x)} cy={Y(y)} r={r * 0.68} stroke={ink} strokeW={2} /> : <Label x={beside(i)[0]} y={beside(i)[1]} anchor="center" base="middle" font="condensed" size={r > 12 ? 25 : 17} weight={700} color={ink}>{i}</Label>}</Fragment>)}
     </Draw>
   )
 }

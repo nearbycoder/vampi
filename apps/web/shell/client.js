@@ -68,7 +68,7 @@ class Client extends View {
         const r = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' }, signal: stop.signal, cache: 'no-store', redirect: 'error' })
         if (!r.ok) { status = r.status; r.body?.cancel(); throw 0 }
         if (this.lines.get(line) !== stop) return
-        this.core.opened(line)
+        this.core.opened(line); this.fonts.again()
         for (const from = r.body.getReader(); ;) {
           const { value, done } = await from.read()
           if (done || this.lines.get(line) !== stop) break
@@ -86,7 +86,15 @@ class Client extends View {
       } catch { status = 0; text = '' }
       this.core.answered(n, status, text); this.after()
     },
-    copy({ text }) { navigator.clipboard?.writeText(text).catch(() => {}) },
+    // Over plain http there is no clipboard but for what is chosen in a field.
+    copy({ text }) { navigator.clipboard ? navigator.clipboard.writeText(text).catch(() => copied(text)) : copied(text) },
+    // Follows a press of the person, and some browsers ask them once more. Without leave a field takes it.
+    async paste() {
+      let text = null
+      try { text = await navigator.clipboard.readText() } catch {}
+      if (text === null) this.core.unread(); else this.core.pasted(text)
+      this.after()
+    },
     browse({ url }) { window.open(url, '_blank', 'noopener,noreferrer') },
     notify({ title, text }) { if (self.Notification?.permission === 'granted') { const n = new Notification(title, { body: text, icon: 'icon-192.png', tag: 'vampi' }); n.onclick = () => { window.focus(); n.close() } } },
     address({ path, title, way }) {
@@ -101,6 +109,12 @@ class Client extends View {
   }
 }
 
+const copied = text => {
+  const had = document.activeElement, el = document.body.appendChild(document.createElement('textarea'))
+  el.value = text; el.style.cssText = 'position:fixed;opacity:0'; el.select()
+  try { document.execCommand('copy') } catch {}
+  el.remove(); had?.focus?.({ preventScroll: true })
+}
 const nameOf = () => {
   const s = navigator.userAgent, of = l => l.find(([, r]) => r.test(s))?.[0]
   return `${of([['Edge', /Edg\//], ['Firefox', /Firefox\//], ['Chrome', /Chrome\//], ['Safari', /Safari\//]]) ?? 'Browser'} on ${of([['iPhone', /iPhone/], ['iPad', /iPad/], ['Android', /Android/], ['Windows', /Windows/], ['Mac', /Mac OS/], ['Linux', /Linux/]]) ?? 'this device'}`
@@ -125,20 +139,54 @@ const code = async () => {
   return r.ok ? new Response(r.body.pipeThrough(new DecompressionStream('gzip')), { headers: { 'Content-Type': 'application/wasm' } }) : fetch('core.wasm')
 }
 
+// A server knows each client by a name, and two tabs with the same one would take each other's answers. The first tab goes on as
+// the client that was here before; another is one of its own, and stays it when it is loaded again. With locks a tab that is
+// gone is known to be gone; a browser has them only over https or on the same machine, and elsewhere the tabs ask each other.
+const holds = async (name, wait) => {
+  if (navigator.locks) return new Promise(done => {
+    const stop = new AbortController(); setTimeout(() => stop.abort(), wait)
+    navigator.locks.request('vampi ' + name, { signal: stop.signal }, () => { done(true); return new Promise(() => {}) }).catch(() => done(false))
+  })
+  const line = new BroadcastChannel('vampi ' + name), by = Math.random(); let mine = false, taken = false
+  line.onmessage = ({ data }) => { if (data.held === by) taken = true; else if (data.ask && (mine || by < data.ask)) line.postMessage({ held: data.ask }) }
+  line.postMessage({ ask: by })
+  await new Promise(done => setTimeout(done, Math.min(wait, 80)))
+  if (taken) line.close(); else mine = true
+  return !taken
+}
+const seatOf = async () => {
+  if (self.kept) return ''
+  let had = null
+  try { had = sessionStorage.getItem('seat') } catch {}
+  let seat = had
+  // The page before this one in the same tab may take a moment to go.
+  if (had === null || !await holds(had, 400)) {
+    seat = had !== '' && await holds('', 60) ? '' : [...crypto.getRandomValues(new Uint8Array(8))].map(b => (b % 36).toString(36)).join('')
+    if (seat) await holds(seat, 60)
+  }
+  try { sessionStorage.setItem('seat', seat) } catch {}
+  return seat
+}
+
 const start = async () => {
   const seed = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('')
   const about = { seed, name: nameOf(), mac: /Mac|iPhone|iPad/.test(navigator.platform ?? ''), from: location.origin }
-  const [core, icons] = await Promise.all([Core.open(code(), about), fetch('icons.txt').then(r => r.text()), Store.open()])
+  const [core, icons] = await Promise.all([Core.open(code(), seatOf().then(seat => ({ ...about, seat }))), fetch('icons.txt').then(r => r.text()), Store.open()])
   const el = document.getElementById('screen')
-  const view = new Client(el, core, new Map(icons.trim().split('\n').map(l => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)])), { base: './', whole: true })
+  const view = new Client(el, core, new Map(icons.trim().split('\n').map(l => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)])), { base: './', whole: true, fonts })
   core.place(zone(), navigator.language ?? 'en')
   const first = location.hash.slice(1)
   // A pairing code is used once, and does not stay in the history.
   if (first.startsWith('pair=')) history.replaceState(null, '', location.pathname)
   view.begin(first)
 
+  // Pasted with the keys, with the menu of the browser or of a phone: in a field it goes on as text when the core has no use for it.
+  addEventListener('paste', e => {
+    const text = e.clipboardData?.getData('text/plain') ?? ''
+    if (e.isTrusted && text && core.pasted(text)) { e.preventDefault(); view.after() }
+  }, { capture: true })
   addEventListener('popstate', () => { core.visit(location.hash.slice(1)); view.after() })
-  addEventListener('online', () => { core.online(); view.after() })
+  addEventListener('online', () => { core.online(); view.fonts.again(); view.after() })
   document.addEventListener('visibilitychange', () => { core.clock(); core.asleep(document.hidden); view.hear(); if (document.hidden) Store.flush(); view.stop(); view.soon() })
   addEventListener('pagehide', () => { core.asleep(true); view.hear(); Store.flush() })
   setInterval(() => core.clock(), 60000)
@@ -152,6 +200,13 @@ const start = async () => {
   if (matchMedia('(display-mode: standalone)').matches && self.Notification?.permission === 'default') addEventListener('pointerup', () => Notification.requestPermission().catch(() => {}), { once: true })
   keep()
   return view
+}
+
+// The fonts in use are kept with the client, also those that came before there was anything to keep them.
+let told = ''
+const fonts = files => {
+  const words = files.join()
+  if (words !== told) { told = words; navigator.serviceWorker?.ready.then(r => r.active?.postMessage({ fonts: files })) }
 }
 
 // The next start needs no server (keeper.js). After a new build the page is still the old one: it starts again when nobody has

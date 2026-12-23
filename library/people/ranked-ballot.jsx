@@ -59,7 +59,7 @@ export default function Ballot() {
           <Stack w={W} h={56}>
             <Draw x={0} y={0} w={W} h={56}>{names.map((n, i) => { const w = r.sums[i] * unit, at = x; x += w; return w > 0 && <Rect key={i} x={at} y={4} w={Math.max(1, w - 3)} h={48} fill={INKS[i]} opacity={r.out === i ? 0.5 : 1} motion="smooth" /> })}
               {r.spent > 0 && <Rect x={x} y={5} w={r.spent * unit - 1} h={46} stroke="muted" strokeW={1} dash={[3, 4]} />}<Line x1={r.all * unit / 2} x2={r.all * unit / 2} y1={0} y2={56} stroke="text" strokeW={2.5} cap="butt" />
-              {(() => { let at = 0; return names.map((n, i) => { const w = r.sums[i] * unit, a = at; at += w; return w > 16 && <Label key={i} x={a + 9} y={29} base="middle" size={19} weight={700} color="#ffffff">{r.sums[i]}</Label> }) })()}</Draw>
+              {(() => { let at = 0; return names.map((n, i) => { const w = r.sums[i] * unit, a = at; at += w; return w > 16 && <Label key={i} x={a + 9} y={29} base="middle" size={19} weight={700} color={i === 3 ? 'text' : '#ffffff'}>{r.sums[i]}</Label> }) })()}</Draw>
           </Stack>
           <Text>{r.win !== undefined ? `Round ${k + 1}. Over half, which ends it.` : r.out !== undefined ? <>Round {k + 1}. <Text weight={700}>{names[r.out]}</Text> leaves{r.level ? ', level at the bottom but weaker before' : ''}. {r.sums[r.out] ? `${r.sums[r.out]} papers move on.` : ''}</> : `Round ${k + 1}.`}</Text>
         </Col>) })}

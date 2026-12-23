@@ -82,7 +82,7 @@ fn Shell.obey(mut s: Shell, mut window: ui.Window, jobs: std.sync.Channel<Job>, 
                 .Hush { line } => { let _ = jobs.try_send(.Hush { line }) }
                 .Send { n, url, token, body } => { let _ = jobs.try_send(.Send { n, url: url.clone(), token: token.clone(), body: body.clone() }) }
                 .Copy { text } => if !window.clipboard_write(text) { std.sys.Stdio.eprintln("vampi: could not copy") }
-                .Paste => { if window.clipboard_read() is .Some(text) { if s.core.pasted(text, Shell.now()) { s.due = 0.0 } } }
+                .Paste => { if s.core.pasted(window.clipboard_read() ?? "", Shell.now()) { s.due = 0.0 } }
                 .Browse { url } => { if !opened_here(url) { let _ = jobs.try_send(.Browse { url: url.clone() }) } }
                 .Notify { title, text } => os_notify(title, text)
                 .Address { title, .. } => { if title != s.title { s.title = title.clone(); let _ = window.set_title(if title.len() > 0 { title.clone() } else { "Vampi" }) } }
@@ -186,6 +186,7 @@ fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs
     else if ev.kind == LEFT_EVENT { changed = s.core.point(.Leave, 0.0, 0.0, false, true, now) }
     else if ev.kind == ui.engine.EV_SCROLL { changed = s.wheel(ev, now) }
     else if ev.kind == ui.engine.EV_KEY && ev.a > 0 { changed = s.key(ui.engine.mac_key(ev.a), ev.mods, now); real = changed }
+    else if ev.kind == ui.engine.EV_KEY_UP && ev.a > 0 { changed = s.core.released(vampi_client.sheet.key_name(ui.engine.mac_key(ev.a)), now) }
     else if ev.kind == ui.engine.EV_TEXT && ev.b > 0 { changed = s.letter(ev.b.to_u32(), ev.mods, now) }
     else if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
         if window.event_input(ev, 0.0, 0.0) is .Some(input) {
@@ -200,7 +201,7 @@ fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs
             }
         }
     }
-    else if ev.kind == ui.engine.EV_BLUR { s.core.away(true); changed = s.core.point(.Leave, 0.0, 0.0, false, true, now); s.keep_frame(window) }
+    else if ev.kind == ui.engine.EV_BLUR { s.core.away(true); let _ = s.core.released("", now); changed = s.core.point(.Leave, 0.0, 0.0, false, true, now); s.keep_frame(window) }
     else if ev.kind == ui.engine.EV_FOCUS { s.core.away(false) }
     else if ev.kind == ui.engine.EV_RESIZE { s.measure(window, x, y); return }
     else if ev.kind == ui.engine.EV_QUIT { s.quit = true; return }
@@ -219,6 +220,9 @@ fn Shell.look(mut s: Shell) needs { OsHost } { s.core.still((OsHost.look() & LOO
 priv fn Shell.wheel(mut s: Shell, ev: ui.engine.HostEvent, now: f64) -> bool {
     let fine = ui.engine.wheel_precise(ev.mods)
     let (dx, dy) = (-ev.a.to_f32() / 16.0, -ev.b.to_f32() / 16.0)
+    // With Control, or Command on a Mac, it makes larger and smaller where a page wants that.
+    let held = ui.engine.mac_mods(ev.mods)
+    if (held.cmd || held.ctrl) && dy != 0.0 && s.core.zoom(s.x, s.y, std.f32.exp(-std.num.clamp<f32>(if fine { dy } else { dy * NOTCH }, -50.0, 50.0) / 100.0), now) { return true }
     if !fine {
         // A notch moves as far as in a browser, and with Shift to the side.
         dx *= NOTCH; dy *= NOTCH

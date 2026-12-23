@@ -13,12 +13,15 @@ pub struct Vert { x: f32, y: f32, t: f32, a: f32 }
 
 /// How an outline becomes triangles. `px` is how many pixels one unit is. `gx` and `gy` point along the
 /// gradient, whose colour is `x * gx + y * gy + g0`, and `slices` is into how many bands it is cut, or 0
-/// for one colour.
+/// for one colour. With `at_count` it is cut where the colour is so far along as `at` says instead.
 @derive(Copy)
-pub struct CutBy { px: f32 = 2.0, slices: u32 = 0, gx: f32 = 0.0, gy: f32 = 1.0, g0: f32 = 0.0 }
+pub struct CutBy { px: f32 = 2.0, slices: u32 = 0, gx: f32 = 0.0, gy: f32 = 1.0, g0: f32 = 0.0, at_count: u32 = 0, at: [f32; 44] = [0.0; 44] }
 
 /// Corners of areas in pixels, one area after another; `ends` says where each ends.
-pub struct Rings { pts: Vec<Pt> = [], ends: Vec<u32> = [] }
+///
+/// With `tags`, one for each area, only what is in areas of every tag is filled: 0 for a shape, 1 to 3 for what cuts it
+/// off. `odd` is for shapes in which lines that go around twice leave a hole.
+pub struct Rings { pts: Vec<Pt> = [], ends: Vec<u32> = [], tags: Vec<u8> = [], many: u8 = 1, odd: bool = false }
 
 /// Lines made of straight pieces.
 pub struct Lines { pts: Vec<Pt> = [], ends: Vec<(u32, bool)> = [] }
@@ -171,7 +174,7 @@ pub fn Lines.areas(l: Lines) -> Rings {
 
 /// A side of an area that is not level, from top to bottom.
 @derive(Copy)
-struct Side { x0: f32, y0: f32, x1: f32, y1: f32, slope: f32, turn: i32, ix: u32 }
+struct Side { x0: f32, y0: f32, x1: f32, y1: f32, slope: f32, turn: i32, ix: u32, tag: u8 = 0 }
 @derive(Copy)
 struct Live { side: u32, xa: f32, xb: f32, out_of: i8 = 0 }
 /// A trapezoid that may go on below.
@@ -190,18 +193,30 @@ priv const ROW: f32 = 8.0
 /// that is left of the way from corner `i` to the next, seen with y going down, -1 when it is right,
 /// and [[INNER]] when both sides are filled. `met` gets the points where that
 /// changes along a side. Without `mark`, what `out_of` says decides what is filled.
-priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, cuts: Vec<f32>, mark: bool, mut out_of: Vec<i8>, mut met: Vec<(u32, Pt)>, mut out: Vec<Slab>) {
+@derive(Copy)
+priv struct Rule { many: u8 = 1, odd: bool = false }
+/// Whether that many turns around a point, for each tag, put it inside.
+priv fn Rule.holds(k: Rule, turns: [i32; 4]) -> bool {
+    if k.odd { if turns[0] % 2 == 0 { return false } } else if turns[0] == 0 { return false }
+    for q in 1..k.many.to_u64() { if turns[q] == 0 { return false } }
+    true
+}
+priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, rule: Rule, tags: Vec<u8>, cuts: Vec<f32>, mark: bool, mut out_of: Vec<i8>, mut met: Vec<(u32, Pt)>, mut out: Vec<Slab>) {
+    let simple = rule.many == 1 && !rule.odd
     let sides: Vec<Side> = Vec.with_capacity<Side>(pts.len())
     // Heights are whole parts of 256, and whole numbers sort fast.
     let ys: Vec<i64> = Vec.with_capacity<i64>(pts.len() + cuts.len())
     let by_top: Vec<i64> = Vec.with_capacity<i64>(pts.len())
     let from: u64 = 0
+    let ring: u64 = 0
     for end in ends {
+        let tag = if tags.len() > ring { tags[ring] } else { 0 }
+        ring += 1
         for i in from..end.to_u64() {
             let (a, b) = (pts[i], pts[if i + 1 == end.to_u64() { from } else { i + 1 }])
             ys.push(step_of(a.y))
-            if a.y < b.y { sides.push(Side { x0: a.x, y0: a.y, x1: b.x, y1: b.y, slope: (b.x - a.x) / (b.y - a.y), turn: 1, ix: i.to_u32() }) }
-            else if a.y > b.y { sides.push(Side { x0: b.x, y0: b.y, x1: a.x, y1: a.y, slope: (b.x - a.x) / (b.y - a.y), turn: -1, ix: i.to_u32() }) }
+            if a.y < b.y { sides.push(Side { x0: a.x, y0: a.y, x1: b.x, y1: b.y, slope: (b.x - a.x) / (b.y - a.y), turn: 1, ix: i.to_u32(), tag }) }
+            else if a.y > b.y { sides.push(Side { x0: b.x, y0: b.y, x1: a.x, y1: a.y, slope: (b.x - a.x) / (b.y - a.y), turn: -1, ix: i.to_u32(), tag }) }
         }
         from = end.to_u64()
     }
@@ -246,6 +261,8 @@ priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, cuts: Vec<f32>, mark: bool, mut out_
             // Pair what is left and right of each filled part.
             next.clear()
             let turns: i32 = 0
+            // By tag, where there is more to it than whether lines go around.
+            let all: [i32; 4] = [0, 0, 0, 0]
             let left: u32 = 0
             let left_at = Live { side: 0, xa: 0.0, xb: 0.0 }
             for q in 0..live.len() {
@@ -253,7 +270,10 @@ priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, cuts: Vec<f32>, mark: bool, mut out_
                 let s = sides[e.side.to_u64()]
                 let o = out_of[s.ix.to_u64()]
                 let was = turns
-                turns += if mark { s.turn } else if o == INNER || o == 0 { 0 } else { -(o.to_i32()) * s.turn }
+                if mark && !simple {
+                    all[s.tag.to_u64()] += s.turn
+                    turns = if rule.holds(all) { 1 } else { 0 }
+                } else { turns += if mark { s.turn } else if o == INNER || o == 0 { 0 } else { -(o.to_i32()) * s.turn } }
                 let (inside, now) = if mark { (was != 0, turns != 0) } else { (was > 0, turns > 0) }
                 if !inside && now { left_at = e } else if inside && !now && (e.xa > left_at.xa || e.xb > left_at.xb) {
                     next.push(Slab { left: left_at.side, right: e.side, y0: y, l0: left_at.xa, r0: e.xa, y1: to, l1: left_at.xb, r1: e.xb })
@@ -316,7 +336,7 @@ priv fn crossing(live: Vec<Live>, y: f32, to: f32) -> f32 {
 /// makes fewer triangles.
 pub fn Rings.cut_apart(r: Rings, by: CutBy, mut out: Vec<Vert>) {
     let n = r.ends.len()
-    if n < 2 { r.cut(by, mut out); return }
+    if n < 2 || r.many > 1 { r.cut(by, mut out); return }
     let boxes: Vec<(f32, f32, f32, f32)> = Vec.with_capacity<(f32, f32, f32, f32)>(n)
     let from: u64 = 0
     for end in r.ends {
@@ -363,7 +383,7 @@ pub fn Rings.cut_apart(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         let g = head(mut group, i.to_u32()).to_u64()
         if last[g] == 0xFFFFFFFF { continue }
         last[g] = 0xFFFFFFFF
-        let one = Rings {}
+        let one = Rings { odd: r.odd }
         let j = i.to_u32()
         while j != 0xFFFFFFFF {
             let a = if j == 0 { 0 } else { r.ends[j.to_u64() - 1].to_u64() }
@@ -383,17 +403,23 @@ priv fn head(mut group: Vec<u32>, i: u32) -> u32 {
 /// Adds the triangles of the areas to `out`, in units.
 pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
     if r.pts.len() < 3 { return }
-    let soft = by.slices > 0
+    let soft = by.slices > 0 || by.at_count > 0
+    let rule = Rule { many: r.many, odd: r.odd }
+    let tags: Vec<u8> = []
     // Turned so that the gradient goes down.
     let g = if soft { std.f32.sqrt(by.gx * by.gx + by.gy * by.gy) } else { 1.0 }
     let (gx, gy) = if soft && g > 0.0 { (by.gx / g, by.gy / g) } else { (0.0f32, 1.0f32) }
     let cuts: Vec<f32> = []
     // Where in the turned pixels the colour `k` of `slices` is.
-    if soft && g > 0.0 { for k in 0..by.slices + 1 { cuts.push(snap((k.to_f32() / by.slices.to_f32() - by.g0) / g * by.px)) } }
+    if by.at_count > 0 && g > 0.0 { for k in 0..by.at_count.to_u64() { let y = snap((by.at[k] - by.g0) / g * by.px); if cuts.len() == 0 || y > cuts[cuts.len() - 1] { cuts.push(y) } } }
+    else if soft && g > 0.0 { for k in 0..by.slices + 1 { cuts.push(snap((k.to_f32() / by.slices.to_f32() - by.g0) / g * by.px)) } }
     let pts: Vec<Pt> = Vec.with_capacity<Pt>(r.pts.len())
     let ends: Vec<u32> = []
     let from: u64 = 0
+    let ring: u64 = 0
     for end in r.ends {
+        let tag = if r.tags.len() > ring { r.tags[ring] } else { 0 }
+        ring += 1
         let first = pts.len()
         for i in from..end.to_u64() + 1 {
             let p = r.pts[if i == end.to_u64() { from } else { i }]
@@ -406,7 +432,7 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
             pts.push(q)
         }
         if pts.len() > first + 1 { pts.truncate(pts.len() - 1) }
-        if pts.len() < first + 3 { pts.truncate(first) } else { ends.push(pts.len().to_u32()) }
+        if pts.len() < first + 3 { pts.truncate(first) } else { ends.push(pts.len().to_u32()); tags.push(tag) }
         from = end.to_u64()
     }
     if ends.len() == 0 { return }
@@ -414,7 +440,7 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
     for _ in 0..pts.len() { out_of.push(0) }
     let slabs: Vec<Slab> = []
     let met: Vec<(u32, Pt)> = []
-    sweep(pts, ends, cuts, true, mut out_of, mut met, mut slabs)
+    sweep(pts, ends, rule, tags, cuts, true, mut out_of, mut met, mut slabs)
     level(pts, ends, mut met)
     if met.len() > 0 {
         // A side that crosses another has its other side out from there on, so it becomes two.
@@ -424,7 +450,7 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         ends = move stops
         out_of.clear()
         for _ in 0..pts.len() { out_of.push(0) }
-        sweep(pts, ends, cuts, true, mut out_of, mut met, mut slabs)
+        sweep(pts, ends, rule, tags, cuts, true, mut out_of, mut met, mut slabs)
     }
     flat(pts, ends, slabs, mut out_of)
     slabs.clear()
@@ -477,7 +503,7 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         inner.push(Pt { x: snap(pts[i].x - mx * k), y: snap(pts[i].y - my * k) })
         outer.push(Pt { x: pts[i].x + mx * k, y: pts[i].y + my * k })
     }
-    sweep(inner, ends, cuts, false, mut out_of, mut met, mut slabs)
+    sweep(inner, ends, rule, tags, cuts, false, mut out_of, mut met, mut slabs)
     let scale = 1.0 / by.px
     let k = Back { gx, gy, scale, rate: if soft { scale * g } else { 0.0 }, base: if soft { by.g0 } else { 0.0 } }
     for s in slabs {

@@ -25,6 +25,8 @@ priv struct PageTree {
     lost: Vec<u32> = []
     names: Map<u32, stage.Name> = Map.new<u32, stage.Name>()
     kinds: Map<u32, stage.Kind> = Map.new<u32, stage.Kind>()
+    /// The bit of an event by its name.
+    events: Map<u32, u32> = Map.new<u32, u32>()
     draw: u64 = 0u64
     runs: u32 = 0u32
     text: u32 = 0u32
@@ -39,6 +41,10 @@ priv struct PageTree {
     color: u32 = 0u32
     style: u32 = 0u32
     kept: u32 = 0u32
+    stops: u32 = 0u32
+    round: u32 = 0u32
+    at: u32 = 0u32
+    inner: u32 = 0u32
     /// Pictures that stay between draws, by their numbers, as the nodes at the top of each. No JavaScript holds them.
     stills: Map<u32, Vec<u32>> = Map.new<u32, Vec<u32>>()
     still_n: u32 = 0u32
@@ -57,6 +63,10 @@ priv fn page_tree_install(mut vm: Vm) {
         let id: u32 = str_intern(mut vm.strs, word)
         vm.page.tree.kinds.insert(id, kind)
     }
+    for e in stage.events() {
+        let id: u32 = str_intern(mut vm.strs, stage.event_word(e))
+        vm.page.tree.events.insert(id, stage.event_bit(e))
+    }
     vm.page.tree.runs = str_intern(mut vm.strs, "runs")
     vm.page.tree.text = str_intern(mut vm.strs, "text")
     vm.page.tree.from = str_intern(mut vm.strs, "from")
@@ -70,6 +80,10 @@ priv fn page_tree_install(mut vm: Vm) {
     vm.page.tree.color = str_intern(mut vm.strs, "color")
     vm.page.tree.style = str_intern(mut vm.strs, "style")
     vm.page.tree.kept = str_intern(mut vm.strs, "kept")
+    vm.page.tree.stops = str_intern(mut vm.strs, "stops")
+    vm.page.tree.round = str_intern(mut vm.strs, "round")
+    vm.page.tree.at = str_intern(mut vm.strs, "at")
+    vm.page.tree.inner = str_intern(mut vm.strs, "inner")
 }
 
 /// Takes the tree of a draw over. Node 0 is the page.
@@ -272,11 +286,7 @@ priv fn page_place(mut vm: Vm, s: Slot, key: u64, was: i64) -> u32 {
     let events: Slot = page_own(vm, js, k.on)
     if val_is_obj(events) {
         for pr in vm.heap.objs[val_as_id(events).to_u64()].props {
-            let bit: u32 = 0u32
-            for e in [stage.Event.Press, stage.Event.Drag, stage.Event.Hover, stage.Event.Change, stage.Event.Enter, stage.Event.Close, stage.Event.Size] {
-                if str_get_utf8(vm.strs, pr.key) == stage.event_word(e) { bit = stage.event_bit(e) }
-            }
-            on = on | bit
+            on = on | (vm.page.tree.events.lookup(pr.key) ?? 0u32)
         }
     }
     let sum: PageSum = PageSum {}
@@ -358,6 +368,7 @@ priv fn page_value(vm: Vm, name: stage.Name, v: Slot, depth: u32) -> Option<stag
     let id: u32 = val_as_id(v)
     if vm.heap.objs[id.to_u64()].kind != KIND_ORDINARY { return .None }
     if depth == 0u32 && inks {
+        if page_items(vm, page_own(vm, id, vm.page.tree.stops)) is .Some(list) { return .Some(stage.Value.Ramp(page_ramp(vm, id, list))) }
         let via: Slot = page_own(vm, id, vm.page.tree.via)
         return .Some(stage.Value.Blend(stage.Blend {
             from: page_ink_of(vm, id, vm.page.tree.from), via: if val_is_str(via) { .Some(page_ink_of(vm, id, vm.page.tree.via)) } else { .None },
@@ -367,7 +378,7 @@ priv fn page_value(vm: Vm, name: stage.Name, v: Slot, depth: u32) -> Option<stag
     if depth == 0u32 && name == stage.Name.Shadow {
         return .Some(stage.Value.Shadow(stage.Shadow {
             x: page_num_of(vm, id, vm.page.tree.x, 0.0), y: page_num_of(vm, id, vm.page.tree.y, 0.0), blur: page_num_of(vm, id, vm.page.tree.blur, 0.0),
-            spread: page_num_of(vm, id, vm.page.tree.spread, 0.0), color: page_ink_of(vm, id, vm.page.tree.color),
+            spread: page_num_of(vm, id, vm.page.tree.spread, 0.0), color: page_ink_of(vm, id, vm.page.tree.color), inner: ops_truthy(vm, page_own(vm, id, vm.page.tree.inner)),
         }))
     }
     if depth == 0u32 && (name == stage.Name.Hover || name == stage.Name.Press || name == stage.Name.Skin) { return .Some(stage.Value.Look(page_props(vm, id))) }
@@ -377,6 +388,22 @@ priv fn page_value(vm: Vm, name: stage.Name, v: Slot, depth: u32) -> Option<stag
         if page_value(vm, stage.Name.Do, pr.val, depth + 1u32) is .Some(x) { fields.push(stage.Field { name: str_get_utf8(vm.strs, pr.key), value: move x }) }
     }
     .Some(stage.Value.Fields(move fields))
+}
+
+priv fn page_ramp(vm: Vm, id: u32, list: u64) -> stage.Ramp {
+    let stops: Vec<stage.Stop> = []
+    for s in vm.heap.arrays[list] {
+        let .Some(two) = page_items(vm, s) else { continue }
+        let ink: Slot = if vm.heap.arrays[two].len() > 0u64 { vm.heap.arrays[two][0u64] } else { SLOT_UNDEF }
+        let at: Slot = if vm.heap.arrays[two].len() > 1u64 { vm.heap.arrays[two][1u64] } else { SLOT_UNDEF }
+        stops.push(stage.Stop { ink: if val_is_str(ink) { page_ink(str_get_utf8(vm.strs, val_as_id(ink))) } else { 0u32 }, at: if val_is_num(at) { val_as_num(at).to_f32() } else { 0.0 } })
+    }
+    let (x, y): (f32, f32) = (0.5, 0.5)
+    if page_items(vm, page_own(vm, id, vm.page.tree.at)) is .Some(p) {
+        if vm.heap.arrays[p].len() > 0u64 && val_is_num(vm.heap.arrays[p][0u64]) { x = val_as_num(vm.heap.arrays[p][0u64]).to_f32() }
+        if vm.heap.arrays[p].len() > 1u64 && val_is_num(vm.heap.arrays[p][1u64]) { y = val_as_num(vm.heap.arrays[p][1u64]).to_f32() }
+    }
+    stage.Ramp { stops: move stops, angle: page_num_of(vm, id, vm.page.tree.angle, 180.0).to_f32(), x: x, y: y, round: page_num_of(vm, id, vm.page.tree.round, 0.0).to_f32() }
 }
 
 priv fn page_num_of(vm: Vm, id: u32, key: u32, or: f64) -> f64 {

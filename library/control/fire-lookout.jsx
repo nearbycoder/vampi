@@ -3,10 +3,17 @@ export const page = { title: 'Fire lookout', icon: 'flame', about: 'Two towers s
   fonts: { body: 'geo', title: 'type' }, sizes: { sm: 13, md: 15, xl: 23 }, radius: { control: 3, card: 3 } } }
 const TOWERS = [['Bald Knob', 14, 20], ['Cedar Rim', 84, 32]], W = 100, H = 74, BASE = [48, 66], rnd = n => { const x = Math.sin(n * 53.9 + 6.1) * 43758.5453; return x - Math.floor(x) }
 const FIRES = [[57, 49], [30, 52], [66, 18], [40, 12], [76, 60], [20, 38]], deg = (a, b) => (Math.atan2(b[0] - a[0], a[1] - b[1]) * 180 / Math.PI + 360) % 360
-const HILLS = [[620, 14, 20, 240], [560, 86, 30, 330], [420, 46, 30, 150], [300, 28, 64, 200]], height = (x, y) => HILLS.reduce((a, [m, p, q, r]) => a + m * Math.exp(-((x - p) ** 2 + (y - q) ** 2) / r), 0)
-// Contour lines, one path for each height.
-const contour = level => { const g = 2, out = []; for (let y = 0; y < H; y += g) for (let x = 0; x < W; x += g) { const c = [[x, y], [x + g, y], [x + g, y + g], [x, y + g]], v = c.map(p => height(p[0], p[1]) - level), cut = []; for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; if (v[i] * v[j] < 0) { const k = v[i] / (v[i] - v[j]); cut.push([c[i][0] + (c[j][0] - c[i][0]) * k, c[i][1] + (c[j][1] - c[i][1]) * k]) } } if (cut.length === 2) out.push(`M${cut[0][0].toFixed(1)} ${cut[0][1].toFixed(1)}L${cut[1][0].toFixed(1)} ${cut[1][1].toFixed(1)}`) } return out.join('') }
-const LINES = [100, 200, 300, 400, 500].map(contour)
+const HILLS = [[620, 14, 20, 240], [560, 86, 30, 330], [420, 46, 30, 150], [300, 28, 64, 200]], height = (x, y) => { let a = 0; for (const h of HILLS) { const p = x - h[1], q = y - h[2]; a += h[0] * Math.exp(-(p * p + q * q) / h[3]) } return a }
+// Contour lines, one path for each height, from a grid of heights two units wide.
+const LEVELS = [100, 200, 300, 400, 500], LINES = (() => {
+  const g = 2, land = Array.from({ length: H / g + 1 }, (_, j) => Array.from({ length: W / g + 1 }, (_, i) => height(i * g, j * g))), out = LEVELS.map(() => [])
+  for (let j = 0; j < H / g; j++) for (let i = 0; i < W / g; i++) { const a = land[j][i], b = land[j][i + 1], c = land[j + 1][i + 1], d = land[j + 1][i], low = Math.min(a, b, c, d), high = Math.max(a, b, c, d), x = i * g, y = j * g
+    for (let k = 0; k < LEVELS.length; k++) { const z = LEVELS[k]; if (z <= low) continue; if (z >= high) break
+      const cut = [], at = (u, v) => `${u.toFixed(1)} ${v.toFixed(1)}`
+      if ((a - z) * (b - z) < 0) cut.push(at(x + g * (a - z) / (a - b), y)); if ((b - z) * (c - z) < 0) cut.push(at(x + g, y + g * (b - z) / (b - c)))
+      if ((c - z) * (d - z) < 0) cut.push(at(x + g - g * (c - z) / (c - d), y + g)); if ((d - z) * (a - z) < 0) cut.push(at(x, y + g - g * (d - z) / (d - a)))
+      if (cut.length === 2) out[k].push(`M${cut[0]}L${cut[1]}`) } }
+  return out.map(l => l.join('')) })()
 const cross = (a, b) => { const r = d => d * Math.PI / 180, [x1, y1] = [TOWERS[0][1], TOWERS[0][2]], [x2, y2] = [TOWERS[1][1], TOWERS[1][2]], d1 = [Math.sin(r(a)), -Math.cos(r(a))], d2 = [Math.sin(r(b)), -Math.cos(r(b))], k = d1[0] * d2[1] - d1[1] * d2[0]; if (Math.abs(k) < 0.02) return null; const t = ((x2 - x1) * d2[1] - (y2 - y1) * d2[0]) / k, u = ((x2 - x1) * d1[1] - (y2 - y1) * d1[0]) / k; return t > 0 && u > 0 ? [x1 + d1[0] * t, y1 + d1[1] * t] : null }
 const FIRST = { t: 0, no: 0, size: 3, crews: [], out: [] }
 const step = s => { const t = s.t + 1, fire = FIRES[s.no % 6]; let { size, out, no } = s; const crews = s.crews.map(c => { const d = Math.hypot(c.to[0] - c.at[0], c.to[1] - c.at[1]); return d < 1.2 ? { ...c, at: c.to, there: true } : { ...c, at: c.at.map((v, i) => v + (c.to[i] - v) / d * 1.2) } }), near = crews.filter(c => c.there && Math.hypot(c.at[0] - fire[0], c.at[1] - fire[1]) < 5).length

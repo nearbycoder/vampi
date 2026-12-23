@@ -24,7 +24,7 @@ export default function PipeTable() {
   const [as, setAs] = useSaved('as', 'Aligned')
   const [at, setAt] = useState(null)
   const [paste, setPaste] = useState(null)
-  const cols = t.heads.length, out = as === 'HTML' ? html(t) : mark(t, as === 'Tight'), W = n ? Math.max(362, cols * 118 + 44) : undefined, swap = (l, a, b) => l.map((x, i) => i === a ? l[b] : i === b ? l[a] : x)
+  const cols = t.heads.length, out = as === 'HTML' ? html(t) : mark(t, as === 'Tight'), W = n ? Math.max(362, cols * 152 + 44) : undefined, swap = (l, a, b) => l.map((x, i) => i === a ? l[b] : i === b ? l[a] : x)
   const each = f => setT({ heads: f(t.heads, ''), sides: f(t.sides, 'left'), rows: t.rows.map(r => f(r, '')) }), moveCol = d => { if (t.heads[at + d] !== undefined) { each(l => swap(l, at, at + d)); setAt(at + d) } }
   const sort = () => { const up = t.rows.toSorted((a, b) => a[at].localeCompare(b[at], undefined, { numeric: true })); setT({ ...t, rows: JSON.stringify(up) === JSON.stringify(t.rows) ? up.toReversed() : up }) }
   const cell = (r, k, v) => setT({ ...t, rows: t.rows.map((x, i) => i === r ? x.map((c, j) => j === k ? v : c) : x) }), got = paste !== null && read(paste)

@@ -47,7 +47,7 @@ export default function BeeFrames() {
           <Text size="lg" color="muted">{honey.toFixed(1)} kg of honey, {brood.toFixed(1)} frames of brood. {honey < winter ? `${(winter - honey).toFixed(1)} kg short for winter.` : 'Enough for winter.'}</Text>
           <Row wrap gap={8}>{WHAT.map(([l, c], i) => <Row key={l} gap={8} pad={[12, 9]} radius={5} bg={tool === i ? 'raised' : undefined} border={tool === i ? 'accent' : 'line'} onPress={() => setTool(i)} label={`Paint ${l.toLowerCase()}`}><Col w={14} h={14} radius={7} bg={c} />
             <Text weight={tool === i ? 700 : 400}>{l}</Text></Row>)}</Row>
-          <Row w="fill"><Text grow>Saw the queen</Text><Switch value={h.queen} label="Saw the queen" onChange={queen => put({ queen })} /></Row>
+          <Row w="fill"><Text grow>Saw the queen</Text><Switch checked={h.queen} label="Saw the queen" onChange={queen => put({ queen })} /></Row>
           <Row w="fill"><Text grow>They were</Text><Select value={h.temper} options={['Calm', 'Restless', 'Angry']} onChange={temper => put({ temper })} /></Row>
           <Entry value={h.note} onChange={note => put({ note })} placeholder="Write a note" label="Note" lines={2} w="fill" />
         </Col>

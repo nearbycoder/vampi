@@ -22,8 +22,6 @@ priv enum Way {
     Made
     /// The newest changes.
     Recent
-    /// The library, whose rows are made as they are asked for.
-    Shelf
     /// What a trusted button says.
     Words { action: std.json.Value }
 }
@@ -35,8 +33,8 @@ pub struct View {
     name: str, who: Who, query: crypt.Query, way: Way
     /// Kinds that change it.
     from: Vec<str>
-    /// The rows as they were last told, unless it is long. Then `spots` say which there are, or `picks` for the library.
-    rows: Vec<std.json.Value> = [], spots: Vec<crypt.Spot> = [], picks: Vec<u64> = [], kept: Map<str, str> = Map.new()
+    /// The rows as they were last told, unless it is long. Then `spots` say which there are.
+    rows: Vec<std.json.Value> = [], spots: Vec<crypt.Spot> = []
     /// The rows of an [[Way.Recent]] before the query picks from them.
     recent: Vec<Recent> = []
     /// The place of each record of an [[Way.Every]].
@@ -65,7 +63,6 @@ priv fn view_of(name: str, who: Who, raw: std.json.Value) -> View fails { Refuse
     if from is .Some(list) {
         kinds = list.clone()
         way = .Made
-        if q.kind == "library" && q.sort.len() == 0 && q.limit == 0 && (q.where.len() == 0 || (q.where.len() == 1 && q.where[0].0 == "topic" && q.where[0].1.len() == 1)) { way = .Shelf }
         if q.kind == "changes" && values_of(q, "chat").len() == 0 { way = .Recent; kinds = ["journal"] }
     } else if q.kind == "chats" {
         kinds.push("pages")
@@ -149,26 +146,11 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
             if was_partial && !v.partial { v.log.push(Turned { ver: v.ver + 1, ops: "", count: v.count }); v.ver += 1 }
         }
         .Recent => { v.recent = changes([], [])?; v.pick_recent() }
-        .Shelf => {
-            let topic = if v.query.where.len() > 0 { veins.show(v.query.where[0].1[0]) } else { "" }
-            let kept = kept_apps()?
-            if first { v.picks = Shelf.apps(v.query.find, topic) } else if kept.len() + v.kept.len() > 0 {
-                // Only which of them are kept can have changed.
-                let ops: Vec<std.json.Value> = []
-                for path in kept.keys() { if v.kept.lookup(path) != kept.lookup(path) { ops.push(kept_op(path, kept.lookup(path))) } }
-                for path in v.kept.keys() { if !kept.contains(path) { ops.push(kept_op(path, .None)) } }
-                v.kept = kept
-                return v.turned(ops, false)
-            }
-            v.kept = kept
-            v.count = v.picks.len()
-            v.long = v.count > LONG
-        }
         .Words { action } => { v.rows = [words_row(action)?]; v.count = 1 }
     }
     if first || was_long || v.long {
         // A long answer that was made anew is told from its start.
-        if first || v.way is .Shelf || !v.puts(was, was_long) { v.turned([], true) }
+        if first || !v.puts(was, was_long) { v.turned([], true) }
         return
     }
     let ops = pulse.diff(was, v.rows)
@@ -361,10 +343,6 @@ pub fn View.touch(mut v: View, kind: str, id: str) {
 
 /// The rows from place `from` to `to`.
 pub fn View.piece(v: View, from: u64, to: u64) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    if v.way is .Shelf {
-        let end = std.num.min(to, v.picks.len())
-        return [app_row(it, v.kept) for i in from..std.num.max(from, end) if Shelf.app(v.picks[i]) is .Some(it)]
-    }
     if v.rows.len() > 0 { return v.rows.slice(std.num.min(from, v.rows.len()), std.num.min(to, v.rows.len())) }
     rows_at(v.query.kind, v.spots.slice(std.num.min(from, v.spots.len()), std.num.min(to, v.spots.len())))?
 }

@@ -1,6 +1,6 @@
 // A sea chart on the table: places are marks along a course, pages are islands with their depths, and magenta says what matters.
-import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -19,6 +19,8 @@ export const style = {
   radius: { control: 3, card: 2, pill: 99 }, control: { h: 36, touch: 46, pad: 16 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 1,
   shadow: { card: null, pop: { y: 12, blur: 34, color: '#1c2a3550' } }, chart: ['#9a1266', '#2c6f86', '#b98a2c', '#1c2a35', '#7db0bd', '#6c7a4a'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const INK = '#1c2a35', LAND = '#f3e4b5', DRY = '#fbf4dd', DEEP = '#e4eff0', MID = '#cde2e6', SHOAL = '#add0d9', DEPTH = '#2f5462', COURSE = '#9a1266', PALE = '#fffaf0'
 const noise = (seed, i) => { const x = Math.sin(seed * 91.7 + i * 47.3) * 437.58; return x - Math.floor(x) }
 // The shore of an island, and the same shore further out for each line of equal depth.
@@ -68,11 +70,12 @@ export function SettingGroup({ title, about, action, children, plain }) {
 const reach = i => 24 + Math.round(16 * Math.sin(i * 1.35 + 0.4))
 function Sea({ w, h }) {
   const deep = Array.from({ length: Math.floor(h / 62) }, (_, i) => [w * (0.72 + 0.22 * noise(i, 2)), 34 + i * 62 + 16 * noise(i, 5)])
-  return <Draw x={0} y={0} w={w} h={h}><Rect x={0} y={0} w={w} h={h} fill={DEEP} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 42)} fill={MID} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 18)} fill={SHOAL} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5)} fill={LAND} stroke={INK} strokeW={1.2} /><Path d={[-14, -28, -42].map(o => shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, o)).join('')} stroke="#a58a4a" strokeW={0.8} />{deep.map(([x, y], i) => y < h * 0.72 && <Label key={i} x={x} y={y} size={11} color="#41707d">{String(Math.round(4 + noise(i, 9) * 38))}</Label>)}</Draw>
+  return <Draw x={0} y={0} w={w} h={h}><Rect x={0} y={0} w={w} h={h} fill={DEEP} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 42)} fill={MID} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 18)} fill={SHOAL} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5)} fill={LAND} stroke={INK} strokeW={1.2} /><Path d={[-14, -28, -42].map(o => shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, o)).join('')} stroke="#a58a4a" strokeW={0.8} />{deep.map(([x, y], i) => y < h * 0.72 && <Label key={i} x={Math.min(x, w - up(20))} y={y} size={up(11)} color="#41707d">{String(Math.round(4 + noise(i, 9) * 38))}</Label>)}</Draw>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, t = 6, slim = frame.slim, side = slim ? 82 : 244, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - t * 2 - side - dock
-  const all = [{ id: 'home', title: 'Home' }, { id: 'library', title: 'Library' }, { id: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, title: p.title, mark: p.broken && 'bad' })), { id: 'styles', title: 'Styles' }, { id: 'settings', title: 'Settings' }], h = Math.max(32, Math.min(50, Math.floor((H - 190) / all.length))), now = all.findIndex(p => p.id === frame.at), at = i => `${reach(i)} ${h * (i + 0.5)}`
+  const all = [{ id: 'home', title: 'Home' }, { id: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, title: p.title, mark: p.broken && 'bad' })), { id: 'styles', title: 'Styles' }, { id: 'settings', title: 'Settings' }], h = Math.max(32, Math.min(50, Math.floor((H - 190) / all.length))), now = all.findIndex(p => p.id === frame.at), at = i => `${reach(i)} ${h * (i + 0.5)}`
   const tool = (icon, label, go) => <Stack w={slim ? 50 : 44} h={slim ? 34 : 40} align="center" justify="center" hover={{ bg: 'raised' }} label={label} tip={label} onPress={go}><Icon name={icon} size={17} stroke={1.6} /></Stack>
   return (
     <Stack w="fill" h="fill" bg="bg">
@@ -113,8 +116,8 @@ function Chart({ pages, w }) {
   const place = i => { const r = Math.floor(i / cols), c = r % 2 ? cols - 1 - i % cols : i % cols; return [cw * (c + 0.5), rh * (r + 0.5) + 17 + (c % 2 ? 14 : -10)] }, spots = some.map((p, i) => ({ p, i, x: place(i)[0], y: place(i)[1] })), rx = cw * 0.4, ry = rh * 0.33, lands = out => spots.map(s => shore(s.x, s.y, rx, ry, s.i + 2, out)).join('')
   return (
     <Stack w={w} h={h} clip>
-      <Draw x={0} y={0} w={w} h={h}><Rect x={0} y={0} w={w} h={h} fill={DEEP} /><Path d={Array.from({ length: cols }, (_, i) => `M${cw * (i + 1)} 0V${h}`).join('') + Array.from({ length: rows }, (_, i) => `M0 ${rh * (i + 1) + 17}H${w}`).join('')} stroke="#9dbcc4" strokeW={0.7} /><Path d={lands(24)} fill={MID} /><Path d={lands(11)} fill={SHOAL} /><Path d={'M' + spots.map(s => `${s.x} ${s.y}`).join('L')} stroke={COURSE} strokeW={1.6} dash={[8, 6]} /><Path d={lands(0)} fill={LAND} stroke={INK} strokeW={1.3} /><Path d={lands(-9)} stroke="#b59a58" strokeW={0.7} />{Array.from({ length: cols * rows * 2 }, (_, i) => { const x = cw * ((i % (cols * 2)) / 2 + 0.03 + 0.05 * noise(i, 1)) + 10, y = 26 + rh * Math.floor(i / (cols * 2)) + (i % 2 ? rh - 10 : 0) + 7 * noise(i, 4); return <Label key={i} x={x} y={y} size={11} color={DEPTH}>{String(Math.round(6 + noise(i, 7) * 46))}</Label> })}</Draw>
-      {spots.map(({ p, x, y }) => <Col key={p.id} x={x - rx * 0.86} y={y - ry} w={rx * 1.72} h={ry * 2} gap={3} align="center" justify="center" radius={40} hover={{ bg: '#fffdf080' }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}><Icon name={p.icon ?? 'file'} size={17} stroke={1.5} color={COURSE} /><Name size={phone ? 15 : 18} align="center" lines={2} color={INK}>{p.title}</Name><Text size={12} color={INK}>{ago(p.opened_ms)}</Text></Col>)}
+      <Draw x={0} y={0} w={w} h={h}><Rect x={0} y={0} w={w} h={h} fill={DEEP} /><Path d={Array.from({ length: cols }, (_, i) => `M${cw * (i + 1)} 0V${h}`).join('') + Array.from({ length: rows }, (_, i) => `M0 ${rh * (i + 1) + 17}H${w}`).join('')} stroke="#9dbcc4" strokeW={0.7} /><Path d={lands(24)} fill={MID} /><Path d={lands(11)} fill={SHOAL} /><Path d={'M' + spots.map(s => `${s.x} ${s.y}`).join('L')} stroke={COURSE} strokeW={1.6} dash={[8, 6]} /><Path d={lands(0)} fill={LAND} stroke={INK} strokeW={1.3} /><Path d={lands(-9)} stroke="#b59a58" strokeW={0.7} />{Array.from({ length: cols * rows * 2 }, (_, i) => { const x = cw * ((i % (cols * 2)) / 2 + 0.03 + 0.05 * noise(i, 1)) + 10, y = 26 + rh * Math.floor(i / (cols * 2)) + (i % 2 ? rh - 10 : 0) + 7 * noise(i, 4); return <Label key={i} x={x} y={y} size={up(11)} color={DEPTH}>{String(Math.round(6 + noise(i, 7) * 46))}</Label> })}</Draw>
+      {spots.map(({ p, x, y }) => <Col key={p.id} x={x - rx * 0.86} y={y - ry} w={rx * 1.72} h={ry * 2} gap={3} align="center" justify="center" radius={40} hover={{ bg: '#fffdf080' }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}><Icon name={p.icon ?? 'file'} size={17} stroke={1.5} color={COURSE} /><Name size={phone ? 15 : 18} align="center" lines={2} color={INK}>{p.title}</Name><Text size="xs" color={INK}>{ago(p.opened_ms)}</Text></Col>)}
       <Neat w={w} h={h} step={phone ? 32 : 38} />
     </Stack>
   )
@@ -125,6 +128,7 @@ export function Home() {
     <Col w="fill" align="center" pad={[phone ? 24 : 36, pad, 60, pad]}><Col w={w} gap={phone ? 28 : 36}>
       <Row w="fill" gap={40}><Col grow gap={phone ? 16 : 20}><Name size={phone ? 35 : 52} leading={1.04} track={-0.6}>What do you want to make?</Name>
         {able ? <Col w="fill" pad={4} border="text" radius={2} bg="surface"><Row w="fill" gap={12} pad={[10, 10, 10, 16]} align="end" border="line"><Col grow pad={[0, 5]}><Entry w="fill" lines={2} focus={!phone} size={phone ? 16 : 17} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /></Col><Button kind="primary" size="lg" onPress={send}>Ask</Button></Row></Col> : <SetUp agents={agents} />}</Col>{w > 760 && <Rose size={190} />}</Row>
+      {!pages.length && <Start onPick={able && setWords} w={w} />}
       {pages.length > 0 && <Chart pages={pages} w={w} />}
       <Row w="fill" gap={36} align="start" wrap={!split}>
         {(asks.length > 0 || trouble.length > 0) && <Col grow minW={280}><Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length}`}</Button>}>{asks[0] && <Card border="accent"><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section></Col>}

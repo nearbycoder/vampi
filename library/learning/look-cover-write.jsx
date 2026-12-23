@@ -59,7 +59,7 @@ export default function SpellingBook() {
           ))}
           <Row w="fill" h={ROW} gap={10}>
             <Entry w={screen.narrow ? 130 : 250} value={adding} onChange={setAdding} onEnter={add} font="hand" size={30} placeholder="new word" label="New word" />
-            <Entry grow value={hint} onChange={setHint} onEnter={add} font="hand" size={26} placeholder="a way to remember it" label="A way to remember it" />
+            <Entry grow value={hint} onChange={setHint} onEnter={add} font="hand" size={26} placeholder="a hint" label="A way to remember it" />
             <Button size="sm" icon="plus" label="Add the word" onPress={add} />
           </Row>
         </Col>

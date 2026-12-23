@@ -1,6 +1,7 @@
 // A terminal. What is typed on the left drives everything; the page stands in the pane beside it.
+import { SITE } from 'screens/paste'
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { commandsOf, score } from 'screens/search'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -18,9 +19,11 @@ export const style = {
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 26, touch: 44, pad: 8 }, card: { bg: 'surface', border: 'line', pad: 12, shadow: null },
   shadow: { card: null, pop: null }, chart: ['accent', '#b9d873', '#ff9477', '#8fc7c0', '#fff0b8', '#c99be0'], motion: 'none',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 
-const PLACES = { home: 'home', library: 'library', styles: 'styles', settings: 'settings', questions: 'questions', environments: 'environments' }
-const HELP = [['ls', 'pages'], ['open NAME', 'a page, by its name or number'], ['find WORDS', 'look through everything'], ['ask WORDS', 'a new chat with an agent'], ['change WORDS', 'change the page on screen'], ['chats', 'chats; chat NAME opens one'], ['library', 'apps to keep'], ['styles', 'how it looks'], ['settings', 'agents, integrations, safety'], ['questions', 'what waits for you'], ['side', 'chat beside the page'], ['env', 'other machines'], ['menu', 'rename, versions, delete'], ['undo', 'take back the last change'], ['clear', 'empty this pane']]
+const PLACES = { home: 'home', styles: 'styles', settings: 'settings', questions: 'questions', environments: 'environments' }
+const HELP = [['ls', 'pages'], ['open NAME', 'a page, by its name or number'], ['find WORDS', 'look through everything'], ['ask WORDS', 'a new chat with an agent'], ['change WORDS', 'change the page on screen'], ['chats', 'chats; chat NAME opens one'], ['paste', 'add a page or style that was copied'], ['copy', 'copy this page, to pass it on'], ['styles', 'how it looks'], ['settings', 'agents, integrations, safety'], ['questions', 'what waits for you'], ['side', 'chat beside the page'], ['env', 'other machines'], ['menu', 'rename, versions, delete'], ['undo', 'take back the last change'], ['clear', 'empty this pane']]
 
 // What a line of words means. It gives the lines to print; what a line does when it is pressed is a command too.
 function run(line, { frame, pages, chats, styles, sections }) {
@@ -29,13 +32,14 @@ function run(line, { frame, pages, chats, styles, sections }) {
   const rows = (list, cmd, note) => list.map((x, i) => ({ n: i + 1, text: x.title || 'New chat', note: note(x), cmd: `${cmd} ${x.id}` })), said = text => [{ text }]
   const open = p => { frame.go(p.id); return said(`opened ${p.title}`) }
   if (to === 'help' || to === '?') return HELP.map(([a, b]) => ({ text: a, note: b, cmd: a.includes(' ') ? undefined : a }))
-  if (to === 'ls' || to === 'pages') return pages.length ? rows(pages, 'open', p => p.about) : said('no pages yet. Try: library, or ask for one')
+  if (to === 'ls' || to === 'pages') return pages.length ? rows(pages, 'open', p => p.about) : said('no pages yet. Ask for one, or paste one')
   if (to === 'open' || to === 'cd') { const p = pages.get(what) ?? pick(pages, what); if (p) return open(p); if (PLACES[what]) { frame.go(what); return said(`opened ${what}`) } return [{ text: `no page is called "${what}"`, bad: true }, { text: 'ls', note: 'shows them', cmd: 'ls' }] }
   if (to === 'chats') return rows(chats.slice(0, 12), 'chat', c => (c.waits ? 'needs you' : c.status === 'running' ? 'working' : ago(c.at_ms)))
   if (to === 'chat') { if (!what || what === 'new') { frame.newChat(); return said('a new chat') } const c = chats.get(what) ?? pick(chats, what); if (!c) return [{ text: `no chat is called "${what}"`, bad: true }]; frame.openChat(c.id); return said(`opened the chat ${c.title}`) }
   if (to === 'ask' && what) { app.ask(what); frame.go('chat', {}); return said('asked in a new chat') }
   if (to === 'change' || to === 'edit') { if (what) app.ask(what, { page: frame.at, quiet: true }); frame.setBar(true); return said(what ? `asked for a change of ${frame.title}` : 'say what should change, at the foot of the page') }
-  if (to === 'library' && what) { frame.go('library', { q: what }); return said(`the library, for "${what}"`) }
+  if (to === 'paste') { app.do('paste'); return said('looking at the clipboard') } if (to === 'copy') { app.do('copy_out', { page: frame.at }); return said(`copying ${frame.title}`) }
+  if (to === 'website') { app.link(SITE); return said('opened the website') }
   if ((to === 'style' || to === 'styles') && what) { const s = styles.get(what) ?? pick(styles, what); if (!s) return [{ text: `no style is called "${what}"`, bad: true }]; app.do('try_style', { style: s.id }); return said(`trying ${s.title}. Keep it, or go back, below the page`) }
   if (to === 'settings' && what) { const s = sections.find(x => x.startsWith(what.toLowerCase())); frame.go('settings', { section: s ?? '' }); return said(`settings ${s ?? ''}`) }
   if (PLACES[to]) { frame.go(to); return said(`opened ${to}`) }
@@ -57,21 +61,21 @@ function useTerminal(frame) {
   const enter = text => { const cmd = text.trim(); if (!cmd) return; setLine(''); setBack(-1); if (cmd === 'clear') { setLog([]); return } setLog([...log.slice(-14), { in: cmd, at: frame.at, out: run(cmd, { frame, pages, chats, styles, sections: ['agents', 'integrations', 'automations', 'safety', 'look', 'devices', 'data', 'about'] }) }]) }
   const step = by => { if (!past.length || (line && back < 0)) return; const i = Math.max(-1, Math.min(past.length - 1, back + by)); setBack(i); setLine(i < 0 ? '' : past[i]) }
   const words = line.trim().toLowerCase(), first = words.split(' ')[0], rest = words.slice(first.length).trim()
-  const guess = !words ? ['ls', 'chats', 'library', 'change', 'undo'] : [...(['open', 'cd'].includes(first) ? pages.filter(p => p.title.toLowerCase().includes(rest)).map(p => `open ${p.title}`) : first === 'chat' ? chats.filter(c => (c.title ?? '').toLowerCase().includes(rest)).map(c => `chat ${c.title}`) : ['style', 'styles'].includes(first) ? styles.filter(s => s.title.toLowerCase().includes(rest)).map(s => `style ${s.title}`) : HELP.map(h => h[0].split(' ')[0]).filter(h => h.startsWith(words) && h !== words))].slice(0, 5)
+  const guess = !words ? ['ls', 'chats', 'paste', 'change', 'undo'] : [...(['open', 'cd'].includes(first) ? pages.filter(p => p.title.toLowerCase().includes(rest)).map(p => `open ${p.title}`) : first === 'chat' ? chats.filter(c => (c.title ?? '').toLowerCase().includes(rest)).map(c => `chat ${c.title}`) : ['style', 'styles'].includes(first) ? styles.filter(s => s.title.toLowerCase().includes(rest)).map(s => `style ${s.title}`) : HELP.map(h => h[0].split(' ')[0]).filter(h => h.startsWith(words) && h !== words))].slice(0, 5)
   return { log, line, setLine, enter, step, guess, pages, waits, busy, asks }
 }
 
 function Line({ t, l }) {
   return (
     <Row w="fill" minH={screen.narrow ? 34 : 20} gap={10} align="start" hover={l.cmd ? { bg: 'raised' } : undefined} label={l.cmd ? l.text : undefined} onPress={l.cmd ? () => t.enter(l.cmd) : undefined}>
-      {l.n && <Text size={13} color="muted" w={20} align="end">{l.n}</Text>}<Text size={13} color={l.bad ? 'bad' : 'text'} w={l.note ? 132 : undefined} lines={1}>{l.text}</Text>{l.note && <Text size={13} color="muted" grow lines={2}>{l.note}</Text>}
+      {l.n && <Text size="md" color="muted" w={20} align="end">{l.n}</Text>}<Text size="md" color={l.bad ? 'bad' : 'text'} w={l.note ? 132 : undefined} lines={1}>{l.text}</Text>{l.note && <Text size="md" color="muted" grow lines={2}>{l.note}</Text>}
     </Row>
   )
 }
 function Scrollback({ t, here }) {
   return (
     <Scroll w="fill" h="fill" stick="end" gap={12} pad={[10, 12]}>
-      {t.log.map((l, i) => <Col key={i} w="fill" gap={1}><Text size={13} weight={700}><Text color="good">{here}</Text>{' $ ' + l.in}</Text>{l.out.map((o, k) => <Line key={k} t={t} l={o} />)}</Col>)}
+      {t.log.map((l, i) => <Col key={i} w="fill" gap={1}><Text size="md" weight={700}><Text color="good">{here}</Text>{' $ ' + l.in}</Text>{l.out.map((o, k) => <Line key={k} t={t} l={o} />)}</Col>)}
     </Scroll>
   )
 }
@@ -79,19 +83,20 @@ function CommandLine({ t, frame, here, focus }) {
   useKey('up', () => t.step(1)); useKey('down', () => t.step(-1))
   return (
     <Col w="fill" gap={0} border="line" borders="t">
-      <Row w="fill" h={screen.narrow ? 40 : 28} gap={screen.narrow ? 4 : 14} pad={[12, 0]}>{t.guess.map(g => <Row key={g} h="fill" pad={[screen.narrow ? 8 : 0, 0]} label={g} hover={{ bg: 'raised' }} onPress={() => (['change'].includes(g) ? t.setLine(g + ' ') : t.enter(g))}><Text size={13} color="muted" underline lines={1}>{g}</Text></Row>)}</Row>
-      <Row w="fill" h={screen.narrow ? 48 : 38} gap={8} pad={[12, 0]} bg="raised">{here && <Text size={screen.narrow ? 15 : 13} weight={700} color="good" lines={1}>{here}</Text>}<Text size={screen.narrow ? 15 : 13} weight={700}>$</Text><Entry grow focus={focus} size={screen.narrow ? 16 : 13} label="Command" placeholder={screen.narrow ? 'a command, or any words' : 'a command, a name, or any words'} value={t.line} onChange={t.setLine} onEnter={t.enter} /></Row>
+      <Row w="fill" h={screen.narrow ? 40 : 28} gap={screen.narrow ? 4 : 14} pad={[12, 0]}>{t.guess.map(g => <Row key={g} h="fill" pad={[screen.narrow ? 8 : 0, 0]} label={g} hover={{ bg: 'raised' }} onPress={() => (['change'].includes(g) ? t.setLine(g + ' ') : t.enter(g))}><Text size="md" color="muted" underline lines={1}>{g}</Text></Row>)}</Row>
+      <Row w="fill" h={screen.narrow ? 48 : 38} gap={8} pad={[12, 0]} bg="raised">{here && <Text size={up(screen.narrow ? 15 : 13)} weight={700} color="good" lines={1}>{here}</Text>}<Text size={up(screen.narrow ? 15 : 13)} weight={700}>$</Text><Entry grow focus={focus} size={screen.narrow ? 16 : 13} label="Command" placeholder={here?.length > 8 ? 'a command, any words' : screen.narrow ? 'a command, or any words' : 'a command, a name, or any words'} value={t.line} onChange={t.setLine} onEnter={t.enter} /></Row>
     </Col>
   )
 }
 // A pane with its name set into its upper line.
 function Pane({ title, end, on, children, ...rest }) {
-  return <Col gap={0} border={on ? 'accent' : 'line'} {...rest}><Row w="fill" h={26} pad={[10, 0]} gap={8} bg={on ? 'accent' : 'raised'}><Row grow>{typeof title === 'string' ? <Text size={13} weight={700} lines={1} color={on ? 'onAccent' : 'text'}>{title}</Text> : title}</Row>{end}</Row>{children}</Col>
+  return <Col gap={0} border={on ? 'accent' : 'line'} {...rest}><Row w="fill" h={26} pad={[10, 0]} gap={8} bg={on ? 'accent' : 'raised'}><Row grow>{typeof title === 'string' ? <Text size="md" weight={700} lines={1} color={on ? 'onAccent' : 'text'}>{title}</Text> : title}</Row>{end}</Row>{children}</Col>
 }
-const Cap = ({ children, label, on, onPress }) => <Row h={26} pad={[8, 0]} hover={{ bg: on ? '#00000022' : 'line' }} label={label ?? children} onPress={onPress}><Text size={13} weight={700} lines={1} color={on ? 'onAccent' : 'text'}>{children}</Text></Row>
-const where = frame => `~/${frame.at.replace(/^apps\//, 'library/')}`
+const Cap = ({ children, label, on, onPress }) => <Row h={26} pad={[8, 0]} hover={{ bg: on ? '#00000022' : 'line' }} label={label ?? children} onPress={onPress}><Text size="md" weight={700} lines={1} color={on ? 'onAccent' : 'text'}>{children}</Text></Row>
+const where = frame => `~/${frame.at}`
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the command pane` }])
   const t = useTerminal(frame), here = useRecord('session', 'this'), W = screen.width, side = frame.slim ? 0 : Math.round(Math.min(460, W * 0.33)), dock = frame.docked && frame.roomy ? 400 : 0, name = (here?.env_name ?? 'vampi').toLowerCase(), at = useNow(20000)
   const wide = W - 16 - (side ? side + 8 : 0) - (dock ? dock + 8 : 0)
   return (
@@ -108,12 +113,12 @@ export function WideFrame({ frame }) {
       </Row>
       {side === 0 && <Col w="fill" border="line"><CommandLine t={t} frame={frame} here={where(frame)} /></Col>}
       <Row w="fill" h={26} gap={0} bg="raised">
-        <Stack w="hug"><Row h={26} pad={[10, 0]} bg="good" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Text size={13} weight={700} color="onAccent">{name + (here && here.link !== 'online' ? ` (${here.link})` : '')}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
-        {['home', 'library', 'styles', 'settings', 'chat'].map(id => <Row key={id} h={26} pad={[10, 0]} hover={{ bg: 'line' }} label={id} onPress={() => frame.go(id)}><Text size={13} weight={frame.at === id ? 700 : 400} color={frame.at === id ? 'warn' : 'text'} underline={frame.at === id}>{id}</Text></Row>)}
+        <Stack w="hug"><Row h={26} pad={[10, 0]} bg="good" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Text size="md" weight={700} color="onAccent" lines={1}>{name + (here && here.link !== 'online' ? ` (${here.link})` : '')}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
+        {['home', 'styles', 'settings', 'chat'].map(id => <Row key={id} h={26} pad={[10, 0]} hover={{ bg: 'line' }} label={id} onPress={() => frame.go(id)}><Text size="md" weight={frame.at === id ? 700 : 400} color={frame.at === id ? 'warn' : 'text'} underline={frame.at === id}>{id}</Text></Row>)}
         <Space />
-        {t.busy && <Text size={13} color="muted">an agent is working  </Text>}
-        {t.asks > 0 && <Row h={26} pad={[10, 0]} bg="warn" label="Open questions" onPress={() => frame.go('questions')}><Text size={13} weight={700} color="onAccent">{t.asks === 1 ? '1 question waits' : `${t.asks} questions wait`}</Text></Row>}
-        <Cap label="Search" onPress={() => frame.setOver('search')}>search</Cap><Cap label="Undo the last change" onPress={() => app.do('undo')}>undo</Cap><Text size={13} color="muted">{`  ${clock(at)}  `}</Text>
+        {t.busy && W > up(1040) && <Text size="md" color="muted" lines={1}>an agent is working  </Text>}
+        {t.asks > 0 && <Row h={26} pad={[10, 0]} bg="warn" label="Open questions" onPress={() => frame.go('questions')}><Text size="md" weight={700} color="onAccent">{t.asks === 1 ? '1 question waits' : `${t.asks} questions wait`}</Text></Row>}
+        <Cap label="Search" onPress={() => frame.setOver('search')}>search</Cap><Cap label="Undo the last change" onPress={() => app.do('undo')}>undo</Cap><Text size="md" color="muted" lines={1}>{`  ${clock(at)}  `}</Text>
       </Row>
     </Col>
   )
@@ -124,13 +129,13 @@ export function PhoneFrame({ frame }) {
   return (
     <Col w="fill" h="fill" gap={0}>
       <Row w="fill" h={44} gap={0} bg="accent">
-        <Stack w="hug"><Row h={44} pad={[12, 0]} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={15} weight={700} color="onAccent" lines={1}>{frame.browse ? 'command' : frame.title.toLowerCase()}</Text></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
+        <Stack w="hug"><Row h={44} pad={[12, 0]} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={up(15)} weight={700} color="onAccent" lines={1}>{frame.browse ? 'command' : frame.title.toLowerCase()}</Text></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
         <Space />
-        {t.asks > 0 && <Row h={44} pad={[10, 0]} bg="onAccent" label="Open questions" onPress={() => frame.go('questions')}><Text size={13} weight={700} color="warn">{t.asks} waiting</Text></Row>}
-        <Row h={44} pad={[14, 0]} label={frame.browse ? 'Show the page' : 'Show the command pane'} onPress={() => frame.setBrowse(!frame.browse)}><Text size={15} weight={700} color="onAccent">{frame.browse ? 'page' : 'log'}</Text></Row>
+        {t.asks > 0 && <Row h={44} pad={[10, 0]} bg="onAccent" label="Open questions" onPress={() => frame.go('questions')}><Text size="md" weight={700} color="warn">{t.asks} waiting</Text></Row>}
+        <Row h={44} pad={[14, 0]} label={frame.browse ? 'Show the page' : 'Show the command pane'} onPress={() => frame.setBrowse(!frame.browse)}><Text size={up(15)} weight={700} color="onAccent">{frame.browse ? 'page' : 'log'}</Text></Row>
       </Row>
       {frame.browse ? <>
-        <Stack w="fill"><Row w="fill" h={44} pad={[12, 0]} border="line" borders="b" label="Environments" onPress={() => frame.setOver('environments')}><Text size={13} color="good" weight={700} grow>{(here?.env_name ?? 'vampi').toLowerCase()}</Text><Text size={13} color="muted">{here?.link ?? 'online'}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
+        <Stack w="fill"><Row w="fill" h={44} pad={[12, 0]} border="line" borders="b" label="Environments" onPress={() => frame.setOver('environments')}><Text size="md" color="good" weight={700} grow>{(here?.env_name ?? 'vampi').toLowerCase()}</Text><Text size="md" color="muted">{here?.link ?? 'online'}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
         <Scrollback t={t} here={where(frame)} />
       </> : <><OfflineBar /><PageTrouble page={frame.at} /><Outlet w={screen.width} h="fill" /><TryBar />{frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}</>}
       {!frame.bar && <CommandLine t={{ ...t, enter: x => { t.enter(x); if (/^(help|ls|pages|chats|find)/.test(x.trim())) frame.setBrowse(true) } }} frame={frame} />}
@@ -187,7 +192,7 @@ export function Home() {
       {asks[0] && <Col w="fill" pad={14} border="warn"><Question ask={asks[0]} /></Col>}
       {!able ? <SetUp agents={agents} /> : phone && <Row w="fill" minH={46} pad={[12, 0]} gap={8} border="line"><Text color="good" weight={700}>ask</Text><Entry grow size={16} label="Ask for anything" placeholder="a page, a change, an answer" value={words} onChange={setWords} onEnter={send} /></Row>}
       {(working.length > 0 || trouble.length > 0) && <Section title="Now" gap={2}>{working.map(c => line(c.id, c.title, c.activity || 'working', 'running', () => app.open('chat', { chat: c.id })))}{trouble.map(t => line(t.id, t.title, t.why, 'failed', () => app.open('settings', { section: 'automations', item: t.id }), 'bad'))}</Section>}
-      <Section title="Pages" gap={2} action={<Button kind="quiet" size="sm" onPress={() => app.open('library')}>library</Button>}>{pages.map(p => line(p.id, p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Text color="muted">none yet</Text>}</Section>
+      <Section title="Pages" gap={2} action={<Button kind="quiet" size="sm" onPress={() => app.do('paste')}>paste</Button>}>{pages.map(p => line(p.id, p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Text color="muted">none yet</Text>}</Section>
       <Section title="Chats" gap={2} action={<Button kind="quiet" size="sm" onPress={() => app.open('chat', { chat: 'new' })}>new</Button>}>{chats.slice(0, 8).map(c => line(c.id, c.title || 'New chat', c.unread ? 'a new answer' : '', ago(c.at_ms), () => app.open('chat', { chat: c.id })))}{!chats.length && <Text color="muted">none yet</Text>}</Section>
     </Col>
   )

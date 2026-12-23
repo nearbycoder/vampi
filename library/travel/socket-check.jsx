@@ -45,7 +45,7 @@ export default function Sockets() {
         <Col grow gap={8} minW={small ? W : 0}><Text font="title" weight={600} size={small ? 40 : 68} leading={1.02} track={-2}>{!list.length ? 'Where are you going?' : !pack.length ? 'Leave the adapters at home' : <>Pack {pack.length === 1 ? 'one adapter' : `${pack.length} adapters`}: <Text color="accent">{pack.join(', ')}</Text></>}</Text>
           <Text size={18} color="muted">Your plug is type {plug}. {three ? 'With earth, for a laptop or a kettle.' : 'Two pins, for a phone charger.'}</Text></Col>
         <Col gap={10} w={small ? 'fill' : 280}><Select w="fill" label="Home" options={names} value={home} onChange={setHome} />
-          <Choice wide label="Your plug" value={three} options={[{ value: false, label: 'Two pins' }, { value: true, label: 'With earth' }]} onChange={setThree} /></Col>
+          <Choice wide value={three} options={[{ value: false, label: 'Two pins' }, { value: true, label: 'With earth' }]} onChange={setThree} /></Col>
       </Row>
       <Row wrap w="fill" gap={gap} align="start">{list.map(q => { const l = LAND[q.id], direct = fits(plug, l), use = pack.find(t => fits(t, l).length), type = direct.length ? direct.includes(main(l)) ? main(l) : direct.at(-1) : use ? fits(use, l)[0] : main(l), low = from.volts < 150, risk = low !== l.volts < 150; return (
         <Col key={q.id} w={s} gap={10} enter="fade"><Plate type={type} s={s} />

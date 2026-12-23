@@ -40,9 +40,9 @@ export default function BatonPatterns() {
         <Text size="lg" color="muted">{say.join(', ')}</Text>
         <Row w="fill" gap={n ? 4 : 8}>{[1, 2, 3, 4, 5, 6].map(b => <Col key={b} w={n ? 50 : 54} h={n ? 50 : 54} radius={30} align="center" justify="center" bg={b === beats ? 'text' : undefined} border={b === beats ? 'text' : 'line'} onPress={() => put({ beats: b })} label={`${b} in a bar`}><Text size={20} color={b === beats ? 'bg' : 'text'}>{b}</Text></Col>)}</Row>
         <Row w="fill" gap={14}><Choice value={p?.size ?? 'Medium'} options={Object.keys(SIZES)} onChange={v => put({ size: v })} /></Row>
-        <Row w="fill" gap={14}><Slider grow min={40} max={180} value={bpm} onChange={v => put({ bpm: v })} label="Beats a minute" /><Text w={46} size={24} font="geo" weight={300}>{bpm}</Text></Row>
+        <Row w="fill" gap={14}><Col grow><Slider min={40} max={180} value={bpm} onChange={v => put({ bpm: v })} label="Beats a minute" /></Col><Text w={46} size={24} font="geo" weight={300}>{bpm}</Text></Row>
         <Button w={n ? 'fill' : 200} size="lg" kind="primary" icon={since === null ? 'play' : 'stop'} onPress={go}>{since === null ? 'Give the beat' : 'Stop'}</Button>
-        <Col w="fill" gap={0}>{pieces.map(x => <Row key={x.id} w="fill" gap={12} pad={[0, 10]} border="line" borders="bottom" onPress={() => { setOpen(x.id); setSince(null); setT(0) }} label={`Conduct ${x.name}`}><Text grow weight={x.id === p?.id ? 700 : 400}>{x.name || 'Untitled'}</Text><Text color="muted">{x.beats} in a bar, {x.bpm}</Text><Icon name="minus" size={16} color="muted" label={`Remove ${x.name}`} onPress={() => pieces.remove(x.id)} /></Row>)}
+        <Col w="fill" gap={0}>{pieces.map(x => <Row key={x.id} w="fill" gap={12} pad={[0, 10]} border="line" borders="b" onPress={() => { setOpen(x.id); setSince(null); setT(0) }} label={`Conduct ${x.name}`}><Text grow weight={x.id === p?.id ? 700 : 400}>{x.name || 'Untitled'}</Text><Text color="muted">{x.beats} in a bar, {x.bpm}</Text><Icon name="minus" size={16} color="muted" label={`Remove ${x.name}`} onPress={() => pieces.remove(x.id)} /></Row>)}
           <Button kind="quiet" icon="plus" onPress={() => { setOpen(pieces.add({ name: 'New piece', beats, bpm, size: p?.size ?? 'Medium' })); setSince(null) }}>Add a piece</Button></Col>
       </Col>
     </Box>

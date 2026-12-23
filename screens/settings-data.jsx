@@ -43,7 +43,7 @@ export function Activity({ changes }) {
   const days = [...new Set(shown.map(c => c.day))]
   return (
     <SettingGroup plain title="Activity" about="What you and your agents changed. Taking one back leaves the later ones as they are.">
-      {!changes.length ? <SettingGroup><Empty icon="history" title="Nothing has changed yet">Each change is listed here, and can be taken back.</Empty></SettingGroup> : (
+      {!changes.length ? <SettingGroup><Empty icon="history" title="Nothing has changed yet">You can take back each change listed here.</Empty></SettingGroup> : (
         <Col w="fill" gap={12}>
           {screen.narrow && <Input icon="search" value={find} onChange={setFind} placeholder="Find a change" />}
           <Row w="fill" gap={8}>

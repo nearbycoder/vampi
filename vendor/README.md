@@ -59,8 +59,12 @@ Changes:
   - **What costs steps.** A page is stopped by steps alone, so whatever takes long has to count: `heap.work` and `strs.made` hold what no instruction
     tells of (objects, properties, errors, collections, texts), and `vm_check_limits` adds them on pages (`page_work`). `page_builtin` counts what
     built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns,
-    `page_far_angle` sines of far numbers; reading dates and writing numbers in other bases count what they walk through. Whole numbers with `n` end at
-    8,192 bits on pages.
+    `page_far_angle` sines of far numbers; reading dates and writing numbers in other bases count what they walk through. `reverse` of a list with holes counts ten steps for each pair, as it looks up four places. Whole numbers with `n` end at
+    8,192 bits on pages. `push`, `pop` and `at` look at one end of a list and do not cost its length, so a list filled one by one costs what it holds;
+    `push` puts an object in without the general path (`bi_arr_push_one_direct`). Looking for a text in a list costs the texts it is compared with.
+  - **How deep.** `Vm.native_most` is 44 on pages, not 120 (`PAGE_NATIVE_MOST`), and calls that run in a loop of their own count too
+    (`page_goes_deeper`): getters, spread calls, `super`, `toString`. At 120, or without a count for those, a page that called itself without end
+    filled the 1 MiB stack of WebAssembly and ended the client.
   - * `src/strings.blood`: a text of more than 16 units is looked for in time that grows with both lengths, not their product (`str_find_long`).
   - * `src/strings.blood`: `str_concat_str_i64` remembers what it joined by ids, and an id may have been given to another text since; when that was a long
     text of digits, looking at it overflowed and ended the program.
