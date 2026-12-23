@@ -129,6 +129,15 @@ public final class PhoneTest extends Instrumentation {
             case "took": return took();
             case "lags": return lags(rest);
             case "memory": { Debug.MemoryInfo m = new Debug.MemoryInfo(); Debug.getMemoryInfo(m); return m.getTotalPss() / 1024 + " MB in all, " + m.getMemoryStat("summary.native-heap") + " kB of it native heap, " + m.getMemoryStat("summary.java-heap") + " kB Java, " + m.getMemoryStat("summary.graphics") + " kB graphics, " + m.getMemoryStat("summary.code") + " kB code"; }
+            case "reader": { // This test finds things as a screen reader does, which the app pays for. Off, it runs as for most people.
+                Method m = getTargetContext().getClassLoader().loadClass("dev.vampi.app.Host").getDeclaredMethod("tell", int.class, String.class);
+                m.setAccessible(true);
+                AtomicReference<Exception> bad = new AtomicReference<>();
+                runOnMainSync(() -> { try { m.invoke(null, 10, rest.equals("on") ? "on" : ""); } catch (Exception e) { bad.set(e); } });
+                if (bad.get() != null) throw bad.get();
+                SystemClock.sleep(400);
+                return null;
+            }
             case "quiet": return quiet(Long.parseLong(rest));
             default: throw new IllegalArgumentException("no step " + verb);
         }
@@ -154,17 +163,20 @@ public final class PhoneTest extends Instrumentation {
         String[] part = rest.split(" ", 2);
         int n = Integer.parseInt(part[0]);
         Rect at = find(part[1], true);
+        step("reader off");
         List<Double> all = new ArrayList<>();
+        double frames = 0, core = 0, view = 0;
         took();
         for (int i = 0; i < n; i++) {
             tap(at);
             SystemClock.sleep(60);
             double[] t = took(new double[5]);
-            if (t[3] > 0) all.add(t[3]);
+            if (t[3] > 0) { all.add(t[3]); frames += t[0]; core += t[1]; view += t[2]; }
         }
+        step("reader on");
         all.sort(null);
         if (all.isEmpty()) return "no picture";
-        return String.format(Locale.ROOT, "press to picture: middle %.1f ms, 95th %.1f ms, most %.1f ms, of %d", all.get(all.size() / 2), all.get(all.size() * 95 / 100), all.get(all.size() - 1), all.size());
+        return String.format(Locale.ROOT, "press to picture: middle %.1f ms, 95th %.1f ms, most %.1f ms, of %d; for a press %.1f pictures, core %.1f ms, drawing %.1f ms", all.get(all.size() / 2), all.get(all.size() * 95 / 100), all.get(all.size() - 1), all.size(), frames / all.size(), core / all.size(), view / all.size());
     }
 
     private String took() throws Exception {
