@@ -179,9 +179,9 @@ static void again(void) { turns_n = 0; presses_n = 0; }
 static double cpu(void) { struct rusage r; getrusage(RUSAGE_SELF, &r); return (r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1e3 + (r.ru_utime.tv_usec + r.ru_stime.tv_usec) / 1e3; }
 static long memory(void) { long kb = 0; char line[200]; FILE *f = fopen("/proc/self/status", "r"); while (f != NULL && fgets(line, sizeof line, f)) if (sscanf(line, "VmRSS: %ld", &kb) == 1) break; if (f != NULL) fclose(f); return kb / 1024; }
 
-// phone LINK FOLDER PAGE: PAGE is what makes the agent write a page of 100 nodes.
+// phone LINK FOLDER PAGE NOTES: PAGE is what makes the agent write a page of 100 nodes, and NOTES one with all records.
 int phone(int argc, char **argv) {
-    if (argc < 4) return 2;
+    if (argc < 5) return 2;
     char about[2000];
     wake_fd = eventfd(0, EFD_NONBLOCK);
     begun = now();
@@ -226,25 +226,25 @@ int phone(int argc, char **argv) {
     wait_ms(5000);
     printf("%-46s %d pictures, %.1f ms of the processor in %.0f ms\n", "Idle at home", turns_n, cpu() - was, now() - of);
 
-    // The library, thrown through.
-    reader(true); press("Open Hundred"); need("Pages", true, &x, &y); tap(x, y); press("Library"); need("Search the library", false, &x, &y); wait_ms(1200); reader(false); again();
+    // A page with 50,000 records, thrown through. The agent makes it.
+    reader(true); press("Chat"); press("New chat"); write_in("Message", argv[4]); press("Send"); need("Open Notes", false, &x, &y); wait_ms(600); press("Open Notes"); need("50000 notes", false, &x, &y);
+    wait_ms(1200); reader(false); again();
     for (int i = 0; i < 14; i++) { drag(200, 700, -520, 70); wait_ms(420); }
-    tell("Thrown through the library, a picture", turns, turns_n); tell("  of the processor", turns_cpu, turns_n); parts();
+    tell("Thrown through 50,000 records, a picture", turns, turns_n); tell("  of the processor", turns_cpu, turns_n); parts();
     wait_ms(1500);
 
-    // A page of it, opened again and again.
+    // A page of the library, opened again and again.
     reader(true);
     static double opens[100];
     int opened = 0;
-    write_in("Search the library", "Afterimage"); wait_ms(600);
     for (int i = 0; i < 9; i++) {
-        press("Afterimage"); need("Try it", false, &x, &y); wait_ms(300); need("Try it", false, &x, &y);
-        touch(DOWN, x, y); wait_ms(30); touch(UP, x, y);
+        need("Pages", true, &x, &y); tap(x, y); wait_ms(500); need("Afterimage", false, &x, &y); wait_ms(200);
+        touch(DOWN, x, y); wait_ms(30);
         double t = now();
-        for (wants = 0; !find("Afterimage: page menu", false, &x, &y) || !find("Grid of", false, &x, &y);) { wait_ms(2); if (now() - t > 10000) return 1; }
+        touch(UP, x, y); // Often the page is there when this returns.
+        for (wants = 0; !find("Afterimage: page menu", false, &x, &y) || !find("Grid of", false, &x, &y);) { wait_ms(2); if (now() - t > 10000) { fprintf(stderr, "Afterimage does not open. There is:\n%.3000s\n", names); return 1; } }
         if (i > 0) opens[opened++] = now() - t;
-        wait_ms(300); vampi_tell(shell, TELL_BACK, NULL, 0, now()); wants = 0; wait_ms(300);
-        if (find("Close", false, &x, &y)) press("Close");
+        wait_ms(400);
     }
     tell("A library page opens, warm, press to picture", opens, opened);
 
