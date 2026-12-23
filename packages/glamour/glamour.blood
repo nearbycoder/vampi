@@ -6,12 +6,16 @@
 /// records live in the crypt, `state` belongs to the device, and nodes keep stable keys.
 namespace glamour
 
-/// Where [[resolve]] reads records from.
+/// Where [[resolve]] reads records from. `views/ID` asks for one view, so that drawing it does not
+/// read them all.
 pub service Records { fn all(kind: str) -> Vec<std.json.Value>; }
 
 /// A fixed set of records: an object whose fields are kinds and whose values are record lists.
 pub layer glamour.Records.Fixed(data: std.json.Value): Records {
-    fn all(kind: str) -> Vec<std.json.Value> { items_of(at(data, kind)) }
+    fn all(kind: str) -> Vec<std.json.Value> {
+        if !kind.starts_with("views/") { return items_of(at(data, kind)) }
+        [v.clone() for v in items_of(at(data, "views")) if str_at(v, "id") == kind[6..kind.len()]]
+    }
 }
 
 pub const MAX_DEPTH: u64 = 48
@@ -515,17 +519,15 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
     } else if kind == "use" {
         // Another view drawn in place, so one part can appear on many screens and is edited once.
         let name = show(deep(s, at(v, "view"), false))
-        for used in Records.all("views") {
-            if str_at(used, "id") == name {
-                match deep(s, at(v, "with"), false) {
-                    .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }
-                    _ => {}
-                }
-                let user = b.from.clone()
-                if tracing { b.from = name.clone() }
-                node(mut s, at(used, "root"), key, below(b, "root", ""), depth + 1, mut b, mut out)
-                b.from = user
+        for used in Records.all("views/$name") {
+            match deep(s, at(v, "with"), false) {
+                .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }
+                _ => {}
             }
+            let user = b.from.clone()
+            if tracing { b.from = name.clone() }
+            node(mut s, at(used, "root"), key, below(b, "root", ""), depth + 1, mut b, mut out)
+            b.from = user
         }
     } else if kind == "outlet" {
         if !b.in_outlet {
