@@ -1,0 +1,201 @@
+namespace coven
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+priv fn seeds() -> Vec<Seed> {
+    [
+        Seed { kind: "views", id: "shell", body: r#"{"title":"Shell","root":{"type":"col","children":[{"type":"outlet"}]}}"# },
+        Seed { kind: "views", id: "home", body: r#"{"title":"Home","root":{"type":"text","text":"hi"}}"# },
+        Seed { kind: "views", id: "board", body: r#"{"title":"Board","root":{"type":"col","children":[{"type":"each","from":"cards","as":"c","child":{"type":"text","text":"{c.title}"}}]}}"# },
+        Seed { kind: "cards", id: "a", body: r#"{"title":"Polish fangs","owner":"Mina"}"# },
+        Seed { kind: "cards", id: "b", body: r#"{"title":"Air the cape","owner":"Vlad"}"# },
+    ]
+}
+
+priv fn me() -> Who { Who { device: "d1", client: "abcdefabcdef" } }
+priv fn run() -> Run { Run { chat: "r1", agent: "claude", who: me() } }
+
+priv fn tool(name: str, args: str) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let r = mcp(run(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}")?
+    let result = glamour.at(json(r.body), "result")
+    let words = match glamour.at(result, "content").at_view(0) { .Some(p) => glamour.str_at(p, "text"), .None => "" }
+    if glamour.truthy(glamour.at(result, "isError")) { "refused: $words" } else { words }
+}
+
+priv fn is_paired(code: str) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    try { let _ = pair(code, "x")?; true } catch { _ => false }
+}
+
+test "a pairing code works once and gives a token that names the device" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let code = invite()?
+        assert code.len() == 9
+        let token = pair("  ${code.replace("-", "").trim()} ", "Phone")?
+        let .Some(device) = device_of(token)? else { assert false; return }
+        assert glamour.str_at(crypt.get("devices", device)? ?? empty(), "name") == "Phone"
+        assert !is_paired(code)
+        assert device_of("vp_nope")? is .None
+        crypt.delete("devices", device, "you")?
+        assert device_of(token)? is .None
+    }
+}
+
+test "guessing burns a pairing code" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let code = invite()?
+        for _i in 0..5 { assert !is_paired("AAAA-AAAA") }
+        assert !is_paired(code)
+    }
+}
+
+test "an agent adds a filter and the screen keeps its cards, drafts and open view" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        act(me(), json(r#"[{"go":"board"},{"set":{"owner":"Mina"}}]"#), empty(), mut fx)?
+        assert screen(me())?.contains("Air the cape")
+        let said = tool("edit_view", r#"{"id":"board","old":"\"from\": \"cards\",","new":"\"from\": \"cards\", \"where\": {\"owner\": {\"is\": \"{state.owner}\"}},"}"#)?
+        assert said == "Changed. It is live."
+        let after = screen(me())?
+        assert after.contains("Polish fangs") && !after.contains("Air the cape") && after.contains(r#""view":"board""#)
+        assert crypt.all("cards")?.len() == 2
+        act(me(), json(r#"[{"undo":true}]"#), empty(), mut fx)?
+        assert screen(me())?.contains("Air the cape")
+    }
+}
+
+test "a broken view is refused with reasons and nothing changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let before = screen(me())?
+        assert tool("put_view", r#"{"id":"home","title":"Home","root":{"type":"blink"}}"#)?.contains("unknown type `blink`")
+        assert tool("put_view", r#"{"id":"shell","title":"Shell","root":{"type":"col"}}"#)?.contains("outlet")
+        assert tool("edit_view", r#"{"id":"home","old":"nothing like this","new":""}"#)?.starts_with("refused")
+        assert screen(me())? == before
+    }
+}
+
+test "agents cannot touch questions, devices or chats" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        for kind in ["asks", "devices", "chats", "messages", "agents"] {
+            assert tool("put_record", "{\"kind\":\"$kind\",\"fields\":{\"status\":\"answered\"}}")?.starts_with("refused")
+            assert tool("delete_record", "{\"kind\":\"$kind\",\"id\":\"x\"}")?.starts_with("refused")
+        }
+        assert tool("list_records", r#"{"kind":"messages"}"#)?.starts_with("refused")
+        assert tool("delete_record", r#"{"kind":"views","id":"shell"}"#)?.starts_with("refused")
+    }
+}
+
+test "asking starts an agent, later prompts wait, and the session carries on" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        set_agent("codex", "Codex", "1", "ready")?
+        let fx: Vec<Effect> = []
+        act(me(), json(r#"[{"ask":"{form.p}"}]"#), json(r#"{"p":"Add filters"}"#), mut fx)?
+        assert fx.len() == 1
+        let .Start { chat, agent, prompt, session, .. } = fx[0].clone() else { assert false; return }
+        assert agent == "codex" && prompt == "Add filters" && session == ""
+        on_session(chat, "codex", "s1")?
+        on_text(chat, "\n\nHel")?
+        on_text(chat, "lo")?
+        on_tool(chat, "t1", "mcp__vampi__edit_view", "running")?
+        on_tool(chat, "t1", "", "done")?
+        on_text(chat, "Done")?
+        act(me(), json(r#"[{"ask":"And sort"}]"#), empty(), mut fx)?
+        assert fx.len() == 1
+        on_end(chat, "", mut fx)?
+        assert fx.len() == 2
+        let .Start { prompt: next, session: again, .. } = fx[1].clone() else { assert false; return }
+        assert next == "And sort" && again == "s1"
+        let seen: Vec<str> = []
+        for m in crypt.under("messages", chat, 50)? { seen.push("${glamour.str_at(m, "role")}:${glamour.str_at(m, "text")}:${glamour.str_at(m, "status")}") }
+        assert std.text.join(seen, "|") == "user:Add filters:sent|agent:Hello:done|tool:Changing a screen:done|agent:Done:done|user:And sort:sent"
+    }
+}
+
+test "a new agent in an old chat is told what was said" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        set_agent("claude", "Claude", "1", "ready")?
+        set_agent("codex", "Codex", "1", "ready")?
+        let fx: Vec<Effect> = []
+        act(me(), json(r#"[{"ask":"Make a board"}]"#), empty(), mut fx)?
+        let .Start { chat, .. } = fx[0].clone() else { assert false; return }
+        on_session(chat, "claude", "s1")?
+        on_end(chat, "", mut fx)?
+        act(me(), json(r#"[{"agent":"codex"},{"ask":"Now filters"}]"#), empty(), mut fx)?
+        let .Start { prompt, session, .. } = fx[1].clone() else { assert false; return }
+        assert session == "" && prompt.contains("user: Make a board") && prompt.ends_with("Now:\n\nNow filters")
+    }
+}
+
+test "only a person's answer reaches the agent, and only once" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        act(me(), json(r#"[{"ask":"Go"}]"#), empty(), mut fx)?
+        let .Start { chat, .. } = fx[0].clone() else { assert false; return }
+        on_ask(chat, "vendor-7", "May I?", json(r#"[{"id":"yes","name":"Yes"}]"#))?
+        let id = glamour.str_at(crypt.under("asks", chat, 5)?[0], "id")
+        let answer = json("[{\"answer\":\"$id\",\"option\":\"yes\"}]")
+        act(me(), answer, empty(), mut fx)?
+        act(me(), answer, empty(), mut fx)?
+        assert fx.len() == 2
+        let .Answer { ask, option } = fx[1].clone() else { assert false; return }
+        assert ask == "vendor-7" && option == "yes"
+    }
+}
+
+test "safe mode replaces the shell on one screen" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        assert glamour.check(json(SAFE_SHELL)).len() == 0
+        act(me(), json(r#"[{"safe":true}]"#), empty(), mut fx)?
+        assert screen(me())?.contains("Leave safe mode")
+        act(me(), json(r#"[{"safe":false}]"#), empty(), mut fx)?
+        assert !screen(me())?.contains("Leave safe mode")
+    }
+}
+
+test "starter records follow new versions until a person changes them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let _ = write("cards", "a", json(r#"{"title":"Mine"}"#), "you")?
+        remove("cards", "b", "you")?
+        let next = seeds()
+        next[1].body = r#"{"title":"Home","root":{"type":"text","text":"new"}}"#
+        next[3].body = r#"{"title":"Theirs"}"#
+        next[4].body = r#"{"title":"Back again"}"#
+        open(next)?
+        assert screen(me())?.contains("new")
+        assert glamour.str_at(crypt.get("cards", "a")? ?? empty(), "title") == "Mine"
+        assert crypt.get("cards", "b")? is .None
+    }
+}
+
+test "adding with a blank draft adds nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        let add = json(r#"[{"add":"cards","fields":{"title":"{form.t}","col":"todo"}}]"#)
+        act(me(), add, json(r#"{"t":"  "}"#), mut fx)?
+        assert crypt.all("cards")?.len() == 2
+        act(me(), add, json(r#"{"t":"Nap"}"#), mut fx)?
+        assert crypt.all("cards")?.len() == 3
+    }
+}
+
+test "the tools list and handshake are valid" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        assert json(TOOLS).len() == 13
+        let hi = mcp(run(), r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)?
+        assert hi.body.contains(r#""protocolVersion":"2025-03-26""#)
+        assert mcp(run(), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?.status == 202
+        assert system(me())?.contains("guide")
+    }
+}

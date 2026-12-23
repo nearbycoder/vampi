@@ -1,0 +1,60 @@
+namespace lair
+
+/// A Kanban with no filters, on purpose: the first thing we suggest is asking an agent for them.
+///
+/// `prev` and `next` are the neighbouring columns, so moving a card keeps working when columns are
+/// added, removed or reordered. One draft is open at a time: `state.adding` holds its column.
+priv const BOARD: str = r##"{"title":"Board","icon":"▦","root":{
+  "type": "scroll", "w": "fill", "h": "fill", "pad": 20,
+  "let": {"last": {"first": "cards", "sort": "-order"}},
+  "children": [
+    {"type": "col", "w": "fill", "gap": 16, "children": [
+      {"type": "text", "text": "Board", "size": "title", "weight": "bold"},
+      {"type": "row", "key": "wide", "if": {"not": "{screen.narrow}"}, "w": "fill", "gap": 12, "align": "start", "children": [@COLUMNS@]},
+      {"type": "col", "key": "narrow", "if": "{screen.narrow}", "w": "fill", "gap": 12, "children": [@COLUMNS@]}
+    ]}
+  ]
+}}"##
+
+priv const COLUMNS: str = r##"
+{"type": "each", "key": "columns", "from": "columns", "as": "col", "sort": "order", "child":
+  {"type": "col", "w": "fill", "min_w": 180, "pad": 12, "gap": 8, "radius": 14, "bg": "surface", "border": "line",
+   "let": {
+     "prev": {"first": "columns", "where": {"order": {"lt": "{col.order}"}}, "sort": "-order"},
+     "next": {"first": "columns", "where": {"order": {"gt": "{col.order}"}}, "sort": "order"},
+     "n": {"count": "cards", "where": {"col": "{col.id}"}}
+   },
+   "children": [
+    {"type": "row", "w": "fill", "gap": 8, "align": "center", "justify": "between", "children": [
+      {"type": "text", "text": "{col.title}", "weight": "bold"},
+      {"type": "badge", "text": "{n}", "tone": "muted"}
+    ]},
+    {"type": "each", "key": "cards", "from": "cards", "as": "c", "where": {"col": "{col.id}"}, "sort": "order",
+     "child": {"type": "card", "w": "fill", "pad": 12, "gap": 8, "children": [
+      {"type": "text", "text": "{c.title}"},
+      {"type": "row", "w": "fill", "gap": 4, "align": "center", "justify": "between", "children": [
+        {"type": "text", "text": "{c.owner|Nobody yet}", "size": "xs", "color": "muted"},
+        {"type": "row", "gap": 2, "children": [
+          {"type": "button", "key": "left", "kind": "quiet", "text": "←", "if": "{prev.id}", "do": [{"put": "cards/{c.id}", "fields": {"col": "{prev.id}"}}]},
+          {"type": "button", "key": "right", "kind": "quiet", "text": "→", "if": "{next.id}", "do": [{"put": "cards/{c.id}", "fields": {"col": "{next.id}"}}]},
+          {"type": "button", "key": "delete", "kind": "quiet", "text": "×", "do": [{"del": "cards/{c.id}"}]}
+        ]}
+      ]}
+     ]},
+     "empty": {"type": "text", "text": "Not a soul.", "size": "sm", "color": "muted"}},
+    {"type": "col", "key": "draft", "if": {"eq": ["{state.adding}", "{col.id}"]}, "w": "fill", "gap": 6, "children": [
+      {"type": "input", "name": "card_title", "w": "fill", "placeholder": "Card title", "enter": [@ADD@]},
+      {"type": "input", "name": "card_owner", "w": "fill", "placeholder": "Owner, if any", "enter": [@ADD@]},
+      {"type": "row", "gap": 6, "children": [
+        {"type": "button", "key": "add", "kind": "primary", "text": "Add", "do": [@ADD@]},
+        {"type": "button", "key": "cancel", "kind": "quiet", "text": "Close", "do": [{"set": {"adding": ""}}]}
+      ]}
+    ]},
+    {"type": "button", "key": "open", "if": {"ne": ["{state.adding}", "{col.id}"]}, "w": "fill", "kind": "quiet", "text": "+ Add a card", "do": [{"set": {"adding": "{col.id}"}}]}
+  ]}
+}"##
+
+/// The draft stays open afterwards, so several cards can go in one after another.
+priv const ADD: str = r##"{"add": "cards", "fields": {"title": "{form.card_title}", "owner": "{form.card_owner}", "col": "{col.id}", "order": "{last.order|1}"}}"##
+
+priv fn board() -> str { BOARD.replace("@COLUMNS@", COLUMNS).replace("@ADD@", ADD) }

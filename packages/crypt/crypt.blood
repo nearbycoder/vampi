@@ -48,7 +48,8 @@ pub fn is_name(s: str) -> bool {
     true
 }
 
-priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+/// Milliseconds since 1970.
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 /// The stored setting `name`, if any.
 pub fn meta(name: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
@@ -57,6 +58,10 @@ pub fn meta(name: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
 
 pub fn set_meta(name: str, value: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO meta(name, value) VALUES($name, $value) ON CONFLICT(name) DO UPDATE SET value = $value".exec()?
+}
+
+pub fn drop_meta(name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM meta WHERE name = $name".exec()?
 }
 
 /// A number no earlier call returned, even across restarts and deletes.
@@ -121,6 +126,28 @@ pub fn all(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error 
     let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
     for r in rows { out.push(with_id(r.body, r.id)) }
     out
+}
+
+/// The last `limit` records of `kind` whose ids start with `parent` and a dot, oldest first. Ids
+/// under a parent end in a padded number, so their order is the order they were added.
+pub fn under(kind: str, parent: str, limit: i64) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let from = "$parent."
+    let to = "$parent/"
+    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind AND id >= $from AND id < $to ORDER BY id DESC LIMIT $limit".query_as<Row>()?
+    let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        let r = rows[rows.len() - 1 - i]
+        out.push(with_id(r.body, r.id))
+    }
+    out
+}
+
+/// An id for [[under]].
+pub fn child_id(parent: str) -> str needs { sql.Db } fails { sql.Error } {
+    let digits = "${next_seq()?}"
+    let pad = ""
+    for _i in digits.len()..10 { pad.push("0") }
+    "$parent.$pad$digits"
 }
 
 /// One record, or `.None`.

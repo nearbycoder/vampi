@@ -1,0 +1,173 @@
+/// The coven is the devices and agents around one crypt. This file holds first start, pairing and
+/// what the server remembers about each device.
+namespace coven
+
+/// One screen on one paired device.
+pub struct Who { device: str, client: str }
+
+/// Work only the host can do, asked for by an action.
+pub enum Effect {
+    Start { chat: str, agent: str, prompt: str, session: str, who: Who }
+    Stop { chat: str }
+    Answer { ask: str, option: str }
+}
+
+/// A request that was understood and turned down, in words for the person or agent who made it.
+pub struct Refused { why: str }
+
+/// A record Vampi ships with.
+pub struct Seed { kind: str, id: str, body: str }
+
+priv const PAIR_MS: i64 = 600_000
+priv const PAIR_TRIES: i64 = 5
+/// 32 letters and digits that are hard to mix up, so one random byte picks one evenly.
+priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+pub fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+priv fn flag(value: bool) -> std.json.Value { .Bool { value } }
+
+/// An object with one field, for small patches.
+priv fn one(key: str, move value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key, value)
+    o.finish()
+}
+
+priv fn empty() -> std.json.Value { std.json.object().finish() }
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Refused } {
+    std.sys.Random.bytes(n) catch { _ => fail Refused { why: "this machine could not make a random number" } }
+}
+
+priv fn digest(secret: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(secret))) }
+
+/// Prepares the database, adds the starter records and clears up after an unclean stop.
+///
+/// A starter record the person never changed follows newer versions of Vampi. One they changed or
+/// deleted is theirs and stays as it is.
+pub fn open(seeds: Vec<Seed>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    crypt.open()?
+    if crypt.meta("env_id")? is .None { crypt.set_meta("env_id", std.enc.hex_str(random(12)?))? }
+    for s in seeds {
+        let body = std.json.Value.parse(s.body) ?? std.json.Value.Null
+        let mark = "seed:${s.kind}/${s.id}"
+        let now = digest(body.encode())
+        let was = crypt.meta(mark)?
+        if was == .Some(now.clone()) { continue }
+        let untouched = match crypt.get(s.kind, s.id)? {
+            .Some(v) => was is .Some(w) && digest(without_id(v).encode()) == w,
+            .None => was is .None,
+        }
+        if untouched { crypt.put(s.kind, s.id, body, "seed")? }
+        crypt.set_meta(mark, now)?
+    }
+    recover()?
+}
+
+priv fn without_id(v: std.json.Value) -> std.json.Value { crypt.merge(v, one("id", .Null)) }
+
+/// `{"id","name","version","protocol"}`, which anyone may read.
+pub fn environment(version: str) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    let o = std.json.object()
+    o.push("id", text(crypt.meta("env_id")? ?? ""))
+    o.push("name", text(env_name()?))
+    o.push("version", text(version))
+    o.push("protocol", std.json.Value.from_u64(1))
+    o.finish()
+}
+
+pub fn env_name() -> str needs { sql.Db } fails { sql.Error } { crypt.meta("env_name")? ?? "Vampi" }
+
+/// A new pairing code. It replaces any earlier one, works once and lasts ten minutes.
+pub fn invite() -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    let code = ""
+    for b in random(8)? {
+        let at = (b & 31).to_u64()
+        if code.len() == 4 { code.push("-") }
+        code.push(LETTERS[at..at + 1])
+    }
+    let o = std.json.object()
+    o.push("hash", text(digest(plain_code(code))))
+    o.push("until", std.json.Value.from_i64(crypt.now_ms() + PAIR_MS))
+    o.push("tries", std.json.Value.from_i64(0))
+    crypt.set_meta("pair", o.finish().encode())?
+    code
+}
+
+/// `code` without dashes and spaces, in capitals, so it can be typed loosely.
+priv fn plain_code(code: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b >= 'a' && b <= 'z' { out.push_byte(b - 32) } else if b != '-' && b != ' ' { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+/// Trades a pairing code for this device's own token.
+pub fn pair(code: str, device: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    let stale = "That code is wrong or has run out. Make a new one on the server."
+    let .Some(raw) = crypt.meta("pair")? else { fail Refused { why: stale } }
+    let open = std.json.Value.parse(raw) ?? std.json.Value.Null
+    let tries = glamour.at(open, "tries").as_i64() ?? PAIR_TRIES
+    let until = glamour.at(open, "until").as_i64() ?? 0
+    if tries >= PAIR_TRIES || crypt.now_ms() > until {
+        crypt.drop_meta("pair")?
+        fail Refused { why: stale }
+    }
+    let want = glamour.str_at(open, "hash")
+    let got = digest(plain_code(code))
+    if !std.crypto.ct_eq(std.bytes.of_str(want), std.bytes.of_str(got)) {
+        crypt.set_meta("pair", crypt.set_field(open, "tries", std.json.Value.from_i64(tries + 1)).encode())?
+        fail Refused { why: stale }
+    }
+    let token = "vp_${std.enc.hex_str(random(32)?)}"
+    crypt.drop_meta("pair")?
+    let o = std.json.object()
+    o.push("name", text(if device.trim().len() > 0 { clip(device.trim(), 60) } else { "A device" }))
+    o.push("paired_ms", std.json.Value.from_i64(crypt.now_ms()))
+    let id = crypt.patch("devices", "", o.finish(), "pair")?
+    crypt.set_meta("token:${digest(token)}", id)?
+    token
+}
+
+/// The device `token` belongs to, unless it was removed.
+pub fn device_of(token: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let .Some(id) = crypt.meta("token:${digest(token)}")? else { return .None }
+    if crypt.get("devices", id)? is .None { return .None }
+    .Some(id)
+}
+
+/// The first `max` bytes of `s`, never splitting a letter.
+priv fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { s.clone() } else { "${s[0..s.floor_char_boundary(max)]}…" }
+}
+
+pub fn is_client(name: str) -> bool { name.len() >= 12 && name.len() <= 64 && crypt.is_name(name) }
+
+priv fn seat_name(who: Who) -> str { "client:${who.device}:${who.client}" }
+
+/// What the server remembers for one screen: open view, current chat, size and live state.
+pub fn seat(who: Who) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    if crypt.meta(seat_name(who))? is .Some(raw) { return std.json.Value.parse(raw) ?? empty() }
+    let o = std.json.object()
+    o.push("view", text("home"))
+    // A new screen joins the latest chat, so a phone picks up where the laptop left off.
+    let chats = crypt.all("chats")?
+    o.push("chat", text(if chats.len() > 0 { glamour.str_at(chats[chats.len() - 1], "id") } else { "" }))
+    o.push("width", std.json.Value.from_u64(1000))
+    o.push("height", std.json.Value.from_u64(700))
+    o.push("state", empty())
+    o.finish()
+}
+
+pub fn set_seat(who: Who, field: str, value: std.json.Value) needs { sql.Db } fails { sql.Error } {
+    crypt.set_meta(seat_name(who), crypt.set_field(seat(who)?, field, value).encode())?
+}
+
+/// Remembers how big a screen is.
+pub fn resize(who: Who, width: f64, height: f64) needs { sql.Db } fails { sql.Error } {
+    if width >= 1.0 { set_seat(who, "width", std.json.Value.from_f64(width))? }
+    if height >= 1.0 { set_seat(who, "height", std.json.Value.from_f64(height))? }
+}

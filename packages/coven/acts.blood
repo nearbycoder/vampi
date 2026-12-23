@@ -1,0 +1,158 @@
+namespace coven
+
+/// Kinds only the server writes. Agents never may, or one could mark its own permission question
+/// as answered; people reach them through their own actions such as `ask`.
+priv fn is_kept(kind: str) -> bool { !crypt.is_journaled(kind) }
+
+priv fn check_name(kind: str, id: str) fails { Refused } {
+    if !crypt.is_name(kind) { fail Refused { why: "`$kind` is not a usable kind; use letters, digits, - and _" } }
+    if id.len() > 0 && !crypt.is_name(id) { fail Refused { why: "`$id` is not a usable id; use letters, digits, - and _" } }
+}
+
+/// Why `view` cannot be stored as `views/<id>`, one line per problem.
+priv fn view_problems(id: str, view: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if view.get_view("title") is .None { out.push("the view needs a `title`") }
+    let .Some(root) = view.get_view("root") else {
+        out.push("the view needs a `root` node")
+        return out
+    }
+    for p in glamour.check(root) { out.push("${p.path}: ${p.message}") }
+    if id == "shell" && !root.encode().contains("\"outlet\"") {
+        out.push("the shell needs an `outlet` node, or no view could be seen")
+    }
+    out
+}
+
+/// Lays `fields` over a record a person or agent may write, and returns its id.
+pub fn write(kind: str, id: str, fields: std.json.Value, author: str) -> str
+    needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused }
+{
+    check_name(kind, id)?
+    if is_kept(kind) { fail Refused { why: "`$kind` belongs to Vampi and cannot be written directly" } }
+    if !fields.is_object() { fail Refused { why: "`fields` must be an object" } }
+    if kind == "views" {
+        if id.len() == 0 { fail Refused { why: "a view needs an id" } }
+        let next = crypt.merge(crypt.get(kind, id)? ?? empty(), fields)
+        let bad = view_problems(id, next)
+        if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
+    }
+    crypt.patch(kind, id, without_id(fields), author)?
+}
+
+/// Deletes a record a person or agent may delete.
+pub fn remove(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    check_name(kind, id)?
+    if is_kept(kind) { fail Refused { why: "`$kind` belongs to Vampi and cannot be deleted directly" } }
+    if kind == "views" && (id == "shell" || id == "home") { fail Refused { why: "`$id` is needed; change it instead" } }
+    crypt.delete(kind, id, author)?
+}
+
+priv fn split_ref(at: str) -> (str, str) fails { Refused } {
+    let parts = at.split("/")
+    if parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 {
+        fail Refused { why: "`$at` should look like kind/id" }
+    }
+    (parts[0].clone(), parts[1].clone())
+}
+
+/// `true` when a draft the action asked for was left blank, so pressing Add on nothing adds nothing.
+priv fn is_blank_draft(raw: std.json.Value, filled: std.json.Value) -> bool {
+    match raw {
+        .Str { value } => value.starts_with("{form.") && glamour.show(filled).trim().len() == 0,
+        .Object { keys, .. } => {
+            for i in 0..keys.len() {
+                if is_blank_draft(glamour.at(raw, keys.get(i)), glamour.at(filled, keys.get(i))) { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Runs a person's `actions` in order. Host work lands in `fx`.
+pub fn act(who: Who, actions: std.json.Value, form: std.json.Value, mut fx: Vec<Effect>)
+    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused }
+{
+    let n = actions.len()
+    if !actions.is_array() || n > 50 { fail Refused { why: "`do` must be a list of at most 50 actions" } }
+    for i in 0..n {
+        let raw = match actions.at_view(i) { .Some(a) => a.to_owned(), .None => std.json.Value.Null }
+        act_one(who, raw, glamour.fill_form(form, raw), mut fx)?
+    }
+}
+
+priv fn has(a: std.json.Value, name: str) -> bool { a.get_view(name) is .Some(_) }
+
+priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Effect>)
+    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused }
+{
+    let verb = match a { .Object { keys, .. } => if keys.len() > 0 { keys.get(0).clone() } else { "" }, _ => "" }
+    if has(a, "add") {
+        if is_blank_draft(glamour.at(raw, "fields"), glamour.at(a, "fields")) { return }
+        let _ = write(glamour.str_at(a, "add"), glamour.str_at(a, "id"), glamour.at(a, "fields"), "you")?
+    } else if has(a, "put") {
+        let (kind, id) = split_ref(glamour.str_at(a, "put"))?
+        let _ = write(kind, id, glamour.at(a, "fields"), "you")?
+    } else if has(a, "del") {
+        let (kind, id) = split_ref(glamour.str_at(a, "del"))?
+        if kind == "chats" { delete_chat(id, mut fx)? }
+        else if kind == "devices" { crypt.delete(kind, id, "you")? }
+        else { remove(kind, id, "you")? }
+    } else if has(a, "toggle") {
+        let (kind, id) = split_ref(glamour.str_at(a, "toggle"))?
+        let field = glamour.str_at(a, "field")
+        let now = glamour.truthy(glamour.at(crypt.get(kind, id)? ?? empty(), field))
+        let _ = write(kind, id, one(field, flag(!now)), "you")?
+    } else if has(a, "set") {
+        set_state(who, glamour.at(a, "set"))?
+    } else if has(a, "go") {
+        go(who, glamour.str_at(a, "go"))?
+    } else if has(a, "ask") {
+        ask(who, glamour.str_at(a, "ask"), mut fx)?
+    } else if has(a, "stop") {
+        fx.push(.Stop { chat: glamour.str_at(seat(who)?, "chat") })
+    } else if has(a, "new_chat") {
+        set_seat(who, "chat", text(""))?
+    } else if has(a, "chat") {
+        let id = glamour.str_at(a, "chat")
+        if crypt.get("chats", id)? is .None { fail Refused { why: "that chat is gone" } }
+        set_seat(who, "chat", text(id))?
+    } else if has(a, "agent") {
+        pick_agent(who, glamour.str_at(a, "agent"))?
+    } else if has(a, "undo") {
+        let _ = crypt.undo()?
+    } else if has(a, "answer") {
+        answer(glamour.str_at(a, "answer"), glamour.str_at(a, "option"), mut fx)?
+    } else if has(a, "invite") {
+        set_state(who, one("invite", text(invite()?)))?
+    } else if has(a, "safe") {
+        set_seat(who, "safe", flag(glamour.truthy(glamour.at(a, "safe"))))?
+    } else if has(a, "screen") {
+        let s = glamour.at(a, "screen")
+        resize(who, glamour.at(s, "width").as_f64() ?? 0.0, glamour.at(s, "height").as_f64() ?? 0.0)?
+    } else {
+        fail Refused { why: "there is no action called `$verb`" }
+    }
+}
+
+/// Lays `values` over this screen's live state. A blank value clears a name.
+pub fn set_state(who: Who, values: std.json.Value) needs { sql.Db } fails { sql.Error } {
+    let clean = std.json.object()
+    match values {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let v = values.get(i)
+                clean.push(keys.get(i), if v.as_str() == .Some("") { std.json.Value.Null } else { v.clone() })
+            }
+        }
+        _ => {}
+    }
+    set_seat(who, "state", crypt.merge(glamour.at(seat(who)?, "state"), clean.finish()))?
+}
+
+/// Opens a view on this screen.
+pub fn go(who: Who, view: str) needs { sql.Db } fails { sql.Error, Refused } {
+    if view == "shell" || crypt.get("views", view)? is .None { fail Refused { why: "there is no view called `$view`" } }
+    set_seat(who, "view", text(view))?
+}
