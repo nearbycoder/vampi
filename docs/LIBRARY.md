@@ -41,3 +41,18 @@ Where safety hangs on a number (lifting, welding, lye), the page says that it is
 6. When the lab or a kit part is wrong, work around it and name it in your last message; do not change files outside your topic.
    Name files and folders in full in every command that runs, changes or deletes something. No wildcards that reach outside this checkout and your own
    scratch folder: other people's work lies next to them.
+
+# The styles
+
+`styles/<id>.jsx`: one look for the whole interface each. `title` is one or two plain words, `about` one honest line. A small one is enough:
+tokens, a drawing on Home, its own tiles for pages, and a few parts (`Sidebar`, `PageSheet`, `Button`, `Card`). It must be told from the
+others on every screen, not only on Home: look at it in a chat and in Settings as well.
+
+`styles/tags.json` has 3 to 5 tags for every style, so that people can search. Newer styles carry the same in `style.tags`. Only these words:
+
+- light: `dark` `light` · temperature: `warm` `cold`
+- how it speaks: `loud` `calm` `bold` `minimal` `dense` `elegant` `playful` `colourful`
+- where it comes from: `vintage` `geometric` `print` `paper` `craft` `nature` `travel` `signs` `science` `computer` `music` `sport`
+
+A new style gets a line there too. Check it with `node lab/ref/check.mjs screens/home screens/chat screens/settings --style <id>`, also with
+`--text larger`, and with `node packages/stage_lab/check.mjs`, which reads it as the server does.
