@@ -1,18 +1,19 @@
 /// Text: fonts, how wide words are, and where lines break.
 ///
-/// Only the host knows how wide a word is in a font. So a [[Type]] keeps what it was told, for each
-/// word at 1 point, and lists what it does not know in `wants`; the host answers with [[Type.learn]]
-/// and lays out again. After the first look at a page nearly nothing is asked.
+/// The sixteen fonts are measured by [[vampi_client.font_w]]. Only a word with signs that none of them
+/// has, such as an emoji or a Chinese one, is the host's to measure: a [[Type]] lists it in `wants`, the
+/// host answers with [[Type.learn]] and lays out again. Until then it goes by a guess.
 namespace vampi_client.sheet
 
-pub const FONTS: [str; 16] = ["sans", "serif", "mono", "grotesk", "geo", "rounded", "didone", "slab", "display", "black", "condensed", "type", "hand", "script", "pixel", "terminal"]
 pub const MONO: u8 = 2
 
 /// The number of a font. One that nobody knows is the first.
 pub fn font_of(name: [u8]) -> u8 {
-    for i in 0..16 { if std.bytes.eq(name, std.bytes.of_str(FONTS[i]).view_of()) { return i.to_u8() } }
+    for i in 0..16 { if std.bytes.eq(name, std.bytes.of_str(vampi_client.FONT_NAMES[i]).view_of()) { return i.to_u8() } }
     0
 }
+/// The file it is drawn with: see [[vampi_client.font_file]].
+pub fn face_of(id: u32) -> u8 { vampi_client.font_face((id / 32).to_u64(), (id % 32) / 2 * 100, id % 2 == 1) }
 
 /// A font at a weight, upright or slanted, as one number: `font * 32 + weight / 100 * 2 + italic`.
 pub fn face_id(font: u8, weight: u32, italic: bool) -> u32 {
@@ -43,12 +44,8 @@ pub fn Typo.within(o: Typo, n: Node) -> Typo {
 }
 pub fn Tree.typo(t: Tree) -> Typo { Typo { face: face_id(t.font, 400, false), size: t.size } }
 
-/// Something the host is asked to measure at 100 points: a word, or with none how far a font
-/// reaches above and below its line.
+/// A word the host is asked to measure, at 1 point.
 pub struct Want { face: u32, text: str }
-
-@derive(Copy)
-pub struct Reach { up: f32 = 0.93, down: f32 = 0.24 }
 
 /// A part of a text that no line breaks inside, but for one that is wider than a line.
 @derive(Copy)
@@ -95,8 +92,9 @@ pub struct Para {
 
 pub struct Type {
     priv widths: Map<u64, f32> = Map.new<u64, f32>()
-    priv reach: Map<u64, Reach> = Map.new<u64, Reach>()
     wants: Vec<Want> = []
+    /// Whether the host measures at all. If not, guesses stand.
+    measured: bool = true
     priv asked: Set<u64> = Set.new<u64>()
     paras: Vec<Para> = []
     priv by: Map<u64, u32> = Map.new<u64, u32>()
@@ -114,29 +112,26 @@ pub fn Type.new() -> Type { Type {} }
 
 priv fn word_key(face: u32, text: [u8]) -> u64 { std.hash.mix64(std.hash.fnv1a(text) ^ std.hash.mix64(face.to_u64() + 0x9E37)) }
 
-/// A width at 1 point. A guess when it was never measured, and then the host is asked.
+/// A width at 1 point. A guess when nobody measured it yet, and then the host is asked.
 priv fn Type.unit(mut t: Type, face: u32, text: [u8], mut guess: bool) -> f32 {
     let key = word_key(face, text)
     if t.widths.lookup(key) is .Some(w) { return w }
-    guess = true
-    if t.asked.insert(key) { t.wants.push(Want { face, text: std.text.from_utf8_lossy(text) }) }
-    count_chars(text).to_f32() * 0.52
-}
-pub fn Type.reach_of(mut t: Type, face: u32, mut guess: bool) -> Reach {
-    let key = face.to_u64()
-    if t.reach.lookup(key) is .Some(r) { return r }
-    guess = true
-    if t.asked.insert(word_key(face, [])) { t.wants.push(Want { face, text: "" }) }
-    Reach {}
+    let own = face_of(face)
+    let w = vampi_client.font_w(own, text, 1.0)
+    if t.measured && !vampi_client.font_has(own, text) {
+        guess = true
+        if t.asked.insert(key) { t.wants.push(Want { face, text: std.text.from_utf8_lossy(text) }) }
+        return w
+    }
+    t.widths.insert(key, w)
+    w
 }
 
-/// The host's answer to `wants[i]`, at 1 point: a width, or how far a font reaches up and down.
-pub fn Type.learn(mut t: Type, i: u64, a: f32, b: f32) {
+/// The host's answer to `wants[i]`: how wide it is at 1 point.
+pub fn Type.learn(mut t: Type, i: u64, w: f32) {
     if i >= t.wants.len() { return }
-    let face = t.wants[i].face
-    if t.wants[i].text.len() == 0 { t.reach.insert(face.to_u64(), Reach { up: a, down: b }); return }
-    let key = word_key(face, std.bytes.of_str(t.wants[i].text).view_of())
-    t.widths.insert(key, a)
+    let key = word_key(t.wants[i].face, std.bytes.of_str(t.wants[i].text).view_of())
+    t.widths.insert(key, w)
 }
 /// Ends the answers. What was laid out with guesses is laid out again when it is next asked for.
 pub fn Type.learned(mut t: Type) {
@@ -151,7 +146,7 @@ priv fn Type.drop(mut t: Type, i: u64) {
 }
 /// Forgets every width, when fonts came or the screen changed its scale.
 pub fn Type.forget(mut t: Type) {
-    t.widths.clear(); t.reach.clear(); t.asked.clear(); t.wants.clear()
+    t.widths.clear(); t.asked.clear(); t.wants.clear()
     t.paras.clear(); t.by.clear(); t.free.clear()
 }
 
@@ -229,7 +224,7 @@ priv fn capital(c: u32) -> u32 {
 pub struct Told {
     text: Vec<u8> = []
     spans: Vec<Span> = []
-    /// One line, or a few that are cut: spaces and new lines become single spaces.
+    /// One line: spaces and new lines become single spaces.
     folds: bool = false
 }
 pub fn Told.clear(mut d: Told) { d.text.clear(); d.spans.clear(); d.folds = false }
@@ -280,8 +275,8 @@ pub fn Type.para(mut t: Type, d: Told) -> u32 {
 }
 
 /// How the lines of a part stand: rounded as browsers do, so that a line is as high here as there.
-priv fn Type.stand(mut t: Type, mut s: Span, mut guess: bool) {
-    let r = t.reach_of(s.typo.face, mut guess)
+priv fn Span.stand(mut s: Span) {
+    let r = vampi_client.font_ink(face_of(s.typo.face))
     s.up = std.f32.round(r.up * s.typo.size)
     s.down = std.f32.round(r.down * s.typo.size)
     s.high = s.typo.leading * s.typo.size
@@ -296,7 +291,7 @@ priv fn Type.width(mut t: Type, s: Typo, text: [u8], mut guess: bool) -> f32 {
 
 priv fn Type.measure(mut t: Type, mut p: Para) {
     let guess = false
-    for s in mut p.spans { t.stand(mut s, mut guess) }
+    for s in mut p.spans { s.stand() }
     let b: [u8] = p.text.view_of()
     let from: u64 = 0
     let line: f32 = 0.0

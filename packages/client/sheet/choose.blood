@@ -1,0 +1,146 @@
+/// Choosing text with the pointer or a finger, to copy it. Only what has `select`, Markdown and Code can
+/// be chosen, from one text to another of the same page.
+namespace vampi_client.sheet
+
+/// The two ends of what is chosen: a node by its key, and a byte of its text. The first is where it began.
+@derive(Copy)
+pub struct Marked { a: u64 = 0, a_at: u32 = 0, b: u64 = 0, b_at: u32 = 0 }
+
+/// The part of a text and the byte at a point. With `sure` it must be on letters.
+pub fn Type.at(t: Type, para: u32, n: Node, b: Box, x: f32, y: f32, sure: bool) -> Option<(u32, u32)> {
+    if para == NONE { return .None }
+    let p = t.paras[para.to_u64()]
+    let room = b.w - n.side_w()
+    let y = y - b.y - n.pad[0] - n.edge[0]
+    if p.lines.len() == 0 { return .None }
+    let l: u64 = 0
+    while l + 1 < p.lines.len() && y >= p.lines[l].y + p.lines[l].h { l += 1 }
+    let line = p.lines[l]
+    let x = x - b.x - n.pad[3] - n.edge[3] - (match n.align { .Center => (room - line.w) / 2.0, .End => room - line.w, _ => 0.0 })
+    let last: Option<(u32, u32)> = .None
+    for q in line.from.to_u64()..line.to.to_u64() {
+        let bit = p.bits[q]
+        if x < bit.x { if sure { return .None }; return if last is .None { .Some((bit.run, bit.from)) } else { last } }
+        if x < bit.x + bit.w {
+            let i = bit.from.to_u64()
+            let at = bit.x
+            let typo = p.spans[bit.run.to_u64()].typo
+            while i < bit.to.to_u64() {
+                let j = next_char(p.text.view_of(), i, bit.to.to_u64())
+                let w = vampi_client.font_w(face_of(typo.face), p.text.view_of()[i..j], typo.size) + typo.track
+                if x < at + w / 2.0 || (sure && x < at + w) { return .Some((bit.run, i.to_u32())) }
+                at += w
+                i = j
+            }
+            return .Some((bit.run, bit.to))
+        }
+        last = .Some((bit.run, bit.to))
+    }
+    if sure { .None } else { last }
+}
+
+/// How far from the start of a line a byte of its text stands.
+priv fn Type.along(t: Type, ix: u64, line: Line, at: u32) -> f32 {
+    let x: f32 = 0.0
+    for q in line.from.to_u64()..line.to.to_u64() {
+        let bit = t.paras[ix].bits[q]
+        if at <= bit.from { return if at == bit.from { bit.x } else { x } }
+        let typo = t.paras[ix].spans[bit.run.to_u64()].typo
+        if at < bit.to { let part = t.paras[ix].text.view_of()[bit.from.to_u64()..at.to_u64()]; return bit.x + vampi_client.font_w(face_of(typo.face), part, typo.size) + count_chars(part).to_f32() * typo.track }
+        x = bit.x + bit.w
+    }
+    x
+}
+
+fn Sheet.selectable(s: Sheet, i: u64) -> bool {
+    let n = s.tree.nodes[i]
+    if n.kind != .Text { return false }
+    if n.select { return true }
+    let up = n.parent
+    while up != NONE { let k = s.tree.nodes[up.to_u64()].kind; if k is .Markdown | .Code { return true }; up = s.tree.nodes[up.to_u64()].parent }
+    false
+}
+
+fn Sheet.forget_chosen(mut s: Sheet) -> bool { let had = s.marked.b != 0; s.marked = Marked {}; had }
+
+fn Sheet.choose_from(mut s: Sheet, x: f32, y: f32) -> bool {
+    let .Some(i) = s.hit(x, y) else { return false }
+    if !s.selectable(i) || s.tree.nodes[i].key == 0 { return false }
+    let n = s.tree.nodes[i]
+    let .Some((_, at)) = s.type.at(s.flow.at[i].para, n, s.seen[i].at, x, y, false) else { return false }
+    s.marked = Marked { a: n.key, a_at: at }
+    s.hand.choosing = true
+    true
+}
+fn Sheet.choose_to(mut s: Sheet, x: f32, y: f32) -> bool {
+    // The nearest text that can be chosen, above or below what is between them.
+    let best: Option<u64> = .None
+    let near: f32 = 1.0e9
+    for q in s.order {
+        let i = q.to_u64()
+        if !s.selectable(i) || s.tree.nodes[i].key == 0 { continue }
+        let b = s.seen[i].at
+        let dy = if y < b.y { b.y - y } else if y > b.y + b.h { y - b.y - b.h } else { 0.0 }
+        let dx = if x < b.x { b.x - x } else if x > b.x + b.w { x - b.x - b.w } else { 0.0 }
+        if dy * 4.0 + dx < near { near = dy * 4.0 + dx; best = .Some(i) }
+    }
+    let .Some(i) = best else { return false }
+    let n = s.tree.nodes[i]
+    let .Some((_, at)) = s.type.at(s.flow.at[i].para, n, s.seen[i].at, x, y, false) else { return false }
+    if s.marked.b == n.key && s.marked.b_at == at { return false }
+    s.marked.b = n.key
+    s.marked.b_at = at
+    true
+}
+/// Chooses the word at a point.
+pub fn Sheet.choose_word(mut s: Sheet, x: f32, y: f32) -> bool {
+    if !s.choose_from(x, y) { return false }
+    let .Some(i) = s.find(s.marked.a) else { return false }
+    let ix = s.flow.at[i].para.to_u64()
+    let from = s.marked.a_at.to_u64()
+    let to = from
+    let text = s.type.paras[ix].text.view_of()
+    while from > 0 && !gap(text[from - 1]) { from -= 1 }
+    while to < text.len() && !gap(text[to]) { to += 1 }
+    s.marked = Marked { a: s.marked.a, a_at: from.to_u32(), b: s.marked.a, b_at: to.to_u32() }
+    from < to
+}
+priv fn gap(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || (b < 128 && b > 32 && !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b == '-' || b == '.' || b == '/' || b == '@' || b == '\'')) }
+
+/// Which nodes and bytes are chosen, in reading order.
+priv fn Sheet.ends(s: Sheet) -> Option<(u64, u32, u64, u32)> {
+    if s.marked.b == 0 { return .None }
+    let .Some(a) = s.find(s.marked.a) else { return .None }
+    let .Some(b) = s.find(s.marked.b) else { return .None }
+    let (x, y) = (s.marked.a_at, s.marked.b_at)
+    if a < b || (a == b && x <= y) { .Some((a, x, b, y)) } else { .Some((b, y, a, x)) }
+}
+fn Sheet.chosen_in(s: Sheet, i: u64) -> Option<(u32, u32)> {
+    if s.marked.b == 0 || !s.selectable(i) { return .None }
+    let .Some((a, x, b, y)) = s.ends() else { return .None }
+    if i < a || i > b { return .None }
+    .Some((if i == a { x } else { 0 }, if i == b { y } else { NONE }))
+}
+fn Sheet.paint_chosen(mut s: Sheet, ix: u64, line: Line, x: f32, y: f32, from: u32, to: u32) {
+    if line.to == line.from { return }
+    let first = s.type.paras[ix].bits[line.from.to_u64()].from
+    let last = s.type.paras[ix].bits[line.to.to_u64() - 1].to
+    if to < first || from > last || from == to { return }
+    let a = if from <= first { 0.0 } else { s.type.along(ix, line, from) }
+    let b = if to >= last { line.w } else { s.type.along(ix, line, to) }
+    s.pic.plain(Box { x: x + a, y: y + line.y, w: std.num.max<f32>(b - a, 1.0), h: line.h }, 0.0, (s.tree.accent & 0xFFFFFF00) | 0x66)
+}
+/// What is chosen, with a line for each text.
+pub fn Sheet.chosen_text(s: Sheet) -> Option<str> {
+    let .Some((a, x, b, y)) = s.ends() else { return .None }
+    let out: Vec<u8> = []
+    for i in a..b + 1 {
+        if !s.selectable(i) || s.flow.at[i].para == NONE { continue }
+        let text = s.type.paras[s.flow.at[i].para.to_u64()].text.view_of()
+        let from = if i == a { std.num.min<u64>(x.to_u64(), text.len()) } else { 0 }
+        let to = if i == b { std.num.min<u64>(y.to_u64(), text.len()) } else { text.len() }
+        if i > a { out.push('\n') }
+        if from < to { out.push_bytes(text[from..to]) }
+    }
+    if out.len() == 0 { .None } else { .Some(std.text.from_utf8_lossy(out.view_of())) }
+}

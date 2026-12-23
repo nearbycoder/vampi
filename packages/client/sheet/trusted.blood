@@ -1,0 +1,188 @@
+/// What only a person may do: `Trusted`, and the questions the server asks.
+///
+/// A page says where such a button is and what it does. Everything else is not its business: the words
+/// come from the server for exactly that action, the colours are fixed and stand out from any page, it
+/// is painted after everything around it whatever the page puts there, and it takes a press only when
+/// all of it can be seen and it has stood still long enough to be read. What comes out of it is not a
+/// `fire`, so the page cannot make one.
+namespace vampi_client.sheet
+
+/// Words the server gave for an action, by [[key_of]] its JSON.
+pub struct Known { act: u64, words: str }
+
+/// How long it must stand still before a press counts, in milliseconds.
+pub const STEADY: f64 = 400.0
+
+/// The server's words for the action `act`, as JSON the page gave.
+pub fn Sheet.trust(mut s: Sheet, act: str, words: str) {
+    let key = key_of(std.bytes.of_str(act).view_of())
+    for k in mut s.words { if k.act == key { k.words = words.clone(); s.stale = true; return } }
+    s.words.push(Known { act: key, words: words.clone() })
+    s.stale = true
+}
+pub fn Sheet.words_for(s: Sheet, n: Node) -> str {
+    let key = key_of(s.tree.text_of(n.act))
+    for k in s.words { if k.act == key { return k.words.clone() } }
+    ""
+}
+
+/// Gives every `Trusted` of a new tree the server's words, or asks for them. What the page calls it
+/// does not matter.
+fn Sheet.name_trusted(mut s: Sheet) {
+    for i in 0..s.tree.nodes.len() {
+        let n = s.tree.nodes[i]
+        if n.kind != .Trusted { continue }
+        let words = s.words_for(n)
+        let known = words.len() > 0
+        if !known && n.act.len > 0 { s.say_raw("need", s.tree.text_of(n.act)) }
+        s.tree.nodes[i].text = s.tree.keep(std.bytes.of_str(if known { words } else { "One moment" }).view_of())
+        s.tree.nodes[i].off = !known
+        // Nothing of the page's own size or look counts.
+        s.tree.nodes[i].size = 0.0
+        s.tree.nodes[i].h = .None
+        s.tree.nodes[i].min_h = .None; s.tree.nodes[i].max_h = .None; s.tree.nodes[i].max_w = .None
+        if n.w is .Pt(_) | .Part(_) { s.tree.nodes[i].w = .None }
+    }
+}
+priv fn Sheet.say_raw(mut s: Sheet, what: str, json: [u8]) { s.says.push_bytes(std.bytes.of_str("{\"$what\":").view_of()); s.says.push_bytes(json); s.says.push_bytes(std.bytes.of_str("}\n").view_of()) }
+
+/// Whether all of node `i` shows, nothing is in front of it, and it stood there long enough to be read.
+fn Sheet.steady(s: Sheet, i: u64) -> bool {
+    let n = s.tree.nodes[i]
+    let e = s.seen[i]
+    if n.off || e.turn != s.turn { return false }
+    let v = e.at.both(e.shown).both(Box { x: 0.0, y: 0.0, w: s.width, h: s.height })
+    if v.w < e.at.w - 1.0 || v.h < e.at.h - 1.0 { return false }
+    for q in 0..5 {
+        let x = e.at.x + e.at.w * (if q == 0 || q == 2 { 0.05 } else if q == 4 { 0.5 } else { 0.95 })
+        let y = e.at.y + e.at.h * (if q < 2 { 0.1 } else if q == 4 { 0.5 } else { 0.9 })
+        if (s.hit(x, y) ?? NONE.to_u64()) != i { return false }
+    }
+    let .Some(k) = s.kept_of(n.key) else { return false }
+    k.since > 0.0 && s.now - k.since >= STEADY
+}
+fn Sheet.trust_said(mut s: Sheet, i: u64) { s.say_raw("trusted", s.tree.text_of(s.tree.nodes[i].act)) }
+
+/// The layer node `i` is in.
+priv fn Sheet.layer_of(s: Sheet, i: u64) -> u32 {
+    let j = s.tree.nodes[i].parent
+    while j != NONE { if s.tree.nodes[j.to_u64()].kind is .Layer { return j }; j = s.tree.nodes[j.to_u64()].parent }
+    NONE
+}
+
+/// Paints those of one layer, over all that is in it.
+fn Sheet.paint_trusted(mut s: Sheet, layer: u32) {
+    for q in 0..s.trusted.len() {
+        let i = s.trusted[q].to_u64()
+        if s.layer_of(i) != layer || s.seen[i].turn != s.turn { continue }
+        s.order.push(i.to_u32())
+        let n = s.tree.nodes[i]
+        let e = s.seen[i]
+        let k = s.keep(n.key)
+        if s.kept[k].spot != e.at { s.kept[k].spot = e.at; s.kept[k].since = s.now }
+        let quiet = s.tree.is(n.sort_of, "quiet") || s.tree.is(n.sort_of, "plain") || s.tree.is(n.sort_of, "deny")
+        let (fill, ink): (u32, u32) = if quiet { (0x1B1918FF, 0xF7F4F0FF) } else { (0xF7F4F0FF, 0x14110FFF) }
+        if holds_key(s.held, n.key) { fill = mixed(fill, ink, 0.22) } else if holds_key(s.hot, n.key) { fill = mixed(fill, ink, 0.1) }
+        s.pic.clip(e.shown, [0.0, 0.0, 0.0, 0.0])
+        // A line of each kind around it, so that it has an edge on every page.
+        s.pic.plain(e.at.wider(1.0), 9.0, if quiet { 0xF7F4F066 } else { 0x14110F99 })
+        s.pic.plain(e.at, 8.0, fill)
+        let p = s.flow.at[i].para
+        let ix = p.to_u64()
+        let _ = s.type.lay(p, std.num.max<f32>(s.flow.at[i].w - TRUSTED_PAD[1] - TRUSTED_PAD[3], 1.0), 0)
+        for l in 0..s.type.paras[ix].lines.len() {
+            let line = s.type.paras[ix].lines[l]
+            let x = e.at.x + (e.at.w - line.w) / 2.0
+            for b in line.from.to_u64()..line.to.to_u64() {
+                let bit = s.type.paras[ix].bits[b]
+                s.pic.text(bit.said, s.type.paras[ix].spans[0].typo, x + bit.x, std.f32.round((e.at.y + TRUSTED_PAD[0] + line.base) * s.scale) / s.scale, Paint.solid(if n.off { fade(ink, 0.5) } else { ink }), e.at, bit.w, 0)
+            }
+        }
+        s.pic.end()
+    }
+}
+
+// Questions
+
+/// Questions to draw over everything, as the server has them:
+/// `[{ "title", "text", "choices": [{ "words", "do": {…}, "kind" }] }]`.
+pub fn Sheet.ask(mut s: Sheet, json: str) { s.asks = json.clone(); s.stale = true }
+
+/// Adds the first question to the tree, in front of all the page has.
+fn Sheet.add_asks(mut s: Sheet) {
+    if s.asks.len() > 2 {
+        let all = std.json.Value.parse(s.asks) ?? std.json.Value.Null
+        match all { .List { items } => { if items.len() > 0 { s.add_ask(items[0]) } }, _ => {} }
+    }
+    s.name_trusted()
+}
+
+priv fn or(a: str, b: str) -> str { if a.len() > 0 { a.clone() } else { b.clone() } }
+priv fn write(mut t: Tree, text: str, size: f32, weight: u32, ink: u32) {
+    if text.len() == 0 { return }
+    let i = t.open(.Text)
+    let w = t.keep(std.bytes.of_str(text).view_of())
+    let k = t.skin_ix(i)
+    t.skins[k].has = HAS_INK
+    t.skins[k].ink = Paint.solid(ink)
+    t.nodes[i.to_u64()].text = w
+    t.nodes[i.to_u64()].size = size
+    t.nodes[i.to_u64()].weight = weight
+    t.nodes[i.to_u64()].font = 0
+    t.close()
+}
+
+priv fn Sheet.add_ask(mut s: Sheet, q: std.json.Value) {
+    let narrow = s.width < 560.0
+    let t = move s.tree
+    let bg: u32 = 0x1B1918FF
+    let l = t.open(.Layer).to_u64()
+    t.name(l.to_u32(), std.bytes.of_str("\u{1}ask").view_of())
+    let look = t.skin_ix(l.to_u32())
+    t.skins[look] = Skin { has: HAS_BG | HAS_INK | HAS_RADIUS | HAS_SHADE | HAS_LINE, bg: Paint.solid(bg), ink: Paint.solid(0xF7F4F0FF), line: Paint.solid(0xF7F4F02E), radius: if narrow { [18.0, 18.0, 0.0, 0.0] } else { [14.0, 14.0, 14.0, 14.0] }, shade: Shade { x: 0.0, y: 18.0, blur: 60.0, ink: 0x00000099 } }
+    t.nodes[l].spot = if narrow { .Bottom } else { .Center }
+    t.nodes[l].dim = true
+    t.nodes[l].w = if narrow { .Fill } else { .Pt(440.0) }
+    t.nodes[l].max_h = .Part(0.9)
+    t.nodes[l].pad = [20.0, 20.0, 20.0, 20.0]
+    t.nodes[l].gap = 14.0
+    t.nodes[l].gap_y = 14.0
+    t.nodes[l].edge = [1.0, 1.0, 1.0, 1.0]
+    t.nodes[l].enter = if narrow { .Slide } else { .Rise }
+    write(mut t, or(vampi_client.str_at(q, "title"), "Vampi asks"), 17.0, 600, 0xF7F4F0FF)
+    // Long words scroll, and the answers stay in sight.
+    let body = t.open(.Scroll).to_u64()
+    t.name(body.to_u32(), std.bytes.of_str("\u{1}words").view_of())
+    write(mut t, vampi_client.str_at(q, "text"), 14.0, 400, 0xF7F4F0C8)
+    t.close()
+    let row = t.open(.Row).to_u64()
+    t.nodes[row].wrap = true
+    t.nodes[row].gap = 10.0
+    t.nodes[row].gap_y = 10.0
+    t.nodes[row].justify = .End
+    let words: Vec<Known> = []
+    match vampi_client.at(q, "choices") {
+        .List { items } => {
+            for i in 0..items.len() {
+                let b = t.open(.Trusted)
+                t.name(b, std.bytes.of_str("\u{1}choice$i").view_of())
+                let act = vampi_client.at(items[i], "do").encode()
+                let kept = t.keep(std.bytes.of_str(act).view_of())
+                t.nodes[b.to_u64()].act = kept
+                let sort = t.keep(std.bytes.of_str(vampi_client.str_at(items[i], "kind")).view_of())
+                t.nodes[b.to_u64()].sort_of = sort
+                words.push(Known { act: key_of(std.bytes.of_str(act).view_of()), words: vampi_client.str_at(items[i], "words") })
+                t.close()
+            }
+        }
+        _ => {}
+    }
+    t.close()
+    t.close()
+    s.tree = move t
+    for w in words {
+        let known = false
+        for k in mut s.words { if k.act == w.act { k.words = w.words.clone(); known = true } }
+        if !known { s.words.push(Known { act: w.act, words: w.words.clone() }) }
+    }
+}

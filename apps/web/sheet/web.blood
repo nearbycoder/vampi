@@ -1,0 +1,182 @@
+/// The exports of `vampi_client.sheet` for a browser. JavaScript measures strange characters, paints
+/// the picture, keeps the fields a person types in, and carries out what the page says.
+namespace vampi_sheet
+
+struct State { sheet: vampi_client.sheet.Sheet, out: Vec<u8> = [] }
+
+priv fn text(data: [u8]) -> str { std.text.from_utf8_lossy(data) }
+
+@export("open_sheet")
+pub fn open_sheet() -> u64 { std.hot.box_new<State>(State { sheet: vampi_client.sheet.Sheet.new() }) }
+@export("close_sheet")
+pub fn close_sheet(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) }
+
+/// The size of the page in points, the pixels in a point, and what a notch and a home bar take.
+@export("size_sheet")
+pub fn size_sheet(handle: u64, w: f32, h: f32, scale: f32, top: f32, right: f32, bottom: f32, left: f32, still: bool) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.size(w, h, scale)
+    s.sheet.inset([top, right, bottom, left])
+    s.sheet.still = still
+}
+
+/// A new tree, as JSON.
+@export("show_sheet")
+pub fn show_sheet(handle: u64, data: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.show(text(data))
+}
+
+/// Lays out what changed. More than 0 is how long the words are that must be measured first, a line
+/// for each: its face, a space and the word.
+@export("prepare_sheet")
+pub fn prepare_sheet(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.sheet.prepare() { return 0u32 }
+    s.out.clear()
+    for w in s.sheet.type.wants { s.out.append_copy(std.bytes.of_str("${vampi_client.sheet.face_of(w.face)} ${w.text}\n")) }
+    s.out.len().to_u32()
+}
+@export("learn_sheet")
+pub fn learn_sheet(handle: u64, widths: [f32]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    for i in 0..widths.len() { s.sheet.type.learn(i, widths[i]) }
+    s.sheet.type.learned()
+}
+/// Measures everything again, as after the system's fonts changed.
+@export("forget_sheet")
+pub fn forget_sheet(handle: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.type.forget()
+    s.sheet.stale = true
+}
+
+/// Makes the picture. In how many milliseconds to come back, or -1.
+@export("paint_sheet")
+pub fn paint_sheet(handle: u64, now: f64) -> f64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return -1.0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.paint(now)
+}
+/// How many words the picture has, strings there are, and which set of strings they are.
+@export("count_sheet")
+pub fn count_sheet(handle: u64, mut out: [u32]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 4 { return }
+    out[0] = s.sheet.pic.ops.len().to_u32()
+    out[1] = s.sheet.type.said.len().to_u32()
+    out[2] = s.sheet.type.epoch
+    out[3] = s.sheet.says.len().to_u32()
+}
+@export("read_sheet_ops")
+pub fn read_sheet_ops(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.sheet.pic.ops.len()
+    if out.len() < n { return 0u32 }
+    for i in 0..n { out[i] = s.sheet.pic.ops[i] }
+    n.to_u32()
+}
+/// String `i`. How long it is; nothing is written when `out` is too short.
+@export("read_sheet_said")
+pub fn read_sheet_said(handle: u64, i: u32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if i.to_u64() >= s.sheet.type.said.len() { return 0u32 }
+    put(std.bytes.of_str(s.sheet.type.said[i.to_u64()]).view_of(), mut out)
+}
+priv fn put(from: [u8], mut out: [u8]) -> u32 {
+    let n = from.len()
+    if n <= out.len() { for i in 0..n { out[i] = from[i] } }
+    n.to_u32()
+}
+/// What the last call left to read: the words to measure, or an answer in text.
+@export("read_sheet_out")
+pub fn read_sheet_out(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    put(s.out.view_of(), mut out)
+}
+/// What the page says, and forgets then.
+@export("read_sheet_says")
+pub fn read_sheet_says(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = put(s.sheet.says.view_of(), mut out)
+    if n.to_u64() <= out.len() { s.sheet.says.clear() }
+    n
+}
+
+// What a person does. Each says whether the page has to be painted.
+
+/// 0 moved, 1 down, 2 up, 3 gone, 4 rests, 5 rests after the page moved. `real` is false for what a
+/// program did.
+@export("point_sheet")
+pub fn point_sheet(handle: u64, what: u32, x: f32, y: f32, touch: bool, real: bool, now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if what == 0 { s.sheet.point(x, y, now) } else if what == 1 { s.sheet.press(x, y, touch, now) } else if what == 2 { s.sheet.release(x, y, now, real) }
+    else if what == 3 { s.sheet.leave() } else if what == 4 { s.sheet.rest(now) } else { s.sheet.settle() }
+}
+@export("wheel_sheet")
+pub fn wheel_sheet(handle: u64, x: f32, y: f32, dx: f32, dy: f32, eased: bool, now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.wheel(x, y, dx, dy, eased, now)
+}
+@export("key_sheet")
+pub fn key_sheet(handle: u64, shift: bool, mod: bool, real: bool, name: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.key(text(name), shift, mod, real)
+}
+/// Field `i` has the cursor, or with -1 none has.
+@export("edit_sheet")
+pub fn edit_sheet(handle: u64, i: i32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.edits(if i < 0 { .None } else { .Some(i.to_u64()) })
+}
+/// Scrolls so that field or node `i` shows.
+@export("reveal_sheet")
+pub fn reveal_sheet(handle: u64, i: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if i.to_u64() < s.sheet.tree.nodes.len() { s.sheet.reveal(i.to_u64()) }
+}
+/// A person typed in field `i`, or ended it with Enter.
+@export("type_sheet")
+pub fn type_sheet(handle: u64, i: u32, enter: bool, value: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if enter { s.sheet.entered(i.to_u64(), text(value)) } else { s.sheet.typed(i.to_u64(), text(value)) }
+}
+@export("trust_sheet")
+pub fn trust_sheet(handle: u64, act: [u8], words: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.trust(text(act), text(words))
+}
+@export("ask_sheet")
+pub fn ask_sheet(handle: u64, json: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.sheet.ask(text(json))
+}
+
+/// Answers in text, for [[read_sheet_out]]: 0 how the pointer looks, 1 the fields, 2 what a screen
+/// reader finds, 3 where every node is, 4 the chosen text, 5 the page's background.
+@export("tell_sheet")
+pub fn tell_sheet(handle: u64, what: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let said = if what == 0 { s.sheet.cursor() } else if what == 1 { s.sheet.fields() } else if what == 2 { s.sheet.marks() } else if what == 3 { s.sheet.places() } else if what == 4 { s.sheet.chosen_text() ?? "" } else { s.sheet.ground() }
+    s.out = std.bytes.of_str(said)
+    s.out.len().to_u32()
+}

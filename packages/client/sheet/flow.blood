@@ -50,7 +50,7 @@ pub const TRUSTED_PAD: [f32; 4] = [9.0, 16.0, 9.0, 16.0]
 
 /// Whether a node takes a place in its parent.
 fn Node.flows(n: Node) -> bool { !n.free && !(n.kind is .Layer | .Run | .Other) && !n.kind.shape() }
-pub fn Node.scrolls(n: Node) -> bool { n.kind is .Scroll | .List }
+pub fn Node.scrolls(n: Node) -> bool { n.kind is .Scroll | .List | .Code }
 /// It holds what is in it to its own box.
 pub fn Node.holds(n: Node) -> bool { n.scrolls() || n.clip }
 /// Its children stand side by side.
@@ -104,14 +104,14 @@ priv fn Flow.read_texts(mut f: Flow, t: Tree, mut y: Type) {
         let n = t.nodes[i]
         if n.kind is .Text {
             f.told.clear()
-            f.told.folds = n.lines > 0
+            f.told.folds = n.lines == 1
             let own = base.within(n)
             if n.end == i.to_u32() + 1 { f.told.add(t.text_of(n.text), own) } else { f.tell(t, i, own) }
             f.at[i].para = y.para(f.told)
         } else if n.kind is .Trusted {
             f.told.clear()
             f.told.folds = true
-            f.told.add(t.text_of(n.label), base.within(Node { weight: 600, size: n.size }))
+            f.told.add(t.text_of(n.text), Typo { face: face_id(0, 600, false), size: 14.0, leading: 1.45 })
             f.at[i].para = y.para(f.told)
         } else if n.kind is .Entry && !n.hidden() {
             f.told.clear()
@@ -152,7 +152,7 @@ priv fn Flow.want_widths(mut f: Flow, t: Tree, y: Type) {
 priv fn Flow.content_w(mut f: Flow, t: Tree, y: Type, i: u64, n: Node) -> f32 {
     match n.kind {
         .Text => { return y.paras[f.at[i].para.to_u64()].wide }
-        .Trusted => { return y.paras[f.at[i].para.to_u64()].wide + TRUSTED_PAD[1] + TRUSTED_PAD[3] + (if n.icon.len > 0 { 24.0 } else { 0.0 }) }
+        .Trusted => { return y.paras[f.at[i].para.to_u64()].wide + TRUSTED_PAD[1] + TRUSTED_PAD[3] }
         .Icon => { return if n.size > 0.0 { n.size } else { ICON } }
         .Entry => { return if n.size > 0.0 { n.size * 12.0 } else { t.size * 12.0 } }
         .Draw => { return if n.view_w > 0.0 && n.view_h > 0.0 { (match n.h { .Pt(h) => h, _ => DRAW_H }) * n.view_w / n.view_h } else { 300.0 } }
@@ -235,6 +235,8 @@ priv fn Flow.share_width(mut f: Flow, t: Tree, i: u64, n: Node) {
             f.at[j].w = std.num.max<f32>(held(w, k.min_w, k.max_w, room), 0.0)
         } else if k.flows() && !n.sideways() && !(n.kind is .Grid) {
             f.at[j].w = f.width_in(k, j, inner, n.align is .Stretch)
+            // Lines of code are as long as they are.
+            if n.kind is .Code { f.at[j].w = std.num.max<f32>(inner, f.at[j].want_w) }
         }
         j = k.end.to_u64()
     }
@@ -294,6 +296,7 @@ priv fn Flow.share_row(mut f: Flow, t: Tree, i: u64, n: Node, inner: f32) {
                 .Part(p) => { it.base = p * inner }
                 _ => {
                     if k.takes() { it.base = 0.0; it.grow = if k.grow > 0.0 { k.grow } else { 1.0 }; it.least = std.num.max<f32>(least, if gives { 0.0 } else { f.at[j].want_w }) }
+                    else if k.wide_as > 0.0 { it.base = std.num.min<f32>(it.base, std.num.max<f32>(inner, k.tracks.len.to_f32() * k.wide_as)); it.shrink = 0.0 }
                     else if k.kind is .Draw && !(k.w is .Hug) { it.base = inner }
                     else if k.kind is .Icon | .Space | .Trusted { it.shrink = 0.0 }
                 }
@@ -347,10 +350,26 @@ priv fn Flow.columns(mut f: Flow, t: Tree, i: u64, n: Node, inner: f32) {
                 }
             }
         }
+        // When there is too little room, the widest that hug their content give way first.
+        let cap: f32 = 0.0
+        if left < 0.0 && hugs > 0 {
+            let room = left
+            for q in 0..count { if t.tracks[n.tracks.at.to_u64() + q] is .Hug { room += f.lines[q] } }
+            let wide = hugs
+            cap = std.num.max<f32>(room, 0.0) / hugs.to_f32()
+            for _ in 0..hugs {
+                let rest = std.num.max<f32>(room, 0.0)
+                let more: u64 = 0
+                for q in 0..count { if t.tracks[n.tracks.at.to_u64() + q] is .Hug { if f.lines[q] <= cap { rest -= f.lines[q] } else { more += 1 } } }
+                if more == 0 || more == wide { break }
+                wide = more
+                cap = std.num.max<f32>(rest, 0.0) / more.to_f32()
+            }
+        }
         for q in 0..count {
             match t.tracks[n.tracks.at.to_u64() + q] {
                 .Fill => { f.lines[q] = std.num.max<f32>(left, 0.0) / fills }
-                .Hug => { if left < 0.0 { f.lines[q] = std.num.max<f32>(f.lines[q] + left / hugs.to_f32(), 0.0) } else if fills == 0.0 { f.lines[q] += left / hugs.to_f32() } }
+                .Hug => { if left < 0.0 { f.lines[q] = std.num.min<f32>(f.lines[q], cap) } else if fills == 0.0 && n.wide_as == 0.0 { f.lines[q] += left / hugs.to_f32() } }
                 _ => {}
             }
         }
@@ -410,7 +429,7 @@ priv fn Flow.content_h(mut f: Flow, t: Tree, mut y: Type, i: u64, n: Node) -> f3
             f.at[i].base = if y.paras[p.to_u64()].lines.len() > 0 { y.paras[p.to_u64()].lines[0].base + n.pad[0] + n.edge[0] } else { h }
             return h
         }
-        .Trusted => { let p = f.at[i].para; return y.lay(p, std.num.max<f32>(w - TRUSTED_PAD[1] - TRUSTED_PAD[3] - (if n.icon.len > 0 { 24.0 } else { 0.0 }), 1.0), 0) + TRUSTED_PAD[0] + TRUSTED_PAD[2] }
+        .Trusted => { let p = f.at[i].para; return y.lay(p, std.num.max<f32>(w - TRUSTED_PAD[1] - TRUSTED_PAD[3], 1.0), 0) + TRUSTED_PAD[0] + TRUSTED_PAD[2] }
         .Icon => { let s = if n.size > 0.0 { n.size } else { ICON }; f.at[i].base = s; return s }
         .Entry => { let q = n.field_pad(); return n.field_line(t) * (if n.lines > 0 { n.lines.to_f32() } else { 1.0 }) + (if n.padded { 0.0 } else { q[0] + q[2] }) }
         .Draw => { f.at[i].base = DRAW_H; return DRAW_H }
