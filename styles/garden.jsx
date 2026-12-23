@@ -12,7 +12,7 @@ import { ago } from 'kit/words'
 export const style = {
   title: 'Garden', about: 'A botanical plate: green ink, pale paper, leaves that hold it together', dark: false,
   colors: { bg: '#f4f1e2', surface: '#faf8ee', raised: '#e4e6cf', line: '#b9c0a0', text: '#1c3325', muted: '#45574a', accent: '#2c6238', onAccent: '#fbf9ee', good: '#2c6238', warn: '#83520a', bad: '#a3362a' },
-  fonts: { body: 'serif', title: 'serif' }, sizes: { xs: 13, sm: 14, md: 16, lg: 18, xl: 25, title: 46, hero: 72 }, weights: { title: 500, label: 600 },
+  fonts: { body: 'serif', title: 'serif' }, sizes: { xs: 13, sm: 14, md: 16, lg: 18, xl: 25, title: 38, hero: 72 }, weights: { title: 500, label: 600 },
   radius: { control: 18, card: 4, pill: 99 }, control: { h: 36, touch: 46, pad: 18 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 1,
   shadow: { card: null, pop: { y: 10, blur: 34, color: '#1c332540' } }, chart: ['#2c6238', '#b0503f', '#c39a2e', '#6d8f5a', '#7b5a80', '#43788a'], motion: 'smooth',
 }
@@ -46,14 +46,16 @@ export function Progress({ value = 0, color = 'accent', h = 14 }) {
   return <Draw w="fill" h={high}>{({ w }) => { const n = Math.max(5, Math.min(24, Math.floor(w / 13))), step = (w - 8) / n, full = Math.round(n * at), some = (a, b) => Array.from({ length: b - a }, (_, i) => leaf((a + i) * step + 2, high / 2, step * 1.02, (a + i) % 2 ? 32 : -32, 2.7)).join(''); return <><Line x1={0} x2={w} y1={high / 2} y2={high / 2} stroke="muted" strokeW={1} />{full < n && <Path d={some(full, n)} fill="line" />}{full > 0 && <Path d={some(0, full)} fill={color} />}</> }}</Draw>
 }
 export function Badge({ tone, icon, children, color, ...rest }) { const ink = color ?? { good: 'good', warn: 'warn', bad: 'bad', accent: 'accent' }[tone] ?? 'muted'; return <Row w="hug" h={24} gap={6} pad={[10, 0]} radius={[12, 2, 12, 2]} border={ink} {...rest}>{icon && <Icon name={icon} size={12} color={ink} />}<Text size="xs" italic weight={600} color={ink} lines={1}>{children}</Text></Row> }
+// Page titles are larger than the title of a small form.
+const loud = s => ({ ...s, sizes: { ...s.sizes, title: Math.round(s.sizes.title * 1.2) } })
 export function Page({ title, about, actions, children, maxW = 1040, pad, gap = 26, ...rest }) {
   const s = useStyle()
-  return <Col w="fill" align="center" pad={pad ?? (screen.narrow ? [16, 22] : [36, 36])} {...rest}><Col w="fill" maxW={maxW} gap={gap}>{(title || actions) && <Row w="fill" gap={16} align="end" wrap={screen.narrow}><Col grow gap={5} minW={180}>{title && <Row w="fill" gap={18}><Text italic size={titleSize(s, title, 20)} weight={400} leading={1.05} track={-0.5}>{title}</Text>{!screen.narrow && <Sprig />}</Row>}{about && <Text color="muted">{about}</Text>}</Col>{actions && <Row gap={8}>{actions}</Row>}</Row>}{children}</Col></Col>
+  return <Col w="fill" align="center" pad={pad ?? (screen.narrow ? [16, 22] : [36, 36])} {...rest}><Col w="fill" maxW={maxW} gap={gap}>{(title || actions) && <Row w="fill" gap={16} align="end" wrap={screen.narrow}><Col grow gap={5} minW={180}>{title && <Row w="fill" gap={18}><Text italic size={titleSize(loud(s), title, actions ? 140 : 20)} weight={400} leading={1.05} track={-0.5}>{title}</Text>{!screen.narrow && <Sprig />}</Row>}{about && <Text color="muted">{about}</Text>}</Col>{actions && <Row gap={8}>{actions}</Row>}</Row>}{children}</Col></Col>
 }
 export function Section({ title, action, children, gap = 14, ...rest }) { return <Col w="fill" gap={gap} {...rest}>{(title || action) && <Row w="fill" gap={12} border="line" borders="b" pad={[0, 0, 7, 0]}>{title && <Text italic size={22} grow>{title}</Text>}{action}</Row>}{children}</Col> }
 export function SettingsColumn({ title, about, mark, actions, back, onBack, children }) {
   const s = useStyle()
-  return <Col w="fill" align="center" pad={screen.narrow ? [back ? 4 : 22, 16, 48, 16] : [36, 32, 72, 32]}><Col w="fill" maxW={740} gap={36}><Col w="fill" gap={8}>{back && <SettingsBack onPress={onBack}>{back}</SettingsBack>}<Row w="fill" gap={16}>{mark}<Text italic size={titleSize(s, title, mark ? 72 : 20)} weight={400} leading={1.05} track={-0.5}>{title}</Text>{!mark && !screen.narrow && <Sprig />}<Space />{actions && <Row gap={4}>{actions}</Row>}</Row>{typeof about === 'string' ? <Text color="muted" maxW={560}>{about}</Text> : about}</Col>{children}</Col></Col>
+  return <Col w="fill" align="center" pad={screen.narrow ? [back ? 4 : 22, 16, 48, 16] : [36, 32, 72, 32]}><Col w="fill" maxW={740} gap={36}><Col w="fill" gap={8}>{back && <SettingsBack onPress={onBack}>{back}</SettingsBack>}<Row w="fill" gap={16}>{mark}<Text italic size={titleSize(loud(s), title, mark ? 72 : 20)} weight={400} leading={1.05} track={-0.5}>{title}</Text>{!mark && !screen.narrow && <Sprig />}<Space />{actions && <Row gap={4}>{actions}</Row>}</Row>{typeof about === 'string' ? <Text color="muted" maxW={560}>{about}</Text> : about}</Col>{children}</Col></Col>
 }
 export function SettingGroup({ title, about, action, children, plain }) {
   const rows = [children].flat(9).filter(x => x !== null && x !== undefined && x !== false && x !== true && x !== '')
