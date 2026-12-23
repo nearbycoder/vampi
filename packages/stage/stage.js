@@ -149,7 +149,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const o = {}
     for (const [k, v] of Object.entries(p)) {
       if (v === undefined || v === null || k === 'key' || k === 'children') continue
-      if (['bg', 'color', 'border', 'fill', 'stroke'].includes(k)) { const c = inkOf(v, st, where); if (c !== undefined) o[k] = c }
+      if (['bg', 'color', 'border', 'fill', 'stroke'].includes(k) && !(k === 'stroke' && typeof v === 'number')) { const c = inkOf(v, st, where); if (c !== undefined) o[k] = c }
       else if (k === 'hover' || k === 'press') o[k] = lookOf(v, st, where)
       else if (k === 'size') o[k] = typeof v === 'number' ? v : st.sizes[v] ?? (() => { throw Error(`${where}: there is no size "${v}"`) })()
       else if (k === 'font') { const f = st.fonts[v] ?? v; o[k] = f }

@@ -28,7 +28,7 @@ export const samples = {
   ],
   versions: [{ id: 'v3', of: 'apps/board', n: 3, at_ms: T - 3 * MIN, who: 'Claude Code', about: 'Cards show who owns them', now: true }, { id: 'v2', of: 'apps/board', n: 2, at_ms: T - 190 * MIN, who: 'You', about: 'Renamed to Launch board' }, { id: 'v1', of: 'apps/board', n: 1, at_ms: T - 3000 * MIN, who: 'Claude Code', about: 'Made the page' }],
   chats: [
-    { id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'Launch board', at_ms: T - 1 * MIN, started_ms: T - 2 * MIN },
+    { id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'board', page_title: 'Launch board', at_ms: T - 1 * MIN, started_ms: T - 2 * MIN },
     { id: 'c2', title: 'Remind the team about Friday', agent: 'claude', status: 'running', waits: true, at_ms: T - 6 * MIN, started_ms: T - 8 * MIN },
     { id: 'c3', title: 'Why sign-ups fell last week', agent: 'codex', status: 'idle', unread: true, at_ms: T - 50 * MIN },
     { id: 'c4', title: 'Import invoices from the old sheet', agent: 'claude', status: 'idle', pinned: true, at_ms: T - DAY },
@@ -36,7 +36,7 @@ export const samples = {
     { id: 'c6', title: 'Compare the two pricing pages', agent: 'antigravity', status: 'idle', at_ms: T - 3 * DAY },
     { id: 'c7', title: 'Reading list with notes', agent: 'claude', status: 'idle', at_ms: T - 12 * DAY },
   ],
-  asks: [{ id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', title: 'Send a message to #launch in Slack', service: 'Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'deny', name: 'Do not allow' }], at_ms: T - 6 * MIN }],
+  asks: [{ id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', title: 'Send a message to #launch in Slack', service: 'Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'no', name: 'Do not allow' }], at_ms: T - 6 * MIN }],
   agents: [{ id: 'claude', name: 'Claude Code', status: 'ready', account: 'in' }, { id: 'codex', name: 'Codex', status: 'ready', account: 'in' }, { id: 'antigravity', name: 'Antigravity', status: 'ready', account: 'in' }],
 }
 
