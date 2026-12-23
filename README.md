@@ -40,6 +40,8 @@ blood build vampi.main -o dist/bin/vampi          # the server
 dist/bin/vampi                                    # prints a link that pairs your browser
 ```
 
+Then open Home and choose a suggestion. Filters on the board is a good first one.
+
 Your data lives in `~/.local/share/vampi`. `dist/bin/vampi --help` lists the options.
 
 **Other devices.** Start the server with `--listen` and its Tailscale or local address, or `--listen
@@ -55,12 +57,10 @@ device can hold several servers and switch between them from the name at the top
 | Web | `scripts/build-web.sh` | In Chrome at desktop and phone sizes, against the real server |
 | Linux | `scripts/desktop.sh run`, or `bundle` for an archive (clang 19 or newer) | On one machine |
 | Android | `scripts/build-android.sh` (downloads about 5 GB of tools) | On an emulator, not on a phone |
-| macOS, Windows | `.github/workflows/desktop.yml` | Never run |
-| iOS | `scripts/build-ios.sh`, on a Mac with Xcode | Never run |
+| macOS, Windows | `.github/workflows/desktop.yml` | Built and started on GitHub, up to the connect screen |
+| iOS | `scripts/build-ios.sh`, on a Mac with Xcode | In a simulator on GitHub, up to the connect screen |
 
 `scripts/test.sh` runs every test.
-
-Then open Home and choose a suggestion. Filters on the board is a good first one.
 
 ## Where things are
 
