@@ -5,7 +5,7 @@ export const page = { title: 'Foreign signs', icon: 'car', about: 'What the sign
 const SIGN = {
   Speed: { a: 'mph', b: 'km/h', to: v => v * 1.609344, min: 5, max: 85, step: 5, back: v => v / 1.609344, say: v => v < 40 ? 'Walls close, people crossing' : v < 80 ? 'Town road or a bend' : v < 105 ? 'Open road' : 'Motorway' },
   Height: { a: 'ft', b: 'm', to: v => v * .3048, min: 6, max: 18, step: .25, back: v => v / .3048, say: v => v < 2.2 ? 'A car, and nothing on the roof' : v < 2.8 ? 'No van with a high roof' : v < 3.4 ? 'Most campers pass' : 'Lorries pass' },
-  Distance: { a: 'mi', b: 'km', to: v => v * 1.609344, min: 1, max: 300, step: 1, back: v => v / 1.609344, say: v => v < 5 ? 'An hour on foot' : `About ${v / 90 < 1 ? `${Math.round(v / 90 * 60)} minutes` : `${(v / 90).toFixed(1)} hours`} on an open road` },
+  Distance: { a: 'mi', b: 'km', to: v => v * 1.609344, min: 1, max: 300, step: 1, back: v => v / 1.609344, say: v => v < 5 ? `About ${Math.round(v * 2.4) * 5} minutes on foot` : `About ${v / 90 < 1 ? `${Math.round(v / 90 * 60)} minutes` : `${(v / 90).toFixed(1)} hours`} on an open road` },
   Weight: { a: 'lb', b: 'kg', to: v => v * .45359237, min: 1000, max: 16000, step: 250, back: v => v / .45359237, say: v => v < 2000 ? 'A small car' : v < 3500 ? 'A loaded van is at its limit' : 'Lorries only' },
   Warmth: { a: '°F', b: '°C', to: v => (v - 32) / 1.8, min: -10, max: 115, step: 1, back: v => v * 1.8 + 32, say: v => v <= 0 ? 'Ice on the bridge' : v < 12 ? 'Coat and gloves' : v < 20 ? 'A jumper will do' : v < 29 ? 'Shirt sleeves' : 'Shade and water' },
 }

@@ -39,13 +39,13 @@ export default function Golden() {
           {[0, 1, 2, 3, 4, 5, 6, 7].map(j => { const h = Math.ceil(from / 3) * 3 + j * 3; return <Label key={j} x={x(h)} y={H - 16} anchor="center" size={13} color="#ffe2c2">{hm(h)}</Label> })}
         </Draw>
         <Col x={small ? 20 : 56} y={small ? 22 : 40} w={small ? W - 40 : 620} gap={2}><Text font="title" size={small ? 44 : 76} weight={500} leading={1} color={ink}>{say}</Text>
-          <Text size={18} color={ink}>{hm(hour)} in {p.name}, sun {Math.round(Math.abs(alt))}° {alt < 0 ? 'below the horizon' : 'high'}</Text></Col>
+          <Text size={18} color={ink}>{hm(hour)} in {p.name} at UTC {p.zone < 0 ? '−' : '+'}{Math.abs(p.zone)}, sun {Math.round(Math.abs(alt))}° {alt < 0 ? 'below the horizon' : 'high'}</Text></Col>
       </Stack>
       <Col pad={small ? 20 : [56, 28]} gap={22}>
         <Grid cols={small ? 3 : up === null ? 2 : 7} gap={[14, 18]}>{rows.map(([a, b]) => <Col key={a} gap={0}><Text color="muted">{a}</Text>
           <Text size={small ? 26 : 32} font="title" weight={600} leading={1.2}>{b}</Text></Col>)}
             <Col gap={0}><Text color="muted">Day</Text>
-          <Text size={small ? 26 : 32} font="title" weight={600} leading={1.2} lines={1}>{Math.floor(len)}h{String(Math.round(len % 1 * 60) % 60).padStart(2, '0')}</Text></Col></Grid>
+          <Text size={small ? 26 : 32} font="title" weight={600} leading={1.2} lines={1}>{Math.floor(len + 1 / 120)}h{String(Math.round(len * 60) % 60).padStart(2, '0')}</Text></Col></Grid>
         <Row w="fill" wrap={small} gap={small ? 14 : 40}>
           <Col w={small ? 'fill' : 380} gap={4}><Text weight={600} size={16}>{date.getUTCDate()} {MONTHS[date.getUTCMonth()]}</Text>
             <Slider label="Days ahead" value={ahead} max={364} onChange={setAhead} /></Col>

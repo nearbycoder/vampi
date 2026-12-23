@@ -20,7 +20,7 @@ export default function LeftToday() {
     H = screen.height, full = Math.max(0, Math.min(1, share ? left / share : 0)),
     n = Number(typed) || 0, tomorrow = days > 1 ? Math.max(0, (budget - before - used - n) / (days - 1)) : 0
   const key = k => setTyped(t => k === 'back' ? t.slice(0, -1) : k === '.' ? (t.includes('.') ? t : (t || '0') + '.') : t.includes('.') && t.split('.')[1].length > 1 || t.length > 6 ? t : t + k)
-  const pay = what => { if (n > 0) { spent.add({ sum: n, what, day: today() }); setTyped('') } else app.notify('Type the sum first') }
+  const pay = what => { if (n > 0) { setFrom(from); spent.add({ sum: n, what, day: today() }); setTyped('') } else app.notify('Type the sum first') }
   useKey('*', k => { if (!plan && /^[0-9.]$/.test(k)) key(k) })
   const past = Array.from({ length: Math.min(gone, small ? 6 : 10) }, (_, i) => { const d = today(i - Math.min(gone, small ? 6 : 10)); return { d, sum: spent.where({ day: d }).reduce((a, s) => a + s.sum, 0) } }),
     top = Math.max(share, ...past.map(p => p.sum), 1), Pad = (

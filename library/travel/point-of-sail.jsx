@@ -52,7 +52,7 @@ export default function Sail() {
         <Col gap={0}>
           {marks.map(m => <Row key={m.id} w="fill" minH={44} gap={10} border="line" borders="t" onPress={() => setGoal(m.id)} label={`Sail to ${m.name}`}><Stack w={12} h={12} radius={6} bg={m === mark ? 'good' : undefined} border="good" borderW={2} />
             <Text grow weight={m === mark ? 600 : 400} size={16}>{m.name}</Text><Text color="muted">{deg(m.bearing)}, {m.miles} mi</Text><Icon name="edit" size={15} color="muted" label={`Change ${m.name}`} onPress={() => setDraft(m)} /></Row>)}
-          {plan && <Text size={16} leading={1.5} color="good" weight={500}>{plan.say}. About {Math.floor(plan.hours)} h {Math.round(plan.hours % 1 * 60)} min.</Text>}
+          {plan && <Text size={16} leading={1.5} color="good" weight={500}>{plan.say}. About {Math.floor(plan.hours + 1 / 120)} h {Math.round(plan.hours * 60) % 60} min.</Text>}
           <Row pad={[0, 10]}><Button kind="outline" icon="plus" onPress={() => setDraft({ name: '', bearing: head, miles: 5 })}>Add a mark</Button></Row>
         </Col>
       </Col>
