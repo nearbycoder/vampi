@@ -126,7 +126,7 @@ export function SettingFact({ label, children }) {
   const s = useStyle()
   return (
     <Row w="fill" gap={12} align="start">
-      <Text size="sm" color="muted" w={Math.max(screen.narrow ? 92 : 120, Math.round(s.sizes.sm * 7.5))}>{label}</Text>
+      <Text size="sm" color="muted" w={Math.max(screen.narrow ? 92 : 120, Math.round(s.sizes.sm * 7.25))}>{label}</Text>
       {typeof children === 'string' ? <Text size="sm" grow select>{children}</Text> : <Col grow>{children}</Col>}
     </Row>
   )
