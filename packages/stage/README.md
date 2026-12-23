@@ -47,12 +47,14 @@ number the draw gave: when it is lower, nothing in that part has changed. `chang
 
 ## Limits
 
-A draw or a press may take 5 million steps of the engine, and the first draw of a page or one with new modules 50 million, once; a world may hold
+A draw or a press may take 5 million steps of the engine, and the first draw of a page or one with new modules 15 million, once; a world may hold
 64 MB. Past that the page is stopped with `over`, and the world goes on: the last good draw is still there and the next call starts clean.
 `world.allow(steps, first)` sets other limits. A step is priced so that it takes at most about 20 ns of a processor whatever the page does: 5 million
-are 21 ms in the middle and 87 at most in an optimised build, measured with 159 pages that mean no good, and up to 220 on a machine that is
+are 21 ms in the middle and 87 at most in an optimised build, measured with 184 pages that mean no good, and up to 220 on a machine that is
 very busy (vendor/README.md, "What costs steps"). Of the 1,030 pages in
-`library` and `screens` a first draw takes 0.26 million steps in the middle, nine take more than 5 million, and one takes 43. A page cannot change what others use (`Array.prototype`, `app`, the style, a part
+`library` and `screens` a first draw takes 0.26 million steps in the middle and 4.96 at most. In WebAssembly the worst first draw is stopped after about half a
+second: `node packages/stage_lab/hostile.mjs` runs `hostile.txt` there and says which page takes over a second. A page may go 44 levels deep through
+what calls it back (`map`, `sort`, a getter), because WebAssembly's stack is small and one that overflows ends the client. A page cannot change what others use (`Array.prototype`, `app`, the style, a part
 of the kit), has only the names of `docs/PAGES.md`, and keeps its state apart from other pages.
 
 ## Checking a page
@@ -76,5 +78,5 @@ seconds and a screen 4. Clients and the demo have none. `packages/coven/engine.b
 | `stage.js` | How pages become nodes. The lab runs the same file on Node (`lab/ref`) |
 | `source.blood` | `stage.js` as Blood text, made by `build.mjs`. Do not edit it |
 | `stage.blood`, `check.blood` | The interface |
-| `../stage_lab` | The stage as a WebAssembly module, for `lab/ref/same.mjs` and for measuring. `programs.mjs` runs random programs in it and in Node and compares them; `hostile.py` times the pages that mean no good |
+| `../stage_lab` | The stage as a WebAssembly module, for `lab/ref/same.mjs` and for measuring. `programs.mjs` runs random programs in it and in Node and compares them; `hostile.py` and `hostile.mjs` (WebAssembly) time the pages that mean no good |
 | `vendor/psychoscript/src/page` | Lowering of JSX, typed nodes, what is drawn again and what is not, limits, time zones |

@@ -1,6 +1,6 @@
 // A book: the contents on the left page, what is read on the right, and leaves to turn.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -17,6 +17,8 @@ export const style = {
   radius: { control: 4, card: 3, pill: 99 }, control: { h: 36, touch: 46, pad: 16 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null },
   shadow: { card: null, pop: { y: 10, blur: 32, color: '#2b1a0855' } }, chart: ['accent', '#3f6173', '#3d6331', '#a8741a', '#6b4a7a', '#8a7a58'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const CLOTH = { from: '#4a1722', to: '#351019', angle: 150 }, ROMAN = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii']
 
 // Chapters: the pages with numbers, and what belongs to the book itself with small roman ones.
@@ -29,9 +31,9 @@ function useBook(frame) {
 function Leaf({ l, on, big, onPress }) {
   return (
     <Row w="fill" minH={big ? 48 : 32} gap={8} align="center" label={l.title} onPress={onPress}>
-      <Text size={big ? 19 : 17} italic={on} weight={on ? 600 : 400} color={l.broken ? 'bad' : on ? 'accent' : 'text'} lines={1} hover={{ color: 'accent' }}>{l.title}</Text>
+      <Text size={up(big ? 19 : 17)} italic={on} weight={on ? 600 : 400} color={l.broken ? 'bad' : on ? 'accent' : 'text'} lines={1} hover={{ color: 'accent' }}>{l.title}</Text>
       <Draw grow h={12} minW={20}>{({ w }) => <Line x1={2} x2={w - 2} y1={9} y2={9} stroke="muted" strokeW={1.3} dash={[0.1, 6]} />}</Draw>
-      <Text size={big ? 17 : 15} color={on ? 'accent' : 'muted'} weight={on ? 600 : 400}>{l.leaf}</Text>
+      <Text size={up(big ? 17 : 15)} color={on ? 'accent' : 'muted'} weight={on ? 600 : 400}>{l.leaf}</Text>
     </Row>
   )
 }
@@ -40,15 +42,16 @@ function Contents({ frame, book, big }) {
   return (
     <>
       <Col w="fill" gap={0}>{book.front.slice(0, 1).map(l => <Leaf key={l.id} l={l} big={big} on={!frame.browse && frame.at === l.id} onPress={() => frame.go(l.id)} />)}{book.body.map(l => <Leaf key={l.id} l={l} big={big} on={!frame.browse && frame.at === l.id} onPress={() => frame.go(l.id)} />)}</Col>
-      <Row w="fill" justify="center" h={18}><Text color="muted" size={15}>*   *   *</Text></Row>
+      <Row w="fill" justify="center" h={18}><Text color="muted" size={up(15)}>*   *   *</Text></Row>
       <Col w="fill" gap={0}>{book.front.slice(1).map(l => <Leaf key={l.id} l={l} big={big} on={!frame.browse && frame.at === l.id} onPress={() => frame.go(l.id, {})} />)}</Col>
-      {chats.length > 0 && <Col w="fill" gap={0}><Row w="fill" h={34}><Text size={15} italic color="muted" grow>Lately said</Text><Text size={15} italic color="accent" hover={{ color: 'text' }} label="New chat" onPress={frame.newChat}>New chat</Text></Row>{chats.map(c => <Row key={c.id} w="fill" h={big ? 44 : 30} gap={10} label={c.title} onPress={() => frame.openChat(c.id)}><Text size={15} lines={1} grow hover={{ color: 'accent' }}>{c.title || 'New chat'}</Text>{c.waits ? <Text size={13} weight={600} color="warn">Needs you</Text> : c.status === 'running' ? <Spinner size={13} /> : c.unread && <Dot label="New answer" />}</Row>)}</Col>}
+      {chats.length > 0 && <Col w="fill" gap={0}><Row w="fill" h={34}><Text size={up(15)} italic color="muted" grow>Lately said</Text><Text size={up(15)} italic color="accent" hover={{ color: 'text' }} label="New chat" onPress={frame.newChat}>New chat</Text></Row>{chats.map(c => <Row key={c.id} w="fill" h={big ? 44 : 30} gap={10} label={c.title} onPress={() => frame.openChat(c.id)}><Text size={up(15)} lines={1} grow hover={{ color: 'accent' }}>{c.title || 'New chat'}</Text>{c.waits ? <Text size="xs" weight={600} color="warn">Needs you</Text> : c.status === 'running' ? <Spinner size={13} /> : c.unread && <Dot label="New answer" />}</Row>)}</Col>}
     </>
   )
 }
-const Small = ({ children, label, on, tone, onPress }) => <Row h={screen.narrow ? 44 : 34} label={label ?? children} onPress={onPress}><Text size={15} italic lines={1} color={tone ?? (on ? 'accent' : 'muted')} weight={on ? 600 : 400} hover={{ color: 'accent' }}>{children}</Text></Row>
+const Small = ({ children, label, on, tone, onPress }) => <Row h={screen.narrow ? 44 : 34} label={label ?? children} onPress={onPress}><Text size={up(15)} italic lines={1} color={tone ?? (on ? 'accent' : 'muted')} weight={on ? 600 : 400} hover={{ color: 'accent' }}>{children}</Text></Row>
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the contents` }])
   const book = useBook(frame), here = useRecord('session', 'this'), W = screen.width, H = screen.height, pad = 22, single = frame.slim, left = single ? 0 : Math.round(Math.max(300, Math.min(430, W * 0.29))), dock = frame.docked ? Math.min(390, W * 0.32) : 0, right = W - pad * 2 - left - (dock ? dock + 12 : 0), high = H - pad * 2
   return (
     <Row w="fill" h="fill" gap={12} pad={pad} bg={CLOTH} align="stretch">
@@ -58,7 +61,7 @@ export function WideFrame({ frame }) {
             <Col w="fill" h={high} gap={14} pad={[26, 44, 14, 40]}>
               <Stack w="fill"><Row w="fill" h={40} gap={12} justify="center" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={17} /><Text size={22} weight={600} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
               <Scroll w="fill" h="fill" gap={12}>
-                {book.asks > 0 && <Row w="fill" minH={42} pad={[14, 8]} gap={10} radius={3} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size={16} color="onAccent" grow>{book.asks === 1 ? 'One question waits for you' : `${book.asks} questions wait for you`}</Text><Icon name="arrow-right" size={16} color="onAccent" /></Row>}
+                {book.asks > 0 && <Row w="fill" minH={42} pad={[14, 8]} gap={10} radius={3} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size="md" color="onAccent" grow>{book.asks === 1 ? 'One question waits for you' : `${book.asks} questions wait for you`}</Text><Icon name="arrow-right" size={16} color="onAccent" /></Row>}
                 <Contents frame={frame} book={book} />
               </Scroll>
               <Row w="fill" h={34} justify="between"><Small onPress={() => frame.setOver('search')}>Search</Small><Small label="Undo the last change" onPress={() => app.do('undo')}>Undo</Small><Small label="Fold the contents away" onPress={() => frame.fold(true)}>Fold away</Small></Row>
@@ -69,11 +72,11 @@ export function WideFrame({ frame }) {
         <Col w={right} h="fill" gap={0}>
           <Row w="fill" h={46} gap={20} pad={[30, 0]}>
             {single && <Small label="Show the contents" onPress={() => frame.fold(false)}>Contents</Small>}
-            <Stack w="hug"><Row h={34} gap={6} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={16} italic lines={1} hover={{ color: 'accent' }}>{frame.at === 'home' ? 'Title page' : frame.title}</Text><Icon name="chevron-down" size={13} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
-            <Space />{book.busy && <Spinner size={14} />}<Small on={frame.bar} onPress={() => frame.setBar(!frame.bar)}>Change this page</Small>{frame.at !== 'chat' && <Small on={frame.docked} onPress={frame.toggleChat}>{frame.docked ? 'Hide the chat' : 'Chat in the margin'}</Small>}
+            <Stack w="hug"><Row h={34} gap={6} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size="md" italic lines={1} hover={{ color: 'accent' }}>{frame.at === 'home' ? 'Title page' : frame.title}</Text><Icon name="chevron-down" size={13} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
+            <Space />{book.busy && <Spinner size={14} />}<Small on={frame.bar} onPress={() => frame.setBar(!frame.bar)}>{right < up(620) ? 'Change' : 'Change this page'}</Small>{frame.at !== 'chat' && <Small on={frame.docked} onPress={frame.toggleChat}>{frame.docked ? (right < up(620) ? 'Hide chat' : 'Hide the chat') : 'Chat in the margin'}</Small>}
           </Row>
           <OfflineBar /><PageTrouble page={frame.at} /><Outlet w={right} h="fill" /><TryBar />{frame.bar && <Col w="fill" pad={[0, 24]}><PageBar frame={frame} onClose={() => frame.setBar(false)} /></Col>}
-          <Row w="fill" h={42} pad={[30, 0]}><Row grow>{book.before && <Small label={`Turn back to ${book.before.title}`} onPress={() => frame.go(book.before.id, {})}>{`‹  ${book.before.title}`}</Small>}</Row><Text size={15} color="muted">{book.leaf}</Text><Row grow justify="end">{book.next && <Small label={`Turn to ${book.next.title}`} onPress={() => frame.go(book.next.id, {})}>{`${book.next.title}  ›`}</Small>}</Row></Row>
+          <Row w="fill" h={42} pad={[30, 0]}><Row grow>{book.before && <Small label={`Turn back to ${book.before.title}`} onPress={() => frame.go(book.before.id, {})}>{`‹  ${book.before.title}`}</Small>}</Row><Text size={up(15)} color="muted">{book.leaf}</Text><Row grow justify="end">{book.next && <Small label={`Turn to ${book.next.title}`} onPress={() => frame.go(book.next.id, {})}>{`${book.next.title}  ›`}</Small>}</Row></Row>
         </Col>
       </Row>
       {dock > 0 && <Col w={dock} h="fill" gap={0} radius={5} bg="surface" shadow={{ y: 12, blur: 34, color: '#12040899' }} clip><Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} /></Col>}
@@ -85,7 +88,7 @@ export function PhoneFrame({ frame }) {
   const book = useBook(frame), here = useRecord('session', 'this')
   return (
     <Col w="fill" h="fill" gap={0} pad={[0, 0, 0, 7]} bg={CLOTH}><Col w="fill" h="fill" gap={0} bg="bg" radius={[4, 0, 0, 4]}>
-      <Row w="fill" h={48} gap={14} pad={[18, 0]}><Stack grow><Row h={44} gap={6} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Text size={17} italic lines={1}>{frame.browse ? 'Contents' : frame.at === 'home' ? 'Title page' : frame.title}</Text>{!frame.browse && <Icon name="chevron-down" size={13} color="muted" />}</Row>{frame.menu && <PageMenu frame={frame} />}</Stack><Small onPress={() => frame.setOver('search')}>Search</Small></Row>
+      <Row w="fill" h={48} gap={14} pad={[18, 0]}><Stack grow><Row h={44} gap={6} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Text size={up(17)} italic lines={1}>{frame.browse ? 'Contents' : frame.at === 'home' ? 'Title page' : frame.title}</Text>{!frame.browse && <Icon name="chevron-down" size={13} color="muted" />}</Row>{frame.menu && <PageMenu frame={frame} />}</Stack><Small onPress={() => frame.setOver('search')}>Search</Small></Row>
       <Row w="fill" pad={[18, 0]}><Col w="fill" h={1} bg="line" /></Row>
       {frame.browse ? <Scroll w="fill" h="fill" gap={16} pad={[14, 22, 30, 22]}>
         <Stack w="fill"><Row w="fill" h={48} gap={12} justify="center" label="Environments" onPress={() => frame.setOver('environments')}><Logo size={18} /><Text size={24} weight={600}>{here?.env_name ?? 'Vampi'}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
@@ -107,7 +110,7 @@ export function Home() {
   const note = (key, a, b, go) => <Row key={key} w="fill" gap={14} align="start" pad={[0, 7]} border="line" borders="t" label={a} onPress={go}><Text grow hover={{ color: 'accent' }}>{a}</Text><Text size="sm" italic color="muted" align="end" maxW="50%">{b}</Text></Row>
   return (
     <Col w="fill" align="center" pad={[phone ? 34 : 52, phone ? 22 : 40, 56, phone ? 22 : 40]}><Col w="fill" maxW={560} gap={phone ? 30 : 40}>
-      <Col w="fill" align="center" gap={14}><Text size={phone ? 40 : 56} weight={400} leading={1.02} align="center">{here?.env_name ?? 'Vampi'}</Text><Col w={56} h={1} bg="accent" /><Text italic size={18} color="muted" align="center">{pages.length ? `In ${pages.length} ${pages.length === 1 ? 'chapter' : 'chapters'}` : 'Nothing is written yet'}</Text></Col>
+      <Col w="fill" align="center" gap={14}><Text size={phone ? 40 : 56} weight={400} leading={1.02} align="center">{here?.env_name ?? 'Vampi'}</Text><Col w={56} h={1} bg="accent" /><Text italic size={up(18)} color="muted" align="center">{pages.length ? `In ${pages.length} ${pages.length === 1 ? 'chapter' : 'chapters'}` : 'Nothing is written yet'}</Text></Col>
       {able ? <Col w="fill" gap={8}><Text size={19}>What should be written next?</Text><Row w="fill" gap={12} align="end" border="text" borders="b" pad={[0, 6]}><Entry grow lines={2} focus={!phone} size={18} label="Ask for anything" placeholder="A page, a change to one, an answer, or something to do" value={words} onChange={setWords} onEnter={send} /><Button kind="primary" size="sm" off={!words.trim()} onPress={send}>Ask</Button></Row></Col> : <SetUp agents={agents} />}
       {asks[0] && <Col w="fill" pad={18} border="accent" borderW={1}><Question ask={asks[0]} /></Col>}
       {last && <Col w="fill" gap={10}><Text italic color="muted">Where you were</Text><Col w="fill" gap={4} label={`Open ${last.title}`} onPress={() => app.open(last.id)}><Text size={27} weight={600} color="accent" leading={1.1}>{last.title}</Text><Text color="muted">{`${last.about ?? ''}${last.opened_ms ? `. ${ago(last.opened_ms)}` : ''}`}</Text></Col><Col w="fill" gap={0}>{more.slice(0, 3).map(p => note(p.id, p.title, ago(p.opened_ms), () => app.open(p.id)))}</Col></Col>}

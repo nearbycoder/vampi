@@ -10,7 +10,7 @@ export function Badge({ tone, icon, children, color, ...rest }) {
   )
 }
 
-const KEYS = { mod: ['Ctrl', 'Cmd'], alt: ['Alt', 'Option'], shift: ['Shift', 'Shift'], esc: ['Esc', 'Esc'] }
+const KEYS = { mod: ['Ctrl', 'Cmd'], alt: ['Alt', 'Option'], shift: ['Shift', 'Shift'], esc: ['Esc', 'Esc'], left: ['Left', 'Left'], right: ['Right', 'Right'], up: ['Up', 'Up'], down: ['Down', 'Down'], enter: ['Enter', 'Return'] }
 // `<Kbd>mod K</Kbd>` says Ctrl or Cmd, whichever this machine has. `plain` leaves out the box.
 export function Kbd({ children, plain }) {
   const s = useStyle(), words = String(children).split(' ').map(k => KEYS[k]?.[app.mac ? 1 : 0] ?? k).join(' ')
@@ -86,7 +86,7 @@ export function Table({ columns, rows, onRow, empty = 'Nothing here yet' }) {
       {rows.map((r, i) => (
         <Row key={r.id ?? i} w="fill" gap={12} pad={[12, 10]} border="line" borders="b" onPress={onRow ? () => onRow(r) : undefined} hover={onRow ? { bg: 'raised' } : undefined}>
           {shown.map(c => {
-            const v = c.show ? c.show(r) : r[c.key]
+            const { show } = c, v = show ? show(r) : r[c.key]
             return <Row key={c.key} {...cell(c)}>{typeof v === 'object' && v !== null ? v : <Text lines={1}>{String(v ?? '')}</Text>}</Row>
           })}
         </Row>

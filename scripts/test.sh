@@ -12,6 +12,7 @@ start stage blood test packages/stage
 start client scripts/test-client.sh
 [ "$(uname)" = Linux ] && command -v bwrap >/dev/null && start phones scripts/test-client.sh apps/android/shell
 start desktop scripts/desktop.sh test
+command -v wasm-ld >/dev/null && start hostile sh -c 'sh packages/stage_lab/build.sh && node packages/stage_lab/hostile.mjs'
 start pack node scripts/pack.mjs --out "$logs/vampi.pack"
 wait
 bad=0

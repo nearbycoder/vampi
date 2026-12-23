@@ -1,5 +1,5 @@
 // Compares how the engine reads pages with how the lab does (lab/ref/check.mjs), and gives it pages with mistakes.
-//   node packages/stage_lab/check.mjs            all pages; --run runs them as well, --part 1/4 a part of them
+//   node packages/stage_lab/check.mjs            all modules; --run runs them as well, --part 1/4 a part of them
 import fs from 'node:fs'
 import { files as all } from '../../lab/ref/files.mjs'
 import { read } from '../../lab/ref/check.mjs'
@@ -21,7 +21,7 @@ for (const [p, s] of [...F].filter((_, i) => i % part[1] === part[0] - 1)) {
 console.log(`${pages} pages read in ${Math.round(ms)} ms, ${off} otherwise than the lab does`)
 if (run) {
   let bad = 0; ms = 0; let most = 0
-  for (const [p, s] of [...F].filter(([p], i) => /^(apps|pages|screens)\//.test(p) && i % part[1] === part[0] - 1)) {
+  for (const [p, s] of [...F].filter(([p], i) => !p.startsWith('try/') && i % part[1] === part[0] - 1)) {
     const t = performance.now(), said = l.do(22, p, s), took = performance.now() - t; ms += took; most = Math.max(most, took)
     if (!said.startsWith('The page works')) { bad++; if (bad < 40) console.log(`${p}\n   ${said.trim().split('\n').slice(0, 3).join('\n   ')}`) }
   }

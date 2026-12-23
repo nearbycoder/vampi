@@ -1,10 +1,11 @@
 // One contact sheet for each style: the whole of Vampi in it, wide and on a phone, with the words nobody could read listed.
 //   node lab/ref/styles.mjs                 every style of styles/       node lab/ref/styles.mjs desk book    only these
+//   --text larger    with the size of text a person may choose
 //   --only home,chat    only those pictures, each also at full size in lab/out/styles/<id>/    --jobs 2    how many styles at once
 import fs from 'node:fs'; import { chromium } from 'playwright-core'
-import { files, ROOT } from './files.mjs'; import { open } from './runtime.mjs'; import { paint } from './check.mjs'
+import { files, ROOT } from './files.mjs'; import { open, TEXTS } from './runtime.mjs'; import { paint } from './check.mjs'
 const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }
-const only = opt('only')?.split(','), jobs = +(opt('jobs') ?? 3), F = files(), OUT = ROOT + '/lab/out/styles'
+const only = opt('only')?.split(','), text = TEXTS[opt('text') ?? 'standard'], jobs = +(opt('jobs') ?? 3), F = files(), OUT = ROOT + '/lab/out/styles'
 const ids = args.length ? args : fs.readdirSync(ROOT + '/styles').filter(f => f.endsWith('.jsx') && f !== 'night.jsx').map(f => f.slice(0, -4))
 const W = [1440, 900], N = [390, 844], at = (id, title) => ({ page: { id, title } }), board = at('board', 'Launch board'), tempo = at('metronome', 'Metronome')
 const offline = { session: [{ id: 'this', env: 'studio', env_name: 'Studio', url: 'studio.local:1897', link: 'offline', since: 1798018560000 }] }
@@ -43,7 +44,7 @@ const one = async id => {
   const dir = `${OUT}/${id}`, bad = []; fs.mkdirSync(dir, { recursive: true })
   const todo = [...SHOTS, ...more(id)].filter(([n]) => !only || only.includes(n))
   const left = [...todo], next = async () => { for (let s; s = left.shift();) await shot(...s) }, shot = async (name, page, [width, height], o = {}) => { try {
-    const e = open({ files: F, page, style: id, screen: { width, height }, app: o.app && { ...o.app, params: o.params ?? {} } }); e.shell = true; e.draw()
+    const e = open({ files: F, page, style: id, text, screen: { width, height }, app: o.app && { ...o.app, params: o.params ?? {} } }); e.shell = true; e.draw()
     for (const p of ['board', 'metronome']) for (const [k, l] of Object.entries(seeds[p])) { e.db[k] ??= l; if (!e.db[k].length) e.db[k] = l }
     for (const [k, l] of Object.entries(o.records ?? {})) e.db[k] = l; e.draw()
     for (const k of o.keys ?? []) { e.key(k); e.draw() } for (const p of o.press ?? []) press(e, p); o.do?.(e); e.draw()

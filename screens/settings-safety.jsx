@@ -59,7 +59,7 @@ export function ServiceRight({ connection: c, onOpen }) {
   return (
     <SettingRow icon={<ServiceMark icon={c.icon} />} more={false} under open={!!loose && c[loose] !== 'auto'}
       title={<Row w="hug" gap={4} onPress={onOpen} label={`Open ${c.title}`}><Text weight={500} lines={1} hover={{ underline: true }}>{c.title}</Text><Icon name="chevron-right" size={13} color="muted" /></Row>}
-      about={c.used ? `Used ${c.used}` : 'Not used yet'} end={<Row gap={screen.narrow ? 12 : 20} w={screen.narrow ? 'fill' : 'hug'} justify={screen.narrow ? 'between' : 'end'}>{pick('reads', 'Read')}{pick('writes', 'Change')}</Row>}>
+      about={c.used ? `Used ${c.used}` : 'Not used yet'} end={<Row wrap gap={screen.narrow ? 12 : 20} w={screen.narrow ? 'fill' : 'hug'} justify={screen.narrow ? 'between' : 'end'}>{pick('reads', 'Read')}{pick('writes', 'Change')}</Row>}>
       <Text size="sm" color="muted">{loose === 'writes' ? `Agents and automations then change things in ${c.title} at any time, in your name.` : `Agents then read anything in ${c.title}. Sending it elsewhere still asks.`}</Text>
       <SettingActs><Trusted do={{ connection: c.id, task: 'mode', all: loose || 'reads', mode: 'auto' }} kind="primary" /><Button kind="quiet" onPress={() => setLoose('')}>Keep asking</Button></SettingActs>
     </SettingRow>

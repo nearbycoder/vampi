@@ -43,7 +43,7 @@ export default function PrestartCheck() {
           <Row w="fill" wrap gap={10} pad={[20, 0, 14, 0]}>
             {it && (now_ === 'bad' ? <Button kind="primary" size="lg" onPress={() => write({ done: [] })}>It is mended</Button> : <Button kind="outline" size="lg" icon="alert" onPress={() => setBad('')}>Something is wrong</Button>)}
             <Button size="lg" kind={it ? 'plain' : 'primary'} icon="plus" onPress={() => setDraft({ name: '', kind: 'Saw' })}>Machine</Button>
-            {it && <Button size="lg" kind="plain" icon="trash" label={`Remove ${it.name}`} onPress={() => machines.remove(it.id)} />}
+            {it && <Button size="lg" kind="plain" icon="trash" label={`Remove ${it.name}`} onPress={() => { machines.remove(it.id); setBad(null) }} />}
           </Row>
           <Text size={14} color="muted" leading={1.45}>A reminder, not a rule book: the maker’s manual and your own safety rules come first.</Text>
         </Col>
@@ -55,7 +55,7 @@ export default function PrestartCheck() {
           {days.map(d => { const q = marks[key(m, d)], s = d === today() ? state(m) : !q ? 'none' : q.fault ? 'bad' : 'good'; return <Stack key={d} w={n ? 26 : 40} h={26} align="center" justify="center" bg={s === 'good' ? 'good' : s === 'bad' ? 'bad' : s === 'open' ? '#f2b705' : 'bg'}>{s === 'bad' && <Col w={14} h={4} bg="#ffffff" />}</Stack> })}
         </Row>)}
       </Col>
-      {bad !== null && <Dialog title={`${it.name}: what is wrong?`} onClose={() => setBad(null)} actions={<Button kind="danger" off={!bad.trim()} onPress={() => { write({ fault: bad.trim() }); setBad(null) }}>Take it out of use</Button>}><Field label="The fault" focus value={bad} onChange={setBad} /><Text color="muted" leading={1.45}>Unplug it or take the key, and hang a tag on it as well.</Text></Dialog>}
+      {it && bad !== null && <Dialog title={`${it.name}: what is wrong?`} onClose={() => setBad(null)} actions={<Button kind="danger" off={!bad.trim()} onPress={() => { write({ fault: bad.trim() }); setBad(null) }}>Take it out of use</Button>}><Field label="The fault" focus value={bad} onChange={setBad} /><Text color="muted" leading={1.45}>Unplug it or take the key, and hang a tag on it as well.</Text></Dialog>}
       {draft && <Dialog title="A new machine" onClose={() => setDraft(null)} actions={<Button kind="primary" off={!draft.name.trim()} onPress={() => { setOn(machines.add({ name: draft.name.trim(), kind: draft.kind })); setDraft(null) }}>Add it</Button>}><Field label="Name" focus value={draft.name} onChange={name => setDraft({ ...draft, name })} /><Choice value={draft.kind} options={Object.keys(ASK)} onChange={kind => setDraft({ ...draft, kind })} /></Dialog>}
     </Col>
   )

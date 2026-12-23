@@ -70,7 +70,7 @@ export default function WallPaint() {
           {walls.length > 0 && <Walls walls={walls} ink={ink} color={color} picked={one?.id} onPick={setPicked} />}
           <Row w="fill" gap={screen.narrow ? 18 : 28} wrap align="end">
             {one && <>
-              <Col gap={6} w={screen.narrow ? 'fill' : 190}><Text size="sm">Wall</Text><Input value={one.name} onChange={v => set({ name: v })} label="Name of the wall" /></Col>
+              <Col gap={6} w={screen.narrow ? 'fill' : 190} minW={190}><Text size="sm">Wall</Text><Input w="fill" value={one.name} onChange={v => set({ name: v })} label="Name of the wall" /></Col>
               {[['w', 'Width'], ['h', 'Height']].map(([k, l]) => <Col key={k} gap={6}><Text size="sm">{l}, m</Text><Stepper value={one[k]} min={0.5} max={12} step={0.1} onChange={v => set({ [k]: +v.toFixed(1) })} /></Col>)}
               <Col gap={6}><Text size="sm">Openings</Text><Choice value={one.cut} options={Object.entries(CUTS).map(([value, [, label]]) => ({ value, label }))} onChange={v => set({ cut: v })} /></Col>
               <Button kind="outline" icon="trash" label="Remove wall" onPress={() => walls.remove(one.id)} />

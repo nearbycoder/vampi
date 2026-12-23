@@ -1,4 +1,5 @@
 // Agents: install, update, sign in, plan limits, and what new chats start with.
+import { titleSize } from 'kit/layout'
 import { useSettingsPlace, useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingNote, SettingActs, SettingFact, SettingLine, SettingMeter, ServiceMark } from 'screens/settings-parts'
 
 export const page = { title: 'Agents', icon: 'terminal', about: 'Install, sign in, and choose models' }
@@ -134,6 +135,7 @@ export function AgentSignIn({ agent: a }) {
 }
 
 export function AgentSigningIn({ agent: a }) {
+  const s = useStyle()
   return (
     <Col w="fill" gap={16}>
       {a.link && (
@@ -145,7 +147,7 @@ export function AgentSigningIn({ agent: a }) {
       {a.code && (
         <Col w="fill" gap={6}>
           <Text size="sm" color="muted">Enter this code there</Text>
-          <Row gap={12}><Text size="title" mono weight={500} track={2} select>{a.code}</Text><Button size="sm" icon="copy" onPress={() => app.copy(a.code)}>Copy</Button></Row>
+          <Row gap={12} wrap><Text size={titleSize(s, a.code, 90)} mono weight={500} track={2} select>{a.code}</Text><Button size="sm" icon="copy" onPress={() => app.copy(a.code)}>Copy</Button></Row>
         </Col>
       )}
       <SettingActs>

@@ -6,7 +6,7 @@ export const samples = { './slots': [['Ident', 'Station call', 1], ['News', 'Hea
 const two = v => String(v).padStart(2, '0')
 
 export default function RadioHour() {
-  const slots = useRecords('./slots', { sort: 'at' }), log = useRecords('./log'), n = screen.narrow, Box = n ? Col : Row
+  const slots = useRecords('./slots', { sort: 'at' }), log = useRecords('./log'), n = screen.narrow, low = screen.width < 1060, Box = low ? Col : Row
   const [open, setOpen] = useState(null)
   const [who, setWho] = useSaved('who', 'RV')
   const t = useNow(1000), d = new Date(t), minute = d.getMinutes() + d.getSeconds() / 60, hour = t - minute * 60000, stamp = `${today()} ${d.getHours()}`
@@ -19,7 +19,7 @@ export default function RadioHour() {
   const move = (i, k) => { const a = slots[i], b = slots[i + k]; if (a && b) { slots.put(a.id, { at: b.at }); slots.put(b.id, { at: a.at }) } }
   const aired = s => log.find(l => l.slot === s.id && l.hour === stamp)
   return (
-    <Box w="fill" minH={screen.height} gap={n ? 22 : 56} pad={n ? [18, 20] : [48, 30]} align={n ? 'center' : 'center'}>
+    <Box w="fill" minH={screen.height} gap={n ? 22 : low ? 36 : 56} pad={n ? [18, 20] : [48, 30]} align="center">
       <Stack w={size} h={size} align="center" justify="center">
         <Draw x={0} y={0} w={size} h={size} onPress={pick} cursor="pointer" label="Clock of the hour">
           {Array.from({ length: 60 }, (_, m) => <Path key={m} d={`M${p(c - 2, m)}L${p(c - (m % 5 ? 9 : 16), m)}`} stroke={m % 5 ? 'line' : 'text'} strokeW={m % 5 ? 1.5 : 2.5} />)}
@@ -33,7 +33,7 @@ export default function RadioHour() {
           {on && <Text color="muted">{Math.floor(left / 60)}:{two(Math.floor(left % 60))} left</Text>}
         </Col>
       </Stack>
-      <Col grow={!n} w={n ? 'fill' : undefined} gap={14}>
+      <Col grow={!low} w={low ? 'fill' : undefined} gap={14}>
         <Row w="fill" gap={12} align="end"><Text grow size={n ? 24 : 30} weight={600}>Running order</Text><Text color={total === 60 ? 'muted' : 'accent'} weight={600}>{total === 60 ? 'Sixty minutes, full' : total < 60 ? `${60 - total} min to fill` : `${total - 60} min too long`}</Text></Row>
         <Col w="fill" gap={0}>
           {slots.map((s, i) => { const done = aired(s); return (
@@ -49,7 +49,7 @@ export default function RadioHour() {
               </Col>}
             </Col>) })}
         </Col>
-        <Row w="fill" gap={10}><Button icon="plus" kind="primary" onPress={() => setOpen(slots.add({ kind: 'Music', title: 'New item', min: Math.max(1, Math.min(10, 60 - total)), at: slots.length ? slots.at(-1).at + 1 : 0 }))}>Add an item</Button><Space /><Text color="muted">Signed</Text><Input w={72} label="Initials" value={who} onChange={v => setWho(v.toUpperCase().slice(0, 3))} /></Row>
+        <Row w="fill" gap={10}><Button icon="plus" kind="primary" onPress={() => setOpen(slots.add({ kind: 'Music', title: 'New item', min: Math.max(1, Math.min(10, 60 - total)), at: slots.length ? slots.at(-1).at + 1 : 0 }))}>Add an item</Button><Space /><Text color="muted">Signed</Text><Input w={96} label="Initials" value={who} onChange={v => setWho(v.toUpperCase().slice(0, 3))} /></Row>
       </Col>
     </Box>
   )

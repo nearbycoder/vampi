@@ -44,7 +44,7 @@ export default function Avalanche() {
       <Row w="fill" gap={n ? 16 : 48} align="end" wrap={n}>
         <Col w={n ? '100%' : 400} gap={6}><Text size={n ? 34 : 52} weight={700} leading={1} color={many ? 'accent' : 'text'}>{Math.round(many / x.length * 100)} %</Text><Text color="muted">{many ? `${many} of ${x.length} bits turned over. A good hash turns about half, however small the change.` : 'The two texts have the same hash.'}</Text></Col>
         <Col grow gap={12} minW={n ? 340 : 0}><Row w="fill" gap={8} wrap>{Object.keys(WAYS).map(k => <Button key={k} size="sm" kind={k === way ? 'primary' : 'outline'} onPress={() => setWay(k)}>{k}</Button>)}</Row><Text size="sm" color="muted">{WAYS[way][1]}</Text>
-          <Entry w="fill" label="A hash to compare" placeholder="Paste a hash to compare it with the first text" size="sm" value={sum} onChange={setSum} border={want ? (ok ? 'text' : 'accent') : 'line'} pad={[12, 9]} />{!!want && <Text size="sm" weight={700} color={ok ? 'text' : 'accent'}>{ok ? 'It is the same.' : want.length !== h.length ? `It has ${want.length} signs, and ${way} gives ${h.length}.` : 'It is another hash.'}</Text>}</Col>
+          <Entry w="fill" label="A hash to compare" placeholder="Paste a hash to compare with it" size="sm" value={sum} onChange={setSum} border={want ? (ok ? 'text' : 'accent') : 'line'} pad={[12, 9]} />{!!want && <Text size="sm" weight={700} color={ok ? 'text' : 'accent'}>{ok ? 'It is the same.' : want.length !== h.length ? `It has ${want.length} signs, and ${way} gives ${h.length}.` : 'It is another hash.'}</Text>}</Col>
       </Row>
     </Col>
   )

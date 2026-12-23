@@ -30,7 +30,8 @@ export const known = { 'template-literal': true }, maths = {}, watch = { now: nu
 export const moduleJs = (src, path) => { const k = path + '\n' + src; if (!compiled.has(k)) compiled.set(k, transformSync(named(src, path), { loader: 'jsx', jsx: 'transform', jsxFactory: '$el', jsxFragment: 'Fragment', format: 'cjs', sourcefile: path, target: 'es2022', supported: known }).code); return compiled.get(k) }
 export const kitsOf = files => Object.fromEntries([...files].filter(([p]) => p.startsWith('kit/')).map(([p, s]) => [p, [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])]))
 const STAGE = fs.readFileSync(ROOT + '/packages/stage/stage.js', 'utf8')
-export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, previews = Infinity, seed = 1, log = () => {}, random }) {
+export const TEXTS = { small: 0.93, standard: 1, large: 1.14, larger: 1.28 }
+export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, previews = Infinity, seed = 1, log = () => {}, random, text }) {
   const live = vm.createContext({ console: { log: (...a) => log(a.map(String).join(' ')), warn() {}, error() {} } }, { codeGeneration: { strings: false, wasm: false } })
   const made = new Map(), seen = new Map(), source = path => {
     if (!files.has(path)) return
@@ -45,6 +46,8 @@ export function open({ files, page, style = 'night', records, screen, saved, now
   const engine = live.$stage({ load: source, kits: kitsOf(files), page, style, records, size: screen, saved, now, app, previews })
   Object.assign(live, engine.names)
   engine.begin()
+  // The size of text that a person chose in Settings, Look: 1.28 is the largest there.
+  if (text && text !== 1) { engine.dress({ sizes: Object.fromEntries(Object.entries(seen.get(`styles/${style}`)?.style?.sizes ?? seen.get('styles/night').style.sizes).map(([k, v]) => [k, Math.max(11, Math.round(v * text))])) }); engine.begin() }
   engine.exportsOf = path => seen.get(path)
   engine.edit = (path, src) => { files.set(path, src); made.delete(path); engine.begin() }
   return engine

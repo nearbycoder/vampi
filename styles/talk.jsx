@@ -1,6 +1,6 @@
 // A conversation first. What is said stands on the left, always, and the page it is about lies beside it.
 import { useHome } from 'screens/home'
-import { usePlaces } from 'screens/shell'
+import { usePlaces, useCommands } from 'screens/shell'
 import { AppCard, Picture } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -18,19 +18,22 @@ export const style = {
   radius: { control: 18, card: 22, pill: 999 }, control: { h: 38, touch: 48, pad: 17 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: { y: 2, blur: 10, color: '#3a1f7a12' } },
   shadow: { card: { y: 2, blur: 10, color: '#3a1f7a12' }, pop: { y: 14, blur: 44, color: '#2b155c40' } }, chart: ['accent', '#d8603f', '#1f8a70', '#c08a1a', '#3c7bd0', '#b84b93'], motion: 'spring',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 
 const GROUND = '#e4ddf2'
-const Pill = ({ icon, title, on, mark, onPress }) => <Row h={screen.narrow ? 42 : 36} gap={8} pad={[14, 0]} radius={99} bg={on ? 'accent' : 'surface'} color={on ? 'onAccent' : 'text'} hover={on ? undefined : { bg: 'raised' }} label={title} onPress={onPress}><Icon name={icon} size={16} color={on ? 'onAccent' : mark ? 'warn' : 'muted'} /><Text size={14} weight={700} lines={1}>{title}</Text></Row>
+const Pill = ({ icon, title, on, mark, onPress }) => <Row h={screen.narrow ? 42 : 36} gap={8} pad={[14, 0]} radius={99} bg={on ? 'accent' : 'surface'} color={on ? 'onAccent' : 'text'} hover={on ? undefined : { bg: 'raised' }} label={title} onPress={onPress}><Icon name={icon} size={16} color={on ? 'onAccent' : mark ? 'warn' : 'muted'} /><Text size="sm" weight={700} lines={1}>{title}</Text></Row>
 const Round = ({ icon, label, on, onPress, h = 38 }) => <Stack w={h} h={h} radius={h / 2} align="center" justify="center" bg={on ? 'accent' : 'surface'} hover={on ? undefined : { bg: 'raised' }} label={label} tip={label} onPress={onPress}><Icon name={icon} size={18} color={on ? 'onAccent' : 'text'} /></Stack>
 
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the talk` }])
   const { pages, asks, busy } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, alone = frame.at === 'chat', talk = alone || frame.slim && !frame.docked ? 0 : Math.round(Math.max(360, Math.min(520, W * 0.36))), sheet = W - 28 - (talk ? talk + 14 : 0)
   return (
     <Col w="fill" h="fill" gap={12} pad={[12, 14, 14, 14]} bg={GROUND}>
       <Row w="fill" h={40} gap={8}>
-        <Stack w="hug"><Row h={38} gap={9} pad={[12, 0]} radius={99} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={18} /><Text size={16} weight={800} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={9} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
+        <Stack w="hug"><Row h={38} gap={9} pad={[12, 0]} radius={99} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={18} /><Text size={up(16)} weight={800} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={9} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
         <Scroll dir="x" grow h={40} gap={6} align="center"><Pill icon="layers" title="All pages" on={frame.at === 'home'} onPress={() => frame.go('home')} />{pages.map(p => <Pill key={p.id} icon={p.icon ?? 'file'} title={p.title} on={frame.at === p.id} onPress={() => frame.go(p.id)} />)}</Scroll>
-        {asks > 0 && <Row h={38} pad={[16, 0]} radius={99} bg="warn" label="Open questions" onPress={() => frame.go('questions')}><Text size={14} weight={800} color="onAccent">{asks === 1 ? 'One question' : `${asks} questions`}</Text></Row>}
+        {asks > 0 && <Row h={38} pad={[16, 0]} radius={99} bg="warn" label="Open questions" onPress={() => frame.go('questions')}><Text size="sm" weight={800} color="onAccent">{asks === 1 ? 'One question' : `${asks} questions`}</Text></Row>}
         {busy && <Spinner size={16} />}
         <Round icon="search" label="Search" onPress={() => frame.setOver('search')} /><Round icon="grid" label="Library" on={frame.at === 'library'} onPress={() => frame.go('library')} /><Round icon="palette" label="Styles" on={frame.at === 'styles'} onPress={() => frame.go('styles')} /><Round icon="settings" label="Settings" on={frame.at === 'settings'} onPress={() => frame.go('settings')} />
       </Row>
@@ -40,7 +43,7 @@ export function WideFrame({ frame }) {
           {!alone && (
             <Row w="fill" h={54} gap={6} pad={[10, 0]}>
               {!talk && <Button kind="primary" size="sm" icon="chat" onPress={() => frame.fold(false)}>Show the conversation</Button>}
-              <Stack w="hug"><Row h={38} gap={8} pad={[14, 0]} radius={99} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={17} weight={800} lines={1}>{frame.at === 'home' ? 'All pages' : frame.title}</Text><Icon name="chevron-down" size={15} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
+              <Stack w="hug"><Row h={38} gap={8} pad={[14, 0]} radius={99} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={up(17)} weight={800} lines={1}>{frame.at === 'home' ? 'All pages' : frame.title}</Text><Icon name="chevron-down" size={15} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
               <Space /><Button kind="quiet" size="sm" icon="target" onPress={frame.select}>Point at something</Button><Button kind="quiet" size="sm" icon="undo" onPress={() => app.do('undo')}>Undo</Button>
             </Row>
           )}

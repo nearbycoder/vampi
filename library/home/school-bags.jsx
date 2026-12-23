@@ -36,7 +36,7 @@ export default function SchoolBags() {
           <Text size={screen.narrow ? 24 : 34} weight={700} color={left ? 'bad' : '#24703f'}>{!list.length ? 'Nothing needed' : left ? `${left} still to pack` : 'All packed'}</Text>
         </Row>
         <Row w="fill" h={CELL * 2} gap={screen.narrow ? 12 : 30}>{DAYS.map((d, i) => <Text key={d} size={screen.narrow ? 23 : 27} weight={i === day ? 700 : 400} underline={i === day} color={i === day ? 'text' : 'muted'} onPress={() => setDay(i)} label={d}>{screen.narrow ? d.slice(0, 3) : d}</Text>)}</Row>
-        <Row w="fill" h={CELL * 2} gap={10}><Input grow placeholder={`Something else on ${DAYS[day]}`} value={name} onChange={setName} onEnter={add} /><Button kind="primary" onPress={add}>Write</Button></Row>
+        <Row w="fill" h={CELL * 2} gap={10}><Input grow placeholder={`More on ${DAYS[day]}`} value={name} onChange={setName} onEnter={add} /><Button kind="primary" onPress={add}>Write</Button></Row>
         <Space h={CELL} />
         {list.map((x, i) => { const y = isIn(x)
           return (
