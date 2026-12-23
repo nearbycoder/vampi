@@ -1,0 +1,50 @@
+// Stands in for the network of the web client: this page's server is a worker next to it, and not
+// a machine. The client itself is the one Vampi ships, unchanged.
+const { port, env } = await new Promise(done => {
+  addEventListener('message', function on(ev) {
+    if (ev.source !== parent || !ev.ports[0]) return
+    removeEventListener('message', on)
+    done({ port: ev.ports[0], env: ev.data })
+  })
+  parent.postMessage('vampi', location.origin)
+})
+
+const waiting = new Map(), utf8 = new TextEncoder()
+let last = 0, live = null
+port.onmessage = ({ data }) => {
+  if (data.event) return live?.enqueue(utf8.encode(`event: ${data.event}\ndata: ${data.data}\n\n`))
+  waiting.get(data.id)?.(data)
+  waiting.delete(data.id)
+}
+const ask = message => new Promise(done => { waiting.set(++last, done); port.postMessage({ ...message, id: last }) })
+const json = (status, value) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+
+const outside = window.fetch.bind(window)
+window.fetch = async (url, init = {}) => {
+  const at = new URL(typeof url === 'string' ? url : url.url ?? url, location.href)
+  if (at.origin !== env.url) return outside(url, init)
+  if (at.pathname === '/api/environment') return json(200, { id: env.id, name: env.name })
+  if (at.pathname === '/api/live') {
+    const body = new ReadableStream({ start(c) { live = c }, cancel() { live = null } })
+    await ask({ t: 'live', client: at.searchParams.get('client'), width: +at.searchParams.get('width'), height: +at.searchParams.get('height') })
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+  }
+  if (at.pathname === '/api/act') {
+    const { trouble } = await ask({ t: 'act', body: JSON.parse(init.body) })
+    return trouble ? json(400, { error: trouble }) : json(200, {})
+  }
+  return json(404, { error: 'This page has no more than one environment.' })
+}
+
+// Nothing is kept: a reload starts over.
+Object.defineProperty(window, 'localStorage', { value: { getItem: () => JSON.stringify([env]), setItem() {} } })
+
+// A screen in a page must not take the focus, scroll the page, or stop its wheel until it is used.
+let used = false
+addEventListener('pointerdown', () => { used = true }, true)
+addEventListener('blur', () => { if (document.activeElement?.tagName !== 'IFRAME') used = false })
+const focus = HTMLElement.prototype.focus
+HTMLElement.prototype.focus = function () { if (used) focus.call(this, { preventScroll: true }) }
+addEventListener('wheel', ev => { if (!used) ev.stopImmediatePropagation() }, { capture: true, passive: true })
+
+await import('./shell.js')

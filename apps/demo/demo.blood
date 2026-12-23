@@ -70,7 +70,7 @@ priv fn one(key: str, value: str) -> std.json.Value {
 
 /// `t` is what the host heard: `open`, `pair`, `size`, `act`, a tool call of the agent (`mcp`), its
 /// words (`text`, `thought`), a step (`tool`), the end of its turn (`end`), news of an agent (`news`),
-/// or a second that went by (`tick`). The answer has what the host must do now in `fx`.
+/// what a feed read (`got`), or a second that went by (`tick`). `record` answers with one record as text. The answer has what the host must do now in `fx`.
 priv fn answer(m: std.json.Value) -> std.json.Value
     needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, coven.Refused }
 {
@@ -104,6 +104,8 @@ priv fn answer(m: std.json.Value) -> std.json.Value
         "thought" => coven.on_thought(chat, glamour.str_at(m, "text"))?,
         "tool" => coven.on_tool(chat, glamour.str_at(m, "id"), glamour.str_at(m, "name"), glamour.str_at(m, "status"), glamour.str_at(m, "input"), glamour.str_at(m, "output"))?,
         "end" => coven.on_end(chat, glamour.str_at(m, "trouble"), mut fx)?,
+        "got" => coven.on_got(glamour.str_at(m, "feed"), .Items { items: listed(glamour.at(m, "items")), state: glamour.str_at(m, "state"), wait_ms: 0 }, time.TimeZone.utc(), mut fx)?,
+        "record" => if crypt.get(glamour.str_at(m, "kind"), glamour.str_at(m, "id"))? is .Some(r) { o.push("text", coven.text(coven.laid_out(r))) },
         "tick" => {
             let _ = coven.on_second(names(glamour.at(m, "running")))?
             let _ = coven.tick(time.TimeZone.utc(), mut fx)?
@@ -129,11 +131,21 @@ priv fn effects(fx: Vec<coven.Effect>) -> std.json.Value {
                 o.push("prompt", coven.text(prompt))
             }
             .Stop { chat } => o.push("stop", coven.text(chat)),
+            .Fetch { feed, source, .. } => {
+                o.push("fetch", coven.text(feed))
+                o.push("source", source)
+            }
             _ => o.push("other", .Bool { value: true }),
         }
         out.push(o.finish())
     }
     .List { items: move out }
+}
+
+priv fn listed(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    out
 }
 
 priv fn names(v: std.json.Value) -> Vec<str> {
