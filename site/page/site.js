@@ -21,7 +21,7 @@ const both = async (a, b) => { const [m, ...t] = await Promise.all([import(`./co
 const mac = /Mac|iP(hone|ad)/.test(navigator.platform)
 export async function copy(what, b) {
   const text = typeof what === 'string' && what.includes('/') ? what.includes(' ') ? both(...what.split(' ')) : textOf(what) : Promise.resolve(what.text)
-  const how = what.told ?? `Copied. Paste it into Vampi${matchMedia('(pointer: coarse)').matches ? ', with its Paste button.' : ` with ${mac ? '⌘' : 'Ctrl '}V.`}`
+  const how = what.told ?? `Copied. Paste it into Vampi${matchMedia('(pointer: coarse)').matches ? ', with its Paste button.' : ` with ${mac ? '⌘' : 'Ctrl '}V.`}${front && live ? ' The one on this page takes it too.' : ''}`
   try {
     // The press lasts until the text has come.
     if (self.ClipboardItem && navigator.clipboard?.write) await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })])

@@ -24,6 +24,7 @@ grep -q 'src="net.js"' "$out/app/index.html"
 cp site/demo/*.js site/demo/*.json "$out/demo/"
 cp assets/icon.svg assets/icon-192.png assets/og.png "$out/"
 node site/pages.mjs "$out"
+node apps/demo/try.mjs "$out/demo"
 [ -n "${KEEP_SHOTS:-}" ] || node site/shots.mjs "$out"
 # Every page, every recorded run, twenty apps and ten designs, wide and on a phone; then what the pages weigh and how fast they are.
 # On a machine that others use too, BUDGET=--loose only reports the times and still holds the page to its weight and its shifts.
