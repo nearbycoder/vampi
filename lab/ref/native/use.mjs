@@ -16,7 +16,7 @@ const yes = (a, what) => { if (!a) throw Error(what) }
 
 // An agent is asked from another device, as a person at a phone would. `home` is one the app is paired with.
 let n = 0
-const ask = async (home, words, agent = 'claude') => { const chat = 'labchat' + Math.random().toString(36).slice(2, 10), r = await fetch(home.url + '/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${home.token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n: ++n, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent } }, { ask: words, chat }] }] }) }), t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }
+const ask = async (home, words, agent = 'claude') => { const chat = 'labchat' + Math.random().toString(36).slice(2, 10), r = await fetch(home.url + '/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${home.token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n: ++n, press: true, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent } }, { ask: words, chat }] }] }) }), t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }
 const homesOf = a => JSON.parse(fs.readFileSync(`${a.keep}/keep/homes`, 'utf8')).homes
 // The clipboard of the hidden display is filled by a page with a button for each text: nothing but the app itself runs there.
 async function clips(a, texts) {
@@ -32,7 +32,7 @@ const PARTS = {
     await a.says('Connect to Vampi')
     await a.write('Address', s.url.replace('http://', '')); await a.write('Pairing code', 'AAAABBBB'); await sleep(450)
     await a.press(/^Connect/); await a.gone('Works once, for ten minutes.'); await shot('pairing'); did('a wrong code is refused')
-    await a.write('Pairing code', ''); await d.keys('ctrl+a'); await d.type(s.code); await sleep(450)
+    await a.write('Pairing code', ''); await d.keys('ctrl+a'); await d.type(s.typed); await sleep(450)
     await a.press(/^Connect to/); await a.says('What do you want to make'); await shot('home'); did('paired by hand, and home is there')
     const at = p => a.until(async () => (await a.told()).path === p, p), FILES = { metronome: 'start', 'ten-thousand': 'arcade', 'freezer-drawers': 'kitchen', 'egg-minutes': 'kitchen', 'curling-sheet': 'arcade' }
     await clips(a, Object.fromEntries(Object.entries(FILES).map(([f, d]) => [f, copied(`library/${d}/${f}.jsx`)])))
@@ -98,7 +98,7 @@ const PARTS = {
     const other = write({ modules: [{ kind: 'page', id: 'metronome', source: `export const page = { title: 'Lines', icon: 'list', about: 'Another one' }\nexport default () => <Text>Line one</Text>\n` }] })
     await clips(a, { page: water, both: copied('library/arcade/ten-thousand.jsx', 'styles/swiss.jsx'), damaged: water.replace('export default', 'export  default'), other, hostile: HOSTILE, words: 'Just words' })
     await take(d, a, 'page'); await a.says('Keep time'); await sleep(1200); await shot('paste-page'); await add('Add page'); await at('pages/metronome'); did('a page')
-    await a.press('Metronome: page menu'); await a.press('Copy page'); await a.says('Copied. Paste it'); await a.go('/home'); await a.says('What do you want to make'); await d.keys('ctrl+v'); await a.says('You have this page already'); did('copied out, it is the same page'); await a.press('Open it'); await at('pages/metronome')
+    await a.press('Metronome: page menu'); await a.press('Copy page'); await a.says('Copied. Paste it'); await a.go('/home'); await a.says('What do you want to make'); await d.keys('ctrl+v'); await a.says('You have this page already'); did('copied out, it is the same page'); await add('Open it'); await at('pages/metronome')
     await take(d, a, 'damaged'); await a.says('The text was changed on its way'); await shot('paste-damaged'); await a.press('Close', { last: true }); await a.gone('The text was changed'); did('damaged text is said')
     await take(d, a, 'other'); await a.says('You have Metronome already'); await add('Add page'); await at('pages/metronome-2'); did('a taken name: both stay')
     await take(d, a, 'hostile'); await a.says('Means no good'); await sleep(1500); await shot('paste-hostile'); yes((await a.told()).path === 'pages/clips' && !(await a.words()).includes('Sly was here'), 'a page that is only looked at did something'); await a.press('Close', { last: true }); did('a hostile page does nothing in its picture')
