@@ -116,7 +116,7 @@ export function PageMenu({ frame }) {
   const close = () => frame.setMenu(''), phone = frame.phone, View = { rename: RenamePage, icon: PageIcons, versions: PageVersions, delete: DeletePage }[frame.menu] ?? PageMenuMain
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={close}>
-      <Col w={phone ? screen.width : frame.menu === 'versions' ? 382 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
+      <Col w={phone ? screen.width : frame.menu === 'versions' ? 382 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" frost={28} enter={phone ? 'rise' : 'fade'}>
         <View frame={frame} page={me} pages={pages} onClose={close} />
       </Col>
     </Layer>
@@ -245,4 +245,12 @@ export default function PageBarPage() {
       {open ? <PageBar frame={frame} onClose={() => setOpen(false)} /> : <Button onPress={() => setOpen(true)}>Change this page</Button>}
     </Col>
   )
+}
+
+// Further pictures for the lab.
+export const states = {
+  versions: { press: ['Versions', 'Version 2: Renamed to Launch board'] }, rename: { press: ['Rename'] }, icon: { press: ['Icon'] }, 'delete': { press: ['Delete'] },
+  answered: { records: {
+    chats: [{ id: 'c1', title: 'Filters', agent: 'claude', status: 'idle', page: 'Page bar', at_ms: T }], changes: [{ id: 'g1', chat: 'c1', turn: 'c1.1', page: 'page-bar', title: 'Launch board', did: 'changed' }],
+    messages: [{ id: 'c1.1', chat: 'c1', n: 1, role: 'user', text: 'Add a filter by owner' }, { id: 'c1.3', chat: 'c1', n: 3, role: 'agent', status: 'done', text: 'There is a row of owners above the columns now. Press a name to see only their cards.' }] } },
 }

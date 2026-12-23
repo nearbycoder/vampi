@@ -93,7 +93,7 @@ export function TryBar() {
   const here = useRecord('session', 'this'), one = useRecord('styles', here?.trying ?? ''), s = useStyle()
   if (!here?.trying) return null
   return (
-    <Row w="fill" minH={52} gap={8} pad={screen.narrow ? [16, 6] : [8, 0, 0, 10]} enter="rise">
+    <Row w="fill" minH={52} gap={8} pad={screen.narrow ? [16, 6] : [8, 0, 0, 10]} border={screen.narrow ? 'line' : undefined} borders="t" enter="rise">
       <Icon name="palette" size={16} color="muted" />
       <Text size="sm" grow lines={2}><Text weight={s.weights.title}>{one?.title ?? 'A new style'}</Text><Text color="muted">{screen.narrow ? '' : '  You are trying it. Look around, then decide.'}</Text></Text>
       <Button size="sm" kind="quiet" onPress={() => app.do('try_style', {})}>Go back</Button>
@@ -101,3 +101,6 @@ export function TryBar() {
     </Row>
   )
 }
+
+// Further pictures for the lab.
+export const states = { trying: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'online', trying: 'harbour' }] } } }

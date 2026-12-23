@@ -27,7 +27,7 @@ export function PairingForm({ first, busy, why }) {
 
 export function PairingHelp() {
   const s = useStyle()
-  const steps = [['On the machine that runs Vampi', 'open Settings, then This machine, and press Add a device.'], ['No screen there?', 'Run vampi pair in a terminal. It prints an address and a code.']]
+  const steps = [['On the machine that runs Vampi', 'open Settings, then Devices, and press Pair a device.'], ['No screen there?', 'Start Vampi with --pair. It prints an address and a new code.']]
   return (
     <Col w="fill" gap={14} pad={[20, 0, 0, 0]} border="line" borders="t">
       {steps.map(([title, about]) => <Text key={title} size="sm" color="muted" leading={1.5}><Text weight={s.weights.label} color="text">{title}</Text> {about}</Text>)}
@@ -50,4 +50,9 @@ export default function Pairing() {
       </Col>
     </Col>
   )
+}
+
+// Further pictures for the lab.
+export const states = {
+  another: { records: { session: [{ id: 'this', pair_why: 'That code has been used. Make a new one on the machine.' }] } }, busy: { records: { session: [{ id: 'this', first: true, pairing: true }] } },
 }

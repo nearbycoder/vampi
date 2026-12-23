@@ -49,3 +49,6 @@ export default function Questions() {
     </Page>
   )
 }
+
+// Further pictures for the lab.
+export const states = { none: { records: { asks: [] } } }

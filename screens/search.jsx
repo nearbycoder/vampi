@@ -68,7 +68,7 @@ export function SearchLayer({ frame, onClose }) {
   return (
     <Layer place="top" dim onClose={onClose}>
       <Col w={phone ? screen.width : Math.min(660, screen.width - 40)} h={phone ? screen.height : undefined} gap={0} pad={phone ? 0 : [88, 0, 0, 0]}>
-        <Col w="fill" h={phone ? 'fill' : undefined} gap={0} bg="surface" border="line" borderW={phone ? 0 : s.line} radius={phone ? 0 : 'card'} shadow="pop" clip enter="fade">
+        <Col w="fill" h={phone ? 'fill' : undefined} gap={0} bg="surface" border="line" borderW={phone ? 0 : s.line} radius={phone ? 0 : 'card'} shadow="pop" frost={28} clip enter="fade">
           <SearchPanel frame={frame} onClose={onClose} maxH={phone ? undefined : Math.min(460, screen.height - 220)} />
         </Col>
       </Col>

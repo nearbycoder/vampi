@@ -4,7 +4,7 @@ import { clock } from 'kit/words'
 export const page = { title: 'Not reachable', icon: 'wifi', about: 'Shown when the machine does not answer' }
 const T = 1798018860000
 export const samples = {
-  session: [{ id: 'this', env: 'studio', env_name: 'Studio', url: 'studio.local:1897', link: 'offline', why: 'The address does not answer.', since: T - 5 * 60000 }],
+  session: [{ id: 'this', env: 'studio', env_name: 'Studio', url: 'studio.local:1897', link: 'offline', since: T - 5 * 60000 }],
   environments: [{ id: 'studio', name: 'Studio', url: 'studio.local:1897', link: 'offline', current: true }, { id: 'office', name: 'Office server', url: 'vampi.example.com', link: 'online', asks: 2 }],
 }
 
@@ -31,8 +31,7 @@ export default function Offline() {
         <Logo size={28} color="muted" />
         <Col w="fill" gap={6}>
           <Text size="xl" font="title" weight={s.weights.title}>{here.env_name} does not answer</Text>
-          <Text color="muted">{here.why ?? 'The address does not answer.'} Check that the machine is on and that Vampi runs on it. It is tried again by itself.</Text>
-          {here.url && <Text size="sm" mono color="muted">{here.url}</Text>}
+          <Text color="muted">{here.why ?? (here.url ? `Nothing answered at ${here.url}.` : 'Nothing answered.')} Check that the machine is on and that Vampi runs on it. This device keeps trying.</Text>
         </Col>
         <Row gap={8}>
           <Button kind="primary" onPress={() => app.do('retry')}>Try now</Button>
@@ -42,3 +41,6 @@ export default function Offline() {
     </Col>
   )
 }
+
+// Further pictures for the lab.
+export const states = { removed: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'denied', why: 'This device was removed there.' }] } } }

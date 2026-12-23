@@ -53,6 +53,8 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     asked.set(key, { from: l, n: l.length, version: versions.get(kind), rows })
     return rows
   }
+  // A long list is made once and handed out as it is, so a draw does not copy it. It cannot be sorted in place.
+  const longs = new WeakMap(), long = (kind, rows) => { let l = longs.get(rows); if (!l) longs.set(rows, l = Object.freeze(table(kind)([...rows]))); return l }
   const same = (r, w) => Object.entries(w).every(([k, v]) => v === undefined ? true : Array.isArray(v) ? v.includes(r[k]) : r[k] === v)
   const table = kind => {
     const change = (what, id, fields) => { bump(kind); acts.push({ [what]: `${kind}/${id}`, fields }); state.dirty = true }
@@ -78,7 +80,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     useInterval: hook((name, f, ms) => { if (ms != null && ms !== false) timers.set(slot(name), { f, ms: Math.max(16, ms) }) }),
     useNow: hook((name, ms = 1000) => { timers.set(slot(name), { f: () => { state.dirty = true }, ms: Math.max(16, ms) }); return clock }),
     useKey: hook((_, key, f) => { need(); for (const k of [key].flat()) keys.push([k, f]) }),
-    useRecords: hook((_, kind, q = {}) => { kind = mine(kind); return table(kind)([...answer(kind, q)]) }),
+    useRecords: hook((_, kind, q = {}) => { kind = mine(kind); const rows = answer(kind, q); return rows.length > 1000 ? long(kind, rows) : table(kind)([...rows]) }),
     useRecord: hook((_, kind, id) => { kind = mine(kind); const r = rowsOf(kind).find(r => r.id === id); return r && { ...r } }),
     useStyle: hook(() => need().scope.style),
     useScreen: hook(() => screen),
@@ -205,7 +207,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (name === 'Text') { const bits = inside(kids, path, scope, 0, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.map(b => b.bare ? { text: b.text } : b); return [n] }
     if (name === 'Outlet') return [outletNode(n, props, path)]
     if (name === 'Preview') return [previewNode(n, props, path, kids, scope, h)]
-    if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'] }[n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return [n] }
+    if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'], off: ['muted/15', 'muted'] }[n.off ? 'off' : n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return [n] }
     if (name === 'Label' || name === 'Markdown' || name === 'Code') {
       if (kids.length) n.text = inside(kids, path, scope, 0, h, 'text').map(b => { if (!b.bare) throw Error(`${where} holds words only`); return b.text }).join('')
       return [n]

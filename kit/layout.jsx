@@ -79,7 +79,7 @@ export function Dialog({ open = true, title, children, onClose, actions, w = 420
   if (!open) return null
   return (
     <Layer dim place={screen.narrow ? 'bottom' : 'center'} onClose={onClose}>
-      <Col w={screen.narrow ? screen.width : w} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" enter="rise"
+      <Col w={screen.narrow ? screen.width : w} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" frost={28} enter="rise"
         radius={screen.narrow ? [18, 18, 0, 0] : 'card'}>
         {title && (
           <Row w="fill" gap={8}>
@@ -99,7 +99,7 @@ export function Sheet({ open = true, title, children, onClose, side = 'right', w
   return (
     <Layer dim place={screen.narrow ? 'bottom' : side} onClose={onClose}>
       <Scroll w={screen.narrow ? screen.width : w} h={screen.narrow ? undefined : 'fill'} maxH={screen.narrow ? screen.height * 0.85 : undefined}
-        gap={16} pad={22} bg="surface" shadow="pop" enter="slide" radius={screen.narrow ? [18, 18, 0, 0] : 0}>
+        gap={16} pad={22} bg="surface" shadow="pop" frost={28} enter="slide" radius={screen.narrow ? [18, 18, 0, 0] : 0}>
         <Row w="fill" gap={8}>
           <Text size="lg" weight={600} grow>{title}</Text>
           <Button kind="quiet" size="sm" icon="close" label="Close" onPress={onClose} />

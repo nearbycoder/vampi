@@ -17,7 +17,7 @@ const TONES = { bad: ['alert', 'bad'], good: ['check', 'good'] }
 export function Notice({ notice, onClose }) {
   const s = useStyle(), [icon, ink] = TONES[notice.tone] ?? ['info', 'muted']
   return (
-    <Row w="fill" minH={44} gap={10} pad={[6, 6, 6, 14]} bg="raised" border="line" borderW={s.line} radius="card" shadow="pop" enter="rise" motion="smooth">
+    <Row w="fill" minH={44} gap={10} pad={[6, 6, 6, 14]} bg="raised" border="line" borderW={s.line} radius="card" shadow="pop" frost={28} enter="rise" motion="smooth">
       <Icon name={icon} size={16} color={ink} />
       <Text size="sm" grow>{notice.text}</Text>
       {notice.undo && <Button size="sm" kind="quiet" color="text" onPress={() => { app.do('undo', { change: notice.undo }); onClose() }}>Undo</Button>}

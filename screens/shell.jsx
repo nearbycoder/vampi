@@ -104,7 +104,7 @@ export function WideFrame({ frame }) {
       </Col>
       {dock > 0 && <ChatPanel frame={frame} w={dock} />}
       {frame.docked && !frame.roomy && (
-        <Layer place="right" onClose={() => frame.setDock(false)} w={400} h={screen.height} bg="bg" border="line" borders="l" shadow="pop" enter="slide">
+        <Layer place="right" onClose={() => frame.setDock(false)} w={400} h={screen.height} bg="bg" border="line" borders="l" shadow="pop" frost={28} enter="slide">
           <Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} />
         </Layer>
       )}
@@ -220,7 +220,7 @@ export function SidebarPages({ frame }) {
   const [all, setAll] = useState(false)
   const shown = all ? pages : pages.slice(0, FEW)
   return (
-    <SidebarSection title="Pages" action={<Button kind="quiet" size="sm" h={24} minW={28} icon="plus" label="New page" tip="New page" onPress={() => frame.go('home', { focus: 'ask' })} />}>
+    <SidebarSection title="Pages" action={<Button kind="quiet" size="sm" h={24} minW={28} icon="plus" label="New page" tip="New page" onPress={() => frame.go('home')} />}>
       {shown.map(p => <SidebarRow key={p.id} icon={p.icon ?? 'file'} title={p.title} on={frame.at === p.id} end={p.broken && <Dot tone="bad" label="Cannot be drawn" />} onPress={() => frame.go(p.id)} />)}
       {pages.length > FEW && <SidebarRow title={all ? 'Show fewer' : `Show all ${pages.length}`} tone="muted" onPress={() => setAll(!all)} />}
       {pages.length === 0 && <Text size="sm" color="muted">Pages you make or keep stand here.</Text>}

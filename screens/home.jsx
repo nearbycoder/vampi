@@ -118,7 +118,7 @@ export function NowRow({ mark, title, about, onPress }) {
 export function RecentPages({ pages, w }) {
   const phone = screen.narrow, cols = phone ? 2 : w > 620 ? 3 : 2, gap = phone ? 14 : 20, each = Math.floor((w - gap * (cols - 1)) / cols)
   return (
-    <HomeSection title="Pages" action={<More onPress={() => app.open('home', { focus: 'ask' })}>New page</More>}>
+    <HomeSection title="Pages">
       <Grid w="fill" cols={cols} gap={[gap, 22]}>
         {pages.slice(0, phone ? 4 : 6).map(p => (
           <Col key={p.id} w={each} gap={9} label={`Open ${p.title}`} hover={{ opacity: 0.86 }} onPress={() => app.open(p.id)}>
@@ -192,4 +192,10 @@ export default function Home() {
       </Col>
     </Col>
   )
+}
+
+// Further pictures for the lab.
+export const states = {
+  first: { records: { pages: [], chats: [], asks: [], automations: [] } },
+  'no agent': { records: { pages: [], chats: [], asks: [], automations: [], agents: [{ id: 'claude', name: 'Claude Code', status: 'ready', account: 'out' }] } },
 }
