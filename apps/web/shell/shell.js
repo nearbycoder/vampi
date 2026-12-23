@@ -66,7 +66,7 @@ function pass(text) {
   guard(() => e.tell_client(handle, put(bytes), bytes.length))
   host.send()
 }
-const jobs = { connect, disconnect, pair, act, save, open }
+const jobs = { connect, disconnect, pair, act, save, open, copy }
 let draining = false
 host.after = () => {
   if (draining) return
@@ -81,28 +81,52 @@ host.after = () => {
   } finally { draining = false }
   dress()
 }
+// A field of several lines does not scroll to a caret that the core moved.
+let followed = ''
+function follow(row, line) {
+  const field = document.activeElement
+  if (row < 0 || field?.tagName !== 'TEXTAREA') { followed = ''; return }
+  const now = `${row} ${field.selectionEnd} ${field.value.length}`
+  if (now === followed) return
+  followed = now
+  field.scrollTop = Math.min(row * line, Math.max(field.scrollTop, (row + 1) * line - field.clientHeight))
+}
 let dressed = ''
 function dress() {
-  const at = reserve(28)
-  if (!guard(() => e.dress_client(handle, at, 7))) return
-  const got = new Float32Array(e.memory.buffer, at, 7), all = got.join()
-  const [bg, ink, caret, size, pad, muted, pointer] = got
+  const at = reserve(40)
+  if (!guard(() => e.dress_client(handle, at, 10))) return
+  const got = [...new Float32Array(e.memory.buffer, at, 10)], row = got.pop(), all = got.join()
+  const [bg, ink, caret, size, pad, muted, tall, line, pointer] = got
+  follow(row, line)
   if (all === dressed) return
   dressed = all
   const hex = n => '#' + n.toString(16).padStart(6, '0'), style = document.documentElement.style
   style.setProperty('--bg', hex(bg)); style.setProperty('--ink', hex(ink)); style.setProperty('--caret', hex(caret))
   style.setProperty('--muted', hex(muted)); style.setProperty('--size', `${size}px`); style.setProperty('--pad', `${pad}px`)
+  style.setProperty('--line', `${line}px`); style.setProperty('--above', `${Math.max(0, tall - line) / 2}px`)
   document.querySelector('meta[name=theme-color]').content = hex(bg)
   surface.style.cursor = ['', 'pointer', 'text'][pointer]
 }
 
 function save({ environments }) { try { localStorage.setItem(KEY, JSON.stringify(environments)) } catch {} }
 function open({ url }) { if (/^(https?|mailto):/i.test(url)) window.open(url, '_blank', 'noopener,noreferrer') }
+// Without `navigator.clipboard`, which plain http does not have, a field nobody sees is copied from.
+function copy({ text }) {
+  const by = () => {
+    const was = document.activeElement, box = document.createElement('textarea')
+    box.value = text
+    box.style.cssText = 'position:fixed;top:0;opacity:0'
+    document.body.append(box)
+    box.select()
+    try { document.execCommand('copy') } finally { box.remove(); was?.focus?.() }
+  }
+  navigator.clipboard ? navigator.clipboard.writeText(text).catch(by) : by()
+}
 
 // Network
 
 // These names mean something to the core, so a server may not send them as events.
-const OURS = new Set(['boot', 'size', 'link', 'paired', 'pair_failed', 't', 'env'])
+const OURS = new Set(['boot', 'size', 'link', 'paired', 'pair_failed', 'pasted', 'acted', 't', 'env'])
 const lines = new Map() // environment id -> its connection
 const WAITS = [500, 1000, 2000, 4000, 8000, 15000]
 const SILENCE = 40000 // the server speaks at least every 15 seconds
@@ -197,13 +221,18 @@ function act(m) {
 async function flush(l) {
   if (l.busy) return
   l.busy = true
+  let m
   try {
     while (l.queue.length && l.up && !l.over) {
-      const m = l.queue.shift()
+      m = l.queue.shift()
       const r = await fetch(`${m.url}/api/act`, { method: 'POST', headers: { Authorization: `Bearer ${m.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(m.body) })
+      tell({ t: 'acted', env: m.env, turn: m.turn, ok: r.ok })
       if (!r.ok) console.warn('Vampi refused an action:', (await r.json().catch(() => ({}))).error ?? r.status)
     }
-  } catch { l.abort?.abort() } finally { l.busy = false }
+  } catch {
+    tell({ t: 'acted', env: m.env, turn: m.turn, ok: false })
+    l.abort?.abort()
+  } finally { l.busy = false }
 }
 async function pair({ url, code, device }) {
   let why = 'No answer from that address. Check it, and that Vampi is running there.'
@@ -239,7 +268,7 @@ function fit() {
 // Scrolls the field being typed in out from under the keyboard.
 function reveal() {
   const field = document.activeElement
-  if (field?.tagName !== 'INPUT') return
+  if (!field?.matches('input, textarea')) return
   const box = field.getBoundingClientRect(), frame = surface.getBoundingClientRect()
   const under = box.bottom + 12 - frame.bottom
   if (under > 0) scroll(box.left + 8, frame.top + frame.height / 2, 0, -under)
@@ -268,7 +297,7 @@ window.addEventListener('pointerdown', ev => {
     return
   }
   if (ev.pointerType !== 'touch' || !ev.isPrimary) return
-  const field = ev.target.closest?.('input')
+  const field = ev.target.closest?.('input, textarea')
   finger = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, lx: ev.clientX, ly: ev.clientY, at: ev.timeStamp, vx: 0, vy: 0, axis: '', field }
   // A press on a field opens the keyboard. Wait to see whether it is the start of a drag.
   if (field) ev.stopPropagation()
@@ -290,8 +319,12 @@ window.addEventListener('pointermove', ev => {
   const mix = Math.min(1, dt / 40)
   f.vx += (dx / dt - f.vx) * mix; f.vy += (dy / dt - f.vy) * mix
   f.lx = ev.clientX; f.ly = ev.clientY; f.at = ev.timeStamp
-  if (dx || dy) scroll(f.x, f.y, dx, dy)
+  if (rolls(f.field, -dy)) f.field.scrollTop -= dy
+  else if (dx || dy) scroll(f.x, f.y, dx, dy)
 }, true)
+// A field with more lines than it shows scrolls by itself, until it is at its end.
+const rolls = (field, dy) => dy && field?.tagName === 'TEXTAREA' && (dy > 0 ? field.scrollTop + field.clientHeight < field.scrollHeight - 1 : field.scrollTop > 0)
+window.addEventListener('wheel', ev => { if (rolls(ev.target, ev.deltaY)) ev.stopPropagation() }, { capture: true, passive: true })
 window.addEventListener('pointerup', ev => {
   if (!finger || ev.pointerId !== finger.id) return
   const f = finger
@@ -345,4 +378,4 @@ fit()
 window.visualViewport?.addEventListener('resize', fit)
 window.visualViewport?.addEventListener('scroll', fit)
 new ResizeObserver(fit).observe(surface)
-tell({ t: 'boot', platform: 'web', apple, environments, here: location.origin, code: code || undefined })
+tell({ t: 'boot', platform: 'web', acted: true, touch: matchMedia('(pointer: coarse)').matches, apple, environments, here: location.origin, code: code || undefined })

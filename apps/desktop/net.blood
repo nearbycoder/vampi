@@ -51,12 +51,15 @@ pub fn run_network(orders: std.sync.Channel<Order>, inbox: std.sync.Channel<str>
                     .None
                 }
                 .Act(act) => {
-                    if !hand_over(lanes, act) { say(inbox, link_message(act.env, "offline", "Not connected.")) }
+                    if !hand_over(lanes, act) {
+                        say(inbox, acted_message(act.env, act.turn, false))
+                        say(inbox, link_message(act.env, "offline", "Not connected."))
+                    }
                     .None
                 }
                 .Pair { url, code, device: name } => .Some(.Pair { url, code, device: if name.is_empty() { device.clone() } else { name } })
                 .Open { url } => .Some(.Open { url })
-                .Save { .. } => .None // the window's thread owns the file
+                .Save { .. } | .Copy { .. } | .Paste { .. } => .None // done on the window's thread
             }
             if move job is .Some(work) {
                 start_job(jobs, move work)
@@ -256,6 +259,7 @@ priv fn send_acts(acts: std.sync.Channel<Act>, standing: std.sync.Mutex<Standing
             let _ = post("${act.url}/api/act", act.token, act.body, cut)?
             Option<Trouble>.None
         } catch { t => .Some(t) }
+        if !cut.is_cancelled() { say(inbox, acted_message(act.env, act.turn, trouble is .None)) }
         let .Some(t) = trouble else { continue }
         let state = if t.denied { "denied" } else { standing.with { mut s => s.state.clone() } }
         if !cut.is_cancelled() { say(inbox, link_message(act.env, state, t.why)) }

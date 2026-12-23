@@ -1,0 +1,136 @@
+/// Signs in to `fake_signin.py`, which plays a good service and several bad ones. It needs `python3`.
+namespace bond
+
+priv fn notes() -> (std.sys.IoChild, str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command("python3")
+    cmd.args = ["${std.sys.Env.var("PWD") ?? "."}/packages/bond/fake_signin.py"]
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let line = std.bytes.Bytes.new()
+    let _ = io.read_stdout_within(mut line, 10 * SECOND) ?? 0
+    (move io, "http://127.0.0.1:${(line.to_str() ?? "").trim()}")
+}
+
+priv const HOME: str = "http://127.0.0.1:1897/bond/back"
+
+priv fn sent(step: Step) -> Signed needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    match sign(step) { .Some(.Signed { what, .. }) => what.clone(), _ => .Stuck { why: "no answer", code: "" } }
+}
+
+priv fn find_at(url: str, client: Client = Client {}) -> Signed needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    let u = std.url.parse(url) catch { _ => return .Stuck { why: "bad", code: "" } }
+    sent(.Find { id: "n", tie: "1", url: url.clone(), where: "${u.origin()}/.well-known/oauth-protected-resource${u.path}", scope: "notes:read", redirect: HOME, client: client.clone() })
+}
+
+priv fn why(s: Signed) -> str { if s is .Stuck { why, .. } { why.clone() } else { "" } }
+
+/// Where the browser is sent once the person agrees.
+priv fn agree(page: str) -> str needs { std.sys.Process } { visit("$page&go=allow") }
+
+/// Opens an address and returns the one it sends on to, if any.
+priv fn visit(url: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "-s", "--noproxy", "*", "-o", "/dev/null", "-w", "%{redirect_url}", url.clone()]
+    (std.sys.Process.run_status(cmd) catch { _ => return "" }).stdout
+}
+
+test "a whole sign-in: found, agreed, traded once, renewed and given back" {
+    provide { std.sys.Host } {
+        let (io, base) = notes()?
+        let .Found { terms } = find_at("$base/mcp") else { assert false; return }
+        assert terms.resource == "$base/mcp" && terms.issuer == "$base/as" && terms.scope == "notes:read offline_access"
+        assert terms.client.id.starts_with("app-") && terms.client.how == "none"
+        // The app is used again, unless people would come back to somewhere else.
+        assert find_at("$base/mcp", terms.client.clone()) is .Found { terms: t } && t.client.id == terms.client.id
+        assert find_at("$base/mcp", Client { redirect: "http://127.0.0.1:1/x", ..terms.client.clone() }) is .Found { terms: t } && t.client.id != terms.client.id
+
+        let page = sign_in_page(terms, "st", "a-verifier")
+        assert page.contains("code_challenge_method=S256") && !page.contains("a-verifier") && page.contains("resource=http%3A%2F%2F127.0.0.1") && page.contains("prompt=consent")
+        let back = read_back(agree(page))
+        assert back.state == "st" && back.code != "" && is_from(back, terms)
+        let trade = Step.Trade { id: "n", tie: "1", terms: terms.clone(), code: back.code.clone(), verifier: "a-verifier" }
+        let .Granted { grant, .. } = sent(trade) else { assert false; return }
+        assert grant.access.starts_with("at-") && grant.refresh.starts_with("rt-") && grant.life == 3600
+        // A code works once, and what the server says about it does not repeat it.
+        let second = sent(trade)
+        assert second is .Stuck { code: "invalid_grant", .. } && why(second).contains("invalid_grant •••") && !why(second).contains(back.code)
+        let stolen = read_back(agree(page))
+        assert sent(.Trade { id: "n", tie: "1", terms: terms.clone(), code: stolen.code.clone(), verifier: "another" }) is .Stuck { .. }
+
+        let .Granted { grant: new, .. } = sent(.Renew { id: "n", tie: "1", terms: terms.clone(), grant: grant.clone() }) else { assert false; return }
+        assert new.refresh != grant.refresh && new.access != grant.access
+        assert sent(.Renew { id: "n", tie: "1", terms: terms.clone(), grant }) is .Stuck { code: "invalid_grant", .. }
+        assert sign(.Revoke { terms: terms.clone(), grant: new.clone() }) is .None
+        assert sent(.Renew { id: "n", tie: "1", terms, grant: new }) is .Stuck { code: "invalid_grant", .. }
+        std.sys.IoChild.abort(move io)
+    }
+}
+
+test "a server that hands out no new refresh token keeps the old one, and trouble on the way is not the end" {
+    provide { std.sys.Host } {
+        let (io, base) = notes()?
+        visit("$base/set?rotate=")
+        let own = Client { id: "own-app", secret: "own-secret", own: true }
+        let .Found { terms } = find_at("$base/mcp", own) else { assert false; return }
+        assert terms.client.how == "client_secret_basic" && terms.client.issuer == "$base/as"
+        let back = read_back(agree(sign_in_page(terms, "st", "v")))
+        let .Granted { grant, .. } = sent(.Trade { id: "n", tie: "1", terms: terms.clone(), code: back.code, verifier: "v" }) else { assert false; return }
+        let .Granted { grant: new, .. } = sent(.Renew { id: "n", tie: "1", terms: terms.clone(), grant: grant.clone() }) else { assert false; return }
+        assert new.refresh == grant.refresh && new.access != grant.access
+        visit("$base/set?down=1")
+        assert sent(.Renew { id: "n", tie: "1", terms: terms.clone(), grant: new }) is .Stuck { code: "", .. }
+        // The person's secret goes to the server it was made for and to no other.
+        let moved = find_at("$base/mcp", Client { issuer: "https://accounts.example.com", ..own.clone() })
+        assert why(moved).contains("your client ID was used at accounts.example.com")
+        std.sys.IoChild.abort(move io)
+    }
+}
+
+test "servers that point elsewhere are not followed" {
+    provide { std.sys.Host } {
+        let (io, base) = notes()?
+        for (way, words) in [
+            ("other", "for another address"), ("private", "private address"), ("link-local", "private address"), ("plain", "only https://"), ("own-net", "private network"),
+            ("inside", "private address"), ("liar", "gives itself another name"), ("no-pkce", "PKCE"), ("no-apps", "client_id"), ("moved", "does not say where"), ("big", "far more"),
+        ] {
+            let r = find_at("$base/$way/mcp")
+            // This way a failure shows what was said.
+            assert (if why(r).contains(words) { "" } else { "$way: ${why(r)}" }) == ""
+            assert r is .Stuck { code: "refused", .. }
+        }
+        std.sys.IoChild.abort(move io)
+    }
+}
+
+test "only a server on this machine may lead to this machine, by name too" {
+    assert address_trouble("http://127.0.0.1:9/x", true) == "" && address_trouble("http://localhost:9/x", true) == ""
+    for bad in ["http://127.0.0.1/x", "https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x", "https://[fe80::1]/x", "https://169.254.169.254/x", "http://example.com/x", "https://a:b@example.com/x", "https://example.com/x#y", "file:///etc/passwd", "javascript:alert(1)"] {
+        assert address_trouble(bad, false) != ""
+    }
+    for bad in ["https://10.0.0.1/x", "https://192.168.0.1/x", "http://example.com/x", "javascript:alert(1)"] { assert address_trouble(bad, true) != "" }
+    provide { std.sys.Host } {
+        // A public name that leads home.
+        assert try { let _ = pins("localhost", false)?; "" } catch { Trouble { why, .. } => why } == "localhost leads to a private address, which a sign-in may not do"
+        assert pins("localhost", true)?.len() > 0
+    }
+}
+
+test "places, names and what comes back" {
+    assert std.text.join(resource_places("https://a.com/x/mcp/", ""), " ") == "https://a.com/.well-known/oauth-protected-resource/x/mcp https://a.com/.well-known/oauth-protected-resource"
+    assert std.text.join(issuer_places("https://a.com/t1"), " ") == "https://a.com/.well-known/oauth-authorization-server/t1 https://a.com/.well-known/openid-configuration/t1 https://a.com/t1/.well-known/openid-configuration"
+    assert issuer_places("https://a.com").len() == 2
+    assert is_resource_for("https://a.com/mcp", "https://a.com/mcp") && is_resource_for("https://a.com", "https://a.com/mcp") && is_resource_for("https://A.com/", "https://a.com/mcp")
+    for other in ["https://b.com/mcp", "http://a.com/mcp", "https://a.com/mc", "https://a.com/mcp/x", "https://a.com:8443/mcp", "https://a.com/mcp?x=1", "https://a.com@b.com/mcp", ""] { assert !is_resource_for(other, "https://a.com/mcp") }
+    assert is_same_issuer("https://a.com", "https://a.com/") && !is_same_issuer("https://a.com/x", "https://a.com/x/") && !is_same_issuer("https://a.com.evil.com", "https://a.com") && !is_same_issuer("", "")
+
+    let t = Terms { issuer: "https://a.com", names_itself: true }
+    assert is_from(read_back("http://127.0.0.1:1/bond/back?code=a%2Bb&state=s&iss=https%3A%2F%2Fa.com#x"), t)
+    assert read_back("?code=a%2Bb&state=s").code == "a+b"
+    assert !is_from(read_back("code=a&state=s"), t) && is_from(read_back("code=a&state=s"), Terms { issuer: "https://a.com" })
+    assert !is_from(read_back("code=a&state=s&iss=https://a.com/"), Terms { issuer: "https://a.com" })
+    assert read_back("state=s&state=t&code=a").state == "" && read_back("state=%zz").state == ""
+
+    let head = Head { status: 401, lines: ["WWW-Authenticate: Bearer realm=\"no scope=\", scope=\"a b\", resource_metadata=\"https://a.com/m\""] }
+    assert challenge_of(head, "scope") == "a b" && sign_in_at(head) == "https://a.com/m"
+    // From RFC 7636, appendix B.
+    assert challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}

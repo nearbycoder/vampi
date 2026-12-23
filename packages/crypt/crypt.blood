@@ -25,8 +25,11 @@ priv struct Row { id: str, seq: i64, body: str }
 priv struct JournalRow { rev: i64, kind: str, id: str, before: Option<str>, after: Option<str>, author: str, at_ms: i64 }
 
 /// One journaled change, newest first in [[history]].
+///
+/// `title` is what the record calls itself, or "". `clear` is `false` when a later change to the same
+/// part of the record stands in the way of undoing this one alone; see [[undo_one]].
 @derive(std.Json)
-pub struct Change { rev: i64, kind: str, id: str, author: str, at_ms: i64, action: str }
+pub struct Change { rev: i64, kind: str, id: str, author: str, at_ms: i64, action: str, title: str = "", clear: bool = true }
 
 /// Creates the tables on first use. Safe to call on every start.
 pub fn open() needs { sql.Db } fails { sql.Error } { sql.exec_script(SCHEMA)? }
@@ -185,6 +188,18 @@ pub fn kinds() -> Vec<str> needs { sql.Db } fails { sql.Error } {
     out
 }
 
+/// How many records each kind has, most first.
+pub fn counts() -> Vec<(str, i64)> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT kind AS id, count(*) AS seq, '' AS body FROM records GROUP BY kind ORDER BY seq DESC, kind".query_as<Row>()?
+    [(r.id.clone(), r.seq) for r in rows]
+}
+
+/// Every setting whose name starts with `prefix`, by the rest of its name.
+pub fn metas(prefix: str) -> Vec<(str, str)> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT name AS id, 0 AS seq, value AS body FROM meta WHERE substr(name, 1, ${prefix.len().to_i64()}) = $prefix ORDER BY rowid".query_as<Row>()?
+    [(r.id[prefix.len()..r.id.len()].clone(), r.body.clone()) for r in rows]
+}
+
 /// Finds the row first: the database reads by key at once, but would look through the whole table to
 /// change or delete by key, which took 6 ms with 2,000 records.
 priv fn write(kind: str, id: str, after: Option<str>) needs { sql.Db } fails { sql.Error } {
@@ -237,30 +252,88 @@ pub fn delete(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } f
     commit(kind, id, .None, author)?
 }
 
-/// Puts back what the latest change that has not been undone replaced. Returns what it restored,
-/// or `.None` when nothing is left to undo.
+/// Undoes the latest change that has not been undone. Returns what it was, or `.None` when nothing is
+/// left to undo.
 pub fn undo() -> Option<Change> needs { sql.Db } fails { sql.Error } {
     let last = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE undone = 0 AND author <> 'seed' ORDER BY rev DESC LIMIT 1".query_opt<JournalRow>()?
     let .Some(j) = last else { return .None }
+    // A feed may have written since, which the journal does not know. Then the whole record goes back.
+    take_back(j, without(j, raw(j.kind, j.id)?) ?? j.before.clone())?
+    .Some(change_of(j))
+}
+
+/// Undoes change `rev` and leaves what came after it. `.None` when it is not there, was undone
+/// already, or a later change to the same part of the record would be lost with it.
+pub fn undo_one(rev: i64) -> Option<Change> needs { sql.Db } fails { sql.Error } {
+    let found = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE rev = $rev AND undone = 0 AND author <> 'seed'".query_opt<JournalRow>()?
+    let .Some(j) = found else { return .None }
+    let .Some(body) = without(j, raw(j.kind, j.id)?) else { return .None }
+    take_back(j, body)?
+    .Some(change_of(j))
+}
+
+priv fn take_back(j: JournalRow, body: Option<str>) needs { sql.Db } fails { sql.Error } {
     let rev = j.rev
     sql.tx_write { mut t =>
         provide { sql.InTx(t.id()) } {
-            write(j.kind, j.id, j.before)?
+            write(j.kind, j.id, body)?
             let _ = sql"UPDATE journal SET undone = 1 WHERE rev = $rev".exec()?
         }
     }?
-    .Some(change_of(j))
+}
+
+/// The record `now` as it would be without the change `j`, or `.None` when a later change is in the
+/// way. A change to other fields is not: moving a card can be undone after it was renamed.
+priv fn without(j: JournalRow, now: Option<str>) -> Option<Option<str>> {
+    if now == j.after { return .Some(j.before.clone()) }
+    if j.before is .None || j.after is .None || now is .None { return .None }
+    let old = std.json.Value.parse(j.before ?? "") ?? return .None
+    let new = std.json.Value.parse(j.after ?? "") ?? return .None
+    let out = std.json.Value.parse(now ?? "") ?? return .None
+    for key in changed_keys(old, new) {
+        if field(out, key) != field(new, key) { return .None }
+        let patch = std.json.object()
+        patch.push(key, match old.get_view(key) { .Some(v) => v.to_owned(), .None => std.json.Value.Null })
+        out = merge(out, patch.finish())
+    }
+    .Some(.Some(out.encode()))
+}
+
+priv fn field(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.to_owned().encode(), .None => "" } }
+
+/// The fields that differ between two versions of a record.
+priv fn changed_keys(old: std.json.Value, new: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in [old.clone(), new.clone()] {
+        match v {
+            .Object { keys, .. } => for i in 0..keys.len() {
+                let key = keys.get(i)
+                if !out.contains(key) && field(old, key) != field(new, key) { out.push(key.clone()) }
+            },
+            _ => {}
+        }
+    }
+    out
 }
 
 priv fn change_of(j: JournalRow) -> Change {
     let action = if j.before is .None { "added" } else if j.after is .None { "deleted" } else { "changed" }
-    Change { rev: j.rev, kind: j.kind.clone(), id: j.id.clone(), author: j.author.clone(), at_ms: j.at_ms, action }
+    let body = std.json.Value.parse(j.after ?? j.before ?? "") ?? std.json.Value.Null
+    let title = ""
+    for name in ["title", "text", "name"] {
+        if title.len() == 0 && body.get_view(name) is .Some(v) { title = v.to_owned().as_str() ?? "" }
+    }
+    Change { rev: j.rev, kind: j.kind.clone(), id: j.id.clone(), author: j.author.clone(), at_ms: j.at_ms, action, title }
 }
 
 /// The latest changes that still stand, newest first.
 pub fn history(limit: i64) -> Vec<Change> needs { sql.Db } fails { sql.Error } {
     let rows = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE undone = 0 AND author <> 'seed' ORDER BY rev DESC LIMIT $limit".query_as<JournalRow>()?
     let out: Vec<Change> = []
-    for r in rows { out.push(change_of(r)) }
+    for r in rows {
+        let c = change_of(r)
+        c.clear = without(r, raw(r.kind, r.id)?) is .Some(_)
+        out.push(move c)
+    }
     out
 }

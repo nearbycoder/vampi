@@ -14,17 +14,18 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
   {"type":"button","text":"Send","kind":"primary","do":[{"ask":"{form.prompt}"}]}]}]}"##
 
 /// Records as views see them. Messages are those of the current chat, so a long history costs nothing.
-/// `finds` is off when an agent is looking: it may not read other conversations through a search.
-/// Lists that did not change since another screen or round needed them are not read again.
+/// `finds` is off when an agent is looking: it may not read other conversations through a search, nor
+/// the code of a sign-in. Lists that did not change since another screen or round needed them are not
+/// read again.
 priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db, crypt.Watch } {
     fn all(kind: str) -> Vec<std.json.Value> {
         // A search keeps its own answer.
         if kind.starts_with(FOUND) { return find_chats(if finds { kind[FOUND.len()..kind.len()] } else { "" }) ?? [] }
-        let name = if kind == "messages" || kind == "asks" { "$kind $chat" } else { kind.clone() }
+        let name = if kind == "messages" || kind == "asks" || !finds { "$kind $chat $finds" } else { kind.clone() }
         let list = match crypt.Watch.recall(name) {
             .Some(kept) => move kept,
             .None => {
-                let read = try { read_all(kind, chat)? } catch { _ => return [] }
+                let read = try { read_all(kind, chat, finds)? } catch { _ => return [] }
                 crypt.Watch.keep(name, read)
                 read
             }
@@ -33,14 +34,20 @@ priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db,
         if kind == "messages" { with_tail(chat, move list) ?? [] } else { list }
     }
 
-    fn one(kind: str, id: str) -> Option<std.json.Value> { crypt.get(kind, id) ?? .None }
+    fn one(kind: str, id: str) -> Option<std.json.Value> {
+        let .Some(r) = crypt.get(kind, id) ?? .None else { return .None }
+        .Some(if finds { r } else { for_agents(kind, r) })
+    }
 }
 
-priv fn read_all(kind: str, chat: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    if kind == "messages" { crypt.under(kind, chat, HISTORY)? }
-    else if kind == "asks" { questions(chat)? }
-    else if kind == "catalog" { catalog()? }
-    else if is_tide(kind) { tides(kind)? } else { crypt.all(kind)? }
+priv fn read_all(kind: str, chat: str, finds: bool) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    if kind == "messages" { return crypt.under(kind, chat, HISTORY)? }
+    // Questions of other chats are those chats' own.
+    if kind == "asks" || (kind == "open_asks" && !finds) { return questions(chat)? }
+    if kind == "catalog" { return catalog()? }
+    if is_tide(kind) { return tides(kind)? }
+    if made_kind(kind)? is .Some(rows) { return rows }
+    if finds { crypt.all(kind)? } else { [ for_agents(kind, r) for r in crypt.all(kind)? ] }
 }
 
 /// The questions of the current chat, and those nobody would otherwise see: Vampi's own, and what an
@@ -58,7 +65,9 @@ priv fn questions(chat: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql
 
 priv fn tides(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let out: Vec<std.json.Value> = []
-    for v in crypt.all(kind)? { out.push(with_status(kind, v)?) }
+    let rows = crypt.all(kind)?
+    let views = if rows.len() > 0 { crypt.all("views")? } else { [] }
+    for v in rows { out.push(crypt.merge(with_status(kind, v)?, seen_in(kind, v, views))) }
     out
 }
 
@@ -90,6 +99,12 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     v.push("id", glamour.at(view, "id"))
     v.push("title", glamour.at(view, "title"))
     s.bind("view", v.finish())
+    // What a prompt from this screen would be about, for the chat to say.
+    let about = std.json.object()
+    let page = about_view(seat, view)
+    about.push("id", text(if page == "chat" { "" } else { page }))
+    about.push("title", glamour.at(if page == glamour.str_at(view, "id") { view } else { crypt.get("views", page)? ?? empty() }, "title"))
+    s.bind("about", about.finish())
     let width = glamour.at(seat, "width").as_f64() ?? 1000.0
     let size = std.json.object()
     size.push("width", std.json.Value.from_f64(width))
@@ -101,10 +116,17 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     // What new chats start with. `chat.agent` is the open chat's own.
     env.push("agent", text(default_agent()?))
     env.push("looking", flag((crypt.meta("looking")? ?? "").len() > 0))
+    env.push("back", text(back_url()?))
+    env.push("device", glamour.at(seat, "device"))
     s.bind("env", env.finish())
+    // Before there is a chat, the agent, model and effort are those the next one will start with.
     let none = std.json.object()
+    let next = default_agent()?
+    let start = crypt.get("agents", next)? ?? empty()
     none.push("id", text(""))
-    none.push("agent", text(default_agent()?))
+    none.push("agent", text(next))
+    none.push("model", glamour.at(start, "model"))
+    none.push("effort", glamour.at(start, "effort"))
     none.push("status", text("idle"))
     s.bind("chat", crypt.get("chats", glamour.str_at(seat, "chat"))? ?? none.finish())
     s.bind("picking", flag(is_picking(seat)))
@@ -184,6 +206,6 @@ priv fn names(all: Vec<glamour.Problem>, p: glamour.Problem) -> bool {
 }
 
 priv fn review_at(seat: std.json.Value, view: std.json.Value, width: f64) -> glamour.Review needs { sql.Db } fails { sql.Error } {
-    let s = scope_for(crypt.set_field(seat, "width", std.json.Value.from_f64(width)), view)?
+    let s = scope_for(crypt.set_field(without_codes(seat), "width", std.json.Value.from_f64(width)), view)?
     provide { crypt.Watched } { provide { coven.Stored(glamour.str_at(seat, "chat"), false) } { glamour.review(mut s, glamour.at(view, "root")) } }
 }

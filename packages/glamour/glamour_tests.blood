@@ -77,6 +77,28 @@ test "views can use each other, choose values and keep the end of a list" {
     }
 }
 
+test "a query reads a kind, a list in a record and a list written in place alike" {
+    let data = parse(r#"{"rows":[{"id":"a","n":2,"tags":[{"id":"x"},{"id":"y"}]},{"id":"b","n":10,"tags":[]},{"id":"c","n":1}]}"#)
+    provide { glamour.Records.Fixed(data) } {
+        for (from, more, want) in [
+            ("\"rows\"", ",\"sort\":\"n\"", "c a b"), ("\"rows\"", ",\"sort\":\"-n\",\"limit\":2", "b a"), ("\"{all}\"", ",\"limit\":-2", "b c"),
+            ("\"{all}\"", ",\"where\":{\"id\":\"b\"}", "b"), ("\"{one.tags}\"", "", "x y"), ("\"{one.none}\"", "", ""), ("\"{name}\"", "", "a b c"),
+            ("[{\"id\":\"p\"},{\"id\":\"{one.id}\"}]", "", "p a"), ("\"{one.n}\"", "", ""),
+        ] {
+            let s = Scope.new()
+            s.bind("name", parse("\"rows\""))
+            let view = parse("{\"type\":\"col\",\"let\":{\"all\":{\"list\":\"rows\"},\"one\":{\"first\":\"rows\"},\"n\":{\"count\":$from$more}},\"children\":[{\"type\":\"text\",\"key\":\"n\",\"text\":\"{n}\"},{\"type\":\"each\",\"from\":$from$more,\"as\":\"r\",\"child\":{\"type\":\"text\",\"text\":\"{r.id}\"}}]}")
+            let kids = items_of(at(resolve(mut s, view, std.json.Value.Null), "children"))
+            let got = [ str_at(k, "text") for k in kids ]
+            assert std.text.join(got, " ") == "${got.len() - 1} $want".trim()
+        }
+        let s = Scope.new()
+        s.bind("some", at(data, "rows"))
+        s.bind("no", parse("[]"))
+        assert holds(s, parse("\"{some}\"")) && !holds(s, parse("\"{no}\"")) && !holds(s, parse("\"{gone.id}\"")) && holds(s, parse("\"{gone|yes}\""))
+    }
+}
+
 test "a view that uses itself stops" {
     let data = parse(r#"{"views":[{"id":"loop","root":{"type":"col","children":[{"type":"use","view":"loop"}]}}]}"#)
     provide { glamour.Records.Fixed(data) } {
@@ -152,4 +174,16 @@ test "a layer nobody could close, and keys that are none, are refused" {
     assert troubles(r#"{"type":"layer","place":"center","dim":true,"children":[]}"#).contains("needs `away`")
     assert troubles(r#"{"type":"button","text":"Go","keys":"hyper+k","do":[{"go":"x"}]}"#).contains("no key")
     assert troubles(r#"{"type":"row","keys":"down"}"#).contains("needs `do`")
+}
+
+test "code, fields of several lines and secret fields are checked, and words to copy are filled in" {
+    assert troubles(r#"{"type":"col","children":[{"type":"code","text":"{\"a\":1}","lang":"json","lines":12},{"type":"input","name":"key","secret":true},{"type":"input","name":"ask","lines":"{n}"}]}"#) == ""
+    assert troubles(r#"{"type":"code","lines":0}"#) == "`code` needs `text`; `lines` must be a number from 1 up"
+    assert troubles(r#"{"type":"input","bind":"key","secret":true}"#).contains("needs `name`")
+    provide { glamour.Records.Fixed(board()) } {
+        let s = Scope.new()
+        s.bind("m", json(r#"{"text":"a {form.x} \"b\"\nc"}"#))
+        let out = resolve(mut s, json(r#"{"type":"button","text":"Copy","do":[{"copy":"{m.text}"}]}"#), std.json.Value.Null)
+        assert out.encode().contains(r#"[{"copy":"a {form.x} \"b\"\nc"}]"#)
+    }
 }

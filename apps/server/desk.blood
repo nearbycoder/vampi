@@ -9,6 +9,7 @@ priv const MCP: u32 = 5
 priv const PAGE: u32 = 6
 priv const FILE: u32 = 7
 priv const HOOK: u32 = 8
+priv const BACK: u32 = 9
 
 /// A page may only run its own code, and can talk to any Vampi server the person adds.
 priv const POLICY: str = "default-src 'self'; connect-src *; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
@@ -119,6 +120,25 @@ priv fn hook(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys
     json(200, "{}")
 }
 
+/// A page that shows a few words and can do nothing at all.
+priv const BARE_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+priv const BACK_PAGE: str = r##"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="dark"><title>Vampi</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0b0b;color:#eeebe9;font:16px/1.5 system-ui,sans-serif}main{max-width:26rem;padding:24px;overflow-wrap:anywhere}h1{margin:0 0 8px;font-size:20px;font-weight:600}h1:before{content:"";display:block;width:24px;height:2px;margin-bottom:20px;background:#c61b36}p{margin:0;color:#97918d}</style>
+<main><h1>@TITLE@</h1><p>@WORDS@</p></main></html>"##
+
+/// Where a browser ends after a sign-in at another service. Nothing from the address is repeated.
+priv fn back(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+    let fx: Vec<coven.Effect> = []
+    let l = coven.on_back(std.bytes.to_str(req.query()) ?? "", mut fx)?
+    perform(fx, h)?
+    mark(h)
+    let page = BACK_PAGE.replace("@TITLE@", plain_html(l.title)).replace("@WORDS@", plain_html(l.words))
+    .Reply(http.Response.text(200, page).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store"))
+}
+
+priv fn plain_html(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
 /// A file of the web client. Names are plain, so no path can leave the folder.
 priv fn file(name: str, web: str) -> http.Outcome needs { std.sys.Fs } {
     for part in name.split("/") { if !crypt.is_name(part) || part.starts_with(".") { return problem(404, "not found") } }
@@ -148,6 +168,7 @@ priv layer Desk(h: Hall): http.Exchange
         b.add_with_plan(.Post, "/api/act", ACT, .Buffer { max_bytes: .Some(262_144) })?
         b.add(.Post, "/mcp", MCP)?
         b.add(.Post, "/hook/{feed}", HOOK)?
+        b.add(.Get, "/bond/back", BACK)?
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/*file", FILE)?
     }
@@ -161,6 +182,7 @@ priv layer Desk(h: Hall): http.Exchange
                 ACT => act(req, h)?,
                 MCP => mcp(meta, req, h)?,
                 HOOK => hook(req, h)?,
+                BACK => back(req, h)?,
                 PAGE => file("index.html", h.nest.web),
                 FILE => file(req.param(0) ?? "", h.nest.web),
                 _ => if req.method() is .Options { preflight() } else { problem(if meta.match_status == 405 { 405 } else { 404 }, "not found") }
@@ -172,8 +194,8 @@ priv layer Desk(h: Hall): http.Exchange
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if meta.route_id != MCP { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
-        let _ = try head.headers.set("Content-Security-Policy", POLICY)
+        if meta.route_id != MCP && meta.route_id != BACK { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
+        let _ = try head.headers.set("Content-Security-Policy", if meta.route_id == BACK { BARE_POLICY } else { POLICY })
         let _ = try head.headers.set("X-Content-Type-Options", "nosniff")
         let _ = try head.headers.set("Referrer-Policy", "no-referrer")
     }

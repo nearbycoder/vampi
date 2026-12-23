@@ -1,89 +1,662 @@
-/// The little Markdown a text with `md` may use: paragraphs, bullet and numbered lists, headings,
-/// fenced code, **bold** and `code`. Everything else shows as written.
+/// The Markdown agents write: headings, lists, tasks, quotes, rules, tables, fenced code, and
+/// **bold**, *italic*, ~~struck~~, `code` and [links](https://…) within a line. What it does not
+/// know shows as written.
+///
+/// An answer grows many times a second, so a [[Doc]] keeps what it has read. [[Doc.grow]] reads
+/// again only from the last block that more text could still change.
 namespace vampi_client.md
 
-pub enum Shape { Para, Item, Head, Code }
+@derive(Copy, Eq)
+pub enum Shape { Para, Head, Item, Code, Rule, Table }
 
-/// Text of one style within a block.
-pub struct Span { text: str, bold: bool = false, code: bool = false }
+/// Text of one style within a block. `url` is what a link opens.
+@derive(Eq)
+pub struct Span { text: str, bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false, url: str = "" }
 
-/// `mark` is what an item starts with: a bullet or its number.
-pub struct Block { shape: Shape, mark: str = "", spans: Vec<Span> }
+@derive(Copy, Eq)
+pub enum Side { Left, Middle, Right }
 
-/// Splits `text` at **bold** and `code`. A mark without its partner is ordinary text.
-pub fn spans(text: str) -> Vec<Span> {
-    let out: Vec<Span> = []
-    let from: u64 = 0
-    let i: u64 = 0
-    while i < text.len() {
-        let bold = text.byte(i) == '*' && i + 1 < text.len() && text.byte(i + 1) == '*'
-        let code = text.byte(i) == '`'
-        if !bold && !code { i += 1; continue }
-        let mark = if bold { "**" } else { "`" }
-        let start = i + mark.len()
-        let end = text.find_from(mark, start) ?? start
-        if end == start { i = start; continue }
-        if i > from { out.push(Span { text: text[from..i].clone() }) }
-        out.push(Span { text: text[start..end].clone(), bold, code })
-        i = end + mark.len()
-        from = i
-    }
-    if from < text.len() { out.push(Span { text: text[from..text.len()].clone() }) }
-    out
+pub struct Block {
+    shape: Shape
+    /// Where it starts in the text.
+    at: u64 = 0
+    /// It starts at the left edge, so what came before does not change how it reads.
+    fresh: bool = false
+    /// How many quotes, and how many lists, it is inside.
+    quote: u64 = 0
+    deep: u64 = 0
+    /// An empty line came before it.
+    apart: bool = false
+    /// 1 to 6 for a heading.
+    level: u64 = 0
+    /// What an item starts with: a bullet or its number. Blank for a task.
+    mark: str = ""
+    /// Whether a task is done. `.None` for other items.
+    done: Option<bool> = .None
+    /// A paragraph's, a heading's or an item's words, or a table's cells, row after row.
+    spans: Vec<Span> = []
+    cells: Vec<Vec<Span>> = []
+    sides: Vec<Side> = []
+    /// What is in a code block, and the language it says it is.
+    code: str = ""
+    lang: str = ""
+    /// Differs from the stamp of any block that reads differently.
+    stamp: u64 = 0
+    /// How tall it was when last drawn, or 0.
+    high: f32 = 0.0
 }
 
-/// The mark and the rest, when `line` starts a list item.
-priv fn item(line: str) -> Option<(str, str)> {
-    if line.starts_with("- ") || line.starts_with("* ") { return .Some(("•", line[2..line.len()].clone())) }
-    let n: u64 = 0
-    while n < line.len() && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
-    if n > 0 && n < 4 && n + 1 < line.len() && line.byte(n) == '.' && line.byte(n + 1) == ' ' {
-        return .Some((line[0..n + 1].clone(), line[n + 2..line.len()].clone()))
+pub struct Doc {
+    text: str = ""
+    blocks: Vec<Block> = []
+    /// It has grown before, so its end may be half of something.
+    open: bool = false
+}
+
+pub fn Doc.read(text: str) -> Doc {
+    let d = Doc { text: text.clone(), blocks: parse(text) }
+    d.stamp(0)
+    d
+}
+
+/// Stamps the blocks from `first` on. A block is what its part of the text says and what it is inside.
+priv fn Doc.stamp(mut d: Doc, first: u64) {
+    for i in first..d.blocks.len() {
+        let end = if i + 1 < d.blocks.len() { d.blocks[i + 1].at } else { d.text.len() }
+        let b = d.blocks[i]
+        let place = b.quote * 64 + b.deep * 2 + (if b.apart { 1 } else { 0 })
+        d.blocks[i].stamp = std.hash.mix64(std.hash.fnv1a(d.text[b.at..end]) ^ std.hash.mix64(place))
     }
-    .None
+}
+
+/// Takes in `text`, which usually is what it held and a little more. Returns how many bytes it read.
+pub fn Doc.grow(mut d: Doc, text: str) -> u64 {
+    if text.len() == d.text.len() && text == d.text { return 0 }
+    if d.text.len() == 0 || !text.starts_with(d.text) {
+        d.blocks = parse(text)
+        d.text = text.clone()
+        d.open = false
+        d.stamp(0)
+        return text.len()
+    }
+    // A list or a table takes in what comes after it, and so may the last block that began afresh.
+    let keep = d.blocks.len()
+    while keep > 0 {
+        keep -= 1
+        if d.blocks[keep].fresh { break }
+    }
+    let from = if keep < d.blocks.len() { d.blocks[keep].at } else { 0 }
+    let apart = keep < d.blocks.len() && d.blocks[keep].apart
+    d.blocks.truncate(keep)
+    d.text = text.clone()
+    d.open = true
+    read_from(text, from, true, apart, mut d.blocks)
+    d.stamp(keep)
+    text.len() - from
 }
 
 pub fn parse(text: str) -> Vec<Block> {
     let out: Vec<Block> = []
-    let words: str = ""
-    let code: Option<str> = .None
-    for raw in text.split("\n") {
-        let line: str = raw.trim()
-        if line.starts_with("```") {
-            code = match code {
-                .Some(body) => { out.push(Block { shape: .Code, spans: [Span { text: body.clone(), code: true }] }); .None }
-                .None => { flush(mut words, mut out); .Some("") }
-            }
-            continue
-        }
-        if code is .Some(body) {
-            code = .Some(if body.len() > 0 { "$body\n$raw" } else { raw.clone() })
-            continue
-        }
-        if line.len() == 0 { flush(mut words, mut out); continue }
-        if item(line) is .Some((mark, rest)) {
-            flush(mut words, mut out)
-            out.push(Block { shape: .Item, mark: mark.clone(), spans: spans(rest) })
-            continue
-        }
-        let n: u64 = 0
-        while n < line.len() && line.byte(n) == '#' { n += 1 }
-        if n > 0 && n < 7 && n < line.len() && line.byte(n) == ' ' {
-            flush(mut words, mut out)
-            out.push(Block { shape: .Head, spans: [Span { text: line[n + 1..line.len()].clone(), bold: true }] })
-            continue
-        }
-        if words.len() > 0 { words.push(" ") }
-        words.push(line)
-    }
-    // A reply still being written may not have closed its code yet.
-    if code is .Some(body) { out.push(Block { shape: .Code, spans: [Span { text: body.clone(), code: true }] }) }
-    flush(mut words, mut out)
+    read_from(text, 0, false, false, mut out)
     out
 }
 
-priv fn flush(mut words: str, mut out: Vec<Block>) {
-    if words.len() == 0 { return }
-    out.push(Block { shape: .Para, spans: spans(words) })
-    words = ""
+/// A paragraph, heading or item that may go on in the next line.
+priv struct Draft { block: Block, words: str = "", live: bool = false }
+
+priv fn finish(mut d: Draft, open: bool, mut out: Vec<Block>) {
+    if !d.live { return }
+    d.live = false
+    let b = std.mem.replace(mut d.block, Block { shape: .Para })
+    let words = std.mem.replace(mut d.words, "")
+    b.spans = spans_in(words, open)
+    out.push(move b)
+}
+
+priv fn blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' }
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// How far in the text of `line` from `at` starts, and where that is. A tab reaches the next four.
+priv fn indent(line: str, at: u64) -> (u64, u64) {
+    let (wide, i): (u64, u64) = (0, at)
+    while i < line.len() && blank(line.byte(i)) {
+        wide += if line.byte(i) == '\t' { 4 - wide % 4 } else { 1 }
+        i += 1
+    }
+    (wide, i)
+}
+
+/// How many times `b` stands at `at`.
+priv fn run(line: str, at: u64, b: u8) -> u64 {
+    let n: u64 = 0
+    while at + n < line.len() && line.byte(at + n) == b { n += 1 }
+    n
+}
+
+/// The length of the bullet or number that starts an item at `at`, or 0.
+priv fn marker(line: str, at: u64) -> u64 {
+    if at >= line.len() { return 0 }
+    let b = line.byte(at)
+    let n: u64 = 0
+    if b == '-' || b == '*' || b == '+' { n = 1 } else {
+        while at + n < line.len() && digit(line.byte(at + n)) { n += 1 }
+        if n == 0 || n > 9 || at + n >= line.len() || (line.byte(at + n) != '.' && line.byte(at + n) != ')') { return 0 }
+        n += 1
+    }
+    if at + n < line.len() && !blank(line.byte(at + n)) { return 0 }
+    n
+}
+
+priv fn is_rule(line: str) -> bool {
+    let t = line.trim()
+    if t.len() < 3 { return false }
+    let b = t.byte(0)
+    if b != '-' && b != '*' && b != '_' { return false }
+    let n: u64 = 0
+    for i in 0..t.len() { if t.byte(i) == b { n += 1 } else if !blank(t.byte(i)) { return false } }
+    n >= 3
+}
+
+/// The sides of a table's columns, when `line` is the row of dashes under its heading.
+priv fn dashes(line: str) -> Vec<Side> {
+    let out: Vec<Side> = []
+    if !line.contains("-") || !line.contains("|") { return out }
+    for c in cut_row(line) {
+        let n = c.len()
+        if n == 0 { return [] }
+        for i in 0..n { if c.byte(i) != '-' && !(c.byte(i) == ':' && (i == 0 || i == n - 1)) { return [] } }
+        let (left, right) = (c.byte(0) == ':', c.byte(n - 1) == ':')
+        out.push(if left && right { .Middle } else if right { .Right } else { .Left })
+    }
+    out
+}
+
+/// The cells of one row. A `|` after a backslash or inside `code` is part of its cell.
+priv fn cut_row(line: str) -> Vec<str> {
+    let t: str = line.trim()
+    let out: Vec<str> = []
+    let cell: str = ""
+    let i: u64 = if t.starts_with("|") { 1 } else { 0 }
+    let from = i
+    let code = false
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == '\\' && i + 1 < t.len() && t.byte(i + 1) == '|' {
+            cell.push(t[from..i])
+            from = i + 1
+            i += 2
+            continue
+        }
+        if b == '`' && (code || (t.find_from("`", i + 1) ?? 0) > 0) { code = !code }
+        if b == '|' && !code {
+            cell.push(t[from..i])
+            out.push(cell.trim())
+            cell = ""
+            from = i + 1
+        }
+        i += 1
+    }
+    if from < t.len() { cell.push(t[from..t.len()]) }
+    if cell.trim().len() > 0 { out.push(cell.trim()) }
+    out
+}
+
+/// Whether `t`, the last line so far, is only the start of a mark. Showing it would make it blink.
+priv fn half_mark(t: str) -> bool {
+    if t.len() == 0 || t.len() > 6 { return false }
+    let b = t.byte(0)
+    if run(t, 0, b) == t.len() { return b == '#' || b == '>' || b == '`' || b == '~' || b == '-' || b == '*' || b == '_' || b == '+' || b == '|' || (digit(b) && t.len() < 4) }
+    let n: u64 = 0
+    while n < t.len() && digit(t.byte(n)) { n += 1 }
+    n > 0 && (n == t.len() || (n + 1 == t.len() && (t.byte(n) == '.' || t.byte(n) == ')')))
+}
+
+/// Reads `text` from byte `from`, where a block starts at the left edge. `open` says that more may
+/// come, and `apart` that an empty line came before.
+priv fn read_from(text: str, from: u64, open: bool, apart: bool, mut out: Vec<Block>) {
+    let d = Draft { block: Block { shape: .Para } }
+    // How far in the text of each list around this line starts.
+    let lists: Vec<u64> = []
+    let (gap, quoted): (bool, u64) = (apart, 0)
+    let at = from
+    while at < text.len() {
+        let begin = at
+        let end = text.find_from("\n", at) ?? text.len()
+        let last = end == text.len()
+        let line = text[begin..end].clone()
+        at = end + 1
+        let (wide, i) = indent(line, 0)
+        let quote: u64 = 0
+        while i < line.len() && line.byte(i) == '>' {
+            quote += 1
+            i += 1
+            let (more, next) = indent(line, i)
+            wide = more
+            i = next
+            // The space after the mark belongs to it.
+            if wide > 0 { wide -= 1 }
+        }
+        if i >= line.len() {
+            finish(mut d, false, mut out)
+            gap = true
+            if quote == 0 { quoted = 0 }
+            continue
+        }
+        if last && open && half_mark(line[i..line.len()].trim()) { continue }
+        if quote != quoted && (quote > quoted || !d.live) {
+            finish(mut d, false, mut out)
+            lists.clear()
+            quoted = quote
+        }
+        let fresh = wide == 0 && quote == 0
+        let fence = std.num.max<u64>(run(line, i, '`'), run(line, i, '~'))
+        let mark = marker(line, i)
+        let hashes = run(line, i, '#')
+        let head = hashes > 0 && hashes < 7 && i + hashes < line.len() && blank(line.byte(i + hashes))
+        let rule = is_rule(line[i..line.len()].clone())
+        let starts = fence >= 3 || mark > 0 || head || rule
+        // A line right under a paragraph goes on with it, however far in it is.
+        if d.live && !gap && !starts {
+            let sides = if d.block.shape is .Para { dashes(line[i..line.len()].clone()) } else { [] }
+            if sides.len() > 0 && !d.words.contains("\n") && cut_row(d.words).len() == sides.len() {
+                let b = std.mem.replace(mut d.block, Block { shape: .Para })
+                let top = std.mem.replace(mut d.words, "")
+                d.live = false
+                b.shape = .Table
+                b.sides = move sides
+                add_row(mut b, top)
+                read_rows(text, mut at, open, mut b)
+                out.push(move b)
+                gap = false
+                continue
+            }
+            join(mut d.words, line[i..line.len()].clone())
+            continue
+        }
+        finish(mut d, false, mut out)
+        while lists.len() > 0 && wide < lists[lists.len() - 1] { lists.truncate(lists.len() - 1) }
+        let b = Block { shape: .Para, at: begin, fresh: fresh, quote, deep: lists.len(), apart: gap }
+        gap = false
+        if fence >= 3 {
+            b.shape = .Code
+            b.lang = lang_of(line[i + fence..line.len()].trim())
+            read_code(text, mut at, line.byte(i), fence, wide, quote, open, mut b)
+            out.push(move b)
+        } else if rule {
+            b.shape = .Rule
+            out.push(move b)
+        } else if head {
+            b.shape = .Head
+            b.level = hashes
+            let words: str = line[i + hashes..line.len()].trim()
+            // Marks at the end only balance the ones at the start.
+            let cut = words.len()
+            while cut > 0 && words.byte(cut - 1) == '#' { cut -= 1 }
+            if cut < words.len() && (cut == 0 || words.byte(cut - 1) == ' ') { words = words[0..cut].trim() }
+            b.spans = spans_in(words, last && open)
+            out.push(move b)
+        } else if mark > 0 {
+            b.shape = .Item
+            let (after, text_at) = indent(line, i + mark)
+            // Two levels that differ by one space are still two levels to a reader.
+            lists.push(wide + mark + std.num.clamp<u64>(after, 1, 4))
+            b.mark = if digit(line.byte(i)) { line[i..i + mark].clone() } else { "•" }
+            let words = line[std.num.min<u64>(text_at, line.len())..line.len()].clone()
+            if words.len() >= 3 && words.byte(0) == '[' && words.byte(2) == ']' && (words.len() == 3 || words.byte(3) == ' ') && (words.byte(1) == ' ' || words.byte(1) == 'x' || words.byte(1) == 'X') {
+                b.done = .Some(words.byte(1) != ' ')
+                b.mark = ""
+                words = words[std.num.min<u64>(4, words.len())..words.len()].clone()
+            } else if last && open && words.len() < 4 && words.starts_with("[") { words = "" }
+            d = Draft { block: move b, live: true }
+            join(mut d.words, words)
+        } else {
+            let words = line[i..line.len()].clone()
+            // The heading of a table that has not said so yet.
+            if open && words.starts_with("|") && (last || half_table(text, at)) {
+                b.shape = .Table
+                add_row(mut b, words)
+                for _ in 0..b.cells.len() { b.sides.push(.Left) }
+                out.push(move b)
+                break
+            }
+            d = Draft { block: move b, live: true }
+            join(mut d.words, words)
+        }
+    }
+    finish(mut d, open, mut out)
+}
+
+/// Whether the text ends inside the row of dashes that starts at `at`.
+priv fn half_table(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    for i in at..text.len() { let b = text.byte(i); if b != '|' && b != '-' && b != ':' && !blank(b) { return false } }
+    true
+}
+
+/// Adds a line to a paragraph. Two spaces or a backslash at its end break the line there.
+priv fn join(mut words: str, line: str) {
+    if words.len() > 0 {
+        if words.ends_with("  ") || words.ends_with("\\") {
+            let cut = words.len()
+            while cut > 0 && (words.byte(cut - 1) == ' ' || words.byte(cut - 1) == '\\') { cut -= 1 }
+            words = words[0..cut].clone()
+            words.push("\n")
+        } else if !words.ends_with(" ") { words.push(" ") }
+    }
+    words.push(if line.ends_with("\r") { line[0..line.len() - 1] } else { line[0..line.len()] })
+}
+
+/// The first word after a fence, unless it is not a name.
+priv fn lang_of(info: str) -> str {
+    let n: u64 = 0
+    while n < info.len() && !blank(info.byte(n)) && info.byte(n) != '{' && info.byte(n) != ',' && info.byte(n) != ':' { n += 1 }
+    if n > 24 { "" } else { info[0..n].clone() }
+}
+
+/// Reads up to the closing fence, or to the end of a text that has none yet.
+priv fn read_code(text: str, mut at: u64, fence: u8, long: u64, wide: u64, quote: u64, open: bool, mut b: Block) {
+    let first = true
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        let i = at
+        at = end + 1
+        for _ in 0..quote {
+            while i < end && blank(text.byte(i)) { i += 1 }
+            if i < end && text.byte(i) == '>' { i += 1 }
+            if i < end && text.byte(i) == ' ' { i += 1 }
+        }
+        // Code in a list is as far in as the list. That much is not part of it.
+        let in_by: u64 = 0
+        while in_by < wide && i < end && text.byte(i) == ' ' { i += 1; in_by += 1 }
+        let j = i
+        while j < end && blank(text.byte(j)) { j += 1 }
+        let n: u64 = 0
+        while j + n < end && text.byte(j + n) == fence { n += 1 }
+        if n > 0 && text[j + n..end].trim().len() == 0 {
+            if n >= long { return }
+            // Half of the closing fence.
+            if open && end == text.len() { return }
+        }
+        if !first { b.code.push("\n") }
+        first = false
+        b.code.push(if end > i && text.byte(end - 1) == '\r' { text[i..end - 1] } else { text[i..end] })
+    }
+}
+
+priv fn read_rows(text: str, mut at: u64, open: bool, mut b: Block) {
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        let line = text[at..end].trim()
+        if line.len() == 0 || !line.contains("|") {
+            if open && end == text.len() && line.len() > 0 && line.starts_with("|") { at = end + 1 }
+            return
+        }
+        at = end + 1
+        add_row(mut b, line)
+    }
+}
+
+/// Every row has as many cells as the first.
+priv fn add_row(mut b: Block, line: str) {
+    let cells = cut_row(line)
+    let most = if b.sides.len() > 0 { b.sides.len() } else { cells.len() }
+    for i in 0..most { b.cells.push(if i < cells.len() { spans(cells[i]) } else { [] }) }
+}
+
+/// How many lines `code` has, and how many columns the longest of them.
+pub fn extent(code: str) -> (u64, u64) {
+    let (rows, most, col): (u64, u64, u64) = (1, 0, 0)
+    for b in std.bytes.of_str(code) {
+        if b == '\n' { rows += 1; col = 0; continue }
+        if b == '\t' { col += 4 - col % 4 } else if b >= 0xe3 { col += 2 } else if ui.utf8_is_lead(b) { col += 1 }
+        if col > most { most = col }
+    }
+    (rows, most)
+}
+
+/// `code` with spaces where its tabs reach.
+pub fn untab(code: str) -> str {
+    if !code.contains("\t") { return code.clone() }
+    let out: str = ""
+    let (col, from): (u64, u64) = (0, 0)
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b == '\t' {
+            out.push(code[from..i])
+            from = i + 1
+            for _ in 0..4 - col % 4 { out.push(" ") }
+            col += 4 - col % 4
+        } else if b == '\n' { col = 0 } else if b >= 0xe3 { col += 2 } else if ui.utf8_is_lead(b) { col += 1 }
+    }
+    out.push(code[from..code.len()])
+    out
+}
+
+pub fn Block.columns(b: Block) -> u64 { b.sides.len() }
+
+// Within a line
+
+pub fn spans(text: str) -> Vec<Span> { spans_in(text, false) }
+
+/// Splits `text` where its style changes. With `open`, a mark at the end that has no partner yet
+/// already counts, so bold text is bold from its first letter.
+priv fn spans_in(text: str, open: bool) -> Vec<Span> {
+    let out: Vec<Span> = []
+    styled(text, Span { text: "" }, open, 0, mut out)
+    out
+}
+
+priv fn put(mut out: Vec<Span>, like: Span, text: str) {
+    if text.len() == 0 { return }
+    if out.len() > 0 {
+        let n = out.len() - 1
+        if !out[n].code && !like.code && out[n].bold == like.bold && out[n].italic == like.italic && out[n].strike == like.strike && out[n].url == like.url {
+            out[n].text.push(text)
+            return
+        }
+    }
+    out.push(Span { text: text.clone(), ..like.clone() })
+}
+
+priv fn wordy(b: u8) -> bool { digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 128 }
+
+/// Where the mark of `n` times `b` that opens before `from` closes.
+priv fn closes(text: str, b: u8, n: u64, from: u64) -> Option<u64> {
+    let i = from
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '`' {
+            // A mark inside code is code.
+            let ticks = run(text, i, '`')
+            let end = code_end(text, i + ticks, ticks) ?? i
+            i = if end > i { end + ticks } else { i + ticks }
+            continue
+        }
+        if c != b { i += 1; continue }
+        let long = run(text, i, b)
+        let fits = i > from && !blank(text.byte(i - 1)) && text.byte(i - 1) != '\n' && (b != '_' || i + long >= text.len() || !wordy(text.byte(i + long)))
+        // `***` closes a bold and an italic.
+        if fits && (long == n || long == 3 || (long > n && n == 2)) { return .Some(if long == 3 && n == 1 { i + 2 } else if long == 3 && n == 2 { i + 1 } else { i }) }
+        i += long
+    }
+    .None
+}
+
+priv fn code_end(text: str, from: u64, ticks: u64) -> Option<u64> {
+    let i = from
+    while i < text.len() {
+        if text.byte(i) != '`' { i += 1; continue }
+        let n = run(text, i, '`')
+        if n == ticks { return .Some(i) }
+        i += n
+    }
+    .None
+}
+
+/// Where an address in running text ends: before a space, and before the dot that ends a sentence.
+priv fn url_end(text: str, from: u64) -> u64 {
+    let i = from
+    let depth: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b <= ' ' || b == '<' || b == '>' || b == '"' || b == '`' || b == '|' { break }
+        if b == '(' { depth += 1 } else if b == ')' { if depth == 0 { break }; depth -= 1 }
+        i += 1
+    }
+    while i > from {
+        let b = text.byte(i - 1)
+        if b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == '*' || b == '\'' || b == '_' || b == '~' { i -= 1 } else { break }
+    }
+    i
+}
+
+/// Where the `[` at `i` has its `]`.
+priv fn bracket_end(text: str, i: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let j = i
+    while j < text.len() {
+        let b = text.byte(j)
+        if b == '\\' { j += 2; continue }
+        if b == '[' { depth += 1 }
+        if b == ']' { depth -= 1; if depth == 0 { return .Some(j) } }
+        j += 1
+    }
+    .None
+}
+
+/// The address in `(…)` from `from`, without a title after it, and where that ends.
+priv fn address(text: str, from: u64) -> Option<(str, u64)> {
+    let depth: u64 = 0
+    let j = from
+    while j < text.len() {
+        let b = text.byte(j)
+        if b == '(' { depth += 1 }
+        if b == ')' {
+            depth -= 1
+            if depth == 0 {
+                let inside: str = text[from + 1..j].trim()
+                let cut = inside.find(" ") ?? inside.len()
+                let url: str = inside[0..cut].clone()
+                if url.starts_with("<") && url.ends_with(">") && url.len() > 1 { url = url[1..url.len() - 1].clone() }
+                return .Some((move url, j + 1))
+            }
+        }
+        j += 1
+    }
+    .None
+}
+
+priv fn opens(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") }
+
+priv fn styled(text: str, like: Span, open: bool, depth: u64, mut out: Vec<Span>) {
+    let (from, i): (u64, u64) = (0, 0)
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '\\' && i + 1 < text.len() && text.byte(i + 1) > ' ' && text.byte(i + 1) < 127 && !wordy(text.byte(i + 1)) {
+            put(mut out, like, text[from..i].clone())
+            put(mut out, like, text[i + 1..i + 2].clone())
+            i += 2
+            from = i
+            continue
+        }
+        if b == '`' {
+            let n = run(text, i, '`')
+            let end = code_end(text, i + n, n)
+            if end is .None && !(open && i + n < text.len()) {
+                if open { put(mut out, like, text[from..i].clone()); return }
+                i += n
+                continue
+            }
+            let stop = end ?? text.len()
+            put(mut out, like, text[from..i].clone())
+            let inside: str = text[i + n..stop].clone()
+            // One space inside each mark lets code start with a backtick.
+            if inside.len() > 2 && inside.starts_with(" ") && inside.ends_with(" ") { inside = inside[1..inside.len() - 1].clone() }
+            put(mut out, Span { text: "", code: true, ..like.clone() }, inside)
+            i = std.num.min<u64>(stop + n, text.len())
+            from = i
+            continue
+        }
+        if b == '*' || b == '_' || b == '~' {
+            let n = run(text, i, b)
+            let after = i + n
+            let left = after < text.len() && !blank(text.byte(after)) && text.byte(after) != '\n' && !((b == '_' || b == '~') && i > 0 && wordy(text.byte(i - 1)))
+            let use = if b == '~' { if n == 2 { 2u64 } else { 0u64 } } else if n >= 3 { 2 } else { n }
+            // The mark itself is all there is so far.
+            if open && after == text.len() && (use > 0 || (b == '~' && n == 1)) && (i == 0 || blank(text.byte(i - 1))) { put(mut out, like, text[from..i].clone()); return }
+            if !left || use == 0 || depth > 6 { i = after; continue }
+            let end = closes(text, b, use, i + use)
+            // `*` alone is often not a mark at all, so it has to be sure of its partner or of a word.
+            if end is .None && !(open && (use == 2 || wordy(text.byte(after)))) { i = after; continue }
+            let stop = end ?? text.len()
+            put(mut out, like, text[from..i].clone())
+            let inner = Span { text: "", ..like.clone() }
+            if b == '~' { inner.strike = true } else if use == 2 { inner.bold = true } else { inner.italic = true }
+            let body: str = text[i + use..stop].clone()
+            // Half of the closing mark.
+            if end is .None { let cut = body.len(); while cut > 0 && body.byte(cut - 1) == b { cut -= 1 }; body = body[0..cut].clone() }
+            styled(body, inner, open && end is .None, depth + 1, mut out)
+            i = std.num.min<u64>(stop + use, text.len())
+            from = i
+            continue
+        }
+        let picture = b == '!' && i + 1 < text.len() && text.byte(i + 1) == '['
+        if (b == '[' || picture) && like.url.len() == 0 {
+            let start = if picture { i + 1 } else { i }
+            let end = bracket_end(text, start) ?? text.len()
+            let linked = end + 1 < text.len() && text.byte(end + 1) == '('
+            let went: Option<(str, u64)> = if linked { address(text, end + 1) } else { .None }
+            if went is .Some((url, next)) {
+                put(mut out, like, text[from..i].clone())
+                let inner = Span { text: "", ..like.clone() }
+                if opens(url) { inner.url = url.clone() }
+                let words = text[start + 1..end].clone()
+                styled(if words.len() > 0 { move words } else { url.clone() }, inner, false, depth + 1, mut out)
+                i = next
+                from = i
+                continue
+            }
+            // A link that is still being written shows its words, not its address.
+            if open && (linked || end + 1 == text.len()) && end < text.len() && linked {
+                put(mut out, like, text[from..i].clone())
+                styled(text[start + 1..end].clone(), like, false, depth + 1, mut out)
+                return
+            }
+        }
+        if b == '<' && like.url.len() == 0 {
+            let end = text.find_from(">", i) ?? i
+            let inside = text[std.num.min<u64>(i + 1, end)..end].clone()
+            if opens(inside) && !inside.contains(" ") {
+                put(mut out, like, text[from..i].clone())
+                put(mut out, Span { text: "", url: inside.clone(), ..like.clone() }, inside)
+                i = end + 1
+                from = i
+                continue
+            }
+            // The one tag agents put in table cells.
+            if inside == "br" || inside == "br/" || inside == "br /" {
+                put(mut out, like, text[from..i].clone())
+                put(mut out, like, "\n")
+                i = end + 1
+                from = i
+                continue
+            }
+        }
+        if b == 'h' && like.url.len() == 0 && (i == 0 || !wordy(text.byte(i - 1))) {
+            let rest = text[i..std.num.min<u64>(text.floor_char_boundary(std.num.min<u64>(i + 8, text.len())), text.len())]
+            let head: u64 = if rest.starts_with("https://") { 8 } else if rest.starts_with("http://") { 7 } else { 0 }
+            let end = if head > 0 { url_end(text, i + head) } else { i }
+            if head > 0 && end > i + head {
+                put(mut out, like, text[from..i].clone())
+                let url = text[i..end].clone()
+                put(mut out, Span { text: "", url: url.clone(), ..like.clone() }, url)
+                i = end
+                from = i
+                continue
+            }
+        }
+        i += 1
+    }
+    put(mut out, like, text[from..text.len()].clone())
 }

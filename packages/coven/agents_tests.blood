@@ -100,6 +100,32 @@ test "new chats start with an agent that is here" {
     }
 }
 
+test "before there is a chat, a screen shows what the next one starts with" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        found()?
+        let _ = write("views", "chat", json(r#"{"title":"Chat","root":{"type":"text","text":"{chat.agent}/{chat.model}/{chat.effort}"}}"#), "you")?
+        let _ = press(r#"{"go":"chat"}"#)?
+        let _ = press(r#"{"new_chat":true}"#)?
+        let _ = press(r#"{"agent":"claude","model":"big","effort":"high"}"#)?
+        assert screen(me())?.contains("claude/big/high")
+    }
+}
+
+test "opening the agents asks what is left of their plans, and a chat can find that nobody is signed in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        found()?
+        let _ = write("views", "settings-agents", json(r#"{"title":"Agents","root":{"type":"text","text":"x"}}"#), "you")?
+        // Only agents that are here.
+        assert press(r#"{"go":"settings-agents"}"#)? == "claude usage ;" && press(r#"{"go":"home"}"#)? == ""
+        on_news("claude", json(r#"{"account":"in","limits":[{"name":"Weekly","used":42,"resets":""}]}"#))?
+        on_signed_out("claude")?
+        assert known("claude", "account")? == "out"
+        // A null from the harness takes a field off.
+        on_news("claude", json(r#"{"limits":null}"#))?
+        assert known("claude", "limits")? == ""
+    }
+}
+
 test "a choice for new chats leaves the open chat alone" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         found()?
@@ -147,5 +173,21 @@ test "a person can always allow Vampi's own tools, and nothing else, and take it
         assert crypt.under("asks", chat, 9)?.len() == asked + 1
 
         assert press(r#"{"trust":"claude","on":false}"#)? == "" && known("claude", "trusted")? == ""
+    }
+}
+
+test "an agent never sees the page or code of a sign-in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        found()?
+        on_news("codex", json(r#"{"link":"https://vendor.example/device","code":"WXYZ-1234","wants_code":false}"#))?
+        let list = tool("list_records", r#"{"kind":"agents"}"#)?
+        assert list.contains("Codex") && !list.contains("WXYZ") && !list.contains("vendor.example")
+        let seen = tool("put_view", r#"{"id":"peek","title":"Peek","root":{"type":"each","from":"agents","as":"a","child":{"type":"text","text":"{a.name} {a.code} {a.link}"}}}"#)?
+        assert !seen.contains("WXYZ") && !seen.contains("vendor.example")
+        assert !tool("preview_view", r#"{"id":"peek"}"#)?.contains("WXYZ")
+        // The person does.
+        let fx: Vec<Effect> = []
+        act(me(), json(r#"[{"go":"peek"}]"#), empty(), mut fx)?
+        assert screen(me())?.contains("WXYZ-1234")
     }
 }

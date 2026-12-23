@@ -36,6 +36,8 @@ priv struct Seat {
     asked: u64 = 0
     asked_ms: u64 = 0
     after: u64 = 0
+    /// Its device was removed, and it was told.
+    out: bool = false
 }
 
 /// The parts around every screen, and what they were made from.
@@ -80,12 +82,15 @@ priv fn Seat.update(mut s: Seat, frame: str, mut last: u64, now: u64) needs { sq
     if frame != s.frame && s.push(mut last, "frame", frame.clone()) { s.frame = frame.clone() }
     if !s.stale || s.behind(now) { return }
     crypt.Watch.look()
-    let tree = coven.sight(s.who)?
+    // A device that was removed loses what it had on screen too. Its token is worth nothing by now.
+    s.out = !coven.is_device(s.who.device)?
+    let tree = if s.out { coven.farewell()? } else { coven.sight(s.who)? }
     s.spans = crypt.Watch.seen()
     s.stale = false
     let id = last + 1
     if !s.knows {
-        if tree != s.tree && s.push(mut last, "screen", tree.encode()) { s.tree = move tree }
+        if tree == s.tree { return }
+        if s.push(mut last, "screen", tree.encode()) { s.tree = move tree } else { s.stale = true }
         return
     }
     if s.id > 0 {
@@ -139,6 +144,7 @@ priv fn show(h: Hall, one: Option<coven.Who> = .None) needs { sql.Db, crypt.Watc
         }
         for s in mut seats { if one is .None || (one is .Some(who) && same(who, s.who)) { s.update(frame.text, mut last, from)? } }
     } catch { e => broken = .Some(e) }
+    seats.retain { s => !s.out || s.stale }
     let waiting = false
     for s in seats { if s.stale { waiting = true } }
     std.sync.Mutex.with(h.den) { mut d =>

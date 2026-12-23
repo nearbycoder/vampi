@@ -3,7 +3,7 @@ namespace coven
 /// The chat's messages, one per line: role, text, then each named field that is set.
 priv fn told(chat: str, fields: [str]) -> str needs { sql.Db } fails { sql.Error } {
     let out: Vec<str> = []
-    for m in with_tail(chat, read_all("messages", chat)?)? {
+    for m in with_tail(chat, read_all("messages", chat, true)?)? {
         let line = "${glamour.str_at(m, "role")} ${glamour.str_at(m, "text")}"
         for f in fields { if has(m, f) { line.push(" [${glamour.str_at(m, f)}]") } }
         out.push(line)
@@ -181,8 +181,12 @@ test "prompts that wait come last, go together, and survive a failure" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let fx: Vec<Effect> = []
         let chat = start_chat("One", mut fx)?
-        tap(r#"[{"ask":"Two"},{"ask":"Three"}]"#, mut fx)?
+        tap(r#"[{"ask":"Oops"},{"ask":"Two"},{"ask":"Three"}]"#, mut fx)?
         on_text(chat, "Hm")?
+        for m in crypt.under("messages", chat, 9)? {
+            // Only the one that waits can be taken back.
+            if glamour.str_at(m, "text") == "Oops" || glamour.str_at(m, "text") == "One" { tap("[{\"unqueue\":\"${glamour.str_at(m, "id")}\"}]", mut fx)? }
+        }
         assert told(chat, ["status"])? == "user One [sent]\nagent Hm [streaming]\nuser Two [queued]\nuser Three [queued]"
         on_end(chat, "You've hit your usage limit.", mut fx)?
         assert fx.len() == 1 && told(chat, [])?.contains("agent Hm\nuser Two\nuser Three\nnote You've hit")
@@ -279,5 +283,30 @@ test "a long chat and a long answer cost no more per event than short ones" {
         assert (crypt.meta("turn:$chat")? ?? "").len() < 4_000
         for _i in 0..1000 { on_text(chat, "Fifty bytes of an answer that goes on and on, yes.")? }
         assert (crypt.meta("turn:$chat")? ?? "").len() < 8_500
+    }
+}
+
+test "each step knows its place in an unbroken run, which words end" {
+    let rows = nodes_in(json(r#"[{"id":"1","role":"user"},{"id":"2","role":"thought"},{"id":"3","role":"tool","status":"failed"},{"id":"4","role":"agent"},{"id":"5","role":"tool"}]"#))
+    with_runs(mut rows)
+    let out = ["${glamour.str_at(r, "run")} ${glamour.str_at(r, "steps")} ${glamour.str_at(r, "left")} ${glamour.str_at(r, "failed")}".trim() for r in rows]
+    assert std.text.join(out, ",") == ",2 2 1 1,2 2 0 1,,5 1 0 0"
+    // Words before more work are not the answer; those before the next prompt are.
+    let two = nodes_in(json(r#"[{"id":"1","role":"agent"},{"id":"2","role":"tool"},{"id":"3","role":"agent"},{"id":"4","role":"user"}]"#))
+    with_runs(mut two)
+    assert !glamour.truthy(glamour.at(two[0], "last")) && glamour.truthy(glamour.at(two[2], "last"))
+}
+
+test "a chat that fills the screen says which page its words are about, and a live input is sent as it is now" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fx: Vec<Effect> = []
+        let chat = start_chat("Hello", mut fx)?
+        let _ = write("views", "chat", json(r#"{"title":"Chat","root":{"type":"text","text":"On {about.title}"}}"#), "you")?
+        tap(r#"[{"go":"board"},{"go":"chat"}]"#, mut fx)?
+        assert screen(me())?.contains("On Board")
+        on_end(chat, "", mut fx)?
+        // The screen the press came from still had the title as it was a moment ago.
+        tap("[{\"set\":{\"chat_title\":\"New name\"}},{\"rename\":\"$chat\",\"title\":\"{form.chat_title}\"}]", mut fx)?
+        assert chat_field(chat, "title")? == "New name"
     }
 }

@@ -25,7 +25,7 @@ pub const MAX_DEPTH: u64 = 48
 /// The most nodes one screen may hold. It bounds a runaway `each`, not normal apps.
 pub const MAX_NODES: u64 = 4000
 
-priv const KINDS: [str; 22] = ["col", "row", "card", "scroll", "stack", "layer", "text", "button", "input", "each", "group", "use", "outlet", "badge", "divider", "space", "progress", "logo", "icon", "chart", "check", "link"]
+priv const KINDS: [str; 23] = ["col", "row", "card", "scroll", "stack", "layer", "text", "code", "button", "input", "each", "group", "use", "outlet", "badge", "divider", "space", "progress", "logo", "icon", "chart", "check", "link"]
 
 /// Names in reach of a template, innermost last.
 pub struct Scope { names: Vec<str>, vals: Vec<std.json.Value> }
@@ -99,20 +99,32 @@ priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
 
 /// Follows `path` such as `card.owner.name` from the innermost name outwards.
 pub fn lookup(s: Scope, path: str) -> std.json.Value {
-    let path = path.trim()
+    match seek(s, path.trim()) { .Some(x) => x.to_owned(), .None => .Null }
+}
+
+/// The same without a copy, since what it finds may be a long list.
+priv fn seek(s: Scope, path: str) -> Option<view std.json.Value> {
     let end = path.find(".") ?? path.len()
     loop (i: u64 = s.names.len()) {
-        if i == 0 { break std.json.Value.Null }
+        if i == 0 { break .None }
         if s.names[i - 1] == path[0..end] { break follow(s.vals[i - 1], path, end + 1) }
         continue(i - 1)
     }
 }
 
-/// What `path` from `from` on leads to in `v`. Only the end is copied.
-priv fn follow(v: std.json.Value, path: str, from: u64) -> std.json.Value {
-    if from > path.len() { return v.clone() }
+/// What `path` from `from` on leads to in `v`.
+priv fn follow(v: std.json.Value, path: str, from: u64) -> Option<view std.json.Value> {
+    if from > path.len() { return .Some(v) }
     let end = path.find_from(".", from) ?? path.len()
-    match v.get_view(path[from..end]) { .Some(x) => follow(x, path, end + 1), .None => .Null }
+    match v.get_view(path[from..end]) { .Some(x) => follow(x, path, end + 1), .None => .None }
+}
+
+/// The path in a template that is nothing but `{path}`.
+priv fn sole_path(v: std.json.Value) -> Option<str> {
+    let text = v.as_str() ?? ""
+    if text.len() < 3 || text.byte(0) != '{' || text.byte(text.len() - 1) != '}' { return .None }
+    let path = text[1..text.len() - 1]
+    if !is_path(path) || path.contains("|") || is_form(path) { .None } else { .Some(path.trim().clone()) }
 }
 
 /// `{form.x}` stays as written: only the client knows what was typed, so [[fill_form]] fills it.
@@ -205,24 +217,23 @@ priv fn pair(s: Scope, v: std.json.Value) -> (str, str) {
 pub fn holds(s: Scope, c: std.json.Value) -> bool {
     match c {
         .Object { keys, values } => {
-            for i in 0..keys.len() {
-                let v = values.get(i)
-                let key = keys.get(i)
-                let ok = if key == "eq" { let (a, b) = pair(s, v); a == b }
-                    else if key == "ne" { let (a, b) = pair(s, v); a != b }
-                    else if key == "gt" { let (a, b) = pair(s, v); (std.num.parse_f64(a) ?? 0.0) > (std.num.parse_f64(b) ?? 0.0) }
-                    else if key == "lt" { let (a, b) = pair(s, v); (std.num.parse_f64(a) ?? 0.0) < (std.num.parse_f64(b) ?? 0.0) }
-                    else if key == "not" { !holds(s, v) }
-                    else if key == "all" { every(s, v, true) }
-                    else if key == "any" { !every(s, v, false) }
-                    else { false }
-                if !ok { return false }
-            }
+            for i in 0..keys.len() { if !is_so(s, keys.get(i), values.get(i)) { return false } }
             true
         }
-        .Str { value } => truthy(fill(s, value)),
+        .Str { value } => if sole_path(c) is .Some(path) { seek(s, path) is .Some(x) && truthy(x) } else { truthy(fill(s, value)) },
         _ => truthy(c),
     }
+}
+
+priv fn is_so(s: Scope, key: str, v: std.json.Value) -> bool {
+    if key == "eq" { let (a, b) = pair(s, v); a == b }
+    else if key == "ne" { let (a, b) = pair(s, v); a != b }
+    else if key == "gt" { let (a, b) = pair(s, v); (std.num.parse_f64(a) ?? 0.0) > (std.num.parse_f64(b) ?? 0.0) }
+    else if key == "lt" { let (a, b) = pair(s, v); (std.num.parse_f64(a) ?? 0.0) < (std.num.parse_f64(b) ?? 0.0) }
+    else if key == "not" { !holds(s, v) }
+    else if key == "all" { every(s, v, true) }
+    else if key == "any" { !every(s, v, false) }
+    else { false }
 }
 
 priv fn every(s: Scope, v: std.json.Value, want: bool) -> bool {
@@ -273,9 +284,17 @@ priv fn number(v: std.json.Value) -> f64 {
     match v.as_f64() { .Some(x) => x, .None => std.num.parse_f64(show(v)) ?? 0.0 }
 }
 
-priv fn row_order(a: std.json.Value, b: std.json.Value, field: str) -> std.Ordering {
-    let x = at(a, field)
-    let y = at(b, field)
+priv fn passes_all(row: std.json.Value, tests: std.json.Value) -> bool {
+    match tests {
+        .Object { keys, values } => {
+            for i in 0..keys.len() { if !passes(at(row, keys.get(i)), values.get(i)) { return false } }
+        }
+        _ => {}
+    }
+    true
+}
+
+priv fn order(x: std.json.Value, y: std.json.Value) -> std.Ordering {
     if x.is_number() && y.is_number() {
         let (m, n) = (number(x), number(y))
         if m < n { .Less } else if m > n { .Greater } else { .Equal }
@@ -291,58 +310,62 @@ pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> ne
 }
 
 /// The records of one kind, as one [[resolve]] read them.
-priv struct Kind { name: str, rows: Vec<std.json.Value> }
+priv struct Kind { name: str, rows: std.json.Value }
 
 /// Several queries often ask for the same long list and keep little of it, so it is read once and only
 /// what they keep is copied.
 priv fn rows_of(s: Scope, q: std.json.Value, source: str, mut read: Vec<Kind>) -> Vec<std.json.Value> needs { Records } {
-    match deep(s, at(q, source), false) {
-        .Str { value } => {
-            let i = place_of(value, mut read)
-            [ read[i].rows[r].clone() for r in picks(s, q, read[i].rows) ]
-        }
-        other => {
-            let rows = items_of(other)
-            [ rows[r].clone() for r in picks(s, q, rows) ]
-        }
-    }
+    if list_at(s, q, source) is .Some(rows) { return copies(rows, picks(s, q, rows)) }
+    let from = deep(s, at(q, source), false)
+    if from.is_array() { return copies(from, picks(s, q, from)) }
+    let i = place_of(show(from), mut read)
+    copies(read[i].rows, picks(s, q, read[i].rows))
+}
+
+/// The list `source` leads to, when it is a `{path}` to one and not a kind.
+priv fn list_at(s: Scope, q: std.json.Value, source: str) -> Option<view std.json.Value> {
+    let .Some(from) = q.get_view(source) else { return .None }
+    let .Some(path) = sole_path(from) else { return .None }
+    match seek(s, path) { .Some(x) => if x.as_str() is .Some(_) { .None } else { .Some(x) }, .None => .None }
+}
+
+priv fn copies(rows: std.json.Value, which: Vec<u64>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.with_capacity(which.len())
+    for i in which { if rows.at_view(i) is .Some(r) { out.push(r.to_owned()) } }
+    out
 }
 
 priv fn count_of(s: Scope, q: std.json.Value, source: str, mut read: Vec<Kind>) -> u64 needs { Records } {
-    match deep(s, at(q, source), false) {
-        .Str { value } => { let i = place_of(value, mut read); picks(s, q, read[i].rows).len() }
-        other => picks(s, q, items_of(other)).len(),
-    }
+    if list_at(s, q, source) is .Some(rows) { return picks(s, q, rows).len() }
+    let from = deep(s, at(q, source), false)
+    if from.is_array() { return picks(s, q, from).len() }
+    let i = place_of(show(from), mut read)
+    picks(s, q, read[i].rows).len()
 }
 
 /// Where in `read` the records of `kind` are.
 priv fn place_of(kind: str, mut read: Vec<Kind>) -> u64 needs { Records } {
     for i in 0..read.len() { if read[i].name == kind { return i } }
-    read.push(Kind { name: kind.clone(), rows: Records.all(kind) })
+    let rows: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    // A path that leads nowhere names no kind.
+    let all = if kind.len() > 0 { Records.all(kind) } else { [] }
+    for r in mut all { rows.push(std.mem.replace(mut r, std.json.Value.Null)) }
+    read.push(Kind { name: kind.clone(), rows: .List { items: move rows } })
     read.len() - 1
 }
 
 /// Which of `rows` the query keeps, in its order.
-priv fn picks(s: Scope, q: std.json.Value, rows: Vec<std.json.Value>) -> Vec<u64> {
+priv fn picks(s: Scope, q: std.json.Value, rows: std.json.Value) -> Vec<u64> {
+    if !rows.is_array() { return [] }
     let tests = deep(s, at(q, "where"), false)
     let out: Vec<u64> = []
-    for r in 0..rows.len() {
-        let ok = true
-        match tests {
-            .Object { keys, values } => {
-                for i in 0..keys.len() {
-                    if ok && !passes(at(rows[r], keys.get(i)), values.get(i)) { ok = false }
-                }
-            }
-            _ => {}
-        }
-        if ok { out.push(r) }
-    }
+    for r in 0..rows.len() { if rows.at_view(r) is .Some(row) && passes_all(row, tests) { out.push(r) } }
     let sort = show(deep(s, at(q, "sort"), false))
     if sort.len() > 0 {
         let down = sort.starts_with("-")
         let field = if down { sort[1..sort.len()].clone() } else { sort.clone() }
-        out.sort_by({ (a: u64, b: u64) -> std.Ordering => if down { row_order(rows[b], rows[a], field) } else { row_order(rows[a], rows[b], field) } })
+        let by = [ match rows.at_view(r) { .Some(row) => at(row, field), .None => std.json.Value.Null } for r in 0..rows.len() ]
+        out.sort_by({ (a: u64, b: u64) -> std.Ordering => if down { order(by[b], by[a]) } else { order(by[a], by[b]) } })
     }
     let limit = number(deep(s, at(q, "limit"), false))
     if limit > 0.0 && limit < out.len().to_f64() { out.truncate(limit.to_u64()) }
@@ -463,18 +486,16 @@ priv fn children(mut s: Scope, v: std.json.Value, path: str, depth: u64, mut b: 
     if v.get_view("child") is .Some(c) { node(mut s, c, "child", below(b, path, ".child"), depth, mut b, mut out) }
     let .Some(kids) = v.get_view("children") else { return }
     let seen: Vec<(str, u64)> = []
-    match kids {
-        .List { items } => {
-            for i in 0..items.len() {
-                let kid = items.get(i)
-                // Counting per type keeps a node's key steady when a sibling of another type arrives.
-                let kind = str_at(kid, "type")
-                let n = tally(kind, mut seen)
-                let step = if b.from.len() > 0 { ".children[$i]" } else { "" }
-                node(mut s, kid, "$kind$n", below(b, path, step), depth, mut b, mut out)
-            }
+    if !kids.is_array() { return }
+    for i in 0..kids.len() {
+        // Borrowed: a name for it would be a copy of all below it, at every level of every row.
+        if kids.at_view(i) is .Some(kid) {
+            // Counting per type keeps a node's key steady when a sibling of another type arrives.
+            let kind = str_at(kid, "type")
+            let n = tally(kind, mut seen)
+            let step = if b.from.len() > 0 { ".children[$i]" } else { "" }
+            node(mut s, kid, "$kind$n", below(b, path, step), depth, mut b, mut out)
         }
-        _ => {}
     }
 }
 
@@ -585,11 +606,13 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
     } else if kind == "outlet" {
         if !b.in_outlet {
             b.in_outlet = true
-            let inner = b.outlet.clone()
+            // Nothing in it can ask for it again.
+            let inner = std.mem.replace(mut b.outlet, std.json.Value.Null)
             let user = b.from.clone()
             if tracing { b.from = b.open.clone() }
             node(mut s, inner, "outlet/${show(lookup(s, "view.id"))}", below(b, "root", ""), depth + 1, mut b, mut out)
             b.from = user
+            b.outlet = move inner
             b.in_outlet = false
         }
     } else {
@@ -666,10 +689,16 @@ priv fn check_node(v: std.json.Value, path: str, depth: u64, mut out: Vec<Proble
         for k in KINDS { all.push(k.clone()) }
         out.push(Problem { path: path.clone(), message: "unknown type `$kind`; use one of ${std.text.join(all, ", ")}" })
     }
-    if kind == "text" || kind == "badge" { need(v, "text", kind, path, mut out) }
+    if kind == "text" || kind == "badge" || kind == "code" { need(v, "text", kind, path, mut out) }
     if kind == "button" { need(v, "text", kind, path, mut out); need(v, "do", kind, path, mut out) }
     if kind == "input" && v.get_view("name") is .None && v.get_view("bind") is .None {
         out.push(Problem { path: path.clone(), message: "`input` needs `name` (a draft) or `bind` (a live state name)" })
+    }
+    if kind == "input" && v.get_view("secret") is .Some(_) && v.get_view("name") is .None {
+        out.push(Problem { path: path.clone(), message: "a `secret` input needs `name`; live state would be stored" })
+    }
+    if v.get_view("lines") is .Some(l) && l.as_str() is .None && !l.is_object() && !((l.as_f64() ?? 0.0) >= 1.0) {
+        out.push(Problem { path: path.clone(), message: "`lines` must be a number from 1 up" })
     }
     if kind == "each" { need(v, "from", kind, path, mut out) }
     if kind == "icon" { need(v, "name", kind, path, mut out) }

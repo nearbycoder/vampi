@@ -1,12 +1,17 @@
 /// Starts Vampi: opens the crypt, looks for agents, and serves until it is told to stop.
 namespace vampi
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = coven.VERSION
 
 /// How many agents can work at once. More chats than this wait their turn.
 priv const RUNNERS: u64 = 8
+/// How long open requests may take to finish when the server stops. An agent's call that waits for a
+/// person would never finish.
+priv const DRAIN_MS: u64 = 500
 /// How many feeds can be read at once.
 priv const READERS: u64 = 3
+/// How many steps of sign-ins can wait for a server at once.
+priv const SIGNERS: u64 = 3
 
 @derive(cli.Command)
 priv struct Args {
@@ -76,20 +81,21 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
     try {
         provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), http.SseHub.Memory(http.SseHubConfig {}) } {
             coven.open(seeds())?
-            if args.name is .Some(n) { crypt.set_meta("env_name", n)? }
-            let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), config: http.Config { idle_ms: 120_000 } }
+            if args.name is .Some(n) { coven.name_at_start(n)? }
+            let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS, config: http.Config { idle_ms: 120_000 } }
             let code = if args.pair || crypt.all("devices")?.len() == 0 { coven.invite()? } else { "" }
             let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
             defer { signals.close() ?? () }
             let (server, handle) = http.BoundServer.bind(config)?
             defer handle.release()
             greet(args, handle.port(), code)
+            coven.at_address(args.url ?? "http://${reach(args.listen)}:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen), handle.port()) ?? ()
             // Agents run on this machine, so they come in at whatever address we took.
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
             let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone())
             send_chore("", "look", "", hall)
-            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.replies, std.sys.Env.snapshot())
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.replies, hall.signs, std.sys.Env.snapshot())
             release(move hall)
         }
     } catch {
@@ -110,6 +116,22 @@ priv fn greet(args: Args, port: u16, code: str) needs { std.sys.Stdio } {
     }
 }
 
+priv fn is_loopback(ip: str) -> bool { ip.starts_with("127.") }
+
+/// The address other devices would use: for `0.0.0.0`, this machine's own one on its network. A
+/// private address comes first, because a phone on the same network can reach it.
+priv fn reach(listen: str) -> str needs { std.sys.Net } {
+    if listen != "0.0.0.0" { return listen.clone() }
+    let best = "127.0.0.1"
+    for a in std.sys.Net.local_addrs() ?? [] {
+        let ip = "$a"
+        // 172.17 and on is where Docker puts its own networks.
+        if ip.starts_with("192.168.") || ip.starts_with("10.") { return ip }
+        if is_loopback(best) && !ip.starts_with("172.") && !ip.starts_with("169.254.") { best = ip }
+    }
+    best
+}
+
 /// Runs the HTTP server on this thread, which also owns the database, beside a few threads that
 /// wait on agents and feeds. The channels are parameters of their own because a thread may borrow a
 /// whole parameter but not a part of `hall`.
@@ -117,7 +139,7 @@ priv fn serve(
     move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>,
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
-    errands: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, env: std.sys.EnvMap,
+    errands: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>, env: std.sys.EnvMap,
 )
     needs { sql.Db, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
 {
@@ -127,6 +149,7 @@ priv fn serve(
         for _i in 0..RUNNERS { threads.push_linear(fork { runner(jobs, events, control) }) }
         threads.push_linear(fork { harness.tend(control) })
         threads.push_linear(fork { bond.work(errands, replies, env) })
+        for _i in 0..SIGNERS { threads.push_linear(fork { signer(signs, replies) }) }
         for _i in 0..READERS { threads.push_linear(fork { reader(reads, got) }) }
         attend(move server, hall, signals)
         dismiss(hall)
@@ -165,6 +188,14 @@ priv fn reader(reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str,
     loop {
         let f = reads.recv() catch { _ => break }
         let _ = got.try_send((f.feed.clone(), tap.fetch(f)))
+    }
+}
+
+/// Does steps of sign-ins one after another until the server stops.
+priv fn signer(signs: std.sync.Channel<bond.Step>, replies: std.sync.Channel<bond.Reply>) needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    loop {
+        let step = signs.recv() catch { _ => break }
+        if bond.sign(step) is .Some(r) { let _ = replies.try_send(r) }
     }
 }
 

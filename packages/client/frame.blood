@@ -95,7 +95,9 @@ pub fn Model.refresh(mut s: Model) {
         o.push("view", text("frame-$part"))
         provide { glamour.Records.Fixed(data) } { o.push("root", glamour.resolve(mut scope, root, std.json.Value.Null)) }
         let made = Screen.parse((move o).finish(), s.wide.p, "$part ")
-        made.inherit(if olds.len() > s.parts.len() { olds[s.parts.len()].clone() } else { Screen {} })
+        let old = if olds.len() > s.parts.len() { olds[s.parts.len()].clone() } else { Screen {} }
+        made.inherit(old)
+        made.carry(mut old)
         s.parts.push(move made)
     }
 }
@@ -113,8 +115,7 @@ priv const CORNER: f32 = 44.0
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
     let (wide, high) = (v.width(), v.height())
-    let base = if wide < PHONE { s.slim.clone() } else { s.wide.clone() }
-    let k = Look { beat: s.beat, widths: s.widths.clone(), roomy: s.roomy, hot: s.over.hot, ..base }
+    let k = s.look(wide)
     let root = v.open_stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(k.p.bg) }) })
     // For a shell that does not call `poke`. It lies under everything, so it only hears what no control takes.
     let corner = v.open_col("corner", ui.Box { w: .Fixed { pt: CORNER }, h: .Fixed { pt: CORNER } })
@@ -208,16 +209,18 @@ pub fn settle(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
         moved = s.measure(mut w)
         if s.usher(mut w) || s.pass_by(mut w) { moved = true }
     }
+    if settle_fields(mut s, mut w) { moved = true }
     if hold(mut s, mut w) { moved = true }
     if moved { w.invalidate() }
     if s.pairing() { return moved }
+    if settle_prose(mut s, mut w) { moved = true }
     if greet(mut s, mut w) {
         w.invalidate()
         moved = true
     }
     let next: Vec<End> = []
     for n in s.sessions[s.now].screen.nodes {
-        if !(n.kind is .Scroll) { continue }
+        if !(n.kind is .Scroll | .Code) { continue }
         let id = anchor_id(n.anchor)
         let most = -1.0f32
         for r in w.routing.displayed.scrolls { if r.key == id.bits { most = r.most } }

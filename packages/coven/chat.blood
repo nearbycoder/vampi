@@ -113,6 +113,17 @@ priv fn ask(who: Who, prompt: str, about: str, mut fx: Vec<Effect>) needs { sql.
     keep_turn(chat, t)?
 }
 
+/// Takes back a prompt that still waits. One the agent already has stays.
+priv fn unqueue(id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let chat = glamour.str_at(crypt.get("messages", id)? ?? return, "chat")
+    let .Some(t) = turn_of(chat)? else { return }
+    let before = t.queue.len()
+    t.queue.retain { q => q.id != id }
+    if t.queue.len() == before { return }
+    keep_turn(chat, t)?
+    crypt.delete("messages", id, "you")?
+}
+
 /// Starts a turn on what was `said`. `lead` tells the agent how it relates to the turn before.
 priv fn start(chat: str, said: Vec<Said>, lead: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if said.len() == 0 { return }
@@ -232,6 +243,7 @@ priv fn with_tail(chat: str, move rows: Vec<std.json.Value>) -> Vec<std.json.Val
             if glamour.str_at(m, "id") == t.open { m = crypt.set_field(m, "text", text("${glamour.str_at(m, "text")}${t.tail}")) }
         }
     }
+    with_runs(mut rows)
     rows
 }
 
@@ -446,6 +458,7 @@ pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { sql.Db, std.
         // A session the vendor lost would fail for ever.
         if reason == "session" { update_chat(chat, one("sessions", crypt.merge(glamour.at(c, "sessions"), one(agent, .Null))))? }
     }
+    on_unattended_end(glamour.str_at(c, "who"), trouble)?
     rest(chat)?
     if next.len() == 0 { return }
     if trouble.len() == 0 { return start(chat, next, "", mut fx)? }

@@ -39,18 +39,21 @@ ${veins.GUIDE}
 """
 }
 
+/// The view that words are about when nobody says: the open one. A chat that fills the screen is
+/// about the view it was opened from.
+priv fn about_view(seat: std.json.Value, open: std.json.Value) -> str {
+    let id = glamour.str_at(open, "id")
+    let from = glamour.str_at(seat, "from")
+    if id == "chat" && from.len() > 0 { from } else { id }
+}
+
 /// The page some words are about and the things selected on it, as fields for their message. It
 /// clears the selection. The page is looked up when the words are sent on, so words that waited
 /// for an earlier turn come with the page as that turn left it.
 priv fn asked_on(who: Who, about: str) -> std.json.Value needs { sql.Db } fails { sql.Error } {
     let seat = seat(who)?
     let things = picked(seat)
-    let view = if about.len() > 0 && crypt.get("views", about)? is .Some(_) { about.clone() } else if who.device == "vampi" { "" } else {
-        let open = glamour.str_at(open_view(seat)?, "id")
-        // On a phone the chat is a view of its own. The words are about the one they came from.
-        let from = glamour.str_at(seat, "from")
-        if open == "chat" && from.len() > 0 { from } else { open }
-    }
+    let view = if about.len() > 0 && crypt.get("views", about)? is .Some(_) { about.clone() } else if who.device == "vampi" { "" } else { about_view(seat, open_view(seat)?) }
     let o = std.json.object()
     o.push("view", text(view))
     if things.len() > 0 {
@@ -162,7 +165,7 @@ priv fn reads(v: std.json.Value, mut kinds: Vec<str>) {
 
 /// How many records of `kind` there are, every field they use, and the fullest one.
 priv fn kind_facts(kind: str, mut known: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
-    let rows = crypt.all(kind)?
+    let rows = [for_agents(kind, r) for r in crypt.all(kind)?]
     let fields: Vec<str> = []
     let best: u64 = 0
     for i in 0..std.num.min(rows.len(), 200) {
@@ -202,7 +205,7 @@ priv fn selected(m: std.json.Value) -> str needs { sql.Db } fails { sql.Error } 
         let parts = rec.split("/")
         if parts.len() == 2 && is_readable(parts[0]) {
             match crypt.get(parts[0], parts[1])? {
-                .Some(r) => out.push("   It shows the record $rec: ${clip(flat(r), 1200)}\n"),
+                .Some(r) => out.push("   It shows the record $rec: ${clip(flat(for_agents(parts[0], r)), 1200)}\n"),
                 .None => out.push("   The record it showed, $rec, has been deleted since.\n"),
             }
         }
