@@ -1,9 +1,11 @@
-# Builds the desktop client for each system and keeps the results as artifacts.
+# Builds the desktop client for each system and keeps the results as artifacts. A tag such as v0.1.0
+# also puts them in a draft release, which a person publishes.
 name: desktop
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths: [apps/desktop/**, packages/**, scripts/desktop*, workspace.blood, package.lock, .github/workflows/desktop.yml]
   pull_request:
     paths: [apps/desktop/**, packages/**, scripts/desktop*, workspace.blood, package.lock, .github/workflows/desktop.yml]
@@ -52,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS arm64
+    name: macOS
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -64,21 +66,60 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: scripts/desktop.sh test
-      - run: scripts/desktop.sh bundle
-      - name: Draw one picture
+      # Signs with the owner's certificate when the repository has one, and never for a pull request.
+      - name: Fetch the certificate
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
         run: |
-          dist/desktop/bin/vampi --headless-render "$PWD/dist/macos.png" --frames 20 &
-          app=$!
-          for _ in $(seq 60); do kill -0 $app 2>/dev/null || break; sleep 1; done
-          kill $app 2>/dev/null && { echo "It did not finish"; exit 1; }
-          test -s dist/macos.png
+          if [ -z "$CERTIFICATE" ]; then echo "::notice::No certificate, so the app is signed ad hoc"; exit 0; fi
+          chain="$RUNNER_TEMP/sign.keychain-db" lock=$(uuidgen)
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p "$lock" "$chain"
+          security set-keychain-settings -lut 3600 "$chain"
+          security unlock-keychain -p "$lock" "$chain"
+          security import "$RUNNER_TEMP/sign.p12" -k "$chain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$chain" >/dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          id=$(security find-identity -v -p codesigning "$chain" | awk '/Developer ID Application/ { print $2; exit }')
+          [ -n "$id" ] || { echo "::error::The certificate is not a Developer ID Application one"; exit 1; }
+          echo "VAMPI_SIGN_ID=$id" >> "$GITHUB_ENV"
+          if [ -n "$NOTARY_KEY" ]; then
+            (umask 077; printf %s "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8")
+            { echo "VAMPI_NOTARY_KEY=$RUNNER_TEMP/notary.p8"; echo "VAMPI_NOTARY_KEY_ID=$NOTARY_KEY_ID"; echo "VAMPI_NOTARY_ISSUER=$NOTARY_ISSUER"; } >> "$GITHUB_ENV"
+          fi
+      - run: scripts/desktop.sh bundle
+      # The app as it is in the disk image, on both kinds of processor.
+      - name: Draw a picture with each half
+        run: |
+          at=$(hdiutil attach -nobrowse -readonly dist/Vampi-macos.dmg | grep -o '/Volumes/.*')
+          codesign --verify --strict "$at/Vampi.app"
+          lipo -archs "$at/Vampi.app/Contents/MacOS/vampi"
+          for arch in arm64 x86_64; do
+            arch -$arch "$at/Vampi.app/Contents/MacOS/vampi" --headless-render "$PWD/dist/macos-$arch.png" --frames 20 &
+            app=$!
+            for _ in $(seq 60); do kill -0 $app 2>/dev/null || break; sleep 1; done
+            kill $app 2>/dev/null && { echo "$arch did not finish"; exit 1; }
+            test -s "dist/macos-$arch.png"
+          done
+          hdiutil detach "$at"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: vampi-macos-arm64
+          name: vampi-macos
           path: |
-            dist/Vampi-macos-arm64.zip
-            dist/macos.png
+            dist/Vampi-macos.dmg
+            dist/macos-*.png
           if-no-files-found: error
+      - name: Remove the certificate
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/sign.p12"
+          security delete-keychain "$RUNNER_TEMP/sign.keychain-db" 2>/dev/null || true
 
   # Blood 0.0.19 has no Windows archive. Its compiler on Linux writes LLVM IR for Windows instead,
   # with a script that needs only clang there. Experimental, so neither job can fail the run.
@@ -142,3 +183,22 @@ jobs:
             Vampi-windows-x86_64.zip
             windows.png
           if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: vampi-*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=$(find . -name 'Vampi*.dmg' -o -name 'Vampi*.tar.gz' -o -name 'Vampi*.zip')
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Vampi $GITHUB_REF_NAME" $files
