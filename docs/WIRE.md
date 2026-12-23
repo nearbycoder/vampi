@@ -1,7 +1,8 @@
 # The wire: between a Vampi server and its clients
 
 JSON over HTTP. The server keeps modules (source), records and agents. A client runs pages and draws them. It keeps one
-live connection for what the server has to say, and posts what people do. `docs/PAGES.md` is what page code sees, this is what carries it.
+live connection for what the server has to say, and posts what people do. `docs/PAGES.md` is the language of pages, `docs/SCREENS.md` lists the
+kinds and actions that the built-in screens use, and this is what carries both. A client needs to know the actions of this page only: all others it passes on as they are.
 
 | Route | |
 |---|---|
@@ -22,7 +23,9 @@ Unknown fields, events and kinds are ignored by both sides.
 - **A page id** is what `app.open(id)` takes. With a slash it is a path. Without, it is `pages/ID`, else `screens/ID`, else `apps/ID`.
 - **A kind** names records: `cards`, or `board/days` for the `'./days'` of `pages/board` and of `apps/board` alike. A **row** is a
   record with its `id`. An id is 1 to 120 bytes without `/` and control characters.
-- **A query** is `{"kind","where","sort","limit"}`, all but `kind` optional, as in `useRecords`.
+- **A query** is `{"kind","where","find","sort","limit"}`, all but `kind` optional, as in `useRecords`. `where` compares fields with a value, or with any of a list. A
+  negative `limit` is the last ones. Without `sort`, rows are in the order they were added. A missing field sorts first, then numbers, then words by their bytes; equal ones stay in the
+  order they were added. `find` holds words that a row must all have, each at the start of a word, whatever their case, in `title`, `name`, `about`, `words` or `text`.
 
 ## The live connection
 
@@ -56,12 +59,9 @@ A patch: a field replaces the one the client has, `null` clears it.
 |---|---|
 | `page` | `{"id","path","params","seeded"}`: what is open on this client. `seeded` false: its `samples` were never stored |
 | `back` | How many pages `app.back()` can go back |
-| `chat` | The open chat, or `""` for a new one |
 | `style` | Path of the style in force, `styles/night` |
 | `look` | A style object laid over it: what a person set in Settings. `null` when nothing |
 | `person`, `name` | What to call the person, and this machine |
-| `agent` | `{"id","model","effort"}` that new chats start with |
-| `changes` | `live`, or `draft`: agents' changes wait for the person |
 | `preview` | Path whose draft this client is looking at, or `null` |
 | `back_url` | Where a browser returns after signing in to a service |
 
@@ -86,28 +86,31 @@ A list, one entry per query that changed. `q` is the name the client gave it in 
 
 | Entry | |
 |---|---|
-| `{"q","rows":[ROW],"more":true}` | The whole answer, in order. `more`: `limit`, or the server's own 10,000, cut it |
-| `{"q","rows":[ROW],"from":400,"more":true}` | A further piece of a long answer: it starts at place 400. `"rest":true` on a piece says that another comes |
-| `{"q","ops":[OP],"more":false}` | What changed. `more` only when that changed |
+| `{"q","rows":[ROW],"count":7}` | The whole answer, in order. `count` is the number of all that match, `limit` or not |
+| `{"q","rows":[ROW],"from":60,"count":51234}` | A piece of an answer that comes in parts: rows from place 60 on. Keep the pieces that are there; `count` is right from the first |
+| `{"q","ops":[OP],"count":8}` | What changed. `count` only when that changed |
 | `{"q","error":"words"}` | The query cannot be answered |
 
 An OP names a row by its id. They run in order, and `at` is a place in the list as it is by then.
 
 | OP | |
 |---|---|
-| `{"put":ROW,"at":2}` | A new row, at this place |
+| `{"put":ROW,"at":2}` | A new row, at this place. An id that is there already is replaced and moves |
 | `{"id":ID,"set":{FIELD:VALUE},"cut":[FIELD],"edit":{FIELD:[AT,GONE,"words"]},"at":5}` | Changes a row, then moves it when there is an `at`. In `edit`, `words` take the place of the `GONE` bytes at byte `AT` of that text's UTF-8, so an answer that streams costs its new words |
 | `{"del":ID}` | Takes it away |
 
 `packages/pulse` makes them and applies them: `pulse.apply(rows, ops)`.
+
+**Long answers.** The kinds `library`, `found` and `modules`, and any answer of more than 1,000 rows, come in parts: the first 60 rows, then what is asked for with
+`"need":{"q":[[120,180]]}` in a post. In `ops` for such an answer, `at` counts from its start; rows the client does not have stay unknown and only move. When too much changed, a piece
+from place 0 comes with `"anew":true`: forget the other pieces.
 
 ### `asks`
 
 Every open question this client may answer, whole, each time one comes or goes. The client draws them above everything, without any page's help, with
 the options as `trusted` steps.
 
-`{"id","chat","from","title","lines":[{"name","value"}],"options":[{"id","name","tone","proof"}],"at_ms"}`. `from` is the title of the chat, or of the page
-whose button asked. Answer with `{"trusted":{"answer":ID,"option":OPTION},"proof":PROOF}`.
+Rows of the kind `asks` (docs/SCREENS.md), where each of the `options` also has its `proof`. Answer with `{"n":42,"trusted":{"answer":ID,"option":OPTION},"proof":PROOF}` in `steps`.
 
 ### `refused` and `say`
 
@@ -129,7 +132,7 @@ whose button asked. Answer with `{"trusted":{"answer":ID,"option":OPTION},"proof
 
 ```json
 { "client": "k3v…", "seen": 1812, "size": { "width": 1280, "height": 800 },
-  "drop": ["old"], "want": { "cards": { "kind": "cards", "where": { "stage": "todo" }, "sort": "-date", "limit": 50 } },
+  "drop": ["old"], "need": { "lib": [[60, 120]] }, "want": { "cards": { "kind": "cards", "where": { "stage": "todo" }, "sort": "-date", "limit": 50 } },
   "load": [], "unload": [], "lack": [],
   "steps": [ { "n": 41, "do": [ { "put": "cards", "id": "c7", "fields": { "stage": "done" } } ] } ] }
 ```
@@ -137,7 +140,7 @@ whose button asked. Answer with `{"trusted":{"answer":ID,"option":OPTION},"proof
 The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live connection. A client without one gets 409 for `want`, `load` and `lack`.
 
 - **One post at a time**, but for `seen`. What happens meanwhile waits and goes in the next one together.
-- `want` replaces a query of the same name. With only another `limit`, only the difference is sent, so a list can grow as it scrolls.
+- `want` replaces a query of the same name. Two components that ask the same thing should share one.
 - At most 200 queries, 256 KB a post.
 
 ### Steps
@@ -147,58 +150,31 @@ refused; those before it stand. Start above the `done` of the `hello`'s first `n
 
 ### Actions
 
-**Records.** Page code reaches these through `useRecords`.
+**Records.** Page code reaches these through `useRecords`. They also work on the kinds the server makes, for the fields docs/SCREENS.md lets a page write.
 
 | | |
 |---|---|
 | `{"add":KIND,"id":ID,"fields":{}}` | The client makes the id: 12 or more random letters and digits, or the page's own. Refused when it exists |
 | `{"put":KIND,"id":ID,"fields":{}}` | Lays fields over the record, or makes it. `null` takes a field away |
 | `{"del":KIND,"id":ID}` | |
-| `{"seed":HOME,"records":{KIND:[ROW]}}` | The `samples` of a page, once: ignored when `seeded`, and for kinds that have records |
+| `{"seed":HOME,"records":{KIND:[ROW]}}` | The `samples` of a page in `pages/` or `apps/`, once: ignored when `seeded`, and for kinds that have records. Never those of `screens/` |
 | `{"keep":HOME,"set":{KEY:VALUE}}` | `useSaved`: kept for the person on every device. Read them as the one row `HOME` of the kind `kept`, `{"id":HOME,KEY:VALUE,…}`. At most 256 KB each |
 
-**Around the page.** `app.open`, `app.back`, `app.setStyle` and so on.
+**Around the page.**
 
 | | |
 |---|---|
-| `{"open":ID,"params":{}}` | The client opens it at once when it has the modules, and the server follows. `"replace":true` leaves no way back |
-| `{"back":true}` | |
-| `{"style":"noir"}` | For the whole environment. With `"for":"here"` only this device; blank goes back to everyone's |
-| `{"look":{"sizes":{"md":15}}}` | Changes parts of `app.look` at any depth, `null` takes one away |
+| `{"open":ID,"params":{}}` | `app.open`. The client opens it at once when it has the modules, and the server follows. `"replace":true` leaves no way back |
+| `{"back":true}` | `app.back` |
+| `{"style":"noir"}` | `app.setStyle`, for every device |
+| `{"ask":"words","chat":ID,"page":ID,"picked":[PICK],"instead":MESSAGE,"now":true,"quiet":true}` | `app.ask`. The client always gives `chat`: the open one, or for a new chat a new random id, so that `app.ask` has it to return and it can show at once |
 | `{"failed":PATH,"hash","why","line"}` | A module did not run here. The agent that wrote it is told |
 
-**Agents and chats.**
+**Everything else** is `app.do`. `app.do('name', {…})` is sent as `{"do":"name",…}` with the fields beside it, and `app.do({…})` as it is. The client handles by itself those that
+docs/SCREENS.md gives to it (`pick`, `unpick`, `pick_around`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`) and passes on the others without a look inside.
 
-| | |
-|---|---|
-| `{"ask":"words","chat":ID,"about":PATH,"picked":[PICK],"new":true}` | Without `chat`, the open one; with `new`, a new one, under the id `chat` when given (so it can show at once). `about` is the page the words are about, without it the open one |
-| `{"chat":ID}` | Opens a chat, `""` a new one |
-| `{"stop":CHAT}`, `{"retry":CHAT}`, `{"resend":CHAT,"words":"…"}`, `{"unqueue":MESSAGE}` | `true` for the open chat |
-| `{"rename":CHAT,"title":"words"}`, `{"pin":CHAT,"on":true}`, `{"archive":CHAT,"on":true}`, `{"forget":CHAT}` | `forget` deletes it with its messages |
-| `{"agent":"claude","model":"opus","effort":"high","chat":ID}` | Any of the three. A model by itself keeps the effort where it has that level. Without `chat`, the open one and new ones; `"for":"new"` only new ones |
-| `{"star":"claude/opus","on":true}` | |
-
-A PICK is a thing the person selected: `{"path":"pages/board","line":42,"words":"Card: Agree on pricing","part":"Card","kind":"cards","id":"c7"}`. All but
-`words` optional: `path` and `line` where it is written, `part` the component, `kind` and `id` the record it shows.
-
-**Modules.** All can be undone.
-
-| | |
-|---|---|
-| `{"keep_app":"apps/metronome","as":"metronome","open":true}` | Copies a library page to `pages/<id>`, in the navigation. Its records stay with it. `as` is optional |
-| `{"page":PATH,"task":"rename","title":"words"}` | Also `copy`, `hide`, `show`, `delete`, `move` with `before` or `after` (another page's path) or `to` (a place), `icon` with `icon` |
-| `{"page":PATH,"task":"replace","with":PATH}` | The module gets the source of another, such as a library page or a part of the same use |
-| `{"page":PATH,"task":"version","version":ID}` | Puts an earlier version back |
-| `{"page":PATH,"task":"original"}` | What ships with Vampi, as it came |
-| `{"write":PATH,"source":"…"}` | What a person typed in an editor. Checked like an agent's |
-| `{"draft":PATH,"task":"apply"}` | Also `drop`, and `look` / `leave` for this client's preview |
-| `{"undo":true}` | The last change of anyone. `{"undo":57}` this one alone (`changes` has the ids), `{"undo":"turn","chat":ID}` all that the last turn of a chat did |
-
-**Services.** `{"call":"linear/create_issue","args":{},"then":[ACTION],"mark":"x"}` uses a tool of a connected service. A tool that asks first asks this client, in `asks`. What became of
-it is a row of `calls`. `{"uncall":ID}` lets go of it.
-
-**Things anyone may press.** `{"check":"agents"}` looks again for agents, `{"check":"claude"}` for its account, models and limits, `{"check":"bonds/linear"}` tries a
-connection again. `{"refresh":"feeds/prs"}` reads now. `{"pause":"crons/brief"}`. `{"cancel":"claude"}`, `{"cancel":"bonds/linear"}` stop what is under way there.
+A PICK is a thing the person selected: `{"path":"pages/board","line":42,"words":"Card: Agree on pricing","part":"Card","rec":"cards/c7"}`. All but
+`words` optional: `path` and `line` where it is written, `part` the component, `rec` the record it shows.
 
 ### Trusted steps
 
@@ -213,44 +189,11 @@ Draw `button`, and `title` and `lines` with it whenever they are there: they are
 If either has changed when the press arrives, the step is refused and nothing happens. `fields` are inputs the client draws itself, so that no page sees what is typed:
 `{"name","label","secret":true,"about","optional"}`. Their values go in `given`.
 
-| Action | |
-|---|---|
-| `{"answer":ASK,"option":OPTION}` | A question |
-| `{"setup":AGENT,"task":"install"}` | Also `update`, `sign_in` (`method`), `code`, `sign_out` |
-| `{"trust":AGENT,"on":false}` | Ends "Always allow Vampi's own tools". Only an answer turns it on |
-| `{"invite":true}` | Makes a pairing code: the row of `invite`, for this client alone |
-| `{"remove":"devices/ID"}` | |
-| `{"machine":"Studio"}` | Renames it |
-| `{"changes":"live"}` | Or `draft` |
-| `{"bond":ID,"task":"add"}` | From the catalog, or with `fields` (`title`, `url` or `command`, `args`, `needs`, `via`) one's own. Also `connect`, `disconnect`, `remove`, `code`, `secret` and `forget` with `name`, `tool` with `tool` and `mode` (`auto`, `ask`, `off`), `tools` with `writes` and `mode` |
-| `{"bond":"","task":"paste","text":"…"}` | Adds what a server's page shows |
-| `{"tide":"crons/brief","task":"allow"}` | Also `refuse`, `run`, `resume`, `schedule` with `when` |
-| `{"hook":FEED}` | Shows the address and secret of a signed delivery: the row of `hook`, for this client alone |
-| `{"backup":true}` | |
+ACTION is what is in `do`, as docs/SCREENS.md lists it, and `{"answer":ASK,"option":OPTION}`. Those that are about the device itself (`pair` with a `url`, `forget` with `env`) never reach a server.
+`{"show":"pairing"}` is not an action: draw the one row of `useRecords('pairing')`, which only the client that made the code gets: `{"id":"now","code","link","until_ms","qr"}`,
+`qr` a list of rows of 0 and 1.
 
-## Kinds the server makes or keeps
+## Kinds
 
-Read with `useRecords` like any other; `where`, `sort` and `limit` work on every field listed. Nobody writes them directly. Times end in `_ms`; pages turn them into words.
-
-| Kind | Rows |
-|---|---|
-| `pages` | `id`, `path`, `title`, `icon`, `about`, `place` (sort by it), `hidden`, `by`, `at_ms`, `size`, `draft`, `trouble` (`{"why","line"}` when it failed on a device) |
-| `styles`, `screens`, `parts`, `kit` | The same, and `shipped`, `changed` (differs from what ships), `on` for the style in force |
-| `library` | `id`, `path`, `title`, `icon`, `about`, `topic`, `tags`, `kept` (path of the copy), `style`. `where` takes `words` (best first) and `topic`. Without `words`, in the order of the library |
-| `topics` | `id`, `title`, `count` of the library |
-| `versions` | `where: { of: PATH }`: `id`, `by`, `at_ms`, `size`, `now` |
-| `drafts` | `id`, `path`, `title`, `by`, `chat`, `at_ms`, `about` |
-| `changes` | `id`, `title`, `kind`, `of` (record id), `path` for modules, `did` (`added changed deleted`), `by`, `at_ms`, `chat`, `clear` (can be undone alone). `where: { chat, turn: true }` has those of its last turn |
-| `chats` | `id`, `title`, `agent`, `model`, `effort`, `status` (`idle running`), `activity`, `started_ms`, `used_ms`, `pinned`, `archived`, `waits` (a question is open), `queued`, `undo` (its last turn can be taken back). `where: { words }` finds by title and by what was said, with `match` |
-| `messages` | `where: { chat }`. Sort by `id` for their order: `role`, `status`, `text`, `at_ms`, and as in docs/ARCHITECTURE.md. A prompt that waits sorts last |
-| `asks` | Open questions of every chat, as in [`asks`](#asks) without proofs, `status`, `own` |
-| `agents`, `models` | docs/ARCHITECTURE.md, "Agents" |
-| `bonds`, `catalog`, `calls` | docs/ARCHITECTURE.md, "Bonds". A row of `calls`: `id`, `service`, `tool`, `title`, `lines`, `mark`, `state` (`asking sent done failed`), `result`, `why` |
-| `feeds`, `crons` | docs/ARCHITECTURE.md, "Feeds and crons" |
-| `devices` | `id`, `name`, `here`, `you`, `paired_ms`, `seen_ms` |
-| `invite`, `hook` | One row for the client that asked: `code`, `link`, `until_ms`, `qr` (rows of `{"id","h","runs":[{"w","dark"}]}`), or `path`, `secret` |
-| `machine` | One row: `version`, `address`, `open`, `inviting`, `records`, `chats`, `pages`, `kinds`, `library`, `copy` (`path`, `at_ms`, `why`) |
-| `search` | `where: { words }`: pages, styles, library, chats and records that hold the words, best first: `id`, `kind`, `of`, `path`, `title`, `icon`, `about`, `match`. An answer to these words, not kept up to date |
-| `kept` | See `keep` |
-
-`environments` is the client's own kind: `id`, `name`, `url`, `on`, `online`. No server knows of others.
+docs/SCREENS.md has the kinds and their fields. Nobody but the server writes them, save for the fields it names. Times end in `_ms`. A field that begins with `_` never leaves the server.
+Kinds of the client itself (`session`, `environments`, `notices`) are never asked for. `kept` is described under `keep`. An answer to `found` is one to those words and is not kept up to date.
