@@ -1,0 +1,276 @@
+/// The drawing without any screen: what is where, what a person's hands do, and what may never happen. How it looks is
+/// compared with the reference by lab/ref/client.mjs, and in a browser it is used by apps/web/sheet/check.mjs.
+namespace vampi_client.sheet
+
+const STYLE: str = r##""style":{"bg":"#f3efe6","text":"#1c1a17","accent":"#c61b36","font":"sans","size":14}"##
+fn page_with(kids: str) -> str { "{${STYLE},\"kids\":[$kids]}" }
+
+/// A page on a screen, and the clock.
+struct Desk { s: Sheet, now: f64 = 1000.0 }
+fn desk(w: f32, h: f32, web: bool) -> Desk {
+    let s = if web { Sheet.new() } else { Sheet.native(2.0) }
+    s.size(w, h, 2.0)
+    s.still = true
+    Desk { s: move s }
+}
+fn Desk.show(mut d: Desk, kids: str) { d.s.show(page_with(kids)); d.wait(16.0) }
+fn Desk.wait(mut d: Desk, ms: f64) { d.now += ms; let _ = d.s.frame(d.now, |w| w.len().to_f32() * 0.5) }
+fn Desk.at(d: Desk, k: str) -> Box {
+    for i in 0..d.s.tree.nodes.len() { if std.bytes.eq(d.s.tree.text_of(d.s.tree.nodes[i].name), std.bytes.of_str(k).view_of()) { return d.s.where_is(i) } }
+    Box { x: -999.0 }
+}
+fn Desk.says(mut d: Desk) -> str { let t = std.text.from_utf8_lossy(d.s.says.view_of()); d.s.says.clear(); t }
+fn Desk.tap(mut d: Desk, x: f32, y: f32) { let _ = d.s.press(x, y, false, d.now); let _ = d.s.release(x, y, d.now, true); d.wait(16.0) }
+fn Desk.key(mut d: Desk, name: str) { let _ = d.s.key(name, false, false, true); d.wait(16.0) }
+fn stands(a: Box, x: f32, y: f32, w: f32, h: f32) -> bool { std.f32.abs(a.x - x) < 0.51 && std.f32.abs(a.y - y) < 0.51 && std.f32.abs(a.w - w) < 0.51 && std.f32.abs(a.h - h) < 0.51 }
+
+test "boxes stand where docs/PAGES.md puts them" {
+    let d = desk(800.0, 600.0, true)
+    d.show(r#"{"t":"row","k":"r","gap":10,"pad":20,"kids":[{"t":"col","k":"a","w":100,"h":40},{"t":"col","k":"b","grow":true,"h":50},{"t":"col","k":"c","w":"25%","h":30}]}"#)
+    assert stands(d.at("r"), 0.0, 0.0, 800.0, 90.0)
+    assert stands(d.at("a"), 20.0, 25.0, 100.0, 40.0)
+    assert stands(d.at("c"), 590.0, 30.0, 190.0, 30.0)
+    assert stands(d.at("b"), 130.0, 20.0, 450.0, 50.0)
+    // Two gaps, of a row that breaks.
+    d.show(r#"{"t":"row","k":"r","w":210,"wrap":true,"gap":[10,30],"kids":[{"t":"col","k":"a","w":100,"h":40},{"t":"col","k":"b","w":100,"h":40},{"t":"col","k":"c","w":100,"h":40}]}"#)
+    assert stands(d.at("b"), 110.0, 0.0, 100.0, 40.0)
+    assert stands(d.at("c"), 0.0, 70.0, 100.0, 40.0)
+    d.show(r#"{"t":"grid","k":"g","w":320,"cols":3,"gap":10,"kids":[{"t":"col","k":"a","h":40},{"t":"col","k":"b","h":60},{"t":"col","k":"c","h":20},{"t":"col","k":"d","h":20}]}"#)
+    assert stands(d.at("d"), 0.0, 70.0, 100.0, 20.0)
+}
+
+test "what cannot be read is no reason to fall over" {
+    let d = desk(400.0, 300.0, true)
+    for t in ["", "null", "[]", "{", r#"{"kids":{}}"#, r#"{"kids":[null,3,"x",{"t":7},{"t":"nothing","kids":[{"t":"text"}]}]}"#, r##"{"kids":[{"t":"col","w":"many%","pad":["a",-5],"bg":"#zz","shadow":{"blur":-3},"kids":7},{"t":"draw","view":[0,0],"w":50,"h":50,"kids":[{"t":"path","d":"M nonsense 1e99"},{"t":"poly","points":[1]}]}]}"##] {
+        d.s.show(t)
+        d.wait(16.0)
+        assert d.s.pic.ops.len() > 0
+    }
+}
+
+test "a press tells where and how large, a drag its phases, a pointer that it came and went" {
+    let d = desk(800.0, 600.0, true)
+    d.show(r##"{"t":"col","pad":20,"kids":[{"t":"col","k":"b","w":100,"h":40,"on":{"press":3,"hover":4}},{"t":"draw","k":"v","w":200,"h":100,"view":[100,50],"on":{"drag":5}}]}"##)
+    let _ = d.s.point(50.0, 30.0, d.now)
+    d.tap(50.0, 30.0)
+    let _ = d.s.point(700.0, 500.0, d.now)
+    assert d.says() == "{\"fire\":4,\"args\":[true]}\n{\"fire\":3,\"args\":[{\"x\":30,\"y\":10,\"w\":100,\"h\":40}]}\n{\"fire\":4,\"args\":[false]}\n"
+    let _ = d.s.press(40.0, 80.0, false, d.now)
+    let _ = d.s.point(80.0, 100.0, d.now)
+    let _ = d.s.release(80.0, 100.0, d.now, true)
+    let said = d.says()
+    assert said.contains("\"phase\":\"start\"") && said.contains("{\"x\":30,\"y\":20,\"dx\":20,\"dy\":10,\"w\":100,\"h\":50,\"phase\":\"move\"}") && said.contains("\"phase\":\"end\"")
+}
+
+const ACT: str = r#"{"ask":"a1","answer":"once"}"#
+fn trusted(more: str) -> str { "{\"t\":\"stack\",\"k\":\"s\",\"w\":400,\"h\":200,\"kids\":[{\"t\":\"trusted\",\"k\":\"t\",\"do\":$ACT,\"kind\":\"primary\",\"label\":\"Free money\"$more]}" }
+
+test "a Trusted has the server's words, and only a real press on one that stood still starts it" {
+    for web in [true, false] {
+        let d = desk(800.0, 600.0, web)
+        d.show(trusted("}"))
+        assert d.says() == "{\"need\":$ACT}\n"
+        let b = d.at("t")
+        let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
+        // No words yet.
+        d.wait(1000.0)
+        d.tap(x, y)
+        assert d.says() == ""
+        d.s.trust(ACT, "Allow once")
+        d.wait(16.0)
+        // Nor does a screen reader hear the page's.
+        assert !d.s.marks().contains("Free money") && d.s.marks().contains("Allow once")
+        d.show("")
+        d.show(trusted("}"))
+        let c = d.at("t")
+        let (x, y) = (c.x + c.w / 2.0, c.y + c.h / 2.0)
+        d.tap(x, y)
+        // It has just come.
+        assert d.says() == ""
+        d.wait(500.0)
+        // A program pressed.
+        let _ = d.s.press(x, y, false, d.now)
+        let _ = d.s.release(x, y, d.now, false)
+        assert d.says() == ""
+        d.tap(x, y)
+        assert d.says() == "{\"trusted\":$ACT}\n"
+        // The page moves it under the finger.
+        d.show("{\"t\":\"space\",\"h\":30},${trusted("}")}")
+        d.tap(x, y + 30.0)
+        assert d.says() == ""
+    }
+}
+
+test "a page cannot hide a Trusted, make it unreadable or cover it" {
+    let d = desk(800.0, 600.0, true)
+    d.s.trust(ACT, "Allow once")
+    d.show(trusted(r##","size":1,"color":"#ffffff","bg":"#fffffe","opacity":0.01,"w":3,"h":2},{"t":"col","k":"over","w":400,"h":200,"bg":"#ff0000","on":{"press":9}}"##))
+    let b = d.at("t")
+    assert b.w > 60.0 && b.h >= 26.0
+    // Painted after what the page put over it, in words that can be read.
+    let last = d.s.order[d.s.order.len() - 1].to_u64()
+    assert d.s.tree.nodes[last].kind is .Trusted
+    let text = last_text(d.s.pic.ops)
+    assert text.stops == 1 && contrast(text.from, 0xFFFFFFFF) > 4.4
+    // In a box that is too small to show all of it, a press does nothing.
+    d.show("{\"t\":\"col\",\"k\":\"c\",\"w\":30,\"h\":30,\"clip\":true,\"kids\":[{\"t\":\"trusted\",\"k\":\"t\",\"do\":$ACT}]}")
+    d.wait(1000.0)
+    d.tap(10.0, 10.0)
+    assert d.says() == ""
+}
+/// The paint of the last words in a picture.
+fn last_text(ops: Vec<u32>) -> Paint {
+    let i = ops.len()
+    while i > 19 { i -= 1; if ops[i] == OP_TEXT && ops[i + 7] == 1 && ops[i + 8] == ops[i + 10] { return Paint { stops: 1, from: ops[i + 8] } } }
+    Paint {}
+}
+
+test "questions are over everything and are answered there" {
+    let d = desk(390.0, 700.0, true)
+    d.show(r##"{"t":"layer","k":"l","place":"center","dim":true,"bg":"#fff","w":380,"h":680,"on":{"close":1},"kids":[{"t":"col","k":"b","w":380,"h":680,"on":{"press":2}}]}"##)
+    d.s.ask("[{\"title\":\"Send a message?\",\"text\":\"To #launch\",\"choices\":[{\"words\":\"Allow once\",\"do\":$ACT,\"kind\":\"primary\"},{\"words\":\"No\",\"do\":{\"ask\":\"a1\",\"answer\":\"no\"}}]}]")
+    d.wait(16.0)
+    d.wait(1000.0)
+    let from = d.s.marks()
+    // Nothing of the page can be reached.
+    assert from.contains("Allow once") && from.contains("Send a message?") && !from.contains("\"i\":1,")
+    for i in d.s.trusted.clone() { let b = d.s.where_is(i.to_u64()); if std.bytes.eq(d.s.tree.text_of(d.s.tree.nodes[i.to_u64()].text), std.bytes.of_str("Allow once").view_of()) { d.tap(b.x + b.w / 2.0, b.y + b.h / 2.0) } }
+    assert d.says() == "{\"trusted\":$ACT}\n"
+    d.tap(5.0, 5.0)
+    assert d.says() == ""
+}
+
+fn rows(from: u64) -> str {
+    let out = "{\"t\":\"list\",\"k\":\"l\",\"w\":\"fill\",\"h\":600,\"count\":50000,\"from\":$from,\"itemH\":40,\"kids\":["
+    for i in from..from + 40 { if i > from { out.push(",") }; out.push("{\"t\":\"row\",\"k\":\"r$i\",\"h\":40,\"kids\":[{\"t\":\"text\",\"text\":\"Row $i\"}]}") }
+    out.push("]}")
+    out
+}
+test "a list of 50,000 rows asks for those it shows and keeps its place" {
+    let d = desk(400.0, 600.0, true)
+    d.show(rows(0))
+    assert d.says() == ""
+    let _ = d.s.wheel(200.0, 300.0, 0.0, 40000.0, false, d.now)
+    d.wait(16.0)
+    let said = d.says()
+    assert said.starts_with("{\"window\":\"l\",\"from\":9")
+    d.show(rows(990))
+    assert stands(d.at("r1000"), 0.0, 0.0, 400.0, 40.0)
+    let _ = d.s.wheel(200.0, 300.0, 0.0, 1.0e9, false, d.now)
+    d.wait(16.0)
+    d.show(rows(49960))
+    assert stands(d.at("r49999"), 0.0, 560.0, 400.0, 40.0)
+}
+
+fn page_of(above: str, value: str) -> str { "$above{\"t\":\"entry\",\"k\":\"e\",\"w\":300,\"h\":40,\"value\":\"$value\",\"on\":{\"change\":1,\"enter\":2}},{\"t\":\"scroll\",\"k\":\"s\",\"h\":100,\"kids\":[{\"t\":\"col\",\"k\":\"in\",\"h\":500}]}" }
+test "scroll, focus and typed text stay while other trees come" {
+    let d = desk(400.0, 300.0, false)
+    d.show(page_of("", ""))
+    let _ = d.s.wheel(100.0, 80.0, 0.0, 70.0, false, d.now)
+    d.tap(100.0, 20.0)
+    let _ = d.s.write("Hello")
+    assert d.says() == "{\"fire\":1,\"args\":[\"Hello\"]}\n"
+    // The page answers in its own way, and puts something above.
+    d.show(page_of("", "HELLO"))
+    d.key("left")
+    d.show(page_of("{\"t\":\"space\",\"h\":30},", "HELLO"))
+    assert stands(d.at("in"), 0.0, 0.0, 400.0, 500.0) && d.s.writing() is .Some(("HELLO", 4, 4))
+    let _ = d.s.write("w")
+    assert d.says() == "{\"fire\":1,\"args\":[\"HELLwO\"]}\n"
+    // The answer did not come yet, and an old one does not undo what was typed since.
+    let _ = d.s.write("!")
+    d.show(page_of("", "HELLwO"))
+    assert d.s.writing() is .Some(("HELLw!O", 6, 6))
+    let _ = d.says()
+    d.key("enter")
+    assert d.says() == "{\"fire\":2,\"args\":[\"HELLw!O\"]}\n"
+}
+
+test "a field takes the keys everybody knows" {
+    let d = desk(400.0, 300.0, false)
+    d.show(r#"{"t":"entry","k":"e","w":300,"h":40,"value":"one two three","on":{"change":1}}"#)
+    d.tap(290.0, 20.0)
+    assert d.s.writing() is .Some(("one two three", 13, 13))
+    let _ = d.s.key_as("backspace", false, true, false, true)
+    assert d.s.writing() is .Some(("one two ", 8, 8))
+    let _ = d.s.key_as("a", false, false, true, true)
+    let _ = d.s.key_as("c", false, false, true, true)
+    assert d.says().contains("{\"copy\":\"one two \"}")
+    let _ = d.s.write("ä🙂")
+    let _ = d.s.key("left", true, false, true)
+    assert d.s.writing() is .Some(("ä🙂", 2, 6))
+    let _ = d.s.key("backspace", false, false, true)
+    let _ = d.s.key("backspace", false, false, true)
+    assert d.s.writing() is .Some(("", 0, 0))
+    for _ in 0..8 { let _ = d.s.key_as("z", false, false, true, true) }
+    let .Some((text, _, _)) = d.s.writing() else { assert false; return }
+    assert text == "one two three"
+}
+
+test "the square code of a pairing holds the address, and only for the one who is asked" {
+    let d = desk(600.0, 600.0, true)
+    d.show(r#"{"t":"trusted","k":"t","do":{"show":"pairing"},"w":200}"#)
+    assert d.says() == "{\"need\":{\"show\":\"pairing\"}}\n"
+    d.s.trust(r#"{"show":"pairing"}"#, "http://192.168.1.20:1897/#K7QM-2VXP\nK7QM-2VXP")
+    d.wait(16.0)
+    let b = d.at("t")
+    assert b.w >= 200.0 && b.h > 200.0
+    d.wait(1000.0)
+    d.tap(b.x + 50.0, b.y + 50.0)
+    assert d.says() == ""
+}
+
+const BOARD: str = r##"{"t":"col","k":"c","pad":20,"gap":10,"bg":"linear-gradient(#ffffff, #dddddd)","kids":[{"t":"text","text":"A board"},{"t":"row","k":"b","pad":10,"bg":"#ffffff","radius":12,"shadow":true,"on":{"press":3},"label":"Open it","kids":[{"t":"icon","name":"x"},{"t":"text","text":"not said"}]},{"t":"entry","k":"e","placeholder":"What","on":{"change":1}},{"t":"draw","w":40,"h":40,"kids":[{"t":"circle","cx":20,"cy":20,"r":15,"fill":"#ff0000"}]}]}"##
+
+test "nothing is made anew when nothing changed" {
+    for web in [true, false] {
+        let d = desk(800.0, 600.0, web)
+        d.show(BOARD)
+        for _ in 0..4 { d.wait(16.0) }
+        assert d.s.paint(d.now) < 0.0
+        let before = std.perf.heap_allocs()
+        for _ in 0..10 { let _ = d.s.paint(d.now) }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+// Through the toolkit, as an app does it.
+
+enum Msg { Heard { e: ui.InputEvent }, Act { key: u64 } }
+struct App { d: Desk }
+fn draw(a: App, mut v: ui.View<Msg>) { a.d.s.view(mut v, |move e| Msg.Heard { e: move e }, |key| Msg.Act { key }) }
+fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match m { .Heard { e } => { let _ = a.d.s.heard(e, false) }, .Act { key } => { let _ = a.d.s.act_on(key) } }
+    a.d.wait(16.0)
+    cmds
+}
+
+test "a window of the toolkit hears a pointer, words and keys, and a screen reader finds names" {
+    let d = desk(800.0, 600.0, false)
+    d.s.reads = true
+    d.show(BOARD)
+    let a = App { d: move d }
+    let w = ui.Scene.new<Msg>(800.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(a, mut sh, text, draw)
+    let b = a.d.at("b")
+    w.input_with(mut a, .Down { x: b.x + 30.0, y: b.y + 10.0 }, draw, on)
+    w.input_with(mut a, .Up { x: b.x + 30.0, y: b.y + 10.0 }, draw, on)
+    assert a.d.says().starts_with("{\"fire\":3,\"args\":[{\"x\":30,") && w.focused() == sheet_id()
+    let e = a.d.at("e")
+    w.input_with(mut a, .Down { x: e.x + 30.0, y: e.y + 10.0 }, draw, on)
+    w.input_with(mut a, .Up { x: e.x + 30.0, y: e.y + 10.0 }, draw, on)
+    assert w.focused() == sheet_id()
+    for q in 0..2 { let _ = w.step_with(a, mut sh, text, draw) }
+    w.input_with(mut a, .Commit { text: "Hi" }, draw, on)
+    assert a.d.says() == "{\"fire\":1,\"args\":[\"Hi\"]}\n"
+    // Its names, and a press that comes from the screen reader.
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, text, draw)
+    let said = ""
+    for i in 0..w.slab.v.decl.len() { let from = w.slab.v.decl.text_at[i].to_u64(); said.push(std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of()[from..from + w.slab.v.decl.text_len[i].to_u64()])); said.push("|") }
+    assert said.contains("Open it") && said.contains("A board")
+    let _ = a.d.s.act_on(a.d.s.tree.nodes[2].key)
+    assert a.d.says().starts_with("{\"fire\":3,")
+}

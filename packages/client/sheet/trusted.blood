@@ -17,9 +17,13 @@ pub const STEADY: f64 = 400.0
 /// The server's words for the action `act`, as JSON the page gave.
 pub fn Sheet.trust(mut s: Sheet, act: str, words: str) {
     let key = key_of(std.bytes.of_str(act).view_of())
-    for k in mut s.words { if k.act == key { k.words = words.clone(); s.stale = true; return } }
-    s.words.push(Known { act: key, words: words.clone() })
+    s.learn_words(key, words)
+    for i in 0..s.tree.nodes.len() { if s.tree.nodes[i].kind is .Trusted && key_of(s.tree.text_of(s.tree.nodes[i].act)) == key { s.word_trusted(i) } }
     s.stale = true
+}
+priv fn Sheet.learn_words(mut s: Sheet, key: u64, words: str) {
+    for k in mut s.words { if k.act == key { k.words = words.clone(); return } }
+    s.words.push(Known { act: key, words: words.clone() })
 }
 pub fn Sheet.words_for(s: Sheet, n: Node) -> str {
     let key = key_of(s.tree.text_of(n.act))
@@ -27,19 +31,17 @@ pub fn Sheet.words_for(s: Sheet, n: Node) -> str {
     ""
 }
 
-/// Gives every `Trusted` of a new tree the server's words, or asks for them. What the page calls it
-/// does not matter.
-fn Sheet.name_trusted(mut s: Sheet) {
-    for i in 0..s.tree.nodes.len() {
+/// Gives every `Trusted` from node `from` on the server's words, or asks for them. What the page calls it
+/// does not matter, to the eye or to a screen reader.
+priv fn Sheet.name_trusted(mut s: Sheet, from: u64) {
+    for i in from..s.tree.nodes.len() {
         let n = s.tree.nodes[i]
         if n.kind != .Trusted { continue }
-        let words = s.words_for(n)
-        let known = words.len() > 0
-        if !known && n.act.len > 0 { s.say_raw("need", s.tree.text_of(n.act)) }
+        if n.act.len > 0 && s.words_for(n).len() == 0 { s.say_raw("need", s.tree.text_of(n.act)) }
         let pairing = is_pairing(s.tree.text_of(n.act))
-        s.tree.nodes[i].text = s.tree.keep(std.bytes.of_str(if known { words } else { "One moment" }).view_of())
-        s.tree.nodes[i].off = !known || n.off
-        s.tree.nodes[i].pairs = pairing && known
+        s.tree.nodes[i].label = Words {}
+        s.tree.nodes[i].tip = Words {}
+        s.tree.nodes[i].shut = n.off
         // Of its size and look only what leaves it easy to read and to hit counts.
         let small = s.tree.is(n.size_of, "sm")
         let touch = s.width < 560.0
@@ -54,8 +56,17 @@ fn Sheet.name_trusted(mut s: Sheet) {
         s.tree.nodes[i].min_h = .Pt(match n.min_h { .Pt(v) => std.num.clamp<f32>(v, if touch { 34.0 } else { 26.0 }, 64.0), _ => if touch { 40.0 } else if small { 28.0 } else { 34.0 } })
         s.tree.nodes[i].max_h = .None; s.tree.nodes[i].max_w = .None; s.tree.nodes[i].min_w = .None
         if n.w is .Pt(w) { s.tree.nodes[i].w = .None; if pairing { s.tree.nodes[i].size = std.num.clamp<f32>(w, 120.0, 400.0) } else { s.tree.nodes[i].min_w = .Pt(std.num.min<f32>(w, s.width)) } } else if pairing { s.tree.nodes[i].size = 200.0 }
-        if s.tree.nodes[i].pairs { s.tree.nodes[i].pad = [s.tree.nodes[i].size + 12.0, 16.0, 16.0, 16.0]; s.tree.nodes[i].min_w = .Pt(s.tree.nodes[i].size) }
+        s.word_trusted(i)
     }
+}
+priv fn Sheet.word_trusted(mut s: Sheet, i: u64) {
+    let n = s.tree.nodes[i]
+    let words = s.words_for(n)
+    let known = words.len() > 0
+    s.tree.nodes[i].text = s.tree.keep(std.bytes.of_str(if known { words } else { "One moment" }).view_of())
+    s.tree.nodes[i].off = !known || n.shut
+    s.tree.nodes[i].pairs = known && is_pairing(s.tree.text_of(n.act))
+    if s.tree.nodes[i].pairs { s.tree.nodes[i].pad = [n.size + 12.0, 16.0, 16.0, 16.0]; s.tree.nodes[i].min_w = .Pt(n.size) }
 }
 fn is_pairing(act: [u8]) -> bool {
     let v = std.json.Value.parse(std.text.from_utf8_lossy(act)) ?? std.json.Value.Null
@@ -199,15 +210,25 @@ fn parts_of(b: [u8]) -> ([u8], [u8]) {
 
 /// Questions to draw over everything, as the server has them:
 /// `[{ "title", "text", "choices": [{ "words", "do": {…}, "kind" }] }]`.
-pub fn Sheet.ask(mut s: Sheet, json: str) { s.asks = json.clone(); s.stale = true }
+pub fn Sheet.ask(mut s: Sheet, json: str) {
+    s.asks = json.clone()
+    s.stale = true
+    if s.shown > 0 && s.asked_at.to_u64() <= s.tree.nodes.len() { s.tree.cut(s.asked_at.to_u64()); s.put_ask() }
+}
 
 /// Adds the first question to the tree, in front of all the page has.
 fn Sheet.add_asks(mut s: Sheet) {
+    s.asked_at = s.tree.nodes.len().to_u32()
+    s.name_trusted(0)
+    s.put_ask()
+}
+priv fn Sheet.put_ask(mut s: Sheet) {
+    let from = s.tree.nodes.len()
     if s.asks.len() > 2 {
         let all = std.json.Value.parse(s.asks) ?? std.json.Value.Null
         match all { .List { items } => { if items.len() > 0 { s.add_ask(items[0]) } }, _ => {} }
     }
-    s.name_trusted()
+    s.name_trusted(from)
 }
 
 priv fn or(a: str, b: str) -> str { if a.len() > 0 { a.clone() } else { b.clone() } }
@@ -273,9 +294,5 @@ priv fn Sheet.add_ask(mut s: Sheet, q: std.json.Value) {
     t.close()
     t.close()
     s.tree = move t
-    for w in words {
-        let known = false
-        for k in mut s.words { if k.act == w.act { k.words = w.words.clone(); known = true } }
-        if !known { s.words.push(Known { act: w.act, words: w.words.clone() }) }
-    }
+    for w in words { s.learn_words(w.act, w.words) }
 }

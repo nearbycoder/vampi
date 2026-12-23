@@ -42,6 +42,8 @@ priv struct Begun { what: u32, part: u32, placed: u32, x: f32, y: f32, tx: f32, 
 pub struct Photo { key: u64, id: ui.ImageId, w: f32, h: f32 }
 
 pub struct Marks {
+    /// Icons of this tree, by how they look.
+    icons: Map<u64, u32> = Map.new<u64, u32>()
     priv quads: Vec<Quad> = [], priv words: Vec<Script> = [], priv kids: Vec<Kid> = [], priv parts: Vec<Tile> = []
     priv grounds: Vec<Ground> = []
     /// Where groups begin in `grounds`, and how much of them shows.
@@ -58,7 +60,7 @@ pub struct Marks {
 }
 
 /// The shell fetched the picture at `src`.
-pub fn Sheet.photo_came(mut s: Sheet, src: str, id: ui.ImageId, w: f32, h: f32) { s.marks.photos.push(Photo { key: key_of(std.bytes.of_str(src).view_of()), id, w, h }) }
+pub fn Sheet.photo_came(mut s: Sheet, src: str, id: ui.ImageId, w: f32, h: f32) { s.native.photos.push(Photo { key: key_of(std.bytes.of_str(src).view_of()), id, w, h }) }
 
 // Colours. All of them are as they are written, 0 to 1, times how much of them there is.
 
@@ -229,7 +231,7 @@ priv fn Begun.round(o: Begun, r: [f32; 4]) -> [f32; 4] { [r[0] * o.by, r[1] * o.
 priv fn alike(r: [f32; 4]) -> bool { r[0] == r[1] && r[1] == r[2] && r[2] == r[3] }
 
 fn Sheet.make_marks(mut s: Sheet) {
-    let m = std.mem.replace(mut s.marks, Marks {})
+    let m = std.mem.replace(mut s.native, Marks {})
     m.quads.clear(); m.words.clear(); m.kids.clear(); m.parts.clear(); m.grounds.clear(); m.groups.clear(); m.placed.clear(); m.open.clear()
     m.parts.push(Tile {})
     m.open.push(Begun { what: 0, part: 0, placed: 0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, by: 1.0 })
@@ -291,7 +293,15 @@ fn Sheet.make_marks(mut s: Sheet) {
             let turn = o.f()
             let b = Box { x, y, w: size, h: size }
             let c = m.flat(ink.at(b, x + size / 2.0, y + size / 2.0), x + size / 2.0, y + size / 2.0)
-            if ink.seen() { m.kid(Kid { sort: .Drawn, at: b, number: s.shapes.icon(s.type.said[said.to_u64()], vampi_client.IconLook { size, stroke, colour: c, spin: turn < 0.0 }) }, b.wider(1.0)) }
+            if ink.seen() {
+                let key = std.hash.mix64(std.hash.mix64((said.to_u64() << 32) | c.to_u64()) ^ (size.to_bits().to_u64() << 32) ^ (stroke.to_bits().to_u64() << 1) ^ (if turn < 0.0 { 1 } else { 0 }))
+                let number: u32 = 0
+                if m.icons.lookup(key) is .Some(had) { number = had } else {
+                    number = s.shapes.icon(s.type.said[said.to_u64()], vampi_client.IconLook { size, stroke, colour: c, spin: turn < 0.0 })
+                    m.icons.insert(key, number)
+                }
+                m.kid(Kid { sort: .Drawn, at: b, number }, b.wider(1.0))
+            }
         } else if op == OP_DRAWN {
             let number = o.u()
             let b = t.place(o.box())
@@ -303,7 +313,7 @@ fn Sheet.make_marks(mut s: Sheet) {
         else { break }
     }
     s.pic = move pic
-    s.marks = move m
+    s.native = move m
 }
 
 priv fn Sheet.mark_box(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4], shade: Shade) {
@@ -485,9 +495,10 @@ priv fn Sheet.mark_text(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32
     let tone = ui.Color.from_rgb(c >> 8, 1.0)
     let thick = std.num.max<f32>(1.0, std.f32.round(w.size / 10.0 * s.scale) / s.scale)
     if (marks & 1) != 0 { m.quad(Box { x, y: s.even(base + std.num.max<f32>(1.0, std.f32.ceil(thick / 2.0))), w: wide, h: thick }, 0.0, tone, ui.Color.clear(), 0.0) }
-    let say = s.type.said[w.said.to_u64()]
-    let text = std.bytes.of_str(say).view_of()
-    if (track != 0.0 || ink.stops > 1) && vampi_client.font_has(w.face, text) && vampi_client.FontRule.of(w.face) is .Some(rule) {
+    let apart = track != 0.0 || ink.stops > 1
+    let said = if apart { std.bytes.of_str(s.type.said[w.said.to_u64()]) } else { [] }
+    let text = said.view_of()
+    if apart && vampi_client.font_has(w.face, text) && vampi_client.FontRule.of(w.face) is .Some(rule) {
         // Each letter has its own place, or its own colour.
         let pen = x
         let before: u32 = 0
@@ -522,18 +533,20 @@ priv fn Marks.need(mut m: Marks, face: u8) {
 
 /// Puts the page where the view is now, as large as the screen it was laid out for.
 pub fn Sheet.put<M>(s: Sheet, mut v: ui.View<M>) {
-    if s.marks.parts.len() == 0 { return }
+    if s.native.parts.len() == 0 { return }
     let g = v.open_stack("sheet", ui.Box { style: v.style(ui.Style { clip_children: true }), ..exact(s.width, s.height) })
     s.put_parts(0, Box { x: 0.0, y: 0.0, w: s.width, h: s.height }, 0, mut v)
     v.end(move g)
 }
-priv fn exact(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+/// A box for something `w` by `h` that stands at `x` and `y`.
+fn spot_at(x: f32, y: f32, w: f32, h: f32) -> ui.Box { ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true }, ..exact(x + w, y + h) } }
+fn exact(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
 
 priv fn Sheet.put_parts<M>(s: Sheet, first: u32, room: Box, from: u64, mut v: ui.View<M>) {
     let p = first
     let n = from
     while p != NONE {
-        let part = s.marks.parts[p.to_u64()]
+        let part = s.native.parts[p.to_u64()]
         p = part.next
         if part.quads.first == NONE && part.words.first == NONE && part.kids.first == NONE { continue }
         let g = v.open_stack_ix(n, exact(room.w, room.h))
@@ -544,10 +557,10 @@ priv fn Sheet.put_parts<M>(s: Sheet, first: u32, room: Box, from: u64, mut v: ui
 }
 priv fn Sheet.put_part<M>(s: Sheet, part: Tile, mut v: ui.View<M>) {
     let q = part.quads.first
-    while q != NONE { let k = s.marks.quads[q.to_u64()]; let _ = v.paint_rect(k.mark); q = k.next }
+    while q != NONE { let k = s.native.quads[q.to_u64()]; let _ = v.paint_rect(k.mark); q = k.next }
     q = part.words.first
     while q != NONE {
-        let w = s.marks.words[q.to_u64()]
+        let w = s.native.words[q.to_u64()]
         q = w.next
         let high = w.size * 1.5
         let mark = ui.PaintText { at: ui.Rect { x: w.x, y: w.mid - high / 2.0, w: 4096.0, h: high }, color: w.ink, font: ui.Font.sized(w.size, w.face) }
@@ -557,7 +570,7 @@ priv fn Sheet.put_part<M>(s: Sheet, part: Tile, mut v: ui.View<M>) {
     q = part.kids.first
     let n: u64 = 0
     while q != NONE {
-        let k = s.marks.kids[q.to_u64()]
+        let k = s.native.kids[q.to_u64()]
         q = k.next
         s.put_kid(k, n, mut v)
         n += 1
@@ -566,7 +579,7 @@ priv fn Sheet.put_part<M>(s: Sheet, part: Tile, mut v: ui.View<M>) {
 priv fn Sheet.put_kid<M>(s: Sheet, k: Kid, n: u64, mut v: ui.View<M>) {
     let (x, y) = (k.at.x, k.at.y)
     if x >= 0.0 && y >= 0.0 {
-        let g = v.open_stack_ix(n, ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true }, ..exact(x + k.at.w, y + k.at.h) })
+        let g = v.open_stack_ix(n, spot_at(x, y, k.at.w, k.at.h))
         s.put_there(k, mut v)
         v.end(move g)
         return
@@ -592,7 +605,7 @@ priv fn Sheet.put_there<M>(s: Sheet, k: Kid, mut v: ui.View<M>) {
             v.end(move g)
         }
         .Photo => {
-            let o = s.marks.photos[k.number.to_u64()]
+            let o = s.native.photos[k.number.to_u64()]
             let by = if k.fit == 1 { std.num.min<f32>(k.at.w / o.w, k.at.h / o.h) } else { std.num.max<f32>(k.at.w / o.w, k.at.h / o.h) }
             let (w, h) = if k.fit == 2 { (k.at.w, k.at.h) } else { (o.w * by, o.h * by) }
             let g = v.open_stack("p", ui.Box { style: v.style(ui.Style { clip_children: true, radii, opacity: k.alpha }), ..exact(k.at.w, k.at.h) })

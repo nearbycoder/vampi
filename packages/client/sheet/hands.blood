@@ -1,0 +1,93 @@
+/// A page in a shell that draws with the toolkit: how it is put in a view, and what comes back.
+///
+/// A shell keeps a [[Sheet]] made by [[Sheet.native]]. For a new tree it calls [[Sheet.show]], and then, as
+/// after anything that says something changed and whenever the time came that the last call named,
+/// [[Sheet.frame]]. Its draw function calls [[Sheet.view]], which hands every event to a message, and that
+/// one goes to [[Sheet.heard]]. After either it reads [[Sheet.says]], see [[input]].
+namespace vampi_client.sheet
+
+/// The node that hears everything. It has to have the focus for keys to come.
+pub fn sheet_id() -> ui.Id { ui.Id.root().child("sheet").child("hears") }
+
+/// Lays out and paints for the time `now` in milliseconds. How many milliseconds until it wants to be called again,
+/// or -1. `measure` gives the width of words that none of [[FONT_NAMES]] has, at one point.
+pub fn Sheet.frame(mut s: Sheet, now: f64, measure: |str| -> f32) -> f64 {
+    for _ in 0..4 {
+        if !s.prepare() { break }
+        for i in 0..s.type.wants.len() { let w = measure(s.type.wants[i].text); s.type.learn(i, w) }
+        s.type.learned()
+    }
+    s.paint(now)
+}
+
+/// Puts the page in a view as large as it was laid out for. `hear` makes a message of what a person does, and
+/// `act` of a node, by its key, that a screen reader presses. That one goes to [[Sheet.act_on]], and then the focus
+/// back to [[sheet_id]].
+pub fn Sheet.view<M>(s: Sheet, mut v: ui.View<M>, hear: |move ui.InputEvent| -> M, act: |u64| -> M) {
+    let g = v.open_stack("sheet", exact(s.width, s.height))
+    // Under the picture, where a screen reader finds them and a pointer does not.
+    if s.reads { s.put_names(mut v, act) }
+    s.put(mut v)
+    let over = v.open_stack("hears", exact(s.width, s.height))
+    v.end(move over)
+    v.on_input({ (move e) -> ui.Reply<M> => .Send(hear(move e)) })
+    v.end(move g)
+}
+
+/// What a person did there. `touch` is for a finger. True when it should be painted again.
+pub fn Sheet.heard(mut s: Sheet, e: ui.InputEvent, touch: bool) -> bool {
+    let now = e.time_ns.to_f64() / 1.0e6
+    match e.kind {
+        .Down { button, clicks } => { if !(button is .Left) { return false }; s.press_as(e.x, e.y, touch, clicks, e.mods.shift, now) }
+        .Move => s.point(e.x, e.y, now)
+        .Up { button } => { if !(button is .Left) { return false }; s.release(e.x, e.y, now, true) }
+        .Cancel | .Leave => s.leave()
+        .Wheel { dx, dy, precise } => s.wheel(e.x, e.y, dx, dy, !precise, now)
+        .Key { key, repeat: _ } => {
+            s.now = std.num.max<f64>(s.now, now)
+            // Words go by Option on a Mac and by Control elsewhere, where Control is also the key of shortcuts.
+            let steps = key is .Left | .Right | .Backspace | .Delete | .Home | .End
+            let mod = e.mods.cmd || (e.mods.ctrl && !steps)
+            s.key_as(key_name(key), e.mods.shift, e.mods.opt || (e.mods.ctrl && steps), mod, true)
+        }
+        .Text { text } => { s.now = std.num.max<f64>(s.now, now); s.write(text) }
+        .Composing { text, caret } => { s.now = std.num.max<f64>(s.now, now); s.compose(text, caret) }
+        .Blur => { s.end_edit(); true }
+        _ => false
+    }
+}
+priv fn key_name(k: ui.KeyIn) -> str {
+    match k {
+        .Tab => "tab", .Enter => "enter", .Escape => "escape", .Backspace => "backspace", .Space => "space", .Delete => "delete"
+        .Home => "home", .End => "end", .PageUp => "pageup", .PageDown => "pagedown", .Left => "left", .Right => "right", .Up => "up", .Down => "down"
+        .Char { ch } => if ch < 128 && ch > 32 { let c = (if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }).to_u8(); std.text.from_utf8_lossy([c]) } else { "" }
+        _ => ""
+    }
+}
+/// A screen reader pressed the node with this key.
+pub fn Sheet.act_on(mut s: Sheet, key: u64) -> bool {
+    let .Some(i) = s.find(key) else { return false }
+    if s.tree.nodes[i].kind is .Entry { s.begin_edit(i, true); return true }
+    s.focus = key
+    s.ring = true
+    s.key("enter", false, false, true)
+}
+
+/// Names for a screen reader, not to be seen: the same as [[Sheet.marks]] tells a browser.
+priv fn Sheet.put_names<M>(s: Sheet, mut v: ui.View<M>, act: |u64| -> M) {
+    let none = ui.Color.clear()
+    let clear = v.style(ui.Style { bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none), color: .Some(none) })
+    for (at, stop) in s.readings() {
+        let i = at.to_u64()
+        let n = s.tree.nodes[i]
+        let b = s.where_is(i)
+        if b.w <= 0.0 || b.h <= 0.0 { continue }
+        let name = std.text.from_utf8_lossy(s.name_of(i).view_of())
+        let g = v.open_stack_at("name", n.key, spot_at(std.num.max<f32>(b.x, 0.0), std.num.max<f32>(b.y, 0.0), b.w, b.h))
+        if stop {
+            v.button_box("b", name, .Fixed { pt: b.w }, .Fixed { pt: b.h }, clear, act(n.key))
+            if n.kind is .Entry && !s.tree.is(n.sort, "password") { v.describe_bytes(0, s.tree.text_of(n.value)) }
+        } else { v.text_box("t", name, .Fixed { pt: b.w }, .Fixed { pt: b.h }, clear) }
+        v.end(move g)
+    }
+}
