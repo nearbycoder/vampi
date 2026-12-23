@@ -1,0 +1,168 @@
+/// What boot.S jumps into. Each `@export` is one step, so a trap in one is reported and the next
+/// still runs.
+namespace kernel
+
+/// What Blood cannot say itself: port I/O, control registers and the time stamp counter.
+shareable extern service Cpu {
+    fn out(port: u16, value: u8) = "vampi_port_out"
+    fn in_(port: u16) -> u8 = "vampi_port_in"
+    fn page_root() -> u64 = "vampi_page_root"
+    fn flush(at: u64) = "vampi_flush_page"
+    fn mono_ns() -> u64 = "vampi_mono_ns"
+    fn wall_ns() -> i64 = "vampi_wall_ns"
+    fn mmio_write(at: u64, value: u32) = "vampi_mmio_write"
+    fn interrupts(on: bool) = "vampi_interrupts"
+    fn ticks() -> u64 = "vampi_ticks"
+    @c_symbol("vampi_on_tick") fn tick_handler() -> std.ffi.CFn<(u64) -> u64>
+    fn on_timer(handler: std.ffi.CFn<(u64) -> u64>) = "vampi_on_timer"
+}
+
+const COM1: u16 = 0x3F8
+
+/// The kernel's console: polled bytes on the first serial port.
+fn say(s: str) needs { Cpu } {
+    for i in 0..s.len() {
+        while Cpu.in_(COM1 + 5) & 0x20 == 0 {}
+        Cpu.out(COM1, s.byte(i))
+    }
+    Cpu.out(COM1, '\n')
+}
+
+/// `std.sys.Clock` from the kernel. Code above it cannot tell which machine it runs on.
+layer KernelClock: std.sys.Clock needs { Cpu } {
+    fn now() -> u64 { Cpu.mono_ns() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Cpu.wall_ns() } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {
+        let end = Cpu.mono_ns() + d.ns.to_u64()
+        while Cpu.mono_ns() < end {}
+    }
+}
+
+@export("vampi_step_hello") pub fn hello() { provide { Cpu } { say("Vampi wakes") } }
+
+/// The heap: text and a growing list.
+@export("vampi_step_heap") pub fn heap() {
+    provide { Cpu } {
+        let xs: Vec<u64> = []
+        for i in 0..100_000 { xs.push(i * i) }
+        let sum: u64 = 0
+        for x in xs { sum += x }
+        say("heap: ${xs.len()} squares sum to $sum")
+    }
+}
+
+/// Glamour, unchanged, turns a view and records into a screen.
+@export("vampi_step_glamour") pub fn draw() {
+    provide { Cpu } {
+        let data = std.json.Value.parse(r#"{"cards":[{"id":"a","title":"Sip","pts":3},{"id":"c","title":"Nap","pts":2}]}"#) ?? std.json.Value.Null
+        let view = std.json.Value.parse(r#"{"type":"each","from":"cards","as":"c","sort":"pts","child":{"type":"text","text":"{c.title}"}}"#) ?? std.json.Value.Null
+        provide { glamour.Records.Fixed(data) } {
+            let s = glamour.Scope.new()
+            say("glamour: ${glamour.resolve(mut s, view, std.json.Value.Null).encode()}")
+        }
+    }
+}
+
+/// The crypt, unchanged, over a pure-Blood SQLite in memory.
+@export("vampi_step_crypt") pub fn store() {
+    provide { Cpu, KernelClock } {
+        try { provide { sql.sqlite.Memory } { records()? } } catch { _ => say("crypt: failed") }
+    }
+}
+
+/// The same crypt in a database file, on a file system the kernel supplies. Opened twice, so the
+/// second reads what the first wrote.
+@export("vampi_step_file") pub fn file() {
+    provide { Cpu, KernelClock, std.sys.MemFs() } {
+        try {
+            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}) } { records()? }
+            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}) } {
+                say("file: reopened, ${crypt.all("cards")?.len()} card, ${crypt.history(10)?.len()} change")
+            }
+        } catch { e => say("file: failed: $e") }
+    }
+}
+
+/// Tasks on one core with no threads underneath.
+@export("vampi_step_tasks") pub fn tasks() {
+    provide { Cpu, std.tasks.PoolTasks } {
+        let ns: Vec<u64> = [1, 2, 3, 4]
+        let doubled = std.tasks.par_map(ns, { (n: u64) -> u64 => n * 2 })
+        say("tasks: width ${std.tasks.Tasks.width()}, ${doubled.len()} results, last ${doubled[3]}")
+    }
+}
+
+const APIC: u64 = 0xFEE0_0000
+
+/// The timer interrupt. It runs on its own stack, between any two instructions of the code below.
+@c_fn("vampi_on_tick", signal_safe: true)
+fn on_tick(n: u64) -> u64 needs { Cpu } {
+    Cpu.mmio_write(APIC + 0xB0, 0)
+    n + 1
+}
+
+fn work() -> u64 {
+    let xs: Vec<u64> = []
+    for i in 0..20_000 { xs.push(i ^ (i << 7)) }
+    let sum: u64 = 0
+    for x in xs { sum += x }
+    sum
+}
+
+/// Allocates and adds under a running timer, and checks that no tick disturbed the answer.
+@export("vampi_step_timer") pub fn timer() {
+    provide { Cpu } {
+        let quiet = work()
+        Cpu.on_timer(Cpu.tick_handler())
+        Cpu.mmio_write(APIC + 0xF0, 0x1FF)
+        Cpu.mmio_write(APIC + 0x3E0, 0x3)
+        Cpu.mmio_write(APIC + 0x320, 0x20020)
+        Cpu.mmio_write(APIC + 0x380, 20_000)
+        Cpu.interrupts(true)
+        let rounds: u64 = 0
+        let wrong: u64 = 0
+        while Cpu.ticks() < 200 {
+            if work() != quiet { wrong += 1 }
+            rounds += 1
+        }
+        Cpu.interrupts(false)
+        say("timer: ${Cpu.ticks()} ticks across $rounds rounds of work, $wrong wrong")
+    }
+}
+
+fn records() needs { Cpu, sql.Db, std.sys.Clock } fails { sql.Error } {
+    crypt.open()?
+    let before = std.sys.Clock.now()
+    let _ = crypt.patch("cards", "a", std.json.Value.parse(r#"{"title":"Feed","col":"todo"}"#) ?? std.json.Value.Null, "me")?
+    let _ = crypt.patch("cards", "a", std.json.Value.parse(r#"{"col":"done"}"#) ?? std.json.Value.Null, "agent")?
+    say("crypt: ${(crypt.get("cards", "a")? ?? std.json.Value.Null).encode()}")
+    let undone = crypt.undo()?
+    if undone is .Some(c) { say("crypt: undid ${c.author} at ${c.at_ms} ms") }
+    say("crypt: ${(crypt.get("cards", "a")? ?? std.json.Value.Null).encode()}")
+    say("crypt: took ${(std.sys.Clock.now() - before) / 1000} us")
+}
+
+const PRESENT_WRITE: u64 = 3
+const HUGE: u64 = 0x80
+
+/// Blood edits the live page tables: 2 MiB at 512 GiB now shows the same memory as `frame`.
+@export("vampi_step_paging") pub fn paging(tables: std.ffi.MutPtr<u64>, frame: std.ffi.MutPtr<u64>) {
+    provide { Cpu, std.Unsafe } {
+        let high: u64 = 0x80_0000_0000
+        let pdpt = tables
+        let pd = tables.add(512)
+        std.ffi.MutPtr.from_raw<u64>(Cpu.page_root()).write_at(1, pdpt.raw() | PRESENT_WRITE)
+        pdpt.write_at(0, pd.raw() | PRESENT_WRITE)
+        pd.write_at(0, frame.raw() | PRESENT_WRITE | HUGE)
+        Cpu.flush(high)
+        frame.write(0x426C6F6F64)
+        say("paging: ${std.ffi.MutPtr.from_raw<u64>(high).read()} read back through a new mapping")
+    }
+}
+
+/// A bug on purpose. The boundary turns it into a report instead of a dead machine.
+@export("vampi_step_trap") pub fn trap(n: u64) -> u64 {
+    let xs: Vec<u64> = [1, 2, 3]
+    xs[n]
+}
