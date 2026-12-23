@@ -1,0 +1,30 @@
+namespace vampi_desktop
+
+priv fn drawn(code: str, clock: u64) -> Result<str, stage.Trouble> {
+    let w = stage.world(stage.engine()?, 1)?
+    // Steps for about half a minute, so that it is the clock that ends it.
+    w.allow(1_000_000_000, 1_000_000_000)
+    w.set_within(200, clock)
+    w.put("styles/night", stage.compile("styles/night", "export const style = { colors: { bg: '#101014', text: '#eeeeee', accent: '#8899ff', onAccent: '#000000', muted: '#999999', line: '#333333', raised: '#222222', bad: '#ff5555' }, fonts: { body: 'sans' }, sizes: { md: 14 } }")?)
+    w.put("apps/test", stage.compile("apps/test", "export const page = { title: 'T', icon: 'star', about: 'A' }\nexport default function P() { $code; return <Text>there</Text> }")?)
+    w.set_time(1_000_000.0)?
+    w.open("apps/test", "{}", false)?
+    match w.draw() { .Ok(_) => .Ok("drawn"), .Err(t) => .Ok(t.why.clone()) }
+}
+
+test "a page that takes long is ended by the clock, and one that does not is drawn" {
+    provide { std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let clock = std.hot.box_new_shared<u64>(0)
+        let over = std.sync.WaitFlag.new()
+        let from = std.sys.Clock.now()
+        scope {
+            let beats = fork { beat(clock, over, 20) }
+            let (good, slow, loop_) = (drawn("", clock), drawn("for (;;) ('a'.repeat(20) + 'b').split(/(a+)+$/)", clock), drawn("for (;;) {}", clock))
+            over.notify_all()
+            std.tasks.Task.join_ok<()>(move beats)
+            assert "${good.ok() ?? "-"}|${slow.ok() ?? "-"}|${loop_.ok() ?? "-"}" == "drawn|The page takes too long|The page takes too long"
+        }
+        over.close()
+        assert std.sys.Clock.now() - from < 15_000_000_000
+    }
+}
