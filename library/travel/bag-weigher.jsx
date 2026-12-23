@@ -30,9 +30,9 @@ export default function Bag() {
         <Row w="fill" justify="center"><Col w={W * .3} h={30} border="line" borderW={6} borders="tlr" radius={[14, 14, 0, 0]} /></Row>
         <Stack w={W} h={full + 12} border="line" borderW={6} radius={12} bg="raised" clip>
           {lay(inBag, 0, full - H, W - 12, H).map(({ t, x, y, w, h }) => (
-            <Col key={t.id} x={x} y={y} w={w} h={h} bg={INK[t.kind]} border="line" borderW={t.id === on ? 5 : 1.5} pad={w > 60 ? 9 : 4} gap={2} onPress={() => setOn(t.id === on ? null : t.id)} label={`${t.name}, ${kg(t.g * t.n)} kilos`} motion="spring" clip>
-              {w > 52 && h > 30 && <Text size={w > 150 && h > 70 ? 15 : w > 100 ? 11 : 9} weight={700} leading={1.2} lines={h > 58 ? 2 : 1}>{t.name}{t.n > 1 ? ` ×${t.n}` : ''}</Text>}
-              {w > 52 && h > 58 && <Text size={w > 150 && h > 100 ? 26 : 12} font={w > 150 && h > 100 ? 'title' : 'body'} leading={1.2}>{kg(t.g * t.n)}</Text>}
+            <Col key={t.id} x={x} y={y} w={w} h={h} bg={INK[t.kind]} border="line" borderW={t.id === on ? 5 : 1.5} pad={w > 100 ? 9 : 4} gap={2} onPress={() => setOn(t.id === on ? null : t.id)} label={`${t.name}, ${kg(t.g * t.n)} kilos`} motion="spring" clip>
+              {w > 66 && h > 30 && <Text size={w > 150 && h > 70 ? 15 : 11} weight={700} leading={1.2} lines={h > 58 && w - 28 > Math.max(...t.name.split(' ').map(x => x.length)) * 6.8 ? 2 : 1}>{t.name}{t.n > 1 ? ` ×${t.n}` : ''}</Text>}
+              {w > 66 && h > 58 && <Text size={w > 150 && h > 100 ? 26 : 12} font={w > 150 && h > 100 ? 'title' : 'body'} leading={1.2}>{kg(t.g * t.n)}</Text>}
             </Col>))}
           {over < 0 && full - H > 26 && <Text x={14} y={(full - H) / 2 - 10} weight={700} size={15}>{kg(-over)} kg of room left</Text>}
         </Stack>

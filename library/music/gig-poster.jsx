@@ -7,7 +7,7 @@ export const samples = { './posters': [
   { main: 'The Lanterns', guest: 'with Marlow & Low Tide Club', room: 'Harbour Hall', day: 'Friday 12 March', time: 'Doors at eight', price: '12', ink: 0, face: 'Wood', cut: 'Star' },
   { main: 'Northbound', guest: 'one night only', room: 'The Boiler House', day: 'Saturday 3 April', time: 'From nine till late', price: '9', ink: 2, face: 'Heavy', cut: 'Sun' }, { main: 'Dora Quist Trio', guest: 'songs for a late table', room: 'Cafe Orchid', day: 'Sunday 18 April', time: 'Music at seven', price: '15', ink: 3, face: 'Elegant', cut: 'Record' } ] }
 // How wide each face runs, as a part of its size, so that every line can be set to fill the measure.
-const WIDE = { display: 0.46, black: 0.68, slab: 0.53, didone: 0.54, script: 0.52, condensed: 0.42 }
+const WIDE = { display: 0.46, black: 0.8, slab: 0.53, didone: 0.54, script: 0.52, condensed: 0.42 }
 const fit = (text, face, wide, most) => Math.min(most, wide / Math.max(3, text.length) / WIDE[face])
 const lines = main => { const w = main.split(' ').filter(Boolean); if (w.length < 2) return [main]; let best = [main], low = 99; for (let i = 1; i < w.length; i++) { const p = [w.slice(0, i).join(' '), w.slice(i).join(' ')], d = Math.max(p[0].length, p[1].length); if (d < low) { low = d; best = p } } return best }
 
