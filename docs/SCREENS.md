@@ -15,6 +15,29 @@ What only a person may do goes through `Trusted`. `samples` in `screens/*` are f
 - **Replaceable.** A style replaces any component that a file in `screens/` exports by exporting the same name, the default one too (`Home`, `Shell`).
   The original stays in reach there: `import { Sidebar } from 'screens/shell'`.
 
+## Who may do what
+
+Page code is never trusted: an agent wrote it. What it wants falls into three groups. The server decides by this table (`is_free` in `packages/coven/acts.blood`, `trusted.blood`) and the client
+says which steps a press made, because only the client sees that (`Core.did` in `packages/client/core/acts.blood`).
+
+| | Alone: also from a timer, an effect, or a pointer that passes over | After a press, a key, a drag that ends or typed words | Only as `Trusted`, on the client's own button |
+|---|---|---|---|
+| Records | `.add` `.put` `.remove` of kinds of pages, `samples`, `useSaved`. All but `useSaved` can be undone | `feeds` and `crons`, which then still wait to be allowed | |
+| Going about | `app.open`, `app.back`, `app.notify` | `app.link`, `app.copy`, `app.setStyle`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`, `pick`, `unpick`, `pick_around` | Pairing with a machine, removing an environment |
+| Agents and chats | | `app.ask`, at most 3 by one press; a new chat, its title, model, pin and archive; taking back a prompt that waits; stopping a turn or a run (`stop`); choosing among an agent's answers; `load_models`; `{ agent, task: 'look' 'models' 'cancel' }` | Allowing anything, deleting a chat, installing, updating and signing in or out |
+| Pages and modules | | A copy, a new name, place or icon, hiding, `keep`, undo of any change, deleting an own style, dropping a draft | Putting back a version, putting a draft live, deleting a page |
+| Automations | | Pausing, removing | Allowing, running now, resuming, another time, its secret |
+| Integrations | | Turning one off, `check`, `cancel`, making a tool or a flow stricter | Adding, turning on, signing in, removing, keys, making a tool freer |
+| This Vampi | | Its name and those of devices, the look, `draft` for changes, how often copies are made, lower limits, taking back what was allowed | Pairing and removing a device, a copy, putting a copy back, `live` for changes, higher limits |
+
+- **An agent never starts unseen.** `app.ask` opens its chat. With `quiet` the chat stays closed and is in the list, and the client says "Asked an agent: …" itself unless a screen of Vampi asked. A frame that a style brings is none. The chat shows the words in full, also those a page put in.
+- What is done alone without being allowed to is dropped, or refused by the server, and the client says so.
+- A press that a program made (in a browser, one that is not `isTrusted`) counts as none.
+- Of the 1,075 pages in `library/`, `screens/`, `styles/` and `kit/` none does anything of the second group alone, so all of them work as before.
+
+- **What is pasted in** has no rights of its own: a page, a style and their parts fall under this table like all page code, count towards the limits, and are marked as from the web. A pasted style that brings components draws around
+  every page, so its mark counts for all that is written while it is on (docs/ARCHITECTURE.md, "Where data came from").
+
 ## New in the language
 
 | What | Meaning |
@@ -94,7 +117,7 @@ Files: `screens/chat` (the frame), `chat-list`, `chat-messages`, `chat-composer`
 
 | Kind or function | Fields |
 |---|---|
-| `chats` | `id`, `title` **w**, `agent` **w**, `model` **w** (blank: the vendor's default), `effort` **w** (blank: the model's default), `status` `idle` `running` `stopping` (**w**: only `stopping`, which stops the turn), `activity` (what it does now, in words), `started_ms` (this turn), `at_ms` (last use), `count` (how many messages it has), `waits` (an ask is open), `unread`, `pinned` **w**, `archived` **w**, `page` (id of the page it was last about), `page_title`, `match` (only with `find`). `.add` makes an empty chat, `.remove` deletes it with its messages. A model or level written while it runs holds from the next prompt |
+| `chats` | `id`, `title` **w**, `agent` **w**, `model` **w** (blank: the vendor's default), `effort` **w** (blank: the model's default), `status` `idle` `running` `stopping` (**w**: only `stopping`, which stops the turn), `activity` (what it does now, in words), `started_ms` (this turn), `at_ms` (last use), `count` (how many messages it has), `waits` (an ask is open), `unread`, `pinned` **w**, `archived` **w**, `page` (id of the page it was last about), `page_title`, `match` (only with `find`). `.add` makes an empty chat; `<Trusted do={{ chat, task: 'delete' }} />` deletes it with its messages. A model or level written while it runs holds from the next prompt |
 | `messages` | `id`, `chat`, `n` (its place, a number that only grows; queued ones come last), `role`, `status`, `text`, `at_ms`, and by role: |
 | … `user` | `status` `sent` `queued`; `page` `{ id, title }`; `about` `[{ words, rec }]`, what was selected. A queued one can be changed (`text` **w**) and taken back (`.remove`) |
 | … `agent` | Markdown; `status` `streaming` `done` `stopped`; `model` (title of the one that wrote it) |
@@ -146,7 +169,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `connections` | `title`, `about`, `icon`, `site`, `via` (`http api program`), `url`, `command` (the whole line), `on`, `status` (`off connecting ready sign_in key refused failed`), `why`, `link` (a sign-in under way), `needs`: `[{ name, label, about, set, optional, plain }]`, `reads`, `writes` (`auto ask off mixed`: the mode of all of its tools of that sort), `tools` (how many), `used` (words), `ideas`: words to ask for. May put: `on: false`, and a stricter `reads` or `writes` for all of its tools of that sort |
 | `tools` | `id` (`linear/create_issue`), `connection`, `name`, `title`, `about`, `writes`, `mode` (`auto ask off`), `used` (words), `uses` (this week). May put: a stricter `mode` (`auto` → `ask` → `off`, or back from `off` to `ask`) |
 | `catalog` | `title`, `about`, `icon`, `group`, `site`, `via`, `sign_in`, `needs` as above, `added` |
-| `automations` | `title`, `about` (what it does), `icon`, `who` (made it), `status` (`on running paused waiting refused failing`), `why`, `when` (`0 8 * * 1-5`, `every 5m` or `hook`), `words` (`Weekdays at 08:00`), `next`, `last` (words), `next_ms`: its times in the next 24 hours, at most 48, `may`: `[{ service, icon, does, writes, mode }]`, `code` (the program), `page`, `page_title`, `terms` (number of what is asked to be allowed), `was` (what changed since it was allowed, words). May put: `paused: true`; may remove |
+| `automations` | `title`, `about` (what it does), `icon`, `who` (made it), `status` (`on running paused waiting refused failing`), `why`, `when` (`0 8 * * 1-5`, `every 5m` or `hook`), `words` (`Weekdays at 08:00`), `next`, `last` (words), `next_ms`: its times in the next 24 hours, at most 48, `may`: `[{ service, icon, does, writes, mode }]`, `code` (the program), `page`, `page_title`, `terms` (number of what is asked to be allowed), `was` (what changed since it was allowed, words). May put: `paused: true`; may remove. Those that take deliveries also have `address` (where a service sends to) and `secret` (`none new set`: nothing yet, one Vampi made, one is in use) |
 | `runs` | Those of an automation also have `automation`, `when` (words) and `said` (its result, one line). A call also has `icon` (of its service). The last 20 of each automation. `app.do('stop', { run: ID })` stops one that is not over; the rest of its chat goes on |
 | `asks` | As under Chat; `chat` or `run` leads to who asks. Here only those with `kind: 'allow'` that are `pending` |
 | `flows` | What may pass from one service to another: `from`, `from_title`, `to`, `to_title`, `mode` (`auto`), `since` (words, when it was allowed), `uses` (how often it passed). Pairs that are not here ask. May put: `mode: 'ask'`, which takes it away; may remove |
@@ -160,8 +183,9 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `changes` | As under Chat, but here all of them, also those a person made: `of` (kind in words, `Tasks`), `who`, `sort` (`you agent automation`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone). For a record `title` is its name and `text` is blank. Newest 200 |
 | `modules` | Pages, screens and styles with a history: `id` (`screens/home`), `title`, `sort` (`page screen style`), `ships` (came with Vampi), `differs` (from how it came), `gone`, `count`, `when` |
 | `versions` | `of` (`screens/home`), `n`, `who`, `when`, `about` (what was asked), `more`, `less` (lines), `now`. Newest 30 of each |
-| `copies` | `when`, `at_ms`, `bytes`, `path`, `auto`, `why` (it failed) |
-| `settings/copies` | `every` (`day week never`), `keep`. May put |
+| `copies` | `when`, `at_ms`, `bytes`, `path`, `auto` (made at night), `before` (made before another was put back), `why` (it failed; with `back` it was not put back) |
+| `settings/limits` | What there is room for and how often things may happen: `kind_mb`, `page_mb`, `all_mb`, `history_mb`, `asks_hour`, `runs_hour`, `calls_minute`. May put: a lower number |
+| `settings/copies` | `every` (`day week never`, at first `day`), `keep` (at first 7). May put |
 | `app.open(id, { version: 12 })`, `app.open(id, { draft: true })` | The page as it was in a version, or as a waiting draft would make it, to look at only |
 | `app.do({ agent, task })` | `look`, `models` (read them again), `cancel`. `agent` blank looks for all |
 | `app.do({ connection, task })` | `check`, `cancel` |
@@ -185,16 +209,21 @@ something, the client asks for it itself after the press, so page code never see
 | `{ automation, task: 'allow', terms }`, `'refuse'` | Allow Morning brief, Don't allow | |
 | `{ automation, task: 'run' }`, `'resume'` | Run now, Resume | |
 | `{ automation, task: 'when', when }` | Run it on weekdays at 08:00 | |
+| `{ automation, task: 'secret' }` | Set the secret, Replace the secret | The one of the service, or nothing: then Vampi makes one |
+| `{ automation, task: 'show_secret' }` | Take the secret | The secret Vampi made, this once |
 | `{ ask, answer: 'once' }`, `'always'`, `'no'` | Allow once, Always allow, Don't allow | |
 | `{ flow: { from, to }, mode: 'auto' }` | Let data from Gmail go to Linear | |
 | `{ rule, on: false }` | Stop asking before messages | |
 | `{ live: 'pages' }` (`screens styles`) | Let changes to pages go live | |
 | `{ publish: 'pages/board' }` | Put it live | |
+| `{ chat, task: 'delete' }` | Delete | |
+| `{ delete_page: 'board' }` | Delete Board | |
 | `{ pair: true }` | Pair a device | |
 | `{ show: 'pairing' }` | | The QR code, the address and the code, in the box it is given |
 | `{ device, task: 'remove' }` | Remove Pixel 9 | |
 | `{ restore: 'screens/home', version }` (`version: 0` is how it came) | Put Home back to version 12 | |
 | `{ copy: true }`, `{ restore: 'copies/ID' }` | Make a copy, Put everything back to Tuesday 03:00 | |
+| `{ limit: 'page_mb', to: 1024 }` | Allow 1 GB for each page | |
 | `{ update: 'vampi' }` | Update to 0.7 | |
 
 Two sizes of screen matter: from 860 points there is a rail beside the section; below, the list and the section are a page each.

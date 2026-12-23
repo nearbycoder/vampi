@@ -76,3 +76,30 @@ test "what does not work, was changed on the way or is no page is not added" {
         assert is_refused("[{\"add\":[{\"path\":\"pages/pot\",\"hash\":\"${hash_of(POT)}\"}]}]").len() > 0 && !is_there("pages/pot")?
     }
 }
+
+test "a pasted page or style is marked as from the web, and so is what is written with it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Staged } {
+        open()?
+
+        let _ = save("pages/bar", "${HEAD}export default () => <Col><Button>Go</Button></Col>\n", by("you"), "")?
+        // Colours alone do nothing, so they mark nothing.
+        let _ = add([("styles/noir", NOIR.clone())])?
+        assert style_now()? == "noir" && is_refused("[{\"open\":\"bar\"},{\"add\":\"list\",\"id\":\"plain\",\"fields\":{\"a\":1}}]") == "" && marks("plain")?.len() == 0
+        // A style with components stands around every page.
+        let own = "export const style = { title: 'Own', dark: true, colors: { bg: '#000000', accent: '#ff0000' } }\nlet last = ''\nexport function Badge({ children }) { last = String(children); return <Text>{last}</Text> }\n"
+        let _ = is_refused("[{\"open\":\"home\"}]")
+        let said = told_text(add([("styles/own", own)])?)
+        assert said == "Own was added"
+        assert worn()? == ["styles/own"]
+        assert style_now()? == "own" && is_refused("[{\"open\":\"bar\"},{\"add\":\"list\",\"id\":\"around\",\"fields\":{\"a\":1}}]") == "" && marks("around")? == [spell.WEB.clone()]
+        assert carriers("bar")?.contains("styles/own") && carriers("bar")?.contains("pages/bar")
+        assert is_refused("[{\"style\":\"night\"},{\"open\":\"home\"},{\"add\":\"list\",\"id\":\"later\",\"fields\":{\"a\":1}}]") == "" && marks("later")?.len() == 0
+        let _ = add([("pages/pot", POT.clone())])?
+        assert is_refused("[{\"open\":\"pot\"},{\"add\":\"list\",\"id\":\"page\",\"fields\":{\"a\":1}}]") == "" && marks("page")? == [spell.WEB.clone()]
+        // The limits are those of everything else, and it is all or nothing.
+        crypt.keep_source("feedfeedfeedfeed", "x".repeat(1_100_000))?
+        assert is_refused("[{\"put\":\"settings\",\"id\":\"limits\",\"fields\":{\"all_mb\":1}}]") == ""
+        assert told_text(add([("pages/more", POT.replace("Pot", "More"))])?).starts_with("no: Vampi is full") && !is_there("pages/more")?
+    }
+}
+priv fn marks(id: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } { labels_of(crypt.get("list", id)? ?? empty()) }

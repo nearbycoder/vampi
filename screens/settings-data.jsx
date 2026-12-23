@@ -13,6 +13,7 @@ export default function SettingsData() {
       <Activity changes={changes} />
       <History modules={modules} />
       <Copies copies={copies} machine={machine} />
+      <Limits />
     </SettingsColumn>
   )
 }
@@ -124,20 +125,49 @@ export function VersionRow({ version: v, of: m, open, onPress }) {
 }
 
 export function Copies({ copies, machine }) {
-  const settings = useRecords('settings'), now = settings.get('copies') ?? { every: 'day', keep: 7 }, [open, setOpen] = useState(''), failed = copies[0]?.why
+  const settings = useRecords('settings'), now = settings.get('copies') ?? { every: 'day', keep: 7 }, [open, setOpen] = useState(''), failed = copies[0]?.why, back = copies[0]?.back
   return (
     <SettingGroup title="Copies" about="A copy is everything in one file: pages, records, chats and stored keys. Keep it as private as the original." action={!screen.narrow && <Trusted do={{ copy: true }} size="sm" />}>
-      {failed && <Row w="fill" gap={10} pad={16} align="start"><Icon name="alert" size={17} color="bad" /><Col grow gap={2}><Text weight={500}>The last copy failed</Text><Text size="sm" color="muted">{failed}</Text></Col></Row>}
-      <SettingRow icon="repeat" title="By itself" under about={now.every === 'never' ? 'Only when you make one' : `The newest ${now.keep} stay`} end={<Choice size="sm" wide={screen.narrow} value={now.every} options={[{ value: 'day', label: 'Every day' }, { value: 'week', label: 'Every week' }, { value: 'never', label: 'Never' }]} onChange={every => settings.put('copies', { every })} />} />
+      {failed && <Row w="fill" gap={10} pad={16} align="start"><Icon name="alert" size={17} color="bad" /><Col grow gap={2}><Text weight={500}>{back ? 'Nothing was put back' : 'The last copy failed'}</Text><Text size="sm" color="muted">{failed}</Text></Col></Row>}
+      <SettingRow icon="repeat" title="By itself" under about={now.every === 'never' ? 'Only when you make one' : `At night. The newest ${now.keep} stay, and all you made`} end={<Choice size="sm" wide={screen.narrow} value={now.every} options={[{ value: 'day', label: 'Every day' }, { value: 'week', label: 'Every week' }, { value: 'never', label: 'Never' }]} onChange={every => settings.put('copies', { every })} />} />
       {screen.narrow && <Row w="fill" pad={16}><Trusted do={{ copy: true }} w="fill" /></Row>}
-      {copies.filter(c => !c.why).slice(0, 7).map(c => (
-        <SettingRow key={c.id} icon="archive" title={c.when} label={`Copy of ${c.when}`} about={c.auto ? 'Made by itself' : 'Made by you'} end={sizeWords(c.bytes)} open={open === c.id} onPress={() => setOpen(open === c.id ? '' : c.id)}>
+      {copies.filter(c => !c.why).slice(0, 40).map(c => (
+        <SettingRow key={c.id} icon="archive" title={c.when} label={`Copy of ${c.when}`} about={c.auto ? 'Made by itself' : c.before ? 'Made before a copy was put back' : 'Made by you'} end={sizeWords(c.bytes)} open={open === c.id} onPress={() => setOpen(open === c.id ? '' : c.id)}>
           <SettingLine>{c.path}</SettingLine>
           <Text size="sm" color="muted">{`Putting it back replaces everything on ${machine.name}. What there is now is copied first, so you can return to it.`}</Text>
           <SettingActs><Trusted do={{ restore: `copies/${c.id}` }} kind="danger" /></SettingActs>
         </SettingRow>
       ))}
       {!copies.length && <Empty icon="archive" title="No copies yet" />}
+    </SettingGroup>
+  )
+}
+
+const mb = n => n >= 1024 ? `${n / 1024} GB` : `${n} MB`
+const LIMITS = [
+  { name: 'all_mb', title: 'Everything together', about: 'Records, chats and versions of pages', words: mb, picks: [1024, 4096, 16384, 65536] },
+  { name: 'page_mb', title: 'One page', about: 'All records that belong to it', words: mb, picks: [64, 256, 1024, 4096] },
+  { name: 'kind_mb', title: 'One kind of records', about: 'For example all tasks', words: mb, picks: [16, 64, 100] },
+  { name: 'history_mb', title: 'Changes to undo', about: 'The oldest go first. Versions of pages stay', words: mb, picks: [256, 1024, 4096, 16384] },
+  { name: 'asks_hour', title: 'Prompts', about: 'From each device', words: n => `${n} an hour`, picks: [50, 200, 1000, 5000] },
+  { name: 'runs_hour', title: 'Automations', about: 'How often each may run', words: n => `${n} an hour`, picks: [20, 60, 600, 3600] },
+  { name: 'calls_minute', title: 'What agents do', about: 'Tool calls of each agent', words: n => `${n} a minute`, picks: [120, 600, 3000, 10000] },
+]
+
+export function Limits() {
+  const settings = useRecords('settings'), now = settings.get('limits'), [open, setOpen] = useState('')
+  if (!now) return null
+  return (
+    <SettingGroup title="Limits" about="They keep one page or agent from filling this machine or keeping it busy.">
+      {LIMITS.map(l => (
+        <SettingRow key={l.name} title={l.title} about={l.about} end={l.words(now[l.name])} open={open === l.name} onPress={() => setOpen(open === l.name ? '' : l.name)}>
+          <SettingActs>
+            {l.picks.filter(n => n !== now[l.name]).map(n => n < now[l.name]
+              ? <Button key={n} size="sm" onPress={() => settings.put('limits', { [l.name]: n })}>{`Lower to ${l.words(n)}`}</Button>
+              : <Trusted key={n} do={{ limit: l.name, to: n }} size="sm" />)}
+          </SettingActs>
+        </SettingRow>
+      ))}
     </SettingGroup>
   )
 }
@@ -149,7 +179,7 @@ const V = (of, k, who, when, about, more, less, f) => ({ id: `${of}@${k}`, of, n
 const M = (id, title, sort, k, when, f) => ({ id, title, sort, count: k, when, ...f })
 export const samples = {
   machine: [{ id: 'here', name: 'Studio', records: 4812, chats: 63, pages: 21, space: [{ name: 'Records', bytes: 18.4e6 }, { name: 'Chats', bytes: 11.2e6 }, { name: 'Pictures', bytes: 42e6 }, { name: 'Versions', bytes: 3.1e6 }] }],
-  settings: [{ id: 'copies', every: 'day', keep: 7 }],
+  settings: [{ id: 'copies', every: 'day', keep: 7 }, { id: 'limits', kind_mb: 64, page_mb: 256, all_mb: 4096, history_mb: 1024, asks_hour: 200, runs_hour: 60, calls_minute: 600 }],
   changes: [
     CH('Shows the calendar above the pages', 'Home', 'Claude Code', 'agent', 'changed', '09:21', 'Today', 20), CH('Renew the passport', 'Tasks', 'You', 'you', 'made', '09:02', 'Today', 39), CH('Today', 'Briefing', 'Morning brief', 'automation', 'changed', '08:00', 'Today', 101, { clear: false }), CH('Old invoices', 'Money', 'You', 'you', 'removed', '07:48', 'Today', 113, { undone: true }),
     CH('Filters by person and by label', 'Board', 'Codex', 'agent', 'changed', '18:12', 'Yesterday', 930), CH('Sourdough, second try', 'Recipes', 'You', 'you', 'made', '17:40', 'Yesterday', 960), CH('Paper', 'Look', 'You', 'you', 'changed', '12:15', 'Yesterday', 1290), CH('A page for the trip to Porto', 'Pages', 'Claude Code', 'agent', 'made', '10:03', 'Yesterday', 1420), CH('Budget for January', 'Money', 'You', 'you', 'changed', '09:30', 'Yesterday', 1450),
@@ -165,7 +195,8 @@ export const samples = {
 }
 export const states = {
   'versions open': { press: ['Versions of Home', 'Version 3'] }, 'a long history and a copy': { press: ['Versions of Board', 'Version 9', 'Copy of Yesterday at 03:00'] },
-  'only automations': { press: ['Automations'] }, 'nothing yet': { records: { changes: [], modules: [], versions: [], copies: [], machine: [{ id: 'here', name: 'Studio' }] } },
+  'a limit': { press: ['One page'] }, 'only automations': { press: ['Automations'] }, 'nothing yet': { records: { changes: [], modules: [], versions: [], copies: [], machine: [{ id: 'here', name: 'Studio' }] } },
   'an undo was refused': { records: { changes: samples.changes.map((c, i) => i ? c : { ...c, trouble: 'Home was changed again since. Go back to an earlier version instead.' }) } },
+  'nothing was put back': { records: { copies: [{ id: 'c4', at_ms: NOW, when: 'Today at 09:40', back: true, why: 'The copy vampi-1766300580.db cannot be used: it is damaged' }, { id: 'c5', at_ms: NOW - 1, when: 'Today at 09:39', bytes: 74.7e6, before: true, path: '/home/ana/vampi/copies/vampi-c5-before.db' }, ...samples.copies] } },
   'a copy failed': { records: { copies: [{ id: 'c4', at_ms: NOW, when: 'Today at 09:40', why: 'No space left on Studio. The copy needs 75 MB.' }, ...samples.copies] } },
 }

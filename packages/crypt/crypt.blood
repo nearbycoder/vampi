@@ -4,7 +4,7 @@
 /// Writes to journaled kinds also append to the journal, so any change can be undone.
 ///
 /// Names in the [[Store]], with a tab between their parts: `d kind id` a record, `j rev` a change,
-/// `v kind id rev` the changes of one record, `m name` a setting, `c kind` how many, `s hash` a source.
+/// `v kind id rev` the changes of one record, `m name` a setting, `c kind` how many, `b kind` how many bytes, `s hash` a source.
 namespace crypt
 
 /// What the crypt needs around it.
@@ -209,7 +209,79 @@ pub fn count(kind: str) -> u64 needs { Store } fails { Broken } { std.num.parse_
 /// Source `hash`, if it was ever kept.
 pub fn source(hash: str) -> Option<str> needs { Store } fails { Broken } { Store.read("s\t$hash")? }
 
-pub fn keep_source(hash: str, text: str) needs { Store } fails { Broken } { Store.write([.Set { key: "s\t$hash", value: text.clone() }])? }
+pub fn keep_source(hash: str, text: str) needs { Store } fails { Broken } {
+    if Store.read("s\t$hash")? is .Some(_) { return }
+    Store.write([.Set { key: "s\t$hash", value: text.clone() }, .Set { key: "m\tsources", value: "${size("sources")? + text.len()}" }])?
+}
+
+// --- How much there is ---
+
+/// Bytes of all records (`records`), of what the journal holds (`journal`) and of all sources (`sources`).
+pub fn size(of: str) -> u64 needs { Store } fails { Broken } { std.num.parse_u64(meta(of)? ?? "0") ?? 0 }
+
+/// Bytes of the records of `kind`.
+pub fn bytes(kind: str) -> u64 needs { Store } fails { Broken } { std.num.parse_u64(Store.read("b\t$kind")? ?? "0") ?? 0 }
+
+/// Bytes of all kinds whose names begin with `prefix`.
+pub fn bytes_under(prefix: str) -> u64 needs { Store } fails { Broken } {
+    let all: u64 = 0
+    for p in Store.scan("b\t$prefix", "b\t$prefix\u{7f}", ALL, false, "")? { all += std.num.parse_u64(p.value) ?? 0 }
+    all
+}
+
+/// Weighs what an older Vampi left, which kept no such numbers. Once, before anything is written. It reads everything.
+pub fn weigh() needs { Store } fails { Broken } {
+    if meta("weighed")? is .Some(_) { return }
+    let with: Vec<Edit> = [.Set { key: "m\tweighed", value: "1" }]
+    let all: u64 = 0
+    for (kind, _) in counts()? {
+        let sum: u64 = 0
+        let last = "d\t$kind\t"
+        loop {
+            let some = Store.scan(last, after("d\t$kind\t"), 500, false, "")?
+            for p in some { if p.value.len() > 12 { sum += p.value.len() - 12 }; last = "${p.key}\u{1}" }
+            if some.len() < 500 { break }
+        }
+        with.push(.Set { key: "b\t$kind", value: "$sum" })
+        all += sum
+    }
+    with.push(.Set { key: "m\trecords", value: "$all" })
+    for (at, name) in [("j\t", "journal"), ("s\t", "sources")] {
+        let sum: u64 = 0
+        let last = at.clone()
+        loop {
+            let some = Store.scan(last, after(at), 200, false, "")?
+            for p in some { sum += p.value.len(); last = "${p.key}\u{1}" }
+            if some.len() < 200 { break }
+        }
+        with.push(.Set { key: "m\t$name", value: "$sum" })
+    }
+    Store.write(with)?
+}
+
+/// Lets go of the oldest changes until the journal has at most `most` bytes, some at a time: `true` when there is more to do. Those of the
+/// kinds in `kept` stay for ever.
+pub fn forget(most: u64, kept: Vec<str>) -> bool needs { Store } fails { Broken } {
+    let left = size("journal")?
+    if left <= most { return false }
+    let at = std.num.parse_i64(meta("forgot")? ?? "0") ?? 0
+    let with: Vec<Edit> = []
+    let some = Store.scan("j\t${padded(at + 1)}", "j\n", 40, false, "")?
+    if some.len() == 0 { return false }
+    for p in some {
+        if left <= most { break }
+        at = std.num.parse_i64(p.key[2..p.key.len()]) ?? at
+        let e = entry_of(at, p.value)
+        if kept.contains(e.kind) { continue }
+        with.push(.Drop { key: p.key.clone() })
+        with.push(.Drop { key: "v\t${e.kind}\t${e.id}\t${padded(at)}" })
+        left = left.saturating_sub(p.value.len())
+    }
+    with.push(.Set { key: "m\tforgot", value: "$at" })
+    with.push(.Set { key: "m\tjournal", value: "$left" })
+    Store.write(with)?
+    left > most && some.len() == 40
+}
 
 /// Writes or deletes one record, with `with` in the same breath, and tells the [[Index]].
 priv fn write(kind: str, id: str, before: Option<str>, now: Option<str>, move with: Vec<Edit>) needs { Crypt } fails { Broken } {
@@ -232,6 +304,11 @@ priv fn write(kind: str, id: str, before: Option<str>, now: Option<str>, move wi
         }
     }
     if with.len() == 0 { return }
+    let (gone, come) = (match before { .Some(old) => old.len() - 12, .None => 0u64 }, match now { .Some(body) => body.len(), .None => 0u64 })
+    if gone != come {
+        with.push(.Set { key: "b\t$kind", value: "${(bytes(kind)? + come).saturating_sub(gone)}" })
+        with.push(.Set { key: "m\trecords", value: "${(size("records")? + come).saturating_sub(gone)}" })
+    }
     Store.write(with)?
     Index.changed(kind, id, n, match before { .Some(old) => .Some(old[12..old.len()].clone()), .None => .None }, now.clone())
 }
@@ -239,8 +316,10 @@ priv fn write(kind: str, id: str, before: Option<str>, now: Option<str>, move wi
 /// The next number of the journal, and the steps that add `e` to it.
 priv fn journal(e: Entry, mut with: Vec<Edit>) needs { Store } fails { Broken } {
     let rev = (std.num.parse_i64(meta("rev")? ?? "0") ?? 0) + 1
+    let raw = e.encode()
     with.push(.Set { key: "m\trev", value: "$rev" })
-    with.push(.Set { key: "j\t${padded(rev)}", value: e.encode() })
+    with.push(.Set { key: "m\tjournal", value: "${size("journal")? + raw.len()}" })
+    with.push(.Set { key: "j\t${padded(rev)}", value: raw })
     with.push(.Set { key: "v\t${e.kind}\t${e.id}\t${padded(rev)}", value: "" })
 }
 

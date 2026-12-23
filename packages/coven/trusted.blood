@@ -161,6 +161,20 @@ priv fn words_for(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails
             "refuse" => Words { button: "Don't allow", off: old },
             "run" => Words { button: "Run now" },
             "resume" => Words { button: "Resume" },
+            "secret" | "show_secret" if !veins.is_hook(veins.at(v, "source")) => fail Refused { why: "nothing is sent to that automation" },
+            "secret" => {
+                let had = veins.str_at(tide(kind, id)?, "secret").len() > 0
+                Words {
+                    button: if had { "Replace the secret" } else { "Set the secret" }, title: "${if had { "Replace" } else { "Set" }} the signing secret of $title?"
+                    lines: [("Address to give to the service", hook_address(id)?)]
+                    fields: [field("secret", "Signing secret", "If the service gave you one, enter it. Leave it empty and Vampi makes one for you to copy there.${if had { " The one before stops working at once." } else { "" }}", true, true)]
+                }
+            }
+            "show_secret" => {
+                let t = tide(kind, id)?
+                if !veins.truthy(veins.at(t, "secret_new")) { return Words { button: "Take the secret", off: "it is shown once; replace it to get another" } }
+                Words { button: "Take the secret", title: "Signing secret of $title", lines: [("Address to give to the service", hook_address(id)?), ("Secret. Copy it now, for it is not shown again once you took it", veins.str_at(t, "secret"))] }
+            }
             "when" => Words { button: "Run it ${lower_first(veins.when_words(veins.str_at(a, "when")))}", off: if veins.when_words(veins.str_at(a, "when")).starts_with("Never") { "that is not a time it can run at" } else { "" } },
             _ => fail Refused { why: "there is nothing called `$task` to do with an automation" },
         }
@@ -189,6 +203,12 @@ priv fn words_for(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails
         let name = veins.str_at(d, "name")
         return Words { button: "Remove $name", title: "Remove \"$name\"? It has to be paired again to come back.", tone: "bad" }
     }
+    if has(a, "chat") {
+        let c = crypt.get("chats", veins.str_at(a, "chat"))? ?? fail Refused { why: "that chat is gone" }
+        if task != "delete" { fail Refused { why: "there is nothing called `$task` to do with a chat" } }
+        let title = clip(one_line(veins.str_at(c, "title")), 60)
+        return Words { button: "Delete", title: "Delete ${if title.len() > 0 { "\"$title\"" } else { "this chat" }} for good? What it made stays.", tone: "bad" }
+    }
     if has(a, "delete_page") {
         let id = veins.str_at(a, "delete_page")
         if !crypt.has("pages", id)? { fail Refused { why: "that page is gone, or came with Vampi and cannot be deleted" } }
@@ -197,11 +217,12 @@ priv fn words_for(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails
     }
     if has(a, "restore") {
         let path = veins.str_at(a, "restore")
-        if path.starts_with("copies/") { return Words { button: "Put everything back", off: "stop Vampi and start it with `--from` and this copy to put everything back" } }
+        if path.starts_with("copies/") { return put_back_words(path[7..path.len()].clone())? }
         let n = int_at(a, "version")
         if version_of(path, n)? is .None { fail Refused { why: "that version is gone" } }
         return Words { button: if n == 0 { "Put ${title_at(path)?} back to how it came" } else { "Put ${title_at(path)?} back to version $n" } }
     }
+    if has(a, "limit") { return limit_words(veins.str_at(a, "limit"), int_at(a, "to"))? }
     if has(a, "add") { return add_words(a)? }
     if has(a, "copy") { return Words { button: "Make a copy" } }
     if has(a, "update") { return Words { button: "Update Vampi", off: "Vampi is updated the way it was installed" } }
@@ -227,7 +248,7 @@ pub fn agree(who: Who, action: std.json.Value, proof: str, given: std.json.Value
         return agent_task(a, mut fx)?
     }
     if has(a, "connection") { return bond_task(a, given, mut fx)? }
-    if has(a, "automation") { return tide_task(veins.str_at(a, "automation"), a)? }
+    if has(a, "automation") { return tide_task(veins.str_at(a, "automation"), a, given)? }
     if has(a, "ask") { return answer(who, veins.str_at(a, "ask"), veins.str_at(a, "answer"), mut fx)? }
     if has(a, "live") { crypt.drop_meta("draft:${veins.str_at(a, "live")}")?; return touched("settings") }
     if has(a, "publish") {
@@ -246,12 +267,20 @@ pub fn agree(who: Who, action: std.json.Value, proof: str, given: std.json.Value
     }
     if has(a, "pair") {
         let o = std.json.object()
-        o.push("code", text(invite()?))
+        let i = invite(true)?
+        o.push("code", text(i.typed))
+        o.push("long", text(i.long))
         o.push("until", num(crypt.now_ms() + PAIR_MS))
         set_seat(who, one("pairing", o.finish()))?
         return touched("pairing")
     }
     if has(a, "device") { return forget_device(veins.str_at(a, "device"))? }
+    if has(a, "chat") { return delete_chat(veins.str_at(a, "chat"), mut fx)? }
+    if veins.str_at(a, "restore").starts_with("copies/") {
+        let path = veins.str_at(a, "restore")
+        fx.push(.PutBack { path: veins.str_at(copy_named(path[7..path.len()].clone())?, "path") })
+        return
+    }
     if has(a, "delete_page") { delete_page(veins.str_at(a, "delete_page"))?; return leave_gone(who)? }
     if has(a, "restore") {
         return try { restore(veins.str_at(a, "restore"), int_at(a, "version"))? } catch {
@@ -266,6 +295,7 @@ pub fn agree(who: Who, action: std.json.Value, proof: str, given: std.json.Value
             _ => ?
         }
     }
+    if has(a, "limit") { return widen(veins.str_at(a, "limit"), int_at(a, "to"))? }
     if has(a, "add") {
         let said = try { add_pasted(who, a, given)? } catch {
             Later { key } => {
@@ -282,18 +312,19 @@ pub fn agree(who: Who, action: std.json.Value, proof: str, given: std.json.Value
         fx.push(.Tell { who: Who { device: who.device.clone(), client: who.client.clone() }, words: said })
         return
     }
-    if has(a, "copy") { fx.push(.Copy); return }
+    if has(a, "copy") { fx.push(.Copy { alone: false }); return }
     fail Refused { why: "there is nothing like that to agree to" }
 }
 
-/// The code that lets another device in, for the screen that asked for it and nobody else.
+/// The code that lets another device in, for the screen that asked for it and nobody else. Only `{"words":{"show":"pairing"}}` gets it, which
+/// a client asks to draw it itself: no page can ask for that.
 priv fn pairing(who: Who) -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
     let p = veins.at(seat(who)?, "pairing")
     let open = std.json.Value.parse(crypt.meta("pair")? ?? "") ?? return []
     // Another screen may have made a newer one, or a device used it.
     let code = veins.str_at(p, "code")
     if code.len() == 0 || veins.str_at(open, "hash") != digest(plain_code(code)) { return [] }
-    let link = "${crypt.meta("address")? ?? ""}/#pair=$code"
+    let link = "${crypt.meta("address")? ?? ""}/#pair=${veins.str_at(p, "long")}"
     let o = std.json.object()
     o.push("id", text("now"))
     o.push("code", text(code))
