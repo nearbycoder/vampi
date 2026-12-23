@@ -10,8 +10,12 @@ export function Badge({ tone, icon, children, color, ...rest }) {
   )
 }
 
-export function Kbd({ children }) {
-  return <Row w="hug" h={20} pad={[6, 0]} radius={5} bg="raised" border="line"><Text size="xs" mono color="muted">{children}</Text></Row>
+const KEYS = { mod: ['Ctrl', 'Cmd'], alt: ['Alt', 'Option'], shift: ['Shift', 'Shift'], esc: ['Esc', 'Esc'] }
+// `<Kbd>mod K</Kbd>` says Ctrl or Cmd, whichever this machine has. `plain` leaves out the box.
+export function Kbd({ children, plain }) {
+  const s = useStyle(), words = String(children).split(' ').map(k => KEYS[k]?.[app.mac ? 1 : 0] ?? k).join(' ')
+  if (plain) return <Text size="xs" color="muted" lines={1}>{words}</Text>
+  return <Row w="hug" h={20} pad={[6, 0]} radius={Math.min(5, s.radius.control)} bg="raised" border="line"><Text size="xs" color="muted" lines={1}>{words}</Text></Row>
 }
 
 export function Avatar({ name = '?', size = 32, src, color = 'accent' }) {
@@ -47,7 +51,7 @@ export function Progress({ value = 0, color = 'accent', h = 6 }) {
     <Draw w="fill" h={h}>
       {({ w }) => (
         <>
-          <Rect x={0} y={0} w={w} h={h} r={h / 2} fill="line" />
+          <Rect x={0} y={0} w={w} h={h} r={h / 2} fill="text/15" />
           {at > 0 && <Rect x={0} y={0} w={Math.max(h, w * at)} h={h} r={h / 2} fill={color} motion="smooth" />}
         </>
       )}
@@ -60,7 +64,7 @@ export function Ring({ value = 0, size = 96, thick = 9, color = 'accent', childr
   return (
     <Stack w={size} h={size} align="center" justify="center">
       <Draw w={size} h={size} x={0} y={0}>
-        <Circle cx={size / 2} cy={size / 2} r={r} stroke="line" strokeW={thick} />
+        <Circle cx={size / 2} cy={size / 2} r={r} stroke="text/15" strokeW={thick} />
         {at > 0 && <Arc cx={size / 2} cy={size / 2} r={r} from={-90} to={-90 + Math.min(359.9, 360 * at)} stroke={color} strokeW={thick} motion="smooth" />}
       </Draw>
       {children ?? <Text weight={600} size={Math.round(size / 5)}>{Math.round(at * 100) + '%'}</Text>}
@@ -164,3 +168,15 @@ export function Pie({ parts, size = 140, thick = 22, children }) {
     </Stack>
   )
 }
+
+// The mark of Vampi: a V of two fangs.
+export function Logo({ size = 20, color = 'accent' }) {
+  return (
+    <Draw w={size} h={size} view={[96, 96]} label="Vampi">
+      <Path d="M3 7L35 17.4A190 190 0 0 0 46.3 90A165 165 0 0 1 3 7ZM93 7L61 17.4A190 190 0 0 1 49.7 90A165 165 0 0 0 93 7Z" fill={color} />
+    </Draw>
+  )
+}
+
+// A small light: something is on, waits or went wrong.
+export function Dot({ tone = 'accent', size = 6, label }) { return <Col w={size} h={size} radius={size / 2} bg={tone} label={label} /> }

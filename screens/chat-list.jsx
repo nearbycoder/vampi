@@ -25,7 +25,7 @@ export function ChatState({ chat }) {
 }
 
 export function ChatRow({ chat, on, tall, onOpen, onMore }) {
-  const s = useStyle(), about = tall ? chat.match || chat.page : ''
+  const s = useStyle(), about = tall ? chat.match || chat.page_title : ''
   return (
     <Row w="fill" h="fill" pad={[0, 4, 0, 10]} gap={8} radius="control" bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={chat.title || 'New chat'} onPress={onOpen}>
       <Col grow gap={1}>
@@ -143,13 +143,13 @@ const T = Date.UTC(2026, 11, 23, 9, 41), H = 36e5, D = 24 * H
 const OLD = ['Add a weekly total to Expenses', 'Make the sidebar narrower', 'Chart sign-ups by source', 'Reading list with ratings', 'Fix the date column in Invoices', 'A timer that keeps running', 'Sort recipes by time', 'Dark blue instead of red', 'Import contacts from a CSV', 'Trip to Porto: days and bookings', 'Show only my tasks', 'Bigger text on the kitchen tablet', 'Checklist for releases', 'Weather on the home page', 'Merge the two habit pages']
 export const samples = {
   chats: [
-    { id: 'c-live', title: 'Show blocked cards first', agent: 'claude', model: 'opus', effort: 'high', status: 'running', activity: 'Changing Board', started_ms: T - 42000, at_ms: T - 42000, page: 'Board', count: 28 },
-    { id: 'c-ask', title: 'Collect open invoices and tell finance', agent: 'claude', model: 'sonnet', effort: '', status: 'running', activity: 'Waiting for your answer', waits: true, started_ms: T - 48000, at_ms: T - 48000, page: 'Invoices', count: 5 },
+    { id: 'c-live', title: 'Show blocked cards first', agent: 'claude', model: 'opus', effort: 'high', status: 'running', activity: 'Changing Board', started_ms: T - 42000, at_ms: T - 42000, page: 'board', page_title: 'Board', count: 28 },
+    { id: 'c-ask', title: 'Collect open invoices and tell finance', agent: 'claude', model: 'sonnet', effort: '', status: 'running', activity: 'Waiting for your answer', waits: true, started_ms: T - 48000, at_ms: T - 48000, page: 'invoices', page_title: 'Invoices', count: 5 },
     { id: 'c-pick', title: 'A page for the reading group', agent: 'claude', model: 'opus', effort: '', status: 'running', waits: true, started_ms: T - 15000, at_ms: T - 95000, count: 3 },
-    { id: 'c-limit', title: 'Track my open pull requests', agent: 'codex', model: 'large', effort: 'high', status: 'idle', at_ms: T - 25 * 60000, page: 'Pull requests', unread: true, count: 9 },
-    { id: 'c-done', title: 'Weekly metrics with a chart for each number', agent: 'claude', model: 'opus', effort: '', status: 'idle', at_ms: T - 5 * H, page: 'Metrics', pinned: true, count: 14 },
-    { id: 'c-long', title: 'Everything about the launch calendar', agent: 'claude', model: 'sonnet', effort: 'medium', status: 'idle', at_ms: T - 30 * H, page: 'Launch', pinned: true, count: 2000 },
-    { id: 'c-out', title: 'Rename the columns of Contacts', agent: 'antigravity', model: '', effort: '', status: 'idle', at_ms: T - 3 * D, page: 'Contacts', count: 2 },
-    ...Array.from({ length: 120 }, (_, i) => ({ id: 'c' + i, title: OLD[i % OLD.length] + (i < OLD.length ? '' : ', ' + (2 + Math.floor(i / OLD.length))), agent: i % 3 ? 'claude' : 'codex', model: i % 3 ? 'sonnet' : 'standard', effort: '', status: 'idle', at_ms: T - (2 + i * 1.7) * D, archived: i % 9 === 8, page: ['Expenses', 'Home', 'Metrics', 'Reading', 'Invoices'][i % 5], count: 6 })),
+    { id: 'c-limit', title: 'Track my open pull requests', agent: 'codex', model: 'large', effort: 'high', status: 'idle', at_ms: T - 25 * 60000, page: 'pulls', page_title: 'Pull requests', unread: true, count: 9 },
+    { id: 'c-done', title: 'Weekly metrics with a chart for each number', agent: 'claude', model: 'opus', effort: '', status: 'idle', at_ms: T - 5 * H, page: 'metrics', page_title: 'Metrics', pinned: true, count: 14 },
+    { id: 'c-long', title: 'Everything about the launch calendar', agent: 'claude', model: 'sonnet', effort: 'medium', status: 'idle', at_ms: T - 30 * H, page: 'launch', page_title: 'Launch', pinned: true, count: 2000 },
+    { id: 'c-out', title: 'Rename the columns of Contacts', agent: 'antigravity', model: '', effort: '', status: 'idle', at_ms: T - 3 * D, page: 'contacts', page_title: 'Contacts', count: 2 },
+    ...Array.from({ length: 120 }, (_, i) => ({ id: 'c' + i, title: OLD[i % OLD.length] + (i < OLD.length ? '' : ', ' + (2 + Math.floor(i / OLD.length))), agent: i % 3 ? 'claude' : 'codex', model: i % 3 ? 'sonnet' : 'standard', effort: '', status: 'idle', at_ms: T - (2 + i * 1.7) * D, archived: i % 9 === 8, page: ['expenses', 'home', 'metrics', 'reading', 'invoices'][i % 5], page_title: ['Expenses', 'Home', 'Metrics', 'Reading', 'Invoices'][i % 5], count: 6 })),
   ],
 }

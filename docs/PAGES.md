@@ -33,7 +33,7 @@ Every component looks right with nothing set. Set a property only to differ.
 |---|---|
 | `const [x, setX] = useState(first)` | State of this device. It survives edits of the page and is kept by its name |
 | `const [x, setX] = useSaved('key', first)` | The same, on every device of this person |
-| `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone |
+| `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone. It is a list with `.get`, `.where` and `.by` besides; what `.filter` and `.map` give is a plain list |
 | `const card = useRecord('cards', id)` | One of them, or `undefined` |
 | `useMemo(f, [deps])`, `useRef(first)`, `useEffect(f, [deps])` | As in React |
 | `useInterval(f, ms)` | Runs `f` over and over. `null` stops it |
@@ -68,12 +68,13 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
 ## Words and pictures
 
 `Text` (`size` `xs sm md lg xl title hero` or points, `weight`, `font`, `color`, `italic underline strike upper mono`, `align`, `lines={1}` cuts,
-`leading`, `track`). A `Text` inside a `Text` styles a part of it. `Icon name size color stroke spin`, `Image src w h fit`, `Markdown text`, `Code text lang`.
+`leading`, `track`). A `Text` inside a `Text` styles a part of it. What an `Entry` or `Input` shows while it is empty has its own colour of words, at 60 percent. `Icon name size color stroke spin`, `Image src w h fit`, `Markdown text`, `Code text lang`.
 Fonts: `sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal`.
 
 `Draw` is a canvas of shapes: `Path d`, `Circle cx cy r`, `Rect x y w h r`, `Line x1 y1 x2 y2`, `Arc cx cy r from to` (degrees, 0 is right, clockwise),
 `Poly points closed`, `Label x y size anchor base` with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
-function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`.
+function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`; where they happened is
+in points, or in the units of `view`.
 
 ## Parts
 
@@ -82,7 +83,7 @@ function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x
 `Field label help error …` · `Check checked onChange` · `Switch checked onChange` · `Choice value options onChange` · `Tabs` · `Select` · `Menu items` ·
 `Slider value min max step onChange` · `Stepper` · `Stars` · `Dialog title onClose actions` · `Sheet title onClose` · `Badge tone` (`good warn bad accent`) · `Kbd` ·
 `Avatar name` · `Stat label value about trend` · `Progress value` · `Ring value` · `Spinner` · `Table columns rows onRow` ·
-`Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts`
+`Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts` · `Dot tone` · `Logo size`
 
 `onChange` gets the new value itself, not an event. `options` are words or `{ value, label, icon }`.
 
