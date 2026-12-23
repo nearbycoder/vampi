@@ -260,7 +260,8 @@ pub fn Room.settle(mut r: Room) -> bool needs { crypt.Crypt, Shelf, std.sys.Cloc
 /// Notes that a module is another now, for every root that has it below.
 priv fn Room.changed(mut r: Room, kind: str, id: str) {
     r.code += 1
-    if kind == "kit" { r.basis = [] }
+    // Everyone has every part of the kit, so there may be one more root now.
+    if kind == "kit" { r.basis = []; r.since = r.code }
     if id.len() == 0 || r.needs.len() > 2000 { r.needs = Map.new(); r.basis = []; r.since = r.code; return }
     let path = if kind == "drafts" { "" } else { "$kind/$id" }
     for root in r.needs.keys() {
@@ -308,24 +309,31 @@ pub fn Room.next(mut r: Room) -> Option<Out> needs { crypt.Crypt, Shelf } fails 
     // It goes on where it was, so that all of them together are looked at once and not once for each event.
     for i in r.turn..r.seats.len() {
         r.turn = i
-        if !r.seats[i].here { continue }
-        for o in mut r.seats[i].out {
-            if !o.event.starts_with("+") { continue }
-            o.event = o.event[1..o.event.len()].clone()
-            return .Some(o.clone())
-        }
-        if r.seats[i].unseen >= r.seats[i].window { continue }
-        let data = r.news(i)?
-        if data.len() == 0 { continue }
-        let ack = r.seats[i].unseen + data.len() >= ASK_ACK
-        r.last += 1
-        post_out(mut r.seats[i], "news", r.last, r.now, if ack { "{\"ack\":true,$data}" } else { "{$data}" })
-        let last = r.seats[i].out.len() - 1
-        r.seats[i].out[last].event = "news"
-        return .Some(r.seats[i].out[last].clone())
+        if r.next_at(i)? is .Some(o) { return .Some(o) }
     }
     r.turn = 0
     .None
+}
+
+/// The same for one client, for who did something should not wait until everyone else was told.
+pub fn Room.next_for(mut r: Room, who: Who) -> Option<Out> needs { crypt.Crypt, Shelf } fails { crypt.Broken } { match r.find(who) { .Some(i) => r.next_at(i)?, .None => .None } }
+
+priv fn Room.next_at(mut r: Room, i: u64) -> Option<Out> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if !r.seats[i].here { return .None }
+    for o in mut r.seats[i].out {
+        if !o.event.starts_with("+") { continue }
+        o.event = o.event[1..o.event.len()].clone()
+        return .Some(o.clone())
+    }
+    if r.seats[i].unseen >= r.seats[i].window { return .None }
+    let data = r.news(i)?
+    if data.len() == 0 { return .None }
+    let ack = r.seats[i].unseen + data.len() >= ASK_ACK
+    r.last += 1
+    post_out(mut r.seats[i], "news", r.last, r.now, if ack { "{\"ack\":true,$data}" } else { "{$data}" })
+    let last = r.seats[i].out.len() - 1
+    r.seats[i].out[last].event = "news"
+    .Some(r.seats[i].out[last].clone())
 }
 
 /// Everything client `i` has not been told, as the inside of a JSON object. Blank when it knows all there is.
@@ -399,11 +407,15 @@ priv fn Room.modules(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fa
     if before != r.code {
         r.seats[i].code_at = r.code
         if r.basis.len() == 0 { r.basis = basis()? }
-        let roots = r.basis.clone()
+        // Most changes are of nothing this client has.
+        let some = before < r.since || before < 0
+        let fresh: Vec<str> = []
+        if !some { for root in r.needs.keys() { if r.needs.get_view(root) is .Some(n) && n.since > before { fresh.push(root.clone()) } } }
+        let roots = if some { r.basis.clone() } else { [p.clone() for p in r.basis if fresh.contains(p)] }
         roots.push(veins.str_at(r.seats[i].app, "style"))
         roots.push(veins.str_at(veins.at(r.seats[i].app, "page"), "path"))
-        for p in r.seats[i].loads { roots.push(p.clone()) }
-        for p in r.seats[i].sent_ahead { roots.push(p.clone()) }
+        for p in r.seats[i].loads { if some || fresh.contains(p) { roots.push(p.clone()) } }
+        for p in r.seats[i].sent_ahead { if some || fresh.contains(p) { roots.push(p.clone()) } }
         let known: Set<str> = Set.new()
         for root in roots {
             if r.needed(root)? <= before { continue }

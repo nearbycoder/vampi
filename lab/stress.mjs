@@ -152,6 +152,10 @@ try {
     out.early_search_ms = both(early); out.search_whole_ms = round(now() - t); out.early_search_press_ms = await stop() }
   { const stop = presses(me, 5)
     out.first_query_ms = round(await me.want('cold', { kind: 'board/cards', where: { stage: 'todo' }, sort: '-date', limit: 50 })); out.first_query_press_ms = await stop() }
+  // A page that asks for every record there is, and one that is changed under it.
+  { const greedy = new Device(7777); await greedy.open(me.sources); const stop = presses(me, 5)
+    out.every_row_ms = round(await greedy.want('all', { kind: 'board/cards', sort: '-date' })); const c = cpu(); for (let i = 0; i < 20; i++) { await me.act({ put: 'board/cards', id: `c${i * 991}`, fields: { size: i } }); await sleep(20) }
+    out.every_row_change_cpu_ms = round((cpu() - c) / 20); out.every_row_press_ms = await stop(); out.every_row_count = greedy.count.all; greedy.over.abort() }
   const again = new Device(9999); out.warm_page_ms = round(await again.open(me.sources)); out.warm_page_kb = kb(again.bytes); again.over.abort()
 
   const all = [me]

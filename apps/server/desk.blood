@@ -51,7 +51,7 @@ priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome
     .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 8_388_608, heartbeat_ms: 15_000 } }
 }
 
-priv fn act(req: http.Request, h: Hall) -> http.Outcome
+priv fn act(req: http.Request, h: Hall, handle: http.ServerHandle) -> http.Outcome
     needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
@@ -62,12 +62,14 @@ priv fn act(req: http.Request, h: Hall) -> http.Outcome
     let r = take_room(h)
     let answer: Option<std.json.Value> = .None
     let broken = ""
-    try { answer = r.post(coven.Who { device, client }, body, mut fx)? } catch { crypt.Broken { why } => broken = "${why} " }
+    let who = coven.Who { device, client }
+    try { answer = r.post(who, body, mut fx)? } catch { crypt.Broken { why } => broken = "${why} " }
     put_room(h, move r)
     // Steps before a broken one have happened, so their host work still has to.
     perform(fx, h)?
     if broken.len() > 0 { fail crypt.Broken { why: broken } }
-    send(h)?
+    send_to(.Some(who), h)?
+    handle.wake()
     match answer { .Some(v) => json(200, v.encode()), .None => problem(409, "connect to /api/live first") }
 }
 
@@ -152,7 +154,7 @@ priv fn preflight() -> http.Outcome {
         .with_header("Access-Control-Max-Age", "86400"))
 }
 
-priv layer Desk(h: Hall): http.Exchange
+priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
     needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
 {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -173,7 +175,7 @@ priv layer Desk(h: Hall): http.Exchange
                 ENVIRONMENT => json(200, coven.environment(VERSION)?.encode()),
                 PAIR => pair(req, h)?,
                 LIVE => live(meta, req, h)?,
-                ACT => act(req, h)?,
+                ACT => act(req, h, handle)?,
                 MCP => mcp(meta, req, h)?,
                 HOOK => hook(req, h)?,
                 BACK => back(req, h)?,
