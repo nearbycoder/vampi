@@ -25,18 +25,11 @@ priv layer PageClock(ms: f64, zone: i64): std.sys.Clock {
     fn sleep(_d: std.time.Duration) {}
 }
 
-/// State of the page's natives, kept by the VM they run in.
-priv struct PageState {
-    on: bool = false
-    /// The function of each module, by its path, as an index into `vm.program.protos`.
-    entries: Map<str, u32> = Map.new<str, u32>()
-    /// What has to outlive a collection though no JavaScript holds it.
-    roots: Vec<Slot> = []
-}
-
 /// A VM with the stage in it.
 pub struct ps.Page {
     priv vm: Vm
+    /// The function `stage`, and what it gave.
+    priv make: Slot
     priv engine: Slot
     priv now: f64
     priv zone: i64
@@ -67,22 +60,24 @@ pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page,
         vm_init_builtins(mut vm)
         vm_load_program(mut vm, bc_program_new("", ""))
         vm.page.on = true
-        page_install(mut vm)
-        let p: ps.Page = ps.Page { vm: move vm, engine: SLOT_UNDEF, now: 0.0, zone: 0i64 }
+        let p: ps.Page = ps.Page { vm: move vm, make: SLOT_UNDEF, engine: SLOT_UNDEF, now: 0.0, zone: 0i64 }
         let entry: u32 = compiled_merge_module_into_vm(mut p.vm, stage, "stage.js", stage.program.source)
+        p.vm.page.stage_protos = p.vm.program.protos.len().to_u32()
         let made: Slot = page_function(mut p.vm, entry)
         let exports: Slot = page_object(mut p.vm)
         p.vm.page.roots.push(exports)
         let _ = vm_call(mut p.vm, made, SLOT_UNDEF, [SLOT_UNDEF, exports, SLOT_UNDEF])
         if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
-        p.engine = page_get(p.vm, exports, "stage")
+        p.make = page_get(p.vm, exports, "stage")
         .Ok(move p)
     }
 }
 
 /// Puts a module in, or a new version of one. It takes effect when the stage begins again.
 pub fn ps.Page.put(mut p: ps.Page, path: str, module: ps.Compiled) {
+    let from: u64 = p.vm.program.protos.len()
     let entry: u32 = compiled_merge_module_into_vm(mut p.vm, module, path, module.program.source)
+    for ins in p.vm.program.protos[entry.to_u64()].code.clone() { if ins.op == OP_CLOSURE { page_mark_loose(mut p.vm, from, ins.a.to_u64()); break } }
     p.vm.page.entries.insert(path.clone(), entry)
 }
 
@@ -180,12 +175,14 @@ priv fn page_rest(mut vm: Vm) {
 /// Starts the stage. `setup` is JSON: what `stage()` in stage.js takes, without its functions.
 pub fn ps.Page.start(mut p: ps.Page, setup: str) -> Result<bool, ps.PageTrouble> {
     provide { PageClock(p.now, p.zone), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
-        let make: Slot = p.engine
+        let make: Slot = p.make
         let cfg: Slot = bi_json_parse_str(mut p.vm, setup) ?? SLOT_UNDEF
         if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
         p.vm.page.roots.push(cfg)
         let load: Slot = page_native(mut p.vm, "load", PAGE_LOAD)
         page_set(mut p.vm, cfg, "load", load)
+        let fast: Slot = page_install(mut p.vm)
+        page_set(mut p.vm, cfg, "fast", fast)
         let engine: Slot = page_invoke(mut p, make, SLOT_UNDEF, [cfg])?
         p.vm.page.roots.push(engine)
         p.engine = engine
@@ -241,4 +238,29 @@ pub fn ps.Page.draw_only(mut p: ps.Page) -> Result<bool, ps.PageTrouble> {
 /// What the last call used: steps, and what the heap holds. For measuring.
 pub fn ps.Page.used(p: ps.Page) -> str {
     "{\"steps\":${p.vm.steps},\"objs\":${vm_live_objs(p.vm)},\"strs\":${vm_live_strs(p.vm)},\"arrays\":${p.vm.heap.arrays.len()},\"closures\":${p.vm.heap.closures.len()},\"cells\":${p.vm.cells.len()},\"protos\":${p.vm.program.protos.len()},\"gcs\":${p.vm.gc.collections}}"
+}
+
+/// What `Date` reads. A component that reads it is drawn again when the clock has moved.
+priv fn page_now(mut vm: Vm) -> f64 needs { std.sys.Clock } {
+    vm.page.looked = true
+    vm_now_ms().to_f64()
+}
+
+/// What a collection must not take though no JavaScript holds it.
+priv fn page_roots(vm: Vm, mut roots: Vec<Slot>) {
+    for s in vm.page.roots { roots.push(s) }
+    for h in vm.page.held { roots.push(h.props); roots.push(h.mine) }
+    for s in vm.page.ink_roots { roots.push(s) }
+}
+
+/// Calls a function of the running stage with arguments as a JSON list, and gives what it gives as JSON.
+pub fn ps.Page.call_json(mut p: ps.Page, name: str, args: str) -> Result<str, ps.PageTrouble> {
+    provide { PageClock(p.now, p.zone), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
+        let list: Slot = bi_json_parse_str(mut p.vm, args) ?? SLOT_UNDEF
+        if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
+        let given: Vec<Slot> = []
+        if page_items(p.vm, list) is .Some(at) { given = p.vm.heap.arrays[at].clone() }
+        let out: Slot = page_call(mut p, name, given)?
+        .Ok(bi_json_stringify_slot(mut p.vm, out, 1000u32) ?? "null")
+    }
 }

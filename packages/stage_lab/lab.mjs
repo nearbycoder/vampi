@@ -5,7 +5,7 @@ const file = new URL('../../dist/stage.wasm', import.meta.url), utf8 = new TextE
 let code = null
 export const load = async () => (code ??= await WebAssembly.compile(fs.readFileSync(file)))
 export class Lab {
-  constructor(seed = 1) { this.e = new WebAssembly.Instance(code, {}).exports; this.e.__wasm_call_ctors?.(); this.h = this.e.lab_open(BigInt(seed)) }
+  constructor(seed = 1) { this.e = new WebAssembly.Instance(code, {}).exports; this.e.__wasm_call_ctors?.(); this.h = this.e.lab_open(BigInt(seed)); if (process.env.STAGE) this.do(6, fs.readFileSync(process.env.STAGE, 'utf8') + '\nexport { stage }\n') }
   do(verb, a = '', b = '') {
     const x = utf8.encode(a), y = utf8.encode(b), n = x.length + y.length, p = this.e.blood_alloc(n + 16, 16) >>> 0
     const m = new Uint8Array(this.e.memory.buffer, p, n); m.set(x); m.set(y, x.length)

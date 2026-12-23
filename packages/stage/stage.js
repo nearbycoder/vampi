@@ -39,10 +39,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // made. When none of that changed, its nodes are used again.
   let comps = new Map(), top = null, frame = null, owner = null // `frame` while its function runs, `owner` while its nodes are made
   let draws = 0, ids = 0, whole = true, drawn = [], gone = [], always = false, place = '', room = ''
-  const byId = new Map(), sized = new Map(), busy = new Set() // `busy` have something that can change without them
+  const byId = new Map(), spare = [], sized = new Map(), busy = new Set() // `busy` have something that can change without them
   const record = (at, up) => ({ id: 0, at, up, kids: [], effects: [], timers: [], keys: [], asked: [], saved: [], mine: [], seen: 0, stale: false, always: false })
   const stale = c => { for (; c && !c.stale; c = c.up) c.stale = true }
-  const drop = c => { for (const k of c.kids) if (k.seen !== draws) drop(k); for (const e of c.effects) gone.push(e[0]); busy.delete(c); if (comps.get(c.at) === c) comps.delete(c.at); if (c.id) { byId.delete(c.id); fast.drop(c.id) } }
+  const drop = c => { for (const k of c.kids) if (k.seen !== draws) drop(k); for (const e of c.effects) gone.push(e[0]); busy.delete(c); if (comps.get(c.at) === c) comps.delete(c.at); if (c.id) { byId.delete(c.id); fast.drop(c.id); spare.push(c.id) } }
   const each = (c, what, out) => { for (const x of c[what]) out.push(x); for (const k of c.kids) each(k, what, out); return out }
   const roomed = () => { room = `${place} ${screen.width} ${screen.height}` }
 
@@ -74,7 +74,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     return rows
   }
   // A long list is made once and handed out as it is, so a draw does not copy it. It cannot be sorted in place.
-  const longs = new WeakMap(), long = (kind, rows) => { let l = longs.get(rows); if (!l) longs.set(rows, l = Object.freeze(table(kind)([...rows]))); return l }
+  const longs = new WeakMap(), long = (kind, rows) => { let l = longs.get(rows); if (!l) { longs.set(rows, l = Object.freeze(table(kind)([...rows]))); fast?.fixed(l) } return l }
   const same = (r, w) => Object.entries(w).every(([k, v]) => v === undefined ? true : Array.isArray(v) ? v.includes(r[k]) : r[k] === v)
   const by = (l, f) => { const down = f[0] === '-', k = down ? f.slice(1) : f; return [...l].sort((a, b) => ((a[k] ?? '') > (b[k] ?? '') ? 1 : (a[k] ?? '') < (b[k] ?? '') ? -1 : 0) * (down ? -1 : 1)) }
   // The lists of one kind share what they can do, through their prototype.
@@ -82,7 +82,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const table = kind => {
     const had = tables.get(kind); if (had) return had
     const change = (what, id, fields, was) => { bump(kind); acts.push({ [what]: `${kind}/${id}`, fields, ...(engine.hosted ? { n: wait(what, kind, id, fields, was) } : {}) }); state.dirty = true }
-    const can = Object.create(Array.prototype), api = l => Object.setPrototypeOf(l, can)
+    const can = Object.create(Array.prototype), api = l => fast ? fast.as(l, can) : Object.setPrototypeOf(l, can)
     const add = (n, f) => Object.defineProperty(can, n, { value: f, enumerable: false })
     add('where', function (w) { return api(fast ? fast.pick(this, w, [], undefined, undefined) : [...this].filter(r => same(r, w))) })
     add('by', function (f) { return api(fast ? fast.pick(this, undefined, [], f, undefined) : by(this, f)) })
@@ -138,7 +138,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (!run) throw Error(`There is no module "${path}"`)
     const m = { path, exports: {} }, mod = { exports: m.exports }
     modules.set(path, m)
+    const from = fast?.mark()
     run(mod, mod.exports, name => load(name).exports)
+    fast?.loaded(from)
     m.exports = mod.exports
     for (const f of Object.values(m.exports)) if (typeof f === 'function') home.set(f, path)
     // A style replaces a part of the screens by its name, as it does with the kit's.
@@ -228,13 +230,15 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const had = c, before = had ? had.kids : [], from = count, wasFrame = frame, wasOwner = owner, wasAlways = always
     c = record(at, over); c.f = f; c.scope = scope; c.home = h; c.room = room; c.path = at; c.n = 0; c.seen = draws
     if (++depth > 200) throw Error(`${path}: components are nested too deeply`)
-    if (fast && !still) { c.id = had?.id || ++ids; byId.set(c.id, c) }
+    if (fast && !still) { c.id = had?.id || (spare.pop() ?? ++ids); byId.set(c.id, c) }
     if (!twin) comps.set(at, c)
     drawn.push(c); over.kids.push(c)
     if (had) { had.seen = draws; busy.delete(had); for (const e of had.effects) gone.push(e[0]) }
     try {
       frame = owner = c; always = false
-      const made = f(props)
+      const made = f(props), saw = c.id ? fast.looked(f) : 0 // 1: it read the time, 2: it reads what its module changes
+      if (saw & 1) c.clock = clock
+      if (saw & 2) always = true
       frame = null
       c.out = inside([made], at, scope, h)
       for (const k of before) if (k.seen !== draws) drop(k)
@@ -242,22 +246,21 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       c.always = always || twin || c.kids.some(k => k.always); c.count = count - from
       if (twin) { const first = comps.get(at); for (let k = first; k; k = k.up) k.always = true }
       if (c.id) {
-        const saw = fast.hold(c.id, props, c.mine, f) // 1: it asked JavaScript for the time, 2: it reads what its module changes
-        if (saw & 1) c.clock = clock
-        if (saw & 2) c.always = true
+        fast.hold(c.id, props, c.mine)
         if (c.asked.length || c.saved.length || c.timers.length || c.clock !== undefined || c.day !== undefined || c.stills) busy.add(c)
       }
       return c.out
     } finally { frame = wasFrame; owner = wasOwner; always = wasAlways; depth-- }
   }
   let depth = 0
-  const nodeOf = (type, name, path, props, st, where) => {
-    const known = (type.prim ? PRIMS : SHAPES).get(name)
+  const nodeOf = (name, path, props, st) => {
+    const known = PRIMS.get(name) ?? SHAPES.get(name), where = `<${name}>`
     for (const k of Object.keys(props)) if (!known.has(k) && k !== 'key' && k !== 'children') throw Error(`${where} has no property "${k}"`)
     const n = { t: name.toLowerCase(), k: path, ...lookOf(props, st, where) }
-    for (const e of EVENTS) if (props[e] !== undefined && props[e] !== null && props[e] !== false) { if (typeof props[e] !== 'function') throw Error(`${where}: ${e} takes a function`); (n.on ??= {})[e.slice(2).toLowerCase()] = handlers.push(props[e]) - 1 }
+    for (const e of EVENTS) if (props[e] !== undefined && props[e] !== null && props[e] !== false) { if (typeof props[e] !== 'function') throw Error(`${where}: ${e} takes a function`); (n.on ??= {})[e.slice(2).toLowerCase()] = fast ? props[e] : handlers.push(props[e]) - 1 }
     return n
   }
+  if (fast) { for (const l of [PRIMS, SHAPES]) for (const [n, has] of l) fast.known(n, [...has]); fast.helps(nodeOf) }
   const homeOf = (f, h) => { const p = home.get(f); return p?.startsWith('apps/') || p?.startsWith('pages/') ? p.split('/')[1] : h }
   const one = (el, path, scope, h, up) => {
     if (++count > 20000) throw Error('The page draws more than 20000 parts')
@@ -272,7 +275,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     }
     if (type.styled) return inside(kids, path, scopeOf(scope, props.with), h, up)
     const name = type.prim ?? type.shape, st = scope.style, where = `<${name}>`
-    const n = fast ? fast.node(name, path, props, st) : nodeOf(type, name, path, props, st, where)
+    const n = fast ? fast.node(name, path, props, st) : nodeOf(name, path, props, st)
     // Words inside a page or preview with its own style cannot rely on what the whole screen is set in.
     if (st !== root.style && up !== 'text' && WORDS.has(name)) { n.font ??= st.fonts.body; n.size ??= st.sizes.md }
     if (name === 'Text') { const bits = inside(kids, path, scope, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.map(b => b.bare ? { text: b.text } : b); return n }
@@ -399,7 +402,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (!engine.seeded) { engine.seeded = true; if (!engine.hosted) { seed(m.exports.samples, homeOf(P, page)); if (engine.shell) seed(load('screens/shell').exports.samples, 'shell') } }
     const { f: Now, scope } = instead(P, scopeOf(root, engine.meta.style)), h0 = homeOf(P, page)
     appApi.page = { id: page, title: engine.meta.title ?? '', ...app.page }; roomed()
-    if (whole) { comps = new Map(); byId.clear(); busy.clear(); sized.clear(); fast?.clear(); checked = changes; top = null } else refresh()
+    if (whole) { comps = new Map(); byId.clear(); ids = spare.length = 0; busy.clear(); sized.clear(); fast?.clear(); checked = changes; top = null } else refresh()
     const before = top?.kids ?? []
     frame = owner = null; always = false; top = record('', null)
     let tree
@@ -457,6 +460,13 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     keep() { const o = {}; for (const [k, v] of slots) if (v !== undefined && typeof v !== 'function') o[k] = v; return o },
     restore(o) { whole = true; for (const [k, v] of Object.entries(o)) slots.set(k, v); state.dirty = true },
     get dirty() { return state.dirty },
+    fresh() { whole = true; state.dirty = true },
+    // For comparing two engines: the tree as words, and an event of the node with that key.
+    plain() { return JSON.stringify(engine.tree, (k, v) => typeof v === 'function' ? 1 : v) },
+    fireAt(k, on, ...args) {
+      const seek = l => { for (const n of l ?? []) { if (n.k === k && n.on?.[on] !== undefined) return n; const m = seek(n.kids) ?? seek(n.runs); if (m) return m } }
+      const f = seek(engine.tree.kids)?.on[on]; (typeof f === 'function' ? f : handlers[f])?.(...args); return state.dirty
+    },
   }
   return engine
 }
