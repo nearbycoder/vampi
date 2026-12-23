@@ -24,8 +24,8 @@ pub enum Msg {
     /// Something typed or pressed in a field that is drawn here. See field.blood.
     Stroke { anchor: str, own: bool, stroke: Stroke }
     Live { name: str, text: str }
-    /// The pause after typing in a live input is over, unless `turn` is stale.
-    Flush { env: str, name: str, turn: u64 }
+    /// A live input may send again.
+    Flush { env: str, name: str }
     /// A sideways scroll moved.
     Slide { anchor: str, to: f32, own: bool }
     /// The bar of a sideways scroll was taken hold of, or with "" let go.
@@ -80,7 +80,8 @@ pub struct Live {
     hot: bool = false
     /// Typed and not yet sent.
     unsent: bool = false
-    turn: u64 = 0
+    /// Sent so lately that more typing waits for a moment.
+    resting: bool = false
     /// Everything sent since the last agreed start. A late screen may still carry one of these.
     past: Vec<str> = []
 }
@@ -323,7 +324,6 @@ priv fn set_action(name: str, value: str) -> std.json.Value {
 
 /// Marks a live input as sent and returns its action.
 priv fn Live.send(mut l: Live) -> std.json.Value {
-    l.turn += 1
     l.unsent = false
     if !l.past.contains(l.text) { l.past.push(l.text.clone()) }
     set_action(l.name, l.text)
@@ -370,7 +370,6 @@ pub fn Model.press(mut s: Model, act: str, own: bool) {
                 l.text = show(x)
                 l.hot = true
                 l.unsent = false
-                l.turn += 1
                 l.past = [l.text.clone()]
             }
         }
@@ -700,6 +699,8 @@ priv fn Model.grow(mut s: Model, i: u64, same: bool) {
         let .Some(value) = n.value else { continue }
         s.sessions[i].keep.hear(n.bind, value)
     }
+    // A shortcut is shown the way this device writes it.
+    for n in mut next.nodes { if n.kind is .Badge && n.sort == "keys" { n.text = chord_words(n.text, s.apple) } }
     if i == s.now { s.over.meet(next, s.sessions[i].screen) }
     next.carry(mut s.sessions[i].screen)
     let kept: Vec<Draft> = []
@@ -764,8 +765,9 @@ pub fn Store.slide(e: Store, anchor: str) -> f32 {
     0.0
 }
 
-/// How long typing must pause before a live input is sent.
-pub const PAUSE_MS: i64 = 120
+/// How long a live input waits before it is sent again. The first key goes at once, so what it finds
+/// is there while someone still types.
+pub const PAUSE_MS: i64 = 80
 priv const BEAT_MS: i64 = 260
 /// How long a dropped line may go unmentioned.
 priv const HUSH_MS: i64 = 3000
@@ -834,20 +836,16 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Refocus { id } => cmds.focus(id)
         .Live { name, text } => {
             let e = s.now
-            let turn: u64 = 0
-            for l in mut s.sessions[e].keep.live { if l.name == name { l.text = text.clone(); l.hot = true; l.unsent = true; l.turn += 1; turn = l.turn } }
-            if turn == 0 {
-                turn = 1
-                s.sessions[e].keep.live.push(Live { name: name.clone(), text: text.clone(), hot: true, unsent: true, turn })
-            }
-            cmds.after(std.time.millis(PAUSE_MS), .Flush { env: s.sessions[e].id.clone(), name: name.clone(), turn })
+            let known = false
+            for l in mut s.sessions[e].keep.live { if l.name == name { l.text = text.clone(); l.hot = true; l.unsent = true; known = true } }
+            if !known { s.sessions[e].keep.live.push(Live { name: name.clone(), text: text.clone(), hot: true, unsent: true }) }
+            s.flush(e, name, mut cmds)
         }
-        .Flush { env, name, turn } => {
-            if s.sessions.len() > 0 && s.sessions[s.now].id == env {
-                let e = s.now
-                let list: buf<std.json.Value> = std.buf.new()
-                for l in mut s.sessions[e].keep.live { if l.name == name && l.turn == turn { list.push(l.send()) } }
-                if list.len() > 0 { s.act(.List { items: move list }) }
+        .Flush { env, name } => {
+            for e in 0..s.sessions.len() {
+                if s.sessions[e].id != env { continue }
+                for l in mut s.sessions[e].keep.live { if l.name == name { l.resting = false } }
+                if e == s.now { s.flush(e, name, mut cmds) }
             }
         }
         .Open { url, tag } => {
@@ -861,6 +859,15 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     }
     s.refresh()
     move cmds
+}
+
+/// Sends what was typed in the live input `name`, unless it has just sent something.
+priv fn Model.flush(mut s: Model, e: u64, name: str, mut cmds: ui.Cmds<Msg>) {
+    let list: buf<std.json.Value> = std.buf.new()
+    for l in mut s.sessions[e].keep.live { if l.name == name && l.unsent && !l.resting { l.resting = true; list.push(l.send()) } }
+    if list.len() == 0 { return }
+    s.act(.List { items: move list })
+    cmds.after(std.time.millis(PAUSE_MS), .Flush { env: s.sessions[e].id.clone(), name: name.clone() })
 }
 
 /// Runs a press, and says for a while that something was copied when it copied.

@@ -194,16 +194,21 @@ test "Enter runs the input's actions with every draft and clears only the ones u
 
 priv fn filter(value: str) -> str { "{\"type\":\"col\",\"key\":\"root\",\"children\":[{\"type\":\"input\",\"key\":\"input0\",\"bind\":\"q\",\"value\":\"$value\"},{\"type\":\"button\",\"key\":\"b\",\"text\":\"Clear\",\"do\":[{\"set\":{\"q\":\"\"}}]},{\"type\":\"button\",\"key\":\"d\",\"text\":\"Go\",\"do\":[{\"go\":\"x\"}]}]}" }
 
-test "a live input is sent once typing pauses, and a late screen never undoes typing" {
+test "a live input sends its first key at once and then not too often, and a late screen never undoes typing" {
     let r = Rig.board(1000.0, filter(""))
     let q = field_id("home live q")
+    r.type_in(q, "x")
+    assert sent(mut r).contains(r#""do":[{"set":{"q":"x"}}]"#)
+    r.input(.Key { key: .Backspace })
+    r.wait(20)
     r.type_in(q, "a")
-    r.wait(60)
+    r.wait(20)
     r.type_in(q, "b")
-    r.wait(60)
     assert sent(mut r) == ""
-    r.wait(130)
+    r.wait(60)
     assert sent(mut r).contains(r#""do":[{"set":{"q":"ab"}}]"#)
+    r.wait(100)
+    assert sent(mut r) == ""
     r.type_in(q, "c")
     r.show(filter(""))
     assert r.sees("abc")
@@ -221,7 +226,10 @@ test "a live input is sent once typing pauses, and a late screen never undoes ty
 
 test "a press sends waiting text first, and setting a live input shows at once" {
     let r = Rig.board(1000.0, filter(""))
-    r.type_in(field_id("home live q"), "blood")
+    // The first word goes at once, and what follows it waits a moment.
+    r.type_in(field_id("home live q"), "bl")
+    let _ = sent(mut r)
+    r.type_in(field_id("home live q"), "ood")
     r.press("Go")
     assert sent(mut r).contains(r#""do":[{"set":{"q":"blood"}},{"go":"x"}]"#)
     r.wait(300)
@@ -608,6 +616,17 @@ test "a wrapping row breaks into lines, and one that must not wrap stays one lin
         }
         assert (last > first) == wrap
     }
+}
+
+test "a chip that does not fit goes to the next line whole" {
+    let chip = r#""wrap":false,"pad":[10,0],"gap":6,"align":"center","do":[{"go":"x"}]"#
+    let r = Rig.board(390.0, "{\"type\":\"row\",\"key\":\"root\",\"wrap\":true,\"children\":[{\"type\":\"row\",\"key\":\"a\",$chip,\"children\":[{\"type\":\"text\",\"key\":\"t\",\"lines\":1,\"text\":\"Card: Agree on launch pricing\"}]},{\"type\":\"row\",\"key\":\"b\",$chip,\"children\":[{\"type\":\"text\",\"key\":\"t\",\"lines\":1,\"text\":\"Column: In progress, second\"}]}]}")
+    let (first, last): (f32, f32) = (0.0, 0.0)
+    for i in 0..r.w.slab.v.decl.len() {
+        if r.text_of(i) == "Card: Agree on launch pricing" { first = r.w.slab.shown.presented[i].y }
+        if r.text_of(i) == "Column: In progress, second" { last = r.w.slab.shown.presented[i].y }
+    }
+    assert last > first + 10.0
 }
 
 test "the activity indicator moves only while it is on screen" {

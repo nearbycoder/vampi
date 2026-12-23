@@ -131,6 +131,12 @@ pub fn all(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error 
     out
 }
 
+/// Every record of `kind` without its `root`, which is nearly all of a view, for a list of them.
+pub fn outlines(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, seq, json_remove(body, '$.root') AS body FROM records WHERE kind = $kind ORDER BY seq".query_as<Row>()?
+    [with_id(r.body, r.id) for r in rows]
+}
+
 /// The last `limit` records of `kind` whose ids start with `parent` and a dot, oldest first. Ids
 /// under a parent end in a padded number, so their order is the order they were added.
 pub fn under(kind: str, parent: str, limit: i64) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
@@ -336,4 +342,32 @@ pub fn history(limit: i64) -> Vec<Change> needs { sql.Db } fails { sql.Error } {
         out.push(move c)
     }
     out
+}
+
+/// The versions `kind/id` has had that still count, newest first.
+pub fn versions(kind: str, id: str, limit: i64) -> Vec<Change> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT rev, kind, id, NULL AS before, '' AS after, author, at_ms FROM journal WHERE kind = $kind AND id = $id AND undone = 0 AND after IS NOT NULL ORDER BY rev DESC LIMIT $limit".query_as<JournalRow>()?
+    let out: Vec<Change> = []
+    for r in rows { out.push(change_of(r)) }
+    out
+}
+
+/// What `kind/id` was after change `rev`.
+pub fn version(kind: str, id: str, rev: i64) -> Option<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let body = sql"SELECT after FROM journal WHERE rev = $rev AND kind = $kind AND id = $id AND after IS NOT NULL".scalar_opt<str>()? ?? return .None
+    (try std.json.Value.parse(body)).ok()
+}
+
+/// A record found by its words.
+pub struct Found { kind: str, id: str, body: std.json.Value }
+
+@derive(sql.Row)
+priv struct FoundRow { kind: str, id: str, body: str }
+
+/// The newest `limit` records of a person's own kinds with `words` somewhere in their stored JSON,
+/// whatever the case of the letters.
+pub fn search(words: str, limit: i64) -> Vec<Found> needs { sql.Db } fails { sql.Error } {
+    let want = like(words)
+    let rows = sql"SELECT kind, id, body FROM records WHERE kind NOT IN ('messages', 'chats', 'asks', 'devices', 'agents', 'bonds', 'views', 'settings', 'feeds', 'crons') AND body LIKE $want ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<FoundRow>()?
+    [Found { kind: r.kind.clone(), id: r.id.clone(), body: std.json.Value.parse(r.body) ?? std.json.Value.Null } for r in rows]
 }

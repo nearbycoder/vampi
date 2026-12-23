@@ -1,4 +1,77 @@
 namespace lair
 
-/// Drawn by the shell: find a view, a chat or an action by typing. Open while `state.palette` is set.
-priv const PALETTE: str = r##"{"title": "Search", "icon": "search", "hidden": true, "root": {"type": "group", "children": []}}"##
+/// Quick search and the list of shortcuts, drawn by the shell. `state.palette` is `open` or `keys`.
+///
+/// The server finds things while someone types and hands them over as `page.found`: views, commands,
+/// sections of settings, chats and records, with "Ask" last. `commands` below is the list it looks
+/// in, and what the shortcuts are read from: `do` runs as if it were a button's, `if` leaves one out,
+/// and `words` are other words to find it by. Give the button itself the same `keys`.
+priv fn palette() -> str { PALETTE.replace("@RESULT@", RESULT) }
+
+priv const PALETTE: str = r##"{"title": "Search", "icon": "search", "hidden": true, "commands": [
+  {"title": "Change this page", "icon": "edit", "keys": "mod+e", "words": "edit prompt ask", "do": [{"set": {"page": "open"}}]},
+  {"title": "New chat", "icon": "plus", "keys": "mod+shift+o", "words": "conversation agent", "do": [{"new_chat": true}, {"set": {"panel": ""}}, {"go": {"when": {"gt": ["{screen.width}", 1099]}, "then": "{view.id}", "else": "chat"}}]},
+  {"title": "Select things on this page", "icon": "grid", "keys": "mod+shift+e", "words": "pick point", "do": [{"set": {"page": "open"}}, {"pick": true}]},
+  {"title": "Undo the last change", "icon": "undo", "words": "revert back", "do": [{"undo": true}]},
+  {"title": "Stop the agent", "icon": "stop", "words": "cancel", "if": {"eq": ["{chat.status}", "running"]}, "do": [{"stop": true}]},
+  {"title": "Page history", "icon": "clock", "words": "versions put back restore", "do": [{"set": {"page_menu": "history"}}]},
+  {"title": "Page options", "icon": "more", "words": "rename icon duplicate hide move delete", "do": [{"set": {"page_menu": "main"}}]},
+  {"title": "Show or hide the chat", "icon": "chat", "keys": "mod+j", "words": "toggle panel", "if": {"all": [{"not": "{screen.narrow}"}, {"ne": ["{view.id}", "chat"]}]},
+   "do": [{"set": {"when": {"gt": ["{screen.width}", 1099]}, "then": {"panel": {"when": "{state.panel}", "then": "", "else": "off"}}, "else": {"panel": "", "drawer": {"when": {"all": ["{state.drawer}", {"not": "{state.panel}"}]}, "then": "", "else": "open"}}}}]},
+  {"title": "Show or hide the sidebar", "icon": "menu", "keys": "mod+b", "words": "toggle navigation collapse", "if": {"not": "{screen.narrow}"}, "do": [{"set": {"side": {"when": {"eq": ["{state.side}", "slim"]}, "then": "open", "else": "slim"}}}]},
+  {"title": "Settings", "icon": "settings", "keys": "mod+,", "words": "preferences", "if": false, "do": [{"go": "settings"}]},
+  {"title": "Search", "icon": "search", "keys": "mod+k", "if": false, "do": [{"set": {"palette": "open"}}]},
+  {"title": "Keyboard shortcuts", "icon": "bolt", "keys": "?", "words": "keys help", "if": {"not": "{screen.narrow}"}, "do": [{"set": {"palette": "keys"}}]}
+ ],
+ "root": {"type": "group", "children": [
+  {"type": "layer", "key": "palette", "if": {"eq": ["{state.palette}", "open"]}, "place": "top", "w": 600, "pad": 0, "gap": 0, "dim": true, "label": "Search", "away": [{"set": {"palette": "", "find": ""}}], "children": [
+    {"type": "row", "key": "k-down", "keys": "down", "do": [{"found": "next"}]},
+    {"type": "row", "key": "k-up", "keys": "up", "do": [{"found": "back"}]},
+    {"type": "row", "key": "k-enter", "keys": "enter", "do": [{"set": {"palette": ""}}, {"found": true}, {"set": {"find": ""}}]},
+    {"type": "row", "key": "field", "w": "fill", "h": 52, "pad": [16, 0], "gap": 12, "align": "center", "wrap": false, "children": [
+      {"type": "icon", "name": "search", "size": 16, "color": "muted"},
+      {"type": "input", "bind": "find", "value": "{state.find}", "w": "fill", "h": 40, "focus": true, "bg": "surface", "border": "surface", "label": "Search", "placeholder": {"when": "{screen.narrow}", "then": "Find or ask", "else": "Find anything, or say what to change"}}
+    ]},
+    {"type": "divider"},
+    {"type": "scroll", "key": "found", "w": "fill", "max_h": {"when": "{screen.narrow}", "then": 288, "else": 400}, "pad": 6, "gap": 0, "children": [
+      {"type": "each", "from": "{page.found}", "as": "r", "where": {"id": {"not": "ask/"}}, "child": @RESULT@}
+    ]},
+    {"type": "divider"},
+    {"type": "col", "key": "ask", "w": "fill", "pad": 6, "gap": 0, "children": [
+      {"type": "each", "from": "{page.found}", "as": "r", "where": {"id": "ask/"}, "child": @RESULT@}
+    ]}
+  ]},
+
+  {"type": "layer", "key": "shortcuts", "if": {"eq": ["{state.palette}", "keys"]}, "place": "center", "w": 420, "pad": [20, 18], "gap": 4, "dim": true, "label": "Keyboard shortcuts", "away": [{"set": {"palette": ""}}], "let": {"me": {"first": "views", "where": {"id": "palette"}}}, "children": [
+    {"type": "row", "w": "fill", "h": 32, "gap": 8, "align": "center", "wrap": false, "children": [
+      {"type": "text", "w": "fill", "text": "Keyboard shortcuts", "size": "lg", "weight": "medium"},
+      {"type": "button", "kind": "quiet", "h": 28, "icon": "close", "text": "", "label": "Close", "do": [{"set": {"palette": ""}}]}
+    ]},
+    {"type": "each", "from": "{me.commands}", "as": "c", "where": {"keys": {"not": ""}}, "child":
+      {"type": "row", "w": "fill", "h": 32, "gap": 8, "align": "center", "wrap": false, "children": [
+        {"type": "text", "w": "fill", "text": "{c.title}", "color": "text/80"},
+        {"type": "badge", "tone": "keys", "text": "{c.keys}"}
+      ]}
+    },
+    {"type": "row", "key": "esc", "w": "fill", "h": 32, "gap": 8, "align": "center", "wrap": false, "children": [
+      {"type": "text", "w": "fill", "text": "Close what is on top", "color": "text/80"},
+      {"type": "badge", "tone": "keys", "text": "escape"}
+    ]},
+    {"type": "row", "key": "esc3", "w": "fill", "h": 32, "gap": 8, "align": "center", "wrap": false, "children": [
+      {"type": "text", "w": "fill", "text": "Safe mode, if the screen breaks", "color": "text/80"},
+      {"type": "text", "text": "three times", "size": "sm", "color": "muted"},
+      {"type": "badge", "tone": "keys", "text": "escape"}
+    ]}
+  ]}
+ ]}
+}"##
+
+/// One thing found. Asking stays in sight below the others, however many there are.
+priv const RESULT: str = r##"{"type": "row", "w": "fill", "h": {"when": "{screen.narrow}", "then": 48, "else": 40}, "pad": [10, 0], "gap": 12, "radius": 6, "align": "center", "wrap": false, "bg": {"when": "{r.on}", "then": "raised", "else": "surface"},
+ "do": [{"set": {"palette": ""}}, {"found": "{r.id}"}, {"set": {"find": ""}}], "children": [
+  {"type": "icon", "name": "{r.icon}", "size": 16, "color": {"when": "{r.on}", "then": "text", "else": "muted"}},
+  {"type": "text", "key": "title", "w": "fill", "lines": 1, "text": "{r.title}"},
+  {"type": "text", "key": "detail", "if": {"all": ["{r.detail}", {"not": "{screen.narrow}"}]}, "lines": 1, "text": "{r.detail}", "size": "sm", "color": "muted"},
+  {"type": "text", "key": "kind", "if": "{r.kind}", "text": "{r.kind}", "size": "xs", "color": "muted/80"},
+  {"type": "badge", "key": "keys", "if": {"all": ["{r.keys}", {"not": "{screen.narrow}"}]}, "tone": "keys", "text": "{r.keys}"}
+]}"##

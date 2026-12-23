@@ -63,11 +63,13 @@ priv fn span(s: str, params: [sql.Val], reads: bool) -> (Span, bool) {
     if s == "SELECT value FROM meta WHERE name = ?" { return (one_name(META, first), false) }
     if s == "DELETE FROM meta WHERE name = ?" || s.starts_with("INSERT INTO meta(name, value) VALUES(?, ?)") { return (one_name(META, first), true) }
     if s == "SELECT id, seq, body FROM records WHERE kind = ? ORDER BY seq" { return (Span { kind: first }, false) }
+    if s == "SELECT id, seq, json_remove(body, '$$.root') AS body FROM records WHERE kind = ? ORDER BY seq" { return (Span { kind: first }, false) }
     if s == "SELECT id, seq, body FROM records WHERE kind = ? AND id >= ? AND id < ? ORDER BY id DESC LIMIT ?" { return (Span { kind: first, from: word(params, 1), to: word(params, 2) }, false) }
     if s == "SELECT body FROM records WHERE kind = ? AND id = ?" { return (one_name(first, word(params, 1)), false) }
     if s.starts_with("SELECT id, seq, body FROM records WHERE kind = ? AND body NOT LIKE ? ") { return (Span { kind: first }, false) }
     if s.starts_with("SELECT name AS id, 0 AS seq, value AS body FROM meta WHERE ") { return (Span { kind: META }, false) }
     if s.starts_with("INSERT INTO journal(") || s.starts_with("UPDATE journal ") { return (Span { kind: JOURNAL }, true) }
+    if s.starts_with("SELECT rev, kind, id, NULL AS before, ") || s.starts_with("SELECT after FROM journal WHERE ") { return (Span { kind: JOURNAL }, false) }
     if s.starts_with("SELECT rev, kind, id, before, after, author, at_ms FROM journal ") { return (Span { kind: JOURNAL }, false) }
     (Span {}, !reads)
 }
@@ -81,6 +83,15 @@ priv fn note(notes: std.sync.Mutex<Notes>, s: Span, wrote: bool) {
         add(mut n.stirred, s.clone())
         n.kept.retain { k => !k.spans.any { x => x.meets(s) } }
     }
+}
+
+/// For someone who looks once: nothing is noted or kept.
+pub layer crypt.Unwatched: Watch {
+    fn look() {}
+    fn seen() -> Vec<Span> { [Span {}] }
+    fn stirred() -> Vec<Span> { [Span {}] }
+    fn recall(_name: str) -> Option<Vec<std.json.Value>> { .None }
+    fn keep(_name: str, _list: Vec<std.json.Value>) {}
 }
 
 pub layer crypt.Watched: sql.Db, Watch needs { sql.Db } {
