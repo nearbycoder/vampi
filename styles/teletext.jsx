@@ -6,7 +6,7 @@ import { ago, clock } from 'kit/words'
 export const style = {
   title: 'Teletext', about: 'Eight pure colours on black, and a number for every page', dark: true, tags: ['dark', 'computer', 'loud', 'colourful'],
   colors: { bg: '#000000', surface: '#0a0a14', raised: '#1c1c30', line: '#3a3a5c', text: '#ffffff', muted: '#a9b4c8', accent: '#ffff00', onAccent: '#000000', good: '#00ff66', warn: '#ffff00', bad: '#ff7a7a' },
-  fonts: { body: 'terminal', title: 'terminal' }, sizes: { xs: 17, sm: 19, md: 21, lg: 26, xl: 32, title: 48, hero: 76 }, weights: { title: 400, label: 400 },
+  fonts: { body: 'terminal', title: 'terminal' }, sizes: { xs: 16, sm: 19, md: 21, lg: 26, xl: 32, title: 48, hero: 76 }, weights: { title: 400, label: 400 },
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 36, touch: 46, pad: 14 }, card: { bg: 'surface', border: 'surface', pad: 16, shadow: null },
   chart: ['#00ffff', '#ffff00', '#ff00ff', '#00ff66', '#ff5a5a', '#ffffff'], motion: 'none',
 }

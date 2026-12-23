@@ -3,9 +3,9 @@ import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from
 import { Button as Key, Input as Line } from 'kit/controls'
 
 export const style = {
-  title: 'Op art', about: 'Black and white stripes, rings and waves that seem to move', dark: false, tags: ['light', 'computer', 'geometric', 'loud'],
+  title: 'Op art', about: 'Black and white stripes, rings and waves that seem to move', dark: false, tags: ['light', 'geometric', 'loud', 'minimal'],
   colors: { bg: '#ffffff', surface: '#ffffff', raised: '#ebebeb', line: '#000000', text: '#000000', muted: '#525252', accent: '#000000', onAccent: '#ffffff', good: '#006b3a', warn: '#8a4b00', bad: '#ad0015' },
-  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 14, md: 15, lg: 20, xl: 22, title: 52, hero: 88 }, weights: { title: 800, label: 700 },
+  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 14, md: 15, lg: 20, xl: 22, title: 46, hero: 88 }, weights: { title: 800, label: 700 },
   radius: { control: 99, card: 0, pill: 99 }, control: { h: 40, touch: 48, pad: 20 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 3,
   shadow: { card: null, pop: { x: 8, y: 8, blur: 0, color: '#000000' } }, chart: ['#000000', '#8c8c8c', '#c9c9c9', '#4a4a4a', '#e2e2e2', '#6e6e6e'],
 }

@@ -5,7 +5,7 @@ import { Button as Key, Input as Line } from 'kit/controls'
 export const style = {
   title: 'Star atlas', about: 'Midnight blue, cream type and thin circles', dark: true, tags: ['dark', 'cold', 'science', 'elegant'],
   colors: { bg: '#0b1233', surface: '#111b45', raised: '#1c2859', line: '#3a4780', text: '#f3ebd6', muted: '#aab0d0', accent: '#eccb82', onAccent: '#141a3c', good: '#8fd0b0', warn: '#f0bb66', bad: '#ff9b8f' },
-  fonts: { body: 'serif', title: 'didone' }, sizes: { xs: 12, sm: 14, md: 16, lg: 20, xl: 26, title: 40, hero: 68 }, weights: { title: 500, label: 500 },
+  fonts: { body: 'serif', title: 'didone' }, sizes: { xs: 12, sm: 13, md: 15, lg: 20, xl: 26, title: 40, hero: 68 }, weights: { title: 500, label: 500 },
   radius: { control: 99, card: 6, pill: 99 }, control: { h: 36, touch: 46, pad: 18 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null },
   chart: ['accent', '#8fb7ff', '#ff9b8f', '#8fd0b0', '#c7a6ff', '#f3ebd6'],
 }

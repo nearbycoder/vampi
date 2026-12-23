@@ -1,5 +1,6 @@
 // A woven sett in bottle green and navy, with a stitched label for the words and brass for what is chosen.
 import { Input as Line } from 'kit/controls'
+import { Sidebar as Side, Rail as Thin, PhoneTabs as Feet } from 'screens/shell'
 import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from 'screens/home'
 
 export const style = {
@@ -9,6 +10,10 @@ export const style = {
   radius: { control: 5, card: 5, pill: 99 }, control: { h: 37, touch: 47, pad: 17 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null },
   chart: ['accent', '#5f8fc4', '#c8453e', '#6fae7d', '#f3ecd9', '#8c7ab8'],
 }
+const SIDE = { dark: true, colors: { bg: '#5a1620', surface: '#62212a', raised: '#6b2c33', line: '#8c5859', text: '#fff2de', muted: '#dbc2b4', accent: '#ffce6b', onAccent: '#2a0a0f', good: '#8fe0b0', warn: '#ffd58a', bad: '#ffb4a8' } }
+export function Sidebar(p) { return <Styled with={SIDE}><Col w={p.w} h="fill" gap={0} bg="bg" color="text"><Side {...p} /></Col></Styled> }
+export function Rail(p) { return <Styled with={SIDE}><Col w={56} h="fill" gap={0} bg="bg" color="text"><Thin {...p} /></Col></Styled> }
+export function PhoneTabs(p) { return <Styled with={SIDE}><Feet {...p} /></Styled> }
 // The same threads across and down. Each setting is [colour, from, width] in a repeat of 120.
 const SETTS = [[['#1b3b6b', 0, 44], ['#0b1512', 44, 8], ['#1f5a43', 60, 40], ['#c43a32', 78, 4], ['#e0b04a', 28, 2]], [['#6b1f2a', 0, 40], ['#12203f', 48, 30], ['#e8dcc0', 84, 3], ['#1f5a43', 92, 18]], [['#2c3f86', 0, 30], ['#5f7f3a', 36, 26], ['#e0b04a', 70, 3], ['#0b1512', 80, 30]], [['#8a4a1c', 0, 34], ['#1b3b6b', 42, 24], ['#e8dcc0', 74, 3], ['#3a1c14', 86, 22]], [['#1f5a43', 0, 46], ['#5a2a66', 54, 26], ['#c43a32', 90, 4]], [['#25656b', 0, 34], ['#3a1c2a', 42, 28], ['#e0b04a', 78, 3], ['#1b3b6b', 88, 22]]]
 const Cloth = ({ w, h, sett = 0, k = 1 }) => { const n = 120 * k, rows = (size, line) => Array.from({ length: Math.ceil(size / n) }, (_, i) => line(i * n)).join(''); return <Draw w={w} h={h} bg="#17302a">{SETTS[sett].map(([c, at, wide]) => <Fragment key={c + at}><Path d={rows(w, x => `M${x + at * k} 0h${wide * k}v${h}h${-wide * k}z`)} fill={c} opacity={0.72} /><Path d={rows(h, y => `M0 ${y + at * k}h${w}v${wide * k}h${-w}z`)} fill={c} opacity={0.62} /></Fragment>)}</Draw> }

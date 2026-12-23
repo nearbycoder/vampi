@@ -1,4 +1,5 @@
 // Made for speed: volt on near black, leaning condensed capitals, slashes.
+import { Sidebar as Side, Rail as Thin, PhoneTabs as Feet } from 'screens/shell'
 import { useHome, AskBox, SetUp, NowList, RecentChats, Start } from 'screens/home'
 import { Button as Key } from 'kit/controls'
 import { ago } from 'kit/words'
@@ -10,6 +11,10 @@ export const style = {
   radius: { control: 2, card: 2, pill: 2 }, control: { h: 40, touch: 48, pad: 20 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: null },
   chart: ['accent', '#f6f9ec', '#7a8f3a', '#5fd1ff', '#ff8a78', '#a9b196'],
 }
+const SIDE = { dark: false, colors: { bg: '#d4f53c', surface: '#caea3a', raised: '#c1df37', line: '#99b22d', text: '#11140a', muted: '#3c4615', accent: '#11140a', onAccent: '#d4f53c', good: '#1d6541', warn: '#7a4d08', bad: '#9c2418' } }
+export function Sidebar(p) { return <Styled with={SIDE}><Col w={p.w} h="fill" gap={0} bg="bg" color="text"><Side {...p} /></Col></Styled> }
+export function Rail(p) { return <Styled with={SIDE}><Col w={56} h="fill" gap={0} bg="bg" color="text"><Thin {...p} /></Col></Styled> }
+export function PhoneTabs(p) { return <Styled with={SIDE}><Feet {...p} /></Styled> }
 const slash = (x, y, w, h, lean = 0.36) => `M${x + h * lean} ${y}h${w}l${-h * lean} ${h}h${-w}z`
 export function Button({ kind = 'plain', ...p }) { return <Key kind={kind} {...(kind === 'plain' && !p.off ? { bg: 'raised', border: 'raised', hover: { bg: 'accent', color: 'onAccent' } } : {})} {...p} /> }
 export function SidebarRow({ icon, title, on, end, onPress, tone, label, about }) { return <Row w="fill" minH={30} gap={10} pad={[0, about ? 5 : 0]} hover={on ? undefined : { bg: 'surface' }} label={label ?? title} onPress={onPress}><Draw w={12} h={22}><Path d={slash(0, 0, 4, 22)} fill={on ? 'accent' : 'accent/0'} /></Draw>{icon && <Icon name={icon} size={16} color={on ? 'accent' : 'muted'} />}<Col grow gap={0}><Text lines={1} size="sm" italic={on} weight={on ? 700 : 500} color={on ? 'accent' : tone ?? 'text'}>{title}</Text>{about && <Text size="xs" lines={1} color="muted">{about}</Text>}</Col>{end}</Row> }

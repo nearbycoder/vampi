@@ -1,4 +1,5 @@
 // A printed comic: black outlines, flat inks, dots for the shades, and what is asked for goes in a speech balloon.
+import { Sidebar as Side, Rail as Thin, PhoneTabs as Feet } from 'screens/shell'
 import { useHome, AskBox as Box, SetUp, NowList, RecentChats, Start } from 'screens/home'
 import { Button as Key, Input as Line } from 'kit/controls'
 
@@ -9,6 +10,10 @@ export const style = {
   radius: { control: 8, card: 2, pill: 99 }, control: { h: 40, touch: 48, pad: 17 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 3,
   shadow: { card: null, pop: { x: 7, y: 7, blur: 0, color: '#111111' } }, chart: ['#d8202a', '#1b6fd0', '#f7c600', '#14a05a', '#8a3fb5', '#111111'],
 }
+const SIDE = { dark: false, colors: { bg: '#ffd400', surface: '#f3ca01', raised: '#e7c102', line: '#b89905', text: '#111111', muted: '#453c0d', accent: '#111111', onAccent: '#ffd400', good: '#195939', warn: '#6c4408', bad: '#932217' } }
+export function Sidebar(p) { return <Styled with={SIDE}><Col w={p.w} h="fill" gap={0} bg="bg" color="text"><Side {...p} /></Col></Styled> }
+export function Rail(p) { return <Styled with={SIDE}><Col w={56} h="fill" gap={0} bg="bg" color="text"><Thin {...p} /></Col></Styled> }
+export function PhoneTabs(p) { return <Styled with={SIDE}><Feet {...p} /></Styled> }
 const INKS = [['#ffd400', '#ff9d00'], ['#46b8f0', '#1b83d6'], ['#ff7d6b', '#e0343c'], ['#7fd67a', '#3cab53'], ['#c79bf0', '#9660d2'], ['#ffb03b', '#f07c1a']]
 // Dots that grow towards one side, as shades were printed.
 const Dots = ({ w, h, color, gap = 13 }) => <Draw w={w} h={h}>{[0, 1, 2, 3].map(k => <Path key={k} d={Array.from({ length: Math.ceil(h / gap) + 1 }, (_, j) => Math.floor(j / (h / gap) * 4) === k ? Array.from({ length: Math.ceil(w / gap) + 1 }, (_, i) => `M${i * gap + (j % 2) * gap / 2} ${j * gap}h.01`).join('') : '').join('')} stroke={color} strokeW={2 + k * 2.6} />)}</Draw>

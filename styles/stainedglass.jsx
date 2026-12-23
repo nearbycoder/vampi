@@ -1,5 +1,6 @@
 // Jewel colours between black lead: a rose window over the page, and a pane for each thing.
 import { Input as Line } from 'kit/controls'
+import { Sidebar as Side, Rail as Thin, PhoneTabs as Feet } from 'screens/shell'
 import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from 'screens/home'
 
 export const style = {
@@ -9,6 +10,10 @@ export const style = {
   radius: { control: 3, card: 3, pill: 3 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 2,
   chart: ['#e9ab35', '#c93a3a', '#2f6fd0', '#2f9a63', '#8b4fc0', '#e2743a'],
 }
+const SIDE = { dark: true, colors: { bg: '#17306e', surface: '#233a74', raised: '#2e4479', line: '#5d6b90', text: '#fff6e0', muted: '#cccac7', accent: '#ffcf5a', onAccent: '#1a1405', good: '#8fe0b0', warn: '#ffd58a', bad: '#ffb4a8' } }
+export function Sidebar(p) { return <Styled with={SIDE}><Col w={p.w} h="fill" gap={0} bg="bg" color="text"><Side {...p} /></Col></Styled> }
+export function Rail(p) { return <Styled with={SIDE}><Col w={56} h="fill" gap={0} bg="bg" color="text"><Thin {...p} /></Col></Styled> }
+export function PhoneTabs(p) { return <Styled with={SIDE}><Feet {...p} /></Styled> }
 const GLASS = [['#a3202b', '#7a1420'], ['#1f56ad', '#143b80'], ['#1f7a4d', '#125534'], ['#71369c', '#4f2273'], ['#a84f12', '#803808'], ['#0f6f7d', '#094f5b']], LEAD = '#080605'
 const pane = i => ({ from: GLASS[i % 6][0], to: GLASS[i % 6][1], angle: 150 })
 // Half a rose window: petals in three rings, each a path with its colour.

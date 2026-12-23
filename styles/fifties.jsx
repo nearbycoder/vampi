@@ -1,4 +1,5 @@
 // The atomic age: boomerangs, kidney tables and starbursts in mint, coral and mustard, with a script for the sign.
+import { Sidebar as Side, Rail as Thin, PhoneTabs as Feet } from 'screens/shell'
 import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from 'screens/home'
 import { Button as Key, Input as Line } from 'kit/controls'
 
@@ -9,6 +10,10 @@ export const style = {
   radius: { control: 14, card: 18, pill: 99 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 1.5,
   chart: ['#d4543c', '#6fb7a5', '#e3a62f', '#24312f', '#9ab56a', '#e79a83'],
 }
+const SIDE = { dark: false, colors: { bg: '#8ccbbc', surface: '#86c3b5', raised: '#80bcae', line: '#689d91', text: '#13302c', muted: '#284843', accent: '#13302c', onAccent: '#f4fbf8', good: '#164a30', warn: '#5a3808', bad: '#7a1c14' } }
+export function Sidebar(p) { return <Styled with={SIDE}><Col w={p.w} h="fill" gap={0} bg="bg" color="text"><Side {...p} /></Col></Styled> }
+export function Rail(p) { return <Styled with={SIDE}><Col w={56} h="fill" gap={0} bg="bg" color="text"><Thin {...p} /></Col></Styled> }
+export function PhoneTabs(p) { return <Styled with={SIDE}><Feet {...p} /></Styled> }
 const INKS = ['#8ccbb9', '#ee8a72', '#f0bd4c', '#a9c686', '#8fbcd0', '#e9a7a0']
 // Three soft shapes that fill a square of 100, and a star of thin rays with a ball at every end.
 const SOFT = ['M12 38C18 10 58 6 80 20S96 66 74 82S40 74 34 88S4 70 12 38Z', 'M8 24C30 4 50 34 70 22S98 34 90 60S60 92 42 78S-6 60 8 24Z', 'M20 12C46 -2 92 14 92 46S66 96 38 92S28 66 16 58S2 24 20 12Z']
