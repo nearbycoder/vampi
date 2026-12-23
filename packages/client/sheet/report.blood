@@ -31,6 +31,7 @@ pub fn Sheet.fields(s: Sheet) -> str {
         if n.off { put(mut out, ",\"off\":true") }
         if n.on.enter >= 0 { put(mut out, ",\"enter\":true") }
         if s.own_field(n) { put(mut out, ",\"own\":true") }
+        if n.own is .Given { put(mut out, ",\"mine\":true") }
         s.tree.field(mut out, "type", n.sort); s.tree.field(mut out, "value", n.value); s.tree.field(mut out, "hint", n.hint); s.tree.field(mut out, "label", n.label)
         out.push('}')
     }
@@ -39,7 +40,7 @@ pub fn Sheet.fields(s: Sheet) -> str {
 }
 
 /// The words in node `i`, for one that has no name of its own.
-priv fn Sheet.words_in(s: Sheet, i: u64) -> Vec<u8> {
+fn Sheet.words_in(s: Sheet, i: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     for j in i..s.tree.nodes[i].end.to_u64() {
         let n = s.tree.nodes[j]
@@ -50,10 +51,18 @@ priv fn Sheet.words_in(s: Sheet, i: u64) -> Vec<u8> {
     out
 }
 
-/// What a screen reader finds, in the order it is read: buttons by their name, and the texts between
-/// them. Where a layer takes everything, only what is in it.
-pub fn Sheet.marks(s: Sheet) -> str {
-    let out: Vec<u8> = ['[']
+/// What a screen reader is told of node `i`.
+fn Sheet.name_of(s: Sheet, i: u64) -> Vec<u8> {
+    let n = s.tree.nodes[i]
+    if n.label.len == 0 && n.kind != .Entry { let w = s.words_in(i); if w.len() > 0 { return w } }
+    let out: Vec<u8> = []
+    out.push_bytes(s.tree.text_of(if n.label.len > 0 { n.label } else if n.kind is .Entry && n.hint.len > 0 { n.hint } else { n.tip }))
+    out
+}
+/// What a screen reader finds, in the order it is read, and whether it can be pressed: controls, and the texts
+/// between them. Where a layer takes everything, only what is in it.
+pub fn Sheet.readings(s: Sheet) -> Vec<(u32, bool)> {
+    let out: Vec<(u32, bool)> = []
     let stops = s.stops()
     let from: u64 = 0
     let to = s.tree.nodes.len()
@@ -64,21 +73,29 @@ pub fn Sheet.marks(s: Sheet) -> str {
         while q < stops.len() && stops[q].to_u64() < i { q += 1 }
         let n = s.tree.nodes[i]
         let stop = q < stops.len() && stops[q].to_u64() == i
-        let named = n.label.len > 0
-        if !stop && n.kind != .Text && !(named && n.kind is .Draw | .Image | .Icon) { i += 1; continue }
+        if !stop && n.kind != .Text && !(n.label.len > 0 && n.kind is .Draw | .Image | .Icon) { i += 1; continue }
         if n.kind is .Text && n.text.len == 0 && n.end.to_u64() == i + 1 { i += 1; continue }
-        // A field is a control of the page itself.
-        if n.kind is .Entry { i += 1; continue }
+        out.push((i.to_u32(), stop))
+        // What is in a button is said by its name. Buttons inside it are still found.
+        let next = if q + 1 < stops.len() { stops[q + 1].to_u64() } else { to }
+        i = if stop && next >= n.end.to_u64() { n.end.to_u64() } else { i + 1 }
+    }
+    out
+}
+/// The same for a host that makes its own nodes of them. It has the fields already.
+pub fn Sheet.marks(s: Sheet) -> str {
+    let out: Vec<u8> = ['[']
+    for (at, stop) in s.readings() {
+        let i = at.to_u64()
+        let n = s.tree.nodes[i]
+        if n.kind is .Entry { continue }
         if out.len() > 1 { out.push(',') }
         put(mut out, "{\"i\":$i,\"role\":\"${if stop { "button" } else if n.kind is .Text { "text" } else { "img" }}\",\"name\":")
-        if named { quoted(mut out, s.tree.text_of(n.label)) } else { let w = s.words_in(i); quoted(mut out, if w.len() == 0 && n.tip.len > 0 { s.tree.text_of(n.tip) } else { w.view_of() }) }
+        quoted(mut out, s.name_of(i).view_of())
         boxed(mut out, s.where_is(i))
         if stop && n.key == s.focus { put(mut out, ",\"focus\":true") }
         if n.kind is .Trusted { put(mut out, ",\"trusted\":true") }
         out.push('}')
-        // What is in a button is said by its name. Buttons inside it are still found.
-        let next = if q + 1 < stops.len() { stops[q + 1].to_u64() } else { to }
-        i = if stop && next >= n.end.to_u64() { n.end.to_u64() } else { i + 1 }
     }
     out.push(']')
     done(out)

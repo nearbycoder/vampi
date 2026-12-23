@@ -1,0 +1,204 @@
+/// The square code a phone reads, for pairing: bytes, with a quarter of it spare (level M), up to 213 of them.
+namespace vampi_client.sheet
+
+/// For each size: spare bytes of a block, how many blocks there are and how long each is, then the blocks one longer.
+priv const SIZES: [[u32; 4]; 10] = [[10, 1, 16, 0], [16, 1, 28, 0], [26, 1, 44, 0], [18, 2, 32, 0], [24, 2, 43, 0], [16, 4, 27, 0], [18, 4, 31, 0], [22, 2, 38, 2], [22, 3, 36, 2], [26, 4, 43, 1]]
+/// Where the middles of the small squares are, besides 6.
+priv const MARKS: [[i32; 2]; 10] = [[0, 0], [18, 0], [22, 0], [26, 0], [30, 0], [34, 0], [22, 38], [24, 42], [26, 46], [28, 50]]
+
+pub struct Code { side: i32 = 0, dark: Vec<bool> = [], priv set: Vec<bool> = [] }
+pub fn Code.at(c: Code, x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < c.side && y < c.side && c.dark[(y * c.side + x).to_u64()] }
+priv fn Code.put(mut c: Code, x: i32, y: i32, on: bool) {
+    if x < 0 || y < 0 || x >= c.side || y >= c.side { return }
+    let i = (y * c.side + x).to_u64()
+    c.dark[i] = on
+    c.set[i] = true
+}
+
+/// The code of some bytes, or nothing when they are too many.
+pub fn Code.of(data: [u8]) -> Option<Code> {
+    let v: u64 = 1
+    loop {
+        if v > 10 { return .None }
+        let s = SIZES[v - 1]
+        let room = (s[1] * s[2] + s[3] * (s[2] + 1)).to_u64()
+        if data.len() + (if v < 10 { 2 } else { 3 }) <= room { break }
+        v += 1
+    }
+    let words = words_of(data, v)
+    let side = 17 + 4 * v.to_i32()
+    let blank = Code { side }
+    for _ in 0..(side * side).to_u64() { blank.dark.push(false); blank.set.push(false) }
+    blank.frame(v)
+    blank.fill(words.view_of())
+    // Of the eight ways to break up plain areas, the one that leaves the fewest.
+    let best = blank.masked(0)
+    let least = best.plainness()
+    for m in 1u32..8 { let c = blank.masked(m); let p = c.plainness(); if p < least { least = p; best = move c } }
+    .Some(best)
+}
+
+/// The bytes with their length, padded, cut in blocks with spare bytes behind, and dealt out in turn.
+priv fn words_of(data: [u8], v: u64) -> Vec<u8> {
+    let s = SIZES[v - 1]
+    let room = (s[1] * s[2] + s[3] * (s[2] + 1)).to_u64()
+    let half: Vec<u8> = [4]
+    let n = data.len()
+    if v >= 10 { half.push((n >> 12).to_u8()); half.push(((n >> 8) & 15).to_u8()) }
+    half.push(((n >> 4) & 15).to_u8()); half.push((n & 15).to_u8())
+    for b in data { half.push(b >> 4); half.push(b & 15) }
+    half.push(0)
+    if half.len() % 2 == 1 { half.push(0) }
+    let all: Vec<u8> = []
+    for i in 0..half.len() / 2 { if all.len() < room { all.push((half[i * 2] << 4) | half[i * 2 + 1]) } }
+    let pad: u8 = 0xEC
+    while all.len() < room { all.push(pad); pad = pad ^ 0xFD }
+    let blocks = (s[1] + s[3]).to_u64()
+    let short = s[2].to_u64()
+    let spare = s[0].to_u64()
+    let step = divisor(spare)
+    let out: Vec<u8> = []
+    for i in 0..short + 1 {
+        for b in 0..blocks {
+            let long = b >= s[1].to_u64()
+            if i == short && !long { continue }
+            out.push(all[start_of(b, s[1].to_u64(), short) + i])
+        }
+    }
+    let rests: Vec<u8> = []
+    for b in 0..blocks {
+        let from = start_of(b, s[1].to_u64(), short)
+        let r = rest_of(all.view_of()[from..from + short + (if b >= s[1].to_u64() { 1 } else { 0 })], step.view_of())
+        rests.push_bytes(r.view_of())
+    }
+    for i in 0..spare { for b in 0..blocks { out.push(rests[b * spare + i]) } }
+    out
+}
+priv fn start_of(b: u64, plain: u64, short: u64) -> u64 { b * short + (if b > plain { b - plain } else { 0 }) }
+
+/// Products in the field of 256 that the spare bytes are made in.
+priv fn times(a: u8, b: u8) -> u8 {
+    let out: u32 = 0
+    let x = a.to_u32()
+    for q in 0..8 {
+        if ((b.to_u32() >> q.to_u32()) & 1) == 1 { out = out ^ x }
+        x = x << 1
+        if x > 255 { x = x ^ 0x11D }
+    }
+    out.to_u8()
+}
+priv fn divisor(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(if i == n - 1 { 1 } else { 0 }) }
+    let root: u8 = 1
+    for _ in 0..n {
+        for j in 0..n { out[j] = times(out[j], root) ^ (if j + 1 < n { out[j + 1] } else { 0 }) }
+        root = times(root, 2)
+    }
+    out
+}
+priv fn rest_of(data: [u8], step: [u8]) -> Vec<u8> {
+    let n = step.len()
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(0) }
+    for b in data {
+        let by = b ^ out[0]
+        for j in 0..n { out[j] = (if j + 1 < n { out[j + 1] } else { 0 }) ^ times(step[j], by) }
+    }
+    out
+}
+
+/// What every code of a size has, and room for what says how it is masked.
+priv fn Code.frame(mut c: Code, v: u64) {
+    let n = c.side
+    for i in 0..n { c.put(6, i, i % 2 == 0); c.put(i, 6, i % 2 == 0) }
+    for q in 0i32..3 {
+        let (ex, ey) = (if q == 1 { n - 4 } else { 3 }, if q == 2 { n - 4 } else { 3 })
+        for y in -4i32..5 { for x in -4i32..5 { let far = std.num.max<i32>(x.abs(), y.abs()); c.put(ex + x, ey + y, far != 2 && far != 4) } }
+    }
+    let m = MARKS[v - 1]
+    let at: [i32; 3] = [6, m[0], m[1]]
+    for a in 0..3 { for b in 0..3 {
+        let (x, y) = (at[a], at[b])
+        if x == 0 || y == 0 { continue }
+        let last = if m[1] > 0 { m[1] } else { m[0] }
+        if (x == 6 && y == 6) || (x == 6 && y == last) || (x == last && y == 6) { continue }
+        for dy in -2i32..3 { for dx in -2i32..3 { c.put(x + dx, y + dy, std.num.max<i32>(dx.abs(), dy.abs()) != 1) } }
+    } }
+    c.told(0)
+    if v >= 7 {
+        let rest = v.to_u32()
+        for _ in 0..12 { rest = (rest << 1) ^ ((rest >> 11) * 0x1F25) }
+        let bits = (v.to_u32() << 12) | rest
+        for i in 0i32..18 {
+            let on = ((bits >> i.to_u32()) & 1) == 1
+            let (a, b) = (n - 11 + i % 3, i / 3)
+            c.put(a, b, on); c.put(b, a, on)
+        }
+    }
+}
+/// Says how it is masked, twice.
+priv fn Code.told(mut c: Code, mask: u32) {
+    let n = c.side
+    let rest = mask
+    for _ in 0..10 { rest = (rest << 1) ^ ((rest >> 9) * 0x537) }
+    let bits = ((mask << 10) | rest) ^ 0x5412
+    for i in 0i32..15 {
+        let on = ((bits >> i.to_u32()) & 1) == 1
+        if i < 6 { c.put(8, i, on) } else if i < 8 { c.put(8, i + 1, on) } else if i == 8 { c.put(7, 8, on) } else { c.put(14 - i, 8, on) }
+        if i < 8 { c.put(n - 1 - i, 8, on) } else { c.put(8, n - 15 + i, on) }
+    }
+    c.put(8, n - 8, true)
+}
+/// Winds the bits up and down through what is free, two columns at a time from the right.
+priv fn Code.fill(mut c: Code, words: [u8]) {
+    let n = c.side
+    let i: u64 = 0
+    let right = n - 1
+    while right >= 1 {
+        if right == 6 { right = 5 }
+        for q in 0..n {
+            for j in 0..2 {
+                let x = right - j.to_i32()
+                let y = if ((right + 1) & 2) == 0 { n - 1 - q } else { q }
+                let at = (y * n + x).to_u64()
+                if c.set[at] { continue }
+                c.dark[at] = i < words.len() * 8 && ((words[i / 8].to_u32() >> (7 - i % 8).to_u32()) & 1) == 1
+                i += 1
+            }
+        }
+        right -= 2
+    }
+}
+priv fn Code.masked(c: Code, m: u32) -> Code {
+    let out = Code { side: c.side, dark: c.dark.clone(), set: c.set.clone() }
+    let n = c.side
+    for y in 0..n { for x in 0..n {
+        let at = (y * n + x).to_u64()
+        if c.set[at] { continue }
+        let on = match m { 0 => (x + y) % 2 == 0, 1 => y % 2 == 0, 2 => x % 3 == 0, 3 => (x + y) % 3 == 0, 4 => (x / 3 + y / 2) % 2 == 0, 5 => x * y % 2 + x * y % 3 == 0, 6 => (x * y % 2 + x * y % 3) % 2 == 0, _ => ((x + y) % 2 + x * y % 3) % 2 == 0 }
+        if on { out.dark[at] = !out.dark[at] }
+    } }
+    out.told(m)
+    out
+}
+/// How much of it is hard to read: long lines and squares of one colour, and too much of one.
+priv fn Code.plainness(c: Code) -> i32 {
+    let n = c.side
+    let sum: i32 = 0
+    let dark: i32 = 0
+    for turn in 0..2 { for a in 0..n {
+        let run: i32 = 0
+        let last = false
+        for b in 0..n {
+            let on = if turn == 0 { c.at(b, a) } else { c.at(a, b) }
+            if b > 0 && on == last { run += 1; if run == 5 { sum += 3 } else if run > 5 { sum += 1 } } else { run = 1; last = on }
+        }
+    } }
+    for y in 0..n { for x in 0..n {
+        let on = c.at(x, y)
+        if on { dark += 1 }
+        if x + 1 < n && y + 1 < n && c.at(x + 1, y) == on && c.at(x, y + 1) == on && c.at(x + 1, y + 1) == on { sum += 3 }
+    } }
+    sum + (dark * 20 / (n * n) - 10).abs() * 10
+}

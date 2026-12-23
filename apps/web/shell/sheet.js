@@ -18,6 +18,18 @@ const css = c => {
   return s
 }
 
+// Part of a gradient. CSS weighs a colour by how much of it there is, so "clear white to black" has no white in it; a
+// canvas does not, and gets the colours between spelled out.
+const fade = (g, a, b, from, to) => {
+  g.addColorStop(from, css(a))
+  const p = a & 255, q = b & 255
+  if (p !== q) for (let k = p && q ? 1 : 0; k <= 8; k++) {
+    const t = k / 8, m = p * (1 - t) + q * t, at = n => m ? Math.round(((a >>> n & 255) * p * (1 - t) + (b >>> n & 255) * q * t) / m) : p ? a >>> n & 255 : b >>> n & 255
+    // A clear end has the other's colour.
+    g.addColorStop(from + (to - from) * t, m ? `rgba(${at(24)},${at(16)},${at(8)},${m / 255})` : `rgba(${p ? a >>> 24 : b >>> 24},${(p ? a : b) >>> 16 & 255},${(p ? a : b) >>> 8 & 255},0)`)
+  }
+  g.addColorStop(to, css(b))
+}
 // The fonts. Each face number is a family of its own, so that a canvas needs no weights.
 const SYSTEM = { mono: 'ui-monospace,monospace', serif: 'Georgia,serif', type: 'ui-monospace,monospace', terminal: 'ui-monospace,monospace' }
 export const family = face => { const name = FACES[face]?.split(' ')[0] ?? 'sans-400'; return `"v-${name}",${SYSTEM[name.split('-')[0]] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
@@ -80,7 +92,7 @@ export class Painter {
     const a = (this.F[at + 4] - 90) * Math.PI / 180, dx = Math.cos(a), dy = Math.sin(a)
     const long = Math.abs(w * dx) + Math.abs(h * dy), mx = x + w / 2, my = y + h / 2
     const g = c.createLinearGradient(mx - dx * long / 2, my - dy * long / 2, mx + dx * long / 2, my + dy * long / 2)
-    g.addColorStop(0, css(U[at + 1])); if (n > 2) g.addColorStop(.5, css(U[at + 2])); g.addColorStop(1, css(U[at + 3]))
+    if (n > 2) { fade(g, U[at + 1], U[at + 2], 0, .5); fade(g, U[at + 2], U[at + 3], .5, 1) } else fade(g, U[at + 1], U[at + 3], 0, 1)
     return g
   }
   // SVG spreads a gradient over the box of a shape as if that were a square, so its stripes lean with the box.
@@ -97,7 +109,7 @@ export class Painter {
 
   // Paints a picture: `U` and `F` are the same words as whole numbers and as fractions.
   paint(U, F, n, said) {
-    this.U = U; this.F = F
+    this.U = U; this.F = F; this.said = said
     this.fields.length = 0
     let c = this.ctx
     const s = this.scale, open = []
@@ -111,7 +123,7 @@ export class Painter {
       else if (op === TEXT) {
         const text = said[U[i + 1]], face = U[i + 2], size = F[i + 3]
         const f = size + 'px ' + family(face)
-        if (f !== font || c !== this.at) { this.fonts.use(face); font = c.font = f; c.fontKerning = 'normal'; c.textRendering = 'geometricPrecision'; this.at = c; track = NaN }
+        if (f !== font || c !== this.at) { this.fonts.use(face); font = c.font = f; c.fontKerning = 'normal'; c.textRendering = this.scale < 1.5 && size % 1 === 0 ? 'auto' : 'geometricPrecision'; this.at = c; track = NaN }
         if (F[i + 4] !== track) { track = F[i + 4]; c.letterSpacing = track + 'px' }
         const x = F[i + 5], y = F[i + 6]
         c.fillStyle = this.ink(c, i + 7, F[i + 12], F[i + 13], F[i + 14], F[i + 15])
@@ -119,9 +131,9 @@ export class Painter {
         this.fonts.want(face, text)
         const marks = U[i + 17]
         if (marks) {
-          const thick = Math.max(1, Math.round(size / 14 * s) / s), w = F[i + 16]
-          if (marks & 1) c.fillRect(x, Math.round((y + size * .11) * s) / s, w, thick)
-          if (marks & 2) c.fillRect(x, Math.round((y - size * .29) * s) / s, w, thick)
+          const thick = Math.max(1, Math.floor(size / 10 * s) / s), w = F[i + 16]
+          if (marks & 1) c.fillRect(x, Math.round((y + Math.max(1, Math.ceil(thick / 2))) * s) / s, w, thick)
+          if (marks & 2) c.fillRect(x, Math.round((y - c.measureText('x').fontBoundingBoxAscent / 3 - thick / 2) * s) / s, w, thick)
         }
         i += 18
       }
@@ -211,10 +223,10 @@ export class Painter {
     const w = F[at + 10]
     if (U[at + 5] && w > 0) {
       c.lineWidth = w; c.lineCap = ['round', 'butt', 'square'][U[at + 11]]
-      const on = F[at + 12]
-      if (on > 0) c.setLineDash([on, F[at + 13] || on])
+      const on = U[at + 13]
+      if (on) c.setLineDash(this.said[U[at + 12]].split(',').map(Number))
       c.strokeStyle = this.span(c, at + 5, b); c.stroke(this.now)
-      if (on > 0) c.setLineDash([])
+      if (on) c.setLineDash([])
     }
   }
   // A gradient goes over the box of a path, which a browser does not tell. An SVG path knows it.
@@ -329,6 +341,12 @@ export class Core {
   get(n, read) { if (!n) return ''; this.take(n); read(this.ptr, this.room); return plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, n)) }
   show(json) { const n = this.put(json); this.e.show_sheet(this.h, this.ptr, n) }
   size(w, h, scale, safe = [0, 0, 0, 0], still = false) { this.e.size_sheet(this.h, w, h, scale, ...safe, still ? 1 : 0) }
+  // Two texts go in behind each other.
+  two(a, b, call) { const x = utf8.encode(a), y = utf8.encode(b); this.take(x.length + y.length + 1); const m = new Uint8Array(this.e.memory.buffer, this.ptr, this.room); m.set(x); m.set(y, x.length); return call(this.ptr, x.length, this.ptr + x.length, y.length) }
+  // The server's words for what a `Trusted` does, whose `do` is `act` as it stands in the tree.
+  trust(act, words) { this.two(act, words, (p, n, q, m) => this.e.trust_sheet(this.h, p, n, q, m)) }
+  // Questions of the server, drawn in front of everything.
+  ask(questions) { const n = this.put(JSON.stringify(questions)); this.e.ask_sheet(this.h, this.ptr, n) }
   // Lays out, and lets `measure(face, word)` say how wide a word is that no font of the page has.
   prepare(measure) {
     for (let i = 0; i < 4; i++) {
@@ -362,10 +380,20 @@ export class Core {
       this.said.push(plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, long)))
     }
   }
+  waiting() { this.e.count_sheet(this.h, this.head, 4); return new Uint32Array(this.e.memory.buffer, this.head, 4)[3] > 0 }
+  hasFields() { return this.e.fields_sheet(this.h) > 0 }
+  // What a person did. Each says whether the page has to be painted again.
+  point(what, x, y, touch, real, now) { return !!this.e.point_sheet(this.h, what, x, y, touch ? 1 : 0, real ? 1 : 0, now) }
+  wheel(x, y, dx, dy, eased, now) { return !!this.e.wheel_sheet(this.h, x, y, dx, dy, eased ? 1 : 0, now) }
+  key(name, shift, mod, real) { const n = this.put(name); return !!this.e.key_sheet(this.h, shift ? 1 : 0, mod ? 1 : 0, real ? 1 : 0, this.ptr, n) }
+  edit(i) { this.e.edit_sheet(this.h, i) }
+  reveal(i) { this.e.reveal_sheet(this.h, i) }
+  type(i, enter, value) { const n = this.put(value); this.e.type_sheet(this.h, i, enter ? 1 : 0, this.ptr, n) }
   tell(what) { return this.get(this.e.tell_sheet(this.h, what) >>> 0, (p, room) => this.e.read_sheet_out(this.h, p, room)) }
   says() {
     this.e.count_sheet(this.h, this.head, 4)
     const n = new Uint32Array(this.e.memory.buffer, this.head, 4)[3]
+    this.waits = 0
     return n ? this.get(n, (p, room) => this.e.read_sheet_says(this.h, p, room)).trim().split('\n').map(l => JSON.parse(l)) : []
   }
 }

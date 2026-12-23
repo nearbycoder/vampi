@@ -89,8 +89,16 @@ pub struct Drawing {
     priv quads: Vec<ui.PaintRect> = []
     priv tris: Vec<ui.engine.TriInst> = []
     priv strokes: Vec<Stroke> = []
+    priv covers: Vec<Cover> = []
+    /// What all of it is on, and how much of it shows.
+    priv under: Cover = Cover {}
+    priv fade: f32 = 1.0
+    /// Its colours are given as the shell mixes them.
+    priv as_light: bool = false
     priv said: Vec<Said> = []
     priv tri_from: u64 = 0
+    /// See [[Shapes.fit]].
+    priv baked: Baked = Baked {}
 }
 
 /// An outline around its own beginning, which is at `at`, and the box around that.
@@ -114,6 +122,8 @@ pub struct Shapes {
     priv free: Vec<u32> = []
     priv open: u64 = 0
     priv now: u64 = 0
+    /// Pictures of drawings that are gone.
+    priv gone: Vec<ui.ImageId> = []
 }
 
 /// `px` is how many pixels of the screen one point is. For the `web` nothing is made of the shapes, and [[Shapes.show]]
@@ -125,6 +135,19 @@ pub fn Shapes.made(s: Shapes) -> u64 { s.shop.made }
 /// The colour of the page that drawings are on, which decides how what one can see through looks. It counts for the
 /// drawings that are begun after it.
 pub fn Shapes.on_ground(mut s: Shapes, colour: u32) { s.shop.ground = colour }
+/// Says what is behind a drawing where it is shown now: the colours of a box, given in points from the drawing's corner,
+/// and how much of the drawing shows, 0 to 1. Its parts fade as one. It is made anew only when that is something else.
+pub fn Shapes.stand_on(mut s: Shapes, drawing: u32, ink: Ink, at: ui.Rect, fade: f32) {
+    let i = drawing.to_u64()
+    if i >= s.drawings.len() { return }
+    let c = Cover { x0: at.x, y0: at.y, x1: at.x + at.w, y1: at.y + at.h, ink }
+    let o = s.drawings[i].under
+    let still = o.ink == ink && (ink.stops < 2 || std.f32.abs(o.x0 - c.x0) + std.f32.abs(o.y0 - c.y0) + std.f32.abs(o.x1 - c.x1) + std.f32.abs(o.y1 - c.y1) < 1.0)
+    if still && std.f32.abs(s.drawings[i].fade - fade) < 0.002 { return }
+    s.drawings[i].under = c
+    s.drawings[i].fade = fade
+    s.drawings[i].build(mut s.shop, s.web, s.now)
+}
 
 /// Starts the drawing of the `Draw` that `key` stands for, `w` by `h` points large. `view` is how large that is in
 /// the units of its shapes, or `(0, 0)` for points. What was in it before is what smooth shapes move away from.
@@ -138,10 +161,11 @@ pub fn Shapes.begin(mut s: Shapes, key: u64, w: f32, h: f32, view: (f32, f32), c
     s.open = i
     s.drawings[i].key = key
     s.drawings[i].used = s.shop.turn
+    if s.drawings[i].under.ink.stops == 0 { s.drawings[i].under = Cover { x0: 0.0, y0: 0.0, x1: w, y1: h, ink: Ink.of(s.shop.ground) } }
     s.drawings[i].restart(w, h, view, clip, s.now)
 }
 priv fn Drawing.restart(mut d: Drawing, w: f32, h: f32, view: (f32, f32), clip: bool, now: u64) {
-    d.w = w; d.h = h; d.clip = clip; d.spin = false
+    d.w = w; d.h = h; d.clip = clip; d.spin = false; d.as_light = false
     let (vw, vh) = view
     let own = vw > 0.0 && vh > 0.0
     d.scale = if own { std.num.min<f32>(w / vw, h / vh) } else { 1.0 }
@@ -242,12 +266,21 @@ pub fn Shapes.sweep(mut s: Shapes) {
     for i in 0..s.drawings.len() {
         if s.drawings[i].key != 0 && s.drawings[i].used + 2 < s.shop.turn {
             let _ = s.by_key.remove(s.drawings[i].key)
+            if !s.drawings[i].baked.image.is_none() { s.gone.push(s.drawings[i].baked.image) }
             s.drawings[i] = Drawing {}
             s.free.push(i.to_u32())
         }
     }
     if s.shop.turn % 64 == 0 || s.shop.cuts.len() > 8192 { s.shop.tidy() }
 }
+/// Calls `f` with the face of each label in a drawing and how large it is there, so that a shell can load the file.
+pub fn Shapes.faces_in(s: Shapes, drawing: u32, f: |u8, f32|) {
+    if drawing.to_u64() >= s.drawings.len() { return }
+    let d = s.drawings[drawing.to_u64()]
+    for k in d.shapes { if k.form is .Label { f(k.face, k.size * d.scale) } }
+}
+/// How large one unit of the drawing that was begun is.
+pub fn Shapes.unit(s: Shapes) -> f32 { s.drawings[s.open].scale }
 /// Keeps a drawing that is shown again and was not begun again.
 pub fn Shapes.keep(mut s: Shapes, drawing: u32) { if drawing.to_u64() < s.drawings.len() { s.drawings[drawing.to_u64()].used = s.shop.turn } }
 
@@ -257,6 +290,8 @@ pub fn Shapes.known_drawing(mut s: Shapes, key: u64) -> Option<u32> {
     s.keep(i)
     .Some(i)
 }
+/// Takes the colours of the drawing that was begun as they are, for whoever has them right for a shell already.
+pub fn Shapes.as_light(mut s: Shapes) { s.drawings[s.open].as_light = true }
 /// Turns the drawing that was begun around its middle, once a second.
 pub fn Shapes.turning(mut s: Shapes, on: bool) { s.drawings[s.open].spin = on }
 
@@ -363,8 +398,8 @@ priv fn Shop.area(mut p: Shop, known: u64, scale: f32, ink: Ink, width: f32, k: 
     let cut = Cut { id, used: p.turn }
     if width > 0.0 {
         if dashes(k) { lines = lines.dashed(k.dash_on * px, k.dash_off * px) }
-        lines.outline(width * px / 2.0, k.cap).cut(by, mut cut.verts)
-    } else { lines.areas().cut(by, mut cut.verts) }
+        lines.outline(width * px / 2.0, k.cap).cut_apart(by, mut cut.verts)
+    } else { lines.areas().cut_apart(by, mut cut.verts) }
     p.keep(id, move cut)
 }
 priv fn dashes(k: Shape) -> bool { k.dash_off > 0.0 && k.dash_on >= 0.0 }
@@ -396,7 +431,8 @@ priv fn Shop.dashes(mut p: Shop, known: u64, scale: f32, k: Shape) -> u64 {
 
 priv fn Drawing.build(mut d: Drawing, mut p: Shop, web: bool, now: u64) {
     if web { return }
-    d.runs.clear(); d.quads.clear(); d.tris.clear(); d.strokes.clear(); d.said.clear()
+    d.baked.fresh = false; d.baked.on = false
+    d.runs.clear(); d.quads.clear(); d.tris.clear(); d.strokes.clear(); d.said.clear(); d.covers.clear()
     for i in 0..d.shapes.len() {
         let k = between(d.moves[i], d.shapes[i], now)
         if k.opacity > 0.0 { d.place(mut p, k, i) }
@@ -415,33 +451,95 @@ priv fn alpha(c: u32) -> f32 { (c & 255).to_f32() / 255.0 }
 /// A colour given as 0xRRGGBBAA.
 pub fn tone(c: u32, opacity: f32) -> ui.Color { ui.Color.from_rgb(c >> 8, alpha(c) * opacity) }
 
-/// How much `alpha` of the colour `c` must be for a shell, which mixes light, to show over `ground` what a browser
-/// shows, which mixes the numbers of the colours. Whoever paints boxes and words with [[tone]] needs it as well.
-pub fn even(c: u32, alpha: f32, ground: u32) -> f32 {
-    if alpha <= 0.0 || alpha >= 1.0 { return alpha }
-    let part = [0.2126f32, 0.7152f32, 0.0722f32]
-    let (now, whole): (f32, f32) = (0.0, 0.0)
-    for q in 0..3 {
+priv fn light(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+/// The colour `c` as a shell, which mixes light, has to lay it over `ground` to show what a browser shows, which mixes
+/// the numbers of the colours. Whoever paints boxes and words with [[tone]] needs it as well.
+pub fn tone_over(c: u32, opacity: f32, ground: u32) -> ui.Color {
+    let a = alpha(c) * opacity
+    if a <= 0.0 { return ui.Color.clear() }
+    if a >= 1.0 { return ui.Color.from_rgb(c >> 8, 1.0) }
+    let now: [f32; 3] = [0.0, 0.0, 0.0]
+    let want: [f32; 3] = [0.0, 0.0, 0.0]
+    let hides = a
+    for q in 0..3u64 {
         let at = (24 - q * 8).to_u32()
         let (x, g) = (((c >> at) & 255).to_f32() / 255.0, ((ground >> at) & 255).to_f32() / 255.0)
-        let dark = light(g)
-        now += part[q] * std.f32.abs(light(g + (x - g) * alpha) - dark)
-        whole += part[q] * std.f32.abs(light(x) - dark)
+        now[q] = light(g)
+        want[q] = light(g + (x - g) * a)
+        // Light can only be added, so enough of what is there has to go.
+        if now[q] > 0.0001 { hides = std.num.max<f32>(hides, 1.0 - want[q] / now[q]) }
     }
-    if whole < 0.0001 { alpha } else { std.num.min<f32>(now / whole, 1.0) }
+    let left = 1.0 - hides
+    ui.Color { r: std.num.max<f32>(want[0] - now[0] * left, 0.0) / hides, g: std.num.max<f32>(want[1] - now[1] * left, 0.0) / hides, b: std.num.max<f32>(want[2] - now[2] * left, 0.0) / hides, a: hides }
 }
-priv fn light(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
-/// The colour `c` as it must be over `ground`. See [[even]].
-pub fn tone_over(c: u32, opacity: f32, ground: u32) -> ui.Color { ui.Color.from_rgb(c >> 8, even(c, alpha(c) * opacity, ground)) }
+
+/// A shape one cannot see through, which is the ground of those that lie on it.
+@derive(Copy)
+priv struct Cover { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0, ink: Ink = Ink {} }
+/// What is behind a shape, from one end of it to the other.
+@derive(Copy)
+priv struct Behind {
+    from: u32, via: u32 = 0, to: u32 = 0, angle: f32 = 180.0, turns: bool = false
+    /// How much of the drawing shows. On another of its shapes, which has faded already, a colour fades toward `page`.
+    fade: f32 = 1.0, page: u32 = 0, own: bool = false
+    as_light: bool = false
+}
+/// `c` as it has to be laid down there.
+priv fn Behind.tone(b: Behind, c: u32, opacity: f32, t: f32) -> ui.Color {
+    if b.as_light { tone(c, opacity) }
+    else if b.fade >= 1.0 { tone_over(c, opacity, b.at(t)) }
+    else if b.own { tone_over(blend(b.page | (c & 255), c, b.fade), opacity, b.at(t)) }
+    else { tone_over(c, opacity * b.fade, b.at(t)) }
+}
+priv fn Behind.at(b: Behind, t: f32) -> u32 { if !b.turns { b.from } else if t < 0.5 { blend(b.from, b.via, t * 2.0) } else { blend(b.via, b.to, t * 2.0 - 1.0) } }
+/// Between two colours, as a browser goes from one to the other.
+priv fn blend(a: u32, b: u32, e: f32) -> u32 {
+    let out: u32 = 0
+    for q in 0..4u64 { let at = (24 - q * 8).to_u32(); let (x, y) = (((a >> at) & 255).to_f32(), ((b >> at) & 255).to_f32()); out |= std.f32.round(x + (y - x) * e).to_u32() << at }
+    out
+}
+priv fn Ink.at(k: Ink, t: f32) -> u32 { let t = std.num.clamp<f32>(t, 0.0, 1.0); if k.stops < 2 { k.from } else if k.stops == 2 { blend(k.from, k.to, t) } else if t < 0.5 { blend(k.from, k.via, t * 2.0) } else { blend(k.via, k.to, t * 2.0 - 1.0) } }
+priv fn Ink.solid(k: Ink, opacity: f32) -> bool { opacity > 0.995 && (k.from & 255) == 255 && (k.stops < 2 || (k.to & 255) == 255) && (k.stops < 3 || (k.via & 255) == 255) }
+/// The ground of a shape that reaches from `(x0, y0)` to `(x1, y1)`, in points: the last one that is under nearly all of it.
+priv fn Drawing.behind(d: Drawing, x0: f32, y0: f32, x1: f32, y1: f32) -> Behind {
+    let i = d.covers.len()
+    let least = i - std.num.min<u64>(i, 200)
+    let under = d.under.along(x0, y0, x1, y1)
+    under.fade = d.fade
+    under.page = under.at(0.5)
+    if d.as_light { under.as_light = true; return under }
+    // Only what shows of it counts.
+    let (ax, ay, bx, by) = (x0, y0, x1, y1)
+    if d.clip { ax = std.num.clamp<f32>(x0, 0.0, d.w); bx = std.num.clamp<f32>(x1, 0.0, d.w); ay = std.num.clamp<f32>(y0, 0.0, d.h); by = std.num.clamp<f32>(y1, 0.0, d.h) }
+    let (sx, sy) = (std.num.max<f32>((bx - ax) * 0.05, 0.5), std.num.max<f32>((by - ay) * 0.05, 0.5))
+    while i > least {
+        i -= 1
+        let c = d.covers[i]
+        if ax < c.x0 - sx || ay < c.y0 - sy || bx > c.x1 + sx || by > c.y1 + sy { continue }
+        let b = c.along(x0, y0, x1, y1)
+        if d.fade < 1.0 { b.from = blend(under.page, b.from, d.fade); b.via = blend(under.page, b.via, d.fade); b.to = blend(under.page, b.to, d.fade) }
+        return Behind { fade: d.fade, page: under.page, own: true, ..b }
+    }
+    under
+}
+/// The colours of a cover from one end of a shape to the other, in the way the shape's own gradient goes at this angle.
+priv fn Cover.along(c: Cover, x0: f32, y0: f32, x1: f32, y1: f32) -> Behind {
+    if c.ink.stops < 2 { return Behind { from: c.ink.from } }
+    let a = rad(c.ink.angle - 90.0)
+    let (gx, gy) = (std.f32.cos(a) / std.num.max<f32>(c.x1 - c.x0, 0.01), std.f32.sin(a) / std.num.max<f32>(c.y1 - c.y0, 0.01))
+    let mid = 0.5 + ((x0 + x1 - c.x0 - c.x1) * gx + (y0 + y1 - c.y0 - c.y1) * gy) / 2.0
+    let half = (std.f32.abs(gx) * (x1 - x0) * std.f32.abs(std.f32.cos(a)) + std.f32.abs(gy) * (y1 - y0) * std.f32.abs(std.f32.sin(a))) / 2.0
+    Behind { from: c.ink.at(mid - half), via: c.ink.at(mid), to: c.ink.at(mid + half), angle: c.ink.angle, turns: true }
+}
 
 /// Adds what one shape is made of, for shells that draw boxes, strokes and triangles.
 priv fn Drawing.place(mut d: Drawing, mut p: Shop, k: Shape, i: u64) {
     let z = d.scale
-    let ground = p.ground
     let at = Pt { x: k.n[0] * z + d.dx, y: k.n[1] * z + d.dy }
     if k.form is .Label {
         if d.parts[i].1 == 0 || !k.fill.seen() || !(k.size > 0.0) { return }
-        d.said.push(Said { from: d.parts[i].0, to: d.parts[i].0 + d.parts[i].1, at: Pt { x: at.x, y: at.y + k.drop() * z }, face: k.face, size: k.size * z, anchor: k.anchor, ink: tone_over(k.fill.from, k.opacity, ground) })
+        let ground = d.behind(at.x, at.y, at.x, at.y)
+        d.said.push(Said { from: d.parts[i].0, to: d.parts[i].0 + d.parts[i].1, at: Pt { x: at.x, y: at.y + k.drop() * z }, face: k.face, size: k.size * z, anchor: k.anchor, ink: ground.tone(k.fill.from, k.opacity, 0.5) })
         d.grow(.Words)
         return
     }
@@ -452,7 +550,7 @@ priv fn Drawing.place(mut d: Drawing, mut p: Shop, k: Shape, i: u64) {
     let width = if thin < 1.0 { 1.0 / p.px } else { k.width * z }
     let line_alpha = k.opacity * thin
     let plain = k.stroke.stops == 1 && !dashes(k)
-    let solid = plain && line_alpha * alpha(k.stroke.from) > 0.995
+    let solid = d.fade >= 1.0 && plain && line_alpha * alpha(k.stroke.from) > 0.995
     if k.form is .Circle | .Rect {
         let round = k.form is .Circle
         if round && !(k.n[2] > 0.0) || !round && !(k.n[2] > 0.0 && k.n[3] > 0.0) { return }
@@ -460,12 +558,14 @@ priv fn Drawing.place(mut d: Drawing, mut p: Shop, k: Shape, i: u64) {
             let r = k.n[2] * z
             let box = if round { ui.Rect { x: at.x - r, y: at.y - r, w: r * 2.0, h: r * 2.0 } } else { ui.Rect { x: at.x, y: at.y, w: k.n[2] * z, h: k.n[3] * z } }
             let corner = if round { r } else { corner_of(k) * z }
-            if fill && !(line && solid) { d.quads.push(ui.PaintRect { at: box, fill: tone_over(k.fill.from, k.opacity, ground), radius: corner }); d.grow(.Quads) }
+            let ground = d.behind(box.x, box.y, box.x + box.w, box.y + box.h)
+            if fill && k.fill.solid(k.opacity) { d.covers.push(Cover { x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h, ink: k.fill }) }
+            if fill && !(line && solid) { d.quads.push(ui.PaintRect { at: box, fill: ground.tone(k.fill.from, k.opacity, 0.5), radius: corner }); d.grow(.Quads) }
             if line {
                 let e = width / 2.0
                 d.quads.push(ui.PaintRect {
                     at: ui.Rect { x: box.x - e, y: box.y - e, w: box.w + width, h: box.h + width }, radius: corner + e
-                    fill: if fill && solid { tone_over(k.fill.from, k.opacity, ground) } else { ui.Color.clear() }, border_w: width, border_color: tone_over(k.stroke.from, line_alpha, ground)
+                    fill: if fill && solid { ground.tone(k.fill.from, k.opacity, 0.5) } else { ui.Color.clear() }, border_w: width, border_color: ground.tone(k.stroke.from, line_alpha, 0.5)
                 })
                 d.grow(.Quads)
             }
@@ -475,11 +575,11 @@ priv fn Drawing.place(mut d: Drawing, mut p: Shop, k: Shape, i: u64) {
     if k.form is .Arc && !(k.n[2] > 0.0) { return }
     if (k.form is .Arc | .Line) && !fill && plain {
         if !line { return }
-        let ink = tone_over(k.stroke.from, line_alpha, ground)
+        let to = if k.form is .Line { Pt { x: k.n[2] * z + d.dx, y: k.n[3] * z + d.dy } } else { at }
+        let ink = d.behind(std.num.min<f32>(at.x, to.x), std.num.min<f32>(at.y, to.y), std.num.max<f32>(at.x, to.x), std.num.max<f32>(at.y, to.y)).tone(k.stroke.from, line_alpha, 0.5)
         let caps = if k.cap == 0 { ui.CAP_ROUND } else { 0 }
         let more = if k.cap == 2 { width / 2.0 } else { 0.0 }
         if k.form is .Line {
-            let to = Pt { x: k.n[2] * z + d.dx, y: k.n[3] * z + d.dy }
             let u = way(at, to)
             let a = Pt { x: at.x - u.x * more, y: at.y - u.y * more }
             let b = Pt { x: to.x + u.x * more, y: to.y + u.y * more }
@@ -499,12 +599,19 @@ priv fn Drawing.place(mut d: Drawing, mut p: Shop, k: Shape, i: u64) {
     if !fill && !line { return }
     let (known, begin) = d.outline(mut p, k, i)
     let o = Pt { x: begin.x * z + d.dx, y: begin.y * z + d.dy }
+    let b = p.known[known]
+    let (x0, y0, x1, y1) = (o.x + b.x0 * z, o.y + b.y0 * z, o.x + b.x1 * z, o.y + b.y1 * z)
+    let ground = d.behind(x0, y0, x1, y1)
     if fill {
-        let cut = p.area(known, z, k.fill, 0.0, k)
-        d.paint(p.cuts[cut].verts, o, k.fill, k.opacity, ground)
+        let ink = k.fill
+        // On a gradient, what one can see through is a gradient too.
+        if ink.stops == 1 && ground.turns && !(ink.solid(k.opacity) && d.fade >= 1.0) { ink = Ink { stops: 3, from: ink.from, via: ink.from, to: ink.from, angle: ground.angle } }
+        let cut = p.area(known, z, ink, 0.0, k)
+        d.paint(p.cuts[cut].verts, o, ink, k.opacity, ground)
+        if k.fill.solid(k.opacity) { d.covers.push(Cover { x0, y0, x1, y1, ink: k.fill }) }
     }
     if !line { return }
-    if k.stroke.stops == 1 && k.cap == 0 && line_alpha * alpha(k.stroke.from) > 0.995 {
+    if k.stroke.stops == 1 && k.cap == 0 && line_alpha * alpha(k.stroke.from) > 0.995 && d.fade >= 1.0 {
         let ink = tone(k.stroke.from, 1.0)
         if dashes(k) { let cut = p.dashes(known, z, k); d.rule(p.cuts[cut].segs, [], o, width / 2.0, ink) } else { d.rule(p.known[known].path.segs, p.known[known].path.rounds, o, width / 2.0, ink) }
         return
@@ -536,7 +643,7 @@ priv fn Drawing.rule(mut d: Drawing, segs: Vec<Seg>, rounds: Vec<Round>, o: Pt, 
 
 priv const SHARP: u32 = 56
 /// Triangles in the colours of `ink`.
-priv fn Drawing.paint(mut d: Drawing, verts: Vec<Vert>, o: Pt, ink: Ink, opacity: f32, ground: u32) {
+priv fn Drawing.paint(mut d: Drawing, verts: Vec<Vert>, o: Pt, ink: Ink, opacity: f32, ground: Behind) {
     if verts.len() == 0 { return }
     d.tri_from = d.tris.len()
     let z = d.scale
@@ -569,15 +676,15 @@ priv fn along(ramp: [[f32; 4]; 17], last: u64, v: Vert) -> simd<f16, 4> {
     half4(c, v.a)
 }
 /// A gradient's colour at `t`, mixed as a browser does it, in linear light and times its alpha.
-priv fn shade(k: Ink, t: f32, opacity: f32, ground: u32) -> [f32; 4] {
+priv fn shade(k: Ink, t: f32, opacity: f32, ground: Behind) -> [f32; 4] {
     let (from, to, e) = if k.stops < 2 { (k.from, k.from, 0.0f32) } else if k.stops == 2 { (k.from, k.to, t) } else if t < 0.5 { (k.from, k.via, t * 2.0) } else { (k.via, k.to, t * 2.0 - 1.0) }
-    let c = ui.Color.mix_srgb(tone(from, 1.0), tone(to, 1.0), e)
-    let near = if e < 0.5 { from } else { to }
-    let a = even(near, (alpha(from) + (alpha(to) - alpha(from)) * e) * opacity, ground)
-    [c.r * a, c.g * a, c.b * a, a]
+    // A colour that cannot be seen takes that of its neighbour.
+    let (from, to) = (if (from & 255) == 0 { to & 0xFFFFFF00 } else { from }, if (to & 255) == 0 { from & 0xFFFFFF00 } else { to })
+    let c = ground.tone(blend(from | 255, to | 255, e), (alpha(from) + (alpha(to) - alpha(from)) * e) * opacity, t)
+    [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
 }
 /// How far below `y` the line is that a label stands on, in units.
-priv fn Shape.drop(k: Shape) -> f32 {
+pub fn Shape.drop(k: Shape) -> f32 {
     let f = vampi_client.font_ink(k.face)
     k.size * (if k.base == 1 { (f.up - f.down) / 2.0 } else if k.base == 2 { f.up * 0.8 } else { 0.0 })
 }
@@ -595,6 +702,14 @@ pub fn Shapes.show<M>(s: Shapes, drawing: u32, name: str, mut v: ui.View<M>) {
     let g = v.open_stack(name, ui.Box { style: v.style(ui.Style { clip_children: d.clip }), ..size })
     let turn = if d.spin { (s.now % 1_000_000_000).to_f32() / 1.0e9 * 6.2831855 } else { 0.0 }
     let i: u64 = 0
+    if d.baked.on && !d.baked.image.is_none() {
+        v.image("all", ui.Size { w: std.f32.ceil(d.w * s.shop.px) / s.shop.px, h: std.f32.ceil(d.h * s.shop.px) / s.shop.px }, d.baked.image)
+        let part = v.open_stack("words", size)
+        for l in d.said { d.say(l, mut v) }
+        v.end(move part)
+        v.end(move g)
+        return
+    }
     while i < d.runs.len() {
         if d.runs[i].sort is .Strokes { d.show_strokes(d.runs[i], i, turn, mut v); i += 1; continue }
         // One box draws rounded boxes, then triangles, then words.
