@@ -36,7 +36,7 @@ static struct {
     float density; // pixels per dp
     uint8_t *saved;
     size_t saved_len;
-    jmethodID ready, load, save, open, edit, edit_end, tint;
+    jmethodID ready, load, save, open, edit, edit_end, menu, copy, paste, tint;
 } g;
 static int wake_fd = -1;
 
@@ -113,12 +113,15 @@ static void send_bytes(jmethodID method, const uint8_t *text, size_t len) {
     (*env)->DeleteLocalRef(env, bytes);
 }
 
+static void call(jmethodID method) {
+    if (g.activity == NULL) return;
+    (*g.activity->env)->CallVoidMethod(g.activity->env, g.activity->clazz, method);
+    clear_exception(g.activity->env);
+}
+
 void vampi_host_attach(uint64_t handle) {
     g.handle = handle;
-    if (g.activity == NULL) return;
-    JNIEnv *env = g.activity->env;
-    (*env)->CallVoidMethod(env, g.activity->clazz, g.ready);
-    clear_exception(env);
+    call(g.ready);
 }
 
 // An empty `out` asks for the length and reads the file; the next call copies it.
@@ -151,20 +154,25 @@ uint64_t vampi_host_load(uint8_t *out, size_t cap) {
 void vampi_host_save(const uint8_t *text, size_t len) { send_bytes(g.save, text, len); }
 void vampi_host_open(const uint8_t *url, size_t len) { send_bytes(g.open, url, len); }
 
-void vampi_host_edit(const uint8_t *text, size_t len, uint32_t from, uint32_t to) {
+void vampi_host_copy(const uint8_t *text, size_t len) { send_bytes(g.copy, text, len); }
+
+void vampi_host_paste(void) { call(g.paste); }
+void vampi_host_edit_end(void) { call(g.edit_end); }
+
+void vampi_host_menu(int32_t x, int32_t y) {
+    if (g.activity == NULL) return;
+    (*g.activity->env)->CallVoidMethod(g.activity->env, g.activity->clazz, g.menu, (jint)x, (jint)y);
+    clear_exception(g.activity->env);
+}
+
+void vampi_host_edit(const uint8_t *text, size_t len, uint32_t from, uint32_t to, uint32_t kind) {
     if (g.activity == NULL) return;
     JNIEnv *env = g.activity->env;
     jbyteArray bytes = to_java(env, text, len);
     if (bytes == NULL) return;
-    (*env)->CallVoidMethod(env, g.activity->clazz, g.edit, bytes, (jint)from, (jint)to);
+    (*env)->CallVoidMethod(env, g.activity->clazz, g.edit, bytes, (jint)from, (jint)to, (jint)kind);
     clear_exception(env);
     (*env)->DeleteLocalRef(env, bytes);
-}
-
-void vampi_host_edit_end(void) {
-    if (g.activity == NULL) return;
-    (*g.activity->env)->CallVoidMethod(g.activity->env, g.activity->clazz, g.edit_end);
-    clear_exception(g.activity->env);
 }
 
 void vampi_host_tint(uint32_t rgb) {
@@ -282,8 +290,11 @@ void vampi_host_create(uint64_t activity_at, uint64_t saved, uint64_t saved_len)
     g.load = (*env)->GetMethodID(env, class, "load", "()[B");
     g.save = (*env)->GetMethodID(env, class, "save", "([B)V");
     g.open = (*env)->GetMethodID(env, class, "open", "([B)V");
-    g.edit = (*env)->GetMethodID(env, class, "edit", "([BII)V");
+    g.edit = (*env)->GetMethodID(env, class, "edit", "([BIII)V");
     g.edit_end = (*env)->GetMethodID(env, class, "editEnd", "()V");
+    g.menu = (*env)->GetMethodID(env, class, "menu", "(II)V");
+    g.copy = (*env)->GetMethodID(env, class, "copy", "([B)V");
+    g.paste = (*env)->GetMethodID(env, class, "paste", "()V");
     g.tint = (*env)->GetMethodID(env, class, "tint", "(I)V");
     (*env)->DeleteLocalRef(env, class);
 

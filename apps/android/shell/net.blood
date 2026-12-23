@@ -5,7 +5,8 @@ namespace vampi_mobile
 /// What a connection needs to know. `env` is the id the address must answer with.
 pub struct Link { env: str, url: str, token: str, client: str, width: u64, height: u64 }
 
-pub struct Act { url: str, token: str, body: str }
+/// `turn` is the core's name for it, which goes back with how it went.
+pub struct Act { url: str, token: str, body: str, turn: str }
 
 /// Actions for one environment, sent one at a time so they arrive in order.
 priv struct Lane { env: str, waiting: Vec<Act> = [], busy: bool = false }
@@ -30,6 +31,10 @@ const RETRY_FIRST_MS: u64 = 500
 const RETRY_LAST_MS: u64 = 15_000
 
 @derive(std.Json) pub struct LinkSaid { t: str = "link", env: str, state: str, why: str = "" }
+/// How an act went. A person's words come back when `ok` is false.
+@derive(std.Json) priv struct Acted { t: str = "acted", env: str, turn: str, ok: bool }
+/// For the shell itself: the connection looks dead, so make a new one.
+@derive(std.Json) priv struct Redial { t: str = "redial", env: str }
 @derive(std.Json) priv struct PairFailed { t: str = "pair_failed", why: str }
 @derive(std.Json) priv struct PairAsk { code: str, device: str }
 
@@ -106,10 +111,16 @@ fn is_env(url: str, env: str) -> bool needs { Wire } fails { http.ClientError } 
     status == 200 && field(std.json.Cursor.new(text), "id") == env
 }
 
-/// A server event as a message for the core: `{"t":EVENT,"env":ID,EVENT:DATA}`.
-pub fn forwarded(env: str, event: str, data: str) -> str {
+/// Messages that only this shell may send. A server that could say `boot` or `link` could speak for
+/// every other environment.
+priv const OURS: [str; 10] = ["t", "env", "boot", "size", "link", "paired", "pair_failed", "pasted", "acted", "redial"]
+
+/// A server event as a message for the core: `{"t":EVENT,"env":ID,EVENT:DATA}`. `.None` is one whose
+/// data is not JSON, or whose name is one of [[OURS]].
+pub fn forwarded(env: str, event: str, data: str) -> Option<str> {
+    if event.is_empty() || (OURS.any { own => own == event }) || (try std.json.Value.parse(data)) is .Err(_) { return .None }
     let name = std.json.encode(event)
-    "{\"t\":$name,\"env\":${std.json.encode(env)},$name:$data}"
+    .Some("{\"t\":$name,\"env\":${std.json.encode(env)},$name:$data}")
 }
 
 enum Ended { Stopped, Denied, Stranger, Dropped { why: str, was_online: bool } }
@@ -133,7 +144,7 @@ fn hold_once(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tas
         loop {
             let .Some(ev) = s.next_sse_with_cancel(mut parser, stop)? else { break }
             // Every named event goes to the core as it came, so a new kind needs no new app.
-            if !ev.event.is_empty() && !ev.data.is_empty() { say(mail, forwarded(l.env, ev.event, ev.data)) }
+            if forwarded(l.env, ev.event, ev.data) is .Some(message) { say(mail, message) }
         }
         .Dropped { why: "The connection closed.", was_online: true }
     } catch {
@@ -194,16 +205,22 @@ fn send_all(mail: std.sync.Shared<std.sync.Mutex<Mail>>, env: str) needs { Wire,
         let status: u16 = try {
             if !known && !is_env(url, env)? {
                 say_link(mail, env, "offline", "Another server is using this address.")
-                continue
+                0
+            } else {
+                let r = http.ClientRequest.with_json_body(request(.Post, "$url/api/act", act.token)?, act.body)
+                let (code, text) = ask(move r)?
+                if code >= 400 { Host.log("act $code: ${text[0..text.floor_char_boundary(std.num.min(text.len(), 200))]}") }
+                code
             }
-            let r = http.ClientRequest.with_json_body(request(.Post, "$url/api/act", act.token)?, act.body)
-            let (code, text) = ask(move r)?
-            if code >= 400 { Host.log("act $code: ${text[0..text.floor_char_boundary(std.num.min(text.len(), 200))]}") }
-            code
         } catch {
             // Sending twice could act twice, so a lost action is reported and not repeated.
-            e => { say_link(mail, env, "offline", words(e)); 0 }
+            e => {
+                say_link(mail, env, "offline", words(e))
+                say(mail, std.json.encode(Redial { env: env.clone() }))
+                0
+            }
         }
+        say(mail, std.json.encode(Acted { env: env.clone(), turn: act.turn.clone(), ok: status >= 200 && status < 300 }))
         if status == 401 { say_link(mail, env, "denied", "This device is no longer paired.") }
     }
 }

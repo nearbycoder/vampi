@@ -3,20 +3,27 @@ package dev.vampi.app;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.AtomicFile;
 import android.util.Log;
+import android.view.ActionMode;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowInsets;
@@ -36,7 +43,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 /**
- * What only Java can reach: insets, the soft keyboard's text, the Keystore and links. Everything
+ * What only Java can reach: insets, the soft keyboard's text, the clipboard, the Keystore and links. Everything
  * on screen is drawn by Blood into {@link #surface}.
  *
  * <p>Android 9 to 14 still need the older window calls, so their deprecation is accepted.
@@ -46,7 +53,11 @@ public final class VampiActivity extends NativeActivity {
     private static final String TAG = "Vampi";
     private static final String KEY = "vampi-environments";
     // Match apps/android/shell/shell.blood.
-    private static final int TELL_LINK = 3, TELL_BACK = 4, TELL_ENTER = 5;
+    private static final int TELL_LINK = 3, TELL_BACK = 4, TELL_ENTER = 5, TELL_PASTED = 6;
+    // Match apps/android/shell/host.blood.
+    private static final int MANY = 1, SECRET = 2;
+    /** Stands for a new line in a field of several lines, where Blood would turn a real one into a space. */
+    private static final char BREAK = '\ue00a';
 
     private FrameLayout root;
     private SurfaceView surface;
@@ -151,9 +162,23 @@ public final class VampiActivity extends NativeActivity {
         }
     }
 
-    void edit(byte[] text, int from, int to) { field.begin(text(text), text, from, to); }
+    void edit(byte[] text, int from, int to, int kind) { field.begin(text, from, to, kind); }
 
     void editEnd() { field.end(); }
+
+    void menu(int x, int y) { field.menu(x, y); }
+
+    void copy(byte[] text) {
+        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Vampi", text(text)));
+    }
+
+    /** Answers once Blood is no longer in the middle of asking. */
+    void paste() {
+        root.post(() -> {
+            ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0) tell(TELL_PASTED, utf8(clip.getItemAt(0).coerceToText(this)));
+        });
+    }
 
     void tint(int rgb) {
         int color = 0xff000000 | rgb;
@@ -224,26 +249,38 @@ public final class VampiActivity extends NativeActivity {
     private final class Field extends EditText implements TextWatcher {
         private boolean mirroring = true;
         private boolean open;
+        private int kind = -1;
+        private ActionMode menu;
 
         Field() {
             super(VampiActivity.this);
-            setSingleLine(true);
-            setInputType(InputType.TYPE_CLASS_TEXT);
-            setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_FULLSCREEN
-                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             setAlpha(0);
             setEnabled(false);
             setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO);
+            setFilters(new InputFilter[] {(source, start, end, dest, from, to) -> {
+                // What Blood would change is changed here first, so that both count the same letters.
+                String was = source.subSequence(start, end).toString();
+                String now = was.replace("\r\n", "\n").replace('\r', '\n').replace("\t", many() ? "    " : " ");
+                if (!many()) now = now.replace('\n', ' ');
+                return now.equals(was) ? null : now;
+            }});
             addTextChangedListener(this);
             setOnEditorActionListener((view, action, event) -> {
+                if (many()) return false;
                 if (event == null) tell(TELL_ENTER, null);
                 return true;
             });
             mirroring = false;
         }
 
-        void begin(String text, byte[] utf8, int from, int to) {
+        private boolean many() { return (kind & MANY) != 0; }
+
+        void begin(byte[] utf8, int from, int to, int kind) {
+            hideMenu();
             mirroring = true;
+            if (kind != this.kind) become(kind);
+            String text = text(utf8);
+            if (many()) text = text.replace(BREAK, '\n');
             if (!text.contentEquals(getText())) setText(text);
             setSelection(chars(utf8, from), chars(utf8, to));
             mirroring = false;
@@ -253,7 +290,24 @@ public final class VampiActivity extends NativeActivity {
             keyboard().showSoftInput(this, 0);
         }
 
+        /** Tells the keyboard what it writes in: only here may it learn nothing and suggest nothing. */
+        private void become(int kind) {
+            this.kind = kind;
+            boolean secret = (kind & SECRET) != 0;
+            // One field's text must not reach the keyboard as another kind's.
+            setText("");
+            setImeOptions(EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | (many() ? EditorInfo.IME_FLAG_NO_ENTER_ACTION : EditorInfo.IME_ACTION_GO)
+                    | (secret ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
+            setInputType(InputType.TYPE_CLASS_TEXT
+                    | (secret ? InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : 0)
+                    | (many() ? InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES : 0));
+            // This view is a point wide, and nobody sees where it breaks lines.
+            setHorizontallyScrolling(true);
+        }
+
         void end() {
+            hideMenu();
             if (!open) return;
             open = false;
             keyboard().hideSoftInputFromWindow(getWindowToken(), 0);
@@ -261,8 +315,53 @@ public final class VampiActivity extends NativeActivity {
             setEnabled(false);
         }
 
+        /** Shows the system's own menu at a point of the surface in 1/16 dp, or hides it when that is negative. */
+        void menu(int x, int y) {
+            hideMenu();
+            if (x < 0 || !open) return;
+            float px = getResources().getDisplayMetrics().density / 16;
+            Rect at = new Rect(Math.round((x - 160) * px), Math.round((y - 320) * px), Math.round((x + 160) * px), Math.round((y + 320) * px));
+            menu = surface.startActionMode(new ActionMode.Callback2() {
+                @Override
+                public boolean onCreateActionMode(ActionMode mode, Menu items) { return onPrepareActionMode(mode, items); }
+
+                @Override
+                public boolean onPrepareActionMode(ActionMode mode, Menu items) {
+                    items.clear();
+                    boolean some = getSelectionStart() != getSelectionEnd(), secret = (kind & SECRET) != 0;
+                    if (some && !secret) {
+                        items.add(0, android.R.id.cut, 0, android.R.string.cut);
+                        items.add(0, android.R.id.copy, 1, android.R.string.copy);
+                    }
+                    if (getSystemService(ClipboardManager.class).hasPrimaryClip()) items.add(0, android.R.id.paste, 2, android.R.string.paste);
+                    if (Math.abs(getSelectionEnd() - getSelectionStart()) < length()) items.add(0, android.R.id.selectAll, 3, android.R.string.selectAll);
+                    return items.size() > 0;
+                }
+
+                @Override
+                public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+                    onTextContextMenuItem(item.getItemId() == android.R.id.paste ? android.R.id.pasteAsPlainText : item.getItemId());
+                    if (item.getItemId() == android.R.id.selectAll) mode.invalidate(); else hideMenu();
+                    return true;
+                }
+
+                @Override
+                public void onDestroyActionMode(ActionMode mode) { if (menu == mode) menu = null; }
+
+                @Override
+                public void onGetContentRect(ActionMode mode, View view, Rect out) { out.set(at); }
+            }, ActionMode.TYPE_FLOATING);
+        }
+
+        private void hideMenu() {
+            ActionMode was = menu;
+            menu = null;
+            if (was != null) was.finish();
+        }
+
         private InputMethodManager keyboard() { return getSystemService(InputMethodManager.class); }
 
+        /** How many letters the first bytes of a text are. A stand-in for a new line is one, as that is. */
         private int chars(byte[] utf8, int bytes) {
             int n = Math.min(Math.max(bytes, 0), utf8.length);
             return Math.min(text(Arrays.copyOf(utf8, n)).length(), length());
@@ -271,6 +370,7 @@ public final class VampiActivity extends NativeActivity {
         private void report() {
             if (mirroring || !open) return;
             String all = getText().toString();
+            if (many()) all = all.replace('\n', BREAK);
             int from = Math.max(getSelectionStart(), 0), to = Math.max(getSelectionEnd(), 0);
             edited(utf8(all), utf8(all.substring(0, from)).length, utf8(all.substring(0, to)).length);
         }
@@ -282,7 +382,10 @@ public final class VampiActivity extends NativeActivity {
         }
 
         @Override
-        public void afterTextChanged(Editable text) { report(); }
+        public void afterTextChanged(Editable text) {
+            if (!mirroring) hideMenu();
+            report();
+        }
 
         @Override
         public void beforeTextChanged(CharSequence s, int start, int count, int after) {}

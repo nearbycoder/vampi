@@ -1,0 +1,134 @@
+/// Tells a tap, a scroll and a long press apart. The phones report raw touches, and what comes out is
+/// what the engine knows: presses, and a wheel for a finger that moves.
+namespace vampi_mobile
+
+/// How far a finger may move and still press, in points.
+priv const SLOP: f32 = 8.0
+priv const LONG_NS: u64 = 500_000_000
+/// A finger that rested this long before it let go throws nothing.
+priv const REST_NS: u64 = 80_000_000
+/// How quickly a thrown scroll slows down, and the speed at which it stops, in points per millisecond.
+priv const SLOWS_MS: f32 = 325.0
+priv const STILL: f32 = 0.03
+/// A touch on anything faster than this only stops it.
+priv const CATCH: f32 = 0.15
+
+@derive(Copy, Eq)
+priv enum Finger {
+    Up
+    /// Down and not moved. `told` when the engine knows of the press.
+    Rests { told: bool }
+    Scrolls { across: bool }
+    /// What it does no longer matters: it pressed long, or stopped a scroll.
+    Spent
+}
+
+@derive(Copy)
+pub struct Touch {
+    finger: Finger = Finger.Up
+    /// On a text field, where a press opens the keyboard and so waits for the finger to lift.
+    field: bool = false
+    x: i32 = 0, y: i32 = 0, since: u64 = 0
+    /// Where and when it moved last, and how fast.
+    last_x: i32 = 0, last_y: i32 = 0, last: u64 = 0
+    speed: f32 = 0.0
+    glides: Option<bool> = .None
+}
+
+/// What the engine should hear, and whether this was a long press on a field.
+pub struct Heard { events: Vec<ui.engine.HostEvent> = [], long: bool = false }
+
+/// Whether time alone may change something, so that ticks are wanted.
+pub fn Touch.waits(t: Touch) -> bool { t.glides is .Some(_) || (t.field && t.finger is .Rests { .. }) }
+
+/// `field` says whether a press there would land on a text field.
+pub fn Touch.hear(mut t: Touch, ev: ui.engine.HostEvent, field: bool) -> Heard {
+    let out = Heard {}
+    match ev.kind {
+        ui.engine.EV_DOWN => {
+            let caught = t.glides is .Some(_) && std.f32.abs(t.speed) > CATCH
+            t = Touch { finger: if caught { .Spent } else { .Rests { told: !field } }, field, x: ev.a, y: ev.b, since: ev.t_ns, last_x: ev.a, last_y: ev.b, last: ev.t_ns }
+            // A finger that stopped a scroll may still go on scrolling.
+            if caught { t.field = false } else if !field { out.events.push(ev) }
+        }
+        ui.engine.EV_MOVE => match t.finger {
+            .Up => out.events.push(ev)
+            .Rests { .. } | .Spent => t.start(ev, mut out)
+            .Scrolls { across } => t.follow(ev, across, mut out)
+        }
+        ui.engine.EV_UP => {
+            match t.finger {
+                .Rests { told } => {
+                    if !told { out.events.push(t.at_start(ui.engine.EV_DOWN, ev.t_ns)) }
+                    out.events.push(ev)
+                }
+                .Scrolls { across } => {
+                    t.follow(ev, across, mut out)
+                    if ev.t_ns.saturating_sub(t.last) < REST_NS && std.f32.abs(t.speed) > STILL { t.glides = .Some(across) }
+                    t.last = ev.t_ns
+                }
+                _ => {}
+            }
+            t.finger = .Up
+        }
+        ui.engine.EV_BLUR => {
+            t = Touch {}
+            out.events.push(ev)
+        }
+        ui.engine.EV_TICK => {
+            if t.field && t.finger is .Rests { .. } && ev.t_ns.saturating_sub(t.since) >= LONG_NS {
+                // Two quick presses select a word.
+                for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP, ui.engine.EV_DOWN, ui.engine.EV_UP] { out.events.push(t.at_start(kind, ev.t_ns)) }
+                t.finger = .Spent
+                t.field = false
+                t.since = 0
+                out.long = true
+            }
+            if t.glides is .Some(across) { t.glide(ev.t_ns, across, mut out) }
+            out.events.push(ev)
+        }
+        _ => out.events.push(ev)
+    }
+    out
+}
+
+priv fn Touch.at_start(t: Touch, kind: u32, now: u64) -> ui.engine.HostEvent { ui.engine.HostEvent { kind, mods: 0, a: t.x, b: t.y, t_ns: now } }
+
+/// Begins to scroll once the finger has moved far enough, along the way it went.
+priv fn Touch.start(mut t: Touch, ev: ui.engine.HostEvent, mut out: Heard) {
+    let (dx, dy) = ((ev.a - t.x).to_f32() / 16.0, (ev.b - t.y).to_f32() / 16.0)
+    // After a long press nothing more comes of this finger.
+    if dx * dx + dy * dy < SLOP * SLOP || (t.finger is .Spent && t.since == 0) { return }
+    // The wheel goes to where the pointer was last. A pointer that moved would hover, so it goes away.
+    out.events.push(t.at_start(ui.engine.EV_MOVE, ev.t_ns))
+    out.events.push(t.at_start(ui.engine.EV_BLUR, ev.t_ns))
+    t.finger = .Scrolls { across: std.f32.abs(dx) > std.f32.abs(dy) }
+    t.last_x = ev.a
+    t.last_y = ev.b
+    t.last = ev.t_ns
+    t.speed = 0.0
+}
+
+priv fn wheel(across: bool, by: i32, now: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: if across { by } else { 0 }, b: if across { 0 } else { by }, t_ns: now }
+}
+
+priv fn Touch.follow(mut t: Touch, ev: ui.engine.HostEvent, across: bool, mut out: Heard) {
+    let by = if across { ev.a - t.last_x } else { ev.b - t.last_y }
+    if by == 0 { return }
+    let ms = std.num.max<f32>(ev.t_ns.saturating_sub(t.last).to_f32() / 1_000_000.0, 1.0)
+    t.speed += (by.to_f32() / 16.0 / ms - t.speed) * std.num.min<f32>(1.0, ms / 40.0)
+    t.last_x = ev.a
+    t.last_y = ev.b
+    t.last = ev.t_ns
+    out.events.push(wheel(across, by, ev.t_ns))
+}
+
+priv fn Touch.glide(mut t: Touch, now: u64, across: bool, mut out: Heard) {
+    let ms = std.num.min<f32>(now.saturating_sub(t.last).to_f32() / 1_000_000.0, 40.0)
+    t.last = now
+    t.speed *= std.f32.exp(0.0 - ms / SLOWS_MS)
+    if std.f32.abs(t.speed) < STILL { t.glides = .None; return }
+    let by = std.f32.round(t.speed * ms * 16.0).to_i32()
+    if by != 0 { out.events.push(wheel(across, by, now)) }
+}
