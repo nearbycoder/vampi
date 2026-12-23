@@ -107,7 +107,7 @@ export function Thought({ message }) {
       <StepLine status={message.status} icon="brain" title={live ? 'Thinking' : 'Thought'} detail={open || live ? '' : first} end={live ? undefined : took(message.took_ms)} open={open} onPress={() => setOpen(!open)}>
         <Markdown w="fill" size="sm" color="muted" text={text} />
       </StepLine>
-      {live && !open && text && <Scroll w="fill" maxH={62} stick="end" pad={[0, 8, 6, 32]}><Text size="sm" color="muted" opacity={0.75}>{text}</Text></Scroll>}
+      {live && !open && text && <Scroll w="fill" maxH={62} stick="end" pad={[0, 8, 6, 32]}><Text size="sm" color="muted" opacity={0.88}>{text}</Text></Scroll>}
     </Col>
   )
 }
@@ -262,7 +262,7 @@ export function TurnFoot({ turn, last, onRetry }) {
     <Row w="fill" gap={2} pad={[2, 0]}>
       <CopyButton copied={copied} label="Copy the answer" onCopy={() => { app.copy(said.map(m => m.text).join('\n\n')); setCopied(true) }} />
       {last && turn.prompt && <Button kind="quiet" {...small} icon="refresh" label="Ask again" tip="Ask again" onPress={onRetry} />}
-      <Text size="xs" color="muted" opacity={0.75}>{'  ' + [end.model, time > 0 ? took(time) : ''].filter(Boolean).join(' · ')}</Text>
+      <Text size="xs" color="muted" opacity={0.88}>{'  ' + [end.model, time > 0 ? took(time) : ''].filter(Boolean).join(' · ')}</Text>
     </Row>
   )
 }

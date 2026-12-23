@@ -28,7 +28,7 @@ export function StepLine({ status, icon, title, detail, end, open, onPress, chil
       <Row w="fill" minH={screen.narrow ? 40 : 28} pad={[8, 3]} gap={10} radius="control" label={title} onPress={onPress} hover={onPress ? { bg: 'raised' } : undefined}>
         <StepMark status={status} icon={icon} />
         <Text size="sm" lines={1} color={loud}>{title}</Text>
-        <Text size="sm" lines={1} grow color="muted" opacity={0.75}>{detail ?? ''}</Text>
+        <Text size="sm" lines={1} grow color="muted" opacity={0.88}>{detail ?? ''}</Text>
         {end && <Text size="xs" color="muted">{end}</Text>}
         {onPress && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} color="muted" />}
       </Row>
