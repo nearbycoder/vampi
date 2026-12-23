@@ -68,7 +68,7 @@ async function start(pair) {
   if (pair) for (;;) { const m = said.match(/pair=([A-Z0-9-]+)/); if (m) { token = (await (await post('/api/pair', { code: m[1], device: 'Stress' })).json()).token; break } await sleep(20) }
   return took
 }
-const stop = () => new Promise(d => { server.once('exit', d); server.kill('SIGTERM'); setTimeout(() => server.kill('SIGKILL'), 4000).unref() })
+const stop = () => new Promise(d => { const c = server, late = setTimeout(() => c.kill('SIGKILL'), 4000); c.once('exit', () => { clearTimeout(late); d() }); c.kill('SIGTERM') })
 const post = (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...token && { Authorization: `Bearer ${token}` } }, body: JSON.stringify(body) })
 async function until(test, what = 'something', limit = 20_000) { const t = now(); while (!test()) { if (now() - t > limit) throw Error(`waited too long for ${what}`); await sleep(1) } return now() - t }
 

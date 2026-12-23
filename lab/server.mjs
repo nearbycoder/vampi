@@ -72,7 +72,7 @@ export async function serve({ pages = 0, records = 0, web = join(ROOT, 'dist/web
       if (more.includes('--pair')) for (let i = 0; i < 250; i++) { const m = s.said.slice(from).match(/pair=([A-Z0-9-]+)/); if (m) { s.code = m[1]; break } await sleep(20) }
       return s
     },
-    stop: () => new Promise(done => { if (!s.child || s.child.exitCode !== null) return done(); s.child.once('exit', done); s.child.kill('SIGTERM'); setTimeout(() => s.child.kill('SIGKILL'), 4000).unref() }),
+    stop: () => new Promise(done => { const c = s.child; if (!c || c.exitCode !== null || c.signalCode !== null) return done(); const late = setTimeout(() => c.kill('SIGKILL'), 4000); c.once('exit', () => { clearTimeout(late); done() }); c.kill('SIGTERM') }),
     async end() { await s.stop(); rmSync(dir, { recursive: true, force: true }) },
     post: (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...s.token && { Authorization: `Bearer ${s.token}` } }, body: JSON.stringify(body) }),
   }
