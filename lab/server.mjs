@@ -57,10 +57,10 @@ process.stdin.on('data', d => { rest += d; for (let k; (k = rest.indexOf('\\n'))
 process.stdin.on('end', () => process.exit(0))
 `
 
-export async function serve({ library = 0, web = join(ROOT, 'dist/web'), bin = join(ROOT, 'dist/bin/vampi') } = {}) {
+export async function serve({ library = 0, web = join(ROOT, 'dist/web'), bin = join(ROOT, 'dist/bin/vampi'), agent = CLAUDE } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vampi-lab-')), data = join(dir, 'data'), pack = join(dir, 'vampi.pack'), port = await free(), url = `http://127.0.0.1:${port}`
   mkdirSync(join(dir, 'bin'))
-  for (const [name, code] of [['claude', CLAUDE], ['opencode', OPENCODE]]) { writeFileSync(join(dir, 'bin', name), code); chmodSync(join(dir, 'bin', name), 0o755) }
+  for (const [name, code] of [['claude', agent], ['opencode', OPENCODE]]) { writeFileSync(join(dir, 'bin', name), code); chmodSync(join(dir, 'bin', name), 0o755) }
   execFileSync(process.execPath, [join(ROOT, 'scripts/pack.mjs'), ...(library ? ['--copies', String(library)] : []), '--out', pack], { stdio: ['ignore', 'ignore', 'inherit'] })
   const s = { url, port, dir, data, child: null, code: '', said: '', token: '',
     async start(...more) {

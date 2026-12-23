@@ -70,7 +70,7 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { St
         std.sys.Fs.make_dir_all(std.path.join(dir, "work"))?
         // The database and its log hold the keys of connected services, so they are private even in a
         // folder that is not. Made here, because the database makes its files readable by others.
-        for name in ["crypt.db", "crypt.db-wal"] {
+        for name in ["crypt.db", "crypt.db-wal", "crypt.slate0", "crypt.slate1", "crypt.slate2", "crypt.slate3"] {
             let path = std.path.join(dir, name)
             if !std.sys.Fs.exists(path)? {
                 std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?)?
@@ -85,11 +85,15 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
     let dir = data_dir(args)?
     let writes: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
     let written: std.sync.Channel<crypt.News> = std.sync.Channel.unbounded()
-    defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written) }
+    let syncs: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let synced: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written); std.sync.Channel.release(move syncs); std.sync.Channel.release(move synced) }
     try {
+        // What a killed server had said is done and not stored yet.
+        let slates = provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }) } { sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?; read_slate(dir)? }
         // The file is ours, and [[keep]] looks it over. Without `trusted` this thread would do that with every look at what is new.
         provide {
-            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), crypt.Behind(writes, written, true), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
+            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), InFiles(dir, slates, syncs, synced), crypt.Behind(writes, written, true), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
         } {
             coven.open()?
             if args.name is .Some(n) { coven.name_at_start(n)? }
@@ -107,7 +111,7 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
             let hall = Hall.new(move nest, local_zone(), writes.sink())
             std.sync.Mutex.with(hall.den) { mut d => for _i in 0..TRIERS { d.clocks.push(coven.clock()) } }
             send_chore("", "look", "", hall)
-            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, hall.trials, hall.programs, hall.labored, writes, written, hall.copied, dir, handle, std.sys.Env.snapshot())
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, hall.trials, hall.programs, hall.labored, writes, written, syncs, synced, hall.copied, dir, handle, std.sys.Env.snapshot())
             release(move hall)
         }
     } catch {
@@ -154,9 +158,9 @@ priv fn serve(
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
     errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>,
-    trials: std.sync.Channel<coven.Labor>, programs: std.sync.Channel<coven.Labor>, labored: std.sync.Channel<coven.Labored>, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, dir: str, handle: http.ServerHandle, env: std.sys.EnvMap,
+    trials: std.sync.Channel<coven.Labor>, programs: std.sync.Channel<coven.Labor>, labored: std.sync.Channel<coven.Labored>, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, syncs: std.sync.Channel<u64>, synced: std.sync.Channel<u64>, copied: std.sync.Channel<Copied>, dir: str, handle: http.ServerHandle, env: std.sys.EnvMap,
 )
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, Threads }
+    needs { sql.Db, crypt.Slate, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, Threads }
 {
     let clocks = std.sync.Mutex.with(hall.den) { mut d => d.clocks.clone() }
     scope {
@@ -171,18 +175,19 @@ priv fn serve(
         for _i in 0..CASTERS { threads.push_linear(fork { laborer(programs, labored, handle, 0) }) }
         for clock in clocks { threads.push_linear(fork { laborer(trials, labored, handle, clock) }) }
         threads.push_linear(fork { keep(dir, writes, written, copied) })
-        threads.push_linear(fork { sync_log(dir, writes) })
+        threads.push_linear(fork { sync_slate(dir, syncs, synced) })
         attend(move server, hall, signals, handle)
         dismiss(hall)
         // Nothing is decided any more, so what is on its way is the last of it.
         writes.close()
+        syncs.close()
         Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
     }
 }
 
 /// Answers requests until a signal asks it to stop.
 priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, handle: http.ServerHandle)
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    needs { sql.Db, crypt.Slate, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
 {
     provide { Desk(hall, handle), Pulse(hall), Bell(hall, handle), http.PipeLane.None } {
         server.run_on_signals(signals) catch {

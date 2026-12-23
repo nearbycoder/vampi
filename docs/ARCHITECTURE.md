@@ -72,9 +72,13 @@ after that, so a query costs what it gives back and not what there is. An order 
 a new order waits for it; a search answers from what was read so far and says so (`partial`) until it is whole.
 
 **The disk.** The thread that answers everybody never waits for a disk, which can take seconds on a busy machine. `packages/crypt/behind.blood` reads from a snapshot, keeps what is newer in
-memory, and hands every change to a thread that stores it. A change counts once it was handed over, and is in the log of the database as a rule within a millisecond, from where it survives the end of the process. Another
-thread has the disk take the log all the time. So **a server that is killed can lose the last moment**, namely when it was just folding the log into the database, which waits for the disk (in a test on a busy disk 3 of 30
-kills lost something, up to 33 changes of the 100 just made), and a machine that loses power what the disk had not taken yet. An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.
+memory, and hands every change to a thread that stores it. Before a change counts it is on the **slate** (`packages/crypt/slate.blood`, `apps/server/slate.blood`): files beside the database that only
+grow, written with one call to the system. Only then does a client hear `done`, or an agent, a program or a service its answer. So **a server that is killed loses nothing it had confirmed**: the next start
+takes up from the slate what the database does not have, in order, and stops at the first place that is cut or spoiled. `lab/kill.mjs` checks it: 200 kills under heavy writing, half of them with the log of the
+database cut as well, lost none.
+**A machine that loses power** can lose what the disk had not taken yet. The slate is handed to the disk after each change, at most every 20 ms, on a thread of its own, and all that gathered meanwhile goes together.
+So what can be lost is at most the last 60 ms and the time the disk takes for one flush: some milliseconds, on a very busy disk up to seconds. Waiting for that before `done` would make every press as slow as the disk.
+An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.
 
 **Watchers.** `packages/coven/live.blood` holds each query that some client watches, once, however many watch it. A change reaches those whose kind changed, each works out what is
 different for it from the record that changed, and `packages/coven/seat.blood` sends each client the news since it was last told. A slow line gets less at a time and skips states.

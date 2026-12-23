@@ -1,0 +1,106 @@
+/// The files of [[crypt.Slate]]. Writing to one takes some hundredths of a millisecond, unless the disk is busy with that same file: then it
+/// takes as long as the disk does. So there are two that take turns. While [[sync_slate]] has the disk take one, changes go to the other.
+///
+/// A change is on its way to the disk [[SYNC_MS]] after it was made, or as soon as the disk is done with what came before it. Only a machine
+/// that loses power can lose those.
+///
+/// The files grow until the database has everything for good. For that there are two pairs: when the database was made whole, the pair
+/// that is not in use holds nothing anybody needs, and is emptied and used from then on.
+namespace vampi
+
+priv const FILES: u64 = 4
+/// The least time between two times that the disk is asked.
+priv const SYNC_MS: i64 = 20
+
+priv fn slate_file(dir: str, i: u64) -> str { std.path.join(dir, "crypt.slate$i") }
+
+/// What is in each file: how far the notes go, and the last of them. `now` is the one in use and `syncing` the one the disk is taking.
+priv struct Slates { size: Vec<u64>, last: Vec<u64>, now: u64 = 0, fresh: bool = false, syncing: Option<u64> = .None }
+
+/// Takes up what the slate has and the database does not, and gives what the files are like. For the start, before anybody reads.
+priv fn read_slate(dir: str) -> Slates needs { sql.Db, std.sys.Fs } fails { crypt.Broken, sql.Error } {
+    let s = Slates { size: [], last: [] }
+    let all: Vec<crypt.Note> = []
+    for i in 0..FILES {
+        let path = slate_file(dir, i)
+        let bytes: Vec<u8> = try { if std.sys.Fs.exists(path)? { std.sys.Fs.read(path)? } else { [] } } catch { std.sys.IoError { kind, .. } => fail crypt.Broken { why: "$path cannot be read: $kind" } }
+        let (some, size) = crypt.notes(bytes)
+        let last: u64 = 0
+        for n in move some { last = std.num.max<u64>(last, n.mark.n); all.push(move n) }
+        s.size.push(size)
+        s.last.push(last)
+    }
+    let _ = crypt.take_up(move all)?
+    s
+}
+
+priv fn write_slate(dir: str, i: u64, at: u64, note: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(slate_file(dir, i)), .ReadWriteCreate, 0o600)?
+    let done = try std.sys.Fs.write_at(f, at, note)
+    std.sys.Fs.close(move f)?
+    if done is .Err(e) { fail e }
+}
+
+priv fn empty_slate(dir: str, i: u64) -> bool needs { std.sys.Fs } {
+    try {
+        let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(slate_file(dir, i)), .ReadWriteCreate, 0o600)?
+        let done = try std.sys.Fs.truncate(f, 0)
+        std.sys.Fs.close(move f)?
+        done is .Ok(_)
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn Slates.shared(s: Slates) -> std.sync.Mutex<Slates> { std.sync.Mutex.new(s.clone()) }
+
+/// `files` is what [[read_slate]] gave. `out` asks for a file to be synced, and `back` says when that is done.
+priv layer InFiles(dir: str, files: Slates, out: std.sync.Channel<u64>, back: std.sync.Channel<u64>): crypt.Slate needs { std.sys.Fs } {
+    let all: std.sync.Mutex<Slates> = Slates.shared(files)
+
+    fn write(n: u64, note: [u8]) fails { crypt.Broken } {
+        let (i, at) = std.sync.Mutex.with(all) { mut s => (s.now, s.size[s.now]) }
+        // What a failure leaves behind is written over by the next one, for that goes to the same place.
+        try { write_slate(dir, i, at, note)? } catch { std.sys.IoError { kind, .. } => fail crypt.Broken { why: "the disk did not take it: $kind" } }
+        std.sync.Mutex.with(all) { mut s => s.size[i] = at + note.len(); s.last[i] = n; s.fresh = true; s.next(out, back) }
+    }
+
+    fn settled(n: u64) {
+        std.sync.Mutex.with(all) { mut s =>
+            s.next(out, back)
+            for i in 0..FILES { if s.last[i] <= n && s.size[i] > 0 && s.syncing != .Some(i) && empty_slate(dir, i) { s.size[i] = 0; s.last[i] = 0 } }
+            let other = if s.now < 2 { 2u64 } else { 0u64 }
+            // What is in use now goes to the disk before it is left alone.
+            if s.size[other] == 0 && s.size[other + 1] == 0 && !s.fresh { s.now = other }
+        }
+    }
+
+    fn turn() { std.sync.Mutex.with(all) { mut s => s.next(out, back) } }
+}
+
+/// Has the file in use synced when it has something new and the disk is free, and goes on in its neighbour.
+priv fn Slates.next(mut s: Slates, out: std.sync.Channel<u64>, back: std.sync.Channel<u64>) {
+    while back.try_recv() is .Ok(_) { s.syncing = .None }
+    if !s.fresh || s.syncing is .Some(_) { return }
+    s.syncing = .Some(s.now)
+    s.fresh = false
+    let _ = out.try_send(s.now)
+    s.now = s.now ^ 1
+}
+
+/// Has the disk take what was written, file by file, until `work` is closed: on a thread that does nothing else.
+priv fn sync_slate(dir: str, work: std.sync.Channel<u64>, done: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let i = work.recv() catch { _ => break }
+        let from = std.sys.Clock.now()
+        let why = ""
+        for tries in 0..1_000_000u64 {
+            let now = try { sync_file(slate_file(dir, i))?; "" } catch { std.sys.IoError { kind, .. } => "$kind" }
+            if now.len() == 0 || work.is_closed() { break }
+            if tries == 0 || now != why { std.sys.Stdio.eprintln("vampi: the disk does not take what is new: $now. It is tried again.") }
+            why = now
+            std.sys.Clock.sleep(std.time.millis(TRY_AGAIN_MS))
+        }
+        let took = ((std.sys.Clock.now() - from) / 1_000_000).to_i64()
+        if took < SYNC_MS { std.sys.Clock.sleep(std.time.millis(SYNC_MS - took)) }
+        let _ = done.try_send(i)
+    }
+}
