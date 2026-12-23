@@ -116,7 +116,7 @@ export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180,
             {axis && [0, 0.5, 1].map(p => (
               <Fragment key={p}>
                 <Line x1={left} x2={w} y1={y(low + span * p)} y2={y(low + span * p)} stroke="line" strokeW={1} />
-                <Label x={left - 8} y={y(low + span * p)} anchor="end" base="middle" size={10} color="muted">{format(low + span * p)}</Label>
+                <Label x={left - 8} y={y(low + span * p)} anchor="end" base="middle" size={11} color="muted">{format(low + span * p)}</Label>
               </Fragment>
             ))}
             {sets.map((s, k) => {
@@ -133,7 +133,7 @@ export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180,
                 </Fragment>
               )
             })}
-            {labels.map((l, i) => i % every === 0 && <Label key={i} x={x(i)} y={h - 4} anchor="center" size={10} color="muted">{l}</Label>)}
+            {labels.map((l, i) => i % every === 0 && <Label key={i} x={x(i)} y={h - 4} anchor="center" size={11} color="muted">{l}</Label>)}
           </>
         )
       }}

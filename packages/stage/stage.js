@@ -1,6 +1,7 @@
 // Turns the pages of docs/PAGES.md into the tree of nodes a client draws. It is plain JavaScript and runs inside
 // psychoscript in every client, beside the page's own code. The lab runs the same file on Node.
 const set = s => new Set(s.trim().split(/\s+/))
+const FONTS = new Set('sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal'.split(' '))
 const BOX = 'w h minW maxW minH maxH grow gap pad align justify bg color border borderW borders radius shadow opacity frost clip x y hover press motion enter label tip cursor onPress onDrag onHover'
 const EVENTS = set('onPress onDrag onHover onChange onEnter onClose onSize')
 const PRIMS = new Map(Object.entries({
@@ -152,7 +153,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       if (['bg', 'color', 'border', 'fill', 'stroke'].includes(k) && !(k === 'stroke' && typeof v === 'number')) { const c = inkOf(v, st, where); if (c !== undefined) o[k] = c }
       else if (k === 'hover' || k === 'press') o[k] = lookOf(v, st, where)
       else if (k === 'size') o[k] = typeof v === 'number' ? v : st.sizes[v] ?? (() => { throw Error(`${where}: there is no size "${v}"`) })()
-      else if (k === 'font') { const f = st.fonts[v] ?? v; o[k] = f }
+      else if (k === 'font') { const f = st.fonts[v] ?? v; if (!FONTS.has(f)) throw Error(`${where}: there is no font "${f}"`); o[k] = f }
       else if (k === 'radius') o[k] = typeof v === 'string' ? st.radius[v] ?? (() => { throw Error(`${where}: there is no radius "${v}"`) })() : v
       else if (k === 'shadow') { const s = typeof v === 'string' ? st.shadow[v] : v === true ? st.shadow.card : v; if (s) o[k] = { x: 0, y: 4, blur: 12, ...s, color: inkOf(s.color ?? '#00000055', st, where) } }
       else if (k === 'weight') o[k] = typeof v === 'string' ? { light: 300, normal: 400, medium: 500, semibold: 600, bold: 700, black: 900 }[v] ?? 400 : v

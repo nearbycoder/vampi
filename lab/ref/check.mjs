@@ -89,7 +89,7 @@ const LOOK = () => {
 }
 export const sizeOf = page => page.evaluate(() => [...document.querySelectorAll('svg[data-sized]')].map(e => [e.dataset.k, e.clientWidth, e.clientHeight]))
 export const paint = async (e, p, html = pageHtml) => { // draws, measures what asked for its size, draws again
-  e.draw(); trust(e); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f); fs.unlinkSync(f)
+  e.draw(); trust(e); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f).catch(() => p.goto('file://' + f, { timeout: 60000 })); fs.unlinkSync(f) // a busy machine gets a second try
   const z = await sizeOf(p); if (z.length) { for (const [k, w, h] of z) e.sizes.set(k, { w, h }); e.draw(); trust(e); await p.evaluate(h => { document.querySelector('#v').innerHTML = h }, body(e.tree)) }
   await p.evaluate(async () => { await document.fonts.ready
     for (const e of document.querySelectorAll('[data-stick]')) e.scrollTop = e.scrollHeight
