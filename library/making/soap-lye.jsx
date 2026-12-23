@@ -35,7 +35,7 @@ export default function SoapLye() {
           <Text size={17} weight={700}>g of {liquid ? 'potash, 90%' : 'lye'}</Text></Col>
             <Col gap={0} w="hug"><Text size={n ? 34 : 50} weight={800} leading={1} color="muted">{Math.round(water)}</Text>
           <Text size={17} color="muted">g of water</Text></Col></Row>
-        <Col w="fill" pad={[18, 14]} radius={18} bg="accent" color="onAccent"><Text weight={600} leading={1.45} size={15}>Always the lye into the water, never water into lye. Goggles, gloves, an open window. Weigh to the gram, and run any new recipe through a second calculator.</Text></Col>
+        <Col w="fill" pad={[18, 14]} radius={18} bg="accent" color="onAccent"><Text weight={600} leading={1.45} size={15}>Always the lye into the water, never water into lye. Goggles, gloves, an open window. Weigh to the gram. The lye each oil takes is an average, so run any new recipe through a second calculator.</Text></Col>
         <Col gap={0}>{mix.map(m => <Row key={m.id} w="fill" h={48} gap={10} border="line" borders="b"><Col w={18} h={18} radius={9} bg={(OILS[m.oil] ?? OILS.Olive)[1]} border="line" />
           <Text grow weight={700} size={17}>{m.oil}</Text><Text color="muted">{oils ? Math.round(m.g / oils * 100) : 0}%</Text>
             <Num label={`${m.oil}, grams`} value={m.g} onChange={g => mix.put(m.id, { g })} />
