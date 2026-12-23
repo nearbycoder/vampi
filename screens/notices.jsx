@@ -45,7 +45,7 @@ export function PageTrouble({ page: id }) {
   return (
     <Row w="fill" minH={44} gap={12} pad={[14, 6]} enter="fade" wrap={screen.narrow}>
       <Icon name="alert" size={16} color="bad" />
-      <Text size="sm" grow minW={200}>The last change to this page does not work, so you see the one before. <Text color="muted">{page.broken}</Text></Text>
+      <Text size="sm" grow minW={200}>This page has a fault. <Text color="muted">{page.broken}</Text></Text>
       <Row gap={6}>
         <Button size="sm" onPress={() => app.ask(`Repair this page: ${page.broken}`, { page: page.id, quiet: true })}>Repair</Button>
         <Button size="sm" kind="quiet" onPress={() => app.do('undo')}>Undo the change</Button>

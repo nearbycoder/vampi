@@ -37,12 +37,11 @@ export class Core extends Sheet {
   key(name, shift, mod, real) { const n = this.put(name); return !!this.e.key_sheet(this.h, shift ? 1 : 0, mod ? 1 : 0, real ? 1 : 0, this.ptr, n, performance.now()) }
   type(i, enter, value) { const n = this.put(value); this.e.type_sheet(this.h, i, enter ? 1 : 0, this.ptr, n, performance.now()) }
 
-  // Everything that is due, and the picture in `U`, `F`, `n` and `said`. When to come back.
+  // Everything that is due, and when to come back. `fetch` then brings the picture into `U` and `F`, `n` steps, with the words in `said`.
   frame(now, measure) {
     let wake = 0
     for (let i = 0; i < 8; i++) { wake = this.e.frame_core(this.h, now); if (wake !== MEASURE) break; this.count(); this.learn(this.long, measure) }
     this.count()
-    this.fetch()
     return wake === MEASURE ? 0 : wake
   }
   told() { return JSON.parse(this.tell(6)) }

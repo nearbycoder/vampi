@@ -1,3 +1,4 @@
+import { bar } from 'kit/layout'
 import { style as night } from 'styles/night'
 
 // How all of Vampi looks. Pressing a style puts it on at once, everywhere, on this device only; the bar at the foot keeps it or goes back.
@@ -19,15 +20,25 @@ export const samples = {
 }
 
 const over = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b ?? {})) o[k] = v && typeof v === 'object' && !Array.isArray(v) && !v.from && a[k] && typeof a[k] === 'object' && !a[k].from ? over(a[k], v) : v; return o }
+// Each style laid over Night, once: the grid is drawn often.
+const laid = new Map(), whole = one => { if (!one.style) return night; if (laid.size > 200) laid.clear(); if (!laid.has(one.style)) laid.set(one.style, over(night, one.style)); return laid.get(one.style) }
 
 // A small Vampi in this style: the sidebar, a page, words, a button and a chart. Only boxes and text, so the style in force
 // adds nothing to it.
 export function StyleSample({ w, h }) {
   const s = useStyle(), r = Math.min(s.radius.card, 14), side = Math.round(w * 0.27), corner = Math.min(s.radius.control, 9)
-  const line = (n, on) => <Row key={n} w="fill" h={15} pad={[5, 0]} gap={5} radius={Math.min(corner, 5)} bg={on ? 'raised' : undefined}><Col w={5} h={5} radius={Math.min(corner, 2)} bg={on ? 'accent' : 'muted'} /><Col w={n} h={3} radius={1.5} bg={on ? 'text' : 'muted'} /></Row>
+  const lines = [26, 34, 22, 30, 18], dot = Math.min(corner, 2), at = i => i * 18, wide = side - 14
+  const heights = [10, 17, 13, 24, 20], up = i => bar(i * 13, 24 - heights[i], 5, heights[i], dot)
   return (
     <Row w={w} h={h} gap={0} align="stretch" bg="bg" clip radius="card" border="line" borderW={s.line}>
-      <Col w={side} gap={3} pad={[12, 6, 8, 8]}>{line(26)}{line(34, true)}{line(22)}{line(30)}{line(18)}</Col>
+      <Col w={side} pad={[12, 6, 8, 8]}>
+        <Draw w={wide} h={87}>
+          <Path d={bar(0, at(1), wide, 15, Math.min(corner, 5))} fill="raised" />
+          <Path d={lines.map((n, i) => i === 1 ? '' : bar(5, at(i) + 5, 5, 5, dot) + bar(15, at(i) + 6, n, 3, 1.5)).join('')} fill="muted" />
+          <Path d={bar(5, at(1) + 5, 5, 5, dot)} fill="accent" />
+          <Path d={bar(15, at(1) + 6, lines[1], 3, 1.5)} fill="text" />
+        </Draw>
+      </Col>
       <Col grow h="fill" gap={7} pad={[12, 11]} bg="surface" border="line" borderW={s.line} borders="l">
         <Text size={Math.min(19, s.sizes.title * 0.66)} font="title" weight={s.weights.title} lines={1} leading={1.15} color="text">Monday</Text>
         <Text size={11} font="body" color="muted" lines={1}>Three things are due today</Text>
@@ -36,7 +47,7 @@ export function StyleSample({ w, h }) {
           <Row w="hug" h={22} pad={[10, 0]} radius={Math.min(corner, 11)} bg="accent"><Text size={10.5} font="body" weight={s.weights.label} color="onAccent" lines={1}>Add</Text></Row>
           <Row w="hug" h={22} pad={[10, 0]} radius={Math.min(corner, 11)} bg="raised" border="line" borderW={Math.min(s.line, 1.5)}><Text size={10.5} font="body" weight={s.weights.label} color="text" lines={1}>Later</Text></Row>
           <Space />
-          {[10, 17, 13, 24, 20].map((b, i) => <Col key={i} w={5} h={b} radius={Math.min(corner, 2)} bg={i === 3 ? 'accent' : 'line'} />)}
+          <Draw w={57} h={24}><Path d={[0, 1, 2, 4].map(up).join('')} fill="line" /><Path d={up(3)} fill="accent" /></Draw>
         </Row>
       </Col>
     </Row>
@@ -47,7 +58,7 @@ export function StyleCard({ style: one, w, worn, onPress }) {
   const h = Math.round(w * 0.56), s = useStyle()
   return (
     <Col w={w} gap={10} label={`${one.title}: ${one.about}`} hover={{ opacity: 0.88 }} onPress={onPress}>
-      <Styled with={over(night, one.style)}><StyleSample w={w} h={h} /></Styled>
+      <Styled with={whole(one)}><StyleSample w={w} h={h} /></Styled>
       <Row w="fill" gap={8} pad={[2, 0]} align="start">
         <Col grow gap={1}><Text size="sm" weight={s.weights.title} lines={1}>{one.title}</Text><Text size="sm" color="muted" lines={1}>{one.about}</Text></Col>
         {worn && <Badge tone={worn === 'Trying' ? 'accent' : undefined}>{worn}</Badge>}

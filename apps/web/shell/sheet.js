@@ -133,6 +133,7 @@ export class Painter {
     c.setTransform(s, 0, 0, s, 0, 0)
     c.globalAlpha = 1
     c.lineJoin = 'round'
+    if (this.end < this.h) c.clearRect(0, this.end, this.w, this.h - this.end) // behind the keyboard
     let i = 0, font = '', track = 0
     while (i < n) {
       const op = U[i]

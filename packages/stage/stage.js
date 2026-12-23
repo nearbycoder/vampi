@@ -349,7 +349,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     }
     if (name === 'List') {
       sized.set(path, (still?.owner ?? owner)?.at)
-      const items = typeof props.items === 'number' ? { length: props.items, slice: (a, b) => Array.from({ length: Math.max(0, Math.min(b, props.items) - a) }, (_, i) => a + i) } : props.items ?? [], high = props.itemH ?? 44, view = Math.min(60, Math.ceil((sizes.get(path)?.h ?? (typeof props.h === 'number' ? props.h : screen.height)) / high) + 4), from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
+      const items = typeof props.items === 'number' ? { length: props.items, slice: (a, b) => Array.from({ length: Math.max(0, Math.min(b, props.items) - a) }, (_, i) => a + i) } : props.items ?? [], high = props.itemH ?? 44, view = Math.min(60, Math.ceil((sizes.get(path)?.h ?? (typeof props.h === 'number' ? props.h : screen.height)) / high) + (high < 80 ? 4 : high < 160 ? 2 : 1)), from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
       delete n.items; delete n.item; n.count = items.length; n.from = from; n.itemH = high
       n.kids = items.slice(from, from + view).flatMap((x, i) => inside([props.item(x, from + i)], `${path}/${x?.id ?? from + i}`, scope, h))
       if (props.to !== undefined) goal(n, props, id => { const i = Array.isArray(items) ? find(items, id) : -1; return i < 0 ? undefined : [i] })
