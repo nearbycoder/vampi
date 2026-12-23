@@ -25,7 +25,7 @@ const SHAPES = new Map(Object.entries({
   Poly: INK + ' points closed', Label: 'x y size weight font color anchor base opacity italic track',
 }).map(([k, v]) => [k, set(v)]))
 const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
-const WORDS = set('Text Entry Markdown'), own = '$own'
+const WORDS = set('Text Entry Markdown Label'), own = '$own'
 function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2, fast = null, hosted = false }) {
   const size = { width: 1200, height: 800, ...given }
   let clock = now, acts = [], uid = 0
