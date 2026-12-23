@@ -37,11 +37,11 @@ export const SYNTAX = set(`Program ImportDeclaration ImportSpecifier ImportDefau
  JSXElement JSXFragment JSXOpeningElement JSXClosingElement JSXOpeningFragment JSXClosingFragment JSXAttribute JSXSpreadAttribute JSXIdentifier JSXMemberExpression JSXExpressionContainer JSXEmptyExpression JSXText`)
 export const FONTS = set('sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal')
 export const ICONS = set(`home board check chat more menu plus minus close arrow-left arrow-right arrow-up arrow-down chevron-left chevron-right chevron-up chevron-down send stop undo redo search filter settings user users calendar clock bell link external
- trash edit star heart tag copy folder file chart list grid git-pull-request git-merge code globe book bolt eye eye-off claude codex antigravity opencode logo
+ trash edit star heart tag copy folder file chart list grid git-pull-request git-merge code globe book bolt eye eye-off claude codex antigravity opencode
  play pause skip-back skip-forward repeat shuffle volume mute music mic headphones radio camera image video film tv map pin compass navigation car bike bus train plane ship rocket walk
  sun moon cloud rain snow wind storm drop flame thermometer umbrella leaf flower tree sprout paw fish bug mountain wave
  coffee cup wine pizza apple egg carrot bread cake utensils pot cart bag basket gift credit-card wallet coins dollar receipt percent bank trending-up trending-down pie activity target trophy medal crown flag
  lock unlock key shield alert info help ban wifi battery plug power cpu server database terminal monitor phone tablet laptop keyboard mouse printer gamepad dice puzzle chess
  mail inbox archive bookmark paperclip clipboard note newspaper quote pen brush palette scissors ruler layers box package truck store building house bed bath door sofa lamp tool hammer wrench gear
  smile frown meh brain lightbulb graduation school baby dumbbell run heart-pulse pill stethoscope syringe tooth glasses shirt watch hourglass timer alarm history refresh download upload share save login logout
- sliders toggle move maximize minimize expand collapse columns rows sidebar layout table kanban at-sign hash phone-call message voicemail thumbs-up thumbs-down sparkles wand magnet atom flask telescope microscope planet satellite ghost anchor feather key-round tent fire-truck`)
+ sliders toggle move maximize minimize expand collapse columns rows sidebar layout table kanban at-sign hash phone-call message voicemail thumbs-up thumbs-down sparkles wand magnet atom flask telescope microscope planet satellite ghost anchor feather key-round tent`)
