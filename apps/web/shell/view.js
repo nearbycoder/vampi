@@ -66,6 +66,7 @@ export class View {
     if (core.shown !== this.tree) { this.tree = core.shown; this.fresh = true }
     // What is under a pointer that rests may be another thing now.
     if ((this.fresh || this.rolled) && core.point(SETTLES, 0, 0, false, true, now)) wake = core.frame(now, this.measure)
+    core.fetch() // last, because what it reads into is used by all calls and may move
     this.painter.paint(core.U, core.F, core.n, core.said)
     this.frames++
     if (this.fresh) this.readFields()
@@ -104,7 +105,9 @@ export class View {
     const field = e => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
     const point = (what, e, now = e.timeStamp || performance.now()) => { const [x, y] = at(e); return this.core.point(what, x, y, e.pointerType === 'touch', e.isTrusted || !!this.on.pretend, now) }
     on(el, 'pointerdown', e => {
-      if (id !== null && id !== e.pointerId || e.button > 0) return
+      if (e.button > 0) return
+      // With a second finger it is no press any more.
+      if (id !== null && id !== e.pointerId) { clearTimeout(held); this.did(point(GONE, e)); return }
       this.box = null; id = e.pointerId
       if (!field(e)) { el.setPointerCapture?.(id); if (document.activeElement !== document.body && this.el.contains(document.activeElement)) document.activeElement.blur(); el.focus({ preventScroll: true }) }
       this.did(point(DOWN, e))
@@ -172,7 +175,7 @@ export class View {
     const w = r.width, h = Math.max(r.height - (up ? covered : 0), 0), s = devicePixelRatio || 1, p = getComputedStyle(this.edge)
     const safe = [p.paddingTop, p.paddingRight, up ? 0 : p.paddingBottom, p.paddingLeft].map(v => parseFloat(v) || 0)
     if (!w || !h) return
-    this.painter.size(r.width, r.height, s)
+    this.painter.size(r.width, r.height, s); this.painter.end = h
     this.core.size(w, h, s, safe, this.still.matches)
     if (typing) this.core.reveal(typing.i)
     this.fresh = this.rolled = true

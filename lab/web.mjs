@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The web client with the real server, in Chrome, from the first pairing on. Three parts side by side, each with a server and a
+// The web client with the real server, in Chrome, from the first pairing on. Four parts side by side, each with a server and a
 // folder of its own; the agents only pretend. Build first: scripts/build-web.sh, blood build vampi.main --release -o dist/bin/vampi
 //   node lab/web.mjs            node lab/web.mjs chat --shots lab/out/web
 import fs from 'node:fs'
@@ -87,12 +87,42 @@ const PARTS = {
     await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('it comes back by itself')
     await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.says('Made by the agent'); await h.press('Library'); await h.says('Afterimage'); did('loaded again, all of it is there')
   },
+
+  // A phone with a notch, a home bar and a keyboard on its screen: fingers only.
+  async phone({ h, s, page, did }) {
+    const d = await page.context().newCDPSession(page)
+    await d.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34, left: 0, right: 0 } })
+    const touch = (type, ...at) => d.send('Input.dispatchTouchEvent', { type, touchPoints: at.map(([x, y], id) => ({ x, y, id })) })
+    const tap = async (name, o) => { const { at: [x, y, w, t] } = await h.find(name, o); await touch('touchStart', [x + w / 2, y + t / 2]); await sleep(50); await touch('touchEnd') }
+    await h.open(`${s.url}/#pair=${s.code}`); await h.says('What do you want to make')
+    for (const n of await h.names()) if (n.role === 'button' && ['Home', 'Pages', 'Change', 'Chat'].includes(n.name)) yes(n.at[1] + n.at[3] <= 844 - 34, `${n.name} is under the home bar`)
+    yes((await h.find('Search')).at[1] >= 47, 'the search is under the notch'); await shot(h, 'phone-home'); did('nothing is under the notch or the home bar')
+    const bad = (await d.send('Page.getInstallabilityErrors')).installabilityErrors.filter(e => e.errorId !== 'in-incognito'); same(bad, [], 'why it cannot be installed'); did('it can be installed')
+    // The client itself is kept, and opens with no server there.
+    await page.evaluate(() => navigator.serviceWorker.ready); await s.stop(); await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.says('What do you want to make')
+    await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('it starts without a server')
+    // A throw goes on after the finger has left.
+    await h.go('/library'); await h.says('Afterimage'); await sleep(300)
+    const top = async () => Math.min(...(await h.names()).filter(n => n.name.startsWith('Afterimage')).map(n => n.at[1]), 9e9), first = await top()
+    const sent = [touch('touchStart', [200, 700])]; for (let y = 680; y >= 520; y -= 20) { await sleep(16); sent.push(touch('touchMove', [200, y])) } sent.push(touch('touchEnd')); await Promise.all(sent); const left = await top(); await sleep(700)
+    yes(left < first - 60, 'the finger did not take the list along'); const end = await top(); yes(end < left - 20 || end === 9e9, 'the list stopped with the finger'); yes((await h.told()).path === 'screens/library', 'the finger that scrolled also pressed'); did('a finger scrolls, and the list runs on')
+    // Two fingers held open the way out and press nothing.
+    await touch('touchStart', [100, 300], [250, 420]); await sleep(1400); await touch('touchEnd'); await h.says('Safe mode'); await tap('Close', { last: true }); await sleep(200)
+    yes((await h.told()).path === 'screens/library', 'two fingers pressed something'); did('two fingers open the way out')
+    // The keyboard takes the lower half.
+    await tap('Chat'); const f = await h.field('Message'), b = await f.boundingBox(); await touch('touchStart', [b.x + 40, b.y + b.height / 2]); await sleep(50); await touch('touchEnd')
+    await h.until(() => f.evaluate(e => e === document.activeElement), 'the cursor in the field')
+    await page.evaluate(() => { Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 500 }); visualViewport.dispatchEvent(new Event('resize')) }); await sleep(400)
+    const up = await f.boundingBox(); yes(up.y + up.height <= 500, 'the keyboard is over the field'); await page.keyboard.type('RUN:From a phone'); await shot(h, 'phone-keyboard'); did('the field stays above the keyboard')
+    await page.evaluate(() => { delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize')) }); await sleep(200)
+    await tap(/^Send/); await h.says('You said: From a phone'); await shot(h, 'phone-chat'); did('an agent answers')
+  },
 }
 const shot = async (h, name) => { if (shots) await h.page.screenshot({ path: `${shots}/${name}.png` }) }
 
 const only = args.filter(a => PARTS[a]), names = only.length ? only : Object.keys(PARTS), b = await browser(), from = Date.now()
 const results = await Promise.all(names.map(async name => {
-  const s = await serve(), context = await b.newContext({ viewport: { width: 1280, height: 800 } }), page = await context.newPage(), h = new Hands(page), log = []
+  const s = await serve(), context = await b.newContext(name === 'phone' ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 } : { viewport: { width: 1280, height: 800 } }), page = await context.newPage(), h = new Hands(page), log = []
   // An agent is asked from another device, as a person at a phone would.
   s.ask = async (words, h, agent = 'claude') => { const chat = 'labchat' + Math.random().toString(36).slice(2, 10); await page.evaluate(async ([words, chat, agent]) => { const v = self.view, home = JSON.parse(await new Promise(done => { const r = indexedDB.open('vampi'); r.onsuccess = () => { const g = r.result.transaction('kept').objectStore('kept').getAll(); g.onsuccess = () => done(g.result.find(t => t.includes('"token"')) ?? 'null'); } })); self.lab ??= { n: 0, home }; const find = o => o && typeof o === 'object' ? o.token ? o : Object.values(o).map(find).find(Boolean) : null; const { token } = find(home); const r = await fetch('/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n: ++self.lab.n, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent } }, { ask: words, chat }] }] }) }); const t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }, [words, chat, agent]) }
   try { await PARTS[name]({ h, s, page, did: w => log.push(w) }); if (h.wrong.filter(w => !/ERR_|Failed to load/.test(w)).length) throw Error('errors in the browser:\n' + h.wrong.join('\n')); return { name, log } }

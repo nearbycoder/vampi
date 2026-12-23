@@ -87,6 +87,9 @@ try {
   if (profile) fs.writeFileSync(profile, JSON.stringify((await client.on.send('Profiler.stop')).profile))
   if (h.wrong.length) console.log(h.wrong.slice(0, 5).join('\n'))
 } catch (e) { console.log(e.stack.slice(0, 2500)); process.exitCode = 1 } finally { await b.close(); await s.end() }
+// The same bit of work each time: how fast this machine is while others use it too.
+const pace = () => { const t = performance.now(); let x = 1; for (let i = 0; i < 2e7; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5 } return x && performance.now() - t }
+const paces = Array.from({ length: 9 }, pace)
 const sizes = ['core.wasm', 'core.wasm.gz'].map(f => `${f} ${(fs.statSync(`dist/web/${f}`).size / 1e6).toFixed(2)} MB`).join(', ')
-console.log(`${sizes}. ${((Date.now() - from) / 1000).toFixed(0)} s, with a load of ${os.loadavg()[0].toFixed(0)} on ${os.cpus().length} processors`)
+console.log(`${sizes}. ${((Date.now() - from) / 1000).toFixed(0)} s, with a load of ${os.loadavg()[0].toFixed(0)} on ${os.cpus().length} processors; a fixed piece of work took ${r1(at(paces, .5))} ms, at best ${r1(Math.min(...paces))}`)
 if (option('json')) fs.writeFileSync(option('json'), JSON.stringify(out, null, 1))
