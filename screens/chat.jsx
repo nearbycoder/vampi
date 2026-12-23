@@ -78,7 +78,7 @@ export default function Chat({ docked, chat: given, about: beside, onClose }) {
   const from = beside ?? (docked ? app.page : app.params.about ? { id: app.params.about, title: app.pages.find(p => p.id === app.params.about)?.title ?? app.params.about } : null)
   const about = from && !FIXED.includes(from.id) ? from : null
   const usable = agents.find(a => a.status === 'ready' && a.account !== 'out') ?? agents.find(a => a.status === 'ready')
-  const use = chat ? { agent: chat.agent, model: chat.model, effort: chat.effort } : fresh ?? start ?? { agent: usable?.id ?? '', model: '', effort: '' }
+  const by = chat ?? fresh ?? start ?? { agent: usable?.id }, use = { agent: by.agent ?? '', model: by.model ?? '', effort: by.effort ?? '' }
   const open = id => { setHere(id); setOver(false); setChoosing(false); if (!docked && app.params.chat !== id) app.open('chat', { chat: id, about: app.params.about }) }
   const send = (text, on) => {
     const id = chat?.id ?? chats.add({ ...use, title: text.split('\n')[0].slice(0, 60), status: 'idle', at_ms: now(), page: on?.id, page_title: on?.title })

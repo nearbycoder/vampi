@@ -7,16 +7,17 @@ export const samples = { session: [{ id: 'this', first: true, link: 'offline' }]
 // `ABCD-EFGH` however it was typed.
 export const codeOf = text => { const s = text.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8); return s.length > 4 ? s.slice(0, 4) + '-' + s.slice(4) : s }
 
-export function PairingForm({ first, busy, why }) {
-  const [url, setUrl] = useState('')
+// `at` is where this client came from, when a browser opened it there: then only the code is missing.
+export function PairingForm({ first, busy, why, at }) {
+  const [url, setUrl] = useState(at ?? '')
   const [code, setCode] = useState('')
   return (
     <Col w="fill" gap={18}>
       <Field label="Address" help="Vampi prints it when it starts, and shows it in Settings.">
-        <Input label="Address" placeholder="my-computer.local:1897" value={url} onChange={setUrl} focus />
+        <Input label="Address" placeholder="my-computer.local:1897" value={url} onChange={setUrl} focus={!at} />
       </Field>
       <Field label="Pairing code" help="Works once, for ten minutes." error={why}>
-        <Input label="Pairing code" placeholder="ABCD-EFGH" font="mono" value={code} onChange={v => setCode(codeOf(v))} />
+        <Input label="Pairing code" placeholder="ABCD-EFGH" font="mono" value={code} onChange={v => setCode(codeOf(v))} focus={!!at} />
       </Field>
       <Row w="fill" gap={8} h={40}>
         {busy ? <Row gap={8}><Spinner size={14} /><Text size="sm" color="muted">Connecting</Text></Row>
@@ -47,7 +48,7 @@ export default function Pairing() {
           <Text size={titleSize(s, 'environment')} font="title" weight={s.weights.title} leading={1.15}>{here.first ? 'Connect to Vampi' : 'Add an environment'}</Text>
           <Text color="muted">Enter the address of the machine that runs Vampi, and a pairing code from it.</Text>
         </Col>
-        <PairingForm first={here.first} busy={here.pairing} why={here.pair_why} />
+        <PairingForm first={here.first} busy={here.pairing} why={here.pair_why} at={here.first ? here.url : undefined} />
         <PairingHelp />
       </Col>
     </Col>

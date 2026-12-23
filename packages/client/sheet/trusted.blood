@@ -72,6 +72,13 @@ priv fn Sheet.learn_words(mut s: Sheet, move new: Known) {
     }
     s.words.push(move new)
 }
+/// Lets go of the words for `act`: they are asked for again when a button needs them.
+pub fn Sheet.unlearn(mut s: Sheet, act: str) {
+    let key = key_of(std.bytes.of_str(act).view_of())
+    let left: Vec<Known> = []
+    for k in s.words { if k.act != key { left.push(k.clone()) } }
+    s.words = move left
+}
 pub fn Sheet.known(s: Sheet, act: [u8]) -> Known {
     let key = key_of(act)
     for k in s.words { if k.act == key { return k.clone() } }
@@ -200,7 +207,9 @@ fn Sheet.paint_trusted(mut s: Sheet, layer: u32) {
         let n = s.tree.nodes[i]
         let e = s.seen[i]
         let k = s.keep(n.key)
-        if s.kept[k].spot != e.at { s.kept[k].spot = e.at; s.kept[k].since = s.now }
+        // One that moved, or does something else now, has to be looked at again.
+        let act = key_of(s.tree.text_of(n.act))
+        if s.kept[k].spot != e.at || s.kept[k].act != act { s.kept[k].spot = e.at; s.kept[k].act = act; s.kept[k].since = s.now }
         if n.pairs { s.paint_pairing(i, n, e); continue }
         let (fill, ink, line) = s.trust_look(i, n)
         if holds_key(s.held, n.key) { fill = mixed(fill, ink, 0.22) } else if holds_key(s.hot, n.key) { fill = mixed(fill, ink, 0.1) }
@@ -317,6 +326,7 @@ fn Sheet.add_asks(mut s: Sheet) {
 }
 fn Sheet.put_ask(mut s: Sheet) {
     let from = s.tree.nodes.len()
+    if s.help.len() > 0 { s.add_help(); s.name_trusted(from); return }
     s.add_doubt()
     if s.asks.len() > 2 {
         let all = std.json.Value.parse(s.asks) ?? std.json.Value.Null
@@ -394,6 +404,52 @@ priv fn trusted_in(mut t: Tree, name: str, act: str, sort: str) -> u64 {
     b
 }
 
+/// Opens the client's own way out, whatever the page looks like: a title, a sentence, and choices, one on each line. A press
+/// says `{"help":n}` with the number of the choice, from 0. The last one also closes it.
+pub fn Sheet.offer(mut s: Sheet, words: str) {
+    if s.help == words { return }
+    s.end_edit()
+    s.help = words.clone()
+    s.own_anew()
+}
+/// A quiet button of the client's own dialogs.
+priv fn open_button(mut t: Tree, name: str, narrow: bool, strong: bool) -> u64 {
+    let b = t.open(.Row).to_u64()
+    t.name(b.to_u32(), std.bytes.of_str(name).view_of())
+    t.nodes[b].pad = [5.0, 14.0, 5.0, 14.0]
+    t.nodes[b].min_h = .Pt(if narrow { 40.0 } else { 34.0 })
+    t.nodes[b].align = .Center
+    t.nodes[b].justify = .Center
+    let k = t.skin_ix(b.to_u32())
+    t.skins[k] = Skin { has: HAS_RADIUS | (if strong { HAS_BG } else { 0 }), bg: Paint.solid(0xFFFFFF14), radius: [8.0, 8.0, 8.0, 8.0] }
+    t.nodes[b].hover = t.skins.len().to_u32()
+    t.skins.push(Skin { has: HAS_BG, bg: Paint.solid(0xFFFFFF1F) })
+    b
+}
+priv fn Sheet.add_help(mut s: Sheet) {
+    let narrow = s.width < 560.0
+    let rows = s.help.split("\n")
+    let t = move s.tree
+    let l = open_own(mut t, "\u{1}help", narrow)
+    t.nodes[l].enter = .None
+    if rows.len() > 0 { write(mut t, rows[0], 17.0, 600, DARK_INK) }
+    if rows.len() > 1 { write(mut t, rows[1], 14.0, 400, 0xF7F4F0C8) }
+    let c = t.open(.Col).to_u64()
+    t.nodes[c].gap = 8.0
+    t.nodes[c].gap_y = 8.0
+    for i in 2..rows.len() {
+        let b = open_button(mut t, "\u{1}help$i", narrow, true)
+        t.nodes[b].own = .Help
+        t.nodes[b].count = (i - 2).to_u32()
+        t.nodes[b].w = .Fill
+        write(mut t, rows[i], 14.0, 500, DARK_INK)
+        t.close()
+    }
+    t.close()
+    t.close()
+    s.tree = move t
+}
+
 /// The dialog for a press the server wants to have said more about.
 priv fn Sheet.add_doubt(mut s: Sheet) {
     if s.doubt.act.len() == 0 { return }
@@ -449,17 +505,8 @@ priv fn Sheet.add_doubt(mut s: Sheet) {
     }
     t.close()
     open_answers(mut t)
-    let no = t.open(.Row).to_u64()
-    t.name(no.to_u32(), std.bytes.of_str("\u{1}no${d.turn}").view_of())
+    let no = open_button(mut t, "\u{1}no${d.turn}", narrow, false)
     t.nodes[no].own = .Cancel
-    t.nodes[no].pad = [5.0, 14.0, 5.0, 14.0]
-    t.nodes[no].min_h = .Pt(if narrow { 40.0 } else { 34.0 })
-    t.nodes[no].align = .Center
-    t.nodes[no].justify = .Center
-    let k = t.skin_ix(no.to_u32())
-    t.skins[k] = Skin { has: HAS_RADIUS, radius: [8.0, 8.0, 8.0, 8.0] }
-    t.nodes[no].hover = t.skins.len().to_u32()
-    t.skins.push(Skin { has: HAS_BG, bg: Paint.solid(0xFFFFFF1F) })
     write(mut t, "Cancel", 13.0, 500, DARK_INK)
     t.close()
     let yes = trusted_in(mut t, "\u{1}yes${d.turn}", d.act, "primary")

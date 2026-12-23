@@ -111,6 +111,8 @@ priv struct HeapMeter {
     measures: u64
     heap_len: u64
     str_len: u64
+    /// A page draws all the time: it collects less often while it is far from its limit, and its host calls `rest` between draws.
+    roomy: bool = false
 }
 
 /// A fresh collector: empty mark sets, no collections yet, and the first trigger.
@@ -187,6 +189,12 @@ priv fn gc_measure_bytes(heap: Heap, strs: StrTable, cells: Vec<Slot>, roots: Ve
         gc_mark_slot(mut marks, mut grey, mut big_marks, big_count, r)
     }
     gc_ephemerons(mut marks, heap, mut grey, cells, big_count, mut big_marks)
+    gc_marked_bytes(marks, heap, strs, log_bytes)
+}
+
+/// The same for a heap that `marks` has just been through: right after `gc_collect` there is no need to walk it again.
+priv fn gc_marked_bytes(marks: GcState, heap: Heap, strs: StrTable, log_bytes: u64) -> u64 {
+    let big_count: u64 = heap.bigints.len()
     let total: u64 = log_bytes
     let counted: Vec<u32> = []
     // Built-ins count zero whether they are below the watermark or pinned above it, so the cheap
@@ -265,7 +273,7 @@ priv fn gc_meter_needs_measure(m: HeapMeter, heap_len: u64, str_len: u64) -> boo
     let seen: u64 = gc_add_saturating(m.heap_len, m.str_len)
     let grew: u64 = if units > seen { units - seen } else { 0u64 }
     let half: u64 = seen / 2u64
-    let step_floor: u64 = if m.has_limit { GC_METER_MIN_GROWTH } else { GC_UNBOUNDED_GROWTH }
+    let step_floor: u64 = if m.has_limit && !m.roomy { GC_METER_MIN_GROWTH } else { GC_UNBOUNDED_GROWTH }
     let step: u64 = if half > step_floor { half } else { step_floor }
     grew >= step || m.spent >= gc_meter_slack(m)
 }
@@ -1173,5 +1181,6 @@ priv fn gc_meter_over(m: HeapMeter) -> bool {
 priv fn gc_meter_slack(m: HeapMeter) -> u64 {
     if !m.has_limit { return GC_UNBOUNDED_SLACK }
     let eighth: u64 = m.limit / GC_METER_SLACK_DIV
+    if m.roomy && m.measured < m.limit { let third: u64 = (m.limit - m.measured) / 3u64; if third > eighth { return third } }
     if eighth > GC_METER_MIN_CHARGE { eighth } else { GC_METER_MIN_CHARGE }
 }

@@ -1,0 +1,349 @@
+/// How a page comes to the screen: which modules it takes, what becomes of one that does not work, and one turn of all of it.
+namespace vampi_client.core
+
+@derive(Copy, Eq)
+priv enum Have { All, Coming, Missing }
+
+/// How many objects may lie about before they are swept up: after a frame that drew nothing, and after any.
+priv const SOME: u64 = 12_000
+priv const FULL: u64 = 45_000
+
+// Modules
+
+/// The source for `path` as a place in the stock: the server's, or what there was before when that does not work, or what
+/// the client has with it.
+priv fn Core.source_of(mut c: Core, path: str) -> Option<u64> {
+    let hash = ""
+    let from = path.clone()
+    // The frame as it came with Vampi takes the place of the one in force.
+    if c.plain && path == SHELL { from = "$SHELL@0"; if c.front != NOWHERE && !c.lines[c.front].site.paths.contains(from) { from = path.clone() } }
+    if c.front != NOWHERE { hash = c.lines[c.front].site.paths.lookup(from) ?? "" }
+    if hash.len() > 0 && !c.broken.contains(hash) && c.stock.find(hash) is .Some(i) {
+        if c.stock.make(i, path) { return .Some(i) }
+        c.broken.insert(hash.clone())
+        c.report(path, hash, c.stock.all[i].why.clone(), c.stock.all[i].line)
+        c.sick_why = c.stock.all[i].why.clone()
+        c.sick_line = c.stock.all[i].line
+    }
+    if c.placed.lookup(path) is .Some(i) { return .Some(i.to_u64()) }
+    if hash.len() > 0 && !c.broken.contains(hash) { return .None }
+    if c.stock.find("pack $path") is .Some(i) { if c.stock.make(i, path) { return .Some(i) } }
+    .None
+}
+
+/// Finds what `path` needs to run, itself included, in `all`.
+priv fn Core.gather(mut c: Core, path: str, mut all: Vec<(str, u64)>, mut seen: Set<str>) -> Have {
+    if seen.contains(path) { return .All }
+    seen.insert(path.clone())
+    let have: Have = .All
+    match c.source_of(path) {
+        .Some(i) => { all.push((path.clone(), i)); for p in c.stock.imports(i) { let h = c.gather(p, mut all, mut seen); if h is .Missing || have is .All { have = h } } }
+        .None => {
+            if c.front == NOWHERE { return .Missing }
+            let site: view Site = c.lines[c.front].site
+            let hash = site.paths.lookup(path) ?? ""
+            if site.gone.contains(path) || c.broken.contains(hash) { return .Missing }
+            if hash.len() == 0 && !c.loads.contains(path) { c.loads.insert(path.clone()); c.lines[c.front].load(path) }
+            return .Coming
+        }
+    }
+    have
+}
+/// Gives the world the modules in `all` that it does not have as they are.
+priv fn Core.give(mut c: Core, all: Vec<(str, u64)>) {
+    for (path, i) in all {
+        let was = c.placed.lookup(path)
+        if was is .Some(w) && w.to_u64() == i { continue }
+        if c.stock.all[i].module is .Some(m) { c.world.put(path, m) } else { continue }
+        if was is .Some(w) { if !c.new.contains(path) { c.before.insert(path.clone(), w) } }
+        // After a restart: the version that worked the last time, should this one still not.
+        if was is .None && c.front != NOWHERE { if c.lines[c.front].site.good.lookup(path) is .Some(h) { if c.stock.find(h) is .Some(g) { if g != i && c.stock.make(g, path) { c.before.insert(path.clone(), g.to_u32()) } } } }
+        c.placed.insert(path.clone(), i.to_u32())
+        c.new.push(path.clone())
+        if path == c.view.path { c.sick = "" }
+    }
+}
+/// All of `path` in the world, if it is here.
+priv fn Core.bring(mut c: Core, path: str) -> Have {
+    let all: Vec<(str, u64)> = []
+    let seen = Set.new<str>()
+    let have = c.gather(path, mut all, mut seen)
+    if have is .All { c.give(all) }
+    have
+}
+
+/// The parts every page has, the style, and new versions of what is in use.
+priv fn Core.settle(mut c: Core) {
+    c.mods = false
+    let roots: Vec<str> = []
+    for (path, _) in pack() { if path.starts_with("kit/") { roots.push(path.clone()) } }
+    if c.front != NOWHERE { for p in c.lines[c.front].site.paths.keys() { if p.starts_with("kit/") && !p.contains("@") && !roots.contains(p) { roots.push(p.clone()) } } }
+    roots.push(NIGHT.clone())
+    for p in c.placed.keys() { if !roots.contains(p) { roots.push(p.clone()) } }
+    for p in roots { let _ = c.bring(p) }
+    let left: Vec<str> = []
+    for p in c.wished.clone() { if c.bring(p) is .Coming { left.push(p.clone()) } }
+    c.wished = left
+}
+
+/// Tells the server, and so the agent that wrote it, that a module did not run here.
+priv fn Core.report(mut c: Core, path: str, hash: str, why: str, line: u32) {
+    let at = c.lines[c.front].site.paths.lookup(path) ?? hash
+    if hash.len() == 0 || c.told.contains("failed $hash $line") { return }
+    c.told.insert("failed $hash $line", at)
+    let _ = c.lines[c.front].step("\"do\":[{\"failed\":${q(path)},\"hash\":${q(hash)},\"why\":${q(why)},\"line\":$line}]")
+}
+priv fn Core.hash_at(c: Core, path: str) -> str { if c.placed.lookup(path) is .Some(i) { let h = c.stock.all[i.to_u64()].hash.clone(); if h.starts_with("pack ") { "" } else { h } } else { "" } }
+
+/// A press or a timer of a page went wrong. The page stays as it is.
+fn Core.hurt(mut c: Core, t: stage.Trouble) {
+    if c.front != NOWHERE && t.path.len() > 0 { let hash = c.hash_at(t.path); c.report(t.path, hash, t.why, t.line) }
+    c.notify("That did not work: ${t.why}", "bad", "")
+}
+
+// The view
+
+fn Core.sick_name(c: Core, v: View) -> str { "${v.path} ${v.params} ${c.hash_at(v.path)}" }
+
+/// Which module an id means, or blank when only the server knows.
+fn Core.path_of(c: Core, id: str, params: str) -> str {
+    let path = ""
+    if id.contains("/") { path = id.clone() }
+    else if c.front != NOWHERE { for up in ["pages", "screens", "apps"] { if path.len() == 0 && c.lines[c.front].site.paths.contains("$up/$id") { path = "$up/$id" } } }
+    versioned(path, params)
+}
+/// An older version and a draft have paths of their own.
+priv fn versioned(path: str, params: str) -> str {
+    if path.len() == 0 || path.contains("@") || !params.contains("\"version\"") && !params.contains("\"draft\"") { return path.clone() }
+    let n = field_in(params, "version")
+    if n.len() > 0 && n.byte(0) >= '0' && n.byte(0) <= '9' { return "$path@$n" }
+    if field_in(params, "draft") == "true" { "$path@draft" } else { path.clone() }
+}
+
+/// What should be on the screen now, with all it needs in the world.
+priv fn Core.aim(mut c: Core) -> View {
+    if c.linking || c.front == NOWHERE { let _ = c.bring("screens/pairing"); return View { path: "screens/pairing", id: "pairing" } }
+    let shell = !c.bare && !(c.bring(SHELL) is .Coming | .Missing)
+    let to = View { path: versioned(c.want.path, c.want.params), id: c.want.id.clone(), params: c.want.params.clone(), shell }
+    let have: Have = if to.path.len() == 0 { .Coming } else { c.bring(to.path) }
+    if have is .Coming || (!shell && !c.bare) {
+        // What is there stays until the next page is here.
+        if c.view.path.len() > 0 && c.view.path != "screens/waiting" && c.view.path != "screens/pairing" { return c.view.clone() }
+        let _ = c.bring("screens/waiting")
+        return View { path: "screens/waiting", id: "waiting" }
+    }
+    if have is .Missing { if c.sick_why.len() == 0 { c.sick_why = "It is not here any more." } }
+    else if c.sick.len() == 0 || c.sick != c.sick_name(to) { return to }
+    let _ = c.bring(BROKEN)
+    let title = to.id.clone()
+    if c.placed.lookup(to.path) is .Some(i) { if c.stock.all[i.to_u64()].module is .Some(m) { title = or(m.facts().title, title) } }
+    View { path: BROKEN.clone(), id: to.id.clone(), params: "{\"title\":${q(title)},\"why\":${q(c.sick_why)},\"line\":${c.sick_line}}", shell }
+}
+
+/// The style in force, once it is here.
+priv fn Core.dress(mut c: Core) {
+    let to = NIGHT.clone()
+    let look = "null"
+    if c.front != NOWHERE && !c.safe && !c.tame { to = or(c.trying, c.lines[c.front].site.style); if c.trying.len() == 0 { look = c.lines[c.front].site.look.clone() } }
+    let have = c.bring(to)
+    if have is .Missing { to = NIGHT.clone() }
+    if have is .Coming { if c.worn.len() > 0 { return }; to = NIGHT.clone() }
+    if to != c.worn { c.world.set_style(to[7..to.len()]); c.worn = to; c.mods = c.mods }
+    if look != c.worn_look { if c.world.dress(look) is .Ok(_) { c.worn_look = look } }
+}
+
+/// Puts the view on the stage when it is another one.
+priv fn Core.show(mut c: Core, to: View) {
+    if to.is(c.view) { return }
+    let real = to.shell || c.bare
+    if real && to.path != BROKEN && !(to.id == c.view.id && to.params == c.view.params) {
+        let title = ""
+        if c.placed.lookup(to.path) is .Some(i) { if c.stock.all[i.to_u64()].module is .Some(m) { title = m.facts().title.clone() } }
+        c.desk.out.push(Order.Address { path: address_for(to.id, to.params), title: if title.len() > 0 { "$title · ${c.lines[c.front].home.name}" } else { c.lines[c.front].home.name.clone() }, way: c.way })
+        c.way = .Push
+        c.save_soon()
+    }
+    // A page that was not here before is held back a moment, until its first rows are.
+    c.hold = c.desk.now + (if c.view.shell { 80.0 } else { 400.0 })
+    c.view = to.clone()
+    c.sheet.select_in(if to.shell { to.id } else { "" })
+    let _ = c.world.show(to.path, to.id, to.params, to.shell)
+}
+
+/// An older source stands in for one that did not draw. False when there is none to blame.
+priv fn Core.revert(mut c: Core, t: stage.Trouble) -> bool {
+    let bad: Vec<str> = []
+    if c.new.contains(t.path) || c.before.contains(t.path) { if c.before.contains(t.path) { bad.push(t.path.clone()) } }
+    if bad.len() == 0 { for p in c.new { if c.before.contains(p) { bad.push(p.clone()) } } }
+    if bad.len() == 0 { return false }
+    for p in bad {
+        let hash = c.hash_at(p)
+        c.broken.insert(hash.clone())
+        if c.front != NOWHERE && (p == t.path || !bad.contains(t.path)) { c.report(p, hash, t.why, t.line) }
+        let i = c.before.lookup(p) ?? 0
+        let _ = c.before.remove(p)
+        c.placed.insert(p.clone(), i)
+        let good = c.stock.all[i.to_u64()].hash.clone()
+        if c.front != NOWHERE && !good.starts_with("pack ") { c.lines[c.front].site.good.insert(p.clone(), good); c.save_soon() }
+        if c.stock.all[i.to_u64()].module is .Some(m) { c.world.put(p, m) }
+    }
+    c.new = []
+    true
+}
+
+/// The stage could not draw. Takes back what is to blame, a step further each time. False when nothing is left to take back.
+priv fn Core.mend(mut c: Core, t: stage.Trouble) -> bool {
+    if c.revert(t) { return true }
+    if c.front != NOWHERE && t.path.len() > 0 { let hash = c.hash_at(t.path); c.report(t.path, hash, t.why, t.line) }
+    let of_style = t.path.starts_with("styles/") && t.path != NIGHT
+    if of_style && !c.tame && !c.safe { c.tame = true; c.dress(); c.notify("The style does not work: ${t.why}", "bad", ""); return true }
+    if c.view.path != BROKEN && c.view.shell == !c.bare && c.view.path != "screens/pairing" && c.view.path != "screens/waiting" && !t.path.starts_with(SHELL) {
+        c.sick = c.sick_name(c.view)
+        c.sick_why = t.why.clone()
+        c.sick_line = t.line
+        let to = c.aim()
+        c.show(to)
+        return true
+    }
+    if c.worn != NIGHT && !c.tame { c.tame = true; c.dress(); return true }
+    if c.view.shell && !c.bare { c.bare = true; let to = c.aim(); c.show(to); c.offer_help("The frame does not work: ${t.why}"); return true }
+    c.offer_help(t.why)
+    false
+}
+
+// One turn
+
+/// Does all that is due and paints. How many milliseconds from now it wants to be called again, 0 with the next frame and -1
+/// when something happens; or [[MEASURE]]: the shell measures the words in `sheet.type.wants`, tells `sheet.type.learn` each and
+/// `sheet.type.learned`, and calls again. [[Core.paint]] does that by itself.
+pub fn Core.frame(mut c: Core, now: f64) -> f64 {
+    c.at(now)
+    let draws = c.draws
+    let next = c.tend()
+    if c.ready { c.turn() }
+    // What came out in another size may be drawn in another way.
+    for _ in 0..3 {
+        if c.sheet.prepare() { return MEASURE }
+        if c.sheet.says.len() == 0 { break }
+        c.hear()
+        if !c.world.stale() { break }
+        c.draw()
+        c.feed()
+    }
+    c.sheet.outlined = if c.picking { [p.key for p in c.picks] } else { [] }
+    let wake = c.sheet.paint(now)
+    if c.sheet.rolls() { c.quiet_at = now + STILL_FOR }
+    if c.sheet.says.len() > 0 { c.hear(); if c.world.stale() { wake = 0.0 } }
+    // Orders for the server that came of it go out with this turn.
+    for l in mut c.lines { l.flush(mut c.desk) }
+    if c.world.stale() || c.mods { wake = 0.0 }
+    if c.ready { let litter = c.world.litter(); if litter > FULL || (litter > SOME && draws == c.draws) { c.world.rest() } }
+    let at = next
+    if c.due > 0.0 { at = sooner(at, c.due - c.offset) }
+    if c.fed != c.draws { at = sooner(at, c.hold) }
+    if c.save_at > 0.0 { at = sooner(at, c.save_at) }
+    if c.rest_at > 0.0 { at = sooner(at, c.rest_at) }
+    if c.pics { at = sooner(at, std.num.max<f64>(c.quiet_at, now)) }
+    if at > 0.0 { let left = std.num.max<f64>(at - now, 0.0); wake = if wake < 0.0 { left } else { std.num.min<f64>(wake, left) } }
+    wake
+}
+/// [[Core.frame]] for a shell that can measure at once: `measure` gives the width of words at one point.
+pub fn Core.paint(mut c: Core, now: f64, measure: |str| -> f32) -> f64 {
+    for _ in 0..6 {
+        let wake = c.frame(now)
+        if wake != MEASURE { return wake }
+        for i in 0..c.sheet.type.wants.len() { let w = measure(c.sheet.type.wants[i].text); c.sheet.type.learn(i, w) }
+        c.sheet.type.learned()
+    }
+    0.0
+}
+
+/// The lines, and what else goes by the clock. When the next of it is due, 0 is never.
+priv fn Core.tend(mut c: Core) -> f64 {
+    let at: f64 = 0.0
+    for l in mut c.lines { at = sooner(at, l.tend(mut c.desk)) }
+    if c.pairing && c.desk.now > c.pair_at + 20_000.0 { c.paired(0, "") }
+    if c.pairing { at = sooner(at, c.pair_at + 20_000.0) }
+    if c.save_at > 0.0 && c.desk.now >= c.save_at { c.save() }
+    if c.rest_at > 0.0 && c.desk.now >= c.rest_at { c.rest_at = 0.0; c.world.rest() }
+    at
+}
+
+priv fn Core.turn(mut c: Core) {
+    c.timed()
+    if c.due > 0.0 && c.wall() >= c.due {
+        c.due = 0.0
+        if c.world.tick(c.wall()) is .Err(t) { c.hurt(t) }
+        c.did()
+    }
+    c.tell()
+    // One picture of another page at a time, when nothing else goes on.
+    if c.pics && !c.mods && c.desk.now >= c.quiet_at && !c.world.stale() { let _ = c.world.picture(); c.pics = c.world.pictures() }
+    for _ in 0..4 {
+        if c.mods { c.settle() }
+        c.dress()
+        let to = c.aim()
+        c.show(to)
+        if !c.world.stale() { break }
+        c.draw()
+        if !c.mods { break }
+    }
+    c.feed()
+}
+
+/// Draws the stage, with what works.
+priv fn Core.draw(mut c: Core) {
+    let good = false
+    for _ in 0..8 {
+        match c.world.draw() {
+            .Ok(_) => { good = true; break }
+            .Err(t) => if !c.mend(t) { break }
+        }
+    }
+    c.draws += 1
+    c.rest_at = c.desk.now + 2000.0
+    if !good { return }
+    c.new = []
+    c.did()
+    c.pics = c.world.pictures()
+    c.due = 0.0
+    if c.world.due() is .Ok(at) { if at is .Some(ms) { c.due = ms } }
+    if c.front == NOWHERE { return }
+    if c.world.wants() is .Ok(all) { if all.len() > 0 { c.ask_for(all) } }
+    if c.world.wanted() is .Ok(l) { for p in l { if c.wished.contains(p) || c.lines[c.front].site.gone.contains(p) { continue }; c.wished.push(p.clone()); c.mods = true } }
+    c.seed()
+}
+priv fn Core.ask_for(mut c: Core, all: str) {
+    let f = c.front
+    for (name, cut) in fields_of(all) {
+        let part = all[cut.from..cut.to].clone()
+        if name == "want" { for (n, x) in fields_of(part) { c.lines[f].want(n, part[x.from..x.to].clone()); c.names.insert(n.clone()) } }
+        else if name == "drop" { for x in items_of(part) { let n = part[x.from + 1..x.to - 1].clone(); c.lines[f].drop(n); let _ = c.names.remove(n) } }
+        else if name == "need" { for (n, x) in fields_of(part) { c.lines[f].need(n, part[x.from..x.to].clone()) } }
+    }
+}
+/// The samples of a page that was never opened become its first records.
+priv fn Core.seed(mut c: Core) {
+    let path = c.view.path.clone()
+    let site: view Site = c.lines[c.front].site
+    if site.seeded || site.page.id != c.view.id || c.seeded.contains(path) || path.contains("@") || !(path.starts_with("pages/") || path.starts_with("apps/")) { return }
+    c.seeded.insert(path.clone())
+    let home = path[(path.find("/") ?? 0) + 1..path.len()].clone()
+    if c.world.samples(path) is .Ok(all) { if all.len() > 2 { let _ = c.lines[c.front].step("\"do\":[{\"seed\":${q(home)},\"records\":$all}]") } }
+}
+
+/// Gives the sheet what the stage drew last, unless that waits for its rows.
+priv fn Core.feed(mut c: Core) {
+    if c.fed == c.draws { return }
+    if c.hold > c.desk.now && c.world.waits() { return }
+    c.hold = 0.0
+    c.fed = c.draws
+    c.sheet.tree.take(c.world)
+    c.sheet.shown_tree()
+}
+
+/// For tests and measuring: what is on the screen, as JSON.
+pub fn Core.told_of(c: Core) -> str {
+    let link = if c.front == NOWHERE { "none" } else { c.lines[c.front].link.word() }
+    "{\"page\":${q(c.view.id)},\"path\":${q(c.view.path)},\"link\":\"$link\",\"style\":${q(c.worn)},\"draws\":${c.draws},\"waits\":${c.fed != c.draws},\"nodes\":${c.sheet.tree.nodes.len()},\"weight\":${c.world.weight()},\"heap\":${c.world.heap()}}"
+}
