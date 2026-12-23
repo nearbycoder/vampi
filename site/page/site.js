@@ -156,7 +156,7 @@ const pictures = () => { for (const g of $$('.first .frames .glass')) { const i 
 if (strip) {
   const shown = () => tiles.filter(t => !t.hidden && t.offsetWidth)
   for (const b of tiles) if (b.dataset.designIs === wants) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current')
-  dressed()
+  dressed(); document.fonts.ready.then(() => { const t = tile(wants); if (t) reach(t) })
   const ready = t => { fetchDesign(t.dataset.designIs); ways(t.dataset.arrives) }
   strip.addEventListener('click', e => { const t = e.target.closest('a'); if (!t || e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); choose(t.dataset.designIs, t) })
   // A mouse is over it a while before it presses. Under a finger the press comes first and is answered first.
