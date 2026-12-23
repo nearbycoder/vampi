@@ -31,12 +31,13 @@ priv const FINDERS: str = r##"[
 /// A tool of a connected bond, as agents see it.
 priv struct Reach { shown: str, bond: str, service: str, tool: str, about: str, input: std.json.Value, writes: bool, mode: str }
 
-/// Counts changes to the tools agents have. A program that stays open between turns is told to list
-/// them again when it moves.
+/// Stands for the tools agents have now. When it moves, a program that stays open between turns has
+/// an old list.
 pub fn tools_rev() -> str needs { sql.Db } fails { sql.Error } { crypt.meta("tools_rev")? ?? "0" }
 
 priv fn tools_changed() needs { sql.Db } fails { sql.Error } {
-    crypt.set_meta("tools_rev", "${(std.num.parse_i64(tools_rev()?) ?? 0) + 1}")?
+    let now = veins.digest(tool_list()?.encode())
+    if now != tools_rev()? { crypt.set_meta("tools_rev", now)? }
 }
 
 /// `<bond>__<tool>` in the letters vendors allow. A name that had to change ends in a mark of its own.
@@ -378,6 +379,7 @@ priv fn end_call(id: str, why: str, mut fx: Vec<Effect>) needs { sql.Db } fails 
     let sent = glamour.str_at(call, "state") == "sent"
     finish_call(id, if sent { "$why It had already been sent to ${glamour.str_at(call, "service")}, so it may still have happened." } else { why.clone() }, true, mut fx)?
     drop_call(id)?
+    if sent { fx.push(.Bond { errand: .Cancel { call: id.clone() } }) }
 }
 
 priv fn expire_calls(now: i64, mut fx: Vec<Effect>) -> bool needs { sql.Db } fails { sql.Error } {
