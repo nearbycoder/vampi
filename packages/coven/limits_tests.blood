@@ -1,0 +1,108 @@
+namespace coven
+
+// What is full or too often is refused with words, and what makes room is always taken.
+
+priv fn big_record(kind: str, id: str, text: str) -> str { "[{\"put\":\"$kind\",\"id\":\"$id\",\"fields\":{\"text\":\"$text\"}}]" }
+
+test "a kind, a page and everything have a size, and what makes room is always taken" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_issues()?
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"kind_mb":1,"page_mb":2}}]"#) == ""
+        let big = "x".repeat(400_000)
+        assert is_refused(big_record("a/one", "1", big)) == "" && is_refused(big_record("a/one", "2", big)) == ""
+        let full = is_refused(big_record("a/one", "3", big))
+        assert full.contains("`a/one` is full") && full.contains("1 MB") && full.contains("Settings")
+        // An agent is told the same, and so is a feed.
+        assert tool("put_records", "{\"records\":[{\"kind\":\"a/one\",\"id\":\"3\",\"fields\":{\"text\":\"$big\"}}]}")?.contains("is full")
+        // Another kind of the page has room until the page has none.
+        assert is_refused(big_record("a/two", "1", big)) == "" && is_refused(big_record("a/two", "2", big)) == "" && is_refused(big_record("a/three", "1", big)) == ""
+        assert is_refused(big_record("a/three", "2", big)).contains("the page `a` is full")
+        assert is_refused(big_record("b/one", "1", big)) == ""
+        // Less is always taken.
+        assert is_refused(r#"[{"put":"a/one","id":"1","fields":{"text":"short"}},{"del":"a/two","id":"1"}]"#) == "" && is_refused(big_record("a/one", "3", big)) == ""
+        // Everything together, sources too.
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"all_mb":2}}]"#) == ""
+        assert is_refused(big_record("c", "1", big)).contains("Vampi is full")
+        assert is_refused("[{\"keep\":\"c\",\"set\":{\"k\":\"${big[0..200_000]}\"}}]").contains("Vampi is full")
+        assert tool("write", "{\"path\":\"pages/n\",\"source\":${text("export const page = { title: 'A', icon: 'star', about: 'b' }\nexport default () => <Text>a</Text>\n// ${big[0..190_000]}").encode()}}")?.contains("Vampi is full")
+    }
+}
+
+test "a feed that has no room says so and keeps what it has" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let _ = is_refused(r#"[{"put":"settings","id":"limits","fields":{"kind_mb":1}}]"#)
+        let f = json(r#"{"id":"in","title":"In","source":{"hook":true},"into":"events","key":"{item.id}","fields":{"text":"{item.text}","more":"{item.text}"}}"#)
+        let items = [json("{\"id\":\"e$i\",\"text\":\"${"x".repeat(9_000)}\"}") for i in 0..600]
+        let (changed, _, full) = pour(f, items)?
+        let had = crypt.count("events")?
+        assert changed && full.contains("`events` is full") && had > 10 && had < 500 && crypt.bytes("events")? <= 1_048_576
+        // It goes on when there is room again.
+        let _ = is_refused(r#"[{"del":"events","id":"e0"}]"#)
+        assert pour(f, items)?.2.contains("is full") && crypt.count("events")? == had
+    }
+}
+
+test "limits are made stricter by a page and wider only by a person" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        assert limit("kind_mb")? == 64
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"kind_mb":65}}]"#).contains("own button")
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"kind_mb":0}}]"#).len() > 0 && is_refused(r#"[{"put":"settings","id":"limits","fields":{"other":1}}]"#).len() > 0
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"kind_mb":8}}]"#) == "" && limit("kind_mb")? == 8
+        assert is_refused(r#"[{"limit":"kind_mb","to":80}]"#).len() > 0
+        let wide = json(r#"{"limit":"kind_mb","to":80}"#)
+        let row = words_row(wide)?
+        assert veins.str_at(row, "button") == "Allow 80 MB for each kind of records"
+        assert veins.str_at(words_row(json(r#"{"limit":"page_mb","to":4096}"#))?, "button") == "Allow 4 GB for each page"
+        let fx: Vec<Effect> = []
+        agree(me(), wide, veins.str_at(row, "proof"), .Null, mut fx)?
+        assert limit("kind_mb")? == 80 && asked(r#"{"kind":"settings","where":{"id":"limits"}}"#)?.contains("\"kind_mb\":80")
+        assert veins.str_at(words_row(json(r#"{"limit":"kind_mb","to":101}"#))?, "off").contains("1 to 100")
+    }
+}
+
+test "prompts and runs of automations have a number for each hour" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"asks_hour":2,"runs_hour":2}}]"#) == ""
+        assert is_refused(r#"[{"ask":"One"}]"#) == "" && is_refused(r#"[{"ask":"Two"}]"#) == ""
+        assert is_refused(r#"[{"ask":"Three"}]"#).contains("2 prompts within an hour")
+        let fx: Vec<Effect> = []
+        let run = r#"[{"add":"log","fields":{"text":"x"}}]"#
+        assert run_unattended("crons-a", "A", json(run), [], mut fx)? == "" && run_unattended("crons-a", "A", json(run), [], mut fx)? == ""
+        assert run_unattended("crons-a", "A", json(run), [], mut fx)?.contains("2 times within an hour") && crypt.count("log")? == 2
+        // Another one has its own.
+        assert run_unattended("crons-b", "B", json(run), [], mut fx)? == ""
+        wait(3_600_001)
+        assert is_refused(r#"[{"ask":"Four"}]"#) == "" && run_unattended("crons-a", "A", json(run), [], mut fx)? == ""
+    }
+}
+
+test "a pace lets a burst through, then so many a second, for each name apart" {
+    let p = Pace.new(10.0, 5.0)
+    for _ in 0..5 { assert p.take("a", 1.0, 1000) == 0 }
+    assert p.take("a", 1.0, 1000) == 100 && p.take("b", 1.0, 1000) == 0
+    assert p.take("a", 1.0, 1100) == 0 && p.take("a", 1.0, 1100) == 100
+    // More than ever fits goes once it is full.
+    assert p.take("a", 50.0, 1100) == 500 && p.take("a", 50.0, 1600) == 0
+}
+
+test "an agent that calls without end is told to wait, and a flood of deliveries comes back later" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_issues()?
+        let _ = is_refused(r#"[{"put":"settings","id":"limits","fields":{"calls_minute":60}}]"#)
+        let pace = Pace.new(1.0, 1.0)
+        let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"history","arguments":{}}}"#
+        for _ in 0..60 { assert mcp_pace(run(), call, mut pace)? is .None }
+        assert mcp_pace(run(), call, mut pace)? is .Some(r) && r.body.contains("more than 60 times a minute") && r.body.contains("\"id\":7") && r.body.contains("\"isError\":true")
+        assert mcp_pace(run(), r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#, mut pace)? is .None
+        wait(1000)
+        assert mcp_pace(run(), call, mut pace)? is .None
+    }
+}

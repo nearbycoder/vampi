@@ -44,7 +44,16 @@ priv fn machine() -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.B
     o.push("records", std.json.Value.from_u64(own))
     o.push("chats", std.json.Value.from_u64(chats))
     o.push("pages", std.json.Value.from_u64(crypt.count("pages")?))
-    o.push("space", std.json.Value.parse(crypt.meta("space")? ?? "[]") ?? .Null)
+    let talk = crypt.bytes("messages")? + crypt.bytes("chats")?
+    let space: Vec<std.json.Value> = []
+    for (name, bytes) in [("Records", crypt.size("records")?.saturating_sub(talk)), ("Chats", talk), ("Versions", crypt.size("sources")? + crypt.size("journal")?)] {
+        let part = std.json.object()
+        part.push("name", text(name))
+        // In steps, so that not every letter an agent writes is news here.
+        part.push("bytes", std.json.Value.from_u64((bytes + 65_535) / 65_536 * 65_536))
+        space.push(part.finish())
+    }
+    o.push("space", list_of(space))
     o.finish()
 }
 
@@ -137,7 +146,7 @@ priv fn settings() -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Br
     l.push("style", text(style_now()?))
     l.push("over", if has(look, "over") { veins.at(look, "over") } else { empty() })
     let copies = crypt.merge(std.json.Value.parse(r#"{"id":"copies","every":"never","keep":10}"#) ?? empty(), crypt.get("settings", "copies")? ?? empty())
-    [(move chat).finish(), (move safe).finish(), (move l).finish(), copies]
+    [(move chat).finish(), (move safe).finish(), (move l).finish(), copies, limits_row()?]
 }
 
 /// The id of the style in force.
@@ -192,6 +201,7 @@ priv fn put_settings(id: str, fields: std.json.Value) needs { crypt.Crypt, Shelf
             if has(fields, "keep") { o.push("keep", num(std.num.clamp<i64>(int_at(fields, "keep"), 1, 1000))) }
             crypt.patch("settings", "copies", o.finish(), by("you"))?
         }
+        "limits" => put_limits(fields)?,
         _ => fail Refused { why: "there are no settings called `$id`" },
     }
     touched("settings")

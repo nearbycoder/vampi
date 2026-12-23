@@ -130,6 +130,19 @@ priv fn reads_only(id: str, shown: str) -> bool needs { crypt.Crypt } fails { cr
 
 /// Answers one MCP message from `run`: Vampi's own tools, and those of connected services. When
 /// `held` is set the answer comes later, in an [[Effect.Say]] for that call.
+/// An agent calls tools faster than the limit in Settings has it: what it is told, or `.None` when all is well. `pace` counts for each chat.
+pub fn mcp_pace(run: Run, body: str, mut pace: Pace) -> Option<Reply> needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    if !body.contains("tools/call") { return .None }
+    let most = limit("calls_minute")?
+    pace.rate = most.to_f64() / 60.0
+    pace.burst = most.to_f64()
+    let wait = pace.take(run.chat, 1.0, crypt.now_ms())
+    if wait == 0 { return .None }
+    let m = std.json.Value.parse(body) ?? empty()
+    if veins.at(m, "id").is_null() { return .None }
+    .Some(Reply { status: 200, body: result_body(veins.at(m, "id"), "That was not done: this chat calls tools more than $most times a minute, which is the limit. Wait ${std.num.max<i64>(1, (wait + 999) / 1000)} seconds, and do many things in one call: `put_records` takes 200, and `run` a program", true) })
+}
+
 pub fn mcp(run: Run, body: str, mut fx: Vec<Effect>) -> Reply needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
     let .Some(m) = (try std.json.Value.parse(body)).ok() else { return rpc_error(.Null, -32700, "that is not JSON") }
     let method = veins.str_at(m, "method")

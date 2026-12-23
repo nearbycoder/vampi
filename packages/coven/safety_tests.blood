@@ -25,8 +25,9 @@ test "where changes wait as drafts, an agent cannot go around that with undo" {
         let _ = save("pages/a", PLAIN, by("you"), "")?
         let _ = save("pages/a", "$PLAIN\n// two", by("you"), "")?
         let now = module("pages/a")?
+        let two = crypt.last_rev()?
         assert is_refused(r#"[{"put":"settings","id":"safety","fields":{"pages":"draft"}}]"#) == ""
-        assert tool("undo", "{}")?.contains("before it goes live")
+        assert tool("undo", "{\"change\":$two}")?.contains("before it goes live")
         assert (now ?? Mod { path: "", hash: "", meta: .Null, ours: false }).hash == (module("pages/a")? ?? Mod { path: "", hash: "-", meta: .Null, ours: false }).hash
         // A page cannot take the drafts off again.
         assert is_refused(r#"[{"put":"settings","id":"safety","fields":{"pages":"live"}}]"#).contains("only a press")
@@ -207,9 +208,10 @@ test "what an agent makes of the kit and the screens is in the list, and goes ba
     provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
         wait(5000)
         with_issues()?
-        for path in ["screens/home", "styles/night"] {
+        let night = "export const style = { title: 'Night', dark: true, color: { back: '#101010' } }"
+        for (path, source) in [("screens/home", PLAIN.clone()), ("styles/night", night)] {
             let was = module(path)? ?? Mod { path: "", hash: "", meta: .Null, ours: false }
-            assert "$path ${tool("write", "{\"path\":\"$path\",\"source\":${text("$PLAIN\n// changed").encode()}}")?.starts_with("refused")}" == "$path false"
+            assert "$path ${tool("write", "{\"path\":\"$path\",\"source\":${text("$source\n// changed").encode()}}")?.starts_with("refused")}" == "$path false"
             let c = crypt.history(1)?[0]
             assert "${c.kind}/${c.id}" == path && c.clear
             assert asked(r#"{"kind":"changes"}"#)?.contains(r#""did":"changed""#) || asked(r#"{"kind":"changes"}"#)?.contains(r#""did":"made""#)
@@ -218,7 +220,7 @@ test "what an agent makes of the kit and the screens is in the list, and goes ba
             assert (module("$path@0")? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).hash == was.hash
             undo("${c.rev}")?
             assert (module(path)? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).hash == was.hash
-            let _ = save(path, "$PLAIN\n// again", by("claude"), "")?
+            let _ = save(path, "$source\n// again", by("claude"), "")?
             restore(path, 0)?
             assert (module(path)? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).hash == was.hash
         }

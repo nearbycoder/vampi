@@ -339,6 +339,7 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { crypt.Cryp
     let any = wake_runs(mut fx)?
     if tick_bonds(mut fx)? { any = true }
     if (std.num.parse_i64(crypt.meta("tidied")? ?? "0") ?? 0) + HOUR_MS < now { crypt.set_meta("tidied", "$now")?; forget_sent()? }
+    tidy_history()?
     for f in crypt.all("feeds")? {
         let id = veins.str_at(f, "id")
         let t = tide("feeds", id)?
@@ -388,6 +389,8 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { crypt.Cryp
 priv fn run_unattended(name: str, title: str, actions: std.json.Value, from: Vec<str>, mut fx: Vec<Effect>) -> str
     needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken }
 {
+    let often = count_run(name)?
+    if often.len() > 0 { return often }
     try {
         act_alone(name, title, actions, mut fx, from)?
         ""
@@ -408,12 +411,12 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
     match got {
         .Items { items, state, wait_ms, note } => {
             o.push("note", text(note))
-            let (changed, news) = pour(f, items)?
+            let (changed, news, full) = pour(f, items)?
             o.push("state", text(state))
             o.push("due", num(std.num.max(every, now + wait_ms)))
             o.push("last", num(now))
             o.push("last_run", text(moment(now, zone)))
-            o.push("why", .Null)
+            o.push("why", if full.len() > 0 { text(full) } else { .Null })
             o.push("failures", .Null)
             // The first fill is not news, but what a service sends by itself always is.
             let first = int_at(t, "last") == 0 && !veins.is_hook(veins.at(f, "source"))
@@ -448,9 +451,10 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
 
 /// Writes a feed's items into its records. `true` when any record changed, with what did for a program: `added`, `changed`, `removed`. These writes stay out
 /// of the undo history, which is for what people and agents did.
-priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.Value) needs { crypt.Crypt } fails { crypt.Broken } {
+priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.Value, str) needs { crypt.Crypt } fails { crypt.Broken } {
     let into = veins.str_at(f, "into")
-    if is_kept(into) || is_tide(into) { return (false, .Null) }
+    if is_kept(into) || is_tide(into) { return (false, .Null, "") }
+    let full = ""
     let from: Vec<str> = [source_label(veins.at(f, "source"))]
     let (added, changed, removed): (Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>) = ([], [], [])
     let changes = veins.place(f, items, crypt.all(into)?)
@@ -459,6 +463,8 @@ priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.V
             .Put { id, fields } => {
                 let was = crypt.get(into, id)?
                 let now = crypt.merge(was ?? empty(), labelled(into, id, fields, from)?)
+                let trouble = try { room_for(into, growth(into, id, now)?)?; "" } catch { Refused { why } => why, _ => ? }
+                if trouble.len() > 0 { full = trouble; continue }
                 crypt.pour(into, id, .Some(now.clone()))?
                 let row = outward(crypt.set_field(now, "id", text(id)))
                 if was is .Some(_) { changed.push(row) } else { added.push(row) }
@@ -473,23 +479,30 @@ priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.V
     o.push("added", list_of(added))
     o.push("changed", list_of(changed))
     o.push("removed", list_of(removed))
-    (changes.len() > 0, o.finish())
+    (added.len() + changed.len() + removed.len() > 0, o.finish(), full)
 }
 
-/// Takes a delivery for a hook feed. `headers` are those of [[veins.HOOK_HEADERS]] that came with it. `false` when it is not one this feed
+/// What became of a delivery. `Later`: too many came at once, and this one was not looked at further.
+@derive(Copy, Eq)
+pub enum Taken { Yes, No, Later { ms: i64 } }
+
+/// Takes a delivery for a hook feed. `headers` are those of [[veins.HOOK_HEADERS]] that came with it. `No` when it is not one this feed
 /// accepts. One that came before is accepted and does nothing, so that its sender does not go on trying.
-pub fn on_hook(feed: str, body: [u8], headers: Vec<(str, str)>, zone: time.TimeZone, mut fx: Vec<Effect>) -> bool
+pub fn on_hook(feed: str, body: [u8], headers: Vec<(str, str)>, zone: time.TimeZone, mut pace: Pace, mut fx: Vec<Effect>) -> Taken
     needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken }
 {
-    let .Some(f) = crypt.get("feeds", feed)? else { return false }
+    let .Some(f) = crypt.get("feeds", feed)? else { return .No }
     let t = tide("feeds", feed)?
     let source = veins.at(f, "source")
-    if !has(source, "hook") || is_paused(f) || !is_allowed("feeds", f, t) { return false }
+    if !has(source, "hook") || is_paused(f) || !is_allowed("feeds", f, t) { return .No }
     let now = crypt.now_ms()
-    let .Some(d) = veins.check_hook(source, veins.str_at(t, "secret"), body, headers, now) else { return false }
+    let .Some(d) = veins.check_hook(source, veins.str_at(t, "secret"), body, headers, now) else { return .No }
     let names = ["sent:$feed/${digest(x)}" for x in d.once]
-    for n in names { if crypt.meta(n)? is .Some(_) { return true } }
-    let v = std.json.Value.parse_bytes(body) ?? return false
+    for n in names { if crypt.meta(n)? is .Some(_) { return .Yes } }
+    // Counted only now, so that nobody without the secret can use up what the service has.
+    let wait = pace.take(feed, 1.0, now)
+    if wait > 0 { return .Later { ms: wait } }
+    let v = std.json.Value.parse_bytes(body) ?? return .No
     let items: Vec<std.json.Value> = []
     match v {
         .List { items: list } => { for i in 0..list.len() { items.push(list.get(i).clone()) } }
@@ -498,7 +511,7 @@ pub fn on_hook(feed: str, body: [u8], headers: Vec<(str, str)>, zone: time.TimeZ
     on_got(feed, .Items { items, state: "", wait_ms: 0 }, zone, mut fx)?
     // Only now, so that one the server did not finish is taken when it is sent again.
     for n in names { crypt.set_meta(n, "${now + if d.timed { 2 * veins.HOOK_SECONDS * 1000 } else { SENT_MS }}")? }
-    true
+    .Yes
 }
 
 /// How long a delivery without a time of its own is known, and how many of them for each feed.

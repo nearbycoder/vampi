@@ -17,6 +17,8 @@ const ask = (method, path, { headers = {}, body } = {}) => new Promise((done, fa
 const post = (path, o, headers) => ask('POST', path, { body: typeof o === 'string' ? o : JSON.stringify(o), headers })
 const SITE = { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' }
 
+const count = db => k => db.prepare('SELECT count(*) AS n FROM pairs WHERE key >= ? AND key < ?').get(`d\t${k}\t`, `d\t${k}\u000b`).n
+
 // Who is there.
 const near = await ask('GET', '/api/environment'), id = near.json.id
 yes(id?.length === 24 && !near.json.name && !near.json.version, 'an app hears which one it is, and no name')
@@ -70,10 +72,18 @@ yes((await post('/hook/orders', order, signed(order, 'wrong secret of a stranger
 yes((await post('/hook/orders', order, signed(order))).status === 200, 'a delivery is taken')
 await until(async () => (await want({ kind: 'news' }))?.length === 1, 'the automation ran')
 for (let i = 0; i < 3; i++) yes((await post('/hook/orders', order, signed(order))).status === 200, 'the same again is taken')
-await s.stop(); await s.start(); yes((await post('/hook/orders', order, signed(order))).status === 200, 'also after a start')
+await s.stop(); { const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(`${s.data}/crypt.db`), n = count(db); yes(n('orders') === 1 && n('news') === 1, `one order and one run, not ${n('orders')} and ${n('news')}`); db.close() } await s.start(); yes((await post('/hook/orders', order, signed(order))).status === 200, 'also after a start')
+
+// Too much at once is put off and not lost: 5,000 actions at once and 200 a second for each device, 120 deliveries at once and 2 a second.
+{ const many = Array.from({ length: 60 }, (_, k) => ({ n: ++step, press: true, do: Array.from({ length: 100 }, (_, i) => ({ put: 'flood', id: `f${k}-${i}`, fields: { i } })) })); let put_off = 0
+  for (const s1 of many) for (;;) { const r = await s.post('/api/act', { client, steps: [s1] }); if (r.status !== 429) { yes(r.status === 200, 'a step is taken: ' + r.status); break } put_off++; yes(+r.headers.get('retry-after') >= 1, 'it says when'); await sleep(200) }
+  yes(put_off > 0, 'thousands of actions at once are put off') }
+{ const some = await Promise.all(Array.from({ length: 200 }, (_, i) => { const b = JSON.stringify({ id: `x${i}`, title: 'x' }); return post('/hook/orders', b, signed(b)) })), late = some.filter(r => r.status === 429)
+  yes(late.length > 20 && late.every(r => +r.headers['retry-after'] >= 1) && some.filter(r => r.status === 200).length > 100, `a flood of deliveries is put off: ${late.length}`)
+  yes((await post('/hook/orders', order, signed(order, 'wrong'))).status === 403, 'and a wrong one is still just wrong') }
 over.abort(); await sleep(1500)
 const now = await fetch(`${s.url}/api/environment`, { headers: mine }); yes(now.ok, 'it is well')
-{ const { DatabaseSync } = await import('node:sqlite'); await s.stop(); const db = new DatabaseSync(`${s.data}/crypt.db`); const n = k => db.prepare('SELECT count(*) AS n FROM pairs WHERE key >= ? AND key < ?').get(`d\t${k}\t`, `d\t${k}\u000b`).n; yes(n('orders') === 1 && n('news') === 1, `one order and one run, not ${n('orders')} and ${n('news')}`); db.close(); await s.start() }
+{ const { DatabaseSync } = await import('node:sqlite'); await s.stop(); const db = new DatabaseSync(`${s.data}/crypt.db`); const n = count(db); yes(n('flood') === 6000, `nothing of the flood is lost: ${n('flood')}`); db.close(); await s.start() }
 
 // The words of the server when it listens to the network.
 { await s.stop(); const from = s.said.length; await s.start('--listen', '0.0.0.0'); await sleep(100); yes(/nothing between them is encrypted/.test(s.said.slice(from)), 'it says that the network can read along'); await s.stop(); const now = s.said.length; await s.start(); yes(!/encrypted/.test(s.said.slice(now)), 'and says nothing of it when only this machine reaches it') }

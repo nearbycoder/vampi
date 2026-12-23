@@ -28,7 +28,7 @@ says which steps a press made, because only the client sees that (`Core.did` in 
 | Pages and modules | | A copy, a new name, place or icon, hiding, `keep`, undo of any change, deleting an own style, dropping a draft | Putting back a version, putting a draft live, deleting a page |
 | Automations | | Pausing, removing | Allowing, running now, resuming, another time, its secret |
 | Integrations | | Turning one off, `check`, `cancel`, making a tool or a flow stricter | Adding, turning on, signing in, removing, keys, making a tool freer |
-| This Vampi | | Its name and those of devices, the look, `draft` for changes, how often copies are made, limits, taking back what was allowed | Pairing and removing a device, a copy, putting a copy back, `live` for changes |
+| This Vampi | | Its name and those of devices, the look, `draft` for changes, how often copies are made, lower limits, taking back what was allowed | Pairing and removing a device, a copy, putting a copy back, `live` for changes, higher limits |
 
 - **An agent never starts unseen.** `app.ask` opens its chat. With `quiet` the chat stays closed and is in the list, and the client says "Asked an agent: …" itself unless the frame asked. The chat shows the words in full, also those a page put in.
 - What is done alone without being allowed to is dropped, or refused by the server, and the client says so.
@@ -170,6 +170,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `modules` | Pages, screens and styles with a history: `id` (`screens/home`), `title`, `sort` (`page screen style`), `ships` (came with Vampi), `differs` (from how it came), `gone`, `count`, `when` |
 | `versions` | `of` (`screens/home`), `n`, `who`, `when`, `about` (what was asked), `more`, `less` (lines), `now`. Newest 30 of each |
 | `copies` | `when`, `at_ms`, `bytes`, `path`, `auto`, `why` (it failed) |
+| `settings/limits` | What there is room for and how often things may happen: `kind_mb`, `page_mb`, `all_mb`, `history_mb`, `asks_hour`, `runs_hour`, `calls_minute`. May put: a lower number |
 | `settings/copies` | `every` (`day week never`), `keep`. May put |
 | `app.open(id, { version: 12 })`, `app.open(id, { draft: true })` | The page as it was in a version, or as a waiting draft would make it, to look at only |
 | `app.do({ agent, task })` | `look`, `models` (read them again), `cancel`. `agent` blank looks for all |
@@ -208,6 +209,7 @@ something, the client asks for it itself after the press, so page code never see
 | `{ device, task: 'remove' }` | Remove Pixel 9 | |
 | `{ restore: 'screens/home', version }` (`version: 0` is how it came) | Put Home back to version 12 | |
 | `{ copy: true }`, `{ restore: 'copies/ID' }` | Make a copy, Put everything back to Tuesday 03:00 | |
+| `{ limit: 'page_mb', to: 1024 }` | Allow 1 GB for each page | |
 | `{ update: 'vampi' }` | Update to 0.7 | |
 
 Two sizes of screen matter: from 860 points there is a rail beside the section; below, the list and the section are a page each.

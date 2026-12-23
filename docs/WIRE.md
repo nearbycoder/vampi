@@ -157,6 +157,7 @@ The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live 
 - `want` replaces a query of the same name. Two components that ask the same thing should share one.
 - At most 200 queries, each at most 32 KB. A post is at most 1 MiB, a record 512 KB, the `params` of a page 16 KB, what a page keeps 2 MB, a path in `load` 200 letters. At most 3 steps
   of a post may copy a page. What goes beyond is refused with words; a query comes back with `error`.
+- A device may send 5,000 actions or 100 MB at once, and after that 200 actions and 4 MB a second. More gets 429 and nothing of that post was done: keep the steps with their numbers and post them again.
 - What a client asked for since its page was opened counts as read by that page, and marks what it writes (docs/ARCHITECTURE.md, "Where data came from"). So drop what is not needed.
 
 ### Steps

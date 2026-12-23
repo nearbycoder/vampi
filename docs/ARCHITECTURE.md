@@ -101,6 +101,29 @@ came with Vampi stays beside it as version 0. If a change makes the screen unusa
 show every screen, every part and the style as they came, on this device only; Settings then puts them back for good.
 An agent's `undo` takes back only what its own chat changed. For anything else the person is asked, with who changed it and when.
 
+## Limits
+
+So that no page, agent or service fills the machine or keeps it busy. Each can be changed in Settings, Data: lower by a page after a press, higher only on the client's own button. `packages/coven/limits.blood` has them.
+
+| | At first | At most |
+|---|---|---|
+| Records of one kind | 64 MB | 100 MB, because all of a kind may go to a client in one answer |
+| All kinds of one page (`board/…`) | 256 MB | 4 GB |
+| Records and sources of modules together | 4 GB | 64 GB |
+| Changes to records that can be undone | 1 GB, then the oldest go | 16 GB |
+| Prompts from one device | 200 an hour | 5,000 |
+| Runs of one automation, also of one that sets itself off | 60 an hour | 3,600 |
+| Tool calls of one agent's chat | 600 a minute | 10,000 |
+
+Versions of pages, screens, styles and parts are never let go. What makes a record smaller or removes it is always taken, so a full Vampi can be emptied. The crypt keeps the sums as it writes (`crypt.bytes`, `crypt.size`), so asking costs
+nothing. Whoever hits a limit is told which one it was and what to do: a page and its person, an agent as the answer of its tool, an automation or feed as why it is failing.
+
+Two more are not settings. A device that sends over 200 actions a second for long, and a service that sends over 2 deliveries a second, get 429 and send again by themselves; both may send much more at once after a rest. Only
+deliveries with a right signature count, so a stranger cannot use up what a service has.
+
+**Time.** Pages are stopped by the steps they take, which are the same on every machine. A long pattern takes few steps and much time, so a shell with threads also gives the client a clock (`Core.within`): the desktop client ends
+whatever takes over 5 seconds, and the server when it tries a page after 3. In a browser one thread does everything, so there steps alone count.
+
 ## Agents and their tools
 
 An agent talks to Vampi's own MCP server at `/mcp`, with a token that works only while a turn of its chat runs. The list of tools is the same always, however many services are connected, so vendors

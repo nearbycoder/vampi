@@ -268,3 +268,31 @@ test "what the database has is not taken up again, nor what does not follow" {
         provide { OnSql } { assert Store.read("k")? == .Some("other 2") }
     }
 }
+
+test "what there is is weighed as it changes, and the oldest changes go when there is no room for them" {
+    provide { std.sys.Clock.Test, InMemory, Indexed } {
+        for i in 0..100i64 { put(if i % 2 == 0 { "board/cards" } else { "board/days" }, "r$i", obj("{\"title\":\"${"x".repeat(i.to_u64() * 10)}\"}"), By { who: "you" })? }
+        put("pages", "a", obj(r#"{"hash":"h1"}"#), By { who: "claude" })?
+        keep_source("h1", "12345")?
+        keep_source("h1", "12345")?
+        for i in 0..50i64 { delete("board/cards", "r${i * 2}", By { who: "you" })? }
+        pour("board/days", "r1", .Some(obj(r#"{"title":"short"}"#)))?
+        let sum: u64 = 0
+        for r in all("board/days")? { sum += bare(r).len() }
+        assert bytes("board/cards")? == 0 && bytes("board/days")? == sum && bytes_under("board/")? == sum
+        assert size("records")? == sum + bytes("pages")? && size("sources")? == 5
+        // An older database without the numbers comes to the same.
+        let (records, journal) = (size("records")?, size("journal")?)
+        for name in ["records", "journal", "sources"] { set_meta(name, "0")? }
+        weigh()?
+        assert size("records")? == records && size("journal")? == journal && size("sources")? == 5 && bytes("board/days")? == sum
+        // The oldest go, and those of pages stay.
+        put("cards", "late", obj(r#"{"title":"Late"}"#), By { who: "you" })?
+        let late = last_rev()?
+        loop { if !forget(2_000, ["pages"])? { break } }
+        assert size("journal")? <= 2_000 && change(1)? is .None && change(101)? is .Some(_) && versions("pages", "a", 9)?.len() == 1
+        assert undo_one(late)? is .Some(_) && !has("cards", "late")?
+        // It does not begin at the start each time.
+        assert !forget(2_000, ["pages"])? && (std.num.parse_i64(meta("forgot")? ?? "0") ?? 0) > 100
+    }
+}
