@@ -35,6 +35,7 @@ const has = fs.readdirSync(FACES).filter(f => /^[a-z]+-\d+i?\.woff2$/.test(f)).m
 const nearest = (face, weight) => OURS[face] ? weight : has.filter(f => f.startsWith(`${face}-`) && !f.endsWith('i')).map(f => +f.split('-')[1]).sort((a, b) => Math.abs(a - weight) - Math.abs(b - weight) || b - a)[0]
 const KIND = { gloock: 'Georgia, serif', serif: 'Georgia, serif', didone: '"Times New Roman", serif', slab: 'Georgia, serif', mono: 'monospace', type: '"Courier New", monospace', terminal: 'monospace', pixel: 'monospace', hand: 'cursive', script: 'cursive', condensed: '"Arial Narrow", sans-serif' }
 
+const SMALL = { hand: .43, terminal: .47, condensed: .54 }
 export function wear(id, style, night) {
   const file = new URL(`page/designs/${id}.css`, import.meta.url), own = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', set = JSON.parse(/^\/\* (\{.*?\}) \*\//.exec(own)?.[1] ?? '{}')
   const s = k => ({ ...night[k], ...style[k] }), colors = s('colors'), fonts = s('fonts'), weights = s('weights'), radius = s('radius'), control = s('control'), card = s('card'), shadow = s('shadow')
@@ -50,6 +51,8 @@ export function wear(id, style, night) {
     bg: css(colors.bg), ground: hex(ground), surface: hex(surface), raised: hex(raised), line: hex(over(plain(colors.line), ground)), text: hex(text), muted: hex(legible(over(plain(colors.muted), ground), text, [ground, surface, raised])), accent: hex(accent), on: hex(on), tint: hex(legible(accent, text, [ground, surface, raised])),
     corner: px(radius.control), card: px(radius.card), pill: px(radius.pill), stroke: px(style.line ?? night.line ?? 1), tall: px(Math.max(38, Math.min(48, control.h + 4))), shadow: drop(card.shadow ?? shadow.card), pop: drop(shadow.pop),
     display: `f-${face}, ${KIND[face] ?? 'sans-serif'}`, heavy: weight, body: `f-${body}, ${KIND[body] ?? 'sans-serif'}`, strong: w[1], track: `${track}em`, case: { upper: 'uppercase', lower: 'lowercase' }[set.case] ?? 'none',
+    // Letters that are small for their size are set larger, a wide name is set smaller, and script gets the room its loops need.
+    ...(SMALL[body] && !own && { size: SMALL[body] }), ...(!OURS[face] && 23 * advance(face, weight)('Vampi') > 74 && { name: `${Math.floor(74 / advance(face, weight)('Vampi'))}px` }), ...(face === 'script' && { high: .4, low: '.12em' }),
     space: `${(set.space ?? wide(' ')).toFixed(3)}em`, fit: set.fit ?? (.995 / wide(HEADLINE.join(' '))).toFixed(4), fit2: set.fit2 ?? (.99 / Math.max(...HEADLINE.map(wide))).toFixed(4), scheme: style.dark ? 'dark' : 'light',
     ...Object.fromEntries([0, 1, 2].map(i => [`ink${i + 1}`, hex(plain((style.chart ?? night.chart)[i] ?? 'accent'))])),
   }

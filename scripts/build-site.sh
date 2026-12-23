@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the public site into dist/site: its pages, the web client, and the server's core as WebAssembly for the demo, with
+# Builds the public site into dist/site and checks it: its pages, the web client, and the server's core as WebAssembly for the demo, with
 # pictures of every app and style taken from that client. `scripts/build-site.sh serve` also shows it on http://127.0.0.1:8080/vampi/.
+# It needs Chrome, and playwright-core in lab/ (npm ci in lab). The pictures of README.md: node site/pictures.mjs
 #   KEEP_WEB=1    uses the WebAssembly that is there       KEEP_SHOTS=1    leaves the pictures as they are
 set -eu
 cd "$(dirname "$0")/.."
@@ -21,9 +22,12 @@ cp site/app/net.js "$out/app/"
 sed -e 's/src="client.js"/src="net.js"/' -e '/manifest.json/d' -e 's/<title>.*/<title>Vampi, live<\/title>/' apps/web/shell/index.html > "$out/app/index.html"
 grep -q 'src="net.js"' "$out/app/index.html"
 cp site/demo/*.js site/demo/*.json "$out/demo/"
-cp assets/icon.svg assets/icon-192.png "$out/"
+cp assets/icon.svg assets/icon-192.png assets/og.png "$out/"
 node site/pages.mjs "$out"
-node site/check.mjs "$out"
 [ -n "${KEEP_SHOTS:-}" ] || node site/shots.mjs "$out"
+# Every page, every recorded run, twenty apps and ten designs, wide and on a phone; then what the pages weigh and how fast they are.
+# On a machine that others use too, BUDGET=--loose only reports the times and still holds the page to its weight and its shifts.
+node site/check.mjs "$out" --tour 20
+node site/budget.mjs "$out" ${BUDGET:-}
 echo "$out is ready"
 [ "${1:-}" != serve ] || exec node site/serve.mjs "$out" 8080

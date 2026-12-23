@@ -12,7 +12,7 @@ async function visit(path, { w, h, slow }) {
   const c = await b.newContext({ viewport: { width: w, height: h }, isMobile: w < 700, hasTouch: w < 700, deviceScaleFactor: w < 700 ? 1.75 : 1 }), p = await c.newPage(), dev = await c.newCDPSession(p); let bytes = 0; const files = new Map(), names = new Map()
   await dev.send('Network.enable'); dev.on('Network.responseReceived', e => names.set(e.requestId, e.response.url)); dev.on('Network.loadingFinished', e => { bytes += e.encodedDataLength; files.set(names.get(e.requestId)?.replace(s.url, '/'), Math.round(e.encodedDataLength / 100) / 10) })
   if (slow) { await dev.send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 1638.4 * 1024 / 8, uploadThroughput: 750 * 1024 / 8 }); await dev.send('Emulation.setCPUThrottlingRate', { rate: 4 }) }
-  await p.addInitScript(WATCH); await p.goto(s.url + path, { waitUntil: 'load' }); await p.waitForTimeout(700)
+  await p.addInitScript(WATCH); await p.goto(s.url + path, { waitUntil: 'load' }); await p.waitForTimeout(700); await p.waitForFunction(() => seen.paint > 0, null, { timeout: 8000 })
   return { p, c, bytes, files, seen: await p.evaluate(() => seen) }
 }
 for (const [name, w, h] of [['on a phone', 390, 844], ['on a computer', 1440, 900]]) {

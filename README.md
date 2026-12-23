@@ -4,15 +4,27 @@
 
 # Vampi
 
-Software you change by asking. **[Try it in your browser](https://nearbycoder.github.io/vampi/)**: the
-page runs Vampi itself and replays real agent runs.
+Software you change by asking. Vampi is a workspace that runs on your own computer. Say what should be
+different, and the coding agent you already use rebuilds the screen while you keep working on it.
 
-Vampi starts with a board, a task list and a chat. Describe what you want to be different, and a
-coding agent on your own computer changes it while you keep working. Ask for something new, such as
-a live dashboard of your open pull requests, and it becomes another view.
+**[Try it in your browser](https://nearbycoder.github.io/vampi/)**. The page runs Vampi itself, in any of
+its designs, and plays recorded runs of a real agent.
 
-It runs on a machine you own. Everything in it is written in
-[Blood](https://github.com/anomalyco/blood), a young programming language.
+<p align="center">
+  <a href="https://nearbycoder.github.io/vampi/designs/"><img src="assets/readme/designs.webp" width="100%" alt="The home of one Vampi in sixteen designs"></a>
+</p>
+
+The whole interface is made of small modules, so a design can change all of it: the frame, the buttons, how a
+page is laid out. There are a [hundred to start from](https://nearbycoder.github.io/vampi/designs/).
+
+<p align="center">
+  <a href="https://nearbycoder.github.io/vampi/apps/"><img src="assets/readme/apps.webp" width="100%" alt="Eighteen mini apps, each in a look of its own"></a>
+</p>
+
+And [a thousand mini apps](https://nearbycoder.github.io/vampi/apps/), each one file. Open one on the site, press
+**Copy page** and paste it into your Vampi. Then ask for what should be different about it.
+
+Everything in it is written in [Blood](https://github.com/anomalyco/blood), a young programming language.
 
 ## How it works
 
@@ -37,7 +49,7 @@ build, and at least one agent that is already signed in: Claude Code, Codex, Ant
 git clone https://github.com/nearbycoder/vampi && cd vampi
 blood pkg fetch                                   # the packages it uses
 scripts/build-web.sh                              # the web client, into dist/web
-node scripts/pack.mjs                             # the screens and the library, into dist/vampi.pack
+node scripts/pack.mjs                             # the screens, into dist/vampi.pack
 blood build vampi.main -o dist/bin/vampi          # the server
 dist/bin/vampi                                    # prints a link that pairs your browser
 ```
@@ -72,7 +84,8 @@ The macOS app is signed and checked by Apple, so it opens like any other.
 | Folder | What it holds |
 |---|---|
 | `packages/crypt` | The database: records, history and undo |
-| `kit`, `styles`, `screens`, `library` | Everything you see: parts, looks, built-in screens and the library of mini apps. [docs/PAGES.md](docs/PAGES.md) is their language |
+| `kit`, `styles`, `screens` | Everything you see: parts, looks and built-in screens. [docs/PAGES.md](docs/PAGES.md) is their language |
+| `library` | The mini apps of the [catalog on the site](https://nearbycoder.github.io/vampi/apps/). [docs/COPY.md](docs/COPY.md) is how one is copied into Vampi |
 | `packages/stage` | Runs pages |
 | `packages/pulse` | What changed between two lists, so only that is sent |
 | `packages/harness` | Runs the agents |
