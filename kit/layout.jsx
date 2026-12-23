@@ -2,13 +2,15 @@
 
 export function Page({ title, about, actions, children, maxW = 1080, pad, gap = 24, ...rest }) {
   const s = useStyle()
+  // On a phone the longest word of a title has to fit on a line, whatever size the style gives titles
+  const long = Math.max(1, ...String(title ?? '').split(' ').map(word => word.length)), fits = Math.max(24, Math.floor((screen.w - 32 - (actions ? 120 : 0)) / (long * 0.72)))
   return (
     <Col w="fill" align="center" pad={pad ?? (screen.narrow ? [16, 20] : [32, 36])} {...rest}>
       <Col w="fill" maxW={maxW} gap={gap}>
         {(title || actions) && (
           <Row w="fill" gap={12} wrap={screen.narrow}>
             <Col grow gap={4} minW={160}>
-              {title && <Text size="title" font="title" weight={s.weights.title} leading={1.15}>{title}</Text>}
+              {title && <Text size={screen.narrow ? Math.min(s.sizes.title, fits) : 'title'} font="title" weight={s.weights.title} leading={1.15}>{title}</Text>}
               {about && <Text color="muted">{about}</Text>}
             </Col>
             {actions && <Row gap={8}>{actions}</Row>}
