@@ -36,12 +36,28 @@ static NSWindow *own(void) {
     for (NSWindow *w in NSApp.windows) if ((w.styleMask & NSWindowStyleMaskTitled) && (w.styleMask & NSWindowStyleMaskFullSizeContentView)) return w;
     return nil;
 }
+// Hears of it when AppKit moves any of the three, or the bar they are in. The window is there only after the first events, and full
+// screen makes another bar, so this looks each time.
+static void watch(NSWindow *w) {
+    static __weak NSView *seen;
+    NSButton *close = [w standardWindowButton:NSWindowCloseButton];
+    NSView *bar = close.superview.superview;
+    if (!bar || bar == seen) return;
+    seen = bar;
+    NSNotificationCenter *here = [NSNotificationCenter defaultCenter];
+    [here removeObserver:hears name:NSViewFrameDidChangeNotification object:nil];
+    for (NSView *v in @[bar, close, [w standardWindowButton:NSWindowMiniaturizeButton], [w standardWindowButton:NSWindowZoomButton]]) {
+        v.postsFrameChangedNotifications = YES;
+        [here addObserver:hears selector:@selector(moved:) name:NSViewFrameDidChangeNotification object:v];
+    }
+}
 static void place(void) {
     NSWindow *w = own();
     NSButton *close = [w standardWindowButton:NSWindowCloseButton];
     NSView *bar = close.superview.superview;
     if (!bar || placing || (w.styleMask & NSWindowStyleMaskFullScreen)) return;
     placing = true;
+    watch(w);
     CGFloat high = led ? BAR : STRIP, x = led ? 18 : 10;
     NSRect to = NSMakeRect(0, w.frame.size.height - high, w.frame.size.width, high);
     if (!NSEqualRects(bar.frame, to)) bar.frame = to;
@@ -64,11 +80,6 @@ uint64_t vampi_os_start(uint64_t host) {
         name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     NSNotificationCenter *here = [NSNotificationCenter defaultCenter];
     NSWindow *w = own();
-    NSButton *close = [w standardWindowButton:NSWindowCloseButton];
-    for (NSView *v in @[close ?: [NSView new], close.superview.superview ?: [NSView new]]) {
-        v.postsFrameChangedNotifications = YES;
-        [here addObserver:hears selector:@selector(moved:) name:NSViewFrameDidChangeNotification object:v];
-    }
     for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
         [here addObserver:hears selector:@selector(moved:) name:n object:w];
     // Without the buttons the page has the room.

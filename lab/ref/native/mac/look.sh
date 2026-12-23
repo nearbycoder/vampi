@@ -35,7 +35,7 @@ sleep 2; where; shot 2-home
 ask names > "$out/names.json"
 was="$X $Y"; $hands drag $((X + 150)) $((Y + 22)) $((X + 210)) $((Y + 62)); sleep 1; where
 [ "$was" != "$X $Y" ]; so $? "the empty part of the bar moves the window: $was, then $X $Y"
-was="$X $Y"; $hands click $(at 'Home: page menu'); says 'Rename'; so $? 'the name of the page takes a press, though it is in the bar'; sleep 0.5; shot 3-menu
+was="$X $Y"; $hands click $(at 'Home: page menu'); says 'Duplicate'; so $? 'the name of the page takes a press, though it is in the bar'; sleep 0.5; shot 3-menu
 $hands click $((X + W / 2)) $((Y + H - 40)); sleep 0.5
 $hands click $(at 'Hide the sidebar'); says 'Show the sidebar'; so $? 'the sidebar folds'; sleep 1; where; shot 4-folded
 [ "$was" = "$X $Y" ]; so $? 'presses do not move the window'
@@ -44,7 +44,7 @@ $hands click $((X + W / 2)) $((Y + 22)) 2; sleep 2; where
 $hands click $((X + 66)) $((Y + 22)); sleep 4; where; shot 6-full; echo "after the green button $X $Y $W $H"
 osascript -e 'tell application "System Events" to keystroke "f" using {command down, control down}'; sleep 4; where; shot 7-back
 $hands click $(at 'Show the sidebar'); sleep 1; where; shot 8-open
-$hands click $((X + 26)) $((Y + 22)); sleep 2; ! kill -0 $app 2>/dev/null; so $? 'the red button closes it'
+$hands click $((X + 25)) $((Y + 22)); sleep 2; ! kill -0 $app 2>/dev/null; so $? 'the red button closes it'
 kill $app 2>/dev/null
 cat "$out/app.log"
 exit $bad
