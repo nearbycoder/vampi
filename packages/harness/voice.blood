@@ -1,0 +1,69 @@
+/// The one place where vendors plug into the shared loop. A [[Voice]] is one side of a talk with an
+/// open program: what to say to it, and what its lines mean. It does no I/O; [[talk]] moves the bytes.
+///
+/// A vendor keeps its own state in its own struct, which has at least `turn` and `out`.
+namespace harness
+
+/// Only the field of `agent` is used.
+priv struct Voice { agent: str, claude: Claude = Claude {}, codex: Codex = Codex {}, acp: Acp }
+
+/// The start of a talk with a program that was just started for `job`. `tag` begins every question id.
+priv fn begin(job: Job, tag: str) -> Voice {
+    let v = Voice { agent: job.agent.clone(), acp: Acp { job: job.clone(), tag: tag.clone() } }
+    match job.agent {
+        "claude" => claude_prompt(mut v.claude, job),
+        "codex" => v.codex.out.push(job.prompt.clone()),
+        _ => v.acp = acp_start(job, tag),
+    }
+    v
+}
+
+/// Gives an open program its next turn. `false` when it cannot take one; then it is replaced.
+priv fn again(mut v: Voice, job: Job) -> bool {
+    match v.agent {
+        "claude" => { claude_prompt(mut v.claude, job); true },
+        "codex" => false,
+        _ => false,
+    }
+}
+
+/// Whether a program of this agent stays open after a turn. If not, `stdin` closes after the prompt
+/// for those that wait for its end.
+priv fn stays(agent: str) -> bool { agent == "claude" }
+priv fn reads_to_end(agent: str) -> bool { agent == "codex" }
+
+/// What one line from the program means.
+priv fn hear(mut v: Voice, line: str) -> Vec<Event> {
+    match v.agent {
+        "claude" => claude_line(mut v.claude, line),
+        "codex" => codex_line(mut v.codex.turn, line),
+        _ => acp_line(mut v.acp, line),
+    }
+}
+
+/// Everything there is to send, oldest first, each to end with a newline.
+priv fn outbox(mut v: Voice) -> Vec<str> {
+    match v.agent {
+        "claude" => std.mem.take(mut v.claude.out),
+        "codex" => std.mem.take(mut v.codex.out),
+        _ => std.mem.take(mut v.acp.out),
+    }
+}
+
+priv fn turn_of(v: Voice) -> view Turn {
+    match v.agent { "claude" => v.claude.turn, "codex" => v.codex.turn, _ => v.acp.turn }
+}
+
+/// Asks the program to end its turn. `false` when it has no words for that, so it must be ended.
+priv fn hush(mut v: Voice) -> bool {
+    match v.agent {
+        "claude" => { claude_stop(mut v.claude); true },
+        "codex" => false,
+        _ => acp_cancel(mut v.acp),
+    }
+}
+
+/// The questions a person has not answered yet.
+priv fn open_asks(v: Voice) -> Vec<str> { if speaks_acp(v.agent) { [x.id.clone() for x in v.acp.asked] } else { [] } }
+
+priv fn reply_to(mut v: Voice, ask: str, option: str) { if speaks_acp(v.agent) { acp_answer(mut v.acp, ask, option) } }
