@@ -109,3 +109,16 @@ export function Sheet({ open = true, title, children, onClose, side = 'right', w
     </Layer>
   )
 }
+
+// Many things of one size in as many columns as fit, of which only those in sight are drawn. `count` things, `item(i, w)` draws one.
+export function Tiles({ count, item, w, minW = 240, itemH, gap = 20, rowGap = gap, pad = 0, h = 'fill' }) {
+  const wide = w - pad * 2, cols = Math.max(1, Math.floor((wide + gap) / (minW + gap))), each = Math.floor((wide - gap * (cols - 1)) / cols)
+  const high = typeof itemH === 'function' ? itemH(each) : itemH
+  return (
+    <List w={w} h={h} items={Math.ceil(count / cols)} itemH={high + rowGap} item={row => (
+      <Row w="fill" h={high + rowGap} gap={gap} pad={[pad, 0]} align="start">
+        {Array.from({ length: Math.min(cols, count - row * cols) }, (_, i) => <Col key={i} w={each}>{item(row * cols + i, each)}</Col>)}
+      </Row>
+    )} />
+  )
+}

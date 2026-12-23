@@ -164,3 +164,15 @@ export function Pie({ parts, size = 140, thick = 22, children }) {
     </Stack>
   )
 }
+
+// The mark of Vampi: a V of two fangs.
+export function Logo({ size = 20, color = 'accent' }) {
+  return (
+    <Draw w={size} h={size} view={[96, 96]} label="Vampi">
+      <Path d="M3 7L35 17.4A190 190 0 0 0 46.3 90A165 165 0 0 1 3 7ZM93 7L61 17.4A190 190 0 0 1 49.7 90A165 165 0 0 0 93 7Z" fill={color} />
+    </Draw>
+  )
+}
+
+// A small light: something is on, waits or went wrong.
+export function Dot({ tone = 'accent', size = 6, label }) { return <Col w={size} h={size} radius={size / 2} bg={tone} label={label} /> }
