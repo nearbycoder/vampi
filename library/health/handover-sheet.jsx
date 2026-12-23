@@ -43,7 +43,7 @@ export default function Handover() {
           <Col grow gap={2}><Text size={wide ? 26 : 20} weight={700}>HANDOVER SHEET</Text><Text size="sm">{+day.slice(8)} {MON[+day.slice(5, 7) - 1]} {day.slice(0, 4)}</Text></Col>
           <Row gap={2}><Button kind="quiet" icon="chevron-left" label="Day before" onPress={() => setBack(back + 1)} /><Button kind="quiet" icon="chevron-right" label="Day after" off={!back} onPress={() => setBack(back - 1)} /><Button kind="quiet" icon="copy" label="Copy the sheet" onPress={copy} /></Row>
         </Row>
-        <Row w="fill" gap={10} border="line" borders="b" minH={36}><Text size="sm" color="muted">Caring for</Text><Entry grow value={name} label="Caring for" onChange={setName} /><Text size="sm" color="muted">Initials</Text><Entry w={44} value={by} label="Initials" onChange={v => setBy(v.slice(0, 3).toUpperCase())} /></Row>
+        <Row w="fill" gap={10} border="line" borders="b" minH={36}><Text size="sm" color="muted">Caring for</Text><Entry grow value={name} label="Caring for" onChange={setName} /><Text size="sm" color="muted">Initials</Text><Entry w={34} pad={0} value={by} label="Initials" onChange={v => setBy(v.slice(0, 3).toUpperCase())} /></Row>
         <Col w="fill" border="line" gap={0}>
           <Grid cols={cols} gap={0} bg="raised" border="line" borders="b"><Text size="sm"> </Text>{SHIFTS.map((n, i) => <Row key={n} h={32} w="fill" justify="center"><Text size={wide ? 14 : 11} weight={i === shift && !back ? 700 : 400} underline={i === shift && !back} lines={1}>{n}</Text></Row>)}</Grid>
           {ROWS.map((r, i) => (

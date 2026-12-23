@@ -27,7 +27,7 @@ export default function SeventyTwo() {
       {YEAR.map((x, k) => <Rect key={x.on} x={k * u + (n ? 0.5 : 1)} y={k === i ? 18 : top(k)} w={u - (n ? 1 : 2)} h={h} fill={k === i ? 'accent' : tone(k)} motion="smooth" />)}
       {seen.map(x => x.season !== i && <Circle key={x.id} cx={(x.season + 0.5) * u} cy={top(x.season) - 9} r={n ? 2 : 3} fill="text" />)}
       {i !== here && <Circle cx={(here + 0.5) * u} cy={9} r={5} fill="accent" />}
-      {MONTHS.map((m, k) => (!n || k % 2 === 0) && at(String(k + 1).padStart(2, '0') + '05') !== i && <Label key={m} x={at(String(k + 1).padStart(2, '0') + '05') * u + 6} y={h - 14} size={n ? 12 : 14} color="#f7f3e9">{m.slice(0, 3)}</Label>)}
+      {MONTHS.map((m, k) => (!n || k % 2 === 0) && at(String(k + 1).padStart(2, '0') + '05') !== i && <Label key={m} x={at(String(k + 1).padStart(2, '0') + '05') * u + 6} y={h - 14} size={n ? 12 : 14} color={k > 2 && k < 9 ? '#1b2a49' : '#f7f3e9'}>{m.slice(0, 3)}</Label>)}
     </>
   }
   const Side = n ? Col : Row

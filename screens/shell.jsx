@@ -76,7 +76,7 @@ export function useFrame() {
 export function useCommands(frame, list) {
   frame.own = list
   const keyed = list.filter(c => c.keys)
-  useKey(keyed.map(c => c.keys), k => keyed.find(c => c.keys === k)?.run?.())
+  useKey(keyed.map(c => c.keys), k => { const { run } = keyed.find(c => c.keys === k) ?? {}; run?.() })
 }
 
 // Where there is to go, and what waits, for frames that are not this one.

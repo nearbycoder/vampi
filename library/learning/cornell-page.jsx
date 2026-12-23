@@ -31,7 +31,7 @@ export default function LectureNotes() {
         <Col w="fill" h={screen.narrow ? 14 : 26} bg="#8f2620" />
         <Row w="fill" gap={12} pad={screen.narrow ? [14, 16] : [28, 20]} wrap={screen.narrow} border="accent" borders="b" borderW={2}>
           <Col grow minW={200} gap={2}>
-            <Entry w="fill" value={s.title} onChange={title => sheets.put(s.id, { title })} font="type" weight={700} size={screen.narrow ? 24 : 34} label="Title" />
+            <Entry w="fill" value={s.title} onChange={title => sheets.put(s.id, { title })} font="type" weight={700} size={screen.narrow ? 22 : 34} label="Title" />
             <Entry w="fill" value={s.course} onChange={course => sheets.put(s.id, { course })} color="muted" placeholder="Course and date" label="Course" />
           </Col>
           <Button kind={test ? 'primary' : 'plain'} icon={test ? 'eye' : 'eye-off'} onPress={start}>{test ? `${hits} of ${seen} recalled` : 'Cover the notes'}</Button>

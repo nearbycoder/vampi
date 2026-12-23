@@ -52,7 +52,7 @@ export default function MovingBoxes() {
   return (
     <Col w="fill" minH={screen.height} gap={screen.narrow ? 18 : 26} pad={screen.narrow ? [16, 18] : [40, 34]}>
       <Row w="fill" gap={12} wrap={screen.narrow}>
-        <Input grow icon="search" h={52} size="lg" value={q} onChange={setQ} placeholder="Where is the kettle?" />
+        <Input grow icon="search" h={52} size="lg" value={q} onChange={setQ} placeholder="Find a thing" />
         <Button size="lg" h={52} kind="primary" icon="plus" onPress={add}>Box</Button>
       </Row>
       <Scroll dir="x" gap={screen.narrow ? 18 : 26}>

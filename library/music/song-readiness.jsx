@@ -45,7 +45,7 @@ export default function SongReadiness() {
         {!shown.length && <Col w="fill" border="text" borders="t" pad={[0, 26]}><Text size="xl" weight={600}>{songs.length ? 'Nothing left to learn.' : 'No songs yet. Write the first one below.'}</Text></Col>}
       </Col>
       <Row w="fill" gap={8} wrap><Input w={n ? 260 : 300} placeholder="Add a song" value={name} onChange={setName} onEnter={add} /><Button kind="primary" icon="plus" label="Add song" onPress={add} />{!n && <Space />}
-        <Text size="sm" color="muted">Band</Text>{who.map((w, i) => <Input key={i} size={n ? 13 : undefined} w={n ? 66 : 84} label={`Player ${i + 1}`} value={w} onChange={v => setWho(who.map((x, k) => k === i ? v : x))} />)}</Row>
+        <Text size="sm" color="muted">Band</Text>{who.map((w, i) => <Input key={i} size={n ? 13 : undefined} w={n ? 78 : 84} label={`Player ${i + 1}`} value={w} onChange={v => setWho(who.map((x, k) => k === i ? v : x))} />)}</Row>
     </Col>
   )
 }

@@ -78,12 +78,35 @@ export const LOOK = () => {
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth < 40 && el.textContent.length > 5) say('is cut to almost nothing', el)
     const s = getComputedStyle(el), b = behind(el); if (b && +s.opacity > .6 && s.color !== 'rgba(0, 0, 0, 0)') { const f = rgba(s.color), m = [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3])), a = lum(m), c = lum(b), k = (Math.max(a, c) + .05) / (Math.min(a, c) + .05); if (k < 2.6) say(`is hard to read (${k.toFixed(1)}:1)`, el) }
   }
+  // Words in a drawing against what is painted under them: hard to read when that is so at most of their length. Very large
+  // ones are decoration, and so is what has an opacity.
+  for (const el of document.querySelectorAll('#v svg text')) { if (el.closest('[data-still]') || !el.textContent.trim()) continue
+    let o = 1; for (let e = el; e; e = e.parentElement) o *= +getComputedStyle(e).opacity; const f = rgba(getComputedStyle(el).fill), r = el.getBoundingClientRect(); if (r.height > 56 || o <= .6 || !/^rgb/.test(getComputedStyle(el).fill) || f[3] < .1) continue
+    const ks = [.15, .5, .85].map(t => { const x = r.left + r.width * t, y = r.top + r.height / 2, at = document.elementsFromPoint(x, y), from = at.indexOf(el); let c = [0, 0, 0, 0]
+      if (from < 0) return null // out of sight, or cut away there
+      for (const e of at.slice(from + 1)) { if (e.tagName === 'text' || e.tagName === 'tspan') continue; const s = getComputedStyle(e); let b
+        if (e instanceof SVGGeometryElement) { const p = new DOMPoint(x, y).matrixTransform(e.getScreenCTM().inverse()), line = parseFloat(s.strokeWidth) >= 4 && e.isPointInStroke(p) && s.stroke !== 'none', paint = line ? s.stroke : s.fill; if (!line && !e.isPointInFill(p) || paint === 'none') continue; if (!/^rgb/.test(paint)) return null; b = rgba(paint); b[3] *= +s.opacity * +(line ? s.strokeOpacity : s.fillOpacity) }
+        else { if (s.backgroundImage !== 'none' || e.tagName === 'IMG') return null; b = rgba(s.backgroundColor); b[3] *= +s.opacity }
+        if (b[3]) { const a = c[3] + b[3] * (1 - c[3]); c = [0, 1, 2].map(i => (c[i] * c[3] + b[i] * b[3] * (1 - c[3])) / a).concat(a) } if (c[3] > .98) break }
+      if (c[3] < .9) return null
+      const m = [0, 1, 2].map(i => f[i] * f[3] * o + c[i] * (1 - f[3] * o)), a = lum(m), k = lum(c); return (Math.max(a, k) + .05) / (Math.min(a, k) + .05) }).filter(k => k !== null).sort((a, b) => a - b)
+    if (ks.length > 1 && ks[1] < 2.6) say(`is hard to read in a drawing (${ks[1].toFixed(1)}:1)`, el) }
+  // What stands in a field, or what it shows while it is empty: cut at its end, or too tall for it.
+  const pen = document.createElement('canvas').getContext('2d')
+  for (const el of document.querySelectorAll('#v input, #v textarea')) { if (el.closest('[data-still]') || /date|time|month|week|color|file|range|number/.test(el.type)) continue
+    const s = getComputedStyle(el), words = el.value || el.placeholder, high = el.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom); if (!words || !el.clientWidth) continue
+    if (high < parseFloat(s.fontSize) * .95) say(`a field is too low for its words (${Math.round(high)} points for ${s.fontSize})`, el)
+    if (el.tagName === 'TEXTAREA') continue
+    pen.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`; const wide = pen.measureText(words).width + (parseFloat(s.letterSpacing) || 0) * words.length, room = el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)
+    // Something long that a person wrote may run on; a name, a number or a hint has to be there whole.
+    if (wide > room + 3 && (!el.value || words.length <= 16)) say(`${el.value ? 'what is in a field' : 'the hint of a field'} is cut (${Math.round(wide)} points in ${Math.round(room)})`, { textContent: words }) }
   // Words broken in the middle for want of room, and words that lie over other words.
   const lines = [], tree = document.createTreeWalker(document.querySelector('#v'), 4), range = document.createRange()
   for (let t; t = tree.nextNode();) { const el = t.parentElement; if (!t.data.trim() || el.closest('[data-still], .md, pre, textarea, option')) continue; let o = 1; for (let e = el; e; e = e.parentElement) o *= +getComputedStyle(e).opacity; if (o < .4) continue
     for (const m of t.data.matchAll(/[\p{L}\p{N}]{2,16}/gu)) { range.setStart(t, m.index); range.setEnd(t, m.index + m[0].length); if (/\S{24}/.test(t.data.slice(Math.max(0, m.index - 24), m.index + 24))) continue; const r = [...range.getClientRects()].filter(r => r.width > 1); if (r.length > 1 && Math.abs(r[0].top - r[r.length - 1].top) > 4 && r[0].bottom > 0 && r[0].top < innerHeight) { say(`breaks the word "${m[0]}"`, el); break } }
     // Words cut by the edge of a drawing or by a box that clips; what scrolls or ends in dots is meant to be, and so are the digits of a counter that rolls.
     range.selectNodeContents(t); if (t.data.trim().length > 1 && getComputedStyle(el).textOverflow !== 'ellipsis' && !getComputedStyle(el).webkitLineClamp.match(/\d/)) for (const r of range.getClientRects()) { if (r.width < 4 || r.height < 6) continue
+      if (el.closest('[clip-path]')) break
       for (let e = el.parentElement, was = el; e && e.id !== 'v'; was = e, e = e.parentElement) { const s = getComputedStyle(e); if (/auto|scroll/.test(s.overflowY + s.overflowX)) break; if (s.overflowX !== 'hidden' && s.overflowX !== 'clip') continue
         const b = e.getBoundingClientRect(); if (r.bottom <= b.top || r.top >= b.bottom || r.right <= b.left || r.left >= b.right) break; if (r.bottom - b.bottom > r.height * .4 || b.top - r.top > r.height * .4 || r.right - b.right > 5 || b.left - r.left > 5) say('is cut by the edge of its box', el); break } }
     range.selectNodeContents(t); for (const r of range.getClientRects()) if (r.width > 4 && r.height > 6 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= W) lines.push({ el, x: r.left + 1, X: r.right - 1, y: r.top + r.height * .3, Y: r.bottom - r.height * .3 }) }
@@ -109,7 +132,7 @@ if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
   const asked = [...args]
   const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), said = opt('text') ?? 'standard', text = TEXTS[said], full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), deep = flag('deep'), rough = flag('hard'), F = all()
-  const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
+  const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx') && /export default/.test(fs.readFileSync(path.join(ROOT, a, f), 'utf8'))).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
   if (rough) { let odd = 0; for (const [id, l] of await hardAll(ids)) if (l.length) { odd++; console.log(`\n${id}\n  ${l.join('\n  ')}`) } console.log(`\n${ids.length - odd} of ${ids.length} are fine`); process.exit(odd ? 1 : 0) }
   // Many pages are shared out between four processes; each makes its own contact sheets.
   if (ids.length > 12 && !process.env.CHECK_PART) {
@@ -117,7 +140,7 @@ if (process.argv[1] === import.meta.filename) {
     const outs = await Promise.all(parts.map((l, k) => new Promise(done => { let out = ''; const c = spawn(process.execPath, [import.meta.filename, ...l, ...opts], { env: { ...process.env, CHECK_PART: '1', SHEET: `${process.env.SHEET ?? ''}${'abcd'[k]}` } }); c.stdout.on('data', d => { out += d }); c.stderr.on('data', d => { out += d }); c.on('close', code => done({ out, code })) })))
     let fine = 0, all = 0; for (const { out } of outs) { const m = out.match(/(\d+) of (\d+) are fine\s*$/); if (m) { fine += +m[1]; all += +m[2] } console.log(out.replace(/\n*\d+ of \d+ are fine\s*$/, '')) }
     if (all !== ids.length) console.log(`${ids.length - all} pages were not checked: a process stopped early`)
-    console.log(`${fine} of ${ids.length} are fine`); process.exit(outs.some(o => o.code) || all !== ids.length ? 1 : 0)
+    console.log(`${fine} of ${ids.length} are fine`); process.exit(outs.some(o => o.code !== 0) || all !== ids.length ? 1 : 0)
   }
   const kit = new Set([...F].filter(([p]) => p.startsWith('kit/')).flatMap(([, s]) => [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])))
   fs.mkdirSync(ROOT + '/lab/out', { recursive: true })

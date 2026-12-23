@@ -58,7 +58,7 @@ export default function MindMap() {
       <Row w="fill" h={screen.height - H} gap={10} wrap={screen.narrow} pad={screen.narrow ? [16, 10] : [28, 0]} border="line" borders="t" bg="surface">
         {cur ? <>
           <Row w={screen.narrow ? 'fill' : 300} gap={8}><Col w={12} h={12} radius={6} bg={inkOf(cur)} /><Entry grow value={cur.text} onChange={v => ideas.put(cur.id, { text: v })} weight={600} size="lg" label="This idea" placeholder="Name this idea" /></Row>
-          <Input grow value={text} onChange={setText} onEnter={grow} placeholder="Add an idea to it" />
+          <Input grow value={text} onChange={setText} onEnter={grow} placeholder="Add an idea" />
           <Button kind="primary" icon="plus" label="Add" onPress={grow} />
           {cur.up && <Button icon="scissors" label="Cut this branch" onPress={cut} />}
         </> : <Button kind="primary" onPress={() => { setAt(root?.id ?? ideas.add({ up: null, text: 'New map', x: 0, y: 0 })) }}>{root ? 'Choose the middle' : 'Start a map'}</Button>}
