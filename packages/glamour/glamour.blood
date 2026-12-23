@@ -7,11 +7,18 @@
 namespace glamour
 
 /// Where [[resolve]] reads records from.
-pub service Records { fn all(kind: str) -> Vec<std.json.Value>; }
+pub service Records {
+    fn all(kind: str) -> Vec<std.json.Value>
+    fn one(kind: str, id: str) -> Option<std.json.Value>
+}
 
 /// A fixed set of records: an object whose fields are kinds and whose values are record lists.
 pub layer glamour.Records.Fixed(data: std.json.Value): Records {
     fn all(kind: str) -> Vec<std.json.Value> { items_of(at(data, kind)) }
+    fn one(kind: str, id: str) -> Option<std.json.Value> {
+        for r in items_of(at(data, kind)) { if str_at(r, "id") == id { return .Some(r.clone()) } }
+        .None
+    }
 }
 
 pub const MAX_DEPTH: u64 = 48
@@ -92,19 +99,20 @@ priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
 
 /// Follows `path` such as `card.owner.name` from the innermost name outwards.
 pub fn lookup(s: Scope, path: str) -> std.json.Value {
-    let parts = path.trim().split(".")
-    if parts.len() == 0 { return .Null }
+    let path = path.trim()
+    let end = path.find(".") ?? path.len()
     loop (i: u64 = s.names.len()) {
         if i == 0 { break std.json.Value.Null }
-        if s.names[i - 1] == parts[0] { break follow(s.vals[i - 1], parts, 1) }
+        if s.names[i - 1] == path[0..end] { break follow(s.vals[i - 1], path, end + 1) }
         continue(i - 1)
     }
 }
 
-/// What `parts` from `at` on lead to in `v`. Only the end is copied.
-priv fn follow(v: std.json.Value, parts: Vec<str>, at: u64) -> std.json.Value {
-    if at >= parts.len() { return v.clone() }
-    match v.get_view(parts[at]) { .Some(x) => follow(x, parts, at + 1), .None => .Null }
+/// What `path` from `from` on leads to in `v`. Only the end is copied.
+priv fn follow(v: std.json.Value, path: str, from: u64) -> std.json.Value {
+    if from > path.len() { return v.clone() }
+    let end = path.find_from(".", from) ?? path.len()
+    match v.get_view(path[from..end]) { .Some(x) => follow(x, path, end + 1), .None => .Null }
 }
 
 /// `{form.x}` stays as written: only the client knows what was typed, so [[fill_form]] fills it.
@@ -278,14 +286,46 @@ priv fn row_order(a: std.json.Value, b: std.json.Value, field: str) -> std.Order
 
 /// The records a `from`/`where`/`sort`/`limit` query names. `from` is a kind, or `{path}` to a list.
 pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> needs { Records } {
-    let from = at(q, source)
-    let target = deep(s, from, false)
-    let rows: Vec<std.json.Value> = match target {
-        .Str { value } => Records.all(value),
-        _ => items_of(target),
+    let read: Vec<Kind> = []
+    rows_of(s, q, source, mut read)
+}
+
+/// The records of one kind, as one [[resolve]] read them.
+priv struct Kind { name: str, rows: Vec<std.json.Value> }
+
+/// Several queries often ask for the same long list and keep little of it, so it is read once and only
+/// what they keep is copied.
+priv fn rows_of(s: Scope, q: std.json.Value, source: str, mut read: Vec<Kind>) -> Vec<std.json.Value> needs { Records } {
+    match deep(s, at(q, source), false) {
+        .Str { value } => {
+            let i = place_of(value, mut read)
+            [ read[i].rows[r].clone() for r in picks(s, q, read[i].rows) ]
+        }
+        other => {
+            let rows = items_of(other)
+            [ rows[r].clone() for r in picks(s, q, rows) ]
+        }
     }
+}
+
+priv fn count_of(s: Scope, q: std.json.Value, source: str, mut read: Vec<Kind>) -> u64 needs { Records } {
+    match deep(s, at(q, source), false) {
+        .Str { value } => { let i = place_of(value, mut read); picks(s, q, read[i].rows).len() }
+        other => picks(s, q, items_of(other)).len(),
+    }
+}
+
+/// Where in `read` the records of `kind` are.
+priv fn place_of(kind: str, mut read: Vec<Kind>) -> u64 needs { Records } {
+    for i in 0..read.len() { if read[i].name == kind { return i } }
+    read.push(Kind { name: kind.clone(), rows: Records.all(kind) })
+    read.len() - 1
+}
+
+/// Which of `rows` the query keeps, in its order.
+priv fn picks(s: Scope, q: std.json.Value, rows: Vec<std.json.Value>) -> Vec<u64> {
     let tests = deep(s, at(q, "where"), false)
-    let out: Vec<std.json.Value> = []
+    let out: Vec<u64> = []
     for r in 0..rows.len() {
         let ok = true
         match tests {
@@ -296,41 +336,37 @@ pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> ne
             }
             _ => {}
         }
-        if ok { out.push(std.mem.replace(mut rows[r], std.json.Value.Null)) }
+        if ok { out.push(r) }
     }
     let sort = show(deep(s, at(q, "sort"), false))
     if sort.len() > 0 {
         let down = sort.starts_with("-")
         let field = if down { sort[1..sort.len()].clone() } else { sort.clone() }
-        out.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering => if down { row_order(b, a, field) } else { row_order(a, b, field) } })
+        out.sort_by({ (a: u64, b: u64) -> std.Ordering => if down { row_order(rows[b], rows[a], field) } else { row_order(rows[a], rows[b], field) } })
     }
     let limit = number(deep(s, at(q, "limit"), false))
     if limit > 0.0 && limit < out.len().to_f64() { out.truncate(limit.to_u64()) }
     // A negative limit keeps the end of the list, which is what a chat shows.
-    if limit < 0.0 && -limit < out.len().to_f64() {
-        let last: Vec<std.json.Value> = []
-        for i in out.len() - (-limit).to_u64()..out.len() { last.push(std.mem.replace(mut out[i], std.json.Value.Null)) }
-        return last
-    }
+    if limit < 0.0 && -limit < out.len().to_f64() { return [ out[i] for i in out.len() - (-limit).to_u64()..out.len() ] }
     out
 }
 
 /// A `let` value: a query (`count`, `first`, `list`, `sum`) or any template.
-priv fn compute(s: Scope, v: std.json.Value) -> std.json.Value needs { Records } {
-    if v.get_view("count") is .Some(_) { return std.json.Value.from_u64(query(s, v, "count").len()) }
+priv fn compute(s: Scope, v: std.json.Value, mut read: Vec<Kind>) -> std.json.Value needs { Records } {
+    if v.get_view("count") is .Some(_) { return std.json.Value.from_u64(count_of(s, v, "count", mut read)) }
     if v.get_view("first") is .Some(_) {
-        let rows = query(s, v, "first")
+        let rows = rows_of(s, v, "first", mut read)
         return if rows.len() > 0 { rows[0].clone() } else { std.json.Value.Null }
     }
     if v.get_view("list") is .Some(_) {
         let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
-        for r in query(s, v, "list") { out.push(r.clone()) }
+        for r in rows_of(s, v, "list", mut read) { out.push(r.clone()) }
         return .List { items: move out }
     }
     if v.get_view("sum") is .Some(_) {
         let field = str_at(v, "field")
         let total = 0.0
-        for r in query(s, v, "sum") { total += number(at(r, field)) }
+        for r in rows_of(s, v, "sum", mut read) { total += number(at(r, field)) }
         return std.json.Value.from_f64(total)
     }
     deep(s, v, false)
@@ -355,6 +391,7 @@ priv struct Build {
     rec: str = "",
     /// Kinds of the lists a `let` named, so an `each` over `{xs}` still knows its records.
     lists: Vec<(str, str)> = [],
+    read: Vec<Kind> = [],
     /// Set by [[review]].
     noting: bool = false,
     blanks: Vec<Tally> = [],
@@ -425,21 +462,29 @@ priv fn below(b: Build, path: str, step: str) -> str { if b.from.len() > 0 { "$p
 priv fn children(mut s: Scope, v: std.json.Value, path: str, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
     if v.get_view("child") is .Some(c) { node(mut s, c, "child", below(b, path, ".child"), depth, mut b, mut out) }
     let .Some(kids) = v.get_view("children") else { return }
-    let seen: Map<str, u64> = Map.new()
+    let seen: Vec<(str, u64)> = []
     match kids {
         .List { items } => {
             for i in 0..items.len() {
                 let kid = items.get(i)
                 // Counting per type keeps a node's key steady when a sibling of another type arrives.
                 let kind = str_at(kid, "type")
-                let n = seen.get(kind) ?? 0
-                seen.insert(kind.clone(), n + 1)
+                let n = tally(kind, mut seen)
                 let step = if b.from.len() > 0 { ".children[$i]" } else { "" }
                 node(mut s, kid, "$kind$n", below(b, path, step), depth, mut b, mut out)
             }
         }
         _ => {}
     }
+}
+
+/// How often `kind` was counted before now. There are few kinds, so a list beats a map.
+priv fn tally(kind: str, mut seen: Vec<(str, u64)>) -> u64 {
+    for i in 0..seen.len() {
+        if seen[i].0 == kind { seen[i].1 += 1; return seen[i].1 - 1 }
+    }
+    seen.push((kind.clone(), 1))
+    0
 }
 
 /// The kind of record `from` reads, when it can be told: a kind by name, or a list a `let` named.
@@ -487,7 +532,7 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
     let lists = b.lists.len()
     if v.get_view("let") is .Some(names) && names is .Object { keys, values } {
         for i in 0..keys.len() {
-            let value = compute(s, values.get(i))
+            let value = compute(s, values.get(i), mut b.read)
             s.take(keys.get(i), move value)
             if tracing { b.lists.push((keys.get(i).clone(), str_at(values.get(i), "list"))) }
         }
@@ -501,7 +546,7 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
     let named = show(deep(s, at(v, "key"), false))
     let key = if named.len() > 0 { move named } else { auto_key.clone() }
     if kind == "each" {
-        let rows = query(s, v, "from")
+        let rows = rows_of(s, v, "from", mut b.read)
         let name = str_at(v, "as")
         let var = if name.len() > 0 { move name } else { "it" }
         let of = if tracing { kind_of(s, at(v, "from"), b) } else { "" }
@@ -527,17 +572,15 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
     } else if kind == "use" {
         // Another view drawn in place, so one part can appear on many screens and is edited once.
         let name = show(deep(s, at(v, "view"), false))
-        for used in Records.all("views") {
-            if str_at(used, "id") == name {
-                match deep(s, at(v, "with"), false) {
-                    .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }
-                    _ => {}
-                }
-                let user = b.from.clone()
-                if tracing { b.from = name.clone() }
-                node(mut s, at(used, "root"), key, below(b, "root", ""), depth + 1, mut b, mut out)
-                b.from = user
+        if Records.one("views", name) is .Some(used) {
+            match deep(s, at(v, "with"), false) {
+                .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }
+                _ => {}
             }
+            let user = b.from.clone()
+            if tracing { b.from = name.clone() }
+            node(mut s, at(used, "root"), key, below(b, "root", ""), depth + 1, mut b, mut out)
+            b.from = user
         }
     } else if kind == "outlet" {
         if !b.in_outlet {

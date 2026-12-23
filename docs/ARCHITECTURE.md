@@ -123,7 +123,8 @@ keeps getting whole screens. Every event has an SSE `id`, a growing number.
   server sends at most about 16 KB more until it hears that. Then it sends one patch from what the
   client has to what is there by then, so a slow line skips states and never falls behind.
 - After a drop the client connects again with `&last=ID`, the `id` of the last event it got. When
-  nothing was lost, the server goes on from there. Otherwise it starts with a whole screen.
+  nothing was lost, the server goes on from there. Otherwise it starts with a whole screen. The core
+  keeps the last screen up and says nothing about a drop shorter than three seconds.
 
 An OP changes one thing. They run in order. `p` is where: indexes into `children`, from the root,
 in the tree as it is by then. `[]` is the root, and without `p` it is the screen object itself.

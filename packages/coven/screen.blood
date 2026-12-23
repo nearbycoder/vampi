@@ -15,14 +15,32 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
 
 /// Records as views see them. Messages are those of the current chat, so a long history costs nothing.
 /// `finds` is off when an agent is looking: it may not read other conversations through a search.
-priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db } {
+/// Lists that did not change since another screen or round needed them are not read again.
+priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db, crypt.Watch } {
     fn all(kind: str) -> Vec<std.json.Value> {
-        if kind == "messages" { transcript(chat) ?? [] }
-        else if kind.starts_with(FOUND) { find_chats(if finds { kind[FOUND.len()..kind.len()] } else { "" }) ?? [] }
-        else if kind == "asks" { questions(chat) ?? [] }
-        else if kind == "catalog" { catalog() ?? [] }
-        else if is_tide(kind) { tides(kind) ?? [] } else { crypt.all(kind) ?? [] }
+        // A search keeps its own answer.
+        if kind.starts_with(FOUND) { return find_chats(if finds { kind[FOUND.len()..kind.len()] } else { "" }) ?? [] }
+        let name = if kind == "messages" || kind == "asks" { "$kind $chat" } else { kind.clone() }
+        let list = match crypt.Watch.recall(name) {
+            .Some(kept) => move kept,
+            .None => {
+                let read = try { read_all(kind, chat)? } catch { _ => return [] }
+                crypt.Watch.keep(name, read)
+                read
+            }
+        }
+        // While an answer streams in, its last words are in the turn and the messages stay as they are.
+        if kind == "messages" { with_tail(chat, move list) ?? [] } else { list }
     }
+
+    fn one(kind: str, id: str) -> Option<std.json.Value> { crypt.get(kind, id) ?? .None }
+}
+
+priv fn read_all(kind: str, chat: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    if kind == "messages" { crypt.under(kind, chat, HISTORY)? }
+    else if kind == "asks" { questions(chat)? }
+    else if kind == "catalog" { catalog()? }
+    else if is_tide(kind) { tides(kind)? } else { crypt.all(kind)? }
 }
 
 /// The questions of the current chat, and those nobody would otherwise see: Vampi's own, and what an
@@ -114,7 +132,7 @@ priv fn open_view(seat: std.json.Value) -> std.json.Value needs { sql.Db } fails
 }
 
 /// Everything on a screen. While it is picking, each node says where it came from.
-priv fn canvas(seat: std.json.Value, view: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+priv fn canvas(seat: std.json.Value, view: std.json.Value) -> std.json.Value needs { sql.Db, crypt.Watch } fails { sql.Error } {
     let shell = glamour.at(crypt.get("views", "shell")? ?? empty(), "root")
     let from = if is_picking(seat) { "shell" } else { "" }
     if glamour.truthy(glamour.at(seat, "safe")) || shell.is_null() || glamour.check(shell).len() > 0 {
@@ -128,10 +146,12 @@ priv fn canvas(seat: std.json.Value, view: std.json.Value) -> std.json.Value nee
 
 /// The whole screen for `who`, ready to draw: `{"view","title","theme","look","root"}`, and
 /// `"picking":true` with the things in `"picked"` in select mode.
-pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } { sight(who)?.encode() }
+pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
+    provide { crypt.Watched } { sight(who)?.encode() }
+}
 
 /// The same as a tree, for whoever compares it with an earlier one.
-pub fn sight(who: Who) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+pub fn sight(who: Who) -> std.json.Value needs { sql.Db, crypt.Watch } fails { sql.Error } {
     let seat = seat(who)?
     let view = open_view(seat)?
     let o = std.json.object()
@@ -165,5 +185,5 @@ priv fn names(all: Vec<glamour.Problem>, p: glamour.Problem) -> bool {
 
 priv fn review_at(seat: std.json.Value, view: std.json.Value, width: f64) -> glamour.Review needs { sql.Db } fails { sql.Error } {
     let s = scope_for(crypt.set_field(seat, "width", std.json.Value.from_f64(width)), view)?
-    provide { coven.Stored(glamour.str_at(seat, "chat"), false) } { glamour.review(mut s, glamour.at(view, "root")) }
+    provide { crypt.Watched } { provide { coven.Stored(glamour.str_at(seat, "chat"), false) } { glamour.review(mut s, glamour.at(view, "root")) } }
 }

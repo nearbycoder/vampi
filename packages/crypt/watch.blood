@@ -26,9 +26,19 @@ pub service Watch {
     fn seen() -> Vec<Span>
     /// What was written since the last call.
     fn stirred() -> Vec<Span>
+    /// The list kept as `name`, unless something it was made from has changed. Without one, what is
+    /// read from here on is what the next [[keep]] is made from.
+    fn recall(name: str) -> Option<Vec<std.json.Value>>
+    fn keep(name: str, list: Vec<std.json.Value>)
 }
 
-priv struct Notes { reading: bool = false, seen: Vec<Span> = [], stirred: Vec<Span> = [] }
+priv struct Kept { name: str, list: Vec<std.json.Value>, spans: Vec<Span> }
+
+/// How many lists are kept at most.
+priv const KEPT: u64 = 32
+
+/// `from` is where in `seen` the list being made began to read.
+priv struct Notes { reading: bool = false, seen: Vec<Span> = [], from: u64 = 0, stirred: Vec<Span> = [], kept: Vec<Kept> = [] }
 
 priv fn add(mut all: Vec<Span>, move s: Span) {
     for x in all { if x.kind == s.kind && x.from == s.from && x.to == s.to { return } }
@@ -62,18 +72,51 @@ priv fn span(s: str, params: [sql.Val], reads: bool) -> (Span, bool) {
 
 priv fn note(notes: std.sync.Mutex<Notes>, s: Span, wrote: bool) {
     std.sync.Mutex.with(notes) { mut n =>
-        if wrote { add(mut n.stirred, s.clone()) } else if n.reading { add(mut n.seen, s.clone()) }
+        if !wrote {
+            if n.reading { n.seen.push(s.clone()) }
+            return
+        }
+        add(mut n.stirred, s.clone())
+        n.kept.retain { k => !k.spans.any { x => x.meets(s) } }
     }
 }
 
 pub layer crypt.Watched: sql.Db, Watch needs { sql.Db } {
     let notes: std.sync.Mutex<Notes> = std.sync.Mutex.new(Notes {})
 
-    fn look() { std.sync.Mutex.with(notes) { mut n => n.reading = true; n.seen = [] } }
+    fn look() { std.sync.Mutex.with(notes) { mut n => n.reading = true; n.seen = []; n.from = 0 } }
 
-    fn seen() -> Vec<Span> { std.sync.Mutex.with(notes) { mut n => n.reading = false; std.mem.take(mut n.seen) } }
+    fn seen() -> Vec<Span> {
+        let all = std.sync.Mutex.with(notes) { mut n => n.reading = false; std.mem.take(mut n.seen) }
+        let out: Vec<Span> = []
+        for s in all { add(mut out, s.clone()) }
+        out
+    }
 
     fn stirred() -> Vec<Span> { std.sync.Mutex.with(notes) { mut n => std.mem.take(mut n.stirred) } }
+
+    fn recall(name: str) -> Option<Vec<std.json.Value>> {
+        std.sync.Mutex.with(notes) { mut n =>
+            n.from = n.seen.len()
+            if !n.reading { return .None }
+            for i in 0..n.kept.len() {
+                if n.kept[i].name != name { continue }
+                for s in n.kept[i].spans { n.seen.push(s.clone()) }
+                return .Some(n.kept[i].list.clone())
+            }
+            .None
+        }
+    }
+
+    fn keep(name: str, list: Vec<std.json.Value>) {
+        std.sync.Mutex.with(notes) { mut n =>
+            if !n.reading { return }
+            let spans: Vec<Span> = []
+            for i in n.from..n.seen.len() { add(mut spans, n.seen[i].clone()) }
+            if n.kept.len() >= KEPT { let _ = try n.kept.remove(0) }
+            n.kept.push(Kept { name: name.clone(), list: list.clone(), spans })
+        }
+    }
 
     fn dialect() -> sql.Dialect { sql.Db.dialect() }
 
