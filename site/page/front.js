@@ -60,8 +60,10 @@ const over = () => { busy = null; for (const b of $$('[data-run]')) b.disabled =
 export async function run(id) {
   if (busy) return
   busy = id; for (const b of $$('[data-run]')) { b.disabled = true; if (b.dataset.run === id) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current') }
-  const asks = $('.first .asks'), at = asks.getBoundingClientRect()
-  if (at.top < 0 || at.bottom > innerHeight * .7) asks.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  // The app is where the answer shows: where it would stay out of sight below what is open, the page goes to the app itself.
+  const asks = $('.first .asks'), at = asks.getBoundingClientRect(), app = open()[0]?.getBoundingClientRect(), far = app && app.top - at.top > innerHeight * .5 && app.top > innerHeight * .4
+  if (far) open()[0].scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  else if (at.top < 0 || at.bottom > innerHeight * .7 || app?.top > innerHeight * .5) asks.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
   if (!glasses.size) state('Vampi is starting.')
   const r = (await runs).find(r => r.id === id); await start()
   if (broke) { state('Vampi could not start in this browser.'); return over() }
