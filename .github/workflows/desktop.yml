@@ -161,7 +161,6 @@ jobs:
     name: Windows x86_64, part 1
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Write the IR
@@ -187,11 +186,10 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Windows x86_64 (experimental)
+    name: Windows x86_64
     needs: [web, windows-ir]
     runs-on: windows-2025
     timeout-minutes: 30
-    continue-on-error: true
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -219,15 +217,23 @@ jobs:
           Move-Item ir-win/server/blood0.exe vampi-server.exe
           Move-Item ir-win/vampi.pack vampi.pack
           Move-Item ir-win/fonts fonts
-          Compress-Archive Vampi.exe, vampi-server.exe, vampi.pack, web, fonts Vampi-windows-x86_64.zip
-      - name: Start the server that comes with it
+          # Both programs need this file of the C runtime, and a PC without developer tools may not have it.
+          # Microsoft allows it to be shipped beside a program.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $runtime = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" | Select-Object -Last 1
+          if (-not $runtime) { throw 'No vcruntime140.dll to ship' }
+          Copy-Item $runtime.FullName .
+          Compress-Archive Vampi.exe, vampi-server.exe, vcruntime140.dll, vampi.pack, web, fonts Vampi-windows-x86_64.zip
+      - name: Start the server that comes with it, from the packed files
         shell: pwsh
-        run: node source/scripts/try-server.mjs ./vampi-server.exe
+        run: |
+          Expand-Archive Vampi-windows-x86_64.zip unpacked
+          node source/scripts/try-server.mjs ./unpacked/vampi-server.exe
       # WARP is the software renderer, as this machine has no graphics card.
       - name: Draw one picture
         shell: pwsh
         run: |
-          $app = Start-Process ./Vampi.exe -ArgumentList '--headless-render', "$pwd\windows.png" -PassThru
+          $app = Start-Process ./unpacked/Vampi.exe -ArgumentList '--headless-render', "$pwd\windows.png" -PassThru
           if (-not $app.WaitForExit(60000)) { $app.Kill(); throw 'It did not finish' }
           if (-not (Test-Path windows.png)) { throw "No picture; exit code $($app.ExitCode)" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

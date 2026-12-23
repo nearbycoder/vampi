@@ -45,6 +45,7 @@ vendor's own program and never sees your login.
 [**Mac, Windows, Linux and Android**](https://github.com/nearbycoder/vampi/releases/latest). Open the
 app and press **Use this computer**: Vampi runs in it, for as long as it is open. The Android app is a
 window on the Vampi of a computer. There is no iPhone app to download yet.
+Linux needs glibc 2.38 or newer, as in Ubuntu 24.04, and a Vulkan driver.
 
 To reach Vampi from other devices, close the app and start the server that came with it by itself:
 `bin/vampi-server --listen 0.0.0.0 --pair`, on a Mac in `/Applications/Vampi.app/Contents/MacOS`.
