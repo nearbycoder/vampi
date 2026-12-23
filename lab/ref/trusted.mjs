@@ -1,5 +1,6 @@
 // What a client draws for <Trusted>: the words the server writes for each action (docs/SCREENS.md), in the style in force.
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s
+const low = s => /^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s
 const DAYS = { '*': 'every day', '1-5': 'on weekdays', '6,0': 'at weekends', 0: 'on Sundays', 1: 'on Mondays', 2: 'on Tuesdays', 3: 'on Wednesdays', 4: 'on Thursdays', 5: 'on Fridays', 6: 'on Saturdays' }
 export const whenWords = w => {
   if (w === 'hook') return 'when something is sent to it'
@@ -12,7 +13,7 @@ export const wordsOf = (d, db) => {
   if (d.agent) { const a = name('agents', d.agent), m = db.agents?.find(a => a.id === d.agent)?.methods?.find(m => m.id === d.method)
     return { install: `Install ${a}`, update: `Update ${a}`, sign_out: `Sign out of ${a}`, sign_in: `Sign in ${m && m.name ? `with ${/^[A-Z]{2}/.test(m.name) ? 'an ' + m.name : 'a ' + m.name}` : `to ${a}`}`, code: 'Enter the code' }[d.task] }
   if (d.connection !== undefined) { const c = name(db.connections?.some(c => c.id === d.connection) ? 'connections' : 'catalog', d.connection), f = d.fields ?? {}, need = db.connections?.find(c => c.id === d.connection)?.needs?.find(n => n.name === d.name)
-    return { add: f.command ? `Run ${f.command} on ${name('machine', 'here')}` : f.url ? `Add ${f.title} from ${f.url.replace(/^https?:\/\//, '').split('/')[0]}` : `Connect ${c}`, paste: 'Paste a configuration', connect: `Turn on ${c}`, sign_in: `Sign in to ${c}`, remove: `Remove ${c}`, key: `Enter the ${need?.label ?? 'key'}`, forget: `Delete the ${need?.label ?? 'key'}`, back: 'Paste the address',
+    return { add: f.command ? `Run ${f.command} on ${name('machine', 'here')}` : f.url ? `Add ${f.title} from ${f.url.replace(/^https?:\/\//, '').split('/')[0]}` : `Connect ${c}`, paste: 'Paste a configuration', connect: `Turn on ${c}`, sign_in: `Sign in to ${c}`, remove: `Remove ${c}`, key: need ? `Enter the ${low(need.label)}` : 'Enter its keys', forget: `Delete the ${low(need?.label ?? 'key')}`, back: 'Paste the address',
       mode: d.all ? `Let agents ${d.all === 'writes' ? 'change things' : 'read'} in ${c} without asking` : `Let agents use ${name('tools', `${d.connection}/${d.tool}`)} without asking` }[d.task] }
   if (d.automation) { const a = name('automations', d.automation); return { allow: `Allow ${a}`, refuse: "Don't allow", run: 'Run now', resume: 'Resume', when: d.when && `Run it ${whenWords(d.when)}` }[d.task] }
   if (d.ask) return { once: 'Allow once', always: 'Always allow', no: "Don't allow" }[d.answer]

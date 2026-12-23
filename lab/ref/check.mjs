@@ -3,7 +3,7 @@
 //   node lab/ref/check.mjs apps/board apps/pomodoro      or a folder: node lab/ref/check.mjs library/money
 //   --style noir   draws them in another style    --shell   with the whole interface around them    --no-shots
 //   A page may export `states`: { 'a name': { records, params, press: ['words'] } }, laid over its samples. Each is pictured too; --state name draws one.
-//   --full   pictures of the whole page, however long
+//   --full   pictures of the whole page, however long    --size wide   only that size, so that two can run side by side
 import fs from 'node:fs'; import path from 'node:path'
 import { chromium } from 'playwright-core'
 import { files as all, ROOT } from './files.mjs'
@@ -85,7 +85,7 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
 }
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
-  const style = opt('style') ?? 'night', only = opt('state'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), F = all()
+  const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), F = all()
   const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
   const kit = new Set([...F].filter(([p]) => p.startsWith('kit/')).flatMap(([, s]) => [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])))
   fs.mkdirSync(ROOT + '/lab/out', { recursive: true })
@@ -95,7 +95,7 @@ if (process.argv[1] === import.meta.filename) {
     try {
       if (!F.has(id)) { bad.push('no such page'); return }
       bad.push(...read(F.get(id), id, kit))
-      await Promise.all([['wide', 1200, 800], ['narrow', 390, 844]].map(async ([name, width, height]) => {
+      await Promise.all([['wide', 1200, 800], ['narrow', 390, 844]].filter(([n]) => !size || n === size).map(async ([name, width, height]) => {
         const make = params => { const e = open({ files: F, page: id, style, screen: { width, height }, app: params && { params } }); e.shell = shell; e.draw(); return e }
         const e = make(), page = e.meta; if (name === 'wide') for (const k of ['title', 'icon', 'about']) if (!page[k]) bad.push(`page.${k} is missing`)
         if (name === 'wide' && page.icon && !ICON.has(page.icon)) bad.push(`there is no icon "${page.icon}"`)

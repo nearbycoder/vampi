@@ -14,7 +14,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 
 | Kind or function | Fields |
 |---|---|
-| `machine`, one record `here` | `name`, `version`, `latest`, `notes` (link), `system` (`Linux, x86-64`), `address`, `open` (other devices reach it), `looking` (searches for agents now), `inviting_ms` (when the pairing code ends, 0 without one), `records`, `chats`, `pages`, `space`: `[{ name, bytes }]`. May put: `name` |
+| `machine`, one record `here` | `name`, `version`, `latest`, `notes` (link), `system` (`Linux, x86-64`), `address`, `open` (other devices reach it), `looking` (searches for agents now), `back` (the address a sign-in returns to, for an app of the person's own), `inviting_ms` (when the pairing code ends, 0 without one), `records`, `chats`, `pages`, `space`: `[{ name, bytes }]`. May put: `name` |
 | `agents` | `name`, `by`, `about`, `icon`, `site`, `version`, `latest`, `status` (`ready missing`), `account` (`in out unknown`), `plan`, `limits`: `[{ name, used, resets }]` (percent, words), `limited` (words, while the maker refuses because of a limit), `methods`: `[{ id, name, about }]`, `how` (the maker's install command), `task` (blank, `install update sign_in sign_out models`), `step`, `link`, `code`, `wants_code` (a sign-in under way), `trouble`, `trusted` (may use Vampi's own tools unasked), `model`, `effort` (what new chats start with; blank is the maker's choice). May put: `model`, `effort`, `trusted: false` |
 | `models` | `id` (`claude/opus`), `agent`, `model`, `name`, `about`, `star`, `levels`: `[{ id, name, usual }]`. A blank `model` is what the agent chooses itself. Only agents that are ready. May put: `star` |
 | `settings/chats` | `agent`: who new chats go to. May put |
@@ -49,11 +49,11 @@ something, the client asks for it itself after the press, so page code never see
 | `{ agent, task: 'install' }`, `'update'`, `'sign_out'` | Install Codex | |
 | `{ agent, task: 'sign_in', method }` | Sign in with ChatGPT | |
 | `{ agent, task: 'code' }` | Enter the code | The one-time code |
-| `{ connection, task: 'add' }` | Connect Linear | A key, when it cannot do without |
+| `{ connection, task: 'add' }` | Connect Linear | Its keys, when it cannot do without |
 | `{ connection: '', task: 'add', fields: { title, via, url or command, needs } }` | Add Acme from mcp.acme.dev, or: Run `npx …` on Studio | |
 | `{ connection: '', task: 'paste' }` | Paste a configuration | The text, which may hold keys, then what it found |
 | `{ connection, task: 'connect' }`, `'sign_in'`, `'remove'` | Turn on Linear, Sign in to Linear, Remove Linear | |
-| `{ connection, task: 'key', name }`, `'forget'` | Enter the API key, Delete the API key | The key |
+| `{ connection, task: 'key', name }`, `'forget'` | Enter the API key, Delete the API key. Without `name`: Enter its keys | The key, or all that are missing |
 | `{ connection, task: 'back' }` | Paste the address | The address a sign-in ended on |
 | `{ connection, task: 'mode', tool, mode: 'auto' }` | Let agents use Create issue without asking | |
 | `{ connection, task: 'mode', all: 'reads' or 'writes', mode: 'auto' }` | Let agents change things in Linear without asking | |

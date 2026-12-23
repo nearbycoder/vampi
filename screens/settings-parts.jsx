@@ -16,17 +16,18 @@ export const useMachine = () => useRecord('machine', 'here') ?? { name: 'this ma
 const flat = x => Array.isArray(x) ? x.flatMap(flat) : x === null || x === undefined || x === false || x === true || x === '' ? [] : [x]
 
 // The column a section stands in, under its title.
-export function SettingsColumn({ title, about, actions, back, onBack, children }) {
+export function SettingsColumn({ title, about, mark, actions, back, onBack, children }) {
   const s = useStyle()
   return (
     <Col w="fill" align="center" pad={screen.narrow ? [20, 16, 48, 16] : [40, 32, 72, 32]}>
       <Col w="fill" maxW={720} gap={screen.narrow ? 28 : 36}>
         <Col w="fill" gap={screen.narrow ? 12 : 16}>
           {back && <SettingsBack onPress={onBack}>{back}</SettingsBack>}
-          <Row w="fill" gap={12} align="end">
-            <Col grow gap={6}>
+          <Row w="fill" gap={mark ? 16 : 12} align={mark ? 'center' : 'end'}>
+            {mark}
+            <Col grow gap={mark ? 3 : 6}>
               <Text size="title" font="title" weight={s.weights.title} leading={1.15}>{title}</Text>
-              {about && <Text color="muted" maxW={520}>{about}</Text>}
+              {typeof about === 'string' ? <Text color="muted" maxW={520}>{about}</Text> : about}
             </Col>
             {actions && <Row gap={4}>{actions}</Row>}
           </Row>
