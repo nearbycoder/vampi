@@ -1,0 +1,41 @@
+/// Reads the scene: what is written on it, and the text field that has the keyboard, which it keeps
+/// the same as a platform text session such as a soft keyboard's.
+namespace vampi_mobile
+
+/// Every text of the scene as last built.
+pub fn written<Msg>(w: ui.Scene<Msg>) -> Vec<u8> {
+    let bytes: [u8] = if w.staged { w.draft.decl.bytes } else { w.slab.v.decl.bytes }
+    bytes.to_vec()
+}
+
+/// Reads the text field that has the keyboard: its id, text and selection in UTF-8 bytes.
+pub fn focused_text<Msg>(w: ui.Scene<Msg>) -> Option<(ui.Id, str, u64, u64)> {
+    let f = ui.engine.focused_single_field(w)?
+    let (at, len) = ui.engine.current_span(w, f.id)?
+    let bytes: [u8] = if w.staged { w.draft.decl.bytes } else { w.slab.v.decl.bytes }
+    let from_at = at.to_u64()
+    if from_at + len.to_u64() > bytes.len { return .None }
+    let text = try { std.text.from_utf8_slice(bytes[from_at..from_at + len.to_u64()])? } catch { std.Malformed { .. } => return .None }
+    let sel = ui.engine.input_selection(w, f.id, f)
+    .Some((f.id, text, sel.start(), sel.end()))
+}
+
+/// Gives the focused field this text and selection, as one edit.
+pub fn retype<A, Msg: std.Clone + std.Storable>(
+    mut w: ui.Scene<Msg>, mut app: A, text: str, from_byte: u64, to_byte: u64
+    draw: |A, mut ui.View<Msg>| -> () from { draw }
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on }
+) {
+    let .Some((id, old, _, _)) = focused_text(w) else { return }
+    if old != text {
+        let all = ui.FieldSelection { anchor: 0, caret: old.len() }
+        let operation: ui.FieldOperation = if text.is_empty() { .Backspace } else { .Commit }
+        let change = ui.FieldChange { operation, selection: all, text: text.clone(), basis: revision(w) }
+        let _ = w.edit_field_with(mut app, id, change, draw, on)
+    }
+    let place = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: from_byte, caret: to_byte }, basis: revision(w) }
+    let _ = w.edit_field_with(mut app, id, place, draw, on)
+}
+
+/// The text the focused field holds now. Without it, a second edit before the next frame is refused as stale.
+fn revision<Msg>(w: ui.Scene<Msg>) -> Option<u64> { .Some(ui.engine.focused_single_field(w)?.text_rev) }

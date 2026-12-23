@@ -1,0 +1,243 @@
+/// The network half of a phone shell. Every job blocks its own thread and reports to the main
+/// thread through `Mail`, so nothing here touches the client core.
+namespace vampi_mobile
+
+/// What a connection needs to know. `env` is the id the address must answer with.
+pub struct Link { env: str, url: str, token: str, client: str, width: u64, height: u64 }
+
+pub struct Act { url: str, token: str, body: str }
+
+/// Actions for one environment, sent one at a time so they arrive in order.
+priv struct Lane { env: str, waiting: Vec<Act> = [], busy: bool = false }
+
+/// State shared by the main thread and the jobs.
+pub struct Mail {
+    inbox: Vec<str> = []
+    lanes: Vec<Lane> = []
+    /// Environments whose open connection has proved who they are.
+    live: Vec<str> = []
+}
+
+pub linear enum Work {
+    Hold { link: Link, stop: std.tasks.CancelSource }
+    Send { env: str }
+    Pair { url: str, code: str, device: str }
+}
+
+pub linear struct Job { mail: std.sync.Shared<std.sync.Mutex<Mail>>, work: Work }
+
+const RETRY_FIRST_MS: u64 = 500
+const RETRY_LAST_MS: u64 = 15_000
+
+@derive(std.Json) pub struct LinkSaid { t: str = "link", env: str, state: str, why: str = "" }
+@derive(std.Json) priv struct PairFailed { t: str = "pair_failed", why: str }
+@derive(std.Json) priv struct PairAsk { code: str, device: str }
+
+/// Removes trailing slashes so routes join cleanly.
+pub fn base(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[0..end].clone()
+}
+
+pub fn field(c: std.json.Cursor, key: str) -> str { c.str_or(key, "") ?? "" }
+
+/// The JSON value at `key` as written, or `fallback`.
+pub fn raw(c: std.json.Cursor, key: str, fallback: str) -> str {
+    try { std.text.from_utf8_slice(c.field(key)?.raw()?)? }
+    catch { std.json.Bad { .. } => fallback.clone(), std.Malformed { .. } => fallback.clone() }
+}
+
+fn say(mail: std.sync.Shared<std.sync.Mutex<Mail>>, move message: str) needs { Host } {
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.inbox.push(move message) })
+    Host.wake()
+}
+
+fn say_link(mail: std.sync.Shared<std.sync.Mutex<Mail>>, env: str, state: str, why: str) needs { Host } {
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| {
+        m.live.retain(|e| e != env)
+        if state == "online" { m.live.push(env.clone()) }
+    })
+    say(mail, std.json.encode(LinkSaid { env: env.clone(), state: state.clone(), why: why.clone() }))
+}
+
+/// A failure in words for the person. Never includes the token.
+pub fn words(e: http.ClientError) -> str {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => "It took too long to answer."
+            .Dns { host, .. } => "There is no $host on this network."
+            .Connect { .. } => "Nothing answered at that address."
+            .Tls { .. } => "Its certificate could not be trusted."
+            .InvalidUrl { .. } => "That address is not valid."
+            _ => "The connection dropped."
+        }
+        .Response { .. } => "It sent an answer Vampi could not read."
+    }
+}
+
+bundle Wire = { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks }
+
+/// The LAN is the normal place for a Vampi server, so plain http and private addresses are allowed.
+fn policy(max: Option<u64>) -> http.StreamConfig {
+    http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: max }
+}
+
+fn request(method: http.Method, url: str, token: str) -> http.ClientRequest fails { http.ClientError } {
+    let r = http.ClientRequest.new(method, url)
+    if token.is_empty() { return r }
+    try { http.ClientRequest.with_bearer(move r, token)? } catch {
+        _ => fail http.ClientError.Request { method, url: url.clone(), kind: .InvalidUrl { detail: "token" } }
+    }
+}
+
+/// One short exchange. Returns the status and the body.
+fn ask(move r: http.ClientRequest) -> (u16, str) needs { Wire } fails { http.ClientError } {
+    r.timeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: 20_000, total_ms: 30_000, idle_ms: 15_000 }
+    let s = http.HttpStream.open(r, policy(.Some(4_194_304)))?
+    defer http.HttpStream.close(move s)
+    let text = s.read_all_text()?
+    (s.status(), text)
+}
+
+/// Checks that `url` still belongs to `env`, before it sees a token.
+fn is_env(url: str, env: str) -> bool needs { Wire } fails { http.ClientError } {
+    let (status, text) = ask(request(.Get, "$url/api/environment", "")?)?
+    status == 200 && field(std.json.Cursor.new(text), "id") == env
+}
+
+/// A server event as a message for the core: `{"t":EVENT,"env":ID,EVENT:DATA}`.
+pub fn forwarded(env: str, event: str, data: str) -> str {
+    let name = std.json.encode(event)
+    "{\"t\":$name,\"env\":${std.json.encode(env)},$name:$data}"
+}
+
+enum Ended { Stopped, Denied, Stranger, Dropped { why: str, was_online: bool } }
+
+/// Holds one connection until it ends. `quiet` skips the connecting notice for a routine renewal.
+fn hold_once(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tasks.CancelToken, quiet: bool) -> Ended needs { Wire, Host } {
+    let online = false
+    if !quiet { say_link(mail, l.env, "connecting", "") }
+    try {
+        let url = base(l.url)
+        if !is_env(url, l.env)? { return .Stranger }
+        let r = request(.Get, "$url/api/live?client=${l.client}&width=${l.width}&height=${l.height}", l.token)?
+        r.timeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: 20_000, total_ms: 0, idle_ms: 90_000 }
+        let s = http.HttpStream.open_with_cancel(r, policy(.None), stop)?
+        defer http.HttpStream.close(move s)
+        if s.status() == 401 || s.status() == 403 { return .Denied }
+        if !s.is_ok() { return .Dropped { why: "It answered with error ${s.status()}.", was_online: false } }
+        online = true
+        say_link(mail, l.env, "online", "")
+        let parser = http.SseParser.new()
+        loop {
+            let .Some(ev) = s.next_sse_with_cancel(mut parser, stop)? else { break }
+            // Every named event goes to the core as it came, so a new kind needs no new app.
+            if !ev.event.is_empty() && !ev.data.is_empty() { say(mail, forwarded(l.env, ev.event, ev.data)) }
+        }
+        .Dropped { why: "The connection closed.", was_online: true }
+    } catch {
+        e => if stop.is_cancelled() { .Stopped } else { .Dropped { why: words(e), was_online: online } }
+    }
+}
+
+fn hold(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tasks.CancelToken) needs { Wire, Host } {
+    let wait = RETRY_FIRST_MS
+    let quiet = false
+    while !stop.is_cancelled() {
+        match hold_once(mail, l, stop, quiet) {
+            .Stopped => return
+            .Denied => {
+                say_link(mail, l.env, "denied", "This device is no longer paired.")
+                return
+            }
+            .Stranger => {
+                quiet = false
+                say_link(mail, l.env, "offline", "Another server is using this address.")
+            }
+            .Dropped { why, was_online } => {
+                // Idle limits and restarts end a healthy connection: try again before saying so.
+                if was_online && !stop.is_cancelled() {
+                    quiet = true
+                    wait = RETRY_FIRST_MS
+                    let _ = stop.wait_timeout(100_000_000)
+                    continue
+                }
+                quiet = false
+                if !stop.is_cancelled() { say_link(mail, l.env, "offline", why) }
+            }
+        }
+        if stop.wait_timeout(wait * 1_000_000) { return }
+        wait = std.num.min(wait * 2, RETRY_LAST_MS)
+    }
+}
+
+/// The next action for `env`, or none after marking its lane idle.
+fn next_act(mail: std.sync.Shared<std.sync.Mutex<Mail>>, env: str) -> Option<(Act, bool)> {
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| -> Option<(Act, bool)> {
+        let known = m.live.contains(env)
+        for lane in mut m.lanes {
+            if lane.env != env { continue }
+            if lane.waiting.is_empty() {
+                lane.busy = false
+                return .None
+            }
+            return .Some((lane.waiting.remove(0) ?? return .None, known))
+        }
+        .None
+    })
+}
+
+fn send_all(mail: std.sync.Shared<std.sync.Mutex<Mail>>, env: str) needs { Wire, Host } {
+    while next_act(mail, env) is .Some((act, known)) {
+        let url = base(act.url)
+        let status: u16 = try {
+            if !known && !is_env(url, env)? {
+                say_link(mail, env, "offline", "Another server is using this address.")
+                continue
+            }
+            let r = http.ClientRequest.with_json_body(request(.Post, "$url/api/act", act.token)?, act.body)
+            let (code, text) = ask(move r)?
+            if code >= 400 { Host.log("act $code: ${text[0..text.floor_char_boundary(std.num.min(text.len(), 200))]}") }
+            code
+        } catch {
+            // Sending twice could act twice, so a lost action is reported and not repeated.
+            e => { say_link(mail, env, "offline", words(e)); 0 }
+        }
+        if status == 401 { say_link(mail, env, "denied", "This device is no longer paired.") }
+    }
+}
+
+fn pair(mail: std.sync.Shared<std.sync.Mutex<Mail>>, url: str, code: str, device: str) needs { Wire, Host } {
+    let failed: str = try {
+        let to = base(url)
+        let r = http.ClientRequest.with_json_body(request(.Post, "$to/api/pair", "")?,
+            std.json.encode(PairAsk { code: code.clone(), device: device.clone() }))
+        let (status, text) = ask(move r)?
+        let c = std.json.Cursor.new(text)
+        let token = field(c, "token")
+        if status == 200 && !token.is_empty() {
+            let env = raw(c, "environment", "{}")
+            say(mail, "{\"t\":\"paired\",\"url\":${std.json.encode(to)},\"token\":${std.json.encode(token)},\"environment\":$env}")
+            return
+        }
+        let why = field(c, "error")
+        if why.is_empty() { "That is not a Vampi server." } else { why }
+    } catch { e => words(e) }
+    say(mail, std.json.encode(PairFailed { why: failed }))
+}
+
+/// Runs one job to its end, on the thread `vampi_host_spawn` made for it.
+pub fn run(handle: u64) needs { Wire, Host } {
+    let .Some(job) = std.hot.try_box_into_inner<Job>(handle) else { return }
+    let Job { mail, work } = move job
+    match move work {
+        .Hold { link, stop } => {
+            hold(mail, link, stop.token())
+            std.tasks.CancelSource.close(move stop)
+        }
+        .Send { env } => send_all(mail, env)
+        .Pair { url, code, device } => pair(mail, url, code, device)
+    }
+    std.sync.Shared.release_mutex(move mail)
+}
