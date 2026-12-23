@@ -50,8 +50,8 @@ const PARTS = {
       await h.until(async () => (await h.told()).style === `styles/${id}`, `${title} to be worn`); await sleep(500)
       worn.push(await ground()); await shot(h, `style-${id}`); did(`style ${title}`)
       if (id !== 'swiss') continue
-      // Its fonts are kept too: without a server it starts as it was. The client keeps what changed a second and a half later.
-      await kept(h, 'grotesk-400', 'grotesk-700'); await sleep(2000); await s.stop(); await h.again()
+      // Its fonts are kept too: without a server it starts as it was.
+      await kept(h, 'grotesk-400', 'grotesk-700'); await s.stop(); await h.again()
       await h.until(async () => (await h.told()).style === 'styles/swiss' && (await fontsOf(page)).there.includes('grotesk-400'), 'the style in its own fonts'); same((await fontsOf(page)).lost, 0, 'fonts that are lost'); await shot(h, 'style-kept')
       await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('and in its own fonts without a server')
     }
@@ -180,7 +180,8 @@ const rights = async (context, s, read = true) => { await context.clearPermissio
 // Whether two pictures are the same to the eye: at the rim of a curve the graphics card rounds now and then by one of 255.
 const alike = (page, a, b) => page.evaluate(async l => { const [x, y] = await Promise.all(l.map(async s => { const i = new Image(); i.src = 'data:image/png;base64,' + s; await i.decode(); const c = new OffscreenCanvas(i.width, i.height).getContext('2d'); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data })); return x.length === y.length && x.every((v, i) => Math.abs(v - y[i]) <= 2) }, [a, b].map(x => x.toString('base64')))
 const fontsOf = page => page.evaluate(() => { const l = [...document.fonts]; return { lost: l.filter(f => f.status === 'error').length, there: l.filter(f => f.status === 'loaded').map(f => f.family.replace(/^\W*v-|\W+$/g, '')) } })
-const kept = (h, ...names) => h.until(() => h.page.evaluate(async names => { await navigator.serviceWorker.ready; for (const n of names) if (!await caches.match(`fonts/${n}.woff2`)) return false; return true }, names), `the fonts ${names} to be kept`)
+// What is needed to start without a server. The client keeps what changed a second and a half later, and the server stops at once.
+const kept = (h, ...names) => h.until(() => h.page.evaluate(async names => { await navigator.serviceWorker.ready; for (const n of names) if (!await caches.match(`fonts/${n}.woff2`)) return false; return true }, names), `the fonts ${names} to be kept`).then(() => sleep(2000))
 const shot = async (h, name) => { if (shots) await h.page.screenshot({ path: `${shots}/${name}.png` }) }
 
 const only = args.filter(a => PARTS[a]), names = only.length ? only : Object.keys(PARTS), b = await browser(), from = Date.now()
