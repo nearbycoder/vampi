@@ -81,7 +81,7 @@ export default function Chat({ docked, chat: given, about: beside, onClose }) {
   const use = chat ? { agent: chat.agent, model: chat.model, effort: chat.effort } : fresh ?? start ?? { agent: usable?.id ?? '', model: '', effort: '' }
   const open = id => { setHere(id); setOver(false); setChoosing(false); if (!docked && app.params.chat !== id) app.open('chat', { chat: id, about: app.params.about }) }
   const send = (text, on) => {
-    const id = chat?.id ?? chats.add({ ...use, title: text.split('\n')[0].slice(0, 60), status: 'idle', at_ms: now(), page: on?.title })
+    const id = chat?.id ?? chats.add({ ...use, title: text.split('\n')[0].slice(0, 60), status: 'idle', at_ms: now(), page: on?.id, page_title: on?.title })
     app.ask(text, { chat: id, page: on?.id })
     if (!chat) { setFresh(null); open(id) }
   }

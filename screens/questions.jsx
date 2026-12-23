@@ -5,7 +5,7 @@ import { ago } from 'kit/words'
 export const page = { title: 'Waiting for you', icon: 'inbox', about: 'Questions of agents and automations' }
 const T = 1798018860000
 export const samples = { asks: [
-  { id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', service: 'Slack', title: 'Send a message to #launch in Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'deny', name: 'Do not allow' }], at_ms: T - 6 * 60000 },
+  { id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', service: 'Slack', title: 'Send a message to #launch in Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'no', name: 'Do not allow' }], at_ms: T - 6 * 60000 },
   { id: 'a2', chat: 'c5', from: 'A calendar for the launch', kind: 'choose', status: 'pending', title: 'Which day does a week start on?', options: [{ id: 'mon', name: 'Monday' }, { id: 'sun', name: 'Sunday' }], at_ms: T - 50 * 60000 },
 ] }
 
@@ -25,7 +25,7 @@ export function Question({ ask, plain }) {
       {ask.detail && <Text size="sm" lines={6} w="fill">{ask.detail}</Text>}
       <Row gap={8} wrap>
         {ask.options.map((o, i) => ask.kind === 'choose' ? <Button key={o.id} onPress={() => answer(o)}>{o.name}</Button>
-          : <Trusted key={o.id} do={{ answer: ask.id, option: o.id }} label={o.name} kind={i === 0 ? 'primary' : 'plain'} />)}
+          : <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind={i === 0 ? 'primary' : 'plain'} />)}
       </Row>
     </Col>
   )

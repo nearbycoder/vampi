@@ -5,6 +5,10 @@ once and goes to the server as an action, which may refuse it. Fields a page may
 What only a person may do goes through `Trusted`. `samples` in `screens/*` are for the lab and for checking: never seed them on a server.
 
 - **Made** kinds are put together when they are asked for. **Device** kinds are made by the client and work while the server does not answer.
+- **One record, all its fields.** `asks`, `changes`, `runs`, `models`, `agents` and `settings/chat` are used by more than one group of screens. Each has the
+  fields of every table that names it. Where two tables give one field differently, the one under Chat holds. An option of an ask that allows
+  something is `once`, `always` or `no`, answered with `<Trusted do={{ ask: ID, answer: 'once' }} />`.
+- **`app.do('name', { … })`** sends `{ do: 'name', … }`; `app.do({ … })` sends its fields as they are.
 - **Ids.** `app.open` takes `home` `library` `styles` `settings` `chat`, the id of a page (`board`), or `apps/<id>` to try an app of the library
   without keeping it. `app.page` is `{ id, title }` of what is open, with the same ids (the lab gives paths: `screens/home`).
 - **Room.** `screen` is the room a page has, not the window: beside a chat it is narrower.
@@ -76,7 +80,7 @@ Files: `screens/chat` (the frame), `chat-list`, `chat-messages`, `chat-composer`
 
 | Kind or function | Fields |
 |---|---|
-| `chats` | `id`, `title` **w**, `agent` **w**, `model` **w** (blank: the vendor's default), `effort` **w** (blank: the model's default), `status` `idle` `running` `stopping` (**w**: only `stopping`, which stops the turn), `activity` (what it does now, in words), `started_ms` (this turn), `at_ms` (last use), `count` (how many messages it has), `waits` (an ask is open), `unread`, `pinned` **w**, `archived` **w**, `page` (title of the page it was last about), `match` (only with `find`). `.add` makes an empty chat, `.remove` deletes it with its messages. A model or level written while it runs holds from the next prompt |
+| `chats` | `id`, `title` **w**, `agent` **w**, `model` **w** (blank: the vendor's default), `effort` **w** (blank: the model's default), `status` `idle` `running` `stopping` (**w**: only `stopping`, which stops the turn), `activity` (what it does now, in words), `started_ms` (this turn), `at_ms` (last use), `count` (how many messages it has), `waits` (an ask is open), `unread`, `pinned` **w**, `archived` **w**, `page` (id of the page it was last about), `page_title`, `match` (only with `find`). `.add` makes an empty chat, `.remove` deletes it with its messages. A model or level written while it runs holds from the next prompt |
 | `messages` | `id`, `chat`, `n` (its place, a number that only grows; queued ones come last), `role`, `status`, `text`, `at_ms`, and by role: |
 | … `user` | `status` `sent` `queued`; `page` `{ id, title }`; `about` `[{ words, rec }]`, what was selected. A queued one can be changed (`text` **w**) and taken back (`.remove`) |
 | … `agent` | Markdown; `status` `streaming` `done` `stopped`; `model` (title of the one that wrote it) |
@@ -86,7 +90,7 @@ Files: `screens/chat` (the frame), `chat-list`, `chat-messages`, `chat-composer`
 | … `note` | Something Vampi says. `status` `failed` when it is trouble, and then `reason`: `signed_out` `limit` `missing` `network` `busy` `session` `model`, `resets` (words, for `limit`) |
 | `changes` | One for each page, style or setting an answer changed: `id`, `chat`, `turn` (id of the prompt), `page` (id to open, or blank), `title`, `icon`, `did` `made` `changed` `removed`, `text` (what changed, one line), `undone` **w** (`true` takes it back, `false` brings it back), `trouble` (why that was refused) |
 | `asks` | `id`, `chat`, `run`, `call`, `status` `pending` `answered` `gone`, `kind`, `title`, `about`, and by kind: |
-| … `allow` | `service`, `detail` (exactly what will be sent, JSON or text), `from` `[service titles]` the data came from, `to` (service title it goes to), `options` `[{ id, name, always }]`, the usual one first. Answered only through `<Trusted do={{ answer: ask, option: id }} />` |
+| … `allow` | `service`, `detail` (exactly what will be sent, JSON or text), `from` `[service titles]` the data came from, `to` (service title it goes to), `options` `[{ id, name, always }]`, the usual one first. Answered only through `<Trusted do={{ ask: ID, answer: OPTION }} />` |
 | … `choose` | `options` `[{ id, name, about }]`, `many`, `other` (words may be typed). Answered by writing `status: 'answered'` with `answer` `{ picks: [ids], words }` **w** |
 | `runs` | A program an agent or an automation ran: `id`, `chat`, `title`, `status` `running` `waiting` `done` `failed` `stopped`, `source`, `started_ms`, `took_ms`, `result` (JSON or text), `trouble`, `line` (of `source`, when it failed), `calls` |
 | … `calls` | In order: `[{ id, text, detail, tool, service, does, writes, status, input, output, took_ms, line, from, ask }]`, `status` also `waiting` and `refused`, `from` the services its input came from, `ask` the open question |
@@ -124,7 +128,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `machine`, one record `here` | `name`, `version`, `latest`, `notes` (link), `system` (`Linux, x86-64`), `address`, `open` (other devices reach it), `looking` (searches for agents now), `back` (the address a sign-in returns to, for an app of the person's own), `inviting_ms` (when the pairing code ends, 0 without one), `records`, `chats`, `pages`, `space`: `[{ name, bytes }]`. May put: `name` |
 | `agents` | `name`, `by`, `about`, `icon`, `site`, `version`, `latest`, `status` (`ready missing`), `account` (`in out unknown`), `plan`, `limits`: `[{ name, used, resets }]` (percent, words), `limited` (words, while the maker refuses because of a limit), `methods`: `[{ id, name, about }]`, `how` (the maker's install command), `task` (blank, `install update sign_in sign_out models`), `step`, `link`, `code`, `wants_code` (a sign-in under way), `trouble`, `trusted` (may use Vampi's own tools unasked), `model`, `effort` (what new chats start with; blank is the maker's choice). May put: `model`, `effort`, `trusted: false` |
 | `models` | `id` (`claude/opus`), `agent`, `model`, `name`, `about`, `star`, `levels`: `[{ id, name, usual }]`. A blank `model` is what the agent chooses itself. Only agents that are ready. May put: `star` |
-| `settings/chats` | `agent`: who new chats go to. May put |
+| `settings/chat` | `agent`: who new chats go to. May put |
 | `connections` | `title`, `about`, `icon`, `site`, `via` (`http api program`), `url`, `command` (the whole line), `on`, `status` (`off connecting ready sign_in key refused failed`), `why`, `link` (a sign-in under way), `needs`: `[{ name, label, about, set, optional, plain }]`, `reads`, `writes` (`auto ask off mixed`: the mode of all of its tools of that sort), `tools` (how many), `used` (words), `ideas`: words to ask for. May put: `on: false`. |
 | `tools` | `id` (`linear/create_issue`), `connection`, `name`, `title`, `about`, `writes`, `mode` (`auto ask off`), `used` (words), `uses` (this week). May put: a stricter `mode` (`auto` → `ask` → `off`, or back from `off` to `ask`) |
 | `catalog` | `title`, `about`, `icon`, `group`, `site`, `via`, `sign_in`, `needs` as above, `added` |

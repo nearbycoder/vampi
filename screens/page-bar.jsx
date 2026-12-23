@@ -7,7 +7,7 @@ export const page = { title: 'Page bar', icon: 'edit', about: 'Change a page by 
 const T = 1798018860000, MIN = 60000
 export const samples = {
   pages: [{ id: 'board', path: 'apps/board', title: 'Launch board', icon: 'board', order: 1 }],
-  chats: [{ id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'Launch board', started_ms: T - 41000, at_ms: T - 41000 }],
+  chats: [{ id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'board', page_title: 'Launch board', started_ms: T - 41000, at_ms: T - 41000 }],
   messages: [{ id: 'c1.1', chat: 'c1', n: 1, role: 'user', status: 'sent', text: 'Add a filter by owner' }, { id: 'c1.2', chat: 'c1', n: 2, role: 'tool', status: 'running', text: 'Editing', detail: 'A row of owners above the columns' }],
   versions: [
     { id: 'v3', of: 'apps/board', n: 3, at_ms: T - 3 * MIN, who: 'Claude Code', about: 'Cards show who owns them', now: true },
@@ -24,7 +24,7 @@ export function PageBar({ frame, onClose, chat: first = '' }) {
   const [words, setWords] = useState('')
   const [mine, setMine] = useState(first)
   // The chat asked here, or one that works on this page right now.
-  const chat = chats.get(mine) ?? chats.find(c => c.page === frame.title && c.status === 'running')
+  const chat = chats.get(mine) ?? chats.find(c => c.page === frame.at && c.status === 'running')
   // It stays when it is done, so that its answer and Undo are seen.
   useEffect(() => { if (chat && chat.id !== mine) setMine(chat.id) }, [chat?.id])
   const picking = !!app.picking, picked = app.picked ?? []
@@ -32,7 +32,7 @@ export function PageBar({ frame, onClose, chat: first = '' }) {
   const send = () => {
     const text = words.trim()
     if (!text) return
-    const id = chat?.id ?? chats.add({ title: text.slice(0, 80), page: frame.title, status: 'idle' })
+    const id = chat?.id ?? chats.add({ title: text.slice(0, 80), page: frame.at, page_title: frame.title, status: 'idle' })
     app.ask(text, { chat: id, page: frame.at, quiet: true })
     setMine(id); setWords('')
   }
@@ -253,6 +253,6 @@ export default function PageBarPage() {
 export const states = {
   versions: { press: ['Versions', 'Version 2: Renamed to Launch board'] }, rename: { press: ['Rename'] }, icon: { press: ['Icon'] }, 'delete': { press: ['Delete'] },
   answered: { params: { chat: 'c1' }, records: {
-    chats: [{ id: 'c1', title: 'Filters', agent: 'claude', status: 'idle', page: 'Launch board', at_ms: T }], changes: [{ id: 'g1', chat: 'c1', turn: 'c1.1', page: 'board', title: 'Launch board', did: 'changed' }],
+    chats: [{ id: 'c1', title: 'Filters', agent: 'claude', status: 'idle', page: 'board', page_title: 'Launch board', at_ms: T }], changes: [{ id: 'g1', chat: 'c1', turn: 'c1.1', page: 'board', title: 'Launch board', did: 'changed' }],
     messages: [{ id: 'c1.1', chat: 'c1', n: 1, role: 'user', text: 'Add a filter by owner' }, { id: 'c1.3', chat: 'c1', n: 3, role: 'agent', status: 'done', text: 'There is a row of owners above the columns now. Press a name to see only their cards.' }] } },
 }
