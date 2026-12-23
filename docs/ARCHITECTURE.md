@@ -262,6 +262,7 @@ many come after this one) and `failed` (how many failed).
 
 | Action | |
 |---|---|
+| `{"unqueue":"MESSAGE"}` | Takes back a prompt that is still `queued` |
 | `{"retry":true}` | Sends the last prompt of this chat again. What followed it leaves the chat; changes to screens and records stay |
 | `{"resend":"words"}` | The same, with other words |
 | `{"rename":"ID","title":"words"}` | |
