@@ -183,6 +183,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const n = { t: name.toLowerCase(), k: path, ...lookOf(props, st, where) }
     for (const e of EVENTS) if (props[e] !== undefined && props[e] !== null && props[e] !== false) { if (typeof props[e] !== 'function') throw Error(`${where}: ${e} takes a function`); (n.on ??= {})[e.slice(2).toLowerCase()] = handlers.push(props[e]) - 1 }
     if (name === 'Text') { const bits = inside(kids, path, scope, 0, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.map(b => b.bare ? { text: b.text } : b); return [n] }
+    if (name === 'Label' || name === 'Markdown' || name === 'Code') {
+      if (kids.length) n.text = inside(kids, path, scope, 0, h, 'text').map(b => { if (!b.bare) throw Error(`${where} holds words only`); return b.text }).join('')
+      return [n]
+    }
     if (name === 'Outlet') { return outlet ? component(outlet.f, {}, `${path}/page`, outlet.scope, outlet.home) : [n] }
     if (name === 'List') {
       const items = props.items ?? [], high = props.itemH ?? 44, view = 60, from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
