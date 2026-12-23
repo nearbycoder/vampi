@@ -461,6 +461,16 @@ priv fn need(v: std.json.Value, field: str, kind: str, path: str, mut out: Vec<P
     if v.get_view(field) is .None { out.push(Problem { path: path.clone(), message: "`$kind` needs `$field`" }) }
 }
 
+/// Names of keys that are not a character, as `keys` writes them.
+priv const KEYS: [str; 14] = ["escape", "enter", "up", "down", "left", "right", "space", "tab", "backspace", "delete", "home", "end", "pageup", "pagedown"]
+
+priv fn is_chord(keys: str) -> bool {
+    let parts = keys.split("+")
+    for i in 0..parts.len() - 1 { if !(["mod", "shift", "alt", "ctrl"].any { m => m == parts[i] }) { return false } }
+    let last = parts[parts.len() - 1]
+    last.len() == 1 || (KEYS.any { k => k == last })
+}
+
 priv fn check_node(v: std.json.Value, path: str, depth: u64, mut out: Vec<Problem>) {
     if out.len() >= 12 { return }
     if depth > MAX_DEPTH {
@@ -487,8 +497,21 @@ priv fn check_node(v: std.json.Value, path: str, depth: u64, mut out: Vec<Proble
     if kind == "each" { need(v, "from", kind, path, mut out) }
     if kind == "icon" { need(v, "name", kind, path, mut out) }
     if kind == "use" { need(v, "view", kind, path, mut out) }
-    if v.get_view("do") is .Some(d) && !d.is_array() {
-        out.push(Problem { path: path.clone(), message: "`do` must be a list of actions" })
+    for field in ["do", "away"] {
+        if v.get_view(field) is .Some(d) && !d.is_array() { out.push(Problem { path: path.clone(), message: "`$field` must be a list of actions" }) }
+    }
+    if kind == "layer" {
+        let place = str_at(v, "place")
+        if !(["center", "bottom", "top", "right", "under"].any { p => p == place }) && !at(v, "place").is_object() && !place.contains("{") {
+            out.push(Problem { path: path.clone(), message: "`layer` needs `place`: center, bottom, top, right or under" })
+        }
+        if v.get_view("dim") is .Some(_) && v.get_view("away") is .None { out.push(Problem { path: path.clone(), message: "a `layer` with `dim` needs `away`, or nobody can close it" }) }
+    }
+    if v.get_view("keys") is .Some(k) {
+        need(v, "do", "keys", path, mut out)
+        if k.as_str() is .Some(chord) && !chord.contains("{") && !is_chord(chord) {
+            out.push(Problem { path: path.clone(), message: "`$chord` is no key; write mod+k, mod+shift+p, up, down, enter or escape" })
+        }
     }
     if v.get_view("child") is .Some(c) { check_node(c, "$path.child", depth + 1, mut out) }
     if v.get_view("empty") is .Some(c) { check_node(c, "$path.empty", depth + 1, mut out) }
