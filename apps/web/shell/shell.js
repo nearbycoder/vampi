@@ -312,7 +312,11 @@ window.addEventListener('pointercancel', ev => { if (finger && ev.isTrusted && e
 
 const apple = /Mac|iPhone|iPad/.test(navigator.platform)
 const CODES = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277 }
+// The whole page is ours, and the host gives a text field the focus only when the surface has it. On
+// a page nobody clicked yet, a field that a shortcut opens would otherwise hear letters but no Backspace.
+const own = () => { if (document.activeElement === document.body) surface.focus({ preventScroll: true }) }
 window.addEventListener('keydown', ev => {
+  own()
   if (ev.isComposing || ev.key === 'Escape') return
   // As every shell does: bit 0 is Command, or Control where there is no Command key.
   const command = apple ? ev.metaKey : ev.ctrlKey, control = apple ? ev.ctrlKey : ev.metaKey
@@ -339,4 +343,5 @@ fit()
 window.visualViewport?.addEventListener('resize', fit)
 window.visualViewport?.addEventListener('scroll', fit)
 new ResizeObserver(fit).observe(surface)
+own()
 tell({ t: 'boot', platform: 'web', apple, environments, here: location.origin, code: code || undefined })
