@@ -29,7 +29,7 @@ if (!process.argv.includes('--skip-build')) {
 }
 const s = await serve({ library: +option('library', 50000) })
 try {
-  const source = "export const page = { title: 'Hundred' }\nexport default function P() { const [n, setN] = useState(0); return <Col pad={20} gap={4}><Button onPress={() => setN(n + 1)}>Next</Button>{Array.from({ length: 24 }, (_, i) => <Row key={i} gap={8} pad={4} bg=\"surface\" radius={6}><Text size={12}>{'Row ' + i}</Text><Text size={12} color=\"muted\">{'of ' + (n + i)}</Text><Text size={12} grow>{'turn ' + n * i}</Text></Row>)}</Col> }"
+  const source = "export const page = { title: 'Hundred', icon: 'list', about: 'A hundred rows' }\nexport default function P() { const [n, setN] = useState(0); return <Col pad={20} gap={4}><Button onPress={() => setN(n + 1)}>Next</Button>{Array.from({ length: 24 }, (_, i) => <Row key={i} gap={8} pad={4} bg=\"surface\" radius={6}><Text size={12}>{'Row ' + i}</Text><Text size={12} color=\"muted\">{'of ' + (n + i)}</Text><Text size={12} grow>{'turn ' + n * i}</Text></Row>)}</Col> }"
   const link = `vampi://pair?url=${encodeURIComponent(s.url)}&code=${s.code}`
   mkdirSync(join(s.dir, 'phone'))
   const code = await new Promise(done => spawn(join(out, 'phone'), [link, join(s.dir, 'phone'), `RUN:call write ${JSON.stringify({ path: 'pages/hundred', source })}ENDRUN`], { stdio: 'inherit', env: { PATH: '/usr/bin', HOME: s.dir } }).once('exit', done))
