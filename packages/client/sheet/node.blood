@@ -156,7 +156,8 @@ pub struct Node {
     closed: bool = false
     /// 0 is round, 1 is butt and 2 is square.
     cap: u8 = 0
-    dash_on: f32 = 0.0, dash_off: f32 = 0.0
+    /// Lengths of the dashes of a line and what is between them, with commas.
+    dash: Words = Words {}
     anchor: Place = .Start, base: Place = .Baseline
 
     // Trusted. The client's own buttons keep what they copy or open in `act`.
@@ -646,7 +647,7 @@ priv fn Tree.read_rest(mut t: Tree, s: [u8], mut r: Reader, name: [u8], mut n: N
     else if same(name, "fill") { n.fill = r.paint(s) }
     else if same(name, "d") { n.text = r.words(s, mut t) }
     else if same(name, "cap") { let w = cut(s, r.word(s)); n.cap = if same(w, "butt") { 1 } else if same(w, "square") { 2 } else { 0 } }
-    else if same(name, "dash") { let d = r.four(s, false); n.dash_on = std.num.max<f32>(d[0], 0.0); n.dash_off = std.num.max<f32>(d[1], 0.0) }
+    else if same(name, "dash") { n.dash = t.read_dash(s, mut r) }
     else if same(name, "points") { n.points = t.read_points(s, mut r) }
     else if same(name, "closed") { n.closed = r.yes(s) }
     else if same(name, "anchor") { n.anchor = r.place(s) }
@@ -680,6 +681,25 @@ priv fn Tree.read_cols(mut t: Tree, s: [u8], mut r: Reader, mut n: Node) {
     let at = t.tracks.len()
     while !r.over(s, ']') { t.tracks.push(match r.dim(s) { .Pt(v) => .Pt(v), .Hug => .Hug, _ => .Fill }) }
     n.tracks = Words { at: at.to_u32(), len: (t.tracks.len() - at).to_u32() }
+}
+
+/// `4`, `[4, 2]` or a longer list. Dashes that are all nothing are no dashes.
+priv fn Tree.read_dash(mut t: Tree, s: [u8], mut r: Reader) -> Words {
+    let list = r.peek(s) == '['
+    if list { r.at += 1 }
+    let at = t.bytes.len()
+    let any = false
+    loop {
+        if list && r.over(s, ']') { break }
+        let from = r.at
+        let q = Reader { at: from }
+        if q.num(s) > 0.0 { any = true }
+        r.skip(s)
+        if t.bytes.len() > at { t.bytes.push(',') }
+        t.bytes.push_bytes(s[from..r.at])
+        if !list { break }
+    }
+    if any { Words { at: at.to_u32(), len: (t.bytes.len() - at).to_u32() } } else { Words {} }
 }
 
 /// Points come as `[[x, y], …]`, `["x y", …]`, or one list of numbers.

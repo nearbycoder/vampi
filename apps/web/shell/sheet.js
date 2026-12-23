@@ -96,7 +96,7 @@ export class Painter {
 
   // Paints a picture: `U` and `F` are the same words as whole numbers and as fractions.
   paint(U, F, n, said) {
-    this.U = U; this.F = F
+    this.U = U; this.F = F; this.said = said
     this.fields.length = 0
     let c = this.ctx
     const s = this.scale, open = []
@@ -118,8 +118,8 @@ export class Painter {
         this.fonts.want(face, text)
         const marks = U[i + 17]
         if (marks) {
-          const thick = Math.max(1, Math.round(size / 14 * s) / s), w = F[i + 16]
-          if (marks & 1) c.fillRect(x, Math.round((y + size * .11) * s) / s, w, thick)
+          const thick = Math.max(1, Math.round(size / 10 * s) / s), w = F[i + 16]
+          if (marks & 1) c.fillRect(x, Math.round((y + Math.max(1, Math.ceil(thick / 2))) * s) / s, w, thick)
           if (marks & 2) c.fillRect(x, Math.round((y - size * .29) * s) / s, w, thick)
         }
         i += 18
@@ -210,10 +210,10 @@ export class Painter {
     const w = F[at + 10]
     if (U[at + 5] && w > 0) {
       c.lineWidth = w; c.lineCap = ['round', 'butt', 'square'][U[at + 11]]
-      const on = F[at + 12]
-      if (on > 0) c.setLineDash([on, F[at + 13] || on])
+      const on = U[at + 13]
+      if (on) c.setLineDash(this.said[U[at + 12]].split(',').map(Number))
       c.strokeStyle = this.span(c, at + 5, b); c.stroke(this.now)
-      if (on > 0) c.setLineDash([])
+      if (on) c.setLineDash([])
     }
   }
   // A gradient goes over the box of a path, which a browser does not tell. An SVG path knows it.
