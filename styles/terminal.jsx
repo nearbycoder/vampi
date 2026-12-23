@@ -144,7 +144,7 @@ export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, of
   const s = useStyle(), high = s.control.h - (size === 'sm' ? 2 : 0), words = children !== undefined && children !== null, solid = kind === 'primary' && !off
   const ink = off ? 'muted' : solid ? 'onAccent' : kind === 'danger' ? 'bad' : kind === 'quiet' ? 'muted' : 'text', { color, ...more } = rest
   return (
-    <Row h={screen.narrow ? Math.max(high, 40) : high} minW={screen.narrow ? 40 : 26} pad={[words ? 6 : 4, 0]} gap={6} justify="center" w={wide ? 'fill' : 'hug'} bg={solid ? 'accent' : undefined} hover={{ bg: solid ? 'text' : 'raised' }} label={label} onPress={off ? undefined : onPress} {...more}>
+    <Row h={screen.narrow ? Math.max(high, 40) : high} minW={screen.narrow ? 40 : 26} pad={[words ? 6 : 4, 0]} gap={6} justify="center" w={wide ? 'fill' : 'hug'} bg={solid ? 'accent' : undefined} hover={{ bg: solid ? 'text' : 'raised' }} label={label ?? (typeof children === 'string' ? children : undefined)} onPress={off ? undefined : onPress} {...more}>
       {words && !solid && kind !== 'quiet' && <Text size={13} color="muted">[</Text>}
       {icon && <Icon name={icon} size={14} color={color ?? ink} />}{words && <Text size={13} weight={solid ? 700 : 400} underline={kind === 'quiet'} color={color ?? ink} lines={1}>{typeof children === 'string' ? children.toLowerCase() : children}</Text>}{iconEnd && <Icon name={iconEnd} size={14} color={color ?? ink} />}
       {words && !solid && kind !== 'quiet' && <Text size={13} color="muted">]</Text>}

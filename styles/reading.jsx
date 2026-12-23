@@ -58,7 +58,7 @@ export function HomeSection({ title, action, children, gap = 16 }) { return <Sec
 export function RecentPages({ pages, w }) {
   const phone = screen.narrow, [first, ...rest] = pages, high = phone ? 124 : 172
   // The spines of a shelf: the one last read lies open in front of it.
-  const spines = ['#6b2f22', '#7a5b2b', '#3f5140', '#374a58', '#5c3a52', '#74452a', '#4a4a38'], n = phone ? 5 : 7, each = Math.floor((w - 8 * (n - 1)) / n)
+  const spines = ['#6b2f22', '#7a5b2b', '#3f5140', '#374a58', '#5c3a52', '#74452a', '#4a4a38'], n = phone ? 4 : Math.max(4, Math.min(7, Math.floor(w / 104))), each = Math.floor((w - 8 * (n - 1)) / n)
   return <HomeSection title="Pages"><Col w="fill" gap={22}><Row w="fill" gap={phone ? 16 : 28} align="center" label={`Open ${first.title}`} onPress={() => app.open(first.id)}><Picture of={first} w={phone ? 150 : 300} view={[960, 640]} /><Col grow gap={6}><Text font="didone" size={phone ? 24 : 32} weight={400} leading={1.08} hover={{ color: 'accent' }}>{first.title}</Text><Text size={15} italic color="muted" lines={3}>{first.about}</Text><Text size="sm" italic color="muted">{ago(first.opened_ms)}</Text></Col></Row>
     <Col w="fill" gap={0}><Row w="fill" gap={8} align="end">{rest.slice(0, n).map((p, i) => <Col key={p.id} w={each} h={high - (i * 37 % 4) * 9} justify="between" align="center" pad={[12, 4]} bg={spines[i % 7]} radius={[3, 3, 0, 0]} hover={{ opacity: 0.88 }} label={`Open ${p.title}`} tip={p.title} onPress={() => app.open(p.id)}><Col w="fill" h={1} bg="#e0a458" /><Text size={phone ? 11.5 : 13.5} align="center" leading={1.15} lines={4} color="#fbeed8">{p.title}</Text><Icon name={p.icon ?? 'file'} size={16} stroke={1.3} color="#f1cf9c" /></Col>)}</Row><Col w="fill" h={7} bg="#7a5a3e" /></Col></Col></HomeSection>
 }

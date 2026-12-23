@@ -14,8 +14,10 @@ const SHOTS = [
   ['library', 'screens/library', W], ['bar', 'apps/board', W, { app: board, keys: ['mod+e'], records: offline }], ['search', 'apps/metronome', W, { app: tempo, keys: ['mod+k'] }], ['dock', 'apps/board', W, { app: board, keys: ['mod+j'] }],
   ['p-home', 'screens/home', N], ['p-board', 'apps/board', N, { app: board }], ['p-chat', 'screens/chat', N], ['p-agents', 'screens/settings-agents', N], ['p-bar', 'apps/board', N, { app: board, keys: ['mod+e'], records: offline }], ['p-search', 'apps/metronome', N, { app: tempo, keys: ['mod+k'] }],
 ]
-// What only one style has: the way around it, open.
-const MORE = {}
+// What each calls the list of everything on a phone.
+const EVERYTHING = { desk: 'Desk', terminal: 'Show the command pane', broadsheet: 'Contents', tiles: null, brutal: 'Index', tabs: 'open', talk: 'Everything', deck: 'All cards', control: 'Controls', book: 'Contents' }
+const more = id => [['settings', 'screens/settings', W], ['styles', 'screens/styles', W], ['menu', 'apps/board', W, { app: board, press: ['page menu'] }], ['environments', id === 'tiles' ? 'screens/home' : 'apps/board', W, { app: id === 'tiles' ? undefined : board, press: ['nvironments'] }],
+  ...(EVERYTHING[id] === null ? [] : [['p-everything', 'apps/board', N, { app: board, press: [EVERYTHING[id] ?? 'Pages'] }]]), ['p-menu', 'apps/board', N, { app: board, press: ['page menu'] }], ['p-settings', 'screens/settings', N]]
 const each = (l, f) => { for (const n of l ?? []) { f(n); each(n.kids, f) } }, words = n => n.label ?? n.text ?? (n.kids ?? []).map(words).join(' ')
 export const press = (e, name) => { const all = []; each(e.tree.kids, n => n.on?.press !== undefined && all.push(n)); const hit = all.find(n => words(n) === name) ?? all.find(n => words(n).includes(name)); if (!hit) throw Error(`there is no "${name}" to press`); e.fire(hit.on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() }
 // Words on their real background: 4.5 to 1, or 3 to 1 for large ones. Gradients count at their worst end.
@@ -39,7 +41,7 @@ const seeds = Object.fromEntries(['board', 'metronome'].map(p => { const e = ope
 const b = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome-stable' }), queue = [...ids]
 const one = async id => {
   const dir = `${OUT}/${id}`, bad = []; fs.mkdirSync(dir, { recursive: true })
-  const todo = [...SHOTS, ...(MORE[id] ?? [])].filter(([n]) => !only || only.includes(n))
+  const todo = [...SHOTS, ...more(id)].filter(([n]) => !only || only.includes(n))
   const left = [...todo], next = async () => { for (let s; s = left.shift();) await shot(...s) }, shot = async (name, page, [width, height], o = {}) => { try {
     const e = open({ files: F, page, style: id, screen: { width, height }, app: o.app && { ...o.app, params: o.params ?? {} } }); e.shell = true; e.draw()
     for (const p of ['board', 'metronome']) for (const [k, l] of Object.entries(seeds[p])) { e.db[k] ??= l; if (!e.db[k].length) e.db[k] = l }

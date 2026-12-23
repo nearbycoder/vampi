@@ -28,7 +28,7 @@ function Tile({ id, icon, title, note, x, y, w, h, onPress, children }) {
     <Stack x={x} y={y} w={w} h={h} bg={bg} color={ink} clip label={note ? `${title}, ${note}` : title} hover={{ opacity: 0.93 }} motion="spring" enter="pop" onPress={onPress}>
       {icon && <Col x={w - (big ? 132 : small ? 50 : 74)} y={small ? h / 2 - 17 : big ? 18 : 12} w="hug" opacity={big ? 0.9 : 1}><Icon name={icon} size={big ? 112 : small ? 34 : 56} stroke={big ? 1 : 1.3} color={ink} /></Col>}
       <Col w={w} h={h} pad={big ? 20 : 14} justify={small ? 'center' : 'end'} gap={2}>
-        {children ?? <><Text font="condensed" size={big ? 46 : small ? 23 : w > 200 ? 32 : 25} weight={600} leading={1} lines={2} color={ink} maxW={small ? w - 80 : big ? w - 28 : w - 92}>{title}</Text>{note && !small && <Text size={big ? 16 : 13} color={ink} lines={big ? 2 : 1}>{note}</Text>}</>}
+        {children ?? <><Text font="condensed" size={big ? 46 : small ? 23 : w > 200 ? 32 : Math.min(25, Math.floor((w - 92) / (Math.max(...String(title).split(' ').map(word => word.length)) * 0.5)))} weight={600} leading={1} lines={2} color={ink} maxW={small ? w - 80 : big ? w - 28 : w - 92}>{title}</Text>{note && !small && <Text size={big ? 16 : 13} color={ink} lines={big ? 2 : 1}>{note}</Text>}</>}
       </Col>
     </Stack>
   )
