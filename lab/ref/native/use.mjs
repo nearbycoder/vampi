@@ -5,6 +5,7 @@
 //   node lab/ref/native/use.mjs            node lab/ref/native/use.mjs chat --shots lab/out/desktop
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { serve } from '../../server.mjs'
 import { display, sleep } from './live.mjs'
 import { copied, HOSTILE } from '../../fill.mjs'
@@ -25,7 +26,20 @@ async function clips(a, texts) {
 }
 const take = async (d, a, name) => { await a.go('/clips'); await a.press('Take ' + name); await sleep(150); await d.keys('ctrl+v') }
 
+// The server that comes with the app is where `scripts/desktop.sh bundle` puts it.
+const OWN = path.resolve('dist/desktop/Vampi-linux-x86_64/bin/vampi'), servers = () => { try { return execFileSync('/usr/bin/pgrep', ['-f', `${path.dirname(OWN)}/[v]ampi-server`], { encoding: 'utf8' }).trim() } catch { return '' } }
+
 const PARTS = {
+  // The download as a new user has it: one press and Vampi runs here, it ends with the app however that ends, and comes back with it.
+  async own({ d, did, shot }) {
+    if (!fs.existsSync(OWN)) return did('left out: build it with scripts/desktop.sh bundle')
+    let a = await d.app({ program: OWN }); await a.place(); await a.says('Run Vampi on this computer'); await sleep(500); await shot('own')
+    await a.press('Use this computer'); await a.says('What do you want to make', 20000); did('one press, and home is there')
+    yes(servers(), 'no server runs'); a.child.kill('SIGKILL'); for (let i = 0; servers() && i < 100; i++) await sleep(50)
+    yes(!servers(), 'the server goes on without the app'); did('the server ends with the app')
+    a = await d.app({ program: OWN }); await a.place(); await a.says('What do you want to make', 20000); for (let i = 0; !servers() && i < 100; i++) await sleep(50)
+    yes(servers(), 'the server did not start again'); did('both are there again')
+  },
   // Pairing with a code typed by hand, a wrong one first; home; five pages from the website, pasted and used.
   async apps({ d, s, did, shot }) {
     let a = await d.app(); await a.place()

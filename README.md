@@ -40,7 +40,16 @@ changing the screen leaves them alone. Any change can be undone.
 The agent is a program you already use: Claude Code, Codex, Antigravity or OpenCode. Vampi runs the
 vendor's own program and never sees your login.
 
-## Quick start
+## Download
+
+[**Mac, Windows, Linux and Android**](https://github.com/nearbycoder/vampi/releases/latest). Open the
+app and press **Use this computer**: Vampi runs in it, for as long as it is open. The Android app is a
+window on the Vampi of a computer. There is no iPhone app to download yet.
+
+To reach Vampi from other devices, close the app and start the server that came with it by itself:
+`bin/vampi-server --listen 0.0.0.0 --pair`, on a Mac in `/Applications/Vampi.app/Contents/MacOS`.
+
+## From the source
 
 You need [Blood 0.0.19](https://github.com/anomalyco/blood#install), Node 20 or newer for the web
 build, and at least one agent that is already signed in: Claude Code, Codex, Antigravity or OpenCode.
@@ -69,12 +78,12 @@ device can hold several servers and switch between them from the name at the top
 | Web | `scripts/build-web.sh` | In Chrome at desktop and phone sizes, against the real server |
 | Linux | `scripts/desktop.sh run`, or `bundle` for an archive (clang 19 or newer) | On one machine |
 | Android | `scripts/build-android.sh` (downloads about 5 GB of tools) | On an emulator, not on a phone |
-| macOS 15 or newer | `scripts/desktop.sh bundle`, on a Mac: one `.dmg` for Apple silicon and Intel | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
-| Windows | `.github/workflows/desktop.yml` | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
+| macOS 15 or newer | `scripts/desktop.sh bundle`, on a Mac: one `.dmg` for Apple silicon and Intel | Started on GitHub's machines, with the server that comes with it. Nobody has used it on a computer of their own yet |
+| Windows | `.github/workflows/desktop.yml` | Started on GitHub's machines, with the server that comes with it. Nobody has used it on a computer of their own yet |
 | iOS | `scripts/build-ios.sh`, on a Mac with Xcode | The client before this one started on GitHub, up to the connect screen. The new one shares its shell with Android; only its Blood half has been compiled, and it has not been built or started on a Mac yet |
 
-GitHub builds the Linux, macOS and Windows apps when their code changes on `main`. Signed in to
-GitHub, you find them at the end of each [desktop run](https://github.com/nearbycoder/vampi/actions/workflows/desktop.yml?query=branch%3Amain+is%3Asuccess).
+GitHub builds the Linux, macOS and Windows apps when their code changes on `main`, and puts them into
+a draft release for each tag. Signed in to GitHub, you find the newest at the end of each [desktop run](https://github.com/nearbycoder/vampi/actions/workflows/desktop.yml?query=branch%3Amain+is%3Asuccess).
 The macOS app is signed and checked by Apple, so it opens like any other.
 
 `scripts/test.sh` runs every test.

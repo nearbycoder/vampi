@@ -51,10 +51,10 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
   const d = {
     dir, env, log, notes, hand, width, height,
     /** The app, with settings in a folder of their own. It is there when it says so. */
-    async app({ name = 'app', args = [], more = {} } = {}) {
+    async app({ name = 'app', args = [], more = {}, program = APP } = {}) {
       const keep = join(dir, name), lab = join(dir, name + '-lab'); mkdirSync(lab, { recursive: true }); rmSync(join(lab, 'port'), { force: true })
       const at = performance.now()
-      const child = start(APP, args, { VAMPI_CONFIG_DIR: keep, VAMPI_LAB: lab, ...more })
+      const child = start(program, args, { VAMPI_CONFIG_DIR: keep, VAMPI_LAB: lab, ...more })
       child.stdout.on('data', t => log.push(`app: ${t}`))
       const a = {
         child, keep, origin: [0, 0],
