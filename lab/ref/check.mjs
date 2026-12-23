@@ -19,7 +19,7 @@ export const read = (src, id, kit) => {
     if (/Function/.test(n.type)) { take(n.id); n.params.forEach(take) }
     if (n.type === 'CatchClause') take(n.param)
     if (n.type === 'ImportDeclaration') n.specifiers.forEach(s => own.add(s.local.name))
-    if (n.type === 'Identifier' && !(up?.type === 'MemberExpression' && up.property === n && !up.computed) && !(up?.type === 'Property' && up.key === n && !up.computed && !up.shorthand)) used.push(n)
+    if (n.type === 'Identifier' && !(up?.type === 'ImportSpecifier') && !(up?.type === 'MemberExpression' && up.property === n && !up.computed) && !(up?.type === 'Property' && up.key === n && !up.computed && !up.shorthand)) used.push(n)
     if (n.type === 'MemberExpression' && !n.computed && up?.type === 'CallExpression' && up.callee === n && !METHODS.has(n.property.name) && !['app', 'props'].includes(n.object.name) && !/^on[A-Z]/.test(n.property.name)) used.push({ loc: n.loc, call: n.property.name })
     if (n.type === 'JSXOpeningElement') { const t = n.name.name; if (t) used.push({ loc: n.loc, tag: t })
       const known = PRIMS.get(t); if (known && !own.has(t)) for (const a of n.attributes) if (a.name && !known.has(a.name.name) && a.name.name !== 'key') bad.push(`${at(n)}: <${t}> has no property "${a.name.name}"`)

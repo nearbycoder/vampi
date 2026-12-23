@@ -25,7 +25,7 @@ export function Question({ ask, plain }) {
       {ask.detail && <Text size="sm" lines={6} w="fill">{ask.detail}</Text>}
       <Row gap={8} wrap>
         {ask.options.map((o, i) => ask.kind === 'choose' ? <Button key={o.id} onPress={() => answer(o)}>{o.name}</Button>
-          : <Trusted key={o.id} do={{ answer: ask.id, option: o.id }} label={o.name} kind={i === 0 ? 'primary' : o.id === 'deny' ? 'quiet' : 'plain'} />)}
+          : <Trusted key={o.id} do={{ answer: ask.id, option: o.id }} label={o.name} kind={i === 0 ? 'primary' : 'plain'} />)}
       </Row>
     </Col>
   )

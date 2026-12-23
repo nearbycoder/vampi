@@ -1,4 +1,4 @@
-import { count } from 'kit/words'
+import { count, thousands } from 'kit/words'
 
 // Apps to start from: found by words or topic, shown as they are, opened to try, and kept as a page that is then one's own.
 export const page = { title: 'Library', icon: 'grid', about: 'Apps to open, keep and change' }
@@ -69,7 +69,7 @@ export function TopicList({ topics, topic, total, onChange }) {
   const row = (id, title, n) => (
     <Row key={title} w="fill" h={30} gap={8} pad={[10, 0]} radius="control" bg={topic === id ? 'raised' : undefined} hover={{ bg: 'raised' }} label={title} onPress={() => onChange(id)}>
       <Text size="sm" grow lines={1} weight={topic === id ? 500 : 400} color={topic === id ? 'text' : 'text/80'}>{title}</Text>
-      <Text size="xs" color="muted">{count(n, '').trim()}</Text>
+      <Text size="xs" color="muted">{thousands(n)}</Text>
     </Row>
   )
   return <Scroll w={184} h="fill" gap={1} pad={[0, 0, 24, 0]}>{row('', 'All', total)}{topics.map(t => row(t.id, t.title, t.count))}</Scroll>
@@ -106,7 +106,7 @@ export default function Library() {
   const [open, setOpen] = useState(null)
   const apps = useRecords('library', topic ? { find: q, where: { topic } } : { find: q })
   const phone = screen.narrow, rail = screen.width >= 900, pad = phone ? 16 : 32, view = phone ? [390, 500] : [960, 640]
-  const wide = screen.width - (rail ? 184 + pad + 8 : 0)
+  const wide = screen.width - (rail ? 184 + pad + 8 + pad - 16 : 0)
   const at = open === null ? -1 : Math.min(open, apps.length - 1)
   const total = topics.reduce((n, t) => n + t.count, 0)
   return (

@@ -29,12 +29,12 @@ export function StyleSample({ w, h }) {
     <Row w={w} h={h} gap={0} align="stretch" bg="bg" clip radius="card" border="line" borderW={s.line}>
       <Col w={side} gap={3} pad={[12, 6, 8, 8]}>{line(26)}{line(34, true)}{line(22)}{line(30)}{line(18)}</Col>
       <Col grow h="fill" gap={7} pad={[12, 11]} bg="surface" border="line" borderW={s.line} borders="l">
-        <Text size={Math.min(19, s.sizes.title * 0.66)} font="title" weight={s.weights.title} lines={1} leading={1.15}>Monday</Text>
+        <Text size={Math.min(19, s.sizes.title * 0.66)} font="title" weight={s.weights.title} lines={1} leading={1.15} color="text">Monday</Text>
         <Text size={11} font="body" color="muted" lines={1}>Three things are due today</Text>
         <Space />
         <Row w="fill" gap={8} align="end">
           <Row w="hug" h={22} pad={[10, 0]} radius={Math.min(corner, 11)} bg="accent"><Text size={10.5} font="body" weight={s.weights.label} color="onAccent" lines={1}>Add</Text></Row>
-          <Row w="hug" h={22} pad={[10, 0]} radius={Math.min(corner, 11)} bg="raised" border="line" borderW={Math.min(s.line, 1.5)}><Text size={10.5} font="body" weight={s.weights.label} lines={1}>Later</Text></Row>
+          <Row w="hug" h={22} pad={[10, 0]} radius={Math.min(corner, 11)} bg="raised" border="line" borderW={Math.min(s.line, 1.5)}><Text size={10.5} font="body" weight={s.weights.label} color="text" lines={1}>Later</Text></Row>
           <Space />
           {[10, 17, 13, 24, 20].map((b, i) => <Col key={i} w={5} h={b} radius={Math.min(corner, 2)} bg={i === 3 ? 'accent' : 'line'} />)}
         </Row>

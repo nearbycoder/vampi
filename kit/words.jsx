@@ -19,6 +19,7 @@ export function ago(ms) {
   if (days === 1) return 'Yesterday'
   return days < 7 ? DAYS[new Date(ms).getDay()] : date(ms)
 }
-export const count = (n, one, many = one + 's') => `${String(n).replace(/\B(?=(\d{3})+$)/g, ',')} ${n === 1 ? one : many}`
+export const thousands = n => String(n).replace(/\B(?=(\d{3})+$)/g, ',')
+export const count = (n, one, many = one + 's') => `${thousands(n)} ${n === 1 ? one : many}`
 // `screens/home`, `pages/home` and `home` are the same page.
 export const idOf = path => String(path ?? '').replace(/^(screens|pages)\//, '')

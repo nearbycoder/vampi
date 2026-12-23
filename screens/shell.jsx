@@ -228,7 +228,7 @@ export function SidebarPages({ frame }) {
 const WHEN = [['Pinned'], ['Today', 0], ['Yesterday', 1], ['Last 7 days', 7], ['Last 30 days', 30], ['Older', Infinity]]
 export const groupChats = chats => {
   const groups = WHEN.map(([title]) => ({ title, chats: [] }))
-  for (const c of chats) groups[c.pinned ? 0 : WHEN.findIndex(([, days], i) => i > 0 && daysAgo(c.at_ms ?? c.started_ms) <= days)].chats.push(c)
+  for (const c of chats) groups[c.pinned ? 0 : WHEN.findIndex(([, days], i) => i > 0 && daysAgo(c.at_ms ?? c.started_ms ?? now()) <= days)].chats.push(c)
   return groups.filter(g => g.chats.length)
 }
 
