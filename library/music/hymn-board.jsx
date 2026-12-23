@@ -38,7 +38,7 @@ export default function HymnBoard() {
           <Row key={h.id} w="fill" gap={n ? 10 : 16} pad={[8, 8]} border="line" borders="bottom" bg={on ? 'surface' : undefined} hover={{ bg: 'surface' }} onPress={() => pick(h.no)} label={`Hang ${h.no}`}>
             <Text w={n ? 40 : 52} font="title" weight={700} size={n ? 20 : 24} color={on ? 'accent' : 'text'}>{h.no}</Text><Text grow lines={n ? 2 : 1} weight={on ? 700 : 400}>{h.line}</Text>
             <Text size="sm" color={w !== null && w < 4 ? 'bad' : 'muted'}>{w === null ? (n ? '' : 'not lately') : w === 1 ? 'last week' : `${w} weeks ago`}</Text></Row>) })}{!shown.length && <Text color="muted">Nothing in the book under that.</Text>}</Col></Scroll>
-        <Row w="fill" gap={8}><Input grow placeholder="250 Guide me, O thou great Redeemer" value={line} onChange={setLine} onEnter={add} /><Button icon="plus" onPress={add}>Add to book</Button></Row>
+        <Row w="fill" gap={8}><Input grow placeholder="Number and first line" value={line} onChange={setLine} onEnter={add} /><Button icon="plus" onPress={add}>Add to book</Button></Row>
       </Col>
     </Box>
   )

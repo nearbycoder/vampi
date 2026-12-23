@@ -12,10 +12,12 @@ const search = (own, want) => {
   for (const [r, a, b] of pairs) {
     const goal = want / r; let lo = 0,
       hi = pairs.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (pairs[m][0] < goal) lo = m + 1; else hi = m }
-    for (let i = Math.max(0, lo - 5); i < Math.min(pairs.length, lo + 6); i++) { const [q, c, d] = pairs[i]; if (new Set([a, b, c, d]).size === 4 && a + b > c + 15 && c + d > b + 15) out.push({ a, b, c, d, off: r * q / want - 1 }) }
+    for (let i = Math.max(0, lo - 5); i < Math.min(pairs.length, lo + 6); i++) { const [q, c, d] = pairs[i]; if (c !== a && c !== b && d !== a && d !== b && a + b > c + 15 && c + d > b + 15) { const off = r * q / want - 1; out.push({ a, b, c, d, off, far: off < 0 ? -off : off, sum: a + b + c + d }) } }
   }
-  const seen = new Set()
-  return out.sort((x, y) => Math.abs(x.off) - Math.abs(y.off) || x.a + x.b + x.c + x.d - y.a - y.b - y.c - y.d).filter(o => { const k = [o.a, o.c].sort().join() + '/' + [o.b, o.d].sort().join(); return !seen.has(k) && seen.add(k) }).slice(0, 5)
+  // The nearest five, the same wheels in another order left out. Only near ones are sorted.
+  const near = [.0002, .005, Infinity].map(most => out.filter(o => o.far < most)).find(l => l.length > 60) ?? out, seen = new Set(), best = []
+  for (const o of near.sort((x, y) => x.far - y.far || x.sum - y.sum)) { const k = `${Math.min(o.a, o.c)} ${Math.max(o.a, o.c)}/${Math.min(o.b, o.d)} ${Math.max(o.b, o.d)}`; if (seen.has(k)) continue; seen.add(k); best.push(o); if (best.length === 5) break }
+  return best
 }
 const gear = (cx, cy, z, m, turn) => { const r = z * m / 2, out = []; for (let i = 0; i < z; i++) { const p = 2 * Math.PI / z, a = turn + i * p, q = (k, s) => `${(cx + Math.cos(a + k * p) * s).toFixed(1)} ${(cy + Math.sin(a + k * p) * s).toFixed(1)}`; out.push(`${i ? 'L' : 'M'}${q(-.27, r - m * 1.15)}L${q(-.13, r + m * .95)}L${q(.13, r + m * .95)}L${q(.27, r - m * 1.15)}`) } return out.join('') + 'Z' }
 

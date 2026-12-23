@@ -11,7 +11,7 @@ mkdir -p "$out/app" "$out/demo"
 # Nobody waits for a frame of this one, so it is made small.
 [ -n "${KEEP_WEB:-}" ] && [ -f dist/demo-core.wasm ] || blood build vampi_demo --opt z --emit cdylib --target wasm32-unknown-unknown -o dist/demo-core.wasm
 gzip -9 -c -n dist/demo-core.wasm > "$out/demo/core.wasm.gz"
-node scripts/pack.mjs
+node scripts/pack.mjs --all
 node site/split.mjs dist/vampi.pack "$out"
 cp -R dist/web/. "$out/app/"
 rm -f "$out/app/manifest.json" "$out/app/keeper.js"

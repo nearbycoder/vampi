@@ -45,7 +45,7 @@ export default function Questions() {
   return (
     <Page title="Waiting for you" about={asks.length ? 'An agent goes on as soon as you answer.' : undefined} maxW={680}>
       <Col w="fill" gap={12}>{asks.map(a => <QuestionCard key={a.id} ask={a} />)}</Col>
-      {!asks.length && <Empty icon="check" title="Nothing waits for you" />}
+      {!asks.length && <Empty icon="check" title="Nothing waits for you">When an agent needs your word, it asks here.</Empty>}
     </Page>
   )
 }

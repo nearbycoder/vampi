@@ -49,7 +49,7 @@ export default function LongYear() {
         {rows.map(r => bar(r, INKS[r.ink], { opacity: pick && pick !== r.id ? 0.55 : 1 }))}{draft && bar({ id: 'draft', ...draft }, 'text')}
         {MONTHS.flatMap((_, m) => Array.from({ length: daysIn(year, m) }, (_, i) => {
           const k = key(year, m, i + 1), [x, y] = at(m, i + 1), r = taken.get(k), named = !n && r && count(r.from, r.to) * u > r.name.length * 6.5; if (named) return null
-          return <Label key={k} x={x + u / 2} y={y + v / 2} base="middle" anchor="center" size={n ? 11 : 13} weight={k === day0 ? 700 : 400} color={draft && k >= draft.from && k <= draft.to || r && r.ink !== 2 ? '#ffffff' : k === day0 ? '#d9482b' : 'text'}>{i + 1}</Label>
+          return <Label key={k} x={x + u / 2} y={y + v / 2} base="middle" anchor="center" size={n ? 11 : 13} weight={k === day0 ? 700 : 400} color={draft && k >= draft.from && k <= draft.to || r && r.ink !== 2 ? '#ffffff' : k === day0 && !r ? '#d9482b' : 'text'}>{i + 1}</Label>
         }))}
         {+day0.slice(0, 4) === year && (([x, y]) => <Rect x={x + 1} y={y + 1} w={u - 2} h={v - 2} stroke="#d9482b" strokeW={2} />)(at(+day0.slice(5, 7) - 1, +day0.slice(8)))}
       </>)

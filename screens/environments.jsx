@@ -1,4 +1,6 @@
 // The machines this device is connected to: the name on top of the frame, the menu under it, and a page of them.
+import { footRadius } from 'kit/layout'
+
 export const page = { title: 'Environments', icon: 'server', about: 'The machines this device is connected to' }
 export const samples = {
   session: [{ id: 'this', env: 'studio', env_name: 'Studio', url: 'studio.local:1897', link: 'online' }],
@@ -29,7 +31,7 @@ export function EnvironmentMenu({ onClose }) {
   const phone = screen.narrow
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={onClose}>
-      <Col w={phone ? screen.width : 300} gap={2} pad={phone ? [12, 12, 24, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" frost={28} enter={phone ? 'rise' : 'fade'}>
+      <Col w={phone ? screen.width : 300} gap={2} pad={phone ? [12, 12, 24, 12] : 5} bg="raised" color="text" border="line" borderW={s.line} radius={phone ? footRadius(s) : 'card'} shadow="pop" frost={28} enter={phone ? 'rise' : 'fade'}>
         <Row h={phone ? 32 : 26} pad={[10, 0]}><Text size="xs" weight={500} color="muted">Environments</Text></Row>
         {all.map(e => <EnvironmentRow key={e.id} env={e} compact onPress={() => { app.do('switch', { env: e.id }); onClose() }} />)}
         <Divider />

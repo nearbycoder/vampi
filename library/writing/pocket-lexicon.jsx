@@ -49,7 +49,7 @@ export default function Lexicon() {
       </Col>
       <Col w={tab} h={screen.height} justify="between" gap={0}>
         {AZ.map((l, i) => { const on = l === letter, there = has.has(l); return <Stack key={l} w={tab} h={(screen.height - 8) / 26} align="end" onPress={() => setLetter(on ? null : l)} label={`Words with ${l}`}>
-          <Draw w={tab} h={(screen.height - 8) / 26}>{there && <Circle cx={tab + (on ? 0 : 6)} cy={screen.height / 52} r={on ? tab - 2 : tab * 0.62} fill={on ? 'accent' : 'text'} motion="spring" />}<Label x={tab - 11} y={screen.height / 52} anchor="center" base="middle" size={screen.narrow ? 14 : 16} weight={700} color={there ? '#ffffff' : '#9aa79f'}>{l.toUpperCase()}</Label></Draw></Stack> })}
+          <Draw w={tab} h={(screen.height - 8) / 26}>{there && <Circle cx={tab + (on ? 0 : 6)} cy={screen.height / 52} r={on ? tab - 2 : tab * 0.62} fill={on ? 'accent' : 'text'} motion="spring" />}<Label x={tab - 11} y={screen.height / 52} anchor="center" base="middle" size={screen.narrow ? 14 : 16} weight={700} color={there ? '#ffffff' : '#829088'}>{l.toUpperCase()}</Label></Draw></Stack> })}
       </Col>
       {form && <Dialog title={form.id ? form.word : 'A new word'} onClose={() => setForm(null)} actions={<>{form.id && <Button kind="danger" onPress={() => { words.remove(form.id); setForm(null) }}>Remove</Button>}<Button kind="primary" off={!form.word.trim() || !form.means.trim()} onPress={save}>Enter it</Button></>}>
         <Row w="fill" gap={8}><Input grow focus placeholder="Word" value={form.word} onChange={word => setForm({ ...form, word })} /><Input grow placeholder="How it is said" value={form.say} onChange={say => setForm({ ...form, say })} /></Row>

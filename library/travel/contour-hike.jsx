@@ -4,15 +4,22 @@ export const page = { title: 'Contour hike', icon: 'mountain', about: 'Draw a ro
 export const samples = { './points': [[.08, .84, 'Mill car park'], [.2, .7], [.27, .52, 'Sheepfold'], [.36, .38], [.44, .3, 'High Carrow'], [.56, .36], [.63, .5, 'The Saddle'], [.72, .43], [.79, .36, 'Little Tarn Edge'], [.88, .5], [.9, .7], [.8, .86, 'Ford']]
   .map(([x, y, name], n) => ({ x, y, name: name ?? '', n })) }
 const HILLS = [[.44, .3, .16, 520], [.8, .33, .13, 380], [.62, .1, .2, 210], [.15, .2, .17, 190], [.3, .62, .15, 130], [.9, .85, .18, -60], [.05, .95, .3, -70], [.6, .8, .2, 90]]
-const height = (x, y) => 240 + 14 * Math.sin(x * 19 + y * 7) + 11 * Math.cos(y * 23 - x * 9) + HILLS.reduce((a, [cx, cy, r, h]) => a + h * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2 * .55) / (r * r)), 0)
+const hills = (x, y) => { let a = 0; for (const q of HILLS) { const u = x - q[0], v = y - q[1]; a += q[3] * Math.exp(-(u * u + v * v * .55) / (q[2] * q[2])) } return a }
+const height = (x, y) => 240 + 14 * Math.sin(x * 19 + y * 7) + 11 * Math.cos(y * 23 - x * 9) + hills(x, y)
 const NX = 46, NY = 32, KM = 9.2
-// Walks the squares of a grid and joins the points where a level crosses their sides.
-const contour = (grid, level, w, h) => { let d = ''
+// Walks the squares of a grid once and joins the points where a level crosses their sides. A level is every 40 m from 200.
+const contours = (grid, w, h) => { const out = Array(15).fill(''), at = (x, y) => `${(x * w / NX).toFixed(1)} ${(y * h / NY).toFixed(1)}`
   for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
-    const c = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], v = c.map(([a, b]) => grid[b][a] - level), hit = []
-    for (let k = 0; k < 4; k++) { const n = (k + 1) % 4; if (v[k] > 0 !== v[n] > 0) { const t = v[k] / (v[k] - v[n]); hit.push(`${((c[k][0] + (c[n][0] - c[k][0]) * t) * w / NX).toFixed(1)} ${((c[k][1] + (c[n][1] - c[k][1]) * t) * h / NY).toFixed(1)}`) } }
-    for (let k = 0; k + 1 < hit.length; k += 2) d += `M${hit[k]}L${hit[k + 1]}`
-  } return d }
+    const a = grid[j][i], b = grid[j][i + 1], c = grid[j + 1][i + 1], e = grid[j + 1][i], low = Math.min(a, b, c, e), high = Math.max(a, b, c, e)
+    for (let k = Math.max(0, Math.ceil((low - 200) / 40)); k < 15 && 200 + k * 40 < high; k++) {
+      const z = 200 + k * 40, hit = []
+      if (a > z !== b > z) hit.push(at(i + (a - z) / (a - b), j))
+      if (b > z !== c > z) hit.push(at(i + 1, j + (b - z) / (b - c)))
+      if (c > z !== e > z) hit.push(at(i + 1 - (c - z) / (c - e), j + 1))
+      if (e > z !== a > z) hit.push(at(i, j + 1 - (e - z) / (e - a)))
+      for (let m = 0; m + 1 < hit.length; m += 2) out[k] += `M${hit[m]}L${hit[m + 1]}`
+    }
+  } return out.map((d, k) => ({ level: 200 + k * 40, d })) }
 
 export default function Hike() {
   const points = useRecords('./points', { sort: 'n' }), small = screen.narrow, Box = small ? Col : Row
@@ -21,7 +28,7 @@ export default function Hike() {
   const W = small ? screen.width : Math.min(screen.width, 1600) - 340, H = small ? 420 : Math.max(480, screen.height - 210), P = small ? 130 : 210
   const lines = useMemo(() => {
     const grid = Array.from({ length: NY + 1 }, (_, j) => Array.from({ length: NX + 1 }, (_, i) => height(i / NX, j / NY)))
-    return Array.from({ length: 15 }, (_, k) => ({ level: 200 + k * 40, d: contour(grid, 200 + k * 40, W, H) }))
+    return contours(grid, W, H)
   }, [W, H])
   const legs = points.slice(1).map((p, i) => Math.hypot(p.x - points[i].x, (p.y - points[i].y) * .68) * KM), total = legs.reduce((a, b) => a + b, 0)
   const place = km => { let i = 0; while (i < legs.length - 1 && km > legs[i]) km -= legs[i++]; const a = points[i], b = points[i + 1] ?? a, t = legs[i] ? Math.min(1, km / legs[i]) : 0; return a && { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }

@@ -35,7 +35,11 @@ priv struct Chain { first: u32 = NONE, last: u32 = NONE }
 priv struct Ground { at: Box, paint: Paint, alpha: f32 = 1.0 }
 /// Something that was begun and not ended.
 @derive(Copy)
-priv struct Begun { what: u32, part: u32, placed: u32, x: f32, y: f32, tx: f32, ty: f32, by: f32 }
+priv struct Begun {
+    what: u32, part: u32, placed: u32, x: f32, y: f32, tx: f32, ty: f32, by: f32
+    /// All in it is turned by so many degrees around a point of the screen. Only a text is.
+    turn: f32 = 0.0, cx: f32 = 0.0, cy: f32 = 0.0
+}
 
 /// A picture from a file that the shell has given to the toolkit.
 @derive(Copy)
@@ -46,6 +50,9 @@ pub struct Marks {
     icons: Map<u64, u32> = Map.new<u64, u32>()
     priv quads: Vec<Quad> = [], priv words: Vec<Script> = [], priv kids: Vec<Kid> = [], priv parts: Vec<Tile> = []
     priv grounds: Vec<Ground> = []
+    /// What the paints with more to them are, and the last two that were told.
+    priv ramps: Vec<Ramp> = []
+    priv told: [u16; 2] = [0, 0]
     /// Where groups begin in `grounds`, and how much of them shows.
     priv groups: Vec<(u32, f32)> = []
     /// What the open part has that is over its boxes: 2 words, 3 nodes.
@@ -83,15 +90,34 @@ priv fn byte_of(v: f32) -> u32 { (std.num.clamp<f32>(v, 0.0, 1.0) * 255.0 + 0.5)
 priv fn light(v: f32) -> f32 { ui.srgb_u8_to_linear((std.num.clamp<f32>(v, 0.0, 1.0) * 255.0 + 0.5).to_u8()) }
 
 /// The colour of a paint at a point of the box it is over.
-fn Paint.at(p: Paint, b: Box, x: f32, y: f32) -> u32 {
+fn Marks.at(m: Marks, p: Paint, b: Box, x: f32, y: f32) -> u32 {
     if p.stops < 2 { return p.from }
+    if p.more > 0 && m.ramps[p.more.to_u64() - 1].reach > 0.0 {
+        let r = m.ramps[p.more.to_u64() - 1]
+        let (dx, dy) = (((x - b.x) / std.num.max<f32>(b.w, 0.001) - r.x) / r.reach, ((y - b.y) / std.num.max<f32>(b.h, 0.001) - r.y) / r.reach)
+        return r.shade(std.f32.sqrt(dx * dx + dy * dy))
+    }
     let turn = p.angle * 0.017453292
     let (sx, sy) = (std.f32.sin(turn), -std.f32.cos(turn))
     let long = std.num.max<f32>((b.w * sx).abs() + (b.h * sy).abs(), 0.001)
     let t = std.num.clamp<f32>(((x - b.x - b.w / 2.0) * sx + (y - b.y - b.h / 2.0) * sy) / long + 0.5, 0.0, 1.0)
-    if p.stops == 2 { mixed(p.from, p.to, t) } else if t < 0.5 { mixed(p.from, p.via, t * 2.0) } else { mixed(p.via, p.to, t * 2.0 - 1.0) }
+    if p.more > 0 { m.ramps[p.more.to_u64() - 1].shade(t) } else if p.stops == 2 { mixed(p.from, p.to, t) } else if t < 0.5 { mixed(p.from, p.via, t * 2.0) } else { mixed(p.via, p.to, t * 2.0 - 1.0) }
 }
 
+/// Nothing shows through it.
+fn Marks.hides(m: Marks, p: Paint) -> bool {
+    if p.more > 0 { let r = m.ramps[p.more.to_u64() - 1]; for q in 0..r.count.to_u64() { if (r.inks[q] & 255) != 255 { return false } }; return true }
+    p.stops > 0 && (p.from & 255) == 255 && (p.stops < 2 || (p.to & 255) == 255 && (p.stops < 3 || (p.via & 255) == 255))
+}
+/// A number for what a paint looks like.
+fn Marks.look(m: Marks, p: Paint) -> u64 {
+    if p.more == 0 { return 0 }
+    let r = m.ramps[p.more.to_u64() - 1]
+    let key = std.hash.mix64(r.count.to_u64() ^ r.reach.to_bits().to_u64() << 8)
+    for v in [r.x, r.y] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) }
+    for q in 0..r.count.to_u64() { key = std.hash.mix64(key ^ r.inks[q].to_u64() ^ r.at[q].to_bits().to_u64() << 32) }
+    key
+}
 /// What is seen at a point with `t` over all that is there, in the innermost group.
 priv fn Marks.seen(m: Marks, t: Tone, x: f32, y: f32) -> Tone {
     let t = t
@@ -106,7 +132,7 @@ priv fn Marks.seen(m: Marks, t: Tone, x: f32, y: f32) -> Tone {
         }
         if i == 0 { break }
         i -= 1
-        if m.grounds[i].at.has(x, y) { let o = m.grounds[i]; t.on(Tone.of(o.paint.at(o.at, x, y), o.alpha)) }
+        if m.grounds[i].at.has(x, y) { let o = m.grounds[i]; t.on(Tone.of(m.at(o.paint, o.at, x, y), o.alpha)) }
     }
     t
 }
@@ -119,6 +145,7 @@ fn Marks.under(m: Marks, b: Box) -> (vampi_client.shapes.Ink, ui.Rect) {
         let o = m.grounds[i]
         if !o.at.has(x, y) { continue }
         let p = o.paint
+        if p.more > 0 && o.alpha >= 1.0 && m.hides(p) { return (clear_ink(m.part(p, o.at, b)), ui.Rect { x: 0.0, y: 0.0, w: b.w, h: b.h }) }
         if p.stops > 1 && o.alpha >= 1.0 && (p.from & p.to & (if p.stops > 2 { p.via } else { 255 }) & 255) == 255 && o.at.w >= b.w - 1.0 && o.at.h >= b.h - 1.0 {
             return (clear_ink(p), ui.Rect { x: o.at.x - b.x, y: o.at.y - b.y, w: o.at.w, h: o.at.h })
         }
@@ -245,7 +272,7 @@ priv fn Ops.u(mut o: Ops) -> u32 { o.at += 1; o.ops[o.at - 1] }
 priv fn Ops.f(mut o: Ops) -> f32 { std.f32.from_bits(o.u()) }
 priv fn Ops.box(mut o: Ops) -> Box { let x = o.f(); let y = o.f(); let w = o.f(); Box { x, y, w, h: o.f() } }
 priv fn Ops.four(mut o: Ops) -> [f32; 4] { let a = o.f(); let b = o.f(); let c = o.f(); [a, b, c, o.f()] }
-priv fn Ops.paint(mut o: Ops) -> Paint { let stops = o.u().to_u8(); let from = o.u(); let via = o.u(); let to = o.u(); Paint { stops, from, via, to, angle: o.f() } }
+priv fn Ops.paint(mut o: Ops, told: [u16; 2]) -> Paint { let stops = o.u().to_u8(); let from = o.u(); let via = o.u(); let to = o.u(); let more: u16 = if stops > 3 { told[(stops - 4).to_u64()] } else { 0 }; Paint { stops: if more > 0 { 2 } else { stops }, more, from, via, to, angle: o.f() } }
 
 priv fn Begun.place(o: Begun, b: Box) -> Box { if o.by == 1.0 && o.tx == 0.0 && o.ty == 0.0 { b } else { Box { x: b.x * o.by + o.tx, y: b.y * o.by + o.ty, w: b.w * o.by, h: b.h * o.by } } }
 priv fn Begun.round(o: Begun, r: [f32; 4]) -> [f32; 4] { [r[0] * o.by, r[1] * o.by, r[2] * o.by, r[3] * o.by] }
@@ -253,7 +280,7 @@ priv fn alike(r: [f32; 4]) -> bool { r[0] == r[1] && r[1] == r[2] && r[2] == r[3
 
 fn Sheet.make_marks(mut s: Sheet) {
     let m = std.mem.replace(mut s.native, Marks {})
-    m.quads.clear(); m.words.clear(); m.kids.clear(); m.parts.clear(); m.grounds.clear(); m.groups.clear(); m.placed.clear(); m.open.clear()
+    m.quads.clear(); m.words.clear(); m.kids.clear(); m.parts.clear(); m.grounds.clear(); m.groups.clear(); m.placed.clear(); m.open.clear(); m.ramps.clear()
     m.parts.push(Tile {})
     m.open.push(Begun { what: 0, part: 0, placed: 0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, by: 1.0 })
     let pic = std.mem.replace(mut s.pic, Picture {})
@@ -266,10 +293,11 @@ fn Sheet.make_marks(mut s: Sheet) {
         if op == OP_BOX {
             let b = t.place(o.box())
             let r = t.round(o.four())
-            let fill = o.paint()
-            let line = o.paint()
+            let fill = o.paint(m.told)
+            let line = o.paint(m.told)
             let edge = o.four()
             let shade = Shade { x: o.f() * t.by, y: o.f() * t.by, blur: o.f() * t.by, spread: o.f() * t.by, ink: o.u() }
+            if t.turn != 0.0 { if fill.seen() || line.seen() { s.mark_odd(mut m, b, r, fill, line, edge, t) }; continue }
             if fill.stops == 1 && (fill.from & 255) < 255 && b == frosted && b.w > 0.0 { fill.from = (fill.from & 0xFFFFFF00) | (255 - (255 - (fill.from & 255)) * 2 / 5) }
             s.mark_box(mut m, b, r, fill, line, edge, shade)
         } else if op == OP_TEXT {
@@ -277,10 +305,10 @@ fn Sheet.make_marks(mut s: Sheet) {
             let track = o.f() * t.by
             let x = o.f() * t.by + t.tx
             let base = o.f() * t.by + t.ty
-            let ink = o.paint()
+            let ink = o.paint(m.told)
             let over = t.place(o.box())
             let wide = o.f() * t.by
-            s.mark_text(mut m, w, x, base, track, ink, over, wide, o.u())
+            s.mark_text(mut m, w, x, base, track, ink, over, wide, o.u(), t)
         } else if op == OP_CLIP {
             let b = t.place(o.box())
             let r = t.round(o.four())
@@ -310,10 +338,10 @@ fn Sheet.make_marks(mut s: Sheet) {
             let y = o.f() * t.by + t.ty
             let size = o.f() * t.by
             let stroke = o.f()
-            let ink = o.paint()
+            let ink = o.paint(m.told)
             let turn = o.f()
             let b = Box { x, y, w: size, h: size }
-            let c = m.flat(ink.at(b, x + size / 2.0, y + size / 2.0), x + size / 2.0, y + size / 2.0)
+            let c = m.flat(m.at(ink, b, x + size / 2.0, y + size / 2.0), x + size / 2.0, y + size / 2.0)
             if ink.seen() {
                 let key = std.hash.mix64(std.hash.mix64((said.to_u64() << 32) | c.to_u64()) ^ (size.to_bits().to_u64() << 32) ^ (stroke.to_bits().to_u64() << 1) ^ (if turn < 0.0 { 1 } else { 0 }))
                 let number: u32 = 0
@@ -337,6 +365,26 @@ fn Sheet.make_marks(mut s: Sheet) {
             frosted = t.place(o.box())
             o.at += 6
         } else if op == OP_FIELD { o.at += 10 }
+        else if op == OP_BLEND {
+            let slot = o.u().to_u64()
+            let g = Ramp { count: o.u(), reach: o.f(), x: o.f(), y: o.f() }
+            for q in 0..6u64 { g.inks[q] = o.u() }
+            for q in 0..6u64 { g.at[q] = o.f() }
+            m.ramps.push(g)
+            m.told[slot] = m.ramps.len().to_u16()
+        } else if op == OP_TURN {
+            let by = o.f()
+            let x = o.f() * t.by + t.tx
+            let y = o.f() * t.by + t.ty
+            m.start(OP_TURN, t.tx, t.ty, t.by)
+            let at = m.open.len() - 1
+            m.open[at].turn = by; m.open[at].cx = x; m.open[at].cy = y
+        } else if op == OP_INNER {
+            let b = t.place(o.box())
+            let r = t.round(o.four())
+            let shade = Shade { x: o.f() * t.by, y: o.f() * t.by, blur: o.f() * t.by, spread: o.f() * t.by, ink: o.u(), inner: true }
+            if b.w > 0.0 && b.h > 0.0 && (shade.ink & 255) != 0 { s.mark_inner(mut m, b, r, shade) }
+        }
         else if op == OP_STILL { o.at += 5; m.start(OP_STILL, t.tx, t.ty, t.by) }
         else { break }
     }
@@ -356,7 +404,7 @@ priv fn Sheet.mark_box(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Pa
     let soft = shade.blur > 0.0 && (shade.ink >> 8) == 0 && shade.x == 0.0 && shade.spread == 0.0
     let dark: f32 = 0.0
     // It is only around its box, which shows where that lets something through.
-    let hollow = (shade.ink & 255) != 0 && !(fill.stops > 0 && (fill.from & 255) == 255 && (fill.stops < 2 || (fill.to & 255) == 255 && (fill.stops < 3 || (fill.via & 255) == 255)))
+    let hollow = (shade.ink & 255) != 0 && !m.hides(fill)
     if hollow { s.mark_hollow(mut m, b, r, shade, is) }
     else if (shade.ink & 255) != 0 {
         let under = m.seen(Tone.of(shade.ink, 1.0), x, y)
@@ -381,7 +429,7 @@ priv fn Sheet.mark_box(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Pa
         m.make_room(b, 2)
         m.kid(Kid { sort: .Boxed, at: b, round: r, fill: c, line: ring, edge: width, blur: shade.blur, drop: shade.y, dark }, b.wider(if dark > 0.0 { shade.blur * 1.2 + shade.y.abs() } else { 0.0 }))
     } else if c.a > 0.0 || width > 0.0 { m.quad(b, round, c, ring, width) }
-    if odd { s.mark_odd(mut m, b, r, fill, line, edge) }
+    if odd { s.mark_odd(mut m, b, r, fill, line, edge, m.here()) }
     else if line.seen() && !even {
         // Lines on some sides.
         let (t, q, u, l) = (edge[0], edge[1], edge[2], edge[3])
@@ -460,6 +508,43 @@ priv fn Sheet.mark_hollow(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], k: Sh
         if begun { m.stop() }
     }
 }
+/// A shadow inside of a box: more and more of it from its middle to its edge.
+priv fn Sheet.mark_inner(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], k: Shade) {
+    let is = m.seen(Tone {}, b.x + b.w / 2.0, b.y + b.h / 2.0)
+    let behind = m.flat(0x00000001, b.x + b.w / 2.0, b.y + b.h / 2.0)
+    let key = std.hash.mix64(behind.to_u64() | 0x6000000000)
+    for v in [b.w, b.h, r[0], r[1], r[2], r[3], k.x, k.y, k.blur, k.spread, m.share()] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) }
+    key = std.hash.mix64(key ^ k.ink.to_u64())
+    let number = s.shapes.known_drawing(key) ?? NONE
+    if number == NONE {
+        s.shapes.begin(key, b.w + 2.0, b.h + 2.0, (0.0, 0.0), true)
+        s.shapes.as_light()
+        let own = Box { x: 1.0, y: 1.0, ..b }
+        let clip = s.shapes.clip(std.bytes.of_str(round_path(own, r, r, false)).view_of(), vampi_client.shapes.Place {}, 0)
+        for i in 0i32..rings(k) {
+            let (by, c) = m.ring_of(Shade { spread: 0.0, ..k }, is, i)
+            let hole = Box { x: 1.0 + k.x, y: 1.0 + k.y, ..b }.wider(-by - k.spread)
+            let path = "M0 0H${b.w + 2.0}V${b.h + 2.0}H0Z"
+            if hole.w > 0.0 && hole.h > 0.0 {
+                let less = by + k.spread
+                let q = fair([round_in(r[0], less), round_in(r[1], less), round_in(r[2], less), round_in(r[3], less)], hole.w, hole.h)
+                path.push(round_path(hole, q, q, true))
+            }
+            s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: vampi_client.shapes.Ink.of(word_of(c)), closed: true, clip }, std.bytes.of_str(path).view_of(), [])
+        }
+        number = s.shapes.end()
+    }
+    m.kid(Kid { sort: .Drawn, at: b.wider(1.0), number }, b)
+}
+priv fn round_in(r: f32, less: f32) -> f32 { std.num.max<f32>(r - less, 0.0) }
+/// The box around one that is turned around a point.
+fn Box.turned(b: Box, degrees: f32, cx: f32, cy: f32) -> Box {
+    if degrees == 0.0 { return b }
+    let w = vampi_client.shapes.Place.turn(degrees, vampi_client.shapes.Pt { x: cx, y: cy })
+    let m = w.at(vampi_client.shapes.Pt { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 })
+    let (x, y) = ((b.w * w.c.abs() + b.h * w.s.abs()) / 2.0, (b.w * w.s.abs() + b.h * w.c.abs()) / 2.0)
+    Box { x: m.x - x, y: m.y - y, w: x * 2.0, h: y * 2.0 }
+}
 priv fn Box.around(a: Box, b: Box) -> bool { a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h }
 priv fn rings(k: Shade) -> i32 { if k.blur > 0.0 { std.num.clamp<f32>(k.blur / 0.8, 6.0, 16.0).to_i32() } else { 1 } }
 /// How far ring `i` reaches beyond the box, and what it adds.
@@ -482,32 +567,41 @@ priv fn round_path(b: Box, rx: [f32; 4], ry: [f32; 4], back: bool) -> str {
 }
 /// A gradient, or a line that is not the same all around: these become shapes, made once for each look.
 priv fn less(v: f32, by: f32) -> f32 { std.num.max<f32>(v - by, 0.0) }
-priv fn Sheet.mark_odd(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4]) {
+priv fn Sheet.mark_odd(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4], t: Begun) {
     let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
+    // As it stands on the screen when it is turned.
+    let all = b.turned(t.turn, t.cx, t.cy)
     let behind = m.flat(0x00000001, x, y)
     let share = m.share()
     let key = std.hash.mix64(behind.to_u64() ^ (share.to_bits().to_u64() << 32))
     for v in [b.w, b.h, r[0], r[1], r[2], r[3], edge[0], edge[1], edge[2], edge[3], fill.angle, line.angle] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) }
     for v in [fill.stops.to_u32(), fill.from, fill.via, fill.to, line.stops.to_u32(), line.from, line.via, line.to] { key = std.hash.mix64(key ^ v.to_u64()) }
+    if fill.more > 0 || line.more > 0 { key = std.hash.mix64(key ^ m.look(fill)); key = std.hash.mix64(key ^ m.look(line)) }
+    if t.turn != 0.0 { for v in [t.turn, t.cx - b.x, t.cy - b.y] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) } }
     let number = s.shapes.known_drawing(key) ?? NONE
     if number == NONE {
         s.shapes.on_ground(behind)
         // With room around for its soft edge, so that it may be cut there and become a picture.
-        s.shapes.begin(key, b.w + 2.0, b.h + 2.0, (0.0, 0.0), true)
-        let own = Box { x: 1.0, y: 1.0, ..b }
-        if fill.seen() { s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(fill), closed: true }, std.bytes.of_str(round_path(own, r, r, false)).view_of(), []) }
+        s.shapes.begin(key, all.w + 2.0, all.h + 2.0, (0.0, 0.0), true)
+        let (dx, dy) = (1.0 - all.x, 1.0 - all.y)
+        let own = Box { x: b.x + dx, y: b.y + dy, ..b }
+        let place = if t.turn == 0.0 { vampi_client.shapes.Place {} } else { vampi_client.shapes.Place.turn(t.turn, vampi_client.shapes.Pt { x: t.cx + dx, y: t.cy + dy }) }
+        if fill.seen() { let ink = s.ink_on(m, fill); s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: ink, closed: true, place }, std.bytes.of_str(round_path(own, r, r, false)).view_of(), []) }
         if line.seen() {
             let (t, q, u, l) = (edge[0], edge[1], edge[2], edge[3])
-            let hole = Box { x: 1.0 + l, y: 1.0 + t, w: b.w - l - q, h: b.h - t - u }
+            let hole = Box { x: own.x + l, y: own.y + t, w: b.w - l - q, h: b.h - t - u }
             let d = round_path(own, r, r, false)
             if hole.w > 0.0 && hole.h > 0.0 { d.push(round_path(hole, [less(r[0], l), less(r[1], q), less(r[2], q), less(r[3], l)], [less(r[0], t), less(r[1], t), less(r[2], u), less(r[3], u)], true)) }
-            s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(line), closed: true }, std.bytes.of_str(d).view_of(), [])
+            let ink = s.ink_on(m, line)
+            s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: ink, closed: true, place }, std.bytes.of_str(d).view_of(), [])
         }
         number = s.shapes.end()
-        s.shapes.stand_on(number, vampi_client.shapes.Ink.of(behind), ui.Rect { x: 1.0, y: 1.0, w: b.w, h: b.h }, share)
+        s.shapes.stand_on(number, vampi_client.shapes.Ink.of(behind), ui.Rect { x: 1.0, y: 1.0, w: all.w, h: all.h }, share)
     }
-    m.kid(Kid { sort: .Drawn, at: b.wider(1.0), number }, b)
+    m.kid(Kid { sort: .Drawn, at: all.wider(1.0), number }, all)
 }
+/// A paint for the drawing that was begun.
+fn Sheet.ink_on(mut s: Sheet, m: Marks, p: Paint) -> vampi_client.shapes.Ink { if p.more > 0 { vampi_client.shapes.Ink { straight: true, ..s.shapes.ramp(m.ramps[p.more.to_u64() - 1], p.angle) } } else { clear_ink(p) } }
 /// For [[shapes]], which mix colours for the ground they are told.
 fn clear_ink(p: Paint) -> vampi_client.shapes.Ink {
     // A colour that cannot be seen takes that of its neighbour.
@@ -517,22 +611,22 @@ fn clear_ink(p: Paint) -> vampi_client.shapes.Ink {
         if (p.to & 255) == 0 { p.to = (if p.stops > 2 { p.via } else { p.from }) & 0xFFFFFF00 }
         if p.stops > 2 && (p.via & 255) == 0 { p.via = p.from & 0xFFFFFF00 }
     }
-    vampi_client.shapes.Ink { stops: p.stops, from: p.from, via: p.via, to: p.to, angle: p.angle }
+    vampi_client.shapes.Ink { stops: p.stops, straight: true, from: p.from, via: p.via, to: p.to, angle: p.angle }
 }
 
-priv fn Sheet.mark_text(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, track: f32, ink: Paint, over: Box, wide: f32, marks: u32) {
+priv fn Sheet.mark_text(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, track: f32, ink: Paint, over: Box, wide: f32, marks: u32, t: Begun) {
     m.need(w.face)
     let f = vampi_client.font_ink(w.face)
     // A word is centred in a box by how far its font reaches up and down.
     let px = w.size * s.scale
     let mid = base - (if s.whole_fonts { (std.f32.ceil(f.up * px - 0.01) - std.f32.ceil(f.down * px - 0.01)) / s.scale } else { (f.up - f.down) * w.size }) / 2.0
     let at = Box { x, y: base - f.up * w.size, w: wide, h: (f.up + f.down) * w.size }
-    let c = m.flat(ink.at(over, x + wide / 2.0, base - w.size * 0.35), x + wide / 2.0, base - w.size * 0.35)
+    let c = m.flat(m.at(ink, over, x + wide / 2.0, base - w.size * 0.35), x + wide / 2.0, base - w.size * 0.35)
     let tone = ui.Color.from_rgb(c >> 8, 1.0)
     let thick = std.num.max<f32>(1.0, std.f32.floor(w.size / 10.0 * s.scale) / s.scale)
-    if (marks & 1) != 0 { m.quad(Box { x, y: s.even(base + std.num.max<f32>(1.0, std.f32.ceil(thick / 2.0))), w: wide, h: thick }, 0.0, tone, ui.Color.clear(), 0.0) }
+    if (marks & 1) != 0 { s.mark_rule(mut m, Box { x, y: s.even(base + std.num.max<f32>(1.0, std.f32.ceil(thick / 2.0))), w: wide, h: thick }, c, t) }
     let apart = track != 0.0 || ink.stops > 1
-    let large = s.mark_large(mut m, w, x, base, track, ink, over, wide)
+    let large = s.mark_large(mut m, w, x, base, track, ink, over, wide, t)
     let said = if apart && !large { std.bytes.of_str(s.type.said[w.said.to_u64()]) } else { [] }
     let text = said.view_of()
     if large {} else if apart && vampi_client.font_has(w.face, text) && vampi_client.FontRule.of(w.face) is .Some(rule) {
@@ -547,14 +641,19 @@ priv fn Sheet.mark_text(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32
             let own = rule.step(0, c) * w.size
             if c > 32 {
                 let left = pen + step - own
-                let own_ink = if ink.stops > 1 { let mx = left + own / 2.0; let my = base - w.size * 0.35; let k = m.flat(ink.at(over, mx, my), mx, my); ui.Color.from_rgb(k >> 8, 1.0) } else { tone }
+                let own_ink = if ink.stops > 1 { let mx = left + own / 2.0; let my = base - w.size * 0.35; let k = m.flat(m.at(ink, over, mx, my), mx, my); ui.Color.from_rgb(k >> 8, 1.0) } else { tone }
                 m.word(Script { from: from.to_u32(), to: i.to_u32(), x: left, mid, ink: own_ink, ..w }, Box { x: left, w: own, ..at })
             }
             pen += step + track
             before = c
         }
     } else { m.word(Script { x, mid, ink: tone, ..w }, at) }
-    if (marks & 2) != 0 { m.quad(Box { x, y: s.even(base - f.up * w.size / 3.0 - thick / 2.0), w: wide, h: thick }, 0.0, tone, ui.Color.clear(), 0.0) }
+    if (marks & 2) != 0 { s.mark_rule(mut m, Box { x, y: s.even(base - f.up * w.size / 3.0 - thick / 2.0), w: wide, h: thick }, c, t) }
+}
+/// A line under words or through them.
+priv fn Sheet.mark_rule(mut s: Sheet, mut m: Marks, b: Box, c: u32, t: Begun) {
+    let none: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if t.turn != 0.0 { s.mark_odd(mut m, b, none, Paint.solid(c), Paint {}, none, t) } else { m.quad(b, 0.0, ui.Color.from_rgb(c >> 8, 1.0), ui.Color.clear(), 0.0) }
 }
 /// Asks for the file of a face, once.
 fn Marks.ask_font(mut m: Marks, face: u8) { for f in m.fonts { if f == face { return } }; m.fonts.push(face) }

@@ -69,6 +69,16 @@ test "records come from outside, and a refused change is taken back" {
     assert !seen(mut w).contains("text \"new\"")
 }
 
+test "a key is held until it comes up, and all of them when the window is left" {
+    let w = begun("export default function P() { const [k, setK] = useState('none'); useKey('a', () => setK('down'), () => setK('up')); return <Text>{'key ' + k}</Text> }")?
+    assert seen(mut w).contains("key none")
+    assert !w.released("a")?
+    assert w.pressed("a")? && seen(mut w).contains("key down")
+    assert w.released("a")? && seen(mut w).contains("key up")
+    assert w.pressed("a")? && seen(mut w).contains("key down")
+    assert w.released("")? && seen(mut w).contains("key up") && !w.released("")?
+}
+
 test "timers say when they are due" {
     let w = begun("export default function P() { const [n, setN] = useState(0); useInterval(() => setN(x => x + 1), 500); return <Text>{'n is ' + n}</Text> }")?
     seen(mut w)
@@ -158,6 +168,56 @@ test "patterns over long texts are stopped" {
         "const s = 'a b '.repeat(50000); for (;;) s.split(/ /)",
         "const s = 'a b '.repeat(50000); for (;;) [...s.matchAll(/a/g)]",
     ])? == ""
+}
+
+test "comparing long texts costs steps" {
+    // Without a price for the texts these are a few hundred steps and give an answer.
+    for how in ["includes(a)", "indexOf(a)", "lastIndexOf(a)"] {
+        assert stopped(["const a = 'x'.repeat(100000), l = Array.from({ length: 5 }, (_, i) => a.slice(1) + i); let n = 0; for (let i = 0; i < 60; i++) n += +l.$how; return n"])? == ""
+    }
+}
+
+test "a page that calls itself without end is stopped before the stack is full" {
+    // WebAssembly has a stack of 1 MiB: at 53 levels of the worst of these it was full, and the client with it.
+    for code in [
+        "const f = () => { d++; [0].map(f) }; f()",
+        "const f = (...r) => { d++; f(...r) }; f(1)",
+        "const f = () => { d++; return String({ toString: f }) }; f()",
+        "const f = () => { d++; return { get a() { return f() } }.a }; f()",
+        "const f = () => { d++; [2, 1].sort(f) }; f()",
+        "const f = () => { d++; 'a'.replace(/a/, f) }; f()",
+        "const f = function* () { d++; yield* f() }; [...f()]",
+        "class A { constructor() { d++; new B() } } class B extends A { constructor(...a) { super(...a) } } new B()",
+    ] {
+        assert hostile("let d = 0; try { $code } catch (e) { return d > 10 && d < 48 ? 'in time' : d } return 'never'")?.contains("got in time")
+    }
+}
+
+test "boxes in boxes without end are stopped before the stack is full" {
+    assert hostile("return 1")?.contains("got 1")
+    for deep in ["500", "3000"] {
+        let w = begun("export default function P() { let x = <Text>in</Text>; for (let i = 0; i < $deep; i++) x = <Row>{x}</Row>; return x }")?
+        let out = seen(mut w)
+        assert out.contains("too deeply") == (deep == "3000")
+    }
+}
+
+test "a page that is stopped deep inside leaves the next one its room" {
+    let deep = "let x = <Text>in</Text>; for (let i = 0; i < 400; i++) x = <Row>{x}</Row>; return x"
+    let w = begun("function Loop() { for (;;) {} } export default function P() { const [on, setOn] = useState(true); if (on) return <Col><Button onPress={() => setOn(false)}>go</Button>{app.params.no}</Col>; let x = <Loop />; for (let i = 0; i < 400; i++) x = <Row>{x}</Row>; return x }")?
+    w.allow(200_000u64, 1_000_000u64)
+    let _ = seen(mut w)
+    assert pressed(mut w, "go").contains("takes too long")
+    w.put("apps/deep", stage.compile("apps/deep", "export default function D() { $deep }")?)
+    w.open("apps/deep", "{}", false)?
+    assert !seen(mut w).contains("trouble")
+}
+
+test "the first draw has a limit of its own" {
+    let w = begun("export default function P() { for (;;) {} }")?
+    assert seen(mut w).contains("The page takes too long")
+    let spent = w.page.spent()
+    assert spent > 14_000_000u64 && spent < 16_000_000u64
 }
 
 test "long work on lists is stopped" {

@@ -201,11 +201,23 @@ pub fn Sheet.font_came(mut s: Sheet, face: u8, move file: Vec<u8>) {
 }
 fn Sheet.has_outlines(s: Sheet, face: u8) -> bool { for o in s.outlines { if o.face == face { return true } }; false }
 
-/// A label of a drawing as a path when it is large, or nothing when it is not or its font is not here.
-fn Sheet.large_label(s: Sheet, k: vampi_client.shapes.Shape, text: [u8]) -> Vec<u8> {
+/// A label of a drawing as a path when it is large, turned or cut off, or blank when it is not or its font is not here.
+/// Nothing when what it is in cuts all of it off.
+fn Sheet.large_label(mut s: Sheet, k: vampi_client.shapes.Shape, text: [u8]) -> Option<Vec<u8>> {
     let d: Vec<u8> = []
-    if s.web || k.size * s.shapes.unit() * s.scale < LARGE || !vampi_client.font_has(k.face, text) { return d }
-    let .Some(rule) = vampi_client.FontRule.of(k.face) else { return d }
+    if s.web { return .Some(move d) }
+    let place = if k.turn == 0.0 { k.place } else { k.place.with(vampi_client.shapes.Place.turn(k.turn, if k.pinned { k.pivot } else { vampi_client.shapes.Pt { x: k.n[0], y: k.n[1] } })) }
+    let odd = !place.even()
+    if k.clip != 0 {
+        let (w, base) = (vampi_client.font_w(k.face, text, k.size), k.n[1] + k.drop())
+        let x = k.n[0] - (if k.anchor == 1 { w / 2.0 } else if k.anchor == 2 { w } else { 0.0 })
+        let shows = s.shapes.shows(k.clip, place, x, base - k.size * 0.72, x + w, base)
+        if shows == .None { return .None }
+        if shows == .Part { odd = true }
+    }
+    if !odd && k.size * s.shapes.unit() * s.scale < LARGE || !vampi_client.font_has(k.face, text) { return .Some(move d) }
+    if odd && !s.has_outlines(k.face) { s.native.ask_font(k.face); return .Some(move d) }
+    let .Some(rule) = vampi_client.FontRule.of(k.face) else { return .Some(move d) }
     for o in s.outlines {
         if o.face != k.face { continue }
         let wide = vampi_client.font_w(k.face, text, k.size)
@@ -221,37 +233,46 @@ fn Sheet.large_label(s: Sheet, k: vampi_client.shapes.Shape, text: [u8]) -> Vec<
             pen += step
         }
     }
-    d
+    .Some(move d)
 }
 
-/// Draws a word that is large as shapes. False when it is not, or its font is not here.
-fn Sheet.mark_large(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, track: f32, ink: Paint, over: Box, wide: f32) -> bool {
-    if w.size * s.scale < LARGE { return false }
+/// Draws a word that is large or turned as shapes. False when it is neither, or its font is not here.
+fn Sheet.mark_large(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, track: f32, ink: Paint, over: Box, wide: f32, t: Begun) -> bool {
+    let turns = t.turn != 0.0
+    if w.size * s.scale < LARGE && !turns { return false }
     let found = NONE
     for i in 0..s.outlines.len() { if s.outlines[i].face == w.face { found = i.to_u32() } }
     let .Some(rule) = vampi_client.FontRule.of(w.face) else { return false }
     let said = std.bytes.of_str(s.type.said[w.said.to_u64()])
     let text = said.view_of()
     if !vampi_client.font_has(w.face, text) { return false }
-    if found == NONE { m.ask_font(w.face); return false }
+    // The toolkit cannot turn words, so these show when the font is here.
+    if found == NONE { m.ask_font(w.face); return turns }
     // The baseline is on a whole pixel, as it is for other words.
-    let base = s.even(base)
+    let base = if turns { base } else { s.even(base) }
     let side = w.size * 0.3
     let top = std.f32.floor((base - w.size * 1.25) * s.scale) / s.scale
     let left = std.f32.floor((x - side) * s.scale) / s.scale
     let b = Box { x: left, y: top, w: std.f32.ceil((wide + side * 2.0) * s.scale + 1.0) / s.scale, h: std.f32.ceil(w.size * 1.7 * s.scale) / s.scale }
-    let at = Box { x, y: base - w.size, w: wide, h: w.size * 1.3 }
+    // Where it is before it is turned, and after.
+    let flat = b
+    if turns { b = b.turned(t.turn, t.cx, t.cy) }
+    let at = Box { x, y: base - w.size, w: wide, h: w.size * 1.3 }.turned(t.turn, t.cx, t.cy)
     let (under, ground) = m.under(at)
     ground.x += at.x - b.x
     ground.y += at.y - b.y
     let share = m.share()
     let key = std.hash.mix64(key_of(text) ^ (w.face.to_u64() << 32))
-    for v in [w.size, track, x - left, base - top, b.w, share, ink.angle, under.angle] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) }
+    for v in [w.size, track, x - flat.x, base - flat.y, b.w, share, ink.angle, under.angle] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) }
     for v in [ink.stops.to_u32(), ink.from, ink.via, ink.to, under.stops.to_u32(), under.from, under.via, under.to] { key = std.hash.mix64(key ^ v.to_u64()) }
+    if turns { for v in [t.turn, t.cx - b.x, t.cy - b.y, b.h] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) } }
+    let (left, top) = (b.x, b.y)
+    if ink.more > 0 { key = std.hash.mix64(key ^ m.look(ink)) }
     if ink.stops > 1 { for v in [over.x - left, over.y - top, over.w, over.h] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) } }
     let number = s.shapes.known_drawing(key) ?? NONE
     if number == NONE {
         s.shapes.begin(key, b.w, b.h, (0.0, 0.0), true)
+        let place = if turns { vampi_client.shapes.Place.turn(t.turn, vampi_client.shapes.Pt { x: t.cx - left, y: t.cy - top }) } else { vampi_client.shapes.Place {} }
         let pen = x - left
         let before: u32 = 0
         let i: u64 = 0
@@ -266,7 +287,7 @@ fn Sheet.mark_large(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, tr
             pen += step + track
             let d: Vec<u8> = []
             s.outlines[found.to_u64()].write(g, way, 0, mut d)
-            if d.len() > 0 { s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(ink.part(seen, s.outlines[found.to_u64()].box_of(g, way))), closed: true }, d.view_of(), []) }
+            if d.len() > 0 { s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(m.part(ink, seen, s.outlines[found.to_u64()].box_of(g, way))), closed: true, place }, d.view_of(), []) }
         }
         number = s.shapes.end()
     }
@@ -275,11 +296,11 @@ fn Sheet.mark_large(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, tr
     true
 }
 /// What a gradient over `all` is in a part of it.
-priv fn Paint.part(p: Paint, all: Box, b: Box) -> Paint {
+fn Marks.part(m: Marks, p: Paint, all: Box, b: Box) -> Paint {
     if p.stops < 2 { return p }
     let turn = p.angle * 0.017453292
     let (sx, sy) = (std.f32.sin(turn), -std.f32.cos(turn))
     let half = ((b.w * sx).abs() + (b.h * sy).abs()) / 2.0
     let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
-    Paint { stops: 3, from: p.at(all, x - sx * half, y - sy * half), via: p.at(all, x, y), to: p.at(all, x + sx * half, y + sy * half), angle: p.angle }
+    Paint { stops: 3, from: m.at(p, all, x - sx * half, y - sy * half), via: m.at(p, all, x, y), to: m.at(p, all, x + sx * half, y + sy * half), angle: p.angle }
 }

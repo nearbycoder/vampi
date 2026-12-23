@@ -1,14 +1,14 @@
 /// Everything on screen is a module: `kit/…` parts, `styles/…`, `screens/…`, `pages/<id>` of the person, shared `parts/…`
-/// and `apps/<id>` of the library. Those that ship come from the [[Shelf]] and are not stored, so they follow new versions
+/// and in the website's demo `apps/<id>` of its catalog. Those that ship come from the [[Shelf]] and are not stored, so they follow new versions
 /// of Vampi. One that was changed here is a record of the kind `kit`, `styles`, `screens`, `parts` or `pages` with the
-/// `hash` of its source. A page kept from the library is a record without one: it names its `app`, and has a source of
+/// `hash` of its source. A page that was kept from an app is a record without one: it names its `app`, and has a source of
 /// its own once somebody changes it.
 namespace coven
 
 /// A module as it is now. `meta` is what it says about itself, with the `imports` it has. `ours` when it was changed here.
 pub struct Mod { path: str, hash: str, meta: std.json.Value, ours: bool }
 
-priv const SHIPPED: [str; 5] = ["home", "library", "styles", "settings", "chat"]
+priv const SHIPPED: [str; 4] = ["home", "styles", "settings", "chat"]
 /// Kinds whose records are modules.
 priv const CODE: [str; 5] = ["kit", "styles", "screens", "parts", "pages"]
 priv const SOURCE_BYTES: u64 = 200_000
@@ -106,7 +106,7 @@ priv fn safety(kind: str) -> bool needs { crypt.Crypt } fails { crypt.Broken } {
 /// Refuses a path nobody may write.
 priv fn check_path(path: str) fails { Refused } {
     let (kind, id) = split_path(path)
-    if kind == "apps" { fail Refused { why: "the library itself is not changed. Keep the app first: `write` with path `pages/$id` and `from` `$path`, then edit that" } }
+    if kind == "apps" { fail Refused { why: "`$path` itself is not changed. `write` with path `pages/$id` and `from` `$path`, then edit that" } }
     if !is_code(kind) { fail Refused { why: "`$path` is no path of a module. Those are pages/ID, parts/ID, styles/ID, screens/ID and kit/ID" } }
     if !crypt.is_name(id) || id != id.lower() { fail Refused { why: "`$id` cannot be a name: small letters, digits and dashes" } }
 }
@@ -117,7 +117,7 @@ priv fn told(faults: Vec<Fault>) -> str {
 }
 
 /// The screens a style or a part of the kit is tried with, because everyone sees them.
-priv const MAIN: [str; 4] = ["screens/home", "screens/library", "screens/settings", "screens/chat"]
+priv const MAIN: [str; 4] = ["screens/home", "screens/styles", "screens/settings", "screens/chat"]
 /// How many pages a change of a part is tried with. Those opened last come first.
 priv const USERS: u64 = 6
 
@@ -290,10 +290,10 @@ priv fn drafts() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { cry
 
 // --- Pages ---
 
-/// Makes a page of a library app and gives its id. `instead` is a page whose place it takes.
+/// Makes a page of an app of the pack and gives its id: the website's demo does. `instead` is a page whose place it takes.
 priv fn keep_app(app: str, instead: str) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     let path = if app.starts_with("apps/") { app.clone() } else { "apps/$app" }
-    let it = Shelf.item(path) ?? fail Refused { why: "there is no app `$app` in the library" }
+    let it = Shelf.item(path) ?? fail Refused { why: "there is no app `$app` here" }
     let id = split_path(path).1
     let o = std.json.object()
     o.push("app", text(it.path))
@@ -307,7 +307,7 @@ priv fn keep_app(app: str, instead: str) -> str needs { crypt.Crypt, Shelf, std.
         crypt.patch("pages", instead, one("hidden", flag(true)), by("you"))?
     }
     crypt.patch("pages", id, o.finish(), by("you"))?
-    // What was tried out in the library is the page's from here on: both use the same records.
+    // What was tried out before is the page's from here on: both use the same records.
     id
 }
 
@@ -382,14 +382,14 @@ priv fn pages() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { cryp
     let opened: Map<str, i64> = Map.new()
     for o in crypt.all("opens")? { opened.insert(veins.str_at(o, "id"), int_at(o, "at_ms")) }
     let out: Vec<std.json.Value> = []
-    let place: i64 = -5
+    let place: i64 = -4
     for id in SHIPPED {
         if module("screens/$id")? is .Some(m) { out.push(page_row(id, m, empty(), opened.lookup(id) ?? 0, place)?) }
         place += 1
     }
     for p in crypt.all("pages")? {
         let id = veins.str_at(p, "id")
-        // A library app that is gone leaves the page without code, which its row says.
+        // An app that is gone leaves the page without code, which its row says.
         let m = module("pages/$id")? ?? Mod { path: "pages/$id", hash: "", meta: empty(), ours: false }
         out.push(page_row(id, m, p, opened.lookup(id) ?? 0, int_at(p, "order"))?)
     }
@@ -415,42 +415,9 @@ priv fn page_row(id: str, m: Mod, p: std.json.Value, opened: i64, order: i64) ->
     if opened > 0 { o.push("opened_ms", num(opened)) }
     if own { for v in crypt.versions("pages", id, 1)? { o.push("changed_ms", num(v.at_ms)) } }
     if veins.str_at(p, "app").len() > 0 { o.push("app", veins.at(p, "app")) }
-    let broken = if m.hash.len() == 0 { "The app it was made from is no longer in the library" } else { fault_of(m.path, m.hash)? }
+    let broken = if m.hash.len() == 0 { "The app it was made from is no longer here" } else { fault_of(m.path, m.hash)? }
     if broken.len() > 0 { o.push("broken", text(broken)) }
     o.finish()
-}
-
-/// Which page was made from which app of the library, by the app's path.
-pub fn kept_apps() -> Map<str, str> needs { crypt.Crypt } fails { crypt.Broken } {
-    let out: Map<str, str> = Map.new()
-    for p in crypt.all("pages")? { if veins.str_at(p, "app").len() > 0 { out.insert(veins.str_at(p, "app"), veins.str_at(p, "id")) } }
-    out
-}
-
-/// A row of the kind `library`.
-priv fn app_row(it: Item, kept: Map<str, str>) -> std.json.Value {
-    let meta = std.json.Value.parse(it.meta) ?? empty()
-    let o = std.json.object()
-    o.push("id", text(split_path(it.path).1))
-    o.push("path", text(it.path))
-    for f in ["title", "icon", "about"] { o.push(f, veins.at(meta, f)) }
-    o.push("topic", text(it.topic))
-    for f in ["dark", "look"] { if has(meta, f) { o.push(f, veins.at(meta, f)) } }
-    if kept.lookup(it.path) is .Some(page) { o.push("kept", text(page)) }
-    o.finish()
-}
-
-priv fn topics() -> Vec<std.json.Value> needs { Shelf } {
-    let out: Vec<std.json.Value> = []
-    for t in Shelf.topics() {
-        let o = std.json.object()
-        o.push("id", text(t.0))
-        o.push("title", text(sentence(spaced(t.0))))
-        o.push("count", std.json.Value.from_u64(t.1))
-        out.push(o.finish())
-    }
-    out.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering => veins.str_at(a, "title").cmp(veins.str_at(b, "title")) })
-    out
 }
 
 /// The kind `styles`.

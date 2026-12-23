@@ -19,6 +19,12 @@ export function ago(ms) {
   if (days === 1) return 'Yesterday'
   return days < 7 ? DAYS[new Date(ms).getDay()] : date(ms)
 }
+// What stands after a title on the same line. On a phone it is left out where only a letter or two of it would show; `taken`: what else is on the line.
+export function beside(s, title, more, taken = 100) {
+  if (!more || !screen.narrow) return more ?? ''
+  const wide = ['mono', 'type', 'pixel', 'terminal'].includes(s.fonts.body) ? 0.62 : 0.54
+  return screen.width - taken - String(title).length * s.sizes.md * wide < Math.min(more.length, 12) * s.sizes.sm * wide ? '' : more
+}
 export const thousands = n => String(n).replace(/\B(?=(\d{3})+$)/g, ',')
 export const count = (n, one, many = one + 's') => `${thousands(n)} ${n === 1 ? one : many}`
 // `screens/home`, `pages/home` and `home` are the same page.

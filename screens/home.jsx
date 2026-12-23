@@ -1,9 +1,10 @@
-import { ago, count } from 'kit/words'
-import { AppCard, Picture, library } from 'screens/library'
+import { ago } from 'kit/words'
+import { PasteButton, SITE } from 'screens/paste'
+import { Picture } from 'screens/pictures'
 import { Question } from 'screens/questions'
 import { ChatState } from 'screens/shell'
 
-// Where a day starts: ask for anything, see what waits and what works, go on with a page or a chat, or take one from the library.
+// Where a day starts: ask for anything, see what waits and what works, go on with a page or a chat.
 export const page = { title: 'Home', icon: 'home', about: 'Ask for anything, or go on where you were' }
 const T = 1798018860000, MIN = 60000, DAY = 864e5
 export const samples = {
@@ -27,16 +28,15 @@ export const samples = {
   asks: [{ id: 'a1', chat: 'c2', kind: 'allow', status: 'pending', title: 'Send a message to #launch in Slack', service: 'Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'no', name: 'Do not allow' }], at_ms: T - 6 * MIN }],
   automations: [{ id: 't1', title: 'Pull requests from GitHub', status: 'failing', why: 'GitHub refused the key. Sign in again.', at_ms: T - 30 * MIN }],
   agents: [{ id: 'claude', name: 'Claude Code', status: 'ready', account: 'in' }, { id: 'codex', name: 'Codex', status: 'ready', account: 'in' }],
-  library,
 }
 
 // ---- asking
 
 const IDEAS = [
-  ['git-pull-request', 'My open pull requests, live', 'Build a live page of my open pull requests: title, repository, review state and checks, with the ones that wait on me first.'],
+  ['git-pull-request', 'My open pull requests', 'Build a live page of my open pull requests: title, repository, review state and checks, with the ones that wait on me first.'],
   ['calendar', 'A calendar for a launch', 'Make a launch calendar: dated milestones grouped by week, each with an owner and a status, and a form to add one.'],
-  ['chart', 'A page for weekly numbers', 'Make a weekly metrics page. I enter sign-ups, active users and revenue once a week, and it charts each of them over time.'],
-  ['receipt', 'Invoices, with what is late', 'Make a page for invoices: client, amount, due date and state, with what is late on top and a total of what is owed.'],
+  ['chart', 'Weekly numbers', 'Make a weekly metrics page. I enter sign-ups, active users and revenue once a week, and it charts each of them over time.'],
+  ['receipt', 'Invoices that are late', 'Make a page for invoices: client, amount, due date and state, with what is late on top and a total of what is owed.'],
 ]
 
 export function AskBox({ words, onChange, onSend }) {
@@ -46,15 +46,16 @@ export function AskBox({ words, onChange, onSend }) {
       <Entry w="fill" lines={phone ? 3 : 2} focus={!phone} size={phone ? 16 : 'lg'} pad={[16, 18, 4, 18]} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={onChange} onEnter={onSend} />
       <Row w="fill" gap={8} pad={[4, 10, 10, 18]}>
         <Row grow>{!phone && <Text size="sm" color="muted" lines={1}>Enter sends, shift and enter starts a line</Text>}</Row>
+        <PasteButton kind="quiet" />
         <Button kind="primary" iconEnd="arrow-up" off={!words.trim()} onPress={onSend}>Ask</Button>
       </Row>
     </Col>
   )
 }
 
-export function Ideas({ onPick }) {
+export function Ideas({ onPick, w }) {
   return (
-    <Grid minCol={230} gap={8}>
+    <Grid w="fill" cols={w >= 860 ? 4 : w >= 440 ? 2 : 1} gap={8}>
       {IDEAS.map(([icon, title, words]) => (
         <Row key={title} h={42} gap={10} pad={[14, 0]} radius="control" border="line" borderW={useStyle().line} hover={{ bg: 'raised' }} label={title} onPress={() => onPick(words)}>
           <Icon name={icon} size={16} color="muted" /><Text size="sm" lines={1}>{title}</Text>
@@ -147,17 +148,34 @@ export function RecentChats({ chats }) {
   )
 }
 
-export function FromLibrary({ w }) {
-  const apps = useRecords('library'), phone = screen.narrow, cols = phone ? 2 : Math.max(3, Math.min(5, Math.floor(w / 210))), gap = phone ? 14 : 20, each = Math.floor((w - gap * (cols - 1)) / cols)
-  if (!apps.length) return null
-  // Others every day, the same all day.
-  const from = [...today()].reduce((n, c) => n * 31 + c.charCodeAt(0), 7) % apps.length, shown = Array.from({ length: Math.min(cols, apps.length) }, (_, i) => apps[(from + i * 7) % apps.length])
+const BEGIN = [
+  ['clipboard', 'Paste a page or a style', 'Copied on the website, or in another Vampi', () => app.do('paste')],
+  ['external', 'Find some on the website', 'A thousand small apps and forty styles, to copy', () => app.link(SITE)],
+  ['palette', 'Choose how it looks', 'Dark, light, or in your own words', () => app.open('styles')],
+  ['plug', 'Connect a service', 'So that pages show your real work', () => app.open('settings', { section: 'integrations' })],
+]
+// Ways to begin that need no words.
+export function Beginnings({ w }) {
+  const s = useStyle(), one = w < 440
   return (
-    <HomeSection title="From the library" action={<More onPress={() => app.open('library')}>{`All ${count(apps.length, 'app')}`}</More>}>
-      <Row w="fill" gap={gap} align="start">{shown.map((a, i) => <AppCard key={i} app={a} w={each} view={phone ? [390, 340] : [960, 640]} onPress={() => app.open('library', { q: a?.title })} />)}</Row>
-    </HomeSection>
+    <Grid w="fill" cols={w >= 860 ? 4 : one ? 1 : 2} gap={one ? 8 : 12}>
+      {BEGIN.map(([icon, title, about, run]) => (
+        <Row key={title} h={one ? 66 : 118} gap={one ? 14 : 0} pad={one ? [14, 16] : 16} radius="card" bg="surface" border="line" borderW={s.line} hover={{ border: 'muted' }} align={one ? 'center' : 'start'} label={title} onPress={run}>
+          {one && <Icon name={icon} size={18} color="muted" />}
+          <Col grow h={one ? undefined : 'fill'} gap={2}>
+            {!one && <Icon name={icon} size={18} color="muted" />}
+            {!one && <Space h={18} />}
+            <Text size="sm" weight={s.weights.title} lines={1}>{title}</Text>
+            <Text size="sm" color="muted" lines={one ? 1 : 2}>{about}</Text>
+          </Col>
+        </Row>
+      ))}
+    </Grid>
   )
 }
+
+// What stands on Home before there are pages: things to ask for, and other ways to begin. `onPick` gets the words.
+export function Start({ onPick, w }) { return <Col w="fill" gap={screen.narrow ? 14 : 16}>{onPick && <Ideas onPick={onPick} w={w} />}<Beginnings w={w} /></Col> }
 
 // What Home knows and does, for a style that draws one of its own.
 export function useHome() {
@@ -184,15 +202,15 @@ export default function Home() {
         <Col w="fill" gap={phone ? 14 : 18}>
           <Text size={phone ? 24 : 'title'} font="title" weight={s.weights.title} leading={1.15}>What do you want to make?</Text>
           {able ? <AskBox words={words} onChange={setWords} onSend={send} /> : <SetUp agents={agents} />}
-          {able && pages.length < 3 && <Ideas onPick={setWords} />}
+          {able && pages.length < 3 && <Ideas onPick={setWords} w={w} />}
         </Col>
-        {split ? (
+        {pages.length < 3 && <Beginnings w={w} />}
+        {split ? (pages.length > 0 || now_ || recent) && (
           <Row w="fill" gap={48} align="start">
             <Col w={left}>{pages.length > 0 && <RecentPages pages={pages} w={left} />}</Col>
             <Col w={side} gap={36}>{now_}{recent}</Col>
           </Row>
         ) : <>{now_}{pages.length > 0 && <RecentPages pages={pages} w={w} />}{recent}</>}
-        <FromLibrary w={w} />
       </Col>
     </Col>
   )

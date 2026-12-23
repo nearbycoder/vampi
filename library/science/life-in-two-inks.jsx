@@ -7,7 +7,7 @@ export const samples = { './prints': [
   { name: 'Acorn', rows: ['1.o', '3.o', '2o2.3o'] }] }
 
 // The world is a ring of 80 by 80 cells. A cell is the number y * 80 + x; `live` lists those alive.
-const N = 80, wrap = v => ((v % N) + N) % N
+const N = 80, ALL = N * N, wrap = v => ((v % N) + N) % N
 const unpack = rows => {
   const cells = rows.map(r => [...r.matchAll(/(\d*)([.o])/g)].flatMap(m => Array(Number(m[1] || 1)).fill(m[2]))), wide = Math.max(...cells.map(r => r.length))
   return cells.flatMap((r, y) => r.map((c, x) => c === 'o' ? wrap(40 - (rows.length >> 1) + y) * N + wrap(40 - (wide >> 1) + x) : -1)).filter(v => v >= 0)
@@ -20,8 +20,8 @@ const pack = live => {
 function next(live) {
   const near = new Map(), on = new Set(live), out = []
   for (const c of live) {
-    const x = c % N, y = (c - x) / N
-    for (let j = -1; j < 2; j++) for (let i = -1; i < 2; i++) if (i || j) { const k = wrap(y + j) * N + wrap(x + i); near.set(k, (near.get(k) ?? 0) + 1) }
+    const x = c % N, y = c - x, l = x ? x - 1 : N - 1, r = x < N - 1 ? x + 1 : 0, up = y ? y - N : ALL - N, down = y < ALL - N ? y + N : 0
+    for (const k of [up + l, up + x, up + r, y + l, y + r, down + l, down + x, down + r]) near.set(k, (near.get(k) ?? 0) + 1)
   }
   for (const [k, v] of near) if (v === 3 || (v === 2 && on.has(k))) out.push(k)
   return out

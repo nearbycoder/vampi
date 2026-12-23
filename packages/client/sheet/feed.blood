@@ -7,18 +7,18 @@ namespace vampi_client.sheet
 
 pub fn hook_of(node: u32, e: stage.Event) -> i32 { (node * 8 + event_no(e)).to_i32() }
 pub fn hook_node(hook: i32) -> u32 { hook.to_u32() / 8 }
-pub fn hook_event(hook: i32) -> stage.Event { match hook.to_u32() % 8 { 0 => .Press, 1 => .Drag, 2 => .Hover, 3 => .Change, 4 => .Enter, 5 => .Close, _ => .Size } }
-priv fn event_no(e: stage.Event) -> u32 { match e { .Press => 0, .Drag => 1, .Hover => 2, .Change => 3, .Enter => 4, .Close => 5, .Size => 6 } }
+pub fn hook_event(hook: i32) -> stage.Event { match hook.to_u32() % 8 { 0 => .Press, 1 => .Drag, 2 => .Hover, 3 => .Change, 4 => .Enter, 5 => .Close, 6 => .Size, _ => .Wheel } }
+priv fn event_no(e: stage.Event) -> u32 { match e { .Press => 0, .Drag => 1, .Hover => 2, .Change => 3, .Enter => 4, .Close => 5, .Size => 6, .Wheel => 7 } }
 
 priv fn hook_in(id: u32, on: u32, e: stage.Event) -> i32 { if (on & stage.event_bit(e)) != 0 { hook_of(id, e) } else { -1 } }
 priv fn hooks_of(id: u32, on: u32) -> Hooks {
     if on == 0 { return Hooks {} }
-    Hooks { press: hook_in(id, on, .Press), drag: hook_in(id, on, .Drag), hover: hook_in(id, on, .Hover), change: hook_in(id, on, .Change), enter: hook_in(id, on, .Enter), close: hook_in(id, on, .Close), size: hook_in(id, on, .Size) }
+    Hooks { press: hook_in(id, on, .Press), drag: hook_in(id, on, .Drag), hover: hook_in(id, on, .Hover), change: hook_in(id, on, .Change), enter: hook_in(id, on, .Enter), close: hook_in(id, on, .Close), size: hook_in(id, on, .Size), wheel: hook_in(id, on, .Wheel) }
 }
 
 /// What has to be begun anew for a new tree, in the room there is.
 pub fn Tree.begin(mut t: Tree) {
-    t.nodes.clear(); t.bytes.clear(); t.points.clear(); t.tracks.clear()
+    t.nodes.clear(); t.bytes.clear(); t.points.clear(); t.tracks.clear(); t.ramps.clear()
     t.skins.clear(); t.skins.push(Skin {})
     t.up = NONE
     t.pages.clear()
@@ -32,7 +32,7 @@ pub fn Tree.take(mut t: Tree, w: stage.World) {
     for i in 0..page.props.len() {
         let v: view stage.Value = page.props[i].value
         match page.props[i].name {
-            .Bg => t.bg = on_white(paint_of(v)), .Color => t.ink = paint_of(v), .Accent => t.accent = paint_of(v).from
+            .Bg => t.bg = on_white(t.paint_of(v)), .Color => t.ink = t.paint_of(v), .Accent => t.accent = t.paint_of(v).from
             .Font => t.font = font_of(word_of_value(v).view_of()), .Size => t.size = num_of(v), _ => {}
         }
     }
@@ -55,10 +55,11 @@ priv fn Tree.keep_word(mut t: Tree, v: stage.Value) -> Words {
         .Word(w) => t.keep_str(w), .Num(x) => t.keep_str("$x"), .Flag(b) => t.keep_str(if b { "true" } else { "false" }), _ => Words {}
     }
 }
-priv fn paint_of(v: stage.Value) -> Paint {
+priv fn Tree.paint_of(mut t: Tree, v: stage.Value) -> Paint {
     match v {
         .Ink(c) => Paint.solid(c)
         .Blend(b) => { let p = Paint { stops: 2, from: b.from, to: b.to, angle: b.angle.to_f32() }; if b.via is .Some(c) { p.via = c; p.stops = 3 }; p }
+        .Ramp(g) => { let r = Ramp { reach: std.num.max<f32>(g.round, 0.0), x: g.x, y: g.y }; for q in 0..g.stops.len() { r.put(g.stops[q].ink, g.stops[q].at) }; t.ramp(r, g.angle) }
         .Word(w) => if colour(std.bytes.of_str(w).view_of()) is .Some(c) { Paint.solid(c) } else { Paint {} }
         _ => Paint {}
     }
@@ -97,15 +98,15 @@ priv fn place_of_value(v: stage.Value) -> Place {
 priv fn is_word(v: stage.Value, word: str) -> bool { if v is .Word(w) { w == word } else { false } }
 
 /// Puts what belongs to a skin in `k`, or says that `name` does not.
-priv fn skin_from(mut k: Skin, name: stage.Name, v: stage.Value) -> bool {
+priv fn Tree.skin_from(mut t: Tree, mut k: Skin, name: stage.Name, v: stage.Value) -> bool {
     match name {
-        .Bg => { k.bg = paint_of(v); k.has |= HAS_BG }
-        .Color => { k.ink = paint_of(v); k.has |= HAS_INK }
-        .Border => { k.line = paint_of(v); k.has |= HAS_LINE }
+        .Bg => { k.bg = t.paint_of(v); k.has |= HAS_BG }
+        .Color => { k.ink = t.paint_of(v); k.has |= HAS_INK }
+        .Border => { k.line = t.paint_of(v); k.has |= HAS_LINE }
         .Radius => { k.radius = sides_of(v, false); k.has |= HAS_RADIUS }
         .Opacity => { k.opacity = std.num.clamp<f32>(num_of(v), 0.0, 1.0); k.has |= HAS_OPACITY }
         .Shadow => {
-            if v is .Shadow(s) { k.shade = Shade { x: s.x.to_f32(), y: s.y.to_f32(), blur: std.num.max<f32>(s.blur.to_f32(), 0.0), spread: s.spread.to_f32(), ink: s.color } } else { k.shade = Shade {} }
+            if v is .Shadow(s) { k.shade = Shade { x: s.x.to_f32(), y: s.y.to_f32(), blur: std.num.max<f32>(s.blur.to_f32(), 0.0), spread: s.spread.to_f32(), ink: s.color, inner: s.inner } } else { k.shade = Shade {} }
             k.has |= HAS_SHADE
         }
         .Frost => { k.frost = if v is .Flag(b) { if b { 20.0 } else { 0.0 } } else { num_of(v) }; k.has |= HAS_FROST }
@@ -118,7 +119,7 @@ priv fn kind_from(k: stage.Kind) -> Kind {
     match k {
         .Col => .Col, .Row => .Row, .Grid => .Grid, .Stack => .Stack, .Scroll => .Scroll, .List => .List, .Layer => .Layer, .Text => .Text, .Entry => .Entry
         .Icon => .Icon, .Image => .Image, .Draw => .Draw, .Markdown => .Markdown, .Code => .Code, .Space => .Space, .Outlet => .Outlet, .Preview => .Col
-        .Trusted => .Trusted, .Path => .Path, .Circle => .Circle, .Rect => .Rect, .Line => .Line, .Arc => .Arc, .Poly => .Poly, .Label => .Label, .Run => .Run, .Page => .Other
+        .Trusted => .Trusted, .Path => .Path, .Circle => .Circle, .Rect => .Rect, .Line => .Line, .Arc => .Arc, .Poly => .Poly, .Label => .Label, .Group => .Group, .Run => .Run, .Page => .Other
     }
 }
 
@@ -154,7 +155,7 @@ priv fn Tree.take_node(mut t: Tree, w: stage.World, id: u32, run: bool, deep: u3
         }
         if name is .Hover | .Press {
             let k = Skin {}
-            if v is .Look(l) { for p in 0..l.len() { let _ = skin_from(mut k, l[p].name, l[p].value) } }
+            if v is .Look(l) { for p in 0..l.len() { let _ = t.skin_from(mut k, l[p].name, l[p].value) } }
             let ix = t.skins.len().to_u32()
             t.skins.push(k)
             if name is .Hover { n.hover = ix } else { n.press = ix }
@@ -166,14 +167,14 @@ priv fn Tree.take_node(mut t: Tree, w: stage.World, id: u32, run: bool, deep: u3
                     let x: view stage.Value = l[p].value
                     match l[p].name {
                         .H => n.min_h = .Pt(num_of(x)), .Pad => { let s = num_of(x); n.pad = [0.0, s, 0.0, s] }, .Size => n.size = num_of(x)
-                        .Weight => n.weight = num_of(x).to_u32(), .Line => n.edge_w = num_of(x), _ => { let _ = skin_from(mut look, l[p].name, x) }
+                        .Weight => n.weight = num_of(x).to_u32(), .Line => n.edge_w = num_of(x), _ => { let _ = t.skin_from(mut look, l[p].name, x) }
                     }
                 }
                 border = n.edge_w
             }
             continue
         }
-        if skin_from(mut look, name, v) { continue }
+        if t.skin_from(mut look, name, v) { continue }
         if name is .BorderW { border = std.num.max<f32>(num_of(v), 0.0); continue }
         if name is .Borders { let b = word_of_value(v); sides = [holds(b, 't'), holds(b, 'r'), holds(b, 'b'), holds(b, 'l')]; if border < 0.0 { border = 1.0 }; continue }
         t.take_prop(mut n, name, v)
@@ -209,7 +210,7 @@ priv fn Tree.take_prop(mut t: Tree, mut n: Node, name: stage.Name, v: stage.Valu
         .Align => n.align = place_of_value(v), .Justify => n.justify = place_of_value(v)
         .Grow => n.grow = std.num.max<f32>(num_of(v), 0.0)
         .X => { n.x = num_of(v); n.free = true }, .Y => { n.y = num_of(v); n.free = true }
-        .Wrap => n.wrap = yes_of(v), .Clip => { n.clip = yes_of(v); if !n.clip { n.sticks = true } }
+        .Wrap => n.wrap = yes_of(v), .Clip if n.kind is .Group => n.text = t.keep_word(v), .Clip => { n.clip = yes_of(v); if !n.clip { n.sticks = true } }
         .Dir => n.across = is_word(v, "x"), .Stick => n.sticks = is_word(v, "end")
         .Cols => match v {
             .List(l) => { let at = t.tracks.len(); for q in 0..l.len() { t.tracks.push(match dim_of(l[q]) { .Pt(x) => .Pt(x), .Hug => .Hug, _ => .Fill }) }; n.tracks = Words { at: at.to_u32(), len: l.len().to_u32() } }
@@ -227,10 +228,12 @@ priv fn Tree.take_prop(mut t: Tree, mut n: Node, name: stage.Name, v: stage.Valu
         .Enter => n.enter = if v is .Word(w) { match w { "fade" => .Fade, "rise" => .Rise, "slide" => .Slide, "pop" => .Pop, _ => .None } } else { .None }
         // Pictures
         .Name => n.icon = t.keep_word(v)
-        .Stroke => if n.kind is .Icon { n.stroke_w = num_of(v) } else { n.stroke = paint_of(v) }
-        .StrokeW => n.stroke_w = std.num.max<f32>(num_of(v), 0.0), .Fill => n.fill = paint_of(v), .D | .Text => n.text = t.keep_word(v)
+        .Stroke => if n.kind is .Icon { n.stroke_w = num_of(v) } else { n.stroke = t.paint_of(v) }
+        .StrokeW => n.stroke_w = std.num.max<f32>(num_of(v), 0.0), .Fill => n.fill = t.paint_of(v), .D | .Text => n.text = t.keep_word(v)
         .Cap => n.cap = if is_word(v, "butt") { 1 } else if is_word(v, "square") { 2 } else { 0 }
-        .Dash => n.dash = t.take_dash(v), .Points => n.points = t.take_points(v), .Closed => n.closed = yes_of(v)
+        .Dash => n.dash = t.take_dash(v), .Points => { let w = t.take_points(v); n.points = t.in_twos(w) }, .Closed => n.closed = yes_of(v), .Evenodd => n.odd = yes_of(v)
+        .Turn => if v is .List(_) { let q = sides_of(v, false); n.turn = q[0]; n.turn_at = .Some((q[1], q[2])) } else { n.turn = num_of(v) }
+        .To => if v is .Word(w) { n.goal = goal_of(std.bytes.of_str(w).view_of()) }, .Goal => if v is .List(_) { n.goal_way = t.take_points(v) } else { n.goal_pt = num_of(v) }
         .Anchor => n.anchor = place_of_value(v), .Base => n.base = place_of_value(v)
         .View => { let q = sides_of(v, false); n.view_w = q[0]; n.view_h = q[1] }
         .Kept => n.still = (t.world << 20) | (num_of(v).to_u32() & 0xF_FFFF)
@@ -262,7 +265,6 @@ priv fn Tree.take_points(mut t: Tree, v: stage.Value) -> Words {
             _ => t.points.push(num_of(l[q]))
         }
     }
-    if (t.points.len() - at) % 2 == 1 { t.points.push(0.0) }
     Words { at: at.to_u32(), len: (t.points.len() - at).to_u32() }
 }
 

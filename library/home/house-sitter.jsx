@@ -56,7 +56,7 @@ export default function HouseSitter() {
           {form.type === 'trip' && <><Row w="fill"><Button onPress={() => set({ from: today() })}>Leaving today</Button><Space /><Text>from {name(form.from)}</Text></Row><Row w="fill"><Text grow>Days away</Text><Stepper value={form.days} min={1} max={60} onChange={days => set({ days })} /></Row></>}
           {form.type === 'job' && <><Field label="What" value={form.what} onChange={what => set({ what })} /><Field label="How" lines={3} value={form.how} onChange={how => set({ how })} /><Field label="Where" value={form.room} onChange={room => set({ room })} />
             <Row w="fill"><Text grow>At</Text><Stepper value={form.at} min={0} max={23} onChange={at => set({ at })} /></Row><Row w="fill"><Text grow>Every how many days</Text><Stepper value={form.every} min={1} max={14} onChange={every => set({ every })} /></Row></>}
-          {form.type === 'fact' && <><Field label="What" value={form.name} onChange={v => set({ name: v })} /><Field label="The answer" value={form.value} onChange={value => set({ value })} /><Row w="fill"><Text grow>Keep it covered</Text><Switch value={form.hide} label="Keep it covered" onChange={hide => set({ hide })} /></Row></>}
+          {form.type === 'fact' && <><Field label="What" value={form.name} onChange={v => set({ name: v })} /><Field label="The answer" value={form.value} onChange={value => set({ value })} /><Row w="fill"><Text grow>Keep it covered</Text><Switch checked={form.hide} label="Keep it covered" onChange={hide => set({ hide })} /></Row></>}
         </Dialog>
       )}
     </Col>

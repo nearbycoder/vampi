@@ -21,7 +21,7 @@ function Thing({ t, w, h, faded }) {
       {t.shape === 'box' && <><Rect x={m - half} y={y} w={half * 2} h={tall} r={2} fill={c} /><Rect x={m - half} y={y} w={half * 2} h={tall * 0.14} fill="#00000022" /><Rect x={m - half} y={y + tall * 0.7} w={half * 2 * f} h={5} fill={ink} /><Path d={`M${m} ${y + tall * 0.28}v${tall * 0.24}M${m - tall * 0.12} ${y + tall * 0.4}h${tall * 0.24}`} stroke={ink} strokeW={6} cap="butt" /></>}
       {t.shape === 'tube' && <><Rect x={m - half * 0.8} y={h - tall * 0.16} w={half * 1.6} h={tall * 0.16} r={2} fill="#f7f3e8" /><Path d={`M${m - half * 0.9} ${y}h${half * 1.8}l${half * 0.1} ${tall * 0.84}h${-half * 2}z`} fill={c} /><Rect x={m - half * 0.9} y={y} w={half * 1.8} h={7} fill="#00000033" /><Rect x={m - 4} y={y + tall * 0.2} w={8} h={tall * 0.45 * f} fill={light ? '#c94f4f' : '#ffffff'} /></>}
       {t.shape === 'dropper' && <><Path d={`M${m - 5} ${y + tall * 0.3}L${m - 3} ${y}h6l2 ${tall * 0.3}z`} fill="#f7f3e8" /><Rect x={m - half} y={y + tall * 0.3} w={half * 2} h={tall * 0.7} r={7} fill={c} />{paper}</>}
-      {s !== 'fine' && <><Circle cx={m + half - 2} cy={y + 8} r={10} fill={s === 'past' ? '#d8402a' : 'accent'} stroke="bg" strokeW={2} /><Label x={m + half - 2} y={y + 8} anchor="center" base="middle" size={13} weight={700} color="#ffffff">!</Label></>}
+      {s !== 'fine' && <><Circle cx={m + half - 2} cy={y + 8} r={10} fill={s === 'past' ? '#d8402a' : 'accent'} stroke="bg" strokeW={2} /><Label x={m + half - 2} y={y + 8} anchor="center" base="middle" size={13} weight={700} color={s === 'past' ? '#ffffff' : 'onAccent'}>!</Label></>}
     </Draw>
   )
 }

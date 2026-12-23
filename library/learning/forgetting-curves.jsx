@@ -50,7 +50,7 @@ export default function ForgettingCurves() {
         }}
       </Draw>
       <Grid minCol={screen.narrow ? 330 : 200} gap={screen.narrow ? 4 : 12}>
-        <Input value={name} onChange={setName} onEnter={add} placeholder={topics.length < 12 ? 'Learned something today?' : 'Twelve is enough for one chart'} end={<Icon name="plus" label="Add it" onPress={add} />} />
+        <Input value={name} onChange={setName} onEnter={add} placeholder={topics.length < 12 ? 'What did you learn?' : 'Twelve is enough for one chart'} end={<Icon name="plus" label="Add it" onPress={add} />} />
         {list.map(k => { const d = dueIn(k), r = left(k), on = k.id === t?.id; return <Row key={k.id} w="fill" gap={12} pad={[12, 10]} radius={10} bg={on ? 'raised' : undefined} onPress={() => setPick(k.id)}>
           <Col w={4} h={34} radius={2} bg={INK[k.ink % 6]} />
           <Col grow gap={0}><Text lines={1} weight={600}>{k.name}</Text><Text size="sm" color={d <= 0 ? 'warn' : 'muted'}>{Math.round(r * 100)}%, {d <= 0 ? 'go back now' : when(d)}</Text></Col>

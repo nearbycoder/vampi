@@ -24,8 +24,8 @@ priv struct Fake {
 }
 priv const WALL: f64 = 1_790_000_000_000.0
 
-priv fn fake() -> Result<Fake, stage.Trouble> {
-    let c = Core.new(Device { seed: 77, name: "Test", from: "http://home.test:1897", fields: true }, 1000.0, WALL)?
+priv fn fake(seat: str = "") -> Result<Fake, stage.Trouble> {
+    let c = Core.new(Device { seed: 77, name: "Test", from: "http://home.test:1897", fields: true, seat: seat.clone() }, 1000.0, WALL)?
     c.size(1000.0, 700.0, 1.0, [0.0, 0.0, 0.0, 0.0])
     .Ok(Fake { core: move c })
 }
@@ -695,5 +695,84 @@ test "no more pages are kept up to date than a server keeps for a client, and on
         f.core.visit("/apps/a0", f.now)
         f.pass(500.0)
         so(f.words().contains("an app"), f.words())
+    }
+}
+
+test "a finished picture leaves neither code nor state of its page behind, and the page still opens" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([
+            ("pages/held", "export default function Held() { const [n, setN] = useState(41); return <Row w={200} h={40} onPress={() => setN(n + 1)}><Text>{'held ' + n}</Text></Row> }"),
+            ("pages/all", "export default function All() { return <Col><Text>around</Text><Preview page=\"pages/held\" w={200} /></Col> }"),
+        ])}}")
+        let _ = f.posted()
+        f.core.visit("/all", f.now)
+        f.pass(1500.0)
+        let seen = false
+        for n in f.core.sheet.tree.nodes { if n.still != 0 { seen = true } }
+        so(seen, "no picture in ${f.words()}")
+        let kept = f.core.world.keep()?
+        so(!kept.contains("still:"), kept)
+        f.core.visit("/held", f.now)
+        f.pass(300.0)
+        f.press_on("held 41")
+        so(f.words().contains("held 42"), f.words())
+    }
+}
+
+test "a preview of a page that is not here yet has its picture as soon as the page has come" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/all", "export default function All() { return <Col><Text>around</Text><Preview page=\"pages/late\" w={200} /></Col> }")])}}")
+        let _ = f.posted()
+        f.core.visit("/all", f.now)
+        f.pass(1500.0)
+        let posts = f.posted()
+        so(posts.contains("pages/late"), posts)
+        for n in f.core.sheet.tree.nodes { assert n.still == 0 }
+        f.news("{${modules_of([("pages/late", "export default function Late() { return <Text>late</Text> }")])}}")
+        f.pass(1500.0)
+        let seen = false
+        for n in f.core.sheet.tree.nodes { if n.still != 0 { seen = true } }
+        so(seen, "no picture in ${f.words()}")
+    }
+}
+
+test "a second window is a client of its own, and leaves the name of the first as it is" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.pass(2000.0)
+        let homes = f.kept.lookup("homes") ?? ""
+        let g = fake("second00")?
+        g.kept = f.kept.clone()
+        g.core.start("")
+        g.meet()
+        // The address of the first, and the name in it eight letters longer.
+        let end = f.url.find("&width") ?? 0
+        so(g.url.starts_with("${f.url[0..end]}second00&width"), "${f.url} ${g.url}")
+        g.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        g.pass(3000.0)
+        so((g.kept.lookup("homes") ?? "") == homes, g.kept.lookup("homes") ?? "")
+        let posts = g.posted()
+        so(!posts.contains("\"client\"") || posts.contains("second00\""), posts)
+    }
+}
+
+test "opened at the page the server has open anyway, it shows that page" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.pass(2000.0)
+        // With nothing kept but where the server is, as in a new tab.
+        let g = fake("second00")?
+        g.kept.insert("homes", f.kept.lookup("homes") ?? "")
+        g.core.start("/home")
+        g.meet()
+        g.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        g.news("{\"done\":0,\"app\":{\"page\":{\"id\":\"home\",\"path\":\"screens/home\",\"params\":{}},\"back\":0,\"style\":\"styles/night\",\"look\":null},${modules_of([("screens/shell", FRAME), ("screens/home", HOME)])}}")
+        g.pass(500.0)
+        so(g.words().contains("frame home"), g.words())
+        g.news("{\"done\":1}")
+        g.pass(500.0)
+        so(g.words().contains("frame home"), g.words())
     }
 }

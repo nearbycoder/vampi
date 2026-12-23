@@ -1,7 +1,7 @@
 // A low screen of four tones. Every edge is a hard step, places are slots along the foot, and Vampi speaks in boxes.
-import { useHome, SetUp } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
-import { Picture } from 'screens/library'
+import { useHome, SetUp, Start } from 'screens/home'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
+import { Picture } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -31,9 +31,9 @@ function Box({ children, bg = 'surface', edge = 'line', w = 'fill', foot, inner,
 // Squares set like a chessboard: the tone between two tones.
 const dither = (w, h, q = P) => Array.from({ length: Math.ceil(h / q) }, (_, j) => Array.from({ length: Math.ceil(w / q / 2) }, (_, i) => `M${(i * 2 + j % 2) * q} ${j * q}h${q}v${q}h${-q}z`).join('')).join('')
 // Signs of eight by eight squares, one for each kind of thing.
-const SIGNS = { home: '183c7effff7e6666', library: 'eeeeee00eeeeee00', chat: '7effffff7e302010', styles: 'f0f0f0f00f0f0f0f', settings: '5aff7ec3c37eff5a', search: '3c4242423c060300', undo: '10307efe33030e7c', edit: '060f1e3c78f0e080', alert: '183c24667e66ffff', file: '787c7e427e427e7e',
+const SIGNS = { home: '183c7effff7e6666', grid: 'eeeeee00eeeeee00', chat: '7effffff7e302010', styles: 'f0f0f0f00f0f0f0f', settings: '5aff7ec3c37eff5a', search: '3c4242423c060300', undo: '10307efe33030e7c', edit: '060f1e3c78f0e080', alert: '183c24667e66ffff', file: '787c7e427e427e7e',
   board: 'dbdbdbdbd8d8c0c0', merge: 'e7e74242427ee0e0', music: '3f3f21212167e7e6', receipt: '7e7e427e467e7e5a', book: '66ffdbdbdbdbff18', calendar: '24ffff81b581adff', chart: '03031b1bdbdb00ff', clock: '3c7eefefe3ff7e3c', check: '0003078edcf87020', users: '3c3c3c187effffff', target: '3c4299bdbd99423c', leaf: '0f3f7e7e7cb84080', coins: '187ed87e1b1b7e18', mail: 'ffc3e7bd9981ff00', flame: '10183c3c7e7e7e3c', sun: '995a3cffff3c5a99', flag: 'c0fefffffec0c0c0', box: '7effff00ffe7ffff', mountain: '00081c1e3e7fffff', food: 'a6a6aee646464646' }
-const SAME = { grid: 'library', layers: 'library', palette: 'styles', pen: 'edit', 'git-pull-request': 'merge', 'git-merge': 'merge', 'git-branch': 'merge', columns: 'board', table: 'board', timer: 'clock', hourglass: 'clock', drop: 'flame', sprout: 'leaf', package: 'box', utensils: 'food', newspaper: 'receipt', activity: 'chart', wallet: 'coins', dollar: 'coins', user: 'users' }
+const SAME = { layers: 'grid', palette: 'styles', pen: 'edit', 'git-pull-request': 'merge', 'git-merge': 'merge', 'git-branch': 'merge', columns: 'board', table: 'board', timer: 'clock', hourglass: 'clock', drop: 'flame', sprout: 'leaf', package: 'box', utensils: 'food', newspaper: 'receipt', activity: 'chart', wallet: 'coins', dollar: 'coins', user: 'users' }
 const bits = id => (SIGNS[id] ?? SIGNS[SAME[id]] ?? SIGNS.file).match(/../g).map(x => parseInt(x, 16))
 function Sprite({ id, size = 24, color = 'text' }) { const q = size / 8; return <Draw w={size} h={size}><Path d={bits(id).map((row, y) => Array.from({ length: 8 }, (_, x) => row >> (7 - x) & 1 ? `M${x * q} ${y * q}h${q}v${q}h${-q}z` : '').join('')).join('') || 'M0 0'} fill={color} /></Draw> }
 
@@ -66,9 +66,10 @@ export function SettingGroup({ title, about, action, children, plain }) {
 
 // ---- the frame: a dark strip of slots along the foot, one for every place
 
-const Slot = ({ sign, title, on, mark, w = 104, onPress }) => <Col w={w} h={70} align="center" justify="center" gap={5} bg={on ? PALE : MID} border={on ? WARM : INK} borderW={P} hover={on ? undefined : { bg: INK }} label={title} tip={title} onPress={onPress}><Stack w={34} h={26} align="center"><Sprite id={sign} size={24} color={on ? INK : PALE} />{mark && <Col x={30} y={0} w={8} h={8} bg={WARM} />}</Stack><Text size={17} leading={1} lines={1} color={on ? INK : PALE} maxW={w - 14}>{title}</Text></Col>
+const Slot = ({ sign, title, on, mark, w = 104, onPress }) => <Col w={w} h={70} align="center" justify="center" gap={5} bg={on ? PALE : MID} border={on ? WARM : INK} borderW={P} hover={on ? undefined : { bg: INK }} label={title} tip={title} onPress={onPress}><Stack w={34} h={26} align="center"><Sprite id={sign} size={24} color={on ? INK : PALE} />{mark && <Col x={30} y={0} w={8} h={8} bg={WARM} />}</Stack><Text size="xs" leading={1} lines={1} color={on ? INK : PALE} maxW={w - 14}>{title}</Text></Col>
 const Say = ({ children, label, on, onPress }) => <Row h={36} pad={[12, 0]} bg={on ? WARM : undefined} color={on ? INK : PALE} hover={{ bg: WARM, color: INK }} label={label} onPress={onPress}><Text size={20} lines={1}>{children}</Text></Row>
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the slots` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, dock = frame.docked ? Math.min(400, Math.round(W * 0.34)) : 0, w = W - dock, n = pages.length + 5, each = Math.max(92, Math.min(150, Math.floor((W - 32 - n * 4) / n))), go = (id, title, mark, sign = id) => <Slot key={id} w={each} sign={sign} title={title} mark={mark} on={frame.at === id} onPress={() => frame.go(id, {})} />
   return (
     <Col w="fill" h="fill" gap={0}>
@@ -82,14 +83,14 @@ export function WideFrame({ frame }) {
       <OfflineBar /><PageTrouble page={frame.at} />
       <Row w="fill" h="fill" gap={0} align="stretch"><Outlet w={w} h="fill" />{dock > 0 && <Col w={dock} h="fill" gap={0} border={INK} borderW={P} borders="l"><Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} /></Col>}</Row>
       <TryBar />{frame.bar && <Col w="fill" pad={[0, 8, 8, 8]}><PageBar frame={frame} onClose={() => frame.setBar(false)} /></Col>}
-      {!frame.slim && <Scroll dir="x" w="fill" h={86} gap={4} pad={8} align="center" bg={INK}>{go('home', 'Home')}{go('library', 'Library')}{go('chat', 'Chats', waits)}<Col w={P} h={70} bg={WARM} />{pages.map(p => go(p.id, p.title, p.broken, p.icon))}<Col w={P} h={70} bg={WARM} />{go('styles', 'Styles')}{go('settings', 'Settings')}</Scroll>}
+      {!frame.slim && <Scroll dir="x" w="fill" h={86} gap={4} pad={8} align="center" bg={INK}>{go('home', 'Home')}{go('chat', 'Chats', waits)}<Col w={P} h={70} bg={WARM} />{pages.map(p => go(p.id, p.title, p.broken, p.icon))}<Col w={P} h={70} bg={WARM} />{go('styles', 'Styles')}{go('settings', 'Settings')}</Scroll>}
     </Col>
   )
 }
 export function PhoneTop({ frame }) { return <Row w="fill" h={52} pad={[0, 2, 0, 14]} bg={INK}><Stack grow><Row h={48} gap={8} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Big size={13} lines={1} color={PALE}>{frame.title}</Big><Icon name="chevron-down" size={14} stroke={3} color={WARM} /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack><Stack w={48} h={48} align="center" justify="center" label="Search" onPress={() => frame.setOver('search')}><Sprite id="search" size={24} color={PALE} /></Stack></Row> }
 export function PhoneTabs({ frame }) {
   const { waits, busy } = usePlaces(), at = frame.browse ? 'browse' : frame.at, w = Math.floor((screen.width - 28) / 4)
-  return <Row w="fill" h={84} gap={4} pad={8} bg={INK}><Slot w={w} sign="home" title="Home" on={at === 'home'} onPress={() => frame.go('home')} /><Slot w={w} sign="library" title="Pages" on={at === 'browse'} onPress={() => frame.setBrowse(!frame.browse)} /><Slot w={w} sign="edit" title="Change" onPress={() => { frame.setBrowse(false); frame.setBar(true) }} /><Slot w={w} sign="chat" title={waits ? 'Needs you' : busy ? 'Working' : 'Chat'} mark={waits || busy} on={at === 'chat'} onPress={() => frame.go('chat', {})} /></Row>
+  return <Row w="fill" h={84} gap={4} pad={8} bg={INK}><Slot w={w} sign="home" title="Home" on={at === 'home'} onPress={() => frame.go('home')} /><Slot w={w} sign="grid" title="Pages" on={at === 'browse'} onPress={() => frame.setBrowse(!frame.browse)} /><Slot w={w} sign="edit" title="Change" onPress={() => { frame.setBrowse(false); frame.setBar(true) }} /><Slot w={w} sign="chat" title={waits ? 'Needs you' : busy ? 'Working' : 'Chat'} mark={waits || busy} on={at === 'chat'} onPress={() => frame.go('chat', {})} /></Row>
 }
 export function BrowseTile({ title, onPress }) { return <Box bg="raised" label={title} onPress={onPress}><Row w="fill" h={48} gap={12} pad={[12, 0]}><Sprite id={title.toLowerCase()} size={24} /><Text>{title}</Text></Row></Box> }
 export function BrowseRow({ page, on, onPress }) { return <Row w="fill" minH={58} gap={14} pad={[8, 0]} bg={on ? 'raised' : undefined} border="line" borderW={2} borders="b" label={page.title} onPress={onPress}><Sprite id={page.icon} size={24} /><Col grow gap={0}><Text lines={1}>{page.title}</Text>{page.about && <Text size="xs" lines={1}>{page.about}</Text>}</Col>{page.broken && <Sprite id="alert" size={16} />}</Row> }
@@ -114,6 +115,7 @@ export function Home() {
           {(asks.length > 0 || trouble.length > 0) && <Col grow={3} minW={280} gap={12}>{asks[0] && <Card><Row gap={10}><Sprite id="alert" size={24} color="accent" /><Big size={12}>{asks.length === 1 ? 'A question' : `${asks.length} questions`}</Big></Row><Question ask={asks[0]} />{asks.length > 1 && <Row><Button kind="quiet" size="sm" onPress={() => app.open('questions')}>See all of them</Button></Row>}</Card>}{trouble.map(t => line(t.id, 'alert', t.title, t.why, () => app.open('settings', { section: 'automations', item: t.id })))}</Col>}
           {more.length > 0 && <Col grow={2} minW={280}><Section title="Chats" gap={4} action={<Button kind="quiet" size="sm" onPress={() => app.open('chat', { chat: 'new' })}>New</Button>}><Col w="fill" gap={0}>{more.map(c => line(c.id, 'chat', c.title || 'New chat', '', () => app.open('chat', { chat: c.id }), <ChatState chat={c} />))}</Col></Section></Col>}
         </Row>
+        {!pages.length && <Start onPick={able && setWords} w={w} />}
         {pages.length > 0 && <Section title="Pages"><Grid w="fill" cols={cols} gap={gap}>{pages.slice(0, 8).map(p => <Box key={p.id} w={each} bg="raised" label={`Open ${p.title}`} hover={{ opacity: 0.85 }} onPress={() => app.open(p.id)}><Picture of={p} w={each - 8} view={phone ? [390, 280] : [900, 600]} /><Row w="fill" gap={10} pad={[10, 8]}><Sprite id={p.icon} size={24} /><Col grow gap={0}><Text lines={1} leading={1.1}>{p.title}</Text><Text size="xs" lines={1} leading={1.1}>{ago(p.opened_ms)}</Text></Col></Row></Box>)}</Grid></Section>}
       </Col>
     </Col>

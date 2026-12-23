@@ -1,6 +1,6 @@
 // Every thing that is opened stands in a column of its own, to the right of where it was opened from. Columns slide sideways, and are made narrow, wide or put away.
 import { useHome, SetUp } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -17,14 +17,15 @@ export const style = {
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 36, touch: 46, pad: 14 }, card: { bg: 'raised', border: 'raised', pad: 16, shadow: null },
   shadow: { card: null, pop: { y: 14, blur: 40, color: '#15151a40' } }, chart: ['#15151a', '#ef8a62', '#6fa9d6', '#7fb87a', '#b18fd0', '#e0a92e'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const sized = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 // The colours of columns. A page keeps its own wherever it is named.
-const INK = '#15151a', HUES = ['#f7cd4b', '#f29b7b', '#93c6e8', '#a3d39c', '#cdb0e4', '#f3b0c3', '#b9d6cf'], OWN = { home: '#dcdad3', chat: '#93c6e8', library: '#a3d39c', styles: '#cdb0e4', settings: '#c3c7cf', questions: '#f7cd4b' }
-const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const INK = '#15151a', HUES = ['#f7cd4b', '#f29b7b', '#93c6e8', '#a3d39c', '#cdb0e4', '#f3b0c3', '#b9d6cf'], OWN = { home: '#dcdad3', chat: '#93c6e8', styles: '#cdb0e4', settings: '#c3c7cf', questions: '#f7cd4b' }
+const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const hueOf = (id, pages) => { const i = pages.findIndex(p => p.id === id); return OWN[id] ?? HUES[i < 0 ? [...id].reduce((n, c) => n + c.charCodeAt(0), 0) % HUES.length : i % HUES.length] }
 const iconOf = (id, pages) => PLACES.find(p => p[0] === id)?.[1] ?? pages.find(p => p.id === id)?.icon ?? 'file'
 const nameOf = (id, pages) => PLACES.find(p => p[0] === id)?.[2] ?? pages.find(p => p.id === id)?.title ?? id.split('/').pop().replaceAll('-', ' ')
 const STRIP = 92, HEAD = 52
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The columns that are open, in their order. What is opened goes to the right of the one in use, unless it has a column already.
 function useColumns(frame) {
@@ -53,8 +54,8 @@ export function WideFrame({ frame }) {
   const cur = set.find(c => c.id === at), end = cur.x + cur.wide + beside, most = Math.max(0, x - room), off = Math.max(0, Math.min(most, slid ?? (end > room ? end - room : 0)))
   const slide = e => { if (e.phase === 'start') { setHeld(off); return } setSlid((held ?? off) - e.dx); if (e.phase === 'end') setHeld(null) }
   const size = c => e => { if (e.phase === 'start') { setHeld(c.wide); return } t.set(c.id, { w: Math.max(300, Math.min(room, (held ?? c.wide) + e.dx)) }); if (e.phase === 'end') setHeld(null) }
-  useKey('mod+left', () => t.i > 0 && t.show(t.all[t.i - 1])); useKey('mod+right', () => t.i < t.all.length - 1 && t.show(t.all[t.i + 1])); useKey('mod+w', () => t.shut(at))
-  const high = H - (most > 0 ? 14 : 0), body = useRoom(frame, high - HEAD)
+  useCommands(frame, [{ id: 'side', title: frame.slim ? 'Make the first column wide' : 'Make the first column narrow' }, { id: 'left', title: 'The column to the left', icon: 'arrow-left', keys: 'mod+left', run: () => t.i > 0 && t.show(t.all[t.i - 1]) }, { id: 'right', title: 'The column to the right', icon: 'arrow-right', keys: 'mod+right', run: () => t.i < t.all.length - 1 && t.show(t.all[t.i + 1]) }, { id: 'shut', title: 'Close this column', icon: 'close', keys: 'mod+w', run: () => t.shut(at) }])
+  const high = H - (most > 0 ? 14 : 0), body = frame.room(high - HEAD)
   return (
     <Row w="fill" h="fill" gap={0} align="stretch">
       <Index frame={frame} w={side} open={t.all.map(c => c.id)} />
@@ -91,29 +92,29 @@ function Index({ frame, w, open }) {
   const { pages, chats, asks, busy } = usePlaces(), here = useRecord('session', 'this'), slim = w < 100, phone = frame.phone, white = '#ffffff', dim = '#b9b9c4'
   const row = (id, icon, title, go, end) => { const on = frame.at === id, up = open.includes(id); return (
     <Row key={id} w="fill" h={phone ? 48 : 32} gap={11} pad={[slim ? 0 : phone ? 18 : 14, 0]} justify={slim ? 'center' : undefined} bg={on ? hueOf(id, pages) : undefined} hover={on ? undefined : { bg: '#2d2d35' }} label={title} tip={slim ? title : undefined} onPress={go}>
-      <Icon name={icon} size={phone ? 19 : 16} color={on ? INK : up ? hueOf(id, pages) : dim} stroke={1.8} />{!slim && <Text size={phone ? 16 : 13} weight={on ? 600 : 500} lines={1} grow color={on ? INK : white}>{title}</Text>}{!slim && end}
+      <Icon name={icon} size={phone ? 19 : 16} color={on ? INK : up ? hueOf(id, pages) : dim} stroke={1.8} />{!slim && <Text size={sized(phone ? 16 : 13)} weight={on ? 600 : 500} lines={1} grow color={on ? INK : white}>{title}</Text>}{!slim && end}
     </Row>
   ) }
-  const head = (title, icon, label, go) => <Row w="fill" h={phone ? 48 : 36} pad={[0, phone ? 6 : 6, 0, phone ? 18 : 14]}><Text font="condensed" size={phone ? 19 : 16} weight={600} grow color={dim}>{title}</Text><Knob icon={icon} label={label} ink={white} onPress={go} /></Row>
+  const head = (title, icon, label, go) => <Row w="fill" h={phone ? 48 : 36} pad={[0, phone ? 6 : 6, 0, phone ? 18 : 14]}><Text font="condensed" size={sized(phone ? 19 : 16)} weight={600} grow color={dim}>{title}</Text><Knob icon={icon} label={label} ink={white} onPress={go} /></Row>
   return (
     <Col w={w} h="fill" gap={0} bg={INK} color={white}>
       <Stack w="fill" color="text"><Row w="fill" h={HEAD} gap={10} pad={[slim ? 0 : phone ? 18 : 14, 0]} justify={slim ? 'center' : undefined} hover={{ bg: '#2d2d35' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={18} color={HUES[0]} />{!slim && <><Text font="condensed" size={23} weight={600} lines={1} color={white}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone={HUES[1]} size={9} />}</>}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
-      {asks > 0 && <Row w="fill" h={phone ? 50 : 38} gap={10} pad={[slim ? 0 : phone ? 18 : 14, 0]} justify={slim ? 'center' : undefined} bg={HUES[0]} label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={17} color={INK} stroke={2} />{!slim && <Text size={phone ? 16 : 13} weight={600} color={INK}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text>}</Row>}
+      {asks > 0 && <Row w="fill" h={phone ? 50 : 38} gap={10} pad={[slim ? 0 : phone ? 18 : 14, 0]} justify={slim ? 'center' : undefined} bg={HUES[0]} label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={17} color={INK} stroke={2} />{!slim && <Text size={sized(phone ? 16 : 13)} weight={600} color={INK}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text>}</Row>}
       <Scroll w="fill" h="fill" gap={0} pad={[8, 0]}>
-        {row('search', 'search', 'Search', () => frame.setOver('search'), !phone && <Text size={12} color={frame.at === 'search' ? INK : dim}>{app.mac ? 'Cmd K' : 'Ctrl K'}</Text>)}
+        {row('search', 'search', 'Search', () => frame.setOver('search'), !phone && <Text size="xs" color={frame.at === 'search' ? INK : dim}>{app.mac ? 'Cmd K' : 'Ctrl K'}</Text>)}
         {PLACES.map(([id, icon, title]) => row(id, icon, title, () => frame.go(id, {}), id === 'chat' && busy && <Spinner size={13} color={HUES[2]} />))}
         {slim ? <Space h={12} /> : head('Pages', 'plus', 'New page', () => frame.go('home'))}{pages.map(p => row(p.id, p.icon ?? 'file', p.title, () => frame.go(p.id), p.broken && <Dot tone={HUES[1]} size={8} />))}
-        {!slim && head('Chats', 'plus', 'New chat', frame.newChat)}{!slim && chats.slice(0, phone ? 8 : 14).map(c => <Row key={c.id} w="fill" h={phone ? 46 : 30} gap={8} pad={[phone ? 18 : 14, 0]} hover={{ bg: '#2d2d35' }} label={c.title} onPress={() => frame.openChat(c.id)}><Text size={phone ? 15 : 13} lines={1} grow color="#e4e4ea">{c.title || 'New chat'}</Text>{c.waits ? <Col w={8} h={8} radius={4} bg={HUES[0]} /> : c.status === 'running' ? <Spinner size={12} color={dim} /> : c.unread && <Col w={7} h={7} radius={4} bg={HUES[2]} />}</Row>)}
+        {!slim && head('Chats', 'plus', 'New chat', frame.newChat)}{!slim && chats.slice(0, phone ? 8 : 14).map(c => <Row key={c.id} w="fill" h={phone ? 46 : 30} gap={8} pad={[phone ? 18 : 14, 0]} hover={{ bg: '#2d2d35' }} label={c.title} onPress={() => frame.openChat(c.id)}><Text size={sized(phone ? 15 : 13)} lines={1} grow color="#e4e4ea">{c.title || 'New chat'}</Text>{c.waits ? <Col w={8} h={8} radius={4} bg={HUES[0]} /> : c.status === 'running' ? <Spinner size={12} color={dim} /> : c.unread && <Col w={7} h={7} radius={4} bg={HUES[2]} />}</Row>)}
       </Scroll>
       {slim ? <Col w="fill" align="center" pad={6}><Knob icon="undo" ink={white} label="Undo the last change" onPress={() => app.do('undo')} /><Knob icon="expand" ink={white} label="Make this column wide" onPress={() => frame.fold(false)} /></Col>
-        : <Row w="fill" h={phone ? 54 : 44} gap={2} pad={[phone ? 10 : 8, 0]}><Row h={phone ? 46 : 32} gap={9} pad={[8, 0]} hover={{ bg: '#2d2d35' }} label="Undo the last change" onPress={() => app.do('undo')}><Icon name="undo" size={16} color={dim} /><Text size={phone ? 16 : 13} color={white}>Undo</Text></Row><Space />{!phone && <Knob icon="collapse" ink={white} label="Make this column narrow" onPress={() => frame.fold(true)} />}</Row>}
+        : <Row w="fill" h={phone ? 54 : 44} gap={2} pad={[phone ? 10 : 8, 0]}><Row h={phone ? 46 : 32} gap={9} pad={[8, 0]} hover={{ bg: '#2d2d35' }} label="Undo the last change" onPress={() => app.do('undo')}><Icon name="undo" size={16} color={dim} /><Text size={sized(phone ? 16 : 13)} color={white}>Undo</Text></Row><Space />{!phone && <Knob icon="collapse" ink={white} label="Make this column narrow" onPress={() => frame.fold(true)} />}</Row>}
     </Col>
   )
 }
 
 // On a phone one column fills the screen between the edges of its neighbours. The row of colours at the foot is all that is open.
 export function PhoneFrame({ frame }) {
-  const { pages, waits, asks } = usePlaces(), t = useColumns(frame), W = screen.width, hue = hueOf(frame.at, pages), before = t.all[t.i - 1], after = t.all[t.i + 1], edge = 10, w = W - (before ? edge : 0) - (after ? edge : 0), high = useRoom(frame, screen.height - 56 - 58)
+  const { pages, waits, asks } = usePlaces(), t = useColumns(frame), W = screen.width, hue = hueOf(frame.at, pages), before = t.all[t.i - 1], after = t.all[t.i + 1], edge = 10, w = W - (before ? edge : 0) - (after ? edge : 0), high = frame.room(screen.height - 56 - 58)
   const [slide, setSlide] = useState(0)
   const swipe = e => { if (e.phase !== 'end') { setSlide(e.dx); return } setSlide(0); const to = e.dx > 60 ? before : e.dx < -60 ? after : null; if (to) t.show(to) }
   const side = c => c && <Col w={edge} h="fill" bg={hueOf(c.id, pages)} label={`Go to ${nameOf(c.id, pages)}`} onPress={() => t.show(c)} />
@@ -167,7 +168,7 @@ export function Home() {
     {(working.length > 0 || trouble.length > 0) && part('Going on', null, <>{working.map(c => row(c.id, '#efeff1', <Spinner size={18} color={INK} />, c.title, c.activity || 'Working', '', () => app.open('chat', { chat: c.id })))}{trouble.map(t => row(t.id, HUES[1], 'alert', t.title, t.why, '', () => app.open('settings', { section: 'automations', item: t.id })))}</>)}
     {part('Chats', <Button size="sm" kind="quiet" icon="plus" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button>, <>{chats.slice(0, 6).map(c => <Row key={c.id} w="fill" h={phone ? 48 : 42} gap={12} border="line" borders="b" hover={{ bg: 'raised' }} label={c.title} onPress={() => app.open('chat', { chat: c.id })}><Text grow lines={1} weight={c.unread ? 600 : 400}>{c.title || 'New chat'}</Text><ChatState chat={c} /><Text size="sm" color="muted">{ago(c.at_ms)}</Text></Row>)}{!chats.length && <Text color="muted">No chats yet.</Text>}</>)}
   </>
-  const mine = part('Pages', <Button size="sm" kind="quiet" onPress={() => app.open('library')}>Library</Button>, <>{pages.map(p => row(p.id, hueOf(p.id, order), p.icon ?? 'file', p.title, p.about, W > 460 ? ago(p.opened_ms) : '', () => app.open(p.id)))}{!pages.length && <Text color="muted">Pages you make or keep stand here.</Text>}</>)
+  const mine = part('Pages', <Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button>, <>{pages.map(p => row(p.id, hueOf(p.id, order), p.icon ?? 'file', p.title, p.about, W > 460 ? ago(p.opened_ms) : '', () => app.open(p.id)))}{!pages.length && <Text color="muted">Pages you make or paste stand here.</Text>}</>)
   return (
     <Col w="fill" gap={phone ? 26 : 34} pad={[0, 0, 48, 0]}>
       {able ? <Col w="fill" gap={12} pad={[phone ? 20 : 30, pad]} bg={OWN.home}><Text font="condensed" size={phone ? 32 : 46} weight={600} leading={1} color={INK}>What do you want to make?</Text><Row w="fill" gap={0} align="stretch"><Row grow minH={56} pad={[16, 10]} bg="#ffffff"><Entry grow lines={words.length > 70 ? 3 : 1} focus={!phone} size={16} label="Ask for anything" placeholder={W > 640 ? 'A page, a change to one, an answer, or something to do' : 'A page, a change, an answer'} value={words} onChange={setWords} onEnter={send} /></Row><Stack w={64} minH={56} align="center" justify="center" bg={INK} label="Ask" onPress={send}><Icon name="arrow-right" size={22} color="#ffffff" stroke={2} /></Stack></Row></Col> : <Col w="fill" pad={pad}><SetUp agents={agents} /></Col>}

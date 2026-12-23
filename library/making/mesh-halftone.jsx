@@ -42,7 +42,7 @@ export default function MeshHalftone() {
         <Row w="fill" gap={4}>{MESH.map(m => <Col key={m} grow h={36} align="center" justify="center" bg={m === mesh ? 'text' : 'raised'} onPress={() => setMesh(m)} label={`Mesh ${m}`}><Text size={12} weight={700} color={m === mesh ? 'surface' : 'text'}>{m}</Text></Col>)}</Row></Line_>
       <Line_ l="Angle" v={`${angle}°`}><Slider label="Angle" value={angle} min={0} max={90} step={2.5} onChange={setAngle} /></Line_>
       <Text size={14} color={off < 7 ? 'accent' : 'muted'} leading={1.45}>{off < 7 ? 'So near to the run of the threads, or to their diagonal, you may see a pattern of bands. 22.5° is the usual way out.' : 'Well away from the threads: little risk of bands.'}</Text>
-      <Row w="fill" gap={8}>{INKS.map(c => <Col key={c} w={34} h={34} bg={c} border={c === ink ? 'accent' : 'surface'} borderW={4} onPress={() => setInk(c)} label={`Ink ${INKS.indexOf(c) + 1}`} />)}<Space /><Text>Threads</Text><Switch label="Show the threads" checked={threads} onChange={setThreads} /></Row>
+      <Row w="fill" gap={8} wrap>{INKS.map(c => <Col key={c} w={34} h={34} bg={c} border={c === ink ? 'accent' : 'surface'} borderW={4} onPress={() => setInk(c)} label={`Ink ${INKS.indexOf(c) + 1}`} />)}<Space /><Row gap={8}><Text>Threads</Text><Switch label="Show the threads" checked={threads} onChange={setThreads} /></Row></Row>
     </Col>)
   return (
     <Stack w="fill" minH={screen.height}>

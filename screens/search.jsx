@@ -1,7 +1,8 @@
-import { ago, idOf } from 'kit/words'
+import { ago, beside, idOf } from 'kit/words'
+import { SITE } from 'screens/paste'
 
 // Quick search over everything. What is on this device is found while typing; the machine adds what was said in chats,
-// records, settings and the library. The last lines always ask an agent, so any words lead somewhere.
+// records and settings. The last lines always ask an agent, so any words lead somewhere.
 export const page = { title: 'Search', icon: 'search', about: 'Find anything, or say what to change' }
 const T = 1798018860000, MIN = 60000
 export const samples = {
@@ -14,25 +15,35 @@ export const samples = {
   found: [
     { id: 'f1', kind: 'Record', icon: 'check', title: 'Draft the launch announcement', detail: 'Launch board', page: 'board' },
     { id: 'f2', kind: 'Chat', icon: 'chat', title: 'A calendar for the launch', detail: 'the launch is on 14 January', page: 'chat', params: { chat: 'c5' } },
-    { id: 'f3', kind: 'Library', icon: 'rocket', title: 'Launch countdown', detail: 'Days, hours and what is left', page: 'apps/launch-countdown' },
+    { id: 'f3', kind: 'Setting', icon: 'plug', title: 'Integrations', detail: '', page: 'settings', params: { section: 'integrations' } },
   ],
 }
 
+const SHIPS = ['home', 'styles', 'settings', 'chat', 'search', 'questions', 'environments', 'run', 'notices']
 // What can be done from anywhere. `also` are other words to find it by, `keys` how it is done without searching.
-export const commandsOf = frame => [
+const common = frame => [
   { id: 'change', title: 'Change this page', icon: 'edit', keys: 'mod E', also: 'edit ask prompt', run: () => frame.setBar(true) },
   { id: 'select', title: 'Select things on this page', icon: 'target', keys: 'mod shift E', also: 'pick point', run: frame.select },
   { id: 'new-chat', title: 'New chat', icon: 'plus', keys: 'mod shift O', also: 'conversation agent', run: frame.newChat },
   { id: 'undo', title: 'Undo the last change', icon: 'undo', also: 'revert back', run: () => app.do('undo') },
   { id: 'versions', title: 'Versions of this page', icon: 'history', also: 'history restore put back', run: () => frame.setMenu('versions') },
   { id: 'home', title: 'Home', icon: 'home', also: 'start', run: () => frame.go('home') },
-  { id: 'library', title: 'Library', icon: 'grid', also: 'apps templates browse gallery', run: () => frame.go('library') },
   { id: 'styles', title: 'Styles', icon: 'palette', also: 'theme look colours colors font dark light', run: () => frame.go('styles') },
+  { id: 'paste', title: 'Paste a page or a style', icon: 'clipboard', also: 'add copied import', run: () => app.do('paste') },
+  !SHIPS.includes(frame.at) && { id: 'copy', title: 'Copy this page', icon: 'copy', also: 'share pass on export', run: () => app.do('copy_out', { page: frame.at }) },
+  { id: 'website', title: 'Find pages and styles on the website', icon: 'external', also: 'library apps templates browse gallery catalog more', run: () => app.link(SITE) },
   { id: 'settings', title: 'Settings', icon: 'settings', keys: 'mod ,', also: 'preferences agents integrations automations devices', run: () => frame.go('settings') },
   !frame.phone && { id: 'chat', title: frame.docked ? 'Hide the chat' : 'Show the chat beside the page', icon: 'chat', keys: 'mod J', also: 'toggle panel', run: frame.toggleChat },
   !frame.phone && { id: 'side', title: frame.slim ? 'Show the sidebar' : 'Hide the sidebar', icon: 'sidebar', keys: 'mod B', also: 'toggle navigation', run: () => frame.fold(!frame.slim) },
   !frame.phone && { id: 'keys', title: 'Keyboard shortcuts', icon: 'keyboard', keys: '?', also: 'help', run: () => frame.setOver('keys') },
 ].filter(Boolean)
+// `mod+shift+e` as `Kbd` writes it.
+const written = keys => keys?.split('+').map(k => (k.length === 1 ? k.toUpperCase() : k)).join(' ')
+// Those, and what the frame has of its own (`useCommands` of `screens/shell`).
+export const commandsOf = frame => { const own = (!frame.phone && frame.own) || []; 
+  const all = common(frame), rest = own.filter(o => o.title && !all.some(c => c.id === o.id))
+  return [...all.map(c => { const o = own.find(o => o.id === c.id); return !o ? c : o.title && { ...c, ...o, keys: written(o.keys) ?? c.keys } }).filter(Boolean), ...rest.map(c => ({ ...c, keys: written(c.keys) }))]
+}
 
 // 0 when it does not match; more for a beginning than for a middle.
 export const score = (words, title, also = '') => {
@@ -57,7 +68,7 @@ export function useSearch(frame, q) {
   const seen = new Set(here.map(r => r.title))
   const more = found.filter(f => !seen.has(f.title)).slice(0, 12).map(f => ({ id: 'found/' + f.id, group: 'Found', title: f.title, icon: f.icon ?? 'file', detail: f.detail, kind: f.kind, run: () => frame.go(f.page, f.params) }))
   const ask = [
-    !['home', 'library', 'styles', 'settings', 'chat'].includes(frame.at) && { id: 'ask/page', group: 'Ask', title: `Change ${frame.title}`, words: q, icon: 'edit', run: () => { app.ask(q, { page: frame.at, quiet: true }); frame.setBar(true) } },
+    !SHIPS.includes(frame.at) && { id: 'ask/page', group: 'Ask', title: `Change ${frame.title}`, words: q, icon: 'edit', run: () => { app.ask(q, { page: frame.at, quiet: true }); frame.setBar(true) } },
     { id: 'ask/new', group: 'Ask', title: 'Ask in a new chat', words: q, icon: 'arrow-right', run: () => { app.ask(q); frame.go('chat', {}) } },
   ].filter(Boolean)
   return [...here, ...more, ...ask]
@@ -77,6 +88,7 @@ export function SearchLayer({ frame, onClose }) {
 }
 
 export function SearchPanel({ frame, onClose, maxH }) {
+  const s = useStyle()
   const [q, setQ] = useState('')
   const [at, setAt] = useState(0)
   const rows = useSearch(frame, q), on = Math.min(at, rows.length - 1)
@@ -88,7 +100,7 @@ export function SearchPanel({ frame, onClose, maxH }) {
     <>
       <Row w="fill" h={56} gap={12} pad={[0, 10, 0, 18]} border="line" borders="b">
         <Icon name="search" size={17} color="muted" />
-        <Entry grow focus size="lg" label="Search" placeholder="Find anything, or say what to change" value={q} onChange={v => { setQ(v); setAt(0) }} onEnter={() => run(rows[on])} />
+        <Entry grow focus size="lg" label="Search" placeholder={screen.narrow ? 'Find or ask anything' : 'Find anything, or say what to change'} value={q} onChange={v => { setQ(v); setAt(0) }} onEnter={() => run(rows[on])} />
         {onClose && (screen.narrow ? <Button kind="quiet" onPress={onClose}>Close</Button> : <Kbd>esc</Kbd>)}
       </Row>
       <Scroll w="fill" h={maxH ? undefined : 'fill'} maxH={maxH} gap={0} pad={8}>
@@ -97,7 +109,7 @@ export function SearchPanel({ frame, onClose, maxH }) {
           return (
             <Fragment key={r.id}>
               {first && <SearchGroup title={r.group} />}
-              <SearchRow row={r} on={i === on} onPress={() => run(r)} />
+              <SearchRow row={beside(s, r.title, r.words ?? r.detail, 74) ? r : { ...r, words: undefined, detail: undefined }} on={i === on} onPress={() => run(r)} />
             </Fragment>
           )
         })}
@@ -120,9 +132,8 @@ export function SearchRow({ row, on, onPress }) {
   )
 }
 
-export function ShortcutsLayer({ onClose }) {
-  const none = () => {}, frame = { phone: false, go: none }
-  const rows = [{ title: 'Search', keys: 'mod K' }, ...commandsOf(frame).filter(c => c.keys && c.id !== 'keys').map(c => ({ title: c.id === 'chat' ? 'Show or hide the chat' : c.id === 'side' ? 'Show or hide the sidebar' : c.title, keys: c.keys })), { title: 'Close what is on top', keys: 'esc' }, { title: 'Safe mode, if the screen breaks', keys: 'esc esc esc' }]
+export function ShortcutsLayer({ onClose, frame = { phone: false, go: () => {} } }) {
+  const rows = [{ title: 'Search', keys: 'mod K' }, ...commandsOf(frame).filter(c => c.keys && c.id !== 'keys').map(c => ({ title: c.id === 'chat' ? 'Show or hide the chat' : / the sidebar$/.test(c.title) ? 'Show or hide the sidebar' : c.title, keys: c.keys })), { title: 'Close what is on top', keys: 'esc' }, { title: 'Safe mode, if the screen breaks', keys: 'esc esc esc' }]
   return (
     <Dialog title="Keyboard shortcuts" onClose={onClose}>
       <Col w="fill" gap={0}>{rows.map(r => <Row key={r.title} w="fill" h={36} border="line" borders="b"><Text size="sm" grow>{r.title}</Text><Kbd>{r.keys}</Kbd></Row>)}</Col>

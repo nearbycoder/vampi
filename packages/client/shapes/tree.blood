@@ -6,13 +6,41 @@ namespace vampi_client.shapes
 pub fn Shapes.of_node(mut s: Shapes, t: vampi_client.sheet.Tree, i: u64, key: u64, w: f32, h: f32, ink: u32) -> u32 {
     let n = t.nodes[i]
     s.begin(key, w, h, (n.view_w, n.view_h), !n.sticks)
+    let room = Room {}
     let j = i + 1
     while j < n.end.to_u64() {
         let q = t.nodes[j]
-        if q.kind.shape() { s.add(shape_of(t, q, ink), t.text_of(q.text), t.points.view_of()[q.points.at.to_u64()..(q.points.at + q.points.len).to_u64()]) }
+        room.leave(j)
+        if q.kind is .Group { s.enter(t, q, mut room); j += 1; continue }
+        if q.kind.shape() {
+            let k = s.shape_in(t, q, ink, room)
+            s.add(k, t.text_of(q.text), t.points.view_of()[q.points.at.to_u64()..(q.points.at + q.points.len).to_u64()])
+        }
         j = q.end.to_u64()
     }
     s.end()
+}
+
+/// The groups a shape is in: where the innermost puts it, what it is cut off by, and what there was before each.
+pub struct Room { place: Place = Place {}, clip: u32 = 0, was: Vec<(u64, Place, u32)> = [] }
+/// Leaves the groups that end at node `j`.
+pub fn Room.leave(mut r: Room, j: u64) {
+    while r.was.len() > 0 && r.was[r.was.len() - 1].0 <= j { let (_, place, clip) = r.was[r.was.len() - 1]; r.place = place; r.clip = clip; r.was.truncate(r.was.len() - 1) }
+}
+/// Goes into a group of the drawing that was begun.
+pub fn Shapes.enter(mut s: Shapes, t: vampi_client.sheet.Tree, g: vampi_client.sheet.Node, mut r: Room) {
+    r.was.push((g.end.to_u64(), r.place, r.clip))
+    r.place = r.place.with(Place { x: g.x, y: g.y, ..Place.turn(g.turn, Pt {}) })
+    if g.text.len > 0 { r.clip = s.clip(t.text_of(g.text), r.place, r.clip) }
+}
+/// A node of the drawing that was begun as a shape in its groups.
+pub fn Shapes.shape_in(mut s: Shapes, t: vampi_client.sheet.Tree, n: vampi_client.sheet.Node, ink: u32, r: Room) -> Shape {
+    let k = shape_of(t, n, ink)
+    k.place = r.place
+    k.clip = r.clip
+    if n.fill.more > 0 { k.fill = s.ramp(t.ramps[n.fill.more.to_u64() - 1], n.fill.angle) }
+    if n.stroke.more > 0 { k.stroke = s.ramp(t.ramps[n.stroke.more.to_u64() - 1], n.stroke.angle) }
+    k
 }
 
 priv fn ink_of(p: vampi_client.sheet.Paint) -> Ink { Ink { stops: p.stops, from: p.from, via: p.via, to: p.to, angle: p.angle } }
@@ -26,7 +54,9 @@ pub fn shape_of(t: vampi_client.sheet.Tree, n: vampi_client.sheet.Node, ink: u32
         key: n.key, n: n.n, fill: ink_of(n.fill), stroke: ink_of(n.stroke), width: n.stroke_w, cap: n.cap
         dash_on: on, dash_off: off, opacity: skin.opacity, closed: n.closed || n.fill.stops > 0
         smooth: n.motion != .None, hot: n.on.press >= 0 || n.on.drag >= 0 || n.on.hover >= 0
+        turn: n.turn, odd: n.odd
     }
+    if n.turn_at is .Some((x, y)) { k.pivot = Pt { x, y }; k.pinned = true }
     if n.kind is .Label {
         let sized = n
         if sized.size == 0.0 { sized.size = 12.0 }

@@ -1,0 +1,77 @@
+namespace coven
+
+priv const POT: str = "export const page = { title: 'Pot', icon: 'coffee', about: 'What is in it' }\nexport const samples = { './cups': [{ id: 'a', n: 1 }] }\nexport default () => <Col><Text>{'Cups: ' + useRecords('./cups').length}</Text><Button>Pour</Button></Col>\n"
+priv const NOIR: str = "export const style = { title: 'Noir', dark: true, colors: { bg: '#000000', accent: '#ff0000' } }\n"
+
+/// A person adds `all`, each a path and its source, and `more` is what else the button says. What they are told.
+priv fn add(all: Vec<(str, str)>, more: str = "", came: str = "") -> std.json.Value needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let named = ["{\"path\":\"${m.0}\",\"hash\":\"${hash_of(m.1)}\"}" for m in all]
+    let sources = ["\"${hash_of(m.1)}\":${text(if came.len() > 0 { came.clone() } else { m.1.clone() }).encode()}" for m in all]
+    let fx: Vec<Effect> = []
+    try { press("{\"add\":[${std.text.join(named, ",")}]$more}", "{\"sources\":{${std.text.join(sources, ",")}}}", mut fx)? } catch { Refused { why } => return one("text", text("no: $why")), _ => ? }
+    for f in fx { if f is .Tell { words, .. } { return words.clone() } }
+    empty()
+}
+priv fn button(all: Vec<(str, str)>, more: str = "") -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let named = ["{\"path\":\"${m.0}\",\"hash\":\"${hash_of(m.1)}\"}" for m in all]
+    let row = words_row(json("{\"add\":[${std.text.join(named, ",")}]$more}"))?
+    veins.str_at(row, "button")
+}
+priv fn told_text(v: std.json.Value) -> str { veins.str_at(v, "text") }
+priv fn code_at(path: str) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } { match module(path)? { .Some(m) => source_of(m)? ?? "", .None => "" } }
+priv fn is_there(path: str) -> bool needs { crypt.Crypt, Shelf } fails { crypt.Broken } { module(path)? is .Some(_) }
+
+test "a pasted page and style are checked, added together, and undone together" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Staged } {
+        open()?
+        let both: Vec<(str, str)> = [("pages/pot", POT.clone()), ("styles/noir", NOIR.clone())]
+        assert button(both)? == "Add both" && button([both[0].clone()])? == "Add page" && button([both[1].clone()])? == "Add style"
+        let said = add(both)?
+        assert told_text(said) == "Pot was added, with its style" && veins.str_at(said, "paste") == "added"
+        assert is_there("pages/pot")? && style_now()? == "noir" && veins.str_at(seat(me())?, "page") == "pot"
+        assert labels_at("pages/pot")?.contains(spell.WEB) && crypt.meta("seeded:pot")? is .None
+        // The same once more adds nothing.
+        assert told_text(add([both[0].clone()])?) == "Pot is here already"
+        let fx: Vec<Effect> = []
+        tap("[{\"do\":\"undo\",\"change\":\"${veins.str_at(said, "undo")}\"}]", mut fx)?
+        assert !is_there("pages/pot")? && !is_there("styles/noir")? && style_now()? == "night"
+        // Without its examples it starts empty: the server says that it has its records.
+        assert told_text(add([both[0].clone()], ",\"empty\":true")?) == "Pot was added" && crypt.meta("seeded:pot")? is .Some(_)
+    }
+}
+
+test "a name that is taken gets a number, or is replaced when the person says so" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Staged } {
+        open()?
+        let part = "export const Cup = () => <Text>one</Text>\n"
+        let page = "import { Cup } from 'parts/cup'\n${HEAD}export default () => <Col><Cup /><Button>Go</Button></Col>\n"
+        assert told_text(add([("pages/pot", page.clone()), ("parts/cup", part.clone())])?) == "A was added"
+        // Another page takes the part, so nobody replaces it: what comes with the new one gets a name of its own.
+        assert tool("write", "{\"path\":\"pages/bar\",\"source\":${text(page.replace("title: 'A'", "title: 'Bar'")).encode()}}")?.contains("live")
+        let other: Vec<(str, str)> = [("pages/pot", page.replace("Go", "Stop")), ("parts/cup", part.replace("one", "two"))]
+        assert told_text(add(other)?) == "A was added" && is_there("pages/pot-2")? && is_there("parts/cup-2")?
+        assert code_at("pages/pot-2")?.contains("'parts/cup-2'") && code_at("pages/pot")?.contains("Go")
+        assert button(other, ",\"replace\":true")? == "Replace A"
+        let said = add([("pages/pot", POT.clone())], ",\"replace\":true")?
+        assert title_at("pages/pot")? == "Pot"
+        let fx: Vec<Effect> = []
+        tap("[{\"do\":\"undo\",\"change\":\"${veins.str_at(said, "undo")}\"}]", mut fx)?
+        assert title_at("pages/pot")? == "A"
+        // A screen of Vampi keeps its name.
+        let _ = add([("pages/home", POT.clone())], ",\"replace\":true")?
+        assert is_there("pages/home-2")? && !is_there("pages/home")?
+    }
+}
+
+test "what does not work, was changed on the way or is no page is not added" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Staged } {
+        open()?
+        let bad = add([("styles/noir", NOIR.clone()), ("pages/pot", "${HEAD}export default () => <Row>{null.x}</Row>\n")])?
+        assert told_text(bad).starts_with("no: The page does not work here, so nothing was added") && !is_there("styles/noir")? && !is_there("pages/pot")?
+        assert told_text(add([("pages/pot", "${HEAD}export default () => { for (;;) ; }\n")])?).contains("too long")
+        assert told_text(add([("pages/pot", POT.clone())], "", NOIR)?).starts_with("no: what came is not what was shown")
+        for path in ["screens/home", "kit/controls", "apps/pot", "pages/../kit/controls", "settings/look", "parts/cup"] { assert told_text(add([(path.clone(), POT.clone())])?).starts_with("no: ") }
+        // Only a person adds: what a page asks for itself is refused.
+        assert is_refused("[{\"add\":[{\"path\":\"pages/pot\",\"hash\":\"${hash_of(POT)}\"}]}]").len() > 0 && !is_there("pages/pot")?
+    }
+}

@@ -5,6 +5,8 @@ export const samples = { './cards': [
   { place: 'KESTREL BAY', to: 'Grandma Ilse', street: '4 Orchard Lane', town: 'Rosenau', words: 'The sea is cold and nobody minds. We swim before breakfast and then eat two of them. The lighthouse keeper let Ada press the button.', art: 0, sent: '' },
   { place: 'SIDI KARAM', to: 'Mirel and Jon', street: 'Kelter Street 18', town: 'Avel', words: 'Slept under more stars than I knew there were. Sand in everything, also in this envelope. Back on the ninth.', art: 1, sent: today(-3) }, { place: 'MONTE VELL', to: 'The office', street: 'Harbour House', town: 'Avel', words: '', art: 2, sent: '' }] }
 const ART = [['#f2c14e', '#f78154', '#1f6f78', '#fdf0d5'], ['#e76f51', '#f4a261', '#7a2e39', '#ffe8c2'], ['#cfe8ef', '#5d8aa8', '#1d3557', '#ffffff'], ['#f6bd60', '#84a98c', '#344e41', '#fefae0'], ['#ffb4a2', '#b5838d', '#6d6875', '#fff1e6']]
+// What is written on each front.
+const INKS = ['#155059', '#4a131c', '#1d3557', '#2b4035', '#4b4654']
 
 function Front({ c, w, h }) {
   const [a, b, d, e] = ART[c.art % 5], s = w / 100, y = h / s, n = Math.max(4, c.place.length)
@@ -20,7 +22,7 @@ function Front({ c, w, h }) {
           <Rect x={0} y={y * .84 * s} w={w} h={h} fill={d} /></>}
       {c.art % 5 === 3 && [0, 1, 2, 3, 4, 5, 6].map(i => <Rect key={i} x={(4 + i * 14) * s} y={(y * .3 + (i * 17 % 23)) * s} w={9 * s} h={h} fill={i % 2 ? b : d} />)}
       {c.art % 5 === 4 && [0, 1, 2, 3].map(i => <Circle key={i} cx={(20 + i * 22) * s} cy={h} r={(30 - i * 4) * s} fill={[b, d, b, d][i]} opacity={0.9} />)}
-      <Label x={w / 2} y={h * .5} anchor="center" base="middle" font="display" size={Math.min(20 * s, 150 / n * s)} color={e} >{c.place || 'WHERE?'}</Label>
+      <Label x={w / 2} y={h * .2} anchor="center" base="middle" font="display" size={Math.min(20 * s, 150 / n * s)} color={INKS[c.art % 5]}>{c.place || 'WHERE?'}</Label>
         <Rect x={2.4 * s} y={2.4 * s} w={w - 4.8 * s} h={h - 4.8 * s} stroke={e} strokeW={0.8 * s} />
     </Draw>
   )

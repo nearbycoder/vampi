@@ -32,12 +32,17 @@ export class View {
     this.names = make('div', 'position:absolute;inset:0;overflow:hidden;pointer-events:none', el)
     this.over = make('div', 'position:absolute;inset:0;overflow:hidden;pointer-events:none', el)
     this.edge = make('div', 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)', el)
-    this.fonts = new Fonts(on.base + 'fonts/', () => this.soon())
+    this.fonts = new Fonts(on.base + 'fonts/', () => {
+      // A word was measured with another font than it is written with now.
+      if (this.guessed) { this.guessed = false; this.core.forget() }
+      this.soon()
+    }, on.fonts)
     this.painter = new Painter(this.canvas, { fonts: this.fonts, icons, repaint: () => this.soon() })
     this.fields = new Map(); this.marks = new Map()
     this.next = null; this.raf = 0; this.later = 0; this.frames = 0
     this.probe = document.createElement('canvas').getContext('2d')
-    this.measure = (face, word) => { this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
+    this.guessed = false
+    this.measure = (face, word) => { if (!this.fonts.want(face, word)) this.guessed = true; this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
     this.tick = () => { this.raf = 0; this.frame() }
     this.tree = 0; this.began = 0
     this.end = new AbortController()
@@ -121,14 +126,19 @@ export class View {
       for (const p of all.length > 1 ? all : [e]) changed = point(MOVED, p) || changed
       this.did(changed)
     })
-    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)); this.atOnce() })
+    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)); this.atOnce(); this.hear() })
     on(el, 'pointercancel', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(GONE, e)) })
     on(el, 'pointerleave', e => { if (id === null) this.did(point(GONE, e)) })
     on(el, 'contextmenu', e => { if (!field(e)) e.preventDefault() })
     // A finger on the picture never moves the browser's own page.
     on(el, 'touchmove', e => { if (!field(e) || e.target !== document.activeElement) e.preventDefault() }, { passive: false })
     on(el, 'wheel', e => {
-      if (e.ctrlKey) return
+      if (e.ctrlKey) {
+        // Two fingers that spread on a pad come as a wheel with Control.
+        const by = Math.exp(-Math.max(-50, Math.min(50, e.deltaY * (e.deltaMode ? 16 : 1))) / 100)
+        if (this.core.zoom?.(...at(e), by, performance.now())) { e.preventDefault(); this.rolled = true; this.soon() }
+        return
+      }
       const t = e.target, down = e.deltaY
       if (field(e) && t === document.activeElement && t.scrollHeight > t.clientHeight + 1 && (down < 0 ? t.scrollTop > 0 : t.scrollTop < t.scrollHeight - t.clientHeight - 1)) return
       const by = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? el.clientHeight : 1, [x, y] = at(e)
@@ -155,6 +165,10 @@ export class View {
       if (!mine && this.on.key?.(name, { shift: e.shiftKey, mod, alt: e.altKey, repeat: e.repeat }) === true) e.preventDefault()
       this.atOnce(e.repeat)
     })
+    // A page may move something for as long as a key is down.
+    const up = name => { if (this.core.released?.(name)) this.soon() }
+    on(window, 'keyup', e => up(nameOf(e)))
+    on(window, 'blur', () => up(''))
     on(el, 'focusin', e => { const i = this.of(e.target); if (i) { this.core.edit(i.i); i.box.style.opacity = 1; this.soon() } })
     on(el, 'focusout', e => { const i = this.of(e.target); if (i) { this.core.edit(-1); this.soon() } })
     el.tabIndex = 0

@@ -135,6 +135,33 @@ pub fn Path.shift(mut p: Path, dx: f32, dy: f32) {
     }
 }
 
+/// The path with every point put where `w` says.
+pub fn Path.put(p: Path, w: Place) -> Path {
+    let o = Path {}
+    let angle = std.f32.atan2(w.s, w.c)
+    for g in p.rounds { o.rounds.push(Round { m: w.at(g.m), a: g.a + angle, ..g }) }
+    for g in p.segs { o.segs.push(Seg { a: w.at(g.a), c: w.at(g.c), b: w.at(g.b), bent: g.bent }) }
+    for e in p.ends { o.ends.push(e) }
+    o
+}
+
+/// Where something is put: turned by the angle with this cosine and this sine around the point 0, and then moved.
+@derive(Copy, Eq)
+pub struct Place { c: f32 = 1.0, s: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0 }
+/// Turned by so many degrees around a point.
+pub fn Place.turn(degrees: f32, m: Pt) -> Place {
+    let a = rad(degrees)
+    // Quarters come out even.
+    let (c, s) = if degrees % 90.0 == 0.0 { (std.f32.round(std.f32.cos(a)), std.f32.round(std.f32.sin(a))) } else { (std.f32.cos(a), std.f32.sin(a)) }
+    Place { c, s, x: m.x - m.x * c + m.y * s, y: m.y - m.x * s - m.y * c }
+}
+pub fn Place.at(w: Place, p: Pt) -> Pt { Pt { x: w.x + p.x * w.c - p.y * w.s, y: w.y + p.x * w.s + p.y * w.c } }
+pub fn Place.back(w: Place, p: Pt) -> Pt { let (x, y) = (p.x - w.x, p.y - w.y); Pt { x: x * w.c + y * w.s, y: y * w.c - x * w.s } }
+/// What is put there by `q` first.
+pub fn Place.with(w: Place, q: Place) -> Place { let o = w.at(Pt { x: q.x, y: q.y }); Place { c: w.c * q.c - w.s * q.s, s: w.s * q.c + w.c * q.s, x: o.x, y: o.y } }
+/// It is only moved.
+pub fn Place.even(w: Place) -> bool { w.c == 1.0 && w.s == 0.0 }
+
 /// The box around the path. Empty when there is none.
 pub fn Path.bounds(p: Path) -> (f32, f32, f32, f32) {
     if p.segs.len() == 0 { return (0.0, 0.0, 0.0, 0.0) }
@@ -303,8 +330,8 @@ priv fn Path.arc_to(mut p: Path, rx0: f32, ry0: f32, tilt: f32, large: bool, rig
     p.sweep(mid, rx, ry, tilt, from, by, b)
 }
 
-/// Whether a point is inside, where lines that go around it add up to something.
-pub fn Path.holds(p: Path, at: Pt) -> bool {
+/// Whether a point is inside, where lines that go around it add up to something, or with `odd` to an odd number.
+pub fn Path.holds(p: Path, at: Pt, odd: bool) -> bool {
     let turns: i32 = 0
     let from: u64 = 0
     for (end, _) in p.ends {
@@ -319,7 +346,7 @@ pub fn Path.holds(p: Path, at: Pt) -> bool {
         }
         from = end.to_u64()
     }
-    turns != 0
+    if odd { turns % 2 != 0 } else { turns != 0 }
 }
 /// Whether the line from `a` to `b` passes right of a point, and which way.
 priv fn crosses(a: Pt, b: Pt, at: Pt) -> i32 {

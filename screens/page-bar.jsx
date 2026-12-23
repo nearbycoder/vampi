@@ -1,3 +1,4 @@
+import { footRadius } from 'kit/layout'
 import { ago } from 'kit/words'
 import { Question } from 'screens/questions'
 
@@ -120,7 +121,7 @@ export function PageMenu({ frame }) {
   const close = () => frame.setMenu(''), phone = frame.phone, View = { rename: RenamePage, icon: PageIcons, versions: PageVersions, delete: DeletePage }[frame.menu] ?? PageMenuMain
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={close}>
-      <Col w={phone ? screen.width : frame.menu === 'versions' ? 382 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" frost={28} enter={phone ? 'rise' : 'fade'}>
+      <Col w={phone ? screen.width : frame.menu === 'versions' ? 382 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" color="text" border="line" borderW={s.line} radius={phone ? footRadius(s) : 'card'} shadow="pop" frost={28} enter={phone ? 'rise' : 'fade'}>
         <View frame={frame} page={me} pages={pages} onClose={close} />
       </Col>
     </Layer>
@@ -140,7 +141,7 @@ export function PageMenuMain({ frame, page, pages, onClose }) {
   if (frame.at.startsWith('apps/')) return (
     <>
       <MenuRow icon="download" title="Keep as a page" onPress={do_(() => app.do('keep', { app: frame.at }))} />
-      <MenuRow icon="grid" title="Back to the library" onPress={do_(() => frame.go('library'))} />
+      <MenuRow icon="copy" title="Copy page" onPress={do_(() => app.do('copy_out', { page: frame.at }))} />
     </>
   )
   const shown = pages.filter(p => !p.hidden && !p.ships), i = shown.findIndex(p => p.id === page.id)
@@ -150,7 +151,8 @@ export function PageMenuMain({ frame, page, pages, onClose }) {
     <>
       <MenuRow icon="edit" title="Change this page" end={!frame.phone && <Kbd plain>mod E</Kbd>} onPress={do_(() => frame.setBar(true))} />
       <MenuRow icon="history" title="Versions" onPress={() => frame.setMenu('versions')} />
-      <MenuRow icon="copy" title="Duplicate" onPress={do_(() => pages.add({ copy: page.id, title: `${page.title} copy`, icon: page.icon, order: (page.order ?? 0) + 0.5 }))} />
+      {!page.ships && <MenuRow icon="copy" title="Copy page" onPress={do_(() => app.do('copy_out', { page: page.id }))} />}
+      <MenuRow icon="layers" title="Duplicate" onPress={do_(() => pages.add({ copy: page.id, title: `${page.title} copy`, icon: page.icon, order: (page.order ?? 0) + 0.5 }))} />
       {!page.ships && (
         <>
           <Divider />

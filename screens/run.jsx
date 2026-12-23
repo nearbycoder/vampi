@@ -1,5 +1,7 @@
 // A program that an agent or an automation ran: what it called, what came back, what a person was asked, and whether it
 // still runs or waits. The chat shows the same parts under a tool call, so the lines, details and questions live here.
+import { beside } from 'kit/words'
+
 export const page = { title: 'Program', icon: 'code', about: 'What a program called, got back and asked' }
 
 export const took = ms => ms === undefined || ms === null ? '' : ms < 950 ? '0.' + Math.max(1, Math.round(ms / 100)) + 's' : ms < 59500 ? Math.round(ms / 1000) + 's'
@@ -22,13 +24,13 @@ export function StepMark({ status, icon = 'check' }) {
 
 // One line for one step. With `onPress` it unfolds, and `children` are what shows then.
 export function StepLine({ status, icon, title, detail, end, open, onPress, children }) {
-  const loud = status === 'failed' ? 'bad' : status === 'running' || status === 'waiting' ? 'text' : 'muted'
+  const s = useStyle(), loud = status === 'failed' ? 'bad' : status === 'running' || status === 'waiting' ? 'text' : 'muted'
   return (
     <Col w="fill" gap={0}>
       <Row w="fill" minH={screen.narrow ? 40 : 28} pad={[8, 3]} gap={10} radius="control" label={title} onPress={onPress} hover={onPress ? { bg: 'raised' } : undefined}>
         <StepMark status={status} icon={icon} />
         <Text size="sm" lines={1} color={loud}>{title}</Text>
-        <Text size="sm" lines={1} grow color="muted" opacity={0.88}>{detail ?? ''}</Text>
+        <Text size="sm" lines={1} grow color="muted" opacity={0.88}>{beside(s, title, detail, 100 + (typeof end === 'string' ? end.length * s.sizes.xs * 0.6 : 40))}</Text>
         {end && <Text size="xs" color="muted">{end}</Text>}
         {onPress && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} color="muted" />}
       </Row>
@@ -45,7 +47,7 @@ export function CodeBlock({ title, text = '', lang, lines = 14, stick }) {
     <Col w="fill" gap={0} bg="surface" border="line" borderW={s.line} radius="control" clip>
       <Row w="fill" minH={screen.narrow ? 40 : 30} pad={[0, 4, 0, 12]} gap={8} border="line" borderW={s.line} borders="b">
         <Text size="xs" color="muted" grow lines={1}>{title ?? lang ?? 'Text'}</Text>
-        <CopyButton text={text} copied={copied} onCopy={() => { app.copy(text); setCopied(true) }} />
+        <CopyButton copied={copied} onCopy={() => { app.copy(text); setCopied(true) }} />
       </Row>
       <Code w="fill" text={text} lang={lang} lines={lines} stick={stick} />
     </Col>

@@ -1,17 +1,18 @@
 /// What a page looks like, as a list of numbers that a host paints from first to last. A host needs no
-/// tree, no layout and no state: `apps/web/shell/sheet.js` paints it on a canvas, and [[Marks]] with the
+/// tree, no layout and no state but the last two [[OP_BLEND]]: `apps/web/shell/sheet.js` paints it on a canvas, and [[Marks]] with the
 /// toolkit.
 ///
 /// Every step is its code and then a fixed number of words, fractions as their bits, points on the
 /// screen, colours as 0xRRGGBBAA. A paint is five words: how many colours, up to three colours, the
-/// angle. A string is its number in [[Type.said]].
+/// angle. With 4 or 5 instead of how many it is what the last [[OP_BLEND]] 0 or 1 said, at that angle. A string is its
+/// number in [[Type.said]].
 namespace vampi_client.sheet
 
 /// `x y w h`, 4 radii, fill paint, line paint, 4 line widths, shadow `x y blur spread colour`.
 pub const OP_BOX: u32 = 1
 /// `x y w h`, 4 radii. Everything until its [[OP_END]] stays inside.
 pub const OP_CLIP: u32 = 2
-/// Ends a clip, a group, a move or a drawing.
+/// Ends a clip, a group, a move, a drawing, a turn or a cut.
 pub const OP_END: u32 = 3
 /// Alpha, `x y w h` of all that is in it. What is in it fades as one.
 pub const OP_GROUP: u32 = 4
@@ -24,8 +25,8 @@ pub const OP_IMAGE: u32 = 6
 pub const OP_ICON: u32 = 7
 /// `x y`, scale. Shapes until its [[OP_END]] are in their own units from there.
 pub const OP_DRAW: u32 = 8
-/// Kind (see [[shape_code]]), 5 measures, string of a path, fill paint, stroke paint, stroke width, cap,
-/// string of the dashes and whether there are any, alpha.
+/// Kind (see [[shape_code]]), 5 measures, string of a path, fill paint, stroke paint, stroke width, cap (and 4 when
+/// lines that go around twice leave a hole), string of the dashes and whether there are any, alpha.
 pub const OP_SHAPE: u32 = 9
 /// How many numbers, closed, fill paint, stroke paint, stroke width, cap, dashes as above, alpha, numbers.
 pub const OP_POLY: u32 = 10
@@ -40,7 +41,17 @@ pub const OP_DRAWN: u32 = 14
 /// Number, `x y w h`. Until its [[OP_END]] a finished picture: with the same number and size it looks the same, wherever it stands.
 pub const OP_STILL: u32 = 15
 
-pub struct Picture { ops: Vec<u32> = [] }
+/// 0 or 1, how many colours, how far it reaches from its middle or 0 when it goes along a line, that middle `x y`, six
+/// colours, their six places. The two are for the paints of the next step.
+pub const OP_BLEND: u32 = 16
+/// Degrees, `x y`. Turns everything until its [[OP_END]] around that point.
+pub const OP_TURN: u32 = 17
+/// String of a path. Everything until its [[OP_END]] stays in it.
+pub const OP_CUT: u32 = 18
+/// `x y w h`, 4 radii, `x y blur spread colour`: the shadow a box has inside.
+pub const OP_INNER: u32 = 19
+
+pub struct Picture { ops: Vec<u32> = [], ramps: Vec<Ramp> = [] }
 
 @derive(Copy, Eq)
 pub struct Box { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
@@ -57,10 +68,19 @@ pub fn Box.wider(a: Box, by: f32) -> Box { Box { x: a.x - by, y: a.y - by, w: a.
 priv fn Picture.f(mut p: Picture, v: f32) { p.ops.push(v.to_bits()) }
 priv fn Picture.box(mut p: Picture, b: Box) { p.f(b.x); p.f(b.y); p.f(b.w); p.f(b.h) }
 priv fn Picture.four(mut p: Picture, v: [f32; 4]) { for q in 0..4 { p.f(v[q]) } }
-priv fn Picture.paint(mut p: Picture, c: Paint) { p.ops.push(c.stops.to_u32()); p.ops.push(c.from); p.ops.push(c.via); p.ops.push(c.to); p.f(c.angle) }
+/// Says what a paint with more to it is, before the step that uses it.
+priv fn Picture.ready(mut p: Picture, c: Paint, slot: u32) {
+    if c.more == 0 { return }
+    let r = p.ramps[c.more.to_u64() - 1]
+    p.ops.push(OP_BLEND); p.ops.push(slot); p.ops.push(r.count); p.f(r.reach); p.f(r.x); p.f(r.y)
+    for q in 0..6 { p.ops.push(if c.dim == 255 { r.inks[q] } else { fade(r.inks[q], c.dim.to_f32() / 255.0) }) }
+    for q in 0..6 { p.f(r.at[q]) }
+}
+priv fn Picture.paint(mut p: Picture, c: Paint, slot: u32) { p.ops.push(if c.more > 0 { 4 + slot } else { c.stops.to_u32() }); p.ops.push(c.from); p.ops.push(c.via); p.ops.push(c.to); p.f(c.angle) }
 
 pub fn Picture.rect(mut p: Picture, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4], shade: Shade) {
-    p.ops.push(OP_BOX); p.box(b); p.four(r); p.paint(fill); p.paint(line); p.four(edge)
+    p.ready(fill, 0); p.ready(line, 1)
+    p.ops.push(OP_BOX); p.box(b); p.four(r); p.paint(fill, 0); p.paint(line, 1); p.four(edge)
     p.f(shade.x); p.f(shade.y); p.f(shade.blur); p.f(shade.spread); p.ops.push(shade.ink)
 }
 pub fn Picture.plain(mut p: Picture, b: Box, r: f32, c: u32) { p.rect(b, [r, r, r, r], Paint.solid(c), Paint {}, [0.0, 0.0, 0.0, 0.0], Shade {}) }
@@ -68,10 +88,11 @@ pub fn Picture.clip(mut p: Picture, b: Box, r: [f32; 4]) { p.ops.push(OP_CLIP); 
 pub fn Picture.end(mut p: Picture) { p.ops.push(OP_END) }
 pub fn Picture.group(mut p: Picture, alpha: f32, b: Box) { p.ops.push(OP_GROUP); p.f(alpha); p.box(b) }
 pub fn Picture.text(mut p: Picture, said: u32, t: Typo, x: f32, base: f32, ink: Paint, over: Box, w: f32, marks: u32) {
-    p.ops.push(OP_TEXT); p.ops.push(said); p.ops.push(face_of(t.face).to_u32()); p.f(t.size); p.f(t.track); p.f(x); p.f(base); p.paint(ink); p.box(over); p.f(w); p.ops.push(marks)
+    p.ready(ink, 0)
+    p.ops.push(OP_TEXT); p.ops.push(said); p.ops.push(face_of(t.face).to_u32()); p.f(t.size); p.f(t.track); p.f(x); p.f(base); p.paint(ink, 0); p.box(over); p.f(w); p.ops.push(marks)
 }
 pub fn Picture.image(mut p: Picture, said: u32, b: Box, r: [f32; 4], fit: u32) { p.ops.push(OP_IMAGE); p.ops.push(said); p.box(b); p.four(r); p.ops.push(fit) }
-pub fn Picture.icon(mut p: Picture, said: u32, x: f32, y: f32, size: f32, stroke: f32, ink: Paint, turn: f32) { p.ops.push(OP_ICON); p.ops.push(said); p.f(x); p.f(y); p.f(size); p.f(stroke); p.paint(ink); p.f(turn) }
+pub fn Picture.icon(mut p: Picture, said: u32, x: f32, y: f32, size: f32, stroke: f32, ink: Paint, turn: f32) { p.ready(ink, 0); p.ops.push(OP_ICON); p.ops.push(said); p.f(x); p.f(y); p.f(size); p.f(stroke); p.paint(ink, 0); p.f(turn) }
 pub fn Picture.draw(mut p: Picture, x: f32, y: f32, by: f32) { p.ops.push(OP_DRAW); p.f(x); p.f(y); p.f(by) }
 /// A drawing that [[Sheet.shapes]] has, for shells that are no browser.
 pub fn Picture.drawn(mut p: Picture, number: u32, b: Box) { p.ops.push(OP_DRAWN); p.ops.push(number); p.box(b) }
@@ -80,15 +101,20 @@ pub fn Picture.frost(mut p: Picture, b: Box, r: [f32; 4], blur: f32, alpha: f32)
 pub fn Picture.shift(mut p: Picture, x: f32, y: f32, by: f32, cx: f32, cy: f32) { p.ops.push(OP_MOVE); p.f(x); p.f(y); p.f(by); p.f(cx); p.f(cy) }
 pub fn Picture.field(mut p: Picture, node: u32, b: Box, shown: Box, covered: bool) { p.ops.push(OP_FIELD); p.ops.push(node); p.box(b); p.box(shown); p.ops.push(if covered { 1 } else { 0 }) }
 
+pub fn Picture.turn(mut p: Picture, by: f32, x: f32, y: f32) { p.ops.push(OP_TURN); p.f(by); p.f(x); p.f(y) }
+pub fn Picture.cut(mut p: Picture, said: u32) { p.ops.push(OP_CUT); p.ops.push(said) }
+pub fn Picture.inner(mut p: Picture, b: Box, r: [f32; 4], k: Shade) { p.ops.push(OP_INNER); p.box(b); p.four(r); p.f(k.x); p.f(k.y); p.f(k.blur); p.f(k.spread); p.ops.push(k.ink) }
+
 /// 0 path, 1 circle, 2 rectangle, 3 line, 4 arc.
 pub fn shape_code(k: Kind) -> u32 { match k { .Circle => 1, .Rect => 2, .Line => 3, .Arc => 4, _ => 0 } }
 
 priv fn Picture.pen(mut p: Picture, t: Tree, mut y: Type, n: Node, alpha: f32) {
-    p.paint(n.fill); p.paint(n.stroke); p.f(if n.stroke.stops == 0 { 0.0 } else { n.stroke_w }); p.ops.push(n.cap.to_u32()); p.ops.push(if n.dash.len > 0 { y.say(t.text_of(n.dash)) } else { 0 }); p.ops.push(if n.dash.len > 0 { 1 } else { 0 }); p.f(alpha)
+    p.paint(n.fill, 0); p.paint(n.stroke, 1); p.f(if n.stroke.stops == 0 { 0.0 } else { n.stroke_w }); p.ops.push(n.cap.to_u32() | (if n.odd { 4 } else { 0 })); p.ops.push(if n.dash.len > 0 { y.say(t.text_of(n.dash)) } else { 0 }); p.ops.push(if n.dash.len > 0 { 1 } else { 0 }); p.f(alpha)
 }
 
 /// A shape inside a `Draw`, for a host that paints shapes itself.
 pub fn Picture.shape(mut p: Picture, t: Tree, n: Node, mut y: Type, alpha: f32) {
+    p.ready(n.fill, 0); p.ready(n.stroke, 1)
     if n.kind is .Poly {
         let from = n.points.at.to_u64()
         p.ops.push(OP_POLY); p.ops.push(n.points.len); p.ops.push(if n.closed || n.fill.stops > 0 { 1 } else { 0 })
@@ -110,7 +136,7 @@ pub fn fair(r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
     [std.num.max<f32>(r[0], 0.0) * by, std.num.max<f32>(r[1], 0.0) * by, std.num.max<f32>(r[2], 0.0) * by, std.num.max<f32>(r[3], 0.0) * by]
 }
 pub fn fade(c: u32, by: f32) -> u32 { (c & 0xFFFFFF00) | std.f32.round((c & 255).to_f32() * by).to_u32() }
-pub fn Paint.faded(p: Paint, by: f32) -> Paint { if by >= 1.0 { p } else { Paint { from: fade(p.from, by), via: fade(p.via, by), to: fade(p.to, by), ..p } } }
+pub fn Paint.faded(p: Paint, by: f32) -> Paint { if by >= 1.0 { p } else { Paint { dim: std.f32.round(p.dim.to_f32() * by).to_u8(), from: fade(p.from, by), via: fade(p.via, by), to: fade(p.to, by), ..p } } }
 pub fn mixed(a: u32, b: u32, by: f32) -> u32 {
     if a == b { return a }
     // A colour that cannot be seen has no hue to give.
@@ -126,7 +152,9 @@ pub fn mixed(a: u32, b: u32, by: f32) -> u32 {
     out
 }
 pub fn Paint.blend(a: Paint, b: Paint, by: f32) -> Paint {
-    if a.stops == 0 && b.stops == 0 { return b }
+    if a.stops == 0 && b.stops == 0 || b.more > 0 { return b }
+    // Nothing lies between the two.
+    if a.more > 0 { return b }
     let a = if a.stops == 0 { b.faded(0.0) } else { a }
     let b = if b.stops == 0 { a.faded(0.0) } else { b }
     if a.stops <= 1 && b.stops <= 1 { return Paint.solid(mixed(a.from, b.from, by)) }
@@ -144,7 +172,7 @@ pub fn Skin.blend(a: Skin, b: Skin, by: f32) -> Skin {
     if (e.ink & 255) == 0 { e = Shade { ink: fade(s.ink, 0.0), ..s } }
     Skin {
         has: b.has | a.has, bg: a.bg.blend(b.bg, by), line: a.line.blend(b.line, by), ink: a.ink.blend(b.ink, by), radius: r
-        shade: Shade { x: s.x + (e.x - s.x) * by, y: s.y + (e.y - s.y) * by, blur: s.blur + (e.blur - s.blur) * by, spread: s.spread + (e.spread - s.spread) * by, ink: mixed(s.ink, e.ink, by) }
+        shade: Shade { x: s.x + (e.x - s.x) * by, y: s.y + (e.y - s.y) * by, blur: s.blur + (e.blur - s.blur) * by, spread: s.spread + (e.spread - s.spread) * by, ink: mixed(s.ink, e.ink, by), inner: e.inner }
         opacity: a.opacity + (b.opacity - a.opacity) * by, frost: a.frost + (b.frost - a.frost) * by
     }
 }
