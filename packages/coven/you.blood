@@ -57,17 +57,6 @@ priv fn machine() -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.B
     o.finish()
 }
 
-/// The host wrote a copy of everything to `path`, or could not and says `why`.
-pub fn on_copy(path: str, why: str, bytes: u64 = 0) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
-    let o = std.json.object()
-    o.push("path", text(path))
-    o.push("at_ms", num(crypt.now_ms()))
-    o.push("when", text(local(crypt.now_ms())?))
-    o.push("bytes", std.json.Value.from_u64(bytes))
-    if why.len() > 0 { o.push("why", text(why)) }
-    let _ = make("copies", "", o.finish(), by("vampi"))?
-}
-
 /// `at` in the person's time zone, as [[present]] last knew it.
 priv fn local(at: i64) -> str needs { crypt.Crypt } fails { crypt.Broken } {
     veins.moment(at, (std.num.parse_i64(crypt.meta("offset")? ?? "0") ?? 0).to_i32())
@@ -145,7 +134,7 @@ priv fn settings() -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Br
     l.push("id", text("look"))
     l.push("style", text(style_now()?))
     l.push("over", if has(look, "over") { veins.at(look, "over") } else { empty() })
-    let copies = crypt.merge(std.json.Value.parse(r#"{"id":"copies","every":"never","keep":10}"#) ?? empty(), crypt.get("settings", "copies")? ?? empty())
+    let copies = copies_row()?
     [(move chat).finish(), (move safe).finish(), (move l).finish(), copies, limits_row()?]
 }
 
@@ -197,7 +186,11 @@ priv fn put_settings(id: str, fields: std.json.Value) needs { crypt.Crypt, Shelf
         "copies" => {
             for name in veins.keys(fields) { if name != "id" && name != "every" && name != "keep" { fail Refused { why: "there is no setting `$name` here" } } }
             let o = std.json.object()
-            if has(fields, "every") { o.push("every", text(clip(veins.str_at(fields, "every"), 40))) }
+            if has(fields, "every") {
+                let every = veins.str_at(fields, "every")
+                if every != "day" && every != "week" && every != "never" { fail Refused { why: "`every` is day, week or never" } }
+                o.push("every", text(every))
+            }
             if has(fields, "keep") { o.push("keep", num(std.num.clamp<i64>(int_at(fields, "keep"), 1, 1000))) }
             crypt.patch("settings", "copies", o.finish(), by("you"))?
         }

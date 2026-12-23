@@ -169,9 +169,9 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `changes` | As under Chat, but here all of them, also those a person made: `of` (kind in words, `Tasks`), `who`, `sort` (`you agent automation`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone). For a record `title` is its name and `text` is blank. Newest 200 |
 | `modules` | Pages, screens and styles with a history: `id` (`screens/home`), `title`, `sort` (`page screen style`), `ships` (came with Vampi), `differs` (from how it came), `gone`, `count`, `when` |
 | `versions` | `of` (`screens/home`), `n`, `who`, `when`, `about` (what was asked), `more`, `less` (lines), `now`. Newest 30 of each |
-| `copies` | `when`, `at_ms`, `bytes`, `path`, `auto`, `why` (it failed) |
+| `copies` | `when`, `at_ms`, `bytes`, `path`, `auto` (made at night), `before` (made before another was put back), `why` (it failed; with `back` it was not put back) |
 | `settings/limits` | What there is room for and how often things may happen: `kind_mb`, `page_mb`, `all_mb`, `history_mb`, `asks_hour`, `runs_hour`, `calls_minute`. May put: a lower number |
-| `settings/copies` | `every` (`day week never`), `keep`. May put |
+| `settings/copies` | `every` (`day week never`, at first `day`), `keep` (at first 7). May put |
 | `app.open(id, { version: 12 })`, `app.open(id, { draft: true })` | The page as it was in a version, or as a waiting draft would make it, to look at only |
 | `app.do({ agent, task })` | `look`, `models` (read them again), `cancel`. `agent` blank looks for all |
 | `app.do({ connection, task })` | `check`, `cancel` |

@@ -5,8 +5,8 @@ namespace vampi
 priv const TRY_AGAIN_MS: i64 = 500
 priv const PAUSE_MS: i64 = 3
 
-/// What came of a copy: where it is, or why there is none.
-priv struct Copied { to: str = "", why: str = "", bytes: u64 = 0 }
+/// What came of a copy: all there are now, or why there is no new one.
+priv struct Copied { why: str = "", files: Vec<coven.CopyFile> = [] }
 
 /// Writes to `crypt.db` in `dir` what comes from `work`, until that is closed and everything is stored.
 priv fn keep(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
@@ -21,7 +21,7 @@ priv fn keep(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel
                 sql.sqlite.Sqlite.pragma_exec("wal_autocheckpoint = 0")?
                 // A change does not wait until the disk says it has it. The log is synced before it is folded in, so the file stays whole.
                 sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
-                crypt.keep(work, news, mut left, { || is_folded() }, { || std.sys.Clock.sleep(std.time.millis(PAUSE_MS)) }, { name => { let _ = copied.try_send(copy_to(dir, name)) } })?
+                crypt.keep(work, news, mut left, { || is_folded() }, { || std.sys.Clock.sleep(std.time.millis(PAUSE_MS)) }, { name => do_other(dir, name, copied) })?
                 // Everything is in the database now, and on the disk, so the slate is wiped.
                 if is_folded() { for i in 0..FILES { let _ = empty_slate(dir, i) } }
             }
@@ -47,19 +47,73 @@ priv fn is_folded() -> bool needs { sql.sqlite.Sqlite } {
     c.log == c.checkpointed
 }
 
-/// Writes everything Vampi knows to a new file `name` in the `copies` folder of `dir`. The log is folded in and nobody else writes, so the
-/// file is whole.
+/// What [[coven.Effect]] asks of the keeper: `copy NAME` or `drop PATH`.
+priv fn do_other(dir: str, name: str, copied: std.sync.Channel<Copied>) needs { sql.sqlite.Sqlite, std.sys.Fs } {
+    if name.starts_with("copy ") {
+        let why = copy_to(dir, name[5..name.len()].clone())
+        let _ = copied.try_send(Copied { why, files: copy_files(dir) })
+    }
+    // Only a file of that folder, whatever the record says.
+    if name.starts_with("drop ") { let _ = try std.sys.Fs.remove(std.path.join(copies_dir(dir), leaf(name[5..name.len()].clone()))) }
+}
+
+priv fn copies_dir(dir: str) -> str { std.path.join(dir, "copies") }
+priv fn leaf(path: str) -> str { let parts = path.split("/"); parts[parts.len() - 1].clone() }
+
+/// Writes everything Vampi knows to a new file `name` in the `copies` folder of `dir`, and gives why that did not work. The log is folded in and nobody
+/// else writes, so the file is whole. It has another name until it was opened and looked over, so a file with the name of a copy is one that works.
 ///
 /// The copy holds what the database holds, keys among it, so its folder is the owner's alone.
-priv fn copy_to(dir: str, name: str) -> Copied needs { sql.sqlite.Sqlite, std.sys.Fs } {
-    let into = std.path.join(dir, "copies")
-    let to = std.path.join(into, name)
-    try {
-        if !is_folded() { return Copied { why: "The copy could not be written, for the database is busy. Try it again." } }
-        if !std.sys.Fs.exists(into)? { std.sys.Fs.create_dir_mode(into, 0o700)? }
-        Copied { to: to.clone(), bytes: std.sys.Fs.copy_file_with(std.path.join(dir, "crypt.db"), to, std.sys.CopyOptions {})? }
-    } catch { std.sys.IoError { kind, .. } => Copied { why: "The copy could not be written to $into: $kind" } }
+priv fn copy_to(dir: str, name: str) -> str needs { sql.sqlite.Sqlite, std.sys.Fs } {
+    if !is_folded() { return "The copy could not be written, for the database is busy. Try it again." }
+    copy_file(std.path.join(dir, "crypt.db"), dir, name)
 }
+
+priv fn copy_file(from: str, dir: str, name: str) -> str needs { std.sys.Fs } {
+    let into = copies_dir(dir)
+    let part = std.path.join(into, "$name.part")
+    let why = try {
+        if !std.sys.Fs.exists(into)? { std.sys.Fs.create_dir_mode(into, 0o700)? }
+        let _ = std.sys.Fs.copy_file_with(from, part, std.sys.CopyOptions {})?
+        sync_file(part)?
+        looked_over(part)
+    } catch { std.sys.IoError { kind, .. } => kind.message() }
+    let why = if why.len() > 0 { why } else { try { std.sys.Fs.rename(part, std.path.join(into, name))?; std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(into))?; "" } catch { std.sys.IoError { kind, .. } => kind.message() } }
+    if why.len() == 0 { return "" }
+    drop_file(part)
+    "The copy could not be made in $into: $why"
+}
+
+/// Reads all of the database at `path`, and says what is wrong with it.
+priv fn looked_over(path: str) -> str needs { std.sys.Fs } {
+    let why = try {
+        provide { sql.sqlite.Open(path, .{}) } {
+            let said = sql.sqlite.Sqlite.pragma_str("integrity_check")?
+            if said != "ok" { "it is damaged" } else { provide { crypt.OnSql } { if crypt.Store.scan("m\t", "m\u{7f}", 1, false, "")?.len() == 0 { "it is not one of Vampi's" } else { "" } } }
+        }
+    } catch { crypt.Broken { why } => why, _ => "it does not open" }
+    for more in ["-wal", "-shm"] { drop_file("$path$more") }
+    why
+}
+
+priv fn drop_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+/// Every copy there is. Also one that a person put there, which then goes by the time of its file.
+priv fn copy_files(dir: str) -> Vec<coven.CopyFile> needs { std.sys.Fs } {
+    let out: Vec<coven.CopyFile> = []
+    let into = copies_dir(dir)
+    for e in std.sys.Fs.list(into) ?? [] {
+        if !e.name.ends_with(".db") { continue }
+        let path = std.path.join(into, e.name)
+        let s = std.sys.Fs.stat(path) ?? continue
+        let words = e.name.replace(".db", "").split("-")
+        let secs = if words.len() > 1 && words[0] == "vampi" { std.num.parse_i64(words[1]) ?? 0 } else { 0 }
+        out.push(coven.CopyFile { path, bytes: s.len, at_ms: if secs > 0 { secs * 1000 } else { s.modified.ns / 1_000_000 }, sort: if e.name.ends_with("-auto.db") { .Alone } else if e.name.ends_with("-before.db") { .Before } else { .Asked } })
+    }
+    out
+}
+
+priv fn copy_name(more: str) -> str needs { std.sys.Clock } { "vampi-${crypt.now_ms() / 1000}$more.db" }
 
 /// Tells who asked for a copy. `true` when there was anything.
 priv fn hear_keeper(h: Hall) -> bool needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
@@ -67,7 +121,90 @@ priv fn hear_keeper(h: Hall) -> bool needs { crypt.Crypt, std.sys.Clock } fails 
     loop {
         let c = match h.copied.try_recv() { .Ok(x) => move x, .Err(_) => break }
         any = true
-        coven.on_copy(c.to, c.why, c.bytes)?
+        let fx: Vec<coven.Effect> = []
+        coven.on_copy(c.why, c.files, mut fx)?
+        for e in fx { if e is .DropCopy { path } { let _ = h.keeper.try_send(crypt.Job.Other { name: "drop $path" }) } }
     }
     any
+}
+
+// --- Putting one back ---
+
+/// Has the name of the copy that takes the place of everything at the next start.
+priv fn wish_file(dir: str) -> str { std.path.join(dir, "put-back") }
+
+/// Asks for it. The server then has to start again, for nobody may be reading or writing meanwhile.
+priv fn wish_back(dir: str, path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.write_durable(wish_file(dir), std.bytes.of_str(leaf(path)), .Stable)) is .Ok(_) }
+
+/// Which copy was asked for, if any.
+priv fn wished(dir: str) -> str needs { std.sys.Fs } {
+    let name = leaf(std.sys.Fs.read_text(wish_file(dir)) ?? "")
+    if name.len() > 0 { std.path.join(copies_dir(dir), name) } else { "" }
+}
+
+/// Puts the database at `from` in the place of everything in `dir`, and gives why it did not. Nothing is running. Until the very last step everything is as
+/// it was, and a machine that stops in between does it all again.
+///
+/// What there was is a copy then. With `by_hand` it is only set aside when it does not open any more, for that may be why somebody does this.
+priv fn put_back(dir: str, from: str, by_hand: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let (db, new) = (std.path.join(dir, "crypt.db"), std.path.join(dir, "crypt.new"))
+    try {
+        // Made first and by nobody else, so that it is private however the copy is.
+        for more in ["", "-wal", "-shm"] { drop_file("$new$more") }
+        std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .ReadWriteCreate, 0o600)?)?
+        fill(from, new)?
+        let why = looked_over(new)
+        if why.len() > 0 { drop_file(new); return "The copy ${leaf(from)} cannot be used: $why" }
+        let there: Option<coven.Paired> = .None
+        // A new folder has nothing to lose.
+        let any = std.sys.Fs.exists(db)? && std.sys.Fs.stat(db)?.len > 0
+        let trouble = if !any { "" } else { try {
+            provide { sql.sqlite.Open(db, .{}) } {
+                if sql.sqlite.Sqlite.pragma_str("integrity_check")? != "ok" { "it is damaged" } else {
+                    let _ = read_slate(dir)?
+                    provide { crypt.OnSql, crypt.Indexed } { there = .Some(coven.paired()?) }
+                    if is_folded() { "" } else { "the database is busy" }
+                }
+            }
+        } catch { crypt.Broken { why } => why, _ => "the database does not open" } }
+        if trouble.len() == 0 && there is .Some(_) { trouble = copy_file(db, dir, copy_name("-before")) }
+        if trouble.len() > 0 {
+            if !by_hand { drop_file(new); return "What there is could not be copied first: $trouble" }
+            let aside = "${crypt.now_ms() / 1000}"
+            for name in ["crypt.db", "crypt.db-wal", "crypt.slate0", "crypt.slate1", "crypt.slate2", "crypt.slate3"] { let _ = try std.sys.Fs.rename(std.path.join(dir, name), std.path.join(dir, "damaged-$aside-$name")) }
+            there = .None
+        }
+        if there is .Some(p) && p.devices.len() > 0 {
+            let done = try { provide { sql.sqlite.Open(new, .{}), crypt.OnSql, crypt.Indexed } { coven.pair_as(p)?; is_folded() } } catch { _ => false }
+            if !done { drop_file(new); return "The copy ${leaf(from)} cannot be used: the devices could not be carried over" }
+        }
+        for more in ["-wal", "-shm"] { drop_file("$new$more") }
+        sync_file(new)?
+        // The database has all of this, and its copy too.
+        for i in 0..FILES { let _ = empty_slate(dir, i) }
+        for more in ["-wal", "-shm"] { drop_file("$db$more") }
+        std.sys.Fs.rename(new, db)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+        ""
+    } catch { std.sys.IoError { kind, .. } => { drop_file(new); "The copy ${leaf(from)} could not be put back: ${kind.message()}" } }
+}
+
+/// Copies what is in `from` into the file `to`, which is there.
+priv fn fill(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let a = std.sys.Fs.open(from, .Read)?
+    defer { std.sys.Fs.close_quiet(move a) }
+    let b = std.sys.Fs.open(to, .ReadWrite)?
+    let done = try pump(a, b)
+    std.sys.Fs.close(move b)?
+    if done is .Err(e) { fail e }
+}
+
+priv fn pump(a: std.os.Fd, b: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let len = std.sys.Fs.size(a)?
+    let at: u64 = 0
+    while at < len {
+        let some = std.sys.Fs.read_exact_at(a, at, std.num.min<u64>(len - at, 4_194_304))?
+        std.sys.Fs.write_at(b, at, some)?
+        at += some.len()
+    }
 }

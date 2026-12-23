@@ -4,7 +4,7 @@ namespace vampi
 priv fn try_step(at: u64, r: u64) -> str needs { crypt.Store } fails { crypt.Broken } {
     let key = "k${(r / 7) % 300}"
     match r % 10 {
-        0 | 1 | 2 => { crypt.Store.write([.Set { key, value: "$at ${std.text.join(["abcdefgh" for _i in 0..(r / 11) % 900], "")}" }, .Set { key: "last", value: "$at" }])?; "" }
+        0 | 1 | 2 => { crypt.Store.write([.Set { key, value: "$at ${std.text.join(["abcdefgh" for _i in 0..(r / 11) % 900], "")}" }, .Set { key: "m\tlast", value: "$at" }])?; "" }
         3 => { crypt.Store.write([.Drop { key }])?; "" }
         4 | 5 | 6 | 7 => crypt.Store.read(key)? ?? "none",
         _ => std.text.join(["${p.key}=${p.value}" for p in crypt.Store.scan(key, "l", 1 + r % 9, r % 20 == 9, if r % 3 == 0 { "9 a" } else { "" })?], "\n"),
@@ -28,11 +28,11 @@ priv fn wander(dir: str, writes: std.sync.Channel<crypt.Job>, written: std.sync.
                 let said = try { try_step(at, r / 8)? } catch { crypt.Broken { why } => why }
                 let real = try { provide { crypt.InBox(box) } { try_step(at, r / 8)? } } catch { crypt.Broken { why } => why }
                 if said != real && wrong.len() == 0 { wrong = "step $at: $said, not $real" }
-                if at == 3000 { let _ = writes.try_send(.Other { name: "one.db" }) }
+                if at == 3000 { let _ = writes.try_send(.Other { name: "copy vampi-1700000000-auto.db" }) }
                 if at % 40 == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
             }
             // The keeper may be behind, and waits for the reader's next look.
-            for _i in 0..20_000 { if copied.len() > 0 { break }; let _ = crypt.Store.read("last") ?? .None; std.sys.Clock.sleep(std.time.millis(2)) }
+            for _i in 0..20_000 { if copied.len() > 0 { break }; let _ = crypt.Store.read("m\tlast") ?? .None; std.sys.Clock.sleep(std.time.millis(2)) }
             last = if wrong.len() > 0 { wrong } else { try { everything()? } catch { crypt.Broken { why } => why } }
             writes.close()
             std.tasks.Task.join_ok(move keeper)
@@ -59,8 +59,8 @@ test "one thread reads while another writes, folds the log and copies" {
         provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql } { assert everything()? == real }
         let c = match copied.try_recv() { .Ok(c) => move c, .Err(_) => Copied { why: "there is no word of it" } }
         assert c.why == ""
-        assert c.bytes > 0 && c.to.ends_with("copies/one.db")
-        provide { sql.sqlite.Open(std.path.join(dir, "copies/one.db"), .{}), crypt.OnSql } { assert (std.num.parse_u64(crypt.Store.read("last")? ?? "") ?? 0) >= 2900 }
+        assert c.files.len() == 1 && c.files[0].bytes > 0 && c.files[0].at_ms == 1_700_000_000_000 && c.files[0].sort == .Alone
+        provide { sql.sqlite.Open(std.path.join(dir, "copies/vampi-1700000000-auto.db"), .{}), crypt.OnSql } { assert (std.num.parse_u64(crypt.Store.read("m\tlast")? ?? "") ?? 0) >= 2900 }
         // The log was folded in on the way, or it would be far longer.
         assert std.sys.Fs.lstat(std.path.join(dir, "crypt.db"))?.len > 100_000
     }

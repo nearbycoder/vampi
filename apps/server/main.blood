@@ -28,6 +28,7 @@ priv struct Args {
     @cli.Command(last_wins: true, default: "dist/vampi.pack", value_name: "FILE", help: "what ships with Vampi, as scripts/pack.mjs makes it") pack: str,
     @cli.Command(last_wins: true, value_name: "NAME", help: "what your devices call this machine") name: Option<str>,
     @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
+    @cli.Command(last_wins: true, value_name: "FILE", help: "put this copy in the place of everything first; what there was is copied, or set aside if it is damaged") from: Option<str>,
 }
 
 /// Of the thread that asks when `which` and `who` are 0. Linux only: elsewhere it would be the whole program.
@@ -40,7 +41,9 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
         let args: Args = try { cli.try_parse_env_as<Args>("vampi", VERSION)? } catch { u => return cli.report(u) }
         try {
-            run(args)?
+            // Again when a copy was put in the place of everything.
+            let from = args.from ?? ""
+            while run(args, from)? { from = "" }
             0
         } catch {
             Stop { why } => {
@@ -68,6 +71,13 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { St
             std.sys.Fs.create_dir_mode(dir, 0o700)?
         }
         std.sys.Fs.make_dir_all(std.path.join(dir, "work"))?
+    } catch { std.sys.IoError { .. } => fail Stop { why: "could not make the data folder $dir" } }
+    dir
+}
+
+/// Makes the files that hold everything, if they are not there.
+priv fn data_files(dir: str) needs { std.sys.Fs } fails { Stop } {
+    try {
         // The database and its log hold the keys of connected services, so they are private even in a
         // folder that is not. Made here, because the database makes its files readable by others.
         for name in ["crypt.db", "crypt.db-wal", "crypt.slate0", "crypt.slate1", "crypt.slate2", "crypt.slate3"] {
@@ -76,13 +86,19 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { St
                 std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?)?
             }
         }
-    } catch { std.sys.IoError { .. } => fail Stop { why: "could not make the data folder $dir" } }
-    dir
+    } catch { std.sys.IoError { .. } => fail Stop { why: "could not make the files in $dir" } }
 }
 
-priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
+/// Serves until it is told to stop. `true` when it should start again. `from` is a copy to put back first.
+priv fn run(args: Args, from: str) -> bool needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
     let .Some(ip) = (try std.sys.Ipv4Addr.parse(args.listen)).ok() else { fail Stop { why: "--listen needs an IPv4 address, not `${args.listen}`" } }
     let dir = data_dir(args)?
+    data_files(dir)?
+    let wish = if from.len() > 0 { from.clone() } else { wished(dir) }
+    let not_back = if wish.len() > 0 { put_back(dir, wish, from.len() > 0) } else { "" }
+    drop_file(wish_file(dir))
+    if not_back.len() > 0 && from.len() > 0 { fail Stop { why: not_back } }
+    data_files(dir)?
     let writes: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
     let written: std.sync.Channel<crypt.News> = std.sync.Channel.unbounded()
     let syncs: std.sync.Channel<u64> = std.sync.Channel.unbounded()
@@ -96,6 +112,8 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
             sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), InFiles(dir, slates, syncs, synced), crypt.Behind(writes, written, true), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
         } {
             coven.open()?
+            coven.on_copies(copy_files(dir))?
+            if not_back.len() > 0 { coven.copy_trouble(not_back, true)? }
             if args.name is .Some(n) { coven.name_at_start(n)? }
             let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS, config: http.Config { idle_ms: 120_000 } }
             let code: Option<coven.Invite> = if args.pair || crypt.all("devices")?.len() == 0 { .Some(coven.invite()?) } else { .None }
@@ -107,12 +125,14 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
             coven.at_address(args.url ?? "http://${reach(args.listen)}:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen), handle.port()) ?? ()
             // Agents run on this machine, so they come in at whatever address we took.
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
-            let nest = Nest { host: if args.url is .Some(u) { host_in(u) } else { "" }, work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
+            let nest = Nest { dir: dir.clone(), host: if args.url is .Some(u) { host_in(u) } else { "" }, work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone(), writes.sink())
             std.sync.Mutex.with(hall.den) { mut d => for _i in 0..TRIERS { d.clocks.push(coven.clock()) } }
             send_chore("", "look", "", hall)
             serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, hall.trials, hall.programs, hall.labored, writes, written, syncs, synced, hall.copied, dir, handle, std.sys.Env.snapshot())
+            let again = std.sync.Mutex.with(hall.den) { mut d => d.again }
             release(move hall)
+            again
         }
     } catch {
         coven.Refused { why } => fail Stop { why }

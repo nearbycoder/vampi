@@ -1,0 +1,119 @@
+/// Copies of everything, made by a press or by itself at night, and putting one back. This side decides when a copy is due, which old one goes and what
+/// the person is told. The host makes the files, tries whether each opens before it counts, and puts one back while nothing runs.
+namespace coven
+
+/// Copies are made by themselves unless somebody says otherwise: whoever needs one never thought of it before.
+priv const COPY_SETTINGS: str = r#"{"id":"copies","every":"day","keep":7}"#
+/// At three in the night, or as soon after that as Vampi runs.
+priv const COPY_AT_MS: i64 = 3 * HOUR_MS
+priv const DAY_MS: i64 = 24 * HOUR_MS
+
+/// A copy as it is in its folder. The name of the file says how it came about.
+pub struct CopyFile { path: str, bytes: u64, at_ms: i64, sort: CopySort }
+@derive(Copy, Eq)
+pub enum CopySort { Asked, Alone, Before }
+
+/// `settings/copies`.
+priv fn copies_row() -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    crypt.merge(std.json.Value.parse(COPY_SETTINGS) ?? empty(), crypt.get("settings", "copies")? ?? empty())
+}
+
+/// The first three o'clock after `at`, where the person is.
+priv fn next_night(at: i64, zone: time.TimeZone) -> i64 {
+    let off = zone.offset_at(at / 1000).offset_secs.to_i64() * 1000
+    let here = at + off
+    let night = here - here % DAY_MS + COPY_AT_MS
+    (if night > here { night } else { night + DAY_MS }) - off
+}
+
+/// Asks for a copy when one is due.
+priv fn tick_copies(zone: time.TimeZone, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let every = veins.str_at(copies_row()?, "every")
+    if every != "day" && every != "week" { return }
+    let now = crypt.now_ms()
+    let last = std.num.parse_i64(crypt.meta("copies_from")? ?? "") ?? 0
+    // A new Vampi has nothing to copy yet.
+    if last == 0 { crypt.set_meta("copies_from", "$now")?; return }
+    for c in crypt.all("copies")? { if veins.truthy(veins.at(c, "auto")) && !has(c, "why") { last = std.num.max<i64>(last, int_at(c, "at_ms")) } }
+    // A clock that was wrong for a while does not hold it up for longer than a day.
+    last = std.num.min<i64>(last, now)
+    if now < next_night(last + if every == "week" { 6 * DAY_MS } else { 0 }, zone) { return }
+    // One that failed is tried again after an hour.
+    let asked = std.num.parse_i64(crypt.meta("copying")? ?? "") ?? 0
+    if asked <= now && now < asked + HOUR_MS { return }
+    crypt.set_meta("copying", "$now")?
+    fx.push(.Copy { alone: true })
+}
+
+/// `files` are all the copies there are: at the start, and after each new one. Those somebody deleted are forgotten, and those put there or made before
+/// everything was put back are known again.
+pub fn on_copies(files: Vec<CopyFile>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let known = crypt.all("copies")?
+    for c in known { if !has(c, "why") && !files.any({ f => f.path == veins.str_at(c, "path") }) { crypt.pour("copies", veins.str_at(c, "id"), .None)? } }
+    for f in files {
+        if known.any({ c => !has(c, "why") && veins.str_at(c, "path") == f.path }) { continue }
+        let o = std.json.object()
+        o.push("path", text(f.path))
+        o.push("at_ms", num(f.at_ms))
+        o.push("when", text(local(f.at_ms)?))
+        o.push("bytes", std.json.Value.from_u64(f.bytes))
+        if f.sort == .Alone { o.push("auto", flag(true)) }
+        if f.sort == .Before { o.push("before", flag(true)) }
+        let _ = make("copies", "", o.finish(), by("vampi"))?
+    }
+    touched("copies")
+}
+
+/// The host made a copy that opens, or could not and says `why`. `files` as for [[on_copies]].
+///
+/// Old ones go only now, when a new one is there that was just tried, and only those that were made by themselves.
+pub fn on_copy(why: str, files: Vec<CopyFile>, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    for c in crypt.all("copies")? { if has(c, "why") { crypt.pour("copies", veins.str_at(c, "id"), .None)? } }
+    on_copies(files)?
+    if why.len() > 0 { return copy_trouble(why)? }
+    let alone = [f.clone() for f in files if f.sort == .Alone]
+    alone.sort_by({ (a: CopyFile, b: CopyFile) -> std.Ordering => b.at_ms.cmp(a.at_ms) })
+    let keep = std.num.max<i64>(int_at(copies_row()?, "keep"), 1).to_u64()
+    for i in keep..std.num.max<u64>(alone.len(), keep) { fx.push(.DropCopy { path: alone[i].path.clone() }) }
+}
+
+/// Why there is no new copy, or with `back` why nothing was put back, for Settings.
+pub fn copy_trouble(why: str, back: bool = false) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let o = std.json.object()
+    o.push("at_ms", num(crypt.now_ms()))
+    o.push("when", text(local(crypt.now_ms())?))
+    o.push("why", text(why))
+    if back { o.push("back", flag(true)) }
+    let _ = make("copies", "", o.finish(), by("vampi"))?
+}
+
+/// The copy `id`, if it can be put back.
+priv fn copy_named(id: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken, Refused } {
+    let c = crypt.get("copies", id)? ?? fail Refused { why: "that copy is gone" }
+    if has(c, "why") { fail Refused { why: "there is no such copy" } }
+    c
+}
+
+priv fn put_back_words(id: str) -> Words needs { crypt.Crypt } fails { crypt.Broken, Refused } {
+    let when = veins.str_at(copy_named(id)?, "when")
+    Words {
+        button: "Put everything back to $when", tone: "bad"
+        title: "Put everything back to $when? What there is now is copied first, so you can return to it. Vampi starts again, and agents that are at work are stopped. The devices that are paired now stay paired."
+    }
+}
+
+// --- What a copy that is put back does not bring back ---
+
+/// The devices that may come in, with their tokens. They stay as they are when a copy is put back: a device that was removed since stays out, and the one
+/// that is used for it stays in.
+pub struct Paired { devices: Vec<std.json.Value>, tokens: Vec<(str, str)> }
+
+pub fn paired() -> Paired needs { crypt.Crypt } fails { crypt.Broken } { Paired { devices: crypt.all("devices")?, tokens: crypt.metas("token:")? } }
+
+pub fn pair_as(p: Paired) needs { crypt.Crypt } fails { crypt.Broken } {
+    for d in crypt.all("devices")? { crypt.pour("devices", veins.str_at(d, "id"), .None)? }
+    for (hash, _) in crypt.metas("token:")? { crypt.drop_meta("token:$hash")? }
+    crypt.drop_meta("pair")?
+    for d in p.devices { crypt.pour("devices", veins.str_at(d, "id"), .Some(d.clone()))? }
+    for (hash, id) in p.tokens { crypt.set_meta("token:$hash", id)? }
+}

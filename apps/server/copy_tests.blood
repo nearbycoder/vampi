@@ -1,0 +1,101 @@
+namespace vampi
+
+/// A Vampi in `dir` with one note that says `words`, and the devices `devices`.
+priv fn lived(dir: str, words: str, devices: Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { crypt.Broken, sql.Error } {
+    provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql, crypt.Indexed } {
+        crypt.set_meta("env_id", "e1")?
+        crypt.put("notes", "n", std.json.Value.parse("{\"text\":\"$words\"}") ?? .Null, crypt.By { who: "you" })?
+        coven.pair_as(coven.Paired { devices: [std.json.Value.parse("{\"id\":\"$d\",\"name\":\"$d\"}") ?? .Null for d in devices], tokens: [("hash-$d", d.clone()) for d in devices] })?
+        if !is_folded() { fail crypt.Broken { why: "busy" } }
+    }
+}
+
+priv fn says(path: str) -> str needs { std.sys.Fs } fails { crypt.Broken, sql.Error } {
+    provide { sql.sqlite.Open(path, .{}), crypt.OnSql, crypt.Indexed } {
+        let p = coven.paired()?
+        "${veins.str_at(crypt.get("notes", "n")? ?? .Null, "text")} ${std.text.join([veins.str_at(d, "id") for d in p.devices], ",")} ${std.text.join([t.0.clone() for t in p.tokens], ",")} ${crypt.count("devices")?}"
+    }
+}
+
+/// An empty folder of its own.
+priv fn folder() -> str needs { std.sys.Host } fails { std.sys.IoError } {
+    let temp = std.fs_ops.TempFile.create("vampi-copies")?
+    let dir = "${temp.path()}-more"
+    temp.remove()
+    std.sys.Fs.create_dir(dir)?
+    dir
+}
+
+/// Writes over most of a database, and takes its log away, which would mend it.
+priv fn spoil(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    for i in 4096..bytes.len() { if i % 3 == 0 { bytes[i] = 0xA5 } }
+    std.sys.Fs.write(path, bytes)?
+    for more in ["-wal", "-shm"] { drop_file("$path$more") }
+}
+
+test "a copy that is put back brings everything but the devices, and what there was is a copy then" {
+    provide { std.sys.Host } {
+        let dir = folder()?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        lived(dir, "old", ["laptop", "lost phone"])?
+        assert copy_file(std.path.join(dir, "crypt.db"), dir, "vampi-1700000000.db") == ""
+        // Since then a phone was removed and another came.
+        lived(dir, "new", ["laptop", "phone"])?
+        assert wish_back(dir, "/somewhere/else/vampi-1700000000.db") && wished(dir) == std.path.join(dir, "copies/vampi-1700000000.db")
+        assert put_back(dir, wished(dir), false) == ""
+        assert says(std.path.join(dir, "crypt.db"))? == "old laptop,phone hash-laptop,hash-phone 2"
+        let files = copy_files(dir)
+        assert files.len() == 2 && files.any({ f => f.sort == .Before })
+        for f in files { if f.sort == .Before { assert says(f.path)? == "new laptop,phone hash-laptop,hash-phone 2" } }
+        // And back again.
+        for f in files { if f.sort == .Before { assert put_back(dir, f.path, false) == "" } }
+        assert says(std.path.join(dir, "crypt.db"))? == "new laptop,phone hash-laptop,hash-phone 2"
+    }
+}
+
+test "what was said to be done and is not stored yet is in the copy that is made first" {
+    provide { std.sys.Host } {
+        let dir = folder()?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        lived(dir, "old", ["laptop"])?
+        assert copy_file(std.path.join(dir, "crypt.db"), dir, "vampi-1700000000.db") == ""
+        let (writes, written, syncs, synced): (std.sync.Channel<crypt.Job>, std.sync.Channel<crypt.News>, std.sync.Channel<u64>, std.sync.Channel<u64>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded(), std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+        defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written); std.sync.Channel.release(move syncs); std.sync.Channel.release(move synced) }
+        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } {
+            let files = read_slate(dir)?
+            provide { InFiles(dir, files, syncs, synced), crypt.Behind(writes, written, false), crypt.Indexed } { crypt.put("notes", "n", std.json.Value.parse(r#"{"text":"only in the slate"}"#) ?? .Null, crypt.By { who: "you" })? }
+        }
+        assert put_back(dir, std.path.join(dir, "copies/vampi-1700000000.db"), false) == ""
+        assert says(std.path.join(dir, "crypt.db"))?.starts_with("old ")
+        for f in copy_files(dir) { if f.sort == .Before { assert says(f.path)?.starts_with("only in the slate ") } }
+        // Nothing of it comes back over what was put back.
+        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } { let _ = read_slate(dir)? }
+        assert says(std.path.join(dir, "crypt.db"))?.starts_with("old ")
+    }
+}
+
+test "a damaged copy is no copy, and changes nothing" {
+    provide { std.sys.Host } {
+        let dir = folder()?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        lived(dir, "now", ["laptop"])?
+        let db = std.path.join(dir, "crypt.db")
+        assert copy_file(db, dir, "vampi-1700000000.db") == ""
+        let bad = std.path.join(dir, "copies/vampi-1700000000.db")
+        spoil(bad)?
+        assert put_back(dir, bad, false).contains("cannot be used") && says(db)?.starts_with("now ") && copy_files(dir).len() == 1
+        assert put_back(dir, std.path.join(dir, "copies/none.db"), false).contains("could not be put back") && says(db)?.starts_with("now ")
+        std.sys.Fs.write(std.path.join(dir, "copies/other.db"), [b for b in std.bytes.of_str("no database at all")])?
+        assert put_back(dir, std.path.join(dir, "copies/other.db"), true).contains("cannot be used") && says(db)?.starts_with("now ")
+        // Nor does a damaged database make a copy.
+        let good = std.path.join(dir, "good.db")
+        assert std.sys.Fs.copy_file(db, good)? > 0
+        spoil(db)?
+        assert copy_file(db, dir, "vampi-1700000001.db").contains("could not be made") && copy_files(dir).len() == 2
+        // By hand a copy goes in its place all the same, and it is set aside.
+        assert put_back(dir, good, false).contains("could not be copied first")
+        assert put_back(dir, good, true) == "" && says(db)?.starts_with("now laptop")
+        assert (std.sys.Fs.list(dir)?).any({ e => e.name.starts_with("damaged-") })
+    }
+}

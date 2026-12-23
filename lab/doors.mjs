@@ -5,6 +5,7 @@
 //   node lab/doors.mjs [--bin FILE]
 import { createHmac } from 'node:crypto'
 import { request } from 'node:http'
+import { person } from './person.mjs'
 import { serve } from './server.mjs'
 
 const option = (name, or) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : or }
@@ -51,14 +52,7 @@ yes((await post('/api/pair', { code: s.code, device: 'x' })).status === 403 && (
 const mine = { Authorization: `Bearer ${s.token}` }
 yes((await ask('GET', '/api/environment', { headers: mine })).json.name, 'a paired device hears the name')
 
-// A client, as far as this needs one: the rows it asks for, and presses on the buttons that only a person presses.
-const client = 'abcdefghijkl1', rows = {}, over = new AbortController(); let step = 0
-{ const r = await fetch(`${s.url}/api/live?client=${client}`, { headers: mine, signal: over.signal }), utf8 = new TextDecoder()
-  ;(async () => { let text = ''; for await (const b of r.body) { text += utf8.decode(b, { stream: true }); for (let k; (k = text.indexOf('\n\n')) >= 0; text = text.slice(k + 2)) { const f = n => text.slice(0, k).split('\n').filter(l => l.startsWith(n + ':')).map(l => l.slice(n.length + 1).trim()).join(''); if (f('event') !== 'news') continue; const m = JSON.parse(f('data')); if (m.ack) s.post('/api/act', { client, seen: +f('id') }); for (const e of m.rows ?? []) if (e.rows || e.error) rows[e.q] = e.rows ?? e.error } } })().catch(() => {}) }
-let asked = 0
-const want = async query => { const q = `q${++asked}`; await s.post('/api/act', { client, want: { [q]: query } }); for (let i = 0; !rows[q] && i < 500; i++) await sleep(10); await s.post('/api/act', { client, drop: [q] }); return rows[q] }
-const act = async o => (await (await s.post('/api/act', { client, steps: [{ n: ++step, press: true, ...o }] })).json()).refused?.[0]?.why ?? ''
-const press = async (action, given) => act({ trusted: action, proof: (await want({ words: action }))[0].proof, given })
+const me = await person(s), { client, want, act, press } = me
 const until = async (test, what) => { for (let i = 0; i < 500; i++) { const v = await test(); if (v) return v; await sleep(20) } yes(false, what) }
 
 // What a service sends: an agent writes the feed, a person allows it and sets the secret, and then a delivery counts once.
@@ -75,13 +69,13 @@ for (let i = 0; i < 3; i++) yes((await post('/hook/orders', order, signed(order)
 await s.stop(); { const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(`${s.data}/crypt.db`), n = count(db); yes(n('orders') === 1 && n('news') === 1, `one order and one run, not ${n('orders')} and ${n('news')}`); db.close() } await s.start(); yes((await post('/hook/orders', order, signed(order))).status === 200, 'also after a start')
 
 // Too much at once is put off and not lost: 5,000 actions at once and 200 a second for each device, 120 deliveries at once and 2 a second.
-{ const many = Array.from({ length: 60 }, (_, k) => ({ n: ++step, press: true, do: Array.from({ length: 100 }, (_, i) => ({ put: 'flood', id: `f${k}-${i}`, fields: { i } })) })); let put_off = 0
+{ const many = Array.from({ length: 60 }, (_, k) => ({ n: me.next(), press: true, do: Array.from({ length: 100 }, (_, i) => ({ put: 'flood', id: `f${k}-${i}`, fields: { i } })) })); let put_off = 0
   for (const s1 of many) for (;;) { const r = await s.post('/api/act', { client, steps: [s1] }); if (r.status !== 429) { yes(r.status === 200, 'a step is taken: ' + r.status); break } put_off++; yes(+r.headers.get('retry-after') >= 1, 'it says when'); await sleep(200) }
   yes(put_off > 0, 'thousands of actions at once are put off') }
 { const some = await Promise.all(Array.from({ length: 200 }, (_, i) => { const b = JSON.stringify({ id: `x${i}`, title: 'x' }); return post('/hook/orders', b, signed(b)) })), late = some.filter(r => r.status === 429)
   yes(late.length > 20 && late.every(r => +r.headers['retry-after'] >= 1) && some.filter(r => r.status === 200).length > 100, `a flood of deliveries is put off: ${late.length}`)
   yes((await post('/hook/orders', order, signed(order, 'wrong'))).status === 403, 'and a wrong one is still just wrong') }
-over.abort(); await sleep(1500)
+me.close(); await sleep(1500)
 const now = await fetch(`${s.url}/api/environment`, { headers: mine }); yes(now.ok, 'it is well')
 { const { DatabaseSync } = await import('node:sqlite'); await s.stop(); const db = new DatabaseSync(`${s.data}/crypt.db`); const n = count(db); yes(n('flood') === 6000, `nothing of the flood is lost: ${n('flood')}`); db.close(); await s.start() }
 

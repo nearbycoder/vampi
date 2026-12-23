@@ -101,6 +101,20 @@ came with Vampi stays beside it as version 0. If a change makes the screen unusa
 show every screen, every part and the style as they came, on this device only; Settings then puts them back for good.
 An agent's `undo` takes back only what its own chat changed. For anything else the person is asked, with who changed it and when.
 
+## Copies
+
+Each night at three, or as soon after that as Vampi runs, all of it is copied to one file in `copies` in the data folder; Settings makes that weekly or never, and a press makes one at any time. The files hold the keys of connected services too,
+so only their owner can read them. They are on the same disk: they help when something was changed or broken, not when the disk is lost. Copy that folder elsewhere for that.
+
+- **A copy counts only once it was opened and read through.** Until then its name ends in `.part`. One that failed is tried again after an hour, and Settings says why it failed.
+- **Old ones go only after a new one was made and looked over**, and only those made by themselves, when there are more than `keep`. So a full disk or a damaged database never costs a good copy.
+- **Putting one back** is a trusted step. Vampi stops, copies what there is first (`…-before.db`), and starts again with the copy in place, in the same process. Until the last step, which gives one file another name, everything is as it
+  was; when the machine stops before that, it is done again at the next start. If the copy or the copying does not work, nothing changes and Settings says why.
+- **Who may come in is not put back**: devices and their tokens stay as they are now. A phone that was removed since stays out, and the device that is used for this stays in. All else is as it was then, also what was allowed and connected.
+- When the database does not open any more, stop Vampi and start it once with `--from FILE`. What there was is set aside as `damaged-…`.
+
+`packages/coven/copies.blood` decides, `apps/server/copy.blood` does it, and `node lab/copies.mjs` tries it on the real server.
+
 ## Limits
 
 So that no page, agent or service fills the machine or keeps it busy. Each can be changed in Settings, Data: lower by a page after a press, higher only on the client's own button. `packages/coven/limits.blood` has them.
