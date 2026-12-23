@@ -1,0 +1,213 @@
+/// What setting up an agent does to its record, and what is refused.
+namespace coven
+
+priv fn chores(fx: Vec<Effect>) -> str {
+    let out = ""
+    for e in fx {
+        if e is .Chore { agent, task, value } { out.push("$agent $task $value;") }
+        if e is .Start { agent, .. } { out.push("start $agent;") }
+    }
+    out
+}
+
+/// Does what a page asks for and returns the chores it led to, or why it was refused.
+priv fn page_does(action: str) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    try { act(me(), json("[$action]"), mut fx)? } catch { Refused { why } => return "no: $why", _ => ? }
+    chores(fx)
+}
+
+/// The same for a press on a trusted button.
+priv fn pressed(action: str, given: str = "{}") -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    try { press(action, given, mut fx)? } catch { Refused { why } => return "no: $why", _ => ? }
+    chores(fx)
+}
+
+priv fn known(agent: str, field: str) -> str needs { crypt.Crypt } fails { crypt.Broken } { veins.show(veins.at(crypt.get("agents", agent)? ?? empty(), field)) }
+
+priv fn found() needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    open()?
+    on_news("claude", json(r#"{"name":"Claude Code","status":"ready","version":"2.1.0"}"#))?
+    on_news("codex", json(r#"{"name":"Codex","status":"missing","version":"","methods":[{"id":"chatgpt","name":"ChatGPT"}]}"#))?
+}
+
+test "a press on install shows at once, and a second one is refused" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        assert pressed(r#"{"agent":"codex","task":"install"}"#)? == "codex install ;"
+        assert known("codex", "task")? == "install" && known("codex", "step")? == "Starting"
+        assert pressed(r#"{"agent":"codex","task":"install"}"#)? == "no: Codex is being installed"
+        assert page_does(r#"{"agent":"codex","task":"cancel"}"#)? == "codex cancel ;" && known("codex", "step")? == "Stopping"
+        on_news("codex", json(r#"{"task":"","step":"","trouble":"No space"}"#))?
+        assert known("codex", "trouble")? == "No space"
+        // Trying again clears the old trouble, and a cancel of nothing does nothing.
+        assert page_does(r#"{"agent":"codex","task":"cancel"}"#)? == ""
+        assert pressed(r#"{"agent":"codex","task":"install"}"#)? == "codex install ;" && known("codex", "trouble")? == ""
+    }
+}
+
+test "nonsense about an agent is refused in words" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        assert pressed(r#"{"agent":"nobody","task":"install"}"#)? == "no: there is no agent called `nobody` here"
+        assert pressed(r#"{"agent":"claude","task":"explode"}"#)? == "no: there is no agent task called `explode`"
+        assert pressed(r#"{"agent":"claude","task":"install"}"#)? == "no: Claude Code is already installed"
+        assert pressed(r#"{"agent":"codex","task":"update"}"#)? == "no: Codex is not installed yet"
+        assert pressed(r#"{"agent":"claude","task":"code"}"#, r#"{"code":"1"}"#)? == "no: Claude Code is not waiting for a code"
+        assert page_does(r#"{"put":"settings","id":"chat","fields":{"agent":"codex"}}"#)? == "no: Codex is not installed yet"
+        assert page_does(r#"{"agent":"","task":"look"}"#)? == " look ;"
+        // The vendor's own way to sign in is on the button, and a code goes nowhere but to its program.
+        on_news("codex", json(r#"{"status":"ready"}"#))?
+        assert veins.str_at(words_row(json(r#"{"agent":"codex","task":"sign_in","method":"chatgpt"}"#))?, "button") == "Sign in with ChatGPT"
+        assert pressed(r#"{"agent":"codex","task":"sign_in","method":"chatgpt"}"#)? == "codex sign_in chatgpt;"
+        assert pressed(r#"{"agent":"codex","task":"code"}"#, r#"{"code":" 123 "}"#)? == "codex code 123;"
+    }
+}
+
+test "an agent is never updated while it works, nor asked while it is updated" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        assert page_does(r#"{"ask":"Go"}"#)? == "start claude;"
+        assert pressed(r#"{"agent":"claude","task":"update"}"#)?.contains("working in a chat")
+        let fx: Vec<Effect> = []
+        on_end(veins.str_at(seat(me())?, "chat"), "", mut fx)?
+        assert pressed(r#"{"agent":"claude","task":"update"}"#)? == "claude update ;"
+        assert page_does(r#"{"ask":"More"}"#)? == "no: Claude Code is being updated. Ask again when that is done."
+    }
+}
+
+test "models stay known when an agent does not answer, and do not end another task" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        on_news("claude", json(r#"{"models":[{"id":"opus"}]}"#))?
+        let _ = pressed(r#"{"agent":"claude","task":"update"}"#)?
+        on_news("claude", json(r#"{"models":[]}"#))?
+        assert known("claude", "models")?.contains("opus") && known("claude", "task")? == "update"
+        on_news("claude", json(r#"{"task":""}"#))?
+        let _ = page_does(r#"{"agent":"claude","task":"models"}"#)?
+        assert known("claude", "task")? == "models"
+        on_news("claude", json(r#"{"models":[]}"#))?
+        assert known("claude", "models")?.contains("opus") && known("claude", "task")? == ""
+    }
+}
+
+test "a restart takes off a task that never finished and says so" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        let _ = pressed(r#"{"agent":"codex","task":"install"}"#)?
+        on_news("codex", json(r#"{"link":"https://x","step":"Installing"}"#))?
+        open()?
+        assert known("codex", "task")? == "" && known("codex", "step")? == "" && known("codex", "link")? == ""
+        assert known("codex", "trouble")? == "Vampi stopped while Codex was being installed. Try again."
+        // Once it is there after all, the trouble is history.
+        on_news("codex", json(r#"{"status":"ready"}"#))?
+        assert known("codex", "trouble")? == ""
+    }
+}
+
+test "new chats start with an agent that is here" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        assert default_agent()? == "claude"
+        on_news("claude", json(r#"{"status":"missing"}"#))?
+        on_news("codex", json(r#"{"status":"ready"}"#))?
+        assert default_agent()? == "codex"
+    }
+}
+
+test "a choice for new chats leaves the open chat alone, and a page may take trust away but not give it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        let fx: Vec<Effect> = []
+        let chat = start_chat("Hi", mut fx)?
+        assert page_does(r#"{"put":"settings","id":"chat","fields":{"agent":"codex"}}"#)? == ""
+        assert default_agent()? == "codex" && chat_field(chat, "agent")? == "claude"
+        assert page_does(r#"{"put":"agents","id":"claude","fields":{"model":"big","effort":"high"}}"#)? == ""
+        assert known("claude", "model")? == "big" && chat_field(chat, "model")? == "" && default_agent()? == "codex"
+        assert page_does(r#"{"put":"agents","id":"claude","fields":{"trusted":true}}"#)?.starts_with("no: ")
+        assert page_does(r#"{"open":"settings","params":{"section":"agents"}}"#)? == "claude usage ;codex usage ;"
+
+        // A question about anything but Vampi's own tools has no "always".
+        let once = json(r#"[{"id":"once","name":"Allow once"}]"#)
+        on_ask(chat, "a1", "Run a command?", once, "", mut fx)?
+        assert !veins.at(crypt.under("asks", chat, 5)?[0], "options").encode().contains("always\":true")
+        on_tool(chat, "t1", "mcp__vampi__edit", "running", r#"{"path":"pages/board","edits":[]}"#, "")?
+        on_ask(chat, "a2", "Use edit", once, "once", mut fx)?
+        let mine = ""
+        for a in crypt.under("asks", chat, 5)? { if veins.str_at(a, "title") == "Change a page: pages/board" { mine = veins.str_at(a, "id") } }
+        press("{\"ask\":\"$mine\",\"answer\":\"always\"}", "{}", mut fx)?
+        assert known("claude", "trusted")? == "true" && fx[fx.len() - 1] is .Answer { ask, option } && ask == "a2" && option == "once"
+        let count = crypt.under("asks", chat, 9)?.len()
+        on_ask(chat, "a3", "Edit a page?", once, "once", mut fx)?
+        assert crypt.under("asks", chat, 9)?.len() == count
+        on_ask(chat, "a4", "Run a command?", once, "", mut fx)?
+        assert crypt.under("asks", chat, 9)?.len() == count + 1
+        // What was allowed is listed, and can be taken back.
+        let (grants, _n) = answer_once(me(), json(r#"{"kind":"grants","where":{"on":true}}"#))?
+        assert grants.len() == 1
+        assert page_does("{\"put\":\"grants\",\"id\":\"${veins.str_at(grants[0], "id")}\",\"fields\":{\"on\":false}}")? == "" && known("claude", "trusted")? == ""
+    }
+}
+
+test "an agent never sees the page or code of a sign-in" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        on_news("codex", json(r#"{"link":"https://vendor.example/device","code":"WXYZ-1234","wants_code":false}"#))?
+        let list = tool("records", r#"{"kind":"agents"}"#)?
+        assert list.contains("Codex") && !list.contains("WXYZ") && !list.contains("vendor.example")
+        assert tool("records", r#"{"kind":"devices"}"#)?.starts_with("refused") && tool("records", r#"{"kind":"messages"}"#)?.starts_with("refused") && tool("records", r#"{"kind":"pairing"}"#)?.starts_with("refused")
+        assert asked(r#"{"kind":"agents"}"#)?.contains("WXYZ-1234")
+    }
+}
+
+priv fn levels_for(id: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    for m in models()? {
+        if veins.str_at(m, "id") == id { return std.text.join([veins.str_at(l, "name") for l in listed(veins.at(m, "levels"))], ",") }
+    }
+    "not offered"
+}
+
+priv fn starred() -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let out = ""
+    for m in models()? { if veins.show(veins.at(m, "star")) == "true" { out = "$out${veins.str_at(m, "id")}," } }
+    out
+}
+
+test "every agent's models are one list, with levels by name and the person's favourites" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        on_news("claude", json(r#"{"models":[{"id":"big","name":"Big","efforts":["low","high","max"]},{"id":"mid","name":"Mid","efforts":["low","high"]},{"id":"small","name":"Small"}]}"#))?
+        on_news("codex", json(r#"{"status":"ready","models":[{"id":"gpt","name":"GPT","efforts":["high","xhigh"],"effort":"high"}]}"#))?
+        on_news("opencode", json(r#"{"status":"missing","models":[{"id":"x","name":"X"}]}"#))?
+        // The vendor's own default is marked. Where it is not known, "Default" is a choice.
+        assert levels_for("codex/gpt")? == "High,Extra high" && levels_for("claude/big")? == "Default,Low,High,Max"
+        // An agent's own choice could be any of its models, so only what all of them take is offered.
+        assert levels_for("claude/")? == "Default,Low,High" && levels_for("claude/small")? == ""
+        assert levels_for("opencode/x")? == "not offered"
+        assert page_does(r#"{"put":"models","id":"claude/big","fields":{"star":true}}"#)? == "" && starred()? == "claude/big,"
+        assert page_does(r#"{"put":"models","id":"claude/big","fields":{"star":false}}"#)? == "" && starred()? == ""
+        assert page_does(r#"{"put":"models","id":"nonsense","fields":{"star":true}}"#)?.starts_with("no: ")
+    }
+}
+
+test "another model keeps the level of reasoning where it has it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        found()?
+        on_news("claude", json(r#"{"models":[{"id":"big","name":"Big","efforts":["low","high"]},{"id":"mid","name":"Mid","efforts":["high"]},{"id":"small","name":"Small"}]}"#))?
+        for row in [("big", "high", "mid", "high"), ("big", "low", "mid", ""), ("mid", "high", "small", ""), ("mid", "high", "", "high")] {
+            let _ = page_does("{\"put\":\"settings\",\"id\":\"chat\",\"fields\":{\"agent\":\"claude\",\"model\":\"${row.0}\",\"effort\":\"${row.1}\"}}")?
+            let _ = page_does("{\"put\":\"settings\",\"id\":\"chat\",\"fields\":{\"agent\":\"claude\",\"model\":\"${row.2}\"}}")?
+            assert known("claude", "model")? == row.2 && known("claude", "effort")? == row.3
+        }
+    }
+}
