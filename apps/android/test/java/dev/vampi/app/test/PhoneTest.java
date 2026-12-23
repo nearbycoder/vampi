@@ -105,7 +105,12 @@ public final class PhoneTest extends Instrumentation {
             case "leave": getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME); check("the app is behind", () -> !activity.hasWindowFocus()); return null;
             case "turn": getUiAutomation().setRotation(rest.equals("0") ? UiAutomation.ROTATION_FREEZE_0 : UiAutomation.ROTATION_FREEZE_90); SystemClock.sleep(1500); return null;
             case "plane": shell("cmd connectivity airplane-mode " + (rest.equals("on") ? "enable" : "disable")); return null;
-            case "shell": return shell(rest).trim();
+            case "shell": { // `command ~ words`: only the lines with one of the words
+                String[] part = rest.split(" ~ ");
+                StringBuilder out = new StringBuilder();
+                for (String l : shell(part[0]).split("\n")) if (part.length < 2 || Arrays.stream(part[1].split(" ")).anyMatch(l::contains)) out.append("\n").append(l.trim());
+                return out.length() > 20_000 ? out.substring(0, 20_000) : out.toString();
+            }
             case "drag": { float[] v = numbers(rest); drag(v[0], v[1], v[2], v[3], v.length > 4 ? (long) v[4] : 300, true); return null; }
             case "fling": { float[] v = numbers(rest); drag(v[0], v[1], v[2], v[3], 90, false); return null; }
             case "two": two(Long.parseLong(rest)); return null;

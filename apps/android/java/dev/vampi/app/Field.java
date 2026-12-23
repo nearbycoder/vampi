@@ -100,6 +100,7 @@ final class Field extends EditText implements TextWatcher {
         hideMenu();
         if (!open) return;
         open = false;
+        setText(""); // What was written is not left here for anyone.
         keyboard().hideSoftInputFromWindow(getWindowToken(), 0);
         clearFocus();
         setEnabled(false);
