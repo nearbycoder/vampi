@@ -56,7 +56,7 @@ function OutlineLine({ l, h, o, path, on, onFold, onPress, children }) {
         <Text size={size} weight={l.deep && !path ? 500 : 650} lines={1}>{l.title}</Text>
         {l.count !== undefined && <Text size="sm" color="muted">{l.count}</Text>}
         <Row grow>{l.note && !(phone && l.deep) && <Text size="sm" color={l.hot ? 'warn' : 'muted'} weight={l.hot ? 600 : 400} lines={1}>{l.note}</Text>}</Row>
-        {l.end && <Text size="sm" color={l.hot ? 'warn' : 'muted'} lines={1} maxW={phone ? 90 : 190}>{l.end}</Text>}
+        {l.end && <Text size="sm" color={l.hot ? 'warn' : 'muted'} lines={1} align="end" minW={phone ? Math.min(120, String(l.end).length * useStyle().sizes.sm * 0.62) : undefined} maxW={phone ? 120 : 190}>{l.end}</Text>}
       </Row>
       {children}<Space w={phone ? 4 : 10} />
     </Row>
@@ -136,7 +136,7 @@ export function PhoneFrame({ frame }) {
         <OfflineBar /><PageTrouble page={frame.at} />
         <Row w="fill" h="fill" gap={0} align="stretch"><Col w={3} h="fill" bg="accent" /><Outlet w={W - 3} h={high} /></Row>
         <TryBar />{frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}
-        {!frame.bar && <Col w="fill" border="line" borders="t"><OutlineLine l={{ id: 'all', n: '', deep: 0, title: 'Pages and everything else', note: '', end: o.asks ? `${o.asks} waiting` : '', hot: o.asks > 0, kids: [1] }} o={{ unfolded: {} }} h={52} onFold={() => frame.setBrowse(true)} /></Col>}
+        {!frame.bar && <Col w="fill" border="line" borders="t"><OutlineLine l={{ id: 'all', n: '', deep: 0, title: 'Pages and the rest', note: '', end: o.asks ? `${o.asks} waiting` : '', hot: o.asks > 0, kids: [1] }} o={{ unfolded: {} }} h={52} onFold={() => frame.setBrowse(true)} /></Col>}
       </>}
     </Col>
   )
