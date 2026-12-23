@@ -153,11 +153,15 @@ pub fn resize(who: Who, width: f64, height: f64) needs { crypt.Crypt } fails { c
     set_seat(who, o.finish())?
 }
 
+/// The most that `params` of a page may hold.
+priv const PARAMS_BYTES: u64 = 16_000
+
 /// Opens a page on this screen. With `replace` there is no way back to the one before. `from` are the services that the page before had
 /// data of, which may be in `params`.
 pub fn go(who: Who, id: str, params: std.json.Value, replace: bool, from: Vec<str> = []) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     let path = path_of(id)?
     if module(path)? is .None { fail Refused { why: "there is no page `$id`" } }
+    if params.encode().len() > PARAMS_BYTES { fail Refused { why: "`params` may have ${PARAMS_BYTES / 1000} KB; put more than that in a record, and its id in `params`" } }
     let s = seat(who)?
     let back = listed(veins.at(s, "back"))
     let name = id_of_path(path)
@@ -167,7 +171,8 @@ pub fn go(who: Who, id: str, params: std.json.Value, replace: bool, from: Vec<st
         was.push("params", veins.at(s, "params"))
         if has(s, "params_from") { was.push("from", veins.at(s, "params_from")) }
         back.push(was.finish())
-        if back.len() > 50 { back = back.slice(back.len() - 50, back.len()) }
+        // This is read at every press.
+        while back.len() > 50 || (back.len() > 1 && list_of(back).encode().len() > 4 * PARAMS_BYTES) { back = back.slice(1, back.len()) }
     }
     let o = std.json.object()
     o.push("page", text(name))

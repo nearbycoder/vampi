@@ -11,6 +11,8 @@ priv const ASK_ACK: u64 = 4_096
 /// How long a client that dropped can come back without loss.
 priv const AWAY_MS: i64 = 120_000
 priv const WANTS: u64 = 200
+/// How long one query may be.
+priv const WANT_BYTES: u64 = 32_000
 /// How many pages of the navigation are sent ahead of being opened.
 priv const AHEAD: u64 = 60
 
@@ -145,7 +147,7 @@ priv fn Room.want(mut r: Room, i: u64, q: str, raw: std.json.Value) {
     r.drop(i, q)
     let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
     let w = Want { q: q.clone(), view: "" }
-    if r.seats[i].wants.len() >= WANTS { w.trouble = "a client may ask for $WANTS things at a time" } else {
+    if raw.encode().len() > WANT_BYTES { w.trouble = "that is too long for a query" } else if r.seats[i].wants.len() >= WANTS { w.trouble = "a client may ask for $WANTS things at a time" } else {
         let name = view_name(who, raw)
         w.view = name.clone()
         match r.places.lookup(name) {
@@ -204,8 +206,8 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
         for q in veins.keys(want) { r.want(i, q, veins.at(want, q)) }
         r.sweep()
         for path in words_in(veins.at(body, "unload")) { r.seats[i].loads = [p.clone() for p in r.seats[i].loads if p != path] }
-        for path in words_in(veins.at(body, "load")) { if r.seats[i].loads.len() < 200 && !r.seats[i].loads.contains(path) { r.seats[i].loads.push(path.clone()); r.seats[i].code_at = -1 } }
-        for h in words_in(veins.at(body, "lack")) { r.seats[i].lack.push(h.clone()) }
+        for path in words_in(veins.at(body, "load")) { if r.seats[i].loads.len() < 200 && path.len() <= 200 && !r.seats[i].loads.contains(path) { r.seats[i].loads.push(path.clone()); r.seats[i].code_at = -1 } }
+        for h in words_in(veins.at(body, "lack")) { if r.seats[i].lack.len() < 400 && h.len() == 16 { r.seats[i].lack.push(h.clone()) } }
     }
     let steps = listed(veins.at(body, "steps"))
     let read = Read {}

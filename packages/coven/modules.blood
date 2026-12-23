@@ -311,6 +311,9 @@ priv fn keep_app(app: str, instead: str) -> str needs { crypt.Crypt, Shelf, std.
     id
 }
 
+/// How many records a copy of a page takes along. All of it happens at once, on the thread that everyone waits for.
+priv const COPIED_RECORDS: u64 = 5_000
+
 /// A copy of page `of` under a new id.
 priv fn copy_page(of: str, id: str) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     let m = module(path_of(of)?)? ?? fail Refused { why: "that page is gone" }
@@ -319,12 +322,20 @@ priv fn copy_page(of: str, id: str) -> str needs { crypt.Crypt, Shelf, std.sys.C
     crypt.keep_source(m.hash, source)?
     let title = title_at(m.path)?
     let _ = put_live("pages/$name", m.hash, m.meta, source, by("you"), "Copied from $title")?
-    crypt.patch("pages", name, one("title", text("$title, a copy")), by("you"))?
+    let all: u64 = 0
+    for c in crypt.counts()? { if c.0.starts_with("$of/") { all += c.1 } }
+    let light = all > COPIED_RECORDS
+    crypt.patch("pages", name, one("title", text("$title, a copy${if light { " without its records" } else { "" }}")), by("you"))?
+    if light { return name }
     // Its records are copied too, so that it starts as the page it was made from.
     for c in crypt.counts()? {
         if !c.0.starts_with("$of/") { continue }
         for r in crypt.all(c.0)? { crypt.put("$name/${c.0[of.len() + 1..c.0.len()]}", veins.str_at(r, "id"), r, by("you"))? }
+        let from = labels_at(c.0)?
+        if from.len() > 0 { label("$name/${c.0[of.len() + 1..c.0.len()]}", from)? }
     }
+    let from = labels_at(m.path)?
+    if from.len() > 0 { label("pages/$name", from)? }
     name
 }
 
@@ -351,7 +362,8 @@ priv fn failed(path: str, a: std.json.Value) needs { crypt.Crypt, Shelf } fails 
     let m = module(path)? ?? return
     if m.hash != veins.str_at(a, "hash") { return }
     let o = std.json.object()
-    for f in ["hash", "line"] { o.push(f, veins.at(a, f)) }
+    o.push("hash", text(m.hash))
+    if int_at(a, "line") > 0 { o.push("line", num(int_at(a, "line"))) }
     o.push("why", text(clip(veins.str_at(a, "why"), 400)))
     crypt.set_meta("fault:$path", o.finish().encode())?
     touched("pages")
@@ -521,7 +533,7 @@ priv fn versions(path: str) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } 
 }
 
 /// Puts `path` back to version `n`.
-priv fn restore(path: str, n: i64) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn restore(path: str, n: i64) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let (kind, id) = split_path(path)
     if !is_code(kind) { fail Refused { why: "`$path` has no versions" } }
     let v = version_of(path, n)? ?? fail Refused { why: "that version is gone" }
@@ -534,6 +546,9 @@ priv fn restore(path: str, n: i64) needs { crypt.Crypt, Shelf, std.sys.Clock } f
         return crypt.patch(kind, id, o.finish(), by("you"))?
     }
     let source = source_of(v)? ?? fail Refused { why: "that version is gone" }
+    // What it needs may have changed since.
+    let t = tried(path, source)?
+    if t.faults.len() > 0 { fail Refused { why: "that version no longer works with the rest of Vampi: ${told(t.faults)}" } }
     let _ = put_live(path, v.hash, v.meta, source, by("you"), "Back to version $n")?
 }
 

@@ -108,6 +108,9 @@ priv fn ask_alone(name: str, title: str, words: str, page: std.json.Value, mut f
 
 // --- At a screen ---
 
+/// How many pages one post may copy.
+priv const COPIES: u64 = 3
+
 /// Runs a person's `actions` in order. Host work lands in `fx`. One that is refused ends them; those before it stand. `read` is what the
 /// client has read, which goes with all it writes.
 pub fn act(who: Who, actions: std.json.Value, mut fx: Vec<Effect>, mut read: Read) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
@@ -118,7 +121,10 @@ pub fn act(who: Who, actions: std.json.Value, mut fx: Vec<Effect>, mut read: Rea
 priv fn act_one(who: Who, a: std.json.Value, mut read: Read, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     let verb = match a { .Object { keys, .. } => if keys.len() > 0 { keys.get(0).clone() } else { "" }, _ => "" }
     match verb {
-        "add" => add_row(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), read.labels)?,
+        "add" => {
+            if veins.str_at(a, "add") == "pages" { read.copied += 1; if read.copied > COPIES { fail Refused { why: "copy a few pages at a time" } } }
+            add_row(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), read.labels)?
+        }
         "put" => put_row(who, veins.str_at(a, "put"), veins.str_at(a, "id"), veins.at(a, "fields"), read.labels, mut fx)?,
         "del" => {
             // Which are gone says something too.
@@ -208,6 +214,8 @@ priv fn put_row(who: Who, kind: str, id: str, fields: std.json.Value, from: Vec<
         "agents" => put_agent(id, fields)?,
         "settings" => put_settings(id, fields)?,
         "connections" => {
+            // Stricter for all of its tools at once. What lets agents do more comes only from a real press.
+            if has(fields, "reads") || has(fields, "writes") { return put_modes(id, fields)? }
             if veins.truthy(only(fields, "on")?) { fail Refused { why: "only a press on Vampi's own button turns an integration on" } }
             disconnect(crypt.get("bonds", id)? ?? fail Refused { why: "that integration is not here any more" }, mut fx)?
         }
@@ -295,10 +303,14 @@ priv fn seed(home: str, records: std.json.Value, from: Vec<str>) needs { crypt.C
 
 pub fn is_seeded(home: str) -> bool needs { crypt.Crypt } fails { crypt.Broken } { crypt.meta("seeded:$home")? is .Some(_) }
 
+/// The most that one page keeps with `useSaved`.
+priv const KEPT_BYTES: u64 = 2_000_000
+
 /// `useSaved`.
 priv fn keep_state(home: str, set: std.json.Value, from: Vec<str>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     if !crypt.is_id(home) || !set.is_object() { fail Refused { why: "that cannot be kept" } }
     if set is .Object { keys, values } { for i in 0..keys.len() { if values.get(i).encode().len() > 262_144 { fail Refused { why: "`${keys.get(i)}` is too much to keep. Use records for what grows" } } } }
+    if crypt.merge(crypt.get("kept", home)? ?? empty(), set).encode().len() > KEPT_BYTES { fail Refused { why: "one page may keep ${KEPT_BYTES / 1_000_000} MB. Use records for what grows" } }
     // What Vampi's own screens keep is how they stand, and every client reads that all the time.
     if from.len() > 0 && !path_of(home)?.starts_with("screens/") { label("kept/$home", from)? }
     update("kept", home, set)?
