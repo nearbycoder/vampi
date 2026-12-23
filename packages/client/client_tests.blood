@@ -635,3 +635,108 @@ test "a list that gets shorter shows what is left of it" {
     r.show(listed(2))
     assert r.w.scroll_of(id) == 0.0
 }
+
+priv fn field(more: str) -> str { "{\"type\":\"col\",\"key\":\"root\",\"children\":[{\"type\":\"input\",\"key\":\"f\",\"name\":\"ask\",\"placeholder\":\"Ask\",\"enter\":[{\"add\":\"asks\",\"fields\":{\"text\":\"{form.ask}\"}}]$more}]}" }
+
+priv fn Rig.key(mut r: Rig, key: ui.KeyIn, shift: bool) { r.input(.Key { key, mods: ui.Mods { shift } }) }
+
+/// Opens a desktop window, where the core draws such fields itself.
+priv fn Rig.desk(root: str) -> Rig {
+    let r = Rig.open(600.0, 700.0)
+    r.tell("{\"t\":\"size\",\"width\":600,\"height\":700}")
+    r.tell("{\"t\":\"boot\",\"platform\":\"linux\",\"environments\":[$ENV]}")
+    r.show(root)
+    let _ = take(mut r.m)
+    r
+}
+
+test "a field of several lines grows, sends on Enter, and keeps new lines, caret and text through new screens" {
+    let r = Rig.desk(field(",\"lines\":4"))
+    let id = field_id(r.anchor_of(.Input))
+    let anchor = r.anchor_of(.Input)
+    assert r.sees("Ask")
+    r.type_in(id, "one")
+    r.key(.Enter, true)
+    r.type_in(id, "two")
+    assert r.m.sessions[0].keep.draft("ask") == "one\ntwo" && r.sees("one") && r.sees("two") && !r.sees("Ask")
+    // Up goes to the same place on the line above, and typing goes in there.
+    r.key(.Up, false)
+    r.type_in(id, "!")
+    assert r.m.sessions[0].keep.draft("ask") == "one!\ntwo"
+    r.key(.Home, false)
+    r.key(.Down, true)
+    let t = r.m.sessions[0].keep.typing(anchor)
+    assert t.on && t.from == 0 && t.at == 7
+    r.show(board(FILTER_ROW).replace(NEW_CARD, "{\"type\":\"input\",\"key\":\"moved\",\"name\":\"ask\",\"lines\":4}"))
+    let t = r.m.sessions[0].keep.typing(anchor)
+    assert r.w.focused() == id && t.from == 0 && t.at == 7 && r.m.sessions[0].keep.draft("ask") == "one!\ntwo"
+    r.show(field(",\"lines\":4"))
+    let _ = sent(mut r)
+    // The clipboard has the new lines a person sees.
+    r.input(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } })
+    assert sent(mut r) == r#"{"t":"copy","text":"one!\n"}"#
+    r.input(.Key { key: .Char { ch: 'v' }, mods: ui.Mods { ctrl: true } })
+    assert sent(mut r).contains("\"t\":\"paste\"")
+    r.tell("{\"t\":\"pasted\",\"field\":${answer(anchor)},\"text\":\"a\\r\\n\\tb\\n\"}")
+    assert r.m.sessions[0].keep.draft("ask") == "a\n    b\ntwo"
+    r.input(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert r.m.sessions[0].keep.draft("ask") == "one!\ntwo"
+    r.key(.Enter, false)
+    let out = sent(mut r)
+    assert out.contains(r#""form":{"ask":"one!\ntwo"}"#) && r.m.sessions[0].keep.draft("ask") == "" && r.sees("Ask")
+}
+
+test "a long text in a field scrolls with the caret, and a press puts the caret under it" {
+    let r = Rig.desk(field(",\"lines\":3"))
+    let id = field_id(r.anchor_of(.Input))
+    let anchor = r.anchor_of(.Input)
+    let long: str = ""
+    for i in 0..40 { long.push("line $i\n") }
+    r.type_in(id, "x")
+    r.tell("{\"t\":\"pasted\",\"field\":${answer(anchor)},\"text\":${answer(long)}}")
+    assert r.sees("line 39") && !r.sees("line 36")
+    let y = 0.0f32
+    for i in 0..r.w.slab.v.decl.len() { if r.text_of(i) == "line 38" { y = r.w.slab.shown.presented[i].y } }
+    r.input(.Move { x: 16.0, y: y + 5.0 })
+    r.input(.Down { x: 16.0, y: y + 5.0 })
+    r.input(.Up { x: 16.0, y: y + 5.0 })
+    let t = r.m.sessions[0].keep.typing(anchor)
+    assert r.w.focused() == id && t.from == t.at && r.m.sessions[0].keep.draft("ask").replace("\n", BREAK)[t.at..t.at + 7] == "line 38"
+    r.input(.Wheel { x: 100.0, y, dy: -400.0 })
+    assert !r.sees("line 38") && r.m.sessions[0].keep.typing(anchor).at == t.at
+    let k = Model.new().wide.clone()
+    assert wrap(k, "aaa bbb${BREAK}${BREAK}c", 10.0, 30.0).len() == 4 && wrap(k, "", 10.0, 30.0).len() == 1 && wrap(k, "a".repeat(9), 10.0, 20.0).len() == 3
+}
+
+test "with a finger Enter starts a new line, and a button sends" {
+    let r = Rig.open(390.0, 700.0)
+    r.tell("{\"t\":\"boot\",\"platform\":\"ios\",\"environments\":[$ENV]}")
+    r.show(field(",\"lines\":4"))
+    let id = field_id(r.anchor_of(.Input))
+    r.type_in(id, "a")
+    let _ = sent(mut r)
+    r.key(.Enter, false)
+    assert r.m.sessions[0].keep.draft("ask") == "a\n" && !sent(mut r).contains("act")
+    r.show(field(""))
+    r.key(.Enter, false)
+    assert sent(mut r).contains("act")
+}
+
+test "a secret shows as dots, goes only where it is asked for, and does not stay" {
+    let r = Rig.desk(field(",\"secret\":true,\"value\":\"from the server\""))
+    let id = field_id(r.anchor_of(.Input))
+    assert !r.sees("from the server")
+    r.type_in(id, "kéy")
+    assert r.sees("•••") && r.m.sessions[0].keep.draft("ask") == "kéy"
+    let _ = sent(mut r)
+    r.input(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    r.input(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } })
+    assert sent(mut r) == ""
+    r.m.act(std.json.Value.parse("[{\"go\":\"x\"}]") ?? std.json.Value.Null)
+    assert !sent(mut r).contains("kéy")
+    r.key(.Enter, false)
+    assert sent(mut r).contains("\"ask\":\"kéy\"") && r.m.sessions[0].keep.draft("ask") == ""
+    r.type_in(id, "again")
+    r.show(board(""))
+    assert r.m.sessions[0].keep.draft("ask") == ""
+}

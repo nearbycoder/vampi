@@ -45,11 +45,10 @@ priv fn tint_bits(c: ui.Color) -> u64 {
 
 /// The air above `b`, so that a heading belongs to what follows it and a list holds together.
 priv fn space_between(above: md.Block, b: md.Block, pt: f32) -> f32 {
-    if b.shape is .Head { return pt * (if b.level < 3 { 1.7 } else { 1.3 }) }
-    if above.shape is .Head { return pt * 0.5 }
-    if b.shape is .Item && above.shape is .Item && !b.apart { return pt * 0.3 }
-    if b.shape is .Item && !(above.shape is .Item) && !b.apart { return pt * 0.5 }
-    pt * 0.8
+    std.f32.round(pt * (if b.shape is .Head { if b.level < 3 { 1.7 } else { 1.3 } }
+        else if above.shape is .Head { 0.5 }
+        else if b.shape is .Item && !b.apart { if above.shape is .Item { 0.3 } else { 0.5 } }
+        else { 0.8 }))
 }
 
 /// How far each level of a list, and each quote, moves its content in.
@@ -201,26 +200,27 @@ priv fn flow(k: Look, spans: Vec<md.Span>, pt: f32, face: u8, ink: ui.Color, roo
     // Where widths are a guess, or letters are drawn closer than one by one, a little early is
     // better than a line that the engine has to break again.
     let lines = lay(k, spans, pt, face, if k.roomy { room } else if known { room * 0.985 } else { room * 0.96 })
-    let line = line_h(pt, k.roomy)
+    // Whole points, or lines land between pixels and their letters are not equally far apart.
+    let line = std.f32.ceil(line_h(pt, k.roomy))
     let g = v.open_col("t", ui.Box { gap: if k.roomy { 0.0 } else { pt * 0.2 } })
     for l in 0..lines.len() {
-        let row = v.open_row_ix(l, ui.Box { align: .Baseline, min_h: line, justify: match side { .Left => .Start, .Middle => .Center, .Right => .End } })
+        let row = v.open_row_ix(l, ui.Box { align: if k.roomy { .Center } else { .Baseline }, h: .Fixed { pt: line }, justify: match side { .Left => .Start, .Middle => .Center, .Right => .End } })
         for r in 0..lines[l].len() {
             let run = lines[l][r]
             let s = spans[run.span]
             let to = if r + 1 == lines[l].len() && s.text.byte(run.to - 1) == ' ' { run.to - 1 } else { run.to }
             let words = s.text[run.from..to].clone()
             let (f, size) = (face_in(k, s, face), size_in(s, pt))
-            if s.code {
-                v.text("r$r", words, v.style(ui.Style { font: ui.Font.sized(size, f), color: .Some(ink), bg: .Some(k.p.raised), radius: 4.0, pad: ui.Insets.xy(SNUG, 0.0) }))
-                if s.url.len() > 0 { v.on_click(.Open { url: s.url.clone() }) }
-                continue
-            }
             let style = v.style(ui.Style { font: ui.Font.sized(size, f), color: .Some(ink) })
-            if !s.strike && s.url.len() == 0 { v.text("r$r", words, style); continue }
-            // The engine has no underline, so a line is painted where one would be.
-            let w = k.text_w(words, size, f)
-            let box = v.open_row("r$r", ui.Box { w: .Hug, align: .Baseline })
+            if !s.code && !s.strike && s.url.len() == 0 { v.text("r$r", words, style); continue }
+            // The engine has no underline, and no background for part of a line. Both are painted.
+            let snug = if s.code { SNUG } else { 0.0 }
+            let w = k.text_w(words, size, f) + snug * 2.0
+            let box = v.open_row("r$r", ui.Box { w: .Hug, h: .Fixed { pt: line }, align: if k.roomy { .Center } else { .Baseline }, pad: ui.Insets.xy(snug, 0.0) })
+            if s.code {
+                let high = std.f32.round(pt * 1.4)
+                v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: std.f32.round((line - high) / 2.0), w, h: high }, fill: k.p.text.with_alpha(0.09), radius: 4.0 })
+            }
             if s.url.len() > 0 {
                 v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: std.f32.round(line / 2.0 + pt * 0.5), w, h: 1.0 }, fill: k.p.muted })
                 v.on_click(.Open { url: s.url.clone() })

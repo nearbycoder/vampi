@@ -18,7 +18,9 @@ pub enum Msg {
     Beat
     /// Run a node's actions: a JSON list. `own` when they come from the pairing form.
     Press { act: str, own: bool }
-    Draft { name: str, text: str, own: bool }
+    Draft { name: str, text: str, own: bool, secret: bool }
+    /// Something typed or pressed in a field that is drawn here. See field.blood.
+    Stroke { anchor: str, own: bool, stroke: Stroke }
     Live { name: str, text: str }
     /// The pause after typing in a live input is over, unless `turn` is stale.
     Flush { env: str, name: str, turn: u64 }
@@ -44,7 +46,8 @@ pub fn woke() -> Msg { .Woke }
 @derive(Copy, Eq)
 pub enum Link { Idle, Connecting, Online, Offline, Denied }
 
-pub struct Draft { name: str, text: str }
+/// A `secret` is sent only with an action that reads it, and is dropped when its field is gone.
+pub struct Draft { name: str, text: str, secret: bool = false }
 
 /// A live input. What is typed wins until the server says the same thing back.
 pub struct Live {
@@ -69,7 +72,8 @@ pub struct Store {
     drafts: Vec<Draft> = []
     live: Vec<Live> = []
     slides: Vec<Slide> = []
-    /// The sideways scroll whose bar is held.
+    typing: Vec<Typing> = []
+    /// The sideways scroll whose bar is held, or the field text is being selected in.
     held: str = ""
 }
 
@@ -96,6 +100,8 @@ pub struct Model {
     now: u64 = 0
     booted: bool = false
     platform: str = ""
+    /// The web page is used with a finger.
+    touch: bool = false
     width: f32 = 1280.0
     height: f32 = 800.0
     menu: bool = false
@@ -132,6 +138,7 @@ pub struct Model {
     copied: u64 = 0
     copies: u64 = 0
     outbox: Vec<str> = []
+    wish: Option<Wish> = .None
 }
 
 pub fn Model.new() -> Model {
@@ -162,7 +169,7 @@ priv fn message(t: str) -> std.json.ObjectBuilder {
     o
 }
 
-priv fn Model.post(mut s: Model, move o: std.json.ObjectBuilder) { s.outbox.push((move o).finish().encode()) }
+fn Model.post(mut s: Model, move o: std.json.ObjectBuilder) { s.outbox.push((move o).finish().encode()) }
 
 priv fn Model.find(s: Model, id: str) -> Option<u64> {
     for i in 0..s.sessions.len() { if s.sessions[i].id == id { return .Some(i) } }
@@ -220,10 +227,11 @@ priv fn Model.disconnect(mut s: Model) {
     s.post(move o)
 }
 
-/// Sends actions, a JSON list, with every draft as `form`.
-priv fn Model.act(mut s: Model, list: std.json.Value) {
+/// Sends actions, a JSON list, with every draft as `form`, but a secret only when they read it.
+fn Model.act(mut s: Model, list: std.json.Value) {
     let form = std.json.object()
-    for d in s.sessions[s.now].keep.drafts { form.push(d.name, text(d.text)) }
+    let asks = list.encode()
+    for d in s.sessions[s.now].keep.drafts { if !d.secret || reads(asks, d.name) { form.push(d.name, text(d.text)) } }
     s.act_with(list, (move form).finish())
 }
 
@@ -445,6 +453,7 @@ pub fn receive(mut s: Model, message: str) {
     else if t == "size" { s.on_size(m) }
     else if t == "boot" { s.on_boot(m) }
     else if t == "paired" { s.on_paired(m) }
+    else if t == "pasted" { s.on_pasted(m) }
     else if t == "pair_failed" {
         s.pair.busy = false
         s.pair.why = str_at(m, "why")
@@ -456,6 +465,7 @@ pub fn receive(mut s: Model, message: str) {
 priv fn Model.on_boot(mut s: Model, m: std.json.Value) {
     s.booted = true
     s.platform = str_at(m, "platform")
+    s.touch = truthy(at(m, "touch"))
     s.sessions.clear()
     s.now = 0
     if m.get_view("environments") is .Some(list) {
@@ -566,6 +576,9 @@ priv fn Model.on_screen(mut s: Model, m: std.json.Value) {
         s.sessions[i].keep.hear(n.bind, value)
     }
     next.carry(mut s.sessions[i].screen)
+    let kept: Vec<Draft> = []
+    for d in s.sessions[i].keep.drafts { if !d.secret || next.asks_secret(d.name) { kept.push(d.clone()) } }
+    s.sessions[i].keep.drafts = move kept
     s.sessions[i].screen = move next
     s.sessions[i].link = .Online
     s.sessions[i].lost = false
@@ -656,10 +669,14 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Uncopy { turn } => { if turn == s.copies { s.copied = 0 } }
         .Hold { anchor, own } => { if own || s.sessions.len() == 0 { s.own.held = move anchor } else { s.sessions[s.now].keep.held = move anchor } }
-        .Draft { name, text, own } => {
+        .Draft { name, text, own, secret } => {
             if own || s.sessions.len() == 0 { s.own.write(name, text); s.pair.why = "" }
-            else { s.sessions[s.now].keep.write(name, text) }
+            else {
+                s.sessions[s.now].keep.write(name, text)
+                for d in mut s.sessions[s.now].keep.drafts { if d.name == name { d.secret = secret } }
+            }
         }
+        .Stroke { anchor, own, stroke } => s.stroke(anchor, own, move stroke)
         .Slide { anchor, to, own } => {
             let slides = if own || s.sessions.len() == 0 { std.mem.take(mut s.own.slides) } else { std.mem.take(mut s.sessions[s.now].keep.slides) }
             let known = false

@@ -20,9 +20,17 @@ const changes = {
     ['      sync(frame, type === ev.down)\n', '      sync(frame, type === ev.down)\n      teardown.after?.(frame)\n'],
     // Enter in a text field belongs to the core.
     ["      if (e.key === 'Tab') {\n        setClass", "      if (e.key === 'Enter' && isInputElement(e.target) && inAccess(e.target)) {\n        e.preventDefault()\n        if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, 13)\n        return\n      }\n      if (e.key === 'Tab') {\n        setClass"],
+    // A label starts with a mark when the field has several lines, or hides what is typed. See
+    // packages/client/field.blood.
+    ["const isInputElement = node => !!node && (typeof HTMLInputElement !== 'undefined' ? node instanceof HTMLInputElement : node.tagName === 'INPUT')\n",
+      "const isInputElement = node => node?.tagName === 'INPUT' || node?.tagName === 'TEXTAREA'\nconst kindOf = c => c.name[0] === '\\ue00a' ? 'textarea' : 'input'\n"],
+    ["document.createElement(input ? 'input' : 'button')", "document.createElement(input || 'button')"],
+    ['const end = encoder.encode(b.value).length', "const end = encoder.encode(b.value.replaceAll('\\n', '\\ue00a')).length"],
+    ['if (b && input !== isInputElement(b))', 'if (b && (input !== isInputElement(b) || (input && b.tagName.toLowerCase() !== kindOf(c))))'],
+    ['b ??= create(c.id, input)', 'b ??= create(c.id, input && kindOf(c))'],
     // A box has no text of its own, so its name arrives as its value. The canvas leaves text fields
     // to the page, and so also what an empty one says.
-    ['        if (b.ariaLabel !== c.name) b.ariaLabel = c.name\n', '        const named = c.name || (input ? \'\' : c.value)\n        if (b.ariaLabel !== named) b.ariaLabel = named\n        if (input && b.placeholder !== c.name) b.placeholder = c.name\n'],
+    ['        if (b.ariaLabel !== c.name) b.ariaLabel = c.name\n', '        const named = c.name.replace(/^[\ue00a\ue00b]/, \'\') || (input ? \'\' : c.value)\n        if (b.ariaLabel !== named) b.ariaLabel = named\n        if (input && b.placeholder !== named) b.placeholder = named\n        const type = c.name[0] === \'\ue00b\' ? \'password\' : \'text\'\n        if (b.tagName === \'INPUT\' && b.type !== type) { b.type = type; b.autocomplete = type === \'password\' ? \'new-password\' : \'off\' }\n'],
   ],
   'window.js': [
     ['    get dead() { return dead },\n', '    get dead() { return dead },\n    raw: { e, handle, guard, alloc },\n'],
@@ -31,7 +39,16 @@ const changes = {
     ['        const runs = readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc)\n',
       '        const runs = readMarks(viewBytes(planes.tris, nt), nt, viewBytes(planes.strokes, ns), ns, clips, nc)\n          .concat(readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc))\n'],
   ],
-  'editor.js': [["  b.autocomplete = 'off'\n", "  b.autocomplete = 'off'\n  b.enterKeyHint = 'go'\n"]],
+  'editor.js': [
+    ["  b.autocomplete = 'off'\n", "  b.autocomplete = 'off'\n  const many = b.tagName === 'TEXTAREA'\n  b.enterKeyHint = many ? 'enter' : 'go'\n"],
+    // The core holds a new line as U+E00A, which is also one unit here.
+    ["const encode = new TextEncoder()\nconst decode = new TextDecoder('utf-8', { ignoreBOM: true })\n",
+      "const utf8 = new TextEncoder()\nconst encode = { encode: s => utf8.encode(s.replaceAll('\\n', '\\ue00a')) }\nconst decode = new TextDecoder('utf-8', { ignoreBOM: true })\nconst held = s => s.replace(/\\r\\n?/g, '\\n').replaceAll('\\t', '    ').replaceAll('\\n', '\\ue00a')\n"],
+    ['commit(id, op, ...range(), text, rev)', 'commit(id, op, ...range(), many ? held(text) : text, rev)'],
+    ['commit(id, op, startByte, endByte, replacement, rev)', 'commit(id, op, startByte, endByte, many ? held(replacement) : replacement, rev)'],
+    ['    if (b.value !== current) b.value = current\n    rev = nextRev\n', '    if (b.value !== current) { const at = b.scrollTop; b.value = current; b.scrollTop = at }\n    rev = nextRev\n'],
+    ['    current = value\n', "    current = many ? value.replaceAll('\\ue00a', '\\n') : value\n"],
+  ],
   'render.js': [
     // Slanted text: FACE_ITALIC and FACE_BOLD_ITALIC of packages/client/prose.blood.
     ["const FACES = {\n", "const FACES = {\n  16: 'italic 400 {s}px system-ui,sans-serif',\n  17: 'italic 700 {s}px system-ui,sans-serif',\n"],
