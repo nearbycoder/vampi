@@ -106,6 +106,14 @@ public final class PhoneTest extends Instrumentation {
             case "leave": getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME); check("the app is behind", () -> !activity.hasWindowFocus()); return null;
             case "turn": getUiAutomation().setRotation(rest.equals("0") ? UiAutomation.ROTATION_FREEZE_0 : UiAutomation.ROTATION_FREEZE_90); SystemClock.sleep(1500); return null;
             case "plane": shell("cmd connectivity airplane-mode " + (rest.equals("on") ? "enable" : "disable")); return null;
+            case "notice": check("a notice “" + rest + "”", () -> { // what `dumpsys notification` tells of ours
+                boolean ours = false;
+                for (String l : shell("dumpsys notification --noredact").split("\n")) {
+                    if (l.contains("NotificationRecord(")) ours = l.contains("dev.vampi.app");
+                    if (ours && l.contains("android.text=") && l.contains(rest)) return true;
+                }
+                return false;
+            }); return null;
             case "shell": { // `command ~ words`: only the lines with one of the words
                 String[] part = rest.split(" ~ ");
                 StringBuilder out = new StringBuilder();
