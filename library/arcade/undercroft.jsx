@@ -1,0 +1,49 @@
+export const page = { title: 'Undercroft', icon: 'key', about: 'A cellar made of one pack of cards', style: {
+  dark: false, colors: { bg: '#dcd9d2', surface: '#f7f5f0', raised: '#c9c5bb', line: '#8f8a7e', text: '#121212', muted: '#5b574e', accent: '#121212', onAccent: '#f7f5f0', bad: '#a81c1c', steel: '#2c4a5c', wine: '#a81c1c' },
+  fonts: { body: 'type', title: 'didone' }, radius: { control: 0, card: 0 } } }
+
+// Black cards are what lives down here, diamonds are blades, hearts are bottles. Each is worth its number, jacks to kings 11 to 13; the aces stay out.
+const NAMES = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }, val = c => c % 13 + 2, kind = c => (c < 26 ? 'beast' : c < 39 ? 'blade' : 'bottle'), face = v => NAMES[v] ?? String(v)
+const BEASTS = [[2, 'Rat'], [4, 'Bat'], [6, 'Hound'], [8, 'Ghoul'], [10, 'Warden'], [11, 'Knave'], [12, 'Widow'], [13, 'Drowned king']], beast = v => BEASTS.find(b => v <= b[0])[1], BLADES = [[4, 'Knife'], [7, 'Hatchet'], [10, 'Long sword']], blade = v => BLADES.find(b => v <= b[0])[1]
+function deal() { const d = Array.from({ length: 52 }, (_, i) => i).filter(c => c < 26 ? val(c) < 14 : val(c) < 11); for (let i = d.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [d[i], d[j]] = [d[j], d[i]] } return fill({ deck: d, room: [null, null, null, null], life: 20, blade: 0, last: 15, slain: [], drunk: false, fled: false, rooms: 0, state: 'play', said: 'Clear three of the four, and the next room opens' }) }
+function fill(n) { n.room = n.room.map(c => (c === null && n.deck.length ? n.deck.pop() : c)); n.drunk = false; n.rooms += 1; return n }
+const harm = (n, c) => Math.max(0, val(c) - n.blade), sharp = (n, c) => n.blade > 0 && val(c) <= n.last
+function take(o, i, bare) {
+  const c = o.room[i]; if (c === null || o.state !== 'play') return o; const n = { ...o, room: o.room.with(i, null), deck: [...o.deck], slain: o.slain }, v = val(c), k = kind(c)
+  if (k === 'blade') { n.blade = v; n.last = 15; n.slain = []; n.said = `You take the ${blade(v).toLowerCase()}, ${v}` }
+  else if (k === 'bottle') { if (n.drunk) n.said = 'One bottle a room. This one only burns'; else { const was = n.life; n.life = Math.min(20, n.life + v); n.said = n.life === was ? 'You were already whole' : `Warmth. ${n.life - was} back` } n.drunk = true }
+  else if (bare || !sharp(n, c)) { n.life -= v; n.said = `With bare hands. It costs ${v}` }
+  else { const h = harm(n, c); n.life -= h; n.last = v; n.slain = [...n.slain, v]; n.said = h ? `It falls, and costs ${h}` : 'It falls without a scratch' }
+  if (n.life <= 0) { n.life = 0; n.state = 'dead'; n.by = beast(v); return n }
+  const left = n.room.filter(q => q !== null).length; if (!n.deck.length && !left) { n.state = 'out'; return n }
+  if (left <= 1 && n.deck.length) { n.fled = false; fill(n) } return n
+}
+const run = o => (o.fled || o.state !== 'play' || o.room.includes(null) ? o : fill({ ...o, deck: [...o.room.filter(c => c !== null).sort(() => Math.random() - 0.5), ...o.deck], room: [null, null, null, null], fled: true, said: 'You shut the door. Not twice in a row' }))
+const points = n => (n.state === 'out' ? n.life + 100 : -[...n.deck, ...n.room].filter(c => c !== null && c < 26).reduce((a, c) => a + val(c), 0))
+
+// Woodcuts: a body whose size and teeth grow with the number, a blade, a bottle.
+function Cut({ c, w, h }) {
+  const v = val(c), k = kind(c), rays = (n, r1, r2, a0 = 0) => Array.from({ length: n }, (_, i) => { const a = a0 + i / n * Math.PI * 2; return `M${50 + Math.cos(a) * r1} ${50 + Math.sin(a) * r1}L${50 + Math.cos(a) * r2} ${50 + Math.sin(a) * r2}` }).join('')
+  if (k === 'blade') { const l = 26 + v * 4.4; return <Draw w={w} h={h} view={[100, 100]}><Path d={`M50 ${92 - l - 14}L57 ${92 - l - 2}V78H43V${92 - l - 2}Z`} fill="steel" /><Path d={`M50 ${92 - l - 8}V76`} stroke="surface" strokeW={1.6} /><Path d={`M${50 - 8 - v} 79H${50 + 8 + v}`} stroke="text" strokeW={5} cap="butt" /><Path d="M50 80V96" stroke="text" strokeW={7} cap="butt" /></Draw> }
+  if (k === 'bottle') { const y = 88 - v * 4.6; return <Draw w={w} h={h} view={[100, 100]}><Path d="M43 8H57V30C57 36 72 40 72 54V88Q72 94 66 94H34Q28 94 28 88V54C28 40 43 36 43 30Z" fill="text" /><Path d={`M33 ${Math.max(52, y)}H67V86Q67 89 64 89H36Q33 89 33 86Z`} fill="wine" /><Path d="M38 58V82M43 10H57" stroke="surface" strokeW={2.4} /></Draw> }
+  const r = 15 + v * 1.55, eyes = v > 11 ? 3 : v > 7 ? 2 : 1, teeth = 3 + Math.floor(v / 2), tw = r * 1.2 / teeth
+  return <Draw w={w} h={h} view={[100, 100]}><Path d={rays(10 + v * 2, r - 2, r + 4 + v * 0.7, v)} stroke="text" strokeW={v > 9 ? 4 : 3} /><Circle cx={50} cy={50} r={r} fill="text" />{Array.from({ length: eyes }, (_, i) => { const x = 50 + (i - (eyes - 1) / 2) * r * 0.62; return <Fragment key={i}><Path d={`M${x - r * 0.26} ${50 - r * 0.2}Q${x} ${50 - r * 0.52} ${x + r * 0.26} ${50 - r * 0.2}Q${x} ${50 - r * 0.1} ${x - r * 0.26} ${50 - r * 0.2}Z`} fill={v > 10 ? 'bad' : 'surface'} /></Fragment> })}<Path d={Array.from({ length: teeth }, (_, i) => `M${50 - r * 0.6 + i * tw} ${50 + r * 0.24}l${tw / 2} ${r * (i % 2 ? 0.5 : 0.3)}l${tw / 2} ${-r * (i % 2 ? 0.5 : 0.3)}z`).join('')} fill="surface" /></Draw>
+}
+
+export default function Undercroft() {
+  const [saved, setG] = useSaved('run', null), [rec, setRec] = useSaved('record', { out: 0, runs: 0, best: null }), first = useMemo(deal, []), g = saved ?? first, small = screen.narrow, left = g.deck.length + g.room.filter(c => c !== null).length
+  const play = n => { if (n === g) return; setG(n); if (n.state !== 'play') { const p = points(n); setRec({ out: rec.out + (n.state === 'out' ? 1 : 0), runs: rec.runs + 1, best: rec.best === null ? p : Math.max(rec.best, p) }) } }, over = g.state !== 'play', free = !g.fled && !g.room.includes(null) && !over
+  ;['1', '2', '3', '4'].forEach((k, i) => useKey(k, () => play(take(g, i)))); useKey('r', () => play(run(g))); useKey(['space', 'enter'], () => over && setG(deal()))
+  const cw = small ? (screen.width - 42) / 2 : (screen.width - 120 - 54) / 4, ch = small ? 224 : 380
+  const Door = ({ c, i }) => {
+    if (c === null) return <Col w={cw} h={ch} border="line" borderW={2} align="center" justify="center"><Text size={15} color="muted">Empty</Text></Col>
+    const v = val(c), k = kind(c), cut = k === 'beast' && sharp(g, c), cost = cut ? harm(g, c) : v, note = k === 'blade' ? 'Take it up' : k === 'bottle' ? (g.drunk ? 'No use now' : `Drink, ${Math.min(v, 20 - g.life)} back`) : cost ? `Costs ${cost}` : 'Costs nothing'
+    return <Col key={'c' + c} w={cw} h={ch} bg="surface" border="text" borderW={3} justify="between" enter="fade" onPress={() => play(take(g, i))} hover={{ bg: '#ffffff' }} label={`${k === 'beast' ? beast(v) : k === 'blade' ? blade(v) : 'Bottle'}, ${v}`}><Row w="fill" pad={[small ? 10 : 16, small ? 5 : 8]} justify="between" align="start"><Text size={small ? 32 : 60} font="didone" weight={700} leading={1.1} color={k === 'bottle' ? 'wine' : k === 'blade' ? 'steel' : 'text'}>{face(v)}</Text>{!small && <Text size={14} color="muted">{i + 1}</Text>}</Row><Row w="fill" justify="center"><Cut c={c} w={small ? 108 : 190} h={small ? 108 : 190} /></Row><Col w="fill" pad={[small ? 10 : 16, small ? 7 : 12]} gap={0} borders="t" border="text" borderW={3}><Text size={small ? 15 : 18} weight={600} lines={1}>{k === 'beast' ? beast(v) : k === 'blade' ? blade(v) : 'Bottle'}</Text><Text size={14} color={k === 'beast' && cost >= g.life ? 'bad' : 'muted'}>{k === 'beast' && cost >= g.life ? small ? `${cost}, your life` : `Costs ${cost}, and your life` : note}</Text></Col></Col>
+  }
+  const life = <Col gap={small ? 3 : 6} w={small ? 'fill' : 420}><Row gap={small ? 8 : 14} align="end"><Text size={small ? 50 : 84} font="didone" weight={700} leading={0.9} color={g.life < 6 ? 'bad' : 'text'}>{g.life}</Text><Text size={15} color="muted">of twenty</Text></Row><Row w="fill" h={small ? 10 : 14} gap={2}>{Array.from({ length: 20 }, (_, i) => <Col key={i} grow h="fill" bg={i < g.life ? (g.life < 6 ? 'bad' : 'text') : 'raised'} />)}</Row></Col>
+  const arm = <Col gap={4} align={small ? 'start' : 'end'}><Text size={small ? 17 : 22} weight={600}>{g.blade ? `${blade(g.blade)}, ${g.blade}` : 'Bare hands'}</Text><Text size={14} color="muted" align={small ? 'left' : 'right'}>{!g.blade ? 'Everything costs its number' : g.slain.length ? `Blunted. Cuts only up to ${face(g.last)}` : 'Still keen, cuts anything once'}</Text></Col>
+  const say = g.state === 'dead' ? `${g.by} ended it, with ${left} cards to go` : g.state === 'out' ? 'Daylight. You are out' : g.said, door = over ? <Button kind="primary" size="lg" onPress={() => setG(deal())}>Go down again</Button> : <Button size="lg" off={!free} onPress={() => play(run(g))}>{g.fled ? 'No running twice' : 'Run past this room'}</Button>
+  const foot = <Text size={14} color="muted">{rec.runs ? `Out ${rec.out} of ${rec.runs}, best ${rec.best}` : small ? `${g.deck.length} cards below` : 'A blade cuts first anything, then nothing larger than its last. 1 to 4 choose, R runs'}</Text>
+  return small ? <Col w="fill" minH={screen.height} pad={[14, 16]} gap={12} justify="between">{life}<Row w="fill" justify="between" align="start">{arm}<Text size={14} color="muted">{`${g.deck.length} below`}</Text></Row><Grid w="fill" cols={2} gap={14}>{g.room.map((c, i) => <Door key={i} c={c} i={i} />)}</Grid><Text size={16}>{say}</Text><Row w="fill" justify="between">{door}</Row></Col>
+    : <Col w="fill" minH={screen.height} pad={[60, 40]} justify="between"><Row w="fill" justify="between" align="end">{life}<Col gap={0} align="center"><Text size={44} font="didone" leading={1}>{g.deck.length}</Text><Text size={14} color="muted">cards below</Text></Col>{arm}</Row><Row w="fill" gap={18}>{g.room.map((c, i) => <Door key={i} c={c} i={i} />)}</Row><Row w="fill" justify="between"><Col gap={4}><Text size={22}>{say}</Text>{foot}</Col>{door}</Row></Col>
+}
