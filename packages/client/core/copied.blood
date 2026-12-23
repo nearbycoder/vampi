@@ -1,0 +1,200 @@
+/// The text by which a page or a style goes from one Vampi to another: docs/COPY.md. lab/ref/copy.mjs does the same in JavaScript, and
+/// `lab/ref/copy.mjs --check` and the tests here hold both to it.
+namespace vampi_client.core
+
+/// A module on its way. `kind` is `page`, `style` or `part`.
+struct Carried { kind: str, id: str, source: str }
+fn Carried.path(c: Carried) -> str { "${c.kind}s/${c.id}" }
+
+/// What a text holds, or in one word `why` it cannot be used: `cut`, `damaged`, `newer`, `large` or `names`.
+struct Copied { title: str = "", modules: Vec<Carried> = [], why: str = "" }
+
+priv const VERSION: u64 = 1
+priv const SOURCE_MOST: u64 = 200_000
+priv const TEXT_MOST: u64 = 600_000
+priv const MODULES: u64 = 40
+
+/// A line that is ours: its kind, with `end` for the last, and its id.
+priv fn mark_in(line: str) -> Option<(str, str)> {
+    if !line.starts_with("//@ ") { return .None }
+    let rest = line[4..line.len()].replace("\t", " ")
+    let cut = rest.find(" ") ?? return .None
+    let id = rest[cut..rest.len()].trim().clone()
+    let kind = rest[0..cut].clone()
+    if id.len() == 0 || id.contains(" ") || !(kind == "page" || kind == "style" || kind == "part" || kind == "end") { return .None }
+    .Some((kind, id))
+}
+/// Whether an id can be one: small letters, digits and dashes, and no dash first.
+fn is_plain_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > 60 || id.byte(0) == '-' { return false }
+    for i in 0..id.len() { let b = id.byte(i); if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false } }
+    true
+}
+priv fn sum_of(body: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(body)))[0..16].clone() }
+fn hash_of(source: str) -> str { sum_of(source) }
+
+/// What a copied text holds. Nothing when it is something else.
+fn copied(text: str) -> Option<Copied> {
+    let s = (if text.starts_with("\u{FEFF}") { text[3..text.len()].clone() } else { text.clone() })
+    if s.contains("\r") { s = s.replace("\r\n", "\n").replace("\r", "\n") }
+    let top: u64 = 0
+    while top < s.len() && (s.byte(top) == '\n' || s.byte(top) == ' ' || s.byte(top) == '\t') { top += 1 }
+    while top > 0 && s.byte(top - 1) != '\n' { top -= 1 }
+    let first = s[top..s.find_from("\n", top) ?? s.len()].clone()
+    let (version, title) = headed(first.trim())
+    if version == 0 && mark_in(first) is .None { return lone(s) }
+    if version > VERSION { return .Some(Copied { why: "newer" }) }
+    if text.len() > TEXT_MOST { return .Some(Copied { why: "large" }) }
+
+    let out = Copied { title }
+    let from = s.len()
+    let at = top
+    let open = false
+    let start: u64 = 0
+    while at < s.len() {
+        let end = s.find_from("\n", at) ?? s.len()
+        if s.byte(at) == '/' && s[at..end].starts_with("//@ end") {
+            let sum = s[at + 7..end].trim()
+            if !open || sum.len() != 16 { return .Some(Copied { why: "cut" }) }
+            if sum_of(s[from..at]) != sum { return .Some(Copied { why: "damaged" }) }
+            out.modules[out.modules.len() - 1].source = s[start..at].clone()
+            return .Some(out.sound())
+        }
+        if s.byte(at) == '/' && mark_in(s[at..end]) is .Some(m) {
+            if open { out.modules[out.modules.len() - 1].source = s[start..at].clone() } else { from = at }
+            open = true
+            start = std.num.min<u64>(end + 1, s.len())
+            out.modules.push(Carried { kind: m.0, id: m.1, source: "" })
+        }
+        at = end + 1
+    }
+    .Some(Copied { why: "cut" })
+}
+
+priv fn Copied.sound(move c: Copied) -> Copied {
+    if c.modules.len() > MODULES { return Copied { why: "names" } }
+    let seen = Set.new<str>()
+    for m in c.modules {
+        if !is_plain_id(m.id) || !seen.insert(m.path()) { return Copied { why: "names" } }
+        if m.source.len() > SOURCE_MOST { return Copied { why: "large" } }
+    }
+    if c.title.len() == 0 { c.title = titled(c.modules) }
+    move c
+}
+
+/// The version and the title in the first line, `// vampi 1 · Metronome`. Version 0 is none.
+priv fn headed(line: str) -> (u64, str) {
+    if !line.starts_with("// vampi ") { return (0, "") }
+    let i: u64 = 9
+    while i < line.len() && line.byte(i) >= '0' && line.byte(i) <= '9' { i += 1 }
+    let n = std.num.parse_u64(line[9..i]) ?? 0
+    if i == line.len() { return (n, "") }
+    if !line[i..line.len()].starts_with(" · ") { return (0, "") }
+    (n, line[i + 4..line.len()].clone())
+}
+
+/// Where a line of `s` begins with `words`.
+priv fn line_with(s: str, words: str) -> Option<u64> {
+    let from: u64 = 0
+    loop {
+        let at = s.find_from(words, from) ?? return .None
+        if at == 0 || s.byte(at - 1) == '\n' { return .Some(at) }
+        from = at + 1
+    }
+}
+/// A source by itself, without our lines around it.
+priv fn lone(s: str) -> Option<Copied> {
+    let kind = if line_with(s, "export const page = {") is .Some(_) { "page" } else if line_with(s, "export const style = {") is .Some(_) { "style" } else { return .None }
+    let source = ended(s)
+    if source.len() > SOURCE_MOST { return .Some(Copied { why: "large" }) }
+    let title = title_in(source, kind)
+    .Some(Copied { title: title.clone(), modules: [Carried { kind: kind.clone(), id: id_for(title), source }] })
+}
+/// Without blank lines before it, and with one line end after it.
+priv fn ended(s: str) -> str {
+    let (from, to): (u64, u64) = (0, s.len())
+    while from < to && s.byte(from) == '\n' { from += 1 }
+    while to > from && s.byte(to - 1) == '\n' { to -= 1 }
+    "${s[from..to]}\n"
+}
+
+/// What `title:` says in the `page` or the `style` of a source.
+fn title_in(source: str, kind: str) -> str { let t = word_in(source, kind, "title"); if t.len() > 0 { t } else { "Untitled" } }
+fn word_in(source: str, kind: str, field: str) -> str {
+    let mark = "$field:"
+    let at = line_with(source, "export const $kind = {") ?? return ""
+    // Far enough for what is written at the top, and not into the page.
+    let last = std.num.min<u64>(at + 6000, source.len())
+    loop {
+        at = source.find_from(mark, at) ?? return ""
+        if at >= last { return "" }
+        let own = at == 0 || !(std.text.is_ascii_alnum(source.byte(at - 1)) || source.byte(at - 1) == '_')
+        at += mark.len()
+        if !own { continue }
+        let i = at
+        while i < source.len() && (source.byte(i) == ' ' || source.byte(i) == '\n') { i += 1 }
+        if i >= source.len() { return "" }
+        let quote = source.byte(i)
+        if quote != '\'' && quote != '"' && quote != '`' { continue }
+        let out: Vec<u8> = []
+        i += 1
+        while i < source.len() && source.byte(i) != quote {
+            if source.byte(i) == '\\' && i + 1 < source.len() { i += 1 }
+            out.push(source.byte(i))
+            i += 1
+        }
+        if i < source.len() { return std.text.from_utf8_lossy(out) }
+        return ""
+    }
+}
+/// `Crème brûlée, twice` is `creme-brulee-twice`.
+fn id_for(title: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < title.len() {
+        let b = title.byte(i)
+        i += 1
+        if b >= 0xCC && b <= 0xCD && i < title.len() { let c = title.byte(i); if b == 0xCC || c < 0xB0 { i += 1; continue } }
+        let c = if b >= 'A' && b <= 'Z' { b + 32 } else if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { b } else if (b == 0xC3 || b == 0xC4 || b == 0xC5) && i < title.len() { i += 1; letter_of(b, title.byte(i - 1)) } else { '-' }
+        if c != '-' || (out.len() > 0 && out[out.len() - 1] != '-') { out.push(c) }
+    }
+    if out.len() > 0 && out[out.len() - 1] == '-' { let _ = try out.pop() }
+    if out.len() > 40 { out.truncate(40); if out[39] == '-' { let _ = try out.pop() } }
+    if out.len() == 0 { "untitled" } else { std.text.from_utf8_lossy(out) }
+}
+/// The plain letter in one with a mark, of those that have one: `é` is `e`, `ß` is none.
+priv fn letter_of(a: u8, b: u8) -> u8 {
+    let all = if a == 0xC3 { "aaaaaa-ceeeeiiii-nooooo--uuuuy--aaaaaa-ceeeeiiii-nooooo--uuuuy-y" }
+        else if a == 0xC4 { "aaaaaaccccccccdd--eeeeeeeeeegggggggghh--iiiiiiiii---jjkk-llllll-" }
+        else { "---nnnnnn---oooooo--rrrrrrsssssssstttt--uuuuuuuuuuuuwwyyyzzzzzz-" }
+    // `ŀ` and `ť` stand at the border of a row.
+    if b < 0x80 || b > 0xBF { '-' } else { all.byte((b - 0x80).to_u64()) }
+}
+/// "Metronome, in Terminal".
+priv fn titled(all: Vec<Carried>) -> str {
+    let (page, style) = ("", "")
+    for m in all { if m.kind == "page" && page.len() == 0 { page = title_in(m.source, "page") } else if m.kind == "style" && style.len() == 0 { style = title_in(m.source, "style") } }
+    if page.len() > 0 && style.len() > 0 { "$page, in $style" } else if page.len() > 0 { page } else if style.len() > 0 { style } else if all.len() > 0 { all[0].id.clone() } else { "" }
+}
+
+/// The text of `all`.
+fn copy_of(all: Vec<Carried>) -> str {
+    let body = ""
+    for m in all {
+        body.push("//@ ${m.kind} ${m.id}\n")
+        let source = "${tail_cut(m.source.replace("\r\n", "\n").replace("\r", "\n"))}\n"
+        if !source.contains("//@ ") { body.push(source); continue }
+        // A line of a source that looks like one of ours stays part of it.
+        let lines = source.split("\n")
+        for i in 0..lines.len() {
+            if i + 1 == lines.len() { break }
+            for k in ["page", "style", "part", "end"] {
+                let own = "//@ $k"
+                if lines[i].starts_with(own) && (lines[i].len() == own.len() || !(std.text.is_ascii_alnum(lines[i].byte(own.len())) || lines[i].byte(own.len()) == '_')) { body.push(" ") }
+            }
+            body.push("${lines[i]}\n")
+        }
+    }
+    "// vampi $VERSION · ${std.text.join([w for w in titled(all).replace("\n", " ").replace("\t", " ").split(" ") if w.len() > 0], " ")}\n// Paste this into Vampi to add it.\n$body//@ end ${sum_of(body)}\n"
+}
+priv fn tail_cut(s: str) -> str { let to = s.len(); while to > 0 && s.byte(to - 1) == '\n' { to -= 1 }; s[0..to].clone() }

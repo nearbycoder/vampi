@@ -5,7 +5,7 @@
 //   read(text)  → { title, modules }, or { why: 'cut' | 'damaged' | 'newer' | 'large' | 'names' }, or null when it is something else
 //
 // `node lab/ref/copy.mjs library/start/water.jsx styles/terminal.jsx` prints such a text; `--read FILE` says what is in one; `--check` tries both.
-export const VERSION = 1, SOURCE_BYTES = 200_000, TEXT_BYTES = 900_000, MODULES = 40
+export const VERSION = 1, SOURCE_BYTES = 200_000, TEXT_BYTES = 600_000, MODULES = 40
 const MARK = /^\/\/@ (page|style|part|end)[ \t]+(\S+)[ \t]*$/, ID = /^[a-z0-9][a-z0-9-]{0,59}$/, SOURCE = { page: /^export const page = \{/m, style: /^export const style = \{/m }
 const bytes = s => new TextEncoder().encode(s)
 

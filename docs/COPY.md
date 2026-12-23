@@ -19,7 +19,7 @@ export const style = { … }
 
 - **The first line** says the version of this format, `1`, and what it is, for people. A larger number means that a newer Vampi wrote it. Other lines before the first `//@` are for people too.
 - **`//@ page ID`, `//@ style ID`, `//@ part ID`** begin a module: `pages/ID`, `styles/ID`, `parts/ID`. All lines up to the next `//@` are its source, each with its line end. An id is 1 to 60 small letters,
-  digits and dashes. At most 40 modules, each at most 200,000 bytes, and 900,000 bytes in all.
+  digits and dashes. At most 40 modules, each at most 200,000 bytes, and 600,000 bytes in all.
 - **`//@ end SUM`** closes. The sum is the first 16 hex digits of the SHA-256 of all bytes from the first `//@` line up to the line before `end`, with the line end of that one, all line ends being LF. So
   a text that was cut or changed on its way is noticed. What comes after it is ignored.
 - Line ends may be CRLF or LF, and blank lines may stand around it.
