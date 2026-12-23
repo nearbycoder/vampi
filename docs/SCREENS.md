@@ -80,13 +80,19 @@ Files: `screens/chat` (the frame), `chat-list`, `chat-messages`, `chat-composer`
 | … `calls` | In order: `[{ id, text, detail, tool, service, does, writes, status, input, output, took_ms, line, from, ask }]`, `status` also `waiting` and `refused`, `from` the services its input came from, `ask` the open question |
 | `models` | `id` (`claude/opus`), `agent`, `agent_name`, `model`, `name` (without the vendor), `title` (with it), `about`, `star` **w**, `levels` `[{ id, name, usual }]` |
 | `agents` | As in `docs/ARCHITECTURE.md`; used here: `id`, `name`, `status` `looking` `ready` `missing`, `account` `in` `out` `unknown`, `task`, `limits` `[{ name, used, resets }]` |
-| `settings/chat` | `agent`, `model`, `effort`: what a new chat starts with. The server writes it when a chat's are changed |
+| `settings/chat` | `agent` **w**, `model` **w**, `effort` **w**: what a new chat starts with. The server writes it when a chat's are changed |
 | `useRecords('chats', { find })` | Those that hold all of these words in their title or in one message, newest first, with `match`: the text around the newest hit |
-| `app.ask(words, { chat, page, instead })` | Sends a prompt; the client shows it at once, and it is queued when the chat runs. `page` is the page it is about, whose code goes along, as does what is selected, which is then let go. `instead` is the id of the last prompt: it and what followed leave the chat, changes stay (retry and edit). `now: true` stops the turn first |
+| `app.ask(words, { chat, page, instead, now })` | Sends a prompt; the client shows it at once, and it is queued when the chat runs. `page` is the page it is about, whose code goes along, as does what is selected, which is then let go. `instead` is the id of the last prompt: it and what followed leave the chat, changes stay (retry and edit). `now: true` stops the turn first |
 | `app.picking`, `app.picked` | Select mode, and `[{ id, words, rec, page }]`, what is selected on this screen |
 | `app.do('pick', { on })`, `app.do('unpick', { id })` | Turns select mode on or off; lets go of one thing |
 | `app.do('load_models', { agent })` | Asks an agent again which models it has |
 | `app.open('chat', { chat, about })` | A chat alone; `about` is the page it was opened from. `app.open('settings', { section: 'agents', agent })`, `app.open('run', { run })` |
+
+`where` takes a list for a field: any of these. A chat asks for its newest 40 to 59 messages, and only for the changes and programs of those.
+
+Asked of the stage: a style may replace any part these files export (`Message`, `Prompt`, `Answer`, `ToolCall`, `Thought`, `Steps`, `Changes`, `Composer`,
+`ModelRow`, …) by exporting one with its name. Today `stage.js` looks up only the names of the kit in a style; a component imported from `screens/*` has to be
+looked up by its name too. A component whose properties and records are the same as before should not run again: while an answer streams, only its message changes.
 
 Asked of the client: a `Scroll` with `stick="end"` stays at the end while it is there, and keeps what is in view in its place when rows come in
 above it. A `Layer` `under` something opens above it when there is more room there. An `Entry` with `lines` sends on Enter and breaks on

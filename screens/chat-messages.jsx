@@ -302,8 +302,8 @@ export function DayLine({ children }) {
 // `chat` is its record. `onModel` opens the choice of a model.
 export function Conversation({ chat, docked, onModel }) {
   const [more, setMore] = useState(0)
-  // The first message shown moves in steps of 40, so that what is on screen stays when a new one comes.
-  const count = chat.count ?? 0, limit = 60 + count % 40 + more
+  // The first message shown moves in steps of 20, so that what is on screen stays when a new one comes.
+  const count = chat.count ?? 0, limit = 40 + count % 20 + more
   const said = useRecords('messages', { where: { chat: chat.id }, sort: 'n', limit: -limit }), agent = useRecord('agents', chat.agent)
   const turns = turnsOf(said.filter(m => m.status !== 'queued'))
   const changes = useRecords('changes', { where: { chat: chat.id, turn: turns.map(t => t.id) } }), runs = useRecords('runs', { where: { id: said.filter(m => m.run).map(m => m.run) } })
@@ -314,7 +314,7 @@ export function Conversation({ chat, docked, onModel }) {
     <Scroll w="fill" grow stick="end" pad={[docked || screen.narrow ? 8 : 24, 20]}>
       <Row w="fill" justify="center" align="start">
         <Col grow maxW={760} gap={28}>
-          {count > said.length && said.length >= limit && <Row w="fill" justify="center"><Button kind="quiet" size="sm" icon="arrow-up" onPress={() => setMore(more + 120)}>Show earlier messages</Button></Row>}
+          {count > said.length && said.length >= limit && <Row w="fill" justify="center"><Button kind="quiet" size="sm" icon="arrow-up" onPress={() => setMore(more + 100)}>Show earlier messages</Button></Row>}
           {turns.map((t, i) => {
             const d = t.prompt?.at_ms ? dayOf(t.prompt.at_ms) : day, fresh = d !== day && day !== ''; day = d
             return (
