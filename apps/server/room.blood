@@ -1,0 +1,121 @@
+/// Carries what `coven.Room` decides to send to the connections of the clients. See docs/WIRE.md.
+namespace vampi
+
+/// The least time between two rounds of what changed by itself. What somebody did goes out at once, so this groups an answer that
+/// streams in and what agents do.
+priv const ROUND_MS: u64 = 40
+/// How many times longer than working out what changed the pause after it lasts, so a lot of it cannot take the whole machine, and
+/// the longest pause.
+priv const REST: u64 = 3
+priv const REST_MS: u64 = 160
+/// How long nothing was sent before the search reads on.
+priv const QUIET_MS: u64 = 400
+
+/// The connection of one client.
+priv struct Line { conn: http.ConnId, who: coven.Who }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn same(a: coven.Who, client: str, device: str) -> bool { a.client == client && a.device == device }
+
+/// The room is only used by the thread of the server. It is taken out while it is, because what it does can fail, and put back
+/// whatever happens.
+priv fn take_room(h: Hall) -> coven.Room { std.sync.Mutex.with(h.den) { mut d => std.mem.replace(mut d.room, coven.Room.new(0)) } }
+
+priv fn put_room(h: Hall, move r: coven.Room) {
+    let back = move r
+    std.sync.Mutex.with(h.den) { mut d => std.mem.swap(mut back, mut d.room) }
+}
+
+priv fn connected(h: Hall) -> Vec<str> { std.sync.Mutex.with(h.den) { mut d => d.room.devices() } }
+
+/// Hands an event to the connection of its client. `false` when that is gone or takes no more.
+priv fn carry(o: coven.Out, h: Hall) -> bool needs { http.SseHub } {
+    let lines = std.sync.Mutex.with(h.den) { mut d => [l.conn for l in d.lines if same(l.who, o.client, o.device)] }
+    if lines.len() == 0 { return false }
+    http.SseHub.push_to(lines[0], http.SseFrame { event: o.event.clone(), id: "${o.id}", data: o.data.clone() })
+}
+
+/// Sends every client what changed for it.
+priv fn send(h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } {
+    let from = now_ms()
+    let r = take_room(h)
+    let waits = false
+    let some = false
+    let broken = ""
+    try {
+        waits = r.settle()?
+        loop {
+            let o = match r.next()? { .Some(o) => o, .None => break }
+            some = true
+            // It is still in the room's hands, and goes again when the client is back.
+            if !carry(o, h) { r.leave(coven.Who { device: o.device.clone(), client: o.client.clone() }) }
+        }
+    } catch { crypt.Broken { why } => broken = "${why} " }
+    put_room(h, move r)
+    std.sync.Mutex.with(h.den) { mut d =>
+        d.dirty = waits
+        if some { d.sent = now_ms() }
+        d.due = now_ms() + std.num.clamp<u64>((now_ms() - from) * REST, ROUND_MS, REST_MS)
+    }
+    if broken.len() > 0 { fail crypt.Broken { why: broken } }
+}
+
+/// Whether anything may have changed, and it is time to look.
+priv fn is_due(h: Hall) -> bool needs { std.sys.Clock } {
+    let now = now_ms()
+    std.sync.Mutex.with(h.den) { mut d => d.dirty && now >= d.due }
+}
+
+/// Seats a client that connected. It has one connection: a line may have dropped without anyone telling us yet.
+priv fn join(conn: http.ConnId, who: coven.Who, have: Vec<str>, last: i64, h: Hall) needs { crypt.Crypt, coven.Shelf, std.sys.Clock } fails { crypt.Broken } {
+    std.sync.Mutex.with(h.den) { mut d =>
+        d.lines.retain { l => !same(l.who, who.client, who.device) }
+        d.lines.push(Line { conn, who: who.clone() })
+    }
+    let r = take_room(h)
+    let broken = ""
+    try { r.join(who, have, last)? } catch { crypt.Broken { why } => broken = "${why} " }
+    put_room(h, move r)
+    if broken.len() > 0 { fail crypt.Broken { why: broken } }
+}
+
+/// A connection closed. When the client has another by now, that one stays.
+priv fn leave(conn: http.ConnId, h: Hall) needs { std.sys.Clock } {
+    let gone = std.sync.Mutex.with(h.den) { mut d =>
+        let out = [l.who.clone() for l in d.lines if l.conn == conn]
+        d.lines.retain { l => l.conn != conn }
+        out
+    }
+    if gone.len() == 0 { return }
+    let r = take_room(h)
+    for who in gone { r.leave(who) }
+    put_room(h, move r)
+}
+
+/// Tells the clients of removed devices so, and sends them nothing more. They close their connections.
+priv fn dismiss_removed(h: Hall) needs { crypt.Crypt, http.SseHub } fails { crypt.Broken } {
+    let r = take_room(h)
+    let out: Vec<coven.Out> = []
+    let broken = ""
+    try { out = r.removed()? } catch { crypt.Broken { why } => broken = "${why} " }
+    put_room(h, move r)
+    for o in out {
+        let _ = carry(o, h)
+        std.sync.Mutex.with(h.den) { mut d => d.lines.retain { l => !same(l.who, o.client, o.device) } }
+    }
+    if broken.len() > 0 { fail crypt.Broken { why: broken } }
+}
+
+/// Reads a few more records into the search, so that the first one somebody makes needs no wait. It keeps out of the way while
+/// anything is being sent. Later it looks once a second whether
+/// there is a new kind to read.
+priv fn learn(beat: u64, h: Hall) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let now = now_ms()
+    let (on, busy) = std.sync.Mutex.with(h.den) { mut d => (d.learning, d.dirty || now < d.sent + QUIET_MS || now < d.learn_due) }
+    if busy { return }
+    if !on && beat % (1000 / TICK_MS) != 0 { return }
+    let more = coven.learn_ahead()?
+    // Most of the time is left to requests, which wait for the same thread.
+    std.sync.Mutex.with(h.den) { mut d => d.learning = more; d.learn_due = now_ms() + (now_ms() - now) * 4 + TICK_MS }
+}

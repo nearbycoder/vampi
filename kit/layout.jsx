@@ -1,5 +1,11 @@
 // The parts pages are laid out with. A style may replace any of them by exporting one with the same name.
 
+// On a phone the longest word of a title has to fit on a line, whatever size the style gives titles. `beside`: what stands next to it.
+export function titleSize(s, title, beside = 0) {
+  const long = Math.max(1, ...String(title ?? '').split(' ').map(word => word.length))
+  return screen.narrow ? Math.min(s.sizes.title, Math.max(24, Math.floor((screen.width - 32 - beside) / (long * 0.72)))) : s.sizes.title
+}
+
 export function Page({ title, about, actions, children, maxW = 1080, pad, gap = 24, ...rest }) {
   const s = useStyle()
   return (
@@ -8,7 +14,7 @@ export function Page({ title, about, actions, children, maxW = 1080, pad, gap = 
         {(title || actions) && (
           <Row w="fill" gap={12} wrap={screen.narrow}>
             <Col grow gap={4} minW={160}>
-              {title && <Text size="title" font="title" weight={s.weights.title} leading={1.15}>{title}</Text>}
+              {title && <Text size={titleSize(s, title, actions ? 120 : 0)} font="title" weight={s.weights.title} leading={1.15}>{title}</Text>}
               {about && <Text color="muted">{about}</Text>}
             </Col>
             {actions && <Row gap={8}>{actions}</Row>}

@@ -1,66 +1,56 @@
 namespace crypt
 
-priv fn obj(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+priv fn obj(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+priv const ME: By = By { who: "me" }
 
-test "a patch keeps the fields it does not name and null removes one" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
-        open()?
-        put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), "me")?
-        let _ = patch("cards", "a", obj(r#"{"col":"done"}"#), "me")?
-        assert (get("cards", "a")? ?? std.json.Value.Null).encode() == r#"{"title":"Feed","col":"done","id":"a"}"#
-        let _ = patch("cards", "a", obj(r#"{"title":null}"#), "me")?
-        assert (get("cards", "a")? ?? std.json.Value.Null).encode() == r#"{"col":"done","id":"a"}"#
-    }
+/// The same story on both stores, told as text, so that the two can be compared.
+priv fn story() -> str needs { Crypt, std.sys.Clock } fails { Broken } {
+    let out = ""
+    put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), ME)?
+    patch("cards", "b", obj(r#"{"title":"Walk 100%_","col":"todo"}"#), ME)?
+    patch("cards", "a", obj(r#"{"col":"done"}"#), By { who: "claude", turn: "c1#1" })?
+    patch("board/days", "x", obj(r#"{"n":1}"#), ME)?
+    delete("cards", "b", ME)?
+    pour("cards", "z", .Some(obj(r#"{"title":"Poured"}"#)))?
+    put("cards", "same", obj("{}"), ME)?
+    put("cards", "same", obj("{}"), ME)?
+    set_meta("k.a", "1")?
+    set_meta("k.b", "2")?
+    drop_meta("k.a")?
+    for x in metas("k.")? { out.push("${x.0}=${x.1} ") }
+    for r in all("cards")? { out.push(r.encode()) }
+    for c in counts()? { out.push(" ${c.0}:${c.1}") }
+    for c in history(20)? { out.push(" ${c.rev}${c.did} ${c.kind}/${c.id} ${c.title}|${c.author}|${c.turn}|${c.clear}") }
+    for i in 0..3 { out.push(" u${i}:${undo()? is .Some(_)}") }
+    for r in all("cards")? { out.push(r.encode()) }
+    for v in versions("cards", "a", 9)? { out.push(" v${v.rev}") }
+    for r in holding("cards", "FEED", 5)? { out.push(" h${r.encode()}") }
+    for r in holding("cards", "0%_", 5)? { out.push(" h${r.encode()}") }
+    out
 }
 
-test "undo walks back through edits, deletes and additions" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
-        open()?
-        let id = patch("cards", "", obj(r#"{"n":1}"#), "me")?
-        let _ = patch("cards", id, obj(r#"{"n":2}"#), "agent")?
-        delete("cards", id, "agent")?
-        assert get("cards", id)? is .None
-        let _ = undo()?
-        assert (get("cards", id)? ?? std.json.Value.Null).get_view("n") is .Some(_)
-        let _ = undo()?
-        assert (get("cards", id)? ?? std.json.Value.Null).encode() == "{\"n\":1,\"id\":\"$id\"}"
-        let _ = undo()?
-        assert get("cards", id)? is .None
-        assert undo()? is .None
-    }
+test "both stores tell the same story" {
+    let on_sql = provide { std.sys.Clock.Fixed, sql.sqlite.Memory, OnSql, Indexed } { story()? }
+    let in_memory = provide { std.sys.Clock.Fixed, InMemory, Indexed } { story()? }
+    assert on_sql == in_memory
+    assert on_sql.contains("board/days:1") && on_sql.contains("k") && on_sql.contains("b=2")
 }
 
-test "a new record never reuses the id of a deleted one" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
-        open()?
-        let a = patch("cards", "", obj("{}"), "me")?
-        delete("cards", a, "me")?
-        let b = patch("cards", "", obj("{}"), "me")?
-        assert a != b
+test "a change keeps other fields, and undo brings back what was there" {
+    provide { std.sys.Clock.Fixed, InMemory, Indexed } {
+        put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), ME)?
+        patch("cards", "a", obj(r#"{"col":"done"}"#), ME)?
+        assert (get("cards", "a")? ?? .Null).encode() == r#"{"title":"Feed","col":"done","id":"a"}"#
+        assert undo()? is .Some(c) && c.did == "changed"
+        assert (get("cards", "a")? ?? .Null).encode() == r#"{"title":"Feed","col":"todo","id":"a"}"#
     }
-}
-
-test "streaming chat text stays out of the journal" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
-        open()?
-        let _ = patch("messages", "m", obj(r#"{"text":"hi"}"#), "agent")?
-        assert history(10)?.len() == 0
-    }
-}
-
-test "names refuse paths and quotes" {
-    assert is_name("kanban-2.v_1")
-    assert !is_name("../etc")
-    assert !is_name("a/b")
-    assert !is_name("")
 }
 
 test "one change is undone alone, unless a later one is in its way" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
-        open()?
-        put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), "me")?
-        let _ = patch("cards", "a", obj(r#"{"col":"done"}"#), "me")?
-        let _ = patch("cards", "a", obj(r#"{"title":"Fed","owner":"Mina"}"#), "agent")?
+    provide { std.sys.Clock.Fixed, InMemory, Indexed } {
+        put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), ME)?
+        patch("cards", "a", obj(r#"{"col":"done"}"#), ME)?
+        patch("cards", "a", obj(r#"{"title":"Fed","owner":"Mina"}"#), By { who: "agent" })?
         let all = history(10)?
         assert all.len() == 3 && all[0].title == "Fed" && all[0].clear && all[1].clear
         // Its beginning cannot go while the rest stands.
@@ -69,10 +59,63 @@ test "one change is undone alone, unless a later one is in its way" {
         let now = get("cards", "a")? ?? std.json.Value.Null
         assert now.encode().contains("todo") && now.encode().contains("Mina") && now.encode().contains("Fed")
         assert undo_one(all[1].rev)? is .None
-        // Undoing the last one must not bring back what was undone before it.
+        // And it can come back.
+        assert redo_one(all[1].rev)? is .Some(_) && (get("cards", "a")? ?? .Null).encode().contains("done")
+        assert undo_one(all[1].rev)? is .Some(_)
         let _ = undo()?
-        assert (get("cards", "a")? ?? std.json.Value.Null).encode().contains("\"title\":\"Feed\"")
-        assert !(get("cards", "a")? ?? std.json.Value.Null).encode().contains("Mina")
-        assert (get("cards", "a")? ?? std.json.Value.Null).encode().contains("todo")
+        assert (get("cards", "a")? ?? .Null).encode() == r#"{"title":"Feed","col":"todo","id":"a"}"#
     }
+}
+
+test "names refuse paths and quotes" {
+    assert is_name("kanban-2.v_1") && !is_name("../etc") && !is_name("a/b") && !is_name("")
+    assert is_kind("board/days") && !is_kind("/a") && !is_kind("a//b") && !is_kind("a b")
+    assert is_id("Größe 12") && !is_id("a/b") && !is_id("a\tb")
+}
+
+priv fn ids(q: Query, limit: u64) -> str needs { Crypt } fails { Broken } {
+    let .Some(p) = ask(q, limit)? else { return "no" }
+    "${std.text.join([s.id.clone() for s in p.spots], " ")} of ${p.count}"
+}
+
+test "orders follow every change" {
+    provide { std.sys.Clock.Fixed, InMemory, Indexed } {
+        for i in 0..6 { put("t", "r$i", obj("{\"n\":${(i * 7) % 6},\"side\":\"${if i % 2 == 0 { "a" } else { "b" }}\",\"title\":\"Row $i of cards\"}"), ME)? }
+        let a: (str, Vec<std.json.Value>) = ("side", [obj("\"a\"")])
+        assert ids(Query { kind: "t" }, 9)? == "r0 r1 r2 r3 r4 r5 of 6"
+        assert ids(Query { kind: "t", sort: "n", down: true }, 2)? == "r5 r4 of 6"
+        assert ids(Query { kind: "t", sort: "n", limit: -2 }, 2)? == "r5 r4 of 6"
+        assert ids(Query { kind: "t", where: [a.clone()], sort: "n" }, 9)? == "r0 r2 r4 of 3"
+        assert ids(Query { kind: "t", where: [("side", [obj("\"a\""), obj("\"b\"")])], sort: "n", down: true }, 3)? == "r5 r4 r3 of 6"
+        patch("t", "r0", obj(r#"{"n":9.5}"#), ME)?
+        patch("t", "r2", obj(r#"{"side":"b"}"#), ME)?
+        delete("t", "r5", ME)?
+        assert ids(Query { kind: "t", where: [a.clone()], sort: "n" }, 9)? == "r4 r0 of 2"
+        assert ids(Query { kind: "t", sort: "n", down: true }, 9)? == "r0 r4 r3 r2 r1 of 5"
+        assert ids(Query { kind: "t", find: words_of("card r") }, 9)? == "r0 r1 r2 r3 r4 of 5"
+        patch("t", "r3", obj(r#"{"title":"Other"}"#), ME)?
+        assert ids(Query { kind: "t", find: words_of("CARDS") }, 9)? == "r0 r1 r2 r4 of 4"
+        // What is missing sorts first, below zero before above.
+        patch("t", "r1", obj(r#"{"n":-3}"#), ME)?
+        patch("t", "r4", obj(r#"{"n":null}"#), ME)?
+        assert ids(Query { kind: "t", sort: "n" }, 9)? == "r4 r1 r2 r3 r0 of 5"
+        let q = Query { kind: "t", where: [a], sort: "n" }
+        assert q.place(rec("t", "r0")? ?? Rec { n: 0, body: .Null }) is .Some(_) && q.place(rec("t", "r2")? ?? Rec { n: 0, body: .Null }) is .None
+        let seen = [s.id.clone() for s in Index.stirred()]
+        assert seen.contains("r5") && Index.stirred().len() == 0
+    }
+}
+
+test "words are found by their beginning, titles first" {
+    let w = Words.new()
+    w.put("a", "Water tracker", "Drink enough")
+    w.put("b", "Kanban", "Cards on a board, water it")
+    w.put("c", "Water", "")
+    w.put("d", "Tracker of water", "")
+    assert std.text.join(w.find(words_of("water"), "", 9, false).keys, "") == "cadb"
+    assert std.text.join(w.find(words_of("track wat"), "", 9, false).keys, "") == "da"
+    assert w.find(words_of("ater"), "", 9, false).count == 0
+    w.drop("c")
+    w.put("a", "Milk", "")
+    assert std.text.join(w.find(words_of("Water"), "", 9, false).keys, "") == "db"
 }

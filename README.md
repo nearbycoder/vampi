@@ -16,11 +16,11 @@ It runs on a machine you own. Everything in it is written in
 
 ## How it works
 
-A screen in Vampi is not compiled code. It is a record in a database, next to your cards and tasks.
+A screen in Vampi is a small program in a database, next to your cards and tasks. Your devices run it.
 
 1. You ask for a change.
-2. The agent reads the screen's record and edits it.
-3. Vampi checks the edit, and every connected device redraws.
+2. The agent reads the screen's source and edits it.
+3. Vampi checks the edit, and every connected device runs the new version.
 
 Nothing restarts. Your records, filters and unfinished text are kept apart from the screen, so
 changing the screen leaves them alone. Any change can be undone.
@@ -37,11 +37,10 @@ build, and at least one agent that is already signed in: Claude Code, Codex, Ant
 git clone https://github.com/nearbycoder/vampi && cd vampi
 blood pkg fetch                                   # the packages it uses
 scripts/build-web.sh                              # the web client, into dist/web
+node scripts/pack.mjs                             # the screens and the library, into dist/vampi.pack
 blood build vampi.main -o dist/bin/vampi          # the server
 dist/bin/vampi                                    # prints a link that pairs your browser
 ```
-
-Then open Home and choose a suggestion. Filters on the board is a good first one.
 
 Your data lives in `~/.local/share/vampi`. `dist/bin/vampi --help` lists the options.
 
@@ -73,13 +72,16 @@ The macOS app is signed and checked by Apple, so it opens like any other.
 | Folder | What it holds |
 |---|---|
 | `packages/crypt` | The database: records, history and undo |
-| `packages/glamour` | The language screens are written in. `guide.blood` is its reference |
-| `packages/pulse` | What changed between two screens, so only that is sent |
+| `kit`, `styles`, `screens`, `library` | Everything you see: parts, looks, built-in screens and the library of mini apps. [docs/PAGES.md](docs/PAGES.md) is their language |
+| `packages/stage` | Runs pages |
+| `packages/pulse` | What changed between two lists, so only that is sent |
 | `packages/harness` | Runs the agents |
 | `packages/client` | What every app shares: state and drawing |
 | `packages/coven` | Pairing, chats, actions and the tools agents use |
+| `packages/spell` | Programs that call your connected services, for agents and automations |
+| `packages/bond` | Connected services |
 | `packages/veins`, `packages/tap` | Live data: GitHub, web feeds, webhooks and schedules |
-| `packages/lair` | The mark, the icons, the theme and the screens you start with |
+| `packages/lair` | The mark and the icons |
 | `apps/` | The server, and the web, desktop, Android and iOS apps |
 | `apps/demo`, `site/` | The public site, with the server's core in it as WebAssembly. `scripts/build-site.sh serve` shows it |
 | `assets/` | The logo, app icon and banner. `scripts/build-icons.sh` renders the PNGs |

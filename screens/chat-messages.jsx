@@ -95,8 +95,8 @@ export function Answer({ message }) {
 const ICON = { read: 'eye', search: 'search', change: 'edit', make: 'plus', run: 'code', call: 'plug', check: 'check' }
 
 export function Elapsed({ since, size = 'xs' }) {
-  const s = Math.max(0, Math.floor((useNow(1000) - since) / 1000))
-  return <Text size={size} color="muted">{Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')}</Text>
+  const s = Math.max(0, Math.floor((useNow(1000) - since) / 1000)), said = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+  return <Text size={size} color="muted" lines={1} minW={Math.max(size === 'sm' ? 32 : 26, Math.ceil(useStyle().sizes[size] * said.length * 0.62))} align="end">{said}</Text>
 }
 
 export function Thought({ message }) {
@@ -107,7 +107,7 @@ export function Thought({ message }) {
       <StepLine status={message.status} icon="brain" title={live ? 'Thinking' : 'Thought'} detail={open || live ? '' : first} end={live ? undefined : took(message.took_ms)} open={open} onPress={() => setOpen(!open)}>
         <Markdown w="fill" size="sm" color="muted" text={text} />
       </StepLine>
-      {live && !open && text && <Scroll w="fill" maxH={62} stick="end" pad={[0, 8, 6, 32]}><Text size="sm" color="muted" opacity={0.75}>{text}</Text></Scroll>}
+      {live && !open && text && <Scroll w="fill" maxH={62} stick="end" pad={[0, 8, 6, 32]}><Text size="sm" color="muted" opacity={0.88}>{text}</Text></Scroll>}
     </Col>
   )
 }
@@ -262,7 +262,7 @@ export function TurnFoot({ turn, last, onRetry }) {
     <Row w="fill" gap={2} pad={[2, 0]}>
       <CopyButton copied={copied} label="Copy the answer" onCopy={() => { app.copy(said.map(m => m.text).join('\n\n')); setCopied(true) }} />
       {last && turn.prompt && <Button kind="quiet" {...small} icon="refresh" label="Ask again" tip="Ask again" onPress={onRetry} />}
-      <Text size="xs" color="muted" opacity={0.75}>{'  ' + [end.model, time > 0 ? took(time) : ''].filter(Boolean).join(' · ')}</Text>
+      <Text size="xs" color="muted" opacity={0.88}>{'  ' + [end.model, time > 0 ? took(time) : ''].filter(Boolean).join(' · ')}</Text>
     </Row>
   )
 }

@@ -1,0 +1,66 @@
+/// `crypt-probe FOLDER ROWS` times the crypt on a real database file with ROWS records in two kinds. FOLDER is a
+/// new, empty folder, or one of an earlier run.
+namespace crypt_probe
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { std.sys.Stdio.eprintln("usage: crypt-probe FOLDER ROWS"); return 2 }
+        try {
+            provide { sql.sqlite.Open(std.path.join(args[0], "crypt.db"), .{}), crypt.OnSql, crypt.Indexed } { probe(std.num.parse_i64(args[1]) ?? 10_000)? }
+            0
+        } catch { crypt.Broken { why } => { std.sys.Stdio.eprintln("crypt-probe: $why"); 1 }, e => { std.sys.Stdio.eprintln("crypt-probe: ${std.text.show(e)}"); 1 } }
+    }
+}
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+
+priv fn say(what: str, from: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$what: ${(std.sys.Clock.now() - from) / 1000} us\n"))
+}
+
+priv fn probe(rows: i64) needs { crypt.Crypt, std.sys.Clock, std.sys.Stdio } fails { crypt.Broken } {
+    let me = crypt.By { who: "you" }
+    if crypt.count("tasks")? == 0 {
+        let from = std.sys.Clock.now()
+        // Straight into the store, a thousand at a time, as an import would.
+        let n: i64 = 0
+        while n < rows {
+            let some: Vec<crypt.Edit> = []
+            for _i in 0..1000 {
+                n += 1
+                let kind = if n % 2 == 0 { "tasks" } else { "notes" }
+                some.push(.Set { key: "d\t$kind\tr$n", value: "${crypt.padded(n)}{\"title\":\"Task number $n of ${n % 97}\",\"stage\":\"s${n % 5}\",\"date\":\"2026-${n % 12}-${n % 28}\",\"cost\":${n * 7919 % 10007}}" })
+            }
+            crypt.Store.write(some)?
+        }
+        crypt.Store.write([.Set { key: "c\ttasks", value: "${rows / 2}" }, .Set { key: "c\tnotes", value: "${rows / 2}" }, .Set { key: "m\tseq", value: "$rows" }])?
+        say("write $rows records", from)
+    }
+    let q = crypt.Query { kind: "tasks", where: [("stage", [json("\"s2\"")])], sort: "cost", down: true }
+    for what in ["first", "again"] {
+        let from = std.sys.Clock.now()
+        let a = crypt.ask(q, 50)?
+        say("$what query of ${match a { .Some(p) => p.count, .None => 0 }}", from)
+        let from = std.sys.Clock.now()
+        if a is .Some(p) { for s in p.spots { let _ = crypt.rec("tasks", s.id)? } }
+        say("its 50 records", from)
+        let from = std.sys.Clock.now()
+        let f = crypt.ask(crypt.Query { kind: "notes", find: crypt.words_of("number 777") }, 50)?
+        say("$what search, ${match f { .Some(p) => p.count, .None => 0 }} found", from)
+    }
+    for i in 0..3 {
+        let from = std.sys.Clock.now()
+        crypt.patch("tasks", "r${i * 2 + 1000}", json("{\"stage\":\"moved$i\"}"), me)?
+        say("change one", from)
+        let from = std.sys.Clock.now()
+        crypt.patch("tasks", "new$i", json("{\"title\":\"A new one\"}"), me)?
+        say("add one", from)
+        let from = std.sys.Clock.now()
+        let _ = crypt.undo()?
+        say("undo", from)
+        let from = std.sys.Clock.now()
+        let _ = crypt.history(50)?
+        say("history", from)
+    }
+}

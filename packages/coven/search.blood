@@ -1,0 +1,122 @@
+/// Finding things by their words: chats by what was said in them, and everything at once.
+namespace coven
+
+/// How many of the newest messages with the words are looked at.
+priv const FOUND_ROWS: u64 = 300
+
+/// Every chat whose title, or one message a person or agent wrote, holds all the words, with the words around the newest
+/// one as `match`.
+priv fn find_chats(want: Vec<str>) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    crypt.learn("messages")?
+    let hits: Map<str, str> = Map.new()
+    for key in crypt.Index.find(want, "messages\t", FOUND_ROWS).keys {
+        let id = key[9..key.len()].clone()
+        let chat = id[0..id.find(".") ?? id.len()].clone()
+        if hits.contains(chat) { continue }
+        let m = crypt.get("messages", id)? ?? continue
+        let role = veins.str_at(m, "role")
+        if role == "user" || role == "agent" { hits.insert(chat, snippet(one_line(veins.str_at(m, "text")), want)) }
+    }
+    let out: Vec<std.json.Value> = []
+    for c in crypt.all("chats")? {
+        let hit = hits.lookup(veins.str_at(c, "id"))
+        if hit is .None && !crypt.holds(one("title", veins.at(c, "title")), want) { continue }
+        let row = row_of("chats", c)?
+        out.push(match hit { .Some(s) => crypt.set_field(row, "match", text(s)), .None => row })
+    }
+    out
+}
+
+/// About a line of `s` around the first of `words` that is in it.
+priv fn snippet(s: str, words: Vec<str>) -> str {
+    let low = crypt.lower(s)
+    let at: u64 = s.len()
+    for w in words { at = std.num.min(at, low.find(w) ?? s.len()) }
+    if at >= s.len() { at = 0 }
+    let from = if at > 40 { s.floor_char_boundary(at - 40) } else { 0 }
+    "${if from > 0 { "…" } else { "" }}${clip(s[from..s.len()].clone(), 120)}"
+}
+
+/// The parts of Settings, with other words people look for.
+priv const SETTINGS: [(str, str, str, str); 8] = [
+    ("agents", "Agents", "bot", "claude codex model effort sign in limits install"),
+    ("integrations", "Integrations", "plug", "connections mcp services tools keys"),
+    ("automations", "Automations", "clock", "feeds crons schedule runs"),
+    ("safety", "Safety", "shield", "permissions allowed drafts rules"),
+    ("look", "Look", "palette", "style colours fonts theme dark light"),
+    ("devices", "Devices", "phone", "pair phone remove"),
+    ("data", "Data", "database", "copies backup history changes undo restore"),
+    ("about", "About", "info", "version update"),
+]
+
+priv fn hit(id: str, title: str, icon: str, kind: str, detail: str, page: str, params: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(id))
+    o.push("title", text(title))
+    o.push("icon", text(icon))
+    o.push("kind", text(kind))
+    o.push("detail", text(detail))
+    o.push("page", text(page))
+    if !params.is_null() { o.push("params", params) }
+    o.finish()
+}
+
+/// The kind `found`: chats, records, settings and apps of the library that hold all of `want`.
+priv fn search(want: Vec<str>, limit: u64) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if want.len() == 0 { return [] }
+    let most = std.num.min<u64>(limit, 60)
+    let each = std.num.max<u64>(most / 3, 4)
+    let out: Vec<std.json.Value> = []
+    for s in SETTINGS { if crypt.holds(crypt.merge(one("title", text(s.1)), one("words", text(s.3))), want) { out.push(hit("setting/${s.0}", s.1, s.2, "Setting", "", "settings", one("section", text(s.0)))) } }
+    let chats = find_chats(want)?
+    chats.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering => int_at(b, "at_ms").cmp(int_at(a, "at_ms")) })
+    for c in chats.slice(0, std.num.min(chats.len(), each)) { out.push(hit("chat/${veins.str_at(c, "id")}", veins.str_at(c, "title"), "chat", "Chat", veins.str_at(c, "match"), "chat", one("chat", veins.at(c, "id")))) }
+    for k in crypt.counts()? { if is_searched(k.0) { crypt.learn(k.0)? } }
+    let n: u64 = 0
+    let homes: Map<str, str> = Map.new()
+    for key in crypt.Index.find(want, "", FOUND_ROWS).keys {
+        if n >= each { break }
+        let at = key.find("\t") ?? continue
+        let (kind, id) = (key[0..at].clone(), key[at + 1..key.len()].clone())
+        if !is_searched(kind) { continue }
+        let r = crypt.get(kind, id)? ?? continue
+        let page = homes.lookup(kind) ?? page_of_kind(kind)?
+        homes.insert(kind.clone(), page.clone())
+        let said = [veins.str_at(r, f) for f in ["title", "name", "text", "about", "words"] if veins.str_at(r, f).len() > 0]
+        if said.len() == 0 { continue }
+        let where = if page.len() > 0 { title_at(path_of(page)?)? } else { sentence(spaced(kind)) }
+        out.push(hit("$kind/$id", clip(one_line(said[0]), 120), "file", "Record", where, page, one("record", text(id))))
+        n += 1
+    }
+    for it in Shelf.best(want, if out.len() < most { most - out.len() } else { 0 }).0 {
+        let meta = std.json.Value.parse(it.meta) ?? empty()
+        out.push(hit(it.path, veins.str_at(meta, "title"), veins.str_at(meta, "icon"), "Library", veins.str_at(meta, "about"), it.path, .Null))
+    }
+    out.truncate(most)
+    out
+}
+
+/// Kinds a search looks through beside chats: what pages and people keep.
+priv fn is_searched(kind: str) -> bool { crypt.is_journaled(kind) && !is_made(kind) && !is_code(kind) && !is_tide(kind) && !HIDDEN.any({ h => h == kind }) && kind != "chats" && kind != "messages" }
+
+/// Takes in some more words, so that the first search does not wait. `true` while there is more to do.
+pub fn learn_ahead() -> bool needs { crypt.Crypt } fails { crypt.Broken } {
+    if crypt.learn_some("messages")? { return true }
+    for k in crypt.counts()? { if is_searched(k.0) && crypt.learn_some(k.0)? { return true } }
+    false
+}
+
+/// The page that shows records of `kind`, or blank: the one they belong to, or the first whose source names them.
+priv fn page_of_kind(kind: str) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if (try kind.find("/")).ok() is .Some(at) {
+        let home = kind[0..at].clone()
+        return if crypt.has("pages", home)? { home } else if Shelf.item("apps/$home") is .Some(_) { "apps/$home" } else { "" }
+    }
+    for p in crypt.all("pages")? {
+        let id = veins.str_at(p, "id")
+        let m = module("pages/$id")? ?? continue
+        let source = source_of(m)? ?? continue
+        if source.contains("'$kind'") || source.contains("\"$kind\"") { return id }
+    }
+    ""
+}

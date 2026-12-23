@@ -20,6 +20,7 @@ priv struct Args {
     @cli.Command(last_wins: true, value_name: "URL", help: "address your devices reach this machine at, for pairing links") url: Option<str>,
     @cli.Command(last_wins: true, value_name: "DIR", help: "where Vampi keeps its data (default ~/.local/share/vampi)") data: Option<str>,
     @cli.Command(last_wins: true, default: "dist/web", value_name: "DIR", help: "the built web client") web: str,
+    @cli.Command(last_wins: true, default: "dist/vampi.pack", value_name: "FILE", help: "what ships with Vampi, as scripts/pack.mjs makes it") pack: str,
     @cli.Command(last_wins: true, value_name: "NAME", help: "what your devices call this machine") name: Option<str>,
     @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
 }
@@ -71,16 +72,14 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { St
     dir
 }
 
-priv fn seeds() -> Vec<coven.Seed> {
-    [coven.Seed { kind: s.kind.clone(), id: s.id.clone(), body: s.body.clone() } for s in lair.seeds()]
-}
-
 priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
     let .Some(ip) = (try std.sys.Ipv4Addr.parse(args.listen)).ok() else { fail Stop { why: "--listen needs an IPv4 address, not `${args.listen}`" } }
     let dir = data_dir(args)?
     try {
-        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), http.SseHub.Memory(http.SseHubConfig {}) } {
-            coven.open(seeds())?
+        provide {
+            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql, crypt.Indexed, coven.OnDisk(args.pack), coven.Glance, http.SseHub.Memory(http.SseHubConfig {})
+        } {
+            coven.open()?
             if args.name is .Some(n) { coven.name_at_start(n)? }
             let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS, config: http.Config { idle_ms: 120_000 } }
             let code = if args.pair || crypt.all("devices")?.len() == 0 { coven.invite()? } else { "" }
@@ -100,8 +99,10 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
         }
     } catch {
         coven.Refused { why } => fail Stop { why }
+        coven.BadPack { why } => fail Stop { why: "what ships with Vampi: $why" }
         std.sys.IoError { kind, .. } => fail Stop { why: "could not listen on ${args.listen}:${args.port}: $kind" }
-        e => fail Stop { why: "the database failed: ${std.text.show(e)}" }
+        crypt.Broken { why } => fail Stop { why: "the database failed: $why" }
+        _ => fail Stop { why: "the database could not be opened" }
     }
 }
 
@@ -110,7 +111,7 @@ priv fn greet(args: Args, port: u16, code: str) needs { std.sys.Stdio } {
     say("Vampi is running at $url")
     if code.len() > 0 {
         say("\nPair a device within ten minutes:")
-        say("  open   $url/#code=$code")
+        say("  open   $url/#pair=$code")
         say("  or enter the code $code in a Vampi app")
         if args.url is .None && args.listen == "0.0.0.0" { say("  From another device, use this machine's own address in place of 127.0.0.1.") }
     }
@@ -141,7 +142,7 @@ priv fn serve(
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
     errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>, env: std.sys.EnvMap,
 )
-    needs { sql.Db, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
 {
     scope {
         let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -160,14 +161,12 @@ priv fn serve(
 
 /// Answers requests until a signal asks it to stop.
 priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher)
-    needs { sql.Db, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
 {
-    provide { crypt.Watched } {
-        provide { Desk(hall), Pulse(hall), http.WorkerLane.None, http.PipeLane.None } {
-            server.run_on_signals(signals) catch {
-                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vampi: the server stopped: $kind")
-                e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
-            }
+    provide { Desk(hall), Pulse(hall), http.WorkerLane.None, http.PipeLane.None } {
+        server.run_on_signals(signals) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vampi: the server stopped: $kind")
+            e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
         }
     }
 }

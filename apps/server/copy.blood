@@ -4,15 +4,19 @@ namespace vampi
 /// the only one that uses the database, so once the log is folded in, the file is whole.
 ///
 /// The copy holds what the database holds, keys among it, so its folder is the owner's alone.
-priv fn copy_all(work: str) needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+priv fn copy_all(work: str) needs { sql.Db, crypt.Crypt, std.sys.Clock, std.sys.Fs } fails { crypt.Broken } {
     let dir = std.path.parent(work) ?? "."
     let into = std.path.join(dir, "copies")
     let to = std.path.join(into, "vampi-${crypt.now_ms() / 1000}.db")
-    sql.exec_script("PRAGMA wal_checkpoint(TRUNCATE)")?
+    let bytes: u64 = 0
     let why = try {
+        sql.exec_script("PRAGMA wal_checkpoint(TRUNCATE)")?
         if !std.sys.Fs.exists(into)? { std.sys.Fs.create_dir_mode(into, 0o700)? }
-        let _ = std.sys.Fs.copy_file_with(std.path.join(dir, "crypt.db"), to, std.sys.CopyOptions {})?
+        bytes = std.sys.Fs.copy_file_with(std.path.join(dir, "crypt.db"), to, std.sys.CopyOptions {})?
         ""
-    } catch { std.sys.IoError { kind, .. } => "The copy could not be written to $into: $kind" }
-    coven.on_copy(if why.len() > 0 { "" } else { to }, why)?
+    } catch {
+        std.sys.IoError { kind, .. } => "The copy could not be written to $into: $kind"
+        _ => "The copy could not be written, for the database is busy"
+    }
+    coven.on_copy(if why.len() > 0 { "" } else { to }, why, bytes)?
 }
