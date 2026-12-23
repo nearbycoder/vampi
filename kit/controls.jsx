@@ -13,8 +13,8 @@ export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, of
   const words = children !== undefined && children !== null
   return (
     <Row h={screen.narrow ? Math.max(high, 40) : high} minW={words ? undefined : high} pad={[words ? (size === 'sm' ? s.control.pad - 4 : s.control.pad) : 0, 0]} gap={7}
-      justify="center" radius="control" borderW={s.line} w={wide ? 'fill' : 'hug'} opacity={off ? 0.45 : 1} label={label}
-      onPress={off ? undefined : onPress} motion="smooth" {...skins[kind]} {...rest}>
+      justify="center" radius="control" borderW={s.line} w={wide ? 'fill' : 'hug'} opacity={off && kind !== 'primary' ? 0.45 : 1} label={label}
+      onPress={off ? undefined : onPress} motion="smooth" {...(off && kind === 'primary' ? { bg: 'raised', color: 'muted', border: undefined } : skins[kind])} {...rest}>
       {icon && <Icon name={icon} size={size === 'lg' ? 18 : 16} />}
       {words && <Text size={size === 'lg' ? 'md' : 'sm'} weight={s.weights.label} lines={1}>{children}</Text>}
       {iconEnd && <Icon name={iconEnd} size={16} />}

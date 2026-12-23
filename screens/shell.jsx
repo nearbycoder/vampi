@@ -9,7 +9,7 @@ import Chat from 'screens/chat'
 
 // The frame around every page. `frame` goes to every part here: what is open, and how to change it.
 export const page = { title: 'Frame', icon: 'layout', about: 'What stands around every page' }
-const T = 1766482860000, MIN = 60000, DAY = 864e5
+const T = 1798018860000, MIN = 60000, DAY = 864e5
 export const samples = {
   session: [{ id: 'this', env: 'studio', env_name: 'Studio', url: 'studio.local:1897', link: 'online' }],
   environments: [
@@ -179,7 +179,7 @@ export function SidebarHead({ frame }) {
 export function SidebarNav({ frame }) {
   return (
     <Col w="fill" gap={1}>
-      <SidebarRow icon="search" title="Search" end={<Text size="xs" color="muted">mod K</Text>} onPress={() => frame.setOver('search')} />
+      <SidebarRow icon="search" title="Search" end={<Kbd plain>mod K</Kbd>} onPress={() => frame.setOver('search')} />
       <SidebarRow icon="home" title="Home" on={frame.at === 'home'} onPress={() => frame.go('home')} />
       <SidebarRow icon="grid" title="Library" on={frame.at === 'library'} onPress={() => frame.go('library')} />
     </Col>
@@ -201,8 +201,8 @@ export function SidebarRow({ icon, title, on, end, onPress, tone, label, about }
 
 export function SidebarSection({ title, action, children }) {
   return (
-    <Col w="fill" gap={1} pad={[0, 12, 0, 0]}>
-      <Row w="fill" h={26} gap={4} pad={[8, 0, 0, 0]}>
+    <Col w="fill" gap={1} pad={[12, 0, 0, 0]}>
+      <Row w="fill" h={26} gap={4} pad={[0, 0, 0, 8]}>
         <Text size="xs" weight={500} color="muted" grow>{title}</Text>
         {action}
       </Row>
@@ -366,7 +366,7 @@ export function PhoneBrowse({ frame }) {
   const pages = useRecords('pages', { sort: 'order' }).filter(p => !p.hidden && !p.ships)
   const s = useStyle()
   return (
-    <Scroll w="fill" h="fill" gap={20} pad={[16, 8, 16, 24]}>
+    <Scroll w="fill" h="fill" gap={20} pad={[8, 16, 24, 16]}>
       <Stack w="fill">
         <EnvironmentName onPress={() => frame.setOver('environments')} />
         {frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}

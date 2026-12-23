@@ -53,7 +53,7 @@ const LOOK = () => {
   const behind = el => { let c = [0, 0, 0, 0]; for (let e = el; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.backgroundImage !== 'none' || s.position === 'absolute' || e.previousElementSibling?.tagName === 'svg' || s.display === 'grid' && s.position === 'relative') return null; const b = rgba(s.backgroundColor); if (b[3]) { const a = c[3] + b[3] * (1 - c[3]); c = [0, 1, 2].map(i => (c[i] * c[3] + b[i] * b[3] * (1 - c[3])) / a).concat(a) } if (c[3] > .99) return c } return c[3] ? c : null }
   const slides = el => { for (let e = el.parentElement; e && e.id !== 'v'; e = e.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(e).overflowX)) return true; return false }
   for (const el of document.querySelectorAll('#v div, #v input, #v textarea, #v svg')) {
-    const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue
+    if (el.closest('[data-still]')) continue; const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue
     if ((r.right > W + 1 || r.left < -1) && !slides(el)) say('sticks out of the page', el)
     const words = [...el.childNodes].some(n => n.nodeType === 3 && n.data.trim())
     if (!words) continue

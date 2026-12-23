@@ -5,7 +5,7 @@ import { ChatState } from 'screens/shell'
 
 // Where a day starts: ask for anything, see what waits and what works, go on with a page or a chat, or take one from the library.
 export const page = { title: 'Home', icon: 'home', about: 'Ask for anything, or go on where you were' }
-const T = 1766482860000, MIN = 60000, DAY = 864e5
+const T = 1798018860000, MIN = 60000, DAY = 864e5
 export const samples = {
   pages: [
     { id: 'board', path: 'apps/board', title: 'Launch board', icon: 'board', about: 'Launch work by stage', order: 1, opened_ms: T - 4 * MIN },
@@ -43,8 +43,8 @@ export function AskBox({ words, onChange, onSend }) {
   const s = useStyle(), phone = screen.narrow
   return (
     <Col w="fill" gap={0} bg="surface" border="line" borderW={s.line} radius="card" shadow={s.card.shadow}>
-      <Entry w="fill" lines={phone ? 3 : 2} focus={!phone} size={phone ? 16 : 'lg'} pad={[18, 16, 18, 4]} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={onChange} onEnter={onSend} />
-      <Row w="fill" gap={8} pad={[18, 4, 10, 10]}>
+      <Entry w="fill" lines={phone ? 3 : 2} focus={!phone} size={phone ? 16 : 'lg'} pad={[16, 18, 4, 18]} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={onChange} onEnter={onSend} />
+      <Row w="fill" gap={8} pad={[4, 10, 10, 18]}>
         <Row grow>{!phone && <Text size="sm" color="muted" lines={1}>Enter sends, shift and enter starts a line</Text>}</Row>
         <Button kind="primary" iconEnd="arrow-up" off={!words.trim()} onPress={onSend}>Ask</Button>
       </Row>
@@ -119,14 +119,14 @@ export function RecentPages({ pages, w }) {
   const phone = screen.narrow, cols = phone ? 2 : w > 620 ? 3 : 2, gap = phone ? 14 : 20, each = Math.floor((w - gap * (cols - 1)) / cols)
   return (
     <HomeSection title="Pages" action={<More onPress={() => app.open('home', { focus: 'ask' })}>New page</More>}>
-      <Row w="fill" gap={[gap, 22]} wrap align="start">
+      <Grid w="fill" cols={cols} gap={[gap, 22]}>
         {pages.slice(0, phone ? 4 : 6).map(p => (
           <Col key={p.id} w={each} gap={9} label={`Open ${p.title}`} hover={{ opacity: 0.86 }} onPress={() => app.open(p.id)}>
             <Picture of={p} w={each} view={phone ? [390, 340] : [960, 640]} />
             <Row w="fill" gap={8} pad={[2, 0]}><Text size="sm" weight={useStyle().weights.title} lines={1} grow>{p.title}</Text><Text size="xs" color="muted">{ago(p.opened_ms)}</Text></Row>
           </Col>
         ))}
-      </Row>
+      </Grid>
     </HomeSection>
   )
 }
@@ -175,7 +175,7 @@ export default function Home() {
   const now_ = (asks.length > 0 || busy.length > 0 || trouble.length > 0) && <NowList asks={asks} busy={busy} trouble={trouble} />
   const recent = rest.length > 0 && <RecentChats chats={rest.slice(0, 6)} />
   return (
-    <Col w="fill" align="center" pad={[pad, phone ? 24 : 56, pad, 64]}>
+    <Col w="fill" align="center" pad={[phone ? 24 : 56, pad, 64, pad]}>
       <Col w={w} gap={phone ? 32 : 44}>
         <Col w="fill" gap={phone ? 14 : 18}>
           <Text size={phone ? 24 : 'title'} font="title" weight={s.weights.title} leading={1.15}>What do you want to make?</Text>

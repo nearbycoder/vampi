@@ -2,7 +2,7 @@ import { ago, idOf } from 'kit/words'
 
 // What Vampi has to say about something just done, and a page that cannot be drawn.
 export const page = { title: 'Notices', icon: 'bell', about: 'What Vampi says about something just done' }
-const T = 1766482860000
+const T = 1798018860000
 export const samples = {
   notices: [
     { id: 'n1', text: 'Launch board changed: cards show who owns them.', tone: 'good', undo: '412', at_ms: T - 20000 },
@@ -17,7 +17,7 @@ const TONES = { bad: ['alert', 'bad'], good: ['check', 'good'] }
 export function Notice({ notice, onClose }) {
   const s = useStyle(), [icon, ink] = TONES[notice.tone] ?? ['info', 'muted']
   return (
-    <Row w="fill" minH={44} gap={10} pad={[14, 6, 6, 6]} bg="raised" border="line" borderW={s.line} radius="card" shadow="pop" enter="rise" motion="smooth">
+    <Row w="fill" minH={44} gap={10} pad={[6, 6, 6, 14]} bg="raised" border="line" borderW={s.line} radius="card" shadow="pop" enter="rise" motion="smooth">
       <Icon name={icon} size={16} color={ink} />
       <Text size="sm" grow>{notice.text}</Text>
       {notice.undo && <Button size="sm" kind="quiet" color="text" onPress={() => { app.do('undo', { change: notice.undo }); onClose() }}>Undo</Button>}
@@ -33,7 +33,7 @@ export function NoticeStack({ frame }) {
   useInterval(() => { for (const n of passing) if (now() - n.at_ms > (n.undo ? 12000 : 5000)) notices.remove(n.id) }, passing.length ? 1000 : null)
   if (!notices.length) return null
   return (
-    <Col w="fill" h="fill" align="center" justify="end" pad={frame?.phone ? [12, 0, 12, 70] : [16, 0, 16, frame?.bar ? 84 : 24]}>
+    <Col w="fill" h="fill" align="center" justify="end" pad={frame?.phone ? [0, 12, 70, 12] : [0, 16, frame?.bar ? 84 : 24, 16]}>
       <Col w="fill" maxW={440} gap={8}>{notices.slice(0, 3).reverse().map(n => <Notice key={n.id} notice={n} onClose={() => notices.remove(n.id)} />)}</Col>
     </Col>
   )

@@ -38,7 +38,7 @@ export function Cover({ look = HERE, name = '', w, h }) {
       {bar(m, m, wide * 0.34, 4.4 * u, c.text)}
       {kind === 0 && [0, 1, 2, 3, 4].map(i => <Fragment key={i}>{bar(m, top + i * 9 * u, 4 * u, 4 * u, i === 1 ? c.accent : c.line, 1)}{bar(m + 8 * u, top + 0.9 * u + i * 9 * u, wide * [0.5, 0.36, 0.58, 0.42, 0.3][i], 2.2 * u, c.muted)}</Fragment>)}
       {kind === 1 && [0.35, 0.6, 0.48, 0.8, 0.66, 0.95, 0.74].map((v, i) => <Fragment key={i}>{bar(m + i * wide / 7, h - m - v * (h - top - m), wide / 7 - 2 * u, v * (h - top - m), i === 5 ? c.accent : c.line, 1)}</Fragment>)}
-      {kind === 2 && [0, 1, 2, 3, 4, 5].map(i => <Fragment key={i}>{bar(m + (i % 3) * (wide + 3 * u) / 3, top + Math.floor(i / 3) * (h - top - m + 3 * u) / 2, (wide - 6 * u) / 3, (h - top - m - 3 * u) / 2, i === 3 ? c.accent : c.surface, 1.6)}</Fragment>)}
+      {kind === 2 && [0, 1, 2, 3, 4, 5].map(i => <Fragment key={i}>{bar(m + (i % 3) * (wide + 3 * u) / 3, top + Math.floor(i / 3) * (h - top - m + 3 * u) / 2, (wide - 6 * u) / 3, (h - top - m - 3 * u) / 2, c.surface, 1.6)}{bar(m + 3 * u + (i % 3) * (wide + 3 * u) / 3, top + 4 * u + Math.floor(i / 3) * (h - top - m + 3 * u) / 2, wide * [0.12, 0.17, 0.1, 0.15, 0.12, 0.18][i], 2.2 * u, i === 0 ? c.accent : c.muted)}</Fragment>)}
       {kind === 3 && <><Circle cx={w / 2} cy={h / 2 + 5 * u} r={Math.min(w, h) * 0.24} stroke={c.line} strokeW={3 * u} /><Arc cx={w / 2} cy={h / 2 + 5 * u} r={Math.min(w, h) * 0.24} from={-90} to={150} stroke={c.accent} strokeW={3 * u} />{bar(w / 2 - 7 * u, h / 2 + 3 * u, 14 * u, 4 * u, c.text)}</>}
     </Draw>
   )
@@ -90,9 +90,9 @@ export function TopicChips({ topics, topic, onChange }) {
 export function LibraryHead({ q, onChange, n, pad }) {
   const s = useStyle(), phone = screen.narrow
   const field = <Input icon="search" label="Search the library" placeholder="Search the library" value={q} onChange={onChange} w={phone ? 'fill' : 300} end={q ? <Icon name="close" size={14} color="muted" label="Clear" onPress={() => onChange('')} /> : null} />
-  if (phone) return <Col w="fill" gap={10} pad={[pad, 14, pad, 8]}>{field}</Col>
+  if (phone) return <Col w="fill" gap={10} pad={[14, pad, 8, pad]}>{field}</Col>
   return (
-    <Row w="fill" gap={16} pad={[pad, 28, pad, 22]}>
+    <Row w="fill" gap={16} pad={[28, pad, 22, pad]}>
       <Text size="title" font="title" weight={s.weights.title} leading={1.15}>Library</Text>
       <Text color="muted" grow>{count(n, 'app')}</Text>
       {field}
@@ -112,8 +112,8 @@ export default function Library() {
   return (
     <Col w="fill" h={screen.height} gap={0}>
       <LibraryHead q={q} onChange={v => { setQ(v); setOpen(null) }} n={apps.length} pad={pad} />
-      {!rail && <Col w="fill" pad={[pad, 0, 0, 12]}><TopicChips topics={topics} topic={topic} onChange={setTopic} /></Col>}
-      <Row w="fill" h="fill" gap={8} pad={rail ? [pad, 0, 0, 0] : 0} align="stretch">
+      {!rail && <Col w="fill" pad={[0, 0, 12, pad]}><TopicChips topics={topics} topic={topic} onChange={setTopic} /></Col>}
+      <Row w="fill" h="fill" gap={8} pad={rail ? [0, 0, 0, pad] : 0} align="stretch">
         {rail && <TopicList topics={topics} topic={topic} total={total} onChange={setTopic} />}
         {apps.length ? <Tiles key={topic} count={apps.length} w={wide} pad={rail ? 16 : pad} minW={phone ? 150 : 236} gap={phone ? 14 : 22} rowGap={26} itemH={w => Math.round(w * view[1] / view[0]) + 50} item={(i, w) => <AppCard key={apps[i]?.id} app={apps[i]} w={w} view={view} onPress={() => setOpen(i)} />} />
           : <NothingFound q={q} />}
@@ -134,7 +134,7 @@ export function AppPanel({ app: a, onClose, onNext }) {
   useKey('left', () => onNext(-1)); useKey('right', () => onNext(1))
   return (
     <Layer dim place={phone ? 'bottom' : 'center'} onClose={onClose}>
-      <Scroll w={phone ? screen.width : wide} maxH={screen.height - (phone ? 40 : 32)} gap={20} pad={phone ? [20, 20, 20, 28] : 24} bg="surface" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter="rise">
+      <Scroll w={phone ? screen.width : wide} maxH={screen.height - (phone ? 40 : 32)} gap={20} pad={phone ? [20, 20, 28, 20] : 24} bg="surface" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter="rise">
         <Row w="fill" gap={4}>
           <Col grow gap={2}><Text size="xl" font="title" weight={s.weights.title} lines={1}>{a.title}</Text><Text color="muted" lines={2}>{a.about}</Text></Col>
           {!phone && <><Button kind="quiet" icon="chevron-left" label="The one before" onPress={() => onNext(-1)} /><Button kind="quiet" icon="chevron-right" label="The next one" onPress={() => onNext(1)} /></>}

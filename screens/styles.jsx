@@ -27,7 +27,7 @@ export function StyleSample({ w, h }) {
   const line = (n, on) => <Row key={n} w="fill" h={15} pad={[5, 0]} gap={5} radius={Math.min(corner, 5)} bg={on ? 'raised' : undefined}><Col w={5} h={5} radius={Math.min(corner, 2)} bg={on ? 'accent' : 'muted'} /><Col w={n} h={3} radius={1.5} bg={on ? 'text' : 'muted'} /></Row>
   return (
     <Row w={w} h={h} gap={0} align="stretch" bg="bg" clip radius="card" border="line" borderW={s.line}>
-      <Col w={side} gap={3} pad={[8, 12, 6, 8]}>{line(26)}{line(34, true)}{line(22)}{line(30)}{line(18)}</Col>
+      <Col w={side} gap={3} pad={[12, 6, 8, 8]}>{line(26)}{line(34, true)}{line(22)}{line(30)}{line(18)}</Col>
       <Col grow h="fill" gap={7} pad={[12, 11]} bg="surface" border="line" borderW={s.line} borders="l">
         <Text size={Math.min(19, s.sizes.title * 0.66)} font="title" weight={s.weights.title} lines={1} leading={1.15}>Monday</Text>
         <Text size={11} font="body" color="muted" lines={1}>Three things are due today</Text>
@@ -75,7 +75,7 @@ export default function Styles() {
   const phone = screen.narrow, pad = phone ? 16 : 32
   return (
     <Col w="fill" h={screen.height} gap={0}>
-      <Col w="fill" gap={phone ? 14 : 18} pad={[pad, phone ? 14 : 28, pad, 18]}>
+      <Col w="fill" gap={phone ? 14 : 18} pad={[phone ? 14 : 28, pad, 18, pad]}>
         {!phone && <Row w="fill" gap={16}><Col grow gap={4}><Text size="title" font="title" weight={s.weights.title} leading={1.15}>Styles</Text><Text color="muted">Press one to put it on. Nothing is kept until you say so.</Text></Col><StyleAsk /></Row>}
         {phone && <StyleAsk />}
         <Row><Choice value={kind} onChange={setKind} options={KINDS.map(([value, label]) => ({ value, label }))} /></Row>
@@ -93,7 +93,7 @@ export function TryBar() {
   const here = useRecord('session', 'this'), one = useRecord('styles', here?.trying ?? ''), s = useStyle()
   if (!here?.trying) return null
   return (
-    <Row w="fill" minH={52} gap={8} pad={screen.narrow ? [16, 6] : [10, 8, 0, 0]} enter="rise">
+    <Row w="fill" minH={52} gap={8} pad={screen.narrow ? [16, 6] : [8, 0, 0, 10]} enter="rise">
       <Icon name="palette" size={16} color="muted" />
       <Text size="sm" grow lines={2}><Text weight={s.weights.title}>{one?.title ?? 'A new style'}</Text><Text color="muted">{screen.narrow ? '' : '  You are trying it. Look around, then decide.'}</Text></Text>
       <Button size="sm" kind="quiet" onPress={() => app.do('try_style', {})}>Go back</Button>

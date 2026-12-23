@@ -2,7 +2,7 @@ import { clock } from 'kit/words'
 
 // What shows when the machine does not answer: a line above the page, or the whole screen when there is nothing to show.
 export const page = { title: 'Not reachable', icon: 'wifi', about: 'Shown when the machine does not answer' }
-const T = 1766482860000
+const T = 1798018860000
 export const samples = {
   session: [{ id: 'this', env: 'studio', env_name: 'Studio', url: 'studio.local:1897', link: 'offline', why: 'The address does not answer.', since: T - 5 * 60000 }],
   environments: [{ id: 'studio', name: 'Studio', url: 'studio.local:1897', link: 'offline', current: true }, { id: 'office', name: 'Office server', url: 'vampi.example.com', link: 'online', asks: 2 }],

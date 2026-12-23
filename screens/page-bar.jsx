@@ -4,7 +4,7 @@ import { Question } from 'screens/questions'
 // What a person does with the page they are on. The bar at its foot changes it by asking, without leaving: it stands below
 // the page and never over it, so it does not cover what someone wants to select. The menu under its name does the rest.
 export const page = { title: 'Page bar', icon: 'edit', about: 'Change a page by asking' }
-const T = 1766482860000, MIN = 60000
+const T = 1798018860000, MIN = 60000
 export const samples = {
   pages: [{ id: 'page-bar', path: 'apps/board', title: 'Page bar', icon: 'board', order: 1 }],
   chats: [{ id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'Page bar', started_ms: T - 41000, at_ms: T - 41000 }],
@@ -35,7 +35,7 @@ export function PageBar({ frame, onClose }) {
     setMine(id); setWords('')
   }
   return (
-    <Col w="fill" align="center" pad={frame.phone ? 8 : [0, 8, 0, 0]} enter="rise">
+    <Col w="fill" align="center" pad={frame.phone ? 8 : [8, 0, 0, 0]} enter="rise">
       <Col w="fill" maxW={760} gap={0} bg="surface" border="line" borderW={s.line} radius="card" clip>
         {chat && <PageAnswer chat={chat} frame={frame} onDone={() => setMine('')} />}
         {(picking || picked.length > 0) && <Picked picked={picked} picking={picking} />}
@@ -48,7 +48,7 @@ export function PageBar({ frame, onClose }) {
             <Button kind="primary" h={36} icon="arrow-up" label="Send" off={!words.trim()} onPress={send} />
           </Row>
         ) : (
-          <Row w="fill" gap={12} pad={[14, 8, 8, 8]}><Text size="sm" grow>No agent can work yet.</Text><Button size="sm" kind="primary" onPress={() => frame.go('settings', { section: 'agents' })}>Set up an agent</Button><Button size="sm" kind="quiet" icon="close" label="Close" onPress={onClose} /></Row>
+          <Row w="fill" gap={12} pad={[8, 8, 8, 14]}><Text size="sm" grow>No agent can work yet.</Text><Button size="sm" kind="primary" onPress={() => frame.go('settings', { section: 'agents' })}>Set up an agent</Button><Button size="sm" kind="quiet" icon="close" label="Close" onPress={onClose} /></Row>
         )}
       </Col>
     </Col>
@@ -64,7 +64,7 @@ export function PageAnswer({ chat, frame, onDone }) {
   const line = { w: 'fill', border: 'line', borders: 'b' }
   if (ask) return <Col {...line} pad={16}><Question ask={ask} plain /></Col>
   if (busy) return (
-    <Row {...line} h={44} gap={10} pad={[14, 0, 8, 0]}>
+    <Row {...line} h={44} gap={10} pad={[0, 8, 0, 14]}>
       <Spinner size={14} />
       <Text size="sm" weight={500} lines={1}>{chat.activity || 'Working'}</Text>
       <Row grow>{step?.detail && <Text size="sm" color="muted" lines={1}>{step.detail}</Text>}</Row>
@@ -75,7 +75,7 @@ export function PageAnswer({ chat, frame, onDone }) {
   if (!last) return null
   const failed = last.status === 'failed'
   return (
-    <Col {...line} gap={8} pad={[14, 12, 8, 8]}>
+    <Col {...line} gap={8} pad={[12, 8, 8, 14]}>
       <Row w="fill" gap={8} align="start">
         <Scroll grow maxH={150}><Markdown text={gone ? 'Undone. The page is as it was before.' : last.text} size="sm" color={failed ? 'bad' : 'text'} /></Scroll>
         <Button size="sm" kind="quiet" icon="close" label="Dismiss the answer" onPress={onDone} />
@@ -116,7 +116,7 @@ export function PageMenu({ frame }) {
   const close = () => frame.setMenu(''), phone = frame.phone, View = { rename: RenamePage, icon: PageIcons, versions: PageVersions, delete: DeletePage }[frame.menu] ?? PageMenuMain
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={close}>
-      <Col w={phone ? screen.width : frame.menu === 'versions' ? 380 : 280} gap={1} pad={phone ? [12, 14, 12, 28] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
+      <Col w={phone ? screen.width : frame.menu === 'versions' ? 380 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
         <View frame={frame} page={me} pages={pages} onClose={close} />
       </Col>
     </Layer>
@@ -144,7 +144,7 @@ export function PageMenuMain({ frame, page, pages, onClose }) {
   const move = by => { const a = shown[i + by], b = shown[i + 2 * by]; pages.put(page.id, { order: b ? (a.order + b.order) / 2 : a.order + by }) }
   return (
     <>
-      <MenuRow icon="edit" title="Change this page" end={!frame.phone && <Text size="xs" color="muted">mod E</Text>} onPress={do_(() => frame.setBar(true))} />
+      <MenuRow icon="edit" title="Change this page" end={!frame.phone && <Kbd plain>mod E</Kbd>} onPress={do_(() => frame.setBar(true))} />
       <MenuRow icon="history" title="Versions" onPress={() => frame.setMenu('versions')} />
       <MenuRow icon="copy" title="Duplicate" onPress={do_(() => pages.add({ copy: page.id, title: `${page.title} copy`, icon: page.icon, order: (page.order ?? 0) + 0.5 }))} />
       {!page.ships && (

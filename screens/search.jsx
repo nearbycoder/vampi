@@ -3,7 +3,7 @@ import { ago, idOf } from 'kit/words'
 // Quick search over everything. What is on this device is found while typing; the machine adds what was said in chats,
 // records, settings and the library. The last lines always ask an agent, so any words lead somewhere.
 export const page = { title: 'Search', icon: 'search', about: 'Find anything, or say what to change' }
-const T = 1766482860000, MIN = 60000
+const T = 1798018860000, MIN = 60000
 export const samples = {
   pages: [
     { id: 'board', title: 'Launch board', icon: 'board', about: 'Launch work by stage', order: 1, opened_ms: T - 4 * MIN },
@@ -50,7 +50,7 @@ export function useSearch(frame, q) {
   const chatRow = c => ({ id: 'chat/' + c.id, group: 'Chats', title: c.title || 'New chat', icon: 'chat', detail: ago(c.at_ms), run: () => frame.openChat(c.id) })
   const own = pages.filter(p => !p.ships && !p.hidden)
   if (!words.length) return [
-    ...own.by('-opened_ms').filter(p => p.id !== frame.at).slice(0, 5).map(pageRow), ...chats.filter(c => !c.archived).slice(0, 3).map(chatRow),
+    ...[...own].sort((a, b) => (b.opened_ms ?? 0) - (a.opened_ms ?? 0)).filter(p => p.id !== frame.at).slice(0, 5).map(pageRow), ...chats.filter(c => !c.archived).slice(0, 3).map(chatRow),
     ...commandsOf(frame).slice(0, 5).map(c => ({ ...c, group: 'Do' })),
   ]
   const here = [...best(pages.filter(p => !p.ships), 'title', p => p.about).slice(0, 6).map(pageRow), ...best(commandsOf(frame), 'title', c => c.also).slice(0, 5).map(c => ({ ...c, group: 'Do' })), ...best(chats, 'title', () => '').slice(0, 4).map(chatRow)]
@@ -67,7 +67,7 @@ export function SearchLayer({ frame, onClose }) {
   const s = useStyle(), phone = screen.narrow
   return (
     <Layer place="top" dim onClose={onClose}>
-      <Col w={phone ? screen.width : Math.min(660, screen.width - 40)} h={phone ? screen.height : undefined} gap={0} pad={phone ? 0 : [0, 88, 0, 0]}>
+      <Col w={phone ? screen.width : Math.min(660, screen.width - 40)} h={phone ? screen.height : undefined} gap={0} pad={phone ? 0 : [88, 0, 0, 0]}>
         <Col w="fill" h={phone ? 'fill' : undefined} gap={0} bg="surface" border="line" borderW={phone ? 0 : s.line} radius={phone ? 0 : 'card'} shadow="pop" clip enter="fade">
           <SearchPanel frame={frame} onClose={onClose} maxH={phone ? undefined : Math.min(460, screen.height - 220)} />
         </Col>
@@ -86,7 +86,7 @@ export function SearchPanel({ frame, onClose, maxH }) {
   let group = ''
   return (
     <>
-      <Row w="fill" h={56} gap={12} pad={[18, 0, 10, 0]} border="line" borders="b">
+      <Row w="fill" h={56} gap={12} pad={[0, 10, 0, 18]} border="line" borders="b">
         <Icon name="search" size={17} color="muted" />
         <Entry grow focus size="lg" label="Search" placeholder="Find anything, or say what to change" value={q} onChange={v => { setQ(v); setAt(0) }} onEnter={() => run(rows[on])} />
         {onClose && (screen.narrow ? <Button kind="quiet" onPress={onClose}>Close</Button> : <Kbd>esc</Kbd>)}
@@ -106,7 +106,7 @@ export function SearchPanel({ frame, onClose, maxH }) {
   )
 }
 
-export function SearchGroup({ title }) { return <Row h={28} pad={[10, 6, 0, 0]}><Text size="xs" weight={500} color="muted">{title}</Text></Row> }
+export function SearchGroup({ title }) { return <Row h={28} pad={[6, 0, 0, 10]}><Text size="xs" weight={500} color="muted">{title}</Text></Row> }
 
 export function SearchRow({ row, on, onPress }) {
   return (
@@ -115,19 +115,17 @@ export function SearchRow({ row, on, onPress }) {
       <Text lines={1}>{row.title}</Text>
       <Row grow>{(row.words || row.detail) && <Text size="sm" color="muted" lines={1}>{row.words ? `“${row.words}”` : row.detail}</Text>}</Row>
       {row.kind && !screen.narrow && <Text size="xs" color="muted">{row.kind}</Text>}
-      {row.keys && !screen.narrow && <Keys keys={row.keys} />}
+      {row.keys && !screen.narrow && <Kbd>{row.keys}</Kbd>}
     </Row>
   )
 }
-
-export function Keys({ keys }) { return <Row w="hug" gap={3}>{keys.split(' ').map((k, i) => <Kbd key={i}>{k}</Kbd>)}</Row> }
 
 export function ShortcutsLayer({ onClose }) {
   const none = () => {}, frame = { phone: false, go: none }
   const rows = [{ title: 'Search', keys: 'mod K' }, ...commandsOf(frame).filter(c => c.keys && c.id !== 'keys').map(c => ({ title: c.id === 'chat' ? 'Show or hide the chat' : c.id === 'side' ? 'Show or hide the sidebar' : c.title, keys: c.keys })), { title: 'Close what is on top', keys: 'esc' }, { title: 'Safe mode, if the screen breaks', keys: 'esc esc esc' }]
   return (
     <Dialog title="Keyboard shortcuts" onClose={onClose}>
-      <Col w="fill" gap={0}>{rows.map(r => <Row key={r.title} w="fill" h={36} border="line" borders="b"><Text size="sm" grow>{r.title}</Text><Keys keys={r.keys} /></Row>)}</Col>
+      <Col w="fill" gap={0}>{rows.map(r => <Row key={r.title} w="fill" h={36} border="line" borders="b"><Text size="sm" grow>{r.title}</Text><Kbd>{r.keys}</Kbd></Row>)}</Col>
     </Dialog>
   )
 }

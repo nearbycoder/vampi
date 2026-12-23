@@ -29,7 +29,7 @@ export function PairingHelp() {
   const s = useStyle()
   const steps = [['On the machine that runs Vampi', 'open Settings, then This machine, and press Add a device.'], ['No screen there?', 'Run vampi pair in a terminal. It prints an address and a code.']]
   return (
-    <Col w="fill" gap={14} pad={[0, 20, 0, 0]} border="line" borders="t">
+    <Col w="fill" gap={14} pad={[20, 0, 0, 0]} border="line" borders="t">
       {steps.map(([title, about]) => <Text key={title} size="sm" color="muted" leading={1.5}><Text weight={s.weights.label} color="text">{title}</Text> {about}</Text>)}
     </Col>
   )

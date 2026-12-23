@@ -29,7 +29,7 @@ export function EnvironmentMenu({ onClose }) {
   const phone = screen.narrow
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={onClose}>
-      <Col w={phone ? screen.width : 300} gap={2} pad={phone ? [12, 12, 12, 24] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
+      <Col w={phone ? screen.width : 300} gap={2} pad={phone ? [12, 12, 24, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
         <Text size="xs" weight={500} color="muted">{phone ? 'Environments' : ' Environments'}</Text>
         {all.map(e => <EnvironmentRow key={e.id} env={e} compact onPress={() => { app.do('switch', { env: e.id }); onClose() }} />)}
         <Divider />

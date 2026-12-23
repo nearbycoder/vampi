@@ -3,7 +3,7 @@ import { ago } from 'kit/words'
 // Questions of agents and automations, as a part of a page. The client draws the same questions over everything; the
 // buttons that allow something are its own here too.
 export const page = { title: 'Waiting for you', icon: 'inbox', about: 'Questions of agents and automations' }
-const T = 1766482860000
+const T = 1798018860000
 export const samples = { asks: [
   { id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', service: 'Slack', title: 'Send a message to #launch in Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'deny', name: 'Do not allow' }], at_ms: T - 6 * 60000 },
   { id: 'a2', chat: 'c5', from: 'A calendar for the launch', kind: 'choose', status: 'pending', title: 'Which day does a week start on?', options: [{ id: 'mon', name: 'Monday' }, { id: 'sun', name: 'Sunday' }], at_ms: T - 50 * 60000 },

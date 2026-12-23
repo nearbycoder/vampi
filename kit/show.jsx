@@ -10,8 +10,12 @@ export function Badge({ tone, icon, children, color, ...rest }) {
   )
 }
 
-export function Kbd({ children }) {
-  return <Row w="hug" h={20} pad={[6, 0]} radius={5} bg="raised" border="line"><Text size="xs" mono color="muted">{children}</Text></Row>
+const KEYS = { mod: ['Ctrl', 'Cmd'], alt: ['Alt', 'Option'], shift: ['Shift', 'Shift'], esc: ['Esc', 'Esc'] }
+// `<Kbd>mod K</Kbd>` says Ctrl or Cmd, whichever this machine has. `plain` leaves out the box.
+export function Kbd({ children, plain }) {
+  const s = useStyle(), words = String(children).split(' ').map(k => KEYS[k]?.[app.mac ? 1 : 0] ?? k).join(' ')
+  if (plain) return <Text size="xs" color="muted" lines={1}>{words}</Text>
+  return <Row w="hug" h={20} pad={[6, 0]} radius={Math.min(5, s.radius.control)} bg="raised" border="line"><Text size="xs" color="muted" lines={1}>{words}</Text></Row>
 }
 
 export function Avatar({ name = '?', size = 32, src, color = 'accent' }) {
