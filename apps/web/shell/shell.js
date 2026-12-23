@@ -249,6 +249,8 @@ function scroll(x, y, dx, dy) {
   host.send(EV.move, 0, Math.round(px * 16), Math.round(py * 16))
   host.send(EV.scroll, 0, Math.round(dx * 16), Math.round(dy * 16))
 }
+// A drag is a pointer to the core, and a finger that let go is nowhere.
+const gone = () => host.send(EV.move, 0, -16, -16)
 window.addEventListener('pointerdown', ev => {
   if (!surface.contains(ev.target)) return
   cancelAnimationFrame(glide)
@@ -290,14 +292,14 @@ window.addEventListener('pointerup', ev => {
   finger = null
   if (!f.axis) { if (f.field) { ev.stopPropagation(); f.field.focus() } return }
   ev.stopPropagation()
-  if (ev.timeStamp - f.at > 80) return
+  if (ev.timeStamp - f.at > 80) return gone()
   let last = performance.now()
   const step = now => {
     const dt = Math.min(40, now - last)
     last = now
     const slow = Math.exp(-dt / 325)
     f.vx *= slow; f.vy *= slow
-    if (Math.hypot(f.vx, f.vy) < 0.03) return
+    if (Math.hypot(f.vx, f.vy) < 0.03) return gone()
     scroll(f.x, f.y, f.vx * dt, f.vy * dt)
     glide = requestAnimationFrame(step)
   }
