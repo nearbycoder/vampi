@@ -2,13 +2,17 @@
 // Everything on them comes from the modules in this checkout, so what is new in library/ or styles/ is on the site at the next build.
 // Every app, design and topic has a page of its own that can be read without a script.
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import { readPack } from './split.mjs'
 import { GROUPS, HEADLINE, apart, fileOf, hueOf, small, wear } from './wear.mjs'
 import { FEATURED, SHOW, NEXT, TOPIC_WORDS } from './chosen.mjs'
 
 const out = process.argv[2] ?? 'dist/site', page = f => new URL(`page/${f}`, import.meta.url), text = f => fs.readFileSync(page(f), 'utf8')
 export const HOME = 'https://nearbycoder.github.io/vampi/', SOURCE = 'https://github.com/nearbycoder/vampi', FIRST = 'vampi'
-const { modules } = readPack('dist/vampi.pack'), { mark, topics, apps: rows } = JSON.parse(fs.readFileSync(`${out}/catalog.json`)), asks = JSON.parse(fs.readFileSync(new URL('demo/asks.json', import.meta.url)))
+const { modules } = readPack('dist/vampi.pack'), { mark: packed, topics, apps: rows } = JSON.parse(fs.readFileSync(`${out}/catalog.json`)), asks = JSON.parse(fs.readFileSync(new URL('demo/asks.json', import.meta.url)))
+// Every address of a script or a style says which build it is of, also where one script fetches another: at two addresses it would run twice.
+const ours = new URL('page/', import.meta.url), mark = createHash('sha256').update(packed + fs.readdirSync(ours, { recursive: true }).sort().filter(f => /\.(js|css)$/.test(f)).map(f => fs.readFileSync(new URL(f, ours), 'utf8')).join('') + ['pages.mjs', 'wear.mjs'].map(f => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('')).digest('hex').slice(0, 10)
+const marked = js => js.replace(/((?:from |import\()['`]\.\.?\/[^'`]*?\.js)(?=['`])/g, `$1?${mark}`)
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const write = (f, t) => { fs.mkdirSync(`${out}/${f}`.replace(/\/[^/]*$/, ''), { recursive: true }); fs.writeFileSync(`${out}/${f}`, t) }
 const number = n => n.toLocaleString('en-US'), list = l => l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`, kb = n => `${(n / 1000).toFixed(1)} kB`, lines = s => s.trimEnd().split('\n').length
@@ -107,7 +111,7 @@ ${top('', '', `<div class="depth" hidden><span aria-hidden="true">Less</span><in
   </div>
   <div class="make" data-part="make" id="make"></div>
   <div class="frames">
-    <figure class="far"><div class="glass" data-screen="wide">${pic('night', 'home', false, true)}<button class="touch" aria-label="Use Vampi live, as on a computer"></button></div></figure>
+    <figure class="far"><div class="glass" data-screen="wide"><picture><source media="(max-width:700px)" srcset="shots/styles/night-home-phone.webp">${pic('night', 'home', false, true)}</picture><button class="touch" aria-label="Use Vampi live, as on a computer"></button></div></figure>
     <figure class="near" data-part="app"><div class="glass tall" data-screen="phone">${pic('night', 'home', true)}<button class="touch" tabindex="-1" aria-label="Use Vampi live, as on a phone"></button></div></figure>
   </div>
   <div class="told">
@@ -298,6 +302,6 @@ write('designs.json', JSON.stringify(worn.map(d => [d.id, d.title, d.about])))
 write('show.json', JSON.stringify(SHOW.map(x => { const [app, style] = [x].flat(), a = appOf.get(app), d = worn.find(o => o.id === (style ?? app)); return { app: a?.id, style: d?.id, title: [a?.title, d?.title].filter(Boolean).join(', in '), about: (a ?? d).about } })))
 
 write('base.css', small(text('base.css')))
-for (const f of fs.readdirSync(page('.')).filter(f => f.endsWith('.js'))) write(f, text(f))
-for (const f of fs.readdirSync(page('arrive'))) write(`arrive/${f}`, text(`arrive/${f}`))
+for (const f of fs.readdirSync(page('.')).filter(f => f.endsWith('.js'))) write(f, marked(text(f)))
+for (const f of fs.readdirSync(page('arrive'))) write(`arrive/${f}`, marked(text(`arrive/${f}`)))
 console.log(`${urls.length} pages. ${worn.length} designs, ${worn.filter(d => d.composed).length} with a composition of their own`)

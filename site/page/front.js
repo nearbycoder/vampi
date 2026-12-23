@@ -15,9 +15,10 @@ export function start(pressed) {
   return Promise.all(open().map(h => {
     if (glasses.has(h)) return glasses.get(h).ready
     const phone = h.classList.contains('tall'), lead = !glasses.size
-    const g = new Glass(h, { world: WORLD(), prepare: lead, start: [{ style }, ...first[now().scene]], title: phone ? 'Vampi, live, as on a phone' : 'Vampi, live, as on a computer', least: phone ? 0 : w => w < 700 ? 0 : 1180 })
+    const g = new Glass(h, { world: WORLD(), prepare: lead, start: [...(lead ? [{ style }] : []), ...first[now().scene]], title: phone ? 'Vampi, live, as on a phone' : 'Vampi, live, as on a computer', least: phone ? 0 : w => w < 700 ? 0 : 1180 })
     glasses.set(h, g)
-    g.ready = g.show(null, style).then(ok => { if (ok && glasses.get(h) === g) { h.classList.add('on'); $('.load', h)?.remove(); if (h === pressed) g.use() } return ok })
+    const page = first[now().scene][0].open
+    g.ready = g.show(null, style).then(async ok => { if (ok && page !== 'home') { await g.act([{ open: page }]); await Promise.race([g.show(null, style), new Promise(f => setTimeout(f, 1500))]) } return ok }).then(ok => { if (ok && glasses.get(h) === g) { h.classList.add('on'); $('.load', h)?.remove(); if (h === pressed) g.use() } return ok })
     return g.ready
   }))
 }
@@ -54,7 +55,9 @@ export async function run(id) {
   if (r.app) await main().act([{ do: 'keep', app: r.app }]); else await main().act([{ open: r.page ?? 'home' }])
   state(`“${r.prompt}”`)
   let done; const ended = new Promise(f => { done = f }), off = hear(m => { if (m.world === WORLD() && m.played !== undefined) { off(); done(m) } })
-  await main().act([{ ask: r.prompt, page: r.app ?? r.page ?? 'home' }])
+  // The chat opens beside the page, where there is room for both; on the phone the page itself is seen to change.
+  await main().act([{ ask: r.prompt, page: r.app ?? r.page ?? 'home', quiet: true }])
+  const wide = glasses.get($('.far .glass')); if (wide?.frame.offsetWidth >= 900) wide.key('j')
   const m = await ended
   if (r.shows && !m.broke) await main().act([{ open: r.shows }])
   state(m.broke ? 'That no longer fits what is on the page. Start over, and ask again.' : r.after ?? 'Done. All of it is live: use it.')

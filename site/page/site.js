@@ -46,37 +46,39 @@ export function tell(words) {
 const PARTS = ['style', 'app', 'ask', 'make'], SAYS = { style: 'the name of the design, and Copy style', app: 'the phone, and what the app shows', ask: 'things to ask for', make: 'colours, letters and corners to change' }
 let has = (root.dataset.has ?? '').split(' ').filter(p => PARTS.includes(p)), acts = 0, grew = 0, touched = [...has], chose = kept('chose') === '1'
 const needs = { make: () => import('./make.js').then(m => m.open()) }
-function setParts(list) {
-  has = list; root.dataset.has = has.join(' ')
+// `has` is what is wanted from the moment of a press; the page follows it a moment later, in the middle of a movement.
+function follow() {
+  if (root.dataset.has === has.join(' ') && follow.once) return
+  follow.once = true; root.dataset.has = has.join(' ')
   for (const r of $$('.depth input')) { r.value = has.length; r.setAttribute('aria-valuetext', has.length ? `${has.length} of ${PARTS.length}: ${has.map(p => SAYS[p]).join('; ')}` : 'The start') }
-  kept('has', has.join(' ') || null); address()
+  kept('has', has.join(' ') || null); address(); live?.fit()
   for (const p of has) needs[p]?.()
 }
 const order = () => [...new Set([...touched, ...PARTS])]
 // What comes next is what somebody has just used, and otherwise the next in line, once in a while. One thing at a time.
 function more(kind) {
   acts++; if (!touched.includes(kind)) touched.push(kind)
-  if (chose || !front) return has
-  if (!has.includes(kind)) return grew = acts, [...has, kind]
+  if (chose || !front) return false
+  if (!has.includes(kind)) return grew = acts, has = [...has, kind], true
   const next = order().find(p => !has.includes(p))
-  if (next && acts - grew >= (next === 'make' ? 4 : 2)) return grew = acts, [...has, next]
-  return has
+  if (next && acts - grew >= (next === 'make' ? 4 : 2)) return grew = acts, has = [...has, next], true
+  return false
 }
 const spoken = front && document.body.appendChild(Object.assign(document.createElement('p'), { className: 'unseen', ariaLive: 'polite' }))
-export async function show(list, from) {
-  const new_ = list.filter(p => !has.includes(p)); if (!new_.length && list.length === has.length) return
+export async function show(list) {
+  has = list; const on = (root.dataset.has ?? '').split(' '), new_ = list.filter(p => !on.includes(p)); if (root.dataset.has === has.join(' ')) return
   if (new_.length && spoken) spoken.textContent = `New here: ${new_.map(p => SAYS[p]).join('; ')}.`
   const m = !calm.matches && document.startViewTransition && !document.hidden && await import('./arrive.js')
   moving?.skipTransition(); moving = null
-  if (!m) return setParts(list), live?.fit()
-  const t = moving = m.shift(() => { setParts(list); live?.fit() }, from); t.finished.finally(() => { if (moving === t) moving = null })
+  if (!m) return follow()
+  const t = moving = m.shift(follow); t.finished.finally(() => { if (moving === t) moving = null })
 }
-const used = (kind, from) => { const l = more(kind); if (l !== has) show(l, from) }
+const used = kind => { if (more(kind)) show(has) }
 export { used }
 if (front) {
   for (const r of $$('.depth')) r.hidden = false
-  setParts(has)
-  document.addEventListener('input', e => { if (e.target.closest('.depth')) { chose = +e.target.value < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, +e.target.value), e.target) } })
+  follow()
+  document.addEventListener('input', e => { if (e.target.closest('.depth')) { chose = +e.target.value < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, +e.target.value)) } })
   document.addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey || e.altKey || !['-', '+', '='].includes(e.key) || e.target.closest('input:not([type=range]), textarea, select, dialog')) return
     const n = Math.max(0, Math.min(PARTS.length, has.length + (e.key === '-' ? -1 : 1))); chose = n < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, n))
@@ -105,11 +107,11 @@ export async function choose(id, from) {
   for (const t of tiles) if (t.dataset.designIs === id) t.setAttribute('aria-current', 'true'); else t.removeAttribute('aria-current')
   // Choices that come quickly go straight over: a movement that is cut off again and again would only flicker.
   const quick = performance.now() - last < 420; last = performance.now()
-  const parts = more('style'), dressed = live?.wear(dressOf(id), quick)
+  more('style'); const dressed = live?.wear(dressOf(id), quick)
   const [way] = await Promise.race([Promise.all([ways(tile(id)?.dataset.arrives), fetchDesign(id), Promise.race([Promise.all([drawn(id), dressed]), new Promise(f => setTimeout(f, live ? 380 : 160))])]), new Promise(f => setTimeout(() => f([]), 3000))])
   if (wants !== id) return
   moving?.skipTransition(); moving = null
-  const change = () => { put(id); if (parts !== has) setParts(parts); live?.fit(); live?.bare() }
+  const change = () => { put(id); if (front) follow(); live?.fit(); live?.bare() }
   if (!way || calm.matches || quick || document.hidden) return change()
   const free = tile(id)?.dataset.free || tile(old)?.dataset.free
   const t = moving = way.arrive(change, way.default, from?.isConnected && from.getBoundingClientRect(), free)
@@ -185,16 +187,16 @@ if (strip) {
     'copy-style': b => copy(`style/${wants}`, b),
     'copy-commands': b => copy({ text: $('code', b.parentElement).textContent, told: 'Copied. Paste it into a terminal.' }, b),
     // The name leads to the very start.
-    start: async (b, e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); unfold(false); touched = []; chose = false; kept('chose', null); acts = grew = 0; scrollTo({ top: 0, behavior: calm.matches ? 'instant' : 'smooth' }); if (scene !== 'home') setScene('home'); const go = has.length ? show([], b) : 0; await go; if (wants !== FIRST) { chose = true; await choose(FIRST, b); chose = false } },
+    start: async (b, e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); unfold(false); touched = []; chose = false; kept('chose', null); acts = grew = 0; scrollTo({ top: 0, behavior: calm.matches ? 'instant' : 'smooth' }); if (scene !== 'home') setScene('home'); chose = true; if (wants !== FIRST) { has = []; await choose(FIRST, b) } else await show([]); chose = false; if (live && !$('.asks [data-do=again]').hidden) DO.again($('.asks [data-do=again]')) },
     again: async b => { b.hidden = true; await (live ?? await live_()).again() },
   }
   document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) DO[b.dataset.do]?.(b, e) })
   const setScene = (id, quiet) => { scene = id; for (const o of $$('[data-scene]')) o.setAttribute('aria-pressed', o.dataset.scene === id); pictures(); if (!quiet) live?.scene(id) }
-  $('.scenes').addEventListener('click', e => { const b = e.target.closest('[data-scene]'); if (b) { setScene(b.dataset.scene); used('app', b) } })
+  $('.scenes').addEventListener('click', e => { const b = e.target.closest('[data-scene]'); if (b) { setScene(b.dataset.scene); used('app') } })
   // Vampi itself comes when somebody presses it.
   $('.first .frames').addEventListener('click', async e => { const b = e.target.closest('.touch'); if (!b) return; if (!touched.includes('app')) touched.push('app'); (live ?? await live_()).start(b.closest('.glass')) })
   // A sentence, and what an agent did with it.
-  document.addEventListener('click', async e => { const b = e.target.closest('[data-run]'); if (!b) return; const l = live ?? await live_(); if (!has.includes('ask')) { touched.push('ask'); await show([...has, 'ask'], b) } l.run(b.dataset.run) })
+  document.addEventListener('click', async e => { const b = e.target.closest('[data-run]'); if (!b) return; const l = live ?? await live_(); if (!has.includes('ask')) { touched.push('ask'); await show([...has, 'ask']) } l.run(b.dataset.run) })
   new IntersectionObserver(([e]) => { $('.dock').hidden = e.isIntersecting || e.boundingClientRect.top > 0 }).observe($('.first'))
   addEventListener('scene', e => setScene(e.detail, true))
 }
