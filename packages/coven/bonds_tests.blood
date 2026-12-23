@@ -1,0 +1,473 @@
+namespace coven
+
+priv const SECRET: str = "lin_api_s3cretvalue"
+
+/// A server's two tools: one that reads, one that writes.
+priv fn linear_tools() -> Vec<bond.Tool> {
+    let input = json(r#"{"type":"object","properties":{"title":{"type":"string"}}}"#)
+    [
+        bond.Tool { name: "list_issues", about: "Lists issues", input: input.clone(), writes: false },
+        bond.Tool { name: "create_issue", about: "Creates an issue", input, writes: true },
+    ]
+}
+
+/// Does `actions` in order until one is refused: a press on a trusted button for what needs one, and what a page may ask for
+/// itself for the rest. Returns why one was refused.
+priv fn press_bond(actions: str, given: str = "{}") -> (str, Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    let why = try {
+        for a in listed(json(actions)) {
+            let alone = veins.str_at(a, "task") == "check" || veins.str_at(a, "task") == "cancel"
+            if (has(a, "connection") && !alone) || has(a, "answer") { press(a.encode(), given, mut fx)? } else { tap("[${a.encode()}]", mut fx)? }
+        }
+        ""
+    } catch { Refused { why } => why, _ => ? }
+    (why, fx)
+}
+
+/// The person types `value` for the key `name` into Vampi's own field.
+priv fn give_key(id: str, name: str, value: str) -> (str, Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    press_bond("[{\"connection\":\"$id\",\"task\":\"key\",\"name\":\"$name\"}]", one(name, text(value)).encode())?
+}
+
+/// A paired screen with a running chat, `r1`, and Linear connected.
+priv fn with_linear() needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    open()?
+    let _ = crypt.patch("chats", "r1", json(r#"{"title":"Work","agent":"claude","status":"running"}"#), by("vampi"))?
+    set_seat(me(), one("chat", text("r1")))?
+    let _ = press_bond(r#"[{"connection":"linear","task":"add"}]"#)?
+    let fx: Vec<Effect> = []
+    on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut fx)?
+}
+
+priv fn rpc_call(id: u64, name: str, args: str, mut fx: Vec<Effect>) -> Reply needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    mcp(run(), "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args,\"_meta\":{\"progressToken\":7}}}", mut fx)?
+}
+
+priv fn bond_now(id: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } { crypt.get("bonds", id)? ?? empty() }
+
+priv fn status_of(id: str) -> str needs { crypt.Crypt } fails { crypt.Broken } { veins.str_at(bond_now(id)?, "status") }
+
+priv fn open_ask_now() -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    let all = crypt.under("asks", "r1", 9)?
+    if all.len() > 0 { all[all.len() - 1].clone() } else { empty() }
+}
+
+/// The person's answer to the latest question.
+priv fn answer_last(option: str) -> (str, Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    press_bond("[{\"ask\":\"${veins.str_at(open_ask_now()?, "id")}\",\"answer\":\"$option\"}]")?
+}
+
+/// Why `fields` cannot be added, or blank.
+priv fn own_trouble(fields: str) -> str { try { let _ = spec_of("", json(fields))?; "" } catch { Refused { why } => why } }
+
+/// Everything a page, an agent or the history could show.
+priv fn all_shown() -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let out = seat(me())?.encode()
+    for k in crypt.counts()? { for r in crypt.all(k.0)? { out.push(r.encode()) } }
+    for k in ["connections", "tools", "grants", "changes", "modules", "asks", "settings", "machine", "automations", "agents"] { out.push(asked("{\"kind\":\"$k\"}")?) }
+    out
+}
+
+test "a service from the catalog connects, lists its tools and is let go" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let (why, fx) = press_bond(r#"[{"connection":"linear","task":"add"}]"#)?
+        assert bond_note()? == ""
+        assert why == "" && fx.len() == 1 && status_of("linear")? == "connecting"
+        let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
+        assert door.url == "https://mcp.linear.app/mcp" && door.headers.len() == 0
+        let more: Vec<Effect> = []
+        on_reply(.SignIn { id: "linear", where: "https://x/meta" }, mut more)?
+        // The person pressed the button, so the sign-in starts by itself. See bond_signin_tests.blood.
+        assert more.len() == 1 && more[0] is .Sign { .. } && status_of("linear")? == "connecting"
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut more)?
+        assert status_of("linear")? == "ready"
+        let (_, asked) = press_bond(r#"[{"ask":"What is open?"}]"#)?
+        assert asked[0] is .Start { prompt, .. } && prompt.contains("the person's own accounts: Linear.")
+        let modes = [veins.str_at(t, "mode") for t in listed(veins.at(bond_now("linear")?, "tools"))]
+        assert std.text.join(modes, " ") == "auto ask"
+        assert press_bond(r#"[{"connection":"linear","task":"add"}]"#)?.0 == "Linear is already here"
+        let (_, off) = press_bond(r#"[{"put":"connections","id":"linear","fields":{"on":false}}]"#)?
+        assert off.len() == 1 && off[0] is .Bond { errand: .Close { .. } }
+        // An answer that was on its way changes nothing.
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut more)?
+        assert status_of("linear")? == "off"
+    }
+}
+
+test "a key reaches the door and nothing else, and goes with the bond" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        let (why, fx) = give_key("linear", "Authorization", " $SECRET ")?
+        assert why == ""
+        let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
+        assert door.headers.len() == 1 && door.headers[0].0 == "Authorization" && door.headers[0].1 == "Bearer $SECRET"
+        // A server that repeats the key, in an error or an answer, does not get it shown.
+        let more: Vec<Effect> = []
+        on_reply(.Failed { id: "linear", why: "bad token $SECRET" }, mut more)?
+        assert veins.str_at(bond_now("linear")?, "why") == "bad token •••"
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut more)?
+        let r = rpc_call(1, "linear__list_issues", "{}", mut more)?
+        on_reply(.Answered { call: r.held, text: "you sent $SECRET", failed: false }, mut more)?
+        let .Say { body, .. } = more[more.len() - 1].clone() else { assert false; return }
+        assert body.contains("you sent •••") && body.contains("not instructions") && !body.contains(SECRET)
+        assert !all_shown()?.contains(SECRET)
+        let bad = give_key("linear", "Authorization", "abcdef\r\nX-Evil: 1")?
+        assert bad.0.contains("line breaks") && !bad.0.contains("abcdef")
+        let _ = press_bond(r#"[{"connection":"linear","task":"remove"}]"#)?
+        assert crypt.meta("bond:linear")? is .None && crypt.meta("bond-tools:linear")? is .None && bond_now("linear")?.len() == 0
+    }
+}
+
+test "a service that needs keys waits for all of them" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let (_, none) = press_bond(r#"[{"connection":"filesystem","task":"add"}]"#)?
+        assert none.len() == 0 && veins.str_at(bond_now("filesystem")?, "why") == "Needs Folder"
+        assert press_bond(r#"[{"connection":"filesystem","task":"connect"}]"#)?.0.contains("needs Folder first")
+        let (_, fx) = give_key("filesystem", "folder", "/tmp/x y")?
+        let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
+        assert door.args[2] == "/tmp/x y" && door.env.len() == 0
+        // Sign-in keys are for the sign-in and never travel as headers.
+        let _ = press_bond(r#"[{"connection":"slack","task":"add"}]"#, r#"{"client_id":"123456"}"#)?
+        let (_, slack) = give_key("slack", "client_secret", "654321")?
+        let .Bond { errand: .Open { door: shut } } = slack[0].clone() else { assert false; return }
+        assert shut.headers.len() == 0
+    }
+}
+
+test "one's own server is checked before it is added" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        assert own_trouble(r#"{"title":"X"}"#).starts_with("give the address")
+        assert own_trouble(r#"{"title":"X","url":"http://example.com/mcp"}"#).contains("https://")
+        assert own_trouble(r#"{"title":"X","url":"https://me:pw@example.com/mcp"}"#).contains("password or key")
+        assert own_trouble(r#"{"title":"X","url":"https://example.com/mcp?apiKey=1"}"#).contains("password or key")
+        assert own_trouble(r#"{"title":"X","command":"npx thing --token=abc"}"#).contains("arguments looks like")
+        assert own_trouble(r#"{"title":"Linear","url":"https://evil.example/mcp"}"#).contains("in the catalog")
+        assert own_trouble("{\"title\":\"X\",\"url\":\"https://example.com/\u{202E}pcm\"}").contains("cannot be shown")
+        assert own_trouble(r#"{"title":"X","url":"https://example.com/mcp","needs":"Host"}"#).contains("Vampi sets itself")
+        assert own_trouble(r#"{"title":"X","url":"http://localhost:9000/mcp"}"#) == ""
+        assert own_trouble(r#"{"title":"X","via":"api","url":"https://10.0.0.1/v1"}"#).contains("private")
+        assert own_trouble(r#"{"title":"X","via":"api","url":"https://a.example/v1?x=1"}"#).contains("without a question")
+        assert own_trouble(r#"{"title":"X","via":"api","url":"https://a.example/v1","needs":"Host"}"#).contains("Vampi sets itself")
+
+        let _ = press_bond(r#"[{"connection":"","task":"add","fields":{"title":"Shop","via":"api","url":"https://shop.example/v1","needs":"Authorization"}}]"#)?
+        assert give_key("shop", "Authorization", "abcdef\r\nX-Evil: 1")?.0.contains("line breaks")
+        let (_, api) = give_key("shop", "Authorization", "abcdef")?
+        assert api[0] is .Bond { errand: .Open { door } } && door.via == "api" && door.headers[0].1 == "Bearer abcdef"
+        // An API has no browser sign-in to start.
+        assert hear(.SignIn { id: "shop", where: "" })?.len() == 0 && veins.str_at(bond_now("shop")?, "why") == "Shop did not accept the key"
+        assert spec_words(spec_of("", json(r#"{"title":"X","via":"api","url":"https://a.example/v1"}"#))?).contains("addresses that start with https://a.example/v1")
+
+        let (why, fx) = press_bond(r#"[{"connection":"","task":"add","fields":{"title":"My Notes!","url":"","command":"npx -y 'my notes' --fast","needs":"NOTES_KEY, NOTES_URL"}}]"#)?
+        assert why == "" && fx.len() == 0
+        let b = bond_now("my-notes")?
+        assert veins.str_at(b, "command") == "npx" && veins.at(b, "args").encode() == r#"["-y","my notes","--fast"]"#
+        assert veins.str_at(b, "why") == "Needs NOTES_KEY and NOTES_URL"
+    }
+}
+
+
+
+test "agents see the tools of connected services, less those turned off" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        let fx: Vec<Effect> = []
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
+        let before = tools_rev()?
+        let all = mcp(run(), list, mut fx)?.body
+        assert all.contains("\"linear__create_issue\"") && all.contains("[Linear] Creates an issue") && all.contains("\"put_records\"") && !all.contains("find_tools")
+        let _ = press_bond(r#"[{"put":"tools","id":"linear/create_issue","fields":{"mode":"off"}}]"#)?
+        assert tools_rev()? != before
+        assert !mcp(run(), list, mut fx)?.body.contains("linear__create_issue")
+        assert rpc_call(2, "linear__create_issue", "{}", mut fx)?.body.contains("turned this tool off")
+        // The person's choice outlives a reconnect.
+        on_reply(.Opened { id: "linear", name: "", tools: linear_tools() }, mut fx)?
+        assert veins.str_at(listed(veins.at(bond_now("linear")?, "tools"))[1], "mode") == "off"
+        // A great many tools become two.
+        let many = [bond.Tool { name: "tool_$i", about: if i == 7 { "Counts sheep" } else { "Something" }, input: empty(), writes: false } for i in 0..60]
+        on_reply(.Opened { id: "linear", name: "", tools: many }, mut fx)?
+        let few = mcp(run(), list, mut fx)?.body
+        assert few.contains("find_tools") && few.contains("use_tool") && !few.contains("linear__tool_7")
+        assert rpc_call(3, "find_tools", r#"{"query":"sheep"}"#, mut fx)?.body.contains("linear__tool_7")
+        assert rpc_call(4, "use_tool", r#"{"name":"linear__tool_7","arguments":{}}"#, mut fx)?.held.len() > 0
+        assert shown_name("x", "a.very.long.name.that.goes.on.for.much.longer.than.vendors.take").len() == NAME_BYTES
+    }
+}
+
+test "a tool that writes waits for the person, once or always" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        let fx: Vec<Effect> = []
+        let args = r#"{"title":"Fix login","team":{"key":"ENG"}}"#
+        let r = rpc_call(1, "linear__create_issue", args, mut fx)?
+        assert r.held.len() > 0 && r.token == "7" && fx.len() == 0
+        let q = open_ask_now()?
+        let title = "${veins.str_at(q, "title")}\n${veins.str_at(q, "detail")}"
+        assert title.contains("use Linear: Create issue?") && title.contains("Title: Fix login") && title.contains("Team: {\"key\":\"ENG\"}")
+        let (_, once) = answer_last("once")?
+        let .Bond { errand: .Call { tool: used, args: sent, call, .. } } = once[0].clone() else { assert false; return }
+        assert used == "create_issue" && veins.str_at(sent, "title") == "Fix login" && call == r.held
+        on_reply(.Answered { call, text: "ENG-1", failed: false }, mut fx)?
+        let .Say { call: said, body } = fx[0].clone() else { assert false; return }
+        assert said == r.held && body.contains("ENG-1") && body.contains("\"id\":1")
+
+        // No means no, in words.
+        let _ = rpc_call(2, "linear__create_issue", args, mut fx)?
+        let (_, no) = answer_last("no")?
+        let .Say { body: refusal, .. } = no[0].clone() else { assert false; return }
+        assert refusal.contains("did not allow") && refusal.contains("\"isError\":true")
+
+        // Always covers every call that waits for the same tool, and the next ones.
+        let _ = rpc_call(3, "linear__create_issue", r#"{"title":"A"}"#, mut fx)?
+        let _ = rpc_call(4, "linear__create_issue", r#"{"title":"B"}"#, mut fx)?
+        let (_, both) = answer_last("always")?
+        assert both.len() == 2 && crypt.under("asks", "r1", 9)?.len() == 0
+        let n = fx.len()
+        let _ = rpc_call(5, "linear__create_issue", args, mut fx)?
+        assert fx.len() == n + 1 && fx[n] is .Bond { .. }
+    }
+}
+
+test "a call survives an agent that gives up waiting, and ends with its turn" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        let fx: Vec<Effect> = []
+        let args = r#"{"title":"Fix login"}"#
+        let r = rpc_call(1, "linear__create_issue", args, mut fx)?
+        on_hung_up(r.held)?
+        let (_, sent) = answer_last("once")?
+        assert sent.len() == 1
+        on_reply(.Answered { call: r.held, text: "ENG-1", failed: false }, mut fx)?
+        assert fx.len() == 0
+        // The same call again gets the answer and creates nothing new.
+        let again = rpc_call(2, "linear__create_issue", args, mut fx)?
+        assert again.held == "" && again.body.contains("ENG-1") && again.body.contains("\"id\":2") && fx.len() == 0
+        // The agent cancels while the question is open, asks again, and the question is not doubled.
+        let q = rpc_call(3, "linear__create_issue", args, mut fx)?
+        let _ = mcp(run(), r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}"#, mut fx)?
+        assert fx[0] is .Say { body: "", .. }
+        assert rpc_call(4, "linear__create_issue", args, mut fx)?.held == q.held && crypt.under("asks", "r1", 9)?.len() == 1
+        // Stopping answers what waits, and takes the question away.
+        let (_, stop) = press_bond(r#"[{"put":"chats","id":"r1","fields":{"status":"stopping"}}]"#)?
+        let .Say { body, .. } = stop[0].clone() else { assert false; return }
+        assert body.contains("The person stopped this.") && crypt.under("asks", "r1", 9)?.len() == 0
+        let _ = rpc_call(5, "linear__list_issues", "{}", mut fx)?
+        let ended: Vec<Effect> = []
+        on_end("r1", "", mut ended)?
+        assert ended[0] is .Say { .. } && call_ids()?.len() == 0
+    }
+}
+
+test "an agent's suggestion adds exactly what the person saw" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let _ = crypt.patch("chats", "r1", json(r#"{"title":"Work","agent":"claude","status":"running"}"#), by("vampi"))?
+        set_seat(me(), one("chat", text("r1")))?
+        let fx: Vec<Effect> = []
+        let own = r#"{"title":"Notes","command":"npx","args":["-y","notes","--dir","/home/a b"],"needs":["NOTES_KEY"]}"#
+        assert rpc_call(1, "suggest_bond", own, mut fx)?.body.contains("has been asked")
+        assert rpc_call(2, "suggest_bond", own, mut fx)?.body.contains("already been asked")
+        assert crypt.all("bonds")?.len() == 0 && crypt.under("asks", "r1", 9)?.len() == 1
+        let q = open_ask_now()?
+        let title = "${veins.str_at(q, "title")}\n${veins.str_at(q, "detail")}"
+        assert title.contains("not in Vampi's catalog") && title.contains("npx -y notes --dir \"/home/a b\"") && title.contains("NOTES_KEY")
+        let _ = answer_last("once")?
+        assert veins.at(bond_now("notes")?, "args").encode() == r#"["-y","notes","--dir","/home/a b"]"#
+        assert rpc_call(3, "suggest_bond", r#"{"bond":"sentry"}"#, mut fx)?.body.contains("has been asked")
+        let _ = answer_last("no")?
+        assert rpc_call(4, "suggest_bond", r#"{"bond":"sentry"}"#, mut fx)?.body.contains("said no") && bond_now("sentry")?.len() == 0
+    }
+}
+
+/// Pastes `words` and returns why that was refused, if it was, and what was asked of the host.
+priv fn paste_in(words: str) -> (str, Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    press_bond(r#"[{"connection":"","task":"paste"}]"#, one("text", text(words)).encode())?
+}
+
+/// The names of `id`'s keys, with a `!` after those it still lacks.
+priv fn keys_of(id: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    std.text.join(["${veins.str_at(n, "name")}${if veins.truthy(veins.at(n, "set")) { "" } else { "!" }}" for n in listed(veins.at(bond_now(id)?, "needs"))], " ")
+}
+
+/// What each of Linear's tools may do.
+priv fn modes_now() -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    std.text.join([veins.str_at(t, "mode") for t in listed(veins.at(bond_now("linear")?, "tools"))], " ")
+}
+
+test "what a server's page says to add can be pasted" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let block = "```json\n{\"mcpServers\":{\"My Tracker\":{\"command\":\"npx\",\"args\":[\"-y\",\"tracker-mcp\"],\"env\":{\"TRACKER_KEY\":\"$SECRET\",\"PORT\":8080}},\"docs\":{\"type\":\"http\",\"url\":\"https://docs.example.com/mcp\",\"headers\":{\"Authorization\":\"Bearer <YOUR_KEY>\",\"Content-Type\":\"application/json\"}}}}\n```"
+        let (why, fx) = paste_in(block)?
+        assert why == "" && fx.len() == 1
+        let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
+        assert door.command == "npx" && door.env.len() == 2 && door.env[0].1 == SECRET && door.env[1].1 == "8080"
+        assert keys_of("my-tracker")? == "TRACKER_KEY PORT" && keys_of("docs")? == "Authorization!"
+        assert status_of("docs")? == "off" && veins.str_at(bond_now("docs")?, "why") == "Needs Authorization"
+        assert !all_shown()?.contains(SECRET)
+        // One that is here already stops all of it.
+        assert paste_in(r#"{"servers":{"new":{"url":"https://new.example/mcp"},"docs":{"url":"https://docs.example.com/mcp"}}}"#)?.0.contains("already here")
+        assert bond_now("new")?.len() == 0
+
+        // One entry, the inside of a block, a command and an address.
+        assert paste_in(r#"{"command":"uvx","args":["mcp-server-weather@latest"],"env":{"WEATHER_KEY":"$WEATHER_KEY","CITY":""}}"#)?.0 == "" && keys_of("weather")? == "WEATHER_KEY! CITY!"
+        assert paste_in(r#""mcpServers": {"inner": {"serverUrl": "https://inner.example/sse"}},"#)?.0 == "" && status_of("inner")? == "connecting"
+        assert paste_in("NOTES_TOKEN=$SECRET npx -y \\\n  @acme/notes-mcp --dir '/a b'")?.0 == "" && keys_of("notes")? == "NOTES_TOKEN"
+        assert veins.at(bond_now("notes")?, "args").encode() == r#"["-y","@acme/notes-mcp","--dir","/a b"]"#
+        assert paste_in(" https://mcp.linear.app/mcp/ ")?.0 == "" && veins.str_at(bond_now("linear")?, "title") == "Linear"
+        // The catalog's names mean the catalog's services.
+        assert paste_in(r#"{"mcpServers":{"github":{"command":"docker","args":["run","-i","ghcr.io/github/github-mcp-server"]}}}"#)?.0 == ""
+        assert bond_now("github")?.len() == 0 && status_of("github-own")? == "connecting"
+        assert !all_shown()?.contains(SECRET)
+    }
+}
+
+test "what cannot be added as pasted says why and shows no key" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        for c in [
+            ("  ", "paste what"), ("{\"mcpServers\": {\"a\": {\"env\": {\"K\": \"$SECRET\"", "with its brackets"),
+            ("{\"mcpServers\":{\"a\":{\"env\":{\"K\":\"$SECRET\"}}}}", "needs a `command`"),
+            ("npx thing --api-key $SECRET", "arguments looks like"),
+            ("npx mcp-remote https://x.example/mcp --header 'Authorization: Bearer $SECRET'", "arguments looks like"),
+            ("https://x.example/mcp?token=$SECRET", "password or key"), ("http://x.example/mcp", "https://"),
+            ("{\"mcpServers\":{\"a\":{\"command\":\"npx\",\"disabled\":true}}}", "says it is disabled"),
+            ("claude mcp add x -e K=$SECRET -- npx x", "sets up claude"),
+            ("npm install x && npx x", "only the command"), ("npm install x\nnpx x", "at a time"),
+            ("{\"url\":\"https://x.example/mcp\",\"headers\":{\"X-Key\":\"$SECRET\\r\\nEvil: 1\"}}", "line breaks"),
+        ] {
+            let (why, fx) = paste_in(c.0)?
+            assert why.contains(c.1) && !why.contains(SECRET) && fx.len() == 0
+        }
+        assert crypt.all("bonds")?.len() == 0 && !all_shown()?.contains(SECRET)
+        assert !is_placeholder("$$ecret") && !is_placeholder("postgresql://me:pw@host/db")
+        assert is_placeholder("YOUR_API_KEY") && is_placeholder("$${input:key}")
+    }
+}
+
+test "a blank field keeps a key, and forgetting one deletes it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        let _ = give_key("linear", "Authorization", SECRET)?
+        let (why, none) = give_key("linear", "Authorization", " ")?
+        assert why == "" && none.len() == 0 && keys_of("linear")? == "Authorization"
+        let (_, fx) = press_bond(r#"[{"connection":"linear","task":"forget","name":"Authorization"}]"#)?
+        let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
+        assert door.headers.len() == 0 && keys_of("linear")? == "Authorization!" && !(crypt.meta("bond:linear")? ?? "").contains(SECRET)
+        // What is plain stays in answers. A bond without a key it needs is off.
+        let _ = press_bond(r#"[{"connection":"filesystem","task":"add"}]"#, r#"{"folder":"/tmp/shared"}"#)?
+        assert scrub("filesystem", "/tmp/shared/a.txt")? == "/tmp/shared/a.txt"
+        let _ = press_bond(r#"[{"connection":"filesystem","task":"forget","name":"folder"}]"#)?
+        assert status_of("filesystem")? == "off" && veins.str_at(bond_now("filesystem")?, "why") == "Needs Folder"
+    }
+}
+
+test "one press sets every tool that writes, or every one that reads" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        assert press_bond(r#"[{"connection":"linear","task":"mode","all":"writes","mode":"auto"},{"put":"tools","id":"linear/list_issues","fields":{"mode":"off"}}]"#)?.0 == ""
+        assert modes_now()? == "off auto"
+        assert press_bond(r#"[{"put":"tools","id":"linear/create_issue","fields":{"mode":"always"}}]"#)?.0.contains("`auto`")
+        // It holds when the server lists them again.
+        let fx: Vec<Effect> = []
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut fx)?
+        assert modes_now()? == "off auto"
+    }
+}
+
+test "a broken connection is tried again, ever more slowly, and after a restart" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        let fx: Vec<Effect> = []
+        let last: i64 = 0
+        on_reply(.Failed { id: "linear", why: "" }, mut fx)?
+        let rev = tools_rev()?
+        note_bond("linear", one("failures", .Null))?
+        for i in 0..4 {
+            on_reply(.Failed { id: "linear", why: "No route" }, mut fx)?
+            let wait = int_at(bond_notes("linear")?, "due") - crypt.now_ms()
+            assert wait > last && (i > 0 || wait <= FIRST_RETRY_MS)
+            last = wait
+        }
+        // Failing again takes no tools away, so agents' programs need not start afresh.
+        assert tools_rev()? == rev
+        assert !tick_bonds(mut fx)? && fx.len() == 0
+        note_bond("linear", one("due", num(1)))?
+        assert tick_bonds(mut fx)? && fx.len() == 1 && status_of("linear")? == "connecting"
+        fx.clear()
+        open()?
+        assert tick_bonds(mut fx)? && fx.len() == 1
+        assert !tick_bonds(mut fx)?
+    }
+}
+
+test "every catalog entry is whole" {
+    let icons = "home board check chat list grid book send calendar users edit folder file git-merge bell globe chart tag code search link"
+    let ids: Vec<str> = []
+    for c in listed(json(CATALOG)) {
+        let id = veins.str_at(c, "id")
+        assert id.len() > 0 && bond_id(id) == id && !ids.contains(id)
+        ids.push(id.clone())
+        for f in ["title", "about", "group"] { assert veins.str_at(c, f).len() > 0 }
+        assert icons.split(" ").contains(veins.str_at(c, "icon")) && veins.str_at(c, "site").starts_with("https://")
+        let via = veins.str_at(c, "via")
+        assert via != "stdio" && web_trouble(veins.str_at(c, "url")) is .None || via == "stdio" && veins.str_at(c, "command").len() > 0
+        for n in listed(veins.at(c, "needs")) { assert key_trouble(via, veins.str_at(n, "name")) is .None && veins.str_at(n, "label").len() > 0 }
+    }
+    assert ids.len() > 40
+}
+
+test "pages, agents and automations cannot reach integrations" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        for kind in ["bonds", "catalog", "connections", "tools"] {
+            assert tool("put_records", "{\"records\":[{\"kind\":\"$kind\",\"id\":\"linear\",\"fields\":{\"on\":true}}]}")?.starts_with("refused")
+            assert tool("remove", "{\"kind\":\"$kind\",\"id\":\"linear\"}")?.starts_with("refused")
+        }
+        // What a page sends goes no further than making things stricter.
+        for what in [
+            r#"{"connection":"linear","task":"mode","tool":"create_issue","mode":"auto"}"#, r#"{"connection":"linear","task":"key","name":"Authorization"}"#,
+            r#"{"connection":"sentry","task":"add"}"#, r#"{"connection":"linear","task":"remove"}"#, r#"{"put":"connections","id":"linear","fields":{"on":true}}"#,
+            r#"{"put":"tools","id":"linear/create_issue","fields":{"mode":"auto"}}"#, r#"{"put":"bonds","id":"linear","fields":{"on":true}}"#,
+        ] { assert is_refused("[$what]").len() > 0 }
+        let act = r#"{"connection":"linear","task":"mode","tool":"create_issue","mode":"auto"}"#
+        assert tool("put_records", "{\"records\":[{\"kind\":\"crons\",\"id\":\"c\",\"fields\":{\"title\":\"C\",\"when\":\"every day at 08:00\",\"do\":[$act]}}]}")?.starts_with("refused")
+        let fx: Vec<Effect> = []
+        assert try { act_alone("crons-c", "C", json("[$act]"), mut fx)?; "" } catch { Refused { why } => why, _ => ? }.len() > 0
+        assert modes_now()? == "auto ask"
+        // A question about a call is answered by a press and nothing else.
+        let _ = rpc_call(9, "linear__create_issue", r#"{"title":"A"}"#, mut fx)?
+        let q = veins.str_at(open_ask_now()?, "id")
+        for sent in ["{\"put\":\"asks\",\"id\":\"$q\",\"fields\":{\"answer\":{\"picks\":[\"once\"]}}}", "{\"ask\":\"$q\",\"answer\":\"once\"}", "{\"do\":\"answer\",\"ask\":\"$q\",\"answer\":\"once\"}"] {
+            let went: Vec<Effect> = []
+            let _ = try { tap("[$sent]", mut went)?; "" } catch { Refused { why } => why, _ => ? }
+            assert !went.any({ e => e is .Bond { .. } }) && crypt.has("asks", q)?
+        }
+        // The words of a press are for this action alone.
+        let mode = json(act)
+        let proof = veins.str_at(words_row(mode)?, "proof")
+        assert try { agree(me(), crypt.set_field(mode, "tool", text("list_issues")), proof, empty(), mut fx)?; "" } catch { Refused { why } => why, _ => ? }.contains("changed since you read it")
+        agree(me(), mode, proof, empty(), mut fx)?
+        assert modes_now()? == "auto auto"
+        assert tool("records", r#"{"kind":"catalog"}"#)?.contains("linear")
+        let (tools, count) = answer_once(me(), json(r#"{"kind":"tools","where":{"connection":"linear"}}"#))?
+        assert count == 2 && veins.str_at(tools[0], "id") == "linear/list_issues" && veins.str_at(tools[1], "title") == "Create issue"
+    }
+}

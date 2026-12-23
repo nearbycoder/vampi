@@ -1,0 +1,194 @@
+/// What only a person may do, and what a person decides about their own Vampi.
+namespace coven
+
+priv fn cron_now(id: str) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } { automation("crons", crypt.get("crons", id)? ?? empty())? }
+
+priv fn cron_is(id: str, field: str) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } { veins.str_at(cron_now(id)?, field) }
+
+test "automations can do nothing to this machine or its devices, however they were written" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let token = pair(invite()?, "Phone")?
+        let phone = device_of(token)? ?? ""
+        let fx: Vec<Effect> = []
+        for what in [
+            r#"{"put":"machine/here","fields":{"name":"Mine"}}"#, r#"{"pair":true}"#, r#"{"copy":true}"#, r#"{"automation":"crons/x","task":"allow"}"#, r#"{"agent":"codex","task":"install"}"#,
+            r#"{"connection":"x","task":"add"}"#, r#"{"restore":"pages/home","version":0}"#, r#"{"do":"undo"}"#, r#"{"ask":"a","answer":"once"}"#, r#"{"put":"settings/look","fields":{"style":"paper"}}"#,
+            // One that may run alone does not carry in one that may not.
+            r#"{"refresh":"x","ask":"a","answer":"once"}"#, r#"{"refresh":"x","automation":"crons/x","task":"allow"}"#, r#"{"call":"a/b","agent":"codex","task":"update"}"#, r#"{"add":"cards","del":"cards/a"}"#,
+            "{\"del\":\"devices/$phone\"}", r#"{"del":"chats/c1"}"#, r#"{"put":"devices/x","fields":{"name":"x"}}"#, r#"{"add":"machine","fields":{"name":"x"}}"#, r#"{"publish":"pages/home"}"#, r#"{"live":"pages"}"#,
+        ] {
+            let why = try { act_alone("crons-x", "X", json("[$what]"), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+            assert why.len() > 0
+        }
+        assert device_of(token)? is .Some(_) && env_name()? == "Vampi" && crypt.meta("pair")? is .None && fx.len() == 0
+        // A cron that removes needs no leave, so this is what an agent would try.
+        keep_row("crons", "x", "{\"title\":\"X\",\"when\":\"every 5m\",\"do\":[{\"del\":\"devices/$phone\"}]}")?
+        set_tide("crons", "x", one("due", num(1)))?
+        tick(utc(), mut fx)?
+        assert device_of(token)? is .Some(_) && cron_is("x", "status")? == "failing"
+    }
+}
+
+test "what a page may not do by itself needs a press with the words it has now" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let phone = device_of(pair(invite()?, "Phone")?)? ?? ""
+        // Sent as an ordinary action, none of these does anything.
+        for what in [
+            r#"{"pair":true}"#, r#"{"copy":true}"#, "{\"device\":\"$phone\",\"task\":\"remove\"}", r#"{"live":"pages"}"#, r#"{"restore":"pages/home","version":0}"#,
+            "{\"del\":\"devices\",\"id\":\"$phone\"}", r#"{"agent":"claude","task":"sign_out"}"#, r#"{"automation":"crons/x","task":"run"}"#, r#"{"delete_page":"plan"}"#,
+        ] { assert is_refused("[$what]").len() > 0 }
+        assert is_device(phone)?
+        // With no proof, with one for another action, and with one for words that have changed since.
+        let gone = json("{\"device\":\"$phone\",\"task\":\"remove\"}")
+        let old = veins.str_at(words_row(gone)?, "proof")
+        let fx: Vec<Effect> = []
+        let copy = veins.str_at(words_row(json(r#"{"copy":true}"#))?, "proof")
+        let _ = does_all("[{\"put\":\"devices\",\"id\":\"$phone\",\"fields\":{\"name\":\"Tablet\"}}]")?
+        for proof in ["", copy, old] {
+            let why = try { agree(me(), gone, proof, empty(), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+            assert why.contains("changed since you read it") && is_device(phone)?
+        }
+        assert veins.str_at(words_row(gone)?, "title").contains("Tablet")
+        press(gone.encode(), "{}", mut fx)?
+        assert !is_device(phone)?
+        // What cannot be done says why, and a press on it is refused.
+        let off = words_row(json(r#"{"restore":"pages/home","version":99}"#))?
+        assert veins.str_at(off, "off") == "that version is gone"
+        let why = try { agree(me(), json(r#"{"restore":"pages/home","version":99}"#), veins.str_at(off, "proof"), empty(), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+        assert why == "that version is gone"
+    }
+}
+
+test "a pairing code is only for the screen that asked for it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        at_address("http://192.168.1.2:1897", true)?
+        let fx: Vec<Effect> = []
+        press(r#"{"pair":true}"#, "{}", mut fx)?
+        let (mine, _n) = answer_once(me(), json(r#"{"kind":"pairing"}"#))?
+        let code = veins.str_at(mine[0], "code")
+        assert code.len() == 9 && veins.str_at(mine[0], "link") == "http://192.168.1.2:1897/#pair=$code" && has(mine[0], "qr")
+        let (other, _m) = answer_once(Who { device: "d2", client: "ffffffffffff" }, json(r#"{"kind":"pairing"}"#))?
+        assert other.len() == 0 && tool("records", r#"{"kind":"pairing"}"#)?.starts_with("refused")
+        assert !asked(r#"{"kind":"machine"}"#)?.contains(code) && !asked(r#"{"kind":"changes"}"#)?.contains(code)
+        assert is_paired(code)
+        let (after, _k) = answer_once(me(), json(r#"{"kind":"pairing"}"#))?
+        assert after.len() == 0
+    }
+}
+
+test "a person runs, pauses, moves and allows an automation" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        keep_row("crons", "brief", r#"{"title":"Brief","when":"0 8 * * *","do":[{"ask":"Brief me"}]}"#)?
+        assert pressed(r#"{"automation":"crons/brief","task":"run"}"#)?.contains("allow")
+        assert pressed(r#"{"automation":"crons/brief","task":"allow","terms":"old"}"#)?.contains("changed")
+        assert pressed("{\"automation\":\"crons/brief\",\"task\":\"refuse\",\"terms\":\"${cron_is("brief", "terms")?}\"}")? == ""
+        assert cron_is("brief", "status")? == "refused" && question()?.is_null()
+        assert pressed("{\"automation\":\"crons/brief\",\"task\":\"allow\",\"terms\":\"${cron_is("brief", "terms")?}\"}")? == ""
+        assert cron_is("brief", "status")? == "on"
+        // The person's own new time needs no second answer; an agent's does.
+        assert pressed(r#"{"automation":"crons/brief","task":"when","when":"0 17 * * 1-5"}"#)? == ""
+        assert cron_is("brief", "words")? == "Weekdays at 17:00" && cron_is("brief", "status")? == "on"
+        assert pressed(r#"{"automation":"crons/brief","task":"when","when":"soon"}"#)?.starts_with("no: ")
+        // Pausing is a page's to do; waking is not.
+        assert page_does(r#"{"put":"automations","id":"crons/brief","fields":{"paused":true}}"#)? == ""
+        assert page_does(r#"{"put":"automations","id":"crons/brief","fields":{"paused":false}}"#)?.contains("only a press")
+        tick(utc(), mut fx)?
+        assert started(fx).1 == 0
+        // Running it once works while it is paused, and leaves it paused.
+        press(r#"{"automation":"crons/brief","task":"run"}"#, "{}", mut fx)?
+        tick(utc(), mut fx)?
+        tick(utc(), mut fx)?
+        assert started(fx).1 == 1 && cron_is("brief", "status")? == "paused"
+        // An agent cannot wake it, by writing or by taking the pause back.
+        assert tool("put_records", r#"{"records":[{"kind":"crons","id":"brief","fields":{"paused":null}}]}"#)?.contains("only they can resume it")
+        assert tool("undo", "{}")?.contains("only they can resume it") && cron_is("brief", "status")? == "paused"
+        // One that waited a week does not catch up the moment it is resumed.
+        set_tide("crons", "brief", one("due", num(1)))?
+        press(r#"{"automation":"crons/brief","task":"resume"}"#, "{}", mut fx)?
+        tick(utc(), mut fx)?
+        assert started(fx).1 == 1
+        // What its agent ran into is its own trouble.
+        for c in crypt.all("chats")? { on_end(veins.str_at(c, "id"), "Signed out", mut fx)? }
+        assert cron_is("brief", "status")? == "failing" && cron_is("brief", "why")? == "Signed out"
+        keep_row("crons", "brief", r#"{"when":"every 5m"}"#)?
+        assert cron_is("brief", "status")? == "waiting" && !question()?.is_null()
+        let _ = does_all(r#"[{"del":"automations","id":"crons/brief"}]"#)?
+        assert question()?.is_null()
+        // Made again under the old name, it is asked about again.
+        let brief = r#"{"title":"Brief","when":"0 8 * * *","do":[{"ask":"Brief me"}]}"#
+        keep_row("crons", "brief", brief)?
+        press("{\"automation\":\"crons/brief\",\"task\":\"allow\",\"terms\":\"${cron_is("brief", "terms")?}\"}", "{}", mut fx)?
+        let _ = does_all(r#"[{"del":"automations","id":"crons/brief"}]"#)?
+        keep_row("crons", "brief", brief)?
+        assert cron_is("brief", "status")? == "waiting" && !question()?.is_null()
+    }
+}
+
+test "devices know who is here, and an old code goes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let id = device_of(pair(invite()?, "Phone")?)? ?? ""
+        assert present([id.clone()], utc())? && !present([id.clone()], utc())?
+        assert present([], utc())? && has(crypt.get("devices", id)? ?? empty(), "seen") && !has(crypt.get("devices", id)? ?? empty(), "here")
+        let _ = invite()?
+        assert !present([], utc())?
+        wait(PAIR_MS + 1000)
+        let _ = present([], utc())?
+        assert crypt.meta("pair")? is .None
+    }
+}
+
+test "a name given at the start does not undo a later one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        name_at_start("Studio")?
+        let _ = does_all(r#"[{"put":"machine","id":"here","fields":{"name":" Attic "}},{"put":"machine","id":"here","fields":{"name":"  "}}]"#)?
+        name_at_start("Studio")?
+        assert env_name()? == "Attic"
+        name_at_start("Cellar")?
+        assert env_name()? == "Cellar"
+    }
+}
+
+test "a page goes back as it came or to any version, and the look changes in parts" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let shipped = source_of(module("screens/home")? ?? Mod { path: "", hash: "", meta: .Null, ours: true })? ?? ""
+        assert tool("edit", r#"{"path":"screens/home","edits":[{"old":"title: 'Home'","new":"title: 'Mine'"}]}"#)?.starts_with("Saved")
+        assert title_at("screens/home")? == "Mine"
+        assert pressed(r#"{"restore":"screens/home","version":0}"#)? == "" && title_at("screens/home")? == "Home"
+        let _ = does_all(r#"[{"do":"undo"}]"#)?
+        assert title_at("screens/home")? == "Mine"
+        assert pressed(r#"{"restore":"cards/a","version":0}"#)?.starts_with("no: ")
+        let _ = does_all(r#"[{"put":"settings","id":"look","fields":{"over":{"gap":6}}},{"put":"settings","id":"look","fields":{"style":"paper"}}]"#)?
+        let look = crypt.get("settings", "look")? ?? empty()
+        assert style_now()? == "paper" && veins.at(look, "over").encode() == r#"{"gap":6}"# && shipped.contains("Home")
+        let (list, _n) = answer_once(me(), json(r#"{"kind":"changes"}"#))?
+        assert list.len() >= 3
+    }
+}
+
+test "a QR code has the shape a camera looks for" {
+    let words = "http://192.168.100.200:1897/#code=ABCD-EFGH"
+    let .Some(rows) = qr(words) else { assert false; return }
+    assert rows.len() == 29 && rows[0].len() == 29
+    let sum: u64 = 0
+    for y in 0..29u64 { for x in 0..29u64 { if rows[y][x] { sum = (sum * 31 + y * 29 + x + 1) % 1_000_000_007 } } }
+    // What zbarimg read these words back from on 22 December 2026.
+    assert sum == QR_SEEN
+    assert qr("") is .None && qr("$words$words$words") is .None
+}
+
+priv const QR_SEEN: u64 = 169403039

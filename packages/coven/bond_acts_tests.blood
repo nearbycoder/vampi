@@ -1,0 +1,45 @@
+namespace coven
+
+/// Linear, with a tool that reads and one that writes and wants a title.
+priv fn with_issues() needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    with_linear()?
+    let input = json(r#"{"type":"object","properties":{"title":{"type":"string"},"estimate":{"type":["integer","null"]},"due":{"type":"string"}},"required":["title"]}"#)
+    let reads = json(r#"{"type":"object","properties":{"team":{"type":"string"}}}"#)
+    let fx: Vec<Effect> = []
+    on_reply(.Opened { id: "linear", name: "Linear", tools: [
+        bond.Tool { name: "list_issues", about: "Lists issues", input: reads, writes: false },
+        bond.Tool { name: "create_issue", about: "Creates an issue", input, writes: true },
+    ] }, mut fx)?
+}
+
+/// The call sent in `fx`: its id and arguments.
+priv fn sent(fx: Vec<Effect>) -> (str, str) {
+    for e in fx { if e is .Bond { errand: .Call { call, args, .. } } { return (call.clone(), args.encode()) } }
+    ("", "")
+}
+
+/// Does what a cron says, with nobody there. Returns why it could not.
+priv fn alone(cron: str, mut fx: Vec<Effect>) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    try { act_alone("crons-n", "Nightly", veins.at(json(cron), "do"), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+}
+
+test "nobody at a screen means only tools that never ask" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_issues()?
+        let cron = r#"{"title":"Nightly","when":"every 5m","do":[{"call":"linear/create_issue","args":{"title":"t"},"then":[{"ask":"look"}]}]}"#
+        let refused = try { keep_row("crons", "n", cron)?; "" } catch { Refused { why } => why, _ => ? }
+        assert refused.contains("asks the person first")
+        let _ = press_bond(r#"[{"connection":"linear","task":"mode","tool":"create_issue","mode":"auto"}]"#)?
+        keep_row("crons", "n", cron)?
+        let q = question_words()?
+        assert q.contains("look") && q.contains("It uses Linear: Create issue\nTitle: t")
+        // The person made it ask again after the cron was allowed.
+        let fx: Vec<Effect> = []
+        assert alone(cron, mut fx)? == "" && sent(fx).0 != ""
+        on_reply(.Answered { call: sent(fx).0, text: "broke", failed: true }, mut fx)?
+        assert veins.str_at(tide("crons", "n")?, "why").contains("broke")
+        let _ = press_bond(r#"[{"put":"tools","id":"linear/create_issue","fields":{"mode":"ask"}}]"#)?
+        assert alone(cron, mut fx)?.contains("nobody is there")
+    }
+}
