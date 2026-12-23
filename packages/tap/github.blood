@@ -44,6 +44,7 @@ priv fn graph(source: std.json.Value, old: Memory, what: str, repo: str) -> vein
     let look = veins.Look { now: now_ms(), until: now_ms() + 6 * veins.HOUR }
     let items: Vec<std.json.Value> = []
     let after = ""
+    let hidden: u64 = 0
     // A person's own lists are read to the end. A repository's are its latest 100.
     let pages: u64 = if of_repo { 2 } else { veins.MAX_ITEMS / 50 }
     loop (page: u64 = 1) {
@@ -51,12 +52,19 @@ priv fn graph(source: std.json.Value, old: Memory, what: str, repo: str) -> vein
         if after != "" { call.push("--raw-field"); call.push("after=$after") }
         let r = gh(call, look.now)?
         let list = graph_list(r, repo)?
-        for i in veins.github_items(what, repo, glamour.at(list, "nodes"), mut look) { items.push(i.clone()) }
+        let nodes = glamour.at(list, "nodes")
+        for i in 0..nodes.len() { if nodes.at_view(i) is .Some(n) && n.is_null() { hidden += 1 } }
+        for i in veins.github_items(what, repo, nodes, mut look) { items.push(i.clone()) }
         let info = glamour.at(list, "pageInfo")
         after = glamour.str_at(info, "endCursor")
-        if page >= pages || after == "" || !glamour.truthy(glamour.at(info, "hasNextPage")) { break settle(source, old, r, look, move items, calm(r, look.now)) }
+        if page >= pages || after == "" || !glamour.truthy(glamour.at(info, "hasNextPage")) { break settle(source, old, r, look, move items, calm(r, look.now), hidden_note(hidden)) }
         continue(page + 1)
     }
+}
+
+/// GitHub answers with a gap for each item behind a sign-on that `gh` has not passed.
+priv fn hidden_note(n: u64) -> str {
+    if n == 0 { "" } else { "$n more ${if n == 1 { "is" } else { "are" }} hidden by an organisation's sign-on. To see them, run: gh auth refresh" }
 }
 
 /// The list in a GraphQL answer. Items hidden from this sign-in are fine to miss. Any other error
