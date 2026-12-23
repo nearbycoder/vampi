@@ -128,7 +128,12 @@ export class View {
     // A finger on the picture never moves the browser's own page.
     on(el, 'touchmove', e => { if (!field(e) || e.target !== document.activeElement) e.preventDefault() }, { passive: false })
     on(el, 'wheel', e => {
-      if (e.ctrlKey) return
+      if (e.ctrlKey) {
+        // Two fingers that spread on a pad come as a wheel with Control.
+        const by = Math.exp(-Math.max(-50, Math.min(50, e.deltaY * (e.deltaMode ? 16 : 1))) / 100)
+        if (this.core.zoom?.(...at(e), by, performance.now())) { e.preventDefault(); this.rolled = true; this.soon() }
+        return
+      }
       const t = e.target, down = e.deltaY
       if (field(e) && t === document.activeElement && t.scrollHeight > t.clientHeight + 1 && (down < 0 ? t.scrollTop > 0 : t.scrollTop < t.scrollHeight - t.clientHeight - 1)) return
       const by = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? el.clientHeight : 1, [x, y] = at(e)
@@ -155,6 +160,10 @@ export class View {
       if (!mine && this.on.key?.(name, { shift: e.shiftKey, mod, alt: e.altKey, repeat: e.repeat }) === true) e.preventDefault()
       this.atOnce(e.repeat)
     })
+    // A page may move something for as long as a key is down.
+    const up = name => { if (this.core.released?.(name)) this.soon() }
+    on(window, 'keyup', e => up(nameOf(e)))
+    on(window, 'blur', () => up(''))
     on(el, 'focusin', e => { const i = this.of(e.target); if (i) { this.core.edit(i.i); i.box.style.opacity = 1; this.soon() } })
     on(el, 'focusout', e => { const i = this.of(e.target); if (i) { this.core.edit(-1); this.soon() } })
     el.tabIndex = 0
