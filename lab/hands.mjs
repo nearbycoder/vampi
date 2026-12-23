@@ -14,7 +14,13 @@ export class Hands {
   }
   says(words, limit) { return this.until(async () => (await this.words()).includes(words), `the words “${words}”`, limit) }
   find(name, { role = 'button', last } = {}) { return this.until(async () => { const l = (await this.names()).filter(n => (role === null || n.role === role) && (name instanceof RegExp ? name.test(n.name) : n.name === name) && n.at[2] > 0 && n.at[3] > 0); return last ? l.at(-1) : l[0] }, `“${name}” to press`) }
-  async press(name, o) { const { at: [x, y, w, h] } = await this.find(name, o); await this.page.mouse.click(x + w / 2, y + h / 2); return this }
+  async press(name, o) {
+    let { at: [x, y, w, h] } = await this.find(name, o)
+    // What is below the edge is scrolled to, as a person does.
+    const { width, height } = this.page.viewportSize()
+    if (y + h > height - 12) { await this.page.mouse.move(Math.min(x + w / 2, width - 20), height / 2); await this.page.mouse.wheel(0, y + h - height + 60); await sleep(500); ({ at: [x, y, w, h] } = await this.find(name, o)) }
+    await this.page.mouse.click(x + w / 2, y + h / 2); return this
+  }
   async field(label) { return this.until(async () => { const l = await this.page.$$(`[aria-label="${label}"]`); for (const f of l) if (await f.evaluate(e => /INPUT|TEXTAREA/.test(e.tagName))) return f }, `a field “${label}”`) }
   async write(label, words) { const f = await this.field(label), b = await f.boundingBox(); await this.page.mouse.click(b.x + Math.min(b.width / 2, 60), b.y + b.height / 2); await this.page.keyboard.type(words) }
   go(address) { return this.page.evaluate(a => { location.hash = a }, address) }
