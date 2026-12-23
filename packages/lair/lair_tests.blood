@@ -1,0 +1,189 @@
+namespace lair
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+priv fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+/// What the server adds to the seeds once a person is chatting.
+priv const LIVE: str = r##"{
+  "agents": [{"id":"claude","name":"Claude Code","version":"2.1.0","status":"ready"},{"id":"codex","name":"Codex","version":"0.9.1","status":"ready"}],
+  "messages": [
+    {"id":"m1","chat":"c1","role":"user","text":"Add filters to the board"},
+    {"id":"m2","chat":"c1","role":"tool","text":"read_view board","status":"done"},
+    {"id":"m3","chat":"c1","role":"tool","text":"edit_view board","status":"running"},
+    {"id":"m4","chat":"c1","role":"agent","text":"I will put a search box above the columns."},
+    {"id":"m5","chat":"other","role":"agent","text":"From another chat"}
+  ],
+  "asks": [{"id":"a1","chat":"c1","title":"Let Claude edit the board?","status":"pending","options":[{"id":"yes","name":"Allow"},{"id":"no","name":"Do not allow"}]}]
+}"##
+
+/// Every seed as the crypt would return it, grouped by kind, plus the kinds in `live`.
+priv fn records(live: str) -> std.json.Value {
+    let kinds: Vec<str> = []
+    for s in seeds() { if !kinds.contains(s.kind) { kinds.push(s.kind.clone()) } }
+    let out = std.json.object()
+    for kind in kinds {
+        let rows: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for s in seeds() { if s.kind == kind { rows.push(crypt.set_field(json(s.body), "id", text(s.id))) } }
+        out.push(kind, std.json.Value.List { items: move rows })
+    }
+    match json(live) {
+        .Object { keys, values } => { for i in 0..keys.len() { out.push(keys.get(i), values.get(i)) } }
+        _ => {}
+    }
+    out.finish()
+}
+
+priv fn view(id: str) -> std.json.Value {
+    for s in seeds() { if s.kind == "views" && s.id == id { return json(s.body) } }
+    std.json.Value.Null
+}
+
+/// The whole screen a device would get: the shell with view `id` inside.
+priv fn screen(id: str, width: u64, state: str, chat: str) -> str needs { glamour.Records } {
+    let s = glamour.Scope.new()
+    s.bind("state", json(state))
+    s.bind("chat", json(chat))
+    s.bind("env", json(r##"{"name":"Castle"}"##))
+    s.bind("screen", json("{\"width\":$width,\"height\":800,\"narrow\":${if width < 640 { "true" } else { "false" }}}"))
+    let v = view(id)
+    s.bind("view", crypt.set_field(json("{\"title\":\"${glamour.str_at(v, "title")}\"}"), "id", text(id)))
+    glamour.resolve(mut s, glamour.at(view("shell"), "root"), glamour.at(v, "root")).encode()
+}
+
+priv const VIEWS: [str; 4] = ["home", "board", "todos", "chat"]
+priv const IDLE_CHAT: str = r##"{"id":"c1","agent":"claude","status":"idle"}"##
+priv const BUSY_CHAT: str = r##"{"id":"c1","agent":"claude","status":"running"}"##
+
+test "every seed has safe names, an object body and a place of its own" {
+    let seen: Set<str> = Set.new()
+    for s in seeds() {
+        assert crypt.is_name(s.kind) && crypt.is_name(s.id)
+        assert json(s.body).is_object()
+        assert seen.insert("${s.kind}/${s.id}")
+    }
+}
+
+test "glamour finds nothing wrong with any seed view" {
+    let views: u64 = 0
+    for s in seeds() {
+        if s.kind != "views" { continue }
+        views += 1
+        assert glamour.str_at(json(s.body), "title").len() > 0
+        for p in glamour.check(glamour.at(json(s.body), "root")) {
+            dbg("${s.id} ${p.path}: ${p.message}")
+            assert false
+        }
+    }
+    assert views == 5
+}
+
+test "every view resolves on phones and wide screens, with chat in reach" {
+    provide { glamour.Records.Fixed(records(LIVE)) } {
+        for id in VIEWS {
+            for width in [390u64, 1280] {
+                for chat in [IDLE_CHAT, BUSY_CHAT] {
+                    let out = screen(id, width, "{}", chat)
+                    assert !out.contains("@")
+                    // Only what the person typed may stay unfilled.
+                    assert !out.replace("{form.", "").contains("{chat.") && !out.contains("{c.") && !out.contains("{v.")
+                    assert out.contains(r##"{"go":"chat"}"##)
+                    assert out.contains(r##""name":"prompt""##) == (width > 640 || id == "chat")
+                }
+            }
+        }
+    }
+}
+
+test "views resolve on an empty database and before the first chat" {
+    provide { glamour.Records.Fixed(json("{}")) } {
+        for id in VIEWS { for width in [390u64, 1280] { assert screen(id, width, "{}", "{}").len() > 100 } }
+        assert screen("chat", 390, "{}", "{}").contains("No agent found")
+        assert screen("todos", 390, "{}", "{}").contains("Back to the coffin")
+    }
+}
+
+test "the chat shows its own messages, asks once, and offers Stop only while running" {
+    provide { glamour.Records.Fixed(records(LIVE)) } {
+        let idle = screen("chat", 390, "{}", IDLE_CHAT)
+        assert idle.contains("I will put a search box") && !idle.contains("From another chat")
+        assert idle.contains(r##"{"answer":"a1","option":"yes"}"##)
+        assert !idle.contains(r##"{"stop":true}"##) && !idle.contains(r##""mood":"feeding""##)
+        let busy = screen("chat", 390, "{}", BUSY_CHAT)
+        assert busy.contains(r##"{"stop":true}"##) && busy.contains(r##""mood":"feeding""##)
+        // On a wide screen the chat view replaces the side panel instead of doubling it.
+        assert screen("chat", 1280, "{}", IDLE_CHAT).split(r##""name":"prompt""##).len() == 2
+    }
+}
+
+test "a card moves only to neighbouring columns, and only the open column has a draft" {
+    provide { glamour.Records.Fixed(records("{}")) } {
+        let out = screen("board", 1280, r##"{"adding":"doing"}"##, IDLE_CHAT)
+        assert out.contains(r##"{"put":"cards/cape","fields":{"col":"todo"}}"##)
+        assert out.contains(r##"{"put":"cards/cape","fields":{"col":"done"}}"##)
+        assert !out.contains(r##"{"put":"cards/garlic","fields":{"col":"done"}}"##)
+        assert !out.contains(r##"{"put":"cards/invite","fields":{"col":"todo"}}"##)
+        assert out.split(r##""name":"card_title""##).len() == 2
+        assert out.contains(r##""owner":"{form.card_owner}","col":"doing","order":6"##)
+    }
+}
+
+test "the to-do list counts what is left" {
+    provide { glamour.Records.Fixed(records("{}")) } { assert screen("todos", 390, "{}", "{}").contains("3 left") }
+}
+
+test "a phone's menu lists every view and the tab bar stays short" {
+    provide { glamour.Records.Fixed(records("{}")) } {
+        let menu = screen("home", 390, r##"{"menu":"open"}"##, IDLE_CHAT)
+        assert menu.contains(r##"{"undo":true}"##) && menu.contains(r##"{"new_chat":true}"##)
+        assert !menu.contains(r##"{"go":"shell"}"##) && menu.contains("Untitled") == false
+    }
+}
+
+priv fn hex(b: u8) -> f64 { (if b >= 'a' { b - 'a' + 10 } else { b - '0' }).to_f64() }
+
+/// WCAG relative luminance of #rrggbb.
+priv fn luminance(color: str) -> f64 {
+    let part: [f64; 3] = [0.2126, 0.7152, 0.0722]
+    let total = 0.0
+    for i in 0..3u64 {
+        let c = (hex(color.byte(1 + i * 2)) * 16.0 + hex(color.byte(2 + i * 2))) / 255.0
+        total += part[i] * (if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) })
+    }
+    total
+}
+
+priv fn contrast(theme: std.json.Value, a: str, b: str) -> f64 {
+    let x = luminance(glamour.str_at(theme, a))
+    let y = luminance(glamour.str_at(theme, b))
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+test "the theme names every color in the guide and its text is easy to read" {
+    let theme = json(THEME)
+    for name in ["bg", "surface", "raised", "line", "text", "muted", "accent", "accent_text", "good", "warn", "bad"] {
+        assert glamour.str_at(theme, name).len() == 7
+    }
+    for back in ["bg", "surface", "raised"] {
+        for front in ["text", "muted", "accent", "good", "warn", "bad"] { assert contrast(theme, front, back) >= 4.5 }
+    }
+    assert contrast(theme, "accent_text", "accent") >= 4.5
+}
+
+test "every mood is a full grid of known inks" {
+    for mood in ["idle", "feeding", "asleep"] {
+        let art = rows(mood)
+        for row in art {
+            assert row.len() == SIZE
+            for x in 0..row.len() { assert row.byte(x) == '.' || ink(row.byte(x)).len() == 7 }
+        }
+        let painted: u64 = 0
+        for r in runs(mood) {
+            assert r.x + r.w <= SIZE && r.y < SIZE
+            painted += r.w
+        }
+        let solid: u64 = 0
+        for row in art { for x in 0..row.len() { if row.byte(x) != '.' { solid += 1 } } }
+        assert painted == solid
+    }
+}
