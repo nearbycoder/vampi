@@ -93,7 +93,8 @@ priv fn Sheet.fire_press(mut s: Sheet, i: u64, x: f32, y: f32) {
     let n = s.tree.nodes[i]
     if n.own is .Copy { s.say_text("copy", s.tree.text_of(n.act)); return }
     if n.own is .Open { s.say_text("open", s.tree.text_of(n.act)); return }
-    if n.own is .Cancel { s.drop_doubt(); return }
+    if n.own is .Cancel { s.close_own(); return }
+    if n.own is .Pick { s.press_pick(n.count); return }
     if n.own is .Help { put(mut s.says, "{\"help\":${n.count}}\n"); return }
     if n.on.press < 0 { return }
     let (b, by) = s.measure_of(i)
@@ -118,7 +119,7 @@ priv fn Sheet.fire_flag(mut s: Sheet, hook: i32, v: str) { if hook >= 0 { s.say_
 /// What a person typed in field `i`, and that they ended it with Enter.
 pub fn Sheet.typed(mut s: Sheet, i: u64, value: str) {
     if i >= s.tree.nodes.len() { return }
-    if s.tree.nodes[i].own is .Given { s.give_word(i, value) } else { s.fire_words(s.tree.nodes[i].on.change, value) }
+    if s.tree.nodes[i].own is .Given { s.give_word(i, value) } else if s.tree.nodes[i].own is .Pick { s.slide_pick(s.tree.nodes[i].count, value) } else { s.fire_words(s.tree.nodes[i].on.change, value) }
 }
 pub fn Sheet.entered(mut s: Sheet, i: u64, value: str) {
     if i >= s.tree.nodes.len() { return }
@@ -380,7 +381,7 @@ pub fn Sheet.release(mut s: Sheet, x: f32, y: f32, now: f64, real: bool) -> bool
     }
     if h.dragging { s.fire_drag(h.drag, "end") }
     else if h.beside != 0 {
-        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; if s.tree.nodes[i].own is .Cancel { s.drop_doubt() } else { s.fire_flag(hook, "") } }
+        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; if s.tree.nodes[i].own is .Cancel { s.close_own() } else { s.fire_flag(hook, "") } }
     }
     else if h.pan != 0 {
         // A finger that rested before it left the glass does not throw.
@@ -555,7 +556,9 @@ pub fn Sheet.stops(s: Sheet) -> Vec<u32> {
 pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) -> bool { s.key_as(name, shift, false, mod, real) }
 /// The same with the key that goes by words.
 pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, real: bool) -> bool {
+    if s.edit.key != 0 && !mod && name == "down" && s.find(s.edit.key) is .Some(i) && s.open_pick(i) { return true }
     if s.edit.key != 0 && s.edit_key(name, shift, far, mod) { return true }
+    if !mod && s.pick_key(name) { return true }
     if name == "tab" {
         let all = s.stops()
         if all.len() == 0 { return false }
@@ -571,7 +574,7 @@ pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, 
     }
     if name == "escape" {
         if s.forget_chosen() { return true }
-        if s.top_layer() is .Some(i) && s.tree.nodes[i].own is .Cancel { s.drop_doubt(); return true }
+        if s.top_layer() is .Some(i) && s.tree.nodes[i].own is .Cancel { s.close_own(); return true }
         if s.top_layer() is .Some(i) && s.tree.nodes[i].on.close >= 0 { let hook = s.tree.nodes[i].on.close; s.fire_flag(hook, ""); return true }
         if s.ring { s.ring = false; s.focus = 0; return true }
         return false
