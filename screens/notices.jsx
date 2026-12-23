@@ -61,7 +61,7 @@ export default function Notices() {
       <PageTrouble page="notices" />
       <Col w="fill" gap={8}>
         {notices.map(n => <Col key={n.id} w="fill" gap={4}><Text size="xs" color="muted">{ago(n.at_ms)}</Text><Notice notice={n} onClose={() => notices.remove(n.id)} /></Col>)}
-        {!notices.length && <Empty icon="bell" title="No notices">What Vampi says about changes shows here for a while.</Empty>}
+        {!notices.length && <Empty icon="bell" title="No notices">News of your changes shows here for a while.</Empty>}
       </Col>
     </Page>
   )

@@ -1,4 +1,4 @@
-import { bar } from 'kit/layout'
+import { bar, footRadius } from 'kit/layout'
 import { count, thousands } from 'kit/words'
 
 // Apps to start from: found by words or topic, shown as they are, opened to try, and kept as a page that is then one's own.
@@ -137,7 +137,7 @@ export function AppPanel({ app: a, onClose, onNext }) {
   useKey('left', () => onNext(-1)); useKey('right', () => onNext(1))
   return (
     <Layer dim place={phone ? 'bottom' : 'center'} onClose={onClose}>
-      <Scroll w={phone ? screen.width : wide} maxH={screen.height - (phone ? 40 : 32)} gap={20} pad={phone ? [20, 20, 28, 20] : 24} bg="surface" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" frost={28} enter="rise">
+      <Scroll w={phone ? screen.width : wide} maxH={screen.height - (phone ? 40 : 32)} gap={20} pad={phone ? [20, 20, 28, 20] : 24} bg="surface" border="line" borderW={s.line} radius={phone ? footRadius(s) : 'card'} shadow="pop" frost={28} enter="rise">
         <Row w="fill" gap={4}>
           <Col grow gap={2}><Text size="xl" font="title" weight={s.weights.title} lines={1}>{a.title}</Text><Text color="muted" lines={2}>{a.about}</Text></Col>
           {!phone && <><Button kind="quiet" icon="chevron-left" label="The one before" onPress={() => onNext(-1)} /><Button kind="quiet" icon="chevron-right" label="The next one" onPress={() => onNext(1)} /></>}
@@ -158,14 +158,23 @@ export function AppActions({ app: a, onClose }) {
   const [words, setWords] = useState('')
   const keep = more => { app.do('keep', { app: a.path, ...more }); onClose() }
   const phone = screen.narrow
+  const change = (
+    <Input grow={!phone} label="Keep it and change it" placeholder="Keep and change…" value={words} onChange={setWords} onEnter={() => words.trim() && keep({ ask: words.trim() })}
+      end={words.trim() ? <Icon name="arrow-up" size={16} color="accent" label="Keep and change" onPress={() => keep({ ask: words.trim() })} /> : null} />
+  )
+  const place = pages.length > 0 && <Select w={phone ? 'fill' : 168} value={null} placeholder="In place of" label="Put it in place of a page" options={pages.map(p => ({ value: p.id, label: p.title }))} onChange={id => keep({ instead: id })} />
+  // On a phone the choice and the words get a line each.
   return (
-    <Row w="fill" gap={8} wrap={phone}>
-      {a.kept ? <Button kind="primary" onPress={() => app.open(a.kept)}>Open your page</Button> : <Button kind="primary" onPress={() => keep()}>Keep as a page</Button>}
-      <Button onPress={() => app.open(a.path)}>Try it</Button>
-      {pages.length > 0 && <Select w={168} value={null} placeholder="In place of" label="Put it in place of a page" options={pages.map(p => ({ value: p.id, label: p.title }))} onChange={id => keep({ instead: id })} />}
-      <Input wide={phone} grow={!phone} label="Keep it and change it" placeholder="Keep it, and change…" value={words} onChange={setWords} onEnter={() => words.trim() && keep({ ask: words.trim() })}
-        end={words.trim() ? <Icon name="arrow-up" size={16} color="accent" label="Keep and change" onPress={() => keep({ ask: words.trim() })} /> : null} />
-    </Row>
+    <Col w="fill" gap={8}>
+      <Row w="fill" gap={8} wrap={phone}>
+        {a.kept ? <Button kind="primary" onPress={() => app.open(a.kept)}>Open your page</Button> : <Button kind="primary" onPress={() => keep()}>Keep as a page</Button>}
+        <Button onPress={() => app.open(a.path)}>Try it</Button>
+        {!phone && place}
+        {!phone && change}
+      </Row>
+      {phone && place}
+      {phone && change}
+    </Col>
   )
 }
 

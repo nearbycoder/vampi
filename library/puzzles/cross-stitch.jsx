@@ -41,8 +41,8 @@ function Hoop({ size, rows, cells, done, onStart, onSew }) {
         {cells[y * n + x] === 2 && !done && <Circle cx={side + (x + 0.5) * c} cy={side + (y + 0.5) * c} r={c * 0.09} fill="#b8a888" />}
       </Fragment>))}
       {Array.from({ length: n + 1 }, (_, k) => <Fragment key={k}><Line x1={side + k * c} x2={side + k * c} y1={side} y2={side + n * c} stroke="line" strokeW={k % 5 ? 0.7 : 2} /><Line y1={side + k * c} y2={side + k * c} x1={side} x2={side + n * c} stroke="line" strokeW={k % 5 ? 0.7 : 2} /></Fragment>)}
-      {across.map((l, y) => l.map((v, k) => <Label key={y + '-' + k} x={side - 9 - (l.length - 1 - k) * num * 1.2} y={side + (y + 0.5) * c} anchor="end" base="middle" size={num} weight={600} color={okRow(y) ? '#b3a284' : 'text'}>{v}</Label>))}
-      {down.map((l, x) => l.map((v, k) => <Label key={x + '|' + k} x={side + (x + 0.5) * c} y={side - 14 - (l.length - 1 - k) * num * 1.25} anchor="center" base="middle" size={num} weight={600} color={okCol(x) ? '#b3a284' : 'text'}>{v}</Label>))}
+      {across.map((l, y) => l.map((v, k) => <Label key={y + '-' + k} x={side - 9 - (l.length - 1 - k) * num * 1.2} y={side + (y + 0.5) * c} anchor="end" base="middle" size={num} weight={600} color={okRow(y) ? '#8f7d5f' : 'text'}>{v}</Label>))}
+      {down.map((l, x) => l.map((v, k) => <Label key={x + '|' + k} x={side + (x + 0.5) * c} y={side - 14 - (l.length - 1 - k) * num * 1.25} anchor="center" base="middle" size={num} weight={600} color={okCol(x) ? '#8f7d5f' : 'text'}>{v}</Label>))}
     </Draw>
   )
 }

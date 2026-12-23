@@ -6,40 +6,51 @@ export const samples = { './times': [{ n: 6, secs: 88 }, { n: 6, secs: 131 }, { 
 // 1 is a sun and 2 a moon. A line holds as many of each, never three alike together.
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 function fits(g, n, i, v) {
-  const x = i % n, y = Math.floor(i / n), at = (a, b) => a < 0 || b < 0 || a >= n || b >= n ? 0 : g[b * n + a]
-  for (const [a, b] of [[1, 0], [0, 1]]) { const p = at(x - a, y - b) === v, q = at(x + a, y + b) === v; if ((p && q) || (p && at(x - 2 * a, y - 2 * b) === v) || (q && at(x + 2 * a, y + 2 * b) === v)) return false }
-  let r = 0, c = 0
-  for (let k = 0; k < n; k++) { if (k !== x && g[y * n + k] === v) r++; if (k !== y && g[k * n + x] === v) c++ }
-  return r < n / 2 && c < n / 2
+  const x = i % n, y = (i - x) / n, m = n * n, p = x > 0 && g[i - 1] === v, q = x < n - 1 && g[i + 1] === v, a = i >= n && g[i - n] === v, b = i + n < m && g[i + n] === v
+  if ((p && (q || (x > 1 && g[i - 2] === v))) || (q && x < n - 2 && g[i + 2] === v) || (a && (b || (y > 1 && g[i - 2 * n] === v))) || (b && y < n - 2 && g[i + 2 * n] === v)) return false
+  let r = n / 2, c = r
+  for (let k = i - x, end = k + n; k < end; k++) if (g[k] === v && k !== i && --r === 0) return false
+  for (let k = x; k < m; k += n) if (g[k] === v && k !== i && --c === 0) return false
+  return true
 }
-// Fills what is forced, then tries; stops once it has counted `most` answers.
-function solve(g, n, most, order) {
-  const put = []
-  const undo = () => put.forEach(i => { g[i] = 0 })
-  let open = -1
-  for (let more = true; more;) {
-    more = false; open = -1
-    for (let i = 0; i < n * n; i++) {
-      if (g[i]) continue
-      const s = fits(g, n, i, 1), m = fits(g, n, i, 2)
-      if (!s && !m) { undo(); return 0 }
-      if (s !== m) { g[i] = s ? 1 : 2; put.push(i); more = true } else if (open < 0) open = i
+// For the search a line is two numbers whose bits are its suns and its moons: rows, then columns, first all suns.
+const ONES = Array(256).fill(0)
+for (let k = 1; k < 256; k++) ONES[k] = ONES[k >> 1] + (k & 1)
+const put = (l, n, i, v) => { const x = i % n, y = (i - x) / n, at = (v - 1) * 2 * n; l[at + y] |= 1 << x; l[at + n + x] |= 1 << y }
+// The places in a line where one more would be the third together or one too many.
+const bar = (a, n) => ONES[a] >= n / 2 ? 255 : (a << 1 & a << 2) | (a >> 1 & a >> 2) | (a << 1 & a >> 1)
+// Fills what is forced, then tries. Gives the lines of the first answer, or nothing.
+function solve(from, n, chance) {
+  const l = [...from], all = (1 << n) - 1
+  for (;;) {
+    let few = 9, open = -1
+    for (let more = true; more;) {
+      more = false; few = 9
+      for (let k = 0; k < 2 * n; k++) {
+        const s = l[k], m = l[k + 2 * n], free = all & ~(s | m)
+        if (ONES[s] > n / 2 || ONES[m] > n / 2 || (s & s << 1 & s << 2) || (m & m << 1 & m << 2)) return null
+        if (!free) continue
+        const moons = free & bar(s, n), suns = free & bar(m, n), must = moons | suns
+        if (moons & suns) return null
+        if (must) { more = true; for (let b = 0; b < n; b++) if (must >> b & 1) put(l, n, k < n ? k * n + b : b * n + k - n, moons >> b & 1 ? 2 : 1) }
+        else if (k < n && ONES[free] < few) { few = ONES[free]; open = k * n + ONES[(free & -free) - 1] }
+      }
     }
+    if (few === 9) return l
+    const v = chance ? 1 + chance(2) : 1, one = [...l]; put(one, n, open, v)
+    const found = solve(one, n, chance); if (found) return found
+    put(l, n, open, 3 - v)
   }
-  if (open < 0) { if (most === 1) return 1; undo(); return 1 }
-  let found = 0
-  for (const v of order ? [order(), 0] : [1, 2]) { const w = v || 3 - g.first; g.first = w; g[open] = w; const k = solve(g, n, most - found, order); if (k && most === 1) return 1; found += k; if (found >= most) break; g[open] = 0 }
-  g[open] = 0; undo()
-  return found
 }
 function deal(n, seed) {
-  let s = seed % 2147483646 + 1
-  const r = k => Math.floor((s = s * 16807 % 2147483647) / 2147483647 * k), full = Array(n * n).fill(0), order = full.map((_, i) => i)
-  // A few cells by chance, then the rest by search, gives a different sky each time.
-  for (let t = 0; ; t++) { full.fill(0); for (let k = 0; k < n; k++) { const i = r(n * n), v = 1 + r(2); if (!full[i] && fits(full, n, i, v)) full[i] = v } if (solve(full, n, 1)) break }
+  let s = seed % 2147483646 + 1, l = null
+  const r = k => Math.floor((s = s * 16807 % 2147483647) / 2147483647 * k), order = Array.from({ length: n * n }, (_, i) => i)
+  // A few squares by chance, then the rest by search, gives a different sky each time.
+  while (!l) { const g = Array(n * n).fill(0), few = Array(4 * n).fill(0); for (let k = 0; k < n; k++) { const i = r(n * n), v = 1 + r(2); if (!g[i] && fits(g, n, i, v)) { g[i] = v; put(few, n, i, v) } } l = solve(few, n, r) }
+  const given = order.map(i => l[Math.floor(i / n)] >> i % n & 1 ? 1 : 2)
   for (let i = order.length - 1; i > 0; i--) { const j = r(i + 1); [order[i], order[j]] = [order[j], order[i]] }
-  const given = Array.from(full)
-  for (const i of order) { const v = given[i]; given[i] = 0; if (solve([...given], n, 2) !== 1) given[i] = v }
+  // A square may go when the other sign in its place leads nowhere.
+  for (const i of order) { const v = given[i], x = i % n, y = (i - x) / n, at = (v - 1) * 2 * n; l[at + y] ^= 1 << x; l[at + n + x] ^= 1 << y; const other = [...l]; put(other, n, i, 3 - v); if (solve(other, n)) put(l, n, i, v); else given[i] = 0 }
   return { n, given, g: given, done: false }
 }
 const FIRST = deal(6, 2026)

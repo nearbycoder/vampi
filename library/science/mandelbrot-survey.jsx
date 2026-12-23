@@ -13,37 +13,40 @@ function height(cx, cy, most) {
   while (i < most && xx + yy < 256) { y = 2 * x * y + cy; x = xx - yy + cx; xx = x * x; yy = y * y; i++ }
   return i >= most ? most : i + 1 - Math.log2(Math.log2(xx + yy) / 2)
 }
-function survey(v, cols, rows) {
-  const most = Math.min(260, Math.round(50 + 38 * Math.log10(3.7 / v.wide))), d = v.wide / cols
-  const land = Array.from({ length: rows + 1 }, (_, j) => Array.from({ length: cols + 1 }, (_, i) => height(v.x + (i - cols / 2) * d, v.y - (j - rows / 2) * d, most)))
-  const dry = land.flat().filter(h => h < most).sort((a, b) => a - b), at = p => dry[Math.floor(p * (dry.length - 1))] ?? 1
-  const levels = [0.04, 0.12, 0.22, 0.33, 0.44, 0.55, 0.65, 0.74, 0.82, 0.89, 0.945].map(at)
-  return { land, levels, most }
+// The land on a grid of its own fineness, row by row.
+const plan = (v, cols, rows, u, levels) => ({ v, cols, rows, u, levels, most: Math.min(260, Math.round(50 + 38 * Math.log10(3.7 / v.wide))), land: [] })
+const row = p => { const { v, cols, rows, most, land } = p, d = v.wide / cols, y = v.y - (land.length - rows / 2) * d, x = v.x - cols / 2 * d, out = []; let sum = 0; for (let i = 0; i <= cols; i++) { const h = height(x + i * d, y, most); out.push(h); sum += h } land.push(out); return sum }
+const levelsOf = p => { const dry = p.land.flat().filter(h => h < p.most).sort((a, b) => a - b); return [0.04, 0.12, 0.22, 0.33, 0.44, 0.55, 0.65, 0.74, 0.82, 0.89, 0.945].map(q => dry[Math.floor(q * (dry.length - 1))] ?? 1) }
+// Where the land crosses each height, one short line for every square of the grid, and the shore; then the water and the high land, row by row.
+function trace({ land, levels, most, u }) {
+  const all = [...levels, most - 0.5], lines = all.map(() => []), at = (x, y) => `${(x * u).toFixed(1)} ${(y * u).toFixed(1)}`
+  for (let j = 0; j + 1 < land.length; j++) { const up = land[j], down = land[j + 1]
+    for (let i = 0; i + 1 < up.length; i++) {
+      const a = up[i], b = up[i + 1], c = down[i + 1], e = down[i], low = Math.min(a, b, c, e), high = Math.max(a, b, c, e)
+      if (low === high) continue
+      for (let k = 0; k < all.length; k++) { const z = all[k]; if (z < low) continue; if (z >= high) break
+        const p = []
+        if (a > z !== b > z) p.push(at(i + (z - a) / (b - a), j))
+        if (b > z !== c > z) p.push(at(i + 1, j + (z - b) / (c - b)))
+        if (e > z !== c > z) p.push(at(i + (z - e) / (c - e), j + 1))
+        if (a > z !== e > z) p.push(at(i, j + (z - a) / (e - a)))
+        for (let m = 0; m + 1 < p.length; m += 2) lines[k].push(`M${p[m]}L${p[m + 1]}`)
+      } } }
+  const flat = test => land.map((l, j) => { let d = ''; for (let i = 0; i < l.length; i++) if (test(l[i])) { const from = i; while (i + 1 < l.length && test(l[i + 1])) i++; d += `M${at(from - 0.5, j - 0.5)}h${((i - from + 1) * u + 0.4).toFixed(1)}v${(u + 0.4).toFixed(1)}h${(-(i - from + 1) * u - 0.4).toFixed(1)}Z` } return d }).join('') || 'M0 0'
+  const ink = lines.map(l => l.join('') || 'M0 0'), hill = levels[6]
+  return { water: flat(h => h >= most), shade: flat(h => h > hill && h < most), lines: ink.slice(0, -1), shore: ink.at(-1), levels }
 }
-// Where the land crosses a height, one short line for every square of the grid.
-function contour(land, z, u) {
-  let d = ''
-  for (let j = 0; j + 1 < land.length; j++) for (let i = 0; i + 1 < land[0].length; i++) {
-    const a = land[j][i], b = land[j][i + 1], c = land[j + 1][i + 1], e = land[j + 1][i], k = (a > z) + (b > z) * 2 + (c > z) * 4 + (e > z) * 8
-    if (!k || k === 15) continue
-    const t = (p, q) => (z - p) / (q - p), pts = []
-    if ((a > z) !== (b > z)) pts.push([i + t(a, b), j])
-    if ((b > z) !== (c > z)) pts.push([i + 1, j + t(b, c)])
-    if ((e > z) !== (c > z)) pts.push([i + t(e, c), j + 1])
-    if ((a > z) !== (e > z)) pts.push([i, j + t(a, e)])
-    for (let m = 0; m + 1 < pts.length; m += 2) d += `M${(pts[m][0] * u).toFixed(1)} ${(pts[m][1] * u).toFixed(1)}L${(pts[m + 1][0] * u).toFixed(1)} ${(pts[m + 1][1] * u).toFixed(1)}`
-  }
-  return d || 'M0 0'
-}
-const flat = (land, test, u) => land.map((row, j) => { let d = ''; for (let i = 0; i < row.length; i++) if (test(row[i])) { const from = i; while (i + 1 < row.length && test(row[i + 1])) i++; d += `M${((from - 0.5) * u).toFixed(1)} ${((j - 0.5) * u).toFixed(1)}h${((i - from + 1) * u + 0.4).toFixed(1)}v${(u + 0.4).toFixed(1)}h${(-(i - from + 1) * u - 0.4).toFixed(1)}Z` } return d }).join('') || 'M0 0'
+// A deep place takes millions of steps, so a sketch comes at once and the fine map a moment later.
+const sketch = (v, cols, rows, cell) => { const k = v.wide > 1 ? 2 : 5, p = plan(v, Math.round(cols / k), Math.ceil(rows / k), cell * cols / Math.round(cols / k)); while (p.land.length <= p.rows) row(p); p.levels = levelsOf(p); return { map: trace(p), next: plan(v, cols, rows, cell, p.levels) } }
+const refine = w => { const p = w.next; if (p.land.length > p.rows) { w.map = trace(p); w.next = null } else for (let sum = 0; sum < 60000 && p.land.length <= p.rows;) sum += row(p) + p.cols }
 
 export default function MandelbrotSurvey() {
   const places = useRecords('./places')
   const [v, setV] = useSaved('view', whole())
   const [name, setName] = useState('')
   const n = screen.narrow, cols = n ? 78 : 150, high = n ? 480 : screen.height, cell = screen.width / cols, rows = Math.ceil(high / cell)
-  const s = useMemo(() => survey(v, cols, rows), [v.x, v.y, v.wide, screen.width, high])
-  const map = useMemo(() => { const u = cell; return { u, water: flat(s.land, h => h >= s.most, u), shade: flat(s.land, h => h > s.levels[6] && h < s.most, u), lines: s.levels.map(z => contour(s.land, z, u)), shore: contour(s.land, s.most - 0.5, u) } }, [s])
+  const work = useMemo(() => sketch(v, cols, rows, cell), [v.x, v.y, v.wide, screen.width, high]), { map, next } = work, [, setTurn] = useState(0)
+  useInterval(() => { refine(work); setTurn(t => t + 1) }, next ? 16 : null)
   const go = e => { const k = v.wide / cols / cell; setV({ x: v.x + (e.x - cols * cell / 2) * k, y: v.y - (e.y - rows * cell / 2) * k, wide: Math.max(2e-9, v.wide / 3) }) }
   const keep = () => { if (name.trim()) places.add({ name: name.trim(), ...v }); setName('') }
   const zoom = 3.7 / v.wide, digits = Math.min(12, Math.max(3, Math.ceil(-Math.log10(v.wide)) + 3))
@@ -59,7 +62,7 @@ export default function MandelbrotSurvey() {
         <Row w="fill" align="start"><Col grow gap={2}><Text size="title" font="title" weight={600} leading={1}>Sheet {zoom < 1000 ? zoom.toFixed(zoom < 10 ? 1 : 0) : `${Math.round(zoom / 1000).toLocaleString('en-US')} 000`} : 1</Text><Text color="muted">Press the map to go three times closer</Text></Col></Row>
         <Col w="fill" gap={2} pad={[0, 10]} border="line" borders="tb">
           <Row w="fill"><Text grow color="muted">Real</Text><Text mono size="sm">{v.x.toFixed(digits)}</Text></Row><Row w="fill"><Text grow color="muted">Imaginary</Text><Text mono size="sm">{v.y.toFixed(digits)}</Text></Row>
-          <Row w="fill"><Text grow color="muted">Contours</Text><Text>{Math.round(s.levels[0])} to {Math.round(s.levels.at(-1))} steps</Text></Row>
+          <Row w="fill"><Text grow color="muted">Contours</Text><Text>{Math.round(map.levels[0])} to {Math.round(map.levels.at(-1))} steps</Text></Row>
         </Col>
         <Row gap={8}><Button icon="minus" off={v.wide >= 3.7} onPress={() => setV(v.wide * 3 >= 3.7 ? whole() : { ...v, wide: v.wide * 3 })}>Further</Button><Button kind="outline" onPress={() => setV(whole())}>Whole coast</Button></Row>
         <Col w="fill" gap={0}>

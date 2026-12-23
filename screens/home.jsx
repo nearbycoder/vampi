@@ -33,10 +33,10 @@ export const samples = {
 // ---- asking
 
 const IDEAS = [
-  ['git-pull-request', 'My open pull requests, live', 'Build a live page of my open pull requests: title, repository, review state and checks, with the ones that wait on me first.'],
+  ['git-pull-request', 'My open pull requests', 'Build a live page of my open pull requests: title, repository, review state and checks, with the ones that wait on me first.'],
   ['calendar', 'A calendar for a launch', 'Make a launch calendar: dated milestones grouped by week, each with an owner and a status, and a form to add one.'],
-  ['chart', 'A page for weekly numbers', 'Make a weekly metrics page. I enter sign-ups, active users and revenue once a week, and it charts each of them over time.'],
-  ['receipt', 'Invoices, with what is late', 'Make a page for invoices: client, amount, due date and state, with what is late on top and a total of what is owed.'],
+  ['chart', 'Weekly numbers', 'Make a weekly metrics page. I enter sign-ups, active users and revenue once a week, and it charts each of them over time.'],
+  ['receipt', 'Invoices that are late', 'Make a page for invoices: client, amount, due date and state, with what is late on top and a total of what is owed.'],
 ]
 
 export function AskBox({ words, onChange, onSend }) {
@@ -52,9 +52,9 @@ export function AskBox({ words, onChange, onSend }) {
   )
 }
 
-export function Ideas({ onPick }) {
+export function Ideas({ onPick, w }) {
   return (
-    <Grid minCol={230} gap={8}>
+    <Grid w="fill" cols={w >= 860 ? 4 : w >= 440 ? 2 : 1} gap={8}>
       {IDEAS.map(([icon, title, words]) => (
         <Row key={title} h={42} gap={10} pad={[14, 0]} radius="control" border="line" borderW={useStyle().line} hover={{ bg: 'raised' }} label={title} onPress={() => onPick(words)}>
           <Icon name={icon} size={16} color="muted" /><Text size="sm" lines={1}>{title}</Text>
@@ -159,6 +159,9 @@ export function FromLibrary({ w }) {
   )
 }
 
+// What stands on Home before there are pages: things to ask for, and apps to take. `onPick` gets the words.
+export function Start({ onPick, w }) { return <Col w="fill" gap={screen.narrow ? 28 : 40}>{onPick && <Ideas onPick={onPick} w={w} />}<FromLibrary w={w} /></Col> }
+
 // What Home knows and does, for a style that draws one of its own.
 export function useHome() {
   const pages = useRecords('pages', { sort: '-opened_ms' }).filter(p => !p.ships && !p.hidden), all = useRecords('chats', { sort: '-at_ms' }), open = all.filter(c => !c.archived)
@@ -184,9 +187,9 @@ export default function Home() {
         <Col w="fill" gap={phone ? 14 : 18}>
           <Text size={phone ? 24 : 'title'} font="title" weight={s.weights.title} leading={1.15}>What do you want to make?</Text>
           {able ? <AskBox words={words} onChange={setWords} onSend={send} /> : <SetUp agents={agents} />}
-          {able && pages.length < 3 && <Ideas onPick={setWords} />}
+          {able && pages.length < 3 && <Ideas onPick={setWords} w={w} />}
         </Col>
-        {split ? (
+        {split ? (pages.length > 0 || now_ || recent) && (
           <Row w="fill" gap={48} align="start">
             <Col w={left}>{pages.length > 0 && <RecentPages pages={pages} w={left} />}</Col>
             <Col w={side} gap={36}>{now_}{recent}</Col>

@@ -39,9 +39,9 @@ export default function Globe() {
           <Path d={near.join('')} stroke="text" strokeW={r / 74} />
         {CITY.map(k => { const [x, y, z] = see(vec(k.la, k.lo)); return z > .1 && !stops.some(s => s.name === k.name) && <Circle key={k.name} cx={x} cy={y} r={4} fill="surface" stroke="accent" strokeW={1.5} /> })}
         {path.map((d, i) => !!d && <Path key={i} d={d} stroke="accent" strokeW={3.5} />)}
-        {stops.map(s => { const [x, y, z] = see(vec(s.la, s.lo)), wide = s.name.length * 8 + 14, left = x + 11 + wide > D ? x - 11 - wide : x + 11; return z > 0 && <Fragment key={s.id}><Circle cx={x} cy={y} r={6} fill="accent" />
+        {stops.map(s => { const [x, y, z] = see(vec(s.la, s.lo)), wide = s.name.length * 9.6 + 12, left = Math.max(0, x + 11 + wide > D ? x - 11 - wide : x + 11); return z > 0 && <Fragment key={s.id}><Circle cx={x} cy={y} r={6} fill="accent" />
           <Rect x={left} y={y - 12} w={wide} h={24} fill="text" />
-            <Label x={left + 7} y={y + 5} size={14} weight={600} color="bg">{s.name}</Label></Fragment> })}
+            <Label x={left + wide / 2} y={y + 5} anchor="center" size={14} weight={600} color="bg">{s.name}</Label></Fragment> })}
       </Draw>
       <Col w={small ? 'fill' : 350} gap={24} pad={small ? 10 : 0}>
         <Col gap={2}><Text size={small ? 60 : 68} weight={600} leading={0.95} track={-3}>{big(km)}</Text>

@@ -1,6 +1,6 @@
 // Night behind glass: deep fields of colour far off, thin lit edges, and a bar of light at the foot that holds every place.
-import { useHome, SetUp, NowRow } from 'screens/home'
-import { usePlaces, ChatState } from 'screens/shell'
+import { useHome, SetUp, Start, NowRow } from 'screens/home'
+import { usePlaces, useCommands, ChatState } from 'screens/shell'
 import { Cover } from 'screens/library'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -20,6 +20,8 @@ export const style = {
   radius: { control: 13, card: 22, pill: 99 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: 'line', pad: 20, shadow: null }, line: 1,
   shadow: { card: null, pop: { y: 24, blur: 70, color: '#000000b0' } }, chart: ['#7df0dc', '#a58bff', '#ff8fb4', '#ffd27d', '#6fb8ff', '#8af0b0'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const PANE = { from: '#ffffff1f', via: '#ffffff0b', to: '#ffffff12', angle: 135 }, EDGE = '#ffffff38', GLOW = { from: '#7df0dc', to: '#a58bff', angle: 100 }, WHITE = '#f4f6ff'
 // A field of colour with no edge: thin rings of light on top of one another, most of them near the middle.
 const rings = (x, y, r, color) => Array.from({ length: 26 }, (_, i) => <Circle key={color + i} cx={x} cy={y} r={r * (0.06 + 0.94 * Math.pow((26 - i) / 26, 1.35))} fill={color} opacity={0.032} />)
@@ -52,9 +54,10 @@ export function SettingGroup({ title, about, action, children, plain }) {
 // ---- the frame: one pane over the fields, and a bar of light with every place in it
 
 function Light({ icon, title, on, mark, name, onPress }) {
-  return <Row h={42} minW={42} gap={9} justify="center" pad={[on || name ? 14 : 0, 0]} radius={99} bg={on ? '#ffffff26' : undefined} border={on ? '#ffffff55' : '#ffffff00'} hover={{ bg: '#ffffff1f' }} motion="spring" label={title} tip={title} onPress={onPress}><Stack w={20} h={20} align="center" justify="center"><Icon name={icon} size={18} color={on ? '#7df0dc' : WHITE} />{mark && <Col x={15} y={-2} w={8} h={8} radius={4} bg={mark} shadow={{ y: 0, blur: 8, color: mark }} />}</Stack>{(on || name) && <Text size={14} weight={500} lines={1} color={WHITE}>{title}</Text>}</Row>
+  return <Row h={42} minW={42} gap={9} justify="center" pad={[on || name ? 14 : 0, 0]} radius={99} bg={on ? '#ffffff26' : undefined} border={on ? '#ffffff55' : '#ffffff00'} hover={{ bg: '#ffffff1f' }} motion="spring" label={title} tip={title} onPress={onPress}><Stack w={20} h={20} align="center" justify="center"><Icon name={icon} size={18} color={on ? '#7df0dc' : WHITE} />{mark && <Col x={15} y={-2} w={8} h={8} radius={4} bg={mark} shadow={{ y: 0, blur: 8, color: mark }} />}</Stack>{(on || name) && <Text size={up(14)} weight={500} lines={1} color={WHITE}>{title}</Text>}</Row>
 }
 export function WideFrame({ frame }) {
+  useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - 28 - (dock ? dock + 12 : 0), foot = 72
   // Names stand beside the signs while there is room for all of them.
   const named = !frame.slim && 760 + pages.reduce((n, p) => n + p.title.length * 8 + 60, 0) < W, place = (id, icon, title, mark) => <Light key={id} icon={icon} title={title} on={frame.at === id} mark={mark} name={named} onPress={() => frame.go(id, {})} />, bar = <Col w={1} h={24} bg="#ffffff40" />
@@ -65,8 +68,8 @@ export function WideFrame({ frame }) {
         <Row w="fill" h={H - 14 - foot} gap={12} align="stretch">
           <Col w={w} h="fill" gap={0} radius={24} bg={PANE} border={EDGE} frost={40}>
             <Row w="fill" h={52} gap={6} pad={[10, 0]}>
-              <Stack w="hug"><Row h={36} gap={9} pad={[12, 0]} radius={99} hover={{ bg: '#ffffff1f' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={16} /><Text size={15} weight={600} lines={1} color={WHITE}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>{bar}
-              <Stack w="hug"><Row h={36} gap={7} pad={[12, 0]} radius={99} hover={{ bg: '#ffffff1f' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={15} lines={1} color={WHITE}>{frame.title}</Text><Icon name="chevron-down" size={13} color={WHITE} /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
+              <Stack w="hug"><Row h={36} gap={9} pad={[12, 0]} radius={99} hover={{ bg: '#ffffff1f' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={16} /><Text size="md" weight={600} lines={1} color={WHITE}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>{bar}
+              <Stack w="hug"><Row h={36} gap={7} pad={[12, 0]} radius={99} hover={{ bg: '#ffffff1f' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size="md" lines={1} color={WHITE}>{frame.title}</Text><Icon name="chevron-down" size={13} color={WHITE} /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
               <Space />{busy && <Spinner size={15} color="accent" />}{asks > 0 && <Button size="sm" bg="surface" border="warn" color="warn" onPress={() => frame.go('questions')}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Button>}<Button kind="quiet" size="sm" icon="edit" color={WHITE} bg={frame.bar ? '#ffffff26' : undefined} tip="Change this page (mod+e)" onPress={() => frame.setBar(!frame.bar)}>Change</Button>{frame.at !== 'chat' && <Button kind="quiet" size="sm" icon="chat" color={WHITE} bg={frame.docked ? '#ffffff26' : undefined} label={frame.docked ? 'Hide the chat' : 'Show the chat'} tip="Chat beside the page (mod+j)" onPress={frame.toggleChat} />}
             </Row>
             <OfflineBar /><PageTrouble page={frame.at} /><Outlet w={w - 2} h="fill" radius={[18, 18, 23, 23]} /><TryBar />{frame.bar && <Col w="fill" pad={[0, 8, 8, 8]}><PageBar frame={frame} onClose={() => frame.setBar(false)} /></Col>}
@@ -79,7 +82,7 @@ export function WideFrame({ frame }) {
   )
 }
 export function PhoneTop({ frame }) { return <Row w="fill" h={56} gap={4} pad={[0, 4, 0, 18]} bg="bg"><Stack grow><Row h={50} gap={8} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Text size={21} weight={500} lines={1}>{frame.title}</Text><Icon name="chevron-down" size={14} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack><Stack w={48} h={48} align="center" justify="center" label="Search" onPress={() => frame.setOver('search')}><Icon name="search" size={20} color="accent" /></Stack></Row> }
-const Spot = ({ icon, title, on, mark, onPress }) => <Col grow h={50} gap={3} align="center" justify="center" radius={25} bg={on ? '#ffffff26' : undefined} border={on ? '#ffffff55' : '#ffffff00'} label={title} onPress={onPress}><Stack w={26} h={20} align="center"><Icon name={icon} size={19} color={on ? '#7df0dc' : WHITE} />{mark && <Col x={21} y={-1} w={8} h={8} radius={4} bg={mark} />}</Stack><Text size={12} weight={500} lines={1} color={WHITE}>{title}</Text></Col>
+const Spot = ({ icon, title, on, mark, onPress }) => <Col grow h={50} gap={3} align="center" justify="center" radius={25} bg={on ? '#ffffff26' : undefined} border={on ? '#ffffff55' : '#ffffff00'} label={title} onPress={onPress}><Stack w={26} h={20} align="center"><Icon name={icon} size={19} color={on ? '#7df0dc' : WHITE} />{mark && <Col x={21} y={-1} w={8} h={8} radius={4} bg={mark} />}</Stack><Text size="xs" weight={500} lines={1} color={WHITE}>{title}</Text></Col>
 export function PhoneTabs({ frame }) {
   const { waits, busy } = usePlaces(), at = frame.browse ? 'browse' : frame.at, w = screen.width
   return <Stack w="fill" h={82} bg="#07101a" clip><Draw x={0} y={0} w={w} h={82}>{rings(w * 0.15, 90, 210, '#6a35ff')}{rings(w * 0.9, 90, 200, '#0fa3b8')}</Draw><Row x={12} y={8} w={w - 24} h={60} gap={2} pad={[7, 0]} radius={99} bg={PANE} border={EDGE} frost={30}><Spot icon="home" title="Home" on={at === 'home'} onPress={() => frame.go('home')} /><Spot icon="layers" title="Pages" on={at === 'browse'} onPress={() => frame.setBrowse(!frame.browse)} /><Spot icon="edit" title="Change" onPress={() => { frame.setBrowse(false); frame.setBar(true) }} /><Spot icon="chat" title={waits ? 'Needs you' : busy ? 'Working' : 'Chat'} on={at === 'chat'} mark={waits ? '#ffd27d' : busy ? '#7df0dc' : null} onPress={() => frame.go('chat', {})} /></Row></Stack>
@@ -88,7 +91,7 @@ export function BrowseTile({ icon, title, onPress }) { return <Card pad={[16, 17
 
 // ---- home: light first, then what is there
 
-const Pane = ({ p, w, h, big, onPress }) => <Stack w={w} h={h} radius={22} border={EDGE} clip label={`Open ${p.title}`} hover={{ border: '#7df0dc' }} onPress={onPress}><Preview page={p.path ?? ''} w={w} h={h - 58} view={big ? [1100, Math.round(1100 * (h - 58) / w)] : [Math.round(560 * w / (h - 58)), 560]} label={p.title}><Cover look={p.look} name={p.title} w={w} h={h - 58} /></Preview><Col x={0} y={h - 58} w={w} h={58} justify="center" pad={[16, 0]} gap={0} bg="#0c0e24"><Text size={big ? 19 : 15} weight={500} lines={1} color={WHITE}>{p.title}</Text><Text size={12} lines={1} color="#c3c8e6">{big ? p.about ?? '' : ago(p.opened_ms)}</Text></Col></Stack>
+const Pane = ({ p, w, h, big, onPress }) => <Stack w={w} h={h} radius={22} border={EDGE} clip label={`Open ${p.title}`} hover={{ border: '#7df0dc' }} onPress={onPress}><Preview page={p.path ?? ''} w={w} h={h - 58} view={big ? [1100, Math.round(1100 * (h - 58) / w)] : [Math.round(560 * w / (h - 58)), 560]} label={p.title}><Cover look={p.look} name={p.title} w={w} h={h - 58} /></Preview><Col x={0} y={h - 58} w={w} h={58} justify="center" pad={[16, 0]} gap={0} bg="#0c0e24"><Text size={up(big ? 19 : 15)} weight={500} lines={1} color={WHITE}>{p.title}</Text><Text size="xs" lines={1} color="#c3c8e6">{big ? p.about ?? '' : ago(p.opened_ms)}</Text></Col></Stack>
 export function Home() {
   const { pages, chats, working, asks, trouble, agents, able, words, setWords, send } = useHome(), phone = screen.narrow, pad = phone ? 16 : 44, w = Math.min(1120, screen.width - pad * 2), gap = phone ? 12 : 16, split = w > 820, left = split ? Math.round((w - gap) * 0.5) : w, small = Math.floor(((split ? w - left - gap : w) - gap) / 2), high = phone ? 150 : 172, [first, ...rest] = pages, more = [...working, ...chats].slice(0, 5)
   return (
@@ -96,6 +99,7 @@ export function Home() {
       <Col w="fill" align="center" pad={[phone ? 34 : 64, pad, 64, pad]}><Col w={w} gap={phone ? 30 : 44}>
         <Col w="fill" align="center" gap={phone ? 20 : 28}><Text align="center" size={phone ? 38 : 62} weight={300} leading={1.02} track={phone ? -1 : -2.4} color={WHITE}>What do you want to make?</Text>
           {able ? <Col w="fill" maxW={740} pad={1.5} radius={30} bg={GLOW} shadow={{ y: 0, blur: 50, color: '#7df0dc4d' }}><Row w="fill" gap={10} pad={[12, 10, 10, 24]} radius={29} align="end" bg="#0b0d20"><Col grow pad={[0, 8]}><Entry w="fill" lines={2} focus={!phone} color={WHITE} size={phone ? 17 : 19} label="Ask for anything" placeholder="A page, a change to one, a question, or something to do" value={words} onChange={setWords} onEnter={send} /></Col><Stack w={50} h={50} radius={25} align="center" justify="center" bg={words.trim() ? '#7df0dc' : '#262846'} label="Ask" onPress={send}><Icon name="arrow-up" size={21} color={words.trim() ? '#04201c' : WHITE} /></Stack></Row></Col> : <SetUp agents={agents} />}</Col>
+        {!pages.length && <Start onPick={able && setWords} w={w} />}
         {first && <Row w="fill" gap={gap} align="start" wrap><Pane p={first} w={left} h={phone ? 210 : high * 2 + gap} big onPress={() => app.open(first.id)} /><Row w={split ? w - left - gap : w} gap={gap} wrap>{rest.slice(0, 4).map(p => <Pane key={p.id} p={p} w={small} h={high} onPress={() => app.open(p.id)} />)}</Row>{split && rest.slice(4, 8).map(p => <Pane key={p.id} p={p} w={Math.floor((w - gap * 3) / 4)} h={high} onPress={() => app.open(p.id)} />)}</Row>}
         <Row w="fill" gap={36} align="start" wrap={!split}>
           {(asks.length > 0 || trouble.length > 0) && <Col grow minW={280}><Section title="Waits for you" action={asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length}`}</Button>}>{asks[0] && <Card border="warn/70"><Question ask={asks[0]} /></Card>}{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Section></Col>}

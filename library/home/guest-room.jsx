@@ -36,7 +36,7 @@ export default function GuestRoom() {
               {stays.flatMap(s => Array.from({ length: rows }, (_, r) => {
                 const a = Math.max(num(s.from), start + r * 7), b = Math.min(end(s), start + r * 7 + 7); if (b < a || (b === a && b !== end(s)) || a >= start + r * 7 + 7) return null
                 const x1 = (a - start - r * 7 + (a === num(s.from) ? 0.5 : 0)) * c, x2 = Math.min(w, (b - start - r * 7 + (b === end(s) ? 0.38 : 0)) * c), top = r * CH + CH - (screen.narrow ? 28 : 44), high = screen.narrow ? 22 : 34
-                return x2 > x1 && <Fragment key={s.id + r}><Rect x={x1} y={top} w={x2 - x1} h={high} r={3} fill={TONES[s.tone]} opacity={end(s) <= t ? 0.45 : 1} />{x2 - x1 > 60 && <Label x={x1 + 10} y={top + high / 2} base="middle" size={screen.narrow ? 12 : 15} weight={500} color="#fff8f2">{s.who.slice(0, Math.floor((x2 - x1) / 9))}</Label>}</Fragment>
+                return x2 > x1 && <Fragment key={s.id + r}><Rect x={x1} y={top} w={x2 - x1} h={high} r={3} fill={TONES[s.tone]} opacity={end(s) <= t ? 0.45 : 1} />{x2 - x1 > 60 && <Label x={x1 + 10} y={top + high / 2} base="middle" size={screen.narrow ? 12 : 15} weight={500} color={end(s) <= t ? 'text' : '#fff8f2'}>{s.who.slice(0, Math.floor((x2 - x1) / 9))}</Label>}</Fragment>
               }))}
             </>
           )

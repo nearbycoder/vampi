@@ -49,11 +49,14 @@ export function useFrame() {
   const [bar, setBar] = useState(false)
   const [menu, setMenu] = useState('')
   const [browse, setBrowse] = useState(false)
+  const here = useRecord('session', 'this'), broken = useRecord('pages', idOf(app.page.id))?.broken
   const phone = screen.narrow, roomy = screen.width >= 1100, at = idOf(app.page.id)
   const alone = at === 'chat'
   const go = (id, params) => { setBrowse(false); setOver(''); setMenu(''); app.open(id, params) }
   return {
     phone, roomy, at, bar, menu, over, chat, browse,
+    // How high the page is: `h`, or what is left while a line about the page or the server stands over it, or the page bar under it.
+    room: h => (bar || broken || here?.trying || (here && !['online', 'connecting'].includes(here.link)) ? 'fill' : h),
     // The chat has its own list beside it when there is room, so the sidebar leaves it out then.
     listed: alone && screen.width - 244 >= 1000,
     title: app.page.title || 'Untitled', slim: side === 'slim' || (!side && screen.width < 900), docked: dock && !alone && !phone,
@@ -66,6 +69,14 @@ export function useFrame() {
     toggleChat: () => (phone || alone ? go(alone ? 'home' : 'chat', {}) : setDock(!dock)),
     select: () => { setBar(true); app.do('pick', { on: !app.picking }) },
   }
+}
+
+// What this frame does besides: `[{ id, title, icon, keys, also, run }]`, each found by searching, listed under `?` and done by its key.
+// One with the `id` of a common command (`screens/search`) says what is different about it; without a title it takes it away.
+export function useCommands(frame, list) {
+  frame.own = list
+  const keyed = list.filter(c => c.keys)
+  useKey(keyed.map(c => c.keys), k => { const { run } = keyed.find(c => c.keys === k) ?? {}; run?.() })
 }
 
 // Where there is to go, and what waits, for frames that are not this one.
@@ -93,7 +104,7 @@ export default function Shell() {
       {frame.phone ? <PhoneFrame frame={frame} /> : <WideFrame frame={frame} />}
       <NoticeStack frame={frame} />
       {frame.over === 'search' && <SearchLayer frame={frame} onClose={() => frame.setOver('')} />}
-      {frame.over === 'keys' && <ShortcutsLayer onClose={() => frame.setOver('')} />}
+      {frame.over === 'keys' && <ShortcutsLayer frame={frame} onClose={() => frame.setOver('')} />}
     </Stack>
   )
 }
@@ -224,6 +235,9 @@ export function SidebarSection({ title, action, children }) {
   )
 }
 
+// In place of rows, and as high as one.
+export function SidebarNote({ children }) { return <Row w="fill" minH={30} pad={[8, 0]}><Text size="sm" lines={1} color="muted">{children}</Text></Row> }
+
 const FEW = 9
 export function SidebarPages({ frame }) {
   const pages = useRecords('pages', { sort: 'order' }).filter(p => !p.hidden && !p.ships)
@@ -233,7 +247,7 @@ export function SidebarPages({ frame }) {
     <SidebarSection title="Pages" action={<Button kind="quiet" size="sm" h={24} minW={28} icon="plus" label="New page" tip="New page" onPress={() => frame.go('home')} />}>
       {shown.map(p => <SidebarRow key={p.id} icon={p.icon ?? 'file'} title={p.title} on={frame.at === p.id} end={p.broken && <Dot tone="bad" label="Cannot be drawn" />} onPress={() => frame.go(p.id)} />)}
       {pages.length > FEW && <SidebarRow title={all ? 'Show fewer' : `Show all ${pages.length}`} tone="muted" onPress={() => setAll(!all)} />}
-      {pages.length === 0 && <Text size="sm" color="muted">Pages you make or keep stand here.</Text>}
+      {pages.length === 0 && <SidebarNote>No pages yet</SidebarNote>}
     </SidebarSection>
   )
 }
@@ -250,7 +264,7 @@ export function SidebarChats({ frame }) {
   const chats = useRecords('chats', { sort: '-at_ms' }).filter(c => !c.archived)
   const groups = groupChats(chats.slice(0, many))
   const action = <Button kind="quiet" size="sm" h={24} minW={28} icon="plus" label="New chat" tip="New chat (mod+shift+o)" onPress={frame.newChat} />
-  if (!groups.length) return <SidebarSection title="Chats" action={action}><Text size="sm" color="muted">No chats yet.</Text></SidebarSection>
+  if (!groups.length) return <SidebarSection title="Chats" action={action}><SidebarNote>No chats yet</SidebarNote></SidebarSection>
   const open = frame.docked ? frame.chat : frame.at === 'chat' ? app.params.chat : undefined
   return (
     <>
@@ -389,7 +403,8 @@ export function PhoneBrowse({ frame }) {
         <BrowseTile icon="undo" title="Undo" onPress={() => app.do('undo')} />
       </Grid>
       <Col w="fill" gap={4}>
-        <Row w="fill"><Text size="lg" weight={s.weights.title} grow>Pages</Text><Text size="sm" color="muted">{count(pages.length, 'page')}</Text></Row>
+        <Row w="fill"><Text size="lg" weight={s.weights.title} grow>Pages</Text>{pages.length > 0 && <Text size="sm" color="muted">{count(pages.length, 'page')}</Text>}</Row>
+        {!pages.length && <Empty icon="layers" title="No pages yet" action={<Button icon="plus" onPress={() => frame.go('home')}>Make a page</Button>}>Say what it should do, or take one from the library.</Empty>}
         {pages.map(p => <BrowseRow key={p.id} page={p} on={frame.at === p.id} onPress={() => frame.go(p.id)} />)}
       </Col>
     </Scroll>
@@ -413,3 +428,6 @@ export function BrowseRow({ page, on, onPress }) {
     </Row>
   )
 }
+
+// A further picture for the lab.
+export const states = { 'nothing yet': { records: { pages: [], chats: [], asks: [] } } }

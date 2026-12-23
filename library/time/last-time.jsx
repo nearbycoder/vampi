@@ -7,7 +7,7 @@ const MONTHS = 'January February March April May June July August September Octo
 const ago = k => k === 0 ? 'today' : k === 1 ? 'yesterday' : k < 21 ? `${k} days ago` : k < 70 ? `${Math.round(k / 7)} weeks ago` : k < 700 ? `${Math.round(k / 30.44)} months ago` : `${Math.round(k / 365.25)} years ago`
 const span = k => k % 365 === 0 ? (k === 365 ? 'year' : `${k / 365} years`) : k % 30 === 0 ? (k === 30 ? 'month' : `${k / 30} months`) : k % 7 === 0 ? (k === 7 ? 'week' : `${k / 7} weeks`) : k === 1 ? 'day' : `${k} days`
 // From fresh to stale: green, straw, rust. The turn comes when it is due.
-const LEAF = [[0, 88, 160, 96], [0.6, 176, 172, 72], [1, 214, 140, 48], [1.6, 176, 62, 34]], tint = f => { const q = Math.min(1.599, f), i = LEAF.findIndex((x, k) => q < LEAF[k + 1][0]), [a, b] = [LEAF[i], LEAF[i + 1]], u = (q - a[0]) / (b[0] - a[0]); return '#' + [1, 2, 3].map(k => Math.round(a[k] + (b[k] - a[k]) * u).toString(16).padStart(2, '0')).join('') }
+const LEAF = [[0, 88, 160, 96], [0.6, 176, 172, 72], [1, 214, 140, 48], [1.6, 176, 62, 34]], tint = f => { const q = Math.max(0, Math.min(1.599, f)), i = LEAF.findIndex((x, k) => q < LEAF[k + 1][0]), [a, b] = [LEAF[i], LEAF[i + 1]], u = (q - a[0]) / (b[0] - a[0]); return '#' + [1, 2, 3].map(k => Math.round(a[k] + (b[k] - a[k]) * u).toString(16).padStart(2, '0')).join('') }
 
 export default function LastTime() {
   const n = screen.narrow, jobs = useRecords('./jobs'), t = today()
@@ -32,7 +32,7 @@ export default function LastTime() {
         </Row>
         {on && <Row w="fill" gap={n ? 12 : 28} pad={[4, 0, 18, 0]} align="start" wrap enter="fade">
           <Col grow minW={260} gap={4}><Text color="muted">{j.last ? `Last on ${nice(j.last)}.` : 'Never written down.'} {u ? `You usually leave it ${span(u)}.` : ''}</Text><Row gap={6} wrap>{j.did.slice(-8).map((d, i) => <Text key={i} size="sm" color="muted">{nice(d)}{i < Math.min(8, j.did.length) - 1 ? ',' : ''}</Text>)}</Row></Col>
-          <Row gap={8} wrap><Text>Every {span(j.every)}</Text><Button size="sm" icon="minus" label="More often" off={j.every <= 1} onPress={() => jobs.put(j.id, { every: j.every > 60 ? j.every - 30 : j.every > 14 ? j.every - 7 : Math.max(1, j.every - 1) })} /><Button size="sm" icon="plus" label="Less often" onPress={() => jobs.put(j.id, { every: j.every >= 60 ? j.every + 30 : j.every >= 14 ? j.every + 7 : j.every + 1 })} /><Button size="sm" onPress={() => { if (j.last !== today(-1) && j.last !== t) jobs.put(j.id, { did: [...j.did, today(-1)] }) }}>It was yesterday</Button><Button size="sm" kind="danger" icon="trash" label={`Remove ${j.name}`} onPress={() => { jobs.remove(j.id); setOpen(null) }} /></Row>
+          <Row gap={8} wrap><Text>Every {span(j.every)}</Text><Button size="sm" icon="minus" label="More often" off={j.every <= 1} onPress={() => jobs.put(j.id, { every: j.every > 60 ? j.every - 30 : j.every > 14 ? j.every - 7 : Math.max(1, j.every - 1) })} /><Button size="sm" icon="plus" label="Less often" onPress={() => jobs.put(j.id, { every: j.every >= 60 ? j.every + 30 : j.every >= 14 ? j.every + 7 : j.every + 1 })} /><Button size="sm" onPress={() => { if (j.last !== today(-1) && j.last !== t) jobs.put(j.id, { did: [...j.did, today(-1)] }) }}>It was yesterday</Button><Button size="sm" kind="danger" icon="trash" label={`Remove ${j.name}`} onPress={() => { jobs.remove(j.id); setOpen(null); if (undo?.id === j.id) setUndo(null) }} /></Row>
         </Row>}
       </Col>)
   }

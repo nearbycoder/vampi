@@ -38,7 +38,7 @@ Every component looks right with nothing set. Set a property only to differ.
 | `useMemo(f, [deps])`, `useRef(first)`, `useEffect(f, [deps])` | As in React |
 | `useInterval(f, ms)` | Runs `f` over and over. `null` stops it |
 | `useNow(ms)` | The time in milliseconds, drawing again every `ms` |
-| `useKey('left', f)` | Keys: a letter or digit, `left right up down space enter escape`, `mod+k`, or `*` for all |
+| `useKey('left', f, up)` | Keys: a letter or digit, `left right up down space enter escape`, `mod+k`, or `*` for all. `up` runs when the key comes up again |
 | `useStyle()` | The style in force: `colors`, `sizes`, `radius`, `control`, `card`, … |
 
 Records are plain objects with an `id`. The list is an array and also has `.get(id)`, `.where({ stage: 'todo' })`,
@@ -65,19 +65,24 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
 - `align` (across) and `justify` (along): `start center end between stretch`. In a `Stack`, `align` is left to right and `justify`
   top to bottom, and a child with `x` and `y` stands exactly there.
 - `bg color border borderW borders` (`"b"`, `"tl"`: only those sides) `radius shadow opacity frost` (blurs what is behind) `clip`.
+  A shadow is `{ x, y, blur, spread, color }`, and with `inner: true` it falls inside.
 - `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y`, `e.dx e.dy` since the start, `e.phase`: `start move end`; with both, a press
   that moves less than 4 points is a press, more is a drag). A box with neither these nor a look of its own lets presses through to what is under it. `hover={{ bg: 'raised' }}`,
   `label` for screen readers, `tip`.
+- `onWheel={e => …}` on a box or a `Draw`: `e.dx e.dy` of a wheel or pad, `e.zoom` of two fingers (1.1: a tenth larger, else 1), `e.x e.y`.
+- `to` on a `Scroll` or `List` goes to a place: a number of points, or the `key` of what is in it, for a row its `id`. What is in
+  sight stays; `to={[key, n]}` goes there again for each new `n`.
 - `motion="smooth"` or `"spring"` moves it to its new place, size and colour. `enter="fade"`, `"rise"`, `"slide"` or `"pop"` as it appears.
 
 ## Words and pictures
 
 `Text` (`size` `xs sm md lg xl title hero` or points, `weight`, `font`, `color`, `italic underline strike upper mono`, `align`, `lines={1}` cuts,
-`leading`, `track`). A `Text` inside a `Text` styles a part of it. What an `Entry` or `Input` shows while it is empty has its own colour of words, at 60 percent. `Icon name size color stroke spin`, `Image src w h fit`, `Markdown text`, `Code text lang`.
+`leading`, `track`, `pad`, `minH`, `turn` in degrees). A `Text` inside a `Text` styles a part of it. What an `Entry` or `Input` shows while it is empty has its own colour of words, at 60 percent. An `Entry` also has `italic leading track mono borders`. `Icon name size color stroke spin`, `Image src w h fit`, `Markdown text`, `Code text lang`.
 Fonts: `sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal`.
 
 `Draw` is a canvas of shapes: `Path d`, `Circle cx cy r`, `Rect x y w h r`, `Line x1 y1 x2 y2`, `Arc cx cy r from to` (degrees, 0 is right, clockwise),
-`Poly points closed`, `Label x y size color anchor base` (`anchor` `start center end`; `base` `middle` or `top`, else it stands on `y`) with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
+`Poly points closed`, `Label x y size color anchor base` (`anchor` `start center end`; `base` `middle` or `top`, else it stands on `y`) with `fill stroke strokeW cap dash opacity` and `turn`, degrees around its middle or `[degrees, x, y]`. `evenodd` on a `Path` or `Poly` leaves holes open.
+`Group x y turn clip` moves, turns and cuts what is in it; `clip` is the `d` of a path. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
 function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`; where they happened is
 in points, or in the units of `view`.
 
@@ -95,7 +100,8 @@ in points, or in the units of `view`.
 ## Styles
 
 Colours have names: `bg surface raised line text muted accent onAccent good warn bad`, `"accent/20"` for a fifth of it, `"#rrggbb"`, or
-`{ from: '#ff8a00', to: '#e52e71', angle: 135 }`. A page follows the person's own style unless it brings one:
+`{ from: '#ff8a00', to: '#e52e71', angle: 135 }`. A blend may have up to six colours, `stops: ['#fff', ['#7af', 0.3], '#124']`, and go out from a
+point: `round: true`, or how far, with `at: [0.3, 0.2]`. A page follows the person's own style unless it brings one:
 
 ```jsx
 export const page = { title: 'Tape', icon: 'music', about: 'Mixtapes', style: {

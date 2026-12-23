@@ -30,6 +30,8 @@ const fade = (g, a, b, from, to) => {
   }
   g.addColorStop(to, css(b))
 }
+// The same as SVG has it, where a clear colour keeps what it is.
+const straight = (g, a, b, from, to) => { g.addColorStop(from, css(a)); g.addColorStop(to, css(b)) }
 // The fonts. Each face number is a family of its own, so that a canvas needs no weights.
 const SYSTEM = { mono: 'ui-monospace,monospace', serif: 'Georgia,serif', type: 'ui-monospace,monospace', terminal: 'ui-monospace,monospace' }
 export const family = face => { const name = FACES[face]?.split(' ')[0] ?? 'sans-400'; return `"v-${name}",${SYSTEM[name.split('-')[0]] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
@@ -55,8 +57,8 @@ class Fonts {
   }
 }
 
-const BOX = 1, CLIP = 2, END = 3, GROUP = 4, TEXT = 5, IMAGE = 6, ICON = 7, DRAW = 8, SHAPE = 9, POLY = 10, FROST = 11, MOVE = 12, FIELD = 13, STILL = 15
-const LONG = [0, 28, 9, 1, 6, 18, 11, 12, 4, 23, 0, 11, 6, 11, 0, 6]
+const BOX = 1, CLIP = 2, END = 3, GROUP = 4, TEXT = 5, IMAGE = 6, ICON = 7, DRAW = 8, SHAPE = 9, POLY = 10, FROST = 11, MOVE = 12, FIELD = 13, STILL = 15, BLEND = 16, TURN = 17, CUT = 18, INNER = 19
+const LONG = [0, 28, 9, 1, 6, 18, 11, 12, 4, 23, 0, 11, 6, 11, 0, 6, 18, 4, 2, 14]
 
 export class Painter {
   constructor(canvas, { fonts, icons, repaint }) {
@@ -66,7 +68,7 @@ export class Painter {
     this.paths = new Map(); this.images = new Map(); this.spare = []
     // Finished pictures as they came out, by number and size: they are laid down again without painting. `raw` when one lacks something yet.
     this.stills = new Map(); this.kept = 0; this.raw = false
-    this.fields = []
+    this.fields = []; this.blends = [0, 0] // where the last two BLEND steps are
   }
   size(w, h, scale) {
     this.w = w; this.h = h; this.scale = scale
@@ -106,19 +108,50 @@ export class Painter {
   ink(c, at, x, y, w, h) {
     const U = this.U, n = U[at]
     if (n < 2) return css(U[at + 1])
+    if (n > 3 && this.F[this.blends[n - 4] + 3] > 0) return this.round_ink(c, this.blends[n - 4], x, y, w, h, fade)
     const a = (this.F[at + 4] - 90) * Math.PI / 180, dx = Math.cos(a), dy = Math.sin(a)
     const long = Math.abs(w * dx) + Math.abs(h * dy), mx = x + w / 2, my = y + h / 2
     const g = c.createLinearGradient(mx - dx * long / 2, my - dy * long / 2, mx + dx * long / 2, my + dy * long / 2)
-    if (n > 2) { fade(g, U[at + 1], U[at + 2], 0, .5); fade(g, U[at + 2], U[at + 3], .5, 1) } else fade(g, U[at + 1], U[at + 3], 0, 1)
+    if (n > 3) this.stops(g, this.blends[n - 4], fade); else if (n > 2) { fade(g, U[at + 1], U[at + 2], 0, .5); fade(g, U[at + 2], U[at + 3], .5, 1) } else fade(g, U[at + 1], U[at + 3], 0, 1)
     return g
+  }
+  // The colours of a BLEND step at their places.
+  stops(g, i, between) {
+    const U = this.U, F = this.F, n = U[i + 2]
+    g.addColorStop(F[i + 12], css(U[i + 6]))
+    for (let q = 1; q < n; q++) between(g, U[i + 5 + q], U[i + 6 + q], F[i + 11 + q], F[i + 12 + q])
+  }
+  // One from a point out. Its circle is as wide and as high as the box, so it is a pattern of a canvas that is stretched.
+  round_ink(c, i, x, y, w, h, between) {
+    const F = this.F, reach = F[i + 3], m = new DOMMatrix([w || 1e-3, 0, 0, h || 1e-3, x, y])
+    const g = c.createRadialGradient(F[i + 4], F[i + 5], 0, F[i + 4], F[i + 5], reach)
+    this.stops(g, i, between)
+    return { g, m }
+  }
+  // Fills what `put` draws, or strokes it, with a colour or with a gradient that is stretched.
+  lay(c, ink, path, line, rule) {
+    if (!ink.g) { c[line ? 'strokeStyle' : 'fillStyle'] = ink; line ? c.stroke(path) : c.fill(path, rule); return }
+    const { g, m } = ink, back = new Path2D()
+    c.save()
+    if (line) {
+      // A line has to stay as wide as it is, so it is painted apart in one colour and the gradient over it.
+      const t = c.getTransform(), to = c.canvas, layer = this.layer(to.width, to.height), q = layer.getContext('2d')
+      q.setTransform(1, 0, 0, 1, 0, 0); q.globalAlpha = 1; q.globalCompositeOperation = 'source-over'; q.clearRect(0, 0, layer.width, layer.height)
+      q.setTransform(t); q.lineWidth = c.lineWidth; q.lineCap = c.lineCap; q.lineJoin = c.lineJoin; q.setLineDash(c.getLineDash()); q.strokeStyle = '#000'; q.stroke(path)
+      q.globalCompositeOperation = 'source-in'; q.transform(m.a, 0, 0, m.d, m.e, m.f); q.fillStyle = g; q.fillRect(-1e4, -1e4, 2e4, 2e4); q.globalCompositeOperation = 'source-over'; q.setLineDash([])
+      c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(layer, 0, 0); this.free(layer)
+    } else { back.addPath(path, m.inverse()); c.transform(m.a, 0, 0, m.d, m.e, m.f); c.fillStyle = g; c.fill(back, rule) }
+    c.restore()
   }
   // SVG spreads a gradient over the box of a shape as if that were a square, so its stripes lean with the box.
   span(c, at, b) {
     const n = this.U[at]
     if (n < 2) return css(this.U[at + 1])
+    if (n > 3 && this.F[this.blends[n - 4] + 3] > 0) return this.round_ink(c, this.blends[n - 4], ...b, straight)
     const a = (this.F[at + 4] - 90) * Math.PI / 180, gx = b[2] > 1e-4 ? Math.cos(a) / b[2] : 0, gy = b[3] > 1e-4 ? Math.sin(a) / b[3] : 0, by = 2 * (gx * gx + gy * gy) || 1
     const dx = gx / by, dy = gy / by, mx = b[0] + b[2] / 2, my = b[1] + b[3] / 2
     const g = c.createLinearGradient(mx - dx, my - dy, mx + dx, my + dy)
+    if (n > 3) { this.stops(g, this.blends[n - 4], straight); return g }
     g.addColorStop(0, css(this.U[at + 1])); if (n > 2) g.addColorStop(.5, css(this.U[at + 2])); g.addColorStop(1, css(this.U[at + 3]))
     return g
   }
@@ -144,7 +177,12 @@ export class Painter {
         if (f !== font || c !== this.at) { this.fonts.use(face); font = c.font = f; c.fontKerning = 'normal'; c.textRendering = this.scale < 1.5 && size % 1 === 0 ? 'auto' : 'geometricPrecision'; this.at = c; track = NaN }
         if (F[i + 4] !== track) { track = F[i + 4]; c.letterSpacing = track + 'px' }
         const x = F[i + 5], y = F[i + 6]
-        c.fillStyle = this.ink(c, i + 7, F[i + 12], F[i + 13], F[i + 14], F[i + 15])
+        const ink = this.ink(c, i + 7, F[i + 12], F[i + 13], F[i + 14], F[i + 15])
+        if (ink.g) {
+          // Words have no path to stretch, so the point they are at is.
+          const k = F[i + 14] / F[i + 15] || 1, b = this.blends[U[i + 7] - 4], g = c.createRadialGradient(F[b + 4] * F[i + 14] / k, F[b + 5] * F[i + 15], 0, F[b + 4] * F[i + 14] / k, F[b + 5] * F[i + 15], F[b + 3] * F[i + 15])
+          this.stops(g, b, fade); c.fillStyle = this.spread(c, g, k, F[i + 12], F[i + 13], F[i + 14], F[i + 15])
+        } else c.fillStyle = ink
         c.fillText(text, x, y)
         if (!this.fonts.want(face, text)) this.raw = true
         const marks = U[i + 17]
@@ -208,6 +246,10 @@ export class Painter {
         open.push(null); i += 6
       }
       else if (op === DRAW) { c.save(); c.translate(F[i + 1], F[i + 2]); c.scale(F[i + 3], F[i + 3]); open.push(null); i += 4 }
+      else if (op === BLEND) { this.blends[U[i + 1]] = i; i += 18 }
+      else if (op === TURN) { c.save(); c.translate(F[i + 2], F[i + 3]); c.rotate(F[i + 1] * Math.PI / 180); c.translate(-F[i + 2], -F[i + 3]); open.push(null); i += 4 }
+      else if (op === CUT) { c.save(); c.clip(this.path(said[U[i + 1]])); open.push(null); i += 2 }
+      else if (op === INNER) { this.inner(c, i + 1); i += 14 }
       else if (op === SHAPE) { this.shape(c, i, said); i += 23 }
       else if (op === POLY) { this.poly(c, i); i += 18 + U[i + 1] }
       else if (op === IMAGE) { this.picture(c, i, said); i += 11 }
@@ -220,7 +262,7 @@ export class Painter {
 
   // How long a step is, and the step after the END that ends what is open at `i`.
   long(i) { const op = this.U[i]; return op === POLY ? 18 + this.U[i + 1] : LONG[op] }
-  past(i) { for (let deep = 1; deep; ) { const op = this.U[i]; if (op === END) deep--; else if (op === CLIP || op === GROUP || op === MOVE || op === DRAW || op === STILL) deep++; i += this.long(i) } return i }
+  past(i) { for (let deep = 1; deep; ) { const op = this.U[i]; if (op === END) deep--; else if (op === CLIP || op === GROUP || op === MOVE || op === DRAW || op === STILL || op === TURN || op === CUT) deep++; i += this.long(i) } return i }
   // A line of text without marks, or a box of one surface.
   lone(i) {
     const U = this.U, op = U[i]
@@ -232,13 +274,15 @@ export class Painter {
     const F = this.F, U = this.U, x = F[i], y = F[i + 1], w = F[i + 2], h = F[i + 3], a = F[i + 4], b = F[i + 5], d = F[i + 6], e = F[i + 7]
     if (U[i + 26] & 255) this.shade(c, i, x, y, w, h, a, b, d, e)
     if (U[i + 8]) {
-      c.fillStyle = this.ink(c, i + 8, x, y, w, h)
-      if (a || b || d || e) { c.beginPath(); this.round(c, x, y, w, h, a, b, d, e); c.fill() } else c.fillRect(x, y, w, h)
+      const ink = this.ink(c, i + 8, x, y, w, h)
+      if (ink.g) { const p = new Path2D(); this.round(p, x, y, w, h, a, b, d, e); this.lay(c, ink, p) }
+      else if (c.fillStyle = ink, a || b || d || e) { c.beginPath(); this.round(c, x, y, w, h, a, b, d, e); c.fill() } else c.fillRect(x, y, w, h)
     }
     if (U[i + 13]) {
       const t = F[i + 18], r = F[i + 19], o = F[i + 20], l = F[i + 21]
-      c.fillStyle = this.ink(c, i + 13, x, y, w, h)
-      if (!a && !b && !d && !e) {
+      const ink = this.ink(c, i + 13, x, y, w, h)
+      c.fillStyle = ink.g ? '#000' : ink
+      if (!ink.g && !a && !b && !d && !e) {
         if (t) c.fillRect(x, y, w, t)
         if (o) c.fillRect(x, y + h - o, w, o)
         if (l) c.fillRect(x, y + t, l, h - t - o)
@@ -247,10 +291,10 @@ export class Painter {
       }
       // The space between two boxes, of which the inner one has the corners that are left.
       const q = (p, s, v) => ({ x: Math.max(p - s, 0), y: Math.max(p - v, 0) })
-      c.beginPath(); this.round(c, x, y, w, h, a, b, d, e)
+      const p = new Path2D(); this.round(p, x, y, w, h, a, b, d, e)
       const iw = w - l - r, ih = h - t - o
-      if (iw > 0 && ih > 0) c.roundRect(x + l, y + t, iw, ih, [q(a, l, t), q(b, r, t), q(d, r, o), q(e, l, o)])
-      c.fill('evenodd')
+      if (iw > 0 && ih > 0) p.roundRect(x + l, y + t, iw, ih, [q(a, l, t), q(b, r, t), q(d, r, o), q(e, l, o)])
+      this.lay(c, ink, p, false, 'evenodd')
     }
   }
   shade(c, i, x, y, w, h, a, b, d, e) {
@@ -270,15 +314,34 @@ export class Painter {
     } else { c.translate(dx, dy); c.fillStyle = ink; put(0) }
     c.restore()
   }
+  // A shadow inside of a box: that of all there is around a hole in it.
+  inner(c, i) {
+    const F = this.F, x = F[i], y = F[i + 1], w = F[i + 2], h = F[i + 3], dx = F[i + 8], dy = F[i + 9], blur = F[i + 10], more = F[i + 11]
+    const far = blur * 2 + Math.abs(more) + Math.abs(dx) + Math.abs(dy) + 4, less = q => Math.max(q - more, 0), t = c.getTransform(), k = Math.hypot(t.a, t.b), off = this.w + w + far * 4
+    c.save()
+    c.beginPath(); this.round(c, x, y, w, h, F[i + 4], F[i + 5], F[i + 6], F[i + 7]); c.clip()
+    const put = by => { c.beginPath(); c.rect(x - far + by, y - far, w + far * 2, h + far * 2); if (w > more * 2 && h > more * 2) c.roundRect(x + more + by, y + more, w - more * 2, h - more * 2, [less(F[i + 4]), less(F[i + 5]), less(F[i + 6]), less(F[i + 7])]); c.fill('evenodd') }
+    if (blur > 0) { c.shadowColor = css(this.U[i + 12]); c.shadowBlur = blur * k; c.shadowOffsetX = (off + dx) * k; c.shadowOffsetY = dy * k; c.fillStyle = '#000'; put(-off) }
+    else { c.translate(dx, dy); c.fillStyle = css(this.U[i + 12]); put(0) }
+    c.restore()
+  }
+  // A gradient that is wider than it is high, for words: a pattern of what it looks like over their box.
+  spread(c, g, k, x, y, w, h) {
+    const s = this.scale, pw = Math.max(1, Math.ceil(w * s)), ph = Math.max(1, Math.ceil(h * s)), a = document.createElement('canvas')
+    a.width = pw; a.height = ph
+    const q = a.getContext('2d'); q.scale(pw / w * k, ph / h); q.fillStyle = g; q.fillRect(0, 0, w / k, h)
+    const p = c.createPattern(a, 'no-repeat'); p.setTransform(new DOMMatrix([w / pw, 0, 0, h / ph, x, y]))
+    return p
+  }
   pen(c, at, b) {
     const U = this.U, F = this.F
-    if (U[at]) { c.fillStyle = this.span(c, at, b); c.fill(this.now) }
+    if (U[at]) this.lay(c, this.span(c, at, b), this.now, false, U[at + 11] & 4 ? 'evenodd' : 'nonzero')
     const w = F[at + 10]
     if (U[at + 5] && w > 0) {
-      c.lineWidth = w; c.lineCap = ['round', 'butt', 'square'][U[at + 11]]
+      c.lineWidth = w; c.lineCap = ['round', 'butt', 'square'][U[at + 11] & 3]
       const on = U[at + 13]
       if (on) c.setLineDash(this.said[U[at + 12]].split(',').map(Number))
-      c.strokeStyle = this.span(c, at + 5, b); c.stroke(this.now)
+      this.lay(c, this.span(c, at + 5, b), this.now, true)
       if (on) c.setLineDash([])
     }
   }
@@ -368,9 +431,8 @@ export class Painter {
     c.save()
     c.translate(x, y); c.scale(by, by)
     if (F[i + 11]) { c.translate(12, 12); c.rotate(F[i + 11] * Math.PI / 180); c.translate(-12, -12) }
-    c.strokeStyle = this.ink(c, i + 6, 0, 0, 24, 24)
     c.lineWidth = F[i + 5]; c.lineCap = 'round'
-    c.stroke(this.path(d))
+    this.lay(c, this.ink(c, i + 6, 0, 0, 24, 24), this.path(d), true)
     c.restore()
   }
 }
@@ -448,6 +510,8 @@ export class Core {
   // What a person did. Each says whether the page has to be painted again.
   point(what, x, y, touch, real, now) { return !!this.e.point_sheet(this.h, what, x, y, touch ? 1 : 0, real ? 1 : 0, now) }
   wheel(x, y, dx, dy, eased, now) { return !!this.e.wheel_sheet(this.h, x, y, dx, dy, eased ? 1 : 0, now) }
+  // Two fingers on a pad. False when the page has no use for it.
+  zoom(x, y, by, now) { return !!this.e.zoom_sheet(this.h, x, y, by, now) }
   key(name, shift, mod, real) { const n = this.put(name); return !!this.e.key_sheet(this.h, shift ? 1 : 0, mod ? 1 : 0, real ? 1 : 0, this.ptr, n) }
   edit(i) { this.e.edit_sheet(this.h, i) }
   reveal(i) { this.e.reveal_sheet(this.h, i) }

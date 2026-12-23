@@ -52,7 +52,7 @@ export default function Smoke() {
           <Row w="fill" gap={8}><Button size="lg" kind="primary" icon="plus" onPress={log}>Log it now</Button>{reads.length > 1 && <Button size="lg" kind="quiet" icon="undo" onPress={() => all.remove(z.id)}>Take back the last</Button>}</Row>
         </Col>
         <Col gap={10}>
-          <Row w="fill" gap={8}><Input grow label="Cook" value={c.name} onChange={name => cooks.put(c.id, { name })} /><Input w={small ? 130 : 180} placeholder="Wood" value={c.wood} onChange={wood => cooks.put(c.id, { wood })} /></Row>
+          <Row w="fill" gap={8}><Input grow label="Cook" value={c.name} onChange={name => cooks.put(c.id, { name })} /><Input w={small ? 146 : 180} placeholder="Wood" value={c.wood} onChange={wood => cooks.put(c.id, { wood })} /></Row>
           <Row w="fill" gap={8}><Text grow color="muted">Pull at</Text><Stepper value={c.goal} min={50} max={105} onChange={goal => cooks.put(c.id, { goal })} /></Row>
           <Row w="fill" gap={8}><Select w={small ? 200 : 260} value={c.id} options={cooks.map(k => ({ value: k.id, label: k.name }))} onChange={setAt} /><Space />{cooks.length < 30 && <Button icon="flame" onPress={light}>New fire</Button>}<Button kind="quiet" icon="trash" label="Delete this cook" onPress={() => { reads.forEach(r => all.remove(r.id)); cooks.remove(c.id) }} /></Row>
         </Col>

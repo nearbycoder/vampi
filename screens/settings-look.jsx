@@ -220,7 +220,7 @@ export function LookKeep({ look }) {
   return (
     <SettingGroup title="Your changes" about={`Laid over ${t}. They are in use already.`}>
       <Col w="fill" gap={12} pad={16}>
-        <Row w="fill" gap={8}><Input grow value={name} onChange={setName} onEnter={keep} placeholder="Name them, to keep them as a style" /><Button onPress={keep} off={!id || taken}>Keep</Button></Row>
+        <Row w="fill" gap={8}><Input grow value={name} onChange={setName} onEnter={keep} placeholder="Name this style" /><Button onPress={keep} off={!id || taken}>Keep</Button></Row>
         {taken && id && <Text size="sm" color="warn">There is a style with that name already.</Text>}
         <SettingActs><Button kind="quiet" icon="undo" onPress={() => look.choose(look.chosen?.id ?? 'night')}>{`Back to ${t} as it was`}</Button></SettingActs>
       </Col>
