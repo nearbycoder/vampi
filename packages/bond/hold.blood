@@ -1,0 +1,635 @@
+/// The connections themselves. A [[Hold]] is what is known about one server and what was asked of
+/// it. A [[Kid]] is a program we run for it: the server itself, or a `curl` that carries one
+/// message. A turn looks at every kid once and never waits for any of them.
+namespace bond
+
+priv const MOST_BYTES: u64 = 16_777_216
+/// How many requests one server gets at a time over HTTP. The rest wait.
+priv const MOST_AT_ONCE: u64 = 8
+priv const MOST_KIDS: u64 = 96
+priv const MOST_TOOLS: u64 = 2000
+priv const SIGTERM: i32 = 15
+
+priv enum What {
+    Hello
+    /// Tells the server, over HTTP, that its greeting arrived.
+    Greeted
+    List { cursor: str, tools: Vec<Tool> }
+    Use { call: str, tool: str, args: std.json.Value }
+}
+
+/// Something asked of a server. `due` is set when it is first sent, and stays when it is sent again.
+priv struct Ask { id: i64, what: What, sent: bool = false, due: u64 = 0, again: bool = false }
+
+/// How a server speaks. Most have a handshake and may hand out a session. The oldest answer on a
+/// stream of their own (`Stream`), the newest need no handshake at all (`Stateless`).
+@derive(Copy, std.Eq)
+priv enum Era { Session, Stream, Stateless }
+
+@derive(Copy, std.Eq)
+priv enum Stage {
+    Cold
+    Greeting
+    /// Waits until an old server names the address it takes messages at.
+    Listening
+    Ready
+}
+
+priv struct Hold {
+    door: Door
+    /// Kids carry the same number. Giving a hold a new one drops all of them.
+    tie: i64
+    stage: Stage = .Cold
+    era: Era = .Session
+    name: str = ""
+    /// Where messages go. It differs from the door after a redirect, and with old servers.
+    post: str
+    session: str = ""
+    version: str = ""
+    moves: u64 = 0
+    /// Why the usual way did not work, for when the old way does not either.
+    first_no: str = ""
+    asks: Vec<Ask> = []
+    /// Lines for a program's stdin.
+    out: Vec<str> = []
+    used: u64
+}
+
+@derive(Copy)
+priv enum Role {
+    Server
+    /// Carries one message; `ask` is 0 when nothing waits for its answer.
+    Post { ask: i64 }
+    Listen
+    Leaving { since: u64, told: bool }
+}
+
+priv struct Kid {
+    io: std.sys.IoChild
+    tie: i64
+    role: Role
+    out: std.bytes.Bytes
+    at: u64 = 0
+    inbox: Inbox
+    /// The end of what it wrote to stderr.
+    moan: std.bytes.Bytes = std.bytes.Bytes.new()
+    size: u64 = 0
+    /// The session its message belonged to.
+    session: str = ""
+}
+
+priv linear struct World {
+    limits: Limits
+    env: Vec<(str, str)>
+    holds: Vec<Hold> = []
+    kids: Vec<Kid>
+    said: Vec<Reply> = []
+    now: u64 = 0
+    last: i64 = 0
+}
+
+priv fn next(mut w: World) -> i64 { w.last += 1; w.last }
+
+priv fn is_busy(w: World) -> bool {
+    for h in w.holds { if h.asks.len() > 0 || h.out.len() > 0 { return true } }
+    for k in w.kids { if !(k.role is .Server | .Listen) { return true } }
+    false
+}
+
+priv fn find(w: World, id: str) -> Option<u64> {
+    for i in 0..w.holds.len() { if w.holds[i].door.id == id { return .Some(i) } }
+    .None
+}
+
+/// The hold for `door`. New keys for the same address are simply used from now on, because tokens
+/// are renewed all the time. Any other change starts over.
+priv fn hold_for(mut w: World, door: Door) -> u64 needs { std.sys.Process } {
+    if find(w, door.id) is .Some(i) {
+        let d = w.holds[i].door.clone()
+        if d.via == door.via && d.url == door.url && d.command == door.command && d.args == door.args && d.env == door.env {
+            w.holds[i].door.headers = door.headers.clone()
+            w.holds[i].used = w.now
+            return i
+        }
+        let_go(mut w, i, "Its settings were changed")
+    }
+    let tie = next(mut w)
+    w.holds.push(Hold { door: door.clone(), tie, post: door.url.clone(), used: w.now })
+    w.holds.len() - 1
+}
+
+priv fn ask(mut w: World, i: u64, move what: What) {
+    let id = next(mut w)
+    w.holds[i].asks.push(Ask { id, what })
+}
+
+/// Ends a hold: its waiting calls fail with `why`, its session is closed and its programs are told
+/// to leave.
+priv fn let_go(mut w: World, i: u64, why: str) needs { std.sys.Process } {
+    let h = std.Vec.remove(mut w.holds, i) ?? return
+    for a in h.asks { if a.what is .Use { call, .. } { w.said.push(.Answered { call: call.clone(), text: why.clone(), failed: true }) } }
+    if h.session != "" { let _ = carry(mut w, h, Post { url: h.post.clone(), method: "DELETE", headers: headers_for(h, "", ""), seconds: 3 }, .Post { ask: 0 }) }
+}
+
+/// Everything a connection had is lost, and the next errand starts it again. It counts as failed
+/// only for someone who was connecting: a program that ends while nobody needs it is no trouble.
+priv fn fall(mut w: World, i: u64, why: str) {
+    let was_open = false
+    for a in w.holds[i].asks { if !(a.what is .Use { .. }) { was_open = true } }
+    let id = w.holds[i].door.id.clone()
+    let said = scrub(why, secrets(w.holds[i].door, true))
+    if was_open { w.said.push(.Failed { id, why: said.clone() }) }
+    start_over(mut w, i, said)
+}
+
+priv fn start_over(mut w: World, i: u64, why: str) {
+    let tie = next(mut w)
+    let door = w.holds[i].door.clone()
+    let asks = std.mem.take(mut w.holds[i].asks)
+    w.holds[i] = Hold { post: door.url.clone(), door, tie, used: w.now }
+    for a in asks { if a.what is .Use { call, .. } { w.said.push(.Answered { call: call.clone(), text: why.clone(), failed: true }) } }
+}
+
+/// The server wants a sign-in. Everything waiting is told so once.
+priv fn turned_away(mut w: World, i: u64, head: Head) {
+    let id = w.holds[i].door.id.clone()
+    w.said.push(.SignIn { id, where: sign_in_at(head) })
+    let why = "${place(w.holds[i].door)} wants you to sign in"
+    start_over(mut w, i, why)
+}
+
+/// One thing asked has failed. Without a greeting there is no connection, so then all of it has.
+priv fn lose(mut w: World, i: u64, k: u64, why: str) {
+    let door = w.holds[i].door.clone()
+    match w.holds[i].asks[k].what {
+        // A second way was tried only because the first failed, and that is what a person needs to hear.
+        .Hello | .Greeted => { fall(mut w, i, if w.holds[i].first_no == "" { why.clone() } else { w.holds[i].first_no.clone() }); return }
+        .List { .. } => w.said.push(.Failed { id: door.id.clone(), why: scrub(why, secrets(door, true)) }),
+        .Use { call, .. } => w.said.push(.Answered { call: call.clone(), text: scrub(why, secrets(door, true)), failed: true }),
+    }
+    let _ = try std.Vec.remove(mut w.holds[i].asks, k)
+}
+
+/// Tells the server that nobody waits for an answer any more.
+priv fn call_off(mut w: World, i: u64, k: u64) needs { std.sys.Process } {
+    let h = w.holds[i].clone()
+    if !h.asks[k].sent || !(h.asks[k].what is .Use { .. }) { return }
+    let line = message(0, "notifications/cancelled", [("requestId", std.json.Value.from_i64(h.asks[k].id))], false)
+    // Newer servers see the closed connection instead.
+    if h.door.via == "stdio" { w.holds[i].out.push(line) } else if h.era != .Stateless { tell(mut w, h, line) }
+}
+
+/// Posts a message that needs no answer.
+priv fn tell(mut w: World, h: Hold, line: str) needs { std.sys.Process } {
+    if w.kids.len() < MOST_KIDS {
+        let _ = carry(mut w, h, Post { url: h.post.clone(), method: "POST", headers: headers_for(h, "", ""), body: line.clone(), seconds: 10 }, .Post { ask: 0 })
+    }
+}
+
+/// One look at everything.
+priv fn turn(mut w: World) needs { std.sys.Process } {
+    for _i in 0..w.kids.len() {
+        let kid = std.Vec.remove(mut w.kids, 0) ?? break
+        if look_at(mut w, mut kid) { w.kids.push(move kid) } else { put_down(move kid) }
+    }
+    for i in 0..w.holds.len() {
+        late(mut w, i)
+        send_on(mut w, i)
+    }
+    // Programs nobody used for a while end. The next call starts them again.
+    let i: u64 = 0
+    while i < w.holds.len() {
+        let h = w.holds[i]
+        let holds_on = h.door.via == "stdio" || h.era == .Stream
+        if holds_on && h.asks.len() == 0 && h.stage != .Cold && w.now > h.used + w.limits.idle { let_go(mut w, i, "") } else { i += 1 }
+    }
+}
+
+/// Gives up on what takes too long.
+priv fn late(mut w: World, i: u64) needs { std.sys.Process } {
+    loop {
+        let found: Option<u64> = .None
+        for k in 0..w.holds[i].asks.len() {
+            let a = w.holds[i].asks[k]
+            if a.due > 0 && w.now > a.due { found = .Some(k) }
+        }
+        let .Some(k) = found else { return }
+        call_off(mut w, i, k)
+        let limit = limit_for(w, w.holds[i], w.holds[i].asks[k].what) / SECOND
+        let where = place(w.holds[i].door)
+        lose(mut w, i, k, "$where did not answer within $limit seconds")
+    }
+}
+
+/// The next thing to send, if any can go now.
+priv fn next_ask(h: Hold) -> Option<u64> {
+    if h.door.via == "http" && h.asks.count({ a => a.sent }) >= MOST_AT_ONCE { return .None }
+    h.asks.find_index { a =>
+        let early = a.what is .Hello | .Greeted
+        !a.sent && (h.stage == .Greeting && early || h.stage == .Ready && !early)
+    }
+}
+
+priv fn limit_for(w: World, h: Hold, what: What) -> u64 {
+    match what {
+        .Hello if h.door.via == "stdio" => w.limits.first,
+        .Use { .. } => w.limits.call,
+        _ => w.limits.greet,
+    }
+}
+
+/// Sends whatever can go now, greeting the server first.
+priv fn send_on(mut w: World, i: u64) needs { std.sys.Process } {
+    if w.holds[i].asks.len() == 0 { return }
+    w.holds[i].used = w.now
+    if w.holds[i].stage == .Cold {
+        w.holds[i].stage = .Greeting
+        ask(mut w, i, .Hello)
+        if w.holds[i].door.via == "stdio" {
+            let h = w.holds[i].clone()
+            if start_program(mut w, h) is .Some(why) { fall(mut w, i, why); return }
+        }
+    }
+    loop {
+        let .Some(k) = next_ask(w.holds[i]) else { return }
+        let h = w.holds[i].clone()
+        let limit = limit_for(w, h, h.asks[k].what)
+        w.holds[i].asks[k].sent = true
+        if h.asks[k].due == 0 { w.holds[i].asks[k].due = w.now + limit }
+        let a = h.asks[k]
+        let (method, tool, line) = words_for(h, a)
+        if h.door.via == "stdio" { w.holds[i].out.push(line); continue }
+        let post = Post { url: h.post.clone(), method: "POST", headers: headers_for(h, method, tool), body: line, seconds: limit / SECOND + 5 }
+        if carry(mut w, h, post, .Post { ask: a.id }) is .Some(why) { fall(mut w, i, why); return }
+    }
+}
+
+/// The method, the tool if any, and the whole message for something asked.
+priv fn words_for(h: Hold, a: Ask) -> (str, str, str) {
+    let modern = h.era == .Stateless
+    match a.what {
+        .Hello if modern => ("server/discover", "", message(a.id, "server/discover", [], true)),
+        .Hello => ("initialize", "", message(a.id, "initialize", [("protocolVersion", s(HANDSHAKE)), ("capabilities", obj([])), ("clientInfo", who())], false)),
+        .Greeted => ("", "", message(0, "notifications/initialized", [], false)),
+        .List { cursor, .. } => ("tools/list", "", message(a.id, "tools/list", if cursor == "" { [] } else { [("cursor", s(cursor))] }, modern)),
+        .Use { tool, args, .. } => ("tools/call", tool.clone(), message(a.id, "tools/call", [("name", s(tool)), ("arguments", if args.is_null() { obj([]) } else { args.clone() })], modern)),
+    }
+}
+
+priv fn headers_for(h: Hold, method: str, tool: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")]
+    if h.version != "" { out.push(("MCP-Protocol-Version", h.version.clone())) }
+    if h.session != "" { out.push(("Mcp-Session-Id", h.session.clone())) }
+    if h.era == .Stateless && method != "" {
+        out.push(("Mcp-Method", method.clone()))
+        if tool != "" { out.push(("Mcp-Name", tool.clone())) }
+    }
+    for x in h.door.headers { if x.1 != "" && !is_ours(x.0) { out.push(x.clone()) } }
+    out
+}
+
+/// What a program of someone else's may know about this machine: enough to run, and none of the
+/// keys that may lie around in our own environment. The list follows the one the MCP SDKs use.
+priv fn plain_env(env: std.sys.EnvMap) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in [
+        "HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
+        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+        "NVM_DIR", "VOLTA_HOME", "DOCKER_HOST",
+    ] { if env.get(name) is .Some(v) { if name != "PATH" { out.push((name.clone(), v)) } } }
+    // Services often start with a short `PATH`, so this also names where installers put things.
+    let path = env.get("PATH") ?? "/usr/bin:/bin"
+    let home = env.get("HOME") ?? ""
+    if home != "" { for d in [".local/bin", ".bun/bin", ".volta/bin", ".cargo/bin", ".deno/bin"] { path.push(":$home/$d") } }
+    path.push(":/usr/local/bin:/opt/homebrew/bin")
+    out.push(("PATH", path))
+    out
+}
+
+/// Starts a server that runs on this machine. `env` finds the program, because the search has to use
+/// the `PATH` we hand on and not our own. The variables themselves travel where nobody else can look.
+priv fn start_program(mut w: World, h: Hold) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args.push(h.door.command.clone())
+    for a in h.door.args { cmd.args.push(a.clone()) }
+    let env: Vec<str> = []
+    for e in w.env {
+        let own = false
+        for d in h.door.env { if d.0 == e.0 { own = true } }
+        if !own { env.push("${e.0}=${e.1}") }
+    }
+    for d in h.door.env { env.push("${d.0}=${d.1}") }
+    // Not the folder we happen to run in: `npx` would take a package from there.
+    for e in env { if e.starts_with("HOME=/") { cmd.cwd = e[5..e.len()].clone() } }
+    cmd.env = .Some(env)
+    start(mut w, h.tie, cmd, .Server, "", "")
+}
+
+/// Starts a `curl` for one request. It says why when that is impossible.
+priv fn carry(mut w: World, h: Hold, p: Post, role: Role) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "--config", "-"]
+    let tie = if role is .Post { ask: 0 } { 0i64 } else { h.tie }
+    start(mut w, tie, cmd, role, curl_settings(p), h.session)
+}
+
+priv fn start(mut w: World, tie: i64, cmd: std.sys.Command, role: Role, input: str, session: str) -> Option<str> needs { std.sys.Process } {
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { kind: .NotFound, .. } if cmd.program == "curl" => return .Some(curl_words("", 127)),
+        std.sys.IoError { kind, .. } => return .Some("`${cmd.program}` could not be started: ${kind.message()}"),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str(input)
+    w.kids.push(Kid { io, tie, role, out, inbox: Inbox { bare: role is .Server }, session: session.clone() })
+    .None
+}
+
+/// Ends a kid and everything it started.
+priv fn put_down(move k: Kid) needs { std.sys.Process } {
+    let Kid { io, .. } = move k
+    std.sys.IoChild.abort(move io)
+}
+
+/// Moves what one kid has to give and take. `false` when we are done with it.
+priv fn look_at(mut w: World, mut k: Kid) -> bool needs { std.sys.Process } {
+    if k.role is .Leaving { since, told } { return is_leaving(w, mut k, since, told) }
+    let i: u64 = w.holds.len()
+    if k.tie != 0 {
+        for n in 0..w.holds.len() { if w.holds[n].tie == k.tie { i = n } }
+        if i == w.holds.len() {
+            if !(k.role is .Server) { return false }
+            // A server ends when its stdin does. Killing it at once could cost it work.
+            k.io.close_stdin()
+            k.role = .Leaving { since: w.now, told: false }
+            return true
+        }
+        // Whoever waited for this one has stopped waiting.
+        if k.role is .Post { ask } && ask_at(w, i, ask) is .None { return false }
+        if k.role is .Server { for line in std.mem.take(mut w.holds[i].out) { k.out.push_str("$line\n") } }
+    }
+    push_out(mut k)
+    let (heard, over) = pull_in(mut k)
+    // A program can be gone while something it started still holds its output open.
+    if !over && heard.len() == 0 && k.role is .Server && (k.io.try_wait() ?? .None) is .Some(_) { over = true }
+    if k.tie == 0 { return !over }
+    if k.size > MOST_BYTES && !(k.role is .Server | .Listen) {
+        if k.role is .Post { ask } && ask_at(w, i, ask) is .Some(n) { lose(mut w, i, n, "${place(w.holds[i].door)} sent more than ${MOST_BYTES / 1_048_576} MB") }
+        return false
+    }
+    if k.role is .Post { ask } && k.inbox.begun && ask_at(w, i, ask) is .Some(n) && w.holds[i].asks[n].what is .Hello {
+        let given = header(k.inbox.head, "mcp-session-id")
+        if is_plain(given) && given.len() < 4096 { w.holds[i].session = given }
+    }
+    for e in heard {
+        if i >= w.holds.len() || w.holds[i].tie != k.tie { return true }
+        if e.name == "endpoint" && k.role is .Listen { found_endpoint(mut w, i, e.data) } else if e.name == "message" { hear(mut w, i, e.data) }
+    }
+    if !over { return true }
+    if i < w.holds.len() && w.holds[i].tie == k.tie { ended(mut w, i, mut k) }
+    false
+}
+
+priv fn ask_at(w: World, i: u64, id: i64) -> Option<u64> {
+    for k in 0..w.holds[i].asks.len() { if w.holds[i].asks[k].id == id { return .Some(k) } }
+    .None
+}
+
+/// Waits for a program that was asked to end, then insists.
+priv fn is_leaving(w: World, mut k: Kid, since: u64, told: bool) -> bool needs { std.sys.Process } {
+    let _ = pull_in(mut k)
+    if (k.io.try_wait() ?? .Some(.Unknown)) is .Some(_) { return false }
+    if w.now - since > 2 * w.limits.leave { return false }
+    if !told && w.now - since > w.limits.leave {
+        // `docker` and friends clean up only when told.
+        let _ = try std.sys.Process.kill(k.io.pid().to_u64(), SIGTERM)
+        k.role = .Leaving { since, told: true }
+    }
+    true
+}
+
+/// Writes what the pipe takes. `curl` starts once its settings end.
+priv fn push_out(mut k: Kid) needs { std.sys.Process } {
+    if k.out.len() == 0 { return }
+    while k.at < k.out.len() {
+        let n = k.io.write_some(k.out.view_of()[k.at..k.out.len()]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return,
+            // It has gone. Reading says so too, and why.
+            _ => k.out.len() - k.at,
+        }
+        k.at += n
+    }
+    k.out.clear()
+    k.at = 0
+    if !(k.role is .Server) { k.io.close_stdin() }
+}
+
+/// Reads what is there, up to a limit so that one loud kid cannot hold up the others.
+priv fn pull_in(mut k: Kid) -> (Vec<Heard>, bool) {
+    let heard: Vec<Heard> = []
+    let over = false
+    let chunk = std.bytes.Bytes.new()
+    for _i in 0..64 {
+        chunk.clear()
+        let n = k.io.read_stdout_within(mut chunk, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => break,
+            _ => 0,
+        }
+        if n == 0 { over = true; break }
+        k.size += n
+        for h in feed(mut k.inbox, chunk.view_of()) { heard.push(h.clone()) }
+        // A line without an end is not a message, however long we wait.
+        if k.inbox.rest.len() > MOST_BYTES { over = true; break }
+    }
+    let _ = try k.io.read_stderr_within(mut k.moan, 0)
+    if k.moan.len() > 65_536 {
+        let tail = k.moan.view_of()[k.moan.len() - 16_384..k.moan.len()].to_vec()
+        k.moan.clear()
+        k.moan.push_bytes(tail)
+    }
+    (heard, over)
+}
+
+/// An old server names the address it takes messages at. It has to be its own.
+priv fn found_endpoint(mut w: World, i: u64, at: str) {
+    let .Some(to) = follow(w.holds[i].door.url, at.trim()) else {
+        let where = place(w.holds[i].door)
+        fall(mut w, i, "$where sends messages on to another server, which Vampi does not follow")
+        return
+    }
+    w.holds[i].post = to
+    if w.holds[i].stage == .Listening { w.holds[i].stage = .Greeting }
+}
+
+/// One message from a server, or several in a list.
+priv fn hear(mut w: World, i: u64, raw: str) needs { std.sys.Process } {
+    let v = std.json.Value.parse(raw) ?? return
+    let all = items(v)
+    if !(v is .List { .. }) { all.push(v) }
+    let tie = w.holds[i].tie
+    for m in all {
+        if w.holds[i].tie != tie { return }
+        let method = text(m, "method")
+        if method == "" { answer(mut w, i, m); continue }
+        if m.get_view("id") is .Some(_) {
+            let h = w.holds[i].clone()
+            if h.door.via == "stdio" { w.holds[i].out.push(reply_to(m)) } else { tell(mut w, h, reply_to(m)) }
+        } else if method == "notifications/tools/list_changed" && w.holds[i].stage == .Ready {
+            let asked = false
+            for a in w.holds[i].asks { if a.what is .List { .. } && !a.sent { asked = true } }
+            if !asked { ask(mut w, i, .List { cursor: "", tools: [] }) }
+        }
+    }
+}
+
+/// The answer to something we asked.
+priv fn answer(mut w: World, i: u64, m: std.json.Value) {
+    let .Some(k) = ask_at(w, i, field(m, "id").as_i64() ?? -1) else { return }
+    let a = w.holds[i].asks[k].clone()
+    let error = field(m, "error")
+    let result = field(m, "result")
+    let door = w.holds[i].door.clone()
+    match a.what {
+        .Hello if !error.is_null() => {
+            let why = "${place(door)} turned the connection down: ${error_words(error)}"
+            if w.holds[i].era == .Session && wants_stateless(error) { go_stateless(mut w, i, k, why) } else { lose(mut w, i, k, why) }
+        }
+        .Hello => {
+            let modern = w.holds[i].era == .Stateless
+            let info = if modern { field(field(result, "_meta"), "$META/serverInfo") } else { field(result, "serverInfo") }
+            w.holds[i].name = if text(info, "title") == "" { text(info, "name") } else { text(info, "title") }
+            let version = text(result, "protocolVersion")
+            if !modern { w.holds[i].version = if version != "" && version.len() < 40 && is_plain(version) { version } else { HANDSHAKE } }
+            let _ = try std.Vec.remove(mut w.holds[i].asks, k)
+            if modern { w.holds[i].stage = .Ready } else if door.via == "stdio" {
+                w.holds[i].out.push(message(0, "notifications/initialized", [], false))
+                w.holds[i].stage = .Ready
+            } else { ask(mut w, i, .Greeted) }
+        }
+        .Greeted => {}
+        .List { tools, .. } => {
+            // A server without tools may not know the question.
+            if !error.is_null() && field(error, "code").as_i64() != .Some(-32601) { lose(mut w, i, k, error_words(error)); return }
+            let all = tools.clone()
+            for t in tools_in(result) { all.push(t.clone()) }
+            let cursor = text(result, "nextCursor")
+            let _ = try std.Vec.remove(mut w.holds[i].asks, k)
+            if cursor != "" && all.len() < MOST_TOOLS { ask(mut w, i, .List { cursor, tools: all }) } else {
+                w.said.push(.Opened { id: door.id.clone(), name: w.holds[i].name.clone(), tools: all })
+            }
+        }
+        .Use { call, .. } => {
+            if !error.is_null() { lose(mut w, i, k, error_words(error)); return }
+            let (t, failed) = result_text(result)
+            w.said.push(.Answered { call: call.clone(), text: scrub(t, secrets(door, false)), failed })
+            let _ = try std.Vec.remove(mut w.holds[i].asks, k)
+        }
+    }
+}
+
+/// Greets again in the way of the newest servers, which have no handshake.
+priv fn go_stateless(mut w: World, i: u64, k: u64, first_no: str) {
+    w.holds[i].first_no = first_no.clone()
+    w.holds[i].era = .Stateless
+    w.holds[i].version = STATELESS
+    w.holds[i].session = ""
+    renew(mut w, i, k)
+}
+
+/// Sends something again under a new number, so a late answer to the old one is not taken for it.
+priv fn renew(mut w: World, i: u64, k: u64) {
+    w.holds[i].asks[k].id = next(mut w)
+    w.holds[i].asks[k].sent = false
+}
+
+/// A kid has nothing more to say.
+priv fn ended(mut w: World, i: u64, mut k: Kid) needs { std.sys.Process } {
+    let code = match k.io.wait_within(SECOND / 5) ?? .None { .Some(.Code { code }) => code.to_i64(), _ => -1 }
+    let door = w.holds[i].door.clone()
+    let where = place(door)
+    // It ended while nobody waited for it. What was asked just now goes to a fresh one.
+    if w.holds[i].stage == .Ready && !(k.role is .Post { .. }) && !w.holds[i].asks.any({ a => a.sent }) {
+        let asks = w.holds[i].asks.clone()
+        w.holds[i].asks.clear()
+        start_over(mut w, i, "")
+        w.holds[i].asks = asks
+        return
+    }
+    match k.role {
+        .Server => fall(mut w, i, ended_words(door.command, code, std.sys.decode_utf8_lossy(k.moan.view_of().to_vec()))),
+        .Listen => {
+            let status = k.inbox.head.status
+            if status == 401 { turned_away(mut w, i, k.inbox.head) } else if w.holds[i].stage == .Listening { fall(mut w, i, w.holds[i].first_no.clone()) } else { fall(mut w, i, if k.inbox.begun { "$where closed the connection" } else { curl_words(where, code) }) }
+        }
+        .Post { ask } => { if ask_at(w, i, ask) is .Some(n) { posted(mut w, i, n, k, code) } }
+        .Leaving { .. } => {}
+    }
+}
+
+/// `curl` has brought a whole answer, and something may still wait for it.
+priv fn posted(mut w: World, i: u64, n: u64, k: Kid, code: i64) needs { std.sys.Process } {
+    let h = w.holds[i].clone()
+    let where = place(h.door)
+    let a = h.asks[n]
+    let head = k.inbox.head
+    let status = head.status
+    if !k.inbox.begun { lose(mut w, i, n, curl_words(where, code)); return }
+    if status == 401 { turned_away(mut w, i, head); return }
+    let said = body(k.inbox)
+    let first = a.what is .Hello
+    if status >= 300 && status < 400 {
+        let to = header(head, "location")
+        if status != 303 && status != 304 && h.moves < 3 && follow(h.post, to) is .Some(next_url) {
+            w.holds[i].post = next_url
+            w.holds[i].moves += 1
+            renew(mut w, i, n)
+            return
+        }
+        let there = match (try std.url.resolve(h.post, to)).ok() { .Some(u) => u.origin(), .None => "somewhere else" }
+        lose(mut w, i, n, "$where has moved to $there. If you trust it, use that address")
+        return
+    }
+    if status >= 400 {
+        // The session is over: after a restart, or a long wait. Some servers say so with a 400.
+        let gone = h.era == .Session && k.session != "" && (status == 404 || (status == 400 && std.text.ascii_lower_str(said).contains("session")))
+        if gone && !a.again && !first && !(a.what is .Greeted) {
+            renew(mut w, i, n)
+            w.holds[i].asks[n].again = true
+            // Another call may have started the new session already.
+            if h.session == k.session && h.stage == .Ready { w.holds[i].session = ""; w.holds[i].version = ""; w.holds[i].stage = .Cold }
+            return
+        }
+        // The new way of a server that has no use for this notice is still a working connection.
+        if a.what is .Greeted && status < 500 && status != 403 && status != 429 { greeted(mut w, i, n); return }
+        let error = field(std.json.Value.parse(said) ?? std.json.Value.Null, "error")
+        if first && h.era == .Session && wants_stateless(error) { go_stateless(mut w, i, n, status_words(where, status, said)); return }
+        if first && h.era == .Session && status < 500 && status != 403 && status != 429 { listen(mut w, i, n, status_words(where, status, said)); return }
+        lose(mut w, i, n, status_words(where, status, said))
+        return
+    }
+    if a.what is .Greeted { greeted(mut w, i, n); return }
+    // Old servers answer on their stream.
+    if h.era == .Stream { return }
+    hear(mut w, i, said)
+    if w.holds[i].tie == h.tie && ask_at(w, i, a.id) is .Some(left) {
+        lose(mut w, i, left, if code == 0 { "$where ended without an answer" } else { curl_words(where, code) })
+    }
+}
+
+priv fn greeted(mut w: World, i: u64, n: u64) {
+    let _ = try std.Vec.remove(mut w.holds[i].asks, n)
+    w.holds[i].stage = .Ready
+}
+
+/// Tries the oldest way: open a stream, and wait until it names where messages go.
+priv fn listen(mut w: World, i: u64, n: u64, first_no: str) needs { std.sys.Process } {
+    w.holds[i].era = .Stream
+    w.holds[i].stage = .Listening
+    w.holds[i].session = ""
+    w.holds[i].first_no = first_no.clone()
+    renew(mut w, i, n)
+    let h = w.holds[i].clone()
+    let headers: Vec<(str, str)> = [("Accept", "text/event-stream")]
+    for x in h.door.headers { if x.1 != "" && !is_ours(x.0) { headers.push(x.clone()) } }
+    if carry(mut w, h, Post { url: h.door.url.clone(), method: "GET", headers }, .Listen) is .Some(why) { fall(mut w, i, why) }
+}

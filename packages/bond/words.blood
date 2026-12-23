@@ -1,0 +1,168 @@
+/// What a server said, as words: results for agents, and trouble for people. Keys are taken out of
+/// both, because servers like to repeat the one they did not accept.
+namespace bond
+
+/// The most text one result may hold.
+priv const MOST_TEXT: u64 = 200_000
+
+/// The tools on one page of a list.
+priv fn tools_in(result: std.json.Value) -> Vec<Tool> {
+    let out: Vec<Tool> = []
+    for t in list(result, "tools") {
+        let name = text(t, "name")
+        if name == "" { continue }
+        let notes = field(t, "annotations")
+        let about = text(t, "description")
+        if about == "" { about = text(t, "title") }
+        if about == "" { about = text(notes, "title") }
+        let input = field(t, "inputSchema")
+        if !(input is .Object { .. }) { input = obj([("type", s("object"))]) }
+        out.push(Tool { name, about, input, writes: !(field(notes, "readOnlyHint").as_bool() ?? false) })
+    }
+    out
+}
+
+/// A result as text, and whether the tool says it failed.
+priv fn result_text(result: std.json.Value) -> (str, bool) {
+    if text(result, "resultType") == "input_required" {
+        return ("This tool wants an answer from a person first, and Vampi cannot pass that on yet.", true)
+    }
+    let parts: Vec<str> = []
+    let any_text = false
+    for c in list(result, "content") {
+        let kind = text(c, "type")
+        let r = field(c, "resource")
+        parts.push(match kind {
+            "text" => { any_text = true; text(c, "text") }
+            "image" | "audio" => "[$kind, ${text(c, "mimeType")}, ${size(text(c, "data").len() / 4 * 3)}]",
+            "resource_link" => "[${named(c)}: ${text(c, "uri")}]",
+            "resource" => if text(r, "text") != "" { any_text = true; text(r, "text") } else {
+                "[${text(r, "uri")}, ${text(r, "mimeType")}, ${size(text(r, "blob").len() / 4 * 3)}]"
+            }
+            _ => c.encode(),
+        })
+    }
+    // Structured results come with the same thing as text, but only if the server is kind.
+    let data = field(result, "structuredContent")
+    if !any_text && !data.is_null() { parts.push(data.encode()) }
+    let all = std.text.join(parts, "\n\n")
+    (if all == "" { "Done. The tool gave nothing back." } else { clip(all, MOST_TEXT) }, field(result, "isError").as_bool() ?? false)
+}
+
+priv fn named(c: std.json.Value) -> str {
+    for k in ["title", "name"] { if text(c, k) != "" { return text(c, k) } }
+    "file"
+}
+
+priv fn size(bytes: u64) -> str { if bytes < 1024 { "$bytes bytes" } else { "${bytes / 1024} KB" } }
+
+priv fn clip(t: str, most: u64) -> str {
+    if t.len() <= most { return t.clone() }
+    let at = t.floor_char_boundary(most)
+    "${t[0..at]}\n[Cut here: ${size(t.len() - at)} more]"
+}
+
+/// The message of a JSON-RPC error.
+priv fn error_words(error: std.json.Value) -> str {
+    let m = text(error, "message").trim()
+    if m == "" { "It gave an error without a reason" } else { clip(m, 2000) }
+}
+
+/// What an answer that is not a success says, without the web page around it.
+priv fn status_words(where: str, status: i64, body: str) -> str {
+    let v = std.json.Value.parse(body) ?? std.json.Value.Null
+    let e = field(v, "error")
+    let why = if e is .Str { value } { value.clone() } else { text(e, "message") }
+    for k in ["error_description", "message", "detail"] { if why == "" { why = text(v, k) } }
+    let plain = body.trim()
+    if why == "" && plain.len() < 200 && !plain.starts_with("<") && !plain.starts_with("{") { why = plain.clone() }
+    let what = match status {
+        403 => "$where does not allow this",
+        404 | 405 => "$where has no MCP server at this address",
+        429 => "$where asks to slow down. Try again in a while",
+        x => if x >= 500 { "$where is having trouble ($x)" } else { "$where answered $x" },
+    }
+    if why == "" { what } else { "$what: ${clip(why, 300)}" }
+}
+
+/// What `curl` means by its exit code.
+priv fn curl_words(where: str, code: i64) -> str {
+    match code {
+        6 => "There is no server called $where. Check the address",
+        7 => "Nothing answers at $where",
+        28 => "$where did not answer in time",
+        35 | 51 | 58 | 60 | 77 | 83 | 90 | 91 => "$where could not prove who it is, so nothing was sent to it",
+        18 | 52 | 55 | 56 | 92 | 95 => "$where broke the connection off",
+        127 => "curl is not installed on this machine, and Vampi needs it to reach other servers",
+        _ => "$where could not be reached (curl error $code)",
+    }
+}
+
+/// Why a program that should have stayed ended. `code` is -1 when unknown.
+priv fn ended_words(command: str, code: i64, said: str) -> str {
+    // `env` looks the program up for us, and this is how it says that there is none.
+    if code == 127 && (said.contains("env: ") || said.trim() == "") { return missing(command) }
+    let worst: Vec<str> = []
+    let last = ""
+    for l in said.lines() {
+        let line = l.trim()
+        if line == "" { continue }
+        last = line.clone()
+        if worst.len() < 3 && std.text.ascii_lower_str(line).contains("error") { worst.push(line) }
+    }
+    if worst.len() == 0 && last != "" { worst.push(last) }
+    let why = clip(std.text.join(worst, " / "), 500)
+    if why == "" { "`$command` ended${if code > 0 { " with code $code" } else { "" }} and did not say why" } else { "`$command` ended: $why" }
+}
+
+priv fn missing(command: str) -> str {
+    let steps = command.split("/")
+    let from = match steps[steps.len() - 1] {
+        "npx" | "npm" | "node" => ". It comes with Node.js, from https://nodejs.org",
+        "uvx" | "uv" => ". It comes with uv, from https://docs.astral.sh/uv",
+        "docker" => ". It comes with Docker, from https://docs.docker.com/get-docker",
+        "bunx" | "bun" => ". It comes with Bun, from https://bun.sh",
+        "deno" => ". It comes from https://deno.com",
+        "python" | "python3" | "pipx" => ". It comes with Python, from https://www.python.org",
+        _ => "",
+    }
+    "`$command` is not installed on this machine$from"
+}
+
+/// The values to keep out of words. Trouble leaves out everything a person typed in (`all`). A
+/// result leaves out only what is named like a key, since a folder or a team name belongs there.
+priv fn secrets(d: Door, all: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for group in [d.headers.clone(), d.env.clone()] {
+        for e in group {
+            if !all && !sounds_secret(e.0) { continue }
+            hide(mut out, e.1)
+            for w in std.text.split_whitespace(e.1) { hide(mut out, w) }
+        }
+    }
+    if d.via == "http" {
+        let u = std.url.parse(d.url) catch { _ => return out }
+        hide(mut out, u.password().to_owned())
+        for p in (u.query ?? "").split("&") {
+            let at = p.find("=") ?? continue
+            hide(mut out, p[at + 1..p.len()].clone())
+        }
+    }
+    // The longest first, so none leaves its tail behind.
+    out.sort_by { (a: str, b: str) -> std.Ordering => b.len().cmp(a.len()) }
+    out
+}
+
+priv fn hide(mut out: Vec<str>, value: str) { if value.len() >= 6 && value != "Bearer" { out.push(value.clone()) } }
+
+priv fn sounds_secret(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    for w in ["key", "token", "secret", "pass", "auth", "cred", "cookie", "url", "dsn"] { if n.contains(w) { return true } }
+    n.ends_with("_pat")
+}
+
+priv fn scrub(t: str, secrets: Vec<str>) -> str {
+    let out = t.clone()
+    for x in secrets { if out.contains(x) { out = out.replace(x, "•••") } }
+    out
+}
