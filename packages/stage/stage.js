@@ -17,7 +17,7 @@ const PRIMS = new Map(Object.entries({
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
   Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover onWheel cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
-  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style radius border borderW label x y', Trusted: 'do kind w label size icon off',
+  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style frame radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
 const INK = 'fill stroke strokeW cap dash opacity motion turn onPress'
 const SHAPES = new Map(Object.entries({
@@ -396,12 +396,15 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     return { w: 'fill', h: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: o.page.id, clip: true, bg: inkOf('bg', st, 'page'), color: inkOf('text', st, 'page') }
   }
   // A picture of a page made of its own code: drawn as if it had `view` points, then made small. Nothing in it
-  // answers, runs or sends. An app of the library shows its samples and a page of the person what is in it.
+  // answers, runs or sends. A page of the person shows what is in it. Any other shows its samples, and so does everything that was only
+  // pasted yet (`…@paste1`): code in there sees no record, nothing that was kept and no list of pages.
   const stills = new Map(), timedIn = c => c.clock !== undefined || c.day !== undefined || c.kids.some(timedIn)
   const LONG = set('w h minW maxW minH maxH gap pad radius borderW x y size track itemH frost')
   const mute = k => k.kids ? { ...k, kids: k.kids.map(mute) } : k.on ? { ...k, on: undefined } : k
   const smaller = (n, s) => {
     if (n.t === 'layer') return null
+    // The client's own button is one only on the page itself: here it asks for no words and takes no press.
+    if (n.t === 'trusted') { const { bg, color, border, line, radius, h, pad, size, weight } = n.skin; return { t: 'row', k: n.k, w: typeof n.w === 'number' ? n.w * s : n.w, minW: n.label ? undefined : 96 * s, h: h * s, align: 'center', justify: 'center', pad: [pad * s, 0], radius: radius * s, bg, color, border, borderW: line * s, kids: n.label ? [{ t: 'text', k: n.k + '/words', text: n.label, size: size * s, weight, color, lines: 1 }] : [] } }
     const o = {}, num = v => typeof v === 'number' ? v * s : Array.isArray(v) ? v.map(num) : v
     for (const [k, v] of Object.entries(n)) if (!['on', 'kids', 'hover', 'press', 'runs', 'enter', 'motion', 'focus'].includes(k)) o[k] = LONG.has(k) ? num(v) : v
     if (n.t === 'icon') o.size ??= 18 * s
@@ -430,27 +433,32 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const todo = new Map()
   const previewNode = (n, props, path, kids, scope, h) => {
     const view = props.view ?? [1200, 800], w = props.w, high = props.h ?? Math.round(w * view[1] / view[0]), s = w / view[0], id = props.page
-    const mineToo = id.startsWith('pages/'), key = `${id} ${w} ${view} ${typeof props.style === 'object' ? JSON.stringify(props.style) : props.style ?? style}`
+    const foreign = id.includes('@paste') || typeof props.style === 'string' && props.style.includes('@paste')
+    const mineToo = id.startsWith('pages/') && !foreign && !props.frame, key = `${id} ${w} ${view} ${props.frame ? 'frame ' : ''}${typeof props.style === 'object' ? JSON.stringify(props.style) : props.style ?? style}`
     if (owner) { owner.stills = true; owner.pics.push(key) }
     const had = stills.get(key), fresh = had && still_(had)
     let pic = fresh ? had : null
     const read = () => mineToo ? [...new Set(each(owner, 'asked', []).map(a => a[0]))].map(k => [k, versions.get(k)]) : null
     const make = () => {
-      const was = { db, handlers, comps, drawn, gone, frame, owner, top, always, wired }, did = acts.length
+      const was = { db, handlers, comps, drawn, gone, frame, owner, top, always, wired, saved, outlet, root }, did = acts.length, laid = layers.length, facts = { pages: appApi.pages, picking: appApi.picking, picked: appApi.picked }
       // A picture does nothing: what it wanted done while it was drawn is dropped.
-      undo.push(() => { still = null; acts.length = did; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always, wired } = was); if (!mineToo) tables.clear() })
+      undo.push(() => { still = null; acts.length = did; layers.length = laid; if (!mineToo) { db = was.db; asked.clear(); changed(appApi, facts) } ({ handlers, comps, drawn, gone, frame, owner, top, always, wired, saved, outlet, root } = was); if (!mineToo) tables.clear() })
       try {
         // First of all: what goes wrong from here on is told of this picture, also when its page is not here yet.
         comps = new Map(); drawn = []; gone = []; top = owner = record('still', null)
-        const o = pageOf(id, props.style ? scopeOf(scopes.base, props.style) : root)
+        const over = props.style ? scopeOf(scopes.base, props.style) : root, o = pageOf(id, over)
         still = { s, sized: [], owner: was.owner }
-        if (!mineToo) { db = {}; wired = false; tables.clear(); asked.clear(); seed(o.samples, o.home) }
-        const kids = inRoom(view[0], view[1], () => inPage(o.page, {}, () => component(o.f, {}, `still:${key}`, o.scope, o.home)))
-        const asks = mineToo ? each(owner, 'asked', []) : [], text = o.scope.style.fonts.body, size = o.scope.style.sizes.md
+        if (!mineToo) { db = {}; saved = {}; wired = false; tables.clear(); asked.clear(); changed(appApi, { pages: [], picking: false, picked: [] }); seed(o.samples, o.home) }
+        // With the frame around it: that of the style, and what stands in it are samples too.
+        let F = null
+        if (props.frame) { const m = load('screens/shell').exports; seed(m.samples, 'shell'); root = over; outlet = { f: o.f, scope: o.scope, home: o.home, page: o.page }; F = over.parts.Shell ?? kit.Shell ?? m.default }
+        const face = F ? over.style : o.scope.style
+        const kids = inRoom(view[0], view[1], () => inPage(o.page, {}, () => F ? component(F, {}, `still:${key}`, over, 'shell') : component(o.f, {}, `still:${key}`, o.scope, o.home)))
+        const asks = mineToo ? each(owner, 'asked', []) : [], text = face.fonts.body, size = face.sizes.md
         let n = 0
         const fill = b => { n++; if (['text', 'entry', 'markdown'].includes(b.t)) { b.font ??= text; b.size ??= size } b.kids?.forEach(fill); return b }
         const small = kids.filter(b => !b.bare).map(b => smaller(fill(b), s)).filter(Boolean)
-        pic = { kinds: read(), timed: mineToo && timedIn(owner) ? clock : undefined, asks, n, ...(apart ? { kept: fast.keep(small) } : { kids: small }), sized: still.sized, bg: inkOf('bg', o.scope.style, 'page'), color: inkOf('text', o.scope.style, 'page') }
+        pic = { kinds: read(), timed: mineToo && timedIn(owner) ? clock : undefined, asks, n, ...(apart ? { kept: fast.keep(small) } : { kids: small }), sized: still.sized, bg: inkOf('bg', face, 'page'), color: inkOf('text', face, 'page') }
         putStill(key, pic)
       } catch (e) { pic = { failed: e.message, kinds: read(), sized: [] }; putStill(key, pic) }
       finally { undo.pop()() }
@@ -481,7 +489,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // changed since, `layers`, lies over them until the server says that its rows have it, or refuses it.
   // Two components that ask the same thing share a question. Docs: docs/WIRE.md.
   let wired = false, names = 0, turn = 0, look = null
-  const LOCAL = set('session environments notices'), PIECE = 60
+  const LOCAL = set('session environments notices pasted'), PIECE = 60
   const questions = new Map(), named = new Map(), layers = []
   const fresh = () => `n${engine.mark ?? ''}${(++uid).toString(36)}`
   const parted = k => { const at = k.lastIndexOf('/'); return [k.slice(0, at), k.slice(at + 1)] }
@@ -605,6 +613,12 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     let tree
     if (engine.shell) { outlet = { f: Now, scope, home: h0, page: appApi.page }; tree = component(root.parts.Shell ?? kit.Shell ?? load('screens/shell').exports.default, {}, 'shell', root, 'shell') }
     else tree = component(Now, {}, 'page', scope, h0)
+    // What was pasted is asked about over everything, whatever frame a style has. A style that cannot draw it leaves it to the plain one.
+    if (engine.shell && engine.hosted && db.pasted?.length) {
+      const P = load('screens/paste').exports.default
+      let over; try { over = component(P, {}, 'paste', root, 'paste') } catch { over = component(P, {}, 'paste plain', scopes.base, 'paste') }
+      tree = [...tree, ...over]
+    }
     for (const k of before) if (k.seen !== draws) drop(k)
     engine.scope = engine.shell ? root : scope
     // Effects run once the screen is there, and draw again when they changed something.

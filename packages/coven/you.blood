@@ -338,6 +338,18 @@ pub fn undo(id: str, back: bool = false) needs { crypt.Crypt, std.sys.Clock } fa
 priv fn undo_change(id: str, back: bool) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
     if id.len() == 0 { if crypt.undo()? is .None { fail Refused { why: "there is nothing to undo" } }; return }
     let gone = "that change cannot be undone alone: the same part was changed again later"
+    // Several that were one thing to the person, such as a page and its style: all of them or none.
+    if id.contains(",") {
+        let revs = [std.num.parse_i64(x) ?? 0 for x in id.split(",")]
+        if revs.len() > 100 { fail Refused { why: "that change is gone" } }
+        if !back { revs.reverse() }
+        for i in 0..revs.len() {
+            if (if back { crypt.redo_one(revs[i])? } else { crypt.undo_one(revs[i])? }) is .Some(_) { continue }
+            for j in 0..i { let _ = if back { crypt.undo_one(revs[i - 1 - j])? } else { crypt.redo_one(revs[i - 1 - j])? } }
+            fail Refused { why: gone }
+        }
+        return
+    }
     if (try std.num.parse_i64(id)).ok() is .Some(rev) {
         let done = if back { crypt.redo_one(rev)? } else { crypt.undo_one(rev)? }
         if done is .None { fail Refused { why: gone } }

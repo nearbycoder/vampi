@@ -1,0 +1,129 @@
+/// Pages and styles that were made elsewhere and are added here by pasting: docs/COPY.md. Their code comes from strangers, so it is
+/// checked as what an agent writes is, with the same limits, before any of it goes live, and is marked as from the web. All of it
+/// is added or nothing. That a person wants it is an action of `<Trusted>`:
+/// `{ "add": [{ "path", "hash" }…], "replace": true, "empty": true }`, and the sources come with the press.
+namespace coven
+
+priv const PASTED: u64 = 40
+
+/// What is to be added, as the action names it. Refused when it names anything but pages, styles and their parts.
+priv fn to_add(a: std.json.Value) -> Vec<(str, str)> fails { Refused } {
+    let out: Vec<(str, str)> = []
+    let wrong = "that cannot be added"
+    for x in listed(veins.at(a, "add")) {
+        let (path, hash) = (veins.str_at(x, "path"), veins.str_at(x, "hash"))
+        let kind = split_path(path).0
+        if (kind != "pages" && kind != "styles" && kind != "parts") || hash.len() != 16 || out.any({ o => o.0 == path }) { fail Refused { why: wrong } }
+        check_path(path)?
+        out.push((path, hash))
+    }
+    if out.len() == 0 || out.len() > PASTED || !out.any({ o => !o.0.starts_with("parts/") }) { fail Refused { why: wrong } }
+    out
+}
+
+priv fn of_kind(all: Vec<(str, str)>, kind: str) -> str { for x in all { if x.0.starts_with(kind) { return x.0.clone() } }; "" }
+
+/// Whether something else has this path already. A screen has its name too.
+priv fn is_taken(path: str) -> bool needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let (kind, id) = split_path(path)
+    crypt.has(kind, id)? || Shelf.item(path) is .Some(_) || (kind == "pages" && (Shelf.item("screens/$id") is .Some(_) || crypt.has("screens", id)? || is_page_word(id)))
+}
+/// Names that a client opens without asking what they are.
+priv fn is_page_word(id: str) -> bool { ["home", "chat", "styles", "settings", "questions", "environments", "run", "notices", "pairing", "waiting", "broken"].any({ w => w == id }) }
+/// Whether a press on "replace" may put something else there: a page of the person or any style, but no screen.
+priv fn may_replace(path: str) -> bool needs { crypt.Crypt, Shelf } fails { crypt.Broken } { let (kind, id) = split_path(path); if kind == "pages" { crypt.has(kind, id)? } else { is_taken(path)? } }
+
+priv fn free_path(path: str, not: Vec<str>) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    loop (n: i64 = 2) { let to = "$path-$n"; if !is_taken(to)? && !not.contains(to) { break to }; continue(n + 1) }
+}
+
+priv fn add_words(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
+    let all = to_add(a)?
+    let (page, style) = (of_kind(all, "pages/"), of_kind(all, "styles/"))
+    let there: Vec<str> = []
+    if veins.truthy(veins.at(a, "replace")) { for p in [page.clone(), style.clone()] { if p.len() > 0 && may_replace(p)? { there.push(clip(one_line(title_at(p)?), 40)) } } }
+    Words { button: if there.len() > 0 { "Replace ${std.text.join(there, " and ")}" } else if page.len() > 0 && style.len() > 0 { "Add both" } else if page.len() > 0 { "Add page" } else { "Add style" } }
+}
+
+/// Adds it, opens the page and puts the style on. Gives what the person is told: `text`, and with `undo` what takes all of it back.
+priv fn add_pasted(who: Who, a: std.json.Value, given: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
+    let all = to_add(a)?
+    let replace = veins.truthy(veins.at(a, "replace"))
+    let since = crypt.last_rev()?
+    let new: Vec<Piece> = []
+    let moved: Vec<(str, str)> = []
+    let (page, style) = (of_kind(all, "pages/"), of_kind(all, "styles/"))
+    for x in all {
+        let source = veins.str_at(veins.at(given, "sources"), x.1)
+        if source.len() == 0 || hash_of(source) != x.1 { fail Refused { why: "what came is not what was shown. Copy and paste it once more" } }
+        if source.len() > SOURCE_BYTES { fail Refused { why: "that is ${source.len() / 1000} KB, and a page may have ${SOURCE_BYTES / 1000}" } }
+        let to = x.0.clone()
+        if is_taken(to)? && !(module(to)? is .Some(m) && m.hash == x.1) {
+            let over = replace && (if to.starts_with("parts/") { !is_shared(to, page)? } else { may_replace(to)? })
+            if !over { to = free_path(to, [n.path.clone() for n in new])?; moved.push((x.0.clone(), to.clone())) }
+        }
+        new.push(Piece { path: to, hash: x.1.clone(), source })
+    }
+    // A part under another name is taken under that name.
+    for m in moved { if m.0.starts_with("parts/") { for n in mut new { for q in ["'", "\""] { n.source = n.source.replace("$q${m.0}$q", "$q${m.1}$q") }; n.hash = hash_of(n.source) } } }
+
+    let (own_page, own_style) = (now_at(page, moved), now_at(style, moved))
+    let checked: Vec<Tried> = []
+    let order = ["parts/", "styles/", "pages/"]
+    for kind in order { for n in new {
+        if !n.path.starts_with(kind) { continue }
+        let t = tried_with(n, new, if kind == "pages/" { own_style } else { "" })?
+        if t.faults.len() > 0 { fail Refused { why: "${if kind == "pages/" { "The page" } else if kind == "styles/" { "The style" } else { "A part of it" }} does not work here, so nothing was added. ${sentence(told(if t.faults.len() > 3 { t.faults.slice(0, 3) } else { t.faults.clone() }))}" } }
+        checked.push(t)
+    } }
+    // Everything works. From here on nothing is refused.
+    let i: u64 = 0
+    let title = ""
+    let known = true
+    for kind in order { for n in new {
+        if !n.path.starts_with(kind) { continue }
+        let t = checked[i].clone()
+        i += 1
+        if n.path == own_page || (own_page.len() == 0 && n.path == own_style) { title = clip(one_line(or_words(veins.str_at(t.meta, "title"), split_path(n.path).1)), 60) }
+        if module(n.path)? is .Some(m) && m.hash == n.hash { if veins.truthy(veins.at(crypt.get(split_path(n.path).0, split_path(n.path).1)? ?? empty(), "hidden")) { crypt.patch("pages", split_path(n.path).1, one("hidden", .Null), by("you"))? }; continue }
+        known = false
+        let fresh = kind == "pages/" && !crypt.has("pages", split_path(n.path).1)?
+        crypt.keep_source(n.hash, n.source)?
+        let _ = put_live(n.path, n.hash, crypt.set_field(t.meta, "imports", texts(t.imports)), n.source, by("you"), "Pasted")?
+        drop_draft(n.path)?
+        label(n.path, [spell.WEB.clone()])?
+        if fresh { let home = split_path(n.path).1; if veins.truthy(veins.at(a, "empty")) { crypt.set_meta("seeded:$home", "1")? } else { crypt.drop_meta("seeded:$home")? } }
+    } }
+    if own_style.len() > 0 && style_now()? != split_path(own_style).1 { set_style(split_path(own_style).1)? }
+    let revs = ["$r" for r in since + 1..crypt.last_rev()? + 1]
+    if own_page.len() > 0 { go(who, split_path(own_page).1, .Null, false)? }
+    let o = std.json.object()
+    o.push("paste", text("added"))
+    o.push("text", text(if known { "$title is here already" } else if own_page.len() > 0 && own_style.len() > 0 { "$title was added, with its style" } else { "$title was added" }))
+    if revs.len() > 0 { o.push("undo", text(std.text.join(revs, ","))) }
+    o.finish()
+}
+priv fn refused_paste(why: str) -> std.json.Value { let o = std.json.object(); o.push("paste", text("refused")); o.push("text", text(why)); o.finish() }
+priv fn or_words(a: str, b: str) -> str { if a.trim().len() > 0 { a.clone() } else { b.clone() } }
+priv fn now_at(path: str, moved: Vec<(str, str)>) -> str { for m in moved { if m.0 == path { return m.1.clone() } }; path.clone() }
+
+/// Whether anything but `page` takes the part at `path`.
+priv fn is_shared(path: str, page: str) -> bool needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let roots = ["pages/${veins.str_at(p, "id")}" for p in crypt.all("pages")?]
+    for r in crypt.all("styles")? { roots.push("styles/${veins.str_at(r, "id")}") }
+    for r in crypt.all("screens")? { roots.push("screens/${veins.str_at(r, "id")}") }
+    for r in roots { if r != page && closure([r.clone()])?.any({ m => m.path == path }) { return true } }
+    false
+}
+
+/// Tries `n` with what comes along with it in its place, and a page in the style it came with.
+priv fn tried_with(n: Piece, with: Vec<Piece>, style: str) -> Tried needs { crypt.Crypt, Shelf, Engine } fails { crypt.Broken, Later } {
+    let t = trial(n.path, n.source)?
+    let more = [m.clone() for m in with if m.path != n.path]
+    t.modules = [m.clone() for m in t.modules if !more.any({ x => x.path == m.path })]
+    let roots: Vec<str> = []
+    for m in more { t.modules.push(m.clone()); for p in paths_in(m.source) { roots.push(p.clone()) } }
+    for m in closure(roots)? { if m.path != n.path && !t.modules.any({ x => x.path == m.path }) && source_of(m)? is .Some(s) { t.modules.push(Piece { path: m.path.clone(), hash: m.hash.clone(), source: s }) } }
+    if style.len() > 0 { t.style = split_path(style).1 }
+    Engine.check(t)?
+}

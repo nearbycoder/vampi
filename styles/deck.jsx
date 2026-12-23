@@ -22,12 +22,12 @@ const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const CLOTH = { from: '#0d1a28', to: '#13263a', angle: 160 }
 // The edge of a card: its ground and what is written on it.
 const SUITS = [['#e9c46a', '#231a05'], ['#d9644a', '#1d0804'], ['#7fb6c9', '#06202a'], ['#b7d08a', '#16200a'], ['#e9b7a8', '#2a120b'], ['#a99ad6', '#150c33'], ['#efe6d2', '#241d10']]
-const OWN = { home: 6, library: 3, chat: 2, styles: 5, settings: 4 }
+const OWN = { home: 6, chat: 2, styles: 5, settings: 4 }
 const suit = (id, i) => SUITS[OWN[id] ?? i % SUITS.length]
 
 function useDeck(frame) {
   const { pages, ...rest } = usePlaces(), at = frame.at
-  const cards = [{ id: 'home', icon: 'home', title: 'Table' }, ...pages, { id: 'library', icon: 'grid', title: 'Library' }, { id: 'chat', icon: 'chat', title: 'Chats' }, { id: 'styles', icon: 'palette', title: 'Styles' }, { id: 'settings', icon: 'settings', title: 'Settings' }]
+  const cards = [{ id: 'home', icon: 'home', title: 'Table' }, ...pages, { id: 'chat', icon: 'chat', title: 'Chats' }, { id: 'styles', icon: 'palette', title: 'Styles' }, { id: 'settings', icon: 'settings', title: 'Settings' }]
   const all = cards.some(c => c.id === at) ? cards : [cards[0], { id: at, icon: 'file', title: frame.title }, ...cards.slice(1)], i = all.findIndex(c => c.id === at)
   return { ...rest, pages, cards: all, i, turn: by => frame.go(all[(i + by + all.length) % all.length].id) }
 }

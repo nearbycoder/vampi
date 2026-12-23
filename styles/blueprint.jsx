@@ -1,7 +1,7 @@
 // A technical drawing: white lines on blue squared paper, dimension lines, corner marks and a title block.
 import { WideFrame as Wide, PhoneFrame as Phone, ChatState } from 'screens/shell'
 import HomePage from 'screens/home'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { SettingsBack } from 'screens/settings-parts'
 import { ago } from 'kit/words'
 

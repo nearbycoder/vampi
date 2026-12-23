@@ -20,7 +20,7 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const GAP = 5, BACK = '#141618', HEAD = 28, BAR = 30
-const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 
 // ---- the division: a leaf is a pane's number, a branch is { d: 'x' or 'y', r: the share of the first, a, b }
 const leaves = t => (typeof t === 'number' ? [t] : [...leaves(t.a), ...leaves(t.b)])
@@ -44,7 +44,7 @@ function usePanes(frame, W, H) {
   useEffect(() => { setShown({ ...all, [cur]: { id: at, params: { ...app.params } } }); setNow(cur); setLast([at, ...last.filter(x => x !== at)].slice(0, 12)) }, [at])
   const order = leaves(tree), { panes, lines } = big ? { panes: [{ n: cur, x: 0, y: 0, w: W, h: H }], lines: [] } : lay(tree, 0, 0, W, H), box = panes.find(p => p.n === cur)
   const go = n => { if (n === cur) return; setNow(n); setShown(all); frame.go(all[n].id, all[n].params) }
-  const spare = () => [...last, ...pages.map(p => p.id), 'home', 'library', 'chat'].find(x => !order.some(n => all[n].id === x)) ?? 'home'
+  const spare = () => [...last, ...pages.map(p => p.id), 'home', 'chat', 'styles'].find(x => !order.some(n => all[n].id === x)) ?? 'home'
   return {
     pages, chats, waits, busy, asks, pathOf, order, panes, lines, cur, all, big, go, tree,
     whole: () => setBig(!big && order.length > 1),
@@ -153,7 +153,7 @@ export function Home() {
   const ask = able ? <Col w="fill" gap={0} radius={4} bg="surface" border="accent"><Entry w="fill" lines={phone ? 3 : 2} focus={!phone} size={phone ? 16 : 15} pad={[14, 14, 6, 14]} label="Ask for anything" placeholder="A page, a change to one, an answer, or something to do" value={words} onChange={setWords} onEnter={send} /><Row w="fill" pad={[4, 8, 8, 14]}><Text size="sm" color="muted" grow lines={1}>{asks.length ? '' : count(working.length, 'chat') + ' at work'}</Text><Button kind="primary" onPress={send}>Ask</Button></Row></Col> : <SetUp agents={agents} />
   const wait = asks[0] && pane(asks.length === 1 ? 'One question waits for you' : `${asks.length} questions wait for you`, asks.length > 1 && <Button size="sm" kind="quiet" onPress={() => app.open('questions')}>All</Button>, <Col w="fill" pad={14}><Question ask={asks[0]} /></Col>)
   const going = (working.length > 0 || trouble.length > 0) && pane('Going on', null, <Col w="fill" gap={0} pad={[4, 0]}>{working.map(c => row(c.id, <Spinner size={13} color="accent" />, c.title, '', c.activity || 'Working', () => app.open('chat', { chat: c.id })))}{trouble.map(t => row(t.id, <Icon name="alert" size={14} color="bad" />, t.title, '', 'Failed', () => app.open('settings', { section: 'automations', item: t.id })))}</Col>)
-  const mine = pane('Pages', <Button size="sm" kind="quiet" onPress={() => app.open('library')}>Library</Button>, <Col w="fill" gap={0} pad={[4, 0]}>{pages.map(p => row(p.id, <Icon name={p.icon ?? 'file'} size={15} color="accent" />, p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Row pad={[12, 8]}><Text color="muted">Pages you make or keep stand here.</Text></Row>}</Col>)
+  const mine = pane('Pages', <Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button>, <Col w="fill" gap={0} pad={[4, 0]}>{pages.map(p => row(p.id, <Icon name={p.icon ?? 'file'} size={15} color="accent" />, p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Row pad={[12, 8]}><Text color="muted">Pages you make or paste stand here.</Text></Row>}</Col>)
   const talk = pane('Chats', <Button size="sm" kind="quiet" onPress={() => app.open('chat', { chat: 'new' })}>New</Button>, <Col w="fill" gap={0} pad={[4, 0]}>{chats.slice(0, 8).map(c => row(c.id, <Icon name="chat" size={14} color={c.unread ? 'accent' : 'muted'} />, c.title || 'New chat', '', c.unread ? 'New answer' : ago(c.at_ms), () => app.open('chat', { chat: c.id })))}{!chats.length && <Row pad={[12, 8]}><Text color="muted">No chats yet.</Text></Row>}</Col>)
   return <Col w="fill" gap={8} pad={8}>{two ? <Row w="fill" gap={8} align="start"><Col grow gap={8}>{ask}{mine}</Col><Col w={Math.round(W * 0.38)} gap={8}>{wait}{going}{talk}</Col></Row> : <>{ask}{wait}{going}{mine}{talk}</>}</Col>
 }

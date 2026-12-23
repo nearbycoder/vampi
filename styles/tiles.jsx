@@ -21,7 +21,7 @@ export const style = {
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 // Glazes: the ground of a tile and the words on it.
 const GLAZE = [['#c2391c', '#ffffff'], ['#1d4f91', '#ffffff'], ['#f0b429', '#211a14'], ['#1f6b45', '#ffffff'], ['#6b3a78', '#ffffff'], ['#f3a7a0', '#211a14'], ['#211a14', '#fff6e6'], ['#8fc5c9', '#211a14']]
-const OWN = { home: 6, library: 3, styles: 5, settings: 6, chat: 1, questions: 2, search: 7 }
+const OWN = { home: 6, paste: 3, styles: 5, settings: 6, chat: 1, questions: 2, search: 7 }
 const glaze = id => GLAZE[OWN[id] ?? [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 9973, 7) % GLAZE.length]
 
 function Tile({ id, icon, title, note, x, y, w, h, onPress, children }) {
@@ -49,7 +49,7 @@ export function Home() {
     ...pages.map((p, i) => ({ id: p.id, icon: p.icon ?? 'file', title: p.title, note: p.broken ? 'Its last change does not work' : i < 4 || !p.opened_ms ? p.about : ago(p.opened_ms), tw: i === 0 && !phone ? 3 : 2, th: i === 0 ? 2 : i % 5 === 3 && !phone ? 2 : phone ? 2 : 1, go: open(p.id) })),
     { id: 'chat', icon: 'chat', title: working.length ? working[0].title : chats.find(c => c.unread)?.title ?? 'Chats', note: working.length ? working[0].activity || 'Working' : chats.find(c => c.unread) ? 'A new answer' : count(chats.length, 'chat'), tw: 2, th: phone ? 2 : 1, go: open('chat', {}) },
     ...trouble.map(t => ({ id: 'home', key: t.id, icon: 'alert', title: t.title, note: t.why, tw: 2, th: phone ? 2 : 1, go: open('settings', { section: 'automations', item: t.id }) })),
-    { id: 'library', icon: 'grid', title: 'Library', note: 'Apps to keep', tw: 2, th: phone ? 2 : 1, go: open('library') }, { id: 'clock', tw: phone ? 4 : 2, th: phone ? 2 : 1, clock: true },
+    { id: 'paste', icon: 'clipboard', title: 'Paste', note: 'A copied page or style', tw: 2, th: phone ? 2 : 1, go: () => app.do('paste') }, { id: 'clock', tw: phone ? 4 : 2, th: phone ? 2 : 1, clock: true },
     { id: 'styles', icon: 'palette', title: 'Styles', tw: 2, th: 1, go: open('styles') }, { id: 'settings', icon: 'settings', title: 'Settings', tw: 2, th: 1, go: open('settings') }, { id: 'new', icon: 'plus', title: 'New chat', tw: 2, th: 1, go: open('chat', { chat: 'new' }) }, { id: 'undo', icon: 'undo', title: 'Undo', tw: 2, th: 1, go: () => app.do('undo') },
   ]
   const { out, rows } = lay(list, cols)
@@ -110,7 +110,7 @@ export function PhoneFrame({ frame }) {
     <Col w="fill" h="fill" gap={0}>
       <Band frame={frame} h={54} />
       <OfflineBar /><PageTrouble page={frame.at} /><Outlet w={screen.width} h="fill" /><TryBar />
-      {frame.bar ? <PageBar frame={frame} onClose={() => frame.setBar(false)} /> : <Row w="fill" gap={0}>{tab('home', 'layout', 'Wall', () => frame.go('home'), frame.at === 'home')}{tab('library', 'edit', 'Change', () => frame.setBar(true))}{tab('chat', 'chat', waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), frame.at === 'chat', waits)}</Row>}
+      {frame.bar ? <PageBar frame={frame} onClose={() => frame.setBar(false)} /> : <Row w="fill" gap={0}>{tab('home', 'layout', 'Wall', () => frame.go('home'), frame.at === 'home')}{tab('paste', 'edit', 'Change', () => frame.setBar(true))}{tab('chat', 'chat', waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), frame.at === 'chat', waits)}</Row>}
     </Col>
   )
 }

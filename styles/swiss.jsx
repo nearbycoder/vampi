@@ -1,7 +1,7 @@
 // A grid, one typeface, one red. Size and position say what belongs where; there are no boxes and no icons where a word will do.
 import { ChatState, PageTitle } from 'screens/shell'
 import { SettingsBack } from 'screens/settings-parts'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { ago } from 'kit/words'
 
 export const style = {

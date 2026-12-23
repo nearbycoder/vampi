@@ -12,7 +12,7 @@ const offline = { session: [{ id: 'this', env: 'studio', env_name: 'Studio', url
 // name, page, size, and what is done before the picture is taken: keys, presses, other records.
 const SHOTS = [
   ['home', 'screens/home', W], ['board', 'apps/board', W, { app: board }], ['chat', 'screens/chat', W], ['agents', 'screens/settings-agents', W],
-  ['library', 'screens/library', W], ['bar', 'apps/board', W, { app: board, keys: ['mod+e'], records: offline }], ['search', 'apps/metronome', W, { app: tempo, keys: ['mod+k'] }], ['dock', 'apps/board', W, { app: board, keys: ['mod+j'] }],
+  ['paste', 'screens/paste', W], ['bar', 'apps/board', W, { app: board, keys: ['mod+e'], records: offline }], ['search', 'apps/metronome', W, { app: tempo, keys: ['mod+k'] }], ['dock', 'apps/board', W, { app: board, keys: ['mod+j'] }],
   ['p-home', 'screens/home', N], ['p-board', 'apps/board', N, { app: board }], ['p-chat', 'screens/chat', N], ['p-agents', 'screens/settings-agents', N], ['p-bar', 'apps/board', N, { app: board, keys: ['mod+e'], records: offline }], ['p-search', 'apps/metronome', N, { app: tempo, keys: ['mod+k'] }],
 ]
 // What each calls the list of everything on a phone.

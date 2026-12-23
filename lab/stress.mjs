@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// How Vampi holds up with a lot in it: the real server with SQLite, a big library, many records, many devices that watch, and a
+// How Vampi holds up with a lot in it: the real server with SQLite, many pages, many records, many devices that watch, and a
 // pretend agent. It takes about a minute, and nothing outside a folder of its own is touched.
 //
 //   blood build vampi.main --release -o dist/bin/vampi
-//   node lab/stress.mjs [--library 50000] [--records 200000] [--devices 50] [--port 19540] [--bin FILE] [--json FILE]
+//   node lab/stress.mjs [--pages 500] [--records 200000] [--devices 50] [--port 19540] [--bin FILE] [--json FILE]
 //
 // Every device applies the changes it is sent with the code below, written apart from packages/pulse. At the end each one's rows
 // are compared with what a fresh client gets. The budgets are those of docs/REWRITE.md.
@@ -13,9 +13,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
+import { fillPages } from './fill.mjs'
 
 const option = (name, or) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : or }
-const LIBRARY = +option('library', 50000), RECORDS = +option('records', 200000), DEVICES = +option('devices', 50)
+const PAGES = +option('pages', 500), RECORDS = +option('records', 200000), DEVICES = +option('devices', 50)
 const port = +option('port', 19540), bin = option('bin', 'dist/bin/vampi'), url = `http://127.0.0.1:${port}`
 const sleep = ms => new Promise(d => setTimeout(d, ms)), now = () => performance.now()
 const at = (l, p) => l.length ? [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))] : NaN
@@ -67,7 +68,7 @@ async function start(pair) {
   if (pair) for (;;) { const m = said.match(/pair=([A-Z0-9-]+)/); if (m) { token = (await (await post('/api/pair', { code: m[1], device: 'Stress' })).json()).token; break } await sleep(20) }
   return took
 }
-const stop = () => new Promise(d => { server.once('exit', d); server.kill('SIGTERM'); setTimeout(() => server.kill('SIGKILL'), 4000).unref() })
+const stop = () => new Promise(d => { const c = server, late = setTimeout(() => c.kill('SIGKILL'), 4000); c.once('exit', () => { clearTimeout(late); d() }); c.kill('SIGTERM') })
 const post = (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...token && { Authorization: `Bearer ${token}` } }, body: JSON.stringify(body) })
 async function until(test, what = 'something', limit = 20_000) { const t = now(); while (!test()) { if (now() - t > limit) throw Error(`waited too long for ${what}`); await sleep(1) } return now() - t }
 
@@ -127,11 +128,12 @@ function presses(d, pause = 20) { let on = true; const took = []; const run = (a
 const STAGES = ['idea', 'todo', 'doing', 'review', 'done'], OWNERS = ['Mina', 'Lucy', 'Jonathan', 'Arthur', 'Quincey', 'Abraham', 'Renfield']
 const WORDS = 'coffin garlic mirror candle bat castle velvet ledger harbor midnight invoice garden window letter train wolf river planner'.split(' ')
 const word = (i, k) => WORDS[(i * 7 + k * 13 + (i >> 5)) % WORDS.length]
-const out = { library: LIBRARY, records: RECORDS, devices: DEVICES }
+const out = { pages: PAGES, records: RECORDS, devices: DEVICES }
 try {
   let t = now()
-  execFileSync(process.execPath, ['scripts/pack.mjs', '--copies', String(LIBRARY), '--out', pack], { stdio: ['ignore', 'ignore', 'inherit'] })
+  execFileSync(process.execPath, ['scripts/pack.mjs', '--out', pack], { stdio: ['ignore', 'ignore', 'inherit'] })
   await start(true); await sleep(600); await stop()
+  const pages = fillPages(data, PAGES)
   // As packages/crypt/crypt.blood lays it out. Asking the server for this many one after another would only take longer.
   const db = new DatabaseSync(join(data, 'crypt.db')); db.exec('BEGIN')
   const add = db.prepare('INSERT INTO pairs(key, value) VALUES(?, ?)'), pad = n => String(n).padStart(12, '0')
@@ -186,13 +188,10 @@ try {
   const found = [], c0 = cpu()
   for (const w of ['coff', 'coffin garlic', 'midnight', 'velvet 77', 'timer', 'wolf river', 'invoice', 'ga']) found.push(await me.want('found', { kind: 'found', find: w, limit: 30 }))
   out.search_ms = both(found); out.search_cpu_ms = round((cpu() - c0) / found.length)
-  const lib = []
-  for (const w of ['', 'timer', 'plan', 'water', 'budget', 'ga']) lib.push(await me.want('library', { kind: 'library', find: w }))
-  out.library_ms = both(lib); await me.want('library', { kind: 'library' }); out.library_count = me.count.library
-  { const far = me.count.library - 100, t = now(); await me.send({ need: { library: [[far, far + 60]] } }); await until(() => me.rows.library[far + 59], 'the end of the library'); out.library_jump_ms = round(now() - t) }
+  out.all_pages_ms = round(await me.want('list', { kind: 'pages', sort: 'order' })); out.pages_there = me.count.list
   const opens = [], c1 = cpu()
-  const some = Array.from({ length: 20 }, (_, i) => me.rows.library[i]?.id).filter(Boolean)
-  for (const id of [...some, 'home', 'library']) { const path = id, t = now(); await me.act({ open: id }); await until(() => me.app.page.path.endsWith(path) && me.ready(), `${id} to open`); opens.push(now() - t) }
+  const some = Array.from({ length: 20 }, (_, i) => pages[Math.floor(i * pages.length / 20)])
+  for (const id of [...some, 'home', 'settings']) { const path = id, t = now(); await me.act({ open: id }); await until(() => me.app.page.path.endsWith(path) && me.ready(), `${id} to open`); opens.push(now() - t) }
   out.open_page_ms = both(opens); out.open_page_cpu_ms = round((cpu() - c1) / opens.length)
 
   // One agent at work in a chat that everyone has open.
@@ -226,7 +225,7 @@ try {
   const fresh = new Device(8888); await fresh.open()
   let wrong = 0, agree = 0
   for (const d of all) for (const [q, query] of Object.entries(d.wants)) {
-    if (q === 'library' || q === 'found') continue
+    if (q === 'found') continue
     const t = now(); let same
     do { await fresh.want('x', query); same = isDeepStrictEqual(d.rows[q], fresh.rows.x); if (!same) await sleep(50) } while (!same && now() - t < 2000)
     if (same) agree = Math.max(agree, now() - t)

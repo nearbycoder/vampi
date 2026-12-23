@@ -37,7 +37,7 @@ build, and at least one agent that is already signed in: Claude Code, Codex, Ant
 git clone https://github.com/nearbycoder/vampi && cd vampi
 blood pkg fetch                                   # the packages it uses
 scripts/build-web.sh                              # the web client, into dist/web
-node scripts/pack.mjs                             # the screens and the library, into dist/vampi.pack
+node scripts/pack.mjs                             # the screens and two styles, into dist/vampi.pack
 blood build vampi.main -o dist/bin/vampi          # the server
 dist/bin/vampi                                    # prints a link that pairs your browser
 ```
@@ -72,7 +72,8 @@ The macOS app is signed and checked by Apple, so it opens like any other.
 | Folder | What it holds |
 |---|---|
 | `packages/crypt` | The database: records, history and undo |
-| `kit`, `styles`, `screens`, `library` | Everything you see: parts, looks, built-in screens and the library of mini apps. [docs/PAGES.md](docs/PAGES.md) is their language |
+| `kit`, `styles`, `screens` | Everything you see: parts, looks and built-in screens. [docs/PAGES.md](docs/PAGES.md) is their language |
+| `library`, `styles` | The mini apps and styles of the website, which are not in the app. Copy one there and paste it into Vampi: [docs/COPY.md](docs/COPY.md) |
 | `packages/stage` | Runs pages |
 | `packages/pulse` | What changed between two lists, so only that is sent |
 | `packages/harness` | Runs the agents |

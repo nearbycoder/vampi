@@ -1,12 +1,13 @@
 // One thing at a time. The page has the whole window; one line at the foot goes, finds, asks and changes. Pressed, it is all there is.
 import { useHome, SetUp } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { useSearch, commandsOf } from 'screens/search'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
 import { PageTrouble } from 'screens/notices'
+import { FindMore } from 'screens/paste'
 import { TryBar } from 'screens/styles'
 import { Question } from 'screens/questions'
 import { ago } from 'kit/words'
@@ -72,8 +73,8 @@ export function SearchLayer({ frame, onClose }) {
   const go = (id, title, icon) => ({ id: 'go/' + id, title, icon, group: 'Go', run: () => frame.go(id, {}) }), words = q.trim()
   const rows = words ? found : [
     ...(asks ? [go('questions', asks === 1 ? 'One question waits' : `${asks} questions wait`, 'help')] : []), ...pages.filter(p => p.id !== frame.at).slice(0, 12).map(p => ({ id: p.id, title: p.title, icon: p.icon ?? 'file', group: 'Page', detail: ago(p.opened_ms), run: () => frame.go(p.id) })),
-    go('home', 'Home', 'home'), go('chat', 'Chats', 'chat'), go('library', 'Library', 'grid'), go('styles', 'Styles', 'palette'), go('settings', 'Settings', 'settings'),
-    ...commandsOf(frame).filter(c => !['home', 'library', 'styles', 'settings'].includes(c.id)).map(c => ({ ...c, group: 'Do' })), { id: 'env', title: `${here?.env_name ?? 'Vampi'}, change environment`, icon: 'server', group: 'Do', run: () => frame.setOver('environments') },
+    go('home', 'Home', 'home'), go('chat', 'Chats', 'chat'), go('styles', 'Styles', 'palette'), go('settings', 'Settings', 'settings'),
+    ...commandsOf(frame).filter(c => !['home', 'styles', 'settings'].includes(c.id)).map(c => ({ ...c, group: 'Do' })), { id: 'env', title: `${here?.env_name ?? 'Vampi'}, change environment`, icon: 'server', group: 'Do', run: () => frame.setOver('environments') },
     ...chats.slice(0, 6).map(c => ({ id: 'c' + c.id, title: c.title || 'New chat', icon: 'chat', group: 'Chat', detail: c.waits ? 'Needs you' : ago(c.at_ms), run: () => frame.openChat(c.id) })),
   ]
   const on = Math.min(at, rows.length - 1), first = Math.max(0, on - 5), run = r => { if (!r) return; onClose(); r.run() }, size = phone ? 23 : 30, side = phone ? 20 : Math.round(W * 0.16)
@@ -115,6 +116,7 @@ export function Home() {
   return (
     <Col w="fill" minH={screen.height} align="center" justify="center" pad={[phone ? 28 : 40, 0]}><Col w={W} gap={phone ? 44 : 72}>
       {able ? <Col w="fill" gap={0}><Row w="fill" minH={phone ? 60 : 76} gap={12} border="text" borders="b" borderW={1.5} align={words.length > 50 ? 'end' : 'center'}><Entry grow lines={words.length > 50 ? 3 : 1} pad={0} focus={!phone} size={phone ? 21 : 36} label="Ask for anything" placeholder="What do you want to make?" value={words} onChange={setWords} onEnter={send} /><Stack w={48} h={48} radius={24} align="center" justify="center" bg={words.trim() ? 'accent' : 'raised'} label="Ask" onPress={send}><Icon name="arrow-right" size={21} color={words.trim() ? 'onAccent' : 'text'} /></Stack></Row></Col> : <SetUp agents={agents} />}
+      {!pages.length && !t && <FindMore justify="center" />}
       {t && <Col w="fill" gap={phone ? 20 : 26} minH={phone ? 0 : 270}>
         <Row w="fill" h={44} gap={4}><Text size={up(15)} weight={600} color={t.bad ? 'bad' : t.ask ? 'warn' : 'muted'} lines={1}>{t.why}</Text>{t.busy && <Spinner size={14} color="accent" />}<Space /><Text size="sm" color="muted">{`${on + 1} of ${n}`}</Text><Space w={6} /><Button kind="quiet" icon="arrow-left" label="The one before" off={on === 0} onPress={() => setI(on - 1)} /><Button kind="quiet" icon="arrow-right" label="The next one" off={on === n - 1} onPress={() => setI(on + 1)} /></Row>
         {t.ask ? <Question ask={t.ask} /> : <Row w="fill" gap={36} wrap={phone} align="center">

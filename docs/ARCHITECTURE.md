@@ -21,7 +21,8 @@ every connected device runs the new version. Nothing is compiled or restarted, a
 | [PAGES.md](PAGES.md) | The language of pages, as people and agents read it. It is in every agent's prompt |
 | [SCREENS.md](SCREENS.md) | Every kind and action that the built-in screens use |
 | [WIRE.md](WIRE.md) | Between server and client: the live connection and what a client posts |
-| [LIBRARY.md](LIBRARY.md) | How the mini apps are written |
+| [COPY.md](COPY.md) | The text by which pages and styles are copied and pasted |
+| [LIBRARY.md](LIBRARY.md) | How the mini apps of the website are written |
 
 | Part | Job | May touch |
 |---|---|---|
@@ -42,18 +43,20 @@ every connected device runs the new version. Nothing is compiled or restarted, a
 ## Modules
 
 Everything on screen is a module: `kit/*` (parts), `styles/*`, `screens/*`, `pages/<id>` (the person's), `parts/*` (shared by pages) and `apps/<id>`
-(the library). Its hash is the first 16 hex digits of the SHA-256 of its source.
+(only in the demo on the website). Its hash is the first 16 hex digits of the SHA-256 of its source.
 
-- **What ships** comes from `kit/`, `styles/`, `screens/` and `library/` in this repository. `scripts/pack.mjs` puts them into one file, `vampi.pack`, which stands
-  beside the server. The server keeps its index in memory and reads a source when it is asked for one, so a library of 50,000 costs a prompt nothing. Shipped modules are not
+- **What ships** comes from `kit/`, `screens/` and the styles Night and Day in this repository. `scripts/pack.mjs` puts them into one file, `vampi.pack`, which stands
+  beside the server. The other styles and the mini apps of `library/` are for the website; `--all` packs them too, for the demo there. Shipped modules are not
   stored in the database, so they follow new versions of Vampi until somebody changes them here. `docs/PAGES.md` and the guide for programs
   (`packages/spell/guide.md`) are in the pack too.
 - **What was changed here** is a record of the kind `kit`, `styles`, `screens`, `parts` or `pages`, and a source by its hash. So every version stays, undo works on
   modules as on records, and equal sources are kept once.
-- **Keeping an app** makes a record `pages/<id>` that names the app. It has no source of its own until it is changed.
+- **What is pasted** (docs/COPY.md) is code of a stranger. The client reads the text and shows it as a picture in which code sees no record and can do nothing. The person adds it with a trusted button; the
+  server then tries it as below, with the limits of an agent's page, and adds all of it or nothing (`packages/coven/pasted.blood`). It is marked as from the web, and one undo takes all of it back.
+- **Keeping an app**, in the demo of the website, makes a record `pages/<id>` that names the app. It has no source of its own until it is changed.
 - **A change is tried before it is saved.** The server runs it as a client would, with the modules it would really have and the style in force: at two sizes, pressing and typing into everything once. What does not
   parse, names what is not there, fails or takes too long is refused with the line, the reason and what would be right, so that an agent can repair it at once. A changed part or part of the kit is
-  also tried with up to 6 pages that use it, those opened last first, and a style with home, library, settings and chat; only what went well before counts against the change. The
+  also tried with up to 6 pages that use it, those opened last first, and a style with home, settings and chat; only what went well before counts against the change. The
   screen never shows a broken version. When a page still fails on a device, the client keeps the last that ran and says so (`failed`), and the agent that wrote it is told.
 - **Drafts.** A person can choose in Settings that agents' changes to pages, screens or styles wait. They are then seen as a preview at `pages/ID@draft` and go live
   with a press.
@@ -96,7 +99,7 @@ can keep it in their cache:
 
 | Tool | |
 |---|---|
-| `find` `read` | Modules by words, the library included; their source |
+| `find` `read` | Modules by words; their source |
 | `edit` `write` `check` | Exact replacements, all or none; a whole module, or one made `from` another with edits; a check without saving |
 | `records` `put_records` `remove` | Records, read as a page does and written many at once |
 | `open` | Shows the person a page or style |
@@ -185,7 +188,7 @@ threads of their own and send news back.
 survives a restart as a record of the kind `calls`, and is done again when the outcome is there. Whoever pressed is told first and the others right after. A view that takes long to put together (`changes` while an agent writes
 all the time) rests for up to a second between two updates, so everybody else gets their turn.
 
-`lab/stress.mjs` starts a server with 50,000 library entries, 200,000 records and 50 devices and measures what docs/REWRITE.md promises, also while five programs loop for ever, a heavy page is tried again and again and a hostile one
+`lab/stress.mjs` starts a server with 500 pages, 200,000 records and 50 devices and measures what docs/REWRITE.md promises, also while five programs loop for ever, a heavy page is tried again and again and a hostile one
 never ends. It compares every followed answer with a fresh one, too. For presses it says how long the server's thread ran and how long it waited for a core, because on a machine that others use the clock says as much about them:
 
 ```sh

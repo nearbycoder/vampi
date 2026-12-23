@@ -22,6 +22,10 @@ const LOADS: u64 = 150
 /// The source for `path` as a place in the stock: the server's, or what there was before when that does not work, or what
 /// the client has with it.
 priv fn Core.source_of(mut c: Core, path: str) -> Option<u64> {
+    if is_pasted(path) {
+        let .Some(i) = c.stock.find("paste $path") else { return .None }
+        return if c.stock.make(i, path) { .Some(i) } else { .None }
+    }
     let hash = ""
     let from = path.clone()
     // The frame as it came with Vampi takes the place of the one in force.
@@ -67,7 +71,7 @@ priv fn Core.gather(mut c: Core, path: str, mut all: Vec<(str, u64)>, mut seen: 
     match c.source_of(path) {
         .Some(i) => { all.push((path.clone(), i)); for p in c.stock.imports(i) { let h = c.gather(p, mut all, mut seen); if h is .Missing || have is .All { have = h } } }
         .None => {
-            if c.front == NOWHERE { return .Missing }
+            if c.front == NOWHERE || is_pasted(path) { return .Missing }
             let site: view Site = c.lines[c.front].site
             let hash = site.paths.lookup(path) ?? ""
             if site.gone.contains(path) || c.broken.contains(hash) { return .Missing }
@@ -121,7 +125,7 @@ priv fn Core.report(mut c: Core, path: str, hash: str, why: str, line: u32) {
     c.told.insert("failed $hash $line", at)
     let _ = c.lines[c.front].step("\"do\":[{\"failed\":${q(path)},\"hash\":${q(hash)},\"why\":${q(why)},\"line\":$line}]")
 }
-priv fn Core.hash_at(c: Core, path: str) -> str { if c.placed.lookup(path) is .Some(i) { let h = c.stock.all[i.to_u64()].hash.clone(); if h.starts_with("pack ") { "" } else { h } } else { "" } }
+priv fn Core.hash_at(c: Core, path: str) -> str { if c.placed.lookup(path) is .Some(i) { let h = c.stock.all[i.to_u64()].hash.clone(); if h.contains(" ") { "" } else { h } } else { "" } }
 
 /// A press or a timer of a page went wrong. The page stays as it is.
 fn Core.hurt(mut c: Core, t: stage.Trouble) {
@@ -151,6 +155,7 @@ priv fn versioned(path: str, params: str) -> str {
 /// What should be on the screen now, with all it needs in the world.
 priv fn Core.aim(mut c: Core) -> View {
     if c.linking || c.front == NOWHERE { let _ = c.bring("screens/pairing"); return View { path: "screens/pairing", id: "pairing" } }
+    if c.paste is .Some(_) { let _ = c.bring(PASTE) }
     let shell = !c.bare && !(c.bring(SHELL) is .Coming | .Missing)
     let to = View { path: versioned(c.want.path, c.want.params), id: c.want.id.clone(), params: c.want.params.clone(), shell }
     let have: Have = if to.path.len() == 0 { .Coming } else { c.bring(to.path) }
@@ -222,6 +227,7 @@ priv fn Core.revert(mut c: Core, t: stage.Trouble) -> bool {
 /// The stage could not draw. Takes back what is to blame, a step further each time. False when nothing is left to take back.
 priv fn Core.mend(mut c: Core, t: stage.Trouble) -> bool {
     if c.revert(t) { return true }
+    if t.path == PASTE && c.paste is .Some(_) { c.unpaste(); c.notify("What was pasted cannot be shown: ${t.why}", "bad", ""); return true }
     if c.front != NOWHERE && t.path.len() > 0 { let hash = c.hash_at(t.path); c.report(t.path, hash, t.why, t.line) }
     let of_style = t.path.starts_with("styles/") && t.path != NIGHT
     if of_style && !c.tame && !c.safe { c.tame = true; c.dress(); c.notify("The style does not work: ${t.why}", "bad", ""); return true }
@@ -318,6 +324,8 @@ priv fn Core.turn(mut c: Core) {
     if c.due > 0.0 && c.wall() >= c.due {
         c.due = 0.0
         if c.world.tick(c.wall()) is .Err(t) { c.hurt(t) }
+        // A timer that changed nothing is not followed by a drawing, which would say when the next is due.
+        else if !c.world.stale() { if c.world.due() is .Ok(at) { if at is .Some(ms) { c.due = ms } } }
         c.did()
     }
     c.tell()

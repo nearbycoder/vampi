@@ -3,6 +3,7 @@
 import { chromium } from 'playwright-core'
 export const sleep = ms => new Promise(d => setTimeout(d, ms))
 export const browser = () => chromium.launch({ channel: 'chrome', args: ['--enable-precise-memory-info'] })
+let turn = Promise.resolve()
 export class Hands {
   constructor(page) { this.page = page; this.wrong = []; page.on('pageerror', e => this.wrong.push(String(e.stack ?? e))); page.on('console', m => { if (m.type() === 'error') this.wrong.push(m.text()) }) }
   async open(url) { await this.page.goto(url); await this.page.evaluate(() => self.vampi.then(v => { self.view = v })) }
@@ -24,5 +25,9 @@ export class Hands {
   }
   async field(label) { return this.until(async () => { const l = await this.page.$$(`[aria-label="${label}"]`); for (const f of l) if (await f.evaluate(e => /INPUT|TEXTAREA/.test(e.tagName))) return f }, `a field “${label}”`) }
   async write(label, words) { const f = await this.field(label), b = await f.boundingBox(); await this.page.mouse.click(b.x + Math.min(b.width / 2, 60), b.y + b.height / 2); await this.page.keyboard.type(words) }
+  // The clipboard of this browser, which all its tabs share: one at a time puts something on it and pastes it. Nothing outside sees it.
+  async clip(text, use) { const before = turn; let done; turn = new Promise(d => { done = d }); await before; try { await this.page.bringToFront(); await this.page.evaluate(t => navigator.clipboard.writeText(t), text); return await use() } finally { done() } }
+  paste(text) { return this.clip(text, async () => { await this.page.keyboard.press('Control+V'); await sleep(250) }) }
+  clipboard() { return this.page.evaluate(() => navigator.clipboard.readText()) }
   go(address) { return this.page.evaluate(a => { location.hash = a }, address) }
 }

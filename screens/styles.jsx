@@ -1,4 +1,5 @@
 import { bar } from 'kit/layout'
+import { PasteButton, SITE } from 'screens/paste'
 import { style as night } from 'styles/night'
 
 // How all of Vampi looks. Pressing a style puts it on at once, everywhere, on this device only; the bar at the foot keeps it or goes back.
@@ -8,16 +9,18 @@ export const samples = {
   session: [{ id: 'this', env_name: 'Studio', link: 'online' }], settings: [{ id: 'look', style: 'night' }],
   styles: [
     { id: 'night', title: 'Night', about: 'Near black, warm greys and one deep red', dark: true, style: {} },
-    { id: 'paper', title: 'Paper', about: 'White, ink and one blue', style: { colors: c('#fbfbfa', '#ffffff', '#efeeec', '#e2e0dc', '#1b1a19', '#6d6a66', '#2257d6', '#ffffff') } },
-    { id: 'news', title: 'Newspaper', about: 'Ink, rules and serifs', style: { colors: c('#f6f2ea', '#f6f2ea', '#e9e3d6', '#1f1d1a', '#1a1816', '#625c52', '#8c1c13', '#fbf7ef'), fonts: { body: 'serif', title: 'didone' }, weights: { title: 700, label: 600 }, radius: { control: 0, card: 0 } } },
-    { id: 'brutal', title: 'Brutal', about: 'Thick lines, hard shadows, no curves', parts: ['Button', 'Card'], style: { colors: c('#f3efe2', '#ffffff', '#ffe14d', '#111111', '#111111', '#55524a', '#ff4d2e', '#111111'), fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 }, line: 2 } },
-    { id: 'term', title: 'Terminal', about: 'Green on black, one font', dark: true, parts: ['Sidebar', 'Button'], style: { colors: c('#050805', '#081008', '#0f2212', '#1f4a28', '#8dfba4', '#4fae66', '#8dfba4', '#041006'), fonts: { body: 'mono', title: 'mono' }, weights: { title: 500, label: 400 }, radius: { control: 0, card: 0 } } },
-    { id: 'glass', title: 'Glass', about: 'Frosted panes over dusk', dark: true, style: { colors: c({ from: '#233048', to: '#5b3b58', angle: 150 }, '#ffffff17', '#ffffff26', '#ffffff2e', '#f7f4f8', '#dcd5e0', '#f5c6a5', '#2a1c1d'), fonts: { body: 'geo', title: 'geo' }, radius: { control: 14, card: 24 } } },
-    { id: 'harbour', title: 'Harbour', about: 'Slate blue and brass', dark: true, own: true, style: { colors: c('#0e1520', '#141d2b', '#1d293b', '#2a384e', '#e6edf7', '#8fa0b8', '#d9a441', '#1b1405') } },
-    { id: 'meadow', title: 'Meadow', about: 'Pale green, round and quiet', style: { colors: c('#eef3ea', '#fbfdf9', '#dfe8d9', '#cbd8c3', '#1d2a1c', '#5d6e59', '#2f7a3d', '#ffffff'), fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 17, card: 20 } } },
-    { id: 'studio', title: 'Print shop', about: 'Cream, black and vermilion', style: { colors: c('#f4ead8', '#fffaf0', '#efe2ca', '#cbb997', '#2b2118', '#77654f', '#c93c1b', '#fff7ea'), fonts: { body: 'grotesk', title: 'slab' }, radius: { control: 2, card: 2 } } },
+    { id: 'day', title: 'Day', about: 'Warm white, ink and one deep red', style: { colors: c('#f6f5f3', '#fdfcfb', '#eceae7', '#dedbd6', '#1c1a18', '#6b6661', '#b5122f', '#ffffff') } },
   ],
 }
+
+// Made here, or pasted: what the page looks like with more of them.
+const MANY = [...samples.styles,
+  { id: 'harbour', title: 'Harbour', about: 'Slate blue and brass', dark: true, own: true, style: { colors: c('#0e1520', '#141d2b', '#1d293b', '#2a384e', '#e6edf7', '#8fa0b8', '#d9a441', '#1b1405') } },
+  { id: 'news', title: 'Newspaper', about: 'Ink, rules and serifs', own: true, style: { colors: c('#f6f2ea', '#f6f2ea', '#e9e3d6', '#1f1d1a', '#1a1816', '#625c52', '#8c1c13', '#fbf7ef'), fonts: { body: 'serif', title: 'didone' }, weights: { title: 700, label: 600 }, radius: { control: 0, card: 0 } } },
+  { id: 'brutal', title: 'Brutal', about: 'Thick lines, hard shadows, no curves', own: true, parts: ['Button', 'Card'], style: { colors: c('#f3efe2', '#ffffff', '#ffe14d', '#111111', '#111111', '#55524a', '#ff4d2e', '#111111'), fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 }, line: 2 } },
+  { id: 'term', title: 'Terminal', about: 'Green on black, one font', dark: true, own: true, parts: ['Sidebar', 'Button'], style: { colors: c('#050805', '#081008', '#0f2212', '#1f4a28', '#8dfba4', '#4fae66', '#8dfba4', '#041006'), fonts: { body: 'mono', title: 'mono' }, weights: { title: 500, label: 400 }, radius: { control: 0, card: 0 } } },
+  { id: 'glass', title: 'Glass', about: 'Frosted panes over dusk', dark: true, own: true, style: { colors: c({ from: '#233048', to: '#5b3b58', angle: 150 }, '#ffffff17', '#ffffff26', '#ffffff2e', '#f7f4f8', '#dcd5e0', '#f5c6a5', '#2a1c1d'), fonts: { body: 'geo', title: 'geo' }, radius: { control: 14, card: 24 } } },
+]
 
 const over = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b ?? {})) o[k] = v && typeof v === 'object' && !Array.isArray(v) && !v.from && a[k] && typeof a[k] === 'object' && !a[k].from ? over(a[k], v) : v; return o }
 // Each style laid over Night, once: the grid is drawn often.
@@ -62,6 +65,7 @@ export function StyleCard({ style: one, w, worn, onPress }) {
       <Row w="fill" gap={8} pad={[2, 0]} align="start">
         <Col grow gap={1}><Text size="sm" weight={s.weights.title} lines={1}>{one.title}</Text><Text size="sm" color="muted" lines={1}>{one.about}</Text></Col>
         {worn && <Badge tone={worn === 'Trying' ? 'accent' : undefined}>{worn}</Badge>}
+        <Button kind="quiet" size="sm" icon="copy" label={`Copy ${one.title}`} tip="Copy style" onPress={() => app.do('copy_out', { style: one.id })} />
       </Row>
     </Col>
   )
@@ -71,10 +75,21 @@ export function StyleAsk() {
   const [words, setWords] = useState('')
   const make = () => { if (words.trim()) { app.ask(`Make a style for all of Vampi: ${words.trim()}`); setWords('') } }
   return (
-    <Row w={screen.narrow ? 'fill' : 400} gap={8}>
-      <Input grow label="Describe a style" placeholder="Describe a style, and have it made" value={words} onChange={setWords} onEnter={make} />
+    <Row w={screen.narrow ? 'fill' : 500} gap={8}>
+      <Input grow label="Describe a style" placeholder={screen.narrow ? 'Describe a style' : 'Describe a style, and have it made'} value={words} onChange={setWords} onEnter={make} />
       <Button kind="primary" off={!words.trim()} onPress={make}>Make</Button>
     </Row>
+  )
+}
+
+// Stands after the last one: where others come from.
+export function MoreStyles({ w }) {
+  const s = useStyle()
+  return (
+    <Col w={w} h={Math.round(w * 0.56)} gap={12} pad={20} radius="card" border="line" borderW={s.line} bg="surface/50" justify="center">
+      <Col w="fill" gap={2}><Text weight={s.weights.title}>More styles</Text><Text size="sm" color="muted" lines={2}>Copy one on the website, and paste it here.</Text></Col>
+      <Row w="fill" gap={8}><PasteButton size="sm" /><Button size="sm" kind="quiet" iconEnd="external" label="Find styles on the website" onPress={() => app.link(SITE)}>Website</Button></Row>
+    </Col>
   )
 }
 
@@ -82,19 +97,20 @@ const KINDS = [['', 'All'], ['light', 'Light'], ['dark', 'Dark'], ['mine', 'Your
 export default function Styles() {
   const s = useStyle(), here = useRecord('session', 'this'), worn = useRecord('settings', 'look')?.style ?? 'night'
   const [kind, setKind] = useState('')
-  const all = useRecords('styles').filter(x => !kind || (kind === 'mine' ? x.own : !!x.dark === (kind === 'dark')))
-  const phone = screen.narrow, pad = phone ? 16 : 32
+  const have = useRecords('styles'), all = have.filter(x => !kind || (kind === 'mine' ? x.own : !!x.dark === (kind === 'dark')))
+  const phone = screen.narrow, pad = phone ? 16 : 32, n = all.length + 1
   return (
     <Col w="fill" h={screen.height} gap={0}>
       <Col w="fill" gap={phone ? 14 : 18} pad={[phone ? 14 : 28, pad, 18, pad]}>
         {!phone && <Row w="fill" gap={16}><Col grow gap={4}><Text size="title" font="title" weight={s.weights.title} leading={1.15}>Styles</Text><Text color="muted">Press one to put it on. Nothing is kept until you say so.</Text></Col><StyleAsk /></Row>}
         {phone && <StyleAsk />}
-        <Row><Choice value={kind} onChange={setKind} options={KINDS.map(([value, label]) => ({ value, label }))} /></Row>
+        {have.length > 6 && <Row><Choice value={kind} onChange={setKind} options={KINDS.map(([value, label]) => ({ value, label }))} /></Row>}
       </Col>
-      {all.length ? <Tiles key={kind} count={all.length} w={screen.width} pad={pad} minW={phone ? 300 : 250} gap={24} itemH={w => Math.round(w * 0.56) + 52} item={(i, w) => {
+      <Tiles key={kind} count={n} w={screen.width} pad={pad} minW={phone ? 300 : n < 5 ? 320 : 250} gap={24} itemH={w => Math.round(w * 0.56) + 56} item={(i, w) => {
         const x = all[i]
+        if (i === n - 1) return <MoreStyles key="more" w={w} />
         return x ? <StyleCard key={x.id} style={x} w={w} worn={here?.trying === x.id ? 'Trying' : x.id === worn ? 'In use' : ''} onPress={() => app.do('try_style', { style: x.id === worn ? undefined : x.id })} /> : null
-      }} /> : <Empty icon="palette" title="None yet">A style you have made shows here.</Empty>}
+      }} />
     </Col>
   )
 }
@@ -114,4 +130,4 @@ export function TryBar() {
 }
 
 // Further pictures for the lab.
-export const states = { trying: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'online', trying: 'harbour' }] } } }
+export const states = { trying: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'online', trying: 'day' }] } }, many: { records: { styles: MANY } } }
