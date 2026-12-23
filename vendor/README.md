@@ -46,7 +46,7 @@ Changes:
   - * `src/vm/gc.blood`: a cell that only `bound_this_cell` holds is reached.
   - * `src/builtin/core.blood`: `toFixed` goes by what a number is exactly, so `1.95.toFixed(1)` is `1.9`.
   - `src/page/fast.blood`, `src/page/page.blood`, `src/vm.blood`: `Page.set_within(ms, clock)` ends a call by the time that really passes, where the host keeps a clock. `src/builtin/regexp.blood`,
-    `src/builtin/string.blood`: matching a pattern counts as steps by its time, and one given up at the matcher's limit as 2 million. `src/builtin/core.blood`:
+    `src/builtin/string.blood`: matching a pattern counts as steps by its time, and one given up at the matcher's limit as 2 million. Each piece that `split` makes counts as a step. `src/builtin/core.blood`:
     `bi_core_read_bool` in two steps, which this version of Blood needs.
   - `src/page/read.blood`: `Reader.given`, what functions take. A method that is not known is no mistake there, unless it is a slip of the pen.
   - Pages have only the names of `docs/PAGES.md`, and nothing the language brings can be changed (`page_close`, `page_shut` in `src/page/`).
