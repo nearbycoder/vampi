@@ -93,6 +93,14 @@ a device, allowing an automation and the like come only as **trusted steps** ([W
 a `proof` that stands for both. If the words or the action are others by the time the press arrives, nothing happens. An action of that sort without a proof is refused, whoever sends it.
 `packages/coven/trusted.blood` has them all. Agents have no tool for any of them, and cannot answer a question.
 
+In between is what a page may ask for **only when somebody presses or types something**: starting an agent, opening an address, copying, changing settings. The client says of each step whether a press made it, and the server
+refuses the rest. The whole table is in [SCREENS.md](SCREENS.md#who-may-do-what).
+
+**Everything an agent changes can be undone.** It may change the kit and the built-in screens like any page, since everything here can be changed by asking. Each change is in the list of changes and one version of that module, and what
+came with Vampi stays beside it as version 0. If a change makes the screen unusable, press Escape three times, or hold two fingers on the screen: the client draws that dialog itself. There, "Use the plain style" and "Use the screens Vampi came with"
+show every screen, every part and the style as they came, on this device only; Settings then puts them back for good.
+An agent's `undo` takes back only what its own chat changed. For anything else the person is asked, with who changed it and when.
+
 ## Agents and their tools
 
 An agent talks to Vampi's own MCP server at `/mcp`, with a token that works only while a turn of its chat runs. The list of tools is the same always, however many services are connected, so vendors

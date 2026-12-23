@@ -142,3 +142,85 @@ test "an older version that no longer works is not put back" {
         assert why.contains("no longer works")
     }
 }
+
+test "what a page does by itself is its own, and all else needs a press" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        keep_row("crons", "a", r#"{"title":"A","when":"0 8 * * *","do":[{"ask":"Brief me"}]}"#)?
+        let _ = save("pages/a", PLAIN, by("you"), "")?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        let r = Room.new(5000)
+        let who = Who { device: "d1", client: "abcdefabcdef" }
+        r.join(who, [], 0)?
+        let fx: Vec<Effect> = []
+        let n: u64 = 0
+        let alone: Vec<str> = [
+            r#"{"add":"cards","id":"c1","fields":{"title":"A"}}"#, r#"{"put":"cards","id":"c1","fields":{"title":"B"}}"#, r#"{"del":"cards","id":"c1"}"#
+            r#"{"seed":"a","records":{"cards":[{"title":"x"}]}}"#, r#"{"keep":"a","set":{"k":1}}"#, r#"{"open":"home","params":{}}"#, r#"{"back":true}"#, r#"{"failed":"pages/a","hash":"x","why":"y"}"#
+        ]
+        for a in alone { n += 1; assert "$a ${(r.post(who, json("{\"steps\":[{\"n\":$n,\"do\":[$a]}]}"), mut fx)? ?? empty()).encode()}" == "$a {\"refused\":[]}" }
+        let (started, chats) = (fx.len(), crypt.count("chats")?)
+        let pressed: Vec<str> = [
+            r#"{"ask":"Do it","chat":"chataaaaaaaa"}"#, r#"{"style":"night"}"#, r#"{"undo":""}"#, r#"{"do":"undo"}"#, r#"{"do":"stop","run":"x"}"#, r#"{"do":"keep","app":"apps/timer"}"#, r#"{"do":"load_models","agent":"claude"}"#
+            r#"{"agent":"claude","task":"look"}"#, r#"{"connection":"linear","task":"check"}"#, r#"{"add":"chats","id":"chatbbbbbbbb","fields":{}}"#, r#"{"add":"pages","id":"b","fields":{"copy":"pages/a"}}"#
+            r#"{"add":"feeds","id":"b","fields":{}}"#, r#"{"put":"crons","id":"a","fields":{"title":"B"}}"#, r#"{"del":"crons","id":"a"}"#, r#"{"del":"automations","id":"crons/a"}"#, r#"{"put":"automations","id":"crons/a","fields":{"paused":true}}"#
+            r#"{"put":"settings","id":"look","fields":{"style":"night"}}"#, r#"{"put":"machine","id":"here","fields":{"name":"X"}}"#, r#"{"put":"devices","id":"d1","fields":{"name":"X"}}"#, r#"{"put":"pages","id":"a","fields":{"title":"X"}}"#
+            r#"{"put":"asks","id":"q","fields":{"answer":{"picks":["a"]}}}"#, r#"{"put":"agents","id":"claude","fields":{"trusted":false}}"#, r#"{"put":"changes","id":"1","fields":{"undone":true}}"#, r#"{"del":"messages","id":"m"}"#
+        ]
+        for a in pressed { n += 1; assert "$a ${(r.post(who, json("{\"steps\":[{\"n\":$n,\"do\":[$a]}]}"), mut fx)? ?? empty()).encode().contains("when somebody presses")}" == "$a true" }
+        assert fx.len() == started && crypt.count("chats")? == chats && veins.str_at(crypt.get("crons", "a")? ?? empty(), "title") == "A"
+        // One press starts a few agents, not a crowd.
+        n += 1
+        let many = [r#"{"ask":"Go","quiet":true}"# for _ in 0..5]
+        assert (r.post(who, json("{\"steps\":[{\"n\":$n,\"press\":true,\"do\":[${std.text.join(many, ",")}]}]}"), mut fx)? ?? empty()).encode().contains("at most 3 agents")
+        assert crypt.count("chats")? == chats + 3
+    }
+}
+
+test "an agent takes back what its own chat changed, and asks the person about all else" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_issues()?
+        let theirs = Run { chat: "otherotherother", agent: "codex", who: me() }
+        crypt.put("cards", "mine", json(r#"{"title":"Pay the rent"}"#), by("you"))?
+        let rent = crypt.last_rev()?
+        assert tool("undo", "{}")?.contains("you changed nothing in this chat")
+        assert tool("put_records", r#"{"records":[{"kind":"cards","id":"a","fields":{"title":"Milk"}}]}"#)?.contains("cards")
+        crypt.put("cards", "b", json(r#"{"title":"Bread"}"#), author(theirs)?)?
+        // The latest is another chat's, and this one's own goes.
+        assert tool("undo", "{}")?.starts_with("Undid") && !crypt.has("cards", "a")? && crypt.has("cards", "b")?
+        assert tool("undo", "{\"change\":$rent}")?.contains("the person is asked") && crypt.has("cards", "mine")?
+        assert tool("undo", "{\"change\":$rent}")?.contains("already")
+        let asks = crypt.under("asks", run().chat, 9)?
+        assert asks.len() == 1 && veins.str_at(asks[0], "title") == "Take back your change to Pay the rent?"
+        // Only their own press does it.
+        let id = veins.str_at(asks[0], "id")
+        assert is_refused("[{\"put\":\"asks\",\"id\":\"$id\",\"fields\":{\"answer\":{\"picks\":[\"once\"]}}}]").len() > 0 && crypt.has("cards", "mine")?
+        let fx: Vec<Effect> = []
+        answer(me(), id, "once", mut fx)?
+        assert !crypt.has("cards", "mine")? && crypt.count("asks")? == 0 && fx.len() == 0
+    }
+}
+
+test "what an agent makes of the kit and the screens is in the list, and goes back to how it came" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_issues()?
+        for path in ["screens/home", "styles/night"] {
+            let was = module(path)? ?? Mod { path: "", hash: "", meta: .Null, ours: false }
+            assert "$path ${tool("write", "{\"path\":\"$path\",\"source\":${text("$PLAIN\n// changed").encode()}}")?.starts_with("refused")}" == "$path false"
+            let c = crypt.history(1)?[0]
+            assert "${c.kind}/${c.id}" == path && c.clear
+            assert asked(r#"{"kind":"changes"}"#)?.contains(r#""did":"changed""#) || asked(r#"{"kind":"changes"}"#)?.contains(r#""did":"made""#)
+            assert asked(r#"{"kind":"modules"}"#)?.contains("\"id\":\"$path\"") && (module(path)? ?? was).hash != was.hash
+            // As it came is always there beside it, for the client's safe mode, and a person puts it back.
+            assert (module("$path@0")? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).hash == was.hash
+            undo("${c.rev}")?
+            assert (module(path)? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).hash == was.hash
+            let _ = save(path, "$PLAIN\n// again", by("claude"), "")?
+            restore(path, 0)?
+            assert (module(path)? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).hash == was.hash
+        }
+    }
+}

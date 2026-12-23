@@ -55,7 +55,7 @@ const client = 'abcdefghijkl1', rows = {}, over = new AbortController(); let ste
   ;(async () => { let text = ''; for await (const b of r.body) { text += utf8.decode(b, { stream: true }); for (let k; (k = text.indexOf('\n\n')) >= 0; text = text.slice(k + 2)) { const f = n => text.slice(0, k).split('\n').filter(l => l.startsWith(n + ':')).map(l => l.slice(n.length + 1).trim()).join(''); if (f('event') !== 'news') continue; const m = JSON.parse(f('data')); if (m.ack) s.post('/api/act', { client, seen: +f('id') }); for (const e of m.rows ?? []) if (e.rows || e.error) rows[e.q] = e.rows ?? e.error } } })().catch(() => {}) }
 let asked = 0
 const want = async query => { const q = `q${++asked}`; await s.post('/api/act', { client, want: { [q]: query } }); for (let i = 0; !rows[q] && i < 500; i++) await sleep(10); await s.post('/api/act', { client, drop: [q] }); return rows[q] }
-const act = async o => (await (await s.post('/api/act', { client, steps: [{ n: ++step, ...o }] })).json()).refused?.[0]?.why ?? ''
+const act = async o => (await (await s.post('/api/act', { client, steps: [{ n: ++step, press: true, ...o }] })).json()).refused?.[0]?.why ?? ''
 const press = async (action, given) => act({ trusted: action, proof: (await want({ words: action }))[0].proof, given })
 const until = async (test, what) => { for (let i = 0; i < 500; i++) { const v = await test(); if (v) return v; await sleep(20) } yes(false, what) }
 

@@ -118,7 +118,7 @@ class Device {
   }
   async send(body) { const r = await (await post('/api/act', { client: this.name, ...body })).json(); if (r.error || r.refused?.length) this.refused.push(r); return r }
   async want(q, query) { this.wants[q] = query; delete this.at[q]; const t = now(); await this.send({ want: { [q]: query } }); await until(() => this.at[q], q); return this.at[q] - t }
-  async act(...acts) { return this.send({ steps: [{ n: ++this.n, do: acts }] }) }
+  async act(...acts) { return this.send({ steps: [{ n: ++this.n, press: true, do: acts }] }) }
 }
 
 // Presses one after another until told to stop, and says how long the server took to answer each.

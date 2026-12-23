@@ -49,7 +49,8 @@ Never change a record in place.
 Time is the person's own: `new Date(now()).getHours()` is the hour on their clock. Only a date that was words, `new Date('2026-12-23')`, is read with
 `getUTCDate` and the like. Never show a clock with the UTC ones.
 `app.open(id, params)`, `app.back()`, `app.params`, `app.page`, `app.pages`, `app.ask(words)` (asks the agent), `app.copy(text)`,
-`app.link(url)`, `app.notify(text)`, `app.setStyle(id)`.
+`app.link(url)`, `app.notify(text)`, `app.setStyle(id)`. `ask`, `copy`, `link`, `setStyle` and `do` work only in what a press, a key or typing
+calls, not from `useEffect` or `useInterval`.
 
 ## Boxes
 

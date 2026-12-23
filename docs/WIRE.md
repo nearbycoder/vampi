@@ -148,7 +148,7 @@ Rows of the kind `asks` (docs/SCREENS.md), where each of the `options` also has 
 { "client": "k3v…", "seen": 1812, "size": { "width": 1280, "height": 800 },
   "drop": ["old"], "need": { "lib": [[60, 120]] }, "want": { "cards": { "kind": "cards", "where": { "stage": "todo" }, "sort": "-date", "limit": 50 } },
   "load": [], "unload": [], "lack": [],
-  "steps": [ { "n": 41, "do": [ { "put": "cards", "id": "c7", "fields": { "stage": "done" } } ] } ] }
+  "steps": [ { "n": 41, "press": true, "do": [ { "put": "cards", "id": "c7", "fields": { "stage": "done" } } ] } ] }
 ```
 
 The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live connection. A client without one gets 409 for `want`, `load` and `lack`.
@@ -162,7 +162,8 @@ The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live 
 ### Steps
 
 A step is what one press did: `n`, a number that grows by one for each step of this client and is never used again, and its actions. They run in order until one is
-refused; those before it stand. Start above the `done` of the `hello`'s first `news` (it is always there).
+refused; those before it stand. `"press":true` says that a person just pressed or typed something and this came of it. The client says so, never page code: without it only records of pages, `seed`, `keep`,
+`open`, `back` and `failed` are taken, see "Who may do what" in docs/SCREENS.md. One step starts at most 3 agents. Start above the `done` of the `hello`'s first `news` (it is always there).
 
 ### Actions
 
@@ -172,7 +173,7 @@ refused; those before it stand. Start above the `done` of the `hello`'s first `n
 |---|---|
 | `{"add":KIND,"id":ID,"fields":{}}` | The client makes the id: 12 or more random letters and digits, or the page's own. Refused when it exists |
 | `{"put":KIND,"id":ID,"fields":{}}` | Lays fields over the record, or makes it. `null` takes a field away |
-| `{"del":KIND,"id":ID}` | |
+| `{"del":KIND,"id":ID}` | Not for `chats`: that is a trusted step |
 | `{"seed":HOME,"records":{KIND:[ROW]}}` | The `samples` of a page in `pages/` or `apps/`, once: ignored when `seeded`, and for kinds that have records. Never those of `screens/` |
 | `{"keep":HOME,"set":{KEY:VALUE}}` | `useSaved`: kept for the person on every device. Read them as the one row `HOME` of the kind `kept`, `{"id":HOME,KEY:VALUE,…}`. At most 256 KB each |
 

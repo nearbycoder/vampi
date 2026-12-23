@@ -15,6 +15,26 @@ What only a person may do goes through `Trusted`. `samples` in `screens/*` are f
 - **Replaceable.** A style replaces any component that a file in `screens/` exports by exporting the same name, the default one too (`Home`, `Shell`).
   The original stays in reach there: `import { Sidebar } from 'screens/shell'`.
 
+## Who may do what
+
+Page code is never trusted: an agent wrote it. What it wants falls into three groups. The server decides by this table (`is_free` in `packages/coven/acts.blood`, `trusted.blood`) and the client
+says which steps a press made, because only the client sees that (`Core.did` in `packages/client/core/acts.blood`).
+
+| | Alone: also from a timer, an effect, or a pointer that passes over | After a press, a key, a drag that ends or typed words | Only as `Trusted`, on the client's own button |
+|---|---|---|---|
+| Records | `.add` `.put` `.remove` of kinds of pages, `samples`, `useSaved`. All but `useSaved` can be undone | `feeds` and `crons`, which then still wait to be allowed | |
+| Going about | `app.open`, `app.back`, `app.notify` | `app.link`, `app.copy`, `app.setStyle`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`, `pick`, `unpick`, `pick_around` | Pairing with a machine, removing an environment |
+| Agents and chats | | `app.ask`, at most 3 by one press; a new chat, its title, model, pin and archive; taking back a prompt that waits; stopping a turn or a run (`stop`); choosing among an agent's answers; `load_models`; `{ agent, task: 'look' 'models' 'cancel' }` | Allowing anything, deleting a chat, installing, updating and signing in or out |
+| Pages and modules | | A copy, a new name, place or icon, hiding, `keep`, undo of any change, deleting an own style, dropping a draft | Putting back a version, putting a draft live, deleting a page |
+| Automations | | Pausing, removing | Allowing, running now, resuming, another time, its secret |
+| Integrations | | Turning one off, `check`, `cancel`, making a tool or a flow stricter | Adding, turning on, signing in, removing, keys, making a tool freer |
+| This Vampi | | Its name and those of devices, the look, `draft` for changes, how often copies are made, limits, taking back what was allowed | Pairing and removing a device, a copy, putting a copy back, `live` for changes |
+
+- **An agent never starts unseen.** `app.ask` opens its chat. With `quiet` the chat stays closed and is in the list, and the client says "Asked an agent: …" itself unless the frame asked. The chat shows the words in full, also those a page put in.
+- What is done alone without being allowed to is dropped, or refused by the server, and the client says so.
+- A press that a program made (in a browser, one that is not `isTrusted`) counts as none.
+- Of the 1,075 pages in `library/`, `screens/`, `styles/` and `kit/` none does anything of the second group alone, so all of them work as before.
+
 ## New in the language
 
 | What | Meaning |
@@ -83,7 +103,7 @@ Files: `screens/chat` (the frame), `chat-list`, `chat-messages`, `chat-composer`
 
 | Kind or function | Fields |
 |---|---|
-| `chats` | `id`, `title` **w**, `agent` **w**, `model` **w** (blank: the vendor's default), `effort` **w** (blank: the model's default), `status` `idle` `running` `stopping` (**w**: only `stopping`, which stops the turn), `activity` (what it does now, in words), `started_ms` (this turn), `at_ms` (last use), `count` (how many messages it has), `waits` (an ask is open), `unread`, `pinned` **w**, `archived` **w**, `page` (id of the page it was last about), `page_title`, `match` (only with `find`). `.add` makes an empty chat, `.remove` deletes it with its messages. A model or level written while it runs holds from the next prompt |
+| `chats` | `id`, `title` **w**, `agent` **w**, `model` **w** (blank: the vendor's default), `effort` **w** (blank: the model's default), `status` `idle` `running` `stopping` (**w**: only `stopping`, which stops the turn), `activity` (what it does now, in words), `started_ms` (this turn), `at_ms` (last use), `count` (how many messages it has), `waits` (an ask is open), `unread`, `pinned` **w**, `archived` **w**, `page` (id of the page it was last about), `page_title`, `match` (only with `find`). `.add` makes an empty chat; `<Trusted do={{ chat, task: 'delete' }} />` deletes it with its messages. A model or level written while it runs holds from the next prompt |
 | `messages` | `id`, `chat`, `n` (its place, a number that only grows; queued ones come last), `role`, `status`, `text`, `at_ms`, and by role: |
 | … `user` | `status` `sent` `queued`; `page` `{ id, title }`; `about` `[{ words, rec }]`, what was selected. A queued one can be changed (`text` **w**) and taken back (`.remove`) |
 | … `agent` | Markdown; `status` `streaming` `done` `stopped`; `model` (title of the one that wrote it) |
@@ -181,6 +201,8 @@ something, the client asks for it itself after the press, so page code never see
 | `{ rule, on: false }` | Stop asking before messages | |
 | `{ live: 'pages' }` (`screens styles`) | Let changes to pages go live | |
 | `{ publish: 'pages/board' }` | Put it live | |
+| `{ chat, task: 'delete' }` | Delete | |
+| `{ delete_page: 'board' }` | Delete Board | |
 | `{ pair: true }` | Pair a device | |
 | `{ show: 'pairing' }` | | The QR code, the address and the code, in the box it is given |
 | `{ device, task: 'remove' }` | Remove Pixel 9 | |

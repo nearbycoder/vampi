@@ -18,7 +18,7 @@ function tell(message) {
   return r
 }
 let n = 0
-const press = (...acts) => tell({ t: 'post', body: { steps: [{ n: ++n, do: acts }] } })
+const press = (...acts) => tell({ t: 'post', body: { steps: [{ n: ++n, press: true, do: acts }] } })
 tell({ t: 'join', width: 1200, height: 800, have: [], last: 0 }); assert.equal(app.page.path, 'screens/home'); assert(sources > 10)
 tell({ t: 'post', body: { want: { a: { kind: 'board/cards', limit: 5 } } } })
 press({ add: 'board/cards', id: 'c1', fields: { title: 'Hello' } }, { open: 'board' }); assert.equal(rows.get('c1').title, 'Hello'); assert.equal(app.page.path, 'pages/board')

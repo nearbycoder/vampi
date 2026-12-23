@@ -75,7 +75,7 @@ async function lane(l, rounds) {
           note(ids[n], 'by_answer'); if (c === 3) counted = n
         }
       })().catch(e => { if (!dead && s.child.exitCode === null && !s.child.killed) throw e }))
-      if (round % 2) await s.post('/api/act', { client: name(), steps: [{ n: 1, do: [{ ask: `INTO ${kind} now`, agent: 'claude' }] }] })
+      if (round % 2) await s.post('/api/act', { client: name(), steps: [{ n: 1, press: true, do: [{ ask: `INTO ${kind} now`, agent: 'claude' }] }] })
       await sleep(round % 2 ? pick(250, 900) : pick(20, 500))
       dead = true; const gone = new Promise(d => s.child.once('exit', d)); s.child.kill('SIGKILL'); await gone; await Promise.all(pressing)
       try { for (const id of readFileSync(join(s.dir, `${kind}.told`), 'utf8').split('\n').slice(0, -1)) note(id, 'by_agent') } catch {}

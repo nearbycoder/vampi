@@ -22,7 +22,7 @@ priv const TOOLS: str = r##"[
 {"name":"check","description":"Checks a source without saving it, or with `path` alone says what is wrong with a module now, also on the person's screen. `edit` and `write` check by themselves.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"source":{"type":"string"}},"required":["path"]},"annotations":{"readOnlyHint":true}},
 {"name":"open","description":"Takes the person to a page, or with `style` puts a style in force on every device. Only when they asked for it.","inputSchema":{"type":"object","properties":{"page":{"type":"string"},"params":{"type":"object"},"style":{"type":"string"}}},"annotations":{"destructiveHint":false}},
 {"name":"history","description":"The latest changes, newest first, with their numbers. With `path`, the versions of a module; read one as PATH@N.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}}},"annotations":{"readOnlyHint":true}},
-{"name":"undo","description":"Takes back the change with that number, or without one the latest.","inputSchema":{"type":"object","properties":{"change":{"type":"integer"}}},"annotations":{"destructiveHint":false}}
+{"name":"undo","description":"Takes back the change with that number, or without one your latest in this chat. Changes that were not made in this chat are taken back only when the person says yes; they are asked.","inputSchema":{"type":"object","properties":{"change":{"type":"integer"}}},"annotations":{"destructiveHint":false}}
 ]"##
 
 /// The most edits or records one call may carry.
@@ -85,7 +85,7 @@ priv fn result(said: str, bad: bool) -> std.json.Value {
 
 /// Whose change it is, and in which turn.
 priv fn author(run: Run) -> crypt.By needs { crypt.Crypt } fails { crypt.Broken } {
-    by(run.agent, match turn_of(run.chat)? { .Some(t) => "${run.chat}#${t.prompt}", .None => "" })
+    by(run.agent, match turn_of(run.chat)? { .Some(t) => "${run.chat}#${t.prompt}", .None => "${run.chat}#" })
 }
 
 /// Runs one of Vampi's own tools. A refusal is told to the agent, which can do better.
@@ -170,11 +170,14 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
         }
         "undo" => {
             let n = int_at(a, "change")
-            let c = if n > 0 { crypt.change(n)? } else { last_done()? }
-            let c = c ?? fail Refused { why: "there is nothing to undo" }
+            let own = "${run.chat}#"
+            let c = if n > 0 { crypt.change(n)? } else { last_done(own)? }
+            let c = c ?? fail Refused { why: if n > 0 { "there is no change with that number" } else { "you changed nothing in this chat that still stands. `history` has what others changed, with numbers" } }
+            if c.undone { fail Refused { why: "that is undone already" } }
             if is_tide(c.kind) && is_paused(crypt.get(c.kind, c.id)? ?? empty()) { fail Refused { why: ONLY_YOU_RESUME.clone() } }
             // Where changes wait as drafts, going back is a change like any other.
             if is_code(c.kind) && safety(c.kind)? { fail Refused { why: "the person looks at every change to ${c.kind} before it goes live, so they undo it themselves; or write the module as it was, which gives a draft" } }
+            if !c.turn.starts_with(own) { return ask_undo(run, c)? }
             undo("${c.rev}")?
             "Undid: ${c.author} ${c.did} ${c.kind}/${c.id}."
         }
@@ -182,10 +185,29 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
     }
 }
 
-/// The last change that still stands.
-priv fn last_done() -> Option<crypt.Change> needs { crypt.Crypt } fails { crypt.Broken } {
-    for c in crypt.history(50)? { if !c.undone { return .Some(c.clone()) } }
+/// The last change of the turns that begin with `own` that still stands.
+priv fn last_done(own: str) -> Option<crypt.Change> needs { crypt.Crypt } fails { crypt.Broken } {
+    for c in crypt.history(500)? { if !c.undone && c.turn.starts_with(own) { return .Some(c.clone()) } }
     .None
+}
+
+/// Begins the name of a question about taking back a change that the agent who asks did not make.
+priv const UNDO_ASK: str = "vampi:undo/"
+
+/// What the person did, or an agent in another chat, is theirs to take back: they are asked, and their answer does it.
+priv fn ask_undo(run: Run, c: crypt.Change) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let ask = "$UNDO_ASK${c.rev}"
+    let open: u64 = 0
+    for q in crypt.under("asks", run.chat, 60)? {
+        if veins.str_at(q, "_ask") == ask { return "The person has been asked about that already." }
+        if veins.str_at(q, "_ask").starts_with(UNDO_ASK) { open += 1 }
+    }
+    if open >= 3 { fail Refused { why: "the person has three such questions waiting; let them answer those first" } }
+    let who = who_words(c.author)?
+    let more = std.json.object()
+    more.push("detail", text("$who ${did_words(c.did)} it, ${local(c.at_ms)?}. It was not changed in this chat."))
+    let _ = open_ask(run.chat, ask, "Take back ${if who == "You" { "your" } else { "the" }} change to ${change_title(c)?}?", allow_words("Undo it", false, "Leave it"), more.finish())?
+    "That was not changed in this chat, so the person is asked. It is undone when they say yes. Do not wait for it."
 }
 
 /// `source` with all of `edits` made.
