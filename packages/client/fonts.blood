@@ -1,0 +1,196 @@
+/// The sixteen fonts of docs/PAGES.md: their face numbers, their files, and how wide text in them is.
+///
+/// scripts/build-fonts.py made the files so that a character's width and the kerning between two of
+/// them are all there is to know, and both are in fonts_data.blood. So text is measured here, before
+/// a font has arrived, without asking a shell, and the same on every one of them. A shell draws a
+/// face from 18 on with the file [[font_file]] names, kerning on, and nothing else.
+namespace vampi_client
+
+/// The first face number of these fonts. Below are the toolkit's own and [[FACE_BOLD_ITALIC]].
+pub const FONT_FACES: u8 = 18
+priv const FACES_EACH: u64 = 14
+
+/// Two sets of classes of characters, and for each weight of [[FontStyle.masters]] how much closer a
+/// left one and a right one stand. Both are places in the table; `rows` is 0 where nothing kerns.
+@derive(Copy)
+priv struct FontKern { sides: u64 = 0, cells: u64 = 0, rows: u64 = 0, cols: u64 = 0 }
+@derive(Copy)
+priv struct FontStyle {
+    font: u64, italic: bool
+    light: u64, heavy: u64, step: u64
+    which: u64, wide: u64
+    up: f32, down: f32, cap: f32, x: f32
+    masters: [u64; 3]
+    /// For Latin, Greek and Cyrillic letters.
+    kern: [FontKern; 3]
+}
+
+/// The number of a font by its name in a page.
+pub fn font_named(name: str) -> Option<u64> {
+    for i in 0..FONT_NAMES.len() { if FONT_NAMES[i] == name { return .Some(i) } }
+    .None
+}
+
+/// The row of a font upright or slanted, and upright when it has nothing slanted.
+priv fn style_ix(font: u64, italic: bool) -> u64 {
+    let found: u64 = 0
+    for i in 0..FONT_STYLES.len() { if FONT_STYLES[i].font == font && (FONT_STYLES[i].italic == italic || !FONT_STYLES[i].italic) { found = i } }
+    found
+}
+
+/// The face of a font, by its number in [[FONT_NAMES]], at the weight it has nearest to `weight`.
+pub fn font_face(font: u64, weight: u32, italic: bool) -> u8 {
+    let s = FONT_STYLES[style_ix(std.num.min<u64>(font, FONT_NAMES.len() - 1), italic)]
+    let w = std.num.clamp<u64>(weight.to_u64(), s.light, s.heavy)
+    let at = s.light + (w - s.light + s.step / 2) / s.step * s.step
+    (FONT_FACES.to_u64() + s.font * FACES_EACH + (at / 100 - 3) * 2 + (if s.italic { 1 } else { 0 })).to_u8()
+}
+
+/// The name of the file of a face in assets/fonts, without its ending. Empty for a face that is none
+/// of these fonts, or a weight that its font does not have.
+pub fn font_file(face: u8) -> str {
+    let .Some((s, w)) = face_row(face) else { return "" }
+    let f = FONT_STYLES[s]
+    if font_face(f.font, w.to_u32(), f.italic) != face || f.italic != ((face - FONT_FACES) % 2 == 1) { return "" }
+    "${FONT_NAMES[f.font]}-$w${if f.italic { "i" } else { "" }}"
+}
+
+/// The style of a face and its weight.
+priv fn face_row(face: u8) -> Option<(u64, u64)> {
+    if face < FONT_FACES { return .None }
+    let n = (face - FONT_FACES).to_u64()
+    if n >= FONT_NAMES.len() * FACES_EACH { return .None }
+    .Some((style_ix(n / FACES_EACH, n % 2 == 1), n % FACES_EACH / 2 * 100 + 300))
+}
+
+/// How far a face reaches above and below the line letters stand on, and how tall a capital and an x
+/// are, all in sizes. The line of letters stands `(up - down) / 2` below the middle of a line.
+@derive(Copy)
+pub struct FontInk { up: f32 = 0.93, down: f32 = 0.24, cap: f32 = 0.72, x: f32 = 0.53 }
+pub fn font_ink(face: u8) -> FontInk {
+    let .Some((s, _)) = face_row(face) else { return FontInk {} }
+    let f = FONT_STYLES[s]
+    FontInk { up: f.up, down: f.down, cap: f.cap, x: f.x }
+}
+
+/// What it takes to measure characters of one face, looked up once for a text.
+@derive(Copy)
+pub struct FontRule {
+    priv style: u64, priv face: u8, priv at: u64, priv weights: u64
+    /// The weights to kern between, and how much of the second.
+    priv low: u64, priv high: u64, priv part: f32
+}
+
+pub fn FontRule.of(face: u8) -> Option<FontRule> {
+    let .Some((ix, weight)) = face_row(face) else { return .None }
+    let s = FONT_STYLES[ix]
+    let w = std.num.clamp<u64>(weight, s.light, s.heavy)
+    let high: u64 = 0
+    while high < 2 && s.masters[high] < w && s.masters[high + 1] > 0 { high += 1 }
+    let low = if high > 0 && s.masters[high] > w { high - 1 } else { high }
+    let part = if low == high { 0.0 } else { (w - s.masters[low]).to_f32() / (s.masters[high] - s.masters[low]).to_f32() }
+    .Some(FontRule { style: ix, face, at: (w - s.light) / s.step, weights: (s.heavy - s.light) / s.step + 1, low, high, part })
+}
+
+/// One number of the table: a sign from `#` on, that is neither `$` nor a backslash.
+priv fn fact(facts: [u8], at: u64) -> u64 {
+    let b = facts[at]
+    (b - (if b > '\\' { 37 } else if b > '#' { 36 } else { 35 })).to_u64()
+}
+priv fn facts2(facts: [u8], at: u64) -> u64 { fact(facts, at) * 90 + fact(facts, at + 1) }
+
+/// Where a character is in the table of a style.
+priv fn place_of(c: u32) -> Option<u64> {
+    if c >= 32 && c < 127 { return .Some((c - 32).to_u64()) }
+    let lo: u64 = 0
+    let hi = FONT_RUNS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let (first, last, at) = FONT_RUNS[mid]
+        if c < first { hi = mid } else if c > last { lo = mid + 1 } else { return .Some((at + (c - first)).to_u64()) }
+    }
+    .None
+}
+
+/// The set of kerning classes a character is in, 0 to 2, and its place there.
+priv fn kern_place(c: u32) -> Option<(u64, u64)> {
+    let b = if c >= 0xc0 && c < 0x100 { FONT_LIKES.byte((c - 0xc0).to_u64()).to_u32() } else { c }
+    if b > 32 && b < 127 { return .Some((0, (b - 33).to_u64())) }
+    if c >= 0x391 && c <= 0x3c9 { return .Some((1, (c - 0x391).to_u64())) }
+    if c >= 0x410 && c <= 0x44f { return .Some((2, (c - 0x410).to_u64())) }
+    .None
+}
+
+/// How wide a character stands at 1 point after `before`, which is 0 at the start of a run.
+pub fn FontRule.step(r: FontRule, before: u32, c: u32) -> f32 {
+    let facts = std.bytes.of_str(FONT_FACTS).view_of()
+    let s = FONT_STYLES[r.style]
+    let class: u64 = 0
+    if place_of(c) is .Some(at) { class = facts2(facts, s.which + at * 2) }
+    if class == 0 { return stray_w(c) }
+    let w = facts2(facts, s.wide + ((class - 1) * r.weights + r.at) * 2).to_f32() / 1000.0
+    if before == 0 { return w }
+    let .Some((set, right)) = kern_place(c) else { return w }
+    let .Some((other, left)) = kern_place(before) else { return w }
+    if set != other { return w }
+    let k = s.kern[set]
+    if k.rows == 0 { return w }
+    // As many left classes as right ones, one for each character of the set.
+    let each: u64 = if set == 0 { 94 } else if set == 1 { 57 } else { 64 }
+    let cell = fact(facts, k.sides + left) * k.cols + fact(facts, k.sides + each + right)
+    let near = pull(facts, k, r.low, cell)
+    w + (if r.part > 0.0 { near + (pull(facts, k, r.high, cell) - near) * r.part } else { near })
+}
+priv fn pull(facts: [u8], k: FontKern, master: u64, cell: u64) -> f32 { (fact(facts, k.cells + master * k.rows * k.cols + cell).to_f32() - 45.0) * 0.004 }
+
+/// The face shells give Chinese, Japanese and Korean, where the system does not find a font for them by itself.
+pub const WIDE_FACE: u8 = 16
+/// Whether a character is Chinese, Japanese or Korean, and so as wide as it is high.
+pub fn is_wide(c: u32) -> bool { (c >= 0x1100 && c < 0x1200) || (c >= 0x2e80 && c < 0xa4d0) || (c >= 0xac00 && c < 0xd7b0) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xff61) }
+
+/// How wide a character is that none of these fonts have, and that the system's font draws. A guess,
+/// but the same one everywhere: a shell draws such a character into the room this gives it.
+pub fn stray_w(c: u32) -> f32 {
+    if (c >= 0x300 && c < 0x370) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c < 0xfe10) || (c >= 0x1f3fb && c <= 0x1f3ff) || c == 0x20e3 { 0.0 }
+    else if c >= 0x1f000 || (c >= 0x2600 && c < 0x27c0) { 1.25 }
+    else if is_wide(c) { 1.0 }
+    else { 0.6 }
+}
+
+/// Whether a font has all of `text`, so that its width is known and not guessed.
+pub fn font_has(face: u8, text: [u8]) -> bool {
+    let .Some((s, _)) = face_row(face) else { return false }
+    let facts = std.bytes.of_str(FONT_FACTS).view_of()
+    let i: u64 = 0
+    while i < text.len() {
+        let c = char_in(text, mut i)
+        let .Some(at) = place_of(c) else { return false }
+        if facts2(facts, FONT_STYLES[s].which + at * 2) == 0 { return false }
+    }
+    true
+}
+
+/// How wide a text of one line is in one of these fonts. 0 for a face that is none of them.
+pub fn font_w(face: u8, text: [u8], pt: f32) -> f32 {
+    let .Some(r) = FontRule.of(face) else { return 0.0 }
+    let sum: f32 = 0.0
+    let before: u32 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = char_in(text, mut i)
+        sum += r.step(before, c)
+        before = c
+    }
+    sum * pt
+}
+
+/// The character at `i`, which moves behind it.
+pub fn char_in(s: [u8], mut i: u64) -> u32 {
+    let b = s[i].to_u32()
+    i += 1
+    if b < 0x80 { return b }
+    let more: u64 = if b >= 0xf0 { 3 } else if b >= 0xe0 { 2 } else { 1 }
+    let c = b & (if more == 3 { 7 } else if more == 2 { 15 } else { 31 })
+    for _ in 0..more { if i < s.len() && (s[i] & 0xc0) == 0x80 { c = (c << 6) | (s[i] & 63).to_u32(); i += 1 } }
+    c
+}

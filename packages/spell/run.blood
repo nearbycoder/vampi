@@ -1,0 +1,754 @@
+/// A run of a program: what it asked for, what became of it, and the program itself while it waits.
+///
+/// Every step takes the [[Book]] as it is now and gives a [[Turn]]: calls the host has to send and a
+/// question for a person. The host keeps [[Run.save]]'s bytes before it sends anything, because in them
+/// a call counts as sent. That is how a restart can tell what may have happened from what did not.
+namespace spell
+
+@derive(Copy, std.Json)
+pub struct Limits {
+    /// Calls one program may make.
+    pub calls: u64 = 200
+    /// Time the program itself may compute, all steps together. Waiting costs nothing.
+    pub cpu_ms: u64 = 10_000
+    pub heap_bytes: u64 = 67_108_864
+    pub steps: u64 = 500_000_000
+    /// The longest answer a call may bring in, as JSON.
+    pub answer_bytes: u64 = 4_000_000
+    /// The most an agent gets back.
+    pub output_bytes: u64 = 20_000
+    /// Calls that only read and are under way at once.
+    pub at_once: u64 = 6
+}
+
+pub struct Program {
+    pub code: str
+    /// What `input` is in the program, and the services it came from.
+    pub input: std.json.Value = .Null
+    pub from: Vec<str> = []
+    /// Services whose text the agent that wrote this has read. What it wrote may repeat that, so a call
+    /// to the open web asks first.
+    pub seen: Vec<str> = []
+    pub limits: Limits = Limits {}
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum CallState {
+    /// Waits for a person's answer.
+    Waits,
+    /// Allowed, and waits for its turn.
+    Ready,
+    Sent,
+    Done,
+    /// The service said no.
+    Failed,
+    /// A person or a rule said no.
+    Refused,
+    /// It was sent when the server stopped, and nobody knows whether it arrived.
+    Unsure,
+    /// The same, and the person chose to leave it.
+    Left,
+    /// The program ended before it was sent.
+    Dropped,
+}
+
+@derive(std.Json)
+priv struct Holds { key: str, from: Vec<str> }
+
+@derive(std.Json)
+pub struct Call {
+    pub id: u64
+    pub service: str
+    pub tool: str
+    /// As JSON.
+    pub args: str
+    /// Services whose data is in the arguments, or decided that the call is made.
+    pub from: Vec<str>
+    priv holds: Vec<Holds>
+    pub reads: bool
+    pub repeat: bool
+    pub state: CallState
+    /// How a person allowed it: `once`, `always`, `rest`, or blank when it needed no question.
+    pub allowed: str = ""
+    /// What the service answered, in short.
+    pub answer: str = ""
+    /// How often it was sent again after a restart.
+    pub again: u64 = 0
+}
+
+/// A call the host has to send now.
+pub struct Send { pub call: u64, pub service: str, pub tool: str, pub args: std.json.Value }
+
+@derive(std.Json)
+pub struct Choice { pub id: str, pub name: str }
+
+/// A question for a person. `detail` lists the calls with their arguments, a line each.
+@derive(std.Json)
+pub struct Question {
+    pub id: str
+    pub title: str
+    pub detail: str
+    pub choices: Vec<Choice>
+    /// Every call the answer counts for. Those the program has not made yet have no id (0).
+    pub calls: Vec<Call>
+}
+
+/// What a person allowed for good. The host stores it: the tool's mode becomes `Auto`, and `from` is
+/// added to the tool's.
+pub struct Grant { pub service: str, pub tool: str, pub from: Vec<str> }
+
+pub struct Turn {
+    pub send: Vec<Send> = []
+    /// The question that is open now, the same one until it is answered.
+    pub ask: Option<Question> = .None
+    pub allow: Vec<Grant> = []
+    /// Calls under way whose answer nobody needs any more.
+    pub cancel: Vec<u64> = []
+    /// The program is over: [[Run.told]] is for the agent and [[Run.record]] for the person.
+    pub done: bool = false
+}
+
+/// What a service answered. `data` is its JSON when there is any, `words` its text.
+pub struct Answer {
+    pub words: str = ""
+    pub data: std.json.Value = .Null
+    pub failed: bool = false
+    /// Services it came from besides the one that answered, for data Vampi keeps from elsewhere.
+    pub from: Vec<str> = []
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum State { Working, Asking, Done, Failed, Stopped }
+
+@derive(std.Json)
+priv struct Asked { title: str, answer: str }
+
+@derive(std.Json)
+priv struct Pair { service: str, tool: str }
+
+/// Allowed until the program ends: one tool, for the same receivers, with no other service's data.
+@derive(std.Json)
+priv struct Rest { service: str, tool: str, from: Vec<str>, to: Vec<str> }
+
+@derive(std.Json)
+priv struct Note {
+    code: str
+    seen: Vec<str>
+    limits: Limits
+    /// The services as the program knows them: their names there, in the order they were set up, and ids.
+    names: Vec<str>
+    ids: Vec<str>
+    state: State = .Working
+    calls: Vec<Call> = []
+    next: u64 = 1
+    control: Vec<str> = []
+    denied: Vec<Pair> = []
+    rests: Vec<Rest> = []
+    /// Calls a person allowed before the program made them.
+    early: Vec<Call> = []
+    question: Option<Question> = .None
+    asked: Vec<Asked> = []
+    questions: u64 = 0
+    /// Look-ups and calls that were wrong, which cost the host time and not the program.
+    spot: u64 = 0
+    output: str = ""
+    output_from: Vec<str> = []
+    /// Whether it returned anything.
+    returned: bool = false
+    error: str = ""
+    logs: str = ""
+}
+
+pub struct Run {
+    priv note: Note
+    /// The program, once it is awake: none or one.
+    priv held: Vec<ps.Held>
+    /// The program asleep, as it was loaded.
+    priv bytes: Vec<u8>
+}
+
+// --- The verbs ---
+
+/// Starts a program. Nothing has been sent yet when this returns.
+pub fn begin(b: Book, p: Program) -> (Run, Turn) needs { std.sys.Clock } {
+    let note = Note { code: p.code.clone(), seen: p.seen.clone(), limits: p.limits, names: js_names(b), ids: [s.id.clone() for s in b.services] }
+    let run = Run { note, held: [], bytes: [] }
+    let forms = secret_forms(b.secrets)
+    if holds_secret(p.code, forms) {
+        end_failed(mut run, "The program holds a key of one of the person's services. Keys never go into programs: the tools are signed in already.")
+        return (run, turn_of(run))
+    }
+    provide { Caster } {
+        Tray.start(1, [], false)
+        let spec = spec_of(run.note)
+        spec.globals.push(.Value { name: "input", value: to_program(hide_in(p.input, forms), p.from) })
+        let first = ps.hold(spec, ps.Script { name: "program", code: p.code.clone() })
+        run.held = [first.0]
+        let took = Tray.take()
+        drive(mut run, b, took, first.1)
+    }
+    let turn = go_on(mut run, b, [])
+    (run, turn)
+}
+
+/// A service answered call `id`. An answer to a call that is not under way changes nothing.
+pub fn Run.answered(mut run: Run, b: Book, id: u64, a: Answer) -> Turn needs { std.sys.Clock } {
+    let .Some(at) = call_at(run.note, id) else { return turn_of(run) }
+    if run.note.calls[at].state != .Sent { return turn_of(run) }
+    let forms = secret_forms(b.secrets)
+    let service = run.note.calls[at].service.clone()
+    let words = hide(a.words, forms)
+    run.note.calls[at].state = if a.failed { .Failed } else { .Done }
+    run.note.calls[at].answer = shown(if words.len() > 0 { words } else { hide_in(a.data, forms).encode() }, 300)
+    if over(run) { return turn_of(run) }
+    let title = title_of(b, service)
+    if a.failed {
+        // What went wrong is the service's text too, and the program is about to act on it.
+        add_all(mut run.note.control, [service.clone()])
+        settle(mut run, b, id, .Fail { failure: ps.failure("ToolError", "$title said it did not work: ${shown(words, 2000)}") })
+        return go_on(mut run, b, [])
+    }
+    let data = a.data.clone()
+    if data.is_null() {
+        let t = a.words.trim()
+        data = if t.starts_with("{") || t.starts_with("[") { std.json.Value.parse(t) ?? .Str { value: a.words.clone() } } else { .Str { value: a.words.clone() } }
+    }
+    data = hide_in(data, forms)
+    let size = data.encode().len()
+    if size > run.note.limits.answer_bytes {
+        let why = "$title answered with $size bytes; a program can take ${run.note.limits.answer_bytes}. Ask for less, such as fewer rows or fields."
+        settle(mut run, b, id, .Fail { failure: ps.failure("TooLarge", why) })
+        return go_on(mut run, b, [])
+    }
+    let from: Vec<str> = [service]
+    add_all(mut from, a.from)
+    settle(mut run, b, id, .Value { value: to_program(data, from) })
+    go_on(mut run, b, [])
+}
+
+/// A person answered question `id` with one of its choices. Anything else counts as a no. An answer to a
+/// question that is not open changes nothing.
+pub fn Run.decided(mut run: Run, b: Book, id: str, choice: str) -> Turn needs { std.sys.Clock } {
+    let .Some(q) = run.note.question.clone() else { return turn_of(run) }
+    if q.id != id || over(run) { return turn_of(run) }
+    let picked = for c in q.choices { if c.id == choice { break c.name.clone() } } else { "Don't allow" }
+    run.note.question = .None
+    run.note.state = .Working
+    run.note.asked.push(Asked { title: q.title.clone(), answer: picked })
+    let unsure = q.calls.len() > 0 && q.calls[0].state == .Unsure
+    let yes = for c in q.choices { if c.id == choice && choice != "deny" && choice != "skip" { break true } } else { false }
+    let grants: Vec<Grant> = []
+    if !yes {
+        let ids: Vec<u64> = []
+        for c in q.calls {
+            if !unsure && !is_denied(run.note, c.service, c.tool) { run.note.denied.push(Pair { service: c.service.clone(), tool: c.tool.clone() }) }
+            if is_open(run.note, c.id) { ids.push(c.id) }
+        }
+        for c in ids { if call_at(run.note, c) is .Some(at) { run.note.calls[at].state = if unsure { .Left } else { .Refused } } }
+        for c in ids {
+            if over(run) { break }
+            let why = if unsure { ps.failure("Unsure", "Vampi stopped while this was being sent, so it may have happened. The person chose not to send it again.") } else { ps.failure("Refused", NO) }
+            settle(mut run, b, c, .Fail { failure: why })
+        }
+        return go_on(mut run, b, grants)
+    }
+    let sample = q.calls[0].clone()
+    let from: Vec<str> = []
+    for c in q.calls { add_all(mut from, odd_of(run.note, b, c)) }
+    if choice == "always" { grants.push(Grant { service: sample.service.clone(), tool: sample.tool.clone(), from: from.clone() }) }
+    if choice == "rest" {
+        let to: Vec<str> = []
+        for c in q.calls { add_all(mut to, receivers(b, c)) }
+        run.note.rests.push(Rest { service: sample.service, tool: sample.tool, from, to })
+    }
+    for c in q.calls {
+        if call_at(run.note, c.id) is .Some(at) {
+            if !is_open(run.note, c.id) { continue }
+            run.note.calls[at].state = .Ready
+            if unsure { run.note.calls[at].again += 1 } else { run.note.calls[at].allowed = choice.clone() }
+        } else {
+            let early = c.clone()
+            early.allowed = choice.clone()
+            run.note.early.push(early)
+        }
+    }
+    go_on(mut run, b, grants)
+}
+
+/// The server started again. Calls that were under way are sent once more when that cannot do harm; about
+/// the others a person is asked. A run that waits for an answer goes on waiting.
+pub fn Run.recover(mut run: Run, b: Book) -> Turn needs { std.sys.Clock } {
+    for c in mut run.note.calls {
+        if c.state != .Sent { continue }
+        if (c.reads || c.repeat) && !over_state(run.note.state) { c.state = .Ready; c.again += 1 } else { c.state = .Unsure }
+    }
+    if over(run) { return turn_of(run) }
+    go_on(mut run, b, [])
+}
+
+/// Ends a run: its chat's turn is over, or a person stopped it.
+pub fn Run.stop(mut run: Run, why: str) -> Turn {
+    if over(run) { return turn_of(run) }
+    let cancel = [c.id for c in run.note.calls if c.state == .Sent]
+    run.note.error = why.clone()
+    close(mut run, .Stopped)
+    Turn { cancel, ..turn_of(run) }
+}
+
+/// Look-ups and wrong calls a program may make.
+priv const SPOT: u64 = 1000
+
+priv const NO: str = "The person did not allow this. Do not try it another way; go on without it, or ask them what they would rather have."
+
+priv fn over_state(s: State) -> bool { s == .Done || s == .Failed || s == .Stopped }
+priv fn over(run: Run) -> bool { over_state(run.note.state) }
+
+pub fn Run.state(run: Run) -> State { run.note.state }
+pub fn Run.calls(run: Run) -> Vec<Call> { run.note.calls.clone() }
+/// Services whose data is in what the program returned. An agent that reads it has [[Program.seen]] them.
+pub fn Run.output_from(run: Run) -> Vec<str> { run.note.output_from.clone() }
+
+priv fn turn_of(run: Run) -> Turn { Turn { ask: run.note.question.clone(), done: over(run) } }
+
+priv fn call_at(n: Note, id: u64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..n.calls.len() { if n.calls[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Whether a call still waits for a person.
+priv fn is_open(n: Note, id: u64) -> bool { if call_at(n, id) is .Some(at) { n.calls[at].state == .Waits || n.calls[at].state == .Unsure } else { false } }
+
+priv fn is_denied(n: Note, service: str, tool: str) -> bool { for d in n.denied { if d.service == service && d.tool == tool { break true } } else { false } }
+
+priv fn close(mut run: Run, state: State) {
+    run.note.state = state
+    run.note.question = .None
+    run.note.early = []
+    for c in mut run.note.calls { if c.state == .Waits || c.state == .Ready { c.state = .Dropped } }
+    run.held = []
+    run.bytes = []
+}
+
+priv fn end_failed(mut run: Run, why: str) {
+    run.note.error = why.clone()
+    close(mut run, .Failed)
+}
+
+// --- The engine ---
+
+priv fn spec_of(n: Note) -> ps.RunSpec {
+    let globals: Vec<ps.Global> = [.HostFn { name: USE }, .HostFn { name: "call" }, .HostFn { name: "find" }]
+    for s in n.names { globals.push(.Namespace { name: s.clone() }) }
+    ps.RunSpec {
+        labels: true, typescript: true, globals,
+        limits: ps.Limits {
+            timeout_ms: .Some(n.limits.cpu_ms), max_heap_bytes: .Some(n.limits.heap_bytes), max_steps: .Some(n.limits.steps),
+            max_source_bytes: .Some(200_000), max_output_bytes: .Some(200_000), ..ps.limits_default()
+        },
+        ..ps.run_spec_default()
+    }
+}
+
+/// Wakes the program if it sleeps. False when this engine cannot read it: then the run is over.
+priv fn wake(mut run: Run) -> bool needs { std.sys.Clock } {
+    if run.held.len() > 0 { return true }
+    match ps.thaw(spec_of(run.note), run.bytes) {
+        .Ok(h) => { run.held = [h]; run.bytes = []; true }
+        .Err(_) => { end_failed(mut run, "Vampi changed while this program waited, and the program cannot go on from where it was. Nothing more was sent. Start it again if it is still needed, and leave out what is listed as done."); false }
+    }
+}
+
+/// Hands the program the outcome of call `id` and runs it until it waits again.
+priv fn settle(mut run: Run, b: Book, id: u64, move answer: ps.Return) needs { std.sys.Clock } {
+    if over(run) || !wake(mut run) { return }
+    provide { Caster } {
+        Tray.start(run.note.next, run.note.control, false)
+        let stop = run.held[0].settle(id, answer)
+        let took = Tray.take()
+        drive(mut run, b, took, stop)
+    }
+}
+
+/// Goes through what the program asked for. What can be answered on the spot is, until the program only
+/// waits for services and people, or is over.
+priv fn drive(mut run: Run, b: Book, move took: Took, move stop: ps.Stop) needs { ps.Host, Tray, std.sys.Clock } {
+    let todo: Vec<(u64, ps.Return)> = []
+    let next: u64 = 0
+    loop {
+        run.note.next = took.next
+        run.note.control = took.control.clone()
+        add_all(mut run.note.output_from, took.result)
+        for m in took.made {
+            match judge(run.note, b, m) {
+                .Now { answer, learnt } => { run.note.spot += 1; add_all(mut run.note.control, learnt); todo.push((m.id, answer)) }
+                .Later { call, early } => {
+                    if early is .Some(e) { let _ = run.note.early.remove(e) ?? call.clone() }
+                    run.note.calls.push(call)
+                }
+            }
+        }
+        if stop is .Ended { outcome } { finish(mut run, b, outcome); return }
+        if next >= todo.len() { return }
+        if run.note.spot > SPOT { end_failed(mut run, "The program made more than $SPOT look-ups and calls that were wrong or not allowed."); return }
+        let one = todo[next].clone()
+        next += 1
+        Tray.know(run.note.control)
+        stop = run.held[0].settle(one.0, one.1)
+        took = Tray.take()
+    }
+}
+
+priv fn finish(mut run: Run, b: Book, o: ps.Outcome) {
+    let forms = secret_forms(b.secrets)
+    run.note.logs = clip(hide(std.text.join(o.logs, "\n"), forms), run.note.limits.output_bytes / 4)
+    match o.result {
+        .Done { value } => {
+            let p = pack(value, "what it returned")
+            run.note.returned = !(value.unlabeled() is .Undefined)
+            if p.bad.len() > 0 { end_failed(mut run, "${p.bad}."); return }
+            let text = if p.value is .Str { value } { value.clone() } else { p.value.encode() }
+            run.note.output = clip(hide(text, forms), run.note.limits.output_bytes)
+            // A program can spell out what it read by choosing letters, so its choices count as well.
+            add_all(mut run.note.output_from, p.from)
+            add_all(mut run.note.output_from, run.note.control)
+            close(mut run, .Done)
+        }
+        .Failed { error } => {
+            let at = if error.located { " (line ${error.line})" } else { "" }
+            let kind = if error.message.starts_with(error.kind) || error.kind == "ToolError" || error.kind == "Refused" || error.kind == "BadCall" { "" } else { "${error.kind}: " }
+            add_all(mut run.note.output_from, run.note.control)
+            end_failed(mut run, "$kind${clip(hide(error.message, forms), 4000)}$at")
+        }
+    }
+}
+
+// --- What is allowed ---
+
+priv enum Verdict {
+    /// Answered without anybody else: a look-up, or a call that is wrong or not allowed. `learnt` are
+    /// labels of what the answer gives away.
+    Now { answer: ps.Return, learnt: Vec<str> },
+    /// A call that waits, for a person or for its turn. `early` is the permission it used up.
+    Later { call: Call, early: Option<u64> },
+}
+
+priv fn no(kind: str, why: str, learnt: Vec<str>) -> Verdict { .Now { answer: .Fail { failure: ps.failure(kind, why) }, learnt: learnt.clone() } }
+
+priv fn judge(n: Note, b: Book, m: Made) -> Verdict {
+    let first = if m.args.len() > 0 { pack(m.args[0], "the name") } else { Packed {} }
+    let name = first.value.as_str() ?? ""
+    if m.what == "find" {
+        let most = if m.args.len() > 1 { pack(m.args[1], "how many").value.as_u64() ?? 10 } else { 10 }
+        return .Now { answer: .Value { value: found_list(b, name, std.num.min(most, 50)) }, learnt: first.from }
+    }
+    // Where it goes.
+    let id = ""
+    let path = ""
+    let rest: Vec<ps.Value> = []
+    if m.what == "call" {
+        let dot = name.find(".") ?? (name.find("__") ?? name.len())
+        let head: str = name[0..dot].clone()
+        let gap: u64 = if name.len() > dot && name.byte(dot) == '_' { 2 } else { 1 }
+        if dot + gap < name.len() { path = name[dot + gap..name.len()].clone() }
+        for i in 0..n.names.len() { if n.names[i] == head { id = n.ids[i].clone() } }
+        if service_at(b, head) is .Some(_) { id = head }
+        if id.len() == 0 || path.len() == 0 { return no("BadCall", "`call` takes a tool's name such as 'linear.create_issue' and an object. `await find('a few words')` looks tools up.", first.from) }
+        for i in 1..m.args.len() { rest.push(m.args[i].clone()) }
+    } else {
+        for i in 0..n.names.len() { if n.names[i] == name { id = n.ids[i].clone() } }
+        path = if m.args.len() > 1 { m.args[1].text() ?? "" } else { "" }
+        for i in 2..m.args.len() { rest.push(m.args[i].clone()) }
+    }
+    let .Some(s) = service_at(b, id) else { return no("BadCall", "$name is not connected any more.", first.from) }
+    let title = b.services[s].title.clone()
+    let t = match seek_tool(b, id, path) { .Ok(i) => b.tools[i].clone(), .Err(why) => return no("BadCall", why, first.from) }
+    if t.mode == .Off { return no("Refused", "The person turned `${t.name}` of $title off.", first.from) }
+    if b.services[s].why.len() > 0 { return no("BadCall", "$title cannot be used right now: ${b.services[s].why}", first.from) }
+    if is_denied(n, t.service, t.name) { return no("Refused", NO, first.from) }
+    if n.calls.len() >= n.limits.calls { return no("TooMany", "This program may make ${n.limits.calls} calls and made them all.", first.from) }
+
+    // What goes there.
+    let schema = std.json.Value.parse(t.input) ?? .Null
+    let given = arguments(rest, schema)
+    let all = first.from.clone()
+    for g in given.holds { add_all(mut all, g.from) }
+    let right = " Right: `${signature(b, Tool { output: "", ..t.clone() })}`."
+    if given.bad.len() > 0 { return no("BadCall", "${t.name} of $title: ${given.bad}.$right", all) }
+    let bad = check(given.value, schema, schema, "the arguments", 0)
+    if bad.len() > 0 { return no("BadCall", "${t.name} of $title: $bad.$right", all) }
+    let args = given.value.encode()
+    if holds_secret(args, secret_forms(b.secrets)) { return no("Refused", "A key of one of the person's services is in this call. It was not sent.", all) }
+    add_all(mut all, m.control)
+    all.sort()
+    let call = Call { id: m.id, service: t.service.clone(), tool: t.name.clone(), args, from: all, holds: given.holds, reads: t.reads, repeat: t.repeat, state: .Waits }
+    if !asks(n, b, call) { call.state = .Ready; return .Later { call, early: .None } }
+    for i in 0..n.early.len() {
+        let e = n.early[i]
+        let covered = for f in foreign(b, call, call.from) { if !e.from.contains(f) { break false } } else { true }
+        if e.service == call.service && e.tool == call.tool && e.args == call.args && covered {
+            call.state = .Ready
+            call.allowed = e.allowed.clone()
+            return .Later { call, early: .Some(i) }
+        }
+    }
+    .Later { call, early: .None }
+}
+
+/// The labels of a call that a person has not allowed to go to its tool.
+priv fn foreign(b: Book, c: Call, from: Vec<str>) -> Vec<str> {
+    let .Some(s) = service_at(b, c.service) else { return from.clone() }
+    if b.services[s].place == .Own { return [] }
+    let known: Vec<str> = if tool_at(b, c.service, c.tool) is .Some(t) { b.tools[t].from.clone() } else { [] }
+    [f.clone() for f in from if f != c.service && !known.contains(f)]
+}
+
+/// The same, and for the open web also what the program's writer has read.
+priv fn odd_of(n: Note, b: Book, c: Call) -> Vec<str> {
+    let odd = foreign(b, c, c.from)
+    let web = if service_at(b, c.service) is .Some(s) { b.services[s].place == .Web } else { false }
+    if web { add_all(mut odd, foreign(b, c, n.seen)) }
+    odd
+}
+
+/// Whether a person has to be asked about a call.
+priv fn asks(n: Note, b: Book, c: Call) -> bool {
+    let .Some(s) = service_at(b, c.service) else { return true }
+    let .Some(t) = tool_at(b, c.service, c.tool) else { return true }
+    let odd = odd_of(n, b, c)
+    if b.tools[t].mode == .Auto && odd.len() == 0 { return false }
+    let to = receivers(b, c)
+    for r in n.rests {
+        let same = r.service == c.service && r.tool == c.tool
+        let fits = for o in odd { if !r.from.contains(o) { break false } } else { true }
+        let there = for x in to { if !r.to.contains(x) { break false } } else { true }
+        if same && fits && there { return false }
+    }
+    true
+}
+
+/// Who or where a call goes to, as far as its arguments say.
+priv fn receivers(b: Book, c: Call) -> Vec<str> {
+    let args = std.json.Value.parse(c.args) ?? .Null
+    let web = if service_at(b, c.service) is .Some(s) { b.services[s].place == .Web } else { false }
+    if web { [host_of(address_of(args))] } else { targets_of(args) }
+}
+
+priv struct Given { value: std.json.Value, holds: Vec<Holds> = [], bad: str = "" }
+
+/// Arguments by name. `vampi.records('cards')` gives the first one without; one object gives them all.
+priv fn arguments(args: Vec<ps.Value>, schema: std.json.Value) -> Given {
+    let props = field(schema, "properties")
+    let order = keys_in_order(props, texts_at(schema, "required"))
+    let out = std.json.object()
+    let g = Given { value: .Null }
+    let used: Vec<str> = []
+    for i in 0..args.len() {
+        let last = i + 1 == args.len()
+        // The next name that is still free.
+        let free = for k in order { if !used.contains(k) { break k.clone() } } else { "" }
+        if last && (args[i].unlabeled() is .Object { .. }) && (i == 0 || !types_of(field(props, free)).contains("object")) {
+            let labels = top_labels(args[i])
+            if args[i].unlabeled() is .Object { keys, values } {
+                for j in 0..keys.len() {
+                    if used.contains(keys[j]) { g.bad = "`${keys[j]}` is given twice"; continue }
+                    put_arg(mut out, mut g, mut used, keys[j], values[j], labels)
+                }
+            }
+            continue
+        }
+        if args[i].unlabeled() is .Undefined { if free.len() > 0 { used.push(free) }; continue }
+        if free.len() == 0 { g.bad = if order.len() == 0 { "it takes no arguments" } else { "it takes at most ${order.len()} arguments" }; break }
+        put_arg(mut out, mut g, mut used, free, args[i], [])
+    }
+    g.value = as_wanted(out.finish(), schema, schema)
+    g
+}
+
+priv fn put_arg(mut out: std.json.ObjectBuilder, mut g: Given, mut used: Vec<str>, key: str, v: ps.Value, more: Vec<str>) {
+    used.push(key.clone())
+    let from = more.clone()
+    let bad = ""
+    let value = packed(v, "`$key`", mut from, mut bad)
+    if bad.len() > 0 && g.bad.len() == 0 { g.bad = bad }
+    if from.len() > 0 { g.holds.push(Holds { key: key.clone(), from }) }
+    if value is .Some(x) { out.push(key, x) }
+}
+
+priv fn top_labels(v: ps.Value) -> Vec<str> { match v { .Labeled { labels, .. } => labels.items.clone(), _ => [] } }
+
+/// What `find` answers. What a tool is said to do are its service's words, so they carry its label.
+priv fn found_list(b: Book, query: str, most: u64) -> ps.Value {
+    let out: Vec<ps.Value> = []
+    for t in find(b, query, most) {
+        let about = ps.str(clip(t.about, 600))
+        let how = ps.str(signature(b, t))
+        let own = if service_at(b, t.service) is .Some(s) { b.services[s].place == .Own } else { false }
+        out.push(.Object {
+            keys: ["call", "about", "asks"],
+            values: [if own { how } else { ps.labeled(how, ps.labels([t.service.clone()])) }, if own { about } else { ps.labeled(about, ps.labels([t.service.clone()])) }, .Bool { value: t.mode == .Ask }],
+        })
+    }
+    .Array { items: out }
+}
+
+priv fn clip(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    "${s[0..s.floor_char_boundary(most)]}… (cut here; ${s.len()} bytes in all, so return less)"
+}
+
+// --- Sending and asking ---
+
+/// Sends what may go now, and when nothing is under way any more, asks about everything that waits.
+priv fn go_on(mut run: Run, b: Book, move grants: Vec<Grant>) -> Turn needs { std.sys.Clock } {
+    let send: Vec<Send> = []
+    // A refusal below lets the program go on, which can bring new calls.
+    while !over(run) {
+        let again = false
+        for i in 0..run.note.calls.len() {
+            let c = run.note.calls[i].clone()
+            if c.state != .Waits && c.state != .Ready { continue }
+            let why = gone(b, c)
+            if why.len() > 0 {
+                run.note.calls[i].state = .Refused
+                settle(mut run, b, c.id, .Fail { failure: ps.failure("Refused", why) })
+                again = true
+                break
+            }
+            // A person may have allowed the tool in the meantime, here or in the settings.
+            if c.state == .Waits && (granted(grants, b, c) || !asks(run.note, b, c)) {
+                run.note.calls[i].state = .Ready
+                if granted(grants, b, c) { run.note.calls[i].allowed = "always" }
+            }
+        }
+        if !again { break }
+    }
+    if over(run) { return Turn { allow: grants, ..turn_of(run) } }
+    // The settings may have answered an open question in the meantime. What is left is asked anew.
+    if run.note.question.clone() is .Some(q) {
+        let whole = for c in q.calls { if c.id > 0 && !is_open(run.note, c.id) { break false } } else { true }
+        if !whole { run.note.question = .None; run.note.state = .Working }
+    }
+    let reading: u64 = 0
+    let busy: Vec<str> = []
+    for c in run.note.calls { if c.state == .Sent { if c.reads { reading += 1 } else { busy.push(c.service.clone()) } } }
+    let unsure = for c in run.note.calls { if c.state == .Unsure { break true } } else { false }
+    for c in mut run.note.calls {
+        // What may have happened already is cleared up before anything else is.
+        if c.state != .Ready || (unsure && !c.reads) { continue }
+        if c.reads { if reading >= run.note.limits.at_once { continue }; reading += 1 } else {
+            // Changes in one service go out one after another, in the order the program made them.
+            if busy.contains(c.service) { continue }
+            busy.push(c.service.clone())
+        }
+        c.state = .Sent
+        send.push(Send { call: c.id, service: c.service.clone(), tool: c.tool.clone(), args: std.json.Value.parse(c.args) ?? .Null })
+    }
+    let quiet = reading == 0 && busy.len() == 0
+    if quiet && run.note.question is .None { ask(mut run, b) }
+    Turn { send, allow: grants, ..turn_of(run) }
+}
+
+/// Why a call cannot be made any more, blank when it can.
+priv fn gone(b: Book, c: Call) -> str {
+    let .Some(s) = service_at(b, c.service) else { return "This service is not connected any more." }
+    let title = b.services[s].title.clone()
+    let .Some(t) = tool_at(b, c.service, c.tool) else { return "$title has no `${c.tool}` any more." }
+    if b.tools[t].mode == .Off { return "The person turned `${c.tool}` of $title off." }
+    if b.services[s].why.len() > 0 { "$title cannot be used right now: ${b.services[s].why}" } else { "" }
+}
+
+priv fn granted(grants: Vec<Grant>, b: Book, c: Call) -> bool {
+    for g in grants {
+        if g.service != c.service || g.tool != c.tool { continue }
+        if for f in foreign(b, c, c.from) { if !g.from.contains(f) { break false } } else { true } { return true }
+    }
+    false
+}
+
+priv fn deed_of(c: Call, odd: Vec<str>) -> Deed {
+    Deed { service: c.service.clone(), tool: c.tool.clone(), args: std.json.Value.parse(c.args) ?? .Null, from: odd.clone(), held: [(h.key.clone(), h.from.clone()) for h in c.holds] }
+}
+
+/// Every service's data in a call except its own, for words: also what a person allowed before is named.
+priv fn elsewhere(b: Book, n: Note, c: Call) -> Vec<str> {
+    let .Some(s) = service_at(b, c.service) else { return c.from.clone() }
+    if b.services[s].place == .Own { return [] }
+    let out = [f.clone() for f in c.from if f != c.service]
+    if b.services[s].place == .Web { for f in n.seen { if f != c.service && !out.contains(f) { out.push(f.clone()) } } }
+    out
+}
+
+/// Asks about everything that waits, and about what the program would do next if it is allowed.
+priv fn ask(mut run: Run, b: Book) needs { std.sys.Clock } {
+    let unsure = [c.clone() for c in run.note.calls if c.state == .Unsure]
+    if unsure.len() > 0 {
+        let deeds = [deed_of(c, []) for c in unsure]
+        let who = title_of(b, unsure[0].service)
+        let one = unsure.len() == 1
+        let title = "Vampi stopped before $who answered, so ${if one { "this" } else { "these" }} may have happened already: ${low_first(deed_words(b, deeds))}. Do ${if one { "it" } else { "them" }} again?"
+        return put_question(mut run, title, list_words(b, deeds), [Choice { id: "again", name: "Do ${if one { "it" } else { "them" }} again" }, Choice { id: "skip", name: "Leave it" }], unsure)
+    }
+    let calls = [c.clone() for c in run.note.calls if c.state == .Waits]
+    if calls.len() == 0 { return }
+    for c in ahead(run, b) { calls.push(c.clone()) }
+    let deeds = [deed_of(c, elsewhere(b, run.note, c)) for c in calls]
+    let one_tool = for c in calls { if c.service != calls[0].service || c.tool != calls[0].tool { break false } } else { true }
+    let odd: Vec<str> = []
+    for c in calls { add_all(mut odd, foreign(b, c, c.from)) }
+    let web = if service_at(b, calls[0].service) is .Some(s) { b.services[s].place == .Web } else { false }
+    let choices: Vec<Choice> = [Choice { id: "once", name: if calls.len() == 1 { "Allow once" } else { "Allow these ${calls.len()}" } }]
+    let before = for c in run.note.calls { if c.service == calls[0].service && c.tool == calls[0].tool && c.allowed == "once" { break true } } else { false }
+    if one_tool && before { choices.push(Choice { id: "rest", name: "Allow until this program ends" }) }
+    // Nobody can foresee which addresses are meant by "always", so another service's data never gets that.
+    if one_tool && !(web && (odd.len() > 0 || run.note.seen.len() > 0)) {
+        choices.push(Choice { id: "always", name: if odd.len() > 0 { "Always allow, also with data from ${and_list([title_of(b, o) for o in odd], 4)}" } else { "Always allow" } })
+    }
+    choices.push(Choice { id: "deny", name: "Don't allow" })
+    put_question(mut run, ask_words(b, deeds), list_words(b, deeds), choices, calls)
+}
+
+priv fn put_question(mut run: Run, title: str, detail: str, choices: Vec<Choice>, calls: Vec<Call>) {
+    run.note.questions += 1
+    run.note.question = .Some(Question { id: "q${run.note.questions}", title: title.clone(), detail: detail.clone(), choices: choices.clone(), calls: calls.clone() })
+    run.note.state = .Asking
+}
+
+/// How long looking ahead may take.
+priv const AHEAD_MS: u64 = 300
+
+/// What the program would ask for next if everything that waits were allowed: it is run on as a copy, with
+/// made up answers. As soon as anything depends on such an answer, or on one only a service has, this
+/// stops. The person sees these calls in the question, and the answer counts for exactly them.
+priv fn ahead(run: Run, b: Book) -> Vec<Call> needs { std.sys.Clock } {
+    let out: Vec<Call> = []
+    if run.held.len() == 0 { return out }
+    let note = run.note.clone()
+    let copy = run.held[0].fork(AHEAD_MS)
+    let todo = [c.id for c in note.calls if c.state == .Waits]
+    provide { Caster } {
+        Tray.start(note.next, note.control, true)
+        loop (i: u64 = 0) {
+            if i >= todo.len() || note.calls.len() >= note.limits.calls { break }
+            let made_up = ps.labeled(.Object { keys: [], values: [] }, ps.labels([AHEAD]))
+            let stop = copy.settle(todo[i], .Value { value: made_up })
+            let took = Tray.take()
+            let known = true
+            for m in took.made {
+                match judge(note, b, m) {
+                    .Later { call, .. } => {
+                        if call.state != .Waits || call.from.contains(AHEAD) { known = false; break }
+                        note.calls.push(call.clone())
+                        todo.push(call.id)
+                        call.id = 0
+                        out.push(call)
+                    }
+                    .Now { .. } => { known = false; break }
+                }
+            }
+            if !known || took.lost || (stop is .Ended { .. }) { break }
+            continue(i + 1)
+        }
+    }
+    out
+}

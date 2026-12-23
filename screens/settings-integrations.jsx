@@ -39,7 +39,7 @@ export function ConnectionRow({ connection: c, onPress }) {
   const s = connectionState(c), fine = c.status === 'ready'
   return (
     <SettingRow icon={<ServiceMark icon={c.icon} off={c.status === 'off'} />} title={c.title} label={`${c.title}, ${s.words}`} onPress={onPress}
-      about={screen.narrow ? <SettingStatus tone={s.tone} busy={s.busy}>{fine ? count(c.tools, 'tool') : s.words}</SettingStatus> : fine ? [count(c.tools, 'tool'), c.used && `used ${c.used}`].filter(Boolean).join(', ') : c.why || c.about}
+      about={screen.narrow ? <SettingStatus tone={s.tone} busy={s.busy}>{fine ? count(c.tools ?? 0, 'tool') : s.words}</SettingStatus> : fine ? [count(c.tools ?? 0, 'tool'), c.used && `used ${c.used}`].filter(Boolean).join(', ') : c.why || c.about}
       end={!screen.narrow && <SettingStatus tone={s.tone} busy={s.busy}>{fine ? { auto: 'Changes without asking', ask: 'Asks before changes', off: 'Reads only', mixed: 'Asks before some changes' }[c.writes] : s.words}</SettingStatus>} />
   )
 }
@@ -131,7 +131,7 @@ export function Connection({ connection: c, machine, onBack }) {
   const s = connectionState(c), tools = useRecords('tools', { where: { connection: c.id } })
   return (
     <SettingsColumn back="Integrations" onBack={onBack} title={c.title} mark={<ServiceMark icon={c.icon} size={44} off={c.status === 'off'} />}
-      about={<SettingStatus size="md" tone={s.tone} busy={s.busy}>{c.status === 'ready' ? `Connected, ${count(c.tools, 'tool').toLowerCase()}` : s.words}</SettingStatus>}>
+      about={<SettingStatus size="md" tone={s.tone} busy={s.busy}>{c.status === 'ready' ? `Connected, ${count(c.tools ?? 0, 'tool').toLowerCase()}` : s.words}</SettingStatus>}>
       {c.status !== 'ready' && <ConnectionNeeds connection={c} machine={machine} />}
       {c.status === 'ready' && c.ideas?.length > 0 && <ConnectionIdeas ideas={c.ideas} />}
       {c.status === 'ready' && <ConnectionTools connection={c} tools={tools} />}
@@ -335,10 +335,10 @@ const TOOL = (connection, name, title, about, writes, mode, uses = 0, used = '')
 export const samples = {
   machine: [{ id: 'here', name: 'Studio', back: 'http://localhost:1897/bond/back' }],
   connections: [
-    { id: 'linear', title: 'Linear', about: 'Issues, projects and cycles', icon: 'check', site: 'https://linear.app/docs/mcp', via: 'http', url: 'https://mcp.linear.app/mcp', on: true, status: 'ready', tools: 14, used: '4 minutes ago', reads: 'auto', writes: 'mixed', needs: [NEED('Authorization', 'API key', 'Instead of signing in: Linear, Settings, Security & access', { optional: true })], ideas: ['Build a board of my open Linear issues', 'What is at risk in this Linear cycle?', "Write up this week's finished Linear issues"] },
+    { id: 'linear', title: 'Linear', about: 'Issues, projects and cycles', icon: 'layers', site: 'https://linear.app/docs/mcp', via: 'http', url: 'https://mcp.linear.app/mcp', on: true, status: 'ready', tools: 14, used: '4 minutes ago', reads: 'auto', writes: 'mixed', needs: [NEED('Authorization', 'API key', 'Instead of signing in: Linear, Settings, Security & access', { optional: true })], ideas: ['Build a board of my open Linear issues', 'What is at risk in this Linear cycle?', "Write up this week's finished Linear issues"] },
     { id: 'gmail', title: 'Gmail', about: 'Read, search and draft mail', icon: 'mail', site: 'https://developers.google.com/gmail', via: 'http', url: 'https://gmailmcp.googleapis.com/mcp', on: true, status: 'ready', tools: 9, used: 'yesterday', reads: 'auto', writes: 'ask', needs: APP('Google').map(n => ({ ...n, set: true })), ideas: ['Build a page of mail waiting for my reply'] },
-    { id: 'github', title: 'GitHub', about: 'Repositories, issues and pull requests', icon: 'git-merge', site: 'https://github.com/github/github-mcp-server', via: 'http', url: 'https://api.githubcopilot.com/mcp/', on: true, status: 'refused', why: 'GitHub did not accept the key', needs: [NEED('Authorization', 'Personal access token', 'GitHub, Settings, Developer settings', { set: true })] },
-    { id: 'sentry', title: 'Sentry', about: 'Errors and performance', icon: 'alert', site: 'https://docs.sentry.io/product/sentry-mcp/', via: 'http', url: 'https://mcp.sentry.dev/mcp', on: true, status: 'sign_in', why: 'The sign-in ended after 30 days', needs: [] },
+    { id: 'github', title: 'GitHub', about: 'Repositories, issues and pull requests', icon: 'git-merge', site: 'https://github.com/github/github-mcp-server', via: 'http', url: 'https://api.githubcopilot.com/mcp/', on: true, status: 'refused', reads: 'auto', writes: 'ask', used: 'on Monday', why: 'GitHub did not accept the key', needs: [NEED('Authorization', 'Personal access token', 'GitHub, Settings, Developer settings', { set: true })] },
+    { id: 'sentry', title: 'Sentry', about: 'Errors and performance', icon: 'alert', site: 'https://docs.sentry.io/product/sentry-mcp/', via: 'http', url: 'https://mcp.sentry.dev/mcp', on: true, status: 'sign_in', reads: 'auto', writes: 'ask', used: '3 weeks ago', why: 'The sign-in ended after 30 days', needs: [] },
     { id: 'postgres', title: 'Postgres', about: 'Query a database, read only', icon: 'database', via: 'program', command: 'uvx postgres-mcp --access-mode=restricted', on: true, status: 'failed', why: 'The database at db.internal does not answer', needs: [NEED('DATABASE_URI', 'Connection address', '', { set: true })] },
     { id: 'stripe', title: 'Stripe', about: 'Payments, customers and invoices', icon: 'credit-card', via: 'http', url: 'https://mcp.stripe.com', on: false, status: 'off', needs: [] },
   ],

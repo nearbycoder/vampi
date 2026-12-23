@@ -1,6 +1,7 @@
 // Turns the pages of docs/PAGES.md into the tree of nodes a client draws. It is plain JavaScript and runs inside
 // psychoscript in every client, beside the page's own code. The lab runs the same file on Node.
 const set = s => new Set(s.trim().split(/\s+/))
+const FONTS = new Set('sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal'.split(' '))
 const BOX = 'w h minW maxW minH maxH grow gap pad align justify bg color border borderW borders radius shadow opacity frost clip x y hover press motion enter label tip cursor onPress onDrag onHover'
 const EVENTS = set('onPress onDrag onHover onChange onEnter onClose onSize')
 const PRIMS = new Map(Object.entries({
@@ -73,7 +74,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const state = { dirty: false }
   const hooks = {
     useState: hook((name, first) => { const k = slot(name); if (!slots.has(k)) slots.set(k, typeof first === 'function' ? first() : first); return [slots.get(k), v => { slots.set(k, typeof v === 'function' ? v(slots.get(k)) : v); state.dirty = true }] }),
-    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; state.dirty = true }] }),
+    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); if (typeof first === 'function') { const f = `first ${k}`; if (!slots.has(f)) slots.set(f, first()); first = slots.get(f) } return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; state.dirty = true }] }),
     useRef: hook((name, first) => { const k = slot(name); if (!kept.has(k)) kept.set(k, { current: first }); return kept.get(k) }),
     useMemo: hook((name, f, deps) => { const k = slot(name), had = kept.get(k); if (had && deps && had.deps.length === deps.length && had.deps.every((d, i) => Object.is(d, deps[i]))) return had.value; const value = f(); kept.set(k, { value, deps }); return value }),
     useEffect: hook((name, f, deps) => { effects.set(slot(name), { f, deps }) }),
@@ -88,11 +89,11 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const act = (name, ...args) => { acts.push({ app: name, args }); state.dirty = true }
   const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => act('ask', text, o), copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => act('do', ...a), setStyle: s => act('setStyle', s), ...app }
   const pad = n => String(n).padStart(2, '0')
-  // Dates are as in JavaScript, in a zone that is the same on every machine that runs the checks.
+  // Dates are as in JavaScript: `getHours` and `today` are in the person's own time zone.
   const box = {
     ...hooks, app: appApi, screen,
     $el: (type, props, ...kids) => ({ [own]: 1, type, props: props ?? {}, kids }), Fragment: 'fragment',
-    today: (days = 0) => { const d = new Date(clock + days * 864e5); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` },
+    today: (days = 0) => { const d = new Date(clock); d.setDate(d.getDate() + days); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` },
     now: () => clock, useStyle: hooks.useStyle, Styled: { styled: true },
   }
   for (const p of PRIMS.keys()) box[p] = { prim: p }
@@ -129,7 +130,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const base = found ? scopes.base : over
     const { default: _, ...rest } = parts
     // A style named by its id starts afresh; an object only changes what is around it.
-    return { style: merge(base.style, st), parts: found ? { ...rest } : over.parts }
+    // A page that turns light or dark and names no colours for good and bad gets ones that can be read there.
+    const turned = typeof st.dark === 'boolean' && st.dark !== base.style.dark && base.style.colors
+    const own = turned ? { ...st, colors: { ...(st.dark ? { good: '#7fb394', warn: '#d6a65a', bad: '#ee7f76' } : { good: '#2f6b47', warn: '#855a0a', bad: '#b3261e' }), ...st.colors } } : st
+    return { style: merge(base.style, own), parts: found ? { ...rest } : over.parts }
   }
   const scopes = { base: { style: {}, parts: {} } }
   let root = scopes.base
@@ -152,7 +156,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       if (['bg', 'color', 'border', 'fill', 'stroke'].includes(k) && !(k === 'stroke' && typeof v === 'number')) { const c = inkOf(v, st, where); if (c !== undefined) o[k] = c }
       else if (k === 'hover' || k === 'press') o[k] = lookOf(v, st, where)
       else if (k === 'size') o[k] = typeof v === 'number' ? v : st.sizes[v] ?? (() => { throw Error(`${where}: there is no size "${v}"`) })()
-      else if (k === 'font') { const f = st.fonts[v] ?? v; o[k] = f }
+      else if (k === 'font') { const f = st.fonts[v] ?? v; if (!FONTS.has(f)) throw Error(`${where}: there is no font "${f}"`); o[k] = f }
       else if (k === 'radius') o[k] = typeof v === 'string' ? st.radius[v] ?? (() => { throw Error(`${where}: there is no radius "${v}"`) })() : v
       else if (k === 'shadow') { const s = typeof v === 'string' ? st.shadow[v] : v === true ? st.shadow.card : v; if (s) o[k] = { x: 0, y: 4, blur: 12, ...s, color: inkOf(s.color ?? '#00000055', st, where) } }
       else if (k === 'weight') o[k] = typeof v === 'string' ? { light: 300, normal: 400, medium: 500, semibold: 600, bold: 700, black: 900 }[v] ?? 400 : v
@@ -167,7 +171,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const inside = (kids, path, scope, at, home, up) => {
     const out = []; let run = null
     const add = (x, i) => {
-      if (x == null || x === true || x === false) return
+      if (x == null || x === true || x === false || x === '') return
       if (Array.isArray(x)) { x.forEach((y, j) => add(y, y?.props?.key !== undefined ? `${i}` : `${i}.${j}`)); return }
       if (typeof x === 'string' || typeof x === 'number') { if (run) run.text += words(x); else out.push(run = { bare: true, text: words(x) }); return }
       if (typeof x === 'function') throw Error(`${path}: a function cannot be shown; call it or give it to a component`)
@@ -196,6 +200,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       const f = scope.parts[type.token] ?? kit[type.token]; if (!f) throw Error(`${path}: there is no <${type.token}>`)
       return component(f, kids.length ? { ...props, children: kids.length === 1 ? kids[0] : kids } : props, `${path}`, scope, h)
     }
+    if (type.styled) for (const k of Object.keys(props)) if (k !== 'with' && k !== 'key' && k !== 'children') throw Error(`<Styled> has no property "${k}"; give it with={…}`)
     if (type.styled) return inside(kids, path, scopeOf(scope, props.with), 0, h, up)
     const name = type.prim ?? type.shape, st = scope.style, where = `<${name}>`
     const known = (type.prim ? PRIMS : SHAPES).get(name)
@@ -204,7 +209,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     // Words inside a page or preview with its own style cannot rely on what the whole screen is set in.
     if (st !== root.style && up !== 'text' && WORDS.has(name)) { n.font ??= st.fonts.body; n.size ??= st.sizes.md }
     for (const e of EVENTS) if (props[e] !== undefined && props[e] !== null && props[e] !== false) { if (typeof props[e] !== 'function') throw Error(`${where}: ${e} takes a function`); (n.on ??= {})[e.slice(2).toLowerCase()] = handlers.push(props[e]) - 1 }
-    if (name === 'Text') { const bits = inside(kids, path, scope, 0, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.map(b => b.bare ? { text: b.text } : b); return [n] }
+    if (name === 'Text') { const bits = inside(kids, path, scope, 0, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.flatMap(b => b.bare ? { text: b.text } : b.runs ? b.runs.map(({ ...r }) => { const { runs, t, k, ...look } = b; return { ...look, ...r, on: r.on ?? b.on } }) : b); return [n] }
     if (name === 'Outlet') return [outletNode(n, props, path)]
     if (name === 'Preview') return [previewNode(n, props, path, kids, scope, h)]
     if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'], off: ['muted/15', 'muted'] }[n.off ? 'off' : n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return [n] }

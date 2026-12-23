@@ -1,0 +1,60 @@
+/// The program's only way out. It decides nothing: it writes down what the program asked for and which
+/// labels its choices depended on, and [[Run]] goes through that once the program waits.
+namespace spell
+
+/// The function every service's tools lead to. The name is no name in JavaScript, so only the engine
+/// uses it, in errors such as "Argument 3 to a tool contains an un-awaited Promise".
+priv const USE: str = "a tool"
+/// The label of an answer that was made up to look ahead.
+priv const AHEAD: str = "ahead"
+
+/// Something the program asked for.
+priv struct Made { id: u64, what: str, args: Vec<ps.Value>, control: Vec<str> }
+
+/// `result` are the labels of what the program printed and returned. `lost` says that a choice depended on a made up answer.
+priv struct Took { next: u64 = 1, control: Vec<str> = [], made: Vec<Made> = [], result: Vec<str> = [], ahead: bool = false, lost: bool = false }
+
+priv service Tray {
+    /// Where numbers go on, and the labels choices depended on before. With `ahead`, a choice that depends
+    /// on a made up answer ends the run.
+    fn start(next: u64, known: Vec<str>, ahead: bool)
+    /// What was asked for since the last time.
+    fn take() -> Took
+    /// From now on choices also count as depending on `more`.
+    fn know(more: Vec<str>)
+}
+
+priv layer Caster: ps.Host, Tray {
+    let m: std.sync.Mutex<Took> = std.sync.Mutex.new(Took {})
+    fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
+        let id = std.sync.Mutex.with(m) { mut t =>
+            let id = t.next
+            t.next += 1
+            t.made.push(Made { id, what: name.clone(), args: args.clone(), control: t.control.clone() })
+            id
+        }
+        .Later { id }
+    }
+    fn decide(d: ps.Decision) -> ps.Verdict {
+        // What is printed or returned goes to whoever started the program and decides nothing.
+        let told = d.kind is .Result || (d.kind is .Builtin && (d.detail.clone() ?? "").starts_with("console"))
+        if told { std.sync.Mutex.with(m) { mut t => add_all(mut t.result, d.labels.items) }; return .Allow }
+        let lost = std.sync.Mutex.with(m) { mut t =>
+            add_all(mut t.control, d.labels.items)
+            if t.ahead && d.labels.contains(AHEAD) { t.lost = true }
+            t.lost
+        }
+        if lost { .Abort { failure: ps.failure("Ahead", "Nobody can know this yet.") } } else { .Allow }
+    }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(ns: str, path: Vec<str>) -> ps.Resolved {
+        .Bind { global: USE, member: "call", leading: [.Undefined, ps.str(ns), ps.str(std.text.join(path, "."))] }
+    }
+    fn module(name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("NoModules", "Programs have no modules, so `$name` is not there. Write what you need in the program itself.") } }
+    fn fetch(_r: ps.FetchRequest) -> ps.FetchResponse { .Err { kind: "NoNetwork", message: "Programs have no network of their own. `await find('fetch')` looks for a tool that can." } }
+    fn start(next: u64, known: Vec<str>, ahead: bool) { std.sync.Mutex.with(m) { mut t => t = Took { next, control: known.clone(), ahead } } }
+    fn know(more: Vec<str>) { std.sync.Mutex.with(m) { mut t => add_all(mut t.control, more) } }
+    fn take() -> Took { std.sync.Mutex.with(m) { mut t => let fresh = Took { next: t.next, control: t.control.clone(), ahead: t.ahead, lost: t.lost }
+        std.mem.replace(mut t, move fresh)
+     } }
+}

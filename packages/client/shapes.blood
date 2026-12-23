@@ -1,0 +1,725 @@
+/// `Draw` and its shapes: paths, circles, rects, lines, arcs, polys and labels.
+///
+/// Whoever lays out a page gives each `Draw` to [[Shapes]] once its size is known:
+/// [[Shapes.begin]], [[Shapes.add]] for every shape, [[Shapes.end]]. That returns a number, and
+/// [[Shapes.show]] draws it wherever the page wants it. [[Shapes.hit]] says what a press is on.
+/// [[Shapes.step]] moves what moves, and [[Shapes.sweep]] lets go of what is no longer drawn.
+///
+/// A browser draws shapes itself, and gets them as they are now from [[Shapes.shown]]. For the other
+/// shells they become rounded boxes, strokes and triangles. What takes work to make is kept by what it
+/// looks like and not by which shape it was, so a shape that moves costs nothing but its new place.
+namespace vampi_client.shapes
+
+@derive(Copy, Eq)
+pub enum Form { Path, Circle, Rect, Line, Arc, Poly, Label }
+
+/// Nothing, a colour, or a gradient over the box around a shape. Colours are 0xRRGGBBAA. `stops` is how
+/// many of them there are, and the angle is that of CSS: 180 goes down, 90 goes right.
+@derive(Copy, Eq)
+pub struct Ink { stops: u8 = 0, from: u32 = 0, via: u32 = 0, to: u32 = 0, angle: f32 = 180.0 }
+pub fn Ink.of(colour: u32) -> Ink { Ink { stops: 1, from: colour } }
+priv fn Ink.seen(k: Ink) -> bool { k.stops > 0 && ((k.from | (if k.stops > 1 { k.to } else { 0 }) | (if k.stops > 2 { k.via } else { 0 })) & 255) != 0 }
+
+@derive(Copy)
+pub struct Shape {
+    form: Form = .Circle
+    /// The same for this shape in the next drawing. A shape without one does not move smoothly.
+    key: u64 = 0
+    /// Its measures in the order of the guide: `cx cy r`, `x y w h r`, `x1 y1 x2 y2`, `cx cy r from to`, `x y`.
+    n: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    /// The colour of a label is its `fill`.
+    fill: Ink = Ink {}
+    stroke: Ink = Ink {}
+    width: f32 = 1.5
+    /// How a line ends: 0 round, 1 butt, 2 square.
+    cap: u8 = 0
+    dash_on: f32 = 0.0, dash_off: f32 = 0.0
+    opacity: f32 = 1.0
+    closed: bool = false
+    /// Of a label: its face, its size, which part of it is at `x` (0 start, 1 center, 2 end), and what of it
+    /// is at `y` (0 the line it stands on, 1 its middle, 2 its top).
+    face: u8 = 20
+    size: f32 = 12.0
+    anchor: u8 = 0
+    base: u8 = 0
+    /// Its numbers go to new ones over [[SMOOTH_NS]].
+    smooth: bool = false
+    /// It answers to presses, so [[Shapes.hit]] may find it.
+    hot: bool = false
+}
+
+/// What is under a point, and that point in the drawing's own units.
+@derive(Copy)
+pub struct Hit { shape: Option<u32>, x: f32, y: f32 }
+
+pub const SMOOTH_NS: u64 = 220_000_000
+
+@derive(Copy)
+priv struct Move { from: Shape, start: u64, moving: bool }
+
+@derive(Copy, Eq)
+priv enum Sort { Quads, Tris, Words, Strokes }
+/// Neighbours of one kind.
+@derive(Copy)
+priv struct Run { sort: Sort, from: u32, to: u32 }
+@derive(Copy)
+priv struct Stroke { a: Pt, c: Pt, b: Pt, long: f32 = 0.0, half: f32 = 0.0, kind: u32 = 0, caps: u32 = 0, ink: ui.Color = ui.Color.clear() }
+@derive(Copy)
+priv struct Said { from: u32, to: u32, at: Pt, face: u8, size: f32, anchor: u8, ink: ui.Color }
+
+pub struct Drawing {
+    priv key: u64 = 0
+    priv used: u64 = 0
+    w: f32 = 0.0, h: f32 = 0.0
+    clip: bool = true
+    /// It turns around its middle, once a second.
+    spin: bool = false
+    /// From the drawing's units to points: times `scale`, and then this far along.
+    scale: f32 = 1.0
+    dx: f32 = 0.0, dy: f32 = 0.0
+    priv shapes: Vec<Shape> = []
+    priv moves: Vec<Move> = []
+    priv moving: bool = false
+    /// The words and the points of each shape, as places in `bytes` and in `points`.
+    priv parts: Vec<(u32, u32)> = []
+    priv bytes: Vec<u8> = []
+    priv points: Vec<f32> = []
+    // What comes of it.
+    priv runs: Vec<Run> = []
+    priv quads: Vec<ui.PaintRect> = []
+    priv tris: Vec<ui.engine.TriInst> = []
+    priv strokes: Vec<Stroke> = []
+    priv said: Vec<Said> = []
+    priv tri_from: u64 = 0
+}
+
+/// An outline around its own beginning, which is at `at`, and the box around that.
+priv struct Known { id: u64 = 0, path: Path = Path {}, at: Pt = Pt {}, x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0, sum: u64 = 0, used: u64 = 0 }
+priv struct Cut { id: u64 = 0, verts: Vec<Vert> = [], segs: Vec<Seg> = [], used: u64 = 0 }
+/// What was made for shapes, by what they look like.
+priv struct Shop {
+    px: f32
+    known: Vec<Known> = [], known_by: Map<u64, u32> = Map.new<u64, u32>()
+    cuts: Vec<Cut> = [], cut_by: Map<u64, u32> = Map.new<u64, u32>()
+    turn: u64 = 1
+    made: u64 = 0
+    ground: u32 = 0x000000ff
+}
+
+pub struct Shapes {
+    priv web: bool
+    priv shop: Shop
+    priv drawings: Vec<Drawing> = []
+    priv by_key: Map<u64, u32> = Map.new<u64, u32>()
+    priv free: Vec<u32> = []
+    priv open: u64 = 0
+    priv now: u64 = 0
+}
+
+/// `px` is how many pixels of the screen one point is. For the `web` nothing is made of the shapes, and [[Shapes.show]]
+/// draws nothing.
+pub fn Shapes.new(web: bool, px: f32) -> Shapes { Shapes { web, shop: Shop { px: std.num.clamp<f32>(px, 0.5, 4.0) } } }
+/// How many outlines were cut since the start, for tests and measurements.
+pub fn Shapes.made(s: Shapes) -> u64 { s.shop.made }
+
+/// The colour of the page that drawings are on, which decides how what one can see through looks. It counts for the
+/// drawings that are begun after it.
+pub fn Shapes.on_ground(mut s: Shapes, colour: u32) { s.shop.ground = colour }
+
+/// Starts the drawing of the `Draw` that `key` stands for, `w` by `h` points large. `view` is how large that is in
+/// the units of its shapes, or `(0, 0)` for points. What was in it before is what smooth shapes move away from.
+pub fn Shapes.begin(mut s: Shapes, key: u64, w: f32, h: f32, view: (f32, f32), clip: bool) {
+    let i: u64 = 0
+    if s.by_key.lookup(key) is .Some(at) { i = at.to_u64() } else {
+        i = s.drawings.len()
+        if s.free.len() > 0 { i = s.free[s.free.len() - 1].to_u64(); s.free.truncate(s.free.len() - 1) } else { s.drawings.push(Drawing {}) }
+        s.by_key.insert(key, i.to_u32())
+    }
+    s.open = i
+    s.drawings[i].key = key
+    s.drawings[i].used = s.shop.turn
+    s.drawings[i].restart(w, h, view, clip, s.now)
+}
+priv fn Drawing.restart(mut d: Drawing, w: f32, h: f32, view: (f32, f32), clip: bool, now: u64) {
+    d.w = w; d.h = h; d.clip = clip; d.spin = false
+    let (vw, vh) = view
+    let own = vw > 0.0 && vh > 0.0
+    d.scale = if own { std.num.min<f32>(w / vw, h / vh) } else { 1.0 }
+    d.dx = if own { (w - vw * d.scale) / 2.0 } else { 0.0 }
+    d.dy = if own { (h - vh * d.scale) / 2.0 } else { 0.0 }
+    // Where every smooth shape is now is where it starts from.
+    for j in 0..d.shapes.len() { d.moves[j].from = between(d.moves[j], d.shapes[j], now) }
+    d.shapes.clear(); d.parts.clear(); d.bytes.clear(); d.points.clear()
+}
+
+/// Puts a shape over those before it. `text` is the data of a path or the words of a label, and `points` those of a
+/// poly, x and y in turn.
+pub fn Shapes.add(mut s: Shapes, shape: Shape, text: [u8], points: [f32]) { s.drawings[s.open].add(shape, text, points) }
+priv fn Drawing.add(mut d: Drawing, shape: Shape, text: [u8], points: [f32]) {
+    let k = shape
+    for i in 0..5 { k.n[i] = sane(k.n[i]) }
+    k.width = std.num.max<f32>(sane(k.width), 0.0)
+    k.opacity = std.num.clamp<f32>(sane(k.opacity), 0.0, 1.0)
+    if shape.form is .Poly {
+        let n = points.len() / 2 * 2
+        d.parts.push((d.points.len().to_u32(), n.to_u32()))
+        for i in 0..n { d.points.push(sane(points[i])) }
+    } else {
+        d.parts.push((d.bytes.len().to_u32(), text.len().to_u32()))
+        d.bytes.push_bytes(text)
+    }
+    d.shapes.push(k)
+}
+
+/// Ends the drawing that was begun. Its number stays the same as long as its key is drawn.
+pub fn Shapes.end(mut s: Shapes) -> u32 {
+    s.drawings[s.open].aim(s.now)
+    s.drawings[s.open].build(mut s.shop, s.web, s.now)
+    s.open.to_u32()
+}
+/// Lets every smooth shape start from where the one with its key was.
+priv fn Drawing.aim(mut d: Drawing, now: u64) {
+    let before = d.moves.len()
+    let moves: Vec<Move> = Vec.with_capacity<Move>(d.shapes.len())
+    d.moving = false
+    for j in 0..d.shapes.len() {
+        let to = d.shapes[j]
+        let m = Move { from: to, start: now, moving: false }
+        if to.smooth && to.key != 0 {
+            let at = if j < before && d.moves[j].from.key == to.key { j } else { before }
+            if at == before { for q in 0..before { if d.moves[q].from.key == to.key { at = q; break } } }
+            if at < before && d.moves[at].from.form == to.form && differs(d.moves[at].from, to) {
+                m = Move { from: d.moves[at].from, start: now, moving: true }
+                d.moving = true
+            }
+        }
+        moves.push(m)
+    }
+    d.moves = move moves
+}
+priv fn differs(a: Shape, b: Shape) -> bool {
+    for i in 0..5 { if a.n[i] != b.n[i] { return true } }
+    a.width != b.width || a.opacity != b.opacity || a.size != b.size
+}
+priv fn between(m: Move, to: Shape, now: u64) -> Shape {
+    if !m.moving || now >= m.start + SMOOTH_NS { return to }
+    let t = (now - m.start).to_f32() / SMOOTH_NS.to_f32()
+    // Fast at first, and gently to a stop.
+    let e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+    let k = to
+    for i in 0..5 { k.n[i] = m.from.n[i] + (to.n[i] - m.from.n[i]) * e }
+    k.width = m.from.width + (to.width - m.from.width) * e
+    k.opacity = m.from.opacity + (to.opacity - m.from.opacity) * e
+    k.size = m.from.size + (to.size - m.from.size) * e
+    k
+}
+
+/// Moves on to the time `now`, in nanoseconds. True while something still moves, so that another frame is needed.
+pub fn Shapes.step(mut s: Shapes, now: u64) -> bool {
+    s.now = std.num.max<u64>(now, s.now)
+    let more = false
+    for i in 0..s.drawings.len() {
+        if s.drawings[i].spin { more = true }
+        if !s.drawings[i].moving { continue }
+        if s.drawings[i].go(s.now) { more = true }
+        s.drawings[i].build(mut s.shop, s.web, s.now)
+    }
+    more
+}
+priv fn Drawing.go(mut d: Drawing, now: u64) -> bool {
+    d.moving = false
+    for j in 0..d.moves.len() {
+        if !d.moves[j].moving { continue }
+        if now >= d.moves[j].start + SMOOTH_NS { d.moves[j].moving = false } else { d.moving = true }
+    }
+    d.moving
+}
+
+/// Called once for every tree that was drawn: forgets drawings that were in neither of the last two, and now and then
+/// what nobody used for a while.
+pub fn Shapes.sweep(mut s: Shapes) {
+    s.shop.turn += 1
+    for i in 0..s.drawings.len() {
+        if s.drawings[i].key != 0 && s.drawings[i].used + 2 < s.shop.turn {
+            let _ = s.by_key.remove(s.drawings[i].key)
+            s.drawings[i] = Drawing {}
+            s.free.push(i.to_u32())
+        }
+    }
+    if s.shop.turn % 64 == 0 || s.shop.cuts.len() > 8192 { s.shop.tidy() }
+}
+/// Keeps a drawing that is shown again and was not begun again.
+pub fn Shapes.keep(mut s: Shapes, drawing: u32) { if drawing.to_u64() < s.drawings.len() { s.drawings[drawing.to_u64()].used = s.shop.turn } }
+
+/// The drawing of a key that is there already, which is kept.
+pub fn Shapes.known_drawing(mut s: Shapes, key: u64) -> Option<u32> {
+    let .Some(i) = s.by_key.lookup(key) else { return .None }
+    s.keep(i)
+    .Some(i)
+}
+/// Turns the drawing that was begun around its middle, once a second.
+pub fn Shapes.turning(mut s: Shapes, on: bool) { s.drawings[s.open].spin = on }
+
+priv fn Shop.tidy(mut p: Shop) {
+    let old = p.turn - std.num.min<u64>(p.turn, if p.cuts.len() > 8192 { 2 } else { 120 })
+    let cuts: Vec<Cut> = []
+    p.cut_by.clear()
+    for i in 0..p.cuts.len() {
+        if p.cuts[i].used < old { continue }
+        p.cut_by.insert(p.cuts[i].id, cuts.len().to_u32())
+        cuts.push(std.mem.replace(mut p.cuts[i], Cut {}))
+    }
+    p.cuts = move cuts
+    let known: Vec<Known> = []
+    p.known_by.clear()
+    for i in 0..p.known.len() {
+        if p.known[i].used < old { continue }
+        p.known_by.insert(p.known[i].id, known.len().to_u32())
+        known.push(std.mem.replace(mut p.known[i], Known {}))
+    }
+    p.known = move known
+}
+
+// Outlines
+
+priv fn mix(h: u64, v: u64) -> u64 { std.hash.mix64((h << 5 | h >> 59) ^ v) }
+priv fn whole(v: f32) -> u64 { (std.f32.round(v * 512.0).to_i64() + 1_099_511_627_776).to_u64() }
+
+/// The number of a shape's outline in `known`, and where it begins.
+priv fn Drawing.outline(d: Drawing, mut p: Shop, k: Shape, i: u64) -> (u64, Pt) {
+    let from = d.parts[i].0.to_u64()
+    let len = d.parts[i].1.to_u64()
+    let fine = 0.1 / (d.scale * p.px)
+    let id = mix(form_ix(k.form), fine.to_bits().to_u64())
+    let at = Pt { x: k.n[0], y: k.n[1] }
+    match k.form {
+        .Path => { id = mix(id, std.hash.fnv1a(d.bytes.view_of()[from..from + len])) }
+        .Poly => {
+            at = if len > 0 { Pt { x: d.points[from], y: d.points[from + 1] } } else { Pt {} }
+            for q in 0..len { id = mix(id, whole(d.points[from + q] - (if q % 2 == 0 { at.x } else { at.y }))) }
+            id = mix(id, if k.closed || k.fill.seen() { 1 } else { 0 })
+        }
+        .Line => { id = mix(mix(id, whole(k.n[2] - at.x)), whole(k.n[3] - at.y)) }
+        _ => { id = mix(mix(mix(id, whole(k.n[2])), whole(k.n[3])), whole(k.n[4])) }
+    }
+    if p.known_by.lookup(id) is .Some(x) {
+        let x = x.to_u64()
+        p.known[x].used = p.turn
+        return (x, if k.form is .Path { p.known[x].at } else { at })
+    }
+    let o = Path {}
+    match k.form {
+        .Path => {
+            o.read(d.bytes.view_of()[from..from + len], fine)
+            at = if o.segs.len() > 0 { o.segs[0].a } else { Pt {} }
+            o.shift(-at.x, -at.y)
+        }
+        .Circle => { o.circle(0.0, 0.0, k.n[2]) }
+        .Rect => { o.rect(0.0, 0.0, k.n[2], k.n[3], corner_of(k)) }
+        .Line => { o.move_to(0.0, 0.0); o.line_to(k.n[2] - at.x, k.n[3] - at.y); o.finish(false) }
+        .Arc => { o.arc(0.0, 0.0, k.n[2], k.n[3], k.n[4]); o.finish(false) }
+        .Poly => {
+            for q in 0..len / 2 {
+                let x = d.points[from + q * 2] - at.x
+                let y = d.points[from + q * 2 + 1] - at.y
+                if q == 0 { o.move_to(x, y) } else { o.line_to(x, y) }
+            }
+            if k.closed || k.fill.seen() { o.close() } else { o.finish(false) }
+        }
+        .Label => {}
+    }
+    let sum: u64 = 7
+    for g in o.segs { sum = mix(mix(mix(mix(mix(mix(sum, whole(g.a.x)), whole(g.a.y)), whole(g.c.x)), whole(g.c.y)), whole(g.b.x)), whole(g.b.y)) }
+    for (e, c) in o.ends { sum = mix(sum, e.to_u64() * 2 + (if c { 1 } else { 0 })) }
+    let (x0, y0, x1, y1) = o.bounds()
+    p.known_by.insert(id, p.known.len().to_u32())
+    p.known.push(Known { id, path: move o, at, x0, y0, x1, y1, sum, used: p.turn })
+    (p.known.len() - 1, at)
+}
+priv fn form_ix(f: Form) -> u64 { match f { .Path => 0, .Circle => 1, .Rect => 2, .Line => 3, .Arc => 4, .Poly => 5, .Label => 6 } }
+/// How round a rect may be.
+priv fn corner_of(k: Shape) -> f32 { std.num.clamp<f32>(k.n[4], 0.0, std.num.max<f32>(std.num.min<f32>(k.n[2], k.n[3]) / 2.0, 0.0)) }
+
+/// A gradient over the box of an outline: the colour at `(x, y)` is `x * gx + y * gy + g0` along.
+priv fn slope(k: Known, ink: Ink) -> (f32, f32, f32) {
+    let a = rad(ink.angle - 90.0)
+    let w = k.x1 - k.x0
+    let h = k.y1 - k.y0
+    let gx = if w > 1.0e-4 { std.f32.cos(a) / w } else { 0.0 }
+    let gy = if h > 1.0e-4 { std.f32.sin(a) / h } else { 0.0 }
+    (gx, gy, 0.5 - (k.x0 + k.x1) / 2.0 * gx - (k.y0 + k.y1) / 2.0 * gy)
+}
+
+/// The triangles of an outline's area, or of a line along it that is `width` wide.
+priv fn Shop.area(mut p: Shop, known: u64, scale: f32, ink: Ink, width: f32, k: Shape) -> u64 {
+    let px = scale * p.px
+    let soft = ink.stops > 1
+    let id = mix(mix(p.known[known].sum, px.to_bits().to_u64()), if soft { mix(ink.stops.to_u64(), ink.angle.to_bits().to_u64()) } else { 1 })
+    if width > 0.0 { id = mix(mix(mix(mix(id, whole(width)), k.cap.to_u64()), whole(k.dash_on)), whole(k.dash_off)) }
+    if p.cut_by.lookup(id) is .Some(at) { p.cuts[at.to_u64()].used = p.turn; return at.to_u64() }
+    let (gx, gy, g0) = slope(p.known[known], ink)
+    let by = CutBy { px, slices: if soft { (ink.stops - 1).to_u32() * 8 } else { 0 }, gx, gy, g0 }
+    let lines = trace(p.known[known].path, px)
+    let cut = Cut { id, used: p.turn }
+    if width > 0.0 {
+        if dashes(k) { lines = lines.dashed(k.dash_on * px, k.dash_off * px) }
+        lines.outline(width * px / 2.0, k.cap).cut(by, mut cut.verts)
+    } else { lines.areas().cut(by, mut cut.verts) }
+    p.keep(id, move cut)
+}
+priv fn dashes(k: Shape) -> bool { k.dash_off > 0.0 && k.dash_on >= 0.0 }
+priv fn Shop.keep(mut p: Shop, id: u64, move cut: Cut) -> u64 {
+    p.made += 1
+    p.cut_by.insert(id, p.cuts.len().to_u32())
+    p.cuts.push(move cut)
+    p.cuts.len() - 1
+}
+/// The dashes of a line along an outline.
+priv fn Shop.dashes(mut p: Shop, known: u64, scale: f32, k: Shape) -> u64 {
+    let px = scale * p.px
+    let id = mix(mix(mix(mix(p.known[known].sum, px.to_bits().to_u64()), 2), whole(k.dash_on)), whole(k.dash_off))
+    if p.cut_by.lookup(id) is .Some(at) { p.cuts[at.to_u64()].used = p.turn; return at.to_u64() }
+    let lines = trace(p.known[known].path, px).dashed(k.dash_on * px, k.dash_off * px)
+    let cut = Cut { id, used: p.turn }
+    let from: u64 = 0
+    for (end, _) in lines.ends {
+        for i in from..end.to_u64() - 1 {
+            let (a, b) = (lines.pts[i], lines.pts[i + 1])
+            cut.segs.push(Seg { a: Pt { x: a.x / px, y: a.y / px }, c: Pt { x: a.x / px, y: a.y / px }, b: Pt { x: b.x / px, y: b.y / px } })
+        }
+        from = end.to_u64()
+    }
+    p.keep(id, move cut)
+}
+
+// Building
+
+priv fn Drawing.build(mut d: Drawing, mut p: Shop, web: bool, now: u64) {
+    if web { return }
+    d.runs.clear(); d.quads.clear(); d.tris.clear(); d.strokes.clear(); d.said.clear()
+    for i in 0..d.shapes.len() {
+        let k = between(d.moves[i], d.shapes[i], now)
+        if k.opacity > 0.0 { d.place(mut p, k, i) }
+    }
+}
+/// The run that something of a kind goes to.
+priv fn Drawing.grow(mut d: Drawing, sort: Sort) {
+    let to = match sort { .Quads => d.quads.len(), .Tris => d.tris.len(), .Words => d.said.len(), .Strokes => d.strokes.len() }
+    let n = d.runs.len()
+    if n > 0 && d.runs[n - 1].sort == sort { d.runs[n - 1].to = to.to_u32(); return }
+    let from = if sort is .Tris { d.tri_from } else { to - 1 }
+    d.runs.push(Run { sort, from: from.to_u32(), to: to.to_u32() })
+}
+
+priv fn alpha(c: u32) -> f32 { (c & 255).to_f32() / 255.0 }
+/// A colour given as 0xRRGGBBAA.
+pub fn tone(c: u32, opacity: f32) -> ui.Color { ui.Color.from_rgb(c >> 8, alpha(c) * opacity) }
+
+/// How much `alpha` of the colour `c` must be for a shell, which mixes light, to show over `ground` what a browser
+/// shows, which mixes the numbers of the colours. Whoever paints boxes and words with [[tone]] needs it as well.
+pub fn even(c: u32, alpha: f32, ground: u32) -> f32 {
+    if alpha <= 0.0 || alpha >= 1.0 { return alpha }
+    let part = [0.2126f32, 0.7152f32, 0.0722f32]
+    let (now, whole): (f32, f32) = (0.0, 0.0)
+    for q in 0..3 {
+        let at = (24 - q * 8).to_u32()
+        let (x, g) = (((c >> at) & 255).to_f32() / 255.0, ((ground >> at) & 255).to_f32() / 255.0)
+        let dark = light(g)
+        now += part[q] * std.f32.abs(light(g + (x - g) * alpha) - dark)
+        whole += part[q] * std.f32.abs(light(x) - dark)
+    }
+    if whole < 0.0001 { alpha } else { std.num.min<f32>(now / whole, 1.0) }
+}
+priv fn light(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+/// The colour `c` as it must be over `ground`. See [[even]].
+pub fn tone_over(c: u32, opacity: f32, ground: u32) -> ui.Color { ui.Color.from_rgb(c >> 8, even(c, alpha(c) * opacity, ground)) }
+
+/// Adds what one shape is made of, for shells that draw boxes, strokes and triangles.
+priv fn Drawing.place(mut d: Drawing, mut p: Shop, k: Shape, i: u64) {
+    let z = d.scale
+    let ground = p.ground
+    let at = Pt { x: k.n[0] * z + d.dx, y: k.n[1] * z + d.dy }
+    if k.form is .Label {
+        if d.parts[i].1 == 0 || !k.fill.seen() || !(k.size > 0.0) { return }
+        d.said.push(Said { from: d.parts[i].0, to: d.parts[i].0 + d.parts[i].1, at: Pt { x: at.x, y: at.y + k.drop() * z }, face: k.face, size: k.size * z, anchor: k.anchor, ink: tone_over(k.fill.from, k.opacity, ground) })
+        d.grow(.Words)
+        return
+    }
+    let fill = k.fill.seen() && !(k.form is .Line)
+    let line = k.stroke.seen() && k.width > 0.0
+    // A line thinner than a pixel is one pixel wide and lighter.
+    let thin = std.num.min<f32>(k.width * z * p.px, 1.0)
+    let width = if thin < 1.0 { 1.0 / p.px } else { k.width * z }
+    let line_alpha = k.opacity * thin
+    let plain = k.stroke.stops == 1 && !dashes(k)
+    let solid = plain && line_alpha * alpha(k.stroke.from) > 0.995
+    if k.form is .Circle | .Rect {
+        let round = k.form is .Circle
+        if round && !(k.n[2] > 0.0) || !round && !(k.n[2] > 0.0 && k.n[3] > 0.0) { return }
+        if (!fill || k.fill.stops == 1) && (!line || plain) {
+            let r = k.n[2] * z
+            let box = if round { ui.Rect { x: at.x - r, y: at.y - r, w: r * 2.0, h: r * 2.0 } } else { ui.Rect { x: at.x, y: at.y, w: k.n[2] * z, h: k.n[3] * z } }
+            let corner = if round { r } else { corner_of(k) * z }
+            if fill && !(line && solid) { d.quads.push(ui.PaintRect { at: box, fill: tone_over(k.fill.from, k.opacity, ground), radius: corner }); d.grow(.Quads) }
+            if line {
+                let e = width / 2.0
+                d.quads.push(ui.PaintRect {
+                    at: ui.Rect { x: box.x - e, y: box.y - e, w: box.w + width, h: box.h + width }, radius: corner + e
+                    fill: if fill && solid { tone_over(k.fill.from, k.opacity, ground) } else { ui.Color.clear() }, border_w: width, border_color: tone_over(k.stroke.from, line_alpha, ground)
+                })
+                d.grow(.Quads)
+            }
+            return
+        }
+    }
+    if k.form is .Arc && !(k.n[2] > 0.0) { return }
+    if (k.form is .Arc | .Line) && !fill && plain {
+        if !line { return }
+        let ink = tone_over(k.stroke.from, line_alpha, ground)
+        let caps = if k.cap == 0 { ui.CAP_ROUND } else { 0 }
+        let more = if k.cap == 2 { width / 2.0 } else { 0.0 }
+        if k.form is .Line {
+            let to = Pt { x: k.n[2] * z + d.dx, y: k.n[3] * z + d.dy }
+            let u = way(at, to)
+            let a = Pt { x: at.x - u.x * more, y: at.y - u.y * more }
+            let b = Pt { x: to.x + u.x * more, y: to.y + u.y * more }
+            d.strokes.push(Stroke { a, c: a, b, long: std.f32.sqrt(far2(a, b)), half: width / 2.0, caps, ink })
+        } else {
+            let r = k.n[2] * z
+            let back = if k.n[4] < k.n[3] { -1.0 } else { 1.0 }
+            let from = rad(k.n[3]) - more / r * back
+            let to = rad(k.n[4]) + more / r * back
+            let by = std.num.clamp<f32>(to - from, -6.2831855, 6.2831855)
+            if by == 0.0 { return }
+            d.strokes.push(Stroke { a: at, c: Pt { x: from, y: from + by }, b: Pt { x: r, y: 0.0 }, long: r * std.f32.abs(by), half: width / 2.0, kind: ui.engine.STROKE_ARC, caps, ink })
+        }
+        d.grow(.Strokes)
+        return
+    }
+    if !fill && !line { return }
+    let (known, begin) = d.outline(mut p, k, i)
+    let o = Pt { x: begin.x * z + d.dx, y: begin.y * z + d.dy }
+    if fill {
+        let cut = p.area(known, z, k.fill, 0.0, k)
+        d.paint(p.cuts[cut].verts, o, k.fill, k.opacity, ground)
+    }
+    if !line { return }
+    if k.stroke.stops == 1 && k.cap == 0 && line_alpha * alpha(k.stroke.from) > 0.995 {
+        let ink = tone(k.stroke.from, 1.0)
+        if dashes(k) { let cut = p.dashes(known, z, k); d.rule(p.cuts[cut].segs, [], o, width / 2.0, ink) } else { d.rule(p.known[known].path.segs, p.known[known].path.rounds, o, width / 2.0, ink) }
+        return
+    }
+    let cut = p.area(known, z, k.stroke, width / z, k)
+    d.paint(p.cuts[cut].verts, o, k.stroke, line_alpha, ground)
+}
+/// Strokes with round ends along pieces of an outline. Parts of a circle are one stroke each.
+priv fn Drawing.rule(mut d: Drawing, segs: Vec<Seg>, rounds: Vec<Round>, o: Pt, half: f32, ink: ui.Color) {
+    let z = d.scale
+    let (i, next): (u64, u64) = (0, 0)
+    while i < segs.len() {
+        if next < rounds.len() && rounds[next].from.to_u64() == i {
+            let k = rounds[next]
+            next += 1
+            i = k.to.to_u64()
+            d.strokes.push(Stroke { a: Pt { x: o.x + k.m.x * z, y: o.y + k.m.y * z }, c: Pt { x: k.a, y: k.a + k.by }, b: Pt { x: k.r * z, y: 0.0 }, long: k.r * z * std.f32.abs(k.by), half, kind: ui.engine.STROKE_ARC, caps: ui.CAP_ROUND, ink })
+            d.grow(.Strokes)
+            continue
+        }
+        let g = segs[i]
+        i += 1
+        let (a, c, b) = (Pt { x: o.x + g.a.x * z, y: o.y + g.a.y * z }, Pt { x: o.x + g.c.x * z, y: o.y + g.c.y * z }, Pt { x: o.x + g.b.x * z, y: o.y + g.b.y * z })
+        let long = if g.bent { (std.f32.sqrt(far2(a, c)) + std.f32.sqrt(far2(c, b)) + std.f32.sqrt(far2(a, b))) / 2.0 } else { std.f32.sqrt(far2(a, b)) }
+        d.strokes.push(Stroke { a, c, b, long, half, kind: if g.bent { ui.engine.STROKE_BEZIER } else { ui.engine.STROKE_LINE }, caps: ui.CAP_ROUND, ink })
+        d.grow(.Strokes)
+    }
+}
+
+priv const SHARP: u32 = 56
+/// Triangles in the colours of `ink`.
+priv fn Drawing.paint(mut d: Drawing, verts: Vec<Vert>, o: Pt, ink: Ink, opacity: f32, ground: u32) {
+    if verts.len() == 0 { return }
+    d.tri_from = d.tris.len()
+    let z = d.scale
+    let meta = std.simd.u32x4.from_array([ui.engine.NO_CLIP, SHARP, 0u32, 0u32])
+    let ramp: [[f32; 4]; 17] = [[0.0, 0.0, 0.0, 0.0]; 17]
+    let last: u64 = if ink.stops > 1 { (ink.stops - 1).to_u64() * 8 } else { 0 }
+    for i in 0..last + 1 { ramp[i] = shade(ink, if last > 0 { i.to_f32() / last.to_f32() } else { 0.0 }, opacity, ground) }
+    let full = half4(ramp[0], 1.0)
+    let gone = half4(ramp[0], 0.0)
+    let i: u64 = 0
+    while i + 2 < verts.len() {
+        let (a, b, c) = (verts[i], verts[i + 1], verts[i + 2])
+        i += 3
+        let (ka, kb, kc) = if last == 0 { (if a.a > 0.5 { full } else { gone }, if b.a > 0.5 { full } else { gone }, if c.a > 0.5 { full } else { gone }) }
+            else { (along(ramp, last, a), along(ramp, last, b), along(ramp, last, c)) }
+        d.tris.push(ui.engine.TriInst {
+            a: std.simd.f32x2.from_array([o.x + a.x * z, o.y + a.y * z]), b: std.simd.f32x2.from_array([o.x + b.x * z, o.y + b.y * z])
+            c: std.simd.f32x2.from_array([o.x + c.x * z, o.y + c.y * z]), ink_a: ka, ink_b: kb, ink_c: kc, meta
+        })
+    }
+    d.grow(.Tris)
+}
+priv fn half4(c: [f32; 4], by: f32) -> simd<f16, 4> { std.simd.f16x4.from_array([(c[0] * by).to_f16(), (c[1] * by).to_f16(), (c[2] * by).to_f16(), (c[3] * by).to_f16()]) }
+priv fn along(ramp: [[f32; 4]; 17], last: u64, v: Vert) -> simd<f16, 4> {
+    let t = std.num.clamp<f32>(v.t, 0.0, 1.0) * last.to_f32()
+    let i = std.num.min<u64>(t.to_u64(), last - 1)
+    let e = t - i.to_f32()
+    let c: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for q in 0..4 { c[q] = ramp[i][q] + (ramp[i + 1][q] - ramp[i][q]) * e }
+    half4(c, v.a)
+}
+/// A gradient's colour at `t`, mixed as a browser does it, in linear light and times its alpha.
+priv fn shade(k: Ink, t: f32, opacity: f32, ground: u32) -> [f32; 4] {
+    let (from, to, e) = if k.stops < 2 { (k.from, k.from, 0.0f32) } else if k.stops == 2 { (k.from, k.to, t) } else if t < 0.5 { (k.from, k.via, t * 2.0) } else { (k.via, k.to, t * 2.0 - 1.0) }
+    let c = ui.Color.mix_srgb(tone(from, 1.0), tone(to, 1.0), e)
+    let near = if e < 0.5 { from } else { to }
+    let a = even(near, (alpha(from) + (alpha(to) - alpha(from)) * e) * opacity, ground)
+    [c.r * a, c.g * a, c.b * a, a]
+}
+/// How far below `y` the line is that a label stands on, in units.
+priv fn Shape.drop(k: Shape) -> f32 {
+    let f = vampi_client.font_ink(k.face)
+    k.size * (if k.base == 1 { (f.up - f.down) / 2.0 } else if k.base == 2 { f.up * 0.8 } else { 0.0 })
+}
+
+// Showing
+
+/// A shape as it is now, which is on the way to what it was given as when it moves smoothly.
+pub fn Shapes.shown(s: Shapes, drawing: u32, shape: u32) -> Shape { let d = s.drawings[drawing.to_u64()]; between(d.moves[shape.to_u64()], d.shapes[shape.to_u64()], s.now) }
+
+/// Draws a drawing where the page is now, `w` by `h` points as it was begun. It never answers to presses.
+pub fn Shapes.show<M>(s: Shapes, drawing: u32, name: str, mut v: ui.View<M>) {
+    if drawing.to_u64() >= s.drawings.len() { return }
+    let d = s.drawings[drawing.to_u64()]
+    let size = ui.Box { w: .Fixed { pt: d.w }, h: .Fixed { pt: d.h } }
+    let g = v.open_stack(name, ui.Box { style: v.style(ui.Style { clip_children: d.clip }), ..size })
+    let turn = if d.spin { (s.now % 1_000_000_000).to_f32() / 1.0e9 * 6.2831855 } else { 0.0 }
+    let i: u64 = 0
+    while i < d.runs.len() {
+        if d.runs[i].sort is .Strokes { d.show_strokes(d.runs[i], i, turn, mut v); i += 1; continue }
+        // One box draws rounded boxes, then triangles, then words.
+        let part = v.open_stack_ix(i, size)
+        let rank: u64 = 0
+        while i < d.runs.len() {
+            let r = d.runs[i]
+            let own: u64 = match r.sort { .Quads => 1, .Tris => 2, .Words => 3, .Strokes => 0 }
+            if own <= rank { break }
+            rank = own
+            match r.sort {
+                .Quads => { for q in r.from.to_u64()..r.to.to_u64() { let _ = v.paint_rect(d.quads[q]) } }
+                .Tris => {
+                    if turn == 0.0 { v.tris(d.tris.view_of()[r.from.to_u64()..r.to.to_u64()]) }
+                    else { for q in r.from.to_u64()..r.to.to_u64() { v.tri(d.turned_tri(d.tris[q], turn)) } }
+                }
+                _ => { for q in r.from.to_u64()..r.to.to_u64() { d.say(d.said[q], mut v) } }
+            }
+            i += 1
+        }
+        v.end(move part)
+    }
+    v.end(move g)
+}
+priv fn Drawing.say<M>(d: Drawing, l: Said, mut v: ui.View<M>) {
+    say(std.text.from_utf8_lossy(d.bytes.view_of()[l.from.to_u64()..l.to.to_u64()]), l, mut v)
+}
+/// Draws words that stand on the line at `y` and begin at `x`, which is where [[vampi_client.font_w]] measures them.
+pub fn words_at<M>(text: str, face: u8, size: f32, x: f32, y: f32, ink: u32, mut v: ui.View<M>) {
+    say(text, Said { from: 0, to: 0, at: Pt { x, y }, face, size, anchor: 0, ink: tone(ink, 1.0) }, mut v)
+}
+priv fn say<M>(text: str, l: Said, mut v: ui.View<M>) {
+    let b = std.bytes.of_str(text)
+    let any = false
+    for i in 0..b.len() { if b[i] >= 0xe2 { any = true } }
+    if !any { say_in(text, l, mut v); return }
+    // What is as wide as it is high comes from a font of its own, as not every shell looks for one.
+    let all = b.view_of()
+    let x = l.at.x - (if l.anchor == 0 { 0.0 } else { vampi_client.font_w(l.face, all, l.size) * (if l.anchor == 1 { 0.5 } else { 1.0 }) })
+    let (i, from): (u64, u64) = (0, 0)
+    let wide = false
+    while from < all.len() {
+        let at = i
+        let now = if i < all.len() { vampi_client.is_wide(vampi_client.char_in(all, mut i)) } else { !wide }
+        if now == wide && at < all.len() { continue }
+        if at > from {
+            let part = all[from..at]
+            say_in(std.text.from_utf8_lossy(part), Said { at: Pt { x, y: l.at.y }, anchor: 0, face: if wide { vampi_client.WIDE_FACE } else { l.face }, ..l }, mut v)
+            x += vampi_client.font_w(l.face, part, l.size)
+        }
+        from = at
+        wide = now
+    }
+}
+priv fn say_in<M>(text: str, l: Said, mut v: ui.View<M>) {
+    let f = vampi_client.font_ink(l.face)
+    // Shells put the middle of what a font reaches in the middle of the box.
+    let mid = l.at.y - (f.up - f.down) / 2.0 * l.size
+    let wide: f32 = 4096.0
+    let side = if l.anchor == 1 { ui.TextAlign.Center } else if l.anchor == 2 { ui.TextAlign.Right } else { ui.TextAlign.Left }
+    let x = if l.anchor == 1 { l.at.x - wide / 2.0 } else if l.anchor == 2 { l.at.x - wide } else { l.at.x }
+    let high = l.size * 1.5
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x, y: mid - high / 2.0, w: wide, h: high }, color: l.ink, font: ui.Font.aligned(l.size, l.face, side) })
+}
+priv fn Drawing.show_strokes<M>(d: Drawing, r: Run, i: u64, turn: f32, mut v: ui.View<M>) {
+    let (node, from) = ui.canvas_begin(mut v, "s$i", ui.Size { w: d.w, h: d.h })
+    if v.is_probe { return }
+    let m = Pt { x: d.w / 2.0, y: d.h / 2.0 }
+    let (c, s) = (std.f32.cos(turn), std.f32.sin(turn))
+    for q in r.from.to_u64()..r.to.to_u64() {
+        let k = d.strokes[q]
+        if turn != 0.0 {
+            k.a = turned(k.a, m, c, s)
+            // Of a part of a circle `c` is two angles and `b` a radius.
+            if k.kind == ui.engine.STROKE_ARC { k.c = Pt { x: k.c.x + turn, y: k.c.y + turn } } else { k.b = turned(k.b, m, c, s); k.c = turned(k.c, m, c, s) }
+        }
+        v.decl.strokes.push(ui.engine.stroke_inst(k.a.x, k.a.y, k.c.x, k.c.y, k.b.x, k.b.y, k.half, k.long, 0.0, 1.0, 0.0, 0.0, 255, k.kind, k.caps, k.ink, 1.0, ui.engine.NO_CLIP))
+        v.decl.canvas_clip.push(ui.Rect.zero())
+        v.decl.drift.push(ui.canvas.Drift.Still)
+    }
+    v.decl.canvases.push(ui.canvas.Rec { node, from, to: v.decl.strokes.len().to_u32(), live: true, pure: true })
+}
+priv fn Drawing.turned_tri(d: Drawing, t: ui.engine.TriInst, turn: f32) -> ui.engine.TriInst {
+    let m = Pt { x: d.w / 2.0, y: d.h / 2.0 }
+    let (cs, sn) = (std.f32.cos(turn), std.f32.sin(turn))
+    let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+    let (p, q, r) = (turned(Pt { x: a[0], y: a[1] }, m, cs, sn), turned(Pt { x: b[0], y: b[1] }, m, cs, sn), turned(Pt { x: c[0], y: c[1] }, m, cs, sn))
+    ui.engine.TriInst { a: std.simd.f32x2.from_array([p.x, p.y]), b: std.simd.f32x2.from_array([q.x, q.y]), c: std.simd.f32x2.from_array([r.x, r.y]), ..t }
+}
+priv fn turned(p: Pt, m: Pt, c: f32, s: f32) -> Pt { Pt { x: m.x + (p.x - m.x) * c - (p.y - m.y) * s, y: m.y + (p.x - m.x) * s + (p.y - m.y) * c } }
+
+/// What is at a point of the drawing, given in points from its corner: the last shape there that is `hot`, and the
+/// point in the units of its shapes. Lines are easier to hit than they are wide.
+pub fn Shapes.hit(s: Shapes, drawing: u32, x: f32, y: f32) -> Hit {
+    if drawing.to_u64() >= s.drawings.len() { return Hit { shape: .None, x, y } }
+    let d = s.drawings[drawing.to_u64()]
+    let p = Pt { x: (x - d.dx) / d.scale, y: (y - d.dy) / d.scale }
+    let slop = 5.0 / d.scale
+    let i = d.shapes.len()
+    while i > 0 {
+        i -= 1
+        if d.shapes[i].hot && d.under(between(d.moves[i], d.shapes[i], s.now), i, p, slop) { return Hit { shape: .Some(i.to_u32()), x: p.x, y: p.y } }
+    }
+    Hit { shape: .None, x: p.x, y: p.y }
+}
+priv fn Drawing.under(d: Drawing, k: Shape, i: u64, p: Pt, slop: f32) -> bool {
+    let at = Pt { x: k.n[0], y: k.n[1] }
+    let near = if k.stroke.seen() { std.num.max<f32>(k.width / 2.0, slop) } else { 0.0 }
+    match k.form {
+        .Circle => std.f32.sqrt(far2(at, p)) <= std.num.max<f32>(k.n[2] + near, slop)
+        .Rect => p.x >= at.x - near && p.y >= at.y - near && p.x <= at.x + k.n[2] + near && p.y <= at.y + k.n[3] + near
+        .Line => from_line(at, Pt { x: k.n[2], y: k.n[3] }, p) <= std.num.max<f32>(near, slop)
+        .Label => {
+            let words = d.bytes.view_of()[d.parts[i].0.to_u64()..(d.parts[i].0 + d.parts[i].1).to_u64()]
+            let w = vampi_client.font_w(k.face, words, k.size)
+            let x = at.x - (if k.anchor == 1 { w / 2.0 } else if k.anchor == 2 { w } else { 0.0 })
+            let y = at.y + k.drop()
+            p.x >= x - slop && p.x <= x + w + slop && p.y >= y - k.size && p.y <= y + k.size * 0.3
+        }
+        _ => {
+            // Made again here, because a press is rare and this may not write.
+            let shop = Shop { px: 2.0 }
+            let (known, begin) = d.outline(mut shop, k, i)
+            let q = Pt { x: p.x - begin.x, y: p.y - begin.y }
+            (k.fill.seen() && shop.known[known].path.holds(q)) || shop.known[known].path.away(q) <= near
+        }
+    }
+}

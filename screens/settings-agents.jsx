@@ -1,5 +1,5 @@
 // Agents: install, update, sign in, plan limits, and what new chats start with.
-import { useSettingsPlace, useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingNote, SettingActs, SettingFact, SettingLine, SettingMeter, SettingMore, ServiceMark } from 'screens/settings-parts'
+import { useSettingsPlace, useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingNote, SettingActs, SettingFact, SettingLine, SettingMeter, ServiceMark } from 'screens/settings-parts'
 
 export const page = { title: 'Agents', icon: 'terminal', about: 'Install, sign in, and choose models' }
 
@@ -8,7 +8,8 @@ const later = (a, b) => a && b && a !== b
 
 // What an agent needs from the person, in one word and one colour.
 export const agentState = a =>
-  a.task && a.task !== 'models' ? { is: 'busy', words: TASKS[a.task], busy: true }
+  a.status === 'looking' ? { is: 'busy', words: 'Looking', busy: true }
+    : a.task && a.task !== 'models' ? { is: 'busy', words: TASKS[a.task], busy: true }
     : a.trouble ? { is: 'trouble', words: 'Failed', tone: 'bad' }
     : a.status === 'missing' ? { is: 'missing', words: 'Not installed', tone: 'muted/50' }
     : a.account === 'out' ? { is: 'out', words: 'Signed out', tone: 'warn' }
@@ -16,13 +17,14 @@ export const agentState = a =>
     : later(a.latest, a.version) ? { is: 'update', words: 'Update available', tone: 'good' }
     : { is: 'ready', words: 'Ready', tone: 'good' }
 
-export default function SettingsAgents() {
+export default function SettingsAgents({ place }) {
+  const own = useSettingsPlace(), { item } = place ?? own
   const agents = useRecords('agents'), machine = useMachine(), here = agents.filter(a => a.status === 'ready')
   return (
     <SettingsColumn title="Agents" about={`They make the changes you ask for. Each is its maker's own program, runs on ${machine.name} and uses your account there.`}
       actions={!screen.narrow && <AgentLook looking={machine.looking} />}>
       {agents.length > 0 && !here.length && <SettingNote tone="accent" icon="terminal" title="Install one to begin">One is enough, and you can add others later.</SettingNote>}
-      <AgentList agents={agents} machine={machine} />
+      <AgentList agents={agents} machine={machine} first={item} />
       {here.length > 0 && <NewChats agents={here} />}
       {here.length > 0 && <FavouriteModels agents={here} />}
     </SettingsColumn>
@@ -33,8 +35,8 @@ export function AgentLook({ looking }) {
   return looking ? <SettingStatus busy>Looking</SettingStatus> : <Button kind="quiet" size="sm" icon="refresh" onPress={() => app.do({ agent: '', task: 'look' })}>Check again</Button>
 }
 
-export function AgentList({ agents, machine }) {
-  const [open, setOpen] = useState('')
+export function AgentList({ agents, machine, first = '' }) {
+  const [open, setOpen] = useState(first)
   if (!agents.length) return (
     <SettingGroup>
       <Empty icon="terminal" title={machine.looking ? `Looking for agents on ${machine.name}` : 'No agents found yet'} action={!machine.looking && <Button onPress={() => app.do({ agent: '', task: 'look' })}>Look now</Button>}>
@@ -165,19 +167,20 @@ export function AgentLimits({ agent: a }) {
 // ---- what new chats start with
 
 export function NewChats({ agents }) {
-  const chats = useRecords('settings'), all = useRecords('models'), rows = useRecords('agents')
+  const settings = useRecords('settings'), all = useRecords('models')
   const [open, setOpen] = useState(false)
-  const a = agents.find(x => x.id === chats.get('chats')?.agent) ?? agents[0]
-  const mine = all.filter(m => m.agent === a.id), model = mine.find(m => m.model === (a.model ?? '')), gone = a.model && mine.length > 0 && !model
+  const chat = settings.get('chat') ?? {}, a = agents.find(x => x.id === chat.agent) ?? agents[0], use = a.id === chat.agent ? chat : a
+  const put = f => settings.put('chat', { agent: a.id, model: use.model ?? '', effort: use.effort ?? '', ...f })
+  const mine = all.filter(m => m.agent === a.id), model = mine.find(m => m.model === (use.model ?? '')), gone = use.model && mine.length > 0 && !model
   const levels = model?.levels ?? []
   return (
     <SettingGroup title="New chats start with" about="A chat can change to another model at any time.">
-      <SettingRow title="Agent" under={agents.length < 4} end={agents.length < 2 ? a.name : <AgentPick agents={agents} value={a.id} onChange={id => chats.put('chats', { agent: id })} />} />
-      <SettingRow title="Model" about={gone ? `${a.name} no longer offers ${a.model}` : model?.about} tone={gone ? 'warn' : undefined} open={open} onPress={() => setOpen(!open)}
+      <SettingRow title="Agent" under={agents.length < 4} end={agents.length < 2 ? a.name : <AgentPick agents={agents} value={a.id} onChange={id => { const to = agents.find(x => x.id === id); put({ agent: id, model: to.model ?? '', effort: to.effort ?? '' }) }} />} />
+      <SettingRow title="Model" about={gone ? `${a.name} no longer offers ${use.model}` : model?.about} tone={gone ? 'warn' : undefined} open={open} onPress={() => setOpen(!open)}
         end={gone ? 'Choose another' : a.task === 'models' ? <SettingStatus busy>Reading</SettingStatus> : <Text weight={500} lines={1}>{model?.name ?? 'Its own choice'}</Text>}>
-        <ModelList models={mine} chosen={m => m.model === (a.model ?? '')} onPick={m => { rows.put(a.id, { model: m.model, effort: m.levels?.some(l => l.id === a.effort) ? a.effort : '' }); setOpen(false) }} agent={a} />
+        <ModelList models={mine} chosen={m => m.model === (use.model ?? '')} onPick={m => { put({ model: m.model, effort: m.levels?.some(l => l.id === use.effort) ? use.effort : '' }); setOpen(false) }} agent={a} />
       </SettingRow>
-      {levels.length > 0 && <SettingRow title="Reasoning" about="More takes longer and uses more of your plan" under end={<LevelPick levels={levels} value={a.effort} onChange={id => rows.put(a.id, { effort: id })} />} />}
+      {levels.length > 0 && <SettingRow title="Reasoning" about="More takes longer and uses more of your plan" under end={<LevelPick levels={levels} value={use.effort} onChange={id => put({ effort: id })} />} />}
     </SettingGroup>
   )
 }
@@ -197,7 +200,7 @@ export function LevelPick({ levels, value, onChange }) {
       <Row gap={4} grow={screen.narrow}>
         {levels.map((l, i) => (
           <Col key={l.id} w={screen.narrow ? undefined : 30} grow={screen.narrow} h={screen.narrow ? s.control.touch : 28} justify="center" onPress={() => onChange(l.id)} label={`Reasoning: ${l.name}${l.usual ? ', usual' : ''}`} tip={l.usual ? `${l.name}, usual` : l.name}>
-            <Col w="fill" h={6} radius={Math.min(3, s.radius.control)} bg={i <= at ? 'text' : 'line'} motion="smooth" />
+            <Col w="fill" h={6} radius={Math.min(3, s.radius.control)} bg={i <= at ? 'text' : 'text/15'} motion="smooth" />
           </Col>
         ))}
       </Row>
@@ -273,7 +276,7 @@ export const samples = {
     { id: 'antigravity', name: 'Antigravity', by: 'Google', about: "Google's coding agent", icon: 'antigravity', site: 'https://antigravity.google', version: '1.12.3', latest: '1.12.3', status: 'ready', account: 'out', methods: [{ id: 'google', name: 'Google account', about: 'With your Google account, in the browser' }, { id: 'key', name: 'API key', about: 'With a Gemini API key, paid by use' }] },
     { id: 'opencode', name: 'OpenCode', by: 'OpenCode', about: 'Open source, works with many model makers', icon: 'opencode', site: 'https://opencode.ai', status: 'missing', how: 'curl -fsSL https://opencode.ai/install | bash' },
   ],
-  settings: [{ id: 'chats', agent: 'claude' }],
+  settings: [{ id: 'chat', agent: 'claude', model: 'opus', effort: 'high' }],
   models: [
     { id: 'claude/', agent: 'claude', model: '', name: 'Its own choice', about: 'Whatever Claude Code uses by itself', levels: LEVELS('low', 'medium', 'high') },
     { id: 'claude/opus', agent: 'claude', model: 'opus', name: 'Opus 5.6', about: 'The most capable for long work', star: true, levels: LEVELS('low', 'medium', 'high', 'xhigh', 'max') },
@@ -285,13 +288,14 @@ export const samples = {
 }
 const one = (id, f) => samples.agents.map(a => a.id === id ? { ...a, ...f } : a)
 export const states = {
+  'sent here for one': { params: { section: 'agents', agent: 'antigravity' } },
   'agent open': { press: ['Claude Code, Ready'] },
   'sign in open': { press: ['Antigravity, Signed out'] },
   'install open': { press: ['OpenCode, Not installed'] },
   'models open': { press: ['Model'] },
   'installing and a code': { records: { agents: one('opencode', { task: 'install', step: 'Downloading, 34 of 58 MB' }).map(a => a.id === 'antigravity' ? { ...a, task: 'sign_in', step: 'Waiting for you', link: 'https://accounts.google.com', wants_code: true } : a.id === 'codex' ? { ...a, limited: '', account: 'out', task: 'sign_in', step: 'Waiting for you', link: 'https://auth.openai.com/device', code: 'WQTR-8KLM' } : a) } },
-  'update failed and a model gone': { records: { agents: one('codex', { limited: '', trouble: 'The update stopped: no space left on Studio' }).map(a => a.id === 'claude' ? { ...a, model: 'opus-4' } : a) } },
+  'update failed and a model gone': { records: { settings: [{ id: 'chat', agent: 'claude', model: 'opus-4', effort: '' }], agents: one('codex', { limited: '', trouble: 'The update stopped: no space left on Studio' }) } },
   'nothing installed': { records: { agents: samples.agents.map(a => ({ ...a, status: 'missing', version: '', how: a.how ?? 'npm install -g @openai/codex', limited: '' })), models: [] } },
   'none found': { records: { agents: [], models: [] } },
-  'many models': { records: { settings: [{ id: 'chats', agent: 'opencode' }], agents: one('opencode', { status: 'ready', account: 'in', version: '1.9.0', latest: '1.9.0', plan: '3 providers' }), models: [...samples.models, ...OPEN.map((n, i) => ({ id: 'opencode/' + i, agent: 'opencode', model: 'm' + i, name: n, about: ['OpenRouter', 'Zen', 'Groq'][i % 3], levels: [] }))] }, press: ['Model'] },
+  'many models': { records: { settings: [{ id: 'chat', agent: 'opencode', model: '', effort: '' }], agents: one('opencode', { status: 'ready', account: 'in', version: '1.9.0', latest: '1.9.0', plan: '3 providers' }), models: [...samples.models, ...OPEN.map((n, i) => ({ id: 'opencode/' + i, agent: 'opencode', model: 'm' + i, name: n, about: ['OpenRouter', 'Zen', 'Groq'][i % 3], levels: [] }))] }, press: ['Model'] },
 }

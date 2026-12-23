@@ -1,0 +1,345 @@
+/// SVG path data and the other outlines, as pieces of straight lines and quadratic curves.
+namespace vampi_client.shapes
+
+@derive(Copy, Eq)
+pub struct Pt { x: f32 = 0.0, y: f32 = 0.0 }
+
+/// From `a` to `b`, bent toward `c`. In a straight one `c` lies between the two.
+@derive(Copy)
+pub struct Seg { a: Pt, c: Pt, b: Pt, bent: bool = false }
+
+/// A part of a circle around `m`, which `to - from` segs go along: from the angle `a` by `by`, in radians.
+@derive(Copy)
+pub struct Round { from: u32, to: u32, m: Pt, r: f32, a: f32, by: f32 }
+
+/// Lines that belong together. Each run of `segs` up to the next of `ends` is one of them, and says whether it
+/// comes back to where it began.
+pub struct Path {
+    segs: Vec<Seg> = []
+    ends: Vec<(u32, bool)> = []
+    rounds: Vec<Round> = []
+    priv from: u32 = 0
+    priv start: Pt = Pt {}
+    priv at: Pt = Pt {}
+    priv open: bool = false
+}
+
+pub fn Path.new() -> Path { Path {} }
+
+priv const HUGE: f32 = 1.0e6
+priv fn sane(v: f32) -> f32 { if v > HUGE { HUGE } else if v < -HUGE { -HUGE } else if v == v { v } else { 0.0 } }
+
+pub fn Path.move_to(mut p: Path, x: f32, y: f32) {
+    p.finish(false)
+    p.at = Pt { x: sane(x), y: sane(y) }
+    p.start = p.at
+}
+priv fn Path.push(mut p: Path, c: Pt, b: Pt, bent: bool) {
+    p.segs.push(Seg { a: p.at, c, b, bent })
+    p.at = b
+    p.open = true
+}
+pub fn Path.line_to(mut p: Path, x: f32, y: f32) {
+    let b = Pt { x: sane(x), y: sane(y) }
+    p.push(Pt { x: (p.at.x + b.x) / 2.0, y: (p.at.y + b.y) / 2.0 }, b, false)
+}
+pub fn Path.quad_to(mut p: Path, cx: f32, cy: f32, x: f32, y: f32) { p.push(Pt { x: sane(cx), y: sane(cy) }, Pt { x: sane(x), y: sane(y) }, true) }
+/// `fine` is how far a curve may be from the true one.
+pub fn Path.cubic_to(mut p: Path, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32, fine: f32) {
+    let (a, b, c, d) = (p.at, Pt { x: sane(x1), y: sane(y1) }, Pt { x: sane(x2), y: sane(y2) }, Pt { x: sane(x), y: sane(y) })
+    // A quadratic curve is this far from a cubic one, and eight times nearer when each is half as long.
+    let off = std.f32.sqrt(sq(d.x - 3.0 * c.x + 3.0 * b.x - a.x) + sq(d.y - 3.0 * c.y + 3.0 * b.y - a.y)) * 0.0481
+    let n: u64 = 1
+    while n < 16 && off > fine * (n * n * n).to_f32() { n += 1 }
+    for i in 0..n {
+        let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+        let end = if i + 1 == n { d } else { cubic_at(a, b, c, d, t1) }
+        let (v0, v1) = (cubic_way(a, b, c, d, t0), cubic_way(a, b, c, d, t1))
+        let h = (t1 - t0) / 4.0
+        // The middle of what both ends point to.
+        let from = p.at
+        p.push(Pt { x: (from.x + end.x) / 2.0 + (v0.x - v1.x) * h, y: (from.y + end.y) / 2.0 + (v0.y - v1.y) * h }, end, true)
+    }
+}
+priv fn sq(v: f32) -> f32 { v * v }
+priv fn cubic_at(a: Pt, b: Pt, c: Pt, d: Pt, t: f32) -> Pt {
+    let u = 1.0 - t
+    let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+    Pt { x: a.x * k0 + b.x * k1 + c.x * k2 + d.x * k3, y: a.y * k0 + b.y * k1 + c.y * k2 + d.y * k3 }
+}
+priv fn cubic_way(a: Pt, b: Pt, c: Pt, d: Pt, t: f32) -> Pt {
+    let u = 1.0 - t
+    let (k0, k1, k2) = (3.0 * u * u, 6.0 * u * t, 3.0 * t * t)
+    Pt { x: (b.x - a.x) * k0 + (c.x - b.x) * k1 + (d.x - c.x) * k2, y: (b.y - a.y) * k0 + (c.y - b.y) * k1 + (d.y - c.y) * k2 }
+}
+/// Along an ellipse around `m` from the angle `from` by `by`, in radians. `tilt` turns the ellipse.
+priv fn Path.sweep(mut p: Path, m: Pt, rx: f32, ry: f32, tilt: f32, from: f32, by: f32, end: Pt) {
+    let n = std.num.clamp<u64>(std.f32.ceil(std.f32.abs(by) / 0.4).to_u64(), 1, 64)
+    let step = by / n.to_f32()
+    let (tc, ts) = (std.f32.cos(tilt), std.f32.sin(tilt))
+    let far = 1.0 / std.f32.cos(step / 2.0)
+    let first = p.segs.len().to_u32()
+    for i in 0..n {
+        let mid = from + (i.to_f32() + 0.5) * step
+        let to = from + (i + 1).to_f32() * step
+        let (cx, cy) = (rx * far * std.f32.cos(mid), ry * far * std.f32.sin(mid))
+        let (x, y) = (rx * std.f32.cos(to), ry * std.f32.sin(to))
+        let b = if i + 1 == n { end } else { Pt { x: m.x + x * tc - y * ts, y: m.y + x * ts + y * tc } }
+        p.push(Pt { x: m.x + cx * tc - cy * ts, y: m.y + cx * ts + cy * tc }, b, true)
+    }
+    if std.f32.abs(rx - ry) <= rx * 0.001 { p.rounds.push(Round { from: first, to: p.segs.len().to_u32(), m, r: rx, a: from + tilt, by }) }
+}
+/// Around `(x, y)` from one angle to another, in degrees: 0 is right, and more goes clockwise.
+pub fn Path.arc(mut p: Path, x: f32, y: f32, r: f32, from: f32, to: f32) {
+    let (a, b) = (rad(from), rad(to))
+    let end = Pt { x: x + r * std.f32.cos(b), y: y + r * std.f32.sin(b) }
+    p.move_to(x + r * std.f32.cos(a), y + r * std.f32.sin(a))
+    if a != b { p.sweep(Pt { x, y }, r, r, 0.0, a, b - a, end) }
+}
+pub fn rad(degrees: f32) -> f32 { sane(degrees) * 0.017453292 }
+pub fn Path.circle(mut p: Path, x: f32, y: f32, r: f32) {
+    p.arc(x, y, r, 0.0, 360.0)
+    p.close()
+}
+pub fn Path.rect(mut p: Path, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let (x1, y1) = (x + w, y + h)
+    let q: f32 = 1.5707964
+    p.move_to(x + r, y)
+    p.line_to(x1 - r, y)
+    if r > 0.0 { p.sweep(Pt { x: x1 - r, y: y + r }, r, r, 0.0, -q, q, Pt { x: x1, y: y + r }) }
+    p.line_to(x1, y1 - r)
+    if r > 0.0 { p.sweep(Pt { x: x1 - r, y: y1 - r }, r, r, 0.0, 0.0, q, Pt { x: x1 - r, y: y1 }) }
+    p.line_to(x + r, y1)
+    if r > 0.0 { p.sweep(Pt { x: x + r, y: y1 - r }, r, r, 0.0, q, q, Pt { x, y: y1 - r }) }
+    p.line_to(x, y + r)
+    if r > 0.0 { p.sweep(Pt { x: x + r, y: y + r }, r, r, 0.0, q * 2.0, q, Pt { x: x + r, y }) }
+    p.close()
+}
+pub fn Path.close(mut p: Path) {
+    if p.open && (p.at.x != p.start.x || p.at.y != p.start.y) { p.line_to(p.start.x, p.start.y) }
+    p.finish(true)
+    p.at = p.start
+}
+/// Ends the line that is open. Whoever has added the last piece calls it once more.
+pub fn Path.finish(mut p: Path, closed: bool) {
+    if p.open { p.ends.push((p.segs.len().to_u32(), closed)) }
+    p.from = p.segs.len().to_u32()
+    p.open = false
+}
+
+pub fn Path.shift(mut p: Path, dx: f32, dy: f32) {
+    for i in 0..p.rounds.len() { let g = p.rounds[i]; p.rounds[i] = Round { m: Pt { x: g.m.x + dx, y: g.m.y + dy }, ..g } }
+    for i in 0..p.segs.len() {
+        let g = p.segs[i]
+        p.segs[i] = Seg { a: Pt { x: g.a.x + dx, y: g.a.y + dy }, c: Pt { x: g.c.x + dx, y: g.c.y + dy }, b: Pt { x: g.b.x + dx, y: g.b.y + dy }, bent: g.bent }
+    }
+}
+
+/// The box around the path. Empty when there is none.
+pub fn Path.bounds(p: Path) -> (f32, f32, f32, f32) {
+    if p.segs.len() == 0 { return (0.0, 0.0, 0.0, 0.0) }
+    let first = p.segs[0].a
+    let (x0, y0, x1, y1) = (first.x, first.y, first.x, first.y)
+    for s in p.segs {
+        let tx = s.a.x - 2.0 * s.c.x + s.b.x
+        let ty = s.a.y - 2.0 * s.c.y + s.b.y
+        // Where a curve turns back, if it does.
+        let u = if s.bent && tx != 0.0 { std.num.clamp<f32>((s.a.x - s.c.x) / tx, 0.0, 1.0) } else { 0.0 }
+        let v = if s.bent && ty != 0.0 { std.num.clamp<f32>((s.a.y - s.c.y) / ty, 0.0, 1.0) } else { 0.0 }
+        let (mx, my) = (seg_at(s, u).x, seg_at(s, v).y)
+        x0 = std.num.min<f32>(x0, std.num.min<f32>(s.b.x, mx)); x1 = std.num.max<f32>(x1, std.num.max<f32>(s.b.x, mx))
+        y0 = std.num.min<f32>(y0, std.num.min<f32>(s.b.y, my)); y1 = std.num.max<f32>(y1, std.num.max<f32>(s.b.y, my))
+        x0 = std.num.min<f32>(x0, s.a.x); x1 = std.num.max<f32>(x1, s.a.x); y0 = std.num.min<f32>(y0, s.a.y); y1 = std.num.max<f32>(y1, s.a.y)
+    }
+    (x0, y0, x1, y1)
+}
+pub fn seg_at(s: Seg, t: f32) -> Pt {
+    let u = 1.0 - t
+    if !s.bent { return Pt { x: s.a.x * u + s.b.x * t, y: s.a.y * u + s.b.y * t } }
+    Pt { x: s.a.x * u * u + s.c.x * 2.0 * u * t + s.b.x * t * t, y: s.a.y * u * u + s.c.y * 2.0 * u * t + s.b.y * t * t }
+}
+
+// Path data
+
+priv struct Data { at: u64 = 0, ok: bool = true }
+
+priv fn Data.blank(mut d: Data, s: [u8]) { while d.at < s.len() && (s[d.at] <= ' ' || s[d.at] == ',') { d.at += 1 } }
+priv fn digit(s: [u8], at: u64) -> bool { at < s.len() && s[at] >= '0' && s[at] <= '9' }
+/// Whether a number comes next.
+priv fn Data.more(mut d: Data, s: [u8]) -> bool {
+    d.blank(s)
+    d.at < s.len() && (digit(s, d.at) || s[d.at] == '-' || s[d.at] == '+' || s[d.at] == '.')
+}
+priv fn Data.num(mut d: Data, s: [u8]) -> f32 {
+    d.blank(s)
+    let minus = d.at < s.len() && s[d.at] == '-'
+    if d.at < s.len() && (s[d.at] == '-' || s[d.at] == '+') { d.at += 1 }
+    let from = d.at
+    let whole: f64 = 0.0
+    while digit(s, d.at) { whole = whole * 10.0 + (s[d.at] - '0').to_f64(); d.at += 1 }
+    if d.at < s.len() && s[d.at] == '.' {
+        d.at += 1
+        let unit: f64 = 0.1
+        while digit(s, d.at) { whole += (s[d.at] - '0').to_f64() * unit; unit *= 0.1; d.at += 1 }
+    }
+    if d.at == from || (d.at == from + 1 && s[from] == '.') { d.ok = false; return 0.0 }
+    if d.at < s.len() && (s[d.at] == 'e' || s[d.at] == 'E') {
+        let down = d.at + 1 < s.len() && s[d.at + 1] == '-'
+        let at = d.at + (if d.at + 1 < s.len() && (s[d.at + 1] == '-' || s[d.at + 1] == '+') { 2 } else { 1 })
+        if digit(s, at) {
+            let e: u64 = 0
+            while digit(s, at) { if e < 40 { e = e * 10 + (s[at] - '0').to_u64() }; at += 1 }
+            for _ in 0..std.num.min<u64>(e, 40) { whole = if down { whole / 10.0 } else { whole * 10.0 } }
+            d.at = at
+        }
+    }
+    sane((if minus { -whole } else { whole }).to_f32())
+}
+/// 0 or 1, which may stand with no space before what follows.
+priv fn Data.flag(mut d: Data, s: [u8]) -> bool {
+    d.blank(s)
+    if d.at >= s.len() || (s[d.at] != '0' && s[d.at] != '1') { d.ok = false; return false }
+    d.at += 1
+    s[d.at - 1] == '1'
+}
+
+/// Adds what path data says, up to the first mistake in it.
+pub fn Path.read(mut p: Path, s: [u8], fine: f32) {
+    let d = Data {}
+    let op: u8 = 0
+    // The last bend, for the smooth curves that go on from it, and which kind it was.
+    let bend = p.at
+    let was: u8 = 0
+    loop {
+        d.blank(s)
+        if d.at >= s.len() { break }
+        let b = s[d.at]
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+            op = b
+            d.at += 1
+        } else if op == 0 || op == 'z' || op == 'Z' || !d.more(s) { break } else if op == 'm' { op = 'l' } else if op == 'M' { op = 'L' }
+        let by = op >= 'a'
+        let kind = if by { op - 32 } else { op }
+        let ox: f32 = if by { p.at.x } else { 0.0 }
+        let oy: f32 = if by { p.at.y } else { 0.0 }
+        // The first command has to be a move.
+        if kind != 'M' && was == 0 { break }
+        if kind == 'Z' { p.close(); bend = p.at; was = 'Z'; continue }
+        if kind == 'M' {
+            let x = ox + d.num(s)
+            let y = oy + d.num(s)
+            if !d.ok { break }
+            p.move_to(x, y)
+        } else if kind == 'L' {
+            let x = ox + d.num(s)
+            let y = oy + d.num(s)
+            if !d.ok { break }
+            p.line_to(x, y)
+        } else if kind == 'H' {
+            let x = ox + d.num(s)
+            if !d.ok { break }
+            let y = p.at.y
+            p.line_to(x, y)
+        } else if kind == 'V' {
+            let y = oy + d.num(s)
+            if !d.ok { break }
+            let x = p.at.x
+            p.line_to(x, y)
+        } else if kind == 'C' || kind == 'S' {
+            let c1 = if kind == 'S' { if was == 'C' { Pt { x: 2.0 * p.at.x - bend.x, y: 2.0 * p.at.y - bend.y } } else { p.at } } else { let x = ox + d.num(s); Pt { x, y: oy + d.num(s) } }
+            let x2 = ox + d.num(s)
+            let y2 = oy + d.num(s)
+            let x = ox + d.num(s)
+            let y = oy + d.num(s)
+            if !d.ok { break }
+            p.cubic_to(c1.x, c1.y, x2, y2, x, y, fine)
+            bend = Pt { x: x2, y: y2 }
+            was = 'C'
+            continue
+        } else if kind == 'Q' || kind == 'T' {
+            let c = if kind == 'T' { if was == 'Q' { Pt { x: 2.0 * p.at.x - bend.x, y: 2.0 * p.at.y - bend.y } } else { p.at } } else { let x = ox + d.num(s); Pt { x, y: oy + d.num(s) } }
+            let x = ox + d.num(s)
+            let y = oy + d.num(s)
+            if !d.ok { break }
+            p.quad_to(c.x, c.y, x, y)
+            bend = c
+            was = 'Q'
+            continue
+        } else if kind == 'A' {
+            let rx = d.num(s)
+            let ry = d.num(s)
+            let tilt = d.num(s)
+            let large = d.flag(s)
+            let right = d.flag(s)
+            let x = ox + d.num(s)
+            let y = oy + d.num(s)
+            if !d.ok { break }
+            p.arc_to(std.f32.abs(rx), std.f32.abs(ry), rad(tilt), large, right, Pt { x: sane(x), y: sane(y) })
+        } else { break }
+        was = kind
+        bend = p.at
+    }
+    p.finish(false)
+}
+
+/// The arc of path data: from here to `b` on an ellipse, as the SVG standard finds its middle.
+priv fn Path.arc_to(mut p: Path, rx0: f32, ry0: f32, tilt: f32, large: bool, right: bool, b: Pt) {
+    let a = p.at
+    if a.x == b.x && a.y == b.y { return }
+    if rx0 < 1.0e-6 || ry0 < 1.0e-6 { p.line_to(b.x, b.y); return }
+    let (c, s) = (std.f32.cos(tilt), std.f32.sin(tilt))
+    let (hx, hy) = ((a.x - b.x) / 2.0, (a.y - b.y) / 2.0)
+    let (x, y) = (c * hx + s * hy, c * hy - s * hx)
+    let grow = std.f32.sqrt(std.num.max<f32>(sq(x / rx0) + sq(y / ry0), 1.0))
+    let (rx, ry) = (rx0 * grow, ry0 * grow)
+    let under = sq(rx * y) + sq(ry * x)
+    let k = std.f32.sqrt(std.num.max<f32>(sq(rx * ry) - under, 0.0) / under) * (if large == right { -1.0 } else { 1.0 })
+    let (mx, my) = (k * rx * y / ry, -k * ry * x / rx)
+    let mid = Pt { x: c * mx - s * my + (a.x + b.x) / 2.0, y: s * mx + c * my + (a.y + b.y) / 2.0 }
+    let from = std.f32.atan2((y - my) / ry, (x - mx) / rx)
+    let by = std.f32.atan2((-y - my) / ry, (-x - mx) / rx) - from
+    let tau: f32 = 6.2831855
+    if right && by < 0.0 { by += tau } else if !right && by > 0.0 { by -= tau }
+    p.sweep(mid, rx, ry, tilt, from, by, b)
+}
+
+/// Whether a point is inside, where lines that go around it add up to something.
+pub fn Path.holds(p: Path, at: Pt) -> bool {
+    let turns: i32 = 0
+    let from: u64 = 0
+    for (end, _) in p.ends {
+        // A line that does not come back is filled as if it did.
+        let last = p.segs[end.to_u64() - 1].b
+        turns += crosses(last, p.segs[from].a, at)
+        for i in from..end.to_u64() {
+            let s = p.segs[i]
+            let n: u64 = if s.bent { 8 } else { 1 }
+            let a = s.a
+            for j in 1..n + 1 { let b = if j == n { s.b } else { seg_at(s, j.to_f32() / n.to_f32()) }; turns += crosses(a, b, at); a = b }
+        }
+        from = end.to_u64()
+    }
+    turns != 0
+}
+/// Whether the line from `a` to `b` passes right of a point, and which way.
+priv fn crosses(a: Pt, b: Pt, at: Pt) -> i32 {
+    if (a.y <= at.y) == (b.y <= at.y) { return 0 }
+    let x = a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x)
+    if x <= at.x { 0 } else if b.y > a.y { 1 } else { -1 }
+}
+/// How far a point is from the nearest line.
+pub fn Path.away(p: Path, at: Pt) -> f32 {
+    let best: f32 = 1.0e12
+    for s in p.segs {
+        let n: u64 = if s.bent { 8 } else { 1 }
+        let a = s.a
+        for j in 1..n + 1 { let b = if j == n { s.b } else { seg_at(s, j.to_f32() / n.to_f32()) }; best = std.num.min<f32>(best, from_line(a, b, at)); a = b }
+    }
+    best
+}
+pub fn from_line(a: Pt, b: Pt, at: Pt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let long = dx * dx + dy * dy
+    let t = if long > 0.0 { std.num.clamp<f32>(((at.x - a.x) * dx + (at.y - a.y) * dy) / long, 0.0, 1.0) } else { 0.0 }
+    std.f32.sqrt(sq(a.x + dx * t - at.x) + sq(a.y + dy * t - at.y))
+}

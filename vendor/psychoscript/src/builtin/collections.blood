@@ -269,6 +269,13 @@ priv fn bi_col_canon(key: Slot) -> Slot {
     key
 }
 
+/// A key as it is kept: plain, since keys compare by value. The host hears of its labels.
+priv fn bi_col_plain_key(mut vm: Vm, key: Slot) -> Slot {
+    if !val_is_lbl(key) { return bi_col_canon(key) }
+    lbl_spill(mut vm, lbl_set_of(vm, key))
+    bi_col_canon(lbl_see_through(vm, key))
+}
+
 /// The incompatible-receiver `TypeError`, already recorded.
 priv fn bi_col_bad_receiver(mut vm: Vm, method: str, this_val: Slot) {
     let desc: str = ops_describe(vm, this_val)
@@ -615,6 +622,11 @@ priv fn bi_col_omap_put_hash(mut vm: Vm, mi: u64, key: Slot, val: Slot, h: u64) 
 
 /// Sets `key` to `val` in the omap `mp` with one hash and one probe, then tidies tombstones.
 priv fn bi_col_omap_set_fast(mut vm: Vm, mp: u32, key: Slot, val: Slot) {
+    if val_is_lbl(key) {
+        // Keys compare by value, so they are kept plain.
+        lbl_spill(mut vm, lbl_set_of(vm, key))
+        return bi_col_omap_set_fast(mut vm, mp, bi_col_canon(lbl_see_through(vm, key)), val)
+    }
     let mi: u64 = mp.to_u64()
     if mi >= vm.heap.maps.len() { return }
     let h: u64 = bi_col_key_hash_mut(mut vm, key)
@@ -711,7 +723,7 @@ priv fn bi_col_fill_map(mut vm: Vm, target: Slot, src: Slot) -> bool needs { ps.
         let (item, finished): (Slot, bool) = if step is .Some(p) { p } else { (SLOT_UNDEF, true) }
         if finished {
             done = true
-        } else if !val_is_obj(item) {
+        } else if !val_is_obj(lbl_see_through(vm, item)) {
             iter_close(mut vm, it)
             vm_throw_type(mut vm, "new Map(...) expects [key, value] pairs as entry objects.")
             return false
@@ -726,7 +738,7 @@ priv fn bi_col_fill_map(mut vm: Vm, target: Slot, src: Slot) -> bool needs { ps.
                 iter_close(mut vm, it)
                 return false
             }
-            let k: Slot = bi_col_canon(if first is .Some(v) { v } else { SLOT_UNDEF })
+            let k: Slot = bi_col_plain_key(mut vm, if first is .Some(v) { v } else { SLOT_UNDEF })
             let v: Slot = if second is .Some(x) { x } else { SLOT_UNDEF }
             omap_heap_set(mut vm.heap, mp, vm.strs, k, v)
             if !vm_check_limits(mut vm, 8u64) {

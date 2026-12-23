@@ -26,3 +26,5 @@ the check and looks dull is not done.
 4. `useSaved` or records for what a person would want back tomorrow, `useState` for the rest.
 5. There is no sound, camera, network or location. Choose apps that are whole without them.
 6. When the lab or a kit part is wrong, work around it and name it in your last message; do not change files outside your topic.
+   Name files and folders in full in every command that runs, changes or deletes something. No wildcards that reach outside this checkout and your own
+   scratch folder: other people's work lies next to them.

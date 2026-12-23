@@ -1,0 +1,505 @@
+/// Cuts outlines into triangles with soft edges, for shells that draw nothing else.
+///
+/// A filled area is a stack of trapezoids between the heights of its corners, so holes, corners that
+/// cross and lines that meet need no care of their own. The area is half a pixel smaller than the
+/// outline, and a rim of one pixel around it fades out: that is what makes the edge smooth. For a
+/// gradient the outline is turned first, so that the colour changes from one height to the next.
+namespace vampi_client.shapes
+
+/// A corner of a triangle: where it is, how far along the gradient, and 1 where the colour is full or
+/// 0 where it has faded.
+@derive(Copy)
+pub struct Vert { x: f32, y: f32, t: f32, a: f32 }
+
+/// How an outline becomes triangles. `px` is how many pixels one unit is. `gx` and `gy` point along the
+/// gradient, whose colour is `x * gx + y * gy + g0`, and `slices` is into how many bands it is cut, or 0
+/// for one colour.
+@derive(Copy)
+pub struct CutBy { px: f32 = 2.0, slices: u32 = 0, gx: f32 = 0.0, gy: f32 = 1.0, g0: f32 = 0.0 }
+
+/// Corners of areas in pixels, one area after another; `ends` says where each ends.
+pub struct Rings { pts: Vec<Pt> = [], ends: Vec<u32> = [] }
+
+/// Lines made of straight pieces.
+pub struct Lines { pts: Vec<Pt> = [], ends: Vec<(u32, bool)> = [] }
+
+priv fn far2(a: Pt, b: Pt) -> f32 { (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) }
+
+/// The path as straight pieces, in pixels.
+pub fn trace(p: Path, px: f32) -> Lines {
+    let out = Lines {}
+    let from: u64 = 0
+    for (end, closed) in p.ends {
+        let first = out.pts.len()
+        out.put(first, p.segs[from].a, px)
+        for i in from..end.to_u64() {
+            let s = p.segs[i]
+            if s.bent {
+                let bow = std.f32.sqrt(sq(s.a.x - 2.0 * s.c.x + s.b.x) + sq(s.a.y - 2.0 * s.c.y + s.b.y)) * px
+                let n = std.num.clamp<u64>(std.f32.ceil(std.f32.sqrt(bow / 0.4)).to_u64(), 1, 64)
+                for j in 1..n { out.put(first, seg_at(s, j.to_f32() / n.to_f32()), px) }
+            }
+            out.put(first, s.b, px)
+        }
+        if closed && out.pts.len() > first + 1 && far2(out.pts[first], out.pts[out.pts.len() - 1]) < 1.0e-4 { out.pts.truncate(out.pts.len() - 1) }
+        out.ends.push((out.pts.len().to_u32(), closed))
+        from = end.to_u64()
+    }
+    out
+}
+priv fn Lines.put(mut l: Lines, first: u64, p: Pt, px: f32) {
+    let q = Pt { x: p.x * px, y: p.y * px }
+    if l.pts.len() == first || far2(l.pts[l.pts.len() - 1], q) > 1.0e-4 { l.pts.push(q) }
+}
+
+/// Only the parts of the lines that dashes leave, `on` and `off` in pixels.
+pub fn Lines.dashed(l: Lines, on: f32, off: f32) -> Lines {
+    let out = Lines {}
+    if !(on + off > 0.5) { for p in l.pts { out.pts.push(p) }; for e in l.ends { out.ends.push(e) }; return out }
+    let from: u64 = 0
+    for (end, closed) in l.ends {
+        let n = end.to_u64() - from
+        let left = on
+        let drawn = true
+        out.pts.push(l.pts[from])
+        for i in 0..(if closed { n } else { n - 1 }) {
+            let a = l.pts[from + i]
+            let b = l.pts[from + (i + 1) % n]
+            let long = std.f32.sqrt(far2(a, b))
+            let gone: f32 = 0.0
+            while long - gone > left {
+                gone += left
+                let t = gone / long
+                out.pts.push(Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+                if drawn { out.ends.push((out.pts.len().to_u32(), false)) }
+                drawn = !drawn
+                left = if drawn { on } else { off }
+                if !drawn { continue }
+                // What was pushed begins this dash.
+            }
+            left -= long - gone
+            if drawn { out.pts.push(b) }
+        }
+        if drawn { out.ends.push((out.pts.len().to_u32(), false)) }
+        from = end.to_u64()
+    }
+    out
+}
+
+/// What lines cover that are `2 * half` pixels wide. `cap` is 0 round, 1 butt, 2 square. Corners are round.
+pub fn Lines.outline(l: Lines, half: f32, cap: u8) -> Rings {
+    let r = Rings {}
+    let from: u64 = 0
+    for (end, closed) in l.ends {
+        let n = end.to_u64() - from
+        if n == 1 {
+            let p = l.pts[from]
+            if cap == 0 { r.round(p, half, 0.0, 6.2831855); r.shut() }
+            else if cap == 2 { for (x, y) in [(-half, -half), (half, -half), (half, half), (-half, half)] { r.pts.push(Pt { x: p.x + x, y: p.y + y }) }; r.shut() }
+        } else if closed && n > 2 {
+            for i in 0..n { r.corner(l.pts[from + (i + n - 1) % n], l.pts[from + i], l.pts[from + (i + 1) % n], half) }
+            r.shut()
+            for i in 0..n { r.corner(l.pts[from + (n - i) % n], l.pts[from + n - 1 - i], l.pts[from + (n * 2 - 2 - i) % n], half) }
+            r.shut()
+        } else {
+            for i in 1..n - 1 { r.corner(l.pts[from + i - 1], l.pts[from + i], l.pts[from + i + 1], half) }
+            r.end_of(l.pts[from + n - 2], l.pts[from + n - 1], half, cap)
+            for i in 1..n - 1 { let j = from + n - 1 - i; r.corner(l.pts[j + 1], l.pts[j], l.pts[j - 1], half) }
+            r.end_of(l.pts[from + 1], l.pts[from], half, cap)
+            r.shut()
+        }
+        from = end.to_u64()
+    }
+    r
+}
+priv fn Rings.shut(mut r: Rings) { r.ends.push(r.pts.len().to_u32()) }
+priv fn way(a: Pt, b: Pt) -> Pt {
+    let long = std.f32.sqrt(far2(a, b))
+    if long > 0.0 { Pt { x: (b.x - a.x) / long, y: (b.y - a.y) / long } } else { Pt { x: 1.0, y: 0.0 } }
+}
+/// Points around `m` from an angle on, with no more than a tenth of a pixel between them and the circle.
+priv fn Rings.round(mut r: Rings, m: Pt, half: f32, from: f32, by: f32) {
+    let step = 2.0 * std.f32.acos(1.0 - std.num.min<f32>(0.1 / std.num.max<f32>(half, 0.1), 0.5))
+    let n = std.num.clamp<u64>(std.f32.ceil(std.f32.abs(by) / step).to_u64(), 1, 64)
+    for i in 0..n + 1 {
+        let g = from + by * i.to_f32() / n.to_f32()
+        r.pts.push(Pt { x: m.x + half * std.f32.cos(g), y: m.y + half * std.f32.sin(g) })
+    }
+}
+/// The left side of a line that goes from `a` over `b` to `c`.
+priv fn Rings.corner(mut r: Rings, a: Pt, b: Pt, c: Pt, half: f32) {
+    let (u, v) = (way(a, b), way(b, c))
+    let turn = u.x * v.y - u.y * v.x
+    let along = u.x * v.x + u.y * v.y
+    let (p, q) = (Pt { x: b.x + u.y * half, y: b.y - u.x * half }, Pt { x: b.x + v.y * half, y: b.y - v.x * half })
+    // Nearly straight on, as within a curve.
+    if along > 0.95 {
+        let k = half / (1.0 + along)
+        r.pts.push(Pt { x: b.x + (u.y + v.y) * k, y: b.y - (u.x + v.x) * k })
+    } else if turn > 0.0 {
+        let from = std.f32.atan2(-u.x, u.y)
+        r.round(b, half, from, std.f32.atan2(turn, along))
+    } else if along < -0.999 {
+        r.round(b, half, std.f32.atan2(-u.x, u.y), 3.1415927)
+    } else {
+        r.pts.push(p)
+        r.pts.push(b)
+        r.pts.push(q)
+    }
+}
+/// The end at `b` of a line that comes from `a`, from its left side to its right.
+priv fn Rings.end_of(mut r: Rings, a: Pt, b: Pt, half: f32, cap: u8) {
+    let u = way(a, b)
+    if cap == 0 { r.round(b, half, std.f32.atan2(-u.x, u.y), 3.1415927); return }
+    let on = if cap == 2 { half } else { 0.0 }
+    r.pts.push(Pt { x: b.x + u.y * half + u.x * on, y: b.y - u.x * half + u.y * on })
+    r.pts.push(Pt { x: b.x - u.y * half + u.x * on, y: b.y + u.x * half + u.y * on })
+}
+
+/// The areas that lines enclose.
+pub fn Lines.areas(l: Lines) -> Rings {
+    let r = Rings {}
+    let from: u64 = 0
+    for (end, _) in l.ends {
+        if end.to_u64() - from > 2 { for i in from..end.to_u64() { r.pts.push(l.pts[i]) }; r.shut() }
+        from = end.to_u64()
+    }
+    r
+}
+
+// Cutting
+
+/// A side of an area that is not level, from top to bottom.
+@derive(Copy)
+struct Side { x0: f32, y0: f32, x1: f32, y1: f32, slope: f32, turn: i32, ix: u32 }
+@derive(Copy)
+struct Live { side: u32, xa: f32, xb: f32, out_of: i8 = 0 }
+/// A trapezoid that may go on below.
+@derive(Copy)
+struct Slab { left: u32, right: u32, y0: f32, l0: f32, r0: f32, y1: f32, l1: f32, r1: f32 }
+
+priv fn at_y(s: Side, y: f32) -> f32 { if y <= s.y0 { s.x0 } else if y >= s.y1 { s.x1 } else { s.x0 + (y - s.y0) * s.slope } }
+priv fn step_of(y: f32) -> i64 { std.f32.round(y * 256.0).to_i64() }
+priv fn snap(v: f32) -> f32 { std.f32.round(v * 256.0) / 256.0 }
+
+const INNER: i8 = 2
+
+/// Fills `out` with trapezoids. With `mark` every side learns which way is out: `out_of[i]` is 1 when
+/// that is left of the way from corner `i` to the next, seen with y going down, -1 when it is right,
+/// and [[INNER]] when both sides are filled. `met` gets the points where that
+/// changes along a side. Without `mark`, what `out_of` says decides what is filled.
+priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, cuts: Vec<f32>, mark: bool, mut out_of: Vec<i8>, mut met: Vec<(u32, Pt)>, mut out: Vec<Slab>) {
+    let sides: Vec<Side> = Vec.with_capacity<Side>(pts.len())
+    // Heights are whole parts of 256, and whole numbers sort fast.
+    let ys: Vec<i64> = Vec.with_capacity<i64>(pts.len() + cuts.len())
+    let by_top: Vec<i64> = Vec.with_capacity<i64>(pts.len())
+    let from: u64 = 0
+    for end in ends {
+        for i in from..end.to_u64() {
+            let (a, b) = (pts[i], pts[if i + 1 == end.to_u64() { from } else { i + 1 }])
+            ys.push(step_of(a.y))
+            if a.y < b.y { sides.push(Side { x0: a.x, y0: a.y, x1: b.x, y1: b.y, slope: (b.x - a.x) / (b.y - a.y), turn: 1, ix: i.to_u32() }) }
+            else if a.y > b.y { sides.push(Side { x0: b.x, y0: b.y, x1: a.x, y1: a.y, slope: (b.x - a.x) / (b.y - a.y), turn: -1, ix: i.to_u32() }) }
+        }
+        from = end.to_u64()
+    }
+    if sides.len() < 2 { return }
+    for i in 0..sides.len() { by_top.push((step_of(sides[i].y0) + 4294967296) * 1048576 + i.to_i64()) }
+    for y in cuts { ys.push(step_of(y)) }
+    ys.sort()
+    by_top.sort()
+    let live: Vec<Live> = []
+    let open: Vec<Slab> = []
+    let next: Vec<Slab> = []
+    let coming: u64 = 0
+    let cut: u64 = 0
+    let last = ys.len() - 1
+    for k in 0..last {
+        let (top, bottom) = (ys[k].to_f32() / 256.0, ys[k + 1].to_f32() / 256.0)
+        if bottom <= top { continue }
+        let w: u64 = 0
+        for i in 0..live.len() { if sides[live[i].side.to_u64()].y1 > top { live[w] = live[i]; w += 1 } }
+        live.truncate(w)
+        while coming < sides.len() {
+            let i = by_top[coming] % 1048576
+            if sides[i.to_u64()].y0 > top { break }
+            live.push(Live { side: i.to_u32(), xa: 0.0, xb: 0.0 })
+            coming += 1
+        }
+        while cut < cuts.len() && cuts[cut] < top { cut += 1 }
+        // The colour turns here, so nothing goes on across it.
+        if cut < cuts.len() && cuts[cut] == top { for s in open { out.push(s) }; open.clear() }
+        let y = top
+        for _ in 0..200 {
+            if y >= bottom || live.len() == 0 { break }
+            let to = bottom
+            for _ in 0..12 {
+                order(sides, y, to, mut live)
+                let cross = crossing(live, y, to)
+                if cross >= to { break }
+                to = cross
+            }
+            // Pair what is left and right of each filled part.
+            next.clear()
+            let turns: i32 = 0
+            let left: u32 = 0
+            let left_at = Live { side: 0, xa: 0.0, xb: 0.0 }
+            for q in 0..live.len() {
+                let e = live[q]
+                let s = sides[e.side.to_u64()]
+                let o = out_of[s.ix.to_u64()]
+                let was = turns
+                turns += if mark { s.turn } else if o == INNER || o == 0 { 0 } else { -(o.to_i32()) * s.turn }
+                let (inside, now) = if mark { (was != 0, turns != 0) } else { (was > 0, turns > 0) }
+                if !inside && now { left_at = e } else if inside && !now && (e.xa > left_at.xa || e.xb > left_at.xb) {
+                    next.push(Slab { left: left_at.side, right: e.side, y0: y, l0: left_at.xa, r0: e.xa, y1: to, l1: left_at.xb, r1: e.xb })
+                }
+                if mark {
+                    let way = if inside == now { INNER } else if now == (s.turn > 0) { -1 } else { 1 }
+                    if o == 0 { out_of[s.ix.to_u64()] = way } else if way != e.out_of { met.push((s.ix, Pt { x: snap(e.xa), y })) }
+                    live[q].out_of = way
+                }
+            }
+            for i in 0..next.len() {
+                for j in 0..open.len() {
+                    let o = open[j]
+                    if o.left == next[i].left && o.right == next[i].right && o.y1 == y {
+                        next[i].y0 = o.y0; next[i].l0 = o.l0; next[i].r0 = o.r0
+                        open[j].y1 = open[j].y0
+                        break
+                    }
+                }
+            }
+            for s in open { if s.y1 > s.y0 { out.push(s) } }
+            open.clear()
+            for s in next { open.push(s) }
+            y = to
+        }
+    }
+    for s in open { out.push(s) }
+}
+/// Where each side is at the top and at the bottom, from left to right between them.
+priv fn order(sides: Vec<Side>, y: f32, to: f32, mut live: Vec<Live>) {
+    for i in 0..live.len() {
+        let s = sides[live[i].side.to_u64()]
+        let e = Live { out_of: live[i].out_of, side: live[i].side, xa: at_y(s, y), xb: at_y(s, to) }
+        let j = i
+        while j > 0 && live[j - 1].xa + live[j - 1].xb > e.xa + e.xb { live[j] = live[j - 1]; j -= 1 }
+        live[j] = e
+    }
+}
+/// The first height at which two neighbours meet, or `to`.
+priv fn crossing(live: Vec<Live>, y: f32, to: f32) -> f32 {
+    let best = to
+    for i in 1..live.len() {
+        let (a, b) = (live[i].xa - live[i - 1].xa, live[i].xb - live[i - 1].xb)
+        if (a < -0.01 && b > 0.0) || (b < -0.01 && a > 0.0) {
+            let at = snap(y + (to - y) * a / (a - b))
+            if at > y && at < best { best = at }
+        }
+    }
+    best
+}
+
+/// Adds the triangles of the areas to `out`, in units.
+pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
+    if r.pts.len() < 3 { return }
+    let soft = by.slices > 0
+    // Turned so that the gradient goes down.
+    let g = if soft { std.f32.sqrt(by.gx * by.gx + by.gy * by.gy) } else { 1.0 }
+    let (gx, gy) = if soft && g > 0.0 { (by.gx / g, by.gy / g) } else { (0.0f32, 1.0f32) }
+    let cuts: Vec<f32> = []
+    // Where in the turned pixels the colour `k` of `slices` is.
+    if soft && g > 0.0 { for k in 0..by.slices + 1 { cuts.push(snap((k.to_f32() / by.slices.to_f32() - by.g0) / g * by.px)) } }
+    let pts: Vec<Pt> = Vec.with_capacity<Pt>(r.pts.len())
+    let ends: Vec<u32> = []
+    let from: u64 = 0
+    for end in r.ends {
+        let first = pts.len()
+        for i in from..end.to_u64() + 1 {
+            let p = r.pts[if i == end.to_u64() { from } else { i }]
+            let q = Pt { x: snap(p.x * gy - p.y * gx), y: snap(p.x * gx + p.y * gy) }
+            if pts.len() > first {
+                let a = pts[pts.len() - 1]
+                if a.x == q.x && a.y == q.y { continue }
+                if soft { slice(a, q, cuts, mut pts) }
+            }
+            pts.push(q)
+        }
+        if pts.len() > first + 1 { pts.truncate(pts.len() - 1) }
+        if pts.len() < first + 3 { pts.truncate(first) } else { ends.push(pts.len().to_u32()) }
+        from = end.to_u64()
+    }
+    if ends.len() == 0 { return }
+    let out_of: Vec<i8> = Vec.with_capacity<i8>(pts.len())
+    for _ in 0..pts.len() { out_of.push(0) }
+    let slabs: Vec<Slab> = []
+    let met: Vec<(u32, Pt)> = []
+    sweep(pts, ends, cuts, true, mut out_of, mut met, mut slabs)
+    level(pts, ends, mut met)
+    if met.len() > 0 {
+        // A side that crosses another has its other side out from there on, so it becomes two.
+        slabs.clear()
+        let (more, stops) = parted(pts, ends, met)
+        pts = move more
+        ends = move stops
+        out_of.clear()
+        for _ in 0..pts.len() { out_of.push(0) }
+        sweep(pts, ends, cuts, true, mut out_of, mut met, mut slabs)
+    }
+    flat(pts, ends, slabs, mut out_of)
+    slabs.clear()
+    let inner: Vec<Pt> = Vec.with_capacity<Pt>(pts.len())
+    let outer: Vec<Pt> = Vec.with_capacity<Pt>(pts.len())
+    // The ways out of the sides before and after each corner.
+    let ways: Vec<(Pt, Pt)> = Vec.with_capacity<(Pt, Pt)>(pts.len())
+    // Corners where a side goes inside. The one it crosses there does too, and the edge goes on along that.
+    let half: Vec<(u32, Pt)> = []
+    from = 0
+    for end in ends {
+        let n = end.to_u64() - from
+        for i in 0..n {
+            let j = from + (i + n - 1) % n
+            let u = out_way(pts[j], pts[from + i], out_of[j])
+            let v = out_way(pts[from + i], pts[from + (i + 1) % n], out_of[from + i])
+            ways.push((u, v))
+            if (out_of[j] == INNER) != (out_of[from + i] == INNER) { half.push(((from + i).to_u32(), if out_of[j] == INNER { v } else { u })) }
+        }
+        from = end.to_u64()
+    }
+    for (x, _) in half {
+        for (y, w) in half {
+            let (i, j) = (x.to_u64(), y.to_u64())
+            if i == j || far2(pts[i], pts[j]) > 0.01 { continue }
+            let (a, b) = ways[i]
+            if a.x == 0.0 && a.y == 0.0 { ways[i] = (w, b) } else if b.x == 0.0 && b.y == 0.0 { ways[i] = (a, w) }
+            break
+        }
+    }
+    for i in 0..pts.len() {
+        let (u, v) = ways[i]
+        let (mx, my) = (u.x + v.x, u.y + v.y)
+        let long = mx * mx + my * my
+        // Twice the mean of the two ways, made long enough to move both sides by half a pixel.
+        let k = if long > 0.0 { (if (u.x == 0.0 && u.y == 0.0) || (v.x == 0.0 && v.y == 0.0) { 0.5 } else { std.num.min<f32>(1.0 / long, 1.2 / std.f32.sqrt(long)) }) } else { 0.0 }
+        inner.push(Pt { x: snap(pts[i].x - mx * k), y: snap(pts[i].y - my * k) })
+        outer.push(Pt { x: pts[i].x + mx * k, y: pts[i].y + my * k })
+    }
+    sweep(inner, ends, cuts, false, mut out_of, mut met, mut slabs)
+    let scale = 1.0 / by.px
+    let k = Back { gx, gy, scale, rate: if soft { scale * g } else { 0.0 }, base: if soft { by.g0 } else { 0.0 } }
+    for s in slabs {
+        let (a, b, c, d) = (k.vert(s.l0, s.y0, 1.0), k.vert(s.r0, s.y0, 1.0), k.vert(s.r1, s.y1, 1.0), k.vert(s.l1, s.y1, 1.0))
+        if s.r0 > s.l0 { out.push(a); out.push(b); out.push(c) }
+        if s.r1 > s.l1 { out.push(a); out.push(c); out.push(d) }
+    }
+    from = 0
+    for end in ends {
+        for i in from..end.to_u64() {
+            if out_of[i] == INNER { continue }
+            let j = if i + 1 == end.to_u64() { from } else { i + 1 }
+            let (a, b, c, d) = (k.vert(inner[i].x, inner[i].y, 1.0), k.vert(inner[j].x, inner[j].y, 1.0), k.vert(outer[j].x, outer[j].y, 0.0), k.vert(outer[i].x, outer[i].y, 0.0))
+            out.push(a); out.push(b); out.push(c)
+            out.push(a); out.push(c); out.push(d)
+        }
+        from = end.to_u64()
+    }
+}
+/// Adds where a level side has a corner of another on it, or crosses one.
+priv fn level(pts: Vec<Pt>, ends: Vec<u32>, mut met: Vec<(u32, Pt)>) {
+    let from: u64 = 0
+    let crossed = met.len()
+    for end in ends {
+        for i in from..end.to_u64() {
+            let (a, b) = (pts[i], pts[if i + 1 == end.to_u64() { from } else { i + 1 }])
+            if a.y != b.y { continue }
+            let (x0, x1) = (std.num.min<f32>(a.x, b.x), std.num.max<f32>(a.x, b.x))
+            for p in pts { if p.y == a.y && p.x > x0 && p.x < x1 { met.push((i.to_u32(), p)) } }
+            for q in 0..crossed { let p = met[q].1; if p.y == a.y && p.x > x0 && p.x < x1 { met.push((i.to_u32(), p)) } }
+        }
+        from = end.to_u64()
+    }
+}
+/// Which way is out of each level side, from what is filled above and below it.
+priv fn flat(pts: Vec<Pt>, ends: Vec<u32>, slabs: Vec<Slab>, mut out_of: Vec<i8>) {
+    let from: u64 = 0
+    for end in ends {
+        for i in from..end.to_u64() {
+            let (a, b) = (pts[i], pts[if i + 1 == end.to_u64() { from } else { i + 1 }])
+            if a.y != b.y { continue }
+            let (x, y) = ((a.x + b.x) / 2.0, a.y)
+            let above = false
+            let below = false
+            for s in slabs {
+                if s.y0 > y || s.y1 < y { continue }
+                let t = (y - s.y0) / (s.y1 - s.y0)
+                if x <= s.l0 + (s.l1 - s.l0) * t || x >= s.r0 + (s.r1 - s.r0) * t { continue }
+                if s.y0 < y { above = true }
+                if s.y1 > y { below = true }
+            }
+            out_of[i] = if above == below { INNER } else if below == (b.x > a.x) { 1 } else { -1 }
+        }
+        from = end.to_u64()
+    }
+}
+/// The same corners with one more at each point of `met`.
+priv fn parted(pts: Vec<Pt>, ends: Vec<u32>, met: Vec<(u32, Pt)>) -> (Vec<Pt>, Vec<u32>) {
+    // Those of each side after one another, as a list that runs through `next`.
+    let none: u32 = 0xffffffff
+    let first: Vec<u32> = Vec.with_capacity<u32>(pts.len())
+    for _ in 0..pts.len() { first.push(none) }
+    let next: Vec<u32> = Vec.with_capacity<u32>(met.len())
+    for i in 0..met.len() { let ix = met[i].0.to_u64(); next.push(first[ix]); first[ix] = i.to_u32() }
+    let out: Vec<Pt> = Vec.with_capacity<Pt>(pts.len() + met.len())
+    let stops: Vec<u32> = []
+    let from: u64 = 0
+    for end in ends {
+        for i in from..end.to_u64() {
+            let a = pts[i]
+            let b = pts[if i + 1 == end.to_u64() { from } else { i + 1 }]
+            let start = out.len()
+            out.push(a)
+            let j = first[i]
+            while j != none {
+                let p = met[j.to_u64()].1
+                j = next[j.to_u64()]
+                // Each to its place by how far it is from `a`.
+                let far = far2(a, p)
+                if far == 0.0 || far >= far2(a, b) { continue }
+                out.push(p)
+                let q = out.len() - 1
+                while q > start + 1 && far2(a, out[q - 1]) > far { out[q] = out[q - 1]; q -= 1 }
+                out[q] = p
+            }
+            let w = start + 1
+            for q in start + 1..out.len() { if out[q].x != out[w - 1].x || out[q].y != out[w - 1].y { out[w] = out[q]; w += 1 } }
+            out.truncate(w)
+        }
+        stops.push(out.len().to_u32())
+        from = end.to_u64()
+    }
+    (move out, move stops)
+}
+/// The way back from turned pixels to units.
+@derive(Copy)
+priv struct Back { gx: f32, gy: f32, scale: f32, rate: f32, base: f32 }
+priv fn Back.vert(k: Back, x: f32, y: f32, a: f32) -> Vert {
+    Vert { x: (x * k.gy + y * k.gx) * k.scale, y: (y * k.gy - x * k.gx) * k.scale, t: y * k.rate + k.base, a }
+}
+/// The way out of a side, or nothing when there is no out.
+priv fn out_way(a: Pt, b: Pt, out_of: i8) -> Pt {
+    if out_of == INNER { return Pt {} }
+    let u = way(a, b)
+    let k = out_of.to_f32()
+    Pt { x: u.y * k, y: -u.x * k }
+}
+/// Adds the points between `a` and `b` where the colour turns.
+priv fn slice(a: Pt, b: Pt, cuts: Vec<f32>, mut pts: Vec<Pt>) {
+    if a.y == b.y { return }
+    let down = b.y > a.y
+    let n = cuts.len()
+    for i in 0..n {
+        let y = cuts[if down { i } else { n - 1 - i }]
+        if (down && y > a.y && y < b.y) || (!down && y < a.y && y > b.y) { pts.push(Pt { x: snap(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)), y }) }
+    }
+}

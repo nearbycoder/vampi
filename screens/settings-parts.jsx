@@ -2,7 +2,7 @@
 
 // Where in Settings we are. The frame hands its own down; a section drawn by itself keeps one.
 export const useSettingsPlace = () => {
-  const { section = '', item = '' } = app.params ?? {}
+  const p = app.params ?? {}, section = p.section ?? '', item = p.item ?? p.agent ?? p.automation ?? ''
   const asked = `${section}/${item}`
   const [place, setPlace] = useState({ asked, section, item })
   useEffect(() => { if (place.asked !== asked) setPlace({ asked, section, item }) }, [asked])
@@ -19,7 +19,7 @@ const flat = x => Array.isArray(x) ? x.flatMap(flat) : x === null || x === undef
 export function SettingsColumn({ title, about, mark, actions, back, onBack, children }) {
   const s = useStyle()
   return (
-    <Col w="fill" align="center" pad={screen.narrow ? [20, 16, 48, 16] : [40, 32, 72, 32]}>
+    <Col w="fill" align="center" pad={screen.narrow ? [back ? 0 : 20, 16, 48, 16] : [40, 32, 72, 32]}>
       <Col w="fill" maxW={720} gap={screen.narrow ? 28 : 36}>
         <Col w="fill" gap={screen.narrow ? 12 : 16}>
           {back && <SettingsBack onPress={onBack}>{back}</SettingsBack>}
@@ -188,7 +188,7 @@ export function ModePick({ mode, onChange, onLoosen, loosening, label = 'Permiss
       {MODES.map(m => {
         const on = m.value === mode, asked = loosening && m.value === 'auto'
         return (
-          <Row key={m.value} h="fill" minW={40} pad={[8, 0]} justify="center" radius={Math.max(0, s.radius.control - 2)} bg={on ? 'line' : undefined} border={asked ? 'accent' : undefined} motion="smooth"
+          <Row key={m.value} h="fill" minW={40} pad={[8, 0]} justify="center" radius={Math.max(0, s.radius.control - 2)} bg={on ? 'text/15' : undefined} border={asked ? 'accent' : undefined} motion="smooth"
             hover={on ? undefined : { bg: 'raised' }} label={`${label}: ${m.say}`} onPress={() => { if (!on) (m.value === 'auto' ? onLoosen : onChange)?.(m.value) }}>
             <Text size="xs" weight={600} color={on || asked ? 'text' : 'muted'}>{m.label}</Text>
           </Row>
@@ -199,4 +199,4 @@ export function ModePick({ mode, onChange, onLoosen, loosening, label = 'Permiss
 }
 
 export const sizeWords = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(b >= 1e7 ? 0 : 1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB'
-export const count = (n, one, many = one + 's') => `${n === 0 ? 'No' : n} ${n === 1 ? one : many}`
+export const count = (n, one, many = one + 's') => `${n === 0 ? 'No' : String(n).replace(/\B(?=(\d{3})+$)/g, ',')} ${n === 1 ? one : many}`

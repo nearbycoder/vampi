@@ -1,0 +1,373 @@
+// Shows a page. The page itself, where everything is and what a person does to it live in
+// packages/client/sheet, in WebAssembly. Here is what only a browser can do: paint the picture on a
+// canvas, measure characters the page's fonts lack, hold the fields a person types in, and tell a
+// screen reader what is there.
+import { FACES, PIECES } from './faces.js'
+
+const utf8 = new TextEncoder(), plain = new TextDecoder()
+const hex = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'))
+const shades = new Map()
+const css = c => {
+  c >>>= 0
+  let s = shades.get(c)
+  if (!s) {
+    if (shades.size > 4000) shades.clear()
+    s = '#' + hex[c >>> 24] + hex[(c >>> 16) & 255] + hex[(c >>> 8) & 255] + ((c & 255) === 255 ? '' : hex[c & 255])
+    shades.set(c, s)
+  }
+  return s
+}
+
+// The fonts. Each face number is a family of its own, so that a canvas needs no weights.
+const SYSTEM = { mono: 'ui-monospace,monospace', serif: 'Georgia,serif', type: 'ui-monospace,monospace', terminal: 'ui-monospace,monospace' }
+export const family = face => { const name = FACES[face]?.split(' ')[0] ?? 'sans-400'; return `"v-${name}",${SYSTEM[name.split('-')[0]] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
+
+class Fonts {
+  constructor(base, changed) { this.base = base; this.changed = changed; this.asked = new Set(); this.waiting = 0 }
+  // Adds a face the first time it is drawn. The browser fetches the pieces that the words need.
+  use(face) {
+    if (this.asked.has(face)) return
+    this.asked.add(face)
+    const [name, ...more] = (FACES[face] ?? FACES[20]).split(' ')
+    for (const piece of ['', ...more]) document.fonts.add(new FontFace('v-' + name, `url("${this.base}${name}${piece && '-' + piece}.woff2") format("woff2")`, { unicodeRange: PIECES[piece], display: 'block' }))
+  }
+  // A canvas does not wait for a font, so whatever it says is asked for by hand.
+  want(face, text) {
+    const font = `16px "v-${FACES[face]?.split(' ')[0] ?? 'sans-400'}"`
+    if (document.fonts.check(font, text)) return
+    this.waiting++
+    document.fonts.load(font, text).catch(() => {}).then(() => { if (--this.waiting === 0) this.changed() })
+  }
+}
+
+const BOX = 1, CLIP = 2, END = 3, GROUP = 4, TEXT = 5, IMAGE = 6, ICON = 7, DRAW = 8, SHAPE = 9, POLY = 10, FROST = 11, MOVE = 12, FIELD = 13
+
+export class Painter {
+  constructor(canvas, { fonts, icons, repaint }) {
+    this.canvas = canvas
+    this.ctx = canvas.getContext('2d', { alpha: false })
+    this.fonts = fonts; this.icons = icons; this.repaint = repaint
+    this.paths = new Map(); this.images = new Map(); this.spare = []
+    this.fields = []
+  }
+  size(w, h, scale) {
+    this.w = w; this.h = h; this.scale = scale
+    const [pw, ph] = [Math.round(w * scale), Math.round(h * scale)]
+    if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph }
+    this.spare.length = 0
+  }
+  layer() {
+    const c = this.spare.pop() ?? document.createElement('canvas')
+    if (c.width !== this.canvas.width || c.height !== this.canvas.height) { c.width = this.canvas.width; c.height = this.canvas.height }
+    return c
+  }
+  path(d) { let p = this.paths.get(d); if (!p) { if (this.paths.size > 3000) this.paths.clear(); this.paths.set(d, p = new Path2D(d)) } return p }
+  image(src) {
+    let i = this.images.get(src)
+    if (!i) {
+      if (this.images.size > 300) this.images.clear()
+      this.images.set(src, i = new Image())
+      i.decoding = 'async'
+      i.onload = () => { i.ready = true; this.repaint() }
+      i.src = src
+    }
+    return i
+  }
+  // A paint that begins at word `at`: a colour, or a gradient over a box as CSS has it.
+  ink(c, at, x, y, w, h) {
+    const U = this.U, n = U[at]
+    if (n < 2) return css(U[at + 1])
+    const a = (this.F[at + 4] - 90) * Math.PI / 180, dx = Math.cos(a), dy = Math.sin(a)
+    const long = Math.abs(w * dx) + Math.abs(h * dy), mx = x + w / 2, my = y + h / 2
+    const g = c.createLinearGradient(mx - dx * long / 2, my - dy * long / 2, mx + dx * long / 2, my + dy * long / 2)
+    g.addColorStop(0, css(U[at + 1])); if (n > 2) g.addColorStop(.5, css(U[at + 2])); g.addColorStop(1, css(U[at + 3]))
+    return g
+  }
+  // SVG spreads a gradient over the box of a shape as if that were a square, so its stripes lean with the box.
+  span(c, at, b) {
+    const n = this.U[at]
+    if (n < 2) return css(this.U[at + 1])
+    const a = (this.F[at + 4] - 90) * Math.PI / 180, gx = b[2] > 1e-4 ? Math.cos(a) / b[2] : 0, gy = b[3] > 1e-4 ? Math.sin(a) / b[3] : 0, by = 2 * (gx * gx + gy * gy) || 1
+    const dx = gx / by, dy = gy / by, mx = b[0] + b[2] / 2, my = b[1] + b[3] / 2
+    const g = c.createLinearGradient(mx - dx, my - dy, mx + dx, my + dy)
+    g.addColorStop(0, css(this.U[at + 1])); if (n > 2) g.addColorStop(.5, css(this.U[at + 2])); g.addColorStop(1, css(this.U[at + 3]))
+    return g
+  }
+  round(p, x, y, w, h, a, b, c, d) { if (a || b || c || d) p.roundRect(x, y, w, h, a === b && b === c && c === d ? a : [a, b, c, d]); else p.rect(x, y, w, h) }
+
+  // Paints a picture: `U` and `F` are the same words as whole numbers and as fractions.
+  paint(U, F, n, said) {
+    this.U = U; this.F = F
+    this.fields.length = 0
+    let c = this.ctx
+    const s = this.scale, open = []
+    c.setTransform(s, 0, 0, s, 0, 0)
+    c.globalAlpha = 1
+    c.lineJoin = 'round'
+    let i = 0, font = '', track = 0
+    while (i < n) {
+      const op = U[i]
+      if (op === BOX) { this.box(c, i + 1); i += 28 }
+      else if (op === TEXT) {
+        const text = said[U[i + 1]], face = U[i + 2], size = F[i + 3]
+        const f = size + 'px ' + family(face)
+        if (f !== font || c !== this.at) { this.fonts.use(face); font = c.font = f; c.fontKerning = 'normal'; c.textRendering = 'geometricPrecision'; this.at = c; track = NaN }
+        if (F[i + 4] !== track) { track = F[i + 4]; c.letterSpacing = track + 'px' }
+        const x = F[i + 5], y = F[i + 6]
+        c.fillStyle = this.ink(c, i + 7, F[i + 12], F[i + 13], F[i + 14], F[i + 15])
+        c.fillText(text, x, y)
+        this.fonts.want(face, text)
+        const marks = U[i + 17]
+        if (marks) {
+          const thick = Math.max(1, Math.round(size / 14 * s) / s), w = F[i + 16]
+          if (marks & 1) c.fillRect(x, Math.round((y + size * .11) * s) / s, w, thick)
+          if (marks & 2) c.fillRect(x, Math.round((y - size * .29) * s) / s, w, thick)
+        }
+        i += 18
+      }
+      else if (op === ICON) { this.icon(c, i, said); i += 12 }
+      else if (op === CLIP) {
+        c.save(); c.beginPath(); this.round(c, F[i + 1], F[i + 2], F[i + 3], F[i + 4], F[i + 5], F[i + 6], F[i + 7], F[i + 8]); c.clip()
+        open.push(null); i += 9
+      }
+      else if (op === END) { const was = open.pop(); c.restore(); if (was) { was(); c = this.under } font = ''; i += 1 }
+      else if (op === GROUP) {
+        // What is in it is painted apart and laid down once, so that what overlaps in it does not show through.
+        const up = c, layer = this.layer(), g = layer.getContext('2d'), alpha = F[i + 1]
+        const x = Math.max(0, Math.floor(F[i + 2] * s)), y = Math.max(0, Math.floor(F[i + 3] * s)), w = Math.min(layer.width, Math.ceil((F[i + 2] + F[i + 4]) * s)) - x, h = Math.min(layer.height, Math.ceil((F[i + 3] + F[i + 5]) * s)) - y
+        const t = up.getTransform()
+        g.setTransform(1, 0, 0, 1, 0, 0)
+        g.save()
+        g.clearRect(x - 2, y - 2, w + 4, h + 4)
+        g.setTransform(t)
+        g.lineJoin = 'round'
+        open.push(() => {
+          up.save(); up.setTransform(1, 0, 0, 1, 0, 0); up.globalAlpha = alpha
+          if (w > 0 && h > 0) up.drawImage(layer, x, y, w, h, x, y, w, h)
+          up.restore(); this.spare.push(layer); this.under = up
+        })
+        c = g; font = ''; i += 6
+      }
+      else if (op === MOVE) {
+        c.save(); c.translate(F[i + 1] + F[i + 4], F[i + 2] + F[i + 5]); c.scale(F[i + 3], F[i + 3]); c.translate(-F[i + 4], -F[i + 5])
+        open.push(null); i += 6
+      }
+      else if (op === DRAW) { c.save(); c.translate(F[i + 1], F[i + 2]); c.scale(F[i + 3], F[i + 3]); open.push(null); i += 4 }
+      else if (op === SHAPE) { this.shape(c, i, said); i += 23 }
+      else if (op === POLY) { this.poly(c, i); i += 18 + U[i + 1] }
+      else if (op === IMAGE) { this.picture(c, i, said); i += 11 }
+      else if (op === FROST) { this.frost(c, i); i += 11 }
+      else if (op === FIELD) { this.fields.push({ i: U[i + 1], at: [F[i + 2], F[i + 3], F[i + 4], F[i + 5]], shown: [F[i + 6], F[i + 7], F[i + 8], F[i + 9]], covered: U[i + 10] === 1 }); i += 11 }
+      else throw Error(`the picture has no step ${op} at ${i}`)
+    }
+    this.at = null
+  }
+
+  box(c, i) {
+    const F = this.F, U = this.U, x = F[i], y = F[i + 1], w = F[i + 2], h = F[i + 3], a = F[i + 4], b = F[i + 5], d = F[i + 6], e = F[i + 7]
+    if (U[i + 26] & 255) this.shade(c, i, x, y, w, h, a, b, d, e)
+    if (U[i + 8]) {
+      c.fillStyle = this.ink(c, i + 8, x, y, w, h)
+      if (a || b || d || e) { c.beginPath(); this.round(c, x, y, w, h, a, b, d, e); c.fill() } else c.fillRect(x, y, w, h)
+    }
+    if (U[i + 13]) {
+      const t = F[i + 18], r = F[i + 19], o = F[i + 20], l = F[i + 21]
+      c.fillStyle = this.ink(c, i + 13, x, y, w, h)
+      if (!a && !b && !d && !e) {
+        if (t) c.fillRect(x, y, w, t)
+        if (o) c.fillRect(x, y + h - o, w, o)
+        if (l) c.fillRect(x, y + t, l, h - t - o)
+        if (r) c.fillRect(x + w - r, y + t, r, h - t - o)
+        return
+      }
+      // The space between two boxes, of which the inner one has the corners that are left.
+      const q = (p, s, v) => ({ x: Math.max(p - s, 0), y: Math.max(p - v, 0) })
+      c.beginPath(); this.round(c, x, y, w, h, a, b, d, e)
+      const iw = w - l - r, ih = h - t - o
+      if (iw > 0 && ih > 0) c.roundRect(x + l, y + t, iw, ih, [q(a, l, t), q(b, r, t), q(d, r, o), q(e, l, o)])
+      c.fill('evenodd')
+    }
+  }
+  shade(c, i, x, y, w, h, a, b, d, e) {
+    const F = this.F, dx = F[i + 22], dy = F[i + 23], blur = F[i + 24], more = F[i + 25], s = this.scale, ink = css(this.U[i + 26])
+    c.save()
+    // A shadow is only around its box, never under it.
+    const far = blur * 2 + Math.abs(more) + Math.abs(dx) + Math.abs(dy) + 4
+    c.beginPath(); c.rect(x - far, y - far, w + far * 2, h + far * 2); this.round(c, x, y, w, h, a, b, d, e); c.clip('evenodd')
+    const grow = r => r > 0 ? Math.max(r + (more < 0 ? more : more * (r < more ? 1 + (r / more - 1) ** 3 : 1)), 0) : 0
+    const put = by => { c.beginPath(); this.round(c, x - more + by, y - more, Math.max(w + more * 2, 0), Math.max(h + more * 2, 0), grow(a), grow(b), grow(d), grow(e)); c.fill() }
+    if (blur > 0) {
+      // Painted off the canvas, so that only its shadow is on it. Shadows go by pixels, whatever the scale.
+      const off = this.w + w + far * 4, t = c.getTransform(), k = Math.hypot(t.a, t.b)
+      c.shadowColor = ink; c.shadowBlur = blur * k; c.shadowOffsetX = (off + dx) * k; c.shadowOffsetY = dy * k
+      c.fillStyle = '#000'
+      put(-off)
+    } else { c.translate(dx, dy); c.fillStyle = ink; put(0) }
+    c.restore()
+  }
+  pen(c, at, b) {
+    const U = this.U, F = this.F
+    if (U[at]) { c.fillStyle = this.span(c, at, b); c.fill(this.now) }
+    const w = F[at + 10]
+    if (U[at + 5] && w > 0) {
+      c.lineWidth = w; c.lineCap = ['round', 'butt', 'square'][U[at + 11]]
+      const on = F[at + 12]
+      if (on > 0) c.setLineDash([on, F[at + 13] || on])
+      c.strokeStyle = this.span(c, at + 5, b); c.stroke(this.now)
+      if (on > 0) c.setLineDash([])
+    }
+  }
+  // A gradient goes over the box of a path, which a browser does not tell. An SVG path knows it.
+  extent(d) {
+    this.probe ??= document.body.appendChild(Object.assign(document.createElementNS('http://www.w3.org/2000/svg', 'svg'), {})).appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path'))
+    this.probe.parentNode.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden'
+    this.probe.setAttribute('d', d)
+    const b = this.probe.getBBox()
+    return [b.x, b.y, b.width, b.height]
+  }
+  shape(c, i, said) {
+    const U = this.U, F = this.F, code = U[i + 1], a = F[i + 2], b = F[i + 3], d = F[i + 4], e = F[i + 5], f = F[i + 6]
+    c.globalAlpha = F[i + 22]
+    let box
+    if (code === 0) { const text = said[U[i + 7]]; this.now = this.path(text); box = U[i + 8] > 1 || U[i + 13] > 1 ? this.extent(text) : null }
+    else {
+      const p = this.now = new Path2D()
+      if (code === 1) { const r = Math.max(d, 0); p.arc(a, b, r, 0, 7); p.closePath(); box = [a - r, b - r, r * 2, r * 2] }
+      else if (code === 2) { const w = Math.max(d, 0), h = Math.max(e, 0), r = Math.min(f, w / 2, h / 2); if (r > 0) p.roundRect(a, b, w, h, r); else p.rect(a, b, w, h); box = [a, b, w, h] }
+      else if (code === 3) { p.moveTo(a, b); p.lineTo(d, e); box = [Math.min(a, d), Math.min(b, e), Math.abs(d - a), Math.abs(e - b)] }
+      else { const r = Math.max(d, 0), q = Math.PI / 180; p.arc(a, b, r, e * q, f * q, f < e); box = U[i + 8] > 1 || U[i + 13] > 1 ? this.extent(arcPath(a, b, r, e, f)) : null }
+    }
+    this.pen(c, i + 8, box)
+    c.globalAlpha = 1
+  }
+  poly(c, i) {
+    const n = this.U[i + 1], F = this.F, p = this.now = new Path2D()
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+    for (let q = i + 18; q < i + 18 + n; q += 2) {
+      const x = F[q], y = F[q + 1]
+      if (q === i + 18) p.moveTo(x, y); else p.lineTo(x, y)
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y
+    }
+    if (this.U[i + 2]) p.closePath()
+    c.globalAlpha = F[i + 17]
+    this.pen(c, i + 3, [x0, y0, x1 - x0, y1 - y0])
+    c.globalAlpha = 1
+  }
+  picture(c, i, said) {
+    const F = this.F, img = this.image(said[this.U[i + 1]]), x = F[i + 2], y = F[i + 3], w = F[i + 4], h = F[i + 5], fit = this.U[i + 10]
+    if (!img.ready || !w || !h) return
+    c.save()
+    c.beginPath(); this.round(c, x, y, w, h, F[i + 6], F[i + 7], F[i + 8], F[i + 9]); c.clip()
+    c.imageSmoothingQuality = 'high'
+    const nw = img.naturalWidth || w, nh = img.naturalHeight || h
+    if (fit === 2) c.drawImage(img, x, y, w, h)
+    else { const by = fit === 1 ? Math.min(w / nw, h / nh) : Math.max(w / nw, h / nh); c.drawImage(img, x + (w - nw * by) / 2, y + (h - nh * by) / 2, nw * by, nh * by) }
+    c.restore()
+  }
+  // Blurs what was painted so far behind a box.
+  frost(c, i) {
+    const F = this.F, t = c.getTransform(), k = Math.hypot(t.a, t.b), x = F[i + 1] * k + t.e, y = F[i + 2] * k + t.f, w = F[i + 3] * k, h = F[i + 4] * k, blur = F[i + 9] * k
+    const from = c.canvas, x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y)), x1 = Math.min(from.width, Math.ceil(x + w)), y1 = Math.min(from.height, Math.ceil(y + h))
+    if (x1 <= x0 || y1 <= y0) return
+    // A smaller copy blurs as well and costs little. What is beyond the edge is the edge again.
+    const less = Math.max(1, Math.min(8, blur / 4)), far = Math.ceil(blur * 2), a = this.layer(), g = a.getContext('2d')
+    const sw = x1 - x0, sh = y1 - y0, dw = Math.ceil(sw / less), dh = Math.ceil(sh / less), pad = Math.ceil(far / less)
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.imageSmoothingQuality = 'high'
+    g.save(); g.beginPath(); g.rect(0, 0, dw + pad * 2, dh + pad * 2); g.clip()
+    g.clearRect(0, 0, dw + pad * 2, dh + pad * 2)
+    for (const [mx, my] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0], [0, 0]]) {
+      g.save(); g.translate(pad + (mx > 0 ? dw * 2 : 0), pad + (my > 0 ? dh * 2 : 0)); g.scale(mx ? -1 : 1, my ? -1 : 1); g.drawImage(from, x0, y0, sw, sh, 0, 0, dw, dh); g.restore()
+    }
+    g.restore()
+    c.save()
+    c.beginPath(); this.round(c, F[i + 1], F[i + 2], F[i + 3], F[i + 4], F[i + 5], F[i + 6], F[i + 7], F[i + 8]); c.clip()
+    c.setTransform(1, 0, 0, 1, 0, 0)
+    c.globalAlpha = F[i + 10]; c.imageSmoothingQuality = 'high'
+    if ('filter' in c) { c.filter = `blur(${blur}px)`; c.drawImage(a, 0, 0, dw + pad * 2, dh + pad * 2, x0 - pad * less, y0 - pad * less, (dw + pad * 2) * less, (dh + pad * 2) * less); c.filter = 'none' }
+    else {
+      // Safari has no filters on a canvas: halve it a few times and stretch it again.
+      const b = this.layer(), q = b.getContext('2d'); q.setTransform(1, 0, 0, 1, 0, 0); q.imageSmoothingQuality = 'high'
+      let [fw, fh] = [dw + pad * 2, dh + pad * 2]
+      for (let r = 0; r < 2; r++) { const [nw, nh] = [Math.max(1, fw >> 1), Math.max(1, fh >> 1)]; q.clearRect(0, 0, nw, nh); q.drawImage(a, 0, 0, fw, fh, 0, 0, nw, nh); g.clearRect(0, 0, nw, nh); g.drawImage(b, 0, 0, nw, nh, 0, 0, nw, nh); [fw, fh] = [nw, nh] }
+      c.drawImage(a, 0, 0, fw, fh, x0 - pad * less, y0 - pad * less, (dw + pad * 2) * less, (dh + pad * 2) * less)
+      this.spare.push(b)
+    }
+    c.restore()
+    this.spare.push(a)
+  }
+
+  icon(c, i, said) {
+    const F = this.F, name = said[this.U[i + 1]], x = F[i + 2], y = F[i + 3], size = F[i + 4], by = size / 24
+    const d = this.icons.get(name) ?? 'M4 4h16v16h-16Z'
+    c.save()
+    c.translate(x, y); c.scale(by, by)
+    if (F[i + 11]) { c.translate(12, 12); c.rotate(F[i + 11] * Math.PI / 180); c.translate(-12, -12) }
+    c.strokeStyle = this.ink(c, i + 6, 0, 0, 24, 24)
+    c.lineWidth = F[i + 5]; c.lineCap = 'round'
+    c.stroke(this.path(d))
+    c.restore()
+  }
+}
+const arcPath = (cx, cy, r, a, b) => {
+  const at = d => `${cx + r * Math.cos(d * Math.PI / 180)} ${cy + r * Math.sin(d * Math.PI / 180)}`, n = Math.max(1, Math.ceil(Math.abs(b - a) / 90))
+  let out = 'M' + at(a)
+  for (let i = 1; i <= n; i++) out += `A${r} ${r} 0 0 ${b > a ? 1 : 0} ${at(a + (b - a) * i / n)}`
+  return out
+}
+
+// The core in WebAssembly.
+export class Core {
+  static async open(bytes) {
+    const { instance: { exports: e } } = await (bytes instanceof Response ? WebAssembly.instantiateStreaming(bytes, {}) : WebAssembly.instantiate(bytes, {}))
+    e.__wasm_call_ctors?.()
+    return new Core(e)
+  }
+  constructor(e) { this.e = e; this.h = e.open_sheet(); this.room = 0; this.take(1 << 16); this.said = []; this.epoch = 0; this.head = e.blood_alloc(16, 16) >>> 0 }
+  // Room for what goes in and out. It only grows.
+  take(n) { if (n <= this.room) return; if (this.room) this.e.blood_free(this.ptr, this.room); this.room = Math.max(n, this.room * 2); this.ptr = this.e.blood_alloc(this.room, 16) >>> 0; if (!this.ptr) throw Error('no memory') }
+  put(text) { this.take(text.length * 3 + 1); const { written } = utf8.encodeInto(text, new Uint8Array(this.e.memory.buffer, this.ptr, this.room)); return written }
+  get(n, read) { if (!n) return ''; this.take(n); read(this.ptr, this.room); return plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, n)) }
+  show(json) { const n = this.put(json); this.e.show_sheet(this.h, this.ptr, n) }
+  size(w, h, scale, safe = [0, 0, 0, 0], still = false) { this.e.size_sheet(this.h, w, h, scale, ...safe, still ? 1 : 0) }
+  // Lays out, and lets `measure(face, word)` say how wide a word is that no font of the page has.
+  prepare(measure) {
+    for (let i = 0; i < 4; i++) {
+      const n = this.e.prepare_sheet(this.h) >>> 0
+      if (!n) return
+      const words = this.get(n, (p, room) => this.e.read_sheet_out(this.h, p, room)).split('\n').slice(0, -1)
+      const wide = Float32Array.from(words, w => { const at = w.indexOf(' '); return measure(+w.slice(0, at), w.slice(at + 1)) })
+      this.take(wide.byteLength)
+      new Float32Array(this.e.memory.buffer, this.ptr, wide.length).set(wide)
+      this.e.learn_sheet(this.h, this.ptr, wide.length)
+    }
+  }
+  // Makes the picture and leaves it in `U`, `F`, `n` and `said`. When to come back.
+  paint(now) {
+    const wake = this.e.paint_sheet(this.h, now)
+    this.count()
+    this.take(this.n * 4)
+    this.e.read_sheet_ops(this.h, this.ptr, this.n)
+    const m = this.e.memory.buffer
+    if (this.U?.buffer !== m || this.U.byteOffset !== this.ptr || this.U.length < this.n) { this.U = new Uint32Array(m, this.ptr, this.room >> 2); this.F = new Float32Array(m, this.ptr, this.room >> 2) }
+    return wake
+  }
+  count() {
+    this.e.count_sheet(this.h, this.head, 4)
+    let [n, said, epoch, says] = new Uint32Array(this.e.memory.buffer, this.head, 4)
+    this.n = n; this.waits = says
+    if (epoch !== this.epoch) { this.said.length = 0; this.epoch = epoch }
+    for (let i = this.said.length; i < said; i++) {
+      let long = this.e.read_sheet_said(this.h, i, this.ptr, this.room) >>> 0
+      if (long > this.room) { this.take(long); long = this.e.read_sheet_said(this.h, i, this.ptr, this.room) >>> 0 }
+      this.said.push(plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, long)))
+    }
+  }
+  tell(what) { return this.get(this.e.tell_sheet(this.h, what) >>> 0, (p, room) => this.e.read_sheet_out(this.h, p, room)) }
+  says() {
+    this.e.count_sheet(this.h, this.head, 4)
+    const n = new Uint32Array(this.e.memory.buffer, this.head, 4)[3]
+    return n ? this.get(n, (p, room) => this.e.read_sheet_says(this.h, p, room)).trim().split('\n').map(l => JSON.parse(l)) : []
+  }
+}
+
+export { Fonts }

@@ -10,6 +10,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -152,6 +153,15 @@ public final class VampiActivity extends NativeActivity {
     void ready() {
         ready = true;
         root.post(this::offer);
+    }
+
+    /** The font of a face, which scripts/build-android.sh puts in the app by its number, or none. */
+    Typeface typeface(int face) {
+        try {
+            return Typeface.createFromAsset(getAssets(), "fonts/" + face + ".ttf");
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     void open(byte[] url) {

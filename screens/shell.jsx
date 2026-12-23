@@ -36,7 +36,7 @@ export const samples = {
     { id: 'c6', title: 'Compare the two pricing pages', agent: 'antigravity', status: 'idle', at_ms: T - 3 * DAY },
     { id: 'c7', title: 'Reading list with notes', agent: 'claude', status: 'idle', at_ms: T - 12 * DAY },
   ],
-  asks: [{ id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', title: 'Send a message to #launch in Slack', service: 'Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'no', name: 'Do not allow' }], at_ms: T - 6 * MIN }],
+  asks: [{ id: 'a1', chat: 'c2', kind: 'allow', status: 'pending', title: 'Send a message to #launch in Slack', service: 'Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'no', name: 'Do not allow' }], at_ms: T - 6 * MIN }],
   agents: [{ id: 'claude', name: 'Claude Code', status: 'ready', account: 'in' }, { id: 'codex', name: 'Codex', status: 'ready', account: 'in' }, { id: 'antigravity', name: 'Antigravity', status: 'ready', account: 'in' }],
 }
 
