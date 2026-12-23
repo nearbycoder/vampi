@@ -79,7 +79,7 @@ export function Dialog({ open = true, title, children, onClose, actions, w = 420
   if (!open) return null
   return (
     <Layer dim place={screen.narrow ? 'bottom' : 'center'} onClose={onClose}>
-      <Col w={screen.narrow ? screen.width : w} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" enter="rise"
+      <Col w={screen.narrow ? screen.width : w} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" frost={28} enter="rise"
         radius={screen.narrow ? [18, 18, 0, 0] : 'card'}>
         {title && (
           <Row w="fill" gap={8}>
@@ -99,7 +99,7 @@ export function Sheet({ open = true, title, children, onClose, side = 'right', w
   return (
     <Layer dim place={screen.narrow ? 'bottom' : side} onClose={onClose}>
       <Scroll w={screen.narrow ? screen.width : w} h={screen.narrow ? undefined : 'fill'} maxH={screen.narrow ? screen.height * 0.85 : undefined}
-        gap={16} pad={22} bg="surface" shadow="pop" enter="slide" radius={screen.narrow ? [18, 18, 0, 0] : 0}>
+        gap={16} pad={22} bg="surface" shadow="pop" frost={28} enter="slide" radius={screen.narrow ? [18, 18, 0, 0] : 0}>
         <Row w="fill" gap={8}>
           <Text size="lg" weight={600} grow>{title}</Text>
           <Button kind="quiet" size="sm" icon="close" label="Close" onPress={onClose} />
@@ -107,5 +107,18 @@ export function Sheet({ open = true, title, children, onClose, side = 'right', w
         {children}
       </Scroll>
     </Layer>
+  )
+}
+
+// Many things of one size in as many columns as fit, of which only those in sight are drawn. `count` things, `item(i, w)` draws one.
+export function Tiles({ count, item, w, minW = 240, itemH, gap = 20, rowGap = gap, pad = 0, h = 'fill' }) {
+  const wide = w - pad * 2, cols = Math.max(1, Math.floor((wide + gap) / (minW + gap))), each = Math.floor((wide - gap * (cols - 1)) / cols)
+  const high = typeof itemH === 'function' ? itemH(each) : itemH
+  return (
+    <List w={w} h={h} items={Math.ceil(count / cols)} itemH={high + rowGap} item={row => (
+      <Row w="fill" h={high + rowGap} gap={gap} pad={[pad, 0]} align="start">
+        {Array.from({ length: Math.min(cols, count - row * cols) }, (_, i) => <Col key={i} w={each}>{item(row * cols + i, each)}</Col>)}
+      </Row>
+    )} />
   )
 }

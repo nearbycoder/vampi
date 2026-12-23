@@ -12,7 +12,7 @@ const PRIMS = new Map(Object.entries({
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
   Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
-  Space: 'w h', Outlet: 'w h', Trusted: 'do kind w label size icon',
+  Space: 'w h', Outlet: 'w h page params radius border borderW shadow label', Preview: 'page w h view style radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
 const INK = 'fill stroke strokeW cap dash opacity motion onPress'
 const SHAPES = new Map(Object.entries({
@@ -20,13 +20,13 @@ const SHAPES = new Map(Object.entries({
   Poly: INK + ' points closed', Label: 'x y size weight font color anchor base opacity italic track',
 }).map(([k, v]) => [k, set(v)]))
 const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
-const own = '$own'
-function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {} }) {
+const WORDS = set('Text Entry Markdown'), own = '$own'
+function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2 }) {
   const size = { width: 1200, height: 800, ...given }
   let clock = now, acts = [], uid = 0
   const screen = { width: size.width, height: size.height, narrow: size.width < 720 }
   const slots = new Map(), kept = new Map(), effects = new Map(), timers = new Map(), keys = [], sizes = new Map()
-  const db = {}; for (const [k, l] of Object.entries(records)) db[k] = l.map(r => ({ ...r }))
+  let db = {}; for (const [k, l] of Object.entries(records)) db[k] = l.map(r => ({ ...r }))
   const modules = new Map()
   let frame = null // the component being drawn: { path, scope, n }
   let handlers = []
@@ -38,9 +38,26 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const need = () => { if (!frame) throw Error('A hook runs only while a component is drawn'); return frame }
   const mine = kind => kind.startsWith('./') ? `${need().home}/${kind.slice(2)}` : kind
   const rowsOf = kind => db[kind] ??= []
+  // Rows are never changed in place, so what a question gave stays right until its kind changes.
+  const versions = new Map(), asked = new Map(), bump = kind => versions.set(kind, (versions.get(kind) ?? 0) + 1)
+  const holds = (r, words) => { const all = [r.title, r.name, r.about, r.words, r.text].filter(Boolean).join(' ').toLowerCase(); return words.every(w => all.includes(w)) }
+  const answer = (kind, q) => {
+    const key = `${kind} ${JSON.stringify(q)}`, l = rowsOf(kind), had = asked.get(key)
+    if (had && had.from === l && had.n === l.length && had.version === versions.get(kind)) return had.rows
+    let rows = l; const words = (q.find ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+    if (words.length) rows = rows.filter(r => holds(r, words))
+    if (q.where) rows = rows.filter(r => same(r, q.where))
+    if (q.sort) rows = table(kind)([...rows]).by(q.sort)
+    if (q.limit !== undefined) rows = q.limit < 0 ? rows.slice(q.limit) : rows.slice(0, q.limit)
+    if (asked.size > 200) asked.clear()
+    asked.set(key, { from: l, n: l.length, version: versions.get(kind), rows })
+    return rows
+  }
+  // A long list is made once and handed out as it is, so a draw does not copy it. It cannot be sorted in place.
+  const longs = new WeakMap(), long = (kind, rows) => { let l = longs.get(rows); if (!l) longs.set(rows, l = Object.freeze(table(kind)([...rows]))); return l }
   const same = (r, w) => Object.entries(w).every(([k, v]) => v === undefined ? true : Array.isArray(v) ? v.includes(r[k]) : r[k] === v)
   const table = kind => {
-    const change = (what, id, fields) => { acts.push({ [what]: `${kind}/${id}`, fields }); state.dirty = true }
+    const change = (what, id, fields) => { bump(kind); acts.push({ [what]: `${kind}/${id}`, fields }); state.dirty = true }
     const api = l => {
       const add = (n, f) => Object.defineProperty(l, n, { value: f, enumerable: false })
       add('where', w => api(l.filter(r => same(r, w))))
@@ -63,7 +80,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     useInterval: hook((name, f, ms) => { if (ms != null && ms !== false) timers.set(slot(name), { f, ms: Math.max(16, ms) }) }),
     useNow: hook((name, ms = 1000) => { timers.set(slot(name), { f: () => { state.dirty = true }, ms: Math.max(16, ms) }); return clock }),
     useKey: hook((_, key, f) => { need(); for (const k of [key].flat()) keys.push([k, f]) }),
-    useRecords: hook((_, kind, q = {}) => { kind = mine(kind); let l = table(kind)(rowsOf(kind).map(r => ({ ...r }))); if (q.where) l = l.where(q.where); if (q.sort) l = l.by(q.sort); if (q.limit !== undefined) l = table(kind)(q.limit < 0 ? l.slice(q.limit) : l.slice(0, q.limit)); return l }),
+    useRecords: hook((_, kind, q = {}) => { kind = mine(kind); const rows = answer(kind, q); return rows.length > 1000 ? long(kind, rows) : table(kind)([...rows]) }),
     useRecord: hook((_, kind, id) => { kind = mine(kind); const r = rowsOf(kind).find(r => r.id === id); return r && { ...r } }),
     useStyle: hook(() => need().scope.style),
     useScreen: hook(() => screen),
@@ -92,9 +109,12 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     run(mod, mod.exports, name => load(name).exports)
     m.exports = mod.exports
     for (const f of Object.values(m.exports)) if (typeof f === 'function') home.set(f, path)
+    // A style replaces a part of the screens by its name, as it does with the kit's.
+    if (path.startsWith('screens/')) for (const [n, f] of Object.entries(m.exports)) if (typeof f === 'function') part.set(f, n === 'default' ? f.name : n)
     return m
   }
-  const home = new Map()
+  const home = new Map(), part = new Map()
+  const instead = (f, scope) => { const n = part.get(f), g = n && scope.parts[n]; return g && g !== f ? { f: g, scope: { ...scope, parts: { ...scope.parts, [n]: undefined } } } : { f, scope } }
   // `kits` says which parts each file of the kit has: { 'kit/show': ['Badge', …] }.
   const kit = {}
   for (const n of Object.values(kits).flat()) if (!(n in box)) box[n] = KIT(n)
@@ -171,7 +191,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (type === 'fragment') return inside(kids, path, scope, 0, h, up)
     if (type === undefined || type === null) throw Error(`${path}: this component does not exist`)
     if (typeof type === 'string') throw Error(`${path}: <${type}> is an HTML tag; use the components of the guide`)
-    if (typeof type === 'function') return component(type, kids.length ? { ...props, children: kids.length === 1 ? kids[0] : kids } : props, path, scope, homeOf(type, h))
+    if (typeof type === 'function') { const use = instead(type, scope); return component(use.f, kids.length ? { ...props, children: kids.length === 1 ? kids[0] : kids } : props, path, use.scope, homeOf(type, h)) }
     if (type.token) {
       const f = scope.parts[type.token] ?? kit[type.token]; if (!f) throw Error(`${path}: there is no <${type.token}>`)
       return component(f, kids.length ? { ...props, children: kids.length === 1 ? kids[0] : kids } : props, `${path}`, scope, h)
@@ -181,22 +201,26 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const known = (type.prim ? PRIMS : SHAPES).get(name)
     for (const k of Object.keys(props)) if (!known.has(k) && k !== 'key' && k !== 'children') throw Error(`${where} has no property "${k}"`)
     const n = { t: name.toLowerCase(), k: path, ...lookOf(props, st, where) }
+    // Words inside a page or preview with its own style cannot rely on what the whole screen is set in.
+    if (st !== root.style && up !== 'text' && WORDS.has(name)) { n.font ??= st.fonts.body; n.size ??= st.sizes.md }
     for (const e of EVENTS) if (props[e] !== undefined && props[e] !== null && props[e] !== false) { if (typeof props[e] !== 'function') throw Error(`${where}: ${e} takes a function`); (n.on ??= {})[e.slice(2).toLowerCase()] = handlers.push(props[e]) - 1 }
     if (name === 'Text') { const bits = inside(kids, path, scope, 0, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.map(b => b.bare ? { text: b.text } : b); return [n] }
+    if (name === 'Outlet') return [outletNode(n, props, path)]
+    if (name === 'Preview') return [previewNode(n, props, path, kids, scope, h)]
+    if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'], off: ['muted/15', 'muted'] }[n.off ? 'off' : n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return [n] }
     if (name === 'Label' || name === 'Markdown' || name === 'Code') {
       if (kids.length) n.text = inside(kids, path, scope, 0, h, 'text').map(b => { if (!b.bare) throw Error(`${where} holds words only`); return b.text }).join('')
       return [n]
     }
-    if (name === 'Outlet') { return outlet ? component(outlet.f, {}, `${path}/page`, outlet.scope, outlet.home) : [n] }
     if (name === 'List') {
-      const items = props.items ?? [], high = props.itemH ?? 44, view = 60, from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
+      const items = typeof props.items === 'number' ? { length: props.items, slice: (a, b) => Array.from({ length: Math.max(0, Math.min(b, props.items) - a) }, (_, i) => a + i) } : props.items ?? [], high = props.itemH ?? 44, view = Math.min(60, Math.ceil((sizes.get(path)?.h ?? (typeof props.h === 'number' ? props.h : screen.height)) / high) + 4), from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
       delete n.items; delete n.item; n.count = items.length; n.from = from; n.itemH = high
       n.kids = items.slice(from, from + view).flatMap((x, i) => inside([props.item(x, from + i)], `${path}/${x?.id ?? from + i}`, scope, 0, h))
       return [n]
     }
     if (name === 'Draw') {
-      const sz = sizes.get(path) ?? { w: typeof props.w === 'number' ? props.w : 320, h: typeof props.h === 'number' ? props.h : 160 }
-      const f = kids.length === 1 && typeof kids[0] === 'function' ? kids[0] : null; if (f) n.sized = true
+      const real = sizes.get(path), sz = real ? { w: real.w / (still?.s ?? 1), h: real.h / (still?.s ?? 1) } : { w: typeof props.w === 'number' ? props.w : 320, h: typeof props.h === 'number' ? props.h : 160 }
+      const f = kids.length === 1 && typeof kids[0] === 'function' ? kids[0] : null; if (f) { n.sized = true; still?.sized.push([path, real?.w, real?.h]) } if (still) n.was = [sz.w, sz.h]
       n.kids = inside(f ? [f(sz)] : kids, path, scope, 0, h).filter(k => { if (k.bare) throw Error('<Draw> holds shapes; put words in <Label>'); return true })
       return [n]
     }
@@ -206,22 +230,83 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     return [n]
   }
   let outlet = null
+
+  // ---- pages inside other things
+  // What a page sees as `screen` is the room it has, not the window.
+  const inRoom = (w, h, f) => { const was = { ...screen }; Object.assign(screen, { width: w, height: h, narrow: w < 720 }); try { return f() } finally { Object.assign(screen, was) } }
+  const inPage = (page, params, f) => { const was = [appApi.page, appApi.params]; appApi.page = page; appApi.params = params; try { return f() } finally { [appApi.page, appApi.params] = was } }
+  const pageOf = (path, over) => { const m = load(path), f = m.exports.default, meta = m.exports.page ?? {}, use = instead(f, scopeOf(over, meta.style)); return { ...use, home: homeOf(f, path), page: { id: path, title: meta.title ?? '' }, samples: m.exports.samples } }
+  const outletNode = (n, props, path) => {
+    const o = props.page ? pageOf(props.page, root) : outlet
+    if (!o) return n
+    const num = (v, or) => typeof v === 'number' ? v : or, st = o.scope.style
+    const draw = () => component(o.f, {}, `${path}/${o.page.id}`, o.scope, o.home)
+    n.kids = inRoom(num(props.w, screen.width), num(props.h, screen.height), () => props.page ? inPage(o.page, props.params ?? {}, draw) : draw()).map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b)
+    return { w: 'fill', h: 'fill', ...n, t: 'scroll', params: undefined, page: o.page.id, clip: true, bg: inkOf('bg', st, 'page'), color: inkOf('text', st, 'page') }
+  }
+  // A picture of a page made of its own code: drawn as if it had `view` points, then made small. Nothing in it
+  // answers, runs or sends. An app of the library shows its samples and a page of the person what is in it.
+  const stills = new Map()
+  const LONG = set('w h minW maxW minH maxH gap pad radius borderW x y size track itemH frost')
+  const smaller = (n, s) => {
+    if (n.t === 'layer') return null
+    const o = {}, num = v => typeof v === 'number' ? v * s : Array.isArray(v) ? v.map(num) : v
+    for (const [k, v] of Object.entries(n)) if (!['on', 'kids', 'hover', 'press', 'runs', 'enter', 'motion', 'focus'].includes(k)) o[k] = LONG.has(k) ? num(v) : v
+    if (n.t === 'icon') o.size ??= 18 * s
+    if (n.t === 'code') o.size ??= 13 * s
+    if (n.shadow) o.shadow = { ...n.shadow, x: n.shadow.x * s, y: n.shadow.y * s, blur: n.shadow.blur * s }
+    if (n.border && n.borderW === undefined) o.borderW = s
+    if (n.t === 'draw') { o.view = n.view ?? n.was; delete o.was; o.kids = n.kids; return o }
+    if (n.runs) o.runs = n.runs.map(r => ({ ...r, on: undefined, size: num(r.size), track: num(r.track) }))
+    if (n.kids) o.kids = n.kids.map(k => smaller(k, s)).filter(Boolean)
+    return o
+  }
+  let made = 0, still = null
+  const previewNode = (n, props, path, kids, scope, h) => {
+    const view = props.view ?? [1200, 800], w = props.w, high = props.h ?? Math.round(w * view[1] / view[0]), s = w / view[0], id = props.page
+    const mineToo = id.startsWith('pages/'), key = `${id} ${w} ${view} ${typeof props.style === 'object' ? JSON.stringify(props.style) : props.style ?? style}`
+    const had = stills.get(key), fresh = had && !mineToo && had.sized.every(([k, a, b]) => { const z = sizes.get(k); return !z || z.w === a && z.h === b })
+    let pic = fresh ? had : null
+    if (!pic && !still && made < previews) {
+      made++
+      const was = { db, handlers, effects: new Map(effects), timers: new Map(timers), keys: [...keys] }
+      try {
+        const o = pageOf(id, props.style ? scopeOf(scopes.base, props.style) : root)
+        still = { s, sized: [] }
+        if (!mineToo) { db = {}; asked.clear(); seed(o.samples, o.home) }
+        const kids = inRoom(view[0], view[1], () => inPage(o.page, {}, () => component(o.f, {}, `still:${key}`, o.scope, o.home)))
+        const text = o.scope.style.fonts.body, size = o.scope.style.sizes.md
+        const fill = b => { if (['text', 'entry', 'markdown'].includes(b.t)) { b.font ??= text; b.size ??= size } b.kids?.forEach(fill); return b }
+        pic = { kids: kids.filter(b => !b.bare).map(b => smaller(fill(b), s)).filter(Boolean), sized: still.sized, bg: inkOf('bg', o.scope.style, 'page'), color: inkOf('text', o.scope.style, 'page') }
+        if (stills.size > 300) stills.delete(stills.keys().next().value)
+        stills.set(key, pic)
+      } catch (e) { pic = { failed: e.message }; stills.set(key, { ...pic, sized: [] }) }
+      finally { still = null; if (!mineToo) { db = was.db; asked.clear() } handlers = was.handlers; effects.clear(); timers.clear(); for (const [k, v] of was.effects) effects.set(k, v); for (const [k, v] of was.timers) timers.set(k, v); keys.length = 0; keys.push(...was.keys) }
+    }
+    pic ??= had
+    if (!pic && !still) timers.set('stills', { f: () => { state.dirty = true }, ms: 16 })
+    const box = { t: 'col', k: path, w, h: high, clip: true, still: id }
+    for (const k of ['x', 'y', 'radius', 'border', 'borderW', 'label']) if (n[k] !== undefined) box[k] = n[k]
+    if (pic && !pic.failed) return { ...box, bg: pic.bg, color: pic.color, kids: pic.kids }
+    return { ...box, kids: inside(kids, path, scope, 0, h).filter(b => !b.bare) }
+  }
+  const seed = (samples, h) => { for (const [k, l] of Object.entries(samples ?? {})) { const kind = k.startsWith('./') ? `${h}/${k.slice(2)}` : k; if (!rowsOf(kind).length) { db[kind] = l.map((r, i) => ({ id: String(r.id ?? `s${i + 1}`), ...r })); bump(kind) } } }
   const engine = {
-    names: box, db, slots, saved, acts, sizes, page: null, meta: null,
+    names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
-    begin(s = style) { style = s; modules.clear(); home.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
-    forget(paths) { for (const p of paths) modules.delete(p) },
+    begin(s = style) { style = s; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
+    forget(paths) { stills.clear(); for (const p of paths) modules.delete(p) },
     draw() {
-      handlers = []; keys.length = 0; effects.clear(); timers.clear(); count = 0; state.dirty = false
+      handlers = []; made = 0; keys.length = 0; effects.clear(); timers.clear(); count = 0; state.dirty = false
       const m = load(page), P = m.exports.default; engine.meta = m.exports.page ?? {}
       if (typeof P !== 'function') throw Error(`${page}: export default a component`)
-      if (m.exports.samples && !engine.seeded) { engine.seeded = true; for (const [k, l] of Object.entries(m.exports.samples)) { const kind = k.startsWith('./') ? `${homeOf(P, page)}/${k.slice(2)}` : k; if (!rowsOf(kind).length) db[kind] = l.map((r, i) => ({ id: String(r.id ?? `s${i + 1}`), ...r })) } }
-      const scope = scopeOf(root, engine.meta.style)
+      if (!engine.seeded) { engine.seeded = true; seed(m.exports.samples, homeOf(P, page)); if (engine.shell) seed(load('screens/shell').exports.samples, 'shell') }
+      const { f: Now, scope } = instead(P, scopeOf(root, engine.meta.style))
       const h0 = homeOf(P, page)
       appApi.page = { id: page, title: engine.meta.title ?? '', ...app.page }
       let tree
-      if (engine.shell) { outlet = { f: P, scope, home: h0 }; const s = root.parts.Shell ?? kit.Shell ?? load('screens/shell').exports.default; tree = component(s, {}, 'shell', root, 'shell') }
-      else tree = component(P, {}, 'page', scope, h0)
+      if (engine.shell) { outlet = { f: Now, scope, home: h0, page: appApi.page }; const s = root.parts.Shell ?? kit.Shell ?? load('screens/shell').exports.default; tree = component(s, {}, 'shell', root, 'shell') }
+      else tree = component(Now, {}, 'page', scope, h0)
       engine.scope = engine.shell ? root : scope
       // Effects run once the screen is there, and draw again when they changed something.
       const ran = engine.ran ??= new Map()

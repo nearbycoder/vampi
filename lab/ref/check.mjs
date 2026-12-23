@@ -22,7 +22,7 @@ export const read = (src, id, kit) => {
     if (/Function/.test(n.type)) { take(n.id); n.params.forEach(take) }
     if (n.type === 'CatchClause') take(n.param)
     if (n.type === 'ImportDeclaration') n.specifiers.forEach(s => own.add(s.local.name))
-    if (n.type === 'Identifier' && !(up?.type === 'MemberExpression' && up.property === n && !up.computed) && !(up?.type === 'Property' && up.key === n && !up.computed && !up.shorthand)) used.push(n)
+    if (n.type === 'Identifier' && !(up?.type === 'ImportSpecifier') && !(up?.type === 'MemberExpression' && up.property === n && !up.computed) && !(up?.type === 'Property' && up.key === n && !up.computed && !up.shorthand)) used.push(n)
     if (n.type === 'MemberExpression' && !n.computed && up?.type === 'CallExpression' && up.callee === n && !METHODS.has(n.property.name) && !['app', 'props'].includes(n.object.name) && !/^on[A-Z]/.test(n.property.name)) used.push({ loc: n.loc, call: n.property.name })
     if (n.type === 'JSXOpeningElement') { const t = n.name.name; if (t) used.push({ loc: n.loc, tag: t })
       const known = PRIMS.get(t); if (known && !own.has(t)) for (const a of n.attributes) if (a.name && !known.has(a.name.name) && a.name.name !== 'key') bad.push(`${at(n)}: <${t}> has no property "${a.name.name}"`)
@@ -63,7 +63,7 @@ const LOOK = () => {
   const behind = el => { let c = [0, 0, 0, 0]; for (let e = el; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.backgroundImage !== 'none' || s.position === 'absolute' || e.previousElementSibling?.tagName === 'svg' || s.display === 'grid' && s.position === 'relative') return null; const b = rgba(s.backgroundColor); if (b[3]) { const a = c[3] + b[3] * (1 - c[3]); c = [0, 1, 2].map(i => (c[i] * c[3] + b[i] * b[3] * (1 - c[3])) / a).concat(a) } if (c[3] > .99) return c } return c[3] ? c : null }
   const slides = el => { for (let e = el.parentElement; e && e.id !== 'v'; e = e.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(e).overflowX)) return true; return false }
   for (const el of document.querySelectorAll('#v div, #v input, #v textarea, #v svg')) {
-    const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue
+    if (el.closest('[data-still]')) continue; const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue
     if ((r.right > W + 1 || r.left < -1) && !slides(el)) say('sticks out of the page', el)
     const words = [...el.childNodes].some(n => n.nodeType === 3 && n.data.trim())
     if (!words) continue
@@ -81,7 +81,8 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
   await p.evaluate(async () => { await document.fonts.ready
     for (const e of document.querySelectorAll('[data-stick]')) e.scrollTop = e.scrollHeight
     // As the client does: what hangs under something opens above it when there is no room, and stays on the screen.
-    for (const e of document.querySelectorAll('[data-under]')) { let r = e.getBoundingClientRect(); const over = e.parentElement.getBoundingClientRect(); if (r.bottom > innerHeight && over.top > innerHeight - over.bottom) e.style.inset = 'auto auto calc(100% + 4px) 0'; r = e.getBoundingClientRect(); const by = r.right > innerWidth - 8 ? innerWidth - 8 - r.right : r.left < 8 ? 8 - r.left : 0; if (by) e.style.left = by + 'px' } })
+    for (const e of document.querySelectorAll('[data-under]')) { let r = e.getBoundingClientRect(); const over = e.parentElement.getBoundingClientRect(); if (r.bottom > innerHeight && over.top > innerHeight - over.bottom) e.style.inset = 'auto auto calc(100% + 4px) 0'; r = e.getBoundingClientRect(); const by = r.right > innerWidth - 8 ? innerWidth - 8 - r.right : r.left < 8 ? 8 - r.left : 0; if (by) e.style.left = by + 'px' }
+    await new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f))) })
 }
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
