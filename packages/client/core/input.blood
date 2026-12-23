@@ -37,7 +37,7 @@ fn Core.hear(mut c: Core) {
 priv fn real_in(v: std.json.Value, name: str) -> f64 { match v.get_view(name) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 } }
 
 /// Whether the screen has to be painted again: call [[Core.frame]] with the next one.
-priv fn Core.after(mut c: Core, changed: bool) -> bool {
+fn Core.after(mut c: Core, changed: bool) -> bool {
     c.hear()
     changed || c.world.stale() || c.desk.links || c.sheet.stale || c.mods || c.todo.len() > 0
 }
@@ -56,6 +56,7 @@ pub enum Point {
 /// something to paint.
 pub fn Core.point(mut c: Core, what: Point, x: f32, y: f32, touch: bool, real: bool, now: f64) -> bool {
     c.at(now)
+    if real && what is .Down | .Up { c.hand_at = now }
     if c.picking && c.over_page(x, y) {
         if what is .Move | .Settle | .Down { return c.point_out(x, y) }
         if what is .Up { c.pick_at(x, y); return true }
@@ -87,6 +88,7 @@ pub fn Core.released(mut c: Core, name: str, now: f64) -> bool {
 pub fn Core.key(mut c: Core, name: str, shift: bool, far: bool, mod: bool, real: bool, now: f64) -> bool {
     c.at(now)
     c.busy_at = now
+    if real { c.hand_at = now }
     if name == "escape" {
         // The way out comes before all else.
         c.escapes = c.escapes.filter({ t => now - t < 900.0 })
@@ -108,7 +110,12 @@ pub fn Core.key(mut c: Core, name: str, shift: bool, far: bool, mod: bool, real:
     if types && !mod && name != "up" && name != "down" && name != "escape" { return false }
     c.timed()
     match c.world.pressed(long) {
-        .Ok(took) => { c.did(); took }
+        .Ok(took) => {
+            c.did()
+            // With no field to paste into it may be a page or a style. A browser tells of a paste by itself.
+            if !took && real && mod && !shift && name == "v" && !types && !c.device.fields { c.desk.out.push(Order.Paste); return true }
+            took
+        }
         .Err(t) => { c.hurt(t); true }
     }
 }
@@ -121,17 +128,18 @@ pub fn Core.edits(mut c: Core, node: i32) { c.sheet.edits(if node < 0 { .None } 
 pub fn Core.typed(mut c: Core, node: u32, text: str, enter: bool, now: f64) -> bool {
     c.at(now)
     c.busy_at = now
+    c.hand_at = now
+    let left = c.cut_pasted(text)
+    if left is .Some(words) { c.sheet.typed(node.to_u64(), words); return c.after(true) }
     if enter { c.sheet.entered(node.to_u64(), text) } else { c.sheet.typed(node.to_u64(), text) }
     c.after(false)
 }
-/// The clipboard, after [[Order.Paste]].
-pub fn Core.pasted(mut c: Core, text: str, now: f64) -> bool { c.at(now); c.sheet.write(text); c.after(true) }
-
 // For shells that draw with the toolkit
 
 /// An event of the toolkit, as [[vampi_client.sheet.Sheet.view]] gives it.
 pub fn Core.hears(mut c: Core, e: ui.InputEvent, touch: bool, now: f64) -> bool {
     c.busy_at = now
+    if !(e.kind is .Move) { c.hand_at = now }
     match e.kind {
         .Down { button: _, clicks: _ } | .Move | .Up { button: _ } => {
             if c.picking && c.over_page(e.x, e.y) { return c.point(if e.kind is .Move { .Move } else if e.kind is .Up { button: _ } { .Up } else { .Down }, e.x, e.y, touch, true, now) }
@@ -153,7 +161,7 @@ pub fn Core.hears(mut c: Core, e: ui.InputEvent, touch: bool, now: f64) -> bool 
     c.after(changed)
 }
 /// A screen reader pressed the node with this key.
-pub fn Core.act_on(mut c: Core, key: u64, now: f64) -> bool { c.at(now); let changed = c.sheet.act_on(key); c.after(changed) }
+pub fn Core.act_on(mut c: Core, key: u64, now: f64) -> bool { c.at(now); c.hand_at = now; let changed = c.sheet.act_on(key); c.after(changed) }
 
 // Selecting
 
