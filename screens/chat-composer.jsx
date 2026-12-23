@@ -1,0 +1,147 @@
+// Where a person writes: what the agent asks, the prompts that wait, the words, what they are about, and who gets them.
+import { Ask, many, samples as programs } from 'screens/run'
+import { ModelPicker, ModelChip, samples as pickers } from 'screens/model-picker'
+import { Elapsed, samples as talks } from 'screens/chat-messages'
+import { samples as lists } from 'screens/chat-list'
+export const page = { title: 'Composer', icon: 'edit', about: 'Where a prompt is written and sent' }
+
+// How many lines the words need, near enough: the field grows with them up to `most`.
+export const linesOf = (text, wide, most = 10) => Math.min(most, text.split('\n').reduce((n, l) => n + 1 + Math.floor(l.length * 7.1 / Math.max(120, wide)), 0))
+
+export function SelectedChip({ children, onDrop }) {
+  const s = useStyle()
+  return (
+    <Row w="hug" h={screen.narrow ? 34 : 26} maxW={280} pad={[0, 6, 0, 8]} gap={6} radius={Math.max(0, s.radius.control - 2)} bg="raised" border="line" borderW={s.line} label={'Let go of ' + children} tip="Let go" hover={{ border: 'muted' }} onPress={onDrop}>
+      <Icon name="target" size={12} color="muted" />
+      <Text size="sm" lines={1}>{children}</Text>
+      <Icon name="close" size={12} color="muted" />
+    </Row>
+  )
+}
+
+export function Selected({ picked, picking }) {
+  return (
+    <Col w="fill" gap={6} pad={[8, 2]}>
+      {picking && (
+        <Row w="fill" gap={8}>
+          <Text size="sm" color="muted" grow>{picked.length ? 'Select more, or say what should change.' : 'Press what you want to change on the page.'}</Text>
+          <Button kind="quiet" size="sm" onPress={() => app.do('pick', { on: false })}>Done</Button>
+        </Row>
+      )}
+      {picked.length > 0 && <Row w="fill" gap={6} wrap>{picked.map(p => <SelectedChip key={p.id} onDrop={() => app.do('unpick', { id: p.id })}>{p.words}</SelectedChip>)}</Row>}
+    </Col>
+  )
+}
+
+export function QueuedRow({ message, first, onNow, onEdit, onDrop }) {
+  const small = { kind: 'quiet', size: 'sm', h: screen.narrow ? 38 : 26, minW: screen.narrow ? 38 : 26 }
+  return (
+    <Row w="fill" minH={screen.narrow ? 44 : 34} pad={[0, 4, 0, 14]} gap={2}>
+      <Text size="sm" lines={1} grow>{message.text}</Text>
+      {first && <Button {...small} icon="arrow-up" label="Stop and send this now" tip="Stop and send this now" onPress={onNow} />}
+      <Button {...small} icon="edit" label="Edit this prompt" tip="Edit" onPress={onEdit} />
+      <Button {...small} icon="close" label="Take this prompt back" tip="Take back" onPress={onDrop} />
+    </Row>
+  )
+}
+
+export function Queue({ list, onNow, onEdit, onDrop }) {
+  const s = useStyle(), [all, setAll] = useState(false), shown = all ? list : list.slice(0, 3)
+  return (
+    <Col w="fill" gap={0} pad={[0, 4]} bg="surface" border="line" borderW={s.line} radius="card">
+      <Row w="fill" h={26} pad={[14, 0]}><Text size="xs" color="muted">{list.length === 1 ? 'Sent when this is done' : list.length + ' prompts, sent one after the other'}</Text></Row>
+      {shown.map((m, i) => <QueuedRow key={m.id} message={m} first={i === 0} onNow={() => onNow(m)} onEdit={() => onEdit(m)} onDrop={() => onDrop(m)} />)}
+      {list.length > 3 && <Row w="fill" h={30} pad={[14, 0]} onPress={() => setAll(!all)}><Text size="xs" color="muted">{all ? 'Show fewer' : many(list.length - 3, 'more prompt')}</Text></Row>}
+    </Col>
+  )
+}
+
+// Said before a limit is reached; when it is, the conversation says so.
+export function LimitNotice({ agent }) {
+  const near = (agent?.limits ?? []).filter(l => l.used >= 80).sort((a, b) => b.used - a.used)[0]
+  if (!near) return null
+  return (
+    <Row w="fill" gap={8} pad={[14, 0]}>
+      <Icon name="activity" size={13} color={near.used >= 100 ? 'bad' : 'warn'} />
+      <Text size="xs" color="muted" grow lines={2}>{agent.name + ': ' + near.used + '% of the ' + near.name.toLowerCase() + ' limit is used' + (near.resets ? '. It resets ' + near.resets + '.' : '.')}</Text>
+    </Row>
+  )
+}
+
+export function SendButton({ busy, stopping, ready, onSend, onStop }) {
+  const h = screen.narrow ? 40 : 30
+  if (busy && !ready) return <Button kind="plain" h={h} minW={h} icon="stop" off={stopping} label="Stop" tip="Stop" onPress={onStop} />
+  return <Button kind="primary" h={h} minW={h} icon="arrow-up" off={!ready} label={busy ? 'Add to the queue' : 'Send'} tip={busy ? 'Add to the queue' : 'Send'} onPress={onSend} />
+}
+
+// `chat` is its record, or nothing for a new one. `use` is who answers. `choosing` says whether the choice of a model is open.
+export function Composer({ chat, use, onUse, onSend, docked, about, choosing, onChoose, focus }) {
+  const s = useStyle(), queue = useRecords('messages', { where: { chat: chat?.id ?? '', status: 'queued' }, sort: 'n' }), asks = useRecords('asks', { where: { chat: chat?.id ?? '', status: 'pending' } })
+  const agent = useRecord('agents', use.agent), chats = useRecords('chats', { where: { id: chat?.id ?? '' } })
+  const [text, setText] = useState('')
+  const [aboutOff, setAboutOff] = useState('')
+  const busy = !!chat && chat.status !== 'idle', picked = app.picked ?? [], picking = !!app.picking, tight = docked || screen.narrow
+  const on = about && about.id !== aboutOff ? about : null, ready = text.trim() !== ''
+  const send = words => { if (!words.trim()) return; onSend(words.trim(), on); setText(''); onChoose(false) }
+  useKey('escape', () => { if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
+  useKey('mod+.', () => { if (busy) chats.put(chat.id, { status: 'stopping' }) })
+  const picker = <ModelPicker use={use} onUse={onUse} running={busy} flat={tight} onClose={() => onChoose(false)} h={screen.narrow ? Math.min(420, screen.height * 0.55) : tight ? 300 : 380} />
+  return (
+    <Row w="fill" justify="center" pad={tight ? [0, 8, 8, 8] : [0, 24, 20, 24]}>
+      <Col grow maxW={760} gap={8}>
+        {asks.length > 0 && <Ask key={asks[0].id} ask={asks[0]} of={asks.length} />}
+        {!asks.length && <LimitNotice agent={agent} />}
+        {queue.length > 0 && <Queue list={queue} onDrop={m => queue.remove(m.id)} onEdit={m => { setText(text.trim() ? text + '\n' + m.text : m.text); queue.remove(m.id) }} onNow={m => { queue.remove(m.id); app.ask(m.text, { chat: chat.id, now: true }) }} />}
+        <Col w="fill" gap={4} pad={6} bg="surface" border="line" borderW={s.line} radius="card">
+          {(picked.length > 0 || picking) && <Selected picked={picked} picking={picking} />}
+          <Row w="fill" pad={[8, 6]}>
+            <Entry grow lines={linesOf(text, docked ? 330 : Math.min(screen.width, 760) - 40)} value={text} onChange={setText} onEnter={v => send(v)} focus={focus && !screen.narrow} label="Message"
+              placeholder={busy ? 'Add to the queue' : picked.length ? 'What should change here?' : chat ? 'Ask for another change' : 'Ask for a change'} />
+          </Row>
+          <Row w="fill" gap={4}>
+            <Stack w="hug">
+              <ModelChip use={use} open={choosing} short={tight} onPress={() => onChoose(!choosing)} />
+              {choosing && (screen.narrow
+                ? <Layer dim place="bottom" onClose={() => onChoose(false)}><Col w={screen.width} bg="surface" radius={[s.radius.card, s.radius.card, 0, 0]} border="line" borderW={s.line} borders="t" clip enter="rise">{picker}</Col></Layer>
+                : <Layer place="under" onClose={() => onChoose(false)}><Col w={docked ? 372 : 600} bg="surface" radius="card" border="line" borderW={s.line} shadow="pop" clip enter="fade">{picker}</Col></Layer>)}
+            </Stack>
+            {on && !picked.length && (
+              <Row h={screen.narrow ? 40 : 28} pad={[6, 0]} gap={6} label={'About ' + on.title + '. Press to leave it out'} tip="Press to leave this page out" onPress={() => setAboutOff(on.id)}>
+                <Icon name="file" size={13} color="muted" /><Text size="sm" color="muted" lines={1}>{on.title}</Text>
+              </Row>
+            )}
+            <Space />
+            {busy && chat.started_ms && !chat.waits && <Row pad={[4, 0]}><Elapsed since={chat.started_ms} size="sm" /></Row>}
+            {about && <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon="target" color={picking ? 'text' : 'muted'} bg={picking ? 'raised' : undefined} label={picking ? 'Stop selecting' : 'Select things on the page'} tip={picking ? 'Stop selecting' : 'Select things on the page'}
+              onPress={() => app.do('pick', { on: !picking })} />}
+            {busy && ready && <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon="stop" label="Stop" tip="Stop" off={chat.status === 'stopping'} onPress={() => chats.put(chat.id, { status: 'stopping' })} />}
+            <SendButton busy={busy} stopping={chat?.status === 'stopping'} ready={ready} onSend={() => send(text)} onStop={() => chats.put(chat.id, { status: 'stopping' })} />
+          </Row>
+        </Col>
+      </Col>
+    </Row>
+  )
+}
+
+export default function ComposerPage() {
+  const chats = useRecords('chats'), chat = chats.get(app.params.chat ?? 'c-live')
+  const [choosing, setChoosing] = useState(false)
+  if (!chat) return <Empty icon="chat" title="This chat is gone" />
+  return (
+    <Col w="fill" h="fill" justify="end">
+      <Composer chat={chat} use={{ agent: chat.agent, model: chat.model, effort: chat.effort }} onUse={u => chats.put(chat.id, u)} onSend={(text, on) => app.ask(text, { chat: chat.id, page: on?.id })}
+        about={{ id: 'board', title: 'Board' }} choosing={choosing} onChoose={setChoosing} />
+    </Col>
+  )
+}
+
+export const samples = {
+  chats: lists.chats, agents: pickers.agents, models: pickers.models, settings: pickers.settings,
+  get messages() { return talks.messages },
+  asks: [
+    ...programs.asks,
+    { id: 'q2', chat: 'c-pick', status: 'pending', kind: 'choose', title: 'How does the group choose its next book?', about: 'It decides what the page opens with.', other: true, options: [
+      { id: 'vote', name: 'By vote', about: 'Everyone gives points to a short list' }, { id: 'turns', name: 'In turns', about: 'One person chooses, and the page says whose turn it is' }, { id: 'list', name: 'They only keep a list' }] },
+    { id: 'q3', chat: 'c-pick', status: 'pending', kind: 'choose', title: 'What should each book show?', many: true, options: [{ id: 'cover', name: 'Cover' }, { id: 'pages', name: 'Number of pages' }, { id: 'notes', name: 'Notes of the evening' }] },
+  ],
+}
