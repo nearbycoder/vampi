@@ -13,7 +13,8 @@ priv const OWN_ASK: str = "vampi:"
 priv fn is_tide(kind: str) -> bool { kind == "feeds" || kind == "crons" }
 
 /// What the server knows about a feed or cron, kept out of the record so nobody can edit it:
-/// `allowed`, `asked`, `state`, `due`, `busy`, `failures`, `why`, `last`, `then_due`, `secret`.
+/// `allowed`, `asked`, `state`, `due`, `busy`, `failures`, `why`, `note`, `last`, `then_due`, `secret`,
+/// and `last_run` and `next_run` in words.
 priv fn tide(kind: str, id: str) -> std.json.Value needs { sql.Db } fails { sql.Error } {
     std.json.Value.parse(crypt.meta("tide:$kind/$id")? ?? "{}") ?? empty()
 }
@@ -154,8 +155,8 @@ priv fn with_status(kind: str, v: std.json.Value) -> std.json.Value needs { sql.
     o.push("why", text(why))
     o.push("note", glamour.at(t, "note"))
     o.push("words", text(veins.when_words(glamour.str_at(v, if kind == "feeds" { "every" } else { "when" }))))
-    o.push("last", glamour.at(t, "last"))
-    o.push("due", glamour.at(t, "due"))
+    o.push("last_run", glamour.at(t, "last_run"))
+    o.push("next_run", glamour.at(t, "next_run"))
     crypt.merge(v, o.finish())
 }
 
@@ -163,6 +164,8 @@ priv fn with_status(kind: str, v: std.json.Value) -> std.json.Value needs { sql.
 priv fn next_due(when: str, zone: time.TimeZone, after_ms: i64) -> Option<i64> {
     veins.next(when, { (secs: i64) -> i32 => zone.offset_at(secs).offset_secs }, after_ms)
 }
+
+priv fn moment(at: i64, zone: time.TimeZone) -> str { veins.moment(at, zone.offset_at(at / 1000).offset_secs) }
 
 /// Starts every feed and cron whose time has come. The server calls this about once a second.
 pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
@@ -184,12 +187,15 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { sql.Db, st
         let due = int_at(t, "due")
         if due > now { continue }
         let o = std.json.object()
-        o.push("due", num(next_due(glamour.str_at(c, "when"), zone, now) ?? std.i64.MAX))
+        let next = next_due(glamour.str_at(c, "when"), zone, now)
+        o.push("due", num(next ?? std.i64.MAX))
+        o.push("next_run", if next is .Some(at) { text(moment(at, zone)) } else { .Null })
         // A cron just written has no due time yet: it waits for its first one. One that came due
         // while the server was off runs once now.
         if due > 0 {
             any = true
             o.push("last", num(now))
+            o.push("last_run", text(moment(now, zone)))
             let trouble = run_unattended("crons-$id", glamour.str_at(c, "title"), glamour.at(c, "do"), mut fx)?
             o.push("why", if trouble.len() > 0 { text(trouble) } else { .Null })
         }
@@ -236,6 +242,7 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
             o.push("state", text(state))
             o.push("due", num(std.num.max(every, now + wait_ms)))
             o.push("last", num(now))
+            o.push("last_run", text(moment(now, zone)))
             o.push("why", .Null)
             o.push("failures", .Null)
             // The first fill is not news.
@@ -248,6 +255,7 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
             o.push("state", text(state))
             o.push("due", num(std.num.max(every, now + wait_ms)))
             o.push("last", num(now))
+            o.push("last_run", text(moment(now, zone)))
             o.push("why", .Null)
             o.push("failures", .Null)
         }
