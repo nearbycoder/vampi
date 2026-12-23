@@ -1,0 +1,50 @@
+/// Pictures in pages: from the address to pixels, beside the window.
+namespace vampi_desktop
+
+/// The largest file, and how wide or high a picture may be on the screen: what is larger is made smaller once.
+const PHOTO_FILE: u64 = 24_000_000
+priv const PHOTO_PIXELS: u64 = 60_000_000
+priv const PHOTO_SIDE: u32 = 2048
+
+pub struct Photo { w: u32 = 0, h: u32 = 0, pixels: Vec<u8> = [] }
+
+/// A PNG, JPEG, WebP or GIF as pixels. Its width is 0 when it cannot be shown.
+pub fn photo_of(file: Vec<u8>) -> Photo {
+    if file.len() == 0 { return Photo {} }
+    try {
+        let p = image.decode(file.view_of(), image.Caps { max_pixels: PHOTO_PIXELS })?
+        let long = std.num.max<u32>(p.w, p.h)
+        if long > PHOTO_SIDE {
+            let (w, h) = (std.num.max<u32>(p.w * PHOTO_SIDE / long, 1), std.num.max<u32>(p.h * PHOTO_SIDE / long, 1))
+            p = image.resize(p, w, h)?
+        }
+        Photo { w: p.w, h: p.h, pixels: p.pixels }
+    } catch { _ => Photo {} }
+}
+
+/// The file in a `data:` address.
+pub fn in_address(src: str) -> Vec<u8> {
+    let at = src.find(",") ?? return []
+    if !src[0..at].contains(";base64") { return [] }
+    let out: Vec<u8> = []
+    let bits: u32 = 0
+    let have: u32 = 0
+    for i in at + 1..src.len() {
+        let c = src.byte(i)
+        let v: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() + 26 } else if c >= '0' && c <= '9' { (c - '0').to_u32() + 52 }
+            else if c == '+' || c == '-' { 62 } else if c == '/' || c == '_' { 63 } else if c == '=' { break } else { continue }
+        bits = ((bits << 6) | v) & 0xFFFFFF
+        have += 6
+        if have >= 8 { have -= 8; out.push(((bits >> have) & 255).to_u8()) }
+    }
+    out
+}
+
+/// Where the picture `src` of a page is, or blank when it may not be had: a page gets pictures from its own server only, as in a
+/// browser, or it could tell others by the address what it knows.
+pub fn photo_url(src: str, home: str) -> str {
+    if src.starts_with("data:image/") { return src.clone() }
+    if src.starts_with("/") && !src.starts_with("//") { return "$home$src" }
+    if home.len() > 0 && src.starts_with("$home/") { return src.clone() }
+    ""
+}

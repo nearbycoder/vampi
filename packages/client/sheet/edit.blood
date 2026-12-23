@@ -20,6 +20,8 @@ pub struct Edit {
     pre_at: u64 = 0
     /// How far the text is moved so that the cursor shows.
     x: f32 = 0.0, y: f32 = 0.0
+    /// Where the cursor stands on the screen: a keyboard that composes puts its window there.
+    spot: Box = Box {}
     /// Where the cursor would like to be when it goes up and down.
     priv wish: f32 = -1.0
     priv since: f64 = 0.0
@@ -54,8 +56,8 @@ priv fn Edit.whole(e: Edit) -> Vec<u8> {
 }
 priv fn Edit.cursor(e: Edit) -> u64 { if e.pre.len() == 0 { e.at } else { e.low() + std.num.min<u64>(e.pre_at, e.pre.len()) } }
 
-/// Whether somebody is in a field.
-pub fn Sheet.writes(s: Sheet) -> bool { s.typing != 0 || s.writing() is .Some(_) }
+/// Whether somebody is in a field, or chooses for one.
+pub fn Sheet.writes(s: Sheet) -> bool { s.typing != 0 || s.pick.field != 0 || s.writing() is .Some(_) }
 /// Someone writes in field `i` from now on. `all` chooses what is in it, as Tab does.
 pub fn Sheet.begin_edit(mut s: Sheet, i: u64, all: bool) {
     let n = s.tree.nodes[i]
@@ -425,6 +427,7 @@ priv fn Sheet.side_of(s: Sheet, i: u64, room: Box, line: Line) -> f32 { if line.
 
 /// A press on field `i`: writes in it, with the cursor where the press was.
 fn Sheet.press_field(mut s: Sheet, i: u64, x: f32, y: f32, clicks: u32, more: bool) {
+    if s.open_pick(i) { return }
     s.begin_edit(i, false)
     if s.stale { let _ = s.prepare() }
     let at = s.byte_under(i, x, y)
@@ -488,7 +491,9 @@ fn Sheet.paint_edit(mut s: Sheet, i: u64, ix: u64, room: Box, high: f32) -> Box 
         let x1 = s.type.x_of(ix, l, from + s.edit.pre.len())
         s.pic.plain(Box { x: left + x0, y: base + 2.0, w: std.num.max<f32>(x1 - x0, 1.0), h: 1.0 }, 0.0, s.ink_in(i).from)
     }
-    Box { x: s.even(left + x), y: base - std.f32.round(f.up * typo.size), w: 2.0, h: std.f32.round((f.up + f.down) * typo.size) }
+    let spot = Box { x: s.even(left + x), y: base - std.f32.round(f.up * typo.size), w: 2.0, h: std.f32.round((f.up + f.down) * typo.size) }
+    s.edit.spot = spot
+    spot
 }
 /// The cursor. It blinks for a while after something was typed, and then it stays.
 fn Sheet.paint_cursor(mut s: Sheet, b: Box) {

@@ -1,0 +1,118 @@
+/// Links the app is opened with, and the one copy of it that runs: a second start gives the first what it was opened with.
+namespace vampi_desktop
+
+/// What a link, or a word on the command line, asks for.
+pub enum Wish {
+    None
+    Safe
+    /// A page, as `/board?day=3`.
+    Go { address: str }
+    /// To connect with a machine. The person is asked first.
+    Pair { url: str, code: str }
+}
+
+/// Reads `vampi:/board?day=3`, `vampi://HOST/#pair=CODE`, `vampi://pair?url=…&code=…`, `http://HOST/#pair=CODE` and `--safe`.
+pub fn wish_of(word: str) -> Wish {
+    let w = word.trim().clone()
+    if w == "--safe" { return .Safe }
+    if w.len() > 2000 { return .None }
+    for i in 0..w.len() { if w.byte(i) <= ' ' || w.byte(i) == 127 { return .None } }
+    let ours = w.starts_with("vampi:")
+    if !ours && !w.starts_with("http://") && !w.starts_with("https://") { return .None }
+    if w.starts_with("vampi://pair?") {
+        let (url, code) = ("", "")
+        for part in w[13..w.len()].clone().split("&") {
+            if part.starts_with("url=") { url = plain(part[4..part.len()].clone()) }
+            if part.starts_with("code=") { code = part[5..part.len()].clone() }
+        }
+        return pairing(url, move code)
+    }
+    if place_in(w, "#pair=") is .Some(at) { return pairing((if ours { w[8..at] } else { w[0..at] }).clone(), w[at + 6..w.len()].clone()) }
+    if !ours { return .None }
+    let page = w[6..w.len()].clone()
+    while page.starts_with("//") { page = page[1..page.len()].clone() }
+    if page.starts_with("/") && page.len() > 1 { return .Go { address: page } }
+    .None
+}
+priv fn pairing(url: str, move code: str) -> Wish {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    let url = url[0..end].clone()
+    if url.len() == 0 || code.len() == 0 || code.len() > 40 { return .None }
+    // Nothing that reads as one machine and is another.
+    let from = match place_in(url, "://") { .Some(at) => at + 3, .None => 0 }
+    for i in from..url.len() { let c = url.byte(i); if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == ':' || c == '[' || c == ']') { return .None } }
+    if from == url.len() || url.byte(from) == ':' || url.byte(url.len() - 1) == ':' || (from > 0 && !url.starts_with("http://") && !url.starts_with("https://")) { return .None }
+    .Pair { url, code }
+}
+fn place_in(s: str, part: str) -> Option<u64> { try { Option<u64>.Some(s.find(part)?) } catch { std.NotFound => .None } }
+priv fn plain(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() { let (a, b) = (hex(s.byte(i + 1)), hex(s.byte(i + 2))); if a < 16 && b < 16 { out.push(a * 16 + b); i += 3; continue } }
+        out.push(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn hex(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 99 } }
+
+// One copy
+
+priv const TURN_NS: u64 = 10_000_000
+
+/// Tells the copy that runs already, if one does, what this start is about. The file says where it listens, and a word only this
+/// user can read.
+pub fn hand_over(dir: str, words: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let where_to = (read_or_none(std.path.join(dir, "running")) ?? "").trim().clone()
+    let at = where_to.find(" ") ?? return false
+    let port = std.num.parse_u64(where_to[0..at].clone()) ?? return false
+    if port == 0 || port > 65535 { return false }
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 0, nsec: 500_000_000 }))?
+        defer std.sys.Net.close(move fd) ?? ()
+        std.sys.Net.send(fd, "${where_to[at + 1..where_to.len()]} $words\n")?
+        line_from(fd, 1_000)? == "ok"
+    } catch { _ => false }
+}
+/// One line, or what there is of it after `ms`.
+fn line_from(fd: std.os.Fd, ms: u64) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    let got = std.bytes.Bytes.new()
+    loop {
+        let more = try { std.sys.Net.recv_upto(fd, mut got, 4096)? } catch { _ => 1 }
+        let text = std.text.from_utf8_lossy(got.view_of())
+        if place_in(text, "\n") is .Some(at) { return text[0..at].clone() }
+        if more == 0 || got.len() > 8000 || std.sys.Clock.now() > end { return "" }
+        std.sys.Clock.sleep(std.time.nanos(TURN_NS))
+    }
+}
+
+/// Where other starts find this one, or `.None`: then every start has a window of its own.
+pub fn stand(dir: str, secret: str) -> Option<std.os.Fd> from {} needs { std.sys.Fs, std.sys.Net } {
+    try {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let said = try { write_private(std.path.join(dir, "running"), "${std.sys.Net.local_port(fd)?} $secret")?; true } catch { _ => false }
+        if said { return .Some(move fd) }
+        std.sys.Net.close(move fd)?
+        Option<std.os.Fd>.None
+    } catch { _ => .None }
+}
+/// Passes on what other starts say. It ends with the program.
+pub fn run_door(door: std.os.Fd, secret: str, news: std.sync.Channel<News>) needs { Wake, std.sys.Net, std.sys.Clock } {
+    let open = true
+    while open { open_once(door, secret, news) }
+}
+priv fn open_once(door: std.os.Fd, secret: str, news: std.sync.Channel<News>) needs { Wake, std.sys.Net, std.sys.Clock } {
+    try {
+        let fd = std.sys.Net.accept(door)?
+        defer std.sys.Net.close(move fd) ?? ()
+        let line = line_from(fd, 1_000)?
+        if line.starts_with("$secret ") {
+            std.sys.Net.send(fd, "ok\n")?
+            tell(news, .Given { words: line[secret.len() + 1..line.len()].clone() })
+        }
+    } catch { _ => std.sys.Clock.sleep(std.time.millis(200)) }
+}
