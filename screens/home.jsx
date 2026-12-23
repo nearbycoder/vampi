@@ -53,9 +53,13 @@ export function AskBox({ words, onChange, onSend }) {
   )
 }
 
+// Letters that are all as wide as an m need more room beside each other.
+const wideLetters = s => ['type', 'mono', 'terminal'].includes(s.fonts?.body)
+
 export function Ideas({ onPick, w }) {
+  const s = useStyle()
   return (
-    <Grid w="fill" cols={w >= 860 ? 4 : w >= 440 ? 2 : 1} gap={8}>
+    <Grid w="fill" cols={w >= (wideLetters(s) ? 1100 : 860) ? 4 : w >= 440 ? 2 : 1} gap={8}>
       {IDEAS.map(([icon, title, words]) => (
         <Row key={title} h={42} gap={10} pad={[14, 0]} radius="control" border="line" borderW={useStyle().line} hover={{ bg: 'raised' }} label={title} onPress={() => onPick(words)}>
           <Icon name={icon} size={16} color="muted" /><Text size="sm" lines={1}>{title}</Text>
@@ -157,7 +161,7 @@ const BEGIN = [
 // Ways to begin that need no words.
 export function Beginnings({ w }) {
   // As high as its words are in this style, all of one row alike.
-  const s = useStyle(), one = w < 440, word = Math.ceil(s.sizes.sm * 1.6), four = w >= 66 * s.sizes.sm
+  const s = useStyle(), one = w < 440, word = Math.ceil(s.sizes.sm * 1.6), four = w >= (wideLetters(s) ? 86 : 66) * s.sizes.sm
   return (
     <Grid w="fill" cols={four ? 4 : one ? 1 : 2} gap={one ? 8 : 12}>
       {BEGIN.map(([icon, title, about, run]) => (
