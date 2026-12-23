@@ -43,6 +43,26 @@ test "a page that never ends holds nobody up" {
     }
 }
 
+test "slow patterns are stopped by the clock" {
+    provide { std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let clock = clock()
+        let done = std.sync.Atomic.new(false)
+        let from = std.sys.Clock.now()
+        scope {
+            let hand = fork { while !done.load(.Relaxed) { wind(clock); std.sys.Clock.sleep(std.time.millis(20)) } }
+            defer { std.tasks.Task.join_ok(move hand) }
+            defer { done.store(true, .Relaxed) }
+            let c = Compiled.new(clock)
+            for code in ["for (;;) { try { /^(a+)+$/.test('a'.repeat(60) + 'b') } catch (e) {} }", "for (;;) ('a'.repeat(20) + 'b').split(/(a+)+$/)", "for (;;) 'aaaaaaaaaaaaaaaaaaab'.replace(/^(a+)+$/g, '')"] {
+                let t = c.try_out(Trial { path: "pages/a", source: "export const page = { title: 'A', icon: 'star', about: 'b' }\nexport default function P() { $code }", modules: [bit("styles/night", night().1)] })
+                if t.faults.len() != 1 || !t.faults[0].why.contains("too long") { assert "$code ${told(t.faults)}" == "" }
+            }
+        }
+        // Each is given three seconds at the most. The rest is for a busy machine.
+        assert std.sys.Clock.now() - from < 20_000_000_000
+    }
+}
+
 test "styles and parts are tried too" {
     provide { std.sys.Clock.Live, coven.Staged } {
         let fine = faults_of("styles/noir", "export const style = { title: 'Noir', dark: true, colors: { bg: '#000000', accent: '#ff0000' } }", [])
@@ -85,7 +105,7 @@ test "a part is tried with the pages that use it, and a style with the screens" 
         // The whole kit is there for everyone.
         let kit = tool("write", "{\"path\":\"kit/controls\",\"source\":${text("export function Button({ children }) { return <Row><Text>{children.no.where}</Text></Row> }").encode()}}")?
         assert kit.contains("`screens/home` uses this and would break")
-        let style = tool("write", "{\"path\":\"styles/noir\",\"source\":${text("export const style = { title: 'Noir', dark: true, colors: { bg: '#000000', text: '#ffffff', accent: '#ff0000', muted: '#999999', line: '#333333', raised: '#222222' }, sizes: { md: 14 }, radius: { control: 6 }, control: { h: 34, pad: 12 }, weights: {}, parts: { Button({ children }) { return <Row><Text>{children.no.where}</Text></Row> } } }").encode()}}")?
+        let style = tool("write", "{\"path\":\"styles/noir\",\"source\":${text("export const style = { title: 'Noir', dark: true, colors: { bg: '#000000', text: '#ffffff', accent: '#ff0000', muted: '#999999', line: '#333333', raised: '#222222' }, sizes: { md: 14 }, radius: { control: 6 }, control: { h: 34, pad: 12 }, weights: {} }\nexport function Button({ children }) { return <Row><Text>{String(children).startsWith('Go') ? children.no.where : children}</Text></Row> }").encode()}}")?
         assert style.contains("`screens/home` uses this and would break")
     }
 }

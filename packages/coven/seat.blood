@@ -41,10 +41,14 @@ priv struct Seat {
     out: Vec<Out> = [], unseen: u64 = 0, seen: i64 = 0, last: i64 = 0, window: u64 = WINDOW
 }
 
+/// The modules under a root, those that are named there and missing, and since which change it is so.
+priv struct Needed { mods: Vec<Mod>, missing: Vec<str>, since: i64, over: bool = false }
+
 pub struct Room {
     priv seats: Vec<Seat> = [], views: Vec<View> = [], places: Map<str, u64> = Map.new()
-    /// What each root module needs, until some module changes. `code` counts those changes.
-    priv needs: Map<str, Vec<Mod>> = Map.new(), code: i64 = 0
+    /// What each root module needs, until one of those changes, and the roots everyone has. `code` counts changes of modules, and
+    /// `since` is the one from which all of it has to be told anew.
+    priv needs: Map<str, Needed> = Map.new(), basis: Vec<str> = [], since: i64 = 0, code: i64 = 0
     priv asks: str = "[]", asks_at: i64 = 0, asks_stale: bool = true
     /// Numbers events. It starts at the time of the start, so a client that was here before a restart cannot name one of ours.
     priv last: i64 = 0
@@ -235,7 +239,7 @@ pub fn Room.settle(mut r: Room) -> bool needs { crypt.Crypt, Shelf, std.sys.Cloc
     for s in crypt.Index.stirred() {
         for v in mut r.views { v.touch(s.kind, s.id) }
         if s.kind == "asks" || s.kind == "calls" { r.asks_stale = true }
-        if is_code(s.kind) || s.kind == "drafts" { r.needs = Map.new(); r.code += 1 }
+        if is_code(s.kind) || s.kind == "drafts" { r.changed(s.kind, s.id) }
         if s.kind == "settings" || s.kind == "machine" || s.kind == "styles" || s.kind == "pages" { for x in mut r.seats { x.app_stale = true } }
         if crypt.is_journaled(s.kind) || is_code(s.kind) { for v in mut r.views { v.touch("journal", "${s.kind}\t${s.id}") } }
     }
@@ -253,12 +257,27 @@ pub fn Room.settle(mut r: Room) -> bool needs { crypt.Crypt, Shelf, std.sys.Cloc
     waits
 }
 
-/// What a module at `root` needs, itself first.
-priv fn Room.needed(mut r: Room, root: str) -> Vec<Mod> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    if r.needs.lookup(root) is .Some(list) { return list }
-    let list = closure([root.clone()])?
-    r.needs.insert(root.clone(), list.clone())
-    list
+/// Notes that a module is another now, for every root that has it below.
+priv fn Room.changed(mut r: Room, kind: str, id: str) {
+    r.code += 1
+    if kind == "kit" { r.basis = [] }
+    if id.len() == 0 || r.needs.len() > 2000 { r.needs = Map.new(); r.basis = []; r.since = r.code; return }
+    let path = if kind == "drafts" { "" } else { "$kind/$id" }
+    for root in r.needs.keys() {
+        let .Some(n) = r.needs.get_view(root) else { continue }
+        if !(if path.len() > 0 { n.mods.any({ m => m.path == path }) || n.missing.contains(path) } else { root.contains("@") || n.mods.any({ m => m.path.contains("@") }) }) { continue }
+        r.needs.insert(root.clone(), Needed { mods: [], missing: [], since: r.code, over: true })
+    }
+}
+
+/// Works out what a module at `root` needs, itself first, unless that is known. Gives since which change it is so.
+priv fn Room.needed(mut r: Room, root: str) -> i64 needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let since = r.since
+    if r.needs.get_view(root) is .Some(n) { since = n.since; if !n.over { return since } }
+    let missing: Vec<str> = []
+    let mods = closure_and([root.clone()], mut missing)?
+    r.needs.insert(root.clone(), Needed { mods, missing, since })
+    since
 }
 
 /// The part `app` of the news, as it is now.
@@ -376,16 +395,20 @@ priv fn Room.modules(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fa
     }
     let paths: Vec<str> = []
     let gone: Vec<str> = []
-    if r.seats[i].code_at != r.code {
+    let before = r.seats[i].code_at
+    if before != r.code {
         r.seats[i].code_at = r.code
-        let roots = basis()?
+        if r.basis.len() == 0 { r.basis = basis()? }
+        let roots = r.basis.clone()
         roots.push(veins.str_at(r.seats[i].app, "style"))
         roots.push(veins.str_at(veins.at(r.seats[i].app, "page"), "path"))
         for p in r.seats[i].loads { roots.push(p.clone()) }
         for p in r.seats[i].sent_ahead { roots.push(p.clone()) }
         let known: Set<str> = Set.new()
         for root in roots {
-            for m in r.needed(root)? {
+            if r.needed(root)? <= before { continue }
+            let .Some(n) = r.needs.lookup(root) else { continue }
+            for m in n.mods {
                 if !known.insert(m.path.clone()) || r.seats[i].told.lookup(m.path) == .Some(m.hash.clone()) { continue }
                 r.seats[i].told.insert(m.path.clone(), m.hash.clone())
                 paths.push("${text(m.path).encode()}:${text(m.hash).encode()}")

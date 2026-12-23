@@ -36,6 +36,65 @@ test "both stores tell the same story" {
     assert on_sql.contains("board/days:1") && on_sql.contains("k") && on_sql.contains("b=2")
 }
 
+priv fn everything() -> str needs { Store } fails { Broken } { std.text.join(["${p.key}=${p.value}" for p in Store.scan("", "~", ALL, false, "")?], "\n") }
+
+/// Does what the keeper would, on the same connection. `apps/server` has a test with two.
+priv fn keep_up(out: std.sync.Channel<Job>, back: std.sync.Channel<News>, mut left: Left) needs { sql.Db } fails { Broken } {
+    let _ = out.try_send(.Fold)
+    keep_some(out, back, mut left, { || true }, { || () }, { _name => () })?
+}
+
+priv fn Left.shared() -> std.sync.Mutex<Left> { std.sync.Mutex.new(Left {}) }
+
+/// The keeper comes by after every third change.
+priv layer NowAndThen(out: std.sync.Channel<Job>, back: std.sync.Channel<News>): Store needs { Store, sql.Db } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let left: std.sync.Mutex<Left> = Left.shared()
+    fn read(key: str) -> Option<str> fails { Broken } { Store.read(key)? }
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } { Store.scan(from, to, limit, back, holding)? }
+    fn write(edits: Vec<Edit>) fails { Broken } {
+        Store.write(edits)?
+        if count.fetch_add(1, .Relaxed) % 3 == 2 { std.sync.Mutex.with(left) { mut l => keep_up(out, back, mut l)? } }
+    }
+}
+
+test "what is still under way counts at once, and is there afterwards" {
+    let (real, kept) = provide { std.sys.Clock.Fixed, InMemory, Indexed } { let told = story()?; (told, everything()?) }
+    let (out, back): (std.sync.Channel<Job>, std.sync.Channel<News>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+    defer { std.sync.Channel.release(move out); std.sync.Channel.release(move back) }
+    // Nothing is stored before the end, and then a server that starts anew finds all of it.
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        provide { Behind(out, back, false), Indexed } { assert story()? == real; keep_up(out, back, mut Left {})? }
+        provide { OnSql } { assert everything()? == kept }
+    }
+    empty(out, back)
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Behind(out, back, false) } { provide { NowAndThen(out, back), Indexed } { assert story()? == real } }
+    empty(out, back)
+    // Parts of a long list, from both ends, while some of it is stored, some changed since and some dropped.
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Behind(out, back, false) } {
+        let left = Left {}
+        for i in 0..40i64 { Store.write([.Set { key: "x\t${padded(i)}", value: "old $i" }])? }
+        keep_up(out, back, mut left)?
+        for i in 0..40i64 { if i % 4 == 0 { Store.write([.Drop { key: "x\t${padded(i)}" }])? } else if i % 4 == 1 { Store.write([.Set { key: "x\t${padded(i)}", value: "NEW $i" }, .Set { key: "x\t${padded(i)}a", value: "new too" }])? } }
+        for round in 0..3 {
+            assert std.text.join([p.value.clone() for p in Store.scan("x\t", "x\n", 5, false, "")?], ",") == "NEW 1,new too,old 2,old 3,NEW 5"
+            assert std.text.join([p.value.clone() for p in Store.scan("x\t", "x\n", 5, true, "")?], ",") == "old 39,old 38,new too,NEW 37,old 35"
+            assert Store.scan("x\t", "x\n", 100, false, "new")?.len() == 20 && Store.scan("x\t", "x\n", 100, true, "old")?.len() == 20 && Store.scan("x\t", "x\n", 100, false, "")?.len() == 40
+            assert Store.read("x\t${padded(4)}")? is .None && Store.read("x\t${padded(5)}")? == .Some("NEW 5")
+            keep_up(out, back, mut left)?
+            Store.write([.Set { key: "y", value: "$round" }])?
+        }
+        // The disk is full: nothing more is taken until it has room again, and what was accepted is there.
+        let _ = back.try_send(.Failed { why: "no room" })
+        assert (try { Store.write([.Set { key: "z", value: "1" }])?; "" } catch { Broken { why } => why }).contains("no room")
+        keep_up(out, back, mut left)?
+        Store.write([.Set { key: "z", value: "2" }])?
+        assert Store.read("z")? == .Some("2") && Store.read("y")? == .Some("2")
+    }
+}
+
+priv fn empty(out: std.sync.Channel<Job>, back: std.sync.Channel<News>) { while out.try_recv() is .Ok(_) {}; while back.try_recv() is .Ok(_) {} }
+
 test "a change keeps other fields, and undo brings back what was there" {
     provide { std.sys.Clock.Fixed, InMemory, Indexed } {
         put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), ME)?
@@ -74,7 +133,7 @@ test "names refuse paths and quotes" {
 }
 
 priv fn ids(q: Query, limit: u64) -> str needs { Crypt } fails { Broken } {
-    let .Some(p) = ask(q, limit)? else { return "no" }
+    let .Some(p) = ask_now(q, limit)? else { return "no" }
     "${std.text.join([s.id.clone() for s in p.spots], " ")} of ${p.count}"
 }
 

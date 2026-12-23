@@ -47,6 +47,8 @@ pub struct View {
     /// Records that changed since it was last looked at, or all of them.
     stirs: Vec<str> = [], stale: bool = true, not_before: i64 = 0
     users: u64 = 0
+    /// Not everything was looked through yet. It is made again until it was.
+    partial: bool = false
 }
 
 /// Makes the view that `raw` asks for.
@@ -81,7 +83,7 @@ priv fn view_name(who: Who, raw: std.json.Value) -> str {
 }
 
 /// Up to `limit` spots of a query over records, in the order of its answer.
-priv fn spots_of(q: crypt.Query, limit: u64) -> crypt.Picked needs { crypt.Crypt } fails { crypt.Broken } {
+priv fn spots_of(q: crypt.Query, limit: u64) -> crypt.Picked needs { crypt.Crypt } fails { crypt.Broken, crypt.Growing } {
     let p = crypt.ask(q, limit)? ?? crypt.Picked { spots: [], count: 0 }
     if q.limit < 0 { p.spots.reverse() }
     p
@@ -95,8 +97,9 @@ priv fn rows_at(kind: str, spots: Vec<crypt.Spot>) -> Vec<std.json.Value> needs 
     out
 }
 
-/// Puts the whole answer together again.
-pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+/// Puts the whole answer together again. When it fails with [[crypt.Growing]] nothing has changed.
+pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, crypt.Growing } {
+    let p = match v.way { .Every => spots_of(v.query, crypt.ALL)?, .Some => spots_of(v.query, v.limit())?, _ => crypt.Picked { spots: [], count: 0 } }
     v.stale = false
     v.stirs = []
     let was = std.mem.take(mut v.rows)
@@ -104,7 +107,6 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
     let first = v.ver == 0
     match v.way {
         .Every => {
-            let p = spots_of(v.query, crypt.ALL)?
             v.keys = Map.new()
             for s in p.spots { v.keys.insert(s.id.clone(), s.key.clone()) }
             v.count = p.count
@@ -113,7 +115,6 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
             v.spots = p.spots
         }
         .Some => {
-            let p = spots_of(v.query, v.limit())?
             v.count = p.count
             v.long = p.spots.len() > LONG
             if !v.long { v.rows = rows_at(v.query.kind, p.spots)? }
@@ -126,6 +127,8 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
         }
         .Made => {
             let found = v.query.kind == "found" || v.query.kind == "chats"
+            let was_partial = v.partial
+            v.partial = found && v.query.find.len() > 0 && !all_learned(v.query.kind)?
             let q = v.query.clone()
             let all = made(v.who, q)?
             if found { q.find = [] }
@@ -134,7 +137,9 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
             v.rows = rows
             v.count = count
             // Words are looked for again at most once a second.
-            if found { v.not_before = crypt.now_ms() + 1000 }
+            if found { v.not_before = crypt.now_ms() + if v.partial { 300 } else { 1000 } }
+            if v.partial { v.stale = true }
+            if was_partial && !v.partial { v.log.push(Turned { ver: v.ver + 1, ops: "", count: v.count }); v.ver += 1 }
         }
         .Recent => { v.recent = changes([], [])?; v.pick_recent() }
         .Shelf => {
@@ -170,7 +175,7 @@ priv fn View.pick_recent(mut v: View) {
 }
 
 /// Picks the first or last records again when `ids` changed. Only rows that are new or changed are read.
-pub fn View.pick_again(mut v: View, ids: Vec<str>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+pub fn View.pick_again(mut v: View, ids: Vec<str>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, crypt.Growing } {
     if v.long || v.query.find.len() > 0 { v.make()?; return }
     let p = spots_of(v.query, v.limit())?
     if p.spots.len() > LONG { v.make()?; return }
@@ -296,13 +301,17 @@ pub fn View.in_place(mut v: View, id: str) -> bool needs { crypt.Crypt, Shelf } 
 /// Takes in what changed since the last time. `false` when it has to wait a little.
 pub fn View.refresh(mut v: View, now: i64) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     if !v.stale && v.stirs.len() == 0 { return true }
+    try { v.refresh_now(now)? } catch { crypt.Growing { .. } => { v.stale = true; false }, _ => ? }
+}
+
+priv fn View.refresh_now(mut v: View, now: i64) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, crypt.Growing } {
     if now < v.not_before { return false }
-    if v.stale || v.stirs.len() > 200 { v.make()?; return true }
+    if v.stale || v.stirs.len() > 200 { v.make()?; return !v.partial }
     let ids = std.mem.take(mut v.stirs)
     if v.way is .Every {
         let ops: Vec<std.json.Value> = []
         for id in ids { v.take_in(id, mut ops)? }
-        if v.count > LONG && !v.long { v.stale = true; return v.refresh(now)? }
+        if v.count > LONG && !v.long { v.stale = true; return v.refresh_now(now)? }
         v.turned(ops, false)
         return true
     }
@@ -345,20 +354,29 @@ pub fn View.piece(v: View, from: u64, to: u64) -> Vec<std.json.Value> needs { cr
 /// What is told to someone who has the answer as it was at `at`, or with -1 nothing: entries of `rows` in docs/WIRE.md.
 pub fn View.entry(v: View, q: str, at: i64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let name = text(q).encode()
+    let part = if v.partial { ",\"partial\":true" } else { "" }
     if v.trouble.len() > 0 { return r#"{"q":$name,"error":${text(v.trouble).encode()}}"# }
     if at < v.base {
         let rows = v.piece(0, if v.long { PART } else { v.count + LONG })?
         let all = std.text.join([r.encode() for r in rows], ",")
         let more = if v.long { r#","from":0,"anew":true"# } else { "" }
-        return "{\"q\":$name,\"rows\":[$all]$more,\"count\":${v.count}}"
+        return "{\"q\":$name,\"rows\":[$all]$more,\"count\":${v.count}$part}"
     }
     let ops = std.text.join([t.ops.clone() for t in v.log if t.ver > at && t.ops.len() > 0], ",")
-    "{\"q\":$name,\"ops\":[$ops],\"count\":${v.count}}"
+    "{\"q\":$name,\"ops\":[$ops],\"count\":${v.count}$part}"
 }
 
 /// Answers a query once.
-pub fn answer_once(who: Who, raw: std.json.Value) -> (Vec<std.json.Value>, u64) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+pub fn answer_once(who: Who, raw: std.json.Value) -> (Vec<std.json.Value>, u64) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let v = view_of("", who, raw)?
-    v.make()?
+    try { v.make()? } catch { crypt.Growing { key } => fail later(key), _ => ? }
+    if v.partial { fail later("words\t") }
     (v.piece(0, if v.query.limit == 0 { LONG } else { v.limit() })?, v.count)
+}
+
+/// The same for a host that has nothing else to do.
+pub fn answer_now(who: Who, raw: std.json.Value) -> (Vec<std.json.Value>, u64) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    loop {
+        try { return answer_once(who, raw)? } catch { Later { .. } => { while crypt.Index.wants().len() > 0 { let _ = crypt.grow()? } }, _ => ? }
+    }
 }

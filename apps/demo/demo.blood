@@ -115,7 +115,7 @@ priv fn answer(m: std.json.Value, mut room: coven.Room) -> std.json.Value
         "post" => match room.post(who, veins.at(m, "body"), mut fx)? { .Some(v) => o.push("answer", v), .None => o.push("away", .Bool { value: true }) },
         "act" => room.perform(who, veins.at(m, "do"), mut fx)?,
         "say" => room.tell(who, veins.str_at(m, "words")),
-        "read" => { let q = veins.at(m, "query"); let (rows, _) = coven.answer_once(who, q)?; let all: buf<std.json.Value> = std.buf.new<std.json.Value>(); for r in rows { all.push(r.clone()) }; o.push("rows", .List { items: move all }) }
+        "read" => { let q = veins.at(m, "query"); let (rows, _) = coven.answer_now(who, q)?; let all: buf<std.json.Value> = std.buf.new<std.json.Value>(); for r in rows { all.push(r.clone()) }; o.push("rows", .List { items: move all }) }
         "put" => crypt.pour(veins.str_at(m, "kind"), veins.str_at(m, "id"), .Some(veins.at(m, "body")))?,
         "news" => coven.on_news(veins.str_at(m, "agent"), veins.at(m, "fields"))?,
         "mcp" => {
@@ -130,8 +130,12 @@ priv fn answer(m: std.json.Value, mut room: coven.Room) -> std.json.Value
         "tick" => { let _ = coven.tick(time.TimeZone.utc(), mut fx)?; let _ = coven.learn_ahead()? }
         _ => fail coven.Refused { why: "no such message" }
     }
-    o.push("fx", effects(coven.cast_all(fx)?))
+    // Little is kept here, and nobody else waits.
     let _ = room.settle()?
+    let grew = false
+    while coven.grow(mut fx)?.0 { grew = true }
+    if grew { let _ = room.settle()? }
+    o.push("fx", effects(coven.cast_all(fx)?))
     let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
     loop {
         let e = match room.next()? { .Some(e) => e, .None => break }

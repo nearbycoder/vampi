@@ -145,9 +145,17 @@ priv fn key_of(t: Trial) -> str {
 pub struct Compiled {
     priv engine: Option<stage.Module> = .None
     priv all: Map<str, (str, stage.Module)> = Map.new<str, (str, stage.Module)>()
+    /// A box with the time in milliseconds, see [[clock]], so that no page can take long whatever it does. Without it pages are
+    /// stopped by their steps alone.
+    priv clock: u64 = 0
 }
 
-pub fn Compiled.new() -> Compiled { Compiled {} }
+pub fn Compiled.new(clock: u64 = 0) -> Compiled { Compiled { clock } }
+
+/// A clock for one [[Compiled]]. Another thread has to [[wind]] it, some times in a second.
+pub fn clock() -> u64 needs { std.sys.Clock } { std.hot.box_new_shared<u64>(std.sys.Clock.now() / 1_000_000) }
+
+pub fn wind(clock: u64) needs { std.sys.Clock } { let _ = std.hot.try_with_box_mut<u64, ()>(clock) { mut v => v = std.sys.Clock.now() / 1_000_000 } }
 
 priv fn Compiled.engine(mut c: Compiled) -> Option<stage.Module> {
     if c.engine is .None { c.engine = (stage.engine()).ok() }
@@ -164,13 +172,13 @@ priv fn Compiled.module(mut c: Compiled, path: str, hash: str, source: str) -> O
     .Some(m)
 }
 
-priv fn Compiled.try_out(mut c: Compiled, t: Trial) -> Tried needs { std.sys.Clock } {
+pub fn Compiled.try_out(mut c: Compiled, t: Trial) -> Tried needs { std.sys.Clock } {
     let from = std.sys.Clock.now()
     let .Some(e) = c.engine() else { return Tried { faults: [Fault { line: 0, why: "the engine that runs pages does not start" }] } }
     let around = Map.new<str, stage.Module>()
     for m in t.modules { if m.path != t.path && c.module(m.path, m.hash, m.source) is .Some(x) { around.insert(m.path.clone(), x) } }
     let now = std.sys.Clock.wall().ns.to_f64() / 1_000_000.0
-    let r = stage.check(e, t.path, t.source, around, now, t.style)
+    let r = stage.check(e, t.path, t.source, around, now, t.style, c.clock)
     let out = Tried { meta: std.json.Value.parse(r.told) ?? .Null, imports: stage.facts(t.source).imports }
     for p in r.problems { out.faults.push(fault_in(p, t.path)) }
     if out.faults.len() > 0 || t.pages.len() == 0 { return out }
@@ -181,11 +189,11 @@ priv fn Compiled.try_out(mut c: Compiled, t: Trial) -> Tried needs { std.sys.Clo
     for page in t.pages {
         if (std.sys.Clock.now() - from) / 1_000_000 > TRIAL_MS { break }
         let source = for m in t.modules { if m.path == page { break m.source.clone() } } else { continue }
-        let r = stage.check(e, page, source, around, now, style)
+        let r = stage.check(e, page, source, around, now, style, c.clock)
         if r.problems.len() == 0 { continue }
         let before = around.clone()
         if t.old.len() > 0 && (stage.compile(t.path, t.old)).ok() is .Some(old) { before.insert(t.path.clone(), old) } else { let _ = before.remove(t.path) }
-        let was = stage.check(e, page, source, before, now, if t.path.starts_with("styles/") { t.style.clone() } else { style.clone() })
+        let was = stage.check(e, page, source, before, now, if t.path.starts_with("styles/") { t.style.clone() } else { style.clone() }, c.clock)
         for p in r.problems {
             if was.problems.any({ x => x.path == p.path && x.why == p.why }) { continue }
             let f = fault_in(p, t.path)

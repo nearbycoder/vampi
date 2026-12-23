@@ -20,7 +20,7 @@ const port = +option('port', 19540), bin = option('bin', 'dist/bin/vampi'), url 
 const sleep = ms => new Promise(d => setTimeout(d, ms)), now = () => performance.now()
 const at = (l, p) => l.length ? [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))] : NaN
 const round = n => +n.toFixed(1), kb = n => round(n / 1000)
-const both = l => ({ p50: round(at(l, .5)), p90: round(at(l, .9)), max: round(Math.max(...l)) })
+const both = l => ({ p50: round(at(l, .5)), p90: round(at(l, .9)), p95: round(at(l, .95)), max: round(Math.max(...l)), n: l.length })
 
 // Speaks Claude Code's streaming JSON. It writes down what it was sent, times a few of Vampi's tools, and streams an answer.
 const AGENT = `#!${process.execPath}
@@ -33,6 +33,17 @@ const event = event => say({ type: 'stream_event', event })
 const rpc = async (method, params) => { const t = performance.now(); const r = await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...server.headers }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) }); const text = await r.text(); return { ms: performance.now() - t, bytes: text.length, bad: /"isError":true|"error":/.test(text) ? text.slice(0, 300) : undefined } }
 process.stdin.on('data', async d => { rest += d; for (let k; (k = rest.indexOf('\\n')) >= 0;) { const line = rest.slice(0, k); rest = rest.slice(k + 1); let m; try { m = JSON.parse(line) } catch { continue }
   if (m.type !== 'user') continue
+  if (JSON.stringify(m.message.content).includes('Keep busy')) {
+    // For eight seconds: programs that never end, pages that are heavy to try, and one that means no good.
+    say({ type: 'system', subtype: 'init', session_id: 'busy' })
+    const end = Date.now() + 8000, did = { programs: [], pages: [], hostile: [], bad: [] }, big = fs.readFileSync(process.env.HOME + '/big.jsx', 'utf8')
+    const again = async (list, name, args, fine) => { for (let i = 0; Date.now() < end; i++) { const r = await rpc('tools/call', { name, arguments: args(i) }); list.push(r.ms); if (!fine(r.bad)) did.bad.push(name + ': ' + (r.bad ?? 'it went well')) } }
+    const loop = () => ({ code: 'let n = 0; for (;;) n++' }), head = "export const page = { title: 'Bad', icon: 'star', about: 'x' }\\n"
+    try { await Promise.all([again(did.programs, 'run', loop, bad => bad), again(did.programs, 'run', loop, bad => bad), again(did.programs, 'run', loop, bad => bad), again(did.programs, 'run', loop, bad => bad), again(did.programs, 'run', loop, bad => bad),
+      again(did.pages, 'write', i => ({ path: 'pages/busy', source: big + '\\n// ' + i }), bad => !bad), again(did.hostile, 'write', i => ({ path: 'pages/bad', source: head + "export default () => { for (;;) { try { /^(a+)+$/.test('a'.repeat(60) + 'b') } catch (e) {} } } //" + i }), bad => bad)]) } catch (e) { did.bad.push(e.stack) }
+    fs.writeFileSync(process.env.HOME + '/busy.new', JSON.stringify(did)); fs.renameSync(process.env.HOME + '/busy.new', process.env.HOME + '/busy.json')
+    say({ type: 'result', subtype: 'success', is_error: false }); continue
+  }
   const got = { bytes: JSON.stringify(m.message.content).length, argv: process.argv.join(' ').length, tools: {} }
   say({ type: 'system', subtype: 'init', session_id: 'lab' })
   try { got.list = (await rpc('tools/list', {})).bytes
@@ -80,8 +91,10 @@ function apply(old, e) {
 }
 // The server's own time in ms, which other programs on a busy machine do not change.
 const cpu = () => { const f = readFileSync(`/proc/${server.pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10 }
+// What the thread that serves everyone has computed, and how long it stood in line for a core while it had something to do, in ms.
+const served = () => { const [ran, waited] = readFileSync(`/proc/${server.pid}/task/${server.pid}/schedstat`, 'utf8').split(' '); return { ran: ran / 1e6, waited: waited / 1e6 } }
 class Device {
-  constructor(i) { this.name = `stress${String(i).padStart(6, '0')}abc`; this.rows = {}; this.count = {}; this.at = {}; this.app = {}; this.paths = {}; this.sources = new Map(); this.bytes = 0; this.over = new AbortController(); this.wants = {}; this.n = 0; this.refused = []; this.heard = () => {} }
+  constructor(i) { this.name = `stress${String(i).padStart(6, '0')}abc`; this.rows = {}; this.count = {}; this.at = {}; this.partial = {}; this.app = {}; this.paths = {}; this.sources = new Map(); this.bytes = 0; this.over = new AbortController(); this.wants = {}; this.n = 0; this.refused = []; this.heard = () => {} }
   // `kept` are sources by hash from an earlier time.
   async open(kept = new Map()) {
     this.sources = new Map([...kept].slice(-300)); const have = [...this.sources.keys()]
@@ -100,13 +113,16 @@ class Device {
     if (n.ack) post('/api/act', { client: this.name, seen: +id })
     Object.assign(this.app, n.app); Object.assign(this.paths, n.modules?.paths)
     for (const [h, s] of Object.entries(n.modules?.sources ?? {})) this.sources.set(h, s)
-    for (const e of n.rows ?? []) { this.rows[e.q] = apply(this.rows[e.q] ?? [], e); if (e.count !== undefined) this.count[e.q] = e.count; this.at[e.q] = now() }
+    for (const e of n.rows ?? []) { this.partial[e.q] = !!e.partial; this.rows[e.q] = apply(this.rows[e.q] ?? [], e); if (e.count !== undefined) this.count[e.q] = e.count; this.at[e.q] = now() }
     this.heard(n)
   }
   async send(body) { const r = await (await post('/api/act', { client: this.name, ...body })).json(); if (r.error || r.refused?.length) this.refused.push(r); return r }
   async want(q, query) { this.wants[q] = query; delete this.at[q]; const t = now(); await this.send({ want: { [q]: query } }); await until(() => this.at[q], q); return this.at[q] - t }
   async act(...acts) { return this.send({ steps: [{ n: ++this.n, do: acts }] }) }
 }
+
+// Presses one after another until told to stop, and says how long the server took to answer each.
+function presses(d, pause = 20) { let on = true; const took = []; const run = (async () => { for (let i = 0; on; i++) { const t = now(); await d.act({ put: 'presses', id: `p${i % 5}`, fields: { n: i } }); took.push(now() - t); await sleep(pause) } })(); return async () => { on = false; await run; return both(took) } }
 
 const STAGES = ['idea', 'todo', 'doing', 'review', 'done'], OWNERS = ['Mina', 'Lucy', 'Jonathan', 'Arthur', 'Quincey', 'Abraham', 'Renfield']
 const WORDS = 'coffin garlic mirror candle bat castle velvet ledger harbor midnight invoice garden window letter train wolf river planner'.split(' ')
@@ -130,10 +146,13 @@ try {
   out.start_ms = round(await start())
   const me = new Device(0)
   out.first_page_ms = round(await me.open()); await me.want('chats', { kind: 'chats' }); out.first_page_kb = kb(me.bytes)
-  out.first_query_ms = round(await me.want('cold', { kind: 'board/cards', where: { stage: 'todo' }, sort: '-date', limit: 50 }))
+  // Searches while the words are still being read in. What is not found yet is said to be missing, and comes by itself.
+  { const early = [], t = now(), stop = presses(me); let k = 0
+    do { const w = `${WORDS[k % WORDS.length]} ${'abc'[k++ % 3] === 'a' ? 'a' : ''}`.trim(); early.push(await me.want('found', { kind: 'found', find: w, limit: 30 })); await sleep(30) } while (me.partial.found && now() - t < 15_000)
+    out.early_search_ms = both(early); out.search_whole_ms = round(now() - t); out.early_search_press_ms = await stop() }
+  { const stop = presses(me, 5)
+    out.first_query_ms = round(await me.want('cold', { kind: 'board/cards', where: { stage: 'todo' }, sort: '-date', limit: 50 })); out.first_query_press_ms = await stop() }
   const again = new Device(9999); out.warm_page_ms = round(await again.open(me.sources)); out.warm_page_kb = kb(again.bytes); again.over.abort()
-  // Words are read in while nothing else happens.
-  await sleep(4000)
 
   const all = [me]
   const joins = [], asks = []
@@ -187,6 +206,18 @@ try {
   out.tools = Object.fromEntries(Object.entries(got.tools).map(([k, x]) => [k, { ms: round(x.ms), kb: kb(x.bytes), bad: x.bad }]))
   await sleep(500)
 
+  // The same agent does its worst, and everyone else goes on.
+  writeFileSync(join(dir, 'big.jsx'), readFileSync('library/arcade/emberdeck.jsx'))
+  await me.act({ ask: 'Keep busy', chat: 'stressbusy00' }); await sleep(1500)
+  { const busy = [], ran = [], waited = [], c = cpu(), t0 = now()
+    for (let i = 0; i < 60; i++) {
+      const id = `c${2 + i * 41}`, date = `2027-02-01T${pad(i)}`, t = now(), s0 = served(), seen = d => d.rows.stage.some(r => r?.id === id && r.date === date)
+      me.act({ put: 'board/cards', id, fields: { stage: STAGES[0], date } }); await until(() => seen(me), 'a press while all is busy'); busy.push(now() - t); { const s1 = served(); ran.push(s1.ran - s0.ran); waited.push(s1.waited - s0.waited) } await sleep(60)
+    }
+    out.press_busy_ms = both(busy); out.press_busy_ran_ms = both(ran); out.press_busy_waited_ms = both(waited); out.busy_cpu_percent = round((cpu() - c) / (now() - t0) * 100) }
+  await until(() => existsSync(join(dir, 'busy.json')), 'the busy agent', 40_000)
+  { const did = JSON.parse(readFileSync(join(dir, 'busy.json'))); out.endless_program_ms = both(did.programs); out.heavy_page_ms = both(did.pages); out.hostile_page_ms = both(did.hostile); out.busy_wrong = did.bad.length; if (did.bad.length) console.error(did.bad.slice(0, 3)) }
+
   // Does everyone have what is really there?
   const fresh = new Device(8888); await fresh.open()
   let wrong = 0
@@ -197,6 +228,7 @@ try {
 } finally { try { server?.kill('SIGKILL') } catch {} rmSync(dir, { recursive: true, force: true }) }
 console.log(JSON.stringify(out, null, 1).replace(/\{\s+"(p50|ms)"[^}]+\}/g, s => s.replace(/\s+/g, ' ')))
 if (option('json')) writeFileSync(option('json'), JSON.stringify(out))
-const over = [['press_ms', 16], ['open_page_ms', 50], ['search_ms', 50]].filter(([k, most]) => !(out[k].p50 <= most))
-for (const [k, most] of over) console.error(`${k} is over its budget of ${most} ms`)
-process.exit(out.wrong_answers || over.length ? 1 : 0)
+// On a machine that others keep busy the clock says more about them than about Vampi: compare `press_cpu_ms`.
+const over = [['press_ms', 'p50', 16], ['open_page_ms', 'p50', 50], ['search_ms', 'max', 50], ['early_search_ms', 'max', 50], ['press_busy_ms', 'p95', 16]].filter(([k, p, most]) => !(out[k][p] <= most))
+for (const [k, p, most] of over) console.error(`${k} (${p}) is over its budget of ${most} ms`)
+process.exit(out.wrong_answers || out.busy_wrong || over.length ? 1 : 0)

@@ -1250,7 +1250,30 @@ priv fn bi_re_test_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: b
     if is_ascii { .Some(sp.hi) } else { .Some(bi_re_byte_to_u16(hay, sp.hi)) }
 }
 
+/// Work of the matcher does not show in the steps of the machine. A page pays for a pattern that was given up, and where there is a clock
+/// a step for every 50 ns.
+@overflow(wrap)
+priv fn bi_re_charge(mut vm: Vm, from: u64, given_up: bool) {
+    if !vm.page.on { return }
+    vm.steps += (if given_up { 2_000_000u64 } else { 0u64 }) + (if vm.page.clock == 0u64 { 0u64 } else { (page_real_ms(mut vm) - from) * 20_000u64 })
+}
+
+@inline
+priv fn bi_re_now(mut vm: Vm) -> u64 { if vm.page.clock == 0u64 { 0u64 } else { page_real_ms(mut vm) } }
+
 priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<u64> fails { regex.MatchLimitExceeded } {
+    let from: u64 = bi_re_now(mut vm)
+    let out: Option<u64> = try { bi_re_test_at_inner(mut vm, re_obj_id, hay_id, start_u16)? } catch {
+        regex.MatchLimitExceeded { .. } => {
+            bi_re_charge(mut vm, from, true)
+            fail regex.MatchLimitExceeded {}
+        }
+    }
+    bi_re_charge(mut vm, from, false)
+    out
+}
+
+priv fn bi_re_test_at_inner(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<u64> fails { regex.MatchLimitExceeded } {
     if !bi_re_is_obj(vm, val_obj(re_obj_id)) { return .None }
     let pidx: u64 = bi_re_payload(vm, re_obj_id)
     let pat_id: u32 = vm.heap.regexps[pidx].pattern
@@ -1285,6 +1308,18 @@ priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -
 
 // Build the JS match array for the captures at start_u16; None when there is no match.
 priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<BiReMatch> fails { regex.MatchLimitExceeded } {
+    let from: u64 = bi_re_now(mut vm)
+    let out: Option<BiReMatch> = try { bi_re_match_at_inner(mut vm, re_obj_id, hay_id, start_u16)? } catch {
+        regex.MatchLimitExceeded { .. } => {
+            bi_re_charge(mut vm, from, true)
+            fail regex.MatchLimitExceeded {}
+        }
+    }
+    bi_re_charge(mut vm, from, false)
+    out
+}
+
+priv fn bi_re_match_at_inner(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<BiReMatch> fails { regex.MatchLimitExceeded } {
     if !bi_re_is_obj(vm, val_obj(re_obj_id)) { return .None }
     let pidx: u64 = bi_re_payload(vm, re_obj_id)
     let pat_id: u32 = vm.heap.regexps[pidx].pattern
