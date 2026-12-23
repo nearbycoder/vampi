@@ -205,7 +205,7 @@ does now, in words), `started_ms`, `elapsed` (words, while running), `pinned`, `
 gets the view's JSON and the selected things with the words, so it need not look for them.
 
 **Select mode** is server state of one screen. `{"pick":true}` turns it on. The screen then has
-`"picking": true`, and every node that a view drew has:
+`"picking": true` and `"picked"`, what is selected, and every node that a view drew has:
 
 - `"at"`: `<view id>#<path>`, the path as `glamour.check` writes it, such as `board#root.children[1]`
 - `"rec"`: `<kind>/<id>` of the innermost record it shows, if any
@@ -214,7 +214,7 @@ While `picking`, the client outlines what is under the pointer and a press sends
 `{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page` and `shell`
 views keep working. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
 `picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
-clears the selection.
+clears the selection and leaves select mode.
 
 ## Bonds: other software
 

@@ -92,10 +92,10 @@ function follow(row, line) {
 }
 let dressed = ''
 function dress() {
-  const at = reserve(36)
-  if (!guard(() => e.dress_client(handle, at, 9))) return
-  const got = [...new Float32Array(e.memory.buffer, at, 9)], row = got.pop(), all = got.join()
-  const [bg, ink, caret, size, pad, muted, tall, line] = got
+  const at = reserve(40)
+  if (!guard(() => e.dress_client(handle, at, 10))) return
+  const got = [...new Float32Array(e.memory.buffer, at, 10)], row = got.pop(), all = got.join()
+  const [bg, ink, caret, size, pad, muted, tall, line, pointer] = got
   follow(row, line)
   if (all === dressed) return
   dressed = all
@@ -104,6 +104,7 @@ function dress() {
   style.setProperty('--muted', hex(muted)); style.setProperty('--size', `${size}px`); style.setProperty('--pad', `${pad}px`)
   style.setProperty('--line', `${line}px`); style.setProperty('--above', `${Math.max(0, tall - line) / 2}px`)
   document.querySelector('meta[name=theme-color]').content = hex(bg)
+  surface.style.cursor = ['', 'pointer', 'text'][pointer]
 }
 
 function save({ environments }) { try { localStorage.setItem(KEY, JSON.stringify(environments)) } catch {} }
@@ -272,6 +273,8 @@ function scroll(x, y, dx, dy) {
   host.send(EV.move, 0, Math.round(px * 16), Math.round(py * 16))
   host.send(EV.scroll, 0, Math.round(dx * 16), Math.round(dy * 16))
 }
+// A drag is a pointer to the core, and a finger that let go is nowhere.
+const gone = () => host.send(EV.move, 0, -16, -16)
 window.addEventListener('pointerdown', ev => {
   if (!surface.contains(ev.target)) return
   cancelAnimationFrame(glide)
@@ -317,20 +320,41 @@ window.addEventListener('pointerup', ev => {
   finger = null
   if (!f.axis) { if (f.field) { ev.stopPropagation(); f.field.focus() } return }
   ev.stopPropagation()
-  if (ev.timeStamp - f.at > 80) return
+  if (ev.timeStamp - f.at > 80) return gone()
   let last = performance.now()
   const step = now => {
     const dt = Math.min(40, now - last)
     last = now
     const slow = Math.exp(-dt / 325)
     f.vx *= slow; f.vy *= slow
-    if (Math.hypot(f.vx, f.vy) < 0.03) return
+    if (Math.hypot(f.vx, f.vy) < 0.03) return gone()
     scroll(f.x, f.y, f.vx * dt, f.vy * dt)
     glide = requestAnimationFrame(step)
   }
   glide = requestAnimationFrame(step)
 }, true)
 window.addEventListener('pointercancel', ev => { if (finger && ev.isTrusted && ev.pointerId === finger.id) finger = null }, true)
+
+// Keys. The host leaves shortcuts and the arrow keys to the page, and a text field takes its own
+// first. Those that press something now go to the core instead.
+
+const apple = /Mac|iPhone|iPad/.test(navigator.platform)
+const CODES = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277 }
+window.addEventListener('keydown', ev => {
+  if (ev.isComposing || ev.key === 'Escape') return
+  // As every shell does: bit 0 is Command, or Control where there is no Command key.
+  const command = apple ? ev.metaKey : ev.ctrlKey, control = apple ? ev.ctrlKey : ev.metaKey
+  if (ev.key === 'Enter' && !command && !control && !ev.altKey) return // the host sends this one
+  const letter = command || control || ev.altKey ? ev.key.toLowerCase() : ev.key
+  const code = CODES[ev.key] ?? (letter.length === 1 ? letter.charCodeAt(0) : 0)
+  // Shift is part of a sign such as "?", but not of a chord such as Control and Shift and P.
+  const shift = ev.shiftKey && (command || control || ev.altKey || ev.key.length > 1)
+  const mods = (command ? 1 : 0) | (shift ? 2 : 0) | (ev.altKey ? 4 : 0) | (control ? 8 : 0)
+  if (!code || !guard(() => e.wants_client(handle, mods, code))) return
+  ev.preventDefault()
+  ev.stopImmediatePropagation()
+  host.send(EV.key, mods, code)
+}, true)
 
 // Begin
 
@@ -343,4 +367,4 @@ fit()
 window.visualViewport?.addEventListener('resize', fit)
 window.visualViewport?.addEventListener('scroll', fit)
 new ResizeObserver(fit).observe(surface)
-tell({ t: 'boot', platform: 'web', touch: matchMedia('(pointer: coarse)').matches, environments, here: location.origin, code: code || undefined })
+tell({ t: 'boot', platform: 'web', touch: matchMedia('(pointer: coarse)').matches, apple, environments, here: location.origin, code: code || undefined })

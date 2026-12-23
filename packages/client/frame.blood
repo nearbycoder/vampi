@@ -115,7 +115,6 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
     let (wide, high) = (v.width(), v.height())
     let k = s.look(wide)
     let root = v.open_stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(k.p.bg) }) })
-    v.key(.Escape, ui.Mods {}, .Escape)
     // For a shell that does not call `poke`. It lies under everything, so it only hears what no control takes.
     let corner = v.open_col("corner", ui.Box { w: .Fixed { pt: CORNER }, h: .Fixed { pt: CORNER } })
     v.end(move corner)
@@ -127,18 +126,20 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
         else {
             draw_tree(k, s.parts[BAR], s.sessions[s.now].keep, "bar", wide, false, false, mut v)
             draw_tree(k, s.parts[BANNER], s.sessions[s.now].keep, "banner", wide, false, false, mut v)
-            if s.sessions[s.now].screen.ready { draw_tree(k, s.sessions[s.now].screen, s.sessions[s.now].keep, "screen", wide, true, false, mut v) }
+            let picking = s.sessions[s.now].screen.picking
+            if s.sessions[s.now].screen.ready { draw_tree(Look { notes: true, picking, ..k.clone() }, s.sessions[s.now].screen, s.sessions[s.now].keep, "screen", wide, true, false, mut v) }
             else { draw_tree(k, s.parts[WAITING], s.sessions[s.now].keep, "waiting", wide, true, false, mut v) }
         }
     }
     v.end(move page)
+    if s.booted && !s.pairing() { draw_over(Look { notes: true, picking: s.sessions[s.now].screen.picking, ..k.clone() }, s, wide, high, mut v) }
     if s.menu && s.parts.len() == PARTS.len() {
         let over = v.open_stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) })
         draw_tree(k, s.parts[MENU], if s.sessions.len() > 0 { s.sessions[s.now].keep } else { s.own }, "menu", wide, true, true, mut v)
         v.end(move over)
     }
+    draw_keys(s, mut v)
     v.end(move root)
-    let _ = high
 }
 
 /// How far down a scroll that sticks to its end could go when last seen.
@@ -162,12 +163,22 @@ priv fn hold(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
 
 /// Gives the focus to an input with `"focus":true` once, when it appears.
 priv fn greet(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
-    let id = ui.Id.none()
-    for n in s.sessions[s.now].screen.nodes { if n.focus { id = field_id(n.anchor) } }
-    if id == s.greeted || (!id.is_none() && w.rect_of(id) is .None) { return false }
-    s.greeted = id
-    if id.is_none() { return false }
+    let to: Option<ui.Id> = .None
+    let here: Vec<ui.Id> = []
+    let from = s.sessions[s.now].screen.floor()
+    for i in from..s.sessions[s.now].screen.nodes.len() {
+        if !s.sessions[s.now].screen.nodes[i].focus { continue }
+        let id = field_id(s.sessions[s.now].screen.nodes[i].anchor)
+        if w.rect_of(id) is .None { continue }
+        here.push(id)
+        if !s.greeted.contains(id) { to = .Some(id) }
+    }
+    // What a layer covers now has not gone.
+    for id in s.greeted { if !here.contains(id) && w.rect_of(id) is .Some(_) { here.push(id) } }
+    s.greeted = move here
+    let .Some(id) = to else { return false }
     s.held = Held { id, news: s.news }
+    if w.focused() == id { return false }
     ui.dispatch_with(mut w, mut s, .Refocus { id }, draw, on)
     true
 }
@@ -178,6 +189,7 @@ priv fn greet(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
 pub fn poke(mut s: Model, x: f32, y: f32, now_ns: u64) -> bool {
     let quick = now_ns <= s.tap_ns.saturating_add(400000000)
     s.tap_ns = now_ns
+    s.take_aim(x, y)
     s.taps = if x > CORNER || y > CORNER { 0 } else if quick { s.taps + 1 } else { 1 }
     if s.taps < 5 { return false }
     s.taps = 0
@@ -190,7 +202,12 @@ pub fn poke(mut s: Model, x: f32, y: f32, now_ns: u64) -> bool {
 /// scroll with `"stick":"end"` at its end while things arrive, unless the person has moved up. A
 /// scroll that lost part of what was in it moves back to where there is something to see. Call it after each draw. True means something moved, so draw once more.
 pub fn settle(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
-    let moved = settle_fields(mut s, mut w)
+    let moved = false
+    if !s.pairing() {
+        moved = s.measure(mut w)
+        if s.usher(mut w) || s.pass_by(mut w) { moved = true }
+    }
+    if settle_fields(mut s, mut w) { moved = true }
     if hold(mut s, mut w) { moved = true }
     if moved { w.invalidate() }
     if s.pairing() { return moved }

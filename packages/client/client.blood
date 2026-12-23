@@ -18,6 +18,8 @@ pub enum Msg {
     Beat
     /// Run a node's actions: a JSON list. `own` when they come from the pairing form.
     Press { act: str, own: bool }
+    /// The same for a node that was pressed, by pointer or key.
+    Hit { act: str, own: bool, tag: u64 }
     Draft { name: str, text: str, own: bool, secret: bool }
     /// Something typed or pressed in a field that is drawn here. See field.blood.
     Stroke { anchor: str, own: bool, stroke: Stroke }
@@ -28,7 +30,7 @@ pub enum Msg {
     Slide { anchor: str, to: f32, own: bool }
     /// The bar of a sideways scroll was taken hold of, or with "" let go.
     Hold { anchor: str, own: bool }
-    Open { url: str }
+    Open { url: str, tag: u64 }
     Copy { text: str }
     /// The time to say that something was copied is over.
     Uncopy { turn: u64 }
@@ -38,6 +40,19 @@ pub enum Msg {
     /// The fixed way out of a frame that cannot be used.
     Safe
     Refocus { id: ui.Id }
+    /// Not sent: node `node` of the screen was drawn as number `drawn`. See [[settle]].
+    Note { node: u64, drawn: u64 }
+    /// A press beside a layer.
+    Away { tag: u64 }
+    /// The moment a pressed node looks pressed is over, unless `turn` is stale.
+    Cool { turn: u64 }
+    /// The pointer came to rest on a node with a tip, or left it when `tag` is 0. Then the wait is over.
+    Rest { tag: u64 }
+    Tip { turn: u64 }
+    /// A press while select mode is on.
+    Pick
+    /// The server had its time to answer a selection.
+    Picked { turn: u64 }
 }
 
 /// The message a shell may dispatch after [[receive]].
@@ -102,6 +117,8 @@ pub struct Model {
     platform: str = ""
     /// The web page is used with a finger.
     touch: bool = false
+    /// Shortcuts are written the way a Mac does.
+    apple: bool = false
     width: f32 = 1280.0
     height: f32 = 800.0
     menu: bool = false
@@ -124,8 +141,9 @@ pub struct Model {
     roomy: bool = false
     /// Where scrolls that stick to their end last ended.
     ends: Vec<End> = []
-    /// The field that last took the focus by appearing, while it is still on screen.
-    greeted: ui.Id = ui.Id.none()
+    /// The fields that took the focus by appearing, while they are still on screen.
+    greeted: Vec<ui.Id> = []
+    over: Over = Over {}
     held: Held = Held {}
     /// Quick presses in the corner so far, and when the last one was.
     taps: u64 = 0
@@ -282,7 +300,7 @@ priv fn is_local(a: std.json.Value) -> bool {
     false
 }
 
-priv fn Model.press(mut s: Model, act: str, own: bool) {
+pub fn Model.press(mut s: Model, act: str, own: bool) {
     let given = std.json.Value.parse(act) ?? std.json.Value.Null
     let mine: Vec<std.json.Value> = []
     // Words to copy may well be a view with "{form.x}" in it. They read nothing.
@@ -466,6 +484,7 @@ priv fn Model.on_boot(mut s: Model, m: std.json.Value) {
     s.booted = true
     s.platform = str_at(m, "platform")
     s.touch = truthy(at(m, "touch"))
+    s.apple = truthy(at(m, "apple")) || s.platform == "macos" || s.platform == "mac" || s.platform == "ios"
     s.sessions.clear()
     s.now = 0
     if m.get_view("environments") is .Some(list) {
@@ -575,6 +594,7 @@ priv fn Model.on_screen(mut s: Model, m: std.json.Value) {
         let .Some(value) = n.value else { continue }
         s.sessions[i].keep.hear(n.bind, value)
     }
+    if i == s.now { s.over.meet(next, s.sessions[i].screen) }
     next.carry(mut s.sessions[i].screen)
     let kept: Vec<Draft> = []
     for d in s.sessions[i].keep.drafts { if !d.secret || next.asks_secret(d.name) { kept.push(d.clone()) } }
@@ -645,6 +665,8 @@ priv const COPIED_MS: i64 = 1400
 priv const ESCAPE_MS: i64 = 700
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Whatever a person does ends a tip.
+    if !(msg is .Tip { .. } | .Rest { .. } | .Cool { .. } | .Picked { .. } | .Beat | .Woke | .Calm { .. } | .Flush { .. }) { s.over.tip_on = false; s.over.tip_turn += 1 }
     match move msg {
         .Nop => {}
         .Woke => {
@@ -658,11 +680,15 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.beating = s.busy()
             if s.beating { cmds.after(std.time.millis(BEAT_MS), .Beat) }
         }
-        .Press { act, own } => {
-            let copies = s.copies
-            s.press(act, own)
-            if s.copies != copies { cmds.after(std.time.millis(COPIED_MS), .Uncopy { turn: s.copies }) }
-        }
+        .Press { act, own } => s.press_for(act, own, mut cmds)
+        .Hit { act, own, tag } => { if !s.picks_instead(tag, mut cmds) { s.flash(tag, mut cmds); s.press_for(act, own, mut cmds) } }
+        .Note { .. } => {}
+        .Away { tag } => s.leave(tag)
+        .Cool { turn } => { if turn == s.over.hot_turn { s.over.hot = 0 } }
+        .Rest { tag } => s.rest(tag, mut cmds)
+        .Tip { turn } => { if turn == s.over.tip_turn { s.over.tip_on = true } }
+        .Pick => s.pick(mut cmds)
+        .Picked { turn } => { if turn == s.over.pick_turn { s.over.waits = false } }
         .Copy { text } => {
             s.put_away(text)
             cmds.after(std.time.millis(COPIED_MS), .Uncopy { turn: s.copies })
@@ -685,7 +711,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if own || s.sessions.len() == 0 { s.own.slides = move slides } else { s.sessions[s.now].keep.slides = move slides }
         }
         .Escape => {
-            s.menu = false
+            s.step_back()
             s.doubt = ""
             s.escapes += 1
             s.escape_turn += 1
@@ -712,8 +738,9 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 if list.len() > 0 { s.act(.List { items: move list }) }
             }
         }
-        .Open { url } => {
-            if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+        .Open { url, tag } => {
+            if s.picks_instead(tag, mut cmds) {}
+            else if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
                 let o = message("open")
                 o.push("url", text(url))
                 s.post(move o)
@@ -722,6 +749,13 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     }
     s.refresh()
     move cmds
+}
+
+/// Runs a press, and says for a while that something was copied when it copied.
+priv fn Model.press_for(mut s: Model, act: str, own: bool, mut cmds: ui.Cmds<Msg>) {
+    let copies = s.copies
+    s.press(act, own)
+    if s.copies != copies { cmds.after(std.time.millis(COPIED_MS), .Uncopy { turn: s.copies }) }
 }
 
 /// Swaps in the built-in frame and look, and asks the server for its built-in shell.

@@ -1,4 +1,8 @@
-/// Codex: how it is started and what its output means. The reader does no I/O.
+/// Codex through its own app server (`codex app-server`, JSON-RPC over stdio), the interface
+/// OpenAI documents for apps. It only turns lines into events and replies; [[run]] moves the bytes.
+///
+/// The app server reads the person's `config.toml`, so everything in it that could reach a run is
+/// switched off by name: features by argument, their MCP servers once `config/read` has named them.
 namespace harness
 
 /// Codex tools and extras a run must not have. MCP tools are not in this list.
@@ -7,63 +11,427 @@ priv const CODEX_OFF: [str; 14] = [
     "browser_use", "computer_use", "goals", "tool_suggest", "sleep_tool", "skill_mcp_dependency_install",
 ]
 
-priv fn codex_arguments(job: Job) -> Vec<str> {
-    let out: Vec<str> = ["exec"]
-    if !job.session.is_empty() { out.push("resume") }
-    for flag in ["--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"] { out.push(flag.clone()) }
-    // A JSON string is also a TOML string. `approve` is Codex's setting for trusting a server's
-    // tools; it covers Vampi's server and nothing else.
+/// Holds nothing about the chat: that travels over stdin.
+priv fn codex_arguments() -> Vec<str> {
     let settings: Vec<str> = [
-        "sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"",
-        "mcp_servers.vampi.url=${s(job.mcp_url).encode()}",
-        "mcp_servers.vampi.bearer_token_env_var=\"$TOKEN\"",
-        "mcp_servers.vampi.required=true",
-        "mcp_servers.vampi.default_tools_approval_mode=\"approve\"",
+        "sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"", "agents.enabled=false",
+        "skills.include_instructions=false", "skills.bundled.enabled=false", "project_doc_max_bytes=0",
+        "notify=[]", "service_tier=\"default\"",
     ]
     for name in CODEX_OFF { settings.push("features.$name=false") }
-    if !job.system.is_empty() { settings.push("developer_instructions=${s(job.system).encode()}") }
+    let out: Vec<str> = ["app-server"]
     for x in settings { out.push("-c"); out.push(x.clone()) }
-    if !job.model.is_empty() { out.push("-m"); out.push(job.model.clone()) }
-    if !job.session.is_empty() { out.push(job.session.clone()) }
-    out.push("-")
     out
 }
 
-/// One line of `codex exec --json`. Codex reports whole messages, not deltas.
-priv fn codex_line(mut t: Turn, line: str) -> Vec<Event> {
+/// One question a person has not answered. `replies` pairs each option with the JSON it sends.
+/// Codex may put several questions in one request: they share `rpc`, and go back together.
+priv struct CodexAsk { id: str, rpc: str, question: str, replies: Vec<(str, str)>, given: str = "" }
+
+/// One open `codex app-server`, which can do turn after turn of one chat.
+priv struct Codex {
+    job: Job,
+    /// Starts every question id, so two programs never share one.
+    tag: str,
+    turn: Turn = Turn {},
+    /// Requests without a reply yet, as id and method.
+    waiting: Vec<(i64, str)> = [],
+    requests: i64 = 0,
+    /// The person's own MCP servers, which a run must not have.
+    servers: Vec<str> = [],
+    models: Vec<Model> = [],
+    /// The model Codex starts with when nobody chose one.
+    usual: str = "",
+    session: str = "",
+    turn_id: str = "",
+    prompted: bool = false,
+    stopping: bool = false,
+    /// A summary was told, so the next one starts a new paragraph.
+    thought: bool = false,
+    asked: Vec<CodexAsk> = [],
+    asks: u64 = 0,
+    /// Lines to send, oldest first.
+    out: Vec<str> = [],
+}
+
+priv fn yes() -> std.json.Value { .Bool { value: true } }
+
+priv fn codex_send(mut c: Codex, method: str, params: std.json.Value) {
+    c.requests += 1
+    c.waiting.push((c.requests, method.clone()))
+    c.out.push(obj([("id", std.json.Value.from_i64(c.requests)), ("method", s(method)), ("params", params.clone())]).encode())
+}
+
+priv fn codex_start(job: Job, tag: str) -> Codex {
+    let c = Codex { job: job.clone(), tag: tag.clone() }
+    codex_send(mut c, "initialize", obj([
+        ("clientInfo", obj([("name", s("vampi")), ("title", s("Vampi")), ("version", s(VERSION))])),
+        // For `environments`, below.
+        ("capabilities", obj([("experimentalApi", yes())])),
+    ]))
+    c
+}
+
+/// Starts the next turn of the same chat on a program that finished its last one. The program keeps
+/// the `system`, `cwd` and MCP address and token it was started with; model and effort may change.
+priv fn codex_again(mut c: Codex, job: Job) {
+    c.job = job.clone()
+    c.turn = Turn {}
+    c.turn_id = ""
+    c.stopping = false
+    c.thought = false
+    c.asked = []
+    codex_prompt(mut c)
+}
+
+/// One line from Codex.
+priv fn codex_line(mut c: Codex, line: str) -> Vec<Event> {
     let out: Vec<Event> = []
     let v = std.json.Value.parse(line) ?? std.json.Value.Null
-    if t.end is .Some(_) { return out }
-    let item = field(v, "item")
-    match text(v, "type") {
-        "thread.started" => out.push(.Session { id: text(v, "thread_id") }),
-        "turn.completed" => t.end = .Some(.Done),
-        "turn.failed" => t.end = .Some(.Failed { message: words(text(field(v, "error"), "message")) }),
-        // Codex also sends these while it reconnects, so they only matter if the turn never ends.
-        "error" => t.error = words(text(v, "message")),
-        "item.started" | "item.updated" => if codex_tool(item) is .Some(name) {
-            tool(mut t, text(item, "id"), name, "running", mut out)
-        },
-        "item.completed" => match text(item, "type") {
-            "agent_message" => {
-                t.gap = true
-                say(mut t, text(item, "text"), mut out)
-            }
-            "reasoning" => think(text(item, "text"), mut out),
-            _ => if codex_tool(item) is .Some(name) {
-                let status = if text(item, "status") == "failed" || text(item, "status") == "declined" { "failed" } else { "done" }
-                tool(mut t, text(item, "id"), name, status, mut out)
-            },
-        },
-        _ => {}
+    if c.turn.end is .Some(_) { return out }
+    let method = text(v, "method")
+    let has_id = v.get_view("id") is .Some(_)
+    if method.is_empty() {
+        if has_id { codex_reply(mut c, v, mut out) }
+    } else if has_id {
+        codex_question(mut c, v, mut out)
+    } else {
+        codex_news(mut c, method, field(v, "params"), mut out)
     }
     out
 }
 
-priv fn codex_tool(item: std.json.Value) -> Option<str> {
-    match text(item, "type") {
-        "mcp_tool_call" => .Some(text(item, "tool")),
-        "command_execution" | "file_change" | "web_search" | "collab_tool_call" => .Some(text(item, "type")),
-        _ => .None,
+priv fn codex_reply(mut c: Codex, v: std.json.Value, mut out: Vec<Event>) {
+    let id = field(v, "id").as_i64() ?? 0
+    let method = ""
+    for w in c.waiting { if w.0 == id { method = w.1.clone() } }
+    c.waiting.retain { w => w.0 != id }
+    let result = field(v, "result")
+    let error = field(v, "error")
+    if !error.is_null() {
+        let why = words(text(error, "message"))
+        if method == "thread/resume" && (why.contains("no rollout found") || why.contains("invalid session id")) {
+            say(mut c.turn, "_Codex no longer has the earlier part of this chat, so it starts afresh here._", mut out)
+            c.turn.gap = true
+            c.job.session = ""
+            codex_open(mut c)
+            return
+        }
+        // A turn can do without these: Codex then picks the model and says itself what is wrong.
+        if method != "model/list" && method != "account/read" && method != "turn/interrupt" {
+            c.turn.end = .Some(.Failed { message: why })
+            return
+        }
+    }
+    match method {
+        "initialize" => {
+            c.out.push(obj([("method", s("initialized"))]).encode())
+            codex_send(mut c, "config/read", obj([("cwd", s(c.job.cwd))]))
+            codex_send(mut c, "model/list", codex_all())
+            codex_send(mut c, "account/read", obj([]))
+        }
+        // Signed out, Codex would retry for 20 seconds and then show a bare 401.
+        "account/read" => if field(result, "account").is_null() && truth(result, "requiresOpenaiAuth") {
+            c.turn.end = .Some(.Failed { message: "Codex is not signed in. Sign in from Settings, or run `codex login`." })
+        },
+        "config/read" | "model/list" => {
+            if method == "model/list" {
+                c.models = codex_listed(result)
+                for m in list(result, "data") { if truth(m, "isDefault") { c.usual = text(m, "model") } }
+            } else if field(field(result, "config"), "mcp_servers") is .Object { keys, .. } {
+                for i in 0..keys.len() { c.servers.push(keys.get(i).clone()) }
+            }
+            let ready = true
+            for w in c.waiting { if w.1 == "config/read" || w.1 == "model/list" { ready = false } }
+            if ready { codex_open(mut c) }
+        }
+        "thread/start" | "thread/resume" => {
+            c.session = text(field(result, "thread"), "id")
+            out.push(.Session { id: c.session.clone() })
+            codex_prompt(mut c)
+        }
+        "turn/start" => {
+            c.turn_id = text(field(result, "turn"), "id")
+            if c.stopping { codex_interrupt(mut c) }
+        }
+        _ => {}
+    }
+}
+
+priv fn codex_open(mut c: Codex) {
+    let off = obj([("enabled", std.json.Value.Bool { value: false })])
+    let servers: Vec<(str, std.json.Value)> = [(name.clone(), off.clone()) for name in c.servers if name != "vampi"]
+    servers.push(("vampi", obj([
+        ("url", s(c.job.mcp_url)), ("bearer_token_env_var", s(TOKEN)), ("required", yes()),
+        // Codex's setting for trusting a server's tools; it covers Vampi's server and nothing else.
+        ("default_tools_approval_mode", s("approve")),
+        // Offer the tools directly. Otherwise the model first searches for them, then writes a script.
+        ("omit_tools_from", array([s("deferred"), s("code_mode")])),
+    ])))
+    let params: Vec<(str, std.json.Value)> = [
+        ("cwd", s(c.job.cwd)), ("sandbox", s("read-only")), ("approvalPolicy", s("never")), ("approvalsReviewer", s("user")),
+        ("modelProvider", s("openai")), ("developerInstructions", s(c.job.system)), ("config", obj([("mcp_servers", obj(servers))])),
+    ]
+    let model = codex_model(c)
+    if !model.is_empty() { params.push(("model", s(model))) }
+    if c.job.session.is_empty() {
+        params.push(("environments", array([])))
+        codex_send(mut c, "thread/start", obj(params))
+    } else {
+        params.push(("threadId", s(c.job.session)))
+        params.push(("excludeTurns", yes()))
+        codex_send(mut c, "thread/resume", obj(params))
+    }
+}
+
+/// Named even when nobody chose, because Codex would otherwise use the one in the person's config.
+priv fn codex_model(c: Codex) -> str { if c.job.model.is_empty() { c.usual.clone() } else { c.job.model.clone() } }
+
+priv fn codex_prompt(mut c: Codex) {
+    let model = codex_model(c)
+    let effort = c.job.effort.clone()
+    for m in c.models { if effort.is_empty() && m.id == model { effort = m.effort.clone() } }
+    let params: Vec<(str, std.json.Value)> = [
+        ("threadId", s(c.session)), ("input", array([text_block(c.job.prompt)])), ("summary", s("auto")),
+        // No place to run anything: with this, Codex has no shell and refuses to patch files.
+        ("environments", array([])),
+    ]
+    if !model.is_empty() { params.push(("model", s(model))) }
+    if !effort.is_empty() { params.push(("effort", s(effort))) }
+    c.prompted = true
+    codex_send(mut c, "turn/start", obj(params))
+}
+
+/// Something that happened. Only this turn's own news counts.
+priv fn codex_news(mut c: Codex, method: str, p: std.json.Value, mut out: Vec<Event>) {
+    if method == "serverRequest/resolved" {
+        let rpc = field(p, "requestId").encode()
+        c.asked.retain { x => x.rpc != rpc }
+        return
+    }
+    let turn = text(p, "turnId")
+    if turn.is_empty() { turn = text(field(p, "turn"), "id") }
+    if turn.is_empty() || turn != c.turn_id || text(p, "threadId") != c.session { return }
+    match method {
+        "item/agentMessage/delta" => {
+            if !c.turn.streamed.contains(text(p, "itemId")) {
+                c.turn.gap = true
+                c.turn.streamed.push(text(p, "itemId"))
+            }
+            say(mut c.turn, text(p, "delta"), mut out)
+        }
+        "item/reasoning/summaryPartAdded" => if c.thought { think("\n\n", mut out) },
+        "item/reasoning/summaryTextDelta" => {
+            c.thought = true
+            c.turn.streamed.push(text(p, "itemId"))
+            think(text(p, "delta"), mut out)
+        }
+        "item/started" => codex_tool(mut c, field(p, "item"), false, mut out),
+        "item/completed" => {
+            let item = field(p, "item")
+            // Codex's questions that do not wait come as a message without deltas.
+            if text(item, "type") == "agentMessage" && !c.turn.streamed.contains(text(item, "id")) {
+                c.turn.gap = true
+                say(mut c.turn, text(item, "text"), mut out)
+            }
+            if text(item, "type") == "reasoning" && !c.turn.streamed.contains(text(item, "id")) {
+                for part in list(item, "summary") {
+                    think("${if c.thought { "\n\n" } else { "" }}${part.as_str() ?? ""}", mut out)
+                    c.thought = true
+                }
+            }
+            codex_tool(mut c, item, true, mut out)
+        }
+        // Codex also sends these while it reconnects, so they only matter if the turn never ends.
+        "error" => c.turn.error = words(text(field(p, "error"), "message")),
+        "turn/completed" => {
+            let t = field(p, "turn")
+            c.turn.end = .Some(if text(t, "status") == "failed" {
+                let why = words(text(field(t, "error"), "message"))
+                Event.Failed { message: if why.is_empty() { c.turn.error.clone() } else { why } }
+            } else { Event.Done })
+        }
+        _ => {}
+    }
+}
+
+/// A tool as Codex starts or finishes it. Only Vampi's should ever show; the others are here so
+/// that one which slips through is seen.
+priv fn codex_tool(mut c: Codex, item: std.json.Value, ended: bool, mut out: Vec<Event>) {
+    let (name, input) = match text(item, "type") {
+        "mcpToolCall" => (text(item, "tool"), field(item, "arguments")),
+        "commandExecution" => ("command_execution", obj([("command", field(item, "command"))])),
+        "fileChange" => ("file_change", obj([("changes", field(item, "changes"))])),
+        "webSearch" => ("web_search", obj([("query", field(item, "query"))])),
+        "collabAgentToolCall" => ("collab_tool_call", obj([("prompt", field(item, "prompt"))])),
+        _ => return,
+    }
+    let output = text(item, "aggregatedOutput")
+    for part in list(field(item, "result"), "content") {
+        if !output.is_empty() { output.push("\n") }
+        output.push(if text(part, "type") == "text" { text(part, "text") } else { "[${text(part, "type")}]" })
+    }
+    if output.is_empty() { output = text(field(item, "error"), "message") }
+    let bad = text(item, "status") == "failed" || text(item, "status") == "declined"
+    tool(mut c.turn, text(item, "id"), name, if !ended { "running" } else if bad { "failed" } else { "done" }, input.encode(), output, mut out)
+}
+
+/// Turns a request of Codex's into questions for the person. The words and choices are Codex's.
+priv fn codex_question(mut c: Codex, v: std.json.Value, mut out: Vec<Event>) {
+    let p = field(v, "params")
+    let rpc = field(v, "id").encode()
+    let method = text(v, "method")
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            let title = if method.contains("fileChange") { "Change files" } else { "Run ${text(p, "command")}" }
+            if !text(p, "reason").is_empty() { title = "$title: ${text(p, "reason")}" }
+            let offered = [d.as_str() ?? "" for d in list(p, "availableDecisions")]
+            let choices: Vec<(str, str)> = []
+            for d in [("accept", "Allow once"), ("acceptForSession", "Allow in this chat"), ("decline", "Decline"), ("cancel", "Decline and stop")] {
+                if offered.is_empty() || offered.contains(d.0) { choices.push((d.1.clone(), obj([("decision", s(d.0))]).encode())) }
+            }
+            codex_ask_person(mut c, rpc, "", title, choices, mut out)
+        }
+        "item/permissions/requestApproval" => {
+            let want = field(p, "permissions")
+            let title = if text(p, "reason").is_empty() { "Allow more access: ${want.encode()}" } else { text(p, "reason") }
+            codex_ask_person(mut c, rpc, "", title, [
+                ("Allow once", granted(want, "turn")), ("Allow in this chat", granted(want, "session")), ("Decline", granted(obj([]), "turn")),
+            ], mut out)
+        }
+        "item/tool/requestUserInput" => for q in list(p, "questions") {
+            // A person answers by choosing, so a question that wants typing can only be skipped.
+            let choices: Vec<(str, str)> = [(text(o, "label"), obj([("answers", array([field(o, "label")]))]).encode()) for o in list(q, "options")]
+            choices.push(("Skip", obj([("answers", array([]))]).encode()))
+            codex_ask_person(mut c, rpc, text(q, "id"), text(q, "question"), choices, mut out)
+        },
+        "mcpServer/elicitation/request" => {
+            let link = text(p, "url")
+            let title = text(p, if text(p, "message").is_empty() { "title" } else { "message" })
+            let blank = !link.is_empty() || text(p, "mode").ends_with("form") || text(p, "mode") == "openaiForm"
+            if field(field(p, "requestedSchema"), "properties") is .Object { keys, .. } { if keys.len() > 0 { blank = false } }
+            let choices: Vec<(str, str)> = []
+            // A form to fill in cannot be shown, so it can only be declined.
+            if blank { choices.push((if link.is_empty() { "Allow once" } else { "Continue" }, elicited("accept"))) }
+            choices.push(("Decline", elicited("decline")))
+            codex_ask_person(mut c, rpc, "", if link.is_empty() { title } else { "$title $link" }, choices, mut out)
+        }
+        _ => {
+            let error = obj([("code", std.json.Value.from_i64(-32601)), ("message", s("Method not found"))])
+            c.out.push(obj([("id", field(v, "id")), ("error", error)]).encode())
+        }
+    }
+}
+
+priv fn granted(permissions: std.json.Value, reach: str) -> str { obj([("permissions", permissions.clone()), ("scope", s(reach))]).encode() }
+
+priv fn elicited(action: str) -> str { obj([("action", s(action)), ("content", std.json.Value.Null), ("_meta", std.json.Value.Null)]).encode() }
+
+/// `choices` pairs what the person reads with what is sent for it.
+priv fn codex_ask_person(mut c: Codex, rpc: str, question: str, title: str, choices: Vec<(str, str)>, mut out: Vec<Event>) {
+    c.asks += 1
+    let id = "${c.tag}x${c.asks}"
+    let options: Vec<Choice> = []
+    let replies: Vec<(str, str)> = []
+    for i in 0..choices.len() {
+        options.push(Choice { id: "$i", name: choices[i].0.clone() })
+        replies.push(("$i", choices[i].1.clone()))
+    }
+    c.asked.push(CodexAsk { id: id.clone(), rpc: rpc.clone(), question: question.clone(), replies })
+    out.push(.Ask { id, title: title.clone(), options })
+}
+
+/// Sends the person's choice, once every question of its request has one.
+priv fn codex_answer(mut c: Codex, ask: str, option: str) {
+    let rpc = ""
+    for i in 0..c.asked.len() {
+        if c.asked[i].id == ask {
+            rpc = c.asked[i].rpc.clone()
+            let given = ""
+            for r in c.asked[i].replies { if r.0 == option { given = r.1.clone() } }
+            c.asked[i].given = given
+        }
+    }
+    if rpc.is_empty() { return }
+    let answers: Vec<(str, std.json.Value)> = []
+    let result = std.json.Value.Null
+    for x in c.asked {
+        if x.rpc == rpc {
+            if x.given.is_empty() { return }
+            result = std.json.Value.parse(x.given) ?? std.json.Value.Null
+            if !x.question.is_empty() { answers.push((x.question.clone(), result.clone())) }
+        }
+    }
+    if !answers.is_empty() { result = obj([("answers", obj(answers))]) }
+    c.out.push(obj([("id", std.json.Value.parse(rpc) ?? std.json.Value.Null), ("result", result)]).encode())
+    c.asked.retain { x => x.rpc != rpc }
+}
+
+/// Asks Codex to end the turn, which also drops its open questions. `false` when no turn has begun.
+priv fn codex_cancel(mut c: Codex) -> bool {
+    if !c.prompted { return false }
+    c.stopping = true
+    if !c.turn_id.is_empty() { codex_interrupt(mut c) }
+    true
+}
+
+priv fn codex_interrupt(mut c: Codex) {
+    codex_send(mut c, "turn/interrupt", obj([("threadId", s(c.session)), ("turnId", s(c.turn_id))]))
+}
+
+/// More than there are, so one page holds them all.
+priv fn codex_all() -> std.json.Value { obj([("limit", std.json.Value.from_i64(200))]) }
+
+/// The models in a reply to `model/list`, in Codex's order.
+priv fn codex_listed(result: std.json.Value) -> Vec<Model> {
+    [Model {
+        id: text(m, "model"), name: text(m, "displayName"), about: text(m, "description"),
+        efforts: [text(e, "reasoningEffort") for e in list(m, "supportedReasoningEfforts")], effort: text(m, "defaultReasoningEffort"),
+    } for m in list(result, "data") if !truth(m, "hidden")]
+}
+
+/// The models Codex offers this person. It opens no session. Empty when Codex cannot say.
+pub fn codex_models() -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    codex_listed(field(codex_ask("model/list", codex_all()), "result"))
+}
+
+/// Asks Codex one thing outside a chat and returns the whole reply, with its `result` or `error`.
+/// `Null` when Codex is missing, breaks or says nothing for half a minute.
+priv fn codex_ask(method: str, params: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(path) = locate("codex") else { return .Null }
+    let cmd = std.sys.command(path)
+    cmd.args = codex_arguments()
+    cmd.env = .Some(own_env())
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => return .Null }
+    let reply = try { codex_exchange(mut child, method, params)? } catch { std.sys.IoError { .. } => std.json.Value.Null }
+    child.close_stdin()
+    let _ = child.wait_within(GRACE_NS) ?? .None
+    std.sys.IoChild.abort(move child)
+    reply
+}
+
+priv fn codex_exchange(mut child: std.sys.IoChild, method: str, params: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let c = codex_start(Job { chat: "", agent: "codex", prompt: "", session: "", system: "", model: "", effort: "", cwd: "", mcp_url: "", mcp_token: "" }, "")
+    child.write_all(std.bytes.of_str("${c.out[0]}\n").view_of())?
+    let rest = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    loop {
+        chunk.clear()
+        let left = 30_000_000_000 - std.num.min(std.sys.Clock.now() - start, 30_000_000_000)
+        if child.read_stdout_within(mut chunk, left)? == 0 { return .Null }
+        for line in lines_in(mut rest, chunk.view_of()) {
+            let v = std.json.Value.parse(line) ?? std.json.Value.Null
+            if !text(v, "method").is_empty() { continue }
+            match field(v, "id").as_i64() ?? 0 {
+                1 => {
+                    let ready = obj([("method", s("initialized"))])
+                    let ask = obj([("id", std.json.Value.from_i64(2)), ("method", s(method)), ("params", params.clone())])
+                    child.write_all(std.bytes.of_str("${ready.encode()}\n${ask.encode()}\n").view_of())?
+                }
+                2 => return v,
+                _ => {}
+            }
+        }
     }
 }

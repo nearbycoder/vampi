@@ -1,6 +1,8 @@
 /// The client side of the Model Context Protocol. It holds connections open between calls.
 namespace bond
 
+pub const VERSION: str = "0.1.0"
+
 /// How to reach one server. `via` is `http` (`url`, `headers`) or `stdio` (`command`, `args`, `env`).
 /// `headers` and `env` may hold secrets: never print them, and never put them in an argument.
 pub struct Door {
@@ -16,8 +18,10 @@ pub enum Errand {
     Open { door: Door }
     /// Use a tool, connecting first when needed. `call` names the answer.
     Call { door: Door, call: str, tool: str, args: std.json.Value }
-    /// Let go of the connection and end its program.
+    /// Let go of the connection and end its program. Calls that still wait are answered as failed.
     Close { id: str }
+    /// Give up on one call. It is answered as failed.
+    Cancel { call: str }
 }
 
 pub enum Reply {
@@ -29,15 +33,86 @@ pub enum Reply {
     Answered { call: str, text: str, failed: bool }
 }
 
-/// Does errands one after another until the channel closes. Run one per thread.
-pub fn work(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>) needs { std.sys.Process, std.sys.Clock } {
+/// How long things may take, in nanoseconds.
+priv struct Limits {
+    /// A program's first start: `npx` and `uvx` download it then.
+    first: u64 = 240_000_000_000
+    /// A greeting over HTTP, or one page of tools.
+    greet: u64 = 45_000_000_000
+    call: u64 = 120_000_000_000
+    /// How long a program nobody uses is kept.
+    idle: u64 = 600_000_000_000
+    /// How long a program may take to end by itself, and then once more when told to.
+    leave: u64 = 2_000_000_000
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// Does errands until the channel closes, then ends every program it started. Run exactly one: it
+/// holds the connections, and does any number of errands at once without a thread for each.
+/// Programs get only a few plain variables from `env`, such as `HOME` and `PATH`, and their own.
+pub fn work(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Clock } {
+    tend(errands, replies, env, Limits {})
+}
+
+priv fn tend(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, env: std.sys.EnvMap, limits: Limits) needs { std.sys.Process, std.sys.Clock } {
+    let w = World { limits: limits.clone(), env: plain_env(env), kids: std.Vec.new_linear() }
     loop {
-        let e = errands.recv() catch { _ => break }
-        let r: Option<Reply> = match e {
-            .Open { door } => .Some(.Failed { id: door.id.clone(), why: "Not built yet" }),
-            .Call { call, .. } => .Some(.Answered { call: call.clone(), text: "Not built yet", failed: true }),
-            .Close { .. } => .None,
+        // While something is under way, look often. Otherwise only see to idle programs.
+        let wait = if is_busy(w) { SECOND / 100 } else if w.kids.len() > 0 { SECOND } else { 60 * SECOND }
+        w.now = std.sys.Clock.now()
+        match errands.recv_timeout(wait) {
+            .Ok(e) => {
+                w.now = std.sys.Clock.now()
+                take_on(mut w, e)
+                while errands.try_recv() is .Ok(more) { take_on(mut w, more) }
+            }
+            .Err(.Closed) => break,
+            .Err(.Timeout) => w.now = std.sys.Clock.now(),
         }
-        if r is .Some(x) { let _ = replies.try_send(move x) }
+        turn(mut w)
+        for r in w.said { let _ = replies.try_send(r.clone()) }
+        w.said.clear()
+    }
+    // Sessions are ended and programs asked to stop, all at once.
+    while w.holds.len() > 0 { let_go(mut w, 0, "Vampi is stopping") }
+    let since = std.sys.Clock.now()
+    while w.kids.len() > 0 && std.sys.Clock.now() - since < limits.leave * 3 {
+        w.now = std.sys.Clock.now()
+        turn(mut w)
+        std.time.sleep(std.time.millis(10))
+    }
+    let World { kids, .. } = move w
+    std.Vec.drain_with(move kids) { move k => put_down(move k) }
+}
+
+priv fn take_on(mut w: World, e: Errand) needs { std.sys.Process } {
+    match e {
+        .Open { door } => {
+            let bad = door_trouble(door)
+            if bad != "" { w.said.push(.Failed { id: door.id.clone(), why: bad }); return }
+            let i = hold_for(mut w, door)
+            let asked = false
+            for a in w.holds[i].asks { if a.what is .List { .. } { asked = true } }
+            if !asked { ask(mut w, i, .List { cursor: "", tools: [] }) }
+        }
+        .Call { door, call, tool, args } => {
+            let bad = door_trouble(door)
+            if bad != "" { w.said.push(.Answered { call: call.clone(), text: bad, failed: true }); return }
+            let i = hold_for(mut w, door)
+            ask(mut w, i, .Use { call: call.clone(), tool: tool.clone(), args: args.clone() })
+        }
+        .Close { id } => { if find(w, id) is .Some(i) { let_go(mut w, i, "It was disconnected") } }
+        .Cancel { call } => {
+            for i in 0..w.holds.len() {
+                for k in 0..w.holds[i].asks.len() {
+                    if w.holds[i].asks[k].what is .Use { call: c, .. } && c == call {
+                        call_off(mut w, i, k)
+                        lose(mut w, i, k, "Stopped")
+                        return
+                    }
+                }
+            }
+        }
     }
 }

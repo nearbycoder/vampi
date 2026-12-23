@@ -16,7 +16,22 @@ priv struct Seat { conn: http.ConnId, who: coven.Who, last: str = "", frame: str
 /// A running agent and the token its tool calls carry.
 priv struct Live { token: str, run: coven.Run }
 
-priv struct Den { seats: Vec<Seat> = [], runs: Vec<Live> = [], dirty: bool = false }
+/// The token of one agent in one chat. Its program stays open between turns and cannot be given
+/// another, so it stays the same; `/mcp` still takes it only while a turn is in [[Den.runs]].
+priv struct Pass { chat: str, agent: str, token: str }
+
+priv struct Den { seats: Vec<Seat> = [], runs: Vec<Live> = [], passes: Vec<Pass> = [], dirty: bool = false }
+
+/// The token for this agent in this chat, made at its first turn. Blank when the machine gives no
+/// randomness.
+priv fn pass(chat: str, agent: str, h: Hall) -> str needs { std.sys.Random } {
+    let fresh = try { std.enc.hex_str(std.sys.Random.bytes(32)?) } catch { _ => "" }
+    std.sync.Mutex.with(h.den) { mut d =>
+        for p in d.passes { if p.chat == chat && p.agent == agent { return p.token.clone() } }
+        if !fresh.is_empty() { d.passes.push(Pass { chat: chat.clone(), agent: agent.clone(), token: fresh.clone() }) }
+        fresh.clone()
+    }
+}
 
 /// Everything the main thread shares with the threads that wait on agents and feeds. Work goes out
 /// through `jobs`, `chores` and `reads`; it comes back through `events`, `news` and `got`.
@@ -55,13 +70,15 @@ fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.E
 priv fn dismiss(h: Hall) {
     let left = std.sync.Mutex.with(h.den) { mut d => d.runs.clone() }
     for r in left { h.control.stop(r.run.chat) }
+    stop_chores(h)
+    h.control.close()
     h.jobs.close()
     h.chores.close()
     h.errands.close()
     h.reads.close()
 }
 
-priv fn release(move h: Hall) {
+priv fn release(move h: Hall) needs { std.sys.Process } {
     let Hall { den, jobs, events, chores, news, reads, got, errands, replies, control, .. } = move h
     let _ = std.sync.Mutex.into_inner(move den)
     std.sync.Channel.release(move jobs)
@@ -87,7 +104,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
         match e {
             .Start { chat, agent, model, effort, prompt, session, who } => {
                 let cwd = std.path.join(h.nest.work, chat)
-                let token = try { std.enc.hex_str(std.sys.Random.bytes(32)?) } catch { _ => "" }
+                let token = pass(chat, agent, h)
                 let made = try { std.sys.Fs.make_dir_all(cwd)?; true } catch { std.sys.IoError { .. } => false }
                 if token.len() == 0 || !made {
                     let dropped: Vec<coven.Effect> = []
@@ -98,7 +115,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
                 std.sync.Mutex.with(h.den) { mut d => d.runs.push(Live { token: token.clone(), run: run.clone() }) }
                 h.control.expect(chat)
                 let job = harness.Job {
-                    chat: chat.clone(), agent: agent.clone(), prompt: prompt.clone(), session: session.clone(), system: coven.system(who)?,
+                    chat: chat.clone(), agent: agent.clone(), prompt: prompt.clone(), session: session.clone(), system: coven.system(),
                     model: model.clone(), effort: effort.clone(), cwd, mcp_url: h.nest.mcp_url.clone(), mcp_token: token,
                 }
                 let _ = h.jobs.try_send(move job)
@@ -224,6 +241,7 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Ra
             let beat = beats.fetch_add(1, .Relaxed)
             if beat % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
+            look_again(beat, h)
             if is_dirty(h) { show(h)? }
         } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
         .Continue

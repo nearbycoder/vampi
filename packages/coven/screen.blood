@@ -84,6 +84,8 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     none.push("agent", text(default_agent()?))
     none.push("status", text("idle"))
     s.bind("chat", crypt.get("chats", glamour.str_at(seat, "chat"))? ?? none.finish())
+    s.bind("picking", flag(is_picking(seat)))
+    s.bind("picked", list_of(picked(seat)))
     s
 }
 
@@ -98,31 +100,60 @@ pub fn frame() -> str needs { sql.Db } fails { sql.Error } {
     o.finish().encode()
 }
 
-/// The whole screen for `who`, ready to draw: `{"view","title","theme","look","root"}`.
-pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
-    let seat = seat(who)?
-    let view = match crypt.get("views", glamour.str_at(seat, "view"))? {
+/// The view open on a screen, or Home when that one is gone.
+priv fn open_view(seat: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    match crypt.get("views", glamour.str_at(seat, "view"))? {
         .Some(v) => v,
         .None => crypt.get("views", "home")? ?? empty(),
     }
+}
+
+/// Everything on a screen. While it is picking, each node says where it came from.
+priv fn canvas(seat: std.json.Value, view: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
     let shell = glamour.at(crypt.get("views", "shell")? ?? empty(), "root")
+    let from = if is_picking(seat) { "shell" } else { "" }
     if glamour.truthy(glamour.at(seat, "safe")) || shell.is_null() || glamour.check(shell).len() > 0 {
         shell = std.json.Value.parse(SAFE_SHELL) ?? std.json.Value.Null
+        // No view drew this one, so there is nothing in it to point at.
+        from = ""
     }
     let s = scope_for(seat, view)?
-    let root = provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, shell, glamour.at(view, "root")) }
+    provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, shell, glamour.at(view, "root"), from) }
+}
+
+/// The whole screen for `who`, ready to draw: `{"view","title","theme","look","root"}`, and
+/// `"picking":true` with the things in `"picked"` in select mode.
+pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
+    let seat = seat(who)?
+    let view = open_view(seat)?
     let o = std.json.object()
     o.push("view", glamour.at(view, "id"))
     o.push("title", glamour.at(view, "title"))
+    if is_picking(seat) {
+        o.push("picking", flag(true))
+        o.push("picked", list_of(picked(seat)))
+    }
     o.push("theme", theme()?)
     o.push("look", without_id(crypt.get("settings", "look")? ?? empty()))
-    o.push("root", root)
+    o.push("root", canvas(seat, view)?)
     o.finish().encode()
 }
 
-/// One view resolved on its own, for an agent checking its work.
-priv fn preview(who: Who, view: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
-    let seat = seat(who)?
-    let s = scope_for(seat, view)?
-    provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, glamour.at(view, "root"), empty()) }
+/// `view` as it draws now for `seat`, and what looks wrong in it on a wide screen and on a phone.
+priv fn review(seat: std.json.Value, view: std.json.Value) -> glamour.Review needs { sql.Db } fails { sql.Error } {
+    let own = review_at(seat, view, glamour.at(seat, "width").as_f64() ?? 1000.0)?
+    let other = review_at(seat, view, if (glamour.at(seat, "width").as_f64() ?? 1000.0) < 720.0 { 1280.0 } else { 390.0 })?
+    for p in other.blanks { if !names(own.blanks, p) { own.blanks.push(p.clone()) } }
+    for p in other.idle { if !names(own.idle, p) { own.idle.push(p.clone()) } }
+    own
+}
+
+priv fn names(all: Vec<glamour.Problem>, p: glamour.Problem) -> bool {
+    for x in all { if x.path == p.path { return true } }
+    false
+}
+
+priv fn review_at(seat: std.json.Value, view: std.json.Value, width: f64) -> glamour.Review needs { sql.Db } fails { sql.Error } {
+    let s = scope_for(crypt.set_field(seat, "width", std.json.Value.from_f64(width)), view)?
+    provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.review(mut s, glamour.at(view, "root")) }
 }

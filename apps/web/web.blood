@@ -114,6 +114,14 @@ pub fn poke_client(handle: u64, x: f32, y: f32, now_ns: u64) -> bool {
     changed
 }
 
+/// Whether a key does something in the core now, so that the page must not take it.
+@export("wants_client")
+pub fn wants_client(handle: u64, mods: u32, code: i32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    vampi_client.wants(s.model, ui.engine.mac_key(code), ui.engine.mac_mods(mods))
+}
+
 /// How wide the browser draws each printable ASCII character at 1 pixel, for each face in turn.
 @export("measure_client")
 pub fn measure_client(handle: u64, widths: [f32]) {
@@ -125,13 +133,14 @@ pub fn measure_client(handle: u64, widths: [f32]) {
 }
 
 /// What the page around the canvas needs to match it: the background, then the text of an input:
-/// its colour, the caret's colour, its size, its side padding, the colour of its placeholder, how
-/// tall a field and one line of it are, and the line of the caret, or -1. Colours are 0xrrggbb.
+/// its colour, the caret's colour, its size, its side padding, the colour of its placeholder, and how
+/// tall a field and one line of it are. Colours are 0xrrggbb. Then how the pointer looks: 0 as usual,
+/// 1 over something to press, 2 over text to write in. Last the line of the caret, or -1.
 @export("dress_client")
 pub fn dress_client(handle: u64, mut out: [f32]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    if out.len() < 9 { return false }
+    if out.len() < 10 { return false }
     let k = vampi_client.look_of(s.model)
     out[0] = rgb(k.p.bg)
     out[1] = rgb(k.input.color)
@@ -141,7 +150,8 @@ pub fn dress_client(handle: u64, mut out: [f32]) -> bool {
     out[5] = rgb(k.p.muted)
     out[6] = k.field_tall()
     out[7] = std.f32.ceil(vampi_client.line_h(k.field_pt(), true))
-    out[8] = if vampi_client.caret_row(s.model) is .Some(row) { row.to_f32() } else { -1.0 }
+    out[8] = match vampi_client.cursor(s.model, s.surface.win) { .Pointer => 1.0, .Text => 2.0, _ => 0.0 }
+    out[9] = if vampi_client.caret_row(s.model) is .Some(row) { row.to_f32() } else { -1.0 }
     true
 }
 
