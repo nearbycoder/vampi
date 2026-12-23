@@ -83,7 +83,7 @@ export const draw = (n, up = 'col', base = '#fff') => {
     case 'space': return n.w !== undefined || n.h !== undefined ? `<div ${st(['flex:none'])}></div>` : '<div style="flex:1 1 0"></div>'
     case 'trusted': { if (n.do?.show === 'pairing') return `<div ${st([])}>${code(typeof n.w === 'number' ? n.w : 200)}<div style="font:600 20px/1.4 v-mono;letter-spacing:2px;margin-top:12px">K7QM-2VXP</div><div style="font:12px/1.5 v-mono;opacity:.65;overflow-wrap:anywhere">http://192.168.1.20:1897</div></div>`
       const k = n.skin ?? { bg: 'none', color: 'inherit', border: 'currentColor', h: 34, pad: 14, radius: 8, size: 13, line: 1 }
-      return `<button ${st([`font:500 ${k.size}px/1.3 inherit;font-family:inherit;min-height:${k.h}px;padding:5px ${k.pad}px;border-radius:${k.radius}px;border:${Math.max(1, k.line)}px solid ${k.border};background:${k.bg};color:${k.color};text-align:center;overflow-wrap:anywhere`, n.w ? '' : 'flex-shrink:0'])}>${esc(n.words ?? n.label ?? 'Allow')}</button>` }
+      return `<button ${st([`font-family:inherit;font-size:${k.size}px;font-weight:${k.weight ?? 500};line-height:1.3;min-height:${k.h}px;padding:5px ${k.pad}px;border-radius:${k.radius}px;border:${Math.max(1, k.line)}px solid ${k.border};background:${k.bg};color:${k.color};text-align:center;overflow-wrap:anywhere`, n.w ? '' : 'max-width:100%'])}>${esc(n.words ?? n.label ?? 'Allow')}</button>` }
     case 'outlet': return '<div></div>'
   }
   return ''

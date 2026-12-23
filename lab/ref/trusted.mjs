@@ -5,7 +5,7 @@ const DAYS = { '*': 'every day', '1-5': 'on weekdays', '6,0': 'at weekends', 0: 
 export const whenWords = w => {
   if (w === 'hook') return 'when something is sent to it'
   const e = w.match(/^every (\d+)([smh])$/); if (e) return +e[1] === 1 ? `every ${{ s: 'second', m: 'minute', h: 'hour' }[e[2]]}` : `every ${e[1]} ${{ s: 'seconds', m: 'minutes', h: 'hours' }[e[2]]}`
-  const [m, h, , , d] = w.split(' '); return `${DAYS[d] ?? 'on some days'} at ${h.padStart(2, '0')}:${m.padStart(2, '0')}`
+  const [m, h, , , d] = w.split(' '); const l = d.split(',').map(x => DAYS[x]?.slice(3)); return `${DAYS[d] ?? `on ${l.slice(0, -1).join(', ')} and ${l.at(-1)}`} at ${h.padStart(2, '0')}:${m.padStart(2, '0')}`
 }
 export const wordsOf = (d, db) => {
   const name = (kind, id) => { const r = (db[kind] ?? []).find(r => r.id === id); return r?.title ?? r?.name ?? cap(String(id ?? '').split('/').pop()) }
