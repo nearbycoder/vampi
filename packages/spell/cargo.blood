@@ -1,0 +1,200 @@
+/// Values on their way into a program and out of it: labels on, secrets off.
+namespace spell
+
+/// A service's JSON as the program gets it. Every value in it carries `from`.
+priv fn to_program(v: std.json.Value, from: Vec<str>) -> ps.Value {
+    let plain = bare_value(v)
+    if from.len() == 0 { plain } else { ps.labeled(plain, ps.labels(from.clone())) }
+}
+
+priv fn bare_value(v: std.json.Value) -> ps.Value {
+    match v {
+        .Null => .Null,
+        .Bool { value } => .Bool { value },
+        .Number { value } => {
+            // A number JavaScript would round, such as a long id, stays what it was: as text.
+            if exact(value.text) { .Number { value: v.as_f64() ?? 0.0 } } else { ps.str(value.text) }
+        }
+        .Str { value } => ps.str(value),
+        .List { items } => {
+            let out: Vec<ps.Value> = Vec.with_capacity<ps.Value>(items.len())
+            for i in 0..items.len() { out.push(bare_value(items.get(i))) }
+            .Array { items: out }
+        }
+        .Object { keys, values } => {
+            let names: Vec<str> = []
+            let out: Vec<ps.Value> = []
+            for i in 0..keys.len() {
+                // Setting this name would change what the object inherits instead of adding to it.
+                if keys.get(i) == "__proto__" { continue }
+                names.push(keys.get(i).clone())
+                out.push(bare_value(values.get(i)))
+            }
+            .Object { keys: names, values: out }
+        }
+    }
+}
+
+priv fn exact(number: str) -> bool {
+    let digits: u64 = 0
+    for i in 0..number.len() {
+        let b = number.byte(i)
+        if b == '.' || b == 'e' || b == 'E' { return true }
+        if b >= '0' && b <= '9' { digits += 1 }
+    }
+    if digits < 16 { return true }
+    let n = std.num.parse_i64(number) ?? return false
+    n <= 9_007_199_254_740_991 && n >= -9_007_199_254_740_991
+}
+
+priv fn listed(items: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in items { out.push(x.clone()) }
+    .List { items: out }
+}
+
+/// What a program handed over, as JSON, with the labels found anywhere in it. `bad` says what in it
+/// cannot leave the program.
+priv struct Packed { value: std.json.Value = .Null, from: Vec<str> = [], bad: str = "" }
+
+priv fn pack(v: ps.Value, path: str) -> Packed {
+    let from: Vec<str> = []
+    let bad = ""
+    let value = packed(v, path, mut from, mut bad)
+    from.sort()
+    Packed { value: value ?? .Null, from, bad }
+}
+
+priv fn add_all(mut to: Vec<str>, more: Vec<str>) { for m in more { if !to.contains(m) { to.push(m.clone()) } } }
+
+/// None for what JSON leaves out.
+priv fn packed(v: ps.Value, path: str, mut from: Vec<str>, mut bad: str) -> Option<std.json.Value> {
+    match v {
+        .Labeled { value, labels, parts } => {
+            add_all(mut from, labels.items)
+            for p in parts { add_all(mut from, p.labels.items) }
+            packed(value, path, mut from, mut bad)
+        }
+        .Undefined => .None,
+        .Hole => .Some(.Null),
+        .Null => .Some(.Null),
+        .Bool { value } => .Some(.Bool { value }),
+        .Number { value } => {
+            if !std.f64.is_finite(value) { bad = "$path is not a number (${if value != value { "NaN" } else { "Infinity" }})"; return .None }
+            .Some(if value < 9.0e15 && value > -9.0e15 && value == value.to_i64().to_f64() { std.json.Value.from_i64(value.to_i64()) } else { std.json.Value.from_f64(value) })
+        }
+        .Str { value, .. } => .Some(.Str { value: value.clone() }),
+        .Array { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(packed(items[i], nth(path, i), mut from, mut bad) ?? .Null) }
+            .Some(listed(out))
+        }
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() { if packed(values[i], inside(path, keys[i]), mut from, mut bad) is .Some(x) { out.push(keys[i], x) } }
+            .Some(out.finish())
+        }
+        .Error { name, message, .. } => .Some(.Str { value: "$name: $message" }),
+        .Map { .. } => { bad = "$path is a Map. Send an object: `Object.fromEntries(…)`"; .None }
+        .Set { .. } => { bad = "$path is a Set. Send a list: `[...set]`"; .None }
+        .Function => { bad = "$path is a function. Did you forget to call it?"; .None }
+        .Bytes { .. } => { bad = "$path is bytes. Send text"; .None }
+    }
+}
+
+/// Long ids that came in as text go out as the numbers they were, where the schema wants a number.
+priv fn as_wanted(v: std.json.Value, schema: std.json.Value, root: std.json.Value) -> std.json.Value {
+    let ref = word_at(schema, "$$ref")
+    let s = if ref.len() > 0 { follow_ref(root, ref) ?? schema.clone() } else { schema.clone() }
+    let kinds = types_of(s)
+    match v {
+        .Str { value } => {
+            if kinds.contains("string") || !(kinds.contains("integer") || kinds.contains("number")) || !all_digits(value) || exact(value) { return v.clone() }
+            .Number { value: std.json.Number { text: value.clone() } }
+        }
+        .List { items } => {
+            let of = field(s, "items")
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(as_wanted(items.get(i), of, root)) }
+            listed(out)
+        }
+        .Object { keys, values } => {
+            let props = field(s, "properties")
+            let out = std.json.object()
+            for i in 0..keys.len() { out.push(keys.get(i), as_wanted(values.get(i), field(props, keys.get(i)), root)) }
+            out.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+priv fn all_digits(s: str) -> bool {
+    let from: u64 = if s.starts_with("-") { 1 } else { 0 }
+    if s.len() <= from || s.byte(from) == '0' { return false }
+    for i in from..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+// --- Secrets ---
+
+/// Shorter than this and a secret would be found in every other word.
+priv const SECRET_BYTES: u64 = 8
+priv const HIDDEN: str = "[hidden key]"
+
+/// Every form of the secrets a service could say one in.
+priv fn secret_forms(secrets: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in secrets {
+        if s.len() < SECRET_BYTES { continue }
+        let bytes = std.bytes.of_str(s)
+        // Inside a longer text base64 starts at any of three places. What the text around it changes is cut off.
+        for skip in 0..3u64 {
+            let padded: Vec<u8> = []
+            for _ in 0..skip { padded.push(0u8) }
+            for b in bytes { padded.push(b) }
+            for alphabet in [std.enc.Base64.Standard, std.enc.Base64.Url] {
+                let code = std.enc.base64_str(padded, alphabet).replace("=", "")
+                let start: u64 = if skip == 0 { 0 } else if skip == 1 { 2 } else { 3 }
+                let end = padded.len() * 8 / 6
+                if end > start + SECRET_BYTES && end <= code.len() { add_form(mut out, code[start..end].clone()) }
+            }
+        }
+        add_form(mut out, std.enc.hex_str(bytes))
+        let escaped = ""
+        std.enc.push_percent(mut escaped, s, .Component)
+        add_form(mut out, escaped)
+        add_form(mut out, s.clone())
+    }
+    // The longest first, so that no form leaves the rest of a longer one behind.
+    out.sort_by({ (a: str, b: str) -> Ordering => b.len().cmp(a.len()) })
+    out
+}
+
+priv fn add_form(mut out: Vec<str>, s: str) { if s.len() >= SECRET_BYTES && !out.contains(s) { out.push(s.clone()) } }
+
+priv fn holds_secret(s: str, forms: Vec<str>) -> bool { for f in forms { if s.contains(f) { break true } } else { false } }
+
+priv fn hide(s: str, forms: Vec<str>) -> str {
+    let out = s.clone()
+    for f in forms { if out.contains(f) { out = out.replace(f, HIDDEN) } }
+    out
+}
+
+/// `v` with every secret in it covered. Text split by JSON's own escapes is covered too, since this
+/// looks at the values and not at their code.
+priv fn hide_in(v: std.json.Value, forms: Vec<str>) -> std.json.Value {
+    match v {
+        .Str { value } => .Str { value: hide(value, forms) },
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(hide_in(items.get(i), forms)) }
+            listed(out)
+        }
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() { out.push(hide(keys.get(i), forms), hide_in(values.get(i), forms)) }
+            out.finish()
+        }
+        _ => v.clone(),
+    }
+}

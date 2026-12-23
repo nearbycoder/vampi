@@ -11,7 +11,7 @@ import { files as all, ROOT } from './files.mjs'
 import { open, parse, walk } from './runtime.mjs'
 import { pageHtml, body, ICON, FACES } from './html.mjs'
 import { trust } from './trusted.mjs'
-// --deep opens every dialog and menu and looks at those as well.
+// --deep opens every dialog and menu, and what unfolds in the page, and looks at those as well.
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
 export const read = (src, id, kit) => {
@@ -129,7 +129,7 @@ if (process.argv[1] === import.meta.filename) {
         bad.push(...trust(e))
         // --deep: what opens over the page is looked at too, each from a fresh start.
         if (b && deep) { const l = [], has = e => { let y = false; each(e.tree.kids, n => { if (n.t === 'layer') y = true }); return y }, first = make(); if (!has(first)) each(first.tree.kids, n => n.on?.press !== undefined && l.length < 60 && l.push(n))
-          for (const { k, label, t } of l) { const e = make(); let m; each(e.tree.kids, x => { if (x.k === k) m ??= x }); try { e.fire(m.on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() } catch { continue } if (!has(e)) continue
+          for (const { k, label, t } of l) { const e = make(), count = () => { let c = 0; each(e.tree.kids, () => c++); return c }, before = count(); let m; each(e.tree.kids, x => { if (x.k === k) m ??= x }); try { e.fire(m.on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() } catch { continue } if (!has(e) && count() < before + 4) continue // nothing opened or unfolded
             const p = await b.newPage({ viewport: { width, height } }); await paint(e, p); const found = await p.evaluate(LOOK); bad.push(...found.map(f => `${name}, after pressing ${label ?? t}: ${f}`)); if (found.length) await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}--deep-${name}.png` }); await p.close() } }
         const S = e.exportsOf(id)?.states ?? {}
         // A few at a time: most of it is waiting for Chrome.

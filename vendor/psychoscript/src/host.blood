@@ -1057,7 +1057,7 @@ priv fn host_prepare_args(mut vm: Vm, at: u64, args: Vec<Slot>) -> Option<Vec<Sl
     let i: u64 = 0u64
     while i < n {
         if host_arg_nests_container(vm, args[i]) {
-            let scan: Vec<u32> = Vec.new<u32>()
+            let scan: Set<u32> = Set.new<u32>()
             if host_arg_has_promise(vm, args[i], 0u32, mut scan) {
                 if !await_promises {
                     let who: str = vm.host_fns[at].name.clone()
@@ -1387,16 +1387,17 @@ priv fn host_arg_settle_result(mut vm: Vm, at: u64, depth: u32, mut seen: Vec<u3
     host_arg_resolve(mut vm, result, depth + 1u32, mut seen)
 }
 
-/// Whether a promise is anywhere in `s`, which a host call under `promises: error` refuses.
-priv fn host_arg_has_promise(vm: Vm, s: Slot, depth: u32, mut seen: Vec<u32>) -> bool {
+/// Whether a promise is anywhere in `s`, which a host call under `promises: error` refuses. `seen` keeps a part
+/// that is shared from being looked through once for every way to it.
+priv fn host_arg_has_promise(vm: Vm, given: Slot, depth: u32, mut seen: Set<u32>) -> bool {
     if depth > vm.limits.max_value_depth { return false }
+    let s: Slot = lbl_see_through(vm, given)
     if !val_is_obj(s) { return false }
     let id: u32 = val_as_id(s)
     if !ops_obj_live(vm, id) { return false }
     let kind: u8 = ops_obj_kind(vm, id)
     if kind == KIND_PROMISE { return true }
-    if seen.contains(id) { return false }
-    seen.push(id)
+    if !seen.insert(id) { return false }
     let found: bool = false
     if kind == KIND_ARRAY {
         let n: u64 = ops_arr_len(vm, id)
@@ -1419,7 +1420,6 @@ priv fn host_arg_has_promise(vm: Vm, s: Slot, depth: u32, mut seen: Vec<u32>) ->
             k = k + 1u64
         }
     }
-    seen.truncate(seen.len() - 1u64)
     found
 }
 
@@ -1566,7 +1566,9 @@ priv fn host_ns_is_blood_obj(vm: Vm, oid: u32) -> bool {
 }
 
 /// Calls a native Blood-host function registered via `ps.Global.HostFn` through `ps.Host.call`.
-priv fn host_invoke_blood(mut vm: Vm, at: u64, args: Vec<Slot>) -> Slot needs { ps.Host } {
+priv fn host_invoke_blood(mut vm: Vm, at: u64, args: Vec<Slot>) -> Slot needs { ps.Host, ps.OsAbi } {
+    lbl_flush_spilled(mut vm)
+    if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
     let name: str = vm.host_fns[at].name.clone()
     let val_args: Vec<ps.Value> = []
     for i in 0..args.len() {
@@ -1597,6 +1599,7 @@ priv fn host_invoke_blood(mut vm: Vm, at: u64, args: Vec<Slot>) -> Slot needs { 
             vm_interrupt(mut vm)
             SLOT_UNDEF
         }
+        ps.Return.Later { id } => host_suspend(mut vm, id, name, "[]", HOST_FLAG_BLOOD),
     }
 }
 

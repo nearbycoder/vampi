@@ -1,0 +1,185 @@
+/// `ps.Held`: a run that stops at host calls answered later, on the typed, labeled interface of `api.blood`.
+///
+/// A host function answers [[ps.Return.Later]] with an id of its own, and the program goes on until
+/// everything it can do waits for such calls. The host then settles them one by one, in any order, with
+/// values that may carry labels. In between, the run can be saved as bytes, read back by another
+/// process, or copied to see what it would do next.
+namespace ps
+
+/// A run that waits for its host.
+pub struct ps.Held {
+    priv vm: Vm
+    priv lim: VmLimits
+}
+
+pub enum ps.Stop {
+    /// It waits for calls that were answered with `Later`.
+    Waiting,
+    Ended { outcome: ps.Outcome },
+}
+
+/// What is wrong with `script`, without running it.
+pub fn ps.trouble(script: ps.Script, typescript: bool) -> Option<ps.RunError> {
+    let strs: StrTable = str_table_new()
+    let comp: CompileResult = comp_compile_opts(script.code, script.name, diag_limits_default().max_source_bytes, true, false, typescript, mut strs)
+    if comp.ok { return .None }
+    .Some(api_run_error_from_diag(diag_format_parse_error(comp.error, script.code, script.name)))
+}
+
+/// Starts `script` under `spec`. A compile failure and a refused limit end it at once.
+pub fn ps.hold(spec: ps.RunSpec, script: ps.Script) -> (ps.Held, ps.Stop) needs { ps.Host, std.sys.Clock } {
+    let lim: VmLimits = api_vm_limits_from_ps(spec.limits)
+    let vm: Vm = held_vm(spec, lim)
+    let bad: Option<str> = diag_limits_validate(lim)
+    if bad is .Some(msg) {
+        return (ps.Held { vm, lim }, held_failed("InvalidLimit", msg))
+    }
+    provide { ps.NoOs, ps.NoCodeStore, ps.InternalSecrets } {
+        vm_init_builtins(mut vm)
+        for i in 0..spec.bindings.len() {
+            api_install_global_item(mut vm, spec.bindings[i].clone())
+            if vm.has_exception || vm.has_fatal {
+                let out: ps.Outcome = api_finish_outcome(mut vm, lim)
+                return (ps.Held { vm, lim }, ps.Stop.Ended { outcome: out })
+            }
+        }
+        for i in 0..spec.globals.len() {
+            api_install_global_item(mut vm, spec.globals[i].clone())
+            if vm.has_exception || vm.has_fatal {
+                let out: ps.Outcome = api_finish_outcome(mut vm, lim)
+                return (ps.Held { vm, lim }, ps.Stop.Ended { outcome: out })
+            }
+        }
+        let comp: CompileResult = comp_compile_opts(script.code, script.name, lim.max_source_bytes, vm.labels.cfg.enabled, false, spec.typescript, mut vm.strs)
+        if !comp.ok {
+            let err: Diagnostic = diag_format_parse_error(comp.error, script.code, script.name)
+            let out: ps.Outcome = ps.Outcome { result: ps.RunResult.Failed { error: api_run_error_from_diag(err) }, logs: [] }
+            return (ps.Held { vm, lim }, ps.Stop.Ended { outcome: out })
+        }
+        vm_load_program(mut vm, move comp.program)
+        vm.resumable = true
+        vm.batch_calls = true
+        vm_run_program(mut vm)
+        let stop: ps.Stop = held_stop(mut vm, lim)
+        (ps.Held { vm, lim }, stop)
+    }
+}
+
+/// Answers the waiting call `id` and runs the program on. `answer` may not be `Later` or `Interrupt`.
+/// An id that waits for nothing changes nothing.
+pub fn ps.Held.settle(mut held: ps.Held, id: u64, answer: ps.Return) -> ps.Stop needs { ps.Host, std.sys.Clock } {
+    provide { ps.NoOs, ps.NoCodeStore, ps.InternalSecrets } {
+        let at: i64 = host_find_pending(held.vm, id)
+        if at < 0i64 { return held_stop(mut held.vm, held.lim) }
+        let pid: u32 = held.vm.pending_calls[at.to_u64()].promise_id
+        held.vm.pending_calls[at.to_u64()].settled = true
+        held.vm.suspended = false
+        rt_stamp_clocks(mut held.vm)
+        let good: bool = answer is ps.Return.Value { .. }
+        let slot: Slot = match answer {
+            ps.Return.Value { value } => api_value_to_slot(mut held.vm, value, "Host function"),
+            ps.Return.Throw { value } => api_value_to_slot(mut held.vm, value, "Host function"),
+            ps.Return.Fail { failure } => api_make_failure_error(mut held.vm, failure),
+            _ => api_make_failure_error(mut held.vm, ps.failure("HostFailure", "The host gave no answer.")),
+        }
+        if held.vm.has_fatal { return held_stop(mut held.vm, held.lim) }
+        if held.vm.has_exception {
+            // The answer itself was refused, for being too deep or too large. The program hears why.
+            let why: Slot = held.vm.exception
+            held.vm.has_exception = false
+            held.vm.exception = SLOT_UNDEF
+            prom_reject(mut held.vm, pid, why)
+        } else if good {
+            prom_resolve(mut held.vm, pid, slot)
+        } else {
+            prom_reject(mut held.vm, pid, slot)
+        }
+        vm_drain_program(mut held.vm)
+        vm_unwrap_program_result(mut held.vm)
+        held_stop(mut held.vm, held.lim)
+    }
+}
+
+/// The run as bytes for [[ps.thaw]]. What the program cannot reach any more is dropped first.
+pub fn ps.Held.save(mut held: ps.Held) -> Result<Vec<u8>, str> {
+    let _ = rt_gc_vm(mut held.vm)
+    snap_to_bytes(held.vm)
+}
+
+/// The run that `bytes` hold, under the same `spec` it was started with. The engine that reads them has
+/// to lay out its built-ins like the one that wrote them; if not, the answer is why they are refused.
+pub fn ps.thaw(spec: ps.RunSpec, bytes: [u8]) -> Result<ps.Held, str> needs { std.sys.Clock } {
+    let lim: VmLimits = api_vm_limits_from_ps(spec.limits)
+    if diag_limits_validate(lim) is .Some(msg) { return .Err(msg) }
+    let back: Result<Vm, str> = snap_from_bytes_as(bytes, vm_limits_copy(lim), diag_translate_default(), spec.labels, spec.typescript)
+    let vm: Vm = match back {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e),
+    }
+    held_setup(mut vm, spec)
+    // Host functions are found by their place, so they go back in the order `hold` installed them.
+    for pass in 0..2 {
+        let items: Vec<ps.Global> = if pass == 0 { spec.bindings.clone() } else { spec.globals.clone() }
+        for g in items {
+            match g {
+                ps.Global.HostFn { name } => { let _ = host_register_fn(mut vm, name, 0u32, HOST_FLAG_SYNC | HOST_FLAG_BLOOD, 0u64, 0u64) }
+                ps.Global.Namespace { name } => { let _ = host_register_ns(mut vm, name, 0u64, 0u64, 0u64, HOST_BLOOD_NS_TAG) }
+                ps.Global.Value { .. } => {}
+            }
+        }
+    }
+    rt_stamp_clocks(mut vm)
+    .Ok(ps.Held { vm, lim })
+}
+
+/// A copy of the run that may use at most `ms` more, to see what it would do. The run itself stays as it is.
+pub fn ps.Held.fork(held: ps.Held, ms: u64) -> ps.Held {
+    let vm: Vm = held.vm.clone()
+    let spent: u64 = vm.carried_active_us / 1000u64
+    let most: u64 = spent + ms
+    if !vm.limits.has_timeout_ms || vm.limits.timeout_ms > most {
+        vm.limits.has_timeout_ms = true
+        vm.limits.timeout_ms = most
+    }
+    ps.Held { vm, lim: vm_limits_copy(vm.limits) }
+}
+
+/// What the program printed so far.
+pub fn ps.Held.logs(held: ps.Held) -> Vec<str> { held.vm.logs.clone() }
+
+priv fn held_failed(kind: str, message: str) -> ps.Stop {
+    let err: ps.RunError = ps.RunError { kind: kind.clone(), message: message.clone(), line: 0u32, column: 0u32, located: false, suggestions: [] }
+    ps.Stop.Ended { outcome: ps.Outcome { result: ps.RunResult.Failed { error: err }, logs: [] } }
+}
+
+priv fn held_setup(mut vm: Vm, spec: ps.RunSpec) {
+    vm.use_blood_host = true
+    if spec.mode is ps.Mode.Plan { no_clock, no_random } {
+        vm.plan_mode = true
+        vm.no_clock_msg = no_clock.clone()
+        vm.no_random_msg = no_random.clone()
+    }
+    if spec.labels {
+        vm.labels.cfg.enabled = true
+        vm.labels.cfg.pick_prefixes = spec.derive_prefixes.clone()
+    }
+}
+
+priv fn held_vm(spec: ps.RunSpec, lim: VmLimits) -> Vm needs { std.sys.Clock } {
+    let vm: Vm = vm_new(vm_limits_copy(lim), diag_translate_default())
+    held_setup(mut vm, spec)
+    vm
+}
+
+/// Why the program stopped. A program that is over but left calls it did not wait for goes on waiting,
+/// so that a forgotten `await` loses nothing; one that failed does not.
+priv fn held_stop(mut vm: Vm, lim: VmLimits) -> ps.Stop needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    rt_carry_elapsed(mut vm)
+    let broken: bool = vm.has_fatal || vm.has_exception || vm.program_rejected || vm.labels.has_aborted
+    if !broken {
+        lbl_flush_spilled(mut vm)
+        if rt_has_pending(vm) && !vm.has_exception && !vm.has_fatal { return ps.Stop.Waiting }
+    }
+    let out: ps.Outcome = api_finish_outcome(mut vm, lim)
+    ps.Stop.Ended { outcome: out }
+}

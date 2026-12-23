@@ -1,0 +1,221 @@
+/// What a person reads: what would happen, how many times, where, and with whose data. Everything that
+/// comes from a service or a program is shown as one quoted line, so it cannot pose as Vampi's words.
+namespace spell
+
+/// One call as words need it.
+priv struct Deed {
+    service: str
+    tool: str
+    args: std.json.Value
+    from: Vec<str> = []
+    /// The arguments that hold what is from elsewhere, by name.
+    held: Vec<(str, Vec<str>)> = []
+}
+
+/// Names of tools that begin or end in one of these say what they do.
+priv const VERBS: str = " send post create add make write update edit change set put patch modify move copy rename delete remove clear archive unarchive restore close reopen open cancel book schedule reserve get list read fetch search find query look lookup show describe count check download upload import export publish unpublish share unshare invite assign unassign approve reject merge fork star unstar reply forward comment react pin unpin mark complete start stop run execute trigger enable disable subscribe unsubscribe follow unfollow connect disconnect pay refund charge transfer order buy sell save sync submit upsert insert append replace log register draft resolve "
+/// With these the one it goes to is part of the sentence.
+priv const TO_VERBS: str = " send post reply forward share invite publish submit transfer pay assign "
+priv const TO_KEYS: str = " channel channel_id channel_name channelid to recipient recipients email emails user user_id userid username chat chat_id chatid thread conversation conversation_id room room_id phone phone_number address assignee "
+priv const TEXT_KEYS: str = " text body message content title subject description comment name note summary caption markdown html "
+
+/// What the calls would do, in one sentence that asks: "Send 3 messages to #launch in Slack, with text
+/// from Linear?"
+priv fn ask_words(b: Book, deeds: Vec<Deed>) -> str { "${deed_words(b, deeds)}?" }
+
+/// The same without asking, for a record of what was done.
+priv fn deed_words(b: Book, deeds: Vec<Deed>) -> str {
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..deeds.len() {
+        let place: Option<u64> = .None
+        for g in 0..groups.len() { let d = deeds[groups[g][0]]; if d.service == deeds[i].service && d.tool == deeds[i].tool { place = .Some(g) } }
+        if place is .Some(g) { groups[g].push(i) } else { groups.push([i]) }
+    }
+    let services: Vec<str> = []
+    for d in deeds { let t = title_of(b, d.service); if !services.contains(t) { services.push(t) } }
+    let main = if groups.len() > 4 { "Do ${deeds.len()} things in ${and_list(services, 4)}" } else {
+        let parts: Vec<str> = []
+        for g in 0..groups.len() {
+            let mine = [deeds[i].clone() for i in groups[g]]
+            // The service is named once where several of its tools stand together.
+            let again = g + 1 < groups.len() && deeds[groups[g + 1][0]].service == mine[0].service
+            let p = group_words(b, mine, !again)
+            parts.push(if g == 0 { p } else { low_first(p) })
+        }
+        and_list(parts, 4)
+    }
+    "$main${source_words(b, deeds)}"
+}
+
+/// One tool, called once or more.
+priv fn group_words(b: Book, deeds: Vec<Deed>, name_service: bool) -> str {
+    let d = deeds[0]
+    let n = deeds.len()
+    let web = if service_at(b, d.service) is .Some(i) { b.services[i].place == .Web } else { false }
+    if web {
+        let hosts: Vec<str> = []
+        for x in deeds { let h = host_of(address_of(x.args)); if !hosts.contains(h) { hosts.push(h) } }
+        let read = if tool_at(b, d.service, d.tool) is .Some(i) { b.tools[i].reads } else { false }
+        return "${if read { "Open" } else { "Send to" }} ${if n == 1 { "an address" } else { "$n addresses" }} on ${and_list(hosts, 3)}"
+    }
+    let title = title_of(b, d.service)
+    let words = [w.lower() for w in words_of(d.tool)]
+    // `slack_post_message` of Slack says Slack once.
+    while words.len() > 1 && (words[0] == d.service.lower() || words[0] == title.lower()) { words = words.slice(1, words.len()) }
+    let at: Option<u64> = if words.len() == 0 { .None } else if is_verb(words[0]) { .Some(0) } else if is_verb(words[words.len() - 1]) { .Some(words.len() - 1) } else { for i in 0..words.len() { if is_verb(words[i]) { break .Some(i) } } else { .None } }
+    let place = if name_service { " in $title" } else { "" }
+    let .Some(v) = at else { return "Use “${shown(std.text.join(words, " "), 60)}”${if n > 1 { " $n times" } else { "" }}$place" }
+    let verb = words[v].clone()
+    let noun: Vec<str> = []
+    // `chat.postMessage`: what comes after the verb is the thing, unless nothing does.
+    let after = v + 1 < words.len()
+    for i in 0..words.len() { if (after && i > v) || (!after && i < v) { noun.push(words[i].clone()) } }
+    let what = if noun.len() == 0 { if n > 1 { " $n times" } else { "" } } else { noun_words(noun, n) }
+    let to = if TO_VERBS.contains(" $verb ") { targets(deeds) } else { [] }
+    let where = if to.len() > 0 { " to ${if to.len() > 2 { "${to.len()} different places" } else { and_list(to, 2) }}" } else { "" }
+    "${up_first(verb)}$what$where$place"
+}
+
+priv fn is_verb(w: str) -> bool { VERBS.contains(" $w ") }
+
+/// " a message", " 3 messages", and for what is already many " issues 3 times".
+priv fn noun_words(noun: Vec<str>, n: u64) -> str {
+    let last = noun[noun.len() - 1].clone()
+    let all = std.text.join(noun, " ")
+    // `move_card_to_list`: the thing is not the last word, so it is left as it is.
+    let joined = for w in noun { if " to in by from for with as of on ".contains(" $w ") { break true } } else { false }
+    let many = last.ends_with("s") && !last.ends_with("ss") && !last.ends_with("us")
+    if many || joined || " me data info sql access content metadata feedback mail text code markdown html json status ".contains(" $last ") { return " $all${if n > 1 { " $n times" } else { "" }}" }
+    if n == 1 {
+        let first = all.byte(0)
+        return if first == 'a' || first == 'e' || first == 'i' || first == 'o' || all.starts_with("up") || all.starts_with("un") && !all.starts_with("uni") { " an $all" } else { " a $all" }
+    }
+    let stem = all[0..all.len() - 1].clone()
+    let before = if all.len() > 1 { all.byte(all.len() - 2) } else { 'a' }
+    let more = if last.ends_with("y") && !(before == 'a' || before == 'e' || before == 'o' || before == 'u') { "${stem}ies" }
+        else if last.ends_with("s") || last.ends_with("x") || last.ends_with("ch") || last.ends_with("sh") { "${all}es" }
+        else { "${all}s" }
+    " $n $more"
+}
+
+/// Who the calls go to, as the program named them.
+priv fn targets(deeds: Vec<Deed>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in deeds { for t in targets_of(d.args) { let s = shown(t, 60); if !out.contains(s) { out.push(s) } } }
+    out
+}
+
+priv fn targets_of(args: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys_of(args) {
+        if !TO_KEYS.contains(" ${k.lower()} ") { continue }
+        let v = field(args, k)
+        let each: Vec<std.json.Value> = if v is .List { .. } { list_of(v) } else { [v.clone()] }
+        for x in each {
+            let t = if x is .Str { value } { value.clone() } else if x is .Number { value } { value.text.clone() } else { "" }
+            if t.len() > 0 { out.push(t) }
+        }
+        // `channel` and `thread` together: the first says enough, the list below shows both.
+        if out.len() > 0 { break }
+    }
+    out
+}
+
+/// ", with text from Linear", or ", after reading Linear" when only the choice to call came from there.
+priv fn source_words(b: Book, deeds: Vec<Deed>) -> str {
+    let texts: Vec<str> = []
+    let datas: Vec<str> = []
+    let after: Vec<str> = []
+    for d in deeds {
+        for h in d.held { for l in h.1 { if d.from.contains(l) {
+            let t = title_of(b, l)
+            if is_text(h.0, field(d.args, h.0)) { if !texts.contains(t) { texts.push(t) } } else if !datas.contains(t) { datas.push(t) }
+        } } }
+    }
+    for d in deeds { for l in d.from { let t = title_of(b, l); if !texts.contains(t) && !datas.contains(t) && !after.contains(t) { after.push(t) } } }
+    datas = [t.clone() for t in datas if !texts.contains(t)]
+    let out = ""
+    if texts.len() > 0 { out.push(", with text from ${and_list(texts, 4)}") }
+    if datas.len() > 0 { out.push("${if texts.len() > 0 { " and" } else { ", with" }} data from ${and_list(datas, 4)}") }
+    if after.len() > 0 { out.push(", after reading ${and_list(after, 4)}") }
+    out
+}
+
+priv fn is_text(key: str, v: std.json.Value) -> bool { v.is_str() && TEXT_KEYS.contains(" ${key.lower()} ") }
+
+/// How much of all calls together is shown under a question.
+priv const LIST_BYTES: u64 = 12_000
+
+/// The calls one by one, with every argument. What is cut says so, with its full length.
+priv fn list_words(b: Book, deeds: Vec<Deed>) -> str {
+    let one = deeds.len() == 1
+    let most: u64 = if one { 600 } else if deeds.len() <= 5 { 300 } else { 120 }
+    let mixed = for d in deeds { if d.service != deeds[0].service || d.tool != deeds[0].tool { break true } } else { false }
+    let out = ""
+    for i in 0..deeds.len() {
+        if out.len() > LIST_BYTES { out.push("${if out.len() > 0 { "\n" } else { "" }}and ${deeds.len() - i} more, not shown here"); break }
+        let d = deeds[i]
+        if i > 0 { out.push("\n") }
+        let head = if mixed { "${group_words(b, [d.clone()], true)}" } else { "" }
+        if !one { out.push("${i + 1}. $head") }
+        let lines: Vec<str> = []
+        for k in keys_of(d.args) {
+            let v = field(d.args, k)
+            let full = if v is .Str { value } { value.clone() } else { v.encode() }
+            let some = shown(full, most)
+            let whose: Vec<str> = []
+            for h in d.held { if h.0 == k { for l in h.1 { if d.from.contains(l) { whose.push(title_of(b, l)) } } } }
+            let from = if whose.len() > 0 { " (from ${and_list(whose, 4)})" } else { "" }
+            let cut = if some.ends_with("…") && !full.ends_with("…") { " (cut here; ${letters(full)} letters in all)" } else { "" }
+            lines.push("${shown(k, 60)}: ${if v.is_str() { "“$some”" } else { some }}$cut$from")
+        }
+        out.push(if one { std.text.join(lines, "\n") } else { "${if mixed && lines.len() > 0 { ": " } else { "" }}${std.text.join(lines, " · ")}" })
+    }
+    out
+}
+
+// --- Small helpers ---
+
+/// `a, b and c`; more than `most` end in "and 3 more".
+priv fn and_list(xs: Vec<str>, most: u64) -> str {
+    if xs.len() == 0 { return "" }
+    if xs.len() == 1 { return xs[0].clone() }
+    if xs.len() > most { return "${std.text.join(xs.slice(0, most), ", ")} and ${xs.len() - most} more" }
+    "${std.text.join(xs.slice(0, xs.len() - 1), ", ")} and ${xs[xs.len() - 1]}"
+}
+
+priv fn up_first(s: str) -> str { if s.len() == 0 { "" } else { let n = next_char(s, 0); "${s[0..n].upper()}${s[n..s.len()]}" } }
+priv fn low_first(s: str) -> str { if s.len() == 0 { "" } else { let n = next_char(s, 0); "${s[0..n].lower()}${s[n..s.len()]}" } }
+
+/// Text from outside as one line of at most `most` bytes, without anything that hides or turns text around.
+priv fn shown(s: str, most: u64) -> str {
+    let out = ""
+    let gap = false
+    for c in s.chars() {
+        if c == 32 || c == 10 || c == 13 || c == 9 || c == 160 || c == 8232 || c == 8233 { gap = out.len() > 0; continue }
+        // Control characters, soft hyphens, zero-width and direction marks, and tags nobody sees.
+        let unseen = c < 32 || (c >= 127 && c < 160) || c == 173 || c == 847 || c == 1564 || c == 6158 || (c >= 8203 && c <= 8207) || (c >= 8234 && c <= 8238) || (c >= 8288 && c <= 8303) || c == 65279 || (c >= 65529 && c <= 65531) || (c >= 917504 && c <= 921599)
+        if unseen { continue }
+        if out.len() >= most { return "$out…" }
+        if gap { out.push(" "); gap = false }
+        out.push(if c == 8220 || c == 8221 { "\"" } else { std.text.from_scalar(c) })
+    }
+    out
+}
+
+priv fn address_of(args: std.json.Value) -> str {
+    for k in ["url", "address", "uri", "link", "href"] { let s = word_at(args, k); if s.len() > 0 { return s } }
+    for k in keys_of(args) { let s = word_at(args, k); if s.contains("://") { return s } }
+    ""
+}
+
+/// The host an address leads to, without a login someone put before it to look like another host.
+priv fn host_of(url: str) -> str {
+    let start = (url.find("://") ?? return if url.len() == 0 { "the web" } else { "“${shown(url, 60)}”" }) + 3
+    let end = start
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' && url.byte(end) != 92 { end += 1 }
+    let host: str = url[start..end].clone()
+    let at = host.rfind("@") ?? host.len()
+    if at < host.len() { host = host[at + 1..host.len()].clone() }
+    shown(host.lower(), 80)
+}

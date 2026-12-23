@@ -301,6 +301,35 @@ priv fn page_new_cell(mut vm: Vm, v: Slot) -> u32 {
     (vm.cells.len() - 1u64).to_u32()
 }
 
+/// How much a built-in has to walk through on `given`, in letters, items or bytes. Little is nothing.
+@inline
+priv fn page_weight(vm: Vm, given: Slot) -> u64 {
+    let n: u64 = 0u64
+    if val_is_str(given) {
+        n = str_len_utf16(vm.strs, val_as_id(given))
+    } else if val_is_obj(given) {
+        let id: u64 = val_as_id(given).to_u64()
+        let kind: u8 = vm.heap.objs[id].kind
+        let at: u64 = vm.heap.objs[id].payload.to_u64()
+        if kind == KIND_ARRAY { n = vm.heap.arrays[at].len() }
+        else if kind == KIND_STORAGE { n = vm.heap.storages[at].data.len() }
+        else if kind == KIND_TYPED_VIEW { n = vm.heap.typed_views[at].byte_len }
+        else { n = vm.heap.objs[id].props.len() }
+    } else if val_is_big(given) { return 512u64 }
+    if n < 512u64 { 0u64 } else { n }
+}
+
+/// Runs a built-in of JavaScript and counts what it was given as steps, eight letters or items to one: a loop over
+/// them would otherwise go on far longer than its steps say.
+priv fn page_builtin(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    let much: u64 = page_weight(vm, this_val)
+    for a in args { much += page_weight(vm, a) }
+    let out: Slot = vm_route_native(mut vm, native_id, data, this_val, args, is_ctor)
+    much += page_weight(vm, out)
+    if much > 0u64 { let _: bool = vm_check_limits(mut vm, much / 8u64) }
+    out
+}
+
 /// Says from where on a page has made too much, counted from the collection that just ran.
 priv fn page_collected(mut vm: Vm) {
     vm.page.text_seen = vm.strs.made

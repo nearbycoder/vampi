@@ -1,0 +1,98 @@
+/// How calls are written, checked and explained.
+namespace spell
+
+/// The message a program gets for one line that fails.
+priv fn refusal(line: str) -> str needs { std.sys.Clock } {
+    let w = world("try { $line } catch (e) { return e.message }\nreturn 'fine'")
+    w.live()
+    w.run.note.output.clone()
+}
+
+/// What one line sends, after yes to everything.
+priv fn sends(line: str) -> str needs { std.sys.Clock } {
+    let w = world(line)
+    w.live()
+    if w.run.note.error.len() > 0 { return w.run.note.error.clone() }
+    std.text.join(["${s.tool} ${s.args.encode()}" for s in w.sent], "; ")
+}
+
+test "a wrong call is not sent, and the program hears what is wrong and what is right" {
+    provide { std.sys.Clock.Fixed } {
+        for t in [
+            ("await linear.create_issue({ team: 'ENG' })", "create_issue of Linear: `title` is missing (string). Right: `linear.create_issue({ title: string, team?: \"ENG\" | \"OPS\", labels?: string[], priority?: number })`."),
+            ("await linear.create_issue({ title: 3 })", "`title` must be text, not 3. Use `String(…)`."),
+            ("await linear.create_issue({ title: '' })", "`title` must not be blank."),
+            ("await linear.create_issue({ title: 'a', team: 'eng' })", "`team` must be one of \"ENG\", \"OPS\", not \"eng\". Did you mean \"ENG\"?"),
+            ("await linear.create_issue({ title: 'a', label: ['x'] })", "there is no `label`. Did you mean `labels`?"),
+            ("await linear.create_issue({ title: 'a', labels: ['x', 4] })", "labels[1]"),
+            ("await linear.create_issue({ title: 'a', priority: 9 })", "`priority` may be at most 4, not 9."),
+            ("await linear.create_issue({ title: 'a', priority: 1.5 })", "`priority` must be a whole number, not 1.5."),
+            ("await linear.create_issue({ title: linear.list_issues() })", "a tool contains an un-awaited Promise"),
+            ("await linear.create_issue({ title: {} })", "`title` must be text, not an empty object."),
+            ("await linear.create_issue({ title: NaN })", "`title` is not a number (NaN)"),
+            ("await linear.create_issue({ title: 'a', labels: new Set(['x']) })", "`labels` is a Set. Send a list"),
+            ("await linear.create_isue({ title: 'a' })", "Linear has no tool `create_isue`. Did you mean `create_issue`?"),
+            ("await linear.delete_issue({ id: 'L1' })", "The person turned `delete_issue` of Linear off."),
+            ("await google_drive.read_file({ id: '1' })", "Google Drive cannot be used right now: Sign in again."),
+            ("await call('notion.search', {})", "`call` takes a tool's name such as"),
+            ("await vampi.records('a', 1, 2)", "it takes at most 2 arguments"),
+            ("await fetch('https://a.example')", "Unknown identifier 'fetch'"),
+        ] {
+            assert has_all(refusal(t.0), [t.1.clone()])
+        }
+    }
+}
+
+test "calls can be written in several ways and send the same thing" {
+    provide { std.sys.Clock.Fixed } {
+        for t in [
+            ("await vampi.records('cards', 5)", "records {\"kind\":\"cards\",\"limit\":5}"),
+            ("await vampi.records('cards', { limit: 5 })", "records {\"kind\":\"cards\",\"limit\":5}"),
+            ("await vampi.records({ kind: 'cards', limit: undefined })", "records {\"kind\":\"cards\"}"),
+            ("await vampi.put('cards', { title: 'A' })", "put {\"kind\":\"cards\",\"fields\":{\"title\":\"A\"}}"),
+            ("await slack.search_messages('x')", "search-messages {\"query\":\"x\"}"),
+            ("await slack['search-messages']({ query: 'x' })", "search-messages {\"query\":\"x\"}"),
+            ("await call('slack.search-messages', { query: 'x' })", "search-messages {\"query\":\"x\"}"),
+            ("await call('slack__search-messages', { query: 'x' })", "search-messages {\"query\":\"x\"}"),
+            ("const q: { query: string } = { query: 'x' }; await slack.search_messages(q)", "search-messages {\"query\":\"x\"}"),
+            ("const r = await linear.list_issues(); await linear.list_issues({ first: r[0].big })", "list_issues {}; list_issues {\"first\":12345678901234567890}"),
+            ("await Promise.all(['a', 'b'].map(k => vampi.records(k)))", "records {\"kind\":\"a\"}; records {\"kind\":\"b\"}"),
+            ("linear.list_issues()", "list_issues {}"),
+        ] {
+            assert same(sends(t.0), t.1)
+        }
+    }
+}
+
+test "tools are found by a few words, and what agents are told does not grow with them" {
+    provide { std.sys.Clock.Fixed } {
+        let b = book()
+        assert same(std.text.join([t.name.clone() for t in find(b, "create issues", 3)], " "), "create_issue list_issues get_issue")
+        assert find(b, "delete issue", 9)[0].name != "delete_issue"
+        let few = brief(b)
+        for i in 0..900 { b.tools.push(Tool { service: "linear", name: "tool_number_$i", about: "Does the thing number $i with a long explanation." }) }
+        let many = brief(b)
+        assert many.len() < few.len() + 8
+        assert find(b, "tool number 512", 1)[0].name == "tool_number_512"
+        let r = world("const f = await find('send message', 1); return f[0].call + ' ' + f[0].asks")
+        r.live()
+        assert same(r.run.note.output, "slack.slack_send_message({ channel: string, text: string }) true")
+    }
+}
+
+test "a program is looked over before it runs" {
+    assert trouble("return 1") == ""
+    assert trouble("const a = ;").contains("line 1")
+    assert same(std.text.join([t.name.clone() for t in mentions(book(), "await slack.slack_send_message('#a', 'x'); linear.get_issues()")], " "), "slack_send_message")
+}
+
+test "names of services and tools become names a program can use" {
+    assert js_name("google-drive") == "google_drive"
+    assert js_name("1password") == "_1password"
+    assert js_name("find") == "find_"
+    assert js_name("a.b/c") == "a_b_c"
+    let b = Book { services: [Service { id: "a-b", title: "A" }, Service { id: "a.b", title: "B" }], tools: [Tool { service: "a-b", name: "x-y" }, Tool { service: "a-b", name: "x_y" }, Tool { service: "a-b", name: "x.y" }] }
+    assert same(std.text.join(js_names(b), " "), "a_b a_b2")
+    assert seek_tool(b, "a-b", "x_y") is .Ok(1)
+    assert has_all(match seek_tool(b, "a-b", "x$$y") { .Err(e) => e, .Ok(_) => "" }, ["has no tool"])
+}
