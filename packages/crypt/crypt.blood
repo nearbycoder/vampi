@@ -1,84 +1,100 @@
-/// The crypt keeps everything Vampi knows: views, cards, chats, settings. Every record is a JSON
-/// document named by a `kind` and an `id`. Screens are records too, which is what makes the
-/// software malleable: changing a view never touches the records it shows.
+/// The crypt keeps everything Vampi knows: records, the source of modules, settings, and how each came to
+/// be. A record is a JSON document named by a `kind` and an `id`.
 ///
-/// Writes to journaled kinds also append to `journal`, so any change can be undone.
+/// Writes to journaled kinds also append to the journal, so any change can be undone.
+///
+/// Names in the [[Store]], with a tab between their parts: `d kind id` a record, `j rev` a change,
+/// `v kind id rev` the changes of one record, `m name` a setting, `c kind` how many, `s hash` a source.
 namespace crypt
 
-priv const SCHEMA: str = """
-CREATE TABLE IF NOT EXISTS records(
-    kind TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL,
-    PRIMARY KEY(kind, id)
-);
-CREATE TABLE IF NOT EXISTS journal(
-    rev INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL,
-    before TEXT, after TEXT, author TEXT NOT NULL, at_ms INTEGER NOT NULL,
-    undone INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, value TEXT NOT NULL);
-"""
-
-@derive(sql.Row)
-priv struct Row { id: str, seq: i64, body: str }
-
-@derive(sql.Row)
-priv struct JournalRow { rev: i64, kind: str, id: str, before: Option<str>, after: Option<str>, author: str, at_ms: i64 }
+/// What the crypt needs around it.
+pub bundle Crypt = { Store, Index }
 
 /// One journaled change, newest first in [[history]].
 ///
 /// `title` is what the record calls itself, or "". `clear` is `false` when a later change to the same
-/// part of the record stands in the way of undoing this one alone; see [[undo_one]].
-@derive(std.Json)
-pub struct Change { rev: i64, kind: str, id: str, author: str, at_ms: i64, action: str, title: str = "", clear: bool = true }
+/// part of the record stands in the way of undoing this one alone; see [[undo_one]]. `turn` says which
+/// prompt of which chat it was for, as the writer gave it.
+pub struct Change { rev: i64, kind: str, id: str, author: str, turn: str, at_ms: i64, did: str, title: str = "", clear: bool = true, undone: bool = false }
 
-/// Creates the tables on first use. Safe to call on every start.
-pub fn open() needs { sql.Db } fails { sql.Error } { sql.exec_script(SCHEMA)? }
+/// The same with what the record was and became.
+pub struct Entry { rev: i64, kind: str, id: str, before: Option<str>, after: Option<str>, author: str, turn: str, at_ms: i64, undone: bool = false }
 
-/// Chat text streams in many small writes. Those kinds skip the journal so undo stays about the
+/// Who writes, and for which prompt.
+pub struct By { who: str, turn: str = "" }
+
+/// A record with its number: one that was added later has a higher one.
+pub struct Rec { n: i64, body: std.json.Value }
+
+/// Kinds that are written all the time or by Vampi itself skip the journal, so undo stays about the
 /// things a person changed.
+priv const LOOSE: [str; 14] = ["messages", "chats", "asks", "devices", "agents", "bonds", "seats", "kept", "calls", "runs", "seeded", "tides", "tails", "copies"]
+
 pub fn is_journaled(kind: str) -> bool {
-    kind != "messages" && kind != "chats" && kind != "asks" && kind != "devices" && kind != "agents" && kind != "bonds"
+    for k in LOOSE { if k == kind { return false } }
+    true
 }
 
-/// `true` for names that are safe as a record kind or id.
+/// `true` for what can name a kind: letters, digits, `-`, `_`, `.` and up to three `/` inside.
+pub fn is_kind(s: str) -> bool {
+    if s.len() == 0 || s.len() > 100 || s.starts_with("/") || s.ends_with("/") || s.contains("//") { return false }
+    let parts = s.split("/")
+    parts.len() <= 4 && parts.all { p => is_name(p) }
+}
+
+/// `true` for letters, digits, `-`, `_` and `.`, up to 80 of them.
 pub fn is_name(s: str) -> bool {
     if s.len() == 0 || s.len() > 80 { return false }
     for i in 0..s.len() {
         let b = s.byte(i)
-        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
-        if !ok { return false }
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.') { return false }
     }
+    true
+}
+
+/// `true` for what can be an id: up to 120 bytes without `/` and control characters.
+pub fn is_id(s: str) -> bool {
+    if s.len() == 0 || s.len() > 120 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if b < 32 || b == 127 || b == '/' { return false } }
     true
 }
 
 /// Milliseconds since 1970.
 pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
+/// The end of the names that start with `prefix`, which ends in a tab.
+priv fn after(prefix: str) -> str { "${prefix[0..prefix.len() - 1]}\n" }
+
+/// `n` in twelve digits, so that numbers in names are in order.
+pub fn padded(n: i64) -> str {
+    let digits = "$n"
+    let out = ""
+    for _i in digits.len()..12 { out.push("0") }
+    "$out$digits"
+}
+
 /// The stored setting `name`, if any.
-pub fn meta(name: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT value FROM meta WHERE name = $name".scalar_opt<str>()?
-}
+pub fn meta(name: str) -> Option<str> needs { Store } fails { Broken } { Store.read("m\t$name")? }
 
-pub fn set_meta(name: str, value: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"INSERT INTO meta(name, value) VALUES($name, $value) ON CONFLICT(name) DO UPDATE SET value = $value".exec()?
-}
+pub fn set_meta(name: str, value: str) needs { Store } fails { Broken } { Store.write([.Set { key: "m\t$name", value: value.clone() }])? }
 
-pub fn drop_meta(name: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"DELETE FROM meta WHERE name = $name".exec()?
+pub fn drop_meta(name: str) needs { Store } fails { Broken } { Store.write([.Drop { key: "m\t$name" }])? }
+
+/// Every setting whose name starts with `prefix`, by the rest of its name.
+pub fn metas(prefix: str) -> Vec<(str, str)> needs { Store } fails { Broken } {
+    let at = "m\t$prefix"
+    [(p.key[at.len()..p.key.len()].clone(), p.value.clone()) for p in Store.scan(at, "$at\u{7f}", ALL, false, "")?]
 }
 
 /// A number no earlier call returned, even across restarts and deletes.
-pub fn next_seq() -> i64 needs { sql.Db } fails { sql.Error } {
+pub fn next_seq() -> i64 needs { Store } fails { Broken } {
     let last = std.num.parse_i64(meta("seq")? ?? "0") ?? 0
     set_meta("seq", "${last + 1}")?
     last + 1
 }
 
-/// `body` as an object that also carries its `id`, the shape views bind to.
-priv fn with_id(body: str, id: str) -> std.json.Value {
-    let parsed = std.json.Value.parse(body) ?? std.json.Value.Null
-    set_field(parsed, "id", std.json.Value.Str { value: id.clone() })
-}
+/// `body` as an object that also carries its `id`.
+priv fn with_id(body: str, id: str) -> std.json.Value { set_field(std.json.Value.parse(body) ?? std.json.Value.Null, "id", .Str { value: id.clone() }) }
 
 /// A copy of the object `v` with `key` set to `value`. Anything but an object starts empty.
 pub fn set_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
@@ -101,207 +117,242 @@ pub fn set_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json
     out.finish()
 }
 
-/// `base` with every field of `patch` laid over it. A `null` in `patch` removes the field.
+/// `base` with every field of `patch` laid over it, each in the place it had. A `null` in `patch` removes the field.
 pub fn merge(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
     let out = std.json.object()
-    match base {
-        .Object { keys, values } => {
-            for i in 0..keys.len() {
-                if patch.get_view(keys.get(i)) is .None { out.push(keys.get(i), values.get(i)) }
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() {
+            match patch.get_view(keys.get(i)) {
+                .None => out.push(keys.get(i), values.get(i)),
+                .Some(v) => if !v.is_null() { out.push(keys.get(i), v) },
             }
         }
-        _ => {}
     }
-    match patch {
-        .Object { keys, values } => {
-            for i in 0..keys.len() {
-                if !values.get(i).is_null() { out.push(keys.get(i), values.get(i)) }
-            }
+    if patch is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !values.get(i).is_null() && base.get_view(keys.get(i)) is .None { out.push(keys.get(i), values.get(i)) }
         }
-        _ => {}
     }
     out.finish()
 }
 
-/// Every record of `kind` in the order they were first added.
-pub fn all(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind ORDER BY seq".query_as<Row>()?
-    let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
-    for r in rows { out.push(with_id(r.body, r.id)) }
+/// The records in `pairs`, with their ids.
+priv fn records(pairs: Vec<Pair>, prefix: str) -> Vec<Rec> {
+    let out: Vec<Rec> = Vec.with_capacity(pairs.len())
+    for p in pairs {
+        if p.value.len() < 12 { continue }
+        out.push(Rec { n: std.num.parse_i64(p.value[0..12]) ?? 0, body: with_id(p.value[12..p.value.len()], p.key[prefix.len()..p.key.len()]) })
+    }
     out
 }
 
-/// Every record of `kind` without its `root`, which is nearly all of a view, for a list of them.
-pub fn outlines(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT id, seq, json_remove(body, '$.root') AS body FROM records WHERE kind = $kind ORDER BY seq".query_as<Row>()?
-    [with_id(r.body, r.id) for r in rows]
+/// Every record of `kind` in the order they were first added.
+pub fn all(kind: str) -> Vec<std.json.Value> needs { Store } fails { Broken } { [r.body.clone() for r in rows(kind)?] }
+
+/// The same with their numbers.
+pub fn rows(kind: str) -> Vec<Rec> needs { Store } fails { Broken } {
+    let prefix = "d\t$kind\t"
+    let out = records(Store.scan(prefix, after(prefix), ALL, false, "")?, prefix)
+    out.sort_by({ (a: Rec, b: Rec) -> std.Ordering => a.n.cmp(b.n) })
+    out
+}
+
+/// The records of `kind` that follow id `last`, by id, at most `limit`, for a walk in steps.
+pub fn some(kind: str, last: str, limit: u64) -> Vec<Rec> needs { Store } fails { Broken } {
+    let prefix = "d\t$kind\t"
+    records(Store.scan(if last.len() > 0 { "$prefix$last\t" } else { prefix.clone() }, after(prefix), limit, false, "")?, prefix)
 }
 
 /// The last `limit` records of `kind` whose ids start with `parent` and a dot, oldest first. Ids
 /// under a parent end in a padded number, so their order is the order they were added.
-pub fn under(kind: str, parent: str, limit: i64) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    let from = "$parent."
-    let to = "$parent/"
-    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind AND id >= $from AND id < $to ORDER BY id DESC LIMIT $limit".query_as<Row>()?
-    let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
-    for i in 0..rows.len() {
-        let r = rows[rows.len() - 1 - i]
-        out.push(with_id(r.body, r.id))
-    }
+pub fn under(kind: str, parent: str, limit: u64) -> Vec<std.json.Value> needs { Store } fails { Broken } {
+    let prefix = "d\t$kind\t"
+    let out = [r.body.clone() for r in records(Store.scan("$prefix$parent.", "$prefix$parent/", limit, true, "")?, prefix)]
+    out.reverse()
     out
 }
 
-/// The newest `limit` records of `kind` that hold `words` somewhere, whatever their case, and do not
-/// hold `without`. Both are compared with the stored JSON.
-pub fn holding(kind: str, words: str, without: str, limit: i64) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    let want = like(words)
-    let not = like(without)
-    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind AND body NOT LIKE $not ESCAPE '!' AND body LIKE $want ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<Row>()?
-    let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
-    for r in rows { out.push(with_id(r.body, r.id)) }
-    out
-}
-
-/// A pattern for `words` anywhere in a JSON text.
-priv fn like(words: str) -> str {
+/// The last `limit` records of `kind` by id that hold `words` somewhere, last first, whatever the case of
+/// their letters. Words are compared with the stored JSON.
+pub fn holding(kind: str, words: str, limit: u64) -> Vec<std.json.Value> needs { Store } fails { Broken } {
     let raw = std.json.Value.Str { value: words.clone() }.encode()
-    let bare = raw[1..raw.len() - 1].clone()
-    "%${bare.replace("!", "!!").replace("%", "!%").replace("_", "!_")}%"
+    let prefix = "d\t$kind\t"
+    [r.body.clone() for r in records(Store.scan(prefix, after(prefix), limit, true, raw[1..raw.len() - 1].clone())?, prefix)]
 }
 
 /// An id for [[under]].
-pub fn child_id(parent: str) -> str needs { sql.Db } fails { sql.Error } {
-    let digits = "${next_seq()?}"
-    let pad = ""
-    for _i in digits.len()..10 { pad.push("0") }
-    "$parent.$pad$digits"
-}
+pub fn child_id(parent: str) -> str needs { Store } fails { Broken } { "$parent.${padded(next_seq()?)}" }
 
 /// One record, or `.None`.
-pub fn get(kind: str, id: str) -> Option<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    match raw(kind, id)? { .Some(body) => .Some(with_id(body, id)), .None => .None }
+pub fn get(kind: str, id: str) -> Option<std.json.Value> needs { Store } fails { Broken } {
+    match rec(kind, id)? { .Some(r) => .Some(r.body.clone()), .None => .None }
 }
 
-priv fn raw(kind: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT body FROM records WHERE kind = $kind AND id = $id".scalar_opt<str>()?
+pub fn rec(kind: str, id: str) -> Option<Rec> needs { Store } fails { Broken } {
+    let .Some(raw) = Store.read("d\t$kind\t$id")? else { return .None }
+    if raw.len() < 12 { return .None }
+    .Some(Rec { n: std.num.parse_i64(raw[0..12]) ?? 0, body: with_id(raw[12..raw.len()], id) })
 }
 
-/// Every kind that holds at least one record.
-pub fn kinds() -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT kind AS id, count(*) AS seq, '' AS body FROM records GROUP BY kind ORDER BY kind".query_as<Row>()?
-    let out: Vec<str> = []
-    for r in rows { out.push(r.id.clone()) }
+pub fn has(kind: str, id: str) -> bool needs { Store } fails { Broken } { Store.read("d\t$kind\t$id")? is .Some(_) }
+
+/// How many records each kind has, most first.
+pub fn counts() -> Vec<(str, u64)> needs { Store } fails { Broken } {
+    let out = [(p.key[2..p.key.len()].clone(), std.num.parse_u64(p.value) ?? 0) for p in Store.scan("c\t", "c\n", ALL, false, "")?]
+    out.retain { x => x.1 > 0 }
+    out.sort_by({ (a: (str, u64), b: (str, u64)) -> std.Ordering => b.1.cmp(a.1) })
     out
 }
 
-/// How many records each kind has, most first.
-pub fn counts() -> Vec<(str, i64)> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT kind AS id, count(*) AS seq, '' AS body FROM records GROUP BY kind ORDER BY seq DESC, kind".query_as<Row>()?
-    [(r.id.clone(), r.seq) for r in rows]
-}
+pub fn count(kind: str) -> u64 needs { Store } fails { Broken } { std.num.parse_u64(Store.read("c\t$kind")? ?? "0") ?? 0 }
 
-/// Every setting whose name starts with `prefix`, by the rest of its name.
-pub fn metas(prefix: str) -> Vec<(str, str)> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT name AS id, 0 AS seq, value AS body FROM meta WHERE substr(name, 1, ${prefix.len().to_i64()}) = $prefix ORDER BY rowid".query_as<Row>()?
-    [(r.id[prefix.len()..r.id.len()].clone(), r.body.clone()) for r in rows]
-}
+/// Source `hash`, if it was ever kept.
+pub fn source(hash: str) -> Option<str> needs { Store } fails { Broken } { Store.read("s\t$hash")? }
 
-/// Finds the row first: the database reads by key at once, but would look through the whole table to
-/// change or delete by key, which took 6 ms with 2,000 records.
-priv fn write(kind: str, id: str, after: Option<str>) needs { sql.Db } fails { sql.Error } {
-    let row = sql"SELECT rowid FROM records WHERE kind = $kind AND id = $id".scalar_opt<i64>()?
-    match after {
-        .Some(body) => if row is .Some(at) { let _ = sql"UPDATE records SET body = $body WHERE rowid = $at".exec()? } else {
-            let seq = next_seq()?
-            let _ = sql"INSERT INTO records(kind, id, seq, body) VALUES($kind, $id, $seq, $body)".exec()?
+pub fn keep_source(hash: str, text: str) needs { Store } fails { Broken } { Store.write([.Set { key: "s\t$hash", value: text.clone() }])? }
+
+/// Writes or deletes one record, with `with` in the same breath, and tells the [[Index]].
+priv fn write(kind: str, id: str, before: Option<str>, now: Option<str>, move with: Vec<Edit>) needs { Crypt } fails { Broken } {
+    let key = "d\t$kind\t$id"
+    let n: i64 = 0
+    match (before, now) {
+        (.None, .None) => {}
+        (.Some(old), .Some(body)) => { n = std.num.parse_i64(old[0..12]) ?? 0; with.push(.Set { key, value: "${old[0..12]}$body" }) }
+        (.None, .Some(body)) => {
+            n = (std.num.parse_i64(meta("seq")? ?? "0") ?? 0) + 1
+            with.push(.Set { key: "m\tseq", value: "$n" })
+            with.push(.Set { key, value: "${padded(n)}$body" })
+            with.push(.Set { key: "c\t$kind", value: "${count(kind)? + 1}" })
         }
-        .None => if row is .Some(at) { let _ = sql"DELETE FROM records WHERE rowid = $at".exec()? }
+        (.Some(old), .None) => {
+            n = std.num.parse_i64(old[0..12]) ?? 0
+            with.push(.Drop { key })
+            let left = count(kind)?
+            with.push(.Set { key: "c\t$kind", value: "${if left > 0 { left - 1 } else { 0 }}" })
+        }
+    }
+    if with.len() == 0 { return }
+    Store.write(with)?
+    Index.changed(kind, id, n, match before { .Some(old) => .Some(old[12..old.len()].clone()), .None => .None }, now.clone())
+}
+
+/// The next number of the journal, and the steps that add `e` to it.
+priv fn journal(e: Entry, mut with: Vec<Edit>) needs { Store } fails { Broken } {
+    let rev = (std.num.parse_i64(meta("rev")? ?? "0") ?? 0) + 1
+    with.push(.Set { key: "m\trev", value: "$rev" })
+    with.push(.Set { key: "j\t${padded(rev)}", value: e.encode() })
+    with.push(.Set { key: "v\t${e.kind}\t${e.id}\t${padded(rev)}", value: "" })
+}
+
+priv fn Entry.encode(e: Entry) -> str {
+    let o = std.json.object()
+    o.push("kind", .Str { value: e.kind.clone() })
+    o.push("id", .Str { value: e.id.clone() })
+    if e.before is .Some(x) { o.push("before", .Str { value: x.clone() }) }
+    if e.after is .Some(x) { o.push("after", .Str { value: x.clone() }) }
+    o.push("author", .Str { value: e.author.clone() })
+    if e.turn.len() > 0 { o.push("turn", .Str { value: e.turn.clone() }) }
+    o.push("at_ms", std.json.Value.from_i64(e.at_ms))
+    if e.undone { o.push("undone", .Bool { value: true }) }
+    o.finish().encode()
+}
+
+priv fn text(v: std.json.Value, key: str) -> Option<str> { match v.get_view(key) { .Some(x) => x.as_str(), .None => .None } }
+
+priv fn entry(rev: i64) -> Option<Entry> needs { Store } fails { Broken } {
+    match Store.read("j\t${padded(rev)}")? { .Some(raw) => .Some(entry_of(rev, raw)), .None => .None }
+}
+
+priv fn entry_of(rev: i64, raw: str) -> Entry {
+    let v = std.json.Value.parse(raw) ?? std.json.Value.Null
+    Entry {
+        rev, kind: text(v, "kind") ?? "", id: text(v, "id") ?? "", before: text(v, "before"), after: text(v, "after"), author: text(v, "author") ?? "", turn: text(v, "turn") ?? "",
+        at_ms: match v.get_view("at_ms") { .Some(x) => x.as_i64() ?? 0, .None => 0 }, undone: v.get_view("undone") is .Some(_),
     }
 }
 
-/// Every statement inside goes to transaction `id`. Like `sql.InTx`, but for one level and so without a
-/// lock, which WebAssembly does not have; see apps/demo.
-priv layer Within(id: u64): sql.Db needs { sql.Db } {
-    fn dialect() -> sql.Dialect { sql.Db.dialect() }
-    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { sql.Db.run(.In(id), kind, s, params, stmt_id)? }
-    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Transaction }
-    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Transaction }
-    fn commit(_tx_id: u64) fails { sql.Error } { fail sql.Error.Transaction }
-    fn rollback(_tx_id: u64) fails { sql.Error } { fail sql.Error.Transaction }
+priv fn commit(kind: str, id: str, now: Option<str>, by: By) needs { Crypt, std.sys.Clock } fails { Broken } {
+    let raw = Store.read("d\t$kind\t$id")?
+    let before: Option<str> = match raw { .Some(old) => .Some(old[12..old.len()].clone()), .None => .None }
+    if before == now { return }
+    let with: Vec<Edit> = []
+    if is_journaled(kind) { journal(Entry { rev: 0, kind: kind.clone(), id: id.clone(), before, after: now.clone(), author: by.who.clone(), turn: by.turn.clone(), at_ms: now_ms() }, mut with)? }
+    write(kind, id, raw, now, move with)?
 }
 
-priv fn commit(kind: str, id: str, after: Option<str>, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let before = raw(kind, id)?
-    if before == after { return }
-    if !is_journaled(kind) { return write(kind, id, after)? }
-    let at = now_ms()
-    // One transaction, so a power cut can never keep a change without its undo step.
-    sql.tx_write { mut t =>
-        provide { Within(t.id()) } {
-            write(kind, id, after)?
-            let _ = sql"INSERT INTO journal(kind, id, before, after, author, at_ms) VALUES($kind, $id, $before, $after, $author, $at)".exec()?
-        }
-    }?
-}
+/// `v` without its `id`, which is the record's name and not part of it.
+priv fn bare(v: std.json.Value) -> str { if v.get_view("id") is .Some(_) { merge(v, std.json.Value.parse("{\"id\":null}") ?? .Null).encode() } else { v.encode() } }
 
 /// Writes or deletes without a journal entry, for data that refreshes itself.
-pub fn pour(kind: str, id: str, after: Option<std.json.Value>) needs { sql.Db } fails { sql.Error } {
-    write(kind, id, match after { .Some(v) => .Some(v.encode()), .None => .None })?
+pub fn pour(kind: str, id: str, now: Option<std.json.Value>) needs { Crypt } fails { Broken } {
+    write(kind, id, Store.read("d\t$kind\t$id")?, match now { .Some(v) => .Some(bare(v)), .None => .None }, [])?
 }
 
 /// Stores `body` whole, replacing any earlier record.
-pub fn put(kind: str, id: str, body: std.json.Value, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    commit(kind, id, .Some(body.encode()), author)?
+pub fn put(kind: str, id: str, body: std.json.Value, by: By) needs { Crypt, std.sys.Clock } fails { Broken } { commit(kind, id, .Some(bare(body)), by)? }
+
+/// Lays `fields` over the record, creating it if needed.
+pub fn patch(kind: str, id: str, fields: std.json.Value, by: By) needs { Crypt, std.sys.Clock } fails { Broken } {
+    let base = match Store.read("d\t$kind\t$id")? { .Some(raw) => std.json.Value.parse(raw[12..raw.len()]) ?? std.json.Value.Null, .None => std.json.Value.Null }
+    put(kind, id, merge(base, fields), by)?
 }
 
-/// Lays `fields` over the record, creating it if needed, and returns its id. An empty `id` picks one.
-pub fn patch(kind: str, id: str, fields: std.json.Value, author: str) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let name = if id.len() > 0 { id.clone() } else { "r${next_seq()?}" }
-    let base = match raw(kind, name)? {
-        .Some(body) => std.json.Value.parse(body) ?? std.json.Value.Null,
-        .None => std.json.Value.Null,
-    }
-    put(kind, name, merge(base, fields), author)?
-    name
-}
-
-pub fn delete(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    commit(kind, id, .None, author)?
-}
+pub fn delete(kind: str, id: str, by: By) needs { Crypt, std.sys.Clock } fails { Broken } { commit(kind, id, .None, by)? }
 
 /// Undoes the latest change that has not been undone. Returns what it was, or `.None` when nothing is
 /// left to undo.
-pub fn undo() -> Option<Change> needs { sql.Db } fails { sql.Error } {
-    let last = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE undone = 0 AND author <> 'seed' ORDER BY rev DESC LIMIT 1".query_opt<JournalRow>()?
-    let .Some(j) = last else { return .None }
-    // A feed may have written since, which the journal does not know. Then the whole record goes back.
-    take_back(j, without(j, raw(j.kind, j.id)?) ?? j.before.clone())?
-    .Some(change_of(j))
+pub fn undo() -> Option<Change> needs { Crypt } fails { Broken } {
+    let last = (std.num.parse_i64(meta("rev")? ?? "0") ?? 0) + 1
+    loop {
+        let some = Store.scan("j\t", "j\t${padded(last)}", 20, true, "")?
+        if some.len() == 0 { return .None }
+        for p in some {
+            last = std.num.parse_i64(p.key[2..p.key.len()]) ?? 0
+            let e = entry_of(last, p.value)
+            if e.undone || e.author == "seed" { continue }
+            // A feed may have written since, which the journal does not know. Then the whole record goes back.
+            let c = change_of(e)
+            turn(e, without(e, now(e)?) ?? e.before.clone(), true)?
+            return .Some(c)
+        }
+    }
 }
 
 /// Undoes change `rev` and leaves what came after it. `.None` when it is not there, was undone
 /// already, or a later change to the same part of the record would be lost with it.
-pub fn undo_one(rev: i64) -> Option<Change> needs { sql.Db } fails { sql.Error } {
-    let found = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE rev = $rev AND undone = 0 AND author <> 'seed'".query_opt<JournalRow>()?
-    let .Some(j) = found else { return .None }
-    let .Some(body) = without(j, raw(j.kind, j.id)?) else { return .None }
-    take_back(j, body)?
-    .Some(change_of(j))
+pub fn undo_one(rev: i64) -> Option<Change> needs { Crypt } fails { Broken } {
+    let .Some(e) = entry(rev)? else { return .None }
+    if e.undone || e.author == "seed" { return .None }
+    let .Some(body) = without(e, now(e)?) else { return .None }
+    turn(e, body, true)?
+    .Some(change_of(e))
 }
 
-priv fn take_back(j: JournalRow, body: Option<str>) needs { sql.Db } fails { sql.Error } {
-    let rev = j.rev
-    sql.tx_write { mut t =>
-        provide { Within(t.id()) } {
-            write(j.kind, j.id, body)?
-            let _ = sql"UPDATE journal SET undone = 1 WHERE rev = $rev".exec()?
-        }
-    }?
+/// Brings back change `rev`, which was undone. `.None` when that part of the record changed since.
+pub fn redo_one(rev: i64) -> Option<Change> needs { Crypt } fails { Broken } {
+    let .Some(e) = entry(rev)? else { return .None }
+    if !e.undone { return .None }
+    let back = Entry { before: e.after.clone(), after: e.before.clone(), ..e.clone() }
+    let .Some(body) = without(back, now(e)?) else { return .None }
+    turn(e, body, false)?
+    .Some(change_of(e))
+}
+
+priv fn now(e: Entry) -> Option<str> needs { Store } fails { Broken } {
+    match Store.read("d\t${e.kind}\t${e.id}")? { .Some(raw) => .Some(raw[12..raw.len()].clone()), .None => .None }
+}
+
+priv fn turn(e: Entry, body: Option<str>, undone: bool) needs { Crypt } fails { Broken } {
+    let entry = Entry { undone, ..e.clone() }
+    let with: Vec<Edit> = [.Set { key: "j\t${padded(e.rev)}", value: entry.encode() }]
+    write(e.kind, e.id, Store.read("d\t${e.kind}\t${e.id}")?, body, move with)?
+    // The history shows what was undone, also when the record is as it was.
+    Index.stir("journal", "")
 }
 
 /// The record `now` as it would be without the change `j`, or `.None` when a later change is in the
 /// way. A change to other fields is not: moving a card can be undone after it was renamed.
-priv fn without(j: JournalRow, now: Option<str>) -> Option<Option<str>> {
+priv fn without(j: Entry, now: Option<str>) -> Option<Option<str>> {
     if now == j.after { return .Some(j.before.clone()) }
     if j.before is .None || j.after is .None || now is .None { return .None }
     let old = std.json.Value.parse(j.before ?? "") ?? return .None
@@ -333,52 +384,61 @@ priv fn changed_keys(old: std.json.Value, new: std.json.Value) -> Vec<str> {
     out
 }
 
-priv fn change_of(j: JournalRow) -> Change {
-    let action = if j.before is .None { "added" } else if j.after is .None { "deleted" } else { "changed" }
-    let body = std.json.Value.parse(j.after ?? j.before ?? "") ?? std.json.Value.Null
-    let title = ""
-    for name in ["title", "text", "name"] {
-        if title.len() == 0 && body.get_view(name) is .Some(v) { title = v.to_owned().as_str() ?? "" }
-    }
-    Change { rev: j.rev, kind: j.kind.clone(), id: j.id.clone(), author: j.author.clone(), at_ms: j.at_ms, action, title }
+/// What a record calls itself.
+priv fn title_of(raw: Option<str>) -> str {
+    let body = std.json.Value.parse(raw ?? "") ?? std.json.Value.Null
+    for name in ["title", "text", "name"] { if text(body, name) is .Some(t) && t.len() > 0 { return t } }
+    ""
 }
 
-/// The latest changes that still stand, newest first.
-pub fn history(limit: i64) -> Vec<Change> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE undone = 0 AND author <> 'seed' ORDER BY rev DESC LIMIT $limit".query_as<JournalRow>()?
+priv fn change_of(e: Entry) -> Change {
+    let did = if e.before is .None { "added" } else if e.after is .None { "deleted" } else { "changed" }
+    let title = title_of(e.after)
+    if title.len() == 0 { title = title_of(e.before) }
+    Change { rev: e.rev, kind: e.kind.clone(), id: e.id.clone(), author: e.author.clone(), turn: e.turn.clone(), at_ms: e.at_ms, did, title, undone: e.undone }
+}
+
+/// The latest changes, newest first, with those that were undone.
+pub fn history(limit: u64) -> Vec<Change> needs { Store } fails { Broken } {
     let out: Vec<Change> = []
-    for r in rows {
-        let c = change_of(r)
-        c.clear = without(r, raw(r.kind, r.id)?) is .Some(_)
+    for p in Store.scan("j\t", "j\n", limit, true, "")? {
+        let e = entry_of(std.num.parse_i64(p.key[2..p.key.len()]) ?? 0, p.value)
+        if e.author == "seed" { continue }
+        let c = change_of(e)
+        c.clear = !e.undone && without(e, now(e)?) is .Some(_)
         out.push(move c)
     }
     out
 }
 
-/// The versions `kind/id` has had that still count, newest first.
-pub fn versions(kind: str, id: str, limit: i64) -> Vec<Change> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT rev, kind, id, NULL AS before, '' AS after, author, at_ms FROM journal WHERE kind = $kind AND id = $id AND undone = 0 AND after IS NOT NULL ORDER BY rev DESC LIMIT $limit".query_as<JournalRow>()?
-    let out: Vec<Change> = []
-    for r in rows { out.push(change_of(r)) }
+/// The changes since `rev` that were made for `turn`, oldest first.
+pub fn changes_for(turn: str, since: i64) -> Vec<Entry> needs { Store } fails { Broken } {
+    let out: Vec<Entry> = []
+    for p in Store.scan("j\t${padded(since)}", "j\n", ALL, false, turn)? {
+        let e = entry_of(std.num.parse_i64(p.key[2..p.key.len()]) ?? 0, p.value)
+        if e.turn == turn { out.push(move e) }
+    }
+    out
+}
+
+/// The number of the last change.
+pub fn last_rev() -> i64 needs { Store } fails { Broken } { std.num.parse_i64(meta("rev")? ?? "0") ?? 0 }
+
+/// The changes `kind/id` has had that still count, newest first.
+pub fn versions(kind: str, id: str, limit: u64) -> Vec<Entry> needs { Store } fails { Broken } {
+    let prefix = "v\t$kind\t$id\t"
+    let out: Vec<Entry> = []
+    for p in Store.scan(prefix, after(prefix), limit, true, "")? {
+        let .Some(e) = entry(std.num.parse_i64(p.key[prefix.len()..p.key.len()]) ?? 0)? else { continue }
+        if !e.undone { out.push(move e) }
+    }
     out
 }
 
 /// What `kind/id` was after change `rev`.
-pub fn version(kind: str, id: str, rev: i64) -> Option<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    let body = sql"SELECT after FROM journal WHERE rev = $rev AND kind = $kind AND id = $id AND after IS NOT NULL".scalar_opt<str>()? ?? return .None
+pub fn version(kind: str, id: str, rev: i64) -> Option<std.json.Value> needs { Store } fails { Broken } {
+    let .Some(e) = entry(rev)? else { return .None }
+    if e.kind != kind || e.id != id { return .None }
+    let .Some(body) = e.after else { return .None }
     (try std.json.Value.parse(body)).ok()
-}
-
-/// A record found by its words.
-pub struct Found { kind: str, id: str, body: std.json.Value }
-
-@derive(sql.Row)
-priv struct FoundRow { kind: str, id: str, body: str }
-
-/// The newest `limit` records of a person's own kinds with `words` somewhere in their stored JSON,
-/// whatever the case of the letters.
-pub fn search(words: str, limit: i64) -> Vec<Found> needs { sql.Db } fails { sql.Error } {
-    let want = like(words)
-    let rows = sql"SELECT kind, id, body FROM records WHERE kind NOT IN ('messages', 'chats', 'asks', 'devices', 'agents', 'bonds', 'views', 'settings', 'feeds', 'crons') AND body LIKE $want ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<FoundRow>()?
-    [Found { kind: r.kind.clone(), id: r.id.clone(), body: std.json.Value.parse(r.body) ?? std.json.Value.Null } for r in rows]
 }

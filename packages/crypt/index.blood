@@ -1,0 +1,289 @@
+/// Orders of records, kept in memory: which records of a kind have some values, sorted by a field. An order
+/// is made when a query first needs it and follows every change, so a query costs what it gives back.
+///
+/// Beside them is a list of what changed, for whoever shows records.
+namespace crypt
+
+/// A question about records. `where` says which values a field may have. `find` holds words from [[words_of]].
+/// A negative `limit` is the last ones, and 0 is all of them.
+pub struct Query { kind: str, where: Vec<(str, Vec<std.json.Value>)> = [], find: Vec<str> = [], sort: str = "", down: bool = false, limit: i64 = 0 }
+
+/// How one order is made. `back` turns it round, for the last ones.
+pub struct Order { kind: str, eq: Vec<str> = [], sort: str = "", down: bool = false, back: bool = false }
+
+/// A record in an order: `key` is its place among those with the same values.
+pub struct Spot { key: Vec<u8>, id: str }
+
+pub struct Picked { spots: Vec<Spot>, count: u64 }
+
+/// A record that was written or deleted. `kind` is `journal` for the history.
+pub struct Stir { kind: str, id: str }
+
+/// How many records all orders together may name, and how many orders there may be. The one used longest ago goes first.
+priv const NAMED: u64 = 3_000_000
+priv const ORDERS: u64 = 400
+/// How many combinations of values one query may ask for.
+priv const COMBOS: u64 = 256
+
+pub service Index {
+    /// What [[write]] did. `before` and `now` are JSON.
+    fn changed(kind: str, id: str, n: i64, before: Option<str>, now: Option<str>)
+    fn stir(kind: str, id: str)
+    /// What changed since the last call.
+    fn stirred() -> Vec<Stir>
+    fn knows(name: str) -> bool
+    fn make(order: Order, rows: Vec<Rec>)
+    fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64) -> Picked
+    /// Whether the words of `kind` are known, and otherwise the id of the last one that is.
+    fn learned(kind: str) -> Option<str>
+    /// Takes in the words of some records. A blank `last` says that these were the last ones.
+    fn learn(kind: str, rows: Vec<Rec>, last: str)
+    fn find(want: Vec<str>, under: str, limit: u64) -> Hits
+}
+
+priv struct Held { name: str, order: Order, tree: std.BTreeMap<Vec<u8>, str>, used: u64 }
+
+priv struct Mind { orders: Vec<Held>, stirs: Vec<Stir>, seen: Set<str>, words: Words, learning: Map<str, str>, clock: u64 }
+
+pub layer crypt.Indexed: Index {
+    let mind: std.sync.Mutex<Mind> = std.sync.Mutex.new(Mind { orders: [], stirs: [], seen: Set.new(), words: Words.new(), learning: Map.new(), clock: 0 })
+
+    fn changed(kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) {
+        std.sync.Mutex.with(mind) { mut m =>
+            m.note(kind, id)
+            let known = m.learning.contains(kind)
+            if !known && !m.orders.any({ h => h.order.kind == kind }) { return }
+            let old = match before { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
+            let new = match now { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
+            for h in mut m.orders {
+                if h.order.kind != kind { continue }
+                let (a, b) = (h.order.key(old, n), h.order.key(new, n))
+                if before is .Some(_) && now is .Some(_) && a == b { continue }
+                if before is .Some(_) { let _ = h.tree.remove(a) }
+                if now is .Some(_) { h.tree.insert(b, id.clone()) }
+            }
+            if !known { return }
+            if now is .Some(_) { m.read(kind, id, new) } else { m.words.drop("$kind\t$id") }
+        }
+    }
+
+    fn stir(kind: str, id: str) { std.sync.Mutex.with(mind) { mut m => m.note(kind, id) } }
+
+    fn stirred() -> Vec<Stir> { std.sync.Mutex.with(mind) { mut m => m.seen = Set.new(); std.mem.take(mut m.stirs) } }
+
+    fn knows(name: str) -> bool { std.sync.Mutex.with(mind) { mut m => m.orders.any { h => h.name == name } } }
+
+    fn make(order: Order, rows: Vec<Rec>) {
+        std.sync.Mutex.with(mind) { mut m =>
+            let tree: std.BTreeMap<Vec<u8>, str> = std.BTreeMap.new<Vec<u8>, str>()
+            for r in rows { tree.insert(order.key(r.body, r.n), id_of(r.body)) }
+            let total = tree.len()
+            for h in m.orders { total += h.tree.len() }
+            while m.orders.len() > 0 && (total > NAMED || m.orders.len() >= ORDERS) {
+                let oldest: u64 = 0
+                for i in 0..m.orders.len() { if m.orders[i].used < m.orders[oldest].used { oldest = i } }
+                total -= m.orders[oldest].tree.len()
+                let _ = try m.orders.remove(oldest)
+            }
+            m.clock += 1
+            m.orders.push(Held { name: order.name(), order: order.clone(), tree: move tree, used: m.clock })
+        }
+    }
+
+    fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64) -> Picked {
+        std.sync.Mutex.with(mind) { mut m =>
+            m.clock += 1
+            let now = m.clock
+            let out = Picked { spots: [], count: 0 }
+            for i in 0..m.orders.len() {
+                if m.orders[i].name != name { continue }
+                m.orders[i].used = now
+                for start in starts {
+                    let skip = start.len()
+                    let n: u64 = 0
+                    m.orders[i].tree.for_each_range(std.Bound.Included(start.clone()), std.Bound.Excluded(next(start))) { key, id =>
+                        if n < limit { out.spots.push(Spot { key: key.slice(skip, key.len()), id: id.clone() }) }
+                        n += 1
+                    }
+                    out.count += n
+                }
+            }
+            if starts.len() > 1 { out.spots.sort_by({ (a: Spot, b: Spot) -> std.Ordering => std.bytes.cmp(a.key, b.key) }) }
+            out.spots.truncate(limit)
+            out
+        }
+    }
+
+    fn learned(kind: str) -> Option<str> { std.sync.Mutex.with(mind) { mut m => match m.learning.get_view(kind) { .Some(last) => if last.len() == 0 { .None } else { .Some(last.to_owned()) }, .None => .Some("") } } }
+
+    fn learn(kind: str, rows: Vec<Rec>, last: str) {
+        std.sync.Mutex.with(mind) { mut m =>
+            m.learning.insert(kind.clone(), last.clone())
+            for r in rows { m.read(kind, id_of(r.body), r.body) }
+        }
+    }
+
+    fn find(want: Vec<str>, under: str, limit: u64) -> Hits { std.sync.Mutex.with(mind) { mut m => m.words.find(want, under, limit, true) } }
+}
+
+priv fn id_of(v: std.json.Value) -> str { text(v, "id") ?? "" }
+
+priv fn Mind.note(mut m: Mind, kind: str, id: str) {
+    if m.seen.insert("$kind\t$id") { m.stirs.push(Stir { kind: kind.clone(), id: id.clone() }) }
+}
+
+/// The fields that `find` looks in, and `title` or `name` first.
+priv fn said(v: std.json.Value) -> (str, str) {
+    let title = text(v, "title") ?? text(v, "name") ?? ""
+    let other = ""
+    for f in ["name", "about", "words", "text"] { if text(v, f) is .Some(s) { other.push(" "); other.push(s) } }
+    (title, other)
+}
+
+priv fn Mind.read(mut m: Mind, kind: str, id: str, v: std.json.Value) {
+    let (title, other) = said(v)
+    if title.len() + other.len() > 0 { m.words.put("$kind\t$id", title, other) } else { m.words.drop("$kind\t$id") }
+}
+
+/// The first name after all that start with `start`.
+priv fn next(start: Vec<u8>) -> Vec<u8> {
+    let out = start.clone()
+    while out.len() > 0 {
+        let last = out.len() - 1
+        if out[last] < 255 { out[last] += 1; return out }
+        let _ = try out.pop()
+    }
+    // Nothing starts with nothing but the whole order.
+    [255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+}
+
+// Keys
+
+/// `v` so that comparing bytes compares values: what is missing, then false and true, numbers, words, the rest.
+priv fn push_value(v: Option<view std.json.Value>, most: u64, mut out: Vec<u8>) {
+    let .Some(x) = v else { out.push(1); return }
+    if x.is_null() { out.push(1); return }
+    if x.as_bool() is .Some(b) { out.push(2); out.push(if b { 1 } else { 0 }); return }
+    if x.as_f64() is .Some(f) {
+        out.push(3)
+        let raw = f.to_bits()
+        let bits = if raw >= 0x8000_0000_0000_0000 { ~raw } else { raw | 0x8000_0000_0000_0000 }
+        push_u64(bits, mut out)
+        return
+    }
+    let (tag, words): (u8, str) = match x.as_str() { .Some(s) => (4, s), .None => (5, x.to_owned().encode()) }
+    out.push(tag)
+    for i in 0..std.num.min<u64>(words.len(), most) { let b = words.byte(i); out.push(if b == 0 { 1 } else { b }) }
+    out.push(0)
+}
+
+priv fn push_u64(n: u64, mut out: Vec<u8>) { for i in 0..8 { out.push(((n >> (56 - i * 8)) & 255).to_u8()) } }
+
+/// How much of a long text counts when sorting by it.
+priv const SORTED: u64 = 300
+
+pub fn Order.name(o: Order) -> str { "${o.kind}\t${std.text.join(o.eq, "\t")}\t\t${o.sort}\t${if o.down { "-" } else { "" }}${if o.back { "<" } else { "" }}" }
+
+/// The place of a record among those with the same values.
+priv fn Order.rest(o: Order, v: std.json.Value, n: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if o.sort.len() > 0 {
+        push_value(v.get_view(o.sort), SORTED, mut out)
+        if o.down { for b in mut out { b = ~b } }
+    }
+    push_u64(n.to_u64(), mut out)
+    if o.back { for b in mut out { b = ~b } }
+    out
+}
+
+priv fn Order.key(o: Order, v: std.json.Value, n: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for f in o.eq { push_value(v.get_view(f), ALL, mut out) }
+    for b in o.rest(v, n) { out.push(b) }
+    out
+}
+
+/// The order `q` needs.
+priv fn Query.order(q: Query) -> Order {
+    let eq = [w.0.clone() for w in q.where]
+    eq.sort()
+    Order { kind: q.kind.clone(), eq, sort: q.sort.clone(), down: q.down, back: q.limit < 0 }
+}
+
+/// How the keys begin that `q` is about: one for each combination of values. `.None` when there are too many.
+priv fn Query.starts(q: Query) -> Option<Vec<Vec<u8>>> {
+    let out: Vec<Vec<u8>> = [[]]
+    for f in q.order().eq {
+        for w in q.where {
+            if w.0 != f { continue }
+            let more: Vec<Vec<u8>> = []
+            for start in out { for v in w.1 {
+                if more.len() >= COMBOS { return .None }
+                let one = start.clone()
+                push_value(.Some(v), ALL, mut one)
+                more.push(one)
+            } }
+            out = move more
+        }
+    }
+    .Some(out)
+}
+
+/// Whether two values are one to `where`. A missing one is as good as null.
+priv fn same(have: Option<view std.json.Value>, want: std.json.Value) -> bool {
+    match have {
+        .Some(x) => if x == want { true } else if x.as_f64() is .Some(a) && want.as_f64() is .Some(b) { a == b } else { false },
+        .None => want.is_null(),
+    }
+}
+
+/// Whether the words are all in `v`.
+pub fn holds(v: std.json.Value, want: Vec<str>) -> bool {
+    if want.len() == 0 { return true }
+    let (title, other) = said(v)
+    let flat = std.bytes.Bytes.new()
+    spread(title, 400, mut flat)
+    spread(other, 4000, mut flat)
+    let all = flat.to_str() ?? ""
+    want.all { w => all.contains(" $w") }
+}
+
+/// Where record `r` belongs in the answer to `q`, or `.None` when it does not.
+pub fn Query.place(q: Query, r: Rec) -> Option<Vec<u8>> {
+    for w in q.where { if !w.1.any({ v => same(r.body.get_view(w.0), v) }) { return .None } }
+    if !holds(r.body, q.find) { return .None }
+    .Some(q.order().rest(r.body, r.n))
+}
+
+/// The first `limit` places of the answer to `q`, whatever its own limit, and how many it has in all. With a negative
+/// limit in `q` they come last first. `.None` when it asks for too many values at once.
+pub fn ask(q: Query, limit: u64) -> Option<Picked> needs { Crypt } fails { Broken } {
+    if q.find.len() > 0 {
+        learn(q.kind)?
+        let spots: Vec<Spot> = []
+        for key in Index.find(q.find, "${q.kind}\t", ALL).keys {
+            let id = key[q.kind.len() + 1..key.len()].clone()
+            if rec(q.kind, id)? is .Some(r) && q.place(r) is .Some(place) { spots.push(Spot { key: place, id }) }
+        }
+        spots.sort_by({ (a: Spot, b: Spot) -> std.Ordering => std.bytes.cmp(a.key, b.key) })
+        let count = spots.len()
+        spots.truncate(limit)
+        return .Some(Picked { spots, count })
+    }
+    let .Some(starts) = q.starts() else { return .None }
+    let order = q.order()
+    let name = order.name()
+    if !Index.knows(name) { Index.make(order, rows(q.kind)?) }
+    .Some(Index.pick(name, starts, limit))
+}
+
+/// Takes in the words of `kind`, if that was not done yet.
+pub fn learn(kind: str) needs { Crypt } fails { Broken } { while learn_some(kind)? {} }
+
+/// Takes in the words of some more records of `kind`. `true` when there may be more.
+pub fn learn_some(kind: str) -> bool needs { Crypt } fails { Broken } {
+    let .Some(last) = Index.learned(kind) else { return false }
+    let more = some(kind, last, 2000)?
+    Index.learn(kind, more, if more.len() < 2000 { "" } else { id_of(more[more.len() - 1].body) })
+    more.len() == 2000
+}
