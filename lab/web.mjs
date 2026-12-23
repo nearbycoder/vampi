@@ -50,8 +50,8 @@ const PARTS = {
       await h.until(async () => (await h.told()).style === `styles/${id}`, `${title} to be worn`); await sleep(500)
       worn.push(await ground()); await shot(h, `style-${id}`); did(`style ${title}`)
       if (id !== 'swiss') continue
-      // Its fonts are kept too: without a server it starts as it was.
-      await kept(h, 'grotesk-400', 'grotesk-700'); await s.stop(); await h.again()
+      // Its fonts are kept too: without a server it starts as it was. The client keeps what changed a second and a half later.
+      await kept(h, 'grotesk-400', 'grotesk-700'); await sleep(2000); await s.stop(); await h.again()
       await h.until(async () => (await h.told()).style === 'styles/swiss' && (await fontsOf(page)).there.includes('grotesk-400'), 'the style in its own fonts'); same((await fontsOf(page)).lost, 0, 'fonts that are lost'); await shot(h, 'style-kept')
       await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('and in its own fonts without a server')
     }
