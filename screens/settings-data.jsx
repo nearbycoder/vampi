@@ -125,14 +125,14 @@ export function VersionRow({ version: v, of: m, open, onPress }) {
 }
 
 export function Copies({ copies, machine }) {
-  const settings = useRecords('settings'), now = settings.get('copies') ?? { every: 'day', keep: 7 }, [open, setOpen] = useState(''), failed = copies[0]?.why
+  const settings = useRecords('settings'), now = settings.get('copies') ?? { every: 'day', keep: 7 }, [open, setOpen] = useState(''), failed = copies[0]?.why, back = copies[0]?.back
   return (
     <SettingGroup title="Copies" about="A copy is everything in one file: pages, records, chats and stored keys. Keep it as private as the original." action={!screen.narrow && <Trusted do={{ copy: true }} size="sm" />}>
-      {failed && <Row w="fill" gap={10} pad={16} align="start"><Icon name="alert" size={17} color="bad" /><Col grow gap={2}><Text weight={500}>The last copy failed</Text><Text size="sm" color="muted">{failed}</Text></Col></Row>}
-      <SettingRow icon="repeat" title="By itself" under about={now.every === 'never' ? 'Only when you make one' : `The newest ${now.keep} stay`} end={<Choice size="sm" wide={screen.narrow} value={now.every} options={[{ value: 'day', label: 'Every day' }, { value: 'week', label: 'Every week' }, { value: 'never', label: 'Never' }]} onChange={every => settings.put('copies', { every })} />} />
+      {failed && <Row w="fill" gap={10} pad={16} align="start"><Icon name="alert" size={17} color="bad" /><Col grow gap={2}><Text weight={500}>{back ? 'Nothing was put back' : 'The last copy failed'}</Text><Text size="sm" color="muted">{failed}</Text></Col></Row>}
+      <SettingRow icon="repeat" title="By itself" under about={now.every === 'never' ? 'Only when you make one' : `At night. The newest ${now.keep} stay, and all you made`} end={<Choice size="sm" wide={screen.narrow} value={now.every} options={[{ value: 'day', label: 'Every day' }, { value: 'week', label: 'Every week' }, { value: 'never', label: 'Never' }]} onChange={every => settings.put('copies', { every })} />} />
       {screen.narrow && <Row w="fill" pad={16}><Trusted do={{ copy: true }} w="fill" /></Row>}
-      {copies.filter(c => !c.why).slice(0, 7).map(c => (
-        <SettingRow key={c.id} icon="archive" title={c.when} label={`Copy of ${c.when}`} about={c.auto ? 'Made by itself' : 'Made by you'} end={sizeWords(c.bytes)} open={open === c.id} onPress={() => setOpen(open === c.id ? '' : c.id)}>
+      {copies.filter(c => !c.why).slice(0, 40).map(c => (
+        <SettingRow key={c.id} icon="archive" title={c.when} label={`Copy of ${c.when}`} about={c.auto ? 'Made by itself' : c.before ? 'Made before a copy was put back' : 'Made by you'} end={sizeWords(c.bytes)} open={open === c.id} onPress={() => setOpen(open === c.id ? '' : c.id)}>
           <SettingLine>{c.path}</SettingLine>
           <Text size="sm" color="muted">{`Putting it back replaces everything on ${machine.name}. What there is now is copied first, so you can return to it.`}</Text>
           <SettingActs><Trusted do={{ restore: `copies/${c.id}` }} kind="danger" /></SettingActs>
@@ -197,5 +197,6 @@ export const states = {
   'versions open': { press: ['Versions of Home', 'Version 3'] }, 'a long history and a copy': { press: ['Versions of Board', 'Version 9', 'Copy of Yesterday at 03:00'] },
   'a limit': { press: ['One page'] }, 'only automations': { press: ['Automations'] }, 'nothing yet': { records: { changes: [], modules: [], versions: [], copies: [], machine: [{ id: 'here', name: 'Studio' }] } },
   'an undo was refused': { records: { changes: samples.changes.map((c, i) => i ? c : { ...c, trouble: 'Home was changed again since. Go back to an earlier version instead.' }) } },
+  'nothing was put back': { records: { copies: [{ id: 'c4', at_ms: NOW, when: 'Today at 09:40', back: true, why: 'The copy vampi-1766300580.db cannot be used: it is damaged' }, { id: 'c5', at_ms: NOW - 1, when: 'Today at 09:39', bytes: 74.7e6, before: true, path: '/home/ana/vampi/copies/vampi-c5-before.db' }, ...samples.copies] } },
   'a copy failed': { records: { copies: [{ id: 'c4', at_ms: NOW, when: 'Today at 09:40', why: 'No space left on Studio. The copy needs 75 MB.' }, ...samples.copies] } },
 }
