@@ -24,10 +24,10 @@ priv service Tray {
     fn know(more: Vec<str>)
 }
 
-priv layer Caster: ps.Host, Tray {
-    let m: std.sync.Mutex<Took> = std.sync.Mutex.new(Took {})
+/// `m` is a box of `std.hot` with [[Took]]: in a browser there are no threads, and so no mutex.
+priv layer Caster(m: u64): ps.Host, Tray {
     fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
-        let id = std.sync.Mutex.with(m) { mut t =>
+        let id = std.hot.with_box_mut<Took, u64>(m) { mut t =>
             let id = t.next
             t.next += 1
             t.made.push(Made { id, what: name.clone(), args: args.clone(), control: t.control.clone() })
@@ -38,8 +38,8 @@ priv layer Caster: ps.Host, Tray {
     fn decide(d: ps.Decision) -> ps.Verdict {
         // What is printed or returned goes to whoever started the program and decides nothing.
         let told = d.kind is .Result || (d.kind is .Builtin && (d.detail.clone() ?? "").starts_with("console"))
-        if told { std.sync.Mutex.with(m) { mut t => add_all(mut t.result, d.labels.items) }; return .Allow }
-        let lost = std.sync.Mutex.with(m) { mut t =>
+        if told { std.hot.with_box_mut<Took, ()>(m) { mut t => add_all(mut t.result, d.labels.items) }; return .Allow }
+        let lost = std.hot.with_box_mut<Took, bool>(m) { mut t =>
             add_all(mut t.control, d.labels.items)
             if t.ahead && d.labels.contains(AHEAD) { t.lost = true }
             t.lost
@@ -52,9 +52,9 @@ priv layer Caster: ps.Host, Tray {
     }
     fn module(name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("NoModules", "Programs have no modules, so `$name` is not there. Write what you need in the program itself.") } }
     fn fetch(_r: ps.FetchRequest) -> ps.FetchResponse { .Err { kind: "NoNetwork", message: "Programs have no network of their own. `await find('fetch')` looks for a tool that can." } }
-    fn start(next: u64, known: Vec<str>, ahead: bool) { std.sync.Mutex.with(m) { mut t => t = Took { next, control: known.clone(), ahead } } }
-    fn know(more: Vec<str>) { std.sync.Mutex.with(m) { mut t => add_all(mut t.control, more) } }
-    fn take() -> Took { std.sync.Mutex.with(m) { mut t => let fresh = Took { next: t.next, control: t.control.clone(), ahead: t.ahead, lost: t.lost }
+    fn start(next: u64, known: Vec<str>, ahead: bool) { std.hot.with_box_mut<Took, ()>(m) { mut t => t = Took { next, control: known.clone(), ahead } } }
+    fn know(more: Vec<str>) { std.hot.with_box_mut<Took, ()>(m) { mut t => add_all(mut t.control, more) } }
+    fn take() -> Took { std.hot.with_box_mut<Took, Took>(m) { mut t => let fresh = Took { next: t.next, control: t.control.clone(), ahead: t.ahead, lost: t.lost }
         std.mem.replace(mut t, move fresh)
      } }
 }

@@ -1,5 +1,5 @@
 // Tries the core that scripts/build-site.sh made: node apps/demo/try.mjs [dist/site/demo]
-// A page joins, watches records, presses, an agent looks something up, and an undo takes the press back.
+// A page joins, watches records, presses, an agent looks something up and runs a program, and an undo takes the press back.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { openCore } from '../../site/demo/core.js'
@@ -25,6 +25,7 @@ press({ add: 'board/cards', id: 'c1', fields: { title: 'Hello' } }, { open: 'boa
 const { body } = tell({ t: 'mcp', chat: '', agent: 'claude', body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'find', arguments: { find: 'board' } } } }); assert.match(body, /pages\/board/)
 tell({ t: 'act', do: [{ do: 'undo' }] }); assert.equal(rows.size, 0)
 press({ add: 'board/cards', id: 'c2', fields: { title: 'x' } })
+const ran = tell({ t: 'mcp', chat: '', agent: 'claude', body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'run', arguments: { code: "return (await vampi.records('board/cards')).map(c => c.title + '!')" } } } }); assert.match(ran.body, /x!/)
 const from = performance.now()
 for (let i = 0; i < 200; i++) press({ put: 'board/cards', id: 'c2', fields: { title: `x${i}` } })
 assert.equal(rows.get('c2').title, 'x199')
