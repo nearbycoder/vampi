@@ -33,6 +33,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -66,7 +67,7 @@ public final class PhoneTest extends Instrumentation {
                 if (at.isEmpty() || at.startsWith("#")) continue;
                 long from = SystemClock.uptimeMillis();
                 String said = step(at);
-                log.append("ok  ").append(at).append(said == null ? "" : "  " + said).append("  (").append(SystemClock.uptimeMillis() - from).append(" ms)\n");
+                log.append("ok  ").append(at.length() > 200 ? at.substring(0, 60) + "…" : at).append(said == null ? "" : "  " + said).append("  (").append(SystemClock.uptimeMillis() - from).append(" ms)\n");
             }
         } catch (Throwable e) {
             code = Activity.RESULT_CANCELED;
@@ -105,6 +106,15 @@ public final class PhoneTest extends Instrumentation {
             case "enter": input(c -> c.performEditorAction(EditorInfo.IME_ACTION_GO)); return null;
             case "holds": check(rest, () -> rest.equals(text())); return null;
             case "clip": runOnMainSync(() -> clips().setPrimaryClip(ClipData.newPlainText("", rest))); return null;
+            case "clip64": { String all = new String(Base64.getDecoder().decode(rest), StandardCharsets.UTF_8); runOnMainSync(() -> clips().setPrimaryClip(ClipData.newPlainText("", all))); return null; }
+            case "clear": runOnMainSync(() -> clips().clearPrimaryClip()); return null;
+            case "clipped": { // Exactly this is on the clipboard.
+                String all = new String(Base64.getDecoder().decode(rest), StandardCharsets.UTF_8);
+                AtomicReference<String> has = new AtomicReference<>("");
+                check("what was copied", () -> { runOnMainSync(() -> { ClipData c = clips().getPrimaryClip(); has.set(c == null ? "" : String.valueOf(c.getItemAt(0).getText())); }); return all.equals(has.get()); });
+                return all.length() + " letters";
+            }
+            case "types64": input(c -> c.commitText(new String(Base64.getDecoder().decode(rest), StandardCharsets.UTF_8), 1)); return null;
             case "keyboard": check("keyboard " + rest, () -> keyboard() == rest.equals("up")); return null;
             case "key": sendKeyDownUpSync(KeyEvent.keyCodeFromString("KEYCODE_" + rest.toUpperCase(Locale.ROOT))); return null;
             case "back": getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); SystemClock.sleep(400); return null;

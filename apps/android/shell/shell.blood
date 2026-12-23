@@ -14,7 +14,7 @@ pub const TELL_LINK: u32 = 3
 pub const TELL_BACK: u32 = 4
 /// The keyboard's own Enter.
 pub const TELL_ENTER: u32 = 5
-/// What the clipboard has, after `Host.paste`.
+/// What the clipboard has, after `Host.paste`, or what a person pastes with a menu or the keyboard. 0 when that is for the field.
 pub const TELL_PASTED: u32 = 6
 /// What was picked, after `Host.pick`.
 pub const TELL_PICKED: u32 = 7
@@ -40,6 +40,8 @@ pub const TELL_KEEP: u32 = 16
 pub const TELL_AWAY: u32 = 17
 /// A key of a keyboard that is plugged in came up again, by its name; with a blank text all did.
 pub const TELL_UP: u32 = 18
+/// After `Host.paste`: the system has something on the clipboard and does not say what.
+pub const TELL_UNREAD: u32 = 19
 
 /// The most points a node of the toolkit's scene needs at once; it grows when a page has more.
 const NODES: u64 = 2048
@@ -250,7 +252,7 @@ fn carry(mut s: Shell, now: f64) needs { Host } {
                 .Send { n, url, token, body } => send_off(s, Post { n, url: url.clone(), token: token.clone(), body: body.clone() })
                 .Copy { text } => Host.copy(text)
                 .Browse { url } => { if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") || url.starts_with("tel:") { Host.browse(url) } }
-                .Paste => { if now - s.acted < PASTE_MS { Host.paste() } }
+                .Paste => { if now - s.acted < PASTE_MS { Host.paste() } else { s.core.unread(now) } }
                 .Notify { title, text } => { if s.asleep_at > 0.0 { Host.notify(title, text) } }
                 .Address { .. } | .Focus { .. } => {}
             }
@@ -406,7 +408,13 @@ pub fn tell(handle: u64, what: u32, text: str, now: f64) -> u32 needs { Host, st
         TELL_LINK => { if s.core.awake() { follow(mut s, text, now) } else { s.link = text.clone() } }
         TELL_BACK => did = s.core.back(now)
         TELL_ENTER => { let _ = s.core.key("enter", false, false, false, true, now); s.acts(now) }
-        TELL_PASTED => { let _ = s.core.pasted(text, now) }
+        TELL_PASTED => {
+            let was = s.core.sheet.writing()
+            did = s.core.pasted(text, now)
+            // It is offered and not written: the keyboard would only cover what is asked.
+            if did && was is .Some(_) && s.core.sheet.writing() == was { s.core.sheet.end_edit() }
+        }
+        TELL_UNREAD => s.core.unread(now)
         TELL_PICKED => {
             if s.core.sheet.find(s.picking) is .Some(i) { let _ = s.core.typed(i.to_u32(), text, false, now) }
             s.picking = 0

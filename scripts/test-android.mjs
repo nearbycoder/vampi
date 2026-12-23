@@ -13,6 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { crc32, deflateSync } from 'node:zlib'
+import { copied } from '../lab/fill.mjs'
 import { serve } from '../lab/server.mjs'
 
 const [serial, ...names] = process.argv.slice(2)
@@ -60,11 +61,16 @@ for (const name of names.length ? names : all) {
   for (const back of ['wm size reset', 'wm density reset', 'settings put system font_scale 1.0', 'cmd connectivity airplane-mode disable']) adb('shell', ...back.split(' '))
   adb('shell', 'pm', 'clear', 'dev.vampi.app')
   adb('shell', 'pm', 'grant', 'dev.vampi.app', 'android.permission.POST_NOTIFICATIONS')
-  const s = await serve({ library: Number(process.env.VAMPI_LIBRARY ?? 0) })
+  const file = readFileSync(name.endsWith('.steps') ? name : join(app, 'test', `${name}.steps`), 'utf8')
+  // `# with 300 pages and 50000 records`: what there is from the start.
+  const [, pages = 0, records = 0] = /^# with (\d+) pages and (\d+) records/m.exec(file) ?? []
+  const s = await serve({ pages: Number(pages), records: Number(records) })
   try {
     const link = `vampi://pair?url=${encodeURIComponent(seen(s.url))}&code=${s.code}`
     const told = { link, url: seen(s.url), picture: seen(`http://127.0.0.1:${pictures.address().port}/large.png`), small }
-    const text = readFileSync(name.endsWith('.steps') ? name : join(app, 'test', `${name}.steps`), 'utf8').replace(/\{(link|url|picture|small)\}/g, (_, k) => told[k])
+    const text = file.replace(/\{(link|url|picture|small)\}/g, (_, k) => told[k])
+      // What the website copies for these files, as `clip64` and `clipped` take it.
+      .replace(/\{copied ([^}]+)\}/g, (_, files) => Buffer.from(copied(...files.split(' '))).toString('base64'))
     for (const part of text.split(/^---$/m)) {
       const steps = join(out, 'steps')
       writeFileSync(steps, part)

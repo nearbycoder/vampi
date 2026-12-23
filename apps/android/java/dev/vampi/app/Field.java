@@ -12,6 +12,8 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import java.util.Arrays;
@@ -58,6 +60,35 @@ final class Field extends EditText implements TextWatcher {
     boolean isOpen() { return open; }
 
     private boolean many() { return (kind & MANY) != 0; }
+
+    /** Whatever pastes, the core looks at it first: a page or a style is offered and not written into the field. */
+    @Override
+    public boolean onTextContextMenuItem(int id) {
+        if (open && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText)) {
+            String text = app.clipboard();
+            if (text != null && !text.isEmpty() && pasted(text)) return true;
+        }
+        return super.onTextContextMenuItem(id);
+    }
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo info) {
+        InputConnection typed = super.onCreateInputConnection(info);
+        return typed == null ? null : new InputConnectionWrapper(typed, false) {
+            // A keyboard offers what was copied and then types all of it.
+            @Override
+            public boolean commitText(CharSequence text, int at) {
+                return text.length() > 40 && text.toString().indexOf('\n') >= 0 && open && pasted(text.toString()) || super.commitText(text, at);
+            }
+        };
+    }
+
+    private boolean pasted(String text) {
+        clearComposingText();
+        boolean took = Host.tell(Host.TELL_PASTED, text) != 0;
+        app.screen.soon();
+        return took;
+    }
 
     void begin(byte[] utf8, int from, int to, int kind) {
         hideMenu();

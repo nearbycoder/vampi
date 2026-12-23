@@ -26,6 +26,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -272,13 +273,32 @@ public final class VampiActivity extends Activity {
         }
     }
 
-    void copy(String text) { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Vampi", text)); }
+    void copy(String text) {
+        try {
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Vampi", text));
+        } catch (RuntimeException e) { // The system takes about half a million letters at once.
+            Log.w(TAG, "not copied", e);
+            root.post(() -> Toast.makeText(this, R.string.not_copied, Toast.LENGTH_LONG).show());
+        }
+    }
+
+    /** What is on the clipboard, blank when it is empty, and none when the system does not say. Only when a person asked for it. */
+    String clipboard() {
+        try {
+            ClipboardManager board = getSystemService(ClipboardManager.class);
+            if (!board.hasPrimaryClip()) return "";
+            ClipData clip = board.getPrimaryClip();
+            return clip == null ? null : clip.getItemCount() == 0 ? "" : clip.getItemAt(0).coerceToText(this).toString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
 
     /** Answers once Blood is no longer in the middle of asking. */
     void paste() {
         root.post(() -> {
-            ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
-            if (clip != null && clip.getItemCount() > 0) Host.tell(Host.TELL_PASTED, clip.getItemAt(0).coerceToText(this).toString());
+            String text = clipboard();
+            if (text == null) Host.tell(Host.TELL_UNREAD, ""); else Host.tell(Host.TELL_PASTED, text);
         });
     }
 

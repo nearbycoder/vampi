@@ -129,7 +129,8 @@
 - (void)paste:(id)sender {
     (void)sender;
     NSString *words = UIPasteboard.generalPasteboard.string;
-    if (!words) return;
+    // A page or a style is offered by the core and not written into the field.
+    if (!words || vampiTell(TELL_PASTED, words)) { [screen soon]; return; }
     [self insertText:[self tidy:words]];
     [self report];
 }

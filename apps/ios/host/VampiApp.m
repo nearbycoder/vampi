@@ -125,8 +125,10 @@ void vampi_host_copy(const uint8_t *bytes, size_t len) {
 }
 void vampi_host_paste(void) {
     after(^{
-        NSString *words = UIPasteboard.generalPasteboard.string;
-        if (words) vampiTell(TELL_PASTED, words);
+        // Whether there is something is told without asking the person; what it is may need their yes.
+        BOOL some = UIPasteboard.generalPasteboard.hasStrings;
+        NSString *words = some ? UIPasteboard.generalPasteboard.string : @"";
+        vampiTell(words ? TELL_PASTED : TELL_UNREAD, words);
     });
 }
 void vampi_host_notify(const uint8_t *title, size_t n, const uint8_t *text, size_t len) {
