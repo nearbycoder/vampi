@@ -10,14 +10,14 @@ priv struct Reader {
     own: Map<str, bool>
     /// Keys of the objects in the file: what may be called as a method.
     keys: Map<str, bool>
+    /// What functions of the file take. Only who calls them knows what methods these have.
+    given: Map<str, bool>
     /// Parts of the kit, and parts of the file, with their properties.
     parts: Map<str, stage.Part>
     prims: Map<str, str>
     /// The words of names.blood: 1 for a name, 2 a hook, 4 a method, 8 an icon.
     words: Map<str, u32>
     colors: Map<str, bool>
-    /// What the objects of the modules it takes from give to call.
-    given: Map<str, bool>
     seen: Map<str, bool>
     out: Vec<stage.Problem>
 }
@@ -62,16 +62,8 @@ priv fn page_facts_of(a: AstArena, body_start: u32, body_len: u32) -> stage.Fact
             read_parts(a, id, mut f.parts)
         }
     }
-    let given: Map<str, bool> = Map.new<str, bool>()
     for i in 0u64..a.props.len() {
         let p: view ObjPropNode = a.props[i]
-        if p.kind == PROP_KIND_INIT && !p.computed && p.val_expr < a.exprs.len().to_u32() {
-            let v: u8 = a.exprs[p.val_expr].kind
-            if (v == EXPR_IDENT || v == EXPR_FUNC || v == EXPR_ARROW) && !given.contains(p.key_str) {
-                given.insert(p.key_str.clone(), true)
-                f.gives.push(p.key_str.clone())
-            }
-        }
         if p.key_str != "colors" || p.kind != PROP_KIND_INIT || p.val_expr >= a.exprs.len().to_u32() { continue }
         if a.exprs[p.val_expr].kind != EXPR_OBJECT { continue }
         for j in 0u32..a.exprs[p.val_expr].d { read_add(mut f.colors, a.props[a.exprs[p.val_expr].c + j].key_str) }
@@ -147,8 +139,8 @@ priv fn read_part(a: AstArena, name: str, first: u32, count: u32, mut out: Vec<s
 /// What is wrong in the page at `path`. `others` are the modules around it, by their paths.
 pub fn ps.page_read(path: str, src: str, others: Map<str, stage.Module>) -> Vec<stage.Problem> {
     let r: Reader = Reader {
-        path: path.clone(), src: src.clone(), own: Map.new<str, bool>(), keys: Map.new<str, bool>(), parts: Map.new<str, stage.Part>(),
-        prims: Map.new<str, str>(), words: Map.new<str, u32>(), colors: Map.new<str, bool>(), given: Map.new<str, bool>(), seen: Map.new<str, bool>(), out: [],
+        path: path.clone(), src: src.clone(), own: Map.new<str, bool>(), keys: Map.new<str, bool>(), given: Map.new<str, bool>(), parts: Map.new<str, stage.Part>(),
+        prims: Map.new<str, str>(), words: Map.new<str, u32>(), colors: Map.new<str, bool>(), seen: Map.new<str, bool>(), out: [],
     }
     let parsed: ParseResult = page_parse(src, 1_048_576u64)
     if !parsed.ok {
@@ -182,14 +174,10 @@ pub fn ps.page_read(path: str, src: str, others: Map<str, stage.Module>) -> Vec<
     for i in 0u64..a.exprs.len() { if a.exprs[i].kind == EXPR_FUNC && a.exprs[i].str_val.len() > 0u64 { r.own.insert(a.exprs[i].str_val.clone(), true) } }
     for i in 0u64..a.stmts.len() { if a.stmts[i].kind == STMT_FUNC || a.stmts[i].kind == STMT_CLASS { r.own.insert(a.stmts[i].str_val.clone(), true) } }
     for i in 0u64..a.props.len() { r.keys.insert(a.props[i].key_str.clone(), true) }
+    for i in 0u64..a.exprs.len() { if a.exprs[i].kind == EXPR_FUNC || a.exprs[i].kind == EXPR_ARROW { read_given(mut r, a, a.exprs[i].b, a.exprs[i].d) } }
+    for i in 0u64..a.stmts.len() { if a.stmts[i].kind == STMT_FUNC { read_given(mut r, a, a.stmts[i].a, a.stmts[i].b) } }
     for i in 0u64..a.import_specs.len() { r.own.insert(a.import_specs[i].local.clone(), true) }
     for p in mine.parts { r.parts.insert(p.name.clone(), read_copy(p)) }
-    // Every part of a style and of a screen gets `frame` of `screens/shell`, whether the file takes something from there or not.
-    let shell: bool = path.starts_with("styles/") || path.starts_with("screens/") || path.starts_with("parts/")
-    for at in others.keys_view() {
-        if !(shell && at == "screens/shell") && !mine.imports.contains(at) { continue }
-        if others.get_view(at) is .Some(m) { for g in m.told.gives { r.given.insert(g.clone(), true) } }
-    }
     read_imports(mut r, a, parsed.body_start, parsed.body_len, others)
 
     // Tags are looked up as tags, so their names are not looked up again as names.
@@ -230,6 +218,12 @@ pub fn ps.page_read(path: str, src: str, others: Map<str, stage.Module>) -> Vec<
 }
 
 priv fn read_copy(p: stage.Part) -> stage.Part { stage.Part { name: p.name.clone(), props: p.props.clone(), open: p.open } }
+
+priv fn read_given(mut r: Reader, a: AstArena, first: u32, count: u32) {
+    let taken: Vec<str> = []
+    for i in 0u32..count { low_names(a, a.id_pool[first + i], mut taken) }
+    for n in taken { r.given.insert(n.clone(), true) }
+}
 
 priv fn read_exports(f: stage.Facts, name: str) -> bool {
     for x in f.exports { if x == name { return true } }
@@ -311,8 +305,11 @@ priv fn read_call(mut r: Reader, a: AstArena, callee: u32) {
             return
         }
     }
-    if read_is(r, name, 4u32) || r.keys.contains(name) || r.own.contains(name) || r.given.contains(name) || read_event(name) { return }
-    read_say(mut r, e.pos, ".${name}() is not available", read_near_word(name, READ_METHODS))
+    if read_is(r, name, 4u32) || r.keys.contains(name) || r.own.contains(name) || read_event(name) { return }
+    let near: str = read_near_word(name, READ_METHODS)
+    // `frame.setOver()`: the running page tells whether it is there. Only a slip of the pen is told here: `list.fliter()`.
+    if a.exprs[e.a].kind == EXPR_IDENT && r.given.contains(a.exprs[e.a].str_val) && (name.len() < 5u64 || near.len() == 0u64 || read_far(read_low(name), read_low(near)) > 1u64) { return }
+    read_say(mut r, e.pos, ".${name}() is not available", near)
 }
 
 /// `onPress`, `onPick`: what a component was given to call.

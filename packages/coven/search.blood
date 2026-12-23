@@ -7,7 +7,6 @@ priv const FOUND_ROWS: u64 = 300
 /// Every chat whose title, or one message a person or agent wrote, holds all the words, with the words around the newest
 /// one as `match`.
 priv fn find_chats(want: Vec<str>) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    crypt.learn("messages")?
     let hits: Map<str, str> = Map.new()
     for key in crypt.Index.find(want, "messages\t", FOUND_ROWS).keys {
         let id = key[9..key.len()].clone()
@@ -61,6 +60,32 @@ priv fn hit(id: str, title: str, icon: str, kind: str, detail: str, page: str, p
     o.finish()
 }
 
+/// Whether the words of all that a search looks through are known. What is missing is read in from now on.
+priv fn all_learned(kind: str) -> bool needs { crypt.Crypt } fails { crypt.Broken } {
+    let kinds: Vec<str> = ["messages"]
+    if kind == "found" { for k in crypt.counts()? { if is_searched(k.0) { kinds.push(k.0.clone()) } } }
+    let all = true
+    for k in kinds { try { crypt.have(.Words { kind: k.clone() })? } catch { crypt.Growing { .. } => all = false, _ => ? } }
+    all
+}
+
+/// Goes on with what an answer waits for, a few milliseconds at a time, so that others get their turn in between. `true` while there is
+/// more to do. Call [[Room.settle]] when something is done.
+pub fn grow(mut fx: Vec<Effect>) -> (bool, bool) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    let done = crypt.grow()?
+    let left = crypt.Index.wants()
+    if done is .Some(g) {
+        // Who looks for words waits for those of several kinds.
+        if g is .Words { .. } { if !left.any({ w => w is .Words { .. } }) { go_on_after(WORDS, mut fx)? } } else { go_on_after(g.name(), mut fx)? }
+    }
+    (left.len() > 0, done is .Some(_))
+}
+
+/// The key of [[Later]] for words, whatever they are of.
+priv const WORDS: str = "words"
+
+priv fn later(key: str) -> Later { Later { key: if key.starts_with("words\t") { WORDS.clone() } else { key.clone() } } }
+
 /// The kind `found`: chats, records, settings and apps of the library that hold all of `want`.
 priv fn search(want: Vec<str>, limit: u64) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     if want.len() == 0 { return [] }
@@ -71,7 +96,6 @@ priv fn search(want: Vec<str>, limit: u64) -> Vec<std.json.Value> needs { crypt.
     let chats = find_chats(want)?
     chats.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering => int_at(b, "at_ms").cmp(int_at(a, "at_ms")) })
     for c in chats.slice(0, std.num.min(chats.len(), each)) { out.push(hit("chat/${veins.str_at(c, "id")}", veins.str_at(c, "title"), "chat", "Chat", veins.str_at(c, "match"), "chat", one("chat", veins.at(c, "id")))) }
-    for k in crypt.counts()? { if is_searched(k.0) { crypt.learn(k.0)? } }
     let n: u64 = 0
     let homes: Map<str, str> = Map.new()
     for key in crypt.Index.find(want, "", FOUND_ROWS).keys {

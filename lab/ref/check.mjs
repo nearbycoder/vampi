@@ -17,27 +17,28 @@ import { hardAll } from './hard.mjs'
 // --deep opens every dialog and menu, and what unfolds in the page, and looks at those as well.
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
-// `F` are all modules: what the objects of those it takes from give to call is fine, and every part of a style or a screen gets `frame` of `screens/shell`.
-const gave = new Map(), gives = (F, p) => { if (!gave.has(p)) { const out = []; try { walk(parse(F.get(p), p), n => { if (n.type === 'Property' && !n.computed && /^(Identifier|FunctionExpression|ArrowFunctionExpression)$/.test(n.value.type)) out.push(n.key.name ?? n.key.value) }) } catch {} gave.set(p, out) } return gave.get(p) }
-export const read = (src, id, kit, F) => {
-  const bad = [], at = n => `line ${n.loc.start.line}`, own = new Set(), used = [], tree = parse(src, id)
+// How many letters apart two words are, two that changed places counting once.
+const far = (a, b) => { const d = [[...Array(b.length + 1).keys()]]; for (let i = 1; i <= a.length; i++) { d[i] = [i]; for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1] ? d[i - 2][j - 2] + 1 : 99) } return d[a.length][b.length] }
+export const read = (src, id, kit) => {
+  const bad = [], at = n => `line ${n.loc.start.line}`, own = new Set(), given = new Set(), used = [], tree = parse(src, id)
   const take = p => { if (!p) return; if (p.type === 'Identifier') own.add(p.name); else if (p.type === 'ObjectPattern') p.properties.forEach(q => take(q.value ?? q.argument)); else if (p.type === 'ArrayPattern') p.elements.forEach(take); else if (p.type === 'AssignmentPattern') take(p.left); else if (p.type === 'RestElement') take(p.argument) }
   walk(tree, (n, up) => {
     if (!SYNTAX.has(n.type)) bad.push(`${at(n)}: ${n.type} is not part of the page language`)
     if (n.async) bad.push(`${at(n)}: there is no async code in a page`)
     if (n.type === 'VariableDeclarator') take(n.id)
-    if (/Function/.test(n.type)) { take(n.id); n.params.forEach(take) }
+    if (/Function/.test(n.type)) { take(n.id); const had = [...own]; own.clear(); n.params.forEach(take); for (const x of own) given.add(x); for (const x of had) own.add(x) }
     if (n.type === 'CatchClause') take(n.param)
     if (n.type === 'ImportDeclaration') n.specifiers.forEach(s => own.add(s.local.name))
     if (n.type === 'Identifier' && !(up?.type === 'ImportSpecifier') && !(up?.type === 'MemberExpression' && up.property === n && !up.computed) && !(up?.type === 'Property' && up.key === n && !up.computed && !up.shorthand)) used.push(n)
-    if (n.type === 'MemberExpression' && !n.computed && up?.type === 'CallExpression' && up.callee === n && !METHODS.has(n.property.name) && !['app', 'props'].includes(n.object.name) && !/^on[A-Z]/.test(n.property.name)) used.push({ loc: n.loc, call: n.property.name })
+    if (n.type === 'MemberExpression' && !n.computed && up?.type === 'CallExpression' && up.callee === n && !METHODS.has(n.property.name) && !['app', 'props'].includes(n.object.name) && !/^on[A-Z]/.test(n.property.name)) used.push({ loc: n.loc, call: n.property.name, of: n.object.type === 'Identifier' ? n.object.name : '' })
     if (n.type === 'JSXOpeningElement') { const t = n.name.name; if (t) used.push({ loc: n.loc, tag: t })
       const known = PRIMS.get(t); if (known && !own.has(t)) for (const a of n.attributes) if (a.name && !known.has(a.name.name) && a.name.name !== 'key') bad.push(`${at(n)}: <${t}> has no property "${a.name.name}"`)
       if (t === 'Icon' || true) for (const a of n.attributes) if ((a.name?.name === 'icon' || (t === 'Icon' && a.name?.name === 'name')) && a.value?.type === 'Literal' && !ICON.has(a.value.value)) bad.push(`${at(n)}: there is no icon "${a.value.value}"`) }
   })
-  const props = new Set(F ? [...(/^(styles|screens|parts)\//.test(id) ? ['screens/shell'] : []), ...tree.body.filter(n => n.type === 'ImportDeclaration').map(n => n.source.value)].filter(p => F.has(p)).flatMap(p => gives(F, p)) : []); walk(tree, n => { if (n.type === 'Property' && !n.computed) props.add(n.key.name ?? n.key.value) })
+  const props = new Set(); walk(tree, n => { if (n.type === 'Property' && !n.computed) props.add(n.key.name ?? n.key.value) })
   for (const u of used) if (u.tag) { if (!own.has(u.tag) && !kit.has(u.tag) && !PRIMS.has(u.tag) && !SHAPES.has(u.tag) && !NAMES.has(u.tag)) bad.push(`${at(u)}: there is no <${u.tag}>`) }
-    else if (u.call) { if (!props.has(u.call) && !own.has(u.call)) bad.push(`${at(u)}: .${u.call}() is not available`) }
+    // `frame.setOver()`: the running page tells whether it is there. Only a slip of the pen is told here: `list.fliter()`.
+    else if (u.call) { if (!props.has(u.call) && !own.has(u.call) && (!given.has(u.of) || u.call.length >= 5 && [...METHODS].some(m => far(u.call.toLowerCase(), m.toLowerCase()) <= 1))) bad.push(`${at(u)}: .${u.call}() is not available`) }
     else if (!own.has(u.name) && !NAMES.has(u.name) && !HOOKS.has(u.name) && !kit.has(u.name) && !PRIMS.has(u.name) && !SHAPES.has(u.name)) bad.push(`${at(u)}: "${u.name}" is not defined`)
   return [...new Set(bad)]
 }
@@ -151,7 +152,7 @@ if (process.argv[1] === import.meta.filename) {
     const bad = []; results.set(id, bad)
     try {
       if (!F.has(id)) { bad.push('no such page'); return }
-      bad.push(...read(F.get(id), id, kit, F))
+      bad.push(...read(F.get(id), id, kit))
       await Promise.all([['wide', 1200, 800], ['narrow', 390, 844]].filter(([n]) => !size || n === size).map(async ([name, width, height]) => {
         const make = params => { const e = open({ files: F, page: id, style, text, screen: { width, height }, app: params && { params } }); e.shell = shell; e.draw(); return e }
         const e = make(), page = e.meta; if (name === 'wide') for (const k of ['title', 'icon', 'about']) if (!page[k]) bad.push(`page.${k} is missing`)

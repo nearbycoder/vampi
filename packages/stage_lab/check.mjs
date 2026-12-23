@@ -13,7 +13,7 @@ console.log(`${F.size} modules in ${Math.round(performance.now() - start)} ms`)
 let pages = 0, off = 0, ms = 0
 for (const [p, s] of [...F].filter((_, i) => i % part[1] === part[0] - 1)) {
   pages++
-  let theirs = []; try { theirs = read(s, p, kit, F) } catch (e) { theirs = [e.message] }
+  let theirs = []; try { theirs = read(s, p, kit) } catch (e) { theirs = [e.message] }
   const t = performance.now(), own = l.do(21, p, s).split('\n').filter(Boolean); ms += performance.now() - t
   const lines = x => [...new Set(x.map(t => t.match(/(?:line |:)(\d+):/)?.[1]))].sort().join()
   if (lines(theirs) !== lines(own)) { off++; if (off < 40) console.log(`${p}\n   lab ${theirs.slice(0, 3).join(' | ') || '-'}\n   own ${own.slice(0, 3).join(' | ') || '-'}`) }

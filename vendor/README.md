@@ -71,5 +71,7 @@ Changes:
   - * `src/vm.blood`: a field after a spread or a computed name (`{ ...a, x }`, `{ [k]: 1, x }`) was added a second time when the object had as many
     fields as the last time and `x` was one of them (`OP_DEFINE_FIELD`).
   - * `src/vm/iter.blood`, `src/vm/ops.blood`: `for in` and the keys of an object no longer look through all keys for each one.
+  - `src/page/fast.blood`, `src/page/page.blood`, `src/vm.blood`: `Page.set_within(ms, clock)` ends a call by the time that really passes, where the host keeps a clock.
+  - `src/page/read.blood`: `Reader.given`, what functions take. A method that is not known is no mistake there, unless it is a slip of the pen.
   - Pages have only the names of `docs/PAGES.md`, and nothing the language brings can be changed (`page_close`, `page_shut` in `src/page/`).
     `read.blood` and `check.blood` find names that do not exist without running a page; `names.blood` is made by `packages/stage_lab/names.mjs`.

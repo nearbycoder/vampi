@@ -8,10 +8,12 @@ priv fn night() -> (str, str) {
 
 priv const BUTTON: str = "export function Button({ children, onPress, kind }) { return <Row bg={kind ? 'accent' : 'raised'} onPress={onPress}><Text>{children}</Text></Row> }"
 
+priv fn bit(path: str, source: str) -> Piece { Piece { path: path.clone(), hash: hash_of(source), source: source.clone() } }
+
 priv fn faults_of(path: str, source: str, more: Vec<(str, str)>) -> Tried needs { Engine } {
-    let around: Vec<(str, str)> = [night(), ("kit/controls", BUTTON)]
-    for m in more { around.push(m.clone()) }
-    Engine.check(path, source, around)
+    let around: Vec<Piece> = [bit("styles/night", night().1), bit("kit/controls", BUTTON)]
+    for m in more { around.push(bit(m.0, m.1)) }
+    try { Engine.check(Trial { path: path.clone(), source: source.clone(), modules: around })? } catch { Later { .. } => Tried {} }
 }
 
 test "a page is run, and says what it is" {
@@ -41,6 +43,26 @@ test "a page that never ends holds nobody up" {
     }
 }
 
+test "slow patterns are stopped by the clock" {
+    provide { std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let clock = clock()
+        let done = std.sync.Atomic.new(false)
+        let from = std.sys.Clock.now()
+        scope {
+            let hand = fork { while !done.load(.Relaxed) { wind(clock); std.sys.Clock.sleep(std.time.millis(20)) } }
+            defer { std.tasks.Task.join_ok(move hand) }
+            defer { done.store(true, .Relaxed) }
+            let c = Compiled.new(clock)
+            for code in ["for (;;) { try { /^(a+)+$/.test('a'.repeat(60) + 'b') } catch (e) {} }", "for (;;) ('a'.repeat(20) + 'b').split(/(a+)+$/)", "for (;;) 'aaaaaaaaaaaaaaaaaaab'.replace(/^(a+)+$/g, '')"] {
+                let t = c.try_out(Trial { path: "pages/a", source: "export const page = { title: 'A', icon: 'star', about: 'b' }\nexport default function P() { $code }", modules: [bit("styles/night", night().1)] })
+                if t.faults.len() != 1 || !t.faults[0].why.contains("too long") { assert "$code ${told(t.faults)}" == "" }
+            }
+        }
+        // Each is given three seconds at the most. The rest is for a busy machine.
+        assert std.sys.Clock.now() - from < 20_000_000_000
+    }
+}
+
 test "styles and parts are tried too" {
     provide { std.sys.Clock.Live, coven.Staged } {
         let fine = faults_of("styles/noir", "export const style = { title: 'Noir', dark: true, colors: { bg: '#000000', accent: '#ff0000' } }", [])
@@ -48,7 +70,164 @@ test "styles and parts are tried too" {
         assert faults_of("styles/noir", "export const style = { title: 'Noir', colors: { bg: 'balck' } }", []).faults.len() > 0
         assert told(faults_of("parts/price", "export function Price({ of }) { return <Text>{'€' + of}</Text> }", []).faults) == ""
         assert faults_of("parts/price", "const table = null\nexport const first = table[0]", []).faults[0].line == 2
-        assert Engine.imports("import { a } from 'parts/a'\nimport {\n  b,\n} from \"parts/b\"") == ["parts/a", "parts/b"]
+        assert faults_of("parts/price", "import { b } from 'parts/b'\nexport const a = b", [("parts/b", "export const b = 1")]).imports == ["parts/b"]
+    }
+}
+
+test "what a source names in quotes is brought along, whatever its shape" {
+    assert paths_in("import { a } from 'parts/a'; import {\n  b,\n} from \"parts/b\"\nopen(`apps/timer`); 'it''s kit/one'; './cards'; 'Parts/x'; 'other/x'; 'parts/a'; 'a/b/c'; 'parts/") == ["parts/a", "parts/b", "apps/timer"]
+}
+
+priv const HEAD: str = "export const page = { title: 'A', icon: 'star', about: 'b' }\n"
+
+/// A pack that runs for real.
+priv fn real_pack(more: Vec<(str, str)>) -> str {
+    let all: Vec<(str, str, str)> = [("styles/night", night().1, "{}"), ("kit/controls", BUTTON, r#"{"parts":["Button"]}"#)]
+    for id in ["home", "library", "settings", "chat"] { all.push(("screens/$id", "${HEAD}export default () => <Row pad={4} bg=\"raised\"><Button>Go to $id</Button></Row>", "{}")) }
+    for m in more { all.push((m.0.clone(), m.1.clone(), "{}")) }
+    let (index, body) = ("", "")
+    for m in all { index.push("${m.0}\t${hash_of(m.1)}\t${body.len()}\t${m.1.len()}\t\t\t${m.2}\n"); body.push(m.1) }
+    "vampi-pack 1 real ${index.len()}\n$index$body"
+}
+
+test "a part is tried with the pages that use it, and a style with the screens" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Staged } {
+        assert tool("write", "{\"path\":\"parts/price\",\"source\":${text("export function Price({ of }) { return <Text>{'€' + of.toFixed(2)}</Text> }").encode()}}")?.contains("live")
+        assert tool("write", "{\"path\":\"pages/shop\",\"source\":${text("import { Price } from 'parts/price'\n${HEAD}export default () => <Col><Price of={3} /><Button>Buy</Button></Col>").encode()}}")?.contains("live")
+        // It runs by itself, and only the page shows what is wrong.
+        let bad = tool("edit", r#"{"path":"parts/price","edits":[{"old":"of.toFixed(2)","new":"of.amount.toFixed(2)"}]}"#)?
+        assert bad.starts_with("refused: nothing was changed") && bad.contains("`pages/shop` uses this and would break") && bad.contains("line 1")
+        assert tool("edit", r#"{"path":"parts/price","edits":[{"old":"€","new":"$$"}]}"#)?.contains("live")
+        // What was broken already is not this change's fault.
+        crypt.keep_source("feedfeedfeedfeed", "import { Price } from 'parts/price'\n${HEAD}export default () => <Col><Price of={3} /><Nothing /></Col>")?
+        crypt.patch("pages", "shop", std.json.Value.parse(r#"{"hash":"feedfeedfeedfeed"}"#) ?? .Null, by("you"))?
+        assert tool("edit", r#"{"path":"parts/price","edits":[{"old":"$$","new":"£"}]}"#)?.contains("live")
+        // The whole kit is there for everyone.
+        let kit = tool("write", "{\"path\":\"kit/controls\",\"source\":${text("export function Button({ children }) { return <Row><Text>{children.no.where}</Text></Row> }").encode()}}")?
+        assert kit.contains("`screens/home` uses this and would break")
+        let style = tool("write", "{\"path\":\"styles/noir\",\"source\":${text("export const style = { title: 'Noir', dark: true, colors: { bg: '#000000', text: '#ffffff', accent: '#ff0000', muted: '#999999', line: '#333333', raised: '#222222' }, sizes: { md: 14 }, radius: { control: 6 }, control: { h: 34, pad: 12 }, weights: {} }\nexport function Button({ children }) { return <Row><Text>{String(children).startsWith('Go') ? children.no.where : children}</Text></Row> }").encode()}}")?
+        assert style.contains("`screens/home` uses this and would break")
+    }
+}
+
+// --- Elsewhere ---
+
+/// Does what was handed out, as the threads of a server would, and gives what is left for the host.
+priv fn work_off(mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, Outbox, std.sys.Clock } fails { crypt.Broken } {
+    let c = Compiled.new()
+    fx = cast_all(fx)?
+    loop {
+        let some = Outbox.labors()
+        if some.len() == 0 { return }
+        for l in some { on_labored(labor(l.clone(), mut c), mut fx)?; fx = cast_all(fx)? }
+    }
+}
+
+test "a page is tried elsewhere, and what waited is done as things are then" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Aside } {
+        let fx: Vec<Effect> = []
+        let source = "${HEAD}export default () => <Button>Hello</Button>"
+        let r = rpc_call(1, "write", "{\"path\":\"pages/a\",\"source\":${text(source).encode()}}", mut fx)?
+        assert r.held.len() > 0 && r.token == "7" && !crypt.has("pages", "a")?
+        work_off(mut fx)?
+        assert heard(fx).contains("version 1") && crypt.has("pages", "a")? && call_ids()?.len() == 0
+        // The same again is known.
+        assert rpc_call(2, "check", "{\"path\":\"pages/b\",\"source\":${text(source).encode()}}", mut fx)?.held.len() > 0
+        fx = []
+        work_off(mut fx)?
+        assert rpc_call(3, "check", "{\"path\":\"pages/b\",\"source\":${text(source).encode()}}", mut fx)?.body.contains("Nothing is wrong")
+
+        // The kit changes while an edit is tried: it is tried again with the new one, and refused.
+        fx = []
+        let e = rpc_call(4, "edit", r#"{"path":"pages/a","edits":[{"old":"Hello","new":"Hi"}]}"#, mut fx)?
+        assert e.held.len() > 0
+        let _ = put_live("kit/controls", hash_of("export const Other = () => null"), empty(), "export const Other = () => null", by("you"), "")?
+        crypt.keep_source(hash_of("export const Other = () => null"), "export const Other = () => null")?
+        work_off(mut fx)?
+        assert heard(fx).contains("nothing was changed") && heard(fx).contains("There is no <Button>") && call_ids()?.len() == 0
+
+        // An agent that gave up is not surprised later.
+        fx = []
+        let gone = rpc_call(5, "write", "{\"path\":\"pages/c\",\"source\":${text("${HEAD}export default () => <Text>c</Text>").encode()}}", mut fx)?
+        on_hung_up(gone.held)?
+        work_off(mut fx)?
+        assert fx.len() == 0 && !crypt.has("pages", "c")?
+
+        // A page may do no more than its limits, wherever it is tried.
+        fx = []
+        let _ = rpc_call(6, "write", "{\"path\":\"pages/d\",\"source\":${text("${HEAD}export default () => { while (true) {} }").encode()}}", mut fx)?
+        work_off(mut fx)?
+        assert heard(fx).contains("takes too long")
+    }
+}
+
+test "programs compute elsewhere, and nothing that happens meanwhile is lost" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Aside } {
+        wait(5000)
+        two_services()?
+        crypt.pour("notes", "a", .Some(json(r#"{"title":"One"}"#)))?
+        let fx: Vec<Effect> = []
+        let r = rpc_call(1, "run", one("code", text("const [n, l, m] = await Promise.all([vampi.records('notes'), linear.list_issues({ team: 'ENG' }), linear.list_issues({ team: 'OPS' })]); return [n.length, l.issues.length, m.issues.length].join()")).encode(), mut fx)?
+        assert r.held.len() > 0 && crypt.meta("spell:${r.held}")? is .None
+        work_off(mut fx)?
+        let calls = [(call.clone(), args.encode()) for e in fx if e is .Bond { errand } && errand is .Call { call, args, .. }]
+        assert calls.len() == 2 && crypt.meta("spell-held:${r.held}")? is .Some(_)
+        // Both answers come before the thread has done anything with the first.
+        fx = []
+        for c in calls { answered(c.0, ANSWER, mut fx)? }
+        fx = cast_all(fx)?
+        assert Outbox.labors().len() == 1
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Aside } {
+        wait(5000)
+        two_services()?
+        let fx: Vec<Effect> = []
+        let _ = rpc_call(1, "run", one("code", text("const [l, m] = await Promise.all([linear.list_issues({ team: 'ENG' }), linear.list_issues({ team: 'OPS' })]); return 'both ' + l.issues.length + m.issues.length")).encode(), mut fx)?
+        work_off(mut fx)?
+        let calls = [call.clone() for e in fx if e is .Bond { errand } && errand is .Call { call, .. }]
+        fx = []
+        for c in calls { answered(c, ANSWER, mut fx)? }
+        work_off(mut fx)?
+        assert heard(fx).contains("both 22") && call_ids()?.len() == 0
+
+        // A stop does not wait for the program.
+        fx = []
+        let long = rpc_call(2, "run", one("code", text("while (true) {}")).encode(), mut fx)?
+        cast(.Stop { run: long.held.clone(), why: "You stopped it." }, mut fx)?
+        assert heard(fx).contains("You stopped it") && is_over(crypt.get("spells", long.held)? ?? empty())
+        fx = []
+        work_off(mut fx)?
+        assert fx.len() == 0 && crypt.meta("spell:${long.held}")? is .None
+    }
+}
+
+test "a program that writes a page waits for its trial" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Aside } {
+        let fx: Vec<Effect> = []
+        let code = "const a = await vampi.write({ path: 'pages/a', source: ${text("${HEAD}export default () => <Button>A</Button>").encode()} }); const b = await vampi.check({ path: 'pages/b', source: ${text("${HEAD}export default () => <Buton>A</Buton>").encode()} }); return a + ' ' + b"
+        let r = rpc_call(1, "run", one("code", text(code)).encode(), mut fx)?
+        assert r.held.len() > 0
+        work_off(mut fx)?
+        assert heard(fx).contains("version 1") && heard(fx).contains("Use <Button>") && crypt.has("pages", "a")?
+        assert call_ids()?.len() == 0 && crypt.meta("spell-held:${r.held}")? is .None
+    }
+}
+
+test "a draft that has to be tried once more goes live a little later" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Aside } {
+        crypt.set_meta("draft:pages", "yes")?
+        let fx: Vec<Effect> = []
+        let _ = rpc_call(1, "write", "{\"path\":\"pages/a\",\"source\":${text("${HEAD}export default () => <Button>A</Button>").encode()}}", mut fx)?
+        work_off(mut fx)?
+        assert heard(fx).contains("draft") && !crypt.has("pages", "a")?
+        let part = "export const unused = 1"
+        crypt.keep_source(hash_of(part), part)?
+        let _ = put_live("kit/more", hash_of(part), empty(), part, by("you"), "")?
+        fx = []
+        press(r#"{"publish":"pages/a"}"#, "{}", mut fx)?
+        assert !crypt.has("pages", "a")?
+        work_off(mut fx)?
+        assert crypt.has("pages", "a")? && fx.len() == 0
     }
 }
 
@@ -56,7 +235,6 @@ test "a style with a frame of its own may do what the frame can" {
     provide { std.sys.Clock.Live, coven.Staged } {
         let shell = ("screens/shell", "export function useFrame() { const [over, setOver] = useState(''); return { over, setOver, fold: slim => slim } }\nexport default function Shell() { return <Outlet w=\"fill\" h=\"fill\" /> }")
         let style = "export const style = { title: 'Own', colors: { bg: '#000000', text: '#ffffff', accent: '#ff0000' } }\nexport function Sidebar({ frame }) { return <Col><Text onPress={() => frame.setOver('search')}>Search</Text><Text onPress={() => frame.fold(true)}>Fold</Text></Col> }"
-        assert told(faults_of("styles/own", style, [shell.clone()]).faults) == ""
-        assert told(faults_of("styles/own", style.replace("setOver", "setOvr"), [shell]).faults).contains(".setOvr() is not available")
+        assert told(faults_of("styles/own", style, [shell]).faults) == ""
     }
 }

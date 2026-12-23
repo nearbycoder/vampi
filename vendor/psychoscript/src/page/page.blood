@@ -41,6 +41,8 @@ pub struct ps.Page {
     priv blank: stage.Node
     /// Steps of all calls so far.
     priv spent: u64 = 0u64
+    /// How long one call may take, when there is a clock.
+    priv within_ms: u64 = 0u64
 }
 
 /// A module, compiled. It belongs to no world: compile it once and put it in every world that needs it.
@@ -280,6 +282,7 @@ priv fn page_invoke(mut p: ps.Page, f: Slot, this: Slot, args: Vec<Slot>) -> Res
     page_work(mut p.vm)
     p.vm.steps = 0u64
     p.vm.last_limit_steps = 0u64
+    if p.vm.page.clock != 0u64 { p.vm.page.until_ms = page_real_ms(mut p.vm) + p.within_ms }
     let out: Option<Slot> = vm_call(mut p.vm, f, this, args)
     p.spent += p.vm.steps
     if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
@@ -564,6 +567,23 @@ pub fn ps.Page.set_zone(mut p: ps.Page, steps: Vec<stage.ZoneStep>) { p.vm.page.
 
 /// The place whose way of writing numbers and dates a page gets when it names none: `de-DE`.
 pub fn ps.Page.set_locale(mut p: ps.Page, tag: str) { p.vm.page.locale = tag.clone() }
+
+/// How many milliseconds one call may take, whatever it does. `clock` is a shared box of `std.hot` with a `u64`: the time that really
+/// passes in milliseconds, which someone else keeps going. A page never sees it. Without it a page is stopped by its steps alone,
+/// which are the same everywhere.
+pub fn ps.Page.set_within(mut p: ps.Page, ms: u64, clock: u64) {
+    p.within_ms = ms
+    p.vm.page.clock = clock
+}
+
+/// What such a box says.
+pub fn ps.clock_ms(clock: u64) -> Option<u64> { std.hot.try_with_box<u64, u64>(clock) { v => v } }
+
+priv fn page_real_ms(mut vm: Vm) -> u64 {
+    // Whoever sets it may have it in hand.
+    if ps.clock_ms(vm.page.clock) is .Some(v) { vm.page.clock_seen = v }
+    vm.page.clock_seen
+}
 
 /// The number of steps one call may take.
 pub fn ps.Page.set_steps(mut p: ps.Page, most: u64) { p.vm.limits.max_steps = most }

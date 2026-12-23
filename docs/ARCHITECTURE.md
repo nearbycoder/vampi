@@ -51,13 +51,16 @@ Everything on screen is a module: `kit/*` (parts), `styles/*`, `screens/*`, `pag
 - **What was changed here** is a record of the kind `kit`, `styles`, `screens`, `parts` or `pages`, and a source by its hash. So every version stays, undo works on
   modules as on records, and equal sources are kept once.
 - **Keeping an app** makes a record `pages/<id>` that names the app. It has no source of its own until it is changed.
-- **A change is checked before it is saved.** A source that does not parse, or names what is not there, is refused with the line, the reason and what would be right. The
+- **A change is tried before it is saved.** The server runs it as a client would, with the modules it would really have and the style in force: at two sizes, pressing and typing into everything once. What does not
+  parse, names what is not there, fails or takes too long is refused with the line, the reason and what would be right, so that an agent can repair it at once. A changed part or part of the kit is
+  also tried with up to 6 pages that use it, those opened last first, and a style with home, library, settings and chat; only what went well before counts against the change. The
   screen never shows a broken version. When a page still fails on a device, the client keeps the last that ran and says so (`failed`), and the agent that wrote it is told.
 - **Drafts.** A person can choose in Settings that agents' changes to pages, screens or styles wait. They are then seen as a preview at `pages/ID@draft` and go live
   with a press.
 
-`packages/coven/engine.blood` is the only place that knows how a source is read and tried out. For now it looks at brackets, imports and exports
-without running anything (`Glance`). `stage.check`, which runs a page at two sizes and tries every button, takes its place there.
+`packages/coven/engine.blood` is the only place that knows how a source is tried and a program computed. `coven.Aside` hands both to other threads and is what the server uses, `coven.StagedIn` does it at once, for the
+demo in a browser, and `Glance` only looks at brackets, imports and exports, for tests of other things. Compiled modules are kept by their hash. A trial takes 0.1 seconds for a page in the middle of the
+library and about one for the heaviest; `apps/check-probe` measures it. No draw or press may take more than 3 seconds and one screen no more than 4, and after 6 no further page is begun.
 
 ## Records
 
@@ -65,7 +68,13 @@ without running anything (`Glance`). `stage.check`, which runs a page at two siz
 undone alone while nothing later touched the same field. Kinds that Vampi writes all the time (messages, chats, what a feed brings) stay out of it.
 
 **Queries** go through orders kept in memory: which records of a kind have some values, sorted by a field. One is made the first time a query needs it and follows every change
-after that, so a query costs what it gives back and not what there is. Words are found through an index that is learnt in the quiet after start.
+after that, so a query costs what it gives back and not what there is. An order of a large kind, and the index of words, grow in slices of a few milliseconds while others are served. A query that needs
+a new order waits for it; a search answers from what was read so far and says so (`partial`) until it is whole.
+
+**The disk.** The thread that answers everybody never waits for a disk, which can take seconds on a busy machine. `packages/crypt/behind.blood` reads from a snapshot, keeps what is newer in
+memory, and hands every change to a thread that stores it. A change counts once it was handed over, and is in the log of the database as a rule within a millisecond, from where it survives the end of the process. Another
+thread has the disk take the log all the time. So **a server that is killed can lose the last moment**, namely when it was just folding the log into the database, which waits for the disk (in a test on a busy disk 3 of 30
+kills lost something, up to 33 changes of the 100 just made), and a machine that loses power what the disk had not taken yet. An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.
 
 **Watchers.** `packages/coven/live.blood` holds each query that some client watches, once, however many watch it. A change reaches those whose kind changed, each works out what is
 different for it from the record that changed, and `packages/coven/seat.blood` sends each client the news since it was last told. A slow line gets less at a time and skips states.
@@ -107,12 +116,31 @@ source of the page in view and of what it imports, unless the agent has it alrea
 - **A tool that changes something asks**, unless the person said otherwise for that tool. Calls that are ready together are one question, with all they would send.
 - **Every value knows which services it came from**, through any computation and also when an `if` depended on it. A call that would send what one service said to another, or to the web, asks and says
   so. "Always" covers that tool and those sources, and the kind `flows` lists what may pass, to be taken back.
-- **Saving in Vampi does not wash that off.** A record written by a program or a feed keeps the services its content came from in the hidden field `_from`, and a program that reads it gets them back. The same goes for modules.
-  Services an agent has read from in a chat count for everything it does there afterwards, since it may repeat what it saw.
+- **Saving in Vampi does not wash that off**, see [Where data came from](#where-data-came-from).
 - **A run outlives a restart.** It is saved as bytes before anything it wants is sent. After a restart a waiting question is still there and its answer still counts. A call that was on its way may have happened: if it changes something, the person is asked
   whether to do it again. An agent's own runs end with its turn; those of automations wait as long as it takes.
 - A tool whose schema says nothing about what it takes asks each time, unless the person chose otherwise, because Vampi cannot tell a right call from a wrong one.
-- A program computes for at most two seconds in all (waiting is free) in 64 MB, and has no network, files or modules.
+- A program computes for at most two seconds in all (waiting is free) in 64 MB, holds at most 8 MB while it waits, and has no network, files or modules. It computes on a thread of its own, so nobody waits for it.
+- A person can stop one run (`app.do('stop', { run })`) without ending the turn of its chat.
+- After a restart, what an automation was reading from a service is read again; while that service is still connecting, the call waits for up to three minutes.
+
+### Where data came from
+
+What a service said stays marked with that service: a record in its hidden field `_from`, and kinds, modules, chats and what a page keeps in `meta` (`packages/coven/labels.blood`). A program that reads any of them gets the marks back, and
+is asked about before such data goes to another service or the web. Marks are only ever added to a kind or a module, never taken away.
+
+- **Feeds and programs** mark what they write with where it came from. Services an agent has read from in a chat count for everything it writes there afterwards, since it may repeat what it saw.
+- **Page code** can copy anything it reads anywhere, and nobody can tell what is in what it writes. So everything a client asked for since its page was opened counts for everything that page writes, starts or
+  hands to the next page, pressed or not. That is more than is true: a page that shows mail and keeps a shopping list marks the list as from the mail, and an automation that sends the list on asks once more.
+- An agent's own call to a tool that reaches the open web asks each time once its chat has seen what a service said, also when the tool is set to `auto`.
+
+What this does not cover:
+
+- What every client shows all the time, and would mark everything: titles of chats and pages, open questions, the style in force. A page that writes a secret into a title has washed it.
+- Signals without data: whether, when and in which order a page does something, and what it undoes.
+- What a page finds in its first moment that the page before it had asked for, if the client keeps a query of the same name. A client could say for which page each `want` is; the wire has no field for that yet.
+- What agents say. An answer that repeats a service's words is read by people; an agent that uses a tool set to `auto` of another service, not of the web, is not asked again. That is what `auto` means.
+- What a person copies by hand.
 
 ## Feeds and crons
 
@@ -151,9 +179,14 @@ We follow the line T3 Code draws, so accounts stay in good standing.
 [WIRE.md](WIRE.md) has the routes. `/api/*` answers any origin, because it trusts only bearer tokens, never cookies. The default address is `127.0.0.1:1897`.
 
 `packages/coven` runs on one thread and does no I/O of its own: what it wants done outside comes back as a list of `Effect`s, which `apps/server` does and `apps/demo` hands to the page. Agents, services, feeds and sign-ins have
-threads of their own and send news back. A step of a program (`Effect.Cast`) is the exception: `coven.cast_all` does those before anything goes out.
+threads of their own and send news back.
 
-`lab/stress.mjs` starts a server with 50,000 library entries, 200,000 records and 50 devices and measures what docs/REWRITE.md promises. It also compares every followed answer with a fresh one:
+**Nothing may hold that thread up.** Programs compute on 4 threads and pages are tried on 2, all with a lower priority than the thread that answers (on Linux), and one more writes to the disk. A call that needs the outcome of a trial is put aside,
+survives a restart as a record of the kind `calls`, and is done again when the outcome is there. Whoever pressed is told first and the others right after. A view that takes long to put together (`changes` while an agent writes
+all the time) rests for up to a second between two updates, so everybody else gets their turn.
+
+`lab/stress.mjs` starts a server with 50,000 library entries, 200,000 records and 50 devices and measures what docs/REWRITE.md promises, also while five programs loop for ever, a heavy page is tried again and again and a hostile one
+never ends. It compares every followed answer with a fresh one, too. For presses it says how long the server's thread ran and how long it waited for a core, because on a machine that others use the clock says as much about them:
 
 ```sh
 blood build vampi.main --release -o dist/bin/vampi && node lab/stress.mjs
