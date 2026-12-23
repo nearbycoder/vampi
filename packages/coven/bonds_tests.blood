@@ -294,6 +294,102 @@ test "an agent's suggestion adds exactly what the person saw" {
     }
 }
 
+/// Pastes `words` and returns why that was refused, if it was, and what was asked of the host.
+priv fn paste_in(words: str) -> (str, Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    press_bond(r#"[{"bond":"","task":"paste","text":"{form.x}"}]"#, one("x", text(words)).encode())?
+}
+
+/// The names of `id`'s keys, with a `!` after those it still lacks.
+priv fn keys_of(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join(["${glamour.str_at(n, "name")}${if glamour.truthy(glamour.at(n, "set")) { "" } else { "!" }}" for n in listed(glamour.at(bond_now(id)?, "needs"))], " ")
+}
+
+/// What each of Linear's tools may do.
+priv fn modes_now() -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join([glamour.str_at(t, "mode") for t in listed(glamour.at(bond_now("linear")?, "tools"))], " ")
+}
+
+test "what a server's page says to add can be pasted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let block = "```json\n{\"mcpServers\":{\"My Tracker\":{\"command\":\"npx\",\"args\":[\"-y\",\"tracker-mcp\"],\"env\":{\"TRACKER_KEY\":\"$SECRET\",\"PORT\":8080}},\"docs\":{\"type\":\"http\",\"url\":\"https://docs.example.com/mcp\",\"headers\":{\"Authorization\":\"Bearer <YOUR_KEY>\",\"Content-Type\":\"application/json\"}}}}\n```"
+        set_state(me(), one("typed", text(block)))?
+        let (why, fx) = paste_in(block)?
+        assert why == "" && fx.len() == 1
+        let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
+        assert door.command == "npx" && door.env.len() == 2 && door.env[0].1 == SECRET && door.env[1].1 == "8080"
+        assert keys_of("my-tracker")? == "TRACKER_KEY PORT" && keys_of("docs")? == "Authorization!"
+        assert status_of("docs")? == "off" && glamour.str_at(bond_now("docs")?, "why") == "Needs Authorization"
+        assert !all_shown()?.contains(SECRET)
+        // One that is here already stops all of it.
+        assert paste_in(r#"{"servers":{"new":{"url":"https://new.example/mcp"},"docs":{"url":"https://docs.example.com/mcp"}}}"#)?.0.contains("already here")
+        assert bond_now("new")?.len() == 0
+
+        // One entry, the inside of a block, a command and an address.
+        assert paste_in(r#"{"command":"uvx","args":["mcp-server-weather@latest"],"env":{"WEATHER_KEY":"$WEATHER_KEY","CITY":""}}"#)?.0 == "" && keys_of("weather")? == "WEATHER_KEY! CITY!"
+        assert paste_in(r#""mcpServers": {"inner": {"serverUrl": "https://inner.example/sse"}},"#)?.0 == "" && status_of("inner")? == "connecting"
+        assert paste_in("NOTES_TOKEN=$SECRET npx -y \\\n  @acme/notes-mcp --dir '/a b'")?.0 == "" && keys_of("notes")? == "NOTES_TOKEN"
+        assert glamour.at(bond_now("notes")?, "args").encode() == r#"["-y","@acme/notes-mcp","--dir","/a b"]"#
+        assert paste_in(" https://mcp.linear.app/mcp/ ")?.0 == "" && glamour.str_at(bond_now("linear")?, "title") == "Linear"
+        // The catalog's names mean the catalog's services.
+        assert paste_in(r#"{"mcpServers":{"github":{"command":"docker","args":["run","-i","ghcr.io/github/github-mcp-server"]}}}"#)?.0 == ""
+        assert bond_now("github")?.len() == 0 && status_of("github-own")? == "connecting"
+        assert !all_shown()?.contains(SECRET)
+    }
+}
+
+test "what cannot be added as pasted says why and shows no key" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        for c in [
+            ("  ", "paste what"), ("{\"mcpServers\": {\"a\": {\"env\": {\"K\": \"$SECRET\"", "with its brackets"),
+            ("{\"mcpServers\":{\"a\":{\"env\":{\"K\":\"$SECRET\"}}}}", "needs a `command`"),
+            ("npx thing --api-key $SECRET", "arguments looks like"),
+            ("npx mcp-remote https://x.example/mcp --header 'Authorization: Bearer $SECRET'", "arguments looks like"),
+            ("https://x.example/mcp?token=$SECRET", "password or key"), ("http://x.example/mcp", "https://"),
+            ("claude mcp add x -e K=$SECRET -- npx x", "sets up claude"),
+            ("npm install x && npx x", "only the command"), ("npm install x\nnpx x", "at a time"),
+            ("{\"url\":\"https://x.example/mcp\",\"headers\":{\"X-Key\":\"$SECRET\\r\\nEvil: 1\"}}", "line breaks"),
+        ] {
+            let (why, fx) = paste_in(c.0)?
+            assert why.contains(c.1) && !why.contains(SECRET) && fx.len() == 0
+        }
+        assert crypt.all("bonds")?.len() == 0 && !all_shown()?.contains(SECRET)
+        assert !is_placeholder("$$ecret") && !is_placeholder("postgresql://me:pw@host/db")
+        assert is_placeholder("YOUR_API_KEY") && is_placeholder("$${input:key}")
+    }
+}
+
+test "a blank field keeps a key, and forgetting one deletes it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        with_linear()?
+        let _ = press_bond("[{\"bond\":\"linear\",\"task\":\"secret\",\"name\":\"Authorization\",\"value\":\"$SECRET\"}]")?
+        let (why, none) = press_bond(r#"[{"bond":"linear","task":"secret","name":"Authorization","value":"{form.key}"}]"#, r#"{"key":" "}"#)?
+        assert why == "" && none.len() == 0 && keys_of("linear")? == "Authorization"
+        let (_, fx) = press_bond(r#"[{"bond":"linear","task":"forget","name":"Authorization"}]"#)?
+        let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
+        assert door.headers.len() == 0 && keys_of("linear")? == "Authorization!" && !(crypt.meta("bond:linear")? ?? "").contains(SECRET)
+        // What is plain stays in answers. A bond without a key it needs is off.
+        let _ = press_bond(r#"[{"bond":"filesystem","task":"add"},{"bond":"filesystem","task":"secret","name":"folder","value":"/tmp/shared"}]"#)?
+        assert scrub("filesystem", "/tmp/shared/a.txt")? == "/tmp/shared/a.txt"
+        let _ = press_bond(r#"[{"bond":"filesystem","task":"forget","name":"folder"}]"#)?
+        assert status_of("filesystem")? == "off" && glamour.str_at(bond_now("filesystem")?, "why") == "Needs Folder"
+    }
+}
+
+test "one press sets every tool that writes, or every one that reads" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        with_linear()?
+        assert press_bond(r#"[{"bond":"linear","task":"tools","writes":true,"mode":"auto"},{"bond":"linear","task":"tools","writes":false,"mode":"off"}]"#)?.0 == ""
+        assert modes_now()? == "off auto"
+        assert press_bond(r#"[{"bond":"linear","task":"tools","writes":true,"mode":"always"}]"#)?.0.contains("`auto`")
+        // It holds when the server lists them again.
+        let fx: Vec<Effect> = []
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut fx)?
+        assert modes_now()? == "off auto"
+    }
+}
+
 test "a broken connection is tried again, ever more slowly, and after a restart" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         with_linear()?
