@@ -3,7 +3,9 @@
 //
 //   const g = new Glass(element, { world: 'hero', prepare: true, start: [{ open: 'home' }], title: 'Vampi on a computer' })
 //   await g.show('screens/home'); g.act([{ open: 'board' }]); g.close()
-const BASE = new URL('.', import.meta.url)
+// The app, the core and the worker are of one build, and lie together in a folder of that name: a browser that still has files of
+// the build before cannot mix the two. site/pages.mjs puts the name here.
+const BASE = new URL('.', import.meta.url); export const LIVE = new URL('live/BUILD/', BASE)
 let worker, count = 0
 const all = new Map(), hears = new Set(), waits = new Map()
 
@@ -11,14 +13,17 @@ const all = new Map(), hears = new Set(), waits = new Map()
 export const hear = f => { hears.add(f); return () => hears.delete(f) }
 export function tell(message) {
   if (!worker) {
-    worker = new Worker(new URL('demo/worker.js', BASE), { type: 'module' })
-    worker.onmessage = ({ data }) => { const d = waits.get(data.did ?? data.wrote ?? data.read); if (d) { waits.delete(data.did ?? data.wrote ?? data.read); d(data) } for (const f of hears) f(data) }
+    worker = new Worker(new URL('demo/worker.js', LIVE), { type: 'module' })
+    worker.onmessage = ({ data }) => { heard = performance.now(); const d = waits.get(data.did ?? data.wrote ?? data.read); if (d) { waits.delete(data.did ?? data.wrote ?? data.read); d(data) } for (const f of hears) f(data) }
     worker.onerror = e => { e.preventDefault(); for (const f of hears) f({ broken: e.message || 'the worker did not start' }) }
   }
-  worker.postMessage(message, message.port ? [message.port] : [])
+  heard = performance.now(); worker.postMessage(message, message.port ? [message.port] : [])
 }
 export const answer = (message, key) => new Promise(done => { const id = `n${++count}`; waits.set(id, done); tell({ ...message, [key]: id }) })
 export const running = () => !!worker
+// What `p` gives, or a failure when the live app says that it broke, or nothing at all was heard of it for `ms`. A page that is not looked at has slow clocks.
+let heard = 0
+export const within = (p, ms) => new Promise((done, fail) => { heard = performance.now(); const t = setInterval(() => { if (document.hidden) heard = performance.now(); else if (performance.now() - heard > ms) no(Error('no answer')) }, 500); const off = hear(m => m.broken && no(Error(m.broken))), end = () => { clearInterval(t); off() }, no = e => { end(); fail(e) }; p.then(v => { end(); done(v) }, no) })
 
 addEventListener('message', ev => {
   if (ev.origin !== location.origin || typeof ev.data !== 'string') return
@@ -39,7 +44,7 @@ export class Glass {
     this.fit()
     host.append(this.frame)
     // `here`: it draws in the frame itself, for a test that looks into it.
-    this.frame.src = new URL(`app/index.html${here ? '?here' : ''}`, BASE)
+    this.frame.src = new URL(`app/index.html${here ? '?here' : ''}`, LIVE)
   }
   // A screen keeps the size its layout needs, and is drawn smaller where there is less room.
   fit() {

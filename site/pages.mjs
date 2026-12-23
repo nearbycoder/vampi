@@ -10,9 +10,13 @@ import { FEATURED, SHOW, NEXT, TOPIC_WORDS } from './chosen.mjs'
 const out = process.argv[2] ?? 'dist/site', page = f => new URL(`page/${f}`, import.meta.url), text = f => fs.readFileSync(page(f), 'utf8')
 export const HOME = 'https://nearbycoder.github.io/vampi/', SOURCE = 'https://github.com/nearbycoder/vampi', FIRST = 'vampi'
 const { modules } = readPack('dist/vampi.pack'), { mark: packed, topics, apps: rows } = JSON.parse(fs.readFileSync(`${out}/catalog.json`)), asks = JSON.parse(fs.readFileSync(new URL('demo/asks.json', import.meta.url)))
+// The app, the core and its worker are of one build and lie in a folder with its name, so that no browser mixes two of them.
+const parts = ['app', 'demo'], inside = d => fs.readdirSync(`${out}/${d}`, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => `${e.parentPath}/${e.name}`).sort()
+const build = parts.flatMap(inside).reduce((h, f) => h.update(f).update(fs.readFileSync(f)), createHash('sha256')).digest('hex').slice(0, 10)
+fs.rmSync(`${out}/live`, { recursive: true, force: true }); fs.mkdirSync(`${out}/live/${build}`, { recursive: true }); for (const d of parts) fs.renameSync(`${out}/${d}`, `${out}/live/${build}/${d}`)
 // Every address of a script or a style says which build it is of, also where one script fetches another: at two addresses it would run twice.
-const ours = new URL('page/', import.meta.url), mark = createHash('sha256').update(packed + fs.readdirSync(ours, { recursive: true }).sort().filter(f => /\.(js|css)$/.test(f)).map(f => fs.readFileSync(new URL(f, ours), 'utf8')).join('') + ['pages.mjs', 'wear.mjs'].map(f => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('')).digest('hex').slice(0, 10)
-const marked = js => js.replace(/((?:from |import\()['`]\.\.?\/[^'`]*?\.js)(?=['`])/g, `$1?${mark}`)
+const ours = new URL('page/', import.meta.url), mark = createHash('sha256').update(packed + build + fs.readdirSync(ours, { recursive: true }).sort().filter(f => /\.(js|css)$/.test(f)).map(f => fs.readFileSync(new URL(f, ours), 'utf8')).join('') + ['pages.mjs', 'wear.mjs'].map(f => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('')).digest('hex').slice(0, 10)
+const marked = js => js.replace(/((?:from |import\()['`]\.\.?\/[^'`]*?\.js)(?=['`])/g, `$1?${mark}`).replace('live/BUILD/', `live/${build}/`)
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const write = (f, t) => { fs.mkdirSync(`${out}/${f}`.replace(/\/[^/]*$/, ''), { recursive: true }); fs.writeFileSync(`${out}/${f}`, t) }
 const number = n => n.toLocaleString('en-US'), list = l => l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`, kb = n => `${(n / 1000).toFixed(1)} kB`, lines = s => s.trimEnd().split('\n').length

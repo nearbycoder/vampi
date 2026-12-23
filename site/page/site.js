@@ -8,6 +8,17 @@ export const dressOf = id => id === FIRST ? 'night' : id
 let scene = 'home', wants = root.dataset.design, last = 0, moving, live = null
 export const now = () => ({ design: wants, scene })
 const live_ = () => import('./front.js').then(m => live = m)
+// The live app did not come. Most often the site was built anew since this page was opened, and what it asks for is no longer there: then
+// the page is fetched again and goes on with what was wanted. Gives the words to say where that does not help.
+export async function renew(then) {
+  const at = new URL('.', BASE); let html
+  try { const r = await fetch(at, { cache: 'reload' }); if (!r.ok) throw 0; html = await r.text() } catch { return 'There is no connection. Press it again when there is one.' }
+  const is = /site\.js\?(\w+)/.exec(html)?.[1] ?? ''
+  if (kept('renewed') === is) return 'Vampi could not start in this browser. These are pictures of it.'
+  if (!kept('renewed', is)) return 'Vampi could not start. Reload the page, and press it again.'
+  if (then) kept('then', then)
+  location.reload(); return new Promise(() => {})
+}
 
 // ---- to the clipboard
 
@@ -255,9 +266,15 @@ if (strip) {
   const setScene = (id, quiet) => { scene = id; for (const o of $$('[data-scene]')) o.setAttribute('aria-pressed', o.dataset.scene === id); pictures(); if (!quiet) live?.scene(id) }
   $('.scenes').addEventListener('click', e => { const b = e.target.closest('[data-scene]'); if (b) { setScene(b.dataset.scene); used('app') } })
   // Vampi itself comes when somebody presses it.
-  $('.first .frames').addEventListener('click', async e => { const b = e.target.closest('.touch'); if (!b) return; if (!touched.includes('app')) touched.push('app'); (live ?? await live_()).start(b.closest('.glass')) })
+  $('.first .frames').addEventListener('click', async e => { const b = e.target.closest('.touch'); if (!b) return; if (!touched.includes('app')) touched.push('app'); try { (live ?? await live_()).start(b.closest('.glass')) } catch { tell(await renew('')) } })
   // A sentence, and what an agent did with it.
-  document.addEventListener('click', async e => { const b = e.target.closest('[data-run]'); if (!b) return; const l = live ?? await live_(); if (!has.includes('ask')) { touched.push('ask'); await show([...has, 'ask']) } l.run(b.dataset.run) })
+  document.addEventListener('click', async e => { const b = e.target.closest('[data-run]'); if (!b) return
+    b.dataset.busy = ''
+    try { const l = live ?? await live_(); if (!has.includes('ask')) { touched.push('ask'); await show([...has, 'ask']) } l.run(b.dataset.run) } catch { const why = await renew(b.dataset.run); delete b.dataset.busy; tell(why) }
+  })
+  // Whoever goes to one of the sentences will most likely press it, so what it needs is on its way by then, unless the line is slow or dear.
+  document.addEventListener('pointerover', e => { const c = navigator.connection; if (e.pointerType === 'mouse' && e.target.closest('[data-run]') && !(c?.saveData || /2g|3g/.test(c?.effectiveType ?? ''))) live_().then(m => m.start(), () => {}) }, { passive: true })
+  const then = kept('then'); if (then) { kept('then', null); $(`[data-run="${CSS.escape(then)}"]`)?.click() }
   new IntersectionObserver(([e]) => { $('.dock').hidden = e.isIntersecting || e.boundingClientRect.top > 0 }).observe($('.first'))
   addEventListener('scene', e => setScene(e.detail, true))
 }

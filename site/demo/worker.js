@@ -21,13 +21,18 @@ const json = name => fetch(new URL(name, import.meta.url)).then(r => r.json())
 let runs, pulls
 const recorded = () => runs ??= json('runs.json'), sampled = () => pulls ??= json('pulls.json')
 
+// This folder is of one build of the site: site/pages.mjs names it so. What lies outside of it is asked for with that name.
+const BUILD = new URL('..', import.meta.url), ROOT = new URL('../../', BUILD)
 // The files are as they are copied, with three lines before the source and one after it: docs/COPY.md.
 const bare = text => text.split('\n').slice(3, -2).join('\n') + '\n'
 const sources = new Map()
 const sourceOf = id => {
-  if (!sources.has(id)) sources.set(id, fetch(new URL(`../code/page/${id}.txt`, import.meta.url)).then(r => r.ok ? r.text().then(bare) : null, () => null))
+  if (!sources.has(id)) sources.set(id, fetch(new URL(`code/page/${id}.txt?${BUILD.pathname.split('/').at(-2)}`, ROOT)).then(r => r.ok ? r.text().then(bare) : null, () => null))
   return sources.get(id)
 }
+
+// How long a run is played at most, and how long one step of it would last, both in ms and about.
+const PLAYS = 4500, lasts = s => s.tool ? Math.min(900, 350 + s.s * 60) + 300 : s.text ? 1500 : 900
 
 class World {
   // `alone`: pages stand without a frame, and nothing was kept.
@@ -164,25 +169,27 @@ class World {
   // Agents. What one did in a real run is done again, for real, on the records of this page. Only its thinking time is cut short.
   async play(chat, prompt, client) {
     const all = await recorded(), run = all.find(r => prompt.trim().endsWith(r.prompt)), over = () => this.stopped, tell = m => postMessage({ world: this.name, ...m })
-    this.running = chat; this.stopped = false; this.refused = false
+    this.running = chat; this.stopped = false; this.refused = false; this.hurry = false
     tell({ playing: run?.id ?? '' })
     let call = 0, trouble = '', broke = false
-    await sleep(300)
+    // Nobody watches for as long as an agent worked: a long run is played quicker, a short one as it is.
+    const pace = Math.min(1, PLAYS / (run?.steps ?? []).reduce((ms, s) => ms + lasts(s), 1)), rest = ms => this.hurry ? 0 : sleep(ms * pace)
+    await rest(300)
     try {
       if (!run) await this.say(chat, NOBODY, over)
       for (const [i, s] of (run?.steps ?? []).entries()) {
         if (over()) break
-        tell({ step: i, of: run.steps.length })
-        if (s.thought) { await this.say(chat, s.thought, over, 'thought'); continue }
-        if (s.text) { await this.say(chat, s.text, over); await sleep(250); continue }
+        tell({ step: i, of: run.steps.length, does: s.tool ?? (s.thought ? 'think' : 'say'), on: s.args?.path ?? s.args?.paths?.[0] ?? '' })
+        if (s.thought) { await this.say(chat, s.thought, over, 'thought', pace); continue }
+        if (s.text) { await this.say(chat, s.text, over, 'text', pace); await rest(250); continue }
         const id = `call${++call}`, input = JSON.stringify(s.args, null, 2)
         this.core({ t: 'tool', chat, id, name: s.tool, status: 'running', input, output: '' })
-        await Promise.all([this.bring(this.lacks(s.args)), sleep(Math.min(900, 350 + s.s * 60))])
+        await Promise.all([this.bring(this.lacks(s.args)), rest(Math.min(900, 350 + s.s * 60))])
         const { failed, words } = this.tool(s.tool, s.args, chat, client, call)
         this.core({ t: 'tool', chat, id, name: s.tool, status: failed ? 'failed' : 'done', input: '', output: words })
         // A call that was refused in the real run is refused here too. Any other trouble means that this page went another way.
         if (failed && !s.failed) { console.warn(s.tool, words); await this.say(chat, GONE, over); broke = true; break }
-        await sleep(300)
+        await rest(300)
       }
     } catch (err) { trouble = String(err?.message ?? err) }
     this.perform(this.core({ t: 'end', chat, trouble: over() ? '' : trouble }).fx, client)
@@ -190,9 +197,9 @@ class World {
     tell({ played: run?.id ?? '', broke: broke || Boolean(trouble) || over() })
   }
   // A few words at a time, as they come from an agent, in a second or two whatever their number.
-  async say(chat, text, over, t = 'text') {
-    const words = text.match(/\S+\s*/g) ?? [], each = Math.max(2, Math.ceil(words.length / 28))
-    for (let i = 0; i < words.length && !over(); i += each) { this.core({ t, chat, text: words.slice(i, i + each).join('') }); await sleep(t === 'text' ? 45 : 32) }
+  async say(chat, text, over, t = 'text', pace = 1) {
+    const words = text.match(/\S+\s*/g) ?? [], many = Math.max(2, Math.ceil(words.length / (28 * Math.max(.3, pace))))
+    for (let i = 0, each; i < words.length && !over(); i += each) { each = this.hurry ? words.length : many; this.core({ t, chat, text: words.slice(i, i + each).join('') }); if (!this.hurry) await sleep(t === 'text' ? 45 : 32) }
   }
 }
 const NOBODY = 'No agent lives in this page, so it can only play the changes that were recorded for it. On your own computer you can ask for anything.'
@@ -217,6 +224,8 @@ const answers = {
     await w.act(s.client, list)
     if (done) postMessage({ world: w.name, did: done })
   },
+  // Somebody wants the next thing: what is played now is done at once to its end.
+  hurry(w) { w.hurry = true },
   watch(w, { kind }) { w.watched.push({ kind, text: null }); w.look() },
   // A page somebody wrote by hand, checked the way an agent's is.
   write(w, { path, source, id }) { const { failed, words } = w.tool('write', { path, source }); postMessage({ world: w.name, wrote: id, why: failed ? words : '' }) },

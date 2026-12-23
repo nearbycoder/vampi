@@ -41,7 +41,7 @@ async function take(part, again) {
   let failed = []
   const { w, h, scale, quality, phone } = SHAPES[part[0].shape], styles = part[0].style
   const c = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: scale, reducedMotion: 'reduce', hasTouch: !!phone, isMobile: !!phone }), p = await c.newPage(), dev = await c.newCDPSession(p)
-  p.on('pageerror', e => wrong.push(e.message)); await p.goto(`${s.url}demo/world.js`)
+  p.on('pageerror', e => wrong.push(e.message)); await p.goto(`${s.url}robots.txt`)
   await p.setContent(`<meta name="viewport" content="width=device-width"><style>body{margin:0;background:#000}#g{position:relative;width:${w}px;height:${h}px;overflow:hidden}iframe{border:0;display:block;transform-origin:0 0}</style><div id="g"></div>`)
   await p.evaluate(async ([base, styles]) => {
     self.base = base; const { Glass } = await import(`${base}live.js`), start = [{ open: styles ? 'home' : 'apps/metronome' }]
@@ -74,7 +74,7 @@ async function take(part, again) {
 const teaKey = sum(SAMPLE, kit); let tea = false
 if (!shapes && !only && (had.tea !== teaKey || !fs.existsSync(`${dir}/tea.webp`))) {
   tea = b ?? await chromium.launch({ channel: 'chrome' }); const p = await tea.newPage({ viewport: { width: 720, height: 600 } }), dev = await p.context().newCDPSession(p)
-  await p.goto(`${s.url}demo/world.js`); await p.setContent('<style>body{margin:0}#g{position:relative;width:720px;height:600px}iframe{border:0;display:block}</style><div id="g"></div>')
+  await p.goto(`${s.url}robots.txt`); await p.setContent('<style>body{margin:0}#g{position:relative;width:720px;height:600px}iframe{border:0;display:block}</style><div id="g"></div>')
   const ok = await p.evaluate(async ([base, source]) => {
     const { Glass, answer } = await import(`${base}live.js`), g = new Glass(document.getElementById('g'), { world: 'tea', make: { alone: true }, start: [{ open: 'apps/metronome' }], title: 'Tea' }); await g.show(null)
     const { why } = await answer({ t: 'write', world: 'tea', path: 'pages/tea', source }, 'id'); if (why) return why

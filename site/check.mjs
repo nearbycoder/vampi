@@ -11,11 +11,11 @@ import { serve } from './serve.mjs'
 
 const args = process.argv.slice(2), t = args.indexOf('--tour'), tour = t < 0 ? 0 : +args.splice(t, 2)[1], out = args[0] ?? 'dist/site', bad = [], from = Date.now()
 const fail = (where, why) => { bad.push(`${where}: ${why}`) }
-const catalog = JSON.parse(fs.readFileSync(`${out}/catalog.json`)), designs = JSON.parse(fs.readFileSync(`${out}/designs.json`)), runs = JSON.parse(fs.readFileSync(`${out}/demo/runs.json`))
+const catalog = JSON.parse(fs.readFileSync(`${out}/catalog.json`)), designs = JSON.parse(fs.readFileSync(`${out}/designs.json`)), runs = JSON.parse(fs.readFileSync(new URL('demo/runs.json', import.meta.url)))
 
 // ---- every page, as it is written
 
-const pages = fs.readdirSync(out, { recursive: true }).filter(f => f.endsWith('.html') && !/^(app|demo)\//.test(f)), titles = new Map(), abouts = new Map(), exists = new Map()
+const pages = fs.readdirSync(out, { recursive: true }).filter(f => f.endsWith('.html') && !f.startsWith('live/')), titles = new Map(), abouts = new Map(), exists = new Map()
 const there = f => { if (!exists.has(f)) exists.set(f, fs.existsSync(f) && (!fs.statSync(f).isDirectory() || fs.existsSync(path.join(f, 'index.html')))); return exists.get(f) }
 const HOME = 'https://nearbycoder.github.io/vampi/', one = (map, key, page, what) => { if (map.has(key)) fail(page, `has the ${what} of ${map.get(key)}`); else map.set(key, page) }
 for (const page of pages) {
@@ -41,7 +41,7 @@ if (listed.length !== titles.size) fail('sitemap.xml', `lists ${listed.length} o
 if (!fs.existsSync(`${out}/shots/styles`)) console.warn('The pictures are not there yet, so links to them were not looked at.')
 for (const [id] of catalog.apps) if (!fs.existsSync(`${out}/code/page/${id}.txt`)) fail(id, 'has nothing to copy')
 // What drops down is drawn by the site, never by the browser: site/page/pick.js. The app of Vampi itself has a file of its own for that.
-for (const f of fs.readdirSync(out, { recursive: true }).filter(f => /\.(html|js)$/.test(f) && !/^(app|demo)\//.test(f))) {
+for (const f of fs.readdirSync(out, { recursive: true }).filter(f => /\.(html|js)$/.test(f) && !f.startsWith('live/'))) {
   const text = fs.readFileSync(path.join(out, f), 'utf8').replace(/<(pre|textarea)\b[^>]*>[^]*?<\/\1>/g, ''), own = /<(?:select|datalist)\b|createElement\(['"`](?:select|datalist)|type(?:=|: ?|', ?)["'`]?(?:color|date|time|datetime-local|month|week)\b/.exec(text)
   if (own) fail(f, `has a control that the browser draws: ${own[0]}`)
 }
@@ -53,7 +53,7 @@ const s = await serve(out), b = await chromium.launch({ channel: 'chrome' })
 async function stage(shape) {
   const [w, h] = shape === 'phone' ? [390, 700] : [1280, 800], c = await b.newContext({ viewport: { width: w, height: h }, isMobile: shape === 'phone', hasTouch: shape === 'phone', reducedMotion: 'reduce' }), p = await c.newPage(); p.setDefaultTimeout(60_000)
   p.on('pageerror', e => fail(shape, e.message)); p.on('console', m => m.type() === 'error' && fail(shape, m.text()))
-  await p.goto(`${s.url}demo/world.js`); await p.setContent(`<meta name="viewport" content="width=device-width"><style>body{margin:0}#g{position:relative;width:${w}px;height:${h}px}iframe{border:0;display:block}</style><div id="g"></div>`)
+  await p.goto(`${s.url}robots.txt`); await p.setContent(`<meta name="viewport" content="width=device-width"><style>body{margin:0}#g{position:relative;width:${w}px;height:${h}px}iframe{border:0;display:block}</style><div id="g"></div>`)
   await p.evaluate(async base => { self.live = await import(`${base}live.js`) }, s.url)
   return p
 }
@@ -91,10 +91,41 @@ async function dressed(w, some) {
   }
   console.log(`${n} of ${some.length} designs can be read (${w} wide)`); await c.close()
 }
+// The front page, asked as somebody asks it: every sentence there, one of them twice in a row and one while another is played, in designs
+// that lay the page out in other ways. The answer has to come soon, and the app has to be in the window. Then what goes wrong for people:
+// no network, the site built anew under a page that is open, and a part that is not there.
+const said = p => p.evaluate(() => document.querySelector('.asks .state').textContent.replace(/“.*”/, '').trim())
+async function asked(design, w, h, ids) {
+  const c = await b.newContext({ viewport: { width: w, height: h }, isMobile: w < 700, hasTouch: w < 700 }), p = await c.newPage(), where = `asking in ${design} at ${w}`; p.on('pageerror', e => fail(where, e.message))
+  await p.goto(`${s.url}?depth=3&design=${design}`, { waitUntil: 'load' }); await p.waitForTimeout(500)
+  for (const id of ids) {
+    const [first, then] = id.split('>'), at = Date.now(), press = id => p.evaluate(id => document.querySelector(`.asks [data-run=${id}]`).click(), id)
+    await press(first); if (then) { await p.waitForFunction(() => /thinks|answers|writes|changes/.test(document.querySelector('.asks .does')?.textContent), null, { timeout: 20_000 }).catch(() => fail(where, `${first} did not begin`)); await press(then) }
+    await p.waitForTimeout(400); if (!await said(p)) fail(where, `nothing is said when ${id} is pressed`)
+    if (!await p.waitForFunction(id => !document.querySelector('[data-busy]') && document.querySelector('.asks [aria-current]')?.dataset.run === id && document.querySelector('.asks .state').textContent, then ?? first, { timeout: 30_000 }).then(() => true, () => false)) { fail(where, `${id} did not end: ${await said(p)}`); continue }
+    if (!/^Done/.test(await said(p))) fail(where, `${id}: ${await said(p)}`)
+    const seen = await p.evaluate(() => { const r = [...document.querySelectorAll('.first .frames .glass')].find(e => e.offsetWidth).getBoundingClientRect(); return (Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) / Math.min(r.height, innerHeight) })
+    if (seen < .85) fail(where, `after ${id} only ${(seen * 100).toFixed(0)} of 100 parts of the app are in the window`)
+    console.log(`${id} is answered in ${((Date.now() - at) / 1000).toFixed(1)} s (${design}, ${w})`)
+  }
+  await c.close()
+}
+async function spoiled(name, how, words, after) {
+  const c = await b.newContext({ viewport: { width: 1280, height: 800 } }), p = await c.newPage(); let away = false
+  await c.route('**/vampi/**', r => how.gone?.test(r.request().url()) && away ? r.fulfill({ status: 404, body: '' }) : r.continue())
+  await p.goto(`${s.url}?depth=3`, { waitUntil: 'load' }); await p.waitForTimeout(300); away = true; if (how.offline) await c.setOffline(true)
+  if (how.once) p.on('framenavigated', f => { if (f === p.mainFrame()) away = false })
+  const press = () => p.evaluate(() => document.querySelector('.asks [data-run=filter]').click()), told = re => p.waitForFunction(re => new RegExp(re).test(document.querySelector('.asks .state')?.textContent + (document.querySelector('.toast')?.textContent ?? '')), re, { timeout: 30_000 }).then(() => true, () => false)
+  await press(); if (!await told(words)) fail(name, `it does not say so: ${await said(p)}`); else console.log(`${name}: ${words}`)
+  if (after) { await c.setOffline(false); away = false; await press(); if (!await told('^Done')) fail(name, `it does not work afterwards: ${await said(p)}`) }
+  await c.close()
+}
 const any = (list, n) => list.map(x => [Math.random(), x]).sort((a, b) => a[0] - b[0]).slice(0, n).map(x => x[1]), half = (l, i) => l.filter((_, k) => k % 2 === i)
 const ids = any(catalog.apps.map(a => a[0]), tour), worn = tour ? any(designs.map(d => d[0]), 10) : []
 if (tour) console.log(`By chance: ${ids.join(' ')} · ${worn.join(' ')}`)
 await Promise.all([played('wide', half(runs, 0)), played('wide', half(runs, 1)), ...(tour ? [played('phone', half(runs, 0)), played('phone', half(runs, 1)), opened('wide', ids, worn), opened('phone', ids, worn)] : [])])
+await Promise.all([asked('vampi', 1440, 900, ['filter', 'filter', 'bars>timetable']), asked('broadsheet', 1440, 900, ['choir', 'right']), asked('vampi', 390, 844, ['friday', 'pulls', 'right']), asked('terminal', 820, 1180, ['pulls', 'filter>choir'])])
+await Promise.all([spoiled('no network', { offline: true }, 'There is no connection', true), spoiled('a site that was built anew', { gone: /\/live\//, once: true }, '^Done'), spoiled('a part that is not there', { gone: /demo\/worker/ }, 'could not start')])
 if (tour) await Promise.all([1440, 390].flatMap(w => [0, 1].map(i => dressed(w, half(designs.map(d => d[0]), i)))))
 await b.close(); s.close()
 if (bad.length) { console.error(bad.slice(0, 40).join('\n')); process.exit(1) }
