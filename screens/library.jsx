@@ -1,3 +1,4 @@
+import { bar } from 'kit/layout'
 import { count, thousands } from 'kit/words'
 
 // Apps to start from: found by words or topic, shown as they are, opened to try, and kept as a page that is then one's own.
@@ -27,9 +28,6 @@ export const samples = {
 // ---- pictures
 
 const HERE = { bg: 'bg', surface: 'surface', text: 'text', muted: 'muted', accent: 'accent', line: 'line' }
-const near = v => Math.round(v * 10) / 10
-// A bar with round corners as a part of a path. All bars of one colour are one shape: there are many covers on the screen.
-const bar = (x, y, w, h, r) => { const q = near(Math.min(r, h / 2, w / 2)), a = `a${q} ${q} 0 0 1`; return `M${near(x + q)} ${near(y)}h${near(w - 2 * q)}${a} ${q} ${q}v${near(h - 2 * q)}${a} ${-q} ${q}h${near(2 * q - w)}${a} ${-q} ${-q}v${near(2 * q - h)}${a} ${q} ${-q}z` }
 const PARTS = [
   (o, m, u, top, wide) => [0.5, 0.36, 0.58, 0.42, 0.3].forEach((v, i) => { const y = top + i * 9 * u; o[i === 1 ? 'accent' : 'line'] += bar(m, y, 4 * u, 4 * u, u); o.muted += bar(m + 8 * u, y + 0.9 * u, wide * v, 2.2 * u, u) }),
   (o, m, u, top, wide, h) => [0.35, 0.6, 0.48, 0.8, 0.66, 0.95, 0.74].forEach((v, i) => { const high = v * (h - top - m); o[i === 5 ? 'accent' : 'line'] += bar(m + i * wide / 7, h - m - high, wide / 7 - 2 * u, high, u) }),

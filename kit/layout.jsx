@@ -128,3 +128,7 @@ export function Tiles({ count, item, w, minW = 240, itemH, gap = 20, rowGap = ga
     )} />
   )
 }
+
+const near = v => Math.round(v * 10) / 10
+// A bar with round corners as a part of a path. Many bars of one colour are then one shape, which is far cheaper than a box for each.
+export const bar = (x, y, w, h, r) => { const q = near(Math.min(r, h / 2, w / 2)), a = `a${q} ${q} 0 0 1`; return `M${near(x + q)} ${near(y)}h${near(w - 2 * q)}${a} ${q} ${q}v${near(h - 2 * q)}${a} ${-q} ${q}h${near(2 * q - w)}${a} ${-q} ${-q}v${near(2 * q - h)}${a} ${q} ${-q}z` }
