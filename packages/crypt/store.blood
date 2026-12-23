@@ -1,5 +1,5 @@
-/// Where the crypt keeps its bytes: names in order, each with a text. Two layers keep it, one in a SQLite
-/// file and one in memory, and everything above works the same on both.
+/// Where the crypt keeps its bytes: names in order, each with a text. It can be in a SQLite file, with or
+/// without a thread of its own to write it, or in memory, and everything above works the same on both.
 namespace crypt
 
 /// The disk or the database failed.
@@ -38,36 +38,47 @@ priv fn broken(e: sql.Error) -> Broken { Broken { why: std.text.show(e) } }
 /// `words` as a pattern for `LIKE`.
 priv fn like(words: str) -> str { "%${words.replace("!", "!!").replace("%", "!%").replace("_", "!_")}%" }
 
+priv fn scan_sql(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> needs { sql.Db } fails { Broken } {
+    let most = limit.to_i64()
+    let rows: Vec<PairRow> = try {
+        if holding.len() == 0 {
+            if back { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to ORDER BY key DESC LIMIT $most".query_as<PairRow>()? }
+            else { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to ORDER BY key LIMIT $most".query_as<PairRow>()? }
+        } else {
+            let want = like(holding)
+            if back { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to AND value LIKE $want ESCAPE '!' ORDER BY key DESC LIMIT $most".query_as<PairRow>()? }
+            else { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to AND value LIKE $want ESCAPE '!' ORDER BY key LIMIT $most".query_as<PairRow>()? }
+        }
+    } catch { e => fail broken(e) }
+    let out: Vec<Pair> = Vec.with_capacity(rows.len())
+    for r in move rows { let PairRow { key, value } = move r; out.push(Pair { key, value }) }
+    out
+}
+
+priv fn read_sql(key: str) -> Option<str> needs { sql.Db } fails { Broken } {
+    try { sql"SELECT value FROM pairs WHERE key = $key".scalar_opt<str>()? } catch { e => fail broken(e) }
+}
+
 pub layer crypt.OnSql: Store needs { sql.Db } fails { sql.Error } {
     let _made: () = sql.exec_script(SCHEMA)?
 
-    fn read(key: str) -> Option<str> fails { Broken } {
-        try { sql"SELECT value FROM pairs WHERE key = $key".scalar_opt<str>()? } catch { e => fail broken(e) }
-    }
+    fn read(key: str) -> Option<str> fails { Broken } { read_sql(key)? }
 
-    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } {
-        let most = limit.to_i64()
-        let rows: Vec<PairRow> = try {
-            if holding.len() == 0 {
-                if back { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to ORDER BY key DESC LIMIT $most".query_as<PairRow>()? }
-                else { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to ORDER BY key LIMIT $most".query_as<PairRow>()? }
-            } else {
-                let want = like(holding)
-                if back { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to AND value LIKE $want ESCAPE '!' ORDER BY key DESC LIMIT $most".query_as<PairRow>()? }
-                else { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to AND value LIKE $want ESCAPE '!' ORDER BY key LIMIT $most".query_as<PairRow>()? }
-            }
-        } catch { e => fail broken(e) }
-        let out: Vec<Pair> = Vec.with_capacity(rows.len())
-        for r in move rows { let PairRow { key, value } = move r; out.push(Pair { key, value }) }
-        out
-    }
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } { scan_sql(from, to, limit, back, holding)? }
 
-    /// Finds the row first: the database reads by key at once, but would look through the whole table to
-    /// change or delete by key.
-    fn write(edits: Vec<Edit>) fails { Broken } {
-        try {
-            sql.tx_write { mut t =>
-                for e in edits {
+    fn write(edits: Vec<Edit>) fails { Broken } { settle([Batch { n: 0, edits: edits.clone() }])? }
+}
+
+/// The edits of one [[Store.write]].
+priv struct Batch { n: u64, edits: Vec<Edit> }
+
+/// Stores all of `batches` or none, in their order. It finds the row first: the database reads by key at once, but would look through the
+/// whole table to change or delete by key.
+priv fn settle(batches: Vec<Batch>) needs { sql.Db } fails { Broken } {
+    try {
+        sql.tx_write { mut t =>
+            for b in batches {
+                for e in b.edits {
                     let key = match e { .Set { key, .. } => key.clone(), .Drop { key } => key.clone() }
                     let row = t.scalar_opt<i64>(sql"SELECT n FROM pairs WHERE key = $key")?
                     match e {
@@ -76,9 +87,9 @@ pub layer crypt.OnSql: Store needs { sql.Db } fails { sql.Error } {
                         .Drop { .. } => if row is .Some(n) { let _ = t.exec(sql"DELETE FROM pairs WHERE n = $n")? },
                     }
                 }
-            }?
-        } catch { e => fail broken(e) }
-    }
+            }
+        }?
+    } catch { e => fail broken(e) }
 }
 
 /// Names and texts in memory.

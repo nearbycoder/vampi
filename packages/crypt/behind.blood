@@ -1,0 +1,223 @@
+/// The database for a thread that must never wait for a disk. A disk can take a second or more to say that something is there, on a machine
+/// that others keep busy, and nobody's press should wait for that. So [[Behind]] only reads, and [[keep]] writes from a thread and a connection
+/// of its own.
+///
+/// What is written counts at once and is kept in memory until the reader has seen it in the database. The reader looks at the database as it
+/// was at one moment, for the first look after a change costs it about as much as reading the whole log of the database. It moves on when
+/// the log is long enough to be folded in: first to the end of the log, and once the keeper has folded that, to a database without a log.
+///
+/// A process that is killed loses what was still under way: next to nothing as a rule, and what came while the log was being folded in, which
+/// waits for the disk. One that ends in order loses nothing.
+namespace crypt
+
+/// What one [[Store.write]] asked for, on its way to the keeper, or something else for it to do once all before that is stored.
+pub enum Job {
+    Write { n: u64, edits: Vec<Edit> }
+    /// The reader looks at the end of the log.
+    Fold
+    /// Something of the host's, by name: see [[keep]].
+    Other { name: str }
+}
+
+/// What the keeper says.
+pub enum News {
+    /// Everything up to `n` is stored.
+    Stored { n: u64 }
+    /// It is not, and will be tried again.
+    Failed { why: str }
+    /// The log is long: move on to its end, and answer with [[Job.Fold]].
+    MoveOn
+    /// Done. The database has everything up to `n`.
+    Folded { n: u64 }
+}
+
+/// A change that the reader does not see in the database yet. `.None` for a name that was dropped.
+priv struct Fresh { n: u64, value: Option<str> }
+
+/// `sent` are the names in each change the reader does not see. `held` is the transaction that holds the moment it looks at, 0 for none.
+/// `known` is what the database said for names that nobody wrote since, for the same few are read all the time.
+priv struct Ahead { fresh: std.BTreeMap<str, Fresh>, known: Map<str, Option<str>> = Map.new(), sent: Vec<(u64, Vec<str>, u64)> = [], n: u64 = 0, bytes: u64 = 0, why: str = "", apart: bool, held: u64 = 0 }
+
+priv fn Ahead.new(apart: bool) -> std.sync.Mutex<Ahead> needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA)?
+    std.sync.Mutex.new(Ahead { fresh: std.BTreeMap.new<str, Fresh>(), apart, held: if apart { sql.Db.begin(.ReadOnly)? } else { 0 } })
+}
+
+/// How much may be in memory before a write waits after all.
+priv const AHEAD_BYTES: u64 = 134_217_728
+/// About how many pages may be in the log before it is folded in, how many a change takes beside its text, and how often that is tried.
+priv const LOG_PAGES: u64 = 1_000
+priv const EDIT_PAGES: u64 = 2
+priv const PAGE_BYTES: u64 = 4_096
+priv const FOLD_TRIES: u64 = 40
+
+/// How many names are known by heart, and how long a value may be for that. At most 16 MB.
+priv const KNOWN: u64 = 4_096
+priv const KNOWN_BYTES: u64 = 4_096
+
+priv fn Ahead.learn(mut a: Ahead, key: str, value: Option<str>) {
+    if value is .Some(v) && v.len() > KNOWN_BYTES { return }
+    if a.known.len() >= KNOWN { a.known = Map.new() }
+    a.known.insert(key.clone(), value.clone())
+}
+
+priv fn weight(e: Edit) -> u64 { match e { .Set { key, value } => key.len() + value.len() + 64, .Drop { key } => key.len() + 64 } }
+
+/// Forgets what the database shows by now.
+priv fn Ahead.seen(mut a: Ahead, n: u64) {
+    let over: u64 = 0
+    while over < a.sent.len() && a.sent[over].0 <= n {
+        for key in a.sent[over].1 { if a.fresh.get_view(key) is .Some(f) && f.n <= n { let _ = a.fresh.remove(key) } }
+        a.bytes -= a.sent[over].2
+        over += 1
+    }
+    if over > 0 { a.sent = a.sent.slice(over, a.sent.len()) }
+}
+
+/// Looks at the database as it is now.
+priv fn Ahead.look(mut a: Ahead) needs { sql.Db } {
+    if a.held > 0 { let _ = try sql.Db.commit(a.held) }
+    a.held = if a.apart { sql.Db.begin(.ReadOnly) ?? 0 } else { 0 }
+}
+
+priv fn Ahead.hear(mut a: Ahead, x: News, out: std.sync.Channel<Job>) needs { sql.Db } {
+    match x {
+        .Stored { .. } => a.why = "",
+        .Failed { why } => a.why = why.clone(),
+        .MoveOn => {
+            // Whoever looks at the end of the log is not in the way of folding it in.
+            a.look()
+            let _ = out.try_send(.Fold)
+        }
+        // And whoever looks at a database without a log is not in the way of starting it again.
+        .Folded { n } => { a.look(); a.seen(n) }
+    }
+}
+
+/// The reader. `apart` says that the keeper has a connection of its own, as it should; tests let both use one.
+pub layer crypt.Behind(out: std.sync.Channel<Job>, back: std.sync.Channel<News>, apart: bool): Store needs { sql.Db } fails { sql.Error } {
+    let ahead: std.sync.Mutex<Ahead> = Ahead.new(apart)?
+
+    fn read(key: str) -> Option<str> fails { Broken } {
+        let (fresh, known, now) = std.sync.Mutex.with(ahead) { mut a => { while back.try_recv() is .Ok(x) { a.hear(x, out) }; (a.fresh.get_cloned(key), a.known.lookup(key), a.held) } }
+        if fresh is .Some(f) { return f.value.clone() }
+        if known is .Some(value) { return value.clone() }
+        let value = if now == 0 { read_sql(key)? } else { provide { sql.InTx(now) } { read_sql(key)? } }
+        std.sync.Mutex.with(ahead) { mut a => a.learn(key, value) }
+        value
+    }
+
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } {
+        let fresh: Vec<(str, Option<str>)> = []
+        let now = std.sync.Mutex.with(ahead) { mut a =>
+            a.fresh.for_each_range(std.Bound.Included(from.clone()), std.Bound.Excluded(to.clone())) { key, f => fresh.push((key.clone(), f.value.clone())) }
+            a.held
+        }
+        let kept = if now == 0 { scan_sql(from, to, limit + fresh.len(), back, holding)? } else { provide { sql.InTx(now) } { scan_sql(from, to, limit + fresh.len(), back, holding)? } }
+        if fresh.len() == 0 { return kept }
+        if back { fresh.reverse() }
+        let want = lower(holding)
+        let out: Vec<Pair> = Vec.with_capacity(kept.len())
+        let i: u64 = 0
+        for p in move kept {
+            while i < fresh.len() && (if back { fresh[i].0 > p.key } else { fresh[i].0 < p.key }) { put_fresh(fresh[i], want, mut out); i += 1 }
+            if i < fresh.len() && fresh[i].0 == p.key { put_fresh(fresh[i], want, mut out); i += 1 } else { out.push(move p) }
+        }
+        // When the database had more than it gave, there are `limit` before these.
+        while i < fresh.len() { put_fresh(fresh[i], want, mut out); i += 1 }
+        out.truncate(limit)
+        out
+    }
+
+    fn write(edits: Vec<Edit>) fails { Broken } {
+        loop {
+            let (full, why) = std.sync.Mutex.with(ahead) { mut a => { while back.try_recv() is .Ok(x) { a.hear(x, out) }; (a.bytes > AHEAD_BYTES, a.why.clone()) } }
+            if why.len() > 0 { fail Broken { why: "the disk did not take it: $why" } }
+            if !full { break }
+            if back.recv_timeout(1_000_000_000) is .Ok(x) { std.sync.Mutex.with(ahead) { mut a => a.hear(x, out) } }
+        }
+        let n = std.sync.Mutex.with(ahead) { mut a =>
+            a.n += 1
+            let names: Vec<str> = []
+            let bytes: u64 = 0
+            for e in edits {
+                bytes += weight(e)
+                let (key, value): (str, Option<str>) = match e { .Set { key, value } => (key.clone(), .Some(value.clone())), .Drop { key } => (key.clone(), .None) }
+                names.push(key.clone())
+                a.known.remove(key)
+                a.fresh.insert(move key, Fresh { n: a.n, value })
+            }
+            a.bytes += bytes
+            a.sent.push((a.n, move names, bytes))
+            a.n
+        }
+        if out.try_send(.Write { n, edits: edits.clone() }) is .Err(_) { fail Broken { why: "the server is stopping" } }
+    }
+}
+
+priv fn put_fresh(f: (str, Option<str>), want: str, mut out: Vec<Pair>) {
+    if f.1 is .Some(value) && (want.len() == 0 || lower(value).contains(want)) { out.push(Pair { key: f.0.clone(), value: value.clone() }) }
+}
+
+/// What the keeper has yet to do. It outlives a connection, so that nothing accepted is given up when the disk fails for a while.
+pub struct Left { priv jobs: Vec<Job> = [], priv n: u64 = 0, priv pages: u64 = 0, priv asked: bool = false, priv holds: bool = false, priv others: Vec<str> = [] }
+
+pub fn Left.new() -> Left { Left {} }
+
+/// Stores what comes from `work`, several changes at once when they gathered, until it is closed and everything is stored. The rest is for the
+/// host: `fold` folds in the log and says whether that is all of it, and `other` does what [[Job.Other]] names, while the file of the
+/// database is whole and nobody changes it.
+pub fn keep(work: std.sync.Channel<Job>, back: std.sync.Channel<News>, mut left: Left, fold: || -> bool, pause: || -> (), other: |str| -> ()) needs { sql.Db } fails { Broken } {
+    loop {
+        if left.jobs.len() == 0 || left.holds {
+            let more: Vec<Job> = try { [work.recv()?] } catch { _ => [] }
+            // The reader is gone, and with it what it asked for beside its changes.
+            if more.len() == 0 { if left.jobs.len() == 0 { return }; left.holds = false }
+            for j in move more { left.jobs.push(move j) }
+        }
+        keep_some(work, back, mut left, fold, pause, other)?
+    }
+}
+
+/// The same with what is there already.
+priv fn keep_some(work: std.sync.Channel<Job>, back: std.sync.Channel<News>, mut left: Left, fold: || -> bool, pause: || -> (), other: |str| -> ()) needs { sql.Db } fails { Broken } {
+    loop {
+        let _ = work.drain(mut left.jobs)
+        if left.holds {
+            // Nothing is stored until the reader has looked at the end of the log, so that all of it can be folded in.
+            let at: u64 = 0
+            while at < left.jobs.len() && !(left.jobs[at] is .Fold) { at += 1 }
+            if at == left.jobs.len() { return }
+            let _ = try left.jobs.remove(at)
+            left.holds = false
+            fold_in(back, mut left, fold, pause, other)
+        }
+        if left.jobs.len() == 0 { return }
+        let some: Vec<Batch> = []
+        for j in left.jobs { if j is .Write { n, edits } { some.push(Batch { n, edits: edits.clone() }) } else { break } }
+        if some.len() > 0 {
+            settle(some)?
+            left.jobs = left.jobs.slice(some.len(), left.jobs.len())
+            left.n = some[some.len() - 1].n
+            for b in some { for e in b.edits { left.pages += EDIT_PAGES + weight(e) / PAGE_BYTES } }
+            let _ = back.try_send(.Stored { n: left.n })
+        } else {
+            if left.jobs[0] is .Other { name } { left.others.push(name.clone()) } else if fold() { fold_in(back, mut left, fold, pause, other) } else {
+                // The reader sent changes just before it looked, and they came after what it sees.
+                left.holds = true
+                let _ = back.try_send(.MoveOn)
+            }
+            left.jobs = left.jobs.slice(1, left.jobs.len())
+        }
+        if !left.asked && (left.pages >= LOG_PAGES || left.others.len() > 0) { left.asked = true; let _ = back.try_send(.MoveOn) }
+    }
+}
+
+priv fn fold_in(back: std.sync.Channel<News>, mut left: Left, fold: || -> bool, pause: || -> (), other: |str| -> ()) {
+    // A look of someone else can be in the way for a moment.
+    for _i in 0..FOLD_TRIES { if fold() { break }; pause() }
+    for name in std.mem.take(mut left.others) { other(name) }
+    left.pages = 0
+    left.asked = false
+    let _ = back.try_send(.Folded { n: left.n })
+}

@@ -32,8 +32,15 @@ pub service Index {
     fn stir(kind: str, id: str)
     /// What changed since the last call.
     fn stirred() -> Vec<Stir>
-    fn knows(name: str) -> bool
-    fn make(order: Order, rows: Vec<Rec>)
+    /// The id of the last record that is in an order so far, or `.None` when all are.
+    fn grown(name: str) -> Option<str>
+    /// Takes some more records into an order, by their ids. A blank `last` says that these were the last ones.
+    fn grow(order: Order, rows: Vec<Rec>, last: str)
+    /// Notes that somebody waits for something, see [[grow]], and gives what is wanted, each in its turn.
+    fn want(g: Growth)
+    fn next_want() -> Option<Growth>
+    fn unwant(g: Growth)
+    fn wants() -> Vec<Growth>
     /// With `among`, only records with those ids.
     fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked
     /// Whether the words of `kind` are known, and otherwise the id of the last one that is.
@@ -44,7 +51,20 @@ pub service Index {
 }
 
 /// `counts` says how many records there are with the same values of `eq`, by the start of their keys.
-priv struct Held { name: str, order: Order, tree: std.BTreeMap<Vec<u8>, str>, counts: Map<Vec<u8>, u64>, used: u64 }
+/// Until it is `whole` it has the records up to id `last`.
+priv struct Held { name: str, order: Order, tree: std.BTreeMap<Vec<u8>, str>, counts: Map<Vec<u8>, u64>, used: u64, last: str, whole: bool }
+
+/// Something that is put together from all records of a kind, some at a time.
+pub enum Growth {
+    InOrder { order: Order }
+    /// The words of a kind, for [[Index.find]].
+    Words { kind: str }
+}
+
+pub fn Growth.name(g: Growth) -> str { match g { .InOrder { order } => "order\t${order.name()}", .Words { kind } => "words\t$kind" } }
+
+/// The answer needs something that is not put together yet. [[grow]] does it.
+pub struct Growing { key: str }
 
 priv fn Held.count(mut h: Held, start: Vec<u8>, more: bool) {
     let n = h.counts.lookup(start) ?? 0
@@ -55,9 +75,9 @@ priv fn Held.count(mut h: Held, start: Vec<u8>, more: bool) {
 priv struct Enough {}
 
 /// What an [[Index]] holds.
-pub struct Mind { priv orders: Vec<Held>, priv stirs: Vec<Stir>, priv seen: Set<str>, priv words: Words, priv learning: Map<str, str>, priv clock: u64 }
+pub struct Mind { priv orders: Vec<Held>, priv stirs: Vec<Stir>, priv seen: Set<str>, priv words: Words, priv learning: Map<str, str>, priv wants: Vec<Growth>, priv clock: u64 }
 
-pub fn Mind.new() -> Mind { Mind { orders: [], stirs: [], seen: Set.new(), words: Words.new(), learning: Map.new(), clock: 0 } }
+pub fn Mind.new() -> Mind { Mind { orders: [], stirs: [], seen: Set.new(), words: Words.new(), learning: Map.new(), wants: [], clock: 0 } }
 
 priv fn Mind.changed(mut m: Mind, kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) {
     m.note(kind, id)
@@ -66,7 +86,8 @@ priv fn Mind.changed(mut m: Mind, kind: str, id: str, n: i64, before: Option<str
     let old = match before { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
     let new = match now { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
     for h in mut m.orders {
-        if h.order.kind != kind { continue }
+        // One that is not whole yet comes to the later records by itself.
+        if h.order.kind != kind || (!h.whole && std.bytes.cmp(std.bytes.of_str(id), std.bytes.of_str(h.last)) is .Greater) { continue }
         let (a, b) = (h.order.key(old, n), h.order.key(new, n))
         if before is .Some(_) && now is .Some(_) && a == b { continue }
         if before is .Some(_) && h.tree.remove(a) is .Some(_) { h.count(h.order.start(old), false) }
@@ -76,24 +97,46 @@ priv fn Mind.changed(mut m: Mind, kind: str, id: str, n: i64, before: Option<str
     if now is .Some(_) { m.read(kind, id, new) } else { m.words.drop("$kind\t$id") }
 }
 
-priv fn Mind.make(mut m: Mind, order: Order, rows: Vec<Rec>) {
-    let tree: std.BTreeMap<Vec<u8>, str> = std.BTreeMap.new<Vec<u8>, str>()
-    let counts: Map<Vec<u8>, u64> = Map.new()
+/// Takes some more records into an order. `last` is blank when there are no more.
+priv fn Mind.grow(mut m: Mind, order: Order, rows: Vec<Rec>, last: str) {
+    let name = order.name()
+    m.clock += 1
+    let at = m.orders.len()
+    for i in 0..m.orders.len() { if m.orders[i].name == name { at = i } }
+    if at == m.orders.len() { m.orders.push(Held { name, order: order.clone(), tree: std.BTreeMap.new<Vec<u8>, str>(), counts: Map.new(), used: 0, last: "", whole: false }) }
+    m.orders[at].used = m.clock
     for r in rows {
         let start = order.start(r.body)
-        counts.insert(start.clone(), (counts.lookup(start) ?? 0) + 1)
-        tree.insert(order.key(r.body, r.n), id_of(r.body))
+        m.orders[at].tree.insert(order.key(r.body, r.n), id_of(r.body))
+        m.orders[at].count(start, true)
     }
-    let total = tree.len()
+    m.orders[at].last = last.clone()
+    m.orders[at].whole = last.len() == 0
+    let total: u64 = 0
     for h in m.orders { total += h.tree.len() }
-    while m.orders.len() > 0 && (total > NAMED || m.orders.len() >= ORDERS) {
+    while m.orders.len() > 1 && (total > NAMED || m.orders.len() > ORDERS) {
         let oldest: u64 = 0
         for i in 0..m.orders.len() { if m.orders[i].used < m.orders[oldest].used { oldest = i } }
         total -= m.orders[oldest].tree.len()
         let _ = try m.orders.remove(oldest)
     }
-    m.clock += 1
-    m.orders.push(Held { name: order.name(), order: order.clone(), tree: move tree, counts, used: m.clock })
+}
+
+/// The id of the last record that is in an order, or `.None` when all are.
+priv fn Mind.grown(m: Mind, name: str) -> Option<str> {
+    for h in m.orders { if h.name == name { return if h.whole { .None } else { .Some(h.last.clone()) } } }
+    .Some("")
+}
+
+priv fn Mind.want(mut m: Mind, g: Growth) { let name = g.name(); if !m.wants.any({ w => w.name() == name }) { m.wants.push(g.clone()) } }
+
+/// What is wanted next. It goes to the end of the line, so that something small does not wait for something big.
+priv fn Mind.next_want(mut m: Mind) -> Option<Growth> {
+    if m.wants.len() == 0 { return .None }
+    let g = m.wants[0].clone()
+    let _ = try m.wants.remove(0)
+    m.wants.push(g.clone())
+    .Some(g)
 }
 
 priv fn Mind.pick(mut m: Mind, name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked {
@@ -141,8 +184,12 @@ pub layer crypt.Indexed: Index {
     fn changed(kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) { std.sync.Mutex.with(mind) { mut m => m.changed(kind, id, n, before, now) } }
     fn stir(kind: str, id: str) { std.sync.Mutex.with(mind) { mut m => m.note(kind, id) } }
     fn stirred() -> Vec<Stir> { std.sync.Mutex.with(mind) { mut m => m.stirred() } }
-    fn knows(name: str) -> bool { std.sync.Mutex.with(mind) { mut m => m.orders.any { h => h.name == name } } }
-    fn make(order: Order, rows: Vec<Rec>) { std.sync.Mutex.with(mind) { mut m => m.make(order, rows) } }
+    fn grown(name: str) -> Option<str> { std.sync.Mutex.with(mind) { mut m => m.grown(name) } }
+    fn grow(order: Order, rows: Vec<Rec>, last: str) { std.sync.Mutex.with(mind) { mut m => m.grow(order, rows, last) } }
+    fn want(g: Growth) { std.sync.Mutex.with(mind) { mut m => m.want(g) } }
+    fn next_want() -> Option<Growth> { std.sync.Mutex.with(mind) { mut m => m.next_want() } }
+    fn unwant(g: Growth) { let name = g.name(); std.sync.Mutex.with(mind) { mut m => m.wants.retain { w => w.name() != name } } }
+    fn wants() -> Vec<Growth> { std.sync.Mutex.with(mind) { mut m => m.wants.clone() } }
     fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked { std.sync.Mutex.with(mind) { mut m => m.pick(name, starts, limit, among) } }
     fn learned(kind: str) -> Option<str> { std.sync.Mutex.with(mind) { mut m => m.learned(kind) } }
     fn learn(kind: str, rows: Vec<Rec>, last: str) { std.sync.Mutex.with(mind) { mut m => m.learn(kind, rows, last) } }
@@ -154,8 +201,12 @@ pub layer crypt.IndexedIn(at: u64): Index {
     fn changed(kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.changed(kind, id, n, before, now) } }
     fn stir(kind: str, id: str) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.note(kind, id) } }
     fn stirred() -> Vec<Stir> { std.hot.with_box_mut<Mind, Vec<Stir>>(at) { mut m => m.stirred() } }
-    fn knows(name: str) -> bool { std.hot.with_box_mut<Mind, bool>(at) { mut m => m.orders.any { h => h.name == name } } }
-    fn make(order: Order, rows: Vec<Rec>) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.make(order, rows) } }
+    fn grown(name: str) -> Option<str> { std.hot.with_box_mut<Mind, Option<str>>(at) { mut m => m.grown(name) } }
+    fn grow(order: Order, rows: Vec<Rec>, last: str) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.grow(order, rows, last) } }
+    fn want(g: Growth) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.want(g) } }
+    fn next_want() -> Option<Growth> { std.hot.with_box_mut<Mind, Option<Growth>>(at) { mut m => m.next_want() } }
+    fn unwant(g: Growth) { let name = g.name(); std.hot.with_box_mut<Mind, ()>(at) { mut m => m.wants.retain { w => w.name() != name } } }
+    fn wants() -> Vec<Growth> { std.hot.with_box_mut<Mind, Vec<Growth>>(at) { mut m => m.wants.clone() } }
     fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked { std.hot.with_box_mut<Mind, Picked>(at) { mut m => m.pick(name, starts, limit, among) } }
     fn learned(kind: str) -> Option<str> { std.hot.with_box_mut<Mind, Option<str>>(at) { mut m => m.learned(kind) } }
     fn learn(kind: str, rows: Vec<Rec>, last: str) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.learn(kind, rows, last) } }
@@ -298,11 +349,12 @@ pub fn Query.place(q: Query, r: Rec) -> Option<Vec<u8>> {
 }
 
 /// The first `limit` places of the answer to `q`, whatever its own limit, and how many it has in all. With a negative
-/// limit in `q` they come last first. `.None` when it asks for too many values at once.
-pub fn ask(q: Query, limit: u64) -> Option<Picked> needs { Crypt } fails { Broken } {
+/// limit in `q` they come last first. `.None` when it asks for too many values at once. What it needs is put together at once when
+/// that is little and nobody else waits; otherwise it fails with [[Growing]], and [[grow]] has to be called until that is done.
+pub fn ask(q: Query, limit: u64) -> Option<Picked> needs { Crypt } fails { Broken, Growing } {
     let among: Vec<str> = []
     if q.find.len() > 0 {
-        learn(q.kind)?
+        have(.Words { kind: q.kind.clone() })?
         among = [key[q.kind.len() + 1..key.len()].clone() for key in Index.find(q.find, "${q.kind}\t", ALL).keys]
     }
     // Reading a few records is quicker than going through an order.
@@ -316,21 +368,49 @@ pub fn ask(q: Query, limit: u64) -> Option<Picked> needs { Crypt } fails { Broke
     }
     let .Some(starts) = q.starts() else { return .None }
     let order = q.order()
-    let name = order.name()
-    if !Index.knows(name) { Index.make(order, rows(q.kind)?) }
-    .Some(Index.pick(name, starts, limit, among))
+    have(.InOrder { order: order.clone() })?
+    .Some(Index.pick(order.name(), starts, limit, among))
 }
 
-/// Takes in the words of `kind`, if that was not done yet.
-pub fn learn(kind: str) needs { Crypt } fails { Broken } { while learn_some(kind)? {} }
+/// The same for someone who can wait for everything.
+pub fn ask_now(q: Query, limit: u64) -> Option<Picked> needs { Crypt } fails { Broken } {
+    loop {
+        let key = try { return ask(q, limit)? } catch { Growing { key } => key, _ => ? }
+        while Index.wants().any({ w => w.name() == key }) { let _ = grow()? }
+    }
+}
 
 /// How many records are read at a time.
-priv const LESSON: u64 = 500
+priv const LESSON: u64 = 400
 
-/// Takes in the words of some more records of `kind`. `true` when there may be more.
-pub fn learn_some(kind: str) -> bool needs { Crypt } fails { Broken } {
-    let .Some(last) = Index.learned(kind) else { return false }
-    let more = some(kind, last, LESSON)?
-    Index.learn(kind, more, if more.len() < LESSON { "" } else { id_of(more[more.len() - 1].body) })
-    more.len() == LESSON
+/// Makes sure that `g` is there, or that it is wanted.
+pub fn have(g: Growth) needs { Crypt } fails { Broken, Growing } {
+    if g.is_whole() { return }
+    if Index.wants().len() == 0 && !g.some_more()? { return }
+    Index.want(g)
+    fail Growing { key: g.name() }
 }
+
+pub fn Growth.is_whole(g: Growth) -> bool needs { Index } { (match g { .InOrder { order } => Index.grown(order.name()), .Words { kind } => Index.learned(kind) }) is .None }
+
+/// Reads some more records for `g`. `false` when it is whole.
+priv fn Growth.some_more(g: Growth) -> bool needs { Crypt } fails { Broken } {
+    let (kind, had) = match g { .InOrder { order } => (order.kind.clone(), Index.grown(order.name())), .Words { kind } => (kind.clone(), Index.learned(kind)) }
+    let .Some(last) = had else { return false }
+    let more = some(kind, last, LESSON)?
+    let end = if more.len() < LESSON { "" } else { id_of(more[more.len() - 1].body) }
+    match g { .InOrder { order } => Index.grow(order, more, end), .Words { .. } => Index.learn(kind, more, end) }
+    end.len() > 0
+}
+
+/// Goes on a little with something that is wanted, a few milliseconds long. Gives what is whole now, if it is, and the caller calls
+/// again until [[Index.wants]] is empty.
+pub fn grow() -> Option<Growth> needs { Crypt } fails { Broken } {
+    let .Some(g) = Index.next_want() else { return .None }
+    if g.some_more()? { return .None }
+    Index.unwant(g)
+    .Some(g)
+}
+
+/// Takes in the words of some more records of `kind`, before somebody wants them. `true` when there may be more.
+pub fn learn_some(kind: str) -> bool needs { Crypt } fails { Broken } { (Growth.Words { kind: kind.clone() }).some_more()? }

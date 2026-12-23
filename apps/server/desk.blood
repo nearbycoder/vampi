@@ -51,8 +51,8 @@ priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome
     .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 8_388_608, heartbeat_ms: 15_000 } }
 }
 
-priv fn act(req: http.Request, h: Hall) -> http.Outcome
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
+priv fn act(req: http.Request, h: Hall, handle: http.ServerHandle) -> http.Outcome
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
     let body = body_of(req)
@@ -62,12 +62,14 @@ priv fn act(req: http.Request, h: Hall) -> http.Outcome
     let r = take_room(h)
     let answer: Option<std.json.Value> = .None
     let broken = ""
-    try { answer = r.post(coven.Who { device, client }, body, mut fx)? } catch { crypt.Broken { why } => broken = "${why} " }
+    let who = coven.Who { device, client }
+    try { answer = r.post(who, body, mut fx)? } catch { crypt.Broken { why } => broken = "${why} " }
     put_room(h, move r)
     // Steps before a broken one have happened, so their host work still has to.
     perform(fx, h)?
     if broken.len() > 0 { fail crypt.Broken { why: broken } }
-    send(h)?
+    send_to(.Some(who), h)?
+    handle.wake()
     match answer { .Some(v) => json(200, v.encode()), .None => problem(409, "connect to /api/live first") }
 }
 
@@ -95,7 +97,7 @@ priv fn run_of(req: http.Request, h: Hall) -> Option<coven.Run> {
 }
 
 priv fn mcp(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
  {
     // Browsers always send Origin and agents never do.
     if req.header("origin") is .Some(_) { return problem(403, "not for browsers") }
@@ -105,7 +107,7 @@ priv fn mcp(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome
 
 /// A delivery for a hook feed. Its signature is the only proof accepted, and a wrong one says
 /// nothing about which feeds exist.
-priv fn hook(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
+priv fn hook(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let fx: Vec<coven.Effect> = []
     let taken = coven.on_hook(req.param(0) ?? "", req.body_bytes(), req.header("x-hub-signature-256") ?? "", h.zone, mut fx)?
     perform(fx, h)?
@@ -122,7 +124,7 @@ priv const BACK_PAGE: str = r##"<!doctype html><html lang="en"><meta charset="ut
 <main><h1>@TITLE@</h1><p>@WORDS@</p></main></html>"##
 
 /// Where a browser ends after a sign-in at another service. Nothing from the address is repeated.
-priv fn back(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
+priv fn back(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let fx: Vec<coven.Effect> = []
     let l = coven.on_back(std.bytes.to_str(req.query()) ?? "", mut fx)?
     perform(fx, h)?
@@ -152,8 +154,8 @@ priv fn preflight() -> http.Outcome {
         .with_header("Access-Control-Max-Age", "86400"))
 }
 
-priv layer Desk(h: Hall): http.Exchange
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
 {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/environment", ENVIRONMENT)?
@@ -173,7 +175,7 @@ priv layer Desk(h: Hall): http.Exchange
                 ENVIRONMENT => json(200, coven.environment(VERSION)?.encode()),
                 PAIR => pair(req, h)?,
                 LIVE => live(meta, req, h)?,
-                ACT => act(req, h)?,
+                ACT => act(req, h, handle)?,
                 MCP => mcp(meta, req, h)?,
                 HOOK => hook(req, h)?,
                 BACK => back(req, h)?,

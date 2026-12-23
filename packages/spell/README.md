@@ -24,6 +24,10 @@ the host (`packages/coven`) sends the calls it names and hands back the answers.
 | `trouble(code) -> str` | A syntax error, before a program is stored |
 | `mentions(book, code) -> Vec<Tool>` | Tools a program names, for the card that asks to allow an automation |
 
+| `work(Job) -> Done` | All of these as one piece of computing, for a host that has it done on another thread: the news for a run, and what came of them |
+| `run.asleep()`, `run.words()`, `run_of(words)` | The program and the rest of the run apart, so that a host only wakes the program when it goes on |
+| `run.lose(why)` | Ends a run whose program cannot go on after a restart |
+
 A `Turn` has `send` (calls to send now), `ask` (the open question, the same until it is answered), `allow` (what a
 person allowed for good), `cancel` (calls under way nobody needs any more) and `done`.
 
@@ -76,6 +80,7 @@ the run up, as with calls today.
 
 ## Limits of this
 
+- A program may hold 8 MB while it waits.
 - What a program returns goes to the agent, as every tool's answer does today. `Program.seen` makes later calls to the
   web ask, if coven fills it from `output_from`.
 - Data from a service that is stored in Vampi is Vampi's from then on, unless coven names its source in `Answer.from`.
