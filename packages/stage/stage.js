@@ -382,17 +382,19 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (n.kids) o.kids = n.kids.map(k => smaller(k, s)).filter(Boolean)
     return o
   }
-  let made = 0, still = null
+  // Two in a draw, or with `apart` none: then `picture` draws them one by one, each within limits of its own.
+  let made = 0, still = null, apart = false, doing = null
+  const todo = new Map()
   const previewNode = (n, props, path, kids, scope, h) => {
     const view = props.view ?? [1200, 800], w = props.w, high = props.h ?? Math.round(w * view[1] / view[0]), s = w / view[0], id = props.page
     const mineToo = id.startsWith('pages/'), key = `${id} ${w} ${view} ${typeof props.style === 'object' ? JSON.stringify(props.style) : props.style ?? style}`
     if (owner) { owner.stills = true; owner.pics.push(key) }
-    const had = stills.get(key), fresh = had && (!mineToo || fast && had.changes === changes && had.clock === clock) && had.sized.every(([k, a, b]) => { const z = sizes.get(k); return !z || z.w === a && z.h === b })
+    const had = stills.get(key), fresh = had && (!mineToo || had.stuck || fast && had.changes === changes && had.clock === clock) && had.sized.every(([k, a, b]) => { const z = sizes.get(k); return !z || z.w === a && z.h === b })
     let pic = fresh ? had : null
-    if (!pic && !still && made < previews) {
-      made++
-      const was = { db, handlers, comps, drawn, gone, frame, owner, top, always, wired }
-      undo.push(() => { still = null; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always, wired } = was); if (!mineToo) tables.clear() })
+    const make = () => {
+      const was = { db, handlers, comps, drawn, gone, frame, owner, top, always, wired }, did = acts.length
+      // A picture does nothing: what it wanted done while it was drawn is dropped.
+      undo.push(() => { still = null; acts.length = did; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always, wired } = was); if (!mineToo) tables.clear() })
       try {
         const o = pageOf(id, props.style ? scopeOf(scopes.base, props.style) : root)
         still = { s, sized: [], owner }
@@ -406,9 +408,11 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
         stills.set(key, pic)
       } catch (e) { pic = { failed: e.message, changes, clock, sized: [] }; stills.set(key, pic) }
       finally { undo.pop()() }
+      return pic
     }
+    if (!pic && !still) if (apart) todo.set(key, make); else if (made < previews) { made++; make() }
     pic ??= had
-    if ((!pic || !fresh && fast && pic === had) && !still) { always = true; owner?.timers.push(['stills', { f: () => { state.dirty = true }, ms: 16 }]) }
+    if (!apart && (!pic || !fresh && fast && pic === had) && !still) { always = true; owner?.timers.push(['stills', { f: () => { state.dirty = true }, ms: 16 }]) }
     const box = { t: 'col', k: path, w, h: high, clip: true, still: id }
     for (const k of ['x', 'y', 'radius', 'border', 'borderW', 'label']) if (n[k] !== undefined) box[k] = n[k]
     if (pic && !pic.failed) return { ...box, bg: pic.bg, color: pic.color, kids: pic.kids }
@@ -450,7 +454,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const known = (kind, id) => {
     let row
     for (const a of questions.values()) if (a.kind === kind && a.rows) { const i = find(a.rows, id); if (i >= 0) { row = a.rows[i]; break } }
-    for (const l of layers) if (l.kind === kind && l.id === id) row = l.what === 'del' ? undefined : (l.over?.[0] === row ? l.over : l.over = [row, laid(row, l)])[1]
+    for (const l of layers) if (l.kind === kind && l.id === id) row = l.what === 'del' ? undefined : (l.over && l.over[0] === row ? l.over : l.over = [row, laid(row, l)])[1]
     return row
   }
   const laid = (row, l) => { const o = { ...row, ...l.fields, id: l.id }; for (const k in l.fields) if (o[k] === null) delete o[k]; return o }
@@ -567,14 +571,32 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // A limit stops the engine at once: no `finally` runs. What was under way is put right before the next call.
   let going = false
   const righted = () => { while (undo.length) undo.pop()(); frame = owner = run = null; depth = again = 0; going = false; whole = true }
+  // The next preview on the screen that waits for its picture. Those whose source is not here are only asked for.
+  const picture = () => {
+    let any = false
+    for (const key of top ? each(top, 'pics', []) : []) {
+      const make = todo.get(key); if (!make) continue
+      todo.delete(key); going = true; doing = key
+      const asked = wanted.size, pic = make()
+      going = false; doing = null; any = true
+      for (const c of busy) if (c.pics.includes(key)) stale(c)
+      state.dirty = true
+      if (!(pic.failed && wanted.size > asked)) return true
+    }
+    if (!any) todo.clear()
+    return any
+  }
+  // It went over a limit, and is not tried again as it is.
+  const pictured = () => { const key = doing; while (undo.length) undo.pop()(); frame = owner = run = null; depth = 0; going = false; doing = null; if (key) { stills.set(key, { failed: 'It takes too long', changes, clock, sized: [], stuck: true }); for (const c of busy) if (c.pics.includes(key)) stale(c); state.dirty = true } }
   const timers = () => new Map(top ? each(top, 'timers', []) : [])
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
     begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopeOf(scopes.base, style), look); return engine },
     // Modules that were missing have come. One that was there before needs `begin`.
-    arrived() { for (const [k, p] of stills) if (p.failed) stills.delete(k); for (const c of busy) if (c.stills) stale(c); state.dirty = true },
+    arrived() { for (const [k, p] of stills) if (p.failed && !p.stuck) stills.delete(k); for (const c of busy) if (c.stills) stale(c); state.dirty = true },
     wanted() { const l = [...wanted]; wanted.clear(); return l },
+    apart() { apart = true }, picture, pictured, pictures() { return todo.size > 0 },
     forget(paths) { whole = true; stills.clear(); for (const p of paths) modules.delete(p) },
     draw() {
       if (going) righted()
