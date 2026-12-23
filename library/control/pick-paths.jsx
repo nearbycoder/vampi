@@ -26,7 +26,7 @@ export default function PickPaths() {
       <Rect x={0} y={h - F + 4} w={w} h={F - 8} fill="raised" />
       {place.map((g, s) => { const a = Math.floor(s / DEEP), d = s % DEEP, x = A * a + path + 4, y = h - F - (d + 1) * r + 2, heat = COUNT[g] / most, need = order.includes(g); return (
         <Fragment key={g}><Rect x={x} y={y} w={A - path - 8} h={r - 4} fill="surface" /><Rect x={x} y={y} w={A - path - 8} h={r - 4} fill="#d9a400" opacity={heat * 0.85} /><Rect x={x} y={y} w={A - path - 8} h={r - 4} fill="#ffffff00" stroke={hand === s ? 'accent' : need ? 'text' : 'line'} strokeW={hand === s ? 5 : need ? 3 : 1} onPress={() => press(s)} />
-          <Label x={x + (n ? 4 : 9)} y={y + (n ? 17 : 22)} size={n ? 12 : 17} weight={need ? 700 : 500} color="text">{n ? GOODS[g].slice(0, 6) : GOODS[g]}</Label>{COUNT[g] > 0 && <Label x={x + (n ? 4 : 9)} y={y + r - 13} size={n ? 12 : 14} color="text">{COUNT[g]}{n ? '' : ' picks'}</Label>}</Fragment>) })}
+          <Label x={x + (n ? 4 : 9)} y={y + (n ? 17 : 22)} size={n ? 12 : 17} weight={need ? 700 : 500} color="text">{n ? GOODS[g].slice(0, 6) : GOODS[g]}</Label>{COUNT[g] > 0 && <Label x={x + (n ? 4 : 9)} y={y + r - 13} size={n ? 12 : 14} color="text">{COUNT[g]}{n ? '' : COUNT[g] === 1 ? ' pick' : ' picks'}</Label>}</Fragment>) })}
       <Path d={walks[k].pts.map(([a, d], i) => { const last = walks[k].pts[i - 1], off = last && last[1] >= 0 ? 5 : -5; return `${i ? 'L' : 'M'}${X(a) + (d >= 0 ? -5 : off)} ${Y(d)}${d >= 0 ? `h10` : ''}` }).join('')} stroke="accent" strokeW={n ? 3.5 : 5} motion="smooth" />
       <Circle cx={X(0)} cy={Y(-1)} r={n ? 11 : 14} fill="accent" /><Label x={X(0) + 20} y={h - (n ? 8 : 12)} size={n ? 13 : 16} weight={600} color="text">Door</Label>
     </>)
