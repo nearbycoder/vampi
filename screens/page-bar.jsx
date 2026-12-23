@@ -1,5 +1,6 @@
 import { ago } from 'kit/words'
 import { Question } from 'screens/questions'
+import { Picture } from 'screens/library'
 
 // What a person does with the page they are on. The bar at its foot changes it by asking, without leaving: it stands below
 // the page and never over it, so it does not cover what someone wants to select. The menu under its name does the rest.
@@ -10,9 +11,9 @@ export const samples = {
   chats: [{ id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'Page bar', started_ms: T - 41000, at_ms: T - 41000 }],
   messages: [{ id: 'c1.1', chat: 'c1', n: 1, role: 'user', status: 'sent', text: 'Add a filter by owner' }, { id: 'c1.2', chat: 'c1', n: 2, role: 'tool', status: 'running', text: 'Editing', detail: 'A row of owners above the columns' }],
   versions: [
-    { id: 'v3', page: 'page-bar', at_ms: T - 3 * MIN, who: 'Claude Code', did: 'Cards show who owns them', now: true },
-    { id: 'v2', page: 'page-bar', at_ms: T - 190 * MIN, who: 'You', did: 'Renamed to Launch board' },
-    { id: 'v1', page: 'page-bar', at_ms: T - 3000 * MIN, who: 'Claude Code', did: 'Made the page' },
+    { id: 'v3', of: 'apps/board', n: 3, at_ms: T - 3 * MIN, who: 'Claude Code', about: 'Cards show who owns them', now: true },
+    { id: 'v2', of: 'apps/board', n: 2, at_ms: T - 190 * MIN, who: 'You', about: 'Renamed to Launch board' },
+    { id: 'v1', of: 'apps/board', n: 1, at_ms: T - 3000 * MIN, who: 'Claude Code', about: 'Made the page' },
   ],
   agents: [{ id: 'claude', name: 'Claude Code', status: 'ready', account: 'in' }],
 }
@@ -116,7 +117,7 @@ export function PageMenu({ frame }) {
   const close = () => frame.setMenu(''), phone = frame.phone, View = { rename: RenamePage, icon: PageIcons, versions: PageVersions, delete: DeletePage }[frame.menu] ?? PageMenuMain
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={close}>
-      <Col w={phone ? screen.width : frame.menu === 'versions' ? 380 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
+      <Col w={phone ? screen.width : frame.menu === 'versions' ? 382 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
         <View frame={frame} page={me} pages={pages} onClose={close} />
       </Col>
     </Layer>
@@ -190,23 +191,35 @@ export function PageIcons({ page, pages, onClose }) {
 }
 
 export function PageVersions({ page, frame }) {
-  const versions = useRecords('versions', { where: { page: page.id }, sort: '-at_ms' })
+  const versions = useRecords('versions', { where: { of: page.path }, sort: '-n' }), s = useStyle()
+  const [open, setOpen] = useState(null)
   return (
     <Col w="fill" gap={0}>
-      <Row w="fill" h={36} gap={4}><Button size="sm" kind="quiet" icon="chevron-left" label="Back" onPress={() => frame.setMenu('main')} /><Text size="sm" weight={600} grow>Versions</Text></Row>
-      <Scroll w="fill" maxH={360} gap={0}>{versions.map(v => <VersionRow key={v.id} version={v} />)}</Scroll>
-      {!versions.length && <Text size="sm" color="muted" align="center">Nothing has changed yet.</Text>}
-      <Row w="fill" h={30} pad={[10, 0]}><Text size="xs" color="muted">What the page keeps, such as cards and notes, stays as it is.</Text></Row>
+      <Row w="fill" h={36} gap={4}><Button size="sm" kind="quiet" icon="chevron-left" label="Back" onPress={() => frame.setMenu('main')} /><Text size="sm" weight={s.weights.title} grow>Versions</Text></Row>
+      <Scroll w="fill" maxH={Math.min(520, screen.height - 160)} gap={0}>{versions.map(v => <VersionRow key={v.id} version={v} page={page} open={open === v.id} onPress={() => setOpen(open === v.id ? null : v.id)} />)}</Scroll>
+      {!versions.length && <Row w="fill" h={44} pad={[10, 0]}><Text size="sm" color="muted">Nothing has changed yet.</Text></Row>}
     </Col>
   )
 }
 
-export function VersionRow({ version }) {
+// Pressed, it shows the page as it was then, and the button that puts it back.
+export function VersionRow({ version, page, open, onPress }) {
+  const w = screen.narrow ? screen.width - 48 : 350
   return (
-    <Row w="fill" minH={52} gap={12} pad={[10, 6]} border="line" borders="t">
-      <Col grow gap={1}><Text size="sm" lines={1}>{version.did || 'Changed'}</Text><Text size="xs" color="muted" lines={1}>{version.who}, {ago(version.at_ms)}</Text></Col>
-      {version.now ? <Text size="sm" color="muted">In use</Text> : <Trusted do={{ restore: version.id, page: version.page }} size="sm" label="Put back" />}
-    </Row>
+    <Col w="fill" gap={10} pad={[10, open ? 10 : 8]} border="line" borders="t" bg={open ? 'surface' : undefined}>
+      <Row w="fill" gap={12} label={`Version ${version.n}: ${version.about || 'changed'}`} onPress={version.now ? undefined : onPress}>
+        <Text size="xs" color="muted" minW={18}>{version.n}</Text>
+        <Col grow gap={1}><Text size="sm" lines={open ? 4 : 1}>{version.about || 'Changed'}</Text><Text size="xs" color="muted" lines={1}>{version.who}, {version.when ?? ago(version.at_ms)}</Text></Col>
+        {version.now ? <Text size="xs" color="muted">In use</Text> : <Icon name={open ? 'chevron-up' : 'chevron-down'} size={14} color="muted" />}
+      </Row>
+      {open && (
+        <>
+          <Picture of={{ ...page, path: `${version.of}@${version.n}` }} w={w} view={screen.narrow ? [390, 260] : [1050, 600]} />
+          <Text size="xs" color="muted">What the page keeps, such as cards and notes, stays as it is now.</Text>
+          <Row><Trusted do={{ restore: version.of, version: version.n }} size="sm" kind="primary" label="Put it back" /></Row>
+        </>
+      )}
+    </Col>
   )
 }
 

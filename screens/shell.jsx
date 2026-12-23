@@ -26,6 +26,7 @@ export const samples = {
     { id: 'calendar', path: 'pages/calendar', title: 'Launch calendar', icon: 'calendar', about: 'Milestones by week', order: 6, opened_ms: T - 5 * DAY },
     { id: 'metrics', path: 'pages/metrics', title: 'Weekly metrics', icon: 'chart', about: 'Sign-ups, active users and revenue', order: 7, opened_ms: T - 9 * DAY },
   ],
+  versions: [{ id: 'v3', of: 'apps/board', n: 3, at_ms: T - 3 * MIN, who: 'Claude Code', about: 'Cards show who owns them', now: true }, { id: 'v2', of: 'apps/board', n: 2, at_ms: T - 190 * MIN, who: 'You', about: 'Renamed to Launch board' }, { id: 'v1', of: 'apps/board', n: 1, at_ms: T - 3000 * MIN, who: 'Claude Code', about: 'Made the page' }],
   chats: [
     { id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'Launch board', at_ms: T - 1 * MIN, started_ms: T - 2 * MIN },
     { id: 'c2', title: 'Remind the team about Friday', agent: 'claude', status: 'running', waits: true, at_ms: T - 6 * MIN, started_ms: T - 8 * MIN },

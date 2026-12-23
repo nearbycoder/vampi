@@ -25,7 +25,7 @@ export const samples = {
     { id: 'c6', title: 'Compare the two pricing pages', agent: 'antigravity', status: 'idle', at_ms: T - 3 * DAY },
   ],
   asks: [{ id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', title: 'Send a message to #launch in Slack', service: 'Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'deny', name: 'Do not allow' }], at_ms: T - 6 * MIN }],
-  automations: [{ id: 't1', title: 'Pull requests from GitHub', status: 'trouble', why: 'GitHub refused the key. Sign in again.', at_ms: T - 30 * MIN }],
+  automations: [{ id: 't1', title: 'Pull requests from GitHub', status: 'failing', why: 'GitHub refused the key. Sign in again.', at_ms: T - 30 * MIN }],
   agents: [{ id: 'claude', name: 'Claude Code', status: 'ready', account: 'in' }, { id: 'codex', name: 'Codex', status: 'ready', account: 'in' }],
   library,
 }
@@ -161,7 +161,7 @@ export function FromLibrary({ w }) {
 
 export default function Home() {
   const s = useStyle(), pages = useRecords('pages', { sort: '-opened_ms' }).filter(p => !p.ships && !p.hidden), all = useRecords('chats', { sort: '-at_ms' }), chats = all.filter(c => !c.archived)
-  const asks = useRecords('asks', { where: { status: 'pending' }, sort: '-at_ms' }), agents = useRecords('agents'), trouble = useRecords('automations', { where: { status: 'trouble' } })
+  const asks = useRecords('asks', { where: { status: 'pending' }, sort: '-at_ms' }), agents = useRecords('agents'), trouble = useRecords('automations', { where: { status: ['failing', 'refused'] } })
   const [words, setWords] = useState('')
   const phone = screen.narrow, pad = phone ? 16 : 40, w = Math.min(1080, screen.width - 2 * pad), split = w >= 860, side = 320, left = split ? w - side - 48 : w
   const able = agents.length === 0 || agents.some(a => a.status === 'looking' || (a.status === 'ready' && a.account !== 'out'))

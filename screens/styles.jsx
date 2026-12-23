@@ -4,17 +4,17 @@ import { style as night } from 'styles/night'
 export const page = { title: 'Styles', icon: 'palette', about: 'Choose how all of Vampi looks' }
 const c = (bg, surface, raised, line, text, muted, accent, onAccent) => ({ bg, surface, raised, line, text, muted, accent, onAccent })
 export const samples = {
-  session: [{ id: 'this', env_name: 'Studio', link: 'online' }],
+  session: [{ id: 'this', env_name: 'Studio', link: 'online' }], settings: [{ id: 'look', style: 'night' }],
   styles: [
-    { id: 'night', title: 'Night', about: 'Near black, warm greys and one deep red', dark: true, on: true, look: {} },
-    { id: 'paper', title: 'Paper', about: 'White, ink and one blue', look: { colors: c('#fbfbfa', '#ffffff', '#efeeec', '#e2e0dc', '#1b1a19', '#6d6a66', '#2257d6', '#ffffff') } },
-    { id: 'news', title: 'Newspaper', about: 'Ink, rules and serifs', look: { colors: c('#f6f2ea', '#f6f2ea', '#e9e3d6', '#1f1d1a', '#1a1816', '#625c52', '#8c1c13', '#fbf7ef'), fonts: { body: 'serif', title: 'didone' }, weights: { title: 700, label: 600 }, radius: { control: 0, card: 0 } } },
-    { id: 'brutal', title: 'Brutal', about: 'Thick lines, hard shadows, no curves', parts: ['Button', 'Card'], look: { colors: c('#f3efe2', '#ffffff', '#ffe14d', '#111111', '#111111', '#55524a', '#ff4d2e', '#111111'), fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 }, line: 2 } },
-    { id: 'term', title: 'Terminal', about: 'Green on black, one font', dark: true, parts: ['Sidebar', 'Button'], look: { colors: c('#050805', '#081008', '#0f2212', '#1f4a28', '#8dfba4', '#4fae66', '#8dfba4', '#041006'), fonts: { body: 'mono', title: 'mono' }, weights: { title: 500, label: 400 }, radius: { control: 0, card: 0 } } },
-    { id: 'glass', title: 'Glass', about: 'Frosted panes over dusk', dark: true, look: { colors: c({ from: '#233048', to: '#5b3b58', angle: 150 }, '#ffffff17', '#ffffff26', '#ffffff2e', '#f7f4f8', '#c5bccb', '#f5c6a5', '#2a1c1d'), fonts: { body: 'geo', title: 'geo' }, radius: { control: 14, card: 24 } } },
-    { id: 'harbour', title: 'Harbour', about: 'Slate blue and brass', dark: true, mine: true, look: { colors: c('#0e1520', '#141d2b', '#1d293b', '#2a384e', '#e6edf7', '#8fa0b8', '#d9a441', '#1b1405') } },
-    { id: 'meadow', title: 'Meadow', about: 'Pale green, round and quiet', look: { colors: c('#eef3ea', '#fbfdf9', '#dfe8d9', '#cbd8c3', '#1d2a1c', '#5d6e59', '#2f7a3d', '#ffffff'), fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 17, card: 20 } } },
-    { id: 'studio', title: 'Print shop', about: 'Cream, black and vermilion', look: { colors: c('#f4ead8', '#fffaf0', '#efe2ca', '#cbb997', '#2b2118', '#77654f', '#c93c1b', '#fff7ea'), fonts: { body: 'grotesk', title: 'slab' }, radius: { control: 2, card: 2 } } },
+    { id: 'night', title: 'Night', about: 'Near black, warm greys and one deep red', dark: true, style: {} },
+    { id: 'paper', title: 'Paper', about: 'White, ink and one blue', style: { colors: c('#fbfbfa', '#ffffff', '#efeeec', '#e2e0dc', '#1b1a19', '#6d6a66', '#2257d6', '#ffffff') } },
+    { id: 'news', title: 'Newspaper', about: 'Ink, rules and serifs', style: { colors: c('#f6f2ea', '#f6f2ea', '#e9e3d6', '#1f1d1a', '#1a1816', '#625c52', '#8c1c13', '#fbf7ef'), fonts: { body: 'serif', title: 'didone' }, weights: { title: 700, label: 600 }, radius: { control: 0, card: 0 } } },
+    { id: 'brutal', title: 'Brutal', about: 'Thick lines, hard shadows, no curves', parts: ['Button', 'Card'], style: { colors: c('#f3efe2', '#ffffff', '#ffe14d', '#111111', '#111111', '#55524a', '#ff4d2e', '#111111'), fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 }, line: 2 } },
+    { id: 'term', title: 'Terminal', about: 'Green on black, one font', dark: true, parts: ['Sidebar', 'Button'], style: { colors: c('#050805', '#081008', '#0f2212', '#1f4a28', '#8dfba4', '#4fae66', '#8dfba4', '#041006'), fonts: { body: 'mono', title: 'mono' }, weights: { title: 500, label: 400 }, radius: { control: 0, card: 0 } } },
+    { id: 'glass', title: 'Glass', about: 'Frosted panes over dusk', dark: true, style: { colors: c({ from: '#233048', to: '#5b3b58', angle: 150 }, '#ffffff17', '#ffffff26', '#ffffff2e', '#f7f4f8', '#c5bccb', '#f5c6a5', '#2a1c1d'), fonts: { body: 'geo', title: 'geo' }, radius: { control: 14, card: 24 } } },
+    { id: 'harbour', title: 'Harbour', about: 'Slate blue and brass', dark: true, own: true, style: { colors: c('#0e1520', '#141d2b', '#1d293b', '#2a384e', '#e6edf7', '#8fa0b8', '#d9a441', '#1b1405') } },
+    { id: 'meadow', title: 'Meadow', about: 'Pale green, round and quiet', style: { colors: c('#eef3ea', '#fbfdf9', '#dfe8d9', '#cbd8c3', '#1d2a1c', '#5d6e59', '#2f7a3d', '#ffffff'), fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 17, card: 20 } } },
+    { id: 'studio', title: 'Print shop', about: 'Cream, black and vermilion', style: { colors: c('#f4ead8', '#fffaf0', '#efe2ca', '#cbb997', '#2b2118', '#77654f', '#c93c1b', '#fff7ea'), fonts: { body: 'grotesk', title: 'slab' }, radius: { control: 2, card: 2 } } },
   ],
 }
 
@@ -47,7 +47,7 @@ export function StyleCard({ style: one, w, worn, onPress }) {
   const h = Math.round(w * 0.56), s = useStyle()
   return (
     <Col w={w} gap={10} label={`${one.title}: ${one.about}`} hover={{ opacity: 0.88 }} onPress={onPress}>
-      <Styled with={over(night, one.look)}><StyleSample w={w} h={h} /></Styled>
+      <Styled with={over(night, one.style)}><StyleSample w={w} h={h} /></Styled>
       <Row w="fill" gap={8} pad={[2, 0]} align="start">
         <Col grow gap={1}><Text size="sm" weight={s.weights.title} lines={1}>{one.title}</Text><Text size="sm" color="muted" lines={1}>{one.about}</Text></Col>
         {worn && <Badge tone={worn === 'Trying' ? 'accent' : undefined}>{worn}</Badge>}
@@ -69,9 +69,9 @@ export function StyleAsk() {
 
 const KINDS = [['', 'All'], ['light', 'Light'], ['dark', 'Dark'], ['mine', 'Yours']]
 export default function Styles() {
-  const s = useStyle(), here = useRecord('session', 'this')
+  const s = useStyle(), here = useRecord('session', 'this'), worn = useRecord('settings', 'look')?.style ?? 'night'
   const [kind, setKind] = useState('')
-  const all = useRecords('styles').filter(x => !kind || (kind === 'mine' ? x.mine : !!x.dark === (kind === 'dark')))
+  const all = useRecords('styles').filter(x => !kind || (kind === 'mine' ? x.own : !!x.dark === (kind === 'dark')))
   const phone = screen.narrow, pad = phone ? 16 : 32
   return (
     <Col w="fill" h={screen.height} gap={0}>
@@ -82,7 +82,7 @@ export default function Styles() {
       </Col>
       {all.length ? <Tiles key={kind} count={all.length} w={screen.width} pad={pad} minW={phone ? 300 : 250} gap={24} itemH={w => Math.round(w * 0.56) + 52} item={(i, w) => {
         const x = all[i]
-        return x ? <StyleCard key={x.id} style={x} w={w} worn={here?.trying === x.id ? 'Trying' : x.on ? 'In use' : ''} onPress={() => app.do('try_style', { style: x.on ? undefined : x.id })} /> : null
+        return x ? <StyleCard key={x.id} style={x} w={w} worn={here?.trying === x.id ? 'Trying' : x.id === worn ? 'In use' : ''} onPress={() => app.do('try_style', { style: x.id === worn ? undefined : x.id })} /> : null
       }} /> : <Empty icon="palette" title="None yet">A style you have made shows here.</Empty>}
     </Col>
   )
