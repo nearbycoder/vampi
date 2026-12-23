@@ -84,15 +84,24 @@ pub struct Sheet {
     /// Lines of JSON for the host: see [[input]].
     says: Vec<u8> = []
     words: Vec<Known> = []
+    /// Drawings with something that moves smoothly or answers to a press. On a shell that is no browser, all.
+    shapes: vampi_client.shapes.Shapes = vampi_client.shapes.Shapes.new(true, 1.0)
+    /// The host paints shapes itself, as a browser does.
+    web: bool = true
     hand: Hand = Hand {}
     marked: Marked = Marked {}
     asks: str = ""
+    /// The square code that was made last, and what for.
+    pairs_as: u64 = 0
+    pairing: Code = Code {}
 }
 
 /// The key of the page's own scroll.
 pub const PAGE: u64 = 1
 
 pub fn Sheet.new() -> Sheet { Sheet {} }
+/// For a shell that paints shapes as triangles. `px` is how many pixels a point has.
+pub fn Sheet.native(px: f32) -> Sheet { Sheet { web: false, shapes: vampi_client.shapes.Shapes.new(false, px) } }
 
 /// What is kept for `key`, as its place in `kept`.
 pub fn Sheet.keep(mut s: Sheet, key: u64) -> u64 {
@@ -140,6 +149,15 @@ pub fn Sheet.prepare(mut s: Sheet) -> bool {
     if !s.stale { return false }
     // A border is whole pixels, and at least one.
     for n in mut s.tree.nodes { for q in 0..4 { if n.edge[q] > 0.0 { n.edge[q] = std.num.max<f32>(std.f32.floor(n.edge_w * s.scale), 1.0) / s.scale } } }
+    // What is in a layer at an edge of the screen keeps out of what the system draws there.
+    let safe = s.flow.safe
+    for n in mut s.tree.nodes {
+        if !(n.kind is .Layer) { continue }
+        let wide = n.w is .Fill
+        let part: [f32; 4] = match n.spot { .Top => [safe[0], if wide { safe[1] } else { 0.0 }, 0.0, if wide { safe[3] } else { 0.0 }], .Bottom => [0.0, if wide { safe[1] } else { 0.0 }, safe[2], if wide { safe[3] } else { 0.0 }], .Left => [safe[0], 0.0, safe[2], safe[3]], .Right => [safe[0], safe[1], safe[2], 0.0], _ => NO_EDGE }
+        for q in 0..4 { n.pad[q] += part[q] - n.safe[q] }
+        n.safe = part
+    }
     if s.flow.lay(s.tree, mut s.type, s.width, s.height) { return true }
     s.stale = false
     s.seen.clear()
@@ -155,10 +173,12 @@ pub fn Sheet.prepare(mut s: Sheet) -> bool {
             let at = s.flow.at[i]
             if s.kept[k].told_w != at.w || s.kept[k].told_h != at.h { s.kept[k].told_w = at.w; s.kept[k].told_h = at.h; s.say_size(n, at.w, at.h) }
         }
+        if n.kind is .Draw && n.end.to_u64() > i + 1 { s.tree.nodes[i].drawing = s.give(i) }
         // What stays at its end goes there when it grows.
         if n.scrolls() && n.sticks { let k = s.keep(n.key); if s.kept[k].ends { let (x, y) = s.room_to_scroll(i); if n.across { s.kept[k].x = x } else { s.kept[k].y = y } } }
         if n.kind is .Entry && n.focus && s.kept_of(n.key) is .None { let _ = s.keep(n.key); s.focus = n.key; s.ring = false; s.say_focus(i) }
     }
+    s.shapes.sweep()
     false
 }
 
@@ -178,7 +198,7 @@ pub fn Sheet.room_to_scroll(s: Sheet, i: u64) -> (f32, f32) {
 @derive(Copy)
 priv struct In { x: f32, y: f32, shown: Box, ink: Paint, typo: Typo }
 
-priv const NO_EDGE: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+const NO_EDGE: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 
 /// Makes the picture of this moment. How many milliseconds from now it wants to be called again: 0 is
 /// with the next frame and -1 is when something changes.
@@ -189,6 +209,7 @@ pub fn Sheet.paint(mut s: Sheet, now: f64) -> f64 {
     s.turn += 1
     s.pic.ops.clear()
     s.order.clear()
+    if s.shapes.step((now * 1.0e6).to_u64()) { s.soon() }
     let screen = Box { x: 0.0, y: 0.0, w: s.width, h: s.height }
     s.pic.rect(screen, NO_EDGE, s.tree.bg, Paint {}, NO_EDGE, Shade {})
     let top = In { x: 0.0, y: 0.0, shown: screen, ink: s.tree.ink, typo: s.tree.typo() }
@@ -210,7 +231,7 @@ priv fn Sheet.soon(mut s: Sheet) { s.wake = 0.0 }
 fn Sheet.later(mut s: Sheet, ms: f64) { if s.wake < 0.0 || ms < s.wake { s.wake = std.num.max<f64>(ms, 0.0) } }
 
 /// The nearest place that falls between two pixels.
-priv fn Sheet.even(s: Sheet, v: f32) -> f32 { std.f32.round(v * s.scale) / s.scale }
+fn Sheet.even(s: Sheet, v: f32) -> f32 { std.f32.round(v * s.scale) / s.scale }
 priv fn Sheet.even_box(s: Sheet, b: Box) -> Box {
     let x = s.even(b.x)
     let y = s.even(b.y)
@@ -394,8 +415,11 @@ priv fn Sheet.paint_node(mut s: Sheet, i: u64, n: Node, k: Skin, b: Box, whole: 
             let size = if n.size > 0.0 { n.size } else { ICON }
             let turn: f32 = 0.0
             if n.spin && !s.still { let t = s.now / 1000.0; turn = ((t - std.f64.floor(t)) * 360.0).to_f32(); s.soon() }
-            let name = s.type.say(s.tree.text_of(n.icon))
-            s.pic.icon(name, b.x + n.pad[3] + n.edge[3], b.y + n.pad[0] + n.edge[0], size, if n.stroke_w > 0.0 { n.stroke_w } else { 1.6 }, here.ink, turn)
+            let stroke = if n.stroke_w > 0.0 { n.stroke_w } else { 1.6 }
+            let (x, y) = (b.x + n.pad[3] + n.edge[3], b.y + n.pad[0] + n.edge[0])
+            if s.web { s.pic.icon(s.type.say(s.tree.text_of(n.icon)), x, y, size, stroke, here.ink, turn); return }
+            let made = s.shapes.icon(s.tree.str_of(n.icon), vampi_client.IconLook { size, stroke, colour: here.ink.from, spin: n.spin && !s.still })
+            s.pic.drawn(made, x, y, here.ink.from)
             return
         }
         .Image => {
@@ -533,7 +557,7 @@ priv fn Sheet.paint_entry(mut s: Sheet, i: u64, n: Node, b: Box, snapped: Box, h
     if para == NONE { return }
     let ix = para.to_u64()
     let high = s.type.lay(para, if n.lines == 0 { -1.0 } else { room.w }, 0)
-    let ink = if n.value.len > 0 { here.ink } else { here.ink.faded(0.5) }
+    let ink = if n.value.len > 0 { here.ink } else { here.ink.faded(0.6) }
     let y = if n.lines == 0 { room.y + (room.h - high) / 2.0 } else { room.y }
     let over = high > room.h + 1.0 || (n.lines == 0 && s.type.paras[ix].wide > room.w)
     if over { s.pic.clip(room, NO_EDGE) }
@@ -558,18 +582,68 @@ pub fn Sheet.in_front(s: Sheet, i: u64) -> bool {
 
 // Drawings
 
+/// Gives a drawing to [[shapes]], when that has something to do for it. Its number there.
+priv fn Sheet.give(mut s: Sheet, i: u64) -> u32 {
+    let d = s.tree.nodes[i]
+    let end = d.end.to_u64()
+    let j = i + 1
+    let needs = !s.web
+    while j < end && !needs { let q = s.tree.nodes[j]; needs = q.motion != .None || q.presses() || q.on.drag >= 0; j = q.end.to_u64() }
+    if !needs { return NONE }
+    let at = s.flow.at[i]
+    s.shapes.begin(d.key, std.num.max<f32>(at.w - d.side_w(), 0.0), std.num.max<f32>(at.h - d.side_h(), 0.0), (d.view_w, d.view_h), !d.sticks)
+    let ink = s.ink_in(i)
+    j = i + 1
+    while j < end {
+        let q = s.tree.nodes[j]
+        s.shapes.add(s.shape_of(q, ink), s.tree.text_of(q.text), s.tree.points.view_of()[(if q.kind is .Poly { q.points.at.to_u64() } else { 0 })..(if q.kind is .Poly { (q.points.at + q.points.len).to_u64() } else { 0 })])
+        j = q.end.to_u64()
+    }
+    s.shapes.end()
+}
+priv fn inked(p: Paint) -> vampi_client.shapes.Ink { vampi_client.shapes.Ink { stops: p.stops, from: p.from, via: p.via, to: p.to, angle: p.angle } }
+priv fn Sheet.shape_of(s: Sheet, q: Node, ink: Paint) -> vampi_client.shapes.Shape {
+    let k = s.tree.skins[q.skin.to_u64()]
+    let label = q.kind is .Label
+    let sized = q
+    if label && sized.size == 0.0 { sized.size = 12.0 }
+    let t = s.tree.typo().within(sized)
+    let (on, off) = if q.dash.len > 0 { two_of(s.tree.text_of(q.dash)) } else { (0.0f32, 0.0f32) }
+    vampi_client.shapes.Shape {
+        form: match q.kind { .Circle => .Circle, .Rect => .Rect, .Line => .Line, .Arc => .Arc, .Poly => .Poly, .Label => .Label, _ => .Path }
+        key: q.key, n: q.n
+        fill: inked(if label { if (k.has & HAS_INK) != 0 && k.ink.stops > 0 { k.ink } else { ink } } else { q.fill }), stroke: inked(q.stroke), width: q.stroke_w
+        cap: q.cap, dash_on: on, dash_off: off, opacity: if (k.has & HAS_OPACITY) != 0 { k.opacity } else { 1.0 }, closed: q.closed
+        face: face_of(t.face), size: t.size, anchor: match q.anchor { .Center => 1, .End => 2, _ => 0 }, base: match q.base { .Center => 1, .Start => 2, _ => 0 }
+        smooth: q.motion != .None && !s.still, hot: q.presses() || q.on.drag >= 0
+    }
+}
+
 priv fn Sheet.paint_draw(mut s: Sheet, i: u64, n: Node, b: Box, snapped: Box, r: [f32; 4], here: In) {
     if n.end.to_u64() == i + 1 { return }
     let clips = !n.sticks
     if clips { s.pic.clip(snapped, r) }
+    if !s.web {
+        s.pic.drawn(n.drawing, snapped.x + n.pad[3] + n.edge[3], snapped.y + n.pad[0] + n.edge[0], here.ink.from)
+        if clips { s.pic.end() }
+        return
+    }
     let (x, y, by) = s.view_of(n, Box { x: snapped.x, y: snapped.y, ..b })
     s.pic.draw(x, y, by)
     let j = i + 1
+    let count: u32 = 0
     while j < n.end.to_u64() {
         let q = s.tree.nodes[j]
         let k = s.look_of(q)
+        if n.drawing != NONE && q.motion != .None {
+            // On its way from where it was.
+            let now = s.shapes.shown(n.drawing, count)
+            q.n = now.n; q.stroke_w = now.width; k.opacity = now.opacity
+            if q.kind is .Label { q.size = now.size }
+        }
         if q.kind is .Label { s.paint_label(q, k, here) } else if q.kind.shape() { s.pic.shape(s.tree, q, mut s.type, k.opacity) }
         j = q.end.to_u64()
+        count += 1
     }
     s.pic.end()
     if clips { s.pic.end() }
@@ -609,6 +683,11 @@ priv fn Sheet.paint_label(mut s: Sheet, n: Node, k: Skin, here: In) {
 /// What a layer or a `Trusted` would have inherited.
 fn Sheet.ink_at(s: Sheet, i: u64) -> Paint {
     let up = s.tree.nodes[i].parent
+    if up == NONE { s.tree.ink } else { s.ink_in(up.to_u64()) }
+}
+/// The colour of words in node `i`.
+fn Sheet.ink_in(s: Sheet, i: u64) -> Paint {
+    let up = i.to_u32()
     while up != NONE {
         let k = s.tree.skins[s.tree.nodes[up.to_u64()].skin.to_u64()]
         if (k.has & HAS_INK) != 0 && k.ink.stops > 0 { return k.ink }

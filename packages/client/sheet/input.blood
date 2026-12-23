@@ -71,27 +71,38 @@ fn Sheet.say_window(mut s: Sheet, n: Node, from: u32) {
 fn Sheet.say_focus(mut s: Sheet, i: u64) { put(mut s.says, "{\"focus\":$i}\n") }
 fn Sheet.say_text(mut s: Sheet, what: str, text: [u8]) { put(mut s.says, "{\"$what\":"); quoted(mut s.says, text); put(mut s.says, "}\n") }
 
+/// What presses on node `i` count in: where its corner is, how large it is, and how many points one of its units
+/// has. A shape counts in the units of its drawing, and a part of a text in its text.
+priv fn Sheet.measure_of(s: Sheet, i: u64) -> (Box, f32) {
+    let n = s.tree.nodes[i]
+    let up = if (n.kind.shape() || n.kind is .Run) && n.parent != NONE { n.parent.to_u64() } else { i }
+    let d = s.tree.nodes[up]
+    let b = s.seen[up].at
+    if !(d.kind is .Draw) || d.view_w <= 0.0 || d.view_h <= 0.0 { return (b, 1.0) }
+    let (x, y, by) = s.view_of(d, b)
+    (Box { x, y, w: d.view_w, h: d.view_h }, std.num.max<f32>(by, 0.0001))
+}
 /// Tells a press: where in the node, and how large it is.
 priv fn Sheet.fire_press(mut s: Sheet, i: u64, x: f32, y: f32) {
     let n = s.tree.nodes[i]
-    let b = s.seen[i].at
     if n.own is .Copy { s.say_text("copy", s.tree.text_of(n.act)); return }
     if n.own is .Open { s.say_text("open", s.tree.text_of(n.act)); return }
     if n.on.press < 0 { return }
+    let (b, by) = s.measure_of(i)
     s.say_fire(n.on.press)
-    put(mut s.says, "{\"x\":"); number(mut s.says, x - b.x); put(mut s.says, ",\"y\":"); number(mut s.says, y - b.y)
+    put(mut s.says, "{\"x\":"); number(mut s.says, (x - b.x) / by); put(mut s.says, ",\"y\":"); number(mut s.says, (y - b.y) / by)
     put(mut s.says, ",\"w\":"); number(mut s.says, b.w); put(mut s.says, ",\"h\":"); number(mut s.says, b.h); put(mut s.says, "}]}\n")
 }
 priv fn Sheet.fire_drag(mut s: Sheet, key: u64, phase: str) {
     let .Some(i) = s.find(key) else { return }
     let n = s.tree.nodes[i]
     if n.on.drag < 0 { return }
-    let b = s.seen[i].at
+    let (b, by) = s.measure_of(i)
     let h = s.hand
     s.say_fire(n.on.drag)
     // A page moves what is dragged, so the start is where the hand went down and not where that is now.
-    put(mut s.says, "{\"x\":"); number(mut s.says, h.x - b.x); put(mut s.says, ",\"y\":"); number(mut s.says, h.y - b.y)
-    put(mut s.says, ",\"dx\":"); number(mut s.says, h.x - h.from_x); put(mut s.says, ",\"dy\":"); number(mut s.says, h.y - h.from_y)
+    put(mut s.says, "{\"x\":"); number(mut s.says, (h.x - b.x) / by); put(mut s.says, ",\"y\":"); number(mut s.says, (h.y - b.y) / by)
+    put(mut s.says, ",\"dx\":"); number(mut s.says, (h.x - h.from_x) / by); put(mut s.says, ",\"dy\":"); number(mut s.says, (h.y - h.from_y) / by)
     put(mut s.says, ",\"w\":"); number(mut s.says, b.w); put(mut s.says, ",\"h\":"); number(mut s.says, b.h); put(mut s.says, ",\"phase\":\"$phase\"}]}\n")
 }
 priv fn Sheet.fire_flag(mut s: Sheet, hook: i32, v: str) { if hook >= 0 { s.say_fire(hook); put(mut s.says, v); put(mut s.says, "]}\n") } }
@@ -137,82 +148,13 @@ priv fn Sheet.run_at(s: Sheet, i: u64, x: f32, y: f32) -> u64 {
 /// Which shape of a drawing is at a point, from the front.
 priv fn Sheet.shape_at(s: Sheet, i: u64, x: f32, y: f32) -> u64 {
     let n = s.tree.nodes[i]
-    let (ox, oy, by) = s.view_of(n, s.seen[i].at)
-    if by <= 0.0 { return i }
-    let found = i
+    if n.drawing == NONE { return i }
+    let at = s.seen[i].at
+    let .Some(q) = s.shapes.hit(n.drawing, x - at.x - n.pad[3] - n.edge[3], y - at.y - n.pad[0] - n.edge[0]).shape else { return i }
     let j = i + 1
-    while j < n.end.to_u64() { let q = s.tree.nodes[j]; if (q.presses() || q.on.drag >= 0) && s.covers(q, (x - ox) / by, (y - oy) / by) { found = j }; j = q.end.to_u64() }
-    found
+    for _ in 0..q { j = s.tree.nodes[j].end.to_u64() }
+    j
 }
-/// Whether a shape is at a point of its drawing. Lines are as wide as a finger needs.
-priv fn Sheet.covers(s: Sheet, n: Node, x: f32, y: f32) -> bool {
-    let near = std.num.max<f32>(n.stroke_w / 2.0, 5.0)
-    match n.kind {
-        .Circle => { let (dx, dy) = (x - n.n[0], y - n.n[1]); dx * dx + dy * dy <= (n.n[2] + near) * (n.n[2] + near) }
-        .Rect => x >= n.n[0] - 1.0 && y >= n.n[1] - 1.0 && x <= n.n[0] + n.n[2] + 1.0 && y <= n.n[1] + n.n[3] + 1.0
-        .Line => off_line(n.n[0], n.n[1], n.n[2], n.n[3], x, y) <= near
-        .Label => { let w = std.num.max<f32>(n.size, 12.0); (x - n.n[0]).abs() <= w * std.num.max<f32>(n.text.len.to_f32() * 0.4, 1.0) && (y - n.n[1]).abs() <= w }
-        .Arc => {
-            let (dx, dy) = (x - n.n[0], y - n.n[1])
-            let r = std.f32.sqrt(dx * dx + dy * dy)
-            let a = std.f32.atan2(dy, dx) * 57.29578
-            while a < std.num.min<f32>(n.n[3], n.n[4]) { a += 360.0 }
-            a <= std.num.max<f32>(n.n[3], n.n[4]) && (r - n.n[2]).abs() <= near || n.fill.seen() && r <= n.n[2]
-        }
-        .Poly => {
-            let p = s.tree.points.view_of()[n.points.at.to_u64()..(n.points.at + n.points.len).to_u64()]
-            let count = p.len() / 2
-            if count == 0 { return false }
-            let inside = false
-            let close = false
-            let b = count - 1
-            for a in 0..count {
-                let (ax, ay, bx, by) = (p[a * 2], p[a * 2 + 1], p[b * 2], p[b * 2 + 1])
-                if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax { inside = !inside }
-                if (a > 0 || n.closed) && off_line(ax, ay, bx, by, x, y) <= near { close = true }
-                b = a
-            }
-            close || inside && (n.closed || n.fill.seen())
-        }
-        .Path => {
-            // The box around the numbers in it, which is right for paths of absolute steps.
-            let d = s.tree.text_of(n.text)
-            let b = around(d)
-            x >= b.x - near && y >= b.y - near && x <= b.x + b.w + near && y <= b.y + b.h + near
-        }
-        _ => false
-    }
-}
-priv fn off_line(ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay)
-    let long = dx * dx + dy * dy
-    let t = if long <= 0.0 { 0.0 } else { std.num.clamp<f32>(((x - ax) * dx + (y - ay) * dy) / long, 0.0, 1.0) }
-    let (px, py) = (x - ax - dx * t, y - ay - dy * t)
-    std.f32.sqrt(px * px + py * py)
-}
-priv fn around(d: [u8]) -> Box {
-    let v: Vec<f32> = []
-    let i: u64 = 0
-    while i < d.len() {
-        let b = d[i]
-        if !(b == '-' || b == '.' || (b >= '0' && b <= '9')) { i += 1; continue }
-        let minus = b == '-'
-        if minus { i += 1 }
-        let n: f32 = 0.0
-        let unit: f32 = 0.0
-        while i < d.len() && (d[i] >= '0' && d[i] <= '9' || (d[i] == '.' && unit == 0.0)) {
-            if d[i] == '.' { unit = 1.0 } else { n = n * 10.0 + (d[i] - '0').to_f32(); unit *= 10.0 }
-            i += 1
-        }
-        let n = if unit > 0.0 { n / unit } else { n }
-        v.push(if minus { -n } else { n })
-    }
-    if v.len() < 2 { return Box {} }
-    let (x0, y0, x1, y1) = (v[0], v[1], v[0], v[1])
-    for q in 0..v.len() / 2 { x0 = std.num.min<f32>(x0, v[q * 2]); x1 = std.num.max<f32>(x1, v[q * 2]); y0 = std.num.min<f32>(y0, v[q * 2 + 1]); y1 = std.num.max<f32>(y1, v[q * 2 + 1]) }
-    Box { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-}
-
 /// The deepest thing at a point: a node, a shape of a drawing or a part of a text.
 priv fn Sheet.at_point(s: Sheet, x: f32, y: f32) -> Option<u64> {
     let .Some(i) = s.hit(x, y) else { return .None }

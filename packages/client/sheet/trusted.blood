@@ -1,13 +1,14 @@
 /// What only a person may do: `Trusted`, and the questions the server asks.
 ///
 /// A page says where such a button is and what it does. Everything else is not its business: the words
-/// come from the server for exactly that action, the colours are fixed and stand out from any page, it
-/// is painted after everything around it whatever the page puts there, and it takes a press only when
+/// come from the server for exactly that action, the colours are those of the style only as far as they
+/// can be read and never let through what is behind, it is painted after everything around it whatever the page puts there, and it takes a press only when
 /// all of it can be seen and it has stood still long enough to be read. What comes out of it is not a
 /// `fire`, so the page cannot make one.
 namespace vampi_client.sheet
 
-/// Words the server gave for an action, by [[key_of]] its JSON.
+/// Words the server gave for an action. For `{ show: 'pairing' }` they are the address the code holds, and on lines
+/// after it what a person can type instead, by [[key_of]] its JSON.
 pub struct Known { act: u64, words: str }
 
 /// How long it must stand still before a press counts, in milliseconds.
@@ -35,14 +36,28 @@ fn Sheet.name_trusted(mut s: Sheet) {
         let words = s.words_for(n)
         let known = words.len() > 0
         if !known && n.act.len > 0 { s.say_raw("need", s.tree.text_of(n.act)) }
+        let pairing = is_pairing(s.tree.text_of(n.act))
         s.tree.nodes[i].text = s.tree.keep(std.bytes.of_str(if known { words } else { "One moment" }).view_of())
-        s.tree.nodes[i].off = !known
-        // Nothing of the page's own size or look counts.
-        s.tree.nodes[i].size = 0.0
+        s.tree.nodes[i].off = !known || n.off
+        s.tree.nodes[i].pairs = pairing && known
+        // Nothing of the page's own size or look counts, but how wide it wants to be at least.
+        let small = s.tree.is(n.size_of, "sm") || (n.size > 0.0 && n.size < 12.5)
+        let touch = s.width < 560.0
+        let side = if s.tree.trust.side > 0.0 { std.num.clamp<f32>(s.tree.trust.side, 8.0, 28.0) } else { 14.0 }
+        s.tree.nodes[i].size = std.num.max<f32>(s.tree.size - 1.0, 13.0)
+        s.tree.nodes[i].pad = [5.0, side, 5.0, side]
+        s.tree.nodes[i].edge = [1.0, 1.0, 1.0, 1.0]
+        s.tree.nodes[i].edge_w = 1.0
         s.tree.nodes[i].h = .None
-        s.tree.nodes[i].min_h = .None; s.tree.nodes[i].max_h = .None; s.tree.nodes[i].max_w = .None
-        if n.w is .Pt(_) | .Part(_) { s.tree.nodes[i].w = .None }
+        s.tree.nodes[i].min_h = .Pt(std.num.clamp<f32>(if small { s.tree.trust.tall - 6.0 } else { s.tree.trust.tall }, if touch { 40.0 } else if small { 30.0 } else { 34.0 }, 56.0))
+        s.tree.nodes[i].max_h = .None; s.tree.nodes[i].max_w = .None; s.tree.nodes[i].min_w = .None
+        if n.w is .Pt(w) { s.tree.nodes[i].w = .None; if pairing { s.tree.nodes[i].size = std.num.clamp<f32>(w, 120.0, 400.0) } else { s.tree.nodes[i].min_w = .Pt(std.num.min<f32>(w, s.width)) } } else if pairing { s.tree.nodes[i].size = 200.0 }
+        if s.tree.nodes[i].pairs { s.tree.nodes[i].pad = [s.tree.nodes[i].size + 12.0, 16.0, 16.0, 16.0]; s.tree.nodes[i].min_w = .Pt(s.tree.nodes[i].size) }
     }
+}
+fn is_pairing(act: [u8]) -> bool {
+    let v = std.json.Value.parse(std.text.from_utf8_lossy(act)) ?? std.json.Value.Null
+    vampi_client.str_at(v, "show") == "pairing"
 }
 priv fn Sheet.say_raw(mut s: Sheet, what: str, json: [u8]) { s.says.push_bytes(std.bytes.of_str("{\"$what\":").view_of()); s.says.push_bytes(json); s.says.push_bytes(std.bytes.of_str("}\n").view_of()) }
 
@@ -61,7 +76,7 @@ fn Sheet.steady(s: Sheet, i: u64) -> bool {
     let .Some(k) = s.kept_of(n.key) else { return false }
     k.since > 0.0 && s.now - k.since >= STEADY
 }
-fn Sheet.trust_said(mut s: Sheet, i: u64) { s.say_raw("trusted", s.tree.text_of(s.tree.nodes[i].act)) }
+fn Sheet.trust_said(mut s: Sheet, i: u64) { if s.tree.nodes[i].pairs { return }; s.say_raw("trusted", s.tree.text_of(s.tree.nodes[i].act)) }
 
 /// The layer node `i` is in.
 priv fn Sheet.layer_of(s: Sheet, i: u64) -> u32 {
@@ -80,26 +95,100 @@ fn Sheet.paint_trusted(mut s: Sheet, layer: u32) {
         let e = s.seen[i]
         let k = s.keep(n.key)
         if s.kept[k].spot != e.at { s.kept[k].spot = e.at; s.kept[k].since = s.now }
-        let quiet = s.tree.is(n.sort_of, "quiet") || s.tree.is(n.sort_of, "plain") || s.tree.is(n.sort_of, "deny")
-        let (fill, ink): (u32, u32) = if quiet { (0x1B1918FF, 0xF7F4F0FF) } else { (0xF7F4F0FF, 0x14110FFF) }
+        if n.pairs { s.paint_pairing(i, n, e); continue }
+        let (fill, ink, line) = s.trust_look(n)
         if holds_key(s.held, n.key) { fill = mixed(fill, ink, 0.22) } else if holds_key(s.hot, n.key) { fill = mixed(fill, ink, 0.1) }
+        let round = std.num.min<f32>(std.num.clamp<f32>(s.tree.trust.round, 0.0, 40.0), e.at.h / 2.0)
         s.pic.clip(e.shown, [0.0, 0.0, 0.0, 0.0])
-        // A line of each kind around it, so that it has an edge on every page.
-        s.pic.plain(e.at.wider(1.0), 9.0, if quiet { 0xF7F4F066 } else { 0x14110F99 })
-        s.pic.plain(e.at, 8.0, fill)
+        // It has an edge on every page.
+        let px = 1.0 / s.scale * std.num.max<f32>(std.f32.floor(s.scale), 1.0)
+        s.pic.rect(e.at, [round, round, round, round], Paint.solid(fill), Paint.solid(line), [px, px, px, px], Shade {})
         let p = s.flow.at[i].para
         let ix = p.to_u64()
-        let _ = s.type.lay(p, std.num.max<f32>(s.flow.at[i].w - TRUSTED_PAD[1] - TRUSTED_PAD[3], 1.0), 0)
+        let high = s.type.lay(p, std.num.max<f32>(s.flow.at[i].w - n.side_w(), 1.0), 0)
+        let top = e.at.y + (e.at.h - high) / 2.0
         for l in 0..s.type.paras[ix].lines.len() {
             let line = s.type.paras[ix].lines[l]
             let x = e.at.x + (e.at.w - line.w) / 2.0
             for b in line.from.to_u64()..line.to.to_u64() {
                 let bit = s.type.paras[ix].bits[b]
-                s.pic.text(bit.said, s.type.paras[ix].spans[0].typo, x + bit.x, std.f32.round((e.at.y + TRUSTED_PAD[0] + line.base) * s.scale) / s.scale, Paint.solid(if n.off { fade(ink, 0.5) } else { ink }), e.at, bit.w, 0)
+                s.pic.text(bit.said, s.type.paras[ix].spans[0].typo, x + bit.x, std.f32.round((top + line.base) * s.scale) / s.scale, Paint.solid(if n.off { fade(ink, 0.5) } else { ink }), e.at, bit.w, 0)
             }
         }
         s.pic.end()
     }
+}
+
+/// The fill, the words and the line of a button. The style's own colours, unless they cannot be read together.
+priv fn Sheet.trust_look(s: Sheet, n: Node) -> (u32, u32, u32) {
+    let page = s.tree.bg.from | 255
+    let text = s.tree.ink.from | 255
+    let k = s.tree.trust
+    if s.tree.is(n.sort_of, "danger") {
+        let red = if k.bad != 0 { k.bad | 255 } else { 0xD7263DFF }
+        let fill = mixed(page, red, 0.16)
+        let ink = readable(fill, red)
+        return (fill, ink, mixed(fill, red, 0.12))
+    }
+    if s.tree.is(n.sort_of, "primary") {
+        let fill = s.tree.accent | 255
+        let ink = readable(fill, if k.on_accent != 0 { k.on_accent | 255 } else { 0xFFFFFFFF })
+        return (fill, ink, if contrast(fill, page) > 1.6 { fill } else { mixed(fill, ink, 0.3) })
+    }
+    let fill = if s.tree.is(n.sort_of, "quiet") || s.tree.is(n.sort_of, "outline") { page } else if k.raised != 0 { over(k.raised, page) } else { mixed(page, readable(page, text), 0.08) }
+    let ink = readable(fill, text)
+    (fill, ink, if k.line != 0 && contrast(over(k.line, page), page) > 1.1 { over(k.line, page) } else { mixed(fill, ink, 0.3) })
+}
+/// `ink` if it can be read on `on`, or black or white.
+pub fn readable(on: u32, ink: u32) -> u32 {
+    if contrast(on, ink) >= 4.5 { return ink }
+    if contrast(on, 0xFFFFFFFF) >= contrast(on, 0x101010FF) { 0xFFFFFFFF } else { 0x101010FF }
+}
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (bright(a) + 0.05, bright(b) + 0.05)
+    if x > y { x / y } else { y / x }
+}
+/// A colour laid over another that nothing shows through.
+priv fn over(c: u32, on: u32) -> u32 { mixed(on, c | 255, (c & 255).to_f32() / 255.0) | 255 }
+
+/// The code to read with a phone, and under it the words to type instead: always black on white.
+priv fn Sheet.paint_pairing(mut s: Sheet, i: u64, n: Node, e: Seen) {
+    s.pic.clip(e.shown, NO_EDGE)
+    s.pic.plain(e.at, 8.0, 0xFFFFFFFF)
+    let (first, _) = parts_of(s.tree.text_of(n.text))
+    if s.pairs_as != key_of(first) { s.pairs_as = key_of(first); s.pairing = Code.of(first) ?? Code {} }
+    let side = s.pairing.side
+    if side > 0 {
+        // Four empty squares around it, and each a whole number of pixels, so that no lines show between them.
+        let one = std.num.max<f32>(std.f32.floor(std.num.min<f32>(n.size, e.at.w) * s.scale / (side + 8).to_f32()), 1.0) / s.scale
+        let x0 = s.even(e.at.x + (e.at.w - one * side.to_f32()) / 2.0)
+        let y0 = s.even(e.at.y + (n.size - one * side.to_f32()) / 2.0)
+        for y in 0..side {
+            let x: i32 = 0
+            while x < side {
+                let to = x
+                while s.pairing.at(to, y) { to += 1 }
+                if to > x { s.pic.plain(Box { x: x0 + one * x.to_f32(), y: y0 + one * y.to_f32(), w: one * (to - x).to_f32(), h: one }, 0.0, 0x000000FF) }
+                x = to + 1
+            }
+        }
+    }
+    let p = s.flow.at[i].para
+    let ix = p.to_u64()
+    let _ = s.type.lay(p, std.num.max<f32>(e.at.w - n.side_w(), 1.0), 0)
+    for l in 0..s.type.paras[ix].lines.len() {
+        let line = s.type.paras[ix].lines[l]
+        for b in line.from.to_u64()..line.to.to_u64() {
+            let bit = s.type.paras[ix].bits[b]
+            s.pic.text(bit.said, s.type.paras[ix].spans[bit.run.to_u64()].typo, e.at.x + (e.at.w - line.w) / 2.0 + bit.x, s.even(e.at.y + n.pad[0] + line.base), Paint.solid(0x101010FF), e.at, bit.w, 0)
+        }
+    }
+    s.pic.end()
+}
+/// The first line, and the rest.
+fn parts_of(b: [u8]) -> ([u8], [u8]) {
+    for i in 0..b.len() { if b[i] == '\n' { return (b[0..i], b[i + 1..b.len()]) } }
+    (b, b)
 }
 
 // Questions

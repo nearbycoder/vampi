@@ -341,6 +341,12 @@ export class Core {
   get(n, read) { if (!n) return ''; this.take(n); read(this.ptr, this.room); return plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, n)) }
   show(json) { const n = this.put(json); this.e.show_sheet(this.h, this.ptr, n) }
   size(w, h, scale, safe = [0, 0, 0, 0], still = false) { this.e.size_sheet(this.h, w, h, scale, ...safe, still ? 1 : 0) }
+  // Two texts go in behind each other.
+  two(a, b, call) { const x = utf8.encode(a), y = utf8.encode(b); this.take(x.length + y.length + 1); const m = new Uint8Array(this.e.memory.buffer, this.ptr, this.room); m.set(x); m.set(y, x.length); return call(this.ptr, x.length, this.ptr + x.length, y.length) }
+  // The server's words for what a `Trusted` does, whose `do` is `act` as it stands in the tree.
+  trust(act, words) { this.two(act, words, (p, n, q, m) => this.e.trust_sheet(this.h, p, n, q, m)) }
+  // Questions of the server, drawn in front of everything.
+  ask(questions) { const n = this.put(JSON.stringify(questions)); this.e.ask_sheet(this.h, this.ptr, n) }
   // Lays out, and lets `measure(face, word)` say how wide a word is that no font of the page has.
   prepare(measure) {
     for (let i = 0; i < 4; i++) {

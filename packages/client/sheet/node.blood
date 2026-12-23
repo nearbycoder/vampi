@@ -142,12 +142,16 @@ pub struct Node {
 
     // Layer
     spot: Spot = .Center, dim: bool = false
+    /// What of its padding is for the edges of the screen.
+    safe: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 
     // Icon, Image and Draw. A shape uses `text` for its path or its words.
     icon: Words = Words {}, src: Words = Words {}, fit: Words = Words {}, lang: Words = Words {}
     spin: bool = false, sized: bool = false
     stroke_w: f32 = 0.0
     view_w: f32 = 0.0, view_h: f32 = 0.0
+    /// Its number in [[Sheet.shapes]].
+    drawing: u32 = NONE
     fill: Paint = Paint {}, stroke: Paint = Paint {}
     /// A shape's measures in the order of the guide: `cx cy r`, `x y w h r`, `x1 y1 x2 y2`, `cx cy r from to`.
     n: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
@@ -161,7 +165,9 @@ pub struct Node {
     anchor: Place = .Start, base: Place = .Baseline
 
     // Trusted. The client's own buttons keep what they copy or open in `act`.
-    act: Words = Words {}, sort_of: Words = Words {}
+    act: Words = Words {}, sort_of: Words = Words {}, size_of: Words = Words {}
+    /// It shows the code another device is paired with.
+    pairs: bool = false
     own: Own = .None
 }
 
@@ -175,7 +181,12 @@ pub const NO_FONT: u8 = 255
 @derive(Copy)
 pub enum Track { Pt(f32), Fill, Hug }
 
+/// What else a style may say about the client's own buttons. 0 is nothing said.
+@derive(Copy)
+pub struct Trust { raised: u32 = 0, line: u32 = 0, bad: u32 = 0, on_accent: u32 = 0, round: f32 = 8.0, tall: f32 = 0.0, side: f32 = 0.0 }
+
 pub struct Tree {
+    trust: Trust = Trust {}
     nodes: Vec<Node> = []
     skins: Vec<Skin> = []
     bytes: Vec<u8> = []
@@ -255,6 +266,7 @@ pub fn Tree.read_into(mut t: Tree, text: str) {
     t.nodes.clear(); t.bytes.clear(); t.points.clear(); t.tracks.clear()
     t.skins.clear(); t.skins.push(Skin {})
     t.up = NONE
+    t.trust = Trust {}
     t.known.clear()
     let s = std.bytes.of_str(text)
     let r = Reader {}
@@ -326,6 +338,13 @@ priv fn Reader.yes(mut r: Reader, s: [u8]) -> bool {
     b == 't' || (b >= '1' && b <= '9')
 }
 
+/// The first two numbers of a list with commas. One alone counts twice.
+fn two_of(b: [u8]) -> (f32, f32) {
+    let r = Reader {}
+    let a = r.num(b)
+    r.at += 1
+    (a, if r.at < b.len() { r.num(b) } else { a })
+}
 priv fn Reader.num(mut r: Reader, s: [u8]) -> f32 {
     let b = r.peek(s)
     if !(b == '-' || (b >= '0' && b <= '9')) { r.skip(s); return 0.0 }
@@ -500,7 +519,10 @@ priv fn Tree.read_style(mut t: Tree, s: [u8], mut r: Reader) {
     while r.next_key(s) is .Some(k) {
         let name = cut(s, k)
         if same(name, "bg") { t.bg = r.paint(s) } else if same(name, "text") { t.ink = r.paint(s) } else if same(name, "accent") { t.accent = r.paint(s).from }
-        else if same(name, "font") { t.font = font_of(cut(s, r.word(s))) } else if same(name, "size") { t.size = r.num(s) } else { r.skip(s) }
+        else if same(name, "font") { t.font = font_of(cut(s, r.word(s))) } else if same(name, "size") { t.size = r.num(s) }
+        else if same(name, "raised") { t.trust.raised = r.paint(s).from } else if same(name, "line") { t.trust.line = r.paint(s).from } else if same(name, "bad") { t.trust.bad = r.paint(s).from }
+        else if same(name, "onAccent") { t.trust.on_accent = r.paint(s).from } else if same(name, "radius") { t.trust.round = r.num(s) } else if same(name, "controlH") { t.trust.tall = r.num(s) } else if same(name, "controlPad") { t.trust.side = r.num(s) }
+        else { r.skip(s) }
     }
 }
 
@@ -623,6 +645,7 @@ priv fn Tree.read_rest(mut t: Tree, s: [u8], mut r: Reader, name: [u8], mut n: N
     else if same(name, "cols") { t.read_cols(s, mut r, mut n) }
     else if same(name, "minCol") { n.min_col = r.num(s) }
     // Text
+    else if same(name, "size") && r.peek(s) == '"' { n.size_of = r.words(s, mut t) }
     else if same(name, "size") { n.size = std.num.clamp<f32>(r.num(s), 0.0, 2000.0) }
     else if same(name, "weight") { n.weight = std.num.clamp<f32>(r.num(s), 0.0, 1000.0).to_u32() }
     else if same(name, "font") { n.font = font_of(cut(s, r.word(s))) }
