@@ -98,6 +98,7 @@ trusts only bearer tokens, never cookies.
 | `POST /api/act` `{"client","do":[ACTION],"form":{}}` | Bearer. Runs actions |
 | `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP. A call to a bond's tool is answered as an event stream that stays open until the answer is there |
 | `POST /hook/{feed}` | A signed delivery for a `{"hook":true}` feed: `X-Hub-Signature-256`, as GitHub sends it |
+| `GET /bond/back` | Where a browser returns after signing in to a bond. It trusts only the `state` of one sign-in, once, and answers with a page that runs nothing |
 | `GET /…` | The web client |
 
 The default address is `127.0.0.1:1897`.
@@ -254,6 +255,7 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
 | `connect`, `disconnect`, `check`, `remove`, `cancel` | |
 | `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key |
 | `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
+| `{"bond":"x","task":"code","value":"{form.back}"}` | Ends a sign-in with the whole address the person ended on |
 
 - Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
   `suggest_bond`, and the question shows exactly what would be added.
@@ -275,3 +277,21 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
   a copy or backup of it needs the same care.
 - Removing a bond deletes its keys, but their bytes can stay in the free space of the file until Vampi
   writes over them. To be sure an old key is worthless, revoke it at the service.
+
+**Signing in** follows the MCP authorization spec of 2026-07-28. `packages/bond/oauth.blood` talks to the
+servers and `packages/coven/bond_signin.blood` decides.
+
+- It starts only after a person adds or connects the bond, and the page is good once, for ten minutes.
+  Agents never see its address (`link`).
+- Vampi registers itself as `Vampi`, or uses the person's own `client_id` and `client_secret`. Those go
+  only to the authorization server they were first used with.
+- The browser returns to `http://127.0.0.1:PORT/bond/back`, or to `--url` when that is https. Views
+  read the address as `env.back`. On another device the loopback page does not open, so the person
+  pastes its address.
+- Addresses named by a server must be https and public, and no redirect is followed. A bond on
+  loopback may also use loopback. A bond on a private network therefore cannot sign in this way.
+- Tokens are renewed a minute before they end, and once after the server turns one away. A call that
+  was turned away is then made again; another that writes and may have been done is not. When renewing
+  fails for good, the bond goes back to `sign_in`.
+- An `Authorization` key the person entered is used in place of a sign-in.
+- Removing a bond revokes its tokens where the server offers that.
