@@ -326,13 +326,57 @@ priv fn is_control(key: str) -> bool {
         || key == "where" || key == "sort" || key == "limit" || key == "empty" || key == "key"
 }
 
-priv struct Build { nodes: u64 = 0, outlet: std.json.Value, in_outlet: bool = false }
+/// What one [[resolve]] keeps track of. `from` is the view being drawn, or blank when nobody asked
+/// where nodes come from: then no path is built and nodes stay as they were.
+priv struct Build {
+    nodes: u64 = 0,
+    outlet: std.json.Value,
+    in_outlet: bool = false,
+    from: str = "",
+    /// The view in the outlet.
+    open: str = "",
+    /// The record the innermost `each` is at, as `kind/id`.
+    rec: str = "",
+    /// Kinds of the lists a `let` named, so an `each` over `{xs}` still knows its records.
+    lists: Vec<(str, str)> = [],
+    /// Set by [[review]].
+    noting: bool = false,
+    blanks: Vec<Blank> = [],
+    idle: Vec<Problem> = [],
+}
+
+/// How often a template drew nothing, over every time it was drawn.
+priv struct Blank { path: str, expr: str, drawn: u64, blank: u64 }
 
 /// The screen for `view`, with `outlet` drawn wherever the view has an `outlet` node.
-pub fn resolve(mut s: Scope, view: std.json.Value, outlet: std.json.Value) -> std.json.Value needs { Records } {
+///
+/// `from` is the id of `view`. When it is given, every node also says where it came from: `at` is
+/// `<view id>#<path>`, with the path [[check]] would name, and `rec` is `<kind>/<id>` of the
+/// innermost record it shows. A node drawn through `use` belongs to the used view.
+pub fn resolve(mut s: Scope, view: std.json.Value, outlet: std.json.Value, from: str = "") -> std.json.Value needs { Records } {
+    let b = Build { outlet: outlet.clone(), from: from.clone() }
+    if from.len() > 0 { b.open = show(lookup(s, "view.id")) }
+    build(mut s, view, mut b)
+}
+
+/// A view as it draws now, and what looks like a mistake in it: templates that are blank every time
+/// they are drawn, and lists with nothing in them.
+pub struct Review { root: std.json.Value, blanks: Vec<Problem>, idle: Vec<Problem> }
+
+/// Draws `view` and notes what an author would want to know.
+pub fn review(mut s: Scope, view: std.json.Value) -> Review needs { Records } {
+    let b = Build { outlet: std.json.Value.Null, from: show(lookup(s, "view.id")), noting: true }
+    let root = build(mut s, view, mut b)
+    let blanks: Vec<Problem> = []
+    for x in b.blanks {
+        if x.blank == x.drawn { blanks.push(Problem { path: x.path.clone(), message: "`{${x.expr}}` is blank${if x.drawn > 1 { " all ${x.drawn} times" } else { "" }}" }) }
+    }
+    Review { root, blanks, idle: b.idle.clone() }
+}
+
+priv fn build(mut s: Scope, view: std.json.Value, mut b: Build) -> std.json.Value needs { Records } {
     let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
-    let b = Build { outlet: outlet.clone() }
-    node(mut s, view, "root", 0, mut b, mut out)
+    node(mut s, view, "root", "root", 0, mut b, mut out)
     if out.len() == 1 { return out.get(0).clone() }
     let o = std.json.object()
     o.push("type", std.json.Value.Str { value: "col" })
@@ -341,8 +385,11 @@ pub fn resolve(mut s: Scope, view: std.json.Value, outlet: std.json.Value) -> st
     o.finish()
 }
 
-priv fn children(mut s: Scope, v: std.json.Value, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
-    if v.get_view("child") is .Some(c) { node(mut s, c, "child", depth, mut b, mut out) }
+/// `path` with `step` added, or nothing when no node will carry it.
+priv fn below(b: Build, path: str, step: str) -> str { if b.from.len() > 0 { "$path$step" } else { "" } }
+
+priv fn children(mut s: Scope, v: std.json.Value, path: str, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
+    if v.get_view("child") is .Some(c) { node(mut s, c, "child", below(b, path, ".child"), depth, mut b, mut out) }
     let kids = at(v, "children")
     let seen: Map<str, u64> = Map.new()
     match kids {
@@ -353,27 +400,79 @@ priv fn children(mut s: Scope, v: std.json.Value, depth: u64, mut b: Build, mut 
                 let kind = str_at(kid, "type")
                 let n = seen.get(kind) ?? 0
                 seen.insert(kind.clone(), n + 1)
-                node(mut s, kid, "$kind$n", depth, mut b, mut out)
+                let step = if b.from.len() > 0 { ".children[$i]" } else { "" }
+                node(mut s, kid, "$kind$n", below(b, path, step), depth, mut b, mut out)
             }
         }
         _ => {}
     }
 }
 
-priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
+/// The kind of record `from` reads, when it can be told: a kind by name, or a list a `let` named.
+priv fn kind_of(s: Scope, from: std.json.Value, b: Build) -> str {
+    let raw = show(from)
+    for i in 0..b.lists.len() {
+        let l = b.lists[b.lists.len() - 1 - i]
+        if raw == "{${l.0}}" { return l.1.clone() }
+    }
+    match deep(s, from, false) { .Str { value } => value.clone(), _ => "" }
+}
+
+/// Counts the templates in what `v` shows a person that came out blank. State, drafts and the chat
+/// are blank in the ordinary way of things, so those do not count.
+priv fn note_blanks(s: Scope, v: std.json.Value, path: str, mut b: Build) {
+    for field in ["text", "label", "url", "value", "name", "values", "labels"] {
+        let raw = match v.get_view(field) { .Some(x) => x.as_str() ?? "", .None => "" }
+        for expr in templates(raw) {
+            let first = expr.split(".")[0]
+            if expr.contains("|") || first == "state" || first == "form" || first == "chat" || first == "env" { continue }
+            let found = lookup(s, expr)
+            let blank: u64 = if found.is_null() || found.as_str() == .Some("") { 1 } else { 0 }
+            let known = false
+            for i in 0..b.blanks.len() {
+                if b.blanks[i].path == path && b.blanks[i].expr == expr {
+                    known = true
+                    b.blanks[i].drawn += 1
+                    b.blanks[i].blank += blank
+                }
+            }
+            if !known { b.blanks.push(Blank { path: path.clone(), expr: expr.clone(), drawn: 1, blank }) }
+        }
+    }
+}
+
+/// The insides of every `{path}` in `text`.
+priv fn templates(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let open = text.find_from("{", from) ?? text.len()
+        let close = text.find_from("}", open) ?? text.len()
+        if close < text.len() && is_path(text[open + 1..close]) { out.push(text[open + 1..close].clone()) }
+        from = close + 1
+    }
+    out
+}
+
+/// `path` is where `v` stands in the view `b.from`, and blank when nobody asked.
+priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
     if depth > MAX_DEPTH || b.nodes >= MAX_NODES { return }
+    let tracing = b.from.len() > 0
     let mark = s.names.len()
+    let lists = b.lists.len()
     match at(v, "let") {
         .Object { keys, values } => {
             for i in 0..keys.len() {
                 let value = compute(s, values.get(i))
                 s.bind(keys.get(i), value)
+                if tracing { b.lists.push((keys.get(i).clone(), str_at(values.get(i), "list"))) }
             }
         }
         _ => {}
     }
     if v.get_view("if") is .Some(c) && !holds(s, c) {
         s.pop_to(mark)
+        b.lists.truncate(lists)
         return
     }
     let kind = str_at(v, "type")
@@ -383,22 +482,27 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, depth: u64, mut b: 
         let rows = query(s, v, "from")
         let name = str_at(v, "as")
         let var = if name.len() > 0 { move name } else { "it" }
+        let of = if tracing { kind_of(s, at(v, "from"), b) } else { "" }
+        let outer = b.rec.clone()
         for i in 0..rows.len() {
             let row = rows[i]
             let at = s.names.len()
             s.bind(var, row)
             s.bind("index", std.json.Value.from_u64(i))
             let id = str_at(row, "id")
+            if of.len() > 0 && id.len() > 0 { b.rec = "$of/$id" }
             let made: buf<std.json.Value> = std.buf.new<std.json.Value>()
-            children(mut s, v, depth + 1, mut b, mut made)
+            children(mut s, v, path, depth + 1, mut b, mut made)
             // The record's id is the key, so a card keeps its place in the client as rows move.
             let prefix = if id.len() > 0 { move id } else { "$i" }
             for k in 0..made.len() { out.push(rekey(made.get(k), "$key/$prefix/$k")) }
             s.pop_to(at)
         }
-        if rows.len() == 0 && v.get_view("empty") is .Some(e) { node(mut s, e, "$key/empty", depth + 1, mut b, mut out) }
+        b.rec = outer
+        if rows.len() == 0 && b.noting { b.idle.push(Problem { path: path.clone(), message: if of.len() > 0 { "no `$of` to show" } else { "nothing to show" } }) }
+        if rows.len() == 0 && v.get_view("empty") is .Some(e) { node(mut s, e, "$key/empty", below(b, path, ".empty"), depth + 1, mut b, mut out) }
     } else if kind == "group" {
-        children(mut s, v, depth + 1, mut b, mut out)
+        children(mut s, v, path, depth + 1, mut b, mut out)
     } else if kind == "use" {
         // Another view drawn in place, so one part can appear on many screens and is edited once.
         let name = show(deep(s, at(v, "view"), false))
@@ -408,34 +512,48 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, depth: u64, mut b: 
                     .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }
                     _ => {}
                 }
-                node(mut s, at(used, "root"), key, depth + 1, mut b, mut out)
+                let user = b.from.clone()
+                if tracing { b.from = name.clone() }
+                node(mut s, at(used, "root"), key, below(b, "root", ""), depth + 1, mut b, mut out)
+                b.from = user
             }
         }
     } else if kind == "outlet" {
         if !b.in_outlet {
             b.in_outlet = true
             let inner = b.outlet.clone()
-            node(mut s, inner, "outlet/${show(lookup(s, "view.id"))}", depth + 1, mut b, mut out)
+            let user = b.from.clone()
+            if tracing { b.from = b.open.clone() }
+            node(mut s, inner, "outlet/${show(lookup(s, "view.id"))}", below(b, "root", ""), depth + 1, mut b, mut out)
+            b.from = user
             b.in_outlet = false
         }
     } else {
         b.nodes += 1
+        if b.noting { note_blanks(s, v, path, mut b) }
         let o = std.json.object()
         match v {
             .Object { keys, values } => {
                 for i in 0..keys.len() {
-                    if !is_control(keys.get(i)) { o.push(keys.get(i), deep(s, values.get(i), false)) }
+                    let name = keys.get(i)
+                    // A view cannot say where a node came from; only the drawing can.
+                    if !is_control(name) && !(tracing && (name == "at" || name == "rec")) { o.push(name, deep(s, values.get(i), false)) }
                 }
             }
             _ => {}
         }
+        if tracing {
+            o.push("at", std.json.Value.Str { value: "${b.from}#$path" })
+            if b.rec.len() > 0 { o.push("rec", std.json.Value.Str { value: b.rec.clone() }) }
+        }
         o.push("key", std.json.Value.Str { value: move key })
         let kids: buf<std.json.Value> = std.buf.new<std.json.Value>()
-        children(mut s, v, depth + 1, mut b, mut kids)
+        children(mut s, v, path, depth + 1, mut b, mut kids)
         if kids.len() > 0 { o.push("children", std.json.Value.List { items: move kids }) }
         out.push(o.finish())
     }
     s.pop_to(mark)
+    b.lists.truncate(lists)
 }
 
 priv fn rekey(v: std.json.Value, key: str) -> std.json.Value {
