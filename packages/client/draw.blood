@@ -252,8 +252,9 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let boxes: u64 = 0
     let count: u64 = 0
     let shares: u64 = 0
-    // How wide the texts are that may be cut.
+    // How wide the texts are that may be cut: those of the row, and those inside its chips.
     let supple: f32 = 0.0
+    let inner_supple: f32 = 0.0
     let loose = n[i].justify.len() > 0 && n[i].justify != "start"
     loop (j: u64 = i + 1) {
         if j >= n[i].end { break }
@@ -270,7 +271,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         match natural_w(n, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => {
             let (own, soft) = hugs(k, n, j, room)
             fixed += own
-            supple += soft
+            if n[j].kind is .Text { supple += soft } else { inner_supple += soft }
         } }
         continue(n[j].end)
     }
@@ -280,12 +281,16 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         let g = open_box(k, n[i], keep, false, n[i].tall && !place.flat, w, place, mut v)
         name_box(n, i, mut v)
         let share = if shares > 0 { ui.nonneg_f32(room - fixed - gaps) / shares.to_f32() } else { room }
-        let kept = if supple > 0.0 { 1.0 - std.num.min<f32>(ui.nonneg_f32(fixed + gaps - room) / supple, 1.0) } else { 1.0 }
+        // A chip is there to be read, so the row's own texts give way first.
+        let short = ui.nonneg_f32(fixed + gaps - room)
+        let first = std.num.min<f32>(short, if inner_supple > 0.0 { supple * 0.7 } else { supple })
+        let kept = if supple > 0.0 { 1.0 - first / supple } else { 1.0 }
+        let kept_inside = if inner_supple > 0.0 { 1.0 - std.num.min<f32>((short - first) / inner_supple, 1.0) } else { 1.0 }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
-            let width = if natural_w(n, j, inside) is .Fill { share } else if natural_w(n, j, inside) is .Hug && kept < 1.0 {
+            let width = if natural_w(n, j, inside) is .Fill { share } else if natural_w(n, j, inside) is .Hug && short > 0.0 {
                 let (own, soft) = hugs(k, n, j, room)
-                if soft > 0.0 { own - soft * (1.0 - kept) } else { room }
+                if soft > 0.0 { own - soft * (1.0 - (if n[j].kind is .Text { kept } else { kept_inside })) } else { room }
             } else { room }
             node(k, n, keep, j, Place { room: width, ..inside }, mut v)
             continue(n[j].end)
