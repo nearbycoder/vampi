@@ -172,7 +172,7 @@ export function NewChats({ agents }) {
   const levels = model?.levels ?? []
   return (
     <SettingGroup title="New chats start with" about="A chat can change to another model at any time.">
-      <SettingRow title="Agent" under end={agents.length > 1 ? <Choice wide={screen.narrow} value={a.id} options={agents.map(x => ({ value: x.id, label: screen.narrow ? x.short ?? x.name : x.name, icon: screen.narrow ? undefined : x.icon }))} onChange={id => chats.put('chats', { agent: id })} /> : a.name} />
+      <SettingRow title="Agent" under={agents.length < 4} end={agents.length < 2 ? a.name : <AgentPick agents={agents} value={a.id} onChange={id => chats.put('chats', { agent: id })} />} />
       <SettingRow title="Model" about={gone ? `${a.name} no longer offers ${a.model}` : model?.about} tone={gone ? 'warn' : undefined} open={open} onPress={() => setOpen(!open)}
         end={gone ? 'Choose another' : a.task === 'models' ? <SettingStatus busy>Reading</SettingStatus> : <Text weight={500} lines={1}>{model?.name ?? 'Its own choice'}</Text>}>
         <ModelList models={mine} chosen={m => m.model === (a.model ?? '')} onPick={m => { rows.put(a.id, { model: m.model, effort: m.levels?.some(l => l.id === a.effort) ? a.effort : '' }); setOpen(false) }} agent={a} />
@@ -180,6 +180,12 @@ export function NewChats({ agents }) {
       {levels.length > 0 && <SettingRow title="Reasoning" about="More takes longer and uses more of your plan" under end={<LevelPick levels={levels} value={a.effort} onChange={id => rows.put(a.id, { effort: id })} />} />}
     </SettingGroup>
   )
+}
+
+export function AgentPick({ agents, value, onChange }) {
+  const small = screen.narrow
+  if (small && agents.length > 3) return <Select value={value} options={agents.map(a => ({ value: a.id, label: a.name }))} onChange={onChange} label="Agent" />
+  return <Choice wide={small} value={value} options={agents.map(a => ({ value: a.id, label: small ? a.short ?? a.name : a.name, icon: small ? undefined : a.icon }))} onChange={onChange} />
 }
 
 // How hard a model thinks: as many steps as it has, filled up to the chosen one.

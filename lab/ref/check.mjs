@@ -78,7 +78,10 @@ export const sizeOf = page => page.evaluate(() => [...document.querySelectorAll(
 export const paint = async (e, p, html = pageHtml) => { // draws, measures what asked for its size, draws again
   e.draw(); trust(e); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f); fs.unlinkSync(f)
   const z = await sizeOf(p); if (z.length) { for (const [k, w, h] of z) e.sizes.set(k, { w, h }); e.draw(); trust(e); await p.evaluate(h => { document.querySelector('#v').innerHTML = h }, body(e.tree)) }
-  await p.evaluate(() => document.fonts.ready)
+  await p.evaluate(async () => { await document.fonts.ready
+    for (const e of document.querySelectorAll('[data-stick]')) e.scrollTop = e.scrollHeight
+    // As the client does: what hangs under something opens above it when there is no room, and stays on the screen.
+    for (const e of document.querySelectorAll('[data-under]')) { let r = e.getBoundingClientRect(); const over = e.parentElement.getBoundingClientRect(); if (r.bottom > innerHeight && over.top > innerHeight - over.bottom) e.style.inset = 'auto auto calc(100% + 4px) 0'; r = e.getBoundingClientRect(); const by = r.right > innerWidth - 8 ? innerWidth - 8 - r.right : r.left < 8 ? 8 - r.left : 0; if (by) e.style.left = by + 'px' } })
 }
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }

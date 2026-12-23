@@ -54,7 +54,7 @@ export function SettingGroup({ title, about, action, children, plain }) {
   return (
     <Col w="fill" gap={10}>
       {(title || action) && (
-        <Row w="fill" gap={12} align="end" minH={action ? s.control.h - 6 : undefined}>
+        <Row w="fill" gap={12} align={about && !screen.narrow ? 'end' : 'center'} minH={action ? s.control.h - 6 : undefined}>
           <Col grow gap={3}>
             {title && <Text weight={s.weights.title}>{title}</Text>}
             {about && <Text size="sm" color="muted">{about}</Text>}
@@ -97,7 +97,7 @@ export function SettingRow({ icon, title, about, end, under, onPress, open, chil
 export function SettingStatus({ tone = 'muted', busy, children, size = 'sm' }) {
   return (
     <Row w="hug" gap={7}>
-      {busy ? <Icon name="refresh" size={13} color="muted" spin /> : <Col w={7} h={7} radius={4} bg={tone} />}
+      {busy ? <Spinner size={13} /> : <Col w={7} h={7} radius={4} bg={tone} />}
       <Text size={size} color={tone === 'bad' ? 'bad' : 'muted'} lines={1}>{children}</Text>
     </Row>
   )

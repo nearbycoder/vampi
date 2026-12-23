@@ -32,7 +32,7 @@ export const trust = e => {
   const c = e.scope.style.colors, s = e.scope.style, bad = []
   const skins = { primary: [c.accent, c.onAccent, c.accent], plain: [c.raised, c.text, c.line], outline: ['transparent', c.text, c.line], quiet: ['transparent', c.text, c.line], danger: [c.bad + '26', c.bad, c.bad + '26'] }
   const go = l => { for (const n of l ?? []) { if (n.t === 'trusted') { const w = n.do && wordsOf(n.do, e.db); if (w === undefined) bad.push(`<Trusted do={${JSON.stringify(n.do)}}> is not in docs/SCREENS.md`)
-    n.words = w ?? '?'; const [bg, color, border] = skins[n.kind ?? 'plain'] ?? skins.plain; n.skin = { bg, color, border, h: e.names.screen.narrow ? s.control.touch : s.control.h, pad: s.control.pad, radius: s.radius.control, size: s.sizes.sm, line: s.line } } go(n.kids) } }
+    n.words = w ?? '?'; const [bg, color, border] = skins[n.kind ?? 'plain'] ?? skins.plain; n.skin = { bg, color, border, h: Math.max(s.control.h, e.names.screen.narrow ? 40 : 0), pad: s.control.pad, radius: s.radius.control, size: s.sizes.sm, line: s.line } } go(n.kids) } }
   go(e.tree.kids); return bad
 }
 // Something that looks like the code a client draws. It cannot be scanned.
