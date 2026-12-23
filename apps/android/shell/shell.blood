@@ -1,0 +1,322 @@
+/// One phone surface: the client core, its scene, and the messages between the two and the network.
+/// Main thread only.
+namespace vampi_mobile
+
+/// Events a shell's glue sends beside the surface's own. `vampi_tell` takes one with its text.
+pub const TELL_AWAKE: u32 = 1
+pub const TELL_ASLEEP: u32 = 2
+/// A `vampi://pair` link opened this app.
+pub const TELL_LINK: u32 = 3
+/// Back was pressed. The answer is 1 when Vampi used it.
+pub const TELL_BACK: u32 = 4
+/// The keyboard's own enter key was pressed.
+pub const TELL_ENTER: u32 = 5
+
+const EDITOR_BYTES: u32 = 65_536
+
+/// An environment to stay connected to. `stop` is the box of its running job's cancel source, or 0.
+priv struct Held { link: Link, stop: u64 = 0 }
+
+pub struct App { model: vampi_client.Model }
+
+pub linear struct Shell {
+    app: App
+    surface: ui.ios.Surface<vampi_client.Msg>
+    mail: std.sync.Shared<std.sync.Mutex<Mail>>
+    held: Vec<Held> = []
+    awake: bool = true
+    platform: str
+    /// What the platform's text session last heard from us, or told us.
+    typing: Option<(ui.Id, str, u64, u64)> = .None
+    tint: u32 = 0
+    /// The size the core last heard, in points. It boots when the first one is known.
+    width: f32 = 0.0
+    height: f32 = 0.0
+    booted: bool = false
+}
+
+fn draw(s: App, mut v: ui.View<vampi_client.Msg>) { vampi_client.draw(s.model, mut v) }
+
+fn on(mut s: App, move msg: vampi_client.Msg, move cmds: ui.Cmds<vampi_client.Msg>) -> ui.Cmds<vampi_client.Msg> {
+    vampi_client.on(mut s.model, move msg, move cmds)
+}
+
+/// Opens the surface. Returns 0 when it cannot.
+pub fn open(platform: str) -> u64 needs { Host } {
+    let shell = Shell {
+        app: App { model: vampi_client.Model.new() }
+        surface: ui.ios.Surface.new<vampi_client.Msg>(1024, .Dark)
+        mail: std.sync.Shared.new_mutex(Mail {})
+        platform: platform.clone()
+    }
+    match std.hot.try_box_new<Shell>(move shell) {
+        .Ok(handle) => { Host.attach(handle); handle }
+        .Err(lost) => { drop_shell(move lost); 0 }
+    }
+}
+
+fn drop_shell(move s: Shell) {
+    let Shell { mail, held, .. } = move s
+    for h in mut held { hang_up(mut h) }
+    std.sync.Shared.release_mutex(move mail)
+}
+
+pub fn close(handle: u64) -> bool needs { Host } {
+    let .Some(shell) = std.hot.try_box_into_inner<Shell>(handle) else { return false }
+    Host.edit_end()
+    drop_shell(move shell)
+    true
+}
+
+/// The saved list, or an empty one when nothing readable is there.
+fn saved_environments() -> str needs { Host } {
+    let none: [u8; 0] = []
+    let spare = none
+    let n = Host.load(mut spare)
+    if n == 0 { return "[]" }
+    let bytes = Vec.filled<u8>(n, 0)
+    if Host.load(mut bytes) != n { return "[]" }
+    try {
+        let text = std.text.from_utf8(bytes)?
+        let list = std.json.Cursor.new(text)
+        if list.kind()? is .Array { text } else { "[]" }
+    } catch { std.json.Bad { .. } => "[]", std.Malformed { .. } => "[]" }
+}
+
+/// Tells the core how much room it has, and boots it with the saved environments the first time.
+fn measure(mut s: Shell) needs { Host } {
+    let vp = s.surface.window.vp()
+    if vp.w < 1.0 || vp.h < 1.0 || (vp.w == s.width && vp.h == s.height) { return }
+    s.width = vp.w
+    s.height = vp.h
+    vampi_client.receive(mut s.app.model, "{\"t\":\"size\",\"width\":${vp.w.to_u64()},\"height\":${vp.h.to_u64()}}")
+    if !s.booted {
+        s.booted = true
+        let saved = saved_environments()
+        vampi_client.receive(mut s.app.model, "{\"t\":\"boot\",\"platform\":${std.json.encode(s.platform)},\"environments\":$saved}")
+    }
+    s.surface.window.invalidate()
+}
+
+/// Hands the core everything the network has said since the last event.
+fn read_mail(mut s: Shell) {
+    let news: Vec<str> = std.sync.Shared.with_mutex(s.mail, |mut m: Mail| std.mem.take(mut m.inbox))
+    if news.is_empty() { return }
+    for message in news { vampi_client.receive(mut s.app.model, message) }
+    s.surface.window.invalidate()
+}
+
+fn begin(s: Shell, move work: Work) needs { Host } {
+    let job = Job { mail: s.mail.share(), work: move work }
+    match std.hot.try_box_new_shared<Job>(move job) {
+        .Ok(handle) => Host.spawn(handle)
+        .Err(lost) => drop_job(move lost)
+    }
+}
+
+fn drop_job(move job: Job) {
+    let Job { mail, work } = move job
+    match move work {
+        .Hold { stop, .. } => std.tasks.CancelSource.close(move stop)
+        .Send { .. } | .Pair { .. } => {}
+    }
+    std.sync.Shared.release_mutex(move mail)
+}
+
+fn hang_up(mut h: Held) {
+    let box = std.mem.take(mut h.stop)
+    let .Some(stop) = std.hot.try_box_into_inner<std.tasks.CancelSource>(box) else { return }
+    stop.cancel()
+    std.tasks.CancelSource.close(move stop)
+}
+
+fn dial(mut s: Shell, at: u64) needs { Host } {
+    if !s.awake || s.held[at].stop != 0 { return }
+    let stop = std.tasks.CancelSource.new()
+    begin(s, .Hold { link: s.held[at].link.clone(), stop: stop.share() })
+    match std.hot.try_box_new<std.tasks.CancelSource>(move stop) {
+        .Ok(box) => s.held[at].stop = box
+        .Err(lost) => std.tasks.CancelSource.close(move lost)
+    }
+}
+
+fn drop_env(mut s: Shell, env: str) {
+    for h in mut s.held { if h.link.env == env { hang_up(mut h) } }
+    s.held.retain(|h| h.link.env != env)
+}
+
+fn pixels(c: std.json.Cursor, key: str) -> u64 {
+    let n = c.f64_or(key, 0.0) ?? 0.0
+    if n > 0.0 && n < 100_000.0 { n.to_u64() } else { 0 }
+}
+
+/// Carries out what the core asked for.
+fn obey(mut s: Shell) needs { Host } {
+    for message in vampi_client.take(mut s.app.model) {
+        let c = std.json.Cursor.new(message)
+        let env = field(c, "env")
+        match field(c, "t") {
+            "connect" => {
+                drop_env(mut s, env)
+                s.held.push(Held {
+                    link: Link { env, url: field(c, "url"), token: field(c, "token"), client: field(c, "client"),
+                        width: pixels(c, "width"), height: pixels(c, "height") }
+                })
+                let last = s.held.len() - 1
+                dial(mut s, last)
+            }
+            "disconnect" => drop_env(mut s, env)
+            "pair" => begin(s, .Pair { url: field(c, "url"), code: field(c, "code"), device: field(c, "device") })
+            "act" => {
+                let text = field(c, "body")
+                let body = if text.is_empty() { raw(c, "body", "{}") } else { text }
+                if queue_act(s.mail, env, Act { url: field(c, "url"), token: field(c, "token"), body }) {
+                    begin(s, .Send { env })
+                }
+            }
+            "save" => Host.save(raw(c, "environments", "[]"))
+            "open" => {
+                let url = field(c, "url")
+                if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") { Host.open(url) }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Queues an action. True when its lane needs a new sender.
+fn queue_act(mail: std.sync.Shared<std.sync.Mutex<Mail>>, env: str, move act: Act) -> bool {
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| -> bool {
+        for lane in mut m.lanes {
+            if lane.env != env { continue }
+            lane.waiting.push(move act)
+            let idle = !lane.busy
+            lane.busy = true
+            return idle
+        }
+        m.lanes.push(Lane { env: env.clone(), waiting: [move act], busy: true })
+        true
+    })
+}
+
+/// Keeps the platform's text session in step with the focused field. `again` reopens a keyboard
+/// the person closed.
+fn sync_keyboard(mut s: Shell, again: bool) needs { Host } {
+    let now = focused_text(s.surface.window)
+    if now == s.typing && !(again && now.is_some()) { return }
+    match now {
+        .Some((_, text, from_byte, to_byte)) => Host.edit(text, from_byte.to_u32(), to_byte.to_u32())
+        .None => Host.edit_end()
+    }
+    s.typing = move now
+}
+
+/// The platform's text session now holds `text`: make the focused field match it.
+fn typed(mut s: Shell, text: str, from_byte: u64, to_byte: u64) {
+    retype(mut s.surface.window, mut s.app, text, from_byte, to_byte, draw, on)
+    // The platform already shows this, so do not send it back.
+    s.typing = focused_text(s.surface.window)
+}
+
+/// Colours the system bars like the top-left corner of the screen.
+fn sync_tint(mut s: Shell) needs { Host } {
+    let quads = s.surface.shell.core.fb.quads.view_of()
+    if quads.len == 0 { return }
+    let q = quads[0]
+    let vp = s.surface.window.vp()
+    let rect = std.simd.f32x4.to_array(q.rect)
+    let fill = std.simd.f16x4.to_array(q.fill)
+    if rect[0] > 0.0 || rect[1] > 0.0 || rect[2] < vp.w || rect[3] < vp.h { return }
+    let rgb = (srgb(fill[0].to_f32()) << 16) | (srgb(fill[1].to_f32()) << 8) | srgb(fill[2].to_f32())
+    if rgb == s.tint { return }
+    s.tint = rgb
+    Host.tint(rgb)
+}
+
+/// Linear light to an 8-bit sRGB channel.
+fn srgb(x: f32) -> u32 {
+    let v = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+    (std.num.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+}
+
+/// Delivers one surface event, draws, and returns the bytes the focused field may hold.
+/// `text` is only used by hosts that send a field's whole text with a commit.
+pub fn event(handle: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u8]) -> (bool, u32) needs { Host, ui.WindowHost } {
+    let .Some(s) = std.hot.try_box_take<Shell>(handle) else { return (false, 0) }
+    s.surface.window.prefer(if reduce_motion { .Reduced } else { .Full })
+    read_mail(mut s)
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        if (try std.text.from_utf8_slice(text)) is .Ok(value) { typed(mut s, value, value.len(), value.len()) }
+    } else {
+        ui.ios.route_with(mut s.surface.window, mut s.app, ev, draw, on)
+    }
+    measure(mut s)
+    obey(mut s)
+    s.surface.frame_with(s.app, handle, draw)
+    sync_keyboard(mut s, ev.kind == ui.engine.EV_UP)
+    sync_tint(mut s)
+    let more = s.surface.window.wants_frame()
+    let room = if s.typing is .Some(_) { EDITOR_BYTES } else { 0 }
+    put_back(handle, move s)
+    (more, room)
+}
+
+fn put_back(handle: u64, move s: Shell) {
+    if std.hot.try_box_put<Shell>(handle, move s) is .Some(lost) { drop_shell(move lost) }
+}
+
+/// Takes the text and selection of a platform text session.
+pub fn edited(handle: u64, text: [u8], from_byte: u32, to_byte: u32) {
+    let .Some(s) = std.hot.try_box_take<Shell>(handle) else { return }
+    if (try std.text.from_utf8_slice(text)) is .Ok(value) { typed(mut s, value, from_byte.to_u64(), to_byte.to_u64()) }
+    put_back(handle, move s)
+}
+
+/// Takes one of the `TELL_*` events.
+pub fn tell(handle: u64, what: u32, text: [u8]) -> u32 needs { Host } {
+    let .Some(s) = std.hot.try_box_take<Shell>(handle) else { return 0 }
+    let answer: u32 = 0
+    match what {
+        TELL_AWAKE => {
+            s.awake = true
+            for i in 0..s.held.len() { dial(mut s, i) }
+        }
+        TELL_ASLEEP => {
+            s.awake = false
+            for h in mut s.held { hang_up(mut h) }
+        }
+        TELL_LINK => if (try std.text.from_utf8_slice(text)) is .Ok(link) { follow(s, link) }
+        TELL_BACK => if back(mut s) { answer = 1 }
+        TELL_ENTER => s.surface.window.input_with(mut s.app, .Key { key: .Enter }, draw, on)
+        _ => {}
+    }
+    obey(mut s)
+    put_back(handle, move s)
+    answer
+}
+
+/// Back leaves a field first, then acts as Escape. Vampi used it if that changed what is written on
+/// screen, as closing a menu does.
+fn back(mut s: Shell) -> bool {
+    if s.surface.window.focused() != ui.Id.none() && s.typing is .Some(_) {
+        s.surface.window.input_with(mut s.app, .Focus { id: ui.Id.none() }, draw, on)
+        return true
+    }
+    let before = written(s.surface.window)
+    s.surface.window.input_with(mut s.app, .Key { key: .Escape }, draw, on)
+    written(s.surface.window) != before
+}
+
+/// Reads `vampi://pair?url=…&code=…` into an address and a code.
+pub fn pair_link(link: str) -> Option<(str, str)> {
+    if !link.starts_with("vampi://pair?") && !link.starts_with("vampi://pair/?") { return .None }
+    let query: view str = link[(link.find("?") ?? 0) + 1..link.len()]
+    let url = std.url.query_param(query, "url") ?? ""
+    let code = std.url.query_param(query, "code") ?? ""
+    if code.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) { return .None }
+    .Some((url, code))
+}
+
+fn follow(s: Shell, link: str) needs { Host } {
+    if pair_link(link) is .Some((url, code)) { begin(s, .Pair { url, code, device: s.platform.clone() }) }
+}

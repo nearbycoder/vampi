@@ -1,0 +1,61 @@
+/// The Android library: the four calls `AndroidApp.h` asks for, over the shell both phones share.
+namespace vampi_android
+
+/// Where the surface sits inside the window, in 1/16 dp. Touches arrive relative to the window.
+extern service Place {
+    fn create(activity: u64, saved: u64, saved_len: u64) = "vampi_host_create"
+    fn left() -> i32 = "vampi_host_left"
+    fn top() -> i32 = "vampi_host_top"
+}
+
+/// The manifest names this as the activity's entry point; the glue then starts the ui.android host.
+@export("vampi_on_create")
+pub fn on_create(activity: u64, saved: u64, saved_len: u64) {
+    provide { Place } { Place.create(activity, saved, saved_len) }
+}
+
+/// Vampi keeps its own state on disk, so the system's snapshot is not used.
+@export("blood_android_open")
+pub fn blood_android_open(_snapshot: [u8]) -> u64 {
+    provide { vampi_mobile.Host } { vampi_mobile.open("android") }
+}
+
+@export("blood_android_close")
+pub fn blood_android_close(handle: u64) -> bool {
+    provide { vampi_mobile.Host } { vampi_mobile.close(handle) }
+}
+
+@export("blood_android_event")
+pub fn blood_android_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 {
+    provide { vampi_mobile.Host, ui.WindowHost, Place } {
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        if kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_MOVE {
+            ev.a -= Place.left()
+            ev.b -= Place.top()
+        }
+        // The keyboard belongs to our own text session, so the host is never asked for one.
+        let (more, _) = vampi_mobile.event(handle, ev, reduce_motion, text)
+        if more { ui.android.REQ_WANTS_FRAME } else { 0 }
+    }
+}
+
+@export("blood_android_snapshot")
+pub fn blood_android_snapshot(_handle: u64, mut _out: [u8]) -> u64 { 0 }
+
+@export("vampi_run")
+pub fn vampi_run(job: u64) {
+    provide {
+        vampi_mobile.Host, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+        std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live
+    } { vampi_mobile.run(job) }
+}
+
+@export("vampi_tell")
+pub fn vampi_tell(handle: u64, what: u32, text: [u8]) -> u32 {
+    provide { vampi_mobile.Host } { vampi_mobile.tell(handle, what, text) }
+}
+
+@export("vampi_edited")
+pub fn vampi_edited(handle: u64, text: [u8], from_byte: u32, to_byte: u32) {
+    vampi_mobile.edited(handle, text, from_byte, to_byte)
+}
