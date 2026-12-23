@@ -47,7 +47,7 @@ async function showApp(id, quiet) {
   at = id; const g = $('.glass', box), i = $('img', g), tall = innerWidth <= 700
   g.classList.remove('on'); g.style.setProperty('--c', a[4]); i.src = new URL(`shots/apps/${id}${tall ? '-phone' : ''}.webp`, BASE); i.alt = `${a[1]}: ${a[2]}`
   $('.now b', box).textContent = a[1]; $('.now span', box).textContent = a[2]; document.title = `${a[1]} · Vampi`; state()
-  if (!box.open) { before = document.activeElement; box.showModal() }
+  if (!box.open) { before = document.activeElement; box.tabIndex = -1; box.showModal(); box.focus() }
   if (!spare() || stage.on.size) live()
   const i_ = list.indexOf(id); for (const n of [1, -1]) { const o = list[(i_ + n + list.length) % list.length]; new Image().src = new URL(`shots/apps/${o}${tall ? '-phone' : ''}.webp`, BASE); textOf(`page/${o}`).catch(() => {}) }
 }
