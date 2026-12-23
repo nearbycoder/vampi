@@ -1,4 +1,4 @@
-/// `check-probe PACK EVERY [START]` tries every EVERYth app of a pack that was made with --all whose path begins with START, everything else that ships, and
+/// `check-probe PACK EVERY [START]` tries every EVERYth app of a pack whose path begins with START, everything else that ships, and
 /// some programs, each as the server does when an agent writes it, and prints what it took and what was found wrong.
 namespace check_probe
 
@@ -14,9 +14,7 @@ pub fn main() -> u8 {
                     let t = fork { while !done.load(.Relaxed) { coven.wind(clock); std.sys.Clock.sleep(std.time.millis(20)) } }
                     defer { std.tasks.Task.join_ok(move t) }
                     defer { done.store(true, .Relaxed) }
-                    let every = std.num.parse_u64(args[1]) ?? 10
-                    let apps = [it.path.clone() for it in coven.Pack.read(std.sys.Fs.read_text(args[0])?, false)?.items if it.path.starts_with("apps/")]
-                    probe([apps[i].clone() for i in 0..apps.len() if i % every == 0], if args.len() > 2 { args[2].clone() } else { "" }, clock)?
+                    probe(coven.apps_in(args[0])?, std.num.parse_u64(args[1]) ?? 10, if args.len() > 2 { args[2].clone() } else { "" }, clock)?
                 }
             }
             0
@@ -28,11 +26,12 @@ priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write
 
 priv fn ms(from: u64) -> f64 needs { std.sys.Clock } { ((std.sys.Clock.now() - from) / 10_000).to_f64() / 100.0 }
 
-priv fn probe(apps: Vec<str>, start: str, clock: u64) needs { crypt.Crypt, coven.Shelf, std.sys.Clock, std.sys.Stdio } fails { crypt.Broken } {
+priv fn probe(apps: Vec<str>, every: u64, start: str, clock: u64) needs { crypt.Crypt, coven.Shelf, std.sys.Clock, std.sys.Stdio } fails { crypt.Broken } {
     let c = coven.Compiled.new(clock)
     let paths: Vec<str> = []
     if start.len() == 0 { for kind in ["kit/", "styles/", "screens/", "parts/"] { for it in coven.Shelf.under(kind) { paths.push(it.path.clone()) } } }
-    for path in apps { if path.starts_with(start) { paths.push(path.clone()) } }
+    let i: u64 = 0
+    while i < apps.len() { if apps[i].starts_with(start) { paths.push(apps[i].clone()) }; i += std.num.max<u64>(every, 1) }
     let all: Vec<(f64, str)> = []
     let first = true
     for path in paths {
