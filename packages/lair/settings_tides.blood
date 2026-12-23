@@ -1,4 +1,141 @@
 namespace lair
 
-/// Automations: feeds and crons, whether they run, and when.
-priv const SETTINGS_TIDES: str = r##"{"title": "Automations", "icon": "clock", "hidden": true, "root": {"type": "group", "children": []}}"##
+priv fn settings_tides() -> str { SETTINGS_TIDES.replace("@ROW@", TIDE_ROW) }
+
+/// Automations: feeds and crons, whether they run, and when. It shows `feeds` and `crons` with the
+/// status fields packages/veins/guide.blood lists.
+///
+/// `state.open` is `feeds/<id>` or `crons/<id>` while that one is open, and `<that>:delete` while it
+/// asks before deleting.
+priv const SETTINGS_TIDES: str = r##"{"title": "Automations", "icon": "clock", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 36,
+  "let": {
+    "after": {"when": {"all": [{"gt": ["{screen.width}", 1099]}, {"not": "{state.panel}"}]}, "then": "settings", "else": "chat"},
+    "feeds_n": {"count": "feeds"},
+    "crons_n": {"count": "crons"},
+    "states": [
+      {"id": "on", "name": "On", "tone": "good"}, {"id": "paused", "name": "Paused", "tone": "muted/40"},
+      {"id": "needs permission", "name": "Waiting for you", "tone": "warn"}, {"id": "refused", "name": "Not allowed", "tone": "muted/40"},
+      {"id": "trouble", "name": "Failing", "tone": "bad"}
+    ],
+    "examples": [
+      {"id": "pulls", "icon": "git-pull-request", "title": "Keep my open pull requests on a screen", "ask": "Make a screen of my open pull requests that keeps itself up to date from GitHub, with review state and checks, the ones waiting on me first."},
+      {"id": "brief", "icon": "clock", "title": "Sum up my tasks every weekday at 08:00", "ask": "Every weekday at 08:00, read my tasks and the board and write a short summary of what is due and what is stuck. Keep the latest one on a screen called Briefing."},
+      {"id": "news", "icon": "globe", "title": "Follow a site's news feed", "ask": "I want to follow the news feed of a web site on a screen of its own. Ask me for its address first."}
+    ]
+  },
+  "children": [
+    {"type": "col", "key": "none", "if": {"not": {"any": ["{feeds_n}", "{crons_n}"]}}, "w": "fill", "gap": 6, "children": [
+      {"type": "text", "w": "fill", "text": "Nothing runs on its own yet", "size": "lg", "weight": "medium"},
+      {"type": "text", "w": "fill", "color": "muted", "text": "An automation keeps data from GitHub or the web up to date, or does something at a set time. You describe it, an agent sets it up, and it starts only when you allow it."}
+    ]},
+
+    {"type": "col", "key": "crons", "if": "{crons_n}", "w": "fill", "gap": 0, "let": {"kind": "crons"}, "children": [
+      {"type": "row", "w": "fill", "h": 32, "align": "center", "children": [{"type": "text", "text": "On a schedule", "size": "sm", "color": "muted"}]},
+      {"type": "space", "h": 4},
+      {"type": "each", "from": "crons", "as": "t", "children": [{"type": "divider"}, @ROW@]}
+    ]},
+    {"type": "col", "key": "feeds", "if": "{feeds_n}", "w": "fill", "gap": 0, "let": {"kind": "feeds"}, "children": [
+      {"type": "row", "w": "fill", "h": 32, "align": "center", "children": [{"type": "text", "text": "Data kept up to date", "size": "sm", "color": "muted"}]},
+      {"type": "space", "h": 4},
+      {"type": "each", "from": "feeds", "as": "t", "children": [{"type": "divider"}, @ROW@]}
+    ]},
+
+    {"type": "col", "key": "new", "w": "fill", "gap": 0, "children": [
+      {"type": "row", "w": "fill", "h": 32, "align": "center", "children": [{"type": "text", "text": "New automation", "size": "sm", "color": "muted"}]},
+      {"type": "space", "h": 4},
+      {"type": "row", "key": "ask", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+        {"type": "input", "name": "tide", "w": "fill", "label": "New automation", "placeholder": "What to do, and when", "enter": [{"new_chat": true}, {"ask": "{form.tide}"}, {"go": "{after}"}]},
+        {"type": "button", "text": "Set up", "do": [{"new_chat": true}, {"ask": "{form.tide}"}, {"go": "{after}"}]}
+      ]},
+      {"type": "group", "if": {"not": {"any": ["{feeds_n}", "{crons_n}"]}}, "children": [
+        {"type": "space", "h": 12},
+        {"type": "each", "from": "{examples}", "as": "x", "children": [
+          {"type": "row", "w": "fill", "pad": [0, {"when": "{screen.narrow}", "then": 14, "else": 11}], "gap": 12, "radius": 0, "align": "center", "wrap": false, "do": [{"new_chat": true}, {"ask": "{x.ask}"}, {"go": "{after}"}], "children": [
+            {"type": "icon", "name": "{x.icon}", "size": 16, "color": "muted"},
+            {"type": "text", "w": "fill", "text": "{x.title}"},
+            {"type": "icon", "key": "go", "name": "arrow-right", "size": 14, "color": "muted"}
+          ]},
+          {"type": "divider"}
+        ]}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// One feed or cron, called `t`, of kind `kind`.
+priv const TIDE_ROW: str = r##"
+{"type": "col", "w": "fill", "pad": [0, 14], "gap": 14,
+ "let": {
+  "at": "{kind}/{t.id}",
+  "mode": {"first": "{states}", "where": {"id": "{t.status}"}},
+  "asks": {"when": {"any": [{"eq": ["{t.status}", "needs permission"]}, {"eq": ["{t.status}", "refused"]}]}, "then": "yes", "else": ""},
+  "open": {"when": {"eq": ["{state.open}", "{at}"]}, "then": "yes", "else": ""},
+  "doubt": {"when": {"eq": ["{state.open}", "{at}:delete"]}, "then": "yes", "else": ""},
+  "source": "{t.source}",
+  "past": {"when": "{t.last_run}", "then": "Last ran {t.last_run}", "else": {"when": "{source.hook}", "then": "Nothing received yet", "else":
+    {"when": {"eq": ["{t.status}", "trouble"]}, "then": "Has not worked yet", "else": "Has not run yet"}}},
+  "times": {"when": {"eq": ["{kind}", "crons"]}, "then": [
+    {"id": "0 * * * *", "name": "Every hour"}, {"id": "0 8 * * *", "name": "Every day at 08:00"}, {"id": "0 8 * * 1-5", "name": "Weekdays at 08:00"},
+    {"id": "0 17 * * 1-5", "name": "Weekdays at 17:00"}, {"id": "0 8 * * 1", "name": "Mondays at 08:00"}
+  ], "else": [
+    {"id": "60s", "name": "Every minute"}, {"id": "5m", "name": "Every 5 minutes"}, {"id": "15m", "name": "Every 15 minutes"}, {"id": "1h", "name": "Every hour"}, {"id": "0 8 * * *", "name": "Every day at 08:00"}
+  ]}
+ },
+ "children": [
+  {"type": "row", "key": "row", "w": "fill", "gap": 12, "align": "start", "wrap": false, "children": [
+    {"type": "col", "key": "what", "w": "fill", "gap": 4, "children": [
+      {"type": "text", "w": "fill", "text": "{t.title|Untitled}", "weight": "medium"},
+      {"type": "text", "key": "about", "w": "fill", "text": "{t.about}", "size": "sm", "color": "muted"},
+      {"type": "row", "key": "state", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+        {"type": "col", "key": "dot", "w": 6, "h": 6, "radius": 3, "bg": "{mode.tone}"},
+        {"type": "text", "w": "fill", "size": "sm", "color": {"when": {"eq": ["{t.status}", "trouble"]}, "then": "bad", "else": "text"}, "text":
+          {"when": "{t.words}", "then": "{mode.name} · {t.words}", "else": "{mode.name}"}}
+      ]},
+      {"type": "text", "key": "why", "if": {"all": ["{t.why}", {"eq": ["{t.status}", "trouble"]}]}, "w": "fill", "text": "{t.why}", "size": "sm"},
+      {"type": "text", "key": "ran", "if": {"not": "{asks}"}, "w": "fill", "size": "sm", "color": "muted", "text":
+        {"when": {"all": ["{t.next_run}", {"ne": ["{t.status}", "paused"]}]}, "then": "{past} · Next {t.next_run}", "else": "{past}"}}
+    ]},
+    {"type": "button", "key": "review", "if": {"all": ["{asks}", {"not": "{open}"}, {"not": "{doubt}"}]}, "text": "Review", "label": "Review {t.title}", "do": [{"set": {"open": "{at}"}}]},
+    {"type": "button", "key": "run", "if": {"all": [{"not": "{asks}"}, {"not": "{open}"}, {"not": "{doubt}"}, {"not": "{source.hook}"}]}, "text": "Run now", "label": "Run {t.title} now", "do": [{"tide": "{at}", "task": "run"}]},
+    {"type": "button", "key": "more", "if": {"not": {"any": ["{asks}", "{open}", "{doubt}"]}}, "kind": "quiet", "icon": "more", "text": "", "label": "More about {t.title}", "do": [{"set": {"open": "{at}"}}]},
+    {"type": "button", "key": "close", "if": {"any": ["{open}", "{doubt}"]}, "kind": "quiet", "icon": "close", "text": "", "label": "Close", "do": [{"set": {"open": ""}}]}
+  ]},
+
+  {"type": "text", "key": "note", "if": {"all": ["{t.note}", {"not": "{asks}"}]}, "w": "fill", "text": "{t.note}", "size": "sm", "color": "muted"},
+
+  {"type": "col", "key": "ask", "if": {"all": ["{open}", "{asks}"]}, "w": "fill", "pad": 16, "gap": 14, "radius": 8, "bg": "surface", "children": [
+    {"type": "text", "w": "fill", "text": "{t.request}"},
+    {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": "This allows exactly what it says. If any of it changes, you are asked again."},
+    {"type": "row", "w": "fill", "gap": 8, "align": "center", "wrap": true, "children": [
+      {"type": "button", "kind": "primary", "text": "Allow", "label": "Allow {t.title}", "do": [{"set": {"open": ""}}, {"tide": "{at}", "task": "allow", "terms": "{t.terms}"}]},
+      {"type": "button", "key": "refuse", "if": {"ne": ["{t.status}", "refused"]}, "text": "Don't allow", "do": [{"set": {"open": ""}}, {"tide": "{at}", "task": "refuse", "terms": "{t.terms}"}]},
+      {"type": "button", "key": "delete", "kind": "quiet", "text": "Delete", "label": "Delete {t.title}", "do": [{"set": {"open": "{at}:delete"}}]}
+    ]}
+  ]},
+
+  {"type": "col", "key": "manage", "if": {"all": ["{open}", {"not": "{asks}"}]}, "w": "fill", "pad": 16, "gap": 16, "radius": 8, "bg": "surface", "children": [
+    {"type": "col", "key": "when", "if": {"not": "{source.hook}"}, "w": "fill", "gap": 8, "children": [
+      {"type": "text", "text": {"when": {"eq": ["{kind}", "crons"]}, "then": "Runs", "else": "Reads"}, "size": "sm", "color": "muted"},
+      {"type": "row", "w": "fill", "gap": 4, "align": "center", "wrap": true, "children": [
+        {"type": "each", "from": "{times}", "as": "w", "child":
+          {"type": "button", "text": "{w.name}", "kind": {"when": {"eq": ["{w.name}", "{t.words}"]}, "then": "plain", "else": "quiet"},
+           "do": [{"tide": "{at}", "task": "schedule", "when": "{w.id}"}]}}
+      ]}
+    ]},
+    {"type": "row", "key": "do", "w": "fill", "gap": 8, "align": "center", "wrap": true, "children": [
+      {"type": "button", "key": "pause", "if": {"ne": ["{t.status}", "paused"]}, "text": "Pause", "label": "Pause {t.title}", "do": [{"set": {"open": ""}}, {"tide": "{at}", "task": "pause"}]},
+      {"type": "button", "key": "resume", "if": {"eq": ["{t.status}", "paused"]}, "kind": "primary", "text": "Resume", "label": "Resume {t.title}", "do": [{"set": {"open": ""}}, {"tide": "{at}", "task": "resume"}]},
+      {"type": "button", "key": "view", "if": "{t.view}", "text": "Open {t.view_title}", "do": [{"set": {"open": ""}}, {"go": "{t.view}"}]},
+      {"type": "button", "key": "delete", "kind": "danger", "text": "Delete", "label": "Delete {t.title}", "do": [{"set": {"open": "{at}:delete"}}]}
+    ]}
+  ]},
+
+  {"type": "col", "key": "doubt", "if": "{doubt}", "w": "fill", "pad": 16, "gap": 14, "radius": 8, "bg": "surface", "children": [
+    {"type": "text", "w": "fill", "text": {"when": {"eq": ["{kind}", "feeds"]}, "then": "Delete \"{t.title}\"? What it brought in stays, and no longer updates.", "else": "Delete \"{t.title}\"? It will not run again."}},
+    {"type": "row", "w": "fill", "gap": 8, "align": "center", "children": [
+      {"type": "button", "kind": "primary", "text": "Delete", "label": "Delete {t.title} now", "do": [{"set": {"open": ""}}, {"del": "{kind}/{t.id}"}]},
+      {"type": "button", "text": "Keep", "do": [{"set": {"open": ""}}]}
+    ]}
+  ]}
+]}"##

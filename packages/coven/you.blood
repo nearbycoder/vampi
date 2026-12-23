@@ -1,0 +1,319 @@
+/// What a person decides about their own Vampi: this machine's name and devices, appearance, copies
+/// and undo, and which automations run. The record kinds here are made when a view asks for them and
+/// cannot be written; docs/ARCHITECTURE.md lists them with the actions.
+namespace coven
+
+pub const VERSION: str = "0.1.0"
+
+// --- For people only ---
+
+/// What may run with nobody at a screen, as feeds and crons do.
+priv fn is_quiet(a: std.json.Value) -> bool { has(a, "add") || has(a, "put") || has(a, "del") || has(a, "toggle") || has(a, "ask") }
+
+/// Actions that change this machine, its devices, agents and services, or that answer a question. They are the person's own
+/// hand. Agents have no tool for them, and [[is_quiet]] keeps them from feeds and crons.
+priv const BY_HAND: [str; 8] = ["machine", "invite", "backup", "tide", "setup", "bond", "original", "answer"]
+
+/// An agent could still put one of them behind a button labelled "Next". So no written view may bring
+/// in a new one. A view that ships with some keeps them, and may move and restyle them.
+priv fn hand_problems(id: str, next: std.json.Value, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let had: Vec<str> = []
+    hands(crypt.get("views", id)? ?? empty(), false, mut had)
+    let has: Vec<str> = []
+    hands(next, false, mut has)
+    for a in has {
+        if had.contains(a) { continue }
+        out.push(if a.len() == 0 { "an action must be written out in the view: its kind of thing cannot come from a `{template}`" }
+            else { "only Vampi's own views may bring the button $a; open Settings instead with [{\"set\":{\"section\":\"you\"}},{\"go\":\"settings\"}] (sections: agents, bonds, tides, you), or call suggest_bond" })
+    }
+}
+
+/// Collects those actions as they are written, and "" for one that could turn out to be any of them.
+/// `acts` is set inside a list of actions. Elsewhere, such as in a `let`, a `task` gives one away.
+priv fn hands(v: std.json.Value, acts: bool, mut out: Vec<str>) {
+    match v {
+        .Str { .. } => if acts { out.push("") },
+        .List { items } => for i in 0..items.len() { hands(items.get(i), acts, mut out) },
+        .Object { keys, values } => {
+            let either = acts && has(v, "when") && has(v, "then")
+            if (acts || has(v, "task")) && !either {
+                for name in BY_HAND { if has(v, name) { out.push(v.encode()) } }
+                let kind = glamour.str_at(v, "del").split("/")[0].clone()
+                if kind == "devices" { out.push(v.encode()) } else if kind.contains("{") { out.push("") }
+            }
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                hands(values.get(i), if either { key != "when" } else { !acts && (key == "do" || key == "enter" || key == "away") }, mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+// --- This machine ---
+
+/// `{"machine":"Studio"}`: what devices call this machine.
+priv fn rename_machine(name: str) needs { sql.Db } fails { sql.Error } {
+    if name.trim().len() > 0 { crypt.set_meta("env_name", clip(name.trim(), 40))? }
+}
+
+/// The name given when the server starts counts once, so a later start does not undo a new name.
+pub fn name_at_start(name: str) needs { sql.Db } fails { sql.Error } {
+    if crypt.meta("name_at_start")? == .Some(name.clone()) { return }
+    crypt.set_meta("name_at_start", name)?
+    rename_machine(name)?
+}
+
+/// Where devices reach this server, for pairing links. `open` when other machines can.
+pub fn at_address(url: str, open: bool) needs { sql.Db } fails { sql.Error } {
+    crypt.set_meta("address", url)?
+    crypt.set_meta("open", if open { "yes" } else { "" })?
+}
+
+/// `{"from":"machine"}`: one record about this machine.
+priv fn machine() -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    let own: i64 = 0
+    let kinds: Vec<str> = []
+    let o = std.json.object()
+    o.push("id", text("machine"))
+    o.push("version", text(VERSION))
+    o.push("address", text(crypt.meta("address")? ?? ""))
+    o.push("open", text(crypt.meta("open")? ?? ""))
+    // The code itself is only on the screen that asked for it.
+    o.push("inviting", flag(crypt.meta("pair")? is .Some(_)))
+    for c in crypt.counts()? {
+        if c.0 == "views" || c.0 == "chats" || c.0 == "messages" { o.push(c.0, num(c.1)) }
+        else if !is_kept(c.0) && c.0 != "settings" { own += c.1; kinds.push(c.0.clone()) }
+    }
+    o.push("records", num(own))
+    o.push("kinds", text(clip(std.text.join(kinds, ", "), 120)))
+    o.push("copy", std.json.Value.parse(crypt.meta("copy")? ?? "") ?? .Null)
+    o.finish()
+}
+
+/// The host wrote a copy of everything to `path`, or could not and says `why`.
+pub fn on_copy(path: str, why: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let o = std.json.object()
+    o.push("path", text(path))
+    o.push("when", text(local(crypt.now_ms())?))
+    o.push("why", text(why))
+    crypt.set_meta("copy", o.finish().encode())?
+}
+
+/// `at` in the person's time zone, as [[present]] last knew it.
+priv fn local(at: i64) -> str needs { sql.Db } fails { sql.Error } {
+    veins.moment(at, (std.num.parse_i64(crypt.meta("offset")? ?? "0") ?? 0).to_i32())
+}
+
+// --- Devices ---
+
+/// Tells who is connected now, about once a second. Keeps `here` and `seen` on the devices, and lets
+/// an old pairing code go. `true` when a screen may have changed.
+pub fn present(here: Vec<str>, zone: time.TimeZone) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = crypt.now_ms()
+    let any = false
+    let offset = "${zone.offset_at(now / 1000).offset_secs}"
+    if crypt.meta("offset")? != .Some(offset.clone()) { crypt.set_meta("offset", offset)? }
+    let words = moment(now, zone)
+    for d in crypt.all("devices")? {
+        let on = here.contains(glamour.str_at(d, "id"))
+        let was = glamour.truthy(glamour.at(d, "here"))
+        if on != was { any = true } else if !on || glamour.str_at(d, "seen") == words { continue }
+        let o = std.json.object()
+        o.push("here", if on { flag(true) } else { .Null })
+        o.push("seen", text(words))
+        update("devices", glamour.str_at(d, "id"), o.finish())?
+    }
+    if crypt.meta("pair")? is .Some(raw) && int_at(std.json.Value.parse(raw) ?? empty(), "until") < now {
+        crypt.drop_meta("pair")?
+        any = true
+    }
+    any
+}
+
+/// Nobody is connected yet. `seen` stays, for it says when they last were.
+priv fn recover_devices() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    for d in crypt.all("devices")? { if has(d, "here") { update("devices", glamour.str_at(d, "id"), one("here", .Null))? } }
+}
+
+pub fn is_device(id: str) -> bool needs { sql.Db } fails { sql.Error } { crypt.get("devices", id)? is .Some(_) }
+
+/// The last thing a removed device is sent, in place of what it had on screen.
+pub fn farewell() -> str needs { sql.Db } fails { sql.Error } {
+    let words = std.json.object()
+    words.push("type", text("text"))
+    words.push("text", text("This device was removed from ${env_name()?}. Pair it again to come back."))
+    words.push("pad", num(24))
+    let o = std.json.object()
+    o.push("view", text("removed"))
+    o.push("title", text(env_name()?))
+    o.push("theme", theme()?)
+    o.push("look", empty())
+    o.push("root", words.finish())
+    o.finish().encode()
+}
+
+/// `seat` as an agent may see it: without the codes that let a device or a program in.
+priv fn without_codes(seat: std.json.Value) -> std.json.Value {
+    let hidden = std.json.object()
+    hidden.push("invite", .Null)
+    hidden.push("hook", .Null)
+    crypt.set_field(seat, "state", crypt.merge(glamour.at(seat, "state"), hidden.finish()))
+}
+
+// --- Appearance and history ---
+
+/// Lays `patch` over `base` at every depth, unlike [[crypt.merge]], which replaces whole fields.
+priv fn laid_deep(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    match patch {
+        .Object { keys, values } => for i in 0..keys.len() {
+            let v = values.get(i)
+            out.push(keys.get(i), if v.is_object() { laid_deep(glamour.at(base, keys.get(i)), v) } else { v.clone() })
+        },
+        _ => {}
+    }
+    crypt.merge(base, out.finish())
+}
+
+/// `{"look":{"sizes":{"md":16}}}`: changes these parts of the look and keeps the rest.
+priv fn set_look(patch: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    if !patch.is_object() { fail Refused { why: "`look` must be an object" } }
+    crypt.put("settings", "look", laid_deep(without_id(crypt.get("settings", "look")? ?? empty()), patch), "you")?
+}
+
+/// Remembers a shipped screen or setting as it came, for [[restore]].
+priv fn keep_original(s: Seed, body: std.json.Value) needs { sql.Db } fails { sql.Error } {
+    if s.kind != "views" && s.kind != "settings" { return }
+    let name = "original:${s.kind}/${s.id}"
+    let now = body.encode()
+    if crypt.meta(name)? != .Some(now.clone()) { crypt.set_meta(name, now)? }
+}
+
+/// `{"original":"views/board"}`: puts something that ships with Vampi back as it came. It can be undone.
+priv fn restore(at: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let (kind, id) = split_ref(at)?
+    let .Some(raw) = crypt.meta("original:$at")? else { fail Refused { why: "`$at` did not come with Vampi" } }
+    crypt.put(kind, id, std.json.Value.parse(raw) ?? empty(), "you")?
+}
+
+/// `{"from":"originals"}`: what ships with Vampi and is different or gone now.
+priv fn originals() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<std.json.Value> = []
+    for m in crypt.metas("original:")? {
+        let parts = m.0.split("/")
+        let now = crypt.get(parts[0], parts[1])?
+        if now is .Some(v) && same(without_id(v), std.json.Value.parse(m.1) ?? empty()) { continue }
+        let o = std.json.object()
+        o.push("id", text(m.0))
+        o.push("title", text(record_name(parts[0], parts[1], glamour.str_at(std.json.Value.parse(m.1) ?? empty(), "title"))))
+        o.push("gone", flag(now is .None))
+        out.push(o.finish())
+    }
+    out
+}
+
+/// Whether two values hold the same. Writing part of a record can change the order of its names.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Object { keys, values } => {
+            if !b.is_object() || b.len() != keys.len() { return false }
+            for i in 0..keys.len() { if !has(b, keys.get(i)) || !same(values.get(i), glamour.at(b, keys.get(i))) { return false } }
+            true
+        }
+        _ => a.encode() == b.encode(),
+    }
+}
+
+/// What a person calls a record.
+priv fn record_name(kind: str, id: str, title: str) -> str {
+    if kind == "settings" && id == "theme" { "Colours" } else if kind == "settings" && id == "look" { "Text and shapes" }
+    else if title.trim().len() > 0 { clip(title.trim(), 80) } else { id.clone() }
+}
+
+/// `{"from":"changes?20"}`: the latest changes that still stand, newest first.
+priv fn changes(limit: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<std.json.Value> = []
+    for c in crypt.history(std.num.clamp<i64>(std.num.parse_i64(limit) ?? 20, 1, 200))? {
+        let agent = glamour.str_at(crypt.get("agents", c.author)? ?? empty(), "name")
+        let o = std.json.object()
+        o.push("id", num(c.rev))
+        o.push("title", text(record_name(c.kind, c.id, c.title)))
+        o.push("of", text(if c.kind == "views" { "screens" } else { c.kind.clone() }))
+        o.push("did", text(c.action))
+        o.push("who", text(if c.author == "you" { "You" } else if agent.len() > 0 { agent } else if c.author.contains("-") { "An automation" } else { "An agent" }))
+        o.push("when", text(local(c.at_ms)?))
+        o.push("clear", flag(c.clear))
+        out.push(o.finish())
+    }
+    out
+}
+
+/// `{"undo":57}` undoes one change from the list and keeps what came later. `{"undo":true}` undoes the last.
+priv fn undo_what(which: std.json.Value) needs { sql.Db } fails { sql.Error, Refused } {
+    let .Some(rev) = which.as_i64() else { let _ = crypt.undo()?; return }
+    if crypt.undo_one(rev)? is .None { fail Refused { why: "that change cannot be undone alone: the same part was changed again later, or it is undone already" } }
+}
+
+// --- Automations ---
+
+/// `{"tide":"crons/brief","task":"run"}`: also `pause`, `resume`, `schedule` with `when`, and `allow`
+/// or `refuse` with the `terms` that were on screen.
+priv fn tide_task(at: str, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let (kind, id) = split_ref(at)?
+    if !is_tide(kind) { fail Refused { why: "`$at` is not a feed or a cron" } }
+    let v = crypt.get(kind, id)? ?? fail Refused { why: "that automation is gone" }
+    match glamour.str_at(a, "task") {
+        "run" => {
+            if !is_allowed(kind, v, tide(kind, id)?) { fail Refused { why: "allow \"${glamour.str_at(v, "title")}\" first" } }
+            set_tide(kind, id, one("now", flag(true)))?
+        }
+        "pause" => { let _ = write(kind, id, one("paused", flag(true)), "you")? }
+        // Writing it starts its waiting over, so it does not catch up on what it missed.
+        "resume" => { let _ = write(kind, id, one("paused", .Null), "you")? }
+        "schedule" => {
+            // The person chose this themselves, so it needs no second answer.
+            let was = is_allowed(kind, v, tide(kind, id)?)
+            let next = crypt.merge(v, one(if kind == "feeds" { "every" } else { "when" }, glamour.at(a, "when")))
+            let bad = tide_problems(kind, next)
+            if bad.len() > 0 { fail Refused { why: std.text.join(bad, "\n") } }
+            if was && needs_leave(kind, next) { set_tide(kind, id, one("allowed", text(terms(kind, next))))? }
+            let _ = write(kind, id, next, "you")?
+        }
+        "allow" | "refuse" => {
+            let now = terms(kind, v)
+            if glamour.str_at(a, "terms") != now { fail Refused { why: "it has changed since; read it again first" } }
+            settle("$OWN_ASK$kind/$id/$now", if glamour.str_at(a, "task") == "allow" { "allow" } else { "deny" })?
+            close_own_asks(kind, id)?
+        }
+        _ => fail Refused { why: "there is nothing called `${glamour.str_at(a, "task")}` to do with an automation" },
+    }
+}
+
+/// `{"from":"open_asks"}`: every open question, with the title of its chat as `from`. `asks` holds
+/// only those of the open chat.
+priv fn all_questions() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<std.json.Value> = []
+    for q in crypt.all("asks")? {
+        if glamour.str_at(q, "status") != "pending" { continue }
+        out.push(crypt.merge(q, one("from", text(chat_field(glamour.str_at(q, "chat"), "title")?))))
+    }
+    out
+}
+
+/// Kinds made here when a view asks. Nobody may store records under these names.
+priv fn is_made(kind: str) -> bool { kind == "machine" || kind == "changes" || kind == "originals" || kind == "open_asks" || kind == "qr" }
+
+/// Their records, or `.None` for a kind that is stored.
+priv fn made_kind(kind: str) -> Option<Vec<std.json.Value>> needs { sql.Db } fails { sql.Error } {
+    let cut = kind.find("?") ?? kind.len()
+    let more = if cut < kind.len() { kind[cut + 1..kind.len()].clone() } else { "" }
+    match kind[0..cut].clone() {
+        "machine" => .Some([machine()?]),
+        "changes" => .Some(changes(more)?),
+        "originals" => .Some(originals()?),
+        "open_asks" => .Some(all_questions()?),
+        "qr" => .Some(qr_rows(more)),
+        _ => .None,
+    }
+}

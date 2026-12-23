@@ -64,10 +64,50 @@ records is live without knowing about the feed. `packages/veins/guide.blood` is 
 - What a feed writes stays out of undo, which is for what people and agents did.
 - `then` starts an agent when a feed's data changes, at most every five minutes.
 - A cron that came due while the server was off runs once at start.
+- A person can also run one now, pause it, move it or refuse it in Settings. A refusal stays until the
+  feed or cron changes.
 
 **A known limit.** Agents may redraw the chat, which is where permission questions appear. A
 misled agent could draw a question so that it reads differently. Vampi's own wording is always in
 the record's `title`.
+
+In views both also have `status` (`on`, `needs permission`, `refused`, `paused`, `trouble`), `why`, `note`,
+`words` (when it runs), `about` (what it does), `last_run`, `next_run`, `request` and `terms` (what a
+person is asked to allow, and which version of it), `view` and `view_title` (where its records show).
+
+| Action | |
+|---|---|
+| `{"tide":"crons/brief","task":"run"}` | Also `pause`, `resume`, and `schedule` with `when` (a feed's `every` too) |
+| `{"tide":"feeds/prs","task":"allow","terms":"{t.terms}"}` | Or `refuse`. Fails when `terms` is no longer what is asked |
+
+## This machine
+
+| Action | |
+|---|---|
+| `{"machine":"Studio"}` | Renames it. `--name` counts once, so a restart does not undo this |
+| `{"invite":true}` | Makes a pairing code in `{state.invite}`: one use, ten minutes |
+| `{"del":"devices/ID"}` | Removes a device. Its token stops at once, and its screen says so |
+| `{"look":{"sizes":{"md":16}}}` | Changes parts of `settings/look` and keeps the rest |
+| `{"undo":57}` | Undoes one change and keeps later ones. Fails if a later one touched the same field. `{"undo":true}` undoes the last |
+| `{"original":"views/board"}` | Puts a view or setting that ships with Vampi back as it came |
+| `{"backup":true}` | Writes the whole database to `<data>/copies/vampi-<seconds>.db`, which only its owner can read |
+
+**These, and `tide`, `setup` and `bond`, are for people only.** Agents have no tool for them. Crons and
+feeds may only `add`, `put`, `del`, `toggle` and `ask`, and never touch devices, chats or questions. An
+agent's edit that puts one behind a button is refused, unless the view had that very action already.
+
+Some kinds are made when a view asks for them. They are read-only and hold no secrets:
+
+| Kind | |
+|---|---|
+| `machine` | One record: `version`, `address`, `open` (others can reach it), `inviting`, `records`, `chats`, `views`, `kinds`, `copy` (`path`, `when`, `why`) |
+| `changes?20` | Latest changes: `id` for `undo`, `title`, `of`, `who`, `did`, `when`, `clear` (can be undone alone) |
+| `originals` | Shipped records that differ now: `id`, `title`, `gone` |
+| `open_asks` | Open questions of every chat, with the chat's title as `from`. `asks` has the open chat's |
+| `qr?TEXT` | A QR code as rows: `h`, `runs` (`[{"w","dark"}]`), in points |
+
+`devices` has `name`, `paired_ms`, `here` (connected now) and `seen` (words). `{env.device}` is the
+device that is looking.
 
 ## Provider boundaries
 
@@ -270,7 +310,8 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
 - Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
   `suggest_bond`, and the question shows exactly what would be added.
 - So that an agent cannot put such an action behind a button of its own, no written view may bring a
-  new one (nor a new `answer` or `setup`), or take an action whole from a `{template}`. Shipped views keep the ones they have.
+  new one. The same goes for `answer`, `setup`, `machine`, `invite`, `backup`, `tide` and `original`, and
+  for an action taken whole from a `{template}`. Shipped views keep the ones they have.
 - One of the person's own has `fields`: `title`, then `url`, or `command` with `args`, and `needs`, the
   names of its keys. A name is the header the key goes in, or the environment variable. `args` and
   `needs` may each be one line of text, as typed.
