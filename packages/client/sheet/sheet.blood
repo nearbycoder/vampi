@@ -89,8 +89,12 @@ pub struct Sheet {
     /// The host paints shapes itself, as a browser does.
     web: bool = true
     hand: Hand = Hand {}
+    /// What is written in a field, where the host has none of its own.
+    edit: Edit = Edit {}
     marked: Marked = Marked {}
     asks: str = ""
+    /// For the toolkit: what to put where.
+    marks: Marks = Marks {}
     /// The square code that was made last, and what for.
     pairs_as: u64 = 0
     pairing: Code = Code {}
@@ -131,6 +135,7 @@ pub fn Sheet.shown_tree(mut s: Sheet) {
     s.shown += 1
     if s.shown % 256 == 0 { s.sweep() }
     s.add_asks()
+    if !s.web { s.follow() }
     s.stale = true
 }
 pub fn Sheet.size(mut s: Sheet, width: f32, height: f32, scale: f32) {
@@ -224,6 +229,7 @@ pub fn Sheet.paint(mut s: Sheet, now: f64) -> f64 {
     s.paint_ring()
     s.paint_tip()
     s.snap = false
+    if !s.web { s.make_marks() }
     s.wake
 }
 
@@ -417,9 +423,8 @@ priv fn Sheet.paint_node(mut s: Sheet, i: u64, n: Node, k: Skin, b: Box, whole: 
             if n.spin && !s.still { let t = s.now / 1000.0; turn = ((t - std.f64.floor(t)) * 360.0).to_f32(); s.soon() }
             let stroke = if n.stroke_w > 0.0 { n.stroke_w } else { 1.6 }
             let (x, y) = (b.x + n.pad[3] + n.edge[3], b.y + n.pad[0] + n.edge[0])
-            if s.web { s.pic.icon(s.type.say(s.tree.text_of(n.icon)), x, y, size, stroke, here.ink, turn); return }
-            let made = s.shapes.icon(s.tree.str_of(n.icon), vampi_client.IconLook { size, stroke, colour: here.ink.from, spin: n.spin && !s.still })
-            s.pic.drawn(made, x, y, here.ink.from)
+            // The toolkit turns what it is told to turn.
+            s.pic.icon(s.type.say(s.tree.text_of(n.icon)), x, y, size, stroke, here.ink, if s.web || !n.spin || s.still { turn } else { -1.0 })
             return
         }
         .Image => {
@@ -558,7 +563,9 @@ priv fn Sheet.paint_entry(mut s: Sheet, i: u64, n: Node, b: Box, snapped: Box, h
     let pad = n.field_pad()
     let room = Box { x: b.x + n.edge[3] + pad[3], y: b.y + n.edge[0] + pad[0], w: std.num.max<f32>(b.w - n.edge[1] - n.edge[3] - pad[1] - pad[3], 0.0), h: std.num.max<f32>(b.h - n.edge[0] - n.edge[2] - pad[0] - pad[2], 0.0) }
     s.pic.field(i.to_u32(), snapped, here.shown.both(snapped), s.layers.len() > 0 && !s.in_front(i) || s.under_trusted(b))
-    if s.typing == n.key && n.key != 0 || s.own_field(n) { return }
+    let here_typed = !s.web && s.edit.key == n.key && n.key != 0
+    if s.web && (s.typing == n.key && n.key != 0 || s.own_field(n)) { return }
+    if s.tree.is(n.sort, "range") { s.paint_slider(n, room); return }
     let para = s.flow.at[i].para
     if para == NONE { return }
     let ix = para.to_u64()
@@ -566,16 +573,20 @@ priv fn Sheet.paint_entry(mut s: Sheet, i: u64, n: Node, b: Box, snapped: Box, h
     let ink = if n.value.len > 0 { here.ink } else { here.ink.faded(0.6) }
     let y = if n.lines == 0 { room.y + (room.h - high) / 2.0 } else { room.y }
     let over = high > room.h + 1.0 || (n.lines == 0 && s.type.paras[ix].wide > room.w)
-    if over { s.pic.clip(room, NO_EDGE) }
+    if over { s.pic.clip(if here_typed { Box { w: room.w + 2.0, ..room } } else { room }, NO_EDGE) }
+    let cursor = Box {}
+    if here_typed { cursor = s.paint_edit(i, ix, room, high); y -= s.edit.y }
     for l in 0..s.type.paras[ix].lines.len() {
         let line = s.type.paras[ix].lines[l]
-        if line.y > room.h { break }
-        let x = room.x + (match n.align { .Center => (room.w - line.w) / 2.0, .End => room.w - line.w, _ => 0.0 })
+        if y + line.y > room.y + room.h { break }
+        if y + line.y + line.h < room.y { continue }
+        let x = room.x + (match n.align { _ if here_typed && line.w > room.w => 0.0, .Center => (room.w - line.w) / 2.0, .End => room.w - line.w, _ => 0.0 }) - (if here_typed { s.edit.x } else { 0.0 })
         for q in line.from.to_u64()..line.to.to_u64() {
             let bit = s.type.paras[ix].bits[q]
             s.pic.text(bit.said, s.type.paras[ix].spans[bit.run.to_u64()].typo, x + bit.x, s.even(y + line.base), ink, b, bit.w, 0)
         }
     }
+    if here_typed { s.paint_cursor(cursor) }
     if over { s.pic.end() }
 }
 
@@ -599,16 +610,19 @@ priv fn Sheet.give(mut s: Sheet, i: u64) -> u32 {
     let at = s.flow.at[i]
     s.shapes.begin(d.key, std.num.max<f32>(at.w - d.side_w(), 0.0), std.num.max<f32>(at.h - d.side_h(), 0.0), (d.view_w, d.view_h), !d.sticks)
     let ink = s.ink_in(i)
+    let ground = if s.web { 0 } else { s.ground_of(i, true) }
     j = i + 1
     while j < end {
         let q = s.tree.nodes[j]
-        s.shapes.add(s.shape_of(q, ink), s.tree.text_of(q.text), s.tree.points.view_of()[(if q.kind is .Poly { q.points.at.to_u64() } else { 0 })..(if q.kind is .Poly { (q.points.at + q.points.len).to_u64() } else { 0 })])
+        s.shapes.add(s.shape_of(q, ink, ground), s.tree.text_of(q.text), s.tree.points.view_of()[(if q.kind is .Poly { q.points.at.to_u64() } else { 0 })..(if q.kind is .Poly { (q.points.at + q.points.len).to_u64() } else { 0 })])
         j = q.end.to_u64()
     }
     s.shapes.end()
 }
-priv fn inked(p: Paint) -> vampi_client.shapes.Ink { vampi_client.shapes.Ink { stops: p.stops, from: p.from, via: p.via, to: p.to, angle: p.angle } }
-priv fn Sheet.shape_of(s: Sheet, q: Node, ink: Paint) -> vampi_client.shapes.Shape {
+priv fn inked(ground: u32, p: Paint) -> vampi_client.shapes.Ink { if ground != 0 { ink_on(p, ground) } else { inked_as(p) } }
+priv fn inked_as(p: Paint) -> vampi_client.shapes.Ink { vampi_client.shapes.Ink { stops: p.stops, from: p.from, via: p.via, to: p.to, angle: p.angle } }
+/// On a `ground` colours are changed for the toolkit, see [[Marks]].
+priv fn Sheet.shape_of(s: Sheet, q: Node, ink: Paint, ground: u32) -> vampi_client.shapes.Shape {
     let k = s.tree.skins[q.skin.to_u64()]
     let label = q.kind is .Label
     let sized = q
@@ -618,7 +632,7 @@ priv fn Sheet.shape_of(s: Sheet, q: Node, ink: Paint) -> vampi_client.shapes.Sha
     vampi_client.shapes.Shape {
         form: match q.kind { .Circle => .Circle, .Rect => .Rect, .Line => .Line, .Arc => .Arc, .Poly => .Poly, .Label => .Label, _ => .Path }
         key: q.key, n: q.n
-        fill: inked(if label { if (k.has & HAS_INK) != 0 && k.ink.stops > 0 { k.ink } else { ink } } else { q.fill }), stroke: inked(q.stroke), width: q.stroke_w
+        fill: inked(ground, if label { if (k.has & HAS_INK) != 0 && k.ink.stops > 0 { k.ink } else { ink } } else { q.fill }), stroke: inked(ground, q.stroke), width: q.stroke_w
         cap: q.cap, dash_on: on, dash_off: off, opacity: if (k.has & HAS_OPACITY) != 0 { k.opacity } else { 1.0 }, closed: q.closed
         face: face_of(t.face), size: t.size, anchor: match q.anchor { .Center => 1, .End => 2, _ => 0 }, base: match q.base { .Center => 1, .Start => 2, _ => 0 }
         smooth: q.motion != .None && !s.still, hot: q.presses() || q.on.drag >= 0
@@ -630,7 +644,7 @@ priv fn Sheet.paint_draw(mut s: Sheet, i: u64, n: Node, b: Box, snapped: Box, r:
     let clips = !n.sticks
     if clips { s.pic.clip(snapped, r) }
     if !s.web {
-        s.pic.drawn(n.drawing, snapped.x + n.pad[3] + n.edge[3], snapped.y + n.pad[0] + n.edge[0], here.ink.from)
+        s.pic.drawn(n.drawing, Box { x: snapped.x + n.pad[3] + n.edge[3], y: snapped.y + n.pad[0] + n.edge[0], w: std.num.max<f32>(snapped.w - n.side_w(), 0.0), h: std.num.max<f32>(snapped.h - n.side_h(), 0.0) })
         if clips { s.pic.end() }
         return
     }

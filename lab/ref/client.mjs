@@ -5,8 +5,10 @@
 //   --part 1/3   only every third, so that several of these can run side by side
 //   --states   each page also as its `states` say: with other records, dialogs and menus open
 //   --props   a tree for each property that pages rarely use
+//   --native   as the toolkit draws it on a desktop or a phone, built by lab/ref/native/build.sh. Two pixels a point
 //   --tree FILE.json   trees that are there already, `{ "name": TREE }`
 import fs from 'node:fs'; import http from 'node:http'; import path from 'node:path'
+import { execFile } from 'node:child_process'; import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
 import { files as all, ROOT } from './files.mjs'
 import { open } from './runtime.mjs'
@@ -15,7 +17,8 @@ import { trust } from './trusted.mjs'
 import { FACES, PIECES } from '../../apps/web/shell/faces.js'
 
 const args = process.argv.slice(2), opt = (n, d) => { const i = args.indexOf('--' + n); return i < 0 ? d : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
-const style = opt('style', 'night'), scale = +opt('scale', 1), out = path.resolve(opt('out', ROOT + '/lab/out/client')), worst = +opt('worst', 8), trees = opt('tree'), [part, parts] = opt('part', '1/1').split('/').map(Number), more = opt('library')
+const style = opt('style', 'night'), native = flag('native'), scale = native ? 2 : +opt('scale', 1), out = path.resolve(opt('out', ROOT + '/lab/out/client')), worst = +opt('worst', 8), trees = opt('tree'), [part, parts] = opt('part', '1/1').split('/').map(Number), more = opt('library')
+if (native && !fs.existsSync(ROOT + '/dist/native/vampi_lab')) { console.log('build it first: lab/ref/native/build.sh'); process.exit(1) }
 const states = flag('states'), props = flag('props'), only = flag('narrow') ? 'narrow' : flag('wide') ? 'wide' : null, sizes = [['wide', 1200, 800], ['narrow', 390, 844]].filter(s => !only || s[0] === only)
 const built = ROOT + '/dist/sheet'
 if (!fs.existsSync(built + '/sheet.wasm')) { console.log('build the client first: scripts/build-sheet.sh'); process.exit(1) }
@@ -87,6 +90,15 @@ function inState(e, s) {
   for (const [k, l] of Object.entries(s.records ?? {})) e.db[k] = l.map((r, i) => ({ id: String(r.id ?? `s${i + 1}`), ...r })); e.draw()
   for (const q of s.press ?? []) { const l = []; each(e.tree.kids, n => n.on?.press !== undefined && (n.label === q || n.label === undefined && JSON.stringify(n.kids ?? n.text ?? '').includes(`"${q}"`)) && l.push(n)); if (!l[0]) throw Error(`there is no "${q}" to press`); e.fire(l[0].on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() }
 }
+const run = promisify(execFile)
+async function drawn(file, width, height, trusted, json) {
+  const pages = `${out}/${file}-page.json`
+  fs.writeFileSync(pages, JSON.stringify({ name: file + '-client', width, height, trusted, tree: 0 }).replace(/0}$/, json + '}') + '\n')
+  const { stdout, stderr } = await run(ROOT + '/dist/native/vampi_lab', [pages, ROOT + '/assets/fonts/native', out])
+  if (stderr) console.log(file, stderr.trim())
+  const t = JSON.parse(stdout.split('\n').find(l => l.startsWith('{')))
+  return [fs.readFileSync(`${out}/${file}-client.png`), [t.read + t.lay, t.paint, t.draw].map(v => v / 1e6)]
+}
 const results = [], queue = [...jobs]
 await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
   const ctx = await browser.newContext({ deviceScaleFactor: scale }), [ref, mine, two] = [await ctx.newPage(), await ctx.newPage(), await ctx.newPage()]
@@ -103,14 +115,13 @@ await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
         if (job.state) inState(e, job.state)
         for (let i = 0; i < 3; i++) { const says = await mine.evaluate(j => window.lay(j), JSON.stringify(e.tree)), z = says.filter(s => s.size); if (!z.length) break; for (const s of z) e.sizes.set(s.size, { w: s.w, h: s.h }); e.draw() }
         trust(e); tree = e.tree
-        // The server's words.
-        each(tree.kids, n => { if (n.t === 'trusted') { words.push([JSON.stringify(n.do), n.do?.show === 'pairing' ? 'http://192.168.1.20:1897/#K7QM-2VXP\nK7QM-2VXP\nhttp://192.168.1.20:1897' : n.words]); delete n.words } })
       }
+      // The server's words.
+      each(tree.kids, n => { if (n.t === 'trusted') { words.push([JSON.stringify(n.do), n.do?.show === 'pairing' ? 'http://192.168.1.20:1897/#K7QM-2VXP\nK7QM-2VXP\nhttp://192.168.1.20:1897' : n.words]); delete n.words } })
       const json = JSON.stringify(tree)
       await mine.evaluate(([j, w]) => window.lay(j, w), [json, words])
       const places = JSON.parse(await mine.evaluate(() => window.paint()))
-      const b = await mine.screenshot({ path: `${out}/${file}-client.png` })
-      const times = await mine.evaluate(j => window.time(j), json)
+      const [b, times] = native ? await drawn(file, width, height, words, json) : [await mine.screenshot({ path: `${out}/${file}-client.png` }), await mine.evaluate(j => window.time(j), json)]
       await ref.setViewportSize({ width, height }); await ref.goto(at + '/ref')
       await ref.evaluate(([h, s]) => { const v = document.querySelector('#v'); v.style.cssText = s; v.innerHTML = h }, [body(worded(tree, words)), `background:${typeof tree.style.bg === 'object' ? `linear-gradient(${tree.style.bg.angle}deg,${[tree.style.bg.from, tree.style.bg.via, tree.style.bg.to].filter(Boolean)})` : tree.style.bg};color:${tree.style.text};font:${tree.style.size}px/1.45 'v-${tree.style.font}',sans-serif`])
       const boxes = await ref.evaluate(settle)

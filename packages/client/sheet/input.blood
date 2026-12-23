@@ -4,7 +4,8 @@
 /// `{"fire":7,"args":[…]}` calls the page, `{"size":"k","w":…,"h":…}` and `{"window":"k","from":…}` are
 /// for `stage.sizes`, `{"trusted":…}` is an action only a person may start, `{"need":…}` asks for its
 /// words, `{"focus":n}` puts the cursor in field `n` and -1 takes it away, `{"copy":"…"}` and
-/// `{"open":"…"}` are for the system.
+/// `{"open":"…"}` are for the system. A shell that has no fields of its own hears no `focus`, and `{"paste":true}`
+/// when it should give [[Sheet.write]] what is on the clipboard.
 namespace vampi_client.sheet
 
 /// A pointer that is or was on the page.
@@ -28,6 +29,8 @@ pub struct Hand {
     beside: u64 = 0
     /// It moved, so it is no press any more.
     moved: bool = false
+    /// It is in a field.
+    writes: bool = false
     /// It chooses text.
     choosing: bool = false
     /// Since when it rests on a node with a `tip`.
@@ -68,7 +71,7 @@ fn Sheet.say_size(mut s: Sheet, n: Node, w: f32, h: f32) {
 fn Sheet.say_window(mut s: Sheet, n: Node, from: u32) {
     put(mut s.says, "{\"window\":"); quoted(mut s.says, s.tree.text_of(n.name)); put(mut s.says, ",\"from\":$from}\n")
 }
-fn Sheet.say_focus(mut s: Sheet, i: u64) { put(mut s.says, "{\"focus\":$i}\n") }
+fn Sheet.say_focus(mut s: Sheet, i: u64) { if s.web { put(mut s.says, "{\"focus\":$i}\n") } else { s.begin_edit(i, s.ring) } }
 fn Sheet.say_text(mut s: Sheet, what: str, text: [u8]) { put(mut s.says, "{\"$what\":"); quoted(mut s.says, text); put(mut s.says, "}\n") }
 
 /// What presses on node `i` count in: where its corner is, how large it is, and how many points one of its units
@@ -208,6 +211,7 @@ pub fn Sheet.point(mut s: Sheet, x: f32, y: f32, now: f64) -> bool {
     s.hand.inside = true
     s.hand.at = now
     if !h.down { s.hand.touch = false; return s.feel(s.at_point(x, y)) }
+    if h.writes { if s.edit.slides { return s.slide_to(x) }; return s.drag_field(x, y) }
     if h.beside != 0 { return false }
     if h.dragging { s.fire_drag(h.drag, "move"); return false }
     if h.choosing { return s.choose_to(x, y) }
@@ -258,7 +262,9 @@ priv fn Sheet.start_drag(mut s: Sheet) -> bool {
 }
 
 /// A button or a finger went down.
-pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool {
+pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool { s.press_as(x, y, touch, 1, false, now) }
+/// The same with how often in a row it was, and whether Shift is held: that only matters to fields.
+pub fn Sheet.press_as(mut s: Sheet, x: f32, y: f32, touch: bool, clicks: u32, shift: bool, now: f64) -> bool {
     s.now = std.num.max<f64>(s.now, now)
     let was = s.hand
     s.hand = Hand { x, y, from_x: x, from_y: y, since: now, at: now, down: true, touch, inside: true, tip: was.tip, tip_at: 1.0e15 }
@@ -272,6 +278,8 @@ pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool 
     let over = s.at_point(x, y)
     let _ = s.feel(over)
     let .Some(i) = over else { return true }
+    if !s.web && s.start_slide(i, x) { s.hand.writes = true; return true }
+    if !s.web && !touch && s.tree.nodes[i].kind is .Entry && !s.tree.nodes[i].off { s.hand.writes = true; s.press_field(i, x, y, clicks, shift); return true }
     // What runs on stops under a finger, and that is all this press does.
     if touch && s.halt() { s.hand.moved = true; return true }
     let j = i.to_u32()
@@ -337,6 +345,13 @@ pub fn Sheet.release(mut s: Sheet, x: f32, y: f32, now: f64, real: bool) -> bool
     s.hand.choosing = false
     s.hand.pan = 0
     if !h.down { return false }
+    if h.writes { s.drop_field(); if s.edit.slides { s.edit.slides = false }; return true }
+    if !s.web && h.pan == 0 && !h.moved && !h.dragging {
+        // A finger writes where it was lifted, and a press anywhere else ends it.
+        let under = if s.at_point(x, y) is .Some(i) { if s.tree.nodes[i].kind is .Entry && !s.tree.nodes[i].off { i.to_u32() } else { NONE } } else { NONE }
+        if under != NONE { s.press_field(under.to_u64(), x, y, 1, false); s.drop_field(); return true }
+        s.end_edit()
+    }
     if h.dragging { s.fire_drag(h.drag, "end") }
     else if h.beside != 0 {
         if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; s.fire_flag(hook, "") }
@@ -496,7 +511,10 @@ pub fn Sheet.stops(s: Sheet) -> Vec<u32> {
 
 /// A key by its name: `tab enter space escape up …` or a letter. True when it was for the client.
 /// Otherwise it is the page's.
-pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) -> bool {
+pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) -> bool { s.key_as(name, shift, false, mod, real) }
+/// The same with the key that goes by words.
+pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, real: bool) -> bool {
+    if s.edit.key != 0 && s.edit_key(name, shift, far, mod) { return true }
     if name == "tab" {
         let all = s.stops()
         if all.len() == 0 { return false }
@@ -506,7 +524,7 @@ pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) ->
         let i = all[next].to_u64()
         s.focus = s.tree.nodes[i].key
         s.ring = true
-        if s.tree.nodes[i].kind is .Entry { s.say_focus(i) } else { put(mut s.says, "{\"focus\":-1}\n") }
+        if s.tree.nodes[i].kind is .Entry { s.say_focus(i) } else if s.web { put(mut s.says, "{\"focus\":-1}\n") } else { let to = s.focus; s.end_edit(); s.focus = to }
         s.reveal(i)
         return true
     }
