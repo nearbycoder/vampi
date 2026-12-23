@@ -1,0 +1,183 @@
+/// The network against a small server in this process, over real sockets.
+namespace vampi_desktop
+
+priv const ENOUGH_NS: u64 = 8_000_000_000
+
+/// How the server behaves, and what it was sent.
+struct Fake { live: u16 = 200, drop: bool = false, seen: Vec<str> = [] }
+
+priv layer Quiet: Wake { fn wake() {} }
+
+/// Answers every connection on `listener` until `done`.
+priv fn serve(listener: std.os.Fd, fake: std.sync.Mutex<Fake>, done: std.sync.WaitFlag) needs { std.sys.Net, std.tasks.Tasks } {
+    scope {
+        let peers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..4u64 { peers.push_linear(fork { serve_some(listener, fake, done) }) }
+        for t in move peers { std.tasks.Task.join_ok<()>(move t) }
+    }
+}
+priv fn serve_some(listener: std.os.Fd, fake: std.sync.Mutex<Fake>, done: std.sync.WaitFlag) needs { std.sys.Net } {
+    while !done.is_set() {
+        let peer = try { Option<std.os.Fd>.Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
+        if move peer is .Some(fd) {
+            let _ = try answer_one(fd, fake, done)
+            std.sys.Net.close(move fd) ?? ()
+        } else { let _ = done.wait_timeout(5_000_000) }
+    }
+}
+priv fn answer_one(peer: std.os.Fd, fake: std.sync.Mutex<Fake>, done: std.sync.WaitFlag) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(peer, false)?
+    let request = read_request(peer)?
+    let (live, drop) = fake.with { mut f => f.seen.push(request.clone()); (f.live, f.drop) }
+    if request.starts_with("GET /away ") { std.sys.Net.send(peer, "HTTP/1.1 302 X\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?; return }
+    if !request.starts_with("GET /api/live") { reply(peer, if request.contains("refuse") { 400 } else { 200 }, "{\"asked\":true}")?; return }
+    if live != 200 { reply(peer, live, "{}")?; return }
+    std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: news\nid: 7\ndata: {}\n\n")?
+    if !drop { while !done.wait_timeout(20_000_000) { if (fake.with { mut f => f.drop }) { break } } }
+}
+/// One request with its whole body, as text.
+priv fn read_request(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        let text = got.to_str() ?? ""
+        let split = text.find("\r\n\r\n") ?? 0
+        if split > 0 {
+            let head = text[0..split].clone()
+            let at = head.find("ontent-Length: ") ?? head.find("ontent-length: ") ?? 0
+            let want: u64 = if at == 0 { 0 } else { std.num.parse_u64((head[at + 15..head.len()]).lines()[0]) ?? 0 }
+            if text.len() >= split + 4 + want { return text }
+        }
+        if std.sys.Net.recv_upto(peer, mut got, 65536)? == 0 { return text }
+    }
+}
+priv fn reply(peer: std.os.Fd, status: u16, body: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(peer, "HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")?
+}
+
+/// The next word of the network, as text, or blank when none comes in `ms`.
+priv fn told(news: std.sync.Channel<News>, ms: u64 = 8_000) -> str {
+    if news.recv_timeout(ms * 1_000_000) is .Ok(word) {
+        return match word {
+            .Opened { line } => "opened $line", .Heard { line, bytes } => "heard $line ${std.text.from_utf8_lossy(bytes)}", .Dropped { line, status } => "dropped $line $status"
+            .Answered { n, status, body } => "answered $n $status $body", .Photo { src, picture } => "photo ${src.len()} ${picture.w}x${picture.h}", .Given { words } => "given $words"
+        }
+    }
+    ""
+}
+priv fn count(fake: std.sync.Mutex<Fake>, part: str) -> u64 { let seen = fake.with { mut f => f.seen.clone() }; seen.filter({ r => r.contains(part) }).len() }
+
+/// Runs `script` with that server and the real network.
+@inline
+priv fn with_fake(manners: Fake, script: |std.sync.Mutex<Fake>, str, std.sync.Channel<Job>, std.sync.Channel<News>| -> () from { script })
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+    defer std.sys.Net.close(move listener) ?? ()
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    let fake = std.sync.Mutex.new(manners.clone())
+    let done = std.sync.WaitFlag.new()
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let news = std.sync.Channel.unbounded<News>()
+    scope {
+        let server = fork { serve(listener, fake, done) }
+        let net = fork { run_network(jobs, news) }
+        script(fake, "http://127.0.0.1:$port", jobs, news)
+        jobs.close()
+        std.tasks.Task.join_ok<()>(move net)
+        done.notify_all()
+        std.tasks.Task.join_ok<()>(move server)
+    }
+    jobs.release()
+    news.release()
+    done.close()
+    let _ = fake.into_inner()
+}
+
+test "a line opens, is heard, and says when it ended" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
+        with_fake(Fake {}) { fake, url, jobs, news =>
+            let _ = jobs.try_send(.Listen { line: 3, url: "$url/api/live?client=a", token: "tk" })
+            assert told(news) == "opened 3"
+            assert told(news) == "heard 3 event: news\nid: 7\ndata: {}\n\n"
+            assert count(fake, "Bearer tk") == 1
+            fake.with { mut f => f.drop = true }
+            assert told(news) == "dropped 3 0"
+        }?
+    }
+}
+
+test "a refused line says with what" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
+        with_fake(Fake { live: 401 }) { _, url, jobs, news =>
+            let _ = jobs.try_send(.Listen { line: 1, url: "$url/api/live", token: "tk" })
+            assert told(news) == "dropped 1 401"
+        }?
+    }
+}
+
+test "a line that is hushed ends at once and says nothing more, and the others go on" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
+        with_fake(Fake {}) { fake, url, jobs, news =>
+            for line in [1u64, 2] {
+                let _ = jobs.try_send(.Listen { line, url: "$url/api/live", token: "" })
+                assert told(news) == "opened $line"
+                assert told(news).starts_with("heard $line ")
+            }
+            let _ = jobs.try_send(.Hush { line: 1 })
+            assert told(news, 300) == ""
+            fake.with { mut f => f.drop = true }
+            assert told(news) == "dropped 2 0"
+            assert told(news, 100) == ""
+        }?
+        // `with_fake` waits for the network before it stops the server: a line that did not end would hang here.
+    }
+}
+
+test "what is sent is answered while a line is open, whatever the answer is" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
+        with_fake(Fake {}) { fake, url, jobs, news =>
+            let _ = jobs.try_send(.Listen { line: 1, url: "$url/api/live", token: "" })
+            let _ = (told(news), told(news))
+            let _ = jobs.try_send(.Send { n: 5, url: "$url/api/act", token: "tk", body: "{\"steps\":[]}" })
+            assert told(news) == "answered 5 200 {\"asked\":true}"
+            let _ = jobs.try_send(.Send { n: 6, url: "$url/api/act", token: "tk", body: "refuse" })
+            assert told(news).starts_with("answered 6 400 ")
+            let _ = jobs.try_send(.Send { n: 7, url: "$url/api/environment", token: "", body: "" })
+            assert told(news).starts_with("answered 7 200 ")
+            assert count(fake, "POST /api/act ") == 2 && count(fake, "GET /api/environment ") == 1
+        }?
+    }
+}
+
+test "a token goes nowhere but to the server it is for" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
+        with_fake(Fake {}) { fake, url, jobs, news =>
+            let _ = jobs.try_send(.Send { n: 1, url: "$url/away", token: "tk", body: "" })
+            let answer = told(news)
+            assert !answer.contains("asked") && count(fake, "/elsewhere") == 0
+            // Without a certificate only to this network.
+            let _ = jobs.try_send(.Send { n: 2, url: "http://8.8.8.8/api/act", token: "tk", body: "x" })
+            assert told(news) == "answered 2 0 "
+        }?
+    }
+    for a in ["127.0.0.1", "10.1.2.3", "192.168.0.9", "172.16.0.1", "169.254.1.1", "100.100.1.1", "::1", "fe80::1%eth0", "fd12::1"] { assert is_local(a) }
+    for a in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1", "2001:db8::1", "vampi.dev", ""] { assert !is_local(a) }
+}
+
+/// Four points: red, green, blue, white.
+priv const DOT: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM/////w8AH+4F+7C4l8kAAAAASUVORK5CYII="
+
+test "a picture in a page is made beside the window, and a page gets them from its own server only" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
+        with_fake(Fake {}) { _, _, jobs, news =>
+            let _ = jobs.try_send(.Fetch { src: DOT, url: DOT })
+            assert told(news) == "photo ${DOT.len()} 2x2"
+            let _ = jobs.try_send(.Fetch { src: "data:image/png;base64,AAAA", url: "data:image/png;base64,AAAA" })
+            assert told(news).ends_with(" 0x0")
+        }?
+    }
+    assert photo_url("/files/a.png", "http://home:1") == "http://home:1/files/a.png"
+    assert photo_url("http://home:1/a.png", "http://home:1") == "http://home:1/a.png"
+    for src in ["//evil.test/a.png", "https://evil.test/a.png", "http://home:12/a.png", "http://home:1@evil.test/a.png", "file:///etc/passwd", "a.png", ""] { assert photo_url(src, "http://home:1") == "" }
+    assert photo_url("http://evil.test/", "") == ""
+}
