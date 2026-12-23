@@ -2,8 +2,8 @@
 /// the records and the state of the pages in it, for as long as the screen is there. The README shows how to use it.
 namespace stage
 
-/// How many steps of the engine one draw or press may take: about 50 ms. A draw for which code has to be loaded first
-/// may take `STEPS_COLD`.
+/// How many steps of the engine one draw or press may take: 30 to 100 ms of a processor, whatever they are. The first draw
+/// after `open`, or with new modules, may take `STEPS_COLD` once: see `World.allow`.
 priv const STEPS: u64 = 5_000_000u64
 priv const STEPS_COLD: u64 = 50_000_000u64
 priv const BYTES: u64 = 64_000_000u64
@@ -17,7 +17,10 @@ pub struct stage.World {
     priv renew: bool
     /// Modules that were missing have come.
     priv arrived: bool
+    /// The next draw may take `most_cold`.
     priv cold: bool
+    priv most: u64 = STEPS
+    priv most_cold: u64 = STEPS_COLD
 }
 
 /// The engine itself, compiled. Keep it for every world you make.
@@ -38,6 +41,7 @@ priv fn world_of(engine: stage.Module, seed: u64, hosted: bool) -> Result<stage.
 /// Puts a module in, or a new version of one. State made with `useState` stays. The next draw uses it.
 pub fn stage.World.put(mut w: stage.World, path: str, module: stage.Module) {
     if w.page.knows(path) || path.starts_with("kit/") || path.starts_with("styles/") { w.renew = true } else { w.arrived = true }
+    w.cold = true
     w.page.put(path, module)
 }
 
@@ -64,6 +68,7 @@ pub fn stage.World.open(mut w: stage.World, page: str, params: str, shell: bool)
 pub fn stage.World.set_style(mut w: stage.World, id: str) {
     w.style = stage.quoted(id)
     w.renew = true
+    w.cold = true
 }
 
 /// What the app says about itself, as a JSON object: `{ "pages": […], "person": "Ana" }` is `app.pages`, `app.person`.
@@ -121,20 +126,45 @@ pub fn stage.World.stale(mut w: stage.World) -> bool {
 /// Draws what changed, and gives the number of this draw: a node whose `touched` is lower is as it was, with all that
 /// is in it. After trouble the nodes of the last good draw stay.
 pub fn stage.World.draw(mut w: stage.World) -> Result<u64, stage.Trouble> {
-    w.page.set_steps(if w.cold || w.renew || w.arrived { STEPS_COLD } else { STEPS })
-    defer { w.page.set_steps(STEPS) }
+    let most = if w.cold { w.most_cold } else { w.most }
+    let end = w.page.spent() + most
+    let out = w.draw_within(end)
+    w.page.set_steps(w.most)
+    // What was stopped once does not get as much again before something is new.
+    if out is .Ok(_) || w.page.spent() + most / 8u64 >= end { w.cold = false }
+    out
+}
+
+/// Draws while the page has spent less than `end` steps in all.
+priv fn stage.World.draw_within(mut w: stage.World, end: u64) -> Result<u64, stage.Trouble> {
+    w.leave(end)
     if w.renew {
         w.page.begin(w.style)?
         w.renew = false
         w.arrived = false
+        w.leave(end)
     }
     if w.arrived {
         w.page.call_json("arrived", "[]")?
         w.arrived = false
+        w.leave(end)
     }
     w.page.draw_only()?
-    w.cold = false
     .Ok(w.page.drawn())
+}
+
+priv fn stage.World.leave(mut w: stage.World, end: u64) {
+    let spent = w.page.spent()
+    w.page.set_steps(if spent < end { end - spent } else { 1u64 })
+}
+
+/// Says how many steps a draw or a press may take, and how many the first draw of a page or one with new modules. A
+/// thousand steps are at most about 20 µs. Without this they are 5 and 50 million: nine of the 1,030 pages in `library`
+/// and `screens` need more than 5 million at first, and one 43.
+pub fn stage.World.allow(mut w: stage.World, most: u64, first: u64) {
+    w.most = most
+    w.most_cold = first
+    w.page.set_steps(most)
 }
 
 /// Node `id`; 0 is the page. The number of a node stays the same for as long as it is there.

@@ -48,7 +48,7 @@ priv struct ReCacheEntry {
     flags: u8,
     mode: u8,
     est_bytes: u64,
-    matcher: regex.PcreMatcher,
+    matcher: ps_regex.PcreMatcher,
 }
 
 // -- RegExp getter selectors -------------------------------------------------------------
@@ -759,7 +759,7 @@ priv fn bi_re_scan_pattern(s: str, flags: u8, mut has_neg_u: bool) -> u64 {
     bi_re_sat_add(bi_re_sat_add(bi_re_sat_add(BI_RE_BASE_BYTES, total_ops * BI_RE_OP_BYTES), extra), name_bytes)
 }
 
-priv fn bi_re_compiled_bytes(source: str, translated: str, flags: u8, m: regex.PcreMatcher) -> u64 {
+priv fn bi_re_compiled_bytes(source: str, translated: str, flags: u8, m: ps_regex.PcreMatcher) -> u64 {
     if source.contains("(?|") || source.contains("{,") {
         return std.u64.MAX
     }
@@ -899,7 +899,7 @@ priv fn bi_re_cache_has(vm: Vm, pattern: str, flags: u8) -> bool {
 
 // Removes and returns the matching cached matcher (scanning from MRU tail), writing its estimated
 // retained bytes into out_est.
-priv fn bi_re_take_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, mut out_est: u64) -> Option<regex.PcreMatcher> {
+priv fn bi_re_take_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, mut out_est: u64) -> Option<ps_regex.PcreMatcher> {
     if pattern.len() > BI_RE_CACHE_MAX_PAT_LEN { return .None }
     let key_flags: u8 = flags & BI_RE_COMPILE_FLAGS
     let n: u64 = vm.re_cache.len()
@@ -919,13 +919,13 @@ priv fn bi_re_take_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, mut out
         .None => return .None,
     }
     out_est = entry.est_bytes
-    let matcher: regex.PcreMatcher = move entry.matcher
+    let matcher: ps_regex.PcreMatcher = move entry.matcher
     .Some(matcher)
 }
 
 // Inserts matcher at the MRU tail if it fits the per-VM cache limits, evicting any duplicate key
 // and oldest entries (index 0) first.
-priv fn bi_re_put_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, est_bytes: u64, move matcher: regex.PcreMatcher) {
+priv fn bi_re_put_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, est_bytes: u64, move matcher: ps_regex.PcreMatcher) {
     if pattern.len() > BI_RE_CACHE_MAX_PAT_LEN { return }
     let cap: u64 = bi_re_cache_cap(vm)
     if cap == 0u64 { return }
@@ -963,28 +963,29 @@ priv fn bi_re_put_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, est_byte
 
 // Compile a pattern through the JS translation, writing its estimated retained size when measure is
 // true; None after a SyntaxError.
-priv fn bi_re_compile_inner(mut vm: Vm, source: str, flags: u8, need_captures: bool, measure: bool, mut out_bytes: u64) -> Option<regex.PcreMatcher> {
+priv fn bi_re_compile_inner(mut vm: Vm, source: str, flags: u8, need_captures: bool, measure: bool, mut out_bytes: u64) -> Option<ps_regex.PcreMatcher> {
     let translated: str = bi_re_translate_pattern(source, flags)
-    let opts: regex.PcreOptions = regex.PcreOptions {
+    let opts: ps_regex.PcreOptions = ps_regex.PcreOptions {
         case_insensitive: (flags & BI_RE_FLAG_I) != 0u8,
         multi_line: (flags & BI_RE_FLAG_M) != 0u8,
         dot_all: (flags & BI_RE_FLAG_S) != 0u8,
         crlf: false,
         need_captures: need_captures,
     }
-    let built_opt: Option<regex.PcreMatcher> = try {
-        .Some(regex.compile_pcre_with(translated, opts)?)
+    let built_opt: Option<ps_regex.PcreMatcher> = try {
+        .Some(ps_regex.compile_pcre_with(translated, opts)?)
     } catch {
-        regex.Refused { .. } => {
+        ps_regex.Refused { .. } => {
             let msg: str = bi_re_invalid_message(source, "the pattern is not valid in the PCRE engine")
             vm_throw_syntax(mut vm, msg)
             .None
         }
     }
-    let built: regex.PcreMatcher = match built_opt {
+    let built: ps_regex.PcreMatcher = match built_opt {
         .Some(m) => m,
         .None => return .None,
     }
+    if vm.page.on { vm.steps += PAGE_PATTERN_NEW + built.size() * 8u64 }
     if measure {
         out_bytes = bi_re_compiled_bytes(source, translated, flags, built)
     }
@@ -993,12 +994,12 @@ priv fn bi_re_compile_inner(mut vm: Vm, source: str, flags: u8, need_captures: b
 
 // Checks out a cached matcher for (source, flags, need_captures) or compiles one; None after a
 // SyntaxError. Callers return it via bi_re_put_cached before running any JS callback.
-priv fn bi_re_acquire_src(mut vm: Vm, source: str, flags: u8, need_captures: bool, mut out_mode: u8, mut out_est: u64) -> Option<regex.PcreMatcher> {
+priv fn bi_re_acquire_src(mut vm: Vm, source: str, flags: u8, need_captures: bool, mut out_mode: u8, mut out_est: u64) -> Option<ps_regex.PcreMatcher> {
     let eff_caps: bool = need_captures || !source.contains("(")
     let mode: u8 = if eff_caps { BI_RE_MODE_CAP } else { BI_RE_MODE_FIND }
     out_mode = mode
     let est: u64 = 0u64
-    let hit: Option<regex.PcreMatcher> = bi_re_take_cached(mut vm, source, flags, mode, mut est)
+    let hit: Option<ps_regex.PcreMatcher> = bi_re_take_cached(mut vm, source, flags, mode, mut est)
     match hit {
         .Some(m) => {
             out_est = est
@@ -1007,7 +1008,7 @@ priv fn bi_re_acquire_src(mut vm: Vm, source: str, flags: u8, need_captures: boo
         .None => (),
     }
     let want_measure: bool = source.len() <= BI_RE_CACHE_MAX_PAT_LEN && bi_re_cache_cap(vm) > 0u64
-    let built_opt: Option<regex.PcreMatcher> = bi_re_compile_inner(mut vm, source, flags, eff_caps, want_measure, mut est)
+    let built_opt: Option<ps_regex.PcreMatcher> = bi_re_compile_inner(mut vm, source, flags, eff_caps, want_measure, mut est)
     out_est = if want_measure { est } else { std.u64.MAX }
     built_opt
 }
@@ -1028,7 +1029,7 @@ priv fn bi_re_validate_literal(source: str, raw_flags: str) -> Option<str> {
         return .Some("Invalid regular expression flag")
     }
     let translated: str = bi_re_translate_pattern(source, flags)
-    let opts: regex.PcreOptions = regex.PcreOptions {
+    let opts: ps_regex.PcreOptions = ps_regex.PcreOptions {
         case_insensitive: (flags & BI_RE_FLAG_I) != 0u8,
         multi_line: (flags & BI_RE_FLAG_M) != 0u8,
         dot_all: (flags & BI_RE_FLAG_S) != 0u8,
@@ -1036,10 +1037,10 @@ priv fn bi_re_validate_literal(source: str, raw_flags: str) -> Option<str> {
         need_captures: true,
     }
     try {
-        let _ = regex.compile_pcre_with(translated, opts)?
+        let _ = ps_regex.compile_pcre_with(translated, opts)?
         .None
     } catch {
-        regex.Refused { why, .. } => .Some(bi_re_invalid_message(source, bi_re_literal_reason(why))),
+        ps_regex.Refused { why, .. } => .Some(bi_re_invalid_message(source, bi_re_literal_reason(why))),
     }
 }
 
@@ -1077,7 +1078,7 @@ priv fn bi_re_new(mut vm: Vm, pat_id: u32, flags: u8) -> Option<Slot> {
     if !bi_re_cache_has(vm, source, flags) {
         let want_measure: bool = source.len() <= BI_RE_CACHE_MAX_PAT_LEN && bi_re_cache_cap(vm) > 0u64
         let est: u64 = 0u64
-        let built: regex.PcreMatcher = match bi_re_compile_inner(mut vm, source, flags, true, want_measure, mut est) {
+        let built: ps_regex.PcreMatcher = match bi_re_compile_inner(mut vm, source, flags, true, want_measure, mut est) {
             .Some(m) => m,
             .None => return .None,
         }
@@ -1162,7 +1163,23 @@ priv struct BiReRawHit {
     end_units: u64,
 }
 
-priv fn bi_re_run_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64, want_indices: bool) -> Option<BiReRawHit> fails { regex.MatchLimitExceeded } {
+/// How much a search for a pattern may take: what is left of a page's steps, and as much as the engine allows elsewhere.
+@inline
+priv fn bi_re_most(vm: Vm) -> u64 {
+    if !vm.page.on { return std.u64.MAX }
+    if vm.steps < vm.limits.max_steps { (vm.limits.max_steps - vm.steps) * PAGE_PATTERN_UNITS } else { 1u64 }
+}
+
+/// Counts as steps what the last search took.
+@inline
+priv fn bi_re_took(mut vm: Vm, mut sc: ps_regex.PcreScratch) {
+    if !vm.page.on { return }
+    vm.steps += sc.spent() / PAGE_PATTERN_UNITS
+    if sc.budget_exceeded() { vm.steps += 1u64 }
+    sc.allow(bi_re_most(vm))
+}
+
+priv fn bi_re_run_bytes(m: ps_regex.PcreMatcher, mut sc: ps_regex.PcreScratch, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64, want_indices: bool) -> Option<BiReRawHit> fails { ps_regex.MatchLimitExceeded } {
     let sticky: bool = (flags & BI_RE_FLAG_Y) != 0u8
     let start_byte: u64 = if is_ascii {
         start_u16
@@ -1173,15 +1190,12 @@ priv fn bi_re_run_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bo
         sb
     }
     if start_byte > hay.len() { return .None }
-    let caps: Vec<Option<regex.Span>> = match m.captures_at(hay, start_byte) {
+    let caps: Vec<Option<ps_regex.Span>> = match m.try_captures_at_scratch(hay, start_byte, mut sc)? {
         .Some(v) => v,
-        .None => {
-            let _ = m.try_find_at(hay, start_byte)?
-            return .None
-        },
+        .None => return .None,
     }
     if caps.len() == 0u64 { return .None }
-    let first: regex.Span = match caps[0] {
+    let first: ps_regex.Span = match caps[0] {
         .Some(sp) => sp,
         .None => return .None,
     }
@@ -1231,7 +1245,7 @@ priv fn bi_re_run_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bo
     .Some(BiReRawHit { caps: cap_strs, u16_spans, names, start_units, end_units })
 }
 
-priv fn bi_re_test_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64) -> Option<u64> fails { regex.MatchLimitExceeded } {
+priv fn bi_re_test_bytes(m: ps_regex.PcreMatcher, mut sc: ps_regex.PcreScratch, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64) -> Option<u64> fails { ps_regex.MatchLimitExceeded } {
     let sticky: bool = (flags & BI_RE_FLAG_Y) != 0u8
     let start_byte: u64 = if is_ascii {
         start_u16
@@ -1242,7 +1256,7 @@ priv fn bi_re_test_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: b
         sb
     }
     if start_byte > hay.len() { return .None }
-    let sp: regex.Span = match m.try_find_at(hay, start_byte)? {
+    let sp: ps_regex.Span = match m.try_find_at_scratch(hay, start_byte, mut sc)? {
         .Some(v) => v,
         .None => return .None,
     }
@@ -1250,7 +1264,7 @@ priv fn bi_re_test_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: b
     if is_ascii { .Some(sp.hi) } else { .Some(bi_re_byte_to_u16(hay, sp.hi)) }
 }
 
-priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<u64> fails { regex.MatchLimitExceeded } {
+priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<u64> fails { ps_regex.MatchLimitExceeded } {
     if !bi_re_is_obj(vm, val_obj(re_obj_id)) { return .None }
     let pidx: u64 = bi_re_payload(vm, re_obj_id)
     let pat_id: u32 = vm.heap.regexps[pidx].pattern
@@ -1259,24 +1273,26 @@ priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -
     let source: str = str_get_utf8(vm.strs, pat_id)
     let mode: u8 = BI_RE_MODE_CAP
     let est: u64 = std.u64.MAX
-    let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) {
+    let m: ps_regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) {
         .Some(v) => v,
         .None => return .None,
     }
+    let sc: ps_regex.PcreScratch = m.scratch_for(bi_re_most(vm))
+    defer { bi_re_took(mut vm, mut sc) }
     let res: Option<u64> = if !str_entry_ok(vm.strs, hay_id) {
         let empty: [u8; 0] = []
-        bi_re_test_bytes(m, flags, empty, true, start_u16)?
+        bi_re_test_bytes(m, mut sc, flags, empty, true, start_u16)?
     } else {
         let g: u32 = str_grow_buf(vm.strs, hay_id)
         if g == STR_NO_GROW {
             let is_ascii: bool = vm.strs.entries[hay_id].is_ascii
             let hay_d: [u8] = vm.strs.entries[hay_id].utf8
-            bi_re_test_bytes(m, flags, hay_d, is_ascii, start_u16)?
+            bi_re_test_bytes(m, mut sc, flags, hay_d, is_ascii, start_u16)?
         } else {
             let off: u64 = str_grow_off(vm.strs, hay_id)
             let end: u64 = off + str_grow_len(vm.strs, hay_id)
             let hay_d: [u8] = vm.strs.grow_bufs[g.to_u64()].view_range(off, end)
-            bi_re_test_bytes(m, flags, hay_d, true, start_u16)?
+            bi_re_test_bytes(m, mut sc, flags, hay_d, true, start_u16)?
         }
     }
     bi_re_put_cached(mut vm, source, flags, mode, est, move m)
@@ -1284,7 +1300,7 @@ priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -
 }
 
 // Build the JS match array for the captures at start_u16; None when there is no match.
-priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<BiReMatch> fails { regex.MatchLimitExceeded } {
+priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<BiReMatch> fails { ps_regex.MatchLimitExceeded } {
     if !bi_re_is_obj(vm, val_obj(re_obj_id)) { return .None }
     let pidx: u64 = bi_re_payload(vm, re_obj_id)
     let pat_id: u32 = vm.heap.regexps[pidx].pattern
@@ -1294,25 +1310,27 @@ priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) 
     let source: str = str_get_utf8(vm.strs, pat_id)
     let mode: u8 = BI_RE_MODE_CAP
     let est: u64 = std.u64.MAX
-    let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) {
+    let m: ps_regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) {
         .Some(v) => v,
         .None => return .None,
     }
     let want_indices: bool = (flags & BI_RE_FLAG_D) != 0u8
+    let sc: ps_regex.PcreScratch = m.scratch_for(bi_re_most(vm))
+    defer { bi_re_took(mut vm, mut sc) }
     let raw_hit_opt: Option<BiReRawHit> = if !str_entry_ok(vm.strs, hay_id) {
         let empty: [u8; 0] = []
-        bi_re_run_bytes(m, flags, empty, true, start_u16, want_indices)?
+        bi_re_run_bytes(m, mut sc, flags, empty, true, start_u16, want_indices)?
     } else {
         let g: u32 = str_grow_buf(vm.strs, hay_id)
         if g == STR_NO_GROW {
             let is_ascii: bool = vm.strs.entries[hay_id].is_ascii
             let hay_d: [u8] = vm.strs.entries[hay_id].utf8
-            bi_re_run_bytes(m, flags, hay_d, is_ascii, start_u16, want_indices)?
+            bi_re_run_bytes(m, mut sc, flags, hay_d, is_ascii, start_u16, want_indices)?
         } else {
             let off: u64 = str_grow_off(vm.strs, hay_id)
             let end: u64 = off + str_grow_len(vm.strs, hay_id)
             let hay_d: [u8] = vm.strs.grow_bufs[g.to_u64()].view_range(off, end)
-            bi_re_run_bytes(m, flags, hay_d, true, start_u16, want_indices)?
+            bi_re_run_bytes(m, mut sc, flags, hay_d, true, start_u16, want_indices)?
         }
     }
     bi_re_put_cached(mut vm, source, flags, mode, est, move m)
@@ -1431,7 +1449,7 @@ priv fn bi_re_exec_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -
     let got: Option<BiReMatch> = try {
         bi_re_match_at(mut vm, re_obj_id, hay_id, start_u16)?
     } catch {
-        regex.MatchLimitExceeded { .. } => {
+        ps_regex.MatchLimitExceeded { .. } => {
             vm_throw_range(mut vm, "Regular expression match limit exceeded.")
             return .None
         }
@@ -1510,7 +1528,7 @@ priv fn bi_re_proto_exec_inner(mut vm: Vm, this_val: Slot, args: Vec<Slot>, want
         let end_opt: Option<u64> = try {
             bi_re_test_at(mut vm, oid, hay_id, start)?
         } catch {
-            regex.MatchLimitExceeded { .. } => {
+            ps_regex.MatchLimitExceeded { .. } => {
                 vm_throw_range(mut vm, "Regular expression match limit exceeded.")
                 return SLOT_UNDEF
             }
@@ -1530,7 +1548,7 @@ priv fn bi_re_proto_exec_inner(mut vm: Vm, this_val: Slot, args: Vec<Slot>, want
     let got: Option<BiReMatch> = try {
         bi_re_match_at(mut vm, oid, hay_id, start)?
     } catch {
-        regex.MatchLimitExceeded { .. } => {
+        ps_regex.MatchLimitExceeded { .. } => {
             vm_throw_range(mut vm, "Regular expression match limit exceeded.")
             return SLOT_UNDEF
         }

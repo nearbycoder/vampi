@@ -917,7 +917,7 @@ priv fn iter_for_in_keys(mut vm: Vm, obj: Slot) -> Slot needs { ps.Host, ps.Secr
     let root_mark: u64 = vm.stack.len()
     vm.stack.push(val_obj(it))
     vm.stack.push(val_obj(root))
-    let seen: Vec<u32> = Vec.new<u32>()
+    let seen: Map<u32, bool> = Map.new<u32, bool>()
     let out: Vec<u32> = Vec.new<u32>()
     let id: u32 = root
     let depth: u64 = 0u64
@@ -930,9 +930,15 @@ priv fn iter_for_in_keys(mut vm: Vm, obj: Slot) -> Slot needs { ps.Host, ps.Secr
         }
         for k in keys {
             if k.is_sym { continue }
-            if iter_seen_has(vm, seen, k.key) { continue }
-            seen.push(k.key)
+            // Keys with the same text have the same number.
+            if seen.contains(k.key) { continue }
+            seen.insert(k.key, true)
+            vm.heap.work += 4u64
             out.push(k.key)
+        }
+        if keys.len() > 1024u64 && !vm_check_limits(mut vm, 0u64) {
+            vm.stack.truncate(root_mark)
+            return SLOT_UNDEF
         }
         depth += 1u64
         if depth > ITER_CHAIN_MAX {
@@ -946,16 +952,6 @@ priv fn iter_for_in_keys(mut vm: Vm, obj: Slot) -> Slot needs { ps.Host, ps.Secr
     vm.stack.truncate(root_mark)
     if !vm_heap_point_slot(mut vm, val_obj(it)) { return SLOT_UNDEF }
     val_obj(it)
-}
-
-/// Whether `seen` already holds `key` (compared as text, so a lone surrogate key still matches).
-priv fn iter_seen_has(vm: Vm, seen: Vec<u32>, key: u32) -> bool {
-    let i: u64 = 0u64
-    while i < seen.len() {
-        if str_eq(vm.strs, seen[i], key) { return true }
-        i += 1u64
-    }
-    false
 }
 
 // -- built-in cursors ----------------------------------------------------------------------
@@ -1078,6 +1074,7 @@ priv fn iter_step_array(mut vm: Vm, p: u64) -> Option<(Slot, bool)> needs { ps.H
     }
     let oid: u32 = val_as_id(target)
     let i: u64 = vm.heap.iters[p].index
+    vm.heap.work += 2u64
     if ops_obj_kind(vm, oid) == KIND_ARGUMENTS {
         let akeys: Vec<PropKey> = ops_own_keys_full(mut vm, oid, false, false)
         if i >= akeys.len() {
@@ -1106,6 +1103,7 @@ priv fn iter_step_array(mut vm: Vm, p: u64) -> Option<(Slot, bool)> needs { ps.H
     if val_is_uninit(val) && !sparse {
         val = SLOT_UNDEF
     } else if sparse {
+        vm.heap.work += 4u64
         let got: Option<Slot> = ops_get_elem(mut vm, target, val_num(i.to_f64()))
         if got is .None { return .None }
         val = if got is .Some(x) { x } else { SLOT_UNDEF }
@@ -1135,6 +1133,7 @@ priv fn iter_step_string(mut vm: Vm, p: u64) -> Option<(Slot, bool)> {
     }
     let cp: u32 = if found is .Some(c) { c } else { 0u32 }
     let width: u64 = if cp > 0xffffu32 { 2u64 } else { 1u64 }
+    vm.heap.work += 6u64
     let text_opt: Option<u32> = vm_str_slice_checked(mut vm, sid, i, i + width)
     if text_opt is .None { return .None }
     let text: u32 = if text_opt is .Some(t) { t } else { ATOM_EMPTY }
