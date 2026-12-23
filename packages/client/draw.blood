@@ -1,0 +1,433 @@
+/// Draws a screen's nodes with `ui` widgets.
+namespace vampi_client
+
+/// How a node sits in its parent.
+@derive(Copy)
+priv struct Place {
+    /// The parent lays out left to right.
+    row: bool
+    /// The points the parent can give.
+    room: f32
+    /// A `space` sibling, or a `justify`, already takes the slack.
+    loose: bool = false
+    /// Inside a stack of columns that share one scroll on a phone.
+    flat: bool = false
+}
+
+/// The identity of a scroll or an input, wherever the tree has it.
+pub fn anchor_id(anchor: str) -> ui.Id { ui.Id.root().child("vampi anchor").child(anchor) }
+/// The identity of an input's text field.
+pub fn field_id(anchor: str) -> ui.Id { anchor_id(anchor).child("field") }
+
+/// Makes the container just opened answer to `anchor` instead of its path. Its children's
+/// identities follow from it, so a scroll keeps its offset and an input its focus, caret and undo
+/// when boxes appear around them.
+priv fn pin<Msg>(mut v: ui.View<Msg>, anchor: str) {
+    if anchor.len() == 0 { return }
+    let last = v.decl.id.len() - 1
+    v.decl.id[last] = anchor_id(anchor)
+}
+
+priv fn align_of(word: str, other: ui.Align) -> ui.Align {
+    if word == "start" { .Start } else if word == "center" { .Center } else if word == "end" { .End } else { other }
+}
+
+priv fn justify_of(word: str) -> ui.Justify {
+    if word == "center" { .Center } else if word == "end" { .End } else if word == "between" { .SpaceBetween } else { .Start }
+}
+
+priv fn is_box(kind: Kind) -> bool { kind is .Col | .Card | .Scroll | .Stack }
+
+/// The least width node `i` is still useful at.
+priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
+    if n[i].w is .Some(.Fixed { pt }) { return pt }
+    if n[i].min_w > 0.0 { return n[i].min_w }
+    let side = if n[i].pad.specified { n[i].pad.left + n[i].pad.right } else { 0.0 }
+    match n[i].kind {
+        .Text => std.num.min<f32>(text_w(n[i].text, n[i].pt), 130.0)
+        .Button => text_w(n[i].text, 14.0) + 32.0
+        .Badge => text_w(n[i].text, 12.0) + 18.0
+        .Link => text_w(n[i].text, n[i].pt)
+        .Check => text_w(n[i].text, 15.0) + 30.0
+        .Input => 140.0
+        .Progress => 60.0
+        .Chart => 140.0
+        .Mascot => 60.0
+        .Space | .Divider => 0.0
+        .Row => {
+            let sum = side
+            let count: u64 = 0
+            loop (j: u64 = i + 1) {
+                if j >= n[i].end { break }
+                sum += least_w(k, n, j)
+                count += 1
+                continue(n[j].end)
+            }
+            std.num.min<f32>(if count > 1 { sum + (count - 1).to_f32() * (n[i].gap ?? 8.0) } else { sum }, 240.0)
+        }
+        .Col | .Card | .Scroll | .Stack => {
+            let most: f32 = 0.0
+            loop (j: u64 = i + 1) {
+                if j >= n[i].end { break }
+                most = std.num.max<f32>(most, least_w(k, n, j))
+                continue(n[j].end)
+            }
+            let inside = if !n[i].pad.specified && n[i].kind is .Card { 28.0 } else { side }
+            most + inside
+        }
+    }
+}
+
+priv fn natural_w(n: Vec<Node>, i: u64, place: Place) -> ui.Sizing {
+    if n[i].w is .Some(w) { return w }
+    if !place.row {
+        return match n[i].kind {
+            .Text => if n[i].align.len() > 0 && n[i].align != "start" { .Fill } else { .Hug }
+            .Button | .Badge | .Check | .Link | .Mascot => .Hug
+            _ => .Fill
+        }
+    }
+    match n[i].kind {
+        .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Space => .Fill
+        .Col => if place.loose && !n[i].wide { .Hug } else { .Fill }
+        .Row => if n[i].wide { .Fill } else { .Hug }
+        _ => .Hug
+    }
+}
+
+/// Opens a box, clickable when the node has actions.
+priv fn open_box(k: Look, node: Node, scrolls: bool, tall: bool, w: ui.Sizing, mut v: ui.View<Msg>) -> ui.Group {
+    let card = node.kind is .Card
+    let live = node.act.len() > 0
+    let fill: Option<ui.Color> = if node.bg is .Some(c) { .Some(c) } else if card { .Some(k.p.raised) } else { .None }
+    let under = fill ?? k.p.bg
+    let edge: Option<ui.Color> = if node.border is .Some(c) { .Some(c) } else if card { .Some(k.p.line) } else { .None }
+    let style = v.style(ui.Style {
+        radius: node.radius ?? (if card { 12.0 } else if live || node.bg is .Some(_) { 10.0 } else { 0.0 })
+        bg: fill
+        border: edge
+        border_w: if edge is .Some(_) { 1.0 } else { 0.0 }
+        hover_bg: if live { .Some(lift(k, under, 0.05)) } else { .None }
+        pressed_bg: if live { .Some(lift(k, under, 0.09)) } else { .None }
+        hover_border: if live && card { .Some(ui.Color.mix_srgb(k.p.line, k.p.accent, 0.55)) } else { .None }
+        opacity: node.opacity
+    })
+    let b = ui.Box {
+        style, w, h: node.h ?? (if tall { .Fill } else { .Hug }), min_w: node.min_w, max_w: node.max_w
+        gap: node.gap ?? (if card { 8.0 } else if node.kind is .Row { 8.0 } else { 10.0 })
+        align: align_of(node.align, if node.kind is .Row && !node.tall { .Center } else { .Start }), justify: justify_of(node.justify)
+        pad: if node.pad.specified { node.pad } else if card { ui.Insets.all(14.0) } else { ui.Insets.zero() }
+        min_h: if live && k.narrow { 44.0 } else { 0.0 }
+    }
+    if scrolls { v.open_scroll(node.key, b) }
+    else if node.kind is .Row { v.open_row(node.key, b) }
+    else if node.kind is .Stack { v.open_stack(node.key, b) }
+    else { v.open_col(node.key, b) }
+}
+
+priv fn inner(node: Node, room: f32) -> f32 {
+    let side = if node.pad.specified { node.pad.left + node.pad.right } else if node.kind is .Card { 28.0 } else { 0.0 }
+    let wide = if node.w is .Some(.Fixed { pt }) { pt } else { room }
+    let capped = if node.max_w > 0.0 && wide > node.max_w { node.max_w } else { wide }
+    ui.nonneg_f32(capped - side)
+}
+
+/// Draws the children of `i` as given: top to bottom, or on top of each other.
+priv fn children(k: Look, e: Session, i: u64, place: Place, mut v: ui.View<Msg>) {
+    loop (j: u64 = i + 1) {
+        if j >= e.screen.nodes[i].end { break }
+        node(k, e, j, place, mut v)
+        continue(e.screen.nodes[j].end)
+    }
+}
+
+/// A row. When its children cannot all fit, columns go below each other and small things wrap.
+priv fn row(k: Look, e: Session, i: u64, place: Place, w: ui.Sizing, mut v: ui.View<Msg>) {
+    let gap = e.screen.nodes[i].gap ?? 8.0
+    let room = inner(e.screen.nodes[i], place.room)
+    let need: f32 = 0.0
+    let fixed: f32 = 0.0
+    let boxes: u64 = 0
+    let count: u64 = 0
+    let shares: u64 = 0
+    let loose = e.screen.nodes[i].justify.len() > 0 && e.screen.nodes[i].justify != "start"
+    loop (j: u64 = i + 1) {
+        if j >= e.screen.nodes[i].end { break }
+        if e.screen.nodes[j].kind is .Space && e.screen.nodes[j].w is .None { loose = true }
+        continue(e.screen.nodes[j].end)
+    }
+    let inside = Place { row: true, room, loose, flat: place.flat }
+    loop (j: u64 = i + 1) {
+        if j >= e.screen.nodes[i].end { break }
+        let least = least_w(k, e.screen.nodes, j)
+        need += least
+        count += 1
+        if is_box(e.screen.nodes[j].kind) { boxes += 1 }
+        match natural_w(e.screen.nodes, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => { fixed += least } }
+        continue(e.screen.nodes[j].end)
+    }
+    let gaps = if count > 1 { (count - 1).to_f32() * gap } else { 0.0 }
+    let fits = need + gaps <= room + 1.0
+    if fits || count < 2 {
+        let g = open_box(k, e.screen.nodes[i], false, e.screen.nodes[i].tall && !place.flat, w, mut v)
+        if e.screen.nodes[i].act.len() > 0 { v.on_click(.Press { act: e.screen.nodes[i].act.clone() }) }
+        let share = if shares > 0 { ui.nonneg_f32(room - fixed - gaps) / shares.to_f32() } else { room }
+        loop (j: u64 = i + 1) {
+            if j >= e.screen.nodes[i].end { break }
+            let width = if natural_w(e.screen.nodes, j, inside) is .Fill { share } else { room }
+            node(k, e, j, Place { room: width, ..inside }, mut v)
+            continue(e.screen.nodes[j].end)
+        }
+        v.end(move g)
+        return
+    }
+    if boxes >= 2 {
+        // Columns side by side become one scroll of sections, so a thumb never meets a scroll in a scroll.
+        let scrolls = e.screen.nodes[i].tall && !place.flat
+        let g = open_box(k, Node { kind: .Col, h: .None, gap: .Some(std.num.max<f32>(gap, 12.0)), ..e.screen.nodes[i] }, scrolls, scrolls, .Fill, mut v)
+        if scrolls { pin(mut v, "stacked ${e.screen.nodes[i].key}") }
+        else if e.screen.nodes[i].act.len() > 0 { v.on_click(.Press { act: e.screen.nodes[i].act.clone() }) }
+        loop (j: u64 = i + 1) {
+            if j >= e.screen.nodes[i].end { break }
+            node(k, e, j, Place { row: false, room, flat: true }, mut v)
+            continue(e.screen.nodes[j].end)
+        }
+        v.end(move g)
+        return
+    }
+    let g = open_box(k, Node { kind: .Col, gap: .Some(std.num.min<f32>(gap, 8.0)), ..e.screen.nodes[i] }, false, false, .Fill, mut v)
+    if e.screen.nodes[i].act.len() > 0 { v.on_click(.Press { act: e.screen.nodes[i].act.clone() }) }
+    let j: u64 = i + 1
+    let line: u64 = 0
+    while j < e.screen.nodes[i].end {
+        let r = v.open_row_ix(line, ui.Box { gap, align: .Center })
+        let used: f32 = 0.0
+        let held: u64 = 0
+        while j < e.screen.nodes[i].end {
+            let least = least_w(k, e.screen.nodes, j)
+            if held > 0 && used + gap + least > room { break }
+            node(k, e, j, Place { row: true, room: ui.nonneg_f32(room - used), loose, flat: place.flat }, mut v)
+            used += least + gap
+            held += 1
+            j = e.screen.nodes[j].end
+        }
+        v.end(move r)
+        line += 1
+    }
+    v.end(move g)
+}
+
+priv fn node(k: Look, e: Session, i: u64, place: Place, mut v: ui.View<Msg>) {
+    let w = natural_w(e.screen.nodes, i, place)
+    match e.screen.nodes[i].kind {
+        .Row => row(k, e, i, place, w, mut v)
+        .Col | .Card | .Stack | .Scroll => {
+            let scrolls = e.screen.nodes[i].kind is .Scroll && !place.flat
+            let tall = e.screen.nodes[i].tall && !place.flat
+            let g = open_box(k, e.screen.nodes[i], scrolls, tall, w, mut v)
+            if scrolls { pin(mut v, e.screen.nodes[i].anchor) }
+            else if e.screen.nodes[i].act.len() > 0 { v.on_click(.Press { act: e.screen.nodes[i].act.clone() }) }
+            children(k, e, i, Place { row: false, room: inner(e.screen.nodes[i], place.room), flat: place.flat }, mut v)
+            v.end(move g)
+        }
+        .Text => {
+            let align: ui.TextAlign = if e.screen.nodes[i].align == "center" { .Center } else if e.screen.nodes[i].align == "end" { .Right } else { .Left }
+            let live = e.screen.nodes[i].act.len() > 0
+            let ink = e.screen.nodes[i].color ?? k.p.text
+            let style = v.style(ui.Style {
+                font: ui.Font.aligned(e.screen.nodes[i].pt, e.screen.nodes[i].face, align), color: .Some(ink), opacity: e.screen.nodes[i].opacity
+                pad: e.screen.nodes[i].pad, bg: e.screen.nodes[i].bg, radius: e.screen.nodes[i].radius ?? 0.0
+                hover_color: if live { .Some(k.p.accent) } else { .None }
+            })
+            v.text_box(e.screen.nodes[i].key, e.screen.nodes[i].text, w, e.screen.nodes[i].h ?? .Hug, style)
+            if live { v.on_click(.Press { act: e.screen.nodes[i].act.clone() }) }
+        }
+        .Badge => badge(k, e.screen.nodes[i], mut v)
+        .Divider => {
+            let style = v.style(ui.Style { bg: .Some(e.screen.nodes[i].color ?? k.p.line) })
+            v.rect(e.screen.nodes[i].key, if place.row { ui.Box { style, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 20.0 } } } else { ui.Box { style, w: .Fill, h: .Fixed { pt: 1.0 } } })
+        }
+        .Space => v.spacer(e.screen.nodes[i].key, e.screen.nodes[i].w ?? (if place.row { .Fill } else { .Fixed { pt: 1.0 } }),
+            e.screen.nodes[i].h ?? (if place.row { .Fixed { pt: 1.0 } } else if place.flat { .Fixed { pt: 8.0 } } else { .Fill }))
+        .Button => {
+            let msg: Msg = if e.screen.nodes[i].act.len() > 0 { .Press { act: e.screen.nodes[i].act.clone() } } else { .Nop }
+            button(k, e.screen.nodes[i].key, e.screen.nodes[i].text, e.screen.nodes[i].sort, w, mut v, move msg)
+        }
+        .Link => {
+            let style = v.style(ui.Style {
+                font: ui.Font.sized(e.screen.nodes[i].pt, ui.FACE_MEDIUM), color: .Some(e.screen.nodes[i].color ?? ui.Color.mix_srgb(k.p.accent, k.p.text, 0.38))
+                hover_color: .Some(k.p.text), pad: ui.Insets.xy(0.0, if k.narrow { 12.0 } else { 2.0 }), bg: .Some(ui.Color.clear())
+            })
+            v.button_box(e.screen.nodes[i].key, if e.screen.nodes[i].text.len() > 0 { e.screen.nodes[i].text } else { e.screen.nodes[i].sort }, w, .Hug, style, .Open { url: e.screen.nodes[i].sort.clone() })
+        }
+        .Check => check(k, e.screen.nodes[i], w, mut v)
+        .Input => input(k, e, e.screen.nodes[i], w, mut v)
+        .Progress => progress(k, e.screen.nodes[i], w, mut v)
+        .Chart => chart(k, e.screen.nodes[i], w, place.room, mut v)
+        .Mascot => mascot.draw(mut v, e.screen.nodes[i].key, e.screen.nodes[i].sort, k.beat, (if e.screen.nodes[i].w is .Some(.Fixed { pt }) { std.num.max<f32>(1.0, pt / 20.0) } else { 4.0 }), k.p)
+    }
+}
+
+priv fn tone(k: Look, name: str) -> ui.Color {
+    if name == "accent" { ui.Color.mix_srgb(k.p.accent, k.p.text, 0.25) } else { k.p.named(name) ?? k.p.muted }
+}
+
+priv fn badge(k: Look, n: Node, mut v: ui.View<Msg>) {
+    let ink = n.color ?? tone(k, n.sort)
+    let style = v.style(ui.Style {
+        corners: .Capsule, bg: .Some(n.bg ?? ui.Color.over_srgb(k.p.surface, ink, 0.15)), color: .Some(ink), opacity: n.opacity
+        pad: ui.Insets.xy(9.0, 3.0), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        hover_bg: if n.act.len() > 0 { .Some(ui.Color.over_srgb(k.p.surface, ink, 0.25)) } else { .None }
+    })
+    v.text_box(n.key, n.text, .Hug, .Hug, style)
+    if n.act.len() > 0 { v.on_click(.Press { act: n.act.clone() }) }
+}
+
+pub fn button(k: Look, key: str, label: str, kind: str, w: ui.Sizing, mut v: ui.View<Msg>, move msg: Msg) {
+    let base = ui.Style { radius: 9.0, pad: ui.Insets.xy(16.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center) }
+    let look = if kind == "primary" {
+        ui.Style {
+            bg: .Some(k.p.accent), color: .Some(k.p.accent_text)
+            hover_bg: .Some(ui.Color.mix_srgb(k.p.accent, k.p.accent_text, 0.12)), pressed_bg: .Some(ui.Color.mix_srgb(k.p.accent, k.p.bg, 0.2)), ..base
+        }
+    } else if kind == "quiet" {
+        ui.Style {
+            pad: ui.Insets.xy(12.0, 0.0), bg: .Some(ui.Color.clear()), color: .Some(k.p.muted), hover_color: .Some(k.p.text)
+            hover_bg: .Some(k.p.text.with_alpha(0.06)), pressed_bg: .Some(k.p.text.with_alpha(0.1)), ..base
+        }
+    } else if kind == "danger" {
+        ui.Style {
+            bg: .Some(k.p.bad.with_alpha(0.1)), color: .Some(k.p.bad), border: .Some(k.p.bad.with_alpha(0.35)), border_w: 1.0
+            hover_bg: .Some(k.p.bad.with_alpha(0.18)), pressed_bg: .Some(k.p.bad.with_alpha(0.26)), ..base
+        }
+    } else {
+        ui.Style {
+            bg: .Some(k.p.raised), color: .Some(k.p.text), border: .Some(k.p.line), border_w: 1.0
+            hover_bg: .Some(lift(k, k.p.raised, 0.06)), pressed_bg: .Some(lift(k, k.p.raised, 0.11)), ..base
+        }
+    }
+    v.button_box(key, label, w, .Fixed { pt: k.control() }, v.style(look), move msg)
+}
+
+priv fn check(k: Look, n: Node, w: ui.Sizing, mut v: ui.View<Msg>) {
+    let g = v.open_row(n.key, ui.Box {
+        w, gap: 10.0, align: .Center, min_h: k.control()
+        style: v.style(ui.Style { radius: 8.0, pressed_bg: .Some(k.p.text.with_alpha(0.05)), opacity: n.opacity })
+    })
+    if n.act.len() > 0 { v.on_click(.Press { act: n.act.clone() }) }
+    let mark = v.style(ui.Style {
+        radius: 6.0, bg: .Some(if n.on { k.p.accent } else { ui.Color.clear() }), border_w: 1.5
+        border: .Some(if n.on { k.p.accent } else { ui.Color.mix_srgb(k.p.line, k.p.muted, 0.5) })
+    })
+    let m = v.open_stack("mark", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: mark })
+    v.canvas_static("tick", ui.Size { w: 20.0, h: 20.0 }) { mut c =>
+        if n.on {
+            let st = ui.canvas.StrokeStyle { width: 2.0, ink: k.p.accent_text, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(5.5, 10.5), ui.canvas.Pt.new(8.7, 13.6), st)
+            c.line(ui.canvas.Pt.new(8.7, 13.6), ui.canvas.Pt.new(14.5, 6.8), st)
+        }
+    }
+    v.end(move m)
+    if n.text.len() > 0 {
+        let ink = n.color ?? (if n.on { k.p.muted } else { k.p.text })
+        v.text_box("text", n.text, .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(n.pt, n.face), color: .Some(ink) }))
+    }
+    v.end(move g)
+}
+
+/// The box every text field shares.
+pub fn field_style(k: Look, empty: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+    let base = ui.Color.mix_srgb(k.p.surface, k.p.bg, 0.45)
+    v.style(ui.Style {
+        radius: 9.0, bg: .Some(base), hover_bg: .Some(base), pressed_bg: .Some(base), color: .Some(if empty { k.p.muted.with_alpha(0.8) } else { k.p.text })
+        border: .Some(k.p.line), border_w: 1.0, hover_border: .Some(ui.Color.mix_srgb(k.p.line, k.p.muted, 0.35)), pressed_border: .Some(k.p.accent)
+        pad: ui.Insets.xy(12.0, 0.0), caret_ink: .Some(k.p.accent), font: ui.Font.sized(k.field_pt(), ui.FACE_REGULAR)
+    })
+}
+
+priv fn input(k: Look, e: Session, n: Node, w: ui.Sizing, mut v: ui.View<Msg>) {
+    let g = v.open_col(n.key, ui.Box { w, min_w: n.min_w, max_w: n.max_w })
+    pin(mut v, n.anchor)
+    let live = n.bind.len() > 0
+    let value = if live { e.live_text(n.bind) } else { e.draft(n.name) }
+    let spec = ui.FieldSpec { h: .Fixed { pt: std.num.max<f32>(k.control(), 38.0) }, style: field_style(k, value.len() == 0, mut v) }
+    v.field("field", if n.text.len() > 0 { n.text } else { n.name }, value, spec) { move text =>
+        if live { Msg.Live { name: n.bind.clone(), text: move text } } else { Msg.Draft { name: n.name.clone(), text: move text } }
+    }
+    if n.enter.len() > 0 { v.on_key(.Enter, ui.Mods {}, .Press { act: n.enter.clone() }) }
+    v.end(move g)
+}
+
+priv fn progress(k: Look, n: Node, w: ui.Sizing, mut v: ui.View<Msg>) {
+    let part = ui.clamp01(n.num)
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(lift(k, k.p.surface, 0.09)), clip_children: true, opacity: n.opacity })
+    let cols: [ui.GridTrack; 2] = if part <= 0.0 { [.Fixed { pt: 0.0 }, .Fr { n: 1.0 }] }
+        else if part >= 1.0 { [.Fr { n: 1.0 }, .Fixed { pt: 0.0 }] } else { [.Fr { n: part }, .Fr { n: 1.0 - part }] }
+    let g = v.open_grid(n.key, ui.Box { w, h: .Fixed { pt: 6.0 }, style: track, min_w: n.min_w, max_w: n.max_w }, cols)
+    v.rect("done", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(n.color ?? k.p.accent) }) })
+    v.spacer("rest", .Fill, .Fixed { pt: 6.0 })
+    v.end(move g)
+}
+
+/// The most points a chart draws. More would be finer than a pixel on a phone.
+priv const MOST_POINTS: u64 = 120
+
+priv fn chart(k: Look, n: Node, w: ui.Sizing, room: f32, mut v: ui.View<Msg>) {
+    let tall = if n.h is .Some(.Fixed { pt }) { pt } else { 120.0 }
+    let count = std.num.min<u64>(n.values.len(), MOST_POINTS)
+    let top: f32 = 0.0
+    for i in 0..count { if n.values[i] > top { top = n.values[i] } }
+    if !(top > 0.0) { top = 1.0 }
+    let ink = n.color ?? k.p.accent
+    let g = v.open_col(n.key, ui.Box { w, gap: 6.0, min_w: n.min_w, max_w: n.max_w })
+    if n.sort == "line" {
+        let wide = std.num.max<f32>(if n.w is .Some(.Fixed { pt }) { pt } else { room }, 20.0)
+        v.canvas_static("line", ui.Size { w: wide, h: tall }) { mut c =>
+            let grid = ui.canvas.StrokeStyle { width: 1.0, ink: k.p.line }
+            c.line(ui.canvas.Pt.new(0.0, tall - 0.5), ui.canvas.Pt.new(wide, tall - 0.5), grid)
+            let st = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+            let step = if count > 1 { (wide - 8.0) / (count - 1).to_f32() } else { 0.0 }
+            for i in 0..count {
+                let y = 4.0 + (tall - 8.0) * (1.0 - ui.clamp01(n.values[i] / top))
+                let at = ui.canvas.Pt.new(4.0 + i.to_f32() * step, y)
+                if i > 0 {
+                    let last = 4.0 + (tall - 8.0) * (1.0 - ui.clamp01(n.values[i - 1] / top))
+                    c.line(ui.canvas.Pt.new(4.0 + (i - 1).to_f32() * step, last), at, st)
+                }
+                if count <= 24 { c.line(at, at, ui.canvas.StrokeStyle { width: 6.0, ink, caps: ui.CAP_ROUND }) }
+            }
+        }
+        if n.labels.len() > 0 {
+            let r = v.open_row("labels", ui.Box { justify: .SpaceBetween })
+            for i in 0..n.labels.len() { v.text("l$i", n.labels[i], v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(k.p.muted) })) }
+            v.end(move r)
+        }
+    } else {
+        let r = v.open_row("bars", ui.Box { gap: if count > 40 { 1.0 } else if count > 14 { 3.0 } else { 8.0 }, align: .End })
+        for i in 0..count {
+            let c = v.open_col_ix(i, ui.Box { gap: 6.0 })
+            let part = ui.clamp01(n.values[i] / top)
+            v.spacer("air", .Fill, .Fixed { pt: ui.nonneg_f32((tall - 2.0) * (1.0 - part) - 0.5) })
+            v.rect("bar", ui.Box { h: .Fixed { pt: std.num.max<f32>(2.0, tall * part) }, style: v.style(ui.Style {
+                radii: .Some(ui.CornerRadii { tl: 4.0, tr: 4.0, br: 1.0, bl: 1.0 }), bg: .Some(if part >= 1.0 { ink } else { ui.Color.mix_srgb(ink, k.p.surface, 0.35) })
+            }) })
+            if i < n.labels.len() {
+                v.text_box("label", n.labels[i], .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center), color: .Some(k.p.muted) }))
+            }
+            v.end(move c)
+        }
+        v.end(move r)
+    }
+    v.end(move g)
+}
+
+/// Draws the screen of `e` into the space left for it.
+pub fn draw_screen(e: Session, k: Look, room: f32, mut v: ui.View<Msg>) {
+    if e.screen.nodes.len() == 0 { return }
+    // A view with no scroll of its own must still let every node be reached.
+    let page = !e.screen.has(.Scroll)
+    let g = if page { v.open_scroll("page", ui.Box { h: .Fill }) } else { v.open_col("page", ui.Box { h: .Fill }) }
+    if page { pin(mut v, "page ${e.screen.view}") }
+    node(k, e, 0, Place { row: false, room }, mut v)
+    v.end(move g)
+}

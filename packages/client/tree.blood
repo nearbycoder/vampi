@@ -1,0 +1,272 @@
+/// One screen, read from JSON once so that drawing stays cheap, and the matching that lets what a
+/// person is doing survive a new one.
+namespace vampi_client
+
+pub fn str_at(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => show(x), .None => "" }
+}
+
+priv fn show(v: std.json.Value) -> str {
+    match v {
+        .Null => "", .Str { value } => value.clone(), .Bool { value } => if value { "true" } else { "false" }, _ => v.encode(),
+    }
+}
+
+/// An owned copy of field `key`, or null.
+pub fn at(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+priv fn num_at(v: std.json.Value, key: str) -> Option<f32> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    match x.as_f64() {
+        .Some(n) => .Some(n.to_f32())
+        .None => match x { .Str { value } => try { .Some(std.num.parse_f64(value)?.to_f32()) } catch { _ => .None }, _ => .None }
+    }
+}
+
+priv fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false, .Bool { value } => value, .Str { value } => value.len() > 0 && value != "false" && value != "0"
+        .Number { .. } => (v.as_f64() ?? 0.0) != 0.0, .List { items } => items.len() > 0, .Object { .. } => true
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Col, Row, Stack, Scroll, Card, Text, Badge, Divider, Space, Button, Input, Check, Link, Progress, Chart, Mascot }
+
+/// `.None` for a type this client does not know, which draws nothing.
+priv fn kind_of(name: str) -> Option<Kind> {
+    if name == "col" || name == "group" || name == "outlet" || name == "each" { .Some(.Col) }
+    else if name == "row" { .Some(.Row) } else if name == "stack" { .Some(.Stack) } else if name == "scroll" { .Some(.Scroll) }
+    else if name == "card" { .Some(.Card) } else if name == "text" { .Some(.Text) } else if name == "badge" { .Some(.Badge) }
+    else if name == "divider" { .Some(.Divider) } else if name == "space" { .Some(.Space) } else if name == "button" { .Some(.Button) }
+    else if name == "input" { .Some(.Input) } else if name == "check" { .Some(.Check) } else if name == "link" { .Some(.Link) }
+    else if name == "progress" { .Some(.Progress) } else if name == "chart" { .Some(.Chart) } else if name == "mascot" { .Some(.Mascot) }
+    else { .None }
+}
+
+pub struct Node {
+    kind: Kind
+    key: str
+    /// One past the last descendant, in the screen's flat pre-order list.
+    end: u64 = 0
+    /// For a scroll or an input: a name that outlives moves within the tree.
+    anchor: str = ""
+    text: str = ""
+    /// `kind` of a button or chart, `tone` of a badge, `mood` of a mascot, `url` of a link.
+    sort: str = ""
+    /// The actions a press runs, as a JSON list, or "".
+    act: str = ""
+    enter: str = ""
+    /// An input's draft name or its live state name.
+    name: str = ""
+    bind: str = ""
+    /// What the server says a live input holds, when it says so.
+    value: Option<str> = .None
+    w: Option<ui.Sizing> = .None
+    h: Option<ui.Sizing> = .None
+    min_w: f32 = 0.0
+    max_w: f32 = 0.0
+    gap: Option<f32> = .None
+    pad: ui.Insets = ui.Insets.unset()
+    align: str = ""
+    justify: str = ""
+    bg: Option<ui.Color> = .None
+    color: Option<ui.Color> = .None
+    border: Option<ui.Color> = .None
+    radius: Option<f32> = .None
+    pt: f32 = 15.0
+    face: u8 = 0
+    opacity: f32 = 1.0
+    on: bool = false
+    num: f32 = 0.0
+    values: Vec<f32> = []
+    labels: Vec<str> = []
+    /// Something inside wants all the height, or all the width, it can get.
+    tall: bool = false
+    wide: bool = false
+}
+
+pub struct Screen {
+    ready: bool = false
+    view: str = ""
+    title: str = ""
+    p: Palette
+    nodes: Vec<Node> = []
+}
+
+pub fn Screen.blank() -> Screen { Screen { p: Palette.night() } }
+
+pub fn Screen.has(s: Screen, kind: Kind) -> bool {
+    for n in s.nodes { if n.kind == kind { return true } }
+    false
+}
+
+priv fn sizing(v: std.json.Value, key: str) -> Option<ui.Sizing> {
+    let word = str_at(v, key)
+    if word == "fill" { .Some(.Fill) } else if word == "hug" { .Some(.Hug) }
+    else if num_at(v, key) is .Some(pt) { .Some(.Fixed { pt: ui.nonneg_f32(pt) }) } else { .None }
+}
+
+/// A list of actions as JSON. One bare action counts as a list of one.
+priv fn actions(v: std.json.Value) -> str {
+    match v {
+        .List { items } => if items.len() > 0 { v.encode() } else { "" }
+        .Object { .. } => "[${v.encode()}]"
+        _ => ""
+    }
+}
+
+priv fn insets(v: std.json.Value) -> ui.Insets {
+    match v {
+        .List { items } => if items.len() == 2 {
+            ui.Insets.xy((items.get(0).as_f64() ?? 0.0).to_f32(), (items.get(1).as_f64() ?? 0.0).to_f32())
+        } else { ui.Insets.unset() }
+        _ => if v.as_f64() is .Some(n) { ui.Insets.all(n.to_f32()) } else { ui.Insets.unset() }
+    }
+}
+
+priv const DEEPEST: u64 = 64
+
+priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
+    if depth > DEEPEST { return }
+    let .Some(kind) = kind_of(str_at(v, "type")) else { return }
+    let size = str_at(v, "size")
+    let sort = str_at(v, "kind")
+    if kind is .Badge { sort = str_at(v, "tone") } else if kind is .Mascot { sort = str_at(v, "mood") } else if kind is .Link { sort = str_at(v, "url") }
+    let text = str_at(v, "text")
+    if kind is .Input { text = str_at(v, "placeholder") }
+    let me = out.len()
+    let n = Node {
+        kind, key: str_at(v, "key"), text: move text, sort: move sort
+        act: actions(at(v, "do")), enter: actions(at(v, "enter")), name: str_at(v, "name"), bind: str_at(v, "bind")
+        w: sizing(v, "w"), h: sizing(v, "h"), min_w: num_at(v, "min_w") ?? 0.0, max_w: num_at(v, "max_w") ?? 0.0
+        gap: num_at(v, "gap"), pad: insets(at(v, "pad")), align: str_at(v, "align"), justify: str_at(v, "justify")
+        bg: p.named(str_at(v, "bg")), color: p.named(str_at(v, "color")), border: p.named(str_at(v, "border"))
+        radius: num_at(v, "radius"), pt: point_size(size), face: face_of(str_at(v, "weight"), size, truthy(at(v, "mono")))
+        opacity: num_at(v, "opacity") ?? 1.0, on: truthy(at(v, "checked")), num: num_at(v, "value") ?? 0.0
+    }
+    if n.key.len() == 0 { n.key = "n$me" }
+    if kind is .Input && v.get_view("value") is .Some(have) { n.value = .Some(show(have)) }
+    if kind is .Chart {
+        if v.get_view("values") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.values.push((x.as_f64() ?? 0.0).to_f32()) } } }
+        if v.get_view("labels") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.labels.push(show(x)) } } }
+    }
+    out.push(move n)
+    if v.get_view("children") is .Some(kids) { for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) { read(kid, p, depth + 1, mut out) } } }
+    if v.get_view("child") is .Some(kid) { read(kid, p, depth + 1, mut out) }
+    out[me].end = out.len()
+    let tall = kind is .Scroll
+    let wide = kind is .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Space | .Divider
+    loop (i: u64 = me + 1) {
+        if i >= out.len() { break }
+        if out[i].tall { tall = true }
+        if out[i].wide { wide = true }
+        continue(out[i].end)
+    }
+    if out[me].h is .Some(h) { tall = h is .Fill }
+    if out[me].w is .Some(w) { wide = w is .Fill }
+    out[me].tall = tall
+    out[me].wide = wide
+}
+
+pub fn Screen.parse(v: std.json.Value) -> Screen {
+    let p = Palette.from_theme(at(v, "theme"))
+    let nodes: Vec<Node> = []
+    if v.get_view("root") is .Some(root) { read(root, p, 0, mut nodes) }
+    Screen { ready: true, view: str_at(v, "view"), title: str_at(v, "title"), p, nodes: move nodes }
+}
+
+// Matching. The engine keeps scroll offsets, focus, caret and undo under a node's identity, which
+// is its path of keys. An agent that wraps a list in a new box changes that path. So a scroll or an
+// input is drawn under an anchor instead, and a new screen inherits anchors by likeness.
+
+/// A scroll or an input, and what tells it apart.
+priv struct Mark { node: u64, input: bool, name: str, path: u64, words: Vec<u64>, view: str, taken: bool = false }
+
+priv fn marks(s: Screen) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let paths: Vec<u64> = []
+    let stack: Vec<u64> = []
+    for i in 0..s.nodes.len() {
+        while stack.len() > 0 && s.nodes[stack[stack.len() - 1]].end <= i { stack.truncate(stack.len() - 1) }
+        let above = if stack.len() > 0 { paths[stack[stack.len() - 1]] } else { std.hash.fnv1a("root") }
+        paths.push(std.hash.fnv1a_from(above, "/${s.nodes[i].key}"))
+        stack.push(i)
+        let kind = s.nodes[i].kind
+        if kind is .Input {
+            let name = if s.nodes[i].bind.len() > 0 { "live ${s.nodes[i].bind}" } else { "draft ${s.nodes[i].name}" }
+            out.push(Mark { node: i, input: true, name: move name, path: paths[i], words: [], view: s.view.clone() })
+        } else if kind is .Scroll {
+            let words: Vec<u64> = []
+            for j in i + 1..s.nodes[i].end {
+                if words.len() < 96 && s.nodes[j].text.len() > 0 { words.push(std.hash.fnv1a(s.nodes[j].text)) }
+            }
+            out.push(Mark { node: i, input: false, name: "scroll", path: paths[i], words: move words, view: s.view.clone() })
+        }
+    }
+    out
+}
+
+/// 0 for strangers. Shared content counts for more than a shared place, so when a new list appears
+/// where an old one was, the old one keeps its offset where it went.
+priv fn likeness(old: Mark, new: Mark) -> u64 {
+    if old.input != new.input || old.name != new.name { return 0 }
+    let here: u64 = if old.path == new.path { 1 } else { 0 }
+    if new.input { return 2 + here }
+    let shared: u64 = 0
+    for w in new.words { if old.words.contains(w) { shared += 1 } }
+    let least = std.num.min<u64>(old.words.len(), new.words.len())
+    let share = if least == 0 { 0u64 } else { shared * 10 / least }
+    if old.view != new.view { return if share >= 6 { share * 2 + here } else { 0 } }
+    if share >= 3 { share * 2 + here } else { here }
+}
+
+/// Gives every scroll and input in `next` its anchor, keeping those of `prev`.
+pub fn Screen.inherit(mut next: Screen, prev: Screen) {
+    let olds = marks(prev)
+    let news = marks(next)
+    let used: Vec<str> = []
+    // Most inputs have not moved. Settling those first keeps a screen of many inputs quick.
+    let places: Map<u64, u64> = Map.new()
+    for o in 0..olds.len() { if olds[o].input { places.insert(olds[o].path, o) } }
+    for n in 0..news.len() {
+        if !news[n].input { continue }
+        let .Some(o) = places.lookup(news[n].path) else { continue }
+        if olds[o].taken || olds[o].name != news[n].name { continue }
+        olds[o].taken = true
+        news[n].taken = true
+        let anchor = prev.nodes[olds[o].node].anchor.clone()
+        used.push(anchor.clone())
+        next.nodes[news[n].node].anchor = move anchor
+    }
+    // Best pairs first, so a perfect match is never spoiled by a so-so one met earlier.
+    loop {
+        let best: u64 = 0
+        let (from, to): (u64, u64) = (0, 0)
+        for o in 0..olds.len() {
+            if olds[o].taken { continue }
+            for n in 0..news.len() {
+                if news[n].taken { continue }
+                let score = likeness(olds[o], news[n])
+                if score > best { best = score; from = o; to = n }
+            }
+        }
+        if best == 0 { break }
+        olds[from].taken = true
+        news[to].taken = true
+        let anchor = prev.nodes[olds[from].node].anchor.clone()
+        used.push(anchor.clone())
+        next.nodes[news[to].node].anchor = move anchor
+    }
+    for m in news {
+        if m.taken { continue }
+        let base = if m.input { m.name.clone() } else { "scroll ${next.view} ${m.path}" }
+        let anchor = base.clone()
+        let extra: u64 = 1
+        while used.contains(anchor) { extra += 1; anchor = "$base #$extra" }
+        used.push(anchor.clone())
+        next.nodes[m.node].anchor = move anchor
+    }
+}

@@ -1,0 +1,98 @@
+/// Colours, type and spacing. A screen's theme overrides the palette; the rest is Vampi's own.
+namespace vampi_client
+
+/// The eleven names a view may use for a colour.
+@derive(Copy)
+pub struct Palette {
+    bg: ui.Color, surface: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color
+    accent: ui.Color, accent_text: ui.Color, good: ui.Color, warn: ui.Color, bad: ui.Color
+}
+
+priv fn rgb(word: u32) -> ui.Color { ui.Color.from_rgb(word, 1.0) }
+
+/// Night: near-black plum, bone text, arterial red.
+pub fn Palette.night() -> Palette {
+    Palette {
+        bg: rgb(0x0b090c), surface: rgb(0x141016), raised: rgb(0x1d1720), line: rgb(0x2e2531), text: rgb(0xf1eaee), muted: rgb(0xa294a3)
+        accent: rgb(0xd3163a), accent_text: rgb(0xfff3f3), good: rgb(0x58c08f), warn: rgb(0xe2a640), bad: rgb(0xff6467)
+    }
+}
+
+/// Reads "#rrggbb" or "#rgb".
+pub fn hex(text: str) -> Option<ui.Color> {
+    let n = text.len()
+    if (n != 7 && n != 4) || text.byte(0) != '#' { return .None }
+    let word: u32 = 0
+    for i in 1..n {
+        let b = text.byte(i)
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
+            else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
+            else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 }
+            else { return .None }
+        word = word * 16 + d
+        if n == 4 { word = word * 16 + d }
+    }
+    .Some(rgb(word))
+}
+
+/// A theme name or a hex colour.
+pub fn Palette.named(p: Palette, name: str) -> Option<ui.Color> {
+    if name == "bg" { .Some(p.bg) }
+    else if name == "surface" { .Some(p.surface) }
+    else if name == "raised" { .Some(p.raised) }
+    else if name == "line" { .Some(p.line) }
+    else if name == "text" { .Some(p.text) }
+    else if name == "muted" { .Some(p.muted) }
+    else if name == "accent" { .Some(p.accent) }
+    else if name == "accent_text" { .Some(p.accent_text) }
+    else if name == "good" { .Some(p.good) }
+    else if name == "warn" { .Some(p.warn) }
+    else if name == "bad" { .Some(p.bad) }
+    else { hex(name) }
+}
+
+/// The palette with a screen's `theme` laid over it.
+pub fn Palette.from_theme(theme: std.json.Value) -> Palette {
+    let p = Palette.night()
+    let pick = Palette {
+        bg: tint(theme, "bg", p.bg), surface: tint(theme, "surface", p.surface), raised: tint(theme, "raised", p.raised)
+        line: tint(theme, "line", p.line), text: tint(theme, "text", p.text), muted: tint(theme, "muted", p.muted)
+        accent: tint(theme, "accent", p.accent), accent_text: tint(theme, "accent_text", p.accent_text)
+        good: tint(theme, "good", p.good), warn: tint(theme, "warn", p.warn), bad: tint(theme, "bad", p.bad)
+    }
+    pick
+}
+
+priv fn tint(theme: std.json.Value, name: str, other: ui.Color) -> ui.Color { hex(str_at(theme, name)) ?? other }
+
+/// Below this width a screen is a phone: controls grow to 44 points.
+pub const PHONE: f32 = 640.0
+
+/// What one draw needs to know everywhere.
+@derive(Copy)
+pub struct Look { p: Palette, narrow: bool, beat: u64 = 0 }
+
+/// How tall a control is: a fingertip on a phone, tighter with a mouse.
+pub fn Look.control(k: Look) -> f32 { if k.narrow { 44.0 } else { 34.0 } }
+/// The web shell's own text boxes use these sizes too; see apps/web/index.html.
+pub fn Look.field_pt(k: Look) -> f32 { if k.narrow { 16.0 } else { 15.0 } }
+
+pub fn point_size(name: str) -> f32 {
+    if name == "xs" { 11.0 } else if name == "sm" { 13.0 } else if name == "lg" { 18.0 }
+    else if name == "xl" { 22.0 } else if name == "title" { 28.0 } else { 15.0 }
+}
+
+pub fn face_of(weight: str, size: str, mono: bool) -> u8 {
+    if mono { ui.FACE_MONO } else if weight == "bold" { ui.FACE_BOLD } else if weight == "medium" { ui.FACE_SEMIBOLD }
+    else if weight == "normal" { ui.FACE_REGULAR } else if size == "title" || size == "xl" { ui.FACE_BOLD }
+    else if size == "lg" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+}
+
+/// About how wide `text` is at `pt`. Only layout choices use it, never placement.
+pub fn text_w(text: str, pt: f32) -> f32 {
+    let n: u64 = 0
+    for i in 0..text.len() { if ui.utf8_is_lead(text.byte(i)) { n += 1 } }
+    n.to_f32() * pt * 0.55
+}
+
+pub fn lift(k: Look, base: ui.Color, by: f32) -> ui.Color { ui.Color.over_srgb(base, k.p.text, by) }

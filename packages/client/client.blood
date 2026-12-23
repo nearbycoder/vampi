@@ -1,23 +1,508 @@
 /// The client core: see "Client core and its shells" in docs/ARCHITECTURE.md.
+///
+/// A shell calls [[receive]] with each JSON message, redraws, then sends whatever [[take]] returns.
+/// Beyond the messages in that document a shell should send `size` `{width, height}` in points once
+/// before `boot` and after each resize, because only the shell knows it; and it must deliver `act`
+/// bodies in order. Dispatching [[woke]] after `receive` is optional and lets the mascot move.
 namespace vampi_client
 
-pub enum Msg { Act { json: str } }
+pub enum Msg {
+    Nop
+    Woke
+    Beat
+    /// Run a node's actions: a JSON list.
+    Press { act: str }
+    Draft { name: str, text: str }
+    Live { name: str, text: str }
+    /// The pause after typing in a live input is over, unless `turn` is stale.
+    Flush { env: str, name: str, turn: u64 }
+    Open { url: str }
+    Menu { open: bool }
+    Choose { id: str }
+    Forget { id: str, sure: bool }
+    Adding
+    Address { text: str }
+    Code { text: str }
+    Pair
+    Cancel
+}
 
-pub struct Model { screen: str = "", outbox: Vec<str> = [] }
+/// The message a shell may dispatch after [[receive]].
+pub fn woke() -> Msg { .Woke }
 
-pub fn Model.new() -> Model { Model {} }
+@derive(Copy, Eq)
+pub enum Link { Idle, Connecting, Online, Offline, Denied }
 
-/// Takes one JSON message from the shell.
-pub fn receive(mut s: Model, message: str) { s.screen = message.clone() }
+pub struct Draft { name: str, text: str }
+
+/// A live input. What is typed wins until the server says the same thing back.
+pub struct Live {
+    name: str
+    text: str
+    /// Typed since the server last agreed.
+    hot: bool = false
+    /// Typed and not yet sent.
+    unsent: bool = false
+    turn: u64 = 0
+    /// Everything sent since the last agreed start. A late screen may still carry one of these.
+    past: Vec<str> = []
+}
+
+/// One environment and everything this device knows about it.
+pub struct Session {
+    id: str, name: str, url: str, token: str, client: str
+    link: Link = Link.Idle
+    /// The connection was up and dropped.
+    lost: bool = false
+    screen: Screen
+    drafts: Vec<Draft> = []
+    live: Vec<Live> = []
+}
+
+pub struct PairForm { open: bool = false, url: str = "", code: str = "", busy: bool = false, why: str = "" }
+
+pub struct Model {
+    sessions: Vec<Session> = []
+    /// The environment on screen.
+    now: u64 = 0
+    booted: bool = false
+    platform: str = ""
+    here: str = ""
+    width: f32 = 1280.0
+    height: f32 = 800.0
+    menu: bool = false
+    /// The environment the menu is asking about removing.
+    doubt: str = ""
+    pair: PairForm
+    beat: u64 = 0
+    beating: bool = false
+    outbox: Vec<str> = []
+}
+
+pub fn Model.new() -> Model { Model { pair: PairForm {} } }
 
 /// The messages waiting for the shell, oldest first.
 pub fn take(mut s: Model) -> Vec<str> { std.mem.take(mut s.outbox) }
 
-pub fn draw(s: Model, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { h: .Fill, gap: 12.0 }) { mut v => v.text("status", s.screen, ui.StyleId.none()) }
+priv fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+/// Starts a message of type `t`.
+priv fn message(t: str) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("t", text(t))
+    o
 }
 
+priv fn Model.post(mut s: Model, move o: std.json.ObjectBuilder) { s.outbox.push((move o).finish().encode()) }
+
+priv fn Model.find(s: Model, id: str) -> Option<u64> {
+    for i in 0..s.sessions.len() { if s.sessions[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// True while the address and code form fills the window.
+pub fn Model.pairing(s: Model) -> bool {
+    s.pair.open || s.sessions.len() == 0 || s.sessions[s.now].link is .Denied
+}
+
+// Outgoing
+
+priv fn Model.save(mut s: Model) {
+    let list: buf<std.json.Value> = std.buf.new()
+    // The one in use goes first, so it is the one a restart opens.
+    for k in 0..s.sessions.len() {
+        let i = if k == 0 { s.now } else if k <= s.now { k - 1 } else { k }
+        let e = std.json.object()
+        e.push("id", text(s.sessions[i].id))
+        e.push("name", text(s.sessions[i].name))
+        e.push("url", text(s.sessions[i].url))
+        e.push("token", text(s.sessions[i].token))
+        e.push("client", text(s.sessions[i].client))
+        list.push((move e).finish())
+    }
+    let o = message("save")
+    o.push("environments", .List { items: move list })
+    s.post(move o)
+}
+
+priv fn Model.connect(mut s: Model) {
+    if s.sessions.len() == 0 { return }
+    let i = s.now
+    s.sessions[i].link = .Connecting
+    let o = message("connect")
+    o.push("env", text(s.sessions[i].id))
+    o.push("url", text(s.sessions[i].url))
+    o.push("token", text(s.sessions[i].token))
+    o.push("client", text(s.sessions[i].client))
+    o.push("width", std.json.Value.from_u64(s.width.to_u64()))
+    o.push("height", std.json.Value.from_u64(s.height.to_u64()))
+    s.post(move o)
+}
+
+priv fn Model.disconnect(mut s: Model) {
+    if s.sessions.len() == 0 { return }
+    s.sessions[s.now].link = .Idle
+    s.sessions[s.now].lost = false
+    let o = message("disconnect")
+    o.push("env", text(s.sessions[s.now].id))
+    s.post(move o)
+}
+
+/// Sends actions, a JSON list, with every draft as `form`.
+priv fn Model.act(mut s: Model, list: std.json.Value) {
+    let i = s.now
+    let form = std.json.object()
+    for d in s.sessions[i].drafts { form.push(d.name, text(d.text)) }
+    let body = std.json.object()
+    body.push("client", text(s.sessions[i].client))
+    body.push("do", list)
+    body.push("form", (move form).finish())
+    let o = message("act")
+    o.push("env", text(s.sessions[i].id))
+    o.push("url", text(s.sessions[i].url))
+    o.push("token", text(s.sessions[i].token))
+    o.push("body", (move body).finish())
+    s.post(move o)
+}
+
+/// {"set":{name:value}}
+priv fn set_action(name: str, value: str) -> std.json.Value {
+    let field = std.json.object()
+    field.push(name, text(value))
+    let o = std.json.object()
+    o.push("set", (move field).finish())
+    (move o).finish()
+}
+
+/// Marks a live input as sent and returns its action.
+priv fn Live.send(mut l: Live) -> std.json.Value {
+    l.turn += 1
+    l.unsent = false
+    if !l.past.contains(l.text) { l.past.push(l.text.clone()) }
+    set_action(l.name, l.text)
+}
+
+priv fn Model.press(mut s: Model, act: str) {
+    if s.sessions.len() == 0 { return }
+    let i = s.now
+    let given = std.json.Value.parse(act) ?? std.json.Value.Null
+    let list: buf<std.json.Value> = std.buf.new()
+    // Anything still waiting on the typing pause goes first, so the press sees it.
+    for l in mut s.sessions[i].live { if l.unsent { list.push(l.send()) } }
+    for k in 0..given.len() {
+        let .Some(a) = given.at_view(k) else { continue }
+        list.push(a.to_owned())
+        // A press that sets a live input shows at once, and beats screens that are already on their way.
+        let .Some(set) = a.get_view("set") else { continue }
+        for l in mut s.sessions[i].live {
+            if set.get_view(l.name) is .Some(x) && !show(x).contains("{form.") {
+                l.text = show(x)
+                l.hot = true
+                l.unsent = false
+                l.turn += 1
+                l.past = [l.text.clone()]
+            }
+        }
+    }
+    s.act(.List { items: move list })
+    let kept: Vec<Draft> = []
+    for d in s.sessions[i].drafts {
+        if !act.contains("{form.${d.name}}") && !act.contains("{form.${d.name}|") { kept.push(d.clone()) }
+    }
+    s.sessions[i].drafts = move kept
+}
+
+/// Clears up an address: a pasted pairing link gives its code too.
+pub fn tidy_address(raw: str) -> (str, str) {
+    let url: str = raw.trim()
+    let code: str = ""
+    let hash = url.find("#") ?? url.len()
+    if hash < url.len() {
+        let tail: str = url[hash + 1..url.len()].clone()
+        if tail.starts_with("code=") { code = tail[5..tail.len()].clone() }
+        url = url[0..hash].clone()
+    }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if url.len() > 0 && !url.contains("://") {
+        let host = url[0..(url.find(":") ?? url.find("/") ?? url.len())].clone()
+        let digits = host.len() > 0 && host.byte(host.len() - 1) >= '0' && host.byte(host.len() - 1) <= '9'
+        let near = host == "localhost" || digits || host.ends_with(".local") || !host.contains(".") || url.contains(":")
+        url = if near { "http://$url" } else { "https://$url" }
+    }
+    (move url, move code)
+}
+
+/// How this device introduces itself.
+priv fn device(platform: str) -> str {
+    if platform == "web" { "Web browser" } else if platform == "ios" { "iPhone or iPad" } else if platform == "android" { "Android device" }
+    else if platform == "macos" || platform == "mac" { "Mac" } else if platform == "windows" { "Windows PC" } else if platform == "linux" { "Linux computer" }
+    else if platform.len() > 0 { platform.clone() } else { "Vampi client" }
+}
+
+priv fn Model.ask_pair(mut s: Model) {
+    let (url, inside) = tidy_address(s.pair.url)
+    if inside.len() > 0 { s.pair.code = move inside }
+    let code: str = s.pair.code.trim()
+    if url.len() == 0 { s.pair.why = "Enter the address first."; return }
+    if code.len() == 0 { s.pair.why = "Enter the pairing code."; return }
+    s.pair.url = url.clone()
+    s.pair.busy = true
+    s.pair.why = ""
+    let o = message("pair")
+    o.push("url", text(url))
+    o.push("code", text(code))
+    o.push("device", text(device(s.platform)))
+    s.post(move o)
+}
+
+/// Puts environment `i` on screen.
+priv fn Model.choose(mut s: Model, i: u64) {
+    s.menu = false
+    s.doubt = ""
+    s.pair = PairForm {}
+    if i == s.now && s.sessions[i].link is .Connecting | .Online | .Offline { return }
+    if s.sessions[s.now].link is .Connecting | .Online | .Offline { s.disconnect() }
+    s.now = i
+    s.connect()
+    s.save()
+}
+
+// Incoming
+
+priv fn session(e: std.json.Value) -> Session {
+    let made = Session {
+        id: str_at(e, "id"), name: str_at(e, "name"), url: str_at(e, "url"), token: str_at(e, "token"), client: str_at(e, "client")
+        screen: Screen.blank()
+    }
+    if made.client.len() < 12 { made.client = client_name(made.token) }
+    if made.name.len() == 0 { made.name = made.url.clone() }
+    made
+}
+
+/// A name for this device that is as unguessable as the token, which is fresh for each pairing. The
+/// core has no source of chance of its own.
+priv fn client_name(token: str) -> str {
+    let a = std.hash.mix64(std.hash.fnv1a("vampi client $token"))
+    let b = std.hash.mix64(std.hash.fnv1a("$token client vampi"))
+    "${std.text.fmt_hex_u64(a, 16)}${std.text.fmt_hex_u64(b, 16)}"
+}
+
+/// Takes one JSON message from the shell. Messages it does not know do nothing.
+pub fn receive(mut s: Model, message: str) {
+    let m = std.json.Value.parse(message) ?? std.json.Value.Null
+    let t = str_at(m, "t")
+    if t == "screen" { s.on_screen(m) }
+    else if t == "link" { s.on_link(m) }
+    else if t == "size" { s.on_size(m) }
+    else if t == "boot" { s.on_boot(m) }
+    else if t == "paired" { s.on_paired(m) }
+    else if t == "pair_failed" {
+        s.pair.busy = false
+        s.pair.why = str_at(m, "why")
+        if s.pair.why.len() == 0 { s.pair.why = "Pairing did not work. Check the address and ask for a new code." }
+    }
+}
+
+priv fn Model.on_boot(mut s: Model, m: std.json.Value) {
+    s.booted = true
+    s.platform = str_at(m, "platform")
+    s.here = str_at(m, "here")
+    s.sessions.clear()
+    s.now = 0
+    if m.get_view("environments") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(e) { s.sessions.push(session(e)) } }
+    }
+    let code = str_at(m, "code")
+    let (here, _) = tidy_address(s.here)
+    for i in 0..s.sessions.len() { if here.len() > 0 && s.sessions[i].url == here { s.now = i } }
+    s.pair = PairForm { url: here.clone() }
+    if code.len() > 0 {
+        s.pair.open = true
+        s.pair.code = code.clone()
+        if here.len() > 0 { s.ask_pair() }
+    }
+    s.connect()
+}
+
+priv fn Model.on_size(mut s: Model, m: std.json.Value) {
+    let w = num_at(m, "width") ?? s.width
+    let h = num_at(m, "height") ?? s.height
+    if w < 1.0 || h < 1.0 || (w == s.width && h == s.height) { return }
+    s.width = w
+    s.height = h
+    if s.sessions.len() == 0 || !(s.sessions[s.now].link is .Connecting | .Online) { return }
+    let size = std.json.object()
+    size.push("width", std.json.Value.from_u64(w.to_u64()))
+    size.push("height", std.json.Value.from_u64(h.to_u64()))
+    let a = std.json.object()
+    a.push("screen", (move size).finish())
+    let list: buf<std.json.Value> = std.buf.new()
+    list.push((move a).finish())
+    s.act(.List { items: move list })
+}
+
+priv fn Model.on_link(mut s: Model, m: std.json.Value) {
+    let .Some(i) = s.find(str_at(m, "env")) else { return }
+    let state = str_at(m, "state")
+    if state == "connecting" { s.sessions[i].link = .Connecting }
+    else if state == "offline" { s.sessions[i].link = .Offline; s.sessions[i].lost = true }
+    else if state == "denied" {
+        s.sessions[i].link = .Denied
+        if i == s.now && !s.pair.open {
+            s.pair = PairForm { url: s.sessions[i].url.clone(), why: "${s.sessions[i].name} no longer knows this device. Pair it again." }
+        }
+    } else if state == "online" {
+        let was_lost = s.sessions[i].lost
+        s.sessions[i].link = .Online
+        s.sessions[i].lost = false
+        if was_lost && i == s.now {
+            // What was typed while the line was down never arrived.
+            let list: buf<std.json.Value> = std.buf.new()
+            for l in mut s.sessions[i].live { if l.hot { list.push(l.send()) } }
+            if list.len() > 0 { s.act(.List { items: move list }) }
+        }
+    }
+}
+
+priv fn Model.on_paired(mut s: Model, m: std.json.Value) {
+    let env = at(m, "environment")
+    let (url, _) = tidy_address(str_at(m, "url"))
+    let made = Session {
+        id: str_at(env, "id"), name: str_at(env, "name"), url: move url, token: str_at(m, "token"), client: "", screen: Screen.blank()
+    }
+    if made.name.len() == 0 { made.name = made.url.clone() }
+    if s.sessions.len() > 0 && s.sessions[s.now].link is .Connecting | .Online | .Offline { s.disconnect() }
+    s.pair = PairForm {}
+    s.menu = false
+    if s.find(made.id) is .Some(i) {
+        // The same machine again: keep this device's name there, and so its state.
+        s.sessions[i].url = made.url.clone()
+        s.sessions[i].name = made.name.clone()
+        s.sessions[i].token = made.token.clone()
+        s.now = i
+    } else {
+        made.client = client_name(made.token)
+        s.sessions.push(move made)
+        s.now = s.sessions.len() - 1
+    }
+    s.save()
+    s.connect()
+}
+
+priv fn Model.on_screen(mut s: Model, m: std.json.Value) {
+    let .Some(i) = s.find(str_at(m, "env")) else { return }
+    let next = Screen.parse(at(m, "screen"))
+    next.inherit(s.sessions[i].screen)
+    for n in next.nodes {
+        if !(n.kind is .Input) || n.bind.len() == 0 { continue }
+        let .Some(value) = n.value else { continue }
+        s.sessions[i].hear(n.bind, value)
+    }
+    s.sessions[i].screen = move next
+    s.sessions[i].link = .Online
+    s.sessions[i].lost = false
+}
+
+/// The server says live input `name` holds `value`.
+priv fn Session.hear(mut e: Session, name: str, value: str) {
+    for l in mut e.live {
+        if l.name != name { continue }
+        if l.text == value { l.hot = false }
+        else if !l.hot && !l.past.contains(value) {
+            l.text = value.clone()
+            l.past = []
+        }
+        return
+    }
+    e.live.push(Live { name: name.clone(), text: value.clone() })
+}
+
+pub fn Session.draft(e: Session, name: str) -> str {
+    for d in e.drafts { if d.name == name { return d.text.clone() } }
+    ""
+}
+
+pub fn Session.live_text(e: Session, name: str) -> str {
+    for l in e.live { if l.name == name { return l.text.clone() } }
+    ""
+}
+
+/// How long typing must pause before a live input is sent.
+pub const PAUSE_MS: i64 = 120
+priv const BEAT_MS: i64 = 520
+
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match move msg { .Act { json } => s.outbox.push(move json) }
+    match move msg {
+        .Nop => {}
+        .Woke => {
+            if !s.beating && s.bat_visible() {
+                s.beating = true
+                cmds.after(std.time.millis(BEAT_MS), .Beat)
+            }
+        }
+        .Beat => {
+            s.beat += 1
+            s.beating = s.bat_visible()
+            if s.beating { cmds.after(std.time.millis(BEAT_MS), .Beat) }
+        }
+        .Press { act } => s.press(act)
+        .Draft { name, text } => {
+            let e = s.now
+            let known = false
+            for d in mut s.sessions[e].drafts { if d.name == name { d.text = text.clone(); known = true } }
+            if !known { s.sessions[e].drafts.push(Draft { name: name.clone(), text: text.clone() }) }
+        }
+        .Live { name, text } => {
+            let e = s.now
+            let turn: u64 = 0
+            for l in mut s.sessions[e].live { if l.name == name { l.text = text.clone(); l.hot = true; l.unsent = true; l.turn += 1; turn = l.turn } }
+            if turn == 0 {
+                turn = 1
+                s.sessions[e].live.push(Live { name: name.clone(), text: text.clone(), hot: true, unsent: true, turn })
+            }
+            cmds.after(std.time.millis(PAUSE_MS), .Flush { env: s.sessions[e].id.clone(), name: name.clone(), turn })
+        }
+        .Flush { env, name, turn } => {
+            if s.sessions.len() > 0 && s.sessions[s.now].id == env {
+                let e = s.now
+                let list: buf<std.json.Value> = std.buf.new()
+                for l in mut s.sessions[e].live { if l.name == name && l.turn == turn { list.push(l.send()) } }
+                if list.len() > 0 { s.act(.List { items: move list }) }
+            }
+        }
+        .Open { url } => {
+            if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+                let o = message("open")
+                o.push("url", text(url))
+                s.post(move o)
+            }
+        }
+        .Menu { open } => { s.menu = open; s.doubt = "" }
+        .Choose { id } => { if s.find(id) is .Some(i) { s.choose(i) } }
+        .Forget { id, sure } => { if sure { s.forget(id) } else { s.doubt = id.clone() } }
+        .Adding => { s.menu = false; s.pair = PairForm { open: true } }
+        .Address { text } => { s.pair.url = text.clone(); s.pair.why = "" }
+        .Code { text } => { s.pair.code = text.clone(); s.pair.why = "" }
+        .Pair => { if !s.pair.busy { s.ask_pair() } }
+        .Cancel => { s.pair = PairForm {} ; if s.sessions.len() > 0 && s.sessions[s.now].link is .Denied { s.menu = true } }
+    }
     move cmds
+}
+
+priv fn Model.forget(mut s: Model, id: str) {
+    let .Some(i) = s.find(id) else { return }
+    let current = i == s.now
+    if current { s.disconnect() }
+    try { let _ = s.sessions.remove(i)? } catch { NotFound {} => {} }
+    s.doubt = ""
+    if s.now > i || s.now >= s.sessions.len() { s.now = if s.now > 0 { s.now - 1 } else { 0 } }
+    if s.sessions.len() == 0 { s.menu = false; s.pair = PairForm {} }
+    else if current { s.connect() }
+    s.save()
+}
+
+/// Whether anything on screen is alive. Timers stop when nothing is.
+priv fn Model.bat_visible(s: Model) -> bool {
+    if s.pairing() { return true }
+    !s.sessions[s.now].screen.ready || s.sessions[s.now].screen.has(.Mascot)
 }
