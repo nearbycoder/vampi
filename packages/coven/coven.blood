@@ -10,6 +10,8 @@ pub enum Effect {
     Start { chat: str, agent: str, prompt: str, session: str, who: Who }
     Stop { chat: str }
     Answer { ask: str, option: str }
+    /// Read a feed's source, then call [[on_got]].
+    Fetch { feed: str, source: std.json.Value, state: str }
 }
 
 /// A request that was understood and turned down, in words for the person or agent who made it.
@@ -63,6 +65,7 @@ pub fn open(seeds: Vec<Seed>) needs { sql.Db, std.sys.Clock, std.sys.Random } fa
         crypt.set_meta(mark, now)?
     }
     recover()?
+    recover_tides()?
 }
 
 priv fn without_id(v: std.json.Value) -> std.json.Value { crypt.merge(v, one("id", .Null)) }
@@ -153,8 +156,9 @@ pub fn seat(who: Who) -> std.json.Value needs { sql.Db } fails { sql.Error } {
     if crypt.meta(seat_name(who))? is .Some(raw) { return std.json.Value.parse(raw) ?? empty() }
     let o = std.json.object()
     o.push("view", text("home"))
-    // A new screen joins the latest chat, so a phone picks up where the laptop left off.
-    let chats = crypt.all("chats")?
+    // A new screen joins the latest chat, so a phone picks up where the laptop left off. Work
+    // nobody watches gets a chat of its own.
+    let chats: Vec<std.json.Value> = if who.device == "vampi" { [] } else { crypt.all("chats")? }
     o.push("chat", text(if chats.len() > 0 { glamour.str_at(chats[chats.len() - 1], "id") } else { "" }))
     o.push("width", std.json.Value.from_u64(1000))
     o.push("height", std.json.Value.from_u64(700))

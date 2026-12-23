@@ -16,18 +16,64 @@ priv struct Live { token: str, run: coven.Run }
 
 priv struct Den { seats: Vec<Seat> = [], runs: Vec<Live> = [], dirty: bool = false }
 
-priv fn is_dirty(den: std.sync.Mutex<Den>) -> bool { std.sync.Mutex.with(den) { mut d => d.dirty } }
+/// Everything the main thread shares with the threads that wait on agents and feeds. Work goes out
+/// through `jobs` and `reads`; news comes back through `events`, `agents` and `got`.
+priv linear struct Hall {
+    den: std.sync.Mutex<Den>
+    jobs: std.sync.Channel<harness.Job>
+    events: std.sync.Channel<(str, harness.Event)>
+    agents: std.sync.Channel<Vec<harness.Found>>
+    reads: std.sync.Channel<veins.Fetch>
+    got: std.sync.Channel<(str, veins.Got)>
+    control: harness.Control
+    nest: Nest
+    zone: time.TimeZone
+}
 
-priv fn mark(den: std.sync.Mutex<Den>) { std.sync.Mutex.with(den) { mut d => d.dirty = true } }
+priv fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.Env } {
+    Hall {
+        den: std.sync.Mutex.new(Den {})
+        jobs: std.sync.Channel.unbounded()
+        events: std.sync.Channel.unbounded()
+        agents: std.sync.Channel.unbounded()
+        reads: std.sync.Channel.unbounded()
+        got: std.sync.Channel.unbounded()
+        control: harness.Control.new()
+        nest, zone
+    }
+}
+
+/// Asks every thread to finish what it is doing and take no more.
+priv fn Hall.dismiss(h: Hall) {
+    let left = std.sync.Mutex.with(h.den) { mut d => d.runs.clone() }
+    for r in left { h.control.stop(r.run.chat) }
+    h.jobs.close()
+    h.reads.close()
+}
+
+priv fn Hall.release(move h: Hall) {
+    let Hall { den, jobs, events, agents, reads, got, control, .. } = move h
+    let _ = std.sync.Mutex.into_inner(move den)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move agents)
+    std.sync.Channel.release(move reads)
+    std.sync.Channel.release(move got)
+    harness.Control.release(move control)
+}
+
+priv fn Hall.is_dirty(h: Hall) -> bool { std.sync.Mutex.with(h.den) { mut d => d.dirty } }
+
+priv fn Hall.mark(h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.dirty = true } }
 
 /// Does the host's part of what an action asked for.
-priv fn perform(fx: Vec<coven.Effect>, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, control: harness.Control, nest: Nest)
+priv fn perform(fx: Vec<coven.Effect>, h: Hall)
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
     for e in fx {
         match e {
             .Start { chat, agent, prompt, session, who } => {
-                let cwd = std.path.join(nest.work, chat)
+                let cwd = std.path.join(h.nest.work, chat)
                 let token = try { std.enc.hex_str(std.sys.Random.bytes(32)?) } catch { _ => "" }
                 let made = try { std.sys.Fs.make_dir_all(cwd)?; true } catch { std.sys.IoError { .. } => false }
                 if token.len() == 0 || !made {
@@ -36,16 +82,17 @@ priv fn perform(fx: Vec<coven.Effect>, den: std.sync.Mutex<Den>, jobs: std.sync.
                     continue
                 }
                 let run = coven.Run { chat: chat.clone(), agent: agent.clone(), who: coven.Who { device: who.device.clone(), client: who.client.clone() } }
-                std.sync.Mutex.with(den) { mut d => d.runs.push(Live { token: token.clone(), run: run.clone() }) }
-                control.expect(chat)
+                std.sync.Mutex.with(h.den) { mut d => d.runs.push(Live { token: token.clone(), run: run.clone() }) }
+                h.control.expect(chat)
                 let job = harness.Job {
                     chat: chat.clone(), agent: agent.clone(), prompt: prompt.clone(), session: session.clone(), system: coven.system(who)?,
-                    model: "", cwd, mcp_url: nest.mcp_url.clone(), mcp_token: token,
+                    model: "", cwd, mcp_url: h.nest.mcp_url.clone(), mcp_token: token,
                 }
-                let _ = jobs.try_send(move job)
+                let _ = h.jobs.try_send(move job)
             }
-            .Stop { chat } => control.stop(chat),
-            .Answer { ask, option } => { let _ = control.answer(ask, option) }
+            .Fetch { feed, source, state } => { let _ = h.reads.try_send(veins.Fetch { feed: feed.clone(), source: source.clone(), state: state.clone() }) }
+            .Stop { chat } => h.control.stop(chat),
+            .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
     }
 }
@@ -60,13 +107,13 @@ priv fn flush(mut said: Said) needs { sql.Db, std.sys.Clock } fails { sql.Error 
 }
 
 /// Stores what agents did since the last tick. `true` when there was anything.
-priv fn hear(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control, nest: Nest) -> bool
+priv fn hear(h: Hall) -> bool
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
     let any = false
     let said = Said { chat: "", text: "" }
     loop {
-        let (chat, event) = match events.try_recv() { .Ok(x) => move x, .Err(_) => break }
+        let (chat, event) = match h.events.try_recv() { .Ok(x) => move x, .Err(_) => break }
         any = true
         if chat != said.chat {
             flush(mut said)?
@@ -76,7 +123,7 @@ priv fn hear(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, even
             flush(mut said)?
             match event {
                 .Text { .. } => {}
-                .Session { id } => coven.on_session(chat, agent_of(den, chat), id)?,
+                .Session { id } => coven.on_session(chat, agent_of(h, chat), id)?,
                 .Thinking { .. } => coven.on_activity(chat, "Thinking")?,
                 .Tool { id, name, status } => coven.on_tool(chat, id, name, status)?,
                 .Ask { id, title, options } => {
@@ -89,8 +136,8 @@ priv fn hear(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, even
                     }
                     coven.on_ask(chat, id, title, .List { items: move list })?
                 }
-                .Done => end(chat, "", den, jobs, control, nest)?,
-                .Failed { message } => end(chat, message, den, jobs, control, nest)?,
+                .Done => end(chat, "", h)?,
+                .Failed { message } => end(chat, message, h)?,
             }
         }
     }
@@ -98,26 +145,26 @@ priv fn hear(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, even
     any
 }
 
-priv fn agent_of(den: std.sync.Mutex<Den>, chat: str) -> str {
-    std.sync.Mutex.with(den) { mut d =>
+priv fn agent_of(h: Hall, chat: str) -> str {
+    std.sync.Mutex.with(h.den) { mut d =>
         let out = ""
         for r in d.runs { if r.run.chat == chat { out = r.run.agent.clone() } }
         out
     }
 }
 
-priv fn end(chat: str, trouble: str, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, control: harness.Control, nest: Nest)
+priv fn end(chat: str, trouble: str, h: Hall)
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
-    std.sync.Mutex.with(den) { mut d => d.runs.retain { r => r.run.chat != chat } }
+    std.sync.Mutex.with(h.den) { mut d => d.runs.retain { r => r.run.chat != chat } }
     let fx: Vec<coven.Effect> = []
     coven.on_end(chat, trouble, mut fx)?
-    perform(fx, den, jobs, control, nest)?
+    perform(fx, h)?
 }
 
 /// Sends every connected screen that now looks different.
-priv fn show(den: std.sync.Mutex<Den>) needs { sql.Db, http.SseHub } fails { sql.Error } {
-    let seats = std.sync.Mutex.with(den) { mut d =>
+priv fn show(h: Hall) needs { sql.Db, http.SseHub } fails { sql.Error } {
+    let seats = std.sync.Mutex.with(h.den) { mut d =>
         d.dirty = false
         std.mem.take(mut d.seats)
     }
@@ -127,7 +174,7 @@ priv fn show(den: std.sync.Mutex<Den>) needs { sql.Db, http.SseHub } fails { sql
         let now = coven.screen(s.who)?
         if now != s.last && http.SseHub.push_to(s.conn, http.SseFrame { event: "screen", data: now.clone() }) { s.last = now }
     }
-    std.sync.Mutex.with(den) { mut d => d.seats = seats.clone() }
+    std.sync.Mutex.with(h.den) { mut d => d.seats = seats.clone() }
 }
 
 /// Agents that were here before and are gone now show as missing, so old chats still have a name.
@@ -141,18 +188,34 @@ priv fn note_agents(found: Vec<harness.Found>) needs { sql.Db, std.sys.Clock } f
     for f in found { coven.set_agent(f.agent, f.name, f.version, "ready")? }
 }
 
+/// Takes in what feeds read, and starts whatever is due. `true` when a screen may have changed.
+priv fn flow(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+    let fx: Vec<coven.Effect> = []
+    let any = false
+    loop {
+        let (feed, got) = match h.got.try_recv() { .Ok(x) => move x, .Err(_) => break }
+        any = true
+        coven.on_got(feed, got, h.zone, mut fx)?
+    }
+    if coven.tick(h.zone, mut fx)? { any = true }
+    perform(fx, h)?
+    any
+}
+
 /// The server's heartbeat, on the same thread as every request.
-priv layer Pulse(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, agents: std.sync.Channel<Vec<harness.Found>>, control: harness.Control, nest: Nest): http.Ticker
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio }
-{
+priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
+    let beats: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+
     fn on_tick(_now_ms: u64) -> http.TickAction {
         try {
-            let heard = hear(den, jobs, events, control, nest)?
-            if agents.try_recv() is .Ok(found) {
+            if hear(h)? { h.mark() }
+            if h.agents.try_recv() is .Ok(found) {
                 note_agents(found)?
-                mark(den)
+                h.mark()
             }
-            if heard || is_dirty(den) { show(den)? }
+            // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
+            if beats.fetch_add(1, .Relaxed) % (1000 / TICK_MS) == 0 && flow(h)? { h.mark() }
+            if h.is_dirty() { show(h)? }
         } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
         .Continue
     }

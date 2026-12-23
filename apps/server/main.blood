@@ -5,6 +5,8 @@ pub const VERSION: str = "0.1.0"
 
 /// How many agents can work at once. More chats than this wait their turn.
 priv const RUNNERS: u64 = 8
+/// How many feeds can be read at once.
+priv const READERS: u64 = 3
 
 @derive(cli.Command)
 priv struct Args {
@@ -74,7 +76,8 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
             let (server, handle) = http.BoundServer.bind(config)?
             defer handle.release()
             greet(args, handle.port(), code)
-            serve(move server, dir, args.web, handle.port(), signals)
+            let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://127.0.0.1:${handle.port()}/mcp" }
+            serve(move server, Hall.new(move nest, local_zone()), signals)
         }
     } catch {
         coven.Refused { why } => fail Stop { why }
@@ -95,40 +98,28 @@ priv fn greet(args: Args, port: u16, code: str) needs { std.sys.Stdio } {
 }
 
 /// Runs the HTTP server on this thread, which also owns the database, beside a few threads that
-/// wait on agents.
-priv fn serve(move server: http.BoundServer, dir: str, web: str, port: u16, signals: std.sys.SignalWatcher)
-    needs { sql.Db, http.SseHub, std.sys.Host, std.tasks.Tasks }
+/// wait on agents and feeds.
+priv fn serve(move server: http.BoundServer, move hall: Hall, signals: std.sys.SignalWatcher)
+    needs { sql.Db, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
 {
-    let jobs: std.sync.Channel<harness.Job> = std.sync.Channel.unbounded()
-    let events: std.sync.Channel<(str, harness.Event)> = std.sync.Channel.unbounded()
-    let agents: std.sync.Channel<Vec<harness.Found>> = std.sync.Channel.unbounded()
-    let den = std.sync.Mutex.new(Den {})
-    let control = harness.Control.new()
-    let nest = Nest { work: std.path.join(dir, "work"), web: web.clone(), mcp_url: "http://127.0.0.1:$port/mcp" }
+    let here = std.sys.Env.snapshot()
     scope {
-        let here = std.sys.Env.snapshot()
-        let looking = fork { look_around(agents, here) }
-        let runners = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _i in 0..RUNNERS { runners.push_linear(fork { runner(jobs, events, control) }) }
-        attend(move server, den, jobs, events, agents, control, nest, signals)
-        let left = std.sync.Mutex.with(den) { mut d => d.runs.clone() }
-        for r in left { control.stop(r.run.chat) }
-        jobs.close()
-        std.tasks.Task.join_ok(move looking)
-        Vec.drain_with(move runners) { move t => std.tasks.Task.join_ok(move t) }
+        let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        threads.push_linear(fork { look_around(hall, here) })
+        for _i in 0..RUNNERS { threads.push_linear(fork { runner(hall) }) }
+        for _i in 0..READERS { threads.push_linear(fork { reader(hall) }) }
+        attend(move server, hall, signals)
+        hall.dismiss()
+        Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
     }
-    std.sync.Channel.release(move jobs)
-    std.sync.Channel.release(move events)
-    std.sync.Channel.release(move agents)
-    harness.Control.release(move control)
-    let _ = std.sync.Mutex.into_inner(move den)
+    hall.release()
 }
 
 /// Answers requests until a signal asks it to stop.
-priv fn attend(move server: http.BoundServer, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, agents: std.sync.Channel<Vec<harness.Found>>, control: harness.Control, nest: Nest, signals: std.sys.SignalWatcher)
-    needs { sql.Db, http.SseHub, std.sys.Host }
+priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher)
+    needs { sql.Db, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
 {
-    provide { Desk(den, jobs, control, nest), Pulse(den, jobs, events, agents, control, nest), http.WorkerLane.None, http.PipeLane.None } {
+    provide { Desk(hall), Pulse(hall), http.WorkerLane.None, http.PipeLane.None } {
         server.run_on_signals(signals) catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vampi: the server stopped: $kind")
             e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
@@ -137,24 +128,39 @@ priv fn attend(move server: http.BoundServer, den: std.sync.Mutex<Den>, jobs: st
 }
 
 /// Asks which agents are installed, off the main thread because each program takes a moment.
-priv fn look_around(agents: std.sync.Channel<Vec<harness.Found>>, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn look_around(h: Hall, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let found = provide { std.sys.Env.Fixed(env.clone()) } { harness.detect() }
     if found.len() == 0 { say("No agents found. Install Claude Code, Codex, Antigravity or OpenCode, then restart.") } else {
         say("Agents: ${std.text.join(["${f.name} ${f.version}" for f in found], ", ")}")
     }
-    let _ = agents.try_send(move found)
+    let _ = h.agents.try_send(move found)
 }
 
-/// Runs queued jobs one after another until the server stops.
-priv fn runner(jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, theirs: harness.Control)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
-{
-    let sink = events.sink()
-    let control = theirs.share()
+/// Runs queued agent jobs one after another until the server stops.
+priv fn runner(h: Hall) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let sink = h.events.sink()
+    let control = h.control.share()
     loop {
-        let job = jobs.recv() catch { _ => break }
+        let job = h.jobs.recv() catch { _ => break }
         harness.run(job, sink, control)
     }
     std.sync.Sink.release(move sink)
     harness.Control.release(move control)
+}
+
+/// Reads feeds one after another until the server stops.
+priv fn reader(h: Hall) needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    loop {
+        let f = h.reads.recv() catch { _ => break }
+        let _ = h.got.try_send((f.feed.clone(), tap.fetch(f)))
+    }
+}
+
+/// The machine's own time zone, for schedules such as "every weekday at eight".
+priv fn local_zone() -> time.TimeZone needs { std.sys.Env, std.sys.Fs } {
+    let named = std.sys.Env.var("TZ") ?? ""
+    let link = try { std.sys.Fs.read_link("/etc/localtime")? } catch { std.sys.IoError { .. } => "" }
+    let at = link.find("zoneinfo/") ?? link.len()
+    let name = if named.len() > 0 { move named } else if at < link.len() { link[at + 9..link.len()].clone() } else { "UTC" }
+    time.load_system(name) catch { _ => time.TimeZone.utc() }
 }

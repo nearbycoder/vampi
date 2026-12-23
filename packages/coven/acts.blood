@@ -24,8 +24,9 @@ priv fn view_problems(id: str, view: std.json.Value) -> Vec<str> {
     out
 }
 
-/// Lays `fields` over a record a person or agent may write, and returns its id.
-pub fn write(kind: str, id: str, fields: std.json.Value, author: str) -> str
+/// Lays `fields` over a record a person or agent may write, and returns its id. `chat` is where a
+/// question about it would be asked.
+pub fn write(kind: str, id: str, fields: std.json.Value, author: str, chat: str = "") -> str
     needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused }
 {
     check_name(kind, id)?
@@ -37,7 +38,13 @@ pub fn write(kind: str, id: str, fields: std.json.Value, author: str) -> str
         let bad = view_problems(id, next)
         if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     }
-    crypt.patch(kind, id, without_id(fields), author)?
+    if is_tide(kind) {
+        let bad = tide_problems(kind, crypt.merge(crypt.get(kind, id)? ?? empty(), fields))
+        if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
+    }
+    let name = crypt.patch(kind, id, without_id(fields), author)?
+    if is_tide(kind) { propose(kind, name, chat)? }
+    name
 }
 
 /// Deletes a record a person or agent may delete.
@@ -90,10 +97,10 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
     let verb = match a { .Object { keys, .. } => if keys.len() > 0 { keys.get(0).clone() } else { "" }, _ => "" }
     if has(a, "add") {
         if is_blank_draft(glamour.at(raw, "fields"), glamour.at(a, "fields")) { return }
-        let _ = write(glamour.str_at(a, "add"), glamour.str_at(a, "id"), glamour.at(a, "fields"), "you")?
+        let _ = write(glamour.str_at(a, "add"), glamour.str_at(a, "id"), glamour.at(a, "fields"), "you", glamour.str_at(seat(who)?, "chat"))?
     } else if has(a, "put") {
         let (kind, id) = split_ref(glamour.str_at(a, "put"))?
-        let _ = write(kind, id, glamour.at(a, "fields"), "you")?
+        let _ = write(kind, id, glamour.at(a, "fields"), "you", glamour.str_at(seat(who)?, "chat"))?
     } else if has(a, "del") {
         let (kind, id) = split_ref(glamour.str_at(a, "del"))?
         if kind == "chats" { delete_chat(id, mut fx)? }
@@ -126,6 +133,14 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
         answer(glamour.str_at(a, "answer"), glamour.str_at(a, "option"), mut fx)?
     } else if has(a, "invite") {
         set_state(who, one("invite", text(invite()?)))?
+    } else if has(a, "refresh") {
+        refresh(glamour.str_at(a, "refresh"))?
+    } else if has(a, "hook") {
+        let feed = glamour.str_at(a, "hook")
+        let o = std.json.object()
+        o.push("path", text("/hook/$feed"))
+        o.push("secret", text(hook_secret(feed)?))
+        set_state(who, one("hook", o.finish()))?
     } else if has(a, "safe") {
         set_seat(who, "safe", flag(glamour.truthy(glamour.at(a, "safe"))))?
     } else if has(a, "screen") {
