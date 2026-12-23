@@ -109,28 +109,36 @@ priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sy
         s.watch_clock()
         s.obey(mut window, jobs, kept)
         if s.due >= 0.0 && s.wait() == 0 {
+            // What a person did while the last picture was on its way is on this one already.
+            if OsHost.turn(window.host_handle()) == 1 { take_all(mut s, mut window, mut scene, mut events, jobs, kept, 0) }
             s.show(mut window, mut scene, jobs)
             s.obey(mut window, jobs, kept)
         }
         while asks.try_recv() is .Ok(ask) { let answer = s.says(ask); let _ = says.try_send(answer) }
-        let n = window.poll(s.wait(), mut std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 64))
-        for i in 0..n {
-            let ev = events[i]
-            // Of a way the pointer went in one go, its end is enough.
-            if ev.kind == ui.engine.EV_MOVE && i + 1 < n && events[i + 1].kind == ui.engine.EV_MOVE { continue }
-            if ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_A11Y_ACTION {
-                let pressed: Vec<u64> = []
-                let _ = window.route_event_with(ev, mut scene, mut pressed, |_, mut v| { s.core.sheet.view(mut v, |move e| Msg.Heard, |key| Msg.Act { key }) }, |mut l, move m, move c| { if m is .Act { key } { l.push(key) }; move c })
-                for key in pressed { if s.core.act_on(key, Shell.now()) { s.due = 0.0 } }
-            }
-            s.take(mut window, ev, jobs)
-            s.obey(mut window, jobs, kept)
-        }
+        take_all(mut s, mut window, mut scene, mut events, jobs, kept, s.wait())
         if s.quit { break }
     }
     s.core.asleep(true, Shell.now())
     s.obey(mut window, jobs, kept)
     s.keep_frame(window)
+}
+
+/// Takes what happened to the window, and waits `ms` for it if nothing did.
+priv fn take_all(mut s: Shell, mut window: ui.Window, mut scene: ui.Scene<Msg>, mut events: buf<ui.engine.HostEvent>, jobs: std.sync.Channel<Job>, kept: std.sync.Channel<Kept>, ms: u64)
+    needs { OsHost, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let n = window.poll(ms, mut std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 64))
+    for i in 0..n {
+        let ev = events[i]
+        // Of a way the pointer went in one go, its end is enough.
+        if ev.kind == ui.engine.EV_MOVE && i + 1 < n && events[i + 1].kind == ui.engine.EV_MOVE { continue }
+        if ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_A11Y_ACTION {
+            let pressed: Vec<u64> = []
+            let _ = window.route_event_with(ev, mut scene, mut pressed, |_, mut v| { s.core.sheet.view(mut v, |move e| Msg.Heard, |key| Msg.Act { key }) }, |mut l, move m, move c| { if m is .Act { key } { l.push(key) }; move c })
+            for key in pressed { if s.core.act_on(key, Shell.now()) { s.due = 0.0 } }
+        }
+        s.take(mut window, ev, jobs)
+        s.obey(mut window, jobs, kept)
+    }
 }
 
 /// Three numbers nobody can guess.

@@ -132,6 +132,14 @@ uint64_t vampi_os_raise(uint64_t host, const uint8_t *token, uint64_t n) {
     return 1u;
 }
 
+// Waits until the last picture is on the screen, so that the next one is made of what is known then.
+uint64_t vampi_os_turn(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->frame_cb || s->frame_skipped) return 0u;
+    (void)wayland_frame_ready(s);
+    return 1u;
+}
+
 // An accent waits for its letter, as the system's own table for this language has it.
 static void vampi_key_down(LinuxShell *s, uint32_t key) {
     static struct xkb_compose_state *letters;
