@@ -93,7 +93,7 @@ export function PageAnswer({ chat, frame, onDone }) {
 
 export function Elapsed({ from }) {
   const seconds = Math.max(0, Math.floor((useNow(1000) - (from ?? now())) / 1000))
-  return <Text size="sm" color="muted">{seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}</Text>
+  return <Text size="sm" color="muted" lines={1}>{seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}</Text>
 }
 
 export function Picked({ picked, picking }) {

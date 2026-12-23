@@ -5,7 +5,7 @@ import { ago } from 'kit/words'
 
 export const style = {
   title: 'Haze', about: 'Soft clear panes over a pale sky', dark: false,
-  colors: { bg: '#eef4fbb8', surface: '#ffffffd9', raised: '#fffffff2', line: '#5a789829', text: '#1c2a3a', muted: '#4b5c70', accent: '#2b5fd0', onAccent: '#ffffff', good: '#176b52', warn: '#875200', bad: '#b02a45' },
+  colors: { bg: '#eef4fbb8', surface: '#ffffffe6', raised: '#fffffff2', line: '#5a789829', text: '#1c2a3a', muted: '#3e4f64', accent: '#2b5fd0', onAccent: '#ffffff', good: '#176b52', warn: '#875200', bad: '#b02a45' },
   fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 13, md: 15, lg: 18, xl: 23, title: 36, hero: 60 }, weights: { title: 500, label: 500 },
   radius: { control: 18, card: 26, pill: 999 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: '#ffffff', pad: 22, shadow: { y: 10, blur: 34, color: '#3a5b861f' } },
   shadow: { card: { y: 10, blur: 34, color: '#3a5b861f' }, pop: { y: 24, blur: 70, color: '#2c486d45' } }, chart: ['accent', '#e0708a', '#2f9f86', '#c98a2b', '#8a6fd8', '#4da3cf'], motion: 'spring',
@@ -15,7 +15,7 @@ const SKY = { from: '#d6e4f7', to: '#f7e6e4', angle: 155 }
 // Blue from above and a warm light from below, so that the panes have something to let through.
 const Sky = ({ children }) => {
   const W = screen.width, H = screen.height
-  return <Stack w="fill" h="fill" bg={SKY}><Col x={0} y={0} w={W} h={H} bg={{ from: '#ffd9b800', to: '#ffd2b8', angle: 40 }} opacity={0.7} /><Col x={0} y={0} w={W} h={Math.round(H * 0.6)} bg={{ from: '#a9c8f2', to: '#a9c8f200', angle: 180 }} opacity={0.55} />{children}</Stack>
+  return <Stack w="fill" h="fill" bg={SKY}><Col x={0} y={0} w={W} h={H} bg={{ from: '#ffd9b800', to: '#ffd2b8', angle: 40 }} opacity={0.6} /><Col x={0} y={0} w={W} h={Math.round(H * 0.6)} bg={{ from: '#bcd6f8', to: '#bcd6f800', angle: 180 }} opacity={0.6} />{children}</Stack>
 }
 export function WideFrame({ frame }) { return <Sky><Wide frame={frame} /></Sky> }
 export function PhoneFrame({ frame }) { return <Sky><Phone frame={frame} /></Sky> }
