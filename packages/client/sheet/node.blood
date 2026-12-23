@@ -90,6 +90,8 @@ pub struct Node {
     kind: Kind = .Col
     /// Stands for `k`, which is in `name`: the same node has the same one in the next tree.
     key: u64 = 0
+    /// Its number in the world that drew it, when it came from one: see [[feed]].
+    from_id: u32 = NONE
     name: Words = Words {}
     parent: u32 = NONE
     /// One past its last descendant. Its children are the next node and then the `end` of each.
@@ -179,6 +181,8 @@ pub enum Own {
     None, Copy, Open
     /// Closes the client's own dialog, is a field in it, or its button that means yes.
     Cancel, Given, Sure
+    /// A choice of the way out, by its `count`.
+    Help
 }
 
 pub const NONE: u32 = 0xFFFFFFFF
@@ -188,6 +192,8 @@ pub const NO_FONT: u8 = 255
 pub enum Track { Pt(f32), Fill, Hug }
 
 pub struct Tree {
+    /// Where the pages in it begin, and a number for the name of each.
+    pages: Vec<(u32, u64)> = []
     nodes: Vec<Node> = []
     skins: Vec<Skin> = []
     bytes: Vec<u8> = []
@@ -248,7 +254,7 @@ pub fn Tree.skin_ix(mut t: Tree, i: u32) -> u64 {
 pub fn Tree.new() -> Tree { Tree { skins: [Skin {}] } }
 
 /// Two nodes with the same `k` would share what they remember, so the second one counts on.
-priv fn Tree.own_key(mut t: Tree, key: u64) -> u64 {
+fn Tree.own_key(mut t: Tree, key: u64) -> u64 {
     let k = key
     while !t.known.insert(k) { k = std.num.max<u64>(std.hash.mix64(k ^ 0x5bd1e995), 2) }
     k
@@ -258,7 +264,7 @@ pub fn key_of(k: [u8]) -> u64 { std.num.max<u64>(std.hash.mix64(std.hash.fnv1a(k
 // Reading JSON
 
 /// A place in a JSON text. A text that is not JSON ends early and draws what was read.
-priv struct Reader { at: u64 = 0, bad: bool = false }
+struct Reader { at: u64 = 0, bad: bool = false }
 
 /// Reads `{ style, kids }`.
 pub fn Tree.read(text: str) -> Tree {
@@ -289,7 +295,7 @@ priv fn same(a: [u8], b: str) -> bool {
 }
 
 priv fn Reader.blank(mut r: Reader, s: [u8]) { while r.at < s.len() && (s[r.at] == ' ' || s[r.at] == '\n' || s[r.at] == '\t' || s[r.at] == '\r' || s[r.at] == ',' || s[r.at] == ':') { r.at += 1 } }
-priv fn Reader.peek(mut r: Reader, s: [u8]) -> u8 { r.blank(s); if r.at < s.len() { s[r.at] } else { 0 } }
+fn Reader.peek(mut r: Reader, s: [u8]) -> u8 { r.blank(s); if r.at < s.len() { s[r.at] } else { 0 } }
 priv fn Reader.enter(mut r: Reader, s: [u8], open: u8) -> bool {
     if r.peek(s) != open { r.skip(s); return false }
     r.at += 1
@@ -350,7 +356,7 @@ fn two_of(b: [u8]) -> (f32, f32) {
     r.at += 1
     (a, if r.at < b.len() { r.num(b) } else { a })
 }
-priv fn Reader.num(mut r: Reader, s: [u8]) -> f32 {
+fn Reader.num(mut r: Reader, s: [u8]) -> f32 {
     let b = r.peek(s)
     if !(b == '-' || (b >= '0' && b <= '9')) { r.skip(s); return 0.0 }
     let minus = b == '-'
@@ -477,7 +483,7 @@ priv fn Reader.dim(mut r: Reader, s: [u8]) -> Dim {
 }
 
 /// A page has nothing behind it, so a colour one could see through lies on white.
-priv fn on_white(p: Paint) -> Paint {
+fn on_white(p: Paint) -> Paint {
     let k = p
     k.from = over(k.from, 0xFFFFFFFF); k.via = over(k.via, 0xFFFFFFFF); k.to = over(k.to, 0xFFFFFFFF)
     k
@@ -624,7 +630,7 @@ priv fn Tree.read_node(mut t: Tree, s: [u8], mut r: Reader, run: bool) {
     t.fill(i)
     t.close()
 }
-priv fn holds(s: [u8], b: u8) -> bool { for c in s { if c == b { return true } }; false }
+fn holds(s: [u8], b: u8) -> bool { for c in s { if c == b { return true } }; false }
 
 priv fn Reader.hooks(mut r: Reader, s: [u8]) -> Hooks {
     let h = Hooks {}

@@ -1,0 +1,155 @@
+// The web client: what only a browser can do for the core (packages/client/README.md). The network, a place to keep things,
+// the address, the clipboard, and the picture on the screen, which is view.js. What anything means is decided in the core.
+import { Core } from './core.js'
+import { View } from './view.js'
+
+// Keeping. IndexedDB, or this page alone where a browser forbids it.
+const Store = {
+  async open() {
+    this.memory = new Map()
+    try {
+      this.db = await new Promise((yes, no) => {
+        const r = indexedDB.open('vampi', 1)
+        r.onupgradeneeded = () => r.result.createObjectStore('kept')
+        r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); r.onblocked = no
+      })
+    } catch { this.db = null }
+  },
+  read(names) {
+    if (!this.db) return names.filter(n => this.memory.has(n)).map(n => [n, this.memory.get(n)])
+    return new Promise(done => {
+      const out = [], t = this.db.transaction('kept'), s = t.objectStore('kept')
+      for (const n of names) s.get(n).onsuccess = e => { if (typeof e.target.result === 'string') out.push([n, e.target.result]) }
+      t.oncomplete = t.onerror = t.onabort = () => done(out)
+    })
+  },
+  // Several in one go: a transaction for each would cost more than what is written.
+  write(name, text) { (this.waits ??= new Map()).set(name, text); if (!this.turn) this.turn = setTimeout(() => this.flush(), 50) },
+  flush() {
+    clearTimeout(this.turn); this.turn = 0
+    const all = this.waits; this.waits = null
+    if (!all) return
+    if (!this.db) { for (const [n, t] of all) if (t) this.memory.set(n, t); else this.memory.delete(n); return }
+    try { const s = this.db.transaction('kept', 'readwrite').objectStore('kept'); for (const [n, t] of all) if (t) s.put(t, n); else s.delete(n) } catch {}
+  },
+}
+
+class Client extends View {
+  begin(address) { this.lines = new Map(); this.json = true; this.core.start(address); this.hear(); this.soon() }
+  // A window that nobody sees gets no frames, and still has to answer the server.
+  soon() {
+    if (this.raf) return
+    if (document.hidden) { this.raf = -1; setTimeout(this.tick, 200) } else this.raf = requestAnimationFrame(this.tick)
+  }
+  frame() { super.frame(); if (this.tree !== this.dressed) { this.dressed = this.tree; this.dress() } }
+  // What is around the page takes its colour: the bar of a phone, and the edges when it is pulled.
+  dress() {
+    const { bg, dark } = JSON.parse(this.core.tell(5))
+    if (bg === this.bg) return
+    this.bg = bg
+    document.querySelector('meta[name="theme-color"]').content = bg
+    Object.assign(document.documentElement.style, { background: bg, colorScheme: dark ? 'dark' : 'light' })
+  }
+  hear() {
+    if (!this.lines) return
+    for (let i = 0; i < 9 && this.core.waiting(); i++) for (const o of this.core.says()) this.does[o.do]?.call(this, o)
+  }
+  // Something came from outside: the core may have orders, and the screen may change.
+  after() { this.hear(); this.soon() }
+
+  does = {
+    keep(o) { Store.write(o.name, o.text) },
+    read(o) { Promise.resolve(Store.read(o.names)).then(l => { this.core.came(l); this.after() }) },
+    async listen({ line, url, token }) {
+      const stop = new AbortController(); this.lines.set(line, stop)
+      let status = 0
+      try {
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' }, signal: stop.signal, cache: 'no-store', redirect: 'error' })
+        if (!r.ok) { status = r.status; r.body?.cancel(); throw 0 }
+        if (this.lines.get(line) !== stop) return
+        this.core.opened(line)
+        for (const from = r.body.getReader(); ;) {
+          const { value, done } = await from.read()
+          if (done || this.lines.get(line) !== stop) break
+          this.core.heard(line, value); this.after()
+        }
+      } catch {}
+      if (this.lines.get(line) === stop) { this.lines.delete(line); this.core.dropped(line, status); this.after() }
+    },
+    hush({ line }) { const l = this.lines.get(line); this.lines.delete(line); l?.abort() },
+    async send({ n, url, token, body }) {
+      let status = 0, text = ''
+      try {
+        const r = await fetch(url, { method: body ? 'POST' : 'GET', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body || undefined, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error', keepalive: body.length < 60000 })
+        text = await r.text(); status = r.status
+      } catch { status = 0; text = '' }
+      this.core.answered(n, status, text); this.after()
+    },
+    copy({ text }) { navigator.clipboard?.writeText(text).catch(() => {}) },
+    browse({ url }) { window.open(url, '_blank', 'noopener,noreferrer') },
+    notify({ title, text }) { if (self.Notification?.permission === 'granted') { const n = new Notification(title, { body: text, icon: 'icon-192.png', tag: 'vampi' }); n.onclick = () => { window.focus(); n.close() } } },
+    address({ path, title, way }) {
+      document.title = title
+      const to = '#' + path, i = history.state?.i ?? 0
+      if (location.hash === to) { if (history.state?.i === undefined) history.replaceState({ i }, '', to) }
+      else if (way === 'push') history.pushState({ i: i + 1 }, '', to)
+      else if (way === 'back' && i > 0) history.back()
+      else history.replaceState({ i }, '', to)
+    },
+    focus({ node }) { this.ring = true; this.readFields(); this.placeFields(); this.focusOn(node); this.ring = false },
+  }
+}
+
+const nameOf = () => {
+  const s = navigator.userAgent, of = l => l.find(([, r]) => r.test(s))?.[0]
+  return `${of([['Edge', /Edg\//], ['Firefox', /Firefox\//], ['Chrome', /Chrome\//], ['Safari', /Safari\//]]) ?? 'Browser'} on ${of([['iPhone', /iPhone/], ['iPad', /iPad/], ['Android', /Android/], ['Windows', /Windows/], ['Mac', /Mac OS/], ['Linux', /Linux/]]) ?? 'this device'}`
+}
+// When the clocks of this place change, for as long as it is of use. As `stage.zone_steps`.
+const zone = () => {
+  const ahead = t => -new Date(t).getTimezoneOffset(), out = [[0, ahead(0)]], step = 21 * 864e5
+  for (let at = 0; at < 4102444800000; at += step) {
+    const had = out.at(-1)[1], now = ahead(at + step)
+    if (now === had) continue
+    let lo = at, hi = at + step
+    while (hi - lo > 60000) { const mid = lo + Math.max(1, Math.floor((hi - lo) / 120000)) * 60000; if (mid >= hi) break; if (ahead(mid) === had) lo = mid; else hi = mid }
+    out.push([hi, now])
+  }
+  return out
+}
+// Unpacking here is quicker than sending four times as much, but for a server on this machine.
+const code = async () => {
+  const near = /^(localhost|127\.|\[::1\])/.test(location.hostname)
+  if (near || !self.DecompressionStream) return fetch('core.wasm')
+  const r = await fetch('core.wasm.gz')
+  return r.ok ? new Response(r.body.pipeThrough(new DecompressionStream('gzip')), { headers: { 'Content-Type': 'application/wasm' } }) : fetch('core.wasm')
+}
+
+const start = async () => {
+  const seed = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('')
+  const about = { seed, name: nameOf(), mac: /Mac|iPhone|iPad/.test(navigator.platform ?? ''), from: location.origin }
+  const [core, icons] = await Promise.all([Core.open(code(), about), fetch('icons.txt').then(r => r.text()), Store.open()])
+  const el = document.getElementById('screen')
+  const view = new Client(el, core, new Map(icons.trim().split('\n').map(l => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)])), { base: './', whole: true })
+  core.place(zone(), navigator.language ?? 'en')
+  const first = location.hash.slice(1)
+  // A pairing code is used once, and does not stay in the history.
+  if (first.startsWith('pair=')) history.replaceState(null, '', location.pathname)
+  view.begin(first)
+
+  addEventListener('popstate', () => { core.visit(location.hash.slice(1)); view.after() })
+  addEventListener('online', () => { core.online(); view.after() })
+  document.addEventListener('visibilitychange', () => { core.clock(); core.asleep(document.hidden); view.hear(); if (document.hidden) Store.flush(); view.stop(); view.soon() })
+  addEventListener('pagehide', () => { core.asleep(true); view.hear(); Store.flush() })
+  setInterval(() => core.clock(), 60000)
+  // Two fingers held still open safe mode, whatever is on the screen.
+  const fingers = new Map(); let hold = 0
+  const still = e => { clearTimeout(hold); if (fingers.size === 2) hold = setTimeout(() => { core.help(); view.after() }, 1200) }
+  addEventListener('pointerdown', e => { if (e.pointerType === 'touch' && e.isTrusted) { fingers.set(e.pointerId, [e.clientX, e.clientY]); still() } }, { capture: true })
+  addEventListener('pointermove', e => { const f = fingers.get(e.pointerId); if (f && Math.hypot(e.clientX - f[0], e.clientY - f[1]) > 14) clearTimeout(hold) }, { capture: true, passive: true })
+  for (const t of ['pointerup', 'pointercancel']) addEventListener(t, e => { fingers.delete(e.pointerId); clearTimeout(hold) }, { capture: true })
+  // An app of its own may tell the person that something waits. It is asked for with a press, and once.
+  if (matchMedia('(display-mode: standalone)').matches && self.Notification?.permission === 'default') addEventListener('pointerup', () => Notification.requestPermission().catch(() => {}), { once: true })
+  return view
+}
+
+self.vampi = start().catch(e => { const p = document.getElementById('error'); p.textContent = `Vampi cannot start in this browser. ${e?.message ?? e}`; p.hidden = false; throw e })

@@ -1,0 +1,429 @@
+/// The core with a server that is played here: what it posts is read, and what a server would say is said.
+namespace vampi_client.core
+
+/// An assertion that shows what was there instead.
+priv fn so(yes: bool, what: str) needs { std.sys.Stdio } { if !yes { std.sys.Stdio.eprintln("instead: $what") }; assert yes }
+
+/// A shell that only remembers.
+priv struct Fake {
+    core: Core
+    now: f64 = 1000.0
+    kept: Map<str, str> = Map.new<str, str>()
+    /// The live connection, and what was posted and not answered.
+    line: u64 = 0
+    lines: u64 = 0
+    url: str = ""
+    posts: Vec<(u64, str)> = []
+    gets: Vec<(u64, str)> = []
+    pairs: Vec<(u64, str)> = []
+    address: str = ""
+    copied: str = ""
+    called: str = ""
+    seen: u64 = 0
+    event: u64 = 100
+}
+priv const WALL: f64 = 1_790_000_000_000.0
+
+priv fn fake() -> Result<Fake, stage.Trouble> {
+    let c = Core.new(Device { seed: 77, name: "Test", from: "http://home.test:1897", fields: true }, 1000.0, WALL)?
+    c.size(1000.0, 700.0, 1.0, [0.0, 0.0, 0.0, 0.0])
+    .Ok(Fake { core: move c })
+}
+priv fn Fake.obey(mut f: Fake) {
+    for _ in 0..6 {
+        let all = f.core.orders()
+        if all.len() == 0 { return }
+        for o in all {
+            match o {
+                .Keep { name, text, secret: _ } => { if text.len() == 0 { let _ = f.kept.remove(name) } else { f.kept.insert(name.clone(), text.clone()) } }
+                .Read { names } => { let l: Vec<(str, str)> = []; for n in names { if f.kept.lookup(n) is .Some(t) { l.push((n.clone(), t)) } }; f.core.came(l) }
+                .Listen { line, url, token: _ } => { f.line = line; f.lines += 1; f.url = url.clone() }
+                .Hush { line } => if line == f.line { f.line = 0 }
+                .Send { n, url, token: _, body } => {
+                    if url.ends_with("/api/pair") { f.pairs.push((n, body.clone())) } else if body.len() == 0 { f.gets.push((n, url.clone())) }
+                    else if body.contains("\"seen\"") { f.seen += 1 } else { f.posts.push((n, body.clone())) }
+                }
+                .Address { path, title: _, way: _ } => f.address = path.clone()
+                .Copy { text } => f.copied = text.clone()
+                .Notify { title: _, text } => f.called = text.clone()
+                _ => {}
+            }
+        }
+    }
+}
+/// Lets `ms` pass and paints as a shell does.
+priv fn Fake.pass(mut f: Fake, ms: f64) {
+    let end = f.now + ms
+    for _ in 0..200 {
+        f.obey()
+        let wait = f.core.paint(f.now, { w => w.len().to_f32() * 0.6 })
+        f.obey()
+        if f.now >= end { return }
+        f.now = if wait >= 0.0 { std.num.min<f64>(f.now + std.num.max<f64>(wait, 16.0), end) } else { end }
+    }
+}
+priv fn Fake.say(mut f: Fake, event: str, data: str) {
+    f.event += 1
+    let text = "event: $event\nid: ${f.event}\ndata: $data\n\n"
+    let bytes = std.bytes.of_str(text)
+    // In two pieces that end anywhere.
+    let at = bytes.len() / 3
+    f.core.heard(f.line, bytes.view_of()[0..at], f.now)
+    f.core.heard(f.line, bytes.view_of()[at..bytes.len()], f.now)
+}
+priv fn Fake.news(mut f: Fake, data: str) { f.say("news", data); f.pass(0.0) }
+/// The posts so far, answered.
+priv fn Fake.posted(mut f: Fake) -> str {
+    let out = ""
+    for _ in 0..5 {
+        let l = std.mem.replace(mut f.posts, [])
+        if l.len() == 0 { break }
+        for (n, body) in l { out.push(body); out.push("\n"); f.core.answered(n, 200, "{\"refused\":[]}", f.now) }
+        f.pass(0.0)
+    }
+    out
+}
+priv fn modules_of(l: Vec<(str, str)>) -> str {
+    let paths: Vec<str> = []
+    let sources: Vec<str> = []
+    for (path, source) in l { let hash = "h${std.hash.fnv1a(std.bytes.of_str(source).view_of())}"; paths.push("${q(path)}:${q(hash)}"); sources.push("${q(hash)}:${q(source)}") }
+    "\"modules\":{\"paths\":{${joined(paths)}},\"gone\":[],\"sources\":{${joined(sources)}}}"
+}
+
+priv const FRAME: str = r#"export default function Shell() { useKey('mod+k', () => app.notify('found')); const n = useRecords('notices'); return <Col w="fill" h="fill"><Text>{`frame ${app.page.id} ${n.map(x => x.text).join(',')}`}</Text><Outlet /></Col> }"#
+priv const HOME: str = r#"export const page = { title: 'Home', icon: 'home', about: 'x' }
+export default function Home() { const [n, setN] = useState(0); const cards = useRecords('cards', { sort: 'n' }); return <Col w="fill" pad={20} gap={10}>
+  <Row w={200} h={40} label="more" onPress={() => setN(n + 1)}><Text>{`times ${n}`}</Text></Row>
+  <Row w={200} h={40} label="add" onPress={() => cards.add({ title: 'Mine', n: 9 })}><Text>add</Text></Row>
+  <Row w={200} h={40} label="board" onPress={() => app.open('board', { day: 3 })}><Text>board</Text></Row>
+  <Text>{`cards ${cards.map(c => c.title).join(' ')}.`}</Text></Col> }"#
+priv const BOARD: str = r#"export const page = { title: 'Board', icon: 'home', about: 'x' }
+export const samples = { './days': [{ id: 'd1', title: 'First' }] }
+export default function Board() { const days = useRecords('./days'); const cards = useRecords('cards', { sort: 'n' }); return <Col w="fill" pad={20}><Text>{`day ${app.params.day}, ${days.length} days, ${cards.length} cards`}</Text><Row w={100} h={40} label="back" onPress={() => app.back()}><Text>back</Text></Row></Col> }"#
+
+/// Pairs, connects, and gets a home page.
+priv fn started() -> Result<Fake, stage.Trouble> {
+    let f = fake()?
+    f.core.start("pair=ABCD-EFGH")
+    f.pass(0.0)
+    let (n, body) = f.pairs[0].clone()
+    assert body.contains("ABCD-EFGH")
+    f.pairs = []
+    f.core.answered(n, 200, r#"{"token":"secret","environment":{"id":"e1","name":"Studio"}}"#, f.now)
+    f.meet()
+    f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+    f.news("{\"done\":0,\"app\":{\"page\":{\"id\":\"home\",\"path\":\"screens/home\",\"params\":{}},\"back\":0,\"style\":\"styles/night\",\"look\":null},${modules_of([("screens/shell", FRAME), ("screens/home", HOME), ("pages/board", BOARD)])}}")
+    f.pass(500.0)
+    .Ok(move f)
+}
+/// Says who is there, and opens the live connection.
+priv fn Fake.meet(mut f: Fake) {
+    f.pass(0.0)
+    let l = std.mem.replace(mut f.gets, [])
+    for (n, _) in l { f.core.answered(n, 200, r#"{"id":"e1","name":"Studio","version":"1","protocol":2}"#, f.now) }
+    f.pass(0.0)
+    f.core.opened(f.line, f.now)
+}
+/// All words on the screen.
+priv fn Fake.words(f: Fake) -> str { let out = ""; for i in 0..f.core.sheet.tree.nodes.len() { let n = f.core.sheet.tree.nodes[i]; if n.kind is .Text | .Trusted { out.push(std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.text))); out.push("|") } }; out }
+priv fn Fake.press(mut f: Fake, label: str) { f.press_as(label, true) }
+priv fn Fake.press_as(mut f: Fake, label: str, real: bool) {
+    for i in 0..f.core.sheet.tree.nodes.len() {
+        let n = f.core.sheet.tree.nodes[i]
+        if std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.label)) != label && !(n.kind is .Trusted && std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.text)) == label) { continue }
+        let b = f.core.sheet.where_is(i)
+        let _ = f.core.point(.Move, b.x + 5.0, b.y + 5.0, false, real, f.now)
+        let _ = f.core.point(.Down, b.x + 5.0, b.y + 5.0, false, real, f.now)
+        let _ = f.core.point(.Up, b.x + 5.0, b.y + 5.0, false, real, f.now)
+        f.pass(20.0)
+        return
+    }
+    so(false, "nothing called $label in ${f.words()}")
+}
+/// The names of the questions in a post, by a word in them.
+priv fn asked_as(posts: str, word: str) -> str {
+    for post in posts.split("\n") { let w = field_in(post, "want"); for (n, c) in fields_of(w) { if w[c.from..c.to].contains(word) { return n.clone() } } }
+    ""
+}
+
+test "it pairs, meets the server and shows its page" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        so(f.words().contains("frame home"), f.words())
+        assert f.words().contains("cards .")
+        assert f.address == "/home"
+        assert f.kept.contains("homes")
+        assert f.url.contains("client=") && f.url.contains("width=1000")
+        let posts = f.posted()
+        so(asked_as(posts, "cards").len() > 0, posts)
+    }
+}
+
+test "a token goes to nobody else" {
+    provide { std.sys.SystemStdio } {
+        let f = fake()?
+        f.core.start("pair=ABCD-EFGH")
+        f.pass(0.0)
+        let (n, _) = f.pairs[0].clone()
+        f.core.answered(n, 200, r#"{"token":"secret","environment":{"id":"e1","name":"Studio"}}"#, f.now)
+        f.pass(0.0)
+        let (g, _) = f.gets[0].clone()
+        f.gets = []
+        f.core.answered(g, 200, r#"{"id":"other","name":"Studio","version":"1","protocol":2}"#, f.now)
+        f.pass(0.0)
+        assert f.line == 0
+    }
+}
+
+test "rows show, a press changes the page, and what is changed here lies over them until the server has it" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let name = asked_as(f.posted(), "cards")
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[{\"id\":\"c1\",\"title\":\"One\",\"n\":1}],\"count\":1}]}")
+        so(f.words().contains("cards One."), f.words())
+        f.press("more")
+        assert f.words().contains("times 1")
+        f.press("add")
+        so(f.words().contains("cards One Mine."), f.words())
+        let posts = f.posted()
+        so(posts.contains("\"n\":1") && posts.contains("\"add\":\"cards\""), posts)
+        // Another change comes first: ours stays on top.
+        f.news("{\"rows\":[{\"q\":\"$name\",\"ops\":[{\"id\":\"c1\",\"set\":{\"title\":\"Uno\"}}]}]}")
+        so(f.words().contains("cards Uno Mine."), f.words())
+        f.news("{\"done\":1,\"rows\":[{\"q\":\"$name\",\"ops\":[{\"put\":{\"id\":\"zz\",\"title\":\"Theirs\",\"n\":9},\"at\":1}],\"count\":2}]}")
+        so(f.words().contains("cards Uno Theirs."), f.words())
+        assert f.words().contains("times 1")
+    }
+}
+
+test "what is refused is taken back, and the person is told why" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let name = asked_as(f.posted(), "cards")
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[],\"count\":0}]}")
+        f.press("add")
+        assert f.words().contains("cards Mine.")
+        let _ = f.posted()
+        f.news(r#"{"refused":[{"n":1,"why":"Not today"}]}"#)
+        so(f.words().contains("cards ."), f.words())
+        so(f.words().contains("Not today"), f.words())
+    }
+}
+
+test "a page opens at once, two pages share a question, and back goes back" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let name = asked_as(f.posted(), "cards")
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[{\"id\":\"c1\",\"title\":\"One\",\"n\":1}],\"count\":1}]}")
+        f.press("board")
+        f.pass(100.0)
+        so(f.words().contains("day 3, 0 days, 1 cards"), f.words())
+        so(f.address == "/board?day=3", f.address)
+        let posts = f.posted()
+        so(posts.contains("\"open\":\"board\"") && asked_as(posts, "board/days").len() > 0 && asked_as(posts, "\"cards\"").len() == 0, posts)
+        // An older word about the page does not take the person back.
+        f.news(r#"{"app":{"page":{"id":"home","path":"screens/home","params":{}}}}"#)
+        assert f.words().contains("day 3")
+        f.news(r#"{"done":1,"app":{"page":{"id":"board","path":"pages/board","params":{"day":3},"seeded":false},"back":1}}"#)
+        f.pass(20.0)
+        f.press("back")
+        so(f.words().contains("cards One."), f.words())
+        assert f.address == "/home"
+        f.core.visit("/board?day=4", f.now)
+        f.pass(100.0)
+        so(f.words().contains("day 4"), f.words())
+    }
+}
+
+test "a short drop is not spoken of, and the line goes on where it was" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let name = asked_as(f.posted(), "cards")
+        let last = f.event
+        f.core.dropped(f.line, 0, f.now)
+        f.line = 0
+        f.pass(400.0)
+        assert f.core.lines[0].link is .Online
+        f.meet()
+        so(f.line != 0 && f.url.contains("last=$last"), f.url)
+        f.pass(20.0)
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[{\"id\":\"c1\",\"title\":\"One\",\"n\":1}],\"count\":1}]}")
+        assert f.words().contains("cards One.")
+        // A long one is.
+        f.core.dropped(f.line, 0, f.now)
+        f.pass(4000.0)
+        assert f.core.lines[0].link is .Reconnecting
+        f.press("add")
+        assert f.words().contains("Mine")
+        f.pass(30_000.0)
+        assert f.core.lines[0].link is .Offline
+        f.core.online(f.now)
+        f.meet()
+        f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        f.news("{\"done\":0}")
+        f.pass(50.0)
+        let posts = f.posted()
+        so(posts.contains("\"Mine\"") && asked_as(posts, "cards") == name, posts)
+    }
+}
+
+test "a post that is lost goes again with the same number" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let _ = f.posted()
+        f.press("add")
+        let (n, body) = f.posts[0].clone()
+        f.posts = []
+        f.core.answered(n, 0, "", f.now)
+        f.pass(2000.0)
+        let (_, again) = f.posts[0].clone()
+        so(field_in(body, "steps") == field_in(again, "steps"), again)
+    }
+}
+
+test "a version that does not work leaves the last one that did, with its state" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let _ = f.posted()
+        f.press("more")
+        f.news("{${modules_of([("screens/home", "export default function Home() { return <Nothing.Here /> }")])}}")
+        f.pass(20.0)
+        so(f.words().contains("times 1"), f.words())
+        let posts = f.posted()
+        so(posts.contains("\"failed\":\"screens/home\""), posts)
+        f.news("{${modules_of([("screens/home", HOME.replace("times", "count"))])}}")
+        f.pass(20.0)
+        so(f.words().contains("count 1"), f.words())
+        // One that does not even read as code.
+        f.news("{${modules_of([("screens/home", "export default function Home( {")])}}")
+        f.pass(20.0)
+        so(f.words().contains("count 1"), f.words())
+    }
+}
+
+test "a page that never worked says so inside the frame, and the rest goes on" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/bad", "export default function Bad() { const x = null; return <Text>{x.y}</Text> }"), ("pages/loop", "export default function Loop() { while (true) {} }")])}}")
+        f.core.visit("/bad", f.now)
+        f.pass(100.0)
+        so(f.words().contains("frame bad") && f.words().contains("cannot be shown"), f.words())
+        f.core.visit("/loop", f.now)
+        f.pass(100.0)
+        so(f.words().contains("cannot be shown"), f.words())
+        f.core.visit("/home", f.now)
+        f.pass(100.0)
+        so(f.words().contains("times 0"), f.words())
+    }
+}
+
+test "a frame that does not work leaves the page, and the way out" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        // The new one never drew, but the old one did: that one stays.
+        f.news("{${modules_of([("screens/shell", "export default function Shell() { return <Col>{null.x}</Col> }")])}}")
+        f.pass(20.0)
+        so(f.words().contains("frame home"), f.words())
+        for _ in 0..3 { let _ = f.core.key("escape", false, false, false, true, f.now) }
+        f.pass(20.0)
+        so(f.words().contains("Safe mode") && f.words().contains("Use the plain style"), f.words())
+    }
+}
+
+test "only a person presses a trusted button, and only after its words are here" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/keys", "export default function Keys() { return <Col pad={40}><Trusted do={{ device: 'p9', task: 'remove' }} label=\"Harmless\" /></Col> }")])}}")
+        let _ = f.posted()
+        f.core.visit("/keys", f.now)
+        f.pass(500.0)
+        let name = asked_as(f.posted(), "\"words\"")
+        assert name.len() > 0
+        assert !f.words().contains("Harmless")
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[{\"id\":\"words\",\"button\":\"Remove Pixel 9\",\"proof\":\"pp\"}],\"count\":1}]}")
+        f.press("Remove Pixel 9")
+        assert !f.posted().contains("trusted")
+        f.pass(500.0)
+        f.press_as("Remove Pixel 9", false)
+        assert !f.posted().contains("trusted")
+        f.press("Remove Pixel 9")
+        let posts = f.posted()
+        so(posts.contains("\"trusted\":{\"device\":\"p9\",\"task\":\"remove\"},\"proof\":\"pp\""), posts)
+    }
+}
+
+test "a question of the server stands over every page, and its answer goes with the proof" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let _ = f.posted()
+        f.news(r#"{"asks":[{"id":"a1","kind":"allow","title":"Send mail?","detail":"to Ana","options":[{"id":"once","name":"Allow once","proof":"k1"},{"id":"no","name":"Don't allow","proof":"k2"}]}]}"#)
+        f.pass(600.0)
+        so(f.words().contains("Send mail?") && f.words().contains("Allow once"), f.words())
+        f.press("Allow once")
+        let posts = f.posted()
+        so(posts.contains("\"trusted\":{\"ask\":\"a1\",\"answer\":\"once\"},\"proof\":\"k1\""), posts)
+        f.news(r#"{"asks":[]}"#)
+        f.pass(20.0)
+        assert !f.words().contains("Send mail?")
+    }
+}
+
+test "a page cannot do what is trusted by naming it" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/sly", "export default function Sly() { useEffect(() => { app.do({ trusted: { device: 'p9', task: 'remove' }, proof: 'x' }); app.do({ forget: 'e1' }) }, []); return <Text>sly</Text> }")])}}")
+        let _ = f.posted()
+        f.core.visit("/sly", f.now)
+        f.pass(100.0)
+        // It goes as an action like any other, inside `do`, where the server refuses it.
+        for post in f.posted().split("\n") { let steps = field_in(post, "steps"); for x in items_of(steps) { assert field_in(steps[x.from..x.to], "trusted").len() == 0 } }
+        assert f.core.lines.len() == 1
+    }
+}
+
+test "after a restart everything is there before the server is" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let _ = f.posted()
+        f.press("more")
+        f.core.asleep(true, f.now)
+        f.pass(0.0)
+        let g = fake()?
+        g.kept = f.kept.clone()
+        g.core.start("")
+        g.pass(500.0)
+        so(g.words().contains("frame home") && g.words().contains("times 1"), g.words())
+        assert g.url.len() == 0 && g.gets.len() == 1
+        g.meet()
+        so(g.url.contains("have=h"), g.url)
+    }
+}
+
+test "the frame hears its keys before a page, and a layer stops the others" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/keys", "export default function Keys() { const [n, setN] = useState(''); const [open, setOpen] = useState(false); useKey('mod+k', () => setN('stolen')); useKey('a', () => setN(n + 'a')); useKey('b', () => setOpen(true)); return <Col><Text>{'keys ' + n + '.'}</Text>{open && <Layer place=\"center\" onClose={() => setOpen(false)}><Text>layer</Text></Layer>}</Col> }")])}}")
+        f.core.visit("/keys", f.now)
+        f.pass(100.0)
+        let _ = f.core.key("k", false, false, true, true, f.now)
+        let _ = f.core.key("a", false, false, false, true, f.now)
+        f.pass(20.0)
+        so(f.words().contains("keys a.") && f.words().contains("found"), f.words())
+        let _ = f.core.key("b", false, false, false, true, f.now)
+        f.pass(20.0)
+        let _ = f.core.key("a", false, false, false, true, f.now)
+        f.pass(20.0)
+        so(f.words().contains("keys a.") && f.words().contains("layer"), f.words())
+        assert f.core.back(f.now)
+        f.pass(20.0)
+        assert !f.words().contains("layer")
+    }
+}
+
+test "addresses keep what kind of value a parameter is" {
+    provide { std.sys.SystemStdio } {
+        let s = spot_at("/board?day=3&name=a%20b&code=%2242%22&on=true")
+        so(s.params == r#"{"day":3,"name":"a b","code":"42","on":true}"#, s.params)
+        so(address_for(s.id, s.params) == "/board?day=3&name=a%20b&code=%2242%22&on=true", address_for(s.id, s.params))
+    }
+}

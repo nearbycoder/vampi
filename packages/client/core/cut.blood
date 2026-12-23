@@ -1,0 +1,93 @@
+/// JSON looked at from outside: where the fields of an object and the items of a list are, without reading what is in
+/// them. The rows of a server go to the pages as they came, so nobody here has to understand them.
+namespace vampi_client.core
+
+/// A piece of a text.
+@derive(Copy)
+struct Cut { from: u64 = 0, to: u64 = 0 }
+
+priv fn blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == ',' || b == ':' }
+
+/// Where the value that begins at `i` ends.
+priv fn past(s: str, i: u64) -> u64 {
+    let at = i
+    let n = s.len()
+    if at >= n { return n }
+    let b = s.byte(at)
+    if b == '"' {
+        at += 1
+        while at < n && s.byte(at) != '"' { at += if s.byte(at) == '\\' { 2 } else { 1 } }
+        return std.num.min<u64>(at + 1, n)
+    }
+    if b == '{' || b == '[' {
+        let deep: u64 = 0
+        while at < n {
+            let c = s.byte(at)
+            if c == '"' { at = past(s, at); continue }
+            if c == '{' || c == '[' { deep += 1 } else if c == '}' || c == ']' { deep -= 1 }
+            at += 1
+            if deep == 0 { return at }
+        }
+        return n
+    }
+    while at < n { let c = s.byte(at); if blank(c) || c == '}' || c == ']' { break }; at += 1 }
+    std.num.max<u64>(at, i + 1)
+}
+
+/// The fields of the object `s`, as their names and where their values are.
+fn fields_of(s: str) -> Vec<(str, Cut)> {
+    let out: Vec<(str, Cut)> = []
+    let n = s.len()
+    let i: u64 = 0
+    while i < n && blank(s.byte(i)) { i += 1 }
+    if i >= n || s.byte(i) != '{' { return out }
+    i += 1
+    loop {
+        while i < n && blank(s.byte(i)) { i += 1 }
+        if i >= n || s.byte(i) != '"' { return out }
+        let end = past(s, i)
+        let name = s[i + 1..std.num.max<u64>(end, i + 2) - 1].clone()
+        i = end
+        while i < n && blank(s.byte(i)) { i += 1 }
+        if i >= n { return out }
+        let to = past(s, i)
+        out.push((name, Cut { from: i, to }))
+        i = to
+    }
+}
+
+/// Where the items of the list `s` are.
+fn items_of(s: str) -> Vec<Cut> {
+    let out: Vec<Cut> = []
+    let n = s.len()
+    let i: u64 = 0
+    while i < n && blank(s.byte(i)) { i += 1 }
+    if i >= n || s.byte(i) != '[' { return out }
+    i += 1
+    loop {
+        while i < n && blank(s.byte(i)) { i += 1 }
+        if i >= n || s.byte(i) == ']' { return out }
+        let to = past(s, i)
+        out.push(Cut { from: i, to })
+        i = to
+    }
+}
+
+/// A word without letters that need a stroke before them, such as a hash or a path, without its quotes.
+fn bare(s: str, c: Cut) -> str { if c.to > c.from + 1 && s.byte(c.from) == '"' { s[c.from + 1..c.to - 1].clone() } else { s[c.from..c.to].clone() } }
+
+/// The value of field `name` of the object `s`, as it is written. `""` when it has none.
+fn field_in(s: str, name: str) -> str {
+    for (n, c) in fields_of(s) { if n == name { return s[c.from..c.to].clone() } }
+    ""
+}
+
+fn parsed(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+fn text_in(v: std.json.Value, name: str) -> str { vampi_client.str_at(v, name) }
+fn int_in(v: std.json.Value, name: str) -> u64 { match v.get_view(name) { .Some(x) => match x.as_f64() { .Some(n) => if n > 0.0 { n.to_u64() } else { 0 }, .None => 0 }, .None => 0 } }
+fn list_in(v: std.json.Value, name: str) -> Vec<std.json.Value> {
+    match vampi_client.at(v, name) { .List { items } => { let out: Vec<std.json.Value> = []; for i in 0..items.len() { out.push(items[i].clone()) }; out }, _ => [] }
+}
+fn q(s: str) -> str { stage.quoted(s) }
+/// Values with commas between them.
+fn joined(l: Vec<str>) -> str { std.text.join(l, ",") }
