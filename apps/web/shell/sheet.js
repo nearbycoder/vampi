@@ -34,26 +34,61 @@ const fade = (g, a, b, from, to) => {
 const SYSTEM = { mono: 'ui-monospace,monospace', serif: 'Georgia,serif', type: 'ui-monospace,monospace', terminal: 'ui-monospace,monospace' }
 export const family = face => { const name = FACES[face]?.split(' ')[0] ?? 'sans-400'; return `"v-${name}",${SYSTEM[name.split('-')[0]] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
 
+// `changed()` when a font has come, and `kept(files)` with the files a start without the server needs.
 class Fonts {
-  constructor(base, changed) { this.base = base; this.changed = changed; this.asked = new Set(); this.there = new Map(); this.waiting = 0 }
+  constructor(base, changed, kept) {
+    this.base = base; this.changed = changed; this.kept = kept; this.faces = new Map(); this.there = new Map()
+    this.waiting = 0; this.got = false; this.lost = new Set(); this.wait = 1000; this.later = 0
+    // A field a person types in asks for its font by itself.
+    document.fonts.addEventListener('loadingerror', e => { for (const [face, l] of this.faces) if (l.some(f => e.fontfaces.includes(f.font))) this.lose(face) })
+  }
   // Adds a face the first time it is drawn. The browser fetches the pieces that the words need.
   use(face) {
-    if (this.asked.has(face)) return
-    this.asked.add(face)
+    if (this.faces.has(face)) return
     const [name, ...more] = (FACES[face] ?? FACES[20]).split(' ')
-    for (const piece of ['', ...more]) document.fonts.add(new FontFace('v-' + name, `url("${this.base}${name}${piece && '-' + piece}.woff2") format("woff2")`, { unicodeRange: PIECES[piece], display: 'block' }))
+    this.faces.set(face, ['', ...more].map(piece => this.add(name, piece)))
+  }
+  add(name, piece) {
+    const file = `${name}${piece && '-' + piece}.woff2`, font = new FontFace('v-' + name, `url("${this.base}${file}") format("woff2")`, { unicodeRange: PIECES[piece], display: 'block' })
+    document.fonts.add(font)
+    return { name, piece, file, font }
   }
   // A canvas does not wait for a font, so whatever it says is asked for by hand.
   want(face, text) {
     // To ask the browser costs more than to write the word, so what is there is remembered.
     const had = this.there.get(face) ?? this.there.set(face, new Set()).get(face)
     if (had.has(text)) return true
+    if (this.lost.has(face)) return false
+    this.use(face)
     const font = `16px "v-${FACES[face]?.split(' ')[0] ?? 'sans-400'}"`
     if (document.fonts.check(font, text)) { if (had.size > 4000) had.clear(); had.add(text); return true }
     this.waiting++
-    document.fonts.load(font, text).catch(() => {}).then(() => { if (--this.waiting === 0) this.changed() })
+    document.fonts.load(font, text).then(() => { this.got = true; this.wait = 1000 }, () => this.lose(face)).then(() => { if (--this.waiting === 0 && this.got) { this.got = false; this.changed(); this.kept?.(this.files()) } })
+    return false
+  }
+  // A font that could not be fetched is never asked for again by the browser. So it is made anew, a little later or when there is
+  // a network again.
+  lose(face) {
+    this.lost.add(face)
+    if (!this.later) { this.later = setTimeout(() => this.again(), this.wait); this.wait = Math.min(this.wait * 2, 8000) }
+  }
+  again() {
+    clearTimeout(this.later); this.later = 0
+    if (!this.lost.size) return
+    for (const face of this.lost) {
+      this.there.delete(face)
+      this.faces.set(face, this.faces.get(face).map(f => f.font.status === 'error' ? (document.fonts.delete(f.font), this.add(f.name, f.piece)) : f))
+    }
+    this.lost.clear(); this.changed()
+  }
+  // What was fetched, and the usual weights of the same families: another page may be the first one next time.
+  files() {
+    const all = new Set()
+    for (const l of this.faces.values()) for (const f of l) if (f.font.status === 'loaded') { all.add(f.file); const of = f.name.split('-')[0]; for (const w of [400, 500, 600, 700]) if (NAMES.has(`${of}-${w}`)) all.add(`${of}-${w}.woff2`) }
+    return [...all]
   }
 }
+const NAMES = new Set(Object.values(FACES).map(l => l.split(' ')[0]))
 
 const BOX = 1, CLIP = 2, END = 3, GROUP = 4, TEXT = 5, IMAGE = 6, ICON = 7, DRAW = 8, SHAPE = 9, POLY = 10, FROST = 11, MOVE = 12, FIELD = 13, STILL = 15
 const LONG = [0, 28, 9, 1, 6, 18, 11, 12, 4, 23, 0, 11, 6, 11, 0, 6]
@@ -410,6 +445,8 @@ export class Core {
       this.learn(n, measure)
     }
   }
+  // Every word is measured again.
+  forget() { this.e.forget_sheet(this.h) }
   learn(n, measure) {
     const words = this.get(n, (p, room) => this.e.read_sheet_out(this.h, p, room)).split('\n').slice(0, -1)
     const wide = Float32Array.from(words, w => { const at = w.indexOf(' '); return measure(+w.slice(0, at), w.slice(at + 1)) })
