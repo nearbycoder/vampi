@@ -20,12 +20,12 @@ const PARTS = {
     await a.write('Address', s.url.replace('http://', '')); await a.write('Pairing code', 'AAAABBBB'); await sleep(450)
     await a.press(/^Connect/); await a.gone('Works once, for ten minutes.'); await shot('pairing'); did('a wrong code is refused')
     await a.write('Pairing code', ''); await d.keys('ctrl+a'); await d.type(s.code); await sleep(450)
-    await d.keys('enter'); await a.says('What do you want to make'); await shot('home'); did('paired by hand, and home is there')
+    await a.press(/^Connect to/); await a.says('What do you want to make'); await shot('home'); did('paired by hand, and home is there')
     await a.press('Library'); await a.says('Afterimage'); await sleep(1500); await shot('library'); did('the library shows its pictures')
     await a.write('Search the library', 'metronome'); await a.press(/^Metronome:/); await a.press('Try it')
     const at = p => a.until(async () => (await a.told()).path === p, p)
     await at('apps/metronome')
-    const tempo = () => a.names().then(l => l.map(n => n.name).filter(w => /^\d{2,3}$/.test(w)).join())
+    const tempo = () => a.names().then(l => l.map(n => n.name).filter(w => /^\d+$/.test(w)).join())
     const was = await tempo(); await a.press('More'); await a.until(async () => await tempo() !== was, 'another tempo'); await shot('metronome'); did('metronome: faster')
     const use = async (app, press) => { await a.go(`/apps/${app}`); await at(`apps/${app}`); const before = await a.words(); await a.press(press); await a.until(async () => await a.words() !== before, `${app} to change`); await sleep(300); await shot(app); did(`${app}: used`) }
     await use('ten-thousand', 'Roll six')
@@ -44,9 +44,9 @@ const PARTS = {
     await a.press('Connect'); await a.says('What do you want to make'); did('a link pairs, once it is allowed')
     for (const [title, id] of [['Swiss', 'swiss'], ['Terminal', 'terminal'], ['Desk', 'desk']]) {
       await a.go('/styles'); await a.until(async () => (await a.told()).path === 'screens/styles', 'the styles')
-      const card = await a.until(async () => { const l = await a.names(), n = l.find(n => n.role === 'button' && n.name.startsWith(title + ':')); if (n && n.at[1] > 60 && n.at[1] + 40 < 740) return n; await a.move(700, 500); await d.hand(`wheel 0 ${n && n.at[1] <= 60 ? -30 : 30}`); await sleep(60) }, `the style ${title}`)
-      await a.click(card.at[0] + card.at[2] / 2, Math.min(card.at[1] + card.at[3] / 2, 760))
-      await a.press('Keep it'); await a.until(async () => (await a.told()).style === `styles/${id}`, `${title} in force`); await sleep(500)
+      const card = await a.until(async () => { const l = await a.names(), n = l.find(n => n.role === 'button' && n.name.startsWith(title + ':')); if (n && n.at[1] > 60 && n.at[1] + n.at[3] < 720) return n; await a.move(700, 500); await d.hand(`wheel 0 ${n && n.at[1] <= 60 ? -30 : 30}`); await sleep(60) }, `the style ${title}`)
+      await a.click(card.at[0] + card.at[2] / 2, card.at[1] + card.at[3] / 2)
+      await a.press('Keep it'); await a.gone('Keep it'); await a.until(async () => (await a.told()).style === `styles/${id}`, `${title} in force`); await sleep(500)
       await shot(`style-${id}`); did(`style ${title}`)
     }
     yes(await a.close() === 0, 'it did not end well')

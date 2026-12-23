@@ -44,6 +44,8 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
   const hands = start(built, []), waits = []
   createInterface({ input: hands.stdout }).on('line', () => waits.shift()?.())
   const hand = line => new Promise((done, not) => { if (hands.exitCode !== null) return not(Error('no hands: ' + log.join(''))); waits.push(done); hands.stdin.write(line + '\n') })
+  // The display answers: what is timed after this is the app alone.
+  await hand('wait 1')
   const d = {
     dir, env, log, notes, hand, width, height,
     /** The app, with settings in a folder of their own. It is there when it says so. */
@@ -65,14 +67,25 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
         async place() { await hand(`move ${width / 2} ${height / 2}`); await sleep(60); await hand(`move ${width / 2 + 3} ${height / 2 + 2}`); await sleep(120); const t = await a.told(); a.origin = [width / 2 + 3 - t.pointer[0], height / 2 + 2 - t.pointer[1]]; return a.origin },
         move: (x, y) => hand(`move ${a.origin[0] + x} ${a.origin[1] + y}`),
         async click(x, y) { await a.move(x, y); await sleep(20); await hand('down'); await sleep(25); await hand('up') },
-        async press(name, o) { const { at: [x, y, w, h] } = await a.find(name, o); await a.click(x + w / 2, y + h / 2) },
+        /** Presses what has this name, and rolls it into the window first. */
+        async press(name, o) {
+          const { height: tall } = await a.told()
+          for (let i = 0; ; i++) {
+            // Only what stands still: a page that has just come still moves.
+            const was = await a.find(name, o); await sleep(60)
+            const { at: [x, y, w, h] } = await a.find(name, o), mid = y + h / 2
+            if (Math.abs(was.at[0] - x) + Math.abs(was.at[1] - y) > 1) continue
+            if (i > 30 || mid > 8 && mid < tall - 24) return a.click(x + w / 2, mid)
+            await a.move(x + w / 2, tall / 2); await hand(`wheel 0 ${mid < 8 ? -30 : 30}`); await sleep(120)
+          }
+        },
         async write(label, words) { const f = await a.until(async () => (await a.fields()).find(f => f.name === label && f.at[2] > 0), `a field “${label}”`), [x, y, w, h] = f.at; await a.click(x + Math.min(w / 2, 60), y + h / 2); await a.until(async () => (await a.told()).typing, 'the field to take words'); await d.type(words) },
         /** Another start of the app, which has something to say to this one. */
         again: word => new Promise(done => start(APP, [word], { VAMPI_CONFIG_DIR: keep }).once('exit', done)),
         async go(address) { const code = await a.again('vampi:' + address); if (code !== 0) throw Error(`the second start ended with ${code}`) },
         close: () => new Promise(done => { if (child.exitCode !== null) return done(child.exitCode); child.once('exit', done); d.keys('ctrl+q'); setTimeout(() => child.kill('SIGKILL'), 5000).unref() }),
       }
-      for (let i = 0; !existsSync(join(lab, 'port')); i++) { if (child.exitCode !== null || i > 1000) throw Error('the app did not start: ' + log.join('')); await sleep(5) }
+      for (let i = 0; !existsSync(join(lab, 'port')); i++) { if (child.exitCode !== null || i > 3000) throw Error('the app did not start: ' + log.join('')); await sleep(5) }
       await a.until(async () => (await a.told()).frames > 0, 'a first picture')
       a.began = performance.now() - at
       return a

@@ -29,8 +29,6 @@ pub struct Shell {
     slid: Vec<(f64, f32, f32)> = []
     rolled: bool = false
     cursor: u32 = 0
-    /// A taken key does not write what it stands for.
-    mute: bool = false
 
     // Drawing.
     /// When the core wants to paint again. Below 0 it does not.
@@ -244,23 +242,22 @@ priv const NOTCH: f32 = 2.0
 
 /// A key with a name, or one with Control or Command held.
 priv fn Shell.key(mut s: Shell, key: ui.KeyIn, bits: u32, now: f64) -> bool {
-    s.mute = false
     if key is .F { n } { if n == 1 { s.core.help(); return true }; return false }
     let name = vampi_client.sheet.key_name(key)
-    // In a field it is a letter like any other.
-    if name.len() == 0 || (key is .Space && s.core.sheet.typing != 0) { return false }
+    if name.len() == 0 { return false }
     let m = ui.engine.mac_mods(bits)
+    // It comes as a key only, and in a field it is a letter like any other.
+    if key is .Space && s.core.sheet.edit.key != 0 && !m.cmd && !m.ctrl { return s.letter(' ', bits, now) }
     // Words go by Option on a Mac and by Control elsewhere, where the toolkit gives Control as Command.
     let mac = std.os.target() is .MacOs
+    // As browsers have it.
+    if (if mac { m.cmd && !m.shift && key is .Char { ch: 91 } } else { m.opt && !m.cmd && key is .Left }) { s.core.back(now); return true }
     let steps = key is .Left | .Right | .Backspace | .Delete | .Home | .End
-    let taken = s.core.key(name, m.shift, m.opt || (m.cmd && steps && !mac), m.cmd && (mac || !steps), true, now)
-    if key is .Space { s.mute = taken }
-    taken
+    s.core.key(name, m.shift, m.opt || (m.cmd && steps && !mac), m.cmd && (mac || !steps), true, now)
 }
 /// A letter: for the page if it wants that key, else for the field.
 priv fn Shell.letter(mut s: Shell, c: u32, bits: u32, now: f64) -> bool {
-    if c == ' ' { if s.mute { s.mute = false; return false } }
-    else if c < 128 && s.core.sheet.typing == 0 {
+    if c != ' ' && c < 128 && s.core.sheet.edit.key == 0 {
         let m = ui.engine.mac_mods(bits)
         if s.core.key(vampi_client.sheet.key_name(.Char { ch: c }), m.shift, m.opt, false, true, now) { return true }
     }
