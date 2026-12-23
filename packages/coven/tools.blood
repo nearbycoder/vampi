@@ -113,6 +113,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
         "edit" => {
             let (m, source) = module_at(path)?
             let next = edited(source, veins.at(a, "edits"))?
+            note_code_from(run, path, "")?
             saved(run, path, next, m.hash)?
         }
         "write" => {
@@ -121,6 +122,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
             if from.len() > 0 { source = module_at(from)?.1 }
             if source.trim().len() == 0 { fail Refused { why: "give the `source`, or `from` to start from another module" } }
             if has(a, "edits") { source = edited(source, veins.at(a, "edits"))? }
+            note_code_from(run, path, from)?
             let said = saved(run, path, source, "")?
             if from.starts_with("apps/") && path.starts_with("pages/") { said.push(" It started as $from, which has its own examples; its records are of kinds `${split_path(path).1}/…`.") }
             if veins.truthy(veins.at(a, "open")) && run.who.device != "vampi" { go(run.who, id_of_path(path), .Null, false)?; said.push(" It is open on their screen.") }
@@ -154,6 +156,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
             if id.len() == 0 { fail Refused { why: "name the record with `id`" } }
             if !crypt.has(kind, id)? { fail Refused { why: "there is no $kind/$id" } }
             remove(kind, id, author(run)?)?
+            label(kind, seen_in(run.chat)?)?
             "Deleted $kind/$id. `undo` brings it back."
         }
         "history" => {
@@ -209,6 +212,12 @@ priv fn near(source: str, old: str) -> str {
         for s in source.lines() { n += 1; if s.contains(want) { return ". Line $n is close: $s" } }
     }
     ""
+}
+
+/// What an agent writes into a module may repeat what it has read, and what `other`, the module it began with, holds.
+priv fn note_code_from(run: Run, path: str, other: str) needs { crypt.Crypt } fails { crypt.Broken } {
+    let from = joined(seen_in(run.chat)?, if other.len() > 0 { labels_at(other)? } else { [] })
+    if from.len() > 0 { label(path, from)?; label("modules", from)? }
 }
 
 /// Saves a module for an agent, and says how it went. `had` is the source it was made from, if it was an edit.
@@ -287,7 +296,7 @@ priv fn read_records(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Sh
     if !is_readable(kind) { fail Refused { why: "`$kind` is not for agents. Pages, styles and parts are read with `read`" } }
     let q = if has(a, "limit") { a.clone() } else { crypt.set_field(a, "limit", num(50)) }
     let (rows, count) = answer_once(run.who, q)?
-    note_seen(run.chat, if rows.len() > 0 { labels_among(kind, rows)? } else { [] })?
+    note_seen(run.chat, if is_made(kind) { labels_read(query_of(q)?)? } else if rows.len() > 0 { labels_among(kind, rows)? } else { [] })?
     let out = "$count in `$kind`${if rows.len() < count { "; ${rows.len()} of them" } else { "" }}"
     for r in rows { out.push("\n${for_agents(r).encode()}") }
     out

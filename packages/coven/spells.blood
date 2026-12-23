@@ -17,6 +17,8 @@ priv const RUNS_OF_CHAT: u64 = 50
 priv const RUNS_OF_TIDE: u64 = 20
 /// How many runs of one feed may wait at a time. A cron has one.
 priv const WAITING_RUNS: u64 = 5
+/// How long a call waits for a service whose connection fails and is tried again, as after a start without a network.
+priv const PARKED_MS: i64 = 180_000
 /// Services that open any address on the web. What goes there may go anywhere.
 priv const TO_THE_WEB: [str; 5] = ["playwright", "chrome-devtools", "firecrawl", "tavily", "exa"]
 
@@ -32,43 +34,6 @@ pub enum Step {
     Wake { run: str }
     Stop { run: str, why: str }
 }
-
-// --- Where data came from ---
-
-/// `a` with what is only in `b`.
-priv fn joined(a: Vec<str>, b: Vec<str>) -> Vec<str> {
-    let out = a.clone()
-    for x in b { if !out.contains(x) { out.push(x.clone()) } }
-    out
-}
-
-/// The services that the data of a record came from.
-priv fn labels_of(body: std.json.Value) -> Vec<str> { words_in(veins.at(body, "_from")) }
-
-/// The same of everything that was ever in a kind or a module, which `at` names.
-priv fn labels_at(at: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } { words_in(std.json.Value.parse(crypt.meta("from:$at")? ?? "[]") ?? .Null) }
-
-priv fn label(at: str, from: Vec<str>) needs { crypt.Crypt } fails { crypt.Broken } {
-    let had = labels_at(at)?
-    let all = joined(had, from)
-    if all.len() > had.len() { crypt.set_meta("from:$at", texts(all).encode())? }
-}
-
-/// `fields` as they are stored in `kind/id`: with where they came from, which nobody else can write.
-priv fn labelled(kind: str, id: str, fields: std.json.Value, from: Vec<str>) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
-    let bare = if has(fields, "_from") { crypt.merge(fields, one("_from", .Null)) } else { fields.clone() }
-    if from.len() == 0 { return bare }
-    label(kind, from)?
-    crypt.set_field(bare, "_from", texts(joined(if id.len() > 0 { labels_of(crypt.get(kind, id)? ?? empty()) } else { [] }, from)))
-}
-
-/// The services whose data the agent of `chat` has read.
-priv fn seen_in(chat: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } { labels_at("chat:$chat")? }
-
-priv fn note_seen(chat: str, from: Vec<str>) needs { crypt.Crypt } fails { crypt.Broken } { if chat.len() > 0 && from.len() > 0 { label("chat:$chat", from)? } }
-
-/// Where the items of a feed come from.
-priv fn source_label(source: std.json.Value) -> str { if has(source, "bond") { veins.str_at(source, "bond") } else if has(source, "github") { "github" } else { spell.WEB.clone() } }
 
 // --- What a program may call ---
 
@@ -160,9 +125,25 @@ priv fn allow_flow(g: spell.Grant) needs { crypt.Crypt, std.sys.Clock } fails { 
     let .Some(b) = crypt.get("bonds", g.service)? else { return }
     let _ = try { set_mode(b, g.tool, "auto")? } catch { Refused { .. } => {}, _ => ? }
     if g.from.len() == 0 { return }
-    let flows = veins.at(bond_notes(g.service)?, "flows")
-    note_bond(g.service, one("flows", crypt.set_field(flows, g.tool, texts(joined(words_in(veins.at(flows, g.tool)), g.from)))))?
+    let notes = bond_notes(g.service)?
+    let flows = veins.at(notes, "flows")
+    let about = std.json.object()
+    for f in g.from { if !has(veins.at(notes, "flowed"), f) { about.push(f, one("since", text(local(crypt.now_ms())?))) } }
+    let o = std.json.object()
+    o.push("flows", crypt.set_field(flows, g.tool, texts(joined(words_in(veins.at(flows, g.tool)), g.from))))
+    o.push("flowed", crypt.merge(veins.at(notes, "flowed"), about.finish()))
+    note_bond(g.service, o.finish())?
     touched("flows")
+}
+
+/// Counts that `c` took data of other services along because the person had allowed that for good.
+priv fn count_flow(c: spell.Call) needs { crypt.Crypt } fails { crypt.Broken } {
+    if c.allowed.len() > 0 && c.allowed != "always" { return }
+    let known = veins.at(bond_notes(c.service)?, "flowed")
+    let o = std.json.object()
+    for f in c.from { if has(known, f) { o.push(f, crypt.set_field(veins.at(known, f), "uses", num(int_at(veins.at(known, f), "uses") + 1))) } }
+    let o = o.finish()
+    if o.len() > 0 { note_bond(c.service, one("flowed", crypt.merge(known, o)))?; touched("flows") }
 }
 
 /// What may pass from one service to another without a question, one row for each pair.
@@ -171,8 +152,11 @@ priv fn flows() -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broke
     for b in crypt.all("bonds")? {
         let to = veins.str_at(b, "id")
         let all: Vec<str> = []
-        if veins.at(bond_notes(to)?, "flows") is .Object { values, .. } { for i in 0..values.len() { all = joined(all, words_in(values.get(i))) } }
+        let notes = bond_notes(to)?
+        if veins.at(notes, "flows") is .Object { values, .. } { for i in 0..values.len() { all = joined(all, words_in(values.get(i))) } }
         for from in all {
+            let about = veins.at(veins.at(notes, "flowed"), from)
+            let since = veins.str_at(about, "since")
             let o = std.json.object()
             o.push("id", text("$from.$to"))
             o.push("from", text(from))
@@ -180,6 +164,8 @@ priv fn flows() -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broke
             o.push("to", text(to))
             o.push("to_title", veins.at(b, "title"))
             o.push("mode", text("auto"))
+            o.push("since", text(since[0..since.find(",") ?? since.len()].clone()))
+            o.push("uses", num(int_at(about, "uses")))
             out.push(o.finish())
         }
     }
@@ -194,8 +180,48 @@ priv fn close_flow(id: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.B
         let o = std.json.object()
         for i in 0..keys.len() { let left = [w.clone() for w in words_in(values.get(i)) if w != from]; o.push(keys.get(i), if left.len() > 0 { texts(left) } else { .Null }) }
         note_bond(to, one("flows", crypt.merge(kept, o.finish())))?
+        forget_flows(to)?
         touched("flows")
     }
+}
+
+/// Lets go of what was noted about flows to `to` that no tool has any more.
+priv fn forget_flows(to: str) needs { crypt.Crypt } fails { crypt.Broken } {
+    let notes = bond_notes(to)?
+    let all: Vec<str> = []
+    if veins.at(notes, "flows") is .Object { values, .. } { for i in 0..values.len() { all = joined(all, words_in(values.get(i))) } }
+    let o = std.json.object()
+    for f in veins.keys(veins.at(notes, "flowed")) { if all.contains(f) { o.push(f, veins.at(veins.at(notes, "flowed"), f)) } }
+    crypt.set_meta("bond:$to", crypt.set_field(notes, "flowed", o.finish()).encode())?
+}
+
+// --- What always asks ---
+
+/// The kind `rules`: what no setting, agent or page can do without a real press of the person, or their answer. Each of these is held to
+/// in trusted.blood, bond_acts.blood or `packages/spell`, and none can be turned off.
+priv fn rules() -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for r in [
+        ("agents", "Installing, updating or signing in an agent", "Each time", "spark"),
+        ("services", "Adding a service, its keys and its sign-in", "Each time", "link"),
+        ("tools", "Letting a tool be used without asking", "Once for each tool, or for all that read or change", "unlock"),
+        ("web", "Sending what a service said to the open web", "Each time", "globe"),
+        ("automations", "A new or changed automation that uses a service or an agent", "Before it runs for the first time", "clock"),
+        ("unsure", "Doing again what may have happened before a restart", "Each time", "history"),
+        ("devices", "Pairing or removing a device", "Each time", "phone"),
+        ("live", "Letting changes go live without a draft", "Once for pages, screens and styles each", "eye"),
+        ("pages", "Deleting a page", "Each time", "trash"),
+    ] {
+        let o = std.json.object()
+        o.push("id", text(r.0))
+        o.push("title", text(r.1))
+        o.push("about", text(r.2))
+        o.push("icon", text(r.3))
+        o.push("fixed", flag(true))
+        o.push("on", flag(true))
+        out.push(o.finish())
+    }
+    out
 }
 
 // --- Runs ---
@@ -280,7 +306,7 @@ priv fn forget_runs(under: str, most: u64) needs { crypt.Crypt } fails { crypt.B
 /// Does one thing with a run.
 pub fn cast(step: Step, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
     if step is .Begin { automation, code, input, from } {
-        let _ = launch(runs_under(automation), code, one("automation", text(automation)), spell.Program { code: code.clone(), input: input.clone(), from: from.clone() }, mut fx)?
+        let _ = launch(runs_under(automation), code, one("automation", text(automation)), spell.Program { code: code.clone(), input: input.clone(), from: from.clone(), seen: labels_of(crypt.get(split_path(automation).0, split_path(automation).1)? ?? empty()) }, mut fx)?
         return
     }
     let id = match step { .Answered { run, .. } | .Decided { run, .. } | .Wake { run } | .Stop { run, .. } => run.clone(), .Begin { .. } => "" }
@@ -364,7 +390,12 @@ priv fn advance(id: str, move done: spell.Done, waits: Vec<spell.News>, mut fx: 
     if held is .Some(program) { keep_run(id, run, t, program.clone(), b)? }
     for c in t.cancel { cancel_spell_call(id, c, mut fx)? }
     if t.done { end_spell(id, s, state_word(run.state()), run.told(b), run.output_from(), mut fx)?; return .None }
-    for x in t.send { if x.service != "vampi" { send_spell_call(id, x, mut fx)? } }
+    for x in t.send {
+        if x.service == "vampi" { continue }
+        for c in run.calls() { if c.id == x.call { count_flow(c)? } }
+        send_spell_call(id, x, mut fx)?
+    }
+    note_runs_from(run)?
     let news = waits.clone()
     for x in t.send { if x.service == "vampi" && own_news(id, s, run, x, 0, mut fx)? is .Some(n) { news.push(n) } }
     if news.len() == 0 {
@@ -373,6 +404,14 @@ priv fn advance(id: str, move done: spell.Done, waits: Vec<spell.News>, mut fx: 
         return .None
     }
     .Some(spell.Job { run: .Some(run), news, book: b })
+}
+
+/// What screens show of a run holds what its services said.
+priv fn note_runs_from(run: spell.Run) needs { crypt.Crypt } fails { crypt.Broken } {
+    let all: Vec<str> = []
+    for c in run.calls() { all = joined(joined(all, [c.service.clone()]), c.from) }
+    let all = [f.clone() for f in all if f != "vampi"]
+    if all.len() > 0 { label("runs", all)? }
 }
 
 /// Vampi's own answer to a call of a run, or nothing when a trial has to come first. `tries` are those it waited for already.
@@ -425,6 +464,8 @@ priv fn end_spell(id: str, s: std.json.Value, state: str, told: str, from: Vec<s
     if automation.len() > 0 {
         let (kind, name) = split_path(automation)
         let trouble = if state == "failed" { veins.str_at(veins.at(now, "record"), "error") } else { "" }
+        // What went wrong may be in the words of a service.
+        if trouble.len() > 0 { label("automations", labels_at("runs")?)? }
         if crypt.has(kind, name)? { set_tide(kind, name, one("then_why", if trouble.len() > 0 { text(clip(trouble, 400)) } else { .Null }))? }
         return
     }
@@ -452,7 +493,7 @@ priv fn send_spell_call(id: str, x: spell.Send, mut fx: Vec<Effect>) needs { cry
     o.push("tool", text(x.tool))
     o.push("args", x.args)
     o.push("reads", flag(reads))
-    if is_coming(b) { o.push("state", text("parked")) }
+    if is_coming(b) { o.push("state", text("parked")); o.push("since", num(crypt.now_ms())) }
     note_call(call, o.finish())?
     if !is_coming(b) { send_call(call, mut fx)? }
 }
@@ -464,7 +505,7 @@ priv fn send_parked(mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fa
         let call = veins.at(calls()?, id)
         if veins.str_at(call, "state") != "parked" { continue }
         let b = crypt.get("bonds", veins.str_at(call, "bond"))? ?? empty()
-        if is_coming(b) { continue }
+        if is_coming(b) || (is_trying(b) && crypt.now_ms() < int_at(call, "since") + PARKED_MS) { continue }
         let why = if b.len() == 0 { "it is not connected any more" } else { not_ready(b) }
         if why.len() == 0 {
             why = "this tool is not there any more"
@@ -493,7 +534,7 @@ priv fn own_answer(run: Run, x: spell.Send, from: Vec<str>, mut fx: Vec<Effect>)
         match x.tool {
             "records" => rows_for(run, x.args)?,
             "put_records" => spell.Answer { words: put_records(run, given_list(veins.at(x.args, "records")), from)? },
-            "ask" => { ask_alone(run.chat, run.chat, veins.str_at(x.args, "words"), veins.at(x.args, "page"), mut fx)?; spell.Answer { words: "Started." } }
+            "ask" => { ask_alone(run.chat, run.chat, veins.str_at(x.args, "words"), veins.at(x.args, "page"), mut fx, from)?; spell.Answer { words: "Started." } }
             "read" => {
                 let said = call(run, x.tool, x.args)?
                 let all: Vec<str> = []
@@ -528,7 +569,7 @@ priv fn rows_for(run: Run, a: std.json.Value) -> spell.Answer needs { crypt.Cryp
     let (rows, _) = answer_once(run.who, q)?
     // Which rows match says something about all of them.
     let picks = ["where", "find", "sort"].any({ f => veins.at(a, f).len() > 0 })
-    let from = if picks || rows.len() == 0 { labels_at(kind)? } else { labels_among(kind, rows)? }
+    let from = if picks || rows.len() == 0 || is_made(kind) { labels_read(query_of(q)?)? } else { labels_among(kind, rows)? }
     spell.Answer { data: list_of([for_agents(r) for r in rows]), from }
 }
 
@@ -607,6 +648,13 @@ priv fn decide(at: str, option: str, mut fx: Vec<Effect>) needs { crypt.Crypt } 
 }
 
 // --- When something around it ends ---
+
+/// A person ends one run.
+priv fn stop_run(id: str, mut fx: Vec<Effect>) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
+    let s = crypt.get("spells", id)? ?? fail Refused { why: "that program is not here any more" }
+    if is_over(s) { fail Refused { why: "it is over already" } }
+    fx.push(.Cast { step: .Stop { run: id.clone(), why: "The person stopped it." } })
+}
 
 priv fn stop_runs(under: str, why: str, mut fx: Vec<Effect>) needs { crypt.Crypt } fails { crypt.Broken } {
     for s in crypt.under("spells", under, RUNS_OF_CHAT)? { if !is_over(s) { fx.push(.Cast { step: .Stop { run: veins.str_at(s, "id"), why: why.clone() } }) } }

@@ -168,13 +168,25 @@ priv fn Room.drop(mut r: Room, i: u64, q: str) {
     for name in gone { r.leave_view(name) }
 }
 
+/// The queries of a client, or those of them that `some` names.
+priv fn Room.queries(r: Room, i: u64, some: Option<Vec<str>>) -> Vec<crypt.Query> {
+    let out: Vec<crypt.Query> = []
+    for w in r.seats[i].wants { if some is .Some(names) && !names.contains(w.q) { continue }; if r.places.lookup(w.view) is .Some(at) { out.push(r.views[at].query.clone()) } }
+    out
+}
+
 /// Takes in what a client posted, as docs/WIRE.md has it, and gives the answer. Host work lands in `fx`. `.None` when it
 /// asks for something that needs a live connection and has none.
 pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect>) -> Option<std.json.Value> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
     let at = r.find(who)
     if at is .None && ["want", "need", "load", "lack"].any({ f => veins.at(body, f).len() > 0 }) { return .None }
     if has(body, "size") { resize(who, veins.at(veins.at(body, "size"), "width").as_f64() ?? 0.0, veins.at(veins.at(body, "size"), "height").as_f64() ?? 0.0)? }
+    // What a page read stays with it when it stops asking.
+    let left: Vec<crypt.Query> = []
     if at is .Some(i) {
+        let names = words_in(veins.at(body, "drop"))
+        for q in veins.keys(veins.at(body, "want")) { names.push(q.clone()) }
+        if names.len() > 0 { left = r.queries(i, .Some(names)) }
         if has(body, "seen") { see(mut r.seats[i], int_at(body, "seen"), crypt.now_ms()) }
         for q in words_in(veins.at(body, "drop")) { r.drop(i, q) }
         let need = veins.at(body, "need")
@@ -195,16 +207,19 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
         for path in words_in(veins.at(body, "load")) { if r.seats[i].loads.len() < 200 && !r.seats[i].loads.contains(path) { r.seats[i].loads.push(path.clone()); r.seats[i].code_at = -1 } }
         for h in words_in(veins.at(body, "lack")) { r.seats[i].lack.push(h.clone()) }
     }
+    let steps = listed(veins.at(body, "steps"))
+    let read = Read {}
+    if steps.len() > 0 || left.len() > 0 { read = read_by(who, if at is .Some(i) { r.queries(i, .None) } else { [] }, left)? }
     let refused: Vec<std.json.Value> = []
     let done = if at is .Some(i) { r.seats[i].done } else { int_at(seat(who)?, "n") }
     let before = done
-    for s in listed(veins.at(body, "steps")) {
+    for s in steps {
         let n = int_at(s, "n")
         // One that was sent again has been done.
         if n <= done { continue }
         done = n
         let trouble = try {
-            if has(s, "trusted") { agree(who, veins.at(s, "trusted"), veins.str_at(s, "proof"), veins.at(s, "given"), mut fx)? } else { act(who, veins.at(s, "do"), mut fx)? }
+            if has(s, "trusted") { agree(who, veins.at(s, "trusted"), veins.str_at(s, "proof"), veins.at(s, "given"), mut fx)? } else { act(who, veins.at(s, "do"), mut fx, mut read)? }
             ""
         } catch { Refused { why } => why, _ => ? }
         if trouble.len() == 0 { continue }
@@ -225,7 +240,8 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
 /// Does `actions` as the person at `who` would, for a host that has something of its own to do there.
 pub fn Room.perform(mut r: Room, who: Who, actions: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     if r.find(who) is .Some(i) { r.seats[i].app_stale = true }
-    act(who, actions, mut fx)?
+    let read = read_by(who, if r.find(who) is .Some(i) { r.queries(i, .None) } else { [] }, [])?
+    act(who, actions, mut fx, mut read)?
 }
 
 /// Tells a client something for a moment.

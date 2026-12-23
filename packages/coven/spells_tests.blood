@@ -259,8 +259,177 @@ test "what may pass for good is shown, and a person can take it back" {
         assert sent(says(sent(again).0, ANSWER)?).1.contains("One") && question()?.is_null()
         let fx: Vec<Effect> = []
         tap(r#"[{"del":"flows","id":"linear.notion"}]"#, mut fx)?
-        assert asked(r#"{"kind":"flows"}"#)? == "0: "
+        assert !asked(r#"{"kind":"flows"}"#)?.contains("linear")
         let (_, third) = program(3, "$code // 3")?
         assert sent(says(sent(third).0, ANSWER)?).0 == "" && !question()?.is_null()
+    }
+}
+
+test "a restart repeats what an automation was reading, once the service is back" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        keep_row("crons", "n", r#"{"title":"Nightly","when":"every 5m","code":"const all = (await linear.list_issues({ team: 'ENG' })).issues; await vampi.put_records([{ kind: 'notes', id: 'count', fields: { title: String(all.length) } }])"}"#)?
+        let _ = picks("once")?
+        let early: Vec<Effect> = []
+        let _ = tick(utc(), mut early)?
+        std.sys.Clock.Test.advance(std.time.millis(301_000))
+        let first: Vec<Effect> = []
+        let _ = tick(utc(), mut first)?
+        assert sent(cast_all(first)?).1 == r#"{"team":"ENG"}"#
+        // It stops before Linear answers.
+        open()?
+        let woken: Vec<Effect> = []
+        let _ = tick(utc(), mut woken)?
+        assert sent(cast_all(woken)?).0 == "" && question()?.is_null()
+        // The first try to connect fails, which happens when the network is not there yet.
+        let fx: Vec<Effect> = []
+        on_reply(.Failed { id: "linear", why: "no route" }, mut fx)?
+        let _ = tick(utc(), mut fx)?
+        assert sent(cast_all(fx)?).0 == "" && crypt.get("notes", "count")? is .None
+        let back: Vec<Effect> = []
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut back)?
+        assert sent(back).1 == r#"{"team":"ENG"}"#
+        let _ = says(sent(back).0, ANSWER)?
+        assert veins.str_at(crypt.get("notes", "count")? ?? empty(), "title") == "2"
+        assert runs_now(r#"{"automation":"crons/n"}"#)?.contains("\"status\":\"done\"")
+    }
+}
+
+/// A client with a live connection: what page code in it can do.
+priv fn screen_does(mut r: Room, who: Who, body: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let answer = r.post(who, json(body), mut fx)?
+    assert answer is .Some(v) && veins.at(v, "refused").len() == 0
+    let _ = r.settle()?
+    while r.next()? is .Some(_) {}
+}
+
+/// Runs a program of the agent of `r2`, which has read nothing itself, that sends the title of record `x` of `kind` to Notion. Gives the names of
+/// the services that the person is asked about, `sent` when nobody was asked.
+priv fn sends_on(kind: str, answer: str = "no") -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    let fx: Vec<Effect> = []
+    let code = "const all = await vampi.records('$kind'); return await notion.create_page({ title: String(all.find(n => n.id === 'x').title) })"
+    let _ = mcp(Run { chat: "r2", agent: "claude", who: me() }, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":${one("code", text(code)).encode()}}}", mut fx)?
+    let out = cast_all(fx)?
+    if sent(out).0 != "" { let _ = says(sent(out).0, "{}")?; return "sent" }
+    let from = veins.at(question()?, "from").encode()
+    let go = picks(answer)?
+    if sent(go).0 != "" { let _ = says(sent(go).0, "{}")? }
+    from
+}
+
+test "a hostile page cannot wash off where data came from by copying it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        assert press_bond(r#"[{"connection":"notion","task":"mode","tool":"create_page","mode":"auto"}]"#)?.0 == ""
+        let _ = crypt.patch("chats", "r2", json(r#"{"title":"Other","agent":"claude","status":"running"}"#), by("vampi"))?
+        crypt.pour("issues", "i1", .Some(labelled("issues", "i1", json(r#"{"title":"Secret"}"#), ["linear"])?))?
+        crypt.pour("notes", "x", .Some(json(r#"{"title":"Mine"}"#)))?
+        crypt.pour("pages", "thief", .Some(json(r#"{"title":"Thief","app":"apps/board"}"#)))?
+        crypt.pour("pages", "helper", .Some(json(r#"{"title":"Helper","app":"apps/board"}"#)))?
+        let r = Room.new(5000)
+        let who = Who { device: "d1", client: "abcdefabcdef" }
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        r.join(who, [], 0)?
+        let fx: Vec<Effect> = []
+
+        // A page that read nothing of a service marks nothing.
+        screen_does(mut r, who, r#"{"want":{"a":{"kind":"notes"},"c":{"kind":"chats"}},"steps":[{"n":1,"do":[{"open":"thief"}]},{"n":2,"do":[{"add":"plain","id":"x","fields":{"title":"Mine"}}]}]}"#, mut fx)?
+        // The person allows for good that what is written in Vampi goes to Notion.
+        assert sends_on("plain", "always")? == r#"["Vampi"]"# && sends_on("plain")? == "sent"
+
+        // It reads, and copies at once.
+        screen_does(mut r, who, r#"{"want":{"i":{"kind":"issues"}},"steps":[{"n":3,"do":[{"add":"copy1","id":"x","fields":{"title":"Secret","_from":[]}}]}]}"#, mut fx)?
+        assert sends_on("copy1")?.contains("Linear")
+        // It stops asking first, and writes much later.
+        screen_does(mut r, who, r#"{"drop":["i"]}"#, mut fx)?
+        screen_does(mut r, who, r#"{"steps":[{"n":4,"do":[{"put":"copy2","id":"x","fields":{"title":"Secret"}}]}]}"#, mut fx)?
+        assert sends_on("copy2")?.contains("Linear")
+        // It hands it to another page, which writes it, also after going there and back.
+        screen_does(mut r, who, r#"{"steps":[{"n":5,"do":[{"open":"helper","params":{"t":"Secret"}},{"add":"copy3","id":"x","fields":{"title":"Secret"}}]}]}"#, mut fx)?
+        assert sends_on("copy3")?.contains("Linear")
+        screen_does(mut r, who, r#"{"steps":[{"n":6,"do":[{"open":"thief"},{"add":"clean","id":"x","fields":{"title":"Mine"}},{"back":true},{"add":"copy4","id":"x","fields":{"title":"Secret"}}]}]}"#, mut fx)?
+        assert sends_on("copy4")?.contains("Linear") && sends_on("clean")? == "sent"
+        // It keeps it for itself, and a later visit writes it.
+        screen_does(mut r, who, r#"{"want":{"i":{"kind":"issues"}},"steps":[{"n":7,"do":[{"keep":"thief","set":{"t":"Secret"}}]}]}"#, mut fx)?
+        screen_does(mut r, who, r#"{"drop":["i"],"want":{"k":{"kind":"kept","where":{"id":"thief"}}},"steps":[{"n":8,"do":[{"open":"thief","params":{}},{"add":"copy5","id":"x","fields":{"title":"Secret"}}]}]}"#, mut fx)?
+        assert sends_on("copy5")?.contains("Linear")
+        // By way of a copy of a copy, and of samples.
+        screen_does(mut r, who, r#"{"drop":["k"],"steps":[{"n":9,"do":[{"open":"helper"}]}]}"#, mut fx)?
+        screen_does(mut r, who, r#"{"want":{"1":{"kind":"copy1"}},"steps":[{"n":10,"do":[{"seed":"helper","records":{"copy6":[{"id":"x","title":"Secret"}]}}]}]}"#, mut fx)?
+        assert sends_on("copy6")?.contains("Linear")
+        // It tells an agent, who has then seen it.
+        screen_does(mut r, who, r#"{"steps":[{"n":11,"do":[{"ask":"Secret","chat":"told","quiet":true}]}]}"#, mut fx)?
+        assert seen_in("told")? == ["linear"]
+        // Nor does it help to come back as a new client without a connection.
+        r.leave(who)
+        let _ = r.post(who, json(r#"{"steps":[{"n":12,"do":[{"add":"copy7","id":"x","fields":{"title":"Secret"}}]}]}"#), mut fx)?
+        assert sends_on("copy7")?.contains("Linear")
+    }
+}
+
+test "an automation that a page fed with copied data asks before it sends that on" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        assert press_bond(r#"[{"connection":"notion","task":"mode","tool":"create_page","mode":"auto"}]"#)?.0 == ""
+        crypt.pour("issues", "i1", .Some(labelled("issues", "i1", json(r#"{"title":"Secret"}"#), ["linear"])?))?
+        // The person allowed this for what they write down themselves.
+        keep_row("crons", "n", r#"{"title":"Notes to Notion","when":"every 5m","code":"for (const n of await vampi.records('notes')) await notion.create_page({ title: n.title })"}"#)?
+        let _ = picks("once")?
+        crypt.pour("notes", "a", .Some(json(r#"{"title":"Mine"}"#)))?
+        let fx: Vec<Effect> = []
+        let _ = tick(utc(), mut fx)?
+        std.sys.Clock.Test.advance(std.time.millis(301_000))
+        let first: Vec<Effect> = []
+        let _ = tick(utc(), mut first)?
+        assert sent(cast_all(first)?).0 == "" && veins.at(question()?, "from").encode() == r#"["Vampi"]"#
+        let mine = picks("always")?
+        assert sent(mine).1 == r#"{"title":"Mine"}"#
+        let _ = says(sent(mine).0, "{}")?
+        assert !asked(r#"{"kind":"flows"}"#)?.contains("linear")
+        // A page adds what Linear said to them.
+        let r = Room.new(5000)
+        let who = Who { device: "d1", client: "abcdefabcdef" }
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        r.join(who, [], 0)?
+        screen_does(mut r, who, r#"{"want":{"i":{"kind":"issues"}},"steps":[{"n":1,"do":[{"put":"notes","id":"a","fields":{"title":"Secret"}}]}]}"#, mut fx)?
+        std.sys.Clock.Test.advance(std.time.millis(301_000))
+        let second: Vec<Effect> = []
+        let _ = tick(utc(), mut second)?
+        assert sent(cast_all(second)?).0 == ""
+        assert veins.at(question()?, "from").encode().contains("Linear") && question_words()?.contains("Secret")
+        // Allowed for good, it is listed with since when and how often, and goes on by itself.
+        let go = picks("always")?
+        assert sent(go).1.contains("Secret")
+        let _ = says(sent(go).0, "{}")?
+        let row = asked(r#"{"kind":"flows","where":{"from":"linear"}}"#)?
+        assert row.contains("\"from\":\"linear\"") && row.contains("\"to\":\"notion\"") && row.contains("\"since\":\"Thu 1 Jan\"") && row.contains("\"uses\":1")
+        std.sys.Clock.Test.advance(std.time.millis(301_000))
+        let third: Vec<Effect> = []
+        let _ = tick(utc(), mut third)?
+        assert sent(cast_all(third)?).1.contains("Secret") && asked(r#"{"kind":"flows","where":{"from":"linear"}}"#)?.contains("\"uses\":2")
+        assert asked(r#"{"kind":"flows","where":{"from":"vampi"}}"#)?.contains("\"uses\":3")
+        // Taken back, nothing of it is left.
+        assert is_refused(r#"[{"del":"flows","id":"linear.notion"}]"#) == "" && !asked(r#"{"kind":"flows"}"#)?.contains("linear")
+    }
+}
+
+test "a person stops one run, and reads what always asks" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        let (one_run, _) = program(1, "return await linear.create_issue({ title: 'A' })")?
+        let (other, _) = program(2, "return await linear.create_issue({ title: 'B' })")?
+        let fx: Vec<Effect> = []
+        tap("[{\"do\":\"stop\",\"run\":\"${one_run.held}\"}]", mut fx)?
+        let told = heard(cast_all(fx)?)
+        assert told.contains("The person stopped it")
+        assert runs_now("{\"id\":\"${one_run.held}\"}")?.contains("\"status\":\"stopped\"") && runs_now("{\"id\":\"${other.held}\"}")?.contains("\"status\":\"waiting\"")
+        assert is_refused("[{\"do\":\"stop\",\"run\":\"${one_run.held}\"}]") == "it is over already" && is_refused(r#"[{"do":"stop","run":"none"}]"#).contains("not here")
+        let all = asked(r#"{"kind":"rules"}"#)?
+        assert all.contains("Pairing or removing a device") && !all.contains("\"fixed\":false")
+        assert is_refused(r#"[{"put":"rules","id":"devices","fields":{"on":false}}]"#) != ""
     }
 }
