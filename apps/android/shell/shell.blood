@@ -30,6 +30,8 @@ pub const TELL_PRESS: u32 = 11
 pub const TELL_SURFACE: u32 = 12
 /// Two fingers were held, or whatever a phone has instead: safe mode.
 pub const TELL_HELP: u32 = 13
+/// The last picture did not reach the screen.
+pub const TELL_AGAIN: u32 = 14
 
 /// The most points a node of the toolkit's scene needs at once; it grows when a page has more.
 const NODES: u64 = 2048
@@ -40,6 +42,8 @@ const HIDDEN_MS: f64 = 200.0
 /// How much of the memory of the screen pictures may take, and how large one may be.
 const PHOTO_BYTES: u64 = 96_000_000
 const PHOTO_SIDE: u32 = 2048
+/// How many there are at once. Their numbers go from 1 to this and are used again, as a renderer has a table for so many.
+const PHOTOS: u32 = 240
 
 /// A live connection. `stop` is the box of its job's cancel source, or 0 when it was let go while the app slept.
 priv struct Held { line: u64, stop: u64 }
@@ -75,7 +79,6 @@ pub linear struct Shell {
     reads: bool = false
     names: str = ""
     photos: Vec<Photo> = []
-    numbers: u32 = 0
     fonts: Vec<u8> = []
     tint: u32 = 0xFFFFFFFF
     /// What is on the screen, as a number, and whether that was still moving.
@@ -396,6 +399,7 @@ pub fn tell(handle: u64, what: u32, text: str, now: f64) -> u32 needs { Host, st
         TELL_PRESS => { let _ = s.core.act_on(std.num.parse_u64(text) ?? 0, now); s.pressed = now }
         TELL_SURFACE => { s.photos = []; s.core.sheet.native.photos = []; s.core.sheet.stale = true; s.drawn = 0 }
         TELL_HELP => s.core.help()
+        TELL_AGAIN => s.drawn = 0
         _ => did = false
     }
     carry(mut s, now)
@@ -566,10 +570,17 @@ priv fn want_photos(mut s: Shell) needs { Host } {
     if s.core.sheet.native.wants.len() == 0 { return }
     for src in std.mem.take(mut s.core.sheet.native.wants) {
         if s.photos.any({ f => f.src == src }) { continue }
-        s.numbers += 1
+        if s.photos.len() >= PHOTOS.to_u64() {
+            // The oldest makes room.
+            let gone = s.photos.remove(0) ?? continue
+            s.core.sheet.native.photos.retain(|p| p.id.raw != gone.number)
+            Host.photo_drop(gone.number)
+        }
+        let number: u32 = 1
+        while s.photos.any({ f => f.number == number }) { number += 1 }
         let fine = src.starts_with("https://") || src.starts_with("http://") || src.starts_with("data:image/")
-        s.photos.push(Photo { number: s.numbers, src: src.clone(), failed: !fine })
-        if fine { Host.photo(s.numbers, PHOTO_SIDE, src) }
+        s.photos.push(Photo { number, src: src.clone(), failed: !fine })
+        if fine { Host.photo(number, PHOTO_SIDE, src) }
     }
 }
 

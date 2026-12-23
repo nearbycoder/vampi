@@ -81,8 +81,7 @@ host=$(package ui.android)
 rm -rf "$out"
 mkdir -p "$out/obj" "$out/apk/lib/arm64-v8a" "$out/classes" "$out/gen" dist
 
-# The dependency's native host and our glue become one archive member, so its self-registering
-# renderer is linked too.
+# The dependency's renderer and our glue become one archive member.
 echo "Compiling the native host"
 cc=$llvm/aarch64-linux-android$min_api-clang
 # The host includes headers from its parent package by relative path, so put the two back together.
@@ -90,20 +89,16 @@ cp -r "$ui" "$out/ui"
 rm -rf "$out/ui/android"
 cp -r "$host" "$out/ui/android"
 chmod -R u+w "$out/ui/android"
-for change in $app/host/*.patch; do patch -s -p1 -d "$out/ui/android" < "$change"; done
+for change in fonts strokes photos; do patch -s -p1 -d "$out/ui/android" < "$app/host/$change.patch"; done
+spirv() { "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c -o "$2" "$1"; }
 for stage in frag vert; do
-    "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \
-        -o "$out/ui/android/host/quad_$stage.spv.inc" "$out/ui/android/host/shaders/quad.$stage"
+    spirv "$out/ui/android/host/shaders/quad.$stage" "$out/ui/android/host/quad_$stage.spv.inc"
+    spirv "$app/host/photo.$stage" "$out/photo_$stage.spv.inc"
 done
-flags=(-std=c23 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -I "$out/ui" -I "$out/ui/android")
-for src in "$out"/ui/android/host/{native_activity,vulkan_android,vulkan_text_android,text_android,text_atlas_android,bootstrap_android}.c $app/host/{glue,text}.c; do
-    name=$(basename "$src" .c)
-    rename=()
-    # Our text.c stands in front of two of the host's own functions.
-    if [ "$name" = native_activity ]; then
-        rename=(-Dblood_ui_present_frame=vampi_present_lines -Dblood_ui_measure_text=vampi_measure_points)
-    fi
-    "$cc" "${flags[@]}" "${rename[@]}" -c "$src" -o "$out/obj/$name.o" &
+# Only the renderer of ui.android is used: the window, input and text fields are Java's.
+flags=(-std=c23 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -I "$out" -I "$out/ui" -I "$out/ui/android" -I "$app/host")
+for src in "$out"/ui/android/host/{vulkan_android,vulkan_text_android,text_android,text_atlas_android}.c $app/host/{glue,photos}.c; do
+    "$cc" "${flags[@]}" -c "$src" -o "$out/obj/$(basename "$src" .c).o" &
 done
 for job in $(jobs -p); do wait "$job"; done
 "$llvm/ld.lld" -r -o "$out/host.o" "$out"/obj/*.o
