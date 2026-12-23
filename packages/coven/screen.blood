@@ -14,10 +14,11 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
   {"type":"button","text":"Send","kind":"primary","do":[{"ask":"{form.prompt}"}]}]}]}"##
 
 /// Records as views see them. Messages are those of the current chat, so a long history costs nothing.
-priv layer coven.Stored(chat: str): glamour.Records needs { sql.Db } {
+/// `finds` is off when an agent is looking: it may not read other conversations through a search.
+priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db } {
     fn all(kind: str) -> Vec<std.json.Value> {
         if kind == "messages" { transcript(chat) ?? [] }
-        else if kind.starts_with(FOUND) { find_chats(kind[FOUND.len()..kind.len()]) ?? [] }
+        else if kind.starts_with(FOUND) { find_chats(if finds { kind[FOUND.len()..kind.len()] } else { "" }) ?? [] }
         else if kind == "asks" { questions(chat) ?? [] }
         else if is_tide(kind) { tides(kind) ?? [] } else { crypt.all(kind) ?? [] }
     }
@@ -111,7 +112,7 @@ pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
         shell = std.json.Value.parse(SAFE_SHELL) ?? std.json.Value.Null
     }
     let s = scope_for(seat, view)?
-    let root = provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, shell, glamour.at(view, "root")) }
+    let root = provide { coven.Stored(glamour.str_at(seat, "chat"), true) } { glamour.resolve(mut s, shell, glamour.at(view, "root")) }
     let o = std.json.object()
     o.push("view", glamour.at(view, "id"))
     o.push("title", glamour.at(view, "title"))
@@ -125,5 +126,5 @@ pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
 priv fn preview(who: Who, view: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
     let seat = seat(who)?
     let s = scope_for(seat, view)?
-    provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, glamour.at(view, "root"), empty()) }
+    provide { coven.Stored(glamour.str_at(seat, "chat"), false) } { glamour.resolve(mut s, glamour.at(view, "root"), empty()) }
 }

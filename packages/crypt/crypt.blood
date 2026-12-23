@@ -147,7 +147,7 @@ pub fn under(kind: str, parent: str, limit: i64) -> Vec<std.json.Value> needs { 
 pub fn holding(kind: str, words: str, without: str, limit: i64) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let want = like(words)
     let not = like(without)
-    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind AND body LIKE $want ESCAPE '!' AND body NOT LIKE $not ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<Row>()?
+    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind AND body NOT LIKE $not ESCAPE '!' AND body LIKE $want ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<Row>()?
     let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
     for r in rows { out.push(with_id(r.body, r.id)) }
     out
@@ -185,16 +185,16 @@ pub fn kinds() -> Vec<str> needs { sql.Db } fails { sql.Error } {
     out
 }
 
+/// Finds the row first: the database reads by key at once, but would look through the whole table to
+/// change or delete by key, which took 6 ms with 2,000 records.
 priv fn write(kind: str, id: str, after: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT rowid FROM records WHERE kind = $kind AND id = $id".scalar_opt<i64>()?
     match after {
-        .Some(body) => {
-            let changed = sql"UPDATE records SET body = $body WHERE kind = $kind AND id = $id".exec()?
-            if changed == 0 {
-                let seq = next_seq()?
-                let _ = sql"INSERT INTO records(kind, id, seq, body) VALUES($kind, $id, $seq, $body)".exec()?
-            }
+        .Some(body) => if row is .Some(at) { let _ = sql"UPDATE records SET body = $body WHERE rowid = $at".exec()? } else {
+            let seq = next_seq()?
+            let _ = sql"INSERT INTO records(kind, id, seq, body) VALUES($kind, $id, $seq, $body)".exec()?
         }
-        .None => { let _ = sql"DELETE FROM records WHERE kind = $kind AND id = $id".exec()? }
+        .None => if row is .Some(at) { let _ = sql"DELETE FROM records WHERE rowid = $at".exec()? }
     }
 }
 
