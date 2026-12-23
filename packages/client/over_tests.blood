@@ -1,0 +1,291 @@
+namespace vampi_client
+
+/// Where the text `label` is on screen.
+pub fn Rig.spot(r: Rig, label: str) -> ui.Rect {
+    for i in 0..r.w.slab.v.decl.len() { if r.text_of(i) == label { return r.w.slab.shown.presented[i] } }
+    ui.Rect.zero()
+}
+
+/// The box around layer `i`.
+pub fn Rig.panel(r: Rig, i: u64) -> ui.Rect { if i < r.m.over.spots.len() { r.m.over.spots[i].panel } else { ui.Rect.zero() } }
+
+pub fn Rig.hover(mut r: Rig, label: str) {
+    let at = r.spot(label)
+    r.input(.Move { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 })
+}
+
+pub fn Rig.key(mut r: Rig, key: ui.KeyIn) { r.input(.Key { key }) }
+
+/// The page of `board("")`, beside `layers`, as the server sends it.
+priv fn beside(layers: str) -> str {
+    let page = board("").replace("\"key\":\"root\"", "\"key\":\"root/page\"")
+    if layers.len() == 0 { page } else { "{\"type\":\"col\",\"key\":\"root\",\"children\":[$layers,$page]}" }
+}
+
+priv const PALETTE: str = r#"{"type":"layer","key":"root/pal","place":"center","dim":true,"away":[{"set":{"palette":""}}],"children":[
+  {"type":"input","key":"q","bind":"find","value":"","placeholder":"Find anything"},
+  {"type":"button","key":"b0","text":"First","keys":"down","do":[{"go":"down"}]},
+  {"type":"button","key":"b1","text":"Second","keys":"enter","do":[{"go":"enter"}]},
+  {"type":"button","key":"b2","text":"Third","keys":"j","do":[{"go":"j"}]}]}"#
+
+test "a dimmed layer takes the focus and gives it back, and what is below stays as it was" {
+    let r = Rig.board(1000.0, beside(""))
+    let field = field_id(r.anchor_of(.Input))
+    let list = anchor_id(r.anchor_of(.Scroll))
+    r.type_in(field, "half a thought")
+    r.input(.Wheel { x: 400.0, y: 400.0, dy: 180.0 })
+    let before = r.spot("Card 9")
+
+    r.show(beside(PALETTE))
+    assert r.sees("Third") && r.sees("half a thought") && r.sees("Card 9")
+    assert r.w.focused() == field_id("home live find")
+    // Nothing below moved.
+    assert same(before, r.spot("Card 9")) && r.w.scroll_of(list) == 180.0
+    // What is below cannot be pressed, scrolled or typed in.
+    r.input(.Wheel { x: 20.0, y: 400.0, dy: 90.0 })
+    assert r.w.scroll_of(list) == 180.0
+    r.input(.Commit { text: "abc" })
+    assert r.m.sessions[0].keep.live_text("find") == "abc" && r.m.sessions[0].keep.draft("title") == "half a thought"
+
+    r.show(beside(""))
+    assert !r.sees("Third") && r.w.focused() == field && r.w.scroll_of(list) == 180.0 && same(before, r.spot("Card 9"))
+    r.input(.Commit { text: "!" })
+    assert r.m.sessions[0].keep.draft("title").contains("!")
+}
+
+test "a press beside a layer or one Escape runs `away` once, and a press inside does not" {
+    let r = Rig.board(1000.0, beside(PALETTE))
+    let at = r.panel(0)
+    assert at.w == 480.0 && std.f32.abs(at.x - 260.0) < 1.0
+    r.tap(at.x + 4.0, at.y + 4.0)
+    assert sent(mut r) == ""
+    r.tap(30.0, 600.0)
+    assert sent(mut r).contains(r#""do":[{"set":{"palette":""}}]"#)
+    r.key(.Escape)
+    assert sent(mut r) == ""
+    r.wait(800)
+    r.show(beside(PALETTE))
+    r.key(.Escape)
+    assert sent(mut r).contains(r#""do":[{"set":{"palette":""}}]"#)
+    r.key(.Escape)
+    assert !r.m.safe
+    r.key(.Escape)
+    assert r.m.safe
+}
+
+test "layers stack in the order of the tree, and Escape closes the top one first" {
+    let one = r#"{"type":"layer","key":"root/a","place":"right","dim":true,"away":[{"set":{"a":""}}],"children":[{"type":"text","key":"t","text":"Details"},{"type":"layer","key":"c","place":"center","away":[{"set":{"c":""}}],"children":[{"type":"text","key":"t","text":"Really?"}]}]}"#
+    let two = r#"{"type":"layer","key":"root/b","place":"top","away":[{"set":{"b":""}}],"children":[{"type":"text","key":"t","text":"Topmost"}]}"#
+    let r = Rig.board(1000.0, beside("$one,$two"))
+    let l = r.m.sessions[0].screen.layers.clone()
+    assert l.len() == 3 && l[1].place == "center" && l[2].place == "top"
+    assert r.panel(0).right() == 1000.0 && r.panel(0).h == 700.0
+    r.key(.Escape)
+    assert sent(mut r).contains(r#"{"b":""}"#)
+    r.show(beside(one))
+    r.key(.Escape)
+    assert sent(mut r).contains(r#"{"c":""}"#)
+}
+
+test "a layer without `away` lets presses past it through, and keeps those on it" {
+    let bar = r#"{"type":"layer","key":"root/bar","place":"bottom","children":[{"type":"row","key":"r","children":[{"type":"text","key":"t","text":"Three selected"},{"type":"button","key":"b","text":"Ask","do":[{"go":"ask"}]}]}]}"#
+    let r = Rig.board(1000.0, "{\"type\":\"col\",\"key\":\"root\",\"children\":[$bar,{\"type\":\"col\",\"key\":\"root/page\",\"children\":[{\"type\":\"button\",\"key\":\"b\",\"text\":\"Below\",\"do\":[{\"go\":\"below\"}]},{\"type\":\"scroll\",\"key\":\"s\",\"children\":[${cards(40)}]}]}]}")
+    r.press("Below")
+    assert sent(mut r).contains("below")
+    r.press("Ask")
+    assert sent(mut r).contains("ask")
+    r.input(.Wheel { x: 100.0, y: 300.0, dy: 60.0 })
+    assert r.w.scroll_of(anchor_id(r.anchor_of(.Scroll))) == 60.0
+    assert r.panel(0).w < 400.0 && r.panel(0).bottom() < 700.0
+    r.key(.Escape)
+    assert sent(mut r) == ""
+}
+
+priv fn menu(justify: str, layer: str) -> str {
+    "{\"type\":\"col\",\"key\":\"root\",\"h\":\"fill\",\"justify\":\"$justify\",\"children\":[{\"type\":\"button\",\"key\":\"b\",\"text\":\"More\",\"w\":100,\"do\":[{\"go\":\"x\"}],\"children\":[{\"type\":\"layer\",\"key\":\"m\",\"place\":\"under\",\"away\":[{\"set\":{\"m\":\"\"}}]$layer,\"children\":[{\"type\":\"button\",\"key\":\"r\",\"text\":\"Rename\",\"do\":[{\"go\":\"rename\"}]},{\"type\":\"button\",\"key\":\"d\",\"text\":\"Delete\",\"do\":[{\"go\":\"delete\"}]}]}]}]}"
+}
+
+test "a menu hangs from its button, and turns or shifts to stay in the window" {
+    let r = Rig.board(1000.0, menu("start", ""))
+    let button = r.spot("More")
+    assert r.panel(0).y > button.bottom() && r.panel(0).y < button.bottom() + 20.0
+    r.press("Rename")
+    assert sent(mut r).contains("rename")
+    r.show(menu("end", ""))
+    assert r.panel(0).bottom() < r.spot("More").y && r.panel(0).y > 0.0
+    r.show(menu("end", ",\"align\":\"end\""))
+    // Its right edge would put it out of the window on the left.
+    assert r.panel(0).x == 8.0
+    r.show(menu("start", ",\"w\":\"fill\""))
+    assert r.panel(0).w == 100.0
+}
+
+test "a sheet fills a phone's width at the bottom, and all of a long one can be reached" {
+    let long: str = ""
+    for i in 0..60 { long.push("${if i > 0 { "," } else { "" }}{\"type\":\"text\",\"key\":\"t$i\",\"text\":\"Line $i\"}") }
+    let r = Rig.board(390.0, beside("{\"type\":\"layer\",\"key\":\"root/s\",\"place\":\"bottom\",\"dim\":true,\"away\":[{\"set\":{\"s\":\"\"}}],\"children\":[$long]}"))
+    let at = r.panel(0)
+    assert at.x == 0.0 && at.w == 390.0 && at.bottom() == 700.0 && at.y > 40.0
+    assert r.spot("Line 59").y > 700.0
+    r.input(.Wheel { x: 200.0, y: 500.0, dy: 9000.0 })
+    r.wait(400)
+    assert r.spot("Line 59").bottom() <= 700.0 && r.spot("Line 59").y > at.y
+    let short = Rig.board(390.0, beside(r#"{"type":"layer","key":"root/s","place":"bottom","dim":true,"away":[{"set":{"s":""}}],"children":[{"type":"text","key":"t","text":"Short"}]}"#))
+    assert short.panel(0).h < 120.0 && short.panel(0).bottom() == 700.0
+}
+
+priv const MOD: ui.Mods = ui.Mods { cmd: true }
+
+test "a shortcut presses its node, and plain keys work only in a layer" {
+    let page = r#"{"type":"button","key":"k","text":"Search","keys":"mod+k","do":[{"go":"search"}]},{"type":"button","key":"d","text":"Below","keys":"down","do":[{"go":"below"}]},"#
+    let r = Rig.board(1000.0, board(page))
+    r.input(.Key { key: .Char { ch: 'k' }, mods: MOD })
+    assert sent(mut r).contains(r#"{"go":"search"}"#)
+    r.key(.Down)
+    assert sent(mut r) == ""
+    // Also while someone types.
+    r.type_in(field_id(r.anchor_of(.Input)), "k")
+    r.input(.Key { key: .Char { ch: 'k' }, mods: MOD })
+    assert sent(mut r).contains(r#"{"go":"search"}"#) && r.m.sessions[0].keep.draft("title") == "k"
+
+    r.show("{\"type\":\"col\",\"key\":\"root\",\"children\":[$PALETTE,${board(page)}]}")
+    r.key(.Down)
+    assert sent(mut r).contains(r#"{"go":"down"}"#)
+    r.key(.Enter)
+    assert sent(mut r).contains(r#"{"go":"enter"}"#)
+    // What the layer covers hears nothing, and a letter goes to the field.
+    r.input(.Key { key: .Char { ch: 'k' }, mods: MOD })
+    assert sent(mut r) == "" && !wants(r.m, .Char { ch: 'j' }, ui.Mods {}) && wants(r.m, .Down, ui.Mods {})
+}
+
+test "Enter presses the control someone moved to with Tab, not the layer's own choice" {
+    let r = Rig.board(1000.0, beside(r#"{"type":"layer","key":"root/pal","place":"center","dim":true,"away":[{"set":{"p":""}}],"children":[{"type":"button","key":"b0","text":"First","do":[{"go":"first"}]},{"type":"button","key":"b1","text":"Second","keys":"enter","do":[{"go":"second"}]}]}"#))
+    r.key(.Enter)
+    assert sent(mut r).contains("second")
+    r.key(.Tab)
+    r.key(.Enter)
+    assert sent(mut r).contains("first")
+}
+
+test "chords are read and written as people know them" {
+    let .Some((key, mods)) = chord("mod+shift+p") else { std.test.fail_msg("not read"); return }
+    assert key == .Char { ch: 'p' } && mods == ui.Mods { cmd: true, shift: true }
+    assert chord("") is .None && chord("hyper+k") is .None && chord("mod+banana") is .None
+    assert chord_words("mod+shift+p", true) == "⌘⇧P" && chord_words("mod+shift+p", false) == "Ctrl+Shift+P" && chord_words("escape", false) == "Esc"
+}
+
+test "a pressed node looks pressed for a moment, whatever the server says" {
+    let r = Rig.board(1000.0, filter(""))
+    r.press("Go")
+    assert r.m.over.hot != 0
+    r.wait(200)
+    assert r.m.over.hot == 0
+}
+
+test "a tip shows after a rest, with the shortcut, and goes with a press" {
+    let row = r#"{"type":"button","key":"k","text":"Find","tip":"Find a view","keys":"mod+k","do":[{"go":"find"}]},"#
+    let r = Rig.board(1000.0, board(row))
+    r.hover("Find")
+    r.wait(200)
+    assert !r.sees("Find a view")
+    r.wait(400)
+    assert r.sees("Find a view") && r.sees("Ctrl+K")
+    let at = r.spot("Find a view")
+    assert at.y > r.spot("Find").bottom() && at.x > 0.0
+    r.press("Find")
+    assert !r.sees("Find a view")
+    r.wait(900)
+    assert !r.sees("Find a view")
+    r.input(.Move { x: 500.0, y: 500.0 })
+    r.hover("Find")
+    r.wait(600)
+    assert r.sees("Find a view")
+    r.input(.Move { x: 500.0, y: 500.0 })
+    assert !r.sees("Find a view")
+}
+
+/// A view's screen as the server sends it in select mode.
+priv fn picking(picked: str) -> str {
+    "{\"t\":\"screen\",\"env\":\"home\",\"screen\":{\"view\":\"board\",\"picking\":true,\"picked\":[$picked],\"theme\":{},\"root\":${r#"
+{"type":"col","key":"root","at":"shell#root","h":"fill","children":[
+  {"type":"button","key":"nav","at":"shell#root.children[0]","text":"Start","do":[{"go":"home"}]},
+  {"type":"col","key":"v","at":"board#root","pad":20,"w":"fill","children":[
+    {"type":"card","key":"c1","at":"board#root.child","rec":"cards/a","do":[{"go":"card"}],"children":[{"type":"text","key":"t","at":"board#root.child.child","rec":"cards/a","text":"Agree on pricing"}]},
+    {"type":"card","key":"c2","at":"board#root.child","rec":"cards/b","children":[{"type":"text","key":"t","at":"board#root.child.child","rec":"cards/b","text":"Pick a date"}]},
+    {"type":"check","key":"ch","at":"board#root.children[1]","text":"Done","do":[{"go":"check"}]},
+    {"type":"link","key":"li","at":"board#root.children[2]","text":"Docs","url":"https://example.com"},
+    {"type":"input","key":"in","at":"board#root.children[3]","name":"note","placeholder":"Write a note"},
+    {"type":"scroll","key":"s","at":"board#root.children[4]","h":120,"children":[{"type":"space","key":"sp","at":"board#root.children[4].children[0]","h":900}]}]},
+  {"type":"layer","key":"bar","at":"page#root","place":"bottom","children":[{"type":"button","key":"x","at":"page#root.child","text":"Finish","do":[{"pick":false}]}]}]}"#}}}"
+}
+
+pub fn Rig.selecting() -> Rig {
+    let r = Rig.board(1000.0, board(""))
+    r.tell(picking(""))
+    let _ = sent(mut r)
+    r
+}
+
+test "in select mode a press selects the smallest node instead of using it" {
+    let r = Rig.selecting()
+    r.hover("Agree on pricing")
+    assert r.sees("Agree on pricing") && r.sees("Text")
+    r.press("Agree on pricing")
+    let out = sent(mut r)
+    assert out.contains(r#""do":[{"picked":{"at":"board#root.child.child","rec":"cards/a","words":"Agree on pricing"}}]"#) && !out.contains("card\"}")
+    r.tell(picking(""))
+    // The card itself, beside its words.
+    let words = r.spot("Agree on pricing")
+    r.tap(words.x + 400.0, words.y + words.h / 2.0)
+    assert sent(mut r).contains(r#"{"picked":{"at":"board#root.child","rec":"cards/a","words":"Agree on pricing"}}"#)
+    for (label, words) in [("Done", "Done"), ("Docs", "Docs"), ("Write a note", "Write a note")] {
+        r.tell(picking(""))
+        r.press(label)
+        let out = sent(mut r)
+        assert out.contains("\"words\":\"$words\"") && !out.contains("check\"}") && !out.contains("\"open\"")
+        assert r.w.focused() != field_id("home draft note")
+    }
+}
+
+test "in select mode the shell and the page's own bar work, and scrolling scrolls" {
+    let r = Rig.selecting()
+    r.press("Start")
+    assert sent(mut r).contains(r#"{"go":"home"}"#)
+    r.press("Finish")
+    assert sent(mut r).contains(r#"{"pick":false}"#)
+    r.input(.Wheel { x: 300.0, y: r.spot("Docs").y + 120.0, dy: 50.0 })
+    assert r.w.scroll_of(anchor_id(r.anchor_of(.Scroll))) == 50.0
+    r.key(.Escape)
+    assert sent(mut r).contains(r#""do":[{"pick":false}]"#)
+}
+
+test "pressing the same thing again selects what is around it, and in the end nothing" {
+    let r = Rig.selecting()
+    r.press("Agree on pricing")
+    let _ = sent(mut r)
+    // Impatience must not undo the first press.
+    r.press("Agree on pricing")
+    assert sent(mut r) == ""
+    r.tell(picking(r#"{"id":"1","at":"board#root.child.child","rec":"cards/a"}"#))
+    r.press("Agree on pricing")
+    assert sent(mut r).contains(r#""do":[{"unpick":"1"},{"picked":{"at":"board#root.child","rec":"cards/a","words":"Agree on pricing"}}]"#)
+    r.tell(picking(r#"{"id":"2","at":"board#root.child","rec":"cards/a"}"#))
+    r.press("Agree on pricing")
+    assert sent(mut r).contains(r#""do":[{"unpick":"2"},{"picked":{"at":"board#root","#)
+    r.tell(picking(r#"{"id":"3","at":"board#root","rec":""}"#))
+    // Another record from the same template is another thing.
+    r.press("Pick a date")
+    assert sent(mut r).contains(r#""do":[{"picked":{"at":"board#root.child.child","rec":"cards/b""#)
+    r.tell(picking(r#"{"id":"3","at":"board#root","rec":""}"#))
+    r.press("Pick a date")
+    assert sent(mut r).contains(r#""do":[{"unpick":"3"}]"#)
+}
+
+test "a press under a finger selects without hovering first" {
+    let r = Rig.selecting()
+    let at = r.spot("Done")
+    let _ = poke(mut r.m, at.x + 4.0, at.y + 4.0, 5000000000)
+    r.input(.Down { x: at.x + 4.0, y: at.y + 4.0 })
+    r.input(.Up { x: at.x + 4.0, y: at.y + 4.0 })
+    assert sent(mut r).contains(r#""words":"Done""#)
+}

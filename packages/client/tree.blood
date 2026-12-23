@@ -33,7 +33,7 @@ pub fn truthy(v: std.json.Value) -> bool {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Col, Row, Stack, Scroll, Card, Text, Badge, Divider, Space, Button, Input, Check, Link, Progress, Chart, Logo, Icon }
+pub enum Kind { Col, Row, Stack, Scroll, Card, Text, Badge, Divider, Space, Button, Input, Check, Link, Progress, Chart, Logo, Icon, Layer }
 
 /// `.None` for a type this client does not know, which draws nothing.
 priv fn kind_of(name: str) -> Option<Kind> {
@@ -43,6 +43,7 @@ priv fn kind_of(name: str) -> Option<Kind> {
     else if name == "divider" { .Some(.Divider) } else if name == "space" { .Some(.Space) } else if name == "button" { .Some(.Button) }
     else if name == "input" { .Some(.Input) } else if name == "check" { .Some(.Check) } else if name == "link" { .Some(.Link) }
     else if name == "progress" { .Some(.Progress) } else if name == "chart" { .Some(.Chart) } else if name == "logo" { .Some(.Logo) } else if name == "icon" { .Some(.Icon) }
+    else if name == "layer" { .Some(.Layer) }
     else { .None }
 }
 
@@ -102,7 +103,41 @@ pub struct Node {
     /// Something inside wants all the height, or all the width, it can get.
     tall: bool = false
     wide: bool = false
+    /// A number for its path of keys, which the same node has in the next screen too.
+    tag: u64 = 0
+    /// The node of a view this came from, and the record it shows. See "Asking about this page, and
+    /// selecting things" in docs/ARCHITECTURE.md.
+    at: str = ""
+    rec: str = ""
+    /// Words for a pointer that rests on it, and the keys that press it.
+    tip: str = ""
+    keys: str = ""
+    /// A layer hangs from it, so where it is drawn matters.
+    hung: bool = false
 }
+
+/// Whether select mode may select it. The views that select mode itself lives in stay usable.
+pub fn Node.pickable(n: Node) -> bool {
+    n.at.len() > 0 && !(n.kind is .Space) && !n.at.starts_with("page#") && !n.at.starts_with("shell#")
+}
+
+/// Something drawn over the page. Its node and what is in it come after the page in the list, in
+/// the order of the tree, so that nothing below is laid out around it.
+pub struct Layer {
+    node: u64
+    /// The node it hangs from.
+    from: u64
+    place: str
+    /// What a press outside it runs, or "".
+    away: str
+    dim: bool
+}
+
+/// Whether nothing below can be used while it is there.
+pub fn Layer.modal(l: Layer) -> bool { l.dim || l.away.len() > 0 }
+
+/// A selected thing, as the server has it.
+pub struct Picked { id: str, at: str, rec: str }
 
 pub struct Screen {
     ready: bool = false
@@ -111,10 +146,15 @@ pub struct Screen {
     /// Set before every anchor, so that two trees on screen at once never share one.
     pre: str = ""
     nodes: Vec<Node> = []
+    layers: Vec<Layer> = []
+    /// Select mode is on, and what is selected.
+    picking: bool = false
+    picked: Vec<Picked> = []
 }
 
-pub fn Screen.has(s: Screen, kind: Kind) -> bool {
-    for n in s.nodes { if n.kind == kind { return true } }
+/// Whether something in node `i` is of `kind`.
+pub fn Screen.has(s: Screen, i: u64, kind: Kind) -> bool {
+    for j in i..s.nodes[i].end { if s.nodes[j].kind == kind { return true } }
     false
 }
 
@@ -157,7 +197,12 @@ priv fn insets(v: std.json.Value) -> ui.Insets {
 
 priv const DEEPEST: u64 = 64
 
-priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
+/// A layer met on the way, to be read once the tree it is in is done.
+priv struct Loose { v: std.json.Value, from: u64, above: u64 }
+
+priv fn step(above: u64, key: str) -> u64 { std.hash.fnv1a_from(above, "/$key") }
+
+priv fn read(v: std.json.Value, p: Palette, depth: u64, above: u64, mut out: Vec<Node>, mut loose: Vec<Loose>) {
     if depth > DEEPEST { return }
     let .Some(kind) = kind_of(str_at(v, "type")) else { return }
     let size = str_at(v, "size")
@@ -178,8 +223,11 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
         wrap: if v.get_view("wrap") is .Some(x) && !x.is_null() { .Some(truthy(x)) } else { .None }
         across: kind is .Scroll && str_at(v, "dir") == "x", stick: kind is .Scroll && str_at(v, "stick") == "end"
         focus: kind is .Input && v.get_view("focus") is .Some(x) && truthy(x)
+        at: str_at(v, "at"), rec: str_at(v, "rec"), tip: str_at(v, "tip"), keys: str_at(v, "keys")
     }
     if n.key.len() == 0 { n.key = "n$me" }
+    let tag = step(above, n.key)
+    n.tag = tag
     if kind is .Text && truthy(at(v, "md")) { n.blocks = md.parse(n.text) }
     if kind is .Input && v.get_view("value") is .Some(have) { n.value = .Some(show(have)) }
     if kind is .Chart {
@@ -187,8 +235,8 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
         if v.get_view("labels") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.labels.push(show(x)) } } }
     }
     out.push(move n)
-    if v.get_view("children") is .Some(kids) { for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) { read(kid, p, depth + 1, mut out) } } }
-    if v.get_view("child") is .Some(kid) { read(kid, p, depth + 1, mut out) }
+    if v.get_view("children") is .Some(kids) { for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) { inside(kid, p, depth, me, tag, mut out, mut loose) } } }
+    if v.get_view("child") is .Some(kid) { inside(kid, p, depth, me, tag, mut out, mut loose) }
     out[me].end = out.len()
     let tall = kind is .Scroll && !out[me].across
     let wide = kind is .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Space | .Divider
@@ -204,10 +252,58 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
     out[me].wide = wide
 }
 
+/// Reads a child of node `me`. A layer waits for its turn after the tree.
+priv fn inside(v: std.json.Value, p: Palette, depth: u64, me: u64, tag: u64, mut out: Vec<Node>, mut loose: Vec<Loose>) {
+    if str_at(v, "type") == "layer" { loose.push(Loose { v: v.clone(), from: me, above: tag }) }
+    else { read(v, p, depth + 1, tag, mut out, mut loose) }
+}
+
+/// Reads the layers met in one tree, each followed by the layers in it.
+priv fn Screen.float(mut s: Screen, p: Palette, loose: Vec<Loose>) {
+    for l in loose {
+        if s.layers.len() >= DEEPEST { return }
+        let more: Vec<Loose> = []
+        let node = s.nodes.len()
+        read(l.v, p, 0, l.above, mut s.nodes, mut more)
+        s.nodes[l.from].hung = true
+        s.layers.push(Layer { node, from: l.from, place: str_at(l.v, "place"), away: actions(at(l.v, "away")), dim: truthy(at(l.v, "dim")) })
+        s.float(p, more)
+    }
+}
+
+/// Whether the server wrapped the page in `root` only because layers stand beside it. Reading it
+/// without the wrapper keeps every identity below when a layer comes or goes.
+priv fn only_wraps(root: std.json.Value) -> bool {
+    match root { .Object { keys, .. } => if keys.len() != 3 { return false }, _ => { return false } }
+    if str_at(root, "type") != "col" || str_at(root, "key") != "root" { return false }
+    let .Some(kids) = root.get_view("children") else { return false }
+    let others: u64 = 0
+    for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) && str_at(kid, "type") != "layer" { others += 1 } }
+    others == 1 && kids.len() > 1
+}
+
 pub fn Screen.parse(v: std.json.Value, p: Palette, pre: str) -> Screen {
-    let nodes: Vec<Node> = []
-    if v.get_view("root") is .Some(root) { read(root, p, 0, mut nodes) }
-    Screen { ready: true, view: str_at(v, "view"), title: str_at(v, "title"), pre: pre.clone(), nodes: move nodes }
+    let s = Screen { ready: true, view: str_at(v, "view"), title: str_at(v, "title"), pre: pre.clone(), picking: truthy(at(v, "picking")) }
+    if v.get_view("picked") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(x) { s.picked.push(Picked { id: str_at(x, "id"), at: str_at(x, "at"), rec: str_at(x, "rec") }) } }
+    }
+    let .Some(root) = v.get_view("root") else { return s }
+    let loose: Vec<Loose> = []
+    let top = std.hash.fnv1a("root")
+    if only_wraps(root) {
+        if root.get_view("children") is .Some(kids) {
+            for i in 0..kids.len() {
+                let .Some(kid) = kids.at_view(i) else { continue }
+                if str_at(kid, "type") == "layer" { loose.push(Loose { v: kid.to_owned(), from: 0, above: step(top, "root") }) }
+                else { read(kid, p, 0, top, mut s.nodes, mut loose) }
+            }
+        }
+    } else if str_at(root, "type") == "layer" {
+        s.nodes.push(Node { kind: .Col, key: "root", end: 1, tag: step(top, "root") })
+        loose.push(Loose { v: root.to_owned(), from: 0, above: step(top, "root") })
+    } else { read(root, p, 0, top, mut s.nodes, mut loose) }
+    if s.nodes.len() > 0 { s.float(p, loose) }
+    s
 }
 
 // Matching. The engine keeps scroll offsets, focus, caret and undo under a node's identity, which
@@ -219,24 +315,18 @@ priv struct Mark { node: u64, input: bool, name: str, path: u64, words: Vec<u64>
 
 priv fn marks(s: Screen) -> Vec<Mark> {
     let out: Vec<Mark> = []
-    let paths: Vec<u64> = []
-    let stack: Vec<u64> = []
     for i in 0..s.nodes.len() {
-        while stack.len() > 0 && s.nodes[stack[stack.len() - 1]].end <= i { stack.truncate(stack.len() - 1) }
-        let above = if stack.len() > 0 { paths[stack[stack.len() - 1]] } else { std.hash.fnv1a("root") }
-        paths.push(std.hash.fnv1a_from(above, "/${s.nodes[i].key}"))
-        stack.push(i)
         let kind = s.nodes[i].kind
         if kind is .Input {
             let name = if s.nodes[i].bind.len() > 0 { "live ${s.nodes[i].bind}" } else { "draft ${s.nodes[i].name}" }
-            out.push(Mark { node: i, input: true, name: move name, path: paths[i], words: [], view: s.view.clone() })
+            out.push(Mark { node: i, input: true, name: move name, path: s.nodes[i].tag, words: [], view: s.view.clone() })
         } else if kind is .Scroll || (kind is .Row && s.nodes[i].tall) {
             // A tall row turns into a scroll of sections in a narrow window.
             let words: Vec<u64> = []
             for j in i + 1..s.nodes[i].end {
                 if words.len() < 96 && s.nodes[j].text.len() > 0 { words.push(std.hash.fnv1a(s.nodes[j].text)) }
             }
-            out.push(Mark { node: i, input: false, name: if kind is .Row { "stack" } else { "scroll" }, path: paths[i], words: move words, view: s.view.clone() })
+            out.push(Mark { node: i, input: false, name: if kind is .Row { "stack" } else { "scroll" }, path: s.nodes[i].tag, words: move words, view: s.view.clone() })
         }
     }
     out
