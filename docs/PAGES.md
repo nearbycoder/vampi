@@ -40,6 +40,7 @@ Every component looks right with nothing set. Set a property only to differ.
 | `useNow(ms)` | The time in milliseconds, drawing again every `ms` |
 | `useKey('left', f, up)` | Keys: a letter or digit, `left right up down space enter escape`, `mod+k`, or `*` for all. `up` runs when the key comes up again |
 | `useStyle()` | The style in force: `colors`, `sizes`, `radius`, `control`, `card`, … |
+| `useWindowButtons(share)` | For the frame only: `{ w, h }`, what the close, minimise and zoom buttons take at the top left of a window that has them in the page, as on a Mac, else 0. A component that calls it leaves that room. When two do it together each gives its `share`, `0.5`. A frame that never calls it is put under a strip for them |
 
 Records are plain objects with an `id`. The list is an array and also has `.get(id)`, `.where({ stage: 'todo' })`,
 `.by('-date')`, `.add({…})` (gives the new id), `.put(id, {…})` (changes those fields, or makes it) and `.remove(id)`.

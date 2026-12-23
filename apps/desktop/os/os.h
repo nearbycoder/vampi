@@ -13,6 +13,8 @@ uint64_t vampi_os_raise(uint64_t host, const uint8_t *token, uint64_t n);
 uint64_t vampi_os_given(uint8_t *out, uint64_t cap);
 uint64_t vampi_os_turn(uint64_t host);
 uint64_t vampi_os_dense(uint64_t host);
+uint64_t vampi_os_buttons(uint64_t led);
+uint64_t vampi_os_grab(uint64_t clicks);
 
 enum { LOOK_DARK = 1, LOOK_LIGHT = 2, LOOK_STILL = 4 };
 #define EVENT_LOOK 0x5644u

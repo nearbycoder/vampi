@@ -110,13 +110,14 @@ export default function Shell() {
 }
 
 export function WideFrame({ frame }) {
+  // `lead`: this part leaves room for the buttons of a window that has them in the page, as on a Mac.
   const side = frame.slim ? 56 : 236, dock = frame.docked && frame.roomy ? 400 : 0
   const wide = screen.width - side - dock - 8
   return (
     <Row w="fill" h="fill" gap={0} align="stretch">
-      {frame.slim ? <Rail frame={frame} /> : <Sidebar frame={frame} w={side} />}
+      {frame.slim ? <Rail frame={frame} lead /> : <Sidebar frame={frame} w={side} lead />}
       <Col grow h="fill" gap={0} pad={[0, 8, 8, 0]}>
-        <TopBar frame={frame} />
+        <TopBar frame={frame} lead={frame.slim} />
         <OfflineBar />
         <PageTrouble page={frame.at} />
         <PageSheet w={wide} h={screen.height - 52} />
@@ -146,9 +147,11 @@ export function ChatPanel({ frame, w }) {
   )
 }
 
-export function TopBar({ frame }) {
+export function TopBar({ frame, lead }) {
+  const buttons = useWindowButtons(lead ? 0.5 : 0)
   return (
     <Row w="fill" h={44} gap={4} pad={[4, 0]}>
+      {buttons.w > 56 && <Space w={buttons.w - 56} />}
       <PageTitle frame={frame} />
       <Space />
       <Button kind="quiet" size="sm" icon="edit" color={frame.bar ? 'text' : 'muted'} bg={frame.bar ? 'raised' : undefined} tip="Change this page (mod+e)" onPress={() => frame.setBar(!frame.bar)}>Change</Button>
@@ -173,10 +176,10 @@ export function PageTitle({ frame }) {
 
 // ---- the sidebar
 
-export function Sidebar({ frame, w }) {
+export function Sidebar({ frame, w, lead }) {
   return (
     <Col w={w} h="fill" gap={0} pad={[8, 0]}>
-      <SidebarHead frame={frame} />
+      <SidebarHead frame={frame} lead={lead} />
       <SidebarNav frame={frame} />
       <Scroll w="fill" h="fill" gap={0} pad={[0, 10]}>
         <SidebarPages frame={frame} />
@@ -187,15 +190,21 @@ export function Sidebar({ frame, w }) {
   )
 }
 
-export function SidebarHead({ frame }) {
+export function SidebarHead({ frame, lead }) {
+  const buttons = useWindowButtons(lead ? 1 : 0)
+  const name = (
+    <Stack grow>
+      <EnvironmentName onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')} />
+      {frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}
+    </Stack>
+  )
+  const fold = <Button kind="quiet" size="sm" icon="sidebar" label="Hide the sidebar" tip="Hide the sidebar (mod+b)" onPress={() => frame.fold(true)} />
+  if (!buttons.h) return <Row w="fill" h={44} gap={2}>{name}{fold}</Row>
   return (
-    <Row w="fill" h={44} gap={2}>
-      <Stack grow>
-        <EnvironmentName onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')} />
-        {frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}
-      </Stack>
-      <Button kind="quiet" size="sm" icon="sidebar" label="Hide the sidebar" tip="Hide the sidebar (mod+b)" onPress={() => frame.fold(true)} />
-    </Row>
+    <Col w="fill" gap={0}>
+      <Row w="fill" h={buttons.h} gap={2}><Space />{fold}</Row>
+      <Row w="fill" h={36}>{name}</Row>
+    </Col>
   )
 }
 
@@ -298,11 +307,13 @@ export function SidebarFoot({ frame }) {
 }
 
 // The sidebar folded to its icons.
-export function Rail({ frame }) {
+export function Rail({ frame, lead }) {
+  const buttons = useWindowButtons(lead ? 0.5 : 0)
   const pages = useRecords('pages', { sort: 'order' }).filter(p => !p.hidden && !p.ships)
   const chats = useRecords('chats'), waits = chats.some(c => c.waits), busy = chats.some(c => c.status === 'running')
   return (
     <Col w={56} h="fill" align="center" gap={2}>
+      {buttons.h > 0 && <Space h={buttons.h - 2} />}
       <Stack w={36} h={44} align="center" justify="center">
         <Row w={36} h={32} justify="center" radius="control" label="Environments" tip="Environments" hover={{ bg: 'raised' }} onPress={() => frame.setOver('environments')}><Logo size={18} /></Row>
         {frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}

@@ -24,7 +24,7 @@ const SHAPES = new Map(Object.entries({
   Path: INK + ' d evenodd', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
   Poly: INK + ' points closed evenodd', Label: 'x y size weight font color anchor base opacity italic track turn', Group: 'x y turn clip',
 }).map(([k, v]) => [k, set(v)]))
-const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
+const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen useWindowButtons')
 const WORDS = set('Text Entry Markdown Label'), own = '$own'
 function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2, fast = null, hosted = false }) {
   const size = { width: 1200, height: 800, ...given }
@@ -40,12 +40,13 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // made. When none of that changed, its nodes are used again.
   let comps = new Map(), top = null, frame = null, owner = null // `frame` while its function runs, `owner` while its nodes are made
   let draws = 0, ids = 0, whole = true, drawn = [], gone = [], always = false, place = '', room = ''
-  const byId = new Map(), spare = [], sized = new Map(), busy = new Set() // `busy` have something that can change without them
+  const byId = new Map(), spare = [], sized = new Map(), busy = new Set(), leads = new Map() // `busy` have something that can change without them, `leads` leave room for the buttons of the window
+  const NONE = Object.freeze({ w: 0, h: 0 }); let buttons = NONE
   const record = (at, up) => ({ id: 0, at, up, kids: [], effects: [], timers: [], keys: [], asked: [], saved: [], mine: [], pics: [], layer: null, page: false, seen: 0, stale: false, always: false })
   const stale = c => { for (; c && !c.stale; c = c.up) c.stale = true }
-  const drop = c => { for (const k of c.kids) if (k.seen !== draws) drop(k); for (const e of c.effects) gone.push(e[0]); busy.delete(c); if (comps.get(c.at) === c) comps.delete(c.at); if (c.id) { byId.delete(c.id); fast.drop(c.id); spare.push(c.id) } }
+  const drop = c => { for (const k of c.kids) if (k.seen !== draws) drop(k); for (const e of c.effects) gone.push(e[0]); busy.delete(c); leads.delete(c); if (comps.get(c.at) === c) comps.delete(c.at); if (c.id) { byId.delete(c.id); fast.drop(c.id); spare.push(c.id) } }
   const each = (c, what, out) => { if (c.deaf && what === 'keys') return out; for (const x of c[what]) out.push(x); for (const k of c.kids) each(k, what, out); return out }
-  const roomed = () => { room = `${place} ${screen.width} ${screen.height}` }
+  const roomed = () => { room = `${place} ${screen.width} ${screen.height} ${buttons.w}` }
 
   // ---- the names every page can use
   // What pages have in common no page can change. The stage changes some of it itself, with `changed`.
@@ -142,6 +143,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     useRecord: hook((_, kind, id) => { kind = mine(kind); if (wired && !LOCAL.has(kind)) { const r = known(kind, id); frame.asked.push([kind, id, r]); return r && { ...r } } const l = rowsOf(kind), r = l[find(l, id)]; frame.asked.push([kind, id, r]); return r && { ...r } }),
     useStyle: hook(() => need().scope.style),
     useScreen: hook(() => screen),
+    // The room that the buttons of the window take at the top left, for a frame that leaves it: `share` is how much of that this component
+    // does, and together they have to come to 1. Else everything stands under a strip for the buttons, and this is 0.
+    useWindowButtons: hook((_, share = 1) => { need(); if (!share || still || place || !engine.shell) return NONE; leads.set(frame, share); return buttons }),
   }
   const act = (name, ...args) => { acts.push({ app: name, args }); state.dirty = true }
   const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => { if (!wired) return act('ask', text, o); const chat = o?.chat ?? fresh(); act('ask', text, { ...o, chat }); prompted(String(text), chat, o ?? {}); return chat }, copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => engine.hosted && a[0] && typeof a[0] === 'object' ? act('do', '', a[0]) : act('do', ...a), setStyle: s => act('setStyle', s), ...app }
@@ -279,7 +283,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (fast && !still) { c.id = had?.id || (spare.pop() ?? ++ids); byId.set(c.id, c) }
     if (!twin) comps.set(at, c)
     drawn.push(c); over.kids.push(c)
-    if (had) { had.seen = draws; busy.delete(had); for (const e of had.effects) gone.push(e[0]) }
+    if (had) { had.seen = draws; busy.delete(had); leads.delete(had); for (const e of had.effects) gone.push(e[0]) }
     try {
       frame = owner = c; always = false
       const made = f(props), saw = c.id ? fast.looked(f) : 0 // 1: it read the time, 2: it reads what its module changes
@@ -607,7 +611,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const { f: Now, scope } = instead(P, scopeOf(root, engine.meta.style)), h0 = homeOf(P, page)
     changed(appApi, { page: { id: page, title: engine.meta.title ?? '', ...app.page } }); roomed()
     if (fast?.loosened()) whole = true
-    if (whole) { comps = new Map(); byId.clear(); ids = spare.length = 0; busy.clear(); sized.clear(); fast?.clear(); checked = changes; top = null } else refresh()
+    if (whole) { comps = new Map(); byId.clear(); ids = spare.length = 0; busy.clear(); leads.clear(); sized.clear(); fast?.clear(); checked = changes; top = null } else refresh()
     const before = top?.kids ?? []
     frame = owner = null; always = false; top = record('', null)
     let tree
@@ -710,7 +714,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       }
       return true
     },
-    resize(w, h) { size.width = w; size.height = h; changed(screen, { width: w, height: h, narrow: w < 720, phone: w < 720 }); state.dirty = true },
+    resize(w, h, bw = 0, bh = 0) { buttons = bw ? Object.freeze({ w: bw, h: bh }) : NONE; size.width = w; size.height = h; changed(screen, { width: w, height: h, narrow: w < 720, phone: w < 720 }); state.dirty = true },
+
+    // Whether the frame that was drawn last leaves room for the buttons of the window.
+    leads() { let n = 0; for (const share of leads.values()) n += share; return n >= 1 },
 
     // ---- for a client, which has the time, the records and the sizes
     // When the next timer is due, or nothing. A timer keeps its time from one draw to the next.

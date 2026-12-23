@@ -217,3 +217,6 @@ uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t
 }
 // A link comes with the start here, or from a second one by way of the first.
 uint64_t vampi_os_given(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0; }
+// The window has a bar of its own. Tests can ask for the room that a Mac needs: see lab/ref/native/use.mjs.
+uint64_t vampi_os_buttons(uint64_t led) { return getenv("VAMPI_LAB_BUTTONS") ? (led ? 84ull : 62ull) << 32 | 44u << 16 | 28u : 0; }
+uint64_t vampi_os_grab(uint64_t clicks) { (void)clicks; return 0; }

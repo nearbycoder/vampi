@@ -38,6 +38,9 @@ pub struct Shell {
     shown: Vec<u32> = []
     frame: Frame
     scale: f32 = 0.0
+    /// How high the bar is that moves the window, and whether the page leaves room for the buttons in it.
+    bar: f32 = 0.0
+    led: bool = true
     light: bool = false
     title: str = ""
     ime: ui.ImeCursor = ui.ImeCursor { x: 0.0, y: 0.0, w: 0.0, h: 0.0, sel_start: 0, sel_end: 0, active: 0, pad: 0 }
@@ -167,8 +170,17 @@ fn Shell.measure(mut s: Shell, window: ui.Window, w: f32, h: f32) needs { OsHost
     s.frame.h = h
     s.scale = scale
     s.core.size(w, h, scale, [0.0, 0.0, 0.0, 0.0])
+    s.set_buttons()
     s.due = 0.0
     s.force = true
+}
+
+/// The buttons of the window where the page has them. See [[OsHost.buttons]].
+fn Shell.set_buttons(mut s: Shell) needs { OsHost } {
+    s.led = s.core.leads()
+    let n = OsHost.buttons(if s.led { 1 } else { 0 })
+    s.bar = ((if s.led { n >> 16 } else { n }) & 0xFFFF).to_f32()
+    s.core.buttons((n >> 32).to_f32(), ((n >> 16) & 0xFFFF).to_f32(), (n & 0xFFFF).to_f32())
 }
 
 fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs: std.sync.Channel<Job>)
@@ -183,6 +195,8 @@ fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs
         s.taps = if now - s.tap_at < TAP_MS && (x - s.tap_x).abs() < TAP_PT && (y - s.tap_y).abs() < TAP_PT { s.taps + 1 } else { 1 }
         s.tap_at = now; s.tap_x = x; s.tap_y = y
         changed = s.core.hears(s.event(.Down { button: .Left, clicks: s.taps }, ev, now), false, now)
+        // Whoever moves the window by it does not hear of its end.
+        if y < s.bar && s.core.sheet.idle() && OsHost.grab(s.taps.to_u64()) == 1 { let _ = s.core.hears(s.event(.Up { button: .Left }, ev, now), false, now) }
     }
     else if ev.kind == ui.engine.EV_UP { s.x = x; s.y = y; changed = s.core.hears(s.event(.Up { button: .Left }, ev, now), false, now) }
     else if ev.kind == LEFT_EVENT { changed = s.core.point(.Leave, 0.0, 0.0, false, true, now) }
@@ -207,7 +221,7 @@ fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs
     else if ev.kind == ui.engine.EV_FOCUS { s.core.away(false) }
     else if ev.kind == ui.engine.EV_RESIZE { s.measure(window, x, y); return }
     else if ev.kind == ui.engine.EV_QUIT { s.quit = true; return }
-    else if ev.kind == LOOK_EVENT { s.look(); return }
+    else if ev.kind == LOOK_EVENT { s.look(); s.measure(window, s.frame.w, s.frame.h); return }
     else if ev.kind == GIVEN_EVENT { s.wish(if ev.mods == 1 { .Safe } else { wish_of(os_given()) }); return }
     else { return }
     if s.lab.on && (ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_KEY) { s.lab.did = now }
@@ -298,7 +312,7 @@ fn Shell.watch_clock(mut s: Shell) needs { ui.WindowHost, std.sys.Clock } {
 
 /// Lets the core paint, and shows it when it is another picture than before.
 fn Shell.show(mut s: Shell, mut window: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    needs { ui.WindowHost, OsHost, std.sys.Fs, std.sys.Clock } {
     let start = Shell.now()
     let wake = s.core.paint(start, |words| window.measure_text(words, 100.0, 0, "") / 100.0)
     if s.core.sheet.native.fonts.len() > 0 {
@@ -306,6 +320,7 @@ fn Shell.show(mut s: Shell, mut window: ui.Window, mut scene: ui.Scene<Msg>, job
         for f in std.mem.replace(mut s.core.sheet.native.fonts, []) { try { s.core.sheet.font_came(f, std.sys.Fs.read("${s.fonts}/${vampi_client.font_file(f)}.ttf")?) } catch { _ => () } }
         wake = s.core.paint(start, |words| window.measure_text(words, 100.0, 0, "") / 100.0)
     }
+    if s.core.leads() != s.led { s.set_buttons() }
     let painted = Shell.now()
     s.due = if wake < 0.0 { -1.0 } else { start + wake }
     // What moved away under a pointer that rests.

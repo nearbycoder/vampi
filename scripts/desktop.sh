@@ -86,6 +86,13 @@ DESKTOP
     echo "dist/$name.tar.gz"
 }
 
+# What writes the look of the disk image, in a folder of its own.
+dmg_tool() {
+    [ -x "$out/dmg-tool/bin/dmgbuild" ] && return
+    python3 -m venv "$out/dmg-tool"
+    "$out/dmg-tool/bin/pip" install --quiet --disable-pip-version-check --only-binary :all: --require-hashes -r scripts/dmg-requirements.txt
+}
+
 bundle_macos() {
     local app=dist/Vampi.app icons="$out/Vampi.iconset" size number=0.0.0 dmg=dist/Vampi-macos.dmg sign
     # Apple takes only digits and dots here. A build without a version tag is 0.0.0.
@@ -95,23 +102,28 @@ bundle_macos() {
     # One app for both kinds of Mac. Blood 0.0.19 splits the program into parts, and for Intel each
     # then names functions of the others in a way Apple's object files cannot hold. Optimising at
     # link time puts the parts together first.
-    blood build vampi_desktop.main --target x86_64-apple-darwin --lto full -o "$out/bin/vampi-x86_64"
-    lipo -create "$out/bin/vampi" "$out/bin/vampi-x86_64" -output "$app/Contents/MacOS/vampi"
+    # ONE_KIND leaves the other one out, for tests.
+    if [ -n "${ONE_KIND:-}" ]; then cp "$out/bin/vampi" "$app/Contents/MacOS/vampi"; else
+        blood build vampi_desktop.main --target x86_64-apple-darwin --lto full -o "$out/bin/vampi-x86_64"
+        lipo -create "$out/bin/vampi" "$out/bin/vampi-x86_64" -output "$app/Contents/MacOS/vampi"
+    fi
     cp -R "$out/share/vampi/fonts" "$app/Contents/Resources/fonts"
     ship "$app/Contents/Resources"
     blood build vampi.main --release -o "$out/bin/server-here"
-    blood build vampi.main --target x86_64-apple-darwin --lto full -o "$out/bin/server-x86_64"
-    lipo -create "$out/bin/server-here" "$out/bin/server-x86_64" -output "$app/Contents/MacOS/vampi-server"
+    if [ -n "${ONE_KIND:-}" ]; then cp "$out/bin/server-here" "$app/Contents/MacOS/vampi-server"; else
+        blood build vampi.main --target x86_64-apple-darwin --lto full -o "$out/bin/server-x86_64"
+        lipo -create "$out/bin/server-here" "$out/bin/server-x86_64" -output "$app/Contents/MacOS/vampi-server"
+    fi
     # macOS has no certain way to draw an SVG: `brew install librsvg` gives one.
-    if rsvg-convert -w 1024 -h 1024 assets/icon.svg -o "$out/icon.png" ||
-        sips -s format png -z 1024 1024 assets/icon.svg --out "$out/icon.png" >/dev/null; then
+    if rsvg-convert -w 1024 -h 1024 assets/icon-mac.svg -o "$out/icon.png" ||
+        sips -s format png -z 1024 1024 assets/icon-mac.svg --out "$out/icon.png" >/dev/null; then
         for size in 16 32 128 256 512; do
             sips -z $size $size "$out/icon.png" --out "$icons/icon_${size}x$size.png" >/dev/null
             sips -z $((size * 2)) $((size * 2)) "$out/icon.png" --out "$icons/icon_${size}x$size@2x.png" >/dev/null
         done
         iconutil -c icns "$icons" -o "$app/Contents/Resources/Vampi.icns"
     else
-        echo "desktop: no icon, because nothing here can draw assets/icon.svg" >&2
+        echo "desktop: no icon, because nothing here can draw assets/icon-mac.svg" >&2
     fi
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -142,13 +154,11 @@ PLIST
     "${sign[@]}" --options runtime --identifier dev.vampi.server "$app/Contents/MacOS/vampi-server"
     "${sign[@]}" --options runtime "$app"
     codesign --verify --strict "$app"
-    rm -rf "$dmg" "$out/dmg"
-    mkdir "$out/dmg"
-    cp -R "$app" "$out/dmg/"
-    ln -s /Applications "$out/dmg/Applications"
+    dmg_tool
+    rm -f "$dmg"
     # Something on the machine now and then still holds the volume.
     for size in 1 2 3; do
-        hdiutil create -quiet -ov -volname Vampi -srcfolder "$out/dmg" -format UDZO "$dmg" && break
+        "$out/dmg-tool/bin/dmgbuild" -s scripts/dmg-settings.py -D "app=$app" Vampi "$dmg" && break
         [ $size -lt 3 ] || exit 1
         sleep 5
     done
@@ -177,5 +187,6 @@ case "${1:-build}" in
     test) shift; test_it "$@" ;;
     bundle) build; if [ "$(uname)" = Darwin ]; then bundle_macos; else bundle_linux; fi ;;
     smoke) build; smoke ;;
+    dmg-tool) dmg_tool ;;
     *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

@@ -19,12 +19,39 @@ static NSString *given;
     (void)note;
     (void)blood_ui_post_event(window, EVENT_LOOK, 0, 0, 0);
 }
+- (void)moved:(NSNotification *)note { (void)note; place(); }
 - (void)help:(id)from {
     (void)from;
     (void)blood_ui_post_event(window, EVENT_GIVEN, 1, 0, 0);
 }
 @end
 static VampiHears *hears;
+
+// The page goes on under the title bar, which has nothing but the three buttons. AppKit lays them out anew whenever it likes.
+static const CGFloat BAR = 44, STRIP = 28;
+static bool led = true, placing;
+
+static NSWindow *own(void) {
+    for (NSWindow *w in NSApp.windows) if ((w.styleMask & NSWindowStyleMaskTitled) && (w.styleMask & NSWindowStyleMaskFullSizeContentView)) return w;
+    return nil;
+}
+static void place(void) {
+    NSWindow *w = own();
+    NSButton *close = [w standardWindowButton:NSWindowCloseButton];
+    NSView *bar = close.superview.superview;
+    if (!bar || placing || (w.styleMask & NSWindowStyleMaskFullScreen)) return;
+    placing = true;
+    CGFloat high = led ? BAR : STRIP, x = led ? 18 : 10;
+    NSRect to = NSMakeRect(0, w.frame.size.height - high, w.frame.size.width, high);
+    if (!NSEqualRects(bar.frame, to)) bar.frame = to;
+    CGFloat from = close.frame.origin.x;
+    for (NSWindowButton b = NSWindowCloseButton; b <= NSWindowZoomButton; b++) {
+        NSButton *one = [w standardWindowButton:b];
+        NSPoint at = NSMakePoint(x + one.frame.origin.x - from, round((high - one.frame.size.height) / 2));
+        if (!NSEqualPoints(one.frame.origin, at)) [one setFrameOrigin:at];
+    }
+    placing = false;
+}
 
 uint64_t vampi_os_start(uint64_t host) {
     window = host;
@@ -34,6 +61,18 @@ uint64_t vampi_os_start(uint64_t host) {
     [[NSDistributedNotificationCenter defaultCenter] addObserver:hears selector:@selector(look:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
     [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:hears selector:@selector(look:)
         name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+    NSNotificationCenter *here = [NSNotificationCenter defaultCenter];
+    NSWindow *w = own();
+    NSButton *close = [w standardWindowButton:NSWindowCloseButton];
+    for (NSView *v in @[close ?: [NSView new], close.superview.superview ?: [NSView new]]) {
+        v.postsFrameChangedNotifications = YES;
+        [here addObserver:hears selector:@selector(moved:) name:NSViewFrameDidChangeNotification object:v];
+    }
+    for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
+        [here addObserver:hears selector:@selector(moved:) name:n object:w];
+    // Without the buttons the page has the room.
+    for (NSNotificationName n in @[NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification])
+        [here addObserver:hears selector:@selector(look:) name:n object:w];
     NSMenu *bar = [NSApp mainMenu];
     if (bar) {
         NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:@"Help" action:nil keyEquivalent:@""];
@@ -78,4 +117,29 @@ uint64_t vampi_os_given(uint8_t *out, uint64_t cap) {
     NSString *link;
     @synchronized(hears) { link = given; given = nil; }
     return link ? give(out, cap, link.UTF8String) : 0;
+}
+uint64_t vampi_os_buttons(uint64_t to) {
+    NSWindow *w = own();
+    if (!w || (w.styleMask & NSWindowStyleMaskFullScreen)) return 0;
+    led = to != 0;
+    place();
+    uint64_t across = (uint64_t)ceil(NSMaxX([w standardWindowButton:NSWindowZoomButton].frame)) + (led ? 12 : 0);
+    return across << 32 | (uint64_t)BAR << 16 | (uint64_t)STRIP;
+}
+uint64_t vampi_os_grab(uint64_t clicks) {
+    NSWindow *w = own();
+    if (!w) return 0;
+    if (clicks == 2) {
+        NSString *does = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
+        if ([does isEqualToString:@"Minimize"]) [w performMiniaturize:nil];
+        else if (![does isEqualToString:@"None"]) [w performZoom:nil];
+        return 1;
+    }
+    if (!([NSEvent pressedMouseButtons] & 1)) return 0;
+    NSEvent *e = [NSApp currentEvent];
+    if (e.window != w || (e.type != NSEventTypeLeftMouseDown && e.type != NSEventTypeLeftMouseDragged))
+        e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:w.mouseLocationOutsideOfEventStream modifierFlags:0
+            timestamp:[NSProcessInfo processInfo].systemUptime windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    [w performWindowDragWithEvent:e];
+    return 1;
 }
