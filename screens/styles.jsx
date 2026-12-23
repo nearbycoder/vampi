@@ -1,0 +1,106 @@
+import { style as night } from 'styles/night'
+
+// How all of Vampi looks. Pressing a style puts it on at once, everywhere, on this device only; the bar at the foot keeps it or goes back.
+export const page = { title: 'Styles', icon: 'palette', about: 'Choose how all of Vampi looks' }
+const c = (bg, surface, raised, line, text, muted, accent, onAccent) => ({ bg, surface, raised, line, text, muted, accent, onAccent })
+export const samples = {
+  session: [{ id: 'this', env_name: 'Studio', link: 'online' }], settings: [{ id: 'look', style: 'night' }],
+  styles: [
+    { id: 'night', title: 'Night', about: 'Near black, warm greys and one deep red', dark: true, style: {} },
+    { id: 'paper', title: 'Paper', about: 'White, ink and one blue', style: { colors: c('#fbfbfa', '#ffffff', '#efeeec', '#e2e0dc', '#1b1a19', '#6d6a66', '#2257d6', '#ffffff') } },
+    { id: 'news', title: 'Newspaper', about: 'Ink, rules and serifs', style: { colors: c('#f6f2ea', '#f6f2ea', '#e9e3d6', '#1f1d1a', '#1a1816', '#625c52', '#8c1c13', '#fbf7ef'), fonts: { body: 'serif', title: 'didone' }, weights: { title: 700, label: 600 }, radius: { control: 0, card: 0 } } },
+    { id: 'brutal', title: 'Brutal', about: 'Thick lines, hard shadows, no curves', parts: ['Button', 'Card'], style: { colors: c('#f3efe2', '#ffffff', '#ffe14d', '#111111', '#111111', '#55524a', '#ff4d2e', '#111111'), fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 }, line: 2 } },
+    { id: 'term', title: 'Terminal', about: 'Green on black, one font', dark: true, parts: ['Sidebar', 'Button'], style: { colors: c('#050805', '#081008', '#0f2212', '#1f4a28', '#8dfba4', '#4fae66', '#8dfba4', '#041006'), fonts: { body: 'mono', title: 'mono' }, weights: { title: 500, label: 400 }, radius: { control: 0, card: 0 } } },
+    { id: 'glass', title: 'Glass', about: 'Frosted panes over dusk', dark: true, style: { colors: c({ from: '#233048', to: '#5b3b58', angle: 150 }, '#ffffff17', '#ffffff26', '#ffffff2e', '#f7f4f8', '#c5bccb', '#f5c6a5', '#2a1c1d'), fonts: { body: 'geo', title: 'geo' }, radius: { control: 14, card: 24 } } },
+    { id: 'harbour', title: 'Harbour', about: 'Slate blue and brass', dark: true, own: true, style: { colors: c('#0e1520', '#141d2b', '#1d293b', '#2a384e', '#e6edf7', '#8fa0b8', '#d9a441', '#1b1405') } },
+    { id: 'meadow', title: 'Meadow', about: 'Pale green, round and quiet', style: { colors: c('#eef3ea', '#fbfdf9', '#dfe8d9', '#cbd8c3', '#1d2a1c', '#5d6e59', '#2f7a3d', '#ffffff'), fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 17, card: 20 } } },
+    { id: 'studio', title: 'Print shop', about: 'Cream, black and vermilion', style: { colors: c('#f4ead8', '#fffaf0', '#efe2ca', '#cbb997', '#2b2118', '#77654f', '#c93c1b', '#fff7ea'), fonts: { body: 'grotesk', title: 'slab' }, radius: { control: 2, card: 2 } } },
+  ],
+}
+
+const over = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b ?? {})) o[k] = v && typeof v === 'object' && !Array.isArray(v) && !v.from && a[k] && typeof a[k] === 'object' && !a[k].from ? over(a[k], v) : v; return o }
+
+// A small Vampi in this style: the sidebar, a page, words, a button and a chart. Only boxes and text, so the style in force
+// adds nothing to it.
+export function StyleSample({ w, h }) {
+  const s = useStyle(), r = Math.min(s.radius.card, 14), side = Math.round(w * 0.27), corner = Math.min(s.radius.control, 9)
+  const line = (n, on) => <Row key={n} w="fill" h={15} pad={[5, 0]} gap={5} radius={Math.min(corner, 5)} bg={on ? 'raised' : undefined}><Col w={5} h={5} radius={Math.min(corner, 2)} bg={on ? 'accent' : 'muted'} /><Col w={n} h={3} radius={1.5} bg={on ? 'text' : 'muted'} /></Row>
+  return (
+    <Row w={w} h={h} gap={0} align="stretch" bg="bg" clip radius="card" border="line" borderW={s.line}>
+      <Col w={side} gap={3} pad={[12, 6, 8, 8]}>{line(26)}{line(34, true)}{line(22)}{line(30)}{line(18)}</Col>
+      <Col grow h="fill" gap={7} pad={[12, 11]} bg="surface" border="line" borderW={s.line} borders="l">
+        <Text size={Math.min(19, s.sizes.title * 0.66)} font="title" weight={s.weights.title} lines={1} leading={1.15} color="text">Monday</Text>
+        <Text size={11} font="body" color="muted" lines={1}>Three things are due today</Text>
+        <Space />
+        <Row w="fill" gap={8} align="end">
+          <Row w="hug" h={22} pad={[10, 0]} radius={Math.min(corner, 11)} bg="accent"><Text size={10.5} font="body" weight={s.weights.label} color="onAccent" lines={1}>Add</Text></Row>
+          <Row w="hug" h={22} pad={[10, 0]} radius={Math.min(corner, 11)} bg="raised" border="line" borderW={Math.min(s.line, 1.5)}><Text size={10.5} font="body" weight={s.weights.label} color="text" lines={1}>Later</Text></Row>
+          <Space />
+          {[10, 17, 13, 24, 20].map((b, i) => <Col key={i} w={5} h={b} radius={Math.min(corner, 2)} bg={i === 3 ? 'accent' : 'line'} />)}
+        </Row>
+      </Col>
+    </Row>
+  )
+}
+
+export function StyleCard({ style: one, w, worn, onPress }) {
+  const h = Math.round(w * 0.56), s = useStyle()
+  return (
+    <Col w={w} gap={10} label={`${one.title}: ${one.about}`} hover={{ opacity: 0.88 }} onPress={onPress}>
+      <Styled with={over(night, one.style)}><StyleSample w={w} h={h} /></Styled>
+      <Row w="fill" gap={8} pad={[2, 0]} align="start">
+        <Col grow gap={1}><Text size="sm" weight={s.weights.title} lines={1}>{one.title}</Text><Text size="sm" color="muted" lines={1}>{one.about}</Text></Col>
+        {worn && <Badge tone={worn === 'Trying' ? 'accent' : undefined}>{worn}</Badge>}
+      </Row>
+    </Col>
+  )
+}
+
+export function StyleAsk() {
+  const [words, setWords] = useState('')
+  const make = () => { if (words.trim()) { app.ask(`Make a style for all of Vampi: ${words.trim()}`); setWords('') } }
+  return (
+    <Row w={screen.narrow ? 'fill' : 400} gap={8}>
+      <Input grow label="Describe a style" placeholder="Describe a style, and have it made" value={words} onChange={setWords} onEnter={make} />
+      <Button kind="primary" off={!words.trim()} onPress={make}>Make</Button>
+    </Row>
+  )
+}
+
+const KINDS = [['', 'All'], ['light', 'Light'], ['dark', 'Dark'], ['mine', 'Yours']]
+export default function Styles() {
+  const s = useStyle(), here = useRecord('session', 'this'), worn = useRecord('settings', 'look')?.style ?? 'night'
+  const [kind, setKind] = useState('')
+  const all = useRecords('styles').filter(x => !kind || (kind === 'mine' ? x.own : !!x.dark === (kind === 'dark')))
+  const phone = screen.narrow, pad = phone ? 16 : 32
+  return (
+    <Col w="fill" h={screen.height} gap={0}>
+      <Col w="fill" gap={phone ? 14 : 18} pad={[phone ? 14 : 28, pad, 18, pad]}>
+        {!phone && <Row w="fill" gap={16}><Col grow gap={4}><Text size="title" font="title" weight={s.weights.title} leading={1.15}>Styles</Text><Text color="muted">Press one to put it on. Nothing is kept until you say so.</Text></Col><StyleAsk /></Row>}
+        {phone && <StyleAsk />}
+        <Row><Choice value={kind} onChange={setKind} options={KINDS.map(([value, label]) => ({ value, label }))} /></Row>
+      </Col>
+      {all.length ? <Tiles key={kind} count={all.length} w={screen.width} pad={pad} minW={phone ? 300 : 250} gap={24} itemH={w => Math.round(w * 0.56) + 52} item={(i, w) => {
+        const x = all[i]
+        return x ? <StyleCard key={x.id} style={x} w={w} worn={here?.trying === x.id ? 'Trying' : x.id === worn ? 'In use' : ''} onPress={() => app.do('try_style', { style: x.id === worn ? undefined : x.id })} /> : null
+      }} /> : <Empty icon="palette" title="None yet">A style you have made shows here.</Empty>}
+    </Col>
+  )
+}
+
+// Stands under the page while a style is tried, so that it can be seen on every page before it is kept.
+export function TryBar() {
+  const here = useRecord('session', 'this'), one = useRecord('styles', here?.trying ?? ''), s = useStyle()
+  if (!here?.trying) return null
+  return (
+    <Row w="fill" minH={52} gap={8} pad={screen.narrow ? [16, 6] : [8, 0, 0, 10]} border={screen.narrow ? 'line' : undefined} borders="t" enter="rise">
+      <Icon name="palette" size={16} color="muted" />
+      <Text size="sm" grow lines={2}><Text weight={s.weights.title}>{one?.title ?? 'A new style'}</Text><Text color="muted">{screen.narrow ? '' : '  You are trying it. Look around, then decide.'}</Text></Text>
+      <Button size="sm" kind="quiet" onPress={() => app.do('try_style', {})}>Go back</Button>
+      <Button size="sm" kind="primary" onPress={() => app.setStyle(here.trying)}>Keep it</Button>
+    </Row>
+  )
+}
+
+// Further pictures for the lab.
+export const states = { trying: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'online', trying: 'harbour' }] } } }

@@ -10,8 +10,12 @@ export function Badge({ tone, icon, children, color, ...rest }) {
   )
 }
 
-export function Kbd({ children }) {
-  return <Row w="hug" h={20} pad={[6, 0]} radius={5} bg="raised" border="line"><Text size="xs" mono color="muted">{children}</Text></Row>
+const KEYS = { mod: ['Ctrl', 'Cmd'], alt: ['Alt', 'Option'], shift: ['Shift', 'Shift'], esc: ['Esc', 'Esc'] }
+// `<Kbd>mod K</Kbd>` says Ctrl or Cmd, whichever this machine has. `plain` leaves out the box.
+export function Kbd({ children, plain }) {
+  const s = useStyle(), words = String(children).split(' ').map(k => KEYS[k]?.[app.mac ? 1 : 0] ?? k).join(' ')
+  if (plain) return <Text size="xs" color="muted" lines={1}>{words}</Text>
+  return <Row w="hug" h={20} pad={[6, 0]} radius={Math.min(5, s.radius.control)} bg="raised" border="line"><Text size="xs" color="muted" lines={1}>{words}</Text></Row>
 }
 
 export function Avatar({ name = '?', size = 32, src, color = 'accent' }) {
@@ -68,7 +72,7 @@ export function Ring({ value = 0, size = 96, thick = 9, color = 'accent', childr
   )
 }
 
-export function Spinner({ size = 18, color = 'muted' }) { return <Icon name="refresh" size={size} color={color} spin /> }
+export function Spinner({ size = 18, color = 'muted' }) { return <Icon name="spinner" size={size} color={color} spin /> }
 
 // columns: [{ key, title, w, align, show: row => anything }]
 export function Table({ columns, rows, onRow, empty = 'Nothing here yet' }) {
@@ -164,3 +168,15 @@ export function Pie({ parts, size = 140, thick = 22, children }) {
     </Stack>
   )
 }
+
+// The mark of Vampi: a V of two fangs.
+export function Logo({ size = 20, color = 'accent' }) {
+  return (
+    <Draw w={size} h={size} view={[96, 96]} label="Vampi">
+      <Path d="M3 7L35 17.4A190 190 0 0 0 46.3 90A165 165 0 0 1 3 7ZM93 7L61 17.4A190 190 0 0 1 49.7 90A165 165 0 0 0 93 7Z" fill={color} />
+    </Draw>
+  )
+}
+
+// A small light: something is on, waits or went wrong.
+export function Dot({ tone = 'accent', size = 6, label }) { return <Col w={size} h={size} radius={size / 2} bg={tone} label={label} /> }

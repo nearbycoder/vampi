@@ -25,17 +25,18 @@ const named = (code, path) => {
 export const moduleJs = (src, path) => transformSync(named(src, path), { loader: 'jsx', jsx: 'transform', jsxFactory: '$el', jsxFragment: 'Fragment', format: 'cjs', sourcefile: path, target: 'es2022', supported: { 'template-literal': true } }).code
 export const kitsOf = files => Object.fromEntries([...files].filter(([p]) => p.startsWith('kit/')).map(([p, s]) => [p, [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])]))
 const STAGE = fs.readFileSync(ROOT + '/packages/stage/stage.js', 'utf8')
-export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, log = () => {} }) {
+export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, previews = Infinity, log = () => {} }) {
   const live = vm.createContext({ console: { log: (...a) => log(a.map(String).join(' ')), warn() {}, error() {} } }, { codeGeneration: { strings: false, wasm: false } })
-  const made = new Map(), source = path => {
+  const made = new Map(), seen = new Map(), source = path => {
     if (!files.has(path)) return
     if (!made.has(path)) made.set(path, vm.runInContext(`(function(module, exports, require) {${moduleJs(files.get(path), path)}\n})`, live, { filename: path }))
-    return made.get(path)
+    return (m, ...a) => { made.get(path)(m, ...a); seen.set(path, m.exports) }
   }
   vm.runInContext(STAGE + '\nglobalThis.$stage = stage', live, { filename: 'stage.js' })
-  const engine = live.$stage({ load: source, kits: kitsOf(files), page, style, records, size: screen, saved, now, app })
+  const engine = live.$stage({ load: source, kits: kitsOf(files), page, style, records, size: screen, saved, now, app, previews })
   Object.assign(live, engine.names)
   engine.begin()
+  engine.exportsOf = path => seen.get(path)
   engine.edit = (path, src) => { files.set(path, src); made.delete(path); engine.begin() }
   return engine
 }

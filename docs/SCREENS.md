@@ -1,0 +1,187 @@
+# What the built-in screens read and write
+
+The server and the client are built from these tables. A screen changes a record with `.put`, `.add` and `.remove`; the change shows at
+once and goes to the server as an action, which may refuse it. Fields a page may write are marked **w**; writing any other is refused.
+What only a person may do goes through `Trusted`. `samples` in `screens/*` are for the lab and for checking: never seed them on a server.
+
+- **Made** kinds are put together when they are asked for. **Device** kinds are made by the client and work while the server does not answer.
+- **One record, all its fields.** `asks`, `changes`, `runs`, `models`, `agents` and `settings/chat` are used by more than one group of screens. Each has the
+  fields of every table that names it. Where two tables give one field differently, the one under Chat holds. An option of an ask that allows
+  something is `once`, `always` or `no`, answered with `<Trusted do={{ ask: ID, answer: 'once' }} />`.
+- **`app.do('name', { … })`** sends `{ do: 'name', … }`; `app.do({ … })` sends its fields as they are.
+- **Ids.** `app.open` takes `home` `library` `styles` `settings` `chat`, the id of a page (`board`), or `apps/<id>` to try an app of the library
+  without keeping it. `app.page` is `{ id, title }` of what is open, with the same ids (the lab gives paths: `screens/home`).
+- **Room.** `screen` is the room a page has, not the window: beside a chat it is narrower.
+- **Replaceable.** A style replaces any component that a file in `screens/` exports by exporting the same name, the default one too (`Home`, `Shell`).
+  The original stays in reach there: `import { Sidebar } from 'screens/shell'`.
+
+## New in the language
+
+| What | Meaning |
+|---|---|
+| `<Outlet w h radius border borderW shadow />` | The open page: scrolls, painted with the page's own background, words and fonts. Numbers for `w` and `h` are its `screen` |
+| `<Outlet page="screens/chat" params={{…}} />` | Another page in the same way, with its own `app.page` and `app.params` |
+| `<Preview page="apps/water" w={320} view={[1200, 800]} style="paper" />` | A still picture of a page, made by running it at `view` points and making it small. Nothing in it answers. An app shows its `samples`, a page of the person (`pages/…`) what is in it now. What is inside `<Preview>` shows until the code is there. A draw makes at most two new ones and keeps them. When `load` does not have the path yet, fetch it and draw again |
+| `<Styled with="paper">` | A whole style by its id, or some tokens with `with={{ colors: … }}`, for what is inside |
+| `useRecords(kind, { find: 'words' })` | Rows that hold all of these words. `.length` is the number of all that match |
+| **Long** kinds | Come in parts. `.length` is right from the start. A row that is not here yet is `undefined` when read with `list[i]`; reading it asks for it and those around it |
+| `<List items={n} item={i => …} />` | `n` rows by number, for long kinds |
+
+## Frame, home, library, styles, search, page bar
+
+Files: `screens/shell`, `home`, `library`, `styles`, `search`, `page-bar`, `environments`, `pairing`, `waiting`, `offline`, `notices`, `questions`.
+
+| Kind or function | Fields |
+|---|---|
+| `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `safe` (safe mode) |
+| `environments` (device) | `id`, `name`, `url`, `link`, `current`, `asks` (how many questions wait there) |
+| `notices` (device) | `id`, `text`, `tone` `bad` `good` or blank, `at_ms`, `undo` (id of a change that can be taken back). `.remove` dismisses. Refused actions and `app.notify` make them |
+| `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `app` (the library app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |
+| `versions` | As under Settings, asked with `where: { of: 'pages/board' }`. `<Preview page="pages/board@12">` shows version 12 |
+| `chats`, `messages`, `asks`, `changes`, `agents` | As under Chat. Also `asks.from`: the title of its chat, and `asks.at_ms` |
+| `automations` | As under Settings |
+| `library` (made, long) | `id`, `path` (`apps/water`), `title`, `icon`, `about`, `topic`, `dark`, `kept` (id of the page made from it), `look` `{ bg, surface, text, muted, accent, line }`: what its card is drawn with before the code is here |
+| `topics` (made) | `id`, `title`, `count` |
+| `styles` | As under Settings. `settings/look` says which one is in use |
+| `found` (made), asked with `{ find, limit }` | `id`, `title`, `icon`, `kind` (`Chat` `Record` `Setting` `Library`), `detail`, `page`, `params`: what to open. Best first, under 50 ms. Pages and commands are found on the device |
+| `app.ask(words, { chat, page, quiet })` | As under Chat. Without `chat` it starts a new one. It gives the chat's id. `quiet: true` stays on the page |
+| `app.do('undo', { change })`, the same as `app.do({ undo: change })` | Takes back one change, or without `change` the last one |
+| `app.do('keep', { app, instead, ask })` | Makes a page of a library app and opens it. `instead`: the page whose place in the navigation it takes; that page is hidden and its records stay. `ask`: words for an agent as soon as it is kept |
+| `app.do('try_style', { style })` | This device wears a style until it is kept with `app.setStyle(id)` or left, with no `style` |
+| `app.do('pick_around')` | Select mode: lets go of the last thing and takes what is around it |
+| `app.do('switch', { env })`, `('add_environment')`, `('cancel_pairing')`, `('retry')` | Environments of this device. `retry` connects now |
+
+| `<Trusted do={…} />` | |
+|---|---|
+| `{ restore: 'pages/board', version }` | As under Settings |
+| `{ delete_page: id }` | Its records stay, and undo brings it back |
+| `{ pair: url, code }` | |
+| `{ forget: env }` | Removes an environment from this device |
+
+Asked of the client: `mod+k`, `mod+e`, `mod+j`, `mod+b` and `mod+,` reach the frame from any page and field, before the page. A `Layer` stops all other keys
+from reaching what is under it. A plain key such as `?` is not given to `useKey` while someone types in a field. `app.mac` is true on a
+Mac, for how keys are written.
+
+Every part of the frame gets `frame` (from `useFrame` in `screens/shell`), so a style that replaces one, `Sidebar` for example, has all it needs:
+
+| `frame` | |
+|---|---|
+| `at`, `title` | The page on screen: its id and its name |
+| `phone`, `roomy`, `slim`, `docked`, `listed` | The room there is: a phone, a wide window, the rail in place of the sidebar, a chat beside the page, the page lists the chats itself |
+| `bar`, `menu`, `over`, `chat`, `browse`, with `setBar` and so on | What is open: the page bar, the page's menu, `search` or `keys`, the chat beside the page, the phone's list of pages |
+| `go(id, params)`, `select()`, `fold()`, `openChat(id)`, `newChat()`, `toggleChat()` | What a person does |
+
+The library's grid is `Tiles` of `kit/layout`: `count`, `w`, `minW`, `gap`, `rowGap`, `itemH(w)`, `item(i, w)`. It draws the rows on screen and no more.
+
+## Chat
+
+Files: `screens/chat` (the frame), `chat-list`, `chat-messages`, `chat-composer`, `model-picker`, `run`. The frame takes
+`<Chat docked chat={id} about={{ id, title }} onClose={f} />`; alone it reads `app.params`.
+
+| Kind or function | Fields |
+|---|---|
+| `chats` | `id`, `title` **w**, `agent` **w**, `model` **w** (blank: the vendor's default), `effort` **w** (blank: the model's default), `status` `idle` `running` `stopping` (**w**: only `stopping`, which stops the turn), `activity` (what it does now, in words), `started_ms` (this turn), `at_ms` (last use), `count` (how many messages it has), `waits` (an ask is open), `unread`, `pinned` **w**, `archived` **w**, `page` (id of the page it was last about), `page_title`, `match` (only with `find`). `.add` makes an empty chat, `.remove` deletes it with its messages. A model or level written while it runs holds from the next prompt |
+| `messages` | `id`, `chat`, `n` (its place, a number that only grows; queued ones come last), `role`, `status`, `text`, `at_ms`, and by role: |
+| … `user` | `status` `sent` `queued`; `page` `{ id, title }`; `about` `[{ words, rec }]`, what was selected. A queued one can be changed (`text` **w**) and taken back (`.remove`) |
+| … `agent` | Markdown; `status` `streaming` `done` `stopped`; `model` (title of the one that wrote it) |
+| … `thought` | `status` `streaming` `done`; `took_ms` |
+| … `tool` | `name`, `does` (`read` `search` `change` `make` `run` `call` `check` `other`), `text` (what it did, in plain words), `detail` (what it acted on, one line), `service` (title of the connected service), `input` (JSON text), `output` (text), both clipped; `status` `running` `waiting` `done` `failed` `stopped`; `took_ms`; `run` (id of the program it ran) |
+| … `asked` | A question that was answered: `text` the question, `detail` the answer, `ok` (only for a permission) whether it was given |
+| … `note` | Something Vampi says. `status` `failed` when it is trouble, and then `reason`: `signed_out` `limit` `missing` `network` `busy` `session` `model`, `resets` (words, for `limit`) |
+| `changes` | One for each page, style or setting an answer changed: `id`, `chat`, `turn` (id of the prompt), `page` (id to open, or blank), `title`, `icon`, `did` `made` `changed` `removed`, `text` (what changed, one line), `undone` **w** (`true` takes it back, `false` brings it back), `trouble` (why that was refused) |
+| `asks` | `id`, `chat`, `run`, `call`, `status` `pending` `answered` `gone`, `kind`, `title`, `about`, and by kind: |
+| … `allow` | `service`, `detail` (exactly what will be sent, JSON or text), `from` `[service titles]` the data came from, `to` (service title it goes to), `options` `[{ id, name, always }]`, the usual one first. Answered only through `<Trusted do={{ ask: ID, answer: OPTION }} />` |
+| … `choose` | `options` `[{ id, name, about }]`, `many`, `other` (words may be typed). Answered by writing `status: 'answered'` with `answer` `{ picks: [ids], words }` **w** |
+| `runs` | A program an agent or an automation ran: `id`, `chat`, `title`, `status` `running` `waiting` `done` `failed` `stopped`, `source`, `started_ms`, `took_ms`, `result` (JSON or text), `trouble`, `line` (of `source`, when it failed), `calls` |
+| … `calls` | In order: `[{ id, text, detail, tool, service, does, writes, status, input, output, took_ms, line, from, ask }]`, `status` also `waiting` and `refused`, `from` the services its input came from, `ask` the open question |
+| `models` | `id` (`claude/opus`), `agent`, `agent_name`, `model`, `name` (without the vendor), `title` (with it), `about`, `star` **w**, `levels` `[{ id, name, usual }]` |
+| `agents` | As in `docs/ARCHITECTURE.md`; used here: `id`, `name`, `status` `looking` `ready` `missing`, `account` `in` `out` `unknown`, `task`, `limits` `[{ name, used, resets }]` |
+| `settings/chat` | `agent` **w**, `model` **w**, `effort` **w**: what a new chat starts with. The server writes it when a chat's are changed |
+| `useRecords('chats', { find })` | Those that hold all of these words in their title or in one message, newest first, with `match`: the text around the newest hit |
+| `app.ask(words, { chat, page, instead, now })` | Sends a prompt; the client shows it at once, and it is queued when the chat runs. `page` is the page it is about, whose code goes along, as does what is selected, which is then let go. `instead` is the id of the last prompt: it and what followed leave the chat, changes stay (retry and edit). `now: true` stops the turn first |
+| `app.picking`, `app.picked` | Select mode, and `[{ id, words, rec, page }]`, what is selected on this screen |
+| `app.do('pick', { on })`, `app.do('unpick', { id })` | Turns select mode on or off; lets go of one thing |
+| `app.do('load_models', { agent })` | Asks an agent again which models it has |
+| `app.open('chat', { chat, about })` | A chat alone; `about` is the page it was opened from. `app.open('settings', { section: 'agents', agent })`, `app.open('run', { run })` |
+
+`where` takes a list for a field: any of these. A chat asks for its newest 40 to 59 messages, and only for the changes and programs of those.
+
+Asked of the stage: a style may replace any part these files export (`Message`, `Prompt`, `Answer`, `ToolCall`, `Thought`, `Steps`, `Changes`, `Composer`,
+`ModelRow`, …) by exporting one with its name. Today `stage.js` looks up only the names of the kit in a style; a component imported from `screens/*` has to be
+looked up by its name too. A component whose properties and records are the same as before should not run again: while an answer streams, only its message changes.
+
+Asked of the client: a `Scroll` with `stick="end"` stays at the end while it is there, and keeps what is in view in its place when rows come in
+above it. A `Layer` `under` something opens above it when there is more room there. An `Entry` with `lines` sends on Enter and breaks on
+Shift+Enter; `up`, `down`, `escape` and `mod+…` reach `useKey` while a field has the focus.
+
+## Settings
+
+`screens/settings.jsx` is opened with `app.open('settings', { section, item })`: `section` is `agents integrations automations safety look
+devices data about`, `item` one thing in it (a connection, an automation). Both blank shows the first section, or on a phone the list.
+A style may replace every exported part by its name.
+
+Times come twice: `…_ms` to sort and draw, and words (`when`, `next`) the server wrote in the person's own time zone. Every kind here is made by the
+server, is empty rather than missing, and never holds a key, a code, a token or an account name.
+
+| Kind or function | Fields |
+|---|---|
+| `machine`, one record `here` | `name`, `version`, `latest`, `notes` (link), `system` (`Linux, x86-64`), `address`, `open` (other devices reach it), `looking` (searches for agents now), `back` (the address a sign-in returns to, for an app of the person's own), `inviting_ms` (when the pairing code ends, 0 without one), `records`, `chats`, `pages`, `space`: `[{ name, bytes }]`. May put: `name` |
+| `agents` | `name`, `by`, `about`, `icon`, `site`, `version`, `latest`, `status` (`ready missing`), `account` (`in out unknown`), `plan`, `limits`: `[{ name, used, resets }]` (percent, words), `limited` (words, while the maker refuses because of a limit), `methods`: `[{ id, name, about }]`, `how` (the maker's install command), `task` (blank, `install update sign_in sign_out models`), `step`, `link`, `code`, `wants_code` (a sign-in under way), `trouble`, `trusted` (may use Vampi's own tools unasked), `model`, `effort` (what new chats start with; blank is the maker's choice). May put: `model`, `effort`, `trusted: false` |
+| `models` | `id` (`claude/opus`), `agent`, `model`, `name`, `about`, `star`, `levels`: `[{ id, name, usual }]`. A blank `model` is what the agent chooses itself. Only agents that are ready. May put: `star` |
+| `settings/chat` | `agent`: who new chats go to. May put |
+| `connections` | `title`, `about`, `icon`, `site`, `via` (`http api program`), `url`, `command` (the whole line), `on`, `status` (`off connecting ready sign_in key refused failed`), `why`, `link` (a sign-in under way), `needs`: `[{ name, label, about, set, optional, plain }]`, `reads`, `writes` (`auto ask off mixed`: the mode of all of its tools of that sort), `tools` (how many), `used` (words), `ideas`: words to ask for. May put: `on: false`. |
+| `tools` | `id` (`linear/create_issue`), `connection`, `name`, `title`, `about`, `writes`, `mode` (`auto ask off`), `used` (words), `uses` (this week). May put: a stricter `mode` (`auto` → `ask` → `off`, or back from `off` to `ask`) |
+| `catalog` | `title`, `about`, `icon`, `group`, `site`, `via`, `sign_in`, `needs` as above, `added` |
+| `automations` | `title`, `about` (what it does), `icon`, `who` (made it), `status` (`on running paused waiting refused failing`), `why`, `when` (`0 8 * * 1-5`, `every 5m` or `hook`), `words` (`Weekdays at 08:00`), `next`, `last` (words), `next_ms`: its times in the next 24 hours, at most 48, `may`: `[{ service, icon, does, writes, mode }]`, `code` (the program), `page`, `page_title`, `terms` (number of what is asked to be allowed), `was` (what changed since it was allowed, words). May put: `paused: true`; may remove |
+| `runs` | `automation`, `at_ms`, `when`, `took`, `status` (`running done failed asking`), `why`, `said` (its result, one line), `calls`: `[{ service, icon, does, detail, writes, status, took }]`. The last 20 of each |
+| `asks` | Questions open now: `title`, `detail`, `service`, `icon`, `from` (chat or automation), `when`, `always` (it may be allowed for good) |
+| `flows` | What may pass from one service to another: `from`, `from_title`, `to`, `to_title`, `mode` (`auto ask off`), `since`, `uses`. Pairs that are not here ask. May put: a stricter `mode`; may remove |
+| `rules` | What always asks: `title`, `about`, `icon`, `fixed` (nobody can turn it off), `on`. May put: `on: true` |
+| `settings/safety` | `pages`, `screens`, `styles`: `live` or `draft`, for changes agents make. May put: `draft` |
+| `drafts` | Changes that wait: `id` (`pages/board`), `title`, `who`, `when`, `about`. May remove |
+| `grants` | What was allowed, newest first: `words`, `service`, `icon`, `from`, `device`, `when`, `at_ms`, `for` (`once always`), `on`. May put: `on: false` |
+| `styles` | `title`, `about`, `dark`, `style` (what it sets, as in `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
+| `settings/look` | `style` (its id), `over`: a part of a style laid over it, for every page and device. May put |
+| `devices` | `name`, `sort` (`phone tablet laptop desktop browser`), `app` (`Android app 0.6`), `this`, `here` (connected now), `seen`, `paired` (words). May put: `name` |
+| `changes` | `title`, `of` (kind in words), `who`, `sort` (`you agent automation`), `did` (`changed added deleted`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone), `undone`. Newest 200 |
+| `modules` | Pages, screens and styles with a history: `id` (`screens/home`), `title`, `sort` (`page screen style`), `ships` (came with Vampi), `differs` (from how it came), `gone`, `count`, `when` |
+| `versions` | `of` (`screens/home`), `n`, `who`, `when`, `about` (what was asked), `more`, `less` (lines), `now`. Newest 30 of each |
+| `copies` | `when`, `at_ms`, `bytes`, `path`, `auto`, `why` (it failed) |
+| `settings/copies` | `every` (`day week never`), `keep`. May put |
+| `app.do({ agent, task })` | `look`, `models` (read them again), `cancel`. `agent` blank looks for all |
+| `app.do({ connection, task })` | `check`, `cancel` |
+| `app.do({ undo: ID })` | Takes back one change of `changes`; the undo is a change too |
+
+`Trusted`: what is in `do`, and what the client writes on it. The client sends `do` as it is, and the server refuses it from anything else. Where the last column names
+something, the client asks for it itself after the press, so page code never sees it. `kind` is as on `Button`, `w="fill"` as wide as there is room.
+
+| `do` | Words | The client asks for or shows |
+|---|---|---|
+| `{ agent, task: 'install' }`, `'update'`, `'sign_out'` | Install Codex | |
+| `{ agent, task: 'sign_in', method }` | Sign in with ChatGPT | |
+| `{ agent, task: 'code' }` | Enter the code | The one-time code |
+| `{ connection, task: 'add' }` | Connect Linear | Its keys, when it cannot do without |
+| `{ connection: '', task: 'add', fields: { title, via, url or command, needs } }` | Add Acme from mcp.acme.dev, or: Run `npx …` on Studio | |
+| `{ connection: '', task: 'paste' }` | Paste a configuration | The text, which may hold keys, then what it found |
+| `{ connection, task: 'connect' }`, `'sign_in'`, `'remove'` | Turn on Linear, Sign in to Linear, Remove Linear | |
+| `{ connection, task: 'key', name }`, `'forget'` | Enter the API key, Delete the API key. Without `name`: Enter its keys | The key, or all that are missing |
+| `{ connection, task: 'back' }` | Paste the address | The address a sign-in ended on |
+| `{ connection, task: 'mode', tool, mode: 'auto' }` | Let agents use Create issue without asking | |
+| `{ connection, task: 'mode', all: 'reads' or 'writes', mode: 'auto' }` | Let agents change things in Linear without asking | |
+| `{ automation, task: 'allow', terms }`, `'refuse'` | Allow Morning brief, Don't allow | |
+| `{ automation, task: 'run' }`, `'resume'` | Run now, Resume | |
+| `{ automation, task: 'when', when }` | Run it on weekdays at 08:00 | |
+| `{ ask, answer: 'once' }`, `'always'`, `'no'` | Allow once, Always allow, Don't allow | |
+| `{ flow: { from, to }, mode: 'auto' }` | Let data from Gmail go to Linear | |
+| `{ rule, on: false }` | Stop asking before messages | |
+| `{ live: 'pages' }` (`screens styles`) | Let changes to pages go live | |
+| `{ publish: 'pages/board' }` | Put it live | |
+| `{ pair: true }` | Pair a device | |
+| `{ show: 'pairing' }` | | The QR code, the address and the code, in the box it is given |
+| `{ device, task: 'remove' }` | Remove Pixel 9 | |
+| `{ restore: 'screens/home', version }` (`version: 0` is how it came) | Put Home back to version 12 | |
+| `{ copy: true }`, `{ restore: 'copies/ID' }` | Make a copy, Put everything back to Tuesday 03:00 | |
+| `{ update: 'vampi' }` | Update to 0.7 | |
+
+Two sizes of screen matter: from 860 points there is a rail beside the section; below, the list and the section are a page each.
+Each file also exports `states`: `{ 'a name': { records, params, press } }`, laid over `samples`, which the lab draws as further pictures.
