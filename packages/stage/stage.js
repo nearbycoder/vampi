@@ -351,6 +351,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (!pic && !still && made < previews) {
       made++
       const was = { db, handlers, comps, drawn, gone, frame, owner, top, always }
+      undo.push(() => { still = null; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always } = was) })
       try {
         const o = pageOf(id, props.style ? scopeOf(scopes.base, props.style) : root)
         still = { s, sized: [], owner }
@@ -363,7 +364,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
         if (stills.size > 300) stills.delete(stills.keys().next().value)
         stills.set(key, pic)
       } catch (e) { pic = { failed: e.message, changes, clock, sized: [] }; stills.set(key, pic) }
-      finally { still = null; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always } = was) }
+      finally { undo.pop()() }
     }
     pic ??= had
     if ((!pic || !fresh && fast && pic === had) && !still) { always = true; owner?.timers.push(['stills', { f: () => { state.dirty = true }, ms: 16 }]) }
@@ -425,19 +426,24 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     whole = !fast
     return tree
   }
+  // A limit stops the engine at once: no `finally` runs. What was under way is put right before the next call.
+  let going = false
+  const righted = () => { while (undo.length) undo.pop()(); frame = owner = run = null; depth = again = 0; going = false; whole = true }
   const timers = () => new Map(top ? each(top, 'timers', []) : [])
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
-    begin(s = style, files) { style = s; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
+    begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
     forget(paths) { whole = true; stills.clear(); for (const p of paths) modules.delete(p) },
     draw() {
+      if (going) righted()
+      going = true
       try {
         let tree = once()
         while (state.dirty) { if (++again >= 25) throw Error('The page changes its own state every time it is drawn'); tree = once() }
         const st = engine.scope.style
         return engine.tree = { style: { bg: inkOf('bg', st, 'page'), text: inkOf('text', st, 'page'), accent: inkOf('accent', st, 'page'), font: st.fonts.body, size: st.sizes.md }, kids: tree.map(b => b.bare ? { t: 'text', k: 'words', text: b.text } : b) }
-      } catch (e) { whole = true; throw e } finally { again = 0 }
+      } catch (e) { whole = true; throw e } finally { again = 0; going = false }
     },
     // Runs what a person did: `n.on.press` and so on hold the number of what to run.
     fire(id, ...args) { acted = true; const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
