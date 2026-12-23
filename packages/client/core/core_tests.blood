@@ -24,8 +24,8 @@ priv struct Fake {
 }
 priv const WALL: f64 = 1_790_000_000_000.0
 
-priv fn fake() -> Result<Fake, stage.Trouble> {
-    let c = Core.new(Device { seed: 77, name: "Test", from: "http://home.test:1897", fields: true }, 1000.0, WALL)?
+priv fn fake(seat: str = "") -> Result<Fake, stage.Trouble> {
+    let c = Core.new(Device { seed: 77, name: "Test", from: "http://home.test:1897", fields: true, seat: seat.clone() }, 1000.0, WALL)?
     c.size(1000.0, 700.0, 1.0, [0.0, 0.0, 0.0, 0.0])
     .Ok(Fake { core: move c })
 }
@@ -735,5 +735,44 @@ test "a preview of a page that is not here yet has its picture as soon as the pa
         let seen = false
         for n in f.core.sheet.tree.nodes { if n.still != 0 { seen = true } }
         so(seen, "no picture in ${f.words()}")
+    }
+}
+
+test "a second window is a client of its own, and leaves the name of the first as it is" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.pass(2000.0)
+        let homes = f.kept.lookup("homes") ?? ""
+        let g = fake("second00")?
+        g.kept = f.kept.clone()
+        g.core.start("")
+        g.meet()
+        // The address of the first, and the name in it eight letters longer.
+        let end = f.url.find("&width") ?? 0
+        so(g.url.starts_with("${f.url[0..end]}second00&width"), "${f.url} ${g.url}")
+        g.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        g.pass(3000.0)
+        so((g.kept.lookup("homes") ?? "") == homes, g.kept.lookup("homes") ?? "")
+        let posts = g.posted()
+        so(!posts.contains("\"client\"") || posts.contains("second00\""), posts)
+    }
+}
+
+test "opened at the page the server has open anyway, it shows that page" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.pass(2000.0)
+        // With nothing kept but where the server is, as in a new tab.
+        let g = fake("second00")?
+        g.kept.insert("homes", f.kept.lookup("homes") ?? "")
+        g.core.start("/home")
+        g.meet()
+        g.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        g.news("{\"done\":0,\"app\":{\"page\":{\"id\":\"home\",\"path\":\"screens/home\",\"params\":{}},\"back\":0,\"style\":\"styles/night\",\"look\":null},${modules_of([("screens/shell", FRAME), ("screens/home", HOME)])}}")
+        g.pass(500.0)
+        so(g.words().contains("frame home"), g.words())
+        g.news("{\"done\":1}")
+        g.pass(500.0)
+        so(g.words().contains("frame home"), g.words())
     }
 }

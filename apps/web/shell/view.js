@@ -32,12 +32,17 @@ export class View {
     this.names = make('div', 'position:absolute;inset:0;overflow:hidden;pointer-events:none', el)
     this.over = make('div', 'position:absolute;inset:0;overflow:hidden;pointer-events:none', el)
     this.edge = make('div', 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)', el)
-    this.fonts = new Fonts(on.base + 'fonts/', () => this.soon())
+    this.fonts = new Fonts(on.base + 'fonts/', () => {
+      // A word was measured with another font than it is written with now.
+      if (this.guessed) { this.guessed = false; this.core.forget() }
+      this.soon()
+    }, on.fonts)
     this.painter = new Painter(this.canvas, { fonts: this.fonts, icons, repaint: () => this.soon() })
     this.fields = new Map(); this.marks = new Map()
     this.next = null; this.raf = 0; this.later = 0; this.frames = 0
     this.probe = document.createElement('canvas').getContext('2d')
-    this.measure = (face, word) => { this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
+    this.guessed = false
+    this.measure = (face, word) => { if (!this.fonts.want(face, word)) this.guessed = true; this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
     this.tick = () => { this.raf = 0; this.frame() }
     this.tree = 0; this.began = 0
     this.end = new AbortController()
