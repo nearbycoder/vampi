@@ -1,0 +1,200 @@
+/// The frame around a screen: the environment bar, the offline banner, the menu, pairing and
+/// waiting. Each part is a glamour view that the server sends unresolved, because it must work when
+/// the server does not answer. This file fills the parts in with what the device knows.
+///
+/// The parts to start with are in packages/lair/frame.blood. They also stand in for a part that is
+/// missing or broken, and for all of them before the first environment and in safe mode.
+namespace vampi_client
+
+/// The parts, in the order of `Model.parts`.
+pub const PARTS: [str; 5] = ["bar", "banner", "menu", "connect", "waiting"]
+priv const BAR: u64 = 0
+priv const BANNER: u64 = 1
+priv const MENU: u64 = 2
+priv const CONNECT: u64 = 3
+priv const WAITING: u64 = 4
+
+/// Whether a part can be drawn. A type this client does not know only leaves a gap, so it is fine.
+priv fn usable(root: std.json.Value) -> bool {
+    if !root.is_object() { return false }
+    for p in glamour.check(root) { if !p.message.starts_with("unknown type") { return false } }
+    true
+}
+
+priv fn built_in(part: str) -> std.json.Value { at(std.json.Value.parse(lair.frame(part)) ?? std.json.Value.Null, "root") }
+
+priv fn Session.state(e: Session) -> str {
+    match e.link {
+        .Idle => "idle", .Online => "online", .Denied => "denied"
+        .Connecting => if e.lost { "reconnecting" } else { "connecting" }
+        .Offline => "offline"
+    }
+}
+
+priv fn yes(value: bool) -> std.json.Value { .Bool { value } }
+
+/// What frame views may read, as one object, and the `environments` they may list.
+priv fn Model.facts(s: Model) -> (std.json.Value, std.json.Value) {
+    let list: buf<std.json.Value> = std.buf.new()
+    let env = std.json.object()
+    let view = std.json.object()
+    for i in 0..s.sessions.len() {
+        let o = std.json.object()
+        o.push("id", text(s.sessions[i].id))
+        o.push("name", text(s.sessions[i].name))
+        o.push("url", text(s.sessions[i].url))
+        o.push("link", text(s.sessions[i].state()))
+        o.push("current", yes(i == s.now))
+        o.push("doubted", yes(s.doubt == s.sessions[i].id))
+        let made = (move o).finish()
+        list.push(made.clone())
+        if i != s.now { continue }
+        for name in ["id", "name", "url", "link"] { env.push(name, at(made, name)) }
+        view.push("id", text(s.sessions[i].screen.view))
+        view.push("title", text(s.sessions[i].screen.title))
+    }
+    let screen = std.json.object()
+    screen.push("width", std.json.Value.from_u64(s.width.to_u64()))
+    screen.push("height", std.json.Value.from_u64(s.height.to_u64()))
+    screen.push("narrow", yes(s.width < PHONE))
+    let pair = std.json.object()
+    pair.push("busy", yes(s.pair.busy))
+    pair.push("why", text(s.pair.why))
+    pair.push("first", yes(s.sessions.len() == 0))
+    let menu = std.json.object()
+    menu.push("open", yes(s.menu))
+    let names = std.json.object()
+    names.push("env", (move env).finish())
+    names.push("view", (move view).finish())
+    names.push("screen", (move screen).finish())
+    names.push("pair", (move pair).finish())
+    names.push("menu", (move menu).finish())
+    names.push("safe", yes(s.safe))
+    let data = std.json.object()
+    data.push("environments", .List { items: move list })
+    ((move names).finish(), (move data).finish())
+}
+
+/// Resolves the frame again when anything it can show has changed.
+pub fn Model.refresh(mut s: Model) {
+    let (names, data) = s.facts()
+    let sent = if s.safe || s.sessions.len() == 0 { std.json.Value.Null } else { s.sessions[s.now].frame.clone() }
+    let stamp = std.hash.fnv1a_from(std.hash.fnv1a_from(std.hash.fnv1a(names.encode()), data.encode()), sent.encode()) | 1
+    if stamp == s.stamp { return }
+    s.stamp = stamp
+    let olds = std.mem.take(mut s.parts)
+    for part in PARTS {
+        let mine = at(sent, part)
+        let root = if usable(mine) { move mine } else { built_in(part) }
+        let scope = glamour.Scope.new()
+        match names { .Object { keys, values } => { for i in 0..keys.len() { scope.bind(keys.get(i), values.get(i)) } }, _ => {} }
+        let o = std.json.object()
+        o.push("view", text("frame-$part"))
+        provide { glamour.Records.Fixed(data) } { o.push("root", glamour.resolve(mut scope, root, std.json.Value.Null)) }
+        let made = Screen.parse((move o).finish(), s.wide.p, "$part ")
+        made.inherit(if olds.len() > s.parts.len() { olds[s.parts.len()].clone() } else { Screen {} })
+        s.parts.push(move made)
+    }
+}
+
+/// Whether part `i` is on screen now.
+pub fn Model.shows(s: Model, i: u64) -> bool {
+    if i == CONNECT { return s.pairing() }
+    if i == MENU { return s.menu }
+    if s.pairing() { return false }
+    if i == WAITING { !s.sessions[s.now].screen.ready } else { true }
+}
+
+/// The corner where five quick taps bring back the built-in frame.
+priv const CORNER: f32 = 44.0
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let (wide, high) = (v.width(), v.height())
+    let base = if wide < PHONE { s.slim.clone() } else { s.wide.clone() }
+    let k = Look { beat: s.beat, ..base }
+    let root = v.open_stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(k.p.bg) }) })
+    v.key(.Escape, ui.Mods {}, .Escape)
+    // For a shell that does not call `poke`. It lies under everything, so it only hears what no control takes.
+    let corner = v.open_col("corner", ui.Box { w: .Fixed { pt: CORNER }, h: .Fixed { pt: CORNER } })
+    v.end(move corner)
+    v.on_input { move e => match e.kind { .Down { clicks, .. } => if clicks >= 5 { .Send(Msg.Safe) } else { .Pass }, _ => .Pass } }
+    let page = v.open_col("page", ui.Box { h: .Fill })
+    if s.booted && s.parts.len() == PARTS.len() {
+        if s.pairing() { draw_tree(k, s.parts[CONNECT], s.own, "connect", wide, true, false, mut v) }
+        else {
+            draw_tree(k, s.parts[BAR], s.sessions[s.now].keep, "bar", wide, false, false, mut v)
+            draw_tree(k, s.parts[BANNER], s.sessions[s.now].keep, "banner", wide, false, false, mut v)
+            if s.sessions[s.now].screen.ready { draw_tree(k, s.sessions[s.now].screen, s.sessions[s.now].keep, "screen", wide, true, false, mut v) }
+            else { draw_tree(k, s.parts[WAITING], s.sessions[s.now].keep, "waiting", wide, true, false, mut v) }
+        }
+    }
+    v.end(move page)
+    if s.menu && s.parts.len() == PARTS.len() {
+        let over = v.open_stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) })
+        draw_tree(k, s.parts[MENU], if s.sessions.len() > 0 { s.sessions[s.now].keep } else { s.own }, "menu", wide, true, true, mut v)
+        v.end(move over)
+    }
+    v.end(move root)
+    let _ = high
+}
+
+/// How far down a scroll that sticks to its end could go when last seen.
+@derive(Copy)
+pub struct End { id: ui.Id, most: f32 }
+
+/// The control that has the focus, as of the last draw, and how much had arrived by then.
+@derive(Copy)
+pub struct Held { id: ui.Id = ui.Id.none(), news: u64 = 0 }
+
+/// The engine lets go of a field when the boxes around it change. When that was because something
+/// arrived, not because the person left the field, this gives the focus back. The field itself kept
+/// its caret, selection and undo.
+priv fn hold(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
+    let id = s.held.id
+    let back = w.focused().is_none() && !id.is_none() && s.held.news != s.news && w.rect_of(id) is .Some(_)
+    s.held = Held { id: if back { id } else { w.focused() }, news: s.news }
+    if back { ui.dispatch_with(mut w, mut s, .Refocus { id }, draw, on) }
+    back
+}
+
+/// Tells of a press at a point of the window, before the scene hears of it. Five quick ones in the
+/// top left corner bring back the built-in frame, whatever a view has put there. True means that
+/// just happened.
+pub fn poke(mut s: Model, x: f32, y: f32, now_ns: u64) -> bool {
+    let quick = now_ns <= s.tap_ns.saturating_add(400000000)
+    s.tap_ns = now_ns
+    s.taps = if x > CORNER || y > CORNER { 0 } else if quick { s.taps + 1 } else { 1 }
+    if s.taps < 5 { return false }
+    s.taps = 0
+    s.go_safe()
+    s.refresh()
+    true
+}
+
+/// Finishes a draw. It keeps the focus where it was when boxes appear around a field, and keeps a
+/// scroll with `"stick":"end"` at its end while things arrive, unless the person has moved up.
+/// Call it after each draw. True means something moved, so draw once more.
+pub fn settle(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
+    let moved = hold(mut s, mut w)
+    if moved { w.invalidate() }
+    if s.pairing() { return moved }
+    let next: Vec<End> = []
+    for n in s.sessions[s.now].screen.nodes {
+        if !n.stick { continue }
+        let id = anchor_id(n.anchor)
+        let .Some(box) = w.rect_of(id) else { continue }
+        let .Some(range) = w.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0) else { continue }
+        if range.key != id.bits { continue }
+        let at = w.scroll_of(id)
+        let was = -1.0f32
+        for e in s.ends { if e.id == id { was = e.most } }
+        // New here, or at the end as it was then.
+        if (was < 0.0 || at >= was - 2.0) && range.most > at + 0.5 {
+            if w.eph.scroll_by(id, range.most - at, range.most, w.now_ns) { moved = true }
+        }
+        next.push(End { id, most: range.most })
+    }
+    s.ends = move next
+    if moved { w.invalidate() }
+    moved
+}

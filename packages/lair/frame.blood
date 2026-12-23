@@ -1,0 +1,132 @@
+namespace lair
+
+/// The frame around every screen, as views: `bar`, `banner`, `menu`, `connect` or `waiting`.
+/// Anything else is "".
+///
+/// They are seeded as `views/frame-bar` and so on, and edited like any view. The server sends them
+/// to devices unresolved, and each device fills them in itself, because they must work while the
+/// server does not answer. So the names in reach differ from other views:
+///
+///   env.id env.name env.url env.link   the environment on screen. `link` is idle, connecting,
+///                                      online, offline, reconnecting or denied
+///   view.id view.title                 the open view; blank before the first screen
+///   screen.width screen.height screen.narrow
+///   pair.busy pair.why pair.first      pairing: under way, what went wrong, no environment yet
+///   menu.open safe
+///   {"from": "environments"}           id, name, url, link, current, doubted
+///
+/// A device carries these actions out itself: {"env": ID} {"menu": true} {"connect": true}
+/// {"cancel": true} {"pair": {"url", "code"}} {"forget": ID}. `forget` asks first: the environment
+/// becomes `doubted`, and the same action again removes it. Other actions go to the server.
+pub fn frame(part: str) -> str {
+    if part == "bar" { BAR } else if part == "banner" { BANNER } else if part == "menu" { MENU }
+    else if part == "connect" { CONNECT } else if part == "waiting" { WAITING } else { "" }
+}
+
+/// How everything is drawn: the record `settings/look`. A look may leave out any part. `phone` holds
+/// what differs in a narrow window. Colours are theme names or hex; "accent/20" is 20 percent of it.
+pub fn look() -> str { LOOK }
+
+priv const LOOK: str = r##"{
+  "sizes": {"xs": 11, "sm": 13, "md": 14, "lg": 16, "xl": 20, "title": 28},
+  "control": 32, "touch": 44, "gap": 8,
+  "radius": {"control": 6, "card": 8},
+  "button": {
+    "primary": {"bg": "accent", "color": "accent_text", "weight": "medium", "pad": 12},
+    "plain": {"bg": "raised", "color": "text", "border": "line", "weight": "medium", "pad": 12},
+    "quiet": {"color": "muted", "weight": "medium", "pad": 8},
+    "danger": {"color": "bad", "border": "line", "weight": "medium", "pad": 12}
+  },
+  "input": {"bg": "surface", "color": "text", "border": "line", "pad": 12},
+  "card": {"bg": "surface", "border": "line", "pad": 12},
+  "phone": {"sizes": {"xs": 12, "sm": 14, "md": 16, "lg": 18, "xl": 22}}
+}"##
+
+priv const BAR: str = r##"{"title": "Frame: environment bar", "icon": "settings", "fixed": true, "frame": true, "root":
+  {"type": "col", "w": "fill", "gap": 0, "children": [
+    {"type": "row", "w": "fill", "h": {"when": "{screen.narrow}", "then": 44, "else": 40}, "pad": [8, 0], "gap": 8, "align": "center", "children": [
+      {"type": "row", "key": "env", "w": "hug", "h": {"when": "{screen.narrow}", "then": 44, "else": 28}, "pad": [8, 0], "gap": 8, "radius": 6, "align": "center",
+       "label": "Switch environment", "do": [{"menu": true}], "children": [
+        {"type": "col", "key": "dot", "w": 6, "h": 6, "radius": 3, "bg":
+          {"when": {"eq": ["{env.link}", "online"]}, "then": "good", "else":
+          {"when": {"any": [{"eq": ["{env.link}", "connecting"]}, {"eq": ["{env.link}", "reconnecting"]}]}, "then": "warn", "else": "bad"}}},
+        {"type": "text", "text": "{env.name}", "size": "sm", "weight": "medium"},
+        {"type": "icon", "name": "chevron-down", "w": 12, "color": "muted"}
+      ]},
+      {"type": "space"},
+      {"type": "text", "text": "{view.title}", "size": "sm", "color": "muted", "if": {"not": "{safe}"}},
+      {"type": "space", "key": "edge", "w": 8, "h": 1},
+      {"type": "button", "key": "leave", "if": "{safe}", "text": "Leave safe mode", "h": {"when": "{screen.narrow}", "then": 36, "else": 28}, "do": [{"safe": false}]}
+    ]},
+    {"type": "divider"}
+  ]}}"##
+
+priv const BANNER: str = r##"{"title": "Frame: offline banner", "icon": "settings", "fixed": true, "frame": true, "root":
+  {"type": "row", "if": {"all": ["{view.id}", {"any": [{"eq": ["{env.link}", "offline"]}, {"eq": ["{env.link}", "reconnecting"]}]}]},
+   "w": "fill", "h": 28, "pad": [16, 0], "align": "center", "bg": "warn/12", "children": [
+    {"type": "text", "size": "xs", "weight": "medium", "color": "warn", "text":
+      {"when": {"eq": ["{env.link}", "offline"]}, "then": "Offline. This is the last screen.", "else": "Reconnecting to {env.name}"}}
+  ]}}"##
+
+priv const MENU: str = r##"{"title": "Frame: environment menu", "icon": "settings", "fixed": true, "frame": true, "root":
+  {"type": "col", "w": "fill", "h": "fill", "bg": "#00000099", "pad": [8, 44], "do": [{"menu": false}], "label": "Close the menu", "children": [
+    {"type": "card", "w": {"when": "{screen.narrow}", "then": "fill", "else": 336}, "pad": 4, "gap": 2, "children": [
+      {"type": "text", "text": "Environments", "size": "xs", "weight": "medium", "color": "muted", "pad": [12, 8]},
+      {"type": "each", "from": "environments", "as": "e", "child":
+        {"type": "row", "w": "fill", "h": 56, "pad": [12, 0], "gap": 12, "radius": 6, "align": "center",
+         "bg": {"when": "{e.current}", "then": "raised", "else": "surface"}, "do": [{"env": "{e.id}"}], "children": [
+          {"type": "col", "key": "dot", "w": 6, "h": 6, "radius": 3, "bg":
+            {"when": {"eq": ["{e.link}", "online"]}, "then": "good", "else":
+            {"when": {"any": [{"eq": ["{e.link}", "offline"]}, {"eq": ["{e.link}", "denied"]}]}, "then": "bad", "else": "muted/50"}}},
+          {"type": "col", "w": "fill", "gap": 2, "children": [
+            {"type": "text", "text": "{e.name}", "size": "sm", "weight": "medium"},
+            {"type": "text", "size": "xs", "color": {"when": "{e.doubted}", "then": "bad", "else": "muted"},
+             "text": {"when": "{e.doubted}", "then": "Remove from this device?", "else": "{e.url}"}}
+          ]},
+          {"type": "button", "key": "remove", "text": {"when": "{e.doubted}", "then": "Confirm", "else": "Remove"},
+           "kind": {"when": "{e.doubted}", "then": "danger", "else": "quiet"}, "label": "Remove {e.name}", "do": [{"forget": "{e.id}"}]}
+        ]}
+      },
+      {"type": "divider"},
+      {"type": "button", "key": "add", "w": "fill", "kind": "quiet", "icon": "plus", "text": "Add an environment", "do": [{"connect": true}]}
+    ]}
+  ]}}"##
+
+priv const CONNECT: str = r##"{"title": "Frame: pairing", "icon": "settings", "fixed": true, "frame": true, "root":
+  {"type": "scroll", "w": "fill", "h": "fill", "children": [
+    {"type": "col", "w": "fill", "min_h": "{screen.height}", "align": "center", "justify": "center", "pad": [24, 32], "children": [
+      {"type": "col", "w": "fill", "max_w": 344, "gap": 24, "children": [
+        {"type": "col", "w": "fill", "gap": 12, "children": [
+          {"type": "logo", "w": 32},
+          {"type": "col", "w": "fill", "gap": 4, "children": [
+            {"type": "text", "text": {"when": "{pair.first}", "then": "Connect to Vampi", "else": "Add an environment"}, "size": "xl", "weight": "bold"},
+            {"type": "text", "w": "fill", "text": "Enter the address and pairing code shown on the machine that runs Vampi.", "size": "sm", "color": "muted"}
+          ]}
+        ]},
+        {"type": "col", "w": "fill", "gap": 16, "children": [
+          {"type": "col", "w": "fill", "gap": 6, "children": [
+            {"type": "text", "text": "Address", "size": "sm", "weight": "medium"},
+            {"type": "input", "name": "url", "label": "Address", "placeholder": "my-computer.local:1897", "enter": [{"pair": {"url": "{form.url}", "code": "{form.code}"}}]}
+          ]},
+          {"type": "col", "w": "fill", "gap": 6, "children": [
+            {"type": "text", "text": "Pairing code", "size": "sm", "weight": "medium"},
+            {"type": "input", "name": "code", "label": "Pairing code", "placeholder": "Shown when Vampi starts", "enter": [{"pair": {"url": "{form.url}", "code": "{form.code}"}}]}
+          ]},
+          {"type": "text", "w": "fill", "if": "{pair.why}", "text": "{pair.why}", "size": "sm", "color": "bad"}
+        ]},
+        {"type": "col", "w": "fill", "gap": 8, "children": [
+          {"type": "button", "key": "pair", "w": "fill", "kind": "primary", "text": {"when": "{pair.busy}", "then": "Connecting", "else": "Connect"}, "do": [{"pair": {"url": "{form.url}", "code": "{form.code}"}}]},
+          {"type": "button", "key": "cancel", "w": "fill", "kind": "quiet", "if": {"not": "{pair.first}"}, "text": "Cancel", "do": [{"cancel": true}]}
+        ]}
+      ]}
+    ]}
+  ]}}"##
+
+priv const WAITING: str = r##"{"title": "Frame: waiting", "icon": "settings", "fixed": true, "frame": true, "root":
+  {"type": "col", "w": "fill", "h": "fill", "align": "center", "justify": "center", "gap": 12, "pad": 24, "children": [
+    {"type": "progress", "if": {"ne": ["{env.link}", "offline"]}, "label": "Connecting"},
+    {"type": "text", "size": "md", "weight": "medium", "align": "center", "text":
+      {"when": {"any": [{"eq": ["{env.link}", "offline"]}, {"eq": ["{env.link}", "reconnecting"]}]}, "then": "{env.name} is unreachable", "else": "Connecting to {env.name}"}},
+    {"type": "text", "if": {"any": [{"eq": ["{env.link}", "offline"]}, {"eq": ["{env.link}", "reconnecting"]}]},
+     "size": "sm", "color": "muted", "align": "center", "text": "Retrying. Check that the machine is on and Vampi is running."}
+  ]}}"##

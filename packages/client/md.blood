@@ -1,0 +1,89 @@
+/// The little Markdown a text with `md` may use: paragraphs, bullet and numbered lists, headings,
+/// fenced code, **bold** and `code`. Everything else shows as written.
+namespace vampi_client.md
+
+pub enum Shape { Para, Item, Head, Code }
+
+/// Text of one style within a block.
+pub struct Span { text: str, bold: bool = false, code: bool = false }
+
+/// `mark` is what an item starts with: a bullet or its number.
+pub struct Block { shape: Shape, mark: str = "", spans: Vec<Span> }
+
+/// Splits `text` at **bold** and `code`. A mark without its partner is ordinary text.
+pub fn spans(text: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let bold = text.byte(i) == '*' && i + 1 < text.len() && text.byte(i + 1) == '*'
+        let code = text.byte(i) == '`'
+        if !bold && !code { i += 1; continue }
+        let mark = if bold { "**" } else { "`" }
+        let start = i + mark.len()
+        let end = text.find_from(mark, start) ?? start
+        if end == start { i = start; continue }
+        if i > from { out.push(Span { text: text[from..i].clone() }) }
+        out.push(Span { text: text[start..end].clone(), bold, code })
+        i = end + mark.len()
+        from = i
+    }
+    if from < text.len() { out.push(Span { text: text[from..text.len()].clone() }) }
+    out
+}
+
+/// The mark and the rest, when `line` starts a list item.
+priv fn item(line: str) -> Option<(str, str)> {
+    if line.starts_with("- ") || line.starts_with("* ") { return .Some(("•", line[2..line.len()].clone())) }
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
+    if n > 0 && n < 4 && n + 1 < line.len() && line.byte(n) == '.' && line.byte(n + 1) == ' ' {
+        return .Some((line[0..n + 1].clone(), line[n + 2..line.len()].clone()))
+    }
+    .None
+}
+
+pub fn parse(text: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let words: str = ""
+    let code: Option<str> = .None
+    for raw in text.split("\n") {
+        let line: str = raw.trim()
+        if line.starts_with("```") {
+            code = match code {
+                .Some(body) => { out.push(Block { shape: .Code, spans: [Span { text: body.clone(), code: true }] }); .None }
+                .None => { flush(mut words, mut out); .Some("") }
+            }
+            continue
+        }
+        if code is .Some(body) {
+            code = .Some(if body.len() > 0 { "$body\n$raw" } else { raw.clone() })
+            continue
+        }
+        if line.len() == 0 { flush(mut words, mut out); continue }
+        if item(line) is .Some((mark, rest)) {
+            flush(mut words, mut out)
+            out.push(Block { shape: .Item, mark: mark.clone(), spans: spans(rest) })
+            continue
+        }
+        let n: u64 = 0
+        while n < line.len() && line.byte(n) == '#' { n += 1 }
+        if n > 0 && n < 7 && n < line.len() && line.byte(n) == ' ' {
+            flush(mut words, mut out)
+            out.push(Block { shape: .Head, spans: [Span { text: line[n + 1..line.len()].clone(), bold: true }] })
+            continue
+        }
+        if words.len() > 0 { words.push(" ") }
+        words.push(line)
+    }
+    // A reply still being written may not have closed its code yet.
+    if code is .Some(body) { out.push(Block { shape: .Code, spans: [Span { text: body.clone(), code: true }] }) }
+    flush(mut words, mut out)
+    out
+}
+
+priv fn flush(mut words: str, mut out: Vec<Block>) {
+    if words.len() == 0 { return }
+    out.push(Block { shape: .Para, spans: spans(words) })
+    words = ""
+}

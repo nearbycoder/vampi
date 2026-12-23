@@ -8,7 +8,10 @@ priv const WORK: str = r#"{"id":"work","name":"Work","url":"http://10.0.0.3:7777
 
 priv fn Rig.open(width: f32, height: f32) -> Rig { Rig { m: Model.new(), w: ui.Scene.open<Msg>(256, width, height), sh: ui.FakeShell {} } }
 
-priv fn Rig.frame(mut r: Rig) { let _ = r.w.step_with(r.m, mut r.sh, ui.OutlineText {}, draw) }
+priv fn Rig.frame(mut r: Rig) {
+    let _ = r.w.step_with(r.m, mut r.sh, ui.OutlineText {}, draw)
+    if settle(mut r.m, mut r.w) { let _ = r.w.step_with(r.m, mut r.sh, ui.OutlineText {}, draw) }
+}
 
 priv fn Rig.tell(mut r: Rig, text: str) {
     receive(mut r.m, text)
@@ -25,8 +28,8 @@ priv fn Rig.wait(mut r: Rig, ms: u64) { r.input(.Tick { now_ns: r.w.now_ns + ms 
 
 /// Opens `ENV` with `root` on screen, and forgets the messages that took.
 priv fn Rig.board(width: f32, root: str) -> Rig {
-    let r = Rig.open(width, 600.0)
-    r.tell(r#"{"t":"boot","platform":"web","environments":[$ENV]}"#.replace("$ENV", ENV))
+    let r = Rig.open(width, 700.0)
+    r.tell("{\"t\":\"boot\",\"platform\":\"web\",\"environments\":[$ENV]}")
     r.show(root)
     let _ = take(mut r.m)
     r
@@ -120,7 +123,7 @@ test "a new row leaves scroll, focus, caret, selection and typed text alone" {
     assert r.caret(field).0 == caret.0 && r.caret(field).1 == caret.1
     let _ = sent(mut r)
     r.type_in(field, "!")
-    assert r.m.sessions[0].draft("title").len() >= 13
+    assert r.m.sessions[0].keep.draft("title").len() >= 13
 }
 
 test "wrapping the input and the list in new boxes keeps them too" {
@@ -131,10 +134,11 @@ test "wrapping the input and the list in new boxes keeps them too" {
     r.input(.Wheel { x: 400.0, y: 400.0, dy: 210.0 })
     r.show(wrapped())
     assert r.sees("Side") && r.sees("half a thou")
+    assert r.caret(field) == (11, 11)
     assert r.w.focused() == field
     assert r.w.scroll_of(list) == 210.0
     r.type_in(field, "ght")
-    assert r.m.sessions[0].draft("title") == "half a thought"
+    assert r.m.sessions[0].keep.draft("title") == "half a thought"
     // The new list took the old one's place in the tree, not its offset.
     let olds: u64 = 0
     for n in r.m.sessions[0].screen.nodes { if n.kind is .Scroll && anchor_id(n.anchor) == list { olds += 1 } }
@@ -149,27 +153,27 @@ test "undo still works after the screen changed" {
     r.type_in(field, "one")
     r.show(wrapped())
     let undone = r.w.edit_field_with(mut r.m, field, ui.FieldChange { operation: .Undo, selection: ui.FieldSelection { anchor: 3, caret: 3 } }, draw, on)
-    assert undone && r.m.sessions[0].draft("title") == ""
+    assert undone && r.m.sessions[0].keep.draft("title") == ""
 }
 
 test "Enter runs the input's actions with every draft and clears only the ones used" {
     let r = Rig.board(1000.0, "{\"type\":\"col\",\"key\":\"root\",\"children\":[$NEW_CARD,{\"type\":\"input\",\"key\":\"input1\",\"name\":\"note\"}]}")
-    r.type_in(field_id("draft note"), "keep me")
-    r.type_in(field_id("draft title"), "Drain it")
+    r.type_in(field_id("home draft note"), "keep me")
+    r.type_in(field_id("home draft title"), "Drain it")
     r.input(.Key { key: .Enter })
     let out = sent(mut r)
     assert out.contains(r#""t":"act","env":"home","url":"http://10.0.0.2:7777","token":"tok""#)
     assert out.contains(r#""client":"abcdefabcdef","do":[{"add":"cards","fields":{"title":"{form.title}"}}]"#)
     assert out.contains(r#""note":"keep me""#) && out.contains(r#""title":"Drain it""#)
-    assert r.m.sessions[0].draft("title") == "" && r.m.sessions[0].draft("note") == "keep me"
-    assert r.w.focused() == field_id("draft title")
+    assert r.m.sessions[0].keep.draft("title") == "" && r.m.sessions[0].keep.draft("note") == "keep me"
+    assert r.w.focused() == field_id("home draft title")
 }
 
 priv fn filter(value: str) -> str { "{\"type\":\"col\",\"key\":\"root\",\"children\":[{\"type\":\"input\",\"key\":\"input0\",\"bind\":\"q\",\"value\":\"$value\"},{\"type\":\"button\",\"key\":\"b\",\"text\":\"Clear\",\"do\":[{\"set\":{\"q\":\"\"}}]},{\"type\":\"button\",\"key\":\"d\",\"text\":\"Go\",\"do\":[{\"go\":\"x\"}]}]}" }
 
 test "a live input is sent once typing pauses, and a late screen never undoes typing" {
     let r = Rig.board(1000.0, filter(""))
-    let q = field_id("live q")
+    let q = field_id("home live q")
     r.type_in(q, "a")
     r.wait(60)
     r.type_in(q, "b")
@@ -194,28 +198,30 @@ test "a live input is sent once typing pauses, and a late screen never undoes ty
 
 test "a press sends waiting text first, and setting a live input shows at once" {
     let r = Rig.board(1000.0, filter(""))
-    r.type_in(field_id("live q"), "blood")
+    r.type_in(field_id("home live q"), "blood")
     r.press("Go")
     assert sent(mut r).contains(r#""do":[{"set":{"q":"blood"}},{"go":"x"}]"#)
     r.wait(300)
     assert sent(mut r) == ""
     r.press("Clear")
-    assert r.m.sessions[0].live_text("q") == ""
+    assert r.m.sessions[0].keep.live_text("q") == ""
     r.show(filter("blood"))
-    assert r.m.sessions[0].live_text("q") == ""
+    assert r.m.sessions[0].keep.live_text("q") == ""
     r.show(filter(""))
-    assert !r.m.sessions[0].live[0].hot
+    assert !r.m.sessions[0].keep.live[0].hot
 }
 
 test "text typed while the line was down is sent when it returns" {
     let r = Rig.board(1000.0, filter(""))
     r.tell(r#"{"t":"link","env":"home","state":"offline"}"#)
     assert r.sees("Offline. This is the last screen.") && r.sees("Clear")
-    r.type_in(field_id("live q"), "zz")
+    r.type_in(field_id("home live q"), "zz")
     r.wait(300)
     let _ = sent(mut r)
+    r.tell(r#"{"t":"link","env":"home","state":"connecting"}"#)
+    assert r.sees("Reconnecting to Home") && r.sees("zz")
     r.tell(r#"{"t":"link","env":"home","state":"online"}"#)
-    assert sent(mut r).contains(r#"{"set":{"q":"zz"}}"#) && !r.sees("Offline. This is the last screen.")
+    assert sent(mut r).contains(r#"{"set":{"q":"zz"}}"#) && !r.sees("Reconnecting to Home")
 }
 
 test "unknown types and fields draw nothing and break nothing" {
@@ -227,14 +233,16 @@ test "unknown types and fields draw nothing and break nothing" {
 }
 
 test "every node type draws on a wide and a narrow window" {
-    let all = r##"{"type":"col","key":"root","pad":16,"children":[{"type":"text","key":"a","text":"Title","size":"title"},{"type":"row","key":"r","children":[{"type":"badge","key":"b","text":"hot","tone":"warn"},{"type":"space","key":"s"},{"type":"button","key":"p","text":"Go","kind":"primary","do":[{"go":"x"}]},{"type":"button","key":"q","text":"Quiet","kind":"quiet"},{"type":"button","key":"d","text":"Danger","kind":"danger"}]},{"type":"divider","key":"dv"},{"type":"check","key":"c","text":"Done","checked":true,"do":{"toggle":"cards/a","field":"done"}},{"type":"link","key":"l","text":"Docs","url":"https://example.com"},{"type":"progress","key":"pr","value":0.4},{"type":"chart","key":"ch","values":[1,5,3],"labels":["a","b","c"],"kind":"bar"},{"type":"chart","key":"cl","values":[1,5,3],"kind":"line"},{"type":"mascot","key":"m","mood":"feeding"},{"type":"stack","key":"st","children":[{"type":"text","key":"t","text":"Stacked"}]}]}"##
+    let all = r##"{"type":"col","key":"root","pad":16,"children":[{"type":"text","key":"a","text":"Title","size":"title"},{"type":"row","key":"r","children":[{"type":"badge","key":"b","text":"hot","tone":"warn"},{"type":"space","key":"s"},{"type":"button","key":"p","text":"Go","kind":"primary","do":[{"go":"x"}]},{"type":"button","key":"q","text":"Quiet","kind":"quiet"},{"type":"button","key":"d","text":"Danger","kind":"danger"}]},{"type":"divider","key":"dv"},{"type":"check","key":"c","text":"Done","checked":true,"do":{"toggle":"cards/a","field":"done"}},{"type":"link","key":"l","text":"Docs","url":"https://example.com"},{"type":"progress","key":"pr","value":0.4},{"type":"chart","key":"ch","values":[1,5,3],"labels":["a","b","c"],"kind":"bar"},{"type":"chart","key":"cl","values":[1,5,3],"kind":"line"},{"type":"logo","key":"lo"},{"type":"icon","key":"ic","name":"plus"},{"type":"icon","key":"iz","name":"no such icon"},{"type":"progress","key":"busy"},{"type":"button","key":"ib","text":"Add","icon":"plus","do":[{"go":"add"}]},{"type":"stack","key":"st","children":[{"type":"text","key":"t","text":"Stacked"}]}]}"##
     for width in [1200.0f32, 390.0] {
         let r = Rig.board(width, all)
-        for word in ["Title", "hot", "Go", "Quiet", "Danger", "Done", "Docs", "Stacked"] { assert r.sees(word) }
+        for word in ["Title", "hot", "Go", "Quiet", "Danger", "Done", "Docs", "Stacked", "Add"] { assert r.sees(word) }
         r.press("Docs")
         assert sent(mut r) == r#"{"t":"open","url":"https://example.com"}"#
         r.press("Done")
         assert sent(mut r).contains(r#""do":[{"toggle":"cards/a","field":"done"}]"#)
+        r.press("Add")
+        assert sent(mut r).contains(r#""do":[{"go":"add"}]"#)
     }
 }
 
@@ -259,32 +267,37 @@ test "with no environment it asks for an address and a code, then connects" {
     let r = Rig.open(390.0, 800.0)
     r.tell(r#"{"t":"size","width":390,"height":800}"#)
     r.tell(r#"{"t":"boot","platform":"ios","environments":[]}"#)
-    assert r.sees("Vampi") && r.sees("Pairing code") && sent(mut r) == ""
-    r.press("Pair")
+    assert r.sees("Connect to Vampi") && r.sees("Pairing code") && r.sees("my-computer.local:1897") && sent(mut r) == ""
+    r.press("Connect")
     assert r.sees("Enter the address first.")
-    let form = ui.key("root").child("page").child("pair").child("middle").child("form")
-    r.type_in(form.child("url"), "10.0.0.2:7777/#code=RED-MOON")
-    r.press("Pair")
-    assert sent(mut r) == r#"{"t":"pair","url":"http://10.0.0.2:7777","code":"RED-MOON","device":"iPhone or iPad"}"#
+    r.type_in(field_id("connect draft url"), "10.0.0.2:1897/#code=RED-MOON")
+    assert !r.sees("Enter the address first.")
+    r.press("Connect")
+    assert sent(mut r) == r#"{"t":"pair","url":"http://10.0.0.2:1897","code":"RED-MOON","device":"iPhone or iPad"}"#
+    assert r.sees("Connecting")
     r.tell(r#"{"t":"pair_failed","why":"That code has expired."}"#)
     assert r.sees("That code has expired.")
-    r.tell(r#"{"t":"paired","url":"http://10.0.0.2:7777","token":"secret","environment":{"id":"home","name":"Home"}}"#)
+    r.type_in(field_id("connect draft code"), "BLUE-MOON")
+    r.input(.Key { key: .Enter })
+    assert sent(mut r).contains(r#""t":"pair""#)
+    r.tell(r#"{"t":"paired","url":"http://10.0.0.2:1897","token":"secret","environment":{"id":"home","name":"Home"}}"#)
     let out = sent(mut r)
-    assert out.contains(r#""t":"save","environments":[{"id":"home","name":"Home","url":"http://10.0.0.2:7777","token":"secret""#)
+    assert out.contains(r#""t":"save","environments":[{"id":"home","name":"Home","url":"http://10.0.0.2:1897","token":"secret""#)
     assert out.contains(r#""t":"connect","env":"home""#) && out.contains(r#""width":390,"height":800"#)
-    assert r.m.sessions[0].client.len() == 32 && r.sees("Waking Home…")
+    assert !out.contains("MOON")
+    assert r.m.sessions[0].client.len() == 32 && r.sees("Connecting to Home")
 }
 
 test "a page opened from a pairing link pairs by itself" {
     let r = Rig.open(1000.0, 700.0)
-    r.tell(r#"{"t":"boot","platform":"web","environments":[],"here":"http://127.0.0.1:7777/","code":"AB12"}"#)
-    assert sent(mut r) == r#"{"t":"pair","url":"http://127.0.0.1:7777","code":"AB12","device":"Web browser"}"#
+    r.tell(r#"{"t":"boot","platform":"web","environments":[],"here":"http://127.0.0.1:1897/","code":"AB12"}"#)
+    assert sent(mut r) == r#"{"t":"pair","url":"http://127.0.0.1:1897","code":"AB12","device":"Web browser"}"#
 }
 
 test "a denied token asks to pair again and keeps this device's name there" {
     let r = Rig.board(1000.0, filter(""))
     r.tell(r#"{"t":"link","env":"home","state":"denied"}"#)
-    assert r.sees("Pairing code") && r.sees("http://10.0.0.2:7777")
+    assert r.sees("Pairing code") && r.sees("http://10.0.0.2:7777") && r.sees("Home no longer accepts this device. Pair it again.")
     r.tell(r#"{"t":"paired","url":"http://10.0.0.2:7777","token":"new","environment":{"id":"home","name":"Home"}}"#)
     assert r.m.sessions.len() == 1 && r.m.sessions[0].client == "abcdefabcdef" && r.m.sessions[0].token == "new"
 }
@@ -293,23 +306,37 @@ test "switching environments keeps each one's screen and drafts" {
     let r = Rig.open(1000.0, 700.0)
     r.tell("{\"t\":\"boot\",\"platform\":\"web\",\"environments\":[$ENV,$WORK]}")
     r.show(board(""))
-    r.type_in(field_id("draft title"), "unsent")
+    r.type_in(field_id("home draft title"), "unsent")
     let _ = sent(mut r)
     r.press("Home")
-    assert r.sees("Environments") && r.sees("Work")
+    r.wait(300)
+    assert r.sees("Environments") && r.sees("Work") && sent(mut r) == ""
     r.press("Work")
     let out = sent(mut r)
     assert out.contains(r#"{"t":"disconnect","env":"home"}"#) && out.contains(r#""t":"connect","env":"work""#)
-    assert out.contains(r#""environments":[{"id":"work""#) && r.sees("Waking Work…")
+    assert out.contains(r#""environments":[{"id":"work""#) && r.sees("Connecting to Work")
     r.press("Work")
+    r.wait(300)
     r.press("Home")
+    r.wait(300)
     assert r.sees("unsent") && r.sees("Card 0")
     // Removing asks once more.
     r.press("Home")
+    r.wait(300)
     r.press("Remove")
-    assert r.sees("Remove it from this device?") && r.m.sessions.len() == 2
-    r.press("Remove")
+    assert r.sees("Remove from this device?") && r.m.sessions.len() == 2
+    r.press("Confirm")
     assert r.m.sessions.len() == 1
+}
+
+test "a press on the menu itself does not close it, and one beside it does" {
+    let r = Rig.board(1000.0, filter(""))
+    r.press("Home")
+    r.wait(300)
+    r.press("Environments")
+    assert r.m.menu
+    r.tap(900.0, 500.0)
+    assert !r.m.menu
 }
 
 test "a new size is reported once" {
@@ -320,20 +347,175 @@ test "a new size is reported once" {
     assert sent(mut r) == ""
 }
 
-test "the bat flaps only while it is on screen" {
-    let r = Rig.board(1000.0, r#"{"type":"mascot","key":"m"}"#)
-    ui.dispatch_with(mut r.w, mut r.m, woke(), draw, on)
-    r.wait(600)
-    r.wait(600)
-    assert r.m.beat == 2
-    r.show(filter(""))
-    r.wait(600)
-    r.wait(600)
-    assert r.m.beat == 3 && !r.m.beating
+priv fn Rig.tap(mut r: Rig, x: f32, y: f32) {
+    if poke(mut r.m, x, y, r.w.now_ns) { r.w.invalidate() }
+    r.input(.Move { x, y })
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
 }
 
-test "every frame of the bat is a full grid" {
-    for mood in ["idle", "feeding", "asleep"] {
-        for f in 0..mascot.frames(mood) { for y in 0..mascot.rows(mood) { assert mascot.row(mood, f, y).len() == 20 } }
+priv const FRAME: str = r##"{"bar":{"type":"row","children":[{"type":"text","text":"Night desk: {env.name}"},{"type":"button","text":"Undo","do":[{"undo":true}]},{"type":"input","name":"ask","enter":[{"ask":"{form.ask}"}]},{"type":"button","text":"Switch","do":[{"env":"work"},{"menu":false}]}]},"banner":{"type":"rubbish","children":7}}"##
+
+test "the frame is drawn from the views the server sent, and is saved for when it is away" {
+    let r = Rig.board(1000.0, filter(""))
+    r.tell("{\"t\":\"frame\",\"env\":\"home\",\"frame\":$FRAME}")
+    let saved = sent(mut r)
+    assert saved.contains(r#""t":"save""#) && saved.contains("Night desk: {env.name}")
+    assert r.sees("Night desk: Home")
+    // An action the device does not know is the server's, with what was typed in the bar.
+    r.type_in(field_id("bar draft ask"), "dim the lights")
+    r.press("Undo")
+    let out = sent(mut r)
+    assert out.contains(r#""do":[{"undo":true}]"#) && out.contains(r#""ask":"dim the lights""#)
+    // The broken banner fell back to the built-in one.
+    r.tell(r#"{"t":"link","env":"home","state":"offline"}"#)
+    assert r.sees("Offline. This is the last screen.") && r.sees("Night desk: Home")
+
+    let again = Rig.open(1000.0, 700.0)
+    let list = saved[(saved.find("[") ?? 0)..saved.len() - 1].clone()
+    again.tell("{\"t\":\"boot\",\"platform\":\"web\",\"environments\":$list}")
+    again.tell(r#"{"t":"link","env":"home","state":"offline"}"#)
+    assert again.sees("Night desk: Home") && again.sees("Home is unreachable")
+}
+
+test "a new frame leaves what is typed in it alone" {
+    let r = Rig.board(1000.0, filter(""))
+    r.tell("{\"t\":\"frame\",\"env\":\"home\",\"frame\":$FRAME}")
+    r.type_in(field_id("bar draft ask"), "dim")
+    r.tell("{\"t\":\"frame\",\"env\":\"home\",\"frame\":${FRAME.replace("Night desk", "Day desk").replace("{\"type\":\"input\"", "{\"type\":\"badge\",\"text\":\"New\"},{\"type\":\"input\"")}}")
+    assert r.sees("Day desk: Home") && r.sees("New") && r.sees("dim") && r.w.focused() == field_id("bar draft ask")
+}
+
+test "three quick Escapes or five quick taps in the corner bring back a frame that works" {
+    let broken = r##"{"bar":{"type":"space","h":1},"menu":{"type":"space"}}"##
+    for way in ["escape", "corner"] {
+        let r = Rig.board(1000.0, filter(""))
+        r.tell("{\"t\":\"frame\",\"env\":\"home\",\"frame\":$broken}")
+        assert !r.sees("Home")
+        let _ = sent(mut r)
+        if way == "escape" {
+            r.input(.Key { key: .Escape })
+            r.input(.Key { key: .Escape })
+            r.wait(800)
+            r.input(.Key { key: .Escape })
+            assert sent(mut r) == "" && !r.m.safe
+            r.input(.Key { key: .Escape })
+            r.input(.Key { key: .Escape })
+        } else {
+            for _ in 0..4 { r.tap(12.0, 12.0) }
+            assert sent(mut r) == "" && !r.m.safe
+            r.tap(12.0, 12.0)
+        }
+        assert r.m.safe && sent(mut r).contains(r#""do":[{"safe":true}]"#)
+        assert r.sees("Home") && r.sees("Leave safe mode")
+        r.press("Leave safe mode")
+        assert !r.m.safe && sent(mut r).contains(r#""do":[{"safe":false}]"#) && !r.sees("Home")
     }
+}
+
+test "five quick taps in the corner still reach what is there" {
+    let r = Rig.board(1000.0, filter(""))
+    r.tap(24.0, 20.0)
+    assert r.m.menu
+}
+
+test "sizes, radii and widget styles come from the look, within limits" {
+    let r = Rig.board(1000.0, filter(""))
+    assert r.m.wide.sizes[2] == 14.0 && r.m.wide.tall() == 32.0 && r.m.slim.tall() == 44.0 && r.m.slim.sizes[2] == 16.0
+    r.tell(r##"{"t":"screen","env":"home","screen":{"view":"board","title":"","theme":{"accent":"#00ff00"},"look":{"sizes":{"md":20,"xs":1,"title":900,"lg":"wide"},"touch":4,"control":40,"radius":{"control":0},"button":{"primary":{"bg":"good","radius":12}}},"root":{"type":"button","text":"Go","do":[{"go":"x"}]}}}"##)
+    let k = r.m.wide.clone()
+    assert k.sizes[2] == 20.0 && k.sizes[0] == 8.0 && k.sizes[5] == 96.0 && k.sizes[3] == 16.0
+    assert k.tall() == 40.0 && r.m.slim.tall() == 32.0
+    assert k.plain.radius == 0.0 && k.primary.radius == 12.0 && k.primary.bg == .Some(k.p.good)
+    for i in 0..r.w.slab.v.decl.len() { if r.text_of(i) == "Go" { assert r.w.slab.shown.presented[i].h == 40.0 } }
+}
+
+test "colours may be names, hex, or a share of either" {
+    let p = Palette.night()
+    assert p.named("accent") == .Some(p.accent) && p.named("accent/50") == .Some(p.accent.with_alpha(0.5))
+    assert p.named("#fff") == hex("#ffffff") && hex("#00000080") is .Some(_) && p.named("mauve") is .None && p.named("mauve/20") is .None && hex("#12") is .None
+}
+
+test "Markdown shows its paragraphs, lists, bold and code" {
+    let b = md.parse("Done with **two** changes:\n- moved `views/board`\n- 5 * 3 stays\n\n1. First\n```\na = 1\n  b\n```\n# Next\nlast\nline")
+    assert b.len() == 7
+    assert b[0].spans.len() == 3 && b[0].spans[1].bold && b[0].spans[1].text == "two"
+    assert b[1].mark == "•" && b[1].spans[1].code && b[1].spans[1].text == "views/board"
+    assert b[2].spans[0].text == "5 * 3 stays" && b[3].mark == "1." && b[4].spans[0].text == "a = 1\n  b"
+    assert b[5].spans[0].bold && b[6].spans[0].text == "last line"
+    assert md.spans("a ** b").len() == 1 && md.spans("`open").len() == 1 && md.spans("****").len() == 1
+
+    let r = Rig.board(390.0, r#"{"type":"text","key":"t","md":true,"text":"A long line of words with **something bold** in the middle, so that it has to break somewhere.\n- one `thing`"}"#)
+    assert r.sees("something bold") && r.sees("thing") && r.sees("•")
+    for i in 0..r.w.slab.v.decl.len() { let at = r.w.slab.shown.presented[i]; assert at.x + at.w <= 391.0 }
+}
+
+priv fn wall() -> str {
+    let cols: str = ""
+    for name in ["A", "B", "C", "D"] {
+        if cols.len() > 0 { cols.push(",") }
+        cols.push("{\"type\":\"col\",\"key\":\"$name\",\"children\":[{\"type\":\"button\",\"key\":\"b\",\"text\":\"Add $name\",\"do\":[{\"go\":\"$name\"}]}]}")
+    }
+    "{\"type\":\"scroll\",\"key\":\"wall\",\"dir\":\"x\",\"children\":[$cols]}"
+}
+
+priv fn Rig.x_of(r: Rig, label: str) -> f32 {
+    for i in 0..r.w.slab.v.decl.len() { if r.text_of(i) == label { return r.w.slab.shown.presented[i].x } }
+    -9999.0
+}
+
+test "a sideways scroll moves, stops at its end, and keeps its place" {
+    let r = Rig.board(390.0, wall())
+    let first = r.x_of("Add A")
+    r.input(.Wheel { x: 200.0, y: 60.0, dy: 0.0, dx: 150.0 })
+    assert r.x_of("Add A") == first - 150.0
+    r.show("{\"type\":\"col\",\"key\":\"root\",\"children\":[{\"type\":\"text\",\"key\":\"t\",\"text\":\"New\"},${wall()}]}")
+    assert r.sees("New") && r.x_of("Add A") == first - 150.0
+    r.input(.Wheel { x: 200.0, y: 80.0, dy: 0.0, dx: 9000.0 })
+    let end = r.x_of("Add D")
+    assert end > 0.0 && end < 390.0
+    r.press("Add D")
+    assert sent(mut r).contains(r#"{"go":"D"}"#)
+}
+
+priv fn talk(n: u64) -> str { "{\"type\":\"scroll\",\"key\":\"talk\",\"stick\":\"end\",\"children\":[${cards(n)}]}" }
+
+test "a scroll that sticks to its end stays there until the person moves up" {
+    let r = Rig.board(1000.0, talk(40))
+    let list = anchor_id(r.anchor_of(.Scroll))
+    let end = r.w.scroll_of(list)
+    assert end > 0.0 && !settle(mut r.m, mut r.w)
+    r.show(talk(44))
+    assert r.w.scroll_of(list) > end
+    r.input(.Wheel { x: 400.0, y: 300.0, dy: -100.0 })
+    let read = r.w.scroll_of(list)
+    assert read > 0.0
+    r.show(talk(50))
+    assert r.w.scroll_of(list) == read
+}
+
+test "a wrapping row breaks into lines, and one that must not wrap stays one line" {
+    let chips: str = ""
+    for i in 0..12 { chips.push("${if i > 0 { "," } else { "" }}{\"type\":\"button\",\"key\":\"c$i\",\"text\":\"Filter $i\",\"do\":[{\"go\":\"x\"}]}") }
+    for wrap in [true, false] {
+        let r = Rig.board(390.0, "{\"type\":\"row\",\"key\":\"root\",\"wrap\":$wrap,\"children\":[$chips]}")
+        let (first, last): (f32, f32) = (0.0, 0.0)
+        for i in 0..r.w.slab.v.decl.len() {
+            if r.text_of(i) == "Filter 0" { first = r.w.slab.shown.presented[i].y }
+            if r.text_of(i) == "Filter 11" { last = r.w.slab.shown.presented[i].y }
+        }
+        assert (last > first) == wrap
+    }
+}
+
+test "the activity indicator moves only while it is on screen" {
+    let r = Rig.board(1000.0, r#"{"type":"progress","key":"p"}"#)
+    ui.dispatch_with(mut r.w, mut r.m, woke(), draw, on)
+    r.wait(300)
+    r.wait(300)
+    assert r.m.beat == 2
+    r.show(filter(""))
+    r.wait(300)
+    r.wait(300)
+    assert r.m.beat == 3 && !r.m.beating
 }

@@ -1,4 +1,6 @@
-/// Colours, type and spacing. A screen's theme overrides the palette; the rest is Vampi's own.
+/// Colours, type, sizes and widget styles. All of it is data: a screen brings its `theme` and its
+/// `look`, and what they leave out comes from `lair.look`, so there is one copy of the defaults.
+/// Numbers are kept within limits, because a screen nobody can read or press cannot be repaired.
 namespace vampi_client
 
 /// The eleven names a view may use for a colour.
@@ -10,33 +12,40 @@ pub struct Palette {
 
 priv fn rgb(word: u32) -> ui.Color { ui.Color.from_rgb(word, 1.0) }
 
-/// Night: near-black plum, bone text, arterial red.
+/// Near-black neutrals with one crimson. Used before a screen has brought a theme, and in safe mode.
 pub fn Palette.night() -> Palette {
     Palette {
-        bg: rgb(0x0b090c), surface: rgb(0x141016), raised: rgb(0x1d1720), line: rgb(0x2e2531), text: rgb(0xf1eaee), muted: rgb(0xa294a3)
-        accent: rgb(0xd3163a), accent_text: rgb(0xfff3f3), good: rgb(0x58c08f), warn: rgb(0xe2a640), bad: rgb(0xff6467)
+        bg: rgb(0x0a0a0b), surface: rgb(0x111113), raised: rgb(0x19191c), line: rgb(0x27272b), text: rgb(0xededef), muted: rgb(0x92929b)
+        accent: rgb(0xc8193c), accent_text: rgb(0xffffff), good: rgb(0x4cb782), warn: rgb(0xd9a13b), bad: rgb(0xf0616d)
     }
 }
 
-/// Reads "#rrggbb" or "#rgb".
+/// Reads "#rrggbb", "#rgb" or "#rrggbbaa".
 pub fn hex(text: str) -> Option<ui.Color> {
     let n = text.len()
-    if (n != 7 && n != 4) || text.byte(0) != '#' { return .None }
+    if (n != 7 && n != 4 && n != 9) || text.byte(0) != '#' { return .None }
     let word: u32 = 0
+    let alpha: u32 = 0
     for i in 1..n {
         let b = text.byte(i)
         let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
             else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
             else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 }
             else { return .None }
+        if i > 6 { alpha = alpha * 16 + d; continue }
         word = word * 16 + d
         if n == 4 { word = word * 16 + d }
     }
-    .Some(rgb(word))
+    .Some(ui.Color.from_rgb(word, if n == 9 { alpha.to_f32() / 255.0 } else { 1.0 }))
 }
 
-/// A theme name or a hex colour.
+/// A theme name or a hex colour. "accent/20" is accent at 20 percent.
 pub fn Palette.named(p: Palette, name: str) -> Option<ui.Color> {
+    let cut = name.find("/") ?? name.len()
+    if cut < name.len() {
+        let part = std.num.parse_f64(name[cut + 1..name.len()]) ?? 100.0
+        return if p.named(name[0..cut].clone()) is .Some(c) { .Some(c.with_alpha(ui.clamp01(part.to_f32() / 100.0))) } else { .None }
+    }
     if name == "bg" { .Some(p.bg) }
     else if name == "surface" { .Some(p.surface) }
     else if name == "raised" { .Some(p.raised) }
@@ -54,32 +63,123 @@ pub fn Palette.named(p: Palette, name: str) -> Option<ui.Color> {
 /// The palette with a screen's `theme` laid over it.
 pub fn Palette.from_theme(theme: std.json.Value) -> Palette {
     let p = Palette.night()
-    let pick = Palette {
+    Palette {
         bg: tint(theme, "bg", p.bg), surface: tint(theme, "surface", p.surface), raised: tint(theme, "raised", p.raised)
         line: tint(theme, "line", p.line), text: tint(theme, "text", p.text), muted: tint(theme, "muted", p.muted)
         accent: tint(theme, "accent", p.accent), accent_text: tint(theme, "accent_text", p.accent_text)
         good: tint(theme, "good", p.good), warn: tint(theme, "warn", p.warn), bad: tint(theme, "bad", p.bad)
     }
-    pick
 }
 
 priv fn tint(theme: std.json.Value, name: str, other: ui.Color) -> ui.Color { hex(str_at(theme, name)) ?? other }
 
-/// Below this width a screen is a phone: controls grow to 44 points.
+/// Below this width a screen is a phone, and the look's `phone` part applies.
 pub const PHONE: f32 = 640.0
 
-/// What one draw needs to know everywhere.
+/// How one kind of widget looks.
 @derive(Copy)
-pub struct Look { p: Palette, narrow: bool, beat: u64 = 0 }
+pub struct Skin {
+    bg: Option<ui.Color> = .None
+    color: ui.Color
+    border: Option<ui.Color> = .None
+    radius: f32
+    face: u8 = 0
+    /// Space at the left and right, and for a card all round.
+    pad: f32
+}
 
-/// How tall a control is: a fingertip on a phone, tighter with a mouse.
-pub fn Look.control(k: Look) -> f32 { if k.narrow { 44.0 } else { 34.0 } }
-/// The web shell's own text boxes use these sizes too; see apps/web/index.html.
-pub fn Look.field_pt(k: Look) -> f32 { if k.narrow { 16.0 } else { 15.0 } }
+/// What a draw needs to know everywhere.
+pub struct Look {
+    p: Palette
+    narrow: bool = false
+    /// xs, sm, md, lg, xl, title
+    sizes: [f32; 6]
+    /// How tall a control is with a mouse, and with a finger.
+    control: f32
+    touch: f32
+    gap: f32
+    primary: Skin
+    quiet: Skin
+    danger: Skin
+    plain: Skin
+    input: Skin
+    card: Skin
+    /// Counts up while something on screen is busy.
+    beat: u64 = 0
+    /// How wide each character is, when the shell knows better than the engine. See [[set_widths]].
+    widths: Vec<f32> = []
+}
 
-pub fn point_size(name: str) -> f32 {
-    if name == "xs" { 11.0 } else if name == "sm" { 13.0 } else if name == "lg" { 18.0 }
-    else if name == "xl" { 22.0 } else if name == "title" { 28.0 } else { 15.0 }
+/// Looks a value up in the stored look, then in the default one, each with its phone part first.
+priv struct Shelf { looks: Vec<std.json.Value> }
+
+priv fn Shelf.new(stored: std.json.Value, narrow: bool) -> Shelf {
+    let base = std.json.Value.parse(lair.look()) ?? std.json.Value.Null
+    let looks: Vec<std.json.Value> = []
+    for v in [stored.clone(), move base] {
+        if narrow { looks.push(at(v, "phone")) }
+        looks.push(v.clone())
+    }
+    Shelf { looks: move looks }
+}
+
+priv fn Shelf.find(s: Shelf, path: str) -> std.json.Value {
+    let parts = path.split(".")
+    for v in s.looks {
+        let cur = v.clone()
+        for p in parts { cur = at(cur, p) }
+        if !cur.is_null() { return cur }
+    }
+    .Null
+}
+
+priv fn Shelf.num(s: Shelf, path: str, lo: f32, hi: f32) -> f32 {
+    // A value of the wrong type falls through to the default, not to the lower limit.
+    let parts = path.split(".")
+    for v in s.looks {
+        let cur = v.clone()
+        for p in parts { cur = at(cur, p) }
+        let o = std.json.object()
+        o.push("n", cur)
+        if num_at((move o).finish(), "n") is .Some(n) { return std.num.clamp<f32>(n, lo, hi) }
+    }
+    lo
+}
+
+priv fn Shelf.skin(s: Shelf, p: Palette, path: str, round: f32) -> Skin {
+    Skin {
+        bg: p.named(show(s.find("$path.bg"))), color: p.named(show(s.find("$path.color"))) ?? p.text, border: p.named(show(s.find("$path.border")))
+        radius: if s.find("$path.radius").is_null() { round } else { s.num("$path.radius", 0.0, 64.0) }
+        face: face_of(show(s.find("$path.weight")), "", false), pad: s.num("$path.pad", 0.0, 64.0)
+    }
+}
+
+/// The look for `stored`, the screen's `look`, on a phone or not.
+pub fn Look.read(p: Palette, stored: std.json.Value, narrow: bool) -> Look {
+    let s = Shelf.new(stored, narrow)
+    let sizes: [f32; 6] = [0.0; 6]
+    for i in 0..6 { sizes[i] = s.num("sizes.${SIZES[i]}", 8.0, 96.0) }
+    let round = s.num("radius.control", 0.0, 64.0)
+    let card = s.num("radius.card", 0.0, 64.0)
+    Look {
+        p, narrow, sizes, control: s.num("control", 24.0, 96.0), touch: s.num("touch", 32.0, 96.0), gap: s.num("gap", 0.0, 64.0)
+        primary: s.skin(p, "button.primary", round), quiet: s.skin(p, "button.quiet", round), danger: s.skin(p, "button.danger", round)
+        plain: s.skin(p, "button.plain", round), input: s.skin(p, "input", round), card: s.skin(p, "card", card)
+    }
+}
+
+/// How tall a control is in this window.
+pub fn Look.tall(k: Look) -> f32 { if k.narrow { k.touch } else { k.control } }
+/// Phones zoom into a text field smaller than 16 points.
+pub fn Look.field_pt(k: Look) -> f32 { if k.narrow { std.num.max<f32>(k.sizes[2], 16.0) } else { k.sizes[2] } }
+
+priv const SIZES: [str; 6] = ["xs", "sm", "md", "lg", "xl", "title"]
+
+/// A node's `size`, by name or in points.
+pub fn Look.pt(k: Look, size: str) -> f32 {
+    for i in 0..6 { if SIZES[i] == size { return k.sizes[i] } }
+    let points = std.num.parse_f64(size) ?? 0.0
+    if points > 0.0 { std.num.clamp<f32>(points.to_f32(), 8.0, 96.0) } else { k.sizes[2] }
 }
 
 pub fn face_of(weight: str, size: str, mono: bool) -> u8 {
@@ -88,11 +188,20 @@ pub fn face_of(weight: str, size: str, mono: bool) -> u8 {
     else if size == "lg" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
 }
 
-/// About how wide `text` is at `pt`. Only layout choices use it, never placement.
-pub fn text_w(text: str, pt: f32) -> f32 {
-    let n: u64 = 0
-    for i in 0..text.len() { if ui.utf8_is_lead(text.byte(i)) { n += 1 } }
-    n.to_f32() * pt * 0.55
+/// How many characters each face has in [[Look.widths]]: the printable ASCII ones.
+pub const WIDTHS: u64 = 95
+
+/// How wide `text` is at `pt`. Exact for ASCII where the shell gave widths, about right elsewhere.
+pub fn Look.text_w(k: Look, text: str, pt: f32, face: u8) -> f32 {
+    let row = face.to_u64() * WIDTHS
+    let known = k.widths.len() >= row + WIDTHS
+    let sum: f32 = 0.0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if known && b >= 32 && b < 127 { sum += k.widths[row + (b - 32).to_u64()] }
+        else if ui.utf8_is_lead(b) { sum += if b >= 0xe0 { 1.0 } else if face == ui.FACE_MONO { 0.6 } else { 0.54 } }
+    }
+    sum * pt
 }
 
 pub fn lift(k: Look, base: ui.Color, by: f32) -> ui.Color { ui.Color.over_srgb(base, k.p.text, by) }

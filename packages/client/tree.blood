@@ -6,7 +6,7 @@ pub fn str_at(v: std.json.Value, key: str) -> str {
     match v.get_view(key) { .Some(x) => show(x), .None => "" }
 }
 
-priv fn show(v: std.json.Value) -> str {
+pub fn show(v: std.json.Value) -> str {
     match v {
         .Null => "", .Str { value } => value.clone(), .Bool { value } => if value { "true" } else { "false" }, _ => v.encode(),
     }
@@ -17,7 +17,7 @@ pub fn at(v: std.json.Value, key: str) -> std.json.Value {
     match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
 }
 
-priv fn num_at(v: std.json.Value, key: str) -> Option<f32> {
+pub fn num_at(v: std.json.Value, key: str) -> Option<f32> {
     let .Some(x) = v.get_view(key) else { return .None }
     match x.as_f64() {
         .Some(n) => .Some(n.to_f32())
@@ -25,7 +25,7 @@ priv fn num_at(v: std.json.Value, key: str) -> Option<f32> {
     }
 }
 
-priv fn truthy(v: std.json.Value) -> bool {
+pub fn truthy(v: std.json.Value) -> bool {
     match v {
         .Null => false, .Bool { value } => value, .Str { value } => value.len() > 0 && value != "false" && value != "0"
         .Number { .. } => (v.as_f64() ?? 0.0) != 0.0, .List { items } => items.len() > 0, .Object { .. } => true
@@ -33,7 +33,7 @@ priv fn truthy(v: std.json.Value) -> bool {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Col, Row, Stack, Scroll, Card, Text, Badge, Divider, Space, Button, Input, Check, Link, Progress, Chart, Mascot }
+pub enum Kind { Col, Row, Stack, Scroll, Card, Text, Badge, Divider, Space, Button, Input, Check, Link, Progress, Chart, Logo, Icon }
 
 /// `.None` for a type this client does not know, which draws nothing.
 priv fn kind_of(name: str) -> Option<Kind> {
@@ -42,7 +42,7 @@ priv fn kind_of(name: str) -> Option<Kind> {
     else if name == "card" { .Some(.Card) } else if name == "text" { .Some(.Text) } else if name == "badge" { .Some(.Badge) }
     else if name == "divider" { .Some(.Divider) } else if name == "space" { .Some(.Space) } else if name == "button" { .Some(.Button) }
     else if name == "input" { .Some(.Input) } else if name == "check" { .Some(.Check) } else if name == "link" { .Some(.Link) }
-    else if name == "progress" { .Some(.Progress) } else if name == "chart" { .Some(.Chart) } else if name == "mascot" { .Some(.Mascot) }
+    else if name == "progress" { .Some(.Progress) } else if name == "chart" { .Some(.Chart) } else if name == "logo" { .Some(.Logo) } else if name == "icon" { .Some(.Icon) }
     else { .None }
 }
 
@@ -54,8 +54,12 @@ pub struct Node {
     /// For a scroll or an input: a name that outlives moves within the tree.
     anchor: str = ""
     text: str = ""
-    /// `kind` of a button or chart, `tone` of a badge, `mood` of a mascot, `url` of a link.
+    /// What a screen reader calls it, when that is not its text.
+    label: str = ""
+    /// `kind` of a button or chart, `tone` of a badge, `url` of a link, `name` of an icon.
     sort: str = ""
+    /// The icon in a button.
+    icon: str = ""
     /// The actions a press runs, as a JSON list, or "".
     act: str = ""
     enter: str = ""
@@ -68,6 +72,8 @@ pub struct Node {
     h: Option<ui.Sizing> = .None
     min_w: f32 = 0.0
     max_w: f32 = 0.0
+    min_h: f32 = 0.0
+    max_h: f32 = 0.0
     gap: Option<f32> = .None
     pad: ui.Insets = ui.Insets.unset()
     align: str = ""
@@ -76,11 +82,19 @@ pub struct Node {
     color: Option<ui.Color> = .None
     border: Option<ui.Color> = .None
     radius: Option<f32> = .None
-    pt: f32 = 15.0
+    size: str = ""
     face: u8 = 0
     opacity: f32 = 1.0
     on: bool = false
-    num: f32 = 0.0
+    /// How far a progress bar is. `.None` while nobody knows.
+    num: Option<f32> = .None
+    /// A row that wraps into lines, or never does. `.None` leaves it to the window's width.
+    wrap: Option<bool> = .None
+    /// A scroll that moves sideways, and one that stays at its end while things arrive.
+    across: bool = false
+    stick: bool = false
+    /// The blocks of a text with `md`.
+    blocks: Vec<md.Block> = []
     values: Vec<f32> = []
     labels: Vec<str> = []
     /// Something inside wants all the height, or all the width, it can get.
@@ -92,14 +106,19 @@ pub struct Screen {
     ready: bool = false
     view: str = ""
     title: str = ""
-    p: Palette
+    /// Set before every anchor, so that two trees on screen at once never share one.
+    pre: str = ""
     nodes: Vec<Node> = []
 }
 
-pub fn Screen.blank() -> Screen { Screen { p: Palette.night() } }
-
 pub fn Screen.has(s: Screen, kind: Kind) -> bool {
     for n in s.nodes { if n.kind == kind { return true } }
+    false
+}
+
+/// Whether an activity indicator is in it.
+pub fn Screen.waits(s: Screen) -> bool {
+    for n in s.nodes { if n.kind is .Progress && n.num is .None { return true } }
     false
 }
 
@@ -134,20 +153,24 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
     let .Some(kind) = kind_of(str_at(v, "type")) else { return }
     let size = str_at(v, "size")
     let sort = str_at(v, "kind")
-    if kind is .Badge { sort = str_at(v, "tone") } else if kind is .Mascot { sort = str_at(v, "mood") } else if kind is .Link { sort = str_at(v, "url") }
+    if kind is .Badge { sort = str_at(v, "tone") } else if kind is .Icon { sort = str_at(v, "name") } else if kind is .Link { sort = str_at(v, "url") }
     let text = str_at(v, "text")
     if kind is .Input { text = str_at(v, "placeholder") }
     let me = out.len()
     let n = Node {
-        kind, key: str_at(v, "key"), text: move text, sort: move sort
+        kind, key: str_at(v, "key"), text: move text, label: str_at(v, "label"), sort: move sort, icon: str_at(v, "icon")
         act: actions(at(v, "do")), enter: actions(at(v, "enter")), name: str_at(v, "name"), bind: str_at(v, "bind")
         w: sizing(v, "w"), h: sizing(v, "h"), min_w: num_at(v, "min_w") ?? 0.0, max_w: num_at(v, "max_w") ?? 0.0
+        min_h: num_at(v, "min_h") ?? 0.0, max_h: num_at(v, "max_h") ?? 0.0
         gap: num_at(v, "gap"), pad: insets(at(v, "pad")), align: str_at(v, "align"), justify: str_at(v, "justify")
         bg: p.named(str_at(v, "bg")), color: p.named(str_at(v, "color")), border: p.named(str_at(v, "border"))
-        radius: num_at(v, "radius"), pt: point_size(size), face: face_of(str_at(v, "weight"), size, truthy(at(v, "mono")))
-        opacity: num_at(v, "opacity") ?? 1.0, on: truthy(at(v, "checked")), num: num_at(v, "value") ?? 0.0
+        radius: num_at(v, "radius"), size: size.clone(), face: face_of(str_at(v, "weight"), size, truthy(at(v, "mono")))
+        opacity: num_at(v, "opacity") ?? 1.0, on: truthy(at(v, "checked")), num: num_at(v, "value")
+        wrap: if v.get_view("wrap") is .Some(x) && !x.is_null() { .Some(truthy(x)) } else { .None }
+        across: kind is .Scroll && str_at(v, "dir") == "x", stick: kind is .Scroll && str_at(v, "stick") == "end"
     }
     if n.key.len() == 0 { n.key = "n$me" }
+    if kind is .Text && truthy(at(v, "md")) { n.blocks = md.parse(n.text) }
     if kind is .Input && v.get_view("value") is .Some(have) { n.value = .Some(show(have)) }
     if kind is .Chart {
         if v.get_view("values") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.values.push((x.as_f64() ?? 0.0).to_f32()) } } }
@@ -157,7 +180,7 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
     if v.get_view("children") is .Some(kids) { for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) { read(kid, p, depth + 1, mut out) } } }
     if v.get_view("child") is .Some(kid) { read(kid, p, depth + 1, mut out) }
     out[me].end = out.len()
-    let tall = kind is .Scroll
+    let tall = kind is .Scroll && !out[me].across
     let wide = kind is .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Space | .Divider
     loop (i: u64 = me + 1) {
         if i >= out.len() { break }
@@ -171,11 +194,10 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, mut out: Vec<Node>) {
     out[me].wide = wide
 }
 
-pub fn Screen.parse(v: std.json.Value) -> Screen {
-    let p = Palette.from_theme(at(v, "theme"))
+pub fn Screen.parse(v: std.json.Value, p: Palette, pre: str) -> Screen {
     let nodes: Vec<Node> = []
     if v.get_view("root") is .Some(root) { read(root, p, 0, mut nodes) }
-    Screen { ready: true, view: str_at(v, "view"), title: str_at(v, "title"), p, nodes: move nodes }
+    Screen { ready: true, view: str_at(v, "view"), title: str_at(v, "title"), pre: pre.clone(), nodes: move nodes }
 }
 
 // Matching. The engine keeps scroll offsets, focus, caret and undo under a node's identity, which
@@ -198,12 +220,13 @@ priv fn marks(s: Screen) -> Vec<Mark> {
         if kind is .Input {
             let name = if s.nodes[i].bind.len() > 0 { "live ${s.nodes[i].bind}" } else { "draft ${s.nodes[i].name}" }
             out.push(Mark { node: i, input: true, name: move name, path: paths[i], words: [], view: s.view.clone() })
-        } else if kind is .Scroll {
+        } else if kind is .Scroll || (kind is .Row && s.nodes[i].tall) {
+            // A tall row turns into a scroll of sections in a narrow window.
             let words: Vec<u64> = []
             for j in i + 1..s.nodes[i].end {
                 if words.len() < 96 && s.nodes[j].text.len() > 0 { words.push(std.hash.fnv1a(s.nodes[j].text)) }
             }
-            out.push(Mark { node: i, input: false, name: "scroll", path: paths[i], words: move words, view: s.view.clone() })
+            out.push(Mark { node: i, input: false, name: if kind is .Row { "stack" } else { "scroll" }, path: paths[i], words: move words, view: s.view.clone() })
         }
     }
     out
@@ -262,7 +285,7 @@ pub fn Screen.inherit(mut next: Screen, prev: Screen) {
     }
     for m in news {
         if m.taken { continue }
-        let base = if m.input { m.name.clone() } else { "scroll ${next.view} ${m.path}" }
+        let base = if m.input { "${next.pre}${m.name}" } else { "${next.pre}${m.name} ${next.view} ${m.path}" }
         let anchor = base.clone()
         let extra: u64 = 1
         while used.contains(anchor) { extra += 1; anchor = "$base #$extra" }
