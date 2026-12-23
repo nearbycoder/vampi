@@ -131,7 +131,7 @@ export class Painter {
         this.fonts.want(face, text)
         const marks = U[i + 17]
         if (marks) {
-          const thick = Math.max(1, Math.round(size / 10 * s) / s), w = F[i + 16]
+          const thick = Math.max(1, Math.floor(size / 10 * s) / s), w = F[i + 16]
           if (marks & 1) c.fillRect(x, Math.round((y + Math.max(1, Math.ceil(thick / 2))) * s) / s, w, thick)
           if (marks & 2) c.fillRect(x, Math.round((y - c.measureText('x').fontBoundingBoxAscent / 3 - thick / 2) * s) / s, w, thick)
         }
