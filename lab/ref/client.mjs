@@ -3,6 +3,7 @@
 //   node lab/ref/client.mjs library/start kit       folders or files; without any, everything in library
 //   --style noir   --narrow or --wide only one of them   --scale 2   --out DIR   --worst 12 how many pairs to put on the sheet
 //   --part 1/3   only every third, so that several of these can run side by side
+//   --props   a tree for each property that pages rarely use
 //   --tree FILE.json   trees that are there already, `{ "name": TREE }`
 import fs from 'node:fs'; import http from 'node:http'; import path from 'node:path'
 import { chromium } from 'playwright-core'
@@ -13,7 +14,7 @@ import { FACES, PIECES } from '../../apps/web/shell/faces.js'
 
 const args = process.argv.slice(2), opt = (n, d) => { const i = args.indexOf('--' + n); return i < 0 ? d : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
 const style = opt('style', 'night'), scale = +opt('scale', 1), out = path.resolve(opt('out', ROOT + '/lab/out/client')), worst = +opt('worst', 8), trees = opt('tree'), [part, parts] = opt('part', '1/1').split('/').map(Number), more = opt('library')
-const only = flag('narrow') ? 'narrow' : flag('wide') ? 'wide' : null, sizes = [['wide', 1200, 800], ['narrow', 390, 844]].filter(s => !only || s[0] === only)
+const props = flag('props'), only = flag('narrow') ? 'narrow' : flag('wide') ? 'wide' : null, sizes = [['wide', 1200, 800], ['narrow', 390, 844]].filter(s => !only || s[0] === only)
 const built = ROOT + '/dist/sheet'
 if (!fs.existsSync(built + '/sheet.wasm')) { console.log('build the client first: scripts/build-sheet.sh'); process.exit(1) }
 fs.mkdirSync(out, { recursive: true })
@@ -22,7 +23,8 @@ fs.mkdirSync(out, { recursive: true })
 const F = all()
 if (more) for (const f of fs.readdirSync(more, { recursive: true })) if (f.endsWith('.jsx')) F.set('apps/' + path.basename(f, '.jsx'), fs.readFileSync(path.join(more, f), 'utf8'))
 const jobs = []
-if (trees) for (const [name, tree] of Object.entries(JSON.parse(fs.readFileSync(trees, 'utf8')))) for (const s of sizes) jobs.push({ name, size: s, tree })
+if (props) for (const [name, tree] of Object.entries(rare())) for (const s of sizes) jobs.push({ name, size: s, tree })
+else if (trees) for (const [name, tree] of Object.entries(JSON.parse(fs.readFileSync(trees, 'utf8')))) for (const s of sizes) jobs.push({ name, size: s, tree })
 else {
   const ids = args.length ? args.flatMap(a => { const d = path.join(ROOT, a); return fs.existsSync(d) && fs.statSync(d).isDirectory() ? fs.readdirSync(d, { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : `${a.replace(/\/$/, '')}/${f.slice(0, -4)}`) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')] }) : [...F.keys()].filter(k => k.startsWith('apps/'))
   for (const name of ids) for (const s of sizes) jobs.push({ name, size: s })
@@ -120,3 +122,44 @@ if (worst) {
   console.log(`the worst are in ${path.relative(process.cwd(), out)}/worst${parts > 1 ? part : ''}.png, the page as html left and as the client right`)
 }
 await browser.close(); server.close()
+
+// Trees by hand: every property at least once, and the ones that meet in odd ways.
+function rare() {
+  let n = 0
+  const N = (t, p = {}, ...kids) => ({ t, k: 'n' + ++n, ...p, ...(kids.length ? { kids } : {}) }), T = (text, p = {}) => N('text', { text, ...p }), W = (...kids) => ({ style: { bg: '#f3efe6', text: '#1c1a17', accent: '#c61b36', font: 'sans', size: 14 }, kids: [N('col', { pad: 24, gap: 20, w: 'fill' }, ...kids)] })
+  const box = p => N('col', { w: 90, h: 60, bg: '#ffffff', ...p }), LONG = 'The quick brown fox jumps over the lazy dog, and then it does so again because nobody was looking the first time.'
+  const fade = { from: '#ff8a00', to: '#e52e71', angle: 135 }, three = { from: '#2b5cff', via: '#ffffff', to: '#e52e71', angle: 90 }
+  return {
+    boxes: W(
+      N('row', { gap: 24, wrap: true }, box({ shadow: { x: 4, y: 4, blur: 0, color: '#1c1a17' } }), box({ shadow: { x: 0, y: 8, blur: 24, color: '#00000055' }, radius: 12 }), box({ shadow: { x: 0, y: 2, blur: 6, spread: 4, color: '#2b5cff88' }, radius: 6 }), box({ shadow: { x: -6, y: -6, blur: 0, spread: -2, color: '#e52e71' } }), box({ bg: '#ffffff40', shadow: { x: 0, y: 6, blur: 12, color: '#000000aa' }, radius: 20 })),
+      N('row', { gap: 24, wrap: true }, box({ border: '#1c1a17', borderW: 3 }), box({ border: '#1c1a17', borderW: 3, borders: 'b' }), box({ border: '#c61b36', borderW: 4, borders: 'tl', radius: 14 }), box({ border: '#c61b36', borderW: 6, radius: [20, 0, 20, 0] }), box({ border: '#1c1a1780', borderW: 1.5, radius: 30 }), box({ border: '#1c1a17', borders: 'lr', borderW: 2, radius: 100 })),
+      N('row', { gap: 24, wrap: true }, box({ bg: fade }), box({ bg: three, radius: 16 }), box({ bg: { ...fade, angle: 0 }, w: 200, h: 30 }), box({ bg: { ...fade, angle: 45 }, w: 200, h: 30 }), box({ bg: { from: '#ffffff00', to: '#1c1a17', angle: 180 } })),
+      N('row', { gap: 24, wrap: true }, N('col', { opacity: .5, bg: '#1c1a17', pad: 10 }, N('col', { bg: '#e52e71', w: 60, h: 40, radius: 8 })), box({ opacity: .3, border: '#1c1a17', borderW: 5 }), N('col', { clip: true, w: 90, h: 60, radius: 20, bg: '#2b5cff' }, N('col', { bg: '#ffcc00', w: 200, h: 30 })), N('col', { clip: true, w: 90, h: 60, border: '#1c1a17', borderW: 4, radius: 20 }, N('col', { bg: fade, w: 'fill', h: 100 }))),
+      N('stack', { w: 320, h: 90, bg: three, radius: 10 }, T('Behind the frost', { x: 20, y: 34, size: 20, weight: 700, color: '#1c1a17' }), N('col', { x: 60, y: 14, w: 120, h: 62, bg: '#ffffff44', frost: 6, radius: 12, border: '#ffffff88' }))),
+    text: W(
+      N('row', { gap: 24, align: 'start', wrap: true }, N('col', { w: 220, gap: 10, bg: '#fff', pad: 10 }, T(LONG), T(LONG, { lines: 1 }), T(LONG, { lines: 2, weight: 600 }), T('one\ntwo\n\nfour'), T('Averyveryverylongwordthatdoesnotfitanywhereinhere yes')), N('col', { w: 260, gap: 10 }, T(LONG, { align: 'center', size: 13 }), T(LONG, { align: 'end', leading: 1.1 }), T('Tracked out', { track: 4, upper: true, size: 12 }), T('Closer', { track: -1, size: 30, weight: 800 }), T('straße, Ünal & œuvre', { upper: true }))),
+      N('row', { gap: 20, align: 'baseline', wrap: true }, T('Under', { underline: true }), T('Struck', { strike: true, size: 22 }), T('Slanted', { italic: true, font: 'serif', size: 26 }), T('Gradient', { size: 40, weight: 800, color: fade }), T('mono', { mono: true }), T('px', { font: 'pixel', size: 12 })),
+      N('text', { size: 18, runs: [N('run', { text: 'Parts of ' }), N('run', { text: 'one', weight: 700, color: '#c61b36' }), N('run', { text: ' text with a ' }), N('run', { text: 'marked bit', bg: '#ffcc00' }), N('run', { text: ', a small one', size: 11 }), N('run', { text: ' and ', italic: true }), N('run', { text: 'a link that goes over the end of the line because there is more to say here than fits', underline: true, color: '#2b5cff' }), N('run', { text: '.' })] }),
+      N('row', { gap: 12, wrap: true }, ...['sans', 'serif', 'mono', 'grotesk', 'geo', 'rounded', 'didone', 'slab', 'display', 'black', 'condensed', 'type', 'hand', 'script', 'pixel', 'terminal'].map(font => N('col', { bg: '#fff' }, T('Hamburg 16', { font, size: 20 }))))),
+    sizes: W(
+      N('row', { gap: 10, w: 'fill', bg: '#fff' }, N('col', { w: '25%', h: 20, bg: '#c61b36' }), N('col', { w: '50%', h: 20, bg: '#2b5cff' }), N('col', { grow: true, h: 20, bg: '#ffcc00' })),
+      N('row', { gap: 10, w: 'fill', bg: '#fff' }, N('col', { grow: 1, minW: 80, maxW: 120, h: 20, bg: '#c61b36' }), N('col', { grow: 3, h: 20, bg: '#2b5cff', pad: [30, 0] }), N('space', { w: 10 }), N('col', { grow: 1, h: 20, bg: '#ffcc00' })),
+      N('row', { gap: 6, w: 'fill', bg: '#fff', justify: 'between' }, T('left'), N('space'), T('right after space'), T('end')),
+      N('row', { gap: 6, w: 'fill', bg: '#fff', justify: 'around', h: 50, align: 'end' }, T('a'), T('b', { size: 24 }), T('c')),
+      N('row', { gap: 8, h: 90, w: 'fill', align: 'stretch' }, N('col', { bg: '#fff', w: 60, h: 'fill' }), N('col', { bg: '#fff', w: 60, justify: 'end' }, T('low')), N('col', { bg: '#fff', w: 60, justify: 'between' }, T('top'), T('foot')), N('col', { grow: true, bg: '#fff', align: 'end', justify: 'center' }, T('right'))),
+      N('grid', { cols: [80, 'fill', 'hug'], gap: 8 }, ...['#c61b36', '#2b5cff', '#ffcc00', '#ffffff', '#1c1a17', '#888888'].map((bg, i) => N('col', { bg, minH: 20 + i * 4 }, T(i % 3 === 2 ? 'hugged' : 'x')))),
+      N('grid', { minCol: 120, gap: [6, 14] }, ...Array.from({ length: 7 }, (_, i) => N('col', { bg: '#fff', pad: 8 }, T('Cell ' + i)))),
+      N('col', { h: 160, w: 200, bg: '#fff', gap: 4 }, T('Head'), N('scroll', { w: 'fill', gap: 4 }, ...Array.from({ length: 12 }, (_, i) => T('Row ' + i))), T('Foot')),
+      N('stack', { w: 220, h: 70, bg: '#fff', align: 'end', justify: 'center' }, N('col', { w: '50%', h: '100%', bg: '#ffcc00' }), T('over'), N('col', { x: 4, y: 4, w: 20, h: 20, bg: '#c61b36' }))),
+    fields: W(
+      N('entry', { value: 'What was written', w: 260 }), N('entry', { placeholder: 'What to write', w: 260, pad: [12, 0], h: 36, bg: '#fff', border: '#1c1a1744', radius: 8 }), N('entry', { value: 'Several lines\nof words, which go on long enough to break somewhere', lines: 4, w: 260, pad: 10, bg: '#fff' }),
+      N('entry', { value: '42', w: 120, h: 50, align: 'end', size: 28, weight: 700 }), N('entry', { value: LONG, w: 160, bg: '#fff' }), N('row', { gap: 8, w: 'fill', bg: '#fff', pad: 8 }, N('icon', { name: 'search', size: 16 }), N('entry', { grow: true, placeholder: 'Find' }))),
+    shapes: W(
+      N('draw', { w: 300, h: 120, bg: '#fff' }, N('path', { d: 'M10 60C60 -20 120 140 170 60', stroke: '#c61b36', strokeW: 4 }), N('circle', { cx: 220, cy: 60, r: 30, fill: fade, stroke: '#1c1a17' }), N('arc', { cx: 270, cy: 60, r: 20, from: -90, to: 150, stroke: '#2b5cff', strokeW: 6, cap: 'butt' }), N('line', { x1: 10, y1: 110, x2: 290, y2: 110, stroke: '#1c1a17', dash: [8, 4, 1, 4], strokeW: 2 }), N('poly', { points: [[20, 20], [60, 10], [50, 40]], closed: true, fill: '#ffcc00' }), N('rect', { x: 90, y: 10, w: 40, h: 30, r: 8, fill: three, opacity: .6 }), N('label', { x: 150, y: 90, text: 'centre', anchor: 'center', base: 'middle', size: 16 })),
+      N('draw', { w: 'fill', h: 120, view: [100, 50], bg: '#fff' }, N('circle', { cx: 50, cy: 25, r: 20, fill: '#2b5cff33', stroke: '#2b5cff', strokeW: 1 }), N('label', { x: 50, y: 25, text: 'View', anchor: 'center', base: 'middle', size: 8 })),
+      N('row', { gap: 12 }, ...['search', 'plus', 'check', 'heart', 'star'].map(name => N('icon', { name, size: 24, color: '#c61b36' })), N('icon', { name: 'calendar', size: 48, stroke: 1 })), N('image', { w: 80, h: 50, radius: 10, src: "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%2240%22%3E%3Crect width=%2250%22 height=%2240%22 fill=%22red%22/%3E%3Crect x=%2250%22 width=%2250%22 height=%2240%22 fill=%22blue%22/%3E%3C/svg%3E" })),
+    layers: W(T(LONG), N('row', { gap: 20 }, N('stack', { bg: '#fff', pad: 8, w: 'hug' }, T('Opens'), N('layer', { place: 'under', bg: '#1c1a17', color: '#fff', pad: 10, radius: 8, gap: 6, w: 160, shadow: { x: 0, y: 8, blur: 24, color: '#00000066' } }, T('First'), T('Second')))), N('layer', { place: 'bottom', dim: true, bg: '#fff', w: 320, maxW: '90%', pad: 20, radius: [16, 16, 0, 0], gap: 8 }, T('A sheet', { size: 20 }), T('over the page, which is dim'))),
+    side: W(T(LONG), N('layer', { place: 'right', bg: '#1c1a17', color: '#fff', w: 220, pad: 20 }, T('At the side'))),
+    words: W(N('markdown', { text: '# Heading\n\nA paragraph with **bold**, *slanted*, `code` and [a link](https://example.com).\n\n- one\n- two\n  - deeper\n\n1. first\n2. second\n\n> A quote\n> of two lines\n\n```js\nconst x = 1 // here\n```\n\n| Name | Count |\n|---|---:|\n| Apples | 12 |\n| Pears | 7 |\n\n- [x] done\n- [ ] not yet' }), N('code', { text: 'fn main() {\n    print("a line that is rather long and will not fit on a phone at all")\n}\n', lang: 'blood', bg: '#fff' })),
+  }
+}

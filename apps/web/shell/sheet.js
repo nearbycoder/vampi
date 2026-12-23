@@ -18,6 +18,18 @@ const css = c => {
   return s
 }
 
+// Part of a gradient. CSS weighs a colour by how much of it there is, so "clear white to black" has no white in it; a
+// canvas does not, and gets the colours between spelled out.
+const fade = (g, a, b, from, to) => {
+  g.addColorStop(from, css(a))
+  const p = a & 255, q = b & 255
+  if (p !== q) for (let k = p && q ? 1 : 0; k <= 8; k++) {
+    const t = k / 8, m = p * (1 - t) + q * t, at = n => m ? Math.round(((a >>> n & 255) * p * (1 - t) + (b >>> n & 255) * q * t) / m) : p ? a >>> n & 255 : b >>> n & 255
+    // A clear end has the other's colour.
+    g.addColorStop(from + (to - from) * t, m ? `rgba(${at(24)},${at(16)},${at(8)},${m / 255})` : `rgba(${p ? a >>> 24 : b >>> 24},${(p ? a : b) >>> 16 & 255},${(p ? a : b) >>> 8 & 255},0)`)
+  }
+  g.addColorStop(to, css(b))
+}
 // The fonts. Each face number is a family of its own, so that a canvas needs no weights.
 const SYSTEM = { mono: 'ui-monospace,monospace', serif: 'Georgia,serif', type: 'ui-monospace,monospace', terminal: 'ui-monospace,monospace' }
 export const family = face => { const name = FACES[face]?.split(' ')[0] ?? 'sans-400'; return `"v-${name}",${SYSTEM[name.split('-')[0]] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
@@ -80,7 +92,7 @@ export class Painter {
     const a = (this.F[at + 4] - 90) * Math.PI / 180, dx = Math.cos(a), dy = Math.sin(a)
     const long = Math.abs(w * dx) + Math.abs(h * dy), mx = x + w / 2, my = y + h / 2
     const g = c.createLinearGradient(mx - dx * long / 2, my - dy * long / 2, mx + dx * long / 2, my + dy * long / 2)
-    g.addColorStop(0, css(U[at + 1])); if (n > 2) g.addColorStop(.5, css(U[at + 2])); g.addColorStop(1, css(U[at + 3]))
+    if (n > 2) { fade(g, U[at + 1], U[at + 2], 0, .5); fade(g, U[at + 2], U[at + 3], .5, 1) } else fade(g, U[at + 1], U[at + 3], 0, 1)
     return g
   }
   // SVG spreads a gradient over the box of a shape as if that were a square.
@@ -120,7 +132,7 @@ export class Painter {
         if (marks) {
           const thick = Math.max(1, Math.round(size / 10 * s) / s), w = F[i + 16]
           if (marks & 1) c.fillRect(x, Math.round((y + Math.max(1, Math.ceil(thick / 2))) * s) / s, w, thick)
-          if (marks & 2) c.fillRect(x, Math.round((y - size * .29) * s) / s, w, thick)
+          if (marks & 2) c.fillRect(x, Math.round((y - c.measureText('x').fontBoundingBoxAscent / 3 - thick / 2) * s) / s, w, thick)
         }
         i += 18
       }
