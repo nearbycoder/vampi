@@ -59,7 +59,7 @@ Changes:
   - **What costs steps.** A page is stopped by steps alone, so whatever takes long has to count: `heap.work` and `strs.made` hold what no instruction
     tells of (objects, properties, errors, collections, texts), and `vm_check_limits` adds them on pages (`page_work`). `page_builtin` counts what
     built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns,
-    `page_far_angle` sines of far numbers; reading dates and writing numbers in other bases count what they walk through. Whole numbers with `n` end at
+    `page_far_angle` sines of far numbers; reading dates and writing numbers in other bases count what they walk through. `reverse` of a list with holes counts ten steps for each pair, as it looks up four places. Whole numbers with `n` end at
     8,192 bits on pages. `push`, `pop` and `at` look at one end of a list and do not cost its length, so a list filled one by one costs what it holds;
     `push` puts an object in without the general path (`bi_arr_push_one_direct`). Looking for a text in a list costs the texts it is compared with.
   - **How deep.** `Vm.native_most` is 44 on pages, not 120 (`PAGE_NATIVE_MOST`), and calls that run in a loop of their own count too
