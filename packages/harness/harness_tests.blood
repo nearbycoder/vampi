@@ -22,13 +22,11 @@ priv fn told(events: Vec<Event>) -> str {
     out
 }
 
-/// Everything a turn said, with its end last.
-priv fn heard(agent: str, recorded: str) -> str {
+/// Everything Claude Code said, with the end last.
+priv fn heard(recorded: str) -> str {
     let t = Turn {}
     let all: Vec<Event> = []
-    for line in recorded.lines() {
-        for e in (if agent == "claude" { claude_line(mut t, line) } else { codex_line(mut t, line) }) { all.push(e.clone()) }
-    }
+    for line in recorded.lines() { for e in claude_line(mut t, line) { all.push(e.clone()) } }
     if t.end is .Some(end) { all.push(end.clone()) }
     told(all)
 }
@@ -43,25 +41,13 @@ priv fn play(j: Job, recorded: str) -> (Acp, str) {
 }
 
 test "Claude Code: a tool, then streamed text said once" {
-    assert heard("claude", CLAUDE_TURN) == "session id-1;tool ping running;tool ping done;text m;text cp__vampi__;text ping\nok;done;"
+    assert heard(CLAUDE_TURN) == "session id-1;tool ping running;tool ping done;text m;text cp__vampi__;text ping\nok;done;"
 }
 
 test "Claude Code signed out fails in its own words" {
-    let said = heard("claude", CLAUDE_SIGNED_OUT)
+    let said = heard(CLAUDE_SIGNED_OUT)
     assert said.ends_with("failed Not logged in · Please run /login;")
     assert !said.contains("text ")
-}
-
-test "Codex: messages are separate paragraphs and only real tools show" {
-    let said = heard("codex", CODEX_TURN)
-    assert said.contains("list the available tool names.;tool ping running;tool ping done;text \n\n;text apply_patch")
-    assert said.ends_with("ok;done;")
-}
-
-test "Codex refusing a model fails once, in its own words" {
-    let said = heard("codex", CODEX_REFUSED)
-    assert said.split("failed").len() == 2
-    assert said.ends_with("failed The 'no-such-model' model is not supported when using Codex with a ChatGPT account.;")
 }
 
 test "an error wrapped as JSON text is unwrapped" {
@@ -156,10 +142,8 @@ test "no command line holds the token, and settings keep their quotes" {
         let line = std.text.join(arguments(j), "\u{1f}")
         assert !line.contains("secret")
         if name == "claude" { assert line.contains(r#""Authorization":"Bearer ${VAMPI_MCP_TOKEN}""#) }
-        if name == "codex" {
-            assert line.contains(r#"developer_instructions="say \"hi\"\nthen stop""#)
-            assert line.starts_with("exec\u{1f}resume\u{1f}") && line.ends_with("\u{1f}old\u{1f}-")
-        }
+        // Codex hears about the chat over stdin.
+        if name == "codex" { assert line.starts_with("app-server\u{1f}") && !line.contains("say") }
     }
 }
 
@@ -226,7 +210,7 @@ priv fn stage(agent: str, program: str, script: str, stop: bool) -> str needs { 
 
 test "a run gives the token by environment and the prompt by stdin" {
     provide { std.sys.Host } {
-        let said = stage("codex", "codex", r#"read p; echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$p $VAMPI_MCP_TOKEN\"}}"; echo '{"type":"turn.completed"}'; echo '{"type":"turn.failed"}'"#, false)?
+        let said = stage("claude", "claude", r#"read p; echo "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"$p $VAMPI_MCP_TOKEN\"}]}}"; echo '{"type":"result","subtype":"success"}'; echo '{"type":"result","is_error":true}'"#, false)?
         assert said == "text hello secret;done;"
     }
 }
