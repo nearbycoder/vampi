@@ -104,8 +104,8 @@ export function AskAllow({ ask }) {
       {(ask.from ?? []).length > 0 && ask.to && <DataFlow from={ask.from} to={ask.to} />}
       {ask.detail && <Scroll w="fill" maxH={220}><Details title={ask.to ? 'What ' + ask.to + ' will get' : 'Exactly this'} text={ask.detail} /></Scroll>}
       <Row w="fill" gap={8} wrap>
-        {once.map((o, i) => <Trusted key={o.id} do={{ answer: ask.id, option: o.id }} label={o.name} kind={i ? 'plain' : 'primary'} />)}
-        {always.map(o => <Trusted key={o.id} do={{ answer: ask.id, option: o.id }} label={o.name} kind="quiet" />)}
+        {once.map((o, i) => <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind={i ? 'plain' : 'primary'} />)}
+        {always.map(o => <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind="quiet" />)}
       </Row>
     </>
   )
@@ -309,6 +309,6 @@ export const samples = {
   asks: [
     { id: 'q1', chat: 'c-ask', run: 'r1', call: 'k5', status: 'pending', kind: 'allow', title: 'Post a message to #finance in Slack?', about: 'The program is paused and goes on when you answer.', service: 'Slack', from: ['Gmail'], to: 'Slack',
       detail: '{"channel":"#finance","text":"2 invoices are open: Northwind 2,400.00 (5 January) and Lumen 189.40 (30 December)."}',
-      options: [{ id: 'yes', name: 'Post it' }, { id: 'no', name: 'Do not post' }, { id: 'always', name: 'Always allow in this program', always: true }] },
+      options: [{ id: 'once', name: 'Post it' }, { id: 'no', name: 'Do not post' }, { id: 'always', name: 'Always allow in this program', always: true }] },
   ],
 }

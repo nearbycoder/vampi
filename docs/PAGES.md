@@ -82,7 +82,7 @@ function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x
 `Field label help error …` · `Check checked onChange` · `Switch checked onChange` · `Choice value options onChange` · `Tabs` · `Select` · `Menu items` ·
 `Slider value min max step onChange` · `Stepper` · `Stars` · `Dialog title onClose actions` · `Sheet title onClose` · `Badge tone` (`good warn bad accent`) · `Kbd` ·
 `Avatar name` · `Stat label value about trend` · `Progress value` · `Ring value` · `Spinner` · `Table columns rows onRow` ·
-`Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts`
+`Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts` · `Dot tone` · `Logo size`
 
 `onChange` gets the new value itself, not an event. `options` are words or `{ value, label, icon }`.
 
