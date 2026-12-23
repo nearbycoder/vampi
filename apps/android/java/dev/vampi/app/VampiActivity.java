@@ -2,7 +2,6 @@ package dev.vampi.app;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
@@ -47,7 +46,6 @@ public final class VampiActivity extends Activity {
     Field field;
     Pictures pictures;
     private FrameLayout root;
-    private String link;
     private ConnectivityManager.NetworkCallback network;
     private BroadcastReceiver zone;
     private final float[] covered = new float[5];
@@ -175,6 +173,10 @@ public final class VampiActivity extends Activity {
 
     // --- The life of the app ---
 
+    /** Beside another app, the person may be in that one while this one can be seen. */
+    @Override
+    public void onTopResumedActivityChanged(boolean top) { Host.tell(Host.TELL_AWAY, top ? "" : "yes"); }
+
     @Override
     protected void onStart() {
         super.onStart();
@@ -241,24 +243,8 @@ public final class VampiActivity extends Activity {
     private void take(Intent intent) {
         if (intent == null || intent.getData() == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
         if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
-        link = intent.getDataString();
-        root.post(this::offer);
-    }
-
-    /** Any page can open a link, so ask before pairing with the address it names. */
-    private void offer() {
-        String asked = link;
-        link = null;
-        if (asked == null || isFinishing()) return;
-        Uri uri = Uri.parse(asked);
-        String url = uri.isHierarchical() ? uri.getQueryParameter("url") : null;
-        if (url == null) return;
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.pair_title)
-                .setMessage(getString(R.string.pair_text, url))
-                .setPositiveButton(R.string.pair_yes, (d, which) -> Host.tell(Host.TELL_LINK, asked))
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+        String link = intent.getDataString();
+        root.post(() -> { if (Host.app == this) Host.tell(Host.TELL_LINK, link); });
     }
 
     // --- Called through Host ---

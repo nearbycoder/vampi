@@ -8,7 +8,6 @@
 
 uint64_t shell;
 __weak VampiScreen *screen;
-static NSURL *waiting;
 static BOOL missed;
 static UIBackgroundTaskIdentifier lingers;
 
@@ -301,25 +300,8 @@ uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) {
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
     (void)scene;
     if (!contexts.count) return;
-    waiting = contexts.anyObject.URL;
-    after(^{ [self offer]; });
-}
-// Any page can open a link, so ask before pairing with the address it names.
-- (void)offer {
-    NSURL *link = waiting;
-    waiting = nil;
-    if (!link) return;
-    if (![link.host isEqualToString:@"pair"]) { vampiTell(TELL_LINK, link.absoluteString); return; }
-    NSString *address = nil;
-    for (NSURLQueryItem *part in [NSURLComponents componentsWithURL:link resolvingAgainstBaseURL:NO].queryItems)
-        if ([part.name isEqualToString:@"url"]) address = part.value;
-    if (!address) return;
-    UIAlertController *ask = [UIAlertController alertControllerWithTitle:@"Pair with this Vampi?"
-        message:[NSString stringWithFormat:@"A link asks to connect this device to %@. Continue only if this is your machine.", address]
-        preferredStyle:UIAlertControllerStyleAlert];
-    [ask addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [ask addAction:[UIAlertAction actionWithTitle:@"Pair" style:UIAlertActionStyleDefault handler:^(UIAlertAction *yes) { (void)yes; vampiTell(TELL_LINK, link.absoluteString); }]];
-    show(ask);
+    NSString *link = contexts.anyObject.URL.absoluteString;
+    after(^{ vampiTell(TELL_LINK, link); });
 }
 @end
 
