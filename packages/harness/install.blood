@@ -1,0 +1,299 @@
+/// Installs and updates agents with the vendor's own script or updater, and learns what the newest
+/// version is. A person started each of these; nothing here runs by itself but the version check.
+namespace harness
+
+/// How long an installer may take. T3 Code gives it the same.
+priv const INSTALL_NS: u64 = 900_000_000_000
+/// How much of an installer's output is kept to find out why it failed.
+priv const SAID_MAX: u64 = 16384
+
+/// How one vendor installs, updates and names its newest version.
+priv struct Recipe { how: str, site: str, update: Vec<str>, newest: str }
+
+/// The commands for Claude Code, Codex and Antigravity are T3 Code's table (vendorCliInstall.ts, MIT,
+/// T3 Tools Inc.); OpenCode's are from its own docs. None needs Node or sudo, except OpenCode on
+/// Windows, which its maker offers there only through npm.
+priv fn recipe_for(agent: str) -> Recipe {
+    let windows = std.os.windows()
+    match agent {
+        "claude" => Recipe {
+            how: if windows { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" },
+            site: "https://code.claude.com/docs",
+            update: ["update"],
+            newest: "https://downloads.claude.ai/claude-code-releases/latest",
+        },
+        "codex" => Recipe {
+            // CODEX_NON_INTERACTIVE skips the script's "Start Codex now?".
+            how: if windows { "$$env:CODEX_NON_INTERACTIVE='1'; irm https://chatgpt.com/codex/install.ps1 | iex" } else { "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh" },
+            site: "https://developers.openai.com/codex/cli",
+            update: ["update"],
+            newest: "https://registry.npmjs.org/@openai/codex/latest",
+        },
+        "antigravity" => Recipe {
+            how: if windows { "irm https://antigravity.google/cli/install.ps1 | iex" } else { "curl -fsSL https://antigravity.google/cli/install.sh | bash" },
+            site: "https://antigravity.google/product/antigravity-cli",
+            update: ["update"],
+            // The list its install script reads.
+            newest: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${if std.os.macos() { "darwin_arm64" } else if windows { "windows_amd64" } else { "linux_amd64" }}.json",
+        },
+        _ => Recipe {
+            how: if windows { "npm install -g @opencode/cli" } else { "curl -fsSL https://opencode.ai/v2/install | bash" },
+            site: "https://opencode.ai/docs",
+            update: ["upgrade"],
+            newest: "https://opencode.ai/update/api/latest/cli/npm",
+        },
+    }
+}
+
+/// Installs or updates one agent and returns the task's last fields. Only a program that answers
+/// `--version` afterwards counts as success.
+priv fn set_up(c: Chore, news: std.sync.Sink<News>, control: Control) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let recipe = recipe_for(c.agent)
+    let updating = c.task == "update"
+    let before = see(c.agent, ANSWER_NS)[0]
+    let cmd = std.sys.command("/bin/sh")
+    if updating {
+        if before.path.is_empty() { return over("${before.name} is not installed on this machine.") }
+        cmd = std.sys.command(before.path)
+        cmd.args = recipe.update.clone()
+        // It turns the updater off for good, though a person asked for it now.
+        cmd.env = .Some([v.clone() for v in env_list() if !v.starts_with("AGY_CLI_DISABLE_AUTO_UPDATE=")])
+    } else {
+        if std.os.windows() {
+            cmd = std.sys.command("powershell.exe")
+            cmd.args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", recipe.how.clone()]
+        } else {
+            for tool in ["curl", "bash"] {
+                if recipe.how.contains(tool) && std.sys.which(tool, .BinaryOnly) is .None {
+                    return over("Installing ${before.name} needs `$tool`, which this machine does not have. Install `$tool`, then try again.")
+                }
+            }
+            cmd.args = ["-c", recipe.how.clone()]
+        }
+        // The person's own `PATH`, not the widened one: the scripts add their folder to the shell's
+        // settings only when it is not there yet.
+        cmd.env = .Some(provide { std.sys.Env.Fixed(control.env.clone()) } { env_list() })
+    }
+    cmd.cwd = std.sys.Env.var(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? ""
+    tell(news, c.agent, obj([("step", s(if updating { "Updating" } else { "Downloading" }))]))
+    let ran = try { follow(cmd, c.agent, INSTALL_NS, news, control)? } catch {
+        e => return over("Could not start the ${if updating { "updater" } else { "installer" }}: ${std.text.show(e)}"),
+    }
+    if ran.end is .Stopped { return over("") }
+    tell(news, c.agent, obj([("step", s("Checking"))]))
+    let after = see(c.agent, FIRST_ANSWER_NS)[0]
+    let works = !after.version.is_empty()
+    let trouble = if ran.end is .Late {
+        "${after.name} took longer than 15 minutes, so Vampi stopped it. Check the internet connection, then try again."
+    } else if works && (ran.end is .Good || !updating) {
+        // Some copies belong to a package manager, and the vendor's updater leaves those alone.
+        if updating && after.version == before.version && is_behind(after) { "The updater made no change. It said: ${last_in(ran.said)}" } else { "" }
+    } else if ran.end is .Good && !after.trouble.is_empty() { after.trouble.clone() } else {
+        trouble_in(ran.said, after.name, updating)
+    }
+    let last = over_with(trouble)
+    // Otherwise the look that follows says what is there.
+    if works { last.push(("status", s("ready"))); last.push(("version", s(after.version))) }
+    obj(last)
+}
+
+/// The last fields of an install or update.
+priv fn over_with(trouble: str) -> Vec<(str, std.json.Value)> { [("task", s("")), ("step", s("")), ("trouble", s(trouble))] }
+
+priv fn over(trouble: str) -> std.json.Value { obj(over_with(trouble)) }
+
+/// How an installer ended: well, badly, stopped by the person or stopped by the clock.
+priv enum End { Good, Bad, Stopped, Late }
+
+priv struct Ran { end: End, said: str }
+
+/// Runs an installer to its end and turns what it prints into steps. It gets no input and no
+/// terminal, so a script that would ask for a password or an answer goes on or fails instead.
+priv fn follow(cmd: std.sys.Command, agent: str, limit_ns: u64, news: std.sync.Sink<News>, control: Control) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .MergeStdout
+    // A session of its own has no terminal. Windows has none to lose, and there this would let
+    // helpers outlive a cancel.
+    options.detached = !std.os.windows()
+    let child = std.sys.spawn_io(cmd, options)?
+    child.close_stdin()
+    let said = std.bytes.Bytes.new()
+    let end = try { listen(mut child, mut said, agent, limit_ns, news, control)? } catch { std.sys.IoError { .. } => End.Bad }
+    if end is .Stopped || end is .Late { hush(mut child) }
+    // Ends everything the installer started that is still there.
+    std.sys.IoChild.abort(move child)
+    Ran { end, said: std.sys.decode_utf8_lossy(said.view_of().to_vec()) }
+}
+
+priv fn listen(mut child: std.sys.IoChild, mut said: std.bytes.Bytes, agent: str, limit_ns: u64, news: std.sync.Sink<News>, control: Control) -> End needs { std.sys.Clock } fails { std.sys.IoError } {
+    let began = std.sys.Clock.now()
+    let step = ""
+    loop {
+        if is_stopped(control, chore_name(agent)) { return .Stopped }
+        if std.sys.Clock.now() - began > limit_ns { return .Late }
+        let got = try { child.read_stdout_within(mut said, TICK_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 0,
+            _ => ?
+        }
+        if got > 0 {
+            if said.len() > SAID_MAX * 2 {
+                let kept = said.view_of()[said.len() - SAID_MAX..said.len()].to_vec()
+                said.clear()
+                said.push_bytes(kept)
+            }
+            let now = step_in(std.sys.decode_utf8_lossy(said.view_of().to_vec()))
+            if !now.is_empty() && now != step {
+                step = now
+                tell(news, agent, obj([("step", s(step))]))
+            }
+            continue
+        }
+        // Nothing more for now. A program it left running may hold the pipe, so its own end counts.
+        if child.wait_within(TICK_NS)? is .Some(exit) { return if exit is .Code { code: 0 } { End.Good } else { End.Bad } }
+    }
+}
+
+/// Asks everything an installer started to end, and gives it a moment to clear away its downloads.
+priv fn hush(mut child: std.sys.IoChild) needs { std.sys.Process, std.sys.Clock } {
+    if std.os.windows() { return }
+    let ask = std.sys.command("/bin/sh")
+    ask.args = ["-c", "kill -TERM -${child.pid()}"]
+    ask.timeout_ns = GRACE_NS
+    let _ = try std.sys.Process.run_status(ask)
+    // The pipe closes when the last of them is gone.
+    let until = std.sys.Clock.now() + GRACE_NS
+    let rest = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Clock.now() > until { return }
+        let got = try { child.read_stdout_within(mut rest, TICK_NS)? } catch { std.sys.IoError { kind: .TimedOut, .. } => continue, _ => return }
+        if got == 0 { return }
+    }
+}
+
+/// `raw` as lines a person would see: no colours, and each redraw of a progress bar on its own.
+priv fn shown_lines(raw: str) -> Vec<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        i += 1
+        if b == 27 {
+            if i < raw.len() && raw.byte(i) == '[' {
+                i += 1
+                while i < raw.len() && raw.byte(i) < '@' { i += 1 }
+            }
+            i += 1
+        } else { out.push_byte(if b == 13 { 10 } else { b }) }
+    }
+    [l.trim() for l in (out.to_str() ?? "").lines() if !l.trim().is_empty()]
+}
+
+/// The latest step that an installer's own words tell of, in ours. Blank when they tell of none.
+priv fn step_in(said: str) -> str {
+    let step = ""
+    for line in shown_lines(said) {
+        let l = lower(line)
+        // curl's bar: `#####    45.2%`.
+        if l.starts_with("#") && l.ends_with("%") {
+            step = "Downloading, ${l.replace("#", "").replace("%", "").trim().split(".")[0]}%"
+        } else if holds(l, ["downloading"]) { step = "Downloading" }
+        else if holds(l, ["extracting", "setting up", "installing standalone", "configuring", "installing update"]) { step = "Installing" }
+    }
+    step
+}
+
+priv fn lower(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() { let b = raw.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    out.to_str() ?? raw.clone()
+}
+
+/// Whether `words` has any of `marks`.
+priv fn holds(words: str, marks: [str]) -> bool {
+    for m in marks { if words.contains(m) { return true } }
+    false
+}
+
+/// Why an installer or updater failed, in words a person can act on.
+priv fn trouble_in(said: str, name: str, updating: bool) -> str {
+    let l = lower(said)
+    if holds(l, ["no space left", "enospc", "disk quota", "enough free space"]) {
+        return "This machine's disk is full. Free some space, then try again."
+    }
+    if holds(l, [
+        "could not resolve", "couldn't resolve", "failed to connect", "couldn't connect", "network is unreachable", "connection refused", "connection reset",
+        "connection timed out", "operation timed out", "check your internet connection", "enotfound", "econnrefused", "etimedout", "eai_again",
+    ]) { return "The download server could not be reached. Check this machine's internet connection, then try again." }
+    let what = if updating { "updater" } else { "installer" }
+    let why = reason_in(said)
+    if why.is_empty() { "The $what ended, but $name does not answer." } else { "The $what for $name failed. It said: $why" }
+}
+
+/// The line that names the failure, else the last one. Some follow their error with a hint.
+priv fn reason_in(said: str) -> str {
+    let lines = shown_lines(said)
+    for i in 0..lines.len() {
+        let line = lines[lines.len() - 1 - i]
+        if holds(lower(line), ["error", "fail", "fatal", "denied", "not found", "not supported", "required"]) { return short(line) }
+    }
+    last_in(said)
+}
+
+priv fn last_in(said: str) -> str {
+    let lines = shown_lines(said)
+    if lines.is_empty() { "" } else { short(lines[lines.len() - 1]) }
+}
+
+priv fn short(line: str) -> str { if line.len() <= 240 { line.clone() } else { "${line[0..line.floor_char_boundary(240)]}…" } }
+
+/// The newest version of each agent in `seen`, as id and version. One nobody would tell is left out.
+///
+/// It asks the address each vendor publishes for this, as its installer or T3 Code does. The request
+/// says nothing about the person: no cookies, no settings of theirs, and `vampi` as its name.
+priv fn newest_versions(seen: Vec<Seen>) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(curl) = std.sys.which("curl", .BinaryOnly) else { return [] }
+    let asks: Vec<std.sys.Command> = []
+    for x in seen {
+        let cmd = std.sys.command(curl)
+        cmd.args = ["-q", "-fsSL", "--proto", "=https", "--max-time", "8", "--max-filesize", "1000000", "-A", "vampi", recipe_for(x.agent).newest]
+        cmd.timeout_ns = ANSWER_NS
+        asks.push(cmd)
+    }
+    let said: Vec<std.sys.Output> = []
+    let progress = std.sys.batch_progress()
+    let _ = std.sys.run_batch_each(asks, 4, mut said, mut progress, |_p: std.sys.BatchProgress, _o: std.sys.Output| -> bool { true })
+    let out: Vec<(str, str)> = []
+    for i in 0..said.len() {
+        if !(said[i].status is .Code { code: 0 }) { continue }
+        let newest = newest_in(said[i].stdout)
+        if newest.is_empty() { continue }
+        // Someone on an early version is ahead of the newest one, and has nothing to update to.
+        out.push((seen[i].agent.clone(), if is_older(newest, seen[i].version) { seen[i].version.clone() } else { newest }))
+    }
+    out
+}
+
+/// A bare version, or the `version` of a JSON answer. Blank for anything else, such as an error page.
+priv fn newest_in(answer: str) -> str {
+    let plain = answer.trim()
+    let v = if plain.starts_with("{") { text(std.json.Value.parse(plain) ?? std.json.Value.Null, "version") } else { plain }
+    if version_parts(v).len() == 3 { v } else { "" }
+}
+
+/// `1.20.3-beta` is `[1, 20, 3]`. Empty when it is not a version.
+priv fn version_parts(version: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in version.split("-")[0].split(".") { out.push(std.num.parse_u64(p) catch { _ => return [] }) }
+    out
+}
+
+priv fn is_older(a: str, b: str) -> bool {
+    let (x, y) = (version_parts(a), version_parts(b))
+    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return x[i] < y[i] } }
+    false
+}
+
+priv fn is_behind(x: Seen) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    for v in newest_versions([x.clone()]) { return is_older(x.version, v.1) }
+    false
+}

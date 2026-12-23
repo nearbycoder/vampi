@@ -5,21 +5,65 @@ namespace harness
 /// An installed agent.
 pub struct Found { agent: str, name: str, path: str, version: str }
 
+/// A model an agent offers. `efforts` is empty when there is nothing to choose.
+pub struct Model { id: str, name: str, about: str, efforts: Vec<str>, effort: str }
+
+/// Something to do about an agent. `task` is `look` (a blank `agent` means all of them), `models`,
+/// `account`, `install`, `update`, `sign_in` (`value` is the method) or `sign_out`.
+pub struct Chore { agent: str, task: str, value: str = "" }
+
+/// What is now known about an agent: fields to lay over its record. docs/ARCHITECTURE.md lists them.
+/// A blank `agent` says that a look is over.
+pub struct News { agent: str, fields: std.json.Value }
+
+/// How long a program may take to say its version. A first start on a Mac is slow, because the
+/// system checks the new program, so a fresh install gets longer.
+priv const ANSWER_NS: u64 = 10_000_000_000
+priv const FIRST_ANSWER_NS: u64 = 30_000_000_000
+
 /// Agent id, its program and its name.
 priv fn agents() -> Vec<(str, str, str)> {
     [("claude", "claude", "Claude Code"), ("codex", "codex", "Codex"), ("antigravity", "agy", "Antigravity"), ("opencode", "opencode", "OpenCode")]
 }
 
-/// The program's path. Services often start with a short `PATH`, so this also looks where the
-/// vendors' installers put things.
+pub fn agent_ids() -> Vec<str> { [a.0.clone() for a in agents()] }
+
+/// Where the vendors' installers and Homebrew put programs. Most are from T3 Code's
+/// vendorCliInstall.ts (MIT, T3 Tools Inc.).
+priv fn vendor_dirs() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if std.os.windows() {
+        let home = std.sys.Env.var("USERPROFILE") ?? ""
+        let local = std.sys.Env.var("LOCALAPPDATA") ?? "$home\\AppData\\Local"
+        if !home.is_empty() { for d in ["$home\\.local\\bin", "$local\\Programs\\OpenAI\\Codex\\bin", "$local\\agy\\bin"] { out.push(d.clone()) } }
+        return out
+    }
+    if std.sys.Env.var("CODEX_INSTALL_DIR") is .Some(d) { if !d.is_empty() { out.push(d) } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() { for d in ["$home/.local/bin", "$home/.opencode/bin"] { out.push(d.clone()) } }
+    for d in ["/usr/local/bin", "/opt/homebrew/bin"] { out.push(d.clone()) }
+    out
+}
+
+/// `env` with those folders at the end of its `PATH`. Our own `PATH` is as old as this process and
+/// is short under a service, so without this a program installed a moment ago is not found, nor is
+/// the `node` that some of them start with.
+priv fn widened(env: std.sys.EnvMap) -> std.sys.EnvMap {
+    let path: Vec<str> = []
+    if env.get("PATH") is .Some(now) { if !now.is_empty() { path.push(now) } }
+    for d in provide { std.sys.Env.Fixed(env.clone()) } { vendor_dirs() } { path.push(d.clone()) }
+    env.clone().set("PATH", std.text.join(path, if std.os.windows() { ";" } else { ":" })) catch { _ => env.clone() }
+}
+
+/// The program's path.
 priv fn locate(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.which(program, .BinaryOnly) is .Some(p) { return .Some(p) }
-    let home = std.sys.Env.var("HOME") ?? ""
-    let dirs: Vec<str> = ["/usr/local/bin", "/opt/homebrew/bin"]
-    if !home.is_empty() { dirs.push("$home/.local/bin") }
-    for d in dirs { if std.sys.which("$d/$program", .BinaryOnly) is .Some(p) { return .Some(p) } }
+    for d in vendor_dirs() { if std.sys.which(std.path.join(d, program), .BinaryOnly) is .Some(p) { return .Some(p) } }
     .None
 }
+
+/// The environment here as a child takes it.
+priv fn env_list() -> Vec<str> needs { std.sys.Env } { ["${v.0}=${v.1}" for v in std.sys.Env.vars()] }
 
 /// The first word of `--version` output that starts with a number: `codex-cli 0.179.0` is `0.179.0`.
 priv fn version_in(printed: str) -> str {
@@ -30,47 +74,114 @@ priv fn version_in(printed: str) -> str {
     ""
 }
 
-/// The agents installed here. It only asks each for `--version`, never for a session.
-pub fn detect() -> Vec<Found> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let out: Vec<Found> = []
+/// What asking a program for its version showed. A blank `path` means there is none. `trouble` says
+/// why one that is there does not start.
+priv struct Seen { agent: str, name: str, path: str = "", version: str = "", trouble: str = "" }
+
+/// Asks the agents for `--version`, all at once, and never for a session. A blank `only` is all.
+priv fn see(only: str, limit_ns: u64) -> Vec<Seen> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out: Vec<Seen> = []
+    let asks: Vec<std.sys.Command> = []
     for a in agents() {
-        let .Some(path) = locate(a.1) else { continue }
-        let cmd = std.sys.command(path)
-        std.sys.arg(mut cmd, "--version")
-        cmd.timeout_ns = 10_000_000_000
-        let printed = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => continue }
-        out.push(Found { agent: a.0.clone(), name: a.2.clone(), path, version: version_in(printed) })
+        if !only.is_empty() && a.0 != only { continue }
+        let path = locate(a.1) ?? ""
+        if !path.is_empty() {
+            let cmd = std.sys.command(path)
+            std.sys.arg(mut cmd, "--version")
+            cmd.env = .Some(env_list())
+            cmd.timeout_ns = limit_ns
+            asks.push(cmd)
+        }
+        out.push(Seen { agent: a.0.clone(), name: a.2.clone(), path })
+    }
+    let said: Vec<std.sys.Output> = []
+    let progress = std.sys.batch_progress()
+    let _ = std.sys.run_batch_each(asks, 4, mut said, mut progress, |_p: std.sys.BatchProgress, _o: std.sys.Output| -> bool { true })
+    let at: u64 = 0
+    for x in mut out {
+        if x.path.is_empty() || at >= said.len() { continue }
+        // One that is only slow is there: a busy machine must not make agents disappear.
+        if said[at].status is .Code { code: 0 } { x.version = version_in(said[at].stdout) } else if !said[at].timed_out {
+            let why = reason_in("${said[at].stdout}\n${said[at].stderr}")
+            x.trouble = "${x.name} is at ${x.path} but does not start${if why.is_empty() { "." } else { ": $why" }}"
+        }
+        at += 1
     }
     out
 }
 
-/// A model an agent offers. `efforts` is empty when there is nothing to choose.
-pub struct Model { id: str, name: str, about: str, efforts: Vec<str>, effort: str }
-
-/// Something to do about an agent. `task` is `look` (every agent, `agent` blank), `models`, `account`,
-/// `install`, `update`, `sign_in` (`value` is the method) or `sign_out`.
-pub struct Chore { agent: str, task: str, value: str = "" }
-
-/// What is now known about an agent: fields to lay over its record. docs/ARCHITECTURE.md lists them.
-/// A blank `agent` says that a look at all of them is over.
-pub struct News { agent: str, fields: std.json.Value }
+/// The agents installed here.
+pub fn detect() -> Vec<Found> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    [Found { agent: x.agent.clone(), name: x.name.clone(), path: x.path.clone(), version: x.version.clone() }
+        for x in see("", ANSWER_NS) if !x.path.is_empty() && x.trouble.is_empty()]
+}
 
 /// The name a chore answers to in [[Control]]: `stop` ends it, and `answer` hands a sign-in its code.
 pub fn chore_name(agent: str) -> str { "chore:$agent" }
 
+/// Tasks a person starts, watches and may cancel. An agent has one of these at a time; the others
+/// only read, and may run beside it.
+pub fn is_big(task: str) -> bool { task == "install" || task == "update" || task == "sign_in" || task == "sign_out" }
+
 /// Does one chore and blocks until it ends, reporting as it goes. It never fails: trouble is news.
+/// The last news of a big task has a blank `task`.
 pub fn chore(c: Chore, news: std.sync.Sink<News>, control: Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    let _ = control
-    if c.task == "look" {
-        let found = provide { std.sys.Env.Fixed(control.env.clone()) } { detect() }
-        for a in agents() {
-            let version = ""
-            let here = false
-            for f in found { if f.agent == a.0 { here = true; version = f.version.clone() } }
-            let _ = news.send(News { agent: a.0.clone(), fields: obj([("name", s(a.2)), ("version", s(version)), ("status", s(if here { "ready" } else { "missing" }))]) })
+    provide { std.sys.Env.Fixed(widened(control.env)) } {
+        if c.task == "look" { look(c.agent, news, control); return }
+        let name = chore_name(c.agent)
+        if is_big(c.task) { control.expect(name) }
+        let last = match c.task {
+            "install" | "update" => set_up(c, news, control),
+            "models" => obj([("models", array([model_json(m) for m in models_of(c.agent)]))]),
+            _ => signin(c, news, control),
         }
-        let _ = news.send(News { agent: "", fields: obj([]) })
-        return
+        // Before the last news: whoever hears it may start the next task at once.
+        if is_big(c.task) { finish(control, name, [name.clone()]) }
+        if last.len() > 0 { tell(news, c.agent, last) }
     }
-    let _ = news.send(News { agent: c.agent.clone(), fields: obj([("task", s("")), ("trouble", s("Not built yet"))]) })
+}
+
+priv fn tell(news: std.sync.Sink<News>, agent: str, fields: std.json.Value) { let _ = news.send(News { agent: agent.clone(), fields: fields.clone() }) }
+
+/// Reports what is installed at once, then the newest versions, which take the network.
+priv fn look(only: str, news: std.sync.Sink<News>, control: Control) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let seen = see(only, ANSWER_NS)
+    for x in seen {
+        // An agent being installed or updated is half there. Its own task says how that went.
+        if !is_expected(control, chore_name(x.agent)) { tell(news, x.agent, seen_json(x)) }
+    }
+    tell(news, "", obj([]))
+    for v in newest_versions(seen) { tell(news, v.0, obj([("latest", s(v.1))])) }
+}
+
+priv fn seen_json(x: Seen) -> std.json.Value {
+    let recipe = recipe_for(x.agent)
+    let there = !x.path.is_empty()
+    let out: Vec<(str, std.json.Value)> = [("name", s(x.name)), ("status", s(if there && x.trouble.is_empty() { "ready" } else { "missing" })), ("how", s(recipe.how)), ("site", s(recipe.site))]
+    // One that was too slow to answer keeps the version we knew.
+    if !x.version.is_empty() || !there { out.push(("version", s(x.version))) }
+    if !x.trouble.is_empty() { out.push(("trouble", s(x.trouble))) }
+    obj(out)
+}
+
+priv fn model_json(m: Model) -> std.json.Value {
+    obj([("id", s(m.id)), ("name", s(m.name)), ("about", s(m.about)), ("efforts", array([s(e) for e in m.efforts])), ("effort", s(m.effort))])
+}
+
+/// Best first. Empty when the agent would not say.
+priv fn models_of(agent: str) -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    match agent { "claude" => claude_models(), "codex" => codex_models(), _ => acp_models(agent) }
+}
+
+// Stubs, until each agent's own file has them. Delete these three then.
+priv fn claude_models() -> Vec<Model> { [] }
+priv fn codex_models() -> Vec<Model> { [] }
+priv fn acp_models(_agent: str) -> Vec<Model> { [] }
+
+/// The hook for signin.blood: `account`, `sign_in` (`c.value` is the method) and `sign_out`. It
+/// returns the task's last fields, with a blank `task` for the last two; an empty object says
+/// nothing. A `code` a person types arrives through [[Control]] under [[chore_name]].
+priv fn signin(c: Chore, _news: std.sync.Sink<News>, _control: Control) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if c.task == "account" { return obj([]) }
+    obj([("task", s("")), ("step", s("")), ("trouble", s("Not built yet"))])
 }
