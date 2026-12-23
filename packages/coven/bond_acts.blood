@@ -17,19 +17,19 @@ priv fn reach_of(name: str) -> Reach needs { sql.Db } fails { sql.Error, Refused
     for t in all_tools(false)? { if name == "${t.bond}/${t.tool}" || name == t.shown { return t.clone() } }
     let id = name[0..name.find("/") ?? name.find("__") ?? name.len()].clone()
     let .Some(b) = crypt.get("bonds", id)? else {
-        let there = [glamour.str_at(b, "id") for b in crypt.all("bonds")?]
+        let there = [veins.str_at(b, "id") for b in crypt.all("bonds")?]
         fail Refused { why: "there is no integration called `$id`; ${if there.len() == 0 { "none is connected" } else { "there is ${std.text.join(there, ", ")}" }}" }
     }
-    if !glamour.truthy(glamour.at(b, "on")) { fail Refused { why: not_ready(b) } }
-    let has_tools = [glamour.str_at(t, "name") for t in listed(glamour.at(b, "tools"))]
-    fail Refused { why: "${glamour.str_at(b, "title")} has no tool like `$name`; it has ${clip(std.text.join(has_tools, ", "), 1500)}" }
+    if !veins.truthy(veins.at(b, "on")) { fail Refused { why: not_ready(b) } }
+    let has_tools = [veins.str_at(t, "name") for t in listed(veins.at(b, "tools"))]
+    fail Refused { why: "${veins.str_at(b, "title")} has no tool like `$name`; it has ${clip(std.text.join(has_tools, ", "), 1500)}" }
 }
 
 /// Why `b` cannot be used now, blank when it can.
 priv fn not_ready(b: std.json.Value) -> str {
-    let title = glamour.str_at(b, "title")
-    let why = glamour.str_at(b, "why")
-    match glamour.str_at(b, "status") {
+    let title = veins.str_at(b, "title")
+    let why = veins.str_at(b, "why")
+    match veins.str_at(b, "status") {
         "ready" => "",
         "off" => if why.len() > 0 { "$title is not connected. $why" } else { "$title is turned off in Settings, under Integrations" },
         "connecting" => "$title is still connecting",
@@ -38,21 +38,21 @@ priv fn not_ready(b: std.json.Value) -> str {
 }
 
 priv fn press_call(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let t = reach_of(glamour.str_at(a, "call"))?
+    let t = reach_of(veins.str_at(a, "call"))?
     let what = "${t.service}: ${in_words(t.tool)}"
     if t.mode == "off" { fail Refused { why: "$what is turned off in Settings, under Integrations" } }
     let trouble = not_ready(crypt.get("bonds", t.bond)? ?? empty())
     if trouble.len() > 0 { fail Refused { why: trouble } }
     if who.device == "vampi" && t.mode != "auto" { fail Refused { why: "$what asks first, and nobody is there to answer. Set it to Always allow in Settings to let it run by itself" } }
-    let args = fit_args(t, glamour.at(raw, "args"), glamour.at(a, "args"))?
+    let args = fit_args(t, veins.at(raw, "args"), veins.at(a, "args"))?
     let me = "${who.device}/${who.client}"
     let terms = call_terms(t, args)
     let mine: Vec<std.json.Value> = []
     for c in call_ids()? {
-        let call = glamour.at(calls()?, c)
-        if glamour.str_at(call, "who") != me { continue }
+        let call = veins.at(calls()?, c)
+        if veins.str_at(call, "who") != me { continue }
         // A second tap means the first one.
-        if glamour.str_at(call, "terms") == terms { return }
+        if veins.str_at(call, "terms") == terms { return }
         mine.push(text(c))
     }
     if mine.len() >= MANY_PRESSES { fail Refused { why: "too much is still under way; wait for that first" } }
@@ -66,8 +66,8 @@ priv fn press_call(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec
     o.push("tool", text(t.tool))
     o.push("args", args)
     o.push("terms", text(terms))
-    o.push("then", glamour.at(a, "then"))
-    o.push("mark", glamour.at(a, "mark"))
+    o.push("then", veins.at(a, "then"))
+    o.push("mark", veins.at(a, "mark"))
     o.push("state", text("asking"))
     o.push("since", num(crypt.now_ms()))
     note_call(id, o.finish())?
@@ -88,27 +88,27 @@ priv fn call_terms(t: Reach, args: std.json.Value) -> str {
 /// Arguments as the tool takes them: drafts left blank are left out, and what was typed as text
 /// becomes the number or yes-or-no the tool asks for.
 priv fn fit_args(t: Reach, raw: std.json.Value, given: std.json.Value) -> std.json.Value fails { Refused } {
-    let takes = glamour.at(t.input, "properties")
+    let takes = veins.at(t.input, "properties")
     let o = std.json.object()
     if without_blanks(raw, given) is .Object { keys, values } {
         for i in 0..keys.len() {
             let name = keys.get(i)
             let v = values.get(i).clone()
-            let wants = glamour.at(glamour.at(takes, name), "type").encode()
+            let wants = veins.at(veins.at(takes, name), "type").encode()
             if v is .Str { value } && !wants.contains("\"string\"") {
                 let typed = value.trim()
                 if wants.contains("\"number\"") || wants.contains("\"integer\"") {
                     v = std.json.Value.parse(typed) ?? .Null
                     if !(v is .Number { .. }) { fail Refused { why: "${in_words(name)} must be a number" } }
-                } else if wants.contains("\"boolean\"") { v = flag(glamour.truthy(text(typed))) }
+                } else if wants.contains("\"boolean\"") { v = flag(veins.truthy(text(typed))) }
                 else if wants.contains("\"array\"") { v = .List { items: list_buf([text(typed)]) } }
             }
             o.push(name, v)
         }
     }
     let out = o.finish()
-    for n in listed(glamour.at(t.input, "required")) {
-        if glamour.at(out, glamour.show(n)).is_null() { fail Refused { why: "${in_words(glamour.show(n))} is needed" } }
+    for n in listed(veins.at(t.input, "required")) {
+        if veins.at(out, veins.show(n)).is_null() { fail Refused { why: "${in_words(veins.show(n))} is needed" } }
     }
     out
 }
@@ -117,7 +117,7 @@ priv fn without_blanks(raw: std.json.Value, given: std.json.Value) -> std.json.V
     let .Object { keys, values } = given else { return given.clone() }
     let o = std.json.object()
     for i in 0..keys.len() {
-        let was = glamour.at(raw, keys.get(i))
+        let was = veins.at(raw, keys.get(i))
         if was is .Str { .. } && is_blank_draft(was, values.get(i)) { continue }
         o.push(keys.get(i), without_blanks(was, values.get(i)))
     }
@@ -125,18 +125,18 @@ priv fn without_blanks(raw: std.json.Value, given: std.json.Value) -> std.json.V
 }
 
 /// Whether question `id` came from a press rather than an agent.
-priv fn is_press(id: str) -> bool needs { sql.Db } fails { sql.Error } { has(glamour.at(calls()?, id), "who") }
+priv fn is_press(id: str) -> bool needs { sql.Db } fails { sql.Error } { has(veins.at(calls()?, id), "who") }
 
 priv fn answer_press(who: Who, id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let call = glamour.at(calls()?, id)
-    if glamour.str_at(call, "who") != "${who.device}/${who.client}" { fail Refused { why: "that was asked on another screen" } }
-    if glamour.str_at(call, "state") != "asking" { return }
+    let call = veins.at(calls()?, id)
+    if veins.str_at(call, "who") != "${who.device}/${who.client}" { fail Refused { why: "that was asked on another screen" } }
+    if veins.str_at(call, "state") != "asking" { return }
     if option == "once" || option == "always" { answer_call(id, option, mut fx)? } else { drop_call(id)? }
 }
 
 /// Says what became of a pressed call: on the screen it came from, or with the feed or cron that made it.
 priv fn tell_presser(call: std.json.Value, why: str) needs { sql.Db } fails { sql.Error } {
-    let p = glamour.str_at(call, "who").split("/")
+    let p = veins.str_at(call, "who").split("/")
     if p.len() != 2 { return }
     if p[0] != "vampi" { return notice(Who { device: p[0].clone(), client: p[1].clone() }, clip(why, 400))? }
     for kind in ["feeds", "crons"] {
@@ -146,8 +146,8 @@ priv fn tell_presser(call: std.json.Value, why: str) needs { sql.Db } fails { sq
 
 /// A pressed call worked, so what was to follow it does.
 priv fn go_on(call: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
-    let then = glamour.at(call, "then")
-    let p = glamour.str_at(call, "who").split("/")
+    let then = veins.at(call, "then")
+    let p = veins.str_at(call, "who").split("/")
     if then.is_null() || p.len() != 2 { return }
     let trouble = try {
         act(Who { device: p[0].clone(), client: p[1].clone() }, then, empty(), mut fx)?
@@ -159,22 +159,22 @@ priv fn go_on(call: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys
 /// What the screen of `seat` waits for, as views read it in `calls`.
 priv fn pressed(seat: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
     let out: Vec<std.json.Value> = []
-    let ids = listed(glamour.at(seat, "calls"))
+    let ids = listed(veins.at(seat, "calls"))
     if ids.len() == 0 { return .List { items: list_buf(out) } }
     let all = calls()?
     for i in ids {
-        let id = glamour.show(i)
-        let call = glamour.at(all, id)
+        let id = veins.show(i)
+        let call = veins.at(all, id)
         if call.is_null() { continue }
         let o = std.json.object()
         o.push("id", text(id))
-        o.push("service", glamour.at(call, "service"))
-        o.push("tool", glamour.at(call, "tool"))
-        o.push("title", text(in_words(glamour.str_at(call, "tool"))))
-        o.push("mark", text(glamour.show(glamour.at(call, "mark"))))
-        o.push("state", text(if glamour.str_at(call, "state") == "asking" { "asking" } else { "sent" }))
-        o.push("slow", glamour.at(call, "slow"))
-        o.push("lines", lines_of(glamour.at(call, "args")))
+        o.push("service", veins.at(call, "service"))
+        o.push("tool", veins.at(call, "tool"))
+        o.push("title", text(in_words(veins.str_at(call, "tool"))))
+        o.push("mark", text(veins.show(veins.at(call, "mark"))))
+        o.push("state", text(if veins.str_at(call, "state") == "asking" { "asking" } else { "sent" }))
+        o.push("slow", veins.at(call, "slow"))
+        o.push("lines", lines_of(veins.at(call, "args")))
         out.push(o.finish())
     }
     .List { items: list_buf(out) }
@@ -186,7 +186,7 @@ priv fn lines_of(args: std.json.Value) -> std.json.Value {
     let out: Vec<std.json.Value> = []
     if args is .Object { keys, values } {
         for i in 0..keys.len() {
-            let full = glamour.show(values.get(i))
+            let full = veins.show(values.get(i))
             let some = clip(full, 600)
             let o = std.json.object()
             o.push("name", text(in_words(keys.get(i))))
@@ -211,10 +211,10 @@ priv fn with_calls(shell: std.json.Value, seat: std.json.Value) -> std.json.Valu
 priv fn tick_presses(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let any = false
     for id in call_ids()? {
-        let call = glamour.at(calls()?, id)
+        let call = veins.at(calls()?, id)
         if !has(call, "who") { continue }
         let age = now - int_at(call, "since")
-        let asking = glamour.str_at(call, "state") == "asking"
+        let asking = veins.str_at(call, "state") == "asking"
         if asking && age > PRESS_MS { drop_call(id)?; any = true }
         if !asking && age > SLOW_MS && !has(call, "slow") { note_call(id, one("slow", flag(true)))?; any = true }
     }
@@ -243,18 +243,18 @@ priv fn call_problems(old: std.json.Value, next: std.json.Value, alone: bool, mu
     calls_in(next, mut has_now)
     for c in has_now {
         if (had.any { h => h == c }) { continue }
-        let name = glamour.str_at(c, "call")
+        let name = veins.str_at(c, "call")
         if name.contains("{") { out.push("a `call` must name its tool in full, not with a `{template}`"); continue }
         let t = reach_of(name) catch { Refused { why } => { out.push("`call`: $why"); continue }, _ => ? }
         if alone && t.mode != "auto" { out.push("`$name` asks the person first, so it cannot run with nobody there. They can set it to Always allow in Settings"); continue }
-        let takes = glamour.at(t.input, "properties")
-        let given = glamour.at(c, "args")
+        let takes = veins.at(t.input, "properties")
+        let given = veins.at(c, "args")
         let about = "it takes ${clip(takes.encode(), 1500)}"
         if !given.is_null() && !given.is_object() { out.push("`args` of `$name` must be an object; $about"); continue }
-        if given is .Object { keys, .. } && takes.len() > 0 && !glamour.truthy(glamour.at(t.input, "additionalProperties")) {
+        if given is .Object { keys, .. } && takes.len() > 0 && !veins.truthy(veins.at(t.input, "additionalProperties")) {
             for i in 0..keys.len() { if !has(takes, keys.get(i)) { out.push("`$name` has no argument `${keys.get(i)}`; $about") } }
         }
-        for n in listed(glamour.at(t.input, "required")) { if !has(given, glamour.show(n)) { out.push("`$name` needs the argument `${glamour.show(n)}`; $about") } }
+        for n in listed(veins.at(t.input, "required")) { if !has(given, veins.show(n)) { out.push("`$name` needs the argument `${veins.show(n)}`; $about") } }
     }
 }
 

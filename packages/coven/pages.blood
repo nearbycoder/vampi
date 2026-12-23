@@ -9,22 +9,22 @@ priv fn is_built_in(view: str) -> bool {
 
 /// Whether the shell lists a view for people to open. It gives settings and the chat places of their own.
 priv fn is_listed(v: std.json.Value) -> bool {
-    let id = glamour.str_at(v, "id")
-    !glamour.truthy(glamour.at(v, "hidden")) && id != "shell" && id != "settings" && id != "chat"
+    let id = veins.str_at(v, "id")
+    !veins.truthy(veins.at(v, "hidden")) && id != "shell" && id != "settings" && id != "chat"
 }
 
 /// Every view without its `root`, in the order the person gave them, then the others in the order they were made. The
 /// order is in `settings/nav`, not in the views, so moving Home does not count as changing it.
 priv fn view_rows() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let rows = crypt.outlines("views")?
-    let order = glamour.at(crypt.get("settings", "nav")? ?? empty(), "order")
+    let order = veins.at(crypt.get("settings", "nav")? ?? empty(), "order")
     let out: Vec<std.json.Value> = []
     let placed: Set<str> = Set.new()
     for i in 0..order.len() {
-        let id = match order.at_view(i) { .Some(x) => glamour.show(x), .None => "" }
-        for r in rows { if glamour.str_at(r, "id") == id && placed.insert(id.clone()) { out.push(r.clone()) } }
+        let id = match order.at_view(i) { .Some(x) => veins.show(x), .None => "" }
+        for r in rows { if veins.str_at(r, "id") == id && placed.insert(id.clone()) { out.push(r.clone()) } }
     }
-    for r in rows { if !placed.contains(glamour.str_at(r, "id")) { out.push(r.clone()) } }
+    for r in rows { if !placed.contains(veins.str_at(r, "id")) { out.push(r.clone()) } }
     out
 }
 
@@ -33,12 +33,12 @@ priv fn view_rows() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } 
 /// `{"page":"board","task":"rename","title":"Launch"}`. Tasks: `rename`, `copy`, `up`, `down`,
 /// `put_back` with a `version`, and `delete`. Nothing that runs alone may: see [[is_quiet]].
 priv fn page_task(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let id = glamour.str_at(a, "page")
+    let id = veins.str_at(a, "page")
     let v = view_named(id)?
-    let task = glamour.str_at(a, "task")
+    let task = veins.str_at(a, "task")
     match task {
         "rename" => {
-            let title = glamour.str_at(a, "title").trim()
+            let title = veins.str_at(a, "title").trim()
             if title.len() > 0 { let _ = write("views", id, one("title", text(clip(title, 60))), "you")? }
         }
         "copy" => {
@@ -47,10 +47,10 @@ priv fn page_task(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } f
             // Its place first, so that one undo takes the copy away.
             place_view("$id-$n", id, true)?
             let next = crypt.merge(v, one("hidden", .Null))
-            go(who, write("views", "$id-$n", crypt.set_field(next, "title", text("${glamour.str_at(v, "title")} copy")), "you")?)?
+            go(who, write("views", "$id-$n", crypt.set_field(next, "title", text("${veins.str_at(v, "title")} copy")), "you")?)?
         }
         "up" | "down" => {
-            let shown = [glamour.str_at(r, "id") for r in view_rows()? if is_listed(r)]
+            let shown = [veins.str_at(r, "id") for r in view_rows()? if is_listed(r)]
             for i in 0..shown.len() {
                 if shown[i] != id { continue }
                 if task == "up" && i > 0 { place_view(id, shown[i - 1], false)? }
@@ -58,7 +58,7 @@ priv fn page_task(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } f
             }
         }
         "put_back" => {
-            let rev = std.num.parse_i64(glamour.str_at(a, "version")) ?? 0
+            let rev = std.num.parse_i64(veins.str_at(a, "version")) ?? 0
             let .Some(old) = crypt.version("views", id, rev)? else { fail Refused { why: "that version is gone" } }
             // The view language may have changed since.
             let bad = view_problems(id, old)
@@ -67,7 +67,7 @@ priv fn page_task(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } f
         }
         "delete" => {
             remove("views", id, "you")?
-            if glamour.str_at(seat(who)?, "view") == id { go(who, "home")? }
+            if veins.str_at(seat(who)?, "view") == id { go(who, "home")? }
         }
         _ => fail Refused { why: "there is no page task called `$task`" },
     }
@@ -77,7 +77,7 @@ priv fn page_task(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } f
 priv fn place_view(id: str, by: str, after: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let order: Vec<std.json.Value> = []
     for r in view_rows()? {
-        let at = glamour.str_at(r, "id")
+        let at = veins.str_at(r, "id")
         if at == id { continue }
         if at == by && !after { order.push(text(id)) }
         order.push(text(at))
@@ -132,7 +132,7 @@ priv fn is_undoable(chat: str) -> bool needs { sql.Db } fails { sql.Error } {
 /// Takes back everything the last turn of this screen's chat changed, newest first. What anyone else
 /// changed since, a person or another chat, stays as it is.
 priv fn undo_turn(who: Who) needs { sql.Db } fails { sql.Error } {
-    let chat = glamour.str_at(seat(who)?, "chat")
+    let chat = veins.str_at(seat(who)?, "chat")
     let made = (crypt.meta("made:$chat")? ?? "").split(" ")
     for i in 0..made.len() {
         let rev = std.num.parse_i64(made[made.len() - 1 - i]) ?? 0
@@ -176,7 +176,7 @@ priv fn when_words(at: i64, midnight: i64, exact: bool) -> str {
 priv fn chat_rows() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let midnight = midnight()?
     let asking: Set<str> = Set.new()
-    for a in crypt.all("asks")? { let _ = asking.insert(glamour.str_at(a, "chat")) }
+    for a in crypt.all("asks")? { let _ = asking.insert(veins.str_at(a, "chat")) }
     let out: Vec<std.json.Value> = []
     for c in crypt.all("chats")? {
         let at = int_at(c, "started_ms")
@@ -184,7 +184,7 @@ priv fn chat_rows() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } 
         let o = std.json.object()
         o.push("day", text(if at == 0 { "older" } else if days == 0 { "today" } else if days == 1 { "yesterday" } else if days < 8 { "week" } else if days < 31 { "month" } else { "older" }))
         o.push("when", text(if at == 0 { "" } else { when_words(at, midnight, false) }))
-        o.push("waits", flag(asking.contains(glamour.str_at(c, "id"))))
+        o.push("waits", flag(asking.contains(veins.str_at(c, "id"))))
         // One that was never asked anything still has its place among the others.
         if at == 0 { o.push("started_ms", num(out.len().to_i64())) }
         out.push(crypt.merge(c, o.finish()))
@@ -201,12 +201,12 @@ priv fn pick_around(who: Who) needs { sql.Db } fails { sql.Error, Refused } {
     if all.len() == 0 { return }
     let last = all[all.len() - 1].clone()
     let screen = provide { crypt.Unwatched } { canvas(crypt.set_field(seat, "pick", flag(true)), open_view(seat)?)? }
-    let found = box_around(screen, glamour.str_at(last, "at"), glamour.str_at(last, "rec"), .Null) ?? std.json.Value.Null
+    let found = box_around(screen, veins.str_at(last, "at"), veins.str_at(last, "rec"), .Null) ?? std.json.Value.Null
     if found.is_null() { fail Refused { why: "There is nothing more around it." } }
     let left: Vec<std.json.Value> = []
     let known = false
     for i in 0..all.len() - 1 {
-        if glamour.str_at(all[i], "at") == glamour.str_at(found, "at") && glamour.str_at(all[i], "rec") == glamour.str_at(found, "rec") { known = true }
+        if veins.str_at(all[i], "at") == veins.str_at(found, "at") && veins.str_at(all[i], "rec") == veins.str_at(found, "rec") { known = true }
         left.push(all[i].clone())
     }
     set_seat(who, "picked", list_of(left))?
@@ -215,11 +215,11 @@ priv fn pick_around(who: Who) needs { sql.Db } fails { sql.Error, Refused } {
 
 /// The nearest box around the node `at` that holds more than it, which is `around` when `node` is it.
 priv fn box_around(node: std.json.Value, at: str, rec: str, around: std.json.Value) -> Option<std.json.Value> {
-    let own = glamour.str_at(node, "at")
-    if own == at && glamour.str_at(node, "rec") == rec { return .Some(around.clone()) }
-    let kids = nodes_in(glamour.at(node, "children"))
+    let own = veins.str_at(node, "at")
+    if own == at && veins.str_at(node, "rec") == rec { return .Some(around.clone()) }
+    let kids = nodes_in(veins.at(node, "children"))
     let part = own.len() == 0 || own.starts_with("shell#") || own.starts_with("page#") || own.starts_with("palette#")
-    let is_box = !part && (kids.len() > 1 || glamour.str_at(node, "type") == "card")
+    let is_box = !part && (kids.len() > 1 || veins.str_at(node, "type") == "card")
     for kid in kids {
         if box_around(kid, at, rec, if is_box { node } else { around }) is .Some(b) { return .Some(b) }
     }
@@ -267,36 +267,36 @@ priv const OPEN_CHAT: str = r##"{"go":{"when":{"all":[{"gt":["{screen.width}",10
 
 /// What quick search finds for `state.find`, best first. The last one always asks an agent, so any
 /// words lead somewhere. Commands are the field `commands` of `views/palette`.
-priv fn results(seat: std.json.Value, view: std.json.Value, s: glamour.Scope) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
-    let query = glamour.str_at(glamour.at(seat, "state"), "find").trim()
+priv fn results(seat: std.json.Value, view: std.json.Value, s: veins.Scope) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let query = veins.str_at(veins.at(seat, "state"), "find").trim()
     let words = [w.clone() for w in lower_case(query).split(" ") if w.len() > 0]
     let blank = words.len() == 0
-    let open = glamour.str_at(view, "id")
+    let open = veins.str_at(view, "id")
     let views = view_rows()?
     let hits: Vec<Hit> = []
 
     for v in views {
-        let id = glamour.str_at(v, "id")
-        let hidden = glamour.truthy(glamour.at(v, "hidden"))
+        let id = veins.str_at(v, "id")
+        let hidden = veins.truthy(veins.at(v, "hidden"))
         if id == "shell" || (is_built_in(id) && hidden) || (blank && (id == open || !is_listed(v) || hits.len() >= 3)) { continue }
-        let title = glamour.str_at(v, "title")
-        hits.push(Hit { fit: fit(title, "$id ${glamour.str_at(v, "about")}", words), row: result("views/$id", title, glamour.str_at(v, "icon"), "View", if hidden { "Not in navigation" } else { glamour.str_at(v, "about") }, deed_of("go", id)) })
+        let title = veins.str_at(v, "title")
+        hits.push(Hit { fit: fit(title, "$id ${veins.str_at(v, "about")}", words), row: result("views/$id", title, veins.str_at(v, "icon"), "View", if hidden { "Not in navigation" } else { veins.str_at(v, "about") }, deed_of("go", id)) })
     }
     let first = hits.len() + 3
-    let commands = glamour.at(crypt.get("views", "palette")? ?? empty(), "commands")
+    let commands = veins.at(crypt.get("views", "palette")? ?? empty(), "commands")
     for i in 0..commands.len() {
         if blank && hits.len() >= first { break }
         let c = match commands.at_view(i) { .Some(x) => x.to_owned(), .None => continue }
-        if c.get_view("if") is .Some(when) && !glamour.holds(s, when) { continue }
-        let title = glamour.str_at(c, "title")
-        let row = result("commands/$i", title, glamour.str_at(c, "icon"), "", "", glamour.at(c, "do"))
-        hits.push(Hit { fit: fit(title, glamour.str_at(c, "words"), words), row: crypt.set_field(row, "keys", glamour.at(c, "keys")) })
+        if c.get_view("if") is .Some(when) && !veins.holds(s, when) { continue }
+        let title = veins.str_at(c, "title")
+        let row = result("commands/$i", title, veins.str_at(c, "icon"), "", "", veins.at(c, "do"))
+        hits.push(Hit { fit: fit(title, veins.str_at(c, "words"), words), row: crypt.set_field(row, "keys", veins.at(c, "keys")) })
     }
     if !blank {
         for v in views {
-            let id = glamour.str_at(v, "id")
+            let id = veins.str_at(v, "id")
             if !id.starts_with("settings-") { continue }
-            let title = glamour.str_at(v, "title")
+            let title = veins.str_at(v, "title")
             let part = std.json.object()
             part.push("section", text(id[9..id.len()].clone()))
             part.push("open", text(""))
@@ -310,22 +310,22 @@ priv fn results(seat: std.json.Value, view: std.json.Value, s: glamour.Scope) ->
     })
     let newest: u64 = 0
     for c in chats {
-        if glamour.truthy(glamour.at(c, "archived")) { continue }
+        if veins.truthy(veins.at(c, "archived")) { continue }
         // Never so many chats that they push the records out.
-        let good = fit(glamour.str_at(c, "title"), "", words)
+        let good = fit(veins.str_at(c, "title"), "", words)
         if good == 0 { continue }
         if newest >= (if blank { 3 } else { 5 }) { break }
         newest += 1
-        let id = glamour.str_at(c, "id")
-        let title = glamour.str_at(c, "title")
+        let id = veins.str_at(c, "id")
+        let title = veins.str_at(c, "title")
         let todo = list_of([one("chat", text(id)), std.json.Value.parse(OPEN_CHAT) ?? empty()])
-        hits.push(Hit { fit: good, row: result("chats/$id", title, "chat", "Chat", glamour.str_at(c, "when"), todo) })
+        hits.push(Hit { fit: good, row: result("chats/$id", title, "chat", "Chat", veins.str_at(c, "when"), todo) })
     }
     if !blank { found_records(words, views, mut hits)? }
 
     let out: Vec<std.json.Value> = []
     for k in 0..4u64 { for h in hits { if h.fit == 4 - k && out.len() < RESULTS { out.push(h.row.clone()) } } }
-    out.push(asking(query, open, glamour.str_at(view, "title")))
+    out.push(asking(query, open, veins.str_at(view, "title")))
     let at = marked_at(seat, query, out.len())
     out[at] = crypt.set_field(out[at], "on", flag(true))
     out
@@ -342,7 +342,7 @@ priv fn found_records(words: Vec<str>, views: Vec<std.json.Value>, mut hits: Vec
     for v in views {
         if !is_listed(v) { continue }
         let kinds: Vec<str> = []
-        reads(glamour.at(crypt.get("views", glamour.str_at(v, "id"))? ?? empty(), "root"), mut kinds)
+        reads(veins.at(crypt.get("views", veins.str_at(v, "id"))? ?? empty(), "root"), mut kinds)
         shows.push((v.clone(), kinds))
     }
     for r in rows {
@@ -355,7 +355,7 @@ priv fn found_records(words: Vec<str>, views: Vec<std.json.Value>, mut hits: Vec
         }
         for s in shows {
             if !s.1.contains(r.kind) { continue }
-            hits.push(Hit { fit: fit(title, more, words), row: result("${r.kind}/${r.id}", clip(title, 80), glamour.str_at(s.0, "icon"), singular(r.kind), "In ${glamour.str_at(s.0, "title")}", deed_of("go", glamour.str_at(s.0, "id"))) })
+            hits.push(Hit { fit: fit(title, more, words), row: result("${r.kind}/${r.id}", clip(title, 80), veins.str_at(s.0, "icon"), singular(r.kind), "In ${veins.str_at(s.0, "title")}", deed_of("go", veins.str_at(s.0, "id"))) })
             break
         }
     }
@@ -380,9 +380,9 @@ priv fn asking(query: str, open: str, title: str) -> std.json.Value {
 
 /// Which of `n` results the arrows are at. New words start at the first again.
 priv fn marked_at(seat: std.json.Value, query: str, n: u64) -> u64 {
-    let f = glamour.at(seat, "found")
-    if glamour.str_at(f, "for") != query { return 0 }
-    std.num.min(glamour.at(f, "at").as_u64() ?? 0, n - 1)
+    let f = veins.at(seat, "found")
+    if veins.str_at(f, "for") != query { return 0 }
+    std.num.min(veins.at(f, "at").as_u64() ?? 0, n - 1)
 }
 
 /// `{"found":"next"}` and `"back"` move the mark, `{"found":true}` runs the marked result and
@@ -390,11 +390,11 @@ priv fn marked_at(seat: std.json.Value, query: str, n: u64) -> u64 {
 priv fn choose_found(who: Who, which: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
     let seat = seat(who)?
     let view = open_view(seat)?
-    let state = glamour.at(seat, "state")
+    let state = veins.at(seat, "state")
     // Without the results themselves among the names.
     let s = scope_for(crypt.set_field(seat, "state", crypt.merge(state, one("palette", .Null))), view)?
     let rows = results(seat, view, s)?
-    let query = glamour.str_at(state, "find").trim()
+    let query = veins.str_at(state, "find").trim()
     let at = marked_at(seat, query, rows.len())
     if which == "next" || which == "back" {
         let o = std.json.object()
@@ -402,16 +402,16 @@ priv fn choose_found(who: Who, which: str, mut fx: Vec<Effect>) needs { sql.Db, 
         o.push("at", std.json.Value.from_u64((at + (if which == "next" { 1 } else { rows.len() - 1 })) % rows.len()))
         return set_seat(who, "found", o.finish())?
     }
-    for i in 0..rows.len() { if glamour.str_at(rows[i], "id") == which { at = i } }
-    if which != "true" && glamour.str_at(rows[at], "id") != which { fail Refused { why: "that is no longer here" } }
+    for i in 0..rows.len() { if veins.str_at(rows[i], "id") == which { at = i } }
+    if which != "true" && veins.str_at(rows[at], "id") != which { fail Refused { why: "that is no longer here" } }
     set_seat(who, "found", .Null)?
-    let todo = glamour.at(rows[at], "do")
+    let todo = veins.at(rows[at], "do")
     // The words of a person are not a template; a command's actions are.
-    if glamour.str_at(rows[at], "id") != "ask/" {
+    if veins.str_at(rows[at], "id") != "ask/" {
         let row = std.json.object()
         row.push("type", text("row"))
         row.push("do", todo)
-        todo = glamour.at(provide { glamour.Records.Fixed(empty()) } { glamour.resolve(mut s, row.finish(), .Null) }, "do")
+        todo = veins.at(provide { veins.Records.Fixed(empty()) } { veins.resolve(mut s, row.finish(), .Null) }, "do")
         if todo.encode().contains("\"found\":") { fail Refused { why: "a command cannot run quick search" } }
     }
     act(who, todo, empty(), mut fx)?
@@ -419,13 +419,13 @@ priv fn choose_found(who: Who, which: str, mut fx: Vec<Effect>) needs { sql.Db, 
 
 /// Adds what the frame around a view reads, as `page`: `fixed` when the open view is a built-in part,
 /// `undoable` when the last turn changed something, and while their panels are open, `found` and `versions`.
-priv fn bind_page(mut s: glamour.Scope, seat: std.json.Value, view: std.json.Value) needs { sql.Db } fails { sql.Error } {
-    let state = glamour.at(seat, "state")
+priv fn bind_page(mut s: veins.Scope, seat: std.json.Value, view: std.json.Value) needs { sql.Db } fails { sql.Error } {
+    let state = veins.at(seat, "state")
     let o = std.json.object()
-    let id = glamour.str_at(view, "id")
+    let id = veins.str_at(view, "id")
     o.push("fixed", flag(is_built_in(id)))
-    if glamour.str_at(state, "page").len() > 0 { o.push("undoable", flag(is_undoable(glamour.str_at(seat, "chat"))?)) }
-    if glamour.str_at(state, "page_menu") == "history" { o.push("versions", list_of(versions(id)?)) }
-    if glamour.str_at(state, "palette") == "open" { o.push("found", list_of(results(seat, view, s)?)) }
+    if veins.str_at(state, "page").len() > 0 { o.push("undoable", flag(is_undoable(veins.str_at(seat, "chat"))?)) }
+    if veins.str_at(state, "page_menu") == "history" { o.push("versions", list_of(versions(id)?)) }
+    if veins.str_at(state, "palette") == "open" { o.push("found", list_of(results(seat, view, s)?)) }
     s.bind("page", o.finish())
 }

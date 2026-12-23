@@ -25,15 +25,15 @@ priv fn set_tide(kind: str, id: str, fields: std.json.Value) needs { sql.Db } fa
 
 priv fn num(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
 
-priv fn int_at(v: std.json.Value, key: str) -> i64 { glamour.at(v, key).as_i64() ?? 0 }
+priv fn int_at(v: std.json.Value, key: str) -> i64 { veins.at(v, key).as_i64() ?? 0 }
 
 /// The actions in `list` that start an agent, joined as the person should read them.
 priv fn asks_in(list: std.json.Value) -> str {
     let out: Vec<str> = []
     for i in 0..list.len() {
         if list.at_view(i) is .Some(a) {
-            if a.get_view("ask") is .Some(p) { out.push(glamour.show(p)) }
-            let later = if has(a.to_owned(), "call") { asks_in(glamour.at(a.to_owned(), "then")) } else { "" }
+            if a.get_view("ask") is .Some(p) { out.push(veins.show(p)) }
+            let later = if has(a.to_owned(), "call") { asks_in(veins.at(a.to_owned(), "then")) } else { "" }
             if later.len() > 0 { out.push(later) }
         }
     }
@@ -46,9 +46,9 @@ priv fn uses_in(list: std.json.Value) -> str {
     calls_in(list, mut all)
     let out = ""
     for c in all {
-        let name = glamour.str_at(c, "call").replace("__", "/")
+        let name = veins.str_at(c, "call").replace("__", "/")
         let at = name.find("/") ?? 0
-        out.push("\nIt uses ${in_words(name[0..at].clone())}: ${in_words(name[at + 1..name.len()].clone())}${args_in_words(glamour.at(c, "args"))}")
+        out.push("\nIt uses ${in_words(name[0..at].clone())}: ${in_words(name[at + 1..name.len()].clone())}${args_in_words(veins.at(c, "args"))}")
     }
     out
 }
@@ -63,62 +63,62 @@ priv fn action_problems(list: std.json.Value, field: str, mut out: Vec<str>) {
         if !is_quiet(a) {
             out.push("`$field[$i]` must be add, put, del, toggle, ask, call or refresh; nobody is at a screen when it runs")
         }
-        if has(a, "call") && has(a, "then") { action_problems(glamour.at(a, "then"), "$field[$i].then", mut out) }
+        if has(a, "call") && has(a, "then") { action_problems(veins.at(a, "then"), "$field[$i].then", mut out) }
     }
 }
 
 priv fn tide_problems(kind: str, v: std.json.Value) -> Vec<str> {
     if kind == "feeds" {
         let out = veins.check(v)
-        if has(v, "then") { action_problems(glamour.at(v, "then"), "then", mut out) }
+        if has(v, "then") { action_problems(veins.at(v, "then"), "then", mut out) }
         return out
     }
     let out: Vec<str> = []
-    if glamour.str_at(v, "title").trim().len() == 0 { out.push("the cron needs a `title`") }
-    let words = veins.when_words(glamour.str_at(v, "when"))
+    if veins.str_at(v, "title").trim().len() == 0 { out.push("the cron needs a `title`") }
+    let words = veins.when_words(veins.str_at(v, "when"))
     if words.starts_with("Never") { out.push("`when`: $words") }
-    action_problems(glamour.at(v, "do"), "do", mut out)
+    action_problems(veins.at(v, "do"), "do", mut out)
     out
 }
 
 priv const ONLY_YOU_RESUME: str = "the person paused this, and only they can resume it, in Settings"
 
-priv fn is_paused(v: std.json.Value) -> bool { glamour.truthy(glamour.at(v, "paused")) }
+priv fn is_paused(v: std.json.Value) -> bool { veins.truthy(veins.at(v, "paused")) }
 
 /// Identifies exactly what a person allows. Titles and layout are not part of it.
 priv fn terms(kind: str, v: std.json.Value) -> str {
     let o = std.json.object()
     if kind == "feeds" {
-        o.push("source", glamour.at(v, "source"))
-        o.push("then", glamour.at(v, "then"))
+        o.push("source", veins.at(v, "source"))
+        o.push("then", veins.at(v, "then"))
     } else {
-        o.push("when", glamour.at(v, "when"))
-        o.push("do", glamour.at(v, "do"))
+        o.push("when", veins.at(v, "when"))
+        o.push("do", veins.at(v, "do"))
     }
     veins.fingerprint(o.finish())
 }
 
 /// A cron that only changes records needs no permission: whoever wrote it could do that already.
-priv fn needs_leave(kind: str, v: std.json.Value) -> bool { kind == "feeds" || asks_in(glamour.at(v, "do")).len() > 0 || uses_in(glamour.at(v, "do")).len() > 0 }
+priv fn needs_leave(kind: str, v: std.json.Value) -> bool { kind == "feeds" || asks_in(veins.at(v, "do")).len() > 0 || uses_in(veins.at(v, "do")).len() > 0 }
 
 priv fn is_allowed(kind: str, v: std.json.Value, t: std.json.Value) -> bool {
-    !needs_leave(kind, v) || glamour.str_at(t, "allowed") == terms(kind, v)
+    !needs_leave(kind, v) || veins.str_at(t, "allowed") == terms(kind, v)
 }
 
 priv fn request_words(kind: str, v: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
     // One short line, so that it cannot pass for the rest of the question.
-    let title = clip(glamour.str_at(v, "title").replace("\n", " ").trim(), 80)
-    let uses = uses_in(glamour.at(v, if kind == "crons" { "do" } else { "then" }))
+    let title = clip(veins.str_at(v, "title").replace("\n", " ").trim(), 80)
+    let uses = uses_in(veins.at(v, if kind == "crons" { "do" } else { "then" }))
     if kind == "crons" {
-        let when = veins.when_words(glamour.str_at(v, "when"))
-        let asks = asks_in(glamour.at(v, "do"))
+        let when = veins.when_words(veins.str_at(v, "when"))
+        let asks = asks_in(veins.at(v, "do"))
         if asks.len() == 0 { return "Let \"$title\" run on its own? $when.$uses" }
         return "Let \"$title\" ask an agent on its own? $when: $asks$uses"
     }
-    let every = if glamour.str_at(v, "every").len() > 0 { " ${veins.when_words(glamour.str_at(v, "every"))}." } else { "" }
-    let then = asks_in(glamour.at(v, "then"))
+    let every = if veins.str_at(v, "every").len() > 0 { " ${veins.when_words(veins.str_at(v, "every"))}." } else { "" }
+    let then = asks_in(veins.at(v, "then"))
     let after = if then.len() > 0 { " When it changes, ask an agent: ${then}" } else { "" }
-    let (reads, given) = source_words(glamour.at(v, "source"))?
+    let (reads, given) = source_words(veins.at(v, "source"))?
     "Turn on \"$title\"? $reads.$every$after$given${if uses.len() > 0 { "\nWhen it changes:$uses" } else { "" }}"
 }
 
@@ -136,7 +136,7 @@ priv fn propose(kind: str, id: str, chat: str) needs { sql.Db, std.sys.Clock } f
     set_tide(kind, id, o.finish())?
     let t = tide(kind, id)?
     let now = terms(kind, v)
-    if is_allowed(kind, v, t) || glamour.str_at(t, "asked") == now { return }
+    if is_allowed(kind, v, t) || veins.str_at(t, "asked") == now { return }
     let room = if chat.len() > 0 && crypt.get("chats", chat)? is .Some(_) { chat.clone() } else {
         let c = std.json.object()
         c.push("title", text("Permissions"))
@@ -161,8 +161,8 @@ priv fn propose(kind: str, id: str, chat: str) needs { sql.Db, std.sys.Clock } f
 /// Withdraws questions about an older version of the same feed or cron.
 priv fn close_own_asks(kind: str, id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for a in crypt.all("asks")? {
-        if glamour.str_at(a, "ask").starts_with("$OWN_ASK$kind/$id/") {
-            drop_ask(glamour.str_at(a, "id"))?
+        if veins.str_at(a, "ask").starts_with("$OWN_ASK$kind/$id/") {
+            drop_ask(veins.str_at(a, "id"))?
         }
     }
 }
@@ -187,18 +187,18 @@ priv fn on_unattended_end(who: str, trouble: str) needs { sql.Db } fails { sql.E
 
 /// A feed or cron as views see it: its record plus how it is doing.
 priv fn with_status(kind: str, v: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
-    let t = tide(kind, glamour.str_at(v, "id"))?
+    let t = tide(kind, veins.str_at(v, "id"))?
     let o = std.json.object()
-    let why = if has(t, "why") { glamour.str_at(t, "why") } else { glamour.str_at(t, "then_why") }
+    let why = if has(t, "why") { veins.str_at(t, "why") } else { veins.str_at(t, "then_why") }
     let now = terms(kind, v)
-    let state = if !is_allowed(kind, v, t) { if glamour.str_at(t, "refused") == now { "refused" } else { "needs permission" } } else if glamour.truthy(glamour.at(v, "paused")) { "paused" }
+    let state = if !is_allowed(kind, v, t) { if veins.str_at(t, "refused") == now { "refused" } else { "needs permission" } } else if veins.truthy(veins.at(v, "paused")) { "paused" }
         else if why.len() > 0 { "trouble" } else { "on" }
     o.push("status", text(state))
     o.push("why", text(sentence(why)))
-    o.push("note", glamour.at(t, "note"))
-    o.push("words", text(if veins.is_hook(glamour.at(v, "source")) { "When something is sent" } else { veins.when_words(glamour.str_at(v, if kind == "feeds" { "every" } else { "when" })) }))
-    o.push("last_run", glamour.at(t, "last_run"))
-    o.push("next_run", glamour.at(t, "next_run"))
+    o.push("note", veins.at(t, "note"))
+    o.push("words", text(if veins.is_hook(veins.at(v, "source")) { "When something is sent" } else { veins.when_words(veins.str_at(v, if kind == "feeds" { "every" } else { "when" })) }))
+    o.push("last_run", veins.at(t, "last_run"))
+    o.push("next_run", veins.at(t, "next_run"))
     o.push("about", text(tide_words(kind, v)?))
     // What a person is asked to allow, and which version of it that is.
     if needs_leave(kind, v) { o.push("request", text(request_words(kind, v)?)) }
@@ -209,18 +209,18 @@ priv fn with_status(kind: str, v: std.json.Value) -> std.json.Value needs { sql.
 /// What a feed reads or a cron does, in plain words.
 priv fn tide_words(kind: str, v: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
     if kind == "feeds" {
-        let then = asks_in(glamour.at(v, "then"))
-        return "${source_words(glamour.at(v, "source"))?.0}.${if then.len() > 0 { " When it changes, ask an agent: $then" } else { "" }}"
+        let then = asks_in(veins.at(v, "then"))
+        return "${source_words(veins.at(v, "source"))?.0}.${if then.len() > 0 { " When it changes, ask an agent: $then" } else { "" }}"
     }
-    let list = glamour.at(v, "do")
+    let list = veins.at(v, "do")
     let asks = asks_in(list)
     if asks.len() > 0 { return "Ask an agent: $asks" }
     let out: Vec<str> = []
     for i in 0..list.len() {
         let a = match list.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
-        let words = if has(a, "add") { "Add to ${glamour.str_at(a, "add")}" } else if has(a, "del") { "Remove ${glamour.str_at(a, "del")}" }
-            else if has(a, "call") { "Use ${glamour.str_at(a, "call")}" } else if has(a, "refresh") { "Read ${glamour.str_at(a, "refresh")} again" }
-            else { "Change ${glamour.str_at(a, if has(a, "put") { "put" } else { "toggle" })}" }
+        let words = if has(a, "add") { "Add to ${veins.str_at(a, "add")}" } else if has(a, "del") { "Remove ${veins.str_at(a, "del")}" }
+            else if has(a, "call") { "Use ${veins.str_at(a, "call")}" } else if has(a, "refresh") { "Read ${veins.str_at(a, "refresh")} again" }
+            else { "Change ${veins.str_at(a, if has(a, "put") { "put" } else { "toggle" })}" }
         if !out.contains(words) { out.push(words) }
     }
     std.text.join(out, ". ")
@@ -229,22 +229,22 @@ priv fn tide_words(kind: str, v: std.json.Value) -> str needs { sql.Db } fails {
 /// The first view on show that uses what a feed or cron writes, as `view` and `view_title`.
 priv fn seen_in(kind: str, v: std.json.Value, views: Vec<std.json.Value>) -> std.json.Value {
     let kinds: Vec<str> = []
-    if kind == "feeds" { kinds.push(glamour.str_at(v, "into")) } else {
-        let list = glamour.at(v, "do")
+    if kind == "feeds" { kinds.push(veins.str_at(v, "into")) } else {
+        let list = veins.at(v, "do")
         for i in 0..list.len() {
             let a = match list.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
-            for verb in ["add", "put", "toggle"] { if has(a, verb) { kinds.push(glamour.str_at(a, verb).split("/")[0].clone()) } }
+            for verb in ["add", "put", "toggle"] { if has(a, verb) { kinds.push(veins.str_at(a, verb).split("/")[0].clone()) } }
         }
     }
     let o = std.json.object()
     for w in views {
-        if glamour.truthy(glamour.at(w, "hidden")) { continue }
+        if veins.truthy(veins.at(w, "hidden")) { continue }
         let body = w.encode()
         for k in kinds {
             for from in ["from", "first", "list", "count", "sum"] {
                 if !body.contains("\"$from\":\"$k\"") { continue }
-                o.push("view", glamour.at(w, "id"))
-                o.push("view_title", glamour.at(w, "title"))
+                o.push("view", veins.at(w, "id"))
+                o.push("view_title", veins.at(w, "title"))
                 return o.finish()
             }
         }
@@ -265,13 +265,13 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { sql.Db, st
     let new_day = note_day(zone)?
     let any = tick_bonds(mut fx)? || new_day
     for f in crypt.all("feeds")? {
-        let id = glamour.str_at(f, "id")
+        let id = veins.str_at(f, "id")
         let t = tide("feeds", id)?
-        let source = glamour.at(f, "source")
-        if has(source, "hook") || !is_allowed("feeds", f, t) || glamour.truthy(glamour.at(t, "busy")) { continue }
+        let source = veins.at(f, "source")
+        if has(source, "hook") || !is_allowed("feeds", f, t) || veins.truthy(veins.at(t, "busy")) { continue }
         // A person asked for it now, which also works for one that is paused.
-        let asked = glamour.truthy(glamour.at(t, "now"))
-        if !asked && (glamour.truthy(glamour.at(f, "paused")) || int_at(t, "due") > now) { continue }
+        let asked = veins.truthy(veins.at(t, "now"))
+        if !asked && (veins.truthy(veins.at(f, "paused")) || int_at(t, "due") > now) { continue }
         let o = std.json.object()
         o.push("busy", flag(true))
         o.push("now", .Null)
@@ -280,18 +280,18 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { sql.Db, st
             if read_bond(f, t, mut fx)? { any = true }
             continue
         }
-        fx.push(.Fetch { feed: id, source, state: glamour.str_at(t, "state") })
+        fx.push(.Fetch { feed: id, source, state: veins.str_at(t, "state") })
     }
     for c in crypt.all("crons")? {
-        let id = glamour.str_at(c, "id")
+        let id = veins.str_at(c, "id")
         let t = tide("crons", id)?
         if !is_allowed("crons", c, t) { continue }
-        let asked = glamour.truthy(glamour.at(t, "now"))
+        let asked = veins.truthy(veins.at(t, "now"))
         let due = int_at(t, "due")
-        if !asked && (glamour.truthy(glamour.at(c, "paused")) || due > now) { continue }
+        if !asked && (veins.truthy(veins.at(c, "paused")) || due > now) { continue }
         let o = std.json.object()
         o.push("now", .Null)
-        let next = next_due(glamour.str_at(c, "when"), zone, now)
+        let next = next_due(veins.str_at(c, "when"), zone, now)
         o.push("due", num(next ?? std.i64.MAX))
         o.push("next_run", if next is .Some(at) { text(moment(at, zone)) } else { .Null })
         // A cron just written has no due time yet: it waits for its first one. One that came due
@@ -300,7 +300,7 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { sql.Db, st
             any = true
             o.push("last", num(now))
             o.push("last_run", text(moment(now, zone)))
-            let trouble = run_unattended("crons-$id", glamour.str_at(c, "title"), glamour.at(c, "do"), mut fx)?
+            let trouble = run_unattended("crons-$id", veins.str_at(c, "title"), veins.at(c, "do"), mut fx)?
             o.push("why", if trouble.len() > 0 { text(trouble) } else { .Null })
         }
         set_tide("crons", id, o.finish())?
@@ -314,7 +314,7 @@ priv fn run_unattended(name: str, title: str, actions: std.json.Value, mut fx: V
     needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error }
 {
     let who = Who { device: "vampi", client: name.clone() }
-    let chat = glamour.str_at(seat(who)?, "chat")
+    let chat = veins.str_at(seat(who)?, "chat")
     if asks_in(actions).len() > 0 && (chat.len() == 0 || crypt.get("chats", chat)? is .None) {
         let o = std.json.object()
         o.push("title", text(clip(title, 48)))
@@ -338,7 +338,7 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
     let t = tide("feeds", feed)?
     let o = std.json.object()
     o.push("busy", .Null)
-    let every = next_due(glamour.str_at(f, "every"), zone, now) ?? now + 60_000
+    let every = next_due(veins.str_at(f, "every"), zone, now) ?? now + 60_000
     match got {
         .Items { items, state, wait_ms, note } => {
             o.push("note", text(note))
@@ -352,7 +352,7 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
             // The first fill is not news.
             if changed && int_at(t, "last") > 0 && has(f, "then") && int_at(t, "then_due") <= now {
                 o.push("then_due", num(now + THEN_MS))
-                let _ = run_unattended("feeds-$feed", glamour.str_at(f, "title"), glamour.at(f, "then"), mut fx)?
+                let _ = run_unattended("feeds-$feed", veins.str_at(f, "title"), veins.at(f, "then"), mut fx)?
             }
         }
         .Unchanged { state, wait_ms } => {
@@ -371,14 +371,14 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
         }
     }
     let news = o.finish()
-    let next = if has(glamour.at(f, "source"), "hook") { std.json.Value.Null } else { text(moment(int_at(news, "due"), zone)) }
+    let next = if has(veins.at(f, "source"), "hook") { std.json.Value.Null } else { text(moment(int_at(news, "due"), zone)) }
     set_tide("feeds", feed, crypt.set_field(news, "next_run", next))?
 }
 
 /// Writes a feed's items into its records. `true` when any record changed. These writes stay out
 /// of the undo history, which is for what people and agents did.
 priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> bool needs { sql.Db } fails { sql.Error } {
-    let into = glamour.str_at(f, "into")
+    let into = veins.str_at(f, "into")
     if is_kept(into) || is_tide(into) || into == "views" || into == "settings" { return false }
     let changes = veins.place(f, items, crypt.all(into)?)
     for c in changes {
@@ -396,8 +396,8 @@ pub fn on_hook(feed: str, body: [u8], signature: str, zone: time.TimeZone, mut f
 {
     let .Some(f) = crypt.get("feeds", feed)? else { return false }
     let t = tide("feeds", feed)?
-    if !has(glamour.at(f, "source"), "hook") || !is_allowed("feeds", f, t) { return false }
-    if !veins.check_hook(glamour.str_at(t, "secret"), body, signature) { return false }
+    if !has(veins.at(f, "source"), "hook") || !is_allowed("feeds", f, t) { return false }
+    if !veins.check_hook(veins.str_at(t, "secret"), body, signature) { return false }
     let v = std.json.Value.parse_bytes(body) ?? return false
     let items: Vec<std.json.Value> = []
     match v {
@@ -410,7 +410,7 @@ pub fn on_hook(feed: str, body: [u8], signature: str, zone: time.TimeZone, mut f
 
 /// The secret a sender signs with, made the first time a person asks for it.
 priv fn hook_secret(feed: str) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, Refused } {
-    let now = glamour.str_at(tide("feeds", feed)?, "secret")
+    let now = veins.str_at(tide("feeds", feed)?, "secret")
     if now.len() > 0 { return now }
     let made = std.enc.hex_str(random(24)?)
     set_tide("feeds", feed, one("secret", text(made)))?
@@ -424,5 +424,5 @@ priv fn refresh(feed: str) needs { sql.Db } fails { sql.Error } {
 
 /// Forgets reads that were under way when the server last stopped.
 priv fn recover_tides() needs { sql.Db } fails { sql.Error } {
-    for f in crypt.all("feeds")? { set_tide("feeds", glamour.str_at(f, "id"), one("busy", .Null))? }
+    for f in crypt.all("feeds")? { set_tide("feeds", veins.str_at(f, "id"), one("busy", .Null))? }
 }

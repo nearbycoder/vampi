@@ -25,9 +25,12 @@ pub enum Change {
     Drop { id: str }
 }
 
-/// Kinds that shape or run Vampi itself. Outside data must never reach them: a feed into `views`
+/// Kinds that shape or run Vampi itself. Outside data must never reach them: a feed into `pages`
 /// could redraw the screen, and one into `crons` could start agents.
-priv const OWN_KINDS: [str; 11] = ["views", "feeds", "crons", "chats", "messages", "asks", "devices", "agents", "settings", "themes", "journal"]
+priv const OWN_KINDS: [str; 23] = [
+    "pages", "screens", "styles", "kit", "parts", "drafts", "feeds", "crons", "automations", "runs", "chats", "messages", "asks", "devices", "agents", "bonds", "connections", "settings",
+    "kept", "calls", "seats", "journal", "changes",
+]
 
 priv const GITHUB: [str; 9] = ["my_prs", "review_requests", "my_issues", "notifications", "repo_prs", "repo_runs", "repo_issues", "repo_releases", "search"]
 
@@ -50,14 +53,14 @@ priv fn contains(list: [str], s: str) -> bool {
 pub fn check(feed: std.json.Value) -> Vec<str> {
     if !feed.is_object() { return ["a feed must be an object"] }
     let out: Vec<str> = []
-    let source = glamour.at(feed, "source")
-    if glamour.str_at(feed, "title").trim() == "" { out.push("the feed needs a `title`") }
+    let source = at(feed, "source")
+    if str_at(feed, "title").trim() == "" { out.push("the feed needs a `title`") }
     for p in source_problems(source) { out.push(p.clone()) }
-    let into = glamour.str_at(feed, "into")
+    let into = str_at(feed, "into")
     if !is_name(into) { out.push("`into` must name the kind of record to fill, such as \"prs\"") }
     else if contains(OWN_KINDS, into) { out.push("`into` cannot be `$into`, which belongs to Vampi; choose a kind of your own") }
     if !is_hook(source) {
-        let every = glamour.str_at(feed, "every")
+        let every = str_at(feed, "every")
         match parse_when_text(every) {
             .Bad { why } => out.push("`every`: $why"),
             .Every { ms } => {
@@ -68,11 +71,11 @@ pub fn check(feed: std.json.Value) -> Vec<str> {
             .Cron { .. } => {}
         }
     }
-    let known = item_fields(glamour.str_at(source, "github"))
-    let key = glamour.str_at(feed, "key")
+    let known = item_fields(str_at(source, "github"))
+    let key = str_at(feed, "key")
     if !key.contains("{item.") { out.push("`key` must tell items apart, such as \"{item.id}\"") }
     check_template("key", key, known, mut out)
-    match glamour.at(feed, "fields") {
+    match at(feed, "fields") {
         .Object { keys, values } => {
             if keys.len() == 0 || keys.len() > 40 { out.push("`fields` needs between 1 and 40 fields") }
             for i in 0..keys.len() {
@@ -81,12 +84,12 @@ pub fn check(feed: std.json.Value) -> Vec<str> {
                 else if !is_name(name) { out.push("`${clean_text(name, 80)}` is not a usable field name; use letters, digits, - and _") }
                 let v = values.get(i)
                 if v.is_object() || v.is_array() { out.push("`fields.${clean_text(name, 80)}` must be text, a number, true or false") }
-                check_template("fields.${clean_text(name, 80)}", glamour.show(v), known, mut out)
+                check_template("fields.${clean_text(name, 80)}", show(v), known, mut out)
             }
         }
         _ => out.push("`fields` must say what to keep, such as {\"title\":\"{item.title}\"}"),
     }
-    let keep = glamour.at(feed, "keep")
+    let keep = at(feed, "keep")
     if !keep.is_null() && !keep.is_bool() { out.push("`keep` must be true or false") }
     out
 }
@@ -117,7 +120,7 @@ pub fn source_problems(source: std.json.Value) -> Vec<str> {
         _ => return [shape],
     }
     let out: Vec<str> = []
-    let what = glamour.str_at(source, "github")
+    let what = str_at(source, "github")
     let repo = what.starts_with("repo_")
     let allowed = if names.contains("github") { if repo { "github repo" } else if what == "search" { "github query" } else { "github" } }
         else if names.contains("web") { "web items" } else if names.contains("bond") { "bond tool args items" } else if names.contains("hook") { "hook" } else { "" }
@@ -132,27 +135,27 @@ pub fn source_problems(source: std.json.Value) -> Vec<str> {
             for g in GITHUB { all.push(g.clone()) }
             out.push("there is no GitHub source `${clean_text(what, 40)}`; use one of ${std.text.join(all, ", ")}")
         }
-        if repo && !is_repo(glamour.str_at(source, "repo")) { out.push("`$what` needs `repo` as \"owner/name\"") }
+        if repo && !is_repo(str_at(source, "repo")) { out.push("`$what` needs `repo` as \"owner/name\"") }
         if what == "search" {
-            let q = glamour.str_at(source, "query")
+            let q = str_at(source, "query")
             if q.trim() == "" || q.len() > 250 { out.push("`search` needs a `query` of at most 250 letters, such as \"is:pr is:open label:bug\"") }
             if clean_text(q, 1000) != q || q.contains("\n") { out.push("`query` has hidden characters or line breaks") }
         }
     } else if names.contains("web") {
-        if web_problem(glamour.str_at(source, "web")) is .Some(p) { out.push(p) }
-        let items = glamour.at(source, "items")
+        if web_problem(str_at(source, "web")) is .Some(p) { out.push(p) }
+        let items = at(source, "items")
         if !items.is_null() && !is_name(items.as_str() ?? "") { out.push("`items` must be the path to the list, such as \"data.posts\"") }
     } else if names.contains("bond") {
         for name in ["bond", "tool"] {
-            let v = glamour.str_at(source, name)
+            let v = str_at(source, name)
             if v.trim() == "" || clean_text(v, 200) != v { out.push("`source` needs `$name`, such as {\"bond\":\"linear\",\"tool\":\"list_issues\"}") }
         }
-        let args = glamour.at(source, "args")
+        let args = at(source, "args")
         if !args.is_null() && !args.is_object() { out.push("`args` must be an object") }
         if clean(args) != args { out.push("`args` has hidden characters, or is too long or too deep") }
-        let items = glamour.at(source, "items")
+        let items = at(source, "items")
         if !items.is_null() && !is_name(items.as_str() ?? "") { out.push("`items` must be the path to the list, such as \"data.issues\"") }
-    } else if glamour.at(source, "hook").as_bool() != .Some(true) { out.push(shape) }
+    } else if at(source, "hook").as_bool() != .Some(true) { out.push(shape) }
     out
 }
 
@@ -167,12 +170,12 @@ pub fn describe(source: std.json.Value) -> str {
     let bad = source_problems(source)
     if bad.len() > 0 { return "This source cannot be used: ${bad[0]}" }
     if is_hook(source) { return "Take in data that other programs send to this feed" }
-    let web = glamour.str_at(source, "web")
-    if source.get_view("bond") is .Some(_) { return "Read from ${glamour.str_at(source, "bond")} with its tool ${glamour.str_at(source, "tool")}" }
+    let web = str_at(source, "web")
+    if source.get_view("bond") is .Some(_) { return "Read from ${str_at(source, "bond")} with its tool ${str_at(source, "tool")}" }
     if web != "" { return "Read ${web_href(web)} with the curl program" }
-    let what = glamour.str_at(source, "github")
-    let repo = glamour.str_at(source, "repo")
-    if what == "search" { return "Search GitHub for \"${glamour.str_at(source, "query")}\" with the gh program" }
+    let what = str_at(source, "github")
+    let repo = str_at(source, "repo")
+    if what == "search" { return "Search GitHub for \"${str_at(source, "query")}\" with the gh program" }
     let thing = if what == "my_prs" { "your open pull requests" }
         else if what == "review_requests" { "the open pull requests waiting for your review" }
         else if what == "my_issues" { "the open issues assigned to you" }
@@ -233,45 +236,45 @@ priv fn record_id(feed: str, key: str) -> str {
 /// hook arrive a few at a time, so a hook feed never drops.
 pub fn place(feed: std.json.Value, items: Vec<std.json.Value>, have: Vec<std.json.Value>) -> Vec<Change> {
     let out: Vec<Change> = []
-    let id = glamour.str_at(feed, "id")
-    if !is_name(id) || contains(OWN_KINDS, glamour.str_at(feed, "into")) { return out }
-    let at: Map<str, u64> = Map.new()
-    for i in 0..have.len() { at.insert(glamour.str_at(have[i], "id"), i) }
+    let id = str_at(feed, "id")
+    if !is_name(id) || contains(OWN_KINDS, str_at(feed, "into")) { return out }
+    let places: Map<str, u64> = Map.new()
+    for i in 0..have.len() { places.insert(str_at(have[i], "id"), i) }
     let wanted: Set<str> = Set.new()
     for i in 0..std.num.min(items.len(), MAX_ITEMS) {
         let item = clean(items[i])
-        let s = glamour.Scope.new()
+        let s = Scope.new()
         s.bind("item", item)
-        let key = glamour.show(glamour.fill(s, glamour.str_at(feed, "key")))
+        let key = show(fill(s, str_at(feed, "key")))
         if key.trim() == "" { continue }
         let rid = record_id(id, key)
         if !wanted.insert(rid.clone()) { continue }
-        let old = match at.get_view(rid) { .Some(n) => have[n.to_owned()].clone(), .None => std.json.Value.Null }
+        let old = match places.get_view(rid) { .Some(n) => have[n.to_owned()].clone(), .None => std.json.Value.Null }
         // Someone else's record already has this id. It is theirs, so leave it alone.
-        if !old.is_null() && glamour.str_at(old, "feed") != id { continue }
-        let fields = filled(s, glamour.at(feed, "fields"), old)
+        if !old.is_null() && str_at(old, "feed") != id { continue }
+        let fields = filled(s, at(feed, "fields"), old)
         if old.is_null() { fields.push("feed", text(id)) }
         let change = fields.finish()
         if change.len() > 0 { out.push(.Put { id: rid, fields: change }) }
     }
-    if glamour.truthy(glamour.at(feed, "keep")) || is_hook(glamour.at(feed, "source")) { return out }
+    if truthy(at(feed, "keep")) || is_hook(at(feed, "source")) { return out }
     for r in have {
-        let rid = glamour.str_at(r, "id")
-        if glamour.str_at(r, "feed") == id && !wanted.contains(rid) { out.push(.Drop { id: rid }) }
+        let rid = str_at(r, "id")
+        if str_at(r, "feed") == id && !wanted.contains(rid) { out.push(.Drop { id: rid }) }
     }
     out
 }
 
 /// The feed's fields for one item, less those `old` already holds.
-priv fn filled(s: glamour.Scope, fields: std.json.Value, old: std.json.Value) -> std.json.ObjectBuilder {
+priv fn filled(s: Scope, fields: std.json.Value, old: std.json.Value) -> std.json.ObjectBuilder {
     let o = std.json.object()
     match fields {
         .Object { keys, values } => {
             for i in 0..keys.len() {
                 let name = keys.get(i)
                 if name == "id" || name == "feed" { continue }
-                let v = match values.get(i) { .Str { value } => clean(glamour.fill(s, value)), _ => values.get(i).clone() }
-                if v != glamour.at(old, name) { o.push(name, v) }
+                let v = match values.get(i) { .Str { value } => clean(fill(s, value)), _ => values.get(i).clone() }
+                if v != at(old, name) { o.push(name, v) }
             }
         }
         _ => {}

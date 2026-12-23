@@ -19,7 +19,7 @@ priv fn do_now(actions: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Rando
 }
 
 priv fn shown_ids() -> str needs { sql.Db } fails { sql.Error } {
-    std.text.join([glamour.str_at(v, "id") for v in view_rows()? if is_listed(v)], " ")
+    std.text.join([veins.str_at(v, "id") for v in view_rows()? if is_listed(v)], " ")
 }
 
 test "quick search runs no action that only Vampi's own views may bring" {
@@ -36,9 +36,9 @@ priv fn look_up(query: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random
     let seat = seat(me())?
     let s = scope_for(seat, open_view(seat)?)?
     let out: Vec<str> = []
-    for r in nodes_in(glamour.lookup(s, "page.found")) {
-        let title = glamour.str_at(r, "title")
-        out.push(if glamour.truthy(glamour.at(r, "on")) { "[$title]" } else { title })
+    for r in nodes_in(veins.lookup(s, "page.found")) {
+        let title = veins.str_at(r, "title")
+        out.push(if veins.truthy(veins.at(r, "on")) { "[$title]" } else { title })
     }
     std.text.join(out, " | ")
 }
@@ -47,9 +47,9 @@ test "a page is renamed, copied, moved and deleted, and a built-in one is never 
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         start_pages()?
         assert do_now(r#"[{"go":"board"},{"page":"board","task":"rename","title":" Launch "},{"page":"board","task":"rename","title":"  "}]"#)? == ""
-        assert glamour.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Launch"
+        assert veins.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Launch"
         assert do_now(r#"[{"page":"board","task":"copy"}]"#)? == ""
-        assert shown_ids()? == "home board board-2" && glamour.str_at(seat(me())?, "view") == "board-2"
+        assert shown_ids()? == "home board board-2" && veins.str_at(seat(me())?, "view") == "board-2"
         assert do_now(r#"[{"undo":true}]"#)? == "" && shown_ids()? == "home board"
         assert do_now(r#"[{"page":"board","task":"copy"}]"#)? == ""
         assert do_now(r#"[{"page":"board-2","task":"up"},{"page":"board-2","task":"up"},{"page":"board-2","task":"up"}]"#)? == ""
@@ -58,7 +58,7 @@ test "a page is renamed, copied, moved and deleted, and a built-in one is never 
         // Moving is a change like any other, and leaves the views themselves alone.
         assert do_now(r#"[{"undo":true}]"#)? == "" && shown_ids()? == "board-2 home board"
         assert do_now(r#"[{"page":"board-2","task":"delete"}]"#)? == ""
-        assert shown_ids()? == "home board" && glamour.str_at(seat(me())?, "view") == "home"
+        assert shown_ids()? == "home board" && veins.str_at(seat(me())?, "view") == "home"
         for id in ["shell", "home", "palette", "settings-agents"] {
             assert do_now("[{\"page\":\"$id\",\"task\":\"delete\"}]")?.contains("part of Vampi")
             assert tool("delete_record", "{\"kind\":\"views\",\"id\":\"$id\"}")?.starts_with("refused")
@@ -86,14 +86,14 @@ test "any version of a page can be put back" {
         assert tool("edit_view", r#"{"id":"home","edits":[{"old":"hi","new":"hello"}]}"#)?.starts_with("Saved")
         assert do_now(r#"[{"put":"views/home","fields":{"icon":"star"}}]"#)? == ""
         let had = versions("home")?
-        assert [glamour.str_at(v, "who") for v in had] == ["You", "claude", "Vampi"]
-        assert glamour.truthy(glamour.at(had[0], "now")) && !glamour.truthy(glamour.at(had[1], "now"))
-        assert do_now("[{\"page\":\"home\",\"task\":\"put_back\",\"version\":\"${glamour.str_at(had[2], "id")}\"}]")? == ""
+        assert [veins.str_at(v, "who") for v in had] == ["You", "claude", "Vampi"]
+        assert veins.truthy(veins.at(had[0], "now")) && !veins.truthy(veins.at(had[1], "now"))
+        assert do_now("[{\"page\":\"home\",\"task\":\"put_back\",\"version\":\"${veins.str_at(had[2], "id")}\"}]")? == ""
         assert without_id(crypt.get("views", "home")? ?? empty()).encode() == first
         // Another page's version is not one of this page's.
-        let other = glamour.str_at(versions("board")?[0], "id")
+        let other = veins.str_at(versions("board")?[0], "id")
         assert do_now("[{\"page\":\"home\",\"task\":\"put_back\",\"version\":\"$other\"}]")?.contains("gone")
-        assert do_now(r#"[{"undo":true}]"#)? == "" && glamour.str_at(crypt.get("views", "home")? ?? empty(), "icon") == "star"
+        assert do_now(r#"[{"undo":true}]"#)? == "" && veins.str_at(crypt.get("views", "home")? ?? empty(), "icon") == "star"
     }
 }
 
@@ -101,14 +101,14 @@ test "undoing an answer takes back all it did and nothing a person did" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         start_pages()?
         assert do_now(r#"[{"go":"board"},{"put":"cards/a","fields":{"owner":"Lucy"}},{"set":{"page":"open"}},{"ask":"more"}]"#)? == ""
-        let chat = glamour.str_at(seat(me())?, "chat")
+        let chat = veins.str_at(seat(me())?, "chat")
         assert !is_undoable(chat)?
         assert mcp(Run { chat: chat.clone(), agent: "claude", who: me() }, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"put_records","arguments":{"records":[{"kind":"cards","id":"a","fields":{"title":"X"}},{"kind":"cards","id":"c","fields":{"title":"Y"}}]}}}"#)?.body.contains("Saved")
         assert is_undoable(chat)?
         assert do_now(r#"[{"undo":"turn"},{"undo":"turn"}]"#)? == ""
         assert crypt.all("cards")?.len() == 2
         let a = crypt.get("cards", "a")? ?? empty()
-        assert glamour.str_at(a, "title") == "Polish fangs" && glamour.str_at(a, "owner") == "Lucy"
+        assert veins.str_at(a, "title") == "Polish fangs" && veins.str_at(a, "owner") == "Lucy"
     }
 }
 
@@ -123,11 +123,11 @@ test "chats know the day they were last used and whether they wait" {
         let fx: Vec<Effect> = []
         on_ask("c", "q1", "Allow it?", empty(), "", mut fx)?
         let rows = chat_rows()?
-        assert [glamour.str_at(r, "day") for r in rows] == ["today", "yesterday", "week", "month", "older"]
-        assert [glamour.str_at(r, "when") for r in rows] == ["11:55", "Yesterday", "3 days ago", "20 days ago", "90 days ago"]
-        assert [glamour.str_at(r, "waits") for r in rows] == ["false", "false", "true", "false", "false"]
+        assert [veins.str_at(r, "day") for r in rows] == ["today", "yesterday", "week", "month", "older"]
+        assert [veins.str_at(r, "when") for r in rows] == ["11:55", "Yesterday", "3 days ago", "20 days ago", "90 days ago"]
+        assert [veins.str_at(r, "waits") for r in rows] == ["false", "false", "true", "false", "false"]
         // Views get these rows too, and a list of views without what each one draws.
-        assert [glamour.str_at(r, "waits") for r in read_all("chats", "", true)?] == ["false", "false", "true", "false", "false"]
+        assert [veins.str_at(r, "waits") for r in read_all("chats", "", true)?] == ["false", "false", "true", "false", "false"]
         assert !read_all("views", "", true)?.any { v => v.get_view("root") is .Some(_) }
     }
 }
@@ -156,16 +156,16 @@ test "the arrows move the mark, and Enter goes by what is typed now" {
         assert do_now(r#"[{"found":"next"},{"found":"next"},{"found":"back"}]"#)? == "" && look_up("boa")? == "Board | Board filters | [Ask: boa]"
         // The mark was for other words.
         assert do_now(r#"[{"set":{"find":"board"}},{"found":true}]"#)? == ""
-        assert glamour.str_at(seat(me())?, "view") == "board"
+        assert veins.str_at(seat(me())?, "view") == "board"
         assert do_now(r#"[{"set":{"find":"hide"}},{"found":true}]"#)? == ""
-        assert glamour.str_at(glamour.at(seat(me())?, "state"), "panel") == "off"
+        assert veins.str_at(veins.at(seat(me())?, "state"), "panel") == "off"
         assert do_now(r#"[{"set":{"find":"look again"}},{"found":true}]"#)?.contains("cannot run quick search")
         assert do_now(r#"[{"set":{"find":"boa"}},{"found":"cards/zz"}]"#)?.contains("no longer")
         assert do_now(r#"[{"set":{"find":"make {x} blue"}},{"found":true}]"#)? == ""
-        let asked = crypt.under("messages", glamour.str_at(seat(me())?, "chat"), 5)?
-        assert glamour.str_at(asked[0], "text") == "make {x} blue"
-        let state = glamour.at(seat(me())?, "state")
-        assert glamour.str_at(state, "page") == "open" && glamour.str_at(state, "asked") == "make {x} blue"
+        let asked = crypt.under("messages", veins.str_at(seat(me())?, "chat"), 5)?
+        assert veins.str_at(asked[0], "text") == "make {x} blue"
+        let state = veins.at(seat(me())?, "state")
+        assert veins.str_at(state, "page") == "open" && veins.str_at(state, "asked") == "make {x} blue"
     }
 }
 
@@ -173,7 +173,7 @@ test "a press reads live text as it is when it arrives" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         start_pages()?
         assert do_now(r#"[{"set":{"page_name":"Plan"}},{"page":"board","task":"rename","title":"{form.page_name}"}]"#)? == ""
-        assert glamour.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Plan"
+        assert veins.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Plan"
     }
 }
 
@@ -184,8 +184,8 @@ test "selecting what is around something takes the box that holds more" {
           {"type":"card","children":[{"type":"row","children":[{"type":"text","text":"{c.title}"}]}]}}]}}"##), "you")?
         assert do_now(r##"[{"go":"board"},{"pick":true},{"picked":{"at":"board#root.children[1].child.children[0].children[0]","rec":"cards/a","words":"Polish fangs"}},{"picked":"around"}]"##)? == ""
         let now = picked(seat(me())?)
-        assert now.len() == 1 && glamour.str_at(now[0], "at") == "board#root.children[1].child" && glamour.str_at(now[0], "rec") == "cards/a"
-        assert do_now(r#"[{"picked":"around"}]"#)? == "" && glamour.str_at(picked(seat(me())?)[0], "at") == "board#root"
+        assert now.len() == 1 && veins.str_at(now[0], "at") == "board#root.children[1].child" && veins.str_at(now[0], "rec") == "cards/a"
+        assert do_now(r#"[{"picked":"around"}]"#)? == "" && veins.str_at(picked(seat(me())?)[0], "at") == "board#root"
         assert do_now(r#"[{"picked":"around"}]"#)?.contains("nothing more")
         assert picked(seat(me())?).len() == 1
     }
@@ -199,15 +199,15 @@ test "undo in one chat leaves the changes of another with the same agent" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         start_pages()?
         assert do_now(r#"[{"go":"board"},{"set":{"page":"open"}},{"ask":"one"}]"#)? == ""
-        let mine = glamour.str_at(seat(me())?, "chat")
+        let mine = veins.str_at(seat(me())?, "chat")
         assert do_now(r#"[{"new_chat":true},{"ask":"two"}]"#)? == ""
-        let other = glamour.str_at(seat(me())?, "chat")
+        let other = veins.str_at(seat(me())?, "chat")
         let _ = put_as(mine, "a", "Mine")?
         let _ = put_as(other, "b", "Other")?
         let _ = put_as(mine, "c", "Mine too")?
         assert is_undoable(mine)? && is_undoable(other)?
         assert do_now("[{\"chat\":\"$mine\"},{\"undo\":\"turn\"}]")? == ""
-        assert std.text.join([glamour.str_at(c, "title") for c in crypt.all("cards")?], "|") == "Polish fangs|Other"
+        assert std.text.join([veins.str_at(c, "title") for c in crypt.all("cards")?], "|") == "Polish fangs|Other"
         assert !is_undoable(mine)? && is_undoable(other)?
     }
 }

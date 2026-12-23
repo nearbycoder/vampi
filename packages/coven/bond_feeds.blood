@@ -12,9 +12,9 @@ priv const SEEN: u64 = 40
 
 /// The tool a feed reads with, or why it cannot now.
 priv fn feed_tool(source: std.json.Value) -> Reach needs { sql.Db } fails { sql.Error, Refused } {
-    let id = glamour.str_at(source, "bond")
-    if crypt.get("bonds", id)? is .Some(b) && glamour.str_at(b, "status") != "ready" { fail Refused { why: not_ready(b) } }
-    let t = reach_of("$id/${glamour.str_at(source, "tool")}")?
+    let id = veins.str_at(source, "bond")
+    if crypt.get("bonds", id)? is .Some(b) && veins.str_at(b, "status") != "ready" { fail Refused { why: not_ready(b) } }
+    let t = reach_of("$id/${veins.str_at(source, "tool")}")?
     if t.writes { fail Refused { why: "${t.service}: ${in_words(t.tool)} can change things, and a feed may only read" } }
     if t.mode != "auto" { fail Refused { why: "Set ${in_words(t.tool)} to Always allow in Settings, under Integrations, so that this can read from ${t.service}" } }
     t
@@ -22,8 +22,8 @@ priv fn feed_tool(source: std.json.Value) -> Reach needs { sql.Db } fails { sql.
 
 /// Starts the read of a feed that is due, already marked busy. `true` when a screen may have changed.
 priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let feed = glamour.str_at(f, "id")
-    let source = glamour.at(f, "source")
+    let feed = veins.str_at(f, "id")
+    let source = veins.at(f, "source")
     let tool = feed_tool(source) catch {
         Refused { why } => {
             // Not a failure of the feed's own: it goes on as soon as the service is back.
@@ -32,11 +32,11 @@ priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> 
             o.push("why", text(why))
             o.push("due", num(crypt.now_ms() + WAIT_MS))
             set_tide("feeds", feed, o.finish())?
-            return glamour.str_at(t, "why") != why
+            return veins.str_at(t, "why") != why
         }
         _ => ?
     }
-    let args = if has(source, "args") { glamour.at(source, "args") } else { empty() }
+    let args = if has(source, "args") { veins.at(source, "args") } else { empty() }
     let id = "c${crypt.next_seq()?}"
     let o = std.json.object()
     o.push("feed", text(feed))
@@ -55,21 +55,21 @@ priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> 
 priv fn on_read(call: std.json.Value, words: str, failed: bool, data: std.json.Value, zone: time.TimeZone, mut fx: Vec<Effect>)
     needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error }
 {
-    let feed = glamour.str_at(call, "feed")
+    let feed = veins.str_at(call, "feed")
     let f = crypt.get("feeds", feed)? ?? empty()
     // It was changed meanwhile, so this answers another question.
-    if veins.fingerprint(f) != glamour.str_at(call, "terms") { return lose_read(call, "")? }
-    let service = glamour.str_at(call, "service")
+    if veins.fingerprint(f) != veins.str_at(call, "terms") { return lose_read(call, "")? }
+    let service = veins.str_at(call, "service")
     if failed {
         let low = words.lower()
         let busy = ["slow down", "rate limit", "too many", "429"].any { w => low.contains(w) }
         return on_got(feed, .Failed { why: clip("$service said: $words", 300), wait_ms: if busy { BUSY_MS } else { FAIL_MS } }, zone, mut fx)?
     }
     let got: veins.Got = try {
-        let items = items_in(data, words, glamour.at(f, "source"))?
-        keyed(items, glamour.str_at(f, "key"))?
+        let items = items_in(data, words, veins.at(f, "source"))?
+        keyed(items, veins.str_at(f, "key"))?
         let state = veins.fingerprint(.List { items: list_buf(items) })
-        if state == glamour.str_at(tide("feeds", feed)?, "state") { .Unchanged { state, wait_ms: 0 } } else { .Items { items, state, wait_ms: 0 } }
+        if state == veins.str_at(tide("feeds", feed)?, "state") { .Unchanged { state, wait_ms: 0 } } else { .Items { items, state, wait_ms: 0 } }
     } catch { Refused { why } => .Failed { why: clip("$service answered, but $why", 900), wait_ms: BUSY_MS }, _ => ? }
     on_got(feed, got, zone, mut fx)?
 }
@@ -82,17 +82,17 @@ priv fn lose_read(call: std.json.Value, why: str) needs { sql.Db, std.sys.Clock 
         o.push("why", text(why))
         o.push("due", num(crypt.now_ms() + BUSY_MS))
     }
-    set_tide("feeds", glamour.str_at(call, "feed"), o.finish())?
+    set_tide("feeds", veins.str_at(call, "feed"), o.finish())?
 }
 
 /// The items a service's answer holds, or what it holds instead.
 priv fn items_in(data: std.json.Value, words: str, source: std.json.Value) -> Vec<std.json.Value> fails { Refused } {
     if data.is_null() { fail Refused { why: "with plain text, which has no items: \"${clip(words, 160)}\"" } }
-    let path = glamour.str_at(source, "items")
+    let path = veins.str_at(source, "items")
     let v = data.clone()
     if path.len() > 0 {
         for name in path.split(".") {
-            let next = glamour.at(v, name)
+            let next = veins.at(v, name)
             v = move next
         }
     }
@@ -107,9 +107,9 @@ priv fn items_in(data: std.json.Value, words: str, source: std.json.Value) -> Ve
 
 priv fn keyed(items: Vec<std.json.Value>, key: str) fails { Refused } {
     for item in items {
-        let s = glamour.Scope.new()
+        let s = veins.Scope.new()
         s.bind("item", item)
-        if glamour.show(glamour.fill(s, key)).trim().len() > 0 { return }
+        if veins.show(veins.fill(s, key)).trim().len() > 0 { return }
     }
     if items.len() > 0 { fail Refused { why: "`key` is blank for every item. They have ${std.text.join(names_of(items), ", ")}" } }
 }
@@ -160,7 +160,7 @@ priv fn shape_words(s: std.json.Value) -> str {
     let out: Vec<str> = []
     if s is .Object { keys, values } {
         for i in 0..std.num.min(keys.len(), 6) {
-            let names = std.text.join([glamour.show(n) for n in listed(values.get(i))], ", ")
+            let names = std.text.join([veins.show(n) for n in listed(values.get(i))], ", ")
             out.push(if keys.get(i).len() > 0 { "`items` can be \"${keys.get(i)}\", which has $names" } else { "Without `items` it has $names" })
         }
     }
@@ -169,37 +169,37 @@ priv fn shape_words(s: std.json.Value) -> str {
 
 /// Remembers what an agent was answered, so the feed it writes next can be checked against it.
 priv fn remember_shape(call: std.json.Value, data: std.json.Value) needs { sql.Db } fails { sql.Error } {
-    let seen = crypt.merge(std.json.Value.parse(crypt.meta("bond-seen")? ?? "{}") ?? empty(), one(glamour.str_at(call, "terms"), .Null))
+    let seen = crypt.merge(std.json.Value.parse(crypt.meta("bond-seen")? ?? "{}") ?? empty(), one(veins.str_at(call, "terms"), .Null))
     let o = std.json.object()
     if seen is .Object { keys, values } {
         let from = if keys.len() >= SEEN { keys.len() + 1 - SEEN } else { 0 }
         for i in from..keys.len() { o.push(keys.get(i), values.get(i).clone()) }
     }
-    o.push(glamour.str_at(call, "terms"), shape(data))
+    o.push(veins.str_at(call, "terms"), shape(data))
     crypt.set_meta("bond-seen", o.finish().encode())?
 }
 
 /// What is wrong with a feed or cron as far as connected services go. An agent has to have seen an
 /// answer before it says what to take from it: a person would only find an empty list.
 priv fn bond_tide_problems(kind: str, old: std.json.Value, next: std.json.Value, by_agent: bool, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
-    call_problems(old, glamour.at(next, if kind == "feeds" { "then" } else { "do" }), true, mut out)?
-    let source = glamour.at(next, "source")
-    let same = glamour.at(old, "source") == source && glamour.at(old, "fields") == glamour.at(next, "fields") && glamour.at(old, "key") == glamour.at(next, "key")
+    call_problems(old, veins.at(next, if kind == "feeds" { "then" } else { "do" }), true, mut out)?
+    let source = veins.at(next, "source")
+    let same = veins.at(old, "source") == source && veins.at(old, "fields") == veins.at(next, "fields") && veins.at(old, "key") == veins.at(next, "key")
     if kind != "feeds" || !has(source, "bond") || same || out.len() > 0 { return }
     let t = feed_tool(source) catch { Refused { why } => { out.push("`source`: $why"); return }, _ => ? }
     if !by_agent { return }
-    let args = if has(source, "args") { glamour.at(source, "args") } else { empty() }
-    let known = glamour.at(std.json.Value.parse(crypt.meta("bond-seen")? ?? "{}") ?? empty(), call_terms(t, args))
+    let args = if has(source, "args") { veins.at(source, "args") } else { empty() }
+    let known = veins.at(std.json.Value.parse(crypt.meta("bond-seen")? ?? "{}") ?? empty(), call_terms(t, args))
     if known.is_null() {
         out.push("call ${t.shown} yourself first, with exactly these `args`: ${args.encode()}. Then write the feed to fit what it answers")
         return
     }
-    let path = glamour.str_at(source, "items")
+    let path = veins.str_at(source, "items")
     if !has(known, path) { out.push("`items` does not fit what ${t.shown} answered. ${shape_words(known)}"); return }
-    let names = [glamour.show(n) for n in listed(glamour.at(known, path))]
+    let names = [veins.show(n) for n in listed(veins.at(known, path))]
     let used: Vec<str> = []
-    item_names(glamour.str_at(next, "key"), mut used)
-    if glamour.at(next, "fields") is .Object { values, .. } { for i in 0..values.len() { item_names(glamour.show(values.get(i)), mut used) } }
+    item_names(veins.str_at(next, "key"), mut used)
+    if veins.at(next, "fields") is .Object { values, .. } { for i in 0..values.len() { item_names(veins.show(values.get(i)), mut used) } }
     for u in used {
         if (names.any { n => n == u || n.starts_with("$u.") || u.starts_with("$n.") }) || names.len() >= 60 { continue }
         out.push("no item had `$u` when you looked. They have ${std.text.join(names, ", ")}. If it is only there at times, give it a fallback, as in {item.$u|none}")
@@ -218,7 +218,7 @@ priv fn item_names(template: str, mut out: Vec<str>) {
 /// What a feed reads, for the question that allows it, and what it sends a connected service for that.
 priv fn source_words(source: std.json.Value) -> (str, str) needs { sql.Db } fails { sql.Error } {
     if !has(source, "bond") { return (veins.describe(source), "") }
-    let b = crypt.get("bonds", glamour.str_at(source, "bond"))? ?? empty()
-    let tool = glamour.str_at(source, "tool")
-    ("Read from ${glamour.str_at(b, "title")} with its tool ${in_words(tool)}", args_in_words(glamour.at(source, "args")))
+    let b = crypt.get("bonds", veins.str_at(source, "bond"))? ?? empty()
+    let tool = veins.str_at(source, "tool")
+    ("Read from ${veins.str_at(b, "title")} with its tool ${in_words(tool)}", args_in_words(veins.at(source, "args")))
 }

@@ -75,19 +75,19 @@ priv fn hello(asked: str) -> std.json.Value {
 /// Answers one MCP message from `run`.
 pub fn mcp(run: Run, body: str) -> Reply needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let .Some(m) = (try std.json.Value.parse(body)).ok() else { return rpc_error(.Null, -32700, "that is not JSON") }
-    let method = glamour.str_at(m, "method")
-    let id = glamour.at(m, "id")
-    let params = glamour.at(m, "params")
+    let method = veins.str_at(m, "method")
+    let id = veins.at(m, "id")
+    let params = veins.at(m, "params")
     // A message without an id is a notification, and gets no answer.
     if id.is_null() { return Reply { status: 202, body: "" } }
-    if method == "initialize" { return rpc(id, "result", hello(glamour.str_at(params, "protocolVersion"))) }
+    if method == "initialize" { return rpc(id, "result", hello(veins.str_at(params, "protocolVersion"))) }
     if method == "ping" { return rpc(id, "result", empty()) }
     if method == "tools/list" { return rpc(id, "result", one("tools", std.json.Value.parse(TOOLS) ?? std.json.Value.Null)) }
     if method != "tools/call" { return rpc_error(id, -32601, "there is no method called `$method`") }
 
     let bad = false
     let before = last_change()?
-    let said = try { call(run, glamour.str_at(params, "name"), glamour.at(params, "arguments"))? } catch {
+    let said = try { call(run, veins.str_at(params, "name"), veins.at(params, "arguments"))? } catch {
         Refused { why } => { bad = true; why }
         _ => ?
     }
@@ -109,8 +109,8 @@ priv fn view_named(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error
 }
 
 priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let id = glamour.str_at(a, "id")
-    let kind = glamour.str_at(a, "kind")
+    let id = veins.str_at(a, "id")
+    let kind = veins.str_at(a, "kind")
     if name == "list_views" { return list_views(run)? }
     if name == "get_view" {
         let body = laid_out(without_id(view_named(id)?))
@@ -123,7 +123,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
         let _ = write("views", id, fields, run.agent)?
         let saved = view_named(id)?
         learnt(run.chat, run.agent, "view:$id", laid_out(without_id(saved)))?
-        let open = glamour.truthy(glamour.at(a, "open"))
+        let open = veins.truthy(veins.at(a, "open"))
         if open { go(run.who, id)? }
         return "${if open { "Saved, live and open on their screen." } else { "Saved and live." }} ${outcome(run.who, saved)?}"
     }
@@ -133,20 +133,20 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
         return "Opened."
     }
     if name == "set_state" {
-        set_state(run.who, glamour.at(a, "values"))?
+        set_state(run.who, veins.at(a, "values"))?
         return "Set."
     }
     if name == "list_records" {
         if kind.len() == 0 { return list_kinds()? }
         if !is_readable(kind) { fail Refused { why: "`$kind` is private to the person" } }
-        let limit = glamour.at(a, "limit").as_u64() ?? 100
+        let limit = veins.at(a, "limit").as_u64() ?? 100
         let rows = if kind == "catalog" { catalog()? } else if is_tide(kind) { tides(kind)? } else { crypt.all(kind)? }
         let out = "${rows.len()} in `$kind`"
         for i in 0..rows.len() { if i < limit { out.push("\n${for_agents(kind, rows[i]).encode()}") } }
         return out
     }
     // `put_record` and edits outside a list are how earlier versions, and some agents, say it.
-    if name == "put_records" || name == "put_record" { return put_records(run, if has(a, "records") { nodes_in(glamour.at(a, "records")) } else { [a.clone()] })? }
+    if name == "put_records" || name == "put_record" { return put_records(run, if has(a, "records") { nodes_in(veins.at(a, "records")) } else { [a.clone()] })? }
     if name == "delete_record" {
         if id.len() == 0 { fail Refused { why: "name the record with `id`" } }
         remove(kind, id, run.agent)?
@@ -175,9 +175,9 @@ priv fn tide_note(kind: str, id: str) -> str needs { sql.Db } fails { sql.Error 
 }
 
 priv fn list_views(run: Run) -> str needs { sql.Db } fails { sql.Error } {
-    let open = glamour.str_at(seat(run.who)?, "view")
+    let open = veins.str_at(seat(run.who)?, "view")
     let out = "The person has `$open` open.\n"
-    for v in crypt.all("views")? { out.push("${glamour.str_at(v, "id")}: ${glamour.str_at(v, "title")}\n") }
+    for v in crypt.all("views")? { out.push("${veins.str_at(v, "id")}: ${veins.str_at(v, "title")}\n") }
     out
 }
 
@@ -192,8 +192,8 @@ priv fn put_records(run: Run, records: Vec<std.json.Value>) -> str needs { sql.D
     let saved: Vec<str> = []
     let notes = ""
     for i in 0..records.len() {
-        let kind = glamour.str_at(records[i], "kind")
-        let id = try { write(kind, glamour.str_at(records[i], "id"), glamour.at(records[i], "fields"), run.agent, run.chat)? } catch {
+        let kind = veins.str_at(records[i], "kind")
+        let id = try { write(kind, veins.str_at(records[i], "id"), veins.at(records[i], "fields"), run.agent, run.chat)? } catch {
             Refused { why } => {
                 let before = if saved.len() > 0 { "Saved ${std.text.join(saved, ", ")}, then stopped. " } else { "" }
                 fail Refused { why: "${before}records[$i] was not saved: $why" }
@@ -207,7 +207,7 @@ priv fn put_records(run: Run, records: Vec<std.json.Value>) -> str needs { sql.D
 }
 
 priv fn edit_view(run: Run, id: str, a: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let edits: Vec<std.json.Value> = if has(a, "edits") { nodes_in(glamour.at(a, "edits")) } else { [a.clone()] }
+    let edits: Vec<std.json.Value> = if has(a, "edits") { nodes_in(veins.at(a, "edits")) } else { [a.clone()] }
     if edits.len() == 0 || edits.len() > BATCH { fail Refused { why: "`edits` must be a list of 1 to $BATCH edits" } }
     let now = without_id(view_named(id)?)
     let next = edited(id, now, edits)?
@@ -218,7 +218,7 @@ priv fn edit_view(run: Run, id: str, a: std.json.Value) -> str needs { sql.Db, s
     crypt.put("views", id, next, run.agent)?
     // An agent that had the view can work out what its own edits made of it. One that did not has
     // seen only parts, so the next turn gives it the whole.
-    let known = glamour.str_at(given(run.chat, run.agent)?, "view:$id")
+    let known = veins.str_at(given(run.chat, run.agent)?, "view:$id")
     if known == mark(laid_out(now)) { learnt(run.chat, run.agent, "view:$id", laid_out(next))? }
     "Saved and live. ${outcome(run.who, crypt.set_field(next, "id", text(id)))?}"
 }
@@ -233,25 +233,25 @@ priv fn outcome(who: Who, view: std.json.Value) -> str needs { sql.Db } fails { 
 }
 
 priv fn gist(node: std.json.Value, mut out: Vec<str>) {
-    let said = glamour.str_at(node, "text").trim()
-    let kind = glamour.str_at(node, "type")
-    if kind == "input" { out.push("[${glamour.str_at(node, "placeholder")}]") }
+    let said = veins.str_at(node, "text").trim()
+    let kind = veins.str_at(node, "type")
+    if kind == "input" { out.push("[${veins.str_at(node, "placeholder")}]") }
     else if said.len() > 0 { out.push(if kind == "button" { "($said)" } else { said }) }
-    else if kind == "chart" { out.push("(chart ${glamour.str_at(node, "label")}: ${numbers(glamour.at(node, "values"))})") }
-    else if kind == "button" || kind == "check" { out.push("($kind ${glamour.str_at(node, "label")})") }
-    for kid in nodes_in(glamour.at(node, "children")) { gist(kid, mut out) }
+    else if kind == "chart" { out.push("(chart ${veins.str_at(node, "label")}: ${numbers(veins.at(node, "values"))})") }
+    else if kind == "button" || kind == "check" { out.push("($kind ${veins.str_at(node, "label")})") }
+    for kid in nodes_in(veins.at(node, "children")) { gist(kid, mut out) }
 }
 
 /// What a chart draws. One without numbers draws nothing, which nobody can tell from its words.
 priv fn numbers(values: std.json.Value) -> str {
     let out: Vec<str> = []
-    for v in listed(values) { if v.is_number() { out.push(glamour.show(v)) } }
+    for v in listed(values) { if v.is_number() { out.push(veins.show(v)) } }
     if out.len() == 0 { return "no numbers, so it is empty; `values` takes {\"list\":\"KIND\",\"sort\":\"FIELD\",\"field\":\"FIELD\"}" }
     if out.len() > 12 { out = out.slice(out.len() - 12, out.len()) }
     std.text.join(out, ", ")
 }
 
-priv fn trouble_in(r: glamour.Review) -> str {
+priv fn trouble_in(r: veins.Review) -> str {
     let out = ""
     if r.blanks.len() > 0 {
         out.push("\nLooks wrong:")
@@ -267,8 +267,8 @@ priv fn trouble_in(r: glamour.Review) -> str {
 /// A view in outline, for the person's screen or a `width`, with `state` laid over theirs.
 priv fn preview(who: Who, view: std.json.Value, a: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
     let seat = seat(who)?
-    let width = glamour.at(a, "width").as_f64() ?? glamour.at(seat, "width").as_f64() ?? 1000.0
-    let seat = crypt.set_field(seat, "state", crypt.merge(glamour.at(seat, "state"), glamour.at(a, "state")))
+    let width = veins.at(a, "width").as_f64() ?? veins.at(seat, "width").as_f64() ?? 1000.0
+    let seat = crypt.set_field(seat, "state", crypt.merge(veins.at(seat, "state"), veins.at(a, "state")))
     let r = review_at(seat, view, width)?
     let out = ""
     outline(r.root, 0, mut out)
@@ -277,10 +277,10 @@ priv fn preview(who: Who, view: std.json.Value, a: std.json.Value) -> str needs 
 
 priv fn outline(node: std.json.Value, depth: u64, mut out: str) {
     for _i in 0..depth { out.push(" ") }
-    out.push(glamour.str_at(node, "type"))
+    out.push(veins.str_at(node, "type"))
     for field in ["text", "placeholder", "name", "bind", "label", "value", "bg", "color", "size"] {
         if node.get_view(field) is .Some(v) { out.push(" $field=${v.encode()}") }
     }
     out.push("\n")
-    for kid in nodes_in(glamour.at(node, "children")) { outline(kid, depth + 1, mut out) }
+    for kid in nodes_in(veins.at(node, "children")) { outline(kid, depth + 1, mut out) }
 }

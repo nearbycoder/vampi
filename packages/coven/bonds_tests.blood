@@ -33,7 +33,7 @@ priv fn rpc_call(id: u64, name: str, args: str, mut fx: Vec<Effect>) -> Reply ne
 
 priv fn bond_now(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error } { crypt.get("bonds", id)? ?? empty() }
 
-priv fn status_of(id: str) -> str needs { sql.Db } fails { sql.Error } { glamour.str_at(bond_now(id)?, "status") }
+priv fn status_of(id: str) -> str needs { sql.Db } fails { sql.Error } { veins.str_at(bond_now(id)?, "status") }
 
 priv fn open_ask() -> std.json.Value needs { sql.Db } fails { sql.Error } {
     let all = crypt.under("asks", "r1", 9)?
@@ -42,7 +42,7 @@ priv fn open_ask() -> std.json.Value needs { sql.Db } fails { sql.Error } {
 
 /// The person's answer to the latest question.
 priv fn answer_last(option: str) -> (str, Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
-    press_bond("[{\"answer\":\"${glamour.str_at(open_ask()?, "id")}\",\"option\":\"$option\"}]")?
+    press_bond("[{\"answer\":\"${veins.str_at(open_ask()?, "id")}\",\"option\":\"$option\"}]")?
 }
 
 /// Why `fields` cannot be added, or blank.
@@ -76,7 +76,7 @@ test "a service from the catalog connects, lists its tools and is let go" {
         assert status_of("linear")? == "ready"
         let (_, asked) = press_bond(r#"[{"ask":"What is open?"}]"#)?
         assert asked[0] is .Start { prompt, .. } && prompt.contains("the person's own accounts: Linear.")
-        let modes = [glamour.str_at(t, "mode") for t in listed(glamour.at(bond_now("linear")?, "tools"))]
+        let modes = [veins.str_at(t, "mode") for t in listed(veins.at(bond_now("linear")?, "tools"))]
         assert std.text.join(modes, " ") == "auto ask"
         assert press_bond(r#"[{"bond":"linear","task":"add"}]"#)?.0 == "Linear is already here"
         let (_, off) = press_bond(r#"[{"bond":"linear","task":"disconnect"}]"#)?
@@ -98,7 +98,7 @@ test "a key reaches the door and nothing else, and goes with the bond" {
         // A server that repeats the key, in an error or an answer, does not get it shown.
         let more: Vec<Effect> = []
         on_reply(.Failed { id: "linear", why: "bad token $SECRET" }, mut more)?
-        assert glamour.str_at(bond_now("linear")?, "why") == "bad token •••"
+        assert veins.str_at(bond_now("linear")?, "why") == "bad token •••"
         on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut more)?
         let r = rpc_call(1, "linear__list_issues", "{}", mut more)?
         on_reply(.Answered { call: r.held, text: "you sent $SECRET", failed: false }, mut more)?
@@ -116,7 +116,7 @@ test "a service that needs keys waits for all of them" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         open(seeds())?
         let (_, none) = press_bond(r#"[{"bond":"filesystem","task":"add"}]"#)?
-        assert none.len() == 0 && glamour.str_at(bond_now("filesystem")?, "why") == "Needs Folder"
+        assert none.len() == 0 && veins.str_at(bond_now("filesystem")?, "why") == "Needs Folder"
         assert press_bond(r#"[{"bond":"filesystem","task":"connect"}]"#)?.0.contains("needs Folder first")
         let (_, fx) = press_bond(r#"[{"bond":"filesystem","task":"secret","name":"folder","value":"/tmp/x y"}]"#)?
         let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
@@ -150,14 +150,14 @@ test "one's own server is checked before it is added" {
         let (_, api) = press_bond(r#"[{"bond":"shop","task":"secret","name":"Authorization","value":"abcdef"}]"#)?
         assert api[0] is .Bond { errand: .Open { door } } && door.via == "api" && door.headers[0].1 == "Bearer abcdef"
         // An API has no browser sign-in to start.
-        assert hear(.SignIn { id: "shop", where: "" })?.len() == 0 && glamour.str_at(bond_now("shop")?, "why") == "Shop did not accept the key"
+        assert hear(.SignIn { id: "shop", where: "" })?.len() == 0 && veins.str_at(bond_now("shop")?, "why") == "Shop did not accept the key"
         assert spec_words(spec_of("", json(r#"{"title":"X","via":"api","url":"https://a.example/v1"}"#))?).contains("addresses that start with https://a.example/v1")
 
         let (why, fx) = press_bond(r#"[{"bond":"","task":"add","fields":{"title":"My Notes!","url":"","command":"{form.c}","needs":"{form.n}"}}]"#, r#"{"c":"npx -y 'my notes' --fast","n":"NOTES_KEY, NOTES_URL"}"#)?
         assert why == "" && fx.len() == 0
         let b = bond_now("my-notes")?
-        assert glamour.str_at(b, "command") == "npx" && glamour.at(b, "args").encode() == r#"["-y","my notes","--fast"]"#
-        assert glamour.str_at(b, "why") == "Needs NOTES_KEY and NOTES_URL"
+        assert veins.str_at(b, "command") == "npx" && veins.at(b, "args").encode() == r#"["-y","my notes","--fast"]"#
+        assert veins.str_at(b, "why") == "Needs NOTES_KEY and NOTES_URL"
     }
 }
 
@@ -189,7 +189,7 @@ test "agents, crons and feeds cannot reach integrations" {
         // A view that ships with such a button can still be restyled.
         crypt.put("views", "settings-bonds", json("{\"title\":\"S\",\"root\":{\"type\":\"button\",\"text\":\"Allow\",\"do\":[$act]}}"), "seed")?
         assert tool("edit_view", r#"{"id":"settings-bonds","old":"\"Allow\"","new":"\"Always allow\""}"#)?.starts_with("Saved and live.")
-        assert glamour.str_at(listed(glamour.at(bond_now("linear")?, "tools"))[1], "mode") == "ask"
+        assert veins.str_at(listed(veins.at(bond_now("linear")?, "tools"))[1], "mode") == "ask"
         // What agents may see holds the catalog, and says what is here.
         assert tool("list_records", r#"{"kind":"catalog"}"#)?.contains(r#""id":"linear""#)
     }
@@ -209,7 +209,7 @@ test "agents see the tools of connected services, less those turned off" {
         assert rpc_call(2, "linear__create_issue", "{}", mut fx)?.body.contains("turned this tool off")
         // The person's choice outlives a reconnect.
         on_reply(.Opened { id: "linear", name: "", tools: linear_tools() }, mut fx)?
-        assert glamour.str_at(listed(glamour.at(bond_now("linear")?, "tools"))[1], "mode") == "off"
+        assert veins.str_at(listed(veins.at(bond_now("linear")?, "tools"))[1], "mode") == "off"
         // A great many tools become two.
         let many = [bond.Tool { name: "tool_$i", about: if i == 7 { "Counts sheep" } else { "Something" }, input: empty(), writes: false } for i in 0..60]
         on_reply(.Opened { id: "linear", name: "", tools: many }, mut fx)?
@@ -229,11 +229,11 @@ test "a tool that writes waits for the person, once or always" {
         let r = rpc_call(1, "linear__create_issue", args, mut fx)?
         assert r.held.len() > 0 && r.token == "7" && fx.len() == 0
         let q = open_ask()?
-        let title = glamour.str_at(q, "title")
+        let title = veins.str_at(q, "title")
         assert title.contains("use Linear: Create issue?") && title.contains("Title: Fix login") && title.contains("Team: {\"key\":\"ENG\"}")
         let (_, once) = answer_last("once")?
         let .Bond { errand: .Call { tool: used, args: sent, call, .. } } = once[0].clone() else { assert false; return }
-        assert used == "create_issue" && glamour.str_at(sent, "title") == "Fix login" && call == r.held
+        assert used == "create_issue" && veins.str_at(sent, "title") == "Fix login" && call == r.held
         on_reply(.Answered { call, text: "ENG-1", failed: false }, mut fx)?
         let .Say { call: said, body } = fx[0].clone() else { assert false; return }
         assert said == r.held && body.contains("ENG-1") && body.contains("\"id\":1")
@@ -296,10 +296,10 @@ test "an agent's suggestion adds exactly what the person saw" {
         assert rpc_call(2, "suggest_bond", own, mut fx)?.body.contains("already been asked")
         assert crypt.all("bonds")?.len() == 0 && crypt.under("asks", "r1", 9)?.len() == 1
         let q = open_ask()?
-        let title = glamour.str_at(q, "title")
+        let title = veins.str_at(q, "title")
         assert title.contains("not in Vampi's catalog") && title.contains("npx -y notes --dir \"/home/a b\"") && title.contains("NOTES_KEY")
         let _ = answer_last("allow")?
-        assert glamour.at(bond_now("notes")?, "args").encode() == r#"["-y","notes","--dir","/home/a b"]"#
+        assert veins.at(bond_now("notes")?, "args").encode() == r#"["-y","notes","--dir","/home/a b"]"#
         assert rpc_call(3, "suggest_bond", r#"{"bond":"sentry"}"#, mut fx)?.body.contains("has been asked")
         let _ = answer_last("deny")?
         assert rpc_call(4, "suggest_bond", r#"{"bond":"sentry"}"#, mut fx)?.body.contains("said no") && bond_now("sentry")?.len() == 0
@@ -313,12 +313,12 @@ priv fn paste_in(words: str) -> (str, Vec<Effect>) needs { sql.Db, std.sys.Clock
 
 /// The names of `id`'s keys, with a `!` after those it still lacks.
 priv fn keys_of(id: str) -> str needs { sql.Db } fails { sql.Error } {
-    std.text.join(["${glamour.str_at(n, "name")}${if glamour.truthy(glamour.at(n, "set")) { "" } else { "!" }}" for n in listed(glamour.at(bond_now(id)?, "needs"))], " ")
+    std.text.join(["${veins.str_at(n, "name")}${if veins.truthy(veins.at(n, "set")) { "" } else { "!" }}" for n in listed(veins.at(bond_now(id)?, "needs"))], " ")
 }
 
 /// What each of Linear's tools may do.
 priv fn modes_now() -> str needs { sql.Db } fails { sql.Error } {
-    std.text.join([glamour.str_at(t, "mode") for t in listed(glamour.at(bond_now("linear")?, "tools"))], " ")
+    std.text.join([veins.str_at(t, "mode") for t in listed(veins.at(bond_now("linear")?, "tools"))], " ")
 }
 
 test "what a server's page says to add can be pasted" {
@@ -331,7 +331,7 @@ test "what a server's page says to add can be pasted" {
         let .Bond { errand: .Open { door } } = fx[0].clone() else { assert false; return }
         assert door.command == "npx" && door.env.len() == 2 && door.env[0].1 == SECRET && door.env[1].1 == "8080"
         assert keys_of("my-tracker")? == "TRACKER_KEY PORT" && keys_of("docs")? == "Authorization!"
-        assert status_of("docs")? == "off" && glamour.str_at(bond_now("docs")?, "why") == "Needs Authorization"
+        assert status_of("docs")? == "off" && veins.str_at(bond_now("docs")?, "why") == "Needs Authorization"
         assert !all_shown()?.contains(SECRET)
         // One that is here already stops all of it.
         assert paste_in(r#"{"servers":{"new":{"url":"https://new.example/mcp"},"docs":{"url":"https://docs.example.com/mcp"}}}"#)?.0.contains("already here")
@@ -341,8 +341,8 @@ test "what a server's page says to add can be pasted" {
         assert paste_in(r#"{"command":"uvx","args":["mcp-server-weather@latest"],"env":{"WEATHER_KEY":"$WEATHER_KEY","CITY":""}}"#)?.0 == "" && keys_of("weather")? == "WEATHER_KEY! CITY!"
         assert paste_in(r#""mcpServers": {"inner": {"serverUrl": "https://inner.example/sse"}},"#)?.0 == "" && status_of("inner")? == "connecting"
         assert paste_in("NOTES_TOKEN=$SECRET npx -y \\\n  @acme/notes-mcp --dir '/a b'")?.0 == "" && keys_of("notes")? == "NOTES_TOKEN"
-        assert glamour.at(bond_now("notes")?, "args").encode() == r#"["-y","@acme/notes-mcp","--dir","/a b"]"#
-        assert paste_in(" https://mcp.linear.app/mcp/ ")?.0 == "" && glamour.str_at(bond_now("linear")?, "title") == "Linear"
+        assert veins.at(bond_now("notes")?, "args").encode() == r#"["-y","@acme/notes-mcp","--dir","/a b"]"#
+        assert paste_in(" https://mcp.linear.app/mcp/ ")?.0 == "" && veins.str_at(bond_now("linear")?, "title") == "Linear"
         // The catalog's names mean the catalog's services.
         assert paste_in(r#"{"mcpServers":{"github":{"command":"docker","args":["run","-i","ghcr.io/github/github-mcp-server"]}}}"#)?.0 == ""
         assert bond_now("github")?.len() == 0 && status_of("github-own")? == "connecting"
@@ -386,7 +386,7 @@ test "a blank field keeps a key, and forgetting one deletes it" {
         let _ = press_bond(r#"[{"bond":"filesystem","task":"add"},{"bond":"filesystem","task":"secret","name":"folder","value":"/tmp/shared"}]"#)?
         assert scrub("filesystem", "/tmp/shared/a.txt")? == "/tmp/shared/a.txt"
         let _ = press_bond(r#"[{"bond":"filesystem","task":"forget","name":"folder"}]"#)?
-        assert status_of("filesystem")? == "off" && glamour.str_at(bond_now("filesystem")?, "why") == "Needs Folder"
+        assert status_of("filesystem")? == "off" && veins.str_at(bond_now("filesystem")?, "why") == "Needs Folder"
     }
 }
 
@@ -433,14 +433,14 @@ test "every catalog entry is whole" {
     let icons = "home board check chat list grid book send calendar users edit folder file git-merge bell globe chart tag code search link"
     let ids: Vec<str> = []
     for c in listed(json(CATALOG)) {
-        let id = glamour.str_at(c, "id")
+        let id = veins.str_at(c, "id")
         assert id.len() > 0 && bond_id(id) == id && !ids.contains(id)
         ids.push(id.clone())
-        for f in ["title", "about", "group"] { assert glamour.str_at(c, f).len() > 0 }
-        assert icons.split(" ").contains(glamour.str_at(c, "icon")) && glamour.str_at(c, "site").starts_with("https://")
-        let via = glamour.str_at(c, "via")
-        assert via != "stdio" && web_trouble(glamour.str_at(c, "url")) is .None || via == "stdio" && glamour.str_at(c, "command").len() > 0
-        for n in listed(glamour.at(c, "needs")) { assert key_trouble(via, glamour.str_at(n, "name")) is .None && glamour.str_at(n, "label").len() > 0 }
+        for f in ["title", "about", "group"] { assert veins.str_at(c, f).len() > 0 }
+        assert icons.split(" ").contains(veins.str_at(c, "icon")) && veins.str_at(c, "site").starts_with("https://")
+        let via = veins.str_at(c, "via")
+        assert via != "stdio" && web_trouble(veins.str_at(c, "url")) is .None || via == "stdio" && veins.str_at(c, "command").len() > 0
+        for n in listed(veins.at(c, "needs")) { assert key_trouble(via, veins.str_at(n, "name")) is .None && veins.str_at(n, "label").len() > 0 }
     }
     assert ids.len() > 40
 }

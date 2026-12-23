@@ -51,7 +51,7 @@ priv fn hands(v: std.json.Value, acts: bool, mut out: Vec<str>) {
             let either = acts && has(v, "when") && has(v, "then")
             if (acts || has(v, "task")) && !either {
                 for name in BY_HAND { if has(v, name) { out.push(v.encode()) } }
-                let kind = glamour.str_at(v, "del").split("/")[0].clone()
+                let kind = veins.str_at(v, "del").split("/")[0].clone()
                 if kind == "devices" { out.push(v.encode()) } else if kind.contains("{") { out.push("") }
             }
             for i in 0..keys.len() {
@@ -132,13 +132,13 @@ pub fn present(here: Vec<str>, zone: time.TimeZone) -> bool needs { sql.Db, std.
     if crypt.meta("offset")? != .Some(offset.clone()) { crypt.set_meta("offset", offset)? }
     let words = moment(now, zone)
     for d in crypt.all("devices")? {
-        let on = here.contains(glamour.str_at(d, "id"))
-        let was = glamour.truthy(glamour.at(d, "here"))
-        if on != was { any = true } else if !on || glamour.str_at(d, "seen") == words { continue }
+        let on = here.contains(veins.str_at(d, "id"))
+        let was = veins.truthy(veins.at(d, "here"))
+        if on != was { any = true } else if !on || veins.str_at(d, "seen") == words { continue }
         let o = std.json.object()
         o.push("here", if on { flag(true) } else { .Null })
         o.push("seen", text(words))
-        update("devices", glamour.str_at(d, "id"), o.finish())?
+        update("devices", veins.str_at(d, "id"), o.finish())?
     }
     if crypt.meta("pair")? is .Some(raw) && int_at(std.json.Value.parse(raw) ?? empty(), "until") < now {
         crypt.drop_meta("pair")?
@@ -149,7 +149,7 @@ pub fn present(here: Vec<str>, zone: time.TimeZone) -> bool needs { sql.Db, std.
 
 /// Nobody is connected yet. `seen` stays, for it says when they last were.
 priv fn recover_devices() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    for d in crypt.all("devices")? { if has(d, "here") { update("devices", glamour.str_at(d, "id"), one("here", .Null))? } }
+    for d in crypt.all("devices")? { if has(d, "here") { update("devices", veins.str_at(d, "id"), one("here", .Null))? } }
 }
 
 pub fn is_device(id: str) -> bool needs { sql.Db } fails { sql.Error } { crypt.get("devices", id)? is .Some(_) }
@@ -174,7 +174,7 @@ priv fn without_codes(seat: std.json.Value) -> std.json.Value {
     let hidden = std.json.object()
     hidden.push("invite", .Null)
     hidden.push("hook", .Null)
-    crypt.set_field(seat, "state", crypt.merge(glamour.at(seat, "state"), hidden.finish()))
+    crypt.set_field(seat, "state", crypt.merge(veins.at(seat, "state"), hidden.finish()))
 }
 
 // --- Appearance and history ---
@@ -185,7 +185,7 @@ priv fn laid_deep(base: std.json.Value, patch: std.json.Value) -> std.json.Value
     match patch {
         .Object { keys, values } => for i in 0..keys.len() {
             let v = values.get(i)
-            out.push(keys.get(i), if v.is_object() { laid_deep(glamour.at(base, keys.get(i)), v) } else { v.clone() })
+            out.push(keys.get(i), if v.is_object() { laid_deep(veins.at(base, keys.get(i)), v) } else { v.clone() })
         },
         _ => {}
     }
@@ -222,7 +222,7 @@ priv fn originals() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } 
         if now is .Some(v) && same(without_id(v), std.json.Value.parse(m.1) ?? empty()) { continue }
         let o = std.json.object()
         o.push("id", text(m.0))
-        o.push("title", text(record_name(parts[0], parts[1], glamour.str_at(std.json.Value.parse(m.1) ?? empty(), "title"))))
+        o.push("title", text(record_name(parts[0], parts[1], veins.str_at(std.json.Value.parse(m.1) ?? empty(), "title"))))
         o.push("gone", flag(now is .None))
         out.push(o.finish())
     }
@@ -234,7 +234,7 @@ priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
     match a {
         .Object { keys, values } => {
             if !b.is_object() || b.len() != keys.len() { return false }
-            for i in 0..keys.len() { if !has(b, keys.get(i)) || !same(values.get(i), glamour.at(b, keys.get(i))) { return false } }
+            for i in 0..keys.len() { if !has(b, keys.get(i)) || !same(values.get(i), veins.at(b, keys.get(i))) { return false } }
             true
         }
         _ => a.encode() == b.encode(),
@@ -251,7 +251,7 @@ priv fn record_name(kind: str, id: str, title: str) -> str {
 priv fn changes(limit: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let out: Vec<std.json.Value> = []
     for c in crypt.history(std.num.clamp<i64>(std.num.parse_i64(limit) ?? 20, 1, 200))? {
-        let agent = glamour.str_at(crypt.get("agents", c.author)? ?? empty(), "name")
+        let agent = veins.str_at(crypt.get("agents", c.author)? ?? empty(), "name")
         let o = std.json.object()
         o.push("id", num(c.rev))
         o.push("title", text(record_name(c.kind, c.id, c.title)))
@@ -279,9 +279,9 @@ priv fn tide_task(at: str, a: std.json.Value) needs { sql.Db, std.sys.Clock } fa
     let (kind, id) = split_ref(at)?
     if !is_tide(kind) { fail Refused { why: "`$at` is not a feed or a cron" } }
     let v = crypt.get(kind, id)? ?? fail Refused { why: "that automation is gone" }
-    match glamour.str_at(a, "task") {
+    match veins.str_at(a, "task") {
         "run" => {
-            if !is_allowed(kind, v, tide(kind, id)?) { fail Refused { why: "allow \"${glamour.str_at(v, "title")}\" first" } }
+            if !is_allowed(kind, v, tide(kind, id)?) { fail Refused { why: "allow \"${veins.str_at(v, "title")}\" first" } }
             set_tide(kind, id, one("now", flag(true)))?
         }
         "pause" => { let _ = write(kind, id, one("paused", flag(true)), "you")? }
@@ -290,7 +290,7 @@ priv fn tide_task(at: str, a: std.json.Value) needs { sql.Db, std.sys.Clock } fa
         "schedule" => {
             // The person chose this themselves, so it needs no second answer.
             let was = is_allowed(kind, v, tide(kind, id)?)
-            let next = crypt.merge(v, one(if kind == "feeds" { "every" } else { "when" }, glamour.at(a, "when")))
+            let next = crypt.merge(v, one(if kind == "feeds" { "every" } else { "when" }, veins.at(a, "when")))
             let bad = tide_problems(kind, next)
             if bad.len() > 0 { fail Refused { why: std.text.join(bad, "\n") } }
             if was && needs_leave(kind, next) { set_tide(kind, id, one("allowed", text(terms(kind, next))))? }
@@ -298,11 +298,11 @@ priv fn tide_task(at: str, a: std.json.Value) needs { sql.Db, std.sys.Clock } fa
         }
         "allow" | "refuse" => {
             let now = terms(kind, v)
-            if glamour.str_at(a, "terms") != now { fail Refused { why: "it has changed since; read it again first" } }
-            settle("$OWN_ASK$kind/$id/$now", if glamour.str_at(a, "task") == "allow" { "allow" } else { "deny" })?
+            if veins.str_at(a, "terms") != now { fail Refused { why: "it has changed since; read it again first" } }
+            settle("$OWN_ASK$kind/$id/$now", if veins.str_at(a, "task") == "allow" { "allow" } else { "deny" })?
             close_own_asks(kind, id)?
         }
-        _ => fail Refused { why: "there is nothing called `${glamour.str_at(a, "task")}` to do with an automation" },
+        _ => fail Refused { why: "there is nothing called `${veins.str_at(a, "task")}` to do with an automation" },
     }
 }
 
@@ -311,8 +311,8 @@ priv fn tide_task(at: str, a: std.json.Value) needs { sql.Db, std.sys.Clock } fa
 priv fn all_questions() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let out: Vec<std.json.Value> = []
     for q in crypt.all("asks")? {
-        if glamour.str_at(q, "status") != "pending" { continue }
-        out.push(crypt.merge(q, one("from", text(chat_field(glamour.str_at(q, "chat"), "title")?))))
+        if veins.str_at(q, "status") != "pending" { continue }
+        out.push(crypt.merge(q, one("from", text(chat_field(veins.str_at(q, "chat"), "title")?))))
     }
     out
 }

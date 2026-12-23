@@ -13,12 +13,12 @@ priv fn pick_mode(who: Who, on: bool) needs { sql.Db } fails { sql.Error } {
 
 /// Whether this screen is in select mode. Safe mode is for getting out of trouble, so it never is.
 priv fn is_picking(seat: std.json.Value) -> bool {
-    glamour.truthy(glamour.at(seat, "pick")) && !glamour.truthy(glamour.at(seat, "safe"))
+    veins.truthy(veins.at(seat, "pick")) && !veins.truthy(veins.at(seat, "safe"))
 }
 
 /// What is selected on a screen: `{"id","at","view","rec","words"}`, and in `mark` the node as it
 /// was, by which it is found again if its view changes before the person asks.
-priv fn picked(seat: std.json.Value) -> Vec<std.json.Value> { nodes_in(glamour.at(seat, "picked")) }
+priv fn picked(seat: std.json.Value) -> Vec<std.json.Value> { nodes_in(veins.at(seat, "picked")) }
 
 /// Enough of a digest to tell whether something is still the same.
 priv fn mark(s: str) -> str { digest(s)[0..16].clone() }
@@ -29,15 +29,15 @@ priv fn mark_of(node: std.json.Value) -> str { mark(node.encode()) }
 /// selects a thing, or lets go of one already selected.
 priv fn pick_one(who: Who, thing: std.json.Value) needs { sql.Db } fails { sql.Error, Refused } {
     let seat = seat(who)?
-    let at = glamour.str_at(thing, "at")
-    let rec = glamour.str_at(thing, "rec")
+    let at = veins.str_at(thing, "at")
+    let rec = veins.str_at(thing, "rec")
     let id = mark("$at $rec")
     let left: Vec<std.json.Value> = []
-    for p in picked(seat) { if glamour.str_at(p, "id") != id { left.push(p.clone()) } }
+    for p in picked(seat) { if veins.str_at(p, "id") != id { left.push(p.clone()) } }
     if left.len() == picked(seat).len() {
         if left.len() >= PICKS { fail Refused { why: "That is $PICKS things already. Let go of one first." } }
         let view = at[0..at.find("#") ?? at.len()].clone()
-        let .Some(node) = node_at(glamour.at(crypt.get("views", view)? ?? empty(), "root"), bare_path(at)) else {
+        let .Some(node) = node_at(veins.at(crypt.get("views", view)? ?? empty(), "root"), bare_path(at)) else {
             fail Refused { why: "That part of the screen has just changed. Select it again." }
         }
         let o = std.json.object()
@@ -45,7 +45,7 @@ priv fn pick_one(who: Who, thing: std.json.Value) needs { sql.Db } fails { sql.E
         o.push("at", text(at))
         o.push("view", text(view))
         o.push("rec", text(rec))
-        o.push("words", text(clip(thing_words(seat, at, rec, glamour.str_at(thing, "words"))?, 80)))
+        o.push("words", text(clip(thing_words(seat, at, rec, veins.str_at(thing, "words"))?, 80)))
         o.push("mark", text(mark_of(node)))
         left.push(o.finish())
     }
@@ -55,7 +55,7 @@ priv fn pick_one(who: Who, thing: std.json.Value) needs { sql.Db } fails { sql.E
 /// `{"unpick":"ID"}` lets go of one thing, `{"unpick":true}` of all.
 priv fn unpick(who: Who, which: std.json.Value) needs { sql.Db } fails { sql.Error } {
     let left: Vec<std.json.Value> = []
-    if which.as_str() is .Some(id) { for p in picked(seat(who)?) { if glamour.str_at(p, "id") != id { left.push(p.clone()) } } }
+    if which.as_str() is .Some(id) { for p in picked(seat(who)?) { if veins.str_at(p, "id") != id { left.push(p.clone()) } } }
     set_seat(who, "picked", list_of(left))?
 }
 
@@ -70,7 +70,7 @@ priv fn thing_words(seat: std.json.Value, at: str, rec: str, said: str) -> str n
         let title = title_of(crypt.get(parts[0], parts[1])? ?? empty())
         if inside.contains(title) { return "${singular(parts[0])}: $title" }
     }
-    let kind = glamour.str_at(node, "type")
+    let kind = veins.str_at(node, "type")
     let name = if node.get_view("do") is .Some(_) && kind != "check" { "Button" } else { match kind {
         "text" => "Text", "badge" => "Badge", "button" => "Button", "input" => "Field", "check" => "Checkbox", "link" => "Link",
         "progress" => "Progress", "chart" => "Chart", "icon" => "Icon", "logo" => "Logo", "divider" => "Line", "space" => "Space",
@@ -80,12 +80,12 @@ priv fn thing_words(seat: std.json.Value, at: str, rec: str, said: str) -> str n
 }
 
 priv fn drawn_at(node: std.json.Value, at: str, rec: str) -> Option<std.json.Value> {
-    if glamour.str_at(node, "at") == at && glamour.str_at(node, "rec") == rec { return .Some(node.clone()) }
-    for kid in nodes_in(glamour.at(node, "children")) {
+    if veins.str_at(node, "at") == at && veins.str_at(node, "rec") == rec { return .Some(node.clone()) }
+    for kid in nodes_in(veins.at(node, "children")) {
         if drawn_at(kid, at, rec) is .Some(n) {
             // The words of a row that does something when pressed are a button to a person.
             let (whole, part) = (words_of(node), words_of(n))
-            return .Some(if has(node, "do") && part.len() > 0 && whole == part { crypt.set_field(n, "do", glamour.at(node, "do")) } else { n.clone() })
+            return .Some(if has(node, "do") && part.len() > 0 && whole == part { crypt.set_field(n, "do", veins.at(node, "do")) } else { n.clone() })
         }
     }
     .None
@@ -100,17 +100,17 @@ priv fn words_of(node: std.json.Value) -> Vec<str> {
 
 priv fn words_in(node: std.json.Value, mut out: Vec<str>) {
     for field in ["text", "placeholder", "label"] {
-        let s = glamour.str_at(node, field).trim()
+        let s = veins.str_at(node, field).trim()
         // A label repeats in other words what is already visible, so it only stands in for nothing.
         if s.len() > 0 { out.push(s); break }
     }
-    for kid in nodes_in(glamour.at(node, "children")) { words_in(kid, mut out) }
+    for kid in nodes_in(veins.at(node, "children")) { words_in(kid, mut out) }
 }
 
 /// What a record is called, or nothing.
 priv fn title_of(r: std.json.Value) -> str {
     for field in ["title", "name", "text", "label"] {
-        let s = glamour.str_at(r, field).trim()
+        let s = veins.str_at(r, field).trim()
         if s.len() > 0 { return s }
     }
     "\n"
@@ -130,8 +130,8 @@ priv fn singular(kind: str) -> str {
 /// Where a selected thing's node is now: its path, or blank when it is gone. It is the same node
 /// while it reads the same, even at another path.
 priv fn path_now(thing: std.json.Value, root: std.json.Value) -> str {
-    let path = bare_path(glamour.str_at(thing, "at"))
-    let was = glamour.str_at(thing, "mark")
+    let path = bare_path(veins.str_at(thing, "at"))
+    let was = veins.str_at(thing, "mark")
     let here = node_at(root, path)
     if here is .Some(n) && mark_of(n) == was { return path }
     let moved = marked(root, "root", was)
@@ -142,10 +142,10 @@ priv fn marked(node: std.json.Value, path: str, was: str) -> str {
     if !node.is_object() { return "" }
     if mark_of(node) == was { return path.clone() }
     for name in ["child", "empty"] {
-        let found = marked(glamour.at(node, name), "$path.$name", was)
+        let found = marked(veins.at(node, name), "$path.$name", was)
         if found.len() > 0 { return found }
     }
-    let kids = glamour.at(node, "children")
+    let kids = veins.at(node, "children")
     for i in 0..kids.len() {
         let found = marked(match kids.at_view(i) { .Some(k) => k.to_owned(), .None => .Null }, "$path.children[$i]", was)
         if found.len() > 0 { return found }

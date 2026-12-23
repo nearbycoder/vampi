@@ -105,7 +105,7 @@ priv fn node_at(root: std.json.Value, path: str) -> Option<std.json.Value> {
     for i in 1..parts.len() {
         let part = parts[i]
         let open = part.find("[") ?? part.len()
-        let next = glamour.at(now, part[0..open])
+        let next = veins.at(now, part[0..open])
         if open < part.len() {
             let inside = part[open + 1..part.len()].clone()
             let n = std.num.parse_u64(inside.replace("]", "")) ?? return .None
@@ -161,7 +161,7 @@ priv fn rebuilt(v: std.json.Value, path: str, edits: Vec<std.json.Value>) -> Vec
     let gone = false
     let node = v.clone()
     let kids: Vec<std.json.Value> = []
-    let old = glamour.at(v, "children")
+    let old = veins.at(v, "children")
     for i in 0..old.len() { if old.at_view(i) is .Some(k) { kids.append_move(rebuilt(k.to_owned(), "$path.children[$i]", edits)) } }
     for name in ["child", "empty"] {
         if v.get_view(name) is .Some(c) && c.is_object() {
@@ -172,17 +172,17 @@ priv fn rebuilt(v: std.json.Value, path: str, edits: Vec<std.json.Value>) -> Vec
         }
     }
     for e in edits {
-        if bare_path(glamour.str_at(e, "at")) != path { continue }
-        before.append_move(nodes_in(glamour.at(e, "before")))
-        after.append_move(nodes_in(glamour.at(e, "after")))
-        inside.append_move(nodes_in(glamour.at(e, "inside")))
-        if glamour.truthy(glamour.at(e, "remove")) { gone = true }
+        if bare_path(veins.str_at(e, "at")) != path { continue }
+        before.append_move(nodes_in(veins.at(e, "before")))
+        after.append_move(nodes_in(veins.at(e, "after")))
+        inside.append_move(nodes_in(veins.at(e, "inside")))
+        if veins.truthy(veins.at(e, "remove")) { gone = true }
     }
     kids.append_move(inside)
     if kids.len() > 0 || old.is_array() { node = crypt.set_field(node, "children", list_of(kids)) }
     for e in edits {
-        if bare_path(glamour.str_at(e, "at")) == path {
-            for fields in nodes_in(glamour.at(e, "set")) { node = laid_over(node, fields) }
+        if bare_path(veins.str_at(e, "at")) == path {
+            for fields in nodes_in(veins.at(e, "set")) { node = laid_over(node, fields) }
         }
     }
     if !gone { before.push(node) }
@@ -199,18 +199,18 @@ priv fn edited(id: str, view: std.json.Value, edits: Vec<std.json.Value>) -> std
     for i in 0..edits.len() {
         let e = edits[i]
         if !has(e, "at") { continue }
-        let at = glamour.str_at(e, "at")
+        let at = veins.str_at(e, "at")
         let path = bare_path(at)
         let asked = false
         for p in PLACES { if has(e, p) { asked = true } }
         if at != path && !at.starts_with("$id#") { bad.push("edit ${i + 1}: `$at` is in another view; edit that one with its own call") }
-        else if node_at(glamour.at(view, "root"), path) is .None { bad.push("edit ${i + 1}: there is no `$path`. ${nearest_node(view, path)}") }
+        else if node_at(veins.at(view, "root"), path) is .None { bad.push("edit ${i + 1}: there is no `$path`. ${nearest_node(view, path)}") }
         else if !asked { bad.push("edit ${i + 1}: say what to do at `$path` with set, before, after, inside or remove") }
         else if path == "root" && (has(e, "before") || has(e, "after") || has(e, "remove")) { bad.push("edit ${i + 1}: `root` can only take set and inside") }
         else { by_path.push(e.clone()) }
     }
     let start = view.clone()
-    if by_path.len() > 0 && bad.len() == 0 { start = crypt.set_field(view, "root", rebuilt(glamour.at(view, "root"), "root", by_path)[0]) }
+    if by_path.len() > 0 && bad.len() == 0 { start = crypt.set_field(view, "root", rebuilt(veins.at(view, "root"), "root", by_path)[0]) }
 
     let now = laid_out(start)
     for i in 0..edits.len() {
@@ -227,8 +227,8 @@ priv fn edited(id: str, view: std.json.Value, edits: Vec<std.json.Value>) -> std
 
 /// `now` with one `old` replaced by `new`. Spaces and line breaks between JSON's parts do not matter.
 priv fn swapped(now: str, e: std.json.Value) -> str fails { Refused } {
-    let old = glamour.str_at(e, "old")
-    let new = glamour.str_at(e, "new")
+    let old = veins.str_at(e, "old")
+    let new = veins.str_at(e, "new")
     if old.trim().len() == 0 { fail Refused { why: "give `old` and `new`, or `at` with what to do there" } }
     let ranges: Vec<(u64, u64)> = []
     for at in places(now, old) { ranges.push((at, at + old.len())) }
@@ -238,7 +238,7 @@ priv fn swapped(now: str, e: std.json.Value) -> str fails { Refused } {
         for at in places(small.text, part) { ranges.push((small.from[at], small.from[at + part.len() - 1] + 1)) }
     }
     if ranges.len() == 0 { fail Refused { why: "`old` is not in the view. ${nearest_text(now, old)}" } }
-    if ranges.len() > 1 && !glamour.truthy(glamour.at(e, "all")) {
+    if ranges.len() > 1 && !veins.truthy(veins.at(e, "all")) {
         fail Refused { why: "`old` is there ${ranges.len()} times. Add \"all\": true to change every one, or include more of what is around it" }
     }
     let out = ""
@@ -261,10 +261,10 @@ priv fn around(s: str, at: u64) -> str {
 
 /// The deepest part of `path` that exists.
 priv fn nearest_node(view: std.json.Value, path: str) -> str {
-    let root = glamour.at(view, "root")
+    let root = veins.at(view, "root")
     let short = path.clone()
     loop {
-        if node_at(root, short) is .Some(n) { return "`$short` is a ${glamour.str_at(n, "type")} with ${glamour.at(n, "children").len()} children" }
+        if node_at(root, short) is .Some(n) { return "`$short` is a ${veins.str_at(n, "type")} with ${veins.at(n, "children").len()} children" }
         let cut = 0u64
         for i in 0..short.len() { if short.byte(i) == '.' { cut = i } }
         if cut == 0 { return "Paths start at `root`, as in root.children[0].child" }

@@ -5,8 +5,8 @@ namespace coven
 pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
     let picked = crypt.meta("agent")? ?? ""
     // One that has gone since it was picked gives way to one that is here.
-    if picked.len() > 0 && glamour.str_at(crypt.get("agents", picked)? ?? empty(), "status") != "missing" { return picked }
-    for a in crypt.all("agents")? { if glamour.str_at(a, "status") == "ready" { return glamour.str_at(a, "id") } }
+    if picked.len() > 0 && veins.str_at(crypt.get("agents", picked)? ?? empty(), "status") != "missing" { return picked }
+    for a in crypt.all("agents")? { if veins.str_at(a, "status") == "ready" { return veins.str_at(a, "id") } }
     "claude"
 }
 
@@ -17,19 +17,19 @@ pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
 /// With `"for":"new"` it leaves the open chat alone. An agent by itself is then the one new chats
 /// use; with a model or effort, that is what new chats with this agent start with.
 priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let chat = glamour.str_at(seat(who)?, "chat")
-    let agent = if has(a, "agent") { glamour.str_at(a, "agent") } else if chat.len() > 0 { chat_field(chat, "agent")? } else { default_agent()? }
+    let chat = veins.str_at(seat(who)?, "chat")
+    let agent = if has(a, "agent") { veins.str_at(a, "agent") } else if chat.len() > 0 { chat_field(chat, "agent")? } else { default_agent()? }
     let .Some(found) = crypt.get("agents", agent)? else { fail Refused { why: "there is no agent called `$agent` here" } }
-    if glamour.str_at(found, "status") == "missing" { fail Refused { why: "${agent_name(found)} is not installed yet" } }
+    if veins.str_at(found, "status") == "missing" { fail Refused { why: "${agent_name(found)} is not installed yet" } }
     let picked = std.json.object()
-    for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(glamour.str_at(a, name))) } }
+    for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(veins.str_at(a, name))) } }
     if has(a, "model") && !has(a, "effort") {
         // Another model keeps the level of reasoning that was chosen, where it has that level.
-        let now = if glamour.str_at(a, "for") == "new" || chat.len() == 0 { glamour.str_at(found, "effort") } else { chat_field(chat, "effort")? }
-        picked.push("effort", text(if takes_effort(found, glamour.str_at(a, "model"), now) { now } else { "" }))
+        let now = if veins.str_at(a, "for") == "new" || chat.len() == 0 { veins.str_at(found, "effort") } else { chat_field(chat, "effort")? }
+        picked.push("effort", text(if takes_effort(found, veins.str_at(a, "model"), now) { now } else { "" }))
     }
     let picked = picked.finish()
-    if glamour.str_at(a, "for") == "new" {
+    if veins.str_at(a, "for") == "new" {
         if picked.len() == 0 { return crypt.set_meta("agent", agent)? }
         return update("agents", agent, picked)?
     }
@@ -40,8 +40,8 @@ priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } 
     let now = crypt.get("agents", agent)? ?? empty()
     let o = std.json.object()
     o.push("agent", text(agent))
-    o.push("model", glamour.at(now, "model"))
-    o.push("effort", glamour.at(now, "effort"))
+    o.push("model", veins.at(now, "model"))
+    o.push("effort", veins.at(now, "effort"))
     update_chat(chat, o.finish())?
 }
 
@@ -50,8 +50,8 @@ priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } 
 /// one-time `code`, `sign_out` and `cancel`. The record shows the task at once, so a press is felt
 /// before the work starts, and [[on_news]] takes it off again.
 priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let agent = glamour.str_at(a, "setup")
-    let task = glamour.str_at(a, "task")
+    let agent = veins.str_at(a, "setup")
+    let task = veins.str_at(a, "task")
     if task == "look" {
         crypt.set_meta("looking", "1")?
         fx.push(.Chore { agent: "", task, value: "" })
@@ -59,8 +59,8 @@ priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cl
     }
     let .Some(now) = crypt.get("agents", agent)? else { fail Refused { why: "there is no agent called `$agent` here" } }
     let name = agent_name(now)
-    let doing = glamour.str_at(now, "task")
-    let here = glamour.str_at(now, "status") != "missing"
+    let doing = veins.str_at(now, "task")
+    let here = veins.str_at(now, "status") != "missing"
     let value = ""
     match task {
         "account" | "usage" => {}
@@ -70,7 +70,7 @@ priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cl
             update("agents", agent, one("step", text("Stopping")))?
         }
         "code" => {
-            value = glamour.str_at(a, "code").trim()
+            value = veins.str_at(a, "code").trim()
             if doing != "sign_in" { fail Refused { why: "$name is not waiting for a code" } }
             if value.len() == 0 { fail Refused { why: "type the code first" } }
         }
@@ -82,7 +82,7 @@ priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cl
             if (task == "update" || task == "sign_out") && works_in_a_chat(agent)? {
                 fail Refused { why: "$name is working in a chat. Wait for it, or stop it first." }
             }
-            value = glamour.str_at(a, "method")
+            value = veins.str_at(a, "method")
             update("agents", agent, task_fields(task, if task == "install" || task == "update" { "Starting" } else { "" }, ""))?
         }
         _ => fail Refused { why: "there is no agent task called `$task`" },
@@ -93,12 +93,12 @@ priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cl
 /// Asks what is left of every agent's plan, for a screen that shows it. The harness asks a vendor at
 /// most every few minutes, so opening the screen often costs nothing.
 priv fn check_usage(mut fx: Vec<Effect>) needs { sql.Db } fails { sql.Error } {
-    for v in crypt.all("agents")? { if glamour.str_at(v, "status") == "ready" { fx.push(.Chore { agent: glamour.str_at(v, "id"), task: "usage", value: "" }) } }
+    for v in crypt.all("agents")? { if veins.str_at(v, "status") == "ready" { fx.push(.Chore { agent: veins.str_at(v, "id"), task: "usage", value: "" }) } }
 }
 
 priv fn agent_name(v: std.json.Value) -> str {
-    let name = glamour.str_at(v, "name")
-    if name.len() > 0 { name } else { glamour.str_at(v, "id") }
+    let name = veins.str_at(v, "name")
+    if name.len() > 0 { name } else { veins.str_at(v, "id") }
 }
 
 priv fn busy_words(task: str) -> str {
@@ -122,14 +122,14 @@ priv fn task_fields(task: str, step: str, trouble: str) -> std.json.Value {
 }
 
 priv fn works_in_a_chat(agent: str) -> bool needs { sql.Db } fails { sql.Error } {
-    for c in crypt.all("chats")? { if glamour.str_at(c, "status") == "running" && glamour.str_at(c, "agent") == agent { return true } }
+    for c in crypt.all("chats")? { if veins.str_at(c, "status") == "running" && veins.str_at(c, "agent") == agent { return true } }
     false
 }
 
 /// Refuses a prompt while its agent's program is being replaced or its login changed.
 priv fn check_free(agent: str) needs { sql.Db } fails { sql.Error, Refused } {
     let now = crypt.get("agents", agent)? ?? return
-    let doing = glamour.str_at(now, "task")
+    let doing = veins.str_at(now, "task")
     if doing.len() > 0 && doing != "models" { fail Refused { why: "${agent_name(now)} is ${busy_words(doing)}. Ask again when that is done." } }
 }
 
@@ -139,12 +139,12 @@ pub fn on_news(agent: str, fields: std.json.Value) needs { sql.Db, std.sys.Clock
     let next = fields.clone()
     if has(fields, "models") {
         // An agent that would not say this time keeps the models we knew, so there is always a choice.
-        if glamour.at(fields, "models").len() == 0 && glamour.at(now, "models").len() > 0 { next = crypt.merge(next, one("models", .Null)) }
+        if veins.at(fields, "models").len() == 0 && veins.at(now, "models").len() > 0 { next = crypt.merge(next, one("models", .Null)) }
         // Models also load on their own, beside another task, which this must not end.
-        if glamour.str_at(now, "task") == "models" { next = crypt.merge(next, one("task", text(""))) }
+        if veins.str_at(now, "task") == "models" { next = crypt.merge(next, one("task", text(""))) }
     }
     // It did not start before and does now, so why it did not is history.
-    if glamour.str_at(now, "status") == "missing" && glamour.str_at(fields, "status") == "ready" && !has(fields, "trouble") {
+    if veins.str_at(now, "status") == "missing" && veins.str_at(fields, "status") == "ready" && !has(fields, "trouble") {
         next = crypt.merge(next, one("trouble", text("")))
     }
     // `next` leaves a field alone by not having it: a null would take it off the record.
@@ -157,10 +157,10 @@ pub fn on_signed_out(agent: str) needs { sql.Db, std.sys.Clock } fails { sql.Err
 /// Takes off tasks that an earlier server never finished.
 priv fn recover_agents() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for v in crypt.all("agents")? {
-        let task = glamour.str_at(v, "task")
+        let task = veins.str_at(v, "task")
         if task.len() == 0 { continue }
         let why = if task == "models" { "" } else { "Vampi stopped while ${agent_name(v)} was ${busy_words(task)}. Try again." }
-        update("agents", glamour.str_at(v, "id"), task_fields("", "", why))?
+        update("agents", veins.str_at(v, "id"), task_fields("", "", why))?
     }
 }
 
@@ -178,7 +178,7 @@ priv fn with_always(options: std.json.Value) -> std.json.Value {
 
 /// Whether the person said that this agent may use Vampi's own tools without asking.
 priv fn is_trusted(agent: str) -> bool needs { sql.Db } fails { sql.Error } {
-    glamour.truthy(glamour.at(crypt.get("agents", agent)? ?? empty(), "trusted"))
+    veins.truthy(veins.at(crypt.get("agents", agent)? ?? empty(), "trusted"))
 }
 
 /// Turned on by answering a question with `ALWAYS`, and off by `{"trust":"antigravity","on":false}`.

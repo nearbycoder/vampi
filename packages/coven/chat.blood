@@ -49,7 +49,7 @@ priv fn asked_last(chat: str) -> Vec<Said> needs { sql.Db } fails { sql.Error } 
 }
 
 priv fn chat_field(chat: str, key: str) -> str needs { sql.Db } fails { sql.Error } {
-    glamour.str_at(crypt.get("chats", chat)? ?? empty(), key)
+    veins.str_at(crypt.get("chats", chat)? ?? empty(), key)
 }
 
 priv fn update(kind: str, id: str, fields: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -90,7 +90,7 @@ priv fn ask(who: Who, prompt: str, about: str, mut fx: Vec<Effect>) needs { sql.
     let words = prompt.trim()
     if words.len() == 0 { return }
     let here = seat(who)?
-    let chat = glamour.str_at(here, "chat")
+    let chat = veins.str_at(here, "chat")
     check_free(if chat.len() > 0 && crypt.get("chats", chat)? is .Some(_) { chat_field(chat, "agent")? } else { default_agent()? })?
     if chat.len() == 0 || crypt.get("chats", chat)? is .None {
         let o = std.json.object()
@@ -98,8 +98,8 @@ priv fn ask(who: Who, prompt: str, about: str, mut fx: Vec<Effect>) needs { sql.
         let agent = default_agent()?
         let settings = crypt.get("agents", agent)? ?? empty()
         o.push("agent", text(agent))
-        o.push("model", glamour.at(settings, "model"))
-        o.push("effort", glamour.at(settings, "effort"))
+        o.push("model", veins.at(settings, "model"))
+        o.push("effort", veins.at(settings, "effort"))
         o.push("status", text("idle"))
         chat = crypt.patch("chats", "", o.finish(), "vampi")?
         set_seat(who, "chat", text(chat))?
@@ -115,7 +115,7 @@ priv fn ask(who: Who, prompt: str, about: str, mut fx: Vec<Effect>) needs { sql.
 
 /// Takes back a prompt that still waits. One the agent already has stays.
 priv fn unqueue(id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let chat = glamour.str_at(crypt.get("messages", id)? ?? return, "chat")
+    let chat = veins.str_at(crypt.get("messages", id)? ?? return, "chat")
     let .Some(t) = turn_of(chat)? else { return }
     let before = t.queue.len()
     t.queue.retain { q => q.id != id }
@@ -132,8 +132,8 @@ priv fn start(chat: str, said: Vec<Said>, lead: str, mut fx: Vec<Effect>) needs 
     let who = Who { device: seat[0].clone(), client: seat[1].clone() }
     let words = "$lead${with_context(who, chat, [s.id.clone() for s in said])?}"
     let c = crypt.get("chats", chat)? ?? empty()
-    let agent = glamour.str_at(c, "agent")
-    let session = glamour.str_at(glamour.at(c, "sessions"), agent)
+    let agent = veins.str_at(c, "agent")
+    let session = veins.str_at(veins.at(c, "sessions"), agent)
     let prompt = if session.len() == 0 { with_recap(chat, words, said[0].id)? } else { words }
     let now = crypt.now_ms()
     let o = std.json.object()
@@ -148,7 +148,7 @@ priv fn start(chat: str, said: Vec<Said>, lead: str, mut fx: Vec<Effect>) needs 
     crypt.drop_meta("made:$chat")?
     crypt.set_meta(HITS, "")?
     keep_turn(chat, ChatTurn { since_ms: now })?
-    fx.push(.Start { chat: chat.clone(), agent, model: glamour.str_at(c, "model"), effort: glamour.str_at(c, "effort"), prompt, session, who })
+    fx.push(.Start { chat: chat.clone(), agent, model: veins.str_at(c, "model"), effort: veins.str_at(c, "effort"), prompt, session, who })
 }
 
 /// A chat can change agents. The new one has no session, so it gets the conversation before the
@@ -156,9 +156,9 @@ priv fn start(chat: str, said: Vec<Said>, lead: str, mut fx: Vec<Effect>) needs 
 priv fn with_recap(chat: str, words: str, from: str) -> str needs { sql.Db } fails { sql.Error } {
     let past = ""
     for m in crypt.under("messages", chat, HISTORY)? {
-        let role = glamour.str_at(m, "role")
-        if glamour.str_at(m, "id") == from { break }
-        if role == "user" || role == "agent" { past.push("$role: ${glamour.str_at(m, "text")}\n\n") }
+        let role = veins.str_at(m, "role")
+        if veins.str_at(m, "id") == from { break }
+        if role == "user" || role == "agent" { past.push("$role: ${veins.str_at(m, "text")}\n\n") }
     }
     if past.len() == 0 { return words.clone() }
     let from = if past.len() > RECAP_BYTES { past.floor_char_boundary(past.len() - RECAP_BYTES) } else { 0 }
@@ -168,16 +168,16 @@ priv fn with_recap(chat: str, words: str, from: str) -> str needs { sql.Db } fai
 /// Sends the last prompt again: as it was, or with new `words`. What followed it leaves the chat;
 /// changes the agent made stay, and undo takes those back.
 priv fn again(who: Who, words: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let chat = glamour.str_at(seat(who)?, "chat")
+    let chat = veins.str_at(seat(who)?, "chat")
     let said = asked_last(chat)?
     if said.len() == 0 || crypt.get("chats", chat)? is .None { fail Refused { why: "there is no earlier prompt to send again" } }
     if chat_field(chat, "status")? == "running" { fail Refused { why: "wait for the agent to finish, or stop it first" } }
     let last = said.len() - 1
     let reached = false
     for m in crypt.under("messages", chat, 100_000)? {
-        let id = glamour.str_at(m, "id")
+        let id = veins.str_at(m, "id")
         if std.bytes.cmp(id, said[last].id) is .Greater {
-            if glamour.str_at(m, "role") != "note" { reached = true }
+            if veins.str_at(m, "role") != "note" { reached = true }
             crypt.delete("messages", id, "you")?
         }
     }
@@ -198,7 +198,7 @@ priv fn again(who: Who, words: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys
 
 /// Asks the agent of this screen's chat to stop.
 priv fn stop(who: Who, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let chat = glamour.str_at(seat(who)?, "chat")
+    let chat = veins.str_at(seat(who)?, "chat")
     end_calls(chat, "The person stopped this.", mut fx)?
     if turn_of(chat)? is .Some(t) {
         t.stopped = true
@@ -215,10 +215,10 @@ priv fn chat_named(chat: str) -> std.json.Value needs { sql.Db } fails { sql.Err
 
 /// Turns `pinned` or `archived` on or off.
 priv fn flip_chat(who: Who, chat: str, field: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    let on = !glamour.truthy(glamour.at(chat_named(chat)?, field))
+    let on = !veins.truthy(veins.at(chat_named(chat)?, field))
     update_chat(chat, one(field, if on { flag(true) } else { .Null }))?
     // A chat put away is no longer the one on screen.
-    if field == "archived" && on && glamour.str_at(seat(who)?, "chat") == chat { set_seat(who, "chat", text(""))? }
+    if field == "archived" && on && veins.str_at(seat(who)?, "chat") == chat { set_seat(who, "chat", text(""))? }
 }
 
 priv fn rename_chat(chat: str, title: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
@@ -230,7 +230,7 @@ priv fn delete_chat(chat: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cloc
     end_calls(chat, "The person deleted this chat.", mut fx)?
     fx.push(.Stop { chat: chat.clone() })
     for kind in ["messages", "asks"] {
-        for m in crypt.under(kind, chat, 100_000)? { crypt.delete(kind, glamour.str_at(m, "id"), "you")? }
+        for m in crypt.under(kind, chat, 100_000)? { crypt.delete(kind, veins.str_at(m, "id"), "you")? }
     }
     crypt.drop_meta("turn:$chat")?
     crypt.drop_meta("said:$chat")?
@@ -242,7 +242,7 @@ priv fn delete_chat(chat: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cloc
 priv fn with_tail(chat: str, move rows: Vec<std.json.Value>) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     if turn_of(chat)? is .Some(t) && t.tail.len() > 0 {
         for m in mut rows {
-            if glamour.str_at(m, "id") == t.open { m = crypt.set_field(m, "text", text("${glamour.str_at(m, "text")}${t.tail}")) }
+            if veins.str_at(m, "id") == t.open { m = crypt.set_field(m, "text", text("${veins.str_at(m, "text")}${t.tail}")) }
         }
     }
     with_runs(mut rows)
@@ -260,7 +260,7 @@ priv fn doing(t: ChatTurn) -> str {
 
 /// The vendor's session id, so the next prompt continues the same conversation.
 pub fn on_session(chat: str, agent: str, session: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let all = glamour.at(crypt.get("chats", chat)? ?? empty(), "sessions")
+    let all = veins.at(crypt.get("chats", chat)? ?? empty(), "sessions")
     update_chat(chat, one("sessions", crypt.set_field(all, agent, text(session))))?
     if turn_of(chat)? is .Some(t) {
         if t.open.len() == 0 && t.tools.len() == 0 { t.since_ms = crypt.now_ms() }
@@ -279,7 +279,7 @@ pub fn on_second(running: Vec<str>) -> bool needs { sql.Db, std.sys.Clock } fail
     for chat in running {
         let c = crypt.get("chats", chat)? ?? continue
         let words = elapsed_words(crypt.now_ms() - int_at(c, "started_ms"))
-        if glamour.str_at(c, "status") == "running" && glamour.str_at(c, "elapsed") != words {
+        if veins.str_at(c, "status") == "running" && veins.str_at(c, "elapsed") != words {
             update("chats", chat, one("elapsed", text(words)))?
             any = true
         }
@@ -314,7 +314,7 @@ priv fn write_on(chat: str, role: str, delta: str) needs { sql.Db, std.sys.Clock
 /// Moves the waiting text into its record.
 priv fn fold(mut t: ChatTurn) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if t.tail.len() == 0 { return }
-    let so_far = glamour.str_at(crypt.get("messages", t.open)? ?? empty(), "text")
+    let so_far = veins.str_at(crypt.get("messages", t.open)? ?? empty(), "text")
     update("messages", t.open, one("text", text("$so_far${t.tail}")))?
     t.tail = ""
 }
@@ -359,7 +359,7 @@ pub fn on_tool(chat: str, tool: str, name: str, status: str, input: str, output:
     let turned = state != u.status
     if !turned && input.len() == 0 && output.len() == 0 { return }
     let from = bond_of_tool(u.name)
-    let service = if from.len() > 0 { glamour.str_at(crypt.get("bonds", from)? ?? empty(), "title") } else { "" }
+    let service = if from.len() > 0 { veins.str_at(crypt.get("bonds", from)? ?? empty(), "title") } else { "" }
     let words = tool_text(u.name, state, service)
     let o = if fresh { message(chat, "tool", words, state) } else { std.json.object() }
     if fresh {
@@ -391,7 +391,7 @@ pub fn on_tool(chat: str, tool: str, name: str, status: str, input: str, output:
 /// each of those, so the person can answer for all of them, once. It covers nothing else.
 pub fn on_ask(chat: str, ask: str, title: str, options: std.json.Value, own: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let .Some(c) = crypt.get("chats", chat)? else { return }
-    if own.len() > 0 && is_trusted(glamour.str_at(c, "agent"))? {
+    if own.len() > 0 && is_trusted(veins.str_at(c, "agent"))? {
         fx.push(.Answer { ask: ask.clone(), option: own.clone() })
         return
     }
@@ -417,7 +417,7 @@ priv fn own_question(chat: str, title: str) -> str needs { sql.Db } fails { sql.
     for i in 0..t.tools.len() {
         let u = t.tools[t.tools.len() - 1 - i]
         if u.status != "running" || !title.contains(u.name) { continue }
-        return ask_words(u.name, glamour.str_at(crypt.get("messages", u.at)? ?? empty(), "detail"))
+        return ask_words(u.name, veins.str_at(crypt.get("messages", u.at)? ?? empty(), "detail"))
     }
     title.clone()
 }
@@ -438,14 +438,14 @@ priv fn end_ask(chat: str, id: str) needs { sql.Db, std.sys.Clock } fails { sql.
 priv fn answer(id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     // Another device, or a second tap, got here first.
     let .Some(a) = crypt.get("asks", id)? else { return }
-    end_ask(glamour.str_at(a, "chat"), id)?
-    let ask = glamour.str_at(a, "ask")
+    end_ask(veins.str_at(a, "chat"), id)?
+    let ask = veins.str_at(a, "ask")
     if ask.starts_with(CALL_ASK) { return answer_call(ask[CALL_ASK.len()..ask.len()].clone(), option, mut fx)? }
     if ask.starts_with(SUGGEST_ASK) { return settle_suggestion(ask, option, mut fx)? }
     if ask.starts_with(OWN_ASK) { return settle(ask, option)? }
-    let own = glamour.str_at(a, "own")
+    let own = veins.str_at(a, "own")
     let always = option == ALWAYS && own.len() > 0
-    if always { trust(chat_field(glamour.str_at(a, "chat"), "agent")?, true)? }
+    if always { trust(chat_field(veins.str_at(a, "chat"), "agent")?, true)? }
     fx.push(.Answer { ask, option: if always { own } else { option.clone() } })
 }
 
@@ -461,7 +461,7 @@ pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { sql.Db, std.
     if trouble.len() == 0 && t.stopped { let _ = say(chat, "note", "Stopped.", "done")? }
     let next: Vec<Said> = []
     for s in t.queue { next.push(send_queued(chat, s)?) }
-    let agent = glamour.str_at(c, "agent")
+    let agent = veins.str_at(c, "agent")
     if trouble.len() > 0 {
         let (reason, words) = failure(agent_name(crypt.get("agents", agent)? ?? one("id", text(agent))), trouble)
         let o = message(chat, "note", words, "failed")
@@ -470,9 +470,9 @@ pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { sql.Db, std.
         // What this turn was given may never have reached the agent.
         update_chat(chat, one("given", .Null))?
         // A session the vendor lost would fail for ever.
-        if reason == "session" { update_chat(chat, one("sessions", crypt.merge(glamour.at(c, "sessions"), one(agent, .Null))))? }
+        if reason == "session" { update_chat(chat, one("sessions", crypt.merge(veins.at(c, "sessions"), one(agent, .Null))))? }
     }
-    on_unattended_end(glamour.str_at(c, "who"), trouble)?
+    on_unattended_end(veins.str_at(c, "who"), trouble)?
     rest(chat)?
     if next.len() == 0 { return }
     if trouble.len() == 0 { return start(chat, next, "", mut fx)? }
@@ -513,7 +513,7 @@ priv fn send_queued(chat: str, s: Said) -> Said needs { sql.Db, std.sys.Clock } 
 priv fn close_asks(chat: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for a in crypt.under("asks", chat, 60)? {
         // Vampi's own questions outlive the run that raised them.
-        if !glamour.str_at(a, "ask").starts_with(OWN_ASK) { drop_ask(glamour.str_at(a, "id"))? }
+        if !veins.str_at(a, "ask").starts_with(OWN_ASK) { drop_ask(veins.str_at(a, "id"))? }
     }
 }
 
@@ -521,19 +521,19 @@ priv fn close_asks(chat: str) needs { sql.Db, std.sys.Clock } fails { sql.Error 
 /// what it left unfinished gets no time.
 priv fn recover() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for c in crypt.all("chats")? {
-        if glamour.str_at(c, "status") != "running" { continue }
-        let chat = glamour.str_at(c, "id")
+        if veins.str_at(c, "status") != "running" { continue }
+        let chat = veins.str_at(c, "id")
         let t = turn_of(chat)? ?? ChatTurn {}
         close_text(mut t, false)?
         // The turn may be one event behind its messages, so those are looked at themselves.
         let said = asked_last(chat)?
         for m in crypt.under("messages", chat, HISTORY)? {
-            let id = glamour.str_at(m, "id")
-            let status = glamour.str_at(m, "status")
+            let id = veins.str_at(m, "id")
+            let status = veins.str_at(m, "status")
             if status == "streaming" { update("messages", id, one("status", text("done")))? }
             if status == "running" { cut_tool(id, "")? }
             if status == "queued" {
-                let s = Said { id, words: glamour.str_at(m, "text"), who: glamour.str_at(c, "who") }
+                let s = Said { id, words: veins.str_at(m, "text"), who: veins.str_at(c, "who") }
                 for q in t.queue { if q.id == s.id { s = q.clone() } }
                 said.push(send_queued(chat, s)?)
             }

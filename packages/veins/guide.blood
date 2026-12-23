@@ -3,7 +3,7 @@ namespace veins
 /// Feeds and crons, as agents and people read them. This is the only copy: the server hands it to
 /// agents over MCP.
 pub const GUIDE: str = r##"
-A feed keeps records up to date from somewhere outside Vampi. Views show records, so a view over a
+A feed keeps records up to date from somewhere outside Vampi. Pages show records, so a page over a
 feed's records stays current by itself. Save a feed as record feeds/<id>:
 
 {"title":"My pull requests","source":{"github":"my_prs"},"into":"prs","every":"60s","key":"{item.id}",
@@ -64,60 +64,32 @@ CRONS run actions at set times. Save one as record crons/<id>:
 {"title":"Morning summary","when":"0 8 * * 1-5","do":[{"ask":"Summarise my open pull requests"}]}
   when   "every 5m", "every day", or minute hour day month weekday in the person's own time zone:
          "0 8 * * 1-5" weekdays at 08:00, "30 9 1 * *" the 1st at 09:30, "0 */2 * * *" every 2 hours
-  do     up to 10 of add, put, del, toggle, ask, refresh and call from the view guide; nobody is at a screen, so no
-         {form.*} or {state.*}. The person approves a cron that has an `ask` or a `call` before it first runs.
-         A `call` works here only for a tool the person set to Always allow
+  do     up to 10 of {"put":"<kind>","id":"<id>","fields":{}}, {"add":"<kind>","fields":{}}, {"del":"<kind>","id":"<id>"},
+         {"ask":"words"}, {"refresh":"<feed id>"} and {"call":"<service>/<tool>","args":{}}. The person approves a cron
+         that has an `ask` or a `call` before it first runs. A `call` works here only for a tool they set to Always allow
   paused true stops it until it is false again
 Each cron and feed keeps its own chat for its asks. One that came due while Vampi was off runs once at start.
 Use a feed, not a cron, to keep data fresh.
 
-STATUS. In views, feeds and crons also have "status" ("needs permission", "refused", "on", "paused", "trouble"), "why"
-(what is wrong), "note" (what the source left out, such as items hidden by an organisation), "words" ("Every 5 minutes"),
-"about" (what it does, in words), "last_run" and "next_run" ("Wed 23 Dec, 08:00"). Show "note" and "why" wherever you show
-a feed's records, so nobody takes a partial list for all of it. People run, pause, move and allow them in Settings.
+STATUS. Feeds and crons are records of the kinds "feeds" and "crons" that a page can read. They also have `status` ("needs permission",
+"refused", "on", "paused", "trouble"), `why` (what is wrong), `note` (what the source left out, such as items hidden by an organisation),
+`words` ("Every 5 minutes"), `about` (what it does, in words), `last_run` and `next_run`. Show `note` and `why` wherever you show a feed's
+records, so nobody takes a partial list for all of it. People run, pause, move and allow them in Settings.
 
 WHOLE EXAMPLE: "show my Linear issues on a board and let me close one from there"
 1. Call linear__list_issues with {"assignee":"me"}. It answers {"issues":[{"id":"ENG-7","title":..,"state":{"name":"Todo"},"url":..}]}
 2. feeds/linear-issues
 {"title":"Linear issues","source":{"bond":"linear","tool":"list_issues","args":{"assignee":"me"},"items":"issues"},"into":"issues","every":"5m",
  "key":"{item.id}","fields":{"issue":"{item.id}","title":"{item.title}","state":"{item.state.name}","url":"{item.url}"}}
-3. views/issues: records are drawn from kind "issues", never from the service. The button uses the service's tool that changes one
-{"title":"Linear issues","icon":"board","root":{"type":"scroll","dir":"x","w":"fill","h":"fill","gap":12,"pad":16,"let":{"f":{"first":"feeds","where":{"id":"linear-issues"}}},"children":[
- {"type":"text","if":"{f.why}","text":"{f.why}","size":"sm","color":"warn"},
- {"type":"row","gap":12,"align":"start","children":[
-  {"type":"each","from":["Todo","In Progress","Done"],"as":"s","child":{"type":"col","w":280,"gap":8,"children":[
-   {"type":"text","text":"{s}","weight":"medium"},
-   {"type":"each","from":"issues","as":"i","where":{"feed":"linear-issues","state":"{s}"},"child":{"type":"card","gap":8,"children":[
-     {"type":"link","text":"{i.title}","url":"{i.url}"},
-     {"type":"button","if":{"ne":["{s}","Done"]},"kind":"quiet","text":"Close",
-      "do":[{"call":"linear/update_issue","args":{"id":"{i.issue}","state":"Done"},"then":[{"refresh":"linear-issues"}]}]}]},
-    "empty":{"type":"text","text":"Nothing here","size":"sm","color":"muted"}}]}}]}]}}
+3. pages/issues: records are read from kind "issues", never from the service. The button uses the service's tool that changes one
+  const issues = useRecords('issues', { where: { feed: 'linear-issues' } }), feed = useRecord('feeds', 'linear-issues')
+  <Button onPress={() => app.do({ call: 'linear/update_issue', args: { id: i.issue, state: 'Done' }, then: [{ refresh: 'linear-issues' }] })}>Close</Button>
 
-WHOLE EXAMPLE: "a live dashboard of my open pull requests"
+EXAMPLE: "a live list of my open pull requests"
 1. feeds/my-prs
 {"title":"My pull requests","source":{"github":"my_prs"},"into":"prs","every":"60s","key":"{item.id}",
  "fields":{"title":"{item.title}","repo":"{item.repo}","number":"{item.number}","url":"{item.url}",
   "draft":"{item.draft}","review":"{item.review}","checks":"{item.checks}","added":"{item.additions}",
   "removed":"{item.deletions}","updated_at":"{item.updated_at}","ago":"{item.ago}"}}
-2. views/prs
-{"title":"My pull requests","icon":"⇄","root":{"type":"scroll","gap":12,"pad":16,
- "let":{"n":{"count":"prs","where":{"feed":"my-prs"}},"red":{"count":"prs","where":{"feed":"my-prs","checks":"failing"}}},
- "children":[
-  {"type":"row","justify":"between","align":"center","children":[
-   {"type":"text","text":"{n} open","size":"title","weight":"bold"},
-   {"type":"badge","if":{"ne":["{red}","0"]},"text":"{red} failing","tone":"bad"}]},
-  {"type":"input","bind":"q","placeholder":"Filter by title"},
-  {"type":"each","from":"prs","as":"p","where":{"feed":"my-prs","title":{"has":"{state.q}"}},"sort":"-updated_at",
-   "child":{"type":"card","gap":6,"children":[
-    {"type":"link","text":"{p.title}","url":"{p.url}"},
-    {"type":"text","text":"{p.repo} #{p.number} · +{p.added} -{p.removed} · {p.ago}","size":"sm","color":"muted"},
-    {"type":"row","gap":6,"children":[
-     {"type":"badge","if":"{p.draft}","text":"draft"},
-     {"type":"badge","if":{"eq":["{p.checks}","passing"]},"text":"checks passing","tone":"good"},
-     {"type":"badge","if":{"eq":["{p.checks}","failing"]},"text":"checks failing","tone":"bad"},
-     {"type":"badge","if":{"eq":["{p.checks}","running"]},"text":"checks running","tone":"warn"},
-     {"type":"badge","if":{"eq":["{p.review}","approved"]},"text":"approved","tone":"good"},
-     {"type":"badge","if":{"eq":["{p.review}","changes requested"]},"text":"changes requested","tone":"bad"},
-     {"type":"badge","if":{"eq":["{p.review}","needed"]},"text":"needs review","tone":"warn"}]}]},
-   "empty":{"type":"text","text":"Nothing open.","color":"muted"}}]}}
+2. pages/prs, which reads useRecords('prs', { where: { feed: 'my-prs' }, sort: '-updated_at' })
 "##
