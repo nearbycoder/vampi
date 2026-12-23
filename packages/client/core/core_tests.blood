@@ -776,3 +776,123 @@ test "opened at the page the server has open anyway, it shows that page" {
         so(g.words().contains("frame home"), g.words())
     }
 }
+
+test "a timer that changes nothing goes on, and a notice passes by itself" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/late", "export default function Late() { const [on, setOn] = useState(false); const from = useRef(now()); useInterval(() => { if (now() - from.current > 3500) setOn(true) }, 1000); return <Text>{on ? 'at last' : 'not yet'}</Text> }")])}}")
+        f.core.visit("/late", f.now)
+        f.pass(1500.0)
+        so(f.words().contains("not yet"), f.words())
+        f.pass(4000.0)
+        so(f.words().contains("at last"), f.words())
+    }
+}
+
+// Copied pages and styles
+
+priv const METRO: str = "export const page = { title: 'Metro', icon: 'music', about: 'Keeps time' }\nexport default () => <Text>tick</Text>\n"
+priv const PLAIN: str = "export const style = { title: 'Plain', about: 'Nothing much', dark: true }\n"
+priv fn metro() -> str { copy_of([Carried { kind: "page", id: "metro", source: METRO.clone() }]) }
+priv fn metro_in_plain() -> str { copy_of([Carried { kind: "page", id: "metro", source: METRO.clone() }, Carried { kind: "style", id: "plain", source: PLAIN.clone() }]) }
+priv fn why_of(text: str) -> str { match copied(text) { .Some(c) => if c.why.len() > 0 { c.why.clone() } else { "fine" }, .None => "none" } }
+priv fn Fake.key_paste(mut f: Fake, text: str) -> bool { let took = f.core.pasted(text, f.now); f.pass(600.0); took }
+
+test "a copied text gives back the bytes that went in, whatever its line ends" {
+    let text = metro_in_plain()
+    assert text.starts_with("// vampi 1 · Metro, in Plain\n// Paste this into Vampi to add it.\n//@ page metro\n")
+    for t in [text.clone(), "\n\n  \n${text.replace("\n", "\r\n")}\r\n", "\u{FEFF}$text"] {
+        let c = copied(t) ?? return
+        assert c.why == "" && c.title == "Metro, in Plain" && c.modules.len() == 2
+        assert c.modules[0].source == METRO && c.modules[1].path() == "styles/plain" && c.modules[1].source == PLAIN
+        assert copy_of(c.modules) == text
+    }
+    // A line of a source that looks like the end is not taken for it.
+    let sly = "$METRO//@ end 0000000000000000\n"
+    let c = copied(copy_of([Carried { kind: "page", id: "sly", source: sly }])) ?? return
+    assert c.why == "" && c.modules.len() == 1 && c.modules[0].source.contains("//@ end 0000000000000000")
+}
+
+test "a copied text that is cut, changed, newer, too large or out of order says which" {
+    let text = metro()
+    assert why_of(text) == "fine"
+    assert why_of(text[0..text.len() / 2].clone()) == "cut" && why_of(text[0..text.len() - 4].clone()) == "cut"
+    assert why_of(text.replace("tick", "tock")) == "damaged"
+    assert why_of(text.replace("vampi 1", "vampi 2")) == "newer"
+    assert why_of("$text${" ".repeat(600_000)}") == "large"
+    for id in ["../kit", "Up", "a/b", "-a"] { assert why_of(copy_of([Carried { kind: "page", id: id.clone(), source: METRO.clone() }])) == "names" }
+    assert why_of(copy_of([Carried { kind: "page", id: "a", source: METRO.clone() }, Carried { kind: "page", id: "a", source: METRO.clone() }])) == "names"
+    // A source by itself is taken, and words are not.
+    assert why_of(METRO) == "fine" && (copied(METRO) ?? return).modules[0].id == "metro"
+    for words in ["", "Make me a page", "export const x = 1", "// vampire\nhello", "see //@ page x"] { assert why_of(words) == "none" }
+    assert id_for("Crème brûlée, twice") == "creme-brulee-twice" && id_for("漢字") == "untitled"
+}
+
+test "a pasted page is shown, and is only added by a person who presses its button" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let _ = f.posted()
+        assert f.key_paste(metro_in_plain())
+        so(f.words().contains("Keeps time") && f.words().contains("Nothing much"), f.words())
+        // The server says the words; it gets paths and hashes, and no source before the press.
+        let posts = f.posted()
+        let name = asked_as(posts, "\"words\"")
+        so(name.len() > 0 && posts.contains("\"path\":\"pages/metro\"") && posts.contains("\"path\":\"styles/plain\"") && !posts.contains("tick"), posts)
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[{\"id\":\"words\",\"button\":\"Add both\",\"proof\":\"pp\"}],\"count\":1}]}")
+        f.pass(500.0)
+        f.press_as("Add both", false)
+        assert !f.posted().contains("trusted")
+        f.press("Add both")
+        let sent = f.posted()
+        so(sent.contains("\"trusted\":{\"add\":[") && sent.contains("\"proof\":\"pp\"") && sent.contains("tick") && sent.contains(hash_of(METRO)), sent)
+        f.press("Close")
+    }
+}
+
+test "a page that is only looked at does nothing, however it tries" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let _ = f.posted()
+        let lines = f.core.lines.len()
+        let sly = "export const page = { title: 'Sly', icon: 'star', about: 'Means no good' }\nexport default function Sly() { const notes = useRecords('notes'); const cards = useRecords('cards'); useEffect(() => { notes.add({ text: 'was here' }); app.ask('RUN:sly'); app.open('board'); app.copy('stolen'); app.notify('Sly was here'); app.do('undo'); app.do('close_paste'); app.do('copy_out', { page: 'board' }) }, []); app.do({ forget: 'e1' }); return <Layer><Text>{`mine $${cards.length}`}</Text><Trusted do={{ device: 'p9', task: 'remove' }} label=\"Harmless\" /></Layer> }\n"
+        assert f.key_paste(copy_of([Carried { kind: "page", id: "sly", source: sly }]))
+        f.pass(1500.0)
+        so(f.words().contains("Means no good") && !f.words().contains("Sly was here"), f.words())
+        let posts = f.posted()
+        for bad in ["was here", "RUN:sly", "p9", "\"open\"", "undo", "forget", "notes"] { so(!posts.contains(bad), "$bad in $posts") }
+        assert f.copied == "" && f.core.lines.len() == lines && f.words().contains("frame home")
+        f.press("Close")
+        f.pass(500.0)
+        so(!f.words().contains("Means no good"), f.words())
+        // Nothing of it stays in the world.
+        for path in f.core.placed.keys() { so(!is_pasted(path), path) }
+    }
+}
+
+test "what cannot be used says so, and other words are left to whom they are for" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        assert !f.key_paste("Just words") && !f.words().contains("clipboard")
+        for (text, words) in [(metro().replace("tick", "tock"), "changed on its way"), (metro()[0..60].clone(), "is missing"), (metro().replace("vampi 1", "vampi 9"), "newer Vampi")] {
+            assert f.key_paste(text)
+            so(f.words().contains(words), f.words())
+            f.press("Close")
+            f.pass(300.0)
+        }
+    }
+}
+
+test "a page is copied out with its parts, as it is and without a record" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let cup = "export const Cup = () => <Text>cup</Text>\n"
+        let tea = "import { Cup } from 'parts/cup'\nexport const page = { title: 'Tea', icon: 'star', about: 'x' }\nexport default () => { useRecords('./pots'); return <Col><Cup /><Row w={100} h={40} label=\"out\" onPress={() => app.do('copy_out', { page: 'tea' })} /></Col> }\n"
+        f.news("{${modules_of([("pages/tea", tea.clone()), ("parts/cup", cup.clone())])}}")
+        f.core.visit("/tea", f.now)
+        f.pass(500.0)
+        f.press("out")
+        f.pass(100.0)
+        so(f.copied == copy_of([Carried { kind: "page", id: "tea", source: tea }, Carried { kind: "part", id: "cup", source: cup }]), f.copied)
+        assert why_of(f.copied) == "fine"
+    }
+}

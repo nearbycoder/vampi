@@ -1,13 +1,14 @@
 // The real server in a folder of its own, with agents that only pretend. Nothing of the person who runs it is seen or touched:
 // PATH holds the pretend agents alone, and HOME is the folder.
 //
-//   const s = await serve({ library: 50000 }); … s.url, s.code; await s.pair(); await s.stop(); await s.start(); s.end()
+//   const s = await serve({ pages: 1000 }); … s.url, s.code, s.pages; await s.stop(); await s.start(); s.end()
 import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fillNotes, fillPages } from './fill.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), sleep = ms => new Promise(d => setTimeout(d, ms))
 const free = () => new Promise(done => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)) }) })
@@ -57,11 +58,11 @@ process.stdin.on('data', d => { rest += d; for (let k; (k = rest.indexOf('\\n'))
 process.stdin.on('end', () => process.exit(0))
 `
 
-export async function serve({ library = 0, web = join(ROOT, 'dist/web'), bin = join(ROOT, 'dist/bin/vampi') } = {}) {
+export async function serve({ pages = 0, records = 0, web = join(ROOT, 'dist/web'), bin = join(ROOT, 'dist/bin/vampi') } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vampi-lab-')), data = join(dir, 'data'), pack = join(dir, 'vampi.pack'), port = await free(), url = `http://127.0.0.1:${port}`
   mkdirSync(join(dir, 'bin'))
   for (const [name, code] of [['claude', CLAUDE], ['opencode', OPENCODE]]) { writeFileSync(join(dir, 'bin', name), code); chmodSync(join(dir, 'bin', name), 0o755) }
-  execFileSync(process.execPath, [join(ROOT, 'scripts/pack.mjs'), ...(library ? ['--copies', String(library)] : []), '--out', pack], { stdio: ['ignore', 'ignore', 'inherit'] })
+  execFileSync(process.execPath, [join(ROOT, 'scripts/pack.mjs'), '--out', pack], { stdio: ['ignore', 'ignore', 'inherit'] })
   const s = { url, port, dir, data, child: null, code: '', said: '', token: '',
     async start(...more) {
       const from = s.said.length
@@ -75,6 +76,8 @@ export async function serve({ library = 0, web = join(ROOT, 'dist/web'), bin = j
     async end() { await s.stop(); rmSync(dir, { recursive: true, force: true }) },
     post: (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...s.token && { Authorization: `Bearer ${s.token}` } }, body: JSON.stringify(body) }),
   }
+  // With pages in it from the start: they are put where a server that has been there once keeps them.
+  if (pages || records) { await s.start(); await s.stop(); s.pages = fillPages(data, pages); fillNotes(data, records) }
   return s.start('--pair')
 }
 if (import.meta.filename === process.argv[1]) { const s = await serve(); console.log(`${s.url}/#pair=${s.code}`); process.on('SIGINT', async () => { await s.end(); process.exit(0) }) }

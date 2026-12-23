@@ -43,7 +43,7 @@ export default function SettingsLook() {
       <TypeRows look={look} />
       <ShapeRows look={look} />
       {changed && <LookKeep look={look} />}
-      <SettingGroup plain title="Ask for a style" about="An agent can write any look, down to how each button is drawn."><SettingAsk placeholder="Warm paper, ink blue, narrow type …" ask={w => `Make a new style and use it: ${w}`} button="Make it" /></SettingGroup>
+      <SettingGroup plain title="Ask for a style" about="An agent can write any look, down to how each button is drawn."><SettingAsk placeholder={screen.narrow ? 'Warm paper, ink blue …' : 'Warm paper, ink blue, narrow type …'} ask={w => `Make a new style and use it: ${w}`} button="Make it" /></SettingGroup>
     </SettingsColumn>
   )
 }

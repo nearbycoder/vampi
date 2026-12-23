@@ -1,5 +1,7 @@
 # The library of mini apps
 
+They are on the website and not in the app: people look at them there, copy one and paste it into Vampi (docs/COPY.md).
+
 `library/<topic>/<id>.jsx`: one file each, ids unique across all topics. They show what Vampi can be, so every one must be
 something a person would keep, and no two may look or work alike.
 

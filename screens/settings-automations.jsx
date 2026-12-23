@@ -258,7 +258,7 @@ export function AutomationProgram({ automation: a }) {
   const rows = useRecords('automations'), [open, setOpen] = useState(''), flip = k => setOpen(open === k ? '' : k)
   return (
     <SettingGroup>
-      {a.code && <SettingRow icon="code" title="The program" about={`Written by ${a.who}. Ask an agent to change it.`} open={open === 'code'} onPress={() => flip('code')}><Code text={a.code} lang="js" bg="bg" radius="control" lines={24} /><SettingAsk placeholder="What should it do differently?" ask={w => `Change the automation "${a.title}": ${w}`} /></SettingRow>}
+      {a.code && <SettingRow icon="code" title="The program" about={`Written by ${a.who}. Ask an agent to change it.`} open={open === 'code'} onPress={() => flip('code')}><Code text={a.code} lang="js" bg="bg" radius="control" lines={24} /><SettingAsk placeholder={screen.narrow ? 'What should change?' : 'What should it do differently?'} ask={w => `Change the automation "${a.title}": ${w}`} /></SettingRow>}
       <SettingRow icon="trash" title="Delete it" about="It does not run again. What it wrote stays, and you can undo this." open={open === 'gone'} onPress={() => flip('gone')}>
         <SettingActs><Button kind="danger" onPress={() => rows.remove(a.id)}>{`Delete ${a.title}`}</Button><Button kind="quiet" onPress={() => setOpen('')}>Keep it</Button></SettingActs>
       </SettingRow>

@@ -15,7 +15,7 @@ compatibility: no old records, routes or views are read. `docs/PAGES.md` is the 
 2. **`packages/stage/stage.js` is the only place that knows how pages become nodes.** It is plain JavaScript inside psychoscript, on every
    client and on the server (to check pages). The lab runs the same file on Node. Hot parts may move to Blood when a measurement says so.
 3. **Everything on screen is a module**: `kit/*` (parts), `styles/*`, `screens/*` (shell, home, chat, settings, search, page bar, pairing),
-   `pages/<id>` (the person's), `parts/*` (shared), `apps/<id>` (the library). Those that ship follow new versions until a person or an agent changes them. All can
+   `pages/<id>` (the person's), `parts/*` (shared), `apps/<id>` (the mini apps, only on the website). Those that ship follow new versions until a person or an agent changes them. All can
    be changed by asking, and every change can be undone.
 4. **A broken change never reaches the screen.** The server parses and runs a module at two sizes before it is saved, and answers the agent
    with the line and the reason. If a page still fails on a device, the last version that worked stays up, with the reason and Undo.
@@ -44,7 +44,7 @@ shows what each property means; where it and the guide differ, the guide wins. A
 ## Speed
 
 Budgets, on a mid-range laptop in Chrome and on a phone: a press shows within one frame (16 ms) all in; redrawing a page of 100 nodes under 4 ms in Wasm and 2 ms native; opening a page
-under 50 ms when its code is there; a list of 50,000 rows scrolls at full rate; 50,000 library entries cost a prompt nothing and a search under 50 ms.
+under 50 ms when its code is there; a list of 50,000 rows scrolls at full rate; a search among 200,000 records under 50 ms.
 
 ## Working rules
 

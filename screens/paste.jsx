@@ -10,7 +10,7 @@ const both = {
 }
 export const samples = {
   pasted: [both], session: [{ id: 'this', env_name: 'Studio', link: 'online' }], settings: [{ id: 'look', style: 'night' }],
-  pages: [{ id: 'home', path: 'screens/home', title: 'Home', icon: 'home', ships: true }, { id: 'board', path: 'pages/board', title: 'Launch board', icon: 'board', order: 1 }],
+  pages: [{ id: 'home', path: 'screens/home', title: 'Home', icon: 'home', ships: true }, { id: 'board', path: 'pages/board', title: 'Launch board', icon: 'board', hash: 'b0', order: 1 }],
   styles: [{ id: 'night', title: 'Night', about: 'Near black, warm greys and one deep red', dark: true }, { id: 'day', title: 'Day', about: 'Warm white, ink and one deep red' }],
 }
 export const SITE = 'https://nearbycoder.github.io/vampi/gallery/'
@@ -103,7 +103,9 @@ export function PasteSheet({ row, onClose }) {
   const [chosen, setWhat] = useState('both'), what = two ? chosen : row.page ? 'page' : 'style'
   const [over, setOver] = useState(false)
   const [full, setFull] = useState(true)
-  const one = what === 'style' ? undefined : row.page, look = what === 'page' ? undefined : row.style
+  // `same`: these very bytes are here under this name.
+  const seen = (x, rows) => x && { ...x, same: !!x.hash && rows.get(x.id)?.hash === x.hash }
+  const one = what === 'style' ? undefined : seen(row.page, pages), look = what === 'page' ? undefined : seen(row.style, styles)
   // What has the name already, and may be replaced. A screen of Vampi keeps its name, and what comes gets another.
   const taken = [one && !one.same && pages.get(one.id), look && !look.same && styles.get(look.id)].filter(x => x && !x.ships)
   const known = [one, look].filter(Boolean).every(x => x.same), away = !!here && here.link !== 'online', name = here?.env_name ?? 'your environment'
@@ -164,7 +166,7 @@ const as = more => ({ records: { pasted: [{ ...both, ...more }] } })
 export const states = {
   page: as({ title: 'Metronome', style: undefined }), style: as({ title: 'Terminal', page: undefined }),
   taken: as({ title: 'Launch board', style: undefined, page: { ...both.page, id: 'board', path: 'apps/board', title: 'Launch board', about: 'Launch work by stage', icon: 'board' } }),
-  known: as({ title: 'Metronome', style: undefined, page: { ...both.page, same: true } }), adding: as({ adding: true }),
+  known: as({ title: 'Launch board', style: undefined, page: { ...both.page, id: 'board', path: 'apps/board', title: 'Launch board', about: 'Launch work by stage', icon: 'board', hash: 'b0' } }), adding: as({ adding: true }),
   refused: as({ refused: 'The page does not work here, so nothing was added. It draws 2,400 parts, and a page may have 1,500.' }),
   offline: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'offline' }] } },
   cut: as({ why: 'cut' }), other: as({ why: 'other' }), ask: as({ why: 'ask' }),
