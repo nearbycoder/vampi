@@ -43,13 +43,13 @@ export function arrive({ put, way, id, name, from, ready }) {
     document.body.append(veil); requestAnimationFrame(watch)
     await all(run('from', 'a', 'b', come, p => p.by ?? OUT)); if (over) return
     floor.style.opacity = 1; const took = gaps.slice(1).sort((a, b) => a - b), at = q => took[Math.floor(took.length * q)] ?? 0
-    await ready; await frame(); await later(); if (over) return
+    performance.mark('covered'); await ready; await frame(); await later(); if (over) return
     // Covered. The page changes in a task of its own, and has been painted when the pieces go.
     change()
     for (;;) { await frame(); await later(); if (over) return; const f = steps.shift(); if (!f) break; f() }
     // Where they could not follow, all of them give way to one sheet.
     if (at(.5) > 34 || at(.85) > 70) { me.slow = true; for (const [e] of pieces) if (e.parentNode === veil) e.style.display = 'none'; pieces = [[floor, { to: `translateY(${y > h / 2 ? -101 : 101}%)`, d: .7 }]] } else floor.style.opacity = 0
-    await all(run('to', 'c', 'd', go, p => p.off ?? p.by ?? BOTH)); end()
+    performance.mark('opens'); await all(run('to', 'c', 'd', go, p => p.off ?? p.by ?? BOTH)); end()
   })().catch(end)
   return me
 }

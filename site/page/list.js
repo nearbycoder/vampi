@@ -7,17 +7,23 @@ const grid = $('.cards[data-list]'), field = $('.find input'), begin = grid?.inn
 let topic = document.body.dataset.topic ?? '', shown = [], had = 0
 const said = document.body.appendChild(Object.assign(document.createElement('p'), { className: 'unseen', ariaLive: 'polite' }))
 
-// More of them come as somebody gets near the end.
-const end = Object.assign(document.createElement('div'), { className: 'rows-end' }), near = new IntersectionObserver(([e]) => { if (e.isIntersecting) add() }, { rootMargin: '900px 0px' })
-function add() {
-  const next = shown.slice(had, had += front ? 0 : 60); if (!next.length) return near.disconnect()
-  const t = document.createElement('template'); t.innerHTML = next.map(card).join(''); lazily(t.content); grid.append(t.content); near.unobserve(end); near.observe(end)
+// More of them come as somebody gets near the end, a few for each picture on the screen, so that scrolling and typing never wait for them.
+const FEW = 6, end = Object.assign(document.createElement('div'), { className: 'rows-end' }); let turn = 0, close = false
+const near = new IntersectionObserver(([e]) => { close = e.isIntersecting; if (close) more() }, { rootMargin: '900px 0px' })
+const some = n => { const t = document.createElement('template'); t.innerHTML = shown.slice(had, had += n).map(card).join(''); lazily(t.content); return t.content }
+function more(least = 0) {
+  if (turn) return
+  const mine = turn = requestAnimationFrame(() => setTimeout(() => { if (turn !== mine) return; turn = 0; const most = front ? 18 : shown.length; if (had >= most || !close && had >= least) return; grid.append(some(Math.min(FEW, most - had))); more(least) }))
 }
 function fill(apps, words) {
-  const t = document.createElement('template'); shown = apps; had = front ? 18 : 60; t.innerHTML = apps.slice(0, had).map(card).join('') || `<li class="none">No app is called that. In your own Vampi you would ask for it: “Make me ${esc(words) || 'one'}.”</li>`; lazily(t.content); grid.replaceChildren(t.content)
-  if (!front) { grid.after(end); near.disconnect(); near.observe(end) }
+  shown = apps; had = turn = 0; close = false
+  if (apps.length) { grid.replaceChildren(some(FEW)); more(front ? 18 : 36) } else grid.innerHTML = `<li class="none">No app is called that. In your own Vampi you would ask for it: “Make me ${esc(words) || 'one'}.”</li>`
+  if (!front) { grid.after(end); near.unobserve(end); near.observe(end) }
 }
-const rank = (a, words) => { const t = a[1].toLowerCase(), all = `${t} ${a[2]} ${a[6] ?? ''} ${a[0]}`.toLowerCase(); let n = 0; for (const w of words) { if (!all.includes(w)) return 0; n += t.startsWith(w) ? 5 : t.includes(w) ? 3 : a[2].toLowerCase().includes(w) ? 2 : 1 } return n }
+const plain = new Map(), plainly = a => { let p = plain.get(a); if (!p) plain.set(a, p = [a[1].toLowerCase(), a[2].toLowerCase(), `${a[1]} ${a[2]} ${a[6] ?? ''} ${a[0]}`.toLowerCase()]); return p }
+// Made ready a part at a time, before the first letter is typed.
+const ready = (apps, i = 0) => { for (const a of apps.slice(i, i + 150)) plainly(a); if (i + 150 < apps.length) setTimeout(() => ready(apps, i + 150)) }
+const rank = (a, words) => { const p = plainly(a); let n = 0; for (const w of words) { if (!p[2].includes(w)) return 0; n += p[0].startsWith(w) ? 5 : p[0].includes(w) ? 3 : p[1].includes(w) ? 2 : 1 } return n }
 async function sift() {
   const words = field.value.trim().toLowerCase(), { apps, topics } = await load()
   if (words !== field.value.trim().toLowerCase()) return
@@ -31,7 +37,7 @@ async function sift() {
 const all = (apps, topics) => { const by = topics.map((_, i) => apps.filter(a => a[3] === i)), out = []; for (let n = 0; out.length < apps.length; n++) for (const l of by) if (l[n]) out.push(l[n]); return out }
 let awake; export function wake() {
   if (awake || !grid) return
-  awake = true; load(); field.addEventListener('input', sift)
+  awake = true; load().then(d => ready(d.apps)); field.addEventListener('input', sift)
   // On the front page a topic is shown in place. Everywhere else it is a page.
   if (front) $('.topics').addEventListener('click', e => { const a = e.target.closest('a'); if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); topic = a.dataset.topic ?? ''; field.value = ''; const m = $('#apps .more a'); m.href = new URL(topic ? `topics/${topic}/` : 'apps/', BASE); m.dataset.words ??= m.textContent; m.textContent = topic ? `All in ${a.textContent}` : m.dataset.words; sift() })
   field.addEventListener('keydown', e => { if (e.key === 'ArrowDown' || e.key === 'Enter') { const a = $('.card > a', grid); if (a) { e.preventDefault(); if (e.key === 'Enter') a.click(); else a.focus() } } })

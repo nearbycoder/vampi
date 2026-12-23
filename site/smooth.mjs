@@ -30,12 +30,15 @@ async function during({ p, dev, size }, name, act, ms) {
   const mark = events.find(e => e.name === 'smooth:from'), to = events.find(e => e.name === 'smooth:to')
   const main = events.filter(e => e.pid === mark.pid && e.tid === mark.tid && e.ts >= mark.ts && e.ts <= to.ts && e.dur), tasks = main.filter(e => e.name === (main.some(x => x.name === 'RunTask') ? 'RunTask' : 'ThreadControllerImpl::RunTask')).map(e => ({ cpu: (e.tdur ?? e.dur) / 1000, e })).sort((a, b) => b.cpu - a.cpu)
   const wall = (to.ts - mark.ts) / 1000, busy = tasks.reduce((n, t) => n + t.cpu, 0) / wall * 100, sorted = gaps.sort((a, b) => a - b), at = q => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))] ?? 0
-  const r = { name: `${name}, ${size}`, task: +(tasks[0]?.cpu ?? 0).toFixed(1), over: tasks.filter(t => t.cpu > 16).length, p50: +at(.5).toFixed(1), p95: +at(.95).toFixed(1), frame: +at(1).toFixed(1), busy: +busy.toFixed(0) }
-  rows.push(r); console.log(`${r.name.padEnd(44)} longest task ${String(r.task).padStart(6)}  over 16 ms ${String(r.over).padStart(3)}   frames p50 ${r.p50} p95 ${r.p95} worst ${r.frame}   busy ${r.busy}%`)
-  if (why) for (const { cpu, e } of tasks.slice(0, 4).filter(t => t.cpu > 12)) {
+  // While pieces cover the page it changes, and nothing is seen to move: that is counted for itself.
+  const spans = []; for (const e of events.filter(e => e.pid === mark.pid && (e.name === 'covered' || e.name === 'opens')).sort((a, b) => a.ts - b.ts)) if (e.name === 'covered') spans.push([e.ts, to.ts]); else if (spans.length) spans.at(-1)[1] = e.ts
+  const under = t => spans.some(([a, b]) => t.e.ts >= a && t.e.ts <= b), most = l => +(l[0]?.cpu ?? 0).toFixed(1), seen = tasks.filter(t => !under(t)), put = most(tasks.filter(under))
+  const r = { name: `${name}, ${size}`, task: most(seen), put, over: seen.filter(t => t.cpu > 16).length, p50: +at(.5).toFixed(1), p95: +at(.95).toFixed(1), frame: +at(1).toFixed(1), busy: +busy.toFixed(0) }
+  rows.push(r); console.log(`${r.name.padEnd(44)} longest task ${String(r.task).padStart(6)}  covered ${String(r.put || "").padStart(5)}  over 16 ms ${String(r.over).padStart(3)}   frames p50 ${r.p50} p95 ${r.p95} worst ${r.frame}   busy ${r.busy}%`)
+  if (why) for (const t of tasks.slice(0, 4).filter(t => t.cpu > 12)) { const { cpu, e } = t
     const inside = main.filter(x => x !== e && x.ts >= e.ts && x.ts + x.dur <= e.ts + e.dur && !/RunTask$/.test(x.name)).sort((a, b) => b.dur - a.dur), seen = new Map()
     for (const x of inside) { const d = x.args?.data, k = `${x.name}${d?.functionName ? ` ${d.functionName}` : ''}${d?.url ? ` ${d.url.split('/').pop().split('?')[0]}:${d.lineNumber ?? ''}` : ''}`; seen.set(k, (seen.get(k) ?? 0) + (x.tdur ?? x.dur) / 1000) }
-    console.log(`      ${cpu.toFixed(1)} ms: ${[...seen].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => `${k} ${n.toFixed(1)}`).join(' · ')}`)
+    console.log(`      ${cpu.toFixed(1)} ms${under(t) ? ", covered" : ""}, at ${((e.ts - mark.ts) / 1000).toFixed(0)}, ${inside.filter(x => x.name === "UpdateLayoutTree").map(x => `${x.args.elementCount} elements`).join(" ")}: ${[...seen].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => `${k} ${n.toFixed(1)}`).join(' · ')}`)
   }
   return r
 }

@@ -29,7 +29,7 @@ addEventListener('message', ev => {
 export const spare = () => { const c = navigator.connection; return !!c && (c.saveData || /2g|3g/.test(c.effectiveType ?? '')) }
 
 export class Glass {
-  constructor(host, { world, make, prepare = false, start, title, least = 0, scale }) {
+  constructor(host, { world, make, prepare = false, start, title, least = 0, scale, here }) {
     Object.assign(this, { host, world, make, prepare, start, title, least, scale, name: `s${++count}x` })
     all.set(this.name, this)
     this.loaded = new Promise(done => { this.there = done })
@@ -38,7 +38,8 @@ export class Glass {
     this.looks = new IntersectionObserver(([e]) => { if (this.in !== e.isIntersecting) { this.in = e.isIntersecting; if (this.joined) tell({ t: 'seen', world, name: this.name, seen: this.in }) } }, { rootMargin: '200px' }); this.looks.observe(host)
     this.fit()
     host.append(this.frame)
-    this.frame.src = new URL('app/index.html', BASE)
+    // `here`: it draws in the frame itself, for a test that looks into it.
+    this.frame.src = new URL(`app/index.html${here ? '?here' : ''}`, BASE)
   }
   // A screen keeps the size its layout needs, and is drawn smaller where there is less room.
   fit() {
@@ -63,6 +64,10 @@ export class Glass {
     return this.closed ? false : this.frame.contentWindow.shows(path, style && `styles/${style}`)
   }
   key(key) { this.frame.contentWindow.key(key) }
+  // Nothing changes in the page of it while the page around moves; with `all` it draws nothing either.
+  hold(on, all) { this.frame.contentWindow?.hold?.(on, all) }
+  // What is on it, to be laid over it.
+  picture() { return this.frame.contentWindow?.picture?.() ?? null }
   use() { this.frame.contentWindow.use?.(); this.frame.focus({ preventScroll: true }) }
   close() { this.closed = true; this.sees.disconnect(); this.looks.disconnect(); all.delete(this.name); if (this.joined) tell({ t: 'left', world: this.world, name: this.name }); this.frame.remove() }
 }

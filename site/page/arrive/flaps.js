@@ -1,6 +1,6 @@
 // The board turns over: flap after flap falls, for a moment it says what comes, and falls again on the new page.
 import { noise } from '../arrive.js'
-export default { in: 420, out: 420, go({ w, h, small, piece, name }) {
+export default { letters: true, in: 420, out: 420, go({ w, h, small, piece, name }) {
   const n = small ? 5 : 10, m = small ? 7 : 4, W = w / n, H = h / m, words = name.toUpperCase().match(new RegExp(`.{1,${n}}`, 'g')), first = Math.max(0, Math.floor((m - words.length) / 2))
   for (let j = 0; j < m; j++) { const line = words[j - first] ?? '', left = Math.floor((n - line.length) / 2)
     for (let i = 0; i < n; i++) { const a = (j / m * .5 + i / n * .5) * .4 + noise(i * 7 + j) * .15

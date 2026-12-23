@@ -41,16 +41,21 @@ export async function wear(id, quick) {
   style = id; own = null
   if (!glasses.size) return
   const on = [...glasses].filter(([h]) => h.classList.contains('on'))
-  if (!quick) for (const [h, g] of on) cover(h, g)
+  for (const [, g] of on) g.hold(moving)
+  if (!quick) await Promise.all(on.map(([h, g]) => cover(h, g)))
+  if (style !== id) return
   await main().act([{ style: id }])
   await Promise.all(on.map(([, g]) => g.show(null, id)))
+  // It has drawn the new design, and rests until the page does.
+  if (moving && style === id) for (const [, g] of on) g.hold(true, true)
 }
-function cover(h, g) {
-  const from = g.frame.contentDocument?.querySelector('canvas'); if (!from?.width || $('.cover', h)) return
-  const c = Object.assign(document.createElement('canvas'), { className: 'cover', width: from.width, height: from.height }); c.getContext('2d').drawImage(from, 0, 0); h.append(c)
+async function cover(h, g) {
+  if ($('.cover', h)) return
+  const b = await Promise.race([g.picture(), new Promise(f => setTimeout(f, 300))]); if (!b || $('.cover', h)) return
+  const c = Object.assign(document.createElement('canvas'), { className: 'cover', width: b.width, height: b.height }); c.getContext('bitmaprenderer').transferFromImageBitmap(b); h.append(c)
 }
 // While the page moves, the screens stand still.
-export const moves = on => { for (const g of glasses.values()) g.hold?.(on) }
+let moving = false; export const moves = on => { moving = on; for (const g of glasses.values()) g.hold(on) }
 export const bare = () => { for (const c of $$('.glass .cover')) c.remove() }
 // A screen that has just come into the page is live like the other.
 export const fit = () => { for (const [h, g] of glasses) if (h.offsetWidth) g.fit(); if (glasses.size && open().some(h => !glasses.has(h))) start() }
@@ -82,7 +87,7 @@ export async function run(id) {
 }
 export async function again() {
   const old = WORLD(), on = [...glasses]; turn++; glasses.clear(); state('')
-  for (const [h, g] of on) cover(h, g)
+  await Promise.all(on.map(([h, g]) => cover(h, g)))
   for (const b of $$('[data-run]')) b.removeAttribute('aria-current')
   await start(); for (const [, g] of on) g.close(); tell({ t: 'end', world: old }); bare()
 }
