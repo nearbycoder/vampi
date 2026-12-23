@@ -183,6 +183,8 @@ priv fn step_of(y: f32) -> i64 { std.f32.round(y * 256.0).to_i64() }
 priv fn snap(v: f32) -> f32 { std.f32.round(v * 256.0) / 256.0 }
 
 const INNER: i8 = 2
+priv const NO_SLAB: u32 = 0xFFFFFFFF
+priv const ROW: f32 = 8.0
 
 /// Fills `out` with trapezoids. With `mark` every side learns which way is out: `out_of[i]` is 1 when
 /// that is left of the way from corner `i` to the next, seen with y going down, -1 when it is right,
@@ -211,6 +213,8 @@ priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, cuts: Vec<f32>, mark: bool, mut out_
     let live: Vec<Live> = []
     let open: Vec<Slab> = []
     let next: Vec<Slab> = []
+    // The open one that begins at each side.
+    let begun: Vec<u32> = Vec.filled(sides.len(), NO_SLAB)
     let coming: u64 = 0
     let cut: u64 = 0
     let last = ys.len() - 1
@@ -260,16 +264,17 @@ priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, cuts: Vec<f32>, mark: bool, mut out_
                     live[q].out_of = way
                 }
             }
+            for j in 0..open.len() { begun[open[j].left.to_u64()] = j.to_u32() }
             for i in 0..next.len() {
-                for j in 0..open.len() {
-                    let o = open[j]
-                    if o.left == next[i].left && o.right == next[i].right && o.y1 == y {
-                        next[i].y0 = o.y0; next[i].l0 = o.l0; next[i].r0 = o.r0
-                        open[j].y1 = open[j].y0
-                        break
-                    }
+                if begun[next[i].left.to_u64()] == NO_SLAB { continue }
+                let j = begun[next[i].left.to_u64()].to_u64()
+                let o = open[j]
+                if o.right == next[i].right && o.y1 == y {
+                    next[i].y0 = o.y0; next[i].l0 = o.l0; next[i].r0 = o.r0
+                    open[j].y1 = open[j].y0
                 }
             }
+            for o in open { begun[o.left.to_u64()] = NO_SLAB }
             for s in open { if s.y1 > s.y0 { out.push(s) } }
             open.clear()
             for s in next { open.push(s) }
@@ -441,14 +446,27 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         }
         from = end.to_u64()
     }
-    for (x, _) in half {
-        for (y, w) in half {
-            let (i, j) = (x.to_u64(), y.to_u64())
-            if i == j || far2(pts[i], pts[j]) > 0.01 { continue }
-            let (a, b) = ways[i]
-            if a.x == 0.0 && a.y == 0.0 { ways[i] = (w, b) } else if b.x == 0.0 && b.y == 0.0 { ways[i] = (a, w) }
-            break
+    // From left to right, so that only those close by are compared; the first of them counts.
+    let across: Vec<i64> = Vec.with_capacity<i64>(half.len())
+    for q in 0..half.len() { across.push((step_of(pts[half[q].0.to_u64()].x) + 4294967296) * 1048576 + q.to_i64()) }
+    across.sort()
+    for h in 0..across.len() {
+        let i = half[(across[h] % 1048576).to_u64()].0.to_u64()
+        let found = half.len()
+        for way in 0..2u64 {
+            let g = h
+            loop {
+                if way == 0 { if g == 0 { break }; g -= 1 } else { g += 1; if g == across.len() { break } }
+                let q = (across[g] % 1048576).to_u64()
+                let j = half[q].0.to_u64()
+                if std.f32.abs(pts[i].x - pts[j].x) > 0.11 { break }
+                if q < found && i != j && far2(pts[i], pts[j]) <= 0.01 { found = q }
+            }
         }
+        if found == half.len() { continue }
+        let w = half[found].1
+        let (a, b) = ways[i]
+        if a.x == 0.0 && a.y == 0.0 { ways[i] = (w, b) } else if b.x == 0.0 && b.y == 0.0 { ways[i] = (a, w) }
     }
     for i in 0..pts.len() {
         let (u, v) = ways[i]
@@ -482,20 +500,43 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
 /// Adds where a level side has a corner of another on it, or crosses one.
 priv fn level(pts: Vec<Pt>, ends: Vec<u32>, mut met: Vec<(u32, Pt)>) {
     let from: u64 = 0
-    let crossed = met.len()
+    // All of them by height and then from left to right, in steps, which they are on.
+    let all: Vec<i64> = Vec.with_capacity<i64>(pts.len() + met.len())
+    for p in pts { all.push(place_of(p)) }
+    for (_, p) in met { all.push(place_of(p)) }
+    all.sort()
     for end in ends {
         for i in from..end.to_u64() {
             let (a, b) = (pts[i], pts[if i + 1 == end.to_u64() { from } else { i + 1 }])
             if a.y != b.y { continue }
             let (x0, x1) = (std.num.min<f32>(a.x, b.x), std.num.max<f32>(a.x, b.x))
-            for p in pts { if p.y == a.y && p.x > x0 && p.x < x1 { met.push((i.to_u32(), p)) } }
-            for q in 0..crossed { let p = met[q].1; if p.y == a.y && p.x > x0 && p.x < x1 { met.push((i.to_u32(), p)) } }
+            let (low, high) = (place_of(Pt { x: x0, y: a.y }), place_of(Pt { x: x1, y: a.y }))
+            // The first beyond `low`.
+            let (q, most) = (0u64, all.len())
+            while q < most { let mid = (q + most) / 2; if all[mid] > low { most = mid } else { q = mid + 1 } }
+            while q < all.len() && all[q] < high {
+                if q == 0 || all[q] != all[q - 1] { met.push((i.to_u32(), Pt { x: ((all[q] % 4294967296) - 2147483648).to_f32() / 256.0, y: a.y })) }
+                q += 1
+            }
         }
         from = end.to_u64()
     }
 }
+priv fn place_of(p: Pt) -> i64 { (step_of(p.y) + 1073741824) * 4294967296 + step_of(p.x) + 2147483648 }
+priv fn row_of(y: f32, rows: u64) -> u64 { std.num.min<u64>((std.num.max<f32>(y, 0.0) / ROW).to_u64(), rows - 1) }
 /// Which way is out of each level side, from what is filled above and below it.
 priv fn flat(pts: Vec<Pt>, ends: Vec<u32>, slabs: Vec<Slab>, mut out_of: Vec<i8>) {
+    if slabs.len() == 0 { return }
+    // The slabs that reach into each row of ROW pixels, so that a side is compared with those around it.
+    let (low, high) = (slabs[0].y0, slabs[0].y1)
+    for s in slabs { low = std.num.min<f32>(low, s.y0); high = std.num.max<f32>(high, s.y1) }
+    let rows = std.num.min<u64>(((high - low) / ROW).to_u64() + 1, 4096)
+    let starts: Vec<u32> = Vec.filled(rows + 1, 0u32)
+    for s in slabs { for q in row_of(s.y0 - low, rows)..row_of(s.y1 - low, rows) + 1 { starts[q + 1] += 1 } }
+    for q in 0..rows { starts[q + 1] += starts[q] }
+    let fill = starts.clone()
+    let held: Vec<u32> = Vec.filled(starts[rows].to_u64(), 0u32)
+    for k in 0..slabs.len() { for q in row_of(slabs[k].y0 - low, rows)..row_of(slabs[k].y1 - low, rows) + 1 { held[fill[q].to_u64()] = k.to_u32(); fill[q] += 1 } }
     let from: u64 = 0
     for end in ends {
         for i in from..end.to_u64() {
@@ -504,7 +545,8 @@ priv fn flat(pts: Vec<Pt>, ends: Vec<u32>, slabs: Vec<Slab>, mut out_of: Vec<i8>
             let (x, y) = ((a.x + b.x) / 2.0, a.y)
             let above = false
             let below = false
-            for s in slabs {
+            for k in starts[row_of(y - low, rows)]..starts[row_of(y - low, rows) + 1] {
+                let s = slabs[held[k.to_u64()].to_u64()]
                 if s.y0 > y || s.y1 < y { continue }
                 let t = (y - s.y0) / (s.y1 - s.y0)
                 if x <= s.l0 + (s.l1 - s.l0) * t || x >= s.r0 + (s.r1 - s.r0) * t { continue }
