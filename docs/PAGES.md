@@ -45,7 +45,7 @@ Records are plain objects with an `id`. The list is an array and also has `.get(
 `.by('-date')`, `.add({…})` (gives the new id), `.put(id, {…})` (changes those fields, or makes it) and `.remove(id)`.
 Never change a record in place.
 
-`screen.width`, `screen.height`, `screen.narrow` (a phone). `today()` is `'2026-12-23'`, `today(-1)` yesterday, `now()` milliseconds.
+`screen.width`, `screen.height`, `screen.narrow` (little room, as on a phone), `screen.phone` (the whole window is that narrow). `today()` is `'2026-12-23'`, `today(-1)` yesterday, `now()` milliseconds.
 Time is the person's own: `new Date(now()).getHours()` is the hour on their clock. Only a date that was words, `new Date('2026-12-23')`, is read with
 `getUTCDate` and the like. Never show a clock with the UTC ones.
 `app.open(id, params)`, `app.back()`, `app.params`, `app.page`, `app.pages`, `app.ask(words)` (asks the agent), `app.copy(text)`,
@@ -96,7 +96,8 @@ in points, or in the units of `view`.
 `Avatar name` · `Stat label value about trend` · `Progress value` · `Ring value` · `Spinner` · `Table columns rows onRow` ·
 `Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts` · `Dot tone` · `Logo size`
 
-`onChange` gets the new value itself, not an event. `options` are words or `{ value, label, icon }`.
+`onChange` gets the new value itself, not an event. `options` are words or `{ value, label, icon }`, for a `Select` also `about` (a second line) and
+`dot` (a colour). More than nine can be searched. `items` of a `Menu` are `{ label, icon, about, danger, on, off, onPress }`; what is false is left out.
 
 ## Styles
 

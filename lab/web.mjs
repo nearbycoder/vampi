@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The web client with the real server, in Chrome, from the first pairing on. Six parts side by side, each with a server and a
+// The web client with the real server, in Chrome, from the first pairing on. Eight parts side by side, each with a server and a
 // folder of its own; the agents only pretend. Build first: scripts/build-web.sh, blood build vampi.main --release -o dist/bin/vampi
 //   node lab/web.mjs            node lab/web.mjs chat --shots lab/out/web
 import fs from 'node:fs'
@@ -142,6 +142,31 @@ const PARTS = {
     // Without a server it waits.
     await s.stop(); await h.until(async () => (await h.told()).link !== 'online', 'the end of the line to be noticed', 8000); await h.paste(copied('library/home/bed-linen.jsx')); await h.says('is not connected', 20000); await shot(h, 'paste-offline'); await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); await gone('is not connected'); await add('Add page'); await path('pages/bed-linen'); did('offline it waits, and is added after')
   },
+  // What drops down: with the pointer, with the keys, with letters, in a long list, near the lower edge.
+  async drops({ h, s, page, did }) {
+    await h.open(`${s.url}/#pair=${s.code}`); await h.says('What do you want to make'); await h.paste(copied('lab/ref/drops.jsx')); await sleep(500); await h.press('Add page'); await h.says('Said nothing')
+    const key = async (...l) => { for (const k of l) { await page.keyboard.press(k); await sleep(60) } }, has = w => h.says(w), open = async n => { await h.press(n); await sleep(250) }, shut = w => h.until(async () => !(await h.names()).some(n => n.name === w), `${w} to be gone`)
+    const at = (await h.find(/^Size/)).at; await open(/^Size/); const low = (await h.find('As it is')).at; yes(low[1] >= at[1] + at[3] && low[1] < at[1] + at[3] + 24, 'it does not hang under its control'); await shot(h, 'drop'); await h.press('Larger'); await has('nothing, Larger,'); await shut('As it is'); did('chosen with the pointer')
+    await open(/^Size/); await key('Escape'); await shut('As it is'); await has('nothing, Larger,'); did('escape leaves it as it was')
+    await open(/^Size/); await key('ArrowUp', 'ArrowUp', 'Enter'); await has('nothing, As it is,'); did('chosen with the arrows')
+    await open(/^Size/); await key('s', 'Enter'); await has('nothing, Small,'); did('a letter finds it')
+    await open(/^Who/); await shot(h, 'drop-rich'); await h.press('Only me'); await open(/^Who/); await h.press('Design'); await has(', c, 22'); did('pictures and a second line')
+    await open(/^Stone/); await has('Garnet 23'); await shot(h, 'drop-long'); await page.keyboard.type('hazel 3'); await sleep(200); await shot(h, 'drop-found'); await key('Enter'); await has(', c, 31,'); did('a long list opens at what is chosen, and is searched')
+    await open(/^Stone/); await page.keyboard.type('zzz'); await has('Nothing has that in its name'); await key('Escape'); await shut('Nothing has that in its name.')
+    await open(/^Huge/); await has('Row 500'); await shot(h, 'drop-huge'); await key('ArrowDown', 'Enter'); await has('Row 501'); did('nine hundred of them')
+    const up = (await h.find(/^Low/)).at; await open(/^Low/); const last = (await h.names()).filter(n => n.name === 'Small').at(-1).at; yes(last[1] + last[3] <= up[1], 'it goes over the lower edge'); await shot(h, 'drop-up'); await key('Escape'); did('near the edge it opens upwards')
+    await open('Do'); await shot(h, 'drop-menu'); await key('ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter'); await has('Said delete'); await open('Do'); await h.press('Rename'); await has('Said rename'); did('a menu, with keys and pointer, past what cannot be done')
+    // With the keys alone, from the control on.
+    await open(/^Size/); await key('Escape'); await key('Tab', 'Shift+Tab', 'Enter'); await h.says('As it is'); await key('ArrowUp', 'Enter'); await shut('As it is'); await has('rename, Larger,'); did('with the keys alone')
+  },
+  async sheets({ h, s, page, did }) {
+    const d = await page.context().newCDPSession(page); await d.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34, left: 0, right: 0 } })
+    const tap = async name => { const { at: [x, y, w, t] } = await h.find(name, { last: true }); await page.touchscreen.tap(x + w / 2, y + t / 2); await sleep(450) }
+    await h.open(`${s.url}/#pair=${s.code}`); await h.says('What do you want to make'); await h.paste(copied('lab/ref/drops.jsx')); await sleep(500); await tap('Add page'); await h.says('Said nothing')
+    await tap(/^Who/); const rows = (await h.names()).filter(n => ['Everyone', 'Only me', 'Design'].includes(n.name)); yes(rows.every(n => n.at[3] >= 44), 'a row is too low for a finger'); yes(rows.at(-1).at[1] + rows.at(-1).at[3] <= 844 - 34, 'a row is under the home bar'); await shot(h, 'sheet'); await tap('Design'); await h.says(', c, 22'); did('from below, with rows for a finger')
+    await tap(/^Stone/); await shot(h, 'sheet-long'); await page.touchscreen.tap(195, 90); await sleep(400); yes(!(await h.names()).some(n => n.name === 'Garnet 23' && n.at[1] > 400), 'it did not close'); did('a tap outside closes')
+    await tap('Do'); await shot(h, 'sheet-menu'); await tap('Delete'); await h.says('Said delete'); did('a menu')
+  },
   // A phone with a notch, a home bar and a keyboard on its screen: fingers only.
   async phone({ h, s, page, did }) {
     const d = await page.context().newCDPSession(page)
@@ -186,7 +211,7 @@ const shot = async (h, name) => { if (shots) await h.page.screenshot({ path: `${
 
 const only = args.filter(a => PARTS[a]), names = only.length ? only : Object.keys(PARTS), b = await browser(), from = Date.now()
 const results = await Promise.all(names.map(async name => {
-  const s = await serve(), context = await b.newContext(name === 'phone' ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 } : { viewport: { width: 1280, height: 800 } }), page = await context.newPage(), h = new Hands(page), log = []
+  const s = await serve(), context = await b.newContext(['phone', 'sheets'].includes(name) ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 } : { viewport: { width: 1280, height: 800 } }), page = await context.newPage(), h = new Hands(page), log = []
   // An agent is asked from another device, as a person at a phone would.
   s.ask = async (words, h, agent = 'claude') => { const chat = 'labchat' + Math.random().toString(36).slice(2, 10); await page.evaluate(async ([words, chat, agent]) => { const v = self.view, home = JSON.parse(await new Promise(done => { const r = indexedDB.open('vampi'); r.onsuccess = () => { const g = r.result.transaction('kept').objectStore('kept').getAll(); g.onsuccess = () => done(g.result.find(t => t.includes('"token"')) ?? 'null'); } })); self.lab ??= { n: 0, home }; const find = o => o && typeof o === 'object' ? o.token ? o : Object.values(o).map(find).find(Boolean) : null; const { token } = find(home); const r = await fetch('/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n: ++self.lab.n, press: true, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent } }, { ask: words, chat }] }] }) }); const t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }, [words, chat, agent]) }
   await rights(context, s)

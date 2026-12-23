@@ -222,7 +222,12 @@ pub fn Sheet.prepare(mut s: Sheet) -> bool {
         if n.scrolls() { s.go(i, n) }
         // What stays at its end goes there when it grows.
         if n.scrolls() && n.sticks { let k = s.keep(n.key); if s.kept[k].ends { let (x, y) = s.room_to_scroll(i); if n.across { s.kept[k].x = x } else { s.kept[k].y = y } } }
-        if n.kind is .Entry && n.focus && s.kept_of(n.key) is .None { let _ = s.keep(n.key); s.focus = n.key; s.ring = false; s.say_focus(i) }
+        // One that was not in the tree before this one has just come, also when it was here a while ago.
+        if n.kind is .Entry && n.focus {
+            let was = if s.kept_of(n.key) is .Some(k) { k.turn + 1 >= s.shown } else { false }
+            let _ = s.keep(n.key)
+            if !was { s.focus = n.key; s.ring = false; s.say_focus(i) }
+        }
     }
     s.shapes.sweep()
     s.native.icons.clear()
@@ -840,14 +845,19 @@ priv fn Sheet.paint_layer(mut s: Sheet, i: u64, top: In) {
     let n = s.tree.nodes[i]
     let at = s.flow.at[i]
     let screen = top.shown
+    let above = false
     if n.spot is .Under {
         let up = n.parent
         if up == NONE { return }
         let p = s.seen[up.to_u64()]
         // What it hangs under is out of sight.
         if p.turn != s.turn || !p.at.meets(p.shown) { return }
-        at.y = p.at.y + p.at.h
-        if at.y + at.h > s.height && p.at.y > s.height - (p.at.y + p.at.h) { at.y = p.at.y - at.h - 4.0 }
+        // A little below it, or above it where there is more room; never over the edge.
+        at.y = p.at.y + p.at.h + 4.0
+        if at.y + at.h > s.height - 8.0 {
+            if p.at.y > s.height - (p.at.y + p.at.h) { at.y = p.at.y - at.h - 4.0; above = true }
+            at.y = std.num.max<f32>(std.num.min<f32>(at.y, s.height - 8.0 - at.h), 8.0)
+        }
         at.x = p.at.x
         if at.x + at.w > s.width - 8.0 { at.x = s.width - 8.0 - at.w } else if at.x < 8.0 { at.x = 8.0 }
     }
@@ -864,7 +874,7 @@ priv fn Sheet.paint_layer(mut s: Sheet, i: u64, top: In) {
     if t < 1.0 && !s.still && n.enter != .Fade {
         let u = 1.0 - eased(t)
         match n.enter {
-            .Pop => s.pic.shift(0.0, 0.0, 1.0 - 0.06 * u * u, b.x + b.w / 2.0, if n.spot is .Under { b.y } else { b.y + b.h / 2.0 })
+            .Pop => s.pic.shift(0.0, 0.0, 1.0 - 0.06 * u * u, b.x + b.w / 2.0, if above { b.y + b.h } else if n.spot is .Under { b.y } else { b.y + b.h / 2.0 })
             .Rise => s.pic.shift(0.0, 14.0 * u, 1.0, 0.0, 0.0)
             _ => match n.spot { .Bottom => s.pic.shift(0.0, b.h * u, 1.0, 0.0, 0.0), .Top => s.pic.shift(0.0, -b.h * u, 1.0, 0.0, 0.0), .Left => s.pic.shift(-b.w * u, 0.0, 1.0, 0.0, 0.0), .Right => s.pic.shift(b.w * u, 0.0, 1.0, 0.0, 0.0), _ => s.pic.shift(0.0, 24.0 * u, 1.0, 0.0, 0.0) }
         }
