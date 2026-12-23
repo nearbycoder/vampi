@@ -48,9 +48,12 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const roomed = () => { room = `${place} ${screen.width} ${screen.height}` }
 
   // ---- the names every page can use
-  const KIT = name => ({ token: name })
+  // What pages have in common no page can change. The stage changes some of it itself, with `changed`.
+  const shut = o => fast ? fast.shut(o) : o, changed = (o, more) => { fast?.open(o); Object.assign(o, more); return shut(o) }
+  const KIT = name => shut({ token: name })
   const hook = f => { const g = (...a) => f(null, ...a); g.as = name => (...a) => f(name, ...a); g.named = f; return g }
-  const slot = name => `${need().path}|${name ?? '#' + need().n++}`
+  // Two pages may both call their component `App`: what one keeps is not the other's. In the shell the path has the page.
+  const slot = name => `${engine.shell ? '' : page + '>'}${need().path}|${name ?? '#' + need().n++}`
   const need = () => { if (!frame) throw Error('A hook runs only while a component is drawn'); return frame }
   const mine = kind => kind.startsWith('./') ? `${need().home}/${kind.slice(2)}` : kind
   const rowsOf = kind => db[kind] ??= []
@@ -130,6 +133,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   for (const h of HOOKS) box['$' + h] = hooks[h].named
   for (const p of PRIMS.keys()) box[p] = { prim: p }
   for (const s of SHAPES.keys()) box[s] = { shape: s }
+  if (fast) for (const v of Object.values(box)) shut(v)
 
   // ---- modules
   // `source(path)` gives a module as a function of (module, exports, require), or undefined.
@@ -142,7 +146,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     modules.set(path, m)
     const from = fast?.mark()
     try { run(mod, mod.exports, name => load(name).exports) } catch (e) { modules.delete(path); throw e } finally { fast?.loaded(from) }
-    m.exports = mod.exports
+    m.exports = shut(mod.exports)
     for (const f of Object.values(m.exports)) if (typeof f === 'function') home.set(f, path)
     // A style replaces a part of the screens by its name, as it does with the kit's.
     if (path.startsWith('screens/')) for (const [n, f] of Object.entries(m.exports)) if (typeof f === 'function') part.set(f, n === 'default' ? f.name : n)
@@ -316,8 +320,8 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // What a page sees as `screen` is the room it has, not the window.
   // `undo` puts back what stands for the time of `f`, also when a limit stops the page in the middle of it.
   const undo = [], within = (back, f) => { undo.push(back); try { return f() } finally { undo.pop()() } }
-  const inRoom = (w, h, f) => { const was = { ...screen }; return within(() => { Object.assign(screen, was); roomed() }, () => { Object.assign(screen, { width: w, height: h, narrow: w < 720 }); roomed(); return f() }) }
-  const inPage = (page, params, f) => { const was = [appApi.page, appApi.params, place]; return within(() => { [appApi.page, appApi.params, place] = was; roomed() }, () => { appApi.page = page; appApi.params = params; place = JSON.stringify([page.id, params]); roomed(); return f() }) }
+  const inRoom = (w, h, f) => { const was = { ...screen }; return within(() => { changed(screen, was); roomed() }, () => { changed(screen, { width: w, height: h, narrow: w < 720 }); roomed(); return f() }) }
+  const inPage = (page, params, f) => { const was = { page: appApi.page, params: appApi.params }, there = place; return within(() => { changed(appApi, was); place = there; roomed() }, () => { changed(appApi, { page, params }); place = JSON.stringify([page.id, params]); roomed(); return f() }) }
   const pageOf = (path, over) => { const m = load(path), f = m.exports.default, meta = m.exports.page ?? {}, use = instead(f, scopeOf(over, meta.style)); return { ...use, home: homeOf(f, path), page: { id: path, title: meta.title ?? '' }, samples: m.exports.samples } }
   const outletNode = (n, props, path) => {
     const o = props.page ? pageOf(props.page, root) : outlet
@@ -412,7 +416,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (typeof P !== 'function') throw Error(`${page}: export default a component`)
     if (!engine.seeded) { engine.seeded = true; if (!engine.hosted) { seed(m.exports.samples, homeOf(P, page)); if (engine.shell) seed(load('screens/shell').exports.samples, 'shell') } }
     const { f: Now, scope } = instead(P, scopeOf(root, engine.meta.style)), h0 = homeOf(P, page)
-    appApi.page = { id: page, title: engine.meta.title ?? '', ...app.page }; roomed()
+    changed(appApi, { page: { id: page, title: engine.meta.title ?? '', ...app.page } }); roomed()
     if (fast?.loosened()) whole = true
     if (whole) { comps = new Map(); byId.clear(); ids = spare.length = 0; busy.clear(); sized.clear(); fast?.clear(); checked = changes; top = null } else refresh()
     const before = top?.kids ?? []
@@ -455,7 +459,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     fire(id, ...args) { acted = true; const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
     key(k) { acted = true; for (const [q, f] of top ? each(top, 'keys', []) : []) if (q === k || q === '*') f(k); return state.dirty },
     pass(ms) { acted = true; const end = clock + ms; let now = timers(); const due = new Map([...now].map(([k, t]) => [k, clock + t.ms])); while (true) { const next = [...due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > end) break; clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); due.set(next[0], clock + t.ms) } else due.delete(next[0]); if (state.dirty) { engine.draw(); now = timers() } } clock = end; acted = true },
-    resize(w, h) { size.width = screen.width = w; size.height = screen.height = h; screen.narrow = w < 720; state.dirty = true },
+    resize(w, h) { size.width = w; size.height = h; changed(screen, { width: w, height: h, narrow: w < 720 }); state.dirty = true },
 
     // ---- for a client, which has the time, the records and the sizes
     // When the next timer is due, or nothing. A timer keeps its time from one draw to the next.
@@ -474,8 +478,8 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     savedNow(k) { for (const c of busy) if (c.saved.includes(k)) stale(c) },
     setSaved(o) { for (const [k, v] of Object.entries(o)) { if (v === null || v === undefined) delete saved[k]; else saved[k] = v; engine.savedNow(k) } state.dirty = true },
     // What the app says about itself: `app.pages`, `app.person` and the like.
-    about(o) { whole = true; Object.assign(app, o); Object.assign(appApi, o); state.dirty = true },
-    open(p, params = {}, more = {}) { whole = true; page = p; Object.assign(app, more); Object.assign(appApi, more); appApi.params = params; engine.shell = more.shell ?? engine.shell; state.dirty = true },
+    about(o) { whole = true; Object.assign(app, o); changed(appApi, o); state.dirty = true },
+    open(p, params = {}, more = {}) { whole = true; page = p; Object.assign(app, more); changed(appApi, { ...more, params }); engine.shell = more.shell ?? engine.shell; state.dirty = true },
     setRows(kind, rows) { const l = rows.map(r => ({ ...r })); for (const k of [...under.keys()]) if (k.startsWith(kind + '/')) { const id = k.slice(kind.length + 1), i = find(l, id); under.set(k, i < 0 ? undefined : l[i]) } db[kind] = l; bump(kind); state.dirty = true; for (const id of new Set(waiting.filter(w => w.kind === kind).map(w => w.id))) seen(kind, id) },
     setRow(kind, id, row) { const at = `${kind}/${id}`, r = row ? { ...row, id } : undefined; if (under.has(at)) { under.set(at, r); seen(kind, id) } else lay(kind, id, r) },
     // The server's answer to change `n`: taken, or refused and so taken back.

@@ -22,6 +22,8 @@ priv const PAGE_MARK: u32 = 2014u32
 priv const PAGE_LOADED: u32 = 2015u32
 priv const PAGE_AS: u32 = 2016u32
 priv const PAGE_LOOSENED: u32 = 2017u32
+priv const PAGE_SHUT: u32 = 2018u32
+priv const PAGE_OPEN: u32 = 2019u32
 
 /// How many values the props or the state of one component may hold and still be compared. Past it, it is drawn.
 priv const PAGE_SUM_MAX: i64 = 20_000i64
@@ -114,6 +116,10 @@ priv struct PageState {
     /// Nothing runs: a collection may take cells too.
     resting: bool = false
     free_cells: Vec<u32> = []
+    /// How many objects the language itself made: pages cannot change them.
+    builtins: u64 = 0u64
+    /// Every name there was before `page_close`. What they stand for has to stay alive.
+    names: Map<u32, Slot> = Map.new<u32, Slot>()
     /// Where the page was when a limit stopped it.
     stopped: stage.Trouble = stage.Trouble { why: "" }
     /// How far local time is ahead, by time. Empty is UTC.
@@ -160,7 +166,7 @@ priv fn page_install(mut vm: Vm) -> Slot {
     }
     let fast: Slot = page_object(mut vm)
     vm.page.roots.push(fast)
-    for (name, id) in [("el", PAGE_EL), ("node", PAGE_NODE), ("pick", PAGE_PICK), ("find", PAGE_FIND), ("looked", PAGE_LOOKED), ("hold", PAGE_HOLD), ("same", PAGE_SAME), ("moved", PAGE_MOVED), ("drop", PAGE_DROP), ("clear", PAGE_CLEAR), ("fixed", PAGE_FIXED), ("known", PAGE_KNOWN), ("helps", PAGE_HELPS), ("mark", PAGE_MARK), ("loaded", PAGE_LOADED), ("as", PAGE_AS), ("loosened", PAGE_LOOSENED)] {
+    for (name, id) in [("el", PAGE_EL), ("node", PAGE_NODE), ("pick", PAGE_PICK), ("find", PAGE_FIND), ("looked", PAGE_LOOKED), ("hold", PAGE_HOLD), ("same", PAGE_SAME), ("moved", PAGE_MOVED), ("drop", PAGE_DROP), ("clear", PAGE_CLEAR), ("fixed", PAGE_FIXED), ("known", PAGE_KNOWN), ("helps", PAGE_HELPS), ("mark", PAGE_MARK), ("loaded", PAGE_LOADED), ("as", PAGE_AS), ("loosened", PAGE_LOOSENED), ("shut", PAGE_SHUT), ("open", PAGE_OPEN)] {
         let f: Slot = page_native(mut vm, name, id)
         page_set(mut vm, fast, name, f)
     }
@@ -209,6 +215,15 @@ priv fn page_dispatch(mut vm: Vm, native_id: u32, _data: i64, _this: Slot, args:
         let was: bool = vm.page.loosened
         vm.page.loosened = false
         return val_bool(was)
+    }
+    // `shut(object)`: pages have it and cannot change it. `open(object)`: the stage is about to.
+    if native_id == PAGE_SHUT {
+        if val_is_obj(a) { page_shut(mut vm, val_as_id(a).to_u64()) }
+        return a
+    }
+    if native_id == PAGE_OPEN {
+        if val_is_obj(a) { vm.heap.objs[val_as_id(a).to_u64()].flags = vm.heap.objs[val_as_id(a).to_u64()].flags & (255u8 ^ (OBJ_FROZEN | OBJ_NON_EXTENSIBLE)) }
+        return a
     }
     if native_id == PAGE_HELPS { vm.page.slow = a; vm.page.roots.push(a); return SLOT_UNDEF }
     if native_id == PAGE_MARK { return val_num(vm.cells.len().to_f64()) }
@@ -556,11 +571,28 @@ priv fn page_mix(mut s: PageSum, x: u64) {
 
 /// `fixed(x, each)`: x never changes from now on (or, with `each`, every object in the list x), so it is compared by
 /// its number and not by what is in it.
+/// Refuses every write to the object itself. Its properties stay marked as writable, so an object that inherits from it
+/// can still have one of the same name: `Object.freeze` would forbid `mine.toString = …`.
+priv fn page_shut(mut vm: Vm, id: u64) { vm.heap.objs[id].flags = vm.heap.objs[id].flags | OBJ_FROZEN | OBJ_NON_EXTENSIBLE }
+
+/// The object and everything in it.
+priv fn page_shut_all(mut vm: Vm, x: Slot, deep: u32) {
+    if !val_is_obj(x) || deep > 8u32 { return }
+    let id: u64 = val_as_id(x).to_u64()
+    if (vm.heap.objs[id].flags & OBJ_FROZEN) != 0u8 { return }
+    page_shut(mut vm, id)
+    for i in 0u64..vm.heap.objs[id].props.len() {
+        let pr: Prop = vm.heap.objs[id].props[i]
+        if (pr.flags & PROP_ACCESSOR) == 0u8 { page_shut_all(mut vm, pr.val, deep + 1u32) }
+    }
+}
+
 priv fn page_fixed(mut vm: Vm, x: Slot, each: bool) {
     // A style: what was worked out from another one with the same object id is wrong now.
     if !each {
         vm.page.inks = Map.new<u64, Slot>()
         vm.page.ink_roots.clear()
+        page_shut_all(mut vm, x, 0u32)
     }
     if each {
         let .Some(at) = page_items(vm, x) else { return }

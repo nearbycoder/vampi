@@ -1,0 +1,230 @@
+namespace stage
+
+/// What `check` found out about a page.
+pub struct stage.Report {
+    /// Nothing here means that it is fine.
+    problems: Vec<stage.Problem>
+    /// What the page draws on a wide and on a narrow screen, in words: one node to a line.
+    wide: str = ""
+    narrow: str = ""
+}
+
+/// The report as an agent reads it: the problems, a line each, or what is drawn when there are none.
+pub fn stage.Report.words(r: stage.Report) -> str {
+    if r.problems.len() == 0u64 { return "The page works. On 1200x800 it draws:\n${r.wide}\nOn 390x844:\n${r.narrow}" }
+    let out = ""
+    for p in r.problems { out.push("${p.words()}\n") }
+    out
+}
+
+/// Checks a page before anybody sees it: reads `source` for names, properties, methods, icons and colours that do not
+/// exist, then runs it with its samples at 1200x800 and 390x844, presses and types into everything once, and says
+/// what broke, where, and what was probably meant.
+///
+/// `modules` are all there are, by their paths: the kit, the styles, parts, other pages. The page itself need not be
+/// among them. `now` is the time it is given, in milliseconds since 1970.
+pub fn stage.check(engine: stage.Module, path: str, source: str, modules: Map<str, stage.Module>, now: f64) -> stage.Report {
+    let r = stage.Report { problems: ps.page_read(path, source, modules) }
+    let page = match stage.compile(path, source) {
+        .Ok(m) => m,
+        .Err(t) => {
+            if r.problems.len() == 0u64 { r.problems.push(problem_of(path, t, "")) }
+            return r
+        },
+    }
+    if path.starts_with("apps/") || path.starts_with("pages/") || path.starts_with("screens/") {
+        let f = page.facts()
+        if !f.exports.contains("default") { r.problems.push(stage.Problem { path: path.clone(), why: "The page does not export default a component" }) }
+        for (what, said) in [("title", f.title.clone()), ("icon", f.icon.clone()), ("about", f.about.clone())] {
+            if said.len() == 0u64 { r.problems.push(stage.Problem { path: path.clone(), why: "page.$what is missing", near: "export const page = { title: '…', icon: '…', about: '…' }" }) }
+        }
+    }
+    r.wide = try_out(engine, path, page, modules, now, 1200.0, 800.0, "wide", mut r.problems)
+    r.narrow = try_out(engine, path, page, modules, now, 390.0, 844.0, "narrow", mut r.problems)
+    r
+}
+
+priv fn problem_of(path: str, t: stage.Trouble, when: str) -> stage.Problem {
+    stage.Problem { path: if t.path.len() > 0u64 { t.path.clone() } else { path.clone() }, line: t.line, column: t.column, why: "$when${t.why}" }
+}
+
+priv fn problem_add(mut out: Vec<stage.Problem>, move p: stage.Problem) {
+    for x in out { if x.line == p.line && x.path == p.path && (x.why == p.why || p.line > 0u32) { return } }
+    if out.len() < 30u64 { out.push(p) }
+}
+
+/// Puts in what is asked for until nothing is.
+priv fn settle(mut w: stage.World, modules: Map<str, stage.Module>) -> Result<bool, stage.Trouble> {
+    for _turn in 0u64..20u64 {
+        let drawn = w.draw()
+        let more = false
+        for path in w.wanted()? {
+            if w.knows(path) { continue }
+            if modules.get_view(path) is .Some(m) {
+                w.put(path, m)
+                more = true
+            }
+        }
+        if !more {
+            drawn?
+            return .Ok(true)
+        }
+    }
+    .Ok(true)
+}
+
+priv fn try_out(engine: stage.Module, path: str, page: stage.Module, modules: Map<str, stage.Module>, now: f64, width: f64, height: f64, name: str, mut out: Vec<stage.Problem>) -> str {
+    let w = match world_with(engine, path, page, modules, now, width, height) {
+        .Ok(w) => w,
+        .Err(t) => {
+            problem_add(mut out, problem_of(path, t, ""))
+            return ""
+        },
+    }
+    if settle(mut w, modules) is .Err(t) {
+        problem_add(mut out, problem_of(path, t, ""))
+        return ""
+    }
+    let words = w.outline(200u64)
+    // Everything is pressed once and typed into once. What was pressed is known by its words, because a press may
+    // draw the page anew.
+    let done = Map.new<str, bool>()
+    for _turn in 0u64..80u64 {
+        let found: Option<(u32, stage.Event, str)> = .None
+        for (id, label) in w.reached() {
+            let n = w.node(id)
+            for e in [stage.Event.Change, stage.Event.Enter, stage.Event.Drag, stage.Event.Press] {
+                if found is .None && n.answers(e) && !done.contains("${stage.event_word(e)} $label") { found = .Some((id, e, label.clone())) }
+            }
+        }
+        let .Some((id, e, label)) = found else { break }
+        done.insert("${stage.event_word(e)} $label", true)
+        let typed: str = match w.node(id).word(.Type) { "date" => "2026-12-24", "time" => "09:30", "number" => "7", _ => "Ana 12" }
+        let (what, went) = match e {
+            .Change => ("Typing in", w.change(id, typed)),
+            .Enter => ("Enter in", w.fire(id, .Enter, stage.quoted(typed))),
+            .Drag => ("Dragging", w.drag(id, 20.0, 10.0, 10.0, 0.0, 100.0, 40.0, "move")),
+            _ => ("Pressing", w.press(id, 5.0, 5.0, 40.0, 40.0)),
+        }
+        if went is .Err(t) { problem_add(mut out, problem_of(path, t, "$what \"$label\": ")) }
+        if settle(mut w, modules) is .Err(t) { problem_add(mut out, problem_of(path, t, "On a $name screen, after ${match e { .Change => "typing in", .Enter => "Enter in", .Drag => "dragging", _ => "pressing" }} \"$label\": ")) }
+    }
+    words
+}
+
+priv fn world_with(engine: stage.Module, path: str, page: stage.Module, modules: Map<str, stage.Module>, now: f64, width: f64, height: f64) -> Result<stage.World, stage.Trouble> {
+    let w = world_of(engine, 1u64, false)?
+    for at in modules.keys_view() {
+        if at != path && (at.starts_with("kit/") || at.starts_with("styles/")) { if modules.get_view(at) is .Some(m) { w.put(at, m) } }
+    }
+    w.put(path, page)
+    w.set_time(now)?
+    w.resize(width, height)?
+    w.open(path, "{}", false)?
+    .Ok(move w)
+}
+
+/// The nodes that are on the screen, by number, each with the words a person would call it by. For tests.
+pub fn stage.World.reached(w: stage.World) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    let todo: Vec<u32> = [0u32]
+    loop {
+        let id = todo.pop() ?? break
+        let n = w.node(id)
+        out.push((id, w.called(id)))
+        for i in 0u64..n.kids.len() { todo.push(n.kids[n.kids.len() - 1u64 - i]) }
+    }
+    out
+}
+
+/// What a person would call a node: its label or the first words in it, else what it is.
+priv fn stage.World.called(w: stage.World, id: u32) -> str {
+    let n = w.node(id)
+    let said = n.word(.Label)
+    if said.len() == 0u64 { said = n.word(.Placeholder) }
+    if said.len() == 0u64 { said = w.said(id, 6u64) }
+    if said.len() == 0u64 { stage.kind_word(n.kind) } else { said }
+}
+
+priv fn stage.World.said(w: stage.World, id: u32, deep: u64) -> str {
+    let n = w.node(id)
+    if n.text.len() > 0u64 { return short(n.text, 40u64) }
+    if n.kind == .Icon { return n.word(.Name) }
+    if deep == 0u64 { return "" }
+    for i in 0u64..n.kids.len() {
+        let s = w.said(n.kids[i], deep - 1u64)
+        if s.len() > 0u64 { return s }
+    }
+    ""
+}
+
+/// Words on one line, no longer than `most` bytes and a little.
+priv fn short(s: str, most: u64) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if i >= most && (b < 128u8 || b >= 192u8) {
+            for c in std.bytes.of_str("…") { out.push(c) }
+            break
+        }
+        out.push(if b < 32u8 { ' ' } else { b })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn stage.kind_word(k: stage.Kind) -> str {
+    for (w, x) in stage.kind_table() { if x == k { return w.clone() } }
+    "?"
+}
+
+/// What the last draw shows, in words: one node to a line, those in it further in, boxes with nothing to say left
+/// out, equal lines told once. No more than `most` lines.
+pub fn stage.World.outline(w: stage.World, most: u64) -> str {
+    let lines: Vec<str> = []
+    for i in 0u64..w.node(0u32).kids.len() { w.outlined(w.node(0u32).kids[i], 0u64, mut lines) }
+    let out = ""
+    for i in 0u64..lines.len() {
+        if i == most {
+            out.push("… and ${lines.len() - most} lines more\n")
+            break
+        }
+        out.push(lines[i])
+        out.push("\n")
+    }
+    out
+}
+
+priv fn stage.World.outlined(w: stage.World, id: u32, deep: u64, mut out: Vec<str>) {
+    let n = w.node(id)
+    let line = stage.kind_word(n.kind)
+    let words = n.text.clone()
+    if n.kind == .Text && words.len() == 0u64 { for i in 0u64..n.kids.len() { words.push(w.node(n.kids[i]).text) } }
+    if words.len() > 0u64 { line.push(" ${stage.quoted(short(words, 80u64))}") }
+    for name in [stage.Name.Label, stage.Name.Placeholder, stage.Name.Value, stage.Name.Name, stage.Name.Src, stage.Name.Page, stage.Name.Tip] {
+        let v = n.word(name)
+        if v.len() > 0u64 { line.push(if name == .Name { " $v" } else { " ${name_word(name)}=${stage.quoted(short(v, 60u64))}" }) }
+    }
+    if n.num(.Count) is .Some(c) { line.push(" of $c rows") }
+    let says = line.len() > stage.kind_word(n.kind).len()
+    for e in [stage.Event.Press, stage.Event.Drag, stage.Event.Change, stage.Event.Enter] { if n.answers(e) { line.push(" [${stage.event_word(e)}]") } }
+    let drawing = n.kind == .Draw
+    if drawing { line.push(" of ${n.kids.len()} shapes") }
+    let box = n.kind == .Col || n.kind == .Row || n.kind == .Grid || n.kind == .Stack
+    let show = says || !box || n.on != 0u32 || (n.kind == .Row && n.kids.len() > 1u64)
+    if show && n.kind != .Space {
+        let pad = ""
+        for _i in 0u64..deep { pad.push("  ") }
+        out.push("$pad$line")
+    }
+    if n.kind == .Text { return }
+    for i in 0u64..n.kids.len() {
+        let k = w.node(n.kids[i])
+        if drawing && k.kind != .Label && k.on == 0u32 { continue }
+        w.outlined(n.kids[i], if show { deep + 1u64 } else { deep }, mut out)
+    }
+}
+
+priv fn name_word(k: stage.Name) -> str {
+    for (w, x) in stage.name_table() { if x == k { return w.clone() } }
+    "?"
+}

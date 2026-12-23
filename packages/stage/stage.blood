@@ -8,11 +8,6 @@ priv const STEPS: u64 = 5_000_000u64
 priv const STEPS_COLD: u64 = 50_000_000u64
 priv const BYTES: u64 = 64_000_000u64
 
-/// A module, compiled. It belongs to no world: compile it once and put it in every world that needs it.
-pub struct stage.Module {
-    priv code: ps.Compiled
-}
-
 /// One screen and everything in it.
 pub struct stage.World {
     priv page: ps.Page
@@ -25,19 +20,16 @@ pub struct stage.World {
     priv cold: bool
 }
 
-/// Compiles a module. `path` is where it lies without its ending (`kit/show`, `apps/board`, `screens/home`): others
-/// import it by that, and troubles name it. JSX, `import` and `export` are as docs/PAGES.md has them.
-pub fn stage.compile(path: str, source: str) -> Result<stage.Module, stage.Trouble> {
-    .Ok(stage.Module { code: ps.page_compile(path, source)? })
-}
-
 /// The engine itself, compiled. Keep it for every world you make.
 pub fn stage.engine() -> Result<stage.Module, stage.Trouble> { stage.compile("stage.js", STAGE_JS) }
 
 /// An empty world of 1200 by 800 points. `seed` is what `Math.random` starts from.
-pub fn stage.world(engine: stage.Module, seed: u64) -> Result<stage.World, stage.Trouble> {
-    let page = ps.page_new(engine.code, seed, BYTES)?
-    page.start("{\"kits\":{},\"hosted\":true}")?
+pub fn stage.world(engine: stage.Module, seed: u64) -> Result<stage.World, stage.Trouble> { world_of(engine, seed, true) }
+
+/// Without a host the page gets its samples, and its changes wait for nobody.
+priv fn world_of(engine: stage.Module, seed: u64, hosted: bool) -> Result<stage.World, stage.Trouble> {
+    let page = ps.page_new(engine, seed, BYTES)?
+    page.start("{\"kits\":{},\"hosted\":$hosted}")?
     .Ok(stage.World { page: move page, style: "\"night\"", renew: true, arrived: false, cold: true })
 }
 
@@ -46,7 +38,7 @@ pub fn stage.world(engine: stage.Module, seed: u64) -> Result<stage.World, stage
 /// Puts a module in, or a new version of one. State made with `useState` stays. The next draw uses it.
 pub fn stage.World.put(mut w: stage.World, path: str, module: stage.Module) {
     if w.page.knows(path) || path.starts_with("kit/") || path.starts_with("styles/") { w.renew = true } else { w.arrived = true }
-    w.page.put(path, module.code)
+    w.page.put(path, module)
 }
 
 /// Takes a module out.
@@ -241,4 +233,4 @@ pub fn stage.quoted(words: str) -> str {
 }
 
 /// The engine as it is, for the lab and for tests: `packages/stage_lab`.
-pub fn stage.page(seed: u64) -> Result<ps.Page, stage.Trouble> { ps.page_new(ps.page_compile("stage.js", STAGE_JS)?, seed, BYTES) }
+pub fn stage.page(seed: u64) -> Result<ps.Page, stage.Trouble> { ps.page_new(stage.engine()?, seed, BYTES) }

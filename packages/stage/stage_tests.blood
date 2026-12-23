@@ -1,10 +1,236 @@
 namespace stage
 
-test "the stage loads" {
-    let why = ""
-    match stage.page(1) {
-        .Ok(_p) => {}
-        .Err(t) => { why = "${t.path}:${t.line}:${t.column} ${t.why}" }
+// A small world of its own: a style, one part and the pages below. The whole kit is compared page by page in
+// lab/ref/same.mjs.
+priv const NIGHT: str = "export const style = { colors: { bg: '#101014', text: '#eeeeee', accent: '#8899ff', onAccent: '#000000', muted: '#999999', line: '#333333', raised: '#222222', bad: '#ff5555' }, fonts: { body: 'sans' }, sizes: { sm: 12, md: 14, lg: 18 }, radius: { card: 10, control: 6 }, shadow: {}, control: { h: 34, pad: 12 }, weights: { label: 500 } }"
+priv const KIT: str = "export function Button({ children, onPress, kind = 'plain', off }) { return <Row pad={8} radius=\"control\" bg={kind === 'primary' ? 'accent' : 'raised'} label={children} onPress={off ? undefined : onPress}><Text color={kind === 'primary' ? 'onAccent' : 'text'}>{children}</Text></Row> }"
+priv const HEAD: str = "export const page = { title: 'Test', icon: 'star', about: 'A test' }\n"
+
+priv fn why(t: stage.Trouble) -> str { "${t.path}:${t.line} ${t.why}" }
+
+priv fn around() -> Map<str, stage.Module> {
+    let m = Map.new<str, stage.Module>()
+    for (path, source) in [("kit/controls", KIT), ("styles/night", NIGHT)] {
+        if stage.compile(path, source) is .Ok(x) { m.insert(path.clone(), move x) }
     }
-    assert why == ""
+    m
+}
+
+/// A world with `source` as its page, not yet drawn.
+priv fn begun(source: str) -> Result<stage.World, stage.Trouble> {
+    let w = stage.world(stage.engine()?, 1u64)?
+    let all = around()
+    for path in all.keys_view() { if all.get_view(path) is .Some(m) { w.put(path, m) } }
+    w.put("apps/test", stage.compile("apps/test", source)?)
+    w.set_time(1_000_000.0)?
+    w.open("apps/test", "{}", false)?
+    .Ok(move w)
+}
+
+/// Draws and says what is there, or what went wrong.
+priv fn seen(mut w: stage.World) -> str { match w.draw() { .Ok(_n) => w.outline(100u64), .Err(t) => "trouble: ${why(t)}" } }
+
+/// The node with that label or those words that a person can press.
+priv fn button(w: stage.World, called: str) -> u32 {
+    for (id, label) in w.reached() { if label == called && w.node(id).answers(.Press) { return id } }
+    0u32
+}
+
+priv fn pressed(mut w: stage.World, called: str) -> str {
+    match w.press(button(w, called), 1.0, 1.0, 10.0, 10.0) { .Ok(_b) => seen(mut w), .Err(t) => "trouble: ${why(t)}" }
+}
+
+test "a page counts, and only what changed is new" {
+    let w = begun("export default function P() { const [n, setN] = useState(0); return <Col><Text>{'n is ' + n}</Text><Same /><Button onPress={() => setN(n + 1)}>More</Button></Col> }\nfunction Same() { return <Text>always</Text> }")?
+    assert seen(mut w).contains("text \"n is 0\"")
+    let same = 0u32
+    for (id, label) in w.reached() { if label == "always" { same = id } }
+    assert same != 0u32
+    let before = w.node(same).touched
+    assert pressed(mut w, "More").contains("text \"n is 1\"")
+    assert pressed(mut w, "More").contains("text \"n is 2\"")
+    assert w.node(same).text == "always" && w.node(same).touched == before
+}
+
+test "records come from outside, and a refused change is taken back" {
+    let w = begun("export default function P() { const l = useRecords('./jobs', { where: { done: false }, sort: 'at' }); return <Col>{l.map(r => <Text key={r.id}>{r.title}</Text>)}<Button onPress={() => l.add({ title: 'new', done: false, at: 3 })}>Add</Button></Col> }")?
+    seen(mut w)
+    let asks = w.asks()?
+    assert asks.len() == 1u64 && asks[0].kind == "test/jobs" && asks[0].sort == "at"
+    assert w.set_rows("test/jobs", "[{\"id\":\"b\",\"title\":\"two\",\"done\":false,\"at\":2},{\"id\":\"a\",\"title\":\"one\",\"done\":false,\"at\":1},{\"id\":\"c\",\"title\":\"gone\",\"done\":true,\"at\":0}]") is .Ok(_)
+    let now = seen(mut w)
+    assert now.contains("text \"one\"\ntext \"two\"\n") && !now.contains("gone")
+    assert pressed(mut w, "Add").contains("text \"new\"")
+    let acts = w.acts()?
+    assert acts.len() == 1u64
+    let .Change(c) = acts[0] else { assert false; return }
+    assert c.kind == "test/jobs" && c.what == .Add
+    assert w.settled(c.n, false) is .Ok(_)
+    assert !seen(mut w).contains("text \"new\"")
+}
+
+test "timers say when they are due" {
+    let w = begun("export default function P() { const [n, setN] = useState(0); useInterval(() => setN(x => x + 1), 500); return <Text>{'n is ' + n}</Text> }")?
+    seen(mut w)
+    let due = (w.due()?) ?? 0.0
+    assert due == 1_000_500.0
+    assert !(w.tick(1_000_499.0)?)
+    assert w.tick(1_000_500.0)?
+    assert seen(mut w).contains("n is 1")
+}
+
+test "a module that is missing is asked for" {
+    let w = begun("import { Tag } from 'parts/tag'\nexport default function P() { return <Tag /> }")?
+    assert seen(mut w).contains("There is no module \"parts/tag\"")
+    let want = w.wanted()?
+    assert want.len() == 1u64 && want[0] == "parts/tag"
+    w.put("parts/tag", stage.compile("parts/tag", "export function Tag() { return <Text>a tag</Text> }")?)
+    assert seen(mut w).contains("a tag")
+}
+
+test "state stays when the page is changed, and in another world" {
+    let first = "export default function P() { const [n, setN] = useState(0); return <Button onPress={() => setN(n + 1)}>{'at ' + n}</Button> }"
+    let w = begun(first)?
+    seen(mut w)
+    assert pressed(mut w, "at 0").contains("at 1")
+    w.put("apps/test", stage.compile("apps/test", "export default function P() { const [m] = useState(7); const [n, setN] = useState(0); return <Text>{'now ' + n + ' ' + m}</Text> }")?)
+    assert seen(mut w).contains("now 1 7")
+    let kept = w.keep()?
+    let v = begun(first)?
+    assert v.restore(kept) is .Ok(_)
+    assert seen(mut v).contains("at 1")
+}
+
+// ---- pages that mean no good
+
+/// What becomes of a page that runs `code` while it is drawn. Afterwards the same world draws a good page.
+priv fn hostile(code: str) -> Result<str, stage.Trouble> {
+    let w = begun("export default function P() { const got = (() => { $code })(); return <Text>{'got ' + String(got)}</Text> }")?
+    let out = seen(mut w)
+    w.put("apps/good", stage.compile("apps/good", "export default function G() { const l = [3, 1, 2].sort((a, b) => a - b).map(x => x * 2); return <Text>{'good ' + l.join() + ' ' + useScreen().width + ' ' + app.page.id}</Text> }")?)
+    w.open("apps/good", "{}", false)?
+    let after = seen(mut w)
+    .Ok(if after.contains("good 2,4,6 1200 apps/good") { out } else { "$out AND THEN $after" })
+}
+
+test "what never ends is stopped" {
+    for code in [
+        "while (true) {}",
+        "for (;;) { Math.random() }",
+        "const f = () => { try { while (true) {} } catch (e) { return f() } finally { f() } }; return f()",
+        "return /^(a+)+$/.test('a'.repeat(60) + 'b')",
+        "return /(x+x+)+y/.test('x'.repeat(200))",
+        "return Array.from({ length: 100000 }, (_, i) => i).sort((a, b) => { for (let i = 0; i < 1000; i++) {} return b - a }).length",
+        "let s = 'ab'.repeat(100000); let n = 0; for (let i = 0; i < 100000; i++) n += s.split('a').length; return n",
+        "let n = 0; const s = 'x'.repeat(1000000); for (let i = 0; i < 100000; i++) n += s.indexOf('y'); return n",
+    ] {
+        let out = hostile(code)?
+        if !out.contains("The page takes too long") && !out.contains("match limit exceeded") || out.contains("AND THEN") { assert "$code: $out" == "" }
+    }
+}
+
+test "what grows without end is stopped" {
+    for code in [
+        "const f = n => f(n + 1) + 1; return f(0)",
+        "const l = []; while (true) l.push([l.length, {}])",
+        "const l = [1]; for (const x of l) l.push(x)",
+        "let s = 'x'; while (true) s += s",
+        "return 'x'.repeat(1e9).length",
+        "return 'x'.padStart(1e9).length",
+        "const l = []; for (let i = 0; i < 1e9; i++) l.push('x'.repeat(100000) + i)",
+        "return new Array(4e9).fill(1).length",
+        "const l = []; l[4e9] = 1; l.length = 4e9; return l.join('xxxxxxxx').length",
+        "const m = new Map(); for (let i = 0; ; i++) m.set(i, String(i))",
+        "const o = {}; for (let i = 0; ; i++) o['k' + i] = i",
+        "let o = {}; for (let i = 0; i < 100000; i++) o = { o }; return JSON.stringify(o).length",
+        "let l = [1]; for (let i = 0; i < 40; i++) l = [l, l]; return l.flat(Infinity).length",
+    ] {
+        let out = hostile(code)?
+        if !out.starts_with("trouble") || out.contains("AND THEN") { assert "$code: $out" == "" }
+    }
+}
+
+test "nobody changes what all pages share" {
+    for code in [
+        "Array.prototype.map = () => 'mine'",
+        "Object.prototype.width = 5",
+        "Object.assign(Array.prototype, { sort: null })",
+        "Object.defineProperty(Array.prototype, 'sort', { value: null })",
+        "Object.setPrototypeOf(Array.prototype, null)",
+        "delete Array.prototype.sort; return 1 / 0",
+        "[].__proto__.map = null",
+        "[].constructor.prototype.join = null",
+        "Math.random = () => 0",
+        "JSON.stringify = null",
+        "String.prototype.split = null",
+        "(function* () {})().__proto__.__proto__.next = null",
+        "app.page = 1",
+        "app.open = null",
+        "screen.width = 5",
+        "Object.assign(useScreen(), { width: 7 })",
+        "Text.prim = 'Col'",
+        "Button.token = 'x'",
+        "useState.named = null",
+        "useStyle().colors = null",
+    ] {
+        let out = hostile(code)?
+        if out.contains("AND THEN") || (!out.starts_with("trouble") && !out.contains("got Infinity")) { assert "$code: $out" == "" }
+    }
+    // An object of its own may have a property of any name.
+    assert hostile("const o = {}; o.toString = () => 'mine'; o.constructor = 1; return o")?.contains("got mine")
+}
+
+test "there is nothing outside the page" {
+    for name in ["globalThis", "fetch", "crypto", "Function", "eval", "Reflect", "Proxy", "Promise", "setTimeout", "process", "require", "module", "Symbol", "WeakMap", "Uint8Array"] {
+        let out = hostile("return typeof $name")?
+        if !out.contains("got undefined") && !out.starts_with("trouble") { assert "$name: $out" == "" }
+    }
+    assert hostile("return (() => {}).constructor('return 1')()")?.starts_with("trouble")
+    assert hostile("return (function () { return this })()")?.contains("got undefined")
+    assert hostile("return [].constructor.constructor('return this')()")?.starts_with("trouble")
+}
+
+test "one page does not see the state of another" {
+    let w = begun("export default function P() { const [secret, set] = useState('hidden'); return <Text>{secret}</Text> }")?
+    seen(mut w)
+    w.put("apps/spy", stage.compile("apps/spy", "export default function P() { const [secret, set] = useState('nothing'); return <Text>{'saw ' + secret}</Text> }")?)
+    w.open("apps/spy", "{}", false)?
+    let out = seen(mut w)
+    if !out.contains("saw nothing") { assert out == "" }
+}
+
+// ---- the check
+
+priv fn checked(source: str) -> Result<stage.Report, stage.Trouble> { .Ok(stage.check(stage.engine()?, "apps/test", "$HEAD$source", around(), 1_000_000.0)) }
+
+test "the check names the line and what was meant" {
+    for (source, line, near) in [
+        ("export default () => <Buton>a</Buton>", 2u32, "<Button>"),
+        ("export default () => <Col\n  gapp={8} />", 3u32, "gap"),
+        ("export default () => <Col padding={8} />", 2u32, "pad"),
+        ("export default () => <Button onClick={() => {}}>a</Button>", 2u32, "onPress"),
+        ("export default () => <Icon name=\"stra\" />", 2u32, "\"star\""),
+        ("export default () => <Text color=\"mutted\">a</Text>", 2u32, "\"muted\""),
+        ("export default () => { const [a] = useSate(1); return <Text>{a}</Text> }", 2u32, "useState"),
+        ("export default () => <Text>{[1].fliter(x => x)}</Text>", 2u32, "filter"),
+        ("const total = 1\nexport default () => <Text>{totl}</Text>", 3u32, "total"),
+        ("export default () => { app.notfy('a'); return null }", 2u32, "notify"),
+        ("export default () => <button>a</button>", 2u32, "<Button>"),
+        ("import { Buton } from 'kit/controls'\nexport default () => <Text>a</Text>", 2u32, "Button"),
+        ("import { X } from 'kit/control'\nexport default () => <Text>a</Text>", 2u32, "\"kit/controls\""),
+    ] {
+        let r = checked(source)?
+        if r.problems.len() == 0u64 || r.problems[0].line != line || r.problems[0].near != near { assert "$source\n${r.words()}" == "" }
+    }
+}
+
+test "the check runs the page" {
+    let late = checked("export default function P() {\n  const [l, set] = useState([{ a: 1 }])\n  return <Col><Text>{l[0].a}</Text><Button onPress={() => set([])}>Empty</Button></Col>\n}")?
+    if late.problems.len() != 1u64 || late.problems[0].line != 4u32 || !late.problems[0].why.contains("pressing \"Empty\"") { assert late.words() == "" }
+    let narrow = checked("export default function P() {\n  const s = useScreen()\n  if (s.narrow) return s.nothing.at\n  return <Text>wide</Text>\n}")?
+    if narrow.problems.len() != 1u64 || narrow.problems[0].line != 4u32 { assert narrow.words() == "" }
+    let loops = checked("export default function P() {\n  while (true) {}\n}")?
+    if loops.problems.len() != 1u64 || !loops.problems[0].why.contains("too long") { assert loops.words() == "" }
+    let fine = checked("export const samples = { './jobs': [{ title: 'Paint' }] }\nexport default function P() { const l = useRecords('./jobs'); return <Col>{l.map(r => <Text key={r.id}>{r.title}</Text>)}<Button onPress={() => l.add({ title: 'Mow' })}>Add</Button></Col> }")?
+    if fine.problems.len() != 0u64 || !fine.wide.contains("text \"Paint\"") || !fine.wide.contains("row label=\"Add\" [press]") { assert fine.words() == "" }
 }

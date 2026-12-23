@@ -32,23 +32,36 @@ pub struct ps.Page {
     priv make: Slot
     priv engine: Slot
     priv now: f64
+    /// What `Math.random` starts from.
+    priv seed: u64
     priv blank: stage.Node
 }
 
-/// A module, compiled. It does not depend on a VM: keep it and give it to every screen that uses it.
-pub fn ps.page_compile(path: str, source: str) -> Result<ps.Compiled, stage.Trouble> {
-    match page_compile_module(path, source, 1_048_576u64) {
-        .Ok(c) => .Ok(c),
+/// A module, compiled. It belongs to no world: compile it once and put it in every world that needs it.
+pub struct stage.Module {
+    priv code: ps.Compiled
+    priv told: stage.Facts
+}
+
+/// Compiles a module. `path` is where it lies without its ending (`kit/show`, `apps/board`, `screens/home`): others
+/// import it by that, and troubles name it. JSX, `import` and `export` are as docs/PAGES.md has them.
+pub fn stage.compile(path: str, source: str) -> Result<stage.Module, stage.Trouble> {
+    let told: stage.Facts = stage.Facts { title: "" }
+    match page_compile_module(path, source, 1_048_576u64, mut told) {
+        .Ok(c) => .Ok(stage.Module { code: move c, told: move told }),
         .Err(d) => .Err(page_diagnostic(d, path)),
     }
 }
+
+/// What the module says without being run: `title`, `icon` and `about` of its page, what it imports and exports.
+pub fn stage.Module.facts(m: stage.Module) -> view stage.Facts { m.told }
 
 priv fn page_diagnostic(d: Diagnostic, path: str) -> stage.Trouble {
     stage.Trouble { why: d.message.clone(), path: path.clone(), line: d.line, column: d.col }
 }
 
 /// A new VM with `stage` (stage.js, compiled) in it. `steps` and `bytes` are what one draw or press may use.
-pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page, stage.Trouble> {
+pub fn ps.page_new(stage: stage.Module, seed: u64, bytes: u64) -> Result<ps.Page, stage.Trouble> {
     let lim: VmLimits = diag_limits_default()
     lim.has_max_heap_bytes = true
     lim.max_heap_bytes = bytes
@@ -57,14 +70,14 @@ pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page,
     lim.max_steps = 100_000_000u64
     provide { PageClock(0.0), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
         let vm: Vm = vm_new(lim, diag_translate_default())
-        vm.rng_state = if seed == 0u64 { 1u64 } else { seed }
         vm_init_builtins(mut vm)
         vm_load_program(mut vm, bc_program_new("", ""))
         vm.page.on = true
+        vm.page.builtins = vm.heap.objs.len()
         vm.heap.recycle = true
         page_collected(mut vm)
-        let p: ps.Page = ps.Page { vm: move vm, make: SLOT_UNDEF, engine: SLOT_UNDEF, now: 0.0, blank: page_blank_node(.Space) }
-        let entry: u32 = compiled_merge_module_into_vm(mut p.vm, stage, "stage.js", stage.program.source)
+        let p: ps.Page = ps.Page { vm: move vm, make: SLOT_UNDEF, engine: SLOT_UNDEF, now: 0.0, seed: if seed == 0u64 { 1u64 } else { seed }, blank: page_blank_node(.Space) }
+        let entry: u32 = compiled_merge_module_into_vm(mut p.vm, stage.code, "stage.js", stage.code.program.source)
         p.vm.page.stage_protos = p.vm.program.protos.len().to_u32()
         let made: Slot = page_function(mut p.vm, entry)
         let exports: Slot = page_object(mut p.vm)
@@ -77,8 +90,8 @@ pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page,
 }
 
 /// Puts a module in, or a new version of one. It takes effect when the stage begins again.
-pub fn ps.Page.put(mut p: ps.Page, path: str, module: ps.Compiled) {
-    let entry: u32 = compiled_merge_module_into_vm(mut p.vm, module, path, module.program.source)
+pub fn ps.Page.put(mut p: ps.Page, path: str, module: stage.Module) {
+    let entry: u32 = compiled_merge_module_into_vm(mut p.vm, module.code, path, module.code.program.source)
     p.vm.page.entries.insert(path.clone(), entry)
 }
 
@@ -185,6 +198,9 @@ priv fn page_rest(mut vm: Vm) {
 pub fn ps.Page.start(mut p: ps.Page, setup: str) -> Result<bool, stage.Trouble> {
     provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
         let make: Slot = p.make
+        p.vm.rng_state = p.seed
+        // Begun once more: the stage may use every name again.
+        for key in p.vm.page.names.keys_view() { if p.vm.page.names.lookup(key) is .Some(v) { p.vm.globals.insert(key, v) } }
         let cfg: Slot = bi_json_parse_str(mut p.vm, setup) ?? SLOT_UNDEF
         if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
         p.vm.page.roots.push(cfg)
@@ -195,9 +211,28 @@ pub fn ps.Page.start(mut p: ps.Page, setup: str) -> Result<bool, stage.Trouble> 
         let engine: Slot = page_invoke(mut p, make, SLOT_UNDEF, [cfg])?
         p.vm.page.roots.push(engine)
         p.engine = engine
+        page_close(mut p.vm)
         page_names(mut p)
         .Ok(true)
     }
+}
+
+/// The stage has begun and holds what it needs. From here on nobody changes what the language brings, and of its names
+/// only those of docs/PAGES.md are there.
+priv fn page_close(mut vm: Vm) {
+    for i in 0u64..vm.page.builtins { if vm.heap.objs[i].alive { page_shut(mut vm, i) } }
+    let known: Map<u32, Slot> = Map.new<u32, Slot>()
+    for name in READ_NAMES.split(" ") {
+        if name.len() == 0u64 { continue }
+        let key: u32 = str_intern(mut vm.strs, name)
+        if vm.globals.lookup(key) is .Some(v) { known.insert(key, v) }
+    }
+    if vm.page.names.len() == 0u64 {
+        vm.page.names = vm.globals.clone()
+        for v in vm.page.names.values_view() { vm.page.roots.push(v) }
+    }
+    vm.globals = known
+    vm.glob_cache_idx = 0xffff_ffffu32
 }
 
 /// Makes the names of the stage and the kit global.
