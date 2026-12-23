@@ -33,7 +33,7 @@ loop {
 
 | Call | When |
 |---|---|
-| `Core.new(Device, now, wall)` | Once. `seed` is a random number from the system. `fields: true` only for a shell with text fields of its own (a browser). `from` is the address of the server the client was loaded from, if one was |
+| `Core.new(Device, now, wall)` | Once. `seed` is a random number from the system. `fields: true` only for a shell with text fields of its own (a browser). `from` is the address of the server the client was loaded from, if one was. `seat` only for a second window over the same kept things: a few random letters |
 | `place(zone, locale)` | Before `start`, and when either changes |
 | `size(w, h, scale, insets)` | Before `start`, and when it changes. Points, pixels in a point, and what notch, status bar and home bar take. While a keyboard covers part of the screen, `h` is what is left and the bottom inset is 0. Pages are told of the room without the insets |
 | `still(yes)` | The system asks for less motion |
