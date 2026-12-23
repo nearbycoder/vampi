@@ -38,7 +38,7 @@ Files: `screens/shell`, `home`, `library`, `styles`, `search`, `page-bar`, `envi
 | `notices` (device) | `id`, `text`, `tone` `bad` `good` or blank, `at_ms`, `undo` (id of a change that can be taken back). `.remove` dismisses. Refused actions and `app.notify` make them |
 | `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `app` (the library app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |
 | `versions` | As under Settings, asked with `where: { of: 'pages/board' }`. `<Preview page="pages/board@12">` shows version 12 |
-| `chats`, `messages`, `asks`, `changes`, `agents` | As under Chat. Also `asks.from`: the title of its chat, and `asks.at_ms` |
+| `chats`, `messages`, `asks`, `changes`, `agents` | As under Chat. Also `asks.at_ms`. `asks.from` is where the data comes from; the title of its chat is read from `chats` |
 | `automations` | As under Settings |
 | `library` (made, long) | `id`, `path` (`apps/water`), `title`, `icon`, `about`, `topic`, `dark`, `kept` (id of the page made from it), `look` `{ bg, surface, text, muted, accent, line }`: what its card is drawn with before the code is here |
 | `topics` (made) | `id`, `title`, `count` |
@@ -120,7 +120,7 @@ Shift+Enter; `up`, `down`, `escape` and `mod+…` reach `useKey` while a field h
 ## Settings
 
 `screens/settings.jsx` is opened with `app.open('settings', { section, item })`: `section` is `agents integrations automations safety look
-devices data about`, `item` one thing in it (a connection, an automation). Both blank shows the first section, or on a phone the list.
+devices data about`, `item` one thing in it (a connection, an automation, an agent; `agent` and `automation` are taken too). Both blank shows the first section, or on a phone the list.
 A style may replace every exported part by its name.
 
 Times come twice: `…_ms` to sort and draw, and words (`when`, `next`) the server wrote in the person's own time zone. Every kind here is made by the
@@ -129,31 +129,31 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | Kind or function | Fields |
 |---|---|
 | `machine`, one record `here` | `name`, `version`, `latest`, `notes` (link), `system` (`Linux, x86-64`), `address`, `open` (other devices reach it), `looking` (searches for agents now), `back` (the address a sign-in returns to, for an app of the person's own), `inviting_ms` (when the pairing code ends, 0 without one), `records`, `chats`, `pages`, `space`: `[{ name, bytes }]`. May put: `name` |
-| `agents` | `name`, `by`, `about`, `icon`, `site`, `version`, `latest`, `status` (`ready missing`), `account` (`in out unknown`), `plan`, `limits`: `[{ name, used, resets }]` (percent, words), `limited` (words, while the maker refuses because of a limit), `methods`: `[{ id, name, about }]`, `how` (the maker's install command), `task` (blank, `install update sign_in sign_out models`), `step`, `link`, `code`, `wants_code` (a sign-in under way), `trouble`, `trusted` (may use Vampi's own tools unasked), `model`, `effort` (what new chats start with; blank is the maker's choice). May put: `model`, `effort`, `trusted: false` |
+| `agents` | `name`, `by`, `about`, `icon`, `site`, `version`, `latest`, `status` (`looking ready missing`), `account` (`in out unknown`), `plan`, `limits`: `[{ name, used, resets }]` (percent, words), `limited` (words, while the maker refuses because of a limit), `methods`: `[{ id, name, about }]`, `how` (the maker's install command), `task` (blank, `install update sign_in sign_out models`), `step`, `link`, `code`, `wants_code` (a sign-in under way), `trouble`, `trusted` (may use Vampi's own tools unasked), `model`, `effort` (what the last chat with it used; it is offered when new chats go to it), `short` (`Claude`, for narrow places). May put: `trusted: false` |
 | `models` | `id` (`claude/opus`), `agent`, `model`, `name`, `about`, `star`, `levels`: `[{ id, name, usual }]`. A blank `model` is what the agent chooses itself. Only agents that are ready. May put: `star` |
-| `settings/chat` | `agent`: who new chats go to. May put |
+| `settings/chat` | As under Chat: the one place that says what a new chat starts with. Going to another agent writes its `model` and `effort` along |
 | `connections` | `title`, `about`, `icon`, `site`, `via` (`http api program`), `url`, `command` (the whole line), `on`, `status` (`off connecting ready sign_in key refused failed`), `why`, `link` (a sign-in under way), `needs`: `[{ name, label, about, set, optional, plain }]`, `reads`, `writes` (`auto ask off mixed`: the mode of all of its tools of that sort), `tools` (how many), `used` (words), `ideas`: words to ask for. May put: `on: false`. |
 | `tools` | `id` (`linear/create_issue`), `connection`, `name`, `title`, `about`, `writes`, `mode` (`auto ask off`), `used` (words), `uses` (this week). May put: a stricter `mode` (`auto` → `ask` → `off`, or back from `off` to `ask`) |
 | `catalog` | `title`, `about`, `icon`, `group`, `site`, `via`, `sign_in`, `needs` as above, `added` |
 | `automations` | `title`, `about` (what it does), `icon`, `who` (made it), `status` (`on running paused waiting refused failing`), `why`, `when` (`0 8 * * 1-5`, `every 5m` or `hook`), `words` (`Weekdays at 08:00`), `next`, `last` (words), `next_ms`: its times in the next 24 hours, at most 48, `may`: `[{ service, icon, does, writes, mode }]`, `code` (the program), `page`, `page_title`, `terms` (number of what is asked to be allowed), `was` (what changed since it was allowed, words). May put: `paused: true`; may remove |
-| `runs` | `automation`, `at_ms`, `when`, `took`, `status` (`running done failed asking`), `why`, `said` (its result, one line), `calls`: `[{ service, icon, does, detail, writes, status, took }]`. The last 20 of each |
-| `asks` | Questions open now: `title`, `detail`, `service`, `icon`, `from` (chat or automation), `when`, `always` (it may be allowed for good) |
+| `runs` | Those of an automation also have `automation`, `when` (words) and `said` (its result, one line). A call also has `icon` (of its service). The last 20 of each automation |
+| `asks` | As under Chat; `chat` or `run` leads to who asks. Here only those with `kind: 'allow'` that are `pending` |
 | `flows` | What may pass from one service to another: `from`, `from_title`, `to`, `to_title`, `mode` (`auto ask off`), `since`, `uses`. Pairs that are not here ask. May put: a stricter `mode`; may remove |
 | `rules` | What always asks: `title`, `about`, `icon`, `fixed` (nobody can turn it off), `on`. May put: `on: true` |
 | `settings/safety` | `pages`, `screens`, `styles`: `live` or `draft`, for changes agents make. May put: `draft` |
 | `drafts` | Changes that wait: `id` (`pages/board`), `title`, `who`, `when`, `about`. May remove |
 | `grants` | What was allowed, newest first: `words`, `service`, `icon`, `from`, `device`, `when`, `at_ms`, `for` (`once always`), `on`. May put: `on: false` |
-| `styles` | `title`, `about`, `dark`, `style` (what it sets, as in `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
+| `styles` | `title`, `about`, `dark`, `style` (whole: what it leaves out filled in from `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
 | `settings/look` | `style` (its id), `over`: a part of a style laid over it, for every page and device. May put |
 | `devices` | `name`, `sort` (`phone tablet laptop desktop browser`), `app` (`Android app 0.6`), `this`, `here` (connected now), `seen`, `paired` (words). May put: `name` |
-| `changes` | `title`, `of` (kind in words), `who`, `sort` (`you agent automation`), `did` (`changed added deleted`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone), `undone`. Newest 200 |
+| `changes` | As under Chat, but here all of them, also those a person made: `of` (kind in words, `Tasks`), `who`, `sort` (`you agent automation`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone). For a record `title` is its name and `text` is blank. Newest 200 |
 | `modules` | Pages, screens and styles with a history: `id` (`screens/home`), `title`, `sort` (`page screen style`), `ships` (came with Vampi), `differs` (from how it came), `gone`, `count`, `when` |
 | `versions` | `of` (`screens/home`), `n`, `who`, `when`, `about` (what was asked), `more`, `less` (lines), `now`. Newest 30 of each |
 | `copies` | `when`, `at_ms`, `bytes`, `path`, `auto`, `why` (it failed) |
 | `settings/copies` | `every` (`day week never`), `keep`. May put |
+| `app.open(id, { version: 12 })`, `app.open(id, { draft: true })` | The page as it was in a version, or as a waiting draft would make it, to look at only |
 | `app.do({ agent, task })` | `look`, `models` (read them again), `cancel`. `agent` blank looks for all |
 | `app.do({ connection, task })` | `check`, `cancel` |
-| `app.do({ undo: ID })` | Takes back one change of `changes`; the undo is a change too |
 
 `Trusted`: what is in `do`, and what the client writes on it. The client sends `do` as it is, and the server refuses it from anything else. Where the last column names
 something, the client asks for it itself after the press, so page code never sees it. `kind` is as on `Button`, `w="fill"` as wide as there is room.

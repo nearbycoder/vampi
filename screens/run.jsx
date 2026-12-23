@@ -97,12 +97,19 @@ export function Ask({ ask, of = 1 }) {
   )
 }
 
+// What will be sent. Words wrap, so that none of them is out of sight when a person decides.
+export function AskDetail({ title, text }) {
+  const s = useStyle()
+  if (typeof parsed(text) === 'object') return <Details title={title} text={text} />
+  return <Col w="fill" gap={6}><Text size="xs" color="muted">{title}</Text><Col w="fill" pad={[12, 10]} border="line" borderW={s.line} radius="control"><Text size="sm" w="fill" select>{text}</Text></Col></Col>
+}
+
 export function AskAllow({ ask }) {
   const once = ask.options.filter(o => !o.always), always = ask.options.filter(o => o.always)
   return (
     <>
       {(ask.from ?? []).length > 0 && ask.to && <DataFlow from={ask.from} to={ask.to} />}
-      {ask.detail && <Scroll w="fill" maxH={220}><Details title={ask.to ? 'What ' + ask.to + ' will get' : 'Exactly this'} text={ask.detail} /></Scroll>}
+      {ask.detail && <Scroll w="fill" maxH={220}><AskDetail title={ask.to ? 'What ' + ask.to + ' will get' : 'Exactly this'} text={ask.detail} /></Scroll>}
       <Row w="fill" gap={8} wrap>
         {once.map((o, i) => <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind={i ? 'plain' : 'primary'} />)}
         {always.map(o => <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind="quiet" />)}
