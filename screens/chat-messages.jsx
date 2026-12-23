@@ -131,13 +131,14 @@ const upper = t => t.charAt(0).toUpperCase() + t.slice(1)
 // Steps in words: 'Changed Board and read 4 things'.
 export const stepsInWords = steps => {
   const tools = steps.filter(m => m.role === 'tool'), of = (...k) => tools.filter(m => k.includes(m.does ?? 'other')), out = []
-  const named = (l, verb, more) => { if (l.length) { const what = [...new Set(l.map(m => m.detail).filter(Boolean))]; out.push(verb + ' ' + (what.length === 1 && what[0].length < 28 ? what[0] : many(Math.max(what.length, 1), more))) } }
+  const named = (l, verb, more) => { if (l.length) { const what = [...new Set(l.map(m => m.detail).filter(Boolean))]; out.push(verb + ' ' + (what.length === 1 && what[0].length < 28 && !what[0].includes(',') ? what[0] : many(Math.max(what.length, 1), more))) } }
   named(of('make'), 'made', 'thing'); named(of('change'), 'changed', 'thing')
   if (of('run').length) out.push('ran ' + (of('run').length === 1 ? 'a program' : of('run').length + ' programs'))
   const services = [...new Set(of('call').map(m => m.service).filter(Boolean))]
   if (of('call').length) out.push('used ' + (services.length && services.length < 3 ? services.join(' and ') : many(of('call').length, 'service')))
   if (of('search').length) out.push('searched' + (of('search').length > 1 ? ' ' + of('search').length + ' times' : ''))
-  if (of('read').length) out.push('read ' + many(of('read').length, 'thing'))
+  const touched = [...of('make', 'change')].map(m => m.detail)
+  named(of('read').filter(m => !touched.includes(m.detail)), 'read', 'thing')
   if (of('check').length) out.push('checked it')
   if (!out.length) return tools.length ? many(tools.length, 'step') : 'Thought'
   const l = out.slice(0, 3)
@@ -212,7 +213,7 @@ export function Changes({ list, onUndo }) {
 
 // ---- What Vampi says, and trouble
 
-export function Asked({ message: m }) { return <StepLine icon={m.ok === false ? 'ban' : 'shield'} title={m.text} detail={m.detail} /> }
+export function Asked({ message: m }) { return <StepLine icon={m.ok === false ? 'ban' : m.ok ? 'shield' : 'help'} title={m.text} detail={m.detail} /> }
 
 export function Trouble({ note, agent, last, onRetry, onModel }) {
   const s = useStyle(), name = agent?.name ?? 'The agent', why = note.reason
@@ -303,9 +304,9 @@ export function Conversation({ chat, docked, onModel }) {
   const [more, setMore] = useState(0)
   // The first message shown moves in steps of 40, so that what is on screen stays when a new one comes.
   const count = chat.count ?? 0, limit = 60 + count % 40 + more
-  const said = useRecords('messages', { where: { chat: chat.id }, sort: 'n', limit: -limit }), changes = useRecords('changes', { where: { chat: chat.id } })
-  const runs = useRecords('runs', { where: { chat: chat.id } }), agent = useRecord('agents', chat.agent)
+  const said = useRecords('messages', { where: { chat: chat.id }, sort: 'n', limit: -limit }), agent = useRecord('agents', chat.agent)
   const turns = turnsOf(said.filter(m => m.status !== 'queued'))
+  const changes = useRecords('changes', { where: { chat: chat.id, turn: turns.map(t => t.id) } }), runs = useRecords('runs', { where: { id: said.filter(m => m.run).map(m => m.run) } })
   const ask = (text, instead) => app.ask(text, { chat: chat.id, instead })
   const undo = (list, undone) => { for (const c of list) changes.put(c.id, { undone }) }
   let day = ''

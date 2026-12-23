@@ -111,7 +111,8 @@ export function ModelPicker({ use, onUse, onClose, running, flat = screen.narrow
   const now = modelOf(models, use), limits = agents.get(use.agent)?.limits ?? [], out = agent?.account === 'out'
   const at = mark < 0 ? (words ? 0 : shown.findIndex(m => m.id === now?.id)) : Math.min(mark, shown.length - 1)
   const setup = id => { onClose?.(); app.open('settings', { section: 'agents', agent: id }) }
-  const pick = m => { if (!m) return; onUse(switched(m, use)); if (!(m.levels ?? []).length || !flat) onClose?.() }
+  // It stays open for a model with levels, so that one can be chosen; pressing the model in use closes it.
+  const pick = m => { if (!m) return; if (m.id !== now?.id) onUse(switched(m, use)); if (m.id === now?.id || !(m.levels ?? []).length) onClose?.() }
   const step = by => shown.length && setMark((Math.max(at, by > 0 ? -1 : 0) + by + shown.length) % shown.length)
   useKey('up', () => step(-1))
   useKey('down', () => step(1))

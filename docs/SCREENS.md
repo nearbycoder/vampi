@@ -70,7 +70,7 @@ Files: `screens/chat` (the frame), `chat-list`, `chat-messages`, `chat-composer`
 | … `agent` | Markdown; `status` `streaming` `done` `stopped`; `model` (title of the one that wrote it) |
 | … `thought` | `status` `streaming` `done`; `took_ms` |
 | … `tool` | `name`, `does` (`read` `search` `change` `make` `run` `call` `check` `other`), `text` (what it did, in plain words), `detail` (what it acted on, one line), `service` (title of the connected service), `input` (JSON text), `output` (text), both clipped; `status` `running` `waiting` `done` `failed` `stopped`; `took_ms`; `run` (id of the program it ran) |
-| … `asked` | A question that was answered: `text` the question, `detail` the answer, `ok` `false` when it was refused |
+| … `asked` | A question that was answered: `text` the question, `detail` the answer, `ok` (only for a permission) whether it was given |
 | … `note` | Something Vampi says. `status` `failed` when it is trouble, and then `reason`: `signed_out` `limit` `missing` `network` `busy` `session` `model`, `resets` (words, for `limit`) |
 | `changes` | One for each page, style or setting an answer changed: `id`, `chat`, `turn` (id of the prompt), `page` (id to open, or blank), `title`, `icon`, `did` `made` `changed` `removed`, `text` (what changed, one line), `undone` **w** (`true` takes it back, `false` brings it back), `trouble` (why that was refused) |
 | `asks` | `id`, `chat`, `run`, `call`, `status` `pending` `answered` `gone`, `kind`, `title`, `about`, and by kind: |

@@ -64,7 +64,7 @@ export function ChatStart({ agents, use, about, onIdea, onModel }) {
 const FIXED = ['home', 'chat', 'settings', 'screens/chat', 'screens/home', 'screens/settings']
 
 export default function Chat({ docked, chat: given, about: beside, onClose }) {
-  const s = useStyle(), chats = useRecords('chats'), agents = useRecords('agents'), start = useRecord('settings', 'chat')
+  const s = useStyle(), chats = useRecords('chats', { sort: '-at_ms' }), agents = useRecords('agents'), start = useRecord('settings', 'chat')
   const wide = !docked && screen.width >= 1000
   const [here, setHere] = useState(given ?? app.params.chat ?? '')
   const [side, setSide] = useState(true)
@@ -74,7 +74,7 @@ export default function Chat({ docked, chat: given, about: beside, onClose }) {
   // A link or a notification opens a chat from outside; what a person opens here stays until then.
   const asked = given ?? app.params.chat
   useEffect(() => { if (asked) setHere(asked) }, [asked])
-  const chat = here === 'new' ? undefined : chats.get(here) ?? (here ? undefined : chats.filter(c => !c.archived).by('-at_ms')[0])
+  const chat = here === 'new' ? undefined : chats.get(here) ?? (here ? undefined : chats.find(c => !c.archived))
   const from = beside ?? (docked ? app.page : app.params.about ? { id: app.params.about, title: app.pages.find(p => p.id === app.params.about)?.title ?? app.params.about } : null)
   const about = from && !FIXED.includes(from.id) ? from : null
   const usable = agents.find(a => a.status === 'ready' && a.account !== 'out') ?? agents.find(a => a.status === 'ready')
@@ -100,7 +100,7 @@ export default function Chat({ docked, chat: given, about: beside, onClose }) {
                 <Row w="fill" justify="center"><Col grow maxW={560}><ChatStart agents={agents} use={use} about={about} onIdea={t => send(t, about)} onModel={() => setChoosing(true)} /></Col></Row>
               </Scroll>
             ) : <Conversation key={chat.id} chat={chat} docked={docked} onModel={() => setChoosing(true)} />}
-            <Composer key={chat?.id ?? 'new'} chat={chat} use={use} onUse={u => chat ? chats.put(chat.id, u) : setFresh(u)} onSend={send} docked={docked} about={about} choosing={choosing} onChoose={setChoosing} focus />
+            <Composer key={chat?.id ?? 'new'} chat={chat} use={use} onUse={u => chat ? chats.put(chat.id, u) : setFresh(u)} onSend={send} docked={docked} about={about} choosing={choosing} onChoose={setChoosing} off={!agents.some(a => a.status === 'ready')} focus />
           </>
         )}
       </Col>

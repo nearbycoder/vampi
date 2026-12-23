@@ -116,7 +116,7 @@ export function ChatList({ current, onOpen, onNew, focus }) {
   return (
     <Col w="fill" grow gap={8} pad={[screen.narrow ? 12 : 8, 8]}>
       <Row w="fill" gap={8}>
-        <Input grow icon="search" value={words} onChange={setWords} onEnter={() => found[0] && onOpen(found[0].id)} focus={focus} placeholder="Search titles and messages"
+        <Input grow icon="search" value={words} onChange={setWords} onEnter={() => found[0] && onOpen(found[0].id)} focus={focus} label="Search titles and messages" placeholder="Search chats"
           end={words ? <Icon name="close" size={14} color="muted" label="Clear" onPress={() => setWords('')} /> : undefined} />
         {onNew && <Button icon="plus" label="New chat" tip="New chat" minW={36} onPress={onNew} />}
       </Row>
