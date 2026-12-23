@@ -62,3 +62,27 @@ test "check names the broken node" {
     assert bad[0].path == "root.children[0]"
     assert bad[1].message.contains("`do`")
 }
+
+test "views can use each other, choose values and keep the end of a list" {
+    let data = parse(r#"{"rows":[{"id":"a","n":1},{"id":"b","n":2},{"id":"c","n":3}],"views":[{"id":"cell","root":{"type":"text","text":"{r.n}{tail}"}}]}"#)
+    provide { glamour.Records.Fixed(data) } {
+        let s = Scope.new()
+        s.bind("wide", std.json.Value.from_u64(1200))
+        let view = parse(r#"{"type":"col","bg":{"when":{"gt":["{wide}",1000]},"then":"raised","else":"bg"},"children":[
+            {"type":"each","from":"rows","as":"r","limit":-2,"where":{"id":{"not":["b"]}},"child":{"type":"use","view":"cell","with":{"tail":"!"}}}]}"#)
+        assert check(view).len() == 0
+        let out = resolve(mut s, view, std.json.Value.Null).encode()
+        assert out.contains(r#""bg":"raised""#)
+        assert out.contains("1!") && out.contains("3!") && !out.contains("2!")
+    }
+}
+
+test "a view that uses itself stops" {
+    let data = parse(r#"{"views":[{"id":"loop","root":{"type":"col","children":[{"type":"use","view":"loop"}]}}]}"#)
+    provide { glamour.Records.Fixed(data) } {
+        let s = Scope.new()
+        assert resolve(mut s, parse(r#"{"type":"use","view":"loop"}"#), std.json.Value.Null).is_object()
+    }
+}
+
+priv fn parse(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }

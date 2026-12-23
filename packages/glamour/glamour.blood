@@ -18,7 +18,7 @@ pub const MAX_DEPTH: u64 = 48
 /// The most nodes one screen may hold. It bounds a runaway `each`, not normal apps.
 pub const MAX_NODES: u64 = 4000
 
-priv const KINDS: [str; 19] = ["col", "row", "card", "scroll", "stack", "text", "button", "input", "each", "group", "outlet", "badge", "divider", "space", "progress", "mascot", "chart", "check", "link"]
+priv const KINDS: [str; 21] = ["col", "row", "card", "scroll", "stack", "text", "button", "input", "each", "group", "use", "outlet", "badge", "divider", "space", "progress", "logo", "icon", "chart", "check", "link"]
 
 /// Names in reach of a template, innermost last.
 pub struct Scope { names: Vec<str>, vals: Vec<std.json.Value> }
@@ -164,6 +164,9 @@ priv fn deep(s: Scope, v: std.json.Value, form: bool) -> std.json.Value {
             std.json.Value.List { items: move out }
         }
         .Object { keys, values } => {
+            if !form && v.get_view("when") is .Some(c) && v.get_view("then") is .Some(yes) {
+                return if holds(s, c) { deep(s, yes, form) } else { deep(s, at(v, "else"), form) }
+            }
             let out = std.json.object()
             for i in 0..keys.len() { out.push(keys.get(i), deep(s, values.get(i), form)) }
             out.finish()
@@ -187,6 +190,8 @@ pub fn holds(s: Scope, c: std.json.Value) -> bool {
                 let key = keys.get(i)
                 let ok = if key == "eq" { let (a, b) = pair(s, v); a == b }
                     else if key == "ne" { let (a, b) = pair(s, v); a != b }
+                    else if key == "gt" { let (a, b) = pair(s, v); (std.num.parse_f64(a) ?? 0.0) > (std.num.parse_f64(b) ?? 0.0) }
+                    else if key == "lt" { let (a, b) = pair(s, v); (std.num.parse_f64(a) ?? 0.0) < (std.num.parse_f64(b) ?? 0.0) }
                     else if key == "not" { !holds(s, v) }
                     else if key == "all" { every(s, v, true) }
                     else if key == "any" { !every(s, v, false) }
@@ -227,7 +232,7 @@ priv fn passes(have: std.json.Value, want: std.json.Value) -> bool {
                 let key = keys.get(i)
                 let v = values.get(i)
                 let ok = if key == "is" { show(v).len() == 0 || show(have) == show(v) }
-                    else if key == "not" { show(have) != show(v) }
+                    else if key == "not" { !(v.is_array() && passes(have, v)) && (v.is_array() || show(have) != show(v)) }
                     else if key == "has" { show(v).len() == 0 || lower(show(have)).contains(lower(show(v))) }
                     else if key == "gt" { (have.as_f64() ?? 0.0) > number(v) }
                     else if key == "lt" { (have.as_f64() ?? 0.0) < number(v) }
@@ -289,6 +294,8 @@ pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> ne
     }
     let limit = number(deep(s, at(q, "limit"), false))
     if limit > 0.0 && limit < out.len().to_f64() { out.truncate(limit.to_u64()) }
+    // A negative limit keeps the end of the list, which is what a chat shows.
+    if limit < 0.0 && -limit < out.len().to_f64() { return out.slice(out.len() - (-limit).to_u64(), out.len()) }
     out
 }
 
@@ -392,6 +399,18 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, depth: u64, mut b: 
         if rows.len() == 0 && v.get_view("empty") is .Some(e) { node(mut s, e, "$key/empty", depth + 1, mut b, mut out) }
     } else if kind == "group" {
         children(mut s, v, depth + 1, mut b, mut out)
+    } else if kind == "use" {
+        // Another view drawn in place, so one part can appear on many screens and is edited once.
+        let name = show(deep(s, at(v, "view"), false))
+        for used in Records.all("views") {
+            if str_at(used, "id") == name {
+                match deep(s, at(v, "with"), false) {
+                    .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }
+                    _ => {}
+                }
+                node(mut s, at(used, "root"), key, depth + 1, mut b, mut out)
+            }
+        }
     } else if kind == "outlet" {
         if !b.in_outlet {
             b.in_outlet = true
@@ -466,6 +485,8 @@ priv fn check_node(v: std.json.Value, path: str, depth: u64, mut out: Vec<Proble
         out.push(Problem { path: path.clone(), message: "`input` needs `name` (a draft) or `bind` (a live state name)" })
     }
     if kind == "each" { need(v, "from", kind, path, mut out) }
+    if kind == "icon" { need(v, "name", kind, path, mut out) }
+    if kind == "use" { need(v, "view", kind, path, mut out) }
     if v.get_view("do") is .Some(d) && !d.is_array() {
         out.push(Problem { path: path.clone(), message: "`do` must be a list of actions" })
     }
