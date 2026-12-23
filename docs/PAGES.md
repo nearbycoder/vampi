@@ -33,7 +33,7 @@ Every component looks right with nothing set. Set a property only to differ.
 |---|---|
 | `const [x, setX] = useState(first)` | State of this device. It survives edits of the page and is kept by its name |
 | `const [x, setX] = useSaved('key', first)` | The same, on every device of this person |
-| `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone |
+| `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone. It is a list with `.get`, `.where` and `.by` besides; what `.filter` and `.map` give is a plain list |
 | `const card = useRecord('cards', id)` | One of them, or `undefined` |
 | `useMemo(f, [deps])`, `useRef(first)`, `useEffect(f, [deps])` | As in React |
 | `useInterval(f, ms)` | Runs `f` over and over. `null` stops it |

@@ -4,6 +4,7 @@
 //   --style noir   draws them in another style    --shell   with the whole interface around them    --no-shots
 //   A page may export `states`: { 'a name': { records, params, press: ['words'] } }, laid over its samples. Each is pictured too; --state name draws one.
 //   --full   pictures of the whole page, however long    --size wide   only that size, so that two can run side by side
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'; import path from 'node:path'
 import { chromium } from 'playwright-core'
 import { files as all, ROOT } from './files.mjs'
@@ -39,7 +40,9 @@ const each = (l, f) => { for (const n of l ?? []) { f(n); each(n.kids, f) } }
 export const use = (e, id) => {
   const bad = new Set(), go = (what, f) => { try { f(); e.draw() } catch (x) { bad.add(`${what}: ${x.message}`); try { e.draw() } catch {} } }
   for (let round = 0; round < 3; round++) {
+    const seen = new Map() // an Add button that makes a row above itself would be pressed without end
     for (let i = 0; i < 400; i++) { const l = []; each(e.tree.kids, n => n.on && l.push(n)); const n = l[i]; if (!n) break; const say = n.label ?? n.name ?? n.t, w = typeof n.w === 'number' ? n.w : 300, h = typeof n.h === 'number' ? n.h : 40
+      const times = seen.get(say) ?? 0; seen.set(say, times + 1); if (times >= 25) continue
       if (n.on.change !== undefined) go(`typing in ${say}`, () => e.fire(n.on.change, n.type === 'number' ? ['7', '', '12.5'][round] : ['Ana', '', 'Ünal & co'][round]))
       if (n.on.enter !== undefined) go(`Enter in ${say}`, () => e.fire(n.on.enter, n.value ?? ''))
       if (n.on.drag !== undefined) for (const s of ['start', 'move', 'end']) go(`dragging ${say}`, () => { const m = []; each(e.tree.kids, x => x.k === n.k && m.push(x)); if (m[0]?.on?.drag !== undefined) e.fire(m[0].on.drag, { x: s === 'start' ? 10 : w * .6, y: h / 2, dx: s === 'start' ? 0 : w * .6 - 10, dy: 0, w, h, phase: s }) })
@@ -86,8 +89,17 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
 }
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
+  const asked = [...args]
   const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), F = all()
   const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
+  // Many pages are shared out between four processes; each makes its own contact sheets.
+  if (ids.length > 12 && !process.env.CHECK_PART) {
+    const opts = asked.filter((x, i) => x.startsWith('--') || ['--style', '--state', '--size'].includes(asked[i - 1])), parts = [0, 1, 2, 3].map(k => ids.filter((_, i) => i % 4 === k))
+    const outs = await Promise.all(parts.map((l, k) => new Promise(done => { let out = ''; const c = spawn(process.execPath, [import.meta.filename, ...l, ...opts], { env: { ...process.env, CHECK_PART: '1', SHEET: `${process.env.SHEET ?? ''}${'abcd'[k]}` } }); c.stdout.on('data', d => { out += d }); c.stderr.on('data', d => { out += d }); c.on('close', code => done({ out, code })) })))
+    let fine = 0, all = 0; for (const { out } of outs) { const m = out.match(/(\d+) of (\d+) are fine\s*$/); if (m) { fine += +m[1]; all += +m[2] } console.log(out.replace(/\n*\d+ of \d+ are fine\s*$/, '')) }
+    if (all !== ids.length) console.log(`${ids.length - all} pages were not checked: a process stopped early`)
+    console.log(`${fine} of ${ids.length} are fine`); process.exit(outs.some(o => o.code) || all !== ids.length ? 1 : 0)
+  }
   const kit = new Set([...F].filter(([p]) => p.startsWith('kit/')).flatMap(([, s]) => [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])))
   fs.mkdirSync(ROOT + '/lab/out', { recursive: true })
   const b = quick ? null : await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome-stable' }), queue = [...ids], results = new Map()
