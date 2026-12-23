@@ -92,7 +92,7 @@ priv fn book(alone: bool) -> spell.Book needs { crypt.Crypt } fails { crypt.Brok
         let notes = bond_notes(id)?
         for s in secrets_of(id, notes) { b.secrets.push(s.clone()) }
         if !veins.truthy(veins.at(r, "on")) { continue }
-        b.services.push(spell.Service { id: id.clone(), title: veins.str_at(r, "title"), place: if TO_THE_WEB.any({ w => w == id }) { .Web } else { .Service }, why: not_ready(r) })
+        b.services.push(spell.Service { id: id.clone(), title: veins.str_at(r, "title"), place: if TO_THE_WEB.any({ w => w == id }) { .Web } else { .Service }, why: if is_coming(r) { "" } else { not_ready(r) } })
         let chosen = veins.at(notes, "modes")
         let flows = veins.at(notes, "flows")
         let details = listed(std.json.Value.parse(crypt.meta("bond-tools:$id")? ?? "[]") ?? .Null)
@@ -406,8 +406,29 @@ priv fn send_spell_call(id: str, x: spell.Send, mut fx: Vec<Effect>) needs { cry
     o.push("tool", text(x.tool))
     o.push("args", x.args)
     o.push("reads", flag(reads))
+    if is_coming(b) { o.push("state", text("parked")) }
     note_call(call, o.finish())?
-    send_call(call, mut fx)?
+    if !is_coming(b) { send_call(call, mut fx)? }
+}
+
+/// Sends the calls that wait for a service to connect, or says that it did not. The service may have changed meanwhile, and what was
+/// allowed was a tool as it was.
+priv fn send_parked(mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    for id in call_ids()? {
+        let call = veins.at(calls()?, id)
+        if veins.str_at(call, "state") != "parked" { continue }
+        let b = crypt.get("bonds", veins.str_at(call, "bond"))? ?? empty()
+        if is_coming(b) { continue }
+        let why = if b.len() == 0 { "it is not connected any more" } else { not_ready(b) }
+        if why.len() == 0 {
+            why = "this tool is not there any more"
+            for t in listed(veins.at(b, "tools")) {
+                if veins.str_at(t, "name") != veins.str_at(call, "tool") { continue }
+                why = if veins.str_at(t, "mode") == "off" { "the person turned this tool off" } else if veins.truthy(veins.at(t, "writes")) == veins.truthy(veins.at(call, "reads")) { "this tool does something else now than when it was allowed; run the program again" } else { "" }
+            }
+        }
+        if why.len() > 0 { finish_call(id, why, true, mut fx)? } else { send_call(id, mut fx)? }
+    }
 }
 
 priv fn cancel_spell_call(id: str, n: u64, mut fx: Vec<Effect>) needs { crypt.Crypt } fails { crypt.Broken } {

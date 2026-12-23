@@ -173,7 +173,7 @@ try {
   out.open_page_ms = both(opens); out.open_page_cpu_ms = round((cpu() - c1) / opens.length)
 
   // One agent at work in a chat that everyone has open.
-  writeFileSync(join(dir, 'calls.json'), JSON.stringify([['find', 'find', { find: 'timer' }], ['records', 'records', { kind: 'notes', find: 'coffin', limit: 20 }], ['put', 'put_records', { records: [{ kind: 'notes', id: 'agent', fields: { text: 'From the agent', at: 1e9 } }] }], ['read', 'read', { paths: ['screens/home'] }]]))
+  writeFileSync(join(dir, 'calls.json'), JSON.stringify([['find', 'find', { find: 'timer' }], ['records', 'records', { kind: 'notes', find: 'coffin', limit: 20 }], ['put', 'put_records', { records: [{ kind: 'notes', id: 'agent', fields: { text: 'From the agent', at: 1e9 } }] }], ['read', 'read', { paths: ['screens/home'] }], ['run', 'run', { code: "const all = await vampi.records('notes', { find: 'coffin', limit: 1000 }); return all.filter(n => n.tag === 'bat').length" }]]))
   const chat = 'stressstress', late = [], last = new Map()
   await Promise.all(all.map(d => d.want('messages', { kind: 'messages', where: { chat }, limit: 60 })))
   for (const d of all) d.heard = n => { for (const e of n.rows ?? []) if (e.q === 'messages') { const m = d.rows.messages.findLast(r => r?.role === 'agent')?.text?.match(/@(\d+)@(?!.*@\d+@)/s); if (m && last.get(d) !== m[1]) { last.set(d, m[1]); late.push(Date.now() - m[1]) } } }
