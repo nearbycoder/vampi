@@ -13,6 +13,7 @@ export const wordsOf = (d, db) => {
   if (d.option) return db.asks?.find(a => a.id === d.answer)?.options?.find(o => o.id === d.option)?.name
   if (d.delete_page) return `Delete ${name('pages', d.delete_page)}`
   if (d.code !== undefined) return 'Connect'
+  if (d.chat) return 'Delete'
   if (d.forget) return `Remove ${name('environments', d.forget)}`
   if (d.restore?.startsWith('pages/') || db.pages?.some(p => p.path === d.restore)) return `Go back to version ${d.version}`
   if (d.agent) { const a = name('agents', d.agent), m = db.agents?.find(a => a.id === d.agent)?.methods?.find(m => m.id === d.method)
@@ -20,7 +21,7 @@ export const wordsOf = (d, db) => {
   if (d.connection !== undefined) { const c = name(db.connections?.some(c => c.id === d.connection) ? 'connections' : 'catalog', d.connection), f = d.fields ?? {}, need = db.connections?.find(c => c.id === d.connection)?.needs?.find(n => n.name === d.name)
     return { add: f.command ? `Run ${f.command} on ${name('machine', 'here')}` : f.url ? `Add ${f.title} from ${f.url.replace(/^https?:\/\//, '').split('/')[0]}` : `Connect ${c}`, paste: 'Paste a configuration', connect: `Turn on ${c}`, sign_in: `Sign in to ${c}`, remove: `Remove ${c}`, key: need ? `Enter the ${low(need.label)}` : 'Enter its keys', forget: `Delete the ${low(need?.label ?? 'key')}`, back: 'Paste the address',
       mode: d.all ? `Let agents ${d.all === 'writes' ? 'change things' : 'read'} in ${c} without asking` : `Let agents use ${name('tools', `${d.connection}/${d.tool}`)} without asking` }[d.task] }
-  if (d.automation) { const a = name('automations', d.automation); return { allow: `Allow ${a}`, refuse: "Don't allow", run: 'Run now', resume: 'Resume', when: d.when && `Run it ${whenWords(d.when)}` }[d.task] }
+  if (d.automation) { const a = name('automations', d.automation); return { allow: `Allow ${a}`, refuse: "Don't allow", run: 'Run now', resume: 'Resume', when: d.when && `Run it ${whenWords(d.when)}`, secret: 'Set the secret', show_secret: 'Take the secret' }[d.task] }
   if (d.ask) return { once: 'Allow once', always: 'Always allow', no: "Don't allow" }[d.answer]
   if (d.flow) return `Let data from ${name('connections', d.flow.from)} go to ${name('connections', d.flow.to)}`
   if (d.rule) return `Stop asking: ${name('rules', d.rule).toLowerCase()}`
