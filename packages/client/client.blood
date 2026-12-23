@@ -18,19 +18,34 @@ pub enum Msg {
     Beat
     /// Run a node's actions: a JSON list. `own` when they come from the pairing form.
     Press { act: str, own: bool }
+    /// The same for a node that was pressed, by pointer or key.
+    Hit { act: str, own: bool, tag: u64 }
     Draft { name: str, text: str, own: bool }
     Live { name: str, text: str }
     /// The pause after typing in a live input is over, unless `turn` is stale.
     Flush { env: str, name: str, turn: u64 }
     /// A sideways scroll moved.
     Slide { anchor: str, to: f32, own: bool }
-    Open { url: str }
+    Open { url: str, tag: u64 }
     Escape
     /// The time for another Escape has passed.
     Calm { turn: u64 }
     /// The fixed way out of a frame that cannot be used.
     Safe
     Refocus { id: ui.Id }
+    /// Not sent: node `node` of the screen was drawn as number `drawn`. See [[settle]].
+    Note { node: u64, drawn: u64 }
+    /// A press beside a layer.
+    Away { tag: u64 }
+    /// The moment a pressed node looks pressed is over, unless `turn` is stale.
+    Cool { turn: u64 }
+    /// The pointer came to rest on a node with a tip, or left it when `tag` is 0. Then the wait is over.
+    Rest { tag: u64 }
+    Tip { turn: u64 }
+    /// A press while select mode is on.
+    Pick
+    /// The server had its time to answer a selection.
+    Picked { turn: u64 }
 }
 
 /// The message a shell may dispatch after [[receive]].
@@ -89,6 +104,8 @@ pub struct Model {
     now: u64 = 0
     booted: bool = false
     platform: str = ""
+    /// Shortcuts are written the way a Mac does.
+    apple: bool = false
     width: f32 = 1280.0
     height: f32 = 800.0
     menu: bool = false
@@ -111,8 +128,9 @@ pub struct Model {
     roomy: bool = false
     /// Where scrolls that stick to their end last ended.
     ends: Vec<End> = []
-    /// The field that last took the focus by appearing, while it is still on screen.
-    greeted: ui.Id = ui.Id.none()
+    /// The fields that took the focus by appearing, while they are still on screen.
+    greeted: Vec<ui.Id> = []
+    over: Over = Over {}
     held: Held = Held {}
     /// Quick presses in the corner so far, and when the last one was.
     taps: u64 = 0
@@ -264,7 +282,7 @@ priv fn is_local(a: std.json.Value) -> bool {
     false
 }
 
-priv fn Model.press(mut s: Model, act: str, own: bool) {
+pub fn Model.press(mut s: Model, act: str, own: bool) {
     let given = std.json.Value.parse(act) ?? std.json.Value.Null
     let mine: Vec<std.json.Value> = []
     let list: buf<std.json.Value> = std.buf.new()
@@ -431,6 +449,7 @@ pub fn receive(mut s: Model, message: str) {
 priv fn Model.on_boot(mut s: Model, m: std.json.Value) {
     s.booted = true
     s.platform = str_at(m, "platform")
+    s.apple = truthy(at(m, "apple")) || s.platform == "macos" || s.platform == "mac" || s.platform == "ios"
     s.sessions.clear()
     s.now = 0
     if m.get_view("environments") is .Some(list) {
@@ -540,6 +559,7 @@ priv fn Model.on_screen(mut s: Model, m: std.json.Value) {
         let .Some(value) = n.value else { continue }
         s.sessions[i].keep.hear(n.bind, value)
     }
+    if i == s.now { s.over.meet(next, s.sessions[i].screen) }
     s.sessions[i].screen = move next
     s.sessions[i].link = .Online
     s.sessions[i].lost = false
@@ -604,6 +624,8 @@ priv const BEAT_MS: i64 = 260
 priv const ESCAPE_MS: i64 = 700
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Whatever a person does ends a tip.
+    if !(msg is .Tip { .. } | .Rest { .. } | .Cool { .. } | .Picked { .. } | .Beat | .Woke | .Calm { .. } | .Flush { .. }) { s.over.tip_on = false; s.over.tip_turn += 1 }
     match move msg {
         .Nop => {}
         .Woke => {
@@ -618,6 +640,14 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.beating { cmds.after(std.time.millis(BEAT_MS), .Beat) }
         }
         .Press { act, own } => s.press(act, own)
+        .Hit { act, own, tag } => { if !s.picks_instead(tag, mut cmds) { s.flash(tag, mut cmds); s.press(act, own) } }
+        .Note { .. } => {}
+        .Away { tag } => s.leave(tag)
+        .Cool { turn } => { if turn == s.over.hot_turn { s.over.hot = 0 } }
+        .Rest { tag } => s.rest(tag, mut cmds)
+        .Tip { turn } => { if turn == s.over.tip_turn { s.over.tip_on = true } }
+        .Pick => s.pick(mut cmds)
+        .Picked { turn } => { if turn == s.over.pick_turn { s.over.waits = false } }
         .Draft { name, text, own } => {
             if own || s.sessions.len() == 0 { s.own.write(name, text); s.pair.why = "" }
             else { s.sessions[s.now].keep.write(name, text) }
@@ -630,7 +660,7 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if own || s.sessions.len() == 0 { s.own.slides = move slides } else { s.sessions[s.now].keep.slides = move slides }
         }
         .Escape => {
-            s.menu = false
+            s.step_back()
             s.doubt = ""
             s.escapes += 1
             s.escape_turn += 1
@@ -657,8 +687,9 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 if list.len() > 0 { s.act(.List { items: move list }) }
             }
         }
-        .Open { url } => {
-            if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+        .Open { url, tag } => {
+            if s.picks_instead(tag, mut cmds) {}
+            else if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
                 let o = message("open")
                 o.push("url", text(url))
                 s.post(move o)

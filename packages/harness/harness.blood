@@ -44,7 +44,7 @@ pub enum Event {
 pub fn run(job: Job, events: std.sync.Sink<(str, Event)>, control: Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     control.expect(job.chat)
     let asks: Vec<str> = []
-    let end = provide { std.sys.Env.Fixed(control.env.clone()) } { try { drive(job, events, control, mut asks)? } catch {
+    let end = provide { std.sys.Env.Fixed(widened(control.env)) } { try { drive(job, events, control, mut asks)? } catch {
         e => Event.Failed { message: "Could not run ${job.agent}: ${std.text.show(e)}" },
     } }
     // Before the last event: whoever hears it may start the next run at once.
@@ -75,12 +75,9 @@ priv fn drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Control, m
     let cmd = std.sys.command(path)
     cmd.args = arguments(job)
     cmd.cwd = job.cwd.clone()
-    cmd.env = .Some(own_env())
-    if cmd.env is .Some(env) {
-        let all = env.clone()
-        all.push("$TOKEN=${job.mcp_token}")
-        cmd.env = .Some(all)
-    }
+    let env = own_env()
+    env.push("$TOKEN=${job.mcp_token}")
+    cmd.env = .Some(env)
     let round = round_now(control)
     let voice = begin(job, "ask${std.sys.Clock.wall().ns}")
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
@@ -99,8 +96,9 @@ priv fn turn(move o: Open, job: Job, events: std.sync.Sink<(str, Event)>, contro
     let end = try { talk(mut o, job, events, control, mut asks)? } catch {
         e => Event.Failed { message: "Lost ${job.agent}: ${std.text.show(e)}" },
     }
-    let lost = !o.heard && end is .Failed { message: _ }
-    if o.sound && stays(job.agent) { keep(control, move o) } else { part(move o) }
+    // A turn that Vampi's own side ended, as for a model that is gone, would end the same way again.
+    let lost = !o.heard && end is .Failed { message: _ } && turn_of(o.voice).end is .None
+    if o.sound { keep(control, move o) } else { part(move o) }
     (end, lost)
 }
 
@@ -180,7 +178,6 @@ priv fn talk(mut o: Open, job: Job, events: std.sync.Sink<(str, Event)>, control
     loop {
         // A program that refuses its arguments closes stdin; its stderr says why.
         for line in outbox(mut o.voice) { let _ = try o.child.write_all(std.bytes.of_str("$line\n").view_of()) }
-        if reads_to_end(job.agent) { o.child.close_stdin() }
         chunk.clear()
         let quiet = false
         let got = try { o.child.read_stdout_within(mut chunk, TICK_NS)? } catch {
