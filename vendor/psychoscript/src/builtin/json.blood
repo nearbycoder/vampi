@@ -1853,6 +1853,8 @@ priv struct BiJsonEmitState {
     /// The byte length of the matching `clean_key_words` entry: 4..=8 when the word holds the
     /// whole member prefix, 0 when only the id is cached and the key text is still copied.
     clean_key_lens: Vec<u8>,
+    /// Values written so far, to check the limits now and then.
+    walked: u64,
 }
 
 /// The slot count of the clean-key cache.
@@ -2317,8 +2319,21 @@ priv fn bi_json_resolve_member(mut vm: Vm, mut st: BiJsonEmitState, v: Slot, key
     .Some(v)
 }
 
+/// Whether the walk may go on: a value whose parts are shared can be far longer as text than in memory.
+@inline
+priv fn bi_json_go_on(mut vm: Vm, mut st: BiJsonEmitState) -> bool needs { std.sys.Clock } {
+    st.walked += 1u64
+    if (st.walked & 1023u64) != 0u64 { return true }
+    if st.out.len() > MAX_STRING_LEN {
+        bi_json_raise_range(mut vm, st.raise, "Invalid string length")
+        return false
+    }
+    vm_check_limits(mut vm, 1024u64)
+}
+
 /// Writes one already-prepared value at depth.
 priv fn bi_json_write(mut vm: Vm, mut st: BiJsonEmitState, value: Slot, depth: u32) -> Option<bool> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    if !bi_json_go_on(mut vm, mut st) { return .None }
     if depth > st.max_depth {
         let text: str = val_f64_to_str(st.max_depth.to_f64())
         bi_json_raise_range(mut vm, st.raise, "Value exceeds the maximum depth of $text.")
@@ -2542,6 +2557,7 @@ priv fn bi_json_pack_key_prefix(xs: [u8]) -> (u64, u8) {
 /// `.false` means the write failed: the reason was raised, or `raise` is off and the whole
 /// document must be dropped, exactly as a `.None` from `bi_json_write` means it.
 priv fn bi_json_write_fast(mut vm: Vm, mut st: BiJsonEmitState, value: Slot, depth: u32) -> bool needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    if !bi_json_go_on(mut vm, mut st) { return false }
     if depth > st.max_depth {
         let text: str = val_f64_to_str(st.max_depth.to_f64())
         bi_json_raise_range(mut vm, st.raise, "Value exceeds the maximum depth of $text.")
@@ -2846,6 +2862,7 @@ priv fn bi_json_stringify_value(mut vm: Vm, val: Slot, replacer: Slot, has_repla
         clean_keys: clean,
         clean_key_words: clean_words,
         clean_key_lens: clean_lens,
+        walked: 0u64,
     }
     let flag: bool = false
     if has_replacer {
