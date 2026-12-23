@@ -24,17 +24,17 @@ export function OfflineBar() {
 
 export default function Offline() {
   const here = useRecord('session', 'this') ?? { env_name: 'Vampi' }, s = useStyle()
-  const others = useRecords('environments').filter(e => !e.current && e.link === 'online')
+  const others = useRecords('environments').filter(e => !e.current && e.link === 'online'), gone = here.link === 'denied'
   return (
     <Col w="fill" minH={screen.height} align="center" justify="center" pad={24}>
       <Col w="fill" maxW={380} gap={24}>
         <Logo size={28} color="muted" />
         <Col w="fill" gap={6}>
-          <Text size="xl" font="title" weight={s.weights.title}>{here.env_name} does not answer</Text>
-          <Text color="muted">{here.why ?? (here.url ? `Nothing answered at ${here.url}.` : 'Nothing answered.')} Check that the machine is on and that Vampi runs on it. This device keeps trying.</Text>
+          <Text size="xl" font="title" weight={s.weights.title}>{gone ? `This device was removed from ${here.env_name}` : `${here.env_name} does not answer`}</Text>
+          <Text color="muted">{gone ? 'To connect again, pair it with a new code from that machine.' : <>{here.why ?? (here.url ? `Nothing answered at ${here.url}.` : 'Nothing answered.')} Check that the machine is on and that Vampi runs on it. This device keeps trying.</>}</Text>
         </Col>
         <Row gap={8}>
-          <Button kind="primary" onPress={() => app.do('retry')}>Try now</Button>
+          {gone ? <Button kind="primary" onPress={() => app.do('add_environment')}>Pair again</Button> : <Button kind="primary" onPress={() => app.do('retry')}>Try now</Button>}
           {others.slice(0, 2).map(e => <Button key={e.id} onPress={() => app.do('switch', { env: e.id })}>Open {e.name}</Button>)}
         </Row>
       </Col>
@@ -43,4 +43,4 @@ export default function Offline() {
 }
 
 // Further pictures for the lab.
-export const states = { removed: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'denied', why: 'This device was removed there.' }] } } }
+export const states = { removed: { records: { session: [{ id: 'this', env_name: 'Studio', link: 'denied' }] } } }

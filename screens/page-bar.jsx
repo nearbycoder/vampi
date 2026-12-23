@@ -6,8 +6,8 @@ import { Question } from 'screens/questions'
 export const page = { title: 'Page bar', icon: 'edit', about: 'Change a page by asking' }
 const T = 1798018860000, MIN = 60000
 export const samples = {
-  pages: [{ id: 'page-bar', path: 'apps/board', title: 'Page bar', icon: 'board', order: 1 }],
-  chats: [{ id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'Page bar', started_ms: T - 41000, at_ms: T - 41000 }],
+  pages: [{ id: 'board', path: 'apps/board', title: 'Launch board', icon: 'board', order: 1 }],
+  chats: [{ id: 'c1', title: 'Filters on the launch board', agent: 'claude', status: 'running', activity: 'Editing Launch board', page: 'Launch board', started_ms: T - 41000, at_ms: T - 41000 }],
   messages: [{ id: 'c1.1', chat: 'c1', n: 1, role: 'user', status: 'sent', text: 'Add a filter by owner' }, { id: 'c1.2', chat: 'c1', n: 2, role: 'tool', status: 'running', text: 'Editing', detail: 'A row of owners above the columns' }],
   versions: [
     { id: 'v3', of: 'apps/board', n: 3, at_ms: T - 3 * MIN, who: 'Claude Code', about: 'Cards show who owns them', now: true },
@@ -19,12 +19,14 @@ export const samples = {
 
 export const canWork = agents => agents.length === 0 || agents.some(a => a.status === 'looking' || (a.status === 'ready' && a.account !== 'out'))
 
-export function PageBar({ frame, onClose }) {
+export function PageBar({ frame, onClose, chat: first = '' }) {
   const s = useStyle(), chats = useRecords('chats'), agents = useRecords('agents')
   const [words, setWords] = useState('')
-  const [mine, setMine] = useState('')
+  const [mine, setMine] = useState(first)
   // The chat asked here, or one that works on this page right now.
   const chat = chats.get(mine) ?? chats.find(c => c.page === frame.title && c.status === 'running')
+  // It stays when it is done, so that its answer and Undo are seen.
+  useEffect(() => { if (chat && chat.id !== mine) setMine(chat.id) }, [chat?.id])
   const picking = !!app.picking, picked = app.picked ?? []
   useKey('escape', () => (picking ? app.do('pick', { on: false }) : onClose()))
   const send = () => {
@@ -43,7 +45,7 @@ export function PageBar({ frame, onClose }) {
           <Row w="fill" gap={4} pad={6} align="end">
             <Button kind="quiet" h={36} icon="target" bg={picking ? 'accent/20' : undefined} color={picking ? 'text' : 'muted'} label={picking ? 'Done selecting' : 'Select things on the page'} tip="Select things on the page (mod+shift+e)" onPress={() => app.do('pick', { on: !picking })} />
             <Entry grow focus={!picking} lines={words.length > 80 || words.includes('\n') ? 3 : 1} pad={[6, 8]} label="Change this page" value={words} onChange={setWords} onEnter={send}
-              placeholder={chat?.status === 'running' ? 'Say what comes next' : picked.length ? 'What should change about it?' : `What should change on ${frame.title}?`} />
+              placeholder={chat?.status === 'running' ? 'Say what comes next' : picked.length ? 'What should change about it?' : frame.phone ? 'What should change?' : `What should change on ${frame.title}?`} />
             <Button kind="quiet" h={36} icon="close" label="Close" tip="Close (esc)" onPress={onClose} />
             <Button kind="primary" h={36} icon="arrow-up" label="Send" off={!words.trim()} onPress={send} />
           </Row>
@@ -235,14 +237,14 @@ export function DeletePage({ page, onClose }) {
 
 // For looking at the bar and the menu by themselves.
 export default function PageBarPage() {
-  const [menu, setMenu] = useState('main')
+  const [menu, setMenu] = useState(app.params.chat ? '' : 'main')
   const [open, setOpen] = useState(true)
-  const frame = { at: 'page-bar', title: 'Page bar', phone: false, menu, setMenu, bar: open, setBar: setOpen, go: app.open, openChat: id => app.open('chat', { chat: id }) }
+  const frame = { at: 'board', title: 'Launch board', phone: screen.narrow, menu, setMenu, bar: open, setBar: setOpen, go: app.open, openChat: id => app.open('chat', { chat: id }) }
   return (
     <Col w="fill" minH={screen.height} pad={24} gap={24}>
       <Stack w="hug"><Button iconEnd="chevron-down" onPress={() => setMenu(menu ? '' : 'main')}>Launch board</Button>{menu && <PageMenu frame={frame} />}</Stack>
       <Space />
-      {open ? <PageBar frame={frame} onClose={() => setOpen(false)} /> : <Button onPress={() => setOpen(true)}>Change this page</Button>}
+      {open ? <PageBar frame={frame} chat={app.params.chat} onClose={() => setOpen(false)} /> : <Button onPress={() => setOpen(true)}>Change this page</Button>}
     </Col>
   )
 }
@@ -250,7 +252,7 @@ export default function PageBarPage() {
 // Further pictures for the lab.
 export const states = {
   versions: { press: ['Versions', 'Version 2: Renamed to Launch board'] }, rename: { press: ['Rename'] }, icon: { press: ['Icon'] }, 'delete': { press: ['Delete'] },
-  answered: { records: {
-    chats: [{ id: 'c1', title: 'Filters', agent: 'claude', status: 'idle', page: 'Page bar', at_ms: T }], changes: [{ id: 'g1', chat: 'c1', turn: 'c1.1', page: 'page-bar', title: 'Launch board', did: 'changed' }],
+  answered: { params: { chat: 'c1' }, records: {
+    chats: [{ id: 'c1', title: 'Filters', agent: 'claude', status: 'idle', page: 'Launch board', at_ms: T }], changes: [{ id: 'g1', chat: 'c1', turn: 'c1.1', page: 'board', title: 'Launch board', did: 'changed' }],
     messages: [{ id: 'c1.1', chat: 'c1', n: 1, role: 'user', text: 'Add a filter by owner' }, { id: 'c1.3', chat: 'c1', n: 3, role: 'agent', status: 'done', text: 'There is a row of owners above the columns now. Press a name to see only their cards.' }] } },
 }

@@ -14,7 +14,7 @@ export const wordsOf = (d, db) => {
   if (d.delete_page) return `Delete ${name('pages', d.delete_page)}`
   if (d.code !== undefined) return 'Connect'
   if (d.forget) return `Remove ${name('environments', d.forget)}`
-  if (d.restore?.startsWith('pages/')) return `Put version ${d.version} back`
+  if (d.restore?.startsWith('pages/') || db.pages?.some(p => p.path === d.restore)) return `Go back to version ${d.version}`
   if (d.agent) { const a = name('agents', d.agent), m = db.agents?.find(a => a.id === d.agent)?.methods?.find(m => m.id === d.method)
     return { install: `Install ${a}`, update: `Update ${a}`, sign_out: `Sign out of ${a}`, sign_in: `Sign in ${m && m.name ? `with ${/^[A-Z]{2}/.test(m.name) ? 'an ' + m.name : 'a ' + m.name}` : `to ${a}`}`, code: 'Enter the code' }[d.task] }
   if (d.connection !== undefined) { const c = name(db.connections?.some(c => c.id === d.connection) ? 'connections' : 'catalog', d.connection), f = d.fields ?? {}, need = db.connections?.find(c => c.id === d.connection)?.needs?.find(n => n.name === d.name)

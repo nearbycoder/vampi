@@ -167,4 +167,4 @@ export function AppActions({ app: a, onClose }) {
 }
 
 // Further pictures for the lab.
-export const states = { 'one app': { press: ['Metronome: Keep time, tap a tempo'] }, 'nothing there': { records: { library: [] } } }
+export const states = { 'one app': { params: { q: 'metronome' }, press: ['Metronome: Keep time, tap a tempo'] }, 'nothing there': { records: { library: [] } } }
