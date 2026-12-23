@@ -30,7 +30,7 @@ function Face({ size, doses, taken, minute, next, onPick }) {
 }
 
 export default function DoseRing() {
-  const doses = useRecords('./doses').by('at'), log = useRecords('./log')
+  const s = useStyle(), doses = useRecords('./doses').by('at'), log = useRecords('./log')
   const [picked, setPicked] = useState(null)
   const [form, setForm] = useState(null)
   const t = new Date(useNow(20000)), minute = t.getUTCHours() * 60 + t.getUTCMinutes(), key = id => `${today()}-${id}`
@@ -55,11 +55,11 @@ export default function DoseRing() {
           </> : <Text align="center" size={screen.narrow ? 18 : 26} weight={500}>{doses.length ? 'All done for today' : 'Add a dose to begin'}</Text>}
         </Col>
       </Stack>
-      <Col w={screen.narrow ? 'fill' : 340} gap={0}>
+      <Col w={screen.narrow ? 'fill' : Math.max(340, s.sizes.md * 20)} gap={0}>
         <Row w="fill" pad={[0, 0, 12, 0]} border="accent" borders="b" borderW={2}><Text grow size="xl" weight={500}>Today</Text><Text>{doses.length - open.length} of {doses.length}</Text></Row>
         {doses.map(d => (
           <Row key={d.id} w="fill" gap={14} minH={60} border="line" borders="b" onPress={() => setPicked(d.id)} label={`Show ${d.name} at ${clock(d.at)}`} opacity={taken(d.id) ? 0.7 : 1}>
-            <Text w={52} weight={500}>{clock(d.at)}</Text>
+            <Text minW={52} weight={500} lines={1}>{clock(d.at)}</Text>
             <Col grow><Text weight={500} strike={taken(d.id)}>{d.name}</Text><Text size="sm" color="muted">{d.amount}</Text></Col>
             <Button kind="quiet" size="sm" icon="edit" label={`Edit ${d.name}`} onPress={() => setForm({ ...d })} />
           </Row>

@@ -1,4 +1,5 @@
 // What every section of Settings is built of. A style may replace any of these by exporting one with the same name.
+import { titleSize } from 'kit/layout'
 
 // Where in Settings we are. The frame hands its own down; a section drawn by itself keeps one.
 export const useSettingsPlace = () => {
@@ -26,7 +27,7 @@ export function SettingsColumn({ title, about, mark, actions, back, onBack, chil
           <Row w="fill" gap={mark ? 16 : 12} align={mark ? 'center' : 'end'}>
             {mark}
             <Col grow gap={mark ? 3 : 6}>
-              <Text size="title" font="title" weight={s.weights.title} leading={1.15}>{title}</Text>
+              <Text size={titleSize(s, title, mark ? 72 : 0)} font="title" weight={s.weights.title} leading={1.15}>{title}</Text>
               {typeof about === 'string' ? <Text color="muted" maxW={520}>{about}</Text> : about}
             </Col>
             {actions && <Row gap={4}>{actions}</Row>}
@@ -122,9 +123,10 @@ export function SettingNote({ tone = 'warn', icon = 'alert', title, children, ac
 export function SettingActs({ children }) { return <Row w="fill" gap={8} wrap>{children}</Row> }
 
 export function SettingFact({ label, children }) {
+  const s = useStyle()
   return (
     <Row w="fill" gap={12} align="start">
-      <Text size="sm" color="muted" w={screen.narrow ? 92 : 120}>{label}</Text>
+      <Text size="sm" color="muted" w={Math.max(screen.narrow ? 92 : 120, Math.round(s.sizes.sm * 7.5))}>{label}</Text>
       {typeof children === 'string' ? <Text size="sm" grow select>{children}</Text> : <Col grow>{children}</Col>}
     </Row>
   )
@@ -188,7 +190,7 @@ export function ModePick({ mode, onChange, onLoosen, loosening, label = 'Permiss
       {MODES.map(m => {
         const on = m.value === mode, asked = loosening && m.value === 'auto'
         return (
-          <Row key={m.value} h="fill" minW={40} pad={[8, 0]} justify="center" radius={Math.max(0, s.radius.control - 2)} bg={on ? 'text/15' : undefined} border={asked ? 'accent' : undefined} motion="smooth"
+          <Row key={m.value} h="fill" minW={Math.max(40, Math.ceil(m.label.length * s.sizes.xs * 0.66) + 16)} pad={[8, 0]} justify="center" radius={Math.max(0, s.radius.control - 2)} bg={on ? 'text/15' : undefined} border={asked ? 'accent' : undefined} motion="smooth"
             hover={on ? undefined : { bg: 'raised' }} label={`${label}: ${m.say}`} onPress={() => { if (!on) (m.value === 'auto' ? onLoosen : onChange)?.(m.value) }}>
             <Text size="xs" weight={600} color={on || asked ? 'text' : 'muted'}>{m.label}</Text>
           </Row>
