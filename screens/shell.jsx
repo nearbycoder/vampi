@@ -57,6 +57,8 @@ export function useFrame() {
     phone, roomy, at, bar, menu, over, chat, browse,
     // How high the page is: `h`, or what is left while a line about the page or the server stands over it, or the page bar under it.
     room: h => (bar || broken || here?.trying || (here && !['online', 'connecting'].includes(here.link)) ? 'fill' : h),
+    // What stands at the left and at the right of the page, for what is laid over the middle of it. A frame says so in `edges`.
+    edges: [0, 0],
     // The chat has its own list beside it when there is room, so the sidebar leaves it out then.
     listed: alone && screen.width - 244 >= 1000,
     title: app.page.title || 'Untitled', slim: side === 'slim' || (!side && screen.width < 900), docked: dock && !alone && !phone,
@@ -113,18 +115,23 @@ export function WideFrame({ frame }) {
   // `lead`: this part leaves room for the buttons of a window that has them in the page, as on a Mac.
   const side = frame.slim ? 56 : 236, dock = frame.docked && frame.roomy ? 400 : 0
   const wide = screen.width - side - dock - 8
+  frame.edges = [side, dock]
   return (
     <Row w="fill" h="fill" gap={0} align="stretch">
       {frame.slim ? <Rail frame={frame} lead /> : <Sidebar frame={frame} w={side} lead />}
       <Col grow h="fill" gap={0} pad={[0, 8, 8, 0]}>
         <TopBar frame={frame} lead={frame.slim} />
         <OfflineBar />
-        <PageTrouble page={frame.at} />
-        <PageSheet w={wide} h={screen.height - 52} />
-        <TryBar />
-        {frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}
+        <Row w="fill" grow gap={0} align="stretch">
+          <Col grow h="fill" gap={0}>
+            <PageTrouble page={frame.at} />
+            <PageSheet w={wide} h={screen.height - 52} />
+            <TryBar />
+            {frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}
+          </Col>
+          {dock > 0 && <ChatPanel frame={frame} w={dock} />}
+        </Row>
       </Col>
-      {dock > 0 && <ChatPanel frame={frame} w={dock} />}
       {frame.docked && !frame.roomy && (
         <Layer place="right" onClose={() => frame.setDock(false)} w={400} h={screen.height} bg="bg" border="line" borders="l" shadow="pop" frost={28} enter="slide">
           <Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} />
@@ -139,7 +146,7 @@ export function PageSheet({ w, h }) { return <Outlet w={w} h="fill" radius="card
 
 export function ChatPanel({ frame, w }) {
   return (
-    <Col w={w} h="fill" pad={[8, 8, 8, 0]}>
+    <Col w={w} h="fill" pad={[0, 0, 0, 8]}>
       <Col w="fill" h="fill" gap={0} radius="card" border="line" borderW={useStyle().line} clip>
         <Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} />
       </Col>
@@ -364,7 +371,7 @@ export function PhoneFrame({ frame }) {
 
 export function PhoneTop({ frame }) {
   return (
-    <Row w="fill" h={48} gap={0} pad={[8, 0]} border="line" borders="b">
+    <Row w="fill" h={49} gap={0} pad={[0, 2, 0, 8]} border="line" borders="b">
       <PageTitle frame={frame} />
       <Space />
       <Button kind="quiet" icon="search" minW={44} label="Search" onPress={() => frame.setOver('search')} />

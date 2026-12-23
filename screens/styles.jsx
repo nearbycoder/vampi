@@ -62,7 +62,7 @@ export function StyleCard({ style: one, w, worn, onPress }) {
   return (
     <Col w={w} gap={10} label={`${one.title}: ${one.about}`} hover={{ opacity: 0.88 }} onPress={onPress}>
       <Styled with={whole(one)}><StyleSample w={w} h={h} /></Styled>
-      <Row w="fill" gap={8} pad={[2, 0]} align="start">
+      <Row w="fill" gap={8} align="start">
         <Col grow gap={1}><Text size="sm" weight={s.weights.title} lines={1}>{one.title}</Text><Text size="sm" color="muted" lines={1}>{one.about}</Text></Col>
         {worn && <Badge tone={worn === 'Trying' ? 'accent' : undefined}>{worn}</Badge>}
         <Button kind="quiet" size="sm" icon="copy" label={`Copy ${one.title}`} tip="Copy style" onPress={() => app.do('copy_out', { style: one.id })} />

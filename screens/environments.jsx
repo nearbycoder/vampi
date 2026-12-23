@@ -46,8 +46,8 @@ export function EnvironmentMenu({ onClose }) {
 export function EnvironmentRow({ env, compact, onPress, end }) {
   const link = linkOf(env.link)
   return (
-    <Row w="fill" minH={compact ? 46 : 60} gap={12} pad={[10, 6]} radius="control" hover={{ bg: compact ? 'line' : 'raised' }} label={`${env.name}, ${link.words}`} onPress={onPress}>
-      <Dot tone={link.tone} />
+    <Row w="fill" minH={compact ? 46 : 60} gap={10} pad={[10, 6]} radius="control" hover={{ bg: compact ? 'line' : 'raised' }} label={`${env.name}, ${link.words}`} onPress={onPress}>
+      <Row w={16} justify="center"><Dot tone={link.tone} /></Row>
       <Col grow gap={1}>
         <Text size={compact ? 'sm' : 'md'} weight={500} lines={1}>{env.name}</Text>
         <Text size={compact ? 'xs' : 'sm'} color="muted" lines={1}>{env.link === 'online' ? env.url : `${env.url}, ${link.words.toLowerCase()}`}</Text>
@@ -68,7 +68,7 @@ export default function Environments() {
       <Card pad={6} gap={2}>
         {all.map(e => (
           <EnvironmentRow key={e.id} env={e} onPress={() => app.do('switch', { env: e.id })}
-            end={<Row gap={8}>{e.current && <Text size="sm" color="muted">On screen</Text>}<Button kind="quiet" size="sm" onPress={() => setLeaving(e.id)}>Remove</Button></Row>} />
+            end={<Row gap={8}>{e.current && <Text size="sm" color="muted">On screen</Text>}<Button size="sm" onPress={() => setLeaving(e.id)}>Remove</Button></Row>} />
         ))}
         {all.length === 0 && <Empty icon="server" title="No environment yet">Add the machine that runs Vampi.</Empty>}
       </Card>

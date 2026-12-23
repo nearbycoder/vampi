@@ -23,8 +23,8 @@ export function Question({ ask, plain }) {
         {ask.about && <Text size="sm" color="muted">{ask.about}</Text>}
       </Col>
       {ask.detail && <Text size="sm" lines={6} w="fill">{ask.detail}</Text>}
-      <Row gap={8} wrap>
-        {ask.options.map((o, i) => ask.kind === 'choose' ? <Button key={o.id} onPress={() => answer(o)}>{o.name}</Button>
+      <Row gap={screen.narrow ? 6 : 8} wrap>
+        {[...ask.options.filter(o => !o.always), ...ask.options.filter(o => o.always)].map((o, i) => ask.kind === 'choose' ? <Button key={o.id} onPress={() => answer(o)}>{o.name}</Button>
           : <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind={i === 0 ? 'primary' : 'plain'} />)}
       </Row>
     </Col>

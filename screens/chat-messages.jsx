@@ -5,6 +5,10 @@ import { samples as pickers } from 'screens/model-picker'
 import { samples as lists } from 'screens/chat-list'
 export const page = { title: 'Conversation', icon: 'chat', about: 'What was said, done and changed in a chat' }
 
+// All of a chat stands in one column: what was said, the cards, and where the next prompt is written. Steps reach 8 further on both
+// sides, where their ground is when the pointer is over them, so everything else keeps 8 from the edge.
+export const CHAT_WIDE = 760
+
 const busyNow = m => m && (m.status === 'running' || m.status === 'streaming' || m.status === 'waiting')
 const isStep = m => m.role === 'tool' || m.role === 'thought'
 
@@ -32,18 +36,20 @@ export function Prompt({ message, last, docked, onEdit }) {
   return (
     <Col w="fill" align="end" gap={6}>
       {(about.length > 0 || message.page) && (
-        <Row gap={12} wrap justify="end">
+        <Row gap={12} pad={[8, 0]} wrap justify="end">
           {about.length ? about.map((a, i) => <PromptAbout key={i} icon="target">{a.words}</PromptAbout>) : <PromptAbout icon="file" onPress={() => app.open(message.page.id)}>{message.page.title}</PromptAbout>}
         </Row>
       )}
-      <Col w="hug" maxW={docked || screen.narrow ? '88%' : 560} pad={[14, 9]} gap={6} bg="raised" radius="card">
-        <Text select lines={long && !all ? 12 : undefined}>{text}</Text>
-        {long && <Text size="sm" color="muted" onPress={() => setAll(!all)}>{all ? 'Show less' : 'Show all of it'}</Text>}
+      <Col w="hug" maxW={docked || screen.narrow ? '90%' : 576} pad={[8, 0]}>
+        <Col w="hug" pad={[16, 9]} gap={6} bg="raised" radius="card">
+          <Text select lines={long && !all ? 12 : undefined}>{text}</Text>
+          {long && <Text size="sm" color="muted" onPress={() => setAll(!all)}>{all ? 'Show less' : 'Show all of it'}</Text>}
+        </Col>
       </Col>
       {last && (
-        <Row w="hug" gap={2}>
+        <Row w="hug" gap={2} pad={[screen.narrow ? 0 : 4, 0]}>
           <CopyButton copied={copied} label="Copy your message" onCopy={() => { app.copy(text); setCopied(true) }} />
-          <Button kind="quiet" size="sm" h={screen.narrow ? 36 : 24} minW={screen.narrow ? 36 : 24} icon="edit" label="Edit and send again" tip="Edit and send again" onPress={onEdit} />
+          <Button kind="quiet" size="sm" h={screen.narrow ? 36 : 24} minW={screen.narrow ? 32 : 24} icon="edit" label="Edit and send again" tip="Edit and send again" onPress={onEdit} />
         </Row>
       )}
     </Col>
@@ -60,14 +66,14 @@ export function PromptEdit({ message, onSend, onClose }) {
   const send = () => { if (text.trim()) { onSend(text.trim()); onClose() } }
   useKey('escape', onClose)
   return (
-    <Col w="fill" gap={10} pad={12} bg="surface" border="line" borderW={s.line} radius="card">
+    <Col w="fill" pad={[8, 0]}><Col w="fill" gap={10} pad={[16, 12]} bg="surface" border="line" borderW={s.line} radius="card">
       <Entry w="fill" lines={Math.min(12, Math.max(2, text.split('\n').length + Math.floor(text.length / 80)))} value={text} onChange={setText} onEnter={send} focus label="Your message" placeholder="Your message" />
       <Row w="fill" gap={8}>
         <Text size="sm" color="muted" grow>What followed it leaves the chat. Changes stay.</Text>
         <Button kind="quiet" size="sm" onPress={onClose}>Cancel</Button>
         <Button kind="primary" size="sm" off={!text.trim()} onPress={send}>Send</Button>
       </Row>
-    </Col>
+    </Col></Col>
   )
 }
 
@@ -152,6 +158,7 @@ export function Steps({ steps, live, runs }) {
   const step = m => m.role === 'thought' ? <Thought key={m.id} message={m} /> : <ToolCall key={m.id} message={m} run={m.run ? runs.get(m.run) : undefined} />
   if (steps.length === 1) return step(steps[0])
   const failed = steps.filter(m => m.status === 'failed').length, bad = failed ? <Text size="xs" color="bad">{failed + ' failed'}</Text> : null
+  const all = [many(steps.length, 'step'), took(steps.reduce((n, m) => n + (m.took_ms ?? 0), 0))].filter(Boolean).join(' · ')
   if (live) {
     const rest = steps.length > keep + 1 ? steps.length - keep : 0
     return (
@@ -161,15 +168,9 @@ export function Steps({ steps, live, runs }) {
       </Col>
     )
   }
-  const time = steps.reduce((n, m) => n + (m.took_ms ?? 0), 0)
   return (
     <Col w="fill" gap={0}>
-      <Row w="fill" minH={screen.narrow ? 40 : 28} pad={[8, 3]} gap={10} radius="control" hover={{ bg: 'raised' }} label={(open ? 'Hide ' : 'Show ') + many(steps.length, 'step')} onPress={() => setOpen(!open)}>
-        <Icon name={open ? 'chevron-down' : 'chevron-right'} size={14} color="muted" />
-        <Text size="sm" color="muted" lines={1} grow>{stepsInWords(steps)}</Text>
-        {bad}
-        <Text size="xs" color="muted">{[many(steps.length, 'step'), took(time)].filter(Boolean).join(' · ')}</Text>
-      </Row>
+      <StepLine icon="list" title={stepsInWords(steps)} label={(open ? 'Hide ' : 'Show ') + many(steps.length, 'step')} mark={bad} end={all} open={open} onPress={() => setOpen(!open)} />
       {open && <Col w="fill" gap={0} pad={[2, 0, 4, 14]}><Col w="fill" gap={0} pad={[0, 0, 0, 6]} border="line" borderW={s.line} borders="l">{steps.map(step)}</Col></Col>}
     </Col>
   )
@@ -180,7 +181,7 @@ export function Steps({ steps, live, runs }) {
 export function ChangeRow({ change: c, onUndo }) {
   const s = useStyle(), about = c.trouble || c.text
   return (
-    <Row w="fill" minH={screen.narrow ? 52 : 44} gap={12} pad={[0, 6, 0, 14]} label={'Open ' + c.title} hover={c.page ? { bg: 'raised' } : undefined} onPress={c.page && c.did !== 'removed' ? () => app.open(c.page) : undefined}>
+    <Row w="fill" minH={screen.narrow ? 52 : 44} gap={12} pad={[0, 6, 0, 16]} label={'Open ' + c.title} hover={c.page ? { bg: 'raised' } : undefined} onPress={c.page && c.did !== 'removed' ? () => app.open(c.page) : undefined}>
       <Icon name={c.icon ?? 'file'} size={16} color="muted" opacity={c.undone ? 0.5 : 1} />
       <Col grow gap={1} pad={[0, 7]}>
         <Row w="fill" gap={8}>
@@ -200,7 +201,7 @@ export function Changes({ list, onUndo }) {
     <Col w="fill" pad={[8, 0]}>
       <Col w="fill" gap={0} bg="surface" border="line" borderW={s.line} radius="card" clip>
         {list.length > 1 && (
-          <Row w="fill" minH={36} pad={[0, 6, 0, 14]} gap={8} border="line" borderW={s.line} borders="b">
+          <Row w="fill" minH={36} pad={[0, 6, 0, 16]} gap={8} border="line" borderW={s.line} borders="b">
             <Text size="xs" color="muted" grow>{left.length ? many(left.length, 'change') : 'All undone'}</Text>
             <Button kind="quiet" size="sm" onPress={() => onUndo(left.length ? left : list, left.length > 0)}>{left.length ? 'Undo all' : 'Redo all'}</Button>
           </Row>
@@ -213,7 +214,15 @@ export function Changes({ list, onUndo }) {
 
 // ---- What Vampi says, and trouble
 
-export function Asked({ message: m }) { return <StepLine icon={m.ok === false ? 'ban' : m.ok ? 'shield' : 'help'} title={m.text} detail={m.detail} /> }
+// A question that was answered. All of it can be read, so it takes the lines it needs.
+export function Asked({ message: m }) {
+  return (
+    <Row w="fill" gap={10} pad={[8, 4]} align="start">
+      <Row h={20}><StepMark icon={m.ok === false ? 'ban' : m.ok ? 'shield' : 'help'} /></Row>
+      <Text size="sm" grow color="muted">{m.text}{m.detail && <Text color="text">{'  ' + m.detail}</Text>}</Text>
+    </Row>
+  )
+}
 
 export function Trouble({ note, agent, last, onRetry, onModel }) {
   const s = useStyle(), name = agent?.name ?? 'The agent', why = note.reason
@@ -222,7 +231,7 @@ export function Trouble({ note, agent, last, onRetry, onModel }) {
   const setup = () => app.open('settings', { section: 'agents', agent: agent?.id })
   return (
     <Col w="fill" pad={[8, 0]}>
-      <Col w="fill" gap={12} pad={14} bg="surface" border="bad/35" borderW={s.line} radius="card">
+      <Col w="fill" gap={12} pad={[16, 14]} bg="surface" border="bad/35" borderW={s.line} radius="card">
         <Row w="fill" gap={10} align="start">
           <Row h={20}><Icon name="alert" size={16} color="bad" /></Row>
           <Col grow gap={3}>
@@ -257,9 +266,9 @@ export function TurnFoot({ turn, last, onRetry }) {
   const [copied, setCopied] = useState(false)
   const said = turn.blocks.map(b => b.message).filter(m => m?.role === 'agent'), end = said[said.length - 1]
   if (!end) return null
-  const time = turn.prompt && turn.last.at_ms ? turn.last.at_ms - turn.prompt.at_ms : 0, small = { size: 'sm', h: screen.narrow ? 36 : 24, minW: screen.narrow ? 36 : 24 }
+  const time = turn.prompt && turn.last.at_ms ? turn.last.at_ms - turn.prompt.at_ms : 0, small = { size: 'sm', h: screen.narrow ? 36 : 24, minW: screen.narrow ? 32 : 24 }
   return (
-    <Row w="fill" gap={2} pad={[2, 0]}>
+    <Row w="fill" gap={2} pad={[screen.narrow ? 0 : 4, 0]}>
       <CopyButton copied={copied} label="Copy the answer" onCopy={() => { app.copy(said.map(m => m.text).join('\n\n')); setCopied(true) }} />
       {last && turn.prompt && <Button kind="quiet" {...small} icon="refresh" label="Ask again" tip="Ask again" onPress={onRetry} />}
       <Text size="xs" color="muted" opacity={0.88}>{'  ' + [end.model, time > 0 ? took(time) : ''].filter(Boolean).join(' · ')}</Text>
@@ -311,9 +320,9 @@ export function Conversation({ chat, docked, onModel }) {
   const undo = (list, undone) => { for (const c of list) changes.put(c.id, { undone }) }
   let day = ''
   return (
-    <Scroll w="fill" grow stick="end" pad={[docked || screen.narrow ? 8 : 24, 20]}>
+    <Scroll w="fill" grow stick="end" pad={[8, 20]}>
       <Row w="fill" justify="center" align="start">
-        <Col grow maxW={760} gap={28}>
+        <Col grow maxW={CHAT_WIDE + 16} gap={28}>
           {count > said.length && said.length >= limit && <Row w="fill" justify="center"><Button kind="quiet" size="sm" icon="arrow-up" onPress={() => setMore(more + 100)}>Show earlier messages</Button></Row>}
           {turns.map((t, i) => {
             const d = t.prompt?.at_ms ? dayOf(t.prompt.at_ms) : day, fresh = d !== day && day !== ''; day = d

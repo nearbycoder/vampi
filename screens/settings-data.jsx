@@ -68,7 +68,7 @@ export function ChangeRow({ change: c }) {
   const rows = useRecords('changes'), what = c.text || c.title, [icon, did] = DID[c.did] ?? DID.changed, line = `${did} by ${c.who === 'You' ? 'you' : c.who} in ${c.text ? c.title : c.of}, ${c.when}`
   return (
     <SettingRow icon={icon} title={<Text weight={500} color={c.undone ? 'muted' : 'text'} strike={c.undone}>{what}</Text>} about={c.trouble || line} tone={c.trouble ? 'bad' : undefined}
-      end={c.undone ? <Button size="sm" kind="quiet" icon="redo" label={`Bring back: ${what}`} onPress={() => rows.put(c.id, { undone: false })}>Bring back</Button> : c.clear ? <Button size="sm" icon="undo" label={`Undo: ${what}`} onPress={() => rows.put(c.id, { undone: true })}>Undo</Button> : screen.narrow ? undefined : 'Changed again since'} />
+      end={c.undone ? <Button size="sm" icon="redo" label={`Bring back: ${what}`} onPress={() => rows.put(c.id, { undone: false })}>Bring back</Button> : c.clear ? <Button size="sm" icon="undo" label={`Undo: ${what}`} onPress={() => rows.put(c.id, { undone: true })}>Undo</Button> : screen.narrow ? undefined : 'Changed again since'} />
   )
 }
 

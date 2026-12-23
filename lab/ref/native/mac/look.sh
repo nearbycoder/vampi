@@ -18,9 +18,10 @@ if [ "$what" = image ]; then
     exit $bad
 fi
 lab=$(mktemp -d) keep=$(mktemp -d)
-export VAMPI_CONFIG_DIR=$keep/config VAMPI_LAB=$lab LOCALAPPDATA= XDG_DATA_HOME=$keep/data HOME=$keep
+export VAMPI_CONFIG_DIR=$keep/config VAMPI_LAB=$lab LOCALAPPDATA= XDG_DATA_HOME=$keep/data # HOME stays: the keychain is found by it
 "$thing/Contents/MacOS/vampi" >"$out/app.log" 2>&1 &
 app=$!
+trap 'kill $app 2>/dev/null' EXIT
 for _ in $(seq 60); do [ -s "$lab/port" ] && break; sleep 0.5; done
 ask() { echo "$1" | nc -w 3 127.0.0.1 "$(cat "$lab/port")"; }
 # at NAME: the middle of what has that name, on the screen.

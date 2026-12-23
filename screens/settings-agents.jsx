@@ -33,7 +33,7 @@ export default function SettingsAgents({ place }) {
 }
 
 export function AgentLook({ looking }) {
-  return looking ? <SettingStatus busy>Looking</SettingStatus> : <Button kind="quiet" size="sm" icon="refresh" onPress={() => app.do({ agent: '', task: 'look' })}>Check again</Button>
+  return looking ? <SettingStatus busy>Looking</SettingStatus> : <Button size="sm" icon="refresh" onPress={() => app.do({ agent: '', task: 'look' })}>Check again</Button>
 }
 
 export function AgentList({ agents, machine, first = '' }) {
@@ -258,7 +258,7 @@ export function FavouriteModels({ agents }) {
   const stars = all.filter(m => m.star)
   return (
     <SettingGroup title="Favourite models" about="First in the list when you choose a model in a chat."
-      action={<Button kind="quiet" size="sm" icon={add ? 'check' : 'plus'} onPress={() => setAdd(!add)}>{add ? 'Done' : 'Add'}</Button>}>
+      action={<Button size="sm" icon={add ? 'check' : 'plus'} onPress={() => setAdd(!add)}>{add ? 'Done' : 'Add'}</Button>}>
       {stars.map(m => (
         <SettingRow key={m.id} icon={agents.find(a => a.id === m.agent)?.icon ?? 'terminal'} title={m.name} about={names[m.agent]} end={<ModelStar on name={m.name} onPress={() => all.put(m.id, { star: false })} />} />
       ))}

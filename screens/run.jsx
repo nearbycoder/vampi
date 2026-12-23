@@ -23,14 +23,15 @@ export function StepMark({ status, icon = 'check' }) {
 }
 
 // One line for one step. With `onPress` it unfolds, and `children` are what shows then.
-export function StepLine({ status, icon, title, detail, end, open, onPress, children }) {
+export function StepLine({ status, icon, title, detail, mark, end, open, label = title, onPress, children }) {
   const s = useStyle(), loud = status === 'failed' ? 'bad' : status === 'running' || status === 'waiting' ? 'text' : 'muted'
   return (
     <Col w="fill" gap={0}>
-      <Row w="fill" minH={screen.narrow ? 40 : 28} pad={[8, 3]} gap={10} radius="control" label={title} onPress={onPress} hover={onPress ? { bg: 'raised' } : undefined}>
+      <Row w="fill" minH={screen.narrow ? 40 : 28} pad={[8, 3]} gap={10} radius="control" label={label} onPress={onPress} hover={onPress ? { bg: 'raised' } : undefined}>
         <StepMark status={status} icon={icon} />
-        <Text size="sm" lines={1} color={loud}>{title}</Text>
-        <Text size="sm" lines={1} grow color="muted" opacity={0.88}>{beside(s, title, detail, 100 + (typeof end === 'string' ? end.length * s.sizes.xs * 0.6 : 40))}</Text>
+        <Text size="sm" lines={1} grow={!detail} color={loud}>{title}</Text>
+        {detail && <Text size="sm" lines={1} grow color="muted" opacity={0.88}>{beside(s, title, detail, 100 + (typeof end === 'string' ? end.length * s.sizes.xs * 0.6 : 40))}</Text>}
+        {mark}
         {end && <Text size="xs" color="muted">{end}</Text>}
         {onPress && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} color="muted" />}
       </Row>
@@ -55,7 +56,7 @@ export function CodeBlock({ title, text = '', lang, lines = 14, stick }) {
 }
 
 export function CopyButton({ copied, onCopy, label = 'Copy' }) {
-  return <Button kind="quiet" size="sm" h={screen.narrow ? 36 : 24} minW={screen.narrow ? 36 : 24} icon={copied ? 'check' : 'copy'} label={copied ? 'Copied' : label} tip={copied ? 'Copied' : label} onPress={onCopy} />
+  return <Button kind="quiet" size="sm" h={screen.narrow ? 36 : 24} minW={screen.narrow ? 32 : 24} icon={copied ? 'check' : 'copy'} label={copied ? 'Copied' : label} tip={copied ? 'Copied' : label} onPress={onCopy} />
 }
 
 // What went into a call or came out of it. A few short values read better as a list than as JSON.
@@ -112,9 +113,9 @@ export function AskAllow({ ask }) {
     <>
       {(ask.from ?? []).length > 0 && ask.to && <DataFlow from={ask.from} to={ask.to} />}
       {ask.detail && <Scroll w="fill" maxH={220}><AskDetail title={ask.to ? 'What ' + ask.to + ' will get' : 'Exactly this'} text={ask.detail} /></Scroll>}
-      <Row w="fill" gap={8} wrap>
+      <Row w="fill" gap={screen.narrow ? 6 : 8} wrap>
         {once.map((o, i) => <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind={i ? 'plain' : 'primary'} />)}
-        {always.map(o => <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} kind="quiet" />)}
+        {always.map(o => <Trusted key={o.id} do={{ ask: ask.id, answer: o.id }} label={o.name} />)}
       </Row>
     </>
   )
@@ -174,7 +175,7 @@ export function RunHead({ run }) {
   const s = useStyle(), calls = run.calls ?? [], wrote = calls.filter(c => c.writes && c.status === 'done').length
   const about = [STATUS[run.status], many(calls.length, 'call'), wrote ? many(wrote, 'change') + ' outside Vampi' : '', took(run.took_ms)].filter(Boolean).join(' · ')
   return (
-    <Row w="fill" gap={12} align="start">
+    <Row w="fill" gap={10} pad={[8, 0]} align="start">
       <Row h={24}><StepMark status={run.status} icon="check" /></Row>
       <Col grow gap={2}>
         <Text size="lg" weight={s.weights.title}>{run.title}</Text>

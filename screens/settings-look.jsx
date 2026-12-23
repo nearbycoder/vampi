@@ -82,7 +82,7 @@ export function LookPreview({ look }) {
 export function StylePick({ look }) {
   const [more, setMore] = useState(false), all = look.styles, most = screen.narrow ? 6 : 8, shown = more || all.length <= most ? all : all.slice(0, most)
   return (
-    <SettingGroup plain title="Style" action={shown.length < all.length && <Button kind="quiet" size="sm" onPress={() => setMore(true)}>{`All ${all.length}`}</Button>}>
+    <SettingGroup plain title="Style" action={shown.length < all.length && <Button size="sm" onPress={() => setMore(true)}>{`All ${all.length}`}</Button>}>
       {!all.length ? <Text size="sm" color="muted">The styles are not here yet.</Text> : (
         <Grid cols={screen.narrow ? 2 : 4} gap={12}>{shown.map(s => <StyleTile key={s.id} item={s} on={s.id === look.chosen?.id} onPress={() => look.choose(s.id)} />)}</Grid>
       )}
@@ -112,7 +112,7 @@ export function ColourRows({ look }) {
   const [open, setOpen] = useState(''), [all, setAll] = useState(false), c = look.now.colors, mine = look.over.colors
   const shown = all ? ROLES : ROLES.slice(0, 3)
   return (
-    <SettingGroup title="Colours" action={mine && <Button kind="quiet" size="sm" icon="undo" onPress={() => look.drop('colors')}>{`As in ${look.chosen?.title}`}</Button>}>
+    <SettingGroup title="Colours" action={mine && <Button size="sm" icon="undo" onPress={() => look.drop('colors')}>{`As in ${look.chosen?.title}`}</Button>}>
       {shown.map(([id, title, about]) => (
         <SettingRow key={id} icon={<Swatch color={c[id]} />} title={title} about={about} open={open === id} onPress={() => setOpen(open === id ? '' : id)} label={`Change ${title.toLowerCase()}`}
           end={<ColourNote id={id} colors={c} changed={!!mine?.[id]} />}>

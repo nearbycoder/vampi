@@ -32,8 +32,10 @@ export function NoticeStack({ frame }) {
   const passing = notices.filter(n => n.tone !== 'bad')
   useInterval(() => { for (const n of passing) if (now() - n.at_ms > (n.undo ? 12000 : 5000)) notices.remove(n.id) }, passing.length ? 1000 : null)
   if (!notices.length) return null
+  // Over the middle of the page, and above where a prompt is written.
+  const [left, right] = frame?.edges ?? [0, 0], low = frame?.bar ? 84 : frame?.at === 'chat' ? 124 : 24
   return (
-    <Col w="fill" h="fill" align="center" justify={frame?.phone ? 'start' : 'end'} pad={frame?.phone ? [58, 12, 0, 12] : [0, 16, frame?.bar ? 84 : 24, 16]}>
+    <Col w="fill" h="fill" align="center" justify={frame?.phone ? 'start' : 'end'} pad={frame?.phone ? [58, 12, 0, 12] : [0, right + 16, low, left + 16]}>
       <Col w="fill" maxW={440} gap={8}>{notices.slice(0, 3).reverse().map(n => <Notice key={n.id} notice={n} onClose={() => notices.remove(n.id)} />)}</Col>
     </Col>
   )

@@ -92,7 +92,7 @@ export function AutomationAsk({ automation: a, onOpen }) {
         <SettingActs>
           <Trusted do={{ automation: a.id, task: 'allow', terms: a.terms }} kind="primary" />
           <Trusted do={{ automation: a.id, task: 'refuse', terms: a.terms }} />
-          {onOpen && <Button kind="quiet" onPress={onOpen}>See the program</Button>}
+          {onOpen && <Button onPress={onOpen}>See the program</Button>}
         </SettingActs>
         <Text size="sm" color="muted">This allows exactly what is listed. If the time, the program or a service changes, you are asked again.</Text>
       </Col>

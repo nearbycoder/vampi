@@ -52,7 +52,7 @@ export function Catalog({ entries, onOpen }) {
   // What a service does counts only when none is called that, so "calendar" does not bring up all that has dates.
   const named = entries.filter(e => has(e, 'title')), hits = (words ? (named.length ? named : entries.filter(e => has(e, 'about'))) : entries).filter(e => words || !group || e.group === group)
   return (
-    <SettingGroup plain title="Add a service" action={<Button kind="quiet" size="sm" icon="plus" onPress={() => onOpen('new')}>Your own server</Button>}>
+    <SettingGroup plain title="Add a service" action={<Button size="sm" icon="plus" onPress={() => onOpen('new')}>Your own server</Button>}>
       <Col w="fill" gap={12}>
         {entries.length > 0 && <Input icon="search" value={find} onChange={setFind} placeholder={`Search ${entries.length} services`} />}
         {entries.length > 0 && !words && <CatalogGroups value={group} groups={GROUPS.filter(g => entries.some(e => e.group === g))} onChange={setGroup} />}

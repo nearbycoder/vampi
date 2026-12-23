@@ -54,8 +54,8 @@ export default function Settings() {
 export function SettingsRail({ now, place, news }) {
   const { go } = place, s = useStyle(), [find, setFind] = useState('')
   return (
-    <Col w={232} h="fill" gap={14} pad={[12, 20]} border="line" borders="r" borderW={Math.max(1, s.line)}>
-      <Input icon="search" value={find} onChange={setFind} placeholder="Find a setting" />
+    <Col w={232} h="fill" gap={12} pad={[8, 8]} border="line" borders="r" borderW={Math.max(1, s.line)}>
+      <Input icon="search" value={find} onChange={setFind} label="Find a setting" placeholder="Find" />
       {find.trim() ? <SettingsFound find={find} onOpen={id => { setFind(''); go(id) }} /> : (
         <Col w="fill" gap={2}>{SECTIONS.map(x => <SettingsLink key={x.id} section={x} on={x.id === now} needs={news[x.id].needs} onPress={() => go(x.id)} />)}</Col>
       )}
@@ -67,7 +67,7 @@ export function SettingsLink({ section: x, on, needs, onPress }) {
   const s = useStyle()
   return (
     <Col w="fill" pad={x.group ? [14, 0, 0, 0] : 0}>
-      <Row w="fill" h={s.control.h} gap={10} pad={[10, 0]} radius="control" bg={on ? 'raised' : undefined} hover={on ? undefined : { bg: 'raised/60' }} onPress={onPress} label={`${x.title}${needs ? `, ${needs} need you` : ''}`}>
+      <Row w="fill" h={s.control.h} gap={10} pad={[13, 0]} radius="control" bg={on ? 'raised' : undefined} hover={on ? undefined : { bg: 'raised/60' }} onPress={onPress} label={`${x.title}${needs ? `, ${needs} need you` : ''}`}>
         <Icon name={x.icon} size={16} color={on ? 'text' : 'muted'} />
         <Text grow lines={1} weight={s.weights.label} color={on ? 'text' : 'muted'}>{x.title}</Text>
         {needs > 0 && <Text size="xs" weight={600} color="warn">{needs}</Text>}
@@ -82,7 +82,7 @@ export function SettingsFound({ find, onOpen }) {
   return (
     <Col w="fill" gap={2}>
       {hits.map(({ t, x }) => (
-        <Row key={x.id + t} w="fill" gap={10} pad={[10, 7]} radius="control" hover={{ bg: 'raised' }} onPress={() => onOpen(x.id)} label={`${t}, in ${x.title}`}>
+        <Row key={x.id + t} w="fill" gap={10} pad={[13, 7]} radius="control" hover={{ bg: 'raised' }} onPress={() => onOpen(x.id)} label={`${t}, in ${x.title}`}>
           <Icon name={x.icon} size={16} color="muted" />
           <Col grow gap={1}><Text size="sm" weight={500} lines={1}>{t}</Text>{t !== x.title && <Text size="xs" color="muted">{x.title}</Text>}</Col>
         </Row>

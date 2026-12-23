@@ -2,12 +2,16 @@
 import { ChatList, samples as lists } from 'screens/chat-list'
 import { Conversation, samples as talks } from 'screens/chat-messages'
 import { Composer, samples as composers } from 'screens/chat-composer'
+import { CHAT_WIDE } from 'screens/chat-messages'
 export const page = { title: 'Chat', icon: 'chat', about: 'Ask for a change and watch it happen' }
+
+// How high the line over a chat is. The search beside it is as high, so that one line runs under both.
+export const chatHead = () => (screen.narrow ? 53 : 45)
 
 export function ChatHead({ chat, listing, side, onList, onNew, onClose, docked }) {
   const s = useStyle(), size = { kind: 'quiet', size: 'sm', h: screen.narrow ? 44 : 30, minW: screen.narrow ? 44 : 30 }
   return (
-    <Row w="fill" h={screen.narrow ? 52 : 46} pad={[screen.narrow ? 6 : 10, 0]} gap={2} border="line" borderW={s.line} borders="b">
+    <Row w="fill" h={chatHead()} pad={screen.narrow ? [0, 2, 0, 10] : [10, 0]} gap={2} border="line" borderW={s.line} borders="b">
       {side && <Button {...size} icon="sidebar" label={listing ? 'Hide the chats' : 'Show all chats'} tip={listing ? 'Hide the chats' : 'Show all chats'} onPress={onList} />}
       {!side && listing && <Button {...size} icon="arrow-left" label="Back to the chat" tip="Back to the chat" onPress={onList} />}
       <Row grow pad={[6, 0]}><Text weight={s.weights.label} lines={1}>{!side && listing ? 'Chats' : chat?.title || 'New chat'}</Text></Row>
@@ -31,10 +35,10 @@ export const IDEAS = {
   ],
 }
 
-export function Idea({ idea, onPress }) {
+export function Idea({ idea, first, onPress }) {
   const s = useStyle()
   return (
-    <Row w="fill" minH={screen.narrow ? 50 : 42} pad={[8, 0]} gap={12} border="line" borderW={s.line} borders="t" label={idea.title} hover={{ bg: 'raised' }} onPress={onPress}>
+    <Row w="fill" minH={screen.narrow ? 50 : 44} pad={[16, 0]} gap={12} border={first ? undefined : 'line'} borderW={s.line} borders="t" label={idea.title} hover={{ bg: 'raised' }} onPress={onPress}>
       <Icon name={idea.icon} size={16} color="muted" /><Text grow lines={1}>{idea.title}</Text><Icon name="arrow-right" size={14} color="muted" />
     </Row>
   )
@@ -42,21 +46,21 @@ export function Idea({ idea, onPress }) {
 
 function Notice({ title, about, children }) {
   const s = useStyle()
-  return <Col w="fill" gap={16} pad={[8, 0]}><Col w="fill" gap={6}><Text size="xl" weight={s.weights.title}>{title}</Text><Text color="muted">{about}</Text></Col>{children && <Row w="fill" gap={8} wrap>{children}</Row>}</Col>
+  return <Col w="fill" gap={16}><Col w="fill" gap={6}><Text size="xl" weight={s.weights.title}>{title}</Text><Text color="muted">{about}</Text></Col>{children && <Row w="fill" gap={8} wrap>{children}</Row>}</Col>
 }
 
 // An empty chat: what to ask, or what is missing before anything can be asked.
 export function ChatStart({ agents, use, about, onIdea, onModel }) {
-  const ready = agents.filter(a => a.status === 'ready'), agent = agents.get(use.agent), name = agent?.name ?? 'The agent'
+  const s = useStyle(), ready = agents.filter(a => a.status === 'ready'), agent = agents.get(use.agent), name = agent?.name ?? 'The agent'
   const setup = id => app.open('settings', { section: 'agents', agent: id })
-  if (!ready.length && agents.some(a => a.status === 'looking')) return <Row gap={12} pad={[8, 0]}><Spinner size={16} /><Text color="muted">Looking for agents on this machine</Text></Row>
+  if (!ready.length && agents.some(a => a.status === 'looking')) return <Row gap={12}><Spinner size={16} /><Text color="muted">Looking for agents on this machine</Text></Row>
   if (!ready.length) return <Notice title="No agent found" about="An agent makes the changes you ask for. Install Claude, Codex, Antigravity or OpenCode to begin."><Button kind="primary" onPress={() => setup()}>Set up an agent</Button></Notice>
   if (agent?.status === 'missing') return <Notice title={name + ' is not installed'} about="Install it, or let another agent answer."><Button kind="primary" onPress={() => setup(agent.id)}>{'Install ' + name}</Button><Button onPress={onModel}>Use another agent</Button></Notice>
   if (agent?.account === 'out') return <Notice title={name + ' is not signed in'} about="Sign in once and every chat can use it."><Button kind="primary" onPress={() => setup(agent.id)}>Sign in</Button>{ready.length > 1 && <Button onPress={onModel}>Use another agent</Button>}</Notice>
   return (
     <Col w="fill" gap={24}>
       <Notice title={about ? 'Change ' + about.title : 'Ask for a change'} about={'Say what you want in your own words. It changes on screen while ' + name + ' works, and you can undo it.'} />
-      <Col w="fill" gap={0}>{IDEAS[about ? 'page' : 'any'].map(i => <Idea key={i.title} idea={i} onPress={() => onIdea(i.ask)} />)}</Col>
+      <Col w="fill" gap={0} bg="surface" border="line" borderW={s.line} radius="card" clip>{IDEAS[about ? 'page' : 'any'].map((i, n) => <Idea key={i.title} idea={i} first={!n} onPress={() => onIdea(i.ask)} />)}</Col>
     </Col>
   )
 }
@@ -86,8 +90,8 @@ export default function Chat({ docked, chat: given, about: beside, onClose }) {
     if (!chat) { setFresh(null); open(id) }
   }
   useKey('mod+shift+o', () => open('new'))
-  const listing = wide ? side : over, empty = !chat || !(chat.count > 0)
-  const list = <ChatList current={chat?.id} onOpen={open} focus={!wide && !screen.narrow} />
+  const listing = wide ? side : over, empty = !chat || (!(chat.count > 0) && chat.status === 'idle')
+  const list = <ChatList current={chat?.id} onOpen={open} head={wide ? chatHead() : 0} focus={!wide && !screen.narrow} />
   return (
     <Row w="fill" h="fill" gap={0} align="stretch">
       {wide && side && <Col w={272} border="line" borderW={s.line} borders="r">{list}</Col>}
@@ -96,8 +100,9 @@ export default function Chat({ docked, chat: given, about: beside, onClose }) {
         {!wide && over ? list : (
           <>
             {empty ? (
-              <Scroll w="fill" grow pad={docked || screen.narrow ? [8, 24] : [24, 72]}>
-                <Row w="fill" justify="center"><Col grow maxW={560}><ChatStart agents={agents} use={use} about={about} onIdea={t => send(t, about)} onModel={() => setChoosing(true)} /></Col></Row>
+              <Scroll w="fill" grow gap={0} pad={[16, 24]}>
+                <Space />
+                <Row w="fill" justify="center"><Col grow maxW={CHAT_WIDE}><ChatStart agents={agents} use={use} about={about} onIdea={t => send(t, about)} onModel={() => setChoosing(true)} /></Col></Row>
               </Scroll>
             ) : <Conversation key={chat.id} chat={chat} docked={docked} onModel={() => setChoosing(true)} />}
             <Composer key={chat?.id ?? 'new'} chat={chat} use={use} onUse={u => chat ? chats.put(chat.id, u) : setFresh(u)} onSend={send} docked={docked} about={about} choosing={choosing} onChoose={setChoosing} off={!agents.some(a => a.status === 'ready')} focus />

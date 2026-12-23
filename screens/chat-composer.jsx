@@ -1,7 +1,7 @@
 // Where a person writes: what the agent asks, the prompts that wait, the words, what they are about, and who gets them.
 import { Ask, many, samples as programs } from 'screens/run'
 import { ModelPicker, ModelChip, samples as pickers } from 'screens/model-picker'
-import { Elapsed, samples as talks } from 'screens/chat-messages'
+import { CHAT_WIDE, Elapsed, samples as talks } from 'screens/chat-messages'
 import { samples as lists } from 'screens/chat-list'
 export const page = { title: 'Composer', icon: 'edit', about: 'Where a prompt is written and sent' }
 
@@ -36,7 +36,7 @@ export function Selected({ picked, picking }) {
 export function QueuedRow({ message, first, onNow, onEdit, onDrop }) {
   const small = { kind: 'quiet', size: 'sm', h: screen.narrow ? 38 : 26, minW: screen.narrow ? 38 : 26 }
   return (
-    <Row w="fill" minH={screen.narrow ? 44 : 34} pad={[0, 4, 0, 14]} gap={2}>
+    <Row w="fill" minH={screen.narrow ? 44 : 34} pad={[0, screen.narrow ? 8 : 10, 0, 16]} gap={2}>
       <Text size="sm" lines={1} grow>{message.text}</Text>
       {first && <Button {...small} icon="arrow-up" label="Stop and send this now" tip="Stop and send this now" onPress={onNow} />}
       <Button {...small} icon="edit" label="Edit this prompt" tip="Edit" onPress={onEdit} />
@@ -49,9 +49,9 @@ export function Queue({ list, onNow, onEdit, onDrop }) {
   const s = useStyle(), [all, setAll] = useState(false), shown = all ? list : list.slice(0, 3)
   return (
     <Col w="fill" gap={0} pad={[0, 4]} bg="surface" border="line" borderW={s.line} radius="card">
-      <Row w="fill" h={26} pad={[14, 0]}><Text size="xs" color="muted">{list.length === 1 ? 'Sent when this is done' : list.length + ' prompts, sent one after the other'}</Text></Row>
+      <Row w="fill" h={26} pad={[16, 0]}><Text size="xs" color="muted">{list.length === 1 ? 'Sent when this is done' : list.length + ' prompts, sent one after the other'}</Text></Row>
       {shown.map((m, i) => <QueuedRow key={m.id} message={m} first={i === 0} onNow={() => onNow(m)} onEdit={() => onEdit(m)} onDrop={() => onDrop(m)} />)}
-      {list.length > 3 && <Row w="fill" h={30} pad={[14, 0]} onPress={() => setAll(!all)}><Text size="xs" color="muted">{all ? 'Show fewer' : many(list.length - 3, 'more prompt')}</Text></Row>}
+      {list.length > 3 && <Row w="fill" h={30} pad={[16, 0]} onPress={() => setAll(!all)}><Text size="xs" color="muted">{all ? 'Show fewer' : many(list.length - 3, 'more prompt')}</Text></Row>}
     </Col>
   )
 }
@@ -61,7 +61,7 @@ export function LimitNotice({ agent }) {
   const near = (agent?.limits ?? []).filter(l => l.used >= 80).sort((a, b) => b.used - a.used)[0]
   if (!near) return null
   return (
-    <Row w="fill" gap={8} pad={[14, 0]}>
+    <Row w="fill" gap={8} pad={[17, 0]}>
       <Icon name="activity" size={13} color={near.used >= 100 ? 'bad' : 'warn'} />
       <Text size="xs" color="muted" grow lines={2}>{agent.name + ': ' + near.used + '% of the ' + near.name.toLowerCase() + ' limit is used' + (near.resets ? '. It resets ' + near.resets + '.' : '.')}</Text>
     </Row>
@@ -82,20 +82,22 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
   const [aboutOff, setAboutOff] = useState('')
   const busy = !!chat && chat.status !== 'idle', picked = app.picked ?? [], picking = !!app.picking, tight = docked || screen.narrow
   const on = about && about.id !== aboutOff ? about : null, ready = !off && text.trim() !== ''
-  const send = words => { if (off || !words.trim()) return; onSend(words.trim(), on); setText(''); onChoose(false) }
+  // A key that bounces sends once: the second press comes before the field is drawn empty.
+  const sent = useRef({ words: '', at: 0 })
+  const send = words => { if (off || !words.trim() || (sent.current.words === words && now() - sent.current.at < 400)) return; sent.current = { words, at: now() }; onSend(words.trim(), on); setText(''); onChoose(false) }
   useKey('escape', () => { if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
   useKey('mod+.', () => { if (busy) chats.put(chat.id, { status: 'stopping' }) })
   const picker = <ModelPicker use={use} onUse={onUse} running={busy} flat={tight} onClose={() => onChoose(false)} h={screen.narrow ? Math.min(420, screen.height * 0.55) : tight ? 300 : 380} />
   return (
-    <Row w="fill" justify="center" pad={tight ? [0, 8, 8, 8] : [0, 24, 20, 24]}>
-      <Col grow maxW={760} gap={8}>
+    <Row w="fill" justify="center" pad={[0, 16, tight ? 12 : 16, 16]}>
+      <Col grow maxW={CHAT_WIDE} gap={8}>
         {asks.length > 0 && <Ask key={asks[0].id} ask={asks[0]} of={asks.length} />}
         {!asks.length && <LimitNotice agent={agent} />}
         {queue.length > 0 && <Queue list={queue} onDrop={m => queue.remove(m.id)} onEdit={m => { setText(text.trim() ? text + '\n' + m.text : m.text); queue.remove(m.id) }} onNow={m => { queue.remove(m.id); app.ask(m.text, { chat: chat.id, now: true }) }} />}
-        <Col w="fill" gap={4} pad={6} bg="surface" border="line" borderW={s.line} radius="card">
+        <Col w="fill" gap={4} pad={7} bg="surface" border="line" borderW={s.line} radius="card">
           {(picked.length > 0 || picking) && <Selected picked={picked} picking={picking} />}
-          <Row w="fill" pad={[8, 6]}>
-            <Entry grow lines={linesOf(text, docked ? 330 : Math.min(screen.width, 760) - 40)} value={text} onChange={setText} onEnter={v => send(v)} focus={focus && !screen.narrow} label="Message"
+          <Row w="fill" pad={[7, 5]}>
+            <Entry grow lines={linesOf(text, docked ? 330 : Math.min(screen.width - 32, CHAT_WIDE) - 36)} value={text} onChange={setText} onEnter={v => send(v)} focus={focus && !screen.narrow} label="Message"
               placeholder={off ? 'Set up an agent first' : busy ? 'Add to the queue' : picked.length ? 'What should change here?' : chat ? 'Ask for another change' : 'Ask for a change'} />
           </Row>
           <Row w="fill" gap={4}>

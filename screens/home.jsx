@@ -59,7 +59,7 @@ const wideLetters = s => ['type', 'mono', 'terminal'].includes(s.fonts?.body)
 export function Ideas({ onPick, w }) {
   const s = useStyle()
   return (
-    <Grid w="fill" cols={w >= (wideLetters(s) ? 1100 : 860) ? 4 : w >= 440 ? 2 : 1} gap={8}>
+    <Grid w="fill" cols={w >= (wideLetters(s) ? 1100 : 860) ? 4 : w >= 440 ? 2 : 1} gap={w >= 440 ? 12 : 8}>
       {IDEAS.map(([icon, title, words]) => (
         <Row key={title} h={42} gap={10} pad={[14, 0]} radius="control" border="line" borderW={useStyle().line} hover={{ bg: 'raised' }} label={title} onPress={() => onPick(words)}>
           <Icon name={icon} size={16} color="muted" /><Text size="sm" lines={1}>{title}</Text>
@@ -128,7 +128,7 @@ export function RecentPages({ pages, w }) {
         {pages.slice(0, phone ? 4 : 6).map(p => (
           <Col key={p.id} w={each} gap={9} label={`Open ${p.title}`} hover={{ opacity: 0.86 }} onPress={() => app.open(p.id)}>
             <Picture of={p} w={each} view={phone ? [390, 340] : [960, 640]} />
-            <Row w="fill" gap={8} pad={[2, 0]}><Text size="sm" weight={useStyle().weights.title} lines={1} grow>{p.title}</Text><Text size="xs" color="muted">{ago(p.opened_ms)}</Text></Row>
+            <Row w="fill" gap={8}><Text size="sm" weight={useStyle().weights.title} lines={1} grow>{p.title}</Text><Text size="xs" color="muted">{ago(p.opened_ms)}</Text></Row>
           </Col>
         ))}
       </Grid>

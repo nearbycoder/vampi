@@ -27,7 +27,7 @@ export function ChatState({ chat }) {
 export function ChatRow({ chat, on, tall, onOpen, onMore }) {
   const s = useStyle(), about = tall ? chat.match || chat.page_title : ''
   return (
-    <Row w="fill" h="fill" pad={[0, 4, 0, 10]} gap={8} radius="control" bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={chat.title || 'New chat'} onPress={onOpen}>
+    <Row w="fill" h="fill" pad={[0, 4, 0, 13]} gap={8} radius="control" bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={chat.title || 'New chat'} onPress={onOpen}>
       <Col grow gap={1}>
         <Text lines={1} size={screen.narrow ? 'md' : 'sm'} weight={on || chat.unread ? s.weights.label : undefined}>{chat.title || 'New chat'}</Text>
         {about && <Text size="xs" color="muted" lines={1}>{about}</Text>}
@@ -41,7 +41,7 @@ export function ChatRow({ chat, on, tall, onOpen, onMore }) {
 export function ChatTools({ chat, onPin, onRename, onArchive, onDelete, onClose }) {
   const tool = (icon, label, f, kind = 'quiet') => <Button kind={kind} size="sm" icon={icon} label={label} tip={label} minW={screen.narrow ? 44 : 32} onPress={f} />
   return (
-    <Row w="fill" h="fill" pad={[0, 4, 0, 10]} gap={2} radius="control" bg="raised">
+    <Row w="fill" h="fill" pad={[0, 4, 0, 13]} gap={2} radius="control" bg="raised">
       <Text grow size="sm" color="muted" lines={1}>{chat.title || 'New chat'}</Text>
       {tool('bookmark', chat.pinned ? 'Unpin' : 'Pin', onPin)}
       {tool('edit', 'Rename', onRename)}
@@ -67,7 +67,7 @@ export function ChatRename({ chat, onSave, onClose }) {
 
 export function ChatDelete({ chat, onClose }) {
   return (
-    <Row w="fill" h="fill" pad={[0, 4, 0, 10]} gap={4} radius="control" bg="raised">
+    <Row w="fill" h="fill" pad={[0, 4, 0, 13]} gap={4} radius="control" bg="raised">
       <Text grow size="sm" lines={1}>{'Delete ' + (chat.title || 'this chat') + ' for good?'}</Text>
       <Button kind="quiet" size="sm" onPress={onClose}>Keep</Button>
       <Trusted do={{ chat: chat.id, task: 'delete' }} kind="danger" size="sm" />
@@ -77,7 +77,7 @@ export function ChatDelete({ chat, onClose }) {
 
 export function ChatGroup({ title, count, open, onPress }) {
   return (
-    <Row w="fill" h="fill" align="end" pad={[10, 6]} gap={6} onPress={onPress} label={onPress ? (open ? 'Hide ' : 'Show ') + title.toLowerCase() : undefined}>
+    <Row w="fill" h="fill" align="end" pad={[13, 6]} gap={6} onPress={onPress} label={onPress ? (open ? 'Hide ' : 'Show ') + title.toLowerCase() : undefined}>
       <Text size="xs" color="muted" weight={500}>{title}</Text>
       {onPress && <Text size="xs" color="muted">{count}</Text>}
       {onPress && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} color="muted" />}
@@ -85,8 +85,9 @@ export function ChatGroup({ title, count, open, onPress }) {
   )
 }
 
-// `current` is the open one. `onNew` puts a button beside the search.
-export function ChatList({ current, onOpen, onNew, focus }) {
+// `current` is the open one. `onNew` puts a button beside the search. With `head` the search stands in a line of that height.
+export function ChatList({ current, onOpen, onNew, head, focus }) {
+  const s = useStyle()
   const [words, setWords] = useState('')
   const [open, setOpen] = useState({ id: '', what: '' })
   const [archive, setArchive] = useState(false)
@@ -114,13 +115,13 @@ export function ChatList({ current, onOpen, onNew, focus }) {
   }
   const high = screen.narrow ? 54 : words.trim() ? 46 : 34
   return (
-    <Col w="fill" grow gap={8} pad={[screen.narrow ? 12 : 8, 8]}>
-      <Row w="fill" gap={8}>
-        <Input grow icon="search" value={words} onChange={setWords} onEnter={() => found[0] && onOpen(found[0].id)} focus={focus} label="Search titles and messages" placeholder="Search chats"
+    <Col w="fill" grow gap={head ? 0 : 8} pad={head ? 0 : [screen.narrow ? 16 : 8, 8]}>
+      <Row w="fill" gap={8} h={head || undefined} pad={head ? [8, 0] : 0} border={head ? 'line' : undefined} borderW={s.line} borders="b">
+        <Input grow h={head ? 32 : undefined} icon="search" value={words} onChange={setWords} onEnter={() => found[0] && onOpen(found[0].id)} focus={focus} label="Search titles and messages" placeholder="Search chats"
           end={words ? <Icon name="close" size={14} color="muted" label="Clear" onPress={() => setWords('')} /> : undefined} />
-        {onNew && <Button icon="plus" label="New chat" tip="New chat" minW={36} onPress={onNew} />}
+        {onNew && <Button icon="plus" label="New chat" tip="New chat" h={screen.narrow ? s.control.touch : s.control.h + 2} minW={screen.narrow ? s.control.touch : s.control.h + 2} onPress={onNew} />}
       </Row>
-      {items.length ? <List w="fill" grow items={items} itemH={high} item={c => <Col w="fill" h={high} pad={[0, 1]}>{row(c)}</Col>} />
+      {items.length ? <Col w="fill" grow pad={head ? [8, 4] : 0}><List w="fill" grow items={items} itemH={high} item={c => <Col w="fill" h={high} pad={[0, 1]}>{row(c)}</Col>} /></Col>
         : <Empty icon={words ? 'search' : 'chat'} title={words ? 'No chat holds all of those words' : 'No chats yet'} />}
     </Col>
   )
@@ -130,7 +131,7 @@ export default function ChatsPage() {
   return (
     <Row w="fill" h="fill" justify="center" align="stretch">
       <Col grow maxW={680} pad={screen.narrow ? 0 : [12, 24]} gap={8}>
-        <Row w="fill" pad={screen.narrow ? [14, 12, 0, 14] : [8, 0]}><Text size="title" font="title" weight={useStyle().weights.title} grow>Chats</Text></Row>
+        <Row w="fill" pad={screen.narrow ? [14, 16, 0, 16] : [8, 0]}><Text size="title" font="title" weight={useStyle().weights.title} grow>Chats</Text></Row>
         <ChatList onOpen={id => app.open('chat', { chat: id })} onNew={() => app.open('chat', { chat: 'new' })} />
       </Col>
     </Row>
