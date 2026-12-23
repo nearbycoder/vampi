@@ -7,7 +7,7 @@ export default function BreathTable() {
   const [best, setBest] = useSaved('best', 150)
   const [kind, setKind] = useSaved('kind', 'Less rest')
   const [run, setRun] = useState({ i: 0, hold: false, since: null })
-  const [log, setLog] = useSaved('log', ['2026-12-21', '2026-12-19', '2026-12-18', '2026-12-15'])
+  const [log, setLog] = useSaved('log', [today(-2), today(-4), today(-5), today(-8)])
   useNow(run.since ? 100 : 60000)
   const half = Math.round(best / 2 / 5) * 5, table = Array.from({ length: 8 }, (_, i) => (kind === 'Less rest' ? { rest: Math.max(15, 120 - i * 15), hold: half } : { rest: 120, hold: Math.min(Math.round(best * 0.8 / 5) * 5, half - 15 + i * 10) }))
   const small = screen.narrow, step = table[Math.min(7, run.i)], gone = run.since ? (now() - run.since) / 1000 : 0, whole = run.hold ? step.hold : step.rest, left = Math.max(0, whole - gone), on = !!run.since, over = run.i > 7

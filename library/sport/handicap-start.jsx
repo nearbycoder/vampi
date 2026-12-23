@@ -2,7 +2,7 @@ export const page = { title: 'Handicap', icon: 'timer', about: 'The slowest firs
   dark: false, colors: { bg: '#d3f25c', surface: '#e6fa9a', raised: '#bbdc3c', line: '#93b11f', text: '#14210a', muted: '#475b1d', accent: '#14210a', onAccent: '#d3f25c' },
   fonts: { body: 'grotesk', title: 'grotesk' }, sizes: { sm: 14, md: 16 }, radius: { control: 4, card: 0 } } }
 export const samples = { './field': [{ name: 'Margaret', secs: 2045 }, { name: 'Tobias', secs: 1822 }, { name: 'Shanice', secs: 1698 }, { name: 'Old Pete', secs: 1650 }, { name: 'Wiktor', secs: 1511 }, { name: 'Aoife', secs: 1424 }, { name: 'Luis', secs: 1289 }].map(r => ({ ...r, out: null })) }
-const mm = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.round(Math.max(0, s)) % 60).padStart(2, '0')}`
+const mm = s => { const n = Math.round(Math.max(0, s)); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}` }
 // Runs 25:11 or 25 as minutes.
 const read = t => { const p = t.trim().split(/[:.]/).map(Number); return p.some(n => !(n >= 0)) || !p[0] ? null : p[0] * 60 + (p[1] ?? 0) }
 

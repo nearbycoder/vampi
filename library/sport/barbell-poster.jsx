@@ -1,11 +1,10 @@
 export const page = { title: 'Heavy', icon: 'dumbbell', about: 'Log a lift, see what you are good for', style: {
   colors: { bg: '#d3230f', surface: '#b81b09', raised: '#a21505', line: '#f2705c', text: '#fff3e6', muted: '#ffc9b8', accent: '#fff3e6', onAccent: '#a21505' },
   fonts: { body: 'condensed', title: 'display' }, sizes: { xs: 14, sm: 16, md: 18, lg: 22 }, radius: { control: 0, card: 0 } } }
-const day = d => new Date(Date.UTC(2026, 11, 23) - d * 864e5).toISOString().slice(0, 10)
 export const samples = { './sets': [
   ['Squat', 120, 5, 41], ['Squat', 125, 5, 34], ['Squat', 130, 4, 27], ['Squat', 135, 3, 20], ['Squat', 137.5, 3, 13], ['Squat', 142.5, 2, 6], ['Bench', 80, 5, 39], ['Bench', 82.5, 5, 30], ['Bench', 85, 4, 18], ['Bench', 90, 2, 4],
   ['Deadlift', 150, 5, 40], ['Deadlift', 160, 3, 25], ['Deadlift', 165, 4, 11], ['Deadlift', 175, 2, 2], ['Press', 50, 5, 37], ['Press', 52.5, 5, 22], ['Press', 55, 4, 8],
-].map(([lift, kg, reps, ago]) => ({ lift, kg, reps, day: day(ago) })) }
+].map(([lift, kg, reps, ago]) => ({ lift, kg, reps, day: today(-ago) })) }
 const LIFTS = ['Squat', 'Bench', 'Deadlift', 'Press']
 const max = s => (s.reps === 1 ? s.kg : s.kg * (1 + s.reps / 30))
 const nice = kg => String(Math.round(kg / 2.5) * 2.5)

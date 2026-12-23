@@ -2,7 +2,7 @@
 // 31 December for someone in Tokyo and for someone in London, both should read the same words.
 //   node lab/ref/zones.mjs                       every page of the library
 //   node lab/ref/zones.mjs library/money apps/moon-phase
-//   --press   also presses everything once, one after the other, and compares after each press (slower)
+//   --press   at two of those hours only, presses everything once, one after the other, and compares after each press
 //   --now     prints what each page says at one moment in the four zones, for reading
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'; import path from 'node:path'
@@ -16,12 +16,12 @@ export const WALLS = Object.entries({
   '2026-12-31T23:30': [NY], '2027-01-01T00:30': [TOKYO, INDIA], '2026-03-07T23:30': [NY], '2026-03-08T00:30': [NY], '2026-03-08T12:00': [NY], '2026-03-09T00:30': [NY],
   '2026-10-31T23:30': [NY], '2026-11-01T00:30': [NY], '2026-11-01T12:00': [NY], '2026-11-01T23:30': [NY], '2026-11-02T00:30': [NY] }), TIMES = WALLS.reduce((n, w) => n + w[1].length, 0)
 // Pages about something that is the same everywhere at once, or that move by themselves. Say why.
-export const ELSEWHERE = { 'sun-clocks': 'the time in other cities', 'laundry-drum': 'the drum turns with the time', 'fish-tank': 'the fish swim with the time', 'brine-strength': 'the water moves with the time', 'plate-stack': 'the belt moves with the time' }
+export const ELSEWHERE = { 'moon-year': 'the Moon is full at one moment for all the world', 'sun-clocks': 'the time in other cities', 'laundry-drum': 'the drum turns with the time', 'fish-tank': 'the fish swim with the time', 'brine-strength': 'the water moves with the time', 'plate-stack': 'the belt moves with the time' }
 // Pages that count real hours. On the days the clocks change, eight hours before noon is not four in the morning.
 export const HOURS = { 'night-feeds': 'hours slept', 'dark-hour-feeds': 'hours since a feed', 'sourdough-clock': 'hours a dough takes', 'fever-line': 'the last 72 hours', 'smoke-day': 'hours over the fire' }
 
 const each = (l, f) => { for (const n of l ?? []) { f(n); each(n.kids, f) } }
-export const wordsIn = e => { const out = []; each(e.tree.kids, n => { for (const k of ['text', 'value', 'placeholder', 'label', 'tip']) if (typeof n[k] === 'string' && n[k].trim()) out.push(n[k]); else if (typeof n[k] === 'number' && k !== 'label') out.push(String(n[k])) }); return out }
+export const wordsIn = e => { const out = []; each(e.tree.kids, n => { if (n.runs) out.push(n.runs.map(r => r.text ?? '').join('')); for (const k of ['text', 'value', 'placeholder', 'label', 'tip']) if (typeof n[k] === 'string' && n[k].trim()) out.push(n[k]); else if (typeof n[k] === 'number' && k !== 'label') out.push(String(n[k])) }); return out }
 const F = files()
 // The same page, drawn in `zone` when the clock there says `wall`.
 export const at = (id, zone, wall, more = {}) => { process.env.TZ = zone; const e = open({ files: F, page: id, now: new Date(wall + ':00').getTime(), screen: { width: 1200, height: 800 }, ...more }); e.draw(); return e }
@@ -39,13 +39,14 @@ export const check = (id, { presses = false } = {}) => {
   const bad = []
   if (!/\b(now|today|useNow|Date)\b/.test(F.get(id))) return bad
   // UTC stands for "what the words should be"; the page must say the same elsewhere.
-  for (const [wall, zones] of WALLS) { if (HOURS[id.slice(5)] && /^2026-(03|11|10)/.test(wall)) continue; let plain; const night = /[23]:30$|T00:30/.test(wall) && presses
+  for (const [wall, zones] of WALLS) { if (presses && !/2026-12-2[34]T[20][30]:30/.test(wall)) continue; if (HOURS[id.slice(5)] && /^2026-(03|11|10)/.test(wall)) continue; let plain; 
     for (const zone of zones) try {
+      const night = presses && (wall === '2026-12-23T23:30' && zone === NY || wall === '2026-12-24T00:30' && zone === TOKYO)
       const right = night ? at(id, 'UTC', wall) : plain ??= at(id, 'UTC', wall), first = at(id, zone, wall); let d = differ(first, right)
       if (!d && night) for (let i = 0; i < 25 && !d; i++) { process.env.TZ = 'UTC'; const name = press(right, i); if (!name) break; process.env.TZ = zone; press(first, i); d = differ(first, right); if (d) d = `after pressing ${name}, ${d}` }
       if (d) bad.push(`${wall} in ${zone}: ${d}`)
     } catch (x) { bad.push(`${wall} in ${zone}: ${x.message.split('\n')[0]}`) } }
-  if (!MOVES[id.slice(5)]) bad.push(...sameDay(id))
+  if (!presses && !MOVES[id.slice(5)]) bad.push(...sameDay(id))
   return bad
 }
 if (process.argv[1] === import.meta.filename) {

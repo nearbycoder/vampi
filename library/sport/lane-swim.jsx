@@ -10,7 +10,7 @@ export default function Lanes() {
   const sets = useRecords('./sets', { sort: 'at' })
   const [pool, setPool] = useSaved('pool', 25)
   const [done, setDone] = useSaved('done', 22)
-  const [log, setLog] = useSaved('log', [{ day: '2026-12-20', m: 2100 }, { day: '2026-12-16', m: 1800 }])
+  const [log, setLog] = useSaved('log', [{ day: today(-3), m: 2100 }, { day: today(-7), m: 1800 }])
   const [draft, setDraft] = useState({ times: 4, length: 100, stroke: 'Freestyle', note: '' })
   const small = screen.narrow, total = sets.reduce((a, s) => a + s.times * s.length, 0), swum = Math.min(total, done * pool)
   let before = 0
@@ -50,7 +50,7 @@ export default function Lanes() {
       </Col>
       <Col gap={10}>
         <Row w="fill"><Text grow>Pool</Text><Choice value={pool} options={[25, 50].map(v => ({ value: v, label: `${v} m` }))} onChange={v => { setDone(Math.round(done * pool / v)); setPool(v) }} /></Row>
-        <Row w="fill"><Text grow>Last thirty days</Text><Text weight={800}>{(log.filter(l => l.day >= today(-30)).reduce((a, l) => a + l.m, 0) / 1000).toFixed(1)} km</Text></Row>
+        <Row w="fill"><Text grow>Last thirty days</Text><Text weight={800}>{(log.filter(l => l.day > today(-30)).reduce((a, l) => a + l.m, 0) / 1000).toFixed(1)} km</Text></Row>
       </Col>
     </Col>
   )

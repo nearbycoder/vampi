@@ -31,9 +31,9 @@ export default function PenaltyBox() {
   const [draft, setDraft] = useState(null)
   useNow(clock.since ? 200 : 60000)
   const small = screen.narrow, left = Math.max(0, clock.left - (clock.since ? (now() - clock.since) / 1000 : 0)), on = !!clock.since && left > 0
-  // The clock of a period runs down. A third man in the box waits until one of the first two comes out.
-  const seats = [0, 1].flatMap(team => { const free = [null, null]; return box.filter(b => b.team === team).map(b => { const k = free[0] === null ? 0 : free[1] === null ? 1 : free[0] >= free[1] ? 0 : 1, start = free[k] === null ? b.from : Math.min(b.from, free[k]); free[k] = start - b.mins * 60; return { ...b, start, end: free[k] } }) }).map(b => ({ ...b, rest: Math.min(b.mins * 60, Math.max(0, left - b.end)), waits: left > b.start && b.start < b.from }))
-  const live = seats.filter(b => b.rest > 0), men = [0, 1].map(t => Math.max(3, 5 - live.filter(b => b.team === t && !b.waits).length))
+  // The clock of a period runs down. Ten minutes are the player's alone: somebody else may skate. A third man in the box waits until one of the first two comes out.
+  const seats = [0, 1].flatMap(team => { const free = [null, null]; return box.filter(b => b.team === team).map(b => { if (b.mins === 10) return { ...b, start: b.from, end: b.from - 600 }; const k = free[0] === null ? 0 : free[1] === null ? 1 : free[0] >= free[1] ? 0 : 1, start = free[k] === null ? b.from : Math.min(b.from, free[k]); free[k] = start - b.mins * 60; return { ...b, start, end: free[k] } }) }).map(b => ({ ...b, rest: Math.min(b.mins * 60, Math.max(0, left - b.end)), waits: left > b.start && b.start < b.from }))
+  const live = seats.filter(b => b.rest > 0), men = [0, 1].map(t => Math.max(3, 5 - live.filter(b => b.team === t && !b.waits && b.mins !== 10).length))
   const toggle = () => setClock(on ? { left, since: null } : { left: left || 1200, since: now() })
   useKey('space', toggle)
   const goal = t => { setGoals(goals.map((g, i) => (i === t ? g + 1 : g))); const o = live.filter(b => b.team !== t && b.mins === 2 && !b.waits).sort((a, b) => a.rest - b.rest)[0]; if (o && men[t] > men[1 - t]) setBox(box.filter(b => b.id !== o.id)) }

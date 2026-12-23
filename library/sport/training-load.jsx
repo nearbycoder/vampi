@@ -2,8 +2,7 @@ export const page = { title: 'Training load', icon: 'activity', about: 'Six week
 // A session is minutes times how hard it felt, one to ten.
 const WEEKS = [[0, 40, 0, 55, 0, 30, 70], [0, 45, 30, 50, 0, 0, 80], [30, 50, 0, 60, 0, 40, 75], [0, 45, 0, 0, 0, 30, 60], [35, 60, 30, 55, 0, 45, 90], [40, 65, 0]]
 const HARD = [3, 7, 4, 6, 3, 5, 4]
-const back = n => new Date(Date.UTC(2026, 11, 23) - n * 864e5).toISOString().slice(0, 10)
-export const samples = { './sessions': WEEKS.flat().map((mins, i) => ({ day: back(37 - i), mins, felt: HARD[i % 7] })).filter(s => s.mins) }
+export const samples = { './sessions': WEEKS.flat().map((mins, i) => ({ day: today(i - 37), mins, felt: HARD[i % 7] })).filter(s => s.mins) }
 const FELT = ['', 'Nothing', 'Very easy', 'Easy', 'Steady', 'Working', 'Hard', 'Very hard', 'Racing', 'Nearly all', 'All I had']
 
 export default function TrainingLoad() {

@@ -22,7 +22,7 @@ export default function Rounds() {
   useKey('space', go); useKey('right', () => jump(at.round)); useKey('left', () => jump(at.round - 2))
   useEffect(() => { if (at.over) { setDone([{ day: today(), rounds: plan.rounds, work: plan.work }, ...done].slice(0, 30)); setRun(r => ({ ...r, since: null })) } }, [at.over])
   const set = (k, v) => { setPlan({ ...plan, [k]: v }); setRun({ gone: 0, since: null }) }
-  const total = plan.rounds * plan.work + (plan.rounds - 1) * plan.rest, week = done.filter(d => d.day >= today(-7)).reduce((a, d) => a + d.rounds, 0)
+  const total = plan.rounds * plan.work + (plan.rounds - 1) * plan.rest, week = done.filter(d => d.day > today(-7)).reduce((a, d) => a + d.rounds, 0)
   return (
     <Col w="fill" minH={screen.height}>
       <Stack w="fill" grow minH={small ? 500 : 470} bg="surface" clip onPress={go} label={on ? 'Pause' : 'Start'}>
