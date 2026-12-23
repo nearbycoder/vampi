@@ -9,6 +9,7 @@ export function serve(root, port = 0) {
   const packed = new Map()
   const server = createServer((q, r) => {
     const at = decodeURIComponent(new URL(q.url, 'http://x').pathname)
+    if (at === '/robots.txt') { r.writeHead(404).end(); return } // it belongs to the whole host, which has none
     if (!at.startsWith('/vampi/')) { r.writeHead(302, { Location: '/vampi/' }).end(); return }
     let file = path.join(root, path.normalize(at.slice(7)) || '.'), status = 200
     const stat = f => fs.statSync(f, { throwIfNoEntry: false })

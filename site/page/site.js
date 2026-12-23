@@ -159,7 +159,8 @@ if (strip) {
   dressed()
   const ready = t => { fetchDesign(t.dataset.designIs); ways(t.dataset.arrives) }
   strip.addEventListener('click', e => { const t = e.target.closest('a'); if (!t || e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); choose(t.dataset.designIs, t) })
-  for (const w of ['pointerover', 'focusin', 'touchstart']) strip.addEventListener(w, e => { const t = e.target.closest('a'); if (t) { ready(t); if (e.type !== 'touchstart') drawn(t.dataset.designIs) } }, { passive: true })
+  // A mouse is over it a while before it presses. Under a finger the press comes first and is answered first.
+  for (const w of ['pointerover', 'focusin']) strip.addEventListener(w, e => { const t = e.target.closest('a'); if (t && e.pointerType !== 'touch' && !t.contains(e.relatedTarget)) setTimeout(() => { if (wants !== t.dataset.designIs) { ready(t); drawn(t.dataset.designIs) } }, w === 'focusin' ? 120 : 30) }, { passive: true })
   strip.addEventListener('keydown', e => {
     const rows = getComputedStyle(strip).gridTemplateRows.split(' ').length, by = { ArrowRight: rows, ArrowLeft: -rows, ArrowDown: 1, ArrowUp: -1, Home: -1e9, End: 1e9 }[e.key], list = shown(), i = list.indexOf(e.target)
     if (!by || i < 0) return
