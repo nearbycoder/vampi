@@ -11,6 +11,7 @@ let said = '', over = null
 for (const s of [c.stdout, c.stderr]) s.on('data', t => { said += t })
 c.on('error', e => { over = e.message }); c.on('exit', (code, sign) => { over = `it ended with ${code ?? sign}` })
 const stop = why => { console.error(`${why}\n${said}`); c.kill('SIGKILL'); process.exit(1) }, until = async (test, what, ms = 30_000) => { for (const end = Date.now() + ms; ;) { const got = test(); if (got) return got; if (over || Date.now() > end) stop(`${what}: ${over ?? 'not in time'}`); await new Promise(f => setTimeout(f, 50)) } }
+setTimeout(() => stop('it took longer than a minute'), 60_000).unref()
 const from = Date.now(), [, url, code] = await until(() => /(http:\/\/\S+)\/#pair=(\S+)/.exec(said), 'it did not start'), took = Date.now() - from
 const page = await fetch(url), html = await page.text(); if (!page.ok || !/client\.js/.test(html)) stop(`its page is not there: ${page.status}`)
 for (const f of ['client.js', 'core.wasm']) { const r = await fetch(`${url}/${f}`); if (!r.ok) stop(`${f}: ${r.status}`) }
