@@ -80,5 +80,9 @@ export async function open() {
   addEventListener('design', reset); await base_()
 }
 const take = async b => { const m = await import(new URL('copy.js', BASE)), title = m.titleOf(source, 'style'); copy({ text: m.write({ modules: [{ kind: 'style', id: m.named(title), source }] }) }, b) }
-function reset() { made = {}; root.removeAttribute('style'); clearTimeout(timer); $('.make .back').hidden = true; say(''); $('.make select').value = ''; base_() }
+function reset() {
+  clearTimeout(timer)
+  if (Object.keys(made).length) { made = {}; root.removeAttribute('style'); $('.make .back').hidden = true; $('.make select').value = '' }
+  if ($('.make output')?.textContent) say(''); base_()
+}
 async function back() { reset(); (await front()).undress(dressOf(now().design)) }
