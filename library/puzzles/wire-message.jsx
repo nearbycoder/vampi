@@ -42,7 +42,7 @@ export default function WireMessage() {
   const go = n => { setAt(n); setPick(''); setNote('') }
   useKey('*', k => { if (/^[a-z]$/i.test(k)) write(k.toUpperCase()); if (k === 'backspace') write('') })
   useKey('left', () => setPick(used[(used.indexOf(now) + used.length - 1) % used.length])); useKey('right', () => setPick(used[(used.indexOf(now) + 1) % used.length]))
-  const small = screen.narrow, W = small ? screen.width : Math.min(1120, screen.width - 60), inner = W - (small ? 24 : 96), wide = small ? 17 : 34, cw = Math.min(30, inner / wide), strips = tape(text, wide), rh = small ? 58 : 78
+  const small = screen.narrow, W = small ? screen.width : Math.min(1120, screen.width - 60), inner = W - (small ? 24 : 96), wide = small ? 17 : 34, cw = Math.min(30, (inner - 16) / wide), strips = tape(text, wide), rh = small ? 58 : 78
   const twice = l => l && used.filter(c => mine[c] === l).length > 1
   const strip = (s, k) => (
     <Draw key={k} w={Math.ceil(s.length * cw + 16)} h={rh} bg="#fffaf0" label={`Strip ${k + 1}`} cursor="pointer" onPress={e => { const c = s[Math.floor((e.x - 8) / cw)]; if (used.includes(c)) setPick(c) }}>

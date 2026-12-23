@@ -9,6 +9,9 @@ export const samples = { './crops': [
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const has = (c, m) => (m >= c.from && m <= c.to) || (m + 12 >= c.from && m + 12 <= c.to), until = c => MONTHS[(c.to - 1) % 12], INKS = ['#c4472b', '#6f9a3b', '#e8872b', '#5f3a7a', '#d8576b', '#2f5f45']
 
+// White letters on a dark ink, dark ones on a pale ink.
+const on = ink => [1, 3, 5].reduce((a, k, i) => a + (parseInt(ink.slice(k, k + 2), 16) / 255) ** 2.2 * [0.21, 0.72, 0.07][i], 0) > 0.18 ? '#1d2b16' : '#ffffff'
+
 function Wheel({ size, crops, m, at, onMonth }) {
   const c = size / 2, out = c - 26, inner = size * 0.17, each = (out - inner - 6) / Math.max(1, crops.length), a = k => (k - 1) * 30 - 90, xy = (r, d) => [c + Math.cos(d * Math.PI / 180) * r, c + Math.sin(d * Math.PI / 180) * r]
   const pick = e => { const d = (Math.atan2(e.y - e.h / 2, e.x - e.w / 2) * 180 / Math.PI + 450) % 360; onMonth(Math.floor(d / 30) + 1) }
@@ -43,7 +46,7 @@ export default function Season() {
         {one ? (
           <Col gap={10} border="line" borders="t" pad={[14, 0, 0, 0]} enter="fade">
             <Row w="fill"><Text grow weight={600}>{one.name}, until {until(one)}</Text><Button kind="quiet" size="sm" icon="trash" label={`Remove ${one.name}`} onPress={() => { crops.remove(at); setAt(null) }} /></Row>
-            <Row w="fill" gap={3}>{MONTHS.map((n, i) => <Col key={n} grow h={34} align="center" justify="center" radius={5} bg={has(one, i + 1) ? one.ink : 'raised'} label={n} onPress={() => { const k = i + 1, len = (k - ((one.from - 1) % 12 + 1) + 12) % 12; crops.put(at, len === 0 || has(one, k) ? { from: k, to: Math.max(k, k + (one.to - one.from) - (k - one.from + 12) % 12) } : { to: one.from + len }) }}><Text size={12} weight={600} color={has(one, i + 1) ? '#ffffff' : 'muted'}>{n[0]}</Text></Col>)}</Row>
+            <Row w="fill" gap={3}>{MONTHS.map((n, i) => <Col key={n} grow h={34} align="center" justify="center" radius={5} bg={has(one, i + 1) ? one.ink : 'raised'} label={n} onPress={() => { const k = i + 1, len = (k - ((one.from - 1) % 12 + 1) + 12) % 12; crops.put(at, len === 0 || has(one, k) ? { from: k, to: Math.max(k, k + (one.to - one.from) - (k - one.from + 12) % 12) } : { to: one.from + len }) }}><Text size={12} weight={600} color={has(one, i + 1) ? on(one.ink) : 'muted'}>{n[0]}</Text></Col>)}</Row>
           </Col>
         ) : <Input placeholder={`Something else in ${MONTHS[m - 1]}`} value={name} onChange={setName} onEnter={add} end={<Icon name="plus" size={18} label="Add it" onPress={add} />} />}
       </Col>
