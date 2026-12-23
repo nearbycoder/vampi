@@ -59,7 +59,7 @@ export function Check({ checked, onChange, children, label, round, off, ...rest 
 export function Switch({ checked, onChange, children, label, off }) {
   return (
     <Row gap={12} minH={screen.narrow ? 40 : 24} opacity={off ? 0.45 : 1} label={label ?? (typeof children === 'string' ? children : 'Switch')} onPress={off ? undefined : () => onChange?.(!checked)}>
-      <Stack w={40} h={24} radius={12} bg={checked ? 'accent' : 'line'} motion="smooth">
+      <Stack w={40} h={24} radius={12} bg={checked ? 'accent' : 'text/20'} motion="smooth">
         <Col x={checked ? 19 : 3} y={3} w={18} h={18} radius={9} bg={checked ? 'onAccent' : 'text'} motion="spring" />
       </Stack>
       {typeof children === 'string' ? <Text>{children}</Text> : children}
@@ -158,7 +158,7 @@ export function Slider({ value, min = 0, max = 100, step = 1, onChange, label = 
     <Draw w="fill" h={24} label={label} onPress={move} onDrag={move} cursor="pointer">
       {({ w }) => (
         <>
-          <Rect x={0} y={10} w={w} h={4} r={2} fill="line" />
+          <Rect x={0} y={10} w={w} h={4} r={2} fill="text/15" />
           <Rect x={0} y={10} w={8 + at * (w - 16)} h={4} r={2} fill={color} />
           <Circle cx={8 + at * (w - 16)} cy={12} r={8} fill="text" />
         </>

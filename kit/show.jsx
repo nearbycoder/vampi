@@ -51,7 +51,7 @@ export function Progress({ value = 0, color = 'accent', h = 6 }) {
     <Draw w="fill" h={h}>
       {({ w }) => (
         <>
-          <Rect x={0} y={0} w={w} h={h} r={h / 2} fill="line" />
+          <Rect x={0} y={0} w={w} h={h} r={h / 2} fill="text/15" />
           {at > 0 && <Rect x={0} y={0} w={Math.max(h, w * at)} h={h} r={h / 2} fill={color} motion="smooth" />}
         </>
       )}
@@ -64,7 +64,7 @@ export function Ring({ value = 0, size = 96, thick = 9, color = 'accent', childr
   return (
     <Stack w={size} h={size} align="center" justify="center">
       <Draw w={size} h={size} x={0} y={0}>
-        <Circle cx={size / 2} cy={size / 2} r={r} stroke="line" strokeW={thick} />
+        <Circle cx={size / 2} cy={size / 2} r={r} stroke="text/15" strokeW={thick} />
         {at > 0 && <Arc cx={size / 2} cy={size / 2} r={r} from={-90} to={-90 + Math.min(359.9, 360 * at)} stroke={color} strokeW={thick} motion="smooth" />}
       </Draw>
       {children ?? <Text weight={600} size={Math.round(size / 5)}>{Math.round(at * 100) + '%'}</Text>}
