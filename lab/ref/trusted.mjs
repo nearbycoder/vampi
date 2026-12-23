@@ -31,6 +31,7 @@ export const wordsOf = (d, db) => {
   if (d.device) return `Remove ${name('devices', d.device)}`
   if (d.restore?.startsWith('copies/')) return `Put everything back to ${(db.copies ?? []).find(c => 'copies/' + c.id === d.restore)?.when}`
   if (d.restore) return `Put ${name('modules', d.restore)} back to ${d.version ? 'version ' + d.version : 'how it came'}`
+  if (d.limit) { const n = d.to % 1024 ? `${d.to} MB` : `${d.to / 1024} GB`; return `Allow ${{ kind_mb: `${n} for each kind of records`, page_mb: `${n} for each page`, all_mb: `${n} for everything together`, history_mb: `${n} of changes to records that can be undone`, asks_hour: `${d.to} prompts an hour from each device`, runs_hour: `${d.to} runs an hour of each automation`, calls_minute: `${d.to} tool calls a minute of each agent` }[d.limit]}` }
   if (d.copy) return 'Make a copy'
   if (d.update) return `Update to ${db.machine?.[0]?.latest}`
 }
