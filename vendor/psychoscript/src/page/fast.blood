@@ -24,6 +24,9 @@ priv const PAGE_AS: u32 = 2016u32
 priv const PAGE_LOOSENED: u32 = 2017u32
 priv const PAGE_SHUT: u32 = 2018u32
 priv const PAGE_OPEN: u32 = 2019u32
+priv const PAGE_MISSED: u32 = 2020u32
+priv const PAGE_EDIT: u32 = 2021u32
+priv const PAGE_LONG: u32 = 2022u32
 
 /// How many values the props or the state of one component may hold and still be compared. Past it, it is drawn.
 priv const PAGE_SUM_MAX: i64 = 20_000i64
@@ -129,6 +132,8 @@ priv struct PageState {
     marks: PageMarks = PageMarks { open: Map.new<u32, u64>(), closed: Map.new<u64, u32>() }
     /// The page read the clock since it was last asked.
     looked: bool = false
+    /// Places in lists that were read and hold nothing: the list, and which.
+    missed: Vec<(u32, u32)> = []
 }
 
 priv fn page_install(mut vm: Vm) -> Slot {
@@ -166,7 +171,7 @@ priv fn page_install(mut vm: Vm) -> Slot {
     }
     let fast: Slot = page_object(mut vm)
     vm.page.roots.push(fast)
-    for (name, id) in [("el", PAGE_EL), ("node", PAGE_NODE), ("pick", PAGE_PICK), ("find", PAGE_FIND), ("looked", PAGE_LOOKED), ("hold", PAGE_HOLD), ("same", PAGE_SAME), ("moved", PAGE_MOVED), ("drop", PAGE_DROP), ("clear", PAGE_CLEAR), ("fixed", PAGE_FIXED), ("known", PAGE_KNOWN), ("helps", PAGE_HELPS), ("mark", PAGE_MARK), ("loaded", PAGE_LOADED), ("as", PAGE_AS), ("loosened", PAGE_LOOSENED), ("shut", PAGE_SHUT), ("open", PAGE_OPEN)] {
+    for (name, id) in [("el", PAGE_EL), ("node", PAGE_NODE), ("pick", PAGE_PICK), ("find", PAGE_FIND), ("looked", PAGE_LOOKED), ("hold", PAGE_HOLD), ("same", PAGE_SAME), ("moved", PAGE_MOVED), ("drop", PAGE_DROP), ("clear", PAGE_CLEAR), ("fixed", PAGE_FIXED), ("known", PAGE_KNOWN), ("helps", PAGE_HELPS), ("mark", PAGE_MARK), ("loaded", PAGE_LOADED), ("as", PAGE_AS), ("loosened", PAGE_LOOSENED), ("shut", PAGE_SHUT), ("open", PAGE_OPEN), ("missed", PAGE_MISSED), ("edit", PAGE_EDIT), ("long", PAGE_LONG)] {
         let f: Slot = page_native(mut vm, name, id)
         page_set(mut vm, fast, name, f)
     }
@@ -224,6 +229,34 @@ priv fn page_dispatch(mut vm: Vm, native_id: u32, _data: i64, _this: Slot, args:
     if native_id == PAGE_OPEN {
         if val_is_obj(a) { vm.heap.objs[val_as_id(a).to_u64()].flags = vm.heap.objs[val_as_id(a).to_u64()].flags & (255u8 ^ (OBJ_FROZEN | OBJ_NON_EXTENSIBLE)) }
         return a
+    }
+    // `missed()`: lists and places in them that were read since and hold nothing, in turn.
+    if native_id == PAGE_MISSED {
+        let had: Vec<(u32, u32)> = std.mem.take(mut vm.page.missed)
+        let out: Vec<Slot> = []
+        for (id, at) in had { if vm.heap.objs[id.to_u64()].alive { out.push(val_obj(id)); out.push(val_u32(at)) } }
+        return page_array(mut vm, move out)
+    }
+    // `edit(text, at, gone, words)`: `words` in the place of `gone` bytes at byte `at` of its UTF-8.
+    if native_id == PAGE_EDIT {
+        if !val_is_str(a) { return a }
+        let was: Vec<u8> = std.bytes.of_str(str_get_utf8(vm.strs, val_as_id(a)))
+        let all: [u8] = was.view_of()
+        let from: u64 = std.num.min<u64>(page_u32(b).to_u64(), all.len())
+        let to: u64 = std.num.min<u64>(from + page_u32(page_arg(args, 2u64)).to_u64(), all.len())
+        let new: Slot = page_arg(args, 3u64)
+        let out: Vec<u8> = []
+        out.push_bytes(all[0u64..from])
+        if val_is_str(new) { out.push_bytes(std.bytes.of_str(str_get_utf8(vm.strs, val_as_id(new))).view_of()) }
+        out.push_bytes(all[to..all.len()])
+        return page_text(mut vm, std.text.from_utf8_lossy(out))
+    }
+    // `long(n)`: a list of `n` places that hold nothing yet.
+    if native_id == PAGE_LONG {
+        let n: u64 = std.num.min<u64>(page_u32(a).to_u64(), 1_000_000u64)
+        let out: Vec<Slot> = Vec.with_capacity<Slot>(n)
+        for _ in 0u64..n { out.push(SLOT_UNINIT) }
+        return page_array(mut vm, move out)
     }
     if native_id == PAGE_HELPS { vm.page.slow = a; vm.page.roots.push(a); return SLOT_UNDEF }
     if native_id == PAGE_MARK { return val_num(vm.cells.len().to_f64()) }
