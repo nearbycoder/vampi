@@ -40,8 +40,8 @@ pub linear struct Shell {
     /// The core knows how wide the phone's letters are.
     fonts: bool = false
     touch: Touch = Touch {}
-    /// The system's menu for selected text is up.
-    menu: bool = false
+    /// Where the system's menu for selected text points, in 1/16 pt, while it is up.
+    menu: Option<(i32, i32)> = .None
     /// The person typed since the last event, so what they typed should be in sight.
     wrote: bool = false
     /// The field that waits for the clipboard.
@@ -302,6 +302,9 @@ fn sync_keyboard(mut s: Shell, again: bool) -> bool needs { Host } {
     let now = focused_text(s.surface.window)
     let changed = now != s.typing
     if !changed && !(again && now.is_some()) { return false }
+    // Without the keyboard the page grows, and a button would slip out from under the finger that
+    // presses it. So the keyboard goes when the finger does.
+    if now is .None && s.touch.down() { return false }
     match now {
         .Some((id, text, from_byte, to_byte)) => Host.edit(text, from_byte.to_u32(), to_byte.to_u32(), kind_of(s.app.model, id))
         .None => Host.edit_end()
@@ -335,9 +338,21 @@ fn reveal(mut s: Shell) -> bool {
     false
 }
 
+/// Keeps the menu at the line being typed on, which moves when the keyboard opens.
+fn place_menu(mut s: Shell) needs { Host } {
+    let at: Option<(i32, i32)> = .None
+    if s.typing is .Some((id, _, _, _)) && s.surface.window.rect_of(id) is .Some(r) { at = .Some((s.touch.x, ((r.y + r.bottom()) * 8.0).to_i32())) }
+    if at == s.menu { return }
+    s.menu = at
+    let (x, y) = at ?? (-1, -1)
+    Host.menu(x, y)
+}
+
 /// The platform's text session now holds `text`: make the focused field match it.
 fn typed(mut s: Shell, text: str, from_byte: u64, to_byte: u64) {
     retype(mut s.surface.window, mut s.app, text, from_byte, to_byte, draw, on)
+    // The platform takes its menu away once it has done its work.
+    if from_byte == to_byte { s.menu = .None }
     // The platform already shows this, so do not send it back.
     s.typing = focused_text(s.surface.window)
     s.wrote = true
@@ -381,7 +396,7 @@ pub fn event(handle: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u
     let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
     let long = false
     if ev.kind == ui.engine.EV_DOWN {
-        if s.menu { s.menu = false; Host.menu(-1, -1) }
+        if s.menu is .Some(_) { s.menu = .None; Host.menu(-1, -1) }
         if vampi_client.poke(mut s.app.model, x, y, ev.t_ns) { s.surface.window.invalidate() }
     }
     if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
@@ -395,11 +410,12 @@ pub fn event(handle: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u
     measure(mut s)
     measure_fonts(mut s, handle)
     paint(mut s, handle)
-    if sync_keyboard(mut s, ev.kind == ui.engine.EV_UP) || s.wrote || s.height != high {
+    // The finger that brought up the menu still has to lift, which should not take the menu away.
+    if sync_keyboard(mut s, ev.kind == ui.engine.EV_UP && s.menu is .None) || s.wrote || s.height != high {
         s.wrote = false
         if reveal(mut s) { paint(mut s, handle) }
     }
-    if long && s.typing is .Some(_) { s.menu = true; Host.menu(s.touch.x, s.touch.y) }
+    if long || s.menu is .Some(_) { place_menu(mut s) }
     obey(mut s)
     sync_tint(mut s)
     let more = s.surface.window.wants_frame() || s.touch.waits()

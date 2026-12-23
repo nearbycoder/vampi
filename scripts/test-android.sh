@@ -2,7 +2,7 @@
 # Runs apps/android/test against dist/vampi-android-arm64-debug.apk on one emulator and saves its
 # screenshots in apps/android/build/shots. It reinstalls the app, so it refuses real phones.
 #
-#   scripts/build-android.sh && scripts/test-android.sh emulator-5554 [pair again stranger]
+#   scripts/build-android.sh && scripts/test-android.sh emulator-5554 [pair again write stranger]
 #
 # The parts build on each other. Only `pair` installs the app afresh.
 #
@@ -45,7 +45,7 @@ javac -nowarn --release 17 -cp "$platform" -d "$out/classes" $app/test/java/dev/
 device=(adb -s "$serial")
 shift
 parts=("$@")
-[ ${#parts[@]} -gt 0 ] || parts=(pair again stranger)
+[ ${#parts[@]} -gt 0 ] || parts=(pair again write stranger)
 if [ "${parts[0]}" = pair ]; then
     "${device[@]}" uninstall dev.vampi.app >/dev/null 2>&1 || true
     "${device[@]}" install -r dist/vampi-android-arm64-debug.apk

@@ -251,6 +251,7 @@ public final class VampiActivity extends NativeActivity {
         private boolean open;
         private int kind = -1;
         private ActionMode menu;
+        private final Rect at = new Rect();
 
         Field() {
             super(VampiActivity.this);
@@ -317,10 +318,16 @@ public final class VampiActivity extends NativeActivity {
 
         /** Shows the system's own menu at a point of the surface in 1/16 dp, or hides it when that is negative. */
         void menu(int x, int y) {
-            hideMenu();
-            if (x < 0 || !open) return;
+            if (x < 0 || !open) {
+                hideMenu();
+                return;
+            }
             float px = getResources().getDisplayMetrics().density / 16;
-            Rect at = new Rect(Math.round((x - 160) * px), Math.round((y - 320) * px), Math.round((x + 160) * px), Math.round((y + 320) * px));
+            at.set(Math.round((x - 160) * px), Math.round((y - 320) * px), Math.round((x + 160) * px), Math.round((y + 320) * px));
+            if (menu != null) {
+                menu.invalidateContentRect();
+                return;
+            }
             menu = surface.startActionMode(new ActionMode.Callback2() {
                 @Override
                 public boolean onCreateActionMode(ActionMode mode, Menu items) { return onPrepareActionMode(mode, items); }
@@ -341,7 +348,12 @@ public final class VampiActivity extends NativeActivity {
                 @Override
                 public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
                     onTextContextMenuItem(item.getItemId() == android.R.id.paste ? android.R.id.pasteAsPlainText : item.getItemId());
-                    if (item.getItemId() == android.R.id.selectAll) mode.invalidate(); else hideMenu();
+                    if (item.getItemId() == android.R.id.selectAll) {
+                        mode.invalidate();
+                    } else {
+                        hideMenu();
+                        setSelection(getSelectionEnd());
+                    }
                     return true;
                 }
 
