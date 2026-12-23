@@ -4,7 +4,8 @@
 
 # Vampi
 
-Software you change by asking.
+Software you change by asking. **[Try it in your browser](https://nearbycoder.github.io/vampi/)**: the
+page runs Vampi itself and replays real agent runs.
 
 Vampi starts with a board, a task list and a chat. Describe what you want to be different, and a
 coding agent on your own computer changes it while you keep working. Ask for something new, such as
@@ -75,6 +76,7 @@ device can hold several servers and switch between them from the name at the top
 | `packages/veins`, `packages/tap` | Live data: GitHub, web feeds, webhooks and schedules |
 | `packages/lair` | The mark, the icons, the theme and the screens you start with |
 | `apps/` | The server, and the web, desktop, Android and iOS apps |
+| `apps/demo`, `site/` | The public site, with the server's core in it as WebAssembly. `scripts/build-site.sh serve` shows it |
 | `assets/` | The logo, app icon and banner. `scripts/build-icons.sh` renders the PNGs |
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.

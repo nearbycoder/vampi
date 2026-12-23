@@ -62,7 +62,7 @@ function seat({ port, name }) {
   port.onmessage = ({ data: m }) => {
     if (m.t === 'live') {
       core({ t: 'size', device, client: s.client, width: m.width, height: m.height })
-      Object.assign(s, { live: true, frame: '', screen: '' })
+      Object.assign(s, { live: true, frame: '', screen: '', width: m.width })
       port.postMessage({ id: m.id })
       if (s.start) { act(s.client, s.start); s.start = null }
       show()
@@ -120,7 +120,7 @@ const NOBODY = 'No agent lives in this page, so it can only play the changes tha
 const GONE = 'This was recorded on Vampi as it starts out, and the page has changed too much since then for it to fit. Press Start over and ask again.'
 
 async function play(chat, prompt, client) {
-  const run = runs.find(r => r.prompt === prompt.trim() || prompt.includes(r.prompt))
+  const run = runs.find(r => prompt.trim().endsWith(r.prompt))
   running = chat; stopped = false; refused = false
   postMessage({ playing: run?.id ?? '', seconds: run?.seconds })
   const over = () => stopped
@@ -147,6 +147,8 @@ async function play(chat, prompt, client) {
       const feeds = s.tool === 'put_records' ? s.args.records.filter(r => r.kind === 'feeds').map(r => r.id) : []
       if (feeds.some(f => !read.has(f))) {
         postMessage({ asking: true })
+        // A narrow screen has no room for the chat beside the page, and the question is in the chat.
+        if (seats.find(s => s.client === client)?.width < 720) act(client, [{ go: 'chat' }])
         beat()
         while (!over() && !refused && feeds.some(f => !read.has(f))) await sleep(150)
         postMessage({ asking: false })

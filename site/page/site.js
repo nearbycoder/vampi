@@ -95,7 +95,10 @@ const heard = {
     for (const b of requests) { b.disabled = true; b.toggleAttribute('aria-current', b.dataset.run === id) }
     if (id) say(`Claude Code is working. The real run took ${seconds} seconds; this one is shorter.`)
   },
-  asking(on) { if (on) say('It wants to read GitHub, and only you can allow that. Press Allow on the screen.') },
+  asking(on) {
+    if (on) document.querySelector('.big .touch')?.remove()
+    if (on) say('It wants to read GitHub, and only you can allow that. Press Allow on the screen.')
+  },
   played(id) {
     if (id) requests.find(b => b.dataset.run === id).dataset.done = ''
     for (const b of requests) { b.removeAttribute('aria-current'); b.disabled = 'done' in b.dataset }
@@ -107,7 +110,7 @@ const heard = {
 }
 const DONE = {
   filters: 'Done. Type in the new search field, or press a name.',
-  pulls: 'Done. The page reads its samples again every minute. The arrow beside Settings takes the change back.',
+  pulls: 'Done. Press Refresh to read the samples again. One check has finished since.',
   metrics: 'Done. Fill in a week at the top and watch the charts take it.',
   calendar: 'Done. Press Add milestone, or change a status.',
   light: 'Done. The theme is a record too, so it changed on both screens at once.',
@@ -149,7 +152,9 @@ const RECORD = `{
 const EDITS = [
   ['Hide what is done', '"where": {"text": {"has": "{state.find}"}}', '"where": {"text": {"has": "{state.find}"}, "done": {"not": true}}'],
   ['Add a progress bar', '"color": "muted"},\n', '"color": "muted"},\n        {"type": "progress", "value": {"when": {"gt": ["{left}", 2]}, "then": 0.25, "else": 0.75}},\n'],
-  ['Show each on a card', '"child": {"type": "check",', '"child": {"type": "check", "pad": 14, "bg": "raised", "radius": 8,'],
+  ['Show each on a card',
+    '"child": {"type": "check", "text": "{t.text}", "checked": "{t.done}",\n            "do": [{"toggle": "todos/{t.id}", "field": "done"}]}}',
+    '"child": {"type": "card", "children": [{"type": "check", "text": "{t.text}", "checked": "{t.done}",\n            "do": [{"toggle": "todos/{t.id}", "field": "done"}]}]}}'],
   ['Add a field for new tasks', '"w": "fill"},\n        {"type": "each"', '"w": "fill"},\n        {"type": "input", "name": "task", "placeholder": "New task, then Enter", "w": "fill",\n          "enter": [{"add": "todos", "fields": {"text": "{form.task}", "done": false}}]},\n        {"type": "each"'],
 ]
 let writing = false, later
@@ -192,12 +197,13 @@ const STOPS = {
   model: [{ go: 'chat' }, { set: { over: 'model' } }],
   bonds: [{ set: { section: 'bonds' } }, { go: 'settings' }],
   tides: [{ set: { section: 'tides' } }, { go: 'settings' }],
-  look: [{ set: { section: 'you' } }, { go: 'settings' }],
+  undo: [{ go: 'launch' }, { set: { page_menu: 'history' } }],
 }
-const calm = [{ pick: false }, { unpick: true }, { set: { over: '', open: '', palette: '', page: '' } }]
+const calm = [{ pick: false }, { unpick: true }, { set: { over: '', open: '', palette: '', page: '', page_menu: '', panel: 'off' } }]
 for (const b of document.querySelectorAll('[data-stop]')) b.onclick = () => {
   for (const o of document.querySelectorAll('[data-stop]')) o.setAttribute('aria-pressed', o === b)
   stop = b.dataset.stop
+  $('told').textContent = b.querySelector('span').textContent
   if (frames.has('tour')) worker.postMessage({ t: 'act', name: 'tour', list: [...calm, ...STOPS[stop]] })
 }
 
@@ -209,7 +215,7 @@ $('copy').onclick = async () => {
 
 async function open() {
   await ready
-  SCREENS.tour.start = STOPS[stop]
+  SCREENS.tour.start = [...calm, ...STOPS[stop]]
   await write()
   for (const g of glasses) shown.observe(g)
 }
