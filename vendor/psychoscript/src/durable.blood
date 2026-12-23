@@ -36,7 +36,6 @@ pub fn ps.hold(spec: ps.RunSpec, script: ps.Script) -> (ps.Held, ps.Stop) needs 
     }
     provide { ps.NoOs, ps.NoCodeStore, ps.InternalSecrets } {
         vm_init_builtins(mut vm)
-        if vm.labels.cfg.enabled { bi_core_install_label_globals(mut vm) }
         for i in 0..spec.bindings.len() {
             api_install_global_item(mut vm, spec.bindings[i].clone())
             if vm.has_exception || vm.has_fatal {
@@ -177,7 +176,10 @@ priv fn held_vm(spec: ps.RunSpec, lim: VmLimits) -> Vm needs { std.sys.Clock } {
 priv fn held_stop(mut vm: Vm, lim: VmLimits) -> ps.Stop needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     rt_carry_elapsed(mut vm)
     let broken: bool = vm.has_fatal || vm.has_exception || vm.program_rejected || vm.labels.has_aborted
-    if !broken && rt_has_pending(vm) { return ps.Stop.Waiting }
+    if !broken {
+        lbl_flush_spilled(mut vm)
+        if rt_has_pending(vm) && !vm.has_exception && !vm.has_fatal { return ps.Stop.Waiting }
+    }
     let out: ps.Outcome = api_finish_outcome(mut vm, lim)
     ps.Stop.Ended { outcome: out }
 }

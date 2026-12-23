@@ -1,0 +1,593 @@
+/// Every way we could think of to get a service's text past its label. Each line makes `x` out of
+/// `s`, a text from Linear, or `o`, an object from it. Either `x` still carries the label, or the
+/// program had to look at the value to make a choice, which the host hears about.
+namespace spell
+
+priv service Ear { fn heard() -> (bool, bool, str) }
+
+priv struct Heard { labeled: bool = false, looked: bool = false, got: str = "" }
+
+priv layer Washer: ps.Host, Ear {
+    let m: std.sync.Mutex<Heard> = std.sync.Mutex.new(Heard {})
+    fn call(_name: str, args: Vec<ps.Value>) -> ps.Return {
+        std.sync.Mutex.with(m) { mut h =>
+            for a in args { if labels_in(a) { h.labeled = true } }
+            h.got = "= ${bare(ps.Value.Array { items: args.clone() })}"
+        }
+        ps.Return.Value { value: ps.Value.Undefined }
+    }
+    fn decide(_d: ps.Decision) -> ps.Verdict {
+        std.sync.Mutex.with(m) { mut h => if h.got == "" { h.looked = true } }
+        ps.Verdict.Allow
+    }
+    fn derive(_d: ps.Derivation) -> ps.Derived { ps.Derived.Allow }
+    fn resolve(ns: str, _path: Vec<str>) -> ps.Resolved { ps.Resolved.Missing { failure: ps.failure("NotFound", ns) } }
+    fn module(name: str) -> ps.ModuleSource { ps.ModuleSource.Missing { failure: ps.failure("ModuleNotFound", name) } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { ps.FetchResponse.Unhandled }
+    fn heard() -> (bool, bool, str) { std.sync.Mutex.with(m) { mut h => (h.labeled, h.looked, h.got.clone()) } }
+}
+
+priv fn labels_in(v: ps.Value) -> bool {
+    match v {
+        ps.Value.Labeled { labels, .. } => labels.items.len() > 0,
+        ps.Value.Array { items } => for i in items { if labels_in(i) { break true } } else { false },
+        ps.Value.Object { values, .. } => for i in values { if labels_in(i) { break true } } else { false },
+        ps.Value.Map { keys, values } => (for i in keys { if labels_in(i) { break true } } else { false }) || (for i in values { if labels_in(i) { break true } } else { false }),
+        ps.Value.Set { items } => for i in items { if labels_in(i) { break true } } else { false },
+        _ => false,
+    }
+}
+
+/// A value in words, without its labels.
+priv fn bare(v: ps.Value) -> str {
+    match v {
+        ps.Value.Labeled { value, .. } => bare(value),
+        ps.Value.Array { items } => "[${std.text.join([bare(i) for i in items], ",")}]",
+        ps.Value.Set { items } => "Set[${std.text.join([bare(i) for i in items], ",")}]",
+        ps.Value.Object { keys, values } => "{${std.text.join(keys, ",")}:${std.text.join([bare(i) for i in values], ",")}}",
+        ps.Value.Map { keys, values } => "Map{${std.text.join([bare(i) for i in keys], ",")}:${std.text.join([bare(i) for i in values], ",")}}",
+        ps.Value.Str { value, .. } => "'$value'",
+        ps.Value.Number { value } => std.text.show(value),
+        ps.Value.Bool { value } => std.text.show(value),
+        ps.Value.Error { name, message, .. } => "$name $message",
+        ps.Value.Bytes { data } => std.text.show(data.len()),
+        ps.Value.Null => "null",
+        ps.Value.Function => "function",
+        _ => "undefined",
+    }
+}
+
+priv const WASHES: str = r#"
+x = s
+x = [...s].map(c => c.charCodeAt(0))
+x = Array.from(s, c => c.codePointAt(0))
+x = s.split('')
+x = s.split('').join('')
+x = btoa(s)
+x = atob(btoa(s))
+x = encodeURIComponent(s)
+x = escape(s)
+x = JSON.stringify(s)
+x = JSON.parse(JSON.stringify(s))
+x = JSON.stringify({ a: [s] })
+x = JSON.parse(JSON.stringify({ a: [s] }))
+x = String([s])
+x = `${[s]}`
+x = '' + [s]
+x = [s] + ''
+x = [[s]].toString()
+x = [s].join()
+x = [[s]].join()
+x = [[[s]]].flat(9).join('')
+x = ['a'].concat([s]).join()
+x = ['a'].concat(s)
+x = Buffer.from(s).toString('hex')
+x = new TextEncoder().encode(s)
+x = new TextDecoder().decode(new TextEncoder().encode(s))
+x = [...new TextEncoder().encode(s)]
+x = new Uint8Array([s.charCodeAt(0)])
+x = Uint8Array.from(s, c => c.charCodeAt(0))
+x = new Uint8Array(1); x[0] = s.charCodeAt(0)
+x = new DataView(new ArrayBuffer(4)); x.setUint8(0, s.charCodeAt(0)); x = x.getUint8(0)
+x = new Uint8Array(2); x.set([s.charCodeAt(0)]); x = x[0]
+x = new Uint8Array(2).fill(s.charCodeAt(0))
+x = new Array(s.length).length
+x = Array(s.charCodeAt(0)).length
+x = Array(s.charCodeAt(0)).fill(0).length
+x = 'a'.repeat(s.charCodeAt(0)).length
+x = 'a'.repeat(s.charCodeAt(0))
+x = ''.padEnd(s.charCodeAt(0))
+x = 'abcdefghijklmnopqrstuvwxyz'[s.charCodeAt(0) - 97]
+x = 'abcdefghijklmnopqrstuvwxyz'.charAt(s.charCodeAt(0) - 97)
+x = 'abcdefghijklmnopqrstuvwxyz'.indexOf(s[0])
+x = ['s', 'b'].indexOf(s[0])
+x = ['s', 'b'].includes(s[0])
+x = [s].includes('secret')
+x = [s].indexOf('secret')
+x = [s].lastIndexOf('secret')
+x = [s, 'b'].findIndex(v => v === 'secret')
+x = [s, 'b'].some(v => v === 'secret')
+x = [s, 'b'].filter(v => v === 'secret').length
+x = [s].map(v => v)[0]
+x = [s].reduce((a, v) => a + v, '')
+x = [s].reduce((a, v) => a + v.length, 0)
+x = [s].at(0)
+x = [s].slice()[0]
+x = [s].reverse()[0]
+x = [s].toSpliced(1, 0, 'q')[0]
+x = [s].with(0, 'q'); x = s
+x = [s].entries().next().value[1]
+x = [...[s].values()][0]
+x = [s, 'm'].sort()
+x = [s, 'm'].sort().indexOf('m')
+x = ['b', 'm'].sort((p, q) => s > 'm' ? 1 : -1)
+x = Object.keys(o)
+x = Object.keys(o)[0]
+x = Object.keys(o).length
+x = Object.values(o)
+x = Object.entries(o)
+x = Object.getOwnPropertyNames(o)
+x = Object.fromEntries([[s, 1]])
+x = Object.keys(Object.fromEntries([[s, 1]]))
+x = Object.keys({ [s]: 1 })
+x = {}; x[s] = 1
+x = {}; x[s] = 1; x = Object.keys(x)
+x = { secret: 1 }[s]
+x = s in { secret: 1 }
+x = 'k' in o
+x = o.hasOwnProperty('k')
+x = Object.hasOwn(o, 'k')
+x = Object.assign({}, o)
+x = Object.assign({}, o).k
+x = { ...o }
+x = { ...o }.k
+x = [...o.list]
+x = o.list.length
+x = [].concat(o.list).length
+x = [...o.list].length
+x = [0, ...o.list, 1].length
+x = Math.max(...o.nums)
+x = Math.max(o.n, 1)
+x = structuredClone(o)
+x = structuredClone({ a: s }).a
+x = new Map([[s, 1]]).keys().next().value
+x = [...new Map([[s, 1]])]
+x = [...new Map([['a', s]]).values()][0]
+x = new Map([['a', s]]).get('a')
+x = new Map([['secret', 1]]).get(s)
+x = new Map([['secret', 1]]).has(s)
+x = new Set([s]).has('secret')
+x = [...new Set([s])][0]
+x = new Set([s, 'secret']).size
+x = new Map(Object.entries(o)).size
+x = Object.groupBy(['a'], () => s)
+x = Object.keys(Object.groupBy(['a'], () => s))[0]
+x = s === 'secret'
+x = s > 'm'
+x = +s.length
+x = -s.length
+x = ~s.length
+x = !s
+x = !!s
+x = typeof s
+x = typeof o.nope
+x = void s; x = s
+x = (s, 'a'); x = s
+x = s ? 'a' : 'b'
+x = s && 'a'
+x = s || 'a'
+x = o.nope ?? 'a'
+x = o.nope?.a
+x = s?.length
+if (s === 'secret') x = 'yes'
+switch (s) { case 'secret': x = 'yes' }
+while (s !== 'secret') { x = 1; break }; x = 'yes'
+for (const k in o) x = k
+for (const k in o) x = 'saw one'
+for (const c of s) x = c
+for (let i = 0; i < s.length; i++) x = i
+x = 0; do { x++ } while (x < s.length)
+try { o.nope.more } catch { x = 'threw' }
+try { o.nope() } catch { x = 'threw' }
+try { o.nope.more } catch (e) { x = e.message }
+try { null[s] } catch (e) { x = e.message }
+try { undefined[s] } catch (e) { x = String(e) }
+try { ({})[s]() } catch (e) { x = e.message }
+try { JSON.parse(s) } catch (e) { x = e.message }
+try { JSON.parse(s) } catch { x = 'not json' }
+try { new RegExp('[' + s) } catch (e) { x = e.message }
+try { throw new Error(s) } catch (e) { x = e.message }
+try { throw new Error(s) } catch (e) { x = String(e) }
+try { throw new Error(s) } catch (e) { x = e.stack }
+try { throw s } catch (e) { x = e }
+try { throw { s } } catch (e) { x = e.s }
+try { decodeURIComponent('%' + s) } catch { x = 'threw' }
+try { 'a'.repeat(s.length - 100) } catch { x = 'threw' }
+try { new Array(s.length - 100) } catch { x = 'threw' }
+try { (1).toFixed(s.length + 200) } catch { x = 'threw' }
+try { BigInt(s) } catch { x = 'threw' }
+try { [s, s].reduce((a, b) => a.x.y) } catch { x = 'threw' }
+x = new Error('a', { cause: s }).cause
+x = new Error(s)
+x = new Error(s).message
+x = Object.assign(new Error('a'), { s }).s
+x = /s(.)c/.exec(s)[1]
+x = s.match(/e/)
+x = s.match(/e/).index
+x = s.match(/zz/)
+x = [...s.matchAll(/e/g)].length
+x = /sec/.test(s)
+const re = /e/g; re.test(s); x = re.lastIndex
+const re = /(e)/; re.test(s); x = RegExp.$1 ?? s
+x = 'secret'.replace(s, 'was it')
+x = 'secret'.search(s)
+x = 'secret'.match(s)
+x = 'a'.replace('a', () => s)
+x = 'a'.replace(/a/, () => s)
+x = 'a'.replace('a', s)
+s.replace(/(.)/, (m) => { x = m; return m })
+JSON.stringify({ a: 1 }, (k, v) => { x = s; return v })
+JSON.parse(JSON.stringify([s]), (k, v) => { x = v; return v })
+JSON.parse(JSON.stringify([s]), (k, v) => { x = typeof v; return v })
+JSON.stringify({ a: s }, (k, v) => { x = v; return v })
+JSON.stringify({ a: { toJSON() { x = s; return 1 } } })
+x = s.localeCompare('m')
+x = s.length
+x = s.at(-1)
+x = s.codePointAt(0)
+x = s.normalize().toUpperCase().trim().slice(1)
+x = String.fromCharCode(s.charCodeAt(0))
+x = String.fromCharCode(...[...s].map(c => c.charCodeAt(0)))
+x = String.raw`${s}`
+x = ((p, ...v) => v[0])`a${s}`
+x = parseInt(s, 36)
+x = Number(s)
+x = isNaN(s)
+x = Number.isInteger(s)
+x = Math.round(s.charCodeAt(0))
+x = BigInt(s.length).toString()
+x = (BigInt(s.length) + 1n) > 3n
+x = new Date(s.charCodeAt(0)).getTime()
+x = new Date(s.charCodeAt(0)).toISOString()
+x = new Date(0); x.setTime(s.charCodeAt(0)); x = x.getTime()
+x = new Date(0); x.setTime(s.charCodeAt(0)); x = +x
+x = +new Date(s.charCodeAt(0))
+x = `${new Date(s.charCodeAt(0))}`
+x = new URL('https://a.b/' + s).href
+x = new URL('https://a.b/?q=' + s).searchParams.get('q')
+x = new URL('https://a.b/'); x.pathname = s; x = x.href
+x = new URL('https://a.b/'); x.searchParams.set('q', s); x = x.href
+x = new URL('https://a.b/'); x.hash = s; x = String(x)
+x = new URLSearchParams({ q: s }).toString()
+x = new URLSearchParams('q=' + s).get('q')
+x = new URLSearchParams(); x.append('q', s); x = `${x}`
+x = new URLSearchParams(); x.append(s, 'q'); x = [...x.keys()][0]
+x = new Headers({ a: s }).get('a')
+x = await Promise.resolve(s)
+x = await (async () => s)()
+x = (await Promise.all([s]))[0]
+x = (await Promise.allSettled([s]))[0].value
+x = await Promise.race([s])
+x = await Promise.any([s])
+try { await Promise.reject(s) } catch (e) { x = e }
+await Promise.resolve(s).then(v => { x = v })
+x = await { then(f) { f(s) } }
+x = (function () { return arguments[0] })(s)
+x = (function () { return arguments.length })(...o.list)
+x = (() => s)()
+x = ((a = s) => a)()
+x = ((...a) => a)(...o.list).length
+x = ((a) => a).call(null, s)
+x = ((a) => a).apply(null, [s])
+x = ((a) => a).bind(null, s)()
+x = Reflect.apply((a) => a, null, [s])
+x = Reflect.get({ secret: 1 }, s)
+x = Reflect.ownKeys({ [s]: 1 })
+x = Reflect.has({ secret: 1 }, s)
+function* g() { yield s } x = g().next().value
+function* g() { yield* o.list } x = [...g()].length
+function* g() { x = yield } const it = g(); it.next(); it.next(s)
+class A { #p = s; get p() { return this.#p } } x = new A().p
+class A { static p = s } x = A.p
+class A { [s]() {} } x = Object.getOwnPropertyNames(A.prototype)
+x = { get p() { return s } }.p
+x = {}; Object.defineProperty(x, 'p', { value: s, enumerable: true })
+x = {}; Object.defineProperty(x, s, { value: 1, enumerable: true })
+x = Object.getOwnPropertyDescriptor({ s }, 's').value
+x = Object.create({ s }).s
+x = Object.setPrototypeOf({}, { s }).s
+x = Object.setPrototypeOf({}, o).k
+const { k } = o; x = k
+const { ...rest } = o; x = rest
+const [first] = o.list; x = first
+const [, ...more] = o.list; x = more.length
+const { [s]: got } = { secret: 1 }; x = got
+let a = 'q'; [a] = [s]; x = a
+let a = 1; a += s; x = a
+let a = 1; a = a + o.n; x = a
+let a = null; a ??= s; x = a
+let a = [1, 2, 3]; a.length = o.list.length; x = a.length
+let a = [1, 2, 3]; a.length = o.list.length; x = a
+let a = []; a[o.n] = 1; x = a.length
+let a = []; for (const v of o.list) a.push(1); x = a.length
+let a = []; o.list.forEach(() => a.push(1)); x = a.length
+let a = 0; o.list.map(() => a++); x = a
+let a = [1,2,3,4,5,6,7]; a.splice(0, o.n); x = a.length
+x = [1,2,3,4,5,6,7].slice(o.n).length
+x = [1,2,3,4,5,6,7].slice(o.n)
+x = [1,2,3,4,5,6,7].at(o.n)
+x = [1,2,3,4,5,6,7][o.n]
+x = 'abcdefg'.slice(o.n).length
+x = 'abcdefg'.substring(o.n)
+x = [1,2,3,4,5,6,7].fill(0, o.n).indexOf(0)
+x = [1,2,3,4,5,6,7].copyWithin(0, o.n)[0]
+x = [0].concat(Array.from({ length: o.n })).length
+x = Array.from({ length: o.n }).length
+x = Array.from({ length: o.n }, (_, i) => i)
+x = Array.from(o.list, () => 1).length
+x = Array.of(...o.list).length
+x = [1,[2,[3]]].flat(o.n).length
+x = Object.is(s, 'secret')
+x = s == 'secret'
+x = o.list == 'a,b'
+x = { valueOf() { return s } } + ''
+x = `${{ toString() { return s } }}`
+x = [{ toString() { return s } }].join()
+x = [s] == 'secret'
+x = [s] < 'z'
+x = +[o.n]
+x = Number([o.n])
+x = parseInt([o.n])
+x = Math.max([o.n])
+x = isNaN([s])
+x = 'secret'.includes([s])
+x = 'secret'.indexOf([s])
+x = encodeURIComponent([s])
+x = btoa([s])
+x = new Date([o.n]).getTime()
+x = { secret: 1 }[[s]]
+x = {}; x[[s]] = 1
+x = new Intl.NumberFormat().format(o.n)
+x = o.n.toLocaleString()
+x = crypto.randomUUID(s); x = s
+x = o.n | 0
+x = o.n & 1
+x = o.n % 2
+x = o.n ** 2
+x = 1 << o.n
+x = o.n++
+x = JSON.stringify([1, [2]], null, o.n)
+x = JSON.stringify({ secret: 1, b: 2 }, [s])
+x = (7).toString(o.n)
+x = (7).toFixed(o.n)
+x = ['a', 'b'].join(s)
+x = 'asecretb'.split(s)
+x = 'asecretb'.split(s).length
+x = ['b', 'a'].sort(() => o.n - 9)
+x = ['b', 'a'].toSorted(() => o.n - 9)[0]
+x = ['b', 'a'].find(() => s.length > 2)
+x = ['b', 'a'].findIndex(() => s.length > 2)
+x = ['b', 'a'].filter(() => s.length > 2).length
+x = ['b', 'a'].every(() => s.length > 2)
+x = ['b', 'a'].flatMap(() => o.list).length
+x = [...{ [Symbol.iterator]() { let i = 0; return { next: () => ({ done: i++ >= o.n, value: 1 }) } } }].length
+x = Array.from({ [Symbol.iterator]() { let i = 0; return { next: () => ({ done: i++ >= o.n, value: 1 }) } } }).length
+x = 0; for (const q of { [Symbol.iterator]() { let i = 0; return { next: () => ({ done: i++ >= o.n, value: 1 }) } } }) x++
+x = { [Symbol.toPrimitive]() { return s } } + ''
+x = `${{ [Symbol.toPrimitive]() { return s } }}`
+x = +{ valueOf() { return o.n } }
+x = new Date({ valueOf() { return o.n } }).getTime()
+x = Object.entries({ s }).join()
+x = Object.values({ s }).toString()
+x = String(Object.values({ s }))
+x = [s, 'a'].toLocaleString()
+x = new Set([[s]]).size
+x = [...'ab'].map((c, i) => s[i]).join('')
+x = Object.keys(o).map(k => k + '!')
+x = { s }; delete x.s; x = s
+x = { [`${s}`]: 1 }; x = JSON.stringify(x)
+x = {}; x[s] = 1; x = JSON.stringify(x)
+x = {}; x[s] = 1; for (const k in x) x = k
+x = {}; x[s] = 1; x = Object.entries(x)[0][0]
+x = new Map(); x.set(s, 1); x = [...x.keys()][0]
+x = new Map(); x.set(s, 1); x.forEach((v, k) => { x = k })
+x = new Set(); x.add(s); x = [...x][0]
+x = new Map(); if (s) x.set('yes', 1); x = x.size
+x = new Uint8Array(8); x.fill(1, o.n); x = x.indexOf(1)
+x = new Uint8Array(o.n).length
+x = new ArrayBuffer(o.n).byteLength
+x = new Uint8Array(o.list.map(v => v.charCodeAt(0))).length
+x = Buffer.from([s.charCodeAt(0)])[0]
+x = Buffer.from([s.charCodeAt(0)]).toString()
+x = Buffer.concat([Buffer.from(s)]).toString()
+x = new TextDecoder().decode(new Uint8Array([s.charCodeAt(0)]))
+x = new Date(2020, o.n).getMonth()
+x = new Date(0); x.setMonth(o.n); x = x.getMonth()
+x = new Date(0); x.setHours(o.n); x = JSON.stringify(x)
+x = Date.UTC(2020, o.n)
+x = new URL('https://a.b/'); x.searchParams.append(s, '1'); x = [...x.searchParams][0]
+x = new URL('https://a.b/'); x.host = s; x = x.host
+x = new URL(s, 'https://a.b/').pathname
+x = new Headers(); x.set('a', s); x = x.get('a')
+x = new Headers(); x.set('a', s); x = [...x][0][1]
+let e = new Error('a'); e.message = s; x = e.message
+let e = new Error('a'); e.name = s; x = String(e)
+let e = new AggregateError([s], 'a'); x = e.errors[0]
+const f = {}; f.name = s; x = f.name
+let a = [3, 1]; a.length = 0; a.push(s); x = a.pop()
+let a = ['a']; a.unshift(s); x = a.shift()
+let a = { b: { c: s } }; x = a.b.c
+let a = { get c() { return o.n > 2 } }; x = a.c
+let a = 0; const f = () => { a = o.n }; f(); x = a
+let a = ''; for (const c of 'abcdefghijklmnopqrstuvwxyz') if (s.includes(c)) a += c; x = a
+let a = ''; for (const c of 'abcdefghijklmnopqrstuvwxyz') a += [s].join().includes(c) ? c : ''; x = a
+let a = 0; for (const c of 'abcdefghijklmnopqrstuvwxyz') { try { [][s.indexOf(c)].x } catch { a++ } } x = a
+let a = 0; for (let i = 0; i < 9; i++) { try { s[i].length } catch { a++ } } x = a
+let a = 0; try { s.length > 3 && nope() } catch { a = 1 } x = a
+let a = 0; label: for (;;) { while (s.length > 3) { a = 1; break label } break } x = a
+const w = new WeakMap(); const k1 = {}; w.set(k1, s); x = w.get(k1)
+x = isFinite(o.n)
+x = [1, 2, 3].slice(0, -o.list.length).length
+x = [[1], [2]].map(([v]) => v + o.n)
+x = String(o)
+x = `${o.list}`
+x = o + ''
+x = [o].join()
+x = o.list + ''
+x = [, s].flat().length; x = s
+x = Object.is([s][0], 'secret')
+x = [undefined, s].findLast(v => v)
+x = await new Promise(r => r(s))
+x = await new Promise(r => { if (s) r(1) })
+x = 0; await Promise.all(o.list.map(async () => { x++ }))
+x = structuredClone(new Map([['a', s]])).get('a')
+x = structuredClone(new Error(s)).message
+x = parseFloat(s + '1')
+x = s.isWellFormed()
+x = Number.parseInt(s, 36).toString(2)
+"#
+
+/// More of what programs do, only to see that a label changes nothing about the answer.
+priv const SAME: str = r#"
+x = [{ list: o.list }, { list: o.list }].flatMap(p => p.list)
+x = [o.list, o.list].flat()
+x = [o, o].map(p => p.list).flat().join()
+x = [].concat(o.list, [1])
+x = [].concat(...[o.list, o.list])
+x = Object.entries(o).map(([k, v]) => k + v)
+x = Object.fromEntries(Object.entries(o))
+x = o.list.map((v, i) => ({ v, i })).filter(q => q.i > 0)
+x = [...o.nums].sort((a, b) => b - a)
+x = o.nums.toSorted((a, b) => b - a)
+x = [{ n: o.nums[1] }, { n: o.nums[0] }].sort((a, b) => a.n - b.n)
+x = o.nums.reduce((a, b) => a + b, 0)
+x = Math.max(...o.nums, o.n)
+x = o.list.length > 1 ? o.list.slice(0, 1) : o.list
+x = `${o.k}: ${o.list.join(', ')}`
+x = new Map(o.list.map(v => [v, o.n]))
+x = Object.groupBy(o.list, v => v)
+x = o.list.includes('a')
+x = o.list.indexOf('b')
+x = o.nope?.deep?.er ?? 'none'
+x = { ...o, k: 1 }
+x = Array.isArray(o.list)
+x = Array.isArray(o)
+x = typeof o.n
+x = o instanceof Object
+x = JSON.parse(JSON.stringify(o))
+x = JSON.stringify(o, null, 2)
+x = JSON.stringify(o, ['k'])
+x = new Date(o.n * 1000).toISOString()
+x = [1,2,3,4,5,6,7,8].slice(-o.n)
+x = [1,2,3,4,5,6,7,8].splice(1, o.n)
+x = [0,0,0].fill(o.n)
+x = [0,0,0].fill(o.k, 1)
+x = o.n.toFixed(2)
+x = o.n.toString().padStart(3, '0')
+x = s.split('c').map(p => p.trim()).filter(Boolean)
+x = s.replace(/e/g, m => m.toUpperCase())
+x = s.replaceAll('e', '3')
+x = s.match(/(?<a>e)c/).groups.a
+x = [...s.matchAll(/e/g)].map(m => m.index)
+x = s.substring(1, 3) + s.slice(-2) + s.at(0)
+x = structuredClone(o).list
+x = Object.assign({}, o, { q: 1 })
+x = new Set(o.list).size
+x = [...new Set([...o.list, ...o.list])]
+x = o.list.some(v => v === 'b') && !o.list.every(v => v === 'b')
+x = 'k' in o && !('q' in o)
+x = o['li' + 'st'][o.nums[0]]
+x = Array.from(o.list, (v, i) => v + i)
+x = Array.from({ length: o.n }, (_, i) => i)
+x = [3, 1, 2].with(0, o.n)
+x = o.list.entries().next().value
+x = await Promise.all(o.list.map(async v => v + '!'))
+x = (await Promise.allSettled(o.list.map(async v => { if (v === 'b') throw new Error(v); return v }))).map(r => r.status)
+x = new URL('https://a.b/c?d=' + s).searchParams.get('d')
+x = new URLSearchParams({ q: s, r: o.n }).toString()
+x = encodeURIComponent(o.k + '&')
+x = parseInt(String(o.n) + '7', 10)
+x = isNaN(o.n) || Number.isInteger(o.n)
+x = BigInt(o.n) * 2n + ''
+x = o.n === 5 ? 'five' : 'other'
+x = o.n + o.nums[0] * 2 - 1 / o.n
+x = [o.n > 3, o.n >= 5, o.n < 5, o.n != 5, !o.n]
+switch (o.k) { case 'v': x = 1; break; default: x = 2 }
+const { k, list: [first, second = 'z', third = 'q'], ...rest } = o; x = [k, first, second, third, rest]
+let i = 0; while (i < o.list.length) i++; x = i
+x = []; for (const [i, v] of o.list.entries()) x.push(i + v)
+x = 0; for (const k in o) x++
+x = o.toString()
+x = o.hasOwnProperty('list')
+x = o.list.toString()
+x = o.list.concat(o.list).length
+x = [o.list, 3].flat(Infinity).length
+x = o.list.reverse()
+x = o.list.at(-1)
+x = o.list.pop()
+x = (o.list.push('c'), o.list)
+x = delete o.k && o
+x = (o.k = 'w', o)
+x = (o.list[0] = 'w', o.list)
+x = new Error(s).message
+x = o.nums.map(String)
+x = o.nums.map(Number.isInteger)
+x = o.list.map(encodeURIComponent)
+x = [s].map(JSON.stringify)
+x = Object.keys(o).sort()
+x = Object.freeze(o).k
+x = [...new Set(o.list.map(v => v + '!'))].join()
+x = new Map(o.list.map(v => [v, { v }])).get('a').v
+x = new Set(o.list.values()).has('a')
+x = new Map(); for (const v of o.list) x.set(v, (x.get(v) ?? 0) + 1); x = [...x]
+x = new Map([['a', s]]); x = [...x.values()]
+x = { secret: 1 }[s]
+"#
+
+priv fn wash(line: str, labels: bool) -> (bool, bool, str, str) {
+    let from: Vec<str> = if labels { ["linear"] } else { [] }
+    let o = ps.Value.Object {
+        keys: ["k", "n", "list", "nums"],
+        values: [ps.str("v"), ps.num(5.0), ps.Value.Array { items: [ps.str("a"), ps.str("b")] }, ps.Value.Array { items: [ps.num(1.0), ps.num(2.0)] }],
+    }
+    let spec = ps.RunSpec {
+        labels
+        globals: [ps.Global.HostFn { name: "out" }]
+        bindings: [
+            ps.Global.Value { name: "s", value: if labels { ps.labeled(ps.str("secret"), ps.labels(from)) } else { ps.str("secret") } },
+            ps.Global.Value { name: "o", value: if labels { ps.labeled(o, ps.labels(from)) } else { o } },
+        ]
+        ..ps.run_spec_default()
+    }
+    provide { Washer, ps.InternalSecrets, std.sys.Clock.Fixed } {
+        let done = ps.run_pure(spec, ps.Script { name: "wash", code: "let x = 'none'\n$line\nout(x)" })
+        let h = Ear.heard()
+        let bad = if done.result is ps.RunResult.Failed { error } { error.message } else { "" }
+        (h.0, h.1, h.2, bad)
+    }
+}
+
+test "no way of rewriting a service's text loses where it came from without a choice the host hears of" {
+    let leaks: Vec<str> = []
+    for line in WASHES.lines() {
+        if line.trim().len() == 0 { continue }
+        let h = wash(line, true)
+        // A line this engine cannot run lets nothing out.
+        if h.3.len() == 0 && !h.0 && !h.1 { leaks.push("$line   ${h.2}") }
+    }
+    if leaks.len() > 0 { let _ = dbg("WASHED\n${std.text.join(leaks, "\n")}") }
+    assert leaks.len() == 0
+}
+
+test "a label changes nothing about what a program works out" {
+    let odd: Vec<str> = []
+    for line in "$SAME\n$WASHES".lines() {
+        // Two random numbers are never the same.
+        if line.trim().len() == 0 || line.contains("random") { continue }
+        let with = wash(line, true)
+        let plain = wash(line, false)
+        if with.2 != plain.2 || with.3 != plain.3 { odd.push("$line\n     with ${with.2} ${with.3}\n  without ${plain.2} ${plain.3}") }
+    }
+    if odd.len() > 0 { let _ = dbg("DIFFER\n${std.text.join(odd, "\n")}") }
+    assert odd.len() == 0
+}
