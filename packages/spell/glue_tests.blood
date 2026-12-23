@@ -1,0 +1,120 @@
+/// What coven has to do, in small: a store, runs of agents and of automations, services and a person that
+/// answer whenever they like, and a server that stops at any point.
+namespace spell
+
+/// A row per run, and what the person allowed for good. Stands for coven's records.
+priv struct Row { id: str, owner: str, bytes: Vec<u8>, question: Option<Question>, record: str, told: str = "", over: bool = false }
+
+struct Shop {
+    rows: Vec<Row> = []
+    grants: Vec<Grant> = []
+    /// Calls that went out, with the run they belong to. It dies with the server.
+    wire: Vec<(str, Send)> = []
+    /// Everything services ever got.
+    got: Vec<str> = []
+}
+
+/// The book is made from the records every time, with what the person allowed in it.
+priv fn shop_book(s: Shop) -> Book {
+    let b = book()
+    for g in s.grants { for t in mut b.tools { if t.service == g.service && t.name == g.tool { t.mode = .Auto; add_all(mut t.from, g.from) } } }
+    b
+}
+
+/// The one place where a step's outcome is stored: first the run, then what it wants to send.
+fn Shop.store(mut s: Shop, at: u64, mut run: Run, t: Turn) {
+    for g in t.allow { s.grants.push(g.clone()) }
+    let b = shop_book(s)
+    s.rows[at].bytes = if t.done { [] } else { run.save() }
+    s.rows[at].question = t.ask.clone()
+    s.rows[at].record = run.record(b).encode()
+    s.rows[at].over = t.done
+    if t.done { s.rows[at].told = run.told(b) }
+    // Only now, with all of that written, does anything leave.
+    for x in t.send { s.wire.push((s.rows[at].id.clone(), x.clone())); s.got.push("${x.tool} ${x.args.encode()}") }
+}
+
+/// `owner` is the chat of an agent's `run`, or the cron or feed of an automation.
+fn Shop.start(mut s: Shop, id: str, owner: str, p: Program) needs { std.sys.Clock } {
+    let r = begin(shop_book(s), p)
+    let run = r.0
+    s.rows.push(Row { id: id.clone(), owner: owner.clone(), bytes: [], question: .None, record: "" })
+    s.store(s.rows.len() - 1, mut run, r.1)
+}
+
+fn Shop.row(s: Shop, id: str) -> u64 { for i in 0..s.rows.len() { if s.rows[i].id == id { break i } } else { 0 } }
+
+/// Loads a run, does one thing with it and stores it.
+fn Shop.answer(mut s: Shop, id: str, call: u64, a: Answer) needs { std.sys.Clock } {
+    let at = s.row(id)
+    let run = load(s.rows[at].bytes).ok() ?? return
+    let t = run.answered(shop_book(s), call, a)
+    s.store(at, mut run, t)
+}
+
+fn Shop.decide(mut s: Shop, id: str, choice: str) needs { std.sys.Clock } {
+    let at = s.row(id)
+    let q = s.rows[at].question.clone() ?? return
+    let run = load(s.rows[at].bytes).ok() ?? return
+    let t = run.decided(shop_book(s), q.id, choice)
+    s.store(at, mut run, t)
+}
+
+/// The server starts again: what was on the wire is lost, and every run that is not over is taken up.
+fn Shop.restart(mut s: Shop) needs { std.sys.Clock } {
+    s.wire = []
+    for at in 0..s.rows.len() {
+        if s.rows[at].over { continue }
+        let run = load(s.rows[at].bytes).ok() ?? continue
+        let t = run.recover(shop_book(s))
+        s.store(at, mut run, t)
+    }
+}
+
+/// Services answer everything that is on the wire, until it is quiet.
+fn Shop.serve(mut s: Shop) needs { std.sys.Clock } {
+    while s.wire.len() > 0 {
+        let x = s.wire[0].clone()
+        s.wire = s.wire.slice(1, s.wire.len())
+        s.answer(x.0, x.1.call, reply(x.1))
+    }
+}
+
+test "glue: an agent's run waits over a restart, and always is remembered for the next one" {
+    provide { std.sys.Clock.Fixed } {
+        let s = Shop {}
+        let code = "const l = await linear.list_issues(); for (const i of l) await slack.slack_send_message('#launch', i.title); return l.length + ' sent'"
+        s.start("r1", "chats/1", Program { code: code.clone() })
+        s.serve()
+        assert s.rows[0].question.is_some() && s.got.len() == 1
+        s.restart()
+        s.decide("r1", "always")
+        s.serve()
+        assert s.rows[0].over && s.got.len() == 4
+        assert has_all(s.rows[0].told, ["3 sent"])
+        s.start("r2", "chats/1", Program { code })
+        s.serve()
+        assert s.rows[1].over && s.got.len() == 8
+    }
+}
+
+test "glue: an automation gets what changed as input, and a restart in the middle of sending repeats nothing" {
+    provide { std.sys.Clock.Fixed } {
+        let s = Shop {}
+        let input = std.json.Value.parse(r##"{"added":[{"title":"Server down","priority":1},{"title":"Typo","priority":4},{"title":"No login","priority":1}]}"##) ?? .Null
+        s.start("r1", "feeds/issues", Program { code: "for (const i of input.added) if (i.priority === 1) await slack.slack_send_message('#launch', 'Urgent: ' + i.title)", input, from: ["linear"] })
+        let q = s.rows[0].question.clone()
+        assert same(if q is .Some(x) { x.title.clone() } else { "" }, "Send 2 messages to #launch in Slack, with text from Linear?")
+        s.decide("r1", "once")
+        // The first message is on its way when the server stops.
+        s.restart()
+        assert s.got.len() == 1 && s.wire.len() == 0
+        assert has_all(if s.rows[0].question is .Some(x) { x.title.clone() } else { "" }, ["may have happened already"])
+        s.decide("r1", "skip")
+        s.serve()
+        // The program did not catch that, so it ended there, and the record says how far it got.
+        assert s.rows[0].over && s.got.len() == 1
+        let _ = dbg(s.rows[0].record.clone())
+        assert has_all(s.rows[0].record, ["\"state\":\"failed\"", "May have happened: send a message to #launch in Slack."])
+    }
+}

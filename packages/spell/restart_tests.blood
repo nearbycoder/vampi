@@ -83,36 +83,59 @@ test "bytes that are not a run, are cut off, or come from another engine never s
     }
 }
 
-test "programs that never end, grow without end or call without end are stopped" {
+test "programs that never end or grow without end are stopped, inside the engine's own functions too" {
     provide { std.sys.Clock.Live } {
-        for t in [
-            ("while (true) {}", ""),
-            ("const a = []; while (true) a.push('x'.repeat(1000) + a.length)", ""),
-            ("const f = () => f(); f()", ""),
-            ("let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; return a", ""),
-            ("let s = 'x'; while (true) s += s", ""),
-            ("let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; return JSON.stringify(a).length", ""),
-            ("let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; return structuredClone(a)", ""),
-            ("let a = {}; for (let i = 0; i < 40; i++) a = [a, a]; return String(a).length", ""),
-            ("let a = [1]; for (let i = 0; i < 40; i++) a = [a, a]; return a.flat(Infinity).length", ""),
-            ("return /(a+)+$$/.test('a'.repeat(40) + 'b')", ""),
-            ("return 'x'.repeat(2 ** 29).length", ""),
-            ("return new Array(2 ** 31).fill(0).length", ""),
-            ("return (2n ** 100000000n).toString().length", ""),
-            ("return [...'x'.repeat(5e7)].sort().length", ""),
-            ("await Promise.all(Array.from({ length: 500 }, (_, i) => vampi.records('k' + i)))", "This program may make 50 calls and made them all."),
+        for code in [
+            r#"while (true) {}"#,
+            r#"const a = []; while (true) a.push('x'.repeat(1000) + a.length)"#,
+            r#"const f = () => f(); f()"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; return a"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; await vampi.put('k', a)"#,
+            r#"let s = 'x'; while (true) s += s"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; return JSON.stringify(a).length"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = [a, a]; return String(a).length"#,
+            r#"let a = [1]; for (let i = 0; i < 40; i++) a = [a, a]; return a.flat(Infinity).length"#,
+            r#"return /(a+)+$$/.test('a'.repeat(40) + 'b')"#,
+            r#"return 'x'.repeat(2 ** 29).length"#,
+            r#"return new Array(2 ** 31).fill(0).length"#,
+            r#"return (2n ** 100000000n).toString().length"#,
+            r#"return [...'x'.repeat(1e7)].sort().length"#,
+            r#"return Array.from({ length: 1e9 }).length"#,
+            r#"const s = 'ab'.repeat(4e6); return s.split('').length"#,
+            r#"const s = 'ab'.repeat(4e6); return s.replaceAll('a', 'bbbb').length"#,
+            r#"return JSON.parse('['.repeat(1e6))"#,
+            r#"const m = new Map(); let i = 0; while (true) m.set(i++, {})"#,
+            r#"let p = Promise.resolve(); const f = () => p.then(f); return await f()"#,
+            r#"return 'x'.padEnd(1e9).length"#,
+            r#"return (12345678901234567890n ** 20000n).toString().length"#,
+            r#"const s = '1'.repeat(1e6); return (BigInt(s) * BigInt(s)).toString().length"#,
         ] {
             let began = std.sys.Clock.now()
-            let w = world_of(Program { code: t.0.clone(), limits: Limits { cpu_ms: 1500, calls: 50, ..Limits {} } })
+            let w = world_of(Program { code: code.clone(), limits: Limits { cpu_ms: 300, ..Limits {} } })
             w.live()
             let ms = (std.sys.Clock.now() - began) / 1_000_000
-            let _ = dbg("$ms ms ${shown(t.0, 90)} -> ${shown(w.told(), 160)}")
+            if w.run.state() != .Failed || ms > 4000 { let _ = dbg("$ms ms $code -> ${shown(w.told(), 200)}") }
             assert w.run.state() == .Failed
-            assert w.told().contains(t.1)
+            assert ms < 4000
         }
+    }
+}
+
+test "a program makes only so many calls and gives back only so much" {
+    provide { std.sys.Clock.Fixed } {
+        let w = world_of(Program { code: "await Promise.all(Array.from({ length: 500 }, (_, i) => vampi.records('k' + i)))", limits: Limits { calls: 50, ..Limits {} } })
+        w.live()
+        assert has_all(w.told(), ["This program may make 50 calls and made them all."])
+        assert w.sent.len() <= 50
         let long = world("return 'x'.repeat(100000)")
         assert has_all(long.told(), ["(cut here; 100000 bytes in all, so return less)"])
         assert long.told().len() < 21_000
+        let printed = world("for (let i = 0; i < 20000; i++) console.log('line ' + i); return 1")
+        let _ = dbg(shown(printed.told(), 120))
+        assert printed.told().len() < 21_000
+        let much = world_of(Program { code: "return (await linear.list_issues()).length", limits: Limits { answer_bytes: 100, ..Limits {} } })
+        much.live()
+        assert has_all(much.told(), ["a program can take 100. Ask for less"])
     }
 }
 
