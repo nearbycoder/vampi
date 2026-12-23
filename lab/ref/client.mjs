@@ -3,6 +3,7 @@
 //   node lab/ref/client.mjs library/start kit       folders or files; without any, everything in library
 //   --style noir   --narrow or --wide only one of them   --scale 2   --out DIR   --worst 12 how many pairs to put on the sheet
 //   --part 1/3   only every third, so that several of these can run side by side
+//   --near 0.1   how far a box may stand from where the page has it, in points; 0.6 without it
 //   --states   each page also as its `states` say: with other records, dialogs and menus open
 //   --props   a tree for each property that pages rarely use
 //   --native   as the toolkit draws it on a desktop or a phone, built by lab/ref/native/build.sh. Two pixels a point
@@ -17,7 +18,7 @@ import { trust } from './trusted.mjs'
 import { FACES, PIECES } from '../../apps/web/shell/faces.js'
 
 const args = process.argv.slice(2), opt = (n, d) => { const i = args.indexOf('--' + n); return i < 0 ? d : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
-const style = opt('style', 'night'), native = flag('native'), scale = native ? 2 : +opt('scale', 1), out = path.resolve(opt('out', ROOT + '/lab/out/client')), worst = +opt('worst', 8), trees = opt('tree'), [part, parts] = opt('part', '1/1').split('/').map(Number), more = opt('library')
+const style = opt('style', 'night'), native = flag('native'), scale = native ? 2 : +opt('scale', 1), out = path.resolve(opt('out', ROOT + '/lab/out/client')), worst = +opt('worst', 8), trees = opt('tree'), near = +opt('near', .6), [part, parts] = opt('part', '1/1').split('/').map(Number), more = opt('library')
 if (native && !fs.existsSync(ROOT + '/dist/native/vampi_lab')) { console.log('build it first: lab/ref/native/build.sh'); process.exit(1) }
 const states = flag('states'), props = flag('props'), only = flag('narrow') ? 'narrow' : flag('wide') ? 'wide' : null, sizes = [['wide', 1200, 800], ['narrow', 390, 844]].filter(s => !only || s[0] === only)
 const built = ROOT + '/dist/sheet'
@@ -128,7 +129,7 @@ await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
       const a = await ref.screenshot({ path: `${out}/${file}-html.png` })
       const [off, sum] = await two.evaluate(compare, [a, b].map(x => 'data:image/png;base64,' + x.toString('base64')))
       const moved = []
-      for (const p of places) { const r = boxes[p.k]?.shift(); if (!r) continue; const d = Math.max(...r.map((v, i) => Math.abs(v - p.at[i]))); if (d > .6) moved.push({ k: p.k, d, html: r.map(v => +v.toFixed(1)), client: p.at.map(v => +v.toFixed(1)) }) }
+      for (const p of places) { const r = boxes[p.k]?.shift(); if (!r) continue; const d = Math.max(...r.map((v, i) => Math.abs(v - p.at[i]))); if (d > near) moved.push({ k: p.k, d, html: r.map(v => +v.toFixed(near < .5 ? 3 : 1)), client: p.at.map(v => +v.toFixed(near < .5 ? 3 : 1)) }) }
       results.push({ file, off, sum, moved, times, nodes: places.length, kb: json.length / 1024 })
       fs.writeFileSync(`${out}/${file}.json`, JSON.stringify({ tree, moved }))
     } catch (x) { results.push({ file, off: 100, sum: 0, moved: [], times: [0, 0, 0], error: String(x.message).split('\n')[0] }) }

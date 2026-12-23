@@ -188,8 +188,40 @@ priv fn steps(d: [u8], marks: Vec<u8>, short: u8, same: u8, mut at: u64) -> Vec<
 
 /// The shell read the file of a face that is in the list `fonts` of [[Marks]].
 pub fn Sheet.font_came(mut s: Sheet, face: u8, move file: Vec<u8>) {
-    for o in s.outlines { if o.face == face { return } }
+    let left: Vec<u8> = []
+    for f in s.native.fonts { if f != face { left.push(f) } }
+    s.native.fonts = left
+    if s.has_outlines(face) { return }
     s.outlines.push(Outlines.of(face, move file))
+    // Large labels are made of them from now on.
+    for i in 0..s.tree.nodes.len() {
+        let n = s.tree.nodes[i]
+        if n.kind is .Draw && n.drawing != NONE { s.tree.nodes[i].drawing = s.give(i) }
+    }
+}
+fn Sheet.has_outlines(s: Sheet, face: u8) -> bool { for o in s.outlines { if o.face == face { return true } }; false }
+
+/// A label of a drawing as a path when it is large, or nothing when it is not or its font is not here.
+fn Sheet.large_label(s: Sheet, k: vampi_client.shapes.Shape, text: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = []
+    if s.web || k.size * s.shapes.unit() * s.scale < LARGE || !vampi_client.font_has(k.face, text) { return d }
+    let .Some(rule) = vampi_client.FontRule.of(k.face) else { return d }
+    for o in s.outlines {
+        if o.face != k.face { continue }
+        let wide = vampi_client.font_w(k.face, text, k.size)
+        let pen = k.n[0] - (if k.anchor == 1 { wide / 2.0 } else if k.anchor == 2 { wide } else { 0.0 })
+        let before: u32 = 0
+        let i: u64 = 0
+        let z = k.size / o.em
+        while i < text.len() {
+            let c = vampi_client.char_in(text, mut i)
+            let step = rule.step(before, c) * k.size
+            before = c
+            o.write(o.glyph(c), Way { xx: z, yy: -z, x: pen + step - rule.step(0, c) * k.size, y: k.n[1] + k.drop() }, 0, mut d)
+            pen += step
+        }
+    }
+    d
 }
 
 /// Draws a word that is large as shapes. False when it is not, or its font is not here.
@@ -201,7 +233,7 @@ fn Sheet.mark_large(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, tr
     let said = std.bytes.of_str(s.type.said[w.said.to_u64()])
     let text = said.view_of()
     if !vampi_client.font_has(w.face, text) { return false }
-    if found == NONE { let asked = false; for f in m.fonts { if f == w.face { asked = true } }; if !asked { m.fonts.push(w.face) }; return false }
+    if found == NONE { m.ask_font(w.face); return false }
     // The baseline is on a whole pixel, as it is for other words.
     let base = s.even(base)
     let side = w.size * 0.3
