@@ -101,13 +101,18 @@ function Plane({ frame }) {
   useKey('enter', () => far && plane.open(chosen)); useKey('escape', () => far && frame.setBrowse(false))
   useCommands(frame, [{ id: 'side', title: far ? 'Back to the page' : 'See all cards', icon: 'grid', keys: 'mod+b', also: 'overview zoom out canvas', run: () => frame.setBrowse(!far) }])
   const size = by => { if (!far) { if (by < 0) frame.setBrowse(true); return } if (by > 0 && zoom === 3) { plane.open(chosen); return } setLook(v); setZoom(Math.max(0, Math.min(3, zoom + by))) }
+  // The wheel moves over the plane, and two fingers that spread go closer. A page in front keeps the wheel for itself.
+  const spread = useRef(1), roll = e => {
+    if (e.zoom !== 1) { spread.current *= e.zoom; if (spread.current > 1.3 || spread.current < 0.77) { size(spread.current > 1 ? 1 : -1); spread.current = 1 } return }
+    if (far) setLook({ x: v.x + e.dx / z, y: v.y + e.dy / z }); else setPan({ x: pan.x - e.dx, y: pan.y - e.dy })
+  }
   const out = far ? 'Back to the open card' : 'Pages and chats on the plane'
   const envs = <Stack w="hug"><Row h={phone ? 44 : 34} gap={9} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={17} /><Text size="md" weight={600} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
   const wait = plane.asks > 0 && <Row h={phone ? 44 : 34} pad={[12, 0]} radius={8} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size="sm" weight={600} color="onAccent" lines={1}>{plane.asks === 1 ? 'One question' : `${plane.asks} questions`}</Text></Row>
   return (
     <Stack w="fill" h={H} bg={PLANE} color={INK} clip={!frame.menu && !frame.over}>
-      <Stack x={0} y={0} w={W} h={H} clip>
-        <Stack x={0} y={0} w={W} h={H} cursor="grab" onDrag={slide} label="The plane: drag to move over it"><Dots w={W} h={H} x={far ? W / 2 - v.x * z : pan.x} y={far ? H / 2 - v.y * z : pan.y} /></Stack>
+      <Stack x={0} y={0} w={W} h={H} clip onWheel={far ? roll : undefined}>
+        <Stack x={0} y={0} w={W} h={H} cursor="grab" onWheel={far ? undefined : roll} onDrag={slide} label="The plane: drag to move over it"><Dots w={W} h={H} x={far ? W / 2 - v.x * z : pan.x} y={far ? H / 2 - v.y * z : pan.y} /></Stack>
         {far && [['Vampi', PLACES.map(p => p[0])], ['Pages', cards.filter(c => c.kind === 'page').map(c => c.id)], ['Chats', cards.filter(c => c.kind === 'chat').map(c => c.id)]].map(([t, ids]) => { const own = cards.filter(c => ids.includes(c.id)); if (!own.length) return null; const p = at({ x: Math.min(...own.map(c => c.x - c.w / 2)), y: Math.min(...own.map(c => c.y - c.h / 2)) }); return <Text key={t} x={Math.round(p.x)} y={Math.round(p.y - 26 - 22 * z)} font="grotesk" size={Math.round(18 + 12 * z)} weight={600} leading={1} lines={1} color={INK}>{t}</Text> })}
         {cards.filter(c => far || c !== cur).map(c => { const p = far ? at(c) : near(c); return p.x < -200 || p.x > W + 200 || p.y < -200 || p.y > H + 200 ? null : <PlaneCard key={c.id} c={c} {...p} z={far ? z : 1} on={far && c === chosen} tip={!far} flip={!far && c.x < cur.x} onPress={() => plane.open(c)} onDrag={far ? carry(c) : undefined} /> })}
       </Stack>

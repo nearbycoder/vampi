@@ -47,9 +47,9 @@ function Band({ frame, at, w, nx }) {
   const { pages, chats, asks } = useMoments(frame, at), [back, setBack] = useState(0), [held, setHeld] = useState(null), { words, setWords, send } = useHome()
   const X = t => nx - (at - t) / HOUR * PX + back, first = dawn(at - (nx + back) / PX * HOUR), days = Math.ceil((dawn(at) - first) / 864e5) + 2, hours = [], lay = (list, wide) => { let edge = 1e9; return list.map(m => { const x = Math.min(X(m.t) - wide, edge - wide - 5); edge = x; return { m, x } }).filter(o => o.x > (back ? -wide : 104) && o.x < w) }
   for (let k = 0; k < days; k++) for (let h = 0; h < 24; h++) { const t = first + k * 864e5 + h * HOUR, x = X(t); if (x > -30 && x < w) hours.push({ t, x, h }) }
-  const up = lay(pages, 138), low = lay(chats, 164), left = pages.length + chats.length - up.length - low.length
+  const over = lay(pages, 138), low = lay(chats, 164), left = pages.length + chats.length - over.length - low.length
   return (
-    <Stack w={w} h={BAND + 26} clip bg="surface">
+    <Stack w={w} h={BAND + 26} clip bg="surface" onWheel={e => setBack(b => Math.max(0, b - e.dx - e.dy))}>
       {Array.from({ length: days }, (_, k) => SKY.slice(0, -1).map(([h, from], i) => { const x = X(first + k * 864e5 + h * HOUR), wide = (SKY[i + 1][0] - h) * PX; return x + wide < 0 || x > w ? null : <Col key={`${k}-${h}`} x={x} y={0} w={wide + 1} h={BAND} bg={{ from, to: SKY[i + 1][1], angle: 90 }} /> }))}
       <Draw x={0} y={0} w={w} h={BAND + 26}>
         {hours.map(o => <Fragment key={o.t}><Line x1={o.x} y1={BAND} x2={o.x} y2={BAND + (o.h % 6 ? 5 : 9)} stroke="muted" />{o.h % 2 === 0 && o.x < w - up(42) && <Label x={o.x + 5} y={BAND + 18} size="xs" font="grotesk" weight={o.h ? 400 : 600} color={o.h ? 'muted' : 'text'}>{o.h ? `${o.h}:00` : dayName(o.t)}</Label>}</Fragment>)}
@@ -57,7 +57,7 @@ function Band({ frame, at, w, nx }) {
       </Draw>
       <Stack x={0} y={0} w={w} h={BAND + 26} cursor="grab" label="Pull the day along" onDrag={e => { if (e.phase === 'start') { setHeld(back); return } setBack(Math.max(0, (held ?? back) + e.dx)); if (e.phase === 'end') setHeld(null) }} />
       {X(at) < w && <><Col x={X(at)} y={0} w={w - X(at) + 1} h={BAND} bg="#ffffffb8" /><Col x={X(at) - 1} y={0} w={2} h={BAND + 26} bg={SUN} /></>}
-      {up.map(o => <Chip key={o.m.id} m={o.m} x={o.x} y={7} w={138} />)}{low.map(o => <Chip key={o.m.id} m={o.m} x={o.x} y={45} w={164} />)}
+      {over.map(o => <Chip key={o.m.id} m={o.m} x={o.x} y={7} w={138} />)}{low.map(o => <Chip key={o.m.id} m={o.m} x={o.x} y={45} w={164} />)}
       {back > 0 ? <Row x={w - 96} y={BAND - 39} w={84} h={32} radius={8} justify="center" bg="accent" label="Back to now" onPress={() => setBack(0)}><Text size="sm" weight={600} color="onAccent">Now</Text></Row> : <>
         <Row x={nx + 14} y={7} w={w - nx - 26} h={32} gap={4} pad={[0, 2, 0, 12]} radius={8} bg="surface" border="line"><Entry grow lines={1} size={13} pad={0} label="Ask for something new" placeholder="What is next?" value={words} onChange={setWords} onEnter={send} /><Stack w={28} h={28} align="center" justify="center" radius={6} hover={{ bg: 'raised' }} label="Ask" onPress={send}><Icon name="arrow-right" size={15} color="accent" /></Stack></Row>
         {asks > 0 ? <Row x={nx + 14} y={45} w={w - nx - 26} h={32} gap={8} pad={[12, 0]} radius={8} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={15} color="onAccent" /><Text size="sm" weight={600} color="onAccent" lines={1}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row> : <Row x={nx + 14} y={45} w={w - nx - 26} h={32} pad={[12, 0]}><Text size="sm" color="text">Nothing waits for you</Text></Row>}

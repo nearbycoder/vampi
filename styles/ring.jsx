@@ -31,10 +31,14 @@ function useDial(frame) {
   if (!list.some(l => l.id === at)) list.splice(1, 0, { id: at, icon: 'file', title: frame.title })
   const n = list.length, here = list.findIndex(l => l.id === at), [turn, setTurn] = useState(0), [picked, setPicked] = useState(null)
   useEffect(() => { setPicked(null); setTurn(0) }, [at])
+  // A wheel turns it by one thing at a time, and lets go when it rests.
+  const roll = useRef(0), [turns, setTurns] = useState(0)
+  useInterval(() => { setTurns(0); if (picked !== null && picked !== here) go(list[picked]) }, turns ? 450 + turns % 2 : null)
   const on = picked ?? here, wrap = i => ((i % n) + n) % n
   return { list, n, on, here, turn, chats, waits, busy, asks, pages, wrap,
     // `step` is how far a hand moves from one thing to the next.
     drag: (step, sign, lazy) => (dx, dy, phase) => { const by = sign * (Math.abs(dx) > Math.abs(dy) ? dx : dy) / step; if (phase !== 'end') { setTurn(by); return } setTurn(0); const to = wrap(on - Math.round(by)); if (to === on) return; setPicked(to); if (!lazy) go(list[to]) },
+    wheel: lazy => e => { roll.current += Math.abs(e.dx) > Math.abs(e.dy) ? e.dx : e.dy; if (Math.abs(roll.current) < 50) return; setPicked(wrap(on + Math.sign(roll.current))); roll.current = 0; if (!lazy) setTurns(turns + 1) },
     pick: i => setPicked(wrap(i)), open: l => go(l) }
   function go(l) { if (l.id === at) { setPicked(null); frame.setBrowse(false) } else frame.go(l.id, l.id === 'chat' ? {} : undefined) }
 }
@@ -75,7 +79,7 @@ export function WideFrame({ frame }) {
         {ticks(cx, cy, R + thick / 2 - 3, 135, 225, 1.5, (-d.turn * every) % 7.5, 6)}{ticks(cx, cy, R + thick / 2 - 3, -45, 45, 1.5, 0, 6)}
         <Poly closed points={[[0, cy - 8], [0, cy + 8], [11, cy]]} fill="accent" />
       </Draw>
-      <Stack x={0} y={60} w={side} h={H - 120} cursor="grab" label="Turn the ring" onDrag={e => spin(0, e.dy, e.phase)} />
+      <Stack x={0} y={60} w={side} h={H - 120} cursor="grab" label="Turn the ring" onWheel={d.wheel()} onDrag={e => spin(0, e.dy, e.phase)} />
       {left.map(k => { const l = d.list[d.wrap(d.on + k)], p = spot(180 - (k + d.turn) * every); return Math.abs(k + d.turn) > reach + 0.4 ? null : <Bead key={l.id} l={l} {...p} on={k === 0} onPress={() => (k === 0 ? frame.setBrowse(true) : d.open(l))} /> })}
       {tools.slice(0, reach * 2 + 1).map((t, i, all) => <Bead key={t.key ?? t.title} l={t} {...spot((i - (all.length - 1) / 2) * every)} on={t.on} onPress={t.go} />)}
       <Row x={14} y={12} w={W - 28} h={36} justify="between"><Env frame={frame} />
@@ -103,7 +107,7 @@ function Dial({ frame, d }) {
   return (
     <Stack w="fill" h="fill" bg={DEEP}>
       <Draw w={W} h={H} x={0} y={0}><Circle cx={cx} cy={cy} r={R} stroke={BAND} strokeW={size + 30} /><Circle cx={cx} cy={cy} r={R + size / 2 + 15} stroke={EDGE} strokeW={1.5} /><Circle cx={cx} cy={cy} r={r + 12 - (phone ? 7 : 0)} stroke={EDGE} strokeW={1.5} />{ticks(cx, cy, R + size / 2 + 26, 0, 359, 3, a(d.on) + 90, 8)}<Poly closed points={[[cx - 9, cy - R - size / 2 - 34], [cx + 9, cy - R - size / 2 - 34], [cx, cy - R - size / 2 - 21]]} fill="accent" /></Draw>
-      <Stack x={cx - R - 40} y={cy - R - 40} w={R * 2 + 80} h={R * 2 + 80} radius={R + 40} cursor="grab" label="Turn the dial" onDrag={e => spin(e.y > R + 40 ? -e.dx : e.dx, 0, e.phase)} />
+      <Stack x={cx - R - 40} y={cy - R - 40} w={R * 2 + 80} h={R * 2 + 80} radius={R + 40} cursor="grab" label="Turn the dial" onWheel={d.wheel(true)} onDrag={e => spin(e.y > R + 40 ? -e.dx : e.dx, 0, e.phase)} />
       {d.list.map((x, i) => <Bead key={x.id} l={x} x={cx + R * Math.cos(rad(a(i)))} y={cy + R * Math.sin(rad(a(i)))} size={size} w={size} words={false} on={i === d.on} onPress={() => (i === d.on ? d.open(x) : d.pick(i))} />)}
       <Col x={Math.round(cx - px / 2)} y={Math.round(cy - r * 0.76)} w={px} gap={phone ? 8 : 14} align="center">
         <Stack w={px} h={py} radius={16} clip align="center" justify="center" bg="bg" label={`Open ${l.title}`} onPress={() => d.open(l)}>{l.page ? <Preview page={l.page.path ?? ''} w={px} h={py} view={phone ? [600, Math.round(600 * py / px)] : [900, Math.round(900 * py / px)]}><Cover name={l.title} w={px} h={py} /></Preview> : <Icon name={l.icon} size={Math.round(py * 0.4)} color="accent" stroke={1.1} />}</Stack>
@@ -133,7 +137,7 @@ export function PhoneFrame({ frame }) {
       </Col>
       {!frame.bar && <Stack x={0} y={H - foot} w={W} h={foot} clip>
         <Draw w={W} h={foot} x={0} y={0}><Rect x={0} y={0} w={W} h={foot} fill={DEEP} /><Circle cx={cx} cy={cy - H + foot} r={R} fill={BAND} stroke={EDGE} strokeW={1.5} />{ticks(cx, cy - H + foot, R - 3, -125, -55, 1.45, -(d.turn * every) % 7.25, 9)}<Circle cx={cx} cy={cy - H + foot} r={R - 76} fill="bg" stroke={EDGE} strokeW={1.5} /><Poly closed points={[[cx - 7, 1], [cx + 7, 1], [cx, 10]]} fill="accent" /></Draw>
-        <Stack x={0} y={0} w={W} h={foot} label="Turn the dial" onDrag={e => spin(e.dx, 0, e.phase)} />
+        <Stack x={0} y={0} w={W} h={foot} label="Turn the dial" onWheel={d.wheel()} onDrag={e => spin(e.dx, 0, e.phase)} />
         {[-2, -1, 0, 1, 2].map(k => { const l = d.list[d.wrap(d.on + k)], p = spot(k); return <Bead key={l.id} l={l} x={p.x} y={p.y - H + foot + 4} size={k === 0 ? 48 : 44} w={48} words={false} on={k === 0} onPress={() => (k === 0 ? frame.setBrowse(true) : d.open(l))} /> })}
         <Row x={0} y={foot - 30} w={W} h={28} justify="center" label="Pages and the whole dial" onPress={() => frame.setBrowse(true)}><Text size="sm" weight={600} color={d.asks ? 'warn' : 'muted'}>{d.asks ? 'Something waits' : 'All of it'}</Text></Row>
       </Stack>}
