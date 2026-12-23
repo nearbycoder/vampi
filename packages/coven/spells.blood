@@ -159,6 +159,40 @@ priv fn allow_flow(g: spell.Grant) needs { crypt.Crypt, std.sys.Clock } fails { 
     if g.from.len() == 0 { return }
     let flows = veins.at(bond_notes(g.service)?, "flows")
     note_bond(g.service, one("flows", crypt.set_field(flows, g.tool, texts(joined(words_in(veins.at(flows, g.tool)), g.from)))))?
+    touched("flows")
+}
+
+/// What may pass from one service to another without a question, one row for each pair.
+priv fn flows() -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<std.json.Value> = []
+    for b in crypt.all("bonds")? {
+        let to = veins.str_at(b, "id")
+        let all: Vec<str> = []
+        if veins.at(bond_notes(to)?, "flows") is .Object { values, .. } { for i in 0..values.len() { all = joined(all, words_in(values.get(i))) } }
+        for from in all {
+            let o = std.json.object()
+            o.push("id", text("$from.$to"))
+            o.push("from", text(from))
+            o.push("from_title", text(service_title(from)?))
+            o.push("to", text(to))
+            o.push("to_title", veins.at(b, "title"))
+            o.push("mode", text("auto"))
+            out.push(o.finish())
+        }
+    }
+    out
+}
+
+/// The person thought again about the flow `id`: every tool it went to asks again.
+priv fn close_flow(id: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let (from, to) = (id[0..id.find(".") ?? 0].clone(), id[(id.find(".") ?? 0) + 1..id.len()].clone())
+    let kept = veins.at(bond_notes(to)?, "flows")
+    if kept is .Object { keys, values } {
+        let o = std.json.object()
+        for i in 0..keys.len() { let left = [w.clone() for w in words_in(values.get(i)) if w != from]; o.push(keys.get(i), if left.len() > 0 { texts(left) } else { .Null }) }
+        note_bond(to, one("flows", crypt.merge(kept, o.finish())))?
+        touched("flows")
+    }
 }
 
 // --- Runs ---

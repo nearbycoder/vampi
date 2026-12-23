@@ -13,7 +13,7 @@ kinds and actions that the built-in screens use, and this is what carries both. 
 | `POST /mcp`, `POST /hook/{feed}`, `GET /bond/back`, `GET /…` | Agents, signed deliveries, the return from a sign-in, the web client |
 
 Errors are `{"error":"words"}` with a 4xx status. 401 means this device is not paired (any more).
-`client` is a random name (`[a-z0-9]{12,}`) that a device picks once per environment.
+`client` is a random name (`[a-z0-9]{12,}`) that a device picks once per environment. The link that pairs a browser is `ADDRESS/#pair=CODE`.
 Unknown fields, events and kinds are ignored by both sides.
 
 ## Names
@@ -34,7 +34,7 @@ Unknown fields, events and kinds are ignored by both sides.
 | `hello` | First, except after a drop without loss: `{"env":{"id","name","version"},"device":ID,"fresh":true}`. The client forgets the rows of this environment and asks again for what it wants |
 | `news` | What changed. Any of the parts below, all of one moment: apply them all, then draw once |
 | `ping` | Every 25 seconds. Means nothing |
-| `bye` | `{"why":"words"}`: this device was removed. Its token is worth nothing now |
+| `bye` | `{"why":"words"}`: this device was removed. Its token is worth nothing now, so the client closes the connection |
 
 Every `hello` and `news` has an SSE `id`, a growing number.
 
@@ -61,8 +61,8 @@ A patch: a field replaces the one the client has, `null` clears it.
 | `back` | How many pages `app.back()` can go back |
 | `style` | Path of the style in force, `styles/night` |
 | `look` | A style object laid over it: what a person set in Settings. `null` when nothing |
-| `person`, `name` | What to call the person, and this machine |
-| `preview` | Path whose draft this client is looking at, or `null` |
+| `chat` | Id of the chat that is open on this client |
+| `name` | What this machine is called |
 | `back_url` | Where a browser returns after signing in to a service |
 
 ### `modules`
@@ -77,7 +77,7 @@ everything it imports, however deep. After those come, when the line is quiet, t
 - When a hash in `paths` has no source on the client, it posts `"lack":["HASH"]` and gets it.
 - To run other modules (a preview of a library page), post `"load":["apps/metronome","styles/noir"]`. They come with what they import and are kept up to
   date until `"unload":["…"]`. Paths that do not exist come back in `gone`.
-- A path may change to a draft's hash while this client previews it. The client need not know.
+- A draft and an older version have paths of their own, `pages/board@draft` and `pages/board@12`. Load them like any other to show a preview.
 - When a module does not run, keep the last version that did and post the step `{"failed":PATH,"hash":HASH,"why":"words","line":12}`.
 
 ### `rows`
@@ -99,18 +99,21 @@ An OP names a row by its id. They run in order, and `at` is a place in the list 
 | `{"id":ID,"set":{FIELD:VALUE},"cut":[FIELD],"edit":{FIELD:[AT,GONE,"words"]},"at":5}` | Changes a row, then moves it when there is an `at`. In `edit`, `words` take the place of the `GONE` bytes at byte `AT` of that text's UTF-8, so an answer that streams costs its new words |
 | `{"del":ID}` | Takes it away |
 
+An OP that names a row the client does not have changes nothing.
+
 `packages/pulse` makes them and applies them: `pulse.apply(rows, ops)`.
 
-**Long answers.** The kinds `library`, `found` and `modules`, and any answer of more than 1,000 rows, come in parts: the first 60 rows, then what is asked for with
-`"need":{"q":[[120,180]]}` in a post. In `ops` for such an answer, `at` counts from its start; rows the client does not have stay unknown and only move. When too much changed, a piece
-from place 0 comes with `"anew":true`: forget the other pieces.
+**Long answers.** The kind `library` and any answer of more than 1,000 rows come in parts: the first 60 rows, with `"from":0,"anew":true`, then what is asked for with
+`"need":{"q":[[120,180]]}` in a post: at most 20 ranges, each of at most 500 rows. In `ops` for such an answer, `at` counts from its start and rows the client does not have
+stay unknown and only move. So that they can, a `del` and a `put` of a row that was there also say `"was"`: the place it had by then. A client takes that place out, whether it knew
+the row or not, and then puts the new one in at `at`. When too much changed, a piece comes with `"anew":true` again: forget the other pieces.
 
 ### `asks`
 
 Every open question this client may answer, whole, each time one comes or goes. The client draws them above everything, without any page's help, with
-the options as `trusted` steps.
+the options as `trusted` steps. Questions of a program (`run` on the row) can come while no agent is running: an automation asks too.
 
-Rows of the kind `asks` (docs/SCREENS.md), where each of the `options` also has its `proof`. Answer with `{"n":42,"trusted":{"answer":ID,"option":OPTION},"proof":PROOF}` in `steps`.
+Rows of the kind `asks` (docs/SCREENS.md), where each of the `options` also has its `proof`. Answer with `{"n":42,"trusted":{"ask":ID,"answer":OPTION},"proof":PROOF}` in `steps`.
 
 ### `refused` and `say`
 
@@ -119,8 +122,9 @@ Rows of the kind `asks` (docs/SCREENS.md), where each of the `options` also has 
 
 ### Slow lines
 
-- When a `news` has `"ack":true`, post `{"seen":ID}` with its SSE id. The server sends at most about 16 KB more until it hears that, then goes on with
-  what is new by then. Post it at once, also while a step is under way.
+- When a `news` has `"ack":true`, post `{"seen":ID}` with its SSE id, at once, also while a step is under way. It is asked for once 4 KB are unseen. The server
+  sends at most a window more until it hears that, then goes on with what is new by then, so a slow line skips states and never falls behind. The window is 16 KB at first,
+  doubles up to 256 KB each time an answer comes within 400 ms, and halves when it does not.
 - After a drop, connect again with `&last=ID`, the id of the last event taken in. When nothing was lost, the server goes on from there without a `hello`,
   and the client's queries, loads and page stay as they were. Otherwise it starts with `hello`.
 - Steps that were posted and not answered are posted again with the same numbers. None runs twice.
@@ -141,7 +145,7 @@ The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live 
 
 - **One post at a time**, but for `seen`. What happens meanwhile waits and goes in the next one together.
 - `want` replaces a query of the same name. Two components that ask the same thing should share one.
-- At most 200 queries, 256 KB a post.
+- At most 200 queries. A post is at most 1 MiB, a record 512 KB.
 
 ### Steps
 
@@ -189,7 +193,7 @@ Draw `button`, and `title` and `lines` with it whenever they are there: they are
 If either has changed when the press arrives, the step is refused and nothing happens. `fields` are inputs the client draws itself, so that no page sees what is typed:
 `{"name","label","secret":true,"about","optional"}`. Their values go in `given`.
 
-ACTION is what is in `do`, as docs/SCREENS.md lists it, and `{"answer":ASK,"option":OPTION}`. Those that are about the device itself (`pair` with a `url`, `forget` with `env`) never reach a server.
+ACTION is what is in `do`, as docs/SCREENS.md lists it, and `{"ask":ID,"answer":OPTION}` with the `id` of one of the question's options. Those that are about the device itself (`pair` with a `url`, `forget` with `env`) never reach a server.
 `{"show":"pairing"}` is not an action: draw the one row of `useRecords('pairing')`, which only the client that made the code gets: `{"id":"now","code","link","until_ms","qr"}`,
 `qr` a list of rows of 0 and 1.
 
