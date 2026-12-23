@@ -4,7 +4,8 @@
 /// `{"fire":7,"args":[…]}` calls the page, `{"size":"k","w":…,"h":…}` and `{"window":"k","from":…}` are
 /// for `stage.sizes`, `{"trusted":…}` is an action only a person may start, `{"need":…}` asks for its
 /// words, `{"focus":n}` puts the cursor in field `n` and -1 takes it away, `{"copy":"…"}` and
-/// `{"open":"…"}` are for the system.
+/// `{"open":"…"}` are for the system. A shell that has no fields of its own hears no `focus`, and `{"paste":true}`
+/// when it should give [[Sheet.write]] what is on the clipboard.
 namespace vampi_client.sheet
 
 /// A pointer that is or was on the page.
@@ -28,8 +29,11 @@ pub struct Hand {
     beside: u64 = 0
     /// It moved, so it is no press any more.
     moved: bool = false
-    /// It chooses text.
+    /// It is in a field.
+    writes: bool = false
+    /// It chooses text, or is on the button that copies what is chosen.
     choosing: bool = false
+    copying: bool = false
     /// Since when it rests on a node with a `tip`.
     tip: u64 = 0, tip_at: f64 = 0.0
     /// What the wheel turns, and until when.
@@ -38,7 +42,7 @@ pub struct Hand {
 
 /// How far a finger or a mouse moves before it is no press.
 priv const SLOP: f32 = 8.0
-priv const NUDGE: f32 = 3.0
+priv const NUDGE: f32 = 4.0
 
 // Saying
 
@@ -68,37 +72,55 @@ fn Sheet.say_size(mut s: Sheet, n: Node, w: f32, h: f32) {
 fn Sheet.say_window(mut s: Sheet, n: Node, from: u32) {
     put(mut s.says, "{\"window\":"); quoted(mut s.says, s.tree.text_of(n.name)); put(mut s.says, ",\"from\":$from}\n")
 }
-fn Sheet.say_focus(mut s: Sheet, i: u64) { put(mut s.says, "{\"focus\":$i}\n") }
+fn Sheet.say_focus(mut s: Sheet, i: u64) { if s.web { put(mut s.says, "{\"focus\":$i}\n") } else { s.begin_edit(i, s.ring) } }
 fn Sheet.say_text(mut s: Sheet, what: str, text: [u8]) { put(mut s.says, "{\"$what\":"); quoted(mut s.says, text); put(mut s.says, "}\n") }
 
+/// What presses on node `i` count in: where its corner is, how large it is, and how many points one of its units
+/// has. A shape counts in the units of its drawing, and a part of a text in its text.
+priv fn Sheet.measure_of(s: Sheet, i: u64) -> (Box, f32) {
+    let n = s.tree.nodes[i]
+    let up = if (n.kind.shape() || n.kind is .Run) && n.parent != NONE { n.parent.to_u64() } else { i }
+    let d = s.tree.nodes[up]
+    let b = s.seen[up].at
+    if !(d.kind is .Draw) || d.view_w <= 0.0 || d.view_h <= 0.0 { return (b, 1.0) }
+    let (x, y, by) = s.view_of(d, b)
+    (Box { x, y, w: d.view_w, h: d.view_h }, std.num.max<f32>(by, 0.0001))
+}
 /// Tells a press: where in the node, and how large it is.
 priv fn Sheet.fire_press(mut s: Sheet, i: u64, x: f32, y: f32) {
     let n = s.tree.nodes[i]
-    let b = s.seen[i].at
     if n.own is .Copy { s.say_text("copy", s.tree.text_of(n.act)); return }
     if n.own is .Open { s.say_text("open", s.tree.text_of(n.act)); return }
+    if n.own is .Cancel { s.drop_doubt(); return }
     if n.on.press < 0 { return }
+    let (b, by) = s.measure_of(i)
     s.say_fire(n.on.press)
-    put(mut s.says, "{\"x\":"); number(mut s.says, x - b.x); put(mut s.says, ",\"y\":"); number(mut s.says, y - b.y)
+    put(mut s.says, "{\"x\":"); number(mut s.says, (x - b.x) / by); put(mut s.says, ",\"y\":"); number(mut s.says, (y - b.y) / by)
     put(mut s.says, ",\"w\":"); number(mut s.says, b.w); put(mut s.says, ",\"h\":"); number(mut s.says, b.h); put(mut s.says, "}]}\n")
 }
 priv fn Sheet.fire_drag(mut s: Sheet, key: u64, phase: str) {
     let .Some(i) = s.find(key) else { return }
     let n = s.tree.nodes[i]
     if n.on.drag < 0 { return }
-    let b = s.seen[i].at
+    let (b, by) = s.measure_of(i)
     let h = s.hand
     s.say_fire(n.on.drag)
     // A page moves what is dragged, so the start is where the hand went down and not where that is now.
-    put(mut s.says, "{\"x\":"); number(mut s.says, h.x - b.x); put(mut s.says, ",\"y\":"); number(mut s.says, h.y - b.y)
-    put(mut s.says, ",\"dx\":"); number(mut s.says, h.x - h.from_x); put(mut s.says, ",\"dy\":"); number(mut s.says, h.y - h.from_y)
+    put(mut s.says, "{\"x\":"); number(mut s.says, (h.x - b.x) / by); put(mut s.says, ",\"y\":"); number(mut s.says, (h.y - b.y) / by)
+    put(mut s.says, ",\"dx\":"); number(mut s.says, (h.x - h.from_x) / by); put(mut s.says, ",\"dy\":"); number(mut s.says, (h.y - h.from_y) / by)
     put(mut s.says, ",\"w\":"); number(mut s.says, b.w); put(mut s.says, ",\"h\":"); number(mut s.says, b.h); put(mut s.says, ",\"phase\":\"$phase\"}]}\n")
 }
 priv fn Sheet.fire_flag(mut s: Sheet, hook: i32, v: str) { if hook >= 0 { s.say_fire(hook); put(mut s.says, v); put(mut s.says, "]}\n") } }
 
 /// What a person typed in field `i`, and that they ended it with Enter.
-pub fn Sheet.typed(mut s: Sheet, i: u64, value: str) { if i < s.tree.nodes.len() { s.fire_words(s.tree.nodes[i].on.change, value) } }
-pub fn Sheet.entered(mut s: Sheet, i: u64, value: str) { if i < s.tree.nodes.len() { s.fire_words(s.tree.nodes[i].on.enter, value) } }
+pub fn Sheet.typed(mut s: Sheet, i: u64, value: str) {
+    if i >= s.tree.nodes.len() { return }
+    if s.tree.nodes[i].own is .Given { s.give_word(i, value) } else { s.fire_words(s.tree.nodes[i].on.change, value) }
+}
+pub fn Sheet.entered(mut s: Sheet, i: u64, value: str) {
+    if i >= s.tree.nodes.len() { return }
+    if s.tree.nodes[i].own is .Given { s.give_word(i, value); s.focus = s.tree.nodes[i].key; let _ = s.key("tab", false, false, true) } else { s.fire_words(s.tree.nodes[i].on.enter, value) }
+}
 priv fn Sheet.fire_words(mut s: Sheet, hook: i32, value: str) { if hook >= 0 { s.say_fire(hook); quoted(mut s.says, std.bytes.of_str(value).view_of()); put(mut s.says, "]}\n") } }
 
 /// The host's own field has the cursor, or no field has.
@@ -122,7 +144,7 @@ pub fn Sheet.hit(s: Sheet, x: f32, y: f32) -> Option<u64> {
 }
 
 /// A node that answers to a press.
-pub fn Node.presses(n: Node) -> bool { n.on.press >= 0 || n.own != .None }
+pub fn Node.presses(n: Node) -> bool { n.on.press >= 0 || (n.own != .None && n.kind != .Entry && n.kind != .Layer) }
 
 /// The part of a text with a press of its own at a point, or the text itself.
 priv fn Sheet.run_at(s: Sheet, i: u64, x: f32, y: f32) -> u64 {
@@ -137,82 +159,13 @@ priv fn Sheet.run_at(s: Sheet, i: u64, x: f32, y: f32) -> u64 {
 /// Which shape of a drawing is at a point, from the front.
 priv fn Sheet.shape_at(s: Sheet, i: u64, x: f32, y: f32) -> u64 {
     let n = s.tree.nodes[i]
-    let (ox, oy, by) = s.view_of(n, s.seen[i].at)
-    if by <= 0.0 { return i }
-    let found = i
+    if n.drawing == NONE { return i }
+    let at = s.seen[i].at
+    let .Some(q) = s.shapes.hit(n.drawing, x - at.x - n.pad[3] - n.edge[3], y - at.y - n.pad[0] - n.edge[0]).shape else { return i }
     let j = i + 1
-    while j < n.end.to_u64() { let q = s.tree.nodes[j]; if (q.presses() || q.on.drag >= 0) && s.covers(q, (x - ox) / by, (y - oy) / by) { found = j }; j = q.end.to_u64() }
-    found
+    for _ in 0..q { j = s.tree.nodes[j].end.to_u64() }
+    j
 }
-/// Whether a shape is at a point of its drawing. Lines are as wide as a finger needs.
-priv fn Sheet.covers(s: Sheet, n: Node, x: f32, y: f32) -> bool {
-    let near = std.num.max<f32>(n.stroke_w / 2.0, 5.0)
-    match n.kind {
-        .Circle => { let (dx, dy) = (x - n.n[0], y - n.n[1]); dx * dx + dy * dy <= (n.n[2] + near) * (n.n[2] + near) }
-        .Rect => x >= n.n[0] - 1.0 && y >= n.n[1] - 1.0 && x <= n.n[0] + n.n[2] + 1.0 && y <= n.n[1] + n.n[3] + 1.0
-        .Line => off_line(n.n[0], n.n[1], n.n[2], n.n[3], x, y) <= near
-        .Label => { let w = std.num.max<f32>(n.size, 12.0); (x - n.n[0]).abs() <= w * std.num.max<f32>(n.text.len.to_f32() * 0.4, 1.0) && (y - n.n[1]).abs() <= w }
-        .Arc => {
-            let (dx, dy) = (x - n.n[0], y - n.n[1])
-            let r = std.f32.sqrt(dx * dx + dy * dy)
-            let a = std.f32.atan2(dy, dx) * 57.29578
-            while a < std.num.min<f32>(n.n[3], n.n[4]) { a += 360.0 }
-            a <= std.num.max<f32>(n.n[3], n.n[4]) && (r - n.n[2]).abs() <= near || n.fill.seen() && r <= n.n[2]
-        }
-        .Poly => {
-            let p = s.tree.points.view_of()[n.points.at.to_u64()..(n.points.at + n.points.len).to_u64()]
-            let count = p.len() / 2
-            if count == 0 { return false }
-            let inside = false
-            let close = false
-            let b = count - 1
-            for a in 0..count {
-                let (ax, ay, bx, by) = (p[a * 2], p[a * 2 + 1], p[b * 2], p[b * 2 + 1])
-                if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax { inside = !inside }
-                if (a > 0 || n.closed) && off_line(ax, ay, bx, by, x, y) <= near { close = true }
-                b = a
-            }
-            close || inside && (n.closed || n.fill.seen())
-        }
-        .Path => {
-            // The box around the numbers in it, which is right for paths of absolute steps.
-            let d = s.tree.text_of(n.text)
-            let b = around(d)
-            x >= b.x - near && y >= b.y - near && x <= b.x + b.w + near && y <= b.y + b.h + near
-        }
-        _ => false
-    }
-}
-priv fn off_line(ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay)
-    let long = dx * dx + dy * dy
-    let t = if long <= 0.0 { 0.0 } else { std.num.clamp<f32>(((x - ax) * dx + (y - ay) * dy) / long, 0.0, 1.0) }
-    let (px, py) = (x - ax - dx * t, y - ay - dy * t)
-    std.f32.sqrt(px * px + py * py)
-}
-priv fn around(d: [u8]) -> Box {
-    let v: Vec<f32> = []
-    let i: u64 = 0
-    while i < d.len() {
-        let b = d[i]
-        if !(b == '-' || b == '.' || (b >= '0' && b <= '9')) { i += 1; continue }
-        let minus = b == '-'
-        if minus { i += 1 }
-        let n: f32 = 0.0
-        let unit: f32 = 0.0
-        while i < d.len() && (d[i] >= '0' && d[i] <= '9' || (d[i] == '.' && unit == 0.0)) {
-            if d[i] == '.' { unit = 1.0 } else { n = n * 10.0 + (d[i] - '0').to_f32(); unit *= 10.0 }
-            i += 1
-        }
-        let n = if unit > 0.0 { n / unit } else { n }
-        v.push(if minus { -n } else { n })
-    }
-    if v.len() < 2 { return Box {} }
-    let (x0, y0, x1, y1) = (v[0], v[1], v[0], v[1])
-    for q in 0..v.len() / 2 { x0 = std.num.min<f32>(x0, v[q * 2]); x1 = std.num.max<f32>(x1, v[q * 2]); y0 = std.num.min<f32>(y0, v[q * 2 + 1]); y1 = std.num.max<f32>(y1, v[q * 2 + 1]) }
-    Box { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-}
-
 /// The deepest thing at a point: a node, a shape of a drawing or a part of a text.
 priv fn Sheet.at_point(s: Sheet, x: f32, y: f32) -> Option<u64> {
     let .Some(i) = s.hit(x, y) else { return .None }
@@ -266,7 +219,8 @@ pub fn Sheet.point(mut s: Sheet, x: f32, y: f32, now: f64) -> bool {
     s.hand.inside = true
     s.hand.at = now
     if !h.down { s.hand.touch = false; return s.feel(s.at_point(x, y)) }
-    if h.beside != 0 { return false }
+    if h.writes { if s.edit.slides { return s.slide_to(x) }; return s.drag_field(x, y) }
+    if h.beside != 0 || h.copying { return false }
     if h.dragging { s.fire_drag(h.drag, "move"); return false }
     if h.choosing { return s.choose_to(x, y) }
     if h.pan != 0 {
@@ -316,11 +270,14 @@ priv fn Sheet.start_drag(mut s: Sheet) -> bool {
 }
 
 /// A button or a finger went down.
-pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool {
+pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool { s.press_as(x, y, touch, 1, false, now) }
+/// The same with how often in a row it was, and whether Shift is held: that only matters to fields.
+pub fn Sheet.press_as(mut s: Sheet, x: f32, y: f32, touch: bool, clicks: u32, shift: bool, now: f64) -> bool {
     s.now = std.num.max<f64>(s.now, now)
     let was = s.hand
     s.hand = Hand { x, y, from_x: x, from_y: y, since: now, at: now, down: true, touch, inside: true, tip: was.tip, tip_at: 1.0e15 }
     s.ring = false
+    if s.copies.w > 0.0 && s.copies.has(x, y) { s.hand.copying = true; s.hand.moved = true; return false }
     let changed = s.forget_chosen()
     if s.top_layer() is .Some(i) {
         let n = s.tree.nodes[i]
@@ -330,6 +287,8 @@ pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool 
     let over = s.at_point(x, y)
     let _ = s.feel(over)
     let .Some(i) = over else { return true }
+    if !s.web && s.start_slide(i, x) { s.hand.writes = true; return true }
+    if !s.web && !touch && s.tree.nodes[i].kind is .Entry && !s.tree.nodes[i].off { s.hand.writes = true; s.press_field(i, x, y, clicks, shift); return true }
     // What runs on stops under a finger, and that is all this press does.
     if touch && s.halt() { s.hand.moved = true; return true }
     let j = i.to_u32()
@@ -340,7 +299,9 @@ pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool 
         if s.hand.press != 0 && s.hand.drag != 0 { break }
         j = if n.kind is .Layer { NONE } else { n.parent }
     }
+    if touch && s.hand.press == 0 && s.hand.drag == 0 { s.hand.press = s.near(x, y) }
     s.held = s.hot.clone()
+    if s.hand.press != 0 && s.held.len() == 0 { s.held.push(s.hand.press) }
     // Nothing here is only pressed, so it follows the pointer from the start.
     if s.hand.drag != 0 && s.hand.press == 0 {
         if !touch || s.scroller(over, false, 0.0) == 0 && s.scroller(over, true, 0.0) == 0 { let _ = s.start_drag() }
@@ -348,13 +309,36 @@ pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool 
     true
 }
 
+/// How much further than its edges a finger may touch something: small things answer as if they were 44 points large.
+priv fn Sheet.reach_of(s: Sheet, i: u64) -> f32 { let b = s.seen[i].at; std.num.clamp<f32>((44.0 - std.num.min<f32>(b.w, b.h)) / 2.0, 0.0, 14.0) }
+/// What a finger beside everything meant: the nearest small thing that takes a press.
+priv fn Sheet.near(s: Sheet, x: f32, y: f32) -> u64 {
+    let best: f32 = 1.0e9
+    let found: u64 = 0
+    let q = s.order.len()
+    while q > 0 {
+        q -= 1
+        let i = s.order[q].to_u64()
+        let n = s.tree.nodes[i]
+        if n.kind is .Layer { return found }
+        // An action only a person may start has to be hit.
+        if !n.presses() || n.kind.shape() || n.kind is .Run | .Trusted { continue }
+        let b = s.seen[i].at
+        if !s.seen[i].shown.has(x, y) || !b.wider(s.reach_of(i)).has(x, y) { continue }
+        let dx = std.num.max<f32>(std.num.max<f32>(b.x - x, x - b.x - b.w), 0.0)
+        let dy = std.num.max<f32>(std.num.max<f32>(b.y - y, y - b.y - b.h), 0.0)
+        if dx * dx + dy * dy < best { best = dx * dx + dy * dy; found = n.key }
+    }
+    found
+}
+
 /// A finger stayed where it was. A thing that is dragged and pressed starts to move then.
 priv const HOLD: f64 = 380.0
 pub fn Sheet.rest(mut s: Sheet, now: f64) -> bool {
     let h = s.hand
-    if !h.down || !h.touch || h.moved || h.dragging || h.pan != 0 || h.beside != 0 || now - h.since < HOLD { return false }
+    if !h.down || !h.touch || h.copying || h.moved || h.dragging || h.pan != 0 || h.beside != 0 || now - h.since < HOLD { return false }
     if h.drag != 0 { return s.start_drag() }
-    if h.press == 0 { s.hand.moved = true; return s.choose_word(h.x, h.y) }
+    if h.press == 0 { s.hand.moved = true; let chose = s.choose_word(h.x, h.y); s.marked.touch = true; return chose }
     false
 }
 
@@ -370,9 +354,20 @@ pub fn Sheet.release(mut s: Sheet, x: f32, y: f32, now: f64, real: bool) -> bool
     s.hand.choosing = false
     s.hand.pan = 0
     if !h.down { return false }
+    if h.copying {
+        if s.copies.has(x, y) && s.chosen_text() is .Some(text) { s.say_text("copy", std.bytes.of_str(text).view_of()); let _ = s.forget_chosen() }
+        return true
+    }
+    if h.writes { s.drop_field(); if s.edit.slides { s.edit.slides = false }; return true }
+    if !s.web && h.pan == 0 && !h.moved && !h.dragging {
+        // A finger writes where it was lifted, and a press anywhere else ends it.
+        let under = if s.at_point(x, y) is .Some(i) { if s.tree.nodes[i].kind is .Entry && !s.tree.nodes[i].off { i.to_u32() } else { NONE } } else { NONE }
+        if under != NONE { s.press_field(under.to_u64(), x, y, 1, false); s.drop_field(); return true }
+        s.end_edit()
+    }
     if h.dragging { s.fire_drag(h.drag, "end") }
     else if h.beside != 0 {
-        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; s.fire_flag(hook, "") }
+        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; if s.tree.nodes[i].own is .Cancel { s.drop_doubt() } else { s.fire_flag(hook, "") } }
     }
     else if h.pan != 0 {
         // A finger that rested before it left the glass does not throw.
@@ -389,7 +384,7 @@ pub fn Sheet.release(mut s: Sheet, x: f32, y: f32, now: f64, real: bool) -> bool
         while s.tree.nodes[up].kind is .Run { up = s.tree.nodes[up].parent.to_u64() }
         s.focus = n.key
         if n.kind is .Trusted { if real && s.steady(i) { s.trust_said(i) } }
-        else if s.seen[up].at.has(x, y) {
+        else if s.seen[up].at.wider(if h.touch { s.reach_of(up) + 6.0 } else { 0.0 }).has(x, y) {
             if up != i { s.seen[i] = s.seen[up] }
             s.fire_press(i, x, y)
         }
@@ -529,7 +524,10 @@ pub fn Sheet.stops(s: Sheet) -> Vec<u32> {
 
 /// A key by its name: `tab enter space escape up …` or a letter. True when it was for the client.
 /// Otherwise it is the page's.
-pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) -> bool {
+pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) -> bool { s.key_as(name, shift, false, mod, real) }
+/// The same with the key that goes by words.
+pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, real: bool) -> bool {
+    if s.edit.key != 0 && s.edit_key(name, shift, far, mod) { return true }
     if name == "tab" {
         let all = s.stops()
         if all.len() == 0 { return false }
@@ -539,12 +537,13 @@ pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) ->
         let i = all[next].to_u64()
         s.focus = s.tree.nodes[i].key
         s.ring = true
-        if s.tree.nodes[i].kind is .Entry { s.say_focus(i) } else { put(mut s.says, "{\"focus\":-1}\n") }
+        if s.tree.nodes[i].kind is .Entry { s.say_focus(i) } else if s.web { put(mut s.says, "{\"focus\":-1}\n") } else { let to = s.focus; s.end_edit(); s.focus = to }
         s.reveal(i)
         return true
     }
     if name == "escape" {
         if s.forget_chosen() { return true }
+        if s.top_layer() is .Some(i) && s.tree.nodes[i].own is .Cancel { s.drop_doubt(); return true }
         if s.top_layer() is .Some(i) && s.tree.nodes[i].on.close >= 0 { let hook = s.tree.nodes[i].on.close; s.fire_flag(hook, ""); return true }
         if s.ring { s.ring = false; s.focus = 0; return true }
         return false
@@ -578,22 +577,61 @@ fn Sheet.paint_tip(mut s: Sheet) {
     let .Some(i) = s.find(s.hand.tip) else { return }
     let e = s.seen[i]
     if e.turn != s.turn { return }
-    let t = Typo { face: face_id(s.tree.font, 500, false), size: 12.0, leading: 1.3 }
-    let told = Told { folds: true }
-    told.add(s.tree.text_of(s.tree.nodes[i].tip), t)
-    let p = s.type.para(told)
-    let h = s.type.lay(p, 260.0, 0)
-    let ix = p.to_u64()
-    let w: f32 = 0.0
-    for l in s.type.paras[ix].lines { w = std.num.max<f32>(w, l.w) }
+    let (p, w, h) = s.lay_note(s.tree.text_of(s.tree.nodes[i].tip), 12.0)
     let box = Box { x: std.num.clamp<f32>(e.at.x + e.at.w / 2.0 - w / 2.0 - 8.0, 6.0, std.num.max<f32>(s.width - w - 22.0, 6.0)), y: e.at.y + e.at.h + 6.0, w: w + 16.0, h: h + 10.0 }
     if box.y + box.h > s.height - 6.0 { box.y = e.at.y - box.h - 6.0 }
-    // Dark words on a light page and the other way, so that it stands out from anything.
+    if s.over_trusted(box) { return }
+    s.put_note(box, p, 12.0, 8.0, 5.0)
+}
+priv fn Sheet.note_type(s: Sheet, size: f32) -> Typo { Typo { face: face_id(s.tree.font, 500, false), size, leading: 1.3 } }
+/// A few words that float over the page: their paragraph and how large it is.
+priv fn Sheet.lay_note(mut s: Sheet, text: [u8], size: f32) -> (u32, f32, f32) {
+    let told = Told { folds: true }
+    told.add(text, s.note_type(size))
+    let p = s.type.para(told)
+    let h = s.type.lay(p, 260.0, 0)
+    let w: f32 = 0.0
+    for l in s.type.paras[p.to_u64()].lines { w = std.num.max<f32>(w, l.w) }
+    (p, w, h)
+}
+/// Nothing floats over a button that only a person may press.
+priv fn Sheet.over_trusted(s: Sheet, box: Box) -> bool {
+    for q in s.trusted { if s.seen[q.to_u64()].turn == s.turn && box.meets(s.seen[q.to_u64()].at) { return true } }
+    false
+}
+/// Dark words on a light page and the other way, so that it stands out from anything.
+priv fn Sheet.put_note(mut s: Sheet, box: Box, para: u32, size: f32, side: f32, above: f32) {
+    let ix = para.to_u64()
+    let t = s.note_type(size)
     let bg = s.tree.ink.from | 255
     let ink = s.tree.bg.from | 255
     s.pic.rect(box, [6.0, 6.0, 6.0, 6.0], Paint.solid(bg), Paint {}, [0.0, 0.0, 0.0, 0.0], Shade { x: 0.0, y: 4.0, blur: 14.0, ink: 0x00000050 })
     for l in 0..s.type.paras[ix].lines.len() {
         let line = s.type.paras[ix].lines[l]
-        for q in line.from.to_u64()..line.to.to_u64() { let bit = s.type.paras[ix].bits[q]; s.pic.text(bit.said, t, box.x + 8.0 + bit.x, std.f32.round(box.y + 5.0 + line.base), Paint.solid(ink), box, bit.w, 0) }
+        for q in line.from.to_u64()..line.to.to_u64() { let bit = s.type.paras[ix].bits[q]; s.pic.text(bit.said, t, box.x + side + bit.x, std.f32.round(box.y + above + line.base), Paint.solid(ink), box, bit.w, 0) }
     }
+}
+
+// Copying without a keyboard
+
+/// A button over what a finger chose. A finger has no Ctrl+C.
+fn Sheet.paint_copy(mut s: Sheet) {
+    s.copies = Box {}
+    if !s.marked.touch || (s.hand.down && !s.hand.copying) { return }
+    let .Some((a, _, b, _)) = s.ends() else { return }
+    // Not over a dialog that came since.
+    if s.top_layer() is .Some(l) && (a < l || a >= s.tree.nodes[l].end.to_u64()) { return }
+    let (e, f) = (s.seen[a], s.seen[b])
+    if e.turn != s.turn && f.turn != s.turn { return }
+    let (p, w, h) = s.lay_note(std.bytes.of_str("Copy").view_of(), 14.0)
+    let box = Box { x: 0.0, y: 0.0, w: w + 32.0, h: std.num.max<f32>(h + 16.0, 44.0) }
+    let on = if e.turn == s.turn { e } else { f }
+    box.x = std.num.clamp<f32>(on.at.x + (on.at.w - box.w) / 2.0, 6.0, std.num.max<f32>(s.width - box.w - 6.0, 6.0))
+    // Over the first line that shows, or under the last.
+    box.y = std.num.max<f32>(on.at.y, on.shown.y) - box.h - 8.0
+    if box.y < s.flow.safe[0] + 6.0 { box.y = if f.turn == s.turn { std.num.min<f32>(f.at.y + f.at.h, f.shown.y + f.shown.h) + 8.0 } else { s.flow.safe[0] + 6.0 } }
+    box.y = std.num.clamp<f32>(box.y, 6.0, std.num.max<f32>(s.height - box.h - 6.0, 6.0))
+    if s.over_trusted(box) { return }
+    s.put_note(box, p, 14.0, 16.0, (box.h - h) / 2.0)
+    s.copies = box
 }

@@ -534,6 +534,9 @@ priv fn gc_trace_kind(mut gc: GcState, heap: Heap, mut grey: Vec<u32>, mut big_m
                 let cell: u32 = heap.closures[p].upvals[j]
                 gc_mark_cell(mut gc, mut grey, mut big_marks, big_count, cells, cell)
             }
+            // Pages free cells, so the one `this` lives in counts too.
+            if heap.closures[p].bound_this_cell >= 0i32 { gc_mark_cell(mut gc, mut grey, mut big_marks, big_count, cells, heap.closures[p].bound_this_cell.to_u32()) }
+            for j in 0u64..heap.closures[p].older.len() { gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, heap.closures[p].older[j]) }
             let bound_this: Slot = heap.closures[p].bound_this
             if !val_is_uninit(bound_this) { gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, bound_this) }
             let home: Slot = heap.closures[p].home
@@ -915,6 +918,7 @@ priv fn gc_sweep_objs(mut gc: GcState, mut heap: Heap, stores: Vec<u32>) -> u64 
 priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
     if kind == KIND_ARRAY || kind == KIND_ARGUMENTS {
         if p < heap.arrays.len() { heap.arrays[p] = Vec.new<Slot>() }
+        if heap.recycle { heap.free_arrays.push(p.to_u32()) }
         return
     }
     if kind == KIND_MAP || kind == KIND_SET || kind == KIND_WEAKMAP || kind == KIND_WEAKSET {
@@ -923,6 +927,7 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
             heap.maps[p].buckets = Vec.new<i32>()
             heap.maps[p].live_count = 0u64
         }
+        if heap.recycle { heap.free_maps.push(p.to_u32()) }
         return
     }
     if kind == KIND_CLOSURE {
@@ -933,6 +938,7 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
             heap.closures[p].fields_proto = -1i32
             heap.closures[p].class_parent = -1i32
         }
+        if heap.recycle { heap.free_closures.push(p.to_u32()) }
         return
     }
     if kind == KIND_BOUND {
@@ -985,10 +991,16 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
             heap.iters[p].callback = SLOT_UNDEF
             heap.iters[p].inner_iter = SLOT_UNDEF
         }
+        if heap.recycle { heap.free_iters.push(p.to_u32()) }
         return
     }
     if kind == KIND_REGEXP {
         if p < heap.regexps.len() { heap.regexps[p].last_index = SLOT_UNDEF }
+        if heap.recycle { heap.free_regexps.push(p.to_u32()) }
+        return
+    }
+    if kind == KIND_DATE {
+        if heap.recycle { heap.free_dates.push(p.to_u32()) }
         return
     }
     if kind == KIND_BOXED_PRIM {

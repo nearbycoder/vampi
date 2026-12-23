@@ -1,48 +1,125 @@
 /// What only a person may do: `Trusted`, and the questions the server asks.
 ///
 /// A page says where such a button is and what it does. Everything else is not its business: the words
-/// come from the server for exactly that action, the colours are fixed and stand out from any page, it
-/// is painted after everything around it whatever the page puts there, and it takes a press only when
+/// come from the server for exactly that action, the colours are those of the style only as far as they
+/// can be read and never let through what is behind, it is painted after everything around it whatever the page puts there, and it takes a press only when
 /// all of it can be seen and it has stood still long enough to be read. What comes out of it is not a
 /// `fire`, so the page cannot make one.
+///
+/// Where the server has more to say than fits a button, or needs something only the person knows, the press opens a
+/// dialog of the client: what will happen, fields no page can see into, and the button once more.
 namespace vampi_client.sheet
 
-/// Words the server gave for an action, by [[key_of]] its JSON.
-pub struct Known { act: u64, words: str }
+/// Words the server gave for an action. For `{ show: 'pairing' }` they are the address the code holds, and on lines
+/// after it what a person can type instead, by [[key_of]] its JSON.
+pub struct Known {
+    act: u64, words: str
+    /// Stands for these words and this action, and goes back with the press.
+    proof: str = ""
+    /// Why it cannot be done now.
+    off: str = ""
+    /// The server's row, when there is more in it than a button.
+    row: str = ""
+}
+/// A press that is asked about again, and what was written in the fields of the dialog so far.
+pub struct Doubt { act: str = "", given: Vec<Given> = [], turn: u32 = 0 }
+pub struct Given { name: str, needed: bool = true, words: str = "" }
+
+/// A number no page has given out: for what has to listen but answers to the client.
+priv const OWN_HOOK: i32 = 0x7FFFFFFF
 
 /// How long it must stand still before a press counts, in milliseconds.
 pub const STEADY: f64 = 400.0
 
-/// The server's words for the action `act`, as JSON the page gave.
+/// The server's words for the action `act`, as JSON the page gave: what stands on the button, or the server's row of
+/// docs/WIRE.md "Trusted steps", or its row of the kind `pairing`.
 pub fn Sheet.trust(mut s: Sheet, act: str, words: str) {
     let key = key_of(std.bytes.of_str(act).view_of())
-    for k in mut s.words { if k.act == key { k.words = words.clone(); s.stale = true; return } }
-    s.words.push(Known { act: key, words: words.clone() })
+    s.learn_words(known_of(key, words))
+    for i in 0..s.tree.nodes.len() { if s.tree.nodes[i].kind is .Trusted && key_of(s.tree.text_of(s.tree.nodes[i].act)) == key { s.word_trusted(i) } }
     s.stale = true
 }
-pub fn Sheet.words_for(s: Sheet, n: Node) -> str {
-    let key = key_of(s.tree.text_of(n.act))
-    for k in s.words { if k.act == key { return k.words.clone() } }
-    ""
+priv fn known_of(act: u64, words: str) -> Known {
+    if !words.starts_with("{") { return Known { act, words: words.clone() } }
+    let v = std.json.Value.parse(words) ?? std.json.Value.Null
+    let link = vampi_client.str_at(v, "link")
+    if link.len() > 0 {
+        let code = vampi_client.str_at(v, "code")
+        return Known { act, words: "$link\n$code\n${link[0..link.find("/#") ?? link.len()]}" }
+    }
+    let more = vampi_client.str_at(v, "title").len() > 0 || some_in(v, "lines") || some_in(v, "fields")
+    Known { act, words: vampi_client.str_at(v, "button"), proof: vampi_client.str_at(v, "proof"), off: vampi_client.str_at(v, "off"), row: if more { words.clone() } else { "" } }
+}
+priv fn items_in(v: std.json.Value, name: str) -> Vec<std.json.Value> { match vampi_client.at(v, name) { .List { items } => { let out: Vec<std.json.Value> = []; for i in 0..items.len() { out.push(items[i].clone()) }; out }, _ => [] } }
+priv fn some_in(v: std.json.Value, name: str) -> bool { items_in(v, name).len() > 0 }
+priv fn is_on(v: std.json.Value, name: str) -> bool { match vampi_client.at(v, name) { .Bool { value } => value, _ => false } }
+
+priv fn Sheet.learn_words(mut s: Sheet, move new: Known) {
+    let act = new.act
+    for k in mut s.words {
+        if k.act != act { continue }
+        if k.words == new.words && k.proof == new.proof && k.row == new.row && k.off == new.off { return }
+        k = new.clone()
+        // Other words have to be read again before a press on them counts.
+        for i in 0..s.tree.nodes.len() {
+            let n = s.tree.nodes[i]
+            if !(n.kind is .Trusted) || key_of(s.tree.text_of(n.act)) != act { continue }
+            let at = s.keep(n.key)
+            s.kept[at].spot = Box { x: -1.0e9 }
+        }
+        if s.doubt.act.len() > 0 { s.again = true }
+        return
+    }
+    s.words.push(move new)
+}
+pub fn Sheet.known(s: Sheet, act: [u8]) -> Known {
+    let key = key_of(act)
+    for k in s.words { if k.act == key { return k.clone() } }
+    Known { act: key, words: "" }
 }
 
-/// Gives every `Trusted` of a new tree the server's words, or asks for them. What the page calls it
-/// does not matter.
-fn Sheet.name_trusted(mut s: Sheet) {
-    for i in 0..s.tree.nodes.len() {
+/// Gives every `Trusted` from node `from` on the server's words, or asks for them. What the page calls it
+/// does not matter, to the eye or to a screen reader.
+priv fn Sheet.name_trusted(mut s: Sheet, from: u64) {
+    for i in from..s.tree.nodes.len() {
         let n = s.tree.nodes[i]
         if n.kind != .Trusted { continue }
-        let words = s.words_for(n)
-        let known = words.len() > 0
-        if !known && n.act.len > 0 { s.say_raw("need", s.tree.text_of(n.act)) }
-        s.tree.nodes[i].text = s.tree.keep(std.bytes.of_str(if known { words } else { "One moment" }).view_of())
-        s.tree.nodes[i].off = !known
-        // Nothing of the page's own size or look counts.
-        s.tree.nodes[i].size = 0.0
+        if n.act.len > 0 && s.known(s.tree.text_of(n.act)).words.len() == 0 { s.say_raw("need", s.tree.text_of(n.act)) }
+        let pairing = is_pairing(s.tree.text_of(n.act))
+        s.tree.nodes[i].label = Words {}
+        s.tree.nodes[i].tip = Words {}
+        s.tree.nodes[i].shut = n.off
+        // Of its size and look only what leaves it easy to read and to hit counts.
+        let small = s.tree.is(n.size_of, "sm")
+        let touch = s.width < 560.0
+        let side = if n.pad[1] > 0.0 { std.num.clamp<f32>(n.pad[1], 8.0, 32.0) } else { 14.0 }
+        s.tree.nodes[i].size = if n.size > 0.0 { std.num.clamp<f32>(n.size, 12.0, 22.0) } else { std.num.max<f32>(s.tree.size - 1.0, 13.0) }
+        s.tree.nodes[i].weight = if n.weight > 0 { std.num.clamp<u32>(n.weight, 400, 800) } else { 500 }
+        s.tree.nodes[i].pad = [5.0, side, 5.0, side]
+        let thick = std.num.clamp<f32>(n.edge_w, 1.0, 4.0)
+        s.tree.nodes[i].edge = [thick, thick, thick, thick]
+        s.tree.nodes[i].edge_w = thick
         s.tree.nodes[i].h = .None
-        s.tree.nodes[i].min_h = .None; s.tree.nodes[i].max_h = .None; s.tree.nodes[i].max_w = .None
-        if n.w is .Pt(_) | .Part(_) { s.tree.nodes[i].w = .None }
+        s.tree.nodes[i].min_h = .Pt(match n.min_h { .Pt(v) => std.num.clamp<f32>(v, if touch { 34.0 } else { 26.0 }, 64.0), _ => if touch { 40.0 } else if small { 28.0 } else { 34.0 } })
+        s.tree.nodes[i].max_h = .None; s.tree.nodes[i].max_w = .None; s.tree.nodes[i].min_w = .None
+        if n.w is .Pt(w) { s.tree.nodes[i].w = .None; if pairing { s.tree.nodes[i].size = std.num.clamp<f32>(w, 120.0, 400.0) } else { s.tree.nodes[i].min_w = .Pt(std.num.min<f32>(w, s.width)) } } else if pairing { s.tree.nodes[i].size = 200.0 }
+        s.word_trusted(i)
     }
+}
+priv fn Sheet.word_trusted(mut s: Sheet, i: u64) {
+    let n = s.tree.nodes[i]
+    let k = s.known(s.tree.text_of(n.act))
+    let words = k.words
+    let known = words.len() > 0
+    s.tree.nodes[i].text = s.tree.keep(std.bytes.of_str(if known { words } else { "One moment" }).view_of())
+    s.tree.nodes[i].off = !known || n.shut || k.off.len() > 0 || (n.own is .Sure && !s.all_given())
+    s.tree.nodes[i].tip = if k.off.len() > 0 { s.tree.keep(std.bytes.of_str(k.off).view_of()) } else { Words {} }
+    s.tree.nodes[i].pairs = known && is_pairing(s.tree.text_of(n.act))
+    if s.tree.nodes[i].pairs { s.tree.nodes[i].pad = [n.size + 12.0, 16.0, 16.0, 16.0]; s.tree.nodes[i].min_w = .Pt(n.size) }
+}
+fn is_pairing(act: [u8]) -> bool {
+    let v = std.json.Value.parse(std.text.from_utf8_lossy(act)) ?? std.json.Value.Null
+    vampi_client.str_at(v, "show") == "pairing"
 }
 priv fn Sheet.say_raw(mut s: Sheet, what: str, json: [u8]) { s.says.push_bytes(std.bytes.of_str("{\"$what\":").view_of()); s.says.push_bytes(json); s.says.push_bytes(std.bytes.of_str("}\n").view_of()) }
 
@@ -61,7 +138,51 @@ fn Sheet.steady(s: Sheet, i: u64) -> bool {
     let .Some(k) = s.kept_of(n.key) else { return false }
     k.since > 0.0 && s.now - k.since >= STEADY
 }
-fn Sheet.trust_said(mut s: Sheet, i: u64) { s.say_raw("trusted", s.tree.text_of(s.tree.nodes[i].act)) }
+/// A person pressed node `i`. What the server wants to have said first is said in a dialog, and pressed there.
+fn Sheet.trust_said(mut s: Sheet, i: u64) {
+    let n = s.tree.nodes[i]
+    if n.pairs || n.off { return }
+    let act = s.tree.str_of(n.act)
+    let k = s.known(std.bytes.of_str(act).view_of())
+    if k.row.len() > 0 && !(n.own is .Sure) {
+        let given: Vec<Given> = []
+        for f in items_in(std.json.Value.parse(k.row) ?? std.json.Value.Null, "fields") { given.push(Given { name: vampi_client.str_at(f, "name"), needed: !is_on(f, "optional") }) }
+        s.end_edit()
+        s.doubt = Doubt { act, given: move given, turn: s.turn }
+        s.own_anew()
+        return
+    }
+    put(mut s.says, "{\"trusted\":"); s.says.push_bytes(std.bytes.of_str(act).view_of())
+    if k.proof.len() > 0 { put(mut s.says, ",\"proof\":"); quoted(mut s.says, std.bytes.of_str(k.proof).view_of()) }
+    if n.own is .Sure {
+        let d = s.doubt.clone()
+        put(mut s.says, ",\"given\":{")
+        for q in 0..d.given.len() {
+            if q > 0 { s.says.push(',') }
+            quoted(mut s.says, std.bytes.of_str(d.given[q].name).view_of()); s.says.push(':'); quoted(mut s.says, std.bytes.of_str(d.given[q].words).view_of())
+        }
+        s.says.push('}')
+    }
+    put(mut s.says, "}\n")
+    if n.own is .Sure { s.drop_doubt() }
+}
+/// The dialog goes, and what was written in it.
+fn Sheet.drop_doubt(mut s: Sheet) {
+    s.end_edit()
+    s.doubt = Doubt {}
+    s.own_anew()
+}
+/// Builds the client's own dialogs again, and tells a host that has fields of its own.
+priv fn Sheet.own_anew(mut s: Sheet) { s.again = true; s.stale = true; if s.web { put(mut s.says, "{\"anew\":true}\n") } }
+priv fn Sheet.all_given(s: Sheet) -> bool { for g in s.doubt.given { if g.needed && g.words.len() == 0 { return false } }; true }
+/// What a person writes in a field of the dialog stays in the client until they press its button.
+fn Sheet.give_word(mut s: Sheet, i: u64, value: str) {
+    let q = s.tree.nodes[i].count.to_u64()
+    if q < s.doubt.given.len() { s.doubt.given[q].words = value.clone() }
+    s.tree.nodes[i].value = s.tree.keep(std.bytes.of_str(value).view_of())
+    for j in s.asked_at.to_u64()..s.tree.nodes.len() { if s.tree.nodes[j].own is .Sure { s.tree.nodes[j].off = !s.all_given() || s.known(s.tree.text_of(s.tree.nodes[j].act)).off.len() > 0 } }
+    s.stale = true
+}
 
 /// The layer node `i` is in.
 priv fn Sheet.layer_of(s: Sheet, i: u64) -> u32 {
@@ -80,41 +201,128 @@ fn Sheet.paint_trusted(mut s: Sheet, layer: u32) {
         let e = s.seen[i]
         let k = s.keep(n.key)
         if s.kept[k].spot != e.at { s.kept[k].spot = e.at; s.kept[k].since = s.now }
-        let quiet = s.tree.is(n.sort_of, "quiet") || s.tree.is(n.sort_of, "plain") || s.tree.is(n.sort_of, "deny")
-        let (fill, ink): (u32, u32) = if quiet { (0x1B1918FF, 0xF7F4F0FF) } else { (0xF7F4F0FF, 0x14110FFF) }
+        if n.pairs { s.paint_pairing(i, n, e); continue }
+        let (fill, ink, line) = s.trust_look(i, n)
         if holds_key(s.held, n.key) { fill = mixed(fill, ink, 0.22) } else if holds_key(s.hot, n.key) { fill = mixed(fill, ink, 0.1) }
+        let round = std.num.min<f32>((if (s.tree.skins[n.skin.to_u64()].has & HAS_RADIUS) != 0 { std.num.clamp<f32>(s.tree.skins[n.skin.to_u64()].radius[0], 0.0, 40.0) } else { 8.0 }), e.at.h / 2.0)
         s.pic.clip(e.shown, [0.0, 0.0, 0.0, 0.0])
-        // A line of each kind around it, so that it has an edge on every page.
-        s.pic.plain(e.at.wider(1.0), 9.0, if quiet { 0xF7F4F066 } else { 0x14110F99 })
-        s.pic.plain(e.at, 8.0, fill)
+        // It has an edge on every page.
+        s.pic.rect(e.at, [round, round, round, round], Paint.solid(fill), Paint.solid(line), n.edge, Shade {})
         let p = s.flow.at[i].para
         let ix = p.to_u64()
-        let _ = s.type.lay(p, std.num.max<f32>(s.flow.at[i].w - TRUSTED_PAD[1] - TRUSTED_PAD[3], 1.0), 0)
+        let high = s.type.lay(p, std.num.max<f32>(s.flow.at[i].w - n.side_w(), 1.0), 0)
+        let top = e.at.y + (e.at.h - high) / 2.0
         for l in 0..s.type.paras[ix].lines.len() {
             let line = s.type.paras[ix].lines[l]
             let x = e.at.x + (e.at.w - line.w) / 2.0
             for b in line.from.to_u64()..line.to.to_u64() {
                 let bit = s.type.paras[ix].bits[b]
-                s.pic.text(bit.said, s.type.paras[ix].spans[0].typo, x + bit.x, std.f32.round((e.at.y + TRUSTED_PAD[0] + line.base) * s.scale) / s.scale, Paint.solid(if n.off { fade(ink, 0.5) } else { ink }), e.at, bit.w, 0)
+                s.pic.text(bit.said, s.type.paras[ix].spans[0].typo, x + bit.x, std.f32.round((top + line.base) * s.scale) / s.scale, Paint.solid(if n.off { fade(ink, 0.5) } else { ink }), e.at, bit.w, 0)
             }
         }
         s.pic.end()
     }
 }
 
+/// The fill, the words and the line of a button: the style's own, unless they cannot be read together. The fill hides
+/// what is behind, so a page cannot write over it or under it.
+priv fn Sheet.trust_look(s: Sheet, i: u64, n: Node) -> (u32, u32, u32) {
+    let k = s.tree.skins[n.skin.to_u64()]
+    let page = s.ground_of(i, false)
+    let text = readable(page, s.tree.ink.from | 255)
+    let main = s.tree.is(n.sort_of, "primary") && !n.off
+    let fill = if (k.has & HAS_INK) != 0 { if k.bg.seen() { over(k.bg.from, page) } else { page } } else if main { s.tree.accent | 255 } else { mixed(page, text, 0.08) }
+    let ink = readable(fill, if (k.has & HAS_INK) != 0 { over(k.ink.from, fill) } else if main { 0xFFFFFFFF } else { text })
+    // Its edge can be seen, or its fill can.
+    let line = if k.line.seen() { over(k.line.from, page) } else { fill }
+    (fill, ink, if contrast(line, page) > 1.12 || contrast(fill, page) > 1.12 { line } else { mixed(fill, ink, 0.25) })
+}
+/// The colour behind node `i`, or in it when `own`, as far as that is one colour.
+fn Sheet.ground_of(s: Sheet, i: u64, own: bool) -> u32 {
+    let c = s.tree.bg.from | 255
+    let chain: Vec<u32> = []
+    let up = if own { i.to_u32() } else { s.tree.nodes[i].parent }
+    while up != NONE { let k = s.tree.skins[s.tree.nodes[up.to_u64()].skin.to_u64()]; if k.bg.seen() { chain.push(k.bg.from) }; up = s.tree.nodes[up.to_u64()].parent }
+    let q = chain.len()
+    while q > 0 { q -= 1; c = over(chain[q], c) }
+    c
+}
+/// `ink` if it can be read on `on`, or black or white.
+pub fn readable(on: u32, ink: u32) -> u32 {
+    if contrast(on, ink) >= 4.5 { return ink }
+    if contrast(on, 0xFFFFFFFF) >= contrast(on, 0x101010FF) { 0xFFFFFFFF } else { 0x101010FF }
+}
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (bright(a) + 0.05, bright(b) + 0.05)
+    if x > y { x / y } else { y / x }
+}
+/// A colour laid over another that nothing shows through.
+fn over(c: u32, on: u32) -> u32 { mixed(on, c | 255, (c & 255).to_f32() / 255.0) | 255 }
+
+/// The code to read with a phone, and under it the words to type instead: always black on white.
+priv fn Sheet.paint_pairing(mut s: Sheet, i: u64, n: Node, e: Seen) {
+    s.pic.clip(e.shown, NO_EDGE)
+    s.pic.plain(e.at, 8.0, 0xFFFFFFFF)
+    let (first, _) = parts_of(s.tree.text_of(n.text))
+    if s.pairs_as != key_of(first) { s.pairs_as = key_of(first); s.pairing = Code.of(first) ?? Code {} }
+    let side = s.pairing.side
+    if side > 0 {
+        // Four empty squares around it, and each a whole number of pixels, so that no lines show between them.
+        let one = std.num.max<f32>(std.f32.floor(std.num.min<f32>(n.size, e.at.w) * s.scale / (side + 8).to_f32()), 1.0) / s.scale
+        let x0 = s.even(e.at.x + (e.at.w - one * side.to_f32()) / 2.0)
+        let y0 = s.even(e.at.y + (n.size - one * side.to_f32()) / 2.0)
+        for y in 0..side {
+            let x: i32 = 0
+            while x < side {
+                let to = x
+                while s.pairing.at(to, y) { to += 1 }
+                if to > x { s.pic.plain(Box { x: x0 + one * x.to_f32(), y: y0 + one * y.to_f32(), w: one * (to - x).to_f32(), h: one }, 0.0, 0x000000FF) }
+                x = to + 1
+            }
+        }
+    }
+    let p = s.flow.at[i].para
+    let ix = p.to_u64()
+    let _ = s.type.lay(p, std.num.max<f32>(e.at.w - n.side_w(), 1.0), 0)
+    for l in 0..s.type.paras[ix].lines.len() {
+        let line = s.type.paras[ix].lines[l]
+        for b in line.from.to_u64()..line.to.to_u64() {
+            let bit = s.type.paras[ix].bits[b]
+            s.pic.text(bit.said, s.type.paras[ix].spans[bit.run.to_u64()].typo, e.at.x + (e.at.w - line.w) / 2.0 + bit.x, s.even(e.at.y + n.pad[0] + line.base), Paint.solid(0x101010FF), e.at, bit.w, 0)
+        }
+    }
+    s.pic.end()
+}
+/// The first line, and the rest.
+fn parts_of(b: [u8]) -> ([u8], [u8]) {
+    for i in 0..b.len() { if b[i] == '\n' { return (b[0..i], b[i + 1..b.len()]) } }
+    (b, b)
+}
+
 // Questions
 
-/// Questions to draw over everything, as the server has them:
+/// Questions to draw over everything, as the server has them: its rows of the kind `asks`, or
 /// `[{ "title", "text", "choices": [{ "words", "do": {…}, "kind" }] }]`.
-pub fn Sheet.ask(mut s: Sheet, json: str) { s.asks = json.clone(); s.stale = true }
+pub fn Sheet.ask(mut s: Sheet, json: str) {
+    s.asks = json.clone()
+    s.stale = true
+    s.again = true
+}
 
 /// Adds the first question to the tree, in front of all the page has.
 fn Sheet.add_asks(mut s: Sheet) {
+    s.asked_at = s.tree.nodes.len().to_u32()
+    s.name_trusted(0)
+    s.put_ask()
+}
+fn Sheet.put_ask(mut s: Sheet) {
+    let from = s.tree.nodes.len()
+    s.add_doubt()
     if s.asks.len() > 2 {
         let all = std.json.Value.parse(s.asks) ?? std.json.Value.Null
         match all { .List { items } => { if items.len() > 0 { s.add_ask(items[0]) } }, _ => {} }
     }
-    s.name_trusted()
+    s.name_trusted(from)
 }
 
 priv fn or(a: str, b: str) -> str { if a.len() > 0 { a.clone() } else { b.clone() } }
@@ -132,14 +340,13 @@ priv fn write(mut t: Tree, text: str, size: f32, weight: u32, ink: u32) {
     t.close()
 }
 
-priv fn Sheet.add_ask(mut s: Sheet, q: std.json.Value) {
-    let narrow = s.width < 560.0
-    let t = move s.tree
-    let bg: u32 = 0x1B1918FF
+priv const DARK_INK: u32 = 0xF7F4F0FF
+/// Opens a dialog of the client's own, which looks the same over every page.
+priv fn open_own(mut t: Tree, name: str, narrow: bool) -> u64 {
     let l = t.open(.Layer).to_u64()
-    t.name(l.to_u32(), std.bytes.of_str("\u{1}ask").view_of())
+    t.name(l.to_u32(), std.bytes.of_str(name).view_of())
     let look = t.skin_ix(l.to_u32())
-    t.skins[look] = Skin { has: HAS_BG | HAS_INK | HAS_RADIUS | HAS_SHADE | HAS_LINE, bg: Paint.solid(bg), ink: Paint.solid(0xF7F4F0FF), line: Paint.solid(0xF7F4F02E), radius: if narrow { [18.0, 18.0, 0.0, 0.0] } else { [14.0, 14.0, 14.0, 14.0] }, shade: Shade { x: 0.0, y: 18.0, blur: 60.0, ink: 0x00000099 } }
+    t.skins[look] = Skin { has: HAS_BG | HAS_INK | HAS_RADIUS | HAS_SHADE | HAS_LINE, bg: Paint.solid(0x1B1918FF), ink: Paint.solid(DARK_INK), line: Paint.solid(0xF7F4F02E), radius: if narrow { [18.0, 18.0, 0.0, 0.0] } else { [14.0, 14.0, 14.0, 14.0] }, shade: Shade { x: 0.0, y: 18.0, blur: 60.0, ink: 0x00000099 } }
     t.nodes[l].spot = if narrow { .Bottom } else { .Center }
     t.nodes[l].dim = true
     t.nodes[l].w = if narrow { .Fill } else { .Pt(440.0) }
@@ -149,40 +356,153 @@ priv fn Sheet.add_ask(mut s: Sheet, q: std.json.Value) {
     t.nodes[l].gap_y = 14.0
     t.nodes[l].edge = [1.0, 1.0, 1.0, 1.0]
     t.nodes[l].enter = if narrow { .Slide } else { .Rise }
-    write(mut t, or(vampi_client.str_at(q, "title"), "Vampi asks"), 17.0, 600, 0xF7F4F0FF)
-    // Long words scroll, and the answers stay in sight.
+    l
+}
+/// What is long scrolls, and the answers stay in sight.
+priv fn open_words(mut t: Tree, name: str) {
     let body = t.open(.Scroll).to_u64()
-    t.name(body.to_u32(), std.bytes.of_str("\u{1}words").view_of())
-    write(mut t, vampi_client.str_at(q, "text"), 14.0, 400, 0xF7F4F0C8)
-    t.close()
+    t.name(body.to_u32(), std.bytes.of_str(name).view_of())
+    t.nodes[body].gap = 12.0
+    t.nodes[body].gap_y = 12.0
+}
+priv fn open_answers(mut t: Tree) {
     let row = t.open(.Row).to_u64()
     t.nodes[row].wrap = true
     t.nodes[row].gap = 10.0
     t.nodes[row].gap_y = 10.0
     t.nodes[row].justify = .End
+}
+/// Exactly what will be sent or run, in letters that are all as wide.
+priv fn write_exact(mut t: Tree, text: str) {
+    if text.len() == 0 { return }
+    let c = t.open(.Col)
+    let k = t.skin_ix(c)
+    t.skins[k] = Skin { has: HAS_BG | HAS_RADIUS, bg: Paint.solid(0xFFFFFF14), radius: [8.0, 8.0, 8.0, 8.0] }
+    t.nodes[c.to_u64()].pad = [8.0, 10.0, 8.0, 10.0]
+    let at = t.nodes.len()
+    write(mut t, text, 13.0, 400, DARK_INK)
+    t.nodes[at].font = 2
+    t.nodes[at].select = true
+    t.close()
+}
+priv fn trusted_in(mut t: Tree, name: str, act: str, sort: str) -> u64 {
+    let b = t.open(.Trusted).to_u64()
+    t.name(b.to_u32(), std.bytes.of_str(name).view_of())
+    t.nodes[b].act = t.keep(std.bytes.of_str(act).view_of())
+    t.nodes[b].sort_of = t.keep(std.bytes.of_str(sort).view_of())
+    t.close()
+    b
+}
+
+/// The dialog for a press the server wants to have said more about.
+priv fn Sheet.add_doubt(mut s: Sheet) {
+    if s.doubt.act.len() == 0 { return }
+    let d = s.doubt.clone()
+    let v = std.json.Value.parse(s.known(std.bytes.of_str(d.act).view_of()).row) ?? std.json.Value.Null
+    let narrow = s.width < 560.0
+    let accent = s.tree.accent
+    let t = move s.tree
+    let l = open_own(mut t, "\u{1}sure${d.turn}", narrow)
+    t.nodes[l].own = .Cancel
+    // What somebody wrote is not lost by a press beside it.
+    if d.given.len() == 0 { t.nodes[l].on.close = OWN_HOOK }
+    write(mut t, or(vampi_client.str_at(v, "title"), vampi_client.str_at(v, "button")), 17.0, 600, DARK_INK)
+    open_words(mut t, "\u{1}about${d.turn}")
+    for x in items_in(v, "lines") {
+        let c = t.open(.Col).to_u64()
+        t.nodes[c].gap_y = 5.0
+        t.nodes[c].gap = 5.0
+        write(mut t, vampi_client.str_at(x, "name"), 13.0, 400, 0xF7F4F0B0)
+        write_exact(mut t, vampi_client.str_at(x, "value"))
+        t.close()
+    }
+    let fields = items_in(v, "fields")
+    for q in 0..std.num.min<u64>(fields.len(), d.given.len()) {
+        let f = fields[q]
+        let c = t.open(.Col).to_u64()
+        t.nodes[c].gap_y = 5.0
+        t.nodes[c].gap = 5.0
+        let label = vampi_client.str_at(f, "label")
+        write(mut t, if d.given[q].needed { label.clone() } else { "$label (not needed)" }, 13.0, 500, DARK_INK)
+        let e = t.open(.Entry).to_u64()
+        t.name(e.to_u32(), std.bytes.of_str("\u{1}given${d.turn}-$q").view_of())
+        let k = t.skin_ix(e.to_u32())
+        t.skins[k] = Skin { has: HAS_BG | HAS_INK | HAS_LINE | HAS_RADIUS, bg: Paint.solid(0xFFFFFF14), ink: Paint.solid(DARK_INK), line: Paint.solid(0xF7F4F055), radius: [8.0, 8.0, 8.0, 8.0] }
+        t.nodes[e].own = .Given
+        t.nodes[e].count = q.to_u32()
+        t.nodes[e].on.change = OWN_HOOK
+        t.nodes[e].w = .Fill
+        t.nodes[e].edge = [1.0, 1.0, 1.0, 1.0]
+        t.nodes[e].pad = [10.0, 12.0, 10.0, 12.0]
+        t.nodes[e].padded = true
+        t.nodes[e].size = 16.0
+        t.nodes[e].font = 0
+        t.nodes[e].focus = q == 0
+        // A configuration has lines, which a field with dots would lose.
+        if d.given[q].name == "text" { t.nodes[e].lines = 6; t.nodes[e].font = 2; t.nodes[e].size = 13.0 }
+        else { t.nodes[e].sort = t.keep(std.bytes.of_str(if is_on(f, "secret") { "password" } else { "text" }).view_of()) }
+        t.nodes[e].label = t.keep(std.bytes.of_str(label).view_of())
+        t.nodes[e].value = t.keep(std.bytes.of_str(d.given[q].words).view_of())
+        t.close()
+        write(mut t, vampi_client.str_at(f, "about"), 13.0, 400, 0xF7F4F0B0)
+        t.close()
+    }
+    t.close()
+    open_answers(mut t)
+    let no = t.open(.Row).to_u64()
+    t.name(no.to_u32(), std.bytes.of_str("\u{1}no${d.turn}").view_of())
+    t.nodes[no].own = .Cancel
+    t.nodes[no].pad = [5.0, 14.0, 5.0, 14.0]
+    t.nodes[no].min_h = .Pt(if narrow { 40.0 } else { 34.0 })
+    t.nodes[no].align = .Center
+    t.nodes[no].justify = .Center
+    let k = t.skin_ix(no.to_u32())
+    t.skins[k] = Skin { has: HAS_RADIUS, radius: [8.0, 8.0, 8.0, 8.0] }
+    t.nodes[no].hover = t.skins.len().to_u32()
+    t.skins.push(Skin { has: HAS_BG, bg: Paint.solid(0xFFFFFF1F) })
+    write(mut t, "Cancel", 13.0, 500, DARK_INK)
+    t.close()
+    let yes = trusted_in(mut t, "\u{1}yes${d.turn}", d.act, "primary")
+    t.nodes[yes].own = .Sure
+    let k = t.skin_ix(yes.to_u32())
+    t.skins[k] = Skin { has: HAS_BG | HAS_INK, bg: Paint.solid(if vampi_client.str_at(v, "tone") == "bad" { 0xC93A3AFF } else { accent | 255 }), ink: Paint.solid(0xFFFFFFFF) }
+    t.close()
+    t.close()
+    s.tree = move t
+}
+
+priv fn Sheet.add_ask(mut s: Sheet, q: std.json.Value) {
+    let t = move s.tree
+    let _ = open_own(mut t, "\u{1}ask", s.width < 560.0)
+    write(mut t, or(vampi_client.str_at(q, "title"), "Vampi asks"), 17.0, 600, DARK_INK)
+    open_words(mut t, "\u{1}words")
+    write(mut t, or(vampi_client.str_at(q, "text"), vampi_client.str_at(q, "about")), 14.0, 400, 0xF7F4F0C8)
+    write_exact(mut t, vampi_client.str_at(q, "detail"))
+    let from = ""
+    for x in items_in(q, "from") { if x is .Str { value } { from = if from.len() > 0 { "$from, $value" } else { value.clone() } } }
+    let to = vampi_client.str_at(q, "to")
+    if from.len() > 0 { write(mut t, if to.len() > 0 { "With data from $from, to $to" } else { "With data from $from" }, 13.0, 400, 0xF7F4F0C8) }
+    t.close()
+    open_answers(mut t)
     let words: Vec<Known> = []
-    match vampi_client.at(q, "choices") {
-        .List { items } => {
-            for i in 0..items.len() {
-                let b = t.open(.Trusted)
-                t.name(b, std.bytes.of_str("\u{1}choice$i").view_of())
-                let act = vampi_client.at(items[i], "do").encode()
-                let kept = t.keep(std.bytes.of_str(act).view_of())
-                t.nodes[b.to_u64()].act = kept
-                let sort = t.keep(std.bytes.of_str(vampi_client.str_at(items[i], "kind")).view_of())
-                t.nodes[b.to_u64()].sort_of = sort
-                words.push(Known { act: key_of(std.bytes.of_str(act).view_of()), words: vampi_client.str_at(items[i], "words") })
-                t.close()
-            }
-        }
-        _ => {}
+    let options = items_in(q, "options")
+    for i in 0..options.len() {
+        // As the server has it: the action is the answer to this question.
+        let o = std.json.object()
+        o.push("ask", vampi_client.at(q, "id"))
+        o.push("answer", vampi_client.at(options[i], "id"))
+        let act = o.finish().encode()
+        let _ = trusted_in(mut t, "\u{1}choice$i", act, if i == 0 { "primary" } else { "" })
+        words.push(Known { act: key_of(std.bytes.of_str(act).view_of()), words: vampi_client.str_at(options[i], "name"), proof: vampi_client.str_at(options[i], "proof") })
+    }
+    let choices = items_in(q, "choices")
+    for i in 0..choices.len() {
+        let act = vampi_client.at(choices[i], "do").encode()
+        let _ = trusted_in(mut t, "\u{1}choice$i", act, vampi_client.str_at(choices[i], "kind"))
+        words.push(Known { act: key_of(std.bytes.of_str(act).view_of()), words: vampi_client.str_at(choices[i], "words") })
     }
     t.close()
     t.close()
     s.tree = move t
-    for w in words {
-        let known = false
-        for k in mut s.words { if k.act == w.act { k.words = w.words.clone(); known = true } }
-        if !known { s.words.push(Known { act: w.act, words: w.words.clone() }) }
-    }
+    for w in words { s.learn_words(w.clone()) }
 }

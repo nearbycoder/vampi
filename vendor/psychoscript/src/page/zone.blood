@@ -1,0 +1,218 @@
+namespace ps
+
+// The time zone a VM's `Date` is in: UTC, until `Page.zone_from` gives it another one.
+
+/// From `from` (milliseconds since 1970) on, local time is `minutes` ahead of UTC.
+@derive(Copy)
+pub struct stage.ZoneStep {
+    from: i64
+    minutes: i64
+}
+
+priv const ZONE_DAY: i64 = 86_400_000i64
+priv const ZONE_LAST: i64 = 4_102_444_800_000i64 // the year 2100
+
+/// The steps of a zone from 1970 to 2100, given a function that says for a time (milliseconds since 1970) how many
+/// minutes local time is ahead of UTC: in a browser `-new Date(ms).getTimezoneOffset()`. It is asked a few
+/// thousand times, so keep what comes out.
+pub fn stage.zone_steps(ahead: (i64) -> i64) -> Vec<stage.ZoneStep> {
+    let out: Vec<stage.ZoneStep> = [stage.ZoneStep { from: 0i64, minutes: ahead(0i64) }]
+    let at: i64 = 0i64
+    while at < ZONE_LAST {
+        let next: i64 = at + 21i64 * ZONE_DAY
+        let had: i64 = out[out.len() - 1u64].minutes
+        let new: i64 = ahead(next)
+        if new != had {
+            let lo: i64 = at
+            let hi: i64 = next
+            while hi - lo > 60_000i64 {
+                let mid: i64 = lo + (hi - lo) / 120_000i64 * 60_000i64
+                if mid == lo { mid = lo + 60_000i64 }
+                if ahead(mid) == had { lo = mid } else { hi = mid }
+            }
+            out.push(stage.ZoneStep { from: hi, minutes: new })
+        }
+        at = next
+    }
+    out
+}
+
+/// How far local time is ahead of UTC at time `t`, in milliseconds.
+priv fn page_ahead(vm: Vm, t: f64) -> f64 {
+    let n: u64 = vm.page.zone.len()
+    if n == 0u64 || !std.f64.is_finite(t) { return 0.0 }
+    let at: i64 = t.to_i64()
+    let lo: u64 = 0u64
+    let hi: u64 = n
+    while hi - lo > 1u64 {
+        let mid: u64 = (lo + hi) / 2u64
+        if vm.page.zone[mid].from <= at { lo = mid } else { hi = mid }
+    }
+    (vm.page.zone[lo].minutes * 60_000i64).to_f64()
+}
+
+/// The time value whose UTC fields are the local fields of `t`.
+priv fn page_local(vm: Vm, t: f64) -> f64 { t + page_ahead(vm, t) }
+
+/// The time at which the clocks show `local`. An hour that comes twice is the first one; one that is left out counts
+/// on from before, as in every browser.
+priv fn page_utc(vm: Vm, local: f64) -> f64 {
+    if vm.page.zone.len() == 0u64 || !std.f64.is_finite(local) { return local }
+    let before: f64 = page_ahead(vm, local - 86_400_000.0)
+    if page_ahead(vm, local - before) == before { return local - before }
+    let after: f64 = page_ahead(vm, local + 86_400_000.0)
+    if page_ahead(vm, local - after) == after { return local - after }
+    local - before
+}
+
+/// `Date.parse`: what names no zone is local, but for a date alone in the ISO form.
+priv fn page_parse_date(vm: Vm, s: str) -> f64 {
+    let t: f64 = bi_date_parse_text(s)
+    if std.f64.is_nan(t) { return if vm.page.on { page_date_words(vm, s) } else { t } }
+    if vm.page.zone.len() == 0u64 { return t }
+    let n: u64 = s.len()
+    let i: u64 = bi_date_skip_spaces(s, 0u64)
+    let iso: bool = i + 4u64 <= n && bi_date_is_digit(s.byte(i)) && bi_date_is_digit(s.byte(i + 1u64)) && bi_date_is_digit(s.byte(i + 2u64)) && bi_date_is_digit(s.byte(i + 3u64))
+    // After the date, `10:00`: a zone is a letter or a sign that follows the time.
+    let colon: bool = false
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c == ':' { colon = true }
+        else if colon && (c == '+' || c == '-' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') { return t }
+        i += 1u64
+    }
+    if iso && !colon { return t }
+    page_utc(vm, t)
+}
+
+/// `Wed Dec 23 2026 09:41:00 GMT+0100`, `t` in local time. `ahead` in milliseconds.
+priv fn page_zone_words(ahead: f64) -> str {
+    let m: i64 = (ahead / 60_000.0).to_i64()
+    if m == 0i64 { return " GMT+0000 (Coordinated Universal Time)" }
+    let sign: str = if m < 0i64 { "-" } else { "+" }
+    let a: u64 = (if m < 0i64 { 0i64 - m } else { m }).to_u64()
+    let hour: str = if a / 60u64 < 10u64 { "0${a / 60u64}" } else { "${a / 60u64}" }
+    let rest: str = if a % 60u64 < 10u64 { "0${a % 60u64}" } else { "${a % 60u64}" }
+    " GMT$sign$hour$rest"
+}
+
+/// What a word in a date means: 1 to 12 a month, 20 a weekday, 21 and 22 am and pm, 100 and more a zone (its minutes
+/// plus 2000), 0 nothing.
+priv fn page_date_word(w: str) -> i64 {
+    let zones: Vec<(str, i64)> = [("z", 0i64), ("ut", 0i64), ("utc", 0i64), ("gmt", 0i64), ("est", -300i64), ("edt", -240i64), ("cst", -360i64), ("cdt", -300i64), ("mst", -420i64), ("mdt", -360i64), ("pst", -480i64), ("pdt", -420i64)]
+    for (name, minutes) in zones { if w == name { return 2000i64 + minutes } }
+    if w == "am" { return 21i64 }
+    if w == "pm" { return 22i64 }
+    if w.len() < 3u64 { return 0i64 }
+    let head: str = ""
+    head.push(w[0u64..3u64])
+    let months: Vec<str> = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    for i in 0u64..12u64 { if head == months[i] { return i.to_i64() + 1i64 } }
+    for day in ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] { if head == day { return 20i64 } }
+    0i64
+}
+
+/// Dates as people write them, the way browsers read them: `Dec 25, 1995`, `25 December 1995 10:00 PM`, `12/25/1995`,
+/// `1995/12/25 10:00`. Without a zone they are local.
+priv fn page_date_words(vm: Vm, s: str) -> f64 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    let date: Vec<i64> = []
+    let time: Vec<i64> = []
+    let month: i64 = 0i64
+    let half: i64 = 0i64
+    let zone: Option<i64> = .None
+    let after_colon: bool = false
+    let bad: bool = false
+    while i < n && !bad {
+        let c: u8 = s.byte(i)
+        if c == '(' {
+            while i < n && s.byte(i) != ')' { i += 1u64 }
+            i += 1u64
+            continue
+        }
+        if bi_date_is_digit(c) {
+            let from: u64 = i
+            let v: i64 = 0i64
+            while i < n && bi_date_is_digit(s.byte(i)) && i - from < 9u64 {
+                v = v * 10i64 + (s.byte(i) - '0').to_i64()
+                i += 1u64
+            }
+            if after_colon || (i < n && s.byte(i) == ':' && time.len() == 0u64) { time.push(v) } else { date.push(v) }
+            after_colon = i < n && s.byte(i) == ':'
+            if after_colon { i += 1u64 }
+            // Parts of a second.
+            if time.len() == 3u64 && i < n && s.byte(i) == '.' {
+                let scale: i64 = 100i64
+                let ms: i64 = 0i64
+                i += 1u64
+                while i < n && bi_date_is_digit(s.byte(i)) {
+                    ms += (s.byte(i) - '0').to_i64() * scale
+                    scale = scale / 10i64
+                    i += 1u64
+                }
+                time.push(ms)
+            }
+            continue
+        }
+        if bi_date_is_alpha(c) {
+            let w: str = ""
+            while i < n && bi_date_is_alpha(s.byte(i)) {
+                let b: u8 = s.byte(i)
+                w.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+                i += 1u64
+            }
+            let means: i64 = page_date_word(w)
+            if means >= 100i64 { zone = .Some(means - 2000i64) }
+            else if means == 21i64 || means == 22i64 { half = means }
+            else if means >= 1i64 && means <= 12i64 { month = means }
+            else if means == 0i64 && date.len() > 0u64 && w != "t" { bad = true }
+            continue
+        }
+        if (c == '+' || c == '-') && (time.len() > 0u64 || zone is .Some(_)) {
+            // `+0200`, `+02:00`, `-5`.
+            let sign: i64 = if c == '-' { -1i64 } else { 1i64 }
+            let digits: Vec<i64> = []
+            i += 1u64
+            while i < n && (bi_date_is_digit(s.byte(i)) || s.byte(i) == ':') {
+                if s.byte(i) != ':' { digits.push((s.byte(i) - '0').to_i64()) }
+                i += 1u64
+            }
+            let v: i64 = 0i64
+            for d in digits { v = v * 10i64 + d }
+            zone = .Some(sign * (if digits.len() <= 2u64 { v * 60i64 } else { v / 100i64 * 60i64 + v % 100i64 }))
+            continue
+        }
+        if c >= 128u8 { bad = true }
+        i += 1u64
+    }
+    if bad || date.len() == 0u64 || date.len() > 3u64 || time.len() == 1u64 { return std.f64.NAN }
+    let year: i64 = 2001i64
+    let day: i64 = 1i64
+    if month > 0i64 {
+        if date.len() > 2u64 { return std.f64.NAN }
+        day = date[0]
+        if date.len() == 2u64 { year = date[1] }
+        if day > 31i64 { std.mem.swap(mut day, mut year); if date.len() == 1u64 { day = 1i64 } }
+    } else if date.len() == 3u64 && date[0] > 31i64 {
+        year = date[0]
+        month = date[1]
+        day = date[2]
+    } else {
+        if date.len() < 2u64 { return std.f64.NAN }
+        month = date[0]
+        day = date[1]
+        if date.len() == 3u64 { year = date[2] }
+    }
+    if year < 50i64 { year += 2000i64 } else if year < 100i64 { year += 1900i64 }
+    while time.len() < 4u64 { time.push(0i64) }
+    let hour: i64 = time[0u64]
+    if half != 0i64 {
+        if hour < 1i64 || hour > 12i64 { return std.f64.NAN }
+        hour = hour % 12i64 + (if half == 22i64 { 12i64 } else { 0i64 })
+    }
+    if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 || hour > 24i64 || time[1u64] > 59i64 || time[2u64] > 59i64 { return std.f64.NAN }
+    let at: f64 = bi_date_make_date(bi_date_make_day(year.to_f64(), (month - 1i64).to_f64(), day.to_f64()), bi_date_make_time(hour.to_f64(), time[1u64].to_f64(), time[2u64].to_f64(), time[3u64].to_f64()))
+    if zone is .Some(m) { return bi_date_time_clip(at - (m * 60_000i64).to_f64()) }
+    bi_date_time_clip(page_utc(vm, at))
+}

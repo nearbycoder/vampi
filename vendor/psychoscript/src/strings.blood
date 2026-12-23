@@ -143,6 +143,8 @@ priv struct StrTable {
     /// Freshly allocated private grow-buffer id owned exclusively by an in-progress loop-local
     /// `OP_STR_APPEND_LOCAL (b=1)` builder, or `STR_NO_GROW`. Cleared at loop exit, unwind, and GC.
     sole_grow_id: u32,
+    /// Bytes of text made so far, for pages: what may be made between two collections is limited (`vm_text_fast`).
+    made: u64 = 0u64,
 }
 
 /// The table with all `ATOM_BASE_COUNT` atoms interned as ids `0..52`.
@@ -641,6 +643,7 @@ priv fn str_concat_ascii(mut tbl: StrTable, a: u32, b: u32, la: u64, lb: u64) ->
 
 /// Append the `n` bytes of `id`'s ASCII text to buffer `g`, even when `id` already lives in `g`.
 priv fn str_grow_append_id(mut tbl: StrTable, g: u32, id: u32, n: u64) {
+    tbl.made += n
     let src_buf: u32 = str_grow_buf(tbl, id)
     if src_buf != STR_NO_GROW {
         let src: u64 = str_grow_off(tbl, id)
@@ -701,6 +704,7 @@ priv fn str_arena_ensure(mut tbl: StrTable) -> u32 {
 /// A cleared grow buffer with room for at least `hint` bytes: a recycled one when the free list
 /// has one, else a fresh block.
 priv fn str_grow_take_buf(mut tbl: StrTable, hint: u64) -> u32 {
+    tbl.made += hint
     while !tbl.grow_free.is_empty() {
         let last: u64 = tbl.grow_free.len() - 1u64
         let g: u32 = tbl.grow_free[last]
@@ -1679,6 +1683,7 @@ priv fn str_push_entry(
     lone: bool,
     h: u64,
 ) -> u32 {
+    tbl.made += 96u64 + utf8.len() + utf16.len() * 2u64
     let id: u32 = str_take_slot(mut tbl)
     let at: u64 = id.to_u64()
     tbl.entries[id].utf8 = utf8
@@ -1699,6 +1704,7 @@ priv fn str_push_entry(
 /// entry goes in whole instead of a blank one being pushed, caught up and then overwritten.
 @inline
 priv fn str_push_grow_fast(mut tbl: StrTable, buf_id: u32, off: u32, len: u32) -> u32 {
+    tbl.made += 96u64
     if tbl.free_ids.is_empty() && tbl.grow_refs.len() == tbl.entries.len() {
         tbl.entries.push(StrEntry {
             utf8: "",

@@ -1,0 +1,467 @@
+namespace ps
+
+// How `check.blood` reads a page: every name, tag, property and call of the parsed module is looked up. It takes the
+// file as one scope, as a person who skims it does: a name that is made anywhere in it is known everywhere in it.
+
+priv struct Reader {
+    path: str
+    src: str
+    /// Names made in the file.
+    own: Map<str, bool>
+    /// Keys of the objects in the file: what may be called as a method.
+    keys: Map<str, bool>
+    /// Parts of the kit, and parts of the file, with their properties.
+    parts: Map<str, stage.Part>
+    prims: Map<str, str>
+    /// The words of names.blood: 1 for a name, 2 a hook, 4 a method, 8 an icon.
+    words: Map<str, u32>
+    colors: Map<str, bool>
+    seen: Map<str, bool>
+    out: Vec<stage.Problem>
+}
+
+priv fn read_has(words: str, name: str) -> bool { words.contains(" ${name} ") }
+
+priv fn read_learn(mut r: Reader, words: str, what: u32) {
+    for w in words.split(" ") { if w.len() > 0u64 { r.words.insert(w.clone(), (r.words.lookup(w) ?? 0u32) | what) } }
+}
+
+priv fn read_is(r: Reader, name: str, what: u32) -> bool { match r.words.lookup(name) { .Some(x) => (x & what) != 0u32, .None => false } }
+
+priv fn read_say(mut r: Reader, pos: u32, why: str, near: str) {
+    let (line, column) = ps_line_col(r.src, pos)
+    let once: str = "${line} ${why}"
+    if r.seen.contains(once) { return }
+    r.seen.insert(once, true)
+    r.out.push(stage.Problem { path: r.path.clone(), line: line, column: column, why: why.clone(), near: near.clone() })
+}
+
+/// Everything about a module that needs no other module.
+priv fn page_facts_of(a: AstArena, body_start: u32, body_len: u32) -> stage.Facts {
+    let f: stage.Facts = stage.Facts { title: "" }
+    for at in 0u32..body_len {
+        let id: u32 = a.id_pool[body_start + at]
+        let kind: u8 = a.stmts[id].kind
+        if kind == STMT_IMPORT { read_add(mut f.imports, a.stmts[id].str_val) }
+        if kind == STMT_EXPORT {
+            let sub: u8 = a.stmts[id].sub_kind
+            if sub == 1u8 { read_add(mut f.exports, "default") }
+            if sub == 2u8 || sub == 3u8 { for i in 0u32..a.stmts[id].d { read_add(mut f.exports, a.import_specs[a.stmts[id].c + i].local) } }
+            if sub == 3u8 { read_add(mut f.imports, a.stmts[id].str_val) }
+            if sub == 0u8 || (sub == 1u8 && !a.stmts[id].flag_a) {
+                let inner: u32 = a.stmts[id].a
+                let names: Vec<str> = []
+                read_stmt_names(a, inner, mut names)
+                if sub == 0u8 { for n in names { read_add(mut f.exports, n) } }
+                read_parts(a, inner, mut f.parts)
+                if a.stmts[inner].kind == STMT_VAR { read_meta(a, inner, mut f) }
+            }
+        } else {
+            read_parts(a, id, mut f.parts)
+        }
+    }
+    for i in 0u64..a.props.len() {
+        let p: view ObjPropNode = a.props[i]
+        if p.key_str != "colors" || p.kind != PROP_KIND_INIT || p.val_expr >= a.exprs.len().to_u32() { continue }
+        if a.exprs[p.val_expr].kind != EXPR_OBJECT { continue }
+        for j in 0u32..a.exprs[p.val_expr].d { read_add(mut f.colors, a.props[a.exprs[p.val_expr].c + j].key_str) }
+    }
+    f
+}
+
+priv fn read_add(mut to: Vec<str>, name: str) {
+    if name.len() == 0u64 { return }
+    for x in to { if x == name { return } }
+    to.push(name.clone())
+}
+
+priv fn read_stmt_names(a: AstArena, id: u32, mut out: Vec<str>) {
+    let kind: u8 = a.stmts[id].kind
+    if kind == STMT_FUNC || kind == STMT_CLASS { out.push(a.stmts[id].str_val.clone()) }
+    if kind == STMT_VAR { for i in 0u32..a.stmts[id].b { low_names(a, a.var_decls[a.stmts[id].a + i].pat, mut out) } }
+}
+
+/// `export const page = { title: … }`
+priv fn read_meta(a: AstArena, id: u32, mut f: stage.Facts) {
+    for i in 0u32..a.stmts[id].b {
+        let d: VarDeclNode = a.var_decls[a.stmts[id].a + i]
+        if a.pats[d.pat].kind != PAT_IDENT || a.pats[d.pat].str_val != "page" || d.init == AST_NONE || a.exprs[d.init].kind != EXPR_OBJECT { continue }
+        for j in 0u32..a.exprs[d.init].d {
+            let p: view ObjPropNode = a.props[a.exprs[d.init].c + j]
+            if p.val_expr == AST_NONE || a.exprs[p.val_expr].kind != EXPR_STR { continue }
+            let v: str = a.exprs[p.val_expr].str_val.clone()
+            if p.key_str == "title" { f.title = v } else if p.key_str == "icon" { f.icon = v } else if p.key_str == "about" { f.about = v }
+        }
+    }
+}
+
+/// The components a statement makes: functions with a capital, and what each takes out of its properties.
+priv fn read_parts(a: AstArena, id: u32, mut out: Vec<stage.Part>) {
+    let kind: u8 = a.stmts[id].kind
+    if kind == STMT_VAR {
+        for i in 0u32..a.stmts[id].b {
+            let d: VarDeclNode = a.var_decls[a.stmts[id].a + i]
+            if d.init == AST_NONE || a.pats[d.pat].kind != PAT_IDENT { continue }
+            let k: u8 = a.exprs[d.init].kind
+            if k == EXPR_FUNC || k == EXPR_ARROW { read_part(a, a.pats[d.pat].str_val, a.exprs[d.init].b, a.exprs[d.init].d, mut out) }
+            else if k != EXPR_OBJECT { read_open(a.pats[d.pat].str_val, mut out) }
+        }
+    }
+    if kind == STMT_FUNC { read_part(a, a.stmts[id].str_val, a.stmts[id].a, a.stmts[id].b, mut out) }
+}
+
+priv fn read_capital(name: str) -> bool { name.len() > 0u64 && name.byte(0u64) >= 'A' && name.byte(0u64) <= 'Z' }
+
+priv fn read_open(name: str, mut out: Vec<stage.Part>) {
+    if read_capital(name) { out.push(stage.Part { name: name.clone(), props: [], open: true }) }
+}
+
+priv fn read_part(a: AstArena, name: str, first: u32, count: u32, mut out: Vec<stage.Part>) {
+    if !read_capital(name) { return }
+    let part: stage.Part = stage.Part { name: name.clone(), props: [], open: false }
+    if count > 0u32 {
+        let pat: u32 = a.id_pool[first]
+        if a.pats[pat].kind == PAT_ASSIGN { pat = a.pats[pat].a }
+        if a.pats[pat].kind == PAT_OBJECT {
+            for i in 0u32..a.pats[pat].b {
+                let p: view ObjPropNode = a.props[a.pats[pat].a + i]
+                if p.kind == PROP_KIND_SPREAD || p.computed { part.open = true } else { part.props.push(p.key_str.clone()) }
+            }
+        } else {
+            part.open = true
+        }
+    }
+    out.push(move part)
+}
+
+/// What is wrong in the page at `path`. `others` are the modules around it, by their paths.
+pub fn ps.page_read(path: str, src: str, others: Map<str, stage.Module>) -> Vec<stage.Problem> {
+    let r: Reader = Reader {
+        path: path.clone(), src: src.clone(), own: Map.new<str, bool>(), keys: Map.new<str, bool>(), parts: Map.new<str, stage.Part>(),
+        prims: Map.new<str, str>(), words: Map.new<str, u32>(), colors: Map.new<str, bool>(), seen: Map.new<str, bool>(), out: [],
+    }
+    let parsed: ParseResult = page_parse(src, 1_048_576u64)
+    if !parsed.ok {
+        r.out.push(stage.Problem { path: path.clone(), line: parsed.error.line, column: parsed.error.col, why: parsed.error.message.clone() })
+        return r.out
+    }
+    read_learn(mut r, READ_NAMES, 1u32)
+    read_learn(mut r, READ_HOOKS, 2u32)
+    read_learn(mut r, READ_METHODS, 4u32)
+    read_learn(mut r, READ_ICONS, 8u32)
+    for (name, props) in read_prims() { r.prims.insert(name.clone(), props.clone()) }
+    for (name, props) in read_shapes() { r.prims.insert(name.clone(), props.clone()) }
+    for at in others.keys_view() {
+        if !at.starts_with("kit/") && !at.starts_with("styles/") { continue }
+        let .Some(m) = others.get_view(at) else { continue }
+        let f: view stage.Facts = m.told
+        if at.starts_with("kit/") { for p in f.parts { if read_exports(f, p.name) { r.parts.insert(p.name.clone(), read_copy(p)) } } }
+        if at.starts_with("kit/") || at.starts_with("styles/") { for c in f.colors { r.colors.insert(c.clone(), true) } }
+    }
+    let a: view AstArena = parsed.arena
+    let mine: stage.Facts = page_facts_of(a, parsed.body_start, parsed.body_len)
+    for c in mine.colors { r.colors.insert(c.clone(), true) }
+
+    // What the file makes itself. Patterns that are assigned to make nothing.
+    let aimed: Vec<bool> = []
+    for _i in 0u64..a.pats.len() { aimed.push(false) }
+    for i in 0u64..a.exprs.len() { if a.exprs[i].kind == EXPR_ASSIGN { read_aimed(a, a.exprs[i].a, mut aimed) } }
+    // `(a, b = 1) => …` was read as an assignment before its arrow came.
+    for i in 0u64..a.pats.len() { if a.pats[i].kind == PAT_ASSIGN && a.pats[i].a != AST_NONE { aimed[a.pats[i].a.to_u64()] = false } }
+    for i in 0u64..a.pats.len() { if a.pats[i].kind == PAT_IDENT && !aimed[i] { r.own.insert(a.pats[i].str_val.clone(), true) } }
+    for i in 0u64..a.exprs.len() { if a.exprs[i].kind == EXPR_FUNC && a.exprs[i].str_val.len() > 0u64 { r.own.insert(a.exprs[i].str_val.clone(), true) } }
+    for i in 0u64..a.stmts.len() { if a.stmts[i].kind == STMT_FUNC || a.stmts[i].kind == STMT_CLASS { r.own.insert(a.stmts[i].str_val.clone(), true) } }
+    for i in 0u64..a.props.len() { r.keys.insert(a.props[i].key_str.clone(), true) }
+    for i in 0u64..a.import_specs.len() { r.own.insert(a.import_specs[i].local.clone(), true) }
+    for p in mine.parts { r.parts.insert(p.name.clone(), read_copy(p)) }
+    read_imports(mut r, a, parsed.body_start, parsed.body_len, others)
+
+    // Tags are looked up as tags, so their names are not looked up again as names.
+    let tags: Vec<bool> = []
+    for _i in 0u64..a.exprs.len() { tags.push(false) }
+    for i in 0u64..a.exprs.len() {
+        let e: view ExprNode = a.exprs[i]
+        if e.kind != EXPR_CALL || e.a == AST_NONE || a.exprs[e.a].kind != EXPR_IDENT || a.exprs[e.a].str_val != "$$el" { continue }
+        let tag: u32 = a.id_pool[e.c]
+        tags[tag.to_u64()] = true
+        read_tag(mut r, a, tag, a.id_pool[e.c + 1u32], others)
+    }
+    for i in 0u64..a.pats.len() { if a.pats[i].kind == PAT_IDENT && aimed[i] { read_name(mut r, a.pats[i].str_val, a.pats[i].pos) } }
+    for i in 0u64..a.exprs.len() {
+        let e: view ExprNode = a.exprs[i]
+        let k: u8 = e.kind
+        if k == EXPR_IDENT && !tags[i] {
+            read_name(mut r, e.str_val, e.pos)
+        } else if k == EXPR_CALL || k == EXPR_OPT_CALL {
+            read_call(mut r, a, e.a)
+        } else if (k == EXPR_FUNC || k == EXPR_ARROW) && e.flag_a {
+            read_say(mut r, e.pos, "There is no async code in a page", "")
+        } else {
+            let what: str = match k {
+                EXPR_THIS => "'this'", EXPR_CLASS => "A class", EXPR_TAGGED_TEMPLATE => "A tagged template", EXPR_AWAIT => "'await'",
+                EXPR_YIELD => "'yield'", EXPR_SUPER => "'super'", EXPR_IMPORT_CALL => "'import(…)'", EXPR_IMPORT_META => "'import.meta'",
+                EXPR_UNSUPPORTED => "'new.target'", _ => "",
+            }
+            if what.len() > 0u64 { read_say(mut r, e.pos, "$what is not part of the page language", "") }
+        }
+    }
+    for i in 0u64..a.stmts.len() {
+        if a.stmts[i].kind == STMT_CLASS { read_say(mut r, a.stmts[i].pos, "A class is not part of the page language", "functions and plain objects") }
+    }
+    if mine.icon.len() > 0u64 && !read_is(r, mine.icon, 8u32) { read_say(mut r, 0u32, "There is no icon \"${mine.icon}\"", read_near_word(mine.icon, READ_ICONS)) }
+    r.out.sort_by { x, y => x.line.cmp(y.line) }
+    r.out
+}
+
+priv fn read_copy(p: stage.Part) -> stage.Part { stage.Part { name: p.name.clone(), props: p.props.clone(), open: p.open } }
+
+priv fn read_exports(f: stage.Facts, name: str) -> bool {
+    for x in f.exports { if x == name { return true } }
+    false
+}
+
+priv fn read_aimed(a: AstArena, pat: u32, mut out: Vec<bool>) {
+    if pat == AST_NONE { return }
+    let k: u8 = a.pats[pat].kind
+    if k == PAT_IDENT { out[pat.to_u64()] = true }
+    else if k == PAT_ARRAY { for i in 0u32..a.pats[pat].b { read_aimed(a, a.id_pool[a.pats[pat].a + i], mut out) } }
+    else if k == PAT_OBJECT { for i in 0u32..a.pats[pat].b { read_aimed(a, a.props[a.pats[pat].a + i].val_expr, mut out) } }
+    else if k == PAT_ASSIGN || k == PAT_REST { read_aimed(a, a.pats[pat].a, mut out) }
+}
+
+priv fn read_imports(mut r: Reader, a: AstArena, body_start: u32, body_len: u32, others: Map<str, stage.Module>) {
+    for at in 0u32..body_len {
+        let s: view StmtNode = a.stmts[a.id_pool[body_start + at]]
+        if s.kind != STMT_IMPORT && !(s.kind == STMT_EXPORT && s.sub_kind == 3u8) { continue }
+        let .Some(m) = others.get_view(s.str_val) else {
+            let names: Vec<str> = []
+            for k in others.keys_view() { names.push(k.clone()) }
+            read_say(mut r, s.pos, "There is no module \"${s.str_val}\"", read_quote(read_nearest(s.str_val, names)))
+            continue
+        }
+        let f: view stage.Facts = m.told
+        for i in 0u32..s.d {
+            let spec: view ImportSpecNode = a.import_specs[s.c + i]
+            if spec.imported == "*" { continue }
+            if !read_exports(f, spec.imported) {
+                read_say(mut r, s.pos, if spec.imported == "default" { "\"${s.str_val}\" has no default export" } else { "\"${s.str_val}\" does not export ${spec.imported}" }, if spec.imported == "default" { "" } else { read_nearest(spec.imported, f.exports) })
+                continue
+            }
+            for p in f.parts { if p.name == spec.imported { r.parts.insert(spec.local.clone(), read_copy(p)) } }
+        }
+    }
+}
+
+priv fn read_name(mut r: Reader, written: str, pos: u32) {
+    let name: str = written.clone()
+    if name.starts_with("$$") {
+        name = name[1u64..name.len()].clone()
+        if name == "el" { return }
+    }
+    if r.own.contains(name) || read_is(r, name, 1u32) || read_is(r, name, 2u32) || r.parts.contains(name) || r.prims.contains(name) { return }
+    let near: str = match name {
+        "window" | "document" | "globalThis" | "process" | "navigator" => "what docs/PAGES.md lists; a page has nothing of the browser",
+        "setTimeout" | "setInterval" | "requestAnimationFrame" => "useInterval",
+        "fetch" | "XMLHttpRequest" => "useRecords, or app.ask for what an agent should get",
+        "localStorage" | "sessionStorage" => "useSaved",
+        "useReducer" => "useState",
+        "useCallback" => "a plain function",
+        "useLayoutEffect" => "useEffect",
+        "React" => "the names as they are, without React",
+        "alert" => "app.notify",
+        _ => "",
+    }
+    if near.len() == 0u64 {
+        let all: Vec<str> = []
+        for k in r.own.keys_view() { all.push(k.clone()) }
+        read_words(READ_NAMES, mut all)
+        read_words(READ_HOOKS, mut all)
+        near = read_nearest(name, all)
+    }
+    read_say(mut r, pos, "\"${name}\" is not defined", near)
+}
+
+priv fn read_call(mut r: Reader, a: AstArena, callee: u32) {
+    if callee == AST_NONE { return }
+    let e: view ExprNode = a.exprs[callee]
+    if (e.kind != EXPR_MEMBER && e.kind != EXPR_OPT_MEMBER) || e.flag_a { return }
+    let name: str = e.str_val.clone()
+    if a.exprs[e.a].kind == EXPR_IDENT {
+        let of: str = a.exprs[e.a].str_val.clone()
+        if of == "props" { return }
+        if of == "app" && !r.own.contains("app") {
+            let can: str = " open back ask copy link notify do setStyle "
+            if !read_has(can, name) { read_say(mut r, e.pos, "There is no app.${name}()", read_near_word(name, can)) }
+            return
+        }
+    }
+    if read_is(r, name, 4u32) || r.keys.contains(name) || r.own.contains(name) || read_event(name) { return }
+    read_say(mut r, e.pos, ".${name}() is not available", read_near_word(name, READ_METHODS))
+}
+
+/// `onPress`, `onPick`: what a component was given to call.
+priv fn read_event(name: str) -> bool { name.len() > 2u64 && name.starts_with("on") && name.byte(2u64) >= 'A' && name.byte(2u64) <= 'Z' }
+
+priv fn read_tag(mut r: Reader, a: AstArena, tag: u32, given: u32, others: Map<str, stage.Module>) {
+    let t: view ExprNode = a.exprs[tag]
+    if t.kind == EXPR_STR {
+        let near: str = match t.str_val {
+            "div" | "section" | "main" | "article" | "header" | "footer" | "nav" | "ul" | "ol" | "li" | "form" => "<Col> or <Row>",
+            "span" | "p" | "b" | "strong" | "i" | "em" | "small" | "label" => "<Text>",
+            "h1" | "h2" | "h3" | "h4" => "<Text size=\"xl\"> or <Section title=…>",
+            "button" => "<Button>", "a" => "<Text onPress={() => app.link(…)}>", "input" | "textarea" => "<Input>", "select" => "<Select>",
+            "img" => "<Image>", "svg" | "canvas" => "<Draw>", "hr" => "<Divider>", "path" => "<Path>", "circle" => "<Circle>", "rect" => "<Rect>", "line" => "<Line>",
+            "table" => "<Table>", "pre" | "code" => "<Code>", _ => "",
+        }
+        let name: str = if near.len() > 2u64 { near[1u64..(near.len() - 1u64)].clone() } else { "" }
+        if near.len() > 0u64 && !near.contains(" ") && !r.parts.contains(name) && !r.prims.contains(name) { near = "" }
+        read_say(mut r, t.pos, "<${t.str_val}> is an HTML tag, and a page has none", near)
+        return
+    }
+    if t.kind != EXPR_IDENT { return }
+    let name: str = t.str_val.clone()
+    let mine: bool = r.own.contains(name)
+    let prim: str = if mine { "" } else { match r.prims.lookup(name) { .Some(p) => p.clone(), .None => "" } }
+    if !mine && prim.len() == 0u64 && !r.parts.contains(name) && !read_is(r, name, 1u32) {
+        let near: str = ""
+        for at in others.keys_view() {
+            let .Some(m) = others.get_view(at) else { continue }
+        let f: view stage.Facts = m.told
+            if near.len() == 0u64 && !at.starts_with("styles/") && read_exports(f, name) { near = "import { ${name} } from '$at'" }
+        }
+        if near.len() == 0u64 {
+            let all: Vec<str> = []
+            for k in r.parts.keys_view() { all.push(k.clone()) }
+            for k in r.prims.keys_view() { all.push(k.clone()) }
+            let found: str = read_nearest(name, all)
+            if found.len() > 0u64 { near = "<$found>" }
+        }
+        read_say(mut r, t.pos, "There is no <${name}>", near)
+        return
+    }
+    if a.exprs[given].kind != EXPR_OBJECT { return }
+    for i in 0u32..a.exprs[given].d {
+        let p: view ObjPropNode = a.props[a.exprs[given].c + i]
+        if p.kind == PROP_KIND_SPREAD { continue }
+        let key: str = p.key_str.clone()
+        if prim.len() > 0u64 && !read_has(prim, key) && key != "key" && key != "children" {
+            let all: Vec<str> = []
+            read_words(prim, mut all)
+            read_say(mut r, p.pos, "<${name}> has no property \"${key}\"", read_near_prop(key, all))
+        } else if prim.len() == 0u64 && !read_is(r, name, 1u32) && key != "key" && key != "children" {
+            let near: Option<str> = .None
+            if r.parts.get_view(name) is .Some(part) {
+                let known: bool = part.open
+                for x in part.props { if x == key { known = true } }
+                if !known { near = .Some(read_near_prop(key, part.props)) }
+            }
+            if near is .Some(n) { read_say(mut r, p.pos, "<${name}> has no property \"${key}\"", n) }
+        }
+        if key == "icon" || (name == "Icon" && key == "name" && !mine) { read_leaf(mut r, a, p.val_expr, true) }
+        if prim.len() > 0u64 && read_has(" bg color border fill stroke ", key) { read_leaf(mut r, a, p.val_expr, false) }
+    }
+}
+
+/// The strings a value may turn out to be, `a ? 'x' : 'y'` too: each has to be an icon, or a colour.
+priv fn read_leaf(mut r: Reader, a: AstArena, id: u32, icon: bool) {
+    if id == AST_NONE { return }
+    let e: view ExprNode = a.exprs[id]
+    if e.kind == EXPR_COND {
+        read_leaf(mut r, a, e.b, icon)
+        read_leaf(mut r, a, e.c, icon)
+        return
+    }
+    if e.kind == EXPR_LOGICAL {
+        read_leaf(mut r, a, e.b, icon)
+        if e.op != TOK_AMPAMP { read_leaf(mut r, a, e.a, icon) }
+        return
+    }
+    if e.kind != EXPR_STR || e.str_val.len() == 0u64 { return }
+    let word: str = e.str_val.clone()
+    if icon {
+        if !read_is(r, word, 8u32) { read_say(mut r, e.pos, "There is no icon \"$word\"", read_quote(read_near_word(word, READ_ICONS))) }
+        return
+    }
+    let parts: Vec<str> = word.split("/")
+    let base: str = parts[0].clone()
+    if base == "none" || r.colors.contains(base) || r.colors.len() == 0u64 { return }
+    if base.byte(0u64) == '#' {
+        let fine: bool = base.len() == 4u64 || base.len() == 7u64 || base.len() == 9u64
+        for i in 1u64..base.len() { if lex_hex_digit(base.byte(i)).to_u32() > 15u32 { fine = false } }
+        if !fine { read_say(mut r, e.pos, "\"$word\" is not a colour", "") }
+        return
+    }
+    let all: Vec<str> = []
+    for k in r.colors.keys_view() { all.push(k.clone()) }
+    read_say(mut r, e.pos, "There is no colour \"$word\"", read_quote(read_nearest(base, all)))
+}
+
+priv fn read_quote(s: str) -> str { if s.len() == 0u64 { "" } else { "\"$s\"" } }
+
+priv fn read_words(all: str, mut out: Vec<str>) { for w in all.split(" ") { if w.len() > 0u64 { out.push(w.clone()) } } }
+
+priv fn read_near_word(name: str, all: str) -> str {
+    let l: Vec<str> = []
+    read_words(all, mut l)
+    read_nearest(name, l)
+}
+
+/// The property that does what `key` does elsewhere, or the nearest one.
+priv fn read_near_prop(key: str, all: Vec<str>) -> str {
+    let same: str = match key {
+        "onClick" | "onTap" | "onSelect" => "onPress", "onSubmit" => "onEnter", "onInput" => "onChange", "padding" | "p" => "pad", "background" | "backgroundColor" => "bg",
+        "width" => "w", "height" => "h", "minWidth" => "minW", "maxWidth" => "maxW", "minHeight" => "minH", "maxHeight" => "maxH", "flex" | "flexGrow" => "grow",
+        "fontSize" => "size", "fontWeight" | "bold" => "weight", "borderRadius" | "rounded" => "radius", "boxShadow" | "elevation" => "shadow", "borderWidth" | "strokeWidth" => "strokeW",
+        "alignItems" => "align", "justifyContent" => "justify", "columns" => "cols", "title" | "alt" | "aria-label" => "label", "tooltip" => "tip", "textAlign" => "align",
+        "lineHeight" => "leading", "letterSpacing" => "track", "disabled" => "off", "variant" => "kind", "autoFocus" => "focus", "left" => "x", "top" => "y", "viewBox" => "view", _ => "",
+    }
+    if same.len() > 0u64 { for x in all { if x == same { return same } } }
+    read_nearest(key, all)
+}
+
+/// The word in `all` that differs least from `name`, or `""` when none is close.
+priv fn read_nearest(name: str, all: Vec<str>) -> str {
+    let best: u64 = name.len() / 3u64 + 1u64
+    if name.len() < 3u64 { best = 1u64 }
+    let out: str = ""
+    let low: str = read_low(name)
+    for x in all {
+        if x == name || x.len() == 0u64 || (x.len() < 3u64 && name.len() > 3u64) { continue }
+        let small: str = read_low(x)
+        let far: u64 = read_far(low, small)
+        // A word that begins with what was written, or holds it, is close as well.
+        if far > 1u64 && name.len() > 3u64 && x.len() > 3u64 && (small.contains(low) || low.contains(small)) { far = 2u64 }
+        if far < best || (far == best && out.len() == 0u64) || (far == best && x < out) {
+            best = far
+            out = x.clone()
+        }
+    }
+    out
+}
+
+priv fn read_low(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..s.len() { out.push(if s.byte(i) >= 'A' && s.byte(i) <= 'Z' { s.byte(i) + 32u8 } else { s.byte(i) }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// How many letters have to be put in, taken out, changed or swapped with the next to get from one to the other.
+priv fn read_far(a: str, b: str) -> u64 {
+    if a.len() > 40u64 || b.len() > 40u64 { return 99u64 }
+    let two: Vec<u64> = []
+    let one: Vec<u64> = []
+    for j in 0u64..=b.len() { one.push(j) }
+    for i in 1u64..=a.len() {
+        let now: Vec<u64> = [i]
+        for j in 1u64..=b.len() {
+            let d: u64 = one[j - 1u64] + (if a.byte(i - 1u64) == b.byte(j - 1u64) { 0u64 } else { 1u64 })
+            if one[j] + 1u64 < d { d = one[j] + 1u64 }
+            if now[j - 1u64] + 1u64 < d { d = now[j - 1u64] + 1u64 }
+            if i > 1u64 && j > 1u64 && a.byte(i - 1u64) == b.byte(j - 2u64) && a.byte(i - 2u64) == b.byte(j - 1u64) && two[j - 2u64] + 1u64 < d { d = two[j - 2u64] + 1u64 }
+            now.push(d)
+        }
+        two = one
+        one = now
+    }
+    one[b.len()]
+}
