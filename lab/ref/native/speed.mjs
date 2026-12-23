@@ -15,7 +15,7 @@ const memory = pid => { const t = fs.readFileSync(`/proc/${pid}/smaps_rollup`, '
 const paired = async (s, d, o) => { const a = await d.app({ args: [`${s.url}/#pair=${s.code}`], ...o }); await a.place(); await a.press('Connect'); await a.says('What do you want to make'); return a }
 const COUNTER = 'export const page = { title: "Hundred", icon: "list", about: "A hundred rows" }\nexport default function P() { const [n, setN] = useState(0); return <Col><Button onPress={() => setN(n + 1)}>{"Pressed " + n}</Button><Grid cols={8}>{Array.from({ length: 48 }, (_, i) => <Card key={i}><Text>{"Card " + i + " of " + n}</Text></Card>)}</Grid></Col> }'
 
-const NOTES = `export const page = { title: 'Notes', icon: 'list', about: 'All of them' }\nexport default function P() { const l = useRecords('notes', { sort: '-at' }); return <Page title="Notes" fill><Text>{l.length + ' notes'}</Text><List w="fill" grow items={l.length} itemH={64} item={i => <Row h={64} w="fill" gap={12} border="line" borders="b"><Icon name="file" size={16} color="muted" /><Col grow gap={2}><Text weight={600} lines={1}>{l[i] ? l[i].text : ''}</Text><Text size="sm" color="muted" lines={1}>{l[i] ? l[i].tag : ''}</Text></Col></Row>} /></Page> }`
+const NOTES = `export const page = { title: 'Notes', icon: 'list', about: 'All of them' }\nexport default function P() { const l = useRecords('notes', { sort: '-at' }); return <Col w="fill" h="fill" pad={20} gap={12}><Text>{l.length + ' notes'}</Text><List w="fill" grow items={l.length} itemH={64} item={i => <Row h={64} w="fill" gap={12} border="line" borders="b"><Icon name="file" size={16} color="muted" /><Col grow gap={2}><Text weight={600} lines={1}>{l[i] ? l[i].text : ''}</Text><Text size="sm" color="muted" lines={1}>{l[i] ? l[i].tag : ''}</Text></Col></Row>} /></Col> }`
 // A page made by an agent that was asked from another device.
 let n = 0
 const make = async (s, a, id, source) => { const { token } = JSON.parse(fs.readFileSync(`${a.keep}/keep/homes`, 'utf8')).homes[0], chat = `labchat${++n}`; await fetch(s.url + '/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent: 'claude' } }, { ask: `RUN:call write ${JSON.stringify({ path: `pages/${id}`, source })}ENDRUN`, chat }] }] }) }) }
@@ -37,7 +37,7 @@ const PARTS = {
     t = await a.times(); say('open a page, warm', says(t.pages.map(p => p.ms)), t.pages.map(p => `${p.page.split('/').at(-1)} ${p.ms.toFixed(0)}`).join(' '))
     // A page of a hundred nodes, all of which change.
     await make(s, a, 'hundred', COUNTER)
-    await a.press('Hundred'); await a.says('Pressed 0'); await sleep(500); const b = (await a.find(/^Pressed/)).at; await a.move(b[0] + 20, b[1] + 10); await sleep(1000); await a.times()
+    await sleep(1500); await a.go('/hundred'); await a.says('Pressed 0'); await sleep(500); const b = (await a.find(/^Pressed/)).at; await a.move(b[0] + 20, b[1] + 10); await sleep(1000); await a.times()
     for (let i = 0; i < 30; i++) { await d.hand('down'); await sleep(30); await d.hand('up'); await sleep(60) }
     t = await a.times(); const nodes = (await a.told()).nodes; say(`a page of ${nodes} nodes in all, 100 of them change: script, layout and painting`, says(t.paint.filter(p => p > .3))); say('  and handing it to the screen', says(t.draw)); say('  from the press to the picture', says(t.touch))
     say('memory after all that', memory(a.child.pid))
