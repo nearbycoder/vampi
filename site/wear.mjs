@@ -2,6 +2,8 @@
 // CSS, so a style that is new in styles/ is on the site at the next build. The most different ones also have a composition of
 // their own in site/page/designs/ID.css. Its first line may say how the headline is set: /* {"case":"upper","face":"condensed","weight":300,"track":0.04} */
 import fs from 'node:fs'
+import { drawn } from './art.mjs'
+const TAGS = JSON.parse(fs.readFileSync('styles/tags.json', 'utf8')).styles
 const FACES = 'assets/fonts/web', TTF = 'assets/fonts/native'
 export const HEADLINE = ['Software you', 'change by asking']
 
@@ -55,18 +57,19 @@ export function wear(id, style, night) {
   const is = groups({ style, ground, accent, radius, face: fonts.title, body })
   return {
     id, faces, vars, set, composed: !!own,
-    css: `${faces.map(at).join('')}\n[data-design=${id}]{${Object.entries(vars).map(([k, v]) => `--${k}:${v}`).join(';')}}\n${small(own.replace(/^\/\* \{.*?\} \*\/\n?/, ''))}`,
+    css: `${faces.map(at).join('')}\n[data-design=${id}]{${Object.entries(vars).map(([k, v]) => `--${k}:${v}`).join(';')}}\n${small(drawn(own.replace(/^\/\* \{.*?\} \*\/\n?/, '')))}`,
     free: !!set.free, look: { ground: vars.ground, text: vars.text, accent: vars.accent, line: vars.line, corner: radius.control, stroke: +(style.line ?? night.line ?? 1), face: fonts.title, weight: nearest(fonts.title, weights.title) },
-    groups: is, arrives: style.arrive ?? set.arrive ?? WAYS[id] ?? (is.includes('machine') ? 'lines' : is.includes('sharp') ? 'grid' : is.includes('print') ? 'plates' : is.includes('round') ? 'light' : style.dark ? 'doors' : 'windows'),
+    groups: is, tags: style.tags ?? TAGS[id] ?? is.filter(g => GROUPS[g]), arrives: style.arrive ?? set.arrive ?? WAYS[id] ?? (is.includes('machine') ? 'lines' : is.includes('sharp') ? 'grid' : is.includes('print') ? 'plates' : is.includes('round') ? 'light' : style.dark ? 'doors' : 'windows'),
   }
 }
 // How a design comes onto the page: site/page/arrive/. One without a line here gets the way that goes with what it is.
-const WAYS = { vampi: 'fangs', lacquer: 'doors', broadsheet: 'columns', terminal: 'lines', blueprint: 'draft', outline: 'draft', tiles: 'turn', columns: 'turn', deck: 'turn', metro: 'route', timeline: 'route', deco: 'fan', bauhaus: 'shapes', riso: 'plates', seventies: 'plates', pixel: 'squares', book: 'leaf', reading: 'leaf', index: 'leaf', glassy: 'light', desk: 'windows', canvas: 'windows', tabs: 'windows', swiss: 'grid', brutal: 'grid', grid: 'grid', chartroom: 'contour', garden: 'contour', ring: 'dial', ink: 'blot', clay: 'blot' }
+const WAYS = { vampi: 'fangs', lacquer: 'doors', broadsheet: 'columns', terminal: 'lines', blueprint: 'draft', outline: 'draft', tiles: 'turn', columns: 'turn', deck: 'turn', metro: 'route', timeline: 'route', deco: 'fan', bauhaus: 'shapes', riso: 'plates', seventies: 'plates', pixel: 'squares', book: 'leaf', reading: 'leaf', index: 'leaf', glassy: 'light', desk: 'windows', canvas: 'windows', tabs: 'windows', swiss: 'grid', brutal: 'grid', grid: 'grid', chartroom: 'contour', garden: 'contour', ring: 'dial', ink: 'blot', clay: 'blot', aurora: 'light', deepsea: 'contour', basalt: 'contour', topo: 'contour', banknote: 'contour', vector: 'draft', patent: 'draft', graphpaper: 'draft', onebit: 'squares', teletext: 'squares', mosaic: 'turn', azulejo: 'turn', quilt: 'turn', picnic: 'turn', cutout: 'creases', terrazzo: 'blot', thermal: 'blot', flamingo: 'blot', celadon: 'blot', vinyl: 'dial', chronograph: 'dial', penwheel: 'dial', roadsign: 'route', circuit: 'route', regatta: 'plates', travelposter: 'plates', jazz: 'plates', agit: 'plates', marquee: 'tubes', nightcity: 'tubes', staratlas: 'light', safelight: 'light', haze: 'light', spaceage: 'light', airmail: 'leaf', fieldkit: 'leaf', fifties: 'fan', billiards: 'shapes', bevel: 'windows', synth: 'lines', score: 'lines', tartan: 'grid' }
 export const small = css => css.replace(/\/\*[^]*?\*\//g, '').replace(/\s*\n\s*/g, ' ').replace(/ ?([{};,>]) ?/g, '$1').replace(/;}/g, '}').trim()
 
-// Ways to find one among many, from what a style is and not from a list, so new ones are in them by themselves.
+// What a style is, from its tokens: it says how one without a manner of its own arrives.
 const tone = ([r, g, b]) => { const hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo; return { strong: d / 255, hue: !d ? 0 : (hi === r ? (g - b) / d + (g < b ? 6 : 0) : hi === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 } }
-export const GROUPS = { light: 'Light', dark: 'Dark', colour: 'Colourful', quiet: 'Quiet', print: 'Print', machine: 'Machine', round: 'Round', sharp: 'Sharp' }
+// The words among those of styles/tags.json that stand as buttons above all designs. The rest can be typed.
+export const GROUPS = { light: 'Light', dark: 'Dark', colourful: 'Colourful', calm: 'Calm', bold: 'Bold', print: 'Print', vintage: 'Vintage', craft: 'Craft', geometric: 'Geometric', computer: 'Computer', travel: 'Travel', nature: 'Nature', elegant: 'Elegant', playful: 'Playful' }
 function groups({ style, ground, accent, radius, face, body }) {
   const g = tone(ground), a = tone(accent), is = [style.dark ? 'dark' : 'light']
   if (g.strong > .16 || (style.chart ?? []).length > 4 && a.strong > .6) is.push('colour'); else if (a.strong < .55) is.push('quiet')

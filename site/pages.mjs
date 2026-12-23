@@ -77,7 +77,7 @@ const trail = (...l) => ({ '@type': 'BreadcrumbList', itemListElement: l.map(([n
 const card = (a, base, now) => { const src = `${base}shots/apps/${a.id}.webp`, tall = `${base}shots/apps/${a.id}-phone.webp`; return `<li class="card" data-app="${a.id}"><a href="${base}apps/${a.id}/"><span class="pic" style="--c:${a.ground}">${now ? `<img data-src="${src}" data-tall="${tall}" width="720" height="480" alt="">` : `<picture><source media="(max-width:700px)" srcset="${tall}" width="390" height="520"><img loading="lazy" src="${src}" width="720" height="480" alt=""></picture>`}</span><b>${esc(a.title)}</b><small>${esc(a.about)}</small></a><button data-copy="page/${a.id}" aria-label="Copy the page ${esc(a.title)}">Copy</button></li>` }
 const swatch = (d, base, on) => {
   const l = d.look, v = [`--g:${l.ground}`, `--t:${l.text}`, `--a:${l.accent}`, `--l:${l.line}`, l.corner && `--r:${l.corner}px`, l.stroke !== 1 && `--s:${l.stroke}px`].filter(Boolean).join(';')
-  return `<a href="${d === first ? base || './' : `${base}designs/${d.id}/`}" data-design-is="${d.id}" data-about="${esc(d.about)}" data-in="${[...d.groups, hueOf(l.ground), hueOf(l.accent), l.face].filter(Boolean).join(' ')}" data-face="${l.face} ${l.weight}" data-arrives="${d.arrives}"${d.free ? ' data-free="1"' : ''} style="${v}"${on ? ' aria-current="true"' : ''}>${esc(d.title)}</a>`
+  return `<a href="${d === first ? base || './' : `${base}designs/${d.id}/`}" data-design-is="${d.id}" data-about="${esc(d.about)}" data-in="${[...new Set([...d.tags, ...d.groups]), hueOf(l.ground), hueOf(l.accent), l.face].filter(Boolean).join(' ')}" data-face="${l.face} ${l.weight}" data-arrives="${d.arrives}"${d.free ? ' data-free="1"' : ''} style="${v}"${on ? ' aria-current="true"' : ''}>${esc(d.title)}</a>`
 }
 const topicLinks = (base, now, all = true) => `<nav class="topics" aria-label="Topics">${all ? `<a href="${base}apps/"${now === '' ? ' aria-current="true"' : ''}>All</a>` : ''}${topics.map(t => `<a href="${base}topics/${t.id}/" data-topic="${t.id}"${now === t.id ? ' aria-current="true"' : ''}>${t.title}</a>`).join('')}</nav>`
 const search = id => `<label>${svg('search')}<input id="${id}" type="search" placeholder="Find an app" aria-label="Find an app" autocomplete="off" spellcheck="false"></label>`
@@ -103,7 +103,7 @@ ${top('', '', `<div class="depth" hidden><span aria-hidden="true">Less</span><in
     <h2 class="label" id="see">See it as</h2>
     <nav class="strip" aria-labelledby="see">${designs.map((d, i) => swatch(d, '', !i)).join('')}</nav>
     <p class="seek"><button data-do="find" aria-expanded="false" aria-controls="ways">All designs</button><button class="lined" data-part="style" data-do="copy-style">Copy style</button></p>
-    <div class="ways" id="ways" hidden><div role="group" aria-label="Kinds of design"><button data-way="" aria-pressed="true">All ${designs.length}</button>${Object.entries(GROUPS).filter(([g]) => designs.some(d => d.groups.includes(g))).map(([g, t]) => `<button data-way="${g}" aria-pressed="false">${t}</button>`).join('')}</div><input type="search" placeholder="red, print, calm…" aria-label="Find a design" autocomplete="off" spellcheck="false"><button data-do="surprise">Surprise me</button></div>
+    <div class="ways" id="ways" hidden><div role="group" aria-label="Kinds of design"><button data-way="" aria-pressed="true">All ${designs.length}</button>${Object.entries(GROUPS).filter(([g]) => designs.some(d => d.tags.includes(g))).map(([g, t]) => `<button data-way="${g}" aria-pressed="false">${t}</button>`).join('')}</div><input type="search" placeholder="red, print, calm…" aria-label="Find a design" autocomplete="off" spellcheck="false"><button data-do="surprise">Surprise me</button></div>
   </div>
   <div class="asks" data-part="ask">
     <h2 class="label" id="ask">Ask it to</h2>
@@ -237,7 +237,7 @@ ${foot('../')}
 
 // ---- designs
 
-const nearTo = d => worn.filter(o => o !== d).map(o => [o.groups.filter(g => d.groups.includes(g)).length + (o.look.face === d.look.face ? 1 : 0) + (hueOf(o.look.ground) === hueOf(d.look.ground) ? .5 : 0), o]).sort((a, b) => b[0] - a[0] || (a[1].id < b[1].id ? -1 : 1)).slice(0, 4).map(x => x[1])
+const nearTo = d => worn.filter(o => o !== d).map(o => [o.tags.filter(g => d.tags.includes(g)).length + (o.look.face === d.look.face ? 1 : 0) + (hueOf(o.look.ground) === hueOf(d.look.ground) ? .5 : 0), o]).sort((a, b) => b[0] - a[0] || (a[1].id < b[1].id ? -1 : 1)).slice(0, 4).map(x => x[1])
 const plate = (d, base) => `<li class="card plate" data-design-card="${d.id}"><a href="${base}designs/${d.id}/"><span class="pic" style="--c:${d.look.ground}"><img loading="lazy" src="${base}shots/styles/${d.id}-home.webp" width="1280" height="800" alt=""></span><b>${esc(d.title)}</b><small>${esc(d.about)}</small></a><button data-copy="style/${d.id}" aria-label="Copy the style ${esc(d.title)}">Copy</button></li>`
 for (const d of worn) {
   const base = '../../', s = d.module.meta.style, tokens = Object.entries({ Ground: d.look.ground, Surface: d.vars.surface, Text: d.look.text, Accent: d.look.accent, Line: d.look.line }), parts = d.parts.map(p => PART[p]).filter(Boolean), title = FACE[s.fonts?.title ?? night.fonts.title], body = FACE[s.fonts?.body ?? night.fonts.body]

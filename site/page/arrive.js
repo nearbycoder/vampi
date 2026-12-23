@@ -34,8 +34,9 @@ export function arrive(put, way, from, free) {
   const on = (part, frames, opts) => root.animate(frames, { fill: 'both', easing: 'linear', ...opts, pseudoElement: `::view-transition-${part}` })
   t.ready.then(() => {
     const look = Object.fromEntries(['ground', 'text', 'accent', 'line', 'surface', 'raised', 'muted', 'tint', 'ink1', 'ink2', 'ink3'].map(k => [k, token(k)])), ms = way.ms ?? 640
+    // All cells go round the same way; where two of them lie over each other they would cancel otherwise.
     const parts = KEEPS.map(n => ({ n, a: was[n], b: at(n)?.getBoundingClientRect() })).filter(p => p.b && (seen(p.a) || seen(p.b)))
-    const how = way.go({ w, h, x, y, look, before: { ground }, parts, fresh: fresh.map((e, i) => ({ n: `f${i}`, r: e.getBoundingClientRect() })), veil, on, ms }), cells = how.cells, over = how.over ?? cells, steps = Math.ceil(ms / 40), times = Array.from({ length: steps + 1 }, (_, i) => i / steps), all = { duration: ms }
+    const how = way.go({ w, h, x, y, look, before: { ground }, parts, fresh: fresh.map((e, i) => ({ n: `f${i}`, r: e.getBoundingClientRect() })), veil, on, ms }), turned = l => l.map(c => c.to.reduce((n, q, i) => { const r = c.to[(i + 1) % c.to.length]; return n + q[0] * r[1] - r[0] * q[1] }, 0) < 0 ? { ...c, from: [...c.from].reverse(), to: [...c.to].reverse() } : c), cells = turned(how.cells), over = how.over ? turned(how.over) : cells, steps = Math.ceil(ms / (way.step ?? 40)), times = Array.from({ length: steps + 1 }, (_, i) => i / steps), all = { duration: ms }
     on('new(root)', times.map(t => ({ clipPath: shape(cells, t), offset: t })), all)
     const moves = new Map(document.getAnimations().filter(a => a.effect.pseudoElement?.startsWith('::view-transition-group(')).map(a => [a.effect.pseudoElement.slice(24, -1), a]))
     for (const { n, a, b } of parts) {

@@ -1,5 +1,5 @@
 // What somebody chose after looking: which designs stand first, which apps are shown before the others, and what the show goes through.
-export const NEXT = ['broadsheet', 'terminal', 'blueprint', 'bauhaus', 'glassy', 'pixel']
+export const NEXT = ['broadsheet', 'nightgarden', 'comic', 'blueprint', 'bauhaus', 'terminal']
 export const FEATURED = [
   'garden-birds', 'net-worth-strata', 'sixteen-steps', 'retro-boat', 'orrery-today', 'florist-stems', 'birthday-candles', 'wrist-chrono', 'cocktail-spec',
   'kilim-flood', 'election-night', 'flower-plate', 'manuscript-skyline', 'seed-packets', 'marbling-bath', 'flap-board', 'contour-hike', 'feeling-wheel',

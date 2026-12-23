@@ -1,6 +1,6 @@
 // A hand goes round once.
 import { add, play, smooth } from '../arrive.js'
-export default { ms: 760, veil: true, go({ w, h, look, veil, ms }) {
+export default { ms: 760, step: 20, veil: true, go({ w, h, look, veil, ms }) {
   const r = Math.hypot(w, h) / 2 + 60, n = 24, cx = w / 2, cy = h / 2, at = a => [cx + r * 1.03 * Math.sin(a), cy - r * 1.03 * Math.cos(a)], o = [cx, cy]
   const e = add(veil, `left:${cx - 1.5}px;top:${cy - r}px;width:3px;height:${r}px;background:${look.accent};transform-origin:50% 100%`); play(e, Array.from({ length: 13 }, (_, k) => ({ transform: `rotate(${smooth(k / 12) * 360}deg)`, opacity: k === 12 ? 0 : 1 })), { duration: ms })
   // Each blade is swept in its part of the turn.
