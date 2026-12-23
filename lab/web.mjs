@@ -46,7 +46,9 @@ const PARTS = {
       await h.go('/styles'); await h.until(async () => (await h.told()).path === 'screens/styles', 'the styles')
       const card = await h.until(async () => { const l = await h.names(), n = l.find(n => n.role === 'button' && n.name.startsWith(title + ':')); if (n && n.at[1] > 60 && n.at[1] + 40 < 780) return n; await page.mouse.move(700, 500); await page.mouse.wheel(0, n && n.at[1] <= 60 ? -200 : 200); await sleep(60) }, `the style ${title}`)
       await page.mouse.click(card.at[0] + card.at[2] / 2, Math.min(card.at[1] + card.at[3] / 2, 780))
-      await h.press('Keep it'); await h.until(async () => (await h.told()).style === `styles/${id}`, `${title} in force`); await sleep(300)
+      // It is on at once, to try, and moves things about; then it is kept.
+      await h.until(async () => (await h.told()).style === `styles/${id}`, `${title} to be tried`); await sleep(500)
+      await h.press('Keep it'); await h.until(async () => !(await h.names()).some(n => n.name === 'Keep it'), `${title} to be kept`); await sleep(300); same((await h.told()).style, `styles/${id}`, title)
       worn.push(await ground()); await shot(h, `style-${id}`); did(`style ${title}`)
     }
     yes(new Set(worn).size > 1, 'every style has the same ground')
