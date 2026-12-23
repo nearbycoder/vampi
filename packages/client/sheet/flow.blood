@@ -269,14 +269,14 @@ priv fn share(mut items: Vec<Item>, from: u64, to: u64, room: f32) {
             if items[q].set { continue }
             let by = if parts <= 0.0 { 0.0 } else if growing { std.num.max<f32>(left, 0.0) * items[q].grow / parts } else { std.num.min<f32>(left, 0.0) * items[q].shrink * items[q].base / parts }
             let want = items[q].base + by
-            items[q].size = std.num.max<f32>(std.num.min<f32>(want, items[q].most), items[q].least)
-            off += items[q].size - want
+            items[q].size = std.num.max<f32>(std.num.min<f32>(grid(want), items[q].most), items[q].least)
+            off += items[q].size - grid(want)
         }
         let done = true
         for q in from..to {
             if items[q].set { continue }
             let want = items[q].base + (if parts <= 0.0 { 0.0 } else if growing { std.num.max<f32>(left, 0.0) * items[q].grow / parts } else { std.num.min<f32>(left, 0.0) * items[q].shrink * items[q].base / parts })
-            let over = items[q].size - want
+            let over = items[q].size - grid(want)
             if off == 0.0 || (off > 0.0 && over > 0.0) || (off < 0.0 && over < 0.0) { items[q].set = true } else { done = false }
         }
         if done { break }
@@ -379,7 +379,7 @@ priv fn Flow.columns(mut f: Flow, t: Tree, i: u64, n: Node, inner: f32) {
     }
     let count: u64 = if n.cols > 0 { n.cols.to_u64() } else { 2 }
     if n.min_col > 0.0 { count = std.num.max<u64>(((inner + n.gap + 0.01) / (std.num.min<f32>(n.min_col, std.num.max<f32>(inner, 1.0)) + n.gap)).to_u64(), 1) }
-    let each = std.num.max<f32>((inner - n.gap * (count - 1).to_f32()) / count.to_f32(), 0.0)
+    let each = std.num.max<f32>(grid((inner - n.gap * (count - 1).to_f32()) / count.to_f32()), 0.0)
     for _ in 0..count { f.lines.push(each) }
 }
 
@@ -419,7 +419,7 @@ priv fn Flow.want_heights(mut f: Flow, t: Tree, mut y: Type) {
 }
 
 /// The height of a line in a field, and the room around it when a page asked for none: a browser's.
-pub fn Node.field_line(n: Node, t: Tree) -> f32 { let o = t.typo().within(n); o.size * o.leading }
+pub fn Node.field_line(n: Node, t: Tree) -> f32 { let o = t.typo().within(n); grid(o.size * o.leading) }
 pub fn Node.field_pad(n: Node) -> [f32; 4] { if n.padded { n.pad } else if n.lines > 0 { [2.0, 2.0, 2.0, 2.0] } else { [1.0, 2.0, 1.0, 2.0] } }
 
 priv fn Flow.content_h(mut f: Flow, t: Tree, mut y: Type, i: u64, n: Node) -> f32 {
@@ -548,16 +548,21 @@ priv fn Flow.stand_page(mut f: Flow, t: Tree) {
 }
 
 priv fn aside(a: Place, usual: f32, room: f32, size: f32) -> f32 {
-    match a { .Center => (room - size) / 2.0, .End => room - size, .Start | .Stretch | .Baseline => 0.0, _ => (room - size) * usual }
+    match a { .Center => grid((room - size) / 2.0), .End => room - size, .Start | .Stretch | .Baseline => 0.0, _ => grid((room - size) * usual) }
 }
+
+/// Browsers count in 64ths of a point and leave out what is less. Whoever rounds to pixels in the end
+/// must have counted the same way, or some lines are one off.
+fn grid(v: f32) -> f32 { std.f32.floor(v * 64.0) / 64.0 }
+fn grid_up(v: f32) -> f32 { std.f32.ceil(v * 64.0) / 64.0 }
 
 /// Where the first of `count` things stands when `left` is not used, and how much more goes between them.
 priv fn spread(a: Place, left: f32, count: u64) -> (f32, f32) {
     match a {
-        .Center => (left / 2.0, 0.0)
+        .Center => (grid(left / 2.0), 0.0)
         .End => (left, 0.0)
-        .Between => if count > 1 && left > 0.0 { (0.0, left / (count - 1).to_f32()) } else { (0.0, 0.0) }
-        .Around => if count > 0 && left > 0.0 { (left / count.to_f32() / 2.0, left / count.to_f32()) } else { (left / 2.0, 0.0) }
+        .Between => if count > 1 && left > 0.0 { (0.0, grid(left / (count - 1).to_f32())) } else { (0.0, 0.0) }
+        .Around => if count > 0 && left > 0.0 { (grid(left / count.to_f32() / 2.0), grid(left / count.to_f32())) } else { (left / 2.0, 0.0) }
         _ => (0.0, 0.0)
     }
 }
@@ -687,7 +692,7 @@ priv fn Flow.stand_row(mut f: Flow, t: Tree, i: u64, n: Node, left: f32, top: f3
                 let tall = tall_in(k, f.at[j].want_h, high, n.align is .Stretch)
                 f.at[j].h = tall
                 f.at[j].x = x
-                f.at[j].y = y + (if n.align is .Baseline { base - f.at[j].base } else if n.align is .Between | .Around { 0.0 } else { aside(n.align, 0.5, high, tall) })
+                f.at[j].y = y + (if n.align is .Baseline { base - f.at[j].base } else if n.align is .Between | .Around { 0.0 } else { aside(n.align, if n.kind is .Row { 0.5 } else { 0.0 }, high, tall) })
                 x += f.at[j].w + n.gap + more
             }
             j = k.end.to_u64()
