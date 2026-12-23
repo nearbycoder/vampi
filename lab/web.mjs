@@ -22,7 +22,7 @@ const PARTS = {
     // A trusted button counts a press only when what it does has stood there for a moment.
     await sleep(500); await h.press(/^Connect to/); await h.until(async () => { const l = await h.names(), i = l.findIndex(n => n.name === 'Works once, for ten minutes.'); return i < 0 }, 'words about the wrong code'); await shot(h, 'pairing')
     did('a wrong code is refused')
-    const code = await h.field('Pairing code'); await code.click({ clickCount: 3 }); await page.keyboard.type(s.code); await sleep(500)
+    const code = await h.field('Pairing code'); await code.click({ clickCount: 3 }); await page.keyboard.type(s.typed); await sleep(500)
     await h.press(/^Connect to/); await h.says('What do you want to make'); did('paired by hand, and home is there')
     yes(!(await page.evaluate(() => location.href)).includes(s.code), 'the code stayed in the address')
     await h.press('Library'); await h.says('Afterimage'); did('the library shows its pictures')
@@ -65,7 +65,7 @@ const PARTS = {
     await sleep(500); await h.press('Board'); await h.says('Order the banners'); did('an agent writes a record, and the page has it')
     // A page changed while it is on the screen.
     const chat = await page.evaluate(() => 0)
-    await s.ask('RUN:call write {"path":"pages/board","source":"export const page = { title: \'Board\' }\\nexport default function P() { const [n, setN] = useState(0); return <Col><Text>Made by the agent</Text><Button onPress={() => setN(n + 1)}>{\'Pressed \' + n}</Button></Col> }"}ENDRUN', h)
+    await s.ask('RUN:call write {"path":"pages/board","source":"export const page = { title: \'Board\', icon: \'board\', about: \'Cards\' }\\nexport default function P() { const [n, setN] = useState(0); return <Col><Text>Made by the agent</Text><Button onPress={() => setN(n + 1)}>{\'Pressed \' + n}</Button></Col> }"}ENDRUN', h)
     await h.says('Made by the agent'); await h.press('Pressed 0'); await h.press('Pressed 1'); await h.says('Pressed 2'); did('a page changes while it is open')
     await s.ask('RUN:call edit {"path":"pages/board","edits":[{"old":"Made by the agent","new":"Made again by the agent"}]}ENDRUN', h)
     await h.says('Made again by the agent'); await h.says('Pressed 2'); did('and keeps what it held')
