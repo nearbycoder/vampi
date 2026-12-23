@@ -26,11 +26,12 @@ const named = (code, path) => {
 export const moduleJs = (src, path) => transformSync(named(src, path), { loader: 'jsx', jsx: 'transform', jsxFactory: '$el', jsxFragment: 'Fragment', format: 'cjs', sourcefile: path, target: 'es2022', supported: { 'template-literal': true } }).code
 export const kitsOf = files => Object.fromEntries([...files].filter(([p]) => p.startsWith('kit/')).map(([p, s]) => [p, [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])]))
 const STAGE = fs.readFileSync(ROOT + '/packages/stage/stage.js', 'utf8')
-export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, previews = Infinity, log = () => {} }) {
+export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, previews = Infinity, log = () => {}, random }) {
   const live = vm.createContext({ console: { log: (...a) => log(a.map(String).join(' ')), warn() {}, error() {} } }, { codeGeneration: { strings: false, wasm: false } })
+  if (random) vm.runInContext('Math', live).random = random
   const made = new Map(), seen = new Map(), source = path => {
     if (!files.has(path)) return
-    if (!made.has(path)) made.set(path, vm.runInContext(`(function(module, exports, require) {${moduleJs(files.get(path), path)}\n})`, live, { filename: path }))
+    if (!made.has(path)) made.set(path, vm.runInContext(`(function(module, exports, require) {'use strict';${moduleJs(files.get(path), path)}\n})`, live, { filename: path }))
     return (m, ...a) => { made.get(path)(m, ...a); seen.set(path, m.exports) }
   }
   vm.runInContext(STAGE + '\nglobalThis.$stage = stage', live, { filename: 'stage.js' })

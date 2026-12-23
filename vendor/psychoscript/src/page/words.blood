@@ -1,0 +1,772 @@
+namespace ps
+
+// Numbers, dates and words the way people of a place write them: `toLocaleString` and its kin, `localeCompare` and
+// `normalize`. Upstream knows only the American way and takes no options. Numbers cover 25 languages, names of months and
+// days seven (English, German, French, Spanish, Italian, Portuguese, Dutch); others get English. The outcome is compared with
+// Node's by packages/stage_lab/words.mjs.
+
+// ---- numbers
+
+priv struct PageTongue {
+    group: str = ","
+    point: str = "."
+    minus: str = "-"
+    /// Groups begin at five digits: 1234 but 12 345.
+    late: bool = false
+    /// The sign of a currency: 0 before, 1 before with a space, 2 after with a space.
+    coin: u8 = 0u8
+    /// `26 %` and not `26%`.
+    apart: bool = false
+}
+
+priv const PAGE_NBSP: str = "\u{a0}"
+priv const PAGE_THIN: str = "\u{202f}"
+
+/// `de-CH` or `de_CH`: the language and the country.
+priv fn page_tag(tag: str) -> (str, str) {
+    let parts: Vec<str> = tag.replace("_", "-").split("-")
+    let land: str = ""
+    for i in 1u64..parts.len() { if parts[i].len() == 2u64 { land = parts[i].clone() } }
+    (parts[0].clone(), move land)
+}
+
+priv fn page_tongue(lang: str, land: str) -> PageTongue {
+    if lang == "de" && land == "CH" { return PageTongue { group: "'", coin: 1u8 } }
+    if lang == "de" && land == "AT" { return PageTongue { group: PAGE_NBSP, point: ",", coin: 1u8, apart: true } }
+    if lang == "pt" && land == "PT" { return PageTongue { group: PAGE_NBSP, point: ",", late: true, coin: 2u8 } }
+    match lang {
+        "de" | "da" | "ro" => PageTongue { group: ".", point: ",", coin: 2u8, apart: true },
+        "el" => PageTongue { group: ".", point: ",", coin: 2u8 },
+        "tr" | "id" => PageTongue { group: ".", point: "," },
+        "nl" | "pt" => PageTongue { group: ".", point: ",", coin: 1u8 },
+        "es" => PageTongue { group: ".", point: ",", late: true, coin: 2u8, apart: true },
+        "it" => PageTongue { group: ".", point: ",", late: true, coin: 2u8 },
+        "fr" => PageTongue { group: PAGE_THIN, point: ",", coin: 2u8, apart: true },
+        "sv" | "nb" | "no" | "nn" | "fi" => PageTongue { group: PAGE_NBSP, point: ",", minus: "\u{2212}", coin: 2u8, apart: true },
+        "cs" | "sk" | "ru" => PageTongue { group: PAGE_NBSP, point: ",", coin: 2u8, apart: true },
+        "uk" => PageTongue { group: PAGE_NBSP, point: ",", coin: 2u8 },
+        "pl" | "hu" | "bg" => PageTongue { group: PAGE_NBSP, point: ",", late: true, coin: 2u8 },
+        _ => PageTongue {},
+    }
+}
+
+/// The locale a call names, or the person's own.
+priv fn page_locale(mut vm: Vm, arg: Slot) -> str {
+    if val_is_str(arg) { return str_get_utf8(vm.strs, val_as_id(arg)) }
+    if page_items(vm, arg) is .Some(at) { if vm.heap.arrays[at].len() > 0u64 && val_is_str(vm.heap.arrays[at][0]) { return str_get_utf8(vm.strs, val_as_id(vm.heap.arrays[at][0])) } }
+    vm.page.locale.clone()
+}
+
+priv fn page_opt_word(vm: Vm, opt: Slot, name: str) -> str {
+    let v: Slot = page_get(vm, opt, name)
+    if val_is_str(v) { str_get_utf8(vm.strs, val_as_id(v)) } else { "" }
+}
+
+/// A whole number from the options, or -1.
+priv fn page_opt_num(vm: Vm, opt: Slot, name: str) -> i64 {
+    let v: Slot = page_get(vm, opt, name)
+    if val_is_num(v) && std.f64.is_finite(val_as_num(v)) { val_as_num(v).to_i64() } else { -1i64 }
+}
+
+/// Takes zeros off the end of `d`, down to `least` digits after the point.
+priv fn page_strip(d: str, least: u64) -> str {
+    let point: u64 = d.len()
+    for i in 0u64..d.len() { if d.byte(i) == '.' { point = i } }
+    if point == d.len() { return d.clone() }
+    let end: u64 = d.len()
+    while end > point + 1u64 + least && d.byte(end - 1u64) == '0' { end -= 1u64 }
+    if end == point + 1u64 { end = point }
+    let out: str = ""
+    out.push(d[0u64..end])
+    out
+}
+
+/// `v` with `places` digits after the point, rounded the way it is written: 1.005 is 1.01, though the number behind it is a
+/// little less. `up` moves the point to the right first.
+priv fn page_rounded(v: f64, places: u64, up: i64) -> str {
+    let s: str = val_f64_to_str(v)
+    let digits: Vec<u8> = []
+    let point: i64 = -1i64
+    let power: i64 = 0i64
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == '.' { point = digits.len().to_i64() }
+        else if c == 'e' {
+            let below: bool = i + 1u64 < s.len() && s.byte(i + 1u64) == '-'
+            for j in i + 1u64..s.len() { if bi_date_is_digit(s.byte(j)) { power = power * 10i64 + (s.byte(j) - '0').to_i64() } }
+            if below { power = 0i64 - power }
+            break
+        } else if bi_date_is_digit(c) { digits.push(c - '0') }
+        i += 1u64
+    }
+    if point < 0i64 { point = digits.len().to_i64() }
+    point += power + up
+    // Digits from the front to keep: those before the point and `places` after it.
+    let keep: i64 = point + places.to_i64()
+    let more: bool = keep >= 0i64 && keep < digits.len().to_i64() && digits[keep.to_u64()] >= 5u8
+    while digits.len().to_i64() < keep { digits.push(0u8) }
+    digits.truncate((if keep < 0i64 { 0i64 } else { keep }).to_u64())
+    if more {
+        let j: i64 = digits.len().to_i64() - 1i64
+        while j >= 0i64 && digits[j.to_u64()] == 9u8 { digits[j.to_u64()] = 0u8; j -= 1i64 }
+        if j >= 0i64 { digits[j.to_u64()] = digits[j.to_u64()] + 1u8 }
+        else {
+            let longer: Vec<u8> = [1u8]
+            for d in digits { longer.push(d) }
+            std.mem.swap(mut digits, mut longer)
+            point += 1i64
+        }
+    }
+    let out: str = if point <= 0i64 { "0" } else { "" }
+    for k in 0i64..point { out.push_byte('0' + (if k < digits.len().to_i64() { digits[k.to_u64()] } else { 0u8 })) }
+    if places > 0u64 {
+        out.push(".")
+        // Zeros between the point and the first digit there is.
+        let from: i64 = digits.len().to_i64() - places.to_i64()
+        for k in from..digits.len().to_i64() { out.push_byte('0' + (if k < 0i64 { 0u8 } else { digits[k.to_u64()] })) }
+    }
+    // `0012` when the number began with a zero that moved.
+    let lead: u64 = 0u64
+    while lead + 1u64 < out.len() && out.byte(lead) == '0' && out.byte(lead + 1u64) != '.' { lead += 1u64 }
+    let plain: str = ""
+    plain.push(out[lead..out.len()])
+    plain
+}
+
+/// `1234567` with a mark every three digits.
+priv fn page_grouped(whole: str, t: PageTongue) -> str {
+    let n: u64 = whole.len()
+    if n < 4u64 || (t.late && n < 5u64) { return whole.clone() }
+    let out: str = ""
+    for i in 0u64..n {
+        if i > 0u64 && (n - i) % 3u64 == 0u64 { out.push(t.group) }
+        out.push(whole[i..i + 1u64])
+    }
+    out
+}
+
+/// `Number.prototype.toLocaleString(locale, options)`.
+priv fn page_number_words(mut vm: Vm, x: f64, locale: Slot, opt: Slot) -> Slot {
+    let (lang, land): (str, str) = page_tag(page_locale(mut vm, locale))
+    let t: PageTongue = page_tongue(lang, land)
+    let style: str = page_opt_word(vm, opt, "style")
+    if lang == "de" && land == "AT" && style == "currency" { t.group = "." }
+    let coin: str = page_opt_word(vm, opt, "currency")
+    let money: bool = style == "currency"
+    if money && coin.len() != 3u64 {
+        vm_throw_type(mut vm, "Currency code is required with currency style.")
+        return SLOT_UNDEF
+    }
+    let small: str = page_opt_word(vm, opt, "notation")
+    let compact: bool = small == "compact"
+    let cents: i64 = if coin == "JPY" || coin == "KRW" { 0i64 } else { 2i64 }
+    let least: i64 = if money && !compact { cents } else { 0i64 }
+    let most: i64 = if money && !compact { cents } else if style == "percent" || compact { 0i64 } else { 3i64 }
+    let given_least: i64 = page_opt_num(vm, opt, "minimumFractionDigits")
+    let given_most: i64 = page_opt_num(vm, opt, "maximumFractionDigits")
+    if given_least > 100i64 || given_most > 100i64 || (given_least >= 0i64 && given_most >= 0i64 && given_least > given_most) {
+        vm_throw_range(mut vm, "maximumFractionDigits value is out of range.")
+        return SLOT_UNDEF
+    }
+    if given_least >= 0i64 {
+        least = given_least
+        if most < least { most = least }
+    }
+    if given_most >= 0i64 {
+        most = given_most
+        if least > most { least = most }
+    }
+    let v: f64 = std.f64.abs(x)
+    let up: i64 = if style == "percent" { 2i64 } else { 0i64 }
+    let tail: str = ""
+    if compact {
+        for (size, word) in [(1.0e12f64, "T"), (1.0e9f64, "B"), (1.0e6f64, "M"), (1.0e3f64, "K")] {
+            if v >= size {
+                v = v / size
+                tail = word.clone()
+                break
+            }
+        }
+        if given_most < 0i64 && v < 99.5 { most = if v < 9.95 { 1i64 } else { 0i64 } }
+    }
+    let body: str = ""
+    if std.f64.is_nan(x) { body = "NaN" }
+    else if !std.f64.is_finite(x) { body = "∞" }
+    else {
+        let least_big: i64 = page_opt_num(vm, opt, "minimumSignificantDigits")
+        let most_big: i64 = page_opt_num(vm, opt, "maximumSignificantDigits")
+        let digits: str = ""
+        if (least_big > 0i64 || most_big > 0i64) && v > 0.0 {
+            let many: i64 = if most_big > 0i64 { most_big } else { 21i64 }
+            // The digits before the point: 3 for 123, 0 for 0.5, -1 for 0.05.
+            let e: i64 = std.f64.log10(v).floor().to_i64() + 1i64 + up
+            let after: i64 = many - e
+            if after >= 0i64 { digits = page_strip(page_rounded(v, (if after > 100i64 { 100i64 } else { after }).to_u64(), up), (if least_big > e { least_big - e } else { 0i64 }).to_u64()) }
+            else {
+                let unit: f64 = 1.0
+                for _i in 0i64..(0i64 - after) { unit = unit * 10.0 }
+                digits = page_rounded((v * (if up > 0i64 { 100.0 } else { 1.0 }) / unit).round() * unit, 0u64, 0i64)
+            }
+        } else { digits = page_strip(page_rounded(v, most.to_u64(), up), least.to_u64()) }
+        let whole: str = digits.clone()
+        let part: str = ""
+        for i in 0u64..digits.len() {
+            if digits.byte(i) == '.' {
+                whole = ""
+                whole.push(digits[0u64..i])
+                part.push(digits[i + 1u64..digits.len()])
+            }
+        }
+        let wide: i64 = page_opt_num(vm, opt, "minimumIntegerDigits")
+        while whole.len().to_i64() < wide && wide < 22i64 { whole = "0$whole" }
+        let grouping: Slot = page_get(vm, opt, "useGrouping")
+        body = if val_is_bool(grouping) && !val_as_bool(grouping) { whole } else { page_grouped(whole, t) }
+        if part.len() > 0u64 {
+            body.push(t.point)
+            body.push(part)
+        }
+    }
+    body.push(tail)
+    if style == "percent" { if lang == "tr" { body = "%$body" } else { body.push(if t.apart { "$PAGE_NBSP%" } else { "%" }) } }
+    let below: bool = x < 0.0 || (x == 0.0 && 1.0 / x < 0.0)
+    let shown: str = page_opt_word(vm, opt, "signDisplay")
+    let sign: str = if below && shown != "never" { t.minus.clone() } else if shown == "always" && !below || (shown == "exceptZero" && x > 0.0) { "+" } else { "" }
+    let signed: bool = false
+    if money {
+        let coin_sign: str = page_coin(coin, lang, land, page_opt_word(vm, opt, "currencyDisplay") == "code")
+        let last: u8 = coin_sign.byte(coin_sign.len() - 1u64)
+        // Where the minus stands between the currency and the number.
+        let inner: bool = t.coin == 1u8 && (lang == "nl" || land == "CH")
+        signed = inner && sign.len() > 0u64
+        if signed { body = if land == "CH" { "$coin_sign$sign$body" } else { "$coin_sign$PAGE_NBSP$sign$body" } }
+        else if t.coin == 2u8 { body = "$body$PAGE_NBSP$coin_sign" }
+        else { body = if t.coin == 1u8 || last >= 'A' && last <= 'Z' { "$coin_sign$PAGE_NBSP$body" } else { "$coin_sign$body" } }
+    }
+    if style == "unit" { body.push(" ${page_unit(page_opt_word(vm, opt, "unit"))}") }
+    if !signed { body = "$sign$body" }
+    val_str(str_alloc(mut vm.strs, body))
+}
+
+priv fn page_coin(code: str, lang: str, land: str, as_code: bool) -> str {
+    if as_code { return code.clone() }
+    let home: bool = lang == "en" && (land == "" || land == "US")
+    match code {
+        "EUR" => if land == "CH" || lang == "uk" || lang == "hu" || lang == "ro" { "EUR" } else { "€" },
+        "GBP" => "£",
+        "INR" => "₹",
+        "JPY" => if lang == "en" || lang == "ja" { "¥" } else { "JPY" },
+        "USD" => if home || lang == "de" || lang == "ja" || lang == "tr" { "$$" } else if lang == "fr" { "$$US" } else if lang == "en" || lang == "es" || lang == "pt" || lang == "nl" { "US$$" } else { "USD" },
+        "CAD" => if land == "CA" { "$$" } else if lang == "en" { "CA$$" } else { "CAD" },
+        "AUD" => if land == "AU" { "$$" } else if lang == "en" { "A$$" } else { "AUD" },
+        "BRL" => if lang == "pt" || lang == "en" { "R$$" } else { "BRL" },
+        "PLN" => if lang == "pl" { "zł" } else { "PLN" },
+        "CZK" => if lang == "cs" { "Kč" } else { "CZK" },
+        "SEK" | "NOK" | "DKK" => if lang == "sv" || lang == "nb" || lang == "no" { "kr" } else if lang == "da" { "kr." } else { code.clone() },
+        "UAH" => if lang == "uk" { "₴" } else { "UAH" },
+        "TRY" => if lang == "tr" { "₺" } else { "TRY" },
+        "KRW" => "₩",
+        _ => code.clone(),
+    }
+}
+
+priv fn page_unit(name: str) -> str {
+    match name {
+        "kilometer" => "km",
+        "meter" => "m",
+        "centimeter" => "cm",
+        "millimeter" => "mm",
+        "mile" => "mi",
+        "kilogram" => "kg",
+        "gram" => "g",
+        "pound" => "lb",
+        "liter" => "L",
+        "milliliter" => "mL",
+        "kilometer-per-hour" => "km/h",
+        "hour" => "hr",
+        "minute" => "min",
+        "second" => "sec",
+        "byte" => "byte",
+        "kilobyte" => "kB",
+        "megabyte" => "MB",
+        "gigabyte" => "GB",
+        "celsius" => "°C",
+        _ => name.clone(),
+    }
+}
+
+// ---- dates
+
+priv struct PageNames {
+    long: str
+    short: str
+    days: str
+    days_short: str
+}
+
+priv fn page_date_names(lang: str) -> PageNames {
+    match lang {
+        "de" => PageNames { long: "Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember", short: "Jan.|Feb.|März|Apr.|Mai|Juni|Juli|Aug.|Sept.|Okt.|Nov.|Dez.", days: "Sonntag|Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag", days_short: "So|Mo|Di|Mi|Do|Fr|Sa" },
+        "fr" => PageNames { long: "janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre", short: "janv.|févr.|mars|avr.|mai|juin|juil.|août|sept.|oct.|nov.|déc.", days: "dimanche|lundi|mardi|mercredi|jeudi|vendredi|samedi", days_short: "dim.|lun.|mar.|mer.|jeu.|ven.|sam." },
+        "es" => PageNames { long: "enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre", short: "ene|feb|mar|abr|may|jun|jul|ago|sept|oct|nov|dic", days: "domingo|lunes|martes|miércoles|jueves|viernes|sábado", days_short: "dom|lun|mar|mié|jue|vie|sáb" },
+        "it" => PageNames { long: "gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre", short: "gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic", days: "domenica|lunedì|martedì|mercoledì|giovedì|venerdì|sabato", days_short: "dom|lun|mar|mer|gio|ven|sab" },
+        "pt" => PageNames { long: "janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro", short: "jan.|fev.|mar.|abr.|mai.|jun.|jul.|ago.|set.|out.|nov.|dez.", days: "domingo|segunda-feira|terça-feira|quarta-feira|quinta-feira|sexta-feira|sábado", days_short: "dom.|seg.|ter.|qua.|qui.|sex.|sáb." },
+        "nl" => PageNames { long: "januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december", short: "jan|feb|mrt|apr|mei|jun|jul|aug|sep|okt|nov|dec", days: "zondag|maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag", days_short: "zo|ma|di|wo|do|vr|za" },
+        _ => PageNames { long: "January|February|March|April|May|June|July|August|September|October|November|December", short: "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec", days: "Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday", days_short: "Sun|Mon|Tue|Wed|Thu|Fri|Sat" },
+    }
+}
+
+/// How a part of a date is written: not at all, as a number, as two digits, or as a word.
+priv const PART_NONE: u8 = 0u8
+priv const PART_NUM: u8 = 1u8
+priv const PART_TWO: u8 = 2u8
+priv const PART_LONG: u8 = 3u8
+priv const PART_SHORT: u8 = 4u8
+priv const PART_NARROW: u8 = 5u8
+
+priv struct PageWhen {
+    weekday: u8 = PART_NONE
+    day: u8 = PART_NONE
+    month: u8 = PART_NONE
+    year: u8 = PART_NONE
+    hour: u8 = PART_NONE
+    minute: u8 = PART_NONE
+    second: u8 = PART_NONE
+    /// Asked for with `dateStyle` and `timeStyle`: a word joins them.
+    joined: bool = false
+}
+
+priv fn page_part(vm: Vm, opt: Slot, name: str) -> u8 {
+    match page_opt_word(vm, opt, name) {
+        "numeric" => PART_NUM,
+        "2-digit" => PART_TWO,
+        "long" => PART_LONG,
+        "short" => PART_SHORT,
+        "narrow" => PART_NARROW,
+        _ => PART_NONE,
+    }
+}
+
+priv fn page_two(n: i64) -> str { if n < 10i64 { "0$n" } else { "$n" } }
+
+priv fn page_num_part(n: i64, how: u8, wide: bool) -> str { if how == PART_TWO || wide { page_two(n) } else { "$n" } }
+
+/// `toLocaleString`, `toLocaleDateString` (`mode` 1) and `toLocaleTimeString` (2) of a Date at `t`.
+priv fn page_when_words(mut vm: Vm, t: f64, mode: u8, locale: Slot, opt: Slot) -> Slot {
+    if !std.f64.is_finite(t) { return page_text(mut vm, "Invalid Date") }
+    let (lang, land): (str, str) = page_tag(page_locale(mut vm, locale))
+    let place: str = page_opt_word(vm, opt, "timeZone")
+    let utc: bool = place == "UTC" || place == "GMT" || place == "Etc/UTC"
+    if place.len() > 0u64 && !utc {
+        vm_throw_range(mut vm, "There is no time zone \"$place\" here: only the person's own (leave timeZone out) and UTC.")
+        return SLOT_UNDEF
+    }
+    let f: BiDateFields = bi_date_fields(if utc { t } else { page_local(vm, t) })
+    let w: PageWhen = PageWhen {
+        weekday: page_part(vm, opt, "weekday"), day: page_part(vm, opt, "day"), month: page_part(vm, opt, "month"), year: page_part(vm, opt, "year"),
+        hour: page_part(vm, opt, "hour"), minute: page_part(vm, opt, "minute"), second: page_part(vm, opt, "second"),
+    }
+    let english: bool = lang == "en" || !(lang == "de" || lang == "fr" || lang == "es" || lang == "it" || lang == "pt" || lang == "nl")
+    let states: bool = lang == "en" && (land == "" || land == "US")
+    let tall: str = page_opt_word(vm, opt, "dateStyle")
+    let clock: str = page_opt_word(vm, opt, "timeStyle")
+    let plain: bool = false
+    if tall.len() > 0u64 || clock.len() > 0u64 {
+        if tall.len() > 0u64 {
+            if tall == "full" { w.weekday = PART_LONG }
+            w.day = PART_NUM
+            w.year = PART_NUM
+            w.month = if tall == "full" || tall == "long" { PART_LONG } else if tall == "medium" && lang != "de" { PART_SHORT } else { PART_NUM }
+            if lang == "de" && w.month == PART_NUM { w.day = PART_TWO; w.month = PART_TWO; if tall == "short" { w.year = PART_TWO } }
+            if tall == "short" && (states || lang == "es" || lang == "it") { w.year = PART_TWO }
+            if tall == "short" && lang == "nl" { w.day = PART_TWO; w.month = PART_TWO }
+        }
+        if clock.len() > 0u64 {
+            w.hour = if lang == "es" || lang == "en" { PART_NUM } else { PART_TWO }
+            w.minute = PART_TWO
+            if clock != "short" { w.second = PART_TWO }
+            plain = true
+        }
+    } else {
+        let has_date: bool = (w.weekday | w.day | w.month | w.year) != 0u8
+        let has_time: bool = (w.hour | w.minute | w.second) != 0u8
+        if mode == 1u8 && !has_date || mode == 0u8 && !has_date && !has_time {
+            w.day = PART_NUM
+            w.month = PART_NUM
+            w.year = PART_NUM
+        }
+        if mode == 2u8 && !has_time || mode == 0u8 && !has_date && !has_time {
+            w.hour = PART_NUM
+            w.minute = PART_TWO
+            w.second = PART_TWO
+            plain = true
+        }
+    }
+    let names: PageNames = page_date_names(lang)
+    if lang == "en" && !states && land != "CA" { names.short = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept|Oct|Nov|Dec" }
+    let date: str = page_date_part(w, f, lang, english, states, names)
+    let dated: bool = date.len() > 0u64
+    let time: str = ""
+    if w.hour != PART_NONE || w.minute != PART_NONE || w.second != PART_NONE {
+        let twelve: Slot = page_get(vm, opt, "hour12")
+        let cycle: str = page_opt_word(vm, opt, "hourCycle")
+        let half: bool = if val_is_bool(twelve) { val_as_bool(twelve) } else if cycle.len() > 0u64 { cycle == "h12" || cycle == "h11" } else { lang == "en" && land != "GB" && land != "IE" }
+        if w.hour != PART_NONE {
+            let h: i64 = if half { (f.hours + 11i64) % 12i64 + 1i64 } else { f.hours }
+            // On a clock of 24 hours the first nine have a zero, but not where a page asked for hours and minutes in numbers.
+            let bare: bool = dated && w.day == PART_NONE && w.month == PART_NONE && w.year == PART_NONE
+            let wide: bool = !half && lang != "es" && (plain || w.minute == PART_NONE && lang != "it" || bare && w.minute != PART_NONE)
+            time.push(page_num_part(h, w.hour, wide))
+        }
+        if w.minute != PART_NONE {
+            if time.len() > 0u64 { time.push(":") }
+            time.push(if w.hour != PART_NONE || w.second != PART_NONE { page_two(f.minutes) } else { "${f.minutes}" })
+        }
+        if w.second != PART_NONE {
+            if time.len() > 0u64 { time.push(":") }
+            time.push(if w.minute != PART_NONE { page_two(f.seconds) } else { "${f.seconds}" })
+        }
+        if w.hour != PART_NONE && half {
+            let am: bool = f.hours < 12i64
+            time.push(match lang {
+                "es" => if am { " a. m." } else { " p. m." },
+                "nl" => if am { " a.m." } else { " p.m." },
+                _ => if lang == "en" && !states { if am { " am" } else { " pm" } } else if am { " AM" } else { " PM" },
+            })
+        } else if w.minute == PART_NONE && w.hour != PART_NONE { time.push(if lang == "de" { " Uhr" } else if lang == "fr" { " h" } else { "" }) }
+    }
+    if !dated { return page_text(mut vm, time) }
+    if time.len() == 0u64 { return page_text(mut vm, date) }
+    let worded: bool = w.month >= PART_LONG
+    // In Spanish a comma joins them once there is a weekday.
+    if w.month == PART_LONG && !(lang == "es" && w.weekday != PART_NONE) { w.joined = true }
+    let only_day: bool = w.day == PART_NONE && w.month == PART_NONE && w.year == PART_NONE
+    let between: str = if w.joined {
+        match lang { "de" => " um ", "fr" => " à ", "es" => " a las ", "it" => " alle ore ", "pt" => " às ", "nl" => " om ", _ => " at " }
+    } else if lang == "fr" && !worded || only_day && (english || lang == "it" || lang == "nl" || lang == "fr") { " " } else { ", " }
+    page_text(mut vm, "$date$between$time")
+}
+
+priv fn page_date_part(w: PageWhen, f: BiDateFields, lang: str, english: bool, states: bool, names: PageNames) -> str {
+    let alone: bool = w.day == PART_NONE && w.month == PART_NONE && w.year == PART_NONE
+    let timed: bool = w.hour != PART_NONE
+    let week: str = ""
+    if w.weekday != PART_NONE {
+        let all: Vec<str> = if w.weekday == PART_SHORT { names.days_short.split("|") } else { names.days.split("|") }
+        week = all[f.weekday.to_u64()].clone()
+        if w.weekday == PART_NARROW { week = page_first(week) }
+        if w.weekday == PART_SHORT && lang == "de" && (!alone || timed) { week.push(".") }
+        if alone { return week }
+    }
+    let year: str = if w.year == PART_NONE { "" } else if w.year == PART_TWO { page_two((f.year % 100i64 + 100i64) % 100i64) } else { "${f.year}" }
+    let out: str = ""
+    if w.month >= PART_LONG {
+        let all: Vec<str> = if w.month == PART_SHORT { names.short.split("|") } else { names.long.split("|") }
+        let month: str = all[f.month.to_u64()].clone()
+        if w.month == PART_NARROW { month = page_first(month) }
+        if w.day == PART_NONE && w.year == PART_NONE {
+            // In German a short month has its full stop only beside something else.
+            if lang == "de" && w.month == PART_SHORT { month = page_letters(month, 3u64) }
+            out = month
+        } else if w.day == PART_NONE {
+            out = if lang == "es" && w.month == PART_LONG || lang == "pt" { "$month de $year" } else { "$month $year" }
+        } else {
+            let day: str = page_num_part(f.date, w.day, false)
+            if states {
+                out = "$month $day"
+                if year.len() > 0u64 { out.push(", $year") }
+            } else if lang == "pt" || lang == "es" && w.month == PART_LONG {
+                out = "$day de $month"
+                if year.len() > 0u64 { out.push(" de $year") }
+            } else {
+                out = if lang == "de" { "$day. $month" } else { "$day $month" }
+                if year.len() > 0u64 { out.push(" $year") }
+            }
+        }
+    } else if w.month != PART_NONE {
+        // Where a date in numbers always has two digits for the day and the month.
+        let wide: bool = !states && lang != "de" && lang != "es" && lang != "nl" && (w.day != PART_NONE || year.len() > 0u64)
+        // Spanish leaves the zeros out of a day and a month that stand alone, whatever was asked.
+        let lean: bool = lang == "es" && year.len() == 0u64
+        let day: str = page_num_part(f.date, if lean { PART_NUM } else { w.day }, wide)
+        let month: str = page_num_part(f.month + 1i64, if lean { PART_NUM } else { w.month }, wide)
+        let mark: str = if lang == "nl" { "-" } else if lang == "de" && w.day != PART_NONE { "." } else { "/" }
+        if w.day == PART_NONE { out = if year.len() > 0u64 { "$month$mark$year" } else { month } }
+        else {
+            out = if states { "$month$mark$day" } else { "$day$mark$month" }
+            if year.len() > 0u64 { out.push("$mark$year") } else if lang == "de" { out.push(".") }
+        }
+    } else if w.day != PART_NONE {
+        out = page_num_part(f.date, w.day, false)
+        if week.len() > 0u64 && states { return "$out $week" }
+        if week.len() > 0u64 && lang == "de" { out.push(".") }
+        if year.len() > 0u64 { out = "$out $year" }
+        if week.len() > 0u64 && lang == "es" { return "$week $out" }
+    } else { out = year.clone() }
+    if week.len() == 0u64 { return out }
+    let comma: bool = states || lang == "de" || lang == "es" || lang == "pt" || (english && w.month >= PART_LONG && year.len() > 0u64) || (english && !states && w.month != PART_NONE && w.month < PART_LONG && year.len() > 0u64)
+    if comma { "$week, $out" } else { "$week $out" }
+}
+
+/// The first letter, as a capital when it is a plain one.
+priv fn page_first(w: str) -> str {
+    let c: str = page_letters(w, 1u64)
+    if c.len() == 1u64 && c.byte(0u64) >= 'a' && c.byte(0u64) <= 'z' {
+        let out: str = ""
+        out.push_byte(c.byte(0u64) - 32u8)
+        return out
+    }
+    c
+}
+
+priv fn page_letters(w: str, most: u64) -> str {
+    let out: Vec<u8> = []
+    let n: u64 = 0u64
+    for c in w.chars() {
+        if n == most { break }
+        str_push_scalar(mut out, c)
+        n += 1u64
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+// ---- letters with marks
+
+priv struct PageMarks {
+    ready: bool = false
+    /// é: e, ´
+    open: Map<u32, u64>
+    /// e, ´: é
+    closed: Map<u64, u32>
+}
+
+priv fn page_marks_load(mut vm: Vm) {
+    if vm.page.marks.ready { return }
+    vm.page.marks.ready = true
+    let i: u64 = 0u64
+    while i + 2u64 < PAGE_MARKS.len() {
+        let whole: u32 = PAGE_MARKS[i].to_u32()
+        let pair: u64 = PAGE_MARKS[i + 1u64].to_u64() * 65_536u64 + PAGE_MARKS[i + 2u64].to_u64()
+        vm.page.marks.open.insert(whole, pair)
+        vm.page.marks.closed.insert(pair, whole)
+        i += 3u64
+    }
+}
+
+priv const HANGUL: u32 = 0xac00u32
+priv const HANGUL_L: u32 = 0x1100u32
+priv const HANGUL_V: u32 = 0x1161u32
+priv const HANGUL_T: u32 = 0x11a7u32
+
+/// Marks under a letter come before those over it.
+priv fn page_mark_rank(c: u32) -> u32 {
+    if c < 0x300u32 || c > 0x36fu32 { return 0u32 }
+    if c == 0x327u32 || c == 0x328u32 || c == 0x31bu32 { return 1u32 }
+    if c >= 0x323u32 && c <= 0x333u32 || c >= 0x316u32 && c <= 0x319u32 { return 2u32 }
+    if c == 0x345u32 { return 4u32 }
+    3u32
+}
+
+/// The text with every letter apart from its marks.
+priv fn page_apart(mut vm: Vm, s: str) -> Vec<u32> {
+    page_marks_load(mut vm)
+    let out: Vec<u32> = []
+    for ch in s.chars() {
+        let c: u32 = ch
+        if c < 0xc0u32 { out.push(c); continue }
+        if c >= HANGUL && c < HANGUL + 11_172u32 {
+            let n: u32 = c - HANGUL
+            out.push(HANGUL_L + n / 588u32)
+            out.push(HANGUL_V + n % 588u32 / 28u32)
+            if n % 28u32 != 0u32 { out.push(HANGUL_T + n % 28u32) }
+            continue
+        }
+        let tail: Vec<u32> = []
+        let head: u32 = c
+        while vm.page.marks.open.lookup(head) is .Some(pair) {
+            tail.push((pair % 65_536u64).to_u32())
+            head = (pair / 65_536u64).to_u32()
+        }
+        out.push(head)
+        while tail.len() > 0u64 {
+            out.push(tail[tail.len() - 1u64])
+            tail.truncate(tail.len() - 1u64)
+        }
+    }
+    for i in 1u64..out.len() {
+        let j: u64 = i
+        let r: u32 = page_mark_rank(out[i])
+        while r > 0u32 && j > 0u64 && page_mark_rank(out[j - 1u64]) > r {
+            let held: u32 = out[j]
+            out[j] = out[j - 1u64]
+            out[j - 1u64] = held
+            j -= 1u64
+        }
+    }
+    out
+}
+
+/// `String.prototype.normalize`: `apart` for NFD, else NFC. The K forms count as these.
+priv fn page_normalize(mut vm: Vm, s: str, apart: bool) -> str {
+    let plain: bool = true
+    for i in 0u64..s.len() { if s.byte(i) >= 128u8 { plain = false } }
+    if plain { return s.clone() }
+    let all: Vec<u32> = page_apart(mut vm, s)
+    let out: Vec<u32> = []
+    if apart { std.mem.swap(mut out, mut all) }
+    else {
+        let base: i64 = -1i64
+        let rank: u32 = 0u32
+        for c in all {
+            let r: u32 = page_mark_rank(c)
+            if base >= 0i64 {
+                let b: u32 = out[base.to_u64()]
+                let next: bool = base.to_u64() == out.len() - 1u64
+                if next && b >= HANGUL_L && b < HANGUL_L + 19u32 && c >= HANGUL_V && c < HANGUL_V + 21u32 {
+                    out[base.to_u64()] = HANGUL + ((b - HANGUL_L) * 21u32 + (c - HANGUL_V)) * 28u32
+                    continue
+                }
+                if next && b >= HANGUL && b < HANGUL + 11_172u32 && (b - HANGUL) % 28u32 == 0u32 && c > HANGUL_T && c < HANGUL_T + 28u32 {
+                    out[base.to_u64()] = b + (c - HANGUL_T)
+                    continue
+                }
+                if r > rank || next {
+                    if vm.page.marks.closed.lookup(b.to_u64() * 65_536u64 + c.to_u64()) is .Some(whole) {
+                        out[base.to_u64()] = whole
+                        continue
+                    }
+                }
+            }
+            if r == 0u32 {
+                base = out.len().to_i64()
+                rank = 0u32
+            } else { rank = r }
+            out.push(c)
+        }
+    }
+    let words: Vec<u8> = Vec.with_capacity<u8>(out.len() * 2u64)
+    for c in out { str_push_scalar(mut words, c) }
+    std.text.from_utf8_lossy(words)
+}
+
+// ---- the order of words
+
+/// Signs in the order dictionaries have them, before the digits and the letters.
+priv const PAGE_SIGNS: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+
+/// The place of a character: signs, then digits, then letters without regard to case.
+priv fn page_rank(c: u32) -> u32 {
+    if c <= 32u32 || c == 160u32 { return 1u32 }
+    if c >= 97u32 && c <= 122u32 { return 1000u32 + (c - 97u32) * 4u32 }
+    if c >= 65u32 && c <= 90u32 { return 1000u32 + (c - 65u32) * 4u32 }
+    if c >= 48u32 && c <= 57u32 { return 900u32 + c - 48u32 }
+    if c < 128u32 {
+        for i in 0u64..PAGE_SIGNS.len() { if PAGE_SIGNS.byte(i).to_u32() == c { return 2u32 + i.to_u32() } }
+        return 1u32
+    }
+    if c < 0xc0u32 || c >= 0x2000u32 && c < 0x2c00u32 { return 100u32 + c % 700u32 }
+    // Letters of their own right behind another one. Those that only differ from one by a mark are opened up before.
+    match c {
+        0x131u32 => 1000u32 + 8u32 * 4u32 + 1u32,
+        0x167u32 | 0x166u32 => 1000u32 + 19u32 * 4u32 + 1u32,
+        0x14bu32 | 0x14au32 => 1000u32 + 13u32 * 4u32 + 1u32,
+        0x259u32 | 0x18fu32 => 1000u32 + 4u32 * 4u32 + 1u32,
+        0xfeu32 | 0xdeu32 => 1000u32 + 25u32 * 4u32 + 3u32,
+        _ => 2000u32 + page_small(c),
+    }
+}
+
+/// Greek and Cyrillic capitals as small letters.
+priv fn page_small(c: u32) -> u32 {
+    if c >= 0x391u32 && c <= 0x3a9u32 { return c + 32u32 }
+    if c >= 0x410u32 && c <= 0x42fu32 { return c + 32u32 }
+    if c >= 0x400u32 && c <= 0x40fu32 { return c + 80u32 }
+    c
+}
+
+/// `a.localeCompare(b, locale, { numeric, sensitivity })`: first the letters, then their marks, then small before capital.
+priv fn page_compare(mut vm: Vm, a: str, b: str, numeric: bool, base: bool, accents: bool) -> i32 {
+    if a == b { return 0i32 }
+    let plain: bool = true
+    for i in 0u64..a.len() { if a.byte(i) >= 128u8 { plain = false } }
+    for i in 0u64..b.len() { if b.byte(i) >= 128u8 { plain = false } }
+    let x: Vec<u32> = if plain { page_codes(a) } else { page_opened(page_apart(mut vm, a)) }
+    let y: Vec<u32> = if plain { page_codes(b) } else { page_opened(page_apart(mut vm, b)) }
+    let i: u64 = 0u64
+    let j: u64 = 0u64
+    let marks: i32 = 0i32
+    let cases: i32 = 0i32
+    while true {
+        // The marks of the letters just compared.
+        let mx: u32 = 0u32
+        let my: u32 = 0u32
+        while i < x.len() && page_mark_rank(x[i]) > 0u32 { mx = mx * 113u32 % 1_000_003u32 + x[i] - 0x2ffu32; i += 1u64 }
+        while j < y.len() && page_mark_rank(y[j]) > 0u32 { my = my * 113u32 % 1_000_003u32 + y[j] - 0x2ffu32; j += 1u64 }
+        if marks == 0i32 && mx != my { marks = if mx < my { -1i32 } else { 1i32 } }
+        if i >= x.len() || j >= y.len() { break }
+        let c: u32 = x[i]
+        let d: u32 = y[j]
+        if numeric && c >= 48u32 && c <= 57u32 && d >= 48u32 && d <= 57u32 {
+            // Whole numbers by their size: the zeros in front do not count.
+            while i < x.len() && x[i] == 48u32 { i += 1u64 }
+            while j < y.len() && y[j] == 48u32 { j += 1u64 }
+            let first: i32 = 0i32
+            let from: u64 = i
+            let from2: u64 = j
+            while i < x.len() && x[i] >= 48u32 && x[i] <= 57u32 { i += 1u64 }
+            while j < y.len() && y[j] >= 48u32 && y[j] <= 57u32 { j += 1u64 }
+            if i - from != j - from2 { return if i - from < j - from2 { -1i32 } else { 1i32 } }
+            for k in 0u64..(i - from) { if first == 0i32 && x[from + k] != y[from2 + k] { first = if x[from + k] < y[from2 + k] { -1i32 } else { 1i32 } } }
+            if first != 0i32 { return first }
+            continue
+        }
+        if c != d {
+            let rc: u32 = page_rank(c)
+            let rd: u32 = page_rank(d)
+            if rc != rd { return if rc < rd { -1i32 } else { 1i32 } }
+            if cases == 0i32 { cases = if c > d { -1i32 } else { 1i32 } }
+        }
+        i += 1u64
+        j += 1u64
+    }
+    if i < x.len() { return 1i32 }
+    if j < y.len() { return -1i32 }
+    if marks != 0i32 && !base { return marks }
+    if base || accents { return 0i32 }
+    cases
+}
+
+priv fn page_codes(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(s.len())
+    for i in 0u64..s.len() { out.push(s.byte(i).to_u32()) }
+    out
+}
+
+/// Letters that count as others with a mark: æ as a and e, ß as two s, ø as o.
+priv fn page_opened(l: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(l.len())
+    for c in l {
+        let (a, b): (u32, u32) = match c {
+            0xe6u32 => (97u32, 101u32),
+            0xc6u32 => (65u32, 69u32),
+            0x153u32 => (111u32, 101u32),
+            0x152u32 => (79u32, 69u32),
+            0xdfu32 => (115u32, 115u32),
+            0x1e9eu32 => (83u32, 83u32),
+            0xf8u32 => (111u32, 0u32),
+            0xd8u32 => (79u32, 0u32),
+            0x111u32 | 0xf0u32 => (100u32, 0u32),
+            0x110u32 | 0xd0u32 => (68u32, 0u32),
+            0x142u32 => (108u32, 0u32),
+            0x141u32 => (76u32, 0u32),
+            0x127u32 => (104u32, 0u32),
+            0x126u32 => (72u32, 0u32),
+            _ => (0u32, 0u32),
+        }
+        if a == 0u32 { out.push(c); continue }
+        out.push(a)
+        if b != 0u32 { out.push(b) }
+        out.push(0x335u32)
+    }
+    out
+}

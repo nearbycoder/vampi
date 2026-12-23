@@ -1,0 +1,312 @@
+namespace ps
+
+// Turns what `draw()` in stage.js gives into typed nodes. A part that was used again is the same object in the
+// heap, and is not looked at: only what is new is turned over and compared with what stood in its place.
+
+/// What the page keeps beside a node of its tree.
+@derive(Copy)
+priv struct PageLink {
+    /// The object it was made from.
+    js: Slot = SLOT_UNDEF
+    /// The draw it was last in.
+    seen: u64 = 0u64
+    /// The content of its properties.
+    sum: u64 = 0u64
+    used: bool = false
+}
+
+priv struct PageTree {
+    nodes: Vec<stage.Node> = []
+    links: Vec<PageLink> = []
+    free: Vec<u32> = []
+    /// Nodes that lost their place in this draw; those that found no other are taken out at the end.
+    lost: Vec<u32> = []
+    names: Map<u32, stage.Name> = Map.new<u32, stage.Name>()
+    kinds: Map<u32, stage.Kind> = Map.new<u32, stage.Kind>()
+    draw: u64 = 0u64
+    runs: u32 = 0u32
+    text: u32 = 0u32
+    from: u32 = 0u32
+    via: u32 = 0u32
+    to: u32 = 0u32
+    angle: u32 = 0u32
+    x: u32 = 0u32
+    y: u32 = 0u32
+    blur: u32 = 0u32
+    spread: u32 = 0u32
+    color: u32 = 0u32
+    style: u32 = 0u32
+}
+
+priv fn page_tree_install(mut vm: Vm) {
+    for (word, name) in stage.name_table() {
+        let id: u32 = str_intern(mut vm.strs, word)
+        vm.page.tree.names.insert(id, name)
+    }
+    for (word, kind) in stage.kind_table() {
+        let id: u32 = str_intern(mut vm.strs, word)
+        vm.page.tree.kinds.insert(id, kind)
+    }
+    vm.page.tree.runs = str_intern(mut vm.strs, "runs")
+    vm.page.tree.text = str_intern(mut vm.strs, "text")
+    vm.page.tree.from = str_intern(mut vm.strs, "from")
+    vm.page.tree.via = str_intern(mut vm.strs, "via")
+    vm.page.tree.to = str_intern(mut vm.strs, "to")
+    vm.page.tree.angle = str_intern(mut vm.strs, "angle")
+    vm.page.tree.x = str_intern(mut vm.strs, "x")
+    vm.page.tree.y = str_intern(mut vm.strs, "y")
+    vm.page.tree.blur = str_intern(mut vm.strs, "blur")
+    vm.page.tree.spread = str_intern(mut vm.strs, "spread")
+    vm.page.tree.color = str_intern(mut vm.strs, "color")
+    vm.page.tree.style = str_intern(mut vm.strs, "style")
+}
+
+/// Takes the tree of a draw over. Node 0 is the page.
+priv fn page_take_tree(mut vm: Vm, tree: Slot) {
+    if !val_is_obj(tree) { return }
+    vm.page.tree.draw = vm.page.tree.draw + 1u64
+    let now: u64 = vm.page.tree.draw
+    if vm.page.tree.nodes.len() == 0u64 {
+        vm.page.tree.nodes.push(page_blank_node(.Page))
+        vm.page.tree.links.push(PageLink { used: true })
+    }
+    let id: u32 = val_as_id(tree)
+    let style: Slot = page_own(vm, id, vm.page.tree.style)
+    let s: PageSum = PageSum {}
+    page_sum(mut vm, mut s, style, false)
+    let differs: bool = vm.page.tree.links[0].sum != s.h
+    if differs {
+        let props: Vec<stage.Prop> = if val_is_obj(style) { page_props(vm, val_as_id(style)) } else { [] }
+        // The words' own colour is `Color` here, as it is on every other node.
+        if val_is_obj(style) {
+            if page_value(vm, stage.Name.Color, page_own(vm, val_as_id(style), vm.page.tree.text), 0u32) is .Some(ink) { props.push(stage.Prop { name: stage.Name.Color, value: move ink }) }
+        }
+        vm.page.tree.nodes[0].props = move props
+        vm.page.tree.links[0].sum = s.h
+    }
+    vm.page.tree.links[0].seen = now
+    page_place_kids(mut vm, 0u32, page_own(vm, id, vm.page.keys.kids), differs)
+    // What was not placed again is gone, with what is in it.
+    let lost: Vec<u32> = []
+    std.mem.swap(mut lost, mut vm.page.tree.lost)
+    while lost.len() > 0u64 {
+        let i: u64 = lost[lost.len() - 1u64].to_u64()
+        lost.truncate(lost.len() - 1u64)
+        if vm.page.tree.links[i].seen == now || !vm.page.tree.links[i].used { continue }
+        for k in vm.page.tree.nodes[i].kids { lost.push(k) }
+        vm.page.tree.nodes[i] = page_blank_node(.Space)
+        vm.page.tree.links[i] = PageLink {}
+        vm.page.tree.free.push(i.to_u32())
+    }
+}
+
+priv fn page_blank_node(kind: stage.Kind) -> stage.Node {
+    stage.Node { kind: kind, key: 0u64, text: "", props: [], kids: [], on: 0u32, changed: 0u64, touched: 0u64 }
+}
+
+/// Gives node `up` the nodes in `list`. The ones it had are used again by their keys.
+priv fn page_place_kids(mut vm: Vm, up: u32, list: Slot, differs: bool) {
+    let now: u64 = vm.page.tree.draw
+    let u: u64 = up.to_u64()
+    let old: Vec<u32> = []
+    std.mem.swap(mut old, mut vm.page.tree.nodes[u].kids)
+    let kids: Vec<u32> = []
+    let deep: bool = false
+    let moved: bool = false
+    let by: Map<u64, u32> = Map.new<u64, u32>()
+    let mapped: bool = false
+    if page_items(vm, list) is .Some(at) {
+        let n: u64 = vm.heap.arrays[at].len()
+        for i in 0u64..n {
+            let s: Slot = vm.heap.arrays[at][i]
+            if !val_is_obj(s) { continue }
+            let mark: u32 = vm.heap.objs[val_as_id(s).to_u64()].mark
+            if mark != 0u32 && mark.to_u64() <= vm.page.tree.links.len() {
+                let had: u64 = mark.to_u64() - 1u64
+                let l: PageLink = vm.page.tree.links[had]
+                if l.used && l.js.raw == s.raw && l.seen != now {
+                    vm.page.tree.links[had].seen = now
+                    if i >= old.len() || old[i] != had.to_u32() { moved = true }
+                    kids.push(had.to_u32())
+                    continue
+                }
+            }
+            let key: u64 = page_node_key(mut vm, s, i)
+            // Most of the time a node is where it was.
+            let was: i64 = -1i64
+            if i < old.len() && vm.page.tree.nodes[old[i].to_u64()].key == key { was = old[i].to_i64() }
+            else if old.len() > 0u64 {
+                if !mapped {
+                    for o in old { by.insert(vm.page.tree.nodes[o.to_u64()].key, o) }
+                    mapped = true
+                }
+                if by.lookup(key) is .Some(o) { was = o.to_i64() }
+            }
+            if was >= 0i64 && vm.page.tree.links[was.to_u64()].seen == now { was = -1i64 }
+            let id: u32 = page_place(mut vm, s, key, was)
+            if vm.page.tree.nodes[id.to_u64()].touched == now { deep = true }
+            if i >= old.len() || old[i] != id { moved = true }
+            kids.push(id)
+        }
+    }
+    if kids.len() != old.len() { moved = true }
+    for o in old { if vm.page.tree.links[o.to_u64()].seen != now { vm.page.tree.lost.push(o) } }
+    vm.page.tree.nodes[u].kids = move kids
+    if differs || moved { vm.page.tree.nodes[u].changed = now }
+    if differs || moved || deep { vm.page.tree.nodes[u].touched = now }
+}
+
+@overflow(wrap)
+priv fn page_node_key(mut vm: Vm, s: Slot, i: u64) -> u64 {
+    let k: Slot = page_own(vm, val_as_id(s), vm.page.keys.k)
+    if val_is_str(k) { return str_hash_cache(mut vm.strs, val_as_id(k)) | 1u64 }
+    (i + 1u64) * 2u64
+}
+
+/// Which kind a word is. Two equal texts may have different numbers; those in the table are the interned ones.
+@inline
+priv fn page_kind_of(mut vm: Vm, word: u32) -> stage.Kind {
+    if vm.page.tree.kinds.lookup(word) is .Some(k) { return k }
+    let known: u32 = str_intern(mut vm.strs, str_get_utf8(vm.strs, word))
+    vm.page.tree.kinds.lookup(known) ?? stage.Kind.Space
+}
+
+/// The number of the node for the object `s`: `was`, when there is one with the same key, or a new one.
+priv fn page_place(mut vm: Vm, s: Slot, key: u64, was: i64) -> u32 {
+    let now: u64 = vm.page.tree.draw
+    let js: u32 = val_as_id(s)
+    let k: PageKeys = vm.page.keys
+    let word: Slot = page_own(vm, js, k.t)
+    let kind: stage.Kind = if val_is_str(word) { page_kind_of(mut vm, val_as_id(word)) } else { stage.Kind.Run }
+    let on: u32 = 0u32
+    let events: Slot = page_own(vm, js, k.on)
+    if val_is_obj(events) {
+        for pr in vm.heap.objs[val_as_id(events).to_u64()].props {
+            let bit: u32 = 0u32
+            for e in [stage.Event.Press, stage.Event.Drag, stage.Event.Hover, stage.Event.Change, stage.Event.Enter, stage.Event.Close, stage.Event.Size] {
+                if str_get_utf8(vm.strs, pr.key) == stage.event_word(e) { bit = stage.event_bit(e) }
+            }
+            on = on | bit
+        }
+    }
+    let sum: PageSum = PageSum {}
+    let n: u64 = vm.heap.objs[js.to_u64()].props.len()
+    for i in 0u64..n {
+        let pr: Prop = vm.heap.objs[js.to_u64()].props[i]
+        if pr.key == k.k || pr.key == k.kids || pr.key == k.on || pr.key == vm.page.tree.runs { continue }
+        page_mix(mut sum, pr.key.to_u64())
+        page_sum(mut vm, mut sum, pr.val, true)
+    }
+    let id: u32 = 0u32
+    let differs: bool = true
+    if was >= 0i64 {
+        id = was.to_u32()
+        let l: PageLink = vm.page.tree.links[id.to_u64()]
+        let had: view stage.Node = vm.page.tree.nodes[id.to_u64()]
+        differs = sum.left < 0i64 || l.sum != sum.h || had.kind != kind || had.on != on
+    } else if vm.page.tree.free.len() > 0u64 {
+        id = vm.page.tree.free[vm.page.tree.free.len() - 1u64]
+        vm.page.tree.free.truncate(vm.page.tree.free.len() - 1u64)
+    } else {
+        id = vm.page.tree.nodes.len().to_u32()
+        vm.page.tree.nodes.push(page_blank_node(kind))
+        vm.page.tree.links.push(PageLink {})
+    }
+    let at: u64 = id.to_u64()
+    if differs {
+        let words: Slot = page_own(vm, js, vm.page.tree.text)
+        let props: Vec<stage.Prop> = page_props(vm, js)
+        vm.page.tree.nodes[at].kind = kind
+        vm.page.tree.nodes[at].key = key
+        vm.page.tree.nodes[at].on = on
+        vm.page.tree.nodes[at].text = if val_is_str(words) { str_get_utf8(vm.strs, val_as_id(words)) } else if val_is_num(words) { val_f64_to_str(val_as_num(words)) } else { "" }
+        vm.page.tree.nodes[at].props = move props
+    }
+    // The object remembers its node, unless it stands in the tree twice.
+    if vm.heap.objs[js.to_u64()].mark == 0u32 || vm.page.tree.links[at].js.raw != s.raw { vm.heap.objs[js.to_u64()].mark = id + 1u32 }
+    vm.page.tree.links[at] = PageLink { js: s, seen: now, sum: sum.h, used: true }
+    let runs: Slot = page_own(vm, js, vm.page.tree.runs)
+    page_place_kids(mut vm, id, if val_is_obj(runs) { runs } else { page_own(vm, js, k.kids) }, differs)
+    id
+}
+
+/// The properties of a node or a look, without what has a place of its own.
+priv fn page_props(vm: Vm, js: u32) -> Vec<stage.Prop> {
+    let k: PageKeys = vm.page.keys
+    let out: Vec<stage.Prop> = []
+    for pr in vm.heap.objs[js.to_u64()].props {
+        if pr.is_sym || (pr.flags & PROP_ACCESSOR) != 0u8 || pr.key == k.k || pr.key == k.t || pr.key == k.on || pr.key == k.kids || pr.key == vm.page.tree.runs || pr.key == vm.page.tree.text { continue }
+        let .Some(name) = vm.page.tree.names.lookup(pr.key) else { continue }
+        let .Some(value) = page_value(vm, name, pr.val, 0u32) else { continue }
+        out.push(stage.Prop { name: name, value: move value })
+    }
+    out
+}
+
+priv fn page_value(vm: Vm, name: stage.Name, v: Slot, depth: u32) -> Option<stage.Value> {
+    if val_is_num(v) {
+        // No client can draw what is not a number: a property is left out, and in a list it is 0.
+        let x: f64 = val_as_num(v)
+        if !std.f64.is_finite(x) { return if depth == 0u32 { .None } else { .Some(stage.Value.Num(0.0)) } }
+        return .Some(stage.Value.Num(x))
+    }
+    if val_is_bool(v) { return .Some(stage.Value.Flag(val_as_bool(v))) }
+    let inks: bool = name == stage.Name.Bg || name == stage.Name.Color || name == stage.Name.Border || name == stage.Name.Fill || name == stage.Name.Stroke || name == stage.Name.Accent || name == stage.Name.Text
+    if val_is_str(v) {
+        let w: str = str_get_utf8(vm.strs, val_as_id(v))
+        if inks && w.len() > 0u64 && w.byte(0u64) == '#' { return .Some(stage.Value.Ink(page_ink(w))) }
+        return .Some(stage.Value.Word(move w))
+    }
+    if !val_is_obj(v) || depth > 12u32 { return .None }
+    if page_items(vm, v) is .Some(at) {
+        let out: Vec<stage.Value> = Vec.with_capacity<stage.Value>(vm.heap.arrays[at].len())
+        for s in vm.heap.arrays[at] { if page_value(vm, name, s, depth + 1u32) is .Some(x) { out.push(move x) } }
+        return .Some(stage.Value.List(move out))
+    }
+    let id: u32 = val_as_id(v)
+    if vm.heap.objs[id.to_u64()].kind != KIND_ORDINARY { return .None }
+    if depth == 0u32 && inks {
+        let via: Slot = page_own(vm, id, vm.page.tree.via)
+        return .Some(stage.Value.Blend(stage.Blend {
+            from: page_ink_of(vm, id, vm.page.tree.from), via: if val_is_str(via) { .Some(page_ink_of(vm, id, vm.page.tree.via)) } else { .None },
+            to: page_ink_of(vm, id, vm.page.tree.to), angle: page_num_of(vm, id, vm.page.tree.angle, 180.0),
+        }))
+    }
+    if depth == 0u32 && name == stage.Name.Shadow {
+        return .Some(stage.Value.Shadow(stage.Shadow {
+            x: page_num_of(vm, id, vm.page.tree.x, 0.0), y: page_num_of(vm, id, vm.page.tree.y, 0.0), blur: page_num_of(vm, id, vm.page.tree.blur, 0.0),
+            spread: page_num_of(vm, id, vm.page.tree.spread, 0.0), color: page_ink_of(vm, id, vm.page.tree.color),
+        }))
+    }
+    if depth == 0u32 && (name == stage.Name.Hover || name == stage.Name.Press || name == stage.Name.Skin) { return .Some(stage.Value.Look(page_props(vm, id))) }
+    let fields: Vec<stage.Field> = []
+    for pr in vm.heap.objs[id.to_u64()].props {
+        if pr.is_sym || (pr.flags & PROP_ACCESSOR) != 0u8 { continue }
+        if page_value(vm, stage.Name.Do, pr.val, depth + 1u32) is .Some(x) { fields.push(stage.Field { name: str_get_utf8(vm.strs, pr.key), value: move x }) }
+    }
+    .Some(stage.Value.Fields(move fields))
+}
+
+priv fn page_num_of(vm: Vm, id: u32, key: u32, or: f64) -> f64 {
+    let v: Slot = page_own(vm, id, key)
+    if val_is_num(v) { val_as_num(v) } else { or }
+}
+
+priv fn page_ink_of(vm: Vm, id: u32, key: u32) -> u32 {
+    let v: Slot = page_own(vm, id, key)
+    if val_is_str(v) { page_ink(str_get_utf8(vm.strs, val_as_id(v))) } else { 0u32 }
+}
+
+/// `#rrggbb` or `#rrggbbaa` as `0xrrggbbaa`.
+@overflow(wrap)
+priv fn page_ink(w: str) -> u32 {
+    let n: u32 = 0u32
+    let digits: u64 = 0u64
+    for i in 1u64..w.len() {
+        let c: u8 = w.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else { 0u8 }
+        n = n * 16u32 + d.to_u32()
+        digits += 1u64
+    }
+    if digits == 6u64 { n * 256u32 + 255u32 } else { n }
+}

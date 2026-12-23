@@ -1,0 +1,236 @@
+/// Runs pages (docs/PAGES.md) and gives what they draw as typed nodes. A `World` is one screen: it holds the modules,
+/// the records and the state of the pages in it, for as long as the screen is there. The README shows how to use it.
+namespace stage
+
+/// How many steps of the engine one draw or press may take: about 50 ms. A draw for which code has to be loaded first
+/// may take `STEPS_COLD`.
+priv const STEPS: u64 = 5_000_000u64
+priv const STEPS_COLD: u64 = 50_000_000u64
+priv const BYTES: u64 = 64_000_000u64
+
+/// One screen and everything in it.
+pub struct stage.World {
+    priv page: ps.Page
+    /// JSON of the style's id.
+    priv style: str
+    /// The kit, the style or a module that was there has changed: the stage begins again before the next draw.
+    priv renew: bool
+    /// Modules that were missing have come.
+    priv arrived: bool
+    priv cold: bool
+}
+
+/// The engine itself, compiled. Keep it for every world you make.
+pub fn stage.engine() -> Result<stage.Module, stage.Trouble> { stage.compile("stage.js", STAGE_JS) }
+
+/// An empty world of 1200 by 800 points. `seed` is what `Math.random` starts from.
+pub fn stage.world(engine: stage.Module, seed: u64) -> Result<stage.World, stage.Trouble> { world_of(engine, seed, true) }
+
+/// Without a host the page gets its samples, and its changes wait for nobody.
+priv fn world_of(engine: stage.Module, seed: u64, hosted: bool) -> Result<stage.World, stage.Trouble> {
+    let page = ps.page_new(engine, seed, BYTES)?
+    page.start("{\"kits\":{},\"hosted\":$hosted}")?
+    .Ok(stage.World { page: move page, style: "\"night\"", renew: true, arrived: false, cold: true })
+}
+
+// ---- what is in it
+
+/// Puts a module in, or a new version of one. State made with `useState` stays. The next draw uses it.
+pub fn stage.World.put(mut w: stage.World, path: str, module: stage.Module) {
+    if w.page.knows(path) || path.starts_with("kit/") || path.starts_with("styles/") { w.renew = true } else { w.arrived = true }
+    w.page.put(path, module)
+}
+
+/// Takes a module out.
+pub fn stage.World.forget(mut w: stage.World, path: str) {
+    if w.page.knows(path) { w.renew = true }
+    w.page.forget(path)
+}
+
+/// Whether there is a module at `path`.
+pub fn stage.World.knows(w: stage.World, path: str) -> bool { w.page.knows(path) }
+
+/// The modules that were asked for and are not there, since the last time this was called. Put them in and draw again:
+/// a page that needs one gives trouble until then, a preview shows what it holds instead.
+pub fn stage.World.wanted(mut w: stage.World) -> Result<Vec<str>, stage.Trouble> { w.page.call_words("wanted", "[]") }
+
+/// Shows a page: `params` is JSON, what `app.params` is there (`{}`). With `shell`, `screens/shell` is drawn around it.
+pub fn stage.World.open(mut w: stage.World, page: str, params: str, shell: bool) -> Result<bool, stage.Trouble> {
+    w.cold = true
+    w.call("open", "[${stage.quoted(page)},$params,{\"shell\":$shell}]")
+}
+
+/// The style of everything, by its id: `night` is `styles/night`.
+pub fn stage.World.set_style(mut w: stage.World, id: str) {
+    w.style = stage.quoted(id)
+    w.renew = true
+}
+
+/// What the app says about itself, as a JSON object: `{ "pages": […], "person": "Ana" }` is `app.pages`, `app.person`.
+pub fn stage.World.about(mut w: stage.World, facts: str) -> Result<bool, stage.Trouble> { w.call("about", "[$facts]") }
+
+/// The size of the screen in points.
+pub fn stage.World.resize(mut w: stage.World, width: f64, height: f64) -> Result<bool, stage.Trouble> { w.call("resize", "[$width,$height]") }
+
+/// The time zone, from `stage.zone_steps`. Without it pages are in UTC.
+pub fn stage.World.set_zone(mut w: stage.World, steps: Vec<stage.ZoneStep>) { w.page.set_zone(steps) }
+
+/// The place whose way of writing numbers and dates pages get when they name none, as the device has it: `de-DE`.
+pub fn stage.World.set_locale(mut w: stage.World, tag: str) { w.page.set_locale(tag) }
+
+/// The time, in milliseconds since 1970. Pages have no clock of their own: say it before `fire`, `key` and `draw`.
+pub fn stage.World.set_time(mut w: stage.World, ms: f64) -> Result<bool, stage.Trouble> {
+    w.page.set_time(ms)
+    w.call("at", "[$ms]")
+}
+
+// ---- records and saved values, which come from the server
+
+/// All records of a kind, as a JSON list of objects with an `id`. What the person changed since and the server has not
+/// answered yet stays on top.
+pub fn stage.World.set_rows(mut w: stage.World, kind: str, rows: str) -> Result<bool, stage.Trouble> {
+    w.call("setRows", "[${stage.quoted(kind)},$rows]")
+}
+
+/// One record, new or changed: `row` is all of it as JSON, `null` when it is gone.
+pub fn stage.World.set_row(mut w: stage.World, kind: str, id: str, row: str) -> Result<bool, stage.Trouble> {
+    w.call("setRow", "[${stage.quoted(kind)},${stage.quoted(id)},$row]")
+}
+
+/// The server's answer to `Change.n`: taken, or refused, and then the page shows what was there before. Send the record
+/// as it now is first, when the server made more of it than was asked.
+pub fn stage.World.settled(mut w: stage.World, n: u64, taken: bool) -> Result<bool, stage.Trouble> { w.call("settled", "[$n,$taken]") }
+
+/// Values of `useSaved` by their keys, as a JSON object. `null` takes one away.
+pub fn stage.World.set_saved(mut w: stage.World, values: str) -> Result<bool, stage.Trouble> { w.call("setSaved", "[$values]") }
+
+/// Which records the page reads, as the last draw had it: what the server should send, and keep sending.
+pub fn stage.World.asks(mut w: stage.World) -> Result<Vec<stage.Ask>, stage.Trouble> { w.page.asks() }
+
+/// What the page wants done, since the last time. Look after every `fire`, `key`, `tick` and `draw`.
+pub fn stage.World.acts(mut w: stage.World) -> Result<Vec<stage.Act>, stage.Trouble> { w.page.acts() }
+
+// ---- drawing
+
+/// Whether something has changed since the last draw.
+pub fn stage.World.stale(mut w: stage.World) -> bool {
+    if w.renew || w.arrived { return true }
+    match w.page.call_json("isDirty", "[]") { .Ok(s) => s == "true", .Err(_) => true }
+}
+
+/// Draws what changed, and gives the number of this draw: a node whose `touched` is lower is as it was, with all that
+/// is in it. After trouble the nodes of the last good draw stay.
+pub fn stage.World.draw(mut w: stage.World) -> Result<u64, stage.Trouble> {
+    w.page.set_steps(if w.cold || w.renew || w.arrived { STEPS_COLD } else { STEPS })
+    defer { w.page.set_steps(STEPS) }
+    if w.renew {
+        w.page.begin(w.style)?
+        w.renew = false
+        w.arrived = false
+    }
+    if w.arrived {
+        w.page.call_json("arrived", "[]")?
+        w.arrived = false
+    }
+    w.page.draw_only()?
+    w.cold = false
+    .Ok(w.page.drawn())
+}
+
+/// Node `id`; 0 is the page. The number of a node stays the same for as long as it is there.
+pub fn stage.World.node(w: stage.World, id: u32) -> view stage.Node { w.page.node(id) }
+
+/// Every node, by number. Some may be of no use any more: what counts is what is reached from node 0.
+pub fn stage.World.nodes(w: stage.World) -> view Vec<stage.Node> { w.page.nodes() }
+
+// ---- what a person does. Each says whether it changed something, so that a draw is due
+
+/// Runs what node `id` does on `event`. `arg` is JSON, the object the handler gets, see docs/PAGES.md; or use `press`,
+/// `hover`, `drag` and `change`.
+pub fn stage.World.fire(mut w: stage.World, id: u32, event: stage.Event, arg: str) -> Result<bool, stage.Trouble> {
+    w.page.fire(id, stage.event_word(event), if arg.len() == 0u64 { "[]" } else { "[$arg]" })?
+    .Ok(w.stale())
+}
+
+/// A press at `x` and `y` from the corner of the node, which is `width` by `height`.
+pub fn stage.World.press(mut w: stage.World, id: u32, x: f64, y: f64, width: f64, height: f64) -> Result<bool, stage.Trouble> {
+    w.fire(id, .Press, "{\"x\":$x,\"y\":$y,\"w\":$width,\"h\":$height}")
+}
+
+/// The pointer is over the node at `x`, `y`, or has left it.
+pub fn stage.World.hover(mut w: stage.World, id: u32, x: f64, y: f64, inside: bool) -> Result<bool, stage.Trouble> {
+    w.fire(id, .Hover, "{\"x\":$x,\"y\":$y,\"in\":$inside}")
+}
+
+/// A drag: `dx` and `dy` are since it began, `phase` is `start`, `move` or `end`.
+pub fn stage.World.drag(mut w: stage.World, id: u32, x: f64, y: f64, dx: f64, dy: f64, width: f64, height: f64, phase: str) -> Result<bool, stage.Trouble> {
+    w.fire(id, .Drag, "{\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy,\"w\":$width,\"h\":$height,\"phase\":${stage.quoted(phase)}}")
+}
+
+/// The words in an `Entry` are now `words`.
+pub fn stage.World.change(mut w: stage.World, id: u32, words: str) -> Result<bool, stage.Trouble> { w.fire(id, .Change, stage.quoted(words)) }
+
+/// A key was pressed that no field took: `a`, `left`, `enter`, `space`, as `useKey` names them.
+pub fn stage.World.key(mut w: stage.World, name: str) -> Result<bool, stage.Trouble> { w.call("key", "[${stage.quoted(name)}]") }
+
+/// How large node `id` came out. Needed for a `List`, and a `Draw` that has `Sized`.
+pub fn stage.World.measured(mut w: stage.World, id: u32, width: f64, height: f64) -> Result<bool, stage.Trouble> {
+    w.call("sized", "[${stage.quoted(w.page.path(id))},{\"w\":$width,\"h\":$height}]")
+}
+
+/// The first row of `List` `id` that is on the screen. Rows a little beyond the edges are drawn too.
+pub fn stage.World.scrolled(mut w: stage.World, id: u32, first: u64) -> Result<bool, stage.Trouble> {
+    w.call("sized", "[${stage.quoted(w.page.path(id))},{\"from\":$first}]")
+}
+
+// ---- timers
+
+/// When the next timer is due, in milliseconds since 1970. Ask after each draw, and call `tick` then.
+pub fn stage.World.due(mut w: stage.World) -> Result<Option<f64>, stage.Trouble> { w.page.call_num("due", "[]") }
+
+/// Sets the time and runs the timers that are due.
+pub fn stage.World.tick(mut w: stage.World, ms: f64) -> Result<bool, stage.Trouble> {
+    w.page.set_time(ms)
+    w.call("tick", "[$ms]")
+}
+
+// ---- keeping
+
+/// The state of `useState` as JSON, for `restore` in another world: after a restart, or when the world is made anew.
+pub fn stage.World.keep(mut w: stage.World) -> Result<str, stage.Trouble> { w.page.call_json("keep", "[]") }
+
+pub fn stage.World.restore(mut w: stage.World, state: str) -> Result<bool, stage.Trouble> { w.call("restore", "[$state]") }
+
+/// Frees what nobody can reach any more. Call it when nothing else is to be done, some time after a draw.
+pub fn stage.World.rest(mut w: stage.World) { w.page.rest() }
+
+/// How many functions the world holds. New versions of modules leave the old ones behind: when this has grown to a few
+/// times what it was, make a new world, `restore` into it what this one `keep`s, and drop this one.
+pub fn stage.World.weight(w: stage.World) -> u64 { w.page.functions() }
+
+// ---- inside
+
+priv fn stage.World.call(mut w: stage.World, name: str, args: str) -> Result<bool, stage.Trouble> {
+    w.page.call_json(name, args)?
+    .Ok(w.stale())
+}
+
+/// Words as JSON.
+pub fn stage.quoted(words: str) -> str {
+    let out: Vec<u8> = ['"']
+    for i in 0u64..words.len() {
+        let b = words.byte(i)
+        if b == '"' || b == '\\' { out.push('\\'); out.push(b) }
+        else if b < 32u8 {
+            let hex: str = "0123456789abcdef"
+            for c in std.bytes.of_str("\\u00") { out.push(c) }
+            out.push(hex.byte((b >> 4u8).to_u64()))
+            out.push(hex.byte((b & 15u8).to_u64()))
+        } else { out.push(b) }
+    }
+    out.push('"')
+    std.text.from_utf8_lossy(out)
+}
+
+/// The engine as it is, for the lab and for tests: `packages/stage_lab`.
+pub fn stage.page(seed: u64) -> Result<ps.Page, stage.Trouble> { ps.page_new(stage.engine()?, seed, BYTES) }

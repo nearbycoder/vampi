@@ -15,8 +15,51 @@ pub service Engine {
     fn check(path: str, source: str, modules: Vec<(str, str)>) -> Tried
 }
 
-/// Looks without running anything: brackets, quotes, imports and what is exported. It stands in until the engine that
-/// runs pages is here, and is enough for tests of all else.
+/// The engine that runs pages, `packages/stage`. What was compiled is kept by its hash, so a check compiles what changed.
+/// A module is tried within the limits of that engine: a page that never ends costs some seconds and nothing else.
+pub layer coven.Staged: Engine needs { std.sys.Clock } {
+    let made: std.sync.Mutex<Compiled> = std.sync.Mutex.new(Compiled {})
+
+    fn imports(source: str) -> Vec<str> { stage.facts(source).imports }
+
+    fn check(path: str, source: str, modules: Vec<(str, str)>) -> Tried {
+        let around = Map.new<str, stage.Module>()
+        let engine: Option<stage.Module> = .None
+        std.sync.Mutex.with(made) { mut c =>
+            engine = c.engine()
+            for (at, code) in modules { if c.module(at, code) is .Some(m) { around.insert(at.clone(), m) } }
+        }
+        let .Some(e) = engine else { return Tried { faults: [Fault { line: 0, why: "the engine that runs pages does not start" }] } }
+        let r = stage.check(e, path, source, around, std.sys.Clock.wall().ns.to_f64() / 1_000_000.0)
+        let out = Tried { meta: std.json.Value.parse(r.told) ?? .Null }
+        for p in r.problems { out.faults.push(Fault { line: p.line.to_u64(), why: if p.path == path { p.why.clone() } else { "in `${p.path}`: ${p.why}" }, hint: if p.near.len() > 0 { "Use ${p.near}" } else { "" } }) }
+        out
+    }
+}
+
+/// Compiled modules by path, each with the hash of what it was made of.
+priv struct Compiled {
+    engine: Option<stage.Module> = .None
+    all: Map<str, (str, stage.Module)> = Map.new<str, (str, stage.Module)>()
+}
+
+priv fn Compiled.engine(mut c: Compiled) -> Option<stage.Module> {
+    if c.engine is .None { c.engine = (stage.engine()).ok() }
+    c.engine.clone()
+}
+
+/// Nothing for one that cannot be compiled: whoever imports it is told that it is not there.
+priv fn Compiled.module(mut c: Compiled, path: str, source: str) -> Option<stage.Module> {
+    let hash = hash_of(source)
+    if c.all.get_view(path) is .Some(had) && had.0 == hash { return .Some(had.1.clone()) }
+    let m = (stage.compile(path, source)).ok() ?? return .None
+    // The kit, the styles and some parts stay far below this. Old versions go with the rest.
+    if c.all.len() > 400 { c.all.clear() }
+    c.all.insert(path.clone(), (hash, m.clone()))
+    .Some(m)
+}
+
+/// Looks without running anything: brackets, quotes, imports and what is exported. It is enough for tests of all else.
 pub layer coven.Glance: Engine {
     fn imports(source: str) -> Vec<str> { imports_in(source) }
 

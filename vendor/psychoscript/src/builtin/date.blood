@@ -390,7 +390,7 @@ priv fn bi_date_date_string(t: f64) -> str {
 }
 
 /// `00:00:00 GMT+0000 (Coordinated Universal Time)`.
-priv fn bi_date_time_string(t: f64) -> str {
+priv fn bi_date_time_string(t: f64, zone: str) -> str {
     let f: BiDateFields = bi_date_fields(t)
     let out: str = std.text.with_capacity(48u64)
     out.push_u64_pad_start(f.hours.to_u64(), 2u64, std.text.Char(48))
@@ -398,7 +398,7 @@ priv fn bi_date_time_string(t: f64) -> str {
     out.push_u64_pad_start(f.minutes.to_u64(), 2u64, std.text.Char(48))
     out.push_byte(':')
     out.push_u64_pad_start(f.seconds.to_u64(), 2u64, std.text.Char(48))
-    out.push(" GMT+0000 (Coordinated Universal Time)")
+    out.push(zone)
     out
 }
 
@@ -723,13 +723,13 @@ priv fn bi_date_receiver(mut vm: Vm, this_val: Slot, name: str) -> Option<f64> {
 priv fn bi_date_construct_time(mut vm: Vm, args: Vec<Slot>) -> Option<f64> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     if args.len() == 0u64 {
         if !vm_check_clock(mut vm) { return .None }
-        return .Some(bi_date_time_clip(vm_now_ms().to_f64()))
+        return .Some(bi_date_time_clip(page_now(mut vm)))
     }
     if args.len() > 1u64 {
         let vals_opt: Option<Vec<f64>> = bi_date_numbers(mut vm, args, 7u64)
         if vals_opt is .None { return .None }
         let vals: Vec<f64> = if vals_opt is .Some(v) { v } else { [] }
-        return .Some(bi_date_time_clip(bi_date_from_components(vals)))
+        return .Some(bi_date_time_clip(page_utc(vm, bi_date_from_components(vals))))
     }
     let first: Slot = args[0u64]
     let copied: Option<f64> = bi_date_time_of(vm, first)
@@ -738,7 +738,7 @@ priv fn bi_date_construct_time(mut vm: Vm, args: Vec<Slot>) -> Option<f64> needs
     if prim_raw is .None { return .None }
     let prim: Slot = if prim_raw is .Some(v) { v } else { SLOT_UNDEF }
     if val_is_str(prim) {
-        return .Some(bi_date_parse_text(str_get_utf8(vm.strs, val_as_id(prim))))
+        return .Some(page_parse_date(vm, str_get_utf8(vm.strs, val_as_id(prim))))
     }
     let num_raw: Option<f64> = ops_to_number(mut vm, prim)
     if num_raw is .None { return .None }
@@ -782,7 +782,7 @@ priv fn bi_date_from_components(n: Vec<f64>) -> f64 {
 priv fn bi_date_construct(mut vm: Vm, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     if !is_ctor {
         if !vm_check_clock(mut vm) { return SLOT_UNDEF }
-        let now: f64 = bi_date_time_clip(vm_now_ms().to_f64())
+        let now: f64 = bi_date_time_clip(page_now(mut vm))
         if !std.f64.is_finite(now) { return val_str(str_intern(mut vm.strs, "Invalid Date")) }
         return val_str(str_alloc(mut vm.strs, bi_date_iso_string(now)))
     }
@@ -796,13 +796,13 @@ priv fn bi_date_construct(mut vm: Vm, args: Vec<Slot>, is_ctor: bool) -> Slot ne
 priv fn bi_date_static(mut vm: Vm, op: u64, args: Vec<Slot>) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     if op == BI_DS_NOW {
         if !vm_check_clock(mut vm) { return SLOT_UNDEF }
-        return val_num(bi_date_time_clip(vm_now_ms().to_f64()))
+        return val_num(bi_date_time_clip(page_now(mut vm)))
     }
     if op == BI_DS_PARSE {
         let s_raw: Option<u32> = ops_to_string(mut vm, bi_col_arg(args, 0u64))
         if s_raw is .None { return SLOT_UNDEF }
         let sid: u32 = if s_raw is .Some(v) { v } else { ATOM_EMPTY }
-        return val_num(bi_date_parse_text(str_get_utf8(vm.strs, sid)))
+        return val_num(page_parse_date(vm, str_get_utf8(vm.strs, sid)))
     }
     let vals_opt: Option<Vec<f64>> = bi_date_numbers(mut vm, args, 7u64)
     if vals_opt is .None { return SLOT_UNDEF }
@@ -862,7 +862,8 @@ priv fn bi_date_proto(mut vm: Vm, op: u64, this_val: Slot, args: Vec<Slot>) -> S
     }
     if op == BI_DP_GET_TZ_OFFSET {
         if !std.f64.is_finite(t) { return SLOT_NAN }
-        return SLOT_ZERO
+        let ahead: f64 = page_ahead(vm, t)
+        return if ahead == 0.0 { SLOT_ZERO } else { val_num(0.0 - ahead / 60_000.0) }
     }
     if op == BI_DP_TO_DATE_STRING { return bi_date_text(mut vm, t, 4u8) }
     if op == BI_DP_TO_TIME_STRING { return bi_date_text(mut vm, t, 5u8) }
@@ -875,9 +876,10 @@ priv fn bi_date_proto(mut vm: Vm, op: u64, this_val: Slot, args: Vec<Slot>) -> S
             return SLOT_UNDEF
         }
         let mode: u8 = if op == BI_DP_TO_LOCALE_DATE { 1u8 } else if op == BI_DP_TO_LOCALE_TIME { 2u8 } else { 0u8 }
-        return val_str(str_alloc(mut vm.strs, bi_date_en_us_locale(t, mode)))
+        if vm.page.on { return page_when_words(mut vm, t, mode, loc_arg, opt_arg) }
+        return val_str(str_alloc(mut vm.strs, bi_date_en_us_locale(page_local(vm, t), mode)))
     }
-    bi_date_text(mut vm, t, 0u8)
+    bi_date_text(mut vm, t, if vm.page.on { 9u8 } else { 0u8 })
 }
 
 /// `M/D/YYYY`, `h:mm:ss AM/PM`, and `M/D/YYYY, h:mm:ss AM/PM` in UTC (en-US locale format).
@@ -925,8 +927,10 @@ priv fn bi_date_text(mut vm: Vm, t: f64, kind: u8) -> Slot {
     if kind == 1u8 { return val_str(str_alloc(mut vm.strs, bi_date_iso_date(t))) }
     if kind == 2u8 { return val_str(str_alloc(mut vm.strs, bi_date_iso_time(t))) }
     if kind == 3u8 { return val_str(str_alloc(mut vm.strs, bi_date_utc_string(t))) }
-    if kind == 4u8 { return val_str(str_alloc(mut vm.strs, bi_date_date_string(t))) }
-    if kind == 5u8 { return val_str(str_alloc(mut vm.strs, bi_date_time_string(t))) }
+    let ahead: f64 = page_ahead(vm, t)
+    if kind == 4u8 { return val_str(str_alloc(mut vm.strs, bi_date_date_string(t + ahead))) }
+    if kind == 5u8 { return val_str(str_alloc(mut vm.strs, bi_date_time_string(t + ahead, page_zone_words(ahead)))) }
+    if kind == 9u8 { return val_str(str_alloc(mut vm.strs, "${bi_date_date_string(t + ahead)} ${bi_date_time_string(t + ahead, page_zone_words(ahead))}")) }
     if kind == 6u8 { return val_str(str_alloc(mut vm.strs, bi_date_locale_string(t))) }
     if kind == 7u8 { return val_str(str_alloc(mut vm.strs, bi_date_locale_date_str(t))) }
     if kind == 8u8 { return val_str(str_alloc(mut vm.strs, bi_date_locale_time_str(t))) }
@@ -940,7 +944,7 @@ priv fn bi_date_getter_call(mut vm: Vm, which: u64, this_val: Slot) -> Slot {
     if t_raw is .None { return SLOT_UNDEF }
     let t: f64 = if t_raw is .Some(v) { v } else { std.f64.NAN }
     if !std.f64.is_finite(t) { return SLOT_NAN }
-    let f: BiDateFields = bi_date_fields(t)
+    let f: BiDateFields = bi_date_fields(if which < 8u64 { page_local(vm, t) } else { t })
     let i: u64 = which % 8u64
     if i == 0u64 { return val_num(f.year.to_f64()) }
     if i == 1u64 { return val_num(f.month.to_f64()) }
@@ -970,7 +974,8 @@ priv fn bi_date_setter_call(mut vm: Vm, which: u64, this_val: Slot, args: Vec<Sl
         return val_num(set_to)
     }
     if which < 13u64 && std.f64.is_nan(time) { return SLOT_NAN }
-    let t: f64 = if std.f64.is_nan(time) { 0.0 } else { time }
+    let local: bool = which % 2u64 == 1u64
+    let t: f64 = if std.f64.is_nan(time) { 0.0 } else if local { page_local(vm, time) } else { time }
     let f: BiDateFields = bi_date_fields(t)
     let d: f64 = bi_date_day(t)
     let h: f64 = f.hours.to_f64()
@@ -996,7 +1001,7 @@ priv fn bi_date_setter_call(mut vm: Vm, which: u64, this_val: Slot, args: Vec<Sl
     } else {
         bi_date_make_date(bi_date_make_day(first, bi_date_val_at(vals, 1u64, mo), bi_date_val_at(vals, 2u64, dt)), bi_date_time_within_day(t))
     }
-    let newt: f64 = bi_date_time_clip(date)
+    let newt: f64 = bi_date_time_clip(if local { page_utc(vm, date) } else { date })
     let id: u32 = val_as_id(this_val)
     let at: u64 = vm.heap.objs[id.to_u64()].payload.to_u64()
     vm.heap.dates[at] = newt
@@ -1025,5 +1030,5 @@ priv fn bi_date_to_primitive(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slo
     if t_raw is .None { return SLOT_UNDEF }
     let t: f64 = if t_raw is .Some(v) { v } else { std.f64.NAN }
     if is_number { return val_num(t) }
-    bi_date_text(mut vm, t, 0u8)
+    bi_date_text(mut vm, t, if vm.page.on { 9u8 } else { 0u8 })
 }

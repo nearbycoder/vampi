@@ -153,6 +153,8 @@ priv struct Obj {
     visit: u32,
     props: Vec<Prop>,
     prop_idx: u32,
+    /// Pages: a number for an object that never changes (`page/fast.blood`), 0 for every other.
+    mark: u32 = 0u32,
 }
 
 /// What a function object holds. `bound_this` is `SLOT_UNINIT` unless the function is an arrow,
@@ -165,6 +167,8 @@ priv struct ClosureObj {
     home: Slot,
     fields_proto: i32,
     class_parent: i32,
+    /// Pages: functions from earlier draws that are still in use for this one (`page/fast.blood`, `page_follow`).
+    older: Vec<Slot> = [],
 }
 
 /// What a builtin or host function object holds; `native_id` selects the implementation.
@@ -451,6 +455,25 @@ priv struct Heap {
     prop_idxs: Vec<Map<u64, u32>>,
     /// Recycled indices into `prop_idxs`.
     free_prop_idxs: Vec<u32>,
+    /// Pages run for hours: with `recycle` the places of dead arrays, functions, maps, iterators, dates and regular
+    /// expressions are used again, as those of promises are.
+    recycle: bool = false,
+    free_arrays: Vec<u32> = [],
+    free_closures: Vec<u32> = [],
+    free_maps: Vec<u32> = [],
+    free_iters: Vec<u32> = [],
+    free_dates: Vec<u32> = [],
+    free_regexps: Vec<u32> = [],
+}
+
+/// The last number of a list of free places, if there is one.
+@inline
+priv fn heap_free_place(mut free: Vec<u32>) -> Option<u32> {
+    let n: u64 = free.len()
+    if n == 0u64 { return .None }
+    let at: u32 = free[n - 1u64]
+    free.truncate(n - 1u64)
+    .Some(at)
 }
 
 // -- construction -------------------------------------------------------------------------
@@ -558,6 +581,7 @@ priv fn heap_alloc_obj(mut heap: Heap, kind: u8, proto: i32, payload: u32) -> u3
         heap.objs[at].payload = payload
         heap.objs[at].alive = true
         heap.objs[at].visit = 0u32
+        heap.objs[at].mark = 0u32
         heap.objs[at].props.clear()
         heap_drop_prop_idx(mut heap, at)
         return id
@@ -584,22 +608,34 @@ priv fn heap_free_obj(mut heap: Heap, id: u32) {
     heap.free_objs.push(id)
 }
 
+/// An empty element list.
+@inline
+priv fn heap_new_elems(mut heap: Heap) -> u32 {
+    if heap_free_place(mut heap.free_arrays) is .Some(at) { return at }
+    heap.arrays.push(Vec.new<Slot>())
+    (heap.arrays.len() - 1u64).to_u32()
+}
+
 /// An array whose element list (in `heap.arrays`) is empty.
 priv fn heap_alloc_array(mut heap: Heap, proto: i32) -> u32 {
-    let idx: u32 = heap.arrays.len().to_u32()
-    heap.arrays.push(Vec.new<Slot>())
+    let idx: u32 = heap_new_elems(mut heap)
     heap_alloc_obj(mut heap, KIND_ARRAY, proto, idx)
 }
 
 /// An `arguments` object; it keeps its indexed elements in `heap.arrays`, like an array.
 priv fn heap_alloc_arguments(mut heap: Heap, proto: i32) -> u32 {
-    let idx: u32 = heap.arrays.len().to_u32()
-    heap.arrays.push(Vec.new<Slot>())
+    let idx: u32 = heap_new_elems(mut heap)
     heap_alloc_obj(mut heap, KIND_ARGUMENTS, proto, idx)
 }
 
 /// A function object for `FuncProto` `proto_id`; the caller sets `upvals` / `bound_this` after.
 priv fn heap_alloc_closure(mut heap: Heap, proto: i32, proto_id: u32) -> u32 {
+    if heap_free_place(mut heap.free_closures) is .Some(at) {
+        heap.closures[at.to_u64()].proto_id = proto_id
+        heap.closures[at.to_u64()].bound_this_cell = -1i32
+        heap.closures[at.to_u64()].older.clear()
+        return heap_alloc_obj(mut heap, KIND_CLOSURE, proto, at)
+    }
     let idx: u32 = heap.closures.len().to_u32()
     heap.closures.push(ClosureObj {
         proto_id: proto_id,
@@ -653,8 +689,10 @@ priv fn heap_alloc_accessor(mut heap: Heap, get: Slot, set: Slot) -> u32 {
 /// A Map, Set, WeakMap or WeakSet object over a fresh `OrderedMapObj`. A weak one is recorded in
 /// `heap.weak_objs`, the collector's index of the objects whose keys do not keep their values alive.
 priv fn heap_alloc_omap(mut heap: Heap, kind: u8, proto: i32) -> u32 {
-    let idx: u32 = heap.maps.len().to_u32()
-    heap.maps.push(omap_new())
+    let idx: u32 = match heap_free_place(mut heap.free_maps) {
+        .Some(at) => at,
+        .None => { heap.maps.push(omap_new()); (heap.maps.len() - 1u64).to_u32() }
+    }
     let id: u32 = heap_alloc_obj(mut heap, kind, proto, idx)
     if kind == KIND_WEAKMAP || kind == KIND_WEAKSET {
         heap.weak_objs.push(id)
@@ -951,17 +989,26 @@ priv fn heap_bigint_bytes(b: BigIntVal) -> u64 {
 }
 
 priv fn heap_alloc_regexp(mut heap: Heap, proto: i32, pattern: u32, flags: u8) -> u32 {
-    let idx: u32 = heap.regexps.len().to_u32()
-    heap.regexps.push(RegExpObj {
+    let made: RegExpObj = RegExpObj {
         pattern: pattern,
         flags: flags,
         last_index: SLOT_ZERO,
-    })
+    }
+    if heap_free_place(mut heap.free_regexps) is .Some(at) {
+        heap.regexps[at.to_u64()] = made
+        return heap_alloc_obj(mut heap, KIND_REGEXP, proto, at)
+    }
+    let idx: u32 = heap.regexps.len().to_u32()
+    heap.regexps.push(made)
     heap_alloc_obj(mut heap, KIND_REGEXP, proto, idx)
 }
 
 /// A Date whose time value (ms since the epoch, `NaN` when invalid) is `time`.
 priv fn heap_alloc_date(mut heap: Heap, proto: i32, time: f64) -> u32 {
+    if heap_free_place(mut heap.free_dates) is .Some(at) {
+        heap.dates[at.to_u64()] = time
+        return heap_alloc_obj(mut heap, KIND_DATE, proto, at)
+    }
     let idx: u32 = heap.dates.len().to_u32()
     heap.dates.push(time)
     heap_alloc_obj(mut heap, KIND_DATE, proto, idx)
@@ -992,8 +1039,7 @@ priv fn heap_alloc_host_items(mut heap: Heap, proto: i32, handler: Slot) -> u32 
 
 /// An iterator cursor at index 0 over `target`, not yet done.
 priv fn heap_alloc_iter(mut heap: Heap, proto: i32, kind: u8, target: Slot) -> u32 {
-    let idx: u32 = heap.iters.len().to_u32()
-    heap.iters.push(IterObj {
+    let made: IterObj = IterObj {
         kind: kind,
         target: target,
         index: 0u64,
@@ -1003,7 +1049,13 @@ priv fn heap_alloc_iter(mut heap: Heap, proto: i32, kind: u8, target: Slot) -> u
         limit: 0u64,
         extra_keys: [],
         inner_iter: SLOT_UNDEF,
-    })
+    }
+    if heap_free_place(mut heap.free_iters) is .Some(at) {
+        heap.iters[at.to_u64()] = move made
+        return heap_alloc_obj(mut heap, KIND_ITER, proto, at)
+    }
+    let idx: u32 = heap.iters.len().to_u32()
+    heap.iters.push(move made)
     heap_alloc_obj(mut heap, KIND_ITER, proto, idx)
 }
 

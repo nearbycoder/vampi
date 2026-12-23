@@ -3385,7 +3385,8 @@ priv fn bi_arr_sort_merge(mut vm: Vm, src: Vec<Slot>, mut dst: Vec<Slot>, src_ke
     true
 }
 
-/// Whether `a` sorts at or before `b`: the comparator's answer, a numeric compare, or a string
+/// Whether `a` sorts at or before `b`. The comparator is asked about the later one first, as in V8 and other engines, so that
+/// one that never says 0 (`a < b ? -1 : 1`) keeps equal items in their order. The answer is the comparator's answer, a numeric compare, or a string
 /// compare of the precomputed keys. The comparator's two-slot buffer belongs to the caller.
 /// Inlined into both sort passes, where it is the innermost call of the whole sort.
 @inline
@@ -3393,10 +3394,10 @@ priv fn bi_arr_sort_leq(mut vm: Vm, a: Slot, b: Slot, cmp: Slot, numeric: bool, 
     if !val_is_undef(cmp) {
         let res: Option<Slot> = Option.None
         if fast_cb.valid {
-            res = vm_call_fast2(mut vm, fast_cb, a, b)
+            res = vm_call_fast2(mut vm, fast_cb, b, a)
         } else {
-            call_args[0u64] = a
-            call_args[1u64] = b
+            call_args[0u64] = b
+            call_args[1u64] = a
             res = vm_call(mut vm, cmp, SLOT_UNDEF, call_args)
         }
         if !(res is .Some(_)) { return Option.None }
@@ -3408,13 +3409,12 @@ priv fn bi_arr_sort_leq(mut vm: Vm, a: Slot, b: Slot, cmp: Slot, numeric: bool, 
         }
         if val_is_num(r) {
             let d: f64 = val_as_num(r)
-            return Option.Some(d <= 0.0 || std.f64.is_nan(d))
+            return Option.Some(!(d < 0.0))
         }
         let nx: Option<f64> = ops_to_number(mut vm, r)
         if !(nx is .Some(_)) { return Option.None }
         let x: f64 = if nx is .Some(v) { v } else { 0.0 }
-        if std.f64.is_nan(x) { return Option.Some(true) }
-        return Option.Some(x <= 0.0)
+        return Option.Some(!(x < 0.0))
     }
     if numeric {
         let a_big: bool = val_is_big(a)
