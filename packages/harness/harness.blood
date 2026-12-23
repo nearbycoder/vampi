@@ -1,9 +1,12 @@
 /// The harness runs an agent a person already has, for one turn, and reports what it does as
 /// [[Event]]s. It only starts the vendor's own program: sign-in, limits and models stay there.
 ///
-/// Claude Code runs in its print mode, Codex as its app server. Antigravity and OpenCode speak the
-/// Agent Client Protocol. Where an agent may ask, the person answers through [[Control]]. Each is
-/// told, in its own settings, to use no tools but Vampi's.
+/// Claude Code runs in its print mode and Codex as its app server. Antigravity and OpenCode speak
+/// the Agent Client Protocol. Where an agent may ask, the person answers through [[Control]]. Each
+/// is told, in its own settings, to use no tools but Vampi's.
+///
+/// A program that can take more than one turn stays open between those of a chat: see `keeper.blood`.
+/// What differs between vendors is behind [[Voice]].
 namespace harness
 
 pub const VERSION: str = "0.1.0"
@@ -60,21 +63,45 @@ priv fn drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Control, m
     if !confine(job.agent, job.cwd)? {
         return .Failed { message: "${job.cwd} already holds $name settings that are not Vampi's" }
     }
+    let fit = fit_of(job, path)
+    if move take(control, job.chat) is .Some(kept) {
+        let o = move kept
+        let alive = (o.child.try_wait() ?? .None) is .None
+        if alive && o.round == round_now(control) && o.fit == fit && o.session == job.session && again(mut o.voice, job) {
+            let (end, lost) = turn(move o, job, events, control, mut asks)
+            if !lost { return end }
+        } else { part(move o) }
+    }
     let cmd = std.sys.command(path)
     cmd.args = arguments(job)
     cmd.cwd = job.cwd.clone()
-    let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != TOKEN]
-    env.push("$TOKEN=${job.mcp_token}")
-    cmd.env = .Some(env)
+    cmd.env = .Some(own_env())
+    if cmd.env is .Some(env) {
+        let all = env.clone()
+        all.push("$TOKEN=${job.mcp_token}")
+        cmd.env = .Some(all)
+    }
+    let round = round_now(control)
+    let voice = begin(job, "ask${std.sys.Clock.wall().ns}")
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    let end = try { talk(mut child, job, events, control, mut asks)? } catch {
+    let (end, _) = turn(Open { child: move child, voice: move voice, chat: job.chat.clone(), fit, round, session: job.session.clone() }, job, events, control, mut asks)
+    end
+}
+
+/// Vampi's environment without any token of a run.
+priv fn own_env() -> Vec<str> needs { std.sys.Env } { ["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != TOKEN] }
+
+/// Runs a turn on a program and then keeps or ends it. The second part of the answer is `true` when
+/// the program was gone before it said a word, so the turn can still be given to another.
+priv fn turn(move o: Open, job: Job, events: std.sync.Sink<(str, Event)>, control: Control, mut asks: Vec<str>) -> (Event, bool) needs { std.sys.Process, std.sys.Clock } {
+    o.heard = false
+    o.sound = false
+    let end = try { talk(mut o, job, events, control, mut asks)? } catch {
         e => Event.Failed { message: "Lost ${job.agent}: ${std.text.show(e)}" },
     }
-    child.close_stdin()
-    let _ = child.wait_within(GRACE_NS) ?? .None
-    // Also ends anything the agent left running in its process group.
-    std.sys.IoChild.abort(move child)
-    end
+    let lost = !o.heard && end is .Failed { message: _ }
+    if o.sound && stays(job.agent) { keep(control, move o) } else { part(move o) }
+    (end, lost)
 }
 
 /// The command line. It holds no secret, because other users can read it.
@@ -145,67 +172,54 @@ priv fn lines_in(mut rest: std.bytes.Bytes, chunk: [u8]) -> Vec<str> {
     out
 }
 
-/// Feeds the agent and reads it until the turn ends, the agent dies or the person stops it.
-priv fn talk(mut child: std.sys.IoChild, job: Job, events: std.sync.Sink<(str, Event)>, control: Control, mut asks: Vec<str>) -> Event needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
-    let acp = speaks_acp(job.agent)
-    let codex = job.agent == "codex"
-    let tag = "ask${std.sys.Clock.wall().ns}"
-    let a = acp_start(job, tag)
-    let c = codex_start(job, tag)
-    if !acp && !codex {
-        // An agent that refuses its arguments closes stdin; its stderr says why.
-        let _ = try child.write_all(std.bytes.of_str(job.prompt).view_of())
-        child.close_stdin()
-    }
-    let rest = std.bytes.Bytes.new()
+/// Feeds the program and reads it until the turn ends, the program dies or the person stops it.
+priv fn talk(mut o: Open, job: Job, events: std.sync.Sink<(str, Event)>, control: Control, mut asks: Vec<str>) -> Event needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let chunk = std.bytes.Bytes.new()
     let complaints = std.bytes.Bytes.new()
     let stopping: Option<u64> = .None
     loop {
-        if acp || codex {
-            let lines = if codex { std.mem.take(mut c.out) } else { std.mem.take(mut a.out) }
-            for line in lines { let _ = try child.write_all(std.bytes.of_str("$line\n").view_of()) }
-        }
+        // A program that refuses its arguments closes stdin; its stderr says why.
+        for line in outbox(mut o.voice) { let _ = try o.child.write_all(std.bytes.of_str("$line\n").view_of()) }
+        if reads_to_end(job.agent) { o.child.close_stdin() }
         chunk.clear()
         let quiet = false
-        let got = try { child.read_stdout_within(mut chunk, TICK_NS)? } catch {
+        let got = try { o.child.read_stdout_within(mut chunk, TICK_NS)? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => { quiet = true; 0 },
             _ => ?
         }
-        if complaints.len() < 65536 { let _ = try child.read_stderr_within(mut complaints, 0) }
-        for line in lines_in(mut rest, chunk.view_of()) {
-            let found = match job.agent {
-                "claude" => claude_line(mut a.turn, line),
-                "codex" => codex_line(mut c, line),
-                _ => acp_line(mut a, line),
-            }
-            for e in move found {
+        if complaints.len() < 65536 { let _ = try o.child.read_stderr_within(mut complaints, 0) }
+        for line in lines_in(mut o.rest, chunk.view_of()) {
+            o.heard = true
+            for e in hear(mut o.voice, line) {
+                if e is .Session { id } { o.session = id.clone() }
                 if e is .Ask { id, title: _, options } {
                     wait_on(control, id, options)
                     asks.push(id.clone())
                 }
-                let _ = events.send((job.chat.clone(), move e))
+                let _ = events.send((job.chat.clone(), e.clone()))
             }
         }
-        if codex { a.turn.end = c.turn.end.clone(); a.turn.error = c.turn.error.clone() }
         let over = !quiet && got == 0
-        if quiet && child.try_wait()? is .Some(_) { over = true }
+        if quiet && o.child.try_wait()? is .Some(_) { over = true }
+        let end = turn_of(o.voice).end.clone()
         if stopping is .Some(since) {
-            if over || a.turn.end is .Some(_) || std.sys.Clock.now() - since > GRACE_NS { return .Done }
-        } else if a.turn.end is .Some(end) {
-            return end.clone()
+            // Its own end of the turn leaves the program and its session fit for the next one.
+            o.sound = !over && end is .Some(_)
+            if over || o.sound || std.sys.Clock.now() - since > GRACE_NS { return .Done }
+        } else if move end is .Some(e) {
+            // A sign-in or a limit may be read only at the start, so a failed program is not kept.
+            o.sound = !over && e is .Done
+            return e
         } else if over {
-            return .Failed { message: last_words(job.agent, a.turn.error, complaints) }
+            return .Failed { message: last_words(job.agent, turn_of(o.voice).error, complaints) }
         } else if is_stopped(control, job.chat) {
             stopping = .Some(std.sys.Clock.now())
-            if acp || codex { if !(if codex { codex_cancel(mut c) } else { acp_cancel(mut a) }) { return .Done } } else {
-                let _ = try std.sys.Process.kill(child.pid().to_u64(), SIGTERM)
+            if !hush(mut o.voice) {
+                if speaks_acp(job.agent) { return .Done }
+                let _ = try std.sys.Process.kill(o.child.pid().to_u64(), SIGTERM)
             }
         } else {
-            let open = if codex { [x.id.clone() for x in c.asked] } else { [x.id.clone() for x in a.asked] }
-            for id in open {
-                if answer_to(control, id) is .Some(option) { if codex { codex_answer(mut c, id, option) } else { acp_answer(mut a, id, option) } }
-            }
+            for id in open_asks(o.voice) { if answer_to(control, id) is .Some(option) { reply_to(mut o.voice, id, option) } }
         }
     }
 }

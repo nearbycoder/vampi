@@ -31,7 +31,7 @@ priv struct CodexAsk { id: str, rpc: str, question: str, replies: Vec<(str, str)
 /// One open `codex app-server`, which can do turn after turn of one chat.
 priv struct Codex {
     job: Job,
-    /// Starts every question id, so two turns never share one.
+    /// Starts every question id, so two programs never share one.
     tag: str,
     turn: Turn = Turn {},
     /// Requests without a reply yet, as id and method.
@@ -74,9 +74,8 @@ priv fn codex_start(job: Job, tag: str) -> Codex {
 
 /// Starts the next turn of the same chat on a program that finished its last one. The program keeps
 /// the `system`, `cwd` and MCP address and token it was started with; model and effort may change.
-priv fn codex_again(mut c: Codex, job: Job, tag: str) {
+priv fn codex_again(mut c: Codex, job: Job) {
     c.job = job.clone()
-    c.tag = tag.clone()
     c.turn = Turn {}
     c.turn_id = ""
     c.stopping = false
@@ -274,8 +273,7 @@ priv fn codex_tool(mut c: Codex, item: std.json.Value, ended: bool, mut out: Vec
     }
     if output.is_empty() { output = text(field(item, "error"), "message") }
     let bad = text(item, "status") == "failed" || text(item, "status") == "declined"
-    c.turn.gap = true
-    out.push(.Tool { id: text(item, "id"), name, status: if !ended { "running" } else if bad { "failed" } else { "done" }, input: input.encode(), output })
+    tool(mut c.turn, text(item, "id"), name, if !ended { "running" } else if bad { "failed" } else { "done" }, input.encode(), output, mut out)
 }
 
 /// Turns a request of Codex's into questions for the person. The words and choices are Codex's.
@@ -403,6 +401,7 @@ priv fn codex_ask(method: str, params: std.json.Value) -> std.json.Value needs {
     let .Some(path) = locate("codex") else { return .Null }
     let cmd = std.sys.command(path)
     cmd.args = codex_arguments()
+    cmd.env = .Some(own_env())
     let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => return .Null }
     let reply = try { codex_exchange(mut child, method, params)? } catch { std.sys.IoError { .. } => std.json.Value.Null }
     child.close_stdin()

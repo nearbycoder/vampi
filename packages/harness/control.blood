@@ -8,18 +8,25 @@ priv struct Desk { open: Vec<str> = [], stopped: Vec<str> = [], asks: Vec<Pendin
 
 /// One per server. Hand each task its own [[Control.share]] and release every handle.
 ///
-/// It also keeps the environment agents run in, because worker threads may not read it.
-pub struct Control { priv desk: std.sync.Shared<std.sync.Mutex<Desk>>, priv env: std.sys.EnvMap }
+/// It also keeps the programs that wait for their chat's next turn, and the environment agents run
+/// in, because worker threads may not read it.
+pub struct Control { priv desk: std.sync.Shared<std.sync.Mutex<Desk>>, priv kept: std.sync.Shared<std.sync.Mutex<Kept>>, priv env: std.sys.EnvMap }
 
 pub fn Control.new() -> Control needs { std.sys.Env } {
-    Control { desk: std.sync.Shared.new_mutex(Desk {}), env: std.sys.Env.snapshot() }
+    Control { desk: std.sync.Shared.new_mutex(Desk {}), kept: std.sync.Shared.new_mutex(no_programs()), env: std.sys.Env.snapshot() }
 }
 
-pub fn Control.share(c: Control) -> Control { Control { desk: c.desk.share(), env: c.env.clone() } }
+pub fn Control.share(c: Control) -> Control { Control { desk: c.desk.share(), kept: c.kept.share(), env: c.env.clone() } }
 
-pub fn Control.release(move c: Control) {
-    let Control { desk, env: _ } = move c
+/// The last handle also ends every program that is still open.
+pub fn Control.release(move c: Control) needs { std.sys.Process } {
+    let Control { desk, kept, env: _ } = move c
     std.sync.Shared.release_mutex(move desk)
+    std.sync.Shared.release_mutex_with(move kept) { move k =>
+        let Kept { idle, leaving, .. } = move k
+        part_all(move idle)
+        part_all(move leaving)
+    }
 }
 
 /// Says a run for `chat` is on its way, so a stop sent before it starts still counts. [[run]]
@@ -54,6 +61,11 @@ pub fn Control.answer(c: Control, ask_id: str, option_id: str) -> bool {
 
 priv fn is_stopped(c: Control, chat: str) -> bool {
     std.sync.Shared.with_mutex(c.desk) { mut d => d.stopped.contains(chat) }
+}
+
+/// How many other chats have a run on its way.
+priv fn working(c: Control, chat: str) -> u64 {
+    std.sync.Shared.with_mutex(c.desk) { mut d => d.open.len() - (if d.open.contains(chat) { 1 } else { 0 }) }
 }
 
 priv fn wait_on(c: Control, ask: str, options: Vec<Choice>) {
