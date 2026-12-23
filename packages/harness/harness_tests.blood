@@ -1,0 +1,278 @@
+namespace harness
+
+priv fn job(agent: str) -> Job {
+    Job { chat: "c1", agent: agent.clone(), prompt: "hello", session: "", system: "", model: "", cwd: "/tmp", mcp_url: "http://127.0.0.1:1/mcp", mcp_token: "secret" }
+}
+
+/// Events as short lines, one per event.
+priv fn told(events: Vec<Event>) -> str {
+    let out = ""
+    for e in events {
+        out.push(match e {
+            .Session { id } => "session $id",
+            .Text { delta } => "text $delta",
+            .Thinking { delta } => "thinking $delta",
+            .Tool { id: _, name, status } => "tool $name $status",
+            .Ask { id, title, options } => "ask $id $title ${options.len()}",
+            .Done => "done",
+            .Failed { message } => "failed $message",
+        })
+        out.push(";")
+    }
+    out
+}
+
+/// Everything a turn said, with its end last.
+priv fn heard(agent: str, recorded: str) -> str {
+    let t = Turn {}
+    let all: Vec<Event> = []
+    for line in recorded.lines() {
+        for e in (if agent == "claude" { claude_line(mut t, line) } else { codex_line(mut t, line) }) { all.push(e.clone()) }
+    }
+    if t.end is .Some(end) { all.push(end.clone()) }
+    told(all)
+}
+
+/// Plays an agent's recorded lines to a client and returns it with what it reported.
+priv fn play(j: Job, recorded: str) -> (Acp, str) {
+    let a = acp_start(j, "ask")
+    let all: Vec<Event> = []
+    for line in recorded.lines() { for e in acp_line(mut a, line) { all.push(e.clone()) } }
+    if a.turn.end is .Some(end) { all.push(end.clone()) }
+    (a, told(all))
+}
+
+test "Claude Code: a tool, then streamed text said once" {
+    assert heard("claude", CLAUDE_TURN) == "session id-1;tool ping running;tool ping done;text m;text cp__vampi__;text ping\nok;done;"
+}
+
+test "Claude Code signed out fails in its own words" {
+    let said = heard("claude", CLAUDE_SIGNED_OUT)
+    assert said.ends_with("failed Not logged in · Please run /login;")
+    assert !said.contains("text ")
+}
+
+test "Codex: messages are separate paragraphs and only real tools show" {
+    let said = heard("codex", CODEX_TURN)
+    assert said.contains("list the available tool names.;tool ping running;tool ping done;text \n\n;text apply_patch")
+    assert said.ends_with("ok;done;")
+}
+
+test "Codex refusing a model fails once, in its own words" {
+    let said = heard("codex", CODEX_REFUSED)
+    assert said.split("failed").len() == 2
+    assert said.ends_with("failed The 'no-such-model' model is not supported when using Codex with a ChatGPT account.;")
+}
+
+test "an error wrapped as JSON text is unwrapped" {
+    assert words(r#"{"type":"error","status":429,"error":{"message":"You've hit your usage limit."}}"#) == "You've hit your usage limit."
+    assert words("plain words") == "plain words"
+}
+
+test "Antigravity: the question reaches the person and their answer goes back" {
+    let j = job("antigravity")
+    j.model = "gemini-helium"
+    j.system = "be kind"
+    let (a, said) = play(j, ANTIGRAVITY_TURN)
+    assert said.starts_with("session id-1;tool ping running;ask askx1 Run mcp_vampi_ping 2;tool ping done;text pong")
+    assert said.ends_with("done;")
+    acp_answer(mut a, "askx1", "allow")
+    assert a.out.len() == 5
+    assert a.out[0].contains(r#""clientInfo":{"name":"vampi""#)
+    assert a.out[1].contains(r#""headers":[{"name":"Authorization","value":"Bearer secret"}]"#)
+    assert a.out[1].contains(r#""systemPrompt":{"append":"be kind"}"#)
+    assert a.out[2].contains(r#""configId":"model","value":"gemini-helium""#)
+    assert !a.out[3].contains("be kind")
+    assert a.out[4] == r#"{"jsonrpc":"2.0","id":"1","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}"#
+}
+
+test "OpenCode: a tool, then text; system words travel in the first prompt" {
+    let j = job("opencode")
+    j.model = "openai/gpt-5.6-luna"
+    j.system = "be kind"
+    let (a, said) = play(j, OPENCODE_TURN)
+    assert said == "session id-1;tool ping running;tool ping done;text functions;text .vampi_ping\n;text multi_tool_use.parallel\nok;done;"
+    assert a.out[3].contains(r#""prompt":[{"type":"text","text":"be kind"},{"type":"text","text":"hello"}]"#)
+}
+
+test "OpenCode at its limit fails in its own words" {
+    let j = job("opencode")
+    j.model = "opencode/deepseek-v4.1-flash-free"
+    let (_, said) = play(j, OPENCODE_LIMIT)
+    assert said.ends_with("failed Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.;")
+}
+
+test "a resumed session keeps its id, and a cancelled turn is done" {
+    let j = job("opencode")
+    j.model = "openai/gpt-5.6-luna"
+    j.session = "ses1"
+    let (a, said) = play(j, OPENCODE_CANCEL)
+    assert said == "session ses1;done;"
+    assert a.out[1].contains(r#""method":"session/resume""#) && a.out[1].contains(r#""sessionId":"ses1""#)
+}
+
+test "a model the agent does not offer is named, not swapped" {
+    let j = job("opencode")
+    j.model = "nope"
+    let (_, said) = play(j, OPENCODE_TURN)
+    assert said == "session id-1;failed opencode offers no model named nope;"
+}
+
+test "history an agent replays while loading is not this turn's text" {
+    let j = job("opencode")
+    j.session = "s"
+    let a = acp_start(j, "ask")
+    let _ = acp_line(mut a, r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}}"#)
+    assert a.out[1].contains(r#""method":"session/load""#)
+    let chunk = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#
+    assert acp_line(mut a, chunk).len() == 0
+    let _ = acp_line(mut a, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#)
+    assert told(acp_line(mut a, chunk)) == "text hi;"
+}
+
+test "stopping answers open questions as cancelled before it cancels the turn" {
+    let a = acp_start(job("opencode"), "ask")
+    a.phase = .Prompt
+    a.session = "s"
+    a.out.clear()
+    let _ = acp_line(mut a, r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t","title":"Edit"},"options":[{"optionId":"y","name":"Yes","kind":"allow_once"}]}}"#)
+    assert a.out.len() == 0
+    assert acp_cancel(mut a)
+    assert a.out[0] == r#"{"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"cancelled"}}}"#
+    assert a.out[1].contains("session/cancel")
+}
+
+test "requests Vampi did not offer are refused" {
+    let a = acp_start(job("opencode"), "ask")
+    let _ = acp_line(mut a, r#"{"jsonrpc":"2.0","id":"x","method":"fs/read_text_file","params":{}}"#)
+    assert a.out[1].contains(r#""id":"x","error":{"code":-32601"#)
+}
+
+test "no command line holds the token, and settings keep their quotes" {
+    for name in ["claude", "codex", "antigravity", "opencode"] {
+        let j = job(name)
+        j.system = "say \"hi\"\nthen stop"
+        j.session = "old"
+        let line = std.text.join(arguments(j), "\u{1f}")
+        assert !line.contains("secret")
+        if name == "claude" { assert line.contains(r#""Authorization":"Bearer ${VAMPI_MCP_TOKEN}""#) }
+        if name == "codex" {
+            assert line.contains(r#"developer_instructions="say \"hi\"\nthen stop""#)
+            assert line.starts_with("exec\u{1f}resume\u{1f}") && line.ends_with("\u{1f}old\u{1f}-")
+        }
+    }
+}
+
+test "lines survive any split, even inside a letter" {
+    let text = "{\"a\":\"é\"}\n\nnext\npart"
+    let bytes = std.bytes.of_str(text)
+    for cut in 0..bytes.len() {
+        let rest = std.bytes.Bytes.new()
+        let all = lines_in(mut rest, bytes.view_of()[0..cut])
+        for l in lines_in(mut rest, bytes.view_of()[cut..bytes.len()]) { all.push(l.clone()) }
+        assert std.text.join(all, "|") == "{\"a\":\"é\"}|next"
+        assert (rest.to_str() ?? "") == "part"
+    }
+}
+
+test "versions are read from what each vendor prints" {
+    assert version_in("2.1.355 (Claude Code)\n") == "2.1.355"
+    assert version_in("codex-cli 0.179.0\n") == "0.179.0"
+    assert version_in("opencode v2.6.7") == "2.6.7"
+    assert version_in("hello") == ""
+}
+
+test "a stop reaches only a run that is on its way, and an answer counts once" {
+    provide { std.sys.Env.Empty } {
+        let c = Control.new()
+        c.stop("a")
+        c.expect("a")
+        assert !is_stopped(c, "a")
+        c.stop("a")
+        assert is_stopped(c, "a") && !is_stopped(c, "b")
+        wait_on(c, "q", [Choice { id: "yes", name: "Yes" }])
+        assert !c.answer("q", "other") && c.answer("q", "yes") && !c.answer("q", "yes")
+        assert answer_to(c, "q") == .Some("yes") && answer_to(c, "q") is .None
+        finish(c, "a", [])
+        assert !is_stopped(c, "a")
+        Control.release(move c)
+    }
+}
+
+/// Runs a job against a shell script that stands in for the agent's program.
+priv fn stage(agent: str, program: str, script: str, stop: bool) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("vampi-harness")?
+    defer std.r#test.TempDir.close(move dir)?
+    let bin = dir.join(program)?
+    std.sys.write_text(bin, "#!/bin/sh\n$script\n")?
+    let chmod = std.sys.command("/bin/chmod")
+    chmod.args = ["755", bin.clone()]
+    let _ = std.sys.Process.run_status(chmod)?
+    let env = std.sys.EnvMap.from([("PATH", dir.path())]) ?? std.sys.EnvMap.empty()
+    let j = job(agent)
+    j.cwd = dir.path()
+    // Nothing below may fail, so every handle is released.
+    let control = provide { std.sys.Env.Fixed(env) } { Control.new() }
+    let events: std.sync.Channel<(str, Event)> = std.sync.Channel.unbounded()
+    let sink = events.sink()
+    control.expect("c1")
+    if stop { control.stop("c1") }
+    run(j, sink, control)
+    std.sync.Sink.release(move sink)
+    Control.release(move control)
+    let all = [e.1.clone() for e in std.sync.Channel.into_vec(move events)]
+    told(all)
+}
+
+test "a run gives the token by environment and the prompt by stdin" {
+    provide { std.sys.Host } {
+        let said = stage("codex", "codex", r#"read p; echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$p $VAMPI_MCP_TOKEN\"}}"; echo '{"type":"turn.completed"}'; echo '{"type":"turn.failed"}'"#, false)?
+        assert said == "text hello secret;done;"
+    }
+}
+
+test "an agent that dies is one failure with its last words" {
+    provide { std.sys.Host } {
+        assert stage("claude", "claude", "echo 'error: unknown option' >&2; exit 2", false)? == "failed error: unknown option;"
+    }
+}
+
+test "an unknown agent is one failure" {
+    provide { std.sys.Host } {
+        assert stage("nobody", "x", "", false)? == "failed There is no agent named nobody;"
+    }
+}
+
+test "an agent is confined by a file of Vampi's, and never by overwriting another's" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/chat")?
+        assert confine("opencode", "/chat")? && confine("opencode", "/chat")?
+        assert std.sys.Fs.read_text("/chat/opencode.json")?.contains(r#"{"action":"*","resource":"*","effect":"deny"}"#)
+        assert confine("antigravity", "/chat")?
+        std.sys.write_text("/chat/opencode.json", "{}")?
+        assert !confine("opencode", "/chat")?
+        assert std.sys.Fs.read_text("/chat/opencode.json")? == "{}"
+    }
+}
+
+test "a whole protocol turn runs over real pipes" {
+    provide { std.sys.Host } {
+        assert stage("opencode", "opencode", """
+read a
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}}'
+read b
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}'
+read c
+echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+read d
+""", false)? == "session s;done;"
+    }
+}
+
+test "a stop ends an agent that ignores it" {
+    provide { std.sys.Host } {
+        let start = std.sys.Clock.now()
+        assert stage("claude", "claude", "trap '' TERM; while :; do /bin/sleep 0.1; done", true)? == "done;"
+        assert std.sys.Clock.now() - start < 20_000_000_000
+    }
+}

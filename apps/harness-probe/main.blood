@@ -1,0 +1,75 @@
+/// `harness-probe` lists the agents found here. `harness-probe AGENT CWD PROMPT` runs a turn.
+/// Settings come from the environment: `PROBE_MODEL`, `PROBE_SESSION`, `PROBE_SYSTEM`,
+/// `PROBE_MCP_URL`, `PROBE_MCP_TOKEN` and `PROBE_STOP_MS` (stop after this long). When the agent
+/// asks something, type the id of an option; an empty line stops the run.
+namespace harness_probe
+
+priv fn setting(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+priv fn show(e: harness.Event) -> str {
+    match e {
+        .Session { id } => "session $id",
+        .Text { delta } => "text ${std.json.encode(delta)}",
+        .Thinking { delta } => "thinking ${std.json.encode(delta)}",
+        .Tool { id, name, status } => "tool $id $name $status",
+        .Ask { id, title, options } => {
+            let names: Vec<str> = ["${o.id} (${o.name})" for o in options]
+            "ask $id $title: ${std.text.join(names, ", ")}"
+        }
+        .Done => "done",
+        .Failed { message } => "failed ${std.json.encode(message)}",
+    }
+}
+
+priv fn print(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of()) }
+
+priv fn typed() -> str needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    let _ = try std.sys.Stdio.read_in(mut b)
+    (b.to_str() ?? "").trim()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 3 {
+            for f in harness.detect() { print("${f.agent}\t${f.name}\t${f.version}\t${f.path}") }
+            return 0
+        }
+        let job = harness.Job {
+            chat: "probe", agent: args[0].clone(), cwd: args[1].clone(), prompt: args[2].clone(),
+            session: setting("PROBE_SESSION"), system: setting("PROBE_SYSTEM"), model: setting("PROBE_MODEL"),
+            mcp_url: setting("PROBE_MCP_URL"), mcp_token: setting("PROBE_MCP_TOKEN"),
+        }
+        let stop_ms = std.num.parse_u64(setting("PROBE_STOP_MS")) ?? 0
+        let control = harness.Control.new()
+        let events: std.sync.Channel<(str, harness.Event)> = std.sync.Channel.unbounded()
+        let failed = false
+        scope {
+            let task = fork {
+                let sink = events.sink()
+                let theirs = control.share()
+                harness.run(job, sink, theirs)
+                std.sync.Sink.release(move sink)
+                harness.Control.release(move theirs)
+            }
+            let start = std.sys.Clock.now()
+            loop {
+                match events.recv_timeout(50_000_000) {
+                    .Ok((_, e)) => {
+                        print("${(std.sys.Clock.now() - start) / 1_000_000}ms ${show(e)}")
+                        if e is .Ask { id, title: _, options: _ } { if !control.answer(id, typed()) { control.stop("probe") } }
+                        if e is .Failed { message: _ } { failed = true }
+                        if e is .Done || e is .Failed { message: _ } { break }
+                    }
+                    .Err(_) => {}
+                }
+                if stop_ms > 0 && (std.sys.Clock.now() - start) / 1_000_000 > stop_ms { control.stop("probe") }
+            }
+            std.tasks.Task.join_ok(move task)
+        }
+        std.sync.Channel.release(move events)
+        harness.Control.release(move control)
+        if failed { 1 } else { 0 }
+    }
+}

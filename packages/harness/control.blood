@@ -1,0 +1,81 @@
+/// Stops runs and carries people's answers to them, from any thread.
+namespace harness
+
+/// A question a run is waiting on.
+priv struct Pending { id: str, options: Vec<str>, answer: str = "" }
+
+priv struct Desk { open: Vec<str> = [], stopped: Vec<str> = [], asks: Vec<Pending> = [] }
+
+/// One per server. Hand each task its own [[Control.share]] and release every handle.
+///
+/// It also keeps the environment agents run in, because worker threads may not read it.
+pub struct Control { priv desk: std.sync.Shared<std.sync.Mutex<Desk>>, priv env: std.sys.EnvMap }
+
+pub fn Control.new() -> Control needs { std.sys.Env } {
+    Control { desk: std.sync.Shared.new_mutex(Desk {}), env: std.sys.Env.snapshot() }
+}
+
+pub fn Control.share(c: Control) -> Control { Control { desk: c.desk.share(), env: c.env.clone() } }
+
+pub fn Control.release(move c: Control) {
+    let Control { desk, env: _ } = move c
+    std.sync.Shared.release_mutex(move desk)
+}
+
+/// Says a run for `chat` is on its way, so a stop sent before it starts still counts. [[run]]
+/// does this itself; a server that queues jobs calls it when it queues one.
+pub fn Control.expect(c: Control, chat: str) {
+    std.sync.Shared.with_mutex(c.desk) { mut d =>
+        if !d.open.contains(chat) { d.open.push(chat.clone()) }
+    }
+}
+
+/// Ends the run of `chat`. Does nothing when none is running, so it cannot hit the next one.
+pub fn Control.stop(c: Control, chat: str) {
+    std.sync.Shared.with_mutex(c.desk) { mut d =>
+        if d.open.contains(chat) && !d.stopped.contains(chat) { d.stopped.push(chat.clone()) }
+    }
+}
+
+/// Gives a person's choice for the question `ask_id`. `false` when nothing waits for it, or it
+/// never offered `option_id`.
+pub fn Control.answer(c: Control, ask_id: str, option_id: str) -> bool {
+    std.sync.Shared.with_mutex(c.desk) { mut d =>
+        let taken = false
+        for p in mut d.asks {
+            if p.id == ask_id && p.answer.is_empty() && p.options.contains(option_id) {
+                p.answer = option_id.clone()
+                taken = true
+            }
+        }
+        taken
+    }
+}
+
+priv fn is_stopped(c: Control, chat: str) -> bool {
+    std.sync.Shared.with_mutex(c.desk) { mut d => d.stopped.contains(chat) }
+}
+
+priv fn wait_on(c: Control, ask: str, options: Vec<Choice>) {
+    let ids = [o.id.clone() for o in options]
+    std.sync.Shared.with_mutex(c.desk) { mut d => d.asks.push(Pending { id: ask.clone(), options: ids.clone() }) }
+}
+
+/// The answer to `ask` once there is one; it is handed out once.
+priv fn answer_to(c: Control, ask: str) -> Option<str> {
+    std.sync.Shared.with_mutex(c.desk) { mut d =>
+        let found: Option<str> = .None
+        for p in d.asks { if p.id == ask && !p.answer.is_empty() { found = .Some(p.answer.clone()) } }
+        if found is .Some(_) { d.asks.retain { p => p.id != ask } }
+        found
+    }
+}
+
+/// Forgets everything about a run that ended.
+priv fn finish(c: Control, chat: str, asks: Vec<str>) {
+    std.sync.Shared.with_mutex(c.desk) { mut d =>
+        d.open.retain { x => x != chat }
+        d.stopped.retain { x => x != chat }
+        d.asks.retain { p => !asks.contains(p.id) }
+    }
+}
