@@ -152,10 +152,10 @@ checks['text can be chosen and copied, links open'] = async () => {
   const link = await t.p.evaluate(() => { for (let x = 80; x < 300; x += 4) { view.core.point(0, x, 10, false, true, performance.now()); if (view.core.tell(0) === 'pointer') return x + 6 } }); await t.p.mouse.click(link, 10); await t.rest(); same(await t.log('open'), [['https://example.com/x']], 'the link'); await t.close()
 }
 checks['a finger chooses a word and copies it'] = async () => {
-  const t = await Tab.open({ width: 390, height: 700, touch: true }); await t.show(tree(N('col', { pad: [120, 20] }, T('Some words', { k: 't', select: true }))))
-  const [x, y] = await t.place('t'); await t.touch('touchStart', x + 5, y + 6); await t.p.waitForTimeout(500); await t.touch('touchEnd'); await t.rest()
+  const t = await Tab.open({ width: 390, height: 700, touch: true }); await t.show(tree(N('col', { pad: [20, 120] }, T('Some words', { k: 't', select: true }))))
+  const [x, y, w] = await t.place('t'); await t.touch('touchStart', x + 5, y + 6); await t.p.waitForTimeout(500); await t.touch('touchEnd'); await t.rest()
   // The button stands over the words.
-  const [cx, cy] = [x + 175, y - 30]; await t.touch('touchStart', cx, cy); await t.touch('touchEnd'); await t.rest(); same(await t.log('copy'), [['Some']], 'the copy'); await t.close()
+  const [cx, cy] = [x + w / 2, y - 30]; await t.touch('touchStart', cx, cy); await t.touch('touchEnd'); await t.rest(); same(await t.log('copy'), [['Some']], 'the copy'); await t.close()
 }
 checks['nothing runs when nothing changes'] = async () => {
   const t = await Tab.open(); const e = stage('apps/board', 800, 600); await t.show(e.tree); await t.rest(300)

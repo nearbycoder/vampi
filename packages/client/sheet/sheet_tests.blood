@@ -278,7 +278,7 @@ test "a window of the toolkit hears a pointer, words and keys, and a screen read
 test "a finger that rests chooses a word, and a button copies it" {
     for web in [true, false] {
         let d = desk(400.0, 300.0, web)
-        d.show(r##"{"t":"col","pad":[100,20],"kids":[{"t":"text","k":"t","text":"Some words","select":true,"w":200,"h":30}]}"##)
+        d.show(r##"{"t":"col","pad":[20,100],"kids":[{"t":"text","k":"t","text":"Some words","select":true,"w":200,"h":30}]}"##)
         let b = d.at("t")
         let _ = d.s.press(b.x + 4.0, b.y + 6.0, true, d.now)
         d.wait(400.0)
@@ -288,7 +288,7 @@ test "a finger that rests chooses a word, and a button copies it" {
         let _ = d.s.release(b.x + 4.0, b.y + 6.0, d.now, true)
         d.wait(16.0)
         let c = d.s.copies
-        assert c.h >= 44.0 && !c.meets(b)
+        assert c.h >= 44.0 && c.y + c.h <= b.y && c.y + c.h > b.y - 10.0
         d.s.says.clear()
         let _ = d.s.press(c.x + 10.0, c.y + 10.0, true, d.now)
         d.wait(16.0)
@@ -296,5 +296,41 @@ test "a finger that rests chooses a word, and a button copies it" {
         assert d.says() == "{\"copy\":\"Some\"}\n"
         d.wait(16.0)
         assert d.s.copies.w == 0.0 && d.s.chosen_text() is .None
+    }
+}
+
+/// The outline of a letter and how large it is, out of a font file.
+fn letter_of(o: Outlines, c: u32) -> (str, Box) {
+    let d: Vec<u8> = []
+    let w = Way { xx: 100.0 / o.em, yy: -100.0 / o.em, x: 0.0, y: 100.0 }
+    o.write(o.glyph(c), w, 0, mut d)
+    (std.text.from_utf8_lossy(d.view_of()), o.box_of(o.glyph(c), w))
+}
+test "letters come out of a font file, and a broken one is no reason to fall over" {
+    provide { std.sys.SystemFs } {
+        let file = try { std.sys.Fs.read("assets/fonts/native/sans-400.ttf")? } catch { _ => [] }
+        assert file.len() > 1000
+        let o = Outlines.of(20, file.clone())
+        let (h, b) = letter_of(o, 72)
+        // Two stems and a bar, as high as a capital, on the line.
+        assert h.starts_with("M") && h.ends_with("Z") && !h.contains("Q")
+        assert b.h > 60.0 && b.h < 85.0 && std.f32.abs(b.y + b.h - 100.0) < 1.0
+        // Made of an `e` and an accent.
+        let (e, _) = letter_of(o, 101)
+        let (acute, _) = letter_of(o, 233)
+        assert e.contains("Q") && acute.len() > e.len()
+        assert o.glyph(0x10FFFF) == 0
+        for cut in [0u64, 1, 11, 12, 100, 300, file.len() / 3, file.len() / 2, file.len() - 7] {
+            let part = file.clone()
+            part.truncate(cut)
+            let o = Outlines.of(20, move part)
+            for c in 60u32..250 { let _ = letter_of(o, c) }
+        }
+        for seed in 1u64..12 {
+            let bad = file.clone()
+            for i in 0..400u64 { let at = std.hash.mix64(seed * 1000 + i); bad[at % (if i % 2 == 0 { bad.len() } else { 400 })] = (at >> 40 & 255).to_u8() }
+            let o = Outlines.of(20, move bad)
+            for c in 60u32..250 { let _ = letter_of(o, c) }
+        }
     }
 }

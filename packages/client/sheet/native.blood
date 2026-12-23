@@ -11,12 +11,12 @@ namespace vampi_client.sheet
 priv struct Quad { mark: ui.PaintRect, next: u32 = NONE }
 /// `to` is 0 for all of what is said, and `mid` the middle of its line.
 @derive(Copy)
-priv struct Script { said: u32, from: u32 = 0, to: u32 = 0, face: u8, size: f32, x: f32, mid: f32, ink: ui.Color, next: u32 = NONE }
+struct Script { said: u32, from: u32 = 0, to: u32 = 0, face: u8, size: f32, x: f32, mid: f32, ink: ui.Color, next: u32 = NONE }
 @derive(Copy, Eq)
-priv enum Sort { Boxed, Clip, Photo, Drawn }
+enum Sort { Boxed, Clip, Photo, Drawn }
 /// What takes a node of its own.
 @derive(Copy)
-priv struct Kid {
+struct Kid {
     sort: Sort, at: Box, round: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     fill: ui.Color = ui.Color.clear(), line: ui.Color = ui.Color.clear(), edge: f32 = 0.0
     blur: f32 = 0.0, drop: f32 = 0.0, dark: f32 = 0.0
@@ -59,6 +59,8 @@ pub struct Marks {
     wants: Vec<str> = []
     /// Faces of [[font_file]] that words are in and the shell has not loaded yet.
     faces: Vec<u8> = []
+    /// Faces whose files it needs for [[Sheet.font_came]], because words in them are very large.
+    fonts: Vec<u8> = []
     priv known_faces: [u64; 4] = [0, 0, 0, 0]
 }
 
@@ -81,7 +83,7 @@ priv fn byte_of(v: f32) -> u32 { (std.num.clamp<f32>(v, 0.0, 1.0) * 255.0 + 0.5)
 priv fn light(v: f32) -> f32 { ui.srgb_u8_to_linear((std.num.clamp<f32>(v, 0.0, 1.0) * 255.0 + 0.5).to_u8()) }
 
 /// The colour of a paint at a point of the box it is over.
-priv fn Paint.at(p: Paint, b: Box, x: f32, y: f32) -> u32 {
+fn Paint.at(p: Paint, b: Box, x: f32, y: f32) -> u32 {
     if p.stops < 2 { return p.from }
     let turn = p.angle * 0.017453292
     let (sx, sy) = (std.f32.sin(turn), -std.f32.cos(turn))
@@ -109,7 +111,7 @@ priv fn Marks.seen(m: Marks, t: Tone, x: f32, y: f32) -> Tone {
     t
 }
 /// What a drawing at `b` is on: the gradient it lies in, with its box as seen from there, or one colour.
-priv fn Marks.under(m: Marks, b: Box) -> (vampi_client.shapes.Ink, ui.Rect) {
+fn Marks.under(m: Marks, b: Box) -> (vampi_client.shapes.Ink, ui.Rect) {
     let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
     let i = m.grounds.len()
     while i > 0 {
@@ -124,7 +126,7 @@ priv fn Marks.under(m: Marks, b: Box) -> (vampi_client.shapes.Ink, ui.Rect) {
     }
     (vampi_client.shapes.Ink.of(m.flat(0x00000001, x, y) | 255), ui.Rect { x: 0.0, y: 0.0, w: b.w, h: b.h })
 }
-priv fn Marks.share(m: Marks) -> f32 { let a: f32 = 1.0; for (_, by) in m.groups { a *= by }; a }
+fn Marks.share(m: Marks) -> f32 { let a: f32 = 1.0; for (_, by) in m.groups { a *= by }; a }
 
 /// The light to add so that `is` becomes `want`, letting through as much as `a` says or less.
 priv fn between_tones(is: Tone, want: Tone, a: f32) -> ui.Color {
@@ -203,7 +205,7 @@ priv fn Marks.word(mut m: Marks, w: Script, b: Box) {
     m.parts[p].words = m.parts[p].words.with(new)
     m.placed.push((b, 2))
 }
-priv fn Marks.kid(mut m: Marks, k: Kid, covers: Box) {
+fn Marks.kid(mut m: Marks, k: Kid, covers: Box) {
     let o = m.here()
     let new = m.kids.len().to_u32()
     m.kids.push(Kid { at: Box { x: k.at.x - o.x, y: k.at.y - o.y, ..k.at }, ..k })
@@ -485,20 +487,21 @@ priv fn Sheet.mark_odd(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Pa
     let number = s.shapes.known_drawing(key) ?? NONE
     if number == NONE {
         s.shapes.on_ground(behind)
-        s.shapes.begin(key, b.w, b.h, (0.0, 0.0), false)
-        let own = Box { x: 0.0, y: 0.0, ..b }
+        // With room around for its soft edge, so that it may be cut there and become a picture.
+        s.shapes.begin(key, b.w + 2.0, b.h + 2.0, (0.0, 0.0), true)
+        let own = Box { x: 1.0, y: 1.0, ..b }
         if fill.seen() { s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(fill), closed: true }, std.bytes.of_str(round_path(own, r, r, false)).view_of(), []) }
         if line.seen() {
             let (t, q, u, l) = (edge[0], edge[1], edge[2], edge[3])
-            let hole = Box { x: l, y: t, w: b.w - l - q, h: b.h - t - u }
+            let hole = Box { x: 1.0 + l, y: 1.0 + t, w: b.w - l - q, h: b.h - t - u }
             let d = round_path(own, r, r, false)
             if hole.w > 0.0 && hole.h > 0.0 { d.push(round_path(hole, [less(r[0], l), less(r[1], q), less(r[2], q), less(r[3], l)], [less(r[0], t), less(r[1], t), less(r[2], u), less(r[3], u)], true)) }
             s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(line), closed: true }, std.bytes.of_str(d).view_of(), [])
         }
         number = s.shapes.end()
-        s.shapes.stand_on(number, vampi_client.shapes.Ink.of(behind), ui.Rect { x: 0.0, y: 0.0, w: b.w, h: b.h }, share)
+        s.shapes.stand_on(number, vampi_client.shapes.Ink.of(behind), ui.Rect { x: 1.0, y: 1.0, w: b.w, h: b.h }, share)
     }
-    m.kid(Kid { sort: .Drawn, at: b, number }, b)
+    m.kid(Kid { sort: .Drawn, at: b.wider(1.0), number }, b)
 }
 /// For [[shapes]], which mix colours for the ground they are told.
 fn clear_ink(p: Paint) -> vampi_client.shapes.Ink {
@@ -524,9 +527,10 @@ priv fn Sheet.mark_text(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32
     let thick = std.num.max<f32>(1.0, std.f32.round(w.size / 10.0 * s.scale) / s.scale)
     if (marks & 1) != 0 { m.quad(Box { x, y: s.even(base + std.num.max<f32>(1.0, std.f32.ceil(thick / 2.0))), w: wide, h: thick }, 0.0, tone, ui.Color.clear(), 0.0) }
     let apart = track != 0.0 || ink.stops > 1
-    let said = if apart { std.bytes.of_str(s.type.said[w.said.to_u64()]) } else { [] }
+    let large = s.mark_large(mut m, w, x, base, track, ink, over, wide)
+    let said = if apart && !large { std.bytes.of_str(s.type.said[w.said.to_u64()]) } else { [] }
     let text = said.view_of()
-    if apart && vampi_client.font_has(w.face, text) && vampi_client.FontRule.of(w.face) is .Some(rule) {
+    if large {} else if apart && vampi_client.font_has(w.face, text) && vampi_client.FontRule.of(w.face) is .Some(rule) {
         // Each letter has its own place, or its own colour.
         let pen = x
         let before: u32 = 0
