@@ -53,7 +53,7 @@ device can hold several servers and switch between them from the name at the top
 | | Build it | How far it has been tried |
 |---|---|---|
 | Web | `scripts/build-web.sh` | In Chrome at desktop and phone sizes, against the real server |
-| Linux | `scripts/desktop.sh run`, or `bundle` for an archive | On one machine |
+| Linux | `scripts/desktop.sh run`, or `bundle` for an archive (clang 19 or newer) | On one machine |
 | Android | `scripts/build-android.sh` (downloads about 5 GB of tools) | On an emulator, not on a phone |
 | macOS, Windows | `.github/workflows/desktop.yml` | Never run |
 | iOS | `scripts/build-ios.sh`, on a Mac with Xcode | Never run |
