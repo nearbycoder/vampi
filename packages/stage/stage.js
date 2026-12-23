@@ -461,6 +461,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     keep() { const o = {}; for (const [k, v] of slots) if (v !== undefined && typeof v !== 'function') o[k] = v; return o },
     restore(o) { whole = true; for (const [k, v] of Object.entries(o)) slots.set(k, v); state.dirty = true },
     get dirty() { return state.dirty },
+    rows(kind) { return db[kind] },
     fresh() { whole = true; state.dirty = true },
     // For comparing two engines: the tree as words, and an event of the node with that key.
     plain() { return JSON.stringify(engine.tree, (k, v) => typeof v === 'function' ? 1 : v) },
