@@ -27,15 +27,16 @@ export const kitsOf = files => Object.fromEntries([...files].filter(([p]) => p.s
 const STAGE = fs.readFileSync(ROOT + '/packages/stage/stage.js', 'utf8')
 export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, log = () => {} }) {
   const live = vm.createContext({ console: { log: (...a) => log(a.map(String).join(' ')), warn() {}, error() {} } }, { codeGeneration: { strings: false, wasm: false } })
-  const made = new Map(), source = path => {
+  const made = new Map(), seen = new Map(), source = path => {
     if (!files.has(path)) return
     if (!made.has(path)) made.set(path, vm.runInContext(`(function(module, exports, require) {${moduleJs(files.get(path), path)}\n})`, live, { filename: path }))
-    return made.get(path)
+    return (m, ...a) => { made.get(path)(m, ...a); seen.set(path, m.exports) }
   }
   vm.runInContext(STAGE + '\nglobalThis.$stage = stage', live, { filename: 'stage.js' })
   const engine = live.$stage({ load: source, kits: kitsOf(files), page, style, records, size: screen, saved, now, app })
   Object.assign(live, engine.names)
   engine.begin()
+  engine.exportsOf = path => seen.get(path)
   engine.edit = (path, src) => { files.set(path, src); made.delete(path); engine.begin() }
   return engine
 }

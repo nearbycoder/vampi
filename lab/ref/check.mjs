@@ -2,11 +2,14 @@
 // everything, draws it in Chrome, and looks for what goes wrong. Then it writes pictures.
 //   node lab/ref/check.mjs apps/board apps/pomodoro      or a folder: node lab/ref/check.mjs library/money
 //   --style noir   draws them in another style    --shell   with the whole interface around them    --no-shots
+//   A page may export `states`: { 'a name': { records, params, press: ['words'] } }, laid over its samples. Each is pictured too; --state name draws one.
+//   --full   pictures of the whole page, however long
 import fs from 'node:fs'; import path from 'node:path'
 import { chromium } from 'playwright-core'
 import { files as all, ROOT } from './files.mjs'
 import { open, parse, walk } from './runtime.mjs'
 import { pageHtml, body, ICON, FACES } from './html.mjs'
+import { trust } from './trusted.mjs'
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
 export const read = (src, id, kit) => {
@@ -46,6 +49,13 @@ export const use = (e, id) => {
   return [...bad].slice(0, 6)
 }
 // What Chrome measures: things that stick out, words cut to nothing, words nobody can read.
+const whole = async (p, width) => { const height = await p.evaluate(() => document.querySelector('#v').scrollHeight); if (height > p.viewportSize().height) await p.setViewportSize({ width, height: Math.min(height, 6000) }) }
+// Puts a page in one of its `states`: other records, another place, and some presses.
+const inState = (e, s) => {
+  for (const [k, l] of Object.entries(s.records ?? {})) e.db[k] = l.map((r, i) => ({ id: String(r.id ?? `s${i + 1}`), ...r })); e.draw()
+  for (const q of s.press ?? []) { const l = []; each(e.tree.kids, n => n.on?.press !== undefined && (n.label === q || n.label === undefined && JSON.stringify(n.kids ?? n.text ?? '').includes(`"${q}"`)) && l.push(n)); if (!l[0]) throw Error(`there is no "${q}" to press`); e.fire(l[0].on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() }
+  return e
+}
 const LOOK = () => {
   const out = [], W = innerWidth, seen = new Set(), say = (k, el) => { const t = `${k}: "${(el.textContent || el.placeholder || el.tagName).trim().slice(0, 40)}"`; if (!seen.has(t)) { seen.add(t); out.push(t) } }
   const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4 }); return .2126 * r + .7152 * g + .0722 * b }
@@ -66,13 +76,13 @@ const LOOK = () => {
 }
 export const sizeOf = page => page.evaluate(() => [...document.querySelectorAll('svg[data-sized]')].map(e => [e.dataset.k, e.clientWidth, e.clientHeight]))
 export const paint = async (e, p, html = pageHtml) => { // draws, measures what asked for its size, draws again
-  e.draw(); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f); fs.unlinkSync(f)
-  const z = await sizeOf(p); if (z.length) { for (const [k, w, h] of z) e.sizes.set(k, { w, h }); e.draw(); await p.evaluate(h => { document.querySelector('#v').innerHTML = h }, body(e.tree)) }
+  e.draw(); trust(e); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f); fs.unlinkSync(f)
+  const z = await sizeOf(p); if (z.length) { for (const [k, w, h] of z) e.sizes.set(k, { w, h }); e.draw(); trust(e); await p.evaluate(h => { document.querySelector('#v').innerHTML = h }, body(e.tree)) }
   await p.evaluate(() => document.fonts.ready)
 }
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
-  const style = opt('style') ?? 'night', shell = flag('shell'), quick = flag('no-shots'), F = all()
+  const style = opt('style') ?? 'night', only = opt('state'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), F = all()
   const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
   const kit = new Set([...F].filter(([p]) => p.startsWith('kit/')).flatMap(([, s]) => [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])))
   fs.mkdirSync(ROOT + '/lab/out', { recursive: true })
@@ -82,14 +92,22 @@ if (process.argv[1] === import.meta.filename) {
     try {
       if (!F.has(id)) { bad.push('no such page'); return }
       bad.push(...read(F.get(id), id, kit))
-      for (const [name, width, height] of [['wide', 1200, 800], ['narrow', 390, 844]]) {
-        const make = () => { const e = open({ files: F, page: id, style, screen: { width, height } }); e.shell = shell; e.draw(); return e }
+      await Promise.all([['wide', 1200, 800], ['narrow', 390, 844]].map(async ([name, width, height]) => {
+        const make = params => { const e = open({ files: F, page: id, style, screen: { width, height }, app: params && { params } }); e.shell = shell; e.draw(); return e }
         const e = make(), page = e.meta; if (name === 'wide') for (const k of ['title', 'icon', 'about']) if (!page[k]) bad.push(`page.${k} is missing`)
         if (name === 'wide' && page.icon && !ICON.has(page.icon)) bad.push(`there is no icon "${page.icon}"`)
         let n = 0; each(e.tree.kids, () => n++); if (n > 1500) bad.push(`${name}: draws ${n} parts; keep it under 1500`)
         bad.push(...use(e, id).map(t => `${name}: ${t}`))
-        if (b) { const p = await b.newPage({ viewport: { width, height } }); await paint(make(), p); bad.push(...(await p.evaluate(LOOK)).map(t => `${name}: ${t}`)); await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}-${name}.png` }); await p.close() }
-      }
+        if (b) { const p = await b.newPage({ viewport: { width, height } }); await paint(make(), p); bad.push(...(await p.evaluate(LOOK)).map(t => `${name}: ${t}`)); if (full) await whole(p, width); await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}-${name}.png` }); await p.close() }
+        bad.push(...trust(e))
+        const S = e.exportsOf(id)?.states ?? {}
+        // A few at a time: most of it is waiting for Chrome.
+        const todo = Object.entries(S).filter(([k]) => !only || k.includes(only)), next = async () => { for (let j; j = todo.shift();) { const [k, s] = j
+          try { inState(make(s.params), s); bad.push(...use(inState(make(s.params), s), id).map(t => `${k}, ${name}: ${t}`))
+            if (b) { const p = await b.newPage({ viewport: { width, height } }), e = inState(make(s.params), s); await paint(e, p); bad.push(...(await p.evaluate(LOOK)).map(t => `${k}, ${name}: ${t}`)); await whole(p, width); await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}--${k.replaceAll(' ', '-')}-${name}.png` }); await p.close() } }
+          catch (x) { bad.push(`${k}, ${name}: ${x.message}`) } } }
+        await Promise.all([next(), next(), next()])
+      }))
     } catch (x) { bad.push(String(x.message).split('\n')[0]) }
   }
   await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await one(queue.shift()) }))

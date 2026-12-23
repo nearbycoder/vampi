@@ -1,5 +1,6 @@
 // Draws a node tree of the reference runtime as a web page, for looking at it before Blood's client can.
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url'
+import { code } from './trusted.mjs'
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '../..')
 export const FACES = { sans: 'inter', serif: 'source-serif-4', mono: 'jetbrains-mono', grotesk: 'space-grotesk', geo: 'outfit', rounded: 'nunito', didone: 'playfair-display', slab: 'zilla-slab', display: 'anton', black: 'archivo-black', condensed: 'barlow-condensed', type: 'courier-prime', hand: 'caveat', script: 'pacifico', pixel: 'press-start-2p', terminal: 'vt323' }
 export const fontCss = (use = Object.keys(FACES), href = f => 'file://' + f) => use.flatMap(n => { const d = path.join(root, 'lab/node_modules/@fontsource', FACES[n], 'files'); return fs.readdirSync(d).map(f => f.match(/-latin-(\d+)-(normal|italic)\.woff2$/) && [f, RegExp.$1, RegExp.$2]).filter(Boolean).map(([f, w, s]) => `@font-face{font-family:"v-${n}";font-weight:${w};font-style:${s};src:url("${href(path.join(d, f))}") format("woff2")}`) }).join('\n')
@@ -79,7 +80,9 @@ export const draw = (n, up = 'col', base = '#fff') => {
     case 'markdown': return `<div class="md" ${st(type(n))}>${md(n.text ?? '')}</div>`
     case 'code': return `<pre ${st(['margin:0;font:13px/1.5 "v-mono",monospace;overflow:auto', n.pad === undefined ? 'padding:12px' : '', n.lines ? `max-height:${n.lines * 20 + 24}px` : ''])}>${esc(n.text ?? '')}</pre>`
     case 'space': return n.w !== undefined || n.h !== undefined ? `<div ${st(['flex:none'])}></div>` : '<div style="flex:1 1 0"></div>'
-    case 'trusted': return `<button ${st(['font:inherit;padding:8px 14px;border-radius:8px;border:1px solid currentColor;background:none;color:inherit'])}>${esc(n.label ?? 'Allow')}</button>`
+    case 'trusted': { if (n.do?.show === 'pairing') return `<div ${st([])}>${code(typeof n.w === 'number' ? n.w : 200)}<div style="font:600 20px/1.4 v-mono;letter-spacing:2px;margin-top:12px">K7QM-2VXP</div><div style="font:12px/1.5 v-mono;opacity:.65;overflow-wrap:anywhere">http://192.168.1.20:1897</div></div>`
+      const k = n.skin ?? { bg: 'none', color: 'inherit', border: 'currentColor', h: 34, pad: 14, radius: 8, size: 13, line: 1 }
+      return `<button ${st([`font:500 ${k.size}px/1.3 inherit;font-family:inherit;min-height:${n.size === 'sm' ? Math.max(k.h - 6, 28) : k.h}px;padding:5px ${k.pad}px;border-radius:${k.radius}px;border:${Math.max(1, k.line)}px solid ${k.border};background:${k.bg};color:${k.color};text-align:center;overflow-wrap:anywhere`, n.w ? '' : 'flex-shrink:0'])}>${esc(n.words ?? n.label ?? 'Allow')}</button>` }
     case 'outlet': return '<div></div>'
   }
   return ''
