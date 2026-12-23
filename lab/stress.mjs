@@ -222,10 +222,17 @@ try {
   await until(() => existsSync(join(dir, 'busy.json')), 'the busy agent', 40_000)
   { const did = JSON.parse(readFileSync(join(dir, 'busy.json'))); out.endless_program_ms = both(did.programs); out.heavy_page_ms = both(did.pages); out.hostile_page_ms = both(did.hostile); out.busy_wrong = did.bad.length; if (did.bad.length) console.error(did.bad.slice(0, 3)) }
 
-  // Does everyone have what is really there?
+  // Does everyone have what is really there? What happened just now may be on its way to some, so what differs is looked at again for a while.
   const fresh = new Device(8888); await fresh.open()
-  let wrong = 0
-  for (const d of all) { for (const [q, query] of Object.entries(d.wants)) { if (q === 'library' || q === 'found') continue; await fresh.want('x', query); if (!isDeepStrictEqual(d.rows[q], fresh.rows.x)) { if (!wrong++) console.error(`${d.name} ${q}`, JSON.stringify(d.rows[q]).slice(0, 500), '\nreally', JSON.stringify(fresh.rows.x).slice(0, 500)) } } }
+  let wrong = 0, agree = 0
+  for (const d of all) for (const [q, query] of Object.entries(d.wants)) {
+    if (q === 'library' || q === 'found') continue
+    const t = now(); let same
+    do { await fresh.want('x', query); same = isDeepStrictEqual(d.rows[q], fresh.rows.x); if (!same) await sleep(50) } while (!same && now() - t < 2000)
+    if (same) agree = Math.max(agree, now() - t)
+    else if (!wrong++) console.error(`${d.name} ${q}`, JSON.stringify(d.rows[q]).slice(0, 500), '\nreally', JSON.stringify(fresh.rows.x).slice(0, 500))
+  }
+  out.agree_ms = round(agree)
   out.wrong_answers = wrong; out.refused = all.flatMap(d => d.refused).length; if (out.refused) console.error(JSON.stringify(all.find(d => d.refused.length).refused[0]))
   out.memory_mb = round(+readFileSync(`/proc/${server.pid}/status`, 'utf8').match(/VmHWM:\s+(\d+)/)[1] / 1000)
   for (const d of [...all, fresh]) d.over.abort()

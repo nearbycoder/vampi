@@ -34,7 +34,8 @@ pub enum News {
 priv struct Fresh { n: u64, value: Option<str> }
 
 /// `sent` are the names in each change the reader does not see. `held` is the transaction that holds the moment it looks at, 0 for none.
-priv struct Ahead { fresh: std.BTreeMap<str, Fresh>, sent: Vec<(u64, Vec<str>, u64)> = [], n: u64 = 0, bytes: u64 = 0, why: str = "", apart: bool, held: u64 = 0 }
+/// `known` is what the database said for names that nobody wrote since, for the same few are read all the time.
+priv struct Ahead { fresh: std.BTreeMap<str, Fresh>, known: Map<str, Option<str>> = Map.new(), sent: Vec<(u64, Vec<str>, u64)> = [], n: u64 = 0, bytes: u64 = 0, why: str = "", apart: bool, held: u64 = 0 }
 
 priv fn Ahead.new(apart: bool) -> std.sync.Mutex<Ahead> needs { sql.Db } fails { sql.Error } {
     sql.exec_script(SCHEMA)?
@@ -48,6 +49,16 @@ priv const LOG_PAGES: u64 = 1_000
 priv const EDIT_PAGES: u64 = 2
 priv const PAGE_BYTES: u64 = 4_096
 priv const FOLD_TRIES: u64 = 40
+
+/// How many names are known by heart, and how long a value may be for that. At most 16 MB.
+priv const KNOWN: u64 = 4_096
+priv const KNOWN_BYTES: u64 = 4_096
+
+priv fn Ahead.learn(mut a: Ahead, key: str, value: Option<str>) {
+    if value is .Some(v) && v.len() > KNOWN_BYTES { return }
+    if a.known.len() >= KNOWN { a.known = Map.new() }
+    a.known.insert(key.clone(), value.clone())
+}
 
 priv fn weight(e: Edit) -> u64 { match e { .Set { key, value } => key.len() + value.len() + 64, .Drop { key } => key.len() + 64 } }
 
@@ -87,10 +98,12 @@ pub layer crypt.Behind(out: std.sync.Channel<Job>, back: std.sync.Channel<News>,
     let ahead: std.sync.Mutex<Ahead> = Ahead.new(apart)?
 
     fn read(key: str) -> Option<str> fails { Broken } {
-        let (known, now) = std.sync.Mutex.with(ahead) { mut a => { while back.try_recv() is .Ok(x) { a.hear(x, out) }; (a.fresh.get_cloned(key), a.held) } }
-        if known is .Some(f) { return f.value.clone() }
-        if now == 0 { return read_sql(key)? }
-        provide { sql.InTx(now) } { read_sql(key)? }
+        let (fresh, known, now) = std.sync.Mutex.with(ahead) { mut a => { while back.try_recv() is .Ok(x) { a.hear(x, out) }; (a.fresh.get_cloned(key), a.known.lookup(key), a.held) } }
+        if fresh is .Some(f) { return f.value.clone() }
+        if known is .Some(value) { return value.clone() }
+        let value = if now == 0 { read_sql(key)? } else { provide { sql.InTx(now) } { read_sql(key)? } }
+        std.sync.Mutex.with(ahead) { mut a => a.learn(key, value) }
+        value
     }
 
     fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } {
@@ -130,6 +143,7 @@ pub layer crypt.Behind(out: std.sync.Channel<Job>, back: std.sync.Channel<News>,
                 bytes += weight(e)
                 let (key, value): (str, Option<str>) = match e { .Set { key, value } => (key.clone(), .Some(value.clone())), .Drop { key } => (key.clone(), .None) }
                 names.push(key.clone())
+                a.known.remove(key)
                 a.fresh.insert(move key, Fresh { n: a.n, value })
             }
             a.bytes += bytes

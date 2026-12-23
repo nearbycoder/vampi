@@ -93,6 +93,34 @@ test "what is still under way counts at once, and is there afterwards" {
     }
 }
 
+test "what was read before is not told again once it changed" {
+    let (out, back): (std.sync.Channel<Job>, std.sync.Channel<News>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+    defer { std.sync.Channel.release(move out); std.sync.Channel.release(move back) }
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Behind(out, back, false) } {
+        let left = Left {}
+        // Each name is read before and after every change, also those that were not there, with the keeper coming by in different places.
+        for round in 0..12i64 {
+            for i in 0..7i64 {
+                let key = "k\t$i"
+                let _ = Store.read(key)?
+                let now: Option<str> = if (round + i) % 3 == 0 { .None } else { .Some("$round of $i") }
+                Store.write([match now { .Some(v) => .Set { key: key.clone(), value: v.clone() }, .None => .Drop { key: key.clone() } }])?
+                if round % 4 == 1 { assert Store.read(key)? == now }
+                if (round * 7 + i) % 5 == 0 { keep_up(out, back, mut left)? }
+                assert Store.read(key)? == now && Store.read(key)? == now
+            }
+            if round % 3 == 0 { keep_up(out, back, mut left)? }
+            for i in 0..7i64 { assert Store.read("k\t$i")? == (if (round + i) % 3 == 0 { .None } else { .Some("$round of $i") }) }
+        }
+        // More names than are known by heart, and one that is too long for it.
+        Store.write([.Set { key: "k\tlong", value: "x".repeat(KNOWN_BYTES + 1) }])?
+        keep_up(out, back, mut left)?
+        for i in 0..KNOWN + 10 { assert Store.read("none\t$i")? is .None }
+        assert Store.read("k\t1")? is .None && Store.read("k\t2")? == .Some("11 of 2")
+        assert (Store.read("k\tlong")? ?? "").len() == KNOWN_BYTES + 1
+    }
+}
+
 priv fn empty(out: std.sync.Channel<Job>, back: std.sync.Channel<News>) { while out.try_recv() is .Ok(_) {}; while back.try_recv() is .Ok(_) {} }
 
 test "a change keeps other fields, and undo brings back what was there" {
