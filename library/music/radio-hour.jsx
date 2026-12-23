@@ -49,7 +49,7 @@ export default function RadioHour() {
               </Col>}
             </Col>) })}
         </Col>
-        <Row w="fill" gap={10}><Button icon="plus" kind="primary" onPress={() => setOpen(slots.add({ kind: 'Music', title: 'New item', min: Math.max(1, Math.min(10, 60 - total)), at: slots.length ? slots.at(-1).at + 1 : 0 }))}>Add an item</Button><Space /><Text color="muted">Signed</Text><Input w={72} label="Initials" value={who} onChange={v => setWho(v.toUpperCase().slice(0, 3))} /></Row>
+        <Row w="fill" gap={10}><Button icon="plus" kind="primary" onPress={() => setOpen(slots.add({ kind: 'Music', title: 'New item', min: Math.max(1, Math.min(10, 60 - total)), at: slots.length ? slots.at(-1).at + 1 : 0 }))}>Add an item</Button><Space /><Text color="muted">Signed</Text><Input w={96} label="Initials" value={who} onChange={v => setWho(v.toUpperCase().slice(0, 3))} /></Row>
       </Col>
     </Box>
   )

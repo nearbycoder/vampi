@@ -158,14 +158,23 @@ export function AppActions({ app: a, onClose }) {
   const [words, setWords] = useState('')
   const keep = more => { app.do('keep', { app: a.path, ...more }); onClose() }
   const phone = screen.narrow
+  const change = (
+    <Input grow={!phone} label="Keep it and change it" placeholder="Keep and change…" value={words} onChange={setWords} onEnter={() => words.trim() && keep({ ask: words.trim() })}
+      end={words.trim() ? <Icon name="arrow-up" size={16} color="accent" label="Keep and change" onPress={() => keep({ ask: words.trim() })} /> : null} />
+  )
+  const place = pages.length > 0 && <Select w={phone ? 'fill' : 168} value={null} placeholder="In place of" label="Put it in place of a page" options={pages.map(p => ({ value: p.id, label: p.title }))} onChange={id => keep({ instead: id })} />
+  // On a phone the choice and the words get a line each.
   return (
-    <Row w="fill" gap={8} wrap={phone}>
-      {a.kept ? <Button kind="primary" onPress={() => app.open(a.kept)}>Open your page</Button> : <Button kind="primary" onPress={() => keep()}>Keep as a page</Button>}
-      <Button onPress={() => app.open(a.path)}>Try it</Button>
-      {pages.length > 0 && <Select w={168} value={null} placeholder="In place of" label="Put it in place of a page" options={pages.map(p => ({ value: p.id, label: p.title }))} onChange={id => keep({ instead: id })} />}
-      <Input wide={phone} grow={!phone} label="Keep it and change it" placeholder="Keep and change…" value={words} onChange={setWords} onEnter={() => words.trim() && keep({ ask: words.trim() })}
-        end={words.trim() ? <Icon name="arrow-up" size={16} color="accent" label="Keep and change" onPress={() => keep({ ask: words.trim() })} /> : null} />
-    </Row>
+    <Col w="fill" gap={8}>
+      <Row w="fill" gap={8} wrap={phone}>
+        {a.kept ? <Button kind="primary" onPress={() => app.open(a.kept)}>Open your page</Button> : <Button kind="primary" onPress={() => keep()}>Keep as a page</Button>}
+        <Button onPress={() => app.open(a.path)}>Try it</Button>
+        {!phone && place}
+        {!phone && change}
+      </Row>
+      {phone && place}
+      {phone && change}
+    </Col>
   )
 }
 
