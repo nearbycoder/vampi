@@ -7,6 +7,7 @@ import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
 import { PageTrouble } from 'screens/notices'
+import { FindMore } from 'screens/paste'
 import { TryBar } from 'screens/styles'
 import { Question } from 'screens/questions'
 import { ago } from 'kit/words'
@@ -115,6 +116,7 @@ export function Home() {
   return (
     <Col w="fill" minH={screen.height} align="center" justify="center" pad={[phone ? 28 : 40, 0]}><Col w={W} gap={phone ? 44 : 72}>
       {able ? <Col w="fill" gap={0}><Row w="fill" minH={phone ? 60 : 76} gap={12} border="text" borders="b" borderW={1.5} align={words.length > 50 ? 'end' : 'center'}><Entry grow lines={words.length > 50 ? 3 : 1} pad={0} focus={!phone} size={phone ? 21 : 36} label="Ask for anything" placeholder="What do you want to make?" value={words} onChange={setWords} onEnter={send} /><Stack w={48} h={48} radius={24} align="center" justify="center" bg={words.trim() ? 'accent' : 'raised'} label="Ask" onPress={send}><Icon name="arrow-right" size={21} color={words.trim() ? 'onAccent' : 'text'} /></Stack></Row></Col> : <SetUp agents={agents} />}
+      {!pages.length && !t && <FindMore justify="center" />}
       {t && <Col w="fill" gap={phone ? 20 : 26} minH={phone ? 0 : 270}>
         <Row w="fill" h={44} gap={4}><Text size={up(15)} weight={600} color={t.bad ? 'bad' : t.ask ? 'warn' : 'muted'} lines={1}>{t.why}</Text>{t.busy && <Spinner size={14} color="accent" />}<Space /><Text size="sm" color="muted">{`${on + 1} of ${n}`}</Text><Space w={6} /><Button kind="quiet" icon="arrow-left" label="The one before" off={on === 0} onPress={() => setI(on - 1)} /><Button kind="quiet" icon="arrow-right" label="The next one" off={on === n - 1} onPress={() => setI(on + 1)} /></Row>
         {t.ask ? <Question ask={t.ask} /> : <Row w="fill" gap={36} wrap={phone} align="center">

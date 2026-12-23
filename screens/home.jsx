@@ -156,17 +156,18 @@ const BEGIN = [
 ]
 // Ways to begin that need no words.
 export function Beginnings({ w }) {
-  const s = useStyle(), one = w < 440
+  // As high as its words are in this style, all of one row alike.
+  const s = useStyle(), one = w < 440, word = Math.ceil(s.sizes.sm * 1.6), four = w >= 66 * s.sizes.sm
   return (
-    <Grid w="fill" cols={w >= 860 ? 4 : one ? 1 : 2} gap={one ? 8 : 12}>
+    <Grid w="fill" cols={four ? 4 : one ? 1 : 2} gap={one ? 8 : 12}>
       {BEGIN.map(([icon, title, about, run]) => (
-        <Row key={title} h={one ? 66 : 124} gap={one ? 14 : 0} pad={one ? [14, 16] : 16} radius="card" bg="surface" border="line" borderW={s.line} hover={{ border: 'muted' }} align={one ? 'center' : 'start'} label={title} onPress={run}>
+        <Row key={title} h={one ? Math.max(66, 2 * word + 26) : 68 + (four ? 3 : 2) * word} gap={one ? 14 : 0} pad={one ? [14, 16] : 16} radius="card" bg="surface" border="line" borderW={s.line} hover={{ border: 'muted' }} align={one ? 'center' : 'start'} label={title} onPress={run}>
           {one && <Icon name={icon} size={18} color="muted" />}
           <Col grow h={one ? undefined : 'fill'} gap={2}>
             {!one && <Icon name={icon} size={18} color="muted" />}
             {!one && <Space h={14} />}
             <Text size="sm" weight={s.weights.title} lines={1}>{title}</Text>
-            <Text size="sm" color="muted" lines={one ? 1 : 2}>{about}</Text>
+            <Text size="sm" color="muted" lines={four ? 2 : 1}>{about}</Text>
           </Col>
         </Row>
       ))}

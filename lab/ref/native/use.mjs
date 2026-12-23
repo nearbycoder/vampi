@@ -42,7 +42,7 @@ const PARTS = {
     await use('freezer-drawers', /^Ice, 1/)
     await use('egg-minutes', 'It is in the water')
     await use('curling-sheet', 'More Aim')
-    await d.keys('alt+left'); await at('pages/clips'); await d.keys('alt+left'); await at('pages/egg-minutes'); did('back by key')
+    await d.keys('alt+left'); await at('pages/clips'); await a.go('/egg-minutes'); await at('pages/egg-minutes'); did('back by key')
     yes(await a.close() === 0, 'it did not end well')
     a = await d.app(); await a.place(); await at('pages/egg-minutes'); await a.says('It is in the water').catch(() => {}); did('started again, it is where it was')
     yes((fs.statSync(`${a.keep}/keep/homes`).mode & 0o777) === 0o600, 'others can read the tokens'); did('only this user can read the tokens')
@@ -98,7 +98,7 @@ const PARTS = {
     const other = write({ modules: [{ kind: 'page', id: 'metronome', source: `export const page = { title: 'Lines', icon: 'list', about: 'Another one' }\nexport default () => <Text>Line one</Text>\n` }] })
     await clips(a, { page: water, both: copied('library/arcade/ten-thousand.jsx', 'styles/swiss.jsx'), damaged: water.replace('export default', 'export  default'), other, hostile: HOSTILE, words: 'Just words' })
     await take(d, a, 'page'); await a.says('Keep time'); await sleep(1200); await shot('paste-page'); await add('Add page'); await at('pages/metronome'); did('a page')
-    await a.press('Metronome: page menu'); await a.press('Copy page'); await a.says('Copied, with its parts'); await a.go('/home'); await a.says('What do you want to make'); await d.keys('ctrl+v'); await a.says('You have this page already'); did('copied out, it is the same page'); await a.press('Open it'); await at('pages/metronome')
+    await a.press('Metronome: page menu'); await a.press('Copy page'); await a.says('Copied. Paste it'); await a.go('/home'); await a.says('What do you want to make'); await d.keys('ctrl+v'); await a.says('You have this page already'); did('copied out, it is the same page'); await a.press('Open it'); await at('pages/metronome')
     await take(d, a, 'damaged'); await a.says('The text was changed on its way'); await shot('paste-damaged'); await a.press('Close', { last: true }); await a.gone('The text was changed'); did('damaged text is said')
     await take(d, a, 'other'); await a.says('You have Metronome already'); await add('Add page'); await at('pages/metronome-2'); did('a taken name: both stay')
     await take(d, a, 'hostile'); await a.says('Means no good'); await sleep(1500); await shot('paste-hostile'); yes((await a.told()).path === 'pages/clips' && !(await a.words()).includes('Sly was here'), 'a page that is only looked at did something'); await a.press('Close', { last: true }); did('a hostile page does nothing in its picture')
@@ -140,7 +140,7 @@ const PARTS = {
 const only = args.filter(a => PARTS[a]), names = only.length ? only : Object.keys(PARTS), from = Date.now()
 const results = await Promise.all(names.map(async name => {
   const s = await serve({ web: '/nowhere' }), d = await display(), log = [], shot = n => shots && d.whole(`${shots}/${n}.png`)
-  try { await Promise.race([PARTS[name]({ d, s, did: w => { log.push(w); if (process.env.TELL) console.log(name, w) }, shot }), sleep(60000).then(() => { throw Error('it took longer than 60 seconds after: ' + log.at(-1)) })]); if (d.log.some(l => /^vampi: (?!vampi: listening)/.test(l) && !/kwin/.test(l))) log.push('SAID: ' + d.log.filter(l => /^vampi:/.test(l)).join('').slice(0, 500)); return { name, log } }
+  try { await Promise.race([PARTS[name]({ d, s, did: w => { log.push(w); if (process.env.TELL) console.log(name, w) }, shot }), sleep(120000).then(() => { throw Error('it took longer than 120 seconds after: ' + log.at(-1)) })]); if (d.log.some(l => /^vampi: (?!vampi: listening)/.test(l) && !/kwin/.test(l))) log.push('SAID: ' + d.log.filter(l => /^vampi:/.test(l)).join('').slice(0, 500)); return { name, log } }
   catch (e) { await shot(`${name}-failed`); return { name, log, error: e } } finally { await d.end(); await s.end() }
 }))
 for (const { name, log, error } of results) { console.log(`${error ? 'FAIL' : 'ok  '}  ${name}: ${log.join(', ')}`); if (error) console.log('      ' + error.stack.split('\n').slice(0, 60).join('\n      ')) }

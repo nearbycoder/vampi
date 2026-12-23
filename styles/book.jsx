@@ -5,6 +5,7 @@ import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
 import { PageTrouble } from 'screens/notices'
+import { FindMore } from 'screens/paste'
 import { TryBar } from 'screens/styles'
 import { Question } from 'screens/questions'
 import { ago } from 'kit/words'
@@ -113,6 +114,7 @@ export function Home() {
       <Col w="fill" align="center" gap={14}><Text size={phone ? 40 : 56} weight={400} leading={1.02} align="center">{here?.env_name ?? 'Vampi'}</Text><Col w={56} h={1} bg="accent" /><Text italic size={up(18)} color="muted" align="center">{pages.length ? `In ${pages.length} ${pages.length === 1 ? 'chapter' : 'chapters'}` : 'Nothing is written yet'}</Text></Col>
       {able ? <Col w="fill" gap={8}><Text size={19}>What should be written next?</Text><Row w="fill" gap={12} align="end" border="text" borders="b" pad={[0, 6]}><Entry grow lines={2} focus={!phone} size={18} label="Ask for anything" placeholder="A page, a change to one, an answer, or something to do" value={words} onChange={setWords} onEnter={send} /><Button kind="primary" size="sm" off={!words.trim()} onPress={send}>Ask</Button></Row></Col> : <SetUp agents={agents} />}
       {asks[0] && <Col w="fill" pad={18} border="accent" borderW={1}><Question ask={asks[0]} /></Col>}
+      {!pages.length && <Col w="fill" gap={10}><Text italic color="muted">Or begin with a page someone else wrote</Text><FindMore /></Col>}
       {last && <Col w="fill" gap={10}><Text italic color="muted">Where you were</Text><Col w="fill" gap={4} label={`Open ${last.title}`} onPress={() => app.open(last.id)}><Text size={27} weight={600} color="accent" leading={1.1}>{last.title}</Text><Text color="muted">{`${last.about ?? ''}${last.opened_ms ? `. ${ago(last.opened_ms)}` : ''}`}</Text></Col><Col w="fill" gap={0}>{more.slice(0, 3).map(p => note(p.id, p.title, ago(p.opened_ms), () => app.open(p.id)))}</Col></Col>}
       {(working.length > 0 || trouble.length > 0 || chats.length > 0) && <Col w="fill" gap={10}><Text italic color="muted">In the margin</Text><Col w="fill" gap={0}>{trouble.map(t => note(t.id, t.title, t.why, () => app.open('settings', { section: 'automations', item: t.id })))}{working.map(c => note(c.id, c.title, c.activity || 'Working', () => app.open('chat', { chat: c.id })))}{chats.slice(0, 4).map(c => note(c.id, c.title || 'New chat', c.unread ? 'A new answer' : ago(c.at_ms), () => app.open('chat', { chat: c.id })))}</Col></Col>}
     </Col></Col>
