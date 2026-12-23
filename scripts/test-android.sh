@@ -2,9 +2,12 @@
 # Runs apps/android/test against dist/vampi-android-arm64-debug.apk on one emulator and saves its
 # screenshots in apps/android/build/shots. It reinstalls the app, so it refuses real phones.
 #
-#   scripts/build-android.sh && scripts/test-android.sh emulator-5554 [pair again stranger]
+#   scripts/build-android.sh && scripts/test-android.sh emulator-5554 [pair again write stranger]
 #
 # The parts build on each other. Only `pair` installs the app afresh.
+#
+# Two parts only take pictures. `show` draws the screens saved in a folder of the emulator, and
+# `real` pairs with a server that runs: VAMPI_FROM names the folder or the pairing link.
 #
 # With --host it runs the Blood tests of the shell both phones share instead, on this machine.
 set -euo pipefail
@@ -45,7 +48,7 @@ javac -nowarn --release 17 -cp "$platform" -d "$out/classes" $app/test/java/dev/
 device=(adb -s "$serial")
 shift
 parts=("$@")
-[ ${#parts[@]} -gt 0 ] || parts=(pair again stranger)
+[ ${#parts[@]} -gt 0 ] || parts=(pair again write stranger)
 if [ "${parts[0]}" = pair ]; then
     "${device[@]}" uninstall dev.vampi.app >/dev/null 2>&1 || true
     "${device[@]}" install -r dist/vampi-android-arm64-debug.apk
@@ -53,9 +56,11 @@ fi
 "${device[@]}" install -r "$out/test.apk"
 # A busy machine makes the emulator's own apps slow; their "isn't responding" dialogs would cover ours.
 "${device[@]}" shell settings put global hide_error_dialogs 1
+# Pictures of an earlier run are not this one's.
+"${device[@]}" shell "run-as dev.vampi.app sh -c 'rm -f files/test-*'" >/dev/null 2>&1 || true
 failed=0
 for part in "${parts[@]}"; do
-    said=$("${device[@]}" shell am instrument -w -e part $part dev.vampi.app.test/.PhoneTest)
+    said=$("${device[@]}" shell am instrument -w -e part $part ${VAMPI_FROM:+-e from "'$VAMPI_FROM'"} dev.vampi.app.test/.PhoneTest)
     echo "$said"
     grep -q "PASSED $part" <<<"$said" || { failed=1; break; }
 done

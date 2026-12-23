@@ -3,12 +3,16 @@ package dev.vampi.app.test;
 import android.accessibilityservice.AccessibilityService;
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -17,17 +21,26 @@ import android.view.ViewGroup;
 import android.view.SurfaceView;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.text.InputType;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Drives the installed app against {@link FakeServer}. scripts/test-android.sh runs three parts, each
- * in a fresh process: `pair`, then `again` (it must reconnect by itself), then `stranger` (another
- * server has taken the address and must not see the token).
+ * Drives the installed app against {@link FakeServer}. scripts/test-android.sh runs these parts, each
+ * in a fresh process: `pair`, then `again` (it must reconnect by itself), `write` (fields, the
+ * clipboard, scrolling and layers), then `stranger` (another server has taken the address and must
+ * not see the token). Two more only take pictures, and run when named: `show` draws every screen
+ * saved in a folder, and `real` pairs with a Vampi that is running.
  */
 public final class PhoneTest extends Instrumentation {
     // The input fills the top of the screen under the client's own bar, the panel all the rest.
@@ -40,14 +53,31 @@ public final class PhoneTest extends Instrumentation {
     private static final String MARKS = "{\"view\":\"home\",\"title\":\"Test\",\"theme\":{},\"root\":{\"type\":\"col\",\"key\":\"root\","
             + "\"pad\":16,\"gap\":24,\"h\":\"fill\",\"children\":["
             + "{\"type\":\"logo\",\"key\":\"l\",\"w\":96,\"color\":\"#00ff00\"},{\"type\":\"icon\",\"key\":\"i\",\"name\":\"plus\",\"w\":48,\"color\":\"#00ff00\"},"
-            + "{\"type\":\"button\",\"key\":\"b\",\"label\":\"Add\",\"icon\":\"plus\",\"do\":[{\"pressed\":\"add\"}]},"
+            + "{\"type\":\"button\",\"key\":\"b\",\"text\":\"Add\",\"icon\":\"plus\",\"do\":[{\"pressed\":\"add\"}]},"
             + "{\"type\":\"chart\",\"key\":\"c\",\"kind\":\"line\",\"values\":[3,1,4,1,5,9,2,6]}]}}";
 
     private static final String LONG = "Long text wraps at its spaces and stays inside the card, however many lines it takes. Grüße 🦇\\n\\n"
             + "A second paragraph, then a word wider than the screen: https://example.org/"
             + "a-very-long-address/that-has-no-spaces/and-must-be-split/somewhere/0123456789.";
 
-    private String part = "pair";
+    // From the bottom up: a button that sends, a field of several lines and a secret one, each 44 dp
+    // tall with 8 between. Above them a page that scrolls, with code that is wider than the screen.
+    private static final String WRITE = "{\"view\":\"home\",\"title\":\"Test\",\"theme\":{},\"root\":{\"type\":\"col\",\"key\":\"root\","
+            + "\"pad\":16,\"gap\":8,\"h\":\"fill\",\"children\":["
+            + "{\"type\":\"scroll\",\"key\":\"s\",\"h\":\"fill\",\"gap\":12,\"children\":["
+            + "{\"type\":\"button\",\"key\":\"copy\",\"text\":\"Copy\",\"do\":[{\"copy\":\"copied words\"}]},"
+            + "{\"type\":\"code\",\"key\":\"code\",\"lang\":\"json\",\"text\":\"{\\n  \\\"command\\\": \\\"npx a-server-with-a-long-name --and --many --arguments --that --run --off\\\"\\n}\"},"
+            + "{\"type\":\"text\",\"key\":\"md\",\"md\":true,\"text\":\"%s\"}]},"
+            + "{\"type\":\"input\",\"key\":\"key\",\"name\":\"key\",\"placeholder\":\"API key\",\"secret\":true},"
+            + "{\"type\":\"input\",\"key\":\"msg\",\"name\":\"msg\",\"placeholder\":\"Message\",\"lines\":6},"
+            + "{\"type\":\"button\",\"key\":\"send\",\"text\":\"Send\",\"kind\":\"primary\",\"do\":[{\"sent\":\"{form.msg}\",\"with\":\"{form.key}\"}]}%s]}}";
+    private static final String PROSE = "A list:\\n\\n- one with **bold** and `code` in it\\n- two, which is long enough that it wraps onto another line\\n\\n"
+            + "| Part | State | Notes |\\n|---|---|---|\\n| Fields | done | several lines |\\n| Tables | done | slide sideways when they are wide |\\n\\n"
+            + "One. Two. Three. Four. Five.\\n\\nMore.\\n\\nAnd more.\\n\\nThen more.\\n\\nStill more.\\n\\nEven\\n\\nmore\\n\\nthan\\n\\nfits\\n\\nthe\\n\\nscreen.\\n\\nThe last line.";
+    private static final String LAYER = ",{\"type\":\"layer\",\"key\":\"l\",\"place\":\"bottom\",\"dim\":true,\"away\":[{\"set\":{\"open\":\"\"}}],\"children\":["
+            + "{\"type\":\"text\",\"key\":\"t\",\"text\":\"A sheet over the page\"},{\"type\":\"button\",\"key\":\"b\",\"text\":\"Done\",\"do\":[{\"set\":{\"open\":\"\"}}]}]}";
+
+    private String part = "pair", from;
     private FakeServer server;
     private Activity activity;
     private final StringBuilder log = new StringBuilder();
@@ -56,6 +86,7 @@ public final class PhoneTest extends Instrumentation {
     public void onCreate(Bundle args) {
         super.onCreate(args);
         part = args.getString("part", part);
+        from = args.getString("from");
         start();
     }
 
@@ -69,6 +100,9 @@ public final class PhoneTest extends Instrumentation {
             switch (part) {
                 case "pair": pair(); break;
                 case "again": again(); break;
+                case "write": write(); break;
+                case "show": show(); break;
+                case "real": real(); break;
                 case "stranger": stranger(); break;
                 default: throw new AssertionError("no part " + part);
             }
@@ -118,12 +152,14 @@ public final class PhoneTest extends Instrumentation {
         server.push("screen", String.format(SCREEN, "Second, pushed while typing"));
         SystemClock.sleep(800);
         check("a new screen keeps the keyboard open", keyboard());
+        SystemClock.sleep(500);
         shot("5-pushed");
         back();
         check("back closes the keyboard first", until(() -> !keyboard()) && !activity.isFinishing());
 
         getUiAutomation().setRotation(UiAutomation.ROTATION_FREEZE_90);
         at = saw("rotation reports the new size", at, "\"screen\":{", "\"width\"");
+        SystemClock.sleep(1500);
         SystemClock.sleep(1500);
         shot("6-rotated");
         int before = server.count();
@@ -169,6 +205,109 @@ public final class PhoneTest extends Instrumentation {
         check("the logo and icons are drawn, " + green, green > 0.27f && green < 0.35f);
     }
 
+    private void write() throws Exception {
+        server.screen = String.format(WRITE, PROSE, "");
+        launch(getTargetContext().getPackageManager().getLaunchIntentForPackage("dev.vampi.app"));
+        saw("it connects", 0, "GET /api/live");
+        SystemClock.sleep(1500);
+        shot("11-write");
+
+        Rect r = surface();
+        drag(r.exactCenterX() + dp(120), r.top + dp(CODE_Y), -dp(200), 0);
+        SystemClock.sleep(700);
+        shot("12-slid"); // Look at it: the code moved left, the page did not move.
+        tap(r.left + dp(48), r.top + dp(COPY_Y));
+        check("a button copies", until(() -> "copied words".equals(clipboard())));
+
+        tapAbove(MSG);
+        check("the keyboard opens on a field of several lines", until(this::keyboard));
+        check("which has a key for a new line", kind().hintText == null
+                && (kind().inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0);
+        SystemClock.sleep(800);
+        input(c -> { c.setComposingText("One", 1); c.finishComposingText(); c.commitText("\n", 1); });
+        input(c -> { c.setComposingText("にほ", 1); c.setComposingText("にほん", 1); c.setComposingText("日本", 1); c.finishComposingText(); });
+        input(c -> c.commitText("\r\nthree 🦇", 1));
+        SystemClock.sleep(1500);
+        shot("13-lines"); // Three lines, and all of them above the keyboard.
+        server.refuses = true;
+        int at = server.count();
+        tapAbove(SEND);
+        at = saw("every line reaches the server", at, "\"msg\":\"One\\n日本\\nthree 🦇\"", "\"sent\"");
+        rest(false);
+        tapAbove(MSG);
+        rest(true);
+        check("what the server refused comes back", until(() -> "One\n日本\nthree 🦇".equals(written())));
+        server.refuses = false;
+        at = server.count();
+        tapAbove(SEND);
+        saw("and can be sent again", at, "日本", "\"sent\"");
+        rest(false);
+        tapAbove(MSG);
+        rest(true);
+        check("then it is gone", until(() -> written().isEmpty()));
+
+        // Dictation replaces what it said before, whole.
+        input(c -> { c.setComposingText("take a node", 1); c.setComposingText("take a note", 1); c.commitText("Take a note.", 1); });
+        input(c -> { c.setComposingRegion(0, 12); c.commitText("Take a note:\nmilk", 1); });
+        at = server.count();
+        tapAbove(SEND);
+        saw("dictation that corrects itself arrives once", at, "\"msg\":\"Take a note:\\nmilk\"", "\"sent\"");
+        rest(false);
+
+        clip("sk-secret-1");
+        hold(KEY);
+        check("a field that hides its text says so to the keyboard", until(() -> (kind().inputType & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_PASSWORD));
+        SystemClock.sleep(1500);
+        shot("14-menu");
+        check("a long press offers to paste", until(() -> click("Paste")));
+        SystemClock.sleep(600);
+        shot("15-secret"); // Dots, not the key.
+        at = server.count();
+        tapAbove(SEND);
+        saw("a pasted secret is sent with the action that reads it", at, "\"key\":\"sk-secret-1\"", "\"sent\"");
+
+        rest(false);
+        server.push("screen", String.format(WRITE, PROSE, LAYER));
+        SystemClock.sleep(1500);
+        shot("16-layer");
+        at = server.count();
+        back();
+        saw("back closes a layer", at, "\"set\":{\"open\":\"\"}");
+        server.push("screen", String.format(WRITE, PROSE, ""));
+        SystemClock.sleep(1500);
+        check("and stays in the app", activity.hasWindowFocus());
+        drag(r.exactCenterX(), r.top + dp(CODE_Y + 160), 0, -dp(260));
+        SystemClock.sleep(1500);
+        shot("17-scrolled"); // The last line shows.
+    }
+
+    /** `from` holds `frame.json` and the screens, each the data of an event as `/api/live` sends it. */
+    private void show() throws Exception {
+        File[] files = new File(from).listFiles((dir, name) -> name.endsWith(".json") && !name.equals("frame.json"));
+        check("there are screens in " + from, files != null && files.length > 0);
+        Arrays.sort(files);
+        launch(getTargetContext().getPackageManager().getLaunchIntentForPackage("dev.vampi.app"));
+        saw("it connects", 0, "GET /api/live");
+        SystemClock.sleep(1500);
+        server.push("frame", read(new File(from, "frame.json")));
+        for (File file : files) {
+            server.push("screen", read(file));
+            SystemClock.sleep(1500);
+            shot("show-" + file.getName().replace(".json", ""));
+        }
+    }
+
+    private static String read(File file) throws IOException { return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8); }
+
+    /** `from` is a pairing link. */
+    private void real() throws Exception {
+        launch(new Intent(Intent.ACTION_VIEW, Uri.parse(from)).setPackage("dev.vampi.app"));
+        SystemClock.sleep(1500);
+        press("Pair");
+        SystemClock.sleep(6000);
+        shot("real");
+    }
+
     private void stranger() throws Exception {
         launch(getTargetContext().getPackageManager().getLaunchIntentForPackage("dev.vampi.app"));
         saw("the address is checked", 0, "GET /api/environment");
@@ -211,11 +350,17 @@ public final class PhoneTest extends Instrumentation {
     }
 
     private boolean click(String label) {
-        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
-        if (root == null) return false;
-        for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(label)) {
-            if (n.isClickable() && label.equalsIgnoreCase(String.valueOf(n.getText()))) {
-                return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        // The system's menu for selected text is a window of its own.
+        AccessibilityServiceInfo info = getUiAutomation().getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        getUiAutomation().setServiceInfo(info);
+        for (AccessibilityWindowInfo w : getUiAutomation().getWindows()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null) continue;
+            for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(label)) {
+                String said = String.valueOf(n.getText() != null ? n.getText() : n.getContentDescription());
+                while (n != null && !n.isClickable()) n = n.getParent();
+                if (n != null && label.equalsIgnoreCase(said)) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
         }
         return false;
@@ -264,6 +409,82 @@ public final class PhoneTest extends Instrumentation {
         tap(r.exactCenterX(), r.bottom - dp(40));
     }
 
+    // Above the bottom of the surface, and under its top.
+    private static final float SEND = 38, MSG = 90, KEY = 142, COPY_Y = 83, CODE_Y = 175;
+
+    private void tapAbove(float up) {
+        Rect r = surface();
+        // The system shows what was copied over the left of the fields, so they are touched in the middle.
+        tap(up == SEND ? r.left + dp(48) : r.exactCenterX(), r.bottom - dp(up));
+    }
+
+    /** Waits until the keyboard has come or gone, and nothing moves. */
+    private void rest(boolean open) throws Exception {
+        until(() -> keyboard() == open);
+        SystemClock.sleep(800);
+    }
+
+    private void hold(float up) {
+        Rect r = surface();
+        long now = SystemClock.uptimeMillis();
+        finger(MotionEvent.ACTION_DOWN, now, r.exactCenterX(), r.bottom - dp(up));
+        SystemClock.sleep(900);
+        finger(MotionEvent.ACTION_UP, now, r.exactCenterX(), r.bottom - dp(up));
+    }
+
+    private void drag(float x, float y, float dx, float dy) {
+        long now = SystemClock.uptimeMillis();
+        finger(MotionEvent.ACTION_DOWN, now, x, y);
+        for (int i = 1; i <= 12; i++) {
+            SystemClock.sleep(12);
+            finger(MotionEvent.ACTION_MOVE, now, x + dx * i / 12, y + dy * i / 12);
+        }
+        finger(MotionEvent.ACTION_UP, now, x + dx, y + dy);
+    }
+
+    private void finger(int action, long since, float x, float y) {
+        MotionEvent e = MotionEvent.obtain(since, SystemClock.uptimeMillis(), action, x, y, 0);
+        e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        getUiAutomation().injectInputEvent(e, true);
+        e.recycle();
+    }
+
+    private String clipboard() {
+        AtomicReference<String> out = new AtomicReference<>("");
+        runOnMainSync(() -> {
+            ClipData clip = activity.getSystemService(ClipboardManager.class).getPrimaryClip();
+            if (clip != null) out.set(String.valueOf(clip.getItemAt(0).getText()));
+        });
+        return out.get();
+    }
+
+    private void clip(String text) {
+        ClipData clip = ClipData.newPlainText("test", text);
+        // Emulators then leave out the bubble that would cover the page.
+        PersistableBundle quiet = new PersistableBundle();
+        quiet.putBoolean("com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY", true);
+        clip.getDescription().setExtras(quiet);
+        runOnMainSync(() -> activity.getSystemService(ClipboardManager.class).setPrimaryClip(clip));
+    }
+
+    /** What the focused field tells a keyboard about itself. */
+    private EditorInfo kind() {
+        EditorInfo out = new EditorInfo();
+        runOnMainSync(() -> { if (activity.getCurrentFocus() != null) activity.getCurrentFocus().onCreateInputConnection(out); });
+        return out;
+    }
+
+    /** What the keyboard sees in the focused field. */
+    private String written() {
+        AtomicReference<String> out = new AtomicReference<>("nothing takes text");
+        runOnMainSync(() -> {
+            View focus = activity.getCurrentFocus();
+            InputConnection c = focus != null ? focus.onCreateInputConnection(new EditorInfo()) : null;
+            if (c != null) out.set(c.getExtractedText(new ExtractedTextRequest(), 0).text.toString());
+        });
+        return out.get();
+    }
+
     /** The input sits under the client's bar. */
     private void tapField() {
         Rect r = surface();
@@ -275,10 +496,7 @@ public final class PhoneTest extends Instrumentation {
     private void tap(float x, float y) {
         long now = SystemClock.uptimeMillis();
         for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
-            MotionEvent e = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, x, y, 0);
-            e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            getUiAutomation().injectInputEvent(e, true);
-            e.recycle();
+            finger(action, now, x, y);
             SystemClock.sleep(60);
         }
     }
