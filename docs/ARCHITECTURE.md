@@ -72,8 +72,9 @@ after that, so a query costs what it gives back and not what there is. An order 
 a new order waits for it; a search answers from what was read so far and says so (`partial`) until it is whole.
 
 **The disk.** The thread that answers everybody never waits for a disk, which can take seconds on a busy machine. `packages/crypt/behind.blood` reads from a snapshot, keeps what is newer in
-memory, and hands every change to a thread that stores it. A change counts once it was handed over. So **a server that is killed, or a machine that loses power, can lose the last moment**: what was not
-stored yet, usually a few milliseconds and more on a slow disk. An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.
+memory, and hands every change to a thread that stores it. A change counts once it was handed over, and is in the log of the database as a rule within a millisecond, from where it survives the end of the process. Another
+thread has the disk take the log all the time. So **a server that is killed can lose the last moment**, namely when it was just folding the log into the database, which waits for the disk (in a test on a busy disk 3 of 30
+kills lost something, up to 33 changes of the 100 just made), and a machine that loses power what the disk had not taken yet. An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.
 
 **Watchers.** `packages/coven/live.blood` holds each query that some client watches, once, however many watch it. A change reaches those whose kind changed, each works out what is
 different for it from the record that changed, and `packages/coven/seat.blood` sends each client the news since it was last told. A slow line gets less at a time and skips states.
