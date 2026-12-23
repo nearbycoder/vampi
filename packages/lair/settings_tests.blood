@@ -1,0 +1,125 @@
+/// Settings: the frame around its sections, and what the Agents section offers in each state.
+namespace lair
+
+/// `packages/lair/settings.blood` drawn in the shell. `agents` is a JSON list of records.
+priv fn settings(width: u64, state: str, agents: str, looking: bool = false, id: str = "settings", chat: str = "{}") -> str {
+    let s = glamour.Scope.new()
+    s.bind("state", json(state))
+    s.bind("chat", json(chat))
+    s.bind("env", json("{\"name\":\"Studio\",\"agent\":\"claude\",\"looking\":$looking}"))
+    s.bind("screen", json("{\"width\":$width,\"height\":800,\"narrow\":${width < 720}}"))
+    s.bind("view", json("{\"id\":\"$id\"}"))
+    provide { glamour.Records.Fixed(records("{\"agents\":$agents}")) } {
+        glamour.resolve(mut s, glamour.at(view("shell"), "root"), glamour.at(view(id), "root")).encode()
+    }
+}
+
+/// One agent with `fields`, such as `"status":"missing"`.
+priv fn one_agent(fields: str) -> str { "[{\"id\":\"codex\",\"name\":\"Codex\",$fields}]" }
+
+priv const HERE: str = r##""status":"ready","version":"1.0.0","latest":"1.0.0","account":"in""##
+priv const TWO_WAYS: str = r##""methods":[{"id":"plan","name":"ChatGPT account"},{"id":"key","name":"API key"}]"##
+priv const MODELS: str = r##""models":[{"id":"big","name":"Big","about":"Slow","efforts":["low","xhigh"],"effort":"low"},{"id":"small","name":"Small","about":"","efforts":[],"effort":""}]"##
+
+test "each state of an agent has its own words and offers what helps" {
+    // The record, the status in words, and an action that must be one press away.
+    for row in [
+        (r##""status":"missing""##, "Not installed", r##"{"set":{"open":"codex"}}"##),
+        (r##""status":"missing","trouble":"No space left""##, "Failed", r##"{"set":{"open":"codex"}}"##),
+        (r##""status":"missing","task":"install","step":"Downloading""##, "Installing", r##"{"setup":"codex","task":"cancel"}"##),
+        (r##""status":"ready","account":"out","methods":[{"id":"plan"}]"##, "Sign in needed", r##"{"setup":"codex","task":"sign_in","method":"plan"}"##),
+        (r##""status":"ready","account":"out""##, "Sign in needed", r##"{"setup":"codex","task":"sign_in","method":null}"##),
+        (r##""status":"ready","version":"1.0.0","latest":"1.1.0""##, "Update available", r##"{"setup":"codex","task":"update"}"##),
+        (r##""status":"ready","version":"1.0.0","latest":"1.1.0","trouble":"Disk full""##, "Update failed", r##"{"setup":"codex","task":"update"}"##),
+        (r##""status":"ready","trouble":"It stopped""##, "Failed", r##"{"setup":"codex","task":"account"}"##),
+        (r##""status":"ready","version":"1.0.0","latest":"""##, "Ready", r##"{"set":{"open":"codex:more"}}"##),
+        (r##""status":"ready","account":"unknown","task":"models""##, "Ready", r##"{"set":{"open":"codex:more"}}"##),
+    ] {
+        for width in WIDTHS {
+            let out = settings(width, r##"{"section":"agents"}"##, one_agent(row.0))
+            if !out.contains("\"text\":\"${row.1}\"") || !out.contains(row.2) { dbg("$width ${row.0}") }
+            assert times(out, "\"text\":\"${row.1}\"") == 1 && out.contains(row.2)
+            for mark in ["{a.", "{m.", "{maker", "{doing", "\"when\""] { assert !out.contains(mark) }
+        }
+    }
+}
+
+test "nothing installs before its command was on screen" {
+    let gone = one_agent(r##""status":"missing","how":"curl https://example.com | sh""##)
+    let run = r##"{"setup":"codex","task":"install"}"##
+    let before = settings(1440, "{}", gone)
+    assert !before.contains(run) && !before.contains("curl")
+    let asked = settings(1440, r##"{"open":"codex"}"##, gone)
+    assert asked.contains(run) && asked.contains("curl https://example.com | sh") && asked.contains("the command OpenAI publishes")
+}
+
+test "signing in: choose a way, open the page, hand back the code" {
+    let choose = settings(390, r##"{"section":"agents","open":"codex"}"##, one_agent("\"status\":\"ready\",\"account\":\"out\",$TWO_WAYS"))
+    assert choose.contains(r##""task":"sign_in","method":"key""##) && choose.contains("API key")
+    let page = settings(390, r##"{"section":"agents"}"##, one_agent(r##""status":"ready","account":"out","task":"sign_in","link":"https://example.com/in","code":"AB-12""##))
+    assert page.contains("https://example.com/in") && page.contains("AB-12") && !page.contains("signin_code")
+    let code = settings(390, r##"{"section":"agents"}"##, one_agent(r##""status":"ready","account":"out","task":"sign_in","link":"https://example.com/in","wants_code":true"##))
+    assert code.contains(r##"{"setup":"codex","task":"code","code":"{form.signin_code}"}"##)
+}
+
+test "signing out is behind a press, and only for someone signed in" {
+    let out = r##"{"setup":"codex","task":"sign_out"}"##
+    assert !settings(1440, "{}", one_agent(HERE)).contains(out)
+    assert settings(1440, r##"{"open":"codex:more"}"##, one_agent(HERE)).contains(out)
+    assert !settings(1440, r##"{"open":"codex:more"}"##, one_agent(r##""status":"ready","account":"unknown""##)).contains(out)
+}
+
+test "a choice for new chats leaves the open chat and the default agent as they were" {
+    let agents = one_agent("$HERE,$MODELS,\"model\":\"big\",\"effort\":\"xhigh\"")
+    let out = settings(1440, r##"{"open":"codex:model"}"##, agents, false, "settings", r##"{"id":"c1","agent":"codex"}"##)
+    assert out.contains(r##"[{"new_chat":true},{"agent":"codex","model":"small","effort":""},{"agent":"claude"},{"chat":"c1"}]"##)
+    assert out.contains(r##"[{"new_chat":true},{"agent":"codex","effort":"low"},{"agent":"claude"},{"chat":"c1"}]"##)
+    assert out.contains("Extra high")
+    // With no chat open there is none to go back to, and `{"chat":""}` would be refused.
+    assert !settings(1440, r##"{"open":"codex:model"}"##, agents).contains(r##"{"chat":""##)
+}
+
+test "a model that is gone is said, and one nobody listed yet is not called gone" {
+    let state = r##"{"open":"codex:model"}"##
+    let gone = settings(1440, state, one_agent("$HERE,$MODELS,\"model\":\"old\""))
+    assert gone.contains("Model no longer offered") && gone.contains("no longer offers old")
+    let unknown = settings(1440, state, one_agent("$HERE,\"model\":\"old\""))
+    assert !unknown.contains("no longer") && unknown.contains(r##"{"setup":"codex","task":"models"}"##)
+}
+
+test "a long list of models is short until someone types" {
+    let models: Vec<str> = []
+    for i in 0..40u64 { models.push("{\"id\":\"m$i\",\"name\":\"Model $i\"}") }
+    let agents = one_agent("$HERE,\"models\":[${std.text.join(models, ",")}]")
+    let all = settings(390, r##"{"section":"agents","open":"codex:model"}"##, agents)
+    assert times(all, "\"model\":\"m") == 8 && all.contains("The first 8 of 40") && all.contains(r##""bind":"model_q""##)
+    let some = settings(390, r##"{"section":"agents","open":"codex:model","model_q":"model 39"}"##, agents)
+    assert times(some, "\"model\":\"m") == 1 && !some.contains("The first 8")
+    assert settings(390, r##"{"section":"agents","open":"codex:model","model_q":"zzz"}"##, agents).contains("No model has that in its name.")
+}
+
+test "sections stay beside the open one where there is room, and are a list with a way back where not" {
+    let back = r##""label":"Back to Settings""##
+    for (width, state, side) in [
+        (390u64, "{}", false), (390, r##"{"section":"agents"}"##, false), (900, "{}", true), (1150, r##"{"section":"agents"}"##, false),
+        (1150, r##"{"section":"agents","panel":"off"}"##, true), (1440, "{}", true),
+    ] {
+        let out = settings(width, state, one_agent(HERE))
+        let listed = out.contains(r##"{"set":{"section":"you","open":""}}"##)
+        let opened = out.contains("On Studio")
+        assert if side { listed && opened && !out.contains(back) } else { listed != opened && opened == out.contains(back) }
+    }
+}
+
+test "someone without an agent is led to this page, and not while the first look runs" {
+    let there = r##"[{"set":{"section":"agents"}},{"go":"settings"}]"##
+    let missing = one_agent(r##""status":"missing""##)
+    for id in ["home", "chat"] {
+        assert settings(390, "{}", missing, false, id).contains(there)
+        assert !settings(390, "{}", "[]", true, id).contains(there)
+        assert !settings(390, "{}", one_agent(HERE), false, id).contains(there)
+    }
+    assert settings(1440, "{}", missing).contains("Choose an agent to begin")
+    assert settings(1440, "{}", "[]", true).contains("Looking for agents on Studio")
+    assert settings(1440, "{}", "[]").contains(r##"{"setup":"","task":"look"}"##)
+}
