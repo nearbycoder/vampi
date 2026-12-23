@@ -49,8 +49,9 @@ number the draw gave: when it is lower, nothing in that part has changed. `chang
 
 A draw or a press may take 5 million steps of the engine, and the first draw of a page or one with new modules 50 million, once; a world may hold
 64 MB. Past that the page is stopped with `over`, and the world goes on: the last good draw is still there and the next call starts clean.
-`world.allow(steps, first)` sets other limits. A step is priced so that it takes at most about 25 ns of a processor whatever the page does: 5 million
-are 30 to 150 ms in an optimised build, measured with 147 pages that mean no good (vendor/README.md, "What costs steps"). Of the 1,030 pages in
+`world.allow(steps, first)` sets other limits. A step is priced so that it takes at most about 20 ns of a processor whatever the page does: 5 million
+are 21 ms in the middle and 87 at most in an optimised build, measured with 159 pages that mean no good, and up to 220 on a machine that is
+very busy (vendor/README.md, "What costs steps"). Of the 1,030 pages in
 `library` and `screens` a first draw takes 0.26 million steps in the middle, nine take more than 5 million, and one takes 43. A page cannot change what others use (`Array.prototype`, `app`, the style, a part
 of the kit), has only the names of `docs/PAGES.md`, and keeps its state apart from other pages.
 
@@ -73,5 +74,5 @@ once. `packages/coven/engine.blood` offers it to the server as the layer `coven.
 | `stage.js` | How pages become nodes. The lab runs the same file on Node (`lab/ref`) |
 | `source.blood` | `stage.js` as Blood text, made by `build.mjs`. Do not edit it |
 | `stage.blood`, `check.blood` | The interface |
-| `../stage_lab` | The stage as a WebAssembly module, for `lab/ref/same.mjs` and for measuring |
+| `../stage_lab` | The stage as a WebAssembly module, for `lab/ref/same.mjs` and for measuring. `programs.mjs` runs random programs in it and in Node and compares them; `hostile.py` times the pages that mean no good |
 | `vendor/psychoscript/src/page` | Lowering of JSX, typed nodes, what is drawn again and what is not, limits, time zones |
