@@ -4,15 +4,27 @@
 
 # Vampi
 
-Software you change by asking. **[Try it in your browser](https://nearbycoder.github.io/vampi/)**: the
-page runs Vampi itself and replays real agent runs.
+Software you change by asking. Vampi is a workspace that runs on your own computer. Say what should be
+different, and the coding agent you already use rebuilds the screen while you keep working on it.
 
-Vampi starts with a board, a task list and a chat. Describe what you want to be different, and a
-coding agent on your own computer changes it while you keep working. Ask for something new, such as
-a live dashboard of your open pull requests, and it becomes another view.
+**[Try it in your browser](https://nearbycoder.github.io/vampi/)**. The page runs Vampi itself, in any of
+its designs, and plays recorded runs of a real agent.
 
-It runs on a machine you own. Everything in it is written in
-[Blood](https://github.com/anomalyco/blood), a young programming language.
+<p align="center">
+  <a href="https://nearbycoder.github.io/vampi/designs/"><img src="assets/readme/designs.webp" width="100%" alt="The home of one Vampi in sixteen designs"></a>
+</p>
+
+The whole interface is made of small modules, so a design can change all of it: the frame, the buttons, how a
+page is laid out. There are a [hundred to start from](https://nearbycoder.github.io/vampi/designs/).
+
+<p align="center">
+  <a href="https://nearbycoder.github.io/vampi/apps/"><img src="assets/readme/apps.webp" width="100%" alt="Eighteen mini apps, each in a look of its own"></a>
+</p>
+
+And [a thousand mini apps](https://nearbycoder.github.io/vampi/apps/), each one file. Open one on the site, press
+**Copy page** and paste it into your Vampi. Then ask for what should be different about it.
+
+Everything in it is written in [Blood](https://github.com/anomalyco/blood), a young programming language.
 
 ## How it works
 
@@ -57,9 +69,9 @@ device can hold several servers and switch between them from the name at the top
 | Web | `scripts/build-web.sh` | In Chrome at desktop and phone sizes, against the real server |
 | Linux | `scripts/desktop.sh run`, or `bundle` for an archive (clang 19 or newer) | On one machine |
 | Android | `scripts/build-android.sh` (downloads about 5 GB of tools) | On an emulator, not on a phone |
-| macOS 15 or newer | `scripts/desktop.sh bundle`, on a Mac: one `.dmg` for Apple silicon and Intel | Built and started on GitHub, up to the connect screen |
-| Windows | `.github/workflows/desktop.yml` | Built and started on GitHub, up to the connect screen |
-| iOS | `scripts/build-ios.sh`, on a Mac with Xcode | In a simulator on GitHub, up to the connect screen |
+| macOS 15 or newer | `scripts/desktop.sh bundle`, on a Mac: one `.dmg` for Apple silicon and Intel | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
+| Windows | `.github/workflows/desktop.yml` | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
+| iOS | `scripts/build-ios.sh`, on a Mac with Xcode | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
 
 GitHub builds the Linux, macOS and Windows apps when their code changes on `main`. Signed in to
 GitHub, you find them at the end of each [desktop run](https://github.com/nearbycoder/vampi/actions/workflows/desktop.yml?query=branch%3Amain+is%3Asuccess).

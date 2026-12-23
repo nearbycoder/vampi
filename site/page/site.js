@@ -1,223 +1,221 @@
-// The page around the screens. The server core lives in a worker, and each screen is Vampi's web
-// client in a frame, joined to it by a port.
-const $ = id => document.getElementById(id)
-const narrow = matchMedia('(max-width: 1100px)'), finger = matchMedia('(pointer: coarse)')
-const glasses = [...document.querySelectorAll('.glass')]
+// What every page of the site does: it wears a design and changes to another when somebody chooses one, shows more as it is used and
+// less when that is wanted, and puts pages and styles on the clipboard. All else is fetched when it is wanted.
+export const root = document.documentElement, $ = (q, at = document) => at.querySelector(q), $$ = (q, at = document) => [...at.querySelectorAll(q)]
+export const BASE = new URL('.', import.meta.url), MARK = import.meta.url.split('?')[1] ?? '', calm = matchMedia('(prefers-reduced-motion: reduce)'), FIRST = 'vampi'
+const kept = (k, v) => { try { return v === undefined ? sessionStorage[k] : v === null ? delete sessionStorage[k] : sessionStorage[k] = v } catch {} }
+const front = document.body.classList.contains('front'), strip = $('.strip'), tiles = strip ? $$('a', strip) : [], tile = id => tiles.find(t => t.dataset.designIs === id)
+export const dressOf = id => id === FIRST ? 'night' : id
+let scene = 'home', wants = root.dataset.design, last = 0, moving, live = null
+export const now = () => ({ design: wants, scene })
+const live_ = () => import('./front.js').then(m => live = m)
 
-// Screens
+// ---- to the clipboard
 
-const SCREENS = {
-  desk: { least: 1284, follows: true, start: [{ go: 'board' }] },
-  phone: { least: 390, follows: true, start: [{ go: 'board' }] },
-  small: { least: 340, start: [{ go: 'launch' }] },
-  tour: { least: 1120, start: [{ go: 'home' }] },
+const texts = new Map()
+export function textOf(what) {
+  if (!texts.has(what)) texts.set(what, fetch(new URL(`code/${what}.txt?${MARK}`, BASE)).then(r => r.ok ? r.text() : Promise.reject(Error(r.status))).catch(e => { texts.delete(what); throw e }))
+  return texts.get(what)
 }
-let worker, ready, frames = new Map()
+// Two of them in one text: an app in a design.
+const both = async (a, b) => { const [m, ...t] = await Promise.all([import(`./copy.js?${MARK}`), textOf(a), textOf(b)]); return m.write({ modules: t.flatMap(x => m.read(x).modules) }) }
+const mac = /Mac|iP(hone|ad)/.test(navigator.platform)
+export async function copy(what, b) {
+  const text = typeof what === 'string' && what.includes('/') ? what.includes(' ') ? both(...what.split(' ')) : textOf(what) : Promise.resolve(what.text)
+  const how = what.told ?? `Copied. Paste it into Vampi${matchMedia('(pointer: coarse)').matches ? ', with its Paste button.' : ` with ${mac ? '⌘' : 'Ctrl '}V.`}${front && live ? ' The one on this page takes it too.' : ''}`
+  try {
+    // The press lasts until the text has come.
+    if (self.ClipboardItem && navigator.clipboard?.write) await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })])
+    else await navigator.clipboard.writeText(await text)
+    tell(how); if (b) { const w = b.dataset.words ??= b.textContent; b.textContent = 'Copied'; clearTimeout(b.wait); b.wait = setTimeout(() => { b.textContent = w }, 1800) }
+    return true
+  } catch { const t = await text.catch(() => null); if (t === null) tell('It could not be fetched. Is there a network?'); else byHand(t) }
+}
+// Where a page may not write to the clipboard, the text is there to be copied by hand.
+function byHand(text) {
+  const d = Object.assign(document.createElement('dialog'), { className: 'hand', innerHTML: `<p><b>Copy this, then paste it into Vampi.</b> This browser does not let a page do it.</p><textarea readonly aria-label="The text to copy"></textarea><p><button class="solid">Close</button></p>` }), t = $('textarea', d)
+  t.value = text; $('button', d).onclick = () => d.close(); d.onclose = () => d.remove(); document.body.append(d); d.showModal(); t.focus(); t.select()
+}
+let toast
+export function tell(words) {
+  toast?.remove(); toast = Object.assign(document.createElement('p'), { className: 'toast', textContent: words }); toast.setAttribute('role', 'status')
+  ;($('dialog[open]') ?? document.body).append(toast); const mine = toast; setTimeout(() => mine.remove(), 4200)
+}
 
-function begin() {
-  worker?.terminate()
-  worker = new Worker(new URL('demo/worker.js', import.meta.url), { type: 'module' })
-  ready = new Promise(done => { worker.addEventListener('message', ({ data }) => { if (data.ready) done() }) })
-  worker.onmessage = ({ data }) => {
-    for (const [name, value] of Object.entries(data)) heard[name]?.(value, data)
+// ---- how much is shown
+
+const PARTS = ['style', 'app', 'ask', 'make'], SAYS = { style: 'the name of the design, and Copy style', app: 'the phone, and what the app shows', ask: 'things to ask for', make: 'colours, letters and corners to change' }
+let has = (root.dataset.has ?? '').split(' ').filter(p => PARTS.includes(p)), acts = 0, grew = 0, touched = [...has], chose = kept('chose') === '1'
+const needs = { make: () => import('./make.js').then(m => m.open()) }
+// `has` is what is wanted from the moment of a press; the page follows it a moment later, in the middle of a movement.
+function follow() {
+  if (root.dataset.has === has.join(' ') && follow.once) return
+  follow.once = true; root.dataset.has = has.join(' ')
+  for (const r of $$('.depth input')) { r.value = has.length; r.setAttribute('aria-valuetext', has.length ? `${has.length} of ${PARTS.length}: ${has.map(p => SAYS[p]).join('; ')}` : 'The start') }
+  kept('has', has.join(' ') || null); address(); live?.fit()
+  for (const p of has) needs[p]?.()
+}
+const order = () => [...new Set([...touched, ...PARTS])]
+// What comes next is what somebody has just used, and otherwise the next in line, once in a while. One thing at a time.
+function more(kind) {
+  acts++; if (!touched.includes(kind)) touched.push(kind)
+  if (chose || !front) return false
+  if (!has.includes(kind)) return grew = acts, has = [...has, kind], true
+  const next = order().find(p => !has.includes(p))
+  if (next && acts - grew >= (next === 'make' ? 4 : 2)) return grew = acts, has = [...has, next], true
+  return false
+}
+const spoken = front && document.body.appendChild(Object.assign(document.createElement('p'), { className: 'unseen', ariaLive: 'polite' }))
+export async function show(list) {
+  has = list; const on = (root.dataset.has ?? '').split(' '), new_ = list.filter(p => !on.includes(p)); if (root.dataset.has === has.join(' ')) return
+  if (new_.length && spoken) spoken.textContent = `New here: ${new_.map(p => SAYS[p]).join('; ')}.`
+  const m = !calm.matches && document.startViewTransition && !document.hidden && await import('./arrive.js')
+  moving?.skipTransition(); moving = null
+  if (!m) return follow()
+  const t = moving = m.shift(follow); t.finished.finally(() => { if (moving === t) moving = null })
+}
+const used = kind => { if (more(kind)) show(has) }
+export { used }
+if (front) {
+  for (const r of $$('.depth')) r.hidden = false
+  follow()
+  document.addEventListener('input', e => { if (e.target.closest('.depth')) { chose = +e.target.value < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, +e.target.value)) } })
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || !['-', '+', '='].includes(e.key) || e.target.closest('input:not([type=range]), textarea, select, dialog')) return
+    const n = Math.max(0, Math.min(PARTS.length, has.length + (e.key === '-' ? -1 : 1))); chose = n < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, n))
+  })
+}
+
+// ---- designs
+
+// The clothes of a design: its rules, and then its faces, so that nothing is ever half dressed.
+const clothes = new Map([[wants, Promise.resolve()]])
+export function fetchDesign(id) {
+  if (!clothes.has(id)) clothes.set(id, new Promise(done => {
+    const l = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(`d/${id}.css?${MARK}`, BASE) })
+    l.onload = () => { const t = tile(id)?.dataset.face.split(' '); done(t && Promise.race([document.fonts.load(`${t[1]} 20px f-${t[0]}`), new Promise(f => setTimeout(f, 120))])) }
+    l.onerror = done; document.head.append(l)
+  }))
+  return clothes.get(id)
+}
+const picture = (id, tall) => new URL(`shots/styles/${dressOf(id)}-${scene}${tall ? '-phone' : ''}.webp`, BASE).href
+function address() { if (!front) return; const at = new URL(location); if (wants === FIRST) at.searchParams.delete('design'); else at.searchParams.set('design', wants); if (has.length) at.searchParams.set('depth', has.length); else at.searchParams.delete('depth'); if (at.href !== location.href) history.replaceState(history.state, '', at) }
+
+export async function choose(id, from) {
+  if (wants === id) return
+  const old = wants; wants = id
+  // What was pressed shows it at once, the page a moment later.
+  for (const t of tiles) if (t.dataset.designIs === id) t.setAttribute('aria-current', 'true'); else t.removeAttribute('aria-current')
+  await new Promise(f => requestAnimationFrame(() => setTimeout(f))); if (wants !== id) return
+  // Choices that come quickly go straight over: a movement that is cut off again and again would only flicker.
+  const quick = performance.now() - last < 420; last = performance.now()
+  more('style'); const dressed = live?.wear(dressOf(id), quick)
+  const [way] = await Promise.race([Promise.all([ways(tile(id)?.dataset.arrives), fetchDesign(id), Promise.race([Promise.all([drawn(id), dressed]), new Promise(f => setTimeout(f, live ? 380 : 160))])]), new Promise(f => setTimeout(() => f([]), 3000))])
+  if (wants !== id) return
+  moving?.skipTransition(); moving = null
+  const change = () => { put(id); if (front) follow(); live?.fit(); live?.bare() }
+  if (!way || calm.matches || quick || document.hidden) return change()
+  const free = tile(id)?.dataset.free || tile(old)?.dataset.free
+  const t = moving = way.arrive(change, way.default, from?.isConnected && from.getBoundingClientRect(), free)
+  t.finished.finally(() => { if (moving === t) moving = null })
+}
+// How a design arrives is fetched with it.
+const came = new Map()
+function ways(name) {
+  if (!name || calm.matches || !document.startViewTransition) return
+  if (!came.has(name)) came.set(name, Promise.all([import('./arrive.js'), import(`./arrive/${name}.js`)]).then(([a, w]) => ({ arrive: a.arrive, default: w.default }), () => null))
+  return came.get(name)
+}
+// Its pictures too, so that the frames change with the rest.
+const inSight = e => { const r = e.getBoundingClientRect(); return r.width && r.top < innerHeight && r.bottom > 0 }
+const drawn = id => Promise.all($$('.frames .glass:not(.on)').filter(inSight).map(g => { const i = new Image(); i.src = picture(id, g.classList.contains('tall')); return i.decode().catch(() => {}) }))
+function put(id) {
+  // What is at the top of the window stays there, however much taller or shorter the parts above it become.
+  const y = scrollY, part = y > 80 && $$('main > section, main > section .head, main > section .cards').filter(e => e.getBoundingClientRect().top < 90).at(-1), was = part && part.getBoundingClientRect()
+  root.dataset.design = id; dressed()
+  if (part) { const now = part.getBoundingClientRect(), k = was.height ? Math.max(0, Math.min(1, (40 - was.top) / was.height)) : 0; scrollTo({ top: scrollY + (now.top + now.height * k) - (was.top + was.height * k), behavior: 'instant' }) }
+  kept('design', id === FIRST ? null : id); address()
+  dispatchEvent(new CustomEvent('design', { detail: id }))
+}
+const START = $('.told .what')?.textContent
+function dressed() {
+  const t = tile(wants)
+  if (t) {
+    for (const b of tiles) b.tabIndex = b === t ? 0 : -1
+    if ($('.told .now b')) { $('.told .now b').textContent = t.textContent; $('.told .what').textContent = wants === FIRST ? START : `${t.dataset.about}.` }
+    for (const b of $$('.does [data-do=copy-style], .seek [data-do=copy-style]')) b.hidden = wants === FIRST
+    for (const e of $$('.dock .at')) e.textContent = t.textContent
+    reach(t)
   }
-  worker.onerror = ev => { ev.preventDefault(); broken(ev.message) }
+  $('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--ground').trim()
+  pictures()
 }
-function broken(why) {
-  console.error(why)
-  $('state').textContent = 'The live demo could not start in this browser. Everything else on the page still applies.'
-}
+const reach = t => { const a = t.offsetLeft, w = strip.clientWidth; if (a < strip.scrollLeft + 40 || a + t.offsetWidth > strip.scrollLeft + w - 40) strip.scrollTo({ left: a - w / 2 + t.offsetWidth / 2, behavior: 'instant' }) }
+// The pictures of the frames, in the design that is worn.
+const pictures = () => { for (const g of $$('.first .frames .glass')) { const i = $('img', g), src = picture(wants, g.classList.contains('tall')); if (i.src !== src) i.src = src } }
 
-const shown = new IntersectionObserver(all => {
-  for (const { target, isIntersecting } of all) {
-    const name = target.dataset.screen, f = frames.get(name)
-    if (isIntersecting && !f && target.clientWidth) mount(target)
-    else if (f) worker.postMessage({ t: 'seen', name, seen: isIntersecting })
+if (strip) {
+  const shown = () => tiles.filter(t => !t.hidden && t.offsetWidth)
+  for (const b of tiles) if (b.dataset.designIs === wants) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current')
+  dressed(); document.fonts.ready.then(() => { const t = tile(wants); if (t) reach(t) })
+  const ready = t => { fetchDesign(t.dataset.designIs); ways(t.dataset.arrives) }
+  strip.addEventListener('click', e => { const t = e.target.closest('a'); if (!t || e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); choose(t.dataset.designIs, t) })
+  // A mouse is over it a while before it presses. Under a finger the press comes first and is answered first.
+  for (const w of ['pointerover', 'focusin']) strip.addEventListener(w, e => { const t = e.target.closest('a'); if (t && e.pointerType !== 'touch' && !t.contains(e.relatedTarget)) setTimeout(() => { if (wants !== t.dataset.designIs) { ready(t); drawn(t.dataset.designIs) } }, w === 'focusin' ? 120 : 30) }, { passive: true })
+  strip.addEventListener('keydown', e => {
+    const rows = getComputedStyle(strip).gridTemplateRows.split(' ').length, by = { ArrowRight: rows, ArrowLeft: -rows, ArrowDown: 1, ArrowUp: -1, Home: -1e9, End: 1e9 }[e.key], list = shown(), i = list.indexOf(e.target)
+    if (!by || i < 0) return
+    e.preventDefault()
+    const t = list[Math.max(0, Math.min(list.length - 1, i + by))]; t.tabIndex = 0; t.focus({ preventScroll: true }); reach(t); choose(t.dataset.designIs, t)
+    for (const n of [by, -by]) { const near = list[list.indexOf(t) + n]; if (near) ready(near) }
+  })
+  strip.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.shiftKey) { strip.scrollLeft += e.deltaY; e.preventDefault() } }, { passive: false })
+  // All of them stand in their own letters, once somebody looks at all of them.
+  let lettered; const letters = () => {
+    if (lettered || navigator.connection?.saveData) return
+    lettered = true
+    for (const f of new Set(tiles.map(t => t.dataset.face))) { const [n, w] = f.split(' '), face = new FontFace(`n-${n}`, `url(${new URL(`fonts/${n}-${w}.woff2`, BASE)})`, { weight: w }); face.load().then(() => { document.fonts.add(face); for (const t of tiles) if (t.dataset.face === f) t.style.cssText += `;--f:n-${n};--w:${w}` }, () => {}) }
   }
-}, { rootMargin: '300px' })
-
-async function mount(glass) {
-  const name = glass.dataset.screen, want = SCREENS[name], frame = document.createElement('iframe')
-  frames.set(name, { glass, frame })
-  frame.title = glass.dataset.title
-  fit(name)
-  await ready
-  frame.src = 'app/index.html'
-  glass.append(frame)
-  if (finger.matches) guard(glass)
-}
-// A screen keeps the size its layout needs, and is drawn smaller where there is less room.
-function fit(name) {
-  const { glass, frame } = frames.get(name), room = glass.clientWidth, high = glass.clientHeight
-  if (!room) return
-  const least = narrow.matches && room < 720 ? 340 : SCREENS[name].least, wide = Math.max(least, room), scale = room / wide
-  frame.style.width = `${wide}px`
-  frame.style.height = `${Math.ceil(high / scale)}px`
-  frame.style.transform = scale === 1 ? '' : `scale(${scale})`
-}
-new ResizeObserver(() => { for (const name of frames.keys()) fit(name) }).observe(document.body)
-
-// A finger on a screen moves what is in it. Until someone asks for that, it scrolls the page.
-function guard(glass) {
-  const cover = document.createElement('button')
-  cover.className = 'touch'
-  cover.innerHTML = '<span>Tap to use it</span>'
-  cover.onclick = () => {
-    cover.remove()
-    addEventListener('pointerdown', () => glass.append(cover), { once: true })
+  let way = '', words = ''
+  const sift = () => { for (const t of tiles) { const all = `${t.textContent} ${t.dataset.about} ${t.dataset.in}`.toLowerCase(); t.hidden = !(!way || t.dataset.in.split(' ').includes(way)) || !words.split(/\s+/).every(w => all.includes(w)) } const l = shown(); strip.scrollLeft = 0; if (!l.some(t => !t.tabIndex) && l[0]) l[0].tabIndex = 0 }
+  const unfold = open => { const b = $('[data-do=find]'), w = $('.ways'); if (w.hidden !== open) return; w.hidden = !open; w.parentElement.classList.toggle('open', open); b.setAttribute('aria-expanded', open); b.textContent = open ? 'Fewer' : 'All designs'; if (open) letters(); else if (way || words) { way = words = $('input', w).value = ''; for (const o of $$('[data-way]')) o.setAttribute('aria-pressed', !o.dataset.way); sift() } reach(tile(wants) ?? tiles[0]) }
+  $('.ways').addEventListener('click', e => { const b = e.target.closest('[data-way]'); if (!b) return; way = b.dataset.way; for (const o of $$('[data-way]')) o.setAttribute('aria-pressed', o === b); sift() })
+  $('.ways input').addEventListener('input', e => { words = e.target.value.trim().toLowerCase(); sift() })
+  $('.ways input').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'ArrowDown') { const t = shown()[0]; if (t) { e.preventDefault(); t.focus({ preventScroll: true }); if (e.key === 'Enter') choose(t.dataset.designIs, t) } } })
+  const step = n => tiles[(tiles.findIndex(t => t.dataset.designIs === wants) + n + tiles.length) % tiles.length]
+  const DO = {
+    find: () => unfold($('.ways').hidden),
+    surprise: b => { const seen = JSON.parse(kept('seen') ?? '[]'), l = tiles.filter(t => t.dataset.designIs !== wants && !seen.includes(t.dataset.designIs)), t = (l.length ? l : tiles)[Math.floor(Math.random() * (l.length || tiles.length))]; kept('seen', JSON.stringify([...(l.length ? seen : []), t.dataset.designIs])); choose(t.dataset.designIs, b) },
+    on: b => { choose(step(1).dataset.designIs, b); ready(step(1)) }, back: b => { choose(step(-1).dataset.designIs, b); ready(step(-1)) },
+    'copy-style': b => copy(`style/${wants}`, b),
+    'copy-commands': b => copy({ text: $('code', b.parentElement).textContent, told: 'Copied. Paste it into a terminal.' }, b),
+    // The name leads to the very start.
+    start: async (b, e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); unfold(false); touched = []; chose = false; kept('chose', null); acts = grew = 0; scrollTo({ top: 0, behavior: calm.matches ? 'instant' : 'smooth' }); if (scene !== 'home') setScene('home'); chose = true; if (wants !== FIRST) { has = []; await choose(FIRST, b) } else await show([]); chose = false; if (live && !$('.asks [data-do=again]').hidden) DO.again($('.asks [data-do=again]')) },
+    again: async b => { b.hidden = true; await (live ?? await live_()).again() },
   }
-  glass.append(cover)
+  document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) DO[b.dataset.do]?.(b, e) })
+  const setScene = (id, quiet) => { scene = id; for (const o of $$('[data-scene]')) o.setAttribute('aria-pressed', o.dataset.scene === id); pictures(); if (!quiet) live?.scene(id) }
+  $('.scenes').addEventListener('click', e => { const b = e.target.closest('[data-scene]'); if (b) { setScene(b.dataset.scene); used('app') } })
+  // Vampi itself comes when somebody presses it.
+  $('.first .frames').addEventListener('click', async e => { const b = e.target.closest('.touch'); if (!b) return; if (!touched.includes('app')) touched.push('app'); (live ?? await live_()).start(b.closest('.glass')) })
+  // A sentence, and what an agent did with it.
+  document.addEventListener('click', async e => { const b = e.target.closest('[data-run]'); if (!b) return; const l = live ?? await live_(); if (!has.includes('ask')) { touched.push('ask'); await show([...has, 'ask']) } l.run(b.dataset.run) })
+  new IntersectionObserver(([e]) => { $('.dock').hidden = e.isIntersecting || e.boundingClientRect.top > 0 }).observe($('.first'))
+  addEventListener('scene', e => setScene(e.detail, true))
 }
 
-addEventListener('message', ev => {
-  if (ev.origin !== location.origin || ev.data !== 'vampi') return
-  for (const [name, f] of frames) {
-    if (f.frame.contentWindow !== ev.source) continue
-    const { port1, port2 } = new MessageChannel()
-    f.port = port1
-    worker.postMessage({ t: 'seat', name, start: SCREENS[name].start, follows: SCREENS[name].follows, port: port2 }, [port2])
-  }
+// ---- pictures and cards
+
+const eager = new IntersectionObserver(l => { for (const { isIntersecting, target: i } of l) if (isIntersecting) { eager.unobserve(i); i.src = i.dataset.tall && innerWidth <= 700 ? i.dataset.tall : i.dataset.src } }, { rootMargin: '240px 0px' })
+export const lazily = at => { for (const i of $$('img[data-src]', at)) eager.observe(i) }
+lazily(document)
+for (const w of ['pointerover', 'focusin']) document.addEventListener(w, e => { const c = e.target.closest?.('[data-copy]'); if (c) for (const w of c.dataset.copy.split(' ')) textOf(w).catch(() => {}) }, { passive: true })
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-copy]'); if (c) return copy(c.dataset.copy, c)
+  const a = e.target.closest('.card[data-app] > a'); if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
+  e.preventDefault(); import('./view.js').then(m => m.open(a.parentElement.dataset.app, a))
 })
-
-// What the worker says
-
-const requests = [...document.querySelectorAll('[data-run]')]
-let run = '', stop = 'home'
-const say = text => { $('state').textContent = text }
-const heard = {
-  seated(name, { env }) {
-    const { frame, port, glass } = frames.get(name)
-    frame.contentWindow.postMessage(env, location.origin, [port])
-    glass.classList.add('on')
-  },
-  playing(id, { seconds }) {
-    run = id
-    for (const b of requests) { b.disabled = true; b.toggleAttribute('aria-current', b.dataset.run === id) }
-    if (id) say(`Claude Code is working. The real run took ${seconds} seconds; this one is shorter.`)
-  },
-  asking(on) {
-    if (on) document.querySelector('.big .touch')?.remove()
-    if (on) say('It wants to read GitHub, and only you can allow that. Press Allow on the screen.')
-  },
-  played(id) {
-    if (id) requests.find(b => b.dataset.run === id).dataset.done = ''
-    for (const b of requests) { b.removeAttribute('aria-current'); b.disabled = 'done' in b.dataset }
-    if (id) { say(DONE[id]); $('again').hidden = false }
-    run = ''
-  },
-  record(id, { text }) { if (id === 'views/launch' && !writing) load(text) },
-  wrote(why) { $('wrong').textContent = why; $('saved').textContent = why ? 'Not saved' : 'Saved' },
-}
-const DONE = {
-  filters: 'Done. Type in the new search field, or press a name.',
-  pulls: 'Done. Press Refresh to read the samples again. One check has finished since.',
-  metrics: 'Done. Fill in a week at the top and watch the charts take it.',
-  calendar: 'Done. Press Add milestone, or change a status.',
-  light: 'Done. The theme is a record too, so it changed on both screens at once.',
-}
-for (const b of requests) b.onclick = async () => { await ready; worker.postMessage({ t: 'play', run: b.dataset.run }) }
-$('again').onclick = () => {
-  for (const b of requests) { delete b.dataset.done; b.disabled = false }
-  $('again').hidden = true
-  say('Started over.')
-  const old = frames
-  frames = new Map()
-  for (const { glass, frame } of old.values()) { frame.remove(); glass.classList.remove('on'); glass.querySelector('.touch')?.remove(); shown.unobserve(glass) }
-  begin()
-  open()
-}
-
-// A record to edit by hand
-
-const box = $('record-text')
-const RECORD = `{
-  "title": "Before launch",
-  "icon": "star",
-  "root": {
-    "type": "scroll", "w": "fill", "h": "fill", "pad": 24,
-    "let": {"left": {"count": "todos", "where": {"done": {"not": true}}}},
-    "children": [
-      {"type": "col", "w": "fill", "gap": 14, "children": [
-        {"type": "text", "text": "Before launch", "size": "title"},
-        {"type": "text", "text": "{left} left to do", "color": "muted"},
-        {"type": "input", "bind": "find", "placeholder": "Search", "w": "fill"},
-        {"type": "each", "from": "todos", "as": "t",
-          "where": {"text": {"has": "{state.find}"}},
-          "child": {"type": "check", "text": "{t.text}", "checked": "{t.done}",
-            "do": [{"toggle": "todos/{t.id}", "field": "done"}]}}
-      ]}
-    ]
-  }
-}`
-const EDITS = [
-  ['Hide what is done', '"where": {"text": {"has": "{state.find}"}}', '"where": {"text": {"has": "{state.find}"}, "done": {"not": true}}'],
-  ['Add a progress bar', '"color": "muted"},\n', '"color": "muted"},\n        {"type": "progress", "value": {"when": {"gt": ["{left}", 2]}, "then": 0.25, "else": 0.75}},\n'],
-  ['Show each on a card',
-    '"child": {"type": "check", "text": "{t.text}", "checked": "{t.done}",\n            "do": [{"toggle": "todos/{t.id}", "field": "done"}]}}',
-    '"child": {"type": "card", "children": [{"type": "check", "text": "{t.text}", "checked": "{t.done}",\n            "do": [{"toggle": "todos/{t.id}", "field": "done"}]}]}}'],
-  ['Add a field for new tasks', '"w": "fill"},\n        {"type": "each"', '"w": "fill"},\n        {"type": "input", "name": "task", "placeholder": "New task, then Enter", "w": "fill",\n          "enter": [{"add": "todos", "fields": {"text": "{form.task}", "done": false}}]},\n        {"type": "each"'],
-]
-let writing = false, later
-function load(text) { box.value = text }
-async function write() {
-  await ready
-  let view
-  try { view = JSON.parse(box.value) } catch (err) { return heard.wrote(`Not JSON yet: ${err.message}`) }
-  worker.postMessage({ t: 'write', view: { ...view, id: 'launch' } })
-}
-box.value = RECORD
-box.addEventListener('input', () => { writing = true; $('saved').textContent = 'Checking'; clearTimeout(later); later = setTimeout(write, 250) })
-for (const [name, from, to] of EDITS) {
-  const b = document.createElement('button')
-  b.textContent = name
-  b.onclick = () => {
-    const undo = box.value.includes(to), a = undo ? to : from, z = undo ? from : to, at = box.value.indexOf(a)
-    if (at < 0) return heard.wrote('That part of the record looks different now.')
-    writing = true
-    box.value = box.value.slice(0, at) + z + box.value.slice(at + a.length)
-    b.setAttribute('aria-pressed', !undo)
-    // Shows what changed, without taking the page to it.
-    let head = 0
-    while (head < Math.min(a.length, z.length) && a[head] === z[head]) head++
-    box.focus({ preventScroll: true })
-    box.setSelectionRange(at + head, at + Math.max(head, z.length - (a.length - head)))
-    const line = box.value.slice(0, at).split('\n').length
-    box.scrollTop = Math.max(0, line * 22.7 - box.clientHeight / 2)
-    write()
-  }
-  $('edits').append(b)
-}
-
-// The tour
-
-const STOPS = {
-  home: [{ go: 'home' }],
-  pick: [{ go: 'board' }, { pick: true }, { set: { page: 'open' } }],
-  find: [{ go: 'board' }, { set: { palette: 'open', find: '' } }],
-  model: [{ go: 'chat' }, { set: { over: 'model' } }],
-  bonds: [{ set: { section: 'bonds' } }, { go: 'settings' }],
-  tides: [{ set: { section: 'tides' } }, { go: 'settings' }],
-  undo: [{ go: 'launch' }, { set: { page_menu: 'history' } }],
-}
-const calm = [{ pick: false }, { unpick: true }, { set: { over: '', open: '', palette: '', page: '', page_menu: '', panel: 'off' } }]
-for (const b of document.querySelectorAll('[data-stop]')) b.onclick = () => {
-  for (const o of document.querySelectorAll('[data-stop]')) o.setAttribute('aria-pressed', o === b)
-  stop = b.dataset.stop
-  $('told').textContent = b.querySelector('span').textContent
-  if (frames.has('tour')) worker.postMessage({ t: 'act', name: 'tour', list: [...calm, ...STOPS[stop]] })
-}
-
-$('copy').onclick = async () => {
-  await navigator.clipboard.writeText($('commands').innerText.trim())
-  $('copy').textContent = 'Copied'
-  setTimeout(() => { $('copy').textContent = 'Copy' }, 1600)
-}
-
-async function open() {
-  await ready
-  SCREENS.tour.start = [...calm, ...STOPS[stop]]
-  await write()
-  for (const g of glasses) shown.observe(g)
-}
-begin()
-open()
+if (document.body.dataset.app) for (const b of $$('.touch, [data-do=open]')) b.addEventListener('click', () => import('./view.js').then(m => m.here(document.body.dataset.app)))
+if ($('.find')) { const wake = e => { if (e.target.closest?.('.find')) import('./list.js').then(m => m.wake()) }; for (const w of ['pointerover', 'focusin', 'touchstart']) document.addEventListener(w, wake, { passive: true }) }
+if ($('#rest')) import('./list.js').then(m => m.rest())
+if (document.body.classList.contains('show')) import('./show.js')
+if ($('.edit')) { const e = $('.edit').parentElement, wake = () => import('./edit.js').then(m => m.wake()); for (const w of ['pointerdown', 'focusin']) e.addEventListener(w, wake, { once: true }) }
