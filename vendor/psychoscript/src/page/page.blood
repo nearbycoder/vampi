@@ -81,6 +81,7 @@ pub fn ps.page_new(stage: stage.Module, seed: u64, bytes: u64) -> Result<ps.Page
         vm_init_builtins(mut vm)
         vm_load_program(mut vm, bc_program_new("", ""))
         vm.page.on = true
+        vm.meter.roomy = true
         vm.page.builtins = vm.heap.objs.len()
         vm.heap.recycle = true
         page_collected(mut vm)
@@ -309,6 +310,12 @@ pub fn ps.Page.used(p: ps.Page) -> str {
     "{\"steps\":${p.vm.steps},\"objs\":${vm_live_objs(p.vm)},\"strs\":${vm_live_strs(p.vm)},\"arrays\":${p.vm.heap.arrays.len()},\"closures\":${p.vm.heap.closures.len()},\"cells\":${p.vm.cells.len()},\"protos\":${p.vm.program.protos.len()},\"gcs\":${p.vm.gc.collections}}"
 }
 
+/// What its heap holds since it was last gone through: objects and words with their places, cells, how often that was, and the
+/// bytes that were still in use then.
+pub fn ps.Page.heap(p: ps.Page) -> str {
+    "{\"objects\":${p.vm.heap.objs.len()},\"words\":${p.vm.strs.entries.len()},\"cells\":${p.vm.cells.len()},\"live\":${p.vm.gc.live_objs},\"times\":${p.vm.gc.collections},\"bytes\":${p.vm.meter.measured}}"
+}
+
 /// What `Date` reads. A component that reads it is drawn again when the clock has moved.
 priv fn page_now(mut vm: Vm) -> f64 needs { std.sys.Clock } {
     vm.page.looked = true
@@ -407,6 +414,7 @@ priv fn page_builtin(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args
 /// Says from where on a page has made too much, counted from the collection that just ran.
 priv fn page_collected(mut vm: Vm) {
     vm.page.text_seen = vm.strs.made
+    vm.page.objs_seen = vm.heap.objs.len() - vm.heap.free_objs.len()
     vm.page.text_cap = vm.strs.made + vm.limits.max_heap_bytes * 2u64
 }
 
@@ -434,6 +442,12 @@ priv fn page_has_paused(vm: Vm) -> bool {
     if vm.frames.len() > 0u64 || vm.coroutines.len() > 0u64 { return true }
     for i in 0u64..vm.heap.generators.len() { if vm.heap.generators[i].state != GEN_COMPLETED && vm.heap.generators[i].saved.locals.len() > 0u64 { return true } }
     false
+}
+
+/// How many objects were made since the last collection: what `rest` may find.
+pub fn ps.Page.litter(p: ps.Page) -> u64 {
+    let used: u64 = p.vm.heap.objs.len() - p.vm.heap.free_objs.len()
+    if used > p.vm.page.objs_seen { used - p.vm.page.objs_seen } else { 0u64 }
 }
 
 /// Takes what nobody can reach any more. Call it when nothing else is to be done.
@@ -487,7 +501,7 @@ pub fn ps.Page.nodes(p: ps.Page) -> view Vec<stage.Node> { p.vm.page.tree.nodes 
 /// The key a node has in `stage.js`: `page:Board/0/2`.
 pub fn ps.Page.path(p: ps.Page, id: u32) -> str {
     let i: u64 = id.to_u64()
-    if i >= p.vm.page.tree.links.len() || !val_is_obj(p.vm.page.tree.links[i].js) { return "" }
+    if i >= p.vm.page.tree.links.len() || !val_is_obj(p.vm.page.tree.links[i].js) { return p.vm.page.tree.paths.lookup(id) ?? "" }
     let k: Slot = page_own(p.vm, val_as_id(p.vm.page.tree.links[i].js), p.vm.page.keys.k)
     if val_is_str(k) { str_get_utf8(p.vm.strs, val_as_id(k)) } else { "" }
 }
