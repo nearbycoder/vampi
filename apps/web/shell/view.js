@@ -276,7 +276,8 @@ export class View {
     this.did(true)
   }
   focusOn(i) {
-    for (const k of this.fields.values()) if (k.i === i) { k.el.focus({ preventScroll: true }); if (k.el.tagName === 'INPUT' && this.ring) k.el.select?.(); return }
+    // One that has no place yet is out of sight, and a browser does not let what is hidden have the focus.
+    for (const k of this.fields.values()) if (k.i === i) { if (!k.where) k.box.style.cssText += ';left:-9999px;visibility:visible'; k.el.focus({ preventScroll: true }); if (k.el.tagName === 'INPUT' && this.ring) k.el.select?.(); return }
     if (this.of(document.activeElement)) { document.activeElement.blur(); this.el.focus({ preventScroll: true }) }
   }
   placeFields() {
