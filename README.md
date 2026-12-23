@@ -34,6 +34,7 @@ build, and at least one agent that is already signed in: Claude Code, Codex, Ant
 
 ```sh
 git clone https://github.com/nearbycoder/vampi && cd vampi
+blood pkg fetch                                   # the packages it uses
 scripts/build-web.sh                              # the web client, into dist/web
 blood build vampi.main -o dist/bin/vampi          # the server
 dist/bin/vampi                                    # prints a link that pairs your browser
