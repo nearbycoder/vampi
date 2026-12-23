@@ -40,7 +40,7 @@ if (parts > 1) jobs.splice(0, jobs.length, ...jobs.filter((_, i) => (i >> 1) % p
 // The reference uses the files the client uses, or every width would differ a little.
 const faces = Object.values(FACES).flatMap(f => { const [name, ...more] = f.split(' '), [, font, weight, slant] = name.match(/^(\w+)-(\d+)(i?)$/); return ['', ...more].map(p => `@font-face{font-family:"v-${font}";font-weight:${weight};font-style:${slant ? 'italic' : 'normal'};src:url("/fonts/${name}${p && '-' + p}.woff2") format("woff2");unicode-range:${PIECES[p]}}`) }).join('\n')
 const REF = `<!doctype html><meta charset="utf-8"><style>${faces}
-*{box-sizing:border-box;font-synthesis:none}html,body{height:100%;margin:0}.md p,.md h3,.md ul{margin:0 0 .6em}#v{height:100%;display:flex;flex-direction:column;overflow-y:auto;scrollbar-width:none;position:relative}#v>*{flex-shrink:0}</style><body><div id="v"></div>`
+*{box-sizing:border-box;font-synthesis:none}::placeholder{color:inherit;opacity:.6}html,body{height:100%;margin:0}.md p,.md h3,.md ul{margin:0 0 .6em}#v{height:100%;display:flex;flex-direction:column;overflow-y:auto;scrollbar-width:none;position:relative}#v>*{flex-shrink:0}</style><body><div id="v"></div>`
 const CLIENT = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style><canvas></canvas><script type="module">
 import { Core, Painter, Fonts } from '/sheet.js'
 const icons = new Map((await (await fetch('/icons.txt')).text()).trim().split('\\n').map(l => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)]))
@@ -103,9 +103,8 @@ await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
         if (job.state) inState(e, job.state)
         for (let i = 0; i < 3; i++) { const says = await mine.evaluate(j => window.lay(j), JSON.stringify(e.tree)), z = says.filter(s => s.size); if (!z.length) break; for (const s of z) e.sizes.set(s.size, { w: s.w, h: s.h }); e.draw() }
         trust(e); tree = e.tree
-        // The server's words, and what a style says that the tree does not carry yet.
+        // The server's words.
         each(tree.kids, n => { if (n.t === 'trusted') { words.push([JSON.stringify(n.do), n.do?.show === 'pairing' ? 'http://192.168.1.20:1897/#K7QM-2VXP\nK7QM-2VXP\nhttp://192.168.1.20:1897' : n.words]); delete n.words } })
-        const c = e.scope.style.colors; Object.assign(tree.style, { raised: c.raised, line: c.line, bad: c.bad, onAccent: c.onAccent, radius: e.scope.style.radius.control, controlH: e.scope.style.control.h, controlPad: e.scope.style.control.pad })
       }
       const json = JSON.stringify(tree)
       await mine.evaluate(([j, w]) => window.lay(j, w), [json, words])

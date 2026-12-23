@@ -181,12 +181,7 @@ pub const NO_FONT: u8 = 255
 @derive(Copy)
 pub enum Track { Pt(f32), Fill, Hug }
 
-/// What else a style may say about the client's own buttons. 0 is nothing said.
-@derive(Copy)
-pub struct Trust { raised: u32 = 0, line: u32 = 0, bad: u32 = 0, on_accent: u32 = 0, round: f32 = 8.0, tall: f32 = 0.0, side: f32 = 0.0 }
-
 pub struct Tree {
-    trust: Trust = Trust {}
     nodes: Vec<Node> = []
     skins: Vec<Skin> = []
     bytes: Vec<u8> = []
@@ -266,7 +261,6 @@ pub fn Tree.read_into(mut t: Tree, text: str) {
     t.nodes.clear(); t.bytes.clear(); t.points.clear(); t.tracks.clear()
     t.skins.clear(); t.skins.push(Skin {})
     t.up = NONE
-    t.trust = Trust {}
     t.known.clear()
     let s = std.bytes.of_str(text)
     let r = Reader {}
@@ -520,8 +514,6 @@ priv fn Tree.read_style(mut t: Tree, s: [u8], mut r: Reader) {
         let name = cut(s, k)
         if same(name, "bg") { t.bg = r.paint(s) } else if same(name, "text") { t.ink = r.paint(s) } else if same(name, "accent") { t.accent = r.paint(s).from }
         else if same(name, "font") { t.font = font_of(cut(s, r.word(s))) } else if same(name, "size") { t.size = r.num(s) }
-        else if same(name, "raised") { t.trust.raised = r.paint(s).from } else if same(name, "line") { t.trust.line = r.paint(s).from } else if same(name, "bad") { t.trust.bad = r.paint(s).from }
-        else if same(name, "onAccent") { t.trust.on_accent = r.paint(s).from } else if same(name, "radius") { t.trust.round = r.num(s) } else if same(name, "controlH") { t.trust.tall = r.num(s) } else if same(name, "controlPad") { t.trust.side = r.num(s) }
         else { r.skip(s) }
     }
 }
@@ -562,6 +554,7 @@ priv fn Tree.read_node(mut t: Tree, s: [u8], mut r: Reader, run: bool) {
     let i = at.to_u64()
     let border: f32 = -1.0
     let sides = Words {}
+    let some = false
     while r.next_key(s) is .Some(key) {
         let name = cut(s, key)
         if same(name, "t") {
@@ -587,11 +580,12 @@ priv fn Tree.read_node(mut t: Tree, s: [u8], mut r: Reader, run: bool) {
             if name[0] == 'h' { t.nodes[i].hover = ix } else { t.nodes[i].press = ix }
             continue
         }
+        if kind is .Trusted && same(name, "skin") { t.read_button(s, mut r, i); continue }
         let look = t.nodes[i].skin.to_u64()
         let k = if look > 0 { t.skins[look] } else { Skin {} }
         if r.skin(s, name, mut k) { let ix = t.skin_ix(at); t.skins[ix] = k; continue }
         if same(name, "borderW") { border = std.num.max<f32>(r.num(s), 0.0); continue }
-        if same(name, "borders") { sides = r.word(s); continue }
+        if same(name, "borders") { sides = r.word(s); some = true; continue }
         let n = t.nodes[i]
         t.read_rest(s, mut r, name, mut n)
         t.nodes[i] = n
@@ -603,7 +597,7 @@ priv fn Tree.read_node(mut t: Tree, s: [u8], mut r: Reader, run: bool) {
     if look > 0 && (t.skins[look].has & HAS_LINE) != 0 {
         let on = cut(s, sides)
         let side = [holds(on, 't'), holds(on, 'r'), holds(on, 'b'), holds(on, 'l')]
-        for q in 0..4 { t.nodes[i].edge[q] = if on.len() == 0 && b > 0.0 || side[q] { b } else { 0.0 } }
+        for q in 0..4 { t.nodes[i].edge[q] = if !some && b > 0.0 || side[q] { b } else { 0.0 } }
     }
     t.fill(i)
     t.close()
@@ -697,6 +691,20 @@ priv fn Tree.read_rest(mut t: Tree, s: [u8], mut r: Reader, name: [u8], mut n: N
     else if same(name, "kind") { n.sort_of = r.words(s, mut t) }
     else if same(name, "do") { let _ = r.peek(s); let from = r.at; r.skip(s); n.act = t.keep(s[from..r.at]) }
     else { r.skip(s) }
+}
+
+/// How the style would draw a `Trusted`. What of it counts is decided in [[trusted]].
+priv fn Tree.read_button(mut t: Tree, s: [u8], mut r: Reader, i: u64) {
+    let k = Skin {}
+    if !r.enter(s, '{') { return }
+    while r.next_key(s) is .Some(q) {
+        let name = cut(s, q)
+        if same(name, "h") { t.nodes[i].min_h = .Pt(r.num(s)) } else if same(name, "pad") { let v = r.num(s); t.nodes[i].pad = [0.0, v, 0.0, v] }
+        else if same(name, "size") { t.nodes[i].size = r.num(s) } else if same(name, "weight") { t.nodes[i].weight = r.num(s).to_u32() } else if same(name, "line") { t.nodes[i].edge_w = r.num(s) }
+        else if !r.skin(s, name, mut k) { r.skip(s) }
+    }
+    let ix = t.skin_ix(i.to_u32())
+    t.skins[ix] = k
 }
 
 priv fn Tree.read_cols(mut t: Tree, s: [u8], mut r: Reader, mut n: Node) {
