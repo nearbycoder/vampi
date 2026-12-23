@@ -50,18 +50,6 @@ test "Claude Code signed out fails in its own words" {
     assert !said.contains("text ")
 }
 
-test "Codex: messages are separate paragraphs and only real tools show" {
-    let said = heard("codex", CODEX_TURN)
-    assert said.contains("list the available tool names.;tool ping running;tool ping done;text \n\n;text apply_patch")
-    assert said.ends_with("ok;done;")
-}
-
-test "Codex refusing a model fails once, in its own words" {
-    let said = heard("codex", CODEX_REFUSED)
-    assert said.split("failed").len() == 2
-    assert said.ends_with("failed The 'no-such-model' model is not supported when using Codex with a ChatGPT account.;")
-}
-
 test "an error wrapped as JSON text is unwrapped" {
     assert words(r#"{"type":"error","status":429,"error":{"message":"You've hit your usage limit."}}"#) == "You've hit your usage limit."
     assert words("plain words") == "plain words"
@@ -154,10 +142,8 @@ test "no command line holds the token, and settings keep their quotes" {
         let line = std.text.join(arguments(j), "\u{1f}")
         assert !line.contains("secret")
         if name == "claude" { assert line.contains(r#""Authorization":"Bearer ${VAMPI_MCP_TOKEN}""#) }
-        if name == "codex" {
-            assert line.contains(r#"developer_instructions="say \"hi\"\nthen stop""#)
-            assert line.starts_with("exec\u{1f}resume\u{1f}") && line.ends_with("\u{1f}old\u{1f}-")
-        }
+        // Codex hears about the chat over stdin.
+        if name == "codex" { assert line.starts_with("app-server\u{1f}") && !line.contains("say") }
     }
 }
 
@@ -220,13 +206,6 @@ priv fn stage(agent: str, program: str, script: str, stop: bool) -> str needs { 
     Control.release(move control)
     let all = [e.1.clone() for e in std.sync.Channel.into_vec(move events)]
     told(all)
-}
-
-test "a run gives the token by environment and the prompt by stdin" {
-    provide { std.sys.Host } {
-        let said = stage("codex", "codex", r#"read p; echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$p $VAMPI_MCP_TOKEN\"}}"; echo '{"type":"turn.completed"}'; echo '{"type":"turn.failed"}'"#, false)?
-        assert said == "text hello secret;done;"
-    }
 }
 
 test "an agent that dies is one failure with its last words" {

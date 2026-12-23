@@ -1,0 +1,196 @@
+namespace harness
+
+/// Feeds recorded lines to `c` and returns what it told, with the end last.
+priv fn codex_hears(mut c: Codex, recorded: str) -> str {
+    let all: Vec<Event> = []
+    for line in recorded.lines() { for e in codex_line(mut c, line) { all.push(e.clone()) } }
+    if c.turn.end is .Some(end) { all.push(end.clone()) }
+    told(all)
+}
+
+/// A turn that has begun, with nothing left to send.
+priv fn codex_opened() -> Codex {
+    let c = codex_start(job("codex"), "ask")
+    assert codex_hears(mut c, CODEX_OPENED) == "session id-1;"
+    c.out.clear()
+    c
+}
+
+test "Codex: text streams, messages are paragraphs, and a tool carries its input and output" {
+    let c = codex_opened()
+    assert codex_hears(mut c, CODEX_TURN) == "text I;text ’ll;text  count;tool ping running {\"word\":\"1440\"};tool ping done {\"word\":\"1440\"} = pong 1440;text \n\n;text Both;text  methods;text  confirm;done;"
+}
+
+test "Codex refusing a model fails once, in its own words" {
+    let c = codex_opened()
+    assert codex_hears(mut c, CODEX_REFUSED) == "failed The 'no-such-model' model is not supported when using Codex with a ChatGPT account.;"
+}
+
+test "Codex gets Vampi's tools and nothing of the person's setup" {
+    let j = job("codex")
+    j.system = "be kind"
+    let c = codex_start(j, "ask")
+    let _ = codex_hears(mut c, CODEX_OPENED)
+    assert c.out[0].contains(r#""clientInfo":{"name":"vampi""#)
+    let open = c.out[5]
+    assert open.contains(r#""method":"thread/start""#) && open.contains(r#""developerInstructions":"be kind""#)
+    assert open.contains(r#""railway":{"enabled":false},"a.b":{"enabled":false},"vampi":{"url":"http://127.0.0.1:1/mcp","bearer_token_env_var":"VAMPI_MCP_TOKEN""#)
+    assert open.contains(r#""sandbox":"read-only","approvalPolicy":"never""#) && open.contains(r#""environments":[]"#)
+    // Their config says gpt-5.6-sol and xhigh.
+    assert open.contains(r#""model":"gpt-6.3-astra""#)
+    assert c.out[6].contains(r#""environments":[],"model":"gpt-6.3-astra","effort":"medium""#)
+    for line in c.out { assert !line.contains("secret") }
+}
+
+test "the config and the models are both in before a thread opens" {
+    let c = codex_start(job("codex"), "ask")
+    let lines = CODEX_OPENED.lines()
+    let _ = codex_line(mut c, lines[0])
+    let _ = codex_line(mut c, lines[1])
+    assert c.out.len() == 5
+    let _ = codex_line(mut c, lines[2])
+    assert c.out.len() == 6
+}
+
+test "a chosen model starts at its own effort, and a chosen effort wins" {
+    let j = job("codex")
+    j.model = "gpt-6.2-sol"
+    let c = codex_start(j, "ask")
+    let _ = codex_hears(mut c, CODEX_OPENED)
+    assert c.out[6].contains(r#""model":"gpt-6.2-sol","effort":"low""#)
+    j.effort = "high"
+    let d = codex_start(j, "ask")
+    let _ = codex_hears(mut d, CODEX_OPENED)
+    assert d.out[6].contains(r#""effort":"high""#)
+}
+
+test "the next turn of a chat starts at once on the same program" {
+    let c = codex_opened()
+    let _ = codex_hears(mut c, CODEX_TURN)
+    let j = job("codex")
+    j.prompt = "more"
+    j.model = "gpt-6.2-sol"
+    codex_again(mut c, j)
+    assert c.out.len() == 1
+    assert c.out[0].contains(r#""method":"turn/start""#) && c.out[0].contains(r#""text":"more""#) && c.out[0].contains(r#""effort":"low""#)
+    // A straggler of the last turn is not this one's.
+    let late = r#"{"method":"item/agentMessage/delta","params":{"threadId":"id-1","turnId":"id-2","itemId":"x","delta":"old"}}"#
+    assert codex_hears(mut c, late) == ""
+    assert codex_hears(mut c, r##"{"id":7,"result":{"turn":{"id":"id-9"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"id-1","turnId":"id-9","itemId":"y","delta":"new"}}
+{"method":"turn/completed","params":{"threadId":"id-1","turn":{"id":"id-9","status":"completed"}}}"##) == "text new;done;"
+}
+
+test "a session Codex lost starts afresh and says so; other trouble does not lose it" {
+    let j = job("codex")
+    j.session = "01a2a0d6-3ae6-73c2-8fb1-000000000000"
+    for lost in [true, false] {
+        let c = codex_start(j, "ask")
+        for line in CODEX_OPENED.lines() { if !line.starts_with(r#"{"id":5"#) && !line.starts_with(r#"{"id":6"#) { let _ = codex_line(mut c, line) } }
+        assert c.out[5].contains(r#""method":"thread/resume""#) && c.out[5].contains(r#""threadId":"01a2a0d6-3ae6-73c2-8fb1-000000000000""#)
+        let why = if lost { "no rollout found for thread id 01a2a0d6" } else { "MCP server vampi failed to start" }
+        let said = codex_hears(mut c, r#"{"id":5,"error":{"code":-32600,"message":"WHY"}}"#.replace("WHY", why))
+        if lost {
+            assert said.starts_with("text _Codex no longer has the earlier part")
+            assert c.out[6].contains(r#""method":"thread/start""#)
+            assert codex_hears(mut c, r#"{"id":6,"result":{"thread":{"id":"new"}}}"#) == "session new;"
+        } else { assert said == "failed MCP server vampi failed to start;" }
+    }
+}
+
+test "signed out is one plain failure" {
+    let c = codex_start(job("codex"), "ask")
+    let lines = CODEX_OPENED.lines()
+    let _ = codex_line(mut c, lines[0])
+    assert codex_hears(mut c, r#"{"id":4,"result":{"account":null,"requiresOpenaiAuth":true}}"#).starts_with("failed Codex is not signed in.")
+}
+
+test "summaries are thinking, told once whether they stream or come whole" {
+    let c = codex_opened()
+    assert codex_hears(mut c, r##"{"method":"item/reasoning/summaryPartAdded","params":{"threadId":"id-1","turnId":"id-2","itemId":"r","summaryIndex":0}}
+{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"id-1","turnId":"id-2","itemId":"r","summaryIndex":0,"delta":"One"}}
+{"method":"item/completed","params":{"threadId":"id-1","turnId":"id-2","item":{"type":"reasoning","id":"r","summary":["One"]}}}
+{"method":"item/completed","params":{"threadId":"id-1","turnId":"id-2","item":{"type":"reasoning","id":"q","summary":["Two"]}}}"##) == "thinking One;thinking \n\nTwo;"
+}
+
+test "Codex's own permission question reaches the person and their answer goes back" {
+    let c = codex_opened()
+    // Recorded with the server's tools set to ask.
+    let asked = r#"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"id-1","turnId":"id-2","serverName":"vampi","environmentId":null,"mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"ping","tool_params":{"word":"x"}},"message":"Allow the vampi MCP server to run tool \"ping\"?","requestedSchema":{"type":"object","properties":{}}}}"#
+    assert codex_hears(mut c, asked) == "ask askx1 Allow the vampi MCP server to run tool \"ping\"? 2;"
+    assert c.out.is_empty()
+    codex_answer(mut c, "askx1", "0")
+    assert c.out[0] == r#"{"id":0,"result":{"action":"accept","content":null,"_meta":null}}"#
+    assert c.asked.is_empty()
+}
+
+test "a command offers only the decisions Codex allows" {
+    let c = codex_opened()
+    assert codex_hears(mut c, r#"{"method":"item/commandExecution/requestApproval","id":"a","params":{"threadId":"id-1","turnId":"id-2","itemId":"i","command":"ls","reason":"to look","availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{}},"cancel"]}}"#) == "ask askx1 Run ls: to look 2;"
+    codex_answer(mut c, "askx1", "1")
+    assert c.out[0] == r#"{"id":"a","result":{"decision":"cancel"}}"#
+}
+
+test "several questions in one request go back together" {
+    let c = codex_opened()
+    assert codex_hears(mut c, r#"{"method":"item/tool/requestUserInput","id":3,"params":{"threadId":"id-1","turnId":"id-2","itemId":"i","questions":[{"id":"a","question":"Which?","options":[{"label":"Red"},{"label":"Blue"}]},{"id":"b","question":"Name?","options":null}]}}"#) == "ask askx1 Which? 3;ask askx2 Name? 1;"
+    codex_answer(mut c, "askx1", "1")
+    assert c.out.is_empty()
+    codex_answer(mut c, "askx2", "0")
+    assert c.out[0] == r#"{"id":3,"result":{"answers":{"a":{"answers":["Blue"]},"b":{"answers":[]}}}}"#
+}
+
+test "a form is never accepted blank, and unknown requests are refused" {
+    let c = codex_opened()
+    assert codex_hears(mut c, r#"{"method":"mcpServer/elicitation/request","id":1,"params":{"threadId":"id-1","mode":"form","message":"Who?","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}}}}}"#) == "ask askx1 Who? 1;"
+    codex_answer(mut c, "askx1", "0")
+    assert c.out[0].contains(r#""action":"decline""#)
+    assert codex_hears(mut c, r#"{"method":"attestation/generate","id":2,"params":{}}"#) == ""
+    assert c.out[1].contains(r#""id":2,"error":{"code":-32601"#)
+}
+
+test "a stop interrupts the turn, even one Codex has not named yet" {
+    let c = codex_start(job("codex"), "ask")
+    assert !codex_cancel(mut c)
+    let lines = CODEX_OPENED.lines()
+    for i in 0..lines.len() - 1 { let _ = codex_line(mut c, lines[i]) }
+    c.out.clear()
+    assert codex_cancel(mut c) && c.out.is_empty()
+    let _ = codex_line(mut c, lines[lines.len() - 1])
+    assert c.out[0].contains(r#""method":"turn/interrupt","params":{"threadId":"id-1","turnId":"id-2"}"#)
+    assert codex_hears(mut c, r#"{"method":"turn/completed","params":{"threadId":"id-1","turn":{"id":"id-2","status":"interrupted"}}}"#) == "done;"
+}
+
+test "the models Codex offers, in its order, without the hidden ones" {
+    let reply = std.json.Value.parse(CODEX_OPENED.lines()[1]) ?? std.json.Value.Null
+    let found = codex_listed(field(reply, "result"))
+    assert std.text.join([m.id.clone() for m in found], " ") == "gpt-6.3-astra gpt-6.2-sol"
+    assert found[1].name == "GPT-6.2-Sol" && found[1].effort == "low" && found[1].efforts[0] == "low" && found[1].efforts.len() == 6
+    let hidden = std.json.Value.parse(r#"{"data":[{"model":"a","hidden":true},{"model":"b","hidden":false}]}"#) ?? std.json.Value.Null
+    assert codex_listed(hidden).len() == 1 && codex_listed(std.json.Value.Null).len() == 0
+}
+
+test "a whole Codex turn runs over real pipes, with the token in the environment" {
+    provide { std.sys.Host } {
+        assert stage("codex", "codex", r##"
+read a; echo '{"id":1,"result":{}}'
+read b; read c; read d; read e
+echo '{"id":2,"result":{"config":{}}}'; echo '{"id":3,"error":{"code":1,"message":"no list"}}'
+read f; echo '{"id":5,"result":{"thread":{"id":"s"}}}'
+read g; echo '{"id":6,"result":{"turn":{"id":"t"}}}'
+echo "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"s\",\"turnId\":\"t\",\"itemId\":\"m\",\"delta\":\"$1 $VAMPI_MCP_TOKEN\"}}"
+echo '{"method":"turn/completed","params":{"threadId":"s","turn":{"id":"t","status":"completed"}}}'
+read h
+"##, false)? == "session s;text app-server secret;done;"
+    }
+}
+
+test "an open Codex takes another model without a new start" {
+    let j = job("codex")
+    let was = fit_of(j, "/codex")
+    j.model = "gpt-6.2-sol"
+    j.effort = "high"
+    assert fit_of(j, "/codex") == was
+    j.system = "other"
+    assert fit_of(j, "/codex") != was
+}
