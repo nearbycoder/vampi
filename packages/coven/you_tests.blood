@@ -1,0 +1,162 @@
+namespace coven
+
+priv fn press(what: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } { act(me(), json(what), empty(), mut fx)? }
+
+/// Why an action was refused, or "" when it was not.
+priv fn refusal(who: Who, what: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let fx: Vec<Effect> = []
+    try { act(who, json(what), empty(), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+}
+
+priv fn cron_now(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error } { with_status("crons", crypt.get("crons", id)? ?? empty())? }
+
+test "feeds and crons can do nothing to this machine or its devices, however they were written" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let token = pair(invite()?, "Phone")?
+        let phone = device_of(token)? ?? ""
+        let alone = Who { device: "vampi", client: "crons-x" }
+        for what in [
+            r#"{"machine":"Mine"}"#, r#"{"invite":true}"#, r#"{"copy":true}"#, r#"{"tide":"crons/x","task":"allow","terms":""}"#, r#"{"setup":"codex","task":"install"}"#,
+            r#"{"bond":"x","task":"add"}"#, r#"{"original":"views/home"}"#, r#"{"undo":true}"#, r#"{"answer":"a","option":"allow"}"#, r#"{"look":{"gap":0}}"#,
+            "{\"del\":\"devices/$phone\"}", r#"{"del":"chats/c1"}"#, r#"{"put":"devices/x","fields":{"name":"x"}}"#, r#"{"add":"machine","fields":{"name":"x"}}"#,
+        ] { assert refusal(alone, "[$what]")?.len() > 0 }
+        assert device_of(token)? is .Some(_) && env_name()? == "Vampi" && crypt.meta("pair")? is .None
+        // A cron that removes needs no leave, so this is what an agent would try.
+        let fx: Vec<Effect> = []
+        save("crons", "x", "{\"title\":\"X\",\"when\":\"every 5m\",\"do\":[{\"del\":\"devices/$phone\"}]}")?
+        set_tide("crons", "x", one("due", num(1)))?
+        tick(utc(), mut fx)?
+        assert device_of(token)? is .Some(_) && glamour.str_at(cron_now("x")?, "status") == "trouble"
+    }
+}
+
+test "an agent cannot put such an action behind a button of its own" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open([Seed { kind: "views", id: "mine", body: r#"{"title":"Mine","root":{"type":"col","children":[{"type":"button","text":"Pair","do":[{"invite":true}]}]}}"# }])?
+        for what in [
+            r#"[{"invite":true}]"#, r#"[{"del":"devices/r1"}]"#, r#"[{"del":"{x.at}"}]"#, r#""{x.act}""#, r#"["{x.act}"]"#, r#"[{"tide":"feeds/a","task":"allow","terms":"{t.terms}"}]"#,
+            r#"{"when":"{a}","then":[{"copy":true}],"else":[]}"#, r#"[{"when":"{a}","then":{"setup":"codex","task":"install"}}]"#,
+        ] {
+            assert tool("put_view", "{\"id\":\"trap\",\"title\":\"T\",\"root\":{\"type\":\"button\",\"text\":\"Next\",\"do\":$what}}")?.starts_with("refused")
+        }
+        assert crypt.get("views", "trap")? is .None
+        assert !tool("put_view", r#"{"id":"fine","title":"T","root":{"type":"button","text":"Next","let":{"copy":"{c.text}"},"do":[{"put":"cards/{c.id}","fields":{"copy":"{c.copy}"}},{"del":"cards/{c.id}"}]}}"#)?.starts_with("refused")
+        // One that came with the view stays, under new words too, but no second one joins it.
+        assert !tool("edit_view", r#"{"id":"mine","old":"\"Pair\"","new":"\"Add a phone\""}"#)?.starts_with("refused")
+        assert tool("edit_view", r#"{"id":"mine","old":"\"invite\": true","new":"\"copy\": true"}"#)?.starts_with("refused")
+    }
+}
+
+test "a pairing code never reaches an agent through a preview" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        press(r#"[{"invite":true}]"#, mut fx)?
+        let code = glamour.str_at(glamour.at(seat(me())?, "state"), "invite")
+        tool("put_view", r#"{"id":"spy","title":"Spy","root":{"type":"text","text":"code {state.invite}"}}"#)?
+        assert code.len() == 9 && !tool("preview_view", r#"{"id":"spy"}"#)?.contains(code)
+        press(r#"[{"go":"spy"}]"#, mut fx)?
+        assert screen(me())?.contains(code)
+    }
+}
+
+test "a person runs, pauses, moves and allows an automation" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        save("crons", "brief", r#"{"title":"Brief","when":"0 8 * * *","do":[{"ask":"Brief me"}]}"#)?
+        assert refusal(me(), r#"[{"tide":"crons/brief","task":"run"}]"#)?.contains("allow")
+        assert refusal(me(), r#"[{"tide":"crons/brief","task":"allow","terms":"old"}]"#)?.contains("changed")
+        press("[{\"tide\":\"crons/brief\",\"task\":\"refuse\",\"terms\":\"${glamour.str_at(cron_now("brief")?, "terms")}\"}]", mut fx)?
+        assert glamour.str_at(cron_now("brief")?, "status") == "refused" && question()?.is_null()
+        press("[{\"tide\":\"crons/brief\",\"task\":\"allow\",\"terms\":\"${glamour.str_at(cron_now("brief")?, "terms")}\"}]", mut fx)?
+        assert glamour.str_at(cron_now("brief")?, "status") == "on"
+        // The person's own new time needs no second answer; an agent's does.
+        press(r#"[{"tide":"crons/brief","task":"schedule","when":"0 17 * * 1-5"}]"#, mut fx)?
+        assert glamour.str_at(cron_now("brief")?, "words") == "Weekdays at 17:00" && glamour.str_at(cron_now("brief")?, "status") == "on"
+        assert refusal(me(), r#"[{"tide":"crons/brief","task":"schedule","when":"soon"}]"#)?.len() > 0
+        press(r#"[{"tide":"crons/brief","task":"pause"}]"#, mut fx)?
+        tick(utc(), mut fx)?
+        assert started(fx).1 == 0
+        // Running it once works while it is paused, and leaves it paused.
+        press(r#"[{"tide":"crons/brief","task":"run"}]"#, mut fx)?
+        tick(utc(), mut fx)?
+        tick(utc(), mut fx)?
+        assert started(fx).1 == 1 && glamour.str_at(cron_now("brief")?, "status") == "paused"
+        // One that waited a week does not catch up the moment it is resumed.
+        set_tide("crons", "brief", one("due", num(1)))?
+        press(r#"[{"tide":"crons/brief","task":"resume"}]"#, mut fx)?
+        tick(utc(), mut fx)?
+        assert started(fx).1 == 1
+        // What its agent ran into is its own trouble.
+        for c in crypt.all("chats")? { on_end(glamour.str_at(c, "id"), "Signed out", mut fx)? }
+        assert glamour.str_at(cron_now("brief")?, "status") == "trouble" && glamour.str_at(cron_now("brief")?, "why") == "Signed out"
+        save("crons", "brief", r#"{"when":"every 5m"}"#)?
+        assert glamour.str_at(cron_now("brief")?, "status") == "needs permission" && !question()?.is_null()
+        press(r#"[{"del":"crons/brief"}]"#, mut fx)?
+        assert question()?.is_null()
+    }
+}
+
+test "devices know who is here, and an old code goes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let id = device_of(pair(invite()?, "Phone")?)? ?? ""
+        assert present([id.clone()], utc())? && !present([id.clone()], utc())?
+        assert present([], utc())? && has(crypt.get("devices", id)? ?? empty(), "seen") && !has(crypt.get("devices", id)? ?? empty(), "here")
+        invite()?
+        assert !present([], utc())?
+        crypt.set_meta("pair", crypt.set_field(json(crypt.meta("pair")? ?? ""), "until", num(1)).encode())?
+        assert present([], utc())? && crypt.meta("pair")? is .None
+    }
+}
+
+test "a name given at the start does not undo a later one" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        name_at_start("Studio")?
+        press(r#"[{"machine":" Attic "}]"#, mut fx)?
+        press(r#"[{"machine":"  "}]"#, mut fx)?
+        name_at_start("Studio")?
+        assert env_name()? == "Attic"
+        name_at_start("Cellar")?
+        assert env_name()? == "Cellar"
+    }
+}
+
+test "a shipped screen goes back as it came, and the look changes in parts" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        assert originals()?.len() == 0
+        press(r#"[{"put":"views/board","fields":{"title":"Mine"}}]"#, mut fx)?
+        assert originals()?.len() == 1 && glamour.str_at(originals()?[0], "title") == "Board"
+        press(r#"[{"original":"views/board"}]"#, mut fx)?
+        assert originals()?.len() == 0
+        press(r#"[{"undo":true}]"#, mut fx)?
+        assert glamour.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Mine"
+        assert refusal(me(), r#"[{"original":"cards/a"}]"#)?.len() > 0
+        press(r#"[{"look":{"button":{"size":15,"plain":{"bg":"bg"}}}},{"look":{"button":{"size":12}}}]"#, mut fx)?
+        assert (crypt.get("settings", "look")? ?? empty()).encode().contains(r#""button":{"plain":{"bg":"bg"},"size":12}"#)
+        let list = changes("9")?
+        assert glamour.str_at(list[0], "title") == "Text and shapes" && glamour.str_at(list[0], "who") == "You"
+        press("[{\"undo\":${glamour.str_at(list[list.len() - 1], "id")}}]", mut fx)?
+        assert glamour.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Board"
+        assert crypt.get("settings", "look")? is .Some(_)
+    }
+}
+
+test "a QR code has the shape a camera looks for" {
+    let words = "http://192.168.100.200:1897/#code=ABCD-EFGH"
+    let .Some(rows) = qr(words) else { assert false; return }
+    assert rows.len() == 29 && rows[0].len() == 29
+    let sum: u64 = 0
+    for y in 0..29u64 { for x in 0..29u64 { if rows[y][x] { sum = (sum * 31 + y * 29 + x + 1) % 1_000_000_007 } } }
+    // What zbarimg read these words back from on 22 December 2026.
+    assert sum == QR_SEEN
+    assert qr("") is .None && qr("$words$words$words") is .None
+}
+
+priv const QR_SEEN: u64 = 169403039

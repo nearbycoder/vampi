@@ -18,7 +18,9 @@ priv layer coven.Stored(chat: str): glamour.Records needs { sql.Db } {
     fn all(kind: str) -> Vec<std.json.Value> {
         if kind == "messages" { crypt.under(kind, chat, HISTORY) ?? [] }
         else if kind == "asks" { questions(chat) ?? [] }
-        else if is_tide(kind) { tides(kind) ?? [] } else { crypt.all(kind) ?? [] }
+        else if is_tide(kind) { tides(kind) ?? [] }
+        else if (try made_kind(kind)).ok() is .Some(.Some(rows)) { rows }
+        else { crypt.all(kind) ?? [] }
     }
 }
 
@@ -37,7 +39,9 @@ priv fn questions(chat: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql
 
 priv fn tides(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let out: Vec<std.json.Value> = []
-    for v in crypt.all(kind)? { out.push(with_status(kind, v)?) }
+    let rows = crypt.all(kind)?
+    let views = if rows.len() > 0 { crypt.all("views")? } else { [] }
+    for v in rows { out.push(crypt.merge(with_status(kind, v)?, seen_in(kind, v, views))) }
     out
 }
 
@@ -78,6 +82,7 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     let env = std.json.object()
     env.push("name", text(env_name()?))
     env.push("looking", flag((crypt.meta("looking")? ?? "").len() > 0))
+    env.push("device", glamour.at(seat, "device"))
     s.bind("env", env.finish())
     let none = std.json.object()
     none.push("id", text(""))
@@ -122,7 +127,7 @@ pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
 
 /// One view resolved on its own, for an agent checking its work.
 priv fn preview(who: Who, view: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
-    let seat = seat(who)?
+    let seat = without_codes(seat(who)?)
     let s = scope_for(seat, view)?
     provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, glamour.at(view, "root"), empty()) }
 }

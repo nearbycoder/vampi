@@ -122,6 +122,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
             .Fetch { feed, source, state } => { let _ = h.reads.try_send(veins.Fetch { feed: feed.clone(), source: source.clone(), state: state.clone() }) }
             .Chore { agent, task, value } => send_chore(agent, task, value, h),
             .Bond { errand } => send_errand(errand, h),
+            .Copy => copy_all(h.nest.work)?,
             .Stop { chat } => h.control.stop(chat),
             .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
@@ -200,6 +201,9 @@ priv fn show(h: Hall) needs { sql.Db, http.SseHub } fails { sql.Error } {
         std.mem.take(mut d.seats)
     }
     let frame = coven.frame()?
+    // A device that was removed loses what it had on screen too. Its token is worth nothing by now.
+    for s in seats { if !coven.is_device(s.who.device)? { let _ = http.SseHub.push_to(s.conn, http.SseFrame { event: "screen", data: coven.farewell()? }) } }
+    seats.retain { s => coven.is_device(s.who.device) ?? true }
     for s in mut seats {
         if frame != s.frame && http.SseHub.push_to(s.conn, http.SseFrame { event: "frame", data: frame.clone() }) { s.frame = frame.clone() }
         let now = coven.screen(s.who)?
@@ -238,7 +242,10 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Ra
             if hear_bonds(h)? { mark(h) }
             // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
             let beat = beats.fetch_add(1, .Relaxed)
-            if beat % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }
+            if beat % (1000 / TICK_MS) == 0 {
+                if flow(h)? { mark(h) }
+                if coven.present(std.sync.Mutex.with(h.den) { mut d => [s.who.device.clone() for s in d.seats] }, h.zone)? { mark(h) }
+            }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
             if is_dirty(h) { show(h)? }
         } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }

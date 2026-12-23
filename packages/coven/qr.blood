@@ -1,0 +1,148 @@
+/// QR codes, so a phone can pair by looking at the screen. Text of up to 106 bytes in versions 1 to 5
+/// at the lowest error correction, which is enough for a link on a clean screen and keeps this short.
+/// The order of the steps follows ISO/IEC 18004.
+namespace coven
+
+/// How many bytes each version carries, and how many more correct errors.
+priv const QR_DATA: [u64; 5] = [19, 34, 55, 80, 108]
+priv const QR_CHECK: [u64; 5] = [7, 10, 15, 20, 26]
+/// How wide one module is when drawn, in points.
+priv const QR_POINTS: i64 = 6
+
+/// `.None` in `cells` is not decided yet.
+priv struct Qr { side: u64, cells: Vec<Option<bool>> }
+
+priv fn Qr.set(mut q: Qr, x: u64, y: u64, dark: bool) { q.cells[y * q.side + x] = .Some(dark) }
+
+/// The dark squares of `words` as rows from top to bottom, or `.None` when it is too long.
+priv fn qr(words: str) -> Option<Vec<Vec<bool>>> {
+    let version: u64 = 0
+    while version < 5 && words.len() + 2 > QR_DATA[version] { version += 1 }
+    if version == 5 || words.len() == 0 { return .None }
+    let side = 21 + version * 4
+    let q = Qr { side, cells: [] }
+    for _i in 0..side * side { q.cells.push(.None) }
+    frame_qr(mut q, version)
+    fill_qr(mut q, qr_bytes(words, QR_DATA[version], QR_CHECK[version]))
+    let rows: Vec<Vec<bool>> = []
+    for y in 0..side { rows.push([(q.cells[y * side + x] ?? false) for x in 0..side]) }
+    .Some(move rows)
+}
+
+/// The parts that are the same whatever the words: corners, timing, alignment, format.
+priv fn frame_qr(mut q: Qr, version: u64) {
+    let n = q.side
+    for i in 0..n { q.set(6, i, i % 2 == 0); q.set(i, 6, i % 2 == 0) }
+    for corner in [(0u64, 0u64), (n - 7, 0u64), (0u64, n - 7)] {
+        for dy in 0..9u64 { for dx in 0..9u64 {
+            // One module of light around each corner, where there is room for it.
+            let (x, y) = (corner.0 + dx, corner.1 + dy)
+            if x < 1 || y < 1 || x > n || y > n { continue }
+            let (a, b) = (if dx > 4 { dx - 4 } else { 4 - dx }, if dy > 4 { dy - 4 } else { 4 - dy })
+            let ring = std.num.max<u64>(a, b)
+            q.set(x - 1, y - 1, ring != 2 && ring != 4)
+        } }
+    }
+    if version > 0 {
+        for dy in 0..5u64 { for dx in 0..5u64 {
+            q.set(n - 9 + dx, n - 9 + dy, dx == 0 || dx == 4 || dy == 0 || dy == 4 || (dx == 2 && dy == 2))
+        } }
+    }
+    // Lowest correction and mask 0, with the ten check bits the standard asks for.
+    let data: u64 = 8
+    let rest = data
+    for _i in 0..10 { rest = (rest << 1) ^ ((rest >> 9) * 0x537) }
+    let bits = ((data << 10) | rest) ^ 0x5412
+    for i in 0..15u64 {
+        let on = (bits >> i) & 1 == 1
+        if i < 6 { q.set(8, i, on) } else if i < 8 { q.set(8, i + 1, on) } else if i == 8 { q.set(7, 8, on) } else { q.set(14 - i, 8, on) }
+        if i < 8 { q.set(n - 1 - i, 8, on) } else { q.set(8, n - 15 + i, on) }
+    }
+    q.set(8, n - 8, true)
+}
+
+/// Lays the bits in columns of two, from the right, going up and down in turn.
+priv fn fill_qr(mut q: Qr, bytes: Vec<u64>) {
+    let n = q.side
+    let at: u64 = 0
+    let up = true
+    let right = n - 1
+    loop {
+        // The timing column is skipped whole.
+        if right == 6 { right = 5 }
+        for step in 0..n {
+            let y = if up { n - 1 - step } else { step }
+            for x in [right, right - 1] {
+                if q.cells[y * n + x] is .Some(_) { continue }
+                let bit = at / 8 < bytes.len() && (bytes[at / 8] >> (7 - at % 8)) & 1 == 1
+                at += 1
+                q.set(x, y, bit != ((x + y) % 2 == 0))
+            }
+        }
+        up = !up
+        if right < 2 { break }
+        right -= 2
+    }
+}
+
+/// The words with their length, padding and check bytes.
+priv fn qr_bytes(words: str, data: u64, check: u64) -> Vec<u64> {
+    let bits: Vec<u64> = [4, words.len() >> 4, words.len() & 15]
+    for i in 0..words.len() { let b = words.byte(i).to_u64(); bits.push(b >> 4); bits.push(b & 15) }
+    bits.push(0)
+    let out: Vec<u64> = [bits[i * 2] * 16 + bits[i * 2 + 1] for i in 0..bits.len() / 2]
+    let pad: u64 = 0xec
+    while out.len() < data { out.push(pad); pad = pad ^ 0xec ^ 0x11 }
+    for b in checks(out, check) { out.push(b) }
+    out
+}
+
+/// Product in the field the standard uses.
+priv fn times(a: u64, b: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..8u64 {
+        out = (out << 1) ^ ((out >> 7) * 0x11d)
+        out = out ^ (((b >> (7 - i)) & 1) * a)
+    }
+    out
+}
+
+/// The remainder of `data` divided by the generator of `n` check bytes.
+priv fn checks(data: Vec<u64>, n: u64) -> Vec<u64> {
+    let by: Vec<u64> = [(if i + 1 == n { 1u64 } else { 0u64 }) for i in 0..n]
+    let root: u64 = 1
+    for _i in 0..n {
+        for j in 0..n { by[j] = times(by[j], root) ^ (if j + 1 < n { by[j + 1] } else { 0 }) }
+        root = times(root, 2)
+    }
+    let out: Vec<u64> = [0u64 for _i in 0..n]
+    for b in data {
+        let lead = b ^ out[0]
+        for j in 0..n { out[j] = (if j + 1 < n { out[j + 1] } else { 0 }) ^ times(by[j], lead) }
+    }
+    out
+}
+
+/// `{"from":"qr?{words}"}`: one row per line of squares, each with `runs` of `w` points that are
+/// `dark` or not. Drawn on white with 24 points around it, a camera reads it.
+priv fn qr_rows(words: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for line in qr(words) ?? [] {
+        let runs: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        let from: u64 = 0
+        while from < line.len() {
+            let to = from
+            while to < line.len() && line[to] == line[from] { to += 1 }
+            let r = std.json.object()
+            r.push("w", num((to - from).to_i64() * QR_POINTS))
+            r.push("dark", flag(line[from]))
+            runs.push(r.finish())
+            from = to
+        }
+        let row = std.json.object()
+        row.push("h", num(QR_POINTS))
+        row.push("runs", .List { items: move runs })
+        out.push(row.finish())
+    }
+    out
+}
