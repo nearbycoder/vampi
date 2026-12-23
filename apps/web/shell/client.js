@@ -3,10 +3,11 @@
 import { Core } from './core.js'
 import { View } from './view.js'
 
-// Keeping. IndexedDB, or this page alone where a browser forbids it.
+// Keeping. IndexedDB, or this page alone where a browser forbids it, or where the page around it brought `kept` itself.
 const Store = {
   async open() {
-    this.memory = new Map()
+    this.memory = self.kept ?? new Map()
+    if (self.kept) return
     try {
       this.db = await new Promise((yes, no) => {
         const r = indexedDB.open('vampi', 1)

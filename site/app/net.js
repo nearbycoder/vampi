@@ -23,7 +23,7 @@ const outside = window.fetch.bind(window)
 window.fetch = async (url, init = {}) => {
   const at = new URL(typeof url === 'string' ? url : url.url ?? url, location.href)
   if (at.origin !== env.url) return outside(url, init)
-  if (at.pathname === '/api/environment') return json(200, { id: env.id, name: env.name })
+  if (at.pathname === '/api/environment') return json(200, { id: env.id, name: env.name, protocol: 2 })
   if (at.pathname === '/api/live') {
     const body = new ReadableStream({ start(c) { live = c }, cancel() { live = null; port.postMessage({ t: 'left' }) } }), said = at.searchParams
     await ask({ t: 'live', client: said.get('client'), width: +said.get('width'), height: +said.get('height'), last: +(said.get('last') || 0), have: (said.get('have') || '').split('.').filter(Boolean) })
@@ -36,8 +36,8 @@ window.fetch = async (url, init = {}) => {
   return json(404, { error: 'This page has no more than one environment.' })
 }
 
-// Nothing is kept: a reload starts over.
-Object.defineProperty(window, 'localStorage', { value: { getItem: () => JSON.stringify([env]), setItem() {} } })
+// Nothing is kept, and a reload starts over. The client finds itself paired.
+self.kept = new Map([['homes', JSON.stringify({ front: env.id, homes: [env] })]])
 
 // A screen in a page must not take the focus, scroll the page, or stop its wheel until it is used.
 let used = false
@@ -47,4 +47,4 @@ const focus = HTMLElement.prototype.focus
 HTMLElement.prototype.focus = function () { if (used) focus.call(this, { preventScroll: true }) }
 addEventListener('wheel', ev => { if (!used) ev.stopImmediatePropagation() }, { capture: true, passive: true })
 
-await import('./shell.js')
+await import('./client.js')
