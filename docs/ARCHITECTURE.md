@@ -80,7 +80,9 @@ We follow the line T3 Code draws, so accounts stay in good standing.
 - Never pose as another client. Where a protocol asks who we are, say `vampi`.
 - No account pooling, rotation or limit evasion. Show the vendor's limit errors as they are.
 - Offer only permission modes the vendor enforces. Permission questions go to the person; never
-  answer them in code.
+  answer them in code. The one exception is T3 Code's too: a vendor that asks before each of Vampi's
+  own tools can be told "always" by the person, for those tools only. Connected services still ask,
+  because Vampi asks for them itself.
 - Health checks are passive: `--version`, never a session.
 
 ## Server API
@@ -180,6 +182,8 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | Action | |
 |---|---|
 | `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. Changes this chat, and what new chats start with |
+| `{"agent":"codex","model":"x","for":"new"}` | Leaves the open chat alone. An agent by itself is the one new chats use (`env.agent`); with a model or effort, what new chats with it start with |
+| `{"trust":"antigravity","on":false}` | Ends "Always allow Vampi's own tools" (`trusted` on the record). Only answering one of the agent's questions turns it on; an action cannot |
 | `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out`, `cancel` |
 
 Install and update run the vendor's own script or updater, only after a person presses the button.

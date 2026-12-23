@@ -371,14 +371,22 @@ pub fn on_tool(chat: str, tool: str, name: str, status: str, input: str, output:
 }
 
 /// The vendor's program wants permission. Only a person may answer.
-pub fn on_ask(chat: str, ask: str, title: str, options: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    if crypt.get("chats", chat)? is .None { return }
+///
+/// `own` is the option that allows one of Vampi's own tools once, or blank. Some vendors ask before
+/// each of those, so the person can answer for all of them, once. It covers nothing else.
+pub fn on_ask(chat: str, ask: str, title: str, options: std.json.Value, own: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Some(c) = crypt.get("chats", chat)? else { return }
+    if own.len() > 0 && is_trusted(glamour.str_at(c, "agent"))? {
+        fx.push(.Answer { ask: ask.clone(), option: own.clone() })
+        return
+    }
     let o = std.json.object()
     o.push("chat", text(chat))
     o.push("ask", text(ask))
     o.push("title", text(title))
-    o.push("options", options)
+    o.push("options", if own.len() > 0 { with_always(options) } else { options.clone() })
     o.push("status", text("pending"))
+    if own.len() > 0 { o.push("own", text(own)) }
     let id = crypt.patch("asks", crypt.child_id(chat)?, o.finish(), "vampi")?
     if turn_of(chat)? is .Some(t) {
         t.asks.push(id)
@@ -401,7 +409,11 @@ priv fn answer(id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sy
         on_activity(chat, doing(t))?
     }
     let ask = glamour.str_at(a, "ask")
-    if ask.starts_with(OWN_ASK) { settle(ask, option)? } else { fx.push(.Answer { ask, option: option.clone() }) }
+    if ask.starts_with(OWN_ASK) { return settle(ask, option)? }
+    let own = glamour.str_at(a, "own")
+    let always = option == ALWAYS && own.len() > 0
+    if always { trust(chat_field(chat, "agent")?, true)? }
+    fx.push(.Answer { ask, option: if always { own } else { option.clone() } })
 }
 
 /// The turn ended. `trouble` is empty when it went well. Prompts that waited start the next turn;
