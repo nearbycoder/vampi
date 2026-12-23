@@ -86,3 +86,56 @@ test "a view that uses itself stops" {
 }
 
 priv fn parse(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+/// Every node `v` drew that says where it came from, as `at rec words`.
+priv fn origins(v: std.json.Value, mut out: Vec<str>) {
+    if v.get_view("at") is .Some(_) { out.push("${str_at(v, "at")} ${str_at(v, "rec")} ${str_at(v, "text")}".trim()) }
+    for kid in items_of(at(v, "children")) { origins(kid, mut out) }
+}
+
+test "asked where nodes come from, each names its view, its path there and its record" {
+    let data = parse(r#"{"cards":[{"id":"a","title":"Sip"}],"tags":[],"views":[{"id":"cell","root":{"type":"row","child":{"type":"text","text":"{c.title}"}}}]}"#)
+    let shell = parse(r#"{"type":"col","at":"forged","children":[{"type":"group","children":[{"type":"logo"},{"type":"outlet"}]}]}"#)
+    let board = parse(r#"{"type":"col","let":{"xs":{"list":"cards"}},"children":[
+        {"type":"each","from":"cards","as":"c","children":[{"type":"use","view":"cell"},{"type":"icon","name":"star"}]},
+        {"type":"each","from":"{xs}","as":"x","child":{"type":"badge","text":"{x.title}"}},
+        {"type":"each","from":"tags","child":{"type":"divider"},"empty":{"type":"text","text":"None"}}]}"#)
+    provide { glamour.Records.Fixed(data) } {
+        let s = Scope.new()
+        s.bind("view", parse(r#"{"id":"board"}"#))
+        let plain = resolve(mut s, shell, board)
+        let traced = resolve(mut s, shell, board, "shell")
+        let seen: Vec<str> = []
+        origins(traced, mut seen)
+        assert seen == [
+            "shell#root", "shell#root.children[0].children[0]", "board#root",
+            "cell#root cards/a", "cell#root.child cards/a Sip", "board#root.children[0].children[1] cards/a",
+            "board#root.children[1].child cards/a Sip", "board#root.children[2].empty  None",
+        ]
+        // Without `from`, a screen is what it always was.
+        assert plain.encode().contains("forged") && !plain.encode().contains("\"rec\"") && !plain.encode().contains("#root")
+        assert resolve(mut s, shell, board).encode() == plain.encode()
+    }
+}
+
+test "a review points at templates that never fill and lists with nothing in them" {
+    provide { glamour.Records.Fixed(board()) } {
+        let s = Scope.new()
+        s.bind("view", json(r#"{"id":"b"}"#))
+        let r = review(mut s, json(r#"{"type":"col","children":[
+            {"type":"each","from":"cards","as":"c","child":{"type":"text","text":"{c.titel} {c.title} {state.q} {c.owner|nobody}"}},
+            {"type":"each","from":"cards","where":{"col":"later"},"child":{"type":"divider"}}]}"#))
+        assert r.blanks.len() == 1 && r.blanks[0].path == "root.children[0].child" && r.blanks[0].message == "`{c.titel}` is blank, all 3 times"
+        assert r.idle.len() == 1 && r.idle[0].path == "root.children[1]" && r.idle[0].message == "no `cards` to show"
+    }
+}
+
+test "each repeats over a list written in place, and its numbers and words stay what they are" {
+    provide { glamour.Records.Fixed(board()) } {
+        let view = json(r#"{"type":"each","from":["cards"],"as":"k","child":{"type":"each","from":[1,2],"as":"n","child":{"type":"button","text":"{n} {k}","do":[{"put":"{k}/a","fields":{"pts":"{n}"}}]}}}"#)
+        assert check(view).len() == 0
+        let s = Scope.new()
+        let out = resolve(mut s, view, std.json.Value.Null).encode()
+        assert out.contains(r#""text":"2 cards","do":[{"put":"cards/a","fields":{"pts":2}}]"#)
+    }
+}

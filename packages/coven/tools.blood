@@ -9,20 +9,22 @@ pub struct Run { chat: str, agent: str, who: Who }
 pub struct Reply { status: u16, body: str }
 
 priv const TOOLS: str = r##"[
-{"name":"guide","description":"The whole view language, plus feeds (live outside data such as GitHub) and crons (schedules). Read it before changing a view.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
-{"name":"list_views","description":"Every view, its title, and which one the person has open.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
-{"name":"get_view","description":"One view as formatted JSON text. `edit_view` matches against exactly this text.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"annotations":{"readOnlyHint":true}},
-{"name":"edit_view","description":"Changes part of a view by replacing `old` with `new` in the text from `get_view`. `old` must occur exactly once. Prefer this to put_view for existing views.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["id","old","new"]},"annotations":{"destructiveHint":false}},
-{"name":"put_view","description":"Creates a view, or replaces one whole.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"short and lowercase, such as recipes"},"title":{"type":"string"},"icon":{"type":"string","description":"an icon name from the guide"},"root":{"type":"object","description":"the top node"}},"required":["id","title","root"]},"annotations":{"destructiveHint":false}},
-{"name":"preview_view","description":"What a view draws right now for the person's screen, with records filled in. Use it to check your work.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"annotations":{"readOnlyHint":true}},
-{"name":"open_view","description":"Shows a view on the person's screen.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"annotations":{"destructiveHint":false}},
-{"name":"set_state","description":"Sets live state on the person's screen, such as a filter. An empty string clears a name.","inputSchema":{"type":"object","properties":{"values":{"type":"object"}},"required":["values"]},"annotations":{"destructiveHint":false}},
+{"name":"edit_view","description":"Changes a view. Put every change in one call: all `edits` are made together, or none. Each edit is one of:\n- {\"old\":TEXT,\"new\":TEXT} replaces text of the view. Keep `old` short but unique, or add \"all\":true to change every place it occurs, such as the wide and the phone layout. Spaces and line breaks between JSON parts do not matter.\n- {\"at\":PATH,\"set\":{FIELDS}} lays fields over the node at PATH, such as root.children[0].child; null removes one. Also {\"at\":PATH,\"before\":NODE}, \"after\", \"inside\" (added as its last child) and \"remove\":true. Paths count from the view as you were given it, whatever else the call changes.\nIt answers with what the view now draws and what looks wrong on a wide screen and a phone, so no preview is needed.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"},"at":{"type":"string"},"set":{"type":"object"},"before":{"type":"object"},"after":{"type":"object"},"inside":{"type":"object"},"remove":{"type":"boolean"}}}}},"required":["id","edits"]},"annotations":{"destructiveHint":false}},
+{"name":"put_view","description":"Creates a view, or replaces one whole. For a new app, add its records with put_records at the same time. Answers like edit_view.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"short and lowercase, such as recipes"},"title":{"type":"string"},"icon":{"type":"string","description":"an icon name from the view language"},"about":{"type":"string","description":"one line for Home"},"root":{"type":"object","description":"the top node"},"open":{"type":"boolean","description":"show it on the person's screen; only when they asked for a new screen"}},"required":["id","title","root"]},"annotations":{"destructiveHint":false}},
+{"name":"put_records","description":"Adds or changes any number of records in one call. `fields` are laid over the record with that `id`; a null field is removed. Leave `id` out for a new record.","inputSchema":{"type":"object","properties":{"records":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"id":{"type":"string"},"fields":{"type":"object"}},"required":["kind","fields"]}}},"required":["records"]},"annotations":{"destructiveHint":false}},
+{"name":"get_view","description":"One view as edit_view matches it. Only for a view you were not given.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"annotations":{"readOnlyHint":true}},
 {"name":"list_records","description":"Records of one kind. Without `kind`, the kinds there are.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"limit":{"type":"integer"}}},"annotations":{"readOnlyHint":true}},
-{"name":"put_record","description":"Adds a record, or lays `fields` over the one with this `id`. A null field is removed. Leave `id` out for a new record.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"id":{"type":"string"},"fields":{"type":"object"}},"required":["kind","fields"]},"annotations":{"destructiveHint":false}},
+{"name":"preview_view","description":"Every node a view draws now, in outline. Rarely needed, since edit_view and put_view say what changed. `state` tries a filter without touching the person's screen.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"state":{"type":"object"},"width":{"type":"integer","description":"390 for a phone"}},"required":["id"]},"annotations":{"readOnlyHint":true}},
+{"name":"open_view","description":"Takes the person to another view. Only when they asked to go there.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"annotations":{"destructiveHint":false}},
+{"name":"set_state","description":"Sets live state on the person's own screen, such as a filter they asked for. Never for testing. An empty string clears a name.","inputSchema":{"type":"object","properties":{"values":{"type":"object"}},"required":["values"]},"annotations":{"destructiveHint":false}},
 {"name":"delete_record","description":"Deletes one record. It can be undone.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"id":{"type":"string"}},"required":["kind","id"]},"annotations":{"destructiveHint":true}},
+{"name":"list_views","description":"Every view, its title, and which one the person has open now.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
 {"name":"history","description":"The latest changes, newest first.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
 {"name":"undo","description":"Undoes the latest change by anyone.","inputSchema":{"type":"object","properties":{}},"annotations":{"destructiveHint":false}}
 ]"##
+
+/// The most edits or records one call may carry.
+priv const BATCH: u64 = 100
 
 /// Kinds an agent may look at. The rest hold the person's devices and other conversations.
 priv fn is_readable(kind: str) -> bool { crypt.is_journaled(kind) || kind == "agents" || kind == "bonds" }
@@ -86,9 +88,6 @@ pub fn mcp(run: Run, body: str) -> Reply needs { sql.Db, std.sys.Clock } fails {
     rpc(id, "result", o.finish())
 }
 
-/// `v` as the text agents read and edit.
-priv fn pretty(v: std.json.Value) -> str { std.json.format_pretty(v.encode()) ?? v.encode() }
-
 priv fn view_named(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error, Refused } {
     crypt.get("views", id)? ?? fail Refused { why: "there is no view called `$id`; see list_views" }
 }
@@ -96,15 +95,23 @@ priv fn view_named(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error
 priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let id = glamour.str_at(a, "id")
     let kind = glamour.str_at(a, "kind")
-    if name == "guide" { return "${glamour.GUIDE}\n${veins.GUIDE}" }
     if name == "list_views" { return list_views(run)? }
-    if name == "get_view" { return pretty(without_id(view_named(id)?)) }
-    if name == "edit_view" { return edit_view(run, id, glamour.str_at(a, "old"), glamour.str_at(a, "new"))? }
-    if name == "put_view" {
-        let _ = write("views", id, crypt.merge(a, one("id", .Null)), run.agent)?
-        return "Saved. It is live. Check it with preview_view, then show it with open_view."
+    if name == "get_view" {
+        let body = laid_out(without_id(view_named(id)?))
+        learnt(run.chat, run.agent, "view:$id", body)?
+        return body
     }
-    if name == "preview_view" { return preview(run.who, view_named(id)?)?.encode() }
+    if name == "edit_view" { return edit_view(run, id, a)? }
+    if name == "put_view" {
+        let fields = crypt.merge(a, std.json.Value.parse(r#"{"id":null,"open":null}"#) ?? empty())
+        let _ = write("views", id, fields, run.agent)?
+        let saved = view_named(id)?
+        learnt(run.chat, run.agent, "view:$id", laid_out(without_id(saved)))?
+        let open = glamour.truthy(glamour.at(a, "open"))
+        if open { go(run.who, id)? }
+        return "${if open { "Saved, live and open on their screen." } else { "Saved and live." }} ${outcome(run.who, saved)?}"
+    }
+    if name == "preview_view" { return preview(run.who, view_named(id)?, a)? }
     if name == "open_view" {
         go(run.who, id)?
         return "Opened."
@@ -122,7 +129,8 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
         for i in 0..rows.len() { if i < limit { out.push("\n${rows[i].encode()}") } }
         return out
     }
-    if name == "put_record" { return "Saved $kind/${write(kind, id, glamour.at(a, "fields"), run.agent, run.chat)?}.${if is_tide(kind) { tide_note(kind, id)? } else { "" }}" }
+    // `put_record` and edits outside a list are how earlier versions, and some agents, say it.
+    if name == "put_records" || name == "put_record" { return put_records(run, if has(a, "records") { nodes_in(glamour.at(a, "records")) } else { [a.clone()] })? }
     if name == "delete_record" {
         if id.len() == 0 { fail Refused { why: "name the record with `id`" } }
         remove(kind, id, run.agent)?
@@ -149,7 +157,7 @@ priv fn tide_note(kind: str, id: str) -> str needs { sql.Db } fails { sql.Error 
 
 priv fn list_views(run: Run) -> str needs { sql.Db } fails { sql.Error } {
     let open = glamour.str_at(seat(run.who)?, "view")
-    let out = "The person has `$open` open. `shell` is the frame around every view. The frame-* views are the client's own parts: environment bar, offline banner, environment menu, pairing and waiting. Colours are the record settings/theme; sizes, corners and button styles are settings/look.\n"
+    let out = "The person has `$open` open.\n"
     for v in crypt.all("views")? { out.push("${glamour.str_at(v, "id")}: ${glamour.str_at(v, "title")}\n") }
     out
 }
@@ -160,16 +168,88 @@ priv fn list_kinds() -> str needs { sql.Db } fails { sql.Error } {
     out
 }
 
-priv fn edit_view(run: Run, id: str, old: str, new: str) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
-    if id == "" || old == "" { fail Refused { why: "`id` and `old` are needed" } }
-    let now = pretty(without_id(view_named(id)?))
-    let first = now.find(old) ?? fail Refused { why: "`old` is not in the view; copy it exactly from get_view, spaces included" }
-    if (now.find_from(old, first + old.len()) ?? now.len()) < now.len() { fail Refused { why: "`old` occurs more than once; include more of the lines around it" } }
-    let next = "${now[0..first]}$new${now[first + old.len()..now.len()]}"
-    let parsed = std.json.Value.parse(next) ?? fail Refused { why: "nothing was changed: the result is not valid JSON; check commas and brackets" }
-    if !parsed.is_object() { fail Refused { why: "nothing was changed: a view must be an object" } }
-    let bad = view_problems(id, parsed)
+priv fn put_records(run: Run, records: Vec<std.json.Value>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    if records.len() == 0 || records.len() > BATCH { fail Refused { why: "`records` must be a list of 1 to $BATCH records" } }
+    let saved: Vec<str> = []
+    let notes = ""
+    for i in 0..records.len() {
+        let kind = glamour.str_at(records[i], "kind")
+        let id = try { write(kind, glamour.str_at(records[i], "id"), glamour.at(records[i], "fields"), run.agent, run.chat)? } catch {
+            Refused { why } => {
+                let before = if saved.len() > 0 { "Saved ${std.text.join(saved, ", ")}, then stopped. " } else { "" }
+                fail Refused { why: "${before}records[$i] was not saved: $why" }
+            }
+            _ => ?
+        }
+        saved.push("$kind/$id")
+        if is_tide(kind) { notes.push(" $kind/$id:${tide_note(kind, id)?}") }
+    }
+    "Saved ${std.text.join(saved, ", ")}.$notes"
+}
+
+priv fn edit_view(run: Run, id: str, a: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let edits: Vec<std.json.Value> = if has(a, "edits") { nodes_in(glamour.at(a, "edits")) } else { [a.clone()] }
+    if edits.len() == 0 || edits.len() > BATCH { fail Refused { why: "`edits` must be a list of 1 to $BATCH edits" } }
+    let now = without_id(view_named(id)?)
+    let next = edited(id, now, edits)?
+    let bad = view_problems(id, next)
     if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
-    crypt.put("views", id, parsed, run.agent)?
-    "Changed. It is live."
+    crypt.put("views", id, next, run.agent)?
+    // An agent that had the view can work out what its own edits made of it. One that did not has
+    // seen only parts, so the next turn gives it the whole.
+    let known = glamour.str_at(given(run.chat, run.agent)?, "view:$id")
+    if known == mark(laid_out(now)) { learnt(run.chat, run.agent, "view:$id", laid_out(next))? }
+    "Saved and live. ${outcome(run.who, crypt.set_field(next, "id", text(id)))?}"
+}
+
+/// What a saved view draws, in a line, and what looks wrong with it.
+priv fn outcome(who: Who, view: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
+    let r = review(seat(who)?, view)?
+    let words: Vec<str> = []
+    gist(r.root, mut words)
+    let draws = if words.len() == 0 { "It draws no words." } else { "It now draws: ${clip(std.text.join(words, " · "), 700)}" }
+    "$draws${trouble_in(r)}"
+}
+
+priv fn gist(node: std.json.Value, mut out: Vec<str>) {
+    let said = glamour.str_at(node, "text").trim()
+    let kind = glamour.str_at(node, "type")
+    if kind == "input" { out.push("[${glamour.str_at(node, "placeholder")}]") }
+    else if said.len() > 0 { out.push(if kind == "button" { "($said)" } else { said }) }
+    else if kind == "button" || kind == "chart" || kind == "check" { out.push("($kind ${glamour.str_at(node, "label")})") }
+    for kid in nodes_in(glamour.at(node, "children")) { gist(kid, mut out) }
+}
+
+priv fn trouble_in(r: glamour.Review) -> str {
+    let out = ""
+    if r.blanks.len() > 0 {
+        out.push("\nLooks wrong:")
+        for i in 0..std.num.min(r.blanks.len(), 8) { out.push("\n${r.blanks[i].path}: ${r.blanks[i].message}") }
+    }
+    if r.idle.len() > 0 {
+        out.push("\nEmpty for now, which is fine if there is nothing yet:")
+        for i in 0..std.num.min(r.idle.len(), 8) { out.push("\n${r.idle[i].path}: ${r.idle[i].message}") }
+    }
+    out
+}
+
+/// A view in outline, for the person's screen or a `width`, with `state` laid over theirs.
+priv fn preview(who: Who, view: std.json.Value, a: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
+    let seat = seat(who)?
+    let width = glamour.at(a, "width").as_f64() ?? glamour.at(seat, "width").as_f64() ?? 1000.0
+    let seat = crypt.set_field(seat, "state", crypt.merge(glamour.at(seat, "state"), glamour.at(a, "state")))
+    let r = review_at(seat, view, width)?
+    let out = ""
+    outline(r.root, 0, mut out)
+    "${clip(out, 12_000)}${trouble_in(r)}"
+}
+
+priv fn outline(node: std.json.Value, depth: u64, mut out: str) {
+    for _i in 0..depth { out.push(" ") }
+    out.push(glamour.str_at(node, "type"))
+    for field in ["text", "placeholder", "name", "bind", "label", "value", "bg", "color", "size"] {
+        if node.get_view(field) is .Some(v) { out.push(" $field=${v.encode()}") }
+    }
+    out.push("\n")
+    for kid in nodes_in(glamour.at(node, "children")) { outline(kid, depth + 1, mut out) }
 }
