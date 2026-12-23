@@ -6,23 +6,23 @@
 // no `fast`: everything is drawn every time, which gives the same tree and is what the engine is compared with.
 const set = s => new Set(s.trim().split(/\s+/))
 const FONTS = new Set('sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal'.split(' '))
-const BOX = 'w h minW maxW minH maxH grow gap pad align justify bg color border borderW borders radius shadow opacity frost clip x y hover press motion enter label tip cursor onPress onDrag onHover'
-const EVENTS = set('onPress onDrag onHover onChange onEnter onClose onSize')
+const BOX = 'w h minW maxW minH maxH grow gap pad align justify bg color border borderW borders radius shadow opacity frost clip x y hover press motion enter label tip cursor onPress onDrag onHover onWheel'
+const EVENTS = set('onPress onDrag onHover onChange onEnter onClose onSize onWheel')
 const PRIMS = new Map(Object.entries({
-  Col: BOX, Row: BOX + ' wrap', Grid: BOX + ' cols minCol', Stack: BOX, Scroll: BOX + ' dir stick',
-  List: BOX + ' items item itemH stick', Layer: BOX + ' place dim onClose',
-  Text: 'size weight font color bg italic underline strike upper lines align leading track w minW maxW grow opacity x y select label onPress hover tip mono',
-  Entry: 'value onChange onEnter placeholder label type lines focus w h minW maxW grow size font color bg border borderW radius pad align weight off',
+  Col: BOX, Row: BOX + ' wrap', Grid: BOX + ' cols minCol', Stack: BOX, Scroll: BOX + ' dir stick to',
+  List: BOX + ' items item itemH stick to', Layer: BOX + ' place dim onClose',
+  Text: 'size weight font color bg italic underline strike upper lines align leading track w minW maxW minH grow pad opacity x y turn select label onPress hover tip mono',
+  Entry: 'value onChange onEnter placeholder label type lines focus w h minW maxW grow size font color bg border borderW borders radius pad align weight italic leading track mono off',
   Icon: 'name size color label opacity x y stroke spin tip onPress',
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
-  Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover cursor clip',
+  Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover onWheel cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
   Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
-const INK = 'fill stroke strokeW cap dash opacity motion onPress'
+const INK = 'fill stroke strokeW cap dash opacity motion turn onPress'
 const SHAPES = new Map(Object.entries({
-  Path: INK + ' d', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
-  Poly: INK + ' points closed', Label: 'x y size weight font color anchor base opacity italic track',
+  Path: INK + ' d evenodd', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
+  Poly: INK + ' points closed evenodd', Label: 'x y size weight font color anchor base opacity italic track turn', Group: 'x y turn clip',
 }).map(([k, v]) => [k, set(v)]))
 const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
 const WORDS = set('Text Entry Markdown Label'), own = '$own'
@@ -55,7 +55,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // Two pages may both call their component `App`: what one keeps is not the other's. In the shell the path has the page.
   const slot = name => `${engine.shell ? '' : page + '>'}${need().path}|${name ?? '#' + need().n++}`
   // Who hears key `k`. The frame has its own keys before any page. Another is for what is in the layer in front, or for all when there is none.
-  const frameKeys = (c, k, out) => { if (c.page || c.deaf) return out; for (const [q, f] of c.keys) if (q === k) out.push(f); for (const x of c.kids) frameKeys(x, k, out); return out }
+  const frameKeys = (c, k, out) => { if (c.page || c.deaf) return out; for (const e of c.keys) if (e[0] === k) out.push(e); for (const x of c.kids) frameKeys(x, k, out); return out }
   const front = (c, best) => { if (c.layer) best = c; for (const x of c.kids) best = front(x, best); return best }
   const framed = k => top && engine.shell && k.startsWith('mod+') ? frameKeys(top, k, []) : []
   const heard = k => {
@@ -69,8 +69,12 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (!c) each(top, 'keys', l)
     else if (!only(c)) for (const x of c.kids.slice(...c.layer)) each(x, 'keys', l)
     else { while (c.up && c.up !== top && only(c.up)) c = c.up; each(c, 'keys', l) }
-    return l.filter(([q]) => q === k || q === '*').map(([, f]) => f)
+    return l.filter(([q]) => q === k || q === '*')
   }
+  // Whoever was told that a key went down is told that it came up, with what its component has by then.
+  const holding = new Map()
+  const hit = (k, l) => { if (l.length) acted = true; const had = holding.get(k) ?? [], up = l.filter(e => e[2] && !had.some(h => h[0] === e[3].at && h[1] === e[4])).map(e => [e[3].at, e[4]]); if (up.length) holding.set(k, [...had, ...up]); for (const e of l) e[1]?.(k); return l.length > 0 }
+  const lift = k => { const l = holding.get(k) ?? []; holding.delete(k); if (l.length) acted = true; for (const [at, i] of l) comps.get(at)?.keys[i]?.[2]?.(k); return l.length > 0 }
   const need = () => { if (!frame) throw Error('A hook runs only while a component is drawn'); return frame }
   const mine = kind => kind.startsWith('./') ? `${need().home}/${kind.slice(2)}` : kind
   const rowsOf = kind => db[kind] ??= []
@@ -133,7 +137,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     useEffect: hook((name, f, deps) => { if (!deps) always = true; frame.effects.push([slot(name), { f, deps }]) }),
     useInterval: hook((name, f, ms) => { const k = slot(name); if (ms != null && ms !== false) frame.timers.push([k, { f, ms: Math.max(16, ms) }]) }),
     useNow: hook((name, ms = 1000) => { const c = frame; c.clock = clock; c.timers.push([slot(name), { f: () => { stale(c); state.dirty = true }, ms: Math.max(16, ms) }]); return clock }),
-    useKey: hook((_, key, f) => { need(); for (const k of [key].flat()) frame.keys.push([k, f]) }),
+    useKey: hook((_, key, f, up) => { need(); for (const k of [key].flat()) frame.keys.push([k, f, up, frame, frame.keys.length]) }),
     useRecords: hook((_, kind, q = {}) => { kind = mine(kind); const rows = answer(kind, q); frame.asked.push([kind, q, rows]); return rows.length > 1000 ? long(kind, rows) : table(kind)([...rows]) }),
     useRecord: hook((_, kind, id) => { kind = mine(kind); if (wired && !LOCAL.has(kind)) { const r = known(kind, id); frame.asked.push([kind, id, r]); return r && { ...r } } const l = rowsOf(kind), r = l[find(l, id)]; frame.asked.push([kind, id, r]); return r && { ...r } }),
     useStyle: hook(() => need().scope.style),
@@ -210,8 +214,15 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (typeof c === 'string') { let had = inks.get(st); if (!had) { if (inks.size > 60) inks.clear(); inks.set(st, had = new Map()) } let ink = had.get(c); if (ink === undefined) { ink = inkIn(c, st, where); if (had.size < 300) had.set(c, ink) } return ink }
     return inkIn(c, st, where)
   }
+  // Two to six colours along a line, or with `round` from the middle out to the sides, or so far: each has its place between 0 and 1.
+  const ramp = (c, st, where) => {
+    const l = c.stops ?? (c.via ? [c.from, c.via, c.to] : [c.from, c.to]), plain = c => { const k = inkOf(c, st, where); return typeof k === 'object' ? k.from ?? k.stops[0][0] : k ?? '#00000000' }
+    if (!Array.isArray(l) || l.length < 2 || l.length > 6) throw Error(`${where}: a gradient has two to six colours`)
+    let last = 0
+    return { stops: l.map((x, i) => { const [ink, at = i / (l.length - 1)] = Array.isArray(x) ? x : [x]; return [plain(ink), last = Math.max(last, Math.min(1, +at || 0))] }), angle: c.angle ?? 180, ...(c.round ? { round: c.round === true ? 0.5 : +c.round || 0, at: c.at ?? [0.5, 0.5] } : {}) }
+  }
   const inkIn = (c, st, where) => {
-    if (typeof c === 'object') { if (c.from) return { from: inkOf(c.from, st, where), ...(c.via ? { via: inkOf(c.via, st, where) } : {}), to: inkOf(c.to, st, where), angle: c.angle ?? 180 }; throw Error(`${where}: a colour is a name, "#rrggbb" or { from, to, angle }`) }
+    if (typeof c === 'object') { if (c.stops || c.round) return ramp(c, st, where); if (c.from) return { from: inkOf(c.from, st, where), ...(c.via ? { via: inkOf(c.via, st, where) } : {}), to: inkOf(c.to, st, where), angle: c.angle ?? 180 }; throw Error(`${where}: a colour is a name, "#rrggbb" or { from, to, angle } or { stops, angle }`) }
     const [n, part] = String(c).split('/'), base = st.colors[n] ?? n
     if (typeof base === 'object') return inkOf(base, st, where)
     let hex = base[0] === '#' ? base : null; if (!hex) throw Error(`${where}: there is no colour "${c}"`)
@@ -300,6 +311,16 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   }
   if (fast) { for (const l of [PRIMS, SHAPES]) for (const [n, has] of l) fast.known(n, [...has]); fast.helps(nodeOf) }
   const homeOf = (f, h) => { const p = home.get(f); return p?.startsWith('apps/') || p?.startsWith('pages/') ? p.split('/')[1].split('@')[0] : h.split('/').pop() }
+  const shapes = (kids, path, scope, h) => inside(kids, path, scope, h).filter(k => { if (k.bare) throw Error('<Draw> holds shapes; put words in <Label>'); return true })
+  // Where `to` is: a number of points, or by its `key` something in it, as the way there from node to node. What is in sight stays where it is, but `[place, n]` goes there for each new `n`.
+  const goal = (n, props, list) => {
+    const [to, more] = Array.isArray(props.to) ? props.to : [props.to]
+    delete n.to; if (to === undefined || to === null || to === false) return
+    const from = n.k.length, word = `/${to}`
+    const seek = l => { for (let i = 0; i < (l?.length ?? 0); i++) { const k = l[i].k ?? '', at = k.indexOf(word, from), next = at < 0 ? 'x' : k[at + word.length]; if (next === undefined || next === '/' || next === ':') return [i]; const way = seek(l[i].kids); if (way) return [i, ...way] } }
+    const way = typeof to === 'number' ? to : list ? list(to) : seek(n.kids)
+    if (way !== undefined) { n.to = more === undefined ? `${to}` : `!${more} ${to}`; n.goal = way }
+  }
   const one = (el, path, scope, h, up) => {
     if (++count > 20000) throw Error('The page draws more than 20000 parts')
     const { type, props } = el, kids = el.kids.length ? el.kids : props.children === undefined ? [] : [props.children]
@@ -331,19 +352,22 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       const items = typeof props.items === 'number' ? { length: props.items, slice: (a, b) => Array.from({ length: Math.max(0, Math.min(b, props.items) - a) }, (_, i) => a + i) } : props.items ?? [], high = props.itemH ?? 44, view = Math.min(60, Math.ceil((sizes.get(path)?.h ?? (typeof props.h === 'number' ? props.h : screen.height)) / high) + 4), from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
       delete n.items; delete n.item; n.count = items.length; n.from = from; n.itemH = high
       n.kids = items.slice(from, from + view).flatMap((x, i) => inside([props.item(x, from + i)], `${path}/${x?.id ?? from + i}`, scope, h))
+      if (props.to !== undefined) goal(n, props, id => { const i = Array.isArray(items) ? find(items, id) : -1; return i < 0 ? undefined : [i] })
       return n
     }
     if (name === 'Draw') {
       sized.set(path, (still?.owner ?? owner)?.at)
       const real = sizes.get(path), sz = real ? { w: real.w / (still?.s ?? 1), h: real.h / (still?.s ?? 1) } : { w: typeof props.w === 'number' ? props.w : 320, h: typeof props.h === 'number' ? props.h : 160 }
       const f = kids.length === 1 && typeof kids[0] === 'function' ? kids[0] : null; if (f) { n.sized = true; still?.sized.push([path, sz.w * still.s, sz.h * still.s]) } if (still) n.was = [sz.w, sz.h]
-      n.kids = inside(f ? [f(sz)] : kids, path, scope, h).filter(k => { if (k.bare) throw Error('<Draw> holds shapes; put words in <Label>'); return true })
+      n.kids = shapes(f ? [f(sz)] : kids, path, scope, h)
       return n
     }
+    if (name === 'Group') { n.kids = shapes(kids, path, scope, h); return n }
     const over = name === 'Layer' && !still && (props.onClose || props.dim) ? owner : null, from = over?.kids.length
     const made = inside(kids, path, scope, h)
     if (over) over.layer = [from, over.kids.length]
     if (made.length) n.kids = made.some(b => b.bare) ? made.map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b) : made
+    if (name === 'Scroll' && props.to !== undefined) goal(n, props)
     return n
   }
   let outlet = null
@@ -374,15 +398,17 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // answers, runs or sends. An app of the library shows its samples and a page of the person what is in it.
   const stills = new Map(), timedIn = c => c.clock !== undefined || c.day !== undefined || c.kids.some(timedIn)
   const LONG = set('w h minW maxW minH maxH gap pad radius borderW x y size track itemH frost')
+  const mute = k => k.kids ? { ...k, kids: k.kids.map(mute) } : k.on ? { ...k, on: undefined } : k
   const smaller = (n, s) => {
     if (n.t === 'layer') return null
     const o = {}, num = v => typeof v === 'number' ? v * s : Array.isArray(v) ? v.map(num) : v
     for (const [k, v] of Object.entries(n)) if (!['on', 'kids', 'hover', 'press', 'runs', 'enter', 'motion', 'focus'].includes(k)) o[k] = LONG.has(k) ? num(v) : v
     if (n.t === 'icon') o.size ??= 18 * s
     if (n.t === 'code') o.size ??= 13 * s
-    if (n.shadow) o.shadow = { ...n.shadow, x: n.shadow.x * s, y: n.shadow.y * s, blur: n.shadow.blur * s }
+    if (n.shadow) o.shadow = { ...n.shadow, x: n.shadow.x * s, y: n.shadow.y * s, blur: n.shadow.blur * s, ...(n.shadow.spread ? { spread: n.shadow.spread * s } : {}) }
+    if (typeof n.goal === 'number') o.goal = n.goal * s
     if (n.border && n.borderW === undefined) o.borderW = s
-    if (n.t === 'draw') { o.view = n.view ?? n.was; delete o.was; o.kids = n.kids?.map(k => k.on ? { ...k, on: undefined } : k); return o }
+    if (n.t === 'draw') { o.view = n.view ?? n.was; delete o.was; o.kids = n.kids?.map(mute); return o }
     if (n.runs) o.runs = n.runs.map(r => ({ ...r, on: undefined, size: num(r.size), track: num(r.track) }))
     if (n.kids) o.kids = n.kids.map(k => smaller(k, s)).filter(Boolean)
     return o
@@ -630,8 +656,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     // Runs what a person did: `n.on.press` and so on hold the number of what to run.
     fire(id, ...args) { acted = true; const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
     // As `key`, but says whether somebody took it. `framed` is for the frame only.
-    pressed(k) { const l = heard(k); if (l.length) acted = true; for (const f of l) f(k); return l.length > 0 },
-    framed(k) { const l = framed(k); if (l.length) acted = true; for (const f of l) f(k); return l.length > 0 },
+    pressed(k) { return hit(k, heard(k)) },
+    framed(k) { return hit(k, framed(k)) },
+    // The key came up again; with none, all did: the window is not in front any more. Says whether somebody took it.
+    released(k) { let took = false; for (const q of k == null ? [...holding.keys()] : [k]) if (lift(q)) took = true; return took },
     // Where the node with key `k` comes from: the module and the component that drew it, and the record that one was given.
     whence(k) {
       let c = top; if (!c) return {}
@@ -645,7 +673,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       }
       return o
     },
-    key(k) { acted = true; for (const f of heard(k)) f(k); return state.dirty },
+    key(k) { acted = true; hit(k, heard(k)); return state.dirty },
     pass(ms, most = Infinity) {
       acted = true; let now = timers(); const p = passing ??= { end: clock + ms, due: new Map([...now].map(([k, t]) => [k, clock + t.ms])) }
       for (let i = 0; i < most; i++) {

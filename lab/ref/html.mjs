@@ -19,7 +19,8 @@ export const iconPath = steps => {
   return out.join('')
 }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
-const paint = c => typeof c === 'object' ? `linear-gradient(${c.angle}deg,${[c.from, c.via, c.to].filter(Boolean).join(',')})` : c
+const stops = c => c.stops.map(([k, at]) => `${k} ${+(at * 100).toFixed(3)}%`).join(','), part = v => `${+(v * 100).toFixed(3)}%`
+const paint = c => c?.stops ? (c.round ? `radial-gradient(${part(c.round)} ${part(c.round)} at ${c.at.map(part).join(' ')},${stops(c)})` : `linear-gradient(${c.angle}deg,${stops(c)})`) : typeof c === 'object' ? `linear-gradient(${c.angle}deg,${[c.from, c.via, c.to].filter(Boolean).join(',')})` : c
 const px = v => typeof v === 'number' ? v + 'px' : v
 const four = v => Array.isArray(v) ? (v.length === 2 ? `${v[1]}px ${v[0]}px` : v.map(px).join(' ')) : px(v)
 const FLOW = { start: 'flex-start', end: 'flex-end', center: 'center', between: 'space-between', around: 'space-around', stretch: 'stretch', baseline: 'baseline' }
@@ -36,12 +37,13 @@ const css = (n, up) => {
   for (const [k, c] of [['minW', 'min-width'], ['maxW', 'max-width'], ['minH', 'min-height'], ['maxH', 'max-height']]) if (n[k] !== undefined) s.push(`${c}:${px(n[k])}`)
   if (n.pad !== undefined) s.push(`padding:${four(n.pad)}`)
   if (n.bg) s.push(`background:${paint(n.bg)}`)
-  if (n.border) { const b = n.borderW ?? 1; s.push(n.borders === '' ? '' : n.borders ? [...n.borders].map(x => `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[x]}:${b}px solid ${paint(n.border)}`).join(';') : `border:${b}px solid ${typeof n.border === 'object' ? n.border.from : n.border}`) }
+  if (n.border) { const b = n.borderW ?? 1; s.push((n.t === 'entry' && n.borders !== undefined ? 'border:0;' : '') + (n.borders === '' ? '' : n.borders ? [...n.borders].map(x => `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[x]}:${b}px solid ${paint(n.border)}`).join(';') : `border:${b}px solid ${typeof n.border === 'object' ? n.border.from ?? n.border.stops[0][0] : n.border}`)) }
   if (n.radius !== undefined) s.push(`border-radius:${four(n.radius)}`)
-  if (n.shadow) s.push(`box-shadow:${n.shadow.x}px ${n.shadow.y}px ${n.shadow.blur}px ${n.shadow.spread ?? 0}px ${n.shadow.color}`)
+  if (n.shadow) s.push(`box-shadow:${n.shadow.inner ? 'inset ' : ''}${n.shadow.x}px ${n.shadow.y}px ${n.shadow.blur}px ${n.shadow.spread ?? 0}px ${n.shadow.color}`)
   if (n.opacity !== undefined) s.push(`opacity:${n.opacity}`)
   if (n.frost) s.push(`backdrop-filter:blur(${n.frost === true ? 20 : n.frost}px)`)
   if (n.clip) s.push('overflow:hidden')
+  if (n.turn) s.push(`transform:rotate(${n.turn}deg)`)
   if (n.color) s.push(`color:${paint(n.color)}`)
   if (n.on) s.push('cursor:pointer')
   if (n.cursor) s.push(`cursor:${n.cursor}`)
@@ -51,13 +53,29 @@ const type = n => { const s = []; if (n.size) s.push(`font-size:${n.size}px`); i
   if (n.track) s.push(`letter-spacing:${n.track}px`); if (n.italic) s.push('font-style:italic'); if (n.upper) s.push('text-transform:uppercase'); if (n.underline || n.strike) s.push(`text-decoration:${n.underline ? 'underline' : ''} ${n.strike ? 'line-through' : ''}`)
   if (n.align) s.push(`text-align:${n.align}`); if (n.select) s.push('user-select:text'); if (n.color && typeof n.color === 'object') s.push(`background:${paint(n.color)};-webkit-background-clip:text;color:transparent`); return s }
 const ev = n => (n.still ? ' data-still' : '') + (n.on ? ` data-on='${esc(JSON.stringify(n.on))}'` : '') + ` data-k="${esc(n.k ?? '')}"` + (n.label ? ` aria-label="${esc(n.label)}"` : '') + (n.tip ? ` title="${esc(n.tip)}"` : '')
-const ink = (c, w) => { if (!c) return 'none'; if (typeof c === 'string') return c; const id = 'g' + ++ids, a = (c.angle - 90) * Math.PI / 180, x = Math.cos(a) / 2, y = Math.sin(a) / 2; defs += `<linearGradient id="${id}" x1="${.5 - x}" y1="${.5 - y}" x2="${.5 + x}" y2="${.5 + y}"><stop offset="0" stop-color="${c.from}"/>${c.via ? `<stop offset=".5" stop-color="${c.via}"/>` : ''}<stop offset="1" stop-color="${c.to}"/></linearGradient>`; return `url(#${id})` }
-const shape = (n, base) => { const a = `fill="${ink(n.fill)}" stroke="${ink(n.stroke)}" stroke-width="${n.strokeW ?? 1.5}" stroke-linecap="${n.cap ?? 'round'}" stroke-linejoin="round"${n.dash ? ` stroke-dasharray="${[n.dash].flat().join(' ')}"` : ''}${n.opacity !== undefined ? ` opacity="${n.opacity}"` : ''}${ev(n)}`
+const ink = (c, w) => { if (!c) return 'none'; if (typeof c === 'string') return c; const id = 'g' + ++ids, a = (c.angle - 90) * Math.PI / 180, x = Math.cos(a) / 2, y = Math.sin(a) / 2, l = c.stops?.map(([k, at]) => `<stop offset="${at}" stop-color="${k}"/>`).join('')
+  if (c.round) defs += `<radialGradient id="${id}" cx="${c.at[0]}" cy="${c.at[1]}" r="${c.round}">${l}</radialGradient>`; else defs += `<linearGradient id="${id}" x1="${.5 - x}" y1="${.5 - y}" x2="${.5 + x}" y2="${.5 + y}">${l ?? `<stop offset="0" stop-color="${c.from}"/>${c.via ? `<stop offset=".5" stop-color="${c.via}"/>` : ''}<stop offset="1" stop-color="${c.to}"/>`}</linearGradient>`; return `url(#${id})` }
+// A shape turns around its own middle, or a point; a label around where it starts from.
+const turned = n => !n.turn ? '' : Array.isArray(n.turn) ? ` transform="rotate(${n.turn.join(' ')})"` : n.t === 'label' ? ` transform="rotate(${n.turn} ${n.x ?? 0} ${n.y ?? 0})"` : ` style="transform-box:fill-box;transform-origin:center;transform:rotate(${n.turn}deg)"`
+const shape = (n, base) => {
+  if (n.t === 'group') { let cut = ''; if (n.clip) { const id = 'g' + ++ids; defs += `<clipPath id="${id}"><path d="${esc(n.clip)}"/></clipPath>`; cut = ` clip-path="url(#${id})"` } return `<g transform="translate(${n.x ?? 0} ${n.y ?? 0})${n.turn ? ` rotate(${n.turn})` : ''}"${cut}>${(n.kids ?? []).map(k => shape(k, base)).join('')}</g>` }
+  const a = `fill="${ink(n.fill)}" stroke="${ink(n.stroke)}" stroke-width="${n.strokeW ?? 1.5}" stroke-linecap="${n.cap ?? 'round'}" stroke-linejoin="round"${n.dash ? ` stroke-dasharray="${[n.dash].flat().join(' ')}"` : ''}${n.opacity !== undefined ? ` opacity="${n.opacity}"` : ''}${n.evenodd ? ' fill-rule="evenodd"' : ''}${turned(n)}${ev(n)}`
   switch (n.t) { case 'path': return `<path d="${esc(n.d)}" ${a}/>`; case 'circle': return `<circle cx="${n.cx}" cy="${n.cy}" r="${Math.max(0, n.r)}" ${a}/>`; case 'rect': return `<rect x="${n.x ?? 0}" y="${n.y ?? 0}" width="${Math.max(0, n.w)}" height="${Math.max(0, n.h)}" rx="${n.r ?? 0}" ${a}/>`
     case 'line': return `<line x1="${n.x1}" y1="${n.y1}" x2="${n.x2}" y2="${n.y2}" ${a}/>`; case 'poly': return `<${n.closed || n.fill ? 'polygon' : 'polyline'} points="${n.points.map(p => Array.isArray(p) ? p.join() : p).join(' ')}" ${a}/>`
     case 'arc': { const [p, ...q] = arc(n.cx, n.cy, Math.max(0, n.r), n.from, n.to); return `<path d="M${p}${q.join('')}" ${a}/>` }
-    case 'label': return `<text x="${n.x}" y="${n.y}" text-anchor="${{ center: 'middle', end: 'end' }[n.anchor] ?? 'start'}" dominant-baseline="${{ middle: 'central', top: 'hanging' }[n.base] ?? 'alphabetic'}" fill="${ink(n.color) === 'none' ? base : ink(n.color)}" style="${type({ size: 12, ...n, color: undefined }).join(';').replaceAll('"', "'")}"${ev(n)}>${esc(n.text ?? '')}</text>` } return '' }
+    case 'label': return `<text x="${n.x}" y="${n.y}" text-anchor="${{ center: 'middle', end: 'end' }[n.anchor] ?? 'start'}" dominant-baseline="${{ middle: 'central', top: 'hanging' }[n.base] ?? 'alphabetic'}" fill="${ink(n.color) === 'none' ? base : ink(n.color)}" style="${type({ size: 12, ...n, color: undefined }).join(';').replaceAll('"', "'")}"${turned(n)}${ev(n)}>${esc(n.text ?? '')}</text>` } return '' }
 const md = t => esc(t).split(/\n{2,}/).map(p => /^#+ /.test(p) ? `<h3>${p.replace(/^#+ /, '')}</h3>` : /^[-*] /.test(p) ? `<ul>${p.split('\n').map(l => `<li>${l.replace(/^[-*] /, '')}</li>`).join('')}</ul>` : `<p>${p}</p>`).join('').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`(.+?)`/g, '<code>$1</code>')
+// Where a scroll is to open: `end`, so many points, or at a node.
+const opens = n => { if (n.goal !== undefined) { let g = n.goal; if (n.t === 'list') g = Array.isArray(g) ? g[0] * (n.itemH + (n.gap ?? 0)) : g; else if (Array.isArray(g)) { let at = n; for (const i of g) at = at?.kids?.[i]; g = `k${at?.k}` } return ` data-goal="${esc(g)}" ` } return n.stick === 'end' ? 'data-stick' : '' }
+// Run in the page once it is drawn: brings every scroll to where it opens.
+export const places = () => {
+  const across = e => getComputedStyle(e).flexDirection === 'row'
+  for (const e of document.querySelectorAll('[data-stick]')) if (across(e)) e.scrollLeft = e.scrollWidth; else e.scrollTop = e.scrollHeight
+  for (const e of document.querySelectorAll('[data-goal]')) { const g = e.dataset.goal, side = across(e), air = parseFloat(getComputedStyle(e).paddingTop) + e.clientTop
+    if (g[0] !== 'k') { e.scrollTo(side ? +g : 0, side ? 0 : +g); continue }
+    const it = [...e.querySelectorAll('[data-k]')].find(x => x.dataset.k === g.slice(1)); if (!it) continue
+    const a = e.getBoundingClientRect(), b = it.getBoundingClientRect(); if (side) e.scrollLeft += b.left - a.left - (a.width - b.width) / 2; else e.scrollTop += b.top - a.top - air }
+}
 const layered = n => n.t === 'layer' || !!n.kids?.some(layered) // a Layer lies over everything, so what holds one keeps no order of its own
 export const draw = (n, up = 'col', base = '#fff') => {
   const st = x => `style="${[...css(n, up), ...x].join(';').replaceAll('"', "'")}"${ev(n)}`, kids = (u = n.t) => (n.kids ?? []).map(k => draw(k, u, n.color ?? base)).join('')
@@ -67,8 +85,8 @@ export const draw = (n, up = 'col', base = '#fff') => {
     case 'row': return `<div ${st(['display:flex', n.wrap ? 'flex-wrap:wrap' : '', ...flow])}>${kids()}</div>`
     case 'grid': return `<div ${st(['display:grid', `grid-template-columns:${n.minCol ? `repeat(auto-fill,minmax(min(100%,${n.minCol}px),1fr))` : Array.isArray(n.cols) ? n.cols.map(c => c === 'fill' ? 'minmax(0,1fr)' : c === 'hug' ? 'auto' : px(c)).join(' ') : `repeat(${n.cols ?? 2},minmax(0,1fr))`}`, `gap:${Array.isArray(n.gap) ? `${n.gap[1]}px ${n.gap[0]}px` : px(n.gap ?? 0)}`, n.align ? `align-items:${FLOW[n.align]}` : ''])}>${kids()}</div>`
     case 'stack': return `<div ${st([n.x === undefined && n.y === undefined ? `position:relative;${layered(n) ? '' : 'isolation:isolate'}` : layered(n) ? '' : 'isolation:isolate', 'display:grid', 'grid-template-columns:minmax(0,1fr)', 'grid-template-rows:minmax(0,1fr)', `align-items:${FLOW[n.justify] ?? 'start'}`, `justify-items:${FLOW[n.align] ?? 'start'}`])}>${kids()}</div>`
-    case 'scroll': return `<div ${n.stick === 'end' ? 'data-stick' : ''} ${st([n.dir === 'x' ? 'overflow-x:auto;display:flex' : 'overflow-y:auto;display:flex;flex-direction:column', n.h === undefined && n.dir !== 'x' && n.maxH === undefined ? (up === 'col' ? 'flex:1 1 auto;min-height:0' : '') : '', 'scrollbar-width:none', ...flow])}>${(n.kids ?? []).map(k => draw(k, n.dir === 'x' ? 'row' : 'col', n.color ?? base).replace(/^<div style="/, '<div style="flex-shrink:0;')).join('')}</div>`
-    case 'list': return `<div ${st(['overflow-y:auto;display:flex;flex-direction:column;scrollbar-width:none', `gap:${px(n.gap ?? 0)}`])}>${kids('col')}</div>`
+    case 'scroll': return `<div ${opens(n)} ${st([n.dir === 'x' ? 'overflow-x:auto;display:flex' : 'overflow-y:auto;display:flex;flex-direction:column', n.h === undefined && n.dir !== 'x' && n.maxH === undefined ? (up === 'col' ? 'flex:1 1 auto;min-height:0' : '') : '', 'scrollbar-width:none', ...flow])}>${(n.kids ?? []).map(k => draw(k, n.dir === 'x' ? 'row' : 'col', n.color ?? base).replace(/^<div style="/, '<div style="flex-shrink:0;')).join('')}</div>`
+    case 'list': return `<div ${opens(n)} ${st(['overflow-y:auto;display:flex;flex-direction:column;scrollbar-width:none', `gap:${px(n.gap ?? 0)}`])}>${kids('col')}</div>`
     case 'layer': { const p = n.place ?? 'center'; return `<div ${p === 'under' ? 'data-under' : ''} data-on='${esc(JSON.stringify(n.on ?? {}))}' style="position:${p === 'under' ? 'absolute' : 'fixed'};z-index:9;inset:${p === 'under' ? '100% auto auto 0' : '0'};display:flex;${n.dim ? 'background:#00000088;' : p === 'under' ? '' : 'pointer-events:none;'}align-items:${{ bottom: 'flex-end', top: 'flex-start', right: 'stretch', left: 'stretch' }[p] ?? 'center'};justify-content:${{ right: 'flex-end', left: 'flex-start' }[p] ?? 'center'}"><div style="pointer-events:auto;${css({ ...n, on: undefined }, 'free').join(';')};display:flex;flex-direction:column;${flow.join(';')};max-width:100%;max-height:100%">${kids('col')}</div></div>` }
     case 'text': { const clamp = n.lines ? (n.lines === 1 ? ['white-space:nowrap;overflow:hidden;text-overflow:ellipsis'] : [`display:-webkit-box;-webkit-line-clamp:${n.lines};-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap`]) : ['white-space:pre-wrap']
       const body = n.runs ? n.runs.map(r => `<span style="${[...type(r), r.color && typeof r.color === 'string' ? `color:${r.color}` : '', r.bg ? `background:${paint(r.bg)}` : ''].join(';').replaceAll('"', "'")}"${ev(r)}>${esc(r.text ?? '')}</span>`).join('') : esc(n.text ?? '')

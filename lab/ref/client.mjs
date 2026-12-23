@@ -5,7 +5,7 @@
 //   --part 1/3   only every third, so that several of these can run side by side
 //   --near 0.1   how far a box may stand from where the page has it, in points; 0.6 without it
 //   --states   each page also as its `states` say: with other records, dialogs and menus open
-//   --props   a tree for each property that pages rarely use
+//   --props   a tree for each property that pages rarely use, or only those that are named
 //   --native   as the toolkit draws it on a desktop or a phone, built by lab/ref/native/build.sh. Two pixels a point
 //   --tree FILE.json   trees that are there already, `{ "name": TREE }`
 import fs from 'node:fs'; import http from 'node:http'; import path from 'node:path'
@@ -13,7 +13,7 @@ import { execFile } from 'node:child_process'; import { promisify } from 'node:u
 import { chromium } from 'playwright-core'
 import { files as all, ROOT } from './files.mjs'
 import { open } from './runtime.mjs'
-import { body } from './html.mjs'
+import { body, places as opened } from './html.mjs'
 import { trust } from './trusted.mjs'
 import { FACES, PIECES } from '../../apps/web/shell/faces.js'
 
@@ -29,7 +29,7 @@ fs.mkdirSync(out, { recursive: true })
 const F = all()
 if (more) for (const f of fs.readdirSync(more, { recursive: true })) if (f.endsWith('.jsx')) F.set('apps/' + path.basename(f, '.jsx'), fs.readFileSync(path.join(more, f), 'utf8'))
 const jobs = []
-if (props) for (const [name, tree] of Object.entries(rare())) for (const s of sizes) jobs.push({ name, size: s, tree })
+if (props) { for (const [name, tree] of Object.entries(rare())) for (const s of sizes) if (!args.length || args.includes(name)) jobs.push({ name, size: s, tree }) }
 else if (trees) for (const [name, tree] of Object.entries(JSON.parse(fs.readFileSync(trees, 'utf8')))) for (const s of sizes) jobs.push({ name, size: s, tree })
 else {
   const ids = args.length ? args.flatMap(a => { const d = path.join(ROOT, a); return fs.existsSync(d) && fs.statSync(d).isDirectory() ? fs.readdirSync(d, { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : `${a.replace(/\/$/, '')}/${f.slice(0, -4)}`) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')] }) : [...F.keys()].filter(k => k.startsWith('apps/'))
@@ -69,7 +69,6 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/
 
 const settle = async () => {
   await document.fonts.ready
-  for (const e of document.querySelectorAll('[data-stick]')) e.scrollTop = e.scrollHeight
   for (const e of document.querySelectorAll('[data-under]')) { let r = e.getBoundingClientRect(); const over = e.parentElement.getBoundingClientRect(); if (r.bottom > innerHeight && over.top > innerHeight - over.bottom) e.style.inset = 'auto auto calc(100% + 4px) 0'; r = e.getBoundingClientRect(); const by = r.right > innerWidth - 8 ? innerWidth - 8 - r.right : r.left < 8 ? 8 - r.left : 0; if (by) e.style.left = by + 'px' }
   await new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f)))
   const seen = {}
@@ -125,6 +124,7 @@ await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
       const [b, times] = native ? await drawn(file, width, height, words, json) : [await mine.screenshot({ path: `${out}/${file}-client.png` }), await mine.evaluate(j => window.time(j), json)]
       await ref.setViewportSize({ width, height }); await ref.goto(at + '/ref')
       await ref.evaluate(([h, s]) => { const v = document.querySelector('#v'); v.style.cssText = s; v.innerHTML = h }, [body(worded(tree, words)), `background:${typeof tree.style.bg === 'object' ? `linear-gradient(${tree.style.bg.angle}deg,${[tree.style.bg.from, tree.style.bg.via, tree.style.bg.to].filter(Boolean)})` : tree.style.bg};color:${tree.style.text};font:${tree.style.size}px/1.45 'v-${tree.style.font}',sans-serif`])
+      await ref.evaluate(() => document.fonts.ready); await ref.evaluate(opened)
       const boxes = await ref.evaluate(settle)
       const a = await ref.screenshot({ path: `${out}/${file}-html.png` })
       const [off, sum] = await two.evaluate(compare, [a, b].map(x => 'data:image/png;base64,' + x.toString('base64')))
@@ -156,6 +156,7 @@ function rare() {
   const N = (t, p = {}, ...kids) => ({ t, k: 'n' + ++n, ...p, ...(kids.length ? { kids } : {}) }), T = (text, p = {}) => N('text', { text, ...p }), W = (...kids) => ({ style: { bg: '#f3efe6', text: '#1c1a17', accent: '#c61b36', font: 'sans', size: 14 }, kids: [N('col', { pad: 24, gap: 20, w: 'fill' }, ...kids)] })
   const box = p => N('col', { w: 90, h: 60, bg: '#ffffff', ...p }), LONG = 'The quick brown fox jumps over the lazy dog, and then it does so again because nobody was looking the first time.'
   const fade = { from: '#ff8a00', to: '#e52e71', angle: 135 }, three = { from: '#2b5cff', via: '#ffffff', to: '#e52e71', angle: 90 }
+  const six = { stops: [['#ff8a00', 0], ['#e52e71', .2], ['#ffffff', .45], ['#2b5cff', .6], ['#1c1a17', .8], ['#ffcc00', 1]], angle: 90 }, hard = { stops: [['#c61b36', .3], ['#ffffff', .3], ['#ffffff', .7], ['#2b5cff', .7]], angle: 90 }, round = { stops: [['#ffffff', 0], ['#ff8a00', .5], ['#e52e71', 1]], angle: 180, round: .5, at: [.5, .5] }
   return {
     boxes: W(
       N('row', { gap: 24, wrap: true }, box({ shadow: { x: 4, y: 4, blur: 0, color: '#1c1a17' } }), box({ shadow: { x: 0, y: 8, blur: 24, color: '#00000055' }, radius: 12 }), box({ shadow: { x: 0, y: 2, blur: 6, spread: 4, color: '#2b5cff88' }, radius: 6 }), box({ shadow: { x: -6, y: -6, blur: 0, spread: -2, color: '#e52e71' } }), box({ bg: '#ffffff40', shadow: { x: 0, y: 6, blur: 12, color: '#000000aa' }, radius: 20 })),
@@ -186,6 +187,26 @@ function rare() {
       N('draw', { w: 'fill', h: 120, view: [100, 50], bg: '#fff' }, N('circle', { cx: 50, cy: 25, r: 20, fill: '#2b5cff33', stroke: '#2b5cff', strokeW: 1 }), N('label', { x: 50, y: 25, text: 'View', anchor: 'center', base: 'middle', size: 8 })),
       N('row', { gap: 12 }, ...['search', 'plus', 'check', 'heart', 'star'].map(name => N('icon', { name, size: 24, color: '#c61b36' })), N('icon', { name: 'calendar', size: 48, stroke: 1 })), N('image', { w: 80, h: 50, radius: 10, src: "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%2240%22%3E%3Crect width=%2250%22 height=%2240%22 fill=%22red%22/%3E%3Crect x=%2250%22 width=%2250%22 height=%2240%22 fill=%22blue%22/%3E%3C/svg%3E" })),
     layers: W(T(LONG), N('row', { gap: 20 }, N('stack', { bg: '#fff', pad: 8, w: 'hug' }, T('Opens'), N('layer', { place: 'under', bg: '#1c1a17', color: '#fff', pad: 10, radius: 8, gap: 6, w: 160, shadow: { x: 0, y: 8, blur: 24, color: '#00000066' } }, T('First'), T('Second')))), N('layer', { place: 'bottom', dim: true, bg: '#fff', w: 320, maxW: '90%', pad: 20, radius: [16, 16, 0, 0], gap: 8 }, T('A sheet', { size: 20 }), T('over the page, which is dim'))),
+    ramps: W(
+      N('row', { gap: 24, wrap: true }, box({ bg: six }), box({ bg: { ...six, angle: 45 }, radius: 16 }), box({ bg: hard, w: 160 }), box({ bg: round, radius: 14, w: 140, h: 90 }), box({ bg: { ...round, round: .9, at: [.2, .3] }, w: 140, h: 90, border: '#1c1a17' }), box({ bg: '#fff', border: six, borderW: 6, radius: 12 })),
+      N('row', { gap: 24, wrap: true }, T('Many colours', { size: 36, weight: 800, color: six }), T('From the middle', { size: 36, weight: 800, color: round }), box({ opacity: .5, bg: six })),
+      N('draw', { w: 320, h: 110, bg: '#fff' }, N('rect', { x: 10, y: 10, w: 90, h: 60, r: 8, fill: six }), N('circle', { cx: 150, cy: 50, r: 36, fill: round }), N('rect', { x: 200, y: 20, w: 100, h: 60, fill: { ...round, round: .9, at: [.3, .3] } }), N('path', { d: 'M10 100H300', stroke: '#1c1a17' }), N('arc', { cx: 150, cy: 50, r: 44, from: 0, to: 270, stroke: { ...six, angle: 90 }, strokeW: 5 }))),
+    turns: W(
+      N('row', { gap: 24 }, N('stack', { w: 40, h: 120, bg: '#fff' }, T('Along the side', { x: -40, y: 50, w: 120, turn: -90, align: 'center' })), T('A little askew', { turn: 8, bg: '#ffcc00', size: 20, pad: 8 }), T('Room', { bg: '#fff', pad: [4, 14], minH: 50 })),
+      N('draw', { w: 320, h: 200, bg: '#fff' }, N('rect', { x: 20, y: 20, w: 60, h: 30, r: 6, fill: '#2b5cff', turn: 30 }), N('rect', { x: 100, y: 20, w: 60, h: 30, fill: fade, turn: 30 }), N('line', { x1: 180, y1: 40, x2: 240, y2: 40, stroke: '#c61b36', strokeW: 4, turn: 45 }), N('line', { x1: 260, y1: 40, x2: 300, y2: 40, stroke: '#1c1a17', strokeW: 3, turn: [90, 260, 40] }), N('arc', { cx: 50, cy: 110, r: 24, from: 0, to: 120, stroke: '#2b5cff', strokeW: 6, turn: 60 }), N('poly', { points: [[100, 90], [150, 90], [125, 130]], closed: true, fill: '#ffcc00', turn: 180 }), N('path', { d: 'M180 90h50v30h-20z', fill: '#c61b36', turn: 20 }), N('label', { x: 280, y: 120, text: 'Upward', turn: -90, size: 16 }), N('label', { x: 160, y: 180, text: 'Middle', turn: 15, size: 16, anchor: 'center', base: 'middle' }))),
+    groups: W(
+      N('draw', { w: 320, h: 200, bg: '#fff' }, N('group', { x: 20, y: 20, clip: 'M0 0H120V70H0Z' }, N('rect', { x: -10, y: 10, w: 60, h: 30, fill: '#2b5cff' }), N('circle', { cx: 100, cy: 60, r: 30, fill: fade }), N('line', { x1: -20, y1: 60, x2: 200, y2: 0, stroke: '#1c1a17', strokeW: 3 }), N('label', { x: 90, y: 20, text: 'Cut off here', size: 16 }), N('rect', { x: 60, y: 10, w: 20, h: 20, r: 6, fill: '#ffcc00' })),
+        N('group', { x: 230, y: 60, turn: 20, clip: 'M0 -45A45 45 0 1 1 0 45A45 45 0 1 1 0 -45Z' }, N('rect', { x: -60, y: -60, w: 120, h: 60, fill: six }), N('rect', { x: -60, y: 0, w: 120, h: 60, fill: '#1c1a17' }), N('group', { x: 10, turn: 45, clip: 'M-20 -20H20V20H-20Z' }, N('circle', { cx: 0, cy: 0, r: 26, fill: '#ffffff' }))),
+        N('group', { x: 60, y: 150, turn: -10 }, N('rect', { x: -30, y: -20, w: 60, h: 40, r: 8, fill: '#c61b36' }), N('label', { x: 0, y: 0, text: 'Group', color: '#ffffff', anchor: 'center', base: 'middle', size: 14 })),
+        N('path', { d: 'M130 120h60v60h-60zM145 135h30v30h-30z', evenodd: true, fill: '#2b5cff' }), N('poly', { points: [[240, 120], [262, 184], [206, 144], [274, 144], [218, 184]], evenodd: true, fill: '#c61b36' }))),
+    inner: W(
+      N('row', { gap: 24, wrap: true }, box({ shadow: { inner: true, x: 0, y: 3, blur: 8, color: '#00000088' } }), box({ radius: 16, border: '#1c1a17', borderW: 3, shadow: { inner: true, x: 0, y: 2, blur: 10, spread: 2, color: '#2b5cff' } }), box({ radius: 12, shadow: { inner: true, x: 4, y: 4, blur: 0, color: '#c61b36' } }), box({ bg: '#1c1a17', radius: 30, shadow: { inner: true, x: 0, y: -4, blur: 12, spread: 4, color: '#ffffff88' } })),
+      N('row', { gap: 20, wrap: true }, N('entry', { value: '12.50', mono: true, w: 120 }), N('entry', { value: 'Slanted words', italic: true, w: 160, border: '#1c1a17', borders: 'b' }), N('entry', { value: 'Apart', track: 3, w: 160, bg: '#fff' }), N('entry', { value: 'Two lines\nwith room', lines: 3, leading: 2, w: 160, bg: '#fff' }))),
+    goals: W(
+      N('scroll', { dir: 'x', w: 200, gap: 8, bg: '#fff', to: 'c', goal: [6], pad: 6 }, ...Array.from({ length: 12 }, (_, i) => N('col', { w: 50, h: 30, bg: i === 6 ? '#c61b36' : '#ddd' }))),
+      N('scroll', { h: 120, w: 200, gap: 4, bg: '#fff', to: 'x', goal: [1, 9], pad: 6 }, T('Head'), N('col', { gap: 4 }, ...Array.from({ length: 24 }, (_, i) => T('Row ' + i)))),
+      N('scroll', { h: 80, w: 200, gap: 4, bg: '#fff', to: '90', goal: 90 }, ...Array.from({ length: 24 }, (_, i) => T('Row ' + i))),
+      N('scroll', { dir: 'x', w: 200, gap: 8, bg: '#fff', stick: 'end' }, ...Array.from({ length: 12 }, (_, i) => N('col', { w: 50, h: 30, bg: i === 11 ? '#c61b36' : '#ddd' })))),
     side: W(T(LONG), N('layer', { place: 'right', bg: '#1c1a17', color: '#fff', w: 220, pad: 20 }, T('At the side'))),
     words: W(N('markdown', { text: '# Heading\n\nA paragraph with **bold**, *slanted*, `code` and [a link](https://example.com).\n\n- one\n- two\n  - deeper\n\n1. first\n2. second\n\n> A quote\n> of two lines\n\n```js\nconst x = 1 // here\n```\n\n| Name | Count |\n|---|---:|\n| Apples | 12 |\n| Pears | 7 |\n\n- [x] done\n- [ ] not yet' }), N('code', { text: 'fn main() {\n    print("a line that is rather long and will not fit on a phone at all")\n}\n', lang: 'blood', bg: '#fff' })),
   }
