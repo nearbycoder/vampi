@@ -15,6 +15,9 @@ if (!part && pages.length > jobs) {
 await load()
 const [mine, of] = (part ?? '0/1').split('/').map(Number), each = (l, f) => { for (const n of l ?? []) { f(n); each(n.kids, f); each(n.runs, f) } }
 const clean = v => { if (Array.isArray(v)) return v.map(clean); if (!v || typeof v !== 'object') return v; const o = {}; for (const k of Object.keys(v).sort()) o[k] = k === 'on' ? Object.keys(v.on).sort().join(' ') : clean(v[k]); return o }
+// The clients get typed nodes: a colour is a number there, and what a shadow or a blend leaves out is filled in.
+const typed = v => { if (typeof v === 'string') return /^#([0-9a-f]{6}|[0-9a-f]{8})$/i.test(v) ? (v + 'ff').slice(0, 9).toLowerCase() : v; if (Array.isArray(v)) return v.map(x => x === null ? 0 : typed(x)); if (!v || typeof v !== 'object') return v; const o = {}; for (const [k, x] of Object.entries(v)) if (x !== null && x !== undefined && !(k === 'text' && x === '') && !(v.t === 'run' && v.k === '' && (k === 't' || k === 'k'))) o[k] = k === 'shadow' && typeof x === 'object' ? { spread: 0, ...typed(x) } : x.from && x.to ? { angle: 180, ...typed(x) } : typed(x); return o }
+const page0 = t => ({ t: 'page', ...t.style, text: undefined, color: t.style.text, kids: t.kids })
 // The same numbers on both sides, whatever each of them asked for before.
 const DICE = `;{ let s = 1; Math.random = () => (s = s * 48271 % 2147483647) / 2147483647; Math.again = () => { s = 1 } }`
 const first = (a, b, at = '') => { if (a === b || typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a))) return; if (a && b && typeof a === 'object' && typeof b === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const d = first(a[k], b[k], a.k && k !== 'k' && k !== 'kids' ? `${a.k} ${k}` : at + '.' + k); if (d) return d } return } return `${at}\n    node   ${JSON.stringify(a)?.slice(0, 160)}\n    engine ${JSON.stringify(b)?.slice(0, 160)}` }
@@ -24,7 +27,7 @@ const wasm = (page, screen) => {
   const want = [page, 'screens/shell', 'styles/night', ...[...F.keys()].filter(p => p.startsWith('kit/'))]; while (want.length) { const p = want.pop(); if (world.had.has(p) || !F.has(p)) continue; world.had.add(p); world.do(0, p, F.get(p)); for (const m of F.get(p).matchAll(/['"`]([\w./-]+)['"`]/g)) want.push(m[1], `apps/${m[1]}`) }
   world.do(1, JSON.stringify({ kits: kitsOf(F), page, size: screen, now: NOW, previews: 1e9 }))
   const put = l => { const come = l.filter(p => F.has(p) && !world.had.has(p)); for (const p of come) { world.had.add(p); world.do(0, p, F.get(p)) } return come.length }
-  return { call: (n, ...a) => { const s = world.do(5, n, JSON.stringify(a)); return s ? JSON.parse(s) : undefined }, draw() { while (true) { let bad; try { world.do(3) } catch (e) { bad = e } if (put(this.call('wanted'))) this.call('arrived'); else if (bad) throw bad; else return } }, tree() { return JSON.parse(this.call('plain')) } }
+  return { call: (n, ...a) => { const s = world.do(5, n, JSON.stringify(a)); return s ? JSON.parse(s) : undefined }, draw() { while (true) { let bad; try { world.do(3) } catch (e) { bad = e } if (put(this.call('wanted'))) this.call('arrived'); else if (bad) throw bad; else return } }, tree() { return JSON.parse(world.do(7)) } }
 }
 const attempt = f => { try { f() } catch (e) { return e.message.replace(/^[^ ]*:\d+: /, '').replace(/^\w*Error: /, '') } }
 for (const [i, page] of pages.entries()) {
@@ -37,7 +40,7 @@ for (const [i, page] of pages.entries()) {
     for (let s = 0; s <= steps; s++) {
       const x = attempt(() => a.draw()), y = attempt(() => b.draw())
       if (x || y) { if (!(x && y)) say(`node ${x}, engine ${y}`); break }
-      const t = JSON.parse(a.plain()), d = first(clean(t), clean(b.tree())); if (d) { say(d); break }
+      const t = JSON.parse(a.plain()), d = first(clean(typed(page0(t))), clean(typed({ ...b.tree(), k: undefined }))); if (d) { say(d); break }
       const on = []; each(t.kids, n => { for (const k in n.on ?? {}) on.push([k, n]) })
       const roll = dice(10); let go
       if (roll === 0 || !on.length) { const ms = [50, 1000, 61000][dice(3)]; did.push(`waiting ${ms}`); go = e => (e.pass ?? ((n) => e.call('pass', n)))(ms) }

@@ -77,6 +77,10 @@ priv fn page_take_tree(mut vm: Vm, tree: Slot) {
     let differs: bool = vm.page.tree.links[0].sum != s.h
     if differs {
         let props: Vec<stage.Prop> = if val_is_obj(style) { page_props(vm, val_as_id(style)) } else { [] }
+        // The words' own colour is `Color` here, as it is on every other node.
+        if val_is_obj(style) {
+            if page_value(vm, stage.Name.Color, page_own(vm, val_as_id(style), vm.page.tree.text), 0u32) is .Some(ink) { props.push(stage.Prop { name: stage.Name.Color, value: move ink }) }
+        }
         vm.page.tree.nodes[0].props = move props
         vm.page.tree.links[0].sum = s.h
     }
@@ -159,13 +163,21 @@ priv fn page_node_key(mut vm: Vm, s: Slot, i: u64) -> u64 {
     (i + 1u64) * 2u64
 }
 
+/// Which kind a word is. Two equal texts may have different numbers; those in the table are the interned ones.
+@inline
+priv fn page_kind_of(mut vm: Vm, word: u32) -> stage.Kind {
+    if vm.page.tree.kinds.lookup(word) is .Some(k) { return k }
+    let known: u32 = str_intern(mut vm.strs, str_get_utf8(vm.strs, word))
+    vm.page.tree.kinds.lookup(known) ?? stage.Kind.Space
+}
+
 /// The number of the node for the object `s`: `was`, when there is one with the same key, or a new one.
 priv fn page_place(mut vm: Vm, s: Slot, key: u64, was: i64) -> u32 {
     let now: u64 = vm.page.tree.draw
     let js: u32 = val_as_id(s)
     let k: PageKeys = vm.page.keys
     let word: Slot = page_own(vm, js, k.t)
-    let kind: stage.Kind = if val_is_str(word) { vm.page.tree.kinds.lookup(val_as_id(word)) ?? stage.Kind.Space } else { stage.Kind.Run }
+    let kind: stage.Kind = if val_is_str(word) { page_kind_of(mut vm, val_as_id(word)) } else { stage.Kind.Run }
     let on: u32 = 0u32
     let events: Slot = page_own(vm, js, k.on)
     if val_is_obj(events) {
@@ -232,7 +244,12 @@ priv fn page_props(vm: Vm, js: u32) -> Vec<stage.Prop> {
 }
 
 priv fn page_value(vm: Vm, name: stage.Name, v: Slot, depth: u32) -> Option<stage.Value> {
-    if val_is_num(v) { return .Some(stage.Value.Num(val_as_num(v))) }
+    if val_is_num(v) {
+        // No client can draw what is not a number: a property is left out, and in a list it is 0.
+        let x: f64 = val_as_num(v)
+        if !std.f64.is_finite(x) { return if depth == 0u32 { .None } else { .Some(stage.Value.Num(0.0)) } }
+        return .Some(stage.Value.Num(x))
+    }
     if val_is_bool(v) { return .Some(stage.Value.Flag(val_as_bool(v))) }
     let inks: bool = name == stage.Name.Bg || name == stage.Name.Color || name == stage.Name.Border || name == stage.Name.Fill || name == stage.Name.Stroke || name == stage.Name.Accent || name == stage.Name.Text
     if val_is_str(v) {

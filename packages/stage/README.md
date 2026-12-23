@@ -12,7 +12,7 @@ capability: no clock, network, files or chance. The time and the records come fr
 let engine = stage.engine()?                          // once
 let world = stage.world(engine, seed)?                // one for each screen
 for (path, source) in modules { world.put(path, stage.compile(path, source)?) }   // `kit/…`, `styles/night`, `screens/…`, `apps/…`
-world.set_zone(stage.zone_steps(|ms| ahead(ms)))      // minutes ahead of UTC at a time; in a browser -new Date(ms).getTimezoneOffset()
+world.set_zone(stage.zone_steps({ ms => ahead(ms) }))    // minutes ahead of UTC at a time; in a browser -new Date(ms).getTimezoneOffset()
 world.set_time(now)?
 world.resize(1200.0, 800.0)?
 world.open("screens/home", "{}", true)?
