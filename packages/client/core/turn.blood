@@ -9,6 +9,8 @@ priv enum Have { All, Coming, Missing }
 priv const FEW: u64 = 8_000
 priv const SOME: u64 = 40_000
 priv const FULL: u64 = 90_000
+/// With so many it cannot wait for a frame that has nothing to draw.
+priv const BRIM: u64 = 130_000
 priv const PAUSE: f64 = 350.0
 /// So many functions in the world, and it is made anew at the next rest. One after the start holds about 1,300, and each page a hundred or two.
 priv const HEAVY: u64 = 12_000
@@ -262,7 +264,13 @@ pub fn Core.frame(mut c: Core, now: f64) -> f64 {
     // Orders for the server that came of it go out with this turn.
     for l in mut c.lines { l.flush(mut c.desk) }
     if c.world.stale() || c.mods || c.sheet.stale { wake = 0.0 }
-    if c.ready { let litter = c.world.litter(); if litter > FULL || (litter > SOME && draws == c.draws) { c.world.rest() } else if litter > FEW && c.rest_at > now + PAUSE && draws != c.draws { c.rest_at = now + PAUSE } }
+    if c.ready {
+        let litter = c.world.litter()
+        // Never between a press and its picture: what is full is swept up at the start of a later frame.
+        if litter > FULL { c.rest_at = now }
+        else if litter > SOME && draws == c.draws { c.world.rest() }
+        else if litter > FEW && c.rest_at > now + PAUSE && draws != c.draws { c.rest_at = now + PAUSE }
+    }
     let at = next
     if c.due > 0.0 { at = sooner(at, c.due - c.offset) }
     if c.fed != c.draws { at = sooner(at, c.hold) }
@@ -283,8 +291,15 @@ pub fn Core.paint(mut c: Core, now: f64, measure: |str| -> f32) -> f64 {
     0.0
 }
 
-/// Whether nobody would notice a new world: nothing is on its way, nobody writes, no box is open.
-priv fn Core.may_renew(c: Core) -> bool { c.front != NOWHERE && !c.linking && c.lines[c.front].phase is .Open && !c.lines[c.front].busy() && !c.sheet.writes() && c.fed == c.draws && !c.mods && c.wished.len() == 0 }
+/// Whether nobody would notice a new world: nothing is on its way, nobody writes, nothing rolls. Pictures of other pages would
+/// go for a moment, so with any on the screen it waits, but not for ever.
+priv fn Core.may_renew(c: Core) -> bool {
+    let now = c.desk.now
+    if c.front == NOWHERE || c.linking || !(c.lines[c.front].phase is .Open) || c.lines[c.front].busy() || now < c.busy_at + 5000.0 || now < c.quiet_at { return false }
+    if c.fed != c.draws || c.mods || c.wished.len() > 0 { return false }
+    if c.world.weight() < HEAVY * 3 { for n in c.sheet.tree.nodes { if n.still != 0 { return false } } }
+    true
+}
 
 /// The lines, and what else goes by the clock. When the next of it is due, 0 is never.
 priv fn Core.tend(mut c: Core) -> f64 {
@@ -293,7 +308,8 @@ priv fn Core.tend(mut c: Core) -> f64 {
     if c.pairing && c.desk.now > c.pair_at + 20_000.0 { c.paired(0, "") }
     if c.pairing { at = sooner(at, c.pair_at + 20_000.0) }
     if c.save_at > 0.0 && c.desk.now >= c.save_at { c.save() }
-    if c.rest_at > 0.0 && c.desk.now >= c.rest_at { c.rest_at = 0.0; if c.world.weight() > HEAVY && c.may_renew() { c.renew(true) } else { c.world.rest() } }
+    // With something to draw the frame has enough to do, and the next one will have less.
+    if c.rest_at > 0.0 && c.desk.now >= c.rest_at && (!c.world.stale() || c.world.litter() > BRIM) { c.rest_at = 0.0; if c.world.weight() > HEAVY && c.may_renew() { c.renew(true) } else { c.world.rest() } }
     at
 }
 
