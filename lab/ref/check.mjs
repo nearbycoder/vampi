@@ -17,7 +17,9 @@ import { hardAll } from './hard.mjs'
 // --deep opens every dialog and menu, and what unfolds in the page, and looks at those as well.
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
-export const read = (src, id, kit) => {
+// `F` are all modules: what the objects of those it takes from give to call is fine, and every part of a style or a screen gets `frame` of `screens/shell`.
+const gave = new Map(), gives = (F, p) => { if (!gave.has(p)) { const out = []; try { walk(parse(F.get(p), p), n => { if (n.type === 'Property' && !n.computed && /^(Identifier|FunctionExpression|ArrowFunctionExpression)$/.test(n.value.type)) out.push(n.key.name ?? n.key.value) }) } catch {} gave.set(p, out) } return gave.get(p) }
+export const read = (src, id, kit, F) => {
   const bad = [], at = n => `line ${n.loc.start.line}`, own = new Set(), used = [], tree = parse(src, id)
   const take = p => { if (!p) return; if (p.type === 'Identifier') own.add(p.name); else if (p.type === 'ObjectPattern') p.properties.forEach(q => take(q.value ?? q.argument)); else if (p.type === 'ArrayPattern') p.elements.forEach(take); else if (p.type === 'AssignmentPattern') take(p.left); else if (p.type === 'RestElement') take(p.argument) }
   walk(tree, (n, up) => {
@@ -33,7 +35,7 @@ export const read = (src, id, kit) => {
       const known = PRIMS.get(t); if (known && !own.has(t)) for (const a of n.attributes) if (a.name && !known.has(a.name.name) && a.name.name !== 'key') bad.push(`${at(n)}: <${t}> has no property "${a.name.name}"`)
       if (t === 'Icon' || true) for (const a of n.attributes) if ((a.name?.name === 'icon' || (t === 'Icon' && a.name?.name === 'name')) && a.value?.type === 'Literal' && !ICON.has(a.value.value)) bad.push(`${at(n)}: there is no icon "${a.value.value}"`) }
   })
-  const props = new Set(); walk(tree, n => { if (n.type === 'Property' && !n.computed) props.add(n.key.name ?? n.key.value) })
+  const props = new Set(F ? [...(/^(styles|screens|parts)\//.test(id) ? ['screens/shell'] : []), ...tree.body.filter(n => n.type === 'ImportDeclaration').map(n => n.source.value)].filter(p => F.has(p)).flatMap(p => gives(F, p)) : []); walk(tree, n => { if (n.type === 'Property' && !n.computed) props.add(n.key.name ?? n.key.value) })
   for (const u of used) if (u.tag) { if (!own.has(u.tag) && !kit.has(u.tag) && !PRIMS.has(u.tag) && !SHAPES.has(u.tag) && !NAMES.has(u.tag)) bad.push(`${at(u)}: there is no <${u.tag}>`) }
     else if (u.call) { if (!props.has(u.call) && !own.has(u.call)) bad.push(`${at(u)}: .${u.call}() is not available`) }
     else if (!own.has(u.name) && !NAMES.has(u.name) && !HOOKS.has(u.name) && !kit.has(u.name) && !PRIMS.has(u.name) && !SHAPES.has(u.name)) bad.push(`${at(u)}: "${u.name}" is not defined`)
@@ -149,7 +151,7 @@ if (process.argv[1] === import.meta.filename) {
     const bad = []; results.set(id, bad)
     try {
       if (!F.has(id)) { bad.push('no such page'); return }
-      bad.push(...read(F.get(id), id, kit))
+      bad.push(...read(F.get(id), id, kit, F))
       await Promise.all([['wide', 1200, 800], ['narrow', 390, 844]].filter(([n]) => !size || n === size).map(async ([name, width, height]) => {
         const make = params => { const e = open({ files: F, page: id, style, text, screen: { width, height }, app: params && { params } }); e.shell = shell; e.draw(); return e }
         const e = make(), page = e.meta; if (name === 'wide') for (const k of ['title', 'icon', 'about']) if (!page[k]) bad.push(`page.${k} is missing`)

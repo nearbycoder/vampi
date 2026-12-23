@@ -231,6 +231,8 @@ priv struct Vm {
     program_rejected: bool
     metadata_json: str
     native_depth: u32
+    /// The deepest `native_depth` may get: less for a page, which runs in the small stack of a browser's WebAssembly.
+    native_most: u32
     pending_new_target: Slot
     session_exports: Slot
     has_running_job: bool
@@ -531,7 +533,8 @@ priv fn vm_new(limits: VmLimits, translate: TranslateCfg) -> Vm needs { std.sys.
         program_result: SLOT_UNDEF
         program_rejected: false
         metadata_json: ""
-        native_depth: 0u32
+        native_depth: 0u32,
+        native_most: VM_MAX_NATIVE_DEPTH
         pending_new_target: SLOT_UNDEF
         session_exports: SLOT_UNDEF
         has_running_job: false
@@ -1390,7 +1393,7 @@ priv fn vm_merge_module_program(mut vm: Vm, move prog: ProgramData, mod_name: st
 
 /// Evaluates merged module entry prototype `entry_proto` synchronously and returns its completion value.
 priv fn vm_exec_module_sync(mut vm: Vm, entry_proto: u32) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
+    if vm.native_depth >= vm.native_most {
         vm_throw_range(mut vm, "Maximum call stack size exceeded")
         return .None
     }
@@ -2855,12 +2858,15 @@ priv fn vm_unwind_to(mut vm: Vm, floor: u64) {
 
 /// Runs a normal (non-async, non-generator) closure to its return; `.None` on an exception.
 priv fn vm_invoke_closure(mut vm: Vm, callee: Slot, this_val: Slot, args: Vec<Slot>, is_ctor: bool, ctor_obj: Slot) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    if vm.page.on && !page_goes_deeper(mut vm) { return .None }
     let mark: u64 = vm.stack.len()
     let frame_index: u64 = vm.frames.len()
     if !vm_push_closure_frame(mut vm, callee, this_val, args, FRAME_NORMAL, 0u32, is_ctor, ctor_obj) {
+        page_comes_back(mut vm)
         return .None
     }
     vm_resume_loop(mut vm)
+    page_comes_back(mut vm)
     if vm.has_exception || vm.has_fatal {
         while vm.frames.len() > frame_index {
             vm_pop_frame(mut vm)
@@ -2882,7 +2888,7 @@ priv fn vm_invoke_closure(mut vm: Vm, callee: Slot, this_val: Slot, args: Vec<Sl
 /// synchronous run up to the first `await`. Always returns the promise. The first run is a host
 /// call, so it counts against the native re-entry budget.
 priv fn vm_call_async(mut vm: Vm, callee: Slot, this_val: Slot, args: Vec<Slot>) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
+    if vm.native_depth >= vm.native_most {
         vm_throw_range(mut vm, "Maximum call stack size exceeded")
         return .None
     }
@@ -2967,7 +2973,7 @@ priv fn vm_call_async_1(mut vm: Vm, callee: Slot, payload: u64, proto_id: u32, t
         vm_throw_range(mut vm, "Maximum call stack size exceeded")
         return SLOT_UNDEF
     }
-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
+    if vm.native_depth >= vm.native_most {
         vm_throw_range(mut vm, "Maximum call stack size exceeded")
         return SLOT_UNDEF
     }
@@ -3210,7 +3216,7 @@ priv fn vm_call_dispatch(mut vm: Vm, target: Slot, recv: Slot, call_args: Vec<Sl
         let is_host: bool = vm.heap.natives[payload].is_host
         let host_idx: u32 = vm.heap.natives[payload].host_fn_idx
         if is_host {
-            if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
+            if vm.native_depth >= vm.native_most {
                 vm_throw_range(mut vm, "Maximum call stack size exceeded")
                 return .None
             }
@@ -3222,7 +3228,7 @@ priv fn vm_call_dispatch(mut vm: Vm, target: Slot, recv: Slot, call_args: Vec<Sl
             }
             return .Some(out)
         }
-        if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
+        if vm.native_depth >= vm.native_most {
             vm_throw_range(mut vm, "Maximum call stack size exceeded")
             return .None
         }
@@ -3250,7 +3256,7 @@ priv fn vm_call_dispatch(mut vm: Vm, target: Slot, recv: Slot, call_args: Vec<Sl
     }
     if kind == KIND_NAMESPACE {
         if host_ns_is_blood_obj(vm, id) {
-            if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
+            if vm.native_depth >= vm.native_most {
                 vm_throw_range(mut vm, "Maximum call stack size exceeded")
                 return .None
             }
@@ -3431,11 +3437,14 @@ priv fn vm_construct(mut vm: Vm, ctor: Slot, args: Vec<Slot>) -> Option<Slot> ne
         }
         this_arg = inst
     }
+    if vm.page.on && !page_goes_deeper(mut vm) { return .None }
     let mark: u64 = vm.stack.len()
     if !vm_push_closure_frame(mut vm, target, this_arg, call_args, FRAME_NORMAL, 0u32, true, target) {
+        page_comes_back(mut vm)
         return .None
     }
     vm_resume_loop(mut vm)
+    page_comes_back(mut vm)
     if vm.has_exception || vm.has_fatal {
         return .None
     }

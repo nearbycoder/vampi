@@ -25,6 +25,10 @@ priv layer PageClock(ms: f64): std.sys.Clock {
     fn sleep(_d: std.time.Duration) {}
 }
 
+/// How deep a page may go through built-ins that call it back (`map`, `sort`, a getter, a spread call, a generator). WebAssembly has
+/// a stack of 1 MiB, and one that overflows ends the whole client, not the page.
+priv const PAGE_NATIVE_MOST: u32 = 44u32
+
 /// A VM with the stage in it.
 pub struct ps.Page {
     priv vm: Vm
@@ -81,6 +85,7 @@ pub fn ps.page_new(stage: stage.Module, seed: u64, bytes: u64) -> Result<ps.Page
         vm_init_builtins(mut vm)
         vm_load_program(mut vm, bc_program_new("", ""))
         vm.page.on = true
+        vm.native_most = PAGE_NATIVE_MOST
         vm.meter.roomy = true
         vm.page.builtins = vm.heap.objs.len()
         vm.heap.recycle = true
@@ -424,6 +429,22 @@ priv fn page_too_big(mut vm: Vm, r: Option<BigIntVal>) -> bool {
         return true
     }
     false
+}
+
+/// A call that runs in a loop of its own (a getter, a spread call, `super`, `toString`): takes one of the levels a page has.
+priv fn page_goes_deeper(mut vm: Vm) -> bool {
+    if vm.native_depth >= vm.native_most {
+        vm_throw_range(mut vm, "Maximum call stack size exceeded")
+        return false
+    }
+    vm.native_depth += 1u32
+    true
+}
+
+/// The end of such a call.
+@inline
+priv fn page_comes_back(mut vm: Vm) {
+    if vm.page.on && vm.native_depth > 0u32 { vm.native_depth -= 1u32 }
 }
 
 /// The steps for what was done since the last check that no instruction tells of: objects and properties made, texts

@@ -107,7 +107,7 @@ export function WideFrame({ frame }) {
           </Window>
         )}
       </Stack>
-      <DeskBar frame={frame} asks={asks} waits={waits} busy={busy}>
+      <DeskBar frame={frame} asks={asks} busy={busy}>
         {all.map(w => <BarWindow key={w.id} icon={iconOf(w.id, pages)} title={nameOf(w.id, pages)} on={w.id === at && !w.low} low={w.low} onPress={() => (w.id === at && !w.low ? set(at, { low: true }) : go(w))} />)}
       </DeskBar>
     </Col>

@@ -86,7 +86,7 @@ export function Table({ columns, rows, onRow, empty = 'Nothing here yet' }) {
       {rows.map((r, i) => (
         <Row key={r.id ?? i} w="fill" gap={12} pad={[12, 10]} border="line" borders="b" onPress={onRow ? () => onRow(r) : undefined} hover={onRow ? { bg: 'raised' } : undefined}>
           {shown.map(c => {
-            const v = c.show ? c.show(r) : r[c.key]
+            const { show } = c, v = show ? show(r) : r[c.key]
             return <Row key={c.key} {...cell(c)}>{typeof v === 'object' && v !== null ? v : <Text lines={1}>{String(v ?? '')}</Text>}</Row>
           })}
         </Row>

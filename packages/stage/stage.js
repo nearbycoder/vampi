@@ -262,9 +262,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (Array.isArray(made)) for (const n of made) out.push(n); else out.push(made)
   }
   const inside = (kids, path, scope, home, up) => {
+    if (++nested > 600) throw Error('The page puts boxes in each other too deeply')
     const out = [], was = run; run = null
     for (let i = 0; i < kids.length; i++) add(kids[i], i, out, path, scope, home, up)
-    run = was
+    run = was; nested--
     return out
   }
   const component = (f, props, path, scope, h) => {
@@ -272,7 +273,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     let c = comps.get(at)
     const twin = c && c.seen === draws; if (twin) c = undefined
     if (c && c.id && !whole && !c.stale && !c.always && c.f === f && c.scope === scope && c.home === h && c.room === room && fast.same(c.id, props)) { c.seen = draws; c.up = over; over.kids.push(c); count += c.count; return c.out }
-    const had = c, before = had ? had.kids : [], from = count, wasFrame = frame, wasOwner = owner, wasAlways = always
+    const had = c, before = had ? had.kids : [], from = count, wasFrame = frame, wasOwner = owner, wasAlways = always, wasNested = nested
     c = record(at, over); c.f = f; c.scope = scope; c.home = h; c.room = room; c.path = at; c.props = props; c.n = 0; c.seen = draws
     if (++depth > 200) throw Error(`${path}: components are nested too deeply`)
     if (fast && !still) { c.id = had?.id || (spare.pop() ?? ++ids); byId.set(c.id, c) }
@@ -299,9 +300,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       // An Outlet goes on without it: it is drawn again each time, and what it had is gone.
       c.stale = c.always = true; for (const k of before) if (k.seen !== draws) drop(k)
       throw e
-    } finally { frame = wasFrame; owner = wasOwner; always = wasAlways; depth-- }
+    } finally { frame = wasFrame; owner = wasOwner; always = wasAlways; nested = wasNested; depth-- }
   }
-  let depth = 0
+  let depth = 0, nested = 0
   const nodeOf = (name, path, props, st) => {
     const known = PRIMS.get(name) ?? SHAPES.get(name), where = `<${name}>`
     for (const k of Object.keys(props)) if (!known.has(k) && k !== 'key' && k !== 'children') throw Error(`${where} has no property "${k}"`)
