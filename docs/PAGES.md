@@ -77,7 +77,7 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
 Fonts: `sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal`.
 
 `Draw` is a canvas of shapes: `Path d`, `Circle cx cy r`, `Rect x y w h r`, `Line x1 y1 x2 y2`, `Arc cx cy r from to` (degrees, 0 is right, clockwise),
-`Poly points closed`, `Label x y size anchor base` with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
+`Poly points closed`, `Label x y size color anchor base` (`anchor` `start center end`; `base` `middle` or `top`, else it stands on `y`) with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
 function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`; where they happened is
 in points, or in the units of `view`.
 
