@@ -505,6 +505,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     rows(kind) { return db[kind] },
     // What a module says about itself: `page` of a page, `style` of a style.
     told(path) { const m = load(path).exports; return m.page ?? m.style ?? null },
+    lacks(path) { const m = load(path).exports.page ?? {}; return ['title', 'icon', 'about'].filter(k => !m[k]) },
     // The previews that could not be drawn, and why.
     failed() { return [...stills].filter(([, p]) => p.failed).map(([k, p]) => [k, p.failed]) },
     fresh() { whole = true; state.dirty = true },
