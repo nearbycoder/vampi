@@ -1,12 +1,17 @@
 # Code from others
 
+`ps_regex`: the package `regex` of Blood 0.0.19 (MIT, `ps_regex/LICENSE`) without its tests, for psychoscript alone, under a name of its own so that
+both can be in one program. Taken from Blood's package cache with every `regex.` made `ps_regex.`. Changes, all in `pcre.blood` and `pcre/`:
+`PcreMatcher.scratch_for`, `PcreScratch.allow` and `spent` say how much a search may take and how much it took, `PcreMatcher.size` how long a program
+is. Upstream one search may take a quarter of a second or more, and tells nobody. Go back to Blood's own when it can do this.
+
 `psychoscript`: the JavaScript engine pages, agents' programs and automations run in. The Blood sources of
 [anomalyco/psychoscript](https://github.com/anomalyco/psychoscript) (`blood/psychoscript/src` at commit 430022e, without its tests), MIT. `interpreter-support.md`
 lists what it supports. Change it only where Vampi needs it, and list each change here so that a newer version can be taken in.
 
 Changes:
 
-- `package.blood` takes `regex` from Blood itself.
+- `package.blood` takes `ps_regex` from here; the code says `ps_regex.` where upstream says `regex.`.
 - `src/durable.blood` is new: `ps.hold`, `ps.Held.settle/save/fork/logs`, `ps.thaw`, `ps.trouble`. A run stops at host
   calls that are answered later, on the typed and labeled interface.
 - `src/api.blood`, `src/host.blood`: `ps.Return.Later { id }` answers such a call.
@@ -45,5 +50,11 @@ Changes:
     items in their order.
   - * `src/vm/gc.blood`: a cell that only `bound_this_cell` holds is reached.
   - * `src/builtin/core.blood`: `toFixed` goes by what a number is exactly, so `1.95.toFixed(1)` is `1.9`.
+  - **What costs steps.** A page is stopped by steps alone, so whatever takes long has to count: `heap.work` and `strs.made` hold what no instruction
+    tells of (objects, properties, errors, collections, texts), and `vm_check_limits` adds them on pages (`page_work`). `page_builtin` counts what
+    built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns. Whole numbers with `n` end at
+    8,192 bits on pages.
+  - * `src/strings.blood`: a text of more than 16 units is looked for in time that grows with both lengths, not their product (`str_find_long`).
+  - * `src/vm/iter.blood`, `src/vm/ops.blood`: `for in` and the keys of an object no longer look through all keys for each one.
   - Pages have only the names of `docs/PAGES.md`, and nothing the language brings can be changed (`page_close`, `page_shut` in `src/page/`).
     `read.blood` and `check.blood` find names that do not exist without running a page; `names.blood` is made by `packages/stage_lab/names.mjs`.

@@ -269,6 +269,7 @@ priv fn page_native(mut vm: Vm, name: str, id: u32) -> Slot {
 }
 
 priv fn page_invoke(mut p: ps.Page, f: Slot, this: Slot, args: Vec<Slot>) -> Result<Slot, stage.Trouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    page_work(mut p.vm)
     p.vm.steps = 0u64
     p.vm.last_limit_steps = 0u64
     let out: Option<Slot> = vm_call(mut p.vm, f, this, args)
@@ -388,19 +389,52 @@ priv fn page_weight(vm: Vm, given: Slot) -> u64 {
         if kind == KIND_ARRAY { n = vm.heap.arrays[at].len() }
         else if kind == KIND_STORAGE { n = vm.heap.storages[at].data.len() }
         else if kind == KIND_TYPED_VIEW { n = vm.heap.typed_views[at].byte_len }
+        else if kind == KIND_MAP || kind == KIND_SET { n = vm.heap.maps[at].entries.len() * 4u64 }
         else { n = vm.heap.objs[id].props.len() }
-    } else if val_is_big(given) { return 512u64 }
-    if n < 512u64 { 0u64 } else { n }
+    } else if val_is_big(given) {
+        let l: u64 = vm.heap.bigints[val_as_id(given).to_u64()].limbs.len()
+        return 512u64 + l * l * 4u64
+    }
+    if n < 16u64 { 0u64 } else { n }
 }
 
-/// What a pattern costs that was given up, times eight: the engine for patterns tries about this much, and nothing can
-/// stop it before.
-priv const PAGE_PATTERN: u64 = 200_000_000u64
+/// How much of what the engine for patterns counts makes one step.
+priv const PAGE_PATTERN_UNITS: u64 = 2u64
 
-/// Whether what was just thrown says that a pattern tried too many ways.
-priv fn page_gave_up(vm: Vm) -> bool {
-    let msg: Slot = page_get(vm, vm.exception, "message")
-    val_is_str(msg) && str_get_utf8(vm.strs, val_as_id(msg)) == "Regular expression match limit exceeded."
+/// The steps for making a pattern ready, besides eight for each part.
+priv const PAGE_PATTERN_NEW: u64 = 200u64
+
+/// The most bits a whole number (`5n`) of a page may have: about 2,400 digits.
+priv const PAGE_BIG_BITS: u64 = 8192u64
+
+/// Whether a number got larger than that, which is thrown.
+priv fn page_too_big(mut vm: Vm, r: Option<BigIntVal>) -> bool {
+    if r is .Some(b) {
+        if b.limbs.len() * 32u64 <= PAGE_BIG_BITS { return false }
+        vm_throw_range(mut vm, "Maximum BigInt size exceeded")
+        return true
+    }
+    false
+}
+
+/// The steps for what was done since the last check that no instruction tells of: objects and properties made, texts
+/// written, what a collection walked through.
+@inline
+priv fn page_work(mut vm: Vm) -> u64 {
+    let text: u64 = vm.strs.made
+    let much: u64 = vm.heap.work + (text - vm.page.text_paid) / 8u64
+    vm.heap.work = 0u64
+    vm.page.text_paid = text
+    much
+}
+
+/// Counts what comparing two long texts takes.
+priv fn page_compared(mut vm: Vm, a: Slot, b: Slot) needs { std.sys.Clock } {
+    if !val_is_str(a) || !val_is_str(b) { return }
+    let n: u64 = str_len_utf16(vm.strs, val_as_id(a))
+    let m: u64 = str_len_utf16(vm.strs, val_as_id(b))
+    let least: u64 = if n < m { n } else { m }
+    if least > 65_536u64 { let _: bool = vm_check_limits(mut vm, least / 16u64) } else { vm.heap.work += least / 16u64 }
 }
 
 /// Runs a built-in of JavaScript and counts what it was given as steps, eight letters or items to one: a loop over
@@ -408,6 +442,8 @@ priv fn page_gave_up(vm: Vm) -> bool {
 priv fn page_builtin(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     let much: u64 = page_weight(vm, this_val)
     for a in args { much += page_weight(vm, a) }
+    // Looking for a long text in another goes through that one unit by unit (`str_find_long`).
+    if args.len() > 0u64 && val_is_str(this_val) && val_is_str(args[0]) && str_len_utf16(vm.strs, val_as_id(args[0])) > 16u64 { much *= 3u64 }
     let out: Slot = vm_route_native(mut vm, native_id, data, this_val, args, is_ctor)
     let made: u64 = page_weight(vm, out)
     // What it made is dearer than what it read: a list of the parts of a text is a text for each.
@@ -415,8 +451,7 @@ priv fn page_builtin(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args
     // JSON makes or reads a value for every few letters.
     if native_id == BI_JSON_ID_PARSE && args.len() > 0u64 { much += page_weight(vm, args[0]) * 32u64 }
     if native_id == BI_JSON_ID_STRINGIFY { much += made * 32u64 }
-    if vm.has_exception && page_gave_up(vm) { much += PAGE_PATTERN }
-    if much > 0u64 { let _: bool = vm_check_limits(mut vm, much / 8u64) }
+    let _: bool = vm_check_limits(mut vm, 8u64 + much / 8u64)
     out
 }
 

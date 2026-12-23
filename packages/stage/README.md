@@ -47,9 +47,11 @@ number the draw gave: when it is lower, nothing in that part has changed. `chang
 
 ## Limits
 
-A draw or a press may take 5 million steps of the engine, and 50 million when code was loaded first; a world may hold 64 MB. Past that the page is
-stopped with `over`, and the world goes on: the last good draw is still there and the next call starts clean. In the library's 1,000 pages a first
-draw takes 0.2 million steps in the middle and 41 million at most. A page cannot change what others use (`Array.prototype`, `app`, the style, a part
+A draw or a press may take 5 million steps of the engine, and the first draw of a page or one with new modules 50 million, once; a world may hold
+64 MB. Past that the page is stopped with `over`, and the world goes on: the last good draw is still there and the next call starts clean.
+`world.allow(steps, first)` sets other limits. A step is priced so that it takes at most about 25 ns of a processor whatever the page does: 5 million
+are 30 to 150 ms in an optimised build, measured with 147 pages that mean no good (vendor/README.md, "What costs steps"). Of the 1,030 pages in
+`library` and `screens` a first draw takes 0.26 million steps in the middle, nine take more than 5 million, and one takes 43. A page cannot change what others use (`Array.prototype`, `app`, the style, a part
 of the kit), has only the names of `docs/PAGES.md`, and keeps its state apart from other pages.
 
 ## Checking a page

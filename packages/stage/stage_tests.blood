@@ -106,6 +106,8 @@ test "state stays when the page is changed, and in another world" {
 /// What becomes of a page that runs `code` while it is drawn. Afterwards the same world draws a good page.
 priv fn hostile(code: str) -> Result<str, stage.Trouble> {
     let w = begun("export default function P() { const got = (() => { $code })(); return <Text>{'got ' + String(got)}</Text> }")?
+    // A fifth of what a page may take when it is drawn again: these are about being stopped at all.
+    w.allow(1_000_000u64, 1_000_000u64)
     let out = seen(mut w)
     w.put("apps/good", stage.compile("apps/good", "export default function G() { const l = [3, 1, 2].sort((a, b) => a - b).map(x => x * 2); return <Text>{'good ' + l.join() + ' ' + useScreen().width + ' ' + app.page.id}</Text> }")?)
     w.open("apps/good", "{}", false)?
@@ -118,57 +120,151 @@ priv fn stopped(codes: Vec<str>) -> Result<str, stage.Trouble> {
     let bad = ""
     for code in codes {
         let out = hostile(code)?
-        if !out.contains("The page takes too long") && !out.contains("match limit exceeded") || out.contains("AND THEN") { bad.push("$code: $out\n") }
+        if !out.contains("The page takes too long") || out.contains("AND THEN") { bad.push("$code: $out\n") }
     }
     .Ok(bad)
 }
 
 test "loops that never end are stopped" {
-    let bad = stopped([
+    assert stopped([
         "while (true) {}",
         "for (;;) { Math.random() }",
         "const f = () => { try { while (true) {} } catch (e) { return f() } finally { f() } }; return f()",
-    ])?
-    assert bad == ""
+        "for (;;) { try { null.x } catch (e) {} }",
+        "function* g() { for (;;) yield 1 } for (const x of g()) {}",
+    ])? == ""
 }
 
 test "patterns that try everything are stopped" {
-    let bad = stopped([
+    assert stopped([
         "return /^(a+)+$/.test('a'.repeat(60) + 'b')",
         "return /(x+x+)+y/.test('x'.repeat(200))",
         "for (;;) { try { /^(a+)+$/.test('a'.repeat(60) + 'b') } catch (e) {} }",
-    ])?
-    assert bad == ""
+    ])? == ""
 }
 
-test "long work inside what the language brings is stopped" {
-    let bad = stopped([
+test "patterns that are slow at every place are stopped" {
+    assert stopped([
+        "const s = 'a'.repeat(20) + 'b'; for (;;) /^(a+)+$/.test(s)",
+        "const s = ('a'.repeat(17) + 'b').repeat(20000); return /(a+)+$/.test(s)",
+        "const s = 'x'.repeat(100000); return /x*y/.test(s)",
+        "let i = 0; for (;;) new RegExp('a{1,1000}' + i++)",
+    ])? == ""
+}
+
+test "patterns over long texts are stopped" {
+    assert stopped([
+        "const s = 'a b '.repeat(50000); for (;;) s.replace(/a/g, 'b')",
+        "const s = 'a b '.repeat(50000); for (;;) s.split(/ /)",
+        "const s = 'a b '.repeat(50000); for (;;) [...s.matchAll(/a/g)]",
+    ])? == ""
+}
+
+test "long work on lists is stopped" {
+    assert stopped([
         "return Array.from({ length: 100000 }, (_, i) => i).sort((a, b) => { for (let i = 0; i < 1000; i++) {} return b - a }).length",
-        "let s = 'ab'.repeat(100000); let n = 0; for (let i = 0; i < 100000; i++) n += s.split('a').length; return n",
-        "let n = 0; const s = 'x'.repeat(1000000); for (let i = 0; i < 100000; i++) n += s.indexOf('y'); return n",
-    ])?
-    assert bad == ""
+        "const l = Array.from({ length: 5000 }, (_, i) => i); for (;;) Math.max(...l)",
+        "for (;;) new Array(100000).fill(1)",
+        "const m = new Map(); for (let i = 0; i < 5000; i++) m.set(i, i); for (;;) new Map(m)",
+    ])? == ""
 }
 
-test "what grows without end is stopped" {
-    for code in [
+test "long work on texts is stopped" {
+    assert stopped([
+        "const s = 'ab'.repeat(100000); for (;;) s.split('a')",
+        "const s = 'x'.repeat(400); for (;;) s.split('')",
+        "const s = 'x'.repeat(1000000); for (;;) s.indexOf('y')",
+        "const s = 'x'.repeat(1000000); for (;;) s + 'y'",
+        "const a = 'x'.repeat(1000000), b = a.slice(1) + 'y'; for (;;) a < b",
+        "const a = 'x'.repeat(1000000), b = a.slice(1) + 'x'; for (;;) a === b",
+    ])? == ""
+}
+
+test "long texts looked for in long texts are stopped" {
+    assert stopped([
+        "const s = 'x'.repeat(1000000); const p = 'x'.repeat(5000) + 'y'; for (;;) s.lastIndexOf(p)",
+        "const s = 'é' + 'x'.repeat(1000000); const p = 'x'.repeat(5000) + 'y'; for (;;) s.indexOf(p)",
+    ])? == ""
+    // The same way of looking finds what is there.
+    let out = hostile("const p = 'é' + 'ab'.repeat(20), s = 'ab' + p + 'c' + p + 'ab'; return [s.indexOf(p), s.lastIndexOf(p), s.indexOf(p, 3), s.lastIndexOf(p, 43), s.indexOf(p + 'x')].join()")?
+    if !out.contains("got 2,44,44,2,-1") { assert out == "" }
+}
+
+test "long work on objects is stopped" {
+    assert stopped([
+        "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = i; for (;;) ({ ...o })",
+        "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = i; for (;;) for (const k in o) break",
+        "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = i; for (;;) { delete o.k5; o.k5 = 1 }",
+        "const o = {}; for (let i = 5000; i > 0; i--) o[i] = i; for (;;) Object.keys(o)",
+        "const o = Object.fromEntries(Array.from({ length: 30 }, (_, i) => ['k' + i, i])); for (;;) JSON.parse(JSON.stringify(o))",
+        "let l = [1]; for (let i = 0; i < 40; i++) l = [l, l]; return JSON.stringify(l).length",
+    ])? == ""
+}
+
+test "long work on numbers is stopped" {
+    assert stopped([
+        "for (;;) (1234567.891).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })",
+        "for (;;) (1e300).toFixed(50)",
+        "const n = 3n ** 5000n; for (;;) n / 7n",
+        "const n = 3n ** 5000n; for (;;) String(n)",
+    ])? == ""
+    for code in ["return 3n ** 100000n", "let n = 3n; for (;;) n *= n"] {
+        let out = hostile(code)?
+        if !out.contains("Maximum BigInt size exceeded") || out.contains("AND THEN") { assert "$code: $out" == "" }
+    }
+    assert hostile("return 2n ** 200n % 1000007n")?.contains("got ")
+}
+
+/// Each of `codes` ends with some trouble.
+priv fn ended(codes: Vec<str>) -> Result<str, stage.Trouble> {
+    let bad = ""
+    for code in codes {
+        let out = hostile(code)?
+        if !out.starts_with("trouble") || out.contains("AND THEN") { bad.push("$code: $out\n") }
+    }
+    .Ok(bad)
+}
+
+test "calls and lists that grow without end are stopped" {
+    assert ended([
         "const f = n => f(n + 1) + 1; return f(0)",
         "const l = []; while (true) l.push([l.length, {}])",
         "const l = [1]; for (const x of l) l.push(x)",
+        "return new Array(4e9).fill(1).length",
+        "const l = []; l[4e9] = 1; l.length = 4e9; return l.join('xxxxxxxx').length",
+        "let l = [1]; for (let i = 0; i < 40; i++) l = [l, l]; return l.flat(Infinity).length",
+    ])? == ""
+}
+
+test "texts that grow without end are stopped" {
+    assert ended([
         "let s = 'x'; while (true) s += s",
         "return 'x'.repeat(1e9).length",
         "return 'x'.padStart(1e9).length",
         "const l = []; for (let i = 0; i < 1e9; i++) l.push('x'.repeat(100000) + i)",
-        "return new Array(4e9).fill(1).length",
-        "const l = []; l[4e9] = 1; l.length = 4e9; return l.join('xxxxxxxx').length",
+    ])? == ""
+}
+
+test "objects and maps that grow without end are stopped" {
+    assert ended([
         "const m = new Map(); for (let i = 0; ; i++) m.set(i, String(i))",
         "const o = {}; for (let i = 0; ; i++) o['k' + i] = i",
         "let o = {}; for (let i = 0; i < 100000; i++) o = { o }; return JSON.stringify(o).length",
-        "let l = [1]; for (let i = 0; i < 40; i++) l = [l, l]; return l.flat(Infinity).length",
-    ] {
-        let out = hostile(code)?
-        if !out.starts_with("trouble") || out.contains("AND THEN") { assert "$code: $out" == "" }
-    }
+    ])? == ""
+}
+
+test "a page that was stopped does not get the large allowance again" {
+    let w = begun("export default function P() { for (;;) {} }")?
+    w.allow(100_000u64, 1_000_000u64)
+    let a = w.page.spent()
+    let _ = w.draw()
+    let b = w.page.spent()
+    let _ = w.draw()
+    let c = w.page.spent()
+    assert b - a >= 1_000_000u64 && c - b < 200_000u64
+    w.put("apps/test", stage.compile("apps/test", "export default function P() { for (;;) {} }")?)
+    let _ = w.draw()
+    assert w.page.spent() - c >= 1_000_000u64
 }
 
 test "nobody changes what all pages share" {
