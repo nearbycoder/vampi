@@ -6,6 +6,7 @@
 // Two numbers for each thing that is done. `task`: the longest the page was busy at one go, in processor time, which does not
 // depend on what else the computer does, and has a limit. `frame`: the longest, and the 95th of 100, between two frames, which does, and is
 // only told. `covered`: the longest task while a design is changed out of sight.
+// `--loose` gives three times as much, for a machine whose speed nobody knows, as that of GitHub: a page that lags is over that too.
 import { chromium } from '../lab/node_modules/playwright-core/index.mjs'
 import { readFileSync } from 'node:fs'
 import { serve } from './serve.mjs'
@@ -50,7 +51,7 @@ const press = (p, id) => p.evaluate(id => document.querySelector(`[data-design-i
 const start = v => v.p.locator('.first .glass:visible').first().click().then(() => v.p.waitForSelector('.first .glass.on', { timeout: 60000 }))
 // What may take how long at one go, in ms. While something moves or is scrolled a task has to fit into one picture of the screen. The one that
 // puts a design on happens under cover, and an app that starts may take a little longer. On a device that is four times slower it is as much more.
-const AT = Math.max(1, slow), LIMIT = { task: 16 * AT, put: slow >= 4 ? 90 : 25 * AT, starts: 50 * Math.max(1, slow / 2) }
+const AT = Math.max(1, slow), ROOM = has('--loose') ? 3 : 1, LIMIT = { task: 16 * AT * ROOM, put: (slow >= 4 ? 90 : 25 * AT) * ROOM, starts: 50 * Math.max(1, slow / 2) * ROOM }
 const most = r => r.name.startsWith('the live app starts') ? LIMIT.starts : LIMIT.task, over = r => r.task > most(r) || r.put > LIMIT.put
 // The processor is not always as quick, and somebody else may use it: what took too long is done once more, and the better of the two counts.
 async function check(v, name, act, ms, before) {
