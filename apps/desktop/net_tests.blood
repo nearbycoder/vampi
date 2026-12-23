@@ -54,7 +54,7 @@ priv fn answer_one(peer: std.os.Fd, fake: std.sync.Mutex<Fake>, done: std.sync.W
             f.streams += 1
             f.streams
         }
-        std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: hello\n\nevent: screen\ndata: {\"title\":\"S$n\"}\n\nevent: boot\ndata: {}\n\nevent: frame\ndata: {\"rows\":2}\n\n")?
+        std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: hello\n\nevent: screen\nid: 7\ndata: {\"title\":\"S$n\"}\n\nevent: boot\ndata: {}\n\nevent: frame\ndata: {\"rows\":2}\n\n")?
         if !drop {
             while !done.wait_timeout(20_000_000) {
                 if (fake.with { mut f => f.drop_after_screen }) { break }
@@ -100,7 +100,7 @@ priv fn order(orders: std.sync.Channel<Order>, json: str) {
 }
 
 priv fn connect(port: u16, token: str = "tk") -> str {
-    "{\"t\":\"connect\",\"env\":\"e1\",\"url\":\"http://127.0.0.1:$port\",\"token\":\"$token\",\"client\":\"abcdefabcdef\",\"width\":800,\"height\":600}"
+    "{\"t\":\"connect\",\"env\":\"e1\",\"url\":\"http://127.0.0.1:$port\",\"token\":\"$token\",\"client\":\"abcdefabcdef\",\"width\":800,\"height\":600,\"query\":\"knows=patch\"}"
 }
 
 priv fn act(port: u16, body: str) -> str {
@@ -148,7 +148,7 @@ test "a connection comes online, shows screens and sends acts in order" {
             assert field(await(inbox, "link"), "state") == "online"
             assert await(inbox, "screen").encode() == r#"{"t":"screen","env":"e1","screen":{"title":"S1"}}"#
             assert await(inbox, "frame").encode() == r#"{"t":"frame","env":"e1","frame":{"rows":2}}"#
-            assert saw(fake, "GET /api/live?width=800&height=600&client=abcdefabcdef ") && saw(fake, "Bearer tk")
+            assert saw(fake, "GET /api/live?width=800&height=600&client=abcdefabcdef&knows=patch ") && saw(fake, "Bearer tk")
             order(orders, act(port, r#"{"do":["one"]}"#))
             order(orders, act(port, r#"{"do":["refuse"]}"#))
             let word = await(inbox, "link")
@@ -171,7 +171,7 @@ test "a token never reaches a server with another id" {
     }
 }
 
-test "a lost connection returns with the window's latest size" {
+test "a lost connection returns with the window's latest size and says what it had" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
         with_fake(Fake {}) { fake, port, orders, inbox =>
             order(orders, connect(port))
@@ -184,7 +184,7 @@ test "a lost connection returns with the window's latest size" {
             fake.with { mut f => f.drop_after_screen = false }
             assert field(await(inbox, "link", "online"), "env") == "e1"
             assert await(inbox, "screen").is_object()
-            assert saw(fake, "GET /api/live?width=390&height=700&")
+            assert saw(fake, "GET /api/live?width=390&height=700&client=abcdefabcdef&last=7&knows=patch ")
         }?
     }
 }

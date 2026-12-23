@@ -21,7 +21,7 @@ pub struct Trouble { pub why: str, pub denied: bool = false }
 struct Lane { env: str, stop: std.sync.WaitFlag, acts: std.sync.Channel<Act> }
 
 /// What the tasks of one environment share.
-struct Standing { state: str = "", why: str = "", width: u64, height: u64 }
+struct Standing { state: str = "", why: str = "", width: u64, height: u64, last: str = "" }
 
 /// Work for a new task. A task may not take over its parent's values, only what comes by channel.
 enum Job { Hold { link: Link, lane: std.sync.Shared<Lane> }, Pair { url: str, code: str, device: str }, Open { url: str } }
@@ -207,9 +207,12 @@ priv fn keep_stream(link: Link, standing: std.sync.Mutex<Standing>, inbox: std.s
 priv fn read_events(link: Link, standing: std.sync.Mutex<Standing>, inbox: std.sync.Channel<str>, cut: std.tasks.CancelToken) -> Ending
     needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
     check_identity(link.url, link.env, cut)?
-    let (width, height) = standing.with { mut s => (s.width, s.height) }
+    let (width, height, last) = standing.with { mut s => (s.width, s.height, s.last.clone()) }
     let at = "${link.url}/api/live?width=$width&height=$height&"
     std.url.push_query(mut at, "client", link.client)
+    // After a drop the server needs to send only what came after the last event.
+    if last.len() > 0 { at.push("&last=$last") }
+    if link.query.len() > 0 { at.push("&${link.query}") }
     let patience = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: 0, idle_ms: SILENT_MS }
     let req = bearer(http.ClientRequest.get(at).with_timeout(patience), link.token)?
     let stream = dial(req, cut)?
@@ -227,7 +230,14 @@ priv fn read_events(link: Link, standing: std.sync.Mutex<Standing>, inbox: std.s
         }
         let .Some(ev) = next else { return .Failed(Trouble { why: "The server closed the connection." }) }
         if event_message(link.env, ev.event, ev.data) is .Some(message) && !cut.is_cancelled() { say(inbox, message) }
+        if is_number(ev.id) { let _ = standing.with { mut s => s.last = ev.id.clone() } }
     }
+}
+
+/// Whether an event's id may go into an address.
+priv fn is_number(id: str) -> bool {
+    for i in 0..id.len() { if id.byte(i) < '0' || id.byte(i) > '9' { return false } }
+    id.len() > 0 && id.len() < 20
 }
 
 /// Sends one environment's acts in the order they were made. An act that fails is not sent again:

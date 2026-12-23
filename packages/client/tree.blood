@@ -122,6 +122,8 @@ pub struct Node {
     keys: str = ""
     /// A layer hangs from it, so where it is drawn matters.
     hung: bool = false
+    /// The [[pulse.Twig]] it was read from.
+    twig: u64 = 0
 }
 
 /// Whether select mode may select it. The views that select mode itself lives in stay usable.
@@ -214,46 +216,30 @@ priv fn insets(v: std.json.Value) -> ui.Insets {
 priv const DEEPEST: u64 = 64
 
 /// A layer met on the way, to be read once the tree it is in is done.
-priv struct Loose { v: std.json.Value, from: u64, above: u64 }
+priv struct Loose { v: pulse.Twig, from: u64, above: u64 }
 
 priv fn step(above: u64, key: str) -> u64 { std.hash.fnv1a_from(above, "/$key") }
 
-priv fn read(v: std.json.Value, p: Palette, depth: u64, above: u64, mut out: Vec<Node>, mut loose: Vec<Loose>) {
+/// Reads `t` and all below it. `was` has the nodes of the last screen and `places` where in it each
+/// twig went: one that is still the same gives the same node, so a patch costs what it changes.
+priv fn read(t: pulse.Twig, was: Vec<Node>, places: Map<u64, u64>, p: Palette, depth: u64, above: u64, mut out: Vec<Node>, mut loose: Vec<Loose>) {
     if depth > DEEPEST { return }
-    let .Some(kind) = kind_of(str_at(v, "type")) else { return }
-    let size = str_at(v, "size")
-    let sort = str_at(v, "kind")
-    if kind is .Badge { sort = str_at(v, "tone") } else if kind is .Icon { sort = str_at(v, "name") } else if kind is .Link { sort = str_at(v, "url") } else if kind is .Code { sort = str_at(v, "lang") }
-    let text = str_at(v, "text")
-    if kind is .Input { text = str_at(v, "placeholder") }
     let me = out.len()
-    let n = Node {
-        kind, key: str_at(v, "key"), text: move text, label: str_at(v, "label"), sort: move sort, icon: str_at(v, "icon")
-        act: actions(at(v, "do")), enter: actions(at(v, "enter")), name: str_at(v, "name"), bind: str_at(v, "bind")
-        w: sizing(v, "w"), h: sizing(v, "h"), min_w: num_at(v, "min_w") ?? 0.0, max_w: num_at(v, "max_w") ?? 0.0
-        min_h: num_at(v, "min_h") ?? 0.0, max_h: num_at(v, "max_h") ?? 0.0
-        gap: num_at(v, "gap"), pad: insets(at(v, "pad")), align: str_at(v, "align"), justify: str_at(v, "justify")
-        bg: p.named(str_at(v, "bg")), color: p.named(str_at(v, "color")), border: p.named(str_at(v, "border"))
-        radius: num_at(v, "radius"), size: size.clone(), face: face_of(str_at(v, "weight"), size, truthy(at(v, "mono")))
-        opacity: num_at(v, "opacity") ?? 1.0, on: truthy(at(v, "checked")), num: num_at(v, "value")
-        wrap: if v.get_view("wrap") is .Some(x) && !x.is_null() { .Some(truthy(x)) } else { .None }
-        across: kind is .Scroll && str_at(v, "dir") == "x", stick: kind is .Scroll | .Code && str_at(v, "stick") == "end"
-        md: kind is .Text && truthy(at(v, "md")), lines: std.num.clamp<f32>(num_at(v, "lines") ?? 0.0, 0.0, 500.0).to_u64()
-        secret: kind is .Input && truthy(at(v, "secret")), focus: kind is .Input && v.get_view("focus") is .Some(x) && truthy(x)
-        at: str_at(v, "at"), rec: str_at(v, "rec"), tip: str_at(v, "tip"), keys: str_at(v, "keys")
+    if places.lookup(t.id) is .Some(i) {
+        out.push(was[i].clone())
+        out[me].anchor = ""
+        out[me].hung = false
+    } else {
+        let .Some(n) = node_of(t.fields, p) else { return }
+        out.push(move n)
+        out[me].twig = t.id
     }
-    if n.key.len() == 0 { n.key = "n$me" }
-    let tag = step(above, n.key)
-    n.tag = tag
-    if kind is .Input && !n.secret && v.get_view("value") is .Some(have) { n.value = .Some(show(have)) }
-    if kind is .Chart {
-        if v.get_view("values") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.values.push((x.as_f64() ?? 0.0).to_f32()) } } }
-        if v.get_view("labels") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.labels.push(show(x)) } } }
-    }
-    out.push(move n)
-    if v.get_view("children") is .Some(kids) { for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) { inside(kid, p, depth, me, tag, mut out, mut loose) } } }
-    if v.get_view("child") is .Some(kid) { inside(kid, p, depth, me, tag, mut out, mut loose) }
+    if str_at(t.fields, "key").len() == 0 { out[me].key = "n$me" }
+    let tag = step(above, out[me].key)
+    out[me].tag = tag
+    for kid in t.kids { inside(kid, was, places, p, depth, me, tag, mut out, mut loose) }
     out[me].end = out.len()
+    let kind = out[me].kind
     // One with a limit is only as tall as what is in it, up to that.
     let tall = kind is .Scroll && !out[me].across && out[me].max_h == 0.0
     let wide = kind is .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Code | .Space | .Divider
@@ -269,57 +255,89 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, above: u64, mut out: Vec
     out[me].wide = wide
 }
 
+/// One node on its own: all that follows from its own fields.
+priv fn node_of(v: std.json.Value, p: Palette) -> Option<Node> {
+    let .Some(kind) = kind_of(str_at(v, "type")) else { return .None }
+    let size = str_at(v, "size")
+    let sort = str_at(v, "kind")
+    if kind is .Badge { sort = str_at(v, "tone") } else if kind is .Icon { sort = str_at(v, "name") } else if kind is .Link { sort = str_at(v, "url") } else if kind is .Code { sort = str_at(v, "lang") }
+    let text = str_at(v, "text")
+    if kind is .Input { text = str_at(v, "placeholder") }
+    let n = Node {
+        kind, key: str_at(v, "key"), text: move text, label: str_at(v, "label"), sort: move sort, icon: str_at(v, "icon")
+        act: actions(at(v, "do")), enter: actions(at(v, "enter")), name: str_at(v, "name"), bind: str_at(v, "bind")
+        w: sizing(v, "w"), h: sizing(v, "h"), min_w: num_at(v, "min_w") ?? 0.0, max_w: num_at(v, "max_w") ?? 0.0
+        min_h: num_at(v, "min_h") ?? 0.0, max_h: num_at(v, "max_h") ?? 0.0
+        gap: num_at(v, "gap"), pad: insets(at(v, "pad")), align: str_at(v, "align"), justify: str_at(v, "justify")
+        bg: p.named(str_at(v, "bg")), color: p.named(str_at(v, "color")), border: p.named(str_at(v, "border"))
+        radius: num_at(v, "radius"), size: size.clone(), face: face_of(str_at(v, "weight"), size, truthy(at(v, "mono")))
+        opacity: num_at(v, "opacity") ?? 1.0, on: truthy(at(v, "checked")), num: num_at(v, "value")
+        wrap: if v.get_view("wrap") is .Some(x) && !x.is_null() { .Some(truthy(x)) } else { .None }
+        across: kind is .Scroll && str_at(v, "dir") == "x", stick: kind is .Scroll | .Code && str_at(v, "stick") == "end"
+        md: kind is .Text && truthy(at(v, "md")), lines: std.num.clamp<f32>(num_at(v, "lines") ?? 0.0, 0.0, 500.0).to_u64()
+        secret: kind is .Input && truthy(at(v, "secret")), focus: kind is .Input && v.get_view("focus") is .Some(x) && truthy(x)
+        at: str_at(v, "at"), rec: str_at(v, "rec"), tip: str_at(v, "tip"), keys: str_at(v, "keys")
+    }
+    if kind is .Input && !n.secret && v.get_view("value") is .Some(have) { n.value = .Some(show(have)) }
+    if kind is .Chart {
+        if v.get_view("values") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.values.push((x.as_f64() ?? 0.0).to_f32()) } } }
+        if v.get_view("labels") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.labels.push(show(x)) } } }
+    }
+    .Some(move n)
+}
+
 /// Reads a child of node `me`. A layer waits for its turn after the tree.
-priv fn inside(v: std.json.Value, p: Palette, depth: u64, me: u64, tag: u64, mut out: Vec<Node>, mut loose: Vec<Loose>) {
-    if str_at(v, "type") == "layer" { loose.push(Loose { v: v.clone(), from: me, above: tag }) }
-    else { read(v, p, depth + 1, tag, mut out, mut loose) }
+priv fn inside(t: pulse.Twig, was: Vec<Node>, places: Map<u64, u64>, p: Palette, depth: u64, me: u64, tag: u64, mut out: Vec<Node>, mut loose: Vec<Loose>) {
+    if str_at(t.fields, "type") == "layer" { loose.push(Loose { v: t.clone(), from: me, above: tag }) }
+    else { read(t, was, places, p, depth + 1, tag, mut out, mut loose) }
 }
 
 /// Reads the layers met in one tree, each followed by the layers in it.
-priv fn Screen.float(mut s: Screen, p: Palette, loose: Vec<Loose>) {
+priv fn Screen.float(mut s: Screen, was: Vec<Node>, places: Map<u64, u64>, p: Palette, loose: Vec<Loose>) {
     for l in loose {
         if s.layers.len() >= DEEPEST { return }
         let more: Vec<Loose> = []
         let node = s.nodes.len()
-        read(l.v, p, 0, l.above, mut s.nodes, mut more)
+        read(l.v, was, places, p, 0, l.above, mut s.nodes, mut more)
         s.nodes[l.from].hung = true
-        s.layers.push(Layer { node, from: l.from, place: str_at(l.v, "place"), away: actions(at(l.v, "away")), dim: truthy(at(l.v, "dim")) })
-        s.float(p, more)
+        s.layers.push(Layer { node, from: l.from, place: str_at(l.v.fields, "place"), away: actions(at(l.v.fields, "away")), dim: truthy(at(l.v.fields, "dim")) })
+        s.float(was, places, p, more)
     }
 }
 
 /// Whether the server wrapped the page in `root` only because layers stand beside it. Reading it
 /// without the wrapper keeps every identity below when a layer comes or goes.
-priv fn only_wraps(root: std.json.Value) -> bool {
-    match root { .Object { keys, .. } => if keys.len() != 3 { return false }, _ => { return false } }
-    if str_at(root, "type") != "col" || str_at(root, "key") != "root" { return false }
-    let .Some(kids) = root.get_view("children") else { return false }
+priv fn only_wraps(root: pulse.Twig) -> bool {
+    if root.fields.len() != 2 || str_at(root.fields, "type") != "col" || str_at(root.fields, "key") != "root" { return false }
     let others: u64 = 0
-    for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) && str_at(kid, "type") != "layer" { others += 1 } }
-    others == 1 && kids.len() > 1
+    for kid in root.kids { if str_at(kid.fields, "type") != "layer" { others += 1 } }
+    others == 1 && root.kids.len() > 1
 }
 
-pub fn Screen.parse(v: std.json.Value, p: Palette, pre: str) -> Screen {
+pub fn Screen.parse(v: std.json.Value, p: Palette, pre: str) -> Screen { Screen.grow(pulse.Tree.read(v), [], p, pre) }
+
+/// Reads a tree. `was` are the nodes of the same tree before a patch, read with the same colours.
+pub fn Screen.grow(t: pulse.Tree, was: Vec<Node>, p: Palette, pre: str) -> Screen {
+    let v = t.fields
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..was.len() { places.insert(was[i].twig, i) }
     let s = Screen { ready: true, view: str_at(v, "view"), title: str_at(v, "title"), pre: pre.clone(), picking: truthy(at(v, "picking")) }
     if v.get_view("picked") is .Some(list) {
         for i in 0..list.len() { if list.at_view(i) is .Some(x) { s.picked.push(Picked { id: str_at(x, "id"), at: str_at(x, "at"), rec: str_at(x, "rec") }) } }
     }
-    let .Some(root) = v.get_view("root") else { return s }
+    let .Some(root) = t.root else { return s }
     let loose: Vec<Loose> = []
     let top = std.hash.fnv1a("root")
     if only_wraps(root) {
-        if root.get_view("children") is .Some(kids) {
-            for i in 0..kids.len() {
-                let .Some(kid) = kids.at_view(i) else { continue }
-                if str_at(kid, "type") == "layer" { loose.push(Loose { v: kid.to_owned(), from: 0, above: step(top, "root") }) }
-                else { read(kid, p, 0, top, mut s.nodes, mut loose) }
-            }
+        for kid in root.kids {
+            if str_at(kid.fields, "type") == "layer" { loose.push(Loose { v: kid.clone(), from: 0, above: step(top, "root") }) }
+            else { read(kid, was, places, p, 0, top, mut s.nodes, mut loose) }
         }
-    } else if str_at(root, "type") == "layer" {
+    } else if str_at(root.fields, "type") == "layer" {
         s.nodes.push(Node { kind: .Col, key: "root", end: 1, tag: step(top, "root") })
-        loose.push(Loose { v: root.to_owned(), from: 0, above: step(top, "root") })
-    } else { read(root, p, 0, top, mut s.nodes, mut loose) }
-    if s.nodes.len() > 0 { s.float(p, loose) }
+        loose.push(Loose { v: root.clone(), from: 0, above: step(top, "root") })
+    } else { read(root, was, places, p, 0, top, mut s.nodes, mut loose) }
+    if s.nodes.len() > 0 { s.float(was, places, p, loose) }
     s
 }
 

@@ -1,0 +1,319 @@
+/// Pulse turns two resolved screens into the few changes between them, and applies those changes to
+/// the screen a client already has. The server makes them and the client core applies them, so the
+/// two halves stand here side by side. docs/ARCHITECTURE.md has the format, under "Patches".
+///
+/// It knows only this much about a screen: `root` is a node, a node is an object whose `key` tells it
+/// from its siblings, and `children` is a list of nodes. Every other field is compared as a whole,
+/// except that a longer text which changed in one place sends only that place.
+namespace pulse
+
+/// A text shorter than this is always sent whole.
+priv const SHORT: u64 = 48
+
+// Making
+
+/// The operations that turn screen `old` into screen `new`, as a JSON list.
+pub fn diff(old: std.json.Value, new: std.json.Value) -> std.json.Value {
+    let ops: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let both = is_node(old.get_view("root")) && is_node(new.get_view("root"))
+    let top = std.json.object()
+    if fields(old, new, if both { "root" } else { "" }, mut top) { ops.push((move top).finish()) }
+    if both && old.get_view("root") is .Some(a) && new.get_view("root") is .Some(b) {
+        let path: Vec<u64> = []
+        nodes(a, b, mut path, mut ops)
+    }
+    .List { items: move ops }
+}
+
+priv fn is_node(v: Option<view std.json.Value>) -> bool { v is .Some(x) && x.is_object() }
+
+/// The changes at `path` and below. A parent's come before its children's, so a path always names a
+/// place in the new tree.
+priv fn nodes(old: std.json.Value, new: std.json.Value, mut path: Vec<u64>, mut ops: buf<std.json.Value>) {
+    let o = std.json.object()
+    let steps: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for p in path { steps.push(std.json.Value.from_u64(p)) }
+    o.push("p", .List { items: move steps })
+    let changed = fields(old, new, "children", mut o)
+    let pairs = match_up(old, new)
+    if moved(pairs, count(old)) { o.push("kids", runs(new, pairs)); changed = true }
+    if changed { ops.push((move o).finish()) }
+    for i in 0..pairs.len() {
+        if pairs[i] is .Some(from) && child(old, from) is .Some(a) && child(new, i) is .Some(b) {
+            path.push(i)
+            nodes(a, b, mut path, mut ops)
+            path.truncate(path.len() - 1)
+        }
+    }
+}
+
+priv fn count(v: std.json.Value) -> u64 { match v.get_view("children") { .Some(kids) => if kids.is_array() { kids.len() } else { 0 }, .None => 0 } }
+
+priv fn child(v: std.json.Value, i: u64) -> Option<view std.json.Value> {
+    match v.get_view("children") { .Some(kids) => kids.at_view(i), .None => .None }
+}
+
+/// Adds `cut`, `set` and `edit` to `o` for every field but `skip`. `true` when there are any.
+priv fn fields(old: std.json.Value, new: std.json.Value, skip: str, mut o: std.json.ObjectBuilder) -> bool {
+    let cut: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let set = std.json.object()
+    let edit = std.json.object()
+    let (cuts, sets, edits): (u64, u64, u64) = (0, 0, 0)
+    if old is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys.get(i) == skip || new.get_view(keys.get(i)) is .Some(_) { continue }
+            cut.push(.Str { value: keys.get(i).clone() })
+            cuts += 1
+        }
+    }
+    if new is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            if name == skip { continue }
+            let .Some(now) = new.get_view(name) else { continue }
+            let was = old.get_view(name)
+            if was is .Some(x) && x == now { continue }
+            if was is .Some(x) && splice(x, now) is .Some(change) { edit.push(name, change); edits += 1 } else { set.push(name, now); sets += 1 }
+        }
+    }
+    if cuts > 0 { o.push("cut", .List { items: move cut }) }
+    if sets > 0 { o.push("set", (move set).finish()) }
+    if edits > 0 { o.push("edit", (move edit).finish()) }
+    cuts + sets + edits > 0
+}
+
+/// `[at, gone, words]`: at byte `at`, `gone` bytes make room for `words`. `.None` when the whole text
+/// is about as short. Bytes are counted because both ends hold UTF-8, and no letter is cut in two.
+priv fn splice(old: std.json.Value, new: std.json.Value) -> Option<std.json.Value> {
+    let .Str { value: a } = old else { return .None }
+    let .Str { value: b } = new else { return .None }
+    let most = std.num.min<u64>(a.len(), b.len())
+    if most < SHORT { return .None }
+    let head: u64 = 0
+    while head < most && a.byte(head) == b.byte(head) { head += 1 }
+    while head > 0 && (inside(a, head) || inside(b, head)) { head -= 1 }
+    let tail: u64 = 0
+    while tail < most - head && a.byte(a.len() - 1 - tail) == b.byte(b.len() - 1 - tail) { tail += 1 }
+    while tail > 0 && (inside(a, a.len() - tail) || inside(b, b.len() - tail)) { tail -= 1 }
+    if head + tail + SHORT / 2 < b.len() - head - tail { return .None }
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    out.push(std.json.Value.from_u64(head))
+    out.push(std.json.Value.from_u64(a.len() - head - tail))
+    out.push(.Str { value: b[head..b.len() - tail].clone() })
+    .Some(.List { items: move out })
+}
+
+/// Whether byte `i` is in the middle of a letter.
+priv fn inside(s: str, i: u64) -> bool { i < s.len() && s.byte(i) >= 128 && s.byte(i) < 192 }
+
+/// Which old child each new one continues. Any answer is right, because what differs is sent; a good
+/// one is short.
+priv fn match_up(old: std.json.Value, new: std.json.Value) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    let n = count(new)
+    let m = count(old)
+    // Most children stay where they are.
+    let still = true
+    let i: u64 = 0
+    while still && i < n { if i < m && same_key(child(old, i), child(new, i)) { out.push(.Some(i)); i += 1 } else { still = false } }
+    if still { return out }
+    let places: Map<str, u64> = Map.new()
+    for k in i..m {
+        let from = m - 1 - (k - i)
+        if child(old, from) is .Some(x) && key_of(x) is .Some(key) { places.insert(key, from) }
+    }
+    for k in i..n {
+        let found: Option<u64> = .None
+        if child(new, k) is .Some(x) && key_of(x) is .Some(key) && places.lookup(key) is .Some(from) {
+            found = .Some(from)
+            // Siblings should not share a key. One that does is sent as new.
+            let _ = places.remove(key)
+        }
+        out.push(found)
+    }
+    out
+}
+
+priv fn key_of(v: std.json.Value) -> Option<str> {
+    if !v.is_object() { return .None }
+    match v.get_view("key") { .Some(k) => k.as_str(), .None => .None }
+}
+
+priv fn same_key(a: Option<view std.json.Value>, b: Option<view std.json.Value>) -> bool {
+    let (.Some(x), .Some(y)) = (a, b) else { return false }
+    let (.Some(k), .Some(l)) = (key_of(x), key_of(y)) else { return false }
+    k == l
+}
+
+priv fn moved(pairs: Vec<Option<u64>>, before: u64) -> bool {
+    if pairs.len() != before { return true }
+    for i in 0..pairs.len() { if pairs[i] != .Some(i) { return true } }
+    false
+}
+
+/// The new children: `[from, count]` for a run of old ones, and a node for a new one.
+priv fn runs(new: std.json.Value, pairs: Vec<Option<u64>>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let i: u64 = 0
+    while i < pairs.len() {
+        match pairs[i] {
+            .Some(from) => {
+                let many: u64 = 1
+                while i + many < pairs.len() && pairs[i + many] == .Some(from + many) { many += 1 }
+                let run: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                run.push(std.json.Value.from_u64(from))
+                run.push(std.json.Value.from_u64(many))
+                out.push(.List { items: move run })
+                i += many
+            }
+            .None => {
+                if child(new, i) is .Some(x) { out.push(x.to_owned()) }
+                i += 1
+            }
+        }
+    }
+    .List { items: move out }
+}
+
+// Applying
+
+/// Operations that do not fit the tree they were given. The tree is then of no more use.
+pub struct Misfit {}
+
+/// A node as a client keeps it. `id` changes when anything in `fields` does, so what was worked out
+/// from a node can be kept for as long as its `id` is around.
+pub struct Twig { id: u64, fields: std.json.Value, kids: Vec<Twig> }
+
+/// A screen as a client keeps it. `fields` has everything but `root`.
+pub struct Tree { fields: std.json.Value = std.json.Value.Null, root: Option<Twig> = .None, made: u64 = 0 }
+
+pub fn Tree.read(v: std.json.Value) -> Tree {
+    let t = Tree { fields: without(v, "root") }
+    if v.get_view("root") is .Some(root) && root.is_object() { t.root = .Some(twig(root, mut t.made)) } else { t.fields = v.clone() }
+    t
+}
+
+priv fn twig(v: std.json.Value, mut made: u64) -> Twig {
+    made += 1
+    let id = made
+    let kids: Vec<Twig> = []
+    if v.get_view("children") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(kid) { kids.push(twig(kid, mut made)) } } }
+    // Views may write an only child this way. The server never sends one so.
+    if v.get_view("child") is .Some(kid) { kids.push(twig(kid, mut made)); return Twig { id, fields: without(without(v, "children"), "child"), kids: move kids } }
+    Twig { id, fields: without(v, "children"), kids: move kids }
+}
+
+priv fn without(v: std.json.Value, name: str) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() { if keys.get(i) != name { o.push(keys.get(i), values.get(i)) } }
+    (move o).finish()
+}
+
+/// The screen as it was sent.
+pub fn Tree.value(t: Tree) -> std.json.Value { match t.root { .Some(root) => with_field(t.fields, "root", root.value()), .None => t.fields.clone() } }
+
+pub fn Twig.value(t: Twig) -> std.json.Value {
+    if t.kids.len() == 0 { return t.fields.clone() }
+    let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for k in t.kids { list.push(k.value()) }
+    with_field(t.fields, "children", .List { items: move list })
+}
+
+/// `v` with field `name` holding `to`.
+priv fn with_field(v: std.json.Value, name: str, to: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    let known = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) == name { if !known { o.push(name, to) }; known = true } else { o.push(keys.get(i), values.get(i)) } }
+    }
+    if !known { o.push(name, to) }
+    (move o).finish()
+}
+
+/// Changes `t` as `ops`, made by [[diff]], say.
+pub fn Tree.apply(mut t: Tree, ops: std.json.Value) fails { Misfit } {
+    if !ops.is_array() { fail Misfit {} }
+    for i in 0..ops.len() {
+        let .Some(op) = ops.at_view(i) else { continue }
+        if op.get_view("p") is .Some(path) {
+            let made = t.made
+            let .Some(root) = std.mem.replace(mut t.root, .None) else { fail Misfit {} }
+            root.go(op, path, 0, mut made)?
+            t.root = .Some(move root)
+            t.made = made
+            continue
+        }
+        change(op, mut t.fields)?
+        // A root that is no node, or was none, comes as a field.
+        if t.fields.get_view("root") is .Some(root) {
+            t.root = if root.is_object() { .Some(twig(root, mut t.made)) } else { .None }
+            if t.root is .Some(_) { t.fields = without(t.fields, "root") }
+        } else if op.get_view("cut") is .Some(cut) && has(cut, "root") { t.root = .None }
+    }
+}
+
+priv fn has(list: std.json.Value, name: str) -> bool {
+    for i in 0..list.len() { if list.at_view(i) is .Some(x) && (x.as_str() ?? "") == name { return true } }
+    false
+}
+
+priv fn whole(v: Option<view std.json.Value>) -> u64 fails { Misfit } {
+    let .Some(x) = v else { fail Misfit {} }
+    let .Some(n) = x.as_u64() else { fail Misfit {} }
+    n
+}
+
+/// Follows `path` from step `at` to the node `op` is for, and changes it.
+priv fn Twig.go(mut t: Twig, op: std.json.Value, path: std.json.Value, at: u64, mut made: u64) fails { Misfit } {
+    if at < path.len() {
+        let i = whole(path.at_view(at))?
+        if i >= t.kids.len() { fail Misfit {} }
+        t.kids[i].go(op, path, at + 1, mut made)?
+        return
+    }
+    if change(op, mut t.fields)? { made += 1; t.id = made }
+    let .Some(kids) = op.get_view("kids") else { return }
+    let old = std.mem.take(mut t.kids)
+    for i in 0..kids.len() {
+        let .Some(k) = kids.at_view(i) else { continue }
+        if !k.is_array() { t.kids.push(twig(k, mut made)); continue }
+        let from = whole(k.at_view(0))?
+        let to = from + whole(k.at_view(1))?
+        if to > old.len() || from > to { fail Misfit {} }
+        for j in from..to {
+            // An id is never 0, so one that is marks a child taken before.
+            if old[j].id == 0 { fail Misfit {} }
+            t.kids.push(std.mem.replace(mut old[j], Twig { id: 0, fields: .Null, kids: [] }))
+        }
+    }
+}
+
+/// Does `cut`, `set` and `edit`. `true` when there was any.
+priv fn change(op: std.json.Value, mut v: std.json.Value) -> bool fails { Misfit } {
+    let any = false
+    if op.get_view("cut") is .Some(cut) {
+        any = true
+        for i in 0..cut.len() { if cut.at_view(i) is .Some(name) { v = without(v, name.as_str() ?? "") } }
+    }
+    if op.get_view("set") is .Some(set) && set is .Object { keys, values } {
+        any = true
+        for i in 0..keys.len() { v = with_field(v, keys.get(i), values.get(i)) }
+    }
+    if op.get_view("edit") is .Some(edit) && edit is .Object { keys, values } {
+        any = true
+        for i in 0..keys.len() { v = with_field(v, keys.get(i), spliced(v.get_view(keys.get(i)), values.get(i))?) }
+    }
+    any
+}
+
+priv fn spliced(old: Option<view std.json.Value>, e: std.json.Value) -> std.json.Value fails { Misfit } {
+    let .Some(was) = old else { fail Misfit {} }
+    let .Some(text) = was.as_str() else { fail Misfit {} }
+    let from = whole(e.at_view(0))?
+    let to = from + whole(e.at_view(1))?
+    if to < from || to > text.len() || inside(text, from) || inside(text, to) { fail Misfit {} }
+    let .Some(x) = e.at_view(2) else { fail Misfit {} }
+    let .Some(words) = x.as_str() else { fail Misfit {} }
+    .Str { value: "${text[0..from]}$words${text[to..text.len()]}" }
+}

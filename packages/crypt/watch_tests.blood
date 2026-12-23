@@ -1,0 +1,75 @@
+namespace crypt
+
+priv fn text_of(all: Vec<Span>) -> str { std.text.join([ "${s.kind}:${s.from}:${s.to.trim()}" for s in all ], ", ") }
+
+test "a kept list lasts until something it was made from changes" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        put("cards", "a", obj("{}"), "me")?
+        provide { crypt.Watched } {
+            // Nobody asked for notes, so nobody would know when to throw it away.
+            assert Watch.recall("board") is .None
+            Watch.keep("board", all("cards")?)
+            Watch.look()
+            let _ = meta("theme")?
+            assert Watch.recall("board") is .None
+            let _ = get("chats", "c1")?
+            Watch.keep("board", all("cards")?)
+            let _ = Watch.seen()
+
+            put("people", "p", obj("{}"), "me")?
+            Watch.look()
+            assert (Watch.recall("board") ?? []).len() == 1
+            assert text_of(Watch.seen()) == "chats:c1:c1, cards::"
+            put("chats", "c1", obj("{}"), "me")?
+            Watch.look()
+            assert Watch.recall("board") is .None
+            Watch.keep("board", all("cards")?)
+            put("cards", "b", obj("{}"), "me")?
+            assert Watch.recall("board") is .None
+            assert all("cards")?.len() == 2
+        }
+    }
+}
+
+test "every statement of the crypt is known by what it touches" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        provide { crypt.Watched } {
+            Watch.look()
+            let _ = all("cards")?
+            let _ = get("chats", "c1")?
+            let _ = under("messages", "c1", 5)?
+            let _ = meta("theme")?
+            let _ = holding("todos", "milk", "done", 5)?
+            assert text_of(Watch.seen()) == "cards::, chats:c1:c1, messages:c1.:c1/, meta/:theme:theme, todos::"
+            Watch.look()
+            let _ = history(5)?
+            let _ = metas("agent:")?
+            assert text_of(Watch.seen()) == "journal/::, meta/::"
+            assert Watch.stirred().len() == 0
+
+            put("cards", "a", obj(r#"{"n":1}"#), "me")?
+            assert text_of(Watch.stirred()) == "cards:a:a, meta/:seq:seq, journal/::"
+            put("messages", "c1.0000000001", obj("{}"), "me")?
+            delete("messages", "c1.0000000001", "me")?
+            assert text_of(Watch.stirred()) == "messages:c1.0000000001:c1.0000000001, meta/:seq:seq, found/::"
+            put("cards", "a", obj(r#"{"n":2}"#), "me")?
+            assert text_of(Watch.stirred()) == "cards:a:a, found/::, journal/::"
+            let _ = undo()?
+            assert text_of(Watch.stirred()) == "cards:a:a, found/::, journal/::"
+            drop_meta("theme")?
+            assert text_of(Watch.stirred()) == "meta/:theme:theme"
+            assert Watch.seen().len() == 0
+        }
+    }
+}
+
+test "a screen looks again only when something it read was written" {
+    let messages = Span { kind: "messages", from: "c1.", to: "c1/" }
+    assert messages.meets(one_name("messages", "c1.0000000007")) && one_name("messages", "c1.0000000007").meets(messages)
+    assert !messages.meets(one_name("messages", "c2.0000000007")) && !messages.meets(one_name("messages", "c10.0000000007"))
+    assert !messages.meets(one_name("cards", "c1.0000000007")) && one_name("cards", "a").meets(Span { kind: "cards" })
+    assert Span {}.meets(messages) && messages.meets(Span {})
+    assert one_name("cards", "a").meets(one_name("cards", "a")) && !one_name("cards", "a").meets(one_name("cards", "ab"))
+}

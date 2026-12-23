@@ -68,6 +68,7 @@ device can hold several servers and switch between them from the name at the top
 |---|---|
 | `packages/crypt` | The database: records, history and undo |
 | `packages/glamour` | The language screens are written in. `guide.blood` is its reference |
+| `packages/pulse` | What changed between two screens, so only that is sent |
 | `packages/harness` | Runs the agents |
 | `packages/client` | What every app shares: state and drawing |
 | `packages/coven` | Pairing, chats, actions and the tools agents use |
