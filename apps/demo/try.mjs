@@ -2,10 +2,11 @@
 // A page joins, watches records, presses, an agent looks something up and runs a program, and an undo takes the press back.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import { openCore } from '../../site/demo/core.js'
 const dir = process.argv[2] ?? 'dist/site/demo', client = 'tryaaaaaaaaaa', rows = new Map()
 let app = {}, sources = 0
-const core = await openCore(readFileSync(dir + '/core.wasm'), readFileSync(dir + '/vampi.pack'))
+const core = await openCore(...['core.wasm', 'vampi.pack'].map(f => gunzipSync(readFileSync(`${dir}/${f}.gz`))))
 const { token, device } = core({ t: 'open', name: 'Studio' }); assert(token && device)
 function tell(message) {
   const r = core({ device, client, ...message }); assert.equal(r.trouble, undefined)

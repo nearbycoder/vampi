@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// Is the site smooth? It is used as a person would, in real time, and every frame and every task of the page is taken down.
+//   node site/smooth.mjs dist/site [--slow 4] [--only idle,scroll,change,live,apps,designs] [--wide|--phone] [--all] [--why] [--gpu]
+// Parts can run at the same time, each in a process of its own. Without --gpu all is drawn by the processor, which is the harder test and
+// does not depend on who else has the graphics card.
+// Two numbers for each thing that is done. `task`: the longest the page was busy at one go, in processor time, which does not
+// depend on what else the computer does. `frame`: the longest, and the 95th of 100, between two frames, which does.
+import { chromium } from '../lab/node_modules/playwright-core/index.mjs'
+import { readFileSync } from 'node:fs'
+import { serve } from './serve.mjs'
+
+const arg = k => { const i = process.argv.indexOf(k); return i < 0 ? undefined : process.argv[i + 1] }, has = k => process.argv.includes(k)
+const slow = +(arg('--slow') ?? 1), only = arg('--only')?.split(','), why = has('--why'), dir = process.argv[2] ?? 'dist/site', s = await serve(dir)
+const b = await chromium.launch({ channel: 'chrome', args: !has('--gpu') ? [] : ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-gpu-rasterization'] })
+const wants = n => !only || only.includes(n), rows = []
+async function open(path, { w = 1440, h = 900 } = {}) {
+  const phone = w < 700, c = await b.newContext({ viewport: { width: w, height: h }, isMobile: phone, hasTouch: phone, deviceScaleFactor: phone || has('--gpu') ? 2 : 1 }), p = await c.newPage(), dev = await c.newCDPSession(p)
+  await p.goto(s.url + path, { waitUntil: 'load' }); await p.waitForTimeout(900)
+  if (slow > 1) await dev.send('Emulation.setCPUThrottlingRate', { rate: slow })
+  return { p, c, dev, size: phone ? 'phone' : 'wide' }
+}
+// One thing that is done, with everything the page did meanwhile.
+async function during({ p, dev, size }, name, act, ms) {
+  const events = [], take = e => events.push(...e.value); dev.on('Tracing.dataCollected', take)
+  await dev.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['devtools.timeline', 'toplevel', 'disabled-by-default-devtools.timeline', 'v8.execute', '__metadata', 'blink.user_timing'] } })
+  await p.evaluate(() => { self.gaps = []; self.watch = true; let last = 0; const f = t => { if (last) gaps.push(t - last); last = t; if (watch) requestAnimationFrame(f) }; requestAnimationFrame(f); performance.mark('smooth:from') })
+  await act(); if (ms) await p.waitForTimeout(ms)
+  const gaps = await p.evaluate(() => { self.watch = false; performance.mark('smooth:to'); return gaps })
+  const end = new Promise(f => dev.once('Tracing.tracingComplete', f)); await dev.send('Tracing.end'); await end; dev.off('Tracing.dataCollected', take)
+  const mark = events.find(e => e.name === 'smooth:from'), to = events.find(e => e.name === 'smooth:to')
+  const main = events.filter(e => e.pid === mark.pid && e.tid === mark.tid && e.ts >= mark.ts && e.ts <= to.ts && e.dur), tasks = main.filter(e => e.name === (main.some(x => x.name === 'RunTask') ? 'RunTask' : 'ThreadControllerImpl::RunTask')).map(e => ({ cpu: (e.tdur ?? e.dur) / 1000, e })).sort((a, b) => b.cpu - a.cpu)
+  const wall = (to.ts - mark.ts) / 1000, busy = tasks.reduce((n, t) => n + t.cpu, 0) / wall * 100, sorted = gaps.sort((a, b) => a - b), at = q => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))] ?? 0
+  const r = { name: `${name}, ${size}`, task: +(tasks[0]?.cpu ?? 0).toFixed(1), over: tasks.filter(t => t.cpu > 16).length, p50: +at(.5).toFixed(1), p95: +at(.95).toFixed(1), frame: +at(1).toFixed(1), busy: +busy.toFixed(0) }
+  rows.push(r); console.log(`${r.name.padEnd(44)} longest task ${String(r.task).padStart(6)}  over 16 ms ${String(r.over).padStart(3)}   frames p50 ${r.p50} p95 ${r.p95} worst ${r.frame}   busy ${r.busy}%`)
+  if (why) for (const { cpu, e } of tasks.slice(0, 4).filter(t => t.cpu > 12)) {
+    const inside = main.filter(x => x !== e && x.ts >= e.ts && x.ts + x.dur <= e.ts + e.dur && !/RunTask$/.test(x.name)).sort((a, b) => b.dur - a.dur), seen = new Map()
+    for (const x of inside) { const d = x.args?.data, k = `${x.name}${d?.functionName ? ` ${d.functionName}` : ''}${d?.url ? ` ${d.url.split('/').pop().split('?')[0]}:${d.lineNumber ?? ''}` : ''}`; seen.set(k, (seen.get(k) ?? 0) + (x.tdur ?? x.dur) / 1000) }
+    console.log(`      ${cpu.toFixed(1)} ms: ${[...seen].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, n]) => `${k} ${n.toFixed(1)}`).join(' · ')}`)
+  }
+  return r
+}
+const SIZES = has('--phone') ? [{ w: 390, h: 844 }] : has('--wide') ? [{}] : [{}, { w: 390, h: 844 }]
+const roll = async (p, n = 1) => { for (let i = 0; i < 40 * n; i++) { await p.mouse.wheel(0, i < 28 * n ? 160 : -320); await p.waitForTimeout(16) } }
+const CHOSEN = has('--all') ? JSON.parse(readFileSync(`${dir}/designs/list.json`, 'utf8')).map(d => d.id ?? d[0]) : ['broadsheet', 'nightgarden', 'comic', 'blueprint', 'bauhaus', 'terminal', 'vampi']
+const press = (p, id) => p.evaluate(id => document.querySelector(`[data-design-is=${id}]`).click(), id)
+for (const size of SIZES) {
+  if (wants('idle') || wants('change') || wants('scroll')) {
+    const v = await open('', size)
+    if (wants('idle')) await during(v, 'front page, nothing done', () => {}, 1500)
+    if (wants('scroll')) await during(v, 'front page, scrolling', () => roll(v.p), 200)
+    if (wants('change')) for (const id of CHOSEN) await during(v, `change to ${id}`, () => press(v.p, id), 1300)
+    await v.c.close()
+  }
+  if (wants('live')) {
+    const v = await open('', size); await during(v, 'the live app starts', async () => { await v.p.locator('.first .glass:visible').first().click(); await v.p.waitForSelector('.first .glass.on', { timeout: 60000 }) }, 800)
+    await during(v, 'live app, nothing done', () => {}, 1500); await during(v, 'live app, scrolling the page', () => roll(v.p), 200)
+    for (const id of CHOSEN) await during(v, `live, change to ${id}`, () => press(v.p, id), 1500)
+    await v.c.close()
+  }
+  if (wants('apps')) {
+    const v = await open('apps/', size); await during(v, 'catalog, nothing done', () => {}, 1000); await during(v, 'catalog, scrolling', () => roll(v.p, 2), 200)
+    await during(v, 'catalog, typing in search', async () => { await v.p.locator('input[type=search]').first().focus(); await v.p.keyboard.type('garden', { delay: 70 }); for (let i = 0; i < 6; i++) { await v.p.keyboard.press('Backspace'); await v.p.waitForTimeout(70) } }, 300); await v.c.close()
+  }
+  if (wants('designs')) { const v = await open('designs/', size); await during(v, 'designs, scrolling', () => roll(v.p, 2), 200); await v.c.close() }
+}
+await b.close(); s.close()
+const over = rows.filter(r => r.task > 50 * Math.max(1, slow / 2)); if (over.length) { console.error(`Busy too long at one go: ${over.map(r => `${r.name} ${r.task} ms`).join('; ')}`); process.exit(1) }
+process.exit(0)
