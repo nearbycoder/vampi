@@ -57,11 +57,13 @@ of the kit), has only the names of `docs/PAGES.md`, and keeps its state apart fr
 ```blood
 let r = stage.check(engine, "pages/water", source, modules, now)   // modules: Map<str, stage.Module>, the kit and what it imports
 for p in r.problems { p.line; p.why; p.near }                      // `There is no <Buton>`, `<Button>`
+                                                                   // also `style`, the one in force, and `clock`, see below
 r.words()                                                          // all of it for an agent: problems, or what it draws in words
 ```
 
 It reads the page for names that do not exist, then runs it with its samples on a wide and a narrow screen and presses and types into everything
-once. `packages/coven/engine.blood` offers it to the server as the layer `coven.Staged`. `world.outline(100)` gives the words of any draw.
+once. Steps stop what loops, but a slow regular expression takes few of them, so a host with a second thread can give `clock`, a box with the time that really passes: then a draw or press may take 3
+seconds and a screen 4. Clients and the demo have none. `packages/coven/engine.blood` offers it to the server as the layer `coven.Staged`. `world.outline(100)` gives the words of any draw.
 `module.facts()` and `stage.facts(source)` say what a module imports, exports and is called without running it.
 
 ## Files
