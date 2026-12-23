@@ -67,11 +67,12 @@ export async function serve({ library = 0, web = join(ROOT, 'dist/web'), bin = p
       const from = s.said.length
       s.child = spawn(bin, ['--port', String(port), '--data', data, '--web', web, '--pack', pack, ...more], { env: { PATH: join(dir, 'bin'), HOME: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
       s.child.stdout.on('data', d => s.said += d)
-      for (let i = 0; ; i++) { try { await fetch(url + '/api/environment'); break } catch { if (i > 1500 || s.child.exitCode !== null) throw Error('the server did not start: ' + s.said); await sleep(20) } }
+      for (let i = 0; ; i++) { try { await fetch(url + '/api/environment'); break } catch { if (i > 1500 || s.child.exitCode !== null || s.child.signalCode) throw Error('the server did not start: ' + s.said); await sleep(20) } }
       if (more.includes('--pair')) for (let i = 0; i < 250; i++) { const m = s.said.slice(from).match(/pair=([A-Z0-9-]+)/); if (m) { s.code = m[1]; s.typed = s.said.slice(from).match(/enter the code ([A-Z0-9-]+)/)?.[1] ?? ''; break } await sleep(20) }
       return s
     },
-    stop: () => new Promise(done => { if (!s.child || s.child.exitCode !== null) return done(); s.child.once('exit', done); s.child.kill('SIGTERM'); setTimeout(() => s.child.kill('SIGKILL'), 4000).unref() }),
+    // The timer is for this child alone: another one may run by the time it is due.
+    stop: () => new Promise(done => { const c = s.child; if (!c || c.exitCode !== null || c.signalCode) return done(); const late = setTimeout(() => c.kill('SIGKILL'), 4000).unref(); c.once('exit', () => { clearTimeout(late); done() }); c.kill('SIGTERM') }),
     async end() { await s.stop(); rmSync(dir, { recursive: true, force: true }) },
     post: (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...s.token && { Authorization: `Bearer ${s.token}` } }, body: JSON.stringify(body) }),
   }

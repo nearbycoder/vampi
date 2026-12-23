@@ -28,7 +28,7 @@ process.stdin.on('data', async d => { rest += d; for (let k; (k = rest.indexOf('
   say({ type: 'system', subtype: 'init', session_id: 'kill' })
   for (let n = 0; kind; n++) { const id = 'a' + n
     try { const r = await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...server.headers }, body: JSON.stringify({ jsonrpc: '2.0', id: n, method: 'tools/call', params: { name: 'put_records', arguments: { records: [{ kind, id, fields: { n } }] } } }) }), t = await r.text()
-      if (r.ok && !/"isError":true|"error":/.test(t)) fs.appendFileSync(process.env.HOME + '/' + kind + '.told', id + '\\n'); else { fs.writeFileSync(process.env.HOME + '/agent.trouble', t); break } } catch { process.exit(0) } } } })
+      if (/which is the limit\\. Wait/.test(t)) { n--; await new Promise(d => setTimeout(d, 100)) } else if (r.ok && !/"isError":true|"error":/.test(t)) fs.appendFileSync(process.env.HOME + '/' + kind + '.told', id + '\\n'); else { fs.writeFileSync(process.env.HOME + '/agent.trouble', t); break } } catch { process.exit(0) } } } })
 process.stdin.on('end', () => process.exit(0))
 `
 
