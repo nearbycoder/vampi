@@ -159,19 +159,23 @@ export function FromLibrary({ w }) {
   )
 }
 
-export default function Home() {
-  const s = useStyle(), pages = useRecords('pages', { sort: '-opened_ms' }).filter(p => !p.ships && !p.hidden), all = useRecords('chats', { sort: '-at_ms' }), chats = all.filter(c => !c.archived)
+// What Home knows and does, for a style that draws one of its own.
+export function useHome() {
+  const pages = useRecords('pages', { sort: '-opened_ms' }).filter(p => !p.ships && !p.hidden), all = useRecords('chats', { sort: '-at_ms' }), open = all.filter(c => !c.archived)
   const asks = useRecords('asks', { where: { status: 'pending' }, sort: '-at_ms' }), agents = useRecords('agents'), trouble = useRecords('automations', { where: { status: ['failing', 'refused'] } })
   const [words, setWords] = useState('')
-  const phone = screen.narrow, pad = phone ? 16 : 40, w = Math.min(1080, screen.width - 2 * pad), split = w >= 860, side = 320, left = split ? w - side - 48 : w
-  const able = agents.length === 0 || agents.some(a => a.status === 'looking' || (a.status === 'ready' && a.account !== 'out'))
-  const busy = chats.filter(c => c.status === 'running' && !c.waits), rest = chats.filter(c => c.status !== 'running')
   const send = () => {
     const text = words.trim()
     if (!text) return
     const id = all.add({ title: text.slice(0, 80), status: 'idle' })
     app.ask(text, { chat: id }); setWords(''); app.open('chat', { chat: id })
   }
+  return { pages, chats: open.filter(c => c.status !== 'running'), working: open.filter(c => c.status === 'running' && !c.waits), asks, trouble, agents, words, setWords, send, able: agents.length === 0 || agents.some(a => a.status === 'looking' || (a.status === 'ready' && a.account !== 'out')) }
+}
+
+export default function Home() {
+  const s = useStyle(), { pages, chats: rest, working: busy, asks, trouble, agents, able, words, setWords, send } = useHome()
+  const phone = screen.narrow, pad = phone ? 16 : 40, w = Math.min(1080, screen.width - 2 * pad), split = w >= 860, side = 320, left = split ? w - side - 48 : w
   const now_ = (asks.length > 0 || busy.length > 0 || trouble.length > 0) && <NowList asks={asks} busy={busy} trouble={trouble} />
   const recent = rest.length > 0 && <RecentChats chats={rest.slice(0, 6)} />
   return (
