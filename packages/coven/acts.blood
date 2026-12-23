@@ -58,7 +58,14 @@ pub fn remove(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } f
     check_name(kind, id)?
     if is_kept(kind) { fail Refused { why: "`$kind` belongs to Vampi and cannot be deleted directly" } }
     if kind == "views" && is_built_in(id) { fail Refused { why: "${glamour.str_at(crypt.get(kind, id)? ?? one("title", text(id)), "title")} is a part of Vampi. It can be changed, and not deleted." } }
-    if is_tide(kind) { close_own_asks(kind, id)? }
+    if is_tide(kind) {
+        close_own_asks(kind, id)?
+        // One made again under this name is asked about again.
+        let o = std.json.object()
+        o.push("allowed", .Null)
+        o.push("asked", .Null)
+        set_tide(kind, id, o.finish())?
+    }
     crypt.delete(kind, id, author)?
 }
 
@@ -93,8 +100,14 @@ pub fn act(who: Who, actions: std.json.Value, form: std.json.Value, mut fx: Vec<
     for i in 0..n {
         let raw = match actions.at_view(i) { .Some(a) => a.to_owned(), .None => std.json.Value.Null }
         // A live input is as good as a draft: `{form.q}` is `state.q` as it is now, after what this press sent first.
-        let typed = crypt.merge(glamour.at(seat(who)?, "state"), form)
-        act_one(who, raw, glamour.fill_form(typed, raw), mut fx)?
+        let state = glamour.at(seat(who)?, "state")
+        let a = glamour.fill_form(crypt.merge(state, form), raw)
+        // A code that lets a device or a program in is for the screen that asked for it, and a record
+        // or a prompt would show it to agents.
+        for code in [glamour.str_at(state, "invite"), glamour.str_at(glamour.at(state, "hook"), "secret")] {
+            if code.len() > 0 && a.encode().contains(code) { fail Refused { why: "a code from this screen cannot be saved or sent on" } }
+        }
+        act_one(who, raw, a, mut fx)?
     }
 }
 
