@@ -336,6 +336,8 @@ priv struct Vm {
     /// Bounded LRU cache of compiled PCRE matchers (transient; never serialized, cleared on GC).
     re_cache: Vec<ReCacheEntry>
     re_cache_bytes: u64
+    /// The page this VM runs, when it runs one (`page/page.blood`).
+    page: PageState = PageState {}
 }
 
 // ---------------------------------------------------------------------------
@@ -3667,6 +3669,7 @@ priv fn vm_collect_roots(vm: Vm) -> Vec<Slot> {
     roots.push(vm.exception)
     roots.push(vm.program_result)
     roots.push(vm.session_exports)
+    for s in vm.page.roots { roots.push(s) }
     i = 0u64
     n = vm.module_roots.len()
     while i < n {
@@ -4092,6 +4095,9 @@ priv fn vm_fuel_settle(mut vm: Vm, fuel_batch: u32, fuel: u32) -> (u32, u32) {
 
 /// Routes a built-in call to the module that owns its native-id range.
 priv fn vm_dispatch_native(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    if native_id >= PAGE_NATIVES {
+        return page_dispatch(mut vm, native_id, data, this_val, args)
+    }
     if native_id >= 800u32 {
         return std_host_dispatch(mut vm, native_id, data, this_val, args, is_ctor)
     }

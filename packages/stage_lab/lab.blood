@@ -1,0 +1,63 @@
+/// One call for everything: a verb and its words in, words out. See lab/ref/same.mjs.
+namespace stage_lab
+
+priv struct Lab { page: Option<ps.Page>, said: Vec<u8> }
+
+@export("lab_open")
+pub fn lab_open(seed: u64) -> u64 {
+    match stage.page(seed) {
+        .Ok(p) => std.hot.box_new<Lab>(Lab { page: .Some(p), said: [] })
+        .Err(t) => std.hot.box_new<Lab>(Lab { page: .None, said: std.bytes.of_str("${t.path}:${t.line}:${t.column}: ${t.why}") })
+    }
+}
+
+/// Does `verb` with the two texts in `data` (the first `cut` bytes, and the rest). Gives how long the answer is,
+/// or that number below zero when it is trouble.
+@export("lab_do")
+pub fn lab_do(handle: u64, verb: u32, cut: u32, data: [u8]) -> i32 {
+    let .Some(l) = std.hot.try_box_take<Lab>(handle) else { return 0i32 }
+    defer { std.hot.box_put<Lab>(handle, move l) }
+    let a = std.text.from_utf8_lossy(data[0..cut.to_u64()])
+    let b = std.text.from_utf8_lossy(data[cut.to_u64()..data.len()])
+    let .Some(p) = l.page.take() else { return 0i32 - l.said.len().to_i32() }
+    let out: Result<str, ps.PageTrouble> = lab_act(mut p, verb, a, b)
+    l.page = .Some(move p)
+    match out {
+        .Ok(s) => {
+            l.said = std.bytes.of_str(s)
+            l.said.len().to_i32()
+        }
+        .Err(t) => {
+            l.said = std.bytes.of_str("${t.path}:${t.line}: ${t.why}")
+            0i32 - l.said.len().to_i32()
+        }
+    }
+}
+
+priv fn lab_act(mut p: ps.Page, verb: u32, a: str, b: str) -> Result<str, ps.PageTrouble> {
+    if verb == 0u32 {
+        let m = ps.page_compile(a, b)?
+        p.put(a, m)
+        return .Ok("")
+    }
+    if verb == 1u32 {
+        p.start(a)?
+        return .Ok("")
+    }
+    if verb == 2u32 { return p.draw_json() }
+    if verb == 3u32 {
+        p.draw_only()?
+        return .Ok("")
+    }
+    if verb == 4u32 { return .Ok(p.used()) }
+    .Ok("?")
+}
+
+@export("lab_said")
+pub fn lab_said(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(l) = std.hot.try_box_take<Lab>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Lab>(handle, move l) }
+    if out.len() < l.said.len() { return 0u32 }
+    for i in 0..l.said.len() { out[i] = l.said[i] }
+    l.said.len().to_u32()
+}
