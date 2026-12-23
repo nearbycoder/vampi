@@ -54,7 +54,7 @@ export class View {
   soon() { if (!this.raf) this.raf = requestAnimationFrame(this.tick) }
   stop() { cancelAnimationFrame(this.raf); this.raf = 0 }
   // A press or a key is answered at once: to wait for the next frame would only show it later. Not twice in one frame.
-  atOnce() { if (this.raf > 0 && performance.now() - this.began > 7) { this.stop(); this.frame() } }
+  atOnce(often) { if (this.raf > 0 && (!often || performance.now() - this.began > 7)) { this.stop(); this.frame() } }
 
   // One frame. It may also be called at once, by a test.
   frame() {
@@ -150,7 +150,7 @@ export class View {
       if (mine) { e.preventDefault(); this.rolled = true }
       this.did(true)
       if (!mine && this.on.key?.(name, { shift: e.shiftKey, mod, alt: e.altKey, repeat: e.repeat }) === true) e.preventDefault()
-      this.atOnce()
+      this.atOnce(e.repeat)
     })
     on(el, 'focusin', e => { const i = this.of(e.target); if (i) { this.core.edit(i.i); i.box.style.opacity = 1; this.soon() } })
     on(el, 'focusout', e => { const i = this.of(e.target); if (i) { this.core.edit(-1); this.soon() } })
@@ -244,7 +244,7 @@ export class View {
     this.core.type(k.i, false, k.el.value)
     this.hear()
     this.soon()
-    if (!k.mine) this.atOnce()
+    if (!k.mine) this.atOnce(true)
     // One of the client's own dialog has said yes already.
     if (k.mine) { this.fresh = true; this.soon(); return }
     // A page that wants something else, or nothing, says so by not changing.

@@ -33,6 +33,8 @@ static struct {
     unsigned (*close)(Iter *, Iter *);
     unsigned (*threads)(void);
     unsigned (*connected)(void *);
+    void (*shut)(void *);
+    void (*let_go)(void *);
 } d;
 
 static void *bus;
@@ -53,6 +55,7 @@ static bool load(void) {
         { &d.init_append, "dbus_message_iter_init_append" }, { &d.append, "dbus_message_iter_append_basic" },
         { &d.open, "dbus_message_iter_open_container" }, { &d.close, "dbus_message_iter_close_container" },
         { &d.threads, "dbus_threads_init_default" }, { &d.connected, "dbus_connection_get_is_connected" },
+        { &d.shut, "dbus_connection_close" }, { &d.let_go, "dbus_connection_unref" },
     };
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
         void *f = dlsym(lib, all[i].name);
@@ -164,8 +167,22 @@ static char *text_of(const uint8_t *s, uint64_t n) {
     if (t) { memcpy(t, s, n); t[n] = 0; }
     return t;
 }
+// The other connection waits for settings all the time, and nothing else gets through it: a notice has one of its own, and a thread, so
+// that a slow desktop does not hold up the window.
+static void *tell(void *m) {
+    void *b = d.bus_get_private(0, NULL);
+    if (b) {
+        d.set_exit(b, 0);
+        d.send(b, m, NULL);
+        d.flush(b);
+        d.shut(b);
+        d.let_go(b);
+    }
+    d.unref(m);
+    return NULL;
+}
 uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len) {
-    if (!bus || !d.connected(bus)) return 0;
+    if (!bus) return 0;
     void *m = d.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify");
     char *head = text_of(title, title_len), *body = text_of(text, text_len);
     if (m && head && body) {
@@ -190,8 +207,8 @@ uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t
         d.close(&list, &pair);
         d.close(&in, &list);
         d.append(&in, 'i', &stay);
-        d.send(bus, m, NULL);
-        d.flush(bus);
+        pthread_t t;
+        if (pthread_create(&t, NULL, tell, m) == 0) { pthread_detach(t); m = NULL; }
     }
     if (m) d.unref(m);
     free(head);

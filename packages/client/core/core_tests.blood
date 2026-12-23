@@ -659,3 +659,41 @@ test "the button that pairs has its words with the letter that changed them, and
         assert !f.core.sheet.stale
     }
 }
+
+test "a world made anew shows the same, with its state, and asks its questions again" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{\"rows\":[{\"q\":${q(asked_as(f.posted(), "cards"))},\"rows\":[{\"id\":\"c1\",\"title\":\"One\",\"n\":1}],\"count\":1}]}")
+        f.press("more")
+        so(f.words().contains("times 1") && f.words().contains("cards One."), f.words())
+        f.core.renew(true)
+        f.pass(0.0)
+        // Until the rows are here, what was on the screen stays.
+        so(f.words().contains("times 1") && f.words().contains("cards One."), f.words())
+        let name = asked_as(f.posted(), "cards")
+        so(name.len() > 0, "no question")
+        f.news("{\"rows\":[{\"q\":${q(name)},\"rows\":[{\"id\":\"c1\",\"title\":\"Two\",\"n\":1}],\"count\":1}]}")
+        f.pass(100.0)
+        so(f.words().contains("times 1") && f.words().contains("cards Two."), f.words())
+        f.press("more")
+        so(f.words().contains("times 2"), f.words())
+        so(f.address == "/" || f.address == "/home", f.address)
+    }
+}
+
+test "no more pages are kept up to date than a server keeps for a client, and one let go of is asked for again" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        let _ = f.posted()
+        for i in 0..LOADS + 1 { f.core.load("apps/a$i") }
+        so(f.core.loads.len() <= LOADS && !f.core.loads.contains("apps/a0") && f.core.loads.contains("apps/a$LOADS"), "${f.core.loads.len()}")
+        f.pass(20.0)
+        let posts = f.posted()
+        so(posts.contains("\"unload\":[\"apps/a0\""), posts)
+        f.news("{${modules_of([("apps/a0", "export default function A() { return <Text>an app</Text> }")])}}")
+        f.core.lines[f.core.front].site.loose.insert("apps/a0")
+        f.core.visit("/apps/a0", f.now)
+        f.pass(500.0)
+        so(f.words().contains("an app"), f.words())
+    }
+}

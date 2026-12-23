@@ -83,12 +83,41 @@ const PARTS = {
     yes(await a.close() === 0, 'it did not end well')
     a = await d.app(); await a.place(); await a.says('Made by the agent'); await a.press('Library'); await a.says('Afterimage'); did('started again, all of it is there')
   },
+  // Fields with a picker, text to and from the clipboard, a second environment beside the first, and a question that calls from there.
+  async fields({ d, s, did, shot }) {
+    const other = await serve({ web: '/nowhere' })
+    try {
+      const a = await d.app({ args: [`${s.url}/#pair=${s.code}`] }); await a.place()
+      await a.press('Connect'); await a.says('What do you want to make')
+      const homes = () => JSON.parse(fs.readFileSync(`${a.keep}/keep/homes`, 'utf8')).homes; let n = 0
+      const ask = async (words, home, agent = 'claude') => { const chat = 'labchat' + Math.random().toString(36).slice(2, 10), r = await fetch(home.url + '/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${home.token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n: ++n, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent } }, { ask: words, chat }] }] }) }), t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }
+      const page = `export const page = { title: 'Fields' }\nexport default function P() { const [v, setV] = useState({ day: '2026-12-23', at: '16:05', ink: '#c0322f', words: 'Some words' }); const set = k => x => setV(o => ({ ...o, [k]: x })); return <Col pad={32} gap={16} w={420}><Text size={22} weight={600}>Fields</Text><Field label="Launch" type="date" value={v.day} onChange={set('day')} /><Field label="Doors" type="time" value={v.at} onChange={set('at')} /><Field label="Ink" type="color" value={v.ink} onChange={set('ink')} /><Field label="Words" value={v.words} onChange={set('words')} /><Text>{'Now ' + [v.day, v.at, v.ink, v.words].join(', ')}</Text></Col> }`
+      await ask('RUN:call write ' + JSON.stringify({ path: 'pages/fields', source: page }) + 'ENDRUN', { ...homes()[0] })
+      await a.press('Fields'); await a.says('Now 2026-12-23'); await sleep(300); await shot('fields')
+      const at = async name => (await a.until(async () => (await a.fields()).find(f => f.name === name), name)).at, field = async name => { const [x, y, w, h] = await at(name); await a.click(x + w / 2, y + h / 2) }
+      await field('Launch'); await a.says('December 2026'); await sleep(200); await shot('pick-day'); await d.keys('right', 'down', 'enter'); await a.says('Now 2026-12-31'); did('a day chosen with keys')
+      await field('Launch'); await a.says('December 2026'); await a.press('17'); await a.says('Now 2026-12-17'); did('and with the pointer')
+      await field('Doors'); await a.says('Minute'); await sleep(200); await shot('pick-time'); await a.press('09'); await a.press('30'); await a.press('Done'); await a.says('09:30'); did('a time')
+      await field('Ink'); await a.says('Strength'); await a.press('#2f5fb3'); await sleep(200); await shot('pick-colour'); await a.press('Done'); await a.says('#2f5fb3'); did('a colour')
+      await a.write('Words', ''); await d.keys('ctrl+a', 'ctrl+c', 'end'); await d.keys('ctrl+v'); await a.says('Some wordsSome words'); did('copied and pasted')
+      // The second environment.
+      await a.again(`${other.url}/#pair=${other.code}`); await a.press('Connect'); await a.until(async () => homes().length === 2, 'two environments')
+      await a.says('What do you want to make'); await a.until(async () => !(await a.names()).some(n => n.name === 'Fields'), 'the pages of the other one'); did('a second environment')
+      await a.press(/: environments$/); await a.says('Add an environment'); await sleep(300); await shot('environments'); await d.keys('esc')
+      await a.go('/library'); await a.says('Afterimage'); did('a link in the other')
+      const [first, second] = homes(); yes(first.url !== second.url, 'one machine twice')
+      // Another program is in front, and the environment that does not show asks something.
+      const front = await d.app({ name: 'front' }); await sleep(600); did('another program in front')
+      await ask('RUN:anything', first, 'opencode'); did('asked'); await a.until(() => d.notes.length > 0, 'a notice'); yes(d.notes[0].includes('Send the weekly report'), d.notes[0]); did('a question there calls')
+      await front.close(); yes(await a.close() === 0, 'it did not end well')
+    } finally { await other.end() }
+  },
 }
 
 const only = args.filter(a => PARTS[a]), names = only.length ? only : Object.keys(PARTS), from = Date.now()
 const results = await Promise.all(names.map(async name => {
   const s = await serve({ web: '/nowhere' }), d = await display(), log = [], shot = n => shots && d.whole(`${shots}/${n}.png`)
-  try { await PARTS[name]({ d, s, did: w => log.push(w), shot }); if (d.log.some(l => /^vampi: (?!vampi: listening)/.test(l) && !/kwin/.test(l))) log.push('SAID: ' + d.log.filter(l => /^vampi:/.test(l)).join('').slice(0, 500)); return { name, log } }
+  try { await Promise.race([PARTS[name]({ d, s, did: w => { log.push(w); if (process.env.TELL) console.log(name, w) }, shot }), sleep(60000).then(() => { throw Error('it took longer than 60 seconds after: ' + log.at(-1)) })]); if (d.log.some(l => /^vampi: (?!vampi: listening)/.test(l) && !/kwin/.test(l))) log.push('SAID: ' + d.log.filter(l => /^vampi:/.test(l)).join('').slice(0, 500)); return { name, log } }
   catch (e) { await shot(`${name}-failed`); return { name, log, error: e } } finally { await d.end(); await s.end() }
 }))
 for (const { name, log, error } of results) { console.log(`${error ? 'FAIL' : 'ok  '}  ${name}: ${log.join(', ')}`); if (error) console.log('      ' + error.stack.split('\n').slice(0, 60).join('\n      ')) }

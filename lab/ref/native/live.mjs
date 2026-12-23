@@ -56,7 +56,7 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
       child.stdout.on('data', t => log.push(`app: ${t}`))
       const a = {
         child, keep, origin: [0, 0],
-        ask: q => new Promise((done, not) => { const port = +readFileSync(join(lab, 'port'), 'utf8'), s = connect(port, '127.0.0.1'); let t = ''; s.on('connect', () => s.write(q + '\n')).on('data', b => t += b).on('close', () => { try { done(JSON.parse(t)) } catch (e) { not(Error(`${q}: ${e.message}: ${t.slice(0, 300)}`)) } }).on('error', not) }),
+        ask: q => new Promise((done, not) => { const port = +readFileSync(join(lab, 'port'), 'utf8'), s = connect(port, '127.0.0.1'); let t = ''; s.on('connect', () => s.write(q + '\n')).on('data', b => t += b).on('close', () => { try { done(JSON.parse(t)) } catch (e) { not(Error(`${q}: ${e.message}: ${t.slice(0, 300)}`)) } }).on('error', not).setTimeout(5000, () => { s.destroy(); not(Error(`the app does not answer “${q}”`)) }) }),
         told: () => a.ask('told'), names: () => a.ask('names'), fields: () => a.ask('fields'), times: () => a.ask('times'),
         words: async () => (await a.names()).map(n => n.name).join('\n'),
         async until(test, what, ms = 10000) { for (const end = Date.now() + ms; ;) { const got = await test(); if (got) return got; if (Date.now() > end) throw Error(`waited too long for ${what}. On the screen:\n${(await a.words()).slice(0, 1500)}\n${JSON.stringify(await a.told())}\n${log.join('').slice(-1500)}`); await sleep(15) } },
@@ -64,7 +64,7 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
         gone: (words, ms) => a.until(async () => !(await a.words()).includes(words), `“${words}” to go`, ms),
         find: (name, { role = 'button', last } = {}) => a.until(async () => { const l = (await a.names()).filter(n => (role === null || n.role === role) && (name instanceof RegExp ? name.test(n.name) : n.name === name) && n.at[2] > 0 && n.at[3] > 0); return last ? l.at(-1) : l[0] }, `“${name}” to press`),
         /** Where the window stands, from where the pointer is in it. */
-        async place() { await hand(`move ${width / 2} ${height / 2}`); await sleep(60); await hand(`move ${width / 2 + 3} ${height / 2 + 2}`); await sleep(120); const t = await a.told(); a.origin = [width / 2 + 3 - t.pointer[0], height / 2 + 2 - t.pointer[1]]; return a.origin },
+        async place() { let t; await a.until(async () => { await hand(`move ${width / 2} ${height / 2}`); await sleep(60); await hand(`move ${width / 2 + 3} ${height / 2 + 2}`); await sleep(120); t = await a.told(); return t.pointer[0] >= 0 }, 'the window to be under the pointer'); a.origin = [width / 2 + 3 - t.pointer[0], height / 2 + 2 - t.pointer[1]]; return a.origin },
         move: (x, y) => hand(`move ${a.origin[0] + x} ${a.origin[1] + y}`),
         async click(x, y) { await a.move(x, y); await sleep(20); await hand('down'); await sleep(25); await hand('up') },
         /** Presses what has this name, and rolls it into the window first. */
