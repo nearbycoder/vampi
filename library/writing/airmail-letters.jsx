@@ -46,7 +46,7 @@ export default function Airmail() {
             </Row>
             <Entry font="hand" size={screen.narrow ? 24 : 29} lines={Math.max(screen.narrow ? 11 : 14, long)} value={letter.body} onChange={body => set({ body })} off={!!letter.posted} label="Letter" placeholder="Dear" />
             <Row w="fill" gap={8} wrap border="line" borders="t" pad={[14, 0, 0, 0]}>
-              <Text grow minW={150} size={14} color="muted">{letter.body.split(/\s+/).filter(Boolean).length} words, begun {dayOf(letter.begun)}</Text>
+              <Text grow minW={150} size={14} color="muted">{letter.body.split(/\s+/).filter(Boolean).length} word{letter.body.split(/\s+/).filter(Boolean).length === 1 ? '' : 's'}, begun {dayOf(letter.begun)}</Text>
               {!letter.posted && <Button kind="primary" icon="send" off={!letter.to || !letter.body} onPress={() => set({ posted: today() })}>Post it</Button>}
               {letter.posted && !letter.answered && <Button kind="primary" icon="inbox" onPress={() => set({ answered: today() })}>A reply came</Button>}
               {letter.answered && <Button kind="outline" onPress={() => setOpen(letters.add({ to: letter.to, place: letter.place, body: '', begun: today(), posted: '', answered: '' }))}>Write back</Button>}

@@ -34,7 +34,7 @@ export default function FacingPages() {
       <Stack w="fill" maxW={1120} bg="surface" radius={3} shadow={{ y: 20, blur: 44, color: '#00000077' }}>
         {!screen.narrow && <Draw w="fill" h="fill">{({ w, h }) => <><Rect x={w / 2 - 70} y={0} w={70} h={h} fill={{ from: '#8a765000', to: '#8a765044', angle: 90 }} /><Rect x={w / 2} y={0} w={70} h={h} fill={{ from: '#8a765044', to: '#8a765000', angle: 90 }} /><Line x1={w / 2} x2={w / 2} y1={0} y2={h} stroke="#8a765088" strokeW={1} /></>}</Draw>}
         <Col w="fill" pad={screen.narrow ? [16, 18] : [0, 44]} minH={screen.narrow ? 300 : 560}>
-          {shown.map(l => {
+          {shown.length > 120 && <Text color="muted">The first 120 of {shown.length}</Text>}{shown.slice(0, 120).map(l => {
             const open = l.id === on, bad = missing(l)
             return (
               <Pair key={l.id} w="fill" align="start" gap={screen.narrow ? 6 : 0} pad={[0, screen.narrow ? 12 : 9]} border={screen.narrow ? 'line' : undefined} borders="b">

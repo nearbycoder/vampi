@@ -8,7 +8,7 @@ const months = t => Math.max(0, Math.round((new Date(today()) - new Date(t.since
 function Tin({ t, size, on, dim, amount, onPress }) {
   const c = size / 2, r = c * 0.78, stale = months(t) > good(t), n = { dust: 46, seed: 40, round: 34, flake: 34 }[t.cut] ?? 34
   return (
-    <Col w={size} align="center" gap={4} opacity={dim ? 0.28 : 1} onPress={onPress} label={`${t.name}, ${months(t)} months`} motion="smooth">
+    <Col w={size} align="center" gap={4} opacity={dim ? 0.28 : 1} onPress={onPress} label={`${t.name}, ${months(t)} month${months(t) === 1 ? '' : 's'}`} motion="smooth">
       <Draw w={size} h={size}>
         <Circle cx={c} cy={c + size * 0.03} r={c * 0.94} fill="#7d3a1c" opacity={0.28} /><Circle cx={c} cy={c} r={c * 0.94} fill={{ from: '#ffffff', via: '#d9dde0', to: '#a9b0b5', angle: 135 }} /><Circle cx={c} cy={c} r={c * 0.86} fill="#8b9297" /><Circle cx={c} cy={c} r={r} fill={t.ink} />
         {Array.from({ length: n }, (_, i) => { const a = i * 2.39996, d = Math.sqrt((i + 0.5) / n) * r * 0.93, x = c + Math.cos(a) * d, y = c + Math.sin(a) * d, lit = i % 2 ? '#ffffff' : '#000000', k = size / 110
@@ -40,7 +40,7 @@ export default function Drawer() {
           <Text size="sm" color="muted">Toast the whole ones first, then grind.</Text>
         </Col> : t ? <Col gap={12} enter="fade">
           <Entry label="Spice" value={t.name} size={30} weight={600} onChange={v => tins.put(at, { name: v })} />
-          <Text color="muted">{months(t) > good(t) ? `${months(t)} months open. It has little left to say.` : `${months(t)} ${months(t) === 1 ? 'month' : 'months'} open, good for ${good(t) - months(t)} more.`}</Text>
+          <Text color="muted">{months(t) > good(t) ? `${months(t)} month${months(t) === 1 ? '' : 's'} open. It has little left to say.` : `${months(t)} ${months(t) === 1 ? 'month' : 'months'} open, good for ${good(t) - months(t)} more.`}</Text>
           <Choice wide value={t.cut} options={[{ value: 'dust', label: 'Ground' }, { value: 'seed', label: 'Seed' }, { value: 'round', label: 'Berry' }, { value: 'flake', label: 'Leaf' }]} onChange={cut => tins.put(at, { cut })} />
           <Row w="fill" gap={7}>{INKS.map(c => <Col key={c} w={26} h={26} radius={13} bg={c} border={c === t.ink ? 'text' : 'line'} borderW={2} label="Colour" onPress={() => tins.put(at, { ink: c })}><Text> </Text></Col>)}</Row>
           <Row w="fill" gap={8}><Button kind="primary" size="lg" onPress={() => tins.put(at, { since: today() })}>Refilled today</Button><Button kind="quiet" size="lg" icon="trash" label="Take the tin out" onPress={() => { tins.remove(at); setAt(null) }} /></Row>

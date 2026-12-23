@@ -15,7 +15,7 @@ export default function BreakEvenCups() {
   const cols = narrow ? 10 : 20, total = Math.min(400, Math.ceil((Math.max(n, isFinite(need) ? need : 0) + (narrow ? 5 : 10)) / cols) * cols), rows = Math.ceil(total / cols)
   const H = narrow ? Math.min(560, rows * 35) : Math.min(screen.height - 300, rows * 52)
   const cups = (
-    <Draw w="fill" h={H} label={`${n} cups sold`} cursor="pointer" onPress={() => sell(1)}>
+    <Draw w="fill" h={H} label={`${n} cup${n === 1 ? '' : 's'} sold`} cursor="pointer" onPress={() => sell(1)}>
       {({ w, h }) => { const sx = w / cols, sy = h / rows, c = Math.min(sx * 0.62, sy * 0.72); return <>
         {Array.from({ length: total }, (_, i) => {
           const x = (i % cols) * sx + sx * 0.12, y = Math.floor(i / cols) * sy + (sy - c) / 2, sold = i < n, win = i >= need - 1, mark = i === need - 1

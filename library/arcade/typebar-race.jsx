@@ -50,7 +50,7 @@ export default function Typebar() {
         return <Text key={i} color={!done ? (k === typed.length ? 'surface' : 'muted') : ok ? 'text' : 'accent'} bg={k === typed.length && !end ? 'text' : k === ghost && !end && from ? 'ghost/60' : done && !ok ? 'accent/15' : undefined} underline={done && !ok}>{done && !ok && c === ' ' ? '_' : c}</Text> })}
     </Text>
   )
-  const ahead = typed.length - ghost, say = end ? (speed > mark ? `${speed - mark} faster than your mark` : `${mark - speed} short of your mark`) : !from ? 'The clock starts with the first key' : ahead >= 0 ? `${ahead} letters ahead of your mark` : `${-ahead} letters behind your mark`
+  const ahead = typed.length - ghost, say = end ? (speed > mark ? `${speed - mark} faster than your mark` : `${mark - speed} short of your mark`) : !from ? 'The clock starts with the first key' : ahead >= 0 ? `${ahead} letter${ahead === 1 ? '' : 's'} ahead of your mark` : `${-ahead} letter${(-ahead) === 1 ? '' : 's'} behind your mark`
   const Ruler = () => (
     <Draw w="fill" h={34} label="How far you are">
       {({ w }) => <><Path d={Array.from({ length: 41 }, (_, i) => `M${1 + i * (w - 2) / 40} 0v${i % 10 === 0 ? 14 : i % 5 === 0 ? 10 : 6}`).join('')} stroke="muted" strokeW={1} /><Path d={`M${ghost / text.length * w - 6} 32l6-12l6 12z`} fill="ghost" /><Path d={`M${typed.length / text.length * w - 7} 32l7-15l7 15z`} fill="accent" /></>}

@@ -43,7 +43,7 @@ export default function LotList() {
         <Row w="fill" align="end" gap={30}>
           <Col grow gap={0}>
             <Text font="didone" size={screen.narrow ? 58 : 124} leading={1.2} track={-2} color={sum > cover ? 'accent' : 'text'}>{money(sum)}</Text>
-            <Text size={screen.narrow ? 16 : 21}>{lots.length} lots in this house. {sum > cover ? `The policy covers ${money(cover)}, which leaves ${money(sum - cover)} uninsured.` : `The policy covers ${money(cover)}, so all of it is insured.`}</Text>
+            <Text size={screen.narrow ? 16 : 21}>{lots.length} lot{lots.length === 1 ? '' : 's'} in this house. {sum > cover ? `The policy covers ${money(cover)}, which leaves ${money(sum - cover)} uninsured.` : `The policy covers ${money(cover)}, so all of it is insured.`}</Text>
           </Col>
           {!screen.narrow && <Button size="lg" kind="primary" onPress={() => setForm({ name: '', room, paid: '', year: YEAR, keeps: 'wears', note: '', proof: false })}>Add a lot</Button>}
         </Row>
@@ -58,7 +58,7 @@ export default function LotList() {
         </Grid>
         {!lots.length && <Text size={26} italic color="muted">An empty catalogue. Start with whatever you would grab first.</Text>}
         <Row w="fill" gap={20} wrap border="line" borders="t" pad={[0, 18]}>
-          <Text grow minW={260}>{bare.length ? `Find proof for ${bare.length === 1 ? 'one lot' : `${bare.length} lots`}: ${bare.map(l => l.name.split(',')[0]).join(', ')}.` : 'Every lot has a receipt or a photograph.'}</Text>
+          <Text grow minW={260}>{bare.length ? `Find proof for ${bare.length === 1 ? 'one lot' : `${bare.length} lot${bare.length === 1 ? '' : 's'}`}: ${bare.map(l => l.name.split(',')[0]).join(', ')}.` : 'Every lot has a receipt or a photograph.'}</Text>
           <Row gap={12}><Text>Policy covers</Text><Stepper value={cover} min={1000} step={1000} onChange={setCover} /></Row>
         </Row>
       </Col>

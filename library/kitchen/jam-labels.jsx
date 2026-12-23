@@ -42,7 +42,7 @@ export default function Jam() {
       </Col>
       <Col w={small ? 'fill' : 470} bg="surface" pad={small ? [18, 24] : [44, 40]} gap={small ? 16 : 20} justify="center">
         <Text size={small ? 36 : 50} font="title" color="accent" leading={1.35}>{fruit} jam</Text>
-        <Grid cols={3} gap={12}>{[[kilo(sugar), 'sugar'], [set === 'high' ? 'None' : `${Math.round(grams / 1000 * (set === 'low' ? 2 : 1) * 2) / 2} lemons`, set === 'high' ? 'sets by itself' : 'to help it set'], [`${n} jars`, 'from this pan']].map(([v, l]) => <Col key={l} gap={0}><Text size={small ? 22 : 26} weight={700} lines={1}>{v}</Text><Text size="sm" color="muted">{l}</Text></Col>)}</Grid>
+        <Grid cols={3} gap={12}>{[[kilo(sugar), 'sugar'], [set === 'high' ? 'None' : `${Math.round(grams / 1000 * (set === 'low' ? 2 : 1) * 2) / 2} lemons`, set === 'high' ? 'sets by itself' : 'to help it set'], [`${n} jar${n === 1 ? '' : 's'}`, 'from this pan']].map(([v, l]) => <Col key={l} gap={0}><Text size={small ? 22 : 26} weight={700} lines={1}>{v}</Text><Text size="sm" color="muted">{l}</Text></Col>)}</Grid>
         <Col gap={4}><Text>{kilo(grams)} of {fruit === 'Orange' ? 'bitter oranges' : 'fruit'}</Text><Slider value={grams} min={250} max={5000} step={50} onChange={setGrams} label="Fruit" /></Col>
         <Row w="fill" gap={6} wrap>{Object.keys(FRUIT).map(f => <Row key={f} h={40} gap={8} pad={[12, 0]} radius="control" bg={f === fruit ? 'accent' : 'raised'} onPress={() => pick(f)}><Col w={12} h={12} radius={6} bg={FRUIT[f][2]} border="surface"><Text> </Text></Col><Text weight={600} size="sm" color={f === fruit ? 'onAccent' : 'text'}>{f}</Text></Row>)}</Row>
         <Input label="Words on the label" placeholder="Words on the label" value={words} onChange={setTitle} />

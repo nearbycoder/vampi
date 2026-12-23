@@ -33,7 +33,7 @@ export default function MortgageOffers() {
       <Text color="muted" lines={1}>{i ? `${eur(o.sum - best.sum)} more than the cheapest` : 'cheapest if you leave then'}</Text>
       <Space h={18} />
       <Row w="fill" h={36} border="line" borders="t"><Text size={13} color="muted" grow>Each month at first</Text><Text weight={700}>{eur(o.first)}</Text><Space w={18} /></Row>
-      <Row w="fill" h={36} border="line" borders="t"><Text size={13} color="muted" grow>Still owed after {stay} years</Text><Text>{eur(o.left)}</Text><Space w={18} /></Row>
+      <Row w="fill" h={36} border="line" borders="t"><Text size={13} color="muted" grow>Still owed after {stay} year{stay === 1 ? '' : 's'}</Text><Text>{eur(o.left)}</Text><Space w={18} /></Row>
       <Row1 t="Rate" id={o.id} k="rate" v={o.rate} unit="%" /><Row1 t="Fixed for" id={o.id} k="fixed" v={o.fixed} unit="y" /><Row1 t="Rate after that" id={o.id} k="later" v={o.later} unit="%" /><Row1 t="Fees" id={o.id} k="fee" v={o.fee} unit="€" />
     </Col>
   )

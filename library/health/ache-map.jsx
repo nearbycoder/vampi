@@ -48,7 +48,7 @@ export default function AcheMap() {
     <Col w="fill" minH={screen.height} pad={screen.narrow ? [16, 20] : [48, 32]} gap={20}>
       <Flow w="fill" gap={screen.narrow ? 16 : 40} align="start" justify="between">
         <Col w={screen.narrow ? 'fill' : 220} gap={6}>
-          <Text size={screen.narrow ? 26 : 34} font="title" weight={600} leading={1.1}>{shown.length ? `${shown.length} ${shown.length === 1 ? 'place' : 'places'} ${back ? (back === 1 ? 'yesterday' : `${back} days ago`) : 'today'}` : 'No marks this day'}</Text>
+          <Text size={screen.narrow ? 26 : 34} font="title" weight={600} leading={1.1}>{shown.length ? `${shown.length} ${shown.length === 1 ? 'place' : 'places'} ${back ? (back === 1 ? 'yesterday' : `${back} day${back === 1 ? '' : 's'} ago`) : 'today'}` : 'No marks this day'}</Text>
           <Text color="muted" size="sm">Press the figure to place a mark. Pale rings are the week before.</Text>
         </Col>
         <Row grow={!screen.narrow} w={screen.narrow ? 'fill' : undefined} justify="center" gap={screen.narrow ? 0 : 50}>{figure('Front')}{figure('Back')}</Row>
@@ -66,7 +66,7 @@ export default function AcheMap() {
       </Flow>
       <Row w="fill" gap={screen.narrow ? 2 : 6} align="end">
         {week.map(b => (
-          <Col key={b} grow gap={5} align="center" justify="end" h={76} onPress={() => { setBack(b); setChosen(null) }} label={`${b} days ago`}>
+          <Col key={b} grow gap={5} align="center" justify="end" h={76} onPress={() => { setBack(b); setChosen(null) }} label={`${b} day${b === 1 ? '' : 's'} ago`}>
             <Col w={screen.narrow ? 12 : 26} h={3 + Math.min(44, total(today(-b)) * 2.6)} radius={3} bg={b === back ? 'accent' : 'muted/40'} motion="smooth" />
             <Text size={12} weight={b === back ? 700 : 400} color={b === back ? 'text' : 'muted'}>{+today(-b).slice(8)}</Text>
           </Col>))}

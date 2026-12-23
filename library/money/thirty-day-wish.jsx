@@ -30,7 +30,7 @@ export default function ThirtyDayWish() {
           </Col>
         </Stack>
         <Row w="fill" gap={6} pad={[0, 6, 0, 0]}><Text grow weight={600} size={narrow ? 14 : 16} lines={1}>{w.name}</Text><Icon name="minus" size={15} color="muted" label={d ? `Let ${w.name} go early` : `Remove ${w.name}`} onPress={() => d ? wishes.put(w.id, { end: 'let go', on: today() }) : wishes.remove(w.id)} /></Row>
-        <Text color="muted" size="sm" lines={1}>{eur(w.price)}, or {Math.round(w.price / Math.max(1, wage))} hours of work</Text>
+        <Text color="muted" size="sm" lines={1}>{eur(w.price)}, or {Math.round(w.price / Math.max(1, wage))} hour{(Math.round(w.price / Math.max(1, wage))) === 1 ? '' : 's'} of work</Text>
         {!narrow && <Entry w="fill" size="sm" color="muted" label="Why" placeholder="Why do you want it?" value={w.why ?? ''} onChange={v => wishes.put(w.id, { why: v })} />}
       </Col>
     )

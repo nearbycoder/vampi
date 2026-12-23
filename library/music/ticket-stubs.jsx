@@ -48,7 +48,7 @@ export default function TicketStubs() {
       </Col>
       <Col grow={!n} w={n ? 'fill' : undefined} gap={n ? 10 : 14}>
         {!list.length && <Empty icon="star" title="No stubs yet">The next concert goes here.</Empty>}
-        {list.map((s, i) => { const y = s.day.slice(0, 4), first = !i || list[i - 1].day.slice(0, 4) !== y; return <Fragment key={s.id}>{first && !year && <Row w="fill" gap={14} pad={[0, i ? 8 : 0]}><Text size="lg" weight={700} color="accent">{y}</Text><Col grow h={1} bg="line" /></Row>}<Stub s={s} n={n} no={[...s.act].reduce((a, c) => a + c.charCodeAt(0), 0)} on={s.id === open} onPress={() => show(s.id)} />{!!s.note && <Text italic color="muted" size={n ? 'sm' : 'md'}>{s.note}</Text>}</Fragment> })}
+        {list.length > 120 && <Text color="muted">The first 120 of {list.length}</Text>}{list.slice(0, 120).map((s, i) => { const y = s.day.slice(0, 4), first = !i || list[i - 1].day.slice(0, 4) !== y; return <Fragment key={s.id}>{first && !year && <Row w="fill" gap={14} pad={[0, i ? 8 : 0]}><Text size="lg" weight={700} color="accent">{y}</Text><Col grow h={1} bg="line" /></Row>}<Stub s={s} n={n} no={[...s.act].reduce((a, c) => a + c.charCodeAt(0), 0)} on={s.id === open} onPress={() => show(s.id)} />{!!s.note && <Text italic color="muted" size={n ? 'sm' : 'md'}>{s.note}</Text>}</Fragment> })}
       </Col>
     </Box>
   )

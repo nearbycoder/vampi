@@ -50,7 +50,7 @@ export default function EnergyMeter() {
       <Grid cols={narrow ? 1 : ['fill', 'fill', 250]} gap={narrow ? 22 : 56} align="end">
         <Col gap={4}>
           <Text size={narrow ? 54 : 84} weight={500} leading={0.95} color={bad ? 'hand' : 'text'}>{bad ? 'Too low' : eur(month)}</Text>
-          <Text size={narrow ? 16 : 19}>{bad ? `The last reading was ${last.at}. Check the dials.` : `a month at this pace. ${used} kWh in ${days} days, ${rate.toFixed(1)} a day. You pay ${eur(pays)}, so ${month > pays ? `you will owe about ${eur((month - pays) * 12)} after a year.` : `about ${eur((pays - month) * 12)} comes back after a year.`}`}</Text>
+          <Text size={narrow ? 16 : 19}>{bad ? `The last reading was ${last.at}. Check the dials.` : `a month at this pace. ${used} kWh in ${days} day${days === 1 ? '' : 's'}, ${rate.toFixed(1)} a day. You pay ${eur(pays)}, so ${month > pays ? `you will owe about ${eur((month - pays) * 12)} after a year.` : `about ${eur((pays - month) * 12)} comes back after a year.`}`}</Text>
         </Col>
         <Draw w="fill" h={narrow ? 130 : 150} label="Kilowatt hours a day">
           {({ w, h }) => bars.map((b, i) => { const s = w / Math.max(1, bars.length), v = b.kwh / b.days, y = 18 + (h - 40) * (1 - v / top); return <Fragment key={b.id}><Rect x={i * s} y={y} w={s - 5} h={h - 22 - y} fill={b.live ? 'hand' : 'text'} motion="smooth" onPress={b.live ? undefined : () => reads.remove(b.id)} /><Label x={i * s + (s - 5) / 2} y={y - 5} anchor="center" size={13} color="text">{v.toFixed(1)}</Label><Label x={i * s + (s - 5) / 2} y={h - 5} anchor="center" size={13} color="muted">{b.live ? 'Now' : M[(+b.day.slice(5, 7) + 10) % 12]}</Label></Fragment> })}

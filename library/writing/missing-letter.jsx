@@ -38,7 +38,7 @@ export default function MissingKey() {
     <Col w="fill" minH={screen.height} pad={screen.narrow ? [12, 18] : [70, 34]} gap={screen.narrow ? 18 : 24} justify="between">
       <Row w="fill" gap={screen.narrow ? 14 : 28} align="end">
         <Text size={screen.narrow ? 90 : 150} weight={800} leading={0.8} color="surface">{gone}</Text>
-        <Col grow gap={2}><Text size={screen.narrow ? 21 : 30} weight={800} leading={1.15}>{words ? `${words} words without it` : 'is not available'}</Text><Text size={screen.narrow ? 15 : 17}>{slip ? `“${slip}” cannot be typed here` : words ? `An ordinary page would have used it ${dodged} times` : `It makes up ${RATE[gone]}% of English`}</Text></Col>
+        <Col grow gap={2}><Text size={screen.narrow ? 21 : 30} weight={800} leading={1.15}>{words ? `${words} word${words === 1 ? '' : 's'} without it` : 'is not available'}</Text><Text size={screen.narrow ? 15 : 17}>{slip ? `“${slip}” cannot be typed here` : words ? `An ordinary page would have used it ${dodged} times` : `It makes up ${RATE[gone]}% of English`}</Text></Col>
         <Menu items={[{ label: 'Copy the text', icon: 'copy', onPress: () => app.copy(text) }, { label: 'Clear this one', icon: 'trash', danger: true, onPress: () => texts.remove(gone) }]} />
       </Row>
       <Col w="fill" bg={slip ? '#ffd9cc' : 'surface'} radius={18} pad={screen.narrow ? 16 : [28, 22]} motion="smooth"><Entry focus lines={screen.narrow ? 10 : 7} size={screen.narrow ? 19 : 25} weight={600} value={text} onChange={write} label={`Text without ${gone}`} placeholder={gone === 'e' ? 'Try starting with: I want' : 'Begin anywhere'} /></Col>

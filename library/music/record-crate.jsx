@@ -56,7 +56,7 @@ export default function RecordCrate() {
           </Col>
           <Row gap={8}><Button kind="primary" size="lg" icon="play" onPress={() => all.put(r.id, { played: today() })}>{ago === 0 ? 'Played today' : 'Play it now'}</Button><Button size="lg" icon="trash" label="Remove this record" onPress={() => all.remove(r.id)} /></Row>
         </>}
-        <Row w="fill"><Text grow size="sm" color="muted">{list.length} records, ${list.reduce((a, x) => a + (x.paid ?? 0), 0)} paid</Text><Button kind="outline" icon="plus" onPress={() => setAdding({})}>Add a record</Button></Row>
+        <Row w="fill"><Text grow size="sm" color="muted">{list.length} record{list.length === 1 ? '' : 's'}, ${list.reduce((a, x) => a + (x.paid ?? 0), 0)} paid</Text><Button kind="outline" icon="plus" onPress={() => setAdding({})}>Add a record</Button></Row>
       </Col>
       {adding && <Dialog title="Add a record" onClose={() => setAdding(null)} actions={<Button kind="primary" onPress={keep}>Put it in the crate</Button>}>
         {[['title', 'Title'], ['artist', 'Artist'], ['label', 'Label'], ['year', 'Year', 'number'], ['paid', 'Paid', 'number']].map(([k, l, type]) => <Input key={k} placeholder={l} type={type} focus={k === 'title'} value={adding[k] ?? ''} onChange={v => setAdding({ ...adding, [k]: v })} onEnter={keep} />)}</Dialog>}

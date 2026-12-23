@@ -31,7 +31,7 @@ export default function Lanes() {
           <Text size={small ? 26 : 34} weight={800} w={small ? 104 : 160}>{r.times > 1 ? `${r.times} × ${r.length}` : r.length}</Text>
           <Col grow gap={0}><Text weight={800} color={color === '#e08a00' ? '#8a5200' : color}>{r.stroke}</Text><Text size="sm" lines={1}>{r.note || 'No note'}</Text></Col>
           <Text weight={700}>{r.got === r.m ? 'Done' : `${r.got} m`}</Text>
-          <Button kind="quiet" size="sm" icon="trash" color="text" label={`Remove ${r.times} times ${r.length}`} onPress={() => sets.remove(r.id)} />
+          <Button kind="quiet" size="sm" icon="trash" color="text" label={`Remove ${r.times} time${r.times === 1 ? '' : 's'} ${r.length}`} onPress={() => sets.remove(r.id)} />
         </Row>
       </Stack>
     )

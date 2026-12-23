@@ -52,7 +52,7 @@ export default function Hob() {
       <Col w={small ? 'fill' : 340} gap={18} pad={small ? [0, 4, 30, 4] : 0}>
         <Text color="muted" size="sm">{where}</Text>
         {pot ? <Entry value={pot.name} label="What is cooking" size={34} weight={600} onChange={v => pots.put(at, { name: v })} /> : <Text size={34} weight={600}>Nothing on</Text>}
-        <Grid cols={3} gap={8}>{[1, 3, 5, 10, 20, 45].map(m => <Row key={m} h={62} justify="center" radius="control" bg="raised" hover={{ bg: 'line' }} onPress={() => add(m)} label={`Add ${m} minutes`}><Text size={26} font="title" weight={600}>+{m}</Text></Row>)}</Grid>
+        <Grid cols={3} gap={8}>{[1, 3, 5, 10, 20, 45].map(m => <Row key={m} h={62} justify="center" radius="control" bg="raised" hover={{ bg: 'line' }} onPress={() => add(m)} label={`Add ${m} minute${m === 1 ? '' : 's'}`}><Text size={26} font="title" weight={600}>+{m}</Text></Row>)}</Grid>
         {pot && <Row w="fill" gap={8}><Row grow><Button wide size="lg" kind="primary" icon={pot.end ? 'pause' : 'play'} onPress={hold}>{pot.end ? 'Hold' : 'Start'}</Button></Row><Button size="lg" icon="refresh" label="From the top" onPress={() => pots.put(at, pot.end ? { end: now() + pot.total * 1000 } : { left: pot.total })} /><Button size="lg" icon="close" label="Take off" onPress={() => pots.remove(at)} /></Row>}
         <Col gap={0} border="line" borders="t" pad={[14, 0, 0, 0]}>
           <Text size="sm" color="muted">{next.length ? 'Next to finish' : 'No timers running'}</Text>

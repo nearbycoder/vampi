@@ -30,7 +30,7 @@ export default function LineADay() {
           <Row w="fill" gap={12} align="end"><Text font="didone" weight={700} size={big} leading={0.96} track={-4}>{+day.slice(8)}</Text>{screen.narrow && <Text grow font="didone" italic size={30}>{MONTHS[+day.slice(5, 7) - 1]}</Text>}</Row>
           {!screen.narrow && <Text font="didone" italic size={46} leading={1}>{MONTHS[+day.slice(5, 7) - 1]}</Text>}
           <Row gap={6}><Button kind="outline" icon="chevron-left" label="Day before" onPress={() => { setOff(off - 1); setOn(null) }} /><Button kind="outline" icon="chevron-right" label="Next day" off={off >= 0} onPress={() => { setOff(off + 1); setOn(null) }} />{off !== 0 && <Button kind="quiet" onPress={() => { setOff(0); setOn(null) }}>Today</Button>}</Row>
-          <Text size={16} color="muted">{run > 1 ? `${run} days in a row, ${lines.length} lines in all` : `${lines.length} lines in all`}</Text>
+          <Text size={16} color="muted">{run > 1 ? `${run} days in a row, ${lines.length} line${lines.length === 1 ? '' : 's'} in all` : `${lines.length} line${lines.length === 1 ? '' : 's'} in all`}</Text>
         </Col>
         <Col grow={!screen.narrow} w={screen.narrow ? 'fill' : undefined} gap={0}>
           {Array.from({ length: 5 }, (_, i) => {

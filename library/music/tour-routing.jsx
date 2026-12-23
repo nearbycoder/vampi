@@ -38,7 +38,7 @@ export default function TourRouting() {
       </Col>
       <Col w={n ? 'fill' : 470} bg="surface" pad={n ? [16, 20] : [30, 32]} gap={16}>
         <Row w="fill" align="end" gap={16}>
-          <Col grow gap={0}><Text font="condensed" size={n ? 52 : 68} weight={600} leading={0.95}>{total.toLocaleString('en-US')} km</Text><Text color="muted">{stops.length} shows in {stops.length ? day + 1 : 0} days, about {Math.round(total / 85)} h of driving</Text></Col>
+          <Col grow gap={0}><Text font="condensed" size={n ? 52 : 68} weight={600} leading={0.95}>{total.toLocaleString('en-US')} km</Text><Text color="muted">{stops.length} show{stops.length === 1 ? '' : 's'} in {stops.length ? day + 1 : 0} {stops.length && !day ? 'day' : 'days'}, about {Math.round(total / 85)} h of driving</Text></Col>
         </Row>
         <Row w="fill" gap={8}>
           <Text color="muted">From</Text><Button size="sm" icon="chevron-left" label="A day earlier" onPress={() => setStart(new Date(Date.parse(start) - 864e5).toISOString().slice(0, 10))} /><Text weight={600} w={90} align="center">{say(start)}</Text><Button size="sm" icon="chevron-right" label="A day later" onPress={() => setStart(new Date(Date.parse(start) + 864e5).toISOString().slice(0, 10))} />

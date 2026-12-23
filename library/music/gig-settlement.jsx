@@ -36,7 +36,7 @@ export default function GigSettlement() {
           <Row w="fill" align="end"><Entry grow value={night.room} label="Room" onChange={room => put({ room })} size={n ? 20 : 26} weight={700} />{!n && <Text>{night.day}</Text>}</Row>
           {copy === 0 && <Col w="fill" gap={0}>
             <Line2 a="Tickets sold" b={<Num label="Tickets sold" value={night.sold} onChange={sold => put({ sold })} />} /><Line2 a="Price of a ticket" b={<Num label="Price" value={night.price} onChange={price => put({ price })} />} /><Line2 a="Door" b={money(gross)} bold />
-            <Line2 a="Tax in the price" b={<Num label="Tax" value={night.tax} unit="%" onChange={v => put({ tax: v })} />} /><Line2 a="Tax" b={money(-tax)} /><Line2 a={`Costs, ${costs.length} lines`} b={money(-spent)} /><Line2 a="Left to divide" b={money(left)} bold />
+            <Line2 a="Tax in the price" b={<Num label="Tax" value={night.tax} unit="%" onChange={v => put({ tax: v })} />} /><Line2 a="Tax" b={money(-tax)} /><Line2 a={`Costs, ${costs.length} line${costs.length === 1 ? '' : 's'}`} b={money(-spent)} /><Line2 a="Left to divide" b={money(left)} bold />
             <Line2 a="Band's part" b={<Num label="Part of the band" value={night.cut} unit="%" onChange={v => put({ cut: Math.min(100, v) })} />} /><Line2 a="Comes to" b={money(part)} /><Line2 a="Never less than" b={<Num label="Guarantee" value={night.floor} onChange={floor => put({ floor })} />} />
             <Space h={12} /><Line2 top bold a="To the band" b={money(fee)} /><Text size="sm" color={left - fee < 0 ? 'bad' : 'muted'}>{left - fee < 0 ? `The room pays ${money(fee - left)} of its own.` : `The room keeps ${money(left - fee)}.`}</Text></Col>}
           {copy === 1 && <Col w="fill" gap={0}>

@@ -64,7 +64,7 @@ export default function BranchGrammar() {
         <Col w="fill" gap={4}><Row w="fill"><Text grow>Turn</Text><Text size="xl">{s.angle}°</Text></Row><Slider label="Turn" min={5} max={120} value={s.angle} onChange={v => setS({ ...s, angle: v })} /></Col>
         <Row w="fill"><Text grow>Rounds</Text><Stepper value={s.depth} min={0} max={12} onChange={v => setS({ ...s, depth: v })} /></Row>
         <Switch checked={!!s.up} onChange={v => setS({ ...s, up: v })}>Grows upwards</Switch>
-        <Text italic color="muted">{g.steps.toLocaleString('en-US')} steps from {g.letters.toLocaleString('en-US')} letters{g.depth < s.depth ? `. It stopped at round ${g.depth}: the next is too long to draw.` : '.'}</Text>
+        <Text italic color="muted">{g.steps.toLocaleString('en-US')} steps from {g.letters.toLocaleString('en-US')} letter{g.letters === 1 ? '' : 's'}{g.depth < s.depth ? `. It stopped at round ${g.depth}: the next is too long to draw.` : '.'}</Text>
         <Row gap={8}><Button kind="primary" onPress={keep}>{known ? 'Save changes' : 'Press into the book'}</Button>{known && species.length > 1 && <Button kind="quiet" icon="trash" label="Remove" onPress={() => species.remove(known.id)} />}</Row>
       </Col>
     </Row>

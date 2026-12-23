@@ -79,7 +79,7 @@ export default function PracticeLedger() {
           </Row>
         </Col>
         <Col w="fill" gap={0}>
-          {pieces.map(p => (
+          {pieces.length > 120 && <Text color="muted">The first 120 of {pieces.length}</Text>}{pieces.slice(0, 120).map(p => (
             <Col key={p.id} w="fill" gap={4} pad={[0, 14]} border="line" borders="b">
               <Row w="fill" gap={10} onPress={() => setChosen(p.id)} label={`Practise ${p.title}`}>
                 <Stack w={14} h={14} radius={7} border="text" borderW={1.5} align="center" justify="center">{p.id === piece?.id && <Col w={8} h={8} radius={4} bg="text" />}</Stack>

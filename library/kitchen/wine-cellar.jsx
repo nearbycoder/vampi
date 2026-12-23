@@ -37,7 +37,7 @@ export default function Cellar() {
   const [edit, setEdit] = useState(null)
   const have = wines.filter(w => w.left > 0), bottles = have.reduce((a, w) => a + w.left, 0), worth = have.reduce((a, w) => a + w.left * w.price, 0)
   const fits = w => show === 'all' ? true : show === 'open' ? w.left > 0 && state(w) !== 'keep' : show === 'wait' ? w.left > 0 && state(w) === 'keep' : w.left < 1
-  const shown = wines.filter(fits), regions = [...new Set(shown.map(w => w.region))].sort()
+  const all = wines.filter(fits), shown = all.slice(0, 200), regions = [...new Set(shown.map(w => w.region))].sort()
   return (
     <Col w="fill" align="center" pad={small ? [22, 30] : [56, 52]} gap={small ? 30 : 48}>
       {edit && <Edit wines={wines} w={wines.get(edit)} onClose={() => setEdit(null)} />}
@@ -50,6 +50,7 @@ export default function Cellar() {
           {[['all', 'All'], ['open', 'Ready'], ['wait', 'Keeping'], ['gone', 'Drunk']].map(([k, l]) => <Row key={k} minH={32} onPress={() => setShow(k)}><Text italic={show === k} size={18} color={show === k ? 'accent' : 'muted'}>{l}</Text></Row>)}
           <Space /><Row minH={32} gap={6} onPress={() => setEdit('new')} label="Lay down a wine"><Icon name="plus" size={16} color="accent" />{!small && <Text size={18} color="accent">Lay down</Text>}</Row>
         </Row>
+        {all.length > 200 && <Text color="muted">The first 200 of {all.length}</Text>}
         {regions.map(r => (
           <Grid key={r} w="fill" cols={small ? 1 : [170, 'fill']} gap={small ? 4 : 24} pad={[0, small ? 22 : 24]} border="line" borders="b">
             <Text italic size={small ? 24 : 22} color="accent">{r}</Text>

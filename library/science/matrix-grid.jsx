@@ -47,7 +47,7 @@ export default function MatrixGrid() {
   }
   const type = (i, w) => { setTyping({ i, w }); const v = Number(w.replace(',', '.').replace('−', '-')); if (w.trim() && isFinite(v) && Math.abs(v) < 100) setM(m.map((q, k) => k === i ? v : q)) }
   const Cell = i => <Entry key={i} w={n ? 108 : 128} align="center" size={n ? 40 : 52} weight={600} color={i % 2 ? GREEN : '#ff9d85'} label={['a', 'b', 'c', 'd'][i]} value={typing?.i === i ? typing.w : show(m[i])} onChange={w => type(i, w)} />
-  const size = Math.abs(det) < 0.0005 ? 'Everything lands on one line. Nothing can bring it back.' : `Areas become ${show(Math.abs(det))} times as large${det < 0 ? ', and the letter is mirrored' : ''}.`
+  const size = Math.abs(det) < 0.0005 ? 'Everything lands on one line. Nothing can bring it back.' : `Areas become ${show(Math.abs(det))} time${show(Math.abs(det)) === '1' ? '' : 's'} as large${det < 0 ? ', and the letter is mirrored' : ''}.`
   const says = lines === 'all' ? 'Every direction keeps its line.' : !lines.length ? 'Every direction turns. None keeps its line.' : `${lines.length > 1 ? 'Two dotted directions keep' : 'One dotted direction keeps'} the line, stretched by ${lines.map(q => show(q.k)).join(' and ')}.`
   const keep = () => { if (name.trim()) saved.add({ name: name.trim(), m }); setName('') }
   return (

@@ -65,7 +65,7 @@ export default function SeedPackets() {
           <Button kind="primary" icon="plus" onPress={() => setDraft({ name: '', crop: 'Carrot', left: '50', from: 3, to: 5, use: year + 2, note: '' })}>Packet</Button>
         </Row>
         <Grid minCol={screen.narrow ? 170 : 210} gap={screen.narrow ? 14 : 24}>
-          {shown.map(s => <Packet key={s.id} s={s} open={open === s.id} onOpen={() => setOpen(open === s.id ? null : s.id)} onSow={() => seeds.put(s.id, { left: Math.max(0, s.left - 10) })} onRemove={() => seeds.remove(s.id)} />)}
+          {shown.length > 120 && <Text color="muted">The first 120 of {shown.length}</Text>}{shown.slice(0, 120).map(s => <Packet key={s.id} s={s} open={open === s.id} onOpen={() => setOpen(open === s.id ? null : s.id)} onSow={() => seeds.put(s.id, { left: Math.max(0, s.left - 10) })} onRemove={() => seeds.remove(s.id)} />)}
         </Grid>
         {!shown.length && <Empty icon="sprout" title={only ? 'Nothing in the tin is for this month' : 'The tin is empty'} />}
       </Col>

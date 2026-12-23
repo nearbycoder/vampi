@@ -22,7 +22,7 @@ export default function BondCoupons() {
   const y = b ? yieldOf(b) : 0, ready = bonds.reduce((a, x) => a + Array.from({ length: Math.max(0, Math.min(year, x.end) - x.start) }, (_, i) => x.start + 1 + i).filter(v => !x.cut.includes(v)).length * x.face * x.rate / 100, 0)
   const cut = v => { if (v <= year) bonds.put(b.id, { cut: b.cut.includes(v) ? b.cut.filter(c => c !== v) : [...b.cut, v] }) }
   const make = () => { setAt(bonds.add({ name: 'New bond', face: 1000, rate: 4, start: year, end: year + 5, price: 1000, cut: [] })); setEdit(true) }
-  const num = k => v => bonds.put(b.id, { [k]: Math.max(0, parseFloat(v) || 0) })
+  const num = k => v => bonds.put(b.id, { [k]: Math.max(0, Math.min(k === 'start' || k === 'end' ? 2200 : 1e9, parseFloat(v) || 0)) })
   const tabs = (
     <Scroll dir="x" w="fill" gap={narrow ? 18 : 30}>
       {bonds.map(x => <Col key={x.id} gap={0} pad={[0, 6]} border={x.id === b?.id ? 'text' : 'line'} borders="b" borderW={2} onPress={() => { setAt(x.id); setEdit(false) }} label={x.name}><Text weight={600} lines={1}>{x.name}</Text><Text size="sm" color="text">{x.rate}% until {x.end}</Text></Col>)}

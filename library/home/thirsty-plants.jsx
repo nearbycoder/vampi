@@ -31,7 +31,7 @@ export default function ThirstyPlants() {
   const [edit, setEdit] = useState(null)
   const list = [...plants].sort((a, b) => dry(b) - dry(a)), due = plants.filter(p => dry(p) >= 1), one = plants.get(open)
   const water = p => plants.put(p.id, { last: today(), was: p.last }), per = screen.narrow ? 2 : 4, shelves = []
-  for (let i = 0; i < list.length; i += per) shelves.push(list.slice(i, i + per))
+  for (let i = 0; i < Math.min(80, list.length); i += per) shelves.push(list.slice(i, i + per))
   const save = () => { if (edit.name.trim()) { plants.add({ ...edit, name: edit.name.trim(), last: today() }); setEdit(null) } }
   return (
     <Col w="fill" minH={screen.height} align="center" pad={screen.narrow ? [16, 22] : [48, 36]} gap={screen.narrow ? 20 : 12}>
@@ -40,6 +40,7 @@ export default function ThirstyPlants() {
         {due.length > 1 && <Button kind="primary" icon="drop" onPress={() => due.forEach(water)}>Water all {due.length}</Button>}
         <Button icon="plus" onPress={() => setEdit({ name: '', kind: 'broad', pot: POTS[0], every: 7, where: '' })}>Plant</Button>
       </Row>
+      {list.length > 80 && <Text color="muted">The 80 driest of {list.length}</Text>}
       {shelves.map((row, i) => (
         <Col key={i} w="fill" maxW={1060} gap={0}>
           <Row w="fill" align="end">

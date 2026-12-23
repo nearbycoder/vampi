@@ -52,7 +52,7 @@ export default function Groups() {
   return (
     <Col w="fill" minH={screen.height} gap={narrow ? 20 : 30} pad={narrow ? [16, 20] : [56, 36]}>
       <Row w="fill" gap={14} wrap>
-        <Text size={narrow ? 26 : 32} weight={700}>{names.length} people in</Text><Stepper value={n} min={2} max={10} onChange={c => { setCount(c); mix(Math.min(c, Math.floor(names.length / 2))) }} /><Text size={narrow ? 26 : 32} weight={700}>groups</Text>
+        <Text size={narrow ? 26 : 32} weight={700}>{names.length} {names.length === 1 ? 'person' : 'people'} in</Text><Stepper value={n} min={2} max={10} onChange={c => { setCount(c); mix(Math.min(c, Math.floor(names.length / 2))) }} /><Text size={narrow ? 26 : 32} weight={700}>groups</Text>
         {!narrow && <Space />}<Button onPress={() => setEdit(true)}>Names</Button><Button kind="primary" icon="shuffle" off={names.length < 4} onPress={() => mix(n)}>Mix</Button>
       </Row>
       <Box w="fill" gap={narrow ? 26 : 50} align="start">
@@ -71,7 +71,7 @@ export default function Groups() {
             <Button kind="quiet" size="sm" icon="trash" label={`Forget ${r.what}`} onPress={() => rounds.remove(r.id)} /></Row>)}
         </Col>
       </Box>
-      {edit && <Dialog title="Who is in the class" onClose={() => setEdit(false)} actions={<Button kind="primary" onPress={() => { setEdit(false); mix(n) }}>Mix them</Button>}><Input w="fill" lines={8} value={text} onChange={setText} label="Names, with commas between" /><Text size={13} color="muted">{names.length} names, with commas between. Two with one name need an initial.</Text></Dialog>}
+      {edit && <Dialog title="Who is in the class" onClose={() => setEdit(false)} actions={<Button kind="primary" onPress={() => { setEdit(false); mix(n) }}>Mix them</Button>}><Input w="fill" lines={8} value={text} onChange={setText} label="Names, with commas between" /><Text size={13} color="muted">{names.length} name{names.length === 1 ? '' : 's'}, with commas between. Two with one name need an initial.</Text></Dialog>}
     </Col>
   )
 }
