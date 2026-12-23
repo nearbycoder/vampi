@@ -51,7 +51,7 @@ pub fn write(kind: str, id: str, fields: std.json.Value, author: str, chat: str 
 pub fn remove(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     check_name(kind, id)?
     if is_kept(kind) { fail Refused { why: "`$kind` belongs to Vampi and cannot be deleted directly" } }
-    if kind == "views" && (id == "shell" || id == "home") { fail Refused { why: "`$id` is needed; change it instead" } }
+    if kind == "views" && is_built_in(id) { fail Refused { why: "`$id` is needed; change it instead" } }
     crypt.delete(kind, id, author)?
 }
 
@@ -85,7 +85,9 @@ pub fn act(who: Who, actions: std.json.Value, form: std.json.Value, mut fx: Vec<
     if !actions.is_array() || n > 50 { fail Refused { why: "`do` must be a list of at most 50 actions" } }
     for i in 0..n {
         let raw = match actions.at_view(i) { .Some(a) => a.to_owned(), .None => std.json.Value.Null }
-        act_one(who, raw, glamour.fill_form(form, raw), mut fx)?
+        // A live input is as good as a draft: `{form.q}` is `state.q` as it is now, after what this press sent first.
+        let typed = crypt.merge(glamour.at(seat(who)?, "state"), form)
+        act_one(who, raw, glamour.fill_form(typed, raw), mut fx)?
     }
 }
 
@@ -131,6 +133,12 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
         pick_agent(who, a)?
     } else if has(a, "pick") {
         pick_mode(who, glamour.truthy(glamour.at(a, "pick")))?
+    } else if has(a, "page") {
+        page_task(who, a)?
+    } else if has(a, "found") {
+        choose_found(who, glamour.str_at(a, "found"), mut fx)?
+    } else if glamour.str_at(a, "picked") == "around" {
+        pick_around(who)?
     } else if has(a, "picked") {
         pick_one(who, glamour.at(a, "picked"))?
     } else if has(a, "unpick") {
@@ -138,7 +146,7 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
     } else if has(a, "bond") {
         bond_task(who, a, mut fx)?
     } else if has(a, "undo") {
-        let _ = crypt.undo()?
+        if glamour.str_at(a, "undo") == "turn" { undo_turn(who)? } else { let _ = crypt.undo()? }
     } else if has(a, "answer") {
         answer(glamour.str_at(a, "answer"), glamour.str_at(a, "option"), mut fx)?
     } else if has(a, "invite") {
