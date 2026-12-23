@@ -5,6 +5,7 @@
 
 static uint64_t window;
 static NSString *given;
+static void place(void);
 
 @interface VampiHears : NSObject
 @end
