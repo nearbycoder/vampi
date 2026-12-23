@@ -9,6 +9,10 @@ const STILL: f32 = 10.0
 /// How long one finger is held until that means something, and two until they open safe mode.
 const HELD_MS: f64 = 480.0
 const HELP_MS: f64 = 1200.0
+/// When the look at them comes later than this, the phone was busy, and a finger may be lifted without being told of. Then how long
+/// to wait for that.
+const LATE_MS: f64 = 60.0
+const AGAIN_MS: f64 = 120.0
 
 @derive(Copy, Eq)
 pub enum Touch { Move, Down, Up, Cancel }
@@ -26,6 +30,8 @@ struct Fingers {
     /// When what is held means something, or 0.
     held_at: f64 = 0.0
     help_at: f64 = 0.0
+    /// The look came late once.
+    late: bool = false
     /// How far apart two fingers are, or 0, and whether that changed enough to mean something.
     apart: f32 = 0.0
     zooms: bool = false
@@ -41,6 +47,7 @@ priv fn Fingers.gap(f: Fingers) -> f32 {
 fn Fingers.feel(mut f: Fingers, what: Touch, id: u32, x: f32, y: f32, now: f64) -> Felt {
     match what {
         .Down => {
+            f.late = false
             if f.down.len() == 0 { f.lone = true; f.spent = false; f.held_at = now + HELD_MS }
             f.down.push(Finger { id, x, y, from_x: x, from_y: y })
             if f.down.len() == 1 { return .Point { what: .Down, x, y } }
@@ -94,16 +101,27 @@ fn Fingers.feel(mut f: Fingers, what: Touch, id: u32, x: f32, y: f32, now: f64) 
     }
 }
 
+/// Whether it is time for what is due `at`. When it is long past that, what waits to be told comes first.
+priv fn Fingers.is_time(mut f: Fingers, mut at: f64, now: f64) -> bool {
+    if at == 0.0 || now < at { return false }
+    if now - at > LATE_MS && !f.late { f.late = true; at = now + AGAIN_MS; return false }
+    at = 0.0
+    true
+}
 /// Two fingers were held long enough. True once.
 fn Fingers.helps(mut f: Fingers, now: f64) -> bool {
-    if f.help_at == 0.0 || now < f.help_at { return false }
-    f.help_at = 0.0
-    true
+    let at = f.help_at
+    let due = f.is_time(mut at, now)
+    f.help_at = at
+    due
 }
 /// One finger was held long enough, and where. Once.
 fn Fingers.held(mut f: Fingers, now: f64) -> Option<(f32, f32)> {
-    if f.held_at == 0.0 || now < f.held_at || f.down.len() == 0 { return .None }
-    f.held_at = 0.0
+    if f.down.len() == 0 { return .None }
+    let at = f.held_at
+    let due = f.is_time(mut at, now)
+    f.held_at = at
+    if !due { return .None }
     .Some((f.down[0].x, f.down[0].y))
 }
 /// When to look again, or 0.
