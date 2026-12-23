@@ -1,60 +1,72 @@
 namespace lair
 
-/// A Kanban with no filters, on purpose: the first thing we suggest is asking an agent for them.
+/// A Kanban without filters: adding them is the first thing Home suggests.
 ///
 /// `prev` and `next` are the neighbouring columns, so moving a card keeps working when columns are
-/// added, removed or reordered. One draft is open at a time: `state.adding` holds its column.
-priv const BOARD: str = r##"{"title":"Board","icon":"▦","root":{
-  "type": "scroll", "w": "fill", "h": "fill", "pad": 20,
-  "let": {"last": {"first": "cards", "sort": "-order"}},
+/// added, removed or reordered. `state.card` is the card whose actions are open, `state.assign`
+/// the one being given an owner and `state.adding` the column with a draft.
+priv const BOARD: str = r##"{"title": "Board", "icon": "board", "about": "Launch work by stage", "root": {
+  "type": "scroll", "w": "fill", "h": "fill",
+  "pad": {"when": "{screen.narrow}", "then": [20, 24], "else": [32, 32]},
+  "let": {"last": {"first": "cards", "sort": "-order"}, "total": {"count": "cards"}},
   "children": [
-    {"type": "col", "w": "fill", "gap": 16, "children": [
-      {"type": "text", "text": "Board", "size": "title", "weight": "bold"},
-      {"type": "row", "key": "wide", "if": {"not": "{screen.narrow}"}, "w": "fill", "gap": 12, "align": "start", "children": [@COLUMNS@]},
-      {"type": "col", "key": "narrow", "if": "{screen.narrow}", "w": "fill", "gap": 12, "children": [@COLUMNS@]}
+    {"type": "col", "w": "fill", "gap": 28, "children": [
+      {"type": "row", "w": "fill", "h": 32, "gap": 12, "align": "center", "children": [
+        {"type": "text", "text": "Board", "size": "xl", "weight": "medium"},
+        {"type": "text", "text": "{total} cards", "color": "muted"}
+      ]},
+      {"type": "row", "key": "wide", "if": {"not": "{screen.narrow}"}, "w": "fill", "gap": 24, "align": "start", "children": [@COLUMNS@]},
+      {"type": "col", "key": "narrow", "if": "{screen.narrow}", "w": "fill", "gap": 32, "children": [@COLUMNS@]}
     ]}
   ]
 }}"##
 
 priv const COLUMNS: str = r##"
 {"type": "each", "key": "columns", "from": "columns", "as": "col", "sort": "order", "child":
-  {"type": "col", "w": "fill", "min_w": 180, "pad": 12, "gap": 8, "radius": 14, "bg": "surface", "border": "line",
+  {"type": "col", "w": "fill", "min_w": 180, "gap": 8,
    "let": {
      "prev": {"first": "columns", "where": {"order": {"lt": "{col.order}"}}, "sort": "-order"},
      "next": {"first": "columns", "where": {"order": {"gt": "{col.order}"}}, "sort": "order"},
      "n": {"count": "cards", "where": {"col": "{col.id}"}}
    },
    "children": [
-    {"type": "row", "w": "fill", "gap": 8, "align": "center", "justify": "between", "children": [
-      {"type": "text", "text": "{col.title}", "weight": "bold"},
-      {"type": "badge", "text": "{n}", "tone": "muted"}
+    {"type": "row", "w": "fill", "h": 24, "gap": 8, "align": "center", "children": [
+      {"type": "text", "text": "{col.title}", "size": "sm", "weight": "medium"},
+      {"type": "text", "text": "{n}", "size": "sm", "color": "muted"}
     ]},
-    {"type": "each", "key": "cards", "from": "cards", "as": "c", "where": {"col": "{col.id}"}, "sort": "order",
-     "child": {"type": "card", "w": "fill", "pad": 12, "gap": 8, "children": [
-      {"type": "text", "text": "{c.title}"},
-      {"type": "row", "w": "fill", "gap": 4, "align": "center", "justify": "between", "children": [
-        {"type": "text", "text": "{c.owner|Nobody yet}", "size": "xs", "color": "muted"},
-        {"type": "row", "gap": 2, "children": [
-          {"type": "button", "key": "left", "kind": "quiet", "text": "←", "if": "{prev.id}", "do": [{"put": "cards/{c.id}", "fields": {"col": "{prev.id}"}}]},
-          {"type": "button", "key": "right", "kind": "quiet", "text": "→", "if": "{next.id}", "do": [{"put": "cards/{c.id}", "fields": {"col": "{next.id}"}}]},
-          {"type": "button", "key": "delete", "kind": "quiet", "text": "×", "do": [{"del": "cards/{c.id}"}]}
+    {"type": "each", "key": "cards", "from": "cards", "as": "c", "where": {"col": "{col.id}"}, "sort": "order", "child":
+      {"type": "col", "w": "fill", "gap": 0, "radius": 8, "bg": "surface", "border": {"when": {"eq": ["{state.card}", "{c.id}"]}, "then": "muted", "else": "line"}, "children": [
+        {"type": "col", "key": "face", "w": "fill", "pad": [14, 12], "gap": 6, "radius": 8, "label": "{c.title}, show actions",
+         "do": [{"set": {"card": {"when": {"eq": ["{state.card}", "{c.id}"]}, "then": "", "else": "{c.id}"}}}], "children": [
+          {"type": "text", "text": "{c.title}"},
+          {"type": "text", "text": "{c.owner|Unassigned}", "size": "sm", "color": "muted"}
+        ]},
+        {"type": "row", "key": "actions", "if": {"all": [{"eq": ["{state.card}", "{c.id}"]}, {"ne": ["{state.assign}", "{c.id}"]}]}, "w": "fill", "pad": [6, 6], "gap": 4, "align": "center", "children": [
+          {"type": "button", "key": "left", "kind": "quiet", "icon": "arrow-left", "text": "", "label": "Move to {prev.title}", "if": "{prev.id}", "do": [{"put": "cards/{c.id}", "fields": {"col": "{prev.id}"}}]},
+          {"type": "button", "key": "right", "kind": "quiet", "icon": "arrow-right", "text": "", "label": "Move to {next.title}", "if": "{next.id}", "do": [{"put": "cards/{c.id}", "fields": {"col": "{next.id}"}}]},
+          {"type": "button", "key": "assign", "kind": "quiet", "icon": "user", "text": "", "label": "Assign", "do": [{"set": {"assign": "{c.id}"}}]},
+          {"type": "space"},
+          {"type": "button", "key": "delete", "kind": "quiet", "icon": "trash", "text": "", "label": "Delete card", "do": [{"del": "cards/{c.id}"}]}
+        ]},
+        {"type": "row", "key": "owner", "if": {"all": [{"eq": ["{state.card}", "{c.id}"]}, {"eq": ["{state.assign}", "{c.id}"]}]}, "w": "fill", "pad": [6, 6], "gap": 4, "align": "center", "children": [
+          {"type": "input", "name": "card_owner", "w": "fill", "placeholder": "Assign to", "label": "Owner", "enter": [{"put": "cards/{c.id}", "fields": {"owner": "{form.card_owner}"}}, {"set": {"assign": ""}}]},
+          {"type": "button", "key": "cancel", "kind": "quiet", "icon": "close", "text": "", "label": "Cancel", "do": [{"set": {"assign": ""}}]}
         ]}
       ]}
-     ]},
-     "empty": {"type": "text", "text": "Not a soul.", "size": "sm", "color": "muted"}},
-    {"type": "col", "key": "draft", "if": {"eq": ["{state.adding}", "{col.id}"]}, "w": "fill", "gap": 6, "children": [
-      {"type": "input", "name": "card_title", "w": "fill", "placeholder": "Card title", "enter": [@ADD@]},
-      {"type": "input", "name": "card_owner", "w": "fill", "placeholder": "Owner, if any", "enter": [@ADD@]},
-      {"type": "row", "gap": 6, "children": [
-        {"type": "button", "key": "add", "kind": "primary", "text": "Add", "do": [@ADD@]},
-        {"type": "button", "key": "cancel", "kind": "quiet", "text": "Close", "do": [{"set": {"adding": ""}}]}
-      ]}
+    },
+    {"type": "row", "key": "draft", "if": {"eq": ["{state.adding}", "{col.id}"]}, "w": "fill", "gap": 4, "align": "center", "children": [
+      {"type": "input", "name": "card_title", "w": "fill", "placeholder": "Card title", "label": "Card title", "enter": [@ADD@]},
+      {"type": "button", "key": "add", "icon": "plus", "text": "", "label": "Add card", "do": [@ADD@]},
+      {"type": "button", "key": "cancel", "kind": "quiet", "icon": "close", "text": "", "label": "Cancel", "do": [{"set": {"adding": ""}}]}
     ]},
-    {"type": "button", "key": "open", "if": {"ne": ["{state.adding}", "{col.id}"]}, "w": "fill", "kind": "quiet", "text": "+ Add a card", "do": [{"set": {"adding": "{col.id}"}}]}
+    {"type": "row", "key": "open", "if": {"ne": ["{state.adding}", "{col.id}"]}, "w": "fill", "h": {"when": "{screen.narrow}", "then": 44, "else": 32}, "pad": [14, 0], "gap": 8, "radius": 8, "align": "center", "do": [{"set": {"adding": "{col.id}"}}], "children": [
+      {"type": "icon", "name": "plus", "size": 14, "color": "muted"},
+      {"type": "text", "text": "Add card", "size": "sm", "color": "muted"}
+    ]}
   ]}
 }"##
 
 /// The draft stays open afterwards, so several cards can go in one after another.
-priv const ADD: str = r##"{"add": "cards", "fields": {"title": "{form.card_title}", "owner": "{form.card_owner}", "col": "{col.id}", "order": "{last.order|1}"}}"##
+priv const ADD: str = r##"{"add": "cards", "fields": {"title": "{form.card_title}", "col": "{col.id}", "order": "{last.order|1}"}}"##
 
 priv fn board() -> str { BOARD.replace("@COLUMNS@", COLUMNS).replace("@ADD@", ADD) }
