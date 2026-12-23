@@ -53,6 +53,9 @@ priv fn open_window() -> u8
     let made = vampi_client.core.Core.new(vampi_client.core.Device { seed, name: device_name(), mac, px: scale }, now, wall)
     let core = match move made { .Ok(c) => move c, .Err(t) => { std.sys.Stdio.eprintln("vampi: the pages cannot run: ${t.why}"); return 1 } }
     core.place(os_zone(), os_place())
+    let clock = std.hot.box_new_shared<u64>(0)
+    let over = std.sync.WaitFlag.new()
+    core.within(clock)
     let s = Shell { core: move core, dir: dir.clone(), fonts: font_folder(), frame, offset: wall - now }
     s.measure(window, frame.w, frame.h)
     s.look()
@@ -71,6 +74,7 @@ priv fn open_window() -> u8
             let net = fork { run_network(jobs, news) }
             let keeper = fork { run_keeper(dir, kept) }
             let open = fork { if door is .Some(fd) { run_door(fd, secret, news) } }
+            let beats = fork { beat(clock, over) }
             let asked = fork { if lab.len() > 0 { run_lab(lab, asks, says) } }
             run_window(mut s, mut window, wish, jobs, news, kept, asks, says)
             // What is kept is on the disk before the program ends. A connection that is being made cannot be broken off, and
@@ -85,6 +89,8 @@ priv fn open_window() -> u8
             std.tasks.Task.join_ok<()>(move net)
             std.tasks.Task.join_ok<()>(move open)
             std.tasks.Task.join_ok<()>(move asked)
+            over.notify_all()
+            std.tasks.Task.join_ok<()>(move beats)
         }
     }
     if move door is .Some(fd) { std.sys.Net.close(move fd) ?? () }
@@ -93,8 +99,19 @@ priv fn open_window() -> u8
     kept.release()
     asks.release()
     says.release()
+    over.close()
     0
 }
+
+/// Keeps the clock that ends pages which take too long. It adds what it waited, not what passed, so that a machine that slept or was busy
+/// elsewhere ends no page.
+fn beat(clock: u64, over: std.sync.WaitFlag, every: u64 = BEAT_MS) {
+    while !over.is_set() {
+        let _ = over.wait_timeout(every * 1_000_000)
+        let _ = std.hot.try_with_box_mut<u64, ()>(clock) { mut v => v += every }
+    }
+}
+const BEAT_MS: u64 = 250
 
 /// Until the window closes.
 priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, kept: std.sync.Channel<Kept>, asks: std.sync.Channel<str>, says: std.sync.Channel<str>)

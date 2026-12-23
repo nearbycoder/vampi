@@ -117,6 +117,23 @@ export function AutomationMay({ may = [] }) {
 
 // ---- one automation
 
+// What the other service needs to send here. The secret itself is only ever drawn by the client.
+export function DeliveryRow({ automation: a }) {
+  const words = { none: 'It takes nothing until it has a signing secret.', new: 'Copy the new secret to the service. It is shown once.', set: 'Every delivery is checked with the signing secret.' }
+  return (
+    <SettingGroup title="What sends to it">
+      <Col w="fill" gap={14} pad={16}>
+        <SettingFact label="Address"><Text size="sm" mono select>{a.address ?? ''}</Text></SettingFact>
+        <Text size="sm" color="muted">{words[a.secret] ?? words.none}</Text>
+        <SettingActs>
+          {a.secret === 'new' && <Trusted do={{ automation: a.id, task: 'show_secret' }} kind="primary" />}
+          <Trusted do={{ automation: a.id, task: 'secret' }} kind={a.secret === 'new' || a.secret === 'set' ? undefined : 'primary'} />
+        </SettingActs>
+      </Col>
+    </SettingGroup>
+  )
+}
+
 export function Automation({ automation: a, runs, onBack }) {
   const s = automationState(a), rows = useRecords('automations'), waits = a.status === 'waiting' || a.status === 'refused'
   return (
@@ -134,6 +151,7 @@ export function Automation({ automation: a, runs, onBack }) {
         </Col>
       )}
       {a.when !== 'hook' && !waits && <ScheduleRow automation={a} />}
+      {a.when === 'hook' && !waits && <DeliveryRow automation={a} />}
       {!waits && <SettingGroup title="What it may do"><Col w="fill" pad={16}><AutomationMay may={a.may} /></Col></SettingGroup>}
       {!waits && <RunList runs={runs} />}
       <AutomationProgram automation={a} />
@@ -292,7 +310,7 @@ export const samples = {
       code: "const issues = linear.list_issues({ assignee: 'me', state: 'open' })\nconst events = calendar.list_events({ day: today() })\nconst due = records('tasks').filter(t => t.due <= today() && !t.done)\n\nconst words = agent.write('A short summary: what is due, what is stuck.', { issues, events, due })\nrecords('briefings').put('today', { words, day: today() })" },
     { id: 'pulls', title: 'Pull requests', about: 'Keeps Pull requests up to date from GitHub.', icon: 'git-pull-request', who: 'Claude Code', status: 'failing', why: 'GitHub did not accept the key', when: 'every 5m', words: 'Every 5 minutes', next: 'in 3 minutes', last: '2 minutes ago', next_ms: PER(5, 48), page: 'pulls', page_title: 'Pull requests', may: [{ service: 'GitHub', icon: 'git-merge', does: 'List pull requests', mode: 'auto' }, { service: 'GitHub', icon: 'git-merge', does: 'Read reviews and checks', mode: 'auto' }], code: "const pulls = github.list_pull_requests({ involves: 'me', state: 'open' })\nrecords('pulls').replace(pulls)" },
     { id: 'inbox', title: 'Draft replies', about: 'Finds mail that waits for an answer and drafts one for each. Nothing is sent.', icon: 'mail', who: 'Codex', status: 'on', when: 'every 3h', words: 'Every 3 hours', next: 'today at 12:00', last: 'today at 09:00', next_ms: [at(12), at(15), at(18), at(21)], may: [{ service: 'Gmail', icon: 'mail', does: 'Search mail', mode: 'auto' }, { service: 'Gmail', icon: 'mail', does: 'Create drafts', writes: true, mode: 'auto' }], code: "for (const t of gmail.search_threads({ q: 'is:unread to:me' }))\n  gmail.create_draft({ thread: t.id, body: agent.write('A short reply', t) })" },
-    { id: 'deploys', title: 'Deploy log', about: 'Writes each deployment to Deploys when Vercel reports one.', icon: 'rocket', who: 'you', status: 'on', when: 'hook', words: 'When Vercel reports a deployment', last: 'yesterday at 17:52', next_ms: [], may: [], page: 'deploys', page_title: 'Deploys' },
+    { id: 'deploys', title: 'Deploy log', about: 'Writes each deployment to Deploys when Vercel reports one.', icon: 'rocket', who: 'you', status: 'on', when: 'hook', words: 'When something is sent', address: 'https://studio.example.org/hook/deploys', secret: 'set', last: 'yesterday at 17:52', next_ms: [], may: [], page: 'deploys', page_title: 'Deploys' },
     { id: 'water', title: 'Plants', about: 'Adds a task for each plant that needs water.', icon: 'leaf', who: 'Claude Code', status: 'paused', when: '0 9 * * 6', words: 'Saturdays at 09:00', last: 'on 12 December', next_ms: [], may: [] },
     { id: 'digest', title: 'Weekly digest', about: "Every Friday it reads the week's finished Linear issues, writes a summary and posts it to #team in Slack.", icon: 'send', who: 'Claude Code', status: 'waiting', when: '0 16 * * 5', words: 'Fridays at 16:00', terms: 3, was: 'It posts to #team, not to #product', next_ms: [], may: [{ service: 'Linear', icon: 'layers', does: 'List finished issues', mode: 'auto' }, { service: 'Slack', icon: 'hash', does: 'Post one message to #team', writes: true, mode: 'auto' }, { service: 'between services', icon: 'arrow-right', does: 'Send what it read in Linear to Slack', writes: true, mode: 'auto' }], code: "const done = linear.list_issues({ state: 'done', since: today(-7) })\nslack.post_message({ channel: '#team', text: agent.write('A summary of this week', done) })" },
   ],

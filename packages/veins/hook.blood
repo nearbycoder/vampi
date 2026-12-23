@@ -1,0 +1,111 @@
+/// Deliveries that other services send by themselves, and how each proves that they are its own. All of them sign what they send with a
+/// secret that only they and this server know. What differs is where the signature is, what it covers, and whether the time is part of it.
+namespace veins
+
+/// The ways of signing that are known, as `{"hook":NAME}` in a source. `standard` is standardwebhooks.com, which Svix and many others use.
+pub const HOOKS: [str; 5] = ["standard", "github", "stripe", "slack", "linear"]
+
+/// How far the time of a delivery may be from ours, in seconds.
+pub const HOOK_SECONDS: i64 = 300
+
+/// What the host hands on of a request: headers by their small names.
+pub const HOOK_HEADERS: [str; 13] = [
+    "webhook-id", "webhook-timestamp", "webhook-signature", "svix-id", "svix-timestamp", "svix-signature", "x-hub-signature-256", "x-github-delivery",
+    "stripe-signature", "x-slack-signature", "x-slack-request-timestamp", "linear-signature", "linear-delivery",
+]
+
+/// A delivery that is what it says. `once` are names under which it must not have come before. `timed` when it cannot be sent again
+/// after [[HOOK_SECONDS]] anyway, so that they need not be kept for longer.
+pub struct Delivery { once: Vec<str>, timed: bool }
+
+priv fn header(headers: Vec<(str, str)>, name: str) -> str {
+    for h in headers { if h.0 == name { return h.1.trim().clone() } }
+    ""
+}
+
+/// Whether one of `tags` is what `secret` makes of `signed`. The time that takes says nothing about how much of one was right.
+priv fn is_signed(secret: [u8], signed: [u8], tags: Vec<Vec<u8>>) -> bool {
+    let ok = false
+    for t in tags { if t.len() == 32 && std.crypto.hmac_sha256_verify(secret, signed, t) { ok = true } }
+    ok
+}
+
+priv fn is_near(at: i64, now: i64) -> bool { at >= now - HOOK_SECONDS && at <= now + HOOK_SECONDS }
+
+priv fn from_base64(s: str) -> Option<Vec<u8>> {
+    let d = std.bytes.of_str(s)
+    if (try std.enc.base64_decode_vec(d, .Standard)).ok() is .Some(v) { return .Some(v) }
+    (try std.enc.base64_decode_vec(d, .StandardNoPad)).ok()
+}
+
+priv fn hex_tag(s: str) -> Vec<Vec<u8>> { match (try std.enc.hex_decode_vec(s)).ok() { .Some(t) if s.len() == 64 => [t], _ => [] } }
+
+priv fn before_body(lead: str, body: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(lead.len() + body.len())
+    b.push_str(lead)
+    b.push_bytes(body)
+    b
+}
+
+/// The way that these headers are signed in, or blank.
+priv fn hook_way(headers: Vec<(str, str)>) -> str {
+    if header(headers, "webhook-signature").len() > 0 || header(headers, "svix-signature").len() > 0 { "standard" }
+    else if header(headers, "stripe-signature").len() > 0 { "stripe" }
+    else if header(headers, "x-slack-signature").len() > 0 { "slack" }
+    else if header(headers, "linear-signature").len() > 0 { "linear" }
+    else if header(headers, "x-hub-signature-256").len() > 0 { "github" } else { "" }
+}
+
+/// Checks a delivery for `source`, which may say how it has to be signed. `.None` is one that is not signed right, or is too old or too new.
+/// An empty secret never fits. The caller has to see that it did not come before.
+pub fn check_hook(source: std.json.Value, secret: str, body: [u8], headers: Vec<(str, str)>, now_ms: i64) -> Option<Delivery> {
+    let way = hook_way(headers)
+    let only = at(source, "hook").as_str() ?? ""
+    if secret.len() < 8 || way == "" || (only.len() > 0 && only != way) { return .None }
+    let now = now_ms / 1000
+    let key = std.bytes.of_str(secret)
+    // The body stands for itself, whatever name is put on it: only some of these ways sign that name.
+    let same = "body:${std.enc.hex_32(std.crypto.sha256(body))}"
+    match way {
+        "standard" => {
+            let lead = if header(headers, "webhook-signature").len() > 0 { "webhook" } else { "svix" }
+            let (id, at) = (header(headers, "$lead-id"), header(headers, "$lead-timestamp"))
+            if id == "" || id.len() > 200 || !is_near(std.num.parse_i64(at) ?? 0, now) { return .None }
+            if secret.starts_with("whsec_") { key = from_base64(secret[6..secret.len()].clone()) ?? return .None }
+            let tags: Vec<Vec<u8>> = []
+            for part in header(headers, "$lead-signature").split(" ") { if part.starts_with("v1,") && tags.len() < 8 { if from_base64(part[3..part.len()].clone()) is .Some(t) { tags.push(t) } } }
+            if !is_signed(key, before_body("$id.$at.", body).view_of(), tags) { return .None }
+            .Some(Delivery { once: ["id:$id"], timed: true })
+        }
+        "stripe" => {
+            let (at, tags): (str, Vec<Vec<u8>>) = ("", [])
+            for part in header(headers, "stripe-signature").split(",") {
+                let p = part.trim()
+                if p.starts_with("t=") { at = p[2..p.len()].clone() }
+                if p.starts_with("v1=") && tags.len() < 8 { for t in hex_tag(p[3..p.len()].clone()) { tags.push(t.clone()) } }
+            }
+            if !is_near(std.num.parse_i64(at) ?? 0, now) || !is_signed(key, before_body("$at.", body).view_of(), tags) { return .None }
+            // Stripe sends an event again under a new time, with the same id in it.
+            .Some(Delivery { once: [same], timed: false })
+        }
+        "slack" => {
+            let (at, said) = (header(headers, "x-slack-request-timestamp"), header(headers, "x-slack-signature"))
+            if !is_near(std.num.parse_i64(at) ?? 0, now) || !said.starts_with("v0=") { return .None }
+            if !is_signed(key, before_body("v0:$at:", body).view_of(), hex_tag(said[3..said.len()].clone())) { return .None }
+            .Some(Delivery { once: ["$at $same"], timed: true })
+        }
+        "linear" => {
+            if !is_signed(key, body, hex_tag(header(headers, "linear-signature"))) { return .None }
+            // The time is in what is signed, in milliseconds.
+            let sent = at(std.json.Value.parse_bytes(body) ?? .Null, "webhookTimestamp").as_i64() ?? 0
+            if !is_near(sent / 1000, now) { return .None }
+            .Some(Delivery { once: [same], timed: true })
+        }
+        _ => {
+            let said = header(headers, "x-hub-signature-256")
+            if !said.starts_with("sha256=") || !is_signed(key, body, hex_tag(said[7..said.len()].clone())) { return .None }
+            // GitHub signs neither a time nor the number of the delivery, so what was sent once is known by itself, for long.
+            .Some(Delivery { once: [same], timed: false })
+        }
+    }
+}

@@ -7,8 +7,8 @@ priv const TICK_MS: u64 = 40
 /// How often a quiet client hears from us, so neither it nor a proxy takes the silence for a dead line.
 priv const PING_MS: u64 = 25_000
 
-/// Fixed facts about this process.
-priv struct Nest { work: str, web: str, mcp_url: str }
+/// Fixed facts about this process. `host` is the name in `--url`.
+priv struct Nest { dir: str, host: str, work: str, web: str, mcp_url: str }
 
 /// A running agent and the token its tool calls carry.
 priv struct Live { token: str, run: coven.Run }
@@ -18,7 +18,11 @@ priv struct Live { token: str, run: coven.Run }
 priv struct Pass { chat: str, agent: str, token: str }
 
 /// `rest` while only who pressed was told. `due` is when what changed by itself may go out again. `learning` while words are still being read into the search.
-priv struct Den { room: coven.Room, lines: Vec<Line> = [], due: u64 = 0, sent: u64 = 0, learn_due: u64 = 0, learning: bool = true, runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], clocks: Vec<u64> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false, rest: bool = false }
+priv struct Den { room: coven.Room, lines: Vec<Line> = [], due: u64 = 0, sent: u64 = 0, learn_due: u64 = 0, learning: bool = true, runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], clocks: Vec<u64> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false, rest: bool = false,
+    /// How fast things come, for each device, chat and feed.
+    acts: coven.Pace, bytes: coven.Pace, calls: coven.Pace, hooks: coven.Pace, slow_said: i64 = 0,
+    /// The server ends and starts again, with a copy in place of everything.
+    again: bool = false }
 
 /// The token for this agent in this chat, made at its first turn. Blank when the machine gives no
 /// randomness.
@@ -59,8 +63,9 @@ priv linear struct Hall {
 }
 
 fn Hall.new(move nest: Nest, move zone: time.TimeZone, move keeper: std.sync.Sink<crypt.Job>) -> Hall needs { std.sys.Env, std.sys.Clock } {
+    let (acts, bytes, hooks) = coven.paces()
     Hall {
-        den: std.sync.Mutex.new(Den { room: coven.Room.new(crypt.now_ms()) })
+        den: std.sync.Mutex.new(Den { room: coven.Room.new(crypt.now_ms()), acts, bytes, calls: coven.Pace.new(10.0, 600.0), hooks })
         jobs: std.sync.Channel.unbounded()
         events: std.sync.Channel.unbounded()
         chores: std.sync.Channel.unbounded()
@@ -152,7 +157,9 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
             .Sign { step } => { let _ = h.signs.try_send(step.clone()) }
             .Say { call, body } => answer_held(call, body, h),
             .Tell { who, words } => tell(who, words, h),
-            .Copy => { let _ = h.keeper.try_send(crypt.Job.Other { name: "vampi-${crypt.now_ms() / 1000}.db" }) }
+            .Copy { alone } => { let _ = h.keeper.try_send(crypt.Job.Other { name: "copy ${copy_name(if alone { "-auto" } else { "" })}" }) }
+            .DropCopy { path } => { let _ = h.keeper.try_send(crypt.Job.Other { name: "drop $path" }) }
+            .PutBack { path } => if wish_back(h.nest.dir, path) { std.sync.Mutex.with(h.den) { mut d => d.again = true } } else { coven.copy_trouble("The disk did not take it.", true)? },
             .Stop { chat } => h.control.stop(chat),
             .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
@@ -307,13 +314,14 @@ priv fn flow(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, coven.En
 }
 
 /// The server's heartbeat, on the same thread as every request.
-priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
+priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Slate, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
     let beats: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
         try {
             let clocks = std.sync.Mutex.with(h.den) { mut d => d.clocks.clone() }
             for c in clocks { coven.wind(c) }
+            crypt.Slate.turn()
             hear_labor(h)?
             if hear(h)? { mark(h) }
             if hear_chores(h)? { mark(h) }
@@ -323,7 +331,7 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Crypt, coven.Shelf,
             let beat = beats.fetch_add(1, .Relaxed)
             if beat % (1000 / TICK_MS) == 0 {
                 if flow(h)? { mark(h) }
-                if coven.present(connected(h), h.zone)? { mark(h) }
+                if coven.present(connected(h), h.zone, std.sync.Mutex.with(h.den) { mut d => d.room.shows_code() })? { mark(h) }
                 dismiss_removed(h)?
             }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
@@ -331,6 +339,7 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Crypt, coven.Shelf,
             if is_due(h) { send(h)? }
             learn(beat, h)?
         } catch { crypt.Broken { why } => std.sys.Stdio.eprintln("vampi: the database failed: $why") }
-        .Continue
+        let again = std.sync.Mutex.with(h.den) { mut d => d.again }
+        if again { .Stop } else { .Continue }
     }
 }

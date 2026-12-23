@@ -391,26 +391,26 @@ priv fn codex_listed(result: std.json.Value) -> Vec<Model> {
 }
 
 /// The models Codex offers this person. It opens no session. Empty when Codex cannot say.
-pub fn codex_models() -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    codex_listed(field(codex_ask("model/list", codex_all()), "result"))
+pub fn codex_models(over: || -> bool) -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    codex_listed(field(codex_ask("model/list", codex_all(), over), "result"))
 }
 
 /// Asks Codex one thing outside a chat and returns the whole reply, with its `result` or `error`.
-/// `Null` when Codex is missing, breaks or says nothing for half a minute.
-priv fn codex_ask(method: str, params: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+/// `Null` when Codex is missing, breaks or says nothing for half a minute, or when it is `over`.
+priv fn codex_ask(method: str, params: std.json.Value, over: || -> bool) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let .Some(path) = locate("codex") else { return .Null }
     let cmd = std.sys.command(path)
     cmd.args = codex_arguments()
     cmd.env = .Some(own_env())
     let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => return .Null }
-    let reply = try { codex_exchange(mut child, method, params)? } catch { std.sys.IoError { .. } => std.json.Value.Null }
+    let reply = try { codex_exchange(mut child, method, params, over)? } catch { std.sys.IoError { .. } => std.json.Value.Null }
     child.close_stdin()
     let _ = child.wait_within(GRACE_NS) ?? .None
     std.sys.IoChild.abort(move child)
     reply
 }
 
-priv fn codex_exchange(mut child: std.sys.IoChild, method: str, params: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+priv fn codex_exchange(mut child: std.sys.IoChild, method: str, params: std.json.Value, over: || -> bool) -> std.json.Value needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let c = codex_start(Job { chat: "", agent: "codex", prompt: "", session: "", system: "", model: "", effort: "", cwd: "", mcp_url: "", mcp_token: "" }, "")
     child.write_all(std.bytes.of_str("${c.out[0]}\n").view_of())?
     let rest = std.bytes.Bytes.new()
@@ -418,8 +418,9 @@ priv fn codex_exchange(mut child: std.sys.IoChild, method: str, params: std.json
     let start = std.sys.Clock.now()
     loop {
         chunk.clear()
-        let left = 30_000_000_000 - std.num.min(std.sys.Clock.now() - start, 30_000_000_000)
-        if child.read_stdout_within(mut chunk, left)? == 0 { return .Null }
+        if over() || std.sys.Clock.now() - start > 30_000_000_000 { return .Null }
+        let got = try { child.read_stdout_within(mut chunk, TICK_NS)? } catch { std.sys.IoError { kind: .TimedOut, .. } => continue, _ => ? }
+        if got == 0 { return .Null }
         for line in lines_in(mut rest, chunk.view_of()) {
             let v = std.json.Value.parse(line) ?? std.json.Value.Null
             if !text(v, "method").is_empty() { continue }

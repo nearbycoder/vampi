@@ -64,14 +64,14 @@ test "what is still under way counts at once, and is there afterwards" {
     defer { std.sync.Channel.release(move out); std.sync.Channel.release(move back) }
     // Nothing is stored before the end, and then a server that starts anew finds all of it.
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
-        provide { Behind(out, back, false), Indexed } { assert story()? == real; keep_up(out, back, mut Left {})? }
+        provide { Slate.None, Behind(out, back, false), Indexed } { assert story()? == real; keep_up(out, back, mut Left {})? }
         provide { OnSql } { assert everything()? == kept }
     }
     empty(out, back)
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Behind(out, back, false) } { provide { NowAndThen(out, back), Indexed } { assert story()? == real } }
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Slate.None, Behind(out, back, false) } { provide { NowAndThen(out, back), Indexed } { assert story()? == real } }
     empty(out, back)
     // Parts of a long list, from both ends, while some of it is stored, some changed since and some dropped.
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Behind(out, back, false) } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Slate.None, Behind(out, back, false) } {
         let left = Left {}
         for i in 0..40i64 { Store.write([.Set { key: "x\t${padded(i)}", value: "old $i" }])? }
         keep_up(out, back, mut left)?
@@ -96,7 +96,7 @@ test "what is still under way counts at once, and is there afterwards" {
 test "what was read before is not told again once it changed" {
     let (out, back): (std.sync.Channel<Job>, std.sync.Channel<News>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
     defer { std.sync.Channel.release(move out); std.sync.Channel.release(move back) }
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Behind(out, back, false) } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Slate.None, Behind(out, back, false) } {
         let left = Left {}
         // Each name is read before and after every change, also those that were not there, with the keeper coming by in different places.
         for round in 0..12i64 {
@@ -205,4 +205,94 @@ test "words are found by their beginning, titles first" {
     w.drop("c")
     w.put("a", "Milk", "")
     assert std.text.join(w.find(words_of("Water"), "", 9, false).keys, "") == "db"
+}
+
+/// A slate in memory, one text after another.
+priv layer InBytes(at: u64): Slate {
+    fn write(_n: u64, note: [u8]) { std.hot.with_box_mut<std.bytes.Bytes, ()>(at) { mut b => b.push_bytes(note) } }
+    fn settled(_n: u64) {}
+    fn turn() {}
+}
+
+test "a slate that is cut or spoiled at any byte has everything before that place" {
+    let (out, back): (std.sync.Channel<Job>, std.sync.Channel<News>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+    defer { std.sync.Channel.release(move out); std.sync.Channel.release(move back) }
+    let box = std.hot.box_new<std.bytes.Bytes>(std.bytes.Bytes.new())
+    let (ends, was): (Vec<u64>, Vec<str>) = ([0], [""])
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, InBytes(box), Behind(out, back, false) } {
+        for i in 0..12i64 {
+            Store.write([.Set { key: "a$i", value: "Zuckerwatte ä $i" }, if i % 3 == 2 { .Drop { key: "a${i - 1}" } } else { .Set { key: "b", value: "$i" } }])?
+            ends.push(std.hot.with_box_mut<std.bytes.Bytes, u64>(box) { mut b => b.len() })
+            was.push(everything()?)
+        }
+    }
+    let whole = std.hot.with_box_mut<std.bytes.Bytes, Vec<u8>>(box) { mut b => b.view_of().to_vec() }
+    // Reading a cut one gives the notes that are whole, at every byte.
+    for cut in 0..whole.len() + 1 {
+        let (some, size) = notes(whole[0..cut])
+        let n: u64 = 0
+        while n + 1 < ends.len() && ends[n + 1] <= cut { n += 1 }
+        assert some.len() == n && size == ends[n]
+        // A few of them are taken up for real, which takes longer.
+        if cut % 37 == 0 || cut == whole.len() { provide { sql.sqlite.Memory } { assert take_up(move some)? == n; provide { OnSql } { assert everything()? == was[n] } } }
+    }
+    for at in 0..whole.len() {
+        let bad = whole.clone()
+        bad[at] = bad[at] ^ 0x41
+        let n: u64 = 0
+        while ends[n + 1] <= at { n += 1 }
+        assert notes(bad).0.len() == n
+    }
+}
+
+priv fn notes_in(b: [u8]) -> Vec<Note> { notes(b).0 }
+
+test "what the database has is not taken up again, nor what does not follow" {
+    let (m1, a) = note_of(Mark {}, 5, [.Set { key: "k", value: "1" }])
+    let (m2, b) = note_of(m1, 6, [.Set { key: "k", value: "2" }])
+    let (m3, c) = note_of(m2, 7, [.Set { key: "k", value: "3" }])
+    // Another time that also had a second change, and a third after it.
+    let (o2, d) = note_of(m1, 9, [.Set { key: "k", value: "other 2" }])
+    provide { sql.sqlite.Memory } {
+        // Notes come from several files in any order.
+        let all = notes_in(c.view_of())
+        for n in move notes_in(a.view_of()) { all.push(move n) }
+        assert take_up(move all)? == 1 && last_mark()? == m1
+        let more = notes_in(c.view_of())
+        for n in move notes_in(d.view_of()) { more.push(move n) }
+        assert take_up(move more)? == 1 && last_mark()? == o2
+        // The third one follows the other second, so it is from a time that was given up.
+        let rest = notes_in(c.view_of())
+        for n in move notes_in(b.view_of()) { rest.push(move n) }
+        assert take_up(move rest)? == 0 && m3.n == 3
+        provide { OnSql } { assert Store.read("k")? == .Some("other 2") }
+    }
+}
+
+test "what there is is weighed as it changes, and the oldest changes go when there is no room for them" {
+    provide { std.sys.Clock.Test, InMemory, Indexed } {
+        for i in 0..100i64 { put(if i % 2 == 0 { "board/cards" } else { "board/days" }, "r$i", obj("{\"title\":\"${"x".repeat(i.to_u64() * 10)}\"}"), By { who: "you" })? }
+        put("pages", "a", obj(r#"{"hash":"h1"}"#), By { who: "claude" })?
+        keep_source("h1", "12345")?
+        keep_source("h1", "12345")?
+        for i in 0..50i64 { delete("board/cards", "r${i * 2}", By { who: "you" })? }
+        pour("board/days", "r1", .Some(obj(r#"{"title":"short"}"#)))?
+        let sum: u64 = 0
+        for r in all("board/days")? { sum += bare(r).len() }
+        assert bytes("board/cards")? == 0 && bytes("board/days")? == sum && bytes_under("board/")? == sum
+        assert size("records")? == sum + bytes("pages")? && size("sources")? == 5
+        // An older database without the numbers comes to the same.
+        let (records, journal) = (size("records")?, size("journal")?)
+        for name in ["records", "journal", "sources"] { set_meta(name, "0")? }
+        weigh()?
+        assert size("records")? == records && size("journal")? == journal && size("sources")? == 5 && bytes("board/days")? == sum
+        // The oldest go, and those of pages stay.
+        put("cards", "late", obj(r#"{"title":"Late"}"#), By { who: "you" })?
+        let late = last_rev()?
+        loop { if !forget(2_000, ["pages"])? { break } }
+        assert size("journal")? <= 2_000 && change(1)? is .None && change(101)? is .Some(_) && versions("pages", "a", 9)?.len() == 1
+        assert undo_one(late)? is .Some(_) && !has("cards", "late")?
+        // It does not begin at the start each time.
+        assert !forget(2_000, ["pages"])? && (std.num.parse_i64(meta("forgot")? ?? "0") ?? 0) > 100
+    }
 }

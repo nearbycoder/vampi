@@ -1,0 +1,132 @@
+/// The slate: what was decided and may not be in the database yet. A change is written here before anybody hears that it is done, so a
+/// process that is killed right after loses nothing. The host does the writing, for this package touches no files: see
+/// `apps/server/slate.blood`.
+///
+/// Each note holds the check sum of the one before, and the database says which note it has last. So [[after]] takes up exactly what came
+/// next, in order, and stops where anything is missing, cut, spoiled or left over from another time.
+namespace crypt
+
+pub service Slate {
+    /// Hands `note` to the system. When this fails, nothing was decided.
+    fn write(n: u64, note: [u8]) fails { Broken }
+    /// The database has everything up to `n`, also when the power goes, so those notes are not needed any more.
+    fn settled(n: u64)
+    /// Comes by often, so that what was written also reaches the disk soon.
+    fn turn()
+}
+
+/// For a store that needs none: tests, and a host whose memory is all there is.
+pub layer crypt.Slate.None: Slate {
+    fn write(_n: u64, _note: [u8]) {}
+    fn settled(_n: u64) {}
+    fn turn() {}
+}
+
+/// The change that the database has last, and the check sum of its note. Zeros in a new one.
+@derive(std.Eq, Copy)
+pub struct Mark { pub n: u64 = 0, pub sum: u64 = 0 }
+
+/// One change as it was noted: `before` is the sum of the one it follows.
+pub struct Note { pub mark: Mark, priv before: u64, priv edits: Vec<Edit> }
+
+/// Length of the rest, number, time, sum of the note before. After the edits comes the sum of all that.
+priv const HEAD: u64 = 32
+priv const TAIL: u64 = 8
+
+priv fn note_of(before: Mark, at_ns: i64, edits: Vec<Edit>) -> (Mark, std.bytes.Bytes) {
+    let size: u64 = HEAD + TAIL
+    for e in edits { size += weight(e) }
+    let b = std.bytes.Bytes.with_capacity(size)
+    b.push_u64_le(0)
+    b.push_u64_le(before.n + 1)
+    b.push_u64_le(std.num.max<i64>(at_ns, 0).to_u64())
+    b.push_u64_le(before.sum)
+    for e in edits { match e { .Set { key, value } => put_edit(mut b, 1, key, value), .Drop { key } => put_edit(mut b, 0, key, "") } }
+    let whole = b.len() + TAIL
+    let first = b.slice_mut(0, 8)
+    for i in 0..8u64 { first[i] = ((whole >> (i * 8)) & 255).to_u8() }
+    let sum = sum_of(b.view_of())
+    b.push_u64_le(sum)
+    (Mark { n: before.n + 1, sum }, move b)
+}
+
+priv fn put_edit(mut b: std.bytes.Bytes, did: u8, key: str, value: str) {
+    b.push_byte(did)
+    b.push_u32_le(key.len().to_u32())
+    b.push_u32_le(value.len().to_u32())
+    b.push_str(key)
+    b.push_str(value)
+}
+
+/// One bit less than there is, so that a database without unsigned numbers can hold it.
+priv fn sum_of(d: [u8]) -> u64 { std.hash.xxh64(d, 0) >> 1 }
+
+priv fn u64_at(d: [u8], at: u64) -> u64 { let n: u64 = 0; for i in 0..8u64 { n = n | (d[at + i].to_u64() << (i * 8)) }; n }
+priv fn u32_at(d: [u8], at: u64) -> u64 { let n: u64 = 0; for i in 0..4u64 { n = n | (d[at + i].to_u64() << (i * 8)) }; n }
+
+/// The notes at the start of `d`, and how far they go. What follows them is no whole note.
+pub fn notes(d: [u8]) -> (Vec<Note>, u64) {
+    let out: Vec<Note> = []
+    let at: u64 = 0
+    while at + HEAD + TAIL <= d.len() {
+        let len = u64_at(d, at)
+        if len < HEAD + TAIL || len > d.len() - at { break }
+        let body = d[at..at + len - TAIL]
+        let sum = u64_at(d, at + len - TAIL)
+        if sum_of(body) != sum { break }
+        let .Some(edits) = edits_in(body) else { break }
+        out.push(Note { mark: Mark { n: u64_at(body, 8), sum }, before: u64_at(body, 24), edits })
+        at += len
+    }
+    (out, at)
+}
+
+priv fn edits_in(d: [u8]) -> Option<Vec<Edit>> {
+    let out: Vec<Edit> = []
+    let at = HEAD
+    while at < d.len() {
+        if d.len() - at < 9 { return .None }
+        let (k, v) = (u32_at(d, at + 1), u32_at(d, at + 5))
+        let from = at + 9
+        if d.len() - from < k + v { return .None }
+        let key = std.text.from_utf8_slice(d[from..from + k]) catch { _ => return .None }
+        if d[at] == 0 { out.push(.Drop { key }) } else {
+            let value = std.text.from_utf8_slice(d[from + k..from + k + v]) catch { _ => return .None }
+            out.push(.Set { key, value })
+        }
+        at = from + k + v
+    }
+    .Some(out)
+}
+
+/// Those of `all` that follow `last` one after another, wherever they were found.
+priv fn chain(move all: Vec<Note>, last: Mark) -> Vec<Note> {
+    let by: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..all.len() { let same = by.lookup(all[i].mark.n) ?? []; same.push(i); by.insert(all[i].mark.n, same) }
+    let out: Vec<Note> = []
+    let now = last
+    loop {
+        let next: Option<u64> = .None
+        for i in by.lookup(now.n + 1) ?? [] { if all[i].before == now.sum { next = .Some(i) } }
+        let .Some(i) = next else { break }
+        now = all[i].mark
+        out.push(Note { mark: now, before: all[i].before, edits: std.mem.take(mut all[i].edits) })
+    }
+    out
+}
+
+/// What the database has last.
+pub fn last_mark() -> Mark needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA)?
+    let n = sql"SELECT n FROM noted WHERE one = 1".scalar_opt<i64>()? ?? 0
+    let sum = sql"SELECT sum FROM noted WHERE one = 1".scalar_opt<i64>()? ?? 0
+    Mark { n: n.to_u64(), sum: sum.to_u64() }
+}
+
+/// Stores what `all` has that the database does not, and says how many changes that were. For a start, before anybody reads.
+pub fn take_up(move all: Vec<Note>) -> u64 needs { sql.Db } fails { sql.Error, Broken } {
+    let more = chain(move all, last_mark()?)
+    let batches = [Batch { mark: n.mark, edits: n.edits.clone() } for n in more]
+    if batches.len() > 0 { settle(batches)? }
+    batches.len()
+}

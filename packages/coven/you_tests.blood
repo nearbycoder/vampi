@@ -9,7 +9,7 @@ test "automations can do nothing to this machine or its devices, however they we
     provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
         wait(5000)
         open()?
-        let token = pair(invite()?, "Phone")?
+        let token = pair(invite()?.typed, "Phone")?
         let phone = device_of(token)? ?? ""
         let fx: Vec<Effect> = []
         for what in [
@@ -35,7 +35,7 @@ test "what a page may not do by itself needs a press with the words it has now" 
     provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
         wait(5000)
         open()?
-        let phone = device_of(pair(invite()?, "Phone")?)? ?? ""
+        let phone = device_of(pair(invite()?.typed, "Phone")?)? ?? ""
         // Sent as an ordinary action, none of these does anything.
         for what in [
             r#"{"pair":true}"#, r#"{"copy":true}"#, "{\"device\":\"$phone\",\"task\":\"remove\"}", r#"{"live":"pages"}"#, r#"{"restore":"pages/home","version":0}"#,
@@ -63,6 +63,9 @@ test "what a page may not do by itself needs a press with the words it has now" 
     }
 }
 
+/// What the client gets that draws the pairing code by itself.
+priv const SHOW: str = r#"{"words":{"show":"pairing"}}"#
+
 test "a pairing code is only for the screen that asked for it" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
         wait(5000)
@@ -70,15 +73,81 @@ test "a pairing code is only for the screen that asked for it" {
         at_address("http://192.168.1.2:1897", true)?
         let fx: Vec<Effect> = []
         press(r#"{"pair":true}"#, "{}", mut fx)?
-        let (mine, _n) = answer_once(me(), json(r#"{"kind":"pairing"}"#))?
-        let code = veins.str_at(mine[0], "code")
-        assert code.len() == 9 && veins.str_at(mine[0], "link") == "http://192.168.1.2:1897/#pair=$code" && has(mine[0], "qr")
-        let (other, _m) = answer_once(Who { device: "d2", client: "ffffffffffff" }, json(r#"{"kind":"pairing"}"#))?
-        assert other.len() == 0 && tool("records", r#"{"kind":"pairing"}"#)?.starts_with("refused")
-        assert !asked(r#"{"kind":"machine"}"#)?.contains(code) && !asked(r#"{"kind":"changes"}"#)?.contains(code)
+        let (mine, _n) = answer_once(me(), json(SHOW))?
+        let (code, link) = (veins.str_at(mine[0], "code"), veins.str_at(mine[0], "link"))
+        let long = link["http://192.168.1.2:1897/#pair=".len()..link.len()].clone()
+        assert code.len() == 9 && link.starts_with("http://192.168.1.2:1897/#pair=") && long.len() == 26 && veins.at(mine[0], "qr").len() > 20
+        let (other, _m) = answer_once(Who { device: "d2", client: "ffffffffffff" }, json(SHOW))?
+        assert other.len() == 0
+        // A page can ask for records of a kind, and there is no such kind.
+        assert asked(r#"{"kind":"pairing"}"#)?.starts_with("refused") && tool("records", r#"{"kind":"pairing"}"#)?.starts_with("refused")
+        for q in [r#"{"kind":"machine"}"#, r#"{"kind":"changes"}"#, r#"{"kind":"devices"}"#] { assert !asked(q)?.contains(code) && !asked(q)?.contains(long) }
         assert is_paired(code)
-        let (after, _k) = answer_once(me(), json(r#"{"kind":"pairing"}"#))?
-        assert after.len() == 0
+        let (after, _k) = answer_once(me(), json(SHOW))?
+        assert after.len() == 0 && !is_paired(long)
+    }
+}
+
+priv fn pair_why(code: str) -> str needs { crypt.Crypt, std.sys.Clock, std.sys.Random } { try { let _ = pair(code, "x")?; "" } catch { Refused { why } => why, _ => "broken" } }
+
+test "a stranger who guesses does not keep the owner out" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let i = invite()?
+        // Far more than anybody types by mistake, in one second.
+        for n in 0..WRONG_A_SECOND { assert pair_why("AAAA-${2000 + n}").contains("wrong or has run out") }
+        // Then the short one rests, whoever types it, and says what works.
+        assert pair_why(i.typed).contains("Scan the square code")
+        for _n in 0..500 { let _ = pair_why("AAAA-2222"); let _ = pair_why("A".repeat(26)) }
+        wait(1000)
+        assert pair_why("AAAA-2222").contains("wrong or has run out")
+        assert pair_why(i.typed) == ""
+        // The long one works in the middle of all that.
+        let j = invite()?
+        for _n in 0..500 { let _ = pair_why("AAAA-2222") }
+        assert pair_why(j.long) == "" && pair_why(j.long) != ""
+        let k = invite()?
+        wait(PAIR_MS + 1000)
+        assert pair_why(k.long) != "" && pair_why(k.typed) != ""
+    }
+}
+
+test "a short code of a screen works while that is open" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        at_address("http://192.168.1.2:1897", true)?
+        let r = Room.new(crypt.now_ms())
+        r.join(me(), [], 0)?
+        let fx: Vec<Effect> = []
+        press(r#"{"pair":true}"#, "{}", mut fx)?
+        assert !r.shows_code()
+        let _ = r.post(me(), json(r#"{"want":{"t1":{"words":{"show":"pairing"}}}}"#), mut fx)?
+        let (mine, _n) = answer_once(me(), json(SHOW))?
+        let code = veins.str_at(mine[0], "code")
+        for _i in 0..60 { wait(1000); assert r.shows_code(); let _ = present([], utc(), r.shows_code())? }
+        // It went elsewhere, or its line is gone.
+        let _ = r.post(me(), json(r#"{"drop":["t1"]}"#), mut fx)?
+        assert !r.shows_code()
+        for _i in 0..25 { wait(1000); let _ = present([], utc(), r.shows_code())? }
+        assert !is_paired(code)
+        // Back on it the same code works again.
+        let _ = r.post(me(), json(r#"{"want":{"t1":{"words":{"show":"pairing"}}}}"#), mut fx)?
+        let _ = present([], utc(), r.shows_code())?
+        assert is_paired(code)
+    }
+}
+
+test "who is not paired learns next to nothing" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        open()?
+        rename_machine("Mina's laptop")?
+        let id = veins.str_at(environment(VERSION)?, "id")
+        assert id.len() == 24 && veins.str_at(environment(VERSION)?, "name") == "Mina's laptop"
+        assert greeting("", false)?.encode() == "{\"id\":\"$id\",\"protocol\":2}"
+        assert greeting("", true)?.encode() == r#"{"protocol":2}"# && greeting("x$id", true)?.encode() == r#"{"protocol":2}"#
+        assert greeting(id, true)?.encode() == "{\"id\":\"$id\",\"protocol\":2}"
     }
 }
 
@@ -110,7 +179,7 @@ test "a person runs, pauses, moves and allows an automation" {
         assert started(fx).1 == 1 && cron_is("brief", "status")? == "paused"
         // An agent cannot wake it, by writing or by taking the pause back.
         assert tool("put_records", r#"{"records":[{"kind":"crons","id":"brief","fields":{"paused":null}}]}"#)?.contains("only they can resume it")
-        assert tool("undo", "{}")?.contains("only they can resume it") && cron_is("brief", "status")? == "paused"
+        assert tool("undo", "{\"change\":${crypt.last_rev()?}}")?.contains("only they can resume it") && cron_is("brief", "status")? == "paused"
         // One that waited a week does not catch up the moment it is resumed.
         set_tide("crons", "brief", one("due", num(1)))?
         press(r#"{"automation":"crons/brief","task":"resume"}"#, "{}", mut fx)?
@@ -137,7 +206,7 @@ test "devices know who is here, and an old code goes" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
         wait(5000)
         open()?
-        let id = device_of(pair(invite()?, "Phone")?)? ?? ""
+        let id = device_of(pair(invite()?.typed, "Phone")?)? ?? ""
         assert present([id.clone()], utc())? && !present([id.clone()], utc())?
         assert present([], utc())? && has(crypt.get("devices", id)? ?? empty(), "seen") && !has(crypt.get("devices", id)? ?? empty(), "here")
         let _ = invite()?

@@ -6,15 +6,22 @@ kinds and actions that the built-in screens use, and this is what carries both. 
 
 | Route | |
 |---|---|
-| `GET /api/environment` | Public: `{"id","name","version","protocol":2}`. A client checks `id` before it sends a token to an address |
-| `POST /api/pair` `{"code","device"}` | `{"token","environment"}`. Codes are single use, short lived and rate limited |
+| `GET /api/environment?id=ID` | A client asks it before it sends a token to an address: is this still the environment ID? With a bearer token: `{"id","name","version","protocol":2}`. Without: `{"id","protocol"}`, and to a page of another origin the `id` only when it named that very one |
+| `POST /api/pair` `{"code","device"}` | `{"token","environment"}`. `environment` has the name. Codes work once and for ten minutes: [Pairing](#pairing) |
 | `GET /api/live?client=ID&width=W&height=H&have=…&last=…` | Bearer. Server-sent events: [The live connection](#the-live-connection) |
 | `POST /api/act` | Bearer. [What a client posts](#what-a-client-posts) |
 | `POST /mcp`, `POST /hook/{feed}`, `GET /bond/back`, `GET /…` | Agents, signed deliveries, the return from a sign-in, the web client |
 
-Errors are `{"error":"words"}` with a 4xx status. 401 means this device is not paired (any more).
-`client` is a random name (`[a-z0-9]{12,}`) that a device picks once per environment. The link that pairs a browser is `ADDRESS/#pair=CODE`.
+Errors are `{"error":"words"}` with a 4xx status. 401 means this device is not paired (any more), 421 that the address in `Host` is none of this server's, 429 that a limit was reached; `Retry-After` has the seconds.
+`client` is a random name (`[a-z0-9]{12,}`) that a device picks once per environment. The link that pairs a browser is `ADDRESS/#pair=CODE`: what follows the `#` is never sent or logged,
+and the client takes it out of the address at once. Tokens go in the header `Authorization` and nowhere else.
 Unknown fields, events and kinds are ignored by both sides.
+
+## Pairing
+
+One invitation has two codes. The **link** and the QR code carry 26 letters, which nobody can guess; it is always looked at. The **typed** code has 8 letters and digits. It counts only while a
+client draws the pairing row, and for 20 seconds after, or for the ten minutes after `--pair` on the machine itself. Wrong typed codes do not use an invitation up. Everybody together has 50 wrong tries a
+second; beyond that typed codes are turned away for the rest of that second and links go on working.
 
 ## Names
 
@@ -142,7 +149,7 @@ or several with commas between them, which are undone together or not at all. Wi
 { "client": "k3v…", "seen": 1812, "size": { "width": 1280, "height": 800 },
   "drop": ["old"], "need": { "lib": [[60, 120]] }, "want": { "cards": { "kind": "cards", "where": { "stage": "todo" }, "sort": "-date", "limit": 50 } },
   "load": [], "unload": [], "lack": [],
-  "steps": [ { "n": 41, "do": [ { "put": "cards", "id": "c7", "fields": { "stage": "done" } } ] } ] }
+  "steps": [ { "n": 41, "press": true, "do": [ { "put": "cards", "id": "c7", "fields": { "stage": "done" } } ] } ] }
 ```
 
 The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live connection. A client without one gets 409 for `want`, `load` and `lack`.
@@ -151,12 +158,14 @@ The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live 
 - `want` replaces a query of the same name. Two components that ask the same thing should share one.
 - At most 200 queries, each at most 32 KB. A post is at most 1 MiB, a record 512 KB, the `params` of a page 16 KB, what a page keeps 2 MB, a path in `load` 200 letters. At most 3 steps
   of a post may copy a page. What goes beyond is refused with words; a query comes back with `error`.
+- A device may send 5,000 actions or 100 MB at once, and after that 200 actions and 4 MB a second. More gets 429 and nothing of that post was done: keep the steps with their numbers and post them again.
 - What a client asked for since its page was opened counts as read by that page, and marks what it writes (docs/ARCHITECTURE.md, "Where data came from"). So drop what is not needed.
 
 ### Steps
 
 A step is what one press did: `n`, a number that grows by one for each step of this client and is never used again, and its actions. They run in order until one is
-refused; those before it stand. Start above the `done` of the `hello`'s first `news` (it is always there).
+refused; those before it stand. `"press":true` says that a person just pressed or typed something and this came of it. The client says so, never page code: without it only records of pages, `seed`, `keep`,
+`open`, `back` and `failed` are taken, see "Who may do what" in docs/SCREENS.md. One step starts at most 3 agents. Start above the `done` of the `hello`'s first `news` (it is always there).
 
 ### Actions
 
@@ -166,7 +175,7 @@ refused; those before it stand. Start above the `done` of the `hello`'s first `n
 |---|---|
 | `{"add":KIND,"id":ID,"fields":{}}` | The client makes the id: 12 or more random letters and digits, or the page's own. Refused when it exists |
 | `{"put":KIND,"id":ID,"fields":{}}` | Lays fields over the record, or makes it. `null` takes a field away |
-| `{"del":KIND,"id":ID}` | |
+| `{"del":KIND,"id":ID}` | Not for `chats`: that is a trusted step |
 | `{"seed":HOME,"records":{KIND:[ROW]}}` | The `samples` of a page in `pages/` or `apps/`, once: ignored when `seeded`, and for kinds that have records. Never those of `screens/` |
 | `{"keep":HOME,"set":{KEY:VALUE}}` | `useSaved`: kept for the person on every device. Read them as the one row `HOME` of the kind `kept`, `{"id":HOME,KEY:VALUE,…}`. At most 256 KB each |
 
@@ -205,8 +214,8 @@ ACTION is what is in `do`, as docs/SCREENS.md lists it, and `{"ask":ID,"answer":
 `given` has `{"sources":{HASH:"source"}}`. The server compares each source with its hash, tries it like a page of an agent, and adds all or nothing. What has a taken name gets a new one, `pages/metronome-2`,
 unless `replace` is there. `empty`: the page starts without its `samples`. Then the page is open or the style is on, and `say` tells it. The same bytes under the same name are only opened.
 
-`{"show":"pairing"}` is not an action: draw the one row of `useRecords('pairing')`, which only the client that made the code gets: `{"id":"now","code","link","until_ms","qr"}`,
-`qr` a list of rows of 0 and 1.
+`{"show":"pairing"}` is not an action: want `{"words":{"show":"pairing"}}` and draw its one row, which only the client that made the code gets: `{"id":"now","code","link","until_ms","qr"}`,
+`qr` a list of rows of 0 and 1. It is not a kind: a client never hands it to page code, and a query for `pairing` is refused.
 
 ## Kinds
 

@@ -26,6 +26,39 @@ priv fn problem(status: u16, why: str) -> http.Outcome {
 
 priv fn body_of(req: http.Request) -> std.json.Value { std.json.Value.parse_bytes(req.body_bytes()) ?? std.json.Value.Null }
 
+/// The name in an address or a `Host` header, small and without its port.
+priv fn host_in(url: str) -> str {
+    let from = match (try url.find("://")).ok() { .Some(i) => i + 3, .None => 0u64 }
+    let rest = url[from..url.len()]
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != ':' && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
+    crypt.lower(rest[0..end].clone())
+}
+
+/// Names that no website can have: numbers, those of this machine and of private networks. A site can point a name of its own at this
+/// machine, and a browser then takes its pages for ours (DNS rebinding). Such a request still carries the name of the site.
+priv const PRIVATE: [str; 7] = [".local", ".localhost", ".lan", ".home", ".internal", ".home.arpa", ".ts.net"]
+
+priv fn is_ours(host: str, own: str) -> bool {
+    let name = host_in(host)
+    if name.len() == 0 || name == own || !name.contains(".") { return true }
+    if (try std.sys.Ipv4Addr.parse(name)) is .Ok(_) { return true }
+    PRIVATE.any({ end => name.ends_with(end) })
+}
+
+/// Whether a page of another address asks, as its browser says.
+priv fn is_foreign(req: http.Request) -> bool {
+    if (req.header("sec-fetch-site") ?? "").starts_with("cross") { return true }
+    let from = req.header("origin") ?? return false
+    let at = match (try from.find("://")).ok() { .Some(i) => i + 3, .None => return true }
+    crypt.lower(from[at..from.len()].clone()) != crypt.lower((req.header("host") ?? "").clone())
+}
+
+priv fn who_is_there(req: http.Request) -> http.Outcome needs { crypt.Crypt } fails { crypt.Broken } {
+    if device(req)? is .Some(_) { return json(200, coven.environment(VERSION)?.encode()) }
+    json(200, coven.greeting(asked(http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? [], "id"), is_foreign(req))?.encode())
+}
+
 /// The device a request proves it is, from its bearer token.
 priv fn device(req: http.Request) -> Option<str> needs { crypt.Crypt } fails { crypt.Broken } {
     let .Some(token) = req.bearer() else { return .None }
@@ -36,6 +69,9 @@ priv fn asked(pairs: Vec<(str, str)>, name: str) -> str {
     for p in pairs { if p.0 == name { return p.1.clone() } }
     ""
 }
+
+/// The most that may be under way to one client. One answer can hold a whole kind of records, so this is more than any kind should hold.
+priv const LINE_BYTES: u64 = 134_217_728
 
 /// Seats a client. One that only lost its line goes on after the last event it had.
 priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } {
@@ -48,7 +84,25 @@ priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome
     let have = [x.clone() for x in asked(pairs, "have").split(".") if x.len() == 16]
     join(meta.conn_id, who, have, std.num.parse_i64(asked(pairs, "last")) ?? 0, h)?
     send(h)?
-    .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 8_388_608, heartbeat_ms: 15_000 } }
+    .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: LINE_BYTES, heartbeat_ms: 15_000 } }
+}
+
+/// How many milliseconds a device should wait with this post. The client keeps what it has and sends it again, so nothing is lost. A person is
+/// told once a minute.
+priv fn too_fast(who: coven.Who, body: std.json.Value, bytes: u64, h: Hall) -> i64 needs { std.sys.Clock } {
+    let n: u64 = 1
+    for i in 0..veins.at(body, "steps").len() { n += match veins.at(body, "steps").at_view(i) { .Some(s) => match s.get_view("do") { .Some(l) => l.len(), .None => 1 }, .None => 0 } }
+    let now = crypt.now_ms()
+    std.sync.Mutex.with(h.den) { mut d =>
+        let wait = std.num.max<i64>(d.acts.take(who.device, n.to_f64(), now), d.bytes.take(who.device, bytes.to_f64(), now))
+        if wait > 0 && d.slow_said + 60_000 < now { d.slow_said = now; d.room.tell(who, coven.text("This device changes more at once than Vampi takes in. It goes on by itself, more slowly.")); d.dirty = true }
+        wait
+    }
+}
+
+/// What came too often. The other side tries again by itself.
+priv fn later(ms: i64, why: str) -> http.Outcome {
+    match problem(429, why) { .Reply(r) => .Reply(r.with_header("Retry-After", "${std.num.max<i64>(1, (ms + 999) / 1000)}")), o => o }
 }
 
 priv fn act(req: http.Request, h: Hall, handle: http.ServerHandle) -> http.Outcome
@@ -58,11 +112,13 @@ priv fn act(req: http.Request, h: Hall, handle: http.ServerHandle) -> http.Outco
     let body = body_of(req)
     let client = veins.str_at(body, "client")
     if !coven.is_client(client) { return problem(400, "`client` must be 12 or more letters and digits") }
+    let who = coven.Who { device, client }
+    let wait = too_fast(who, body, req.body_bytes().len(), h)
+    if wait > 0 { return later(wait, "This device changes more at once than Vampi takes in. It goes on by itself, more slowly.") }
     let fx: Vec<coven.Effect> = []
     let r = take_room(h)
     let answer: Option<std.json.Value> = .None
     let broken = ""
-    let who = coven.Who { device, client }
     try { answer = r.post(who, body, mut fx)? } catch { crypt.Broken { why } => broken = "${why} " }
     put_room(h, move r)
     // Steps before a broken one have happened, so their host work still has to.
@@ -102,16 +158,24 @@ priv fn mcp(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome
     // Browsers always send Origin and agents never do.
     if req.header("origin") is .Some(_) { return problem(403, "not for browsers") }
     let .Some(r) = run_of(req, h) else { return problem(401, "this run has ended") }
-    mcp_answer(r, meta.conn_id, std.bytes.to_str(req.body_bytes()) ?? "", h)?
+    let body = std.bytes.to_str(req.body_bytes()) ?? ""
+    let pace = std.sync.Mutex.with(h.den) { mut d => std.mem.replace(mut d.calls, coven.Pace.new(1.0, 1.0)) }
+    let slow = coven.mcp_pace(r, body, mut pace)?
+    std.sync.Mutex.with(h.den) { mut d => d.calls = pace.clone() }
+    if slow is .Some(x) { return json(x.status, x.body) }
+    mcp_answer(r, meta.conn_id, body, h)?
 }
 
 /// A delivery for a hook feed. Its signature is the only proof accepted, and a wrong one says
 /// nothing about which feeds exist.
 priv fn hook(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let fx: Vec<coven.Effect> = []
-    let taken = coven.on_hook(req.param(0) ?? "", req.body_bytes(), req.header("x-hub-signature-256") ?? "", h.zone, mut fx)?
+    let pace = std.sync.Mutex.with(h.den) { mut d => std.mem.replace(mut d.hooks, coven.Pace.new(1.0, 1.0)) }
+    let taken = coven.on_hook(req.param(0) ?? "", req.body_bytes(), [(name.clone(), veins.clean_text(req.header(name) ?? "", 4000)) for name in veins.HOOK_HEADERS if req.header(name) is .Some(_)], h.zone, mut pace, mut fx)?
+    std.sync.Mutex.with(h.den) { mut d => d.hooks = pace.clone() }
     perform(fx, h)?
-    if !taken { return problem(403, "not accepted") }
+    if taken is .Later { ms } { return later(ms, "too many deliveries at once") }
+    if taken is .No { return problem(403, "not accepted") }
     mark(h)
     json(200, "{}")
 }
@@ -162,17 +226,19 @@ priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
         b.add_with_plan(.Post, "/api/pair", PAIR, .Buffer { max_bytes: .Some(4096) })?
         b.add_stream(.Get, "/api/live", LIVE)?
         b.add_with_plan(.Post, "/api/act", ACT, .Buffer { max_bytes: .Some(1_048_576) })?
-        b.add(.Post, "/mcp", MCP)?
-        b.add(.Post, "/hook/{feed}", HOOK)?
+        b.add_with_plan(.Post, "/mcp", MCP, .Buffer { max_bytes: .Some(1_048_576) })?
+        b.add_with_plan(.Post, "/hook/{feed}", HOOK, .Buffer { max_bytes: .Some(1_048_576) })?
         b.add(.Get, "/bond/back", BACK)?
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/*file", FILE)?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        // A delivery proves itself by its signature, and may come through a tunnel with a name of its own.
+        if meta.route_id != HOOK && !is_ours(req.header("host") ?? "", h.nest.host) { return problem(421, "Vampi does not know this address as its own. Start it with --url and the address you use.") }
         try {
             match meta.route_id {
-                ENVIRONMENT => json(200, coven.environment(VERSION)?.encode()),
+                ENVIRONMENT => who_is_there(req)?,
                 PAIR => pair(req, h)?,
                 LIVE => live(meta, req, h)?,
                 ACT => act(req, h, handle)?,
@@ -190,9 +256,12 @@ priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if meta.route_id != MCP && meta.route_id != BACK { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
+        // A client may come from another Vampi server, or none. What it may do is up to its token, which no browser sends by itself.
+        if meta.route_id == ENVIRONMENT || meta.route_id == PAIR || meta.route_id == LIVE || meta.route_id == ACT || meta.route_id == http.NO_ROUTE { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
         let _ = try head.headers.set("Content-Security-Policy", if meta.route_id == BACK { BARE_POLICY } else { POLICY })
         let _ = try head.headers.set("X-Content-Type-Options", "nosniff")
+        let _ = try head.headers.set("X-Frame-Options", "DENY")
+        let _ = try head.headers.set("Cross-Origin-Opener-Policy", "same-origin")
         let _ = try head.headers.set("Referrer-Policy", "no-referrer")
     }
 

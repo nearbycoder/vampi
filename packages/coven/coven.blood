@@ -14,8 +14,12 @@ pub enum Effect {
     Fetch { feed: str, source: std.json.Value, state: str }
     /// Look for, install, update or sign in to an agent, then call [[on_news]]. See [[setup]].
     Chore { agent: str, task: str, value: str }
-    /// Write a copy of the database to the data folder, then call [[on_copy]].
-    Copy
+    /// Write a copy of the database to the data folder, try whether it opens, then call [[on_copy]]. `alone`: nobody asked for it.
+    Copy { alone: bool }
+    /// Delete a copy.
+    DropCopy { path: str }
+    /// Start again with the copy at `path` in place of what there is, see [[paired]].
+    PutBack { path: str }
     /// Talk to a connected server, then call [[on_reply]].
     Bond { errand: bond.Errand }
     /// Do a step of a sign-in, then call [[on_reply]].
@@ -32,7 +36,9 @@ pub enum Effect {
 pub struct Refused { why: str }
 
 priv const PAIR_MS: i64 = 600_000
-priv const PAIR_TRIES: i64 = 5
+priv const WRONG_A_SECOND: i64 = 50
+/// How long a short code still works after the screen with it was seen last.
+priv const SHOWN_MS: i64 = 20_000
 /// 32 letters and digits that are hard to mix up, so one random byte picks one evenly.
 priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -43,6 +49,7 @@ pub fn open() needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails 
         crypt.set_meta("env_id", std.enc.hex_str(random(12)?))?
         if Shelf.item("apps/board") is .Some(_) { crypt.put("pages", "board", std.json.Value.parse(r#"{"app":"apps/board","order":1}"#) ?? empty(), by("seed"))? }
     }
+    crypt.weigh()?
     recover()?
     recover_agents()?
     recover_tides()?
@@ -51,7 +58,7 @@ pub fn open() needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails 
     crypt.set_meta("asleep", "1")?
 }
 
-/// `{"id","name","version","protocol"}`, which anyone may read.
+/// `{"id","name","version","protocol"}`, for a device that is paired.
 pub fn environment(version: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
     let o = std.json.object()
     o.push("id", text(crypt.meta("env_id")? ?? ""))
@@ -61,26 +68,53 @@ pub fn environment(version: str) -> std.json.Value needs { crypt.Crypt } fails {
     o.finish()
 }
 
+/// What anyone may know: that this is Vampi, and which one, so that a client gives its token to nobody else. A page of another
+/// address (`foreign`) hears that only when it names the right one as `known`. So a website learns nothing, not even that it is the
+/// same machine as last time.
+pub fn greeting(known: str, foreign: bool) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    let o = std.json.object()
+    let id = crypt.meta("env_id")? ?? ""
+    if !foreign || std.crypto.ct_eq(std.bytes.of_str(id), std.bytes.of_str(known)) { o.push("id", text(id)) }
+    o.push("protocol", std.json.Value.from_u64(2))
+    o.finish()
+}
+
 /// The host has finished looking for agents, so none on screen now means none installed.
 pub fn looked() needs { crypt.Crypt } fails { crypt.Broken } { crypt.set_meta("looking", "")?; touched("machine") }
 
 pub fn env_name() -> str needs { crypt.Crypt } fails { crypt.Broken } { crypt.meta("env_name")? ?? "Vampi" }
 
-/// A new pairing code. It replaces any earlier one, works once and lasts ten minutes.
-pub fn invite() -> str needs { crypt.Crypt, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
-    let code = ""
-    for b in random(8)? {
-        let at = (b & 31).to_u64()
-        if code.len() == 4 { code.push("-") }
-        code.push(LETTERS[at..at + 1])
-    }
+/// A new way in for one device. It replaces any earlier one, works once and lasts ten minutes.
+///
+/// `long` is what a link and the square code carry: 130 random bits, which nobody guesses, so no number of wrong tries takes it away
+/// from the owner. `typed` is short enough to type. With `screen` it holds only while the screen that shows it is open, see [[is_shown]].
+pub struct Invite { pub typed: str, pub long: str }
+
+pub fn invite(screen: bool = false) -> Invite needs { crypt.Crypt, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    let typed = letters(8)?
+    let i = Invite { typed: "${typed[0..4]}-${typed[4..8]}", long: letters(26)? }
     let o = std.json.object()
-    o.push("hash", text(digest(plain_code(code))))
+    o.push("hash", text(digest(typed)))
+    o.push("long", text(digest(i.long)))
     o.push("until", std.json.Value.from_i64(crypt.now_ms() + PAIR_MS))
-    o.push("tries", std.json.Value.from_i64(0))
+    if screen { o.push("shown", std.json.Value.from_i64(crypt.now_ms())) }
     crypt.set_meta("pair", o.finish().encode())?
     touched("machine")
-    code
+    i
+}
+
+priv fn letters(n: u64) -> str needs { std.sys.Random } fails { Refused } {
+    let out = ""
+    for b in random(n)? { let at = (b & 31).to_u64(); out.push(LETTERS[at..at + 1]) }
+    out
+}
+
+/// Says that the screen with the short code is still there. The host asks [[Room.shows_code]] about once a second.
+priv fn is_shown() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let .Some(raw) = crypt.meta("pair")? else { return }
+    let open = std.json.Value.parse(raw) ?? return
+    if !has(open, "shown") || crypt.now_ms() - int_at(open, "shown") < SHOWN_MS / 4 { return }
+    crypt.set_meta("pair", crypt.set_field(open, "shown", num(crypt.now_ms())).encode())?
 }
 
 /// `code` without dashes and spaces, in capitals, so it can be typed loosely.
@@ -94,21 +128,31 @@ priv fn plain_code(code: str) -> str {
 }
 
 /// Trades a pairing code for this device's own token.
+///
+/// The long code is looked at whatever happened before. Of the short one, 40 random bits, at most [[WRONG_A_SECOND]] wrong tries a
+/// second are looked at, from everybody together: that makes a chance of 1 in 36 million to hit it in its ten minutes. Who floods the
+/// server with them can keep the short code from working meanwhile, but never the link and the square code.
 pub fn pair(code: str, device: str) -> str needs { crypt.Crypt, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     let stale = "That code is wrong or has run out. Make a new one on the server."
     let .Some(raw) = crypt.meta("pair")? else { fail Refused { why: stale } }
     let open = std.json.Value.parse(raw) ?? std.json.Value.Null
-    let tries = veins.at(open, "tries").as_i64() ?? PAIR_TRIES
-    let until = veins.at(open, "until").as_i64() ?? 0
-    if tries >= PAIR_TRIES || crypt.now_ms() > until {
+    let now = crypt.now_ms()
+    if now > int_at(open, "until") {
         crypt.drop_meta("pair")?
         fail Refused { why: stale }
     }
-    let want = veins.str_at(open, "hash")
-    let got = digest(plain_code(code))
-    if !std.crypto.ct_eq(std.bytes.of_str(want), std.bytes.of_str(got)) {
-        crypt.set_meta("pair", crypt.set_field(open, "tries", std.json.Value.from_i64(tries + 1)).encode())?
-        fail Refused { why: stale }
+    let said = plain_code(code)
+    let got = digest(said)
+    if !std.crypto.ct_eq(std.bytes.of_str(veins.str_at(open, "long")), std.bytes.of_str(got)) {
+        if said.len() != 8 { fail Refused { why: stale } }
+        let (second, wrong) = (int_at(open, "second"), int_at(open, "wrong"))
+        if second != now / 1000 { second = now / 1000; wrong = 0 }
+        if wrong >= WRONG_A_SECOND { fail Refused { why: "Too many wrong codes are coming in. Scan the square code or open the link instead." } }
+        if !std.crypto.ct_eq(std.bytes.of_str(veins.str_at(open, "hash")), std.bytes.of_str(got)) {
+            crypt.set_meta("pair", crypt.set_field(crypt.set_field(open, "second", num(second)), "wrong", num(wrong + 1)).encode())?
+            fail Refused { why: stale }
+        }
+        if has(open, "shown") && now - int_at(open, "shown") > SHOWN_MS { fail Refused { why: "That code works while it is on the screen. Open Settings, then Devices, on the machine that shows it." } }
     }
     let token = "vp_${std.enc.hex_str(random(32)?)}"
     crypt.drop_meta("pair")?
