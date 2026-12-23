@@ -51,7 +51,7 @@ export function WideFrame({ frame }) {
   const { pages, chats, waits, busy, asks } = usePlaces(), W = screen.width, H = screen.height, at = useNow(20000), here = frame.at, top = 34 + 34 + 24, foot = 34, h = H - top - foot, across = W - NUM, dock = frame.docked ? 4 * COL : 0
   // The first two columns hold the lists; the page is merged over all that is left of them.
   const side = frame.slim ? 0 : 2, px = side ? A + B : 0, more = Math.ceil((across - px) / COL), cols = side + more, xs = [...(side ? [A, B] : []), ...Array.from({ length: more }, (_, i) => Math.min(COL, across - px - i * COL))], w = across - px - dock, high = useRoom(frame, h), last = letter(cols - 1 - (dock ? 4 : 0)), range = `${letter(side)}1:${last}${Math.ceil(h / ROW)}`
-  const sheets = [...PLACES.slice(0, 1).map(([id, title]) => ({ id, title })), ...(pages.some(p => p.id === here) || PLACES.some(p => p[0] === here) ? [] : [{ id: here, title: frame.title }]), ...pages], i = sheets.findIndex(s => s.id === here), step = n => frame.go(sheets[(i + n + sheets.length) % sheets.length].id)
+  const sheets = [...PLACES.slice(0, 1).map(([id, title]) => ({ id, title })), ...(here === 'home' || pages.some(p => p.id === here) ? [] : [{ id: here, title: frame.title }]), ...pages], i = sheets.findIndex(s => s.id === here), step = n => frame.go(sheets[(i + n + sheets.length) % sheets.length].id)
   useKey('mod+left', () => step(-1)); useKey('mod+right', () => step(1))
   const cells = [
     ...(asks ? [{ id: 'questions', a: 'Questions', b: `${asks} open`, hot: true, go: () => frame.go('questions') }] : []), ...PLACES.map(([id, title]) => ({ id, a: title, b: id === 'chat' && waits ? 'Needs you' : '', hot: id === 'chat' && waits, on: here === id, go: () => frame.go(id, {}) })), null,
