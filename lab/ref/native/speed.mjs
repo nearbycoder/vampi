@@ -24,7 +24,7 @@ const PARTS = {
   async press({ s, d, say }) {
     const a = await paired(s, d)
     // Letters, each until it is on the picture.
-    await a.write('What do you want to make', 'a'); await sleep(500); await a.times()
+    await a.write('Ask for anything', 'a'); await sleep(500); await a.times()
     await d.type('bcdefgh ijklm nopq', 90); say('a letter in the prompt on Home, to the picture', says((await a.times()).touch))
     await d.keys('ctrl+a', 'back'); await sleep(800); await a.times()
     // Between pages that have been open, by pressing.

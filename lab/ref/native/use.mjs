@@ -104,7 +104,7 @@ const PARTS = {
     await take(d, a, 'hostile'); await a.says('Means no good'); await sleep(1500); await shot('paste-hostile'); yes((await a.told()).path === 'pages/clips' && !(await a.words()).includes('Sly was here'), 'a page that is only looked at did something'); await a.press('Close', { last: true }); did('a hostile page does nothing in its picture')
     // The button; and in a field the words are offered, and other words go in.
     await take(d, a, 'both'); await a.says('Ten Thousand'); await a.press('Close', { last: true }); await a.go('/styles'); await a.press('Paste a copied page or style'); await add('Add both'); await at('pages/ten-thousand'); await a.until(async () => (await a.told()).style === 'styles/swiss', 'the style'); did('both, with the button')
-    await take(d, a, 'words'); await a.press('Home'); await a.write('What do you want to make', ''); await d.keys('ctrl+v'); await a.until(async () => (await a.fields()).some(f => (f.value ?? '').includes('Just words')), 'the words in the field'); did('other words go into the field')
+    await take(d, a, 'words'); await a.press('Home'); await a.write('Ask for anything', ''); await d.keys('ctrl+v'); await a.until(async () => (await a.fields()).some(f => (f.value ?? '').includes('Just words')), 'the words in the field'); did('other words go into the field')
     yes(await a.close() === 0, 'it did not end well')
   },
   // Fields with a picker, text to and from the clipboard, a second environment beside the first, and a question that calls from there.
