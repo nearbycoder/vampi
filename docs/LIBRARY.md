@@ -15,3 +15,14 @@ something a person would keep, and no two may look or work alike.
 
 Check with `node lab/ref/check.mjs library/<topic>`, then **look at the sheets** in `lab/out/` and fix what is weak. A page that passes
 the check and looks dull is not done.
+
+## How to work on a topic
+
+1. `npm ci --prefix lab` once. Read docs/PAGES.md, kit/*.jsx, styles/night.jsx and library/start/ first.
+2. List fifty different apps for the topic in your head, from the everyday to the unexpected; skip those that are only another list.
+   Ids are specific (`sourdough-clock`, not `timer`), in small letters with dashes, and unique in the whole library.
+3. Write them in groups of about ten. After each group: check, look at the sheets, fix, commit. Compare with your earlier groups, and change direction when they
+   start to look alike: layout, density, light or dark, type, colour, how it is used (a drawing to drag, a grid to tap, one big number, a timeline, a map, a sheet of paper).
+4. `useSaved` or records for what a person would want back tomorrow, `useState` for the rest.
+5. There is no sound, camera, network or location. Choose apps that are whole without them.
+6. When the lab or a kit part is wrong, work around it and name it in your last message; do not change files outside your topic.
