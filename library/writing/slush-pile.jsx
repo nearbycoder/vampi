@@ -25,7 +25,7 @@ export default function SlushPile() {
           const mine = sent.where({ story: s.id }), high = Math.max(1, mine.length) * 30 + 6, sold = mine.some(x => x.how === 'yes')
           return (
             <Col key={s.id} w="fill" gap={8} border="line" borders="t" pad={[0, 14]}>
-              <Row w="fill" gap={10}><Text grow={screen.narrow} size="lg" weight={600}>{s.title}</Text><Text grow={!screen.narrow} lines={1} size="sm" color={sold ? 'good' : 'muted'}>{sold ? 'Placed' : `${s.words} words`}</Text>{!sold && <Button size="sm" kind="quiet" icon="send" onPress={() => setForm({ kind: 'send', story: s.id, to: '' })}>Send</Button>}<Menu items={[{ label: 'Remove story', icon: 'trash', danger: true, onPress: () => { mine.forEach(x => sent.remove(x.id)); stories.remove(s.id) } }]} /></Row>
+              <Row w="fill" gap={10} wrap={screen.narrow}><Text grow={screen.narrow} minW={screen.narrow ? 170 : undefined} size="lg" weight={600}>{s.title}</Text><Text grow={!screen.narrow} lines={1} size="sm" color={sold ? 'good' : 'muted'}>{sold ? 'Placed' : `${s.words} words`}</Text>{!sold && <Button size="sm" kind="quiet" icon="send" onPress={() => setForm({ kind: 'send', story: s.id, to: '' })}>Send</Button>}<Menu items={[{ label: 'Remove story', icon: 'trash', danger: true, onPress: () => { mine.forEach(x => sent.remove(x.id)); stories.remove(s.id) } }]} /></Row>
               <Draw w="fill" h={high} label={`Where ${s.title} has been`}>{({ w }) => <>
                 {ticks.map(d => <Line key={d} x1={X(d, w)} x2={X(d, w)} y1={0} y2={high} stroke="line" strokeW={1} />)}
                 {!mine.length && <Label x={0} y={22} size={13} color="muted">Not sent anywhere yet</Label>}

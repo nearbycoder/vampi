@@ -17,6 +17,8 @@ export const style = {
   radius: { control: 8, card: 10, pill: 99 }, control: { h: 36, touch: 46, pad: 15 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null },
   shadow: { card: null, pop: { y: 14, blur: 44, color: '#161f4540' } }, chart: ['accent', '#cf7a3c', '#4d8fc4', '#5f9b6a', '#8a5fae', '#535d86'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const HOUR = 36e5, SUN = '#d9702f', DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const SKY = [[0, '#18224f'], [5, '#3b4c8f'], [7, '#efb295'], [9, '#bfdcf3'], [13, '#d8ecfb'], [17, '#c6def3'], [19, '#f0ac83'], [21, '#56589c'], [24, '#18224f']]
@@ -34,9 +36,9 @@ function useMoments(frame, at) {
   return { ...p, pages: pages.sort(last), chats: chats.sort(last), all: [...pages, ...chats].sort(last) }
 }
 
-const Chip = ({ m, w, ...rest }) => <Row w={w} h={32} gap={8} pad={[10, 0]} radius={8} bg={m.on ? 'accent' : m.hot ? '#ffe3b8' : 'surface'} hover={{ bg: m.on ? 'accent' : 'raised' }} shadow={{ y: 1, blur: 3, color: '#161f4533' }} label={`${m.title}, ${m.on ? 'now' : clock(m.t)}`} tip={m.title} onPress={m.go} {...rest}>{m.busy ? <Spinner size={13} color="accent" /> : <Icon name={m.icon} size={14} color={m.on ? 'onAccent' : m.bad ? 'bad' : m.hot ? 'warn' : m.chat ? SUN : 'accent'} />}<Text size={13} weight={500} lines={1} grow color={m.on ? 'onAccent' : 'text'}>{m.title}</Text></Row>
+const Chip = ({ m, w, ...rest }) => <Row w={w} h={32} gap={8} pad={[10, 0]} radius={8} bg={m.on ? 'accent' : m.hot ? '#ffe3b8' : 'surface'} hover={{ bg: m.on ? 'accent' : 'raised' }} shadow={{ y: 1, blur: 3, color: '#161f4533' }} label={`${m.title}, ${m.on ? 'now' : clock(m.t)}`} tip={m.title} onPress={m.go} {...rest}>{m.busy ? <Spinner size={13} color="accent" /> : <Icon name={m.icon} size={14} color={m.on ? 'onAccent' : m.bad ? 'bad' : m.hot ? 'warn' : m.chat ? SUN : 'accent'} />}<Text size="sm" weight={500} lines={1} grow color={m.on ? 'onAccent' : 'text'}>{m.title}</Text></Row>
 const Knob = ({ icon, label, on, onPress }) => { const n = screen.narrow ? 44 : 32; return <Stack w={n} h={n} radius={8} align="center" justify="center" bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={label} tip={label} onPress={onPress}><Icon name={icon} size={17} color={on ? 'accent' : 'text'} /></Stack> }
-function Env({ frame }) { const here = useRecord('session', 'this'); return <Stack w="hug"><Row h={screen.narrow ? 44 : 32} gap={8} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={16} /><Text size={14} weight={600} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack> }
+function Env({ frame }) { const here = useRecord('session', 'this'); return <Stack w="hug"><Row h={screen.narrow ? 44 : 32} gap={8} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={16} /><Text size={up(14)} weight={600} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack> }
 const Title = ({ frame, size }) => <Stack w="hug"><Row h={screen.narrow ? 44 : 34} gap={8} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text font="didone" size={size} weight={500} lines={1}>{frame.title}</Text><Icon name="chevron-down" size={14} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
 
 // The band: an hour is as wide as PX, now stands at `nx`. Pull it to see earlier hours.
@@ -50,17 +52,17 @@ function Band({ frame, at, w, nx }) {
     <Stack w={w} h={BAND + 26} clip bg="surface">
       {Array.from({ length: days }, (_, k) => SKY.slice(0, -1).map(([h, from], i) => { const x = X(first + k * 864e5 + h * HOUR), wide = (SKY[i + 1][0] - h) * PX; return x + wide < 0 || x > w ? null : <Col key={`${k}-${h}`} x={x} y={0} w={wide + 1} h={BAND} bg={{ from, to: SKY[i + 1][1], angle: 90 }} /> }))}
       <Draw x={0} y={0} w={w} h={BAND + 26}>
-        {hours.map(o => <Fragment key={o.t}><Line x1={o.x} y1={BAND} x2={o.x} y2={BAND + (o.h % 6 ? 5 : 9)} stroke="muted" />{o.h % 2 === 0 && <Label x={o.x + 5} y={BAND + 18} size={12} font="grotesk" weight={o.h ? 400 : 600} color={o.h ? 'muted' : 'text'}>{o.h ? `${o.h}:00` : dayName(o.t)}</Label>}</Fragment>)}
+        {hours.map(o => <Fragment key={o.t}><Line x1={o.x} y1={BAND} x2={o.x} y2={BAND + (o.h % 6 ? 5 : 9)} stroke="muted" />{o.h % 2 === 0 && o.x < w - up(42) && <Label x={o.x + 5} y={BAND + 18} size="xs" font="grotesk" weight={o.h ? 400 : 600} color={o.h ? 'muted' : 'text'}>{o.h ? `${o.h}:00` : dayName(o.t)}</Label>}</Fragment>)}
         {[...chats, ...pages].map(m => <Circle key={m.id} cx={X(m.t)} cy={BAND + 1} r={3.5} fill={m.chat ? SUN : 'accent'} />)}
       </Draw>
       <Stack x={0} y={0} w={w} h={BAND + 26} cursor="grab" label="Pull the day along" onDrag={e => { if (e.phase === 'start') { setHeld(back); return } setBack(Math.max(0, (held ?? back) + e.dx)); if (e.phase === 'end') setHeld(null) }} />
       {X(at) < w && <><Col x={X(at)} y={0} w={w - X(at) + 1} h={BAND} bg="#ffffffb8" /><Col x={X(at) - 1} y={0} w={2} h={BAND + 26} bg={SUN} /></>}
       {up.map(o => <Chip key={o.m.id} m={o.m} x={o.x} y={7} w={138} />)}{low.map(o => <Chip key={o.m.id} m={o.m} x={o.x} y={45} w={164} />)}
-      {back > 0 ? <Row x={w - 96} y={BAND - 39} w={84} h={32} radius={8} justify="center" bg="accent" label="Back to now" onPress={() => setBack(0)}><Text size={13} weight={600} color="onAccent">Now</Text></Row> : <>
+      {back > 0 ? <Row x={w - 96} y={BAND - 39} w={84} h={32} radius={8} justify="center" bg="accent" label="Back to now" onPress={() => setBack(0)}><Text size="sm" weight={600} color="onAccent">Now</Text></Row> : <>
         <Row x={nx + 14} y={7} w={w - nx - 26} h={32} gap={4} pad={[0, 2, 0, 12]} radius={8} bg="surface" border="line"><Entry grow lines={1} size={13} pad={0} label="Ask for something new" placeholder="What is next?" value={words} onChange={setWords} onEnter={send} /><Stack w={28} h={28} align="center" justify="center" radius={6} hover={{ bg: 'raised' }} label="Ask" onPress={send}><Icon name="arrow-right" size={15} color="accent" /></Stack></Row>
-        {asks > 0 ? <Row x={nx + 14} y={45} w={w - nx - 26} h={32} gap={8} pad={[12, 0]} radius={8} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={15} color="onAccent" /><Text size={13} weight={600} color="onAccent" lines={1}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row> : <Row x={nx + 14} y={45} w={w - nx - 26} h={32} pad={[12, 0]}><Text size={13} color="text">Nothing waits for you</Text></Row>}
+        {asks > 0 ? <Row x={nx + 14} y={45} w={w - nx - 26} h={32} gap={8} pad={[12, 0]} radius={8} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={15} color="onAccent" /><Text size="sm" weight={600} color="onAccent" lines={1}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row> : <Row x={nx + 14} y={45} w={w - nx - 26} h={32} pad={[12, 0]}><Text size="sm" color="text">Nothing waits for you</Text></Row>}
       </>}
-      {left > 0 && !back && <Col x={10} y={7} w={84} h={70} gap={2} pad={[10, 0]} justify="center" radius={8} bg="surface" hover={{ bg: 'raised' }} label={`Earlier, ${left} more`} onPress={() => frame.setBrowse(true)}><Text size={13} weight={600}>Earlier</Text><Text size={12} color="muted">{`${left} more`}</Text></Col>}
+      {left > 0 && !back && <Col x={10} y={7} w={84} h={70} gap={2} pad={[10, 0]} justify="center" radius={8} bg="surface" hover={{ bg: 'raised' }} label={`Earlier, ${left} more`} onPress={() => frame.setBrowse(true)}><Text size="sm" weight={600}>Earlier</Text><Text size="xs" color="muted">{`${left} more`}</Text></Col>}
     </Stack>
   )
 }
@@ -96,12 +98,12 @@ function Days({ frame, at }) {
   const { all } = useMoments(frame, at), W = screen.width, side = 150, w = W - side - 28, never = all.filter(m => !m.t), wide = 158
   return (
     <Scroll w="fill" h="fill" gap={10} pad={[0, 28, 40, 0]}>
-      <Row w="fill" h={30} gap={0}><Space w={side} /><Draw w={w} h={30}>{[0, 3, 6, 9, 12, 15, 18, 21].map(h => <Label key={h} x={h / 24 * w + 1} y={21} size={12} font="grotesk" color="muted">{`${h}:00`}</Label>)}</Draw></Row>
+      <Row w="fill" h={30} gap={0}><Space w={side} /><Draw w={w} h={30}>{[0, 3, 6, 9, 12, 15, 18, 21].map(h => <Label key={h} x={h / 24 * w + 1} y={21} size="xs" font="grotesk" color="muted">{`${h}:00`}</Label>)}</Draw></Row>
       {byDay(all).slice(0, 21).map(({ d, list }) => {
         const ends = [], spots = list.slice(0, 16).reverse().map(m => { const x = Math.min(w - wide - 6, hourOf(m.t) / 24 * w), k = ends.findIndex(e => e < x), lane = k < 0 ? ends.length : k; ends[lane] = x + wide + 5; return { m, x, lane } }), h = Math.max(58, ends.length * 37 + 9)
         return (
           <Row key={d} w="fill" gap={0} align="start">
-            <Col w={side} pad={[6, 0, 0, 20]} gap={0}><Text font="didone" size={22} weight={500} lines={1}>{dayName(d)}</Text><Text size={13} color="muted">{dayName(d) === date(d) ? count(list.length, 'thing') : date(d)}</Text></Col>
+            <Col w={side} pad={[6, 0, 0, 20]} gap={0}><Text font="didone" size={22} weight={500} lines={1}>{dayName(d)}</Text><Text size="sm" color="muted">{dayName(d) === date(d) ? count(list.length, 'thing') : date(d)}</Text></Col>
             <Stack w={w} h={h} radius={10} clip>
               {SKY.slice(0, -1).map(([a, from], i) => <Col key={a} x={a / 24 * w} y={0} w={(SKY[i + 1][0] - a) / 24 * w + 1} h={h} bg={{ from, to: SKY[i + 1][1], angle: 90 }} />)}
               {d === dawn(at) && <><Col x={hourOf(at) / 24 * w} y={0} w={w} h={h} bg="#ffffffb8" /><Col x={hourOf(at) / 24 * w - 1} y={0} w={2} h={h} bg={SUN} /></>}
@@ -126,7 +128,7 @@ export function PhoneFrame({ frame }) {
         <Stack w="fill" h={foot} clip>
           <Col x={0} y={0} w={W - 62} h={foot} bg={{ from: sky(from), to: sky(at), angle: 90 }} /><Col x={W - 62} y={0} w={62} h={foot} bg="surface" /><Col x={W - 63} y={0} w={2} h={foot} bg={SUN} />
           <Row x={8} y={0} w={W - 74} h={foot} gap={4}>
-            <Row h={46} w={98} gap={7} justify="center" radius={10} bg={frame.browse ? 'accent' : 'surface'} label={frame.browse ? 'Back to the page' : 'Pages and all days'} onPress={() => frame.setBrowse(!frame.browse)}><Icon name={frame.browse ? 'close' : asks ? 'help' : 'calendar'} size={17} color={frame.browse ? 'onAccent' : asks ? 'warn' : 'accent'} /><Text size={14} weight={600} color={frame.browse ? 'onAccent' : 'text'}>{frame.browse ? 'Close' : 'Days'}</Text></Row><Space />
+            <Row h={46} w={98} gap={7} justify="center" radius={10} bg={frame.browse ? 'accent' : 'surface'} label={frame.browse ? 'Back to the page' : 'Pages and all days'} onPress={() => frame.setBrowse(!frame.browse)}><Icon name={frame.browse ? 'close' : asks ? 'help' : 'calendar'} size={17} color={frame.browse ? 'onAccent' : asks ? 'warn' : 'accent'} /><Text size={up(14)} weight={600} color={frame.browse ? 'onAccent' : 'text'}>{frame.browse ? 'Close' : 'Days'}</Text></Row><Space />
             {last.map(m => <Stack key={m.id} w={44} h={46} radius={10} align="center" justify="center" bg={m.hot ? '#ffe3b8' : 'surface'} label={`${m.title}, ${clock(m.t)}`} onPress={m.go}>{m.busy ? <Spinner size={17} color="accent" /> : <Icon name={m.icon} size={18} color={m.hot ? 'warn' : m.chat ? SUN : 'accent'} />}</Stack>)}
           </Row>
           <Stack x={W - 61} y={0} w={61} h={foot} align="center" justify="center" label="New chat" onPress={frame.newChat}><Icon name="plus" size={22} color="accent" /></Stack>
@@ -140,13 +142,13 @@ function Upright({ frame, at, all, asks, waits }) {
   const days = byDay(all)
   return (
     <Scroll w="fill" h="fill" gap={0} pad={[4, 0, 24, 0]}>
-      <Row w="fill" gap={0} pad={[6, 0, 10, 6]}>{PLACES.map(([id, icon, title]) => <Col key={id} grow h={60} gap={5} align="center" justify="center" radius={10} bg={frame.at === id ? 'raised' : undefined} label={title} onPress={() => frame.go(id, {})}><Icon name={icon} size={20} color={id === 'chat' && waits ? 'warn' : 'accent'} /><Text size={12} weight={500}>{title}</Text></Col>)}</Row>
-      {asks > 0 && <Row w="fill" h={50} gap={12} pad={[16, 0]} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={19} color="onAccent" /><Text size={16} weight={600} color="onAccent">{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row>}
+      <Row w="fill" gap={0} pad={[6, 0, 10, 6]}>{PLACES.map(([id, icon, title]) => <Col key={id} grow h={60} gap={5} align="center" justify="center" radius={10} bg={frame.at === id ? 'raised' : undefined} label={title} onPress={() => frame.go(id, {})}><Icon name={icon} size={20} color={id === 'chat' && waits ? 'warn' : 'accent'} /><Text size="xs" weight={500}>{title}</Text></Col>)}</Row>
+      {asks > 0 && <Row w="fill" h={50} gap={12} pad={[16, 0]} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Icon name="help" size={19} color="onAccent" /><Text size={up(16)} weight={600} color="onAccent">{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row>}
       {days.map(({ d, list }) => <Fragment key={d}>
-        <Row w="fill" h={44} gap={0}><Col w={62} h={44} bg={sky(list[0].t)} /><Row grow pad={[14, 0]} align="center" gap={10}><Text font="didone" size={21} weight={500}>{dayName(d)}</Text>{dayName(d) !== date(d) && <Text size={13} color="muted">{date(d)}</Text>}</Row></Row>
-        {list.slice(0, 12).map((m, i) => <Row key={m.id} w="fill" h={54} gap={0} label={m.title} onPress={m.on ? () => frame.setBrowse(false) : m.go}><Stack w={62} h={54} align="center" justify="center" bg={{ from: sky(m.t), to: sky(list[i + 1]?.t ?? m.t), angle: 180 }}><Row w="hug" h={24} pad={[6, 0]} radius={6} bg={m.on ? 'accent' : 'surface'}><Text size={12} weight={600} color={m.on ? 'onAccent' : 'text'}>{m.on ? 'Now' : clock(m.t)}</Text></Row></Stack><Row grow h={54} gap={12} pad={[14, 0]} border="line" borders="b"><Icon name={m.icon} size={18} color={m.hot ? 'warn' : m.bad ? 'bad' : m.chat ? SUN : 'accent'} /><Col grow gap={0}><Text size={16} weight={500} lines={1}>{m.title}</Text>{m.chat && m.about ? <Text size={13} color={m.hot ? 'warn' : 'muted'} lines={1}>{m.about}</Text> : null}</Col></Row></Row>)}
+        <Row w="fill" h={44} gap={0}><Col w={62} h={44} bg={sky(list[0].t)} /><Row grow pad={[14, 0]} align="center" gap={10}><Text font="didone" size={21} weight={500}>{dayName(d)}</Text>{dayName(d) !== date(d) && <Text size="sm" color="muted">{date(d)}</Text>}</Row></Row>
+        {list.slice(0, 12).map((m, i) => <Row key={m.id} w="fill" h={54} gap={0} label={m.title} onPress={m.on ? () => frame.setBrowse(false) : m.go}><Stack w={62} h={54} align="center" justify="center" bg={{ from: sky(m.t), to: sky(list[i + 1]?.t ?? m.t), angle: 180 }}><Row w="hug" h={24} pad={[6, 0]} radius={6} bg={m.on ? 'accent' : 'surface'}><Text size="xs" weight={600} color={m.on ? 'onAccent' : 'text'}>{m.on ? 'Now' : clock(m.t)}</Text></Row></Stack><Row grow h={54} gap={12} pad={[14, 0]} border="line" borders="b"><Icon name={m.icon} size={18} color={m.hot ? 'warn' : m.bad ? 'bad' : m.chat ? SUN : 'accent'} /><Col grow gap={0}><Text size={up(16)} weight={500} lines={1}>{m.title}</Text>{m.chat && m.about ? <Text size="sm" color={m.hot ? 'warn' : 'muted'} lines={1}>{m.about}</Text> : null}</Col></Row></Row>)}
       </Fragment>)}
-      {all.filter(m => !m.t).slice(0, 20).map(m => <Row key={m.id} w="fill" h={52} gap={12} pad={[20, 0]} label={m.title} onPress={m.go}><Icon name={m.icon} size={18} color="accent" /><Text size={16} grow lines={1}>{m.title}</Text><Text size={13} color="muted">Not yet used</Text></Row>)}
+      {all.filter(m => !m.t).slice(0, 20).map(m => <Row key={m.id} w="fill" h={52} gap={12} pad={[20, 0]} label={m.title} onPress={m.go}><Icon name={m.icon} size={18} color="accent" /><Text size={up(16)} grow lines={1}>{m.title}</Text><Text size="sm" color="muted">Not yet used</Text></Row>)}
     </Scroll>
   )
 }
@@ -168,7 +170,7 @@ export function Home() {
       {!phone && list.length > 0 && <Row w="fill" h={34} gap={0}><Row w={half} justify="end" pad={[14, 0]}><Text color="muted" size="sm">Pages</Text></Row><Col w={mid} h={34} radius={[10, 10, 0, 0]} bg={sky(at)} /><Space w={14} /><Text color="muted" size="sm">Chats</Text></Row>}
       {list.map((m, i) => {
         const day = i > 0 && dawn(list[i - 1].t) !== dawn(m.t), next = list[i + 1], h = 68 + (day ? 40 : 0)
-        const hours = <Stack w={mid} h={h} align="center" justify="end" pad={[0, 0, 20, 0]} bg={{ from: sky(m.t), to: sky(next?.t ?? m.t), angle: 180 }}><Row w="hug" h={26} pad={[8, 0]} radius={6} bg="surface"><Text size={13} weight={600}>{clock(m.t)}</Text></Row></Stack>
+        const hours = <Stack w={mid} h={h} align="center" justify="end" pad={[0, 0, 20, 0]} bg={{ from: sky(m.t), to: sky(next?.t ?? m.t), angle: 180 }}><Row w="hug" h={26} pad={[8, 0]} radius={6} bg="surface"><Text size="sm" weight={600}>{clock(m.t)}</Text></Row></Stack>
         const side = <Col w={half} h={h} justify="end" pad={phone ? [0, 0, 6, 0] : [0, 14, 6, 14]}>{card(m)}</Col>, name = day && <Row x={phone ? mid + 14 : 14} y={8} w="hug" h={30}><Text font="didone" size={21} weight={500}>{dayName(m.t)}</Text></Row>
         return <Stack key={m.id} w="fill" h={h}><Row w="fill" h={h} gap={0}>{phone || m.chat ? <>{!phone && <Space w={half} />}{hours}{side}</> : <>{side}{hours}<Space w={half} /></>}</Row>{name}</Stack>
       })}

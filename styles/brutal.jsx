@@ -17,6 +17,8 @@ export const style = {
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 38, touch: 48, pad: 14 }, line: 2, card: { bg: 'surface', border: 'line', pad: 16, shadow: null },
   shadow: { card: null, pop: { x: 10, y: 10, blur: 0, color: '#000000' } }, chart: ['#1414ff', '#000000', '#c40000', '#006b2d', '#8a8a80', '#b36b00'], motion: 'none',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const L = 2, two = n => String(n).padStart(2, '0')
 // As large as fits: a letter of this face is about 0.66 of its size wide.
 const fit = (words, w, most) => Math.max(18, Math.min(most, Math.floor(w / Math.max(1, words.length * (screen.narrow ? 0.8 : 0.69)))))
@@ -24,7 +26,7 @@ const fit = (words, w, most) => Math.max(18, Math.min(most, Math.floor(w / Math.
 function Cell({ n, title, on, end, h = 40, grow, w, onPress, size = 14, tone }) {
   return (
     <Row w={w} grow={grow} h={h} gap={10} pad={[12, 0]} border="line" borderW={L} borders="tr" bg={on ? 'text' : tone} color={on ? 'bg' : 'text'} hover={on ? undefined : { bg: 'raised' }} label={title} onPress={onPress}>
-      {n && <Text size={12} mono weight={700}>{n}</Text>}<Text size={size} weight={700} lines={1} grow>{title}</Text>{end}
+      {n && <Text size="xs" mono weight={700}>{n}</Text>}<Text size={size} weight={700} lines={1} grow>{title}</Text>{end}
     </Row>
   )
 }
@@ -37,7 +39,7 @@ export function WideFrame({ frame }) {
     <Col w="fill" h="fill" gap={0}>
       <Row w="fill" h={head} gap={0} align="stretch">
         <Stack w={side || 180}>
-          <Col w="fill" h={head} justify="between" pad={14} bg="accent" color="onAccent" border="line" borderW={L} borders="r" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Row w="fill"><Logo size={26} color="onAccent" /><Space /><Text mono size={13} weight={700}>{clock(at)}</Text></Row><Text weight={700} size={16} lines={1}>{`${here?.env_name ?? 'Vampi'}${here && here.link !== 'online' ? ` / ${here.link}` : ''}`}</Text></Col>
+          <Col w="fill" h={head} justify="between" pad={14} bg="accent" color="onAccent" border="line" borderW={L} borders="r" label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Row w="fill"><Logo size={26} color="onAccent" /><Space /><Text mono size={up(13)} weight={700}>{clock(at)}</Text></Row><Text weight={700} size={up(16)} lines={1}>{`${here?.env_name ?? 'Vampi'}${here && here.link !== 'online' ? ` / ${here.link}` : ''}`}</Text></Col>
           {frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}
         </Stack>
         <Stack grow h={head} clip={!frame.menu}>
@@ -57,7 +59,7 @@ export function WideFrame({ frame }) {
               {pages.map((p, i) => <Cell key={p.id} n={two(i + 1)} title={p.title} w="fill" on={frame.at === p.id} end={p.broken && <Text weight={700} color="bad">!</Text>} onPress={() => frame.go(p.id)} />)}
               <Col w="fill" h={L} bg="line" />
             </Scroll>
-            {asks > 0 && <Row w="fill" h={64} pad={[12, 0]} gap={10} bg="bad" color="#ffffff" border="line" borderW={L} borders="tr" label="Open questions" onPress={() => frame.go('questions')}><Text font="black" size={36} leading={1}>{asks}</Text><Text weight={700} size={14} leading={1.2}>{asks === 1 ? 'question waits for you' : 'questions wait for you'}</Text></Row>}
+            {asks > 0 && <Row w="fill" h={64} pad={[12, 0]} gap={10} bg="bad" color="#ffffff" border="line" borderW={L} borders="tr" label="Open questions" onPress={() => frame.go('questions')}><Text font="black" size={36} leading={1}>{asks}</Text><Text weight={700} size="sm" leading={1.2}>{asks === 1 ? 'question waits for you' : 'questions wait for you'}</Text></Row>}
           </Col>
         )}
         <Col grow h="fill" gap={0}><OfflineBar /><PageTrouble page={frame.at} /><Outlet w={W - side - dock} h="fill" /><TryBar />{frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}</Col>
@@ -80,13 +82,13 @@ export function PhoneFrame({ frame }) {
       </Row>
       {frame.browse ? (
         <Scroll w="fill" h="fill" gap={0}>
-          <Stack w="fill"><Row w="fill" h={56} pad={[12, 0]} bg="accent" color="onAccent" label="Environments" onPress={() => frame.setOver('environments')}><Text weight={700} size={17} grow>{here?.env_name ?? 'Vampi'}</Text><Text mono size={13}>{here?.link ?? 'online'}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
+          <Stack w="fill"><Row w="fill" h={56} pad={[12, 0]} bg="accent" color="onAccent" label="Environments" onPress={() => frame.setOver('environments')}><Text weight={700} size={up(17)} grow>{here?.env_name ?? 'Vampi'}</Text><Text mono size={up(13)}>{here?.link ?? 'online'}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
           {asks > 0 && <Cell h={56} w="fill" size={17} tone="raised" title={asks === 1 ? 'One question waits' : `${asks} questions wait`} n="!" onPress={() => frame.go('questions')} />}
           {pages.map((p, i) => <Cell key={p.id} h={56} w="fill" size={17} n={two(i + 1)} title={p.title} on={frame.at === p.id} onPress={() => frame.go(p.id)} />)}
           <Grid cols={2} gap={0}>{[['Library', 'library'], ['Styles', 'styles'], ['Settings', 'settings']].map(([t, id]) => <Cell key={id} h={56} size={17} title={t} on={frame.at === id} onPress={() => frame.go(id)} />)}<Cell h={56} size={17} title="Undo" onPress={() => app.do('undo')} /></Grid><Col w="fill" h={L} bg="line" />
         </Scroll>
       ) : <><OfflineBar /><PageTrouble page={frame.at} /><Outlet w={W} h="fill" /><TryBar />{frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}</>}
-      {!frame.bar && <Row w="fill" h={58} gap={0}>{[['Home', () => frame.go('home'), !frame.browse && frame.at === 'home'], ['Index', () => frame.setBrowse(!frame.browse), frame.browse], ['Change', () => { frame.setBrowse(false); frame.setBar(true) }], [waits ? 'Needs you' : 'Chat', () => frame.go('chat', {}), !frame.browse && frame.at === 'chat', waits]].map(([t, go, on, hot]) => <Row key={t} grow h={58} justify="center" border="line" borderW={L} borders="tr" bg={on ? 'text' : hot ? 'raised' : undefined} label={t} onPress={go}><Text size={14} weight={700} lines={1} color={on ? 'bg' : 'text'}>{t}</Text></Row>)}</Row>}
+      {!frame.bar && <Row w="fill" h={58} gap={0}>{[['Home', () => frame.go('home'), !frame.browse && frame.at === 'home'], ['Index', () => frame.setBrowse(!frame.browse), frame.browse], ['Change', () => { frame.setBrowse(false); frame.setBar(true) }], [waits ? 'Needs you' : 'Chat', () => frame.go('chat', {}), !frame.browse && frame.at === 'chat', waits]].map(([t, go, on, hot]) => <Row key={t} grow h={58} justify="center" border="line" borderW={L} borders="tr" bg={on ? 'text' : hot ? 'raised' : undefined} label={t} onPress={go}><Text size="sm" weight={700} lines={1} color={on ? 'bg' : 'text'}>{t}</Text></Row>)}</Row>}
     </Col>
   )
 }
@@ -111,13 +113,13 @@ export function Home() {
       <Grid cols={cols} gap={0}>
         {pages.map((p, i) => (
           <Col key={p.id} h={phone ? 96 : 172} pad={phone ? 14 : 18} justify="between" {...cell} hover={{ bg: 'raised' }} label={p.title} onPress={() => app.open(p.id)}>
-            <Row w="fill"><Text mono weight={700} size={13}>{two(i + 1)}</Text><Space /><Text mono size={13}>{ago(p.opened_ms)}</Text></Row>
+            <Row w="fill"><Text mono weight={700} size={up(13)}>{two(i + 1)}</Text><Space /><Text mono size={up(13)}>{ago(p.opened_ms)}</Text></Row>
             <Col w="fill" gap={4}><Text font="black" size={phone ? 26 : fit(p.title, each - 40, 40)} leading={1} track={-0.6} lines={2}>{p.title}</Text>{!phone && <Text size="sm" lines={1}>{p.about}</Text>}</Col>
           </Col>
         ))}
       </Grid>
       <Grid cols={phone ? 1 : 2} gap={0}>
-        {[...working, ...chats].slice(0, 8).map(c => <Row key={c.id} h={52} gap={12} pad={[phone ? 14 : 18, 0]} {...cell} hover={{ bg: 'raised' }} label={c.title} onPress={() => app.open('chat', { chat: c.id })}>{c.status === 'running' ? <Spinner size={16} color="text" /> : <Col w={14} h={14} bg={c.unread ? 'accent' : undefined} border="line" borderW={L} />}<Text weight={700} lines={1} grow>{c.title || 'New chat'}</Text><Text mono size={13}>{c.status === 'running' ? 'works' : ago(c.at_ms)}</Text></Row>)}
+        {[...working, ...chats].slice(0, 8).map(c => <Row key={c.id} h={52} gap={12} pad={[phone ? 14 : 18, 0]} {...cell} hover={{ bg: 'raised' }} label={c.title} onPress={() => app.open('chat', { chat: c.id })}>{c.status === 'running' ? <Spinner size={16} color="text" /> : <Col w={14} h={14} bg={c.unread ? 'accent' : undefined} border="line" borderW={L} />}<Text weight={700} lines={1} grow>{c.title || 'New chat'}</Text><Text mono size={up(13)}>{c.status === 'running' ? 'works' : ago(c.at_ms)}</Text></Row>)}
       </Grid>
     </Col>
   )

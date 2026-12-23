@@ -3,12 +3,13 @@
 //   node lab/ref/check.mjs apps/board apps/pomodoro      or a folder: node lab/ref/check.mjs library/money
 //   --style noir   draws them in another style    --shell   with the whole interface around them    --no-shots
 //   A page may export `states`: { 'a name': { records, params, press: ['words'] } }, laid over its samples. Each is pictured too; --state name draws one.
+//   --text larger   with the size of text a person may choose: small, standard, large, larger
 //   --full   pictures of the whole page, however long    --size wide   only that size, so that two can run side by side
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'; import path from 'node:path'
 import { chromium } from 'playwright-core'
 import { files as all, ROOT } from './files.mjs'
-import { open, parse, walk } from './runtime.mjs'
+import { open, parse, walk, TEXTS } from './runtime.mjs'
 import { pageHtml, body, ICON, FACES } from './html.mjs'
 import { trust } from './trusted.mjs'
 import { hardAll } from './hard.mjs'
@@ -62,7 +63,7 @@ const inState = (e, s) => {
   for (const q of s.press ?? []) { const l = []; each(e.tree.kids, n => n.on?.press !== undefined && (n.label === q || n.label === undefined && JSON.stringify(n.kids ?? n.text ?? '').includes(`"${q}"`)) && l.push(n)); if (!l[0]) throw Error(`there is no "${q}" to press`); e.fire(l[0].on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() }
   return e
 }
-const LOOK = () => {
+export const LOOK = () => {
   const out = [], W = innerWidth, seen = new Set(), say = (k, el) => { const t = `${k}: "${(el.textContent || el.placeholder || el.tagName).trim().slice(0, 40)}"`; if (!seen.has(t)) { seen.add(t); out.push(t) } }
   const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4 }); return .2126 * r + .7152 * g + .0722 * b }
   const rgba = s => { const m = s.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0, 0]; return [m[0], m[1], m[2], m[3] ?? 1] }
@@ -107,12 +108,12 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
   const asked = [...args]
-  const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), deep = flag('deep'), rough = flag('hard'), F = all()
+  const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), said = opt('text') ?? 'standard', text = TEXTS[said], full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), deep = flag('deep'), rough = flag('hard'), F = all()
   const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
   if (rough) { let odd = 0; for (const [id, l] of await hardAll(ids)) if (l.length) { odd++; console.log(`\n${id}\n  ${l.join('\n  ')}`) } console.log(`\n${ids.length - odd} of ${ids.length} are fine`); process.exit(odd ? 1 : 0) }
   // Many pages are shared out between four processes; each makes its own contact sheets.
   if (ids.length > 12 && !process.env.CHECK_PART) {
-    const opts = asked.filter((x, i) => x.startsWith('--') || ['--style', '--state', '--size'].includes(asked[i - 1])), parts = [0, 1, 2, 3].map(k => ids.filter((_, i) => i % 4 === k))
+    const opts = asked.filter((x, i) => x.startsWith('--') || ['--style', '--state', '--size', '--text'].includes(asked[i - 1])), parts = [0, 1, 2, 3].map(k => ids.filter((_, i) => i % 4 === k))
     const outs = await Promise.all(parts.map((l, k) => new Promise(done => { let out = ''; const c = spawn(process.execPath, [import.meta.filename, ...l, ...opts], { env: { ...process.env, CHECK_PART: '1', SHEET: `${process.env.SHEET ?? ''}${'abcd'[k]}` } }); c.stdout.on('data', d => { out += d }); c.stderr.on('data', d => { out += d }); c.on('close', code => done({ out, code })) })))
     let fine = 0, all = 0; for (const { out } of outs) { const m = out.match(/(\d+) of (\d+) are fine\s*$/); if (m) { fine += +m[1]; all += +m[2] } console.log(out.replace(/\n*\d+ of \d+ are fine\s*$/, '')) }
     if (all !== ids.length) console.log(`${ids.length - all} pages were not checked: a process stopped early`)
@@ -127,7 +128,7 @@ if (process.argv[1] === import.meta.filename) {
       if (!F.has(id)) { bad.push('no such page'); return }
       bad.push(...read(F.get(id), id, kit))
       await Promise.all([['wide', 1200, 800], ['narrow', 390, 844]].filter(([n]) => !size || n === size).map(async ([name, width, height]) => {
-        const make = params => { const e = open({ files: F, page: id, style, screen: { width, height }, app: params && { params } }); e.shell = shell; e.draw(); return e }
+        const make = params => { const e = open({ files: F, page: id, style, text, screen: { width, height }, app: params && { params } }); e.shell = shell; e.draw(); return e }
         const e = make(), page = e.meta; if (name === 'wide') for (const k of ['title', 'icon', 'about']) if (!page[k]) bad.push(`page.${k} is missing`)
         if (name === 'wide' && page.icon && !ICON.has(page.icon)) bad.push(`there is no icon "${page.icon}"`)
         let n = 0; each(e.tree.kids, () => n++); if (n > 1500) bad.push(`${name}: draws ${n} parts; keep it under 1500`)

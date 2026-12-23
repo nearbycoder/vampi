@@ -16,6 +16,8 @@ export const style = {
   radius: { control: 18, card: 4, pill: 99 }, control: { h: 36, touch: 46, pad: 18 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 1,
   shadow: { card: null, pop: { y: 10, blur: 34, color: '#1c332540' } }, chart: ['#2c6238', '#b0503f', '#c39a2e', '#6d8f5a', '#7b5a80', '#43788a'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const LEAF = '#3f7a48', PALE = '#a9c08c', ROSE = '#b3523f'
 const n1 = v => v.toFixed(1)
 // A leaf from where it grows to its tip, `wide` for its half width; its vein is a line of its own.
@@ -26,7 +28,7 @@ function Sprig({ w = 120, h = 30, pairs = 5, color = LEAF }) {
   const y = h / 2, step = (w - 26) / pairs, spots = Array.from({ length: pairs }, (_, i) => [6 + i * step, h * (0.62 - i * 0.05)])
   return <Draw w={w} h={h}><Path d={`M2 ${y}Q${w / 2} ${y - 3} ${w - 16} ${y}`} stroke={color} strokeW={1.2} /><Path d={spots.map(([x, l], i) => leaf(x, y, l, -48, l * 0.26) + leaf(x + step * 0.4, y, l, 48, l * 0.26)).join('') + leaf(w - 18, y, 16, 0, 4)} fill={color} /></Draw>
 }
-const Small = ({ children, ...rest }) => <Text upper size={12} track={1.6} weight={600} lines={1} {...rest}>{children}</Text>
+const Small = ({ children, ...rest }) => <Text upper size={up(12)} track={1.6} weight={600} lines={1} {...rest}>{children}</Text>
 
 export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, off, wide, label, children, ...rest }) {
   const s = useStyle(), high = { sm: s.control.h - 6, md: s.control.h, lg: s.control.h + 10 }[size], words = children !== undefined && children !== null
@@ -79,12 +81,12 @@ export function SidebarPages({ frame }) {
   return (
     <Col w="fill" gap={0} pad={[10, 0, 0, 0]}>
       <Row w="fill" h={30} pad={[6, 0, 0, 10]}><Small color="muted" grow>Pages</Small><Button kind="quiet" size="sm" h={26} minW={30} icon="plus" label="New page" onPress={() => frame.go('home')} /></Row>
-      <Row w="fill" gap={4} align="start"><Stem n={shown.length} on={shown.findIndex(p => p.id === frame.at)} bad={shown.map((p, i) => p.broken ? i : -1)} /><Col grow gap={0}>{shown.map(p => <Row key={p.id} w="fill" h={HIGH} label={p.title} onPress={() => frame.go(p.id)}><Text size={16} lines={1} italic={frame.at === p.id} weight={frame.at === p.id ? 600 : 400} color={frame.at === p.id ? 'accent' : 'text'} hover={{ color: 'accent' }}>{p.title}</Text></Row>)}</Col></Row>
+      <Row w="fill" gap={4} align="start"><Stem n={shown.length} on={shown.findIndex(p => p.id === frame.at)} bad={shown.map((p, i) => p.broken ? i : -1)} /><Col grow gap={0}>{shown.map(p => <Row key={p.id} w="fill" h={HIGH} label={p.title} onPress={() => frame.go(p.id)}><Text size="md" lines={1} italic={frame.at === p.id} weight={frame.at === p.id ? 600 : 400} color={frame.at === p.id ? 'accent' : 'text'} hover={{ color: 'accent' }}>{p.title}</Text></Row>)}</Col></Row>
       {pages.length > 9 && <PlainRow title={all ? 'Show fewer' : `Show all ${pages.length}`} tone="muted" onPress={() => setAll(!all)} />}
     </Col>
   )
 }
-export function SidebarRow({ icon, title, on, end, onPress, tone, label, about }) { return <Row w="fill" minH={31} gap={12} pad={[12, about ? 5 : 0]} radius={[16, 2, 16, 2]} bg={on ? 'raised' : undefined} hover={on ? undefined : { bg: 'raised/60' }} label={label ?? title} onPress={onPress}>{icon && <Icon name={icon} size={16} stroke={1.4} color="accent" />}<Col grow gap={0}><Text size={15} lines={1} italic={on} color={tone ?? 'text'} weight={on ? 600 : 400}>{title}</Text>{about && <Text size="xs" lines={1} italic color="muted">{about}</Text>}</Col>{end}</Row> }
+export function SidebarRow({ icon, title, on, end, onPress, tone, label, about }) { return <Row w="fill" minH={31} gap={12} pad={[12, about ? 5 : 0]} radius={[16, 2, 16, 2]} bg={on ? 'raised' : undefined} hover={on ? undefined : { bg: 'raised/60' }} label={label ?? title} onPress={onPress}>{icon && <Icon name={icon} size={16} stroke={1.4} color="accent" />}<Col grow gap={0}><Text size={up(15)} lines={1} italic={on} color={tone ?? 'text'} weight={on ? 600 : 400}>{title}</Text>{about && <Text size="xs" lines={1} italic color="muted">{about}</Text>}</Col>{end}</Row> }
 export function SidebarSection({ title, action, children }) { return <Col w="fill" gap={0} pad={[14, 0, 0, 0]}><Row w="fill" h={28} pad={[12, 0]}><Small color="muted" grow>{title}</Small>{action}</Row>{children}</Col> }
 // The sheet: two thin lines round it, and what it shows written under it.
 export function PageSheet({ w }) {
@@ -93,8 +95,8 @@ export function PageSheet({ w }) {
 }
 export function PageTitle({ frame }) { return <Stack w="hug"><Row h={frame.phone ? 46 : 34} gap={8} pad={[10, 0]} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={frame.phone ? 22 : 18} italic lines={1} hover={{ color: 'accent' }}>{frame.title}</Text><Icon name="chevron-down" size={13} stroke={1.4} color="accent" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack> }
 export function EnvironmentName({ onPress }) { const here = useRecord('session', 'this'); return <Row w="hug" maxW="fill" h={44} gap={10} pad={[screen.narrow ? 2 : 12, 0]} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={onPress}><Logo size={18} /><Text size={22} italic weight={500} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row> }
-export function PhoneTab({ title, on, dot, onPress }) { return <Stack grow h="fill" align="center" justify="center" label={title} onPress={onPress}><Col w="hug" align="center" gap={3}><Draw w={40} h={16}><Path d={leaf(20, 14, 20, -28, 4.6) + leaf(20, 14, 20, -152, 4.6)} fill={on ? 'accent' : dot ? 'warn' : 'line'} /></Draw><Text size={14} italic={on} weight={600} lines={1} color={on ? 'accent' : dot === 'warn' ? 'warn' : 'text'}>{title}</Text></Col></Stack> }
-export function BrowseTile({ icon, title, onPress }) { return <Row w="fill" h={56} gap={12} pad={[18, 0]} radius={[28, 3, 28, 3]} bg="raised" label={title} onPress={onPress}><Icon name={icon} size={19} stroke={1.4} color="accent" /><Text size={18} italic>{title}</Text></Row> }
+export function PhoneTab({ title, on, dot, onPress }) { return <Stack grow h="fill" align="center" justify="center" label={title} onPress={onPress}><Col w="hug" align="center" gap={3}><Draw w={40} h={16}><Path d={leaf(20, 14, 20, -28, 4.6) + leaf(20, 14, 20, -152, 4.6)} fill={on ? 'accent' : dot ? 'warn' : 'line'} /></Draw><Text size="sm" italic={on} weight={600} lines={1} color={on ? 'accent' : dot === 'warn' ? 'warn' : 'text'}>{title}</Text></Col></Stack> }
+export function BrowseTile({ icon, title, onPress }) { return <Row w="fill" h={56} gap={12} pad={[18, 0]} radius={[28, 3, 28, 3]} bg="raised" label={title} onPress={onPress}><Icon name={icon} size={19} stroke={1.4} color="accent" /><Text size="lg" italic>{title}</Text></Row> }
 
 // ---- home: the pages grow left and right from one stem
 
@@ -111,11 +113,11 @@ export function Home() {
       {(asks.length > 0 || trouble.length > 0) && <Row w="fill" gap={24} align="start" wrap>{asks[0] && <Col grow={3} minW={280} gap={8}><Card border="warn"><Question ask={asks[0]} /></Card>{asks.length > 1 && <Button kind="quiet" size="sm" onPress={() => app.open('questions')}>{`All ${asks.length} questions`}</Button>}</Col>}{trouble.length > 0 && <Col grow={2} minW={240}>{trouble.map(t => <NowRow key={t.id} mark={<Icon name="alert" size={15} color="bad" />} title={t.title} about={t.why} onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Col>}</Row>}
       {rows > 0 && <Stack w={w} h={h + 70}>
         <Col x={phone ? 0 : each} y={0} w={mid} h={h + 40}><Draw w={mid} h={h + 40}><Path d={stem} stroke={LEAF} strokeW={2.4} /><Path d={twigs.map(t => t.d).join('')} stroke={LEAF} strokeW={1.5} /><Path d={twigs.map(t => leaf(sway(t.y - 34), t.y - 34, phone ? 15 : 34, t.left ? -30 : -150, phone ? 5 : 9) + leaf(sway(t.y - 8), t.y - 8, phone ? 13 : 27, t.left ? 24 : 156, phone ? 4 : 7)).join('') + leaf(sway(8), 14, phone ? 14 : 22, -90, 6)} fill={PALE} stroke={LEAF} strokeW={1} /><Path d={twigs.map(t => leaf(t.left ? 22 : mid - 22, t.y - 21, phone ? 12 : 22, t.left ? 150 : 20, phone ? 4 : 6)).join('')} fill={LEAF} /></Draw></Col>
-        {some.map((p, i) => { const left = twigs[i].left; return <Row key={p.id} x={left ? 0 : phone ? mid : each + mid} y={yOf(i)} w={each} h={high - 14} gap={16} justify={left ? 'end' : 'start'} label={`Open ${p.title}`} hover={{ color: 'accent' }} onPress={() => app.open(p.id)}>{left && <Col grow align="end" gap={1}><Text italic size={21} leading={1.1} align="end" lines={2}>{p.title}</Text><Text size="sm" color="muted" align="end" lines={2}>{p.about}</Text></Col>}<Col w={thumb}><Picture of={p} w={thumb} view={[900, 640]} /></Col>{!left && <Col grow gap={1}><Text italic size={phone ? 19 : 21} leading={1.1} lines={2}>{p.title}</Text><Text size="sm" color="muted" lines={2}>{p.about}</Text></Col>}</Row> })}
+        {some.map((p, i) => { const left = twigs[i].left; return <Row key={p.id} x={left ? 0 : phone ? mid : each + mid} y={yOf(i)} w={each} h={high - 14} gap={16} justify={left ? 'end' : 'start'} label={`Open ${p.title}`} hover={{ color: 'accent' }} onPress={() => app.open(p.id)}>{left && <Col grow align="end" gap={1}><Text italic size={21} leading={1.1} align="end" lines={2}>{p.title}</Text><Text size="sm" color="muted" align="end" lines={2}>{p.about}</Text></Col>}<Col w={thumb}><Picture of={p} w={thumb} view={[900, 640]} /></Col>{!left && <Col grow gap={1}><Text italic size={up(phone ? 19 : 21)} leading={1.1} lines={2}>{p.title}</Text><Text size="sm" color="muted" lines={2}>{p.about}</Text></Col>}</Row> })}
       </Stack>}
       {more.length > 0 && <Section title="Chats" action={<Button kind="quiet" size="sm" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button>}><Col w="fill" gap={0}>{more.map(c => <Row key={c.id} w="fill" h={phone ? 48 : 40} gap={12} label={c.title} hover={{ color: 'accent' }} onPress={() => app.open('chat', { chat: c.id })}><Draw w={18} h={12}><Path d={leaf(1, 9, 16, -20, 4)} fill={c.unread || c.waits ? 'accent' : PALE} /></Draw><Text lines={1} grow>{c.title || 'New chat'}</Text><ChatState chat={c} /><Text size="xs" italic color="muted">{ago(c.at_ms)}</Text></Row>)}</Col></Section>}
     </Col></Col>
   )
 }
-export function Prompt({ message, last, docked, onEdit }) { return <Col w="fill" align="end" gap={6}><Col w="hug" maxW={docked || screen.narrow ? '88%' : 580} pad={[20, 13]} radius={[28, 3, 28, 3]} bg="accent"><Text select italic size={18} leading={1.35} color="onAccent">{message.text}</Text></Col>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit} />}</Col> }
+export function Prompt({ message, last, docked, onEdit }) { return <Col w="fill" align="end" gap={6}><Col w="hug" maxW={docked || screen.narrow ? '88%' : 580} pad={[20, 13]} radius={[28, 3, 28, 3]} bg="accent"><Text select italic size="lg" leading={1.35} color="onAccent">{message.text}</Text></Col>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit} />}</Col> }
 export function DayLine({ children }) { return <Row w="fill" gap={14}><Divider w={undefined} grow /><Text italic size="sm" color="muted">{children}</Text><Divider w={undefined} grow /></Row> }

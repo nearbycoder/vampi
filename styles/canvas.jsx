@@ -18,6 +18,8 @@ export const style = {
   radius: { control: 8, card: 10, pill: 99 }, control: { h: 34, touch: 44, pad: 14 }, card: { bg: 'surface', border: 'line', pad: 16, shadow: null },
   shadow: { card: { y: 1, blur: 3, color: '#191b1a22' }, pop: { y: 18, blur: 50, color: '#191b1a44' } }, chart: ['accent', '#2f6f8f', '#8a8f3c', '#c98a1b', '#7a4a6d', '#4d5a55'], motion: 'spring',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const PLANE = '#c4c9c5', DOTS = '#98a09b', INK = '#191b1a', LIFT = { y: 2, blur: 8, color: '#191b1a26' }
 const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const ZOOMS = [0.4, 0.6, 0.8, 1], CARD = 260
@@ -50,12 +52,12 @@ function PlaneCard({ c, x, y, z, on, tip, flip, onPress, onDrag }) {
   return (
     <Col x={Math.round(x - w / 2)} y={Math.round(y - h / 2)} w={w} h={h} gap={0} bg="surface" radius={small ? 6 : 10} border={on ? 'accent' : '#ffffff'} borderW={on ? 2 : 1} shadow={LIFT} clip motion={onDrag ? undefined : 'spring'} hover={{ border: on ? 'accent' : INK }} label={`${c.title}${c.about ? `, ${c.about}` : ''}`} tip={tip && c.title} onPress={onPress} onDrag={onDrag}>
       {c.kind === 'page' ? <>
-        <Row w="fill" h={head} gap={small ? 5 : 8} pad={[pad, 0]}>{!small && <Icon name={c.icon} size={15} color="muted" />}<Text size={size} weight={600} lines={1} grow>{c.title}</Text>{c.mark ? <Dot tone="bad" size={8} /> : !small && <Text size={11} color="muted">{ago(c.page.opened_ms)}</Text>}</Row>
+        <Row w="fill" h={head} gap={small ? 5 : 8} pad={[pad, 0]}>{!small && <Icon name={c.icon} size={15} color="muted" />}<Text size={size} weight={600} lines={1} grow>{c.title}</Text>{c.mark ? <Dot tone="bad" size={8} /> : !small && w > up(160) && <Text size="xs" color="muted">{ago(c.page.opened_ms)}</Text>}</Row>
         <Preview page={c.page.path ?? ''} w={w - 2} h={h - head - 2} view={[960, Math.round(960 * (h - head - 2) / (w - 2))]}><Cover name={c.title} w={w - 2} h={h - head - 2} /></Preview>
       </> : (
         <Row w="fill" h="fill" gap={small ? 6 : 12} pad={[pad, 0]}>
           {!flip && mark}
-          <Col grow gap={1}><Text size={c.kind === 'place' && !small ? 15 : size} weight={600} lines={1}>{c.title}</Text>{!small && c.about && <Text size={12} color={c.mark ? 'warn' : 'muted'} lines={1}>{c.about}</Text>}</Col>
+          <Col grow gap={1}><Text size={c.kind === 'place' && !small ? 15 : size} weight={600} lines={1}>{c.title}</Text>{!small && c.about && <Text size={up(12)} color={c.mark ? 'warn' : 'muted'} lines={1}>{c.about}</Text>}</Col>
           {c.mark && small && <Dot tone="warn" size={7} />}{flip && mark}
         </Row>
       )}
@@ -100,8 +102,8 @@ function Plane({ frame }) {
   useCommands(frame, [{ id: 'side', title: far ? 'Back to the page' : 'See all cards', icon: 'grid', keys: 'mod+b', also: 'overview zoom out canvas', run: () => frame.setBrowse(!far) }])
   const size = by => { if (!far) { if (by < 0) frame.setBrowse(true); return } if (by > 0 && zoom === 3) { plane.open(chosen); return } setLook(v); setZoom(Math.max(0, Math.min(3, zoom + by))) }
   const out = far ? 'Back to the open card' : 'Pages and chats on the plane'
-  const envs = <Stack w="hug"><Row h={phone ? 44 : 34} gap={9} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={17} /><Text size={14} weight={600} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
-  const wait = plane.asks > 0 && <Row h={phone ? 44 : 34} pad={[12, 0]} radius={8} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size={13} weight={600} color="onAccent" lines={1}>{plane.asks === 1 ? 'One question' : `${plane.asks} questions`}</Text></Row>
+  const envs = <Stack w="hug"><Row h={phone ? 44 : 34} gap={9} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={17} /><Text size="md" weight={600} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
+  const wait = plane.asks > 0 && <Row h={phone ? 44 : 34} pad={[12, 0]} radius={8} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size="sm" weight={600} color="onAccent" lines={1}>{plane.asks === 1 ? 'One question' : `${plane.asks} questions`}</Text></Row>
   return (
     <Stack w="fill" h={H} bg={PLANE} color={INK} clip={!frame.menu && !frame.over}>
       <Stack x={0} y={0} w={W} h={H} clip>
@@ -113,7 +115,7 @@ function Plane({ frame }) {
         <Row key="near" x={mx + pan.x} y={top + pan.y} w={sw} h={sh} gap={phone ? 0 : 14} align="stretch">
           <Col w={sw - (dock ? dock + 14 : 0)} h={sh} gap={0} bg="surface" radius={12} shadow="pop" clip={!frame.menu} enter="pop">
             <Row w="fill" h={phone ? 48 : 42} gap={2} pad={[phone ? 4 : 5, 0]} border="line" borders="b">
-              <Stack w="hug"><Row h={phone ? 44 : 32} gap={9} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Icon name={cur.kind === 'chat' ? 'chat' : cur.icon} size={16} color="accent" /><Text size={phone ? 16 : 14} weight={600} lines={1}>{frame.title}</Text><Icon name="chevron-down" size={13} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
+              <Stack w="hug"><Row h={phone ? 44 : 32} gap={9} pad={[10, 0]} radius={8} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Icon name={cur.kind === 'chat' ? 'chat' : cur.icon} size={16} color="accent" /><Text size={up(phone ? 16 : 14)} weight={600} lines={1}>{frame.title}</Text><Icon name="chevron-down" size={13} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
               <Row grow h="fill" cursor="grab" onDrag={slide} label="Move the card aside" />
               {!phone && <><Knob icon="edit" label="Change this page" on={frame.bar} onPress={() => frame.setBar(!frame.bar)} />{frame.at !== 'chat' && <Knob icon="chat" label={frame.docked ? 'Hide the chat' : 'Chat beside the page'} on={frame.docked} onPress={frame.toggleChat} />}</>}
               <Knob icon="minimize" label={phone ? 'Step back to the plane' : out} onPress={() => frame.setBrowse(true)} />
@@ -134,7 +136,7 @@ function Plane({ frame }) {
       ) : (
         <Row x={16} y={H - 56} w={W - 32} h={44} gap={10}>
           <Pill>{envs}</Pill>
-          <Pill><Knob icon="minus" label={far ? 'Further away' : out} off={far && zoom === 0} onPress={() => size(-1)} /><Row h={34} w={104} justify="center" radius={8} hover={{ bg: 'raised' }} label={out} onPress={() => frame.setBrowse(!far)}><Text size={13} weight={500} lines={1}>{far ? `${Math.round(z * 100)} percent` : 'Close up'}</Text></Row><Knob icon="plus" label="Closer" off={!far} onPress={() => size(1)} />{far && plane.tidy && <Knob icon="grid" label="Put every card back in its row" onPress={plane.tidy} />}</Pill>
+          <Pill><Knob icon="minus" label={far ? 'Further away' : out} off={far && zoom === 0} onPress={() => size(-1)} /><Row h={34} w={104} justify="center" radius={8} hover={{ bg: 'raised' }} label={out} onPress={() => frame.setBrowse(!far)}><Text size="sm" weight={500} lines={1}>{far ? `${Math.round(z * 100)} percent` : 'Close up'}</Text></Row><Knob icon="plus" label="Closer" off={!far} onPress={() => size(1)} />{far && plane.tidy && <Knob icon="grid" label="Put every card back in its row" onPress={plane.tidy} />}</Pill>
           <Space />
           <Pill>{wait}<Knob icon="search" label="Search" onPress={() => frame.setOver('search')} /><Knob icon="plus" label="New chat" onPress={frame.newChat} /><Knob icon="undo" label="Undo the last change" onPress={() => app.do('undo')} /></Pill>
         </Row>

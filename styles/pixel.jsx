@@ -66,7 +66,7 @@ export function SettingGroup({ title, about, action, children, plain }) {
 
 // ---- the frame: a dark strip of slots along the foot, one for every place
 
-const Slot = ({ sign, title, on, mark, w = 104, onPress }) => <Col w={w} h={70} align="center" justify="center" gap={5} bg={on ? PALE : MID} border={on ? WARM : INK} borderW={P} hover={on ? undefined : { bg: INK }} label={title} tip={title} onPress={onPress}><Stack w={34} h={26} align="center"><Sprite id={sign} size={24} color={on ? INK : PALE} />{mark && <Col x={30} y={0} w={8} h={8} bg={WARM} />}</Stack><Text size={17} leading={1} lines={1} color={on ? INK : PALE} maxW={w - 14}>{title}</Text></Col>
+const Slot = ({ sign, title, on, mark, w = 104, onPress }) => <Col w={w} h={70} align="center" justify="center" gap={5} bg={on ? PALE : MID} border={on ? WARM : INK} borderW={P} hover={on ? undefined : { bg: INK }} label={title} tip={title} onPress={onPress}><Stack w={34} h={26} align="center"><Sprite id={sign} size={24} color={on ? INK : PALE} />{mark && <Col x={30} y={0} w={8} h={8} bg={WARM} />}</Stack><Text size="xs" leading={1} lines={1} color={on ? INK : PALE} maxW={w - 14}>{title}</Text></Col>
 const Say = ({ children, label, on, onPress }) => <Row h={36} pad={[12, 0]} bg={on ? WARM : undefined} color={on ? INK : PALE} hover={{ bg: WARM, color: INK }} label={label} onPress={onPress}><Text size={20} lines={1}>{children}</Text></Row>
 export function WideFrame({ frame }) {
   useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the slots` }])

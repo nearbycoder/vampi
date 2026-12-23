@@ -17,6 +17,8 @@ export const style = {
   radius: { control: 3, card: 3, pill: 3 }, control: { h: 38, touch: 48, pad: 16 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: null },
   shadow: { card: null, pop: { y: 12, blur: 30, color: '#211a1444' } }, chart: ['#c2391c', '#1d4f91', '#1f6b45', '#b57a00', '#6b3a78', '#211a14'], motion: 'spring',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 // Glazes: the ground of a tile and the words on it.
 const GLAZE = [['#c2391c', '#ffffff'], ['#1d4f91', '#ffffff'], ['#f0b429', '#211a14'], ['#1f6b45', '#ffffff'], ['#6b3a78', '#ffffff'], ['#f3a7a0', '#211a14'], ['#211a14', '#fff6e6'], ['#8fc5c9', '#211a14']]
 const OWN = { home: 6, library: 3, styles: 5, settings: 6, chat: 1, questions: 2, search: 7 }
@@ -28,7 +30,7 @@ function Tile({ id, icon, title, note, x, y, w, h, onPress, children }) {
     <Stack x={x} y={y} w={w} h={h} bg={bg} color={ink} clip label={note ? `${title}, ${note}` : title} hover={{ opacity: 0.93 }} motion="spring" enter="pop" onPress={onPress}>
       {icon && <Col x={w - (big ? 132 : small ? 50 : 74)} y={small ? h / 2 - 17 : big ? 18 : 12} w="hug" opacity={big ? 0.9 : 1}><Icon name={icon} size={big ? 112 : small ? 34 : 56} stroke={big ? 1 : 1.3} color={ink} /></Col>}
       <Col w={w} h={h} pad={big ? 20 : 14} justify={small ? 'center' : 'end'} gap={2}>
-        {children ?? <><Text font="condensed" size={big ? 46 : small ? 23 : w > 200 ? 32 : Math.min(25, Math.floor((w - 92) / (Math.max(...String(title).split(' ').map(word => word.length)) * 0.5)))} weight={600} leading={1} lines={2} color={ink} maxW={small ? w - 80 : big ? w - 28 : w - 92}>{title}</Text>{note && !small && <Text size={big ? 16 : 13} color={ink} lines={big ? 2 : 1}>{note}</Text>}</>}
+        {children ?? <><Text font="condensed" size={big ? 46 : small ? 23 : w > 200 ? 32 : Math.min(25, Math.floor((w - 92) / (Math.max(...String(title).split(' ').map(word => word.length)) * 0.5)))} weight={600} leading={1} lines={2} color={ink} maxW={small ? w - 80 : big ? w - 28 : w - 92}>{title}</Text>{note && !small && <Text size={up(big ? 16 : 13)} color={ink} lines={big ? 2 : 1}>{note}</Text>}</>}
       </Col>
     </Stack>
   )
@@ -103,7 +105,7 @@ export function WideFrame({ frame }) {
   )
 }
 export function PhoneFrame({ frame }) {
-  const { waits } = usePlaces(), tab = (id, icon, title, go, on, mark) => { const [bg, ink] = glaze(id); return <Stack grow h={60} bg={bg} align="center" justify="center" label={title} opacity={1} onPress={go}><Col w="hug" align="center" gap={2}><Icon name={icon} size={20} color={ink} /><Text size={12} weight={600} color={ink}>{title}</Text></Col>{on && <Col x={0} y={0} w={200} h={4} bg="#f0b429" />}{mark && <Col x={12} y={12} w={10} h={10} radius={5} bg="#f0b429" border="#211a14" borderW={1.5} />}</Stack> }
+  const { waits } = usePlaces(), tab = (id, icon, title, go, on, mark) => { const [bg, ink] = glaze(id); return <Stack grow h={60} bg={bg} align="center" justify="center" label={title} opacity={1} onPress={go}><Col w="hug" align="center" gap={2}><Icon name={icon} size={20} color={ink} /><Text size="xs" weight={600} color={ink}>{title}</Text></Col>{on && <Col x={0} y={0} w={200} h={4} bg="#f0b429" />}{mark && <Col x={12} y={12} w={10} h={10} radius={5} bg="#f0b429" border="#211a14" borderW={1.5} />}</Stack> }
   return (
     <Col w="fill" h="fill" gap={0}>
       <Band frame={frame} h={54} />

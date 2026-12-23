@@ -17,6 +17,8 @@ export const style = {
   radius: { control: 8, card: 14, pill: 99 }, control: { h: 36, touch: 46, pad: 15 }, card: { bg: 'surface', border: 'surface', pad: 16, shadow: { y: 3, blur: 8, color: '#00000040' } },
   shadow: { card: { y: 3, blur: 8, color: '#00000040' }, pop: { y: 22, blur: 60, color: '#000000a0' } }, chart: ['accent', '#7fb6e6', '#f08a6c', '#93d6a8', '#c9a2e8', '#f6efe0'], motion: 'spring',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const CLOTH = { from: '#0d1a28', to: '#13263a', angle: 160 }
 // The edge of a card: its ground and what is written on it.
 const SUITS = [['#e9c46a', '#231a05'], ['#d9644a', '#1d0804'], ['#7fb6c9', '#06202a'], ['#b7d08a', '#16200a'], ['#e9b7a8', '#2a120b'], ['#a99ad6', '#150c33'], ['#efe6d2', '#241d10']]
@@ -49,7 +51,7 @@ export function WideFrame({ frame }) {
         return (
           <Col key={c.id} x={left ? x : x - 26} y={top + 10} w={edge + 26} h={high - 20} gap={8} align={left ? 'start' : 'end'} pad={left ? [14, 0, 14, 0] : [14, 0, 14, 26]} bg={bg} radius={14} shadow={{ x: left ? -2 : 2, y: 4, blur: 14, color: '#00000055' }} motion="spring" hover={{ opacity: 0.92 }} label={c.title} tip={c.title} onPress={() => frame.go(c.id)}>
             <Col w={edge} align="center" gap={8}><Icon name={c.icon ?? 'file'} size={Math.min(20, edge - 8)} color={ink} stroke={1.9} />{c.broken || (c.id === 'chat' && d.waits) ? <Col w={9} h={9} radius={5} bg={ink} /> : null}
-              {edge > 40 && [...c.title.toUpperCase()].slice(0, Math.floor((high - 110) / 15)).map((l, k) => <Text key={k} font="slab" size={13} weight={700} color={ink} leading={1.12}>{l === ' ' ? '\u00a0' : l}</Text>)}</Col>
+              {edge > 40 && [...c.title.toUpperCase()].slice(0, Math.floor((high - 110) / 15)).map((l, k) => <Text key={k} font="slab" size="sm" weight={700} color={ink} leading={1.12}>{l === ' ' ? '\u00a0' : l}</Text>)}</Col>
           </Col>
         )
       })}
@@ -93,8 +95,8 @@ export function PhoneFrame({ frame }) {
         </Col>
       </Col>
       {!frame.bar && <Col w="fill" gap={0} pad={[6, 0]} shadow={{ y: -8, blur: 18, color: '#00000066' }}>
-        {next.map(c => { const [b, k] = suit(c.id, c.n); return <Row key={c.id} w="fill" h={34} pad={[16, 0]} gap={10} radius={[12, 12, 0, 0]} bg={b} border="#00000040" borders="t" label={c.title} onPress={() => frame.go(c.id)}><Icon name={c.icon ?? 'file'} size={15} color={k} stroke={1.9} /><Text font="slab" size={14} weight={700} color={k} lines={1}>{c.title}</Text></Row> })}
-        <Row w="fill" h={52} bg="surface" pad={[4, 0]} gap={0}>{[['layers', 'All cards', () => frame.setBrowse(true)], ['home', 'Table', () => frame.go('home'), frame.at === 'home'], ['chat', d.waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), frame.at === 'chat', d.waits]].map(([icon, t, go, on, hot]) => <Row key={icon} grow h={52} gap={8} justify="center" label={t} onPress={go}><Icon name={icon} size={18} color={on || hot ? 'accent' : 'muted'} /><Text size={13} weight={600} color={on || hot ? 'accent' : 'text'}>{t}</Text></Row>)}</Row>
+        {next.map(c => { const [b, k] = suit(c.id, c.n); return <Row key={c.id} w="fill" h={34} pad={[16, 0]} gap={10} radius={[12, 12, 0, 0]} bg={b} border="#00000040" borders="t" label={c.title} onPress={() => frame.go(c.id)}><Icon name={c.icon ?? 'file'} size={15} color={k} stroke={1.9} /><Text font="slab" size="md" weight={700} color={k} lines={1}>{c.title}</Text></Row> })}
+        <Row w="fill" h={52} bg="surface" pad={[4, 0]} gap={0}>{[['layers', 'All cards', () => frame.setBrowse(true)], ['home', 'Table', () => frame.go('home'), frame.at === 'home'], ['chat', d.waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), frame.at === 'chat', d.waits]].map(([icon, t, go, on, hot]) => <Row key={icon} grow h={52} gap={8} justify="center" label={t} onPress={go}><Icon name={icon} size={18} color={on || hot ? 'accent' : 'muted'} /><Text size="sm" weight={600} color={on || hot ? 'accent' : 'text'}>{t}</Text></Row>)}</Row>
       </Col>}
     </Col>
   )
@@ -112,7 +114,7 @@ export function Home() {
         <Col key={p.id} w={each} h={Math.round(each * 1.32)} pad={14} justify="between" radius={14} bg={bg} color={ink} shadow={{ y: 6, blur: 16, color: '#00000055' }} hover={{ opacity: 0.94 }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}>
           <Row w="fill"><Icon name={p.icon ?? 'file'} size={22} color={ink} stroke={1.8} /><Space /><Text size="xs" weight={600} color={ink}>{ago(p.opened_ms)}</Text></Row>
           <Row w="fill" justify="center"><Icon name={p.icon ?? 'file'} size={Math.round(each * 0.4)} color={ink} stroke={1} /></Row>
-          <Text font="slab" size={18} weight={700} leading={1.1} lines={2} color={ink}>{p.title}</Text>
+          <Text font="slab" size={up(18)} weight={700} leading={1.1} lines={2} color={ink}>{p.title}</Text>
         </Col>
       ) })}</Row>
       <Grid cols={phone ? 1 : 2} gap={10}>{trouble.map(t => small(t.id, <Icon name="alert" size={17} color="bad" />, t.title, t.why, () => app.open('settings', { section: 'automations', item: t.id })))}{working.map(c => small(c.id, <Spinner size={17} color="accent" />, c.title, c.activity || 'Working', () => app.open('chat', { chat: c.id })))}{chats.slice(0, 5).map(c => small(c.id, <Icon name="chat" size={17} color={c.unread ? 'accent' : 'muted'} />, c.title || 'New chat', c.unread ? 'A new answer' : ago(c.at_ms), () => app.open('chat', { chat: c.id })))}</Grid>
@@ -126,5 +128,5 @@ export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, of
   return <Row h={screen.narrow ? Math.max(high, 42) : high} minW={words ? undefined : high} pad={[words ? (size === 'sm' ? 11 : s.control.pad) : 0, 0]} gap={8} justify="center" radius="control" w={wide ? 'fill' : 'hug'} label={label} onPress={off ? undefined : onPress} {...skin} {...rest}>{icon && <Icon name={icon} size={17} />}{words && <Text size="sm" weight={600} lines={1}>{children}</Text>}{iconEnd && <Icon name={iconEnd} size={17} />}</Row>
 }
 export function Prompt({ message, last, docked, onEdit }) {
-  return <Col w="fill" align="end" gap={6}><Col w="hug" maxW={docked || screen.narrow ? '90%' : 560} pad={[18, 14]} bg="#f3ead8" radius={14} shadow="card"><Text select font="slab" size={17} color="#231c10">{message.text}</Text></Col>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit} />}</Col>
+  return <Col w="fill" align="end" gap={6}><Col w="hug" maxW={docked || screen.narrow ? '90%' : 560} pad={[18, 14]} bg="#f3ead8" radius={14} shadow="card"><Text select font="slab" size="lg" color="#231c10">{message.text}</Text></Col>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit} />}</Col>
 }

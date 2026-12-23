@@ -17,18 +17,20 @@ export const style = {
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 32, touch: 44, pad: 13 }, card: { bg: 'surface', border: 'line', pad: 16, shadow: null },
   shadow: { card: null, pop: { y: 8, blur: 28, color: '#1b1e2233' } }, chart: ['accent', '#2c6fb3', '#c78a1c', '#3a8a63', '#6c5bb0', '#596069'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const HEAD = '#eceef1', EDGE = '#b9bfc6', ROW = 28, NUM = 40, COL = 100, A = 128, B = 90
 const PLACES = [['home', 'Home'], ['chat', 'Chats'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']]
 const letter = n => (n < 26 ? '' : String.fromCharCode(64 + Math.floor(n / 26))) + String.fromCharCode(65 + (n % 26))
 
 // The letters over the columns, and the numbers down the side. What the open range covers is lit.
-const Letters = ({ xs, lit, h = 24 }) => <Row w="fill" h={h} gap={0} bg={HEAD} border={EDGE} borders="b">{xs.map((w, i) => <Stack key={i} w={w} h={h} align="center" justify="center" bg={lit(i) ? '#f3dbe8' : undefined} border={i ? EDGE : undefined} borders="l"><Text size={12} weight={lit(i) ? 700 : 500} color={lit(i) ? 'accent' : 'muted'}>{letter(i)}</Text></Stack>)}</Row>
-const Numbers = ({ h, from = 1, lit = () => true, row = ROW, w = NUM }) => <Col w={w} h={h} gap={0} bg={HEAD} clip>{Array.from({ length: Math.ceil(h / row) }, (_, i) => <Stack key={i} w={w} h={row} align="center" justify="center" bg={lit(i) ? '#f3dbe8' : undefined} border={EDGE} borders="b"><Text size={12} weight={lit(i) ? 700 : 500} color={lit(i) ? 'accent' : 'muted'}>{String(from + i)}</Text></Stack>)}</Col>
+const Letters = ({ xs, lit, h = 24 }) => <Row w="fill" h={h} gap={0} bg={HEAD} border={EDGE} borders="b">{xs.map((w, i) => <Stack key={i} w={w} h={h} align="center" justify="center" bg={lit(i) ? '#f3dbe8' : undefined} border={i ? EDGE : undefined} borders="l"><Text size="xs" weight={lit(i) ? 700 : 500} color={lit(i) ? 'accent' : 'muted'}>{letter(i)}</Text></Stack>)}</Row>
+const Numbers = ({ h, from = 1, lit = () => true, row = ROW, w = NUM }) => <Col w={w} h={h} gap={0} bg={HEAD} clip>{Array.from({ length: Math.ceil(h / row) }, (_, i) => <Stack key={i} w={w} h={row} align="center" justify="center" bg={lit(i) ? '#f3dbe8' : undefined} border={EDGE} borders="b"><Text size="xs" weight={lit(i) ? 700 : 500} color={lit(i) ? 'accent' : 'muted'}>{String(from + i)}</Text></Stack>)}</Col>
 const Tool = ({ icon, label, on, onPress }) => { const w = screen.narrow ? 44 : 34, h = screen.narrow ? 44 : 32; return <Stack w={w} h={h} align="center" justify="center" bg={on ? '#f3dbe8' : undefined} hover={{ bg: 'raised' }} label={label} tip={label} onPress={onPress}><Icon name={icon} size={16} color={on ? 'accent' : 'text'} /></Stack> }
 
 function Env({ frame }) {
   const here = useRecord('session', 'this')
-  return <Stack w="hug"><Row h={screen.narrow ? 44 : 32} gap={8} pad={[10, 0]} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={15} /><Text size={14} weight={700} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
+  return <Stack w="hug"><Row h={screen.narrow ? 44 : 32} gap={8} pad={[10, 0]} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={15} /><Text size="md" weight={700} lines={1}>{here?.env_name ?? 'Vampi'}</Text>{here && here.link !== 'online' && <Dot tone="warn" size={8} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
 }
 
 // What the bar means: with = in front it changes the page that is open, without it is a new thing to ask.
@@ -60,25 +62,25 @@ export function WideFrame({ frame }) {
     <Col w="fill" h="fill" gap={0} bg="bg">
       <Row w="fill" h={34} gap={0} pad={[4, 0]} bg={HEAD} border={EDGE} borders="b">
         <Env frame={frame} /><Col w={1} h={18} bg={EDGE} /><Space w={4} /><Tool icon="undo" label="Undo the last change" onPress={() => app.do('undo')} /><Tool icon="search" label="Search" onPress={() => frame.setOver('search')} /><Tool icon="plus" label="New chat" onPress={frame.newChat} /><Tool icon="edit" label="Change this page" on={frame.bar} onPress={() => frame.setBar(!frame.bar)} />{here !== 'chat' && <Tool icon="chat" label={frame.docked ? 'Hide the chat' : 'Chat beside the page'} on={frame.docked} onPress={frame.toggleChat} />}<Tool icon="sidebar" label={side ? 'Hide columns A and B' : 'Show columns A and B'} on={!!side} onPress={() => frame.fold(!!side)} />
-        <Space />{busy && <Row pad={[10, 0]}><Spinner size={14} color="accent" /></Row>}<Text size={13} color="muted">{clock(at)}</Text><Space w={10} />
+        <Space />{busy && <Row pad={[10, 0]}><Spinner size={14} color="accent" /></Row>}<Text size="sm" color="muted">{clock(at)}</Text><Space w={10} />
       </Row>
       <Row w="fill" h={34} gap={0} border={EDGE} borders="b">
-        <Stack w={NUM + A + B} h={33} border="line" borders="r"><Row w="fill" h={33} gap={8} pad={[12, 0]} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={14} weight={700} lines={1} grow>{frame.title}</Text><Text font="mono" size={12} color="muted" lines={1}>{range}</Text><Icon name="chevron-down" size={13} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
+        <Stack w={NUM + A + B} h={33} border="line" borders="r"><Row w="fill" h={33} gap={8} pad={[12, 0]} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size="md" weight={700} lines={1} grow>{frame.title}</Text><Text font="mono" size="xs" color="muted" lines={1}>{range}</Text><Icon name="chevron-down" size={13} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
         <Formula frame={frame} h={33} />
       </Row>
       <Row w="fill" h={24} gap={0}><Stack w={NUM} h={24} bg={HEAD} border={EDGE} borders="b" /><Letters xs={xs} lit={i => i >= side && (i - side) * COL < w - 1} /></Row>
       <Row w="fill" h={h} gap={0} align="stretch">
         <Numbers h={h} />
-        {side > 0 && <Scroll w={px} h={h} gap={0} pad={0} border={EDGE} borders="l">{Array.from({ length: Math.max(cells.length, Math.ceil(h / ROW)) }, (_, k) => { const c = cells[k], cell = (words, w_, more) => <Row w={w_} h={ROW} pad={[8, 0]} border="line" borders="rb" bg={c?.on ? '#f8e6ef' : c?.head ? HEAD : undefined}><Text size={13} lines={1} {...more}>{words ?? ''}</Text></Row>; return <Row key={c?.id ?? 'r' + k} w={px} h={ROW} gap={0} hover={c?.go ? { bg: 'raised' } : undefined} label={c?.a} onPress={c?.go}>{cell(c?.head ?? c?.a, A, { weight: c?.head || c?.on ? 700 : 400, color: c?.on ? 'accent' : 'text' })}{cell(c?.b, B, { color: c?.hot ? 'warn' : 'muted', weight: c?.hot ? 600 : 400 })}</Row> })}</Scroll>}
+        {side > 0 && <Scroll w={px} h={h} gap={0} pad={0} border={EDGE} borders="l">{Array.from({ length: Math.max(cells.length, Math.ceil(h / ROW)) }, (_, k) => { const c = cells[k], cell = (words, w_, more) => <Row w={w_} h={ROW} pad={[8, 0]} border="line" borders="rb" bg={c?.on ? '#f8e6ef' : c?.head ? HEAD : undefined}><Text size="sm" lines={1} {...more}>{words ?? ''}</Text></Row>; return <Row key={c?.id ?? 'r' + k} w={px} h={ROW} gap={0} hover={c?.go ? { bg: 'raised' } : undefined} label={c?.a} onPress={c?.go}>{cell(c?.head ?? c?.a, A, { weight: c?.head || c?.on ? 700 : 400, color: c?.on ? 'accent' : 'text' })}{cell(c?.b, B, { color: c?.hot ? 'warn' : 'muted', weight: c?.hot ? 600 : 400 })}</Row> })}</Scroll>}
         <Stack w={w} h={h}><Col w={w} h={h} gap={0}><OfflineBar /><PageTrouble page={here} /><Outlet w={w} h={high} /><TryBar />{frame.bar && <Col w="fill" pad={[0, 14, 14, 14]}><PageBar frame={frame} onClose={() => frame.setBar(false)} /></Col>}</Col>
           <Col x={0} y={0} w={w} h={2} bg="accent" /><Col x={0} y={h - 2} w={w} h={2} bg="accent" /><Col x={0} y={0} w={2} h={h} bg="accent" /><Col x={w - 2} y={0} w={2} h={h} bg="accent" /></Stack>
         {dock > 0 && <Col w={dock} h={h} enter="slide"><Chat docked chat={frame.chat} about={{ id: here, title: frame.title }} onClose={() => frame.setDock(false)} /></Col>}
       </Row>
       <Row w="fill" h={foot} gap={0} bg={HEAD} border={EDGE} borders="t">
         <Tool icon="arrow-left" label="The sheet before" onPress={() => step(-1)} /><Tool icon="arrow-right" label="The next sheet" onPress={() => step(1)} />
-        <Scroll dir="x" grow h={33} gap={0} pad={0}>{sheets.map(s => <Row key={s.id} h={33} pad={[15, 0]} bg={s.id === here ? 'bg' : undefined} border={s.id === here ? 'accent' : EDGE} borders={s.id === here ? 'b' : 'r'} borderW={s.id === here ? 3 : 1} hover={{ bg: 'bg' }} label={`Sheet ${s.title}`} onPress={() => frame.go(s.id)}><Text size={13} weight={s.id === here ? 700 : 500} color={s.id === here ? 'accent' : 'text'} lines={1}>{s.title}</Text></Row>)}</Scroll>
-        <Row h={33} pad={[14, 0]} gap={8} hover={{ bg: 'bg' }} label="More pages in the library" onPress={() => frame.go('library')}><Icon name="plus" size={14} color="muted" /><Text size={13} color="muted">Library</Text></Row>
-        {asks > 0 && <Row h={33} pad={[14, 0]} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size={13} weight={600} color="onAccent" lines={1}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row>}
+        <Scroll dir="x" grow h={33} gap={0} pad={0}>{sheets.map(s => <Row key={s.id} h={33} pad={[15, 0]} bg={s.id === here ? 'bg' : undefined} border={s.id === here ? 'accent' : EDGE} borders={s.id === here ? 'b' : 'r'} borderW={s.id === here ? 3 : 1} hover={{ bg: 'bg' }} label={`Sheet ${s.title}`} onPress={() => frame.go(s.id)}><Text size="sm" weight={s.id === here ? 700 : 500} color={s.id === here ? 'accent' : 'text'} lines={1}>{s.title}</Text></Row>)}</Scroll>
+        <Row h={33} pad={[14, 0]} gap={8} hover={{ bg: 'bg' }} label="More pages in the library" onPress={() => frame.go('library')}><Icon name="plus" size={14} color="muted" /><Text size="sm" color="muted">Library</Text></Row>
+        {asks > 0 && <Row h={33} pad={[14, 0]} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size="sm" weight={600} color="onAccent" lines={1}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row>}
       </Row>
     </Col>
   )
@@ -102,8 +104,8 @@ export function PhoneFrame({ frame }) {
         <Row w="fill" h={foot} gap={0} bg={HEAD} border={EDGE} borders="t">
           <Stack w={52} h={51} align="center" justify="center" bg={frame.browse ? 'accent' : undefined} border={EDGE} borders="r" label={frame.browse ? 'Back to the page' : 'Pages and everything else'} onPress={() => frame.setBrowse(!frame.browse)}><Icon name={frame.browse ? 'close' : 'table'} size={20} color={frame.browse ? 'onAccent' : asks ? 'warn' : 'text'} /></Stack>
           <Scroll dir="x" grow h={51} gap={0} pad={0}>
-            {first.map(s => <Stack key={s.id} w="hug"><Row h={51} gap={7} pad={[15, 0]} bg="bg" border="accent" borders="b" borderW={3} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Text size={15} weight={700} color="accent" lines={1}>{frame.title}</Text><Icon name="chevron-up" size={13} color="accent" /></Row></Stack>)}
-            {rest.map(s => <Row key={s.id} h={51} pad={[15, 0]} border={EDGE} borders="r" label={`Sheet ${s.title}`} onPress={() => frame.go(s.id, s.id === 'chat' ? {} : undefined)}><Text size={15} weight={500} color={s.hot ? 'warn' : 'text'} lines={1}>{s.title}</Text></Row>)}
+            {first.map(s => <Stack key={s.id} w="hug"><Row h={51} gap={7} pad={[15, 0]} bg="bg" border="accent" borders="b" borderW={3} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Text size={up(15)} weight={700} color="accent" lines={1}>{frame.title}</Text><Icon name="chevron-up" size={13} color="accent" /></Row></Stack>)}
+            {rest.map(s => <Row key={s.id} h={51} pad={[15, 0]} border={EDGE} borders="r" label={`Sheet ${s.title}`} onPress={() => frame.go(s.id, s.id === 'chat' ? {} : undefined)}><Text size={up(15)} weight={500} color={s.hot ? 'warn' : 'text'} lines={1}>{s.title}</Text></Row>)}
           </Scroll>
           {frame.menu && <PageMenu frame={frame} />}
         </Row>
@@ -115,7 +117,7 @@ export function PhoneFrame({ frame }) {
 // A plain sheet of two columns, as on the phone: what it is, and what is known of it.
 function Sheet({ cells, row = 46, num = 34 }) {
   const W = screen.width, b = 108, a = W - num - b
-  return <><Row w="fill" h={22} gap={0}><Stack w={num} h={22} bg={HEAD} border={EDGE} borders="b" /><Letters xs={[a, b]} h={22} lit={() => false} /></Row><Scroll w="fill" h="fill" gap={0} pad={[0, 0, 30, 0]}>{cells.map((c, i) => <Row key={c.id ?? c.head} w="fill" h={row} gap={0} bg={c.on ? '#f8e6ef' : c.head ? HEAD : undefined} label={c.a} onPress={c.go}><Stack w={num} h={row} bg={HEAD} align="center" justify="center" border={EDGE} borders="rb"><Text size={12} weight={c.on ? 700 : 500} color={c.on ? 'accent' : 'muted'}>{String(i + 1)}</Text></Stack><Row w={a} h={row} pad={[12, 0]} border="line" borders="rb"><Text size={16} weight={c.head || c.on ? 700 : 400} color={c.on ? 'accent' : 'text'} lines={1}>{c.head ?? c.a}</Text></Row><Row w={b} h={row} pad={[12, 0]} border="line" borders="b"><Text size={14} weight={c.hot ? 600 : 400} color={c.hot ? 'warn' : 'muted'} lines={1}>{c.b}</Text></Row></Row>)}</Scroll></>
+  return <><Row w="fill" h={22} gap={0}><Stack w={num} h={22} bg={HEAD} border={EDGE} borders="b" /><Letters xs={[a, b]} h={22} lit={() => false} /></Row><Scroll w="fill" h="fill" gap={0} pad={[0, 0, 30, 0]}>{cells.map((c, i) => <Row key={c.id ?? c.head} w="fill" h={row} gap={0} bg={c.on ? '#f8e6ef' : c.head ? HEAD : undefined} label={c.a} onPress={c.go}><Stack w={num} h={row} bg={HEAD} align="center" justify="center" border={EDGE} borders="rb"><Text size="xs" weight={c.on ? 700 : 500} color={c.on ? 'accent' : 'muted'}>{String(i + 1)}</Text></Stack><Row w={a} h={row} pad={[12, 0]} border="line" borders="rb"><Text size="lg" weight={c.head || c.on ? 700 : 400} color={c.on ? 'accent' : 'text'} lines={1}>{c.head ?? c.a}</Text></Row><Row w={b} h={row} pad={[12, 0]} border="line" borders="b"><Text size="md" weight={c.hot ? 600 : 400} color={c.hot ? 'warn' : 'muted'} lines={1}>{c.b}</Text></Row></Row>)}</Scroll></>
 }
 
 // ---- parts: every one a cell
@@ -133,7 +135,7 @@ export function Home() {
   const table = (title, head, rows, end, none) => { const w = half, last = 104, a = phone ? w - last : Math.round(w * 0.42), b = phone ? 0 : w - a - last; return (
     <Col w={w} gap={0}>
       <Row w={w} h={phone ? 48 : 40} pad={[0, 4, 0, 12]} border="line" borders="rb"><Text size="lg" weight={700} grow>{title}</Text>{end}</Row>
-      <Row w={w} h={26} gap={0} bg={HEAD}>{[[a, head[0]], [b, head[1]], [last, head[2]]].map(([x, t]) => x > 0 && <Row key={t} w={x} h={26} pad={[12, 0]} border="line" borders="rb"><Text size={12} weight={600} color="muted">{t}</Text></Row>)}</Row>
+      <Row w={w} h={26} gap={0} bg={HEAD}>{[[a, head[0]], [b, head[1]], [last, head[2]]].map(([x, t]) => x > 0 && <Row key={t} w={x} h={26} pad={[12, 0]} border="line" borders="rb"><Text size="xs" weight={600} color="muted">{t}</Text></Row>)}</Row>
       {rows.map(r => <Row key={r.id} w={w} h={row} gap={0} hover={{ bg: 'raised' }} label={r.a} onPress={r.go}>{cell(a, r.a, { weight: 600 })}{b > 0 && cell(b, r.b ?? '', { size: 'sm', color: 'muted' })}{cell(last, r.c, { size: 'sm', color: r.tone ?? 'muted', weight: r.tone ? 600 : 400 })}</Row>)}
       {!rows.length && cell(w, none, { color: 'muted' })}{Array.from({ length: Math.max(0, 9 - rows.length) }, (_, i) => !phone && <Row key={'e' + i} w={w} h={row} gap={0}>{cell(a, '')}{cell(b, '')}{cell(last, '')}</Row>)}
     </Col>

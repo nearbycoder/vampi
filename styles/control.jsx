@@ -17,19 +17,21 @@ export const style = {
   radius: { control: 3, card: 4, pill: 3 }, control: { h: 32, touch: 46, pad: 13 }, card: { bg: 'surface', border: 'line', pad: 14, shadow: null },
   shadow: { card: null, pop: { y: 12, blur: 40, color: '#000000b0' } }, chart: ['accent', '#ffc857', '#7ea8ff', '#ff8a75', '#7ddc8a', '#c59cf0'],
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const STEEL = '#252e33', EDGE = '#3c4a52', PIT = '#06090b'
 
 const Lamp = ({ tone, on, size = 10 }) => <Col w={size} h={size} radius={size / 2} bg={on ? tone : '#0a0f12'} border={on ? tone : EDGE} shadow={on ? { y: 0, blur: 10, color: tone } : undefined} />
 // A sign with its lamp: lit when there is something to know.
-const Sign = ({ tone, on, title, value, onPress }) => <Row h={screen.narrow ? 40 : 34} gap={9} pad={[11, 0]} bg="#1a2226" border={EDGE} radius={3} hover={onPress ? { bg: 'raised' } : undefined} label={`${title}: ${value}`} onPress={onPress}><Lamp tone={tone} on={on} /><Text size={14} weight={600} upper track={0.8} color="muted" lines={1}>{title}</Text><Text size={15} weight={600} lines={1}>{value}</Text></Row>
-const Key = ({ icon, title, on, onPress }) => <Row h={34} gap={8} pad={[12, 0]} justify="center" radius={3} bg={on ? 'accent' : { from: '#364249', to: '#28333a', angle: 180 }} color={on ? 'onAccent' : 'text'} border={on ? 'accent' : '#4a5a63'} shadow={{ y: 2, blur: 0, color: '#0a0f12' }} hover={{ border: 'muted' }} label={title} onPress={onPress}>{icon && <Icon name={icon} size={16} />}<Text size={15} weight={600} lines={1}>{title}</Text></Row>
+const Sign = ({ tone, on, title, value, onPress }) => <Row h={screen.narrow ? 40 : 34} gap={9} pad={[11, 0]} bg="#1a2226" border={EDGE} radius={3} hover={onPress ? { bg: 'raised' } : undefined} label={`${title}: ${value}`} onPress={onPress}><Lamp tone={tone} on={on} /><Text size="sm" weight={600} upper track={0.8} color="muted" lines={1}>{title}</Text><Text size={up(15)} weight={600} lines={1}>{value}</Text></Row>
+const Key = ({ icon, title, on, onPress }) => <Row h={34} gap={8} pad={[12, 0]} justify="center" radius={3} bg={on ? 'accent' : { from: '#364249', to: '#28333a', angle: 180 }} color={on ? 'onAccent' : 'text'} border={on ? 'accent' : '#4a5a63'} shadow={{ y: 2, blur: 0, color: '#0a0f12' }} hover={{ border: 'muted' }} label={title} onPress={onPress}>{icon && <Icon name={icon} size={16} />}<Text size={up(15)} weight={600} lines={1}>{title}</Text></Row>
 
 function Monitor({ page: p, path, w, n, live, onPress }) {
   const h = Math.round(w * 0.58)
   return (
     <Col w={w} gap={0} pad={6} bg={STEEL} border={live ? 'accent' : EDGE} radius={5} hover={{ border: 'accent' }} label={`Put ${p.title} on the large screen`} onPress={onPress}>
-      <Preview page={path} w={w - 14} h={h} view={[1000, 580]} radius={3}><Stack w={w - 14} h={h} align="center" justify="center" bg={PIT}><Col w="hug" align="center" gap={6}><Icon name={p.icon ?? 'file'} size={26} color="#5f747e" /><Text size={13} color="#8ea2ab">{p.broken ? 'No picture' : 'Stand by'}</Text></Col></Stack></Preview>
-      <Row w="fill" h={24} gap={8} pad={[2, 4, 0, 2]}><Text size={13} mono color="muted">{n}</Text><Text size={15} weight={600} lines={1} grow>{p.title}</Text><Lamp size={7} tone={p.broken ? 'bad' : 'good'} on={p.broken || live} /></Row>
+      <Preview page={path} w={w - 14} h={h} view={[1000, 580]} radius={3}><Stack w={w - 14} h={h} align="center" justify="center" bg={PIT}><Col w="hug" align="center" gap={6}><Icon name={p.icon ?? 'file'} size={26} color="#5f747e" /><Text size="xs" color="#8ea2ab">{p.broken ? 'No picture' : 'Stand by'}</Text></Col></Stack></Preview>
+      <Row w="fill" h={24} gap={8} pad={[2, 4, 0, 2]}><Text size="xs" mono color="muted">{n}</Text><Text size={up(15)} weight={600} lines={1} grow>{p.title}</Text><Lamp size={7} tone={p.broken ? 'bad' : 'good'} on={p.broken || live} /></Row>
     </Col>
   )
 }
@@ -40,7 +42,7 @@ function useLog() {
     ...chats.slice(0, 10).map(c => ({ id: c.id, at: c.at_ms, tone: c.waits ? 'warn' : c.status === 'running' ? 'accent' : c.unread ? 'good' : 'muted', text: c.title || 'New chat', more: c.waits ? 'waits for your answer' : c.status === 'running' ? c.activity || 'working' : c.unread ? 'answered' : 'done', go: () => app.open('chat', { chat: c.id }) })),
     ...changes.filter(c => c.at_ms).map(c => ({ id: 'ch' + c.id, at: c.at_ms, tone: 'muted', text: c.title, more: c.text ?? 'changed', go: () => c.page && app.open(c.page) }))].sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
 }
-const LogLine = ({ l }) => <Row w="fill" h={screen.narrow ? 40 : 24} gap={12} pad={[12, 0]} hover={{ bg: 'raised' }} label={l.text} onPress={l.go}><Text mono size={12} color="muted" w={50} lines={1}>{!l.at ? '' : daysAgo(l.at) ? date(l.at) : clock(l.at)}</Text><Col w={8} h={8} radius={4} bg={l.tone} /><Text size={15} lines={1}>{l.text}</Text><Text size={15} color="muted" lines={1} grow>{l.more}</Text></Row>
+const LogLine = ({ l }) => <Row w="fill" h={screen.narrow ? 40 : 24} gap={12} pad={[12, 0]} hover={{ bg: 'raised' }} label={l.text} onPress={l.go}><Text mono size={up(12)} color="muted" w={50} lines={1}>{!l.at ? '' : daysAgo(l.at) ? date(l.at) : clock(l.at)}</Text><Col w={8} h={8} radius={4} bg={l.tone} /><Text size={up(15)} lines={1}>{l.text}</Text><Text size={up(15)} color="muted" lines={1} grow>{l.more}</Text></Row>
 
 export function WideFrame({ frame }) {
   useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the small screens` }])
@@ -65,7 +67,7 @@ export function WideFrame({ frame }) {
         {wall > 0 && <Scroll w={wall} h="fill" gap={8}>{others.map(p => <Monitor key={p.id} page={p} path={pathOf(p.id)} n={String(pages.indexOf(p) + 1).padStart(2, '0')} w={wall} onPress={() => frame.go(p.id)} />)}{!others.length && <Text size="sm" color="muted">Pages you make or keep show here.</Text>}</Scroll>}
       </Row>
       <Row w="fill" h={118} gap={10} align="stretch">
-        <Col grow h="fill" gap={0} bg={PIT} border={EDGE} radius={5}><Row w="fill" h={24} pad={[12, 0]}><Text size={13} weight={600} upper track={1} color="muted">Log</Text></Row><Scroll w="fill" h="fill" gap={0}>{log.map(l => <LogLine key={l.id} l={l} />)}</Scroll></Col>
+        <Col grow h="fill" gap={0} bg={PIT} border={EDGE} radius={5}><Row w="fill" h={24} pad={[12, 0]}><Text size="xs" weight={600} upper track={1} color="muted">Log</Text></Row><Scroll w="fill" h="fill" gap={0}>{log.map(l => <LogLine key={l.id} l={l} />)}</Scroll></Col>
         <Col w={404} gap={8} justify="center">
           <Row w="fill" gap={8}><Key icon="home" title="Overview" on={frame.at === 'home'} onPress={() => frame.go('home')} /><Key icon="grid" title="Library" on={frame.at === 'library'} onPress={() => frame.go('library')} /><Key icon="chat" title="Chats" on={frame.at === 'chat'} onPress={() => frame.go('chat', {})} /></Row>
           <Row w="fill" gap={8}><Key icon="palette" title="Styles" on={frame.at === 'styles'} onPress={() => frame.go('styles')} /><Key icon="settings" title="Settings" on={frame.at === 'settings'} onPress={() => frame.go('settings')} /><Key icon="undo" title="Undo" onPress={() => app.do('undo')} /></Row>
@@ -80,7 +82,7 @@ export function PhoneFrame({ frame }) {
   const { pages, waits, busy, asks, pathOf } = usePlaces(), here = useRecord('session', 'this'), log = useLog(), W = screen.width, link = linkOf(here?.link ?? 'online'), other = pages.filter(p => p.id !== frame.at)
   return (
     <Col w="fill" h="fill" gap={0} bg="#151c20">
-      <Scroll dir="x" w="fill" h={52} gap={6} pad={[8, 0]} align="center"><Stack w="hug"><Row h={40} gap={8} pad={[8, 0]} label="Environments" onPress={() => frame.setOver('environments')}><Logo size={17} /><Text size={18} weight={600} upper track={0.8}>{here?.env_name ?? 'Vampi'}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
+      <Scroll dir="x" w="fill" h={52} gap={6} pad={[8, 0]} align="center"><Stack w="hug"><Row h={40} gap={8} pad={[8, 0]} label="Environments" onPress={() => frame.setOver('environments')}><Logo size={17} /><Text size="lg" weight={600} upper track={0.8}>{here?.env_name ?? 'Vampi'}</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
         {link.tone !== 'good' && <Sign title="Line" tone="bad" on value={link.words} />}<Sign title="Questions" tone="warn" on={asks > 0} value={String(asks)} onPress={() => frame.go('questions')} /><Sign title="Agents" tone="accent" on={busy} value={busy ? 'Working' : 'Idle'} onPress={() => frame.go('chat', {})} /></Scroll>
       <Col w="fill" h="fill" gap={0} pad={[6, 0]}>
         <Col w="fill" h="fill" gap={0} pad={6} bg={STEEL} border={EDGE} radius={7}>
@@ -90,7 +92,7 @@ export function PhoneFrame({ frame }) {
         </Col>
       </Col>
       {!frame.bar && !frame.browse && other.length > 0 && <Scroll dir="x" w="fill" h={106} gap={6} pad={[6, 6]} align="center">{other.map(p => <Monitor key={p.id} page={p} path={pathOf(p.id)} n={String(pages.indexOf(p) + 1).padStart(2, '0')} w={112} onPress={() => frame.go(p.id)} />)}</Scroll>}
-      {!frame.bar && <Row w="fill" h={56} gap={6} pad={[6, 0]}>{[['home', 'Overview', () => frame.go('home'), !frame.browse && frame.at === 'home'], ['list', 'Controls', () => frame.setBrowse(!frame.browse), frame.browse], ['edit', 'Change', () => { frame.setBrowse(false); frame.setBar(true) }], ['chat', waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), !frame.browse && frame.at === 'chat']].map(([icon, t, go, on]) => <Row key={icon} grow h={44} gap={6} justify="center" radius={3} bg={on ? 'accent' : { from: '#364249', to: '#28333a', angle: 180 }} color={on ? 'onAccent' : t === 'Needs you' ? 'warn' : 'text'} border="#4a5a63" label={t} onPress={go}><Text size={15} weight={600} lines={1}>{t}</Text></Row>)}</Row>}
+      {!frame.bar && <Row w="fill" h={56} gap={6} pad={[6, 0]}>{[['home', 'Overview', () => frame.go('home'), !frame.browse && frame.at === 'home'], ['list', 'Controls', () => frame.setBrowse(!frame.browse), frame.browse], ['edit', 'Change', () => { frame.setBrowse(false); frame.setBar(true) }], ['chat', waits ? 'Needs you' : 'Chats', () => frame.go('chat', {}), !frame.browse && frame.at === 'chat']].map(([icon, t, go, on]) => <Row key={icon} grow h={44} gap={6} justify="center" radius={3} bg={on ? 'accent' : { from: '#364249', to: '#28333a', angle: 180 }} color={on ? 'onAccent' : t === 'Needs you' ? 'warn' : 'text'} border="#4a5a63" label={t} onPress={go}><Text size={up(15)} weight={600} lines={1}>{t}</Text></Row>)}</Row>}
     </Col>
   )
 }
@@ -98,8 +100,8 @@ export function PhoneFrame({ frame }) {
 // The overview: what waits, what runs, and the state of every page in a table.
 export function Home() {
   const { pages, chats, working, asks, trouble, agents, able, words, setWords, send } = useHome(), phone = screen.narrow, split = screen.width > 720
-  const panel = (title, value, kids, tone) => <Col w="fill" gap={0} bg="surface" border="line" radius="card" clip><Row w="fill" h={36} pad={[14, 0]} bg="raised"><Text size={14} weight={600} upper track={1} color="muted" grow>{title}</Text><Text mono size={16} weight={700} color={tone ?? 'accent'}>{value}</Text></Row>{kids}</Col>
-  const line = (key, lamp, a, b, c, go) => <Row key={key} w="fill" minH={phone ? 44 : 34} gap={12} pad={[14, 4]} border="line" borders="t" hover={{ bg: 'raised' }} label={a} onPress={go}><Lamp size={9} tone={lamp} on={lamp !== 'off'} /><Text weight={600} lines={1} w={phone ? undefined : 190} grow={phone}>{a}</Text>{!phone && <Text color="muted" lines={1} grow>{b}</Text>}<Text mono size={12} color="muted">{c}</Text></Row>
+  const panel = (title, value, kids, tone) => <Col w="fill" gap={0} bg="surface" border="line" radius="card" clip><Row w="fill" h={36} pad={[14, 0]} bg="raised"><Text size="sm" weight={600} upper track={1} color="muted" grow>{title}</Text><Text mono size="md" weight={700} color={tone ?? 'accent'}>{value}</Text></Row>{kids}</Col>
+  const line = (key, lamp, a, b, c, go) => <Row key={key} w="fill" minH={phone ? 44 : 34} gap={12} pad={[14, 4]} border="line" borders="t" hover={{ bg: 'raised' }} label={a} onPress={go}><Lamp size={9} tone={lamp} on={lamp !== 'off'} /><Text weight={600} lines={1} w={phone ? undefined : 190} grow={phone}>{a}</Text>{!phone && <Text color="muted" lines={1} grow>{b}</Text>}<Text mono size={up(12)} color="muted">{c}</Text></Row>
   return (
     <Col w="fill" gap={12} pad={phone ? 12 : 18}>
       {able ? <Row w="fill" gap={8} align="end" pad={[6, 6, 6, 14]} bg={PIT} border="accent/60" radius={4}><Row grow minH={38}><Entry grow lines={words.length > 80 ? 3 : 1} focus={!phone} size={18} label="Ask for anything" placeholder={phone ? 'What should be made or done?' : 'What should be made, changed or done?'} value={words} onChange={setWords} onEnter={send} /></Row><Button kind="primary" h={38} off={!words.trim()} onPress={send}>Ask</Button></Row> : <SetUp agents={agents} />}
@@ -127,5 +129,5 @@ export function Progress({ value = 0, color = 'accent', h = 10 }) {
   return <Draw w="fill" h={Math.max(8, h)}>{({ w }) => { const n = Math.max(6, Math.floor(w / 6)); return Array.from({ length: n }, (_, i) => <Rect key={i} x={i * 6} y={0} w={4} h={Math.max(8, h)} fill={(i + 0.5) / n < value ? color : 'line'} />) }}</Draw>
 }
 export function Prompt({ message, last, onEdit }) {
-  return <Row w="fill" gap={14} align="start" pad={[14, 12]} bg="raised" border="accent" borderW={3} borders="l"><Text mono size={12} color="accent">{message.at_ms ? clock(message.at_ms) : ''}</Text><Text select grow weight={600} size={17}>{message.text}</Text>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit} />}</Row>
+  return <Row w="fill" gap={14} align="start" pad={[14, 12]} bg="raised" border="accent" borderW={3} borders="l"><Text mono size={up(12)} color="accent">{message.at_ms ? clock(message.at_ms) : ''}</Text><Text select grow weight={600} size={up(17)}>{message.text}</Text>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit} />}</Row>
 }

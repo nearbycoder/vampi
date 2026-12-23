@@ -18,6 +18,8 @@ export const style = {
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 34, touch: 46, pad: 14 }, card: { bg: 'surface', border: 'line', pad: 16, shadow: null },
   shadow: { card: null, pop: { x: 6, y: 6, blur: 0, color: '#17140f33' } }, chart: ['text', 'accent', '#8a7f6a', '#40618a', '#5f7d4f', '#b0843a'],
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const dateline = ms => { const d = new Date(ms); return `${DAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}` }
 const Rule = ({ double }) => (double ? <Col w="fill" gap={2}><Col w="fill" h={3} bg="line" /><Col w="fill" h={1} bg="line" /></Col> : <Col w="fill" h={1} bg="line" />)
@@ -63,7 +65,7 @@ export function WideFrame({ frame }) {
       <Rule />
       <OfflineBar /><PageTrouble page={frame.at} />
       <Row w="fill" h="fill" gap={0} align="stretch">
-        <Outlet w={W - side * 2 - (dock ? dock + 1 : 0)} h="fill" />
+        <Outlet w={W - side * 2 - (dock ? dock + 21 : 0)} h="fill" />{dock > 0 && <Space w={20} />}
         {dock > 0 && <Col w={dock + 1} h="fill" border="line" borders="l"><Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} /></Col>}
       </Row>
       <TryBar />
@@ -109,7 +111,7 @@ function Contents({ frame, pages, asks }) {
 
 // ---- the front page
 
-const Kicker = ({ children, tone = 'accent' }) => <Text size={12} weight={700} upper track={1.1} color={tone} lines={1}>{children}</Text>
+const Kicker = ({ children, tone = 'accent' }) => <Text size="xs" weight={700} upper track={1.1} color={tone} lines={1}>{children}</Text>
 function Story({ page: p, w, size = 24, words }) {
   return (
     <Col w={w} gap={8} label={`Open ${p.title}`} onPress={() => app.open(p.id)}>
@@ -135,7 +137,7 @@ const Brief = ({ title, about, tone, onPress }) => <Col w="fill" gap={1} pad={[0
 
 export function Home() {
   const h = useHome(), { pages, chats, working, asks, trouble, agents, able } = h, W = screen.width, phone = screen.narrow, pad = phone ? 16 : 0, w = W - pad * 2
-  const side = phone ? w : Math.min(330, Math.round(w * 0.26)), gap = 28, main = phone ? w : w - side * 2 - gap * 4 - 2, [lead, ...rest] = pages, half = Math.floor((main - gap) / 2)
+  const side = phone ? w : Math.min(330, Math.round(w * 0.26)), gap = 28, main = phone ? w : w - side * 2 - gap * 4 - 2, [lead, ...rest] = pages, pair = main > up(300), half = pair ? Math.floor((main - gap) / 2) : main
   const letters = <Column title="Chats" action="New chat" onAction={() => app.open('chat', { chat: 'new' })}>{[...working, ...chats].slice(0, 7).map(c => <Brief key={c.id} title={c.title || 'New chat'} tone={c.unread ? 'accent' : undefined} about={c.status === 'running' ? c.activity || 'Working' : c.unread ? 'A new answer' : ago(c.at_ms)} onPress={() => app.open('chat', { chat: c.id })} />)}{!chats.length && !working.length && <Text size="sm" color="muted">No chats yet.</Text>}</Column>
   const wants = asks.length > 0 && <Column title="Waits for you" action={asks.length > 1 && `All ${asks.length}`} onAction={() => app.open('questions')}><Col w="fill" pad={[0, 10]}><Question ask={asks[0]} /></Col></Column>
   const wrong = trouble.length > 0 && <Column title="Needs repair">{trouble.map(t => <Brief key={t.id} title={t.title} about={t.why} tone="bad" onPress={() => app.open('settings', { section: 'automations', item: t.id })} />)}</Column>
@@ -144,11 +146,11 @@ export function Home() {
     <Col w={main} gap={gap}>
       <Col w="fill" gap={12} label={`Open ${lead.title}`} onPress={() => app.open(lead.id)}>
         <Text font="didone" size={phone ? 38 : main > 600 ? 62 : 46} weight={900} leading={1.02} align={phone ? 'start' : 'center'} w="fill" track={-0.8} hover={{ color: 'accent' }}>{lead.title}</Text>
-        <Text size={phone ? 17 : 19} italic color="muted" align={phone ? 'start' : 'center'} w="fill">{lead.about}{lead.opened_ms ? `. Opened ${ago(lead.opened_ms) === 'now' ? 'just now' : `${ago(lead.opened_ms)}${/min|h$/.test(ago(lead.opened_ms)) ? ' ago' : ''}`}` : ''}</Text>
+        <Text size={up(phone ? 17 : 19)} italic color="muted" align={phone ? 'start' : 'center'} w="fill">{lead.about}{lead.opened_ms ? `. Opened ${ago(lead.opened_ms) === 'now' ? 'just now' : `${ago(lead.opened_ms)}${/min|h$/.test(ago(lead.opened_ms)) ? ' ago' : ''}`}` : ''}</Text>
         <Picture of={lead} w={main} view={phone ? [390, 340] : [1100, 640]} />
       </Col>
       <Rule />
-      {phone ? rest.slice(0, 5).map(p => <Story key={p.id} page={p} w={main} words />) : <Grid cols={2} gap={[gap, 26]}>{rest.slice(0, 6).map(p => <Story key={p.id} page={p} w={half} />)}</Grid>}
+      {phone ? rest.slice(0, 5).map(p => <Story key={p.id} page={p} w={main} words />) : <Grid cols={pair ? 2 : 1} gap={[gap, 26]}>{rest.slice(0, 6).map(p => <Story key={p.id} page={p} w={half} />)}</Grid>}
     </Col>
   ) : <Col w={main} gap={10}><Text font="didone" size={phone ? 38 : 58} weight={900} leading={1.04}>Nothing has been made yet</Text><Text size="lg">Say what you need, or take an app from the library and change it.</Text><Row><Button onPress={() => app.open('library')}>Open the library</Button></Row></Col>
   if (phone) return <Col w="fill" gap={24} pad={[16, 16, 40, 16]}>{wants}{story}{order}{wrong}{letters}</Col>
@@ -162,7 +164,7 @@ export function Home() {
 }
 function FromShelf({ w }) {
   const apps = useRecords('library'), at = now() / 864e5 | 0
-  return <Col w="fill" gap={18} pad={[0, 8]}>{Array.from({ length: Math.min(3, apps.length) }, (_, i) => apps[(at * 5 + i * 7) % apps.length]).filter(Boolean).map(a => <Row key={a.id} w="fill" gap={12} align="start" label={a.title} onPress={() => app.open('library', { q: a.title })}><Picture of={a} w={96} view={[960, 760]} /><Col grow gap={2}><Text font="didone" size={18} weight={700} leading={1.1}>{a.title}</Text><Text size="sm" color="muted" lines={2}>{a.about}</Text></Col></Row>)}</Col>
+  return <Col w="fill" gap={18} pad={[0, 8]}>{Array.from({ length: Math.min(3, apps.length) }, (_, i) => apps[(at * 5 + i * 7) % apps.length]).filter(Boolean).map(a => <Row key={a.id} w="fill" gap={12} align="start" label={a.title} onPress={() => app.open('library', { q: a.title })}><Picture of={a} w={96} view={[960, 760]} /><Col grow gap={2}><Text font="didone" size={up(18)} weight={700} leading={1.1}>{a.title}</Text><Text size="sm" color="muted" lines={2}>{a.about}</Text></Col></Row>)}</Col>
 }
 
 // ---- parts

@@ -17,6 +17,8 @@ export const style = {
   radius: { control: 3, card: 3, pill: 3 }, control: { h: 30, touch: 44, pad: 11 }, card: { bg: 'surface', border: 'line', pad: 14, shadow: null },
   shadow: { card: null, pop: { y: 10, blur: 30, color: '#14181f33' } }, chart: ['accent', '#c2703a', '#5b8f6a', '#b8952e', '#8c5a86', '#7b8794'], motion: 'smooth',
 }
+// The frame's own words grow with the size of text a person chose.
+const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const MARKED = '#fff0a3', STEP = 26, NUM = 46
 const SECTIONS = [['agents', 'Agents'], ['integrations', 'Integrations'], ['automations', 'Automations'], ['safety', 'Safety'], ['look', 'Look'], ['devices', 'Devices'], ['data', 'Data'], ['about', 'About']]
 
@@ -47,7 +49,7 @@ function OutlineLine({ l, h, o, path, on, onFold, onPress, children }) {
   const phone = screen.narrow, size = phone ? 'lg' : l.deep || h < 28 ? 'sm' : 'md', left = l.deep * (phone ? 20 : STEP), go = onPress ?? l.go ?? onFold
   return (
     <Row w="fill" h={h} gap={0} bg={on ? MARKED : undefined} hover={on ? undefined : { bg: 'raised' }}>
-      <Row w={phone ? 40 : NUM} h="fill" justify="end" pad={[0, phone ? 6 : 8, 0, 0]}><Text font="mono" size={phone ? 12 : 11} color="muted" lines={1}>{l.n}</Text></Row>
+      <Row w={phone ? 40 : NUM} h="fill" justify="end" pad={[0, phone ? 6 : 8, 0, 0]}><Text font="mono" size={up(phone ? 12 : 11)} color="muted" lines={1}>{l.n}</Text></Row>
       <Space w={left} />
       {l.deep > 0 && <Col w={1} h="fill" bg="line" />}{l.deep > 0 && <Space w={8} />}
       <Fold open={path || o?.unfolded[l.id]} none={!l.kids?.length && !path} label={`${path || o?.unfolded[l.id] ? 'Fold' : 'Unfold'} ${l.title}`} onPress={onFold} />
@@ -128,7 +130,7 @@ export function PhoneFrame({ frame }) {
       <Root frame={frame} o={o} h={48} />
       {frame.browse ? <Whole frame={frame} o={o} /> : <>
         <Row w="fill" h={48} gap={0} bg={MARKED}>
-          <Row w={40} h="fill" justify="end" pad={[0, 6, 0, 0]}><Text font="mono" size={12} color="muted">{o.here.n}</Text></Row><Fold open label={`Fold ${frame.title}`} onPress={() => frame.setBrowse(true)} />
+          <Row w={40} h="fill" justify="end" pad={[0, 6, 0, 0]}><Text font="mono" size={up(12)} color="muted">{o.here.n}</Text></Row><Fold open label={`Fold ${frame.title}`} onPress={() => frame.setBrowse(true)} />
           <Stack grow><Row w="fill" h={48} pad={[8, 0]} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Text size="lg" weight={650} lines={1}>{frame.title}</Text></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>
           <Tool icon="edit" label="Change this page" onPress={() => frame.setBar(!frame.bar)} /><Tool icon="chat" label={o.waits ? 'A chat needs you' : 'Chats'} onPress={() => frame.go('chat', {})} /><Space w={4} />
         </Row>
