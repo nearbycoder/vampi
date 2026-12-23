@@ -1,3 +1,4 @@
+import { footRadius } from 'kit/layout'
 // What a person presses, ticks, picks and types in.
 
 export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, off, wide, label, children, ...rest }) {
@@ -98,52 +99,124 @@ export function Tabs({ value, options, onChange }) {
   )
 }
 
-// One of many. The list hangs under it.
-export function Select({ value, options, onChange, placeholder = 'Choose', w, label }) {
+// What opens from a control: under it, or from below on a phone. `wide` is how wide the control is.
+export function Drop({ title, wide = 0, onClose, children }) {
   const s = useStyle()
-  const [open, setOpen] = useState(false)
+  if (!screen.phone) return (
+    <Layer place="under" onClose={onClose}>
+      <Col minW={Math.max(wide, 180)} maxW={Math.max(wide, 360)} bg="raised" border="line" borderW={s.line} radius="control" shadow="pop" frost={28} enter="pop" clip>{children}</Col>
+    </Layer>
+  )
+  return (
+    <Layer dim place="bottom" onClose={onClose}>
+      <Col w={screen.width} pad={[8, 6, 10, 6]} gap={4} bg="raised" shadow="pop" frost={28} enter="slide" radius={footRadius(s)} clip>
+        <Stack w="fill" align="center"><Col w={36} h={4} radius={2} bg="text/20" /></Stack>
+        {title && <Text size="sm" weight={600} color="muted" lines={1} pad={[6, 12, 2, 12]}>{title}</Text>}
+        {children}
+      </Col>
+    </Layer>
+  )
+}
+
+// A line of what opened: `on` is chosen, `lit` is where the keys are.
+export function DropRow({ icon, dot, title, about, end, on, lit, danger, off, onPress }) {
+  const s = useStyle(), ink = danger ? 'bad' : 'text'
+  return (
+    <Row w="fill" minH={screen.phone ? 46 : 34} pad={[screen.phone ? 12 : 10, about ? 7 : 4]} gap={10} radius={Math.max(0, s.radius.control - 3)} bg={lit ? 'text/10' : undefined} hover={{ bg: 'text/10' }}
+      opacity={off ? 0.45 : 1} label={title} onPress={off ? undefined : onPress}>
+      {dot && <Dot tone={dot} size={10} />}
+      {icon && <Icon name={icon} size={16} color={danger ? 'bad' : on ? 'text' : 'muted'} />}
+      <Col grow gap={1}>
+        <Text w="fill" lines={1} weight={on ? 600 : undefined} color={ink}>{title}</Text>
+        {about && <Text w="fill" size="sm" lines={1} color="muted">{about}</Text>}
+      </Col>
+      {end}
+      {on && <Icon name="check" size={15} color="text" />}
+    </Row>
+  )
+}
+
+// Up and down go through `n` rows, Enter takes one. Gives the row the keys are on.
+function useRows(n, start, take) {
+  const [mark, setMark] = useState(-1), at = n ? Math.min(mark < 0 ? start : mark, n - 1) : -1
+  const step = by => { if (n) setMark((Math.max(at, by > 0 ? -1 : 0) + by + n) % n) }
+  useKey('up', () => step(-1))
+  useKey('down', () => step(1))
+  useKey('enter', () => { if (at >= 0) take(at) })
+  return [at, setMark]
+}
+
+const LONG = 9, MANY = 60
+// The options themselves. More than a few can be searched; else typing the first letters goes to one.
+function Options({ value, options, onPick, nth, search = options.length > LONG }) {
+  const s = useStyle(), [words, setWords] = useState(''), typed = useRef({ at: 0, words: '' })
+  const low = words.trim().toLowerCase(), shown = low ? options.filter(o => `${o.label} ${o.about ?? ''}`.toLowerCase().includes(low)) : options
+  const [at, setMark] = useRows(shown.length, low ? 0 : shown.findIndex(o => o.value === value), i => onPick(shown[i].value))
+  // What was looked for is not there the next time.
+  useEffect(() => () => { setWords(''); setMark(-1) }, [])
+  useKey('*', k => {
+    if (search || k.length !== 1) return
+    const t = typed.current, on = now() - t.at < 900 ? t.words + k : k, same = [...on].every(c => c === k), find = same ? k : on
+    typed.current = { at: now(), words: on }
+    for (let i = 0; i < shown.length; i++) { const j = (Math.max(at, 0) + i + (same ? 1 : 0)) % shown.length; if (shown[j].label.toLowerCase().startsWith(find)) return setMark(j) }
+  })
+  const high = screen.phone ? 46 : 34, room = Math.min(screen.phone ? screen.height * 0.6 : 320, screen.height * 0.6)
+  const row = (o, i) => <DropRow key={'o' + i} icon={o.icon} dot={o.dot} title={o.label} about={o.about} on={o.value === value} lit={i === at} onPress={() => onPick(o.value)} />
+  return (
+    <Col w="fill" gap={0}>
+      {search && (
+        <Row w="fill" h={screen.phone ? 46 : 40} pad={[14, 0]} gap={10} border="line" borderW={s.line} borders="b">
+          <Icon name="search" size={15} color="muted" />
+          <Entry grow value={words} onChange={v => { setWords(v); setMark(-1) }} onEnter={() => at >= 0 && onPick(shown[at].value)} focus={!screen.phone} label="Search" placeholder="Search" />
+        </Row>
+      )}
+      {shown.length > MANY && !shown.some(o => o.about)
+        ? <Col w="fill" pad={5}><List w="fill" h={room} items={shown.length} itemH={high} to={[Math.max(0, at * high - room / 2), nth]} item={i => <Col w="fill" h={high}>{row(shown[i], i)}</Col>} /></Col>
+        : <Scroll w="fill" maxH={room} pad={5} gap={1} to={at >= 0 ? ['o' + at, nth] : undefined}>{shown.map(row)}</Scroll>}
+      {!shown.length && <Text color="muted" pad={[4, 14, 16, 14]}>Nothing has that in its name.</Text>}
+    </Col>
+  )
+}
+
+// One of many. `options` are words or `{ value, label, icon, dot, about }`.
+export function Select({ value, options, onChange, placeholder = 'Choose', w, label, search, off }) {
+  const s = useStyle()
+  const [open, setOpen] = useState(0), nth = useRef(0)
   const all = options.map(optionOf), now = all.find(o => o.value === value)
   return (
     <Stack w={w ?? 'hug'}>
-      <Row w={w ? 'fill' : undefined} h={screen.narrow ? s.control.touch : s.control.h + 2} pad={[12, 0]} gap={8} bg="surface" border="line" borderW={s.line} radius="control" label={label ?? placeholder}
-        hover={{ border: 'muted' }} onPress={() => setOpen(!open)}>
+      <Row w={w ? 'fill' : undefined} h={screen.narrow ? s.control.touch : s.control.h + 2} pad={[12, 0]} gap={8} bg="surface" border={open ? 'muted' : 'line'} borderW={s.line} radius="control" label={label ? `${label}: ${now ? now.label : placeholder}` : now ? now.label : placeholder}
+        opacity={off ? 0.45 : 1} hover={{ border: 'muted' }} onPress={off ? undefined : e => { nth.current++; setOpen(open ? 0 : e?.w || 1) }}>
+        {now?.dot && <Dot tone={now.dot} size={10} />}
+        {now?.icon && <Icon name={now.icon} size={16} color="muted" />}
         <Text grow={!!w} lines={1} color={now ? 'text' : 'muted'}>{now ? now.label : placeholder}</Text>
-        <Icon name="chevron-down" size={14} color="muted" />
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={14} color={open ? 'text' : 'muted'} />
       </Row>
-      {open && (
-        <Layer place="under" onClose={() => setOpen(false)}>
-          <Scroll minW={180} maxH={280} pad={5} gap={1} bg="raised" border="line" borderW={s.line} radius="control" shadow="pop" frost={28} enter="fade">
-            {all.map(o => (
-              <Row key={o.value} w="fill" minH={screen.narrow ? 42 : 32} pad={[10, 4]} gap={8} radius={6} hover={{ bg: 'line' }} onPress={() => { onChange?.(o.value); setOpen(false) }}>
-                <Text grow lines={1}>{o.label}</Text>
-                {o.value === value && <Icon name="check" size={14} color="accent" />}
-              </Row>
-            ))}
-          </Scroll>
-        </Layer>
-      )}
+      {open > 0 && <Drop title={label} wide={open} onClose={() => setOpen(0)}><Options nth={nth.current} value={value} options={all} search={search} onPick={v => { onChange?.(v); setOpen(0) }} /></Drop>}
     </Stack>
   )
 }
 
+function Items({ items, onPick }) {
+  const s = useStyle(), can = items.filter(it => !it.off), [at, setMark] = useRows(can.length, -1, i => onPick(can[i]))
+  useEffect(() => () => setMark(-1), [])
+  return (
+    <Scroll w="fill" maxH={screen.height * 0.7} pad={5} gap={1}>
+      {items.map((it, i) => [
+        it.danger && i > 0 && !items[i - 1].danger && <Col key={'l' + i} w="fill" pad={[4, 6]}><Col w="fill" h={Math.max(1, s.line)} bg="line" /></Col>,
+        <DropRow key={it.label ?? i} icon={it.icon} title={it.label} about={it.about} end={it.end} on={it.on} off={it.off} danger={it.danger} lit={at >= 0 && can[at] === it} onPress={() => onPick(it)} />,
+      ])}
+    </Scroll>
+  )
+}
+
+// Things to do. `items` are `{ label, icon, about, danger, on, off, onPress }`; what is not true is left out.
 export function Menu({ items, icon = 'more', label = 'More', children }) {
-  const s = useStyle()
   const [open, setOpen] = useState(false)
   return (
     <Stack w="hug">
       {children ? <Row onPress={() => setOpen(!open)} label={label}>{children}</Row> : <Button kind="quiet" icon={icon} label={label} onPress={() => setOpen(!open)} />}
-      {open && (
-        <Layer place="under" onClose={() => setOpen(false)}>
-          <Col minW={190} pad={5} gap={1} bg="raised" border="line" borderW={s.line} radius="control" shadow="pop" frost={28} enter="fade">
-            {items.filter(Boolean).map((it, i) => (
-              <Row key={it.label ?? i} w="fill" minH={screen.narrow ? 42 : 32} pad={[10, 4]} gap={10} radius={6} hover={{ bg: 'line' }} onPress={() => { setOpen(false); it.onPress?.() }}>
-                {it.icon && <Icon name={it.icon} size={15} color={it.danger ? 'bad' : 'muted'} />}
-                <Text grow color={it.danger ? 'bad' : 'text'}>{it.label}</Text>
-              </Row>
-            ))}
-          </Col>
-        </Layer>
-      )}
+      {open && <Drop title={label === 'More' ? undefined : label} wide={190} onClose={() => setOpen(false)}><Items items={items.filter(Boolean)} onPick={it => { setOpen(false); it.onPress?.() }} /></Drop>}
     </Stack>
   )
 }

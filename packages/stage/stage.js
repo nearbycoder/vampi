@@ -29,7 +29,7 @@ const WORDS = set('Text Entry Markdown Label'), own = '$own'
 function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2, fast = null, hosted = false }) {
   const size = { width: 1200, height: 800, ...given }
   let clock = now, acts = [], uid = 0
-  const screen = { width: size.width, height: size.height, narrow: size.width < 720 }
+  const screen = { width: size.width, height: size.height, narrow: size.width < 720, phone: size.width < 720 }
   const slots = new Map(), kept = new Map(), sizes = new Map()
   let db = {}; for (const [k, l] of Object.entries(records)) db[k] = l.map(r => ({ ...r }))
   const modules = new Map()
@@ -710,7 +710,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       }
       return true
     },
-    resize(w, h) { size.width = w; size.height = h; changed(screen, { width: w, height: h, narrow: w < 720 }); state.dirty = true },
+    resize(w, h) { size.width = w; size.height = h; changed(screen, { width: w, height: h, narrow: w < 720, phone: w < 720 }); state.dirty = true },
 
     // ---- for a client, which has the time, the records and the sizes
     // When the next timer is due, or nothing. A timer keeps its time from one draw to the next.
