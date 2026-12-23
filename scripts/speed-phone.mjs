@@ -1,0 +1,31 @@
+// How fast the shell of both phones is on this computer: our own work, without the platform's text and drawing. With the real server,
+// a library of many and an agent that only pretends. About a minute. Build the server first: blood build vampi.main --release -o dist/bin/vampi
+//   node scripts/speed-phone.mjs [--library 50000] [--skip-build]
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { serve } from '../lab/server.mjs'
+
+const root = join(import.meta.dirname, '..'), out = join(root, 'dist/phone'), src = join(root, 'apps/android/test/native')
+const option = (name, or) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : or }
+const run = (program, ...args) => execFileSync(program, args, { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] })
+if (!process.argv.includes('--skip-build')) {
+  rmSync(out, { recursive: true, force: true })
+  mkdirSync(out, { recursive: true })
+  // The libraries that the app links on Android: the stand-in is one of them, the others are empty.
+  writeFileSync(join(out, 'none.c'), 'int vampi_nothing_here;\n')
+  for (const name of ['vampi_host', 'jnigraphics', 'log']) run('cc', '-shared', '-fPIC', '-o', join(out, `lib${name}.so`), join(out, 'none.c'))
+  run('cc', '-shared', '-fPIC', '-O2', '-D_GNU_SOURCE', '-Wall', '-o', join(out, 'libandroid.so'), join(src, 'phone.c'), '-lm', '-lpthread')
+  mkdirSync(join(root, 'apps/android/build'), { recursive: true })
+  const hide = ['/usr/include/xcb', '/usr/include/fontconfig', '/usr/include/webgpu'].filter(existsSync).flatMap(d => ['--tmpfs', d]) // As scripts/test-client.sh does.
+  run('bwrap', '--dev-bind', '/', '/', ...hide, '--bind', out, join(root, 'apps/android/build'), 'blood', 'build', 'apps/android', '--release', '--emit', 'cdylib', '-o', join(out, 'libphone.so'))
+  run('cc', '-o', join(out, 'phone'), join(src, 'main.c'), '-L', out, '-Wl,--no-as-needed', '-lphone', '-landroid', '-ljnigraphics', '-llog', '-lvampi_host', `-Wl,-rpath,${out}`)
+}
+const s = await serve({ library: +option('library', 50000) })
+try {
+  const source = "export const page = { title: 'Hundred' }\nexport default function P() { const [n, setN] = useState(0); return <Col pad={20} gap={4}><Button onPress={() => setN(n + 1)}>Next</Button>{Array.from({ length: 24 }, (_, i) => <Row key={i} gap={8} pad={4} bg=\"surface\" radius={6}><Text size={12}>{'Row ' + i}</Text><Text size={12} color=\"muted\">{'of ' + (n + i)}</Text><Text size={12} grow>{'turn ' + n * i}</Text></Row>)}</Col> }"
+  const link = `vampi://pair?url=${encodeURIComponent(s.url)}&code=${s.code}`
+  mkdirSync(join(s.dir, 'phone'))
+  const code = await new Promise(done => spawn(join(out, 'phone'), [link, join(s.dir, 'phone'), `RUN:call write ${JSON.stringify({ path: 'pages/hundred', source })}ENDRUN`], { stdio: 'inherit', env: { PATH: '/usr/bin', HOME: s.dir } }).once('exit', done))
+  process.exitCode = code ?? 1
+} finally { await s.end() }
