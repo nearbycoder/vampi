@@ -278,13 +278,19 @@ priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, cuts: Vec<f32>, mark: bool, mut out_
     }
     for s in open { out.push(s) }
 }
-/// Where each side is at the top and at the bottom, from left to right between them.
+/// Where each side is at the top and at the bottom, from left to right between them. Sides that lie on each other come
+/// in the order of their corners, so that they do so again when some became two.
 priv fn order(sides: Vec<Side>, y: f32, to: f32, mut live: Vec<Live>) {
     for i in 0..live.len() {
         let s = sides[live[i].side.to_u64()]
         let e = Live { out_of: live[i].out_of, side: live[i].side, xa: at_y(s, y), xb: at_y(s, to) }
         let j = i
-        while j > 0 && live[j - 1].xa + live[j - 1].xb > e.xa + e.xb { live[j] = live[j - 1]; j -= 1 }
+        while j > 0 {
+            let by = live[j - 1].xa + live[j - 1].xb - e.xa - e.xb
+            if by < -0.01 || by <= 0.01 && sides[live[j - 1].side.to_u64()].ix < s.ix { break }
+            live[j] = live[j - 1]
+            j -= 1
+        }
         live[j] = e
     }
 }
@@ -299,6 +305,74 @@ priv fn crossing(live: Vec<Live>, y: f32, to: f32) -> f32 {
         }
     }
     best
+}
+
+/// As [[Rings.cut]], with areas that are nowhere near each other cut each on its own, which is much less work and
+/// makes fewer triangles.
+pub fn Rings.cut_apart(r: Rings, by: CutBy, mut out: Vec<Vert>) {
+    let n = r.ends.len()
+    if n < 2 { r.cut(by, mut out); return }
+    let boxes: Vec<(f32, f32, f32, f32)> = Vec.with_capacity<(f32, f32, f32, f32)>(n)
+    let from: u64 = 0
+    for end in r.ends {
+        let p = r.pts[from]
+        let (x0, y0, x1, y1) = (p.x, p.y, p.x, p.y)
+        for i in from..end.to_u64() { let q = r.pts[i]; x0 = std.num.min<f32>(x0, q.x); x1 = std.num.max<f32>(x1, q.x); y0 = std.num.min<f32>(y0, q.y); y1 = std.num.max<f32>(y1, q.y) }
+        // Their soft edges do not meet either.
+        boxes.push((x0 - 0.75, y0 - 0.75, x1 + 0.75, y1 + 0.75))
+        from = end.to_u64()
+    }
+    // From left to right, each joins those it touches among the ones that reach as far.
+    let sorted: Vec<(f32, u32)> = []
+    for i in 0..n { sorted.push((boxes[i].0, i.to_u32())) }
+    sorted.sort_by(|a, b| if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal })
+    let group: Vec<u32> = []
+    for i in 0..n { group.push(i.to_u32()) }
+    let live: Vec<u32> = []
+    let whole = n
+    for (_, i) in sorted {
+        let b = boxes[i.to_u64()]
+        let q: u64 = 0
+        while q < live.len() {
+            let c = boxes[live[q].to_u64()]
+            if c.2 < b.0 { live[q] = live[live.len() - 1]; live.truncate(live.len() - 1); continue }
+            if c.1 <= b.3 && b.1 <= c.3 {
+                let (g, h) = (head(mut group, i), head(mut group, live[q]))
+                if g != h { group[g.to_u64()] = h; whole -= 1 }
+            }
+            q += 1
+        }
+        live.push(i)
+    }
+    if whole == 1 { r.cut(by, mut out); return }
+    // The areas of each group, one after another.
+    let next: Vec<u32> = Vec.filled(n, 0xFFFFFFFFu32)
+    let last: Vec<u32> = Vec.filled(n, 0xFFFFFFFFu32)
+    for i in 0..n {
+        let g = head(mut group, i.to_u32()).to_u64()
+        if last[g] != 0xFFFFFFFF { next[last[g].to_u64()] = i.to_u32() }
+        last[g] = i.to_u32()
+    }
+    for i in 0..n {
+        // The first of its group.
+        let g = head(mut group, i.to_u32()).to_u64()
+        if last[g] == 0xFFFFFFFF { continue }
+        last[g] = 0xFFFFFFFF
+        let one = Rings {}
+        let j = i.to_u32()
+        while j != 0xFFFFFFFF {
+            let a = if j == 0 { 0 } else { r.ends[j.to_u64() - 1].to_u64() }
+            for q in a..r.ends[j.to_u64()].to_u64() { one.pts.push(r.pts[q]) }
+            one.ends.push(one.pts.len().to_u32())
+            j = next[j.to_u64()]
+        }
+        one.cut(by, mut out)
+    }
+}
+priv fn head(mut group: Vec<u32>, i: u32) -> u32 {
+    let g = i
+    while group[g.to_u64()] != g { group[g.to_u64()] = group[group[g.to_u64()].to_u64()]; g = group[g.to_u64()] }
+    g
 }
 
 /// Adds the triangles of the areas to `out`, in units.

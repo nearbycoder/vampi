@@ -1,0 +1,491 @@
+/// Typing, for shells that have no fields of their own. The text a person writes in is here with its
+/// cursor, and the field shows it like any other text. A browser puts its own fields over the picture
+/// instead and uses none of this.
+///
+/// The page has the last word on what a field says, but a page that answers late does not take back
+/// what was typed since.
+namespace vampi_client.sheet
+
+@derive(Copy)
+priv struct Step { from: u32, to: u32, at: u32, typed: bool }
+
+pub struct Edit {
+    /// The field, and 0 when no one types.
+    key: u64 = 0
+    text: Vec<u8> = []
+    /// What is chosen goes from `from` to `at`, where the cursor is. In bytes.
+    from: u64 = 0, at: u64 = 0
+    /// What is being composed instead of what is chosen, and how far the cursor is in it.
+    pre: Vec<u8> = []
+    pre_at: u64 = 0
+    /// How far the text is moved so that the cursor shows.
+    x: f32 = 0.0, y: f32 = 0.0
+    /// Where the cursor would like to be when it goes up and down.
+    priv wish: f32 = -1.0
+    priv since: f64 = 0.0
+    /// What the page was told and has not answered, and when that was.
+    priv sent: Vec<u64> = []
+    priv told_at: f64 = 0.0
+    /// The page's last word.
+    priv last: u64 = 0
+    // Texts before this one, one after the other in `old`, and those that were taken back.
+    priv old: Vec<u8> = [], priv steps: Vec<Step> = []
+    priv new: Vec<u8> = [], priv undone: Vec<Step> = []
+    /// The pointer chooses in it, or moves a slider.
+    priv drags: bool = false
+    slides: bool = false
+    priv slider: u64 = 0
+}
+
+priv fn hash_of(b: [u8]) -> u64 { std.hash.fnv1a(b) ^ b.len() }
+priv fn Edit.low(e: Edit) -> u64 { std.num.min<u64>(e.from, e.at) }
+priv fn Edit.high(e: Edit) -> u64 { std.num.max<u64>(e.from, e.at) }
+
+/// What the field shows, with what is being composed in it.
+priv fn Edit.whole(e: Edit) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if e.pre.len() == 0 { out.push_bytes(e.text.view_of()); return out }
+    out.push_bytes(e.text.view_of()[0..e.low()])
+    out.push_bytes(e.pre.view_of())
+    out.push_bytes(e.text.view_of()[e.high()..e.text.len()])
+    out
+}
+priv fn Edit.cursor(e: Edit) -> u64 { if e.pre.len() == 0 { e.at } else { e.low() + std.num.min<u64>(e.pre_at, e.pre.len()) } }
+
+/// Someone writes in field `i` from now on. `all` chooses what is in it, as Tab does.
+pub fn Sheet.begin_edit(mut s: Sheet, i: u64, all: bool) {
+    let n = s.tree.nodes[i]
+    if s.edit.key == n.key { return }
+    let text: Vec<u8> = []
+    text.push_bytes(s.tree.text_of(n.value))
+    let long = text.len()
+    let last = hash_of(text.view_of())
+    s.edit = Edit { key: n.key, text: move text, from: if all { 0 } else { long }, at: long, since: s.now, last }
+    s.typing = n.key
+    s.flow.typing = n.key
+    s.focus = n.key
+    s.stale = true
+}
+pub fn Sheet.end_edit(mut s: Sheet) {
+    if s.edit.key == 0 { return }
+    if s.focus == s.edit.key { s.focus = 0 }
+    s.edit = Edit {}
+    s.typing = 0
+    s.flow.typing = 0
+    s.stale = true
+}
+/// The field that is written in, its text and what is chosen in it, for a keyboard on the screen. None when it hides
+/// what is typed.
+pub fn Sheet.writing(s: Sheet) -> Option<(str, u64, u64)> {
+    if s.edit.key == 0 { return .None }
+    .Some((std.text.from_utf8_lossy(s.edit.text.view_of()), s.edit.low(), s.edit.high()))
+}
+/// A keyboard on the screen gave the field this text and cursor.
+pub fn Sheet.rewrite(mut s: Sheet, text: str, from: u64, to: u64) {
+    let .Some(i) = s.find(s.edit.key) else { return }
+    if s.edit.key == 0 { return }
+    let new = std.bytes.of_str(text).view_of()
+    let differs = !std.bytes.eq(new, s.edit.text.view_of())
+    if differs { s.edit.remember(false); s.edit.text.clear(); s.edit.text.push_bytes(new) }
+    s.edit.pre.clear()
+    s.edit.from = std.num.min<u64>(from, new.len())
+    s.edit.at = std.num.min<u64>(to, new.len())
+    s.wrote(i, differs)
+}
+
+/// A new tree came: the field says what the page says, or what was written since.
+fn Sheet.follow(mut s: Sheet) {
+    if s.edit.key == 0 { return }
+    let .Some(i) = s.find(s.edit.key) else { s.end_edit(); return }
+    let n = s.tree.nodes[i]
+    if n.kind != .Entry || n.off { s.end_edit(); return }
+    let value = s.tree.text_of(n.value)
+    let h = hash_of(value)
+    let known = false
+    let q = s.edit.sent.len()
+    while q > 0 {
+        q -= 1
+        if s.edit.sent[q] != h { continue }
+        let rest: Vec<u64> = []
+        for r in q + 1..s.edit.sent.len() { rest.push(s.edit.sent[r]) }
+        s.edit.sent = move rest
+        known = true
+        break
+    }
+    let waits = s.edit.sent.len() > 0 && s.now - s.edit.told_at < 1000.0
+    if waits && (known || h == s.edit.last) { s.show_edit(i); return }
+    if s.edit.sent.len() > 0 { s.edit.sent.clear() }
+    s.edit.last = h
+    if h != hash_of(s.edit.text.view_of()) && s.edit.pre.len() == 0 {
+        // The cursor stays as far from the end as it was.
+        let tail = s.edit.text.len() - s.edit.at
+        s.edit.text.clear()
+        s.edit.text.push_bytes(value)
+        s.edit.at = whole_char(s.edit.text.view_of(), s.edit.text.len() - std.num.min<u64>(tail, s.edit.text.len()))
+        s.edit.from = s.edit.at
+    }
+    s.show_edit(i)
+}
+/// The page did not answer: then it wants what it said last.
+priv fn Sheet.show_edit(mut s: Sheet, i: u64) {
+    let whole = s.edit.whole()
+    s.tree.nodes[i].value = s.tree.keep(whole.view_of())
+    s.stale = true
+}
+priv fn whole_char(b: [u8], at: u64) -> u64 { let i = std.num.min<u64>(at, b.len()); while i > 0 && i < b.len() && (b[i] & 0xc0) == 0x80 { i -= 1 }; i }
+
+/// Something was written, or the cursor went elsewhere.
+priv fn Sheet.wrote(mut s: Sheet, i: u64, text: bool) {
+    s.edit.since = s.now
+    s.show_edit(i)
+    if !text { return }
+    if s.tree.nodes[i].on.change < 0 { return }
+    s.edit.sent.push(hash_of(s.edit.text.view_of()))
+    s.edit.told_at = s.now
+    s.typed(i, std.text.from_utf8_lossy(s.edit.text.view_of()))
+}
+
+priv fn Edit.remember(mut e: Edit, typed: bool) {
+    e.wish = -1.0
+    // Letters typed one after the other are taken back together, up to a space.
+    if typed && e.steps.len() > 0 && e.steps[e.steps.len() - 1].typed && e.undone.len() == 0 && e.from == e.at && (e.at == 0 || e.text[e.at - 1] != ' ') { return }
+    let from = e.old.len().to_u32()
+    e.old.push_bytes(e.text.view_of())
+    e.steps.push(Step { from, to: e.old.len().to_u32(), at: e.at.to_u32(), typed })
+    e.undone.clear()
+    e.new.clear()
+    if e.old.len() > 4_000_000 { e.old.clear(); e.steps.clear() }
+}
+/// Puts `text` where the cursor is, instead of what is chosen.
+priv fn Edit.replace(mut e: Edit, from: u64, to: u64, text: [u8]) {
+    let out: Vec<u8> = Vec.with_capacity<u8>(e.text.len() + text.len())
+    out.push_bytes(e.text.view_of()[0..from])
+    out.push_bytes(text)
+    out.push_bytes(e.text.view_of()[to..e.text.len()])
+    e.text = move out
+    e.at = from + text.len()
+    e.from = e.at
+}
+priv fn Edit.back(mut e: Edit, again: bool) -> bool {
+    let n = if again { e.undone.len() } else { e.steps.len() }
+    if n == 0 { return false }
+    let step = if again { e.undone[n - 1] } else { e.steps[n - 1] }
+    let other = Step { from: 0, to: 0, at: e.at.to_u32(), typed: false }
+    let text: Vec<u8> = []
+    if again {
+        text.push_bytes(e.new.view_of()[step.from.to_u64()..step.to.to_u64()])
+        e.new.truncate(step.from.to_u64()); e.undone.truncate(n - 1)
+        other.from = e.old.len().to_u32(); e.old.push_bytes(e.text.view_of()); other.to = e.old.len().to_u32(); e.steps.push(other)
+    } else {
+        text.push_bytes(e.old.view_of()[step.from.to_u64()..step.to.to_u64()])
+        e.old.truncate(step.from.to_u64()); e.steps.truncate(n - 1)
+        other.from = e.new.len().to_u32(); e.new.push_bytes(e.text.view_of()); other.to = e.new.len().to_u32(); e.undone.push(other)
+    }
+    e.text = move text
+    e.at = whole_char(e.text.view_of(), step.at.to_u64())
+    e.from = e.at
+    true
+}
+
+/// Text from the keyboard or the clipboard. False when no one types.
+pub fn Sheet.write(mut s: Sheet, text: str) -> bool {
+    if s.edit.key == 0 { return false }
+    let .Some(i) = s.find(s.edit.key) else { return false }
+    let n = s.tree.nodes[i]
+    let digits = s.tree.is(n.sort, "number")
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text).view_of() {
+        if b == '\r' || (b < 32 && b != '\n' && b != '\t') || b == 127 { continue }
+        if digits && !(b >= '0' && b <= '9' || b == '.' || b == ',' || b == '-' || b == '+' || b == 'e' || b == 'E') { continue }
+        out.push(if b == '\n' && n.lines == 0 { ' ' } else { b })
+    }
+    let had = s.edit.pre.len() > 0
+    s.edit.pre.clear()
+    if out.len() == 0 { if had { s.wrote(i, false) }; return true }
+    s.edit.remember(out.len() < 5)
+    let (from, to) = (s.edit.low(), s.edit.high())
+    s.edit.replace(from, to, out.view_of())
+    s.wrote(i, true)
+    true
+}
+/// What an input method composes at the moment, and the cursor in it. Nothing when it is done.
+pub fn Sheet.compose(mut s: Sheet, text: str, at: u64) -> bool {
+    if s.edit.key == 0 { return false }
+    let .Some(i) = s.find(s.edit.key) else { return false }
+    s.edit.pre.clear()
+    s.edit.pre.push_bytes(std.bytes.of_str(text).view_of())
+    s.edit.pre_at = at
+    s.wrote(i, false)
+    true
+}
+
+priv fn wordy(b: u8) -> bool { b >= 128 || b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn before(b: [u8], at: u64) -> u64 { if at == 0 { 0 } else { whole_char(b, at - 1) } }
+priv fn after(b: [u8], at: u64) -> u64 { let i = std.num.min<u64>(at + 1, b.len()); while i < b.len() && (b[i] & 0xc0) == 0x80 { i += 1 }; i }
+priv fn word_before(b: [u8], at: u64) -> u64 { let i = at; while i > 0 && !wordy(b[i - 1]) { i -= 1 }; while i > 0 && wordy(b[i - 1]) { i -= 1 }; i }
+priv fn word_after(b: [u8], at: u64) -> u64 { let i = at; while i < b.len() && !wordy(b[i]) { i += 1 }; while i < b.len() && wordy(b[i]) { i += 1 }; i }
+
+/// A key in the field that is written in. `far` is by words, and `mod` the key of shortcuts. False when it is not for a
+/// field.
+fn Sheet.edit_key(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool) -> bool {
+    if s.edit.key == 0 { return false }
+    let .Some(i) = s.find(s.edit.key) else { return false }
+    let n = s.tree.nodes[i]
+    // An input method has its own use for keys.
+    if s.edit.pre.len() > 0 { return name != "tab" && name != "escape" }
+    let (at, long) = (s.edit.at, s.edit.text.len())
+    let go: Option<u64> = .None
+    let cut: Option<(u64, u64)> = .None
+    let chosen = s.edit.from != s.edit.at
+    let up_down = false
+    if mod && name == "a" { s.edit.from = 0; s.edit.at = long; s.edit.wish = -1.0; s.wrote(i, false); return true }
+    else if mod && (name == "c" || name == "x") {
+        if chosen && !s.tree.is(n.sort, "password") {
+            let part = std.text.from_utf8_lossy(s.edit.text.view_of()[s.edit.low()..s.edit.high()])
+            s.say_text("copy", std.bytes.of_str(part).view_of())
+            if name == "x" { cut = .Some((s.edit.low(), s.edit.high())) } else { return true }
+        } else { return true }
+    }
+    else if mod && name == "v" { put(mut s.says, "{\"paste\":true}\n"); return true }
+    else if mod && (name == "z" || name == "y") { if s.edit.back(name == "y" || shift) { s.wrote(i, true) }; return true }
+    else if name == "left" { go = .Some(if mod { 0 } else if chosen && !shift { s.edit.low() } else if far { word_before(s.edit.text.view_of(), at) } else { before(s.edit.text.view_of(), at) }) }
+    else if name == "right" { go = .Some(if mod { long } else if chosen && !shift { s.edit.high() } else if far { word_after(s.edit.text.view_of(), at) } else { after(s.edit.text.view_of(), at) }) }
+    else if name == "home" || name == "end" {
+        let (from, to) = if far || mod { (0u64, long) } else { s.line_ends(i, at) }
+        go = .Some(if name == "home" { from } else { to })
+    }
+    else if name == "up" || name == "down" {
+        if n.lines == 0 || mod { go = .Some(if name == "up" { 0 } else { long }) } else { go = .Some(s.by_line(i, at, name == "down")); up_down = true }
+    }
+    else if name == "backspace" { cut = .Some(if chosen { (s.edit.low(), s.edit.high()) } else { (if mod { s.line_ends(i, at).0 } else if far { word_before(s.edit.text.view_of(), at) } else { before(s.edit.text.view_of(), at) }, at) }) }
+    else if name == "delete" { cut = .Some(if chosen { (s.edit.low(), s.edit.high()) } else { (at, if far { word_after(s.edit.text.view_of(), at) } else { after(s.edit.text.view_of(), at) }) }) }
+    else if name == "enter" {
+        // Enter ends a field. In one with several lines it does when the page listens for it, and Shift makes a new line.
+        if n.lines == 0 || (n.on.enter >= 0 && !shift && !s.hand.touch) || mod { s.entered(i, std.text.from_utf8_lossy(s.edit.text.view_of())); return true }
+        return s.write("\n")
+    }
+    else { return false }
+    if cut is .Some((from, to)) {
+        if from < to { s.edit.remember(false); s.edit.replace(from, to, []); s.wrote(i, true) }
+        return true
+    }
+    if go is .Some(to) {
+        s.edit.at = to
+        if !shift { s.edit.from = to }
+        if !up_down { s.edit.wish = -1.0 }
+        s.wrote(i, false)
+    }
+    true
+}
+
+// Where its letters are
+
+/// Bytes of what is shown for the first `at` of the text: a secret shows a dot of three for each letter.
+priv fn Sheet.dotted(s: Sheet, i: u64) -> bool { s.tree.is(s.tree.nodes[i].sort, "password") }
+priv fn Sheet.shown_at(s: Sheet, i: u64, at: u64) -> u64 { if s.dotted(i) { count_chars(s.edit.text.view_of()[0..std.num.min<u64>(at, s.edit.text.len())]) * 3 } else { at } }
+priv fn Sheet.text_at(s: Sheet, i: u64, shown: u64) -> u64 {
+    if !s.dotted(i) { return std.num.min<u64>(shown, s.edit.text.len()) }
+    let at: u64 = 0
+    for _ in 0..shown / 3 { at = after(s.edit.text.view_of(), at) }
+    at
+}
+/// The first and last byte of each line. The spaces a line ends with belong to it.
+priv fn Type.reach(t: Type, ix: u64, l: u64) -> (u64, u64) {
+    let p = t.paras[ix]
+    let b = p.text.view_of()
+    let from: u64 = 0
+    for q in 0..p.lines.len() {
+        let line = p.lines[q]
+        let to = if line.to > line.from { p.bits[line.to.to_u64() - 1].to.to_u64() } else { from }
+        while to < b.len() && b[to] != '\n' && (line.to == line.from || b[to] == ' ' || b[to] == '\t') { to += 1 }
+        if q == l || q + 1 == p.lines.len() { return (from, to) }
+        from = if to < b.len() && b[to] == '\n' { to + 1 } else { to }
+    }
+    (0, b.len())
+}
+priv fn Type.line_of(t: Type, ix: u64, at: u64) -> u64 {
+    let l: u64 = 0
+    while l + 1 < t.paras[ix].lines.len() && at >= t.reach(ix, l + 1).0 { l += 1 }
+    l
+}
+/// How far along its line a byte stands.
+priv fn Type.x_of(t: Type, ix: u64, l: u64, at: u64) -> f32 {
+    let line = t.paras[ix].lines[l]
+    let (from, _) = t.reach(ix, l)
+    let typo = if t.paras[ix].spans.len() > 0 { t.paras[ix].spans[0].typo } else { Typo {} }
+    if line.to == line.from || at <= from { return vampi_client.font_w(face_of(typo.face), t.paras[ix].text.view_of()[from..std.num.max<u64>(at, from)], typo.size) }
+    let last = t.paras[ix].bits[line.to.to_u64() - 1]
+    if at <= last.to.to_u64() { return t.along(ix, line, at.to_u32()) }
+    last.x + last.w + vampi_client.font_w(face_of(typo.face), t.paras[ix].text.view_of()[last.to.to_u64()..at], typo.size)
+}
+/// The byte of line `l` that is nearest to `x`.
+priv fn Type.byte_near(t: Type, ix: u64, l: u64, x: f32) -> u64 {
+    let (from, to) = t.reach(ix, l)
+    let b = t.paras[ix].text.view_of()
+    let i = from
+    let here = t.x_of(ix, l, i)
+    while i < to {
+        let j = after(b, i)
+        let next = t.x_of(ix, l, j)
+        if x < (here + next) / 2.0 { return i }
+        i = j
+        here = next
+    }
+    // A line that goes on ends before the space it breaks at, or the cursor would show on the next.
+    if l + 1 < t.paras[ix].lines.len() && to > from && b[to - 1] == ' ' && (to >= b.len() || b[to] != '\n') { to - 1 } else { to }
+}
+/// The paragraph of a field, laid out as it is painted, and how far each line is from the left.
+priv fn Sheet.field_para(mut s: Sheet, i: u64) -> Option<u64> {
+    let para = s.flow.at[i].para
+    if para == NONE { return .None }
+    let n = s.tree.nodes[i]
+    let pad = n.field_pad()
+    let _ = s.type.lay(para, if n.lines == 0 { -1.0 } else { std.num.max<f32>(s.flow.at[i].w - n.edge[1] - n.edge[3] - pad[1] - pad[3], 0.0) }, 0)
+    .Some(para.to_u64())
+}
+priv fn Sheet.line_ends(mut s: Sheet, i: u64, at: u64) -> (u64, u64) {
+    if s.stale { let _ = s.prepare() }
+    if s.edit.text.len() == 0 { return (0, 0) }
+    let .Some(ix) = s.field_para(i) else { return (0, s.edit.text.len()) }
+    let (from, to) = s.type.reach(ix, s.type.line_of(ix, s.shown_at(i, at)))
+    (s.text_at(i, from), s.text_at(i, to))
+}
+priv fn Sheet.by_line(mut s: Sheet, i: u64, at: u64, down: bool) -> u64 {
+    if s.stale { let _ = s.prepare() }
+    if s.edit.text.len() == 0 { return 0 }
+    let .Some(ix) = s.field_para(i) else { return at }
+    let l = s.type.line_of(ix, at)
+    if s.edit.wish < 0.0 { s.edit.wish = s.type.x_of(ix, l, at) }
+    if down && l + 1 >= s.type.paras[ix].lines.len() { return s.edit.text.len() }
+    if !down && l == 0 { return 0 }
+    s.type.byte_near(ix, if down { l + 1 } else { l - 1 }, s.edit.wish)
+}
+
+/// The byte of the text at a point of the screen.
+priv fn Sheet.byte_under(mut s: Sheet, i: u64, x: f32, y: f32) -> u64 {
+    if s.edit.text.len() == 0 { return 0 }
+    let .Some(ix) = s.field_para(i) else { return 0 }
+    let (room, top) = s.words_of(i, ix)
+    let l: u64 = 0
+    while l + 1 < s.type.paras[ix].lines.len() && y - top >= s.type.paras[ix].lines[l].y + s.type.paras[ix].lines[l].h { l += 1 }
+    let near = s.type.byte_near(ix, l, x - room.x - s.side_of(i, room, s.type.paras[ix].lines[l]) + s.edit.x)
+    s.text_at(i, near)
+}
+/// The room for the words of a field on the screen, and where the first line begins.
+priv fn Sheet.words_of(s: Sheet, i: u64, ix: u64) -> (Box, f32) {
+    let n = s.tree.nodes[i]
+    let b = s.seen[i].at
+    let pad = n.field_pad()
+    let room = Box { x: b.x + n.edge[3] + pad[3], y: b.y + n.edge[0] + pad[0], w: std.num.max<f32>(b.w - n.edge[1] - n.edge[3] - pad[1] - pad[3], 0.0), h: std.num.max<f32>(b.h - n.edge[0] - n.edge[2] - pad[0] - pad[2], 0.0) }
+    (room, if n.lines == 0 { room.y + (room.h - s.type.paras[ix].high) / 2.0 } else { room.y - s.edit.y })
+}
+priv fn Sheet.side_of(s: Sheet, i: u64, room: Box, line: Line) -> f32 { if line.w > room.w { return 0.0 }; match s.tree.nodes[i].align { .Center => (room.w - line.w) / 2.0, .End => room.w - line.w, _ => 0.0 } }
+
+/// A press on field `i`: writes in it, with the cursor where the press was.
+fn Sheet.press_field(mut s: Sheet, i: u64, x: f32, y: f32, clicks: u32, more: bool) {
+    s.begin_edit(i, false)
+    if s.stale { let _ = s.prepare() }
+    let at = s.byte_under(i, x, y)
+    s.edit.wish = -1.0
+    s.edit.at = at
+    if !more { s.edit.from = at }
+    if clicks == 2 { s.edit.from = if at > 0 && wordy(s.edit.text[at - 1]) { word_before(s.edit.text.view_of(), at) } else { at }; s.edit.at = word_after(s.edit.text.view_of(), s.edit.from) }
+    if clicks > 2 { let (from, to) = s.line_ends(i, at); s.edit.from = from; s.edit.at = to }
+    s.edit.drags = true
+    s.wrote(i, false)
+}
+/// The pointer moves with the button down. True when that chose something else.
+fn Sheet.drag_field(mut s: Sheet, x: f32, y: f32) -> bool {
+    if !s.edit.drags || s.edit.key == 0 { return false }
+    let .Some(i) = s.find(s.edit.key) else { return false }
+    let at = s.byte_under(i, x, y)
+    if at == s.edit.at { return false }
+    s.edit.at = at
+    s.wrote(i, false)
+    true
+}
+fn Sheet.drop_field(mut s: Sheet) { s.edit.drags = false }
+
+/// Moves the text of the field so that the cursor shows, and paints what is chosen. How far to move it, and where
+/// the cursor stands on the screen.
+fn Sheet.paint_edit(mut s: Sheet, i: u64, ix: u64, room: Box, high: f32) -> Box {
+    let n = s.tree.nodes[i]
+    let typo = s.tree.typo().within(n)
+    let f = vampi_client.font_ink(face_of(typo.face))
+    let empty = s.tree.nodes[i].value.len == 0
+    let at = if empty { 0 } else { s.shown_at(i, 0) + (if s.dotted(i) && s.edit.pre.len() == 0 { s.shown_at(i, s.edit.at) } else { s.edit.cursor() }) }
+    let l = if empty { 0 } else { s.type.line_of(ix, at) }
+    let line = s.type.paras[ix].lines[l]
+    let x = if empty { 0.0 } else { s.type.x_of(ix, l, at) }
+    if n.lines == 0 {
+        s.edit.x = std.num.clamp<f32>(s.edit.x, x - room.w + 2.0, x)
+        s.edit.x = std.num.clamp<f32>(s.edit.x, 0.0, std.num.max<f32>(s.type.paras[ix].wide + 2.0 - room.w, 0.0))
+        s.edit.y = 0.0
+    } else {
+        s.edit.x = 0.0
+        s.edit.y = std.num.clamp<f32>(s.edit.y, line.y + line.h - room.h, line.y)
+        s.edit.y = std.num.clamp<f32>(s.edit.y, 0.0, std.num.max<f32>(high - room.h, 0.0))
+    }
+    let top = if n.lines == 0 { room.y + (room.h - high) / 2.0 } else { room.y - s.edit.y }
+    let base = s.even(top + line.base)
+    let left = room.x + (if empty { match n.align { .Center => room.w / 2.0, .End => room.w, _ => 0.0 } } else { s.side_of(i, room, line) }) - s.edit.x
+    if s.edit.from != s.edit.at && s.edit.pre.len() == 0 {
+        let (a, b) = (s.shown_at(i, s.edit.low()), s.shown_at(i, s.edit.high()))
+        for q in 0..s.type.paras[ix].lines.len() {
+            let (from, to) = s.type.reach(ix, q)
+            if b < from || a > to || (b == from && q > 0) { continue }
+            let k = s.type.paras[ix].lines[q]
+            let x0 = s.type.x_of(ix, q, std.num.max<u64>(a, from))
+            let x1 = s.type.x_of(ix, q, std.num.min<u64>(b, to)) + (if b > to { 4.0 } else { 0.0 })
+            s.pic.plain(Box { x: room.x + s.side_of(i, room, k) - s.edit.x + x0, y: top + k.y, w: std.num.max<f32>(x1 - x0, 1.0), h: k.h }, 0.0, (s.tree.accent & 0xFFFFFF00) | 0x66)
+        }
+    }
+    if s.edit.pre.len() > 0 {
+        let from = s.edit.low()
+        let x0 = s.type.x_of(ix, l, from)
+        let x1 = s.type.x_of(ix, l, from + s.edit.pre.len())
+        s.pic.plain(Box { x: left + x0, y: base + 2.0, w: std.num.max<f32>(x1 - x0, 1.0), h: 1.0 }, 0.0, s.ink_in(i).from)
+    }
+    Box { x: s.even(left + x), y: base - std.f32.round(f.up * typo.size), w: 2.0, h: std.f32.round((f.up + f.down) * typo.size) }
+}
+/// The cursor. It blinks for a while after something was typed, and then it stays.
+fn Sheet.paint_cursor(mut s: Sheet, b: Box) {
+    let t = s.now - s.edit.since
+    let on = true
+    if t < 9000.0 && !s.still { let q = std.f64.floor(t / 530.0).to_i64(); on = q % 2 == 0; s.later(530.0 - (t - q.to_f64() * 530.0) + 1.0) }
+    if on { s.pic.plain(b, 1.0, s.tree.accent | 255) }
+}
+
+// A slider, from 0 to 100
+
+priv fn Sheet.slide_at(s: Sheet, n: Node) -> f32 { std.num.clamp<f32>(two_of(s.tree.text_of(n.value)).0, 0.0, 100.0) }
+fn Sheet.paint_slider(mut s: Sheet, n: Node, room: Box) {
+    let y = room.y + room.h / 2.0
+    let x = room.x + 8.0 + (room.w - 16.0) * s.slide_at(n) / 100.0
+    s.pic.plain(Box { x: room.x, y: y - 2.0, w: room.w, h: 4.0 }, 2.0, 0x88888855)
+    s.pic.plain(Box { x: room.x, y: y - 2.0, w: x - room.x, h: 4.0 }, 2.0, s.tree.accent | 255)
+    s.pic.plain(Box { x: x - 8.0, y: y - 8.0, w: 16.0, h: 16.0 }, 8.0, s.tree.accent | 255)
+}
+/// A press on a slider moves it there. False when node `i` is none.
+fn Sheet.start_slide(mut s: Sheet, i: u64, x: f32) -> bool {
+    let n = s.tree.nodes[i]
+    if n.kind != .Entry || n.off || !s.tree.is(n.sort, "range") { return false }
+    s.end_edit()
+    s.edit.slides = true
+    s.edit.slider = n.key
+    let _ = s.slide_to(x)
+    true
+}
+fn Sheet.slide_to(mut s: Sheet, x: f32) -> bool {
+    let .Some(i) = s.find(s.edit.slider) else { return false }
+    let n = s.tree.nodes[i]
+    let b = s.seen[i].at
+    let pad = n.field_pad()
+    let (from, w) = (b.x + n.edge[3] + pad[3] + 8.0, b.w - n.edge[1] - n.edge[3] - pad[1] - pad[3] - 16.0)
+    let v = std.f32.round(std.num.clamp<f32>((x - from) / std.num.max<f32>(w, 1.0), 0.0, 1.0) * 100.0).to_u32()
+    if v == s.slide_at(n).to_u32() { return false }
+    let word = "$v"
+    s.tree.nodes[i].value = s.tree.keep(std.bytes.of_str(word).view_of())
+    s.typed(i, word)
+    true
+}

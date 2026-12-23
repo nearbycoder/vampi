@@ -61,7 +61,7 @@ priv fn Tree.plain(mut t: Tree, i: u64, o: Setting) { t.nodes[i].size = o.size; 
 
 priv fn Tree.fill_text(mut t: Tree, i: u64, n: Node) {
     let blocks = vampi_client.md.parse(t.str_of(n.text))
-    let o = Setting { size: if n.size > 0.0 { n.size } else { t.size }, font: if n.mono { MONO } else { n.font }, weight: n.weight, leading: if n.leading > 0.0 { n.leading } else { 1.5 }, key: n.key }
+    let o = Setting { size: if n.size > 0.0 { n.size } else { t.size }, font: if n.mono { MONO } else { n.font }, weight: n.weight, leading: if n.leading > 0.0 { n.leading } else { 1.45 }, key: n.key }
     let size = o.size
     for b in 0..blocks.len() {
         let above = if b == 0 { 0.0 } else { air(blocks[b - 1], blocks[b], size) }
@@ -71,7 +71,7 @@ priv fn Tree.fill_text(mut t: Tree, i: u64, n: Node) {
 
 /// The room above a block: a heading belongs to what follows it, and a list holds together.
 priv fn air(above: vampi_client.md.Block, b: vampi_client.md.Block, size: f32) -> f32 {
-    std.f32.round(size * (if b.shape is .Head { if b.level < 3 { 1.5 } else { 1.2 } } else if above.shape is .Head { 0.45 } else if b.shape is .Item && !b.apart { if above.shape is .Item { 0.25 } else { 0.5 } } else { 0.7 }))
+    std.f32.round(size * (if b.shape is .Head { if b.level < 3 { 1.5 } else { 1.2 } } else if above.shape is .Head { 0.45 } else if b.shape is .Item && !b.apart { if above.shape is .Item { 0.25 } else { 0.5 } } else { 0.6 }))
 }
 
 priv fn Tree.block(mut t: Tree, mut o: Setting, b: vampi_client.md.Block, above: f32, joined: bool) {
@@ -102,14 +102,33 @@ priv fn Tree.block(mut t: Tree, mut o: Setting, b: vampi_client.md.Block, above:
     if b.deep > 0 { let g = t.part(mut o, .Space); t.nodes[g].w = .Pt(std.num.min<u64>(b.deep, 8).to_f32() * step); t.nodes[g].h = .Pt(1.0); t.close() }
     let inner = if joined && b.quote > 0 { above } else { 0.0 }
     if b.shape is .Item {
-        let m = t.part(mut o, .Text)
-        t.nodes[m].min_w = .Pt(step)
-        t.nodes[m].pad = [inner, 8.0, 0.0, 0.0]
-        t.plain(m, Setting { dim: 0.6, ..o })
-        let mark = if b.done is .Some(done) { if done { "☑" } else { "☐" } } else { b.mark.clone() }
-        let w = t.keep(std.bytes.of_str(mark).view_of())
-        t.nodes[m].text = w
-        t.close()
+        if b.done is .Some(done) {
+            let size = std.f32.round(o.size * 1.05)
+            let m = t.part(mut o, .Col)
+            t.nodes[m].w = .Pt(size + 9.0)
+            t.nodes[m].pad = [inner + std.f32.round((o.size * o.leading - size) / 2.0), 0.0, 0.0, 0.0]
+            t.nodes[m].align = .Start
+            let q = t.part(mut o, if done { .Icon } else { .Col })
+            if done {
+                let name = t.keep(std.bytes.of_str("check").view_of())
+                t.nodes[q].icon = name
+                t.nodes[q].size = size - 4.0
+                t.nodes[q].stroke_w = 3.0
+                t.nodes[q].pad = [1.0, 1.0, 1.0, 1.0]
+            } else { t.nodes[q].w = .Pt(size); t.nodes[q].h = .Pt(size) }
+            t.nodes[q].edge = [1.0, 1.0, 1.0, 1.0]
+            t.dress(q, Skin { has: HAS_LINE | HAS_RADIUS | (if done { HAS_BG } else { 0 }), line: Paint.solid(0x808080AA), bg: Paint.solid(0x80808033), radius: [4.0, 4.0, 4.0, 4.0] })
+            t.close()
+            t.close()
+        } else {
+            let m = t.part(mut o, .Text)
+            t.nodes[m].min_w = .Pt(step)
+            t.nodes[m].pad = [inner, 8.0, 0.0, 0.0]
+            t.plain(m, Setting { dim: 0.6, ..o })
+            let w = t.keep(std.bytes.of_str(b.mark).view_of())
+            t.nodes[m].text = w
+            t.close()
+        }
     }
     let c = t.part(mut o, .Col)
     t.nodes[c].grow = 1.0
@@ -224,6 +243,7 @@ priv fn Tree.table(mut t: Tree, mut o: Setting, b: vampi_client.md.Block) {
     if cols == 0 { return }
     let side = t.part(mut o, .Scroll)
     t.nodes[side].across = true
+    t.nodes[side].w = .Hug
     t.nodes[side].align = .Start
     let g = t.part(mut o, .Grid)
     t.nodes[g].wide_as = 132.0

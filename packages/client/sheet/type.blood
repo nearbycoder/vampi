@@ -63,20 +63,27 @@ struct Word {
 
 /// A piece of one line in one style, where to draw it, and its words as a number of [[Type.said]].
 @derive(Copy)
-pub struct Bit { run: u32, x: f32, w: f32, said: u32, from: u32, to: u32 }
+pub struct Bit {
+    run: u32, x: f32, w: f32, said: u32, from: u32, to: u32
+    /// Spaces of the same style before and after it, which have its ground and its line too.
+    lead: f32 = 0.0, gap: f32 = 0.0
+}
 @derive(Copy)
 pub struct Line { from: u32, to: u32, w: f32, y: f32, h: f32, base: f32 }
 
 /// A part of a text with its own style: its bytes in [[Para.text]].
 @derive(Copy)
-struct Span { to: u32, typo: Typo, up: f32, down: f32, high: f32, above: f32 }
+struct Span { to: u32, typo: Typo, up: f32 = 0.0, down: f32 = 0.0, high: f32 = 0.0, above: f32 = 0.0 }
 
 /// A text that was measured, and its lines at the width it was last given.
 pub struct Para {
     priv sum: u64 = 0
     text: Vec<u8> = []
     spans: Vec<Span> = []
+    /// The style of the text itself: no line is lower than one in that.
+    priv own: Option<Span> = .None
     priv words: Vec<Word> = []
+    priv folds: bool = false
     /// How wide it is on one line, and its widest word.
     wide: f32 = 0.0
     least: f32 = 0.0
@@ -224,10 +231,12 @@ priv fn capital(c: u32) -> u32 {
 pub struct Told {
     text: Vec<u8> = []
     spans: Vec<Span> = []
+    /// The style of what these are parts of, when they have their own.
+    own: Option<Typo> = .None
     /// One line: spaces and new lines become single spaces.
     folds: bool = false
 }
-pub fn Told.clear(mut d: Told) { d.text.clear(); d.spans.clear(); d.folds = false }
+pub fn Told.clear(mut d: Told) { d.text.clear(); d.spans.clear(); d.folds = false; d.own = .None }
 pub fn Told.add(mut d: Told, text: [u8], typo: Typo) {
     if d.folds || typo.upper {
         let i: u64 = 0
@@ -254,6 +263,7 @@ priv fn Told.sum(d: Told) -> u64 {
         h = std.hash.mix64(h ^ (s.typo.size.to_bits().to_u64() << 32) ^ s.typo.leading.to_bits().to_u64())
         h = h ^ s.typo.track.to_bits().to_u64()
     }
+    if d.own is .Some(o) { h = std.hash.mix64(h ^ (o.size.to_bits().to_u64() << 32) ^ o.leading.to_bits().to_u64()) ^ o.face.to_u64() }
     std.num.max<u64>(std.hash.mix64(h), 1)
 }
 
@@ -266,7 +276,7 @@ pub fn Type.para(mut t: Type, d: Told) -> u32 {
         return at
     }
     t.fresh += 1
-    let p = Para { sum, text: d.text.clone(), spans: d.spans.clone(), used: t.turn }
+    let p = Para { sum, text: d.text.clone(), spans: d.spans.clone(), own: if d.own is .Some(typo) { .Some(Span { to: 0, typo }) } else { .None }, folds: d.folds, used: t.turn }
     t.measure(mut p)
     let ix = t.paras.len().to_u32()
     if t.free.len() > 0 { ix = t.free[t.free.len() - 1]; t.free.truncate(t.free.len() - 1); t.paras[ix.to_u64()] = move p } else { t.paras.push(move p) }
@@ -277,9 +287,10 @@ pub fn Type.para(mut t: Type, d: Told) -> u32 {
 /// How the lines of a part stand: rounded as browsers do, so that a line is as high here as there.
 priv fn Span.stand(mut s: Span) {
     let r = vampi_client.font_ink(face_of(s.typo.face))
-    s.up = std.f32.round(r.up * s.typo.size)
-    s.down = std.f32.round(r.down * s.typo.size)
-    s.high = s.typo.leading * s.typo.size
+    // The table has four places: 0.78125 is 0.7812 there, and a half must still go up.
+    s.up = std.f32.round((r.up + 0.00005) * s.typo.size)
+    s.down = std.f32.round((r.down + 0.00005) * s.typo.size)
+    s.high = grid(s.typo.leading * s.typo.size)
     s.above = std.f32.floor((s.high - s.up - s.down) / 2.0) + s.up
 }
 
@@ -289,9 +300,20 @@ priv fn Type.width(mut t: Type, s: Typo, text: [u8], mut guess: bool) -> f32 {
     if s.track != 0.0 { w + count_chars(text).to_f32() * s.track } else { w }
 }
 
+/// How much closer the character that begins at `at` stands to the one before it.
+priv fn kern_of(typo: Typo, b: [u8], end: u64, at: u64) -> f32 {
+    let i = end - 1
+    while i > 0 && (b[i] & 0xC0) == 0x80 { i -= 1 }
+    let .Some(r) = vampi_client.FontRule.of(face_of(typo.face)) else { return 0.0 }
+    let (a, _) = char_at(b, i)
+    let (c, _) = char_at(b, at)
+    r.step(a, c) - r.step(0, c)
+}
+
 priv fn Type.measure(mut t: Type, mut p: Para) {
     let guess = false
     for s in mut p.spans { s.stand() }
+    if p.own is .Some(o) { let o = o; o.stand(); p.own = .Some(o) }
     let b: [u8] = p.text.view_of()
     let from: u64 = 0
     let line: f32 = 0.0
@@ -317,18 +339,32 @@ priv fn Type.measure(mut t: Type, mut p: Para) {
             let w = t.width(typo, b[start..end], mut guess)
             let gap = if i > end { t.width(typo, [' '], mut guess) * (i - end).to_f32() } else { 0.0 }
             let ends = i < to && b[i] == '\n'
+            // Two parts in one font are drawn as one: the first letter here may stand closer to the last one there.
+            if glued && w > 0.0 && p.words.len() > 0 {
+                let last = p.words.len() - 1
+                let was = p.words[last]
+                if was.to > was.from && p.spans[was.run.to_u64()].typo == typo {
+                    let kern = kern_of(typo, b, was.to.to_u64(), start) * typo.size
+                    p.words[last].w += kern
+                    line += kern
+                    stuck += kern
+                }
+            }
             p.words.push(Word { from: start.to_u32(), to: end.to_u32(), w, gap, gap_to: i.to_u32(), run: q.to_u32(), glued, ends })
             stuck = if glued { stuck + w } else { w }
             p.least = std.num.max<f32>(p.least, stuck)
             line += w
             p.wide = std.num.max<f32>(p.wide, line)
             line += gap
+            // Spaces at the end of a line take room in its box, unless they fold.
+            if !p.folds && gap > 0.0 && (ends || i == p.text.len()) { p.wide = std.num.max<f32>(p.wide, line) }
             if ends { i += 1; line = 0.0 }
             // The next part goes on where this word stops, unless something lets the line break here.
             glued = !ends && i == end && i == to
         }
         from = to
     }
+    p.wide = grid_up(p.wide)
     p.guess = guess
 }
 
@@ -354,7 +390,7 @@ pub fn Type.lay(mut t: Type, ix: u32, room: f32, most: u32) -> f32 {
 }
 
 /// A line that is being filled: its pieces are in `bits` from `first`.
-priv struct Filling { first: u64, x: f32 = 0.0, spaces: f32 = 0.0, count: u32 = 0, y: f32 = 0.0, over: bool = false }
+priv struct Filling { first: u64, x: f32 = 0.0, spaces: f32 = 0.0, spaced: u32 = 0, count: u32 = 0, y: f32 = 0.0, over: bool = false }
 
 priv fn Type.break_up(mut t: Type, mut p: Para, room: f32, most: u32, mut guess: bool) {
     let f = Filling { first: 0 }
@@ -382,6 +418,9 @@ priv fn Type.break_up(mut t: Type, mut p: Para, room: f32, most: u32, mut guess:
         begun = true
         let last = p.words[to - 1]
         f.spaces = last.gap
+        f.spaced = last.run
+        // They hang over the end of the line when it ends here.
+        if last.gap > 0.0 && p.bits.len() > f.first && p.bits[p.bits.len() - 1].run == last.run { p.bits[p.bits.len() - 1].gap = last.gap }
         if last.ends {
             p.end_line(mut f)
             begun = false
@@ -396,7 +435,8 @@ priv fn Type.break_up(mut t: Type, mut p: Para, room: f32, most: u32, mut guess:
     if f.over || (one && wide > room + 0.02) { t.shorten(mut p, room, mut guess) }
     let b: [u8] = p.text.view_of()
     for q in 0..p.bits.len() { if p.bits[q].said == NONE { p.bits[q].said = t.say(b[p.bits[q].from.to_u64()..p.bits[q].to.to_u64()]) } }
-    p.high = f.y
+    // Nothing at all takes no room.
+    p.high = if p.text.len() == 0 { 0.0 } else { f.y }
 }
 
 /// Adds a piece to the line, or lengthens the one before it.
@@ -405,8 +445,9 @@ priv fn Para.put(mut p: Para, mut f: Filling, word: Word, from: u32, to: u32, w:
     let last = p.bits.len()
     if last > f.first && p.bits[last - 1].run == word.run && (p.bits[last - 1].to <= from) && p.bits[last - 1].said == NONE {
         p.bits[last - 1].to = to
+        p.bits[last - 1].gap = 0.0
         p.bits[last - 1].w = x + w - p.bits[last - 1].x
-    } else if to > from || last == f.first { p.bits.push(Bit { run: word.run, x, w, said: NONE, from, to }) }
+    } else if to > from || last == f.first { p.bits.push(Bit { run: word.run, x, w, said: NONE, from, to, lead: if f.spaced == word.run && !(last > f.first && p.bits[last - 1].run == word.run) { f.spaces } else { 0.0 } }) }
     f.x = x + w
     f.spaces = 0.0
 }
@@ -418,7 +459,8 @@ priv fn Para.end_line(mut p: Para, mut f: Filling) {
     let first = if p.spans.len() > 0 { p.spans[0] } else { Span { to: 0, typo: Typo {}, up: 13.0, down: 3.0, high: 20.0, above: 15.0 } }
     let seen = false
     for q in f.first..p.bits.len() { let s = p.spans[p.bits[q].run.to_u64()]; above = std.num.max<f32>(above, s.above); below = std.num.max<f32>(below, s.high - s.above); seen = true }
-    if !seen { above = first.above; below = first.high - first.above }
+    if p.own is .Some(o) { above = std.num.max<f32>(above, o.above); below = std.num.max<f32>(below, o.high - o.above) }
+    else if !seen { above = first.above; below = first.high - first.above }
     p.lines.push(Line { from: f.first.to_u32(), to: p.bits.len().to_u32(), w: f.x, y: f.y, h: above + below, base: f.y + above })
     f.y += above + below
     f.first = p.bits.len()
@@ -436,15 +478,16 @@ priv fn Type.squeeze(mut t: Type, mut p: Para, mut f: Filling, k: u64, room: f32
     let w: f32 = 0.0
     while i < word.to.to_u64() {
         let j = next_char(p.text.view_of(), i, word.to.to_u64())
-        let step = t.width(typo, p.text.view_of()[i..j], mut guess)
-        if f.x + f.spaces + w + step > room + 0.02 && (i > from || f.x > 0.0) {
+        // From where the line began, because letters that stand together may stand closer.
+        let wide = t.width(typo, p.text.view_of()[from..j], mut guess)
+        if f.x + f.spaces + wide > room + 0.02 && (i > from || f.x > 0.0) {
             if i > from { p.put(mut f, word, from.to_u32(), i.to_u32(), w) }
             p.end_line(mut f)
             if most > 0 && f.count >= most { f.over = true; return }
             from = i
-            w = 0.0
+            wide = t.width(typo, p.text.view_of()[i..j], mut guess)
         }
-        w += step
+        w = wide
         i = j
     }
     p.put(mut f, word, from.to_u32(), i.to_u32(), w)
@@ -493,7 +536,7 @@ priv fn Type.shorten(mut t: Type, mut p: Para, room: f32, mut guess: bool) {
         let s: Vec<u8> = p.text.view_of()[bit.from.to_u64()..end].to_vec()
         s.push_bytes(std.bytes.of_str("…").view_of())
         let said = t.say(s.view_of())
-        p.bits[q] = Bit { said, w: w + dots, to: end.to_u32(), ..bit }
+        p.bits[q] = Bit { said, w: w + dots, to: end.to_u32(), gap: 0.0, ..bit }
         p.lines[at].w = bit.x + w + dots
         p.lines[at].to = p.bits.len().to_u32()
         return

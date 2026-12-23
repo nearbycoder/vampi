@@ -1,0 +1,662 @@
+/// The [[Picture]] for shells that draw with the toolkit. [[Sheet.paint]] makes [[Marks]] of it, and
+/// [[Sheet.put]] puts them in a view; the first does all the work, and the second only copies.
+///
+/// The toolkit draws a node as its boxes, then its words, then the nodes in it. So neighbours that do
+/// not touch are gathered in one node, whatever their order was, and a page takes far fewer nodes than
+/// it has boxes. Colours need care: a browser mixes them as they are written and the toolkit as light.
+/// Whatever lets something through is given the colour that ends up the same on what is behind it.
+namespace vampi_client.sheet
+
+@derive(Copy)
+priv struct Quad { mark: ui.PaintRect, next: u32 = NONE }
+/// `to` is 0 for all of what is said, and `mid` the middle of its line.
+@derive(Copy)
+struct Script { said: u32, from: u32 = 0, to: u32 = 0, face: u8, size: f32, x: f32, mid: f32, ink: ui.Color, next: u32 = NONE }
+@derive(Copy, Eq)
+enum Sort { Boxed, Clip, Photo, Drawn }
+/// What takes a node of its own.
+@derive(Copy)
+struct Kid {
+    sort: Sort, at: Box, round: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    fill: ui.Color = ui.Color.clear(), line: ui.Color = ui.Color.clear(), edge: f32 = 0.0
+    blur: f32 = 0.0, drop: f32 = 0.0, dark: f32 = 0.0
+    /// The drawing, the picture, or the first [[Tile]] of what is clipped.
+    number: u32 = NONE, fit: u32 = 0
+    alpha: f32 = 1.0
+    next: u32 = NONE
+}
+/// One node: its boxes, its words and what is in it, each as a [[Chain]].
+@derive(Copy)
+priv struct Tile { quads: Chain = Chain {}, words: Chain = Chain {}, kids: Chain = Chain {}, next: u32 = NONE }
+@derive(Copy)
+priv struct Chain { first: u32 = NONE, last: u32 = NONE }
+/// What is on the screen there, to know what a colour is laid over.
+@derive(Copy)
+priv struct Ground { at: Box, paint: Paint, alpha: f32 = 1.0 }
+/// Something that was begun and not ended.
+@derive(Copy)
+priv struct Begun { what: u32, part: u32, placed: u32, x: f32, y: f32, tx: f32, ty: f32, by: f32 }
+
+/// A picture from a file that the shell has given to the toolkit.
+@derive(Copy)
+pub struct Photo { key: u64, id: ui.ImageId, w: f32, h: f32 }
+
+pub struct Marks {
+    /// Icons of this tree, by how they look.
+    icons: Map<u64, u32> = Map.new<u64, u32>()
+    priv quads: Vec<Quad> = [], priv words: Vec<Script> = [], priv kids: Vec<Kid> = [], priv parts: Vec<Tile> = []
+    priv grounds: Vec<Ground> = []
+    /// Where groups begin in `grounds`, and how much of them shows.
+    priv groups: Vec<(u32, f32)> = []
+    /// What the open part has that is over its boxes: 2 words, 3 nodes.
+    priv placed: Vec<(Box, u8)> = []
+    priv open: Vec<Begun> = []
+    /// The drawings among `kids`, and whether [[Sheet.load]] has some to make pictures of.
+    priv shown: Vec<u32> = []
+    bakes: bool = false
+    /// Pictures the shell has, and the addresses of those it should fetch.
+    photos: Vec<Photo> = []
+    wants: Vec<str> = []
+    /// Faces of [[font_file]] that words are in and the shell has not loaded yet.
+    faces: Vec<u8> = []
+    /// Faces whose files it needs for [[Sheet.font_came]], because words in them are very large.
+    fonts: Vec<u8> = []
+    priv known_faces: [u64; 4] = [0, 0, 0, 0]
+}
+
+/// The shell fetched the picture at `src`.
+pub fn Sheet.photo_came(mut s: Sheet, src: str, id: ui.ImageId, w: f32, h: f32) { s.native.photos.push(Photo { key: key_of(std.bytes.of_str(src).view_of()), id, w, h }) }
+
+// Colours. All of them are as they are written, 0 to 1, times how much of them there is.
+
+@derive(Copy)
+priv struct Tone { r: f32 = 0.0, g: f32 = 0.0, b: f32 = 0.0, a: f32 = 0.0 }
+priv fn Tone.of(c: u32, by: f32) -> Tone {
+    let a = (c & 255).to_f32() / 255.0 * by
+    let k = a / 255.0
+    Tone { r: (c >> 24).to_f32() * k, g: ((c >> 16) & 255).to_f32() * k, b: ((c >> 8) & 255).to_f32() * k, a }
+}
+/// Lays it over `b`.
+priv fn Tone.on(mut t: Tone, b: Tone) { let k = 1.0 - t.a; t.r += b.r * k; t.g += b.g * k; t.b += b.b * k; t.a += b.a * k }
+priv fn Tone.times(mut t: Tone, by: f32) { t.r *= by; t.g *= by; t.b *= by; t.a *= by }
+priv fn byte_of(v: f32) -> u32 { (std.num.clamp<f32>(v, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+priv fn light(v: f32) -> f32 { ui.srgb_u8_to_linear((std.num.clamp<f32>(v, 0.0, 1.0) * 255.0 + 0.5).to_u8()) }
+
+/// The colour of a paint at a point of the box it is over.
+fn Paint.at(p: Paint, b: Box, x: f32, y: f32) -> u32 {
+    if p.stops < 2 { return p.from }
+    let turn = p.angle * 0.017453292
+    let (sx, sy) = (std.f32.sin(turn), -std.f32.cos(turn))
+    let long = std.num.max<f32>((b.w * sx).abs() + (b.h * sy).abs(), 0.001)
+    let t = std.num.clamp<f32>(((x - b.x - b.w / 2.0) * sx + (y - b.y - b.h / 2.0) * sy) / long + 0.5, 0.0, 1.0)
+    if p.stops == 2 { mixed(p.from, p.to, t) } else if t < 0.5 { mixed(p.from, p.via, t * 2.0) } else { mixed(p.via, p.to, t * 2.0 - 1.0) }
+}
+
+/// What is seen at a point with `t` over all that is there, in the innermost group.
+priv fn Marks.seen(m: Marks, t: Tone, x: f32, y: f32) -> Tone {
+    let t = t
+    let g = m.groups.len()
+    let i = m.grounds.len()
+    loop {
+        while g > 0 && i <= m.groups[g - 1].0.to_u64() { g -= 1; t.times(m.groups[g].1) }
+        if t.a > 0.996 {
+            if g == 0 { break }
+            i = m.groups[g - 1].0.to_u64()
+            continue
+        }
+        if i == 0 { break }
+        i -= 1
+        if m.grounds[i].at.has(x, y) { let o = m.grounds[i]; t.on(Tone.of(o.paint.at(o.at, x, y), o.alpha)) }
+    }
+    t
+}
+/// What a drawing at `b` is on: the gradient it lies in, with its box as seen from there, or one colour.
+fn Marks.under(m: Marks, b: Box) -> (vampi_client.shapes.Ink, ui.Rect) {
+    let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
+    let i = m.grounds.len()
+    while i > 0 {
+        i -= 1
+        let o = m.grounds[i]
+        if !o.at.has(x, y) { continue }
+        let p = o.paint
+        if p.stops > 1 && o.alpha >= 1.0 && (p.from & p.to & (if p.stops > 2 { p.via } else { 255 }) & 255) == 255 && o.at.w >= b.w - 1.0 && o.at.h >= b.h - 1.0 {
+            return (clear_ink(p), ui.Rect { x: o.at.x - b.x, y: o.at.y - b.y, w: o.at.w, h: o.at.h })
+        }
+        break
+    }
+    (vampi_client.shapes.Ink.of(m.flat(0x00000001, x, y) | 255), ui.Rect { x: 0.0, y: 0.0, w: b.w, h: b.h })
+}
+fn Marks.share(m: Marks) -> f32 { let a: f32 = 1.0; for (_, by) in m.groups { a *= by }; a }
+
+/// The light to add so that `is` becomes `want`, letting through as much as `a` says or less.
+priv fn between_tones(is: Tone, want: Tone, a: f32) -> ui.Color {
+    let from = [light(is.r), light(is.g), light(is.b)]
+    let to = [light(want.r), light(want.g), light(want.b)]
+    let a = a
+    for q in 0..3 { if from[q] > 0.0001 { a = std.num.max<f32>(a, 1.0 - to[q] / from[q]) } }
+    a = std.num.clamp<f32>(a, 0.0, 1.0)
+    if a < 0.002 { return ui.Color.clear() }
+    let left = 1.0 - a
+    ui.Color { r: std.num.max<f32>(to[0] - from[0] * left, 0.0) / a, g: std.num.max<f32>(to[1] - from[1] * left, 0.0) / a, b: std.num.max<f32>(to[2] - from[2] * left, 0.0) / a, a }
+}
+/// A colour of the page as the toolkit has to lay it down at a point.
+priv fn Marks.ink(m: Marks, c: u32, x: f32, y: f32) -> ui.Color {
+    if (c & 255) == 0 { return ui.Color.clear() }
+    if (c & 255) == 255 && m.groups.len() == 0 { return ui.Color.from_rgb(c >> 8, 1.0) }
+    between_tones(m.seen(Tone {}, x, y), m.seen(Tone.of(c, 1.0), x, y), (c & 255).to_f32() / 255.0 * m.share())
+}
+/// The colour that is seen where words are, so that nothing shows through them.
+priv fn Marks.flat(m: Marks, c: u32, x: f32, y: f32) -> u32 {
+    if (c & 255) == 255 && m.groups.len() == 0 { return c }
+    let t = m.seen(Tone.of(c, 1.0), x, y)
+    (byte_of(t.r) << 24) | (byte_of(t.g) << 16) | (byte_of(t.b) << 8) | 255
+}
+/// `c` so that it looks on `ground` as it would in a browser, for shapes, which the toolkit mixes as light too.
+fn lit(c: u32, ground: u32) -> u32 {
+    if (c & 255) == 255 || (c & 255) == 0 { return c }
+    let is = Tone.of(ground | 255, 1.0)
+    let want = Tone.of(c, 1.0)
+    want.on(is)
+    word_of(between_tones(is, want, (c & 255).to_f32() / 255.0))
+}
+priv fn word_of(k: ui.Color) -> u32 {
+    (ui.linear_to_srgb_u8(k.r).to_u32() << 24) | (ui.linear_to_srgb_u8(k.g).to_u32() << 16) | (ui.linear_to_srgb_u8(k.b).to_u32() << 8) | (k.a * 255.0 + 0.5).to_u32()
+}
+
+// Where things go
+
+priv fn Marks.here(m: Marks) -> Begun { m.open[m.open.len() - 1] }
+/// A new node beside the last one of this level.
+priv fn Marks.next_tile(mut m: Marks) {
+    let o = m.here()
+    let new = m.parts.len().to_u32()
+    m.parts.push(Tile {})
+    m.parts[o.part.to_u64()].next = new
+    let at = m.open.len() - 1
+    m.open[at].part = new
+    m.placed.truncate(o.placed.to_u64())
+}
+/// Makes sure that what comes at `b` lands over all it touches, when it is `rank`.
+priv fn Marks.make_room(mut m: Marks, b: Box, rank: u8) {
+    let from = m.here().placed.to_u64()
+    if m.placed.len() - from > 200 { m.next_tile(); return }
+    let i = m.placed.len()
+    while i > from { i -= 1; if m.placed[i].1 > rank && m.placed[i].0.meets(b) { m.next_tile(); return } }
+}
+priv fn Chain.with(c: Chain, new: u32) -> Chain { Chain { first: if c.first == NONE { new } else { c.first }, last: new } }
+
+priv fn Marks.quad(mut m: Marks, b: Box, round: f32, fill: ui.Color, line: ui.Color, edge: f32) {
+    if !(b.w > 0.0 && b.h > 0.0) { return }
+    m.make_room(b, 1)
+    let o = m.here()
+    let new = m.quads.len().to_u32()
+    m.quads.push(Quad { mark: ui.PaintRect { at: ui.Rect { x: b.x - o.x, y: b.y - o.y, w: b.w, h: b.h }, fill, radius: std.num.min<f32>(round, std.num.min<f32>(b.w, b.h) / 2.0), border_w: edge, border_color: line } })
+    let p = o.part.to_u64()
+    if m.parts[p].quads.last != NONE { let last = m.parts[p].quads.last.to_u64(); m.quads[last].next = new }
+    m.parts[p].quads = m.parts[p].quads.with(new)
+}
+priv fn Marks.word(mut m: Marks, w: Script, b: Box) {
+    m.make_room(b, 2)
+    let o = m.here()
+    let new = m.words.len().to_u32()
+    m.words.push(Script { x: w.x - o.x, mid: w.mid - o.y, ..w })
+    let p = o.part.to_u64()
+    if m.parts[p].words.last != NONE { let last = m.parts[p].words.last.to_u64(); m.words[last].next = new }
+    m.parts[p].words = m.parts[p].words.with(new)
+    m.placed.push((b, 2))
+}
+fn Marks.kid(mut m: Marks, k: Kid, covers: Box) {
+    let o = m.here()
+    let new = m.kids.len().to_u32()
+    m.kids.push(Kid { at: Box { x: k.at.x - o.x, y: k.at.y - o.y, ..k.at }, ..k })
+    let p = o.part.to_u64()
+    if m.parts[p].kids.last != NONE { let last = m.parts[p].kids.last.to_u64(); m.kids[last].next = new }
+    m.parts[p].kids = m.parts[p].kids.with(new)
+    m.placed.push((covers, 3))
+}
+priv fn Marks.begin_clip(mut m: Marks, b: Box, r: [f32; 4]) {
+    let t = m.here()
+    let first = m.parts.len().to_u32()
+    m.parts.push(Tile {})
+    m.kid(Kid { sort: .Clip, at: b, round: r, number: first }, b)
+    m.open.push(Begun { what: OP_CLIP, part: first, placed: m.placed.len().to_u32(), x: b.x, y: b.y, ..t })
+}
+priv fn Marks.start(mut m: Marks, what: u32, tx: f32, ty: f32, by: f32) { let o = m.here(); m.open.push(Begun { what, tx, ty, by, ..o }) }
+priv fn Marks.stop(mut m: Marks) {
+    if m.open.len() < 2 { return }
+    let was = m.open[m.open.len() - 1]
+    m.open.truncate(m.open.len() - 1)
+    if was.what == OP_CLIP { m.placed.truncate(was.placed.to_u64()); return }
+    // What came last in it is what is open now.
+    let at = m.open.len() - 1
+    m.open[at].part = was.part
+    m.open[at].placed = was.placed
+    if was.what == OP_GROUP && m.groups.len() > 0 {
+        let (from, by) = m.groups[m.groups.len() - 1]
+        m.groups.truncate(m.groups.len() - 1)
+        for i in from.to_u64()..m.grounds.len() { m.grounds[i].alpha *= by }
+    }
+}
+
+// From the picture
+
+priv struct Ops { ops: [u32], at: u64 = 0 }
+priv fn Ops.u(mut o: Ops) -> u32 { o.at += 1; o.ops[o.at - 1] }
+priv fn Ops.f(mut o: Ops) -> f32 { std.f32.from_bits(o.u()) }
+priv fn Ops.box(mut o: Ops) -> Box { let x = o.f(); let y = o.f(); let w = o.f(); Box { x, y, w, h: o.f() } }
+priv fn Ops.four(mut o: Ops) -> [f32; 4] { let a = o.f(); let b = o.f(); let c = o.f(); [a, b, c, o.f()] }
+priv fn Ops.paint(mut o: Ops) -> Paint { let stops = o.u().to_u8(); let from = o.u(); let via = o.u(); let to = o.u(); Paint { stops, from, via, to, angle: o.f() } }
+
+priv fn Begun.place(o: Begun, b: Box) -> Box { if o.by == 1.0 && o.tx == 0.0 && o.ty == 0.0 { b } else { Box { x: b.x * o.by + o.tx, y: b.y * o.by + o.ty, w: b.w * o.by, h: b.h * o.by } } }
+priv fn Begun.round(o: Begun, r: [f32; 4]) -> [f32; 4] { [r[0] * o.by, r[1] * o.by, r[2] * o.by, r[3] * o.by] }
+priv fn alike(r: [f32; 4]) -> bool { r[0] == r[1] && r[1] == r[2] && r[2] == r[3] }
+
+fn Sheet.make_marks(mut s: Sheet) {
+    let m = std.mem.replace(mut s.native, Marks {})
+    m.quads.clear(); m.words.clear(); m.kids.clear(); m.parts.clear(); m.grounds.clear(); m.groups.clear(); m.placed.clear(); m.open.clear()
+    m.parts.push(Tile {})
+    m.open.push(Begun { what: 0, part: 0, placed: 0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, by: 1.0 })
+    let pic = std.mem.replace(mut s.pic, Picture {})
+    let o = Ops { ops: pic.ops.view_of() }
+    // The box that was frosted last: what is laid on it lets less through.
+    let frosted = Box {}
+    while o.at < o.ops.len() {
+        let op = o.u()
+        let t = m.here()
+        if op == OP_BOX {
+            let b = t.place(o.box())
+            let r = t.round(o.four())
+            let fill = o.paint()
+            let line = o.paint()
+            let edge = o.four()
+            let shade = Shade { x: o.f() * t.by, y: o.f() * t.by, blur: o.f() * t.by, spread: o.f() * t.by, ink: o.u() }
+            if fill.stops == 1 && (fill.from & 255) < 255 && b == frosted && b.w > 0.0 { fill.from = (fill.from & 0xFFFFFF00) | (255 - (255 - (fill.from & 255)) * 2 / 5) }
+            s.mark_box(mut m, b, r, fill, line, edge, shade)
+        } else if op == OP_TEXT {
+            let w = Script { said: o.u(), face: o.u().to_u8(), size: o.f() * t.by, x: 0.0, mid: 0.0, ink: ui.Color.clear() }
+            let track = o.f() * t.by
+            let x = o.f() * t.by + t.tx
+            let base = o.f() * t.by + t.ty
+            let ink = o.paint()
+            let over = t.place(o.box())
+            let wide = o.f() * t.by
+            s.mark_text(mut m, w, x, base, track, ink, over, wide, o.u())
+        } else if op == OP_CLIP {
+            let b = t.place(o.box())
+            let r = t.round(o.four())
+            m.begin_clip(b, r)
+        } else if op == OP_END { m.stop() }
+        else if op == OP_GROUP {
+            let alpha = o.f()
+            let _ = o.box()
+            m.start(OP_GROUP, t.tx, t.ty, t.by)
+            m.groups.push((m.grounds.len().to_u32(), alpha))
+        } else if op == OP_MOVE {
+            let dx = o.f(); let dy = o.f(); let by = o.f(); let cx = o.f(); let cy = o.f()
+            m.start(OP_MOVE, (dx + cx - cx * by) * t.by + t.tx, (dy + cy - cy * by) * t.by + t.ty, t.by * by)
+        } else if op == OP_IMAGE {
+            let said = o.u()
+            let b = t.place(o.box())
+            let r = t.round(o.four())
+            let fit = o.u()
+            let key = key_of(std.bytes.of_str(s.type.said[said.to_u64()]).view_of())
+            let found = NONE
+            for q in 0..m.photos.len() { if m.photos[q].key == key { found = q.to_u32() } }
+            if found == NONE { let asked = false; for w in m.wants { if w == s.type.said[said.to_u64()] { asked = true } }; if !asked { m.wants.push(s.type.said[said.to_u64()].clone()) } }
+            else { m.kid(Kid { sort: .Photo, at: b, round: r, number: found, fit, alpha: m.share() }, b); m.grounds.push(Ground { at: b, paint: Paint.solid(0x808080FF) }) }
+        } else if op == OP_ICON {
+            let said = o.u()
+            let x = o.f() * t.by + t.tx
+            let y = o.f() * t.by + t.ty
+            let size = o.f() * t.by
+            let stroke = o.f()
+            let ink = o.paint()
+            let turn = o.f()
+            let b = Box { x, y, w: size, h: size }
+            let c = m.flat(ink.at(b, x + size / 2.0, y + size / 2.0), x + size / 2.0, y + size / 2.0)
+            if ink.seen() {
+                let key = std.hash.mix64(std.hash.mix64((said.to_u64() << 32) | c.to_u64()) ^ (size.to_bits().to_u64() << 32) ^ (stroke.to_bits().to_u64() << 1) ^ (if turn < 0.0 { 1 } else { 0 }))
+                let number: u32 = 0
+                if m.icons.lookup(key) is .Some(had) { number = had } else {
+                    number = s.shapes.icon(s.type.said[said.to_u64()], vampi_client.IconLook { size, stroke, colour: c, spin: turn < 0.0 })
+                    m.icons.insert(key, number)
+                }
+                m.kid(Kid { sort: .Drawn, at: b, number }, b.wider(1.0))
+            }
+        } else if op == OP_DRAWN {
+            let number = o.u()
+            let b = t.place(o.box())
+            let (ink, at) = m.under(b)
+            s.shapes.stand_on(number, ink, at, m.share())
+            s.shapes.faces_in(number, |f, size| {
+                m.need(f)
+                if size * s.scale >= LARGE && !s.has_outlines(f) { m.ask_font(f) }
+            })
+            m.kid(Kid { sort: .Drawn, at: b, number }, b)
+        } else if op == OP_FROST {
+            frosted = t.place(o.box())
+            o.at += 6
+        } else if op == OP_FIELD { o.at += 10 }
+        else { break }
+    }
+    s.pic = move pic
+    m.shown.clear()
+    for k in m.kids { if k.sort is .Drawn { m.shown.push(k.number) } }
+    m.bakes = (std.os.target() is .Linux | .Windows) && s.shapes.fit(m.shown, m.quads.len())
+    s.native = move m
+}
+
+priv fn Sheet.mark_box(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4], shade: Shade) {
+    if !(b.w > 0.0 && b.h > 0.0) { return }
+    let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
+    let round = std.num.max<f32>(std.num.max<f32>(r[0], r[1]), std.num.max<f32>(r[2], r[3]))
+    let is = m.seen(Tone {}, x, y)
+    // The toolkit's own shadow is black, straight down, and as large as the box.
+    let soft = shade.blur > 0.0 && (shade.ink >> 8) == 0 && shade.x == 0.0 && shade.spread == 0.0
+    let dark: f32 = 0.0
+    // It is only around its box, which shows where that lets something through.
+    let hollow = (shade.ink & 255) != 0 && !(fill.stops > 0 && (fill.from & 255) == 255 && (fill.stops < 2 || (fill.to & 255) == 255 && (fill.stops < 3 || (fill.via & 255) == 255)))
+    if hollow { s.mark_hollow(mut m, b, r, shade, is) }
+    else if (shade.ink & 255) != 0 {
+        let under = m.seen(Tone.of(shade.ink, 1.0), x, y)
+        if soft { dark = between_tones(is, under, 0.0).a; is = under }
+        else if shade.blur <= 0.0 {
+            let at = Box { x: b.x + shade.x, y: b.y + shade.y, ..b }.wider(shade.spread)
+            let r = if round > 0.0 { std.num.max<f32>(round + shade.spread, 0.0) } else { 0.0 }
+            m.quad(at, r, m.ink(shade.ink, at.x + at.w / 2.0, at.y + at.h / 2.0), ui.Color.clear(), 0.0)
+            if at.has(x, y) { is = under }
+        } else { m.glow(b, round, shade, is); is = under }
+    }
+    let plain = fill.stops <= 1
+    let even = alike(edge) || !line.seen()
+    let sharp = round == 0.0
+    let odd = !plain && fill.seen() || line.seen() && (line.stops > 1 || !even && !sharp)
+    let share = m.share()
+    let c = if fill.stops == 1 && (fill.from & 255) == 255 && m.groups.len() == 0 { ui.Color.from_rgb(fill.from >> 8, 1.0) } else if plain && fill.seen() { between_tones(is, m.seen(Tone.of(fill.from, 1.0), x, y), (fill.from & 255).to_f32() / 255.0 * share) } else { ui.Color.clear() }
+    if fill.seen() { m.grounds.push(Ground { at: b, paint: fill }) }
+    let ring = if line.seen() && !odd { m.ink(line.from, x, y) } else { ui.Color.clear() }
+    let width = if line.seen() && even && !odd { edge[0] } else { 0.0 }
+    if dark > 0.0 || (!alike(r) && !odd) {
+        m.make_room(b, 2)
+        m.kid(Kid { sort: .Boxed, at: b, round: r, fill: c, line: ring, edge: width, blur: shade.blur, drop: shade.y, dark }, b.wider(if dark > 0.0 { shade.blur * 1.2 + shade.y.abs() } else { 0.0 }))
+    } else if c.a > 0.0 || width > 0.0 { m.quad(b, round, c, ring, width) }
+    if odd { s.mark_odd(mut m, b, r, fill, line, edge) }
+    else if line.seen() && !even {
+        // Lines on some sides.
+        let (t, q, u, l) = (edge[0], edge[1], edge[2], edge[3])
+        let none = ui.Color.clear()
+        if t > 0.0 { m.quad(Box { h: t, ..b }, 0.0, ring, none, 0.0) }
+        if u > 0.0 { m.quad(Box { y: b.y + b.h - u, h: u, ..b }, 0.0, ring, none, 0.0) }
+        if l > 0.0 { m.quad(Box { x: b.x, y: b.y + t, w: l, h: b.h - t - u }, 0.0, ring, none, 0.0) }
+        if q > 0.0 { m.quad(Box { x: b.x + b.w - q, y: b.y + t, w: q, h: b.h - t - u }, 0.0, ring, none, 0.0) }
+    }
+}
+
+/// How much of a shadow is left `d` standard deviations outside of its edge.
+priv fn left_of(d: f32) -> f32 {
+    let x = d.abs() / 1.4142136
+    let t = 1.0 / (1.0 + 0.3275911 * x)
+    let e = ((((1.0614054 * t - 1.4531521) * t + 1.4214138) * t - 0.28449672) * t + 0.2548296) * t * std.f32.exp(-x * x)
+    if d > 0.0 { e / 2.0 } else { 1.0 - e / 2.0 }
+}
+/// A soft shadow in a colour, or to a side: boxes in boxes, each a little more of it.
+priv fn Marks.glow(mut m: Marks, b: Box, round: f32, k: Shade, is: Tone) {
+    for i in 0i32..rings(k) {
+        let (by, c) = m.ring_of(k, is, i)
+        let at = Box { x: b.x + k.x, y: b.y + k.y, ..b }.wider(by)
+        if at.w > 0.0 && at.h > 0.0 { m.quad(at, swollen(round, by, k.blur / 2.0), c, ui.Color.clear(), 0.0) }
+    }
+}
+/// A colour lighter than what it is laid on takes as much as it needs of itself.
+priv fn with_light(is: Tone, want: Tone, k: Shade) -> ui.Color {
+    let c = ui.Color.from_rgb(k.ink >> 8, 1.0)
+    let from = [light(is.r), light(is.g), light(is.b)]
+    let to = [light(want.r), light(want.g), light(want.b)]
+    let all = [c.r, c.g, c.b]
+    let a: f32 = 0.0
+    for q in 0..3 { if (all[q] - from[q]).abs() > 0.01 { a = std.num.max<f32>(a, (to[q] - from[q]) / (all[q] - from[q])) } }
+    ui.Color { a: std.num.clamp<f32>(a, 0.0, 1.0), ..c }
+}
+
+/// The same around a box that lets something through: rings, which leave the box out.
+priv fn Sheet.mark_hollow(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], k: Shade, is: Tone) {
+    let wide = k.blur / 2.0
+    let far = k.blur * 1.1 + std.num.max<f32>(k.spread, 0.0) + std.num.max<f32>(k.x.abs(), k.y.abs()) + 1.0
+    let all = b.wider(far)
+    let behind = m.flat(0x00000001, b.x + b.w / 2.0, b.y + b.h / 2.0)
+    let key = std.hash.mix64(behind.to_u64() | 0x5000000000)
+    for v in [b.w, b.h, r[0], r[1], r[2], r[3], k.x, k.y, k.blur, k.spread, m.share()] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) }
+    key = std.hash.mix64(key ^ k.ink.to_u64())
+    let number = s.shapes.known_drawing(key) ?? NONE
+    if number == NONE {
+        let own = Box { x: far, y: far, ..b }
+        let hole = round_path(own, r, r, true)
+        s.shapes.begin(key, all.w, all.h, (0.0, 0.0), false)
+        s.shapes.as_light()
+        for i in 0i32..rings(k) {
+            let (by, c) = m.ring_of(k, is, i)
+            let at = Box { x: far + k.x, y: far + k.y, ..b }.wider(by)
+            if !at.around(own) { break }
+            let q = fair([swollen(r[0], by, wide), swollen(r[1], by, wide), swollen(r[2], by, wide), swollen(r[3], by, wide)], at.w, at.h)
+            let path = round_path(at, q, q, false)
+            path.push(hole)
+            s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: vampi_client.shapes.Ink.of(word_of(c)), closed: true }, std.bytes.of_str(path).view_of(), [])
+        }
+        number = s.shapes.end()
+    }
+    m.kid(Kid { sort: .Drawn, at: all, number }, all)
+    // Rings that do not go around the whole box show on some sides of it.
+    let sides = [Box { h: far, ..all }, Box { y: b.y + b.h, h: far, ..all }, Box { x: all.x, y: b.y, w: far, h: b.h }, Box { x: b.x + b.w, y: b.y, w: far, h: b.h }]
+    for side in sides {
+        let begun = false
+        for i in 0i32..rings(k) {
+            let (by, c) = m.ring_of(k, is, i)
+            let at = Box { x: b.x + k.x, y: b.y + k.y, ..b }.wider(by)
+            if at.around(b) || !at.meets(side) || at.w <= 1.0 || at.h <= 1.0 { continue }
+            if !begun { m.begin_clip(side, [0.0, 0.0, 0.0, 0.0]); begun = true }
+            m.quad(at, swollen(std.num.max<f32>(r[0], r[2]), by, wide), c, ui.Color.clear(), 0.0)
+        }
+        if begun { m.stop() }
+    }
+}
+priv fn Box.around(a: Box, b: Box) -> bool { a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h }
+priv fn rings(k: Shade) -> i32 { if k.blur > 0.0 { std.num.clamp<f32>(k.blur / 0.8, 6.0, 16.0).to_i32() } else { 1 } }
+/// How far ring `i` reaches beyond the box, and what it adds.
+priv fn Marks.ring_of(m: Marks, k: Shade, is: Tone, i: i32) -> (f32, ui.Color) {
+    let count = rings(k).to_f32()
+    let want = Tone.of(k.ink, m.share() * (if k.blur > 0.0 { left_of(2.2 - (i.to_f32() + 0.5) * 4.4 / count) } else { 1.0 }))
+    let was = Tone.of(k.ink, m.share() * (if i > 0 { left_of(2.2 - (i.to_f32() - 0.5) * 4.4 / count) } else { 0.0 }))
+    want.on(is)
+    was.on(is)
+    let c = between_tones(was, want, 0.0)
+    (k.spread + (if k.blur > 0.0 { (2.2 - (i.to_f32() + 0.5) * 4.4 / count) * k.blur / 2.0 } else { 0.0 }), if c.a > 0.0 { c } else { with_light(was, want, k) })
+}
+priv fn swollen(r: f32, by: f32, wide: f32) -> f32 { std.num.max<f32>(r + by + wide * 0.6, 0.0) }
+
+/// The path of a box with its own radius at each corner.
+priv fn round_path(b: Box, rx: [f32; 4], ry: [f32; 4], back: bool) -> str {
+    let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.w, b.y + b.h)
+    if back { return "M${x0} ${y0 + ry[0]}V${y1 - ry[3]}A${rx[3]} ${ry[3]} 0 0 0 ${x0 + rx[3]} ${y1}H${x1 - rx[2]}A${rx[2]} ${ry[2]} 0 0 0 ${x1} ${y1 - ry[2]}V${y0 + ry[1]}A${rx[1]} ${ry[1]} 0 0 0 ${x1 - rx[1]} ${y0}H${x0 + rx[0]}A${rx[0]} ${ry[0]} 0 0 0 ${x0} ${y0 + ry[0]}Z" }
+    "M${x0 + rx[0]} ${y0}H${x1 - rx[1]}A${rx[1]} ${ry[1]} 0 0 1 ${x1} ${y0 + ry[1]}V${y1 - ry[2]}A${rx[2]} ${ry[2]} 0 0 1 ${x1 - rx[2]} ${y1}H${x0 + rx[3]}A${rx[3]} ${ry[3]} 0 0 1 ${x0} ${y1 - ry[3]}V${y0 + ry[0]}A${rx[0]} ${ry[0]} 0 0 1 ${x0 + rx[0]} ${y0}Z"
+}
+/// A gradient, or a line that is not the same all around: these become shapes, made once for each look.
+priv fn less(v: f32, by: f32) -> f32 { std.num.max<f32>(v - by, 0.0) }
+priv fn Sheet.mark_odd(mut s: Sheet, mut m: Marks, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4]) {
+    let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
+    let behind = m.flat(0x00000001, x, y)
+    let share = m.share()
+    let key = std.hash.mix64(behind.to_u64() ^ (share.to_bits().to_u64() << 32))
+    for v in [b.w, b.h, r[0], r[1], r[2], r[3], edge[0], edge[1], edge[2], edge[3], fill.angle, line.angle] { key = std.hash.mix64(key ^ v.to_bits().to_u64()) }
+    for v in [fill.stops.to_u32(), fill.from, fill.via, fill.to, line.stops.to_u32(), line.from, line.via, line.to] { key = std.hash.mix64(key ^ v.to_u64()) }
+    let number = s.shapes.known_drawing(key) ?? NONE
+    if number == NONE {
+        s.shapes.on_ground(behind)
+        // With room around for its soft edge, so that it may be cut there and become a picture.
+        s.shapes.begin(key, b.w + 2.0, b.h + 2.0, (0.0, 0.0), true)
+        let own = Box { x: 1.0, y: 1.0, ..b }
+        if fill.seen() { s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(fill), closed: true }, std.bytes.of_str(round_path(own, r, r, false)).view_of(), []) }
+        if line.seen() {
+            let (t, q, u, l) = (edge[0], edge[1], edge[2], edge[3])
+            let hole = Box { x: 1.0 + l, y: 1.0 + t, w: b.w - l - q, h: b.h - t - u }
+            let d = round_path(own, r, r, false)
+            if hole.w > 0.0 && hole.h > 0.0 { d.push(round_path(hole, [less(r[0], l), less(r[1], q), less(r[2], q), less(r[3], l)], [less(r[0], t), less(r[1], t), less(r[2], u), less(r[3], u)], true)) }
+            s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(line), closed: true }, std.bytes.of_str(d).view_of(), [])
+        }
+        number = s.shapes.end()
+        s.shapes.stand_on(number, vampi_client.shapes.Ink.of(behind), ui.Rect { x: 1.0, y: 1.0, w: b.w, h: b.h }, share)
+    }
+    m.kid(Kid { sort: .Drawn, at: b.wider(1.0), number }, b)
+}
+/// For [[shapes]], which mix colours for the ground they are told.
+fn clear_ink(p: Paint) -> vampi_client.shapes.Ink {
+    // A colour that cannot be seen takes that of its neighbour.
+    let p = p
+    if p.stops > 1 {
+        if (p.from & 255) == 0 { p.from = (if p.stops > 2 { p.via } else { p.to }) & 0xFFFFFF00 }
+        if (p.to & 255) == 0 { p.to = (if p.stops > 2 { p.via } else { p.from }) & 0xFFFFFF00 }
+        if p.stops > 2 && (p.via & 255) == 0 { p.via = p.from & 0xFFFFFF00 }
+    }
+    vampi_client.shapes.Ink { stops: p.stops, from: p.from, via: p.via, to: p.to, angle: p.angle }
+}
+
+priv fn Sheet.mark_text(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, track: f32, ink: Paint, over: Box, wide: f32, marks: u32) {
+    m.need(w.face)
+    let f = vampi_client.font_ink(w.face)
+    // A word is centred in a box by how far its font reaches up and down.
+    let px = w.size * s.scale
+    let mid = base - (if s.whole_fonts { (std.f32.ceil(f.up * px - 0.01) - std.f32.ceil(f.down * px - 0.01)) / s.scale } else { (f.up - f.down) * w.size }) / 2.0
+    let at = Box { x, y: base - f.up * w.size, w: wide, h: (f.up + f.down) * w.size }
+    let c = m.flat(ink.at(over, x + wide / 2.0, base - w.size * 0.35), x + wide / 2.0, base - w.size * 0.35)
+    let tone = ui.Color.from_rgb(c >> 8, 1.0)
+    let thick = std.num.max<f32>(1.0, std.f32.floor(w.size / 10.0 * s.scale) / s.scale)
+    if (marks & 1) != 0 { m.quad(Box { x, y: s.even(base + std.num.max<f32>(1.0, std.f32.ceil(thick / 2.0))), w: wide, h: thick }, 0.0, tone, ui.Color.clear(), 0.0) }
+    let apart = track != 0.0 || ink.stops > 1
+    let large = s.mark_large(mut m, w, x, base, track, ink, over, wide)
+    let said = if apart && !large { std.bytes.of_str(s.type.said[w.said.to_u64()]) } else { [] }
+    let text = said.view_of()
+    if large {} else if apart && vampi_client.font_has(w.face, text) && vampi_client.FontRule.of(w.face) is .Some(rule) {
+        // Each letter has its own place, or its own colour.
+        let pen = x
+        let before: u32 = 0
+        let i: u64 = 0
+        while i < text.len() {
+            let from = i
+            let c = vampi_client.char_in(text, mut i)
+            let step = rule.step(before, c) * w.size
+            let own = rule.step(0, c) * w.size
+            if c > 32 {
+                let left = pen + step - own
+                let own_ink = if ink.stops > 1 { let mx = left + own / 2.0; let my = base - w.size * 0.35; let k = m.flat(ink.at(over, mx, my), mx, my); ui.Color.from_rgb(k >> 8, 1.0) } else { tone }
+                m.word(Script { from: from.to_u32(), to: i.to_u32(), x: left, mid, ink: own_ink, ..w }, Box { x: left, w: own, ..at })
+            }
+            pen += step + track
+            before = c
+        }
+    } else { m.word(Script { x, mid, ink: tone, ..w }, at) }
+    if (marks & 2) != 0 { m.quad(Box { x, y: s.even(base - f.up * w.size / 3.0 - thick / 2.0), w: wide, h: thick }, 0.0, tone, ui.Color.clear(), 0.0) }
+}
+/// Asks for the file of a face, once.
+fn Marks.ask_font(mut m: Marks, face: u8) { for f in m.fonts { if f == face { return } }; m.fonts.push(face) }
+/// Remembers that a face is used, once.
+priv fn Marks.need(mut m: Marks, face: u8) {
+    if face < vampi_client.FONT_FACES { return }
+    let bit: u64 = 1 << (face & 63).to_u64()
+    let at = (face >> 6).to_u64()
+    if (m.known_faces[at] & bit) != 0 { return }
+    m.known_faces[at] |= bit
+    m.faces.push(face)
+}
+
+// Into a view
+
+/// Puts the page where the view is now, as large as the screen it was laid out for.
+pub fn Sheet.put<M>(s: Sheet, mut v: ui.View<M>) {
+    if s.native.parts.len() == 0 { return }
+    let g = v.open_stack("sheet", ui.Box { style: v.style(ui.Style { clip_children: true }), ..exact(s.width, s.height) })
+    s.put_parts(0, Box { x: 0.0, y: 0.0, w: s.width, h: s.height }, 0, mut v)
+    v.end(move g)
+}
+/// A box for something `w` by `h` that stands at `x` and `y`.
+fn spot_at(x: f32, y: f32, w: f32, h: f32) -> ui.Box { ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true }, ..exact(x + w, y + h) } }
+fn exact(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+
+priv fn Sheet.put_parts<M>(s: Sheet, first: u32, room: Box, from: u64, mut v: ui.View<M>) {
+    let p = first
+    let n = from
+    while p != NONE {
+        let part = s.native.parts[p.to_u64()]
+        p = part.next
+        if part.quads.first == NONE && part.words.first == NONE && part.kids.first == NONE { continue }
+        let g = v.open_stack_ix(n, exact(room.w, room.h))
+        n += 1
+        s.put_part(part, mut v)
+        v.end(move g)
+    }
+}
+priv fn Sheet.put_part<M>(s: Sheet, part: Tile, mut v: ui.View<M>) {
+    let q = part.quads.first
+    while q != NONE { let k = s.native.quads[q.to_u64()]; let _ = v.paint_rect(k.mark); q = k.next }
+    q = part.words.first
+    while q != NONE {
+        let w = s.native.words[q.to_u64()]
+        q = w.next
+        // The box is on whole pixels, as shells round it.
+        let y = std.f32.floor((w.mid - w.size * 0.75) * s.scale) / s.scale
+        let mark = ui.PaintText { at: ui.Rect { x: w.x, y, w: 4096.0, h: (w.mid - y) * 2.0 }, color: w.ink, font: ui.Font.sized(w.size, w.face) }
+        let all = s.type.said[w.said.to_u64()]
+        let _ = if w.to == 0 { v.paint_text(all, mark) } else { v.paint_text(std.text.from_utf8_lossy(std.bytes.of_str(all).view_of()[w.from.to_u64()..w.to.to_u64()]), mark) }
+    }
+    q = part.kids.first
+    let n: u64 = 0
+    while q != NONE {
+        let k = s.native.kids[q.to_u64()]
+        q = k.next
+        s.put_kid(k, n, mut v)
+        n += 1
+    }
+}
+priv fn Sheet.put_kid<M>(s: Sheet, k: Kid, n: u64, mut v: ui.View<M>) {
+    let (x, y) = (k.at.x, k.at.y)
+    if x >= 0.0 && y >= 0.0 {
+        let g = v.open_stack_ix(n, spot_at(x, y, k.at.w, k.at.h))
+        s.put_there(k, mut v)
+        v.end(move g)
+        return
+    }
+    // A stack puts nothing left of itself or above. A row and a column do, for what stands at their end and is too large.
+    let row = v.open_row_ix(n, ui.Box { align: .End, ..exact(std.num.max<f32>(x + k.at.w, k.at.w), std.num.max<f32>(y + k.at.h, 0.0)) })
+    let col = v.open_col("x", ui.Box { align: .End, ..exact(std.num.max<f32>(x + k.at.w, 0.0), k.at.h) })
+    s.put_there(k, mut v)
+    v.end(move col)
+    v.end(move row)
+}
+priv fn Sheet.put_there<M>(s: Sheet, k: Kid, mut v: ui.View<M>) {
+    let radii: Option<ui.CornerRadii> = if k.round[0] + k.round[1] + k.round[2] + k.round[3] > 0.0 { .Some(ui.CornerRadii { tl: k.round[0], tr: k.round[1], br: k.round[2], bl: k.round[3] }) } else { .None }
+    match k.sort {
+        .Boxed => {
+            let style = v.style(ui.Style { bg: if k.fill.a > 0.0 { .Some(k.fill) } else { .None }, border_w: k.edge, border: .Some(k.line), radii, shadow_blur: k.blur, shadow_dy: k.drop, shadow_alpha: k.dark })
+            let g = v.open_stack("b", ui.Box { style, ..exact(k.at.w, k.at.h) })
+            v.end(move g)
+        }
+        .Clip => {
+            let g = v.open_stack("c", ui.Box { style: v.style(ui.Style { clip_children: true, radii }), ..exact(k.at.w, k.at.h) })
+            s.put_parts(k.number, k.at, 0, mut v)
+            v.end(move g)
+        }
+        .Photo => {
+            let o = s.native.photos[k.number.to_u64()]
+            let by = if k.fit == 1 { std.num.min<f32>(k.at.w / o.w, k.at.h / o.h) } else { std.num.max<f32>(k.at.w / o.w, k.at.h / o.h) }
+            let (w, h) = if k.fit == 2 { (k.at.w, k.at.h) } else { (o.w * by, o.h * by) }
+            let g = v.open_stack("p", ui.Box { style: v.style(ui.Style { clip_children: true, radii, opacity: k.alpha }), ..exact(k.at.w, k.at.h) })
+            let row = v.open_row("y", ui.Box { align: .End, ..exact(std.num.max<f32>(w, k.at.w), (k.at.h + h) / 2.0) })
+            let col = v.open_col("x", ui.Box { align: .End, ..exact((k.at.w + w) / 2.0, h) })
+            v.image("i", ui.Size { w, h }, o.id)
+            v.end(move col)
+            v.end(move row)
+            v.end(move g)
+        }
+        .Drawn => {
+            s.shapes.show(k.number, "s", mut v)
+        }
+    }
+}

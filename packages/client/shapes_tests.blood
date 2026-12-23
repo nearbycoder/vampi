@@ -138,12 +138,13 @@ test "round parts of an outline are known as such" {
 }
 
 test "translucent colours look as in a browser" {
-    assert even(0xffffffff, 1.0, 0x000000ff) == 1.0 && even(0xffffffff, 0.0, 0x000000ff) == 0.0
-    // Half of white over black is #808080, which is 0.214 of the light.
-    assert near(even(0xffffffff, 0.5, 0x000000ff), 0.214, 0.01)
-    assert near(even(0x000000ff, 0.5, 0xffffffff), 0.786, 0.01)
-    // Nothing to see.
-    assert even(0x336699ff, 0.3, 0x336699ff) == 0.3
+    assert tone_over(0xffffffff, 1.0, 0x000000ff).a == 1.0 && tone_over(0xffffffff, 0.0, 0x000000ff).a == 0.0
+    // Half of white over black is #808080, and so on for each of its colours.
+    for (c, by, g, want) in [(0xffffffffu32, 0.5f32, 0x000000ffu32, 0x808080ffu32), (0x000000ff, 0.5, 0xffffffff, 0x808080ff), (0x00aa55ff, 0.9, 0xf5c8baff, 0x19ad5fff), (0x336699ff, 0.3, 0x336699ff, 0x336699ff)] {
+        let k = tone_over(c, by, g)
+        let (was, to) = (tone(g, 1.0), tone(want, 1.0))
+        assert std.f32.abs(k.r * k.a + was.r * (1.0 - k.a) - to.r) < 0.004 && std.f32.abs(k.g * k.a + was.g * (1.0 - k.a) - to.g) < 0.004 && std.f32.abs(k.b * k.a + was.b * (1.0 - k.a) - to.b) < 0.004
+    }
 }
 
 test "a Draw of a page is a drawing" {
@@ -160,4 +161,28 @@ test "a Draw of a page is a drawing" {
     // Two points of the page to a unit.
     assert s.hit(d, 40.0, 50.0).shape == .Some(0) && s.hit(d, 40.0, 50.0).x == 20.0
     assert s.hit(d, 80.0, 50.0).shape is .None
+}
+
+test "areas that share an edge stay whole" {
+    let wrong: str = ""
+    check(area_of("M0 0h10v20h-10zM0 10h10v20h-10z", 2.0), 300.0, 0.004, "one over the other", mut wrong)
+    check(area_of("M0 10h10v20h-10zM0 0h10v20h-10z", 2.0), 300.0, 0.004, "one under the other", mut wrong)
+    check(area_of("M0 0h10l20 20h-10zM10 10h10l20 20h-10z", 2.0), 300.0, 0.004, "slanted", mut wrong)
+    check(area_of("M10 10h10l20 20h-10zM0 0h10l20 20h-10z", 2.0), 300.0, 0.004, "slanted, the other way around", mut wrong)
+    // Cells of a map, each a little too large so that no gap shows between them.
+    for px in [1.0f32, 2.0, 3.0] {
+        let all: str = ""
+        let ring: str = ""
+        for y in 0..7 {
+            for x in 0..7 {
+                let cell = "M${x.to_f32() * 28.4} ${y.to_f32() * 34.7}h28.7v35h-28.7Z"
+                all.push(cell)
+                if x == 0 || y == 0 || x == 6 || y == 6 { ring.push(cell) }
+            }
+        }
+        let whole = (6.0 * 28.4 + 28.7) * (6.0 * 34.7 + 35.0)
+        check(area_of(all, px), whole, 0.004, "all cells at $px", mut wrong)
+        check(area_of(ring, px), whole - (5.0 * 28.4 - 0.3) * (5.0 * 34.7 - 0.3), 0.004, "the outer cells at $px", mut wrong)
+    }
+    assert wrong == ""
 }
