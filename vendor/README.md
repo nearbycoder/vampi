@@ -47,7 +47,8 @@ Changes:
     takes a place and options, `localeCompare` and `normalize` do what they say. Upstream has UTC, American English, and texts as they are.
   - * `src/compiler/compiled.blood`: a module put into a running VM interns all of its constants. Others were lost at the next collection.
   - * `src/builtin/array.blood`: `sort` asks the comparator about the later item first, as V8 does, so that `(a, b) => a < b ? -1 : 1` keeps equal
-    items in their order. Fewer than 64 items are sorted the way V8 does it (`bi_arr_sort_short`), so a shuffle by `sort` is the same.
+    items in their order. Fewer than 64 items are sorted the way V8 does it (`bi_arr_sort_short`), so a shuffle by `sort` is the same. Without a comparator pages sort by
+    text, whatever is in the list; elsewhere numbers are still sorted by value and objects refused.
   - * `src/vm/value.blood`: `toString(2)` and the like write long numbers out, without a power, and end them in zeros as V8 does.
   - * `src/vm/gc.blood`: a cell that only `bound_this_cell` holds is reached.
   - * `src/builtin/core.blood`: `toFixed` goes by what a number is exactly, so `1.95.toFixed(1)` is `1.9`. `Math.round` does not
@@ -63,6 +64,8 @@ Changes:
   - * `src/strings.blood`: a text of more than 16 units is looked for in time that grows with both lengths, not their product (`str_find_long`).
   - * `src/strings.blood`: `str_concat_str_i64` remembers what it joined by ids, and an id may have been given to another text since; when that was a long
     text of digits, looking at it overflowed and ended the program.
+  - * `src/vm.blood`: a field after a spread or a computed name (`{ ...a, x }`, `{ [k]: 1, x }`) was added a second time when the object had as many
+    fields as the last time and `x` was one of them (`OP_DEFINE_FIELD`).
   - * `src/vm/iter.blood`, `src/vm/ops.blood`: `for in` and the keys of an object no longer look through all keys for each one.
   - Pages have only the names of `docs/PAGES.md`, and nothing the language brings can be changed (`page_close`, `page_shut` in `src/page/`).
     `read.blood` and `check.blood` find names that do not exist without running a page; `names.blood` is made by `packages/stage_lab/names.mjs`.
