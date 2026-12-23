@@ -115,6 +115,16 @@ public final class PhoneTest extends Instrumentation {
                 return all.length() + " letters";
             }
             case "types64": input(c -> c.commitText(new String(Base64.getDecoder().decode(rest), StandardCharsets.UTF_8), 1)); return null;
+            case "above": { // This is above the keyboard, all of it.
+                int[] at = new int[2];
+                check(rest + " above the keyboard", () -> {
+                    Rect r = seek(rest, true);
+                    runOnMainSync(() -> { View all = activity.getWindow().getDecorView(); at[1] = all.getHeight() - all.getRootWindowInsets().getInsets(WindowInsets.Type.ime()).bottom; });
+                    at[0] = r == null ? -1 : r.bottom;
+                    return r != null && keyboard() && r.bottom <= at[1];
+                });
+                return at[0] + " above " + at[1];
+            }
             case "keyboard": check("keyboard " + rest, () -> keyboard() == rest.equals("up")); return null;
             case "key": sendKeyDownUpSync(KeyEvent.keyCodeFromString("KEYCODE_" + rest.toUpperCase(Locale.ROOT))); return null;
             case "back": getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); SystemClock.sleep(400); return null;
