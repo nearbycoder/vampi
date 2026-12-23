@@ -5,7 +5,7 @@ export const page = { title: 'Equation scales', icon: 'flask', about: 'Balance r
 const TASKS = [
   ['Water from its elements', 'H2 + O2 > H2O'], ['Burning methane', 'CH4 + O2 > CO2 + H2O'], ['Making ammonia', 'N2 + H2 > NH3'], ['Iron rusts', 'Fe + O2 > Fe2O3'],
   ['Zinc in acid', 'Zn + HCl > ZnCl2 + H2'], ['Burning propane', 'C3H8 + O2 > CO2 + H2O'], ['Thermite', 'Al + Fe2O3 > Al2O3 + Fe'], ['Photosynthesis', 'CO2 + H2O > C6H12O6 + O2'],
-  ['Lime and acid rain', 'Ca(OH)2 + H3PO4 > Ca3(PO4)2 + H2O'], ['Burning octane', 'C8H18 + O2 > CO2 + H2O'],
+  ['Lime and phosphoric acid', 'Ca(OH)2 + H3PO4 > Ca3(PO4)2 + H2O'], ['Burning octane', 'C8H18 + O2 > CO2 + H2O'],
 ].map(([name, words]) => { const [left, right] = words.split(' > ').map(s => s.split(' + ')); return { name, words, left, right } })
 const INK = { H: '#ffffff', O: '#d9281e', C: '#2b2b2b', N: '#2f55c8', Fe: '#c4631c', Cl: '#2f9e44', Zn: '#7c86a5', Al: '#9aa0a6', Ca: '#6a9a3b', P: '#e07b00' }
 

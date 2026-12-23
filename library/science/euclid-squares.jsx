@@ -37,7 +37,7 @@ export default function EuclidSquares() {
       </>
     )
   }
-  const drag = e => { const u = Math.min(e.w, e.h - 40) / 12.6; setA(Math.max(2, Math.min(10, Math.round((e.x - (e.w - 12 * u) / 2) / u * 4) / 4))) }
+  const drag = e => { const u = Math.min(e.w, e.h - 40) / 12.6; setA(Math.max(2, Math.min(10, Math.round((e.x - (e.w - 12 * u) / 2) / u * 2) / 2))) }
   const [title, words] = STEPS[step]
   return (
     <Row w="fill" minH={screen.height} pad={n ? 18 : [60, 44]} gap={n ? 20 : 60} align={n ? 'start' : 'center'} wrap={n}>
@@ -48,7 +48,7 @@ export default function EuclidSquares() {
         <Row gap={10}><Button size="lg" kind="primary" onPress={() => setGoal(t > 0.5 ? 0 : 1)}>{t > 0.5 ? 'Slide them back' : 'Slide them'}</Button></Row>
         <Slider label="Slide" min={0} max={1} step={0.01} value={t} color="text" onChange={v => { setGoal(null); setT(v) }} />
         <Row w="fill" gap={0} border="text" borders="tb" borderW={2} pad={[0, 12]}>
-          {[['a × a', a * a], ['b × b', b * b], ['c × c', c * c]].map(([k, v], i) => <Col key={k} grow gap={0} pad={[i ? 14 : 0, 0]} border="line" borders={i ? 'l' : 'b'} borderW={i ? 1 : 0}><Text italic color="muted">{k}</Text><Text size="xl" font="didone" color={i === 2 ? 'accent' : 'text'}>{v.toFixed(1)}</Text></Col>)}
+          {[['a × a', a * a], ['b × b', b * b], ['c × c', c * c]].map(([k, v], i) => <Col key={k} grow gap={0} pad={[i ? 14 : 0, 0]} border="line" borders={i ? 'l' : 'b'} borderW={i ? 1 : 0}><Text italic color="muted">{k}</Text><Text size="xl" font="didone" color={i === 2 ? 'accent' : 'text'}>{+v.toFixed(2)}</Text></Col>)}
         </Row>
       </Col>
       <Col w={n ? '100%' : undefined} grow={!n} gap={6} align="center"><Draw w="fill" h={high} label="Drag the ring to change the triangle" cursor="ew-resize" onDrag={drag} clip={false}>{figure}</Draw><Text italic color="muted" size="sm">Drag the ring along the top to change the triangle</Text></Col>
