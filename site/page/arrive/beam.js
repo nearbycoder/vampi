@@ -1,9 +1,7 @@
-// The beam of a scope goes round once and draws the page behind it.
-import { add, play, smooth } from '../arrive.js'
-export default { ms: 800, step: 20, veil: true, go({ w, h, veil, ms }) {
-  const cx = w < 700 ? w / 2 : w * .8, cy = h * .36, r = Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy)) + 40, n = 28, o = [cx, cy], at = a => [cx + r * 1.03 * Math.sin(a), cy - r * 1.03 * Math.cos(a)]
-  const e = add(veil, `left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:50%;background:conic-gradient(transparent 0 72%,#4dff9708 72%,#4dff97aa 99.5%,#eafff2 99.7%)`)
-  play(e, Array.from({ length: 21 }, (_, k) => ({ transform: `rotate(${(smooth(k / 20) * 360).toFixed(2)}deg)` })), { duration: ms }); play(e, [{ opacity: 0 }, { opacity: 1, offset: .12 }, { opacity: 1, offset: .82 }, { opacity: 0 }], { duration: ms })
-  const when = q => q < .5 ? Math.sqrt(q / 2) : 1 - Math.sqrt((1 - q) / 2)
-  return { cells: Array.from({ length: n }, (_, i) => { const a = i / n * Math.PI * 2, b = (i + 1) / n * Math.PI * 2; return { from: [o, at(a), at(a)], to: [o, at(a - .012), at(b + .004)], a: when(i / n), b: when((i + 1) / n), by: t => t } }) }
+// The beam of a scope goes round once and lays the dark behind it; once more, and the new page is there.
+import { sweep } from './sweep.js'
+export default { in: 420, out: 420, go(c) {
+  const x = c.small ? c.w / 2 : c.w * .8, y = c.h * .36, r = 'color-mix(in srgb,#4dff97 26%,transparent)'
+  sweep(c, { x, y, fill: 'var(--ground)', wide: 180, hand: 'background:linear-gradient(90deg,transparent,#4dff9755 49%,#eafff2 49.4% 50.6%,transparent 50.6%);clip-path:polygon(0 0,51% 0,51% 100%,50% 100%)' })
+  for (const k of [.2, .42, .7]) { const s = Math.max(c.w, c.h) * k; c.piece({ at: [x - s, y - s, s * 2, s * 2], css: `border:.6px solid ${r};border-radius:50%`, soft: 2.5, from: [{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'none' }], to: [{ opacity: 1 }, { opacity: 0 }], a: k * .6, b: k * .6 + .5, c: 0, d: .6 }) }
 } }

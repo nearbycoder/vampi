@@ -51,8 +51,7 @@ function follow() {
   if (root.dataset.has === has.join(' ') && follow.once) return
   follow.once = true; root.dataset.has = has.join(' ')
   for (const r of $$('.depth input')) { r.value = has.length; r.setAttribute('aria-valuetext', has.length ? `${has.length} of ${PARTS.length}: ${has.map(p => SAYS[p]).join('; ')}` : 'The start') }
-  kept('has', has.join(' ') || null); address(); live?.fit()
-  for (const p of has) needs[p]?.()
+  kept('has', has.join(' ') || null); address()
 }
 const order = () => [...new Set([...touched, ...PARTS])]
 // What comes next is what somebody has just used, and otherwise the next in line, once in a while. One thing at a time.
@@ -68,16 +67,18 @@ const spoken = front && document.body.appendChild(Object.assign(document.createE
 export async function show(list) {
   has = list; const on = (root.dataset.has ?? '').split(' '), new_ = list.filter(p => !on.includes(p)); if (root.dataset.has === has.join(' ')) return
   if (new_.length && spoken) spoken.textContent = `New here: ${new_.map(p => SAYS[p]).join('; ')}.`
-  const m = !calm.matches && document.startViewTransition && !document.hidden && await import('./arrive.js')
-  moving?.skipTransition(); moving = null
-  if (!m) return follow()
-  const t = moving = m.shift(follow); t.finished.finally(() => { if (moving === t) moving = null })
+  const m = !calm.matches && !document.hidden && await import('./arrive.js')
+  moving?.skip(); moving = null
+  if (!m) { follow(); return settle() }
+  const t = moving = m.shift(follow, on.filter(p => p && !list.includes(p)).map(p => `.first [data-part=${p}]`).join()); t.finished.then(() => { if (moving === t) { moving = null; settle() } })
 }
+// What new parts need is fetched and started when nothing moves any more.
+const settle = () => { live?.fit(); for (const p of has) needs[p]?.() }
 const used = kind => { if (more(kind)) show(has) }
 export { used }
 if (front) {
   for (const r of $$('.depth')) r.hidden = false
-  follow()
+  follow(); settle()
   document.addEventListener('input', e => { if (e.target.closest('.depth')) { chose = +e.target.value < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, +e.target.value)) } })
   document.addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey || e.altKey || !['-', '+', '='].includes(e.key) || e.target.closest('input:not([type=range]), textarea, select, dialog')) return
@@ -88,11 +89,12 @@ if (front) {
 // ---- designs
 
 // The clothes of a design: its rules, and then its faces, so that nothing is ever half dressed.
-const clothes = new Map([[wants, Promise.resolve()]])
+const clothes = new Map([[wants, Promise.resolve()]]), letters = new Map()
 export function fetchDesign(id) {
   if (!clothes.has(id)) clothes.set(id, new Promise(done => {
-    const l = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(`d/${id}.css?${MARK}`, BASE) })
-    l.onload = () => { const t = tile(id)?.dataset.face.split(' '); done(t && Promise.race([document.fonts.load(`${t[1]} 20px f-${t[0]}`), new Promise(f => setTimeout(f, 120))])) }
+    const l = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(`d/${id}.css?${MARK}`, BASE) }), had = new Set(document.fonts)
+    // Its letters come right after it: words that are set in others first would be laid out twice.
+    l.onload = () => { letters.set(id, Promise.all([...document.fonts].filter(f => !had.has(f) && f.status === 'unloaded').map(f => f.load().catch(() => {})))); done() }
     l.onerror = done; document.head.append(l)
   }))
   return clothes.get(id)
@@ -102,51 +104,79 @@ function address() { if (!front) return; const at = new URL(location); if (wants
 
 export async function choose(id, from) {
   if (wants === id) return
-  const old = wants; wants = id
+  wants = id
   // What was pressed shows it at once, the page a moment later.
   for (const t of tiles) if (t.dataset.designIs === id) t.setAttribute('aria-current', 'true'); else t.removeAttribute('aria-current')
   await new Promise(f => requestAnimationFrame(() => setTimeout(f))); if (wants !== id) return
   // Choices that come quickly go straight over: a movement that is cut off again and again would only flicker.
   const quick = performance.now() - last < 420; last = performance.now()
-  more('style'); const dressed = live?.wear(dressOf(id), quick)
-  const [way] = await Promise.race([Promise.all([ways(tile(id)?.dataset.arrives), fetchDesign(id), Promise.race([Promise.all([drawn(id), dressed]), new Promise(f => setTimeout(f, live ? 380 : 160))])]), new Promise(f => setTimeout(() => f([]), 3000))])
+  more('style'); const come = Promise.all([drawn(id), live?.wear(dressOf(id), quick), fetchDesign(id).then(() => letters.get(id))]), place = from?.isConnected && from.getBoundingClientRect()
+  const [way] = await Promise.race([Promise.all([ways(tile(id)?.dataset.arrives), fetchDesign(id)]), sleep(3000).then(() => [])])
   if (wants !== id) return
-  moving?.skipTransition(); moving = null
-  const change = () => { put(id); if (front) follow(); live?.fit(); live?.bare() }
-  if (!way || calm.matches || quick || document.hidden) return change()
-  const free = tile(id)?.dataset.free || tile(old)?.dataset.free
-  const t = moving = way.arrive(change, way.default, from?.isConnected && from.getBoundingClientRect(), free)
-  t.finished.finally(() => { if (moving === t) moving = null })
+  moving?.skip(); moving = null
+  const change = () => { const rest = put(id); live?.bare(); return rest }
+  if (!way || calm.matches || quick || document.hidden) { await Promise.race([come, sleep(live ? 600 : 160)]); if (wants === id) { for (const f of change()) f(); settle() } return }
+  // The pieces close at once; what the page needs to be shown in the new design comes meanwhile.
+  const t = moving = way.arrive({ put: change, way: kept('weak') ? way.plain : way.default, id, name: tile(id)?.textContent.trim() ?? '', from: place, ready: Promise.race([come, sleep(live ? 900 : 300)]) })
+  t.finished.then(() => {
+    // A device that could not follow has a simpler way from then on.
+    if (t.slow) kept('weak', '1')
+    if (moving === t) { moving = null; settle() } unfoldRest(); live?.moves(false)
+  })
 }
+const sleep = ms => new Promise(f => setTimeout(f, ms))
 // How a design arrives is fetched with it.
 const came = new Map()
 function ways(name) {
-  if (!name || calm.matches || !document.startViewTransition) return
-  if (!came.has(name)) came.set(name, Promise.all([import('./arrive.js'), import(`./arrive/${name}.js`)]).then(([a, w]) => ({ arrive: a.arrive, default: w.default }), () => null))
+  if (!name || calm.matches) return
+  if (!came.has(name)) came.set(name, Promise.all([import('./arrive.js'), import(`./arrive/${name}.js`)]).then(([a, w]) => ({ ...a, default: w.default }), () => null))
   return came.get(name)
 }
 // Its pictures too, so that the frames change with the rest.
 const inSight = e => { const r = e.getBoundingClientRect(); return r.width && r.top < innerHeight && r.bottom > 0 }
 const drawn = id => Promise.all($$('.frames .glass:not(.on)').filter(inSight).map(g => { const i = new Image(); i.src = picture(id, g.classList.contains('tall')); return i.decode().catch(() => {}) }))
+// What is below the window is set aside while the design changes, and is dressed part by part when all has come to rest.
+let aside = []
+const back = e => { e.style.contentVisibility = e.style.containIntrinsicSize = '' }
+function setAside(also) {
+  const low = $$('main > section, .foot').filter(e => !aside.includes(e)).map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.top > innerHeight + 40)
+  for (const [e, r] of low) { e.style.contentVisibility = 'hidden'; e.style.containIntrinsicSize = `auto ${Math.round(r.height)}px`; aside.push(e) }
+  // What is in the window comes in three goes, so that none of them is long. All of it is covered.
+  return also ? ['.first :is(.choose, .asks, .make)', '.first .frames, .first .told'].map(q => { const l = $$(q); for (const e of l) e.style.contentVisibility = 'hidden'; return () => l.forEach(back) }) : []
+}
+function unfoldRest() {
+  // Whoever scrolls there sees them at once.
+  const all = () => { for (const e of aside.splice(0)) back(e) }, next = () => { if (moving) return; const e = aside.shift(); if (!e) return removeEventListener('scroll', all); back(e); requestAnimationFrame(() => setTimeout(next, 30)) }
+  addEventListener('scroll', all, { once: true, passive: true }); setTimeout(next, 80)
+}
 function put(id) {
   // What is at the top of the window stays there, however much taller or shorter the parts above it become.
   const y = scrollY, part = y > 80 && $$('main > section, main > section .head, main > section .cards').filter(e => e.getBoundingClientRect().top < 90).at(-1), was = part && part.getBoundingClientRect()
-  root.dataset.design = id; dressed()
+  const steps = moving ? setAside(!part) : []
+  root.dataset.design = id; if (front) follow(); dressed()
   if (part) { const now = part.getBoundingClientRect(), k = was.height ? Math.max(0, Math.min(1, (40 - was.top) / was.height)) : 0; scrollTo({ top: scrollY + (now.top + now.height * k) - (was.top + was.height * k), behavior: 'instant' }) }
   kept('design', id === FIRST ? null : id); address()
   dispatchEvent(new CustomEvent('design', { detail: id }))
+  return [...steps, () => { const t = tile(wants); if (t) reach(t) }]
 }
 const START = $('.told .what')?.textContent
+// As long as the row is short, only the first designs are in the page. One of the others stands before them while it is worn.
+const others = strip && $('.rest', strip); let guest, spot
+function seat(open) {
+  const t = tile(wants)
+  if (guest && (open || guest !== t)) { others.insertBefore(guest, spot); guest = null }
+  if (!open && t?.parentNode === others) { const on = document.activeElement === t; spot = t.nextSibling; guest = t; strip.prepend(t); if (on) t.focus({ preventScroll: true }) }
+}
 function dressed() {
   const t = tile(wants)
   if (t) {
+    seat(strip.parentElement.classList.contains('open'))
     for (const b of tiles) b.tabIndex = b === t ? 0 : -1
     if ($('.told .now b')) { $('.told .now b').textContent = t.textContent; $('.told .what').textContent = wants === FIRST ? START : `${t.dataset.about}.` }
     for (const b of $$('.does [data-do=copy-style], .seek [data-do=copy-style]')) b.hidden = wants === FIRST
     for (const e of $$('.dock .at')) e.textContent = t.textContent
-    reach(t)
+    $('meta[name=theme-color]').content = t.style.getPropertyValue('--g').trim()
   }
-  $('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--ground').trim()
   pictures()
 }
 const reach = t => { const a = t.offsetLeft, w = strip.clientWidth; if (a < strip.scrollLeft + 40 || a + t.offsetWidth > strip.scrollLeft + w - 40) strip.scrollTo({ left: a - w / 2 + t.offsetWidth / 2, behavior: 'instant' }) }
@@ -170,14 +200,14 @@ if (strip) {
   })
   strip.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.shiftKey) { strip.scrollLeft += e.deltaY; e.preventDefault() } }, { passive: false })
   // All of them stand in their own letters, once somebody looks at all of them.
-  let lettered; const letters = () => {
+  let lettered; const samples = () => {
     if (lettered || navigator.connection?.saveData) return
     lettered = true
     for (const f of new Set(tiles.map(t => t.dataset.face))) { const [n, w] = f.split(' '), face = new FontFace(`n-${n}`, `url(${new URL(`fonts/${n}-${w}.woff2`, BASE)})`, { weight: w }); face.load().then(() => { document.fonts.add(face); for (const t of tiles) if (t.dataset.face === f) t.style.cssText += `;--f:n-${n};--w:${w}` }, () => {}) }
   }
   let way = '', words = ''
   const sift = () => { for (const t of tiles) { const all = `${t.textContent} ${t.dataset.about} ${t.dataset.in}`.toLowerCase(); t.hidden = !(!way || t.dataset.in.split(' ').includes(way)) || !words.split(/\s+/).every(w => all.includes(w)) } const l = shown(); strip.scrollLeft = 0; if (!l.some(t => !t.tabIndex) && l[0]) l[0].tabIndex = 0 }
-  const unfold = open => { const b = $('[data-do=find]'), w = $('.ways'); if (w.hidden !== open) return; w.hidden = !open; w.parentElement.classList.toggle('open', open); b.setAttribute('aria-expanded', open); b.textContent = open ? 'Fewer' : 'All designs'; if (open) letters(); else if (way || words) { way = words = $('input', w).value = ''; for (const o of $$('[data-way]')) o.setAttribute('aria-pressed', !o.dataset.way); sift() } reach(tile(wants) ?? tiles[0]) }
+  const unfold = open => { const b = $('[data-do=find]'), w = $('.ways'); if (w.hidden !== open) return; w.hidden = !open; w.parentElement.classList.toggle('open', open); seat(open); b.setAttribute('aria-expanded', open); b.textContent = open ? 'Fewer' : 'All designs'; if (open) samples(); else if (way || words) { way = words = $('input', w).value = ''; for (const o of $$('[data-way]')) o.setAttribute('aria-pressed', !o.dataset.way); sift() } reach(tile(wants) ?? tiles[0]) }
   $('.ways').addEventListener('click', e => { const b = e.target.closest('[data-way]'); if (!b) return; way = b.dataset.way; for (const o of $$('[data-way]')) o.setAttribute('aria-pressed', o === b); sift() })
   $('.ways input').addEventListener('input', e => { words = e.target.value.trim().toLowerCase(); sift() })
   $('.ways input').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'ArrowDown') { const t = shown()[0]; if (t) { e.preventDefault(); t.focus({ preventScroll: true }); if (e.key === 'Enter') choose(t.dataset.designIs, t) } } })

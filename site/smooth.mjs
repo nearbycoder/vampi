@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Is the site smooth? It is used as a person would, in real time, and every frame and every task of the page is taken down.
-//   node site/smooth.mjs dist/site [--slow 4] [--only idle,scroll,change,live,apps,designs] [--wide|--phone] [--all] [--why] [--gpu]
+//   node site/smooth.mjs dist/site [--slow 4] [--only idle,scroll,change,live,apps,designs] [--wide|--phone] [--all] [--ids a,b] [--why] [--gpu]
 // Parts can run at the same time, each in a process of its own. Without --gpu all is drawn by the processor, which is the harder test and
 // does not depend on who else has the graphics card.
 // Two numbers for each thing that is done. `task`: the longest the page was busy at one go, in processor time, which does not
@@ -41,7 +41,8 @@ async function during({ p, dev, size }, name, act, ms) {
 }
 const SIZES = has('--phone') ? [{ w: 390, h: 844 }] : has('--wide') ? [{}] : [{}, { w: 390, h: 844 }]
 const roll = async (p, n = 1) => { for (let i = 0; i < 40 * n; i++) { await p.mouse.wheel(0, i < 28 * n ? 160 : -320); await p.waitForTimeout(16) } }
-const CHOSEN = has('--all') ? JSON.parse(readFileSync(`${dir}/designs/list.json`, 'utf8')).map(d => d.id ?? d[0]) : ['broadsheet', 'nightgarden', 'comic', 'blueprint', 'bauhaus', 'terminal', 'vampi']
+const CHOSEN = has('--all') ? JSON.parse(readFileSync(`${dir}/designs.json`, 'utf8')).map(d => d[0]) : ['broadsheet', 'nightgarden', 'comic', 'blueprint', 'bauhaus', 'terminal', 'vampi']
+const ids = arg('--ids')?.split(','); if (ids) CHOSEN.splice(0, CHOSEN.length, ...ids)
 const press = (p, id) => p.evaluate(id => document.querySelector(`[data-design-is=${id}]`).click(), id)
 for (const size of SIZES) {
   if (wants('idle') || wants('change') || wants('scroll')) {

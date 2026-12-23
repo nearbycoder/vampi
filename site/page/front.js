@@ -49,6 +49,8 @@ function cover(h, g) {
   const from = g.frame.contentDocument?.querySelector('canvas'); if (!from?.width || $('.cover', h)) return
   const c = Object.assign(document.createElement('canvas'), { className: 'cover', width: from.width, height: from.height }); c.getContext('2d').drawImage(from, 0, 0); h.append(c)
 }
+// While the page moves, the screens stand still.
+export const moves = on => { for (const g of glasses.values()) g.hold?.(on) }
 export const bare = () => { for (const c of $$('.glass .cover')) c.remove() }
 // A screen that has just come into the page is live like the other.
 export const fit = () => { for (const [h, g] of glasses) if (h.offsetWidth) g.fit(); if (glasses.size && open().some(h => !glasses.has(h))) start() }

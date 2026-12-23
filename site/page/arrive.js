@@ -1,88 +1,79 @@
-// The change from one design to another. Each design comes in its own way, from site/page/arrive/: that says which cells of the
-// window turn first, and may lay something over them. What is in both designs travels, and changes when the edge reaches it.
-export const ease = t => 1 - (1 - t) ** 3, hard = t => t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2, clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
-export const box = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
-const root = document.documentElement, ALL = ['w0', 'w1', 'far', 'near'], at = n => document.querySelector({ w0: 'h1 > span', w1: 'h1 > span + span' }[n] ?? `.${n} .glass`)
-const bounds = p => [Math.min(...p.map(q => q[0])), Math.min(...p.map(q => q[1])), Math.max(...p.map(q => q[0])), Math.max(...p.map(q => q[1]))]
-
-// All cells at one moment, as one shape of a fixed number of points, so that the browser moves between two of them by itself.
-// `dx`, `dy`: where the part is that it is for. `not`: all that is outside of them, within its size.
-function shape(cells, t, dx = 0, dy = 0, sx = 1, sy = 1, not) {
-  const pts = not ? [`-900px -900px,${not[0] + 900}px -900px,${not[0] + 900}px ${not[1] + 900}px,-900px ${not[1] + 900}px,-900px -900px`] : ['-900px -900px']
-  for (const { from, to, a = 0, b = 1, by = ease } of cells) {
-    const k = by(clamp((t - a) / (b - a || 1))), p = to.map((q, i) => `${((from[i][0] + (q[0] - from[i][0]) * k - dx) / sx).toFixed(1)}px ${((from[i][1] + (q[1] - from[i][1]) * k - dy) / sy).toFixed(1)}px`)
-    pts.push(p.join(), p[0], '-900px -900px')
-  }
-  return `polygon(${not ? 'evenodd,' : ''}${pts.join()})`
-}
-
-export function arrive(put, way, from, free) {
-  // A headline that is set in another number of lines does not travel: the edge goes over it where it stands.
-  const KEEPS = free ? ALL.slice(2) : ALL
-  const w = innerWidth, h = innerHeight, x = clamp(from ? from.x + from.width / 2 : w / 2, 0, w), y = clamp(from ? from.y + from.height / 2 : h / 2, 0, h), seen = r => r && r.width && r.bottom > 0 && r.top < h
-  const token = k => getComputedStyle(root).getPropertyValue(`--${k}`), was = Object.fromEntries(KEEPS.map(n => [n, at(n)?.getBoundingClientRect()])), ground = token('ground')
-  // Only what can be seen gets a picture of its own.
-  const named = KEEPS.filter(n => seen(was[n])); for (const n of named) at(n).style.viewTransitionName = n
-  let veil, fresh = []
-  const t = document.startViewTransition(() => {
-    put()
-    for (const n of KEEPS) { const e = at(n); if (!named.includes(n) && e && seen(e.getBoundingClientRect())) { e.style.viewTransitionName = n } }
-    // Parts that this way brings one by one.
-    fresh = (way.fresh ?? []).map(q => document.querySelector(q)).filter(e => e && seen(e.getBoundingClientRect())); fresh.forEach((e, i) => { e.style.viewTransitionName = `f${i}` })
-    if (way.veil) { veil = Object.assign(document.createElement('div'), { className: 'veil', ariaHidden: true }); document.body.append(veil) }
-  })
-  const on = (part, frames, opts) => root.animate(frames, { fill: 'both', easing: 'linear', ...opts, pseudoElement: `::view-transition-${part}` })
-  t.ready.then(() => {
-    const look = Object.fromEntries(['ground', 'text', 'accent', 'line', 'surface', 'raised', 'muted', 'tint', 'ink1', 'ink2', 'ink3'].map(k => [k, token(k)])), ms = way.ms ?? 640
-    // All cells go round the same way; where two of them lie over each other they would cancel otherwise.
-    const parts = KEEPS.map(n => ({ n, a: was[n], b: at(n)?.getBoundingClientRect() })).filter(p => p.b && (seen(p.a) || seen(p.b)))
-    const how = way.go({ w, h, x, y, look, before: { ground }, parts, fresh: fresh.map((e, i) => ({ n: `f${i}`, r: e.getBoundingClientRect() })), veil, on, ms }), turned = l => l.map(c => c.to.reduce((n, q, i) => { const r = c.to[(i + 1) % c.to.length]; return n + q[0] * r[1] - r[0] * q[1] }, 0) < 0 ? { ...c, from: [...c.from].reverse(), to: [...c.to].reverse() } : c), cells = turned(how.cells), over = how.over ? turned(how.over) : cells, steps = Math.ceil(ms / (way.step ?? 40)), times = Array.from({ length: steps + 1 }, (_, i) => i / steps), all = { duration: ms }
-    on('new(root)', times.map(t => ({ clipPath: shape(cells, t), offset: t })), all)
-    const moves = new Map(document.getAnimations().filter(a => a.effect.pseudoElement?.startsWith('::view-transition-group(')).map(a => [a.effect.pseudoElement.slice(24, -1), a]))
-    for (const { n, a, b } of parts) {
-      const old = seen(a) && named.includes(n), now = seen(b)
-      if (!old || !now) { if (old) on(`old(${n})`, [{ opacity: 1 }, { opacity: 0 }], { duration: 160 }); if (now) on(`new(${n})`, [{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: ms * .5 }); continue }
-      // It travels from where it was to where it will be, and the edge that goes over the page goes through it too.
-      const [d0, d1] = how.travel ?? [.06, .86], k = t => hard2(clamp((t - d0) / (d1 - d0))), place = t => { const q = k(t); return [a.x + (b.x - a.x) * q, a.y + (b.y - a.y) * q, a.width + (b.width - a.width) * q, a.height + (b.height - a.height) * q] }
-      moves.get(n)?.cancel()
-      on(`group(${n})`, times.map(t => { const [px, py, pw, ph] = place(t); return { transform: `translate(${px.toFixed(1)}px,${py.toFixed(1)}px) scale(${(pw / b.width).toFixed(4)},${(ph / b.height).toFixed(4)})`, width: `${b.width}px`, height: `${b.height}px`, transformOrigin: '0 0', offset: t } }), all)
-      const own = how.part?.(n)
-      if (own) { on(`old(${n})`, own.old, own.oldAt); on(`new(${n})`, own.in, own.at); continue }
-      const reach = [Math.min(a.left, b.left) - 40, Math.min(a.top, b.top) - 40, Math.max(a.right, b.right) + 40, Math.max(a.bottom, b.bottom) + 40], close = l => l.filter(c => { const f = bounds(c.from), g = bounds(c.to); return Math.min(f[0], g[0]) < reach[2] && Math.max(f[2], g[2]) > reach[0] && Math.min(f[1], g[1]) < reach[3] && Math.max(f[3], g[3]) > reach[1] }), near = close(cells), under = close(over)
-      on(`new(${n})`, times.map(t => { const [px, py, pw, ph] = place(t); return { clipPath: shape(near, t, px, py, pw / b.width, ph / b.height), offset: t } }), all)
-      // A picture covers the one before it; letters do not.
-      if (n[0] === 'w') on(`old(${n})`, times.map(t => { const [px, py, pw, ph] = place(t); return { clipPath: shape(under, t, px, py, pw / b.width, ph / b.height, [b.width, b.height]), offset: t } }), all)
-    }
-    // A bar that belongs to one of the two designs only.
-    on('old(bar)', [{ transform: 'none' }, { transform: 'translateY(110%)' }], { duration: 220, easing: 'ease-in' }); on('new(bar)', [{ transform: 'translateY(110%)' }, { transform: 'none' }], { duration: 260, delay: ms * .35, easing: 'ease-out' })
-    fresh.forEach((e, i) => { const own = how.come?.(i); if (own) on(`new(f${i})`, own.in, own.at) })
-  }, () => {})
-  t.finished.finally(() => { for (const n of KEEPS) at(n)?.style.removeProperty('view-transition-name'); for (const e of fresh) e.style.removeProperty('view-transition-name'); veil?.remove() })
-  return t
-}
-// More is shown, or less. What stays goes to its new place; what is new comes out of the row above it, and what goes folds back there.
-const MOVES = ['.top', '.first h1', '.first .lead', '.first .acts', '.first .choose', '.first .asks', '.first .make', '.first .far', '.first .near', '.first .told', '.first + section', '.first .orn']
-export function shift(put) {
-  const all = MOVES.map((q, i) => [`m${i}`, document.querySelector(q), q]).filter(m => m[1]), here = () => { const l = []; for (const [n, e] of all) { const r = e.getBoundingClientRect(), on = r.width && r.top < innerHeight && r.bottom > 0; e.style.viewTransitionName = on ? n : ''; if (on) l.push(n) } return l }
-  const was = here(); let is
-  const t = document.startViewTransition(() => { put(); is = here() }), on = (part, frames, ms, delay = 0) => root.animate(frames, { duration: ms, delay, fill: 'both', easing: 'cubic-bezier(.2,.7,.2,1)', pseudoElement: `::view-transition-${part}` })
-  t.ready.then(() => {
-    on('old(root)', [{ opacity: 0 }, { opacity: 0 }], 1)
-    for (const a of document.getAnimations()) if (a.effect.pseudoElement?.startsWith('::view-transition-group(')) a.effect.updateTiming({ duration: 460, easing: 'cubic-bezier(.3,.7,.1,1)' })
-    for (const [n, , q] of all) {
-      const side = q.endsWith('near') ? 'translateX(46px)' : 'translateY(-26px)', a = was.includes(n), b = is.includes(n)
-      if (b && !a) on(`new(${n})`, [{ opacity: 0, transform: side }, { opacity: 1, transform: 'none' }], 380, 90)
-      if (a && !b) on(`old(${n})`, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: side }], 240)
-      if (a && b) on(`old(${n})`, [{ opacity: 0 }, { opacity: 0 }], 1)
-    }
-  }, () => {})
-  t.finished.finally(() => { for (const [, e] of all) e.style.removeProperty('view-transition-name') })
-  return t
-}
-const hard2 = t => t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2
-export { hard2 as smooth }
-
-// Things laid over the page while it changes.
-export const add = (veil, css, html = '') => { const e = document.createElement('div'); e.style.cssText = css; e.innerHTML = html; veil.append(e); return e }
-export const play = (e, frames, opts) => e.animate(frames, { fill: 'both', easing: 'linear', ...opts })
+// The change from one design to another. Each design has its own way, from site/page/arrive/: pieces that close over the page, and open
+// on the next one. The page changes while it is covered, so nobody waits for that and nothing is seen half done.
+//
+// A piece is painted once and then only moved, turned, scaled or faded. That is done by the part of the browser that puts the picture
+// together, which goes on while the page is busy. Nothing here may animate anything else (site/smooth.mjs measures it).
+//
+//   export default { in: 300, out: 380, go({ w, h, x, y, small, piece, name }) { piece({ … }) } }
+//
+// piece({ at: [left, top, width, height], css, html, from, to, a, b, c, d, by, off, into })
+//   `from`: where it comes from, and `to`: where it leaves to, as transforms or as whole keyframes; between them it stands as it is.
+//   It comes between `a` and `b` of the time to close, and goes between `c` and `d` of the time to open. `x`, `y` is where the press was.
+//   `soft: 4` paints it at a quarter of its size, for what is larger than the window and has no fine edge: painting is what takes time.
+// The colours of the new design are there as variables (--ground, --text, --accent, --tint, --ink1 …), its letters as --display.
+export const OUT = 'cubic-bezier(.22,.8,.3,1)', BOTH = 'cubic-bezier(.6,0,.2,1)'
 export const noise = n => { const s = Math.sin(n * 127.1 + 11.7) * 43758.5; return s - Math.floor(s) }
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), px = v => typeof v === 'number' ? `${v.toFixed(1)}px` : v
+const make = (css, up, html) => { const e = document.createElement('i'); e.className = 'go'; e.style.cssText = css; if (html) e.innerHTML = html; up.append(e); return e }
+const frame = () => new Promise(requestAnimationFrame), later = () => new Promise(f => setTimeout(f))
+
+// One sheet over all: for a device on which the pieces would stutter. It still has the colours of the design, and comes from the hand.
+export const plain = { in: 240, out: 300, go({ h, y, piece }) {
+  const up = y > h / 2 ? 1 : -1
+  piece({ at: [0, 0, '100%', '100%'], css: 'border:solid var(--accent);border-width:6px 0;background:var(--ground)', from: `translateY(${up * 101}%)`, to: `translateY(${-up * 101}%)`, off: BOTH })
+} }
+
+// `ready`: what has to have come before the page is shown again. `put`: changes the page,
+// and gives what is left to do, one thing for each of the next pictures.
+export function arrive({ put, way, id, name, from, ready }) {
+  const w = innerWidth, h = innerHeight, x = clamp(from ? from.x + from.width / 2 : w / 2, 0, w), y = clamp(from ? from.y + from.height / 2 : h / 2, 0, h)
+  const veil = Object.assign(document.createElement('div'), { className: 'veil', ariaHidden: true }), { in: come = 300, out: go = 380 } = way; veil.dataset.design = id
+  let pieces = []; const piece = p => { const [l, t, W, H] = p.at.map(px), k = p.soft ?? 1, o = p.origin ? `;transform-origin:${p.origin}` : ''
+    const e = k === 1 ? make(`left:${l};top:${t};width:${W};height:${H};${p.css ?? ''}${o}`, p.into ?? veil, p.html) : make(`left:${l};top:${t};width:${W};height:${H}${o}`, p.into ?? veil)
+    if (k !== 1) make(`left:0;top:0;width:${px(p.at[2] / k)};height:${px(p.at[3] / k)};transform:scale(${k});transform-origin:0 0;${p.css ?? ''}`, e, p.html)
+    if (p.from) pieces.push([e, p]); return e }
+  // Under all pieces, once they stand: so that no seam between them shows the page while it changes.
+  const floor = make('inset:0;background:var(--ground);opacity:0', veil)
+  way.go({ w, h, x, y, small: w < 700, piece, name })
+  let changed = false, over = false, gone, had = 0, steps = []; const gaps = [], watch = t => { if (had) gaps.push(t - had); had = t; if (!changed) requestAnimationFrame(watch) }
+  const change = () => { if (!changed) { changed = true; steps = put() ?? [] } }, end = () => { if (!over) { over = true; change(); for (const f of steps.splice(0)) f(); veil.remove(); gone() } }, me = { skip: end, slow: false, finished: new Promise(f => { gone = f }) }
+  const none = { transform: 'none' }, run = (keys, from, to, whole, by) => (e, p) => e.animate(Array.isArray(p[keys]) ? p[keys] : keys === 'from' ? [{ transform: p.from }, none] : [none, { transform: p.to }], { duration: ((p[to] ?? 1) - (p[from] ?? 0)) * whole, delay: (p[from] ?? 0) * whole, easing: by(p), fill: 'both' }).finished
+  const all = f => Promise.all(pieces.map(([e, p]) => f(e, p)))
+  ;(async () => {
+    document.body.append(veil); requestAnimationFrame(watch)
+    await all(run('from', 'a', 'b', come, p => p.by ?? OUT)); if (over) return
+    floor.style.opacity = 1; const took = gaps.slice(1).sort((a, b) => a - b), at = q => took[Math.floor(took.length * q)] ?? 0
+    await ready; await frame(); await later(); if (over) return
+    // Covered. The page changes in a task of its own, and has been painted when the pieces go.
+    change()
+    for (;;) { await frame(); await later(); if (over) return; const f = steps.shift(); if (!f) break; f() }
+    // Where they could not follow, all of them give way to one sheet.
+    if (at(.5) > 34 || at(.85) > 70) { me.slow = true; for (const [e] of pieces) if (e.parentNode === veil) e.style.display = 'none'; pieces = [[floor, { to: `translateY(${y > h / 2 ? -101 : 101}%)`, d: .7 }]] } else floor.style.opacity = 0
+    await all(run('to', 'c', 'd', go, p => p.off ?? p.by ?? BOTH)); end()
+  })().catch(end)
+  return me
+}
+
+// More is shown, or less. What stays goes to its new place; what is new comes out of the row above it.
+const MOVES = ['.top', '.first h1', '.first .lead', '.first .acts', '.first .choose', '.first .asks', '.first .make', '.first .far', '.first .near', '.first .told', '.first + section', '.first .orn']
+export function shift(put, leave) {
+  const all = MOVES.map(q => [document.querySelector(q), q]).filter(m => m[0]), here = () => new Map(all.map(([e]) => { const r = e.getBoundingClientRect(); return [e, r.width && r.top < innerHeight + 200 && r.bottom > -200 ? r : null] }))
+  let over = false, changed = false, gone, runs = []; const change = () => { if (!changed) { changed = true; put() } }, end = () => { if (!over) { over = true; change(); for (const a of runs) a.cancel(); gone() } }, me = { skip: end, finished: new Promise(f => { gone = f }) }
+  const on = (e, frames, duration, easing, delay = 0) => { const a = e.animate(frames, { duration, delay, easing, fill: 'both' }); runs.push(a); return a.finished }, none = { transform: 'none', transformOrigin: '0 0' }
+  ;(async () => {
+    const was = here(), leaves = leave ? [...document.querySelectorAll(leave)].filter(e => e.offsetWidth) : []
+    if (leaves.length) { await Promise.all(leaves.map(e => on(e, [{ opacity: 1 }, { opacity: 0, transform: 'translateY(-14px)' }], 130, 'ease-in'))); if (over) return }
+    const done = runs; runs = []; change(); for (const a of done) a.cancel()
+    // Read once, after all is written.
+    const is = here(), waits = []
+    for (const [e, q] of all) {
+      const a = was.get(e), b = is.get(e); if (!b) continue
+      if (!a) { waits.push(on(e, [{ opacity: 0, transform: q.endsWith('near') ? 'translateX(46px)' : 'translateY(-26px)' }, { opacity: 1, transform: 'none' }], 380, 'cubic-bezier(.2,.7,.2,1)', 90)); continue }
+      // Only pictures are scaled: letters that are squeezed look broken.
+      const k = /far|near/.test(q) ? a.width / b.width : 1, dx = a.left - b.left, dy = a.top - b.top
+      if (Math.abs(dx) > .5 || Math.abs(dy) > .5 || Math.abs(k - 1) > .002) waits.push(on(e, [{ transformOrigin: '0 0', transform: `translate(${px(dx)},${px(dy)}) scale(${k.toFixed(4)})` }, none], 460, 'cubic-bezier(.3,.7,.1,1)'))
+    }
+    await Promise.all(waits); end()
+  })().catch(end)
+  return me
+}

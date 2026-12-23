@@ -1,10 +1,8 @@
-// Written: a cursor runs along line after line, and what it has passed is there.
-import { add, box, play } from '../arrive.js'
-export default { ms: 700, veil: true, go({ w, h, look, veil, ms }) {
-  const n = w < 700 ? 12 : 16, d = h / n, each = .3, step = (1 - each) / (n - 1), same = t => t
-  return { cells: Array.from({ length: n }, (_, i) => {
-    const a = i * step, c = add(veil, `left:0;top:${i * d}px;width:${Math.round(d * .55)}px;height:${d + 1}px;background:${look.accent}`)
-    play(c, [{ transform: 'translateX(-60px)' }, { transform: `translateX(${w}px)` }], { duration: each * ms, delay: a * ms, easing: `steps(${Math.round(w / 40)})` })
-    return { from: box(0, i * d, 0, d + .6), to: box(0, i * d, w, d + .6), a, b: a + each, by: same }
-  }) }
+// Written: a cursor runs along line after line, what it has passed is dark, and then it runs on and takes the dark with it.
+export default { in: 340, out: 380, go({ w, h, small, piece }) {
+  const n = small ? 13 : 16, d = h / n, each = .5
+  for (let i = 0; i < n; i++) {
+    const k = i / (n - 1) * (1 - each), cut = Math.round(d * .55), words = `linear-gradient(90deg,var(--ground) 14px,transparent 14px 62%,var(--ground) ${30 + i * 37 % 50}%),repeating-linear-gradient(90deg,color-mix(in srgb,var(--text) 22%,transparent) 0 ${40 + i * 23 % 60}px,transparent 0 ${58 + i * 23 % 60}px)`
+    piece({ at: [0, i * d - .5, w + cut, d + 1], css: `background:linear-gradient(var(--accent),var(--accent)) 100% 0/${cut}px 100% no-repeat,linear-gradient(var(--ground) 38%,transparent 38% 58%,var(--ground) 58%),${words},var(--ground)`, from: 'translateX(-100%)', to: `translateX(${w}px)`, a: k, b: k + each, c: k, d: k + each, by: 'cubic-bezier(.3,.2,.4,1)', off: 'cubic-bezier(.5,0,.7,.8)' })
+  }
 } }
