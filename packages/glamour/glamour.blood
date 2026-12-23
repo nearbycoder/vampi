@@ -299,7 +299,7 @@ pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> ne
     out
 }
 
-/// A `let` value: a query (`count`, `first`, `list`, `sum`) or any template.
+/// A `let` value, or what a chart draws: a query (`count`, `first`, `list`, `sum`) or any template.
 priv fn compute(s: Scope, v: std.json.Value) -> std.json.Value needs { Records } {
     if v.get_view("count") is .Some(_) { return std.json.Value.from_u64(query(s, v, "count").len()) }
     if v.get_view("first") is .Some(_) {
@@ -308,7 +308,9 @@ priv fn compute(s: Scope, v: std.json.Value) -> std.json.Value needs { Records }
     }
     if v.get_view("list") is .Some(_) {
         let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
-        for r in query(s, v, "list") { out.push(r.clone()) }
+        // `field` keeps one field of each, such as the numbers of a chart.
+        let field = str_at(v, "field")
+        for r in query(s, v, "list") { out.push(if field.len() > 0 { at(r, field) } else { r.clone() }) }
         return .List { items: move out }
     }
     if v.get_view("sum") is .Some(_) {
@@ -546,7 +548,11 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
                 for i in 0..keys.len() {
                     let name = keys.get(i)
                     // A view cannot say where a node came from; only the drawing can.
-                    if !is_control(name) && !(tracing && (name == "at" || name == "rec")) { o.push(name, deep(s, values.get(i), false)) }
+                    if !is_control(name) && !(tracing && (name == "at" || name == "rec")) {
+                        // A chart can say right there which records it draws.
+                        let v = values.get(i)
+                        o.push(name, if kind == "chart" && v.get_view("list") is .Some(_) { compute(s, v) } else { deep(s, v, false) })
+                    }
                 }
             }
             _ => {}
