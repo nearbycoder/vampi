@@ -53,6 +53,17 @@ All of it can be changed by asking. Shipped records follow new versions until so
 **One part is fixed on purpose.** If a change makes the screen unusable, Escape three times (or five
 taps in the top left corner) opens a built-in frame with Undo. It is code, so no edit can remove it.
 
+## The library of widgets
+
+`widgets/<id>` is `{"title","tags","about","takes","root"}`: a part a view draws with
+`{"type":"use","widget":ID,"with":{}}`. `takes` has a value for each name its `root` uses, and `with`
+goes over them. Selecting any part of a widget selects its `use`.
+
+There may be tens of thousands, so nothing reads them all. The store keeps their words in a table of
+their own, `finds`, and a search ranks by it: `find_widgets` for agents, `"from":"widgets?WORDS"` in a
+view, at most 100. A prompt says only that there is a library. A widget is checked as a new view is, so
+it cannot bring in what only a person may press. `lab/stress.mjs` measures all this.
+
 ## Feeds and crons
 
 A **feed** (`feeds/<id>`) keeps records up to date from GitHub, a web address, a bond's tool or signed webhooks. A

@@ -21,7 +21,8 @@ priv const TOOLS: str = r##"[
 {"name":"open_view","description":"Takes the person to another view. Only when they asked to go there.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"annotations":{"destructiveHint":false}},
 {"name":"set_state","description":"Sets live state on the person's own screen, such as a filter they asked for. Never for testing. An empty string clears a name.","inputSchema":{"type":"object","properties":{"values":{"type":"object"}},"required":["values"]},"annotations":{"destructiveHint":false}},
 {"name":"delete_record","description":"Deletes one record. It can be undone.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"id":{"type":"string"}},"required":["kind","id"]},"annotations":{"destructiveHint":true}},
-{"name":"list_views","description":"Every view, its title, and which one the person has open now.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
+{"name":"find_widgets","description":"The widgets of the library that fit `words` best, with what each takes. Draw one in a view with {\"type\":\"use\",\"widget\":ID,\"with\":{..}}. With `id`, one of them whole. Add widgets with put_records: kind widgets, fields title, about, tags, takes (a value for each name its root uses) and root.","inputSchema":{"type":"object","properties":{"words":{"type":"string","description":"such as: weekly chart card"},"id":{"type":"string"},"limit":{"type":"integer"}}},"annotations":{"readOnlyHint":true}},
+{"name":"list_views","description":"Every view, its title, and which one the person has open now. With `words`, those with one of them in the title.","inputSchema":{"type":"object","properties":{"words":{"type":"string"}}},"annotations":{"readOnlyHint":true}},
 {"name":"history","description":"The latest changes, newest first.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
 {"name":"undo","description":"Undoes the latest change by anyone.","inputSchema":{"type":"object","properties":{}},"annotations":{"destructiveHint":false}}
 ]"##
@@ -111,7 +112,8 @@ priv fn view_named(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error
 priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let id = glamour.str_at(a, "id")
     let kind = glamour.str_at(a, "kind")
-    if name == "list_views" { return list_views(run)? }
+    if name == "list_views" { return list_views(run, glamour.str_at(a, "words"))? }
+    if name == "find_widgets" { return find_widgets(id, glamour.str_at(a, "words"), glamour.at(a, "limit").as_i64() ?? 12)? }
     if name == "get_view" {
         let body = laid_out(without_id(view_named(id)?))
         learnt(run.chat, run.agent, "view:$id", body)?
@@ -139,6 +141,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
     if name == "list_records" {
         if kind.len() == 0 { return list_kinds()? }
         if !is_readable(kind) { fail Refused { why: "`$kind` is private to the person" } }
+        if kind == crypt.WIDGETS { fail Refused { why: "there may be thousands; look for some with find_widgets" } }
         let limit = glamour.at(a, "limit").as_u64() ?? 100
         let rows = if kind == "catalog" { catalog()? } else if is_tide(kind) { tides(kind)? } else { crypt.all(kind)? }
         let out = "${rows.len()} in `$kind`"
@@ -174,11 +177,33 @@ priv fn tide_note(kind: str, id: str) -> str needs { sql.Db } fails { sql.Error 
     if is_allowed(kind, v, tide(kind, id)?) { " It is on." } else { " It starts once the person allows it; they have been asked." }
 }
 
-priv fn list_views(run: Run) -> str needs { sql.Db } fails { sql.Error } {
+/// The most views an answer or a prompt names.
+priv const NAMED: u64 = 80
+
+priv fn list_views(run: Run, words: str) -> str needs { sql.Db } fails { sql.Error } {
     let open = glamour.str_at(seat(run.who)?, "view")
+    let want = [w.clone() for w in lower_case(words).split(" ") if w.len() > 0]
     let out = "The person has `$open` open.\n"
-    for v in crypt.all("views")? { out.push("${glamour.str_at(v, "id")}: ${glamour.str_at(v, "title")}\n") }
+    let (named, left): (u64, u64) = (0, 0)
+    for v in crypt.outlines("views")? {
+        let line = "${glamour.str_at(v, "id")}: ${glamour.str_at(v, "title")}"
+        let low = lower_case(line)
+        if want.len() > 0 && !(want.any { w => low.contains(w) }) { continue }
+        if named < NAMED { out.push("$line\n"); named += 1 } else { left += 1 }
+    }
+    if left > 0 { out.push("And $left more. Say with `words` which you are after.\n") }
     out
+}
+
+priv fn find_widgets(id: str, words: str, limit: i64) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    if id.len() > 0 { return laid_out(crypt.get(crypt.WIDGETS, id)? ?? fail Refused { why: "there is no widget called `$id`" }) }
+    let out = ""
+    for v in crypt.find(words, if limit < 1 { 1 } else if limit > 50 { 50 } else { limit })? {
+        out.push("${glamour.str_at(v, "id")}: ${glamour.str_at(v, "title")}. ${glamour.str_at(v, "about")}")
+        if has(v, "takes") { out.push(" Takes ${glamour.at(v, "takes").encode()}") }
+        out.push("\n")
+    }
+    if out.len() > 0 { out } else { "Nothing in the library has these words.\n" }
 }
 
 priv fn list_kinds() -> str needs { sql.Db } fails { sql.Error } {

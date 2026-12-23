@@ -1,0 +1,43 @@
+namespace coven
+
+test "an agent adds widgets, finds them by words and draws one with values of its own" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        assert tool("put_records", r#"{"records":[{"kind":"widgets","id":"tile","fields":{"title":"Stat tile","tags":["number","card"],"about":"One figure and its name","takes":{"label":"Open","value":"0"},
+            "root":{"type":"col","children":[{"type":"text","text":"{label}"},{"type":"text","text":"{value}!"}]}}}]}"#)?.starts_with("Saved")
+        let said = tool("find_widgets", r#"{"words":"numbers"}"#)?
+        assert said.starts_with("tile: Stat tile. One figure and its name Takes {") && !said.contains("children")
+        assert tool("find_widgets", r#"{"id":"tile"}"#)?.contains("children")
+        assert tool("put_view", r#"{"id":"sums","title":"Sums","open":true,"root":{"type":"col","children":[{"type":"use","widget":"tile","with":{"value":"14"}},{"type":"use","widget":"tile","with":{"label":"Done"}}]}}"#)?.starts_with("Saved")
+        let out = screen(me())?
+        for words in ["Open", "14!", "Done", "0!"] { assert out.contains("\"text\":\"$words\"") }
+        // Selecting any part of a widget selects where the view uses it.
+        assert do_now(r#"[{"pick":true}]"#)? == ""
+        assert screen(me())?.contains(r#""at":"sums#root.children[1]""#) && !screen(me())?.contains("children[1].children")
+        assert tool("list_records", r#"{"kind":"widgets"}"#)?.starts_with("refused")
+        assert !tool("list_records", r#"{"kind":"views"}"#)?.contains("Stat tile")
+    }
+}
+
+test "a widget may not bring in what only a person may press" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        for act in [r#"{"machine":"Mine"}"#, r#""{act}""#] {
+            // The name of a view of Vampi's own that has such buttons gives a widget no more rights.
+            for id in ["trap", "settings-agents", "palette"] {
+                let said = tool("put_records", "{\"records\":[{\"kind\":\"widgets\",\"id\":\"$id\",\"fields\":{\"title\":\"T\",\"root\":{\"type\":\"button\",\"text\":\"Next\",\"do\":[$act]}}}]}")?
+                assert said.starts_with("refused") && crypt.get("widgets", id)? is .None
+            }
+        }
+    }
+}
+
+test "many views do not swell a prompt" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        for i in 0..200 { crypt.put("views", "many-$i", json("{\"title\":\"Many $i\",\"root\":{\"type\":\"col\"}}"), "seed")? }
+        let said = tool("list_views", "{}")?
+        assert said.contains("more. Say with `words`") && said.len() < 4_000
+        assert tool("list_views", r#"{"words":"199"}"#)?.contains("many-199: Many 199")
+    }
+}

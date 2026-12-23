@@ -419,6 +419,8 @@ priv struct Build {
     read: Vec<Kind> = [],
     /// Set by [[review]].
     noting: bool = false,
+    /// In a widget every node stands where its `use` does, which is the part of the view one can change.
+    pinned: bool = false,
     blanks: Vec<Tally> = [],
     idle: Vec<Tally> = [],
 }
@@ -482,7 +484,7 @@ priv fn build(mut s: Scope, view: std.json.Value, mut b: Build) -> std.json.Valu
 }
 
 /// `path` with `step` added, or nothing when no node will carry it.
-priv fn below(b: Build, path: str, step: str) -> str { if b.from.len() > 0 { "$path$step" } else { "" } }
+priv fn below(b: Build, path: str, step: str) -> str { if b.pinned { path.clone() } else if b.from.len() > 0 { "$path$step" } else { "" } }
 
 priv fn children(mut s: Scope, v: std.json.Value, path: str, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
     if v.get_view("child") is .Some(c) { node(mut s, c, "child", below(b, path, ".child"), depth, mut b, mut out) }
@@ -593,6 +595,25 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
     } else if kind == "group" {
         children(mut s, v, path, depth + 1, mut b, mut out)
     } else if kind == "use" {
+        // A widget brings what it takes unless the view says otherwise.
+        let widget = show(deep(s, at(v, "widget"), false))
+        if widget.len() > 0 {
+            if Records.one("widgets", widget) is .Some(used) {
+                for given in [at(used, "takes"), deep(s, at(v, "with"), false)] {
+                    match given {
+                        .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }
+                        _ => {}
+                    }
+                }
+                let outer = b.pinned
+                b.pinned = tracing
+                node(mut s, at(used, "root"), key, path, depth + 1, mut b, mut out)
+                b.pinned = outer
+            }
+            s.pop_to(mark)
+            b.lists.truncate(lists)
+            return
+        }
         // Another view drawn in place, so one part can appear on many screens and is edited once.
         let name = show(deep(s, at(v, "view"), false))
         if Records.one("views", name) is .Some(used) {
@@ -708,7 +729,7 @@ priv fn check_node(v: std.json.Value, path: str, depth: u64, mut out: Vec<Proble
     }
     if kind == "each" { need(v, "from", kind, path, mut out) }
     if kind == "icon" { need(v, "name", kind, path, mut out) }
-    if kind == "use" { need(v, "view", kind, path, mut out) }
+    if kind == "use" && v.get_view("widget") is .None { need(v, "view", kind, path, mut out) }
     for field in ["do", "away"] {
         if v.get_view(field) is .Some(d) && !d.is_array() { out.push(Problem { path: path.clone(), message: "`$field` must be a list of actions" }) }
     }

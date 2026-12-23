@@ -16,7 +16,13 @@ CREATE TABLE IF NOT EXISTS journal(
     undone INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS finds(seq INTEGER PRIMARY KEY, id TEXT NOT NULL, title TEXT NOT NULL, words TEXT NOT NULL);
 """
+
+/// The one kind that is looked for by its words and never listed whole, so that it may hold tens of
+/// thousands. `finds` has the words of each, so that a search reads
+/// a hundredth of what the widgets themselves take.
+pub const WIDGETS: str = "widgets"
 
 @derive(sql.Row)
 priv struct Row { id: str, seq: i64, body: str }
@@ -215,8 +221,64 @@ priv fn write(kind: str, id: str, after: Option<str>) needs { sql.Db } fails { s
             let seq = next_seq()?
             let _ = sql"INSERT INTO records(kind, id, seq, body) VALUES($kind, $id, $seq, $body)".exec()?
         }
-        .None => if row is .Some(at) { let _ = sql"DELETE FROM records WHERE rowid = $at".exec()? }
+        .None => {
+            if kind == WIDGETS { index(id, .None)? }
+            if row is .Some(at) { let _ = sql"DELETE FROM records WHERE rowid = $at".exec()? }
+        }
     }
+    if kind == WIDGETS && after is .Some(body) { index(id, .Some(std.json.Value.parse(body) ?? std.json.Value.Null))? }
+}
+
+/// Makes widget `id` findable by the words of `body`, or no longer. Its record must be there.
+priv fn index(id: str, body: Option<std.json.Value>) needs { sql.Db } fails { sql.Error } {
+    let .Some(seq) = sql"SELECT seq FROM records WHERE kind = $WIDGETS AND id = $id".scalar_opt<i64>()? else { return }
+    let _ = sql"DELETE FROM finds WHERE seq = $seq".exec()?
+    let .Some(v) = body else { return }
+    let title = plain(words_at(v, "title"))
+    let words = "$title${plain(words_at(v, "tags"))}${plain(words_at(v, "about"))}"
+    let _ = sql"INSERT INTO finds(seq, id, title, words) VALUES($seq, $id, $title, $words)".exec()?
+}
+
+priv fn words_at(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => x.to_owned().encode() }, .None => "" }
+}
+
+/// Lower case letters and digits with one space before each word, and signs as spaces.
+priv fn plain(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let gap = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let low = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if !((low >= 'a' && low <= 'z') || (low >= '0' && low <= '9') || low >= 128) { gap = true; continue }
+        if gap { out.push_byte(' ') }
+        gap = false
+        out.push_byte(low)
+    }
+    out.to_str() ?? ""
+}
+
+/// The `limit` widgets that fit `words` best, without their `root`. A word may be the beginning of one.
+/// A widget with more of them comes first, and one with them in its title before that. No words find
+/// the newest.
+pub fn find(words: str, limit: i64) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    // Six words are enough to tell widgets apart. A line break is in no widget's words.
+    let want: Vec<str> = []
+    for w in plain(words).split(" ") {
+        if w.len() > 0 && want.len() < 6 { want.push("% ${if w.len() > 3 && w.ends_with("s") { w[0..w.len() - 1].clone() } else { w.clone() }}%") }
+    }
+    let any = want.len() > 0
+    while want.len() < 6 { want.push("\n") }
+    let (a, b, c, d, e, f) = (want[0].clone(), want[1].clone(), want[2].clone(), want[3].clone(), want[4].clone(), want[5].clone())
+    let ids = if !any { sql"SELECT id, seq, '' AS body FROM finds ORDER BY seq DESC LIMIT $limit".query_as<Row>()? } else {
+        sql"SELECT id, seq, '' AS body FROM finds WHERE words LIKE $a OR words LIKE $b OR words LIKE $c OR words LIKE $d OR words LIKE $e OR words LIKE $f ORDER BY 2 * ((words LIKE $a) + (words LIKE $b) + (words LIKE $c) + (words LIKE $d) + (words LIKE $e) + (words LIKE $f)) + (title LIKE $a) + (title LIKE $b) + (title LIKE $c) + (title LIKE $d) + (title LIKE $e) + (title LIKE $f) DESC, seq DESC LIMIT $limit".query_as<Row>()?
+    }
+    let bare = std.json.object()
+    bare.push("root", std.json.Value.Null)
+    let bare = bare.finish()
+    let out: Vec<std.json.Value> = []
+    for r in ids { if get(WIDGETS, r.id)? is .Some(v) { out.push(merge(v, bare)) } }
+    out
 }
 
 /// Every statement inside goes to transaction `id`. Like `sql.InTx`, but for one level and so without a
@@ -379,6 +441,6 @@ priv struct FoundRow { kind: str, id: str, body: str }
 /// whatever the case of the letters.
 pub fn search(words: str, limit: i64) -> Vec<Found> needs { sql.Db } fails { sql.Error } {
     let want = like(words)
-    let rows = sql"SELECT kind, id, body FROM records WHERE kind NOT IN ('messages', 'chats', 'asks', 'devices', 'agents', 'bonds', 'views', 'settings', 'feeds', 'crons') AND body LIKE $want ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<FoundRow>()?
+    let rows = sql"SELECT kind, id, body FROM records WHERE kind NOT IN ('messages', 'chats', 'asks', 'devices', 'agents', 'bonds', 'views', 'widgets', 'settings', 'feeds', 'crons') AND body LIKE $want ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<FoundRow>()?
     [Found { kind: r.kind.clone(), id: r.id.clone(), body: std.json.Value.parse(r.body) ?? std.json.Value.Null } for r in rows]
 }

@@ -76,3 +76,21 @@ test "one change is undone alone, unless a later one is in its way" {
         assert (get("cards", "a")? ?? std.json.Value.Null).encode().contains("todo")
     }
 }
+
+priv fn ids(words: str) -> str needs { sql.Db } fails { sql.Error } { std.text.join([field(v, "id") for v in find(words, 9)?], " ") }
+
+test "widgets are found by the beginnings of their words, and undo keeps up" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        put(WIDGETS, "bars", obj(r#"{"title":"Weekly bars","tags":["chart","money"],"about":"Eight weeks","root":{"type":"col"}}"#), "me")?
+        put(WIDGETS, "list", obj(r#"{"title":"Plain list","about":"Rows with a chart beside them"}"#), "me")?
+        assert ids("char")? == "\"list\" \"bars\"" && ids("plain chart")? == "\"list\" \"bars\"" && ids("")? == "\"list\" \"bars\""
+        assert ids("nothing \" OR (")? == "" && find("bars", 9)?[0].get_view("root") is .None
+        put(WIDGETS, "bars", obj(r#"{"title":"Lines"}"#), "me")?
+        assert ids("weekly")? == "" && ids("lines")? == "\"bars\""
+        let _ = undo()?
+        assert ids("weekly")? == "\"bars\""
+        delete(WIDGETS, "bars", "me")?
+        assert ids("weekly")? == ""
+    }
+}
