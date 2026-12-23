@@ -21,7 +21,7 @@ export default function LampRows() {
   const lamp = (row, i, count) => {
     const on = i < lit[row], red = row < 2 || (row === 2 && i % 3 === 2), due = want && i < want[row] && !on, r = n ? 5 : 8, end = row === 0 || row === 3 ? r * 2.4 : r
     return <Col key={i} w={(W - gap * (count + 1) - 2 * gap) / count} h={H - gap * 2} radius={[i ? r : end, i < count - 1 ? r : end, i < count - 1 ? r : end, i ? r : end]} bg={on ? (red ? RED : GOLD) : red ? RED0 : GOLD0} border={due ? '#efe6d2' : on ? (red ? '#ff8d7c' : '#ffe08c') : '#000000'} borderW={due ? 2.5 : 1.5}
-      shadow={on ? { y: 0, blur: 22, color: red ? '#ff3a2266' : '#ffc52b55' } : undefined} motion="smooth" onPress={() => press(row, i)} label={`${rows[row][1]} minutes, lamp ${i + 1}${on ? ', lit' : ''}`} />
+      shadow={on ? { y: 0, blur: 22, color: red ? '#ff3a2266' : '#ffc52b55' } : undefined} motion="smooth" onPress={() => press(row, i)} label={`${rows[row][1]} minute${rows[row][1] === 1 ? '' : 's'}, lamp ${i + 1}${on ? ', lit' : ''}`} />
   }
   const sec = d.getSeconds() % 2 === 0, dome = n ? 74 : 104
   const wall = (
@@ -40,7 +40,7 @@ export default function LampRows() {
     <Side w="fill" minH={screen.height} align="center" justify={n ? 'start' : 'center'} gap={n ? 24 : 60} pad={n ? 14 : 36}>
       {wall}
       <Col w={n ? '100%' : 320} gap={n ? 16 : 24}>
-        <Col gap={2}><Text size={n ? 52 : 68} weight={700} track={-3} leading={1}>{clock(m)}</Text><Text color="muted">{lit[0] * 5} + {lit[1]} hours, {lit[2] * 5} + {lit[3]} minutes</Text></Col>
+        <Col gap={2}><Text size={n ? 52 : 68} weight={700} track={-3} leading={1}>{clock(m)}</Text><Text color="muted">{lit[0] * 5} + {lit[1]} hours, {lit[2] * 5} + {lit[3]} minute{lit[3] === 1 ? '' : 's'}</Text></Col>
         {set !== null ? <Row gap={10}><Text grow>You set these lamps by hand.</Text><Button onPress={() => setSet(null)}>Now</Button></Row> : goal ? <Text size="lg">{goal.what} in {left >= 60 ? `${Math.floor(left / 60)} h ` : ''}{left % 60} min. The rims show which lamps will be lit by then.</Text> : <Text color="muted">Add a time to see which lamps will be lit.</Text>}
         <Col gap={0}>
           {times.map(t => <Row key={t.id} w="fill" h={46} gap={14} border="line" borders="t" onPress={() => { setPick(t.id); setSet(null) }} label={`Show ${t.what}`}><Text w={52} weight={700}>{clock(t.at)}</Text><Text grow lines={1} weight={goal?.id === t.id ? 700 : 400}>{t.what}</Text><Icon name="close" size={15} color="muted" label={`Remove ${t.what}`} onPress={() => times.remove(t.id)} /></Row>)}

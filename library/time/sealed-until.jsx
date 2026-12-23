@@ -3,12 +3,12 @@ export const page = { title: 'Sealed until', icon: 'mail', about: 'Letters to la
   fonts: { body: 'type', title: 'type' }, sizes: { xs: 12, sm: 13, md: 15, lg: 19, xl: 26 }, radius: { control: 2, card: 2 } } }
 const Y = +today().slice(0, 4)
 export const samples = { './letters': [
-  { to: 'Me, before New Year', opens: today(), wrote: `${Y}-01-02`, words: 'You said you would finish the shelves, call Dad on Sundays, and stop saying yes on the telephone. How many of the three? Two would be a good year.\n\nI hope the knee is better.', opened: false },
-  { to: 'Nils, at eighteen', opens: `${Y + 9}-06-05`, wrote: `${Y}-06-05`, words: 'You were nine today and asked for a shed.', opened: false },
+  { to: 'Me, a year on', opens: today(), wrote: today(-355), words: 'You said you would finish the shelves, call Dad on Sundays, and stop saying yes on the telephone. How many of the three? Two would do.\n\nI hope the knee is better.', opened: false },
+  { to: 'Nils, at eighteen', opens: `${+today(-201).slice(0, 4) + 9}${today(-201).slice(4, 8)}05`, wrote: `${today(-201).slice(0, 8)}05`, words: 'You were nine today and asked for a shed.', opened: false },
   { to: 'Us, in the new house', opens: `${Y + 1}-05-01`, wrote: today(-20), words: 'Did we ever paint the hall?', opened: false },
-  { to: 'Ada, first day at work', opens: `${Y + 1}-09-01`, wrote: `${Y}-10-12`, words: 'Eat breakfast. Ask the second question too.', opened: false },
-  { to: 'Me, at fifty', opens: `${Y + 14}-02-11`, wrote: `${Y}-02-11`, words: 'Do you still have the green bicycle?', opened: false },
-  { to: 'Me, after the exam', opens: `${Y}-06-20`, wrote: `${Y}-03-11`, words: 'It is over. Whatever they say in August, you sat down every evening for four months. Go swimming.', opened: true }] }
+  { to: 'Ada, first day at work', opens: `${Y + 1}-09-01`, wrote: today(-72), words: 'Eat breakfast. Ask the second question too.', opened: false },
+  { to: 'Me, at fifty', opens: `${Y + 14}-02-11`, wrote: today(-315), words: 'Do you still have the green bicycle?', opened: false },
+  { to: 'Me, after the exam', opens: today(-186), wrote: today(-287), words: 'It is over. Whatever they say in August, you sat down every evening for four months. Go swimming.', opened: true }] }
 const MONTHS = 'January February March April May June July August September October November December'.split(' '), nice = d => `${+d.slice(8)} ${MONTHS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`
 const read = t => { const m = t.trim().match(/^(\d{1,2})\s+([A-Za-z]{3})[a-z]*(?:\s+(\d{4}))?$/), k = m && MONTHS.findIndex(x => x.slice(0, 3).toLowerCase() === m[2].toLowerCase()); if (!m || k < 0) return null; const day = y => { const d = new Date(Date.UTC(y, k, +m[1])); return d.getUTCDate() === +m[1] ? d.toISOString().slice(0, 10) : null }; if (m[3]) return day(+m[3]); const d = day(Y); return d && d > today() ? d : day(Y + 1) }
 const wait = (d, t) => { const k = Math.round((Date.parse(d) - Date.parse(t)) / 864e5); return k <= 0 ? 'today' : k === 1 ? 'tomorrow' : k < 60 ? `in ${k} days` : k < 700 ? `in ${Math.round(k / 30.44)} months` : `in ${Math.round(k / 365.25)} years` }
