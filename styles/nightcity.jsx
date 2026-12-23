@@ -5,7 +5,7 @@ import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from
 export const style = {
   title: 'Lit windows', about: 'Blue night, dark roofs and warm light in the windows', dark: true, tags: ['dark', 'calm', 'cold', 'travel'],
   colors: { bg: '#121a33', surface: '#1a2443', raised: '#26325a', line: '#37456f', text: '#f3f1ea', muted: '#a9b2d0', accent: '#ffd27a', onAccent: '#241a05', good: '#92dcae', warn: '#ffd27a', bad: '#ffa39a' },
-  fonts: { body: 'rounded', title: 'rounded' }, sizes: { xs: 12, sm: 13, md: 15, lg: 19, xl: 26, title: 38, hero: 60 }, weights: { title: 700, label: 600 },
+  fonts: { body: 'rounded', title: 'rounded' }, sizes: { xs: 12, sm: 13, md: 14, lg: 18, xl: 26, title: 38, hero: 60 }, weights: { title: 700, label: 600 },
   radius: { control: 10, card: 12, pill: 99 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: 'surface', pad: 20, shadow: null },
   chart: ['accent', '#7f9bff', '#ff9d7a', '#92dcae', '#c79bf2', '#f3f1ea'],
 }

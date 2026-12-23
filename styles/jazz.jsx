@@ -6,7 +6,7 @@ import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from
 export const style = {
   title: 'Record sleeve', about: 'One strong blue on black, tall letters and blocks in rhythm', dark: true, tags: ['dark', 'music', 'print', 'bold'],
   colors: { bg: '#0b0c10', surface: '#15171e', raised: '#222631', line: '#343a4a', text: '#f5f2ea', muted: '#a7adbd', accent: '#5b93ff', onAccent: '#05070d', good: '#86d8ae', warn: '#f0c465', bad: '#ff9a8c' },
-  fonts: { body: 'sans', title: 'condensed' }, sizes: { xs: 11, sm: 13, md: 14, lg: 19, xl: 30, title: 50, hero: 118 }, weights: { title: 700, label: 600 },
+  fonts: { body: 'sans', title: 'condensed' }, sizes: { xs: 11, sm: 12, md: 13, lg: 18, xl: 30, title: 50, hero: 118 }, weights: { title: 700, label: 600 },
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 36, touch: 46, pad: 17 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: null },
   chart: ['accent', '#f5f2ea', '#2c4fa8', '#f0c465', '#86d8ae', '#7d8597'], motion: 'none',
 }

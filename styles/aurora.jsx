@@ -7,7 +7,7 @@ import { Card as Slab } from 'kit/layout'
 export const style = {
   title: 'Northern lights', about: 'Green and violet curtains of light above dark snow', dark: true, tags: ['dark', 'nature', 'cold', 'calm'],
   colors: { bg: '#07141c', surface: '#0f212b', raised: '#1b3440', line: '#2f505d', text: '#eefaf6', muted: '#a3bfc0', accent: '#74f0b4', onAccent: '#04231a', good: '#8df0b8', warn: '#f7ce7a', bad: '#ffa6a6' },
-  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 14, md: 15, lg: 19, xl: 27, title: 42, hero: 68 }, weights: { title: 200, label: 500 },
+  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 13, md: 14, lg: 18, xl: 27, title: 42, hero: 68 }, weights: { title: 200, label: 500 },
   radius: { control: 12, card: 16, pill: 99 }, control: { h: 39, touch: 48, pad: 19 }, card: { bg: 'surface', border: 'surface', pad: 20, shadow: null },
   chart: ['accent', '#a98bff', '#5fc9e8', '#f7ce7a', '#e88bc0', '#eefaf6'], motion: 'smooth',
 }

@@ -1,12 +1,12 @@
 // Sand canvas with brass eyelets; the pages are olive and leather pouches with an orange tag.
-import { Input as Line } from 'kit/controls'
 import { Sidebar as Side, Rail as Thin, PhoneTabs as Feet } from 'screens/shell'
 import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from 'screens/home'
+import { Input as Line } from 'kit/controls'
 
 export const style = {
   title: 'Canvas bag', about: 'Sand canvas, buckled pouches, brass eyelets and orange tags', dark: false, tags: ['light', 'craft', 'travel', 'warm'],
   colors: { bg: '#dac9a0', surface: '#ebdfc0', raised: '#cdb988', line: '#a8935f', text: '#28220f', muted: '#483f24', accent: '#8f3506', onAccent: '#fff7e8', good: '#27501c', warn: '#633c00', bad: '#701e12' },
-  fonts: { body: 'type', title: 'condensed' }, sizes: { xs: 12, sm: 13, md: 14, lg: 18, xl: 28, title: 44, hero: 84 }, weights: { title: 600, label: 700 },
+  fonts: { body: 'type', title: 'condensed' }, sizes: { xs: 11, sm: 13, md: 14, lg: 18, xl: 28, title: 44, hero: 84 }, weights: { title: 600, label: 700 },
   radius: { control: 5, card: 6, pill: 99 }, control: { h: 37, touch: 47, pad: 15 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: { y: 2, blur: 0, color: '#8a764580' } },
   chart: ['accent', '#5b6b2f', '#d2a54c', '#3f6f6a', '#7a5a2c', '#28220f'], motion: 'none',
 }
@@ -17,8 +17,8 @@ export function PhoneTabs(p) { return <Styled with={SIDE}><Feet {...p} /></Style
 const Weave = ({ w, h, o = 0.2 }) => <Draw w={w} h={h}><Path d={Array.from({ length: Math.ceil(h / 5) }, (_, i) => `M0 ${i * 5}H${w}`).join('')} stroke="#22240f" strokeW={1} opacity={o} /></Draw>
 const Eyelet = ({ s = 16 }) => <Stack w={s} h={s} radius={s} bg="#d2a54c" align="center" justify="center"><Col w={s * 0.46} h={s * 0.46} radius={s} bg="#22240f" /></Stack>
 // A pouch: a flap with a strap and a buckle, the tag with its name below.
-// A long hint is set smaller, so that all of it is there.
-export function Input(p) { return <Line {...((p.placeholder ?? '').length > 17 ? { size: p.placeholder.length > 22 ? 'xs' : 'sm' } : {})} {...p} /> }
+// Typewriter letters are wide: a long hint is set smaller, so that all of it is there.
+export function Input(p) { const n = (p.placeholder ?? '').length; return <Line {...(n > 17 ? { size: n > 30 ? 10.5 : n > 22 ? 'xs' : 'sm' } : {})} {...p} /> }
 export function RecentPages({ pages, w }) {
   const cols = w > 560 ? 3 : 2, each = Math.floor((w - 18 * (cols - 1)) / cols), high = 190, C = ['#5f6b35', '#8a5a2b', '#3f5f55', '#75683a', '#4b5a2c', '#7a4326']
   return <HomeSection title="Pages"><Grid w="fill" cols={cols} gap={18}>{pages.slice(0, 6).map((p, i) => <Stack key={p.id} w={each} h={high} radius={[6, 6, 16, 16]} bg={C[i]} clip shadow={{ y: 5, blur: 0, color: '#6b5a30aa' }} hover={{ opacity: 0.88 }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}><Weave w={each} h={high} /><Draw w={each} h={high}><Path d={`M0 0H${each}V${high * 0.46}Q${each / 2} ${high * 0.62} 0 ${high * 0.46}Z`} fill="#000000" opacity={0.16} /><Path d={`M5 0V${high * 0.44}Q${each / 2} ${high * 0.58} ${each - 5} ${high * 0.44}V0`} stroke="#e6dfb8" strokeW={1.3} dash={[6, 4]} opacity={0.7} /><Rect x={each / 2 - 13} y={0} w={26} h={high * 0.68} fill="#22240f" opacity={0.55} /><Rect x={each / 2 - 19} y={high * 0.42} w={38} h={26} r={4} stroke="#d2a54c" strokeW={4} /></Draw><Stack x={14} y={14} w={42} h={42} radius={21} bg="#22240f99" align="center" justify="center"><Icon name={p.icon ?? 'file'} size={22} color="#f6f0da" /></Stack><Row x={10} y={high - 46} w={each - 20} h={34} gap={8} pad={[9, 0]} radius={4} bg="#ff9b45"><Text font="condensed" upper weight={700} size={18} track={0.6} lines={1} grow color="#261203">{p.title}</Text><Col w={9} h={9} radius={5} bg="#3a3d28" /></Row></Stack>)}</Grid></HomeSection>

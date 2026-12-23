@@ -6,7 +6,7 @@ import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from
 export const style = {
   title: 'Mosaic', about: 'Rings of small gold and turquoise stones on lapis blue', dark: true, tags: ['dark', 'craft', 'elegant', 'colourful'],
   colors: { bg: '#141f52', surface: '#1b2963', raised: '#27387c', line: '#42569f', text: '#fdf6e0', muted: '#b9c2e4', accent: '#edbd4b', onAccent: '#1b1605', good: '#8fe0b8', warn: '#f5c95f', bad: '#ffb2a4' },
-  fonts: { body: 'serif', title: 'serif' }, sizes: { xs: 12, sm: 13, md: 14, lg: 18, xl: 25, title: 38, hero: 60 }, weights: { title: 700, label: 600 },
+  fonts: { body: 'serif', title: 'serif' }, sizes: { xs: 11, sm: 12, md: 14, lg: 18, xl: 25, title: 38, hero: 60 }, weights: { title: 700, label: 600 },
   radius: { control: 3, card: 3, pill: 99 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: 'accent/60', pad: 17, shadow: null },
   chart: ['accent', '#4fc3c0', '#e2654a', '#fdf6e0', '#8f9fe8', '#8fe0b8'],
 }
