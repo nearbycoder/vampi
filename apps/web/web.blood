@@ -1,0 +1,254 @@
+/// The WebAssembly exports: a window for the host in ui.web, and the messages of the client core.
+namespace vampi_web
+
+struct State {
+    model: vampi_client.Model
+    surface: ui.web.Surface<vampi_client.Msg>
+    text: WebText
+    /// Bytes waiting for JavaScript to read them.
+    out: Vec<u8>
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State {
+        model: vampi_client.Model.new(), surface: ui.web.Surface.open<vampi_client.Msg>(width, height, reduced)
+        text: WebText { widths: [] }, out: []
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) }
+
+/// Draws until nothing moves on its own account: a chat at its end, or a field that kept the focus.
+priv fn State.draw(mut s: State) {
+    for _ in 0..3 {
+        let _ = s.surface.win.step_with(s.model, mut s.surface.shell, s.text, vampi_client.draw)
+        if !vampi_client.settle(mut s.model, mut s.surface.win) { return }
+    }
+}
+
+/// `ui.web` lays text out as if every character were equally wide. So the event and the drawing
+/// happen here, with real widths, and its own step then finds nothing left but the summary.
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if kind == ui.engine.EV_DOWN { s.surface.last_was_pointer = true } else if kind == ui.engine.EV_KEY { s.surface.last_was_pointer = false }
+    let now = std.num.max<u64>(now_ns, s.surface.win.now_ns)
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
+    let (focus, caret, selection) = (s.surface.win.eph.focus, s.surface.win.eph.caret, s.surface.win.eph.selection)
+    if ui.engine.route_event_tick_with(ev, mut s.surface.win, mut s.model, vampi_client.draw, vampi_client.on) {
+        if ev.input(s.surface.win.eph.pointer_x, s.surface.win.eph.pointer_y) is .Some(input) {
+            s.surface.win.input_with(mut s.model, input, vampi_client.draw, vampi_client.on)
+        }
+    }
+    // A press in the field being edited: the browser's own input places the caret, not the engine.
+    if kind == ui.engine.EV_DOWN && s.surface.win.eph.focus == focus && caret is .Some(_) {
+        s.surface.win.eph.caret = caret
+        s.surface.win.eph.selection = selection
+    }
+    if kind == ui.engine.EV_A11Y_ACTION && s.surface.last_was_pointer && !s.surface.win.eph.focus.is_none() { s.surface.win.eph.pointer_focus = true }
+    s.draw()
+    let quiet = if kind == ui.engine.EV_KEY && a == 0 && b == 0 { kind } else { ui.engine.EV_TICK }
+    let h = s.surface.step_with(mut s.model, now, quiet, 0, 0, 0, vampi_client.draw, vampi_client.on)
+    for _ in 0..2 {
+        let laid = false
+        for p in s.surface.win.slab.ran { if p is .Layout { laid = true } }
+        if !laid { break }
+        s.surface.win.invalidate()
+        s.draw()
+        h = s.surface.step_with(mut s.model, now, ui.engine.EV_TICK, 0, 0, 0, vampi_client.draw, vampi_client.on)
+    }
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, vampi_client.draw, vampi_client.on)
+}
+
+// Messages
+
+/// One message for the core. The next step draws what it changed.
+@export("tell_client")
+pub fn tell_client(handle: u64, data: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    vampi_client.receive(mut s.model, std.text.from_utf8_lossy(data))
+    ui.dispatch_with(mut s.surface.win, mut s.model, vampi_client.woke(), vampi_client.draw, vampi_client.on)
+    s.surface.win.invalidate()
+}
+
+/// Collects the core's messages, a JSON object on each line, and says how long they are.
+@export("poll_client")
+pub fn poll_client(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.out.clear()
+    for m in vampi_client.take(mut s.model) {
+        s.out.append_copy(std.bytes.of_str(m))
+        s.out.push('\n')
+    }
+    s.out.len().to_u32()
+}
+
+@export("read_client")
+pub fn read_client(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < s.out.len() { return 0u32 }
+    for i in 0..s.out.len() { out[i] = s.out[i] }
+    s.out.len().to_u32()
+}
+
+/// A pointer went down there. True when that changed the screen.
+@export("poke_client")
+pub fn poke_client(handle: u64, x: f32, y: f32, now_ns: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let changed = vampi_client.poke(mut s.model, x, y, now_ns)
+    if changed { s.surface.win.invalidate() }
+    changed
+}
+
+/// How wide the browser draws each printable ASCII character at 1 pixel, for each face in turn.
+@export("measure_client")
+pub fn measure_client(handle: u64, widths: [f32]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.text = WebText { widths: widths.to_vec() }
+    vampi_client.measured(mut s.model, widths.to_vec(), true)
+    s.surface.win.invalidate()
+}
+
+/// What the page around the canvas needs to match it: the background, then the text of an input:
+/// its colour, the caret's colour, its size, its side padding and the colour of its placeholder. Colours are 0xrrggbb.
+@export("dress_client")
+pub fn dress_client(handle: u64, mut out: [f32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 6 { return false }
+    let k = vampi_client.look_of(s.model)
+    out[0] = rgb(k.p.bg)
+    out[1] = rgb(k.input.color)
+    out[2] = rgb(k.p.accent)
+    out[3] = k.field_pt()
+    out[4] = k.input.pad
+    out[5] = rgb(k.p.muted)
+    true
+}
+
+priv fn rgb(c: ui.Color) -> f32 {
+    ((ui.linear_to_srgb_u8(c.r).to_u32() << 16) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8) | ui.linear_to_srgb_u8(c.b).to_u32()).to_f32()
+}
+
+/// Where the lines of a text begin and end, as pairs of byte offsets. The number of lines.
+@export("break_text")
+pub fn break_text(handle: u64, face: u32, size: f32, width: f32, data: [u8], mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let room = out.len()
+    let (lines, _) = break_lines(s.text.widths.view_of(), face.to_u8(), size, data, 0, data.len(), width, mut out[0u64..room])
+    std.num.min<u64>(lines, room / 2).to_u32()
+}
+
+// What the last step drew. `out` is borrowed again so that its use ends before `defer` returns `s`.
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}

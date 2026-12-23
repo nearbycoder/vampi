@@ -48,6 +48,15 @@ priv fn press(n: Node, keep: Store, mut v: ui.View<Msg>) {
     if n.label.len() > 0 { v.describe(0, n.label) }
 }
 
+/// What a box that can be pressed is called when the view does not say: the first words in it.
+priv fn first_words(n: Vec<Node>, i: u64) -> str {
+    for j in i + 1..n[i].end {
+        let words = if n[j].label.len() > 0 { n[j].label } else { n[j].text }
+        if words.len() > 0 && !(n[j].kind is .Input) { return words.clone() }
+    }
+    ""
+}
+
 /// The least width node `i` is still useful at.
 priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
     if n[i].w is .Some(.Fixed { pt }) { return pt }
@@ -155,6 +164,12 @@ priv fn inner(k: Look, node: Node, room: f32) -> f32 {
     ui.nonneg_f32(capped - side)
 }
 
+priv fn name_box(n: Vec<Node>, i: u64, mut v: ui.View<Msg>) {
+    if n[i].act.len() == 0 || n[i].label.len() > 0 { return }
+    let words = first_words(n, i)
+    if words.len() > 0 { v.describe(0, words) }
+}
+
 /// Draws the children of `i` as given: top to bottom, or on top of each other.
 priv fn children(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui.View<Msg>) {
     loop (j: u64 = i + 1) {
@@ -194,6 +209,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let fits = need + gaps <= room + 1.0
     if fits || count < 2 || n[i].wrap is .Some(false) || (boxes >= 2 && !k.narrow && n[i].wrap is .None) {
         let g = open_box(k, n[i], keep, false, n[i].tall && !place.flat, w, place.over, mut v)
+        name_box(n, i, mut v)
         let share = if shares > 0 { ui.nonneg_f32(room - fixed - gaps) / shares.to_f32() } else { room }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
@@ -208,7 +224,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         // Columns side by side become one scroll of sections, so a thumb never meets a scroll in a scroll.
         let scrolls = n[i].tall && !place.flat
         let g = open_box(k, Node { kind: .Col, h: .None, gap: .Some(std.num.max<f32>(gap, 12.0)), ..n[i] }, keep, scrolls, scrolls, .Fill, place.over, mut v)
-        if scrolls { pin(mut v, n[i].anchor) }
+        if scrolls { pin(mut v, n[i].anchor) } else { name_box(n, i, mut v) }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
             node(k, n, keep, j, Place { row: false, room, flat: true, over: place.over }, mut v)
@@ -218,6 +234,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         return
     }
     let g = open_box(k, Node { kind: .Col, justify: "", ..n[i] }, keep, false, false, .Fill, place.over, mut v)
+    name_box(n, i, mut v)
     let j: u64 = i + 1
     let line: u64 = 0
     while j < n[i].end {
@@ -288,8 +305,14 @@ priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui
             let scrolls = n[i].kind is .Scroll && !place.flat
             let tall = n[i].tall && !place.flat
             let g = open_box(k, n[i], keep, scrolls, tall, w, place.over, mut v)
-            if scrolls { pin(mut v, n[i].anchor) }
-            children(k, n, keep, i, Place { row: false, room: inner(k, n[i], place.room), flat: place.flat, over: place.over }, mut v)
+            if scrolls { pin(mut v, n[i].anchor) } else { name_box(n, i, mut v) }
+            let inside = Place { row: false, room: inner(k, n[i], place.room), flat: place.flat, over: place.over }
+            if scrolls && !(align_of(n[i].align, .Start) is .Start) {
+                // The engine keeps what is in a scroll at its left side. A column in between aligns it.
+                let c = v.open_col("aligned", ui.Box { gap: n[i].gap ?? k.gap, align: align_of(n[i].align, .Start) })
+                children(k, n, keep, i, inside, mut v)
+                v.end(move c)
+            } else { children(k, n, keep, i, inside, mut v) }
             v.end(move g)
         }
         .Text => if n[i].blocks.len() > 0 { prose(k, n[i], keep, w, place.room, mut v) } else {
@@ -459,14 +482,14 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
     let ink = n.color ?? skin.color
     let quiet = skin.bg is .None && skin.border is .None
     let edge: Option<ui.Color> = if n.border is .Some(c) { .Some(c) } else { skin.border }
+    let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, if k.narrow { 32.0 } else { 16.0 }) } else { k.tall() }
     let style = ui.Style {
         radius: n.radius ?? skin.radius, bg: .Some(bg), color: .Some(ink), border: edge, border_w: if edge is .Some(_) { 1.0 } else { 0.0 }
         hover_bg: .Some(if solid { ui.Color.mix_srgb(bg, ink, 0.08) } else { ink.with_alpha(0.08) })
         pressed_bg: .Some(if solid { ui.Color.mix_srgb(bg, ink, 0.16) } else { ink.with_alpha(0.14) })
         hover_color: if quiet { .Some(ui.Color.mix_srgb(ink, k.p.text, 0.7)) } else { .None }
-        pad: ui.Insets.xy(if n.text.len() == 0 { 0.0 } else { skin.pad }, 0.0), font: ui.Font.aligned(skin.size, skin.face, .Center), opacity: n.opacity
+        pad: if n.icon.len() > 0 { ui.Insets.xy(if n.text.len() == 0 { 0.0 } else { skin.pad }, 0.0) } else { k.middle(skin.pad, high, skin.size) }, font: ui.Font.aligned(skin.size, skin.face, .Center), opacity: n.opacity
     }
-    let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, if k.narrow { 32.0 } else { 16.0 }) } else { k.tall() }
     let msg: Msg = if n.act.len() > 0 { .Press { act: n.act.clone(), own: keep.own } } else { .Nop }
     if n.icon.len() == 0 {
         v.button_box(n.key, n.text, w, .Fixed { pt: high }, v.style(style), move msg)
@@ -510,13 +533,13 @@ priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) 
 }
 
 /// The box a text field sits in.
-priv fn field_style(k: Look, n: Node, empty: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+priv fn field_style(k: Look, n: Node, high: f32, empty: bool, mut v: ui.View<Msg>) -> ui.StyleId {
     let base = n.bg ?? k.input.bg ?? k.p.bg
     let edge = n.border ?? k.input.border ?? base
     v.style(ui.Style {
         radius: n.radius ?? k.input.radius, bg: .Some(base), hover_bg: .Some(base), pressed_bg: .Some(base), color: .Some(if empty { k.p.muted.with_alpha(0.8) } else { k.input.color })
         border: .Some(edge), border_w: 1.0, hover_border: .Some(lift(k, edge, 0.14)), pressed_border: .Some(lift(k, edge, 0.24))
-        pad: ui.Insets.xy(k.input.pad, 0.0), caret_ink: .Some(k.p.accent), font: ui.Font.sized(k.field_pt(), ui.FACE_REGULAR)
+        pad: k.middle(k.input.pad, high, k.field_pt()), caret_ink: .Some(k.p.accent), font: ui.Font.sized(k.field_pt(), ui.FACE_REGULAR)
     })
 }
 
@@ -528,7 +551,7 @@ priv fn input(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) 
     let name = if live || n.name.len() == 0 { n.bind.clone() } else { n.name.clone() }
     let value = if live { keep.live_text(name) } else { keep.draft(name) }
     let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, 24.0) } else { k.field_tall() }
-    let spec = ui.FieldSpec { h: .Fixed { pt: high }, style: field_style(k, n, value.len() == 0, mut v) }
+    let spec = ui.FieldSpec { h: .Fixed { pt: high }, style: field_style(k, n, high, value.len() == 0, mut v) }
     v.field("field", if n.text.len() > 0 { n.text } else if n.label.len() > 0 { n.label } else { name }, value, spec) { move text =>
         if live { Msg.Live { name: name.clone(), text: move text } } else { Msg.Draft { name: name.clone(), text: move text, own: keep.own } }
     }

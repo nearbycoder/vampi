@@ -1,0 +1,104 @@
+/// How the browser sets text. JavaScript measures each printable ASCII character once per face, and
+/// from then on this file alone decides widths and line breaks. JavaScript draws the lines it is told.
+namespace vampi_web
+
+/// Large text sits a little tighter.
+priv const TIGHT_FROM: f32 = 20.0
+priv const TIGHT: f32 = 0.018
+
+/// The width of one character at 1 point.
+priv fn advance(widths: [f32], face: u8, pt: f32, b: u8) -> f32 {
+    let row = face.to_u64() * vampi_client.WIDTHS
+    let wide = if b >= 32 && b < 127 && widths.len() >= row + vampi_client.WIDTHS { widths[row + (b - 32).to_u64()] }
+        else if b >= 0xe0 { 1.0 } else if face == ui.FACE_MONO { 0.6 } else { 0.56 }
+    if pt >= TIGHT_FROM { wide - TIGHT } else { wide }
+}
+
+/// Splits `bytes[from..to]` into lines no wider than `width`. A word longer than a line breaks
+/// inside. Puts where each line begins and ends into `out` as far as it has room, and returns how
+/// many there are and how wide the widest is. The engine measures inside a frame that may not
+/// allocate, so neither may this.
+pub fn break_lines(widths: [f32], face: u8, pt: f32, bytes: [u8], from: u64, to: u64, width: f32, mut out: [u32]) -> (u64, f32) {
+    let count: u64 = 0
+    let room = width + 0.5
+    let start = from
+    // Where the last line could end, and how wide it was then.
+    let gap = from
+    let gap_w: f32 = 0.0
+    let w: f32 = 0.0
+    let widest: f32 = 0.0
+    let i = from
+    while i < to {
+        let b = bytes[i]
+        if b == '\n' {
+            put(mut out, mut count, start, i)
+            widest = std.num.max<f32>(widest, w)
+            i += 1
+            start = i
+            gap = i
+            w = 0.0
+            gap_w = 0.0
+            continue
+        }
+        if !ui.utf8_is_lead(b) { i += 1; continue }
+        let step = advance(widths, face, pt, b) * pt
+        if b == ' ' {
+            gap = i
+            gap_w = w
+        } else if w + step > room && i > start {
+            // Break at the last space of this line, or here when it has none.
+            let cut = if gap > start { gap } else { i }
+            let cut_w = if gap > start { gap_w } else { w }
+            put(mut out, mut count, start, cut)
+            widest = std.num.max<f32>(widest, cut_w)
+            start = if gap > start { gap + 1 } else { i }
+            gap = start
+            gap_w = 0.0
+            w = 0.0
+            i = start
+            continue
+        }
+        w += step
+        i += 1
+    }
+    put(mut out, mut count, start, to)
+    (count, std.num.max<f32>(widest, w))
+}
+
+priv fn put(mut out: [u32], mut count: u64, from: u64, to: u64) {
+    if count * 2 + 1 < out.len() {
+        out[count * 2] = from.to_u32()
+        out[count * 2 + 1] = to.to_u32()
+    }
+    count += 1
+}
+
+pub struct WebText { widths: Vec<f32> }
+
+priv fn ink(font: ui.Font, w: f32, lines: u64) -> ui.engine.GlyphMetrics {
+    let pt = font.effective_pt()
+    let line = vampi_client.line_h(pt, true)
+    ui.engine.GlyphMetrics { w, h: line * lines.to_f32(), base: line / 2.0 + pt * 0.36, cap: pt * 0.72 }
+}
+
+priv fn span(n: u64, at: u32, len: u32) -> (u64, u64) {
+    let from = std.num.min<u64>(at.to_u64(), n)
+    (from, std.num.min<u64>(from + len.to_u64(), n))
+}
+
+impl ui.engine.TextSystem for WebText {
+    fn line(t: WebText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let (from, to) = span(bytes.len(), at, len)
+        let pt = font.effective_pt()
+        let w: f32 = 0.0
+        for i in from..to { if ui.utf8_is_lead(bytes[i]) { w += advance(t.widths.view_of(), font.face, pt, bytes[i]) * pt } }
+        ink(font, w, 1)
+    }
+    fn wrap(t: WebText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let (from, to) = span(bytes.len(), at, len)
+        let none: [u32; 1] = [0]
+        let (lines, w) = break_lines(t.widths.view_of(), font.face, font.effective_pt(), bytes.view_of(), from, to, width, mut none[0u64..1])
+        ink(font, w, lines)
+    }
+    fn empty(t: WebText, font: ui.Font) -> ui.engine.GlyphMetrics { let _ = t; ink(font, 0.0, 1) }
+}
