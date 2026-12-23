@@ -43,7 +43,7 @@ export default function ColumnGrid() {
   const table = (
     <Row w="fill" gap={0} wrap={slim} align="stretch">{Array.from({ length: g.cols }, (_, i) => i + 1).filter(n => slim ? n <= 12 : true).map(n => <Col key={n} grow={!slim} w={slim ? '25%' : undefined} gap={2} pad={[8, 8]} border="line" borders="t"><Text size="xs" color="muted">{n === 1 ? '1 column' : n}</Text><Text size="sm" weight={600}>{+span(n).toFixed(1)}</Text></Col>)}</Row>
   )
-  const css = `width: ${g.w}px; padding: 0 ${g.side}px; display: grid; grid-template-columns: repeat(${g.cols}, 1fr); gap: ${g.gap}px;`
+  const css = `width: ${g.w}px; padding: 0 ${g.side}px; box-sizing: border-box; display: grid; grid-template-columns: repeat(${g.cols}, 1fr); gap: ${g.gap}px;`
   return (
     <Col w="fill" minH={screen.height} gap={slim ? 18 : 22} pad={slim ? [16, 18] : [44, 26]} justify="between">
       <Row w="fill" gap={slim ? 14 : 26} wrap={slim}>

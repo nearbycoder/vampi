@@ -60,7 +60,7 @@ export default function LynxAndHare() {
             <Col grow gap={0}><Text size={n ? 64 : 104} weight={600} leading={0.95}>{Math.round(hares)}</Text><Text size="lg">thousand hares</Text></Col>
             <Col grow gap={0}><Text size={n ? 64 : 104} weight={600} leading={0.95} color="accent">{Math.round(lynx)}</Text><Text size="lg" color="accent">thousand lynxes</Text></Col>
           </Row>
-          <Text size={n ? 'lg' : 'xl'} leading={1.45}>{turn ? `The two return to where they were every ${turn.toFixed(1)} years. ` : ''}Over a full round the average is always {Math.round(mid[0])} hares and {Math.round(mid[1])} lynxes, wherever you begin.</Text>
+          <Text size={n ? 'lg' : 'xl'} leading={1.45}>{turn ? `The two return to where they were every ${turn.toFixed(1)} years. ` : ''}Over a full round the average is always {Math.round(mid[0])} thousand hares and {Math.round(mid[1])} thousand lynxes, wherever you begin.</Text>
           <Row gap={8}><Button kind="primary" icon={run ? 'pause' : 'play'} onPress={() => setRun(!run)}>{run ? 'Hold' : 'Go on'}</Button><Button kind="quiet" icon="undo" onPress={() => { setK({ birth: 0.9, hunt: 0.04, starve: 0.4 }); setStart([30, 12]) }}>As it was</Button></Row>
         </Col>
       </Row>

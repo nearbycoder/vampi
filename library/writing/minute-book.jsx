@@ -1,5 +1,5 @@
 export const page = { title: 'Minute book', icon: 'clipboard', about: 'What was said, what was decided, and who must do it', style: {
-  dark: false, colors: { bg: '#e9efe9', surface: '#fbfdf9', raised: '#d9e4db', line: '#b9cdbf', text: '#1c2a24', muted: '#5a6d63', accent: '#8f1f3b', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#e9efe9', surface: '#fbfdf9', raised: '#d9e4db', line: '#b9cdbf', text: '#1c2a24', muted: '#5a6d63', accent: '#8f1f3b', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'slab', title: 'slab' }, radius: { control: 3, card: 0 } } }
 const KINDS = { noted: 'Noted', decided: 'Decided', action: 'Action' }
 const PEOPLE = ['Ada Quist', 'Ben Oduya', 'Clara Voss', 'Dev Rao', 'Elin Moe']

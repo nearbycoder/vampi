@@ -2,8 +2,8 @@ export const page = { title: 'Subscription Wheel', icon: 'repeat', about: 'A yea
   dark: true, colors: { bg: '#0b1512', surface: '#12211c', raised: '#1a2e27', line: '#28433a', text: '#e8f3ec', muted: '#87a397', accent: '#ff7a59', onAccent: '#1a0a05' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 999, card: 14 }, chart: ['#ff7a59', '#f6d365', '#6fd6a8', '#7db8ff', '#f29ac0', '#c4d94a', '#e8f3ec', '#4fc3c9'] } }
 export const samples = { './subs': [
-  { id: 's1', name: 'iCloud storage', price: 2.99, every: 1, month: 0, day: 4 }, { id: 's2', name: 'Spotify', price: 10.99, every: 1, month: 0, day: 11 }, { id: 's3', name: 'Climbing gym', price: 54, every: 1, month: 0, day: 1 },
-  { id: 's4', name: 'The Guardian', price: 36, every: 3, month: 1, day: 18 }, { id: 's5', name: 'Domain names', price: 44, every: 12, month: 4, day: 9 }, { id: 's6', name: 'Adobe Photography', price: 143, every: 12, month: 0, day: 27 }, { id: 's7', name: 'Bike insurance', price: 98, every: 12, month: 8, day: 3, stop: true },
+  { id: 's1', name: 'Photo storage', price: 2.99, every: 1, month: 0, day: 4 }, { id: 's2', name: 'Music', price: 10.99, every: 1, month: 0, day: 11 }, { id: 's3', name: 'Climbing gym', price: 54, every: 1, month: 0, day: 1 },
+  { id: 's4', name: 'Newspaper', price: 36, every: 3, month: 1, day: 18 }, { id: 's5', name: 'Domain names', price: 44, every: 12, month: 4, day: 9 }, { id: 's6', name: 'Photo editor', price: 143, every: 12, month: 0, day: 27 }, { id: 's7', name: 'Bike insurance', price: 98, every: 12, month: 8, day: 3, stop: true },
 ] }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const eur = n => '€' + n.toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })
@@ -18,7 +18,7 @@ export default function SubscriptionWheel() {
   const total = subs.reduce((a, x) => a + (x.stop ? 0 : yearly(x)), 0), saved = subs.reduce((a, x) => a + (x.stop ? yearly(x) : 0), 0)
   const hue = i => chart[i % chart.length], angle = (mo, da) => (mo + (da - 1) / 31) * 30 - 90, rad = a => a * Math.PI / 180
   const step = Math.min(narrow ? 13 : 24, (C - 40 - (narrow ? 66 : 118)) / Math.max(1, subs.length)), ring = i => C - (narrow ? 34 : 48) - i * step
-  const wait = x => Math.min(...dues(x).map(mo => { const days = (mo - m) * 30.4 + x.day - d; return Math.round(days < 0 ? days + 365 : days) }))
+  const wait = x => Math.min(...dues(x).map(mo => { const y = +today().slice(0, 4) + (mo < m || mo === m && x.day < d ? 1 : 0), last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate(); return Math.max(0, Math.round((Date.UTC(y, mo, Math.min(x.day, last)) - Date.parse(today())) / 864e5)) }))
   const next = [...subs].filter(x => !x.stop).sort((a, b) => wait(a) - wait(b))[0]
   const save = () => { const price = parseFloat(form.price); if (!form.name.trim() || !(price > 0)) return; const id = subs.add({ name: form.name.trim(), price, every: form.every, month: form.month, day: Math.max(1, Math.min(31, parseInt(form.day) || 1)) }); setForm(null); setAt(id) }
   const wheel = (
@@ -37,7 +37,7 @@ export default function SubscriptionWheel() {
       <Grid cols={narrow ? 1 : [size, 'fill']} gap={narrow ? 18 : 64} align="center" maxW={1160}>
         {wheel}
         <Col gap={narrow ? 14 : 22}>
-          <Text size={narrow ? 20 : 30} weight={500} leading={1.25}>{next ? `${next.name} is next, ${wait(next) ? `in ${wait(next)} days` : 'today'}: ${eur(next.price)}.` : 'Nothing renews.'}{saved > 0 ? <Text color="accent"> Stopping the crossed out saves {eur(Math.round(saved))} a year.</Text> : null}</Text>
+          <Text size={narrow ? 20 : 30} weight={500} leading={1.25}>{next ? `${next.name} is next, ${wait(next) > 1 ? `in ${wait(next)} days` : wait(next) ? 'tomorrow' : 'today'}: ${eur(next.price)}.` : 'Nothing renews.'}{saved > 0 ? <Text color="accent"> Stopping the crossed out saves {eur(Math.round(saved))} a year.</Text> : null}</Text>
           <Col gap={0}>
             {subs.map((x, i) => (
               <Row key={x.id} w="fill" minH={46} gap={12} border="line" borders="b" onPress={() => setAt(at === x.id ? null : x.id)} label={x.name}>

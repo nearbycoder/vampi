@@ -36,10 +36,10 @@ export default function Draws() {
   const Frame = small ? Col : Row
   return (
     <Frame w="fill" minH={screen.height} justify={small ? 'start' : 'center'} align={small ? 'start' : 'center'} gap={small ? 20 : 70} pad={small ? [16, 22] : 48}>
-      {small && <Text size={29} weight={700} leading={1.15}>{pairs ? (p ? `Give this to ${p.name}` : left.length ? 'Whose turn is it?' : 'Everybody knows.') : `${people.length} names in the hat`}</Text>}
+      {small && <Text size={29} weight={700} leading={1.15}>{pairs ? (p ? `Give this to ${p.name}` : left.length ? 'Whose turn is it?' : 'Everybody knows.') : `${people.length} name${people.length === 1 ? '' : 's'} in the hat`}</Text>}
       {envelope}
       <Col w={small ? 'fill' : 400} gap={20}>
-        {!small && <Text size={40} weight={700} leading={1.12}>{pairs ? (p ? `Give this to ${p.name}` : left.length ? 'Whose turn is it?' : 'Everybody knows.') : `${people.length} names in the hat`}</Text>}
+        {!small && <Text size={40} weight={700} leading={1.12}>{pairs ? (p ? `Give this to ${p.name}` : left.length ? 'Whose turn is it?' : 'Everybody knows.') : `${people.length} name${people.length === 1 ? '' : 's'} in the hat`}</Text>}
         <Text color="muted" leading={1.5}>{pairs ? (p ? (open ? 'Press the card to put it away, then pass this on.' : 'The others look away. Press the envelope.') : left.length ? 'Press your own name. Each envelope opens once.' : 'Nobody was drawn for themselves or for the person they asked not to have.') : 'Press a name to add a wish, or somebody they should not draw.'}</Text>
         {chips}
         {!pairs ? <><Input w="fill" icon="plus" placeholder="Another name" value={name} onChange={setName} onEnter={add} /><Input w="fill" label="What was agreed" placeholder="What was agreed" value={rule} onChange={setRule} /><Button size="lg" kind="primary" off={people.length < 3} onPress={start}>Draw the names</Button></>

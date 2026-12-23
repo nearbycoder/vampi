@@ -29,7 +29,7 @@ export default function GutLog() {
   const narrow = screen.narrow, d = new Date(now()), all = log.by('day'), one = log.get(id), days = Array.from({ length: 14 }, (_, i) => today(i - 13))
   const week = log.filter(e => e.day > today(-7)), mid = week.filter(e => e.form > 2 && e.form < 6).length, last = [...all].sort((a, b) => (a.day + clock(a.at) > b.day + clock(b.at) ? 1 : -1)).at(-1)
   const gapDays = last ? Math.round((new Date(today() + 'T12:00:00Z') - new Date(last.day + 'T12:00:00Z')) / 864e5) : 0
-  const add = form => setId(log.add({ day: today(), at: d.getUTCHours() * 60 + d.getUTCMinutes(), form, with: [] }))
+  const add = form => setId(log.add({ day: today(), at: d.getHours() * 60 + d.getMinutes(), form, with: [] }))
   const W = screen.width - (narrow ? 32 : 120), H = narrow ? 300 : 360, col = (W - 56) / 14, y = f => 18 + (f - 1) * (H - 62) / 6, dot = narrow ? 8 : 13
   const press = e => { const near = log.filter(x => x.day >= days[0]).map(x => [x.id, Math.hypot(56 + (days.indexOf(x.day) + 0.2 + x.at / 1440 * 0.6) * col - e.x, y(x.form) - e.y)]).sort((a, b) => a[1] - b[1])[0]; setId(near && near[1] < 26 ? near[0] : null) }
   return (

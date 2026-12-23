@@ -5,7 +5,7 @@ export const samples = { './rings': [{ who: 'Leonie', size: 54, metal: 'yellow',
 // Grams in a cubic centimetre, price of a gram, and the light and dark of each metal.
 const METAL = { yellow: ['Yellow gold', 15.4, 74, '#f0cd7c', '#a87625'], rose: ['Rose gold', 15, 72, '#eebba0', '#a5623f'], white: ['White gold', 15.7, 80, '#eceae2', '#8c8d88'], silver: ['Silver', 10.4, 1.2, '#f2f4f5', '#7f888c'], platinum: ['Platinum', 20.1, 42, '#dfe5e8', '#6d777c'] }
 const work = r => { const d = r.size / Math.PI, vol = Math.PI * (d + r.thick) * r.thick * r.wide / 1000, [, dens, per] = METAL[r.metal], g = vol * dens * 1.12, stone = r.stone ? r.stone ** 3 * 0.0037 : 0; return { d, g, carat: stone, sum: Math.round((g * per + 180 + stone * 2400 + r.words.trim().length * 3) / 5) * 5 } }
-const us = s => Math.round((s - 36.5) / 2.55 * 2) / 2, days = iso => Math.round((Date.parse(iso) - Date.parse(today())) / 864e5), when = n => n < 0 ? `${-n} days late` : n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`
+const us = s => Math.round((s - 36.5) / 2.55 * 2) / 2, days = iso => Math.round((Date.parse(iso) - Date.parse(today())) / 864e5), when = n => n < 0 ? `${-n} day${n < -1 ? 's' : ''} late` : n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`
 
 function Ring({ r, size, small, onSize }) {
   const [, , , hi, lo] = METAL[r.metal], w = work(r), mm = size / 34, c = size / 2, cy = c + (r.stone ? r.stone * mm * 0.35 : 0), R = (w.d / 2 + r.thick / 2) * mm, st = r.stone * mm * (small ? 1.3 : 1), top = cy - R - r.thick * mm / 2

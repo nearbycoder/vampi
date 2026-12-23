@@ -9,7 +9,7 @@ export const samples = { './phrases': [
   { name: 'Morning phrase', notes: [[21, 18, 16, 7], [21, 19, 17, 10], [20, 18, 15, 11], [21, 18, 16, 7]].flatMap(c => [c, c]) },
   { name: 'Lesson 4 repair', notes: [[21, 18, 16, 7], [22, 19, 17, 8], [23, 20, 18, 9], [22, 19, 17, 10], [21, 19, 17, 10], [20, 18, 15, 11], [20, 15, 18, 11], [21, 18, 16, 7]] } ] }
 const VOICES = ['Soprano', 'Alto', 'Tenor', 'Bass'], low = v => VOICES[v].toLowerCase(), RANGE = [[14, 26], [11, 22], [7, 18], [2, 15]], semis = p => Math.floor(p / 7) * 12 + [0, 2, 4, 5, 7, 9, 11][p % 7], letter = p => 'CDEFGAB'[p % 7]
-const chordOf = c => { const set = [...new Set(c.map(p => p % 7))], root = set.find(r => set.every(p => [0, 2, 4, 6].includes((p - r + 7) % 7)) && set.includes((r + 2) % 7)); return root === undefined ? '?' : 'I ii iii IV V vi vii°'.split(' ')[root] + (set.includes((root + 6) % 7) ? '7' : '') + ['', '', '6', '', '6/4', '', '2'][(c[3] % 7 - root + 7) % 7] }
+const chordOf = c => { const set = [...new Set(c.map(p => p % 7))], root = set.find(r => set.every(p => [0, 2, 4, 6].includes((p - r + 7) % 7)) && set.includes((r + 2) % 7)); return root === undefined ? '?' : 'I ii iii IV V vi vii°'.split(' ')[root] + (set.includes((root + 6) % 7) ? { 0: '7', 2: '6/5', 4: '4/3', 6: '4/2' } : { 0: '', 2: '6', 4: '6/4' })[(c[3] - root + 7) % 7] }
 const faultsOf = notes => notes.flatMap((c, i) => {
   const out = [], was = notes[i - 1]
   c.forEach((p, v) => {
@@ -64,7 +64,7 @@ export default function ChoraleChecker() {
   const step = d => notes[at[0]] && move(notes[at[0]][at[1]] + d)
   useKey('up', () => step(1)); useKey('down', () => step(-1))
   const fresh = () => setOpen(all.add({ name: 'New', notes: Array.from({ length: 8 }, () => [21, 18, 16, 7]) }))
-  if (!one) return <Page><Empty icon="pen" title="No all yet" action={<Button kind="primary" onPress={fresh}>New phrase</Button>} /></Page>
+  if (!one) return <Page><Empty icon="pen" title="No phrases yet" action={<Button kind="primary" onPress={fresh}>New phrase</Button>} /></Page>
   const Box = n ? Col : Row
   return (
     <Page gap={n ? 16 : 22} pad={n ? [14, 24] : [80, 48]}>

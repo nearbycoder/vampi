@@ -45,7 +45,7 @@ export default function QueenCalendar() {
           <Row w="fill" gap={10}><Entry grow label="Name of the round" value={r.name} onChange={name => rounds.put(r.id, { name })} weight={600} size={17} />
             <Icon name="trash" size={16} color="muted" label="Remove this round" onPress={() => rounds.remove(r.id)} /></Row>
           <Row w="fill"><Text grow>Graft on</Text>
-            <Entry type="date" label="Graft on" w={140} value={r.day} onChange={day => !isNaN(Date.parse(day)) && rounds.put(r.id, { day })} /></Row>
+            <Entry type="date" label="Graft on" w={140} value={r.day} onChange={day => /^\d{4}-\d\d-\d\d$/.test(day) && !isNaN(Date.parse(day)) && rounds.put(r.id, { day })} /></Row>
           {[['Grafted', 'graft', 90], ['Taken', 'took', r.graft], ['Came out', 'out', r.took], ['Laying', 'mated', r.out]].map(([l, k, max]) => <Row key={k} w="fill" gap={10}><Text w={78}>{l}</Text>
             <Draw grow h={10}>{({ w }) => <><Rect x={0} y={0} w={w} h={10} r={5} fill="raised" />
               <Rect x={0} y={0} w={w * r[k] / Math.max(1, r.graft)} h={10} r={5} fill="accent" /></>}</Draw>

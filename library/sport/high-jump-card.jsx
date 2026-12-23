@@ -1,5 +1,5 @@
 export const page = { title: 'High jump', icon: 'arrow-up', about: 'The judge’s card, with countback', style: {
-  dark: false, colors: { bg: '#fdf6f0', surface: '#ffffff', raised: '#f8e3d4', line: '#e3bfa6', text: '#2b1608', muted: '#855f48', accent: '#e2571e', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#fdf6f0', surface: '#ffffff', raised: '#f8e3d4', line: '#e3bfa6', text: '#2b1608', muted: '#855f48', accent: '#e2571e', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'grotesk', title: 'condensed' }, sizes: { sm: 13, md: 15 }, radius: { control: 6, card: 6 } } }
 export const samples = { './jumpers': [{ name: 'Oriol Vidal', tries: { 185: 'O', 190: 'O', 194: 'XO', 197: 'XX' } }, { name: 'Tomas Hruby', tries: { 185: 'XO', 190: 'O', 194: 'O', 197: 'X' } }, { name: 'Kwame Boateng', tries: { 185: 'P', 190: 'XXO', 194: 'O', 197: 'O' } }, { name: 'Jonas Lund', tries: { 185: 'O', 190: 'XXX' } }, { name: 'Remy Clairet', tries: { 185: 'O', 190: 'O', 194: 'XXX' } }] }
 const fails = t => [...(t ?? '')].filter(c => c === 'X').length

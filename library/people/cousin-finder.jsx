@@ -15,7 +15,7 @@ export default function Finder() {
   const above = x => { const seen = {}, todo = x ? [[x.id, [x.id]]] : []; while (todo.length) { const [id, way] = todo.shift(), r = people.get(id); if (!r || seen[id]) continue; seen[id] = way; for (const u of [r.a, r.b]) if (u) todo.push([u, [...way, u]]) } return seen }
   const link = (x, y) => { if (!x || !y) return null; const u = above(x), v = above(y), both = Object.keys(u).filter(id => v[id]).sort((m, n) => u[m].length + v[m].length - u[n].length - v[n].length); if (!both.length) return null; const top = both[0]; return { up: u[top], down: v[top], top, tops: both.filter(id => u[id].length === u[top].length && v[id].length === v[top].length) } }
   const word = l => {
-    const a = l.up.length - 1, b = l.down.length - 1, half = l.tops.length < 2 && a && b, m = Math.min(a, b), d = Math.abs(a - b)
+    const a = l.up.length - 1, b = l.down.length - 1, half = l.tops.length < 2 && a && b && [l.up, l.down].every(w => { const c = people.get(w.at(-2)); return c.a && c.b }), m = Math.min(a, b), d = Math.abs(a - b)
     if (!a && !b) return ['the same person', 1]
     if (!a) return [great(b - 1, 'parent'), 0]; if (!b) return [great(a - 1, 'child'), 0]
     if (m === 1 && !d) return [half ? 'half-siblings' : 'siblings', 1]

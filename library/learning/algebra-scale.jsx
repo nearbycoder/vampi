@@ -44,7 +44,7 @@ export default function AlgebraScale() {
         </Draw>
       </Col>
       <Col w={screen.narrow ? screen.width - 32 : 300} gap={16}>
-        <Text size="lg" weight={600} color={won ? 'good' : even ? 'text' : 'bad'}>{won ? `The box holds ${x}. Try it: ${eq(task).replaceAll('x', ` × ${x}`).replace(/^ × /, '1 × ')}` : even ? 'In balance. Tap a ball or a box to take it off.' : 'Out of balance. Take the same off the other side.'}</Text>
+        <Text size="lg" weight={600} color={won ? 'good' : even ? 'text' : 'bad'}>{won ? `The box holds ${x}. Try it: ${eq(task).replace(/(\d*)x/g, (_, n) => `${n || 1} × ${x}`)}` : even ? 'In balance. Tap a ball or a box to take it off.' : 'Out of balance. Take the same off the other side.'}</Text>
         <Row gap={8} wrap>
           {parts.map(k => <Button key={k} kind="primary" onPress={() => act({ a: a / k, b: b / k, c: c / k, d: d / k })}>Share both by {k}</Button>)}
           <Button icon="undo" off={!past.length} onPress={() => { setS(past.at(-1)); setPast(past.slice(0, -1)) }}>Put it back</Button>

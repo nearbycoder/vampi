@@ -5,7 +5,7 @@ export const samples = { './cooks': [
   { id: 'curry', name: 'Chickpea curry', words: 'Chop two onions. Not too fine.\nHeat 3 spoons of oil. Fry the onions until brown at the edges. [10]\nAdd garlic, ginger and the spices. Keep stirring. [1]\nTip in the tomatoes. Cook until the oil shows. [8]\nAdd the chickpeas and a cup of water. Lid half on. [15]\nSalt, lemon, coriander. Taste it.' },
   { id: 'omelette', name: 'A plain omelette', words: 'Beat 3 eggs with salt. Stop while you can still see white.\nFoam a spoon of butter in a hot pan.\nEggs in. Drag the edges to the middle. [1]\nFold in three. Out onto a warm plate.' }] }
 const INKS = ['#1238d6', '#c42a1c', '#0b6b4a', '#7a1f6e', '#9a4a00', '#0a5a78'], read = t => t.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const m = l.match(/^(.*?)\s*\[([\d.]+)\]$/); return m ? { text: m[1], mins: +m[2] } : { text: l } })
-const clock = s => `${Math.floor(s / 60)}:${String(Math.ceil(s) % 60).padStart(2, '0')}`
+const clock = x => { const s = Math.ceil(x); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
 
 export default function Aloud() {
   const cooks = useRecords('./cooks'), small = screen.narrow

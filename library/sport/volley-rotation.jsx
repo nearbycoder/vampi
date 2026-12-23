@@ -21,7 +21,8 @@ export default function Rotation() {
     if (end) return
     if (mine) { setUs(us + 1); if (!serve) { setTurn((turn + 1) % 6); setServe(true) } } else { setThem(them + 1); setServe(false) }
   }
-  const next = () => { setSets(sets[0] + sets[1] >= 4 ? [0, 0] : us > them ? [sets[0] + 1, sets[1]] : [sets[0], sets[1] + 1]); setUs(0); setThem(0) }
+  const after = [sets[0] + (us > them ? 1 : 0), sets[1] + (us > them ? 0 : 1)], last = after.includes(3)
+  const next = () => { setSets(last ? [0, 0] : after); setUs(0); setThem(0) }
   const swap = i => { if (edit === null) return setEdit(i); if (edit !== i) setTeam(team.map((p, k) => (k === i ? team[edit] : k === edit ? team[i] : p))); setEdit(null) }
   const front = [2, 3, 4].map(p => team[who(p)]), set = front.some(p => p.role === 'Setter'), man = edit !== null && team[edit], change = c => setTeam(team.map((p, k) => (k === edit ? { ...p, ...c } : p)))
   const court = (
@@ -49,7 +50,7 @@ export default function Rotation() {
   const side = (
     <Col grow={!small} gap={small ? 16 : 26}>
       <Row w="fill" gap={0} align="stretch">{score(us, 'Us', true)}{score(them, 'Them', false)}</Row>
-      {end ? <Button wide size="lg" kind="primary" onPress={next}>{us > them ? 'Set won. Next set' : 'Set lost. Next set'}</Button>
+      {end ? <Button wide size="lg" kind="primary" onPress={next}>{`${last ? 'Match' : 'Set'} ${us > them ? 'won' : 'lost'}. Next ${last ? 'match' : 'set'}`}</Button>
         : <Text size="lg" weight={600}>{`${team[who(1)].name} ${serve ? 'serves' : 'serves next'}. ${set ? 'The setter is in front, two can attack.' : 'The setter is behind, three can attack.'}`}</Text>}
       <Row gap={8} w="fill" wrap><Button icon="refresh" onPress={() => setTurn((turn + 1) % 6)}>Rotate</Button><Button icon="undo" onPress={() => setTurn((turn + 5) % 6)}>Rotate back</Button><Button kind="outline" onPress={() => setServe(!serve)}>{serve ? 'They serve' : 'We serve'}</Button></Row>
       {man

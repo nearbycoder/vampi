@@ -48,7 +48,7 @@ export default function PictureWall() {
             </Fragment>
           )
         })}
-        {one && <><Path d={`M${X(one.x)} ${Y(nail(one))}V${Y(36)}M${X(0)} ${Y(nail(one))}H${X(one.x)}`} stroke="accent" strokeW={1.2} dash={[4, 4]} /><Circle cx={X(one.x)} cy={Y(nail(one))} r={4.5} fill="accent" /><Label x={X(one.x) + 8} y={Y(70)} size={14} weight={600} color="accent">{`${nail(one)} cm`}</Label><Label x={X(one.x / 2)} y={Y(nail(one)) - 8} anchor="center" size={14} weight={600} color="accent">{`${Math.round(one.x)} cm`}</Label></>}
+        {one && <><Path d={`M${X(one.x)} ${Y(nail(one))}V${Y(36)}M${X(0)} ${Y(nail(one))}H${X(one.x)}`} stroke="accent" strokeW={1.2} dash={[4, 4]} /><Circle cx={X(one.x)} cy={Y(nail(one))} r={4.5} fill="accent" /><Label x={X(one.x) + (X(one.x) > W - 64 ? -8 : 8)} y={Y(70)} anchor={X(one.x) > W - 64 ? 'end' : 'start'} size={14} weight={600} color="accent">{`${nail(one)} cm`}</Label><Label x={X(one.x / 2)} y={Y(nail(one)) - 8} anchor="center" size={14} weight={600} color="accent">{`${Math.round(one.x)} cm`}</Label></>}
       </Draw>
       <Row w="fill" grow={screen.narrow ? undefined : 1} gap={screen.narrow ? 14 : 26} pad={screen.narrow ? [16, 18] : [36, 20]} wrap={screen.narrow} align="center" bg="#22352c">
         {one ? <>

@@ -28,7 +28,7 @@ export default function Capsule() {
   const save = () => { if (!draft.name.trim()) return; const { id, ...f } = draft; clothes.put(id ?? `c${now()}`, f); setDraft(null) }
   return (
     <Col w="fill" pad={small ? [16, 24] : [56, 44]} gap={small ? 28 : 40}>
-      <Row w="fill" align="end" gap={20} wrap={small}><Text font="title" size={small ? 38 : 60} weight={500} leading={1.05} grow minW={small ? 340 : 0}>{clothes.length} pieces, {tops.length * legs.length} outfits, {days.length} days</Text>
+      <Row w="fill" align="end" gap={20} wrap={small}><Text font="title" size={small ? 38 : 60} weight={500} leading={1.05} grow minW={small ? 340 : 0}>{clothes.length} piece{clothes.length === 1 ? '' : 's'}, {tops.length * legs.length} outfits, {days.length} day{days.length === 1 ? '' : 's'}</Text>
         <Row gap={10}><Text color="muted">Wash every</Text><Stepper value={wash} min={2} max={14} onChange={setWash} /><Text color="muted">days</Text></Row></Row>
       <Grid minCol={small ? 104 : 118} gap={small ? 10 : 14}>
         {clothes.map(c => <Col key={c.id} gap={6} align="center" bg="surface" radius={6} pad={[8, 14]} onPress={() => setDraft(c)} label={`Change ${c.name}`} hover={{ bg: 'raised' }} opacity={idle.includes(c) ? 0.55 : 1} enter="fade"><Piece c={c} size={small ? 66 : 88} />

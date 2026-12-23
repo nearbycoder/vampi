@@ -1,5 +1,5 @@
 export const page = { title: 'Lexicon', icon: 'book', about: 'A dictionary of the words you met and kept', style: {
-  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#eef3ee', line: '#cdd6cf', text: '#13201a', muted: '#5b6b62', accent: '#0a6b45', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#eef3ee', line: '#cdd6cf', text: '#13201a', muted: '#5b6b62', accent: '#0a6b45', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'serif', title: 'didone' }, radius: { control: 4, card: 0 } } }
 export const samples = { './words': [
   ['apricity', 'a-PRISS-ity', 'noun', 'The warmth of the sun in winter.', 'In a list of words nobody uses. Used it the same day.'], ['crepuscular', 'kri-PUSS-kyu-lar', 'adjective', 'Active or happening at dusk or dawn.', 'A sign about bats.'], ['desultory', 'DEZ-ul-tree', 'adjective', 'Going from one thing to another without a plan. From a Roman rider who leapt between horses.', 'A review of a concert'],

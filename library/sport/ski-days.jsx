@@ -38,8 +38,8 @@ export default function SkiDays() {
     <Col w="fill" minH={screen.height} justify="between" gap={small ? 20 : 0}>
       <Two w="fill" align="start" gap={small ? 18 : 40} pad={small ? [18, 22, 18, 18] : [44, 56, 0, 56]}>
         <Col grow={!small} gap={0}>
-          <Text size={small ? 74 : 128} weight={600} leading={0.95} track={-4}>{total.toLocaleString('en-US').replace(',', ' ')}</Text>
-          <Text size="lg" color="muted">{`metres down in ${days.length} days, ${(total / EVEREST).toFixed(1)} times Everest`}</Text>
+          <Text size={small ? 74 : 128} weight={600} leading={0.95} track={-4}>{total.toLocaleString('en-US').replaceAll(',', ' ')}</Text>
+          <Text size="lg" color="muted">{`metres down in ${days.length} ${days.length === 1 ? 'day' : 'days'}, ${(total / EVEREST).toFixed(1)} times Everest`}</Text>
         </Col>
         <Button kind="primary" size="lg" icon="plus" onPress={() => setAdding(true)}>Add a day</Button>
       </Two>

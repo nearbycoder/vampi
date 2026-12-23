@@ -16,7 +16,7 @@ const framesOf = rolls => {
   let t = 0, known = true
   return out.map(f => { if (f.sum == null) known = false; if (known) t += f.sum; return { ...f, total: known && f.rolls.length ? t : null } })
 }
-const signs = (l, last) => l.map((n, i) => { const fresh = i === 0 || (last && l.slice(0, i).reduce((a, b) => a + b, 0) % 10 === 0 && (l[i - 1] === 10 || i === 2)); return n === 10 && fresh ? 'X' : !fresh && l[i - 1] + n === 10 ? '/' : n === 0 ? '–' : n })
+const signs = (l, last) => l.map((n, i) => { const fresh = i === 0 || (last && (i === 1 || l[0] === 10 ? l[i - 1] === 10 : true)); return n === 10 && fresh ? 'X' : !fresh && l[i - 1] + n === 10 ? '/' : n === 0 ? '–' : n })
 
 export default function TenPin() {
   const [games, setGames] = useSaved('games', [{ name: 'Rosa', rolls: [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [0, 1, 2, 4, 5, 7, 8], [3, 6, 9], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [0, 1, 3, 4, 6, 7, 8, 9], [5]] }, { name: 'Ivan', rolls: [[0, 2, 4, 5, 8, 9], [1, 3, 6], [0, 1, 2, 3, 4, 5, 6, 7, 8], [9], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]] }])
@@ -62,7 +62,7 @@ export default function TenPin() {
         {deck}
         <Col grow={!small} gap={small ? 14 : 22}>
           <Text font="title" size={small ? 40 : 68} leading={1.3} color="good">{over ? 'Full house' : `Frame ${at + 1}`}</Text>
-          <Text size="lg">{over ? `${game.name} finishes on ${frames[9].total}.` : `${game.name}, ${before.length ? 'second ball' : 'first ball'}. The best still possible is ${best}.`}</Text>
+          <Text size="lg">{over ? `${game.name} finishes on ${frames[9].total}.` : `${game.name}, ${['first', 'second', 'third'][f.rolls.length]} ball. The best still possible is ${best}.`}</Text>
           <Row gap={8} wrap w="fill"><Button size="lg" kind="primary" off={over} onPress={() => roll(down)}>{down.length ? `${down.length} down` : 'Gutter'}</Button><Button size="lg" off={over} onPress={() => roll([...Array(10).keys()].filter(i => !before.includes(i)))}>{before.length ? 'Spare' : 'Strike'}</Button><Button size="lg" kind="quiet" icon="undo" onPress={undo}>Undo</Button></Row>
           <Row gap={8}><Button size="sm" kind="outline" icon="plus" off={games.length > 3} onPress={() => setGames([...games, { name: `Player ${games.length + 1}`, rolls: [] }])}>Player</Button><Button size="sm" kind="outline" onPress={() => { setGames(games.map(g => ({ ...g, rolls: [] }))); setWho(0); setDown([]) }}>New game</Button></Row>
         </Col>

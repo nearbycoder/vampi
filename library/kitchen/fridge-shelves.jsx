@@ -58,7 +58,7 @@ export default function Fridge() {
         ) : (
           <Col gap={12}>
             <Text size={small ? 30 : 40} weight={600} leading={1.08} track={-1}>{tonight.length ? `Tonight: ${tonight.slice(0, 3).map(x => x.name.toLowerCase()).join(', ')}` : 'Cook what you like'}</Text>
-            <Text color="muted" leading={1.5}>{food.length} things inside.{late ? ` ${late} past ${late === 1 ? 'its' : 'their'} day: smell before you trust.` : ''}</Text>
+            <Text color="muted" leading={1.5}>{food.length} {food.length === 1 ? 'thing' : 'things'} inside.{late ? ` ${late} past ${late === 1 ? 'its' : 'their'} day: smell before you trust.` : ''}</Text>
           </Col>)}
         {!small && <Space />}
         <Input placeholder="Put something in" value={name} onChange={setName} onEnter={add} end={<Icon name="plus" size={18} label="Put it in" onPress={add} />} />

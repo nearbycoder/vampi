@@ -2,6 +2,7 @@ export const page = { title: 'Finish by', icon: 'bookmark', about: 'How many pag
 export const samples = { './books': [
   { title: 'The Odyssey', why: 'Reading group', pages: 541, by: today(12), start: today(-9), log: { [today(-9)]: 20, [today(-8)]: 58, [today(-7)]: 96, [today(-5)]: 141, [today(-4)]: 180, [today(-2)]: 214, [today(-1)]: 247 } },
   { title: 'Silent Spring', why: 'Back to the library', pages: 297, by: today(4), start: today(-3), log: { [today(-3)]: 31, [today(-1)]: 88 } } ] }
+const many = n => `${n} ${n === 1 ? 'day' : 'days'}`
 const DAYS = 'Sun Mon Tue Wed Thu Fri Sat'.split(' '), MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')
 const span = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5), dateOf = d => `${DAYS[new Date(d + 'T12:00:00Z').getUTCDay()]} ${+d.slice(8)} ${MONTHS[+d.slice(5, 7) - 1]}`
 
@@ -40,7 +41,7 @@ export default function FinishBy() {
         <Side w="fill" gap={screen.narrow ? 14 : 40} align="start">
           <Row gap={16} align="center"><Text size={screen.narrow ? 72 : 96} weight={600} leading={0.95} track={-3}>{left ? need : 'Done'}</Text>{left > 0 && <Text size="lg" color="muted">pages a day{'\n'}until {dateOf(b.by)}</Text>}</Row>
           <Col grow={!screen.narrow} w={screen.narrow ? 'fill' : undefined} gap={10} pad={[0, 8]}>
-            <Text size="lg">{!left ? 'Every page is on the left.' : b.by < today() ? `The date has passed with ${left} pages to go.` : end === null ? 'Not begun yet.' : end <= days - 1 ? `At your pace you finish ${days - 1 - end ? `${days - 1 - end} days early` : 'on the day itself'}.` : `At your pace you are ${end - days + 1} days late.`}</Text>
+            <Text size="lg">{!left ? 'Every page is on the left.' : b.by < today() ? `The date has passed with ${left} pages to go.` : end === null ? 'Not begun yet.' : end <= days - 1 ? `At your pace you finish ${days - 1 - end ? `${many(days - 1 - end)} early` : 'on the day itself'}.` : `At your pace you are ${many(end - days + 1)} late.`}</Text>
             <Text color="muted">{read ? `${read} pages read today${read >= need ? ', which is enough' : `, ${need - read} to go`}.` : 'Nothing read today yet.'}{b.why ? ` For: ${b.why.toLowerCase()}.` : ''}</Text>
             <Row gap={8} wrap><Button kind="primary" off={!left} onPress={() => mark(at + need - Math.min(need, read) || at + need)}>Read today’s share</Button><Button off={!left} onPress={() => mark(at + 1)}>One page</Button><Button kind="quiet" off={!log[today()]} onPress={() => { const { [today()]: _, ...rest } = log; books.put(b.id, { log: rest }) }}>Undo today</Button></Row>
           </Col>

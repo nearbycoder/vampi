@@ -40,7 +40,7 @@ export default function Floor() {
   return (
     <Flow w="fill" minH={screen.height} align="stretch" gap={0}>
       <Col grow={!small} pad={small ? 12 : 28} gap={14}>
-        <Row w="fill" gap={12} align="end"><Text size={small ? 28 : 34} weight={600} leading={1.1}>{guests}</Text><Text color="muted" grow>of {seats} seats, {tables.length - full.length} tables free</Text><Button kind="quiet" icon="plus" onPress={more}>Table</Button></Row>
+        <Row w="fill" gap={12} align="end"><Text size={small ? 28 : 34} weight={600} leading={1.1}>{guests}</Text><Text color="muted" grow>of {seats} seats, {tables.length - full.length} {tables.length - full.length === 1 ? 'table' : 'tables'} free</Text><Button kind="quiet" icon="plus" onPress={more}>Table</Button></Row>
         <Stack w={W} h={H} radius={16} border="line" clip bg="surface/50">
           <Draw x={0} y={0} w={W} h={H}><Rect x={W * 0.3} y={H - 9} w={W * 0.14} h={9} fill="muted" /><Label x={W * 0.37} y={H - 18} anchor="center" size={12} color="muted">Door</Label>{!small && <><Rect x={W * 0.6} y={H - 12} w={W * 0.36} h={12} fill="line" /><Label x={W * 0.78} y={H - 20} anchor="center" size={12} color="muted">Kitchen pass</Label></>}</Draw>
           {tables.map(x => <Table key={x.id} t={x} W={W} H={H} k={k} time={time} on={x.id === at} onPress={() => setAt(x.id)} onMove={p => tables.put(x.id, p)} />)}

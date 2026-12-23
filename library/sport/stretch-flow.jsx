@@ -27,7 +27,7 @@ function Figure({ pose, w, color = 'text', thick = 5, ground }) {
 
 export default function AfterTheRun() {
   const [skip, setSkip] = useSaved('skip', [])
-  const [days, setDays] = useSaved('days', ['2026-12-22', '2026-12-20', '2026-12-19', '2026-12-17'])
+  const [days, setDays] = useSaved('days', [today(-1), today(-3), today(-4), today(-6)])
   const [run, setRun] = useState({ i: 0, side: 0, gone: 0, since: null })
   useNow(run.since ? 100 : 60000)
   const small = screen.narrow, list = POSES.filter(p => !skip.includes(p[0])), i = Math.min(run.i, list.length - 1), pose = list[i] ?? POSES[0], on = !!run.since, gone = run.gone + (on ? (now() - run.since) / 1000 : 0), left = Math.max(0, pose[1] - gone), over = run.i >= list.length
@@ -52,7 +52,7 @@ export default function AfterTheRun() {
       <Two w="fill" gap={small ? 14 : 70} align="center" justify="center">
         {stage}
         <Col grow={!small} gap={small ? 10 : 20} w={small ? 'fill' : undefined}>
-          <Text color="muted" italic>{over ? 'Done for today' : `${i + 1} of ${list.length}${pose[2] ? `, ${run.side ? 'right' : 'left'} side` : ''}${on ? `, ${breath > 0.5 === Math.cos(gone / 8 * Math.PI * 2 - Math.PI / 2) > 0 ? 'breathe in' : 'breathe out'}` : ''}`}</Text>
+          <Text color="muted" italic>{over ? 'Done for today' : `${i + 1} of ${list.length}${pose[2] ? `, ${run.side ? 'right' : 'left'} side` : ''}${on ? `, ${gone % 8 < 4 ? 'breathe in' : 'breathe out'}` : ''}`}</Text>
           <Text size={small ? 34 : 60} weight={400} leading={1.08}>{over ? 'Well stretched' : pose[0]}</Text>
           <Text size={small ? 17 : 21} color="muted">{over ? `${days.filter(d => d > today(-7)).length} times in the last seven days.` : pose[3]}</Text>
           <Row gap={14} w="fill"><Text size={small ? 60 : 84} weight={300} leading={1.1}>{mm(over ? 0 : Math.ceil(left))}</Text><Button size="lg" kind="primary" icon={on ? 'pause' : 'play'} onPress={toggle}>{on ? 'Pause' : over ? 'Again' : 'Begin'}</Button>{!over && <Button size="lg" kind="quiet" iconEnd="chevron-right" onPress={next}>Next</Button>}</Row>

@@ -4,7 +4,7 @@ export const page = { title: 'Wrong tin', icon: 'cake', about: 'Turn a cake for 
 const KINDS = ['round', 'square', 'loaf'], NAMES = { round: 'Round', square: 'Square', loaf: 'Oblong' }, START = '225 g butter\n225 g caster sugar\n4 eggs\n225 g self-raising flour\n2 tbsp milk\n1 tsp vanilla'
 const area = t => t.kind === 'round' ? Math.PI * t.a * t.a / 4 : t.a * (t.kind === 'loaf' ? t.b : t.a), vol = t => area(t) * t.h, side = t => t.kind === 'loaf' ? [t.a, t.b] : [t.a, t.a], told = t => t.kind === 'loaf' ? `${t.a} × ${t.b} cm` : `${t.a} cm ${t.kind}`
 const read = l => { const m = l.trim().match(/^([\d.]+)\s*(.*)$/); return m ? [+m[1], m[2]] : [0, l.trim()] }
-const neat = (n, what) => /^(g|ml)\b/.test(what) ? String(Math.round(n / (n > 40 ? 5 : 1)) * (n > 40 ? 5 : 1)) : (() => { const q = Math.max(0.25, Math.round(n * 4) / 4), w = Math.floor(q); return `${w || ''}${['', '¼', '½', '¾'][(q - w) * 4]}` })()
+const neat = (n, what) => /^(g|ml)\b/.test(what) ? n < 1 ? n.toFixed(1) : String(Math.round(n / (n > 40 ? 5 : 1)) * (n > 40 ? 5 : 1)) : (() => { const q = Math.max(0.25, Math.round(n * 4) / 4), w = Math.floor(q); return `${w || ''}${['', '¼', '½', '¾'][(q - w) * 4]}` })()
 
 // Both tins to one scale on squared paper: from above, and from the side under it.
 function Plan({ from, to, w, h, onSize }) {

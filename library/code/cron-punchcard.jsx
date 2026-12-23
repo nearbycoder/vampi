@@ -27,12 +27,12 @@ function say({ p, sets: [m, h, d, mo, w] }) {
   const every = p[0].match(/^\*\/(\d+)$/), hours = p[1] === '*' ? '' : p[1].match(/^\d+-\d+$/) ? ` from ${two(h[0])}:00 to ${two(h.at(-1))}:59` : ` in hours ${list(h.map(two))}`
   const t = m.length * h.length < 7 && p[1] !== '*' ? `At ${list(h.flatMap(x => m.map(y => `${two(x)}:${two(y)}`)))}` : p[0] === '*' ? `Every minute${hours}` : every ? `Every ${every[1]} minutes${hours}` : `At minute ${list(m)} of each hour${p[1] === '*' ? '' : hours}`
   const wk = w.join() === '1,2,3,4,5' ? 'on weekdays' : w.join() === '0,6' ? 'at weekends' : `on ${list(w.map(x => cap(DAY[x])))}`, dm = `on day ${list(d)} of the month`
-  return `${t}, ${p[2] === '*' && p[4] === '*' ? 'every day' : p[2] === '*' ? wk : p[4] === '*' ? dm : `${dm} or ${wk}`}${p[3] === '*' ? '' : ` in ${list(mo.map(x => cap(MON[x - 1])))}`}.`
+  return `${t}, ${p[2] === '*' && p[4] === '*' ? 'every day' : p[2] === '*' ? wk : p[4] === '*' ? dm : `${dm} ${p[2][0] !== '*' && p[4][0] !== '*' ? 'or' : 'and'} ${wk}`}${p[3] === '*' ? '' : ` in ${list(mo.map(x => cap(MON[x - 1])))}`}.`
 }
 function next({ p, sets: [m, h, d, mo, w] }, from, many) {
   const out = [], s = new Date(from)
   for (let k = 0; k < 1500 && out.length < many; k++) { const x = new Date(s.getFullYear(), s.getMonth(), s.getDate() + k), a = d.includes(x.getDate()), b = w.includes(x.getDay())
-    if (!mo.includes(x.getMonth() + 1) || !(p[2] !== '*' && p[4] !== '*' ? a || b : a && b)) continue
+    if (!mo.includes(x.getMonth() + 1) || !(p[2][0] !== '*' && p[4][0] !== '*' ? a || b : a && b)) continue
     for (const hh of h) for (const mm of m) { const t = new Date(x.getFullYear(), x.getMonth(), x.getDate(), hh, mm); if (t.getTime() > from && out.length < many) out.push(t) } }
   return out
 }

@@ -77,7 +77,7 @@ export default function RoomPlanner() {
   const bad = one && wrong(one)
   const block = (
     <Col w={screen.narrow ? 'fill' : 320} h={screen.narrow ? undefined : 'fill'} border="text" borders={screen.narrow ? 't' : 'l'} borderW={2}>
-      <Col gap={2} pad={20} border="text" borders="b"><Text size="sm" color="muted" upper>Plan 1:50</Text><Entry value={name} onChange={setName} size="lg" weight={600} label="Room" /></Col>
+      <Col gap={2} pad={20} border="text" borders="b"><Text size="sm" color="muted" upper>Squares of 50 cm</Text><Entry value={name} onChange={setName} size="lg" weight={600} label="Room" /></Col>
       <Row w="fill" pad={20} gap={16} border="text" borders="b">
         {[['w', 'Width'], ['d', 'Depth']].map(([k, l]) => <Col key={k} grow gap={6}><Text size="sm">{l}</Text><Stepper value={room[k]} min={220} max={900} step={10} onChange={v => setRoom({ ...room, [k]: v })} /></Col>)}
       </Row>

@@ -15,7 +15,7 @@ export default function FeelingWheel() {
   const [core, setCore] = useState(null)
   const [word, setWord] = useState(null)
   const [note, setNote] = useState('')
-  const narrow = screen.narrow, S = narrow ? screen.width - 20 : Math.min(730, screen.height - 50), c = S / 2, r0 = S * 0.095, r1 = S * 0.27, r2 = S * 0.485, d = new Date(now()), at = d.getUTCHours() * 60 + d.getUTCMinutes()
+  const narrow = screen.narrow, S = narrow ? screen.width - 20 : Math.min(730, screen.height - 50), c = S / 2, r0 = S * 0.095, r1 = S * 0.27, r2 = S * 0.485, d = new Date(now()), at = d.getHours() * 60 + d.getMinutes()
   const p = (r, a) => `${(c + r * Math.cos(a)).toFixed(1)} ${(c + r * Math.sin(a)).toFixed(1)}`, A = Math.PI / 3
   const wedge = (a, b, r, R) => `M${p(r, a)}L${p(R, a)}A${R} ${R} 0 0 1 ${p(R, b)}L${p(r, b)}A${r} ${r} 0 0 0 ${p(r, a)}Z`
   const press = e => {

@@ -1,7 +1,7 @@
 export const page = { title: 'Share Lots', icon: 'layers', about: 'Sell the oldest shares first and see the taxed gain', style: {
   dark: true, colors: { bg: '#0e1836', surface: '#16224a', raised: '#1f2e60', line: '#33447f', text: '#f6ead6', muted: '#9aa8d4', accent: '#f2a65a', onAccent: '#0e1836', win: '#74d3ae', lose: '#ff7f7f', cost: '#40539a' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 4, card: 4 } } }
-export const samples = { './lots': [{ day: '2023-03-14', qty: 30, cost: 31.2 }, { day: '2023-11-02', qty: 18, cost: 44.9 }, { day: '2024-08-20', qty: 25, cost: 38.5 }, { day: '2026-02-11', qty: 22, cost: 58.4 }, { day: '2026-09-30', qty: 15, cost: 71.3 }] }
+export const samples = { './lots': [{ day: '2023-03-14', qty: 30, cost: 31.2 }, { day: '2023-11-02', qty: 18, cost: 44.9 }, { day: '2024-08-20', qty: 25, cost: 38.5 }, { day: today(-315), qty: 22, cost: 58.4 }, { day: today(-84), qty: 15, cost: 71.3 }] }
 const eur = (n, d = 0) => (n < 0 ? '\u2212' : '') + '€' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }), M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 export default function ShareLots() {

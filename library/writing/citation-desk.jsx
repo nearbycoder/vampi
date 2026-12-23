@@ -27,8 +27,8 @@ const STYLES = {
     const who = s.last ? dot(s.first ? `${s.last}, ${s.first}` : s.last) + ' ' : ''
     if (s.kind === 'Book') return [[who], [dot(s.title), true], [` ${s.city ? s.city + ': ' : ''}${[s.where, s.year].filter(Boolean).join(', ')}.`]]
     const [vol, no] = s.no.split('.')
-    return [[`${who}“${dot(s.title)}” `], [s.where, true], [`${vol ? ' ' + vol : ''}${no ? `, no. ${no}` : ''}${s.year ? ` (${s.year})` : ''}${s.pages ? `: ${s.pages}` : ''}${s.link ? `. ${s.link}` : ''}.`]]
-  }, short: s => `(${s.last || s.title} ${s.year || 'n.d.'})` } }
+    return [[`${who}“${dot(s.title)}” `], [s.where, true], [`${vol ? ' ' + vol : ''}${no ? `, no. ${no}` : ''}${s.year ? s.kind === 'Article' ? ` (${s.year})` : `, ${s.year}` : ''}${s.pages ? `: ${s.pages}` : ''}${s.link ? `. ${s.link}` : ''}.`]]
+  }, short: s => `${s.last ? s.last + ', ' : ''}${s.kind === 'Book' ? s.title : `“${s.title}”`}` } }
 const plain = bits => bits.map(b => b[0]).join('').trim()
 const BLANK = { kind: 'Book', last: '', first: '', year: '', title: '', where: '', city: '', no: '', pages: '', link: '' }
 

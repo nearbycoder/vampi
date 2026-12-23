@@ -32,7 +32,7 @@ export default function Break() {
   const small = screen.narrow, g = play(shots), sum = g.brk.reduce((a, b) => a + b, 0), add = s => { setShots([...shots, s]); setFoul(false) }
   const can = n => !g.over && (g.want === 'red' ? n === 1 : g.want === 'any' ? n > 1 : n === g.colour), lead = g.score[g.turn] - g.score[1 - g.turn]
   const say = g.over ? (g.score[0] === g.score[1] ? 'Level. The black goes back on its spot.' : `${names[g.score[0] > g.score[1] ? 0 : 1]} takes the frame.`)
-    : lead < 0 ? (-lead > g.left ? `${names[g.turn]} needs ${Math.ceil((-lead - g.left) / 4)} snookers.` : `${names[g.turn]} is ${-lead} behind with ${g.left} on the table.`) : lead > g.left ? `${names[g.turn]} is ${lead} up with only ${g.left} left. That is enough.` : `${lead ? `${lead} ahead` : 'Level'}, ${g.left} still on the table.`
+    : lead < 0 ? (-lead > g.left ? `${names[g.turn]} needs ${Math.ceil((-lead - g.left) / 4)} ${-lead - g.left > 4 ? 'snookers' : 'snooker'}.` : `${names[g.turn]} is ${-lead} behind with ${g.left} on the table.`) : lead > g.left ? `${names[g.turn]} is ${lead} up with only ${g.left} left. That is enough.` : `${lead ? `${lead} ahead` : 'Level'}, ${g.left} still on the table.`
   const side = i => (
     <Col key={i} grow gap={0} align={i ? 'end' : 'start'} pad={[10, 0, 0, 0]} border={i === g.turn && !g.over ? 'text' : 'line'} borders="t" borderW={i === g.turn && !g.over ? 4 : 1}>
       <Entry value={names[i]} onChange={v => setNames(names.map((n, k) => (k === i ? v : n)))} label="Player" align={i ? 'end' : 'start'} size={18} weight={600} />

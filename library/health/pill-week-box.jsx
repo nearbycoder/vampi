@@ -1,5 +1,5 @@
 export const page = { title: 'Pill box', icon: 'pill', about: 'A week of compartments to press', style: {
-  dark: false, colors: { bg: '#e4ebe8', surface: '#f7faf8', raised: '#d3dfdb', line: '#a9beb8', text: '#16302b', muted: '#4c6a63', accent: '#0f6b5c', onAccent: '#f4fffb' },
+  dark: false, colors: { bg: '#e4ebe8', surface: '#f7faf8', raised: '#d3dfdb', line: '#a9beb8', text: '#16302b', muted: '#4c6a63', accent: '#0f6b5c', onAccent: '#f4fffb', bad: '#a8321f' },
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 17, card: 22 } } }
 
 const SLOTS = ['Morning', 'Noon', 'Evening', 'Night'], FROM = [5, 11, 16, 21]
@@ -42,7 +42,7 @@ function Cell({ pills, open, now: here, letter, onPress, label }) {
 export default function PillBox() {
   const pills = useRecords('./pills'), done = useRecords('./taken')
   const [edit, setEdit] = useState(null)
-  const hour = new Date(now()).getUTCHours(), slot = Math.max(0, FROM.findLastIndex(h => hour >= h)), day = today()
+  const hour = new Date(now()).getHours(), slot = Math.max(0, FROM.findLastIndex(h => hour >= h)), day = today()
   const back = (dayOf(day) + 6) % 7, week = Array.from({ length: 7 }, (_, i) => today(i - back))
   const inSlot = s => pills.filter(p => p.slots.includes(s)), isOpen = (d, s) => !!done.get(`${d}-${s}`)?.on
   const flip = (d, s) => done.put(`${d}-${s}`, { on: !isOpen(d, s) })

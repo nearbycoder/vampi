@@ -29,7 +29,7 @@ export default function OneQuestion() {
       <Col w="fill" minH={H} pad={narrow ? [18, 20] : [56, 36]} gap={narrow ? 22 : 30}>
         <Row w="fill" gap={12}><Entry grow size={narrow ? 19 : 24} weight={600} label="The question" value={ask} onChange={setAsk} /><Button kind="primary" onPress={() => setStep('ask')}>Ask the next one</Button></Row>
         <Row w="fill" gap={narrow ? 20 : 60} align="end" wrap={narrow}>
-          <Col gap={0} w={narrow ? 354 : 300}><Text size={narrow ? 104 : 160} weight={700} leading={0.95} track={-5}>{score > 0 ? '+' : ''}{score}</Text><Text color="muted">{all} answers. {fans} would send a friend, {foes} would not, the rest shrug.</Text></Col>
+          <Col gap={0} w={narrow ? 354 : 300}><Text size={narrow ? 104 : 160} weight={700} leading={0.95} track={-5}>{score > 0 ? '+' : ''}{score}</Text><Text color="muted">{all} answer{all === 1 ? '' : 's'}. {fans} would send a friend, {foes} would not, the rest shrug.</Text></Col>
           <Draw grow minW={narrow ? 354 : 0} h={narrow ? 210 : 320} onPress={e => { const i = Math.max(0, Math.min(10, Math.floor(e.x / e.w * 11))); setOnly(only === i ? null : i) }} label="Answers by score">
             {({ w, h }) => count.map((c, i) => { const cw = w / 11, r = Math.min(cw * 0.42, (h - 34) / top / 2); return <Fragment key={i}>{Array.from({ length: c }, (_, j) => <Circle key={j} cx={cw * (i + 0.5)} cy={h - 34 - r - j * r * 2.06} r={r} fill={TONES[i]} opacity={only === null || only === i ? 1 : 0.25} />)}{c === 0 && <Circle cx={cw * (i + 0.5)} cy={h - 40} r={3} fill="line" />}<Label x={cw * (i + 0.5)} y={h - 8} anchor="center" size={15} weight={only === i ? 700 : 500} color={only === i ? 'text' : 'muted'} font="geo">{i}</Label></Fragment> })}
           </Draw>
@@ -42,7 +42,7 @@ export default function OneQuestion() {
   return (
     <Stack w="fill" h={H} bg={TONES[n]} motion="smooth">
       <Col w="fill" h="fill" pad={narrow ? [22, 24] : [60, 44]} justify="between">
-        <Row w="fill" align="start" gap={20}><Col grow><Text size={narrow ? 30 : 46} weight={600} color={ink} leading={1.12} maxW={780}>{step === 'thanks' ? 'Thank you.' : ask}</Text></Col><Row h={44} gap={8} onPress={() => setStep('read')} label="Read the answers"><Icon name="chart" size={20} color={ink} />{!narrow && <Text color={ink} weight={600}>{all} answers</Text>}</Row></Row>
+        <Row w="fill" align="start" gap={20}><Col grow><Text size={narrow ? 30 : 46} weight={600} color={ink} leading={1.12} maxW={780}>{step === 'thanks' ? 'Thank you.' : ask}</Text></Col><Row h={44} gap={8} onPress={() => setStep('read')} label="Read the answers"><Icon name="chart" size={20} color={ink} />{!narrow && <Text color={ink} weight={600}>{all} answer{all === 1 ? '' : 's'}</Text>}</Row></Row>
         {step === 'ask' && <>
           <Row w="fill" justify="between" align="end" wrap={narrow} gap={narrow ? 0 : 20}><Text size={narrow ? 220 : 380} weight={700} leading={0.85} color={ink} track={-8}>{n}</Text><Col gap={narrow ? 6 : 18} align={narrow ? 'start' : 'end'}><Face n={n} size={narrow ? 120 : 220} ink={ink} /><Text size={narrow ? 24 : 32} weight={600} color={ink}>{WORDS[n]}</Text></Col></Row>
           <Col w="fill" gap={18}>

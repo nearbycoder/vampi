@@ -18,7 +18,7 @@ export default function LeastSquares() {
   const [picked, setPicked] = useState(null)
   const grip = useRef(null)
   const n = screen.narrow, best = fit(points), mine = { m: (hand.right - hand.left) / 10, c: hand.left }, line = show && best ? best : mine
-  const mineSum = miss(points, mine), bestSum = best ? miss(points, best) : 0, over = bestSum > 0.001 ? mineSum / bestSum : 1
+  const mineSum = miss(points, mine), bestSum = best ? miss(points, best) : 0, over = (mineSum + 0.001) / (bestSum + 0.001)
   const spot = e => ({ x: e.x / e.w * 10, y: 10 - e.y / e.h * 10 })
   const drag = e => {
     const at = spot(e)
@@ -54,7 +54,7 @@ export default function LeastSquares() {
         <Col w="fill" gap={8}>
           <Text size={n ? 'lg' : 'xl'}>Your squares add up to</Text>
           <Text size={n ? 76 : 112} weight={700} leading={0.86} track={-4}>{mineSum.toFixed(1)}</Text>
-          <Text size={n ? 'lg' : 'xl'} color="accent">{!best ? 'Two points are needed for a line.' : over < 1.02 ? 'Nobody can do better.' : show ? `The best line gives ${bestSum.toFixed(1)}.` : over < 1.15 ? 'Very close to the best.' : `The best line has ${Math.round((1 - 1 / over) * 100)} % less.`}</Text>
+          <Text size={n ? 'lg' : 'xl'} color="accent">{!best ? 'Two points are needed for a line.' : over < 1.02 ? 'Nobody can do much better.' : show ? `The best line gives ${bestSum.toFixed(1)}.` : over < 1.15 ? 'Very close to the best.' : `The best line has ${Math.round((1 - 1 / over) * 100)} % less.`}</Text>
         </Col>
         <Col w="fill" gap={12} pad={[0, 16]} border="text" borders="tb">
           <Row w="fill"><Text grow color="muted">Your line</Text><Text weight={600}>y = {mine.m.toFixed(2)}x {sign(mine.c)} {Math.abs(mine.c).toFixed(2)}</Text></Row>

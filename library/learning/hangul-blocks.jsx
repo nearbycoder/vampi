@@ -1,5 +1,5 @@
 export const page = { title: 'Hangul blocks', icon: 'box', about: 'Build Korean syllables from their letters', style: {
-  dark: false, colors: { bg: '#f4f2f8', surface: '#ffffff', raised: '#e5e0f0', line: '#cdc5df', text: '#23173f', muted: '#6e6488', accent: '#6a35d9', onAccent: '#ffffff', good: '#0f7f5b' },
+  dark: false, colors: { bg: '#f4f2f8', surface: '#ffffff', raised: '#e5e0f0', line: '#cdc5df', text: '#23173f', muted: '#6e6488', accent: '#6a35d9', onAccent: '#ffffff', good: '#0f7f5b', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 14, card: 24 }, sizes: { md: 15 } } }
 
 // Letters as strokes on a square of 100, with their sound at the start and at the end of a syllable.

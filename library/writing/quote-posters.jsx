@@ -1,5 +1,5 @@
 export const page = { title: 'Quotations', icon: 'quote', about: 'One sentence at a time, as large as it will go', style: {
-  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#ececec', line: '#c9c9c9', text: '#111111', muted: '#5c5c5c', accent: '#111111', onAccent: '#ffffff' }, radius: { control: 24, card: 0 } } }
+  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#ececec', line: '#c9c9c9', text: '#111111', muted: '#5c5c5c', accent: '#111111', onAccent: '#ffffff', bad: '#a8321f' }, radius: { control: 24, card: 0 } } }
 // Paper, ink and letter: every quotation is set in one of these.
 const LOOKS = [['#e63b2e', '#fff3e4', 'display', 1.02], ['#f2efe6', '#111111', 'didone', 1.12], ['#1d3fbb', '#f3d9ff', 'black', 1.08], ['#0e3b2e', '#f6c945', 'slab', 1.1], ['#ffc2d1', '#5a0f2e', 'grotesk', 1.1], ['#111111', '#ffffff', 'condensed', 1.0], ['#e8b931', '#2b1a4f', 'serif', 1.12]]
 const FIT = { display: 0.42, didone: 0.5, black: 0.63, slab: 0.46, grotesk: 0.54, condensed: 0.41, serif: 0.48 }

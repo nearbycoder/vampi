@@ -3,7 +3,7 @@ export const page = { title: 'Practice ledger', icon: 'book', about: 'Minutes at
   fonts: { body: 'slab', title: 'slab' }, sizes: { sm: 14, md: 16, lg: 19 }, radius: { control: 2, card: 0 } } }
 export const samples = {
   './pieces': [{ id: 'p1', title: 'Gigue in D minor', from: 56, now: 84, goal: 104 }, { id: 'p2', title: 'Etude no. 4', from: 60, now: 72, goal: 132 }, { id: 'p3', title: 'Scales in thirds', from: 72, now: 96, goal: 100 }],
-  './log': [['2026-12-23', 'p3', 20], ['2026-12-22', 'p1', 40], ['2026-12-22', 'p2', 30], ['2026-12-21', 'p1', 50], ['2026-12-21', 'p3', 15], ['2026-12-20', 'p2', 30], ['2026-12-19', 'p1', 80], ['2026-12-19', 'p2', 20], ['2026-12-18', 'p3', 25], ['2026-12-16', 'p2', 45], ['2026-12-15', 'p1', 35]].map(([day, piece, min]) => ({ day, piece, min })) }
+  './log': [[today(), 'p3', 20], [today(-1), 'p1', 40], [today(-1), 'p2', 30], [today(-2), 'p1', 50], [today(-2), 'p3', 15], [today(-3), 'p2', 30], [today(-4), 'p1', 80], [today(-4), 'p2', 20], [today(-5), 'p3', 25], [today(-7), 'p2', 45], [today(-8), 'p1', 35]].map(([day, piece, min]) => ({ day, piece, min })) }
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], nameOf = d => DAYS[new Date(d + 'T12:00:00Z').getUTCDay()]
 const long = m => m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60}` : ''}` : `${m} min`
 
@@ -79,7 +79,7 @@ export default function PracticeLedger() {
           </Row>
         </Col>
         <Col w="fill" gap={0}>
-          {pieces.map(p => (
+          {pieces.length > 120 && <Text color="muted">The first 120 of {pieces.length}</Text>}{pieces.slice(0, 120).map(p => (
             <Col key={p.id} w="fill" gap={4} pad={[0, 14]} border="line" borders="b">
               <Row w="fill" gap={10} onPress={() => setChosen(p.id)} label={`Practise ${p.title}`}>
                 <Stack w={14} h={14} radius={7} border="text" borderW={1.5} align="center" justify="center">{p.id === piece?.id && <Col w={8} h={8} radius={4} bg="text" />}</Stack>

@@ -2,7 +2,7 @@ export const page = { title: 'Between Friends', icon: 'users', about: 'Names as 
   dark: false, colors: { bg: '#bfe0ff', surface: '#dceeff', raised: '#a5d0f7', line: '#7fb4e2', text: '#0a1f5c', muted: '#3d5a94', accent: '#0a1f5c', onAccent: '#ffffff', mine: '#e5281f' },
   fonts: { body: 'geo', title: 'black' }, radius: { control: 999, card: 16 } } }
 export const samples = { './slips': [
-  { who: 'Marta', sum: 120, why: 'Half of the tent', day: '2026-12-05' }, { who: 'Eli', sum: -38, why: 'Concert ticket', day: '2026-12-12' }, { who: 'Joon', sum: 22.5, why: 'Taxi home', day: '2026-12-19' }, { who: 'Marta', sum: -15, why: 'Lunch', day: '2026-12-20' }, { who: 'Freya', sum: 64, why: 'Her birthday dinner', day: '2026-11-28' }, { who: 'Papa', sum: -250, why: 'Until pay day', day: '2026-12-01' }, { who: 'Noor', sum: 9, why: 'Coffee and cake', day: '2026-12-21' },
+  { who: 'Marta', sum: 120, why: 'Half of the tent', day: today(-18) }, { who: 'Eli', sum: -38, why: 'Concert ticket', day: today(-11) }, { who: 'Joon', sum: 22.5, why: 'Taxi home', day: today(-4) }, { who: 'Marta', sum: -15, why: 'Lunch', day: today(-3) }, { who: 'Freya', sum: 64, why: 'Her birthday dinner', day: today(-25) }, { who: 'Papa', sum: -250, why: 'Until pay day', day: today(-22) }, { who: 'Noor', sum: 9, why: 'Coffee and cake', day: today(-2) },
 ] }
 const eur = n => '€' + (Math.abs(n) % 1 ? Math.abs(n).toFixed(2) : Math.abs(n))
 

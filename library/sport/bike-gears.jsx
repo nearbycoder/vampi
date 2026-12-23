@@ -1,7 +1,7 @@
 export const page = { title: 'Gears', icon: 'bike', about: 'Every gear on the bike and the speed it gives', style: {
   dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#f0f0ee', line: '#d8d8d4', text: '#111111', muted: '#6a6a66', accent: '#0047ff', onAccent: '#ffffff' },
   fonts: { body: 'grotesk', title: 'grotesk' }, radius: { control: 0, card: 0 } } }
-const SETS = { '11–28': [11, 12, 13, 14, 15, 17, 19, 21, 23, 25, 28], '11–34': [11, 13, 15, 17, 19, 21, 23, 25, 27, 30, 34], '10–52': [10, 12, 14, 16, 18, 21, 24, 28, 32, 36, 42, 52].slice(1) }
+const SETS = { '11–28': [11, 12, 13, 14, 15, 17, 19, 21, 23, 25, 28], '11–34': [11, 13, 15, 17, 19, 21, 23, 25, 27, 30, 34], '11–42': [11, 13, 15, 17, 19, 22, 25, 28, 32, 36, 42] }
 const RINGS = { 'Compact 50/34': [50, 34], 'Road 52/36': [52, 36], 'Single 40': [40], 'Single 32': [32] }
 const ring = (cx, cy, r, teeth) => { // the outline of a sprocket
   const p = Array.from({ length: teeth * 2 }, (_, i) => { const a = i * Math.PI / teeth, q = r + (i % 2 ? 2.6 : -2.6); return `${(cx + Math.cos(a) * q).toFixed(1)} ${(cy + Math.sin(a) * q).toFixed(1)}` })

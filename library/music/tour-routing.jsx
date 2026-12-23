@@ -2,7 +2,7 @@ export const page = { title: 'Tour routing', icon: 'map', about: 'Order the citi
   dark: false, colors: { bg: '#cfe0e6', surface: '#f7fafa', raised: '#e2ecef', line: '#9fbcc6', text: '#0f2733', muted: '#4c6873', accent: '#e23a1c', onAccent: '#ffffff', warn: '#a45a00' },
   fonts: { body: 'geo', title: 'condensed' }, sizes: { md: 15 }, radius: { control: 6, card: 0 } } }
 const PLACES = Object.fromEntries('London 51.5 -0.1,Paris 48.9 2.4,Brussels 50.8 4.4,Amsterdam 52.4 4.9,Cologne 50.9 7,Hamburg 53.6 10,Berlin 52.5 13.4,Copenhagen 55.7 12.6,Gothenburg 57.7 12,Stockholm 59.3 18.1,Oslo 59.9 10.8,Warsaw 52.2 21,Krakow 50.1 19.9,Prague 50.1 14.4,Vienna 48.2 16.4,Budapest 47.5 19,Munich 48.1 11.6,Zurich 47.4 8.5,Milan 45.5 9.2,Rome 41.9 12.5,Bologna 44.5 11.3,Zagreb 45.8 16,Lyon 45.8 4.9,Marseille 43.3 5.4,Barcelona 41.4 2.2,Madrid 40.4 -3.7,Lisbon 38.7 -9.1,Bilbao 43.3 -2.9,Bordeaux 44.8 -0.6,Manchester 53.5 -2.2,Glasgow 55.9 -4.3,Dublin 53.3 -6.3,Bristol 51.5 -2.6,Leipzig 51.3 12.4,Gdansk 54.4 18.6,Porto 41.2 -8.6,Valencia 39.5 -0.4,Naples 40.9 14.3'.split(',').map(s => { const [c, a, o] = s.split(' '); return [c, [Number(a), Number(o)]] }))
-export const samples = { './stops': [['Hamburg', 'Molotow'], ['Berlin', 'Lido'], ['Copenhagen', 'Loppen'], ['Leipzig', 'Täubchenthal'], ['Prague', 'Lucerna'], ['Vienna', 'Arena'], ['Munich', 'Strom'], ['Zurich', 'Bogen F'], ['Lyon', 'Le Sonic'], ['Paris', 'La Maroquinerie']].map(([city, room], i) => ({ city, room, at: i, rest: city === 'Vienna' ? 1 : 0 })) }
+export const samples = { './stops': [['Hamburg', 'Hafenkeller'], ['Berlin', 'Saal Nord'], ['Copenhagen', 'Pier 14'], ['Leipzig', 'Spinning Mill'], ['Prague', 'Cellar Nine'], ['Vienna', 'Gasworks'], ['Munich', 'Halle Süd'], ['Zurich', 'Under the Arches'], ['Lyon', 'La Péniche Bleue'], ['Paris', 'La Verrière']].map(([city, room], i) => ({ city, room, at: i, rest: city === 'Vienna' ? 1 : 0 })) }
 const rad = d => d * Math.PI / 180
 // Roads run about a quarter longer than the straight line.
 const km = (a, b) => { const [p, q] = PLACES[a], [r, s] = PLACES[b], h = Math.sin(rad(r - p) / 2) ** 2 + Math.cos(rad(p)) * Math.cos(rad(r)) * Math.sin(rad(s - q) / 2) ** 2; return Math.round(12742 * Math.asin(Math.sqrt(h)) * 1.25 / 5) * 5 }
@@ -38,7 +38,7 @@ export default function TourRouting() {
       </Col>
       <Col w={n ? 'fill' : 470} bg="surface" pad={n ? [16, 20] : [30, 32]} gap={16}>
         <Row w="fill" align="end" gap={16}>
-          <Col grow gap={0}><Text font="condensed" size={n ? 52 : 68} weight={600} leading={0.95}>{total.toLocaleString('en-US')} km</Text><Text color="muted">{stops.length} shows in {stops.length ? day + 1 : 0} days, about {Math.round(total / 85)} h of driving</Text></Col>
+          <Col grow gap={0}><Text font="condensed" size={n ? 52 : 68} weight={600} leading={0.95}>{total.toLocaleString('en-US')} km</Text><Text color="muted">{stops.length} show{stops.length === 1 ? '' : 's'} in {stops.length ? day + 1 : 0} {stops.length && !day ? 'day' : 'days'}, about {Math.round(total / 85)} h of driving</Text></Col>
         </Row>
         <Row w="fill" gap={8}>
           <Text color="muted">From</Text><Button size="sm" icon="chevron-left" label="A day earlier" onPress={() => setStart(new Date(Date.parse(start) - 864e5).toISOString().slice(0, 10))} /><Text weight={600} w={90} align="center">{say(start)}</Text><Button size="sm" icon="chevron-right" label="A day later" onPress={() => setStart(new Date(Date.parse(start) + 864e5).toISOString().slice(0, 10))} />

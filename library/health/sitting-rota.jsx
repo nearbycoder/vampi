@@ -7,7 +7,7 @@ const INKS = ['#ff6b3d', '#2f6fed', '#f2b705', '#17a673', '#e667a6', '#8c6a4a'],
 const PLAN = ['Ada', 'Ada', 'Ruth', 'Tom', 'Ada', 'Ruth', 'Ruth', 'Nurse', 'Tom', 'Nurse', '', 'Nurse', 'Tom', 'Ada', 'Ruth', 'Ruth', 'Tom', 'Ada', '', 'Tom', 'Tom', 'Tom', 'Tom', 'Ruth', 'Ruth', '', 'Ada', 'Ada']
 const monday = n => { const back = (new Date(today() + 'T12:00:00Z').getUTCDay() + 6) % 7; return today(n * 7 - back) }
 export const samples = {
-  './people': [['Ada', '0151 445 210'], ['Tom', '0151 445 388'], ['Ruth', '0171 902 114'], ['Nurse', '030 555 1200']].map(([name, phone], i) => ({ id: name, name, phone, ink: INKS[i] })),
+  './people': [['Ada', '0171 39200 10'], ['Tom', '0171 39200 38'], ['Ruth', '0171 39200 14'], ['Nurse', '030 23125 120']].map(([name, phone], i) => ({ id: name, name, phone, ink: INKS[i] })),
   './shifts': PLAN.map((who, i) => ({ id: `${monday(0)}/${i % 7}/${Math.floor(i / 7)}`, who })).filter(s => s.who),
 }
 
@@ -16,15 +16,15 @@ export default function SittingRota() {
   const [week, setWeek] = useState(0)
   const [who, setWho] = useState(null)
   const [form, setForm] = useState(null)
-  const narrow = screen.narrow, base = monday(week), here = (new Date(today() + 'T12:00:00Z').getUTCDay() + 6) % 7, hour = new Date(now()).getUTCHours(), part = hour < 8 || hour >= 21 ? 3 : hour < 12 ? 0 : hour < 16 ? 1 : 2
-  const id = (d, p) => `${base}/${d}/${p}`, at = (d, p) => people.get(shifts.get(id(d, p))?.who), on = people.get(shifts.get(`${monday(0)}/${hour < 8 ? (here + 6) % 7 : here}/${part}`)?.who)
+  const narrow = screen.narrow, base = monday(week), here = (new Date(today() + 'T12:00:00Z').getUTCDay() + 6) % 7, hour = new Date(now()).getHours(), part = hour < 8 || hour >= 21 ? 3 : hour < 12 ? 0 : hour < 16 ? 1 : 2
+  const id = (d, p) => `${base}/${d}/${p}`, at = (d, p) => people.get(shifts.get(id(d, p))?.who), early = hour < 8 ? 1 : 0, turn = `${monday(early && !here ? -1 : 0)}/${(here + 7 - early) % 7}/${part}`, on = people.get(shifts.get(turn)?.who) // the small hours belong to the night before
   const gaps = DAYS.flatMap((_, d) => PARTS.map((_, p) => [d, p])).filter(([d, p]) => !at(d, p)), count = n => shifts.filter(s => s.id.startsWith(base) && s.who === n).length
   // With a name in hand a press puts it there; without one it goes round the names.
   const press = (d, p) => { const now1 = at(d, p)?.id, i = people.findIndex(x => x.id === now1), next = who ? (now1 === who ? null : who) : people[i + 1]?.id; if (next) shifts.put(id(d, p), { who: next }); else shifts.remove(id(d, p)) }
   const copyWeek = () => DAYS.forEach((_, d) => PARTS.forEach((_, p) => { const s = shifts.get(`${monday(week - 1)}/${d}/${p}`); if (s && !at(d, p)) shifts.put(id(d, p), { who: s.who }) }))
   const save = () => { const name = form.name.trim(); if (!name) return; const old = form.id ?? name; people.put(old, { name, phone: form.phone, ink: form.ink }); setForm(null) }
   const dayDate = d => { const [y, m, n] = base.split('-').map(Number); return new Date(Date.UTC(y, m - 1, n + d)).getUTCDate() }
-  const block = (d, p, h) => { const x = at(d, p), now1 = !week && d === here && p === part; return (
+  const block = (d, p, h) => { const x = at(d, p), now1 = id(d, p) === turn; return (
     <Col key={`${d}-${p}`} w="fill" h={h} bg={x ? x.ink : undefined} border={x ? undefined : 'line'} borderW={x ? 0 : 1.5} pad={narrow ? 4 : [10, 8]} justify="between" align={narrow ? 'center' : 'start'} onPress={() => press(d, p)} label={`${DAYS[d]} ${PARTS[p][0]}: ${x?.name ?? 'nobody'}`} motion="smooth">
       <Text size={narrow ? 11 : 20} weight={700} font={narrow ? undefined : 'title'} lines={1} color={x && dark(x.ink) ? '#ffffff' : 'text'}>{x ? x.name : narrow ? '' : '?'}</Text>
       {now1 && <Col w={narrow ? 8 : 12} h={narrow ? 8 : 12} radius={6} bg={x && dark(x.ink) ? '#ffffff' : 'text'} />}

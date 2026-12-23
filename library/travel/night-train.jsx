@@ -4,7 +4,7 @@ export const page = { title: 'Night train', icon: 'bed', about: 'Berths, stops i
 export const samples = {
   './stops': [['Halvorsund', 1325, 1325], ['Eidsberg', 1392, 1395], ['Lindqvist', 1470, 1482], ['Border halt', 1561, 1596], ['Rosenau', 1688, 1692], ['Marienfels', 1765, 1770], ['Vell Junction', 1838, 1841], ['Avel Central', 1912, 1912]].map(([name, arr, dep], n) => ({ name, arr, dep, n })),
   './berths': [{ id: '61', name: 'Ines' }, { id: '65', name: 'Tomas' }] }
-const hm = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m) % 60).padStart(2, '0')}`, span = m => `${Math.floor(m / 60)} h ${String(Math.round(m % 60)).padStart(2, '0')}`
+const hm = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m) % 60).padStart(2, '0')}`, span = m => `${Math.floor(Math.round(m) / 60)} h ${String(Math.round(m) % 60).padStart(2, '0')}`
 const BERTHS = [['61', 'Lower'], ['62', 'Lower'], ['63', 'Middle'], ['64', 'Middle'], ['65', 'Upper'], ['66', 'Upper']]
 const mins = s => { const m = String(s).match(/^(\d{1,2}):?(\d\d)$/); return m && +m[1] < 24 && +m[2] < 60 ? +m[1] * 60 + +m[2] + (+m[1] < 14 ? 1440 : 0) : null }
 

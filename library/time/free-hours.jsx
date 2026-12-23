@@ -40,7 +40,7 @@ export default function FreeHours() {
         <Col gap={0}>
           <Row w="fill" h={44} gap={8}><Text grow weight={700}>Together for</Text><Stepper value={need} min={1} max={6} onChange={v => { setNeed(v); setSlot(null) }} /><Text>h</Text></Row>
           {best.map(b => <Row key={b.i} w="fill" minH={44} gap={10} border="line" borders="t" onPress={() => setSlot(slot === b.i ? null : b.i)} label={`Show ${DAYS[Math.floor(b.i / HOURS)]} at ${hour(b.i)}`}><Text w={n ? 160 : 142} weight={slot === b.i ? 700 : 500}>{DAYS[Math.floor(b.i / HOURS)].slice(0, 3)} {hour(b.i)} to {hour(b.i) + need}</Text><Row gap={3} grow>{b.who.map(p => <Col key={p.id} w={12} h={12} bg={INKS[p.ink]} />)}</Row><Text size="sm" color="muted">{b.who.length === people.length ? 'everyone' : `not ${people.find(p => !b.who.includes(p)).name}`}</Text></Row>)}
-          {!best.length && <Text color="muted">No {need} hours that two of you share.</Text>}
+          {!best.length && <Text color="muted">No {need} hour{need === 1 ? '' : 's'} that two of you share.</Text>}
         </Col>)
   const Side = n ? Col : Row
   return (

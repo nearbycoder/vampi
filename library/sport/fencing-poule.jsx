@@ -42,7 +42,7 @@ export default function Poule() {
   const todo = next.filter(([x, y]) => key(x, y) !== key(a, b))[0]
   return (
     <Col w="fill" minH={screen.height} align="center" justify="center" gap={small ? 22 : 26} pad={small ? [10, 18] : 36}>
-      <Row w={small ? 'fill' : 780} gap={0} border="line" borderW={2} align="stretch">{lamp(a, b, '#009246', false)}<Col w={2} bg="line" h="fill" />{lamp(b, a, '#d1202f', true)}</Row>
+      <Row w={small ? 'fill' : 780} gap={0} border="line" borderW={2} align="stretch">{lamp(a, b, '#d1202f', false)}<Col w={2} bg="line" h="fill" />{lamp(b, a, '#009246', true)}</Row>
       <Row w={small ? 'fill' : 780} gap={10} wrap={small}><Text grow={!small} w={small ? '100%' : undefined}>{end ? `${names[hits(a, b) > hits(b, a) ? a : b]} wins. ${next.length ? `${next.length} bouts to go.` : `${rank[0].name} takes the poule.`}` : 'Tap a side for a hit. First to five.'}</Text>
         {todo && <Button kind={end ? 'primary' : 'outline'} onPress={() => setOpen(todo)}>{`${names[todo[0]]} and ${names[todo[1]]}`}</Button>}<Button kind="quiet" onPress={() => { setBouts({}); setOpen(ORDER[0]) }}>Clear sheet</Button></Row>
       {sheet}

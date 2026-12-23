@@ -5,6 +5,13 @@ const GLAZES = { Cobalt: ['#1d4e9e', '#f4f1e6', '#d9a531'], Fern: ['#2f6b4a', '#
 const PATTERNS = ['Lisbon', 'Petals', 'Star', 'Chequer', 'Brick', 'Quarters']
 const LAYS = { Lisbon: 'one', Petals: 'one', Star: 'one', Chequer: 'one', Brick: 'half', Quarters: 'turn' }
 
+// A large floor is drawn as plain fields of colour, one path for each, so that all of it can be shown.
+function Field({ kind, tiles, s, side, glaze }) {
+  const tint = ({ c, r }) => kind === 'Chequer' ? ((c + r) % 2 ? 0 : 1) : kind === 'Brick' ? ((c * 7 + r * 5) % 4 === 0 ? 2 : (c * 3 + r) % 3 ? 0 : 1) : 1, q = side / 2
+  const box = t => `M${t.x * s} ${t.y * s}h${side}v${kind === 'Brick' ? q : side}h${-side}Z`, gem = t => `M${t.x * s + q} ${t.y * s}l${q} ${q}l${-q} ${q}l${-q} ${-q}Z`
+  return <>{glaze.map((f, i) => <Path key={i} d={tiles.filter(t => tint(t) === i).map(box).join('') || 'M0 0'} fill={f} />)}{!['Chequer', 'Brick'].includes(kind) && <Path d={tiles.map(gem).join('')} fill={glaze[0]} />}</>
+}
+
 // One tile at x, y with side s. The motif runs over its edges into the neighbours.
 function Tile({ kind, x, y, s, c, r, glaze: [a, b, d] }) {
   const p = (u, v) => `${x + u * s} ${y + v * s}`, q = s / 2, corner = (k, f) => [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v], i) => `M${p(u, v)}L${p(u ? 1 - k : k, v)}A${k * s} ${k * s} 0 0 ${i % 2 ? 0 : 1} ${p(u, v ? 1 - k : k)}Z`).join('')
@@ -35,9 +42,9 @@ export default function TileFloor() {
   const ox = start(room.w, pitch), oy = start(room.h, tileH), tiles = []
   for (let r = 0, y = oy; y < room.h - 0.2; r++, y += tileH) for (let c = 0, x = ox - (LAYS[kind] === 'half' && r % 2 ? pitch / 2 : 0); x < room.w - 0.2; c++, x += pitch) if (x + room.tile > 0.2 && y + tileH > 0.2) tiles.push({ x, y, r, c, cut: x < -0.1 || y < -0.1 || x + room.tile > room.w + 0.1 || y + (kind === 'Brick' ? room.tile / 2 : room.tile) > room.h + 0.1 })
   const cut = tiles.filter(t => t.cut).length, need = Math.ceil(tiles.length * 1.08), boxes = Math.ceil(need / room.box), first = [ox, oy].map((o, i) => o < 0 ? [pitch, tileH][i] + o : i ? tileH : room.tile)
-  const set = k => v => setRoom({ ...room, [k]: v }), many = tiles.length > (kind === 'Lisbon' ? 210 : 330)
+  const set = k => v => setRoom({ ...room, [k]: v }), many = tiles.length > 210
   const wide = screen.narrow ? screen.width : screen.width - 340, high = screen.narrow ? 360 : screen.height, s = Math.min((wide - (screen.narrow ? 32 : 96)) / room.w, (high - (screen.narrow ? 40 : 96)) / room.h)
-  const floor = <Col w={wide} h={high} align="center" justify="center" bg="raised"><Draw w={room.w * s} h={room.h * s} bg="#ffffff" radius={0} label={`${kind} floor`}>{tiles.slice(0, many ? 330 : 999).map((t, i) => <Tile key={i} kind={many && kind === 'Lisbon' ? 'Petals' : kind} x={t.x * s} y={t.y * s} s={room.tile * s} c={t.c} r={t.r} glaze={colors} />)}</Draw></Col>
+  const floor = <Col w={wide} h={high} align="center" justify="center" bg="raised"><Draw w={room.w * s} h={room.h * s} bg="#ffffff" radius={0} label={`${kind} floor`}>{tiles.length > 330 ? <Field kind={kind} tiles={tiles} s={s} side={room.tile * s} glaze={colors} /> : tiles.map((t, i) => <Tile key={i} kind={many && kind === 'Lisbon' ? 'Petals' : kind} x={t.x * s} y={t.y * s} s={room.tile * s} c={t.c} r={t.r} glaze={colors} />)}</Draw></Col>
   const Flow = screen.narrow ? Col : Row, Size = ({ k, l, min, max, step }) => <Row w="fill"><Text grow>{l}</Text>
     <Stepper value={room[k]} min={min} max={max} step={step} onChange={set(k)} /></Row>
   return (

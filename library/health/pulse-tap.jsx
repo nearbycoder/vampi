@@ -21,7 +21,7 @@ export default function Pulse() {
   const beat = x => [[-26, 0], [-18, -7], [-10, 0], [-5, 9], [0, -H * 0.42], [6, 26], [11, 0], [26, 0], [36, -17], [48, 0]].map(([a, b]) => `L${(x + a * (narrow ? 0.7 : 1)).toFixed(1)} ${(base + b).toFixed(1)}`).join('')
   const right = W - (narrow ? 40 : 130), shown = taps.map(x => right - (end - x) * speed).filter(x => x > -60), idle = !taps.length ? Array.from({ length: Math.ceil(W / (900 * speed)) }, (_, i) => right - i * 900 * speed).reverse() : null
   const list = [...pulses].sort((a, b) => (a.day + String(a.at).padStart(4, '0') < b.day + String(b.at).padStart(4, '0') ? 1 : -1)), kinds = WHEN.map((n, i) => { const l = pulses.where({ when: i }); return [n, l.length ? Math.round(l.reduce((a, p) => a + p.bpm, 0) / l.length) : null] })
-  const keep = () => { const d = new Date(now()); pulses.add({ day: today(), at: d.getUTCHours() * 60 + d.getUTCMinutes(), bpm, when }); setTaps([]) }
+  const keep = () => { const d = new Date(now()); pulses.add({ day: today(), at: d.getHours() * 60 + d.getMinutes(), bpm, when }); setTaps([]) }
   return (
     <Col w="fill" minH={screen.height}>
       <Stack w="fill" h={H} onPress={tap} label="Press with each beat">

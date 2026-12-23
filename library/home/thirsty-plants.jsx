@@ -31,7 +31,7 @@ export default function ThirstyPlants() {
   const [edit, setEdit] = useState(null)
   const list = [...plants].sort((a, b) => dry(b) - dry(a)), due = plants.filter(p => dry(p) >= 1), one = plants.get(open)
   const water = p => plants.put(p.id, { last: today(), was: p.last }), per = screen.narrow ? 2 : 4, shelves = []
-  for (let i = 0; i < list.length; i += per) shelves.push(list.slice(i, i + per))
+  for (let i = 0; i < Math.min(80, list.length); i += per) shelves.push(list.slice(i, i + per))
   const save = () => { if (edit.name.trim()) { plants.add({ ...edit, name: edit.name.trim(), last: today() }); setEdit(null) } }
   return (
     <Col w="fill" minH={screen.height} align="center" pad={screen.narrow ? [16, 22] : [48, 36]} gap={screen.narrow ? 20 : 12}>
@@ -40,6 +40,7 @@ export default function ThirstyPlants() {
         {due.length > 1 && <Button kind="primary" icon="drop" onPress={() => due.forEach(water)}>Water all {due.length}</Button>}
         <Button icon="plus" onPress={() => setEdit({ name: '', kind: 'broad', pot: POTS[0], every: 7, where: '' })}>Plant</Button>
       </Row>
+      {list.length > 80 && <Text color="muted">The 80 driest of {list.length}</Text>}
       {shelves.map((row, i) => (
         <Col key={i} w="fill" maxW={1060} gap={0}>
           <Row w="fill" align="end">
@@ -58,7 +59,7 @@ export default function ThirstyPlants() {
       {one && (
         <Sheet title={one.name} onClose={() => setOpen(null)}>
           <Col w="fill" bg="raised" radius={12} align="center" pad={12}><Plant p={one} /></Col>
-          <Text color="muted">{one.where || 'Somewhere'}. Last watered {daysSince(one.last) ? `${daysSince(one.last)} days ago` : 'today'}.</Text>
+          <Text color="muted">{one.where || 'Somewhere'}. Last watered {daysSince(one.last) ? `${daysSince(one.last)} ${daysSince(one.last) === 1 ? 'day' : 'days'} ago` : 'today'}.</Text>
           <Row w="fill"><Text grow>Water every</Text><Stepper value={one.every} min={1} max={60} onChange={v => plants.put(one.id, { every: v })} /><Text color="muted">days</Text></Row>
           <Button wide kind="primary" icon="drop" onPress={() => water(one)}>Watered today</Button>
           {one.was && one.last === today() && <Button wide icon="undo" onPress={() => plants.put(one.id, { last: one.was, was: null })}>I did not, undo</Button>}

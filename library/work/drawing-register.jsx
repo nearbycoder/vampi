@@ -50,7 +50,7 @@ export default function DrawingRegister() {
             </Col>
           ))}
         </Row>
-        {sheets.map(s => (
+        {sheets.length > 120 && <Text color="muted">The first 120 of {sheets.length}</Text>}{sheets.slice(0, 120).map(s => (
           <Row key={s.id} w="fill" h={small ? 48 : 38} border="line" borders="t" align="center">
             <Text mono size={12} w={small ? 54 : 74} align="center">{s.no}</Text>
             <Text grow lines={1} size={14}>{s.name}</Text>

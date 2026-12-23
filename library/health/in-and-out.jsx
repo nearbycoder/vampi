@@ -13,7 +13,7 @@ export default function InAndOut() {
   const [cup, setCup] = useState(200)
   const [jug, setJug] = useState(250)
   const [bed, setBed] = useSaved('bed', 1380)
-  const narrow = screen.narrow, day = today(-back), list = log.where({ day }).by('at'), one = list.find(e => e.id === id), before = log.where({ day: today(-back - 1) }), d = new Date(now()), minute = d.getUTCHours() * 60 + d.getUTCMinutes()
+  const narrow = screen.narrow, day = today(-back), list = log.where({ day }).by('at'), one = list.find(e => e.id === id), before = log.where({ day: today(-back - 1) }), d = new Date(now()), minute = d.getHours() * 60 + d.getMinutes()
   const sum = way => list.filter(e => e.way === way).reduce((a, e) => a + e.ml, 0), outs = list.filter(e => e.way === 'out'), nights = outs.filter(e => e.at < 360 || e.at >= bed).length
   const W = screen.width - (narrow ? 24 : 100), H = narrow ? 330 : 420, mid = H / 2, x = m => 30 + m / 1440 * (W - 34), high = ml => Math.min(1, ml / 600) * (mid - 34)
   const press = e => { const near = list.map(l => [l.id, Math.abs(x(l.at) - e.x) + ((l.way === 'in') === (e.y < mid) ? 0 : 60)]).sort((a, b) => a[1] - b[1])[0]; setId(near && near[1] < 24 ? near[0] : null) }

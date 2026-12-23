@@ -55,11 +55,11 @@ export default function Book() {
   return (
     <Row w="fill" align="start" gap={0}>
       <Col grow pad={small ? 16 : [40, 44]} gap={small ? 18 : 26}>
-        <Row w="fill" gap={10}><Input grow icon="search" placeholder={`Find among ${people.length} people`} value={q} onChange={setQ} /><Button kind="outline" h={small ? 44 : 36} icon="plus" label="Add a person" onPress={() => setDraft(P('', '', '', '', '', '', [1, 0, 0, 0, 0]))}>{small ? undefined : 'Add'}</Button></Row>
+        <Row w="fill" gap={10}><Input grow icon="search" placeholder="Find a face" value={q} onChange={setQ} /><Button kind="outline" h={small ? 44 : 36} icon="plus" label="Add a person" onPress={() => setDraft(P('', '', '', '', '', '', [1, 0, 0, 0, 0]))}>{small ? undefined : 'Add'}</Button></Row>
         {next && !q && <Text color="muted">Next birthday: <Text weight={600} color="text">{next.name}</Text>, {birthday(next.born)}</Text>}
-        <Grid cols={Array.from({ length: cols }, () => w)} gap={[small ? 12 : 22, small ? 16 : 24]}>{found.map(x => <Col key={x.id} gap={6} onPress={() => setOpen(x.id)} label={x.name}>
+        <Grid cols={Array.from({ length: cols }, () => w)} gap={[small ? 12 : 22, small ? 16 : 24]}>{found.length > 120 && <Text>120 of {found.length}</Text>}{found.slice(0, 120).map(x => <Col key={x.id} gap={6} onPress={() => setOpen(x.id)} label={x.name}>
           <Col bg="surface" border={x === p ? 'accent' : 'line'} borderW={x === p ? 3 : 1} pad={x === p ? 2 : 4}><Photo p={x} w={w - 10} /></Col><Text size={13} lines={1} weight={x === p ? 700 : 400}>{x.name.split(' ')[0]}</Text></Col>)}</Grid>
-        {!found.length && <Empty icon="user" title={q ? `Nobody called ${q}` : 'No faces yet'}>Search looks in names, towns and how you met.</Empty>}
+        {!found.length && <Empty icon="user" title={q ? `Nobody called ${q}` : 'No faces yet'}>Try a name or a town.</Empty>}
       </Col>
       {!small && card}
       {small && p && !draft && <Sheet title="" onClose={() => setOpen(null)}>{card}</Sheet>}

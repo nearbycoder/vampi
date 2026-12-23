@@ -42,7 +42,7 @@ export default function Board() {
   const pad = small ? 16 : 40, gap = small ? 16 : 22, cols = small ? 1 : Math.max(2, Math.min(4, Math.floor((screen.width - 60) / 270))), w = Math.floor((screen.width - pad * 2 - gap * (cols - 1)) / cols)
   // Each paper goes to the column that is shortest so far.
   const stacks = Array.from({ length: cols }, () => ({ h: 0, list: [] }))
-  for (const n of shown) { const s = stacks.reduce((a, b) => (b.h < a.h ? b : a)); s.list.push(n); s.h += 210 + n.words.length * 21 / (w / 8) + (n.head.length > 14 ? 30 : 0) }
+  for (const n of shown.slice(0, 80)) { const s = stacks.reduce((a, b) => (b.h < a.h ? b : a)); s.list.push(n); s.h += 210 + n.words.length * 21 / (w / 8) + (n.head.length > 14 ? 30 : 0) }
   const tear = (n, i) => { notices.put(n.id, { taken: [...n.taken, i] }); if (!pocket.some(p => p.id === n.id)) setPocket([...pocket, { id: n.id, i }]) }
   const back = p => { const n = notices.get(p.id); setPocket(pocket.filter(q => q.id !== p.id)); if (n) notices.put(n.id, { taken: n.taken.filter(i => i !== p.i) }) }
   const save = () => {
@@ -58,6 +58,7 @@ export default function Board() {
         <Button kind="primary" size="lg" icon="plus" onPress={() => setDraft({ kind: 'Offer', head: '', words: '', door: '', days: 7 })}>Put one up</Button>
       </Row>
       <Row w="fill" gap={gap} align="start">{stacks.map((s, i) => <Col key={i} w={w} gap={gap}>{s.list.map(n => <Paper key={n.id} n={n} w={w} onTear={k => tear(n, k)} onEdit={() => setDraft({ ...n, days: Math.max(0, left(n.until)) })} />)}</Col>)}</Row>
+      {shown.length > 80 && <Text color="muted">The first 80 of {shown.length}</Text>}
       {!shown.length && <Text size={22} weight={600}>Nothing up under this heading. The board is free.</Text>}
       {pocket.length > 0 && <Layer place="bottom"><Row w={screen.width} pad={[10, pad]} gap={10} bg="text"><Text color="bg" weight={600} size={small ? 13 : 15}>In your pocket</Text>
         <Scroll dir="x" gap={8}>{pocket.map(p => { const n = notices.get(p.id); return <Row key={p.id} h={44} pad={[14, 0]} gap={8} bg={n ? KINDS[n.kind][0] : 'raised'} border="bg" borderW={n?.kind === 'Lost' ? 1 : 0} onPress={() => back(p)} label="Put the tab back" tip="Put the tab back"><Text font="title" size={16} color={n ? KINDS[n.kind][1] : 'text'}>{n?.door ?? '–'}</Text><Text lines={1} color={n ? KINDS[n.kind][1] : 'text'}>{n?.head ?? 'Taken down'}</Text><Icon name="close" size={14} color={n ? KINDS[n.kind][1] : 'text'} /></Row> })}</Scroll></Row></Layer>}

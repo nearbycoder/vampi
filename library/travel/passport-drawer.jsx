@@ -1,11 +1,11 @@
 export const page = { title: 'Passport drawer', icon: 'shield', about: 'Passports, visas and cards before they run out' }
 export const samples = { './papers': [
-  { name: 'Passport', who: 'Ines', kind: 'Passport', no: 'XK 402 118', from: '2018-05-14', to: '2028-05-13', ink: 0 }, { name: 'Passport', who: 'Tomas', kind: 'Passport', no: 'XK 771 902', from: '2017-04-02', to: '2027-04-01', ink: 0 },
-  { name: 'Visa, Karamia', who: 'Ines', kind: 'Visa', no: 'V 88120', from: '2026-11-20', to: '2027-02-18', ink: 1 }, { name: 'Driving permit abroad', who: 'Tomas', kind: 'Permit', no: '0077-31', from: '2026-03-01', to: '2027-02-28', ink: 2 },
-  { name: 'Health card', who: 'Ada', kind: 'Card', no: '80 440 12', from: '2024-09-01', to: '2029-08-31', ink: 3 }, { name: 'Yellow fever proof', who: 'Ines', kind: 'Card', no: 'Page 4', from: '2015-01-10', to: '2099-12-31', ink: 4 }] }
+  { name: 'Passport', who: 'Ines', kind: 'Passport', no: 'XK 402 118', from: today(-3145), to: today(507), ink: 0 }, { name: 'Passport', who: 'Tomas', kind: 'Passport', no: 'XK 771 902', from: today(-3552), to: today(99), ink: 0 },
+  { name: 'Visa, Karamia', who: 'Ines', kind: 'Visa', no: 'V 88120', from: today(-33), to: today(57), ink: 1 }, { name: 'Driving permit abroad', who: 'Tomas', kind: 'Permit', no: '0077-31', from: today(-297), to: today(67), ink: 2 },
+  { name: 'Health card', who: 'Ada', kind: 'Card', no: '80 440 12', from: today(-843), to: today(982), ink: 3 }, { name: 'Yellow fever proof', who: 'Ines', kind: 'Card', no: 'Page 4', from: today(-4365), to: '2099-12-31', ink: 4 }] }
 const INKS = [['#6d1f2f', '#e9c98a'], ['#1d3b5c', '#d5dfec'], ['#4b4f3a', '#e6e2c0'], ['#2c6a66', '#d9f0ea'], ['#c9962e', '#2f2103'], ['#3a3350', '#ddd3f3']], KINDS = ['Passport', 'Visa', 'Permit', 'Card'], DAY = 864e5
 const days = d => Math.round((Date.parse(d) - Date.parse(today())) / DAY), good = d => /^\d{4}-\d\d-\d\d$/.test(d) && !isNaN(Date.parse(d))
-const say = n => n < 0 ? 'Ran out' : n > 9000 ? 'For life' : n < 60 ? `${n} days` : n < 730 ? `${Math.round(n / 30.4)} months` : `${Math.floor(n / 365)} years`
+const say = n => n < 0 ? 'Ran out' : n > 9000 ? 'For life' : n < 60 ? `${n} ${n === 1 ? 'day' : 'days'}` : n < 730 ? `${Math.round(n / 30.4)} months` : `${Math.floor(n / 365)} years`
 
 function Cover({ p, w, on, onPress }) {
   const [bg, ink] = INKS[p.ink % 6], h = w * 1.4, left = days(p.to), low = left < (p.kind === 'Passport' ? 213 : 60)

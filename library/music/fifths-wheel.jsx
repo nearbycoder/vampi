@@ -7,7 +7,9 @@ const SIGN = [0, 1, 2, 3, 4, 5, 6, -5, -4, -3, -2, -1], ROMAN = ['I', 'ii', 'iii
 const SHARP = 'M10 -5V-19L5 -18V-28L10 -29V-49H13V-30L20 -31V-51H23V-32L28 -33V-23L23 -22V-8L28 -9V1L23 3V21H20V3L13 5V25H10V6L5 7V-3ZM20 -7V-21L13 -20V-5Z'
 const FLAT = 'M5 -62H8V-22Q12 -26 16 -26Q20 -26 22 -24Q25 -22 25 -18Q25 -15 23 -12Q21 -9 18 -6L11 -1Q9 1 8 3Q6 4 5 6ZM8 -1Q11 -4 12 -6Q14 -9 15 -10Q16 -12 17 -14Q18 -16 18 -17Q18 -20 16 -21Q15 -22 13 -22Q12 -22 10 -21Q9 -20 8 -18Z'
 const place = (d, x, y, s) => d.replace(/([MLQVHZ])([^MLQVHZ]*)/g, (_, c, r) => c + (r.match(/-?\d+/g) ?? []).map((v, i) => (c === 'V' || (c !== 'H' && i % 2) ? y + v * s : x + v * s).toFixed(1)).join(' '))
-const chordAt = (key, i) => { const [turn, ring] = AT[i]; return ring === 2 ? MINOR[(key + 2) % 12].replace('m', '') + '°' : (ring ? MINOR : MAJOR)[(key + turn + 12) % 12] }
+// The three keys at the foot of the circle want other names than the wheel shows.
+const OTHER = { 5: { Bbm: 'A#m' }, 6: { Db: 'C#', Bbm: 'A#m', Fm: 'E#m' }, 7: { 'F#': 'Gb', 'D#m': 'Ebm' } }
+const chordAt = (key, i) => { const own = x => OTHER[key]?.[x] ?? x; const [turn, ring] = AT[i]; return ring === 2 ? own(MINOR[(key + 2) % 12]).replace('m', '') + '°' : own((ring ? MINOR : MAJOR)[(key + turn + 12) % 12]) }
 const wedge = (c, r1, r2, a, b) => { const p = (r, d) => `${(c + r * Math.sin(d)).toFixed(1)} ${(c - r * Math.cos(d)).toFixed(1)}`, mid = (a + b) / 2, k = 1 / Math.cos((b - a) / 2)
   return `M${p(r1, a)}L${p(r2, a)}Q${p(r2 * k, mid)} ${p(r2, b)}L${p(r1, b)}Q${p(r1 * k, mid)} ${p(r1, a)}Z` }
 

@@ -15,7 +15,7 @@ const KIND = {
   tape: { h: 100, name: 'Tape', steel: 'M10 78h80v8h-80Z', grip: 'M12 22q0 -12 12 -12h34q32 4 32 34v34h-78Z', ink: '#2f6a4a' },
 }
 const T = (kind, x, y, size, out, since) => ({ kind, x, y, size, out, since })
-export const samples = { './tools': [T('saw', 40, 40, 'Panel, 10 tpi'), T('hammer', 160, 40, '450 g'), T('mallet', 275, 40, 'Beech'), T('square', 395, 40, '225 mm'), T('chisel', 505, 40, '12 mm'), T('chisel', 575, 40, '19 mm'), T('chisel', 645, 40, '25 mm', 'Marta', '2026-12-19'), T('spanner', 150, 300, '13 mm'), T('spanner', 240, 300, '17 mm', 'Own van', '2026-12-08'), T('spanner', 330, 300, '19 mm'), T('driver', 430, 300, 'PZ2'), T('driver', 500, 300, 'Slot, 6 mm'), T('pliers', 585, 300, 'Combination'), T('clamp', 45, 370, '300 mm', 'Jonas', '2026-12-21'), T('tape', 680, 300, '5 m')] }
+export const samples = { './tools': [T('saw', 40, 40, 'Panel, 10 tpi'), T('hammer', 160, 40, '450 g'), T('mallet', 275, 40, 'Beech'), T('square', 395, 40, '225 mm'), T('chisel', 505, 40, '12 mm'), T('chisel', 575, 40, '19 mm'), T('chisel', 645, 40, '25 mm', 'Marta', today(-4)), T('spanner', 150, 300, '13 mm'), T('spanner', 240, 300, '17 mm', 'Own van', today(-15)), T('spanner', 330, 300, '19 mm'), T('driver', 430, 300, 'PZ2'), T('driver', 500, 300, 'Slot, 6 mm'), T('pliers', 585, 300, 'Combination'), T('clamp', 45, 370, '300 mm', 'Jonas', today(-2)), T('tape', 680, 300, '5 m')] }
 const S = 25, days = d => Math.round((Date.parse(today()) - Date.parse(d)) / 864e5)
 
 export default function ShadowBoard() {
@@ -29,7 +29,7 @@ export default function ShadowBoard() {
     else if (drag) { tools.put(drag.id, { x: Math.max(5, Math.min(W - 95, Math.round(drag.x / 5) * 5)), y: Math.max(0, Math.min(H - KIND[tools.get(drag.id).kind].h * .9, Math.round(drag.y / 5) * 5)) }); setDrag(null) }
   }
   // A path of the frame moved to its place: only its first point is absolute in each piece, so scaling is done by the numbers.
-  const put = (d, x, y) => d.replace(/([MLHVZhvlqQ])([^MLHVZhvlqQ]*)/g, (_, c, r) => { const v = r.trim().split(/\s+/).filter(Boolean).map(Number), k = .9 * u; return c + v.map((q, i) => c === 'H' ? x * u + q * k : c === 'V' ? y * u + q * k : c === 'M' || c === 'L' ? (i % 2 ? y : x) * u + q * k : q * k).map(q => q.toFixed(1)).join(' ') })
+  const put = (d, x, y) => d.replace(/([MLHVZhvlqQm])([^MLHVZhvlqQm]*)/g, (_, c, r) => { const v = r.trim().split(/\s+/).filter(Boolean).map(Number), k = .9 * u; return c + v.map((q, i) => c === 'H' ? x * u + q * k : c === 'V' ? y * u + q * k : c === 'M' || c === 'L' ? (i % 2 ? y : x) * u + q * k : q * k).map(q => q.toFixed(1)).join(' ') })
   const lend = () => { if (it && who.trim()) { tools.put(it.id, { out: who.trim(), since: today() }); setWho('') } }
   return (
     <Row w="fill" minH={screen.height} wrap={n} align="stretch">

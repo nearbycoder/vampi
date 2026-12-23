@@ -21,7 +21,7 @@ export default function FoodGrid() {
   const flip = (d, f) => { const id = `${d}/${f}`; if (has.has(id)) eaten.remove(id); else eaten.put(id, {}) }
   const add = () => { const t = name.trim(); if (t && !foods.some(f => f.name.toLowerCase() === t.toLowerCase())) foods.add({ name: t, order: (foods.at(-1)?.order ?? 0) + 1 }); setName('') }
   const cell = narrow ? 32 : 30, side = narrow ? 74 : 104, end = narrow ? 0 : 210, high = narrow ? 42 : 54
-  const scale = (r, w) => <Draw w={w} h={30} label={`${r.name}: with ${r.with?.toFixed(1)}, without ${r.without?.toFixed(1)}`}>
+  const scale = (r, w) => <Draw w={w} h={30} label={`${r.name}: with ${r.with?.toFixed(1) ?? 'no days yet'}, without ${r.without?.toFixed(1) ?? 'no days yet'}`}>
     <Line x1={6} x2={w - 6} y1={15} y2={15} stroke="line" strokeW={2} />
     {r.with !== null && r.without !== null && <Line x1={6 + r.without / 3 * (w - 12)} x2={6 + r.with / 3 * (w - 12)} y1={15} y2={15} stroke={r.gap > 0 ? 'bad' : 'accent'} strokeW={5} cap="butt" motion="smooth" />}
     {r.without !== null && <Circle cx={6 + r.without / 3 * (w - 12)} cy={15} r={5} fill="bg" stroke="text" strokeW={2} motion="smooth" />}

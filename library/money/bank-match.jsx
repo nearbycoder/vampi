@@ -3,8 +3,8 @@ export const page = { title: 'Bank Match', icon: 'link', about: 'Tie each line o
   fonts: { body: 'grotesk', title: 'grotesk' }, radius: { control: 6, card: 0 } } }
 export const samples = {
   './bank': [
-    { id: 'b1', day: '12-02', what: 'STRIPE PAYOUT 88213', sum: 1240, tie: 'k1' }, { id: 'b2', day: '12-03', what: 'DD VODAFONE LTD', sum: -38.4, tie: 'k2' }, { id: 'b3', day: '12-05', what: 'CARD ROYAL MAIL 0441', sum: -16.75 },
-    { id: 'b4', day: '12-09', what: 'FPI H MARLOWE INV 204', sum: 560, tie: 'k3' }, { id: 'b5', day: '12-11', what: 'BANK CHARGES NOV', sum: -9 }, { id: 'b6', day: '12-15', what: 'CARD PAPERCHASE WS', sum: -212.3, tie: 'k4' }, { id: 'b7', day: '12-19', what: 'STRIPE PAYOUT 88790', sum: 873.2 },
+    { id: 'b1', day: '12-02', what: 'CARD PAYOUT 88213', sum: 1240, tie: 'k1' }, { id: 'b2', day: '12-03', what: 'DD TELMARK MOBILE', sum: -38.4, tie: 'k2' }, { id: 'b3', day: '12-05', what: 'CARD PARCEL POST 0441', sum: -16.75 },
+    { id: 'b4', day: '12-09', what: 'FPI H MARLOWE INV 204', sum: 560, tie: 'k3' }, { id: 'b5', day: '12-11', what: 'BANK CHARGES NOV', sum: -9 }, { id: 'b6', day: '12-15', what: 'CARD INKWELL PAPER', sum: -212.3, tie: 'k4' }, { id: 'b7', day: '12-19', what: 'CARD PAYOUT 88790', sum: 873.2 },
   ],
   './books': [
     { id: 'k1', what: 'Web shop, week 48', sum: 1240 }, { id: 'k2', what: 'Phone', sum: -38.4 }, { id: 'k3', what: 'Invoice 204, Marlowe', sum: 560 }, { id: 'k4', what: 'Card stock for spring', sum: -212.3 },

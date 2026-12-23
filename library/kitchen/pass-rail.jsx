@@ -15,7 +15,7 @@ function Ticket({ t, time, onLine, onAway }) {
     <Col w={w} gap={0} enter="slide" motion="smooth">
       <Col w={w} bg="surface" gap={0} shadow={{ y: 6, blur: 14, color: '#2a30332e' }} pad={[8, 0, 6, 0]}>
         <Row w="fill" pad={[16, 8]} align="end"><Text size={44} font="title" weight={700} leading={0.9} grow lines={1}>{t.table}</Text>
-          <Col align="end" w="hug" gap={0}><Text size={26} font="title" weight={600} color={hot === 'warn' ? '#8a5c00' : hot} leading={1}>{mins}′</Text><Text size="xs" color="muted">{t.covers} covers</Text></Col></Row>
+          <Col align="end" w="hug" gap={0}><Text size={26} font="title" weight={600} color={hot === 'warn' ? '#8a5c00' : hot} leading={1}>{mins}′</Text><Text size="xs" color="muted">{t.covers} {t.covers === 1 ? 'cover' : 'covers'}</Text></Col></Row>
         <Col h={4} bg={hot} />
         <Col pad={[8, 8]} gap={0}>{t.lines.map((l, i) => (
           <Row key={i} w="fill" minH={40} pad={[8, 5]} gap={10} align="start" hover={{ bg: 'raised' }} onPress={() => onLine(i)} label={`${l.q} ${l.n}`}>

@@ -3,6 +3,7 @@ export const page = { title: 'Braille', icon: 'grid', about: 'Six dots that hold
   text: '#2a2a2c', muted: '#74747a', accent: '#2a2a2c', onAccent: '#f8f8f6', good: '#2f7a55' },
   fonts: { body: 'sans', title: 'sans' }, radius: { control: 999, card: 24 }, sizes: { md: 16 } } }
 
+// A letter from a to j straight after a number takes the letter sign, dots 56.
 // Dots are numbered 1 2 3 down the left and 4 5 6 down the right. K to T add dot 3; U, V, X, Y and Z add 3 and 6.
 const TEN = { a: '1', b: '12', c: '14', d: '145',
   e: '15', f: '124', g: '1245', h: '125', i: '24', j: '245' }
@@ -10,7 +11,7 @@ const LET = { ...TEN };
 'klmnopqrst'.split('').forEach((c, i) => { LET[c] = [...TEN['abcdefghij'[i]], '3'].sort().join('') });
 'uvxyz'.split('').forEach((c, i) => { LET[c] = [...TEN['abcde'[i]], '3', '6'].sort().join('') }); LET.w = '2456'
 const BACK = Object.fromEntries(Object.entries(LET).map(([c, d]) => [d, c]))
-const cellsOf = text => { const out = []; let num = false; for (const c of text.toLowerCase()) { if (/\d/.test(c)) { if (!num) out.push(['3456', '#']); num = true; out.push([TEN['jabcdefghi'[Number(c)]], c]) } else { num = false; if (c === ' ') out.push(['', ' ']); else if (LET[c]) out.push([LET[c], c]) } } return out }
+const cellsOf = text => { const out = []; let num = false; for (const c of text.toLowerCase()) { if (/\d/.test(c)) { if (!num) out.push(['3456', '#']); num = true; out.push([TEN['jabcdefghi'[Number(c)]], c]) } else { if (num && TEN[c]) out.push(['56', '_']); num = false; if (c === ' ') out.push(['', ' ']); else if (LET[c]) out.push([LET[c], c]) } } return out }
 const POS = { 1: [0, 0], 2: [0, 1], 3: [0, 2], 4: [1, 0], 5: [1, 1], 6: [1, 2] }
 
 // A dot is pushed up from behind the paper: light above it, shade below.
@@ -35,7 +36,7 @@ export default function Braille() {
       <Col w="fill" gap={14} pad={screen.narrow ? 16 : [30, 24]} bg="surface" radius={20} shadow={{ y: 8, blur: 26, color: '#2a2a2c1f' }}>
         <Row w="fill" gap={0} wrap minH={bw * 1.5 + 26}>
           {cells.map(([d, c], i) => <Col key={i} w={bw} align="center" gap={2}><Cell dots={d} w={bw} />
-            <Text size={13} color="muted">{c === '#' ? '123' : c}</Text></Col>)}
+            <Text size={13} color="muted">{c === '#' ? '123' : c === '_' ? 'abc' : c}</Text></Col>)}
           {!cells.length && <Text color="muted">Nothing to emboss yet</Text>}
         </Row>
         <Entry w="fill" value={text} onChange={t => setText(t.slice(0, 34))} size={screen.narrow ? 18 : 22} weight={500} placeholder="Write a name, a door sign, a label" label="Text to write in braille" />

@@ -61,7 +61,7 @@ export default function SeedPosters() {
     </Col>
   )
   const kinds = <Row gap={slim ? 14 : 20} w="hug">{[[null, 'Any kind'], ...KINDS.map(k => [k, k])].map(([k, n]) => <Text key={n} weight={only === k ? 700 : 400} color={only === k ? 'text' : 'muted'} onPress={() => setOnly(k)}>{n}</Text>)}</Row>
-  const shelf = <Scroll dir="x" gap={14} w="fill">{kept.map(k => <Col key={k.id} gap={5} align="center" label={`Hang print ${k.seed}`} onPress={() => { setSeed(k.seed); setOnly(k.only ?? null) }}><Print seed={k.seed} only={k.only ?? undefined} w={slim ? 64 : 70} /><Text size="xs" color="muted">{k.seed}</Text></Col>)}{!kept.length && <Text size="sm" color="muted">Kept prints lean here</Text>}</Scroll>
+  const shelf = <Scroll dir="x" gap={14} w="fill">{kept.length > 120 && <Text color="muted">The first 120 of {kept.length}</Text>}{kept.slice(0, 120).map(k => <Col key={k.id} gap={5} align="center" label={`Hang print ${k.seed}`} onPress={() => { setSeed(k.seed); setOnly(k.only ?? null) }}><Print seed={k.seed} only={k.only ?? undefined} w={slim ? 64 : 70} /><Text size="xs" color="muted">{k.seed}</Text></Col>)}{!kept.length && <Text size="sm" color="muted">Kept prints lean here</Text>}</Scroll>
   const main = <Col w="hug" shadow={frame} bg="surface" pad={slim ? 10 : 14}><Print seed={seed} only={only ?? undefined} w={w} /></Col>
   if (slim) return <Col w="fill" gap={18} pad={[16, 20]} align="center"><Row w="fill" justify="between"><Button kind="quiet" icon="chevron-left" label="The seed before" onPress={() => go(-1)} />{kinds}<Button kind="quiet" icon="chevron-right" label="The next seed" onPress={() => go(1)} /></Row>{main}{card}{shelf}</Col>
   return (

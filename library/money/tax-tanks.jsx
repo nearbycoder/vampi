@@ -1,19 +1,20 @@
 export const page = { title: 'Tax Tanks', icon: 'drop', about: 'Put tax aside each quarter before it is due', style: {
   dark: false, colors: { bg: '#fff3c9', surface: '#fffaf0', raised: '#ffe59a', line: '#e3c56b', text: '#3b0b24', muted: '#7d4a5b', accent: '#d81e5b', onAccent: '#ffffff', juice: '#e5376f', deep: '#b3124a' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 999, card: 16 } } }
+const YEAR = today().slice(0, 4)
 export const samples = {
-  './jobs': [{ day: '2026-01-22', who: 'Brew Lab', sum: 4200 }, { day: '2026-03-05', who: 'Ferris & Co', sum: 3100 }, { day: '2026-04-18', who: 'City Library', sum: 5400 }, { day: '2026-06-02', who: 'Brew Lab', sum: 2600 }, { day: '2026-07-14', who: 'Moss Studio', sum: 3900 }, { day: '2026-09-09', who: 'Ferris & Co', sum: 4700 }, { day: '2026-10-20', who: 'City Library', sum: 3300 }, { day: '2026-12-11', who: 'Moss Studio', sum: 5100 }],
-  './aside': [{ id: '2026-0', sum: 2190 }, { id: '2026-1', sum: 2400 }, { id: '2026-2', sum: 2100 }, { id: '2026-3', sum: 900 }] }
-const usd = n => '$' + Math.round(n).toLocaleString('en-US'), DUE = [['Apr 15', 0, 3, 15], ['Jun 15', 0, 5, 15], ['Sep 15', 0, 8, 15], ['Jan 15', 1, 0, 15]], SPAN = ['Jan to Mar', 'Apr to Jun', 'Jul to Sep', 'Oct to Dec']
+  './jobs': [{ day: '-01-22', who: 'Brew Lab', sum: 4200 }, { day: '-03-05', who: 'Ferris & Co', sum: 3100 }, { day: '-04-18', who: 'City Library', sum: 5400 }, { day: '-06-02', who: 'Brew Lab', sum: 2600 }, { day: '-07-14', who: 'Moss Studio', sum: 3900 }, { day: '-09-09', who: 'Ferris & Co', sum: 4700 }, { day: '-10-20', who: 'City Library', sum: 3300 }, { day: '-12-11', who: 'Moss Studio', sum: 5100 }].map(j => ({ ...j, day: YEAR + j.day })).filter(j => j.day <= today()),
+  './aside': [{ id: YEAR + '-0', sum: 2190 }, { id: YEAR + '-1', sum: 1620 }, { id: YEAR + '-2', sum: 1950 }, { id: YEAR + '-3', sum: 2730 }] }
+const usd = n => '$' + Math.round(n).toLocaleString('en-US'), DUE = [['Apr 15', 0, 3, 15], ['Jun 15', 0, 5, 15], ['Sep 15', 0, 8, 15], ['Jan 15', 1, 0, 15]], SPAN = ['Jan to Mar', 'Apr and May', 'Jun to Aug', 'Sep to Dec'], q = d => [0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 3, 3][+d.slice(5, 7) - 1]
 
 export default function TaxTanks() {
   const jobs = useRecords('./jobs', { sort: '-day' }), aside = useRecords('./aside')
   const [rate, setRate] = useSaved('rate', 30)
-  const [at, setAt] = useState(3)
+  const [at, setAt] = useState(q(today()))
   const [who, setWho] = useState('')
   const [sum, setSum] = useState('')
   const [put, setPut] = useState('')
-  const narrow = screen.narrow, year = +today().slice(0, 4), q = d => Math.floor((+d.slice(5, 7) - 1) / 3), mine = jobs.filter(j => j.day.startsWith(String(year)))
+  const narrow = screen.narrow, year = +today().slice(0, 4), mine = jobs.filter(j => j.day.startsWith(String(year)))
   const tanks = SPAN.map((span, i) => { const earned = mine.filter(j => q(j.day) === i).reduce((a, j) => a + j.sum, 0), [due, y, m, d] = DUE[i], days = Math.round((Date.UTC(year + y, m, d) - Date.parse(today())) / 864e5); return { i, span, due, days, earned, need: earned * rate / 100, have: aside.get(`${year}-${i}`)?.sum ?? 0 } })
   const top = Math.max(1000, ...tanks.map(t => Math.max(t.need, t.have))) * 1.18, sel = tanks[at], lack = Math.max(0, sel.need - sel.have), short = tanks.reduce((a, t) => a + Math.max(0, t.need - t.have), 0)
   const save = n => { if (n) { aside.put(`${year}-${at}`, { sum: Math.max(0, Math.round((sel.have + n) * 100) / 100) }); setPut('') } }
@@ -38,7 +39,7 @@ export default function TaxTanks() {
   )
   const side = (
     <Col w={narrow ? 'fill' : 360} gap={narrow ? 14 : 24}>
-      <Col gap={6}><Text size={narrow ? 25 : 38} weight={600} leading={1.12} track={-0.8}>{lack > 0.5 ? <>Put <Text color="deep">{usd(lack)}</Text> more aside for {sel.span}.</> : sel.earned ? `${sel.span} is covered.` : `Nothing earned in ${sel.span} yet.`}</Text><Text color="muted">{sel.days >= 0 ? `The tax is due in ${sel.days} days.` : `The tax was due on ${sel.due}.`} You earned {usd(sel.earned)}.{short > lack + 1 ? ` All quarters together lack ${usd(short)}.` : ''}</Text></Col>
+      <Col gap={6}><Text size={narrow ? 25 : 38} weight={600} leading={1.12} track={-0.8}>{lack > 0.5 ? <>Put <Text color="deep">{usd(lack)}</Text> more aside for {sel.span}.</> : sel.earned ? `${sel.span} is covered.` : `Nothing earned in ${sel.span} yet.`}</Text><Text color="muted">{sel.days >= 0 ? `The tax is due ${sel.days ? `in ${sel.days} day${sel.days === 1 ? '' : 's'}` : 'today'}.` : `The tax was due on ${sel.due}.`} You earned {usd(sel.earned)}.{short > lack + 1 ? ` All quarters together lack ${usd(short)}.` : ''}</Text></Col>
       <Row w="fill" gap={8}><Input grow type="number" placeholder="Amount" label="Set aside" value={put} onChange={setPut} onEnter={() => save(parseFloat(put))} /><Button kind="primary" size="lg" onPress={() => save(parseFloat(put) || lack)}>{put || !lack ? 'Pour in' : `Pour in ${usd(lack)}`}</Button><Button size="lg" icon="minus" label="Take out" off={!parseFloat(put)} onPress={() => save(-parseFloat(put))} /></Row>
       <Col gap={6}><Row w="fill"><Text color="muted" grow>Part kept for tax</Text><Text weight={600}>{rate}%</Text></Row><Slider label="Part kept for tax" value={rate} min={5} max={55} onChange={setRate} /></Col>
       <Col gap={0}>

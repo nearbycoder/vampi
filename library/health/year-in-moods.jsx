@@ -5,7 +5,7 @@ export const page = { title: 'Year of moods', icon: 'smile', about: 'One square 
 const MOODS = [['Hard', '#2c3e63'], ['Low', '#6f8fb5'], ['Even', '#d9d2b8'], ['Good', '#f0ab4b'], ['Bright', '#e2593b']]
 const MON = 'January February March April May June July August September October November December'.split(' ')
 const WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-const NOTES = { 1: 'Slept badly, better after a walk', 4: 'Lunch with Ines', 9: 'Finished the long report', 12: 'Quiet Sunday, soup' }
+const NOTES = { 1: 'Slept badly, better after a walk', 4: 'Lunch with Ines', 9: 'Finished the long report', 12: 'A quiet day, soup' }
 export const samples = { './days': Array.from({ length: 356 }, (_, i) => { const v = 2.2 + 1.3 * Math.sin(i / 27 + 1) + 1.5 * Math.sin(i * 1.7) * Math.cos(i * 0.61); return i % 23 === 11 ? null : { id: today(-i - 1), mood: Math.max(0, Math.min(4, Math.round(v))), note: NOTES[i] ?? '' } }).filter(Boolean) }
 const pad = n => String(n).padStart(2, '0')
 

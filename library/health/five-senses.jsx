@@ -20,7 +20,7 @@ export default function FiveSenses() {
   const go = () => {
     const all = [...words, word.trim()]
     setWords(all); setWord(''); setSeen([]); setAt(at + 1)
-    if (at === 4) rounds.add({ day: today(), at: `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`, sec: Math.round((now() - (begin ?? now())) / 1000), words: all })
+    if (at === 4) rounds.add({ day: today(), at: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, sec: Math.round((now() - (begin ?? now())) / 1000), words: all })
   }
   const press = i => { setBegin(begin ?? now()); setSeen(seen.includes(i) ? seen.filter(x => x !== i) : [...seen, i]) }
   useKey('space', () => { if (!done) { const i = Array.from({ length: step.n }, (_, k) => k).find(k => !seen.includes(k)); if (i === undefined) go(); else press(i) } })

@@ -9,7 +9,7 @@ const add = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOSt
 const nice = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })
 
 export default function Weeks() {
-  const [start, setStart] = useSaved('start', '2026-11-09')
+  const [start, setStart] = useSaved('start', today(-42 - (new Date(today()).getUTCDay() + 6) % 7))
   const [done, setDone] = useSaved('done', Object.fromEntries([1, 2, 3, 5, 6, 8, 9, 10, 12, 13, 15, 17, 19, 20, 22, 23, 24, 26, 27, 29, 30, 31, 33, 34, 36, 37, 38, 40, 41, 43].map(d => [d, true])))
   const gone = Math.floor((Date.parse(today()) - Date.parse(start)) / 864e5), now1 = Math.max(0, Math.min(15, Math.floor(gone / 7)))
   const [open, setOpen] = useState(null)

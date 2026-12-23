@@ -23,7 +23,7 @@ export default function LetterDrawing() {
   const [on, setOn] = useState([0, 3])
   const [past, setPast] = useState([])
   const grip = useRef(null)
-  const slim = screen.narrow, g = letters.get(openId) ?? letters[0], high = slim ? 440 : 620, wide = slim ? screen.width : 700, k = high / 1000, left = (wide / k - g.wide) / 2
+  const slim = screen.narrow, g = letters.get(openId) ?? letters[0] ?? { id: '', wide: 500, lines: [] }, high = slim ? 440 : 620, wide = slim ? screen.width : 700, k = high / 1000, left = (wide / k - g.wide) / 2
   const save = lines => letters.put(g.id, { lines })
   const p = g.lines[on[0]]?.[on[1]], change = f => g.lines.map((l, i) => l.map((q, j) => (i === on[0] && j === on[1] ? f(q) : q)))
   const drag = e => {
@@ -64,7 +64,7 @@ export default function LetterDrawing() {
       <Col w="fill" gap={8} bg="surface" pad={18}><Stack w="fill" h={slim ? 110 : 150} clip justify="center">{set(have, slim ? 110 : 150, '#18191b', '#f3f3f2')}</Stack><Row gap={18} align="end">{set(have, 48, '#18191b', '#f3f3f2')}{set(have, 24, '#18191b', '#f3f3f2')}{set(have, 16, '#18191b', '#f3f3f2')}</Row>
         <Entry value={word} label="Word to test" placeholder="Word to test" onChange={setWord} border="line" borderW={1} pad={[10, 8]} /><Text size="xs" color="muted">{have.length < text.length ? `Only ${letters.map(l => l.id).join(' ')} are drawn so far` : 'Set in your letters at 150, 48, 24 and 16'}</Text></Col>
       <Row w="fill" gap={6} wrap><Button onPress={curve} off={!p}>{p && (p[2] || p[3]) ? 'Make corner' : 'Make curve'}</Button><Button icon="plus" off={!p} onPress={split}>Point</Button><Button icon="minus" off={!p} onPress={cut}>Point</Button><Button icon="undo" label="Undo" kind="quiet" off={!past.length} onPress={undo} /></Row>
-      <Row w="fill" gap={12}><Text size="sm" color="muted">Width</Text><Col grow><Slider label="Width of the letter" min={200} max={900} step={10} value={g.wide} onChange={w => letters.put(g.id, { wide: w })} /></Col><Text size="sm">{g.wide}</Text></Row>
+      <Row w="fill" gap={12}><Text size="sm" color="muted">Width</Text><Col grow><Slider label="Width of the letter" min={200} max={900} step={10} value={g.wide} onChange={w => g.id && letters.put(g.id, { wide: w })} /></Col><Text size="sm">{g.wide}</Text></Row>
       <Text size="sm" color="muted">{p ? `x ${Math.round(p[0])}   y ${Math.round(760 - p[1])}` : 'Press a point to move it'}</Text>
     </Col>
   )

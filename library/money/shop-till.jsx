@@ -3,7 +3,7 @@ export const page = { title: 'Shop Till', icon: 'store', about: 'Ring up a sale 
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 10, card: 18 } } }
 export const samples = {
   './goods': [{ name: 'Sourdough', price: 5.2 }, { name: 'Baguette', price: 2.4 }, { name: 'Croissant', price: 2.1 }, { name: 'Cinnamon bun', price: 2.8 }, { name: 'Rye loaf', price: 4.6 }, { name: 'Cheese roll', price: 3.9 }, { name: 'Lemon tart', price: 4.2 }, { name: 'Coffee', price: 2.9 }, { name: 'Orange juice', price: 3.5 }],
-  './sales': [{ day: '2026-12-23', sum: 12.4, items: 4 }, { day: '2026-12-23', sum: 5.2, items: 1 }, { day: '2026-12-23', sum: 8.7, items: 3 }, { day: '2026-12-23', sum: 21.3, items: 6 }] }
+  './sales': [{ day: today(), sum: 12.4, items: 4 }, { day: today(), sum: 5.2, items: 1 }, { day: today(), sum: 8.7, items: 3 }, { day: today(), sum: 21.3, items: 6 }] }
 const MONEY = [5000, 2000, 1000, 500, 200, 100, 50, 20, 10], fmt = n => n.toFixed(2), cents = n => Math.round(n * 100)
 const name = c => c >= 100 ? '€' + c / 100 : c + 'c'
 const change = c => MONEY.flatMap(m => { const n = Math.floor(c / m); c -= n * m; return Array.from({ length: n }, () => m) })
@@ -57,7 +57,7 @@ export default function ShopTill() {
     : <Grid cols={4} gap={8} w="fill">{quick.map((c, i) => <Button key={c} kind={i ? 'plain' : 'primary'} size="lg" wide h={56} onPress={() => pay(c)}>{c === cents(sum) ? 'Exact' : '€' + c / 100}</Button>)}</Grid>
   const foot = (
     <Row w="fill" gap={10}>
-      <Text weight={700} grow lines={1}>Today €{fmt(day.reduce((a, s) => a + s.sum, 0))}, {day.length} sales</Text>
+      <Text weight={700} grow lines={1}>Today €{fmt(day.reduce((a, s) => a + s.sum, 0))}, {day.length} {day.length === 1 ? 'sale' : 'sales'}</Text>
       <Button size="sm" kind={edit ? 'primary' : 'outline'} icon="edit" onPress={() => setEdit(!edit)}>{edit ? 'Done' : 'Goods'}</Button>
     </Row>
   )

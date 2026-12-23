@@ -54,7 +54,7 @@ function Sky({ list, high, picked, onPick, onTurn }) {
 }
 
 export default function Orrery() {
-  const start = Math.floor(now() / 864e5 - 10957.5) + 0.5
+  const start = Date.parse(today()) / 864e5 - 10957
   const [off, setOff] = useState(0)
   const [speed, setSpeed] = useState(0)
   const [picked, setPicked] = useSaved('planet', 3)

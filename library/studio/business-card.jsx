@@ -5,8 +5,8 @@ export const page = { title: 'Visiting cards', icon: 'credit-card', about: 'Both
 const STOCKS = [['Chalk', '#f8f5ee', '#22201c', '#a8442a'], ['Ink', '#1f2a37', '#f1ebdf', '#d6a354'], ['Clay', '#b9573a', '#fbeee2', '#2d1c16'], ['Lichen', '#c9d0b4', '#263126', '#8a3d22'], ['Butter', '#f2d88b', '#2a2415', '#2f5a52']]
 const LAYS = ['Corner', 'Centre', 'Column', 'Big name']
 export const samples = { './cards': [
-  { name: 'Marta Lindqvist', job: 'Violin maker', firm: 'Lindqvist Strings', a: '+46 31 555 01 42', b: 'marta@lindqviststrings.example', c: 'Vallgatan 8, Gothenburg', lay: 'Corner', stock: 0, face: 'serif' },
-  { name: 'Tomas Okafor', job: 'Architect', firm: 'Okafor Reed', a: '+44 20 5550 0173', b: 'tomas@okaforreed.example', c: '14 Mill Yard, London', lay: 'Column', stock: 1, face: 'geo' },
+  { name: 'Marta Lindqvist', job: 'Violin maker', firm: 'Lindqvist Strings', a: '+46 31 390 06 42', b: 'marta@lindqviststrings.example', c: 'Vallgatan 8, Gothenburg', lay: 'Corner', stock: 0, face: 'serif' },
+  { name: 'Tomas Okafor', job: 'Architect', firm: 'Okafor Reed', a: '+44 20 7946 0173', b: 'tomas@okaforreed.example', c: '14 Mill Yard, London', lay: 'Column', stock: 1, face: 'geo' },
   { name: 'Ada Brandt', job: 'Bread, daily', firm: 'Brandt', a: 'From six until sold out', b: 'brandtbread.example', c: 'Lindenallee 3, Leipzig', lay: 'Big name', stock: 4, face: 'slab' },
 ] }
 const initials = s => (s || '?').split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()

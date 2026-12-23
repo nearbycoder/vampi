@@ -25,7 +25,7 @@ export default function SalaryClock() {
       <Row w="fill" gap={16}><Text size={narrow ? 16 : 20} weight={600} grow>{state}</Text><Button kind="outline" icon="sliders" onPress={() => setEdit(!edit)}>{edit ? 'Close' : 'Pay and hours'}</Button></Row>
       <Col grow justify="center" gap={0} minH={narrow ? 250 : 360}>
         <Text font="title" size={narrow ? 128 : 330} leading={1.05} color="accent" lines={1}>{whole}<Text size={narrow ? 60 : 130} color="text">.{dec}</Text></Text>
-        <Text size={narrow ? 16 : 20} color="muted">of {day.toFixed(2)} today, at {hour.toFixed(2)} an hour</Text>
+        <Text size={narrow ? 16 : 20} color="muted">of {day.toFixed(2)} today, at {hour.toFixed(2)} an hour of work</Text>
       </Col>
       <Draw w="fill" h={narrow ? 74 : 96} label="The working day in quarters of an hour">
         {({ w, h }) => { const s = w / cells; return <>

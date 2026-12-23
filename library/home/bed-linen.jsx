@@ -44,10 +44,10 @@ export default function BedLinen() {
   const addBed = () => setId(beds.add({ name: 'New bed', size: 'Single', set: '', on: today(), every: 14 }))
   return (
     <Col w="fill" minH={screen.height} justify="between" gap={screen.narrow ? 24 : 30} pad={screen.narrow ? [16, 22] : [56, 40]}>
-      <Text font="title" size={screen.narrow ? 34 : 60} leading={1.05} track={-0.8}>{!next ? 'No beds yet' : due(next) <= 0 ? `Time to change ${next.name === 'Ours' ? 'our bed' : next.name}` : `Nothing to change for ${due(next)} days`}</Text>
+      <Text font="title" size={screen.narrow ? 34 : 60} leading={1.05} track={-0.8}>{!next ? 'No beds yet' : due(next) <= 0 ? `Time to change ${next.name === 'Ours' ? 'our bed' : next.name}` : `Nothing to change for ${due(next)} ${due(next) === 1 ? 'day' : 'days'}`}</Text>
       <Row w="fill" gap={screen.narrow ? 12 : 48} align="end" wrap={screen.narrow}>
         {beds.map(b => <Col key={b.id} gap={10} onPress={() => setId(b.id)} label={b.name}><Bed bed={b} set={sets.get(b.set)} w={(b.size === 'Double' ? 330 : 212) * F} h={BH} late={due(b) <= 0} />
-          <Col gap={0}><Text size="lg" weight={800} underline={b === one || b.id === one?.id}>{b.name}</Text><Text color={due(b) <= 0 ? 'bad' : 'muted'}>{ago(b.on) ? `${ago(b.on)} days on` : 'Changed today'}</Text></Col></Col>)}
+          <Col gap={0}><Text size="lg" weight={800} underline={b === one || b.id === one?.id}>{b.name}</Text><Text color={due(b) <= 0 ? 'bad' : 'muted'}>{ago(b.on) ? `${ago(b.on)} ${ago(b.on) === 1 ? 'day' : 'days'} on` : 'Changed today'}</Text></Col></Col>)}
         {!screen.narrow && <Space />}<Button icon="plus" kind="outline" off={beds.length > 7} onPress={addBed}>Bed</Button>
       </Row>
       {one && (

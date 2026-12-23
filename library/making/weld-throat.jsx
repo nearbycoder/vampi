@@ -1,8 +1,8 @@
 export const page = { title: 'Weld throat', icon: 'bolt', about: 'A fillet weld in section: size, strength, settings', style: {
   dark: true, colors: { bg: '#101316', surface: '#1b2025', raised: '#2a3138', line: '#3f4953', text: '#eef3f7', muted: '#9fb0bd', accent: '#ff7a1a', onAccent: '#1b0a00', good: '#7fd1a8', bad: '#ff8f7d' },
   fonts: { body: 'mono', title: 'condensed' }, radius: { control: 2, card: 2 } } }
-// Strength of the joint per mm² of throat, after EN 1993-1-8: fu / (√3 · β · 1.25).
-const STEEL = { S235: [360, .8], S275: [430, .85], S355: [490, .9] }
+// Strength of the joint per mm² of throat, after EN 1993-1-8: fu / (√3 · β · 1.25). fu is the lower value of the two in use; last, the yield of the plate.
+const STEEL = { S235: [360, .8, 235], S275: [410, .85, 275], S355: [470, .9, 355] }
 
 export default function WeldThroat() {
   const n = screen.narrow, [t, setT] = useSaved('plate', 8),
@@ -10,10 +10,10 @@ export default function WeldThroat() {
     [long, setLong] = useSaved('length', 120),
     [steel, setSteel] = useSaved('steel', 'S275'), [both, setBoth] = useSaved('both', true), [load, setLoad] = useSaved('load', 120),
     [speed, setSpeed] = useSaved('speed', 300)
-  const a = leg * Math.SQRT1_2, [fu, beta] = STEEL[steel] ?? STEEL.S275,
+  const a = leg * Math.SQRT1_2, [fu, beta, fy] = STEEL[steel] ?? STEEL.S275,
     unit = fu / (Math.sqrt(3) * beta * 1.25),
     usable = Math.max(0, long - 2 * a),
-    kn = a * usable * unit / 1000 * (both ? 2 : 1), use = load / Math.max(.1, kn), full = (both ? .5 : 1) * t,
+    kn = a * usable * unit / 1000 * (both ? 2 : 1), use = load / Math.max(.1, kn), full = t * fy * beta * 1.25 * Math.SQRT2 / fu / (both ? 2 : 1),
     want = Math.ceil(Math.max(3, load * 1000 / (unit * Math.max(1, usable) * (both ? 2 : 1))) * Math.SQRT2 * 2) / 2
   // Where to set a MIG welder first: some 40 A for each millimetre of plate, and 14 V plus a twentieth of the current.
   const amps = Math.min(320, Math.round(t * 40 / 5) * 5), volts = 14 + .05 * amps,
@@ -53,7 +53,7 @@ export default function WeldThroat() {
           <Choice value={both} options={[{ value: true, label: 'Both sides' }, { value: false, label: 'One side' }]} onChange={setBoth} /></Row>
         <Grid cols={n ? 2 : 4} gap={n ? 16 : 20}>{[[`${amps} A`, 'to start with'], [`${volts.toFixed(1)} V`, 'to match'], [`${heat.toFixed(2)}`, 'kJ a mm of heat'], [`${(metal * 1000).toFixed(0)} g`, 'of weld metal']].map(([p, q]) => <Col key={q} gap={2}><Text font="condensed" size={30} weight={700} leading={1}>{p}</Text>
           <Text size={12} color="muted" leading={1.35}>{q}</Text></Col>)}</Grid>
-        <Text size={13} color="muted" leading={1.6}>{a * (both ? 1 : 1) >= full ? 'This throat is as strong as the plate, or more.' : `As strong as the plate itself: a throat of ${full.toFixed(1)} mm, leg ${(full * Math.SQRT2).toFixed(1)}.`} Rules of thumb for steel and a sketch. A weld that holds people or loads up needs an engineer and a coded welder.</Text>
+        <Text size={13} color="muted" leading={1.6}>{a >= full ? 'This throat is as strong as the plate, or more.' : `As strong as the plate itself: a throat of ${full.toFixed(1)} mm, leg ${(full * Math.SQRT2).toFixed(1)}.`} Rules of thumb for steel and a sketch. A weld that holds people or loads up needs an engineer and a coded welder.</Text>
       </Col>
     </Row>
   )

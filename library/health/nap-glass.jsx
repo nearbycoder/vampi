@@ -31,7 +31,7 @@ export default function NapGlass() {
   const [asked, setAsked] = useState(null)
   const [tick, setTick] = useState(0)
   useInterval(() => setTick(tick + 1), start ? 500 : null)
-  const narrow = screen.narrow, t = now(), sec = start ? (t - start) / 1000 : 0, share = Math.min(1, sec / (plan * 60)), over = start && share >= 1, d = new Date(t), minute = d.getUTCHours() * 60 + d.getUTCMinutes()
+  const narrow = screen.narrow, t = now(), sec = start ? (t - start) / 1000 : 0, share = Math.min(1, sec / (plan * 60)), over = start && share >= 1, d = new Date(t), minute = d.getHours() * 60 + d.getMinutes()
   useEffect(() => { if (over) app.notify('The sand has run through') }, [!!over])
   const left = Math.max(0, Math.ceil(plan * 60 - sec)), turn = () => { if (start) { if (sec > 60) setAsked({ min: Math.round(sec / 60), at: Math.max(0, minute - Math.round(sec / 60)) }); setStart(null) } else { setAsked(null); setStart(now()) } }
   useKey('space', turn)
