@@ -1,0 +1,71 @@
+/// The time zone of this machine on Windows, which has no zone files but says its rule in the registry.
+namespace vampi
+
+priv const ZONE_KEY: str = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation"
+
+priv fn windows_zone() -> Option<time.TimeZone> needs { std.sys.Process } {
+    let ask = std.sys.command("reg.exe")
+    ask.args = ["query", ZONE_KEY]
+    ask.timeout_ns = 5_000_000_000
+    let said = (try std.sys.Process.run_status(ask)).ok() ?? return .None
+    zone_of(rule_of(said.stdout)? )
+}
+
+/// What `reg query` shows as the rule of a zone, such as `LST6:00LDT5:00,M3.2.0/2:00,M11.1.0/2:00`.
+priv fn rule_of(said: str) -> Option<str> {
+    let fields: Map<str, str> = Map.new()
+    for line in said.split("\n") {
+        let words = [w.clone() for w in line.replace("\r", "").replace("\t", " ").split(" ") if w.len() > 0]
+        if words.len() == 3 && words[1].starts_with("REG_") { fields.insert(words[0].clone(), words[2].clone()) }
+    }
+    let bias = minutes(fields.lookup("Bias")?)?
+    let standard = bias + (minutes(fields.lookup("StandardBias") ?? "0x0") ?? 0)
+    let plain = "LST${west(standard)}"
+    if (minutes(fields.lookup("DynamicDaylightTimeDisabled") ?? "0x0") ?? 0) != 0 { return .Some(plain) }
+    let (to, from) = (change(fields.lookup("DaylightStart") ?? ""), change(fields.lookup("StandardStart") ?? ""))
+    if to is .Some(a) && from is .Some(b) { return .Some("${plain}LDT${west(bias + (minutes(fields.lookup("DaylightBias") ?? "0x0") ?? 0))},$a,$b") }
+    .Some(plain)
+}
+
+/// A number of the registry, which writes one below zero as a large one.
+priv fn minutes(word: str) -> Option<i64> {
+    if !word.starts_with("0x") { return .None }
+    let n = hex(word[2..word.len()].clone())?
+    .Some(if n >= 2_147_483_648 { n - 4_294_967_296 } else { n })
+}
+
+priv fn hex(word: str) -> Option<i64> {
+    if word.len() == 0 || word.len() > 8 { return .None }
+    let n: i64 = 0
+    for b in std.bytes.of_str(word) {
+        let d: i64 = if b >= 48 && b <= 57 { b.to_i64() - 48 } else if b >= 65 && b <= 70 { b.to_i64() - 55 } else if b >= 97 && b <= 102 { b.to_i64() - 87 } else { return .None }
+        n = n * 16 + d
+    }
+    .Some(n)
+}
+
+priv fn west(m: i64) -> str { let a = if m < 0 { 0 - m } else { m }; "${if m < 0 { "-" } else { "" }}${a / 60}:${two(a % 60)}" }
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// When clocks change: year, month, which week, hour, minute, second, thousandth and day of the week, two bytes each. No month means never.
+priv fn change(bytes: str) -> Option<str> {
+    if bytes.len() != 32 { return .None }
+    let n = [hex(bytes[i * 4..i * 4 + 2].clone()) ?? 0 for i in 0..8u64]
+    if n[1] < 1 || n[1] > 12 || n[2] < 1 || n[2] > 5 || n[7] > 6 { return .None }
+    .Some("M${n[1]}.${n[2]}.${n[7]}/${n[3]}:${two(n[4])}")
+}
+
+/// A zone that has nothing but `rule`, as a zone file.
+priv fn zone_of(rule: str) -> Option<time.TimeZone> {
+    let b = std.bytes.Bytes.new()
+    for _i in 0..2 {
+        b.push_str("TZif2")
+        for _z in 0..15 { b.push_byte(0) }
+        for n in [0u32, 0u32, 0u32, 0u32, 1u32, 4u32] { b.push_u32_be(n) }
+        b.push_u32_be(0u32)
+        b.push_byte(0); b.push_byte(0)
+        b.push_str("LST"); b.push_byte(0)
+    }
+    b.push_str("\n$rule\n")
+    (try time.TimeZone.parse(b.view_of())).ok()
+}

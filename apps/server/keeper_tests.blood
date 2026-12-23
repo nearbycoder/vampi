@@ -14,13 +14,13 @@ priv fn try_step(at: u64, r: u64) -> str needs { crypt.Store } fails { crypt.Bro
 priv fn everything() -> str needs { crypt.Store } fails { crypt.Broken } { std.text.join(["${p.key}=${p.value}" for p in crypt.Store.scan("", "~", crypt.ALL, false, "")?], "\n") }
 
 /// Reads and writes at random, and gives what is there at the end.
-priv fn wander(dir: str, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, box: u64) -> str
+priv fn wander(dir: str, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, box: u64, apart: bool) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Threads } fails { crypt.Broken, sql.Error }
 {
     let last = ""
-    provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), crypt.Slate.None, crypt.Behind(writes, written, true) } {
+    provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), crypt.Slate.None, crypt.Behind(writes, written, apart) } {
         scope {
-            let keeper = fork { keep(dir, writes, written, copied) }
+            let keeper = if apart { fork { keep(dir, writes, written, copied) } } else { fork { keep_shared(dir, writes, written, copied) } }
             let r: u64 = 12345
             let wrong = ""
             for at in 0..6000u64 {
@@ -41,29 +41,31 @@ priv fn wander(dir: str, writes: std.sync.Channel<crypt.Job>, written: std.sync.
     last
 }
 
-test "one thread reads while another writes, folds the log and copies" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
-        let temp = std.fs_ops.TempFile.create("vampi-keeper")?
-        defer temp.remove()
-        let dir = "${temp.path()}-more"
-        let writes: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
-        let written: std.sync.Channel<crypt.News> = std.sync.Channel.unbounded()
-        let copied: std.sync.Channel<Copied> = std.sync.Channel.unbounded()
-        defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written); std.sync.Channel.release(move copied); let _ = try std.sys.Fs.remove_tree(dir) }
-        std.sys.Fs.create_dir(dir)?
-        let box = std.hot.box_new<crypt.Pairs>(crypt.Pairs.new())
-        let last = wander(dir, writes, written, copied, box)?
-        let real = provide { crypt.InBox(box) } { everything()? }
-        assert (if last == real { "" } else { last[0..std.num.min(last.len(), 600)].clone() }) == ""
-        // Everything is on the disk once it has ended, and the copy is a database of its own.
-        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql } { assert everything()? == real }
-        let c = match copied.try_recv() { .Ok(c) => move c, .Err(_) => Copied { why: "there is no word of it" } }
-        assert c.why == ""
-        assert c.files.len() == 1 && c.files[0].bytes > 0 && c.files[0].at_ms == 1_700_000_000_000 && c.files[0].sort == .Alone
-        provide { sql.sqlite.Open(std.path.join(dir, "copies/vampi-1700000000-auto.db"), .{}), crypt.OnSql } { assert (std.num.parse_u64(crypt.Store.read("m\tlast")? ?? "") ?? 0) >= 2900 }
-        // The log was folded in on the way, or it would be far longer.
-        assert std.sys.Fs.lstat(std.path.join(dir, "crypt.db"))?.len > 100_000
-    }
+test "one thread reads while another writes, folds the log and copies" { provide { std.sys.Host, std.tasks.PoolTasks, Threads } { assert wander_well(true)? == "" } }
+
+test "and so it is when both share one connection, as on Windows" { provide { std.sys.Host, std.tasks.PoolTasks, Threads } { assert wander_well(false)? == "" } }
+
+priv fn wander_well(apart: bool) -> str needs { std.sys.Host, std.tasks.Tasks, Threads } fails { crypt.Broken, sql.Error, std.sys.IoError } {
+    let temp = std.fs_ops.TempFile.create("vampi-keeper")?
+    defer temp.remove()
+    let dir = "${temp.path()}-more"
+    let writes: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
+    let written: std.sync.Channel<crypt.News> = std.sync.Channel.unbounded()
+    let copied: std.sync.Channel<Copied> = std.sync.Channel.unbounded()
+    defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written); std.sync.Channel.release(move copied); let _ = try std.sys.Fs.remove_tree(dir) }
+    std.sys.Fs.create_dir(dir)?
+    let box = std.hot.box_new<crypt.Pairs>(crypt.Pairs.new())
+    let last = wander(dir, writes, written, copied, box, apart)?
+    let real = provide { crypt.InBox(box) } { everything()? }
+    if last != real { return last[0..std.num.min(last.len(), 600)].clone() }
+    // Everything is on the disk once it has ended, and the copy is a database of its own.
+    provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql } { if everything()? != real { return "not everything is on the disk" } }
+    let c = match copied.try_recv() { .Ok(c) => move c, .Err(_) => Copied { why: "there is no word of it" } }
+    if c.why != "" { return c.why.clone() }
+    if !(c.files.len() == 1 && c.files[0].bytes > 0 && c.files[0].at_ms == 1_700_000_000_000 && c.files[0].sort == .Alone) { return "the copy is not listed as it should be" }
+    provide { sql.sqlite.Open(std.path.join(dir, "copies/vampi-1700000000-auto.db"), .{}), crypt.OnSql } { if (std.num.parse_u64(crypt.Store.read("m\tlast")? ?? "") ?? 0) < 2900 { return "the copy is too old" } }
+    // The log was folded in on the way, or it would be far longer.
+    if std.sys.Fs.lstat(std.path.join(dir, "crypt.db"))?.len > 100_000 { "" } else { "the log was not folded in" }
 }
 
 /// Ten changes from `from` on, with the slate and the disk's part done here in between.

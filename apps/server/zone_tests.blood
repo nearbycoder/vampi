@@ -1,0 +1,22 @@
+namespace vampi
+
+priv fn registry(bias: str, daylight: str, more: str) -> str {
+    "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation\r\n    Bias    REG_DWORD    $bias\r\n    DaylightBias    REG_DWORD    0xffffffc4\r\n    DaylightName    REG_SZ    @tzres.dll,-161\r\n    DaylightStart    REG_BINARY    $daylight\r\n    StandardBias    REG_DWORD    0x0\r\n    StandardStart    REG_BINARY    00000B00010002000000000000000000\r\n    TimeZoneKeyName    REG_SZ    Central Standard Time\r\n$more"
+}
+
+test "the zone of a Windows machine changes its clocks as the registry says" {
+    let chicago = registry("0x168", "00000300020002000000000000000000", "")
+    assert rule_of(chicago) == .Some("LST6:00LDT5:00,M3.2.0/2:00,M11.1.0/2:00")
+    let zone = zone_of(rule_of(chicago) ?? "") ?? time.TimeZone.utc()
+    // January and July of 2027.
+    assert zone.offset_at(1_800_000_000).offset_secs == -21_600
+    assert zone.offset_at(1_815_000_000).offset_secs == -18_000
+}
+
+test "a zone east of Greenwich, one that never changes, and one where that is switched off" {
+    let never = "00000000000000000000000000000000"
+    assert rule_of(registry("0xfffffeb6", never, "")) == .Some("LST-5:30")
+    assert (zone_of("LST-5:30") ?? time.TimeZone.utc()).offset_at(1_800_000_000).offset_secs == 19_800
+    assert rule_of(registry("0x168", "00000300020002000000000000000000", "    DynamicDaylightTimeDisabled    REG_DWORD    0x1\r\n")) == .Some("LST6:00")
+    assert rule_of("ERROR: The system was unable to find the key.") == .None
+}

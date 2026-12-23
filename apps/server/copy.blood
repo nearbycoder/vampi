@@ -17,14 +17,7 @@ priv fn keep(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel
         let why = try {
             // The first time it reads the whole file, so that a damaged one is noticed before anything is written to it.
             if !looked { provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } { looked = true } }
-            provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }) } {
-                sql.sqlite.Sqlite.pragma_exec("wal_autocheckpoint = 0")?
-                // A change does not wait until the disk says it has it. The log is synced before it is folded in, so the file stays whole.
-                sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
-                crypt.keep(work, news, mut left, { || is_folded() }, { || std.sys.Clock.sleep(std.time.millis(PAUSE_MS)) }, { name => do_other(dir, name, copied) })?
-                // Everything is in the database now, and on the disk, so the slate is wiped.
-                if is_folded() { wipe_slate(dir) }
-            }
+            provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }) } { keep_here(dir, work, news, copied, mut left)? }
             return
         } catch { crypt.Broken { why } => why, e => std.text.show(e) }
         // A disk that is full may have room again soon. Nothing that was accepted is given up while the server runs.
@@ -32,6 +25,30 @@ priv fn keep(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel
         if work.is_closed() && tries > 5 { std.sys.Stdio.eprintln("vampi: the last changes could not be stored: $why"); return }
         std.sys.Clock.sleep(std.time.millis(TRY_AGAIN_MS))
     }
+}
+
+/// Whether the keeper has a connection of its own. On Windows whoever writes has the file for itself until it closes it, so there the two
+/// threads share one, and a look waits while a change is stored.
+priv fn has_own() -> bool { !(std.os.target() is .Windows) }
+
+/// The same on the connection of the reader, which looked the file over before.
+priv fn keep_shared(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>) needs { sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let left = crypt.Left.new(if (try std.sys.Fs.stat(std.path.join(dir, "crypt.db-wal"))).ok() is .Some(s) { s.len / 4096 } else { 0 })
+    for tries in 0..1_000_000 {
+        let why = try { keep_here(dir, work, news, copied, mut left)?; return } catch { crypt.Broken { why } => why, e => std.text.show(e) }
+        let _ = news.try_send(.Failed { why: why.clone() })
+        if work.is_closed() && tries > 5 { std.sys.Stdio.eprintln("vampi: the last changes could not be stored: $why"); return }
+        std.sys.Clock.sleep(std.time.millis(TRY_AGAIN_MS))
+    }
+}
+
+priv fn keep_here(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, mut left: crypt.Left) needs { sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock } fails { crypt.Broken, sql.Error } {
+    sql.sqlite.Sqlite.pragma_exec("wal_autocheckpoint = 0")?
+    // A change does not wait until the disk says it has it. The log is synced before it is folded in, so the file stays whole.
+    sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
+    crypt.keep(work, news, mut left, { || is_folded() }, { || std.sys.Clock.sleep(std.time.millis(PAUSE_MS)) }, { name => do_other(dir, name, copied) })?
+    // Everything is in the database now, and on the disk, so the slate is wiped.
+    if is_folded() { wipe_slate(dir) }
 }
 
 priv fn sync_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {

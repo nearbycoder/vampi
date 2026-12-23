@@ -156,9 +156,11 @@ priv fn run(args: Args, from: str) -> bool needs { Threads, std.sys.Host, std.ta
     try {
         // What a killed server had said is done and not stored yet.
         let slates = provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }) } { sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?; open_slate(dir, memory())? }
+        // [[keep]] looks the file over beside this. Where only one connection can have it, that is done first.
+        if !has_own() { provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } {} }
         // The file is ours, and [[keep]] looks it over. Without `trusted` this thread would do that with every look at what is new.
         provide {
-            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), InFiles(dir, slates, syncs, synced), crypt.Behind(writes, written, true), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
+            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), InFiles(dir, slates, syncs, synced), crypt.Behind(writes, written, has_own()), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
         } {
             coven.open()?
             coven.on_copies(copy_files(dir))?
@@ -234,7 +236,7 @@ priv fn serve(
     errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>,
     trials: std.sync.Channel<coven.Labor>, programs: std.sync.Channel<coven.Labor>, labored: std.sync.Channel<coven.Labored>, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, syncs: std.sync.Channel<u64>, synced: std.sync.Channel<u64>, copied: std.sync.Channel<Copied>, dir: str, quick: str, handle: http.ServerHandle, env: std.sys.EnvMap,
 )
-    needs { sql.Db, crypt.Slate, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, Threads }
+    needs { sql.Db, sql.sqlite.Sqlite, crypt.Slate, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, Threads }
 {
     let clocks = std.sync.Mutex.with(hall.den) { mut d => d.clocks.clone() }
     scope {
@@ -248,7 +250,7 @@ priv fn serve(
         for _i in 0..READERS { threads.push_linear(fork { bond.work_api(asks, replies) }) }
         for _i in 0..CASTERS { threads.push_linear(fork { laborer(programs, labored, handle, 0) }) }
         for clock in clocks { threads.push_linear(fork { laborer(trials, labored, handle, clock) }) }
-        threads.push_linear(fork { keep(dir, writes, written, copied) })
+        if has_own() { threads.push_linear(fork { keep(dir, writes, written, copied) }) } else { threads.push_linear(fork { keep_shared(dir, writes, written, copied) }) }
         threads.push_linear(fork { sync_slate(dir, quick, syncs, synced) })
         attend(move server, hall, signals, handle)
         dismiss(hall)
@@ -316,11 +318,13 @@ priv fn signer(signs: std.sync.Channel<bond.Step>, replies: std.sync.Channel<bon
 }
 
 /// The machine's own time zone, for schedules such as "every weekday at eight".
-priv fn local_zone() -> time.TimeZone needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn local_zone() -> time.TimeZone needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let named = std.sys.Env.var("TZ") ?? ""
+    if std.os.windows() && named.len() == 0 && windows_zone() is .Some(z) { return move z }
     let link = try { std.sys.Fs.read_link("/etc/localtime")? } catch { std.sys.IoError { .. } => "" }
     let at = link.find("zoneinfo/") ?? link.len()
     let name = if named.len() > 0 { move named } else if at < link.len() { link[at + 9..link.len()].clone() } else { "UTC" }
+    if name == "UTC" { return time.TimeZone.utc() }
     time.load_system(name) catch {
         _ => {
             std.sys.Stdio.eprintln("vampi: could not read the time zone `$name`; schedules use UTC")
