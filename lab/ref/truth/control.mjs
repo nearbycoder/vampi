@@ -22,6 +22,7 @@ about('ascent-console', id => { const { PATH } = inside(id, 'PATH'); is('orbital
 about('election-night', id => { const { SEATS, NEED, shift } = inside(id, 'SEATS', 'NEED', 'shift'); is('more than half of the seats', NEED, Math.floor(SEATS.length / 2) + 1); is('every place adds up to a hundred', SEATS.every(s => Math.abs(s.was.reduce((a, b) => a + b, 0) - 100) < 0.01), true); is('and after a swing', shift([40, 30, 20, 10], [5, -2, 1, 0]).reduce((a, b) => a + b, 0), 100, 1e-9) })
 about('annual-spreads', id => is('it says something', page(id).words().length > 5, true))
 about('one-number', id => says('the weekday is the person’s own', page(id), 'Wednesday'))
-about('dam-gates', id => { // left alone it fills, and gates that let out as much as comes in hold it
-  is('it is drawn', page(id).words().length > 10, true)
+about('dam-gates', id => { // a keeper who lets out some 390 m³/s, a little of each gate, keeps the flood off the crest and the town dry
+  const { step, first, BANK, CREST } = inside(id, 'step', 'first', 'BANK', 'CREST'); let s = first, top = 0; while (s.t < 167) { const g = s.level < 198 ? 0 : Math.floor(Math.min(1, (390 - 110) / (Math.sqrt(Math.max(0, s.level - 194) / 14) * 760)) * 20) * 5; s = step({ ...s, gates: [g, g, g, g] }); top = Math.max(top, s.level) }
+  is('never over the crest', top < CREST, true); is('never over the banks', s.trail.filter(q => q[1] > BANK).length, 0)
 })
