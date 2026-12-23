@@ -42,7 +42,8 @@ export default function ScentFinder() {
   )
   const shelf = (
     <Col w="fill" gap={2}>
-      {order.map(({ s, m }) => <Row key={s.id} w="fill" h={48} gap={12} onPress={() => setAt(s.id)} label={s.name} motion="smooth"><Wheel scent={s} want={want} size={44} /><Text grow lines={1} color={s.id === cur?.id ? 'accent' : 'text'}>{s.name}{tried.includes(s.id) ? ', on a strip' : ''}</Text><Col w={narrow ? 70 : 110} h={3} bg="raised"><Col w={`${Math.round(m * 100)}%`} h={3} bg="accent" motion="smooth" /></Col><Icon name="close" size={14} color="muted" label={`Remove ${s.name}`} onPress={() => scents.remove(s.id)} /></Row>)}
+      {order.slice(0, 40).map(({ s, m }) => <Row key={s.id} w="fill" h={48} gap={12} onPress={() => setAt(s.id)} label={s.name} motion="smooth"><Wheel scent={s} want={want} size={44} /><Text grow lines={1} color={s.id === cur?.id ? 'accent' : 'text'}>{s.name}{tried.includes(s.id) ? ', on a strip' : ''}</Text><Col w={narrow ? 70 : 110} h={3} bg="raised"><Col w={`${Math.round(m * 100)}%`} h={3} bg="accent" motion="smooth" /></Col><Icon name="close" size={14} color="muted" label={`Remove ${s.name}`} onPress={() => scents.remove(s.id)} /></Row>)}
+      {order.length > 40 && <Text color="muted">The nearest 40 of {order.length}</Text>}
       <Row><Button kind="quiet" icon="plus" off={!any} onPress={() => setForm({ name: '', top: '', heart: '', base: '', price: '' })}>Keep this wheel as a new scent</Button></Row>
     </Col>
   )

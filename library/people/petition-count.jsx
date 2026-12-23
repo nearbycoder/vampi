@@ -34,7 +34,7 @@ export default function Petition() {
       <Row w="fill" gap={12}><Entry grow lines={small ? 2 : 1} value={name} onChange={setName} label="What it asks for" placeholder="What it asks for" size={small ? 20 : 26} weight={700} /><Button kind="plain" h={44} icon="flag" label="Goal and last day" onPress={() => setPlan(true)} /></Row>
       <Row w="fill" wrap={small} align="end" gap={small ? 10 : 48}>
         <Text font="title" weight={700} size={size} leading={.92} track={-size * .03}>{total}</Text>
-        <Col w={small ? '100%' : undefined} grow={!small} gap={12} pad={small ? 0 : [0, 0, 30, 0]}><Text size={small ? 19 : 26} weight={600} leading={1.25}>{verdict}</Text><Text color="muted">{struck} struck out: signed twice, or no address. {sheets.length} sheets counted.</Text><Button size="lg" kind="primary" icon="plus" onPress={blank}>Count a sheet</Button></Col></Row>
+        <Col w={small ? '100%' : undefined} grow={!small} gap={12} pad={small ? 0 : [0, 0, 30, 0]}><Text size={small ? 19 : 26} weight={600} leading={1.25}>{verdict}</Text><Text color="muted">{struck} struck out: signed twice, or no address. {sheets.length} sheet{sheets.length === 1 ? '' : 's'} counted.</Text><Button size="lg" kind="primary" icon="plus" onPress={blank}>Count a sheet</Button></Col></Row>
       <Draw w={W} h={H} label="Signatures day by day against the goal">
         <Line x1={0} y1={Y(goal)} x2={W} y2={Y(goal)} stroke="text" strokeW={2} dash={[3, 5]} /><Label x={0} y={Y(goal) - 8} size={14} color="text" weight={600}>Goal {goal}</Label>
         <Path d={`M0 ${Y(0)}${steps}H${X(T)}V${Y(0)}Z`} fill="raised" /><Path d={`M0 ${Y(0)}${steps}H${X(T)}`} stroke="text" strokeW={4} />

@@ -26,7 +26,7 @@ export default function Lane() {
   const Car = c => { const paint = PAINT[c.ink % 5], who = inCar(c), S = small ? 38 : 40, over = who.filter(r => r.area !== c.area); return (
     <Col key={c.id} gap={8} w={L}>
       <Row w="fill" gap={10}><Text size={19} weight={600}>{c.driver}</Text><Text grow color="muted" lines={1}>{c.area}{over.length ? `, by way of ${[...new Set(over.map(r => r.area))].join(' and ')}` : ''}</Text><Button kind="quiet" size="sm" icon="edit" label={`Change the car of ${c.driver}`} onPress={() => setDraft(c)} /></Row>
-      <Stack w={L} h={T} onPress={() => drop(c)} label={`Car of ${c.driver}, ${c.seats - who.length} seats free`}>
+      <Stack w={L} h={T} onPress={() => drop(c)} label={`Car of ${c.driver}, ${c.seats - who.length} seat${(c.seats - who.length) === 1 ? '' : 's'} free`}>
         <Draw x={0} y={0} w={L} h={T} view={[420, 178]}>
           <Rect x={12} y={18} w={396} h={152} r={46} fill="#000000" opacity={0.25} />{[[70, 4], [300, 4], [70, 160], [300, 160]].map(([x, y]) => <Rect key={x + ' ' + y} x={x} y={y} w={58} h={14} r={5} fill="#17191b" />)}
           <Path d="M46 10H330Q404 14 410 60V118Q404 164 330 168H46Q12 164 10 124V54Q12 14 46 10Z" fill={paint} /><Path d="M302 30Q332 50 332 89T302 148Q318 120 318 89T302 30Z" fill="#1c2226" /><Path d="M300 28Q352 42 354 89T300 150L276 134V44Z" fill="#1c2226" /><Path d="M40 40L62 48V130L40 138Q32 89 40 40Z" fill="#1c2226" />
@@ -38,7 +38,7 @@ export default function Lane() {
       </Stack></Col>) }
   const side = (
     <Col w={small ? 'fill' : 330} gap={20}>
-      <Col gap={6}><Text size={small ? 30 : 36} weight={600} leading={1.06}>{!riders.length ? 'Nobody needs a lift' : wait.length > room ? `${wait.length - room} too many for these cars` : wait.length ? `${wait.length} at the kerb, ${room} seats` : 'Everyone has a seat'}</Text><Entry w="fill" value={trip} onChange={setTrip} label="The trip" color="muted" /></Col>
+      <Col gap={6}><Text size={small ? 30 : 36} weight={600} leading={1.06}>{!riders.length ? 'Nobody needs a lift' : wait.length > room ? `${wait.length - room} too many for these cars` : wait.length ? `${wait.length} at the kerb, ${room} seat${room === 1 ? '' : 's'}` : 'Everyone has a seat'}</Text><Entry w="fill" value={trip} onChange={setTrip} label="The trip" color="muted" /></Col>
       <Row wrap gap={8}>{wait.map(r => <Row key={r.id} h={44} pad={[14, 0]} gap={8} radius={22} bg={r.id === hand ? 'accent' : 'raised'} onPress={() => setHand(r.id === hand ? null : r.id)} label={`${r.name}, ${r.area}`}><Text weight={600} color={r.id === hand ? 'onAccent' : 'text'}>{r.name}</Text><Text size="sm" color={r.id === hand ? 'onAccent' : 'muted'}>{r.area}</Text></Row>)}</Row>
       {held && <Row gap={8} wrap><Text grow minW={150}>Press a free seat for {held.name}.</Text>{cars.get(held.car) && <Button onPress={() => { riders.put(held.id, { car: '' }); setHand(null) }}>Get out</Button>}<Button kind="danger" icon="trash" label={`Remove ${held.name}`} onPress={() => { riders.remove(held.id); setHand(null) }} /></Row>}
       <Row gap={8} w="fill">{wait.length ? <Button grow size="lg" kind="primary" off={!room} onPress={fill}>Fill by where they live</Button> : <Button grow size="lg" kind="primary" off={!riders.length} icon="flag" onPress={gone}>We are back, count it</Button>}</Row>

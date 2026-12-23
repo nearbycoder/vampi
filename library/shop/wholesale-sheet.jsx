@@ -21,7 +21,7 @@ export default function WholesaleSheet() {
   const hint = lines.map(g => { const k = step(n(g)); if (k > 1) return null; const m = STEPS[k + 1], more = m * g.unit * g.price[k + 1] - cost(g); return { g, m, more, add: m - n(g) } }).filter(Boolean).sort((a, b) => a.more / a.add / a.g.price[0] / a.g.unit - b.more / b.add / b.g.price[0] / b.g.unit)[0]
   const rowH = narrow ? 76 : 40, cell = (g, k) => { const on = n(g) > 0 && step(n(g)) === k; return <Row key={k} w={narrow ? undefined : 74} grow={narrow} h={narrow ? 30 : 'fill'} justify="center" bg={on ? 'accent' : undefined} onPress={() => set(g, STEPS[k])} label={`${g.name}, ${STEPS[k]} cases at ${eur(g.price[k])}`} hover={on ? undefined : { bg: 'raised' }}><Text weight={on ? 700 : 400} color={on ? 'onAccent' : 'text'}>{eur(g.price[k])}</Text></Row> }
   const count = g => <Row gap={0}><Button size="sm" kind="quiet" icon="minus" label={`${g.name}, a case less`} off={!n(g)} onPress={() => set(g, n(g) - 1)} /><Entry w={38} align="center" type="number" weight={700} label={`Cases of ${g.name}`} placeholder="0" value={n(g) ? String(n(g)) : ''} onChange={v => set(g, parseInt(v) || 0)} /><Button size="sm" kind="quiet" icon="plus" label={`${g.name}, a case more`} onPress={() => set(g, n(g) + 1)} /></Row>
-  const rows = goods.map((g, i) => narrow ? (
+  const rows = goods.slice(0, 150).map((g, i) => narrow ? (
     <Col key={g.id} w="fill" gap={2} pad={[10, 7]} bg={i % 2 ? 'bar' : 'surface'}>
       <Row w="fill"><Col grow gap={0}><Text weight={700} lines={1}>{g.name}</Text><Text size="xs" color="muted">{g.sku}, case of {g.unit}</Text></Col>{count(g)}</Row>
       <Row w="fill" gap={4}>{STEPS.map((_, k) => cell(g, k))}<Text w={84} align="right" weight={700}>{n(g) ? eur(cost(g)) : ''}</Text></Row>
@@ -33,6 +33,7 @@ export default function WholesaleSheet() {
   ))
   const totals = (
     <Col w="fill" gap={5} pad={narrow ? [10, 14] : [14, 16]} border="text" borders="t">
+      {goods.length > 150 && <Text color="muted">The first 150 of {goods.length}</Text>}
       {[[`${cases} cases, ${kg.toFixed(1)} kg`, eur(sum)], [ship ? `Carriage, free from ${FREE}` : 'Carriage', eur(ship)]].map(([a, b]) => <Row key={a} w="fill"><Text grow>{a}</Text><Text>{b}</Text></Row>)}
       <Row w="fill" align="end" pad={[0, 6]}><Text grow weight={700} size="lg">To pay, euro</Text><Text weight={800} size={narrow ? 34 : 44} leading={1.05}>{eur(sum + ship)}</Text></Row>
       <Text color="muted">{cases ? `In your shop it sells for ${eur(worth)}, so ${Math.round((1 - (sum + ship) / worth) * 100)}% stays with you.` : 'Press a price to order that many cases.'}</Text>
@@ -42,7 +43,7 @@ export default function WholesaleSheet() {
   )
   const head = <Row w="fill" pad={narrow ? [10, 14] : [14, 20]} align="end" gap={12}><Col grow gap={0}><Text size="xs" color="muted">Order for</Text><Entry w="fill" size={narrow ? 20 : 26} weight={800} label="Order for" value={who} onChange={setWho} /></Col><Col gap={0} align="end"><Text>{today()}</Text><Text size="xs" color="muted">{sent.length ? `Last ${sent[0].day}, ${eur(sent[0].total)}` : 'First order'}</Text></Col></Row>
   const cols = <Row w="fill" h={30} gap={10} pad={[14, 0]} border="text" borders="tb"><Text w={46} size="sm">No.</Text><Text grow size="sm">Article</Text><Text w={66} align="right" size="sm">In case</Text><Text w={70} align="right" size="sm">Shop</Text><Row gap={0}>{['1 case', '4 cases', '10 cases'].map(t => <Text key={t} w={74} align="center" size="sm">{t}</Text>)}</Row><Text w={98} align="center" size="sm">Cases</Text><Text w={86} align="right" size="sm">Sum</Text></Row>
-  const paper = goods.length * rowH + 400
+  const paper = Math.min(150, goods.length) * rowH + 400
   if (narrow) return <Col w="fill" bg="surface" gap={0}>{head}<Row w="fill" h={26} pad={[10, 0]} border="text" borders="tb"><Text size="xs">Price each from 1, 4 and 10 cases</Text></Row>{rows}{totals}</Col>
   return <Col w="fill" minH={screen.height} align="center" pad={[24, 24]}><Row w="fill" maxW={1120} bg="surface" gap={0} align="start"><Holes h={paper} /><Col grow gap={0} border="line" borders="lr">{head}{cols}{rows}{totals}</Col><Holes h={paper} /></Row></Col>
 }

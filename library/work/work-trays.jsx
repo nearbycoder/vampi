@@ -27,7 +27,7 @@ export default function WorkTrays() {
   return (
     <Col w="fill" minH={screen.height} pad={small ? [18, 16, one ? 190 : 18, 16] : [40, 34]} gap={small ? 18 : 26}>
       <Row w="fill" gap={12} wrap={small}>
-        <Col grow minW={small ? screen.width - 32 : 240} gap={2}><Text size="xl" font="title" weight={600}>{blocked ? `${blocked.name} is full` : week.length ? `${week.length} finished this week` : `${cards.length} under way`}</Text><Text color={blocked ? 'accent' : 'muted'}>{blocked ? oldest ? `Finish ${oldest.name.toLowerCase()} first. It has been there ${days(oldest.since)} days.` : 'It has no places.' : 'Press a card, then where it goes.'}</Text></Col>
+        <Col grow minW={small ? screen.width - 32 : 240} gap={2}><Text size="xl" font="title" weight={600}>{blocked ? `${blocked.name} is full` : week.length ? `${week.length} finished this week` : `${cards.length} under way`}</Text><Text color={blocked ? 'accent' : 'muted'}>{blocked ? oldest ? `Finish ${oldest.name.toLowerCase()} first. It has been there ${days(oldest.since)} day${days(oldest.since) === 1 ? '' : 's'}.` : 'It has no places.' : 'Press a card, then where it goes.'}</Text></Col>
         <Input w={small ? screen.width - 32 : 300} placeholder={first ? `Put something in ${first.name}` : 'Add a tray first'} value={text} onChange={setText} onEnter={add} end={<Icon name="plus" size={16} label="Add" onPress={add} />} />
       </Row>
       <Row w="fill" gap={small ? 0 : 14} align="start" wrap={small}>
@@ -44,7 +44,7 @@ export default function WorkTrays() {
                 return (
                   <Col key={c.id} w="fill" h={ch} pad={[14, 0]} justify="center" gap={3} radius={radius.card} bg={on ? 'accent' : 'raised'} motion="smooth" onPress={() => { setSel(on ? null : c.id); setFull(null) }} label={c.name} enter="fade">
                     <Text weight={500} lines={small ? 1 : 2} leading={1.25} color={on ? 'onAccent' : 'text'}>{c.name}</Text>
-                    <Row gap={3} h={12} label={`${old} days here`}>{Array.from({ length: Math.min(12, old) }, (_, d) => <Col key={d} w={5} h={5} radius={3} bg={on ? 'onAccent' : old > 4 ? 'accent' : 'muted'} />)}{old === 0 && <Text size="xs" color={on ? 'onAccent' : 'muted'}>today</Text>}</Row>
+                    <Row gap={3} h={12} label={`${old} day${old === 1 ? '' : 's'} here`}>{Array.from({ length: Math.min(12, old) }, (_, d) => <Col key={d} w={5} h={5} radius={3} bg={on ? 'onAccent' : old > 4 ? 'accent' : 'muted'} />)}{old === 0 && <Text size="xs" color={on ? 'onAccent' : 'muted'}>today</Text>}</Row>
                   </Col>
                 )
               })}

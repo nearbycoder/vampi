@@ -36,7 +36,7 @@ export default function Potluck() {
   return (
     <Col w="fill" minH={screen.height} gap={tight ? 18 : 24} pad={[tight ? 20 : 30, 0, 0, 0]}>
       <Row w="fill" gap={20} wrap={tight} align="center" pad={[tight ? 16 : 40, 0]}>
-        <Col grow gap={0} minW={tight ? 340 : 0}><Entry w="fill" value={title} onChange={setTitle} label="What it is" size={tight ? 21 : 30} weight={800} /><Text color="muted">{cooks} people bring something. {short.length ? `Short of ${short.map(([c]) => c.toLowerCase()).join(', ')}.` : 'There is enough of everything.'}</Text></Col>
+        <Col grow gap={0} minW={tight ? 340 : 0}><Entry w="fill" value={title} onChange={setTitle} label="What it is" size={tight ? 21 : 30} weight={800} /><Text color="muted">{cooks} {cooks === 1 ? 'person brings' : 'people bring'} something. {short.length ? `Short of ${short.map(([c]) => c.toLowerCase()).join(', ')}.` : 'There is enough of everything.'}</Text></Col>
         <Row gap={10}><Text weight={700}>At the table</Text><Stepper value={heads} min={1} max={200} onChange={setHeads} /></Row>
       </Row>
       {tight ? COURSES.map(c => { const l = dishes.filter(d => d.course === c[0]), h = Math.ceil((l.length + 1) / 2) * 176 + 20; return (
