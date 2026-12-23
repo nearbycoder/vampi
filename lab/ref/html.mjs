@@ -29,7 +29,7 @@ const css = (n, up) => {
   if (n.x !== undefined || n.y !== undefined) s.push(`position:absolute;left:${n.x ?? 0}px;top:${n.y ?? 0}px`)
   else if (up === 'stack') s.push('grid-area:1/1;position:relative')
   if (typeof n.w === 'number') s.push(`width:${n.w}px;flex-shrink:0`); else if (typeof n.w === 'string' && n.w.endsWith('%')) s.push(`width:${n.w}`)
-  else if (fillW) s.push(up === 'row' ? `flex:${g} 1 0;min-width:0` : up === 'stack' || up === 'grid' ? 'width:100%' : up === 'col' && n.grow ? `flex:${g} 1 0;min-height:0;align-self:stretch` : 'align-self:stretch;min-width:0')
+  else if (fillW) s.push(up === 'row' ? `flex:${g} 1 0;min-width:0` : up === 'stack' || up === 'grid' ? 'width:100%' : up === 'col' && n.grow ? `flex:${g} 1 0;min-height:0;align-self:stretch` : n.maxW !== undefined ? 'width:100%;min-width:0' : 'align-self:stretch;min-width:0')
   else s.push(up === 'row' ? 'min-width:0' : 'max-width:100%')
   if (typeof n.h === 'number') s.push(`height:${n.h}px;flex-shrink:0`); else if (n.h === 'fill') s.push(up === 'col' ? 'flex:1 1 0;min-height:0' : up === 'row' ? 'align-self:stretch' : 'height:100%')
   for (const [k, c] of [['minW', 'min-width'], ['maxW', 'max-width'], ['minH', 'min-height'], ['maxH', 'max-height']]) if (n[k] !== undefined) s.push(`${c}:${px(n[k])}`)
