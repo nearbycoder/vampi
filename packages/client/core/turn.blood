@@ -4,6 +4,10 @@ namespace vampi_client.core
 @derive(Copy, Eq)
 priv enum Have { All, Coming, Missing }
 
+/// How many objects may lie about before they are swept up: after a frame that drew nothing, and after any.
+priv const SOME: u64 = 12_000
+priv const FULL: u64 = 45_000
+
 // Modules
 
 /// The source for `path` as a place in the stock: the server's, or what there was before when that does not work, or what
@@ -214,6 +218,7 @@ priv fn Core.mend(mut c: Core, t: stage.Trouble) -> bool {
 /// `sheet.type.learned`, and calls again. [[Core.paint]] does that by itself.
 pub fn Core.frame(mut c: Core, now: f64) -> f64 {
     c.at(now)
+    let draws = c.draws
     let next = c.tend()
     if c.ready { c.turn() }
     // What came out in another size may be drawn in another way.
@@ -231,6 +236,7 @@ pub fn Core.frame(mut c: Core, now: f64) -> f64 {
     // Orders for the server that came of it go out with this turn.
     for l in mut c.lines { l.flush(mut c.desk) }
     if c.world.stale() || c.mods || c.sheet.stale { wake = 0.0 }
+    if c.ready { let litter = c.world.litter(); if litter > FULL || (litter > SOME && draws == c.draws) { c.world.rest() } }
     let at = next
     if c.due > 0.0 { at = sooner(at, c.due - c.offset) }
     if c.fed != c.draws { at = sooner(at, c.hold) }
@@ -271,7 +277,7 @@ priv fn Core.turn(mut c: Core) {
     }
     c.tell()
     // One picture of another page at a time, when nothing else goes on.
-    if c.pics && !c.mods && c.desk.now >= c.quiet_at && !c.world.stale() { let _ = c.world.picture() }
+    if c.pics && !c.mods && c.desk.now >= c.quiet_at && !c.world.stale() { let _ = c.world.picture(); c.pics = c.world.pictures() }
     for _ in 0..4 {
         if c.mods { c.settle() }
         c.dress()
@@ -338,5 +344,5 @@ priv fn Core.feed(mut c: Core) {
 /// For tests and measuring: what is on the screen, as JSON.
 pub fn Core.told_of(c: Core) -> str {
     let link = if c.front == NOWHERE { "none" } else { c.lines[c.front].link.word() }
-    "{\"page\":${q(c.view.id)},\"path\":${q(c.view.path)},\"link\":\"$link\",\"style\":${q(c.worn)},\"draws\":${c.draws},\"waits\":${c.fed != c.draws},\"nodes\":${c.sheet.tree.nodes.len()},\"weight\":${c.world.weight()}}"
+    "{\"page\":${q(c.view.id)},\"path\":${q(c.view.path)},\"link\":\"$link\",\"style\":${q(c.worn)},\"draws\":${c.draws},\"waits\":${c.fed != c.draws},\"nodes\":${c.sheet.tree.nodes.len()},\"weight\":${c.world.weight()},\"heap\":${c.world.heap()}}"
 }

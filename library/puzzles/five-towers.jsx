@@ -6,17 +6,27 @@ export const samples = { './built': [{ n: 4, secs: 121 }, { n: 4, secs: 98 }, { 
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 const seen = l => { let top = 0, n = 0; for (const h of l) if (h > top) { top = h; n++ } return n }
 const orders = n => { const o = []; const go = l => { if (l.length === n) { o.push(l); return } for (let v = 1; v <= n; v++) if (!l.includes(v)) go([...l, v]) }; go([]); return o }
-const ROWS = { 4: orders(4), 5: orders(5) }
+// Every order of a row, with one bit for each height in each place; and by what is seen from the left and the right (0: not said).
+const ROWS = Object.fromEntries([4, 5].map(n => { const all = orders(n).map(l => ({ l, left: seen(l), right: seen([...l].reverse()), bits: l.reduce((b, h, x) => b | 1 << x * n + h - 1, 0) })); return [n, Array.from({ length: (n + 1) * (n + 1) }, (_, k) => { const a = Math.floor(k / (n + 1)), b = k % (n + 1); return all.filter(r => (!a || r.left === a) && (!b || r.right === b)) })] }))
 // Looks: 0 to n-1 down from the back, then the same up from the front, from the left, and from the right.
 const lineOf = (n, k) => { const s = Math.floor(k / n), i = k % n; return Array.from({ length: n }, (_, q) => s === 0 ? q * n + i : s === 1 ? (n - 1 - q) * n + i : s === 2 ? i * n + q : i * n + n - 1 - q) }
+// How many cities there are with these numbers, up to `most`. It also says `most` when that takes long to find out.
 function count(n, looks, most) {
-  const rows = Array.from({ length: n }, (_, y) => ROWS[n].filter(l => (!looks[2 * n + y] || seen(l) === looks[2 * n + y]) && (!looks[3 * n + y] || seen([...l].reverse()) === looks[3 * n + y])))
-  const g = []; let found = 0
-  const go = y => {
-    if (y === n) { for (let x = 0; x < n; x++) { const c = g.map(l => l[x]); if (looks[x] && seen(c) !== looks[x]) return; if (looks[n + x] && seen(c.reverse()) !== looks[n + x]) return } found++; return }
-    for (const l of rows[y]) { if (found >= most) return; let ok = true; for (let q = 0; q < y && ok; q++) for (let x = 0; x < n; x++) if (g[q][x] === l[x]) { ok = false; break } if (ok) { g[y] = l; go(y + 1); g.length = y } }
+  const rows = Array.from({ length: n }, (_, y) => ROWS[n][looks[2 * n + y] * (n + 1) + looks[3 * n + y]])
+  const g = []; let found = 0, tries = 0
+  // `tops` and `views`: the highest tower of each column so far, and how many are seen from the back.
+  const go = (y, taken, tops, views) => {
+    if (y === n) { for (let x = 0; x < n; x++) if (looks[n + x] && seen(g.map(l => l[x]).reverse()) !== looks[n + x]) return; found++; return }
+    for (const r of rows[y]) {
+      if (taken & r.bits) continue
+      if (++tries > 150) found = most
+      if (found >= most) return
+      const high = [...tops], many = [...views]; let ok = true
+      for (let x = 0; x < n && ok; x++) { const h = r.l[x], want = looks[x]; if (h > high[x]) { high[x] = h; many[x]++; if (want && (many[x] > want || h === n && many[x] < want)) ok = false } }
+      if (ok) { g[y] = r.l; go(y + 1, taken | r.bits, high, many) }
+    }
   }
-  go(0)
+  go(0, 0, Array(n).fill(0), Array(n).fill(0))
   return found
 }
 function plan(n, seed) {

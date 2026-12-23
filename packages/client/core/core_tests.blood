@@ -102,6 +102,14 @@ export const samples = { './days': [{ id: 'd1', title: 'First' }] }
 export default function Board() { const days = useRecords('./days'); const cards = useRecords('cards', { sort: 'n' }); return <Col w="fill" pad={20}><Text>{`day ${app.params.day}, ${days.length} days, ${cards.length} cards`}</Text><Row w={100} h={40} label="back" onPress={() => app.back()}><Text>back</Text></Row></Col> }"#
 
 priv const ONE: str = r#"export default function One() { const c = useRecord('cards', 'new'), cards = useRecords('cards'); return <Col><Row w={100} h={40} label="put" onPress={() => cards.put('new', { title: 'Mine' })} /><Text>{`it is ${c ? c.title : 'not there'}`}</Text></Col> }"#
+/// A box over the whole page that shows nothing where nothing is in it.
+priv const OVER: str = r#"export default function Over() { const [n, setN] = useState(0), [m, setM] = useState(0); return <Stack w="fill" h={300}>
+  <Col><Row w={200} h={40} label="more" onPress={() => setN(n + 1)}><Text>{`${n} times`}</Text></Row></Col>
+  <Col w="fill" h="fill" justify="end"><Row w={200} h={40} bg="surface" label="note" onPress={() => setM(m + 1)}><Text>{`${m} notes`}</Text></Row></Col></Stack> }"#
+/// Sends a prompt as the chat does: a chat, what was asked in it, and the page of it.
+priv const ASKS: str = r#"export default function Ask() { const [n, setN] = useState(0); const chats = useRecords('chats'); const [at, setAt] = useState(app.params.chat ?? 'new'); useEffect(() => { if (app.params.chat) setAt(app.params.chat) }, [app.params.chat]); return <Col>
+  <Row w={200} h={40} label="send" onPress={() => { const id = chats.add({ id: 'chat', title: 'x' }); app.ask('x', { chat: id }); setAt(id); app.open('ask', { chat: id }) }}><Text>send</Text></Row>
+  <Row w={200} h={40} label="more" onPress={() => setN(n + 1)}><Text>{`${at}, ${n} times`}</Text></Row></Col> }"#
 priv const LONG: str = r#"export default function Long() { const l = useRecords('things'); return <List w="fill" h={300} items={l.length} itemH={30} item={i => <Row h={30}><Text>{`${i}: ${l[i] ? l[i].title : 'to come'}`}</Text></Row>} /> }"#
 
 /// Pairs, connects, and gets a home page.
@@ -221,6 +229,35 @@ test "what is refused is taken back, and the person is told why" {
         f.news(r#"{"refused":[{"n":1,"why":"Not today"}]}"#)
         so(f.words().contains("cards ."), f.words())
         so(f.words().contains("Not today"), f.words())
+    }
+}
+
+test "when a step that went to another page is refused, presses still count" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/ask", ASKS)])},\"app\":{\"page\":{\"id\":\"ask\",\"path\":\"pages/ask\",\"params\":{},\"seeded\":true},\"back\":1}}")
+        f.pass(100.0)
+        so(f.words().contains("new, 0 times"), f.words())
+        let _ = f.posted()
+        f.press("send")
+        f.pass(100.0)
+        so(f.words().contains("chat, 0 times"), f.words())
+        f.core.answered(std.mem.replace(mut f.posts, [])[0].0, 200, r#"{"refused":[{"n":1,"why":"Here already"}]}"#, f.now)
+        f.pass(100.0)
+        so(f.words().contains("Here already"), f.words())
+        f.press("more")
+        so(f.words().contains(", 1 times"), f.words())
+    }
+}
+
+test "what only gives things their place lets a press through" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/over", OVER)])},\"app\":{\"page\":{\"id\":\"over\",\"path\":\"pages/over\",\"params\":{},\"seeded\":true},\"back\":1}}")
+        f.pass(100.0)
+        f.press("more")
+        f.press("note")
+        so(f.words().contains("1 times") && f.words().contains("1 notes"), f.words())
     }
 }
 

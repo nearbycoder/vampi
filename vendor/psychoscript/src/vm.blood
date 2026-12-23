@@ -1039,6 +1039,7 @@ priv fn vm_take_args_array(mut vm: Vm) -> Vec<Slot> needs { ps.Host, ps.OsAbi } 
     }
     let payload: u64 = vm.heap.objs[id.to_u64()].payload.to_u64()
     let n: u64 = vm.heap.arrays[payload].len()
+    vm.heap.work += n
     let i: u64 = 0u64
     while i < n {
         // A hole in the spread source is one `undefined` argument, never the dense storage's
@@ -1479,6 +1480,7 @@ priv fn vm_capture_stack(mut vm: Vm, err_id: u32) {
     if kind != KIND_ERROR {
         return
     }
+    if vm.page.on { vm.heap.work += 60u64 + if vm.frames.len() < 16u64 { vm.frames.len() * 12u64 } else { 200u64 } }
     let off: u32 = vm_current_offset(vm)
     let payload: u64 = vm.heap.objs[err_id.to_u64()].payload.to_u64()
     vm.heap.errors[payload].offset = off
@@ -3731,7 +3733,7 @@ priv fn vm_gc_force(mut vm: Vm) {
     let roots: Vec<Slot> = vm_collect_roots(vm)
     let _ = gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, vm.cells, roots)
     vm.ns_last_oid = 0xffff_ffffu32
-    bi_re_cache_clear(mut vm)
+    if !vm.page.on { bi_re_cache_clear(mut vm) }
     let recount: u64 = prom_pending_recount(vm)
     vm.pending_promises = recount
 }
@@ -3938,10 +3940,12 @@ priv fn vm_gc_if_needed(mut vm: Vm) {
     if !due && !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
         return
     }
+    if vm.page.on { vm.heap.work += vm.heap.objs.len() + vm.strs.entries.len() + vm.cells.len() / 4u64 }
     let roots: Vec<Slot> = vm_collect_roots(vm)
     gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, vm.cells, roots)
     vm.ns_last_oid = 0xffff_ffffu32
-    bi_re_cache_clear(mut vm)
+    // A page uses the same few patterns in every draw, and what is kept of them is small and bounded.
+    if !vm.page.on { bi_re_cache_clear(mut vm) }
     // A pending promise the collector just freed would otherwise leave the incremental counter
     // high forever; the walk here is already linear, so recalibrating costs nothing extra.
     let recount: u64 = prom_pending_recount(vm)
@@ -3954,10 +3958,12 @@ priv fn vm_gc_if_needed(mut vm: Vm) {
         let _: bool = gc_meter_record(mut vm.meter, 0u64, vm.heap.objs.len(), vm.strs.entries.len())
         return
     }
-    let again: Vec<Slot> = vm_collect_roots(vm)
     let queued: u64 = vm_job_queue_bytes(vm)
     let lbytes: u64 = if vm.labels.live { vm.labels.table.bytes } else { 0u64 }
-    let measured: u64 = gc_measure_bytes(vm.heap, vm.strs, vm.cells, again, vm.log_bytes + queued + lbytes)
+    let measured: u64 = if vm.page.on { gc_marked_bytes(vm.gc, vm.heap, vm.strs, vm.log_bytes + queued + lbytes) } else {
+        let again: Vec<Slot> = vm_collect_roots(vm)
+        gc_measure_bytes(vm.heap, vm.strs, vm.cells, again, vm.log_bytes + queued + lbytes)
+    }
     let over: bool = gc_meter_record(mut vm.meter, measured, vm.heap.objs.len(), vm.strs.entries.len())
     if vm.page.on { page_collected(mut vm) }
     if over {
@@ -4041,6 +4047,7 @@ priv fn vm_check_limits(mut vm: Vm, step_cost: u64) -> bool needs { std.sys.Cloc
     if step_cost > 0u64 {
         vm.steps += step_cost
     }
+    if vm.page.on { vm.steps += page_work(mut vm) }
     // The watermark a nested loop's exit compares against: every check that sees the counter also
     // records how far the limits have been enforced, so a catch-up never re-checks the same steps.
     vm.last_limit_steps = vm.steps
@@ -5201,7 +5208,16 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
                         if oid < vm.heap.objs.len() && vm.heap.objs[oid].alive && vm.heap.objs[oid].kind == KIND_ORDINARY && (vm.heap.objs[oid].flags & (OBJ_NON_EXTENSIBLE | OBJ_SEALED | OBJ_FROZEN)) == 0u8 {
                             let plen: u64 = vm.heap.objs[oid].props.len()
                             let s: u64 = b.to_u64()
+                            // As many as last time are not the same ones: `{ ...a, x }` and `{ [k]: 1, x }` may have `x` already.
+                            let there: bool = false
                             if s < vm.ic.len() && vm.ic[s] == plen.to_u32() && plen < OBJ_PROP_LINEAR_MAX {
+                                let i: u64 = 0u64
+                                while i < plen && !there {
+                                    if vm.heap.objs[oid].props[i].key == a { there = true }
+                                    i += 1u64
+                                }
+                            }
+                            if !there && s < vm.ic.len() && vm.ic[s] == plen.to_u32() && plen < OBJ_PROP_LINEAR_MAX {
                                 vm.heap.objs[oid].props.push(Prop {
                                     key: a,
                                     is_sym: false,
@@ -7094,7 +7110,8 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
                                     let a0: Slot = vm.stack[send_at]
                                     if vm_val_is_num(a0) {
                                         let fx: f64 = vm_val_as_num(a0)
-                                        res = vm_val_num(if ndata == BI_M_COS.to_i64() { fx.cos() } else { fx.sin() })
+                                        page_far_angle(mut vm, fx)
+                                        res = vm_val_num(if ndata == BI_M_COS.to_i64() { fd_cos(fx) } else { fd_sin(fx) })
                                         answered = true
                                     }
                                 } else if nid == BI_STR_ID_CTOR && argc == 1u64 {
@@ -9557,6 +9574,7 @@ priv fn vm_exec_cold(mut vm: Vm, ins: Inst, fi: u64, base: u64) -> u8 needs { ps
     } else if op == OP_STRICT_EQ {
         let rhs: Slot = vm_pop(mut vm)
         let lhs: Slot = vm_pop(mut vm)
+        if vm.page.on { page_compared(mut vm, lhs, rhs) }
         let r: bool = ops_strict_eq(vm, lhs, rhs)
         if val_is_lbl(lhs) || val_is_lbl(rhs) {
             let set: u32 = lbl_union(mut vm, lbl_set_of(vm, lhs), lbl_set_of(vm, rhs))
@@ -9568,6 +9586,7 @@ priv fn vm_exec_cold(mut vm: Vm, ins: Inst, fi: u64, base: u64) -> u8 needs { ps
     } else if op == OP_STRICT_NE {
         let rhs: Slot = vm_pop(mut vm)
         let lhs: Slot = vm_pop(mut vm)
+        if vm.page.on { page_compared(mut vm, lhs, rhs) }
         let r: bool = !ops_strict_eq(vm, lhs, rhs)
         if val_is_lbl(lhs) || val_is_lbl(rhs) {
             let set: u32 = lbl_union(mut vm, lbl_set_of(vm, lhs), lbl_set_of(vm, rhs))

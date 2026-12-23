@@ -13,6 +13,8 @@ priv struct PageLink {
     /// The content of its properties.
     sum: u64 = 0u64
     used: bool = false
+    /// Part of a picture that is kept: it goes when that does, not when it leaves the screen.
+    held: bool = false
 }
 
 priv struct PageTree {
@@ -36,6 +38,14 @@ priv struct PageTree {
     spread: u32 = 0u32
     color: u32 = 0u32
     style: u32 = 0u32
+    kept: u32 = 0u32
+    /// Pictures that stay between draws, by their numbers, as the nodes at the top of each. No JavaScript holds them.
+    stills: Map<u32, Vec<u32>> = Map.new<u32, Vec<u32>>()
+    still_n: u32 = 0u32
+    /// The nodes of pictures that were given up, until nothing on the screen has them.
+    let_go: Vec<Vec<u32>> = []
+    /// The keys of those in pictures that are told their size.
+    paths: Map<u32, str> = Map.new<u32, str>()
 }
 
 priv fn page_tree_install(mut vm: Vm) {
@@ -59,6 +69,7 @@ priv fn page_tree_install(mut vm: Vm) {
     vm.page.tree.spread = str_intern(mut vm.strs, "spread")
     vm.page.tree.color = str_intern(mut vm.strs, "color")
     vm.page.tree.style = str_intern(mut vm.strs, "style")
+    vm.page.tree.kept = str_intern(mut vm.strs, "kept")
 }
 
 /// Takes the tree of a draw over. Node 0 is the page.
@@ -93,11 +104,88 @@ priv fn page_take_tree(mut vm: Vm, tree: Slot) {
         let i: u64 = lost[lost.len() - 1u64].to_u64()
         lost.truncate(lost.len() - 1u64)
         if vm.page.tree.links[i].seen == now || !vm.page.tree.links[i].used { continue }
-        for k in vm.page.tree.nodes[i].kids { lost.push(k) }
-        vm.page.tree.nodes[i] = page_blank_node(.Space)
-        vm.page.tree.links[i] = PageLink {}
-        vm.page.tree.free.push(i.to_u32())
+        for k in vm.page.tree.nodes[i].kids { if !vm.page.tree.links[k.to_u64()].held { lost.push(k) } }
+        page_free_node(mut vm, i)
     }
+    if vm.page.tree.let_go.len() > 0u64 { page_let_go(mut vm) }
+}
+
+priv fn page_free_node(mut vm: Vm, i: u64) {
+    vm.page.tree.nodes[i] = page_blank_node(.Space)
+    vm.page.tree.links[i] = PageLink {}
+    vm.page.tree.free.push(i.to_u32())
+}
+
+/// Keeps the nodes in `list` as a picture and gives its number, for a node that has it as `kept`.
+priv fn page_keep(mut vm: Vm, list: Slot) -> u32 {
+    if vm.page.tree.nodes.len() == 0u64 {
+        vm.page.tree.nodes.push(page_blank_node(.Page))
+        vm.page.tree.links.push(PageLink { used: true })
+    }
+    let up: u32 = vm.page.tree.nodes.len().to_u32()
+    vm.page.tree.nodes.push(page_blank_node(.Space))
+    vm.page.tree.links.push(PageLink { used: true })
+    page_place_kids(mut vm, up, list, true)
+    let tops: Vec<u32> = vm.page.tree.nodes[up.to_u64()].kids.clone()
+    page_free_node(mut vm, up.to_u64())
+    let now: u64 = vm.page.tree.draw + 1u64
+    let all: Vec<u32> = tops.clone()
+    while all.len() > 0u64 {
+        let id: u32 = all[all.len() - 1u64]
+        let i: u64 = id.to_u64()
+        all.truncate(all.len() - 1u64)
+        for k in vm.page.tree.nodes[i].kids { all.push(k) }
+        if vm.page.tree.nodes[i].kind == stage.Kind.Draw {
+            let k: Slot = page_own(vm, val_as_id(vm.page.tree.links[i].js), vm.page.keys.k)
+            if val_is_str(k) { vm.page.tree.paths.insert(id, str_get_utf8(vm.strs, val_as_id(k))) }
+        }
+        vm.page.tree.links[i].js = SLOT_UNDEF
+        vm.page.tree.links[i].held = true
+        vm.page.tree.nodes[i].changed = now
+        vm.page.tree.nodes[i].touched = now
+    }
+    vm.page.tree.still_n = vm.page.tree.still_n + 1u32
+    let n: u32 = vm.page.tree.still_n
+    vm.page.tree.stills.insert(n, move tops)
+    n
+}
+
+/// Gives up picture `n`. It stays for as long as something on the screen has it.
+priv fn page_unkeep(mut vm: Vm, n: u32) {
+    if vm.page.tree.stills.remove(n) is .Some(tops) { vm.page.tree.let_go.push(move tops) }
+}
+
+priv fn page_let_go(mut vm: Vm) {
+    let used: Set<u32> = Set.new<u32>()
+    let all: Vec<u32> = [0u32]
+    while all.len() > 0u64 {
+        let i: u64 = all[all.len() - 1u64].to_u64()
+        all.truncate(all.len() - 1u64)
+        for k in vm.page.tree.nodes[i].kids { if vm.page.tree.links[k.to_u64()].held { let _ = used.insert(k) } else { all.push(k) } }
+    }
+    let groups: Vec<Vec<u32>> = std.mem.take(mut vm.page.tree.let_go)
+    for tops in groups {
+        if tops.len() > 0u64 && used.contains(tops[0u64]) { vm.page.tree.let_go.push(tops.clone()); continue }
+        let gone: Vec<u32> = tops.clone()
+        while gone.len() > 0u64 {
+            let id: u32 = gone[gone.len() - 1u64]
+            gone.truncate(gone.len() - 1u64)
+            for k in vm.page.tree.nodes[id.to_u64()].kids { gone.push(k) }
+            let _ = vm.page.tree.paths.remove(id)
+            page_free_node(mut vm, id.to_u64())
+        }
+    }
+}
+
+/// Gives node `up` the nodes of picture `n`.
+priv fn page_put_still(mut vm: Vm, up: u32, n: u32, differs: bool) {
+    let now: u64 = vm.page.tree.draw
+    let u: u64 = up.to_u64()
+    let old: Vec<u32> = []
+    std.mem.swap(mut old, mut vm.page.tree.nodes[u].kids)
+    for o in old { if !vm.page.tree.links[o.to_u64()].held && vm.page.tree.links[o.to_u64()].seen != now { vm.page.tree.lost.push(o) } }
+    vm.page.tree.nodes[u].kids = if vm.page.tree.stills.lookup(n) is .Some(tops) { tops.clone() } else { [] }
+    if differs { vm.page.tree.nodes[u].changed = now; vm.page.tree.nodes[u].touched = now }
 }
 
 priv fn page_blank_node(kind: stage.Kind) -> stage.Node {
@@ -113,6 +201,8 @@ priv fn page_place_kids(mut vm: Vm, up: u32, list: Slot, differs: bool) {
     let kids: Vec<u32> = []
     let deep: bool = false
     let moved: bool = false
+    // What a picture had is not taken for something else.
+    if old.len() > 0u64 && vm.page.tree.links[old[0u64].to_u64()].held { old.clear(); moved = true }
     let by: Map<u64, u32> = Map.new<u64, u32>()
     let mapped: bool = false
     if page_items(vm, list) is .Some(at) {
@@ -225,6 +315,8 @@ priv fn page_place(mut vm: Vm, s: Slot, key: u64, was: i64) -> u32 {
     // The object remembers its node, unless it stands in the tree twice.
     if vm.heap.objs[js.to_u64()].mark == 0u32 || vm.page.tree.links[at].js.raw != s.raw { vm.heap.objs[js.to_u64()].mark = id + 1u32 }
     vm.page.tree.links[at] = PageLink { js: s, seen: now, sum: sum.h, used: true }
+    let still: Slot = page_own(vm, js, vm.page.tree.kept)
+    if val_is_num(still) { page_put_still(mut vm, id, page_u32(still), differs); return id }
     let runs: Slot = page_own(vm, js, vm.page.tree.runs)
     page_place_kids(mut vm, id, if val_is_obj(runs) { runs } else { page_own(vm, js, k.kids) }, differs)
     id

@@ -19,10 +19,13 @@ const WATCH = () => {
   self.log = []; self.press = 0
   addEventListener('pointerup', e => { self.press = e.timeStamp }, { capture: true })
   core.frame = function (...a) { const t = performance.now(), r = c0.apply(this, a); self.inCore += performance.now() - t; return r }
-  v.frame = function (...a) { const t = performance.now(), press = self.press; self.inCore = 0; f0.apply(this, a); const e = performance.now(); self.log.push([t, e - t, self.inCore, press ? e - press : 0, this.tree]); self.press = 0 }
+  const p0 = v.painter.paint; v.painter.paint = function (...a) { const t = performance.now(); p0.apply(this, a); self.inPaint = performance.now() - t }
+  v.frame = function (...a) { const t = performance.now(), press = self.press, tree = this.tree; self.inCore = self.inPaint = 0; f0.apply(this, a); const e = performance.now(); self.log.push([t, e - t, self.inCore, press ? e - press : 0, this.tree - tree, self.inPaint, core.n]); self.press = 0 }
   self.gaps = []; let last = 0; const beat = t => { if (last) self.gaps.push(t - last); last = t; requestAnimationFrame(beat) }; requestAnimationFrame(beat)
 }
 const profile = option('profile'), client = profile && { on: null }
+// The slowest frames: all of it, in the core, painting, new trees, words of the picture.
+const worst = l => process.argv.includes('--worst') && console.log([...l].sort((a, b) => b[1] - a[1]).slice(0, 10).map(l => `        ${r1(l[1])} core ${r1(l[2])} paint ${r1(l[5])} trees ${l[4]} words ${l[6]}`).join('\n'))
 const clear = p => p.evaluate(() => { self.log = []; self.gaps = [] }), logs = p => p.evaluate(() => ({ log: self.log, gaps: self.gaps }))
 try {
   const context = await b.newContext({ viewport: { width: 1280, height: 800 } }), p = await context.newPage(), h = new Hands(p)
@@ -40,7 +43,7 @@ try {
   const chat = async words => { await h.press('New chat'); await h.write('Message', words); await p.keyboard.press('Enter') }
   {
     const source = `export const page = { title: 'Hundred' }\nexport default function P() { const [n, setN] = useState(0); return <Col pad={20} gap={4}><Button onPress={() => setN(n + 1)}>Next</Button>{Array.from({ length: 24 }, (_, i) => <Row key={i} gap={8}><Text>{'Row ' + (i + n)}</Text><Text color="muted">{'value ' + i * n}</Text><Row w={20 + (i + n) % 60} h={8} bg="accent" /></Row>)}</Col> }`
-    await chat(`RUN:call write ${JSON.stringify({ path: 'pages/hundred', source })}ENDRUN`); await sleep(500)
+    await chat(`RUN:call write ${JSON.stringify({ path: 'pages/hundred', source })}ENDRUN`); await h.says('Saved and live')
     await h.go('/hundred'); await h.says('Row 23'); await sleep(300); await clear(p)
   }
   if (wants('page')) {
@@ -66,15 +69,17 @@ try {
   }
   if (wants('scroll')) {
     await h.press('Library'); await h.says('apps'); await sleep(800); await p.mouse.move(800, 500); await clear(p)
-    await p.evaluate(async () => { const el = document.getElementById('screen'); for (let i = 0; i < 240; i++) { el.dispatchEvent(new WheelEvent('wheel', { deltaY: i < 120 ? 90 : 2500, clientX: 800, clientY: 500, bubbles: true, cancelable: true })); await new Promise(requestAnimationFrame) } })
-    const { log, gaps } = await logs(p), l = log.map(l => l[1])
-    put('Scroll the library: a frame, 95th percentile, ms', at(l, .95), 16, `half ${r1(at(l, .5))}, longest ${r1(Math.max(...l))}, in the core 95th ${r1(at(log.map(l => l[2]), .95))}, frames ${l.length}`)
-    put('Frames that came late, of a hundred', gaps.filter(g => g > 25).length / gaps.length * 100, 5, `${gaps.length} frames, longest gap ${r1(Math.max(...gaps))} ms`)
+    const roll = (n, by) => p.evaluate(async ([n, by]) => { const el = document.getElementById('screen'); for (let i = 0; i < n; i++) { el.dispatchEvent(new WheelEvent('wheel', { deltaY: by, clientX: 800, clientY: 500, bubbles: true, cancelable: true })); await new Promise(requestAnimationFrame) } }, [n, by])
+    for (const [what, by] of [['Scroll 50,000 apps, 6,000 points a second', 100], ['Thrown through them, 150,000 points a second', 2500]]) {
+      await clear(p); await roll(150, by)
+      const { log, gaps } = await logs(p), l = log.map(l => l[1])
+      put(`${what}: a frame, 95th, ms`, at(l, .95), 16, `half ${r1(at(l, .5))}, longest ${r1(Math.max(...l))}, in the core half ${r1(at(log.map(l => l[2]), .5))} 95th ${r1(at(log.map(l => l[2]), .95))}; late ${r1(gaps.filter(g => g > 25).length / gaps.length * 100)}% of ${gaps.length} frames`); worst(log)
+    }
   }
   if (wants('stream')) {
     await chat('RUN:long'); await clear(p); await h.until(async () => (await h.words()).includes('Part 18') || (await h.told()).link === 'gone', 'a long answer', 12000).catch(() => {}); await sleep(300)
     const { log, gaps } = await logs(p), l = log.map(l => l[1])
-    put('20 kB of an answer: longest frame, ms', Math.max(...l), 16, `half ${r1(at(l, .5))}, 95th ${r1(at(l, .95))}, in the core longest ${r1(Math.max(...log.map(l => l[2])))}, frames ${l.length}, late ${gaps.filter(g => g > 25).length}`)
+    put('20 kB of an answer: longest frame, ms', Math.max(...l), 16, `half ${r1(at(l, .5))}, 95th ${r1(at(l, .95))}, in the core longest ${r1(Math.max(...log.map(l => l[2])))}, frames ${l.length}, late ${gaps.filter(g => g > 25).length}`); worst(log)
   }
   if (profile) fs.writeFileSync(profile, JSON.stringify((await client.on.send('Profiler.stop')).profile))
   if (h.wrong.length) console.log(h.wrong.slice(0, 5).join('\n'))

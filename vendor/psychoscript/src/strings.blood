@@ -1116,7 +1116,7 @@ priv fn str_concat_str_i64(mut tbl: StrTable, a: u32, n: i64) -> u32 {
                                 let cr: StrGrowRef = tbl.grow_refs[ci]
                                 let cg: u64 = cr.buf_id.to_u64()
                                 let cl: u64 = cr.len.to_u64()
-                                if cr.buf_id != STR_NO_GROW && cg < tbl.grow_bufs.len() && cl > an && cr.off.to_u64() + cl <= tbl.grow_bufs[cg].len() {
+                                if cr.buf_id != STR_NO_GROW && cg < tbl.grow_bufs.len() && cl > an && cl <= an + 4u64 && cr.off.to_u64() + cl <= tbl.grow_bufs[cg].len() {
                                     let v: [u8] = tbl.grow_bufs[cg].view_range(cr.off.to_u64(), cr.off.to_u64() + cl)
                                     let pa: [u8] = tbl.entries[a].utf8
                                     if std.bytes.eq(v[0u64..an], pa) {
@@ -1212,6 +1212,7 @@ priv fn str_index_of(tbl: StrTable, hay: u32, needle: u32, from: u64) -> i64 {
         if hit <= last { return hit.to_i64() }
         return -1i64
     }
+    if ln > 16u64 { return str_find_long(tbl, hay, needle, at, last, false) }
     let head: u16 = str_unit(tbl, needle, 0u64)
     let i: u64 = at
     while i <= last {
@@ -1219,6 +1220,32 @@ priv fn str_index_of(tbl: StrTable, hay: u32, needle: u32, from: u64) -> i64 {
             return i.to_i64()
         }
         i = i + 1u64
+    }
+    -1i64
+}
+
+/// Where `needle` begins in `hay` between `lo` and `hi`, the first such place or with `back` the last, or `-1`.
+/// It looks at each unit about twice whatever the texts are (Knuth, Morris and Pratt), where comparing at every place
+/// takes the product of both lengths for texts such as `xxxx`.
+priv fn str_find_long(tbl: StrTable, hay: u32, needle: u32, lo: u64, hi: u64, back: bool) -> i64 {
+    let m: u64 = str_len_utf16(tbl, needle)
+    let want: Vec<u16> = Vec.with_capacity(m)
+    for i in 0u64..m { want.push(str_unit(tbl, needle, if back { m - 1u64 - i } else { i })) }
+    let fall: Vec<u64> = Vec.with_capacity(m)
+    fall.push(0u64)
+    let k: u64 = 0u64
+    for i in 1u64..m {
+        while k > 0u64 && want[i] != want[k] { k = fall[k - 1u64] }
+        if want[i] == want[k] { k += 1u64 }
+        fall.push(k)
+    }
+    k = 0u64
+    let n: u64 = hi + m - lo
+    for i in 0u64..n {
+        let u: u16 = str_unit(tbl, hay, if back { hi + m - 1u64 - i } else { lo + i })
+        while k > 0u64 && u != want[k] { k = fall[k - 1u64] }
+        if u == want[k] { k += 1u64 }
+        if k == m { return (if back { hi + m - 1u64 - i } else { lo + i + 1u64 - m }).to_i64() }
     }
     -1i64
 }
@@ -1233,6 +1260,7 @@ priv fn str_last_index_of(tbl: StrTable, hay: u32, needle: u32, from: u64) -> i6
     if ln > lh { return -1i64 }
     let last: u64 = lh - ln
     let hi: u64 = if at > last { last } else { at }
+    if ln > 16u64 { return str_find_long(tbl, hay, needle, 0u64, hi, true) }
     if str_entry_ascii(tbl, hay) && str_entry_ascii(tbl, needle) {
         let d: [u8] = str_ascii_view(tbl, hay)
         let e: [u8] = str_ascii_view(tbl, needle)

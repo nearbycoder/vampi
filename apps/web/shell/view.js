@@ -39,7 +39,7 @@ export class View {
     this.probe = document.createElement('canvas').getContext('2d')
     this.measure = (face, word) => { this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
     this.tick = () => { this.raf = 0; this.frame() }
-    this.tree = 0
+    this.tree = 0; this.began = 0
     this.end = new AbortController()
     this.listen()
     this.resize()
@@ -53,11 +53,13 @@ export class View {
 
   soon() { if (!this.raf) this.raf = requestAnimationFrame(this.tick) }
   stop() { cancelAnimationFrame(this.raf); this.raf = 0 }
+  // A press or a key is answered at once: to wait for the next frame would only show it later. Not twice in one frame.
+  atOnce() { if (this.raf > 0 && performance.now() - this.began > 7) { this.stop(); this.frame() } }
 
   // One frame. It may also be called at once, by a test.
   frame() {
     clearTimeout(this.later)
-    const core = this.core, now = performance.now()
+    const core = this.core, now = this.began = performance.now()
     if (this.next !== null) { core.show(this.next); this.json = this.next; this.next = null }
     if (!this.json) return
     let wake = core.frame(now, this.measure)
@@ -116,7 +118,7 @@ export class View {
       for (const p of all.length > 1 ? all : [e]) changed = point(MOVED, p) || changed
       this.did(changed)
     })
-    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)) })
+    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)); this.atOnce() })
     on(el, 'pointercancel', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(GONE, e)) })
     on(el, 'pointerleave', e => { if (id === null) this.did(point(GONE, e)) })
     on(el, 'contextmenu', e => { if (!field(e)) e.preventDefault() })
@@ -148,6 +150,7 @@ export class View {
       if (mine) { e.preventDefault(); this.rolled = true }
       this.did(true)
       if (!mine && this.on.key?.(name, { shift: e.shiftKey, mod, alt: e.altKey, repeat: e.repeat }) === true) e.preventDefault()
+      this.atOnce()
     })
     on(el, 'focusin', e => { const i = this.of(e.target); if (i) { this.core.edit(i.i); i.box.style.opacity = 1; this.soon() } })
     on(el, 'focusout', e => { const i = this.of(e.target); if (i) { this.core.edit(-1); this.soon() } })
@@ -241,6 +244,7 @@ export class View {
     this.core.type(k.i, false, k.el.value)
     this.hear()
     this.soon()
+    if (!k.mine) this.atOnce()
     // One of the client's own dialog has said yes already.
     if (k.mine) { this.fresh = true; this.soon(); return }
     // A page that wants something else, or nothing, says so by not changing.
