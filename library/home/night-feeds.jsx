@@ -65,7 +65,7 @@ export default function NightFeeds() {
       </Col>
       {one && (
         <Dialog title={{ feed: 'Feed', sleep: 'Sleep', nappy: 'Nappy' }[one.kind]} onClose={() => setOpen(null)} actions={<><Button kind="danger" icon="trash" onPress={() => { log.remove(one.id); setOpen(null) }}>Remove</Button><Space /><Button kind="primary" onPress={() => setOpen(null)}>Done</Button></>}>
-          <Row w="fill" gap={8}><Text size={34} weight={800} grow>{clock(one.at)}</Text>{[-15, -5, 5].map(m => <Button key={m} onPress={() => move(m)}>{m > 0 ? `+${m}` : `${m}`.replace('-', '−')} min</Button>)}</Row>
+          <Row w="fill" gap={8} wrap><Text size={34} weight={800} grow minW={104}>{clock(one.at)}</Text>{[-15, -5, 5].map(m => <Button key={m} onPress={() => move(m)}>{m > 0 ? `+${m}` : `${m}`.replace('-', '−')} min</Button>)}</Row>
           {one.kind === 'feed' && <Choice wide value={one.side} options={['Left', 'Right', 'Bottle']} onChange={side => log.put(one.id, { side })} />}
           {one.kind === 'nappy' && <Choice wide value={one.what} options={['Wet', 'Dirty', 'Both']} onChange={what => log.put(one.id, { what })} />}
           {one.end && <Text color="muted">Until {clock(one.end)}, {span(one.end - one.at)}</Text>}

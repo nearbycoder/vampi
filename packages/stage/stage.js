@@ -197,6 +197,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       const f = scope.parts[type.token] ?? kit[type.token]; if (!f) throw Error(`${path}: there is no <${type.token}>`)
       return component(f, kids.length ? { ...props, children: kids.length === 1 ? kids[0] : kids } : props, `${path}`, scope, h)
     }
+    if (type.styled) for (const k of Object.keys(props)) if (k !== 'with' && k !== 'key' && k !== 'children') throw Error(`<Styled> has no property "${k}"; give it with={…}`)
     if (type.styled) return inside(kids, path, scopeOf(scope, props.with), 0, h, up)
     const name = type.prim ?? type.shape, st = scope.style, where = `<${name}>`
     const known = (type.prim ? PRIMS : SHAPES).get(name)

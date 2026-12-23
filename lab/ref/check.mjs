@@ -11,6 +11,7 @@ import { files as all, ROOT } from './files.mjs'
 import { open, parse, walk } from './runtime.mjs'
 import { pageHtml, body, ICON, FACES } from './html.mjs'
 import { trust } from './trusted.mjs'
+// --deep opens every dialog and menu and looks at those as well.
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
 export const read = (src, id, kit) => {
@@ -100,7 +101,7 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
   const asked = [...args]
-  const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), F = all()
+  const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), deep = flag('deep'), F = all()
   const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
   // Many pages are shared out between four processes; each makes its own contact sheets.
   if (ids.length > 12 && !process.env.CHECK_PART) {
@@ -126,6 +127,10 @@ if (process.argv[1] === import.meta.filename) {
         bad.push(...use(e, id).map(t => `${name}: ${t}`))
         if (b) { const p = await b.newPage({ viewport: { width, height } }); await paint(make(), p); bad.push(...(await p.evaluate(LOOK)).map(t => `${name}: ${t}`)); if (full) await whole(p, width); await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}-${name}.png` }); await p.close() }
         bad.push(...trust(e))
+        // --deep: what opens over the page is looked at too, each from a fresh start.
+        if (b && deep) { const l = [], has = e => { let y = false; each(e.tree.kids, n => { if (n.t === 'layer') y = true }); return y }, first = make(); if (!has(first)) each(first.tree.kids, n => n.on?.press !== undefined && l.length < 60 && l.push(n))
+          for (const { k, label, t } of l) { const e = make(); let m; each(e.tree.kids, x => { if (x.k === k) m ??= x }); try { e.fire(m.on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() } catch { continue } if (!has(e)) continue
+            const p = await b.newPage({ viewport: { width, height } }); await paint(e, p); const found = await p.evaluate(LOOK); bad.push(...found.map(f => `${name}, after pressing ${label ?? t}: ${f}`)); if (found.length) await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}--deep-${name}.png` }); await p.close() } }
         const S = e.exportsOf(id)?.states ?? {}
         // A few at a time: most of it is waiting for Chrome.
         const todo = Object.entries(S).filter(([k]) => !only || k.includes(only)), next = async () => { for (let j; j = todo.shift();) { const [k, s] = j
