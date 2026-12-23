@@ -91,8 +91,10 @@ rm -rf "$out/ui/android"
 cp -r "$host" "$out/ui/android"
 chmod -R u+w "$out/ui/android"
 for change in $app/host/*.patch; do patch -s -p1 -d "$out/ui/android" < "$change"; done
-"$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \
-    -o "$out/ui/android/host/quad_frag.spv.inc" "$out/ui/android/host/shaders/quad.frag"
+for stage in frag vert; do
+    "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \
+        -o "$out/ui/android/host/quad_$stage.spv.inc" "$out/ui/android/host/shaders/quad.$stage"
+done
 flags=(-std=c23 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -I "$out/ui" -I "$out/ui/android")
 for src in "$out"/ui/android/host/{native_activity,vulkan_android,vulkan_text_android,text_android,text_atlas_android,bootstrap_android}.c $app/host/{glue,text}.c; do
     name=$(basename "$src" .c)
@@ -136,6 +138,12 @@ cp "$out/base.apk" "$out/unaligned.apk"
 # The library stays uncompressed so Android can map it straight from the APK.
 jar --update --file "$out/unaligned.apk" --no-compress -C "$out/apk" lib/arm64-v8a/libvampi.so
 jar --update --file "$out/unaligned.apk" -C "$out/apk" classes.dex
+# The fonts of pages, by the number of their face.
+mkdir -p "$out/apk/assets/fonts"
+awk -F"[:' ]+" '/^  [0-9]/ { print $2, $3 }' apps/web/shell/faces.js | while read -r face file; do
+    cp "assets/fonts/native/$file.ttf" "$out/apk/assets/fonts/$face.ttf"
+done
+jar --update --file "$out/unaligned.apk" -C "$out/apk" assets
 "$tools/zipalign" -f -P 16 4 "$out/unaligned.apk" "$out/aligned.apk"
 key=$home/debug.keystore
 [ -e "$key" ] || keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias vampi-debug \
