@@ -1,0 +1,96 @@
+namespace ps
+
+// The time zone a VM's `Date` is in: UTC, until `Page.zone_from` gives it another one.
+
+/// From `from` (milliseconds since 1970) on, local time is `minutes` ahead of UTC.
+@derive(Copy)
+pub struct ps.ZoneStep {
+    from: i64
+    minutes: i64
+}
+
+priv const ZONE_DAY: i64 = 86_400_000i64
+priv const ZONE_LAST: i64 = 4_102_444_800_000i64 // the year 2100
+
+/// The steps of a zone from 1970 to 2100, given a function that says for a time (milliseconds since 1970) how many
+/// minutes local time is ahead of UTC: in a browser `-new Date(ms).getTimezoneOffset()`. It is asked a few
+/// thousand times, so keep what comes out.
+pub fn ps.zone_steps(ahead: (i64) -> i64) -> Vec<ps.ZoneStep> {
+    let out: Vec<ps.ZoneStep> = [ps.ZoneStep { from: 0i64, minutes: ahead(0i64) }]
+    let at: i64 = 0i64
+    while at < ZONE_LAST {
+        let next: i64 = at + 21i64 * ZONE_DAY
+        let had: i64 = out[out.len() - 1u64].minutes
+        let new: i64 = ahead(next)
+        if new != had {
+            let lo: i64 = at
+            let hi: i64 = next
+            while hi - lo > 60_000i64 {
+                let mid: i64 = lo + (hi - lo) / 120_000i64 * 60_000i64
+                if mid == lo { mid = lo + 60_000i64 }
+                if ahead(mid) == had { lo = mid } else { hi = mid }
+            }
+            out.push(ps.ZoneStep { from: hi, minutes: new })
+        }
+        at = next
+    }
+    out
+}
+
+/// How far local time is ahead of UTC at time `t`, in milliseconds.
+priv fn page_ahead(vm: Vm, t: f64) -> f64 {
+    let n: u64 = vm.page.zone.len()
+    if n == 0u64 || !std.f64.is_finite(t) { return 0.0 }
+    let at: i64 = t.to_i64()
+    let lo: u64 = 0u64
+    let hi: u64 = n
+    while hi - lo > 1u64 {
+        let mid: u64 = (lo + hi) / 2u64
+        if vm.page.zone[mid].from <= at { lo = mid } else { hi = mid }
+    }
+    (vm.page.zone[lo].minutes * 60_000i64).to_f64()
+}
+
+/// The time value whose UTC fields are the local fields of `t`.
+priv fn page_local(vm: Vm, t: f64) -> f64 { t + page_ahead(vm, t) }
+
+/// The time at which the clocks show `local`. An hour that comes twice is the first one; one that is left out counts
+/// on from before, as in every browser.
+priv fn page_utc(vm: Vm, local: f64) -> f64 {
+    if vm.page.zone.len() == 0u64 || !std.f64.is_finite(local) { return local }
+    let before: f64 = page_ahead(vm, local - 86_400_000.0)
+    if page_ahead(vm, local - before) == before { return local - before }
+    let after: f64 = page_ahead(vm, local + 86_400_000.0)
+    if page_ahead(vm, local - after) == after { return local - after }
+    local - before
+}
+
+/// `Date.parse`: what names no zone is local, but for a date alone in the ISO form.
+priv fn page_parse_date(vm: Vm, s: str) -> f64 {
+    let t: f64 = bi_date_parse_text(s)
+    if vm.page.zone.len() == 0u64 || std.f64.is_nan(t) { return t }
+    let n: u64 = s.len()
+    let i: u64 = bi_date_skip_spaces(s, 0u64)
+    let iso: bool = i + 4u64 <= n && bi_date_is_digit(s.byte(i)) && bi_date_is_digit(s.byte(i + 1u64)) && bi_date_is_digit(s.byte(i + 2u64)) && bi_date_is_digit(s.byte(i + 3u64))
+    // After the date, `10:00`: a zone is a letter or a sign that follows the time.
+    let colon: bool = false
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c == ':' { colon = true }
+        else if colon && (c == '+' || c == '-' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') { return t }
+        i += 1u64
+    }
+    if iso && !colon { return t }
+    page_utc(vm, t)
+}
+
+/// `Wed Dec 23 2026 09:41:00 GMT+0100`, `t` in local time. `ahead` in milliseconds.
+priv fn page_zone_words(ahead: f64) -> str {
+    let m: i64 = (ahead / 60_000.0).to_i64()
+    if m == 0i64 { return " GMT+0000 (Coordinated Universal Time)" }
+    let sign: str = if m < 0i64 { "-" } else { "+" }
+    let a: u64 = (if m < 0i64 { 0i64 - m } else { m }).to_u64()
+    let hour: str = if a / 60u64 < 10u64 { "0${a / 60u64}" } else { "${a / 60u64}" }
+    let rest: str = if a % 60u64 < 10u64 { "0${a % 60u64}" } else { "${a % 60u64}" }
+    " GMT$sign$hour$rest"
+}

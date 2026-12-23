@@ -311,8 +311,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
 
   // ---- pages inside other things
   // What a page sees as `screen` is the room it has, not the window.
-  const inRoom = (w, h, f) => { const was = { ...screen }; Object.assign(screen, { width: w, height: h, narrow: w < 720 }); roomed(); try { return f() } finally { Object.assign(screen, was); roomed() } }
-  const inPage = (page, params, f) => { const was = [appApi.page, appApi.params, place]; appApi.page = page; appApi.params = params; place = JSON.stringify([page.id, params]); roomed(); try { return f() } finally { [appApi.page, appApi.params, place] = was; roomed() } }
+  // `undo` puts back what stands for the time of `f`, also when a limit stops the page in the middle of it.
+  const undo = [], within = (back, f) => { undo.push(back); try { return f() } finally { undo.pop()() } }
+  const inRoom = (w, h, f) => { const was = { ...screen }; return within(() => { Object.assign(screen, was); roomed() }, () => { Object.assign(screen, { width: w, height: h, narrow: w < 720 }); roomed(); return f() }) }
+  const inPage = (page, params, f) => { const was = [appApi.page, appApi.params, place]; return within(() => { [appApi.page, appApi.params, place] = was; roomed() }, () => { appApi.page = page; appApi.params = params; place = JSON.stringify([page.id, params]); roomed(); return f() }) }
   const pageOf = (path, over) => { const m = load(path), f = m.exports.default, meta = m.exports.page ?? {}, use = instead(f, scopeOf(over, meta.style)); return { ...use, home: homeOf(f, path), page: { id: path, title: meta.title ?? '' }, samples: m.exports.samples } }
   const outletNode = (n, props, path) => {
     const o = props.page ? pageOf(props.page, root) : outlet
