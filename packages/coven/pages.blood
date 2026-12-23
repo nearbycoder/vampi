@@ -1,0 +1,416 @@
+/// Pages as a whole: what a person does to one from its menu, how views and chats are listed, and
+/// quick search. docs/ARCHITECTURE.md, "Pages", describes the names and actions.
+namespace coven
+
+/// A built-in part of Vampi. It can be changed like any view, and never deleted.
+priv fn is_built_in(view: str) -> bool {
+    ["shell", "home", "chat", "settings", "page", "palette", "calls", "model-picker"].any { id => id == view } || view.starts_with("settings-") || view.starts_with("chat-") || view.starts_with("frame-")
+}
+
+/// Whether the shell lists a view for people to open. It gives settings and the chat places of their own.
+priv fn is_listed(v: std.json.Value) -> bool {
+    let id = glamour.str_at(v, "id")
+    !glamour.truthy(glamour.at(v, "hidden")) && id != "shell" && id != "settings" && id != "chat"
+}
+
+/// Every view without its `root`, in the order the person gave them, then the others in the order they were made. The
+/// order is in `settings/nav`, not in the views, so moving Home does not count as changing it.
+priv fn view_rows() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let rows = crypt.outlines("views")?
+    let order = glamour.at(crypt.get("settings", "nav")? ?? empty(), "order")
+    let out: Vec<std.json.Value> = []
+    let placed: Set<str> = Set.new()
+    for i in 0..order.len() {
+        let id = match order.at_view(i) { .Some(x) => glamour.show(x), .None => "" }
+        for r in rows { if glamour.str_at(r, "id") == id && placed.insert(id.clone()) { out.push(r.clone()) } }
+    }
+    for r in rows { if !placed.contains(glamour.str_at(r, "id")) { out.push(r.clone()) } }
+    out
+}
+
+// The page menu
+
+/// `{"page":"board","task":"rename","title":"Launch"}`. Tasks: `rename`, `copy`, `up`, `down`,
+/// `put_back` with a `version`, and `delete`. Nothing that runs alone may: see [[is_quiet]].
+priv fn page_task(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let id = glamour.str_at(a, "page")
+    let v = view_named(id)?
+    let task = glamour.str_at(a, "task")
+    match task {
+        "rename" => {
+            let title = glamour.str_at(a, "title").trim()
+            if title.len() > 0 { let _ = write("views", id, one("title", text(clip(title, 60))), "you")? }
+        }
+        "copy" => {
+            let n: u64 = 2
+            while crypt.get("views", "$id-$n")? is .Some(_) { n += 1 }
+            // Its place first, so that one undo takes the copy away.
+            place_view("$id-$n", id, true)?
+            let next = crypt.merge(v, one("hidden", .Null))
+            go(who, write("views", "$id-$n", crypt.set_field(next, "title", text("${glamour.str_at(v, "title")} copy")), "you")?)?
+        }
+        "up" | "down" => {
+            let shown = [glamour.str_at(r, "id") for r in view_rows()? if is_listed(r)]
+            for i in 0..shown.len() {
+                if shown[i] != id { continue }
+                if task == "up" && i > 0 { place_view(id, shown[i - 1], false)? }
+                if task == "down" && i + 1 < shown.len() { place_view(id, shown[i + 1], true)? }
+            }
+        }
+        "put_back" => {
+            let rev = std.num.parse_i64(glamour.str_at(a, "version")) ?? 0
+            let .Some(old) = crypt.version("views", id, rev)? else { fail Refused { why: "that version is gone" } }
+            // The view language may have changed since.
+            let bad = view_problems(id, old)
+            if bad.len() > 0 { fail Refused { why: "that version no longer works:\n${std.text.join(bad, "\n")}" } }
+            crypt.put("views", id, old, "you")?
+        }
+        "delete" => {
+            remove("views", id, "you")?
+            if glamour.str_at(seat(who)?, "view") == id { go(who, "home")? }
+        }
+        _ => fail Refused { why: "there is no page task called `$task`" },
+    }
+}
+
+/// Puts view `id` before or `after` view `by`.
+priv fn place_view(id: str, by: str, after: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let order: Vec<std.json.Value> = []
+    for r in view_rows()? {
+        let at = glamour.str_at(r, "id")
+        if at == id { continue }
+        if at == by && !after { order.push(text(id)) }
+        order.push(text(at))
+        if at == by && after { order.push(text(id)) }
+    }
+    let _ = write("settings", "nav", one("order", list_of(order)), "you")?
+}
+
+/// The versions view `id` has had, newest first: `id`, `who` made it, `when`, and `now` for the one in use.
+priv fn versions(id: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<std.json.Value> = []
+    let midnight = midnight()?
+    for c in crypt.versions("views", id, 30)? {
+        let o = std.json.object()
+        o.push("id", text("${c.rev}"))
+        o.push("who", text(match c.author {
+            "you" => "You", "seed" | "vampi" => "Vampi",
+            _ => agent_name(crypt.get("agents", c.author)? ?? one("id", text(c.author))),
+        }))
+        o.push("when", text(when_words(c.at_ms, midnight, true)))
+        o.push("now", flag(out.len() == 0))
+        out.push(o.finish())
+    }
+    out
+}
+
+// Undoing what an answer did
+
+/// Whether the latest change is one that this chat's agent made since it was last asked.
+priv fn is_from_turn(chat: std.json.Value) -> bool needs { sql.Db } fails { sql.Error } {
+    let last = crypt.history(1)?
+    last.len() > 0 && last[0].author == glamour.str_at(chat, "agent") && last[0].at_ms >= int_at(chat, "started_ms")
+}
+
+/// Takes back everything the last turn of this screen's chat changed. It stops at a change by
+/// anyone else, so nothing a person did since is lost.
+priv fn undo_turn(who: Who) needs { sql.Db } fails { sql.Error } {
+    let chat = crypt.get("chats", glamour.str_at(seat(who)?, "chat"))? ?? return
+    for _i in 0..200 {
+        if !is_from_turn(chat)? { return }
+        let _ = crypt.undo()?
+        // Without a start to stop at, one step is all that is safe.
+        if int_at(chat, "started_ms") == 0 { return }
+    }
+}
+
+// Chats in a list
+
+priv const DAY_MS: i64 = 86_400_000
+
+/// When this day began where the server is, or 0 before anyone said.
+priv fn midnight() -> i64 needs { sql.Db } fails { sql.Error } { std.num.parse_i64(crypt.meta("midnight")? ?? "") ?? 0 }
+
+/// Notes when the day began. `true` when a new one has.
+priv fn note_day(zone: time.TimeZone) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = crypt.now_ms()
+    let shift = zone.offset_at(now / 1000).offset_secs.to_i64() * 1000
+    let start = "${now - (now + shift) % DAY_MS}"
+    if crypt.meta("midnight")? == .Some(start.clone()) { return false }
+    crypt.set_meta("midnight", start)?
+    true
+}
+
+/// How many days before today `at` was.
+priv fn days_ago(at: i64, midnight: i64) -> i64 { if at >= midnight { 0 } else { (midnight - at + DAY_MS - 1) / DAY_MS } }
+
+/// `14:05` today, then `Yesterday` and `3 days ago`, with the time when `exact`.
+priv fn when_words(at: i64, midnight: i64, exact: bool) -> str {
+    let days = days_ago(at, midnight)
+    let minute = ((at - midnight) % DAY_MS + DAY_MS) % DAY_MS / 60_000
+    let (hours, minutes) = (minute / 60, minute % 60)
+    let clock = "${if hours < 10 { "0" } else { "" }}$hours:${if minutes < 10 { "0" } else { "" }}$minutes"
+    if days == 0 { return clock }
+    let day = if days == 1 { "Yesterday" } else { "$days days ago" }
+    if exact { "$day, $clock" } else { day }
+}
+
+/// Every chat, with what a list wants to know: the `day` it was last used (`today`, `yesterday`,
+/// `week`, `month` or `older`), `when` in words, and whether it `waits` for an answer.
+priv fn chat_rows() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let midnight = midnight()?
+    let asking: Set<str> = Set.new()
+    for a in crypt.all("asks")? { let _ = asking.insert(glamour.str_at(a, "chat")) }
+    let out: Vec<std.json.Value> = []
+    for c in crypt.all("chats")? {
+        let at = int_at(c, "started_ms")
+        let days = days_ago(at, midnight)
+        let o = std.json.object()
+        o.push("day", text(if at == 0 { "older" } else if days == 0 { "today" } else if days == 1 { "yesterday" } else if days < 8 { "week" } else if days < 31 { "month" } else { "older" }))
+        o.push("when", text(if at == 0 { "" } else { when_words(at, midnight, false) }))
+        o.push("waits", flag(asking.contains(glamour.str_at(c, "id"))))
+        // One that was never asked anything still has its place among the others.
+        if at == 0 { o.push("started_ms", num(out.len().to_i64())) }
+        out.push(crypt.merge(c, o.finish()))
+    }
+    out
+}
+
+// Select mode
+
+/// `{"picked":"around"}`: lets go of the last thing selected and takes the box around it instead.
+priv fn pick_around(who: Who) needs { sql.Db } fails { sql.Error, Refused } {
+    let seat = seat(who)?
+    let all = picked(seat)
+    if all.len() == 0 { return }
+    let last = all[all.len() - 1].clone()
+    let screen = provide { crypt.Unwatched } { canvas(crypt.set_field(seat, "pick", flag(true)), open_view(seat)?)? }
+    let found = box_around(screen, glamour.str_at(last, "at"), glamour.str_at(last, "rec"), .Null) ?? std.json.Value.Null
+    if found.is_null() { fail Refused { why: "There is nothing more around it." } }
+    let left: Vec<std.json.Value> = []
+    let known = false
+    for i in 0..all.len() - 1 {
+        if glamour.str_at(all[i], "at") == glamour.str_at(found, "at") && glamour.str_at(all[i], "rec") == glamour.str_at(found, "rec") { known = true }
+        left.push(all[i].clone())
+    }
+    set_seat(who, "picked", list_of(left))?
+    if !known { pick_one(who, found)? }
+}
+
+/// The nearest box around the node `at` that holds more than it, which is `around` when `node` is it.
+priv fn box_around(node: std.json.Value, at: str, rec: str, around: std.json.Value) -> Option<std.json.Value> {
+    let own = glamour.str_at(node, "at")
+    if own == at && glamour.str_at(node, "rec") == rec { return .Some(around.clone()) }
+    let kids = nodes_in(glamour.at(node, "children"))
+    let part = own.len() == 0 || own.starts_with("shell#") || own.starts_with("page#") || own.starts_with("palette#")
+    let is_box = !part && (kids.len() > 1 || glamour.str_at(node, "type") == "card")
+    for kid in kids {
+        if box_around(kid, at, rec, if is_box { node } else { around }) is .Some(b) { return .Some(b) }
+    }
+    .None
+}
+
+// Quick search
+
+/// The most results shown, before the one that asks.
+priv const RESULTS: u64 = 9
+
+/// Something quick search found, and how well it fits.
+priv struct Hit { fit: u64, row: std.json.Value }
+
+/// How well something fits `words`: 0 when one of them is missing, more when its title begins with
+/// them. `more` is other text to look in.
+priv fn fit(title: str, more: str, words: Vec<str>) -> u64 {
+    if words.len() == 0 { return 1 }
+    let name = " ${lower_case(title)}"
+    let rest = lower_case(more)
+    let (starts, inside) = (true, true)
+    for w in words {
+        if !name.contains(w) { inside = false; if !rest.contains(w) { return 0 } }
+        if !name.contains(" $w") { starts = false }
+    }
+    if name.starts_with(" ${std.text.join(words, " ")}") { 4 } else if starts { 3 } else if inside { 2 } else { 1 }
+}
+
+priv fn result(id: str, title: str, icon: str, kind: str, detail: str, todo: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(id))
+    o.push("title", text(title))
+    o.push("icon", text(if icon.len() > 0 { icon } else { "file" }))
+    o.push("kind", text(kind))
+    o.push("detail", text(detail))
+    o.push("do", todo)
+    o.finish()
+}
+
+/// `[{"verb": value}]`
+priv fn deed_of(verb: str, value: str) -> std.json.Value { list_of([one(verb, text(value))]) }
+
+/// Opens a chat beside the page where there is room for it, and on its own where there is not.
+priv const OPEN_CHAT: str = r##"{"go":{"when":{"all":[{"gt":["{screen.width}",1099]},{"not":"{state.panel}"}]},"then":"{view.id}","else":"chat"}}"##
+
+/// What quick search finds for `state.find`, best first. The last one always asks an agent, so any
+/// words lead somewhere. Commands are the field `commands` of `views/palette`.
+priv fn results(seat: std.json.Value, view: std.json.Value, s: glamour.Scope) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let query = glamour.str_at(glamour.at(seat, "state"), "find").trim()
+    let words = [w.clone() for w in lower_case(query).split(" ") if w.len() > 0]
+    let blank = words.len() == 0
+    let open = glamour.str_at(view, "id")
+    let views = view_rows()?
+    let hits: Vec<Hit> = []
+
+    for v in views {
+        let id = glamour.str_at(v, "id")
+        let hidden = glamour.truthy(glamour.at(v, "hidden"))
+        if id == "shell" || (is_built_in(id) && hidden) || (blank && (id == open || !is_listed(v) || hits.len() >= 3)) { continue }
+        let title = glamour.str_at(v, "title")
+        hits.push(Hit { fit: fit(title, "$id ${glamour.str_at(v, "about")}", words), row: result("views/$id", title, glamour.str_at(v, "icon"), "View", if hidden { "Not in navigation" } else { glamour.str_at(v, "about") }, deed_of("go", id)) })
+    }
+    let first = hits.len() + 3
+    let commands = glamour.at(crypt.get("views", "palette")? ?? empty(), "commands")
+    for i in 0..commands.len() {
+        if blank && hits.len() >= first { break }
+        let c = match commands.at_view(i) { .Some(x) => x.to_owned(), .None => continue }
+        if c.get_view("if") is .Some(when) && !glamour.holds(s, when) { continue }
+        let title = glamour.str_at(c, "title")
+        let row = result("commands/$i", title, glamour.str_at(c, "icon"), "", "", glamour.at(c, "do"))
+        hits.push(Hit { fit: fit(title, glamour.str_at(c, "words"), words), row: crypt.set_field(row, "keys", glamour.at(c, "keys")) })
+    }
+    if !blank {
+        for v in views {
+            let id = glamour.str_at(v, "id")
+            if !id.starts_with("settings-") { continue }
+            let title = glamour.str_at(v, "title")
+            let part = std.json.object()
+            part.push("section", text(id[9..id.len()].clone()))
+            part.push("open", text(""))
+            hits.push(Hit { fit: fit(title, "settings", words), row: result("settings/$id", title, "settings", "Settings", "", list_of([one("set", part.finish()), one("go", text("settings"))])) })
+        }
+    }
+    let chats = chat_rows()?
+    chats.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering =>
+        let (x, y) = (int_at(a, "started_ms"), int_at(b, "started_ms"))
+        if x > y { .Less } else if x < y { .Greater } else { .Equal }
+    })
+    let newest: u64 = 0
+    for c in chats {
+        if glamour.truthy(glamour.at(c, "archived")) { continue }
+        // Never so many chats that they push the records out.
+        let good = fit(glamour.str_at(c, "title"), "", words)
+        if good == 0 { continue }
+        if newest >= (if blank { 3 } else { 5 }) { break }
+        newest += 1
+        let id = glamour.str_at(c, "id")
+        let title = glamour.str_at(c, "title")
+        let todo = list_of([one("chat", text(id)), std.json.Value.parse(OPEN_CHAT) ?? empty()])
+        hits.push(Hit { fit: good, row: result("chats/$id", title, "chat", "Chat", glamour.str_at(c, "when"), todo) })
+    }
+    if !blank { found_records(words, views, mut hits)? }
+
+    let out: Vec<std.json.Value> = []
+    for k in 0..4u64 { for h in hits { if h.fit == 4 - k && out.len() < RESULTS { out.push(h.row.clone()) } } }
+    out.push(asking(query, open, glamour.str_at(view, "title")))
+    let at = marked_at(seat, query, out.len())
+    out[at] = crypt.set_field(out[at], "on", flag(true))
+    out
+}
+
+/// Records of the person's own kinds that hold the words, each with the view that shows its kind.
+priv fn found_records(words: Vec<str>, views: Vec<std.json.Value>, mut hits: Vec<Hit>) needs { sql.Db } fails { sql.Error } {
+    // The longest word is likely the rarest.
+    let rare: u64 = 0
+    for i in 0..words.len() { if words[i].len() > words[rare].len() { rare = i } }
+    let rows = crypt.search(words[rare], 60)?
+    if rows.len() == 0 { return }
+    let shows: Vec<(std.json.Value, Vec<str>)> = []
+    for v in views {
+        if !is_listed(v) { continue }
+        let kinds: Vec<str> = []
+        reads(glamour.at(crypt.get("views", glamour.str_at(v, "id"))? ?? empty(), "root"), mut kinds)
+        shows.push((v.clone(), kinds))
+    }
+    for r in rows {
+        let title = title_of(r.body).trim()
+        if title.len() == 0 { continue }
+        let more = ""
+        match r.body {
+            .Object { values, .. } => { for i in 0..values.len() { if values.get(i) is .Str { value } { more.push(" $value") } } }
+            _ => {}
+        }
+        for s in shows {
+            if !s.1.contains(r.kind) { continue }
+            hits.push(Hit { fit: fit(title, more, words), row: result("${r.kind}/${r.id}", clip(title, 80), glamour.str_at(s.0, "icon"), singular(r.kind), "In ${glamour.str_at(s.0, "title")}", deed_of("go", glamour.str_at(s.0, "id"))) })
+            break
+        }
+    }
+}
+
+/// The result that sends the words to an agent, about the open view.
+priv fn asking(query: str, open: str, title: str) -> std.json.Value {
+    let bar = std.json.object()
+    bar.push("page", text("open"))
+    bar.push("undone", text(""))
+    if query.len() == 0 { return result("ask/", "Ask for a change to $title", "edit", "", "", list_of([one("set", bar.finish())])) }
+    bar.push("asked", text(query))
+    bar.push("asked_on", text(title))
+    let say = std.json.object()
+    say.push("ask", text(query))
+    if open != "chat" { say.push("about", text(open)) }
+    let todo: Vec<std.json.Value> = [say.finish()]
+    // The chat shows its own progress.
+    if open != "chat" { todo.push(one("set", bar.finish())) }
+    result("ask/", "Ask: $query", "edit", "", "", list_of(todo))
+}
+
+/// Which of `n` results the arrows are at. New words start at the first again.
+priv fn marked_at(seat: std.json.Value, query: str, n: u64) -> u64 {
+    let f = glamour.at(seat, "found")
+    if glamour.str_at(f, "for") != query { return 0 }
+    std.num.min(glamour.at(f, "at").as_u64() ?? 0, n - 1)
+}
+
+/// `{"found":"next"}` and `"back"` move the mark, `{"found":true}` runs the marked result and
+/// `{"found":"ID"}` another. All of them go by what is typed now, not by what a screen still shows.
+priv fn choose_found(who: Who, which: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    let seat = seat(who)?
+    let view = open_view(seat)?
+    let state = glamour.at(seat, "state")
+    // Without the results themselves among the names.
+    let s = scope_for(crypt.set_field(seat, "state", crypt.merge(state, one("palette", .Null))), view)?
+    let rows = results(seat, view, s)?
+    let query = glamour.str_at(state, "find").trim()
+    let at = marked_at(seat, query, rows.len())
+    if which == "next" || which == "back" {
+        let o = std.json.object()
+        o.push("for", text(query))
+        o.push("at", std.json.Value.from_u64((at + (if which == "next" { 1 } else { rows.len() - 1 })) % rows.len()))
+        return set_seat(who, "found", o.finish())?
+    }
+    for i in 0..rows.len() { if glamour.str_at(rows[i], "id") == which { at = i } }
+    if which != "true" && glamour.str_at(rows[at], "id") != which { fail Refused { why: "that is no longer here" } }
+    set_seat(who, "found", .Null)?
+    let todo = glamour.at(rows[at], "do")
+    // The words of a person are not a template; a command's actions are.
+    if glamour.str_at(rows[at], "id") != "ask/" {
+        let row = std.json.object()
+        row.push("type", text("row"))
+        row.push("do", todo)
+        todo = glamour.at(provide { glamour.Records.Fixed(empty()) } { glamour.resolve(mut s, row.finish(), .Null) }, "do")
+        if todo.encode().contains("\"found\":") { fail Refused { why: "a command cannot run quick search" } }
+    }
+    act(who, todo, empty(), mut fx)?
+}
+
+/// Adds what the frame around a view reads, as `page`: `fixed` when the open view is a built-in part,
+/// `undoable` when the last turn changed something, and while their panels are open, `found` and `versions`.
+priv fn bind_page(mut s: glamour.Scope, seat: std.json.Value, view: std.json.Value) needs { sql.Db } fails { sql.Error } {
+    let state = glamour.at(seat, "state")
+    let o = std.json.object()
+    let id = glamour.str_at(view, "id")
+    o.push("fixed", flag(is_built_in(id)))
+    let chat = crypt.get("chats", glamour.str_at(seat, "chat"))? ?? empty()
+    if glamour.str_at(state, "page").len() > 0 { o.push("undoable", flag(is_from_turn(chat)?)) }
+    if glamour.str_at(state, "page_menu") == "history" { o.push("versions", list_of(versions(id)?)) }
+    if glamour.str_at(state, "palette") == "open" { o.push("found", list_of(results(seat, view, s)?)) }
+    s.bind("page", o.finish())
+}

@@ -24,8 +24,8 @@ pub enum Msg {
     /// Something typed or pressed in a field that is drawn here. See field.blood.
     Stroke { anchor: str, own: bool, stroke: Stroke }
     Live { name: str, text: str }
-    /// The pause after typing in a live input is over, unless `turn` is stale.
-    Flush { env: str, name: str, turn: u64 }
+    /// A live input may send again.
+    Flush { env: str, name: str }
     /// A sideways scroll moved.
     Slide { anchor: str, to: f32, own: bool }
     /// The bar of a sideways scroll was taken hold of, or with "" let go.
@@ -53,9 +53,14 @@ pub enum Msg {
     Pick
     /// The server had its time to answer a selection.
     Picked { turn: u64 }
+    /// A line that dropped had its time to come back unnoticed.
+    Hushed { turn: u64 }
 }
 
-/// The message a shell may dispatch after [[receive]].
+/// Whether [[woke]] has something to start. Dispatching it draws the screen, so a shell asks first.
+pub fn stirs(s: Model) -> bool { (!s.beating && s.busy()) || (s.sessions.any { e => e.hush }) }
+
+/// The message a shell dispatches after [[receive]] when the client [[stirs]]. It starts timers.
 pub fn woke() -> Msg { .Woke }
 
 @derive(Copy, Eq)
@@ -75,7 +80,8 @@ pub struct Live {
     hot: bool = false
     /// Typed and not yet sent.
     unsent: bool = false
-    turn: u64 = 0
+    /// Sent so lately that more typing waits for a moment.
+    resting: bool = false
     /// Everything sent since the last agreed start. A late screen may still carry one of these.
     past: Vec<str> = []
 }
@@ -107,7 +113,19 @@ pub struct Session {
     frame: std.json.Value = std.json.Value.Null
     theme: std.json.Value = std.json.Value.Null
     look: std.json.Value = std.json.Value.Null
+    /// Tells one `frame` from another.
+    stamp: u64 = 0
     screen: Screen = Screen {}
+    /// What `screen` was read from, for the next patch, and the number it came under. 0 when there is
+    /// nothing a patch would fit.
+    tree: pulse.Tree = pulse.Tree {}
+    seen: u64 = 0
+    /// A patch did not fit, so we asked for a whole screen.
+    asking: bool = false
+    /// It was read in the built-in colours.
+    plain: bool = false
+    /// The line dropped a moment ago and nobody needs to know yet.
+    hush: bool = false
     keep: Store = Store {}
 }
 
@@ -157,6 +175,7 @@ pub struct Model {
     news: u64 = 0
     beat: u64 = 0
     beating: bool = false
+    hush_turn: u64 = 0
     /// The [[copy_mark]] of what was copied last, while its button says so.
     copied: u64 = 0
     copies: u64 = 0
@@ -244,6 +263,7 @@ priv fn Model.connect(mut s: Model) {
     o.push("client", text(s.sessions[i].client))
     o.push("width", std.json.Value.from_u64(s.width.to_u64()))
     o.push("height", std.json.Value.from_u64(s.height.to_u64()))
+    o.push("query", text("knows=patch"))
     s.post(move o)
 }
 
@@ -251,6 +271,7 @@ priv fn Model.disconnect(mut s: Model) {
     if s.sessions.len() == 0 { return }
     s.sessions[s.now].link = .Idle
     s.sessions[s.now].lost = false
+    s.sessions[s.now].hush = false
     let o = message("disconnect")
     o.push("env", text(s.sessions[s.now].id))
     s.post(move o)
@@ -265,11 +286,23 @@ fn Model.act(mut s: Model, list: std.json.Value) {
 }
 
 priv fn Model.act_with(mut s: Model, list: std.json.Value, form: std.json.Value) {
-    let i = s.now
     let body = std.json.object()
-    body.push("client", text(s.sessions[i].client))
+    body.push("client", text(s.sessions[s.now].client))
     body.push("do", list)
     body.push("form", form)
+    s.send_act(s.now, move body)
+}
+
+/// Tells the server of environment `i` something about the events it sends.
+priv fn Model.answer(mut s: Model, i: u64, name: str, value: std.json.Value) {
+    let body = std.json.object()
+    body.push("client", text(s.sessions[i].client))
+    body.push("do", .List { items: std.buf.new<std.json.Value>() })
+    body.push(name, value)
+    s.send_act(i, move body)
+}
+
+priv fn Model.send_act(mut s: Model, i: u64, move body: std.json.ObjectBuilder) {
     let o = message("act")
     o.push("env", text(s.sessions[i].id))
     o.push("url", text(s.sessions[i].url))
@@ -291,7 +324,6 @@ priv fn set_action(name: str, value: str) -> std.json.Value {
 
 /// Marks a live input as sent and returns its action.
 priv fn Live.send(mut l: Live) -> std.json.Value {
-    l.turn += 1
     l.unsent = false
     if !l.past.contains(l.text) { l.past.push(l.text.clone()) }
     set_action(l.name, l.text)
@@ -338,7 +370,6 @@ pub fn Model.press(mut s: Model, act: str, own: bool) {
                 l.text = show(x)
                 l.hot = true
                 l.unsent = false
-                l.turn += 1
                 l.past = [l.text.clone()]
             }
         }
@@ -480,6 +511,7 @@ priv fn session(e: std.json.Value) -> Session {
         id: str_at(e, "id"), name: str_at(e, "name"), url: str_at(e, "url"), token: str_at(e, "token"), client: str_at(e, "client")
         frame: at(e, "frame"), theme: at(e, "theme"), look: at(e, "look")
     }
+    made.stamp = std.hash.fnv1a(made.frame.encode())
     if made.client.len() < 12 { made.client = client_name(made.token) }
     if made.name.len() == 0 { made.name = made.url.clone() }
     made
@@ -499,6 +531,7 @@ pub fn receive(mut s: Model, message: str) {
     let t = str_at(m, "t")
     s.news += 1
     if t == "screen" { s.on_screen(m) }
+    else if t == "patch" { s.on_patch(m) }
     else if t == "frame" { s.on_frame(m) }
     else if t == "link" { s.on_link(m) }
     else if t == "size" { s.on_size(m) }
@@ -560,6 +593,10 @@ priv fn Model.on_size(mut s: Model, m: std.json.Value) {
 priv fn Model.on_link(mut s: Model, m: std.json.Value) {
     let .Some(i) = s.find(str_at(m, "env")) else { return }
     let state = str_at(m, "state")
+    // Most lines that drop, as after sleep, are back before anyone could read that they were gone.
+    // A second try that fails, or a few seconds, ends the silence.
+    if s.sessions[i].link is .Online && s.sessions[i].screen.ready { s.sessions[i].hush = state == "connecting" || state == "offline"; s.hush_turn += 1 }
+    else if state != "connecting" { s.sessions[i].hush = false }
     if state == "connecting" { s.sessions[i].link = .Connecting }
     else if state == "offline" { s.sessions[i].link = .Offline; s.sessions[i].lost = true }
     else if state == "denied" {
@@ -572,6 +609,7 @@ priv fn Model.on_link(mut s: Model, m: std.json.Value) {
         }
     } else if state == "online" {
         let was_lost = s.sessions[i].lost
+        if s.sessions[i].asking { s.answer(i, "whole", .Bool { value: true }) }
         s.sessions[i].link = .Online
         s.sessions[i].lost = false
         if was_lost && i == s.now {
@@ -613,22 +651,56 @@ priv fn Model.on_paired(mut s: Model, m: std.json.Value) {
 
 priv fn Model.on_screen(mut s: Model, m: std.json.Value) {
     let .Some(i) = s.find(str_at(m, "env")) else { return }
-    let v = at(m, "screen")
-    let (theme, look) = (at(v, "theme"), at(v, "look"))
+    let .Some(v) = m.get_view("screen") else { return }
+    s.sessions[i].tree = pulse.Tree.read(v)
+    s.sessions[i].seen = at(v, "id").as_u64() ?? 0
+    s.sessions[i].asking = false
+    s.grow(i, false)
+    if truthy(at(v, "ack")) { s.answer(i, "seen", at(v, "id")) }
+}
+
+/// Changes the screen as the server says. A patch for another screen than ours means that we missed
+/// one, so we ask for the whole.
+priv fn Model.on_patch(mut s: Model, m: std.json.Value) {
+    let .Some(i) = s.find(str_at(m, "env")) else { return }
+    let .Some(v) = m.get_view("patch") else { return }
+    // Those already on their way fit no better.
+    if s.sessions[i].asking { return }
+    let fits = at(v, "from").as_u64() == .Some(s.sessions[i].seen)
+    if fits { fits = try { s.sessions[i].tree.apply(at(v, "ops"))?; true } catch { pulse.Misfit {} => false } }
+    if !fits {
+        s.sessions[i].asking = true
+        s.answer(i, "whole", .Bool { value: true })
+        return
+    }
+    s.sessions[i].seen = at(v, "to").as_u64() ?? 0
+    s.grow(i, true)
+    if truthy(at(v, "ack")) { s.answer(i, "seen", at(v, "to")) }
+}
+
+/// Reads the screen of environment `i` from its tree. `same` when that is the last one, patched.
+priv fn Model.grow(mut s: Model, i: u64, same: bool) {
+    let same = same && s.sessions[i].plain == s.safe
+    let (theme, look) = (at(s.sessions[i].tree.fields, "theme"), at(s.sessions[i].tree.fields, "look"))
     if theme.encode() != s.sessions[i].theme.encode() || look.encode() != s.sessions[i].look.encode() {
         s.sessions[i].theme = move theme
         s.sessions[i].look = move look
+        same = false
         if i == s.now { s.look_again() }
         s.save()
     }
+    s.sessions[i].plain = s.safe
     let p = if s.safe { Palette.night() } else { Palette.from_theme(s.sessions[i].theme) }
-    let next = Screen.parse(v, p, "${s.sessions[i].id} ")
+    let none: Vec<Node> = []
+    let next = Screen.grow(s.sessions[i].tree, if same { s.sessions[i].screen.nodes } else { none }, p, "${s.sessions[i].id} ")
     next.inherit(s.sessions[i].screen)
     for n in next.nodes {
         if !(n.kind is .Input) || n.bind.len() == 0 { continue }
         let .Some(value) = n.value else { continue }
         s.sessions[i].keep.hear(n.bind, value)
     }
+    // A shortcut is shown the way this device writes it.
+    for n in mut next.nodes { if n.kind is .Badge && n.sort == "keys" { n.text = chord_words(n.text, s.apple) } }
     if i == s.now { s.over.meet(next, s.sessions[i].screen) }
     next.carry(mut s.sessions[i].screen)
     let kept: Vec<Draft> = []
@@ -637,12 +709,14 @@ priv fn Model.on_screen(mut s: Model, m: std.json.Value) {
     s.sessions[i].screen = move next
     s.sessions[i].link = .Online
     s.sessions[i].lost = false
+    s.sessions[i].hush = false
 }
 
 priv fn Model.on_frame(mut s: Model, m: std.json.Value) {
     let .Some(i) = s.find(str_at(m, "env")) else { return }
     let next = at(m, "frame")
     if !next.is_object() || next.encode() == s.sessions[i].frame.encode() { return }
+    s.sessions[i].stamp = std.hash.fnv1a(next.encode())
     s.sessions[i].frame = move next
     s.save()
 }
@@ -691,9 +765,12 @@ pub fn Store.slide(e: Store, anchor: str) -> f32 {
     0.0
 }
 
-/// How long typing must pause before a live input is sent.
-pub const PAUSE_MS: i64 = 120
+/// How long a live input waits before it is sent again. The first key goes at once, so what it finds
+/// is there while someone still types.
+pub const PAUSE_MS: i64 = 80
 priv const BEAT_MS: i64 = 260
+/// How long a dropped line may go unmentioned.
+priv const HUSH_MS: i64 = 3000
 /// How long a button says "Copied".
 priv const COPIED_MS: i64 = 1400
 /// How quickly Escape must follow Escape.
@@ -701,10 +778,12 @@ priv const ESCAPE_MS: i64 = 700
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Whatever a person does ends a tip.
-    if !(msg is .Tip { .. } | .Rest { .. } | .Cool { .. } | .Picked { .. } | .Beat | .Woke | .Calm { .. } | .Flush { .. }) { s.over.tip_on = false; s.over.tip_turn += 1 }
+    if !(msg is .Tip { .. } | .Rest { .. } | .Cool { .. } | .Picked { .. } | .Beat | .Woke | .Calm { .. } | .Flush { .. } | .Hushed { .. }) { s.over.tip_on = false; s.over.tip_turn += 1 }
     match move msg {
         .Nop => {}
+        .Hushed { turn } => { if turn == s.hush_turn { for e in mut s.sessions { e.hush = false } } }
         .Woke => {
+            if (s.sessions.any { e => e.hush }) { cmds.after(std.time.millis(HUSH_MS), .Hushed { turn: s.hush_turn }) }
             if !s.beating && s.busy() {
                 s.beating = true
                 cmds.after(std.time.millis(BEAT_MS), .Beat)
@@ -757,20 +836,16 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Refocus { id } => cmds.focus(id)
         .Live { name, text } => {
             let e = s.now
-            let turn: u64 = 0
-            for l in mut s.sessions[e].keep.live { if l.name == name { l.text = text.clone(); l.hot = true; l.unsent = true; l.turn += 1; turn = l.turn } }
-            if turn == 0 {
-                turn = 1
-                s.sessions[e].keep.live.push(Live { name: name.clone(), text: text.clone(), hot: true, unsent: true, turn })
-            }
-            cmds.after(std.time.millis(PAUSE_MS), .Flush { env: s.sessions[e].id.clone(), name: name.clone(), turn })
+            let known = false
+            for l in mut s.sessions[e].keep.live { if l.name == name { l.text = text.clone(); l.hot = true; l.unsent = true; known = true } }
+            if !known { s.sessions[e].keep.live.push(Live { name: name.clone(), text: text.clone(), hot: true, unsent: true }) }
+            s.flush(e, name, mut cmds)
         }
-        .Flush { env, name, turn } => {
-            if s.sessions.len() > 0 && s.sessions[s.now].id == env {
-                let e = s.now
-                let list: buf<std.json.Value> = std.buf.new()
-                for l in mut s.sessions[e].keep.live { if l.name == name && l.turn == turn { list.push(l.send()) } }
-                if list.len() > 0 { s.act(.List { items: move list }) }
+        .Flush { env, name } => {
+            for e in 0..s.sessions.len() {
+                if s.sessions[e].id != env { continue }
+                for l in mut s.sessions[e].keep.live { if l.name == name { l.resting = false } }
+                if e == s.now { s.flush(e, name, mut cmds) }
             }
         }
         .Open { url, tag } => {
@@ -784,6 +859,15 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     }
     s.refresh()
     move cmds
+}
+
+/// Sends what was typed in the live input `name`, unless it has just sent something.
+priv fn Model.flush(mut s: Model, e: u64, name: str, mut cmds: ui.Cmds<Msg>) {
+    let list: buf<std.json.Value> = std.buf.new()
+    for l in mut s.sessions[e].keep.live { if l.name == name && l.unsent && !l.resting { l.resting = true; list.push(l.send()) } }
+    if list.len() == 0 { return }
+    s.act(.List { items: move list })
+    cmds.after(std.time.millis(PAUSE_MS), .Flush { env: s.sessions[e].id.clone(), name: name.clone() })
 }
 
 /// Runs a press, and says for a while that something was copied when it copied.

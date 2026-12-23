@@ -60,8 +60,9 @@ drawLines.of = (text, face, size, width) => {
 
 // Messages
 
-function tell(message) {
-  const bytes = encoder.encode(JSON.stringify(message))
+function tell(message) { pass(JSON.stringify(message)) }
+function pass(text) {
+  const bytes = encoder.encode(text)
   guard(() => e.tell_client(handle, put(bytes), bytes.length))
   host.send()
 }
@@ -137,7 +138,7 @@ function disconnect({ env }) {
 }
 function connect(m) {
   disconnect(m)
-  const l = { env: m.env, up: false, over: false, queue: [], wake: null, abort: null }
+  const l = { env: m.env, up: false, over: false, queue: [], wake: null, abort: null, last: '' }
   l.stop = () => { l.over = true; l.abort?.abort(); l.wake?.() }
   lines.set(m.env, l)
   hold(l, m)
@@ -170,7 +171,9 @@ async function listen(l, m, link, reached) {
   const who = await fetch(`${m.url}/api/environment`, { signal, cache: 'no-store' })
   if (!who.ok || (await who.json()).id !== m.env) throw Error('Another machine answers at this address.')
   const q = new URLSearchParams({ client: m.client, width: m.width, height: m.height })
-  const r = await fetch(`${m.url}/api/live?${q}`, { signal, cache: 'no-store', headers: { Authorization: `Bearer ${m.token}` } })
+  // After a drop the server needs to send only what came after the last event.
+  if (l.last) q.set('last', l.last)
+  const r = await fetch(`${m.url}/api/live?${q}${m.query ? `&${m.query}` : ''}`, { signal, cache: 'no-store', headers: { Authorization: `Bearer ${m.token}` } })
   if (r.status === 401) { link('denied'); lines.delete(l.env); l.over = true; return true }
   if (!r.ok || !r.body) throw Error(`The server answered ${r.status}.`)
   reached()
@@ -191,15 +194,18 @@ async function listen(l, m, link, reached) {
       for (let cut; (cut = text.search(/\r?\n\r?\n/)) >= 0;) {
         const block = text.slice(0, cut)
         text = text.slice(cut).replace(/^\r?\n\r?\n/, '')
-        let event = '', data = []
+        let event = '', data = [], id = ''
         for (const line of block.split(/\r?\n/)) {
           if (line.startsWith('event:')) event = line.slice(6).trim()
+          else if (line.startsWith('id:')) id = line.slice(3).trim()
           else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
         }
         if (!event || !data.length || OURS.has(event) || l.over) continue
-        let value
-        try { value = JSON.parse(data.join('\n')) } catch { continue }
-        tell({ t: event, env: l.env, [event]: value })
+        // It goes on as it came, but only when it is one value: more could pose as a message of ours.
+        const name = JSON.stringify(event), value = data.join('\n')
+        try { JSON.parse(value) } catch { continue }
+        pass(`{"t":${name},"env":${JSON.stringify(l.env)},${name}:${value}}`)
+        if (id) l.last = id
       }
     }
   } finally { clearTimeout(quiet) }
@@ -345,7 +351,24 @@ window.addEventListener('pointercancel', ev => { if (finger && ev.isTrusted && e
 
 const apple = /Mac|iPhone|iPad/.test(navigator.platform)
 const CODES = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277 }
+// The whole page is ours, and the host gives a text field the focus only when the surface has it. On
+// a page nobody clicked yet, a field that a shortcut opens would otherwise hear letters but no Backspace.
+const own = () => { if (document.activeElement === document.body) surface.focus({ preventScroll: true }) }
+// A shortcut may open a field, which takes a trip to the server. What is typed in the meantime waits
+// here and goes into that field.
+const AHEAD_MS = 2000
+let ahead = '', until = 0
+const writes = () => document.activeElement?.matches('input, textarea')
+function catch_up() {
+  if (!ahead || !writes()) return
+  const text = ahead
+  ahead = ''; until = 0
+  document.execCommand('insertText', false, text)
+}
+window.addEventListener('focusin', () => { if (ahead) setTimeout(catch_up) })
 window.addEventListener('keydown', ev => {
+  own()
+  catch_up()
   if (ev.isComposing || ev.key === 'Escape') return
   // As every shell does: bit 0 is Command, or Control where there is no Command key.
   const command = apple ? ev.metaKey : ev.ctrlKey, control = apple ? ev.ctrlKey : ev.metaKey
@@ -355,10 +378,14 @@ window.addEventListener('keydown', ev => {
   // Shift is part of a sign such as "?", but not of a chord such as Control and Shift and P.
   const shift = ev.shiftKey && (command || control || ev.altKey || ev.key.length > 1)
   const mods = (command ? 1 : 0) | (shift ? 2 : 0) | (ev.altKey ? 4 : 0) | (control ? 8 : 0)
-  if (!code || !guard(() => e.wants_client(handle, mods, code))) return
+  if (!code) return
+  const wanted = guard(() => e.wants_client(handle, mods, code)), now = performance.now()
+  if (wanted) { ahead = ''; until = now + AHEAD_MS }
+  else if (now < until && !writes() && !command && !control && ev.key.length === 1) ahead += ev.key
+  else return
   ev.preventDefault()
   ev.stopImmediatePropagation()
-  host.send(EV.key, mods, code)
+  if (wanted) host.send(EV.key, mods, code)
 }, true)
 
 // Begin
@@ -372,4 +399,5 @@ fit()
 window.visualViewport?.addEventListener('resize', fit)
 window.visualViewport?.addEventListener('scroll', fit)
 new ResizeObserver(fit).observe(surface)
+own()
 tell({ t: 'boot', platform: 'web', acted: true, touch: matchMedia('(pointer: coarse)').matches, apple, environments, here: location.origin, code: code || undefined })

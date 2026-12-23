@@ -39,11 +39,13 @@ pub struct Over {
     walk: u64 = 0
     /// A selection is on its way to the server.
     waits: bool = false
+    /// The node that was pressed last.
+    pressed: u64 = 0
     pick_turn: u64 = 0
 }
 
 /// How long a pressed node looks pressed, how long a pointer rests before a tip shows, and how long
-/// a selection may take before the next press counts again.
+/// a selection may take before the same press counts again.
 priv const HOT_MS: i64 = 160
 priv const TIP_MS: i64 = 500
 priv const PICK_MS: i64 = 1200
@@ -133,7 +135,8 @@ pub fn Model.bound(s: Model) -> Vec<Bound> {
         if scr.nodes[i].keys.len() == 0 || scr.nodes[i].act.len() == 0 || (scr.picking && scr.nodes[i].pickable()) { continue }
         let .Some((key, mods)) = chord(scr.nodes[i].keys) else { continue }
         let plain = !mods.cmd && !mods.opt && !mods.ctrl
-        if plain {
+        // "?" writes nothing while nobody is in a field, so there it can press something on the page too.
+        if plain && !(from == 0 && scr.nodes[i].keys == "?" && !s.typing()) {
             if from == 0 || key is .Escape || (key is .Enter && s.over.ring) { continue }
             // These write or move in a field, so there they belong to it.
             if types && !(key is .Enter | .Up | .Down | .PageUp | .PageDown) { continue }
@@ -141,6 +144,11 @@ pub fn Model.bound(s: Model) -> Vec<Bound> {
         if !(out.any { b => b.key == key && b.mods == mods }) { out.push(Bound { key, mods, node: i }) }
     }
     out
+}
+
+/// Whether someone is in a text field.
+priv fn Model.typing(s: Model) -> bool {
+    s.sessions[s.now].screen.nodes.any { n => n.kind is .Input && field_id(n.anchor) == s.held.id }
 }
 
 /// Whether a key presses something now, for a shell whose own controls would take it first.
@@ -161,6 +169,9 @@ pub fn Model.step_back(mut s: Model) {
         if l.away.len() > 0 { s.leave(tag); return }
         if l.dim { return }
     }
+    // Something on the page may ask for it, such as a bar that is not a layer.
+    let page = if scr.layers.len() > 0 { scr.layers[0].node } else { scr.nodes.len() }
+    for i in 0..page { if scr.nodes[i].keys == "escape" && scr.nodes[i].act.len() > 0 { s.press(scr.nodes[i].act, false); return } }
     if scr.picking { s.press("[{\"pick\":false}]", false) }
 }
 
@@ -242,9 +253,12 @@ pub fn Model.pick(mut s: Model, mut cmds: ui.Cmds<Msg>) { if s.over.aim is .Some
 /// Selects node `i`. Pressing the same one again selects what is around it instead, a step at a time,
 /// and in the end nothing.
 pub fn Model.choose_node(mut s: Model, i: u64, mut cmds: ui.Cmds<Msg>) {
-    if s.over.waits || i >= s.sessions[s.now].screen.nodes.len() { return }
+    if i >= s.sessions[s.now].screen.nodes.len() { return }
     let list: Vec<str> = []
     let tag = s.sessions[s.now].screen.nodes[i].tag
+    // What the same press means next depends on the answer. Another thing need not wait for it.
+    if s.over.waits && s.over.pressed == tag { return }
+    s.over.pressed = tag
     let next: Option<u64> = .Some(i)
     if s.over.walk == tag {
         let j: Option<u64> = .Some(i)

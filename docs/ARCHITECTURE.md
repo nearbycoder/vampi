@@ -19,6 +19,7 @@ record, and every connected device redraws. Nothing recompiles, and no state is 
 |---|---|---|
 | `packages/crypt` | Records, journal, undo | `sql.Db`, the clock |
 | `packages/glamour` | View language: check and resolve. `guide.blood` is its reference | nothing |
+| `packages/pulse` | What changed between two screens, and applying it | nothing |
 | `packages/coven` | Every decision: pairing, actions, chats, agent tools, approvals, feeds and crons | `sql.Db`, the clock, randomness |
 | `packages/veins` | Checks feeds, turns answers into records, works out schedules | nothing |
 | `packages/bond` | Talks to other people's MCP servers, and to services with an HTTP API and a key | network, processes |
@@ -140,7 +141,7 @@ trusts only bearer tokens, never cookies.
 |---|---|
 | `GET /api/environment` | Public: `{"id","name","version","protocol":1}`. A client checks `id` before it sends a token to an address |
 | `POST /api/pair` `{"code","device"}` | `{"token","environment":{"id","name"}}`. Codes are single use, short lived and rate limited |
-| `GET /api/live?client=ID&width=W&height=H` | Bearer. SSE. `event: screen`, data `{"view","title","theme":{name:"#rrggbb"},"look":{},"root":NODE}`, and `event: frame`, data `{"bar","banner","menu","connect","waiting"}`: roots of the `views/frame-*` records, which the client fills in itself so they work offline. Sends both at once, then after each change. `event: ping` every 25 seconds means nothing |
+| `GET /api/live?client=ID&width=W&height=H` | Bearer. SSE. `event: screen`, data `{"view","title","theme":{name:"#rrggbb"},"look":{},"root":NODE}`, and `event: frame`, data `{"bar","banner","menu","connect","waiting"}`: roots of the `views/frame-*` records, which the client fills in itself so they work offline. Sends both at once, then after each change. With `&knows=patch`, see [Patches](#patches). `event: ping` every 25 seconds means nothing |
 | `POST /api/act` `{"client","do":[ACTION],"form":{}}` | Bearer. Runs actions |
 | `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP. A call to a bond's tool is answered as an event stream that stays open until the answer is there |
 | `POST /hook/{feed}` | A signed delivery for a `{"hook":true}` feed: `X-Hub-Signature-256`, as GitHub sends it |
@@ -155,6 +156,38 @@ with the action `{"screen":{"width":W,"height":H}}`.
 
 Records an agent cannot write: `chats`, `messages`, `asks`, `devices`, `agents`, `bonds`. Tokens, pairing codes
 and what a person has allowed live in the database's `meta` table, which no record tool reaches.
+
+### Patches
+
+A client that adds `&knows=patch` to `/api/live` gets most changes as `event: patch`. One that does not
+keeps getting whole screens. Every event has an SSE `id`, a growing number.
+
+- A `screen` then also has its number: `"id": N`.
+- `patch` is `{"from":N,"to":M,"ops":[OP]}`. It turns the screen the client has under number `from`
+  into number `to`. When `from` is not the number the client has, or an OP names what is not there, the
+  client posts `{"client","do":[],"whole":true}` to `/api/act` and gets a whole screen.
+- When either has `"ack":true`, the client posts `{"client","do":[],"seen":ID}` with its number. The
+  server sends at most about 16 KB more until it hears that. Then it sends one patch from what the
+  client has to what is there by then, so a slow line skips states and never falls behind.
+- After a drop the client connects again with `&last=ID`, the `id` of the last event it got. When
+  nothing was lost, the server goes on from there. Otherwise it starts with a whole screen. The core
+  keeps the last screen up and says nothing about a drop shorter than three seconds.
+
+An OP changes one thing. They run in order. `p` is where: indexes into `children`, from the root,
+in the tree as it is by then. `[]` is the root, and without `p` it is the screen object itself.
+What an OP has of these is done in this order:
+
+| | |
+|---|---|
+| `"cut":[FIELD]` | Removes fields |
+| `"set":{FIELD:VALUE}` | Sets fields |
+| `"edit":{FIELD:[AT,GONE,"words"]}` | In that text, `words` take the place of the `GONE` bytes at byte `AT` of its UTF-8. A streamed answer costs its new words |
+| `"kids":[[FROM,COUNT] or NODE, …]` | The new `children`: runs of the old ones, each used at most once, and new nodes |
+
+`packages/pulse` makes and applies them. `node scripts/bench.mjs` measures what they save and checks
+that a client which followed them has the screen a new client gets.
+
+### Nodes
 
 A resolved NODE has the guide's fields with templates filled, a `key` unique among its siblings, and
 `children`. Clients must ignore fields and types they do not know. `{form.x}` stays unfilled in
@@ -172,12 +205,15 @@ pub fn receive(mut s: Model, message: str)   // shell to core
 pub fn take(mut s: Model) -> Vec<str>        // core to shell; call after every step
 ```
 
+After `receive`, a shell dispatches `woke()` when `stirs(model)` says that a timer has to start. It
+draws the screen, so a shell that always did it would draw every change twice.
+
 Messages are JSON objects with `t`.
 
 | Shell to core | |
 |---|---|
 | `boot` `{platform, environments:[ENV], here?:url, code?, touch?, acted?}` | First message. `here` is the address the web page came from. `touch` when fingers are the usual way in. `acted: true` when this shell reports how each `act` went |
-| `screen` `{env, screen}`, `frame` `{env, frame}` | One SSE event of that name |
+| `screen` `{env, screen}`, `patch` `{env, patch}`, `frame` `{env, frame}` | One SSE event of that name |
 | `link` `{env, state, why?}` | `connecting`, `online`, `offline` or `denied` |
 | `acted` `{env, turn, ok}` | How the `act` with that `turn` went. What a person typed is forgotten only when the server took it |
 | `pasted` `{field, text}` | The clipboard, after `paste` |
@@ -185,7 +221,7 @@ Messages are JSON objects with `t`.
 
 | Core to shell | |
 |---|---|
-| `connect` `{env, url, token, client, width, height}` | Hold one SSE connection, retry with backoff, report `link` |
+| `connect` `{env, url, token, client, width, height, query}` | Hold one SSE connection, retry with backoff, report `link`. `query` goes at the end of the address as it is. After a drop, add `&last=` and the `id` of the last event |
 | `disconnect` `{env}` | |
 | `pair` `{url, code, device}` | |
 | `act` `{env, url, token, body, turn}` | POST `body` to `/api/act` |
@@ -301,6 +337,62 @@ While `picking`, the client outlines what is under the pointer and a press sends
 and `chat-composer` views keep working, so words can be typed while things are being selected. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
 `picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
 clears the selection and leaves select mode.
+
+`{"picked":"around"}` lets go of the last thing selected and takes the box around it. Nothing
+happens to the selection when the whole view is selected already; the person is told.
+
+**The bar on the page.** `views/page` draws it, so a change is asked for and watched without opening
+the chat. It stands below the page and never over it. Its state is the client's own:
+
+| `state.` | |
+|---|---|
+| `page` | `open` while the bar is there |
+| `asked`, `asked_on` | What was asked in it, and the title of the page it was about |
+| `undone` | Set once the answer's changes were taken back |
+| `page_menu` | Which part of the page menu is open: `main`, `rename`, `icon`, `history` or `delete` |
+
+`{"undo":"turn"}` takes back every change the agent of this chat made since it was last asked, and
+stops at the first change by anyone else. `page.undoable` says whether there is one.
+
+## Pages
+
+The shell draws `views/page` twice, with `"part"` `bar` or `menu`. Both, and `views/palette`, read
+the name `page`:
+
+| `page.` | |
+|---|---|
+| `fixed` | The open view is a built-in part: `shell`, `home`, `chat`, `settings`, `page`, `palette`, `chat-*`, `settings-*` and `frame-*`. It can be changed, never deleted, by people and agents alike |
+| `undoable` | While `state.page` is set: the last answer changed something that can be taken back |
+| `versions` | While `state.page_menu` is `history`: `[{"id","who","when","now"}]`, newest first, at most 30 |
+| `found` | While `state.palette` is `open`: `[{"id","title","icon","kind","detail","keys","on"}]` |
+
+`{"page":"ID","task":"TASK"}` does something to a whole page. Only a person's device may; an agent
+has its record tools, and a cron is refused.
+
+| Task | |
+|---|---|
+| `rename` | With `title` |
+| `copy` | Puts a copy after it, opens it |
+| `up`, `down` | Moves it in the navigation. The order is `settings/nav`, `{"order":["board","home"]}`; views it does not name follow in the order they were made |
+| `put_back` | With `version`, one of `page.versions`. A change like any other, so undo takes it back. Refused when that version is not a valid view any more |
+| `delete` | Refused for a built-in part. What the page showed is kept |
+
+To hide a page, `put` `hidden` on its view. `views` and `chats` in a template come with what a list
+needs: views in the order above and without their `root`; chats with `day` (`today`, `yesterday`, `week`, `month` or `older`),
+`when` in words, and `waits` while the agent waits for an answer.
+
+**Quick search** goes over views, commands, settings, chats and the person's own records for
+`state.find`. The last result always asks an agent, so any words lead somewhere. Commands are the
+field `commands` of `views/palette`: `[{"title","icon","keys","words","if","do"}]`. They are a part of
+the view, so an agent can add one. The shortcuts list shows those with `keys`. `keys` in a command
+only shows; the button that has the same `keys` is what answers to them.
+
+`{"found":"next"}` and `{"found":"back"}` move the mark, `{"found":true}` runs the marked result and
+`{"found":"ID"}` another one. They go by what is typed when they arrive, so Enter never runs a result
+for older words.
+
+`{form.x}` in an action is filled from the form it came with, or else from `state.x` as it is by
+then. An input with `bind` writes to `state`, so its Enter key can use what was just typed.
 
 ## Bonds: other software
 

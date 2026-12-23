@@ -1,4 +1,198 @@
 namespace lair
 
-/// Drawn by the shell over every open view: change this page by asking, and select mode.
-priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "root": {"type": "group", "children": []}}"##
+/// What a person does with the page they are on. The shell draws it twice, as the `part` it asks for:
+///
+/// - `bar`, at the foot of the page while `state.page` is `open`: ask for a change and watch it
+///   happen without leaving. It stands below the page instead of over it, so it never covers what
+///   someone wants to select. `state.asked` is what was asked here, and `asked_on` the page it was
+///   about, so the answer stays in view until the next question. `state.undone` is set after Undo.
+///   It names the model that answers, unless a chat on the screen already does.
+/// - `menu`, under the page's name while `state.page_menu` says which part of it is open: `main`,
+///   `rename`, `icon`, `history` or `delete`.
+priv fn page() -> str {
+    let listed = r##"{"not": {"any": [{"eq": ["{view.id}", "chat"]}, {"eq": ["{view.id}", "settings"]}]}}"##
+    let set = r##"{"set": {"page_menu": ""}}"##
+    PAGE.replace("@MARK@", mark("chat.agent", 14)).replace("@ITEMS@", std.text.join([
+        page_item("rename", "edit", "\"Rename\"", "true", r##"[{"set": {"page_menu": "rename", "page_name": "{view.title}"}}]"##),
+        page_item("icon", "{me.icon|file}", "\"Change the icon\"", "true", r##"[{"set": {"page_menu": "icon"}}]"##),
+        page_item("copy", "copy", "\"Duplicate\"", "true", "[$set, {\"page\": \"{view.id}\", \"task\": \"copy\"}]"),
+        page_item("up", "arrow-up", "\"Move up\"", listed, r##"[{"page": "{view.id}", "task": "up"}]"##),
+        page_item("down", "arrow-down", "\"Move down\"", listed, r##"[{"page": "{view.id}", "task": "down"}]"##),
+        page_item("hide", "eye", r##"{"when": "{me.hidden}", "then": "Show in navigation", "else": "Hide from navigation"}"##, listed,
+            "[{\"put\": \"views/{view.id}\", \"fields\": {\"hidden\": {\"when\": \"{me.hidden}\", \"then\": null, \"else\": true}}}, $set]"),
+        page_item("history", "clock", "\"History\"", "true", r##"[{"set": {"page_menu": "history"}}]"##),
+    ], ",\n      "))
+}
+
+/// A line of the page menu. Its action is written out, because a view may not take one from data.
+priv fn page_item(key: str, icon: str, title: str, when: str, todo: str) -> str {
+    "{\"type\": \"row\", \"key\": \"$key\", \"if\": $when, \"w\": \"fill\", \"h\": \"{tall}\", \"pad\": [10, 0], \"gap\": 10, \"radius\": 6, \"align\": \"center\", \"do\": $todo, \"children\": [{\"type\": \"icon\", \"name\": \"$icon\", \"size\": 16, \"color\": \"muted\"}, {\"type\": \"text\", \"text\": $title}]}"
+}
+
+priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "root": {"type": "group", "children": [
+ {"type": "col", "key": "bar", "if": {"all": [{"eq": ["{part}", "bar"]}, {"any": ["{state.page}", "{picking}"]}]}, "w": "fill", "align": "center", "gap": 0,
+  "pad": {"when": "{screen.narrow}", "then": 8, "else": [16, 14]},
+  "let": {
+    "ready": {"count": "agents", "where": {"status": "ready", "account": {"not": "out"}}},
+    "none": {"when": {"any": ["{ready}", "{env.looking}"]}, "then": "", "else": "yes"},
+    "busy": {"when": {"eq": ["{chat.status}", "running"]}, "then": "yes", "else": ""},
+    "some": {"count": "{picked}"},
+    "docked": {"when": {"all": [{"gt": ["{screen.width}", 1099]}, {"not": "{state.panel}"}, {"ne": ["{view.id}", "chat"]}]}, "then": "yes", "else": ""},
+    "alone": {"when": {"not": {"any": ["{docked}", "{drawer}", {"eq": ["{view.id}", "chat"]}]}}, "then": "yes", "else": ""},
+    "agent": {"first": "agents", "where": {"id": "{chat.agent}"}},
+    "now": {"first": "models", "where": {"agent": "{chat.agent}", "model": "{chat.model}"}},
+    "gone": {"when": {"all": ["{chat.model}", "{agent.models}", {"not": "{now}"}]}, "then": "yes", "else": ""},
+    "level": {"first": "{now.levels}", "where": {"id": {"when": "{chat.effort}", "then": "{chat.effort}", "else": ""}}},
+    "usual": {"first": "{now.levels}", "where": {"usual": true}},
+    "thinks": {"when": "{level}", "then": "{level.name}", "else": {"when": "{usual}", "then": "{usual.name}", "else": "Default"}},
+    "choosing": {"when": {"eq": ["{state.over}", "model"]}, "then": "yes", "else": ""},
+    "tool": {"first": "messages", "where": {"chat": "{chat.id}", "role": "tool", "status": "running"}, "sort": "-id"},
+    "last": {"first": "messages", "where": {"chat": "{chat.id}", "role": ["agent", "note"]}, "sort": "-id"},
+    "question": {"first": "asks", "where": {"chat": "{chat.id}", "status": "pending"}},
+    "elsewhere": {"when": {"all": ["{state.asked_on}", {"ne": ["{state.asked_on}", "{view.title}"]}]}, "then": "yes", "else": ""}
+  },
+  "children": [
+   {"type": "row", "key": "k-close", "keys": "escape", "do": [{"when": "{picking}", "then": {"pick": false}, "else": {"set": {"page": ""}}}]},
+   {"type": "col", "key": "box", "w": "fill", "max_w": 680, "bg": "surface", "border": "line", "radius": 12, "pad": 8, "gap": 8, "children": [
+
+    {"type": "col", "key": "question", "if": "{question}", "w": "fill", "pad": [8, 6], "gap": 10, "children": [
+      {"type": "text", "w": "fill", "text": "{question.title}"},
+      {"type": "row", "w": "fill", "gap": 8, "wrap": true, "children": [
+        {"type": "each", "from": "{question.options}", "as": "o", "child": {"type": "button", "text": "{o.name}", "do": [{"answer": "{question.id}", "option": "{o.id}"}]}}
+      ]}
+    ]},
+
+    {"type": "row", "key": "busy", "if": {"all": ["{busy}", {"not": "{question}"}]}, "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "align": "center", "wrap": false, "children": [
+      {"type": "progress", "w": "hug", "label": "Working"},
+      {"type": "text", "key": "doing", "text": "{chat.activity|Working}", "size": "sm"},
+      {"type": "text", "key": "detail", "w": "fill", "lines": 1, "size": "sm", "color": "muted", "text": {"when": "{elsewhere}", "then": "On {state.asked_on}", "else": "{tool.detail}"}},
+      {"type": "text", "key": "elapsed", "if": "{chat.elapsed}", "text": "{chat.elapsed}", "size": "sm", "color": "muted"},
+      {"type": "button", "key": "stop", "h": 28, "icon": "stop", "text": "Stop", "do": [{"stop": true}]}
+    ]},
+
+    {"type": "col", "key": "answer", "if": {"all": [{"not": "{busy}"}, {"not": "{question}"}, "{state.asked}", "{last}"]}, "w": "fill", "gap": 2, "children": [
+      {"type": "row", "key": "said", "w": "fill", "pad": [8, 0], "gap": 4, "align": "start", "wrap": false, "children": [
+        {"type": "scroll", "key": "words", "w": "fill", "max_h": 168, "pad": [0, 6], "gap": 2, "children": [
+          {"type": "text", "key": "about", "if": "{elsewhere}", "text": "{state.asked_on}", "size": "xs", "color": "muted"},
+          {"type": "text", "key": "text", "w": "fill", "size": "sm", "md": true, "color": {"when": {"eq": ["{last.status}", "failed"]}, "then": "bad", "else": "text"},
+           "text": {"when": "{state.undone}", "then": "Undone. The page is as it was before.", "else": "{last.text}"}}
+        ]},
+        {"type": "button", "key": "seen", "kind": "quiet", "h": 28, "icon": "close", "text": "", "label": "Dismiss the answer", "do": [{"set": {"asked": "", "asked_on": "", "undone": ""}}]}
+      ]},
+      {"type": "row", "key": "then", "gap": 0, "align": "center", "children": [
+        {"type": "button", "key": "undo", "if": {"all": ["{page.undoable}", {"not": "{state.undone}"}]}, "kind": "quiet", "h": 28, "icon": "undo", "text": "Undo", "do": [{"undo": "turn"}, {"set": {"undone": "yes"}}]},
+        {"type": "button", "key": "retry", "if": {"eq": ["{last.status}", "failed"]}, "kind": "quiet", "h": 28, "text": "Try again", "do": [{"retry": true}]},
+        {"type": "button", "key": "open", "if": {"all": [{"not": "{docked}"}, {"ne": ["{view.id}", "chat"]}]}, "kind": "quiet", "h": 28, "icon": "chat", "text": "Open chat",
+         "do": [{"set": {"panel": "", "page": ""}}, {"go": {"when": {"gt": ["{screen.width}", 1099]}, "then": "{view.id}", "else": "chat"}}]}
+      ]}
+    ]},
+
+    {"type": "divider", "if": {"any": ["{busy}", "{question}", {"all": ["{state.asked}", "{last}"]}]}},
+
+    {"type": "col", "key": "picks", "if": {"any": ["{picking}", "{some}"]}, "w": "fill", "gap": 6, "pad": [8, 2], "children": [
+      {"type": "text", "key": "hint", "if": {"not": "{some}"}, "size": "sm", "color": "muted", "text": {"when": "{screen.narrow}", "then": "Tap what you want to change.", "else": "Click what you want to change. Click it again to take in more."}},
+      {"type": "scroll", "key": "chips", "if": "{some}", "w": "fill", "max_h": {"when": "{screen.narrow}", "then": 124, "else": 92}, "gap": 0, "children": [
+        {"type": "row", "w": "fill", "gap": 6, "wrap": true, "children": [
+          {"type": "each", "from": "{picked}", "as": "p", "child":
+            {"type": "row", "w": "hug", "max_w": 260, "h": 28, "pad": [10, 0], "gap": 6, "radius": 14, "align": "center", "wrap": false, "bg": "accent/12", "border": "accent/50", "label": "Let go of {p.words}", "do": [{"unpick": "{p.id}"}], "children": [
+              {"type": "text", "lines": 1, "text": "{p.words}", "size": "sm"},
+              {"type": "icon", "name": "close", "size": 12, "color": "muted"}
+            ]}
+          }
+        ]}
+      ]},
+      {"type": "row", "key": "more", "if": "{some}", "gap": 0, "align": "center", "children": [
+        {"type": "button", "key": "around", "if": "{picking}", "kind": "quiet", "h": 28, "text": "Select what is around it", "do": [{"picked": "around"}]},
+        {"type": "button", "key": "clear", "kind": "quiet", "h": 28, "text": "Clear", "do": [{"unpick": true}]}
+      ]}
+    ]},
+
+    {"type": "row", "key": "none", "if": "{none}", "w": "fill", "pad": [8, 4], "gap": 12, "align": "center", "wrap": false, "children": [
+      {"type": "text", "w": "fill", "size": "sm", "text": "No agent can answer yet."},
+      {"type": "button", "text": "Set up an agent", "do": [{"set": {"page": "", "section": "agents"}}, {"go": "settings"}]}
+    ]},
+    {"type": "row", "key": "ask", "if": {"not": "{none}"}, "w": "fill", "gap": 6, "align": "end", "wrap": false, "children": [
+      {"type": "button", "key": "select", "h": {"when": "{screen.narrow}", "then": 44, "else": 36}, "kind": {"when": "{picking}", "then": "plain", "else": "quiet"}, "text": {"when": "{picking}", "then": "Done", "else": "Select"}, "label": {"when": "{picking}", "then": "Done selecting", "else": "Select things on this page"},
+       "tip": {"when": "{picking}", "then": "Done selecting", "else": "Select things on this page"}, "do": [{"pick": {"when": "{picking}", "then": false, "else": true}}, {"set": {"page": "open"}}]},
+      {"type": "input", "key": "change", "name": "change", "lines": 5, "w": "fill", "focus": {"when": "{picking}", "then": false, "else": true}, "label": "Change this page",
+       "placeholder": {"when": "{busy}", "then": "Say what comes next", "else": {"when": "{some}", "then": "What should change about it?", "else": "Change this page"}},
+       "enter": [{"ask": "{form.change}", "about": "{view.id}"}, {"set": {"page": "open", "asked": "{form.change}", "asked_on": "{view.title}", "undone": ""}}]},
+      {"type": "row", "key": "model", "if": "{alone}", "h": {"when": "{screen.narrow}", "then": 44, "else": 36}, "pad": [8, 0], "gap": 6, "radius": 6, "align": "center", "wrap": false, "bg": {"when": "{choosing}", "then": "raised", "else": "surface"},
+       "label": "Model: {now.title|unknown}. Reasoning: {thinks}", "tip": "{now.title|Model}, {thinks}", "do": [{"set": {"tab": "", "model_q": "", "over": {"when": "{choosing}", "then": "", "else": "model"}}}], "children": [
+        @MARK@,
+        {"type": "text", "key": "name", "if": {"not": "{screen.narrow}"}, "lines": 1, "size": "sm", "text": {"when": "{gone}", "then": "Model no longer offered", "else": {"when": "{chat.model}", "then": {"when": "{now}", "then": "{now.name}", "else": "{chat.model}"}, "else": "{agent.name|Choose an agent}"}}, "color": {"when": "{gone}", "then": "warn", "else": "text"}},
+        {"type": "text", "key": "level", "if": {"all": ["{now.levels}", {"not": "{gone}"}, {"not": "{screen.narrow}"}]}, "text": "{thinks}", "size": "sm", "color": "muted"},
+        {"type": "layer", "key": "choice", "if": "{choosing}", "place": {"when": "{screen.narrow}", "then": "bottom", "else": "under"}, "w": {"when": "{screen.narrow}", "then": "fill", "else": 580}, "pad": 0, "gap": 0, "label": "Choose a model", "away": [{"set": {"over": ""}}], "children": [
+          {"type": "use", "key": "picker", "view": "model-picker"}
+        ]}
+      ]},
+      {"type": "button", "key": "send", "kind": "primary", "h": {"when": "{screen.narrow}", "then": 44, "else": 36}, "icon": "arrow-up", "text": "", "label": "Send",
+       "do": [{"ask": "{form.change}", "about": "{view.id}"}, {"set": {"page": "open", "asked": "{form.change}", "asked_on": "{view.title}", "undone": ""}}]}
+    ]}
+   ]}
+  ]
+ },
+
+ {"type": "layer", "key": "menu", "if": {"all": [{"eq": ["{part}", "menu"]}, "{state.page_menu}"]}, "place": {"when": "{screen.narrow}", "then": "bottom", "else": "under"}, "w": {"when": "{screen.narrow}", "then": "fill", "else": 288},
+  "pad": {"when": "{screen.narrow}", "then": [12, 16], "else": 6}, "gap": 2, "label": "Page options", "away": [{"set": {"page_menu": ""}}], "dim": "{screen.narrow}",
+  "let": {
+    "me": {"first": "views", "where": {"id": "{view.id}"}},
+    "at": "{state.page_menu}",
+    "tall": {"when": "{screen.narrow}", "then": 48, "else": 32},
+    "icons": ["home", "board", "check", "list", "grid", "calendar", "clock", "chart", "book", "file", "folder", "tag", "star", "heart", "bell", "bolt", "user", "users", "globe", "link", "code", "git-pull-request", "git-merge", "chat", "search", "filter", "edit", "send"]
+  },
+  "children": [
+   {"type": "group", "key": "main", "if": {"eq": ["{at}", "main"]}, "children": [
+      @ITEMS@,
+      {"type": "group", "if": {"not": "{page.fixed}"}, "children": [
+        {"type": "divider"},
+        {"type": "row", "key": "delete", "w": "fill", "h": "{tall}", "pad": [10, 0], "gap": 10, "radius": 6, "align": "center", "do": [{"set": {"page_menu": "delete"}}], "children": [
+          {"type": "icon", "name": "trash", "size": 16, "color": "bad"},
+          {"type": "text", "text": "Delete", "color": "bad"}
+        ]}
+      ]}
+   ]},
+
+   {"type": "col", "key": "rename", "if": {"eq": ["{at}", "rename"]}, "w": "fill", "pad": 6, "gap": 10, "children": [
+      {"type": "input", "bind": "page_name", "value": "{state.page_name}", "w": "fill", "focus": true, "label": "Name of the page", "placeholder": "Name of the page", "enter": [{"page": "{view.id}", "task": "rename", "title": "{form.page_name}"}, {"set": {"page_menu": ""}}]},
+      {"type": "row", "w": "fill", "gap": 8, "justify": "end", "children": [
+        {"type": "button", "kind": "quiet", "text": "Cancel", "do": [{"set": {"page_menu": ""}}]},
+        {"type": "button", "kind": "primary", "text": "Rename", "do": [{"page": "{view.id}", "task": "rename", "title": "{form.page_name}"}, {"set": {"page_menu": ""}}]}
+      ]}
+   ]},
+
+   {"type": "row", "key": "icons", "if": {"eq": ["{at}", "icon"]}, "w": "fill", "pad": 4, "gap": 2, "wrap": true, "children": [
+      {"type": "each", "from": "{icons}", "as": "i", "child":
+        {"type": "button", "kind": "quiet", "w": {"when": "{screen.narrow}", "then": 44, "else": 36}, "h": {"when": "{screen.narrow}", "then": 44, "else": 36}, "icon": "{i}", "text": "", "label": "{i}", "bg": {"when": {"eq": ["{i}", "{me.icon}"]}, "then": "raised", "else": "surface"}, "color": {"when": {"eq": ["{i}", "{me.icon}"]}, "then": "text", "else": "muted"},
+         "do": [{"put": "views/{view.id}", "fields": {"icon": "{i}"}}, {"set": {"page_menu": ""}}]}
+      }
+   ]},
+
+   {"type": "col", "key": "history", "if": {"eq": ["{at}", "history"]}, "w": "fill", "gap": 2, "children": [
+      {"type": "text", "text": "Versions of {view.title}", "size": "xs", "color": "muted", "pad": [10, 6]},
+      {"type": "scroll", "key": "versions", "w": "fill", "max_h": 320, "gap": 0, "children": [
+        {"type": "each", "from": "{page.versions}", "as": "x", "child":
+          {"type": "row", "w": "fill", "h": 44, "pad": [10, 0], "gap": 8, "align": "center", "wrap": false, "children": [
+            {"type": "col", "w": "fill", "gap": 0, "children": [
+              {"type": "text", "text": "{x.who}", "size": "sm"},
+              {"type": "text", "text": "{x.when}", "size": "xs", "color": "muted"}
+            ]},
+            {"type": "text", "key": "now", "if": "{x.now}", "text": "In use", "size": "sm", "color": "muted"},
+            {"type": "button", "key": "back", "if": {"not": "{x.now}"}, "h": 28, "text": "Put back", "do": [{"page": "{view.id}", "task": "put_back", "version": "{x.id}"}]}
+          ]},
+         "empty": {"type": "text", "text": "Nothing has changed yet.", "size": "sm", "color": "muted", "pad": [10, 6]}
+        }
+      ]}
+   ]},
+
+   {"type": "col", "key": "delete", "if": {"eq": ["{at}", "delete"]}, "w": "fill", "pad": 8, "gap": 12, "children": [
+      {"type": "text", "w": "fill", "text": "Delete {view.title}?", "weight": "medium"},
+      {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": "What it shows, such as cards and notes, is kept. Undo brings the page back."},
+      {"type": "row", "w": "fill", "gap": 8, "justify": "end", "children": [
+        {"type": "button", "kind": "quiet", "text": "Keep it", "do": [{"set": {"page_menu": ""}}]},
+        {"type": "button", "kind": "danger", "border": "bad/50", "text": "Delete", "do": [{"set": {"page_menu": ""}}, {"page": "{view.id}", "task": "delete"}]}
+      ]}
+   ]}
+  ]
+ }
+]}}"##

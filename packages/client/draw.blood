@@ -114,6 +114,23 @@ priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
     }
 }
 
+/// The width node `i` takes in a line of a wrapping row. A small row that stays on one line, such as a
+/// chip, keeps all its words and goes to the next line instead of being squeezed.
+priv fn chip_w(k: Look, n: Vec<Node>, i: u64, room: f32) -> f32 {
+    let least = least_w(k, n, i)
+    if !(n[i].kind is .Row) || !(n[i].wrap is .Some(false)) || n[i].wide || !(n[i].w is .None | .Some(.Hug)) { return least }
+    let sum = if n[i].pad.specified { n[i].pad.left + n[i].pad.right } else { 0.0 }
+    let count: u64 = 0
+    loop (j: u64 = i + 1) {
+        if j >= n[i].end { break }
+        sum += if n[j].kind is .Text { k.text_w(n[j].text, k.pt(n[j].size), n[j].face) } else { least_w(k, n, j) }
+        count += 1
+        continue(n[j].end)
+    }
+    if count > 1 { sum += (count - 1).to_f32() * (n[i].gap ?? k.gap) }
+    std.num.min<f32>(if n[i].max_w > 0.0 { std.num.min<f32>(sum, n[i].max_w) } else { sum }, room)
+}
+
 priv fn natural_w(n: Vec<Node>, i: u64, place: Place) -> ui.Sizing {
     if place.share > 0.0 && is_box(n[i].kind) && !(n[i].w is .Some(.Fixed { pt: _ } | .Hug)) { return .Fixed { pt: place.share } }
     if n[i].w is .Some(w) { return w }
@@ -220,7 +237,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let inside = Place { row: true, room, loose, flat: place.flat, over: place.over }
     loop (j: u64 = i + 1) {
         if j >= n[i].end { break }
-        let least = least_w(k, n, j)
+        let least = if n[i].wrap is .Some(true) { chip_w(k, n, j, room) } else { least_w(k, n, j) }
         need += least
         count += 1
         if is_box(n[j].kind) { boxes += 1 }
@@ -264,7 +281,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         let used: f32 = 0.0
         let held: u64 = 0
         while j < n[i].end {
-            let least = least_w(k, n, j)
+            let least = chip_w(k, n, j, room)
             if held > 0 && used + least > room { break }
             node(k, n, keep, j, Place { row: true, room: ui.nonneg_f32(room - used), loose, flat: place.flat, over: place.over }, mut v)
             used += least + gap

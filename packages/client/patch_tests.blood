@@ -1,0 +1,158 @@
+/// A client that follows patches must be where one that got every screen whole is.
+namespace vampi_client
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+priv const KINDS: [str; 10] = ["col", "row", "scroll", "card", "text", "button", "input", "badge", "layer", "from-later"]
+priv const SPOKEN: [str; 5] = ["one ", "**bold** ", "\n- item", "é😀", "a longer stretch of words that goes on "]
+
+priv fn said(mut r: std.rand.Rng, most: u64) -> str {
+    let out = ""
+    for _ in 0..r.below(most) { out.push(SPOKEN[r.below(5)]) }
+    out
+}
+
+/// Any node a server may send, with what a scroll or an input is matched by.
+priv fn some_node(mut r: std.rand.Rng, depth: u64) -> std.json.Value {
+    let o = std.json.object()
+    let kind = KINDS[if depth == 0 { 4 + r.below(4) } else { r.below(10) }].clone()
+    o.push("type", text(kind))
+    if r.below(9) > 0 { o.push("key", text("k${r.below(9)}")) }
+    if kind == "input" {
+        o.push(if r.below(2) == 0 { "name" } else { "bind" }, text("f${r.below(3)}"))
+        o.push("value", text("v${r.below(3)}"))
+    }
+    if kind == "text" { o.push("md", .Bool { value: r.below(2) == 0 }) }
+    if kind == "layer" { o.push("place", text("center")); if r.below(2) == 0 { o.push("away", json(r#"[{"set":{"x":""}}]"#)) } }
+    o.push("text", text(said(mut r, 12)))
+    if r.below(4) == 0 { o.push(if r.below(2) == 0 { "w" } else { "h" }, text("fill")) }
+    if r.below(4) == 0 { o.push("do", json(r#"[{"go":"home"}]"#)); o.push("bg", text("accent")) }
+    let n = if depth == 0 { 0u64 } else { r.below(5) }
+    if n > 0 {
+        let kids: buf<std.json.Value> = std.buf.new()
+        for _ in 0..n { kids.push(some_node(mut r, depth - 1)) }
+        o.push("children", .List { items: move kids })
+    }
+    (move o).finish()
+}
+
+priv fn changed(v: std.json.Value, mut r: std.rand.Rng) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        if name == "text" && r.below(4) == 0 { o.push(name, text("${str_at(v, "text")}${said(mut r, 3)}")); continue }
+        if name != "children" { if r.below(40) > 0 || name == "type" { o.push(name, values.get(i)) }; continue }
+        let kids: Vec<std.json.Value> = []
+        for k in 0..values.get(i).len() {
+            let .Some(kid) = values.get(i).at_view(k) else { continue }
+            if r.below(10) == 0 { kids.push(some_node(mut r, r.below(3))) }
+            if r.below(12) > 0 { kids.push(changed(kid, mut r)) }
+        }
+        if r.below(8) == 0 && kids.len() > 1 { r.shuffle(mut kids) }
+        let list: buf<std.json.Value> = std.buf.new()
+        for k in kids { list.push(k.clone()) }
+        o.push(name, .List { items: move list })
+    }
+    (move o).finish()
+}
+
+priv fn screen_of(root: std.json.Value, mut r: std.rand.Rng) -> std.json.Value {
+    let o = std.json.object()
+    o.push("view", text(if r.below(9) == 0 { "other" } else { "board" }))
+    o.push("title", text("Board"))
+    if r.below(3) == 0 { o.push("picking", .Bool { value: true }); o.push("picked", json("[{\"id\":\"p${r.below(3)}\",\"at\":\"board#root\"}]")) }
+    o.push("theme", json(if r.below(12) == 0 { r##"{"accent":"#ff0000"}"## } else { "{}" }))
+    o.push("look", json("{}"))
+    o.push("root", root)
+    (move o).finish()
+}
+
+/// All that drawing reads, as text.
+priv fn told(m: Model) -> str {
+    let s = m.sessions[0].screen
+    let out = "${s.view} ${s.title} ${s.picking}\n"
+    for p in s.picked { out.push("picked ${p.id} ${p.at}\n") }
+    for l in s.layers { out.push("layer ${l.node} ${l.from} ${l.place} ${l.away} ${l.dim}\n") }
+    for n in s.nodes {
+        let ink = match n.bg { .Some(c) => "${c.r} ${c.g} ${c.b}", .None => "-" }
+        out.push("${n.key} ${n.tag} ${n.end} ${n.anchor} ${n.text} ${n.act} ${n.name} ${n.bind} ${n.value ?? "-"} ${n.tall} ${n.wide} ${n.hung} ${n.doc.blocks.len()} $ink\n")
+    }
+    for l in m.sessions[0].keep.live { out.push("live ${l.name} ${l.text}\n") }
+    out
+}
+
+priv fn started() -> Model {
+    let m = Model.new()
+    receive(mut m, r#"{"t":"boot","platform":"web","environments":[{"id":"home","name":"Home","url":"http://h","token":"tok","client":"abcdefabcdef"}]}"#)
+    m
+}
+
+priv fn send(mut m: Model, event: str, data: str) { receive(mut m, "{\"t\":\"$event\",\"env\":\"home\",\"$event\":$data}") }
+
+/// `v` as the server numbers it.
+priv fn numbered(v: std.json.Value, id: u64) -> str {
+    let all = v.encode()
+    "{\"id\":$id,${all[1..all.len()]}"
+}
+
+test "after any patches a client has what one that got every screen whole has" {
+    for seed in 0..25 {
+        let r = std.rand.seeded(seed)
+        let (follows, whole) = (started(), started())
+        let root = some_node(mut r, 4)
+        let was = screen_of(root, mut r)
+        send(mut follows, "screen", numbered(was, 1))
+        send(mut whole, "screen", was.encode())
+        for k in 0..20 {
+            root = changed(root, mut r)
+            let now = screen_of(root, mut r)
+            send(mut follows, "patch", "{\"from\":${k + 1},\"to\":${k + 2},\"ops\":${pulse.diff(was, now).encode()}}")
+            send(mut whole, "screen", now.encode())
+            assert told(follows) == told(whole)
+            was = move now
+        }
+    }
+}
+
+test "a patch leaves the nodes it does not name as they were" {
+    let m = started()
+    send(mut m, "screen", r#"{"id":1,"view":"v","root":{"type":"col","key":"root","children":[{"type":"text","key":"a","text":"A"},{"type":"text","key":"b","text":"B"}]}}"#)
+    let before = [ n.twig for n in m.sessions[0].screen.nodes ]
+    send(mut m, "patch", r#"{"from":1,"to":2,"ops":[{"p":[1],"set":{"text":"C"}}]}"#)
+    let after = [ n.twig for n in m.sessions[0].screen.nodes ]
+    assert after[0] == before[0] && after[1] == before[1] && after[2] != before[2]
+    assert m.sessions[0].screen.nodes[2].text == "C"
+}
+
+test "a client that missed a patch asks for the whole screen once" {
+    let m = started()
+    send(mut m, "screen", r#"{"id":5,"view":"v","root":{"type":"text","key":"a","text":"A"}}"#)
+    let _ = take(mut m)
+    send(mut m, "patch", r#"{"from":6,"to":7,"ops":[{"p":[],"set":{"text":"B"}}]}"#)
+    send(mut m, "patch", r#"{"from":7,"to":8,"ops":[{"p":[],"set":{"text":"C"}}]}"#)
+    let out = take(mut m)
+    assert out.len() == 1 && out[0].contains(r#""body":{"client":"abcdefabcdef","do":[],"whole":true}"#)
+    assert m.sessions[0].screen.nodes[0].text == "A"
+    send(mut m, "screen", r#"{"id":9,"ack":true,"view":"v","root":{"type":"text","key":"a","text":"C"}}"#)
+    assert m.sessions[0].screen.nodes[0].text == "C" && take(mut m)[0].contains(r#""do":[],"seen":9}"#)
+    send(mut m, "patch", r#"{"from":9,"to":10,"ops":[{"p":[0],"set":{"text":"D"}}]}"#)
+    assert take(mut m)[0].contains(r#""whole":true"#)
+}
+
+test "a line that drops for a moment goes unmentioned, and a longer one does not" {
+    let m = started()
+    let shown = r#"{"view":"v","root":{"type":"text","key":"a","text":"A"}}"#
+    send(mut m, "screen", shown)
+    assert m.sessions[0].state() == "online" && !stirs(m)
+    receive(mut m, r#"{"t":"link","env":"home","state":"offline"}"#)
+    receive(mut m, r#"{"t":"link","env":"home","state":"connecting"}"#)
+    // The shell starts the timer that ends the quiet.
+    assert m.sessions[0].state() == "online" && stirs(m)
+    receive(mut m, r#"{"t":"link","env":"home","state":"online"}"#)
+    assert !stirs(m)
+    receive(mut m, r#"{"t":"link","env":"home","state":"connecting"}"#)
+    assert m.sessions[0].state() == "online"
+    receive(mut m, r#"{"t":"link","env":"home","state":"offline"}"#)
+    assert m.sessions[0].state() == "offline" && m.sessions[0].screen.ready
+}

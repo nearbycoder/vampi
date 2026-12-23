@@ -37,22 +37,22 @@ priv fn asked(pairs: Vec<(str, str)>, name: str) -> str {
     ""
 }
 
-priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+/// Seats a screen and sends it what it lacks: everything, or for one that only lost its line what
+/// changed after the last event it `had`.
+priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Watch, http.SseHub, std.sys.Clock } fails { sql.Error } {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
     let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
     let client = asked(pairs, "client")
     if !coven.is_client(client) { return problem(400, "`client` must be 12 or more letters and digits") }
     let who = coven.Who { device, client }
     coven.resize(who, std.num.parse_f64(asked(pairs, "width")) ?? 0.0, std.num.parse_f64(asked(pairs, "height")) ?? 0.0)?
-    std.sync.Mutex.with(h.den) { mut d =>
-        d.seats.push(Seat { conn: meta.conn_id, who: who.clone() })
-        d.dirty = true
-    }
+    seat(meta.conn_id, who, asked(pairs, "knows") == "patch", std.num.parse_u64(asked(pairs, "last")) ?? 0, h)
+    show(h, .Some(who))?
     .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 8_388_608, heartbeat_ms: 15_000 } }
 }
 
 priv fn act(req: http.Request, h: Hall) -> http.Outcome
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
+    needs { sql.Db, crypt.Watch, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
     let body = body_of(req)
@@ -60,6 +60,10 @@ priv fn act(req: http.Request, h: Hall) -> http.Outcome
     if !coven.is_client(client) { return problem(400, "`client` must be 12 or more letters and digits") }
     let fx: Vec<coven.Effect> = []
     let who = coven.Who { device, client }
+    if hear_client(who, body, h) && glamour.at(body, "do").len() == 0 {
+        show(h, .Some(who))?
+        return json(200, "{}")
+    }
     let trouble = try {
         coven.act(who, glamour.at(body, "do"), glamour.at(body, "form"), mut fx)?
         ""
@@ -70,7 +74,8 @@ priv fn act(req: http.Request, h: Hall) -> http.Outcome
     coven.notice(who, trouble)?
     // Actions before a refused one have happened, so their host work still has to.
     perform(fx, h)?
-    mark(h)
+    // The one who pressed sees the answer now, and everyone else at the next round.
+    show(h, .Some(who))?
     if trouble.len() > 0 { problem(400, trouble) } else { json(200, "{}") }
 }
 
@@ -154,7 +159,7 @@ priv fn preflight() -> http.Outcome {
 }
 
 priv layer Desk(h: Hall): http.Exchange
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+    needs { sql.Db, crypt.Watch, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
 {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/environment", ENVIRONMENT)?
@@ -198,9 +203,9 @@ priv layer Desk(h: Hall): http.Exchange
     fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { pull_held(flight.raw(), mut out, h) }
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id == LIVE { leave(meta.conn_id, h) }
         if meta.route_id == MCP {
             mcp_closed(meta.conn_id, h) catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
         }
-        if meta.route_id == LIVE { std.sync.Mutex.with(h.den) { mut d => d.seats.retain { s => s.conn != meta.conn_id } } }
     }
 }
