@@ -1,0 +1,172 @@
+/// The frame a person lives in, at every size.
+namespace lair
+
+/// A frame with a page, chats of several days, one at work and one waiting.
+priv const FRAME: str = r##"{
+  "agents": [{"id":"claude","name":"Claude Code","status":"ready"}],
+  "chats": [
+    {"id":"c1","title":"Board filters","agent":"claude","status":"running","started_ms":9,"day":"today","waits":false},
+    {"id":"c2","title":"Launch week","agent":"claude","status":"running","started_ms":8,"day":"yesterday","waits":true},
+    {"id":"c3","title":"Old plans","agent":"claude","status":"idle","started_ms":1,"day":"older","waits":false},
+    {"id":"c4","title":"Put away","agent":"claude","status":"idle","started_ms":7,"day":"today","waits":false,"archived":true}],
+  "messages": [
+    {"id":"c1.1","chat":"c1","role":"user","text":"Add filters"},
+    {"id":"c1.2","chat":"c1","role":"tool","text":"Changing a view","detail":"Board","status":"running"},
+    {"id":"c1.3","chat":"c1","role":"agent","text":"The board has filters now.","status":"done"}]
+}"##
+
+/// The frame around the board. `names` are more names for the scope, such as `page` and `picked`.
+priv fn framed(width: u64, state: str, chat: str, names: str) -> str needs { glamour.Records } {
+    let s = glamour.Scope.new()
+    s.bind("state", json(state))
+    s.bind("chat", json("{\"id\":\"c1\",\"agent\":\"claude\",\"status\":\"$chat\",\"activity\":\"Changing a view\",\"elapsed\":\"12s\"}"))
+    s.bind("env", json(r#"{"name":"Studio"}"#))
+    s.bind("screen", json("{\"width\":$width,\"height\":800,\"narrow\":${if width < 720 { "true" } else { "false" }}}"))
+    s.bind("view", json(r#"{"id":"board","title":"Board"}"#))
+    s.bind("picking", json("false"))
+    s.bind("picked", json("[]"))
+    s.bind("page", json("{}"))
+    match json(names) {
+        .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i).clone()) } }
+        _ => {}
+    }
+    glamour.resolve(mut s, glamour.at(view("shell"), "root"), json(r#"{"type":"text","text":"THE PAGE"}"#)).encode()
+}
+
+/// The rows, with the chats also as a search for no words finds them.
+priv fn frame_rows() -> std.json.Value {
+    let all = records(FRAME)
+    crypt.set_field(all, "chats?", glamour.at(all, "chats"))
+}
+
+test "every size reaches the same things from the frame" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        for width in WIDTHS {
+            let menu = if width == 390 { r#"{"menu":"open"}"# } else { "{}" }
+            let all = "${framed(width, "{}", "idle", "{}")}${framed(width, menu, "idle", "{}")}"
+            for part in [r#"{"go":"home"}"#, r#"{"new_chat":true}"#, r#"{"chat":"c3"}"#, r#"{"go":"settings"}"#, r#"{"undo":true}"#, "\"palette\":\"open\"", "\"page\":\"open\"", "\"page_menu\":\"main\"", "THE PAGE"] {
+                if !all.contains(part) { dbg("$width has no $part") }
+                assert all.contains(part)
+            }
+            for keys in ["mod+k", "mod+e", "mod+shift+e"] { assert all.contains("\"keys\":\"$keys\"") }
+        }
+        // Folded to icons, it still leads everywhere.
+        let slim = framed(1440, r#"{"side":"slim"}"#, "idle", "{}")
+        for part in [r#"{"go":"home"}"#, r#"{"new_chat":true}"#, r#"{"go":"settings"}"#, r#"{"set":{"side":"open"}}"#] { assert slim.contains(part) }
+    }
+}
+
+test "on a tablet the chat slides over the page, and its own close button closes it" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        assert framed(900, r#"{"drawer":"open"}"#, "idle", "{}").contains(COMPOSER)
+        assert !framed(900, r#"{"drawer":"open","panel":"off"}"#, "idle", "{}").contains(COMPOSER)
+        assert !framed(390, r#"{"drawer":"open"}"#, "idle", "{}").contains(COMPOSER)
+        assert times(framed(1440, r#"{"drawer":"open"}"#, "idle", "{}"), COMPOSER) == 1
+    }
+}
+
+test "no shortcut is on the screen twice" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        for width in WIDTHS { for state in ["{}", r#"{"side":"slim","page":"open"}"#, r#"{"side":"open","drawer":"open"}"#] {
+            let out = framed(width, state, "idle", "{}")
+            for keys in ["mod+k", "mod+e", "mod+shift+e", "mod+b", "mod+j", "mod+shift+o", "mod+,", "?"] { assert times(out, "\"keys\":\"$keys\"") <= 1 }
+        } }
+    }
+}
+
+test "chats are listed by day, with the ones at work and the ones that wait marked" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        let out = framed(1440, r#"{"panel":"off"}"#, "idle", "{}")
+        assert out.contains("Today") && out.contains("Yesterday") && out.contains("Older") && !out.contains("Last 7 days")
+        assert times(out, r#""label":"Working""#) == 1 && times(out, r#""text":"Answer""#) == 1
+        assert !out.contains("Put away")
+        assert framed(390, "{}", "idle", "{}").contains(r#""text":"Answer""#)
+    }
+}
+
+test "many views and chats stay a short list until someone asks for all" {
+    let many = json(FRAME)
+    let (views, chats) = (Vec.new<std.json.Value>(), Vec.new<std.json.Value>())
+    for i in 10..40 { views.push(json("{\"id\":\"v$i\",\"title\":\"View $i\"}")) }
+    for i in 100..300 { chats.push(json("{\"id\":\"k$i\",\"title\":\"Chat $i\",\"started_ms\":$i,\"day\":\"older\"}")) }
+    for v in ["shell", "page", "palette", "chat"] { views.push(crypt.set_field(view(v), "id", text(v))) }
+    many = crypt.set_field(many, "views", list(views))
+    many = crypt.set_field(many, "chats?", list(chats))
+    provide { glamour.Records.Fixed(many) } {
+        let out = framed(1440, "{}", "idle", "{}")
+        assert times(out, r#"{"go":"v"#) == 12 && out.contains("Show all 30") && times(out, r#"{"chat":"k"#) == 30 && out.contains("Show more")
+        let all = framed(1440, r#"{"all_views":"yes","all_chats":"yes"}"#, "idle", "{}")
+        assert times(all, r#"{"go":"v"#) == 30 && times(all, r#"{"chat":"k"#) == 200
+    }
+}
+
+priv fn list(rows: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for r in rows { out.push(r.clone()) }
+    std.json.Value.List { items: move out }
+}
+
+test "the bar shows the work, then the answer, and always has room for the next request" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        let ask = r#""name":"change""#
+        for width in WIDTHS {
+            assert !framed(width, "{}", "idle", "{}").contains(ask)
+            let open = framed(width, r#"{"page":"open","panel":"off"}"#, "idle", "{}")
+            assert open.contains(ask) && !open.contains("has filters now")
+            let busy = framed(width, r#"{"page":"open","panel":"off","asked":"Add filters","asked_on":"Board"}"#, "running", "{}")
+            assert busy.contains(ask) && busy.contains("Changing a view") && busy.contains("12s") && busy.contains(r#"{"stop":true}"#) && !busy.contains("has filters now")
+            let done = framed(width, r#"{"page":"open","panel":"off","asked":"Add filters","asked_on":"Board"}"#, "idle", r#"{"page":{"undoable":true}}"#)
+            assert done.contains(ask) && done.contains("has filters now") && done.contains(r#"{"undo":"turn"}"#) && done.contains("Open chat")
+            let undone = framed(width, r#"{"page":"open","panel":"off","asked":"Add filters","asked_on":"Board","undone":"yes"}"#, "idle", r#"{"page":{"undoable":true}}"#)
+            assert undone.contains("Undone.") && !undone.contains(r#"{"undo":"turn"}"#)
+        }
+    }
+}
+
+test "a question of the agent is answered in the bar" {
+    let asks = json(r#"[{"id":"q1","chat":"c1","title":"Allow it to edit the board?","status":"pending","options":[{"id":"yes","name":"Allow"},{"id":"no","name":"Deny"}]}]"#)
+    provide { glamour.Records.Fixed(crypt.set_field(frame_rows(), "asks", asks)) } {
+        let out = framed(390, r#"{"page":"open"}"#, "running", "{}")
+        assert out.contains("Allow it to edit the board?") && out.contains(r#"{"answer":"q1","option":"yes"}"#) && !out.contains(r#"{"stop":true}"#)
+    }
+}
+
+test "selecting shows each thing with a way to let it go" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        let none = framed(390, "{}", "idle", r#"{"picking":true}"#)
+        assert none.contains("Tap what you want to change.") && none.contains(r#"{"pick":false}"#)
+        let two = framed(390, "{}", "idle", r#"{"picking":true,"picked":[{"id":"1","words":"Fix login"},{"id":"2","words":"Ship it"}]}"#)
+        for part in [r#"{"unpick":"1"}"#, r#"{"unpick":"2"}"#, r#"{"picked":"around"}"#, r#"{"unpick":true}"#] { assert two.contains(part) }
+        assert !two.contains("Tap what you want")
+        // The tabs stay.
+        assert two.contains("\"key\":\"tabs\"") && two.contains("THE PAGE")
+    }
+}
+
+test "a page that is a part of Vampi has no Delete, and deleting asks first" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        let own = framed(1440, r#"{"page_menu":"main"}"#, "idle", r#"{"page":{"fixed":false}}"#)
+        assert own.contains(r#"{"page_menu":"delete"}"#) && !own.contains(r#""task":"delete""#) && own.contains(r#""task":"copy""#)
+        assert !framed(1440, r#"{"page_menu":"main"}"#, "idle", r#"{"page":{"fixed":true}}"#).contains(r#"{"page_menu":"delete"}"#)
+        assert framed(1440, r#"{"page_menu":"delete"}"#, "idle", "{}").contains(r#"{"page":"board","task":"delete"}"#)
+        let history = framed(390, r#"{"page_menu":"history"}"#, "idle", r#"{"page":{"versions":[{"id":"9","who":"You","when":"11:55","now":true},{"id":"4","who":"Vampi","when":"Yesterday, 09:10","now":false}]}}"#)
+        assert times(history, "Put back") == 1 && history.contains(r#""version":"4""#)
+    }
+}
+
+test "every shortcut in the list belongs to a button" {
+    provide { glamour.Records.Fixed(frame_rows()) } {
+        let frame = framed(1440, "{}", "idle", "{}")
+        let listed: u64 = 0
+        let commands = glamour.at(view("palette"), "commands")
+        for i in 0..commands.len() {
+            let c = match commands.at_view(i) { .Some(x) => x.to_owned(), .None => continue }
+            assert icon(glamour.str_at(c, "icon")) is .Some(_)
+            let keys = glamour.str_at(c, "keys")
+            if keys.len() == 0 { continue }
+            listed += 1
+            assert times(frame, "\"keys\":\"$keys\"") == 1
+        }
+        assert times(framed(1440, r#"{"palette":"keys"}"#, "idle", "{}"), r#""tone":"keys""#) >= listed
+    }
+}

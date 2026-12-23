@@ -1,104 +1,248 @@
 namespace lair
 
-/// The frame around every view. A wide screen has navigation, the open view and the chat side by
-/// side; below 1100 points the chat is a view of its own. `state.panel` is `off` when the person
-/// closed the chat, `state.menu` is set while a phone shows the full list of views, and `state.notice`
-/// says why the last action was refused.
-priv const SHELL: str = r##"{"title": "Shell", "icon": "grid", "hidden": true, "root": {"type": "group", "children": [
-  {"type": "use", "key": "page", "view": "page"},
+/// The frame around every view. Every size has the same abilities: views, chats, search, the page's
+/// own menu and bar, and settings.
+///
+/// - Wide: a sidebar, the open view and the chat side by side. `state.side` is `slim` or `open` once
+///   someone chose; before that the width decides. `state.panel` is `off` when the chat was closed.
+/// - Below 1100 points there is no room for the chat beside the page, so `state.drawer` slides it over.
+///   Its own close button says `panel` `off`, which closes it here too.
+/// - A phone has tabs, and `state.menu` shows everything else in place of the page.
+///
+/// `state.notice` says why the last action was refused. Chats come with `day`, `waits` and `status`,
+/// so the list only has to show them.
+priv fn shell() -> str {
+    SHELL.replace("@NOTICE@", NOTICE).replace("@CHATS@", CHATS).replace("@TITLE@", TITLE).replace("@OPEN_CHAT@", OPEN_CHAT)
+}
+
+priv const SHELL: str = r##"{"title": "Shell", "icon": "grid", "hidden": true, "root": {"type": "group",
+ "let": {
+  "slim": {"when": {"any": [{"eq": ["{state.side}", "slim"]}, {"all": [{"not": "{state.side}"}, {"lt": ["{screen.width}", 860]}]}]}, "then": "yes", "else": ""},
+  "roomy": {"when": {"gt": ["{screen.width}", 1099]}, "then": "yes", "else": ""},
+  "docked": {"when": {"all": [{"gt": ["{screen.width}", 1099]}, {"not": "{state.panel}"}, {"ne": ["{view.id}", "chat"]}]}, "then": "yes", "else": ""},
+  "drawer": {"when": {"all": ["{state.drawer}", {"not": "{state.panel}"}, {"not": "{screen.narrow}"}, {"lt": ["{screen.width}", 1100]}, {"ne": ["{view.id}", "chat"]}]}, "then": "yes", "else": ""},
+  "views": {"list": "views", "where": {"id": {"not": ["shell", "chat", "settings"]}, "hidden": {"not": true}}},
+  "busy": {"count": "chats", "where": {"status": "running"}},
+  "waiting": {"count": "chats", "where": {"waits": true}},
+  "days": [{"id": "today", "title": "Today"}, {"id": "yesterday", "title": "Yesterday"}, {"id": "week", "title": "Last 7 days"}, {"id": "month", "title": "Last 30 days"}, {"id": "older", "title": "Older"}]
+ },
+ "children": [
   {"type": "use", "key": "palette", "view": "palette"},
-  {"type": "row", "key": "wide", "if": {"not": "{screen.narrow}"}, "w": "fill", "h": "fill", "gap": 0, "align": "start", "bg": "bg", "color": "text", "children": [
-    {"type": "col", "key": "side", "w": 232, "h": "fill", "pad": [12, 16], "gap": 4, "children": [
-      {"type": "row", "key": "brand", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "align": "center", "label": "Environments", "do": [{"menu": true}], "children": [
-        {"type": "logo", "size": 18},
-        {"type": "text", "text": "{env.name|Vampi}", "weight": "medium"}
+  {"type": "layer", "key": "drawer", "if": "{drawer}", "place": "right", "w": 400, "pad": 0, "label": "Chat", "away": [{"set": {"drawer": ""}}], "children": [
+    {"type": "use", "view": "chat", "with": {"docked": true}}
+  ]},
+
+  {"type": "row", "key": "wide", "if": {"not": "{screen.narrow}"}, "w": "fill", "h": "fill", "gap": 0, "align": "start", "wrap": false, "bg": "bg", "color": "text", "children": [
+    {"type": "col", "key": "side", "if": {"not": "{slim}"}, "w": 240, "h": "fill", "pad": [8, 8], "gap": 2, "children": [
+      {"type": "row", "key": "brand", "w": "fill", "h": 32, "gap": 4, "align": "center", "wrap": false, "children": [
+        {"type": "row", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "label": "Environments", "do": [{"menu": true}], "children": [
+          {"type": "logo", "size": 18},
+          {"type": "text", "w": "fill", "lines": 1, "text": "{env.name|Vampi}", "weight": "medium"}
+        ]},
+        {"type": "button", "key": "fold", "kind": "quiet", "h": 28, "icon": "menu", "text": "", "label": "Hide the sidebar", "tip": "Hide the sidebar", "keys": "mod+b", "do": [{"set": {"side": "slim"}}]}
       ]},
-      {"type": "space", "h": 12},
-      {"type": "scroll", "key": "views", "w": "fill", "h": "fill", "gap": 2, "children": [
-        {"type": "each", "from": "views", "as": "v", "where": {"id": {"not": "shell"}, "hidden": {"not": true}}, "child":
-          {"type": "row", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "do": [{"go": "{v.id}"}],
-           "bg": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "raised", "else": "bg"},
-           "children": [
-            {"type": "icon", "name": "{v.icon|file}", "size": 16, "color": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "text", "else": "muted"}},
-            {"type": "text", "w": "fill", "text": "{v.title|Untitled}", "color": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "text", "else": "muted"}},
-            {"type": "col", "key": "live", "if": {"all": [{"eq": ["{v.id}", "chat"]}, {"eq": ["{chat.status}", "running"]}]}, "w": 6, "h": 6, "radius": 3, "bg": "accent", "label": "Working"}
-          ]}
-        }
+      {"type": "space", "h": 6},
+      {"type": "row", "key": "search", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "border": "line", "bg": "surface", "label": "Search", "keys": "mod+k", "do": [{"pick": false}, {"set": {"find": "", "palette": "open"}}], "children": [
+        {"type": "icon", "name": "search", "size": 14, "color": "muted"},
+        {"type": "text", "w": "fill", "text": "Search", "color": "muted"},
+        {"type": "badge", "tone": "keys", "text": "mod+k"}
       ]},
-      {"type": "row", "key": "new", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center",
-       "do": [{"new_chat": true}, {"set": {"panel": ""}}, {"go": {"when": {"gt": ["{screen.width}", 1099]}, "then": "{view.id}", "else": "chat"}}],
-       "children": [
+      {"type": "space", "h": 4},
+      {"type": "row", "key": "new", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "tip": "New chat", "keys": "mod+shift+o",
+       "do": [{"new_chat": true}, {"set": {"panel": ""}}, {"go": {"when": "{roomy}", "then": "{view.id}", "else": "chat"}}], "children": [
         {"type": "icon", "name": "plus", "size": 16, "color": "muted"},
-        {"type": "text", "text": "New chat", "color": "muted"}
+        {"type": "text", "text": "New chat"}
       ]},
-      {"type": "row", "key": "show", "if": {"all": ["{state.panel}", {"gt": ["{screen.width}", 1099]}, {"ne": ["{view.id}", "chat"]}]}, "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "do": [{"set": {"panel": ""}}], "children": [
-        {"type": "icon", "name": "chat", "size": 16, "color": "muted"},
-        {"type": "text", "text": "Show chat", "color": "muted"}
+      {"type": "scroll", "key": "views", "w": "fill", "h": "fill", "gap": 1, "children": [
+        {"type": "text", "key": "views-title", "text": "Views", "size": "xs", "color": "muted", "pad": [8, 8]},
+        {"type": "each", "from": "{views}", "as": "v", "limit": {"when": "{state.all_views}", "then": 0, "else": 12}, "child":
+          {"type": "row", "w": "fill", "h": 30, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "do": [{"go": "{v.id}"}],
+           "bg": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "raised", "else": "bg"}, "children": [
+            {"type": "icon", "name": "{v.icon|file}", "size": 16, "color": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "text", "else": "muted"}},
+            {"type": "text", "w": "fill", "lines": 1, "text": "{v.title|Untitled}", "color": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "text", "else": "text/80"}}
+          ]}
+        },
+        {"type": "row", "key": "more-views", "let": {"n": {"count": "{views}"}}, "if": {"gt": ["{n}", 12]}, "w": "fill", "h": 28, "pad": [8, 0], "radius": 6, "align": "center",
+         "do": [{"set": {"all_views": {"when": "{state.all_views}", "then": "", "else": "yes"}}}], "children": [
+          {"type": "text", "size": "sm", "color": "muted", "text": {"when": "{state.all_views}", "then": "Show fewer", "else": "Show all {n}"}}
+        ]},
+        {"type": "row", "key": "chats-title", "w": "fill", "h": 40, "pad": [8, 0], "gap": 2, "align": "center", "wrap": false, "children": [
+          {"type": "text", "w": "fill", "text": "Chats", "size": "xs", "color": "muted"},
+          {"type": "button", "key": "find", "kind": "quiet", "h": 24, "icon": "search", "text": "", "label": "Find a chat", "tip": "Find a chat", "do": [{"set": {"chats_open": {"when": "{state.chats_open}", "then": "", "else": "yes"}, "chats_q": ""}}]},
+          {"type": "button", "key": "full", "if": {"ne": ["{view.id}", "chat"]}, "kind": "quiet", "h": 24, "icon": "external", "text": "", "label": "Open the chat alone", "tip": "Open the chat alone", "do": [{"go": "chat"}]}
+        ]},
+        {"type": "input", "key": "chats-q", "if": "{state.chats_open}", "bind": "chats_q", "value": "{state.chats_q}", "w": "fill", "h": 30, "focus": true, "placeholder": "Words in a chat"},
+        @CHATS@
       ]},
-      {"type": "row", "key": "undo", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "do": [{"undo": true}], "children": [
-        {"type": "icon", "name": "undo", "size": 16, "color": "muted"},
-        {"type": "text", "text": "Undo last change", "color": "muted"}
+      {"type": "space", "h": 4},
+      {"type": "row", "key": "foot", "w": "fill", "h": 32, "gap": 4, "align": "center", "wrap": false, "children": [
+        {"type": "row", "key": "settings", "w": "fill", "h": 32, "pad": [8, 0], "gap": 10, "radius": 6, "align": "center", "keys": "mod+,", "tip": "Settings", "do": [{"go": "settings"}],
+         "bg": {"when": {"eq": ["{view.id}", "settings"]}, "then": "raised", "else": "bg"}, "children": [
+          {"type": "icon", "name": "settings", "size": 16, "color": {"when": {"eq": ["{view.id}", "settings"]}, "then": "text", "else": "muted"}},
+          {"type": "text", "text": "Settings"}
+        ]},
+        {"type": "button", "key": "undo", "kind": "quiet", "h": 28, "icon": "undo", "text": "", "label": "Undo the last change", "tip": "Undo the last change", "do": [{"undo": true}]}
       ]}
     ]},
+
+    {"type": "col", "key": "rail", "if": "{slim}", "w": 52, "h": "fill", "pad": [8, 8], "gap": 4, "align": "center", "children": [
+      {"type": "row", "key": "brand", "w": 36, "h": 32, "radius": 6, "align": "center", "justify": "center", "label": "Environments", "tip": "{env.name|Vampi}", "do": [{"menu": true}], "children": [{"type": "logo", "size": 18}]},
+      {"type": "button", "key": "fold", "kind": "quiet", "w": 36, "h": 32, "icon": "menu", "text": "", "label": "Show the sidebar", "tip": "Show the sidebar", "keys": "mod+b", "do": [{"set": {"side": "open"}}]},
+      {"type": "button", "key": "search", "kind": "quiet", "w": 36, "h": 32, "icon": "search", "text": "", "label": "Search", "tip": "Search", "keys": "mod+k", "do": [{"pick": false}, {"set": {"find": "", "palette": "open"}}]},
+      {"type": "button", "key": "new", "kind": "quiet", "w": 36, "h": 32, "icon": "plus", "text": "", "label": "New chat", "tip": "New chat", "keys": "mod+shift+o",
+       "do": [{"new_chat": true}, {"set": {"panel": ""}}, {"go": {"when": "{roomy}", "then": "{view.id}", "else": "chat"}}]},
+      {"type": "scroll", "key": "views", "w": "fill", "h": "fill", "gap": 4, "pad": [0, 8], "children": [
+        {"type": "each", "from": "{views}", "as": "v", "child":
+          {"type": "button", "kind": "quiet", "w": 36, "h": 32, "icon": "{v.icon|file}", "text": "", "label": "{v.title|Untitled}", "tip": "{v.title|Untitled}", "do": [{"go": "{v.id}"}],
+           "bg": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "raised", "else": "bg"}, "color": {"when": {"eq": ["{v.id}", "{view.id}"]}, "then": "text", "else": "muted"}}
+        }
+      ]},
+      {"type": "col", "key": "chat", "w": 36, "h": 40, "gap": 2, "align": "center", "children": [
+        {"type": "button", "kind": "quiet", "w": 36, "h": 32, "icon": "chat", "text": "", "label": "Chats", "tip": {"when": "{waiting}", "then": "A chat waits for your answer", "else": {"when": "{busy}", "then": "An agent is working", "else": "Chats"}}, "do": [{"go": "chat"}],
+         "bg": {"when": {"eq": ["{view.id}", "chat"]}, "then": "raised", "else": "bg"}, "color": {"when": {"eq": ["{view.id}", "chat"]}, "then": "text", "else": "muted"}},
+        {"type": "col", "key": "dot", "if": {"any": ["{waiting}", "{busy}"]}, "w": 6, "h": 6, "radius": 3, "bg": {"when": "{waiting}", "then": "warn", "else": "accent"}}
+      ]},
+      {"type": "button", "key": "settings", "kind": "quiet", "w": 36, "h": 32, "icon": "settings", "text": "", "label": "Settings", "tip": "Settings", "keys": "mod+,", "do": [{"go": "settings"}],
+       "bg": {"when": {"eq": ["{view.id}", "settings"]}, "then": "raised", "else": "bg"}, "color": {"when": {"eq": ["{view.id}", "settings"]}, "then": "text", "else": "muted"}}
+    ]},
+
     {"type": "col", "key": "rule", "w": 1, "h": "fill", "bg": "line"},
-    {"type": "col", "key": "main", "w": "fill", "h": "fill", "children": [{"type": "row", "key": "notice", "if": "{state.notice}", "w": "fill", "pad": [16, 8], "gap": 12, "align": "center", "bg": "raised", "children": [
-      {"type": "text", "text": "{state.notice}", "size": "sm", "w": "fill"},
-      {"type": "button", "kind": "quiet", "icon": "close", "text": "", "label": "Dismiss", "do": [{"set": {"notice": ""}}]}
-    ]}, {"type": "outlet"}]},
-    {"type": "group", "if": {"all": [{"not": "{state.panel}"}, {"gt": ["{screen.width}", 1099]}, {"ne": ["{view.id}", "chat"]}]}, "children": [
+    {"type": "col", "key": "main", "w": "fill", "h": "fill", "gap": 0, "children": [
+      {"type": "row", "key": "top", "w": "fill", "h": 44, "pad": [12, 0], "gap": 4, "align": "center", "wrap": false, "children": [
+        @TITLE@,
+        {"type": "space"},
+        {"type": "button", "key": "change", "kind": "quiet", "h": 28, "icon": "edit", "text": "Change", "label": "Change this page", "tip": "Change this page", "keys": "mod+e", "color": {"when": "{state.page}", "then": "text", "else": "muted"},
+         "do": [{"pick": false}, {"unpick": true}, {"set": {"page": {"when": "{state.page}", "then": "", "else": "open"}}}]},
+        {"type": "button", "key": "chat", "if": {"ne": ["{view.id}", "chat"]}, "kind": "quiet", "h": 28, "icon": "chat", "text": "",
+         "label": {"when": {"any": ["{docked}", "{drawer}"]}, "then": "Hide chat", "else": "Show chat"},
+         "tip": {"when": {"any": ["{docked}", "{drawer}"]}, "then": "Hide chat", "else": "Show chat"}, "keys": "mod+j",
+         "color": {"when": "{docked}", "then": "text", "else": "muted"},
+         "do": [{"set": {"when": "{roomy}", "then": {"panel": {"when": "{state.panel}", "then": "", "else": "off"}}, "else": {"panel": "", "drawer": {"when": "{drawer}", "then": "", "else": "open"}}}}]}
+      ]},
+      {"type": "row", "key": "k-select", "keys": "mod+shift+e", "do": [{"pick": {"when": "{picking}", "then": false, "else": true}}, {"set": {"page": "open"}}]},
+      {"type": "row", "key": "k-keys", "keys": "?", "do": [{"set": {"palette": "keys"}}]},
+      @NOTICE@,
+      {"type": "outlet"},
+      {"type": "use", "key": "page", "view": "page", "with": {"part": "bar"}}
+    ]},
+    {"type": "group", "if": "{docked}", "children": [
       {"type": "col", "key": "chat-rule", "w": 1, "h": "fill", "bg": "line"},
       {"type": "col", "key": "panel", "w": 380, "h": "fill", "children": [{"type": "use", "view": "chat", "with": {"docked": true}}]}
     ]}
   ]},
 
   {"type": "col", "key": "narrow", "if": "{screen.narrow}", "w": "fill", "h": "fill", "gap": 0, "bg": "bg", "color": "text", "children": [
-    {"type": "col", "key": "main", "if": {"not": "{state.menu}"}, "w": "fill", "h": "fill", "children": [{"type": "row", "key": "notice", "if": "{state.notice}", "w": "fill", "pad": [16, 8], "gap": 12, "align": "center", "bg": "raised", "children": [
-      {"type": "text", "text": "{state.notice}", "size": "sm", "w": "fill"},
-      {"type": "button", "kind": "quiet", "icon": "close", "text": "", "label": "Dismiss", "do": [{"set": {"notice": ""}}]}
-    ]}, {"type": "outlet"}]},
-    {"type": "scroll", "key": "menu", "if": "{state.menu}", "w": "fill", "h": "fill", "pad": [20, 24], "gap": 0, "children": [
-      {"type": "row", "w": "fill", "h": 40, "gap": 12, "align": "center", "children": [
-        {"type": "logo", "size": 22},
-        {"type": "text", "text": "{env.name|Vampi}", "size": "lg", "weight": "medium"}
-      ]},
-      {"type": "space", "h": 16},
-      {"type": "each", "from": "views", "as": "v", "where": {"id": {"not": "shell"}, "hidden": {"not": true}}, "children": [
-        {"type": "row", "w": "fill", "h": 52, "gap": 14, "radius": 0, "align": "center", "do": [{"set": {"menu": ""}}, {"go": "{v.id}"}], "children": [
+    {"type": "row", "key": "top", "w": "fill", "h": 48, "pad": [8, 0], "gap": 0, "align": "center", "wrap": false, "children": [
+      {"type": "row", "key": "brand", "w": 44, "h": 44, "radius": 8, "align": "center", "justify": "center", "label": "Environments", "do": [{"menu": true}], "children": [{"type": "logo", "size": 20}]},
+      {"type": "text", "key": "env", "if": "{state.menu}", "w": "fill", "lines": 1, "text": "{env.name|Vampi}", "weight": "medium"},
+      {"type": "group", "if": {"not": "{state.menu}"}, "children": [@TITLE@, {"type": "space"}]},
+      {"type": "button", "key": "search", "kind": "quiet", "w": 44, "icon": "search", "text": "", "label": "Search", "keys": "mod+k", "do": [{"pick": false}, {"set": {"find": "", "palette": "open"}}]},
+      {"type": "button", "key": "change", "if": {"not": "{state.menu}"}, "kind": "quiet", "w": 44, "icon": "edit", "text": "", "label": "Change this page", "keys": "mod+e", "color": {"when": "{state.page}", "then": "text", "else": "muted"},
+       "do": [{"pick": false}, {"unpick": true}, {"set": {"page": {"when": "{state.page}", "then": "", "else": "open"}}}]}
+    ]},
+    {"type": "col", "key": "main", "if": {"not": "{state.menu}"}, "w": "fill", "h": "fill", "gap": 0, "children": [
+      {"type": "row", "key": "k-select", "keys": "mod+shift+e", "do": [{"pick": {"when": "{picking}", "then": false, "else": true}}, {"set": {"page": "open"}}]},
+      @NOTICE@,
+      {"type": "outlet"},
+      {"type": "use", "key": "page", "view": "page", "with": {"part": "bar"}}
+    ]},
+    {"type": "scroll", "key": "menu", "if": "{state.menu}", "w": "fill", "h": "fill", "pad": [16, 8], "gap": 0, "children": [
+      {"type": "each", "from": "{views}", "as": "v", "limit": {"when": "{state.all_views}", "then": 0, "else": 8}, "children": [
+        {"type": "row", "w": "fill", "h": 48, "pad": [4, 0], "gap": 14, "radius": 0, "align": "center", "do": [{"set": {"menu": ""}}, {"go": "{v.id}"}], "children": [
           {"type": "icon", "name": "{v.icon|file}", "size": 20, "color": "muted"},
-          {"type": "text", "w": "fill", "text": "{v.title|Untitled}"},
+          {"type": "text", "w": "fill", "lines": 1, "text": "{v.title|Untitled}"},
           {"type": "icon", "key": "open", "name": "check", "size": 16, "color": "text", "if": {"eq": ["{v.id}", "{view.id}"]}}
-        ]},
-        {"type": "divider"}
+        ]}
       ]},
-      {"type": "space", "h": 24},
-      {"type": "row", "key": "new", "w": "fill", "h": 48, "gap": 14, "radius": 0, "align": "center", "do": [{"new_chat": true}, {"set": {"menu": ""}}, {"go": "chat"}], "children": [
+      {"type": "row", "key": "more-views", "let": {"n": {"count": "{views}"}}, "if": {"gt": ["{n}", 8]}, "w": "fill", "h": 48, "pad": [4, 0], "radius": 0, "align": "center",
+       "do": [{"set": {"all_views": {"when": "{state.all_views}", "then": "", "else": "yes"}}}], "children": [
+        {"type": "text", "color": "muted", "text": {"when": "{state.all_views}", "then": "Show fewer", "else": "Show all {n}"}}
+      ]},
+      {"type": "divider"},
+      {"type": "row", "key": "new", "w": "fill", "h": 48, "pad": [4, 0], "gap": 14, "radius": 0, "align": "center", "do": [{"new_chat": true}, {"set": {"menu": ""}}, {"go": "chat"}], "children": [
         {"type": "icon", "name": "plus", "size": 20, "color": "muted"},
-        {"type": "text", "text": "New chat", "color": "muted"}
+        {"type": "text", "text": "New chat"}
       ]},
-      {"type": "row", "key": "undo", "w": "fill", "h": 48, "gap": 14, "radius": 0, "align": "center", "do": [{"undo": true}], "children": [
+      {"type": "row", "key": "settings", "w": "fill", "h": 48, "pad": [4, 0], "gap": 14, "radius": 0, "align": "center", "do": [{"set": {"menu": ""}}, {"go": "settings"}], "children": [
+        {"type": "icon", "name": "settings", "size": 20, "color": "muted"},
+        {"type": "text", "text": "Settings"}
+      ]},
+      {"type": "row", "key": "undo", "w": "fill", "h": 48, "pad": [4, 0], "gap": 14, "radius": 0, "align": "center", "do": [{"undo": true}], "children": [
         {"type": "icon", "name": "undo", "size": 20, "color": "muted"},
-        {"type": "text", "text": "Undo last change", "color": "muted"}
-      ]}
+        {"type": "text", "text": "Undo the last change"}
+      ]},
+      {"type": "divider"},
+      {"type": "space", "h": 12},
+      {"type": "input", "key": "chats-q", "bind": "chats_q", "value": "{state.chats_q}", "w": "fill", "placeholder": "Find a chat"},
+      @CHATS@,
+      {"type": "space", "h": 16}
     ]},
     {"type": "divider"},
-    {"type": "row", "key": "tabs", "w": "fill", "h": 56, "gap": 0, "align": "center", "children": [
-      {"type": "each", "from": "views", "as": "v", "where": {"id": {"not": ["shell", "chat"]}, "hidden": {"not": true}}, "limit": 3, "child":
+    {"type": "row", "key": "tabs", "w": "fill", "h": 56, "gap": 0, "align": "center", "wrap": false, "children": [
+      {"type": "each", "from": "{views}", "as": "v", "limit": 3, "child":
         {"type": "col", "let": {"on": {"when": {"all": [{"eq": ["{v.id}", "{view.id}"]}, {"not": "{state.menu}"}]}, "then": "yes", "else": ""}},
          "w": "fill", "h": 56, "gap": 4, "align": "center", "justify": "center", "radius": 0, "do": [{"set": {"menu": ""}}, {"go": "{v.id}"}], "children": [
           {"type": "icon", "name": "{v.icon|file}", "size": 20, "color": {"when": "{on}", "then": "accent", "else": "muted"}},
-          {"type": "text", "text": "{v.title|Untitled}", "size": "xs", "color": {"when": "{on}", "then": "text", "else": "muted"}}
+          {"type": "text", "lines": 1, "text": "{v.title|Untitled}", "size": "xs", "color": {"when": "{on}", "then": "text", "else": "muted"}}
         ]}
       },
       {"type": "col", "key": "chat", "let": {"on": {"when": {"all": [{"eq": ["{view.id}", "chat"]}, {"not": "{state.menu}"}]}, "then": "yes", "else": ""}},
        "w": "fill", "h": 56, "gap": 4, "align": "center", "justify": "center", "radius": 0, "do": [{"set": {"menu": ""}}, {"go": "chat"}], "children": [
-        {"type": "icon", "name": "chat", "size": 20, "color": {"when": {"any": ["{on}", {"eq": ["{chat.status}", "running"]}]}, "then": "accent", "else": "muted"}},
-        {"type": "text", "text": {"when": {"eq": ["{chat.status}", "running"]}, "then": "Working", "else": "Chat"}, "size": "xs", "color": {"when": "{on}", "then": "text", "else": "muted"}}
+        {"type": "icon", "name": "chat", "size": 20, "color": {"when": "{waiting}", "then": "warn", "else": {"when": {"any": ["{on}", "{busy}"]}, "then": "accent", "else": "muted"}}},
+        {"type": "text", "text": {"when": "{waiting}", "then": "Answer", "else": {"when": "{busy}", "then": "Working", "else": "Chat"}}, "size": "xs", "color": {"when": "{on}", "then": "text", "else": "muted"}}
       ]},
       {"type": "col", "key": "more", "w": "fill", "h": 56, "gap": 4, "align": "center", "justify": "center", "radius": 0,
-       "do": [{"set": {"menu": {"when": "{state.menu}", "then": "", "else": "open"}}}], "children": [
+       "do": [{"pick": false}, {"set": {"chats_q": "", "menu": {"when": "{state.menu}", "then": "", "else": "open"}}}], "children": [
         {"type": "icon", "name": {"when": "{state.menu}", "then": "close", "else": "menu"}, "size": 20, "color": {"when": "{state.menu}", "then": "accent", "else": "muted"}},
         {"type": "text", "text": {"when": "{state.menu}", "then": "Close", "else": "Menu"}, "size": "xs", "color": {"when": "{state.menu}", "then": "text", "else": "muted"}}
       ]}
     ]}
   ]}
 ]}}"##
+
+/// The open view's name, which opens what can be done with the page.
+priv const TITLE: str = r##"{"type": "row", "key": "title", "h": 32, "pad": [8, 0], "gap": 8, "radius": 6, "align": "center", "wrap": false, "label": "{view.title}: page options", "do": [{"set": {"page_menu": "main"}}], "children": [
+          {"type": "text", "text": "{view.title|Untitled}", "size": "sm", "weight": "medium"},
+          {"type": "icon", "name": "more", "size": 14, "color": "muted"},
+          {"type": "use", "view": "page", "with": {"part": "menu"}}
+        ]}"##
+
+priv const NOTICE: str = r##"{"type": "row", "key": "notice", "if": "{state.notice}", "w": "fill", "pad": [16, 6], "gap": 12, "align": "center", "wrap": false, "bg": "raised", "children": [
+        {"type": "text", "text": "{state.notice}", "size": "sm", "w": "fill"},
+        {"type": "button", "kind": "quiet", "h": 28, "icon": "close", "text": "", "label": "Dismiss", "do": [{"set": {"notice": ""}}]}
+      ]}"##
+
+/// The chats of the last days, newest first. Searching looks in what was said too, and shows it.
+priv const CHATS: str = r##"{"type": "group", "key": "chats", "let": {
+          "q": "{state.chats_q}",
+          "found": {"list": "chats?{q}", "where": {"archived": {"not": true}}, "sort": "-started_ms"},
+          "some": {"list": "{found}", "limit": {"when": "{state.all_chats}", "then": 200, "else": 30}},
+          "n": {"count": "{found}"}
+         }, "children": [
+          {"type": "each", "key": "days", "from": "{days}", "as": "d", "children": [
+            {"type": "group", "let": {"here": {"count": "{some}", "where": {"day": "{d.id}"}}}, "if": "{here}", "children": [
+              {"type": "text", "text": "{d.title}", "size": "xs", "color": "muted/80", "pad": [{"when": "{screen.narrow}", "then": 4, "else": 8}, 6]},
+              {"type": "each", "from": "{some}", "as": "h", "where": {"day": "{d.id}"}, "child":
+                {"type": "row", "w": "fill", "h": {"when": "{screen.narrow}", "then": 44, "else": {"when": "{h.match}", "then": 44, "else": 28}}, "pad": [{"when": "{screen.narrow}", "then": 4, "else": 8}, 0], "gap": 8, "radius": 6, "align": "center", "wrap": false,
+                 "do": [{"chat": "{h.id}"}, {"set": {"menu": "", "over": ""}}, @OPEN_CHAT@],
+                 "bg": {"when": {"all": [{"eq": ["{h.id}", "{chat.id}"]}, {"any": ["{docked}", {"eq": ["{view.id}", "chat"]}]}]}, "then": "raised", "else": "bg"}, "children": [
+                  {"type": "col", "w": "fill", "gap": 0, "children": [
+                    {"type": "text", "w": "fill", "lines": 1, "text": "{h.title|Untitled}", "size": {"when": "{screen.narrow}", "then": "md", "else": "sm"}, "color": {"when": {"eq": ["{h.id}", "{chat.id}"]}, "then": "text", "else": "text/80"}},
+                    {"type": "text", "key": "match", "if": "{h.match}", "w": "fill", "lines": 1, "text": "{h.match}", "size": "xs", "color": "muted"}
+                  ]},
+                  {"type": "text", "key": "waits", "if": "{h.waits}", "text": "Answer", "size": "xs", "color": "warn"},
+                  {"type": "col", "key": "live", "if": {"all": [{"eq": ["{h.status}", "running"]}, {"not": "{h.waits}"}]}, "w": 6, "h": 6, "radius": 3, "bg": "accent", "label": "Working"},
+                  {"type": "icon", "key": "pinned", "if": "{h.pinned}", "name": "star", "size": 12, "color": "muted"}
+                ]}
+              }
+            ]}
+          ]},
+          {"type": "text", "key": "none", "if": {"not": "{n}"}, "text": {"when": "{q}", "then": "No chat has those words.", "else": "No chats yet."}, "size": "sm", "color": "muted", "pad": [{"when": "{screen.narrow}", "then": 4, "else": 8}, 6]},
+          {"type": "row", "key": "more-chats", "if": {"all": [{"gt": ["{n}", 30]}, {"not": "{state.all_chats}"}]}, "w": "fill", "h": 28, "pad": [{"when": "{screen.narrow}", "then": 4, "else": 8}, 0], "radius": 6, "align": "center", "do": [{"set": {"all_chats": "yes"}}], "children": [
+            {"type": "text", "size": "sm", "color": "muted", "text": "Show more"}
+          ]},
+          {"type": "text", "key": "older-chats", "if": {"all": [{"gt": ["{n}", 200]}, "{state.all_chats}"]}, "text": "Search finds the older ones.", "size": "sm", "color": "muted", "pad": [{"when": "{screen.narrow}", "then": 4, "else": 8}, 6]}
+        ]}"##
+
+/// Opens the chat just chosen: beside the page when it is there, and on its own otherwise.
+priv const OPEN_CHAT: str = r##"{"go": {"when": "{docked}", "then": "{view.id}", "else": "chat"}}"##

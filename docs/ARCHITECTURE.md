@@ -230,6 +230,62 @@ views keep working. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick"
 `picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
 clears the selection and leaves select mode.
 
+`{"picked":"around"}` lets go of the last thing selected and takes the box around it. Nothing
+happens to the selection when the whole view is selected already; the person is told.
+
+**The bar on the page.** `views/page` draws it, so a change is asked for and watched without opening
+the chat. It stands below the page and never over it. Its state is the client's own:
+
+| `state.` | |
+|---|---|
+| `page` | `open` while the bar is there |
+| `asked`, `asked_on` | What was asked in it, and the title of the page it was about |
+| `undone` | Set once the answer's changes were taken back |
+| `page_menu` | Which part of the page menu is open: `main`, `rename`, `icon`, `history` or `delete` |
+
+`{"undo":"turn"}` takes back every change the agent of this chat made since it was last asked, and
+stops at the first change by anyone else. `page.undoable` says whether there is one.
+
+## Pages
+
+The shell draws `views/page` twice, with `"part"` `bar` or `menu`. Both, and `views/palette`, read
+the name `page`:
+
+| `page.` | |
+|---|---|
+| `fixed` | The open view is a built-in part: `shell`, `home`, `chat`, `settings`, `page`, `palette`, `settings-*` and `frame-*`. It can be changed, never deleted, by people and agents alike |
+| `undoable` | While `state.page` is set: the last answer changed something that can be taken back |
+| `versions` | While `state.page_menu` is `history`: `[{"id","who","when","now"}]`, newest first, at most 30 |
+| `found` | While `state.palette` is `open`: `[{"id","title","icon","kind","detail","keys","on"}]` |
+
+`{"page":"ID","task":"TASK"}` does something to a whole page. Only a person's device may; an agent
+has its record tools, and a cron is refused.
+
+| Task | |
+|---|---|
+| `rename` | With `title` |
+| `copy` | Puts a copy after it, opens it |
+| `up`, `down` | Moves it in the navigation. The order is `settings/nav`, `{"order":["board","home"]}`; views it does not name follow in the order they were made |
+| `put_back` | With `version`, one of `page.versions`. A change like any other, so undo takes it back. Refused when that version is not a valid view any more |
+| `delete` | Refused for a built-in part. What the page showed is kept |
+
+To hide a page, `put` `hidden` on its view. `views` and `chats` in a template come with what a list
+needs: views in the order above; chats with `day` (`today`, `yesterday`, `week`, `month` or `older`),
+`when` in words, and `waits` while the agent waits for an answer.
+
+**Quick search** goes over views, commands, settings, chats and the person's own records for
+`state.find`. The last result always asks an agent, so any words lead somewhere. Commands are the
+field `commands` of `views/palette`: `[{"title","icon","keys","words","if","do"}]`. They are a part of
+the view, so an agent can add one. The shortcuts list shows those with `keys`. `keys` in a command
+only shows; the button that has the same `keys` is what answers to them.
+
+`{"found":"next"}` and `{"found":"back"}` move the mark, `{"found":true}` runs the marked result and
+`{"found":"ID"}` another one. They go by what is typed when they arrive, so Enter never runs a result
+for older words.
+
+`{form.x}` in an action is filled from the form it came with, or else from `state.x` as it is by
+then. An input with `bind` writes to `state`, so its Enter key can use what was just typed.
+
 ## Bonds: other software
 
 A bond connects an MCP server or a service with a key. `bonds/<id>`:
