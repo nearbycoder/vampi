@@ -43,7 +43,7 @@ export default function SettingsLook() {
       <TypeRows look={look} />
       <ShapeRows look={look} />
       {changed && <LookKeep look={look} />}
-      <SettingGroup plain title="Ask for a style" about="An agent can write any look, down to how each button is drawn."><SettingAsk placeholder={screen.narrow ? 'Warm paper, ink blue …' : 'Warm paper, ink blue, narrow type …'} ask={w => `Make a new style and use it: ${w}`} button="Make it" /></SettingGroup>
+      <SettingGroup plain title="Ask for a style" about="An agent can write any look, down to how each button is drawn."><SettingAsk placeholder={screen.narrow ? 'Ink on cream …' : 'Warm paper, ink blue, narrow type …'} ask={w => `Make a new style and use it: ${w}`} button="Make it" /></SettingGroup>
     </SettingsColumn>
   )
 }
@@ -167,7 +167,7 @@ export function ColourPicker({ value, onChange }) {
             </>
           )}
         </Draw>
-        <Input w={112} value={typed ?? value} label="As a number" onChange={v => { const t = v.trim().toLowerCase(), h = t[0] === '#' ? t : '#' + t; setTyped(v); if (isHex(h)) { setAt({ of: h, ...toHsv(h) }); onChange(h) } }} />
+        <Input w={Math.max(112, Math.round(9.6 * useStyle().sizes.md))} value={typed ?? value} label="As a number" onChange={v => { const t = v.trim().toLowerCase(), h = t[0] === '#' ? t : '#' + t; setTyped(v); if (isHex(h)) { setAt({ of: h, ...toHsv(h) }); onChange(h) } }} />
       </Row>
       {typed !== null && !isHex(typed.trim()[0] === '#' ? typed.trim() : '#' + typed.trim()) && <Text size="sm" color="muted">Six letters or digits, like {value}</Text>}
     </Col>
