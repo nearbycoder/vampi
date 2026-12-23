@@ -179,7 +179,8 @@ async function listen(l, m, link, reached) {
     }
   } finally { clearTimeout(quiet) }
 }
-// Actions go one at a time, in order, and wait while the line is down.
+// Actions go one at a time, in order, and wait while the line is down. One that fails on the way is
+// not sent again: it may have arrived, and asking an agent twice costs more than asking again.
 function act(m) {
   const l = lines.get(m.env)
   if (!l) return
@@ -191,9 +192,8 @@ async function flush(l) {
   l.busy = true
   try {
     while (l.queue.length && l.up && !l.over) {
-      const m = l.queue[0]
+      const m = l.queue.shift()
       const r = await fetch(`${m.url}/api/act`, { method: 'POST', headers: { Authorization: `Bearer ${m.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(m.body) })
-      l.queue.shift()
       if (!r.ok) console.warn('Vampi refused an action:', (await r.json().catch(() => ({}))).error ?? r.status)
     }
   } catch { l.abort?.abort() } finally { l.busy = false }
