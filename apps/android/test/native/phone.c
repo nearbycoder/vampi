@@ -92,6 +92,9 @@ static double turns[200000], begun, wants = 0, press_work;
 static int turns_n;
 static bool pressed;
 static double presses[4000];
+// The same by the clock of this thread's processor time, which other programs on the computer hold up far less.
+static double turns_cpu[200000], presses_cpu[4000], press_cpu;
+static double busy(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static int presses_n;
 
 // `vampi_took` forgets what it said.
@@ -101,9 +104,9 @@ static double pictures(void) { double t[4]; static double all; vampi_took(shell,
 
 // One turn. How long it took is kept when a picture came of it.
 static void turn(void) {
-    double from = now(), was = pictures(), wait = vampi_frame(shell, from, true), took = now() - from;
-    if (pictures() > was && turns_n < 200000) { cores[turns_n] = core_ms; views[turns_n] = view_ms; turns[turns_n++] = took; }
-    if (pressed) { presses[presses_n++ % 4000] = took + press_work; pressed = false; }
+    double b = busy(), from = now(), was = pictures(), wait = vampi_frame(shell, from, true), took = now() - from, work = busy() - b;
+    if (pictures() > was && turns_n < 200000) { cores[turns_n] = core_ms; views[turns_n] = view_ms; turns_cpu[turns_n] = work; turns[turns_n++] = took; }
+    if (pressed) { presses_cpu[presses_n % 4000] = work + press_cpu; presses[presses_n++ % 4000] = took + press_work; pressed = false; }
     wants = wait < 0 ? INFINITY : from + wait;
 }
 // Lets time go on until then, as Screen.java does.
@@ -139,9 +142,10 @@ static void need(const char *name, bool last, float *x, float *y) {
 }
 // As Screen.java: a still page answers a press right away, a moving one with its next picture.
 static void touch(uint32_t what, float x, float y) {
-    double t = now();
+    double t = now(), b = busy();
     bool still = wants > t, draw = vampi_touch(shell, what, 0, x, y, t);
     press_work = now() - t;
+    press_cpu = busy() - b;
     if (what == UP) pressed = true;
     if (draw) { wants = 0; if (still && what != MOVE) turn(); }
 }
@@ -194,17 +198,17 @@ int phone(int argc, char **argv) {
     vampi_tell(shell, TELL_LINK, (const uint8_t *)argv[1], strlen(argv[1]), now());
     wants = 0;
     float x, y;
-    need("Not now", true, &x, &y); press("Connect");
+    need("Connect\"", true, &x, &y); wait_ms(400); tap(x, y); // The whole name: the question begins with it too.
     from = now();
     need("Ask for anything", false, &x, &y);
     printf("%-46s %.0f ms\n", "Paired, and home is there", now() - from);
     wait_ms(1500);
 
     // The page of 100 nodes, made by the agent.
-    press("Chat"); write_in("Message", argv[3]); press("Send"); need("Open Hundred", false, &x, &y); press("Open Hundred"); need("Next", false, &x, &y);
+    press("Chat"); write_in("Message", argv[3]); press("Send"); need("Open Hundred", false, &x, &y); wait_ms(600); press("Open Hundred"); need("Next", false, &x, &y);
     wait_ms(400); reader(false); wait_ms(1200); again();
     for (int i = 0; i < 60; i++) { tap(x, y); wait_ms(50); }
-    tell("Press that writes 100 nodes anew, all our work", presses, presses_n); parts();
+    tell("Press that writes 100 nodes anew, all our work", presses, presses_n); tell("  of the processor", presses_cpu, presses_n); parts();
     printf("%-46s %llu\n", "  things drawn", (unsigned long long)things);
 
     // Between the tabs.
@@ -214,7 +218,7 @@ int phone(int argc, char **argv) {
     for (int i = 0; i < 4; i++) need(tabs[i], true, &at[i][0], &at[i][1]);
     reader(false);
     for (int k = 0; k < 9; k++) { if (k == 1) again(); for (int i = 0; i < 4; i++) if (i != 2) { tap(at[i][0], at[i][1]); wait_ms(140); } }
-    tell("Press on a tab to a picture, our work", presses, presses_n); parts();
+    tell("Press on a tab to a picture, our work", presses, presses_n); tell("  of the processor", presses_cpu, presses_n); parts();
 
     // Nothing happens.
     tap(at[0][0], at[0][1]); wait_ms(3000); again();
@@ -225,7 +229,7 @@ int phone(int argc, char **argv) {
     // The library, thrown through.
     reader(true); press("Open Hundred"); need("Pages", true, &x, &y); tap(x, y); press("Library"); need("Search the library", false, &x, &y); wait_ms(1200); reader(false); again();
     for (int i = 0; i < 14; i++) { drag(200, 700, -520, 70); wait_ms(420); }
-    tell("Thrown through the library, a picture", turns, turns_n); parts();
+    tell("Thrown through the library, a picture", turns, turns_n); tell("  of the processor", turns_cpu, turns_n); parts();
     wait_ms(1500);
 
     // A page of it, opened again and again.
@@ -247,7 +251,7 @@ int phone(int argc, char **argv) {
     // An answer that streams.
     press("Chat"); press("New chat"); write_in("Message", "RUN:long"); press("Send"); reader(false); again();
     wait_ms(4500);
-    tell("An answer of 20 kB streams, a picture", turns, turns_n); parts();
+    tell("An answer of 20 kB streams, a picture", turns, turns_n); tell("  of the processor", turns_cpu, turns_n); parts();
     printf("%-46s %ld MB\n", "Memory of the whole process", memory());
     return 0;
 }
