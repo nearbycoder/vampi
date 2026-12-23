@@ -89,6 +89,7 @@ export const draw = (n, up = 'col', base = '#fff') => {
   return ''
 }
 export const pageHtml = (tree, fonts = fontCss()) => `<!doctype html><meta charset="utf-8"><style>${fonts}
+::placeholder{color:inherit;opacity:.6}
 *{box-sizing:border-box}html,body{height:100%;margin:0}@keyframes spin{to{transform:rotate(360deg)}}.md p,.md h3,.md ul{margin:0 0 .6em}#v{height:100%;display:flex;flex-direction:column;overflow-y:auto;scrollbar-width:none;position:relative}#v>*{flex-shrink:0}</style>
 <body><div id="v" style="background:${paint(tree.style.bg)};color:${paint(tree.style.text)};font:${tree.style.size}px/1.45 'v-${tree.style.font}',sans-serif">${body(tree)}</div>`
 export const body = tree => tree.kids.map(k => draw(k, 'col', tree.style.text)).join('')

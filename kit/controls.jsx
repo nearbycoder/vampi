@@ -12,7 +12,7 @@ export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, of
   const high = { sm: s.control.h - 6, md: s.control.h, lg: s.control.h + 10 }[size]
   const words = children !== undefined && children !== null
   return (
-    <Row h={screen.narrow ? Math.max(high, 40) : high} minW={words ? undefined : high} pad={[words ? (size === 'sm' ? s.control.pad - 4 : s.control.pad) : 0, 0]} gap={7}
+    <Row h={screen.narrow ? Math.max(high, 40) : high} minW={words ? undefined : screen.narrow ? Math.max(high, 40) : high} pad={[words ? (size === 'sm' ? s.control.pad - 4 : s.control.pad) : 0, 0]} gap={7}
       justify="center" radius="control" borderW={s.line} w={wide ? 'fill' : 'hug'} opacity={off && kind !== 'primary' ? 0.45 : 1} label={label}
       onPress={off ? undefined : onPress} motion="smooth" {...(off && kind === 'primary' ? { bg: 'muted/15', color: 'muted' } : skins[kind])} {...rest}>
       {icon && <Icon name={icon} size={size === 'lg' ? 18 : 16} />}
@@ -89,7 +89,7 @@ export function Tabs({ value, options, onChange }) {
   return (
     <Row w="fill" gap={20} border="line" borders="b">
       {options.map(optionOf).map(o => (
-        <Col key={o.value} gap={8} pad={[0, 8, 0, 0]} align="center" onPress={() => onChange?.(o.value)} label={o.label}>
+        <Col key={o.value} gap={8} pad={[8, 0, 0, 0]} align="center" onPress={() => onChange?.(o.value)} label={o.label}>
           <Text weight={500} color={o.value === value ? 'text' : 'muted'}>{o.label}</Text>
           <Col w="fill" h={2} bg={o.value === value ? 'accent' : 'line/0'} />
         </Col>
