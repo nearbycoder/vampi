@@ -33,7 +33,7 @@ export function AboutVampi({ machine: m, newer }) {
         </Col>
       </Row>
       <SettingRow icon={newer ? 'download' : 'check'} title={newer ? `Version ${m.latest} is out` : 'This is the newest version'} about={newer ? 'What you changed stays. Everything is copied first.' : m.system && `On ${m.name}, ${m.system}`} under
-        end={newer && <Row gap={8}><Trusted do={{ update: 'vampi' }} kind="primary" />{m.notes && <Button kind="quiet" iconEnd="external" onPress={() => app.link(m.notes)}>What is new</Button>}</Row>} />
+        end={newer && <Row gap={8} wrap><Trusted do={{ update: 'vampi' }} kind="primary" />{m.notes && <Button kind="quiet" iconEnd="external" onPress={() => app.link(m.notes)}>What is new</Button>}</Row>} />
     </SettingGroup>
   )
 }

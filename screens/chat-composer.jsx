@@ -107,7 +107,7 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
             </Stack>}
             {on && !picked.length && (
               <Row h={screen.narrow ? 40 : 28} pad={[6, 0]} gap={6} label={'About ' + on.title + '. Press to leave it out'} tip="Press to leave this page out" onPress={() => setAboutOff(on.id)}>
-                <Icon name="file" size={13} color="muted" /><Text size="sm" color="muted" lines={1}>{on.title}</Text>
+                <Icon name="file" size={13} color="muted" />{!(tight && s.sizes.sm > 15) && <Text size="sm" color="muted" lines={1}>{on.title}</Text>}
               </Row>
             )}
             <Space />
