@@ -68,7 +68,8 @@ the run up, as with calls today.
 - "Always" is offered for one tool at a time, never for sending a service's data to the open web.
 - After a no the tool is refused for the rest of the program.
 - After a restart, calls that read or are safe to repeat are sent again. About others that were under way the person is
-  asked, with the words "may have happened already".
+  asked, with the words "may have happened already". What they leave is not asked again; the program gets an error.
+- A question the settings answered in the meantime is replaced, so a late answer to it sends nothing.
 - Labels follow values through every built-in of the engine, or the engine reports that they were lost; `washing_tests.blood`
   tries some 330 ways to lose them. Once a program has made a choice that depended on a service's data, everything it
   sends afterwards counts as depending on it.
