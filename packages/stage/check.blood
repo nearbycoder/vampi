@@ -7,7 +7,13 @@ pub struct stage.Report {
     /// What the page draws on a wide and on a narrow screen, in words: one node to a line.
     wide: str = ""
     narrow: str = ""
+    /// JSON of `export const page`, or of `style` for a style: what the module says about itself. `null` when it does
+    /// not, or could not be run.
+    told: str = "null"
 }
+
+/// How many steps of the engine the pressing may take on each screen: a page is tried out, not run.
+priv const PRESSES: u64 = 30_000_000u64
 
 /// The report as an agent reads it: the problems, a line each, or what is drawn when there are none.
 pub fn stage.Report.words(r: stage.Report) -> str {
@@ -21,8 +27,11 @@ pub fn stage.Report.words(r: stage.Report) -> str {
 /// exist, then runs it with its samples at 1200x800 and 390x844, presses and types into everything once, and says
 /// what broke, where, and what was probably meant.
 ///
+/// A style is tried on a small page of its own, and a part or a file of the kit is only loaded.
+///
 /// `modules` are all there are, by their paths: the kit, the styles, parts, other pages. The page itself need not be
-/// among them. `now` is the time it is given, in milliseconds since 1970.
+/// among them. `now` is the time it is given, in milliseconds since 1970. It takes well under a second for a usual page,
+/// and stops at the limits of a `World` for a bad one.
 pub fn stage.check(engine: stage.Module, path: str, source: str, modules: Map<str, stage.Module>, now: f64) -> stage.Report {
     let r = stage.Report { problems: ps.page_read(path, source, modules) }
     let page = match stage.compile(path, source) {
@@ -32,17 +41,29 @@ pub fn stage.check(engine: stage.Module, path: str, source: str, modules: Map<st
             return r
         },
     }
-    if path.starts_with("apps/") || path.starts_with("pages/") || path.starts_with("screens/") {
-        let f = page.facts()
+    let f = page.facts()
+    let alone = path.starts_with("apps/") || path.starts_with("pages/") || f.exports.contains("default")
+    if alone {
         if !f.exports.contains("default") { r.problems.push(stage.Problem { path: path.clone(), why: "The page does not export default a component" }) }
         for (what, said) in [("title", f.title.clone()), ("icon", f.icon.clone()), ("about", f.about.clone())] {
             if said.len() == 0u64 { r.problems.push(stage.Problem { path: path.clone(), why: "page.$what is missing", near: "export const page = { title: '…', icon: '…', about: '…' }" }) }
         }
     }
-    r.wide = try_out(engine, path, page, modules, now, 1200.0, 800.0, "wide", mut r.problems)
-    r.narrow = try_out(engine, path, page, modules, now, 390.0, 844.0, "narrow", mut r.problems)
+    if path.starts_with("styles/") && !f.exports.contains("style") { r.problems.push(stage.Problem { path: path.clone(), why: "The style does not export `style`", near: "export const style = { title: 'Noir', dark: true, colors: { … } }" }) }
+    let shown = if alone { path.clone() } else { "apps/tried-out" }
+    let probe: Option<stage.Module> = if alone { .None } else {
+        let button = if modules.contains("kit/controls") { "<Button kind=\"primary\" icon=\"plus\">Add</Button>" } else { "" }
+        (stage.compile(shown, "import * as it from '$path'\nexport default () => <Col><Text size=\"xl\" weight=\"bold\">A title</Text><Text color=\"muted\">Some words</Text><Row pad={12} bg=\"raised\" border=\"line\" radius=\"card\"><Icon name=\"star\" color=\"accent\" /></Row>$button</Col>")).ok()
+    }
+    let over = false
+    r.wide = try_out(engine, page, probe, modules, Trial { path: path.clone(), shown: shown.clone(), now, width: 1200.0, height: 800.0, name: "wide" }, mut r, mut over)
+    // What takes too long on one screen would on the other.
+    if !over { r.narrow = try_out(engine, page, probe, modules, Trial { path: path.clone(), shown: shown.clone(), now, width: 390.0, height: 844.0, name: "narrow" }, mut r, mut over) }
     r
 }
+
+/// One screen to try a module on. `shown` is the page that is opened, `path` what is tried.
+priv struct Trial { path: str, shown: str, now: f64, width: f64, height: f64, name: str }
 
 priv fn problem_of(path: str, t: stage.Trouble, when: str) -> stage.Problem {
     stage.Problem { path: if t.path.len() > 0u64 { t.path.clone() } else { path.clone() }, line: t.line, column: t.column, why: "$when${t.why}" }
@@ -73,23 +94,27 @@ priv fn settle(mut w: stage.World, modules: Map<str, stage.Module>) -> Result<bo
     .Ok(true)
 }
 
-priv fn try_out(engine: stage.Module, path: str, page: stage.Module, modules: Map<str, stage.Module>, now: f64, width: f64, height: f64, name: str, mut out: Vec<stage.Problem>) -> str {
-    let w = match world_with(engine, path, page, modules, now, width, height) {
+priv fn try_out(engine: stage.Module, page: stage.Module, probe: Option<stage.Module>, modules: Map<str, stage.Module>, t: Trial, mut r: stage.Report, mut over: bool) -> str {
+    let w = match world_with(engine, page, probe, modules, t) {
         .Ok(w) => w,
-        .Err(t) => {
-            problem_add(mut out, problem_of(path, t, ""))
+        .Err(x) => {
+            problem_add(mut r.problems, problem_of(t.path, x, ""))
             return ""
         },
     }
-    if settle(mut w, modules) is .Err(t) {
-        problem_add(mut out, problem_of(path, t, ""))
+    if settle(mut w, modules) is .Err(x) {
+        over = x.over
+        problem_add(mut r.problems, problem_of(t.path, x, ""))
         return ""
     }
+    if w.page.call_json("told", "[${stage.quoted(t.path)}]") is .Ok(told) { r.told = told }
     let words = w.outline(200u64)
     // Everything is pressed once and typed into once. What was pressed is known by its words, because a press may
     // draw the page anew.
     let done = Map.new<str, bool>()
+    let most = w.page.spent() + PRESSES
     for _turn in 0u64..80u64 {
+        if w.page.spent() > most { break }
         let found: Option<(u32, stage.Event, str)> = .None
         for (id, label) in w.reached() {
             let n = w.node(id)
@@ -106,21 +131,23 @@ priv fn try_out(engine: stage.Module, path: str, page: stage.Module, modules: Ma
             .Drag => ("Dragging", w.drag(id, 20.0, 10.0, 10.0, 0.0, 100.0, 40.0, "move")),
             _ => ("Pressing", w.press(id, 5.0, 5.0, 40.0, 40.0)),
         }
-        if went is .Err(t) { problem_add(mut out, problem_of(path, t, "$what \"$label\": ")) }
-        if settle(mut w, modules) is .Err(t) { problem_add(mut out, problem_of(path, t, "On a $name screen, after ${match e { .Change => "typing in", .Enter => "Enter in", .Drag => "dragging", _ => "pressing" }} \"$label\": ")) }
+        if went is .Err(x) { problem_add(mut r.problems, problem_of(t.path, x, "$what \"$label\": ")) }
+        if settle(mut w, modules) is .Err(x) { problem_add(mut r.problems, problem_of(t.path, x, "On a ${t.name} screen, after ${match e { .Change => "typing in", .Enter => "Enter in", .Drag => "dragging", _ => "pressing" }} \"$label\": ")) }
     }
     words
 }
 
-priv fn world_with(engine: stage.Module, path: str, page: stage.Module, modules: Map<str, stage.Module>, now: f64, width: f64, height: f64) -> Result<stage.World, stage.Trouble> {
+priv fn world_with(engine: stage.Module, page: stage.Module, probe: Option<stage.Module>, modules: Map<str, stage.Module>, t: Trial) -> Result<stage.World, stage.Trouble> {
     let w = world_of(engine, 1u64, false)?
     for at in modules.keys_view() {
-        if at != path && (at.starts_with("kit/") || at.starts_with("styles/")) { if modules.get_view(at) is .Some(m) { w.put(at, m) } }
+        if at != t.path && (at.starts_with("kit/") || at.starts_with("styles/")) { if modules.get_view(at) is .Some(m) { w.put(at, m) } }
     }
-    w.put(path, page)
-    w.set_time(now)?
-    w.resize(width, height)?
-    w.open(path, "{}", false)?
+    w.put(t.path, page)
+    if probe is .Some(m) { w.put(t.shown, m) }
+    if t.path.starts_with("styles/") { w.set_style(t.path[7u64..t.path.len()]) }
+    w.set_time(t.now)?
+    w.resize(t.width, t.height)?
+    w.open(t.shown, "{}", false)?
     .Ok(move w)
 }
 

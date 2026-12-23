@@ -491,7 +491,8 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     // What the app says about itself: `app.pages`, `app.person` and the like.
     about(o) { whole = true; Object.assign(app, o); changed(appApi, o); state.dirty = true },
     open(p, params = {}, more = {}) { whole = true; page = p; Object.assign(app, more); changed(appApi, { ...more, params }); engine.shell = more.shell ?? engine.shell; state.dirty = true },
-    setRows(kind, rows) { const l = rows.map(r => ({ ...r })); for (const k of [...under.keys()]) if (k.startsWith(kind + '/')) { const id = k.slice(kind.length + 1), i = find(l, id); under.set(k, i < 0 ? undefined : l[i]) } db[kind] = l; bump(kind); state.dirty = true; for (const id of new Set(waiting.filter(w => w.kind === kind).map(w => w.id))) seen(kind, id) },
+    setRows(kind, rows) { const l = fast ? rows : rows.map(r => ({ ...r })); // from Blood they are new already
+      for (const k of [...under.keys()]) if (k.startsWith(kind + '/')) { const id = k.slice(kind.length + 1), i = find(l, id); under.set(k, i < 0 ? undefined : l[i]) } db[kind] = l; bump(kind); state.dirty = true; for (const id of new Set(waiting.filter(w => w.kind === kind).map(w => w.id))) seen(kind, id) },
     setRow(kind, id, row) { const at = `${kind}/${id}`, r = row ? { ...row, id } : undefined; if (under.has(at)) { under.set(at, r); seen(kind, id) } else lay(kind, id, r) },
     // The server's answer to change `n`: taken, or refused and so taken back.
     settled(n, ok) { const i = waiting.findIndex(w => w.n === n); if (i < 0) return; const [w] = waiting.splice(i, 1), at = `${w.kind}/${w.id}`; if (ok) under.set(at, over(under.get(at), w)); seen(w.kind, w.id); if (!waiting.some(x => x.kind === w.kind && x.id === w.id)) under.delete(at) },
@@ -502,6 +503,8 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     get dirty() { return state.dirty },
     isDirty() { return state.dirty },
     rows(kind) { return db[kind] },
+    // What a module says about itself: `page` of a page, `style` of a style.
+    told(path) { const m = load(path).exports; return m.page ?? m.style ?? null },
     // The previews that could not be drawn, and why.
     failed() { return [...stills].filter(([, p]) => p.failed).map(([k, p]) => [k, p.failed]) },
     fresh() { whole = true; state.dirty = true },

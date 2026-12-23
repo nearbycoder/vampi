@@ -45,12 +45,31 @@ number the draw gave: when it is lower, nothing in that part has changed. `chang
 
 `stage.Trouble` says why, and the line in the page's own source. `over` means that it was stopped for taking too much time or memory.
 
+## Limits
+
+A draw or a press may take 5 million steps of the engine, and 50 million when code was loaded first; a world may hold 64 MB. Past that the page is
+stopped with `over`, and the world goes on: the last good draw is still there and the next call starts clean. In the library's 1,000 pages a first
+draw takes 0.2 million steps in the middle and 41 million at most. A page cannot change what others use (`Array.prototype`, `app`, the style, a part
+of the kit), has only the names of `docs/PAGES.md`, and keeps its state apart from other pages.
+
+## Checking a page
+
+```blood
+let r = stage.check(engine, "pages/water", source, modules, now)   // modules: Map<str, stage.Module>, the kit and what it imports
+for p in r.problems { p.line; p.why; p.near }                      // `There is no <Buton>`, `<Button>`
+r.words()                                                          // all of it for an agent: problems, or what it draws in words
+```
+
+It reads the page for names that do not exist, then runs it with its samples on a wide and a narrow screen and presses and types into everything
+once. `packages/coven/engine.blood` offers it to the server as the layer `coven.Staged`. `world.outline(100)` gives the words of any draw.
+`module.facts()` and `stage.facts(source)` say what a module imports, exports and is called without running it.
+
 ## Files
 
 | | |
 |---|---|
 | `stage.js` | How pages become nodes. The lab runs the same file on Node (`lab/ref`) |
 | `source.blood` | `stage.js` as Blood text, made by `build.mjs`. Do not edit it |
-| `stage.blood` | The interface |
+| `stage.blood`, `check.blood` | The interface |
 | `../stage_lab` | The stage as a WebAssembly module, for `lab/ref/same.mjs` and for measuring |
 | `vendor/psychoscript/src/page` | Lowering of JSX, typed nodes, what is drawn again and what is not, limits, time zones |

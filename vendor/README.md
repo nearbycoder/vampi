@@ -44,3 +44,6 @@ Changes:
   - * `src/builtin/array.blood`: `sort` asks the comparator about the later item first, as V8 does, so that `(a, b) => a < b ? -1 : 1` keeps equal
     items in their order.
   - * `src/vm/gc.blood`: a cell that only `bound_this_cell` holds is reached.
+  - * `src/builtin/core.blood`: `toFixed` goes by what a number is exactly, so `1.95.toFixed(1)` is `1.9`.
+  - Pages have only the names of `docs/PAGES.md`, and nothing the language brings can be changed (`page_close`, `page_shut` in `src/page/`).
+    `read.blood` and `check.blood` find names that do not exist without running a page; `names.blood` is made by `packages/stage_lab/names.mjs`.

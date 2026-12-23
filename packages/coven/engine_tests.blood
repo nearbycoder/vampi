@@ -1,0 +1,53 @@
+namespace coven
+
+// The layer that runs pages. How `stage` reads and draws is tested there.
+
+priv fn night() -> (str, str) {
+    ("styles/night", "export const style = { colors: { bg: '#101014', text: '#eeeeee', accent: '#8899ff', muted: '#999999', line: '#333333', raised: '#222222' }, fonts: { body: 'sans' }, sizes: { sm: 12, md: 14, xl: 24 }, radius: { card: 10, control: 6 }, shadow: {}, control: { h: 34, pad: 12 }, weights: { label: 500 } }")
+}
+
+priv const BUTTON: str = "export function Button({ children, onPress, kind }) { return <Row bg={kind ? 'accent' : 'raised'} onPress={onPress}><Text>{children}</Text></Row> }"
+
+priv fn faults_of(path: str, source: str, more: Vec<(str, str)>) -> Tried needs { Engine } {
+    let around = [night(), ("kit/controls", BUTTON)]
+    for m in more { around.push(m.clone()) }
+    Engine.check(path, source, around)
+}
+
+test "a page is run, and says what it is" {
+    provide { std.sys.Clock.Live, coven.Staged } {
+        let t = faults_of("pages/water", "import { Glass } from 'parts/glass'\nexport const page = { title: 'Water', icon: 'drop', about: 'Glasses ' + 'today' }\nexport default function Water() { const [n, setN] = useState(0); return <Col><Glass n={n} /><Button onPress={() => setN(n + 1)}>Add</Button></Col> }", [("parts/glass", "export function Glass({ n }) { return <Text>{n + ' glasses'}</Text> }")])
+        assert told(t.faults) == ""
+        assert veins.str_at(t.meta, "title") == "Water" && veins.str_at(t.meta, "about") == "Glasses today"
+    }
+}
+
+test "what is wrong is told with its line and what was meant" {
+    provide { std.sys.Clock.Live, coven.Staged } {
+        let head = "export const page = { title: 'A', icon: 'star', about: 'b' }\n"
+        assert told(faults_of("pages/a", "${head}export default () => <Buton>a</Buton>", []).faults) == "line 2: There is no <Buton>. Use <Button>"
+        assert told(faults_of("pages/a", "${head}export default () => <Col>", []).faults) == "line 2: <Col> is never closed."
+        let late = faults_of("pages/a", "${head}export default () => {\n  const [l, set] = useState([1])\n  return <Button onPress={() => set(null)}>{l.length}</Button>\n}", [])
+        assert late.faults.len() == 1 && late.faults[0].line == 4 && late.faults[0].why.contains("pressing")
+    }
+}
+
+test "a page that never ends holds nobody up" {
+    provide { std.sys.Clock.Live, coven.Staged } {
+        let t = faults_of("pages/a", "export const page = { title: 'A', icon: 'star', about: 'b' }\nexport default () => { while (true) {} }", [])
+        assert t.faults.len() == 1 && t.faults[0].why.contains("takes too long")
+        let fat = faults_of("pages/a", "export const page = { title: 'A', icon: 'star', about: 'b' }\nexport default () => { const l = []; for (;;) l.push('x'.repeat(10000) + l.length) }", [])
+        assert fat.faults.len() == 1
+    }
+}
+
+test "styles and parts are tried too" {
+    provide { std.sys.Clock.Live, coven.Staged } {
+        let fine = faults_of("styles/noir", "export const style = { title: 'Noir', dark: true, colors: { bg: '#000000', accent: '#ff0000' } }", [])
+        assert told(fine.faults) == "" && veins.str_at(fine.meta, "title") == "Noir"
+        assert faults_of("styles/noir", "export const style = { title: 'Noir', colors: { bg: 'balck' } }", []).faults.len() > 0
+        assert told(faults_of("parts/price", "export function Price({ of }) { return <Text>{'€' + of}</Text> }", []).faults) == ""
+        assert faults_of("parts/price", "const table = null\nexport const first = table[0]", []).faults[0].line == 2
+        assert Engine.imports("import { a } from 'parts/a'\nimport {\n  b,\n} from \"parts/b\"") == ["parts/a", "parts/b"]
+    }
+}

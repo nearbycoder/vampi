@@ -113,20 +113,41 @@ priv fn hostile(code: str) -> Result<str, stage.Trouble> {
     .Ok(if after.contains("good 2,4,6 1200 apps/good") { out } else { "$out AND THEN $after" })
 }
 
-test "what never ends is stopped" {
-    for code in [
+/// Each of `codes` has to be stopped by a limit, and the world has to go on after it.
+priv fn stopped(codes: Vec<str>) -> Result<str, stage.Trouble> {
+    let bad = ""
+    for code in codes {
+        let out = hostile(code)?
+        if !out.contains("The page takes too long") && !out.contains("match limit exceeded") || out.contains("AND THEN") { bad.push("$code: $out\n") }
+    }
+    .Ok(bad)
+}
+
+test "loops that never end are stopped" {
+    let bad = stopped([
         "while (true) {}",
         "for (;;) { Math.random() }",
         "const f = () => { try { while (true) {} } catch (e) { return f() } finally { f() } }; return f()",
+    ])?
+    assert bad == ""
+}
+
+test "patterns that try everything are stopped" {
+    let bad = stopped([
         "return /^(a+)+$/.test('a'.repeat(60) + 'b')",
         "return /(x+x+)+y/.test('x'.repeat(200))",
+        "for (;;) { try { /^(a+)+$/.test('a'.repeat(60) + 'b') } catch (e) {} }",
+    ])?
+    assert bad == ""
+}
+
+test "long work inside what the language brings is stopped" {
+    let bad = stopped([
         "return Array.from({ length: 100000 }, (_, i) => i).sort((a, b) => { for (let i = 0; i < 1000; i++) {} return b - a }).length",
         "let s = 'ab'.repeat(100000); let n = 0; for (let i = 0; i < 100000; i++) n += s.split('a').length; return n",
         "let n = 0; const s = 'x'.repeat(1000000); for (let i = 0; i < 100000; i++) n += s.indexOf('y'); return n",
-    ] {
-        let out = hostile(code)?
-        if !out.contains("The page takes too long") && !out.contains("match limit exceeded") || out.contains("AND THEN") { assert "$code: $out" == "" }
-    }
+    ])?
+    assert bad == ""
 }
 
 test "what grows without end is stopped" {
