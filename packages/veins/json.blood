@@ -1,0 +1,139 @@
+/// Small helpers for JSON values, used by everything that reads what others wrote.
+namespace veins
+
+/// `v` as display text. Lists and objects show as JSON.
+pub fn show(v: std.json.Value) -> str {
+    match v {
+        .Null => "",
+        .Str { value } => value.clone(),
+        .Bool { value } => if value { "true" } else { "false" },
+        _ => v.encode(),
+    }
+}
+
+pub fn str_at(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => show(x), .None => "" }
+}
+
+/// An owned copy of field `key`, or null.
+pub fn at(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Str { value } => value.len() > 0 && value != "false" && value != "0",
+        .Number { .. } => (v.as_f64() ?? 0.0) != 0.0,
+        .List { items } => items.len() > 0,
+        .Object { .. } => true,
+    }
+}
+
+pub fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+pub fn flag(b: bool) -> std.json.Value { .Bool { value: b } }
+
+/// Field `key` as a whole number, or 0.
+pub fn int_at(v: std.json.Value, key: str) -> i64 { match v.get_view(key) { .Some(x) => x.as_i64() ?? 0, .None => 0 } }
+
+/// The items of a list, or nothing for anything else.
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    out
+}
+
+pub fn list(all: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for v in all { out.push(v.clone()) }
+    .List { items: move out }
+}
+
+/// The names of the fields of `v`.
+pub fn keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out
+}
+
+/// Where a feed's items go into its fields: names a template can reach, innermost last.
+pub struct Scope { names: Vec<str>, vals: Vec<std.json.Value> }
+
+pub fn Scope.new() -> Scope { Scope { names: [], vals: [] } }
+
+pub fn Scope.bind(mut s: Scope, name: str, value: std.json.Value) {
+    s.names.push(name.clone())
+    s.vals.push(value.clone())
+}
+
+/// Follows `path` such as `card.owner.name` from the innermost name outwards.
+pub fn lookup(s: Scope, path: str) -> std.json.Value {
+    match seek(s, path.trim()) { .Some(x) => x.to_owned(), .None => .Null }
+}
+
+/// The same without a copy, since what it finds may be a long list.
+priv fn seek(s: Scope, path: str) -> Option<view std.json.Value> {
+    let end = path.find(".") ?? path.len()
+    loop (i: u64 = s.names.len()) {
+        if i == 0 { break .None }
+        if s.names[i - 1] == path[0..end] { break follow(s.vals[i - 1], path, end + 1) }
+        continue(i - 1)
+    }
+}
+
+/// What `path` from `from` on leads to in `v`.
+priv fn follow(v: std.json.Value, path: str, from: u64) -> Option<view std.json.Value> {
+    if from > path.len() { return .Some(v) }
+    let end = path.find_from(".", from) ?? path.len()
+    match v.get_view(path[from..end]) { .Some(x) => follow(x, path, end + 1), .None => .None }
+}
+
+priv fn lookup_or(s: Scope, expr: str) -> std.json.Value {
+    let bar = expr.find("|") ?? expr.len()
+    let found = lookup(s, expr[0..bar])
+    let blank = found.is_null() || (found.as_str() ?? "x") == ""
+    if blank && bar < expr.len() { .Str { value: expr[bar + 1..expr.len()].clone() } } else { move found }
+}
+
+/// Fills every `{path}` in `text`. A text that is one `{path}` keeps the value's own type.
+/// `{path|words}` shows `words` when the value is missing or blank.
+pub fn fill(s: Scope, text: str) -> std.json.Value {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = text.find_from("{", at) ?? text.len()
+        out.push(text[at..open])
+        if open == text.len() { at = open } else {
+            let close = text.find_from("}", open) ?? text.len()
+            if close == text.len() {
+                out.push(text[open..close])
+                at = close
+            } else {
+                let expr = text[open + 1..close]
+                if !is_path(expr) {
+                    out.push(text[open..close + 1])
+                } else if open == 0 && close + 1 == text.len() {
+                    return lookup_or(s, expr)
+                } else {
+                    out.push(show(lookup_or(s, expr)))
+                }
+                at = close + 1
+            }
+        }
+    }
+    .Str { value: move out }
+}
+
+/// Braces that do not hold a path, such as JSON in a prompt, are left alone.
+priv fn is_path(expr: str) -> bool {
+    if expr.len() == 0 { return false }
+    let end = expr.find("|") ?? expr.len()
+    for i in 0..end {
+        let b = expr.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    end > 0
+}

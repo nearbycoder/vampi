@@ -1,45 +1,50 @@
 namespace coven
 
 /// The chat's messages, one per line: role, text, then each named field that is set.
-priv fn told(chat: str, fields: [str]) -> str needs { sql.Db } fails { sql.Error } {
+priv fn told_in(chat: str, fields: [str]) -> str needs { crypt.Crypt } fails { crypt.Broken } {
     let out: Vec<str> = []
-    for m in with_tail(chat, read_all("messages", chat, true)?)? {
-        let line = "${glamour.str_at(m, "role")} ${glamour.str_at(m, "text")}"
-        for f in fields { if has(m, f) { line.push(" [${glamour.str_at(m, f)}]") } }
+    for raw in crypt.under("messages", chat, crypt.ALL)? {
+        let m = with_tail(raw.clone())?
+        let line = "${veins.str_at(m, "role")} ${veins.str_at(m, "text")}"
+        for f in fields { if has(m, f) { line.push(" [${veins.show(veins.at(m, f))}]") } }
         out.push(line)
     }
     std.text.join(out, "\n")
 }
 
-priv fn tap(actions: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
-    act(me(), json(actions), empty(), mut fx)?
-}
-
-priv fn is_refused(actions: str, mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } {
-    try { tap(actions, mut fx)?; false } catch { _ => true }
-}
-
-/// Asks in a new database and returns the chat that started.
-priv fn start_chat(words: str, mut fx: Vec<Effect>) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
-    open(seeds())?
+priv fn two_agents() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     on_news("claude", json(r#"{"name":"Claude Code","status":"ready"}"#))?
     on_news("codex", json(r#"{"name":"Codex","status":"ready"}"#))?
-    act(me(), json(r#"[{"ask":"{form.p}"}]"#), one("p", text(words)), mut fx)?
-    glamour.str_at(seat(me())?, "chat")
 }
 
-priv fn matches(q: str) -> str needs { sql.Db } fails { sql.Error } {
-    std.text.join([glamour.str_at(c, "id") for c in find_chats(q)?], ",")
+/// Asks in a new environment and returns the chat that started.
+priv fn start_chat(words: str, mut fx: Vec<Effect>) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    open()?
+    two_agents()?
+    act(me(), list_of([one("ask", text(words))]), mut fx)?
+    veins.str_at(seat(me())?, "chat")
 }
 
-priv fn wait(ms: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.millis(ms)) }
+priv fn say_to(chat: str, words: str, more: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    tap("[{\"ask\":${text(words).encode()},\"chat\":\"$chat\"$more}]", mut fx)?
+}
+
+/// The id of the last message with these words.
+priv fn id_of_words(chat: str, words: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let out = ""
+    for m in crypt.under("messages", chat, crypt.ALL)? { if veins.str_at(m, "text") == words { out = veins.str_at(m, "id") } }
+    out
+}
+
+priv fn matches(q: str) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    try { std.text.join([veins.str_at(c, "id") for c in answer_once(me(), json("{\"kind\":\"chats\",\"find\":${text(q).encode()},\"sort\":\"at_ms\"}"))?.0], ",") } catch { Refused { why } => why, _ => ? }
+}
 
 test "every step of a turn shows with its time, and the chat always says what happens" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        wait(5_000)
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let fx: Vec<Effect> = []
         let chat = start_chat("Add filters", mut fx)?
-        assert screen(me())?.len() > 0
         assert chat_field(chat, "activity")? == "Waking Claude Code" && chat_field(chat, "started_ms")? == "5000"
         wait(900)
         on_session(chat, "claude", "s1")?
@@ -48,19 +53,18 @@ test "every step of a turn shows with its time, and the chat always says what ha
         on_thought(chat, " \n")?
         on_thought(chat, "The board needs ")?
         on_thought(chat, "a filter.")?
-        assert told(chat, ["status", "took"])?.ends_with("thought The board needs a filter. [streaming]")
-        on_tool(chat, "t1", "mcp__vampi__edit_view", "running", "", "")?
-        assert chat_field(chat, "activity")? == "Changing a view"
-        on_tool(chat, "t1", "", "running", r#"{"id":"board","edits":[1,2,3]}"#, "")?
-        assert chat_field(chat, "activity")? == "Changing board"
-        on_ask(chat, "v1", "May I?", json("[]"), "", mut fx)?
+        assert told_in(chat, ["status", "took_ms"])?.ends_with("thought The board needs a filter. [streaming]")
+        on_tool(chat, "t1", "mcp__vampi__edit", "running", "", "")?
+        assert chat_field(chat, "activity")? == "Changing a page"
+        on_tool(chat, "t1", "", "running", r#"{"path":"pages/board","edits":[1,2,3]}"#, "")?
+        assert chat_field(chat, "activity")? == "Changing pages/board"
+        on_ask(chat, "v1", "May I?", json(r#"[{"id":"yes","name":"Yes"},{"id":"no","name":"No"}]"#), "", mut fx)?
         assert chat_field(chat, "activity")? == "Waiting for you"
-        let id = glamour.str_at(crypt.under("asks", chat, 5)?[0], "id")
-        tap("[{\"answer\":\"$id\",\"option\":\"yes\"}]", mut fx)?
-        assert chat_field(chat, "activity")? == "Changing board"
+        let id = veins.str_at(crypt.under("asks", chat, 5)?[0], "id")
+        press("{\"ask\":\"$id\",\"answer\":\"once\"}", "{}", mut fx)?
+        assert fx[fx.len() - 1] is .Answer { ask, option } && ask == "v1" && option == "yes"
+        assert chat_field(chat, "activity")? == "Changing pages/board"
         wait(72_000)
-        assert on_second([chat.clone()])? && chat_field(chat, "elapsed")? == "1 min 15 s"
-        assert !on_second([chat.clone()])?
         on_tool(chat, "t1", "", "done", "", "Changed. It is live.")?
         assert chat_field(chat, "activity")? == "Thinking"
         on_tool(chat, "t2", "linear__createIssue", "running", r#"{"team":"A","title":"Fix\nit"}"#, "")?
@@ -69,21 +73,23 @@ test "every step of a turn shows with its time, and the chat always says what ha
         on_text(chat, "Done.")?
         assert chat_field(chat, "activity")? == "Writing"
         on_end(chat, "", mut fx)?
-        assert told(chat, ["detail", "status", "took"])? == """
+        assert told_in(chat, ["detail", "status", "took_ms"])? == """
 user Add filters [sent]
-thought The board needs a filter. [done] [2.3 s]
-tool Changed a view [3 edits in board] [done] [1 min 12 s]
-tool Linear: create issue [Fix it] [failed] [0.1 s]
+thought The board needs a filter. [done] [2300]
+tool Changed a page [3 edits in pages/board] [done] [72000]
+asked May I? [Yes] [done]
+tool Linear: create issue [Fix it] [failed] [0]
 agent Done. [done]
 """.trim()
         let c = crypt.get("chats", chat)? ?? empty()
-        assert glamour.str_at(c, "status") == "idle" && !has(c, "activity") && !has(c, "elapsed")
+        assert veins.str_at(c, "status") == "idle" && !has(c, "activity")
         assert crypt.meta("turn:$chat")? is .None
     }
 }
 
 test "thinking without words leaves nothing, and long text is whole on screen and in the record" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let fx: Vec<Effect> = []
         let chat = start_chat("Go", mut fx)?
         on_thought(chat, "\n")?
@@ -92,9 +98,9 @@ test "thinking without words leaves nothing, and long text is whole on screen an
             whole.push("né $i ")
             on_text(chat, "né $i ")?
         }
-        assert told(chat, [])? == "user Go\nagent $whole"
+        assert told_in(chat, [])? == "user Go\nagent $whole"
         on_end(chat, "", mut fx)?
-        assert told(chat, [])? == "user Go\nagent $whole"
+        assert told_in(chat, [])? == "user Go\nagent $whole"
         // Late news about a turn that ended changes nothing.
         on_text(chat, "late")?
         on_tool(chat, "t9", "undo", "running", "", "")?
@@ -111,19 +117,15 @@ test "long input and output are cut at a letter and say so" {
 }
 
 test "every Vampi tool has words of its own" {
-    let tools = json(TOOLS)
-    for i in 0..tools.len() {
-        let name = match tools.at_view(i) { .Some(t) => glamour.str_at(t, "name"), .None => "" }
-        assert deed(name) is .Some(_)
-    }
-    assert tool_text("edit_view", "failed", "") == "Could not change a view"
+    for t in listed(json(TOOLS)) { assert deed(veins.str_at(t, "name")) is .Some(_) }
+    assert listed(json(TOOLS)).len() == 11
+    assert tool_text("edit", "failed", "") == "Could not change a page"
     assert tool_text("gh__list-prs", "done", "GitHub") == "GitHub: list prs"
     assert tool_text("brand_new_tool", "running", "") == "Brand new tool"
-    assert tool_detail("put_record", r#"{"kind":"cards","id":"pricing","fields":{"owner":"Mina"}}"#) == "cards/pricing: owner"
     assert tool_detail("put_records", r#"{"records":[{"kind":"cards","fields":{}},{"kind":"cards","fields":{}},{"kind":"columns","fields":{}}]}"#) == "cards: 2, columns: 1"
-    assert tool_detail("set_state", r#"{"values":{"owner":"Mina","q":""}}"#) == "owner: Mina, q cleared"
-    assert tool_detail("edit_view", r#"{"id":"boa"#) == ""
-    assert tool_activity("put_record", r#"{"kind":"cards"}"#, "") == "Writing cards"
+    assert tool_detail("edit", r#"{"path":"pages/boa"#) == ""
+    assert tool_activity("records", r#"{"kind":"cards"}"#, "") == "Reading cards"
+    assert does("linear__list", true) == "read" && does("linear__add", false) == "call" && does("edit", false) == "change"
 }
 
 test "titles are short, whole and to the point" {
@@ -153,24 +155,26 @@ test "a failure keeps the vendor's words and says what to do" {
 }
 
 test "retry and resend replace the last exchange and nothing before it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let fx: Vec<Effect> = []
         let chat = start_chat("Make a board", mut fx)?
         on_text(chat, "Made.")?
         on_end(chat, "", mut fx)?
-        tap(r#"[{"ask":"Add filters"}]"#, mut fx)?
-        assert is_refused(r#"[{"retry":true}]"#, mut fx)
+        say_to(chat, "Add filters", "", mut fx)?
+        let last = id_of_words(chat, "Add filters")?
+        assert is_refused("[{\"ask\":\"Add filters\",\"chat\":\"$chat\",\"instead\":\"$last\"}]").len() > 0
         on_end(chat, "Not logged in", mut fx)?
-        tap(r#"[{"retry":true}]"#, mut fx)?
-        assert told(chat, [])? == "user Make a board\nagent Made.\nuser Add filters"
+        say_to(chat, "Add filters", ",\"instead\":\"$last\"", mut fx)?
+        assert told_in(chat, [])? == "user Make a board\nagent Made.\nuser Add filters"
         // The agent never saw it, so nothing says "again".
         let .Start { prompt, .. } = fx[2].clone() else { assert false; return }
         assert prompt.contains("\nNow:\n") && prompt.ends_with("Add filters") && !prompt.contains("tried again")
         on_session(chat, "claude", "s1")?
-        on_tool(chat, "t1", "edit_view", "done", "", "")?
+        on_tool(chat, "t1", "edit", "done", "", "")?
         on_end(chat, "", mut fx)?
-        tap(r#"[{"resend":" "},{"resend":"Add owner filters"}]"#, mut fx)?
-        assert fx.len() == 4 && told(chat, ["status"])? == "user Make a board [sent]\nagent Made. [done]\nuser Add owner filters [sent]"
+        say_to(chat, "Add owner filters", ",\"instead\":\"${id_of_words(chat, "Add filters")?}\"", mut fx)?
+        assert fx.len() == 4 && told_in(chat, ["status"])? == "user Make a board [sent]\nagent Made. [done]\nuser Add owner filters [sent]"
         let .Start { prompt, session, .. } = fx[3].clone() else { assert false; return }
         assert session == "s1" && prompt.starts_with("The person changed their last message") && prompt.ends_with("Add owner filters")
         assert chat_field(chat, "title")? == "Make a board"
@@ -178,135 +182,98 @@ test "retry and resend replace the last exchange and nothing before it" {
 }
 
 test "prompts that wait come last, go together, and survive a failure" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let fx: Vec<Effect> = []
         let chat = start_chat("One", mut fx)?
-        tap(r#"[{"ask":"Oops"},{"ask":"Two"},{"ask":"Three"}]"#, mut fx)?
+        for w in ["Oops", "Two", "Three"] { say_to(chat, w, "", mut fx)? }
         on_text(chat, "Hm")?
-        for m in crypt.under("messages", chat, 9)? {
-            // Only the one that waits can be taken back.
-            if glamour.str_at(m, "text") == "Oops" || glamour.str_at(m, "text") == "One" { tap("[{\"unqueue\":\"${glamour.str_at(m, "id")}\"}]", mut fx)? }
-        }
-        assert told(chat, ["status"])? == "user One [sent]\nagent Hm [streaming]\nuser Two [queued]\nuser Three [queued]"
+        // Only one that waits can be taken back or changed.
+        assert is_refused("[{\"del\":\"messages\",\"id\":\"${id_of_words(chat, "One")?}\"}]").len() > 0
+        tap("[{\"del\":\"messages\",\"id\":\"${id_of_words(chat, "Oops")?}\"},{\"put\":\"messages\",\"id\":\"${id_of_words(chat, "Two")?}\",\"fields\":{\"text\":\"Too\"}}]", mut fx)?
+        assert told_in(chat, ["status"])? == "user One [sent]\nagent Hm [streaming]\nuser Too [queued]\nuser Three [queued]"
         on_end(chat, "You've hit your usage limit.", mut fx)?
-        assert fx.len() == 1 && told(chat, [])?.contains("agent Hm\nuser Two\nuser Three\nnote You've hit")
-        tap(r#"[{"retry":true}]"#, mut fx)?
+        assert fx.len() == 1 && told_in(chat, [])?.contains("agent Hm\nuser Too\nuser Three\nnote You've hit")
+        say_to(chat, "Three", ",\"instead\":\"${id_of_words(chat, "Three")?}\"", mut fx)?
         let .Start { prompt, .. } = fx[1].clone() else { assert false; return }
-        assert prompt.contains("One") && prompt.contains(":\nTwo") && prompt.contains(":\nThree")
-        tap(r#"[{"ask":"Four"},{"stop":true}]"#, mut fx)?
+        assert prompt.contains("One") && prompt.contains("\nToo") && prompt.contains("\nThree")
+        say_to(chat, "Four", ",\"now\":true", mut fx)?
         assert chat_field(chat, "activity")? == "Stopping"
         on_end(chat, "", mut fx)?
         let .Start { prompt, .. } = fx[3].clone() else { assert false; return }
-        assert prompt.ends_with("Four") && told(chat, [])?.ends_with("note Stopped.\nuser Four")
-    }
-}
-
-test "what was selected goes with the words and into the message" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
-        let fx: Vec<Effect> = []
-        set_seat(me(), "picked", json(r#"[{"id":"p1","at":"board#root","view":"board","rec":"cards/a","words":"Polish fangs"}]"#))?
-        tap(r#"[{"ask":"Make this red"}]"#, mut fx)?
-        let chat = glamour.str_at(seat(me())?, "chat")
-        assert glamour.at(crypt.under("messages", chat, 1)?[0], "about").encode() == r#"[{"id":"p1","at":"board#root","view":"board","rec":"cards/a","words":"Polish fangs"}]"#
-        assert glamour.at(seat(me())?, "picked").is_null()
+        assert prompt.ends_with("Four") && told_in(chat, [])?.ends_with("note Stopped.\nuser Four")
     }
 }
 
 test "a chat that ran when the server died ends cleanly" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let fx: Vec<Effect> = []
         let chat = start_chat("One", mut fx)?
         on_tool(chat, "t1", "undo", "running", "", "")?
         on_thought(chat, "Hmm, ")?
         on_thought(chat, "so")?
-        tap(r#"[{"ask":"Two"}]"#, mut fx)?
-        open(seeds())?
-        assert told(chat, ["status", "took"])? == """
+        say_to(chat, "Two", "", mut fx)?
+        open()?
+        assert told_in(chat, ["status"])? == """
 user One [sent]
-tool Undoing the last change [failed]
+tool Undoing a change [stopped]
 thought Hmm, so [done]
 user Two [sent]
 note Vampi restarted while this was running. Try again to continue. [failed]
 """.trim()
         assert chat_field(chat, "status")? == "idle" && chat_field(chat, "activity")? == ""
-        tap(r#"[{"retry":true}]"#, mut fx)?
+        say_to(chat, "Two", ",\"instead\":\"${id_of_words(chat, "Two")?}\"", mut fx)?
         let .Start { prompt, .. } = fx[1].clone() else { assert false; return }
         assert prompt.contains("One") && prompt.contains("Two")
     }
 }
 
 test "a chat can be renamed, pinned, put away and found" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let fx: Vec<Effect> = []
         let first = start_chat("Make a board", mut fx)?
         on_text(first, "It lists 100% of the \"launch\" cards,\nby Owner.")?
-        on_tool(first, "t1", "get_view", "done", r#"{"id":"zebra"}"#, "")?
-        on_text(first, "And a ")?
-        assert matches("footnote")? == ""
-        on_text(first, "footnote.")?
+        on_tool(first, "t1", "read", "done", r#"{"path":"pages/zebra"}"#, "")?
+        on_text(first, "And a footnote.")?
         on_end(first, "", mut fx)?
-        assert matches("footnote")? == first
-        tap(r#"[{"new_chat":true},{"ask":"Weekly metrics"}]"#, mut fx)?
-        let second = glamour.str_at(seat(me())?, "chat")
-        assert matches("")? == "$first,$second" && matches("owner LAUNCH")? == first && matches("metrics")? == second
-        assert matches("100%")? == first && matches("\"launch\"")? == first && matches("zebra")? == "" && matches("owner metrics")? == ""
-        assert glamour.str_at(find_chats("owner")?[0], "match").contains("cards, by Owner.")
-        tap("[{\"rename\":\"$first\",\"title\":\" Launch  board \"},{\"pin\":\"$first\"},{\"archive\":\"$second\"}]", mut fx)?
+        wait(1000)
+        tap(r#"[{"ask":"Weekly metrics","chat":"secondsecond","page":"board"}]"#, mut fx)?
+        assert matches("")? == "$first,secondsecond" && matches("owner LAUNCH")? == first && matches("metr")? == "secondsecond"
+        assert matches("footnote")? == first && matches("zebra")? == "" && matches("owner metrics")? == ""
+        assert asked(r#"{"kind":"chats","find":"owner"}"#)?.contains("cards, by Owner.")
+        // Its page is named, and stays so when the page is renamed.
+        assert asked(r#"{"kind":"chats","where":{"id":"secondsecond"}}"#)?.contains(r#""page_title":"Board""#)
+        tap("[{\"put\":\"pages\",\"id\":\"board\",\"fields\":{\"title\":\"Plan\"}},{\"put\":\"chats\",\"id\":\"$first\",\"fields\":{\"title\":\" Launch  board \",\"pinned\":true}}]", mut fx)?
+        assert asked(r#"{"kind":"chats","where":{"id":"secondsecond"}}"#)?.contains(r#""page_title":"Plan""#)
         let c = crypt.get("chats", first)? ?? empty()
-        assert glamour.str_at(c, "title") == "Launch board" && glamour.truthy(glamour.at(c, "pinned"))
-        // Put away, it is neither on this screen nor what a new screen opens.
-        assert glamour.str_at(seat(me())?, "chat") == ""
-        assert glamour.str_at(seat(Who { device: "d2", client: "abcdefabcdef" })?, "chat") == first
-        assert is_refused(r#"[{"pin":"gone"}]"#, mut fx)
-        let v = json(r#"{"type":"each","from":"chats?{state.q}","as":"c","child":{"type":"text","text":"{c.match}"}}"#)
-        let o = std.json.object()
-        o.push("title", text("Seek"))
-        o.push("root", v)
-        let _ = write("views", "seek", o.finish(), "you")?
-        tap(r#"[{"set":{"q":"owner"}},{"go":"seek"}]"#, mut fx)?
-        assert screen(me())?.contains("by Owner.")
-        // An agent that checks such a view does not get to read other chats.
-        assert !tool("preview_view", r#"{"id":"seek"}"#)?.contains("by Owner.")
+        assert veins.str_at(c, "title") == "Launch board" && veins.truthy(veins.at(c, "pinned"))
+        assert is_refused(r#"[{"put":"chats","id":"secondsecond","fields":{"status":"idle"}}]"#).len() > 0
+        assert is_refused(r#"[{"put":"chats","id":"gone","fields":{"pinned":true}}]"#).len() > 0
+        // Everything at once: a chat, a record, a setting and an app.
+        crypt.put("board/cards", "k", json(r#"{"title":"Launch party"}"#), by("you"))?
+        let found = asked(r#"{"kind":"found","find":"launch","limit":20}"#)?
+        assert found.contains(r#""kind":"Chat""#) && found.contains(r#""kind":"Record""#) && found.contains(r#""page":"board""#)
+        assert asked(r#"{"kind":"found","find":"dow","limit":20}"#)?.contains("apps/timer") && asked(r#"{"kind":"found","find":"mcp"}"#)?.contains("integrations")
+        // Gone with everything in it.
+        tap("[{\"del\":\"chats\",\"id\":\"$first\"}]", mut fx)?
+        assert crypt.under("messages", first, 9)?.len() == 0 && matches("owner")? == ""
     }
 }
 
 test "a long chat and a long answer cost no more per event than short ones" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let fx: Vec<Effect> = []
         let chat = start_chat("Go", mut fx)?
         for i in 0..300 {
-            on_tool(chat, "t$i", "get_view", "running", "", "")?
+            on_tool(chat, "t$i", "read", "running", "", "")?
             on_tool(chat, "t$i", "", "done", "", "x")?
         }
         // The turn is all that is read and written, and it stays small.
         assert (crypt.meta("turn:$chat")? ?? "").len() < 4_000
         for _i in 0..1000 { on_text(chat, "Fifty bytes of an answer that goes on and on, yes.")? }
         assert (crypt.meta("turn:$chat")? ?? "").len() < 8_500
-    }
-}
-
-test "each step knows its place in an unbroken run, which words end" {
-    let rows = nodes_in(json(r#"[{"id":"1","role":"user"},{"id":"2","role":"thought"},{"id":"3","role":"tool","status":"failed"},{"id":"4","role":"agent"},{"id":"5","role":"tool"}]"#))
-    with_runs(mut rows)
-    let out = ["${glamour.str_at(r, "run")} ${glamour.str_at(r, "steps")} ${glamour.str_at(r, "left")} ${glamour.str_at(r, "failed")}".trim() for r in rows]
-    assert std.text.join(out, ",") == ",2 2 1 1,2 2 0 1,,5 1 0 0"
-    // Words before more work are not the answer; those before the next prompt are.
-    let two = nodes_in(json(r#"[{"id":"1","role":"agent"},{"id":"2","role":"tool"},{"id":"3","role":"agent"},{"id":"4","role":"user"}]"#))
-    with_runs(mut two)
-    assert !glamour.truthy(glamour.at(two[0], "last")) && glamour.truthy(glamour.at(two[2], "last"))
-}
-
-test "a chat that fills the screen says which page its words are about, and a live input is sent as it is now" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let fx: Vec<Effect> = []
-        let chat = start_chat("Hello", mut fx)?
-        let _ = write("views", "chat", json(r#"{"title":"Chat","root":{"type":"text","text":"On {about.title}"}}"#), "you")?
-        tap(r#"[{"go":"board"},{"go":"chat"}]"#, mut fx)?
-        assert screen(me())?.contains("On Board")
-        on_end(chat, "", mut fx)?
-        // The screen the press came from still had the title as it was a moment ago.
-        tap("[{\"set\":{\"chat_title\":\"New name\"}},{\"rename\":\"$chat\",\"title\":\"{form.chat_title}\"}]", mut fx)?
-        assert chat_field(chat, "title")? == "New name"
     }
 }

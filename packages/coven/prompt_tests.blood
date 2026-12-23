@@ -1,0 +1,103 @@
+/// What goes along with a person's words, and what agents' tools do.
+namespace coven
+
+priv fn does_all(actions: str) -> Vec<Effect> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    let fx: Vec<Effect> = []
+    act(me(), json(actions), mut fx)?
+    fx
+}
+
+priv fn prompt_in(fx: Vec<Effect>) -> str {
+    for e in fx { if e is .Start { prompt, .. } { return prompt.clone() } }
+    ""
+}
+
+test "one call makes many edits, in order, or none" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let said = tool("edit", r#"{"path":"pages/board","edits":[{"old":"<Card key={c.id}>{c.title}</Card>","new":"<Card key={c.id}><Text>{c.title}</Text></Card>"},{"old":"cards","new":"notes","all":true},{"old":"nowhere to be found","new":"x"}]}"#)?
+        assert said.starts_with("refused: nothing was changed: the `old` of edits[2]")
+        assert !(module("pages/board")? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).ours
+        assert tool("edit", r#"{"path":"pages/board","edits":[{"old":"c.","new":"x"}]}"#)?.contains("more than once")
+        assert tool("edit", r#"{"path":"pages/board","edits":[{"old":"  const cards = useRecords('./card')","new":"x"}]}"#)?.starts_with("refused")
+        assert tool("edit", r#"{"path":"pages/board","edits":[{"old":"const cards","new":"const notes"},{"old":"cards.map","new":"notes.map"}]}"#)? == "Saved and live, as version 1."
+        assert tool("edit", r#"{"path":"apps/board","edits":[{"old":"Board","new":"x","all":true}]}"#)?.contains("Keep the app first")
+        assert tool("write", r#"{"path":"pages/plan","from":"apps/board","edits":[{"old":"title: 'Board'","new":"title: 'Plan'"}],"open":true}"#)?.contains("open on their screen")
+        assert veins.str_at(seat(me())?, "page") == "plan" && title_at("pages/plan")? == "Plan"
+        assert tool("read", r#"{"paths":["pages/plan"],"from":1,"to":1}"#)?.contains("title: 'Plan'")
+        assert tool("find", r#"{"find":"glass"}"#)?.starts_with("apps/water: Water") && tool("find", r#"{"find":"plan"}"#)?.starts_with("pages/plan: Plan")
+        assert tool("history", r#"{"path":"pages/board"}"#)?.contains("pages/board@1") && tool("read", r#"{"paths":["pages/board@0"]}"#)?.contains("const cards")
+        assert tool("check", r#"{"path":"pages/board"}"#)? == "Nothing is wrong with it."
+        let _ = does_all("[{\"failed\":\"pages/board\",\"hash\":\"${(module("pages/board")? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).hash}\",\"why\":\"notes is not a function\",\"line\":6}]")?
+        assert tool("check", r#"{"path":"pages/board"}"#)?.contains("notes is not a function")
+    }
+}
+
+test "many records go in one call, and a refusal says what was saved" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        crypt.put("cards", "a", json(r#"{"title":"Polish fangs"}"#), by("you"))?
+        assert tool("put_records", r#"{"records":[{"kind":"books","id":"x","fields":{"title":"Dracula"}},{"kind":"cards","id":"a","fields":{"due":"1 Jan"}}]}"#)? == "Saved books/x, cards/a."
+        assert veins.str_at(crypt.get("cards", "a")? ?? empty(), "title") == "Polish fangs"
+        assert tool("put_records", r#"{"records":[{"kind":"books","id":"y","fields":{}},{"kind":"asks","fields":{}}]}"#)?.starts_with("refused: Saved books/y, then stopped. records[1]")
+        assert tool("records", r#"{"kind":"books","find":"drac"}"#)?.starts_with("1 in `books`") && tool("records", "{}")?.contains("books: 2")
+        assert tool("remove", r#"{"kind":"books","id":"x"}"#)?.starts_with("Deleted") && tool("remove", r#"{"kind":"chats","id":"x"}"#)?.starts_with("refused")
+        assert tool("undo", "{}")? == "Undid: claude deleted books/x." && crypt.has("books", "x")?
+    }
+}
+
+test "words go with the page, what is selected and a sample, once per chat until it changes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        two_agents()?
+        crypt.put("board/cards", "a", json(r#"{"title":"Polish fangs","owner":"Mina"}"#), by("you"))?
+        let board = Shelf.source("apps/board") ?? ""
+        let fx = does_all(r#"[{"open":"board"},{"ask":"Make this red","chat":"chatchatchat","page":"board","picked":[{"path":"pages/board","line":5,"words":"Card: Polish fangs","part":"Card","rec":"board/cards/a"}]}]"#)?
+        let first = prompt_in(fx)
+        assert first.contains("`pages/board`, exactly as `edit` matches it:\n$board")
+        assert first.contains("- `board/cards`: 1, with the fields title owner id")
+        assert first.contains("1. \"Card: Polish fangs\", a Card written at line 5 of \"pages/board\": return <Page") && first.contains("It shows the record board/cards/a: {")
+        assert first.ends_with("THE PERSON SAYS, with `pages/board` open:\nMake this red")
+        let chat = "chatchatchat"
+        on_session(chat, "claude", "s1")?
+        // The agent's own edit is no news to it; a person's is.
+        let none: Vec<Effect> = []
+        assert mcp(Run { chat: chat.clone(), agent: "claude", who: me() }, r#"{"id":1,"method":"tools/call","params":{"name":"edit","arguments":{"path":"pages/board","edits":[{"old":"'First'","new":"'One'"}]}}}"#, mut none)?.body.contains("Saved")
+        on_end(chat, "", mut none)?
+        let second = prompt_in(does_all(r#"[{"ask":"Bigger","chat":"chatchatchat","page":"board"}]"#)?)
+        assert second.contains("`pages/board` is as you last had it") && !second.contains("The person's pages") && !second.contains("the fields")
+        // The chat lists what its turn changed, and one press takes it back.
+        let (list, _n) = answer_once(me(), json(r#"{"kind":"changes","where":{"chat":"chatchatchat"}}"#))?
+        assert list.len() == 1 && veins.str_at(list[0], "page") == "board" && veins.str_at(list[0], "did") == "changed" && veins.str_at(list[0], "text") == "Make this red"
+        let _ = does_all("[{\"put\":\"changes\",\"id\":\"${veins.str_at(list[0], "id")}\",\"fields\":{\"undone\":true}}]")?
+        assert (source_of(module("pages/board")? ?? Mod { path: "", hash: "", meta: .Null, ours: true })? ?? "") == board
+        on_end(chat, "", mut none)?
+        assert prompt_in(does_all(r#"[{"ask":"Smaller","chat":"chatchatchat","page":"board"}]"#)?).contains(board)
+        // A turn that failed may not have delivered anything.
+        on_end(chat, "No network", mut none)?
+        assert prompt_in(does_all(r#"[{"ask":"Again","chat":"chatchatchat","page":"board"}]"#)?).contains("The person's pages")
+    }
+}
+
+test "words that waited come with the page as it is then, and what is gone is said to be gone" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        two_agents()?
+        crypt.put("board/cards", "a", json(r#"{"title":"Polish fangs"}"#), by("you"))?
+        let _ = does_all(r#"[{"ask":"One","chat":"chatchatchat","page":"home"},{"ask":"Two","chat":"chatchatchat","page":"board","picked":[{"words":"Card","rec":"board/cards/a"}]},{"ask":"Three","chat":"chatchatchat","page":"apps/water"}]"#)?
+        assert tool("edit", r#"{"path":"pages/board","edits":[{"old":"'First'","new":"'Late'"}]}"#)?.starts_with("Saved")
+        crypt.delete("board/cards", "a", by("you"))?
+        let fx: Vec<Effect> = []
+        on_end("chatchatchat", "", mut fx)?
+        let p = prompt_in(fx)
+        assert p.contains("'Late'") && p.contains("The record it showed, board/cards/a, has been deleted since")
+        assert p.contains("with `pages/board` open:\nTwo") && p.ends_with("with `apps/water` open:\nThree") && p.contains("`write` pages/water `from` it")
+        assert system().contains("# Writing pages") && system() == system()
+    }
+}
+
+test "the guide is what the pack has" { provide { coven.Held(small_pack()) } { assert (Shelf.source("docs/PAGES.md") ?? "") == "# Writing pages" && Shelf.number("apps/timer") == .Some(1) && Shelf.apps(["cou"], "").len() == 1 && Shelf.apps([], "health").len() == 1 } }

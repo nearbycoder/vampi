@@ -12,7 +12,7 @@ const { port, env } = await new Promise(done => {
 const waiting = new Map(), utf8 = new TextEncoder()
 let last = 0, live = null
 port.onmessage = ({ data }) => {
-  if (data.event) return live?.enqueue(utf8.encode(`event: ${data.event}\ndata: ${data.data}\n\n`))
+  if (data.event) return live?.enqueue(utf8.encode(`event: ${data.event}\nid: ${data.n ?? 0}\ndata: ${data.data}\n\n`))
   waiting.get(data.id)?.(data)
   waiting.delete(data.id)
 }
@@ -25,13 +25,13 @@ window.fetch = async (url, init = {}) => {
   if (at.origin !== env.url) return outside(url, init)
   if (at.pathname === '/api/environment') return json(200, { id: env.id, name: env.name })
   if (at.pathname === '/api/live') {
-    const body = new ReadableStream({ start(c) { live = c }, cancel() { live = null } })
-    await ask({ t: 'live', client: at.searchParams.get('client'), width: +at.searchParams.get('width'), height: +at.searchParams.get('height') })
+    const body = new ReadableStream({ start(c) { live = c }, cancel() { live = null; port.postMessage({ t: 'left' }) } }), said = at.searchParams
+    await ask({ t: 'live', client: said.get('client'), width: +said.get('width'), height: +said.get('height'), last: +(said.get('last') || 0), have: (said.get('have') || '').split('.').filter(Boolean) })
     return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
   }
   if (at.pathname === '/api/act') {
-    const { trouble } = await ask({ t: 'act', body: JSON.parse(init.body) })
-    return trouble ? json(400, { error: trouble }) : json(200, {})
+    const { answer, away, trouble } = await ask({ t: 'act', body: JSON.parse(init.body) })
+    return trouble ? json(400, { error: trouble }) : away ? json(409, { error: 'Connect first.' }) : json(200, answer)
   }
   return json(404, { error: 'This page has no more than one environment.' })
 }

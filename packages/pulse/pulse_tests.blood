@@ -1,188 +1,71 @@
 namespace pulse
 
-priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
-
-/// The same screen, whatever the order of its fields. A node without children has no `children`.
-priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
-    match a {
-        .Object { keys, .. } => {
-            if !b.is_object() { return false }
-            for i in 0..keys.len() {
-                let (.Some(x), .Some(y)) = (a.get_view(keys.get(i)), b.get_view(keys.get(i))) else { return false }
-                if !same(x, y) { return false }
-            }
-            b.len() == a.len()
-        }
-        .List { items } => {
-            if !b.is_array() || b.len() != items.len() { return false }
-            for i in 0..items.len() { if b.at_view(i) is .Some(y) && !same(items.get(i), y) { return false } }
-            true
-        }
-        _ => a == b,
-    }
-}
-
-/// `old` after the changes to `new` went over the line, or null when they did not fit.
-priv fn over(old: std.json.Value, new: std.json.Value) -> std.json.Value {
-    let t = Tree.read(old)
-    try { t.apply(json(diff(old, new).encode()))? } catch { Misfit {} => return .Null }
-    t.value()
-}
-
-priv fn holds_up(old: str, new: str) -> bool { same(over(json(old), json(new)), json(new)) }
-
-test "a word added to a long text costs about that word" {
-    let long = std.text.repeat("What was said before. ", 500)
-    let with = r#"{"view":"v","root":{"type":"col","key":"root","children":[{"type":"text","key":"a","text":"TEXT"},{"type":"text","key":"b","text":"other"}]}}"#
-    let old = json(with.replace("TEXT", long))
-    let new = json(with.replace("TEXT", "${long}more"))
-    let ops = diff(old, new).encode()
-    assert ops == r#"[{"p":[0],"edit":{"text":[11000,0,"more"]}}]"#
-    assert same(over(old, new), new)
-    assert diff(new, new).encode() == "[]"
-}
-
-test "a row that moves is not sent again, and one that arrives is" {
-    let old = r#"{"root":{"key":"root","children":[{"key":"a","text":"A"},{"key":"b","text":"B"},{"key":"c","text":"C"}]}}"#
-    let new = r#"{"root":{"key":"root","children":[{"key":"n","text":"N"},{"key":"b","text":"B"},{"key":"c","text":"D"},{"key":"a","text":"A"}]}}"#
-    assert diff(json(old), json(new)).encode() == r#"[{"p":[],"kids":[{"key":"n","text":"N"},[1,2],[0,1]]},{"p":[2],"set":{"text":"D"}}]"#
-    assert holds_up(old, new)
-}
-
-test "a letter of several bytes is never cut in two" {
-    let pad = std.text.repeat("-", 60)
-    for pair in [("${pad}é$pad", "${pad}è$pad"), ("${pad}😀", "${pad}😁"), ("${pad}é", "${pad}éé"), ("aé$pad", "aè$pad")] {
-        let old = std.json.object()
-        old.push("title", .Str { value: pair.0.clone() })
-        let new = std.json.object()
-        new.push("title", .Str { value: pair.1.clone() })
-        let (a, b) = ((move old).finish(), (move new).finish())
-        assert same(over(a, b), b)
-    }
-}
-
-test "odd screens survive too" {
-    let some = r#"{"root":{"key":"root","children":[{"key":"a"},{"key":"a","text":"twin"},{"text":"no key"},7,null]},"title":"T","picking":true}"#
-    let other = r#"{"root":{"key":"root","children":[null,{"key":"a","text":"twin"},{"key":"a"},{"key":"a","n":1},"x",{"text":"no key"}]},"title":null}"#
-    let all: Vec<str> = [some, other, r#"{"root":null}"#, "{}", r#"{"root":{"type":"layer"}}"#]
-    for a in all { for b in all { assert holds_up(a, b) } }
-}
-
-test "changes for another tree are refused" {
-    let t = Tree.read(json(r#"{"root":{"key":"root","text":"abc","children":[{"key":"a"}]}}"#))
-    for ops in [r#"[{"p":[1],"set":{"x":1}}]"#, r#"[{"p":[],"kids":[[0,2]]}]"#, r#"[{"p":[],"kids":[[0,1],[0,1]]}]"#, r#"[{"p":[],"edit":{"text":[2,5,""]}}]"#, r#"[{"p":[],"edit":{"other":[0,0,""]}}]"#, "7"] {
-        let mine = t.clone()
-        let refused = try { mine.apply(json(ops))?; false } catch { Misfit {} => true }
-        assert refused
-    }
-}
-
-priv fn ids(t: Tree) -> Vec<u64> {
-    let out: Vec<u64> = []
-    if t.root is .Some(r) {
-        out.push(r.id)
-        for k in r.kids { out.push(k.id) }
-    }
+priv fn rows(s: str) -> Vec<std.json.Value> {
+    let v = std.json.Value.parse(s) ?? std.json.Value.Null
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
     out
 }
 
-test "a node keeps its id until its own fields change" {
-    let t = Tree.read(json(r#"{"root":{"key":"root","children":[{"key":"a","text":"A"},{"key":"b","text":"B"}]}}"#))
-    let before = ids(t)
-    try { t.apply(json(r#"[{"p":[],"kids":[[1,1],[0,1]]},{"p":[0],"set":{"text":"C"}}]"#))? } catch { Misfit {} => assert false }
-    let after = ids(t)
-    assert after[0] == before[0] && after[2] == before[1] && !before.contains(after[1])
+priv fn text(ops: Vec<std.json.Value>) -> str { "[${std.text.join([o.encode() for o in ops], ",")}]" }
+
+/// Checks that the changes between the two lead from one to the other, and gives them.
+priv fn between(a: str, b: str) -> str {
+    let (old, new) = (rows(a), rows(b))
+    let ops = text(diff(old, new))
+    let got = old.clone()
+    try { apply(mut got, std.json.Value.parse(ops) ?? .Null)? } catch { Misfit {} => return "misfit $ops" }
+    if got.len() != new.len() { return "lost $ops" }
+    // The order of fields does not count.
+    for i in 0..new.len() { if change(got[i], new[i], .None) is .Some(_) || id_of(got[i]) != id_of(new[i]) { return "wrong $ops" } }
+    ops
 }
 
-// Many random edits, each checked against the screen they should give.
-
-priv const WORDS: [str; 9] = ["a", "é", "😀", "word ", "\n", "\"", "\\", "longer than most ", "{form.x}"]
-
-priv fn words(mut r: std.rand.Rng, most: u64) -> str {
-    let out = ""
-    for _ in 0..r.below(most) { out.push(WORDS[r.below(9)]) }
-    out
+test "a change says only what changed" {
+    assert between(r#"[{"id":"a","n":1,"t":"x"},{"id":"b","n":2}]"#, r#"[{"id":"a","n":2},{"id":"b","n":2}]"#) == r#"[{"id":"a","cut":["t"],"set":{"n":2}}]"#
+    assert between("[]", "[]") == "[]"
+    assert between(r#"[{"id":"a"}]"#, r#"[{"id":"a"},{"id":"b","n":1}]"#) == r#"[{"put":{"id":"b","n":1},"at":1}]"#
+    assert between(r#"[{"id":"a"},{"id":"b"}]"#, r#"[{"id":"b"}]"#) == r#"[{"del":"a"}]"#
 }
 
-priv fn scalar(mut r: std.rand.Rng) -> std.json.Value {
-    let k = r.below(8)
-    if k == 0 { .Null } else if k == 1 { .Bool { value: r.below(2) == 0 } } else if k == 2 { std.json.Value.from_u64(r.below(50)) }
-    else if k == 3 { json("[{\"set\":{\"q\":${r.below(9)}}},{\"go\":\"home\"}]") } else { .Str { value: words(mut r, 40) } }
+test "one row that moves is one operation, up or down" {
+    let five = r#"[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"e"}]"#
+    assert between(five, r#"[{"id":"e"},{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}]"#) == r#"[{"id":"e","at":0}]"#
+    assert between(five, r#"[{"id":"b"},{"id":"c"},{"id":"d"},{"id":"a","n":1},{"id":"e"}]"#) == r#"[{"id":"a","set":{"n":1},"at":3}]"#
 }
 
-priv fn tree(mut r: std.rand.Rng, depth: u64) -> std.json.Value {
-    let o = std.json.object()
-    o.push("type", .Str { value: if depth == 0 { "text" } else { "col" } })
-    o.push("key", .Str { value: "k${r.below(12)}" })
-    for name in ["text", "do", "at", "rec", "w"] { if r.below(3) == 0 { o.push(name, scalar(mut r)) } }
-    let n = if depth == 0 { 0u64 } else { r.below(6) }
-    if n > 0 {
-        let kids: buf<std.json.Value> = std.buf.new<std.json.Value>()
-        for _ in 0..n { kids.push(tree(mut r, depth - 1)) }
-        o.push("children", .List { items: move kids })
+test "any shuffle ends well" {
+    let all: Vec<str> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    let seed: u64 = 7
+    let last = "[]"
+    for _round in 0..400 {
+        let left = all.clone()
+        let out: Vec<str> = []
+        while left.len() > 0 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let i = (seed / 65536) % left.len()
+            if (seed / 7) % 5 > 0 { out.push("{\"id\":\"${left[i]}\",\"n\":${(seed / 1000) % 3}}") }
+            let _ = try left.remove(i)
+        }
+        let now = "[${std.text.join(out, ",")}]"
+        let ops = between(last, now)
+        assert ops.starts_with("[")
+        last = now
     }
-    (move o).finish()
 }
 
-/// `s` with something changed somewhere in it.
-priv fn touched(s: str, mut r: std.rand.Rng) -> str {
-    let at: Vec<u64> = [0]
-    for i in 0..s.len() { if !inside(s, i) { at.push(i) } }
-    let from = at[r.below(at.len())]
-    let to = if r.below(2) == 0 { from } else { at[r.below(at.len())] }
-    if from <= to { "${s[0..from]}${words(mut r, 4)}${s[to..s.len()]}" } else { "$s${words(mut r, 4)}" }
+test "a longer text sends only the place that changed, and never half a letter" {
+    let base = "This answer is long enough that sending it whole each time would be a waste."
+    let ops = between("[{\"id\":\"m\",\"text\":\"$base\"}]", "[{\"id\":\"m\",\"text\":\"$base Ünd\"}]")
+    assert ops == "[{\"id\":\"m\",\"edit\":{\"text\":[${base.len()},0,\" Ünd\"]}}]"
+    assert between("[{\"id\":\"m\",\"text\":\"$base ü\"}]", "[{\"id\":\"m\",\"text\":\"$base ö\"}]").starts_with("[")
 }
 
-/// `v`, a node, with a few changes at random places.
-priv fn edited(v: std.json.Value, mut r: std.rand.Rng) -> std.json.Value {
-    let .Object { keys, values } = v else { return v.clone() }
-    let o = std.json.object()
-    for i in 0..keys.len() {
-        let name = keys.get(i)
-        if name != "children" {
-            let k = r.below(20)
-            if k == 0 && name != "key" { continue }
-            if k == 1 { o.push(name, if name == "key" { std.json.Value.Str { value: "k${r.below(12)}" } } else { scalar(mut r) }) }
-            else if k < 6 && name == "text" && values.get(i).as_str() is .Some(s) { o.push(name, .Str { value: touched(s, mut r) }) }
-            else { o.push(name, values.get(i)) }
-            continue
-        }
-        let kids: Vec<std.json.Value> = []
-        for k in 0..values.get(i).len() {
-            if values.get(i).at_view(k) is .Some(kid) {
-                if r.below(12) == 0 { kids.push(tree(mut r, r.below(3))) }
-                if r.below(12) != 0 { kids.push(edited(kid, mut r)) }
-            }
-        }
-        if kids.len() > 1 && r.below(6) == 0 { r.shuffle(mut kids) }
-        if kids.len() == 0 { continue }
-        let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
-        for k in kids { list.push(k.clone()) }
-        o.push("children", .List { items: move list })
-    }
-    if r.below(20) == 0 && v.get_view("extra") is .None { o.push("extra", scalar(mut r)) }
-    (move o).finish()
-}
-
-priv fn screen(root: std.json.Value, mut r: std.rand.Rng) -> std.json.Value {
-    let o = std.json.object()
-    for name in ["view", "title", "picking", "picked"] { if r.below(3) > 0 { o.push(name, scalar(mut r)) } }
-    if r.below(30) > 0 { o.push("root", root) }
-    (move o).finish()
-}
-
-test "a client that follows every change has the screen a new client gets" {
-    for seed in 0..40 {
-        let r = std.rand.seeded(seed)
-        let root = tree(mut r, 4)
-        let was = screen(root, mut r)
-        let held = Tree.read(was)
-        for _ in 0..40 {
-            root = edited(root, mut r)
-            let now = screen(root, mut r)
-            try { held.apply(json(diff(was, now).encode()))? } catch { Misfit {} => assert false }
-            assert same(held.value(), now)
-            was = move now
-        }
+test "what does not fit is refused" {
+    let some = rows(r#"[{"id":"a","t":"short"}]"#)
+    for bad in ["{}", r#"[{"del":"b"}]"#, r#"[{"id":"a","edit":{"t":[3,9,""]}}]"#, r#"[{"put":{"id":"z"},"at":7}]"#] {
+        let now = some.clone()
+        let fits = try { apply(mut now, std.json.Value.parse(bad) ?? .Null)?; true } catch { Misfit {} => false }
+        assert !fits
     }
 }

@@ -1,0 +1,137 @@
+/// Finds things by the words in them, fast enough to do it with every key that is pressed: one long text
+/// with a line for each thing, which is read from end to end.
+namespace crypt
+
+/// `starts` has where each line begins; a line of a thing that changed or went is marked in `gone`.
+pub struct Words {
+    priv text: std.bytes.Bytes
+    priv starts: Vec<u64>
+    priv keys: Vec<str>
+    priv gone: Vec<bool>
+    priv lines: Map<str, u64>
+    priv dead: u64
+}
+
+/// How many of the most fitting things are put in order. More than this nobody looks through.
+priv const RANKED: u64 = 2000
+
+pub fn Words.new() -> Words { Words { text: std.bytes.Bytes.new(), starts: [], keys: [], gone: [], lines: Map.new(), dead: 0 } }
+
+pub fn Words.len(w: Words) -> u64 { w.starts.len() - w.dead }
+
+/// Letters small, and one space before every word and nowhere else, so that a word is found by its beginning.
+priv fn spread(s: str, most: u64, mut out: std.bytes.Bytes) {
+    let gap = true
+    let to = std.num.min<u64>(s.len(), most)
+    for i in 0..to {
+        let b = s.byte(i)
+        let small = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if small >= 128 || std.text.is_ascii_alnum(small) {
+            if gap { out.push_byte(' '); gap = false }
+            out.push_byte(small)
+        } else { gap = true }
+    }
+}
+
+/// The words of what somebody typed, each as [[spread]] writes it, at most six. An `s` at the end goes, so
+/// that `cards` finds `card`.
+pub fn words_of(typed: str) -> Vec<str> {
+    let flat = std.bytes.Bytes.new()
+    spread(typed, 400, mut flat)
+    let out: Vec<str> = []
+    for w in (flat.to_str() ?? "").split(" ") {
+        if w.len() == 0 || out.len() >= 6 { continue }
+        let word = if w.len() > 3 && w.ends_with("s") && !w.ends_with("ss") { w[0..w.len() - 1].clone() } else { w.clone() }
+        if !out.contains(word) { out.push(word) }
+    }
+    out
+}
+
+/// Puts `key` in with its title and its other words, in place of what it had.
+pub fn Words.put(mut w: Words, key: str, title: str, other: str) {
+    w.drop(key)
+    w.lines.insert(key.clone(), w.starts.len())
+    w.starts.push(w.text.len())
+    w.keys.push(key.clone())
+    w.gone.push(false)
+    spread(title, 400, mut w.text)
+    w.text.push_byte(1)
+    spread(other, 4000, mut w.text)
+    w.text.push_byte('\n')
+    if w.dead > 1000 && w.dead * 2 > w.starts.len() { w.pack() }
+}
+
+pub fn Words.drop(mut w: Words, key: str) {
+    let .Some(i) = w.lines.remove(key) else { return }
+    w.gone[i] = true
+    w.dead += 1
+}
+
+/// Leaves out the lines that are gone.
+priv fn Words.pack(mut w: Words) {
+    let old = std.mem.replace(mut w, Words.new())
+    for i in 0..old.starts.len() {
+        if old.gone[i] { continue }
+        let to = if i + 1 < old.starts.len() { old.starts[i + 1] } else { old.text.len() }
+        w.lines.insert(old.keys[i].clone(), w.starts.len())
+        w.starts.push(w.text.len())
+        w.keys.push(old.keys[i].clone())
+        w.gone.push(false)
+        w.text.push_bytes(old.text.view_of()[old.starts[i]..to])
+    }
+}
+
+/// The line that byte `at` is in, looking from line `from` on.
+priv fn Words.line_at(w: Words, at: u64, from: u64) -> u64 {
+    let (lo, hi) = (from, w.starts.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if w.starts[mid] <= at { lo = mid } else { hi = mid } }
+    lo
+}
+
+pub struct Hits { count: u64 = 0, keys: Vec<str> = [] }
+
+/// The things that hold all of `want`, made by [[words_of]], whose key starts with `under`: best first, and among equals
+/// the first that was put in, or with `newest` the last. `count` is how many there are.
+pub fn Words.find(w: Words, want: Vec<str>, under: str, limit: u64, newest: bool) -> Hits {
+    if want.len() == 0 || w.starts.len() == 0 { return Hits {} }
+    // The longest word is the rarest, so it leads.
+    let lead: u64 = 0
+    for i in 1..want.len() { if want[i].len() > want[lead].len() { lead = i } }
+    let needles = [std.bytes.of_str(" $x") for x in want]
+    let all = w.text.view_of()
+    let count: u64 = 0
+    // A list for each score, so that the best need no sorting.
+    let ranks: Vec<Vec<u64>> = [[], [], [], []]
+    let (at, line): (u64, u64) = (0, 0)
+    while at < all.len() {
+        let hit = std.bytes.find(all, at, all.len(), needles[lead])
+        if hit >= all.len() { break }
+        line = w.line_at(hit, line)
+        let from = w.starts[line]
+        let to = if line + 1 < w.starts.len() { w.starts[line + 1] } else { all.len() }
+        at = to
+        if w.gone[line] || (under.len() > 0 && !w.keys[line].starts_with(under)) { continue }
+        let mid = std.bytes.find_byte(all, from, to, 1)
+        let (every, titled) = (true, true)
+        for n in needles {
+            let p = std.bytes.find(all, from, to, n)
+            if p >= to { every = false; break }
+            if p >= mid { titled = false }
+        }
+        if !every { continue }
+        count += 1
+        let first = needles[0]
+        let score: u64 = if titled && mid - from == first.len() && want.len() == 1 { 0 } else if titled && from + first.len() <= all.len() && all[from..from + first.len()] == first { 1 } else if titled { 2 } else { 3 }
+        ranks[score].push(line)
+        if newest || ranks[score].len() < RANKED { continue }
+        if ranks[score].len() > RANKED { let _ = try ranks[score].pop() }
+    }
+    let keys: Vec<str> = []
+    for r in ranks {
+        for i in 0..r.len() {
+            if keys.len() >= limit { break }
+            keys.push(w.keys[r[if newest { r.len() - 1 - i } else { i }]].clone())
+        }
+    }
+    Hits { count, keys }
+}

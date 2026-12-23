@@ -3,18 +3,22 @@ namespace coven
 priv const FEED: str = r#"{"title":"My PRs","source":{"github":"my_prs"},"into":"prs","every":"2m","key":"{item.id}","fields":{"title":"{item.title}"},"then":[{"ask":"Sum up"}]}"#
 
 /// Saves a record the way a person's action does.
-priv fn save(kind: str, id: str, fields: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } { let _ = write(kind, id, json(fields), "you", "")? }
+priv fn keep_row(kind: str, id: str, fields: str) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused } { let _ = write(kind, id, json(fields), by("you"), "")? }
 
 priv fn utc() -> time.TimeZone { time.TimeZone.utc() }
 
 /// Vampi's own open question, or `null`.
-priv fn question() -> std.json.Value needs { sql.Db } fails { sql.Error } {
-    for a in crypt.all("asks")? { if glamour.str_at(a, "status") == "pending" { return a.clone() } }
+priv fn question() -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    for a in crypt.all("asks")? { if veins.str_at(a, "status") == "pending" { return a.clone() } }
     .Null
 }
 
-priv fn reply(option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
-    act(me(), json("[{\"answer\":\"${glamour.str_at(question()?, "id")}\",\"option\":\"$option\"}]"), empty(), mut fx)?
+/// All it says.
+priv fn question_words() -> str needs { crypt.Crypt } fails { crypt.Broken } { let q = question()?; "${veins.str_at(q, "title")}\n${veins.str_at(q, "detail")}" }
+
+/// The person answers it.
+priv fn reply(option: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    press("{\"ask\":\"${veins.str_at(question()?, "id")}\",\"answer\":\"$option\"}", "{}", mut fx)?
 }
 
 /// How many feeds were started, how many agents.
@@ -28,24 +32,25 @@ priv fn started(fx: Vec<Effect>) -> (u64, u64) {
 priv fn item(id: str, title: str) -> std.json.Value { json("{\"id\":\"$id\",\"title\":\"$title\"}") }
 
 test "a feed reads nothing until a person allows it, and asks again when its source changes" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
         let fx: Vec<Effect> = []
-        save("feeds", "prs", FEED)?
+        keep_row("feeds", "prs", FEED)?
         tick(utc(), mut fx)?
         assert started(fx).0 == 0
-        assert glamour.str_at(question()?, "title").contains("My PRs")
-        assert questions("another")?.len() == 1 && glamour.str_at(questions("another")?[0], "chat") == "another"
-        reply("allow", mut fx)?
+        assert veins.str_at(question()?, "title").contains("My PRs")
+        assert questions()?.len() == 1 && has(listed(veins.at(questions()?[0], "options"))[0], "proof")
+        reply("once", mut fx)?
         tick(utc(), mut fx)?
         tick(utc(), mut fx)?
         assert started(fx).0 == 1
         assert question()?.is_null()
-        save("feeds", "prs", r#"{"title":"Pull requests"}"#)?
+        keep_row("feeds", "prs", r#"{"title":"Pull requests"}"#)?
         assert question()?.is_null()
-        save("feeds", "prs", r#"{"source":{"github":"my_issues"}}"#)?
+        keep_row("feeds", "prs", r#"{"source":{"github":"my_issues"}}"#)?
         assert !question()?.is_null()
-        reply("deny", mut fx)?
+        reply("no", mut fx)?
         on_got("prs", .Unchanged { state: "", wait_ms: 0 }, utc(), mut fx)?
         let before = started(fx).0
         tick(utc(), mut fx)?
@@ -54,57 +59,58 @@ test "a feed reads nothing until a person allows it, and asks again when its sou
 }
 
 test "what a feed finds becomes records, starts its agent on news only and is not undone" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
         let fx: Vec<Effect> = []
-        save("feeds", "prs", FEED)?
-        reply("allow", mut fx)?
+        keep_row("feeds", "prs", FEED)?
+        reply("once", mut fx)?
         on_got("prs", .Items { items: [item("1", "One")], state: "s", wait_ms: 0 }, utc(), mut fx)?
         assert crypt.all("prs")?.len() == 1 && started(fx).1 == 0
         on_got("prs", .Items { items: [item("1", "One"), item("2", "Two")], state: "s", wait_ms: 0 }, utc(), mut fx)?
         assert crypt.all("prs")?.len() == 2 && started(fx).1 == 1
         on_got("prs", .Items { items: [item("3", "Three")], state: "s", wait_ms: 0 }, utc(), mut fx)?
         assert started(fx).1 == 1
-        act(me(), json(r#"[{"put":"cards/a","fields":{"owner":"Vlad"}},{"undo":true}]"#), empty(), mut fx)?
+        tap(r#"[{"put":"cards","id":"a","fields":{"owner":"Vlad"}},{"do":"undo"}]"#, mut fx)?
         assert crypt.all("prs")?.len() > 0
         on_got("prs", .Failed { why: "gh is not signed in", wait_ms: 1000 }, utc(), mut fx)?
-        let f = with_status("feeds", crypt.get("feeds", "prs")? ?? empty())?
-        assert glamour.str_at(f, "status") == "trouble" && glamour.str_at(f, "why").contains("signed in")
+        let f = automation("feeds", crypt.get("feeds", "prs")? ?? empty())?
+        assert veins.str_at(f, "status") == "failing" && veins.str_at(f, "why").contains("signed in")
     }
 }
 
 test "a cron waits for its time, runs once when it was missed and needs leave to start agents" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
         let fx: Vec<Effect> = []
-        save("crons", "sweep", r#"{"title":"Sweep","when":"every 5m","do":[{"put":"cards/a","fields":{"owner":"Cron"}}]}"#)?
+        keep_row("crons", "sweep", r#"{"title":"Sweep","when":"every 5m","do":[{"put":"cards/a","fields":{"owner":"Cron"}}]}"#)?
         assert question()?.is_null()
-        // The first tick also learns when the day began.
-        let _ = note_day(utc())?
         assert !tick(utc(), mut fx)?
         assert int_at(tide("crons", "sweep")?, "due") > crypt.now_ms()
-        assert glamour.str_at(with_status("crons", crypt.get("crons", "sweep")? ?? empty())?, "next_run").contains(":")
+        assert veins.str_at(automation("crons", crypt.get("crons", "sweep")? ?? empty())?, "next").contains(":")
         set_tide("crons", "sweep", one("due", num(1)))?
         assert tick(utc(), mut fx)?
-        assert glamour.str_at(crypt.get("cards", "a")? ?? empty(), "owner") == "Cron"
+        assert veins.str_at(crypt.get("cards", "a")? ?? empty(), "owner") == "Cron"
         assert !tick(utc(), mut fx)?
-        save("crons", "brief", r#"{"title":"Brief","when":"every 5m","do":[{"ask":"Brief me"}]}"#)?
-        assert glamour.str_at(question()?, "title").contains("Brief me")
+        keep_row("crons", "brief", r#"{"title":"Brief","when":"every 5m","do":[{"ask":"Brief me"}]}"#)?
+        assert veins.str_at(question()?, "title").contains("Brief me")
         set_tide("crons", "brief", one("due", num(1)))?
         tick(utc(), mut fx)?
         assert started(fx).1 == 0
-        reply("allow", mut fx)?
+        reply("once", mut fx)?
         tick(utc(), mut fx)?
         assert started(fx).1 == 1
     }
 }
 
 test "a hook takes only signed deliveries" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
         let fx: Vec<Effect> = []
-        save("feeds", "in", r#"{"title":"In","source":{"hook":true},"into":"events","key":"{item.id}","fields":{"title":"{item.title}"}}"#)?
-        reply("allow", mut fx)?
+        keep_row("feeds", "in", r#"{"title":"In","source":{"hook":true},"into":"events","key":"{item.id}","fields":{"title":"{item.title}"}}"#)?
+        reply("once", mut fx)?
         let secret = hook_secret("in")?
         let body = r#"{"id":"e1","title":"Pushed"}"#
         let good = "sha256=${std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(body)))}"
@@ -117,19 +123,20 @@ test "a hook takes only signed deliveries" {
 }
 
 test "an agent can write a feed but never allow it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
         let fx: Vec<Effect> = []
         let c = std.json.object()
         c.push("title", text("PRs"))
-        crypt.patch("chats", "r1", c.finish(), "vampi")?
-        let said = tool("put_record", r#"{"kind":"feeds","id":"prs","fields":{"title":"My PRs","source":{"github":"my_prs"},"into":"prs","every":"2m","key":"{item.id}","fields":{"title":"{item.title}"}}}"#)?
+        crypt.patch("chats", "r1", c.finish(), by("vampi"))?
+        let said = tool("put_records", r#"{"records":[{"kind":"feeds","id":"prs","fields":{"title":"My PRs","source":{"github":"my_prs"},"into":"prs","every":"2m","key":"{item.id}","fields":{"title":"{item.title}"}}}]}"#)?
         assert !said.starts_with("refused")
         let q = question()?
-        assert glamour.str_at(q, "chat") == "r1"
-        assert tool("put_record", "{\"kind\":\"asks\",\"id\":\"${glamour.str_at(q, "id")}\",\"fields\":{\"status\":\"answered\"}}")?.starts_with("refused")
+        assert veins.str_at(q, "chat") == "r1"
+        assert tool("put_records", "{\"records\":[{\"kind\":\"asks\",\"id\":\"${veins.str_at(q, "id")}\",\"fields\":{\"status\":\"answered\"}}]}")?.starts_with("refused")
         tick(utc(), mut fx)?
         assert started(fx).0 == 0
-        assert tool("put_record", r#"{"kind":"feeds","id":"bad","fields":{"title":"Bad","source":{"web":"http://127.0.0.1/"},"into":"x","every":"2m","key":"{item.id}","fields":{"title":"{item.title}"}}}"#)?.starts_with("refused")
+        assert tool("put_records", r#"{"records":[{"kind":"feeds","id":"bad","fields":{"title":"Bad","source":{"web":"http://127.0.0.1/"},"into":"x","every":"2m","key":"{item.id}","fields":{"title":"{item.title}"}}}]}"#)?.starts_with("refused")
     }
 }

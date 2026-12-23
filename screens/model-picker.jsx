@@ -153,7 +153,7 @@ export function ModelChip({ use, open, onPress, short }) {
   const now = modelOf(models, use), level = levelOf(now, use), agent = agents.get(use.agent), gone = !!use.model && !now && models.some(m => m.agent === use.agent)
   const name = gone ? 'Model no longer offered' : now ? now.name : use.model || agent?.name || 'Choose a model'
   return (
-    <Row w="hug" h={screen.narrow ? 40 : 28} pad={[8, 0]} gap={7} radius={inner(s)} bg={open ? 'raised' : undefined} hover={{ bg: 'raised' }} onPress={onPress} tip="Model and reasoning"
+    <Row w="hug" minW={short ? Math.max(96, s.sizes.sm * 8) : undefined} h={screen.narrow ? 40 : 28} pad={[8, 0]} gap={7} radius={inner(s)} bg={open ? 'raised' : undefined} hover={{ bg: 'raised' }} onPress={onPress} tip="Model and reasoning"
       label={'Model: ' + name + (level ? '. Reasoning: ' + level.name : '')}>
       {use.agent && <AgentMark agent={use.agent} size={14} color="muted" />}
       <Text size="sm" lines={1} color={gone ? 'warn' : 'text'}>{name}</Text>
