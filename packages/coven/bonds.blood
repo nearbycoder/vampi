@@ -1,19 +1,589 @@
 /// Bonds are connections to other software: MCP servers and services with an address and a key. The
 /// record `bonds/<id>` holds what screens show. Keys and tokens live in `meta`, which no record tool,
-/// view or agent can read.
+/// view or agent can read: `bond:<id>` holds a bond's keys and how it is doing, `bond-tools:<id>` the
+/// tools its server listed.
+///
+/// Only a person at a screen adds a bond, stores a key or changes what a tool may do. An agent can
+/// suggest one, and the question shows exactly what would be added. What agents do with a bond's
+/// tools is in calls.blood.
 namespace coven
+
+/// A person's answer to an agent's suggestion comes back under this, then the suggestion's terms.
+priv const SUGGEST_ASK: str = "vampi:bond/"
+/// How long a server may take to connect before we stop believing it will. The first start of a
+/// program can include its download.
+priv const CONNECT_MS: i64 = 360_000
+priv const FIRST_RETRY_MS: i64 = 15_000
+priv const LAST_RETRY_MS: i64 = 1_800_000
+/// Keys that belong to a browser sign-in, so they are never sent as headers.
+priv fn is_sign_in_key(name: str) -> bool { name == "client_id" || name == "client_secret" }
+
+priv fn bond_notes(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    std.json.Value.parse(crypt.meta("bond:$id")? ?? "{}") ?? empty()
+}
+
+priv fn note_bond(id: str, fields: std.json.Value) needs { sql.Db } fails { sql.Error } {
+    crypt.set_meta("bond:$id", crypt.merge(bond_notes(id)?, fields).encode())?
+}
 
 /// `{"bond":"linear","task":"connect"}`. docs/ARCHITECTURE.md lists the tasks.
 priv fn bond_task(who: Who, a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
-    let _ = (who.device.len(), fx.len())
-    fail Refused { why: "`${glamour.str_at(a, "bond")}` cannot be connected yet" }
+    // Feeds and crons run as this device. Their actions are checked too when they are written.
+    if who.device == "vampi" { fail Refused { why: "only a person at a screen can change integrations" } }
+    let id = glamour.str_at(a, "bond")
+    let task = glamour.str_at(a, "task")
+    if task == "add" {
+        let _ = add_bond(spec_of(id, glamour.at(a, "fields"))?, mut fx)?
+        return
+    }
+    let b = crypt.get("bonds", id)? ?? fail Refused { why: "that integration is not here any more" }
+    match task {
+        "connect" | "check" => connect(b, mut fx)?,
+        "disconnect" | "cancel" => disconnect(b, mut fx)?,
+        "remove" => remove_bond(id, mut fx)?,
+        "secret" => {
+            let value = glamour.str_at(a, "value").trim()
+            store_key(b, glamour.str_at(a, "name"), value, mut fx)?
+            forget_draft(who, value)?
+        }
+        "tool" => set_mode(b, glamour.str_at(a, "tool"), glamour.str_at(a, "mode"))?,
+        _ => fail Refused { why: "there is nothing called `$task` to do with an integration" },
+    }
+}
+
+// --- Adding ---
+
+/// `s` as a bond's id, which starts its tools' names: lowercase letters, digits and single dashes.
+priv fn bond_id(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let low = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        let plain = (low >= 'a' && low <= 'z') || (low >= '0' && low <= '9')
+        if out.len() >= 24 { break }
+        if plain { out.push_byte(low) } else if out.len() > 0 && out.view_of()[out.len() - 1] != '-' { out.push_byte('-') }
+    }
+    let id = out.to_str() ?? ""
+    if id.ends_with("-") { id[0..id.len() - 1].clone() } else { id }
+}
+
+/// What a person or agent asks to add, checked: a catalog entry, or one of their own from `fields`.
+priv fn spec_of(name: str, fields: std.json.Value) -> std.json.Value fails { Refused } {
+    let known = from_catalog(name)
+    let url = glamour.str_at(fields, "url").trim()
+    let words = glamour.str_at(fields, "command").trim()
+    if url.len() == 0 && words.len() == 0 {
+        if known is .Some(c) { return c }
+        fail Refused { why: "give the address of a server, or the command that starts one" }
+    }
+    if url.len() > 0 && words.len() > 0 { fail Refused { why: "give an address or a command, not both" } }
+    if known is .Some(c) { fail Refused { why: "${glamour.str_at(c, "title")} is in the catalog; give yours another name" } }
+    let given = glamour.str_at(fields, "title").trim()
+    let id = bond_id(if name.trim().len() > 0 { name } else { given })
+    if id.len() == 0 { fail Refused { why: "give it a name with letters or digits" } }
+    if from_catalog(id) is .Some(c) { fail Refused { why: "${glamour.str_at(c, "title")} is in the catalog; give yours another name" } }
+
+    let o = std.json.object()
+    o.push("id", text(id))
+    o.push("title", text(clip(if given.len() > 0 { given } else { id }, 48)))
+    o.push("about", text(clip(glamour.str_at(fields, "about").trim(), 120)))
+    o.push("icon", text("link"))
+    o.push("site", text(""))
+    let via = if url.len() > 0 { "http" } else { "stdio" }
+    o.push("via", text(via))
+    if url.len() > 0 {
+        if web_trouble(url) is .Some(why) { fail Refused { why } }
+        o.push("url", text(url))
+    } else {
+        let args = args_in(glamour.at(fields, "args"))
+        let command = words.clone()
+        // A whole command line in one field, the way vendors' pages show it.
+        if args.len() == 0 {
+            args = split_line(words)
+            command = args[0].clone()
+            args = args.slice(1, args.len())
+        }
+        for part in args { if holds_secret(part) { fail Refused { why: "one of the arguments looks like a password or key. Other people on this machine can read a program's arguments, so name it under keys instead" } } }
+        o.push("command", text(command))
+        o.push("args", texts(args))
+    }
+    let wanted: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for n in names_in(glamour.at(fields, "needs")) {
+        if key_trouble(via, n) is .Some(why) { fail Refused { why } }
+        let k = std.json.object()
+        k.push("name", text(n))
+        k.push("label", text(n))
+        k.push("about", text(if via == "http" { "Sent as the header $n" } else { "Given to the program as $n" }))
+        wanted.push(k.finish())
+    }
+    o.push("needs", .List { items: move wanted })
+    let spec = o.finish()
+    // What a question shows must be what is run, so nothing in it may hide or reorder text.
+    if !is_plain(spec) { fail Refused { why: "it holds characters that cannot be shown" } }
+    spec
+}
+
+priv fn texts(list: Vec<str>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for s in list { out.push(text(s)) }
+    .List { items: move out }
+}
+
+/// `args` as a list, or as one line typed into a field.
+priv fn args_in(v: std.json.Value) -> Vec<str> {
+    if v is .Str { value } { return split_line(value) }
+    [glamour.show(x) for x in listed(v)]
+}
+
+/// Splits a command line on spaces, keeping what stands in single or double quotes together.
+priv fn split_line(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let open = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 } else { word.push_byte(b) }
+        } else if b == '"' || b == '\'' {
+            quote = b
+            open = true
+        } else if b == ' ' || b == '\t' || b == '\n' {
+            if open || word.len() > 0 { out.push(word.to_str() ?? "") }
+            word.clear()
+            open = false
+        } else { word.push_byte(b) }
+    }
+    if open || word.len() > 0 { out.push(word.to_str() ?? "") }
+    out
+}
+
+/// Names of keys: a list, a list of `{"name"}`, or one line with commas or spaces between.
+priv fn names_in(v: std.json.Value) -> Vec<str> {
+    let raw: Vec<str> = if v is .Str { value } { split_line(value.replace(",", " ")) } else { [if x.is_object() { glamour.str_at(x, "name") } else { glamour.show(x) } for x in listed(v)] }
+    let out: Vec<str> = []
+    for n in raw { if n.trim().len() > 0 && !out.contains(n.trim()) { out.push(n.trim()) } }
+    out
+}
+
+priv fn web_trouble(url: str) -> Option<str> {
+    let .Some(u) = (try std.url.parse(url)).ok() else { return .Some("that is not a web address") }
+    let _ = u
+    let secure = url.starts_with("https://")
+    if !secure && !url.starts_with("http://") { return .Some("the address must start with https://") }
+    let from: u64 = if secure { 8 } else { 7 }
+    let end = url.find_from("/", from) ?? url.len()
+    let host = url[from..end].clone()
+    let bare = host.starts_with("127.0.0.1:") || host == "127.0.0.1" || host.starts_with("localhost:") || host == "localhost" || host.starts_with("[::1]")
+    if !secure && !bare { return .Some("the address must start with https://, or anyone on the way could read what is sent") }
+    if host.contains("@") || holds_secret(url) { return .Some("the address looks like it holds a password or key, and addresses are shown on screen. Name the key under keys instead") }
+    .None
+}
+
+/// Whether `s` looks like it carries a secret. It cannot catch every one, but it stops the usual.
+priv fn holds_secret(s: str) -> bool {
+    let low = s.lower()
+    for word in ["key=", "token=", "secret=", "password="] { if low.contains(word) { return true } }
+    for word in ["key", "token", "secret", "password"] { if low.starts_with("-") && low.ends_with(word) { return true } }
+    let scheme = low.find("://") ?? return false
+    let end = low.find_from("/", scheme + 3) ?? low.len()
+    low[scheme + 3..end].contains("@")
+}
+
+/// Why `name` cannot be a key: a header's name, or an environment variable's.
+priv fn key_trouble(via: str, name: str) -> Option<str> {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || (b == '-' && via == "http") || (b >= '0' && b <= '9' && i > 0)
+        if !ok { return .Some("`$name` cannot be the name of a ${if via == "http" { "header" } else { "variable" }}") }
+    }
+    let low = name.lower()
+    if via == "http" && (low == "host" || low == "connection" || low == "accept" || low == "origin" || low == "transfer-encoding" || low == "expect" || low == "upgrade" || low.starts_with("content-") || low.starts_with("mcp-")) {
+        return .Some("`$name` is a header Vampi sets itself")
+    }
+    .None
+}
+
+/// `false` when a text in `v` holds control characters or marks that hide or turn round what follows.
+priv fn is_plain(v: std.json.Value) -> bool {
+    match v {
+        .Str { value } => {
+            for c in value.chars() {
+                if c < 32 || c == 127 || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF { return false }
+            }
+            true
+        }
+        .List { items } => { for i in 0..items.len() { if !is_plain(items.get(i)) { return false } }; true }
+        .Object { values, .. } => { for i in 0..values.len() { if !is_plain(values.get(i)) { return false } }; true }
+        _ => true,
+    }
+}
+
+/// Adds a bond from a checked `spec`, and connects it when nothing is missing.
+priv fn add_bond(spec: std.json.Value, mut fx: Vec<Effect>) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let id = glamour.str_at(spec, "id")
+    if crypt.get("bonds", id)? is .Some(b) { fail Refused { why: "${glamour.str_at(b, "title")} is already here" } }
+    let o = std.json.object()
+    for name in ["title", "about", "icon", "site", "via", "url", "command"] { o.push(name, text(glamour.str_at(spec, name))) }
+    o.push("args", .List { items: list_buf(listed(glamour.at(spec, "args"))) })
+    o.push("on", flag(false))
+    o.push("status", text("off"))
+    o.push("why", text(""))
+    o.push("link", text(""))
+    o.push("needs", .List { items: list_buf([crypt.set_field(n, "set", flag(false)) for n in listed(glamour.at(spec, "needs"))]) })
+    o.push("tools", .List { items: std.buf.new<std.json.Value>() })
+    crypt.put("bonds", id, o.finish(), "you")?
+    let b = crypt.get("bonds", id)? ?? empty()
+    let lacks = missing(b)
+    if lacks.len() == 0 { connect(b, mut fx)? } else { update("bonds", id, one("why", text("Needs ${std.text.join(lacks, " and ")}")))? }
+    id
+}
+
+priv fn list_buf(list: Vec<std.json.Value>) -> buf<std.json.Value> {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in list { out.push(x.clone()) }
+    out
+}
+
+priv fn remove_bond(id: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    drop_calls_of(id, "The person removed this integration.", mut fx)?
+    fx.push(.Bond { errand: .Close { id: id.clone() } })
+    crypt.delete("bonds", id, "you")?
+    crypt.drop_meta("bond:$id")?
+    crypt.drop_meta("bond-tools:$id")?
+    tools_changed()?
+}
+
+// --- Keys ---
+
+/// Labels of the keys `b` cannot do without and does not have.
+priv fn missing(b: std.json.Value) -> Vec<str> {
+    [glamour.str_at(n, "label") for n in listed(glamour.at(b, "needs")) if !glamour.truthy(glamour.at(n, "set")) && !glamour.truthy(glamour.at(n, "optional"))]
+}
+
+priv fn store_key(b: std.json.Value, name: str, value: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let id = glamour.str_at(b, "id")
+    let title = glamour.str_at(b, "title")
+    if value.len() > 8192 { fail Refused { why: "that is too long to be a key" } }
+    for i in 0..value.len() {
+        // A line break in a header would let the rest pass for another header.
+        let c = value.byte(i)
+        if c == 0 || c == 127 || (c < 32 && glamour.str_at(b, "via") == "http") { fail Refused { why: "a key cannot hold line breaks; copy it again" } }
+    }
+    let needs: Vec<std.json.Value> = []
+    let found = false
+    for n in listed(glamour.at(b, "needs")) {
+        let this = glamour.str_at(n, "name") == name
+        if this { found = true }
+        needs.push(if this { crypt.set_field(n, "set", flag(value.len() > 0)) } else { n.clone() })
+    }
+    if !found { fail Refused { why: "$title asks for no such key" } }
+    let keys = glamour.at(bond_notes(id)?, "keys")
+    note_bond(id, one("keys", crypt.merge(keys, one(name, if value.len() > 0 { text(value) } else { .Null }))))?
+    update("bonds", id, one("needs", .List { items: list_buf(needs) }))?
+    let now = crypt.get("bonds", id)? ?? empty()
+    let lacks = missing(now)
+    if lacks.len() == 0 { return connect(now, mut fx)? }
+    disconnect(now, mut fx)?
+    update("bonds", id, one("why", text("Needs ${std.text.join(lacks, " and ")}")))?
+}
+
+/// Clears a key out of this screen's live state, where a view with a bound input would leave it. The
+/// client clears its own draft.
+priv fn forget_draft(who: Who, value: str) needs { sql.Db } fails { sql.Error } {
+    if value.len() == 0 { return }
+    let gone = std.json.object()
+    if glamour.at(seat(who)?, "state") is .Object { keys, values } {
+        for i in 0..keys.len() { if glamour.show(values.get(i)).contains(value) { gone.push(keys.get(i), .Null) } }
+    }
+    let gone = gone.finish()
+    if gone.len() > 0 { set_state(who, gone)? }
+}
+
+/// `words` from a server with any of its keys that it repeats taken out.
+priv fn scrub(id: str, words: str) -> str needs { sql.Db } fails { sql.Error } {
+    let out = words.clone()
+    if glamour.at(bond_notes(id)?, "keys") is .Object { values, .. } {
+        for i in 0..values.len() {
+            let secret = glamour.show(values.get(i))
+            if secret.len() >= 6 { out = out.replace(secret, "•••") }
+        }
+    }
+    out
+}
+
+/// How to reach `b`, with its keys in place: headers for an address, variables for a program.
+priv fn door_of(b: std.json.Value) -> bond.Door needs { sql.Db } fails { sql.Error } {
+    let id = glamour.str_at(b, "id")
+    let via = glamour.str_at(b, "via")
+    let headers: Vec<(str, str)> = []
+    let env: Vec<(str, str)> = []
+    let args = [glamour.show(x) for x in listed(glamour.at(b, "args"))]
+    let known = from_catalog(id) is .Some(_)
+    if glamour.at(bond_notes(id)?, "keys") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            let value = glamour.show(values.get(i))
+            if is_sign_in_key(name) { continue }
+            let at = args.len()
+            for j in 0..args.len() { if known && args[j] == "{$name}" { at = j } }
+            if at < args.len() { args[at] = value }
+            // Vendors show the bare key, and its header wants a word before it.
+            else if via == "http" { headers.push((name.clone(), if name == "Authorization" && !value.contains(" ") { "Bearer $value" } else { value })) }
+            else { env.push((name.clone(), value)) }
+        }
+    }
+    bond.Door { id, via, url: glamour.str_at(b, "url"), headers, command: glamour.str_at(b, "command"), args, env }
+}
+
+// --- Connecting ---
+
+priv fn set_status(id: str, status: str, why: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let o = std.json.object()
+    o.push("status", text(status))
+    o.push("why", text(why))
+    if status != "sign_in" { o.push("link", text("")) }
+    update("bonds", id, o.finish())?
+}
+
+priv fn connect(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let lacks = missing(b)
+    if lacks.len() > 0 { fail Refused { why: "${glamour.str_at(b, "title")} needs ${std.text.join(lacks, " and ")} first" } }
+    let id = glamour.str_at(b, "id")
+    note_bond(id, one("failures", .Null))?
+    update("bonds", id, one("on", flag(true)))?
+    open_bond(b, mut fx)?
+}
+
+priv fn open_bond(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let id = glamour.str_at(b, "id")
+    note_bond(id, one("due", num(crypt.now_ms() + CONNECT_MS)))?
+    set_status(id, "connecting", "")?
+    fx.push(.Bond { errand: .Open { door: door_of(b)? } })
+}
+
+priv fn disconnect(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let id = glamour.str_at(b, "id")
+    drop_calls_of(id, "The person turned this integration off.", mut fx)?
+    update("bonds", id, one("on", flag(false)))?
+    set_status(id, "off", "")?
+    fx.push(.Bond { errand: .Close { id } })
+    tools_changed()?
+}
+
+/// Connections ended with the last server process. Those that are on open again at the first tick.
+priv fn recover_bonds() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    crypt.drop_meta("calls")?
+    for b in crypt.all("bonds")? {
+        if !glamour.truthy(glamour.at(b, "on")) { continue }
+        let id = glamour.str_at(b, "id")
+        let o = std.json.object()
+        o.push("due", num(0))
+        o.push("failures", .Null)
+        note_bond(id, o.finish())?
+        set_status(id, "failed", "")?
+    }
+}
+
+/// Opens what is due, and gives up on what never answered. `true` when a screen may have changed.
+priv fn tick_bonds(mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = crypt.now_ms()
+    let any = expire_calls(now, mut fx)?
+    for b in crypt.all("bonds")? {
+        let status = glamour.str_at(b, "status")
+        if !glamour.truthy(glamour.at(b, "on")) || (status != "failed" && status != "connecting") { continue }
+        let id = glamour.str_at(b, "id")
+        if int_at(bond_notes(id)?, "due") > now { continue }
+        any = true
+        if status == "failed" { open_bond(b, mut fx)? } else { bond_failed(b, "It did not answer in time")? }
+    }
+    any
+}
+
+/// Writes down why a connection failed and when to try again: soon at first, then ever more slowly.
+priv fn bond_failed(b: std.json.Value, why: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let id = glamour.str_at(b, "id")
+    let failures = int_at(bond_notes(id)?, "failures") + 1
+    let wait = FIRST_RETRY_MS
+    for _i in 1..std.num.min(failures, 12) { wait = std.num.min(wait * 2, LAST_RETRY_MS) }
+    let o = std.json.object()
+    o.push("failures", num(failures))
+    o.push("due", num(crypt.now_ms() + wait))
+    note_bond(id, o.finish())?
+    set_status(id, "failed", clip(scrub(id, why)?, 300))?
+    tools_changed()?
 }
 
 /// A connected server answered.
 pub fn on_reply(r: bond.Reply, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
-    let _ = fx.len()
     match r {
-        .Failed { id, why } => update("bonds", id, one("why", text(why)))?,
+        .Answered { call, text: words, failed } => on_answered(call, words, failed, mut fx)?,
+        .Opened { id, tools, .. } => {
+            if waiting_for(id)? is .Some(b) { on_opened(b, tools)? }
+        }
+        .Failed { id, why } => {
+            if waiting_for(id)? is .Some(b) { bond_failed(b, why)? }
+        }
+        .SignIn { id, where } => {
+            let .Some(b) = waiting_for(id)? else { return }
+            let title = glamour.str_at(b, "title")
+            let keyed = glamour.at(bond_notes(id)?, "keys").len() > 0
+            note_bond(id, one("where", text(where)))?
+            // Trying again changes nothing until the person does something, so it waits for them.
+            let signs_in = glamour.truthy(glamour.at(from_catalog(id) ?? empty(), "sign_in")) || where.len() > 0
+            set_status(id, "sign_in", if keyed && !signs_in { "$title did not accept the key" } else if keyed { "$title did not accept the key. Check it, or sign in" } else { "Sign in to $title to connect" })?
+            tools_changed()?
+        }
+    }
+}
+
+/// The bond an answer is about, unless it was turned off or removed meanwhile.
+priv fn waiting_for(id: str) -> Option<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let .Some(b) = crypt.get("bonds", id)? else { return .None }
+    if glamour.truthy(glamour.at(b, "on")) { .Some(b) } else { .None }
+}
+
+priv fn on_opened(b: std.json.Value, tools: Vec<bond.Tool>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let id = glamour.str_at(b, "id")
+    let modes = glamour.at(bond_notes(id)?, "modes")
+    let shown: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let kept: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for t in tools {
+        // A tool that starts to change things asks again, whatever the person said when it only read.
+        let turned = false
+        for old in listed(glamour.at(b, "tools")) {
+            if glamour.str_at(old, "name") == t.name && t.writes && !glamour.truthy(glamour.at(old, "writes")) { turned = true }
+        }
+        if turned && glamour.str_at(modes, t.name) == "auto" { modes = crypt.merge(modes, one(t.name, .Null)) }
+        let said = glamour.str_at(modes, t.name)
+        let o = std.json.object()
+        o.push("name", text(t.name))
+        o.push("about", text(clip(scrub(id, t.about)?, 240)))
+        o.push("writes", flag(t.writes))
+        o.push("mode", text(if said.len() > 0 { said } else if t.writes { "ask" } else { "auto" }))
+        shown.push(o.finish())
+        let k = std.json.object()
+        k.push("name", text(t.name))
+        k.push("about", text(clip(scrub(id, t.about)?, 1000)))
+        k.push("input", if glamour.str_at(t.input, "type") == "object" { t.input.clone() } else { one("type", text("object")) })
+        kept.push(k.finish())
+    }
+    crypt.set_meta("bond-tools:$id", std.json.Value.List { items: move kept }.encode())?
+    let o = std.json.object()
+    o.push("failures", .Null)
+    o.push("due", .Null)
+    o.push("modes", modes)
+    note_bond(id, o.finish())?
+    update("bonds", id, one("tools", .List { items: move shown }))?
+    set_status(id, "ready", "")?
+    tools_changed()?
+}
+
+priv fn set_mode(b: std.json.Value, tool: str, mode: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    if mode != "auto" && mode != "ask" && mode != "off" { fail Refused { why: "a tool is `auto`, `ask` or `off`" } }
+    let id = glamour.str_at(b, "id")
+    let found = false
+    let tools: Vec<std.json.Value> = []
+    for t in listed(glamour.at(b, "tools")) {
+        let this = glamour.str_at(t, "name") == tool
+        if this { found = true }
+        tools.push(if this { crypt.set_field(t, "mode", text(mode)) } else { t.clone() })
+    }
+    if !found { fail Refused { why: "${glamour.str_at(b, "title")} has no such tool" } }
+    note_bond(id, one("modes", crypt.merge(glamour.at(bond_notes(id)?, "modes"), one(tool, text(mode)))))?
+    update("bonds", id, one("tools", .List { items: list_buf(tools) }))?
+    tools_changed()?
+}
+
+// --- Suggestions ---
+
+/// An agent's `suggest_bond`. Asks the person, showing exactly what would be added, and returns
+/// what to tell the agent.
+priv fn suggest(run: Run, a: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let spec = spec_of(glamour.str_at(a, "bond"), crypt.merge(a, one("bond", .Null)))?
+    let id = glamour.str_at(spec, "id")
+    let title = glamour.str_at(spec, "title")
+    if crypt.get("bonds", id)? is .Some(b) { fail Refused { why: "$title is already here; it is ${glamour.str_at(b, "status")}" } }
+    let terms = veins.fingerprint(spec)
+    let said = crypt.meta("suggested:$terms")? ?? ""
+    if said == "no" { fail Refused { why: "the person said no to this before. They can add it themselves in Settings" } }
+    let ask = "$SUGGEST_ASK$terms"
+    let open: u64 = 0
+    for q in crypt.under("asks", run.chat, 60)? {
+        if glamour.str_at(q, "ask") == ask { return "The person has already been asked. Its tools appear once they agree and it connects." }
+        if glamour.str_at(q, "ask").starts_with(SUGGEST_ASK) { open += 1 }
+    }
+    if open >= 3 { fail Refused { why: "the person has three suggestions waiting; let them answer those first" } }
+    crypt.set_meta("suggested:$terms", spec.encode())?
+    let options = std.json.Value.parse(r#"[{"id":"allow","name":"Add it"},{"id":"deny","name":"Don't add"}]"#) ?? .Null
+    let q = std.json.object()
+    q.push("chat", text(run.chat))
+    q.push("ask", text(ask))
+    q.push("title", text(spec_words(spec)))
+    q.push("options", options)
+    q.push("status", text("pending"))
+    let _ = crypt.patch("asks", crypt.child_id(run.chat)?, q.finish(), "vampi")?
+    "The person has been asked to add $title. Its tools appear once they agree and it connects, which may need a key or a sign-in. Do not wait for it."
+}
+
+/// Everything adding `spec` would do, in words.
+priv fn spec_words(spec: std.json.Value) -> str {
+    let title = glamour.str_at(spec, "title")
+    let known = from_catalog(glamour.str_at(spec, "id")) is .Some(_)
+    let out = if known { "Add $title from the catalog?" } else { "Add \"$title\"? It is not in Vampi's catalog, so add it only if you know it." }
+    if glamour.str_at(spec, "via") == "http" { out.push("\nIt connects to ${glamour.str_at(spec, "url")}") } else {
+        out.push("\nIt runs this program on your machine, with your access to it:\n${glamour.str_at(spec, "command")}")
+        for x in listed(glamour.at(spec, "args")) {
+            let part = glamour.show(x)
+            out.push(if part.len() == 0 || part.contains(" ") || part.contains("\"") { " ${text(part).encode()}" } else { " $part" })
+        }
+    }
+    let wants = [glamour.str_at(n, "label") for n in listed(glamour.at(spec, "needs")) if !glamour.truthy(glamour.at(n, "optional"))]
+    if wants.len() > 0 { out.push("\nIt will need: ${std.text.join(wants, ", ")}") }
+    out
+}
+
+priv fn settle_suggestion(ask: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let terms = ask[SUGGEST_ASK.len()..ask.len()].clone()
+    let spec = std.json.Value.parse(crypt.meta("suggested:$terms")? ?? "") ?? return
+    if option != "allow" { return crypt.set_meta("suggested:$terms", "no")? }
+    crypt.drop_meta("suggested:$terms")?
+    let _ = add_bond(spec, mut fx)?
+}
+
+// --- Views ---
+
+/// A button that changes integrations is the person's own hand, so no written view may bring a new
+/// one: an agent could label it "Next". Views that have such buttons keep them, and may move and
+/// restyle them. An action taken whole from a record or state could be anything, so none may be.
+priv fn bond_view_problems(id: str, next: std.json.Value, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let had: Vec<str> = []
+    presses(crypt.get("views", id)? ?? empty(), "", mut had)
+    let has: Vec<str> = []
+    presses(next, "", mut has)
+    for p in has {
+        if p == LOOSE_ACTION { out.push("an action must be written out in the view, not taken whole from a `{template}`") }
+        else if !had.contains(p) { out.push("only Settings can hold buttons that change integrations; open it with {\"go\":\"settings-bonds\"}, or call suggest_bond") }
+    }
+}
+
+priv const LOOSE_ACTION: str = "{}"
+
+/// Collects the actions in `v` that change bonds, and [[LOOSE_ACTION]] for each that cannot be read.
+/// `field` is the field `v` is in, blank inside a list of actions' own objects.
+priv fn presses(v: std.json.Value, field: str, mut out: Vec<str>) {
+    let acts = field == "do" || field == "enter"
+    match v {
+        .Str { .. } => if acts { out.push(LOOSE_ACTION.clone()) },
+        .List { items } => for i in 0..items.len() { presses(items.get(i), field, mut out) },
+        .Object { keys, values } => {
+            if has(v, "bond") && has(v, "task") { out.push(v.encode()) }
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                let branch = acts && has(v, "when") && has(v, "then") && (key == "then" || key == "else")
+                presses(values.get(i), if branch { field } else { key }, mut out)
+            }
+        }
         _ => {}
     }
 }

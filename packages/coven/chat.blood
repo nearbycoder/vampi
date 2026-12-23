@@ -82,6 +82,7 @@ priv fn with_recap(chat: str, words: str) -> str needs { sql.Db } fails { sql.Er
 }
 
 priv fn delete_chat(chat: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    end_calls(chat, "The person deleted this chat.", mut fx)?
     fx.push(.Stop { chat: chat.clone() })
     for kind in ["messages", "asks"] {
         for m in crypt.under(kind, chat, 100_000)? { crypt.delete(kind, glamour.str_at(m, "id"), "you")? }
@@ -178,16 +179,19 @@ pub fn on_ask(chat: str, ask: str, title: str, options: std.json.Value) needs { 
 /// Questions exist only while they are open.
 priv fn drop_ask(id: str) needs { sql.Db } fails { sql.Error } { crypt.pour("asks", id, .None)? }
 
-priv fn answer(id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db } fails { sql.Error } {
+priv fn answer(id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     // Another device, or a second tap, got here first.
     let .Some(a) = crypt.get("asks", id)? else { return }
     drop_ask(id)?
     let ask = glamour.str_at(a, "ask")
-    if ask.starts_with(OWN_ASK) { settle(ask, option)? } else { fx.push(.Answer { ask, option: option.clone() }) }
+    if ask.starts_with(CALL_ASK) { answer_call(ask[CALL_ASK.len()..ask.len()].clone(), option, mut fx)? }
+    else if ask.starts_with(SUGGEST_ASK) { settle_suggestion(ask, option, mut fx)? }
+    else if ask.starts_with(OWN_ASK) { settle(ask, option)? } else { fx.push(.Answer { ask, option: option.clone() }) }
 }
 
 /// The turn ended. `trouble` is empty when it went well. Prompts that waited start the next turn.
 pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    end_calls(chat, "This turn has ended.", mut fx)?
     let .Some(c) = crypt.get("chats", chat)? else { return }
     close_text(chat)?
     close_asks(chat)?

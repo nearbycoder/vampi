@@ -6,7 +6,10 @@ namespace coven
 pub struct Run { chat: str, agent: str, who: Who }
 
 /// An HTTP status and a JSON body.
-pub struct Reply { status: u16, body: str }
+///
+/// When `held` names a call, the answer comes later in an [[Effect.Say]]. `token` is then what the
+/// agent wants named in news that it is still going, as JSON, or blank.
+pub struct Reply { status: u16, body: str, held: str = "", token: str = "" }
 
 priv const TOOLS: str = r##"[
 {"name":"guide","description":"The whole view language, plus feeds (live outside data such as GitHub) and crons (schedules). Read it before changing a view.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
@@ -25,7 +28,7 @@ priv const TOOLS: str = r##"[
 ]"##
 
 /// Kinds an agent may look at. The rest hold the person's devices and other conversations.
-priv fn is_readable(kind: str) -> bool { crypt.is_journaled(kind) || kind == "agents" || kind == "bonds" }
+priv fn is_readable(kind: str) -> bool { crypt.is_journaled(kind) || kind == "agents" || kind == "bonds" || kind == "catalog" }
 
 /// The most of one tool result an agent is sent.
 priv const RESULT_BYTES: u64 = 60_000
@@ -52,7 +55,7 @@ priv fn hello(asked: str) -> std.json.Value {
     info.push("version", text("0.1.0"))
     let o = std.json.object()
     o.push("protocolVersion", text(if known { asked } else { "2025-06-18" }))
-    o.push("capabilities", one("tools", empty()))
+    o.push("capabilities", one("tools", one("listChanged", flag(true))))
     o.push("serverInfo", info.finish())
     o.finish()
 }
@@ -117,7 +120,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
         if kind.len() == 0 { return list_kinds()? }
         if !is_readable(kind) { fail Refused { why: "`$kind` is private to the person" } }
         let limit = glamour.at(a, "limit").as_u64() ?? 100
-        let rows = crypt.all(kind)?
+        let rows = if kind == "catalog" { catalog()? } else { crypt.all(kind)? }
         let out = "${rows.len()} in `$kind`"
         for i in 0..rows.len() { if i < limit { out.push("\n${rows[i].encode()}") } }
         return out
@@ -169,6 +172,7 @@ priv fn edit_view(run: Run, id: str, old: str, new: str) -> str needs { sql.Db, 
     let parsed = std.json.Value.parse(next) ?? fail Refused { why: "nothing was changed: the result is not valid JSON; check commas and brackets" }
     if !parsed.is_object() { fail Refused { why: "nothing was changed: a view must be an object" } }
     let bad = view_problems(id, parsed)
+    bond_view_problems(id, parsed, mut bad)?
     if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     crypt.put("views", id, parsed, run.agent)?
     "Changed. It is live."
