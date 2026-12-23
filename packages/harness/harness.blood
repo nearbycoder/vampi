@@ -1,0 +1,298 @@
+/// The harness runs an agent a person already has, for one turn, and reports what it does as
+/// [[Event]]s. It only starts the vendor's own program: sign-in, limits and models stay there.
+///
+/// Claude Code and Codex run in their print modes. Antigravity and OpenCode speak the Agent Client
+/// Protocol, where the agent may ask and the person answers through [[Control]]. Each is told, in
+/// its own settings, to use no tools but Vampi's.
+namespace harness
+
+pub const VERSION: str = "0.1.0"
+
+/// The environment variable that carries `mcp_token` to Claude Code and Codex.
+priv const TOKEN: str = "VAMPI_MCP_TOKEN"
+priv const TICK_NS: u64 = 100_000_000
+/// How long an agent may take to end by itself before it is killed.
+priv const GRACE_NS: u64 = 2_000_000_000
+priv const SIGTERM: i32 = 15
+
+/// One turn. `cwd` is an empty folder kept for this chat: agents tie sessions to their folder.
+/// Blank `session` starts a new one, and blank `model` is the vendor's default.
+pub struct Job { chat: str, agent: str, prompt: str, session: str, system: str, model: str, cwd: str, mcp_url: str, mcp_token: str }
+
+/// An installed agent.
+pub struct Found { agent: str, name: str, path: str, version: str }
+
+/// One thing the person may answer.
+pub struct Choice { id: str, name: str }
+
+pub enum Event {
+    /// The vendor's session id, for resuming.
+    Session { id: str },
+    Text { delta: str },
+    Thinking { delta: str },
+    /// `status` is `running`, `done` or `failed`.
+    Tool { id: str, name: str, status: str },
+    /// The run waits until [[Control.answer]] or [[Control.stop]].
+    Ask { id: str, title: str, options: Vec<Choice> },
+    Done,
+    Failed { message: str },
+}
+
+/// Agent id, its program and its name.
+priv fn agents() -> Vec<(str, str, str)> {
+    [("claude", "claude", "Claude Code"), ("codex", "codex", "Codex"), ("antigravity", "agy", "Antigravity"), ("opencode", "opencode", "OpenCode")]
+}
+
+/// The program's path. Services often start with a short `PATH`, so this also looks where the
+/// vendors' installers put things.
+priv fn locate(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which(program, .BinaryOnly) is .Some(p) { return .Some(p) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dirs: Vec<str> = ["/usr/local/bin", "/opt/homebrew/bin"]
+    if !home.is_empty() { dirs.push("$home/.local/bin") }
+    for d in dirs { if std.sys.which("$d/$program", .BinaryOnly) is .Some(p) { return .Some(p) } }
+    .None
+}
+
+/// The first word of `--version` output that starts with a number: `codex-cli 0.179.0` is `0.179.0`.
+priv fn version_in(printed: str) -> str {
+    for w in printed.replace("\n", " ").split(" ") {
+        let bare = if w.starts_with("v") { w[1..w.len()].clone() } else { w.clone() }
+        if bare.len() > 0 && bare.byte(0) >= '0' && bare.byte(0) <= '9' { return bare }
+    }
+    ""
+}
+
+/// The agents installed here. It only asks each for `--version`, never for a session.
+pub fn detect() -> Vec<Found> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out: Vec<Found> = []
+    for a in agents() {
+        let .Some(path) = locate(a.1) else { continue }
+        let cmd = std.sys.command(path)
+        std.sys.arg(mut cmd, "--version")
+        cmd.timeout_ns = 10_000_000_000
+        let printed = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => continue }
+        out.push(Found { agent: a.0.clone(), name: a.2.clone(), path, version: version_in(printed) })
+    }
+    out
+}
+
+/// Runs one turn and blocks until it ends. The last event is exactly one `Done` or `Failed`; a
+/// stopped run is `Done`.
+pub fn run(job: Job, events: std.sync.Sink<(str, Event)>, control: Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    control.expect(job.chat)
+    let asks: Vec<str> = []
+    let end = provide { std.sys.Env.Fixed(control.env.clone()) } { try { drive(job, events, control, mut asks)? } catch {
+        e => Event.Failed { message: "Could not run ${job.agent}: ${std.text.show(e)}" },
+    } }
+    // Before the last event: whoever hears it may start the next run at once.
+    finish(control, job.chat, asks)
+    let _ = events.send((job.chat.clone(), move end))
+}
+
+priv fn speaks_acp(agent: str) -> bool { agent == "antigravity" || agent == "opencode" }
+
+priv fn drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Control, mut asks: Vec<str>) -> Event needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let program = ""
+    let name = job.agent.clone()
+    for a in agents() { if a.0 == job.agent { program = a.1.clone(); name = a.2.clone() } }
+    if program.is_empty() { return .Failed { message: "There is no agent named ${job.agent}" } }
+    let .Some(path) = locate(program) else { return .Failed { message: "$name is not installed on this machine" } }
+    if !confine(job.agent, job.cwd)? {
+        return .Failed { message: "${job.cwd} already holds $name settings that are not Vampi's" }
+    }
+    let cmd = std.sys.command(path)
+    cmd.args = arguments(job)
+    cmd.cwd = job.cwd.clone()
+    let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != TOKEN]
+    env.push("$TOKEN=${job.mcp_token}")
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let end = try { talk(mut child, job, events, control, mut asks)? } catch {
+        e => Event.Failed { message: "Lost ${job.agent}: ${std.text.show(e)}" },
+    }
+    child.close_stdin()
+    let _ = child.wait_within(GRACE_NS) ?? .None
+    // Also ends anything the agent left running in its process group.
+    std.sys.IoChild.abort(move child)
+    end
+}
+
+/// The command line. It holds no secret, because other users can read it.
+priv fn arguments(job: Job) -> Vec<str> {
+    match job.agent {
+        "claude" => claude_arguments(job),
+        "codex" => codex_arguments(job),
+        // The agent is the one [[limits]] writes. `--sandbox` is a second fence: a name `agy`
+        // cannot find falls back to its default agent without an error.
+        "antigravity" => ["acp", "--sandbox", "--agent", "vampi"],
+        _ => ["acp"],
+    }
+}
+
+priv fn claude_arguments(job: Job) -> Vec<str> {
+    // Claude Code fills `${NAME}` from its environment.
+    let header = obj([("Authorization", s("Bearer $${VAMPI_MCP_TOKEN}"))])
+    let server = obj([("type", s("http")), ("url", s(job.mcp_url)), ("headers", header)])
+    let config = obj([("mcpServers", obj([("vampi", server)]))])
+    let out: Vec<str> = [
+        "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", config.encode(),
+        "--allowedTools", "mcp__vampi",
+    ]
+    if !job.system.is_empty() { out.push("--append-system-prompt"); out.push(job.system.clone()) }
+    if !job.model.is_empty() { out.push("--model"); out.push(job.model.clone()) }
+    if !job.session.is_empty() { out.push("--resume"); out.push(job.session.clone()) }
+    out
+}
+
+/// Codex tools and extras a run must not have. MCP tools are not in this list.
+priv const CODEX_OFF: [str; 14] = [
+    "shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent", "image_generation", "view_image",
+    "browser_use", "computer_use", "goals", "tool_suggest", "sleep_tool", "skill_mcp_dependency_install",
+]
+
+priv fn codex_arguments(job: Job) -> Vec<str> {
+    let out: Vec<str> = ["exec"]
+    if !job.session.is_empty() { out.push("resume") }
+    for flag in ["--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"] { out.push(flag.clone()) }
+    // A JSON string is also a TOML string. `approve` is Codex's setting for trusting a server's
+    // tools; it covers Vampi's server and nothing else.
+    let settings: Vec<str> = [
+        "sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"",
+        "mcp_servers.vampi.url=${s(job.mcp_url).encode()}",
+        "mcp_servers.vampi.bearer_token_env_var=\"$TOKEN\"",
+        "mcp_servers.vampi.required=true",
+        "mcp_servers.vampi.default_tools_approval_mode=\"approve\"",
+    ]
+    for name in CODEX_OFF { settings.push("features.$name=false") }
+    if !job.system.is_empty() { settings.push("developer_instructions=${s(job.system).encode()}") }
+    for x in settings { out.push("-c"); out.push(x.clone()) }
+    if !job.model.is_empty() { out.push("-m"); out.push(job.model.clone()) }
+    if !job.session.is_empty() { out.push(job.session.clone()) }
+    out.push("-")
+    out
+}
+
+/// The settings file that leaves an agent only Vampi's tools, for agents that read one from the
+/// folder they work in. Claude Code and Codex take theirs as arguments.
+priv fn limits(agent: str) -> Option<(str, str)> {
+    match agent {
+        "opencode" => .Some(("opencode.json", """
+// Written by Vampi: agents here may use only Vampi's tools.
+{"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"vampi_*","resource":"*","effect":"allow"}]}
+""")),
+        "antigravity" => .Some((".agents/agents/vampi.md", """
+---
+# Written by Vampi: agents here may use only Vampi's tools.
+name: vampi
+description: Works in Vampi through Vampi's own tools.
+tools: []
+excludeDefaultComponents: true
+inheritMcp: true
+mainAgent: true
+subagent: false
+---
+
+You work in Vampi, software people change by asking. Your tools are those of the `vampi` MCP server.
+""")),
+        _ => .None,
+    }
+}
+
+/// Writes the settings file. `false` when a file of someone else's is in its place.
+priv fn confine(agent: str, cwd: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(file) = limits(agent) else { return true }
+    let path = std.path.join(cwd, file.0)
+    if std.sys.Fs.exists(path)? {
+        let now = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => "", _ => ? }
+        if !now.contains("Written by Vampi") { return false }
+    }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? cwd.clone())?
+    std.sys.write_text(path, file.1)?
+    true
+}
+
+/// Adds `chunk` to the unfinished line in `rest` and returns the lines it completes.
+priv fn lines_in(mut rest: std.bytes.Bytes, chunk: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..chunk.len() {
+        if chunk[i] == '\n' {
+            rest.push_bytes(chunk[from..i])
+            let line = rest.to_str() ?? ""
+            if !line.trim().is_empty() { out.push(line) }
+            rest.clear()
+            from = i + 1
+        }
+    }
+    rest.push_bytes(chunk[from..chunk.len()])
+    out
+}
+
+/// Feeds the agent and reads it until the turn ends, the agent dies or the person stops it.
+priv fn talk(mut child: std.sys.IoChild, job: Job, events: std.sync.Sink<(str, Event)>, control: Control, mut asks: Vec<str>) -> Event needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let acp = speaks_acp(job.agent)
+    let a = acp_start(job, "ask${std.sys.Clock.wall().ns}")
+    if !acp {
+        // An agent that refuses its arguments closes stdin; its stderr says why.
+        let _ = try child.write_all(std.bytes.of_str(job.prompt).view_of())
+        child.close_stdin()
+    }
+    let rest = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let complaints = std.bytes.Bytes.new()
+    let stopping: Option<u64> = .None
+    loop {
+        if acp {
+            for line in std.mem.take(mut a.out) { let _ = try child.write_all(std.bytes.of_str("$line\n").view_of()) }
+        }
+        chunk.clear()
+        let quiet = false
+        let got = try { child.read_stdout_within(mut chunk, TICK_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { quiet = true; 0 },
+            _ => ?
+        }
+        if complaints.len() < 65536 { let _ = try child.read_stderr_within(mut complaints, 0) }
+        for line in lines_in(mut rest, chunk.view_of()) {
+            let found = match job.agent {
+                "claude" => claude_line(mut a.turn, line),
+                "codex" => codex_line(mut a.turn, line),
+                _ => acp_line(mut a, line),
+            }
+            for e in move found {
+                if e is .Ask { id, title: _, options } {
+                    wait_on(control, id, options)
+                    asks.push(id.clone())
+                }
+                let _ = events.send((job.chat.clone(), move e))
+            }
+        }
+        let over = !quiet && got == 0
+        if quiet && child.try_wait()? is .Some(_) { over = true }
+        if stopping is .Some(since) {
+            if over || a.turn.end is .Some(_) || std.sys.Clock.now() - since > GRACE_NS { return .Done }
+        } else if a.turn.end is .Some(end) {
+            return end.clone()
+        } else if over {
+            return .Failed { message: last_words(job.agent, a.turn.error, complaints) }
+        } else if is_stopped(control, job.chat) {
+            stopping = .Some(std.sys.Clock.now())
+            if acp { if !acp_cancel(mut a) { return .Done } } else {
+                let _ = try std.sys.Process.kill(child.pid().to_u64(), SIGTERM)
+            }
+        } else {
+            let open = [x.id.clone() for x in a.asked]
+            for id in open { if answer_to(control, id) is .Some(option) { acp_answer(mut a, id, option) } }
+        }
+    }
+}
+
+/// Why an agent ended without a result: its last error, or the end of what it wrote to stderr.
+priv fn last_words(agent: str, error: str, complaints: std.bytes.Bytes) -> str {
+    if !error.is_empty() { return error.clone() }
+    let all = std.sys.decode_utf8_lossy(complaints.view_of().to_vec()).trim()
+    if all.is_empty() { return "$agent ended without an answer" }
+    if all.len() <= 2000 { return all }
+    all[all.floor_char_boundary(all.len() - 2000)..all.len()].clone()
+}
