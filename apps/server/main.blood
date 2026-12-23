@@ -67,15 +67,13 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
         provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), http.SseHub.Memory(http.SseHubConfig {}) } {
             coven.open(seeds())?
             if args.name is .Some(n) { crypt.set_meta("env_name", n)? }
-            let found = harness.detect()
-            note_agents(found)?
             let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), config: http.Config { idle_ms: 120_000 } }
             let code = if args.pair || crypt.all("devices")?.len() == 0 { coven.invite()? } else { "" }
             let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
             defer { signals.close() ?? () }
             let (server, handle) = http.BoundServer.bind(config)?
             defer handle.release()
-            greet(args, found, handle.port(), code)
+            greet(args, handle.port(), code)
             serve(move server, dir, args.web, handle.port(), signals)
         }
     } catch {
@@ -85,18 +83,9 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
     }
 }
 
-/// Agents that were here before and are gone now show as missing, so old chats still have a name.
-priv fn note_agents(found: Vec<harness.Found>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    for a in crypt.all("agents")? { coven.set_agent(glamour.str_at(a, "id"), glamour.str_at(a, "name"), "", "missing")? }
-    for f in found { coven.set_agent(f.agent, f.name, f.version, "ready")? }
-}
-
-priv fn greet(args: Args, found: Vec<harness.Found>, port: u16, code: str) needs { std.sys.Stdio } {
+priv fn greet(args: Args, port: u16, code: str) needs { std.sys.Stdio } {
     let url = args.url ?? "http://127.0.0.1:$port"
     say("Vampi is awake at $url")
-    say(if found.len() == 0 { "No agents found. Install Claude Code, Codex, Antigravity or OpenCode, then restart." } else {
-        "Agents: ${std.text.join(["${f.name} ${f.version}" for f in found], ", ")}"
-    })
     if code.len() > 0 {
         say("\nPair a device within ten minutes:")
         say("  open   $url/#code=$code")
@@ -112,34 +101,48 @@ priv fn serve(move server: http.BoundServer, dir: str, web: str, port: u16, sign
 {
     let jobs: std.sync.Channel<harness.Job> = std.sync.Channel.unbounded()
     let events: std.sync.Channel<(str, harness.Event)> = std.sync.Channel.unbounded()
+    let agents: std.sync.Channel<Vec<harness.Found>> = std.sync.Channel.unbounded()
     let den = std.sync.Mutex.new(Den {})
     let control = harness.Control.new()
     let nest = Nest { work: std.path.join(dir, "work"), web: web.clone(), mcp_url: "http://127.0.0.1:$port/mcp" }
     scope {
+        let here = std.sys.Env.snapshot()
+        let looking = fork { look_around(agents, here) }
         let runners = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _i in 0..RUNNERS { runners.push_linear(fork { runner(jobs, events, control) }) }
-        attend(move server, den, jobs, events, control, nest, signals)
+        attend(move server, den, jobs, events, agents, control, nest, signals)
         let left = std.sync.Mutex.with(den) { mut d => d.runs.clone() }
         for r in left { control.stop(r.run.chat) }
         jobs.close()
+        std.tasks.Task.join_ok(move looking)
         Vec.drain_with(move runners) { move t => std.tasks.Task.join_ok(move t) }
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move events)
+    std.sync.Channel.release(move agents)
     harness.Control.release(move control)
     let _ = std.sync.Mutex.into_inner(move den)
 }
 
 /// Answers requests until a signal asks it to stop.
-priv fn attend(move server: http.BoundServer, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control, nest: Nest, signals: std.sys.SignalWatcher)
+priv fn attend(move server: http.BoundServer, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, agents: std.sync.Channel<Vec<harness.Found>>, control: harness.Control, nest: Nest, signals: std.sys.SignalWatcher)
     needs { sql.Db, http.SseHub, std.sys.Host }
 {
-    provide { Desk(den, jobs, control, nest), Pulse(den, jobs, events, control, nest), http.WorkerLane.None, http.PipeLane.None } {
+    provide { Desk(den, jobs, control, nest), Pulse(den, jobs, events, agents, control, nest), http.WorkerLane.None, http.PipeLane.None } {
         server.run_on_signals(signals) catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vampi: the server stopped: $kind")
             e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
         }
     }
+}
+
+/// Asks which agents are installed, off the main thread because each program takes a moment.
+priv fn look_around(agents: std.sync.Channel<Vec<harness.Found>>, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let found = provide { std.sys.Env.Fixed(env.clone()) } { harness.detect() }
+    if found.len() == 0 { say("No agents found. Install Claude Code, Codex, Antigravity or OpenCode, then restart.") } else {
+        say("Agents: ${std.text.join(["${f.name} ${f.version}" for f in found], ", ")}")
+    }
+    let _ = agents.try_send(move found)
 }
 
 /// Runs queued jobs one after another until the server stops.

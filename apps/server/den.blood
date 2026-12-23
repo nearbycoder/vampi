@@ -9,7 +9,7 @@ priv const TICK_MS: u64 = 40
 priv struct Nest { work: str, web: str, mcp_url: str }
 
 /// One connected screen and the last thing it was sent.
-priv struct Seat { conn: http.ConnId, who: coven.Who, last: str = "" }
+priv struct Seat { conn: http.ConnId, who: coven.Who, last: str = "", frame: str = "" }
 
 /// A running agent and the token its tool calls carry.
 priv struct Live { token: str, run: coven.Run }
@@ -121,20 +121,37 @@ priv fn show(den: std.sync.Mutex<Den>) needs { sql.Db, http.SseHub } fails { sql
         d.dirty = false
         std.mem.take(mut d.seats)
     }
+    let frame = coven.frame()?
     for s in mut seats {
+        if frame != s.frame && http.SseHub.push_to(s.conn, http.SseFrame { event: "frame", data: frame.clone() }) { s.frame = frame.clone() }
         let now = coven.screen(s.who)?
         if now != s.last && http.SseHub.push_to(s.conn, http.SseFrame { event: "screen", data: now.clone() }) { s.last = now }
     }
     std.sync.Mutex.with(den) { mut d => d.seats = seats.clone() }
 }
 
+/// Agents that were here before and are gone now show as missing, so old chats still have a name.
+priv fn note_agents(found: Vec<harness.Found>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    for a in crypt.all("agents")? {
+        let id = glamour.str_at(a, "id")
+        let here = false
+        for f in found { if f.agent == id { here = true } }
+        if !here { coven.set_agent(id, glamour.str_at(a, "name"), "", "missing")? }
+    }
+    for f in found { coven.set_agent(f.agent, f.name, f.version, "ready")? }
+}
+
 /// The server's heartbeat, on the same thread as every request.
-priv layer Pulse(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control, nest: Nest): http.Ticker
+priv layer Pulse(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, agents: std.sync.Channel<Vec<harness.Found>>, control: harness.Control, nest: Nest): http.Ticker
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio }
 {
     fn on_tick(_now_ms: u64) -> http.TickAction {
         try {
             let heard = hear(den, jobs, events, control, nest)?
+            if agents.try_recv() is .Ok(found) {
+                note_agents(found)?
+                mark(den)
+            }
             if heard || is_dirty(den) { show(den)? }
         } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
         .Continue
