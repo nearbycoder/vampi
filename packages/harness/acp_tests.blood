@@ -1,0 +1,199 @@
+/// Models, efforts, tools and second turns over the Agent Client Protocol. The lines are what
+/// Antigravity 1.6.2 and OpenCode 2.6.7 printed on 2026-12-22, cut short.
+namespace harness
+
+priv const HELLO: str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{}},"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}"#
+
+/// Antigravity's answer to request `id`, which lists its settings with this model and effort chosen.
+priv fn settings(id: i64, model: str, effort: str) -> str {
+    let answer = r#"{"jsonrpc":"2.0","id":ID,"result":{"sessionId":"s1","configOptions":[
+{"id":"model","category":"model","type":"select","currentValue":"MODEL","options":[{"value":"gemini-4-neon","name":"Gemini Neon"},{"value":"gemini-4-carbon","name":"Gemini Carbon"}]},
+{"id":"thought_level","category":"thought_level","type":"select","currentValue":"EFFORT","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#
+    answer.replace("ID", "$id").replace("MODEL", model).replace("EFFORT", effort)
+}
+
+/// An update about the session `s1`.
+priv fn news(update: str) -> str {
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{UPDATE}}}"#.replace("UPDATE", update)
+}
+
+/// Hands over one line and returns what it told.
+priv fn heard_by(mut a: Acp, line: str) -> str {
+    let told_now = acp_line(mut a, line)
+    told(told_now)
+}
+
+/// A client whose session is open.
+priv fn opened(j: Job) -> Acp {
+    let a = acp_start(j, "ask")
+    let _ = heard_by(mut a, HELLO)
+    let _ = heard_by(mut a, settings(2, "gemini-4-neon", "high"))
+    a
+}
+
+priv fn last(a: Acp) -> str { a.out[a.out.len() - 1].clone() }
+
+test "the model is set first, then an effort that model has, then the prompt goes" {
+    let j = job("antigravity")
+    j.model = "gemini-4-carbon"
+    j.effort = "low"
+    let a = opened(j)
+    assert last(a).contains(r#""configId":"model","value":"gemini-4-carbon""#)
+    let _ = heard_by(mut a, settings(3, "gemini-4-carbon", "high"))
+    assert last(a).contains(r#""configId":"thought_level","value":"low""#)
+    let _ = heard_by(mut a, settings(4, "gemini-4-carbon", "low"))
+    assert last(a).contains("session/prompt") && a.out.len() == 5
+}
+
+test "nothing is set when the agent already has it, or the job leaves it to the vendor" {
+    let j = job("antigravity")
+    assert last(opened(j)).contains("session/prompt")
+    j.model = "gemini-4-neon"
+    j.effort = "high"
+    assert last(opened(j)).contains("session/prompt")
+}
+
+test "an effort the model lacks fails with the ones it has" {
+    let j = job("antigravity")
+    j.effort = "max"
+    let a = opened(j)
+    assert a.turn.end is .Some(.Failed { message }) && message == "This model has no effort called max. Choose one of: low, medium, high."
+    assert !last(a).contains("session/prompt")
+}
+
+test "an agent that is signed out says where to sign in" {
+    let a = acp_start(job("antigravity"), "ask")
+    let _ = heard_by(mut a, HELLO)
+    let _ = heard_by(mut a, r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#)
+    assert a.turn.end is .Some(.Failed { message }) && message == "Antigravity is signed out. Sign in from Settings, then try again."
+}
+
+test "a second turn goes out at once, and a blank choice goes back to the vendor's" {
+    let j = job("antigravity")
+    j.effort = "low"
+    let a = opened(j)
+    let _ = heard_by(mut a, settings(3, "gemini-4-neon", "low"))
+    assert !acp_ready(a)
+    let _ = heard_by(mut a, r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#)
+    assert acp_ready(a)
+    j.prompt = "again"
+    acp_next(mut a, j)
+    assert a.out.len() == 1 && last(a).contains("session/prompt") && last(a).contains("again")
+    // What is left of the first turn does not end the second.
+    assert heard_by(mut a, r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#) == "" && !acp_ready(a)
+    let _ = heard_by(mut a, r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#)
+    j.effort = ""
+    acp_next(mut a, j)
+    assert last(a).contains(r#""configId":"thought_level","value":"high""#)
+}
+
+test "a new token reaches an open session by resuming it" {
+    let j = job("opencode")
+    j.system = "be kind"
+    let a = acp_start(j, "ask")
+    let _ = heard_by(mut a, r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{}}}}}"#)
+    let _ = heard_by(mut a, r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#)
+    assert last(a).contains("be kind")
+    let _ = heard_by(mut a, r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+    j.mcp_token = "second"
+    acp_next(mut a, j)
+    assert a.out.len() == 1 && last(a).contains("session/resume") && last(a).contains("Bearer second") && last(a).contains(r#""sessionId":"s1""#)
+    let _ = heard_by(mut a, r#"{"jsonrpc":"2.0","id":4,"result":{}}"#)
+    assert last(a).contains("session/prompt") && !last(a).contains("be kind")
+}
+
+test "a tool tells its input and output once each, and not what Antigravity adds" {
+    let a = opened(job("antigravity"))
+    let all: Vec<Event> = []
+    for update in [
+        r#""sessionUpdate":"tool_call","name":"mcp_vampi_89d1c8f1_put_view","status":"pending","title":"Run mcp_vampi_89d1c8f1_put_view","rawInput":{"toolSummary":"Draw","id":"board"}"#,
+        r#""sessionUpdate":"tool_call_update","status":"in_progress","rawInput":{"toolSummary":"Draw","id":"board"}"#,
+        r#""sessionUpdate":"tool_call_update","status":"completed","rawOutput":"ok","content":[{"type":"content","content":{"type":"text","text":"Saved."}}]"#,
+    ] {
+        for e in acp_line(mut a, news("$update,\"toolCallId\":\"t1\"")) { all.push(e.clone()) }
+    }
+    assert all.len() == 2
+    assert all[0] is .Tool { name, status, input, output, .. } && name == "put_view" && status == "running" && input == r#"{"id":"board"}"# && output == ""
+    assert all[1] is .Tool { status, input, output, .. } && status == "done" && input == r#"{"id":"board"}"# && output == "Saved."
+}
+
+test "OpenCode's empty first arguments are no news, and its raw answer without words is not output" {
+    let a = opened(job("opencode"))
+    let first = acp_line(mut a, news(r#""sessionUpdate":"tool_call","toolCallId":"t","name":"vampi_ping","title":"vampi_ping","status":"pending","rawInput":{}"#))
+    assert first.len() == 1 && first[0] is .Tool { input, .. } && input == ""
+    let then = acp_line(mut a, news(r#""sessionUpdate":"tool_call_update","toolCallId":"t","status":"in_progress","rawInput":{"word":"garlic"}"#))
+    assert then.len() == 1 && then[0] is .Tool { input, name, .. } && name == "ping" && input == r#"{"word":"garlic"}"#
+    let done = acp_line(mut a, news(r#""sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","rawOutput":{"metadata":{"truncated":false}}"#))
+    assert done.len() == 1 && done[0] is .Tool { output, .. } && output == ""
+}
+
+test "thoughts are told as thoughts" {
+    let a = opened(job("antigravity"))
+    assert heard_by(mut a, news(r#""sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Look first."}"#)) == "thinking Look first.;"
+}
+
+test "Antigravity's list becomes one model with efforts, least first" {
+    let all = antigravity_models("""
+Fetching available models...
+gemini-4-neon-high	Gemini Neon (High)
+gemini-4-neon-xhigh	Gemini Neon (XHigh)
+gemini-4-neon-low	Gemini Neon (Low)
+gemini-pro-orchestrator-neon	Orchestrator (Neon)
+claude-opus-5-5-low	Claude Opus 5.5 (Low)
+""")
+    assert std.text.join(["${m.id}|${m.name}|${std.text.join(m.efforts, " ")}" for m in all], ";") == "gemini-4-neon|Gemini Neon|low high xhigh;gemini-pro-orchestrator-neon|Orchestrator (Neon)|;claude-opus-5-5|Claude Opus 5.5|low"
+}
+
+test "OpenCode's list keeps its order, names the provider, and drops models without tools" {
+    let all = opencode_models(r#"{"data":[
+{"id":"kimi-k3.2-flash","providerID":"opencode-go","name":"Kimi K3.2 Flash","capabilities":{"tools":true},"variants":[{"id":"low"},{"id":"high"}],"experimental":{"defaultVariant":"high"},"status":"active","enabled":true},
+{"id":"gpt-6-luna","providerID":"openai","name":"GPT-6 Luna","capabilities":{"tools":true},"variants":[],"status":"active","enabled":true},
+{"id":"painter","providerID":"openai","name":"Painter","capabilities":{"tools":false},"variants":[],"status":"active","enabled":true}]}"#,
+        r#"{"data":[{"id":"openai","name":"OpenAI"},{"id":"opencode-go","name":"OpenCode Go"}]}"#)
+    assert std.text.join(["${m.id}|${m.name}|${m.about}|${std.text.join(m.efforts, " ")}|${m.effort}" for m in all], ";") == "opencode-go/kimi-k3.2-flash|Kimi K3.2 Flash|OpenCode Go|low high|high;openai/gpt-6-luna|GPT-6 Luna|OpenAI||"
+}
+
+/// Answers each request at once, and tells every prompt which start of the program this is.
+priv const FAKE_OPENCODE: str = r#"#!/bin/sh
+n=0; [ -f "$0.n" ] && read n < "$0.n"; n=$((n+1)); echo $n > "$0.n"
+while read -r line; do
+    id=${line#*\"id\":}; id=${id%%,*}
+    case "$line" in
+        *'"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"resume\":{}}}}}";;
+        *'"session/prompt"'*)
+            echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$n\"}}}}"
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}";;
+        *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s\"}}";;
+    esac
+done
+"#
+
+test "one program takes a chat's turns, and a new token does not need another" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vampi-acp")?
+        defer std.r#test.TempDir.close(move dir)?
+        let bin = dir.join("opencode")?
+        std.sys.write_text(bin, FAKE_OPENCODE)?
+        let chmod = std.sys.command("/bin/chmod")
+        chmod.args = ["755", bin.clone()]
+        let _ = std.sys.Process.run_status(chmod)?
+        let env = std.sys.EnvMap.from([("PATH", dir.path())]) ?? std.sys.EnvMap.empty()
+        let control = provide { std.sys.Env.Fixed(env) } { Control.new() }
+        let events: std.sync.Channel<(str, Event)> = std.sync.Channel.unbounded()
+        let sink = events.sink()
+        let j = job("opencode")
+        j.cwd = dir.path()
+        run(j, sink, control)
+        j.session = "s"
+        run(j, sink, control)
+        j.mcp_token = "second"
+        run(j, sink, control)
+        j.model = "gone"
+        run(j, sink, control)
+        std.sync.Sink.release(move sink)
+        Control.release(move control)
+        let all = [e.1.clone() for e in std.sync.Channel.into_vec(move events)]
+        assert std.sys.Fs.read_text("$bin.n")?.trim() == "1"
+        assert told(all) == "session s;text 1;done;text 1;done;session s;text 1;done;failed OpenCode does not let Vampi choose a model. Set the model to its default, or update OpenCode.;"
+    }
+}
