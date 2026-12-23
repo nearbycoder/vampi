@@ -35,7 +35,7 @@ export default function Braille() {
       <Col w="fill" gap={14} pad={screen.narrow ? 16 : [30, 24]} bg="surface" radius={20} shadow={{ y: 8, blur: 26, color: '#2a2a2c1f' }}>
         <Row w="fill" gap={0} wrap minH={bw * 1.5 + 26}>
           {cells.map(([d, c], i) => <Col key={i} w={bw} align="center" gap={2}><Cell dots={d} w={bw} />
-            <Text size={13} color="muted">{c === '#' ? 'number' : c}</Text></Col>)}
+            <Text size={13} color="muted">{c === '#' ? '123' : c}</Text></Col>)}
           {!cells.length && <Text color="muted">Nothing to emboss yet</Text>}
         </Row>
         <Entry w="fill" value={text} onChange={t => setText(t.slice(0, 34))} size={screen.narrow ? 18 : 22} weight={500} placeholder="Write a name, a door sign, a label" label="Text to write in braille" />
