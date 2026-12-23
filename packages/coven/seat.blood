@@ -34,8 +34,8 @@ priv struct Seat {
     refused: Vec<Turndown> = [], say: Vec<str> = []
     /// The last step that was run, and the last that it was told of.
     done: i64 = 0, done_told: i64 = -1
-    /// Events since the last one it has seen.
-    out: Vec<Out> = [], unseen: u64 = 0, last: i64 = 0
+    /// Events since the last one it has seen, which is `seen`.
+    out: Vec<Out> = [], unseen: u64 = 0, seen: i64 = 0, last: i64 = 0
 }
 
 pub struct Room {
@@ -67,7 +67,7 @@ pub fn Room.devices(r: Room) -> Vec<str> {
 pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     if r.find(who) is .Some(i) {
         // Everything after `last` is still here, so it goes on as if nothing had happened.
-        if last > 0 && (last == r.seats[i].last || r.seats[i].out.any({ o => o.id == last })) {
+        if last > 0 && last >= r.seats[i].seen && last <= r.seats[i].last {
             see(mut r.seats[i], last)
             r.seats[i].here = true
             for o in mut r.seats[i].out { o.event = again(o.event) }
@@ -75,7 +75,7 @@ pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt
         }
         r.forget(i)
     }
-    let s = Seat { who: Who { device: who.device.clone(), client: who.client.clone() }, done: int_at(seat(who)?, "n") }
+    let s = Seat { who: Who { device: who.device.clone(), client: who.client.clone() }, done: int_at(seat(who)?, "n"), seen: r.last + 1 }
     for h in have { if s.has.len() < 400 { s.has.insert(h.clone()) } }
     for p in pages()? { if s.ahead.len() < AHEAD && !veins.truthy(veins.at(p, "hidden")) { s.ahead.push(veins.str_at(p, "path")) } }
     let hello = environment(VERSION)?
@@ -102,6 +102,8 @@ priv fn post_out(mut s: Seat, event: str, id: i64, data: str) {
 
 /// The client has seen everything up to event `id`.
 priv fn see(mut s: Seat, id: i64) {
+    if id <= s.seen || id > s.last { return }
+    s.seen = id
     s.out.retain { o => o.id > id }
     s.unseen = 0
     for o in s.out { s.unseen += o.data.len() }

@@ -1,0 +1,180 @@
+namespace coven
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+priv const BOARD: str = r##"import { Price } from 'parts/price'
+export const page = { title: 'Board', icon: 'board', about: 'Cards in columns' }
+export const samples = { './cards': [{ id: 'one', title: 'First' }] }
+export default function Board() {
+  const cards = useRecords('./cards')
+  return <Page title="Board">{cards.map(c => <Card key={c.id}>{c.title}</Card>)}</Page>
+}
+"##
+
+/// A pack as `scripts/pack.mjs` makes it, with a few modules.
+priv fn small_pack() -> str {
+    let all: Vec<(str, str, str, str)> = [
+        ("docs/PAGES.md", "", "# Writing pages", "{}"),
+        ("kit/controls", "", "export const Button = () => null", r#"{"parts":["Button"]}"#),
+        ("styles/night", "", "export const style = { title: 'Night', dark: true }", r#"{"title":"Night","dark":true,"style":{"title":"Night","dark":true}}"#),
+        ("styles/paper", "", "export const style = { title: 'Paper', dark: false }", r#"{"title":"Paper","dark":false,"style":{"title":"Paper","dark":false}}"#),
+        ("screens/shell", "", "import { Button } from 'kit/controls'\nexport default function Shell() { return <Outlet /> }", r#"{"imports":["kit/controls"]}"#),
+        ("screens/home", "", "export const page = { title: 'Home', icon: 'home' }\nexport default function Home() { return <Page /> }", r#"{"title":"Home","icon":"home"}"#),
+        ("screens/library", "", "export const page = { title: 'Library', icon: 'grid' }", r#"{"title":"Library","icon":"grid"}"#),
+        ("apps/board", "plan", BOARD.replace("import { Price } from 'parts/price'\n", ""), r#"{"title":"Board","icon":"board","about":"Cards in columns"}"#),
+        ("apps/timer", "time", "export const page = { title: 'Timer', icon: 'clock' }\nexport default function Timer() { return <Page /> }", r#"{"title":"Timer","icon":"clock","about":"Counts down"}"#),
+        ("apps/water", "health", "export const page = { title: 'Water', icon: 'drop' }\nexport default function Water() { return <Page /> }", r#"{"title":"Water","icon":"drop","about":"Glasses in a day"}"#),
+    ]
+    let (index, body) = ("", "")
+    for m in all { index.push("${m.0}\t${hash_of(m.2)}\t${body.len()}\t${m.2.len()}\t${m.1}\t\t${m.3}\n"); body.push(m.2) }
+    "vampi-pack 1 test ${index.len()}\n$index$body"
+}
+
+priv fn me() -> Who { Who { device: "d1", client: "abcdefabcdef" } }
+priv fn run() -> Run { Run { chat: "r1", agent: "claude", who: me() } }
+
+priv fn wait(ms: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.millis(ms)) }
+
+/// What a page asked for, as docs/WIRE.md has it.
+priv fn tap(actions: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } { act(me(), json(actions), mut fx)? }
+
+priv fn is_refused(actions: str) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } {
+    let fx: Vec<Effect> = []
+    try { tap(actions, mut fx)?; "" } catch { Refused { why } => why, _ => "broken" }
+}
+
+/// A person pressed the button that stands for `action`, with the words it has now.
+priv fn press(action: str, given: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    agree(me(), json(action), veins.str_at(words_row(json(action))?, "proof"), json(given), mut fx)?
+}
+
+priv fn tool(name: str, args: str) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    let r = mcp(run(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}", mut fx)?
+    let result = veins.at(json(r.body), "result")
+    let words = match veins.at(result, "content").at_view(0) { .Some(p) => veins.str_at(p, "text"), .None => "" }
+    if veins.truthy(veins.at(result, "isError")) { "refused: $words" } else { words }
+}
+
+priv fn is_paired(code: str) -> bool needs { crypt.Crypt, std.sys.Clock, std.sys.Random } { try { let _ = pair(code, "x")?; true } catch { _ => false } }
+
+/// The answer to a query as JSON lines.
+priv fn asked(q: str) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    try { let (rows, count) = answer_once(me(), json(q))?; "$count: ${std.text.join([r.encode() for r in rows], " ")}" } catch { Refused { why } => "refused: $why", _ => ? }
+}
+
+test "a pairing code works once and gives a token that names the device" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        open()?
+        let code = invite()?
+        assert code.len() == 9
+        let token = pair("  ${code.replace("-", "").trim()} ", "Phone")?
+        let .Some(device) = device_of(token)? else { assert false; return }
+        assert veins.str_at(crypt.get("devices", device)? ?? empty(), "name") == "Phone"
+        assert !is_paired(code)
+        assert device_of("vp_nope")? is .None
+        crypt.delete("devices", device, by("you"))?
+        assert device_of(token)? is .None
+    }
+}
+
+test "a page kept from the library follows it until somebody changes it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        // A new environment starts with one page from the library.
+        assert asked(r#"{"kind":"pages","where":{"app":"apps/board"}}"#)?.starts_with("1: ")
+        assert (module("pages/board")? ?? Mod { path: "", hash: "", meta: .Null, ours: true }).ours == false
+        tap(r#"[{"do":"keep","app":"apps/timer","instead":"board"}]"#, mut fx)?
+        let (rows, _n) = answer_once(me(), json(r#"{"kind":"pages","where":{"id":["timer","board"]},"sort":"order"}"#))?
+        assert rows.len() == 2 && veins.truthy(veins.at(rows[0], "hidden")) != veins.truthy(veins.at(rows[1], "hidden"))
+        assert veins.str_at(seat(me())?, "page") == "timer"
+        let said = tool("edit", r#"{"path":"pages/timer","edits":[{"old":"'Timer'","new":"'Tea timer'"}]}"#)?
+        assert said == "Saved and live, as version 1."
+        assert title_at("pages/timer")? == "Tea timer"
+        assert tool("edit", r#"{"path":"pages/timer","edits":[{"old":"'Timer'","new":"x"}]}"#)?.starts_with("refused: nothing was changed")
+        assert tool("write", r#"{"path":"pages/timer","source":"export const page = { title: 'T' "}"#)?.starts_with("refused: nothing was changed:\nline 1")
+        // Its history has the original, and any of it can be put back.
+        assert asked(r#"{"kind":"versions","where":{"of":"pages/timer"},"sort":"-n"}"#)?.starts_with("2: ")
+        press(r#"{"restore":"pages/timer","version":0}"#, "{}", mut fx)?
+        assert title_at("pages/timer")? == "Timer"
+        assert tool("undo", "{}")?.starts_with("Undid")
+        assert title_at("pages/timer")? == "Tea timer"
+        press(r#"{"delete_page":"timer"}"#, "{}", mut fx)?
+        assert module("pages/timer")? is .None
+    }
+}
+
+test "changes wait as a draft when the person wants to look first" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        tap(r#"[{"put":"settings","id":"safety","fields":{"pages":"draft"}}]"#, mut fx)?
+        assert is_refused(r#"[{"put":"settings","id":"safety","fields":{"pages":"live"}}]"#).len() > 0
+        assert tool("write", r#"{"path":"pages/tea","source":"export const page = { title: 'Tea' }\nexport default function Tea() { return <Page /> }"}"#)?.starts_with("Saved as a draft")
+        assert module("pages/tea")? is .None && module("pages/tea@draft")? is .Some(_)
+        assert asked(r#"{"kind":"drafts"}"#)?.contains("pages/tea")
+        press(r#"{"publish":"pages/tea"}"#, "{}", mut fx)?
+        assert module("pages/tea")? is .Some(_)
+        assert asked(r#"{"kind":"drafts"}"#)? == "0: "
+        press(r#"{"live":"pages"}"#, "{}", mut fx)?
+        assert tool("write", r#"{"path":"pages/tea","source":"export const page = { title: 'Tea two' }\nexport default function Tea() { return <Page /> }"}"#)?.starts_with("Saved and live")
+    }
+}
+
+test "pages write records, and nothing that is the server's or a person's to decide" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        tap(r#"[{"add":"cards","id":"a","fields":{"title":"One","n":2}},{"add":"board/cards","id":"b","fields":{"title":"Two"}},{"put":"cards","id":"a","fields":{"n":null,"done":true}}]"#, mut fx)?
+        assert asked(r#"{"kind":"cards"}"#)? == r#"1: {"title":"One","done":true,"id":"a"}"# || asked(r#"{"kind":"cards"}"#)?.contains("\"done\":true")
+        assert is_refused(r#"[{"add":"cards","id":"a","fields":{}}]"#).len() > 0
+        crypt.pour("asks", "q", .Some(json(r#"{"kind":"allow","title":"May I?"}"#)))?
+        let slipped: Vec<str> = []
+        for bad in [
+            r#"[{"put":"devices","id":"x","fields":{"token":"y"}}]"#, r#"[{"put":"asks","id":"q","fields":{"status":"answered"}}]"#,
+            r#"[{"put":"bonds","id":"x","fields":{}}]"#, r#"[{"put":"kit","id":"controls","fields":{}}]"#, r#"[{"add":"messages","id":"x","fields":{}}]"#,
+            r#"[{"del":"devices","id":"d1"}]"#, r#"[{"put":"agents","id":"claude","fields":{"trusted":true}}]"#, r#"[{"put":"tools","id":"linear/x","fields":{"mode":"auto"}}]"#,
+            r#"[{"agent":"claude","task":"sign_out"}]"#, r#"[{"restore":"pages/board","version":0}]"#, r#"[{"pair":true}]"#, r#"[{"device":"d1","task":"remove"}]"#,
+            r#"[{"connection":"","task":"paste"}]"#, r#"[{"automation":"crons/x","task":"allow"}]"#, r#"[{"delete_page":"board"}]"#,
+        ] { if is_refused(bad).len() == 0 { slipped.push(bad.clone()) } }
+        assert std.text.join(slipped, "\n") == ""
+        for hidden in ["bonds", "opens", "edits", "screens"] { assert asked("{\"kind\":\"$hidden\"}")?.starts_with("refused") }
+        // The samples of a page come once, and never over records that are there.
+        tap(r#"[{"seed":"board","records":{"board/cards":[{"id":"s"}],"board/more":[{"id":"m"},{"x":1}],"devices":[{"id":"evil"}]}}]"#, mut fx)?
+        assert crypt.count("board/cards")? == 1 && crypt.count("board/more")? == 2 && crypt.count("devices")? == 0
+        tap(r#"[{"seed":"board","records":{"board/late":[{"id":"m"}]}}]"#, mut fx)?
+        assert crypt.count("board/late")? == 0
+        tap(r#"[{"keep":"board","set":{"tab":"all"}}]"#, mut fx)?
+        assert asked(r#"{"kind":"kept"}"#)?.contains("\"tab\":\"all\"")
+        // One that is refused ends the step, and those before it stand.
+        assert is_refused(r#"[{"add":"cards","id":"c","fields":{}},{"nope":1},{"add":"cards","id":"d","fields":{}}]"#).len() > 0
+        assert crypt.has("cards", "c")? && !crypt.has("cards", "d")?
+    }
+}
+
+test "a press counts only for the words that were shown" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        crypt.pour("devices", "p", .Some(json(r#"{"name":"Pixel"}"#)))?
+        let action = r#"{"device":"p","task":"remove"}"#
+        let row = words_row(json(action))?
+        assert veins.str_at(row, "title").starts_with("Remove \"Pixel\"?") && veins.str_at(row, "tone") == "bad"
+        update("devices", "p", one("name", text("Vlad's phone")))?
+        assert (try { agree(me(), json(action), veins.str_at(row, "proof"), .Null, mut fx)?; "" } catch { Refused { why } => why, _ => "" }).starts_with("this has changed")
+        assert crypt.has("devices", "p")?
+        press(action, "{}", mut fx)?
+        assert !crypt.has("devices", "p")?
+        assert has(words_row(json(action))?, "off") && has(words_row(json(r#"{"make_tea":true}"#))?, "off")
+        // The code for another device is only for the screen that asked for it.
+        at_address("http://10.0.0.2:1897", true)?
+        press(r#"{"pair":true}"#, "{}", mut fx)?
+        assert asked(r#"{"kind":"pairing"}"#)?.starts_with("1: ")
+        assert pairing(Who { device: "d2", client: "abcdefabcdeg" })?.len() == 0
+    }
+}
