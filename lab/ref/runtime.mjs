@@ -30,7 +30,7 @@ export function open({ files, page, style = 'night', records, screen, saved, now
   const live = vm.createContext({ console: { log: (...a) => log(a.map(String).join(' ')), warn() {}, error() {} } }, { codeGeneration: { strings: false, wasm: false } })
   const made = new Map(), seen = new Map(), source = path => {
     if (!files.has(path)) return
-    if (!made.has(path)) made.set(path, vm.runInContext(`(function(module, exports, require) {${moduleJs(files.get(path), path)}\n})`, live, { filename: path }))
+    if (!made.has(path)) made.set(path, vm.runInContext(`(function(module, exports, require) {'use strict';${moduleJs(files.get(path), path)}\n})`, live, { filename: path }))
     return (m, ...a) => { made.get(path)(m, ...a); seen.set(path, m.exports) }
   }
   vm.runInContext(STAGE + '\nglobalThis.$stage = stage', live, { filename: 'stage.js' })

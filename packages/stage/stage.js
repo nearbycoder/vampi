@@ -454,7 +454,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     // Runs what a person did: `n.on.press` and so on hold the number of what to run.
     fire(id, ...args) { acted = true; const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
     key(k) { acted = true; for (const [q, f] of top ? each(top, 'keys', []) : []) if (q === k || q === '*') f(k); return state.dirty },
-    pass(ms) { acted = true; const end = clock + ms; let now = timers(); const due = new Map([...now].map(([k, t]) => [k, clock + t.ms])); while (true) { const next = [...due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > end) break; clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); due.set(next[0], clock + t.ms) } else due.delete(next[0]); if (state.dirty) { engine.draw(); now = timers() } } clock = end },
+    pass(ms) { acted = true; const end = clock + ms; let now = timers(); const due = new Map([...now].map(([k, t]) => [k, clock + t.ms])); while (true) { const next = [...due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > end) break; clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); due.set(next[0], clock + t.ms) } else due.delete(next[0]); if (state.dirty) { engine.draw(); now = timers() } } clock = end; acted = true },
     resize(w, h) { size.width = screen.width = w; size.height = screen.height = h; screen.narrow = w < 720; state.dirty = true },
 
     // ---- for a client, which has the time, the records and the sizes
