@@ -36,7 +36,7 @@ static struct {
     float density; // pixels per dp
     uint8_t *saved;
     size_t saved_len;
-    jmethodID ready, load, save, open, edit, edit_end, menu, copy, paste, tint;
+    jmethodID ready, load, save, open, edit, edit_end, menu, copy, paste, tint, typeface;
 } g;
 static int wake_fd = -1;
 
@@ -94,6 +94,22 @@ static void clear_exception(JNIEnv *env) {
         (*env)->ExceptionDescribe(env);
         (*env)->ExceptionClear(env);
     }
+}
+
+// The fonts of pages. fonts.patch asks for one when text is first drawn in it.
+jobject vampi_typeface(JNIEnv *env, uint32_t face) {
+    static jobject kept[256];
+    static bool tried[256];
+    if (face >= 256u || g.activity == NULL) return NULL;
+    if (tried[face]) return kept[face];
+    tried[face] = true;
+    jobject found = (*env)->CallObjectMethod(env, g.activity->clazz, g.typeface, (jint)face);
+    clear_exception(env);
+    if (found != NULL) {
+        kept[face] = (*env)->NewGlobalRef(env, found);
+        (*env)->DeleteLocalRef(env, found);
+    }
+    return kept[face];
 }
 
 static jbyteArray to_java(JNIEnv *env, const uint8_t *text, size_t len) {
@@ -296,6 +312,7 @@ void vampi_host_create(uint64_t activity_at, uint64_t saved, uint64_t saved_len)
     g.copy = (*env)->GetMethodID(env, class, "copy", "([B)V");
     g.paste = (*env)->GetMethodID(env, class, "paste", "()V");
     g.tint = (*env)->GetMethodID(env, class, "tint", "(I)V");
+    g.typeface = (*env)->GetMethodID(env, class, "typeface", "(I)Landroid/graphics/Typeface;");
     (*env)->DeleteLocalRef(env, class);
 
     ANativeActivity_onCreate(activity, (void *)(uintptr_t)saved, (size_t)saved_len);

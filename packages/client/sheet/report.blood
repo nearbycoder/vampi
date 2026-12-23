@@ -1,0 +1,101 @@
+/// What a host asks about a page, as JSON.
+namespace vampi_client.sheet
+
+priv fn Tree.field(t: Tree, mut out: Vec<u8>, name: str, w: Words) { if w.len > 0 { put(mut out, ",\"$name\":"); quoted(mut out, t.text_of(w)) } }
+priv fn boxed(mut out: Vec<u8>, b: Box) { put(mut out, ",\"at\":["); number(mut out, b.x); out.push(','); number(mut out, b.y); out.push(','); number(mut out, b.w); out.push(','); number(mut out, b.h); out.push(']') }
+priv fn css(c: u32) -> str {
+    let h = "0123456789abcdef"
+    let out: Vec<u8> = ['#']
+    for q in 0..8 { out.push(h.byte(((c >> (28 - q * 4).to_u32()) & 15).to_u64())) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+priv fn done(out: Vec<u8>) -> str { std.text.from_utf8_lossy(out.view_of()) }
+
+/// Every field a person can type in: how its words are set, and what it says.
+pub fn Sheet.fields(s: Sheet) -> str {
+    let out: Vec<u8> = ['[']
+    for i in 0..s.tree.nodes.len() {
+        let n = s.tree.nodes[i]
+        if n.kind != .Entry { continue }
+        if out.len() > 1 { out.push(',') }
+        let t = s.tree.typo().within(n)
+        let k = s.tree.skins[n.skin.to_u64()]
+        let ink = if (k.has & HAS_INK) != 0 && k.ink.stops > 0 { k.ink } else { s.ink_at(i) }
+        let p = n.field_pad()
+        put(mut out, "{\"i\":$i,\"key\":\"${n.key}\",\"face\":${face_of(t.face)},\"size\":"); number(mut out, t.size)
+        put(mut out, ",\"line\":"); number(mut out, t.leading * t.size)
+        put(mut out, ",\"track\":"); number(mut out, t.track)
+        put(mut out, ",\"ink\":\"${css(ink.from)}\",\"accent\":\"${css(s.tree.accent)}\",\"lines\":${n.lines}")
+        put(mut out, ",\"align\":\"${match n.align { .Center => "center", .End => "right", _ => "left" }}\"")
+        put(mut out, ",\"pad\":["); for q in 0..4 { if q > 0 { out.push(',') }; number(mut out, p[q] + n.edge[q]) }; out.push(']')
+        if n.off { put(mut out, ",\"off\":true") }
+        if n.on.enter >= 0 { put(mut out, ",\"enter\":true") }
+        if s.own_field(n) { put(mut out, ",\"own\":true") }
+        s.tree.field(mut out, "type", n.sort); s.tree.field(mut out, "value", n.value); s.tree.field(mut out, "hint", n.hint); s.tree.field(mut out, "label", n.label)
+        out.push('}')
+    }
+    out.push(']')
+    done(out)
+}
+
+/// The words in node `i`, for one that has no name of its own.
+priv fn Sheet.words_in(s: Sheet, i: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for j in i..s.tree.nodes[i].end.to_u64() {
+        let n = s.tree.nodes[j]
+        if !(n.kind is .Text | .Run | .Label | .Trusted) || n.text.len == 0 || out.len() > 200 { continue }
+        if out.len() > 0 && n.kind != .Run { out.push(' ') }
+        out.push_bytes(s.tree.text_of(n.text))
+    }
+    out
+}
+
+/// What a screen reader finds, in the order it is read: buttons by their name, and the texts between
+/// them. Where a layer takes everything, only what is in it.
+pub fn Sheet.marks(s: Sheet) -> str {
+    let out: Vec<u8> = ['[']
+    let stops = s.stops()
+    let from: u64 = 0
+    let to = s.tree.nodes.len()
+    if s.top_layer() is .Some(l) && (s.tree.nodes[l].dim || s.tree.nodes[l].on.close >= 0) { from = l; to = s.tree.nodes[l].end.to_u64() }
+    let q: u64 = 0
+    let i = from
+    while i < to {
+        while q < stops.len() && stops[q].to_u64() < i { q += 1 }
+        let n = s.tree.nodes[i]
+        let stop = q < stops.len() && stops[q].to_u64() == i
+        let named = n.label.len > 0
+        if !stop && n.kind != .Text && !(named && n.kind is .Draw | .Image | .Icon) { i += 1; continue }
+        if n.kind is .Text && n.text.len == 0 && n.end.to_u64() == i + 1 { i += 1; continue }
+        // A field is a control of the page itself.
+        if n.kind is .Entry { i += 1; continue }
+        if out.len() > 1 { out.push(',') }
+        put(mut out, "{\"i\":$i,\"role\":\"${if stop { "button" } else if n.kind is .Text { "text" } else { "img" }}\",\"name\":")
+        if named { quoted(mut out, s.tree.text_of(n.label)) } else { let w = s.words_in(i); quoted(mut out, if w.len() == 0 && n.tip.len > 0 { s.tree.text_of(n.tip) } else { w.view_of() }) }
+        boxed(mut out, s.where_is(i))
+        if stop && n.key == s.focus { put(mut out, ",\"focus\":true") }
+        if n.kind is .Trusted { put(mut out, ",\"trusted\":true") }
+        out.push('}')
+        // What is in a button is said by its name. Buttons inside it are still found.
+        let next = if q + 1 < stops.len() { stops[q + 1].to_u64() } else { to }
+        i = if stop && next >= n.end.to_u64() { n.end.to_u64() } else { i + 1 }
+    }
+    out.push(']')
+    done(out)
+}
+
+/// Where every node is, to compare with a browser.
+pub fn Sheet.places(s: Sheet) -> str {
+    let out: Vec<u8> = ['[']
+    for i in 0..s.tree.nodes.len() {
+        let n = s.tree.nodes[i]
+        if n.name.len == 0 || n.kind.shape() || n.kind is .Run { continue }
+        if out.len() > 1 { out.push(',') }
+        put(mut out, "{\"k\":"); quoted(mut out, s.tree.text_of(n.name)); boxed(mut out, s.where_is(i)); out.push('}')
+    }
+    out.push(']')
+    done(out)
+}
+
+/// The colour around the page, and whether it is dark.
+pub fn Sheet.ground(s: Sheet) -> str { "{\"bg\":\"${css(s.tree.bg.from)}\",\"dark\":${if bright(s.tree.bg.from) < 0.3 { "true" } else { "false" }}}" }
