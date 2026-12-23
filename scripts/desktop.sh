@@ -162,6 +162,13 @@ PLIST
         [ $size -lt 3 ] || exit 1
         sleep 5
     done
+    # What people drag out of it is still what was signed.
+    local at="$out/dmg-at" held=0
+    mkdir -p "$at"
+    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$at" "$dmg"
+    codesign --verify --strict "$at/Vampi.app" || held=$?
+    hdiutil detach -quiet "$at" || hdiutil detach -quiet -force "$at"
+    [ $held = 0 ] || exit 1
     "${sign[@]}" "$dmg"
     # Apple looks at it and gives a ticket, which goes into the file. VAMPI_NOTARY_KEY is the path of
     # an App Store Connect API key.

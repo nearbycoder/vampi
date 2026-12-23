@@ -4,7 +4,7 @@ format = "UDZO"
 filesystem = "HFS+"
 files = [app]
 symlinks = {"Applications": "/Applications"}
-hide_extensions = ["Vampi.app"]
+# No hide_extensions: it writes on the app after it was signed, and the signature no longer holds.
 icon = app + "/Contents/Resources/Vampi.icns"
 background = "assets/dmg/background.png"
 # The bar of the window is part of its height.
