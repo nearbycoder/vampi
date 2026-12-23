@@ -2564,6 +2564,7 @@ priv fn bi_core_group_by(mut vm: Vm, args: Vec<Slot>) -> Slot needs { ps.Host, p
         // `items` is a native vector too, so the element is pinned across the whole body: the
         // callback and the key conversion both run user code.
         let item: Slot = items[i]
+        vm.heap.work += 12u64
         let keep_item: u8 = bi_core_hold(mut vm, item)
         cargs[0] = item
         cargs[1] = val_num(i.to_f64())
@@ -3013,15 +3014,19 @@ priv fn bi_core_number_proto(mut vm: Vm, op: u64, this_val: Slot, args: Vec<Slot
         let ro: Option<f64> = bi_core_opt_number(mut vm, bi_core_arg(args, 0u64))
         let radix: u32 = if ro is .Some(r) { val_to_int32(r).to_u32() } else { 10u32 }
         if radix == 10u32 {
+            vm.heap.work += 4u64
             return val_str(str_intern(mut vm.strs, val_f64_to_str(x)))
         }
         if radix < 2u32 || radix > 36u32 {
             vm_throw_range(mut vm, "toString() radix argument must be between 2 and 36")
             return SLOT_UNDEF
         }
-        return val_str(str_intern(mut vm.strs, val_f64_to_radix(x, radix)))
+        let digits: str = val_f64_to_radix(x, radix)
+        vm.heap.work += 16u64 + digits.len() / 3u64
+        return val_str(str_intern(mut vm.strs, digits))
     }
     if op == BI_NP_TO_FIXED {
+        vm.heap.work += 8u64
         let d: f64 = bi_core_opt_num(mut vm, bi_core_arg(args, 0u64))
         let di: f64 = val_to_integer_or_inf(d)
         if di < 0.0 || di > 100.0 {
@@ -3163,6 +3168,7 @@ priv fn bi_core_math(mut vm: Vm, op: u64, args: Vec<Slot>) -> Slot needs { ps.Ho
         return bi_core_math_sum_precise(mut vm, args)
     }
     let x: f64 = bi_core_opt_num(mut vm, bi_core_arg(args, 0u64))
+    page_far_angle(mut vm, x)
     val_num(bi_core_math_one(x, op))
 }
 
@@ -4821,6 +4827,7 @@ priv fn bi_core_parse_float_call(mut vm: Vm, args: Vec<Slot>) -> Slot needs { ps
     let t: Option<str> = bi_core_to_text(mut vm, bi_core_arg(args, 0u64))
     if t is .None { return SLOT_UNDEF }
     let text: str = if t is .Some(v) { v } else { "" }
+    vm.heap.work += 4u64
     bi_core_parse_float_text(text)
 }
 

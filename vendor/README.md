@@ -57,7 +57,8 @@ Changes:
     Node that was built to join multiplying and adding (FMA) differs in the last one now and then. `src/vm/ops.blood`: `x ** n` is no longer multiplied step by step.
   - **What costs steps.** A page is stopped by steps alone, so whatever takes long has to count: `heap.work` and `strs.made` hold what no instruction
     tells of (objects, properties, errors, collections, texts), and `vm_check_limits` adds them on pages (`page_work`). `page_builtin` counts what
-    built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns. Whole numbers with `n` end at
+    built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns,
+    `page_far_angle` sines of far numbers; reading dates and writing numbers in other bases count what they walk through. Whole numbers with `n` end at
     8,192 bits on pages.
   - * `src/strings.blood`: a text of more than 16 units is looked for in time that grows with both lengths, not their product (`str_find_long`).
   - * `src/strings.blood`: `str_concat_str_i64` remembers what it joined by ids, and an id may have been given to another text since; when that was a long
