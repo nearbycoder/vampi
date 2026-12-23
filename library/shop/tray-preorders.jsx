@@ -33,7 +33,7 @@ export default function TrayPreorders() {
         <Row w="fill" align="end" gap={10}><Text size={narrow ? 40 : 58} weight={700} leading={0.95}>{sum}</Text><Col grow gap={0}><Text weight={600} size="lg" leading={1.2}>{LOAF[k][0]}</Text><Text size="sm" color="muted">{all.filter(o => !o.got).length} still promised</Text></Col>
           <Button size="sm" kind="quiet" icon="minus" label={`Bake one ${LOAF[k][0]} less`} off={!spare} onPress={() => extra.put(k, { n: spare - 1 })} /><Text size="sm">{spare} for the shop</Text><Button size="sm" kind="quiet" icon="plus" label={`Bake one ${LOAF[k][0]} more`} onPress={() => extra.put(k, { n: spare + 1 })} /></Row>
         <Row w="fill" minH={narrow ? 92 : 128} wrap gap={narrow ? 6 : 8} pad={narrow ? 12 : 16} bg="tray" radius={12} border="#5b544f" borderW={3} align="center">
-          {all.map((o, i) => <Col key={o.id + i} w="hug" opacity={who && who !== o.id ? 0.28 : 1} motion="smooth"><Loaf kind={k} s={s} tone={o.got ? 'gone' : 'ready'} label={`For ${o.name}`} onPress={() => setWho(who === o.id ? null : o.id)} /></Col>)}
+          {all.length > 200 && <Text size="sm" color="muted">200 of them drawn</Text>}{all.slice(0, 200).map((o, i) => <Col key={o.id + i} w="hug" opacity={who && who !== o.id ? 0.28 : 1} motion="smooth"><Loaf kind={k} s={s} tone={o.got ? 'gone' : 'ready'} label={`For ${o.name}`} onPress={() => setWho(who === o.id ? null : o.id)} /></Col>)}
           {Array.from({ length: spare }, (_, i) => <Col key={'x' + i} w="hug" opacity={who ? 0.28 : 1}><Loaf kind={k} s={s} tone="spare" label="For the shop" /></Col>)}
         </Row>
       </Col>
@@ -41,7 +41,7 @@ export default function TrayPreorders() {
   }
   const people = (
     <Col w={narrow ? 'fill' : 340} gap={0}>
-      {orders.map((o, i) => (
+      {orders.length > 120 && <Text color="muted">The first 120 of {orders.length}</Text>}{orders.slice(0, 120).map((o, i) => (
         <Fragment key={o.id}>
           {o.at !== orders[i - 1]?.at && <Row w="fill" pad={[i ? 16 : 0, 0, 4, 0]} border="text" borders="b"><Text weight={700} size="lg">{o.at} o’clock</Text></Row>}
           <Row w="fill" gap={10} minH={50} pad={[8, 6]} border="line" borders="b" bg={who === o.id ? 'raised' : undefined} onPress={() => setWho(who === o.id ? null : o.id)} label={o.name}>

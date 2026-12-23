@@ -1,7 +1,7 @@
 export const page = { title: 'Break-Even Cups', icon: 'coffee', about: 'The cup of the day from which you earn', style: {
   dark: true, colors: { bg: '#24302b', surface: '#2e3c36', raised: '#3a4a43', line: '#50635a', text: '#fdf6ea', muted: '#adbdb3', accent: '#ff9f68', onAccent: '#24302b', cup: '#fdf6ea', coffee: '#8a5232', earn: '#ff9f68' },
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 999, card: 18 } } }
-export const samples = { './days': [{ id: '2026-12-17', n: 118 }, { id: '2026-12-18', n: 131 }, { id: '2026-12-19', n: 164 }, { id: '2026-12-20', n: 172 }, { id: '2026-12-21', n: 74 }, { id: '2026-12-22', n: 109 }, { id: '2026-12-23', n: 106 }] }
+export const samples = { './days': [{ id: today(-6), n: 118 }, { id: today(-5), n: 131 }, { id: today(-4), n: 164 }, { id: today(-3), n: 172 }, { id: today(-2), n: 74 }, { id: today(-1), n: 109 }, { id: today(), n: 106 }] }
 const eur = n => (n < 0 ? '\u2212' : '') + '€' + Math.abs(n).toFixed(Math.abs(n) < 1000 ? 2 : 0), DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 export default function BreakEvenCups() {
@@ -15,7 +15,7 @@ export default function BreakEvenCups() {
   const cols = narrow ? 10 : 20, total = Math.min(400, Math.ceil((Math.max(n, isFinite(need) ? need : 0) + (narrow ? 5 : 10)) / cols) * cols), rows = Math.ceil(total / cols)
   const H = narrow ? Math.min(560, rows * 35) : Math.min(screen.height - 300, rows * 52)
   const cups = (
-    <Draw w="fill" h={H} label={`${n} cups sold`} cursor="pointer" onPress={() => sell(1)}>
+    <Draw w="fill" h={H} label={`${n} cup${n === 1 ? '' : 's'} sold`} cursor="pointer" onPress={() => sell(1)}>
       {({ w, h }) => { const sx = w / cols, sy = h / rows, c = Math.min(sx * 0.62, sy * 0.72); return <>
         {Array.from({ length: total }, (_, i) => {
           const x = (i % cols) * sx + sx * 0.12, y = Math.floor(i / cols) * sy + (sy - c) / 2, sold = i < n, win = i >= need - 1, mark = i === need - 1

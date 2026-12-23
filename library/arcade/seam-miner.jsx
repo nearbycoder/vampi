@@ -18,7 +18,7 @@ function at(x, y, s) {
 const fresh = () => ({ seed: Math.floor(Math.random() * 900), x: 6, y: 0, dug: { '6,1': 1, '6,2': 1, '5,2': 1 }, air: 55, bag: [], money: 0, deep: 0, kit: { tank: 0, bag: 0, pick: 0 }, lost: '' })
 
 export default function Seam() {
-  const [g, setG] = useSaved('mine', fresh())
+  const [g, setG] = useSaved('mine', fresh)
   const small = screen.narrow, cell = small ? screen.width / 9 : 60, across = small ? 9 : W, high = small ? screen.height - 214 : screen.height, rows = Math.ceil(high / cell) + 1
   const move = (dx, dy) => setG(o => {
     if (o.lost) return o

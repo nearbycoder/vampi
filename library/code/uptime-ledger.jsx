@@ -4,9 +4,9 @@ export const page = { title: 'Uptime ledger', icon: 'activity', about: 'Ninety d
 export const samples = {
   './services': [{ id: 'web', name: 'Web app' }, { id: 'api', name: 'Public API' }, { id: 'pay', name: 'Payments' }, { id: 'mail', name: 'Mail delivery' }, { id: 'search', name: 'Search' }],
   './incidents': [
-    { service: 'mail', title: 'Messages leave 10 minutes late', level: 'slow', day: '2026-12-23', minutes: 0, open: true, notes: ['Queue is three times its usual length', 'A second worker is running'] },
-    { service: 'api', title: 'Requests refused after a release', level: 'down', day: '2026-12-08', minutes: 47, notes: ['Release rolled back'] }, { service: 'search', title: 'Results two hours old', level: 'slow', day: '2026-11-30', minutes: 126, notes: ['Index rebuilt'] },
-    { service: 'pay', title: 'Card provider unreachable', level: 'down', day: '2026-11-12', minutes: 22, notes: ['Provider recovered'] }, { service: 'web', title: 'Slow pages in the evening', level: 'slow', day: '2026-10-19', minutes: 95, notes: ['Cache enlarged'] }, { service: 'search', title: 'Search down during a disk swap', level: 'down', day: '2026-10-06', minutes: 64, notes: ['Disk replaced'] }] }
+    { service: 'mail', title: 'Messages leave 10 minutes late', level: 'slow', day: today(), minutes: 0, open: true, notes: ['Queue is three times its usual length', 'A second worker is running'] },
+    { service: 'api', title: 'Requests refused after a release', level: 'down', day: today(-15), minutes: 47, notes: ['Release rolled back'] }, { service: 'search', title: 'Results two hours old', level: 'slow', day: today(-23), minutes: 126, notes: ['Index rebuilt'] },
+    { service: 'pay', title: 'Card provider unreachable', level: 'down', day: today(-41), minutes: 22, notes: ['Provider recovered'] }, { service: 'web', title: 'Slow pages in the evening', level: 'slow', day: today(-65), minutes: 95, notes: ['Cache enlarged'] }, { service: 'search', title: 'Search down during a disk swap', level: 'down', day: today(-78), minutes: 64, notes: ['Disk replaced'] }] }
 const SAY = { down: 'Down', slow: 'Slow' }, ink = i => i?.level === 'down' ? 'bad' : i ? 'warn' : 'good'
 const back = d => Math.round((new Date(today()).getTime() - new Date(d).getTime()) / 864e5), spell = d => { const x = new Date(d); return `${x.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][x.getUTCMonth()]}` }
 // Only time that was down counts against a service. Slow time is shown and not counted.

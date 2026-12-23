@@ -11,6 +11,8 @@ import { files as all, ROOT } from './files.mjs'
 import { open, parse, walk } from './runtime.mjs'
 import { pageHtml, body, ICON, FACES } from './html.mjs'
 import { trust } from './trusted.mjs'
+import { hardAll } from './hard.mjs'
+// --hard, without pictures: types what nobody should (a minus, nothing, a word without end), empties every list and fills it with a thousand.
 // --deep opens every dialog and menu, and what unfolds in the page, and looks at those as well.
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
@@ -105,8 +107,9 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
   const asked = [...args]
-  const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), deep = flag('deep'), F = all()
+  const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), deep = flag('deep'), rough = flag('hard'), F = all()
   const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
+  if (rough) { let odd = 0; for (const [id, l] of await hardAll(ids)) if (l.length) { odd++; console.log(`\n${id}\n  ${l.join('\n  ')}`) } console.log(`\n${ids.length - odd} of ${ids.length} are fine`); process.exit(odd ? 1 : 0) }
   // Many pages are shared out between four processes; each makes its own contact sheets.
   if (ids.length > 12 && !process.env.CHECK_PART) {
     const opts = asked.filter((x, i) => x.startsWith('--') || ['--style', '--state', '--size'].includes(asked[i - 1])), parts = [0, 1, 2, 3].map(k => ids.filter((_, i) => i % 4 === k))

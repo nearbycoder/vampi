@@ -2,7 +2,7 @@ export const page = { title: 'Energy Meter', icon: 'plug', about: 'Set the dials
   dark: false, colors: { bg: '#cfd2cd', surface: '#dfe1dc', raised: '#c1c5be', line: '#a5aaa1', text: '#1c211d', muted: '#565d55', accent: '#1c211d', onAccent: '#eef0eb', case: '#23282a', face: '#f7f7f2', hand: '#c8102e' },
   fonts: { body: 'condensed', title: 'condensed' }, sizes: { sm: 14, md: 16, lg: 19 }, radius: { control: 4, card: 8 } } }
 export const samples = { './reads': [
-  { day: '2026-07-01', at: 41208 }, { day: '2026-08-01', at: 41391 }, { day: '2026-09-02', at: 41570 }, { day: '2026-10-01', at: 41788 }, { day: '2026-11-01', at: 42061 }, { day: '2026-12-01', at: 42402 },
+  { day: today(-175), at: 41208 }, { day: today(-144), at: 41391 }, { day: today(-112), at: 41570 }, { day: today(-83), at: 41788 }, { day: today(-52), at: 42061 }, { day: today(-22), at: 42402 },
 ] }
 const span = (a, b) => Math.max(1, Math.round((Date.parse(b) - Date.parse(a)) / 864e5)), eur = n => '€' + n.toFixed(2), M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -50,7 +50,7 @@ export default function EnergyMeter() {
       <Grid cols={narrow ? 1 : ['fill', 'fill', 250]} gap={narrow ? 22 : 56} align="end">
         <Col gap={4}>
           <Text size={narrow ? 54 : 84} weight={500} leading={0.95} color={bad ? 'hand' : 'text'}>{bad ? 'Too low' : eur(month)}</Text>
-          <Text size={narrow ? 16 : 19}>{bad ? `The last reading was ${last.at}. Check the dials.` : `a month at this pace. ${used} kWh in ${days} days, ${rate.toFixed(1)} a day. You pay ${eur(pays)}, so ${month > pays ? `you will owe about ${eur((month - pays) * 12)} after a year.` : `about ${eur((pays - month) * 12)} comes back after a year.`}`}</Text>
+          <Text size={narrow ? 16 : 19}>{bad ? `The last reading was ${last.at}. Check the dials.` : `a month at this pace. ${used} kWh in ${days} day${days === 1 ? '' : 's'}, ${rate.toFixed(1)} a day. You pay ${eur(pays)}, so ${month > pays ? `you will owe about ${eur((month - pays) * 12)} after a year.` : `about ${eur((pays - month) * 12)} comes back after a year.`}`}</Text>
         </Col>
         <Draw w="fill" h={narrow ? 130 : 150} label="Kilowatt hours a day">
           {({ w, h }) => bars.map((b, i) => { const s = w / Math.max(1, bars.length), v = b.kwh / b.days, y = 18 + (h - 40) * (1 - v / top); return <Fragment key={b.id}><Rect x={i * s} y={y} w={s - 5} h={h - 22 - y} fill={b.live ? 'hand' : 'text'} motion="smooth" onPress={b.live ? undefined : () => reads.remove(b.id)} /><Label x={i * s + (s - 5) / 2} y={y - 5} anchor="center" size={13} color="text">{v.toFixed(1)}</Label><Label x={i * s + (s - 5) / 2} y={h - 5} anchor="center" size={13} color="muted">{b.live ? 'Now' : M[(+b.day.slice(5, 7) + 10) % 12]}</Label></Fragment> })}

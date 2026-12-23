@@ -67,7 +67,7 @@ export default function PeaSquare() {
             <Draw grow h={16} label={`${crop[i]} of ${total}`}>{({ w, h }) => <><Rect x={0} y={5} w={w * share[i] / 9 * 0.9} h={h - 10} fill="line" /><Rect x={0} y={2} w={total ? w * Math.min(1, crop[i] / total * 16 / 9 * 0.9) : 0} h={h - 4} fill="accent" opacity={0.85} /></>}</Draw><Text w={46} align="end">{total ? crop[i] : `${share[i]}/16`}</Text></Row>)}
         </Col>
         <Row gap={8} wrap><Button kind="primary" onPress={() => sow(16)}>Sow 16</Button><Button kind="primary" onPress={() => sow(556)}>Sow 556</Button>{total > 0 && <Button kind="quiet" onPress={() => setCrop([0, 0, 0, 0])}>Clear the bed</Button>}</Row>
-        <Text size="sm" color="muted">{total ? free ? `${total} peas harvested. ${odd ? 'That is further from the square than chance makes likely.' : 'Chance alone explains the differences.'}` : `${total} peas, all alike.` : 'Mendel counted 556 peas for this cross in 1865.'}</Text>
+        <Text size="sm" color="muted">{total ? free ? `${total} peas harvested. ${odd ? 'That is further from the square than chance makes likely.' : 'Chance alone can explain the differences.'}` : `${total} peas, all alike.` : 'From Rr Yy with Rr Yy, Mendel reported 556 peas in 1865.'}</Text>
       </Col>
     </Row>
   )

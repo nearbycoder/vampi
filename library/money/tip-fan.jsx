@@ -1,7 +1,7 @@
 export const page = { title: 'Tip Fan', icon: 'utensils', about: 'Swing the fan to the tip, and share the bill', style: {
   dark: false, colors: { bg: '#ff8a00', surface: '#ffa033', raised: '#ffb765', line: '#d66f00', text: '#1a0e00', muted: '#5a3300', accent: '#1a0e00', onAccent: '#ff8a00', cream: '#fff3e0' },
   fonts: { body: 'geo', title: 'display' }, radius: { control: 999, card: 0 } } }
-export const samples = { './meals': [{ place: 'Bar Lupo', day: '2026-12-18', bill: 74.5, tip: 18, heads: 2 }, { place: 'Noodle House', day: '2026-12-11', bill: 41, tip: 15, heads: 3 }] }
+export const samples = { './meals': [{ place: 'Bar Lupo', day: today(-5), bill: 74.5, tip: 18, heads: 2 }, { place: 'Noodle House', day: today(-12), bill: 41, tip: 15, heads: 3 }] }
 const MAX = 30, fmt = n => '$' + n.toFixed(2)
 
 export default function TipFan() {

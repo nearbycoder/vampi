@@ -8,7 +8,7 @@ function trip(head, boat, stream) {
   const across = boat * Math.cos(head * RAD), along = stream - boat * Math.sin(head * RAD), time = WIDTH / across
   return { across, along, time, lands: along * time, speed: Math.hypot(across, along), course: Math.atan2(along, across) / RAD }
 }
-const clock = s => `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, '0')} s`
+const clock = t => { const s = Math.round(t); return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s` }
 
 export default function RiverCrossing() {
   const n = screen.narrow, high = n ? 520 : screen.height

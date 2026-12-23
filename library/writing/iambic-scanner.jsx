@@ -7,6 +7,8 @@ export const samples = { './lines': [
 const FEET = { iambic: '01', trochaic: '10', anapaestic: '001', dactylic: '100' }, LONG = ['', 'monometer', 'dimeter', 'trimeter', 'tetrameter', 'pentameter', 'hexameter', 'heptameter', 'octameter']
 const cut = word => {
   const w = word.match(/[^aeiouyAEIOUY]*[aeiouyAEIOUY]+(?:[^aeiouyAEIOUY]*$|[^aeiouyAEIOUY](?=[^aeiouyAEIOUY]))?/g) ?? [word]
+  // The e in lonely, careless and hopeful is not heard.
+  for (let i = w.length - 2; i > 0; i--) if (/^[^aeiouy]e$/i.test(w[i]) && /^(ly|less|ful|ness|ment)/i.test(w[i + 1])) w.splice(i - 1, 2, w[i - 1] + w[i])
   const l = w.at(-1)
   return w.length > 1 && /^[^aeiouyl]*e(d|s)?[.,;:!?]*$/i.test(l) && !/[td]ed/i.test(l) ? [...w.slice(0, -2), w.at(-2) + l] : w
 }

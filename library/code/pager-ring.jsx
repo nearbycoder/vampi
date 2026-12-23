@@ -1,14 +1,15 @@
 export const page = { title: 'Pager ring', icon: 'bell', about: 'Who is on call, twelve weeks around', style: {
   dark: false, colors: { bg: '#f1ece9', surface: '#ffffff', raised: '#e4dcd7', line: '#cbbfb8', text: '#241c1a', muted: '#74655f', accent: '#241c1a', onAccent: '#ffffff', bad: '#b5281c' },
   fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 14, md: 16, lg: 19, xl: 26, title: 36, hero: 60 }, radius: { control: 8, card: 12 }, chart: ['#1d6a72', '#d1552c', '#d9a21b', '#6d3b6b', '#4d7a3a', '#38507e'] } }
-export const samples = { './people': [{ name: 'Leyla', away: '' }, { name: 'Marcus', away: '2026-12-24 to 2027-01-03' }, { name: 'Ayo', away: '' }, { name: 'Sanne', away: '2027-02-08 to 2027-02-14' }], './calls': [{ week: '2026-12-14', who: 's1', night: true, what: 'Disk full on the search host' }, { week: '2026-12-21', who: 's3', night: false, what: 'Mail queue three times its length' }] }
+const W = k => today(k * 7 - (new Date(today()).getUTCDay() + 6) % 7)
+export const samples = { './people': [{ name: 'Leyla', away: '' }, { name: 'Marcus', away: `${today(1)} to ${today(11)}` }, { name: 'Ayo', away: '' }, { name: 'Sanne', away: `${W(7)} to ${today(55)}` }], './calls': [{ week: W(-1), who: 's1', night: true, what: 'Disk full on the search host' }, { week: W(0), who: 's3', night: false, what: 'Mail queue three times its length' }] }
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], DAY = 864e5, iso = t => new Date(t).toISOString().slice(0, 10), at0 = d => new Date(d).getTime(), show = t => { const d = new Date(t); return `${d.getUTCDate()} ${MON[d.getUTCMonth()]}` }
 const monday = t => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY
 const away = (p, t) => { const m = (p.away ?? '').match(/(\d{4}-\d\d-\d\d)(?:\s*(?:to|-|–)\s*(\d{4}-\d\d-\d\d))?/); return !!m && at0(m[1]) < t + 7 * DAY && at0(m[2] ?? m[1]) >= t }
 
 export default function PagerRing() {
   const n = screen.narrow, { chart } = useStyle(), people = useRecords('./people'), calls = useRecords('./calls')
-  const [begin, setBegin] = useSaved('begin', '2026-12-21')
+  const [begin, setBegin] = useSaved('begin', iso(at0('2026-12-21') + Math.floor((at0(W(0)) - at0('2026-12-21')) / (84 * DAY)) * 84 * DAY))
   const [moves, setMoves] = useSaved('moves', {})
   const [pick, setPick] = useState(0)
   const [swap, setSwap] = useState(false)

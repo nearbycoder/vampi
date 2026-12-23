@@ -2,14 +2,14 @@ export const page = { title: 'Mileage Signs', icon: 'car', about: 'Work trips on
   dark: true, colors: { bg: '#00573f', surface: '#f4faf7', raised: '#007d5b', line: '#2f9377', text: '#ffffff', muted: '#b5ddcf', accent: '#ffd400', onAccent: '#00392a', sign: '#00573f', ink: '#00392a' },
   fonts: { body: 'sans', title: 'sans' }, radius: { control: 8, card: 14 } } }
 export const samples = { './trips': [
-  { to: 'Leeds', miles: 84, day: '2026-12-21', why: 'Fitting at Corn Exchange' }, { to: 'York', miles: 52, day: '2026-12-17', why: 'Measure two windows' }, { to: 'Harrogate', miles: 36, day: '2026-12-15', why: 'Client meeting' }, { to: 'Hull', miles: 128, day: '2026-12-10', why: 'Collect timber' }, { to: 'Skipton', miles: 61, day: '2026-12-03', why: 'Repair, Mrs Lowther' }, { to: 'Leeds', miles: 84, day: '2026-11-26', why: 'First visit' }, { to: 'Whitby', miles: 97, day: '2026-11-12', why: 'Survey' },
+  { to: 'Leeds', miles: 84, day: today(-2), why: 'Fitting at Corn Exchange' }, { to: 'York', miles: 52, day: today(-6), why: 'Measure two windows' }, { to: 'Harrogate', miles: 36, day: today(-8), why: 'Client meeting' }, { to: 'Hull', miles: 128, day: today(-13), why: 'Collect timber' }, { to: 'Skipton', miles: 61, day: today(-20), why: 'Repair, Mrs Lowther' }, { to: 'Leeds', miles: 84, day: today(-27), why: 'First visit' }, { to: 'Whitby', miles: 97, day: today(-41), why: 'Survey' },
 ] }
 const gbp = n => '£' + n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), M = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 export default function MileageSigns() {
   const trips = useRecords('./trips', { sort: '-day' })
   const [before, setBefore] = useSaved('before', 9340)
-  const [rate, setRate] = useSaved('rate', 45)
+  const [rate, setRate] = useSaved('rate', 55)
   const [less, setLess] = useSaved('less', 25)
   const [edge, setEdge] = useSaved('edge', 10000)
   const [form, setForm] = useState({ to: '', miles: '', why: '', twice: false })

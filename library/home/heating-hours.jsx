@@ -33,7 +33,7 @@ export default function HeatingHours() {
   }
   const add = () => { const n = name.trim(); if (n && !plan[n]) { setPlan({ ...plan, [n]: Array.from({ length: 7 }, () => day(work)) }); setArea({ ...area, [n]: 12 }); setRoom(n) } setName(null) }
   const drop = () => { const { [room]: _, ...rest } = plan; setOld(plan); setPlan(rest); setRoom(Object.keys(rest)[0]) }
-  const now0 = new Date(now()), nowDay = (now0.getUTCDay() + 6) % 7, nowHour = now0.getUTCHours(), H = tall ? 24 * 22 : Math.min(420, screen.height - 380)
+  const now0 = new Date(now()), nowDay = (now0.getDay() + 6) % 7, nowHour = now0.getHours(), H = tall ? 24 * 22 : Math.min(420, screen.height - 380)
   return (
     <Col w="fill" minH={screen.height} pad={tall ? [14, 20] : [48, 40]} gap={tall ? 20 : 28}>
       <Row w="fill" gap={tall ? 16 : 30} wrap align="end">

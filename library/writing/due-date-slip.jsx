@@ -39,12 +39,13 @@ export default function DateDue() {
   return (
     <Col w="fill" minH={screen.height} pad={screen.narrow ? [14, 20, 40, 14] : [44, 40]} gap={screen.narrow ? 22 : 34}>
       <Row w="fill" gap={16} align="end" wrap>
-        <Col grow minW={220} gap={2}><Text size={screen.narrow ? 28 : 40} weight={700} leading={1.1} color="#fbeccb">{out.length ? `${out.length} out on your card` : 'Your card is clear'}</Text><Text size={16} color="#eccfae">{late.length ? `${late.length} late, ${owe.toFixed(2)} to pay at the desk` : out.length ? `Next one back in ${days(due(out[0]))} days` : 'Go and borrow something'}</Text></Col>
+        <Col grow minW={220} gap={2}><Text size={screen.narrow ? 28 : 40} weight={700} leading={1.1} color="#fbeccb">{out.length ? `${out.length} out on your card` : 'Your card is clear'}</Text><Text size={16} color="#eccfae">{late.length ? `${late.length} late, ${owe.toFixed(2)} to pay at the desk` : out.length ? days(due(out[0])) ? `Next one back in ${days(due(out[0]))} ${days(due(out[0])) === 1 ? 'day' : 'days'}` : 'One goes back today' : 'Go and borrow something'}</Text></Col>
         <Button size="lg" bg="surface" border="surface" color="text" icon="plus" onPress={() => setForm({ title: '', author: '', shelf: '' })}>Borrow</Button>
       </Row>
       <Row w="fill" gap={screen.narrow ? 24 : 28} wrap align="start">
-        {[...out, ...home].map(l => <Slip key={l.id} loan={l} onStamp={() => loans.put(l.id, l.back ? { back: '', stamps: [today(WEEKS * 7)] } : { stamps: [...l.stamps, today(WEEKS * 7)] })} onBack={() => loans.put(l.id, { back: today() })} onRemove={() => loans.remove(l.id)} />)}
+        {[...out, ...home].slice(0, 80).map(l => <Slip key={l.id} loan={l} onStamp={() => loans.put(l.id, l.back ? { back: '', stamps: [today(WEEKS * 7)] } : { stamps: [...l.stamps, today(WEEKS * 7)] })} onBack={() => loans.put(l.id, { back: today() })} onRemove={() => loans.remove(l.id)} />)}
       </Row>
+      {loans.length > 80 && <Text color="#eccfae">The first 80 of {loans.length}</Text>}
       {form && <Dialog title="Out on loan" onClose={() => setForm(null)} actions={<Button kind="primary" off={!form.title.trim()} onPress={save}>Stamp {stamp(today(WEEKS * 7))}</Button>}><Input focus placeholder="Title" value={form.title} onChange={title => setForm({ ...form, title })} /><Row w="fill" gap={8}><Input grow placeholder="Author" value={form.author} onChange={author => setForm({ ...form, author })} /><Input w={120} placeholder="Shelf mark" value={form.shelf} onChange={shelf => setForm({ ...form, shelf })} /></Row></Dialog>}
     </Col>
   )

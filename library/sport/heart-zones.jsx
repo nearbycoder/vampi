@@ -1,7 +1,7 @@
 export const page = { title: 'Heart zones', icon: 'heart-pulse', about: 'Five zones from your own numbers', style: {
   colors: { bg: '#160a12', surface: '#241019', raised: '#331724', line: '#54283b', text: '#ffeef2', muted: '#c79aab', accent: '#ff4d6d', onAccent: '#2b0410' },
   fonts: { body: 'sans', title: 'geo' }, radius: { control: 10, card: 0 } } }
-export const samples = { './week': [{ day: '2026-12-17', mins: [6, 38, 4, 0, 0] }, { day: '2026-12-18', mins: [8, 12, 9, 14, 5] }, { day: '2026-12-20', mins: [10, 74, 6, 0, 0] }, { day: '2026-12-22', mins: [5, 30, 16, 3, 0] }] }
+export const samples = { './week': [{ day: today(-6), mins: [6, 38, 4, 0, 0] }, { day: today(-5), mins: [8, 12, 9, 14, 5] }, { day: today(-3), mins: [10, 74, 6, 0, 0] }, { day: today(-1), mins: [5, 30, 16, 3, 0] }] }
 const ZONES = [['Recovery', 'You could sing', '#5b7fa8'], ['Endurance', 'You can talk all day', '#3f9c8c'], ['Tempo', 'Short sentences', '#d9a441'], ['Threshold', 'A few words', '#e8703a'], ['All out', 'No words at all', '#ff3355']]
 const FROM = [0.5, 0.6, 0.7, 0.8, 0.9, 1]
 

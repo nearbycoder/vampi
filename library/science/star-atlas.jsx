@@ -16,7 +16,7 @@ export default function StarAtlas() {
   const [day, setDay] = useState(0)
   const [picked, setPicked] = useState(8)
   const last = useRef(0)
-  const noon = Math.floor(now() / 864e5) + day, d = noon - 10957.5 + hour / 24 // days since the start of 2000, by the Sun's own time
+  const noon = Date.parse(today()) / 864e5 + day, d = noon - 10957.5 + hour / 24 // days since the start of 2000, by the Sun's own time
   const turn = (((18.69737 + 24.0657098244 * d) % 24) + 24) % 24
   const sky = STARS.map(s => {
     const H = (turn - s.ra) * 15 * RAD, dec = s.dec * RAD, f = lat * RAD
@@ -49,7 +49,7 @@ export default function StarAtlas() {
     <Row w="fill" minH={screen.height} gap={0} align={n ? 'start' : 'center'} wrap={n}>
       <Col w={n ? '100%' : undefined} grow={!n}><Draw w="fill" h={high} label="Sky: drag around the middle to turn it" cursor="grab" onDrag={spin}>{chart}</Draw></Col>
       <Col w={n ? '100%' : 380} pad={n ? [18, 10] : [0, 40, 0, 10]} gap={24}>
-        <Row w="fill" align="end"><Text grow size={n ? 56 : 80} font="didone" leading={0.95}>{clock}</Text><Col gap={0} align="end"><Text size="lg">{date.getUTCDate()} {MONTHS[date.getUTCMonth()]}</Text><Text color="muted">{day === 0 ? 'tonight' : `${Math.abs(day)} days ${day > 0 ? 'on' : 'ago'}`}</Text></Col></Row>
+        <Row w="fill" align="end"><Text grow size={n ? 56 : 80} font="didone" leading={0.95}>{clock}</Text><Col gap={0} align="end"><Text size="lg">{date.getUTCDate()} {MONTHS[date.getUTCMonth()]}</Text><Text color="muted">{day === 0 ? 'tonight' : `${Math.abs(day)} ${Math.abs(day) === 1 ? 'day' : 'days'} ${day > 0 ? 'on' : 'ago'}`}</Text></Col></Row>
         <Col w="fill" gap={6}><Slider label="Hour" min={0} max={23.95} step={0.05} value={hour} onChange={setHour} /><Row w="fill"><Text grow size="sm" color="muted">Hour of the night</Text>{day !== 0 && <Text size="sm" color="accent" onPress={() => setDay(0)}>Back to today</Text>}</Row>
           <Slider label="Day" min={-183} max={183} value={day} onChange={setDay} /><Text size="sm" color="muted">Day of the year</Text>
           <Slider label="Latitude" min={-70} max={80} value={lat} onChange={setLat} /><Row w="fill"><Text grow size="sm" color="muted">Where you stand</Text><Text size="sm">{Math.abs(lat)}° {lat < 0 ? 'south' : 'north'}</Text></Row></Col>

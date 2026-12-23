@@ -2,7 +2,7 @@ export const page = { title: 'Pack Price', icon: 'tag', about: 'Which pack is re
   dark: false, colors: { bg: '#ffd400', surface: '#ffffff', raised: '#ffe55c', line: '#111111', text: '#111111', muted: '#5c5330', accent: '#e2001a', onAccent: '#ffffff' },
   fonts: { body: 'condensed', title: 'display' }, sizes: { sm: 14, md: 16, lg: 19 }, radius: { control: 0, card: 0 }, line: 2 } }
 export const samples = { './packs': [
-  { shelf: 'Olive oil', name: 'House brand', price: 7.49, qty: 750 }, { shelf: 'Olive oil', name: 'Terra Delyssa', price: 11.99, qty: 1000 }, { shelf: 'Olive oil', name: 'Big tin', price: 38.5, qty: 5000 },
+  { shelf: 'Olive oil', name: 'House brand', price: 7.49, qty: 750 }, { shelf: 'Olive oil', name: 'Olive grove, bottle', price: 11.99, qty: 1000 }, { shelf: 'Olive oil', name: 'Big tin', price: 38.5, qty: 5000 },
   { shelf: 'Washing powder', name: 'Small box', price: 6.95, qty: 1300 }, { shelf: 'Washing powder', name: 'Family box, 20% off', price: 14.36, qty: 2600 },
 ] }
 const UNITS = { 'per litre': 1000, 'per kilo': 1000, 'per 100': 100, 'per piece': 1 }

@@ -1,7 +1,7 @@
 export const page = { title: 'No-Spend Year', icon: 'grid', about: 'A year of days, marked by what you spent' }
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], WHAT = ['Lunch', 'Groceries', 'Shoes', 'Drinks', 'Taxi', 'Books', 'Cinema', 'Haircut']
 const iso = (y, i) => new Date(Date.UTC(y, 0, 1 + i)).toISOString().slice(0, 10), rnd = i => { const x = Math.sin(i * 12.9898) * 43758.5453; return x - Math.floor(x) }
-export const samples = { './spent': Array.from({ length: 352 }, (_, i) => i).filter(i => rnd(i) > 0.34 + 0.0007 * i).map(i => ({ id: iso(2026, i), sum: Math.round((4 + rnd(i + 900) ** 3 * 150) * 10) / 10, what: WHAT[Math.floor(rnd(i + 70) * 8)] })) }
+export const samples = { './spent': Array.from({ length: Math.max(0, Math.round((Date.parse(today()) - Date.UTC(+today().slice(0, 4), 0, 1)) / 864e5) - 4) }, (_, i) => i).filter(i => rnd(i) > 0.34 + 0.0007 * i).map(i => ({ id: iso(+today().slice(0, 4), i), sum: Math.round((4 + rnd(i + 900) ** 3 * 150) * 10) / 10, what: WHAT[Math.floor(rnd(i + 70) * 8)] })) }
 
 export default function NoSpendYear() {
   const spent = useRecords('./spent')

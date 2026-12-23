@@ -9,7 +9,7 @@ export const samples = {
   './given': [{ who: 'Nora', at: START - 40 * H, what: 'Syrup 5 ml' }, { who: 'Nora', at: START - 29 * H, what: 'Syrup 5 ml' }, { who: 'Nora', at: START - 20 * H, what: 'Syrup 5 ml' }],
 }
 const two = n => String(n).padStart(2, '0')
-const when = ms => { const d = new Date(ms), n = Math.round((new Date(today() + 'T00:00:00Z') - new Date(d.toISOString().slice(0, 10) + 'T00:00:00Z')) / 864e5); return `${n === 0 ? 'Today' : n === 1 ? 'Yesterday' : `${n} days ago`} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}` }
+const when = ms => { const d = new Date(ms), n = Math.round((new Date(today() + 'T00:00:00') - new Date(ms).setHours(0, 0, 0, 0)) / 864e5); return `${n === 0 ? 'Today' : n === 1 ? 'Yesterday' : `${n} days ago`} ${two(d.getHours())}:${two(d.getMinutes())}` }
 
 function Glass({ value, h, onChange }) {
   const y = t => 24 + (h - 110) * (1 - (t - 35) / 7), set = e => onChange(Math.round(Math.max(35, Math.min(42, 35 + 7 * (1 - (e.y - 24) / (h - 110)))) * 10) / 10)
@@ -40,7 +40,7 @@ export default function FeverLine() {
   const addPerson = () => { if (name?.trim() && !people.includes(name.trim())) { setPeople([...people, name.trim()]); setWho(name.trim()) } setName(null) }
   const chart = (
     <Draw w="fill" h={h} label="Temperature curve">
-      {({ w }) => { const x = at => 34 + (at - from) / (end - from) * (w - 46), night = Array.from({ length: 4 }, (_, i) => Date.UTC(+today(i - 3).slice(0, 4), +today(i - 3).slice(5, 7) - 1, +today(i - 3).slice(8)))
+      {({ w }) => { const x = at => 34 + (at - from) / (end - from) * (w - 46), night = Array.from({ length: 4 }, (_, i) => new Date(today(i - 3) + 'T00:00:00').getTime())
         return <>
           {night.map(d => { const a = Math.max(from, d - 2 * H), b = Math.min(end, d + 6 * H); return b > a && <Fragment key={d}><Rect x={x(a)} y={14} w={x(b) - x(a)} h={h - 60} fill="raised" />{x(a) + 40 < w && <Label x={x(a) + 4} y={27} size={11} color="muted">night</Label>}</Fragment> })}
           {[36, 37, 38, 39, 40].map(v => <Fragment key={v}><Line x1={34} x2={w} y1={y(v)} y2={y(v)} stroke="line" strokeW={v === 37 ? 1.8 : 0.8} /><Label x={26} y={y(v)} anchor="end" base="middle" size={12} font="mono" color="muted">{v}</Label></Fragment>)}

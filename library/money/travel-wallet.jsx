@@ -35,7 +35,7 @@ export default function TravelWallet() {
   const wallet = (
     <Stack w={W} h={H}>
       <Col x={0} y={narrow ? 40 : 52} w={W} h={H - (narrow ? 40 : 52)} radius={18} bg="fold" />
-      {cash.map((x, i) => <Col key={x.id} x={(W - bw) / 2 + (i % 2 ? 5 : -5)} y={i * tuck + (x.id === at ? 0 : narrow ? 12 : 18)} w={bw} shadow={{ y: 3, blur: 8, color: '#00000066' }} motion="spring"><Bill c={x} i={i} w={bw} on={x.id === at} onPress={() => setAt(x.id)} /></Col>)}
+      {cash.length > 60 && <Text color="muted">The first 60 of {cash.length}</Text>}{cash.slice(0, 60).map((x, i) => <Col key={x.id} x={(W - bw) / 2 + (i % 2 ? 5 : -5)} y={i * tuck + (x.id === at ? 0 : narrow ? 12 : 18)} w={bw} shadow={{ y: 3, blur: 8, color: '#00000066' }} motion="spring"><Bill c={x} i={i} w={bw} on={x.id === at} onPress={() => setAt(x.id)} /></Col>)}
       <Stack x={0} y={H - (narrow ? 128 : 186)} w={W} h={narrow ? 128 : 186} radius={[6, 6, 18, 18]} bg={{ from: '#7a4a2b', to: '#5c361e' }} shadow={{ y: -4, blur: 14, color: '#00000077' }}>
         <Draw w="fill" h="fill">{({ w, h }) => <Rect x={10} y={10} w={w - 20} h={h - 20} r={12} stroke="stitch" strokeW={1.6} dash={[7, 6]} />}</Draw>
         <Col w="fill" h="fill" justify="center" pad={[narrow ? 26 : 40, 0]} gap={0}><Text color="#e6c9ae">In here you carry</Text><Row gap={8} align="baseline"><Text font="title" size={narrow ? 42 : 68} weight={700} leading={1.05}>{fmt(Math.round(total * 100) / 100)}</Text><Entry w={64} label="Your own currency" size={narrow ? 18 : 24} font="title" color="#e6c9ae" value={home} onChange={v => setHome(v.toUpperCase().slice(0, 3))} /></Row></Col>

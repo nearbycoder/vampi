@@ -38,14 +38,14 @@ export default function Storyboard() {
   }
   const strip = (
     <Scroll dir="x" gap={slim ? 10 : 14} pad={slim ? [16, 0] : [40, 0]}>
-      {shots.map(q => <Col key={q.id} w={slim ? 124 : 176} gap={6} label={`Shot ${q.n}`} onPress={() => { setPlay(null); setOpenId(q.id) }}>
+      {shots.length > 120 && <Text color="muted">The first 120 of {shots.length}</Text>}{shots.slice(0, 120).map(q => <Col key={q.id} w={slim ? 124 : 176} gap={6} label={`Shot ${q.n}`} onPress={() => { setPlay(null); setOpenId(q.id) }}>
         <Col w="fill" border={q.id === s.id ? 'accent' : 'bg'} borderW={3}><Frame lines={q.lines} w={slim ? 118 : 170} /></Col>
         <Row w="fill" gap={6}><Text size="sm" weight={600} color={q.id === s.id ? 'accent' : 'text'}>{q.n}</Text><Text size="sm" color="muted" grow lines={1}>{q.type}</Text><Text size="sm" color="muted">{`${q.sec}s`}</Text></Row>
       </Col>)}
       <Col w={slim ? 90 : 120} h={slim ? 72 : 102} border="line" align="center" justify="center" label="Add a shot after this one" onPress={add}><Icon name="plus" color="muted" /></Col>
     </Scroll>
   )
-  const time = <Row w="fill" h={10} gap={2}>{shots.map(q => <Col key={q.id} grow={q.sec} h={q.id === s.id ? 10 : 5} bg={q.id === s.id ? 'accent' : 'line'} motion="smooth" label={`Shot ${q.n}, ${q.sec} seconds`} onPress={() => { setPlay(null); setOpenId(q.id) }} />)}</Row>
+  const time = <Row w="fill" h={10} gap={2}>{shots.slice(0, 120).map(q => <Col key={q.id} grow={q.sec} h={q.id === s.id ? 10 : 5} bg={q.id === s.id ? 'accent' : 'line'} motion="smooth" label={`Shot ${q.n}, ${q.sec} seconds`} onPress={() => { setPlay(null); setOpenId(q.id) }} />)}</Row>
   const pens = <Row gap={6}>{['Line', 'Brush', 'Wash'].map((n, i) => <Button key={n} kind={pen === i ? 'primary' : 'plain'} onPress={() => setPen(i)}>{n}</Button>)}<Button kind="quiet" icon="undo" label="Undo last stroke" off={!s.lines.length} onPress={() => save({ lines: s.lines.slice(0, -1) })} /></Row>
   const big = <Col w="hug" gap={12}><Frame lines={s.lines} live={live} w={w} label="Frame. Draw here" cursor="crosshair" onDrag={draw} />{!slim && time}{!slim && <Row w="fill">{pens}<Space /><Button icon="arrow-left" label="Earlier" kind="quiet" off={!at} onPress={() => swap(-1)} /><Button icon="arrow-right" label="Later" kind="quiet" off={at === shots.length - 1} onPress={() => swap(1)} /><Button icon="trash" label="Delete shot" kind="quiet" onPress={() => shots.remove(s.id)} /></Row>}</Col>
   const Pick = ({ list, k }) => <Row w="fill" gap={slim ? 12 : 14} wrap>{list.map(t => <Text key={t} size={slim ? 15 : 16} weight={s[k] === t ? 600 : 400} color={s[k] === t ? 'accent' : 'muted'} onPress={() => save({ [k]: t })}>{t}</Text>)}</Row>

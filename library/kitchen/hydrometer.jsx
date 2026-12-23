@@ -32,7 +32,7 @@ export default function Brew() {
   if (!b) return <Col w="fill" minH={screen.height} align="center" justify="center" gap={16}><Text size={26} weight={600}>Nothing fermenting</Text><Button kind="primary" size="lg" onPress={fresh}>Start a batch</Button></Col>
   const r = b.reads, first = r[0]?.sg, last = r.at(-1), v = sg ?? last?.sg ?? 1050, og = first ?? v, strong = abv(og, v), eaten = og > 1000 ? Math.round((og - v) / (og - 1000) * 100) : 0
   const near = r.at(-2), still = near && last && Math.abs(near.sg - last.sg) <= 1 && days(near.day, last.day) >= 2, put = f => beers.put(b.id, f), Flow = small ? Col : Row
-  const word = !r.length ? 'Read it before the yeast goes in' : still ? 'Steady for days. Bottle it' : last.sg <= b.target ? 'At its target. Check again in two days' : `${last.sg - b.target} points to go`
+  const word = !r.length ? 'Read it before the yeast goes in' : still ? 'Steady for days. Bottle it' : last.sg <= b.target ? 'At its target. Check again in two days' : `${last.sg - b.target} ${last.sg - b.target === 1 ? 'point' : 'points'} to go`
   const keep = () => { put({ reads: [...r.filter(x => x.day !== today()), { day: today(), sg: v }] }); setSg(null) }
   return (
     <Flow w="fill" minH={screen.height} align={small ? 'stretch' : 'center'} justify="center" gap={small ? 14 : 70} pad={small ? [16, 16] : [56, 32]}>

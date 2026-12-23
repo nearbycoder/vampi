@@ -22,7 +22,7 @@ export default function CodePoints() {
   return (
     <Col w="fill" minH={screen.height} gap={0}>
       <Row w="fill" gap={16} pad={n ? [16, 14] : [44, 22]} wrap={n}><Entry w={n ? '100%' : undefined} grow={!n} label="Text" placeholder="Type or paste any text" font="serif" size={n ? 26 : 36} value={text} onChange={v => { setText(v); setPick(Math.max(0, [...v].length - 1)) }} pad={0} />
-        <Text color="muted">{seen} seen, {l.length} points, {bytes} bytes</Text></Row>
+        <Text color="muted">{seen} seen, {l.length} {l.length === 1 ? 'point' : 'points'}, {bytes} {bytes === 1 ? 'byte' : 'bytes'}</Text></Row>
       <Row w="fill" gap={0} border="line" borders="tb" align="stretch" wrap={n}>
         <Draw w={n ? '100%' : undefined} grow={!n} h={H} label="The sign, enlarged">{({ w }) => { const base = H * 0.72, x = n ? w / 2 : w * 0.5; return (<>
           {[[base, 'base line'], [base - size * 0.475, 'height of x'], [base - size * 0.67, 'capitals'], [base + size * 0.22, 'descent']].map(([y, k]) => <Fragment key={k}><Line x1={0} x2={w} y1={y} y2={y} stroke="line" strokeW={1} /><Label x={n ? 16 : 44} y={y - 5} size={12} color="muted">{k}</Label></Fragment>)}

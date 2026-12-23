@@ -4,9 +4,9 @@ export const page = { title: 'Der, die, das', icon: 'door', about: 'Three doors,
 
 const DOOR = { der: ['#2452c9', 'masculine'], die: ['#d8323c', 'feminine'], das: ['#e0a100', 'neuter'] }
 // What tells you, when anything does.
-const WHY = { ung: 'Words in -ung are always die', heit: 'Words in -heit and -keit are always die', schaft: 'Words in -schaft are always die', tät: 'Words in -tät are always die',
-  ion: 'Words in -ion are die', ik: 'Words in -ik are nearly always die', ei: 'Words that add -ei are die', chen: 'Words in -chen are always das',
-  um: 'Words in -um are nearly always das', ment: 'Words in -ment are nearly always das', ling: 'Words in -ling are always der', ig: 'Words in -ig are der',
+const WHY = { ung: 'Words that add -ung are always die', heit: 'Words in -heit and -keit are always die', schaft: 'Words that add -schaft are always die', tät: 'Words in -tät are always die',
+  ion: 'Words in -ion are nearly always die', ik: 'Words in -ik are nearly always die', ei: 'Words that add -ei are die', chen: 'Small things in -chen are always das',
+  um: 'Words in -um are nearly always das', ment: 'Words in -ment are nearly always das', ling: 'People and things in -ling are nearly always der', ig: 'Words in -ig are nearly always der',
   or: 'Words in -or are nearly always der', tag: 'Days, months and seasons are der', e: 'About nine in ten words in -e are die', none: 'Nothing gives it away. Learn it with the word.' }
 const W = `der Tisch table none|die Lampe lamp e|das Fenster window none|der Löffel spoon none|die Gabel fork none|das Messer knife none|das Mädchen girl chen|die Zeitung newspaper ung|die Freiheit freedom heit|die Möglichkeit possibility heit|die Freundschaft friendship schaft|die Universität university tät|die Nation nation ion|das Instrument instrument ment|das Museum museum um|der Lehrling apprentice ling|der Frühling spring tag|der Honig honey ig|der Motor engine or|der Schlüssel key none|das Brot bread none|die Milch milk none|das Ei egg none|der Zucker sugar none|das Salz salt none|der Baum tree none|die Blume flower e|das Haus house none|die Sonne sun e|der Mond moon none|der Montag Monday tag|das Kind child none|die Musik music ik|die Bäckerei bakery ei|der Apfel apple none|das Buch book none`.split('|').map(s => { const [art, word, en, why] = s.split(' '); return { art, word, en, why } })
 

@@ -54,10 +54,10 @@ export default function FuseBox() {
         {one ? <Col gap={8}>
           <Row w="fill" gap={12}><Entry grow size={30} weight={600} value={one.name} onChange={name => set({ name })} label="Name of the breaker" /><Button kind="quiet" icon="trash" label="Remove breaker" onPress={() => ways.remove(one.id)} /></Row>
           <Input value={one.feeds} onChange={feeds => set({ feeds })} placeholder="Everything that goes dark with it" label="What it feeds" />
-          <Row w="fill" gap={20} wrap><Row gap={8}><Text color="muted">Amps</Text><Stepper value={one.amps} min={2} max={63} step={2} onChange={amps => set({ amps })} /></Row><Row gap={8}><Text color="muted">Watts at once</Text><Stepper value={one.watts} min={0} step={100} onChange={watts => set({ watts })} /></Row></Row>
+          <Row w="fill" gap={20} wrap><Row gap={8}><Text color="muted">Amps</Text><Select value={one.amps} w={92} options={[6, 10, 13, 16, 20, 25, 32, 40, 50, 63].map(value => ({ value, label: String(value) }))} onChange={amps => set({ amps })} /></Row><Row gap={8}><Text color="muted">Watts at once</Text><Stepper value={one.watts} min={0} step={100} onChange={watts => set({ watts })} /></Row></Row>
           <Text color={one.watts > one.amps * 230 ? 'bad' : 'muted'}>{one.watts > one.amps * 230 ? `Too much: it trips above ${one.amps * 230} W` : `${one.amps * 230 - one.watts} W to spare before it trips`}</Text>
         </Col> : <Text color="muted">Tap a breaker to say what it feeds.</Text>}
-        <Col gap={8}><Text size={30} weight={600}>{(load / 1000).toFixed(1)} kW if all of it runs</Text><Text color={days > 182 ? 'accent' : 'muted'}>{days < 1 ? 'Safety switch tested today.' : `Safety switch tested ${days} days ago${days > 182 ? '. Time to press its test button again.' : '.'}`}</Text>{days > 0 && <Button icon="check" onPress={() => setTested(today())}>Tested it now</Button>}</Col>
+        <Col gap={8}><Text size={30} weight={600}>{(load / 1000).toFixed(1)} kW if all of it runs</Text><Text color={days > 182 ? 'accent' : 'muted'}>{days < 1 ? 'Safety switch tested today.' : `Safety switch tested ${days} ${days === 1 ? 'day' : 'days'} ago${days > 182 ? '. Time to press its test button again.' : '.'}`}</Text>{days > 0 && <Button icon="check" onPress={() => setTested(today())}>Tested it now</Button>}</Col>
       </Grid>
     </Col>
   )

@@ -5,7 +5,7 @@ const DISH = { Pasta: ['Tomato spaghetti', 'Pesto trofie', 'Lasagne'], Rice: ['F
 export const samples = { './nights': Array.from({ length: 356 }, (_, i) => { const d = today(-1 - i), m = +d.slice(5, 7), w = new Date(d + 'T12:00:00Z').getUTCDay(), r = (i * 7919 + 13) % 101; if (r > 90) return null
   const kind = w === 5 && r % 2 ? 'Out' : w === 0 && r % 3 ? 'Roast' : (m > 4 && m < 10 ? ['Greens', 'Pasta', 'Fish', 'Greens', 'Rice', 'Curry'] : ['Soup', 'Pasta', 'Curry', 'Soup', 'Rice', 'Fish'])[r % 6], l = DISH[kind]; return { id: d, kind, dish: l[(i + r) % l.length] } }).filter(Boolean) }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'], wd = d => (new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7
-const ago = d => Math.round((new Date(today()) - new Date(d)) / 864e5), weeks = n => n < 14 ? `${n} days` : `${Math.round(n / 7)} weeks`
+const ago = d => Math.round((new Date(today()) - new Date(d)) / 864e5), weeks = n => n < 14 ? `${n} day${n === 1 ? '' : 's'}` : `${Math.round(n / 7)} weeks`
 
 export default function Year() {
   const nights = useRecords('./nights'), small = screen.narrow

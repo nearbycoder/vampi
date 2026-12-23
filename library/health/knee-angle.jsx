@@ -29,7 +29,7 @@ export default function Bend() {
     <Row w={narrow ? 'fill' : 'hug'} wrap gap={6}>{[['bend', 'Bent'], ['rest', 'Straight']].map(([k, n]) => <Button key={k} kind={part === k ? 'primary' : 'outline'} onPress={() => setPart(k)}>{n} {value[k]}°</Button>)}<Button icon="check" onPress={save}>Keep</Button></Row></>
   const history = (
     <Col w={narrow ? 'fill' : 330} gap={8}>
-      <Row w="fill"><Text grow>{last && first !== last ? `+${last.bend - first.bend}° since ${short(first.day)}` : 'No earlier measures'}</Text></Row>
+      <Row w="fill"><Text grow>{last && first !== last ? `${last.bend < first.bend ? '−' : '+'}${Math.abs(last.bend - first.bend)}° since ${short(first.day)}` : 'No earlier measures'}</Text></Row>
       <Draw w="fill" h={110} label="Range over time">{({ w }) => { const n = list.length, x = i => 5 + i * (w - 10) / Math.max(1, n - 1), y = v => 104 - v / max * 98; return <>
         <Line x1={0} x2={w} y1={y(aim)} y2={y(aim)} stroke="accent" strokeW={1.2} dash={[5, 5]} />
         {list.map((r, i) => <Line key={r.id} x1={x(i)} x2={x(i)} y1={y(r.bend)} y2={y(r.rest)} stroke="text" strokeW={narrow ? 5 : 7} cap="butt" />)}

@@ -38,7 +38,7 @@ export default function Board() {
     setAdding(null)
   }
   return (
-    <Page title="Board" about={`${cards.length} cards`} actions={<Input icon="search" placeholder="Filter" w={200} value={q} onChange={setQ} />}>
+    <Page title="Board" about={`${cards.length} card${cards.length === 1 ? '' : 's'}`} actions={<Input icon="search" placeholder="Filter" w={200} value={q} onChange={setQ} />}>
       <Grid cols={screen.narrow ? 1 : screen.width < s.sizes.md * 48 ? 2 : 3} gap={20}>
         {STAGES.map(stage => {
           const list = shown.filter(c => c.stage === stage)

@@ -40,7 +40,7 @@ export default function PunchCard() {
               </Row>
             ))}
           </Col>
-          <Row w="fill"><Text grow size={17} color="#6b5d32">{days.filter(x => x.list.length).length} days</Text><Text size={small ? 34 : 44} weight={700} color={DARK} leading={1}>{hm(sum)}</Text></Row>
+          <Row w="fill"><Text grow size={17} color="#6b5d32">{days.filter(x => x.list.length).length} day{days.filter(x => x.list.length).length === 1 ? '' : 's'}</Text><Text size={small ? 34 : 44} weight={700} color={DARK} leading={1}>{hm(sum)}</Text></Row>
         </Col>
         <Draw x={0} y={0} w={36} h={36}><Path d="M0 0H34L0 34Z" fill="bg" /></Draw>
       </Stack>

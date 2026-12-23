@@ -2,7 +2,7 @@ export const page = { title: 'Bond Coupons', icon: 'scissors', about: 'Clip coup
   dark: false, colors: { bg: '#a9b9a4', surface: '#f8f3df', raised: '#e9e4c8', line: '#7f9a7c', text: '#12382a', muted: '#4c6b57', accent: '#12382a', onAccent: '#f8f3df', gold: '#b88a2c' },
   fonts: { body: 'serif', title: 'didone' }, sizes: { md: 15, sm: 13 }, radius: { control: 2, card: 0 } } }
 export const samples = { './bonds': [
-  { id: 'b1', name: 'Tyne Water Board', face: 1000, rate: 4.5, start: 2022, end: 2032, price: 962, cut: [2023, 2024, 2025, 2026] }, { id: 'b2', name: 'Kingdom of Norway', face: 1000, rate: 3, start: 2021, end: 2031, price: 948, cut: [2022, 2023, 2024, 2025, 2026] }, { id: 'b3', name: 'Alder & Sons Foundry', face: 500, rate: 7.25, start: 2024, end: 2030, price: 521, cut: [2025] },
+  { id: 'b1', name: 'Tyne Water Board', face: 1000, rate: 4.5, start: 2022, end: 2032, price: 962, cut: [2023, 2024, 2025, 2026] }, { id: 'b2', name: 'Harbour City Council', face: 1000, rate: 3, start: 2021, end: 2031, price: 948, cut: [2022, 2023, 2024, 2025, 2026] }, { id: 'b3', name: 'Alder & Sons Foundry', face: 500, rate: 7.25, start: 2024, end: 2030, price: 521, cut: [2025] },
 ] }
 const NOW = () => +today().slice(0, 4), eur = n => '€' + n.toLocaleString('en-GB', { maximumFractionDigits: 2 })
 // The rate at which everything still to come is worth today's price.
@@ -22,7 +22,7 @@ export default function BondCoupons() {
   const y = b ? yieldOf(b) : 0, ready = bonds.reduce((a, x) => a + Array.from({ length: Math.max(0, Math.min(year, x.end) - x.start) }, (_, i) => x.start + 1 + i).filter(v => !x.cut.includes(v)).length * x.face * x.rate / 100, 0)
   const cut = v => { if (v <= year) bonds.put(b.id, { cut: b.cut.includes(v) ? b.cut.filter(c => c !== v) : [...b.cut, v] }) }
   const make = () => { setAt(bonds.add({ name: 'New bond', face: 1000, rate: 4, start: year, end: year + 5, price: 1000, cut: [] })); setEdit(true) }
-  const num = k => v => bonds.put(b.id, { [k]: Math.max(0, parseFloat(v) || 0) })
+  const num = k => v => bonds.put(b.id, { [k]: Math.max(0, Math.min(k === 'start' || k === 'end' ? 2200 : 1e9, parseFloat(v) || 0)) })
   const tabs = (
     <Scroll dir="x" w="fill" gap={narrow ? 18 : 30}>
       {bonds.map(x => <Col key={x.id} gap={0} pad={[0, 6]} border={x.id === b?.id ? 'text' : 'line'} borders="b" borderW={2} onPress={() => { setAt(x.id); setEdit(false) }} label={x.name}><Text weight={600} lines={1}>{x.name}</Text><Text size="sm" color="text">{x.rate}% until {x.end}</Text></Col>)}

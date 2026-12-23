@@ -6,12 +6,12 @@ export const samples = { './cards': [{ name: 'Mira', cannot: ['nuts', 'peanut'],
 const FOODS = ['gluten', 'milk', 'egg', 'nuts', 'peanut', 'fish', 'shellfish', 'soy', 'sesame', 'meat', 'pork', 'alcohol'],
   ENGLISH = ['Wheat, gluten', 'Milk', 'Egg', 'Nuts', 'Peanut', 'Fish', 'Shellfish', 'Soy', 'Sesame', 'Meat', 'Pork', 'Alcohol']
 const TONGUE = {
-  Italian: ['Non posso mangiare', 'Ho una grave allergia a', 'C’è in questo piatto?', 'Grazie', 'grano e glutine|latte|uova|noci|arachidi|pesce|crostacei|soia|sesamo|carne|maiale|alcol'],
+  Italian: ['Non posso mangiare', 'Ho una grave allergia a', 'C’è in questo piatto?', 'Grazie', 'grano e glutine|latte|uova|frutta a guscio|arachidi|pesce|crostacei, molluschi|soia|sesamo|carne|maiale|alcol'],
   Spanish: ['No puedo comer', 'Tengo una alergia grave a', '¿Lo lleva este plato?', 'Gracias', 'trigo y gluten|leche|huevo|frutos secos|cacahuete|pescado|marisco|soja|sésamo|carne|cerdo|alcohol'],
-  French: ['Je ne peux pas manger', 'Allergie grave :', 'Y en a-t-il dans ce plat ?', 'Merci', 'blé et gluten|lait|œufs|noix|arachides|poisson|crustacés|soja|sésame|viande|porc|alcool'],
+  French: ['Je ne peux pas manger', 'Allergie grave :', 'Y en a-t-il dans ce plat ?', 'Merci', 'blé et gluten|lait|œufs|fruits à coque|arachides|poisson|crustacés, mollusques|soja|sésame|viande|porc|alcool'],
   German: ['Ich darf nicht essen:', 'Schwere Allergie gegen', 'Ist das in diesem Gericht?', 'Danke', 'Weizen, Gluten|Milch|Ei|Nüsse|Erdnüsse|Fisch|Schalentiere|Soja|Sesam|Fleisch|Schwein|Alkohol'],
   Portuguese: ['Não posso comer', 'Tenho uma alergia grave a', 'Este prato tem?', 'Agradeço muito', 'trigo e glúten|leite|ovos|frutos secos|amendoim|peixe|marisco|soja|sésamo|carne|porco|álcool'],
-  Dutch: ['Ik mag niet eten:', 'Ernstige allergie voor', 'Zit dit in dit gerecht?', 'Dank u', 'tarwe, gluten|melk|ei|noten|pinda|vis|schaaldieren|soja|sesam|vlees|varken|alcohol'],
+  Dutch: ['Ik mag niet eten:', 'Ernstige allergie voor', 'Zit dit in dit gerecht?', 'Dank u', 'tarwe, gluten|melk|ei|noten|pinda|vis|schaal- en schelpdieren|soja|sesam|vlees|varken|alcohol'],
 }
 
 export default function Allergy() {

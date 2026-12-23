@@ -41,9 +41,9 @@ export default function ResistorBands() {
   const [at, setAt] = useState(0)
   const [want, setWant] = useState('')
   const five = bands.length === 5, r = ohms(bands), tol = TOL[bands.at(-1)] ?? 5, pick = Math.min(at, bands.length - 1), can = i => pick === bands.length - 1 ? i in TOL : pick === bands.length - 2 ? i !== 8 && i !== 9 : i < 10 && !(pick === 0 && i === 0)
-  const wanted = (() => { const m = want.trim().toLowerCase().replace(',', '.').match(/^(\d*\.?\d+)\s*([kmr]?)/); return m ? Number(m[1]) * ({ k: 1e3, m: 1e6 }[m[2]] ?? 1) : null })(), best = wanted ? near(wanted) : null, kept = drawer.find(d => d.ohm === r && d.tol === tol)
+  const wanted = (() => { const m = want.trim().toLowerCase().replace(',', '.').match(/^(\d*\.?\d+)\s*([kmr]?)/); return m ? Number(m[1]) * ({ k: 1e3, m: 1e6 }[m[2]] ?? 1) : null })(), best = wanted >= 0.1 && wanted < 9.5e7 ? near(wanted) : null, kept = drawer.find(d => d.ohm === r && d.tol === tol)
   // The pair from the drawer that comes nearest, one after the other or side by side.
-  const pairs = wanted ? drawer.filter(d => d.count > 0).flatMap((a, i, l) => l.slice(i).filter(b => b !== a || a.count > 1).flatMap(b => [[a.ohm + b.ohm, `${say(a.ohm)} and ${say(b.ohm)} in a row`], [a.ohm * b.ohm / (a.ohm + b.ohm), `${say(a.ohm)} and ${say(b.ohm)} side by side`]])).concat(drawer.filter(d => d.count > 0).map(d => [d.ohm, `${say(d.ohm)} alone`])).sort((a, b) => Math.abs(a[0] - wanted) - Math.abs(b[0] - wanted))[0] : null
+  const pairs = best ? drawer.filter(d => d.count > 0).flatMap((a, i, l) => l.slice(i).filter(b => b !== a || a.count > 1).flatMap(b => [[a.ohm + b.ohm, `${say(a.ohm)} and ${say(b.ohm)} in a row`], [a.ohm * b.ohm / (a.ohm + b.ohm), `${say(a.ohm)} and ${say(b.ohm)} side by side`]])).concat(drawer.filter(d => d.count > 0).map(d => [d.ohm, `${say(d.ohm)} alone`])).sort((a, b) => Math.abs(a[0] - wanted) - Math.abs(b[0] - wanted))[0] : null
   return (
     <Col w="fill" minH={screen.height} pad={n ? [0, 20] : [0, 40]} gap={n ? 18 : 26} justify="between">
       <Row w="fill" pad={[n ? 18 : 56, 0]} gap={16} align="end" wrap={n}>

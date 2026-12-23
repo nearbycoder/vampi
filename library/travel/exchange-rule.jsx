@@ -14,7 +14,7 @@ function Scale({ mid, w, y, up, per, name }) {
     if (at < -20 || at > w + 20) continue
     const h = big ? 34 : half ? 24 : 14
     out.push(<Line key={d + '-' + i} x1={at} x2={at} y1={y} y2={up ? y - h : y + h} stroke={BLACK} strokeW={big ? 1.8 : 1} cap="butt" />)
-    if (big && (i < 60 || i === 80) || i === 15) out.push(<Label key={'l' + d + '-' + i} x={at} y={up ? y - h - 8 : y + h + 19} size={i === 10 ? 18 : 14} weight={i === 10 ? 700 : 500} anchor="center" color={BLACK}>{v >= 1000 ? `${+(v / 1000).toPrecision(2)}k` : String(+v.toPrecision(2))}</Label>)
+    if ((big && (i < 60 || i === 80) || i === 15) && at > 14 && at < w - 14) out.push(<Label key={'l' + d + '-' + i} x={at} y={up ? y - h - 8 : y + h + 19} size={i === 10 ? 18 : 14} weight={i === 10 ? 700 : 500} anchor="center" color={BLACK}>{v >= 1000 ? `${+(v / 1000).toPrecision(2)}k` : String(+v.toPrecision(2))}</Label>)
   }
   return <>{out}<Rect x={0} y={up ? y - 88 : y + 60} w={70} h={28} fill={IVORY} /><Label x={16} y={up ? y - 69 : y + 80} size={13} weight={700} color="#a2391f">{name}</Label></>
 }

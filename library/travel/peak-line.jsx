@@ -40,7 +40,7 @@ export default function Peaks() {
           </Draw>
         </Scroll>
         <Row x={small ? 20 : 44} y={small ? 18 : 30} w={small ? screen.width - 40 : 560} align="end" gap={14}><Text size={small ? 44 : 72} weight={600} leading={0.95} track={-3}>{sum.toLocaleString('en-US')}</Text>
-          <Text size={16} leading={1.3}>metres of summits{'\n'}on {done.length} days</Text></Row>
+          <Text size={16} leading={1.3}>metres of summits{'\n'}on {done.length} {done.length === 1 ? 'day' : 'days'}</Text></Row>
       </Stack>
       <Row w="fill" grow wrap={small} bg="surface" pad={small ? 20 : [44, 26]} gap={small ? 18 : 40}>
         {p ? <Col grow gap={4} minW={small ? screen.width - 40 : 0}><Row gap={12} align="baseline"><Text size={small ? 28 : 36} weight={600} leading={1.1}>{p.name}</Text>

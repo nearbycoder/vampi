@@ -2,8 +2,8 @@ export const page = { title: 'Thirty-Day Wish', icon: 'calendar', about: 'Wait a
   dark: false, colors: { bg: '#cfc6ba', surface: '#fbf9f5', raised: '#bfb5a7', line: '#a89d8d', text: '#1f1b16', muted: '#5f574c', accent: '#1f1b16', onAccent: '#fbf9f5', tab: '#c2261c', ready: '#1f7a4d' },
   fonts: { body: 'sans', title: 'condensed' }, radius: { control: 6, card: 6 } } }
 export const samples = { './wishes': [
-  { name: 'Espresso machine', price: 649, day: '2026-11-22', why: 'The old one leaks' }, { name: 'Linen jacket', price: 180, day: '2026-12-04', why: 'For the wedding in May' }, { name: 'Mechanical keyboard', price: 145, day: '2026-12-11' }, { name: 'Second monitor', price: 329, day: '2026-11-30', why: 'Less turning my head' }, { name: 'Bread book', price: 38, day: '2026-12-20' },
-  { name: 'Drone', price: 780, day: '2026-10-02', end: 'let go' }, { name: 'Walking boots', price: 165, day: '2026-09-18', end: 'bought' }, { name: 'Smart lamp', price: 89, day: '2026-10-25', end: 'let go' },
+  { name: 'Espresso machine', price: 649, day: today(-31), why: 'The old one leaks' }, { name: 'Linen jacket', price: 180, day: today(-19), why: 'For the wedding in May' }, { name: 'Mechanical keyboard', price: 145, day: today(-12) }, { name: 'Second monitor', price: 329, day: today(-23), why: 'Less turning my head' }, { name: 'Bread book', price: 38, day: today(-3) },
+  { name: 'Drone', price: 780, day: today(-82), end: 'let go' }, { name: 'Walking boots', price: 165, day: today(-96), end: 'bought' }, { name: 'Smart lamp', price: 89, day: today(-59), end: 'let go' },
 ] }
 const eur = n => '€' + Math.round(n).toLocaleString('en-US')
 
@@ -30,7 +30,7 @@ export default function ThirtyDayWish() {
           </Col>
         </Stack>
         <Row w="fill" gap={6} pad={[0, 6, 0, 0]}><Text grow weight={600} size={narrow ? 14 : 16} lines={1}>{w.name}</Text><Icon name="minus" size={15} color="muted" label={d ? `Let ${w.name} go early` : `Remove ${w.name}`} onPress={() => d ? wishes.put(w.id, { end: 'let go', on: today() }) : wishes.remove(w.id)} /></Row>
-        <Text color="muted" size="sm" lines={1}>{eur(w.price)}, or {Math.round(w.price / Math.max(1, wage))} hours of work</Text>
+        <Text color="muted" size="sm" lines={1}>{eur(w.price)}, or {Math.round(w.price / Math.max(1, wage))} hour{(Math.round(w.price / Math.max(1, wage))) === 1 ? '' : 's'} of work</Text>
         {!narrow && <Entry w="fill" size="sm" color="muted" label="Why" placeholder="Why do you want it?" value={w.why ?? ''} onChange={v => wishes.put(w.id, { why: v })} />}
       </Col>
     )

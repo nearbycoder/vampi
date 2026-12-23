@@ -33,10 +33,10 @@ export default function Bottle() {
   const fit = fits.some(f => f.i === pick)
   const words = (
     <Col w={small ? 'fill' : 400} gap={small ? 18 : 24}>
-      {n < 2 ? <Text font="title" size={34} leading={1.05}>Put a few people in the ring</Text> : <Col gap={8} w="fill" opacity={spinning ? 0.25 : 1} motion="smooth"><Text size={18} weight={600}>{players[who]?.name} begins</Text><Text font="title" size={small ? 38 : 54} leading={0.98} track={-1}>{fit ? g[0] : 'Nothing fits'}</Text><Text size={18} leading={1.4}>{fit ? g[6] : 'Ask fewer things of the evening, or more people into the room.'}</Text>{fit && <Text weight={600}>{g[1]} to {g[2]} people, {g[3]} minutes{g[5] ? ', needs paper' : ''}</Text>}</Col>}
+      {n < 2 ? <Text font="title" size={34} leading={1.05}>Put a few people in the ring</Text> : <Col gap={8} w="fill" opacity={spinning ? 0.25 : 1} motion="smooth"><Text size={18} weight={600}>{players[who]?.name} begins</Text><Text font="title" size={small ? 38 : 54} leading={0.98} track={-1}>{fit ? g[0] : 'Nothing fits'}</Text><Text size={18} leading={1.4}>{fit ? g[6] : 'Ask fewer things of the evening, or more people into the room.'}</Text>{fit && <Text weight={600}>{g[1]} to {g[2]} {g[2] === 1 ? 'person' : 'people'}, {g[3]} minutes{g[5] ? ', needs paper' : ''}</Text>}</Col>}
       <Row gap={8} wrap><Button size="lg" kind="primary" onPress={spin}>Spin</Button>{fit && <Button size="lg" kind="outline" border="text" onPress={() => setPlayed(played.includes(pick) ? played.filter(x => x !== pick) : [...played, pick])}>{played.includes(pick) ? 'Not played after all' : 'We played it'}</Button>}</Row>
       <Row gap={8} wrap>{['', ...MOODS].map(m => <Row key={m} h={small ? 42 : 38} pad={[16, 0]} radius="control" bg={mood === m ? 'text' : 'raised'} onPress={() => setMood(m)}><Text weight={600} color={mood === m ? 'surface' : 'text'}>{m ? m[0].toUpperCase() + m.slice(1) : 'Any mood'}</Text></Row>)}</Row>
-      <Row wrap gap={20}><Switch checked={paper} onChange={setPaper}>We have paper</Switch><Text>{fits.length} games fit {n} people</Text></Row>
+      <Row wrap gap={20}><Switch checked={paper} onChange={setPaper}>We have paper</Switch><Text>{fits.length} games fit {n} {n === 1 ? 'person' : 'people'}</Text></Row>
       <Input placeholder="Someone joins the ring" icon="plus" value={name} onChange={setName} onEnter={add} />
       <Row gap={14} wrap>{fits.map(f => <Text key={f.i} weight={f.i === pick ? 700 : 400} strike={played.includes(f.i)} onPress={() => setPick(f.i)}>{f.g[0]}</Text>)}</Row>
     </Col>)

@@ -47,7 +47,7 @@ export default function Phrases() {
         {card && <><Button size="lg" kind="outline" off={!open} icon="undo" onPress={() => answer(false)}>Again today</Button>
           <Button size="lg" kind="primary" off={!open} icon="check" onPress={() => answer(true)}>{`I knew it, ask in ${WAIT[Math.min(5, card.box + 1)]} d`}</Button></>}
         {!small && <Space />}
-        <Row gap={5} h={30} align="end">{[0, 1, 2, 3, 4, 5].map(b => { const n = mine.filter(p => p.box === b).length; return <Col key={b} w={small ? 18 : 24} h={4 + Math.min(26, n * 7)} radius={2} bg={n ? 'accent' : 'line'} opacity={0.35 + b * 0.13} motion="smooth" label={`${n} cards in box ${b + 1}`} /> })}</Row>
+        <Row gap={5} h={30} align="end">{[0, 1, 2, 3, 4, 5].map(b => { const n = mine.filter(p => p.box === b).length; return <Col key={b} w={small ? 18 : 24} h={4 + Math.min(26, n * 7)} radius={2} bg={n ? 'accent' : 'line'} opacity={0.35 + b * 0.13} motion="smooth" label={`${n} card${n === 1 ? '' : 's'} in box ${b + 1}`} /> })}</Row>
         <Text color="muted">{due.length} left</Text>
       </Row>
       {draft && <Sheet title={draft.id ? 'Edit card' : 'New card'} onClose={() => setDraft(null)}>

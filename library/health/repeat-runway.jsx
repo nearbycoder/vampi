@@ -11,7 +11,7 @@ export default function RepeatRunway() {
   const [form, setForm] = useState(null)
   const narrow = screen.narrow, span = narrow ? 45 : 70
   // What was counted once goes down by itself, day by day.
-  const list = meds.map(m => { const left = Math.max(0, m.left - gone(m.counted) * m.daily), run = Math.floor(left / Math.max(0.25, m.daily)); return { ...m, left, run, order: run - m.days } }).sort((a, b) => a.run - b.run), next = list.find(m => !m.ordered)
+  const list = meds.map(m => { const left = Math.max(0, m.left - gone(m.counted) * m.daily), run = Math.floor(left / Math.max(0.25, m.daily)); return { ...m, left, run, order: run - m.days } }).sort((a, b) => a.run - b.run), next = list.filter(m => !m.ordered).sort((a, b) => a.order - b.order)[0]
   const save = () => { const { id, run, order, ...f } = form; if (!f.name.trim()) return; const clean = { ...f, left: +f.left || 0, counted: today() }; if (id) meds.put(id, clean); else meds.add(clean); setForm(null) }
   const receive = m => meds.put(m.id, { left: m.left + m.pack, counted: today(), ordered: false })
   const months = Array.from({ length: span + 1 }, (_, i) => i).filter(i => i > 3 && today(i).endsWith('-01')), H = 74
@@ -19,7 +19,7 @@ export default function RepeatRunway() {
     <Col w="fill" minH={screen.height} pad={narrow ? [16, 24] : [56, 48]} gap={narrow ? 24 : 32}>
       <Row w="fill" align="end" gap={20} wrap={narrow}>
         <Col grow minW={260} gap={6}>
-          <Text color="muted">{next ? `${next.name}, ${next.run} days left` : list.length ? 'Everything is on its way' : 'No medicines yet'}</Text>
+          <Text color="muted">{next ? `${next.name}, ${next.run} ${next.run === 1 ? 'day' : 'days'} left` : list.length ? 'Everything is on its way' : 'No medicines yet'}</Text>
           <Text size={narrow ? 40 : 68} weight={600} leading={1} track={-2}>{!next ? 'Nothing to order' : next.order <= 0 ? 'Order today' : `Order by ${short(today(next.order))}`}</Text>
         </Col>
         <Row w="hug" gap={8}>

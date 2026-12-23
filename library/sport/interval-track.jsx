@@ -3,13 +3,13 @@ export const page = { title: 'Track session', icon: 'timer', about: 'Repeats aro
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 8, card: 8 } } }
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 
-// The oval has two straights and two bends, each a quarter of the way round. `at` is 0 to 1 from the finish line.
+// The oval has two straights and two bends, each a quarter of the way round. `at` is 0 to 1 from the finish line, round to the left as every race is run.
 const point = (at, { x, y, w, r }) => {
   const q = (at % 1) * 4, i = Math.floor(q), t = q - i
-  if (i === 0) return [x + r + w + r * Math.sin(t * Math.PI), y + r - r * Math.cos(t * Math.PI)]
-  if (i === 1) return [x + r + w - t * w, y + 2 * r]
-  if (i === 2) return [x + r - r * Math.sin(t * Math.PI), y + r + r * Math.cos(t * Math.PI)]
-  return [x + r + t * w, y]
+  if (i === 0) return [x + r + w + r * Math.sin(t * Math.PI), y + r + r * Math.cos(t * Math.PI)]
+  if (i === 1) return [x + r + w - t * w, y]
+  if (i === 2) return [x + r - r * Math.sin(t * Math.PI), y + r - r * Math.cos(t * Math.PI)]
+  return [x + r + t * w, y + 2 * r]
 }
 const oval = ({ x, y, w, r }) => `M${x + r} ${y}h${w}a${r} ${r} 0 0 1 0 ${2 * r}h${-w}a${r} ${r} 0 0 1 0 ${-2 * r}Z`
 
@@ -22,7 +22,7 @@ function Track({ w, h, at, resting, children }) {
         <Path d={oval(out)} fill="raised" />
         {[0, 1, 2, 3, 4, 5, 6].map(n => <Path key={n} d={oval(inner(n))} stroke="text" strokeW={1.5} opacity={0.75} />)}
         <Path d={oval(last)} fill="#3d6b3f" stroke="text" strokeW={2} />
-        <Line x1={out.x + out.r + out.w} x2={out.x + out.r + out.w} y1={out.y} y2={last.y} stroke="text" strokeW={4} cap="butt" />
+        <Line x1={out.x + out.r + out.w} x2={out.x + out.r + out.w} y1={out.y + 2 * out.r} y2={last.y + 2 * last.r} stroke="text" strokeW={4} cap="butt" />
         {at > 0 && <Poly points={trail} stroke="#ffd23f" strokeW={lane * 0.45} />}
         <Circle cx={px} cy={py} r={screen.narrow ? 8 : 11} fill={resting ? 'text' : '#ffd23f'} stroke="raised" strokeW={3} />
       </Draw>

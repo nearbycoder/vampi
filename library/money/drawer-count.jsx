@@ -1,7 +1,7 @@
 export const page = { title: 'Drawer Count', icon: 'coins', about: 'Count the till at closing and find what is missing', style: {
   dark: true, colors: { bg: '#1b2022', surface: '#262d30', raised: '#323b3f', line: '#445055', text: '#edf2f2', muted: '#9fb0b3', accent: '#f2f2ea', onAccent: '#1b2022', well: '#101415', steel: '#3a4448' },
   fonts: { body: 'condensed', title: 'condensed' }, sizes: { sm: 14, md: 16, lg: 19 }, radius: { control: 5, card: 8 } } }
-export const samples = { './nights': [{ day: '2026-12-20', off: 0 }, { day: '2026-12-21', off: -4.5 }, { day: '2026-12-22', off: 0.2 }] }
+export const samples = { './nights': [{ day: today(-3), off: 0 }, { day: today(-2), off: -4.5 }, { day: today(-1), off: 0.2 }] }
 const NOTES = [[5000, '#d98b3f'], [2000, '#5f8fc9'], [1000, '#cf6f66'], [500, '#8e9a93']], COINS = [[200, '#c9ced0', '#d6b04a'], [100, '#d6b04a', '#c9ced0'], [50, '#d6b04a'], [20, '#d6b04a'], [10, '#d6b04a'], [5, '#b86b3e'], [2, '#b86b3e'], [1, '#b86b3e']]
 const fmt = c => (c < 0 ? '\u2212' : '') + (Math.abs(c) / 100).toFixed(2), name = c => c >= 100 ? '€' + c / 100 : c + 'c'
 

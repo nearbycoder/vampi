@@ -606,6 +606,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   }
   // It went over a limit, and is not tried again as it is.
   const pictured = () => { const key = doing; while (undo.length) undo.pop()(); frame = owner = run = null; depth = 0; going = false; doing = null; if (key) { putStill(key, { failed: 'It takes too long', kinds: null, sized: [], stuck: true }); for (const c of busy) if (c.pics.includes(key)) stale(c); state.dirty = true } }
+  let passing = null
   const timers = () => new Map(top ? each(top, 'timers', []) : [])
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
@@ -645,7 +646,15 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       return o
     },
     key(k) { acted = true; for (const f of heard(k)) f(k); return state.dirty },
-    pass(ms) { acted = true; const end = clock + ms; let now = timers(); const due = new Map([...now].map(([k, t]) => [k, clock + t.ms])); while (true) { const next = [...due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > end) break; clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); due.set(next[0], clock + t.ms) } else due.delete(next[0]); if (state.dirty) { engine.draw(); now = timers() } } clock = end; acted = true },
+    pass(ms, most = Infinity) {
+      acted = true; let now = timers(); const p = passing ??= { end: clock + ms, due: new Map([...now].map(([k, t]) => [k, clock + t.ms])) }
+      for (let i = 0; i < most; i++) {
+        const next = [...p.due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > p.end) { clock = p.end; acted = true; passing = null; return false }
+        clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); p.due.set(next[0], clock + t.ms) } else p.due.delete(next[0])
+        if (state.dirty) { engine.draw(); now = timers() }
+      }
+      return true
+    },
     resize(w, h) { size.width = w; size.height = h; changed(screen, { width: w, height: h, narrow: w < 720 }); state.dirty = true },
 
     // ---- for a client, which has the time, the records and the sizes

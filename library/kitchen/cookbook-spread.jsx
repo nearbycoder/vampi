@@ -1,5 +1,5 @@
 export const page = { title: 'Cookbook', icon: 'book', about: 'Recipes that scale to the table', style: {
-  dark: false, colors: { bg: '#d9d2c4', surface: '#fbf7ee', raised: '#f1eadb', line: '#d8cdb8', text: '#2a211b', muted: '#75675a', accent: '#8a2b1c', onAccent: '#fbf7ee' },
+  dark: false, colors: { bg: '#d9d2c4', surface: '#fbf7ee', raised: '#f1eadb', line: '#d8cdb8', text: '#2a211b', muted: '#75675a', accent: '#8a2b1c', onAccent: '#fbf7ee', bad: '#a8321f' },
   fonts: { body: 'serif', title: 'serif' }, radius: { control: 3, card: 2 }, sizes: { md: 16, sm: 14 } } }
 export const samples = { './recipes': [
   { id: 'lentils', title: 'Lentils with burnt leeks', part: 'Weeknights', serves: 4, time: '45 min', intro: 'The leeks go nearly black outside and turn to cream within. Do not lose your nerve.',

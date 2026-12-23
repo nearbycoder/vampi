@@ -60,7 +60,7 @@ export default function RedlineProof() {
     <Row w="fill" minH={screen.height} pad={n ? 10 : [36, 32]} gap={n ? 14 : 36} align="start" wrap={n}>
       <Col w={n ? '100%' : 230} gap={n ? 14 : 22} pad={n ? 6 : [20, 0, 0, 0]}>
         <Row gap={20} align="end"><Text font="didone" size={n ? 52 : 92} weight={700} leading={0.9} color={changed.length ? 'accent' : 'text'}>{changed.length}</Text><Text size={n ? 'md' : 'sm'} color="muted">{changed.length === 1 ? 'line changed' : 'lines changed'}</Text></Row>
-        <Col gap={4}><Text><Text color="good" weight={600}>{count('+')}</Text> words put in</Text><Text><Text color="accent" weight={600}>{count('-')}</Text> words struck out</Text></Col>
+        <Col gap={4}><Text><Text color="good" weight={600}>{count('+')}</Text> {count('+') === 1 ? 'word' : 'words'} put in</Text><Text><Text color="accent" weight={600}>{count('-')}</Text> {count('-') === 1 ? 'word' : 'words'} struck out</Text></Col>
         <Choice wide={n} value={view} options={['Proof', 'Texts']} onChange={setView} />
         <Switch checked={only} onChange={setOnly}>Changes only</Switch>
         <Row gap={6}><Button size="sm" icon="shuffle" onPress={() => { setA(b); setB(a) }}>Swap</Button><Button size="sm" kind="quiet" onPress={() => { setA(''); setB(''); setView('Texts') }}>Clear</Button></Row>

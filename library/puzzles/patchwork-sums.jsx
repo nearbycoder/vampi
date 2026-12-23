@@ -4,24 +4,40 @@ export const page = { title: 'Patchwork sums', icon: 'scissors', about: 'Felt pa
 export const samples = { './quilts': [{ n: 4, secs: 96 }, { n: 5, secs: 402 }] }
 
 const FELT = ['#c9604f', '#5f8f86', '#e0ab4e', '#6d7fa8', '#a9739b', '#8d9f5c'], clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-const beside = (i, n) => [i % n ? i - 1 : -1, i % n < n - 1 ? i + 1 : -1, i - n, i + n].filter(j => j >= 0 && j < n * n)
+const NEAR = Object.fromEntries([4, 5, 6].map(n => [n, Array.from({ length: n * n }, (_, i) => [i % n ? i - 1 : -1, i % n < n - 1 ? i + 1 : -1, i - n, i + n].filter(j => j >= 0 && j < n * n))])), beside = (i, n) => NEAR[n][i]
 const works = (p, v) => { const a = Math.max(...v), rest = v.reduce((x, y) => x + y, 0) - a; return p.op === '+' ? a + rest === p.want : p.op === '×' ? v.reduce((x, y) => x * y, 1) === p.want : p.op === '−' ? a - rest === p.want : p.op === '÷' ? a / rest === p.want : a === p.want }
-function answers(n, patches, most) { // how many ways to fill the quilt, up to `most`
-  const g = Array(n * n).fill(0), rows = Array(n).fill(0), cols = Array(n).fill(0), of = [], order = patches.flatMap(p => p.cells)
-  patches.forEach(p => p.cells.forEach((c, k) => { of[c] = { p, last: k === p.cells.length - 1 } }))
-  let found = 0
-  const step = k => {
+// The patch with the fewest ways to fill it comes first, counting what those before it leave open.
+function inTurn(n, patches) {
+  const rows = Array(n).fill(0), cols = Array(n).fill(0), left = [...patches], cells = []
+  const open = p => p.cells.reduce((a, c) => a * Math.max(1, n - rows[Math.floor(c / n)] - cols[c % n]), 1) / (p.op === '÷' || p.op === '×' ? n * 1.5 : n)
+  while (left.length) {
+    let at = 0, least = Infinity
+    left.forEach((p, i) => { const v = open(p); if (v < least) { least = v; at = i } })
+    for (const c of left.splice(at, 1)[0].cells) { rows[Math.floor(c / n)]++; cols[c % n]++; cells.push(c) }
+  }
+  return cells
+}
+// How many ways there are to fill the quilt, up to `most`. It also says `most` of one that takes long to find out.
+// Numbers are kept as bits, 1 << v for each v: those a row and a column have, and those a patch can still take.
+function answers(n, patches, most) {
+  const rows = Array(n).fill(0), cols = Array(n).fill(0), all = [], full = (2 << n) - 2, bit = v => v > 0 && v <= n && v % 1 === 0 ? 1 << v : 0
+  patches.forEach(p => p.cells.forEach((c, k) => { all[c] = { y: Math.floor(c / n), x: c % n, op: p.op, want: p.want, first: !k, last: k === p.cells.length - 1 } }))
+  const order = inTurn(n, patches).map(c => all[c])
+  let found = 0, tries = 0
+  const step = (k, sum, times) => {
     if (k === order.length) { found++; return }
-    const i = order[k], y = Math.floor(i / n), x = i % n, { p, last } = of[i]
-    for (let v = 1; v <= n && found < most; v++) {
-      const b = 1 << v
-      if ((rows[y] | cols[x]) & b) continue
-      g[i] = v
-      if (last ? !works(p, p.cells.map(c => g[c])) : p.op === '+' ? p.cells.reduce((s, c) => s + g[c], 0) >= p.want : p.op === '×' && p.want % v) { g[i] = 0; continue }
-      rows[y] |= b; cols[x] |= b; step(k + 1); rows[y] ^= b; cols[x] ^= b; g[i] = 0
+    const { y, x, op, want, first, last } = order[k]
+    if (first) { sum = 0; times = 1 }
+    let open = full & ~(rows[y] | cols[x])
+    if (last) open &= op === '+' ? bit(want - sum) : op === '×' ? bit(want / times) : op === '−' ? bit(sum + want) | bit(sum - want) : op === '÷' ? bit(sum * want) | bit(sum / want) : bit(want)
+    for (let v = 1; open >> v; v++) {
+      if (!(open >> v & 1) || !last && (op === '+' ? sum + v >= want : op === '×' && want % (times * v))) continue
+      if (++tries > 2000) found = most
+      if (found >= most) return
+      rows[y] |= 1 << v; cols[x] |= 1 << v; step(k + 1, sum + v, times * v); rows[y] ^= 1 << v; cols[x] ^= 1 << v
     }
   }
-  step(0)
+  step(0, 0, 1)
   return found
 }
 function sew(n, seed) {
@@ -32,7 +48,7 @@ function sew(n, seed) {
     const a = mix(up), b = mix(up), d = mix(up), sol = Array.from({ length: n * n }, (_, i) => d[(a[Math.floor(i / n)] + b[i % n]) % n] + 1), free = new Set(sol.map((_, i) => i)), patches = []
     for (const i of mix([...free])) {
       if (!free.has(i)) continue
-      const cells = [i], want = [2, 2, 3, 3, 3, 4][r(6)]
+      const cells = [i], want = [2, 2, 3, 3, 3, 4][r(round > 3 ? 2 : round > 1 ? 3 : 6)]
       free.delete(i)
       while (cells.length < want) { const next = cells.flatMap(c => beside(c, n)).filter(c => free.has(c)); if (!next.length) break; const c = next[r(next.length)]; cells.push(c); free.delete(c) }
       const v = cells.map(c => sol[c]), big = Math.max(...v), small = Math.min(...v), all = v.reduce((x, y) => x * y, 1)

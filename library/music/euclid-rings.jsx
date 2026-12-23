@@ -4,7 +4,7 @@ export const page = { title: 'Euclid rings', icon: 'target', about: 'Beats sprea
 const INKS = ['#c9f26b', '#ff8a5c', '#7cc7ff', '#f3a8dc']
 export const samples = { './sets': [
   { name: 'Cuban street', rings: [[16, 4, 0], [16, 5, 3], [8, 5, 0], [16, 7, 1]] }, { name: 'Slow machine', rings: [[12, 3, 0], [8, 3, 2], [5, 2, 0], [16, 9, 0]] }, { name: 'Bell in seven', rings: [[7, 2, 0], [7, 4, 1], [14, 5, 0], [12, 7, 5]] } ] }
-const KNOWN = { '3 8': 'Tresillo', '5 8': 'Cinquillo', '7 12': 'West African bell', '5 16': 'Bossa nova', '2 5': 'Khafif-e-ramal', '4 7': 'Ruchenitza', '7 16': 'Samba', '4 9': 'Aksak', '5 12': 'Venda clapping', '9 16': 'Rumba bell', '2 3': 'Swing', '3 4': 'Cumbia', '5 7': 'Nawakhat', '4 16': 'Four on the floor', '3 7': 'Ruchenitza' }
+const KNOWN = { '3 8': 'Tresillo', '5 8': 'Cinquillo', '7 12': 'West African bell', '5 16': 'Bossa nova', '2 5': 'Khafif-e-ramal', '4 7': 'Ruchenitza', '7 16': 'Samba', '4 9': 'Aksak', '5 12': 'Venda clapping', '9 16': 'Central African', '2 3': 'Swing', '3 4': 'Cumbia', '5 7': 'Nawakhat', '4 16': 'Four on the floor', '3 7': 'Ruchenitza' }
 // Bjorklund's answer, reached with one sum: a beat falls wherever the running total wraps.
 const beat = ([steps, hits, turn], i) => ((i - turn + steps * 4) * hits) % steps < hits
 

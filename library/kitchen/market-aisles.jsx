@@ -1,5 +1,5 @@
 export const page = { title: 'Market', icon: 'basket', about: 'The shopping, stall by stall', style: {
-  dark: false, colors: { bg: '#fff6dc', surface: '#ffffff', raised: '#ffe9ad', line: '#1f1a14', text: '#1f1a14', muted: '#6b5e4a', accent: '#e5322d', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#fff6dc', surface: '#ffffff', raised: '#ffe9ad', line: '#1f1a14', text: '#1f1a14', muted: '#6b5e4a', accent: '#e5322d', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'black' }, radius: { control: 999, card: 6 }, line: 2, sizes: { md: 16, sm: 14 } } }
 export const samples = { './list': [
   { name: 'Tomatoes', much: '1 kg', stall: 'greens' }, { name: 'Flat parsley', much: '1 bunch', stall: 'greens' }, { name: 'Leeks', much: '4', stall: 'greens' }, { name: 'Lemons', much: '3', stall: 'fruit' }, { name: 'Plums', much: '700 g', stall: 'fruit' },

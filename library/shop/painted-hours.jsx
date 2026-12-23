@@ -3,7 +3,7 @@ export const page = { title: 'Painted Hours', icon: 'door', about: 'Opening hour
   fonts: { body: 'slab', title: 'script' }, sizes: { sm: 15, md: 17, lg: 20 }, radius: { control: 3, card: 3 } } }
 export const samples = { './hours': [
   { id: '1', from: 540, to: 1080 }, { id: '2', from: 540, to: 1080 }, { id: '3', from: 540, to: 1080 }, { id: '4', from: 540, to: 1200 }, { id: '5', from: 540, to: 1080 }, { id: '6', from: 600, to: 960 }, { id: '0', shut: true, from: 600, to: 900 }],
-  './closed': [{ id: today(2), why: 'Christmas Day' }, { id: today(3), why: 'Stocktaking' }] }
+  './closed': [{ id: today(2), why: 'A wedding in the family' }, { id: today(3), why: 'Stocktaking' }] }
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const hm = m => `${Math.floor(m / 60)}.${String(m % 60).padStart(2, '0')}`
 const span = m => m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ' ' + (m % 60) + ' min' : ''}` : `${m} min`

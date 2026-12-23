@@ -19,9 +19,9 @@ function Tape({ c, onSet }) {
       const fs = Array.from({ length: 18 }, (_, i) => 150 + i * 25).filter(f => on((f - 32) / 1.8))
       return <>
         <Rect x={0} y={0} w={w} h={h} fill={{ from: '#ffffff', via: '#f6faee', to: '#e2efdf' }} />
-        {all.map(v => <Fragment key={v}><Line x1={x(v)} x2={x(v)} y1={a} y2={a - (v % 20 === 0 ? 24 : v % 10 === 0 ? 15 : 8)} stroke="text" strokeW={v % 20 ? 1.2 : 2.2} />{v % 20 === 0 && <Label x={x(v)} y={a - 34} anchor="center" size={v === c ? 28 : 22} weight={700}>{String(v)}</Label>}</Fragment>)}
+        {all.map(v => <Fragment key={v}><Line x1={x(v)} x2={x(v)} y1={a} y2={a - (v % 20 === 0 ? 24 : v % 10 === 0 ? 15 : 8)} stroke="text" strokeW={v % 20 ? 1.2 : 2.2} />{v % 20 === 0 && x(v) > 28 && x(v) < w - 28 && <Label x={x(v)} y={a - 34} anchor="center" size={v === c ? 28 : 22} weight={700}>{String(v)}</Label>}</Fragment>)}
         <Line x1={0} x2={w} y1={a} y2={a} stroke="text" strokeW={1.5} />
-        {fs.map(f => { const p = x((f - 32) / 1.8); return <Fragment key={f}><Line x1={p} x2={p} y1={b} y2={b - (f % 50 ? 8 : 16)} stroke="muted" strokeW={1.5} />{f % 50 === 0 && <Label x={p} y={b - 24} anchor="center" size={16} color="muted">{String(f)}</Label>}</Fragment> })}
+        {fs.map(f => { const p = x((f - 32) / 1.8); return <Fragment key={f}><Line x1={p} x2={p} y1={b} y2={b - (f % 50 ? 8 : 16)} stroke="muted" strokeW={1.5} />{f % 50 === 0 && p > 20 && p < w - 20 && <Label x={p} y={b - 24} anchor="center" size={16} color="muted">{String(f)}</Label>}</Fragment> })}
         <Line x1={0} x2={w} y1={b} y2={b} stroke="muted" strokeW={1} />
         {GAS.filter(g => on(g[0])).map(([v, g]) => <Fragment key={g}><Circle cx={x(v)} cy={h - 36} r={screen.narrow ? 16 : 19} fill={gas(c) === g ? 'accent' : 'raised'} stroke={gas(c) === g ? 'accent' : 'line'} strokeW={1} /><Label x={x(v)} y={h - 36} anchor="center" base="middle" size={16} weight={700} color={gas(c) === g ? 'onAccent' : 'text'}>{g}</Label></Fragment>)}
         {[['°C', a - 8], ['°F', b - 8], ['Gas', h - 60]].map(([n, y]) => <Fragment key={n}><Rect x={0} y={y - 20} w={48} h={27} fill="text" /><Label x={24} y={y - 6} anchor="center" base="middle" size={14} weight={700} color="surface">{n}</Label></Fragment>)}

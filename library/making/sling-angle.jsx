@@ -3,6 +3,8 @@ export const page = { title: 'Sling angle', icon: 'alert', about: 'Flat slings p
   fonts: { body: 'grotesk', title: 'condensed' }, radius: { control: 4, card: 6 } } }
 // Grade 8 chain, one leg hanging straight: tonnes, after EN 818-4.
 const CHAIN = [[6, 1.12], [7, 1.5], [8, 2], [10, 3.15], [13, 5.3], [16, 8], [20, 12.5]]
+// What the tag of a set allows, as many times one leg: up to 45° from upright, and from there to 60°.
+const BAND = { 1: [1, 1], 2: [1.4, 1], 4: [2.1, 1.5] }
 const LOADS = [['Steel beam', 1.4], ['Pack of blocks', 1.9], ['Water tank, full', 3.2], ['Site cabin', 4.5]]
 
 export default function SlingAngle() {
@@ -12,7 +14,7 @@ export default function SlingAngle() {
     [chain, setChain] = useSaved('chain', 8)
   const rad = b * Math.PI / 180, bear = legs === 4 ? 3 : legs, tilt = legs === 1 ? 0 : b,
     pull = t / (bear * Math.cos(legs === 1 ? 0 : rad)),
-    it = CHAIN.find(c => c[0] === chain) ?? CHAIN[2], use = pull / it[1], flat = tilt > 60, ok = use <= 1 && !flat, need = CHAIN.find(c => c[1] >= pull)
+    it = CHAIN.find(c => c[0] === chain) ?? CHAIN[2], band = BAND[legs][tilt > 45 ? 1 : 0], tag = it[1] * band, use = t / tag, flat = tilt > 60, ok = use <= 1.0001 && !flat, need = CHAIN.find(c => c[1] * band >= t)
   const W = n ? screen.width : Math.round(screen.width * .6), H = n ? 420 : screen.height,
     cx = W / 2,
     half = W * (n ? .33 : .3),
@@ -45,15 +47,15 @@ export default function SlingAngle() {
         <Col gap={6}><Draw w="fill" h={26}>{({ w }) => <><Rect x={0} y={0} w={w} h={26} fill="surface" />
           <Rect x={0} y={0} w={w * Math.min(1, use / 1.5)} h={26} fill={ink} />
           <Line x1={w / 1.5} y1={0} x2={w / 1.5} y2={26} stroke="text" strokeW={3} /></>}</Draw>
-            <Row w="fill"><Text grow color="muted">{Math.round(use * 100)}% of what one leg may carry</Text>
-          <Text weight={600}>{it[1].toFixed(2)} t</Text></Row></Col>
+            <Row w="fill"><Text grow color="muted">{Math.round(use * 100)}% of what the tag allows{legs === 1 ? '' : tilt > 45 ? ', 45 to 60°' : ', up to 45°'}</Text>
+          <Text weight={600}>{tag.toFixed(2)} t</Text></Row></Col>
         <Row w="fill" gap={12}><Text w={54}>Load</Text><Slider label="Load in tonnes" value={t} min={.2} max={12} step={.1} onChange={setT} />
           <Text w={44} align="end" weight={600}>{t.toFixed(1)} t</Text></Row>
         <Row w="fill" gap={8} wrap>{LOADS.map(([l, v]) => <Button key={l} size="sm" kind="outline" onPress={() => setT(v)}>{l}</Button>)}</Row>
         <Row w="fill" gap={12}><Text grow>Legs</Text>
           <Choice value={legs} options={[1, 2, 4].map(v => ({ value: v, label: String(v) }))} onChange={setLegs} /></Row>
-        <Row w="fill" gap={4} align="end">{CHAIN.map(([d, w]) => <Col key={d} grow align="center" gap={6} pad={[4, 8]} radius={4} bg={d === chain ? 'raised' : undefined} onPress={() => setChain(d)} label={`Chain ${d} mm`}><Col w={d * 1.5} h={d * 1.5} radius={d} border={w >= pull ? 'accent' : 'line'} borderW={Math.max(2, d * .3)} />
-          <Text weight={600} color={w >= pull ? 'text' : 'muted'}>{d}</Text></Col>)}</Row>
+        <Row w="fill" gap={4} align="end">{CHAIN.map(([d, w]) => <Col key={d} grow align="center" gap={6} pad={[4, 8]} radius={4} bg={d === chain ? 'raised' : undefined} onPress={() => setChain(d)} label={`Chain ${d} mm`}><Col w={d * 1.5} h={d * 1.5} radius={d} border={w * band >= t ? 'accent' : 'line'} borderW={Math.max(2, d * .3)} />
+          <Text weight={600} color={w * band >= t ? 'text' : 'muted'}>{d}</Text></Col>)}</Row>
         <Text color="muted" leading={1.5}>{!ok && !flat ? (need ? `Take chain of ${need[0]} mm or more. ` : 'No chain here will do. ') : 'Chain size in millimetres, grade 8. '}Best is 45° or less from upright; past 60° nobody should lift. A rule of thumb: the tag on the sling and a trained slinger decide.</Text>
       </Col>
     </Row>

@@ -25,7 +25,7 @@ export default function Water() {
     const tankH = Math.max(f.in, f.out) * k + 30, ty = (h - tankH) / 2, fill = s.tank / 4000
     let a = 26, b = ty + (tankH - f.in * k) / 2, c = 16, d = ty + (tankH - f.out * k) / 2
     return (<>
-      {SOURCES.map(([id, name, , ink]) => { const t = Math.max(1, s[id] * k), y = a, j = b; a += t + (n ? 40 : 46); b += t; return <Fragment key={id}><Path d={rib(x[0] + bar, y, x[1], j, t)} fill={ink} opacity={0.5} /><Rect x={x[0]} y={y} w={bar} h={t} fill={ink} /><Label x={x[0]} y={y - 8} size={n ? 13 : 15} weight={600} color="text">{n ? name.replace(/ in.*|High /, '') : name}, {s[id]}</Label></Fragment> })}
+      {SOURCES.map(([id, name, , ink]) => { const t = Math.max(1, s[id] * k), y = a, j = b; a += t + (n ? 40 : 46); b += t; return <Fragment key={id}><Path d={rib(x[0] + bar, y, x[1], j, t)} fill={ink} opacity={0.5} /><Rect x={x[0]} y={y} w={bar} h={t} fill={ink} /><Label x={x[0]} y={y - 8} size={n ? 13 : 15} weight={600} color="text">{n ? name.replace(/ in.*/, '').replace('High lake', 'Lake') : name}, {s[id]}</Label></Fragment> })}
       <Rect x={x[1]} y={ty} w={n ? 34 : 64} h={tankH} fill="surface" stroke="text" strokeW={2} /><Rect x={x[1] + 2} y={ty + 2 + (tankH - 4) * (1 - fill)} w={(n ? 34 : 64) - 4} h={(tankH - 4) * fill} fill="accent" opacity={0.85} motion="smooth" />
       <Label x={x[1] + (n ? 17 : 32)} y={ty - 9} anchor="center" size={n ? 13 : 15} weight={600} color="text">Tank {Math.round(fill * 100)}%</Label>
       {f.towns.map((t, i) => { const T = Math.max(1, t.all * k), L = t.leak * k, y = c, j = d, on = i === pick; c += T + (n ? 34 : 30); d += T; return (

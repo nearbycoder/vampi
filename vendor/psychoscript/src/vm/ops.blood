@@ -1046,6 +1046,7 @@ priv fn ops_to_string(mut vm: Vm, s: Slot) -> Option<u32> needs { ps.Host, ps.Se
             return .Some(str_alloc_i64(mut vm.strs, x.to_i64()))
         }
         let text: str = val_f64_to_str(x)
+        vm.heap.work += 6u64
         return vm_str_alloc_checked(mut vm, text)
     }
     if val_is_bool(s) {
@@ -1057,6 +1058,8 @@ priv fn ops_to_string(mut vm: Vm, s: Slot) -> Option<u32> needs { ps.Host, ps.Se
     if val_is_sym(s) { return vm_intern_key(mut vm, ops_sym_display(val_as_id(s))) }
     if val_is_big(s) {
         let b: BigIntVal = vm.heap.bigints[val_as_id(s).to_u64()].clone()
+        // Checked here: a loop of a few instructions would write hundreds of long ones before its next check.
+        if vm.page.on && b.limbs.len() > 16u64 && !vm_check_limits(mut vm, b.limbs.len() * b.limbs.len()) { return .None }
         let text: str = big_to_str(b, 10u32)
         return vm_str_alloc_checked(mut vm, text)
     }
@@ -1163,6 +1166,7 @@ priv fn ops_to_prop_key(mut vm: Vm, s: Slot) -> Option<PropKey> needs { ps.Host,
     let sid: Option<u32> = ops_to_string(mut vm, p)
     if sid is .None { return .None }
     let spelled: u32 = if sid is .Some(x) { x } else { ATOM_EMPTY }
+    vm.heap.work += str_len_utf16(vm.strs, spelled) / 16u64
     // The key must be the id equal text already holds, or a computed key would name a property no
     // literal lookup of the same text finds (`o[3]` and `o["3"]`, `o[k]` and `o.dynKey`).
     .Some(PropKey { key: str_intern_id(mut vm.strs, spelled), is_sym: false })
@@ -1237,6 +1241,7 @@ priv fn ops_is_callable(vm: Vm, s: Slot) -> bool {
 
 /// Allocates the result of a BigInt operator, or reports the size limit.
 priv fn ops_big_done(mut vm: Vm, r: Option<BigIntVal>) -> Option<Slot> {
+    if vm.page.on && page_too_big(mut vm, r) { return .None }
     if r is .Some(b) { return .Some(val_big(heap_alloc_bigint(mut vm.heap, b.clone()))) }
     vm_throw_range(mut vm, "Maximum BigInt size exceeded")
     .None
@@ -1301,6 +1306,13 @@ priv fn ops_arith(mut vm: Vm, a: Slot, b: Slot, op: u8) -> Option<Slot> needs { 
         }
         let bx: BigIntVal = ops_big_val(vm, x)
         let by: BigIntVal = ops_big_val(vm, y)
+        if vm.page.on {
+            vm.heap.work += 8u64 + bx.limbs.len() * (1u64 + by.limbs.len() / 4u64)
+            if op == OP_POW && big_bit_len(bx) > 1u64 && (by.limbs.len() > 1u64 || big_low_u64(by) > PAGE_BIG_BITS / (big_bit_len(bx) - 1u64)) {
+                vm_throw_range(mut vm, "Maximum BigInt size exceeded")
+                return .None
+            }
+        }
         if op == OP_SUB { return ops_big_done(mut vm, big_sub(bx, by)) }
         if op == OP_MUL { return ops_big_done(mut vm, big_mul(bx, by)) }
         if op == OP_DIV {
@@ -1361,17 +1373,7 @@ priv fn ops_js_pow(x: f64, y: f64) -> f64 {
         if std.f64.is_infinite(ax) { return 0.0 }
         return 1.0 / x.sqrt()
     }
-    if std.f64.fract(y) == 0.0 && y >= 0.0 && y <= 1000.0 {
-        let n: u32 = y.to_u32()
-        let result: f64 = 1.0
-        let base: f64 = x
-        while n != 0u32 {
-            if (n & 1u32) == 1u32 { result = result * base }
-            base = base * base
-            n = n >> 1u32
-        }
-        return result
-    }
+    if y == 2.0 { return x * x }
     if x == 10.0 && std.f64.fract(y) == 0.0 && y < 0.0 && y >= -324.0 {
         let n: u32 = (-y).to_u32()
         let txt: str = "1e-${n}"
@@ -2491,46 +2493,20 @@ priv fn ops_own_keys_canonical(vm: Vm, obj_id: u32, include_non_enum: bool, incl
     let kind: u8 = ops_obj_kind(vm, obj_id)
     let push_length: bool = include_non_enum && kind == KIND_ARRAY
     let nprops: u64 = vm.heap.objs[obj_id.to_u64()].props.len()
-    let keys: Vec<u32> = Vec.new<u32>()
-    let vals: Vec<u32> = Vec.new<u32>()
+    let order: Vec<u64> = Vec.new<u64>()
     let i: u64 = 0u64
     while i < nprops {
         let p: Prop = vm.heap.objs[obj_id.to_u64()].props[i]
         if !p.is_sym {
             let at: Option<u32> = str_parse_array_index(vm.strs, p.key)
             if at is .Some(x) {
-                if !vals.contains(x) {
-                    keys.push(p.key)
-                    vals.push(x)
-                }
+                order.push((x.to_u64() << 32u64) | p.key.to_u64())
             }
         }
         i += 1u64
     }
-    let a: u64 = 1u64
-    while a < keys.len() {
-        let kv: u32 = keys[a]
-        let iv: u32 = vals[a]
-        let b: u64 = a
-        let going: bool = true
-        while going && b > 0u64 {
-            if vals[b - 1u64] > iv {
-                keys[b] = keys[b - 1u64]
-                vals[b] = vals[b - 1u64]
-                b -= 1u64
-            } else {
-                going = false
-            }
-        }
-        keys[b] = kv
-        vals[b] = iv
-        a += 1u64
-    }
-    let j: u64 = 0u64
-    while j < keys.len() {
-        out.push(PropKey { key: keys[j], is_sym: false })
-        j += 1u64
-    }
+    order.sort()
+    for x in order { out.push(PropKey { key: (x & 0xffff_ffffu64).to_u32(), is_sym: false }) }
     if push_length {
         out.push(PropKey { key: ATOM_LENGTH, is_sym: false })
     }
@@ -2602,7 +2578,7 @@ priv fn ops_own_keys_full(mut vm: Vm, obj_id: u32, include_non_enum: bool, inclu
         if !p.is_sym {
             let at: Option<u32> = str_parse_array_index(vm.strs, p.key)
             if at is .Some(x) {
-                if !idxs.contains(x) { idxs.push(x) }
+                idxs.push(x)
             }
         }
         i += 1u64
@@ -2610,6 +2586,8 @@ priv fn ops_own_keys_full(mut vm: Vm, obj_id: u32, include_non_enum: bool, inclu
     idxs.sort_by(|a: u32, b: u32| -> std.Ordering {
         if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal }
     })
+    idxs.dedup()
+    vm.heap.work += nprops * 2u64
     let root_mark: u64 = vm.stack.len()
     vm.stack.push(val_obj(obj_id))
     let j: u64 = 0u64
@@ -2804,6 +2782,7 @@ priv fn ops_loose_eq(mut vm: Vm, a: Slot, b: Slot) -> Option<bool> needs { ps.Ho
         return ops_loose_eq(mut vm, lbl_see_through(vm, a), lbl_see_through(vm, b))
     }
     if val_is_num(a) && val_is_num(b) { return .Some(val_as_num(a) == val_as_num(b)) }
+    if vm.page.on { page_compared(mut vm, a, b) }
     if val_is_str(a) && val_is_str(b) { return .Some(str_eq(vm.strs, val_as_id(a), val_as_id(b))) }
     if val_is_big(a) && val_is_big(b) { return .Some(big_eq(ops_big_val(vm, a), ops_big_val(vm, b))) }
     if val_is_sym(a) && val_is_sym(b) { return .Some(a.raw == b.raw) }
@@ -2894,6 +2873,7 @@ priv fn ops_relational(mut vm: Vm, a: Slot, b: Slot) -> Option<i32> needs { ps.H
         return .None
     }
     if val_is_str(x) && val_is_str(y) {
+        if vm.page.on { page_compared(mut vm, x, y) }
         return .Some(str_cmp(vm.strs, val_as_id(x), val_as_id(y)))
     }
     let x_big: bool = val_is_big(x)
@@ -3473,6 +3453,7 @@ priv fn ops_array_spread(mut vm: Vm, arr: Slot, iterable: Slot) -> bool needs { 
         if (nsteps & 63u64) == 0u64 && !vm_check_limits(mut vm, 64u64) { vm.stack.truncate(root_mark); return false }
         if !vm_budget_point(mut vm, nsteps) { vm.stack.truncate(root_mark); return false }
         nsteps += 1u64
+        vm.heap.work += 3u64
         let step: Option<(Slot, bool)> = iter_next(mut vm, iter, SLOT_UNDEF)
         if step is .None { vm.stack.truncate(root_mark); return false }
         if step is .Some(pair) {

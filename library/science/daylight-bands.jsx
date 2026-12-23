@@ -14,7 +14,7 @@ const long = h => `${Math.floor(h + 1 / 120)} h ${String(Math.round(h * 60) % 60
 
 export default function DaylightBands() {
   const n = screen.narrow, places = useRecords('./places'), high = n ? 420 : screen.height - 216
-  const start = Math.round((Date.parse(today()) - Date.parse(today().slice(0, 4) + '-01-01')) / 864e5)
+  const [, M0, D0] = today().split('-').map(Number), start = STARTS[M0 - 1] + Math.min(D0, M0 === 2 ? 28 : 31) - 1
   const [lat, setLat] = useSaved('latitude', 55.9)
   const [day, setDay] = useState(Math.min(364, start))
   const [name, setName] = useState('')

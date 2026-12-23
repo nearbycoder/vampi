@@ -1,5 +1,5 @@
 export const page = { title: 'Typewriter', icon: 'keyboard', about: 'A first draft that only goes forward', style: {
-  dark: false, colors: { bg: '#7d9088', surface: '#f8f4e8', raised: '#8fa199', line: '#5f7169', text: '#1b1c1a', muted: '#2f3d37', accent: '#b3201f', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#7d9088', surface: '#f8f4e8', raised: '#8fa199', line: '#5f7169', text: '#1b1c1a', muted: '#2f3d37', accent: '#b3201f', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'type', title: 'type' }, radius: { control: 20, card: 0 } } }
 export const samples = { './sheets': [
   { day: today(-1), lines: ['The ferry left without us.', '', 'It was not a tragedy. There would be', 'another at six, and the cafe xxxx xx', 'the end of the pier had its lights on', 'already, though it was only two and', 'the rain had not made up its mind.', '', 'My father bought two teas and put them', 'on the wall, as if we had planned to', 'sit there all along.'] },

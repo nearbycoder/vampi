@@ -52,7 +52,7 @@ export default function Poster() {
           <Row w="fill" gap={14} pad={[4, 0, 14, 0]}><Col grow h={4} bg="text" /><Text font="title" size={small ? 24 : 36} leading={1}>FAIR AND SPORTS</Text><Col grow h={4} bg="text" /></Row>
           {acts.map(bill)}
           {!acts.length && <Text italic size={22}>Nothing is on the bill yet</Text>}
-          <Col w="fill" h={4} bg="text" /><Text size={small ? 15 : 17} weight={600} align="center">{acts.length} turns, {new Set(acts.map(a => a.where)).size} places. Come whatever the weather.</Text>
+          <Col w="fill" h={4} bg="text" /><Text size={small ? 15 : 17} weight={600} align="center">{acts.length} turn{acts.length === 1 ? '' : 's'}, {new Set(acts.map(a => a.where)).size} {new Set(acts.map(a => a.where)).size === 1 ? 'place' : 'places'}. Come whatever the weather.</Text>
         </Col>
       </Col>
       {day}

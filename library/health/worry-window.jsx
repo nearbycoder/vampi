@@ -30,10 +30,10 @@ export default function WorryWindow() {
   const [text, setText] = useState('')
   const [step, setStep] = useState('')
   const [until, setUntil] = useState(null)
-  const t = useNow(1000), d = new Date(t), minute = d.getUTCHours() * 60 + d.getUTCMinutes(), narrow = screen.narrow
+  const t = useNow(1000), d = new Date(t), minute = d.getHours() * 60 + d.getMinutes(), narrow = screen.narrow
   const parked = worries.where({ state: 'parked' }), done = worries.by('-at').filter(w => w.state !== 'parked')
   const inTime = minute >= start && minute < start + 15, open = inTime || (until !== null && t < until), first = parked[0]
-  const left = inTime ? (start + 15) * 60 - (minute * 60 + d.getUTCSeconds()) : until ? Math.max(0, Math.round((until - t) / 1000)) : 0
+  const left = inTime ? (start + 15) * 60 - (minute * 60 + d.getSeconds()) : until ? Math.max(0, Math.round((until - t) / 1000)) : 0
   const park = () => { if (text.trim()) { worries.add({ text: text.trim(), at: today(), state: 'parked' }); setText('') } }
   const settle = f => { worries.put(first.id, f); setStep('') }
   const w = narrow ? screen.width - 32 : Math.min(560, screen.width / 2 - 60), h = narrow ? 260 : 500, Flow = narrow ? Col : Row

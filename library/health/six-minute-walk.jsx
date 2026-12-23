@@ -2,7 +2,7 @@ export const page = { title: 'Six-minute walk', icon: 'walk', about: 'Laps in si
   dark: true, colors: { bg: '#b5442c', surface: '#a13a24', raised: '#8e311d', line: '#d98a75', text: '#fff6ee', muted: '#ffd3c4', accent: '#fff6ee', onAccent: '#8e311d' },
   fonts: { body: 'grotesk', title: 'condensed' }, sizes: { sm: 14, md: 16, lg: 19 }, radius: { control: 99, card: 14 } } }
 
-export const samples = { './walks': [[61, 288, 4, [68, 70, 74, 79]], [47, 312, 3, [64, 66, 69, 73, 78]], [33, 345, 3, [58, 60, 63, 66, 68]], [19, 362, 2, [56, 57, 60, 62, 63]], [5, 384, 2, [53, 55, 57, 58, 60, 61]]].map(([ago, m, breath, laps]) => ({ day: today(-ago), m, breath, laps })) }
+export const samples = { './walks': [[61, 288, 4, [68, 70, 74, 79]], [47, 312, 3, [64, 66, 69, 73, 78]], [33, 345, 3, [58, 60, 63, 66, 68]], [19, 358, 2, [56, 57, 60, 62, 63]], [5, 384, 2, [53, 55, 57, 58, 60, 61]]].map(([ago, m, breath, laps]) => ({ day: today(-ago), m, breath, laps })) }
 const MON = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '), short = d => `${+d.slice(8)} ${MON[+d.slice(5, 7) - 1]}`
 const FULL = 360, BREATH = ['Easy', 'A little', 'Some', 'Hard', 'Very hard']
 
@@ -15,7 +15,7 @@ const onTrack = (k, w, h, r) => {
 
 export default function SixMinuteWalk() {
   const walks = useRecords('./walks')
-  const [length, setLength] = useSaved('length', 30)
+  const [length, setLength] = useSaved('length', 60)
   const [start, setStart] = useState(null)
   const [laps, setLaps] = useState([])
   const [t, setT] = useState(0)

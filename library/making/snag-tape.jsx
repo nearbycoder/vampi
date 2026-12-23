@@ -38,7 +38,7 @@ export default function SnagTape() {
       <Row w="fill" wrap={n} gap={n ? 12 : 32} align="end">
         <Text font="hand" weight={700} size={n ? 52 : 80} leading={.85} grow minW={260}>{open.length ? `${open.length} still on the wall` : 'The wall is bare'}</Text>
         <Row gap={10} pad={[0, 4]}><Col gap={0} w="hug"><Text size="sm" color="muted">Handover</Text>
-          <Entry type="date" label="Handover" value={due} onChange={v => v && setDue(v)} w={128} size={15} weight={600} /></Col>
+          <Entry type="date" label="Handover" value={due} onChange={v => /^\d{4}-\d\d-\d\d$/.test(v) && setDue(v)} w={128} size={15} weight={600} /></Col>
           <Text size={15} color={left < 4 ? '#a8321a' : 'muted'} weight={500}>{left < 0 ? `${-left} days late` : left === 0 ? 'today' : `${left} days`}</Text></Row>
         <Button kind="primary" icon="plus" onPress={() => setDraft({ ...S(rooms[0] ?? 'Hall', '', trade || 'Joiner') })}>Stick one on</Button>
       </Row>

@@ -52,7 +52,7 @@ export default function Groups() {
   return (
     <Col w="fill" minH={screen.height} gap={narrow ? 20 : 30} pad={narrow ? [16, 20] : [56, 36]}>
       <Row w="fill" gap={14} wrap>
-        <Text size={narrow ? 26 : 32} weight={700}>{names.length} people in</Text><Stepper value={n} min={2} max={10} onChange={c => { setCount(c); mix(Math.min(c, Math.floor(names.length / 2))) }} /><Text size={narrow ? 26 : 32} weight={700}>groups</Text>
+        <Text size={narrow ? 26 : 32} weight={700}>{names.length} {names.length === 1 ? 'person' : 'people'} in</Text><Stepper value={n} min={2} max={10} onChange={c => { setCount(c); mix(Math.min(c, Math.floor(names.length / 2))) }} /><Text size={narrow ? 26 : 32} weight={700}>groups</Text>
         {!narrow && <Space />}<Button onPress={() => setEdit(true)}>Names</Button><Button kind="primary" icon="shuffle" off={names.length < 4} onPress={() => mix(n)}>Mix</Button>
       </Row>
       <Box w="fill" gap={narrow ? 26 : 50} align="start">
@@ -67,11 +67,11 @@ export default function Groups() {
           <Col w="fill" gap={6}><Row w="fill" justify="between"><Text size={13} color="muted">Pairs who have met</Text><Text size={13} color="muted">{seen} of {all}</Text></Row><Progress value={all ? seen / all : 0} /></Col>
           {!rounds.length && <Text color="muted">Keep a round and the next mix will avoid the same pairs.</Text>}
           {[...rounds].sort((a, b) => b.day.localeCompare(a.day)).map(r => <Row key={r.id} w="fill" gap={8} borders="t" border="line" pad={[0, 8]}>
-            <Col grow gap={2} onPress={() => setGroups(r.groups)} label={`Show the groups of ${r.what}`}><Text weight={600} lines={1}>{r.what}</Text><Text size={13} color="muted">{new Date(r.day).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}, {r.groups.length} groups</Text></Col>
+            <Col grow gap={2} onPress={() => setGroups(r.groups)} label={`Show the groups of ${r.what}`}><Text weight={600} lines={1}>{r.what}</Text><Text size={13} color="muted">{new Date(r.day).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}, {r.groups.length} groups</Text></Col>
             <Button kind="quiet" size="sm" icon="trash" label={`Forget ${r.what}`} onPress={() => rounds.remove(r.id)} /></Row>)}
         </Col>
       </Box>
-      {edit && <Dialog title="Who is in the class" onClose={() => setEdit(false)} actions={<Button kind="primary" onPress={() => { setEdit(false); mix(n) }}>Mix them</Button>}><Input w="fill" lines={8} value={text} onChange={setText} label="Names, with commas between" /><Text size={13} color="muted">{names.length} names, with commas between. Two with one name need an initial.</Text></Dialog>}
+      {edit && <Dialog title="Who is in the class" onClose={() => setEdit(false)} actions={<Button kind="primary" onPress={() => { setEdit(false); mix(n) }}>Mix them</Button>}><Input w="fill" lines={8} value={text} onChange={setText} label="Names, with commas between" /><Text size={13} color="muted">{names.length} name{names.length === 1 ? '' : 's'}, with commas between. Two with one name need an initial.</Text></Dialog>}
     </Col>
   )
 }

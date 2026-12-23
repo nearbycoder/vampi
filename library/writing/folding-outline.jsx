@@ -36,7 +36,7 @@ export default function Outline() {
   return (
     <Page maxW={860} pad={screen.narrow ? [16, 22, 100, 16] : [32, 52, 120, 32]} gap={18}>
       <Row w="fill" gap={8}>
-        <Text grow color="muted">{top} {top === 1 ? 'part' : 'parts'}, {lines.length} lines</Text>
+        <Text grow color="muted">{top} {top === 1 ? 'part' : 'parts'}, {lines.length} {lines.length === 1 ? 'line' : 'lines'}</Text>
         <Button kind="quiet" onPress={() => { const any = lines.some(l => l.shut); lines.forEach((l, i) => lines.put(l.id, { shut: !any && end(i) > i + 1 && !l.deep })) }}>{lines.some(l => l.shut) ? 'Unfold all' : 'Fold to parts'}</Button>
         <Button kind="quiet" icon="copy" label="Copy as text" onPress={() => app.copy(lines.map(l => '  '.repeat(l.deep) + '- ' + l.text).join('\n'))} />
       </Row>

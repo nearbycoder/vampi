@@ -12,7 +12,7 @@ export default function CaffeineTail() {
   const [half, setHalf] = useSaved('half', 5)
   const [bed, setBed] = useSaved('bed', 1380)
   const [back, setBack] = useState(0)
-  const d = new Date(now()), minute = Math.max(A, d.getUTCHours() * 60 + d.getUTCMinutes())
+  const d = new Date(now()), minute = Math.max(A, d.getHours() * 60 + d.getMinutes())
   const [at, setAt] = useState(Math.round(minute / 5) * 5)
   const list = cups.where({ day: today(-back) }).by('at'), narrow = screen.narrow
   // Each cup rises over half an hour and then halves again and again.

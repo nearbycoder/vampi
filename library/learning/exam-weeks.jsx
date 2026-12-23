@@ -1,5 +1,5 @@
 export const page = { title: 'Exam weeks', icon: 'calendar', about: 'What to revise today so that every exam fits', style: {
-  dark: false, colors: { bg: '#ffd91a', surface: '#ffe354', raised: '#f2c700', line: '#111111', text: '#111111', muted: '#5e5000', accent: '#111111', onAccent: '#ffd91a' },
+  dark: false, colors: { bg: '#ffd91a', surface: '#ffe354', raised: '#f2c700', line: '#111111', text: '#111111', muted: '#5e5000', accent: '#111111', onAccent: '#ffd91a', bad: '#a8321f' },
   fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 }, line: 2 } }
 
 const X = (name, day, topics, done) => ({ name, date: today(day), topics, done })
@@ -19,10 +19,10 @@ export default function ExamWeeks() {
   // Topics are dealt out evenly over the days that are left, the last day kept free.
   const plan = e => { const n = Math.max(0, e.topics - e.done), d = Math.max(1, e.left - 1); return Array.from({ length: d }, (_, i) => Math.floor((i + 1) * n / d) - Math.floor(i * n / d)) }
   const plans = ahead.map(e => ({ e, p: plan(e) }))
-  // Today's share is what is due by the end of today, at least one for the nearest exam.
-  const todo = plans.map(({ e, p }) => ({ e, n: Math.max(p[0], Math.ceil((e.topics - e.done) / Math.max(1, e.left - 1) - 0.5)) })).filter(x => x.n > 0 && x.e.done < x.e.topics)
+  // Today's share, less what has been learned today.
+  const did = e => e.day === today() ? e.did : 0, todo = plans.map(({ e }) => ({ e, n: Math.max(0, Math.min(e.topics - e.done, Math.ceil((e.topics - e.done + did(e)) / Math.max(1, e.left - 1) - 0.5) - did(e))) })).filter(x => x.n > 0 && x.e.done < x.e.topics)
   const count = todo.reduce((s, x) => s + x.n, 0), span = Math.max(14, ...ahead.map(e => e.left + 1)), shown = screen.narrow ? Math.min(span, 28) : span
-  const learn = e => { exams.put(e.id, { done: Math.min(e.topics, e.done + 1) }); setLog({ ...log, [today()]: (log[today()] ?? 0) + 1 }) }
+  const learn = e => { exams.put(e.id, { done: Math.min(e.topics, e.done + 1), day: today(), did: did(e) + 1 }); setLog({ ...log, [today()]: (log[today()] ?? 0) + 1 }) }
   const add = () => { if (name.trim()) { exams.add({ name: name.trim(), date: today(days), topics, done: 0 }); setName(''); setAdding(false) } }
   return (
     <Col w="fill" minH={screen.height} pad={screen.narrow ? [16, 20] : [44, 34]} gap={screen.narrow ? 24 : 34}>
@@ -39,7 +39,7 @@ export default function ExamWeeks() {
         <Button kind="primary" icon="plus" onPress={() => setAdding(true)}>Exam</Button>
       </Row>
       <Col w="fill" gap={0}>
-        <Draw w="fill" h={34}>{({ w }) => Array.from({ length: shown }, (_, i) => { const d = new Date(t + i * DAY), k = w / shown, sun = d.getUTCDay() === 1 || i === 0; return <Fragment key={i}><Label x={(i + 0.5) * k} y={30} anchor="center" size={11} weight={i === 0 ? 700 : 400}>{WD[d.getUTCDay()]}</Label>{sun && <Label x={(i + 0.5) * k - 5} y={12} size={12} weight={700}>{i === 0 ? 'Today' : `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`}</Label>}</Fragment> })}</Draw>
+        <Draw w="fill" h={34}>{({ w }) => Array.from({ length: shown }, (_, i) => { const d = new Date(t + i * DAY), k = w / shown, sun = d.getUTCDay() === 1 || i === 0; return <Fragment key={i}><Label x={(i + 0.5) * k} y={30} anchor="center" size={11} weight={i === 0 ? 700 : 400}>{WD[d.getUTCDay()]}</Label>{sun && <Label x={Math.min((i + 0.5) * k - 5, w - 38)} y={12} size={12} weight={700}>{i === 0 ? 'Today' : `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`}</Label>}</Fragment> })}</Draw>
         {plans.map(({ e, p }) => {
           const most = Math.max(1, ...p)
           return (

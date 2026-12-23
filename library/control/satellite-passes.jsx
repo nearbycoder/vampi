@@ -15,7 +15,7 @@ export default function Passes() {
   const n = screen.narrow
   const [take, setTake] = useSaved('take', PASSES.filter((_, i) => i % 3 === 0).map(p => p.id))
   const [pick, setPick] = useState(PASSES[3].id)
-  const t = useNow(20000), day = new Date(t), at = day.getUTCHours() * 60 + day.getUTCMinutes(), p = PASSES.find(q => q.id === pick), mem = SATS.map((_, s) => memory(s, take)), lost = mem.reduce((a, m) => a + m.lost, 0), down = mem.reduce((a, m) => a + m.down, 0), next = PASSES.find(q => take.includes(q.id) && q.from > at)
+  const t = useNow(20000), day = new Date(t), at = day.getHours() * 60 + day.getMinutes(), p = PASSES.find(q => q.id === pick), mem = SATS.map((_, s) => memory(s, take)), lost = mem.reduce((a, m) => a + m.lost, 0), down = mem.reduce((a, m) => a + m.down, 0), next = PASSES.find(q => take.includes(q.id) && q.from > at)
   const toggle = q => { setPick(q.id); if (take.includes(q.id)) { setTake(take.filter(x => x !== q.id)); return } const hit = PASSES.filter(o => take.includes(o.id) && clash(o, q)); setTake([...take.filter(x => !hit.some(o => o.id === x)), q.id]); if (hit.length) app.notify(`The dish cannot follow two. ${SATS[hit[0].s][0]} at ${time(hit[0].from)} was let go`) }
   const S = n ? 300 : 340, c = S / 2, R = c - 24
   const spot = (alt, az) => [c + Math.sin(az * RAD) * R * (1 - alt / 90), c - Math.cos(az * RAD) * R * (1 - alt / 90)]

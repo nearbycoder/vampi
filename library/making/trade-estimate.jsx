@@ -53,7 +53,7 @@ export default function TradeEstimate() {
           <Row w="fill"><Text grow>Tax, %</Text><Stepper value={tax} max={27} onChange={setTax} /></Row>
           <Row w="fill"><Text grow>Round up to the next 50</Text><Switch checked={round} onChange={setRound} label="Round up to the next 50" /></Row>
         </Grid>
-        <Text leading={1.5} color={profit < cost * .05 ? 'bad' : 'muted'}>{base ? `You add ${mark.toFixed(0)}% to your costs to keep ${(profit / price * 100).toFixed(0)}% of the price${days ? `. That is ${money(profit / days)} for each of ${days} days` : ''}.` : 'Add labour, materials or hire to see a price.'}</Text>
+        <Text leading={1.5} color={profit < cost * .05 ? 'bad' : 'muted'}>{base ? `You add ${mark.toFixed(0)}% to your costs to keep ${(profit / price * 100).toFixed(0)}% of the price${days ? `. That is ${money(profit / days)} ${days === 1 ? 'for the one' : `for each of ${days}`} ${days === 1 ? 'day' : 'days'}` : ''}.` : 'Add labour, materials or hire to see a price.'}</Text>
       </Col>
     </Row>
   )

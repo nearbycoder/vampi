@@ -3,8 +3,8 @@ export const page = { title: 'Five years', icon: 'pen', about: 'One date to a pa
   fonts: { body: 'serif', title: 'didone' }, sizes: { xs: 12, sm: 13, md: 16, lg: 18 }, radius: { control: 2, card: 2 } } }
 const Y = +today().slice(0, 4), T = (d, y) => `${Y - y}-${today(d).slice(5)}`
 export const samples = { './lines': [
-  { id: T(0, 1), words: 'Snow at last, though only for an hour. Nils stood at the window in his boots the whole time.' }, { id: T(0, 2), words: 'Finished the shelves. They lean, but they are ours. Soup and early to bed.' }, { id: T(0, 3), words: 'Long call with Mum. She told the one about the ferry again and I wrote it down this time.' },
-  { id: T(-1, 0), words: 'Shortest afternoon of the year. We walked the reservoir with torches and saw an owl.' }, { id: T(-1, 1), words: 'Last day at the office. Left the plant with Jo.' }, { id: T(-1, 3), words: 'Fever, tea, three films.' }, { id: T(1, 1), words: 'Everyone here by four. Eleven for dinner, nine chairs.' }, { id: T(1, 2), words: 'Quiet one. Candles in the yard.' }] }
+  { id: T(0, 1), words: 'Rain at last, though only for an hour. Nils stood at the window in his boots the whole time.' }, { id: T(0, 2), words: 'Finished the shelves. They lean, but they are ours. Soup and early to bed.' }, { id: T(0, 3), words: 'Long call with Mum. She told the one about the ferry again and I wrote it down this time.' },
+  { id: T(-1, 0), words: 'A grey afternoon. We walked the reservoir with torches and saw an owl.' }, { id: T(-1, 1), words: 'Last day at the office. Left the plant with Jo.' }, { id: T(-1, 3), words: 'Fever, tea, three films.' }, { id: T(1, 1), words: 'Everyone here by four. Eleven for dinner, nine chairs.' }, { id: T(1, 2), words: 'Quiet one. Candles in the yard.' }] }
 const MONTHS = 'January February March April May June July August September October November December'.split(' '), DAYS = 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'.split(' ')
 const longOf = m => [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m], leap = y => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
 

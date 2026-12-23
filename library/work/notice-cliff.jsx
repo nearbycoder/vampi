@@ -25,7 +25,7 @@ export default function NoticeCliff() {
         <Button kind="outline" icon="plus" onPress={() => setF({ name: '', year: '', ends: today(365), notice: '30' })}>Contract</Button>
       </Row>
       <Draw w={W} h={H} label="Contracts over the coming months" cursor="pointer" onPress={e => { const c = list[Math.floor((e.y - top) / rh)]; if (c) setSel(sel === c.id ? null : c.id) }}>
-        {months.map((m, i) => { const d = (m.getTime() - base.getTime()) / DAY; return d >= 0 && d < span && <Fragment key={i}><Line x1={X(d)} x2={X(d)} y1={24} y2={H} stroke="line" strokeW={1} opacity={0.6} />{(!small || i % 2 === 1) && <Label x={X(d) + 5} y={16} size={12} color="muted">{MON[m.getUTCMonth()]}</Label>}</Fragment> })}
+        {months.map((m, i) => { const d = (m.getTime() - base.getTime()) / DAY; return d >= 0 && d < span && <Fragment key={i}><Line x1={X(d)} x2={X(d)} y1={24} y2={H} stroke="line" strokeW={1} opacity={0.6} />{(!small || i % 2 === 1) && X(d) < W - 34 && <Label x={X(d) + 5} y={16} size={12} color="muted">{MON[m.getUTCMonth()]}</Label>}</Fragment> })}
         {list.map((c, i) => {
           const y = top + i * rh, by = y + (small ? 60 : rh / 2), cut = Math.max(side + 10, X(c.last)), ink = c.says === 'end' ? 'muted' : c.says ? 'good' : c.last < 0 ? 'bad' : 'accent'
           return (

@@ -58,7 +58,7 @@ export default function SeedTray() {
           <Col gap={0}><Text size={76} weight={700} leading={1} track={-4}>{sown ? Math.round(up / sown * 100) : 0}%</Text><Text>came up, {up} of {sown} cells</Text></Col>
           <Text color="muted">{say}</Text>
           <Col w="fill" gap={0}>
-            <Row w="fill" h={46} border="line" borders="t"><Text grow>Sown {days ? `${days} days ago` : 'today'}</Text><Button size="sm" icon="minus" label="A day later" off={days < 1} onPress={() => trays.put(t.id, { sown: today(1 - days) })} /><Button size="sm" icon="plus" label="A day earlier" onPress={() => trays.put(t.id, { sown: today(-1 - days) })} /></Row>
+            <Row w="fill" h={46} border="line" borders="t"><Text grow>Sown {days ? `${days} ${days === 1 ? 'day' : 'days'} ago` : 'today'}</Text><Button size="sm" icon="minus" label="A day later" off={days < 1} onPress={() => trays.put(t.id, { sown: today(1 - days) })} /><Button size="sm" icon="plus" label="A day earlier" onPress={() => trays.put(t.id, { sown: today(-1 - days) })} /></Row>
             <Row w="fill" h={46} border="line" borders="t"><Text grow>Days to come up</Text><Stepper value={t.takes} min={2} max={60} onChange={takes => trays.put(t.id, { takes })} /></Row>
             <Row w="fill" h={46} border="line" borders="tb" gap={12}><Text>Stands</Text><Entry grow value={t.place} onChange={place => trays.put(t.id, { place })} placeholder="on the sill" align="end" label="Where it stands" /></Row>
           </Col>

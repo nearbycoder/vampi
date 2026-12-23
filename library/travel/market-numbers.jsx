@@ -29,7 +29,8 @@ export default function Market() {
   const [given, setGiven] = useState(null)
   const L = SPEAK[lang], p = price(seed, level),
     whole = Math.floor(p), cents = Math.round((p - whole) * 100),
-    said = lang === 'French' || lang === 'German' ? `${lang === 'German' && whole === 1 ? 'ein' : L.say(whole)} ${lang === 'French' && whole === 1 ? 'euro' : L.and}${cents ? ' ' + L.say(cents) : ''}` : `${whole === 1 ? 'un euro' : `${L.say(whole)} ${L.cur}`}${cents ? ` ${L.and} ${L.say(cents)}` : ''}`
+    own = L.say(whole).replace(/veintiuno$/, 'veintiún').replace(/uno$/, lang === 'Spanish' ? 'un' : 'uno'),
+said = lang === 'French' || lang === 'German' ? `${lang === 'German' && whole === 1 ? 'ein' : L.say(whole)} ${lang === 'French' && whole === 1 ? 'euro' : L.and}${cents ? ' ' + L.say(cents) : ''}` : `${whole === 1 ? 'un euro' : `${own} ${L.cur}`}${cents ? ` ${L.and} ${L.say(cents)}` : ''}`
   const picks = [p, ...near(p, seed)].sort((a, b) => rnd(a * 3 + seed) - rnd(b * 3 + seed)),
     me = best.get(lang) ?? { run: 0, asked: 0, right: 0 },
       show = x => x.toFixed(LEVEL[level][1] ? 2 : 0)

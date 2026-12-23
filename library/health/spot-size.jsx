@@ -1,5 +1,5 @@
 export const page = { title: 'Spot size', icon: 'search', about: 'The same mark, measured month by month', style: {
-  dark: false, colors: { bg: '#eccfb8', surface: '#f6e2d1', raised: '#dfb99c', line: '#c4977a', text: '#3a1f12', muted: '#7d5038', accent: '#6b2f17', onAccent: '#fbeee3' },
+  dark: false, colors: { bg: '#eccfb8', surface: '#f6e2d1', raised: '#dfb99c', line: '#c4977a', text: '#3a1f12', muted: '#7d5038', accent: '#6b2f17', onAccent: '#fbeee3', bad: '#a8321f' },
   fonts: { body: 'sans', title: 'didone' }, sizes: { sm: 13, md: 15, lg: 18 }, radius: { control: 24, card: 20 } } }
 
 const EDGE = ['Even edge', 'Uneven edge'], TONE = ['One colour', 'Several colours'], FEEL = ['Quiet', 'Itches', 'Bled']
@@ -25,7 +25,7 @@ export default function SpotSize() {
     <Row gap={6} wrap>
       {words.map((w, i) => <Button key={w} size="sm" kind={cur[k] === i ? 'primary' : 'outline'} onPress={() => setNow1({ ...cur, [k]: i })}>{w}</Button>)}
     </Row>)
-  const grew = first && last && first !== last ? last.w - first.w : 0
+  const by = k => (first && last ? last[k] - first[k] : 0), grew = Math.abs(by('w')) >= Math.abs(by('h')) ? by('w') : by('h'), seen = last ? since(last.day) : 0
   return (
     <Flow w="fill" minH={screen.height} align="center" justify="center" gap={narrow ? 18 : 70} pad={narrow ? [16, 18] : [48, 36]}>
       <Stack w={S} h={S} radius={S} bg={{ from: '#f8e6d7', to: '#e3bfa4', angle: 150 }} border="surface" borderW={8} clip shadow={{ y: 12, blur: 34, color: '#7d503855' }}>
@@ -41,7 +41,7 @@ export default function SpotSize() {
       <Col w={narrow ? 'fill' : 390} gap={narrow ? 14 : 20}>
         <Row gap={6} wrap>{spots.map(s => <Button key={s.id} kind={s.id === spot?.id ? 'primary' : 'outline'} onPress={() => { setId(s.id); setNow1(null) }}>{s.name}</Button>)}{name === null ? <Button kind="quiet" icon="plus" label="Add a spot" onPress={() => setName('')} /> : <Input w={190} focus placeholder="Where is it?" value={name} onChange={setName} onEnter={add} />}</Row>
         {spot ? <>
-          <Col gap={4}><Text font="title" size={narrow ? 28 : 40} leading={1.1} weight={600}>{!last ? 'First measurement' : grew > 0 ? `${grew} mm wider since ${short(first.day)}` : 'Same size as at the start'}</Text><Text color="muted">{last ? `Last looked at ${since(last.day)} days ago. Drag the edge to today's size.` : 'Hold a ruler beside it and drag the edge until it matches.'}</Text></Col>
+          <Col gap={4}><Text font="title" size={narrow ? 28 : 40} leading={1.1} weight={600}>{!last ? 'First measurement' : grew ? `${Math.abs(grew)} mm ${grew > 0 ? 'larger' : 'smaller'} since ${short(first.day)}` : 'Same size as at the start'}</Text><Text color="muted">{last ? `Last looked at ${seen > 1 ? `${seen} days ago` : seen ? 'yesterday' : 'today'}. Drag the edge to today's size.` : 'Hold a ruler beside it and drag the edge until it matches.'}</Text></Col>
           {pick('edge', EDGE)}{pick('tone', TONE)}{pick('feel', FEEL)}
           <Row gap={8}>
             <Button size="lg" kind="primary" onPress={save}>Keep today's size</Button>

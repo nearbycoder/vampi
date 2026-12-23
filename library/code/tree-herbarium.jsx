@@ -59,7 +59,7 @@ export default function TreeHerbarium() {
         {total ? <Draw w="fill" h={H} label="The tree: press a branch to fold it">{drawn}</Draw> : <Empty icon="tree" title="Nothing has been planted">Write a list and indent what belongs under a line.</Empty>}
       </Col>
       <Col w={n ? '100%' : 340} gap={n ? 16 : 20}>
-        <Col gap={2}><Text size={n ? 24 : 30} weight={700} leading={1.15}>{here ? here.k.name : tree.name}</Text><Text color="muted" italic>{here ? `${road(here).join('/')}${here.k.kids.length ? `, ${count(here.k.kids)} under it` : ''}` : `${total} names, ${deep} deep`}</Text></Col>
+        <Col gap={2}><Text size={n ? 24 : 30} weight={700} leading={1.15}>{here ? here.k.name : tree.name}</Text><Text color="muted" italic>{here ? `${road(here).join('/')}${here.k.kids.length ? `, ${count(here.k.kids)} under it` : ''}` : `${total} name${total === 1 ? '' : 's'}, ${deep} deep`}</Text></Col>
         <Row w="fill" gap={8}><Choice value={way} options={['Branch', 'Rosette']} onChange={setWay} /><Button kind="quiet" onPress={() => setShut([])}>Open all</Button></Row>
         <Text size="sm" color="muted">{kinds.slice(0, 5).map(([k, l]) => `${l.length} ${k}`).join(', ')}</Text>
         <Entry w="fill" lines={n ? 12 : 17} font="mono" size={13} label="List" placeholder={'folder/\n  file.js'} value={text} onChange={v => { setText(v); setAt(null) }} bg="surface" border="line" pad={12} />

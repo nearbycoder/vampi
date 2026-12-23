@@ -26,7 +26,7 @@ export default function LockUp() {
   return (
     <Row w="fill" minH={screen.height} wrap={small} justify="center" align={small ? 'start' : 'center'} gap={small ? 24 : 56} pad={small ? 24 : 36}>
       <Col w={W} gap={small ? 14 : 20}>
-        <Row w="fill" align="end" gap={16}><Text size={small ? 38 : 54} weight={600} leading={1} grow>{left ? `Locked ${left}` : open.length ? `${open.length} things before you go` : 'You can lock the door'}</Text></Row>
+        <Row w="fill" align="end" gap={16}><Text size={small ? 38 : 54} weight={600} leading={1} grow>{left ? `Locked ${left}` : open.length ? `${open.length} thing${open.length === 1 ? '' : 's'} before you go` : 'You can lock the door'}</Text></Row>
         <Stack w={W} h={H}>
           <Draw x={0} y={0} w={W} h={H} clip={false}>
             {Array.from({ length: 11 }, (_, i) => <Line key={'v' + i} x1={W * i / 10} x2={W * i / 10} y1={0} y2={H} stroke="#ffffff" opacity={0.09} strokeW={1} />)}{Array.from({ length: 9 }, (_, i) => <Line key={'h' + i} x1={0} x2={W} y1={H * i / 8} y2={H * i / 8} stroke="#ffffff" opacity={0.09} strokeW={1} />)}

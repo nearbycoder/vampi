@@ -3,7 +3,7 @@ export const page = { title: 'Lot list', icon: 'home', about: 'Everything worth 
   fonts: { body: 'serif', title: 'didone' }, radius: { control: 0, card: 0 }, sizes: { sm: 14, md: 16, lg: 19 } } }
 const lot = (name, room, paid, year, keeps, note, proof) => ({ name, room, paid, year, keeps, note, proof })
 export const samples = { './lots': [
-  lot('Upright piano, Bechstein', 'Living room', 4200, 2011, 'holds', 'Serial 148 220, restrung 2019', true), lot('Road bicycle, steel', 'Hall', 1850, 2021, 'wears', 'Frame no. on the bottom bracket', true), lot('Laptop, 14 inch', 'Study', 2100, 2024, 'fades', 'Bought for work, own money', true),
+  lot('Upright piano, walnut', 'Living room', 4200, 2011, 'holds', 'Serial 148 220, restrung 2019', true), lot('Road bicycle, steel', 'Hall', 1850, 2021, 'wears', 'Frame no. on the bottom bracket', true), lot('Laptop, 14 inch', 'Study', 2100, 2024, 'fades', 'Bought for work, own money', true),
   lot('Grandmother’s ring', 'Bedroom', 1600, 1998, 'grows', 'Sapphire, two small diamonds', false), lot('Oak dining table, eight chairs', 'Kitchen', 3100, 2016, 'wears', '', true), lot('Camera and three lenses', 'Study', 2750, 2020, 'fades', '35, 50 and 85 mm', false), lot('Washing machine', 'Cellar', 780, 2022, 'fades', '', true), lot('Etching, harbour at dusk', 'Living room', 650, 2008, 'grows', 'Numbered 14 of 60, signed', false)] }
 // What a year does to the value: the way insurers count, roughly.
 const KEEPS = { fades: ['Loses value fast', 0.8], wears: ['Wears slowly', 0.93], holds: ['Keeps its value', 1], grows: ['Gains value', 1.03] }
@@ -43,7 +43,7 @@ export default function LotList() {
         <Row w="fill" align="end" gap={30}>
           <Col grow gap={0}>
             <Text font="didone" size={screen.narrow ? 58 : 124} leading={1.2} track={-2} color={sum > cover ? 'accent' : 'text'}>{money(sum)}</Text>
-            <Text size={screen.narrow ? 16 : 21}>{lots.length} lots in this house. {sum > cover ? `The policy covers ${money(cover)}, which leaves ${money(sum - cover)} uninsured.` : `The policy covers ${money(cover)}, so all of it is insured.`}</Text>
+            <Text size={screen.narrow ? 16 : 21}>{lots.length} lot{lots.length === 1 ? '' : 's'} in this house. {sum > cover ? `The policy covers ${money(cover)}, which leaves ${money(sum - cover)} uninsured.` : `The policy covers ${money(cover)}, so all of it is insured.`}</Text>
           </Col>
           {!screen.narrow && <Button size="lg" kind="primary" onPress={() => setForm({ name: '', room, paid: '', year: YEAR, keeps: 'wears', note: '', proof: false })}>Add a lot</Button>}
         </Row>
@@ -58,7 +58,7 @@ export default function LotList() {
         </Grid>
         {!lots.length && <Text size={26} italic color="muted">An empty catalogue. Start with whatever you would grab first.</Text>}
         <Row w="fill" gap={20} wrap border="line" borders="t" pad={[0, 18]}>
-          <Text grow minW={260}>{bare.length ? `Find proof for ${bare.length === 1 ? 'one lot' : `${bare.length} lots`}: ${bare.map(l => l.name.split(',')[0]).join(', ')}.` : 'Every lot has a receipt or a photograph.'}</Text>
+          <Text grow minW={260}>{bare.length ? `Find proof for ${bare.length === 1 ? 'one lot' : `${bare.length} lot${bare.length === 1 ? '' : 's'}`}: ${bare.map(l => l.name.split(',')[0]).join(', ')}.` : 'Every lot has a receipt or a photograph.'}</Text>
           <Row gap={12}><Text>Policy covers</Text><Stepper value={cover} min={1000} step={1000} onChange={setCover} /></Row>
         </Row>
       </Col>

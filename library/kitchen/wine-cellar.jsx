@@ -1,11 +1,11 @@
 export const page = { title: 'Cellar', icon: 'wine', about: 'What lies below, and when to open it', style: {
-  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#f4f1f2', line: '#d9d3d5', text: '#141012', muted: '#746a6e', accent: '#6d0f2b', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#f4f1f2', line: '#d9d3d5', text: '#141012', muted: '#746a6e', accent: '#6d0f2b', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'didone', title: 'didone' }, radius: { control: 0, card: 0 }, sizes: { md: 16, sm: 14, xs: 12 } } }
 export const samples = { './wines': [
-  { name: 'Barolo Bussia', maker: 'Aldo Conterno', region: 'Piedmont', year: 2013, from: 2023, to: 2038, left: 4, price: 78 }, { name: 'Barbaresco Montestefano', maker: 'Produttori', region: 'Piedmont', year: 2017, from: 2025, to: 2036, left: 6, price: 52 },
-  { name: 'Chablis Montée de Tonnerre', maker: 'William Fèvre', region: 'Burgundy', year: 2020, from: 2023, to: 2030, left: 3, price: 46 }, { name: 'Gevrey-Chambertin', maker: 'Domaine Trapet', region: 'Burgundy', year: 2019, from: 2026, to: 2037, left: 5, price: 69 },
-  { name: 'Riesling Kabinett', maker: 'Willi Schaefer', region: 'Mosel', year: 2021, from: 2023, to: 2041, left: 8, price: 24 }, { name: 'Château Musar', maker: 'Hochar', region: 'Bekaa', year: 2001, from: 2009, to: 2025, left: 1, price: 58 },
-  { name: 'Viña Tondonia Reserva', maker: 'López de Heredia', region: 'Rioja', year: 2011, from: 2022, to: 2036, left: 6, price: 39 }, { name: 'Brunello di Montalcino', maker: 'Il Poggione', region: 'Tuscany', year: 2020, from: 2028, to: 2042, left: 6, price: 61 }] }
+  { name: 'Barolo Rocca Nera', maker: 'Fratelli Ansaldi', region: 'Piedmont', year: 2013, from: 2023, to: 2038, left: 4, price: 78 }, { name: 'Barbaresco San Lupo', maker: 'Cascina Verri', region: 'Piedmont', year: 2017, from: 2025, to: 2036, left: 6, price: 52 },
+  { name: 'Chablis Les Aubiers', maker: 'Domaine Marchais', region: 'Burgundy', year: 2020, from: 2023, to: 2030, left: 3, price: 46 }, { name: 'Gevrey-Chambertin', maker: 'Domaine Rosier-Blanc', region: 'Burgundy', year: 2019, from: 2026, to: 2037, left: 5, price: 69 },
+  { name: 'Riesling Kabinett', maker: 'Weingut Altenau', region: 'Mosel', year: 2021, from: 2023, to: 2041, left: 8, price: 24 }, { name: 'Cedar Terrace red', maker: 'Domaine Nassif', region: 'Bekaa', year: 2001, from: 2009, to: 2025, left: 1, price: 58 },
+  { name: 'Viña Alborán Reserva', maker: 'Bodegas Ortueta', region: 'Rioja', year: 2011, from: 2022, to: 2036, left: 6, price: 39 }, { name: 'Brunello di Montalcino', maker: 'Podere Falcino', region: 'Tuscany', year: 2020, from: 2028, to: 2042, left: 6, price: 61 }] }
 
 const YEAR = +today().slice(0, 4), FIRST = 2020, LAST = 2045
 const state = w => YEAR < w.from ? 'keep' : YEAR > w.to ? 'past' : w.to - YEAR <= 3 ? 'soon' : 'ready'
@@ -37,7 +37,7 @@ export default function Cellar() {
   const [edit, setEdit] = useState(null)
   const have = wines.filter(w => w.left > 0), bottles = have.reduce((a, w) => a + w.left, 0), worth = have.reduce((a, w) => a + w.left * w.price, 0)
   const fits = w => show === 'all' ? true : show === 'open' ? w.left > 0 && state(w) !== 'keep' : show === 'wait' ? w.left > 0 && state(w) === 'keep' : w.left < 1
-  const shown = wines.filter(fits), regions = [...new Set(shown.map(w => w.region))].sort()
+  const all = wines.filter(fits), shown = all.slice(0, 200), regions = [...new Set(shown.map(w => w.region))].sort()
   return (
     <Col w="fill" align="center" pad={small ? [22, 30] : [56, 52]} gap={small ? 30 : 48}>
       {edit && <Edit wines={wines} w={wines.get(edit)} onClose={() => setEdit(null)} />}
@@ -50,6 +50,7 @@ export default function Cellar() {
           {[['all', 'All'], ['open', 'Ready'], ['wait', 'Keeping'], ['gone', 'Drunk']].map(([k, l]) => <Row key={k} minH={32} onPress={() => setShow(k)}><Text italic={show === k} size={18} color={show === k ? 'accent' : 'muted'}>{l}</Text></Row>)}
           <Space /><Row minH={32} gap={6} onPress={() => setEdit('new')} label="Lay down a wine"><Icon name="plus" size={16} color="accent" />{!small && <Text size={18} color="accent">Lay down</Text>}</Row>
         </Row>
+        {all.length > 200 && <Text color="muted">The first 200 of {all.length}</Text>}
         {regions.map(r => (
           <Grid key={r} w="fill" cols={small ? 1 : [170, 'fill']} gap={small ? 4 : 24} pad={[0, small ? 22 : 24]} border="line" borders="b">
             <Text italic size={small ? 24 : 22} color="accent">{r}</Text>

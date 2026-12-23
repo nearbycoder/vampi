@@ -54,7 +54,7 @@ export default function References() {
   const form = cur && <Col w={narrow ? 'fill' : 360} gap={16} pad={20} bg="surface" border="line" radius="card">
     <Row w="fill" gap={8}><Choice value={cur.kind} options={['Book', 'Article', 'Website']} onChange={set('kind')} /><Space /><Button kind="quiet" icon="trash" label="Remove this source" onPress={() => { sources.remove(cur.id); setId(null) }} /></Row>
     {F('authors', 'Authors', { placeholder: 'Last, First; Last, First' })}
-    {F('title', 'Title', { lines: 2 })}
+    {F('title', way === 'APA' ? 'Title, small letters after the first word' : 'Title', { lines: 2 })}
     {F('within', { Book: 'Publisher', Article: 'Journal', Website: 'Name of the site' }[cur.kind])}
     <Grid cols={3} gap={12}>{F('year', 'Year')}{cur.kind === 'Website' && <Fragment><Col gap={6}><Text size="sm" weight={500}>Month</Text><Select value={cur.month} options={[{ value: '', label: 'None' }, ...MONTHS]} onChange={set('month')} /></Col>{F('day', 'Day')}</Fragment>}{cur.kind === 'Article' && <Fragment>{F('volume', 'Volume')}{F('issue', 'Issue')}</Fragment>}</Grid>
     {cur.kind === 'Article' && F('pages', 'Pages', { placeholder: '45–67' })}

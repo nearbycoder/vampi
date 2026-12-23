@@ -2,7 +2,7 @@ export const page = { title: 'Club ladder', icon: 'layers', about: 'Challenge up
   dark: false, colors: { bg: '#fbe9a9', surface: '#fff6d2', raised: '#f3d876', line: '#b98a2c', text: '#2c1c05', muted: '#765717', accent: '#1d6f5c', onAccent: '#fff6d2' },
   fonts: { body: 'slab', title: 'slab' }, sizes: { sm: 14, md: 16 }, radius: { control: 4, card: 4 } } }
 const START = ['Imogen Farr', 'Rahul Desai', 'Beth Sandoval', 'Karl Nyberg', 'Oona Whyte', 'Felix Amadi', 'Priya Bose', 'Stuart Lamb']
-const LOG = [{ day: '2026-12-20', up: 'Rahul Desai', down: 'Beth Sandoval', won: true, score: '3–1' }, { day: '2026-12-18', up: 'Felix Amadi', down: 'Karl Nyberg', won: false, score: '2–3' }, { day: '2026-12-13', up: 'Imogen Farr', down: 'Rahul Desai', won: true, score: '3–2' }]
+const LOG = [{ day: today(-3), up: 'Rahul Desai', down: 'Beth Sandoval', won: true, score: '3–1' }, { day: today(-5), up: 'Felix Amadi', down: 'Karl Nyberg', won: false, score: '2–3' }, { day: today(-10), up: 'Imogen Farr', down: 'Rahul Desai', won: true, score: '3–2' }]
 const nice = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 
 export default function ClubLadder() {

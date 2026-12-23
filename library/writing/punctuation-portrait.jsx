@@ -1,13 +1,13 @@
 export const page = { title: 'Only the points', icon: 'quote', about: 'A text with every word taken away', style: {
-  dark: false, colors: { bg: '#bdebd3', surface: '#d9f5e6', raised: '#a2dcc0', line: '#0e2b1f', text: '#0e2b1f', muted: '#386350', accent: '#f0442c', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#bdebd3', surface: '#d9f5e6', raised: '#a2dcc0', line: '#0e2b1f', text: '#0e2b1f', muted: '#386350', accent: '#f0442c', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'didone' }, radius: { control: 20, card: 0 } } }
 export const samples = { './texts': [
   { title: 'Bleak House', by: 'Charles Dickens', text: 'London. Michaelmas Term lately over, and the Lord Chancellor sitting in Lincoln’s Inn Hall. Implacable November weather. As much mud in the streets as if the waters had but newly retired from the face of the earth, and it would not be wonderful to meet a Megalosaurus, forty feet long or so, waddling like an elephantine lizard up Holborn Hill. Fog everywhere. Fog up the river, where it flows among green aits and meadows; fog down the river, where it rolls defiled among the tiers of shipping and the waterside pollutions of a great (and dirty) city.' },
   { title: 'Alice in Wonderland', by: 'Lewis Carroll', text: '“In that direction,” the Cat said, waving its right paw round, “lives a Hatter: and in that direction,” waving the other paw, “lives a March Hare. Visit either you like: they’re both mad.” “But I don’t want to go among mad people,” Alice remarked. “Oh, you can’t help that,” said the Cat: “we’re all mad here. I’m mad. You’re mad.” “How do you know I’m mad?” said Alice. “You must be,” said the Cat, “or you wouldn’t have come here.”' },
-  { title: 'The Tell-Tale Heart', by: 'Edgar Allan Poe', text: 'True! nervous, very, very dreadfully nervous I had been and am; but why will you say that I am mad? The disease had sharpened my senses, not destroyed, not dulled them. Above all was the sense of hearing acute. I heard all things in the heaven and in the earth. I heard many things in hell. How, then, am I mad? Hearken! and observe how healthily, how calmly I can tell you the whole story.' } ] }
+  { title: 'The Tell-Tale Heart', by: 'Edgar Allan Poe', text: 'True! – nervous – very, very dreadfully nervous I had been and am; but why will you say that I am mad? The disease had sharpened my senses – not destroyed – not dulled them. Above all was the sense of hearing acute. I heard all things in the heaven and in the earth. I heard many things in hell. How, then, am I mad? Hearken! and observe how healthily – how calmly I can tell you the whole story.' } ] }
 const POINTS = { ',': 'commas', '.': 'full stops', ';': 'semicolons', ':': 'colons', '!': 'exclamations', '?': 'questions', '“': 'speech opened', '”': 'speech closed', '(': 'brackets', ')': 'brackets closed', '’': 'apostrophes', '–': 'dashes', '…': 'ellipses' }
 // Straight marks are turned into the ones a printer would set.
-const setType = t => t.replaceAll('...', '…').replace(/(^|\s)"/g, '$1“').replaceAll('"', '”').replaceAll("'", '’').replace(/ - |--/g, ' – ')
+const setType = t => t.replaceAll('...', '…').replace(/(^|\s)"/g, '$1“').replaceAll('"', '”').replaceAll("'", '’').replace(/ - |--| ?— ?/g, ' – ')
 const pointsOf = t => [...setType(t)].filter(c => POINTS[c])
 
 export default function OnlyThePoints() {

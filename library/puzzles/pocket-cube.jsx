@@ -17,7 +17,7 @@ for (const k of ['R', 'U', 'F']) for (const whole of [false, true]) {
 const turn = (cube, m) => FROM[m].map(i => cube[i]), solved = cube => [0, 1, 2, 3, 4, 5].every(f => cube.slice(f * 4, f * 4 + 4).every(v => v === cube[f * 4]))
 const undoOf = m => m.length > 1 ? m[0] : m + "'", CLEAN = SPOTS.map(s => s.f)
 function mix(n, rnd = Math.random) {
-  for (;;) { let cube = CLEAN, last = ''; for (let i = 0; i < n; i++) { const l = ['R', 'U', 'F'].filter(k => k !== last), k = l[Math.floor(rnd() * l.length)]; m = rnd() < 0.5 ? k : k + "'"; last = k; cube = turn(cube, m); if (n > 2 && rnd() < 0.3) cube = turn(cube, m) } if (!solved(cube)) return { set: n, cube, first: cube, moves: [] } }
+  for (;;) { let cube = CLEAN, last = ''; for (let i = 0; i < n; i++) { const l = ['R', 'U', 'F'].filter(k => k !== last), k = l[Math.floor(rnd() * l.length)], m = rnd() < 0.5 ? k : k + "'"; last = k; cube = turn(cube, m); if (n > 2 && rnd() < 0.3) cube = turn(cube, m) } if (!solved(cube)) return { set: n, cube, first: cube, moves: [] } }
 }
 let seed = 9; const FIRST = mix(3, () => (seed = seed * 16807 % 2147483647) / 2147483647)
 const SETS = [1, 2, 3, 4, 5, 6, 8, 12]

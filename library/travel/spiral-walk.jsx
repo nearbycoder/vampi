@@ -22,7 +22,7 @@ export default function Spiral() {
     spot = f => { const t = turn(f), r = R - k * t, a = t - Math.PI / 2; return [c + Math.cos(a) * r, c + Math.sin(a) * r] }
   const way = (from, to) => Array.from({ length: 2 + Math.ceil((to - from) * 260) }, (_, i, all) => spot(from + (to - from) * i / (1 + Math.ceil((to - from) * 260)))).map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join('')
   const add = () => { const n = Number(String(km).replace(',', '.')); if (!(n >= 0) || km === '' || n > 120) { app.notify('Write the kilometres of one day'); return } const old = walks.find(w => w.day === today()); if (old) walks.put(old.id, { km: +(old.km + n).toFixed(1) }); else walks.add({ day: today(), km: n }); setKm('') }
-  const stop = () => { const n = Number(far); if (!name.trim() || !(n > 0)) { app.notify('A place needs a name and its kilometre'); return } stages.add({ name: name.trim(), km: n }); setName(''); setFar('') }
+  const stop = () => { const n = Number(far); if (!name.trim() || !(n > 0 && n < 30000)) { app.notify('A place needs a name and its kilometre'); return } stages.add({ name: name.trim(), km: n }); setName(''); setFar('') }
   const me = spot(at / total), when = days === null ? null : new Date(Date.parse(today(days))),
     date = when && `${when.getUTCDate()} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[when.getUTCMonth()]}`
   const head = <Col gap={4}><Text font="title" size={small ? 76 : 104} weight={500} leading={0.92} track={-4}>{Math.round(at)}</Text>
@@ -36,7 +36,7 @@ export default function Spiral() {
       <Button kind="quiet" icon="undo" off={!walks.length} onPress={() => walks.remove(walks.at(-1).id)}>Take back the last day</Button></Col>
   const top = Math.max(1, ...walks.slice(-14).map(w => w.km)),
     past = <Col gap={8} w={small ? 'fill' : 230}><Row align="end" gap={5} h={74}>{walks.slice(-14).map(w => <Col key={w.id} w={small ? 18 : 11} h={Math.max(3, w.km / top * 74)} radius={3} bg={w.km ? 'text' : 'line'} tip={`${w.day}: ${w.km} km`} />)}</Row>
-    <Text color="muted">The last {Math.min(14, walks.length)} days, longest {top} km</Text>
+    <Text color="muted">The last {Math.min(14, walks.length)} day{Math.min(14, walks.length) === 1 ? '' : 's'}, longest {top} km</Text>
       <Button icon="flag" onPress={() => setOpen(true)}>Stages</Button></Col>
   const wheel = <Draw w={D} h={D} label={`${Math.round(at)} of ${total} kilometres along the spiral`}>
     <Path d={way(0, 1)} stroke="raised" strokeW={thick} cap="round" />
