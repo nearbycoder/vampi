@@ -1,0 +1,93 @@
+namespace coven
+
+/// Used when a screen asks for safe mode or the stored shell cannot be drawn. It can always reach
+/// the chat and undo, so no change an agent makes can lock a person out.
+priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","gap":12,"pad":16,"children":[
+ {"type":"row","gap":8,"align":"center","children":[
+  {"type":"text","text":"Safe mode","weight":"bold","w":"fill"},
+  {"type":"button","text":"Undo last change","do":[{"undo":true}]},
+  {"type":"button","text":"Leave safe mode","kind":"primary","do":[{"safe":false}]}]},
+ {"type":"scroll","h":"fill","w":"fill","children":[{"type":"col","gap":8,"w":"fill","children":[
+  {"type":"each","from":"messages","as":"m","child":{"type":"text","text":"{m.role}: {m.text}"}}]}]},
+ {"type":"row","gap":8,"children":[
+  {"type":"input","name":"prompt","placeholder":"Ask an agent to fix it","w":"fill","enter":[{"ask":"{form.prompt}"}]},
+  {"type":"button","text":"Send","kind":"primary","do":[{"ask":"{form.prompt}"}]}]}]}"##
+
+/// Records as views see them. Messages and questions are those of the current chat, so a long
+/// history costs nothing.
+priv layer coven.Stored(chat: str): glamour.Records needs { sql.Db } {
+    fn all(kind: str) -> Vec<std.json.Value> {
+        if kind == "messages" || kind == "asks" { crypt.under(kind, chat, HISTORY) ?? [] } else { crypt.all(kind) ?? [] }
+    }
+}
+
+priv fn is_colour(s: str) -> bool {
+    if s.len() != 7 || s.byte(0) != '#' { return false }
+    for i in 1..7 { if std.enc.hex_nibble(s.byte(i)) is .None { return false } }
+    true
+}
+
+priv fn theme() -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    let out = std.json.object()
+    match crypt.get("settings", "theme")? ?? empty() {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let v = glamour.show(values.get(i))
+                if is_colour(v) { out.push(keys.get(i), text(v)) }
+            }
+        }
+        _ => {}
+    }
+    out.finish()
+}
+
+/// Names every view can use, for this screen.
+priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope needs { sql.Db } fails { sql.Error } {
+    let s = glamour.Scope.new()
+    s.bind("state", glamour.at(seat, "state"))
+    let v = std.json.object()
+    v.push("id", glamour.at(view, "id"))
+    v.push("title", glamour.at(view, "title"))
+    s.bind("view", v.finish())
+    let width = glamour.at(seat, "width").as_f64() ?? 1000.0
+    let size = std.json.object()
+    size.push("width", std.json.Value.from_f64(width))
+    size.push("height", glamour.at(seat, "height"))
+    size.push("narrow", flag(width < 720.0))
+    s.bind("screen", size.finish())
+    s.bind("env", one("name", text(env_name()?)))
+    let none = std.json.object()
+    none.push("id", text(""))
+    none.push("agent", text(default_agent()?))
+    none.push("status", text("idle"))
+    s.bind("chat", crypt.get("chats", glamour.str_at(seat, "chat"))? ?? none.finish())
+    s
+}
+
+/// The whole screen for `who`, ready to draw: `{"view","title","theme","root"}`.
+pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
+    let seat = seat(who)?
+    let view = match crypt.get("views", glamour.str_at(seat, "view"))? {
+        .Some(v) => v,
+        .None => crypt.get("views", "home")? ?? empty(),
+    }
+    let shell = glamour.at(crypt.get("views", "shell")? ?? empty(), "root")
+    if glamour.truthy(glamour.at(seat, "safe")) || shell.is_null() || glamour.check(shell).len() > 0 {
+        shell = std.json.Value.parse(SAFE_SHELL) ?? std.json.Value.Null
+    }
+    let s = scope_for(seat, view)?
+    let root = provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, shell, glamour.at(view, "root")) }
+    let o = std.json.object()
+    o.push("view", glamour.at(view, "id"))
+    o.push("title", glamour.at(view, "title"))
+    o.push("theme", theme()?)
+    o.push("root", root)
+    o.finish().encode()
+}
+
+/// One view resolved on its own, for an agent checking its work.
+priv fn preview(who: Who, view: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    let seat = seat(who)?
+    let s = scope_for(seat, view)?
+    provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, glamour.at(view, "root"), empty()) }
+}
