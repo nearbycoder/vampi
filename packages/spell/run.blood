@@ -46,6 +46,8 @@ pub enum CallState {
     Refused,
     /// It was sent when the server stopped, and nobody knows whether it arrived.
     Unsure,
+    /// The same, and the person chose to leave it.
+    Left,
     /// The program ended before it was sent.
     Dropped,
 }
@@ -147,6 +149,8 @@ priv struct Note {
     question: Option<Question> = .None
     asked: Vec<Asked> = []
     questions: u64 = 0
+    /// Look-ups and calls that were wrong, which cost the host time and not the program.
+    spot: u64 = 0
     output: str = ""
     output_from: Vec<str> = []
     /// Whether it returned anything.
@@ -240,7 +244,7 @@ pub fn Run.decided(mut run: Run, b: Book, id: str, choice: str) -> Turn needs { 
             if !unsure && !is_denied(run.note, c.service, c.tool) { run.note.denied.push(Pair { service: c.service.clone(), tool: c.tool.clone() }) }
             if c.id > 0 { ids.push(c.id) }
         }
-        for c in ids { if call_at(run.note, c) is .Some(at) { if !unsure { run.note.calls[at].state = .Refused } } }
+        for c in ids { if call_at(run.note, c) is .Some(at) { run.note.calls[at].state = if unsure { .Left } else { .Refused } } }
         for c in ids {
             if over(run) { break }
             let why = if unsure { ps.failure("Unsure", "Vampi stopped while this was being sent, so it may have happened. The person chose not to send it again.") } else { ps.failure("Refused", NO) }
@@ -250,7 +254,7 @@ pub fn Run.decided(mut run: Run, b: Book, id: str, choice: str) -> Turn needs { 
     }
     let sample = q.calls[0].clone()
     let from: Vec<str> = []
-    for c in q.calls { add_all(mut from, foreign(b, c, c.from)) }
+    for c in q.calls { add_all(mut from, odd_of(run.note, b, c)) }
     if choice == "always" { grants.push(Grant { service: sample.service.clone(), tool: sample.tool.clone(), from: from.clone() }) }
     if choice == "rest" {
         let to: Vec<str> = []
@@ -289,6 +293,9 @@ pub fn Run.stop(mut run: Run, why: str) -> Turn {
     close(mut run, .Stopped)
     Turn { cancel, ..turn_of(run) }
 }
+
+/// Look-ups and wrong calls a program may make.
+priv const SPOT: u64 = 1000
 
 priv const NO: str = "The person did not allow this. Do not try it another way; go on without it, or ask them what they would rather have."
 
@@ -367,17 +374,19 @@ priv fn drive(mut run: Run, b: Book, move took: Took, move stop: ps.Stop) needs 
     loop {
         run.note.next = took.next
         run.note.control = took.control.clone()
+        add_all(mut run.note.output_from, took.result)
         for m in took.made {
             match judge(run.note, b, m) {
-                .Now { answer, learnt } => { add_all(mut run.note.control, learnt); todo.push((m.id, answer)) }
+                .Now { answer, learnt } => { run.note.spot += 1; add_all(mut run.note.control, learnt); todo.push((m.id, answer)) }
                 .Later { call, early } => {
                     if early is .Some(e) { let _ = run.note.early.remove(e) ?? call.clone() }
                     run.note.calls.push(call)
                 }
             }
         }
-        if stop is .Ended { outcome } { finish(mut run, b, outcome, took.result); return }
+        if stop is .Ended { outcome } { finish(mut run, b, outcome); return }
         if next >= todo.len() { return }
+        if run.note.spot > SPOT { end_failed(mut run, "The program made more than $SPOT look-ups and calls that were wrong or not allowed."); return }
         let one = todo[next].clone()
         next += 1
         Tray.know(run.note.control)
@@ -386,7 +395,7 @@ priv fn drive(mut run: Run, b: Book, move took: Took, move stop: ps.Stop) needs 
     }
 }
 
-priv fn finish(mut run: Run, b: Book, o: ps.Outcome, from: Vec<str>) {
+priv fn finish(mut run: Run, b: Book, o: ps.Outcome) {
     let forms = secret_forms(b.secrets)
     run.note.logs = clip(hide(std.text.join(o.logs, "\n"), forms), run.note.limits.output_bytes / 4)
     match o.result {
@@ -397,7 +406,6 @@ priv fn finish(mut run: Run, b: Book, o: ps.Outcome, from: Vec<str>) {
             let text = if p.value is .Str { value } { value.clone() } else { p.value.encode() }
             run.note.output = clip(hide(text, forms), run.note.limits.output_bytes)
             // A program can spell out what it read by choosing letters, so its choices count as well.
-            run.note.output_from = from.clone()
             add_all(mut run.note.output_from, p.from)
             add_all(mut run.note.output_from, run.note.control)
             close(mut run, .Done)
@@ -405,7 +413,7 @@ priv fn finish(mut run: Run, b: Book, o: ps.Outcome, from: Vec<str>) {
         .Failed { error } => {
             let at = if error.located { " (line ${error.line})" } else { "" }
             let kind = if error.message.starts_with(error.kind) || error.kind == "ToolError" || error.kind == "Refused" || error.kind == "BadCall" { "" } else { "${error.kind}: " }
-            run.note.output_from = run.note.control.clone()
+            add_all(mut run.note.output_from, run.note.control)
             end_failed(mut run, "$kind${clip(hide(error.message, forms), 4000)}$at")
         }
     }
@@ -491,12 +499,19 @@ priv fn foreign(b: Book, c: Call, from: Vec<str>) -> Vec<str> {
     [f.clone() for f in from if f != c.service && !known.contains(f)]
 }
 
+/// The same, and for the open web also what the program's writer has read.
+priv fn odd_of(n: Note, b: Book, c: Call) -> Vec<str> {
+    let odd = foreign(b, c, c.from)
+    let web = if service_at(b, c.service) is .Some(s) { b.services[s].place == .Web } else { false }
+    if web { add_all(mut odd, foreign(b, c, n.seen)) }
+    odd
+}
+
 /// Whether a person has to be asked about a call.
 priv fn asks(n: Note, b: Book, c: Call) -> bool {
     let .Some(s) = service_at(b, c.service) else { return true }
     let .Some(t) = tool_at(b, c.service, c.tool) else { return true }
-    let odd = foreign(b, c, c.from)
-    if b.services[s].place == .Web { add_all(mut odd, foreign(b, c, n.seen)) }
+    let odd = odd_of(n, b, c)
     if b.tools[t].mode == .Auto && odd.len() == 0 { return false }
     let to = receivers(b, c)
     for r in n.rests {
