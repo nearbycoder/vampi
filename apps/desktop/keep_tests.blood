@@ -1,0 +1,108 @@
+namespace vampi_desktop
+
+priv const HOMES: str = r#"{"front":"e1","homes":[{"id":"e1","name":"Home","url":"http://10.0.0.2:1897","token":"secret","client":"abc"}]}"#
+
+/// What Linux and Windows have: no place for secrets that the toolkit knows.
+priv layer NoSecrets: ui.desktop.CredentialHost {
+    fn get(_s: str, _a: str) -> Vec<u8> fails { ui.desktop.CredentialError } { fail .Unsupported }
+    fn set(_s: str, _a: str, _secret: [u8]) fails { ui.desktop.CredentialError } { fail .Unsupported }
+    fn delete(_s: str, _a: str) fails { ui.desktop.CredentialError } { fail .Unsupported }
+}
+priv fn kept(dir: str, name: str) -> str needs { std.sys.Fs, ui.desktop.CredentialHost } fails { std.sys.IoError } { let l = read_kept(dir, [name.clone()])?; if l.len() == 1 { l[0].1.clone() } else { "" } }
+
+test "what is kept comes back, and only this user can read it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, NoSecrets } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi")?
+        defer tmp.close_quiet()
+        let dir = tmp.join("made/on/demand")?
+        make_place(dir)?
+        make_place(dir)?
+        assert std.sys.Fs.stat(dir)?.mode & 511 == 448
+        assert kept(dir, "homes")? == "" && kept(dir, "state.e1")? == ""
+        keep_homes(dir, HOMES)?
+        keep(dir, "state.e1", "{\"a\":1}")?
+        keep(dir, "src.0f3a", "export default 1")?
+        assert kept(dir, "homes")? == HOMES && kept(dir, "state.e1")? == "{\"a\":1}"
+        for name in ["homes", "state.e1", "src.0f3a"] { assert std.sys.Fs.stat(std.path.join(std.path.join(dir, "keep"), name))?.mode & 511 == 384 }
+        assert read_kept(dir, ["state.e1", "none", "src.0f3a"])?.len() == 2
+        keep(dir, "state.e1", "")?
+        assert kept(dir, "state.e1")? == ""
+        assert std.sys.Fs.list(std.path.join(dir, "keep"))?.len() == 2
+    }
+}
+
+test "a name that is a way out of the folder is no name" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, NoSecrets } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi")?
+        defer tmp.close_quiet()
+        make_place(tmp.path())?
+        for name in ["../out", "a/b", "/etc/x", "..", ".hidden", "", "a\\b", "a b"] { keep(tmp.path(), name, "x")?; assert kept(tmp.path(), name)? == "" }
+        assert std.sys.Fs.list(std.path.join(tmp.path(), "keep"))?.len() == 0
+        assert !std.sys.Fs.exists(std.path.join(tmp.path(), "out"))?
+    }
+}
+
+test "where the system has a place for secrets the tokens are there and in no file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, ui.desktop.CredentialHost.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi")?
+        defer tmp.close_quiet()
+        make_place(tmp.path())?
+        // One left by a version that had no such place goes away.
+        keep(tmp.path(), "homes", HOMES)?
+        assert kept(tmp.path(), "homes")? == HOMES
+        keep_homes(tmp.path(), HOMES)?
+        assert std.sys.Fs.list(std.path.join(tmp.path(), "keep"))?.len() == 0
+        assert kept(tmp.path(), "homes")? == HOMES
+        // One that is locked is said, and no file takes its place.
+        ui.desktop.MemoryCredentialCtrl.set_next_error(.Some(.AccessDenied))
+        assert (try { keep_homes(tmp.path(), HOMES)?; false } catch { std.sys.IoError { .. } => true })
+        ui.desktop.MemoryCredentialCtrl.set_next_error(.Some(.AccessDenied))
+        assert (try { let _ = kept(tmp.path(), "homes")?; false } catch { std.sys.IoError { .. } => true })
+        assert std.sys.Fs.list(std.path.join(tmp.path(), "keep"))?.len() == 0
+    }
+}
+
+test "environments of the app before this one are found, and its file stays as it is" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, NoSecrets } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi")?
+        defer tmp.close_quiet()
+        make_place(tmp.path())?
+        let old = r#"[{"id":"e1","name":"Home \"one\"","url":"http://10.0.0.2:1897","token":"secret","client":"abc","frame":{}},{"id":"","url":"x","token":"y"},{"id":"e3","url":"http://b"}]"#
+        std.sys.write_text(std.path.join(tmp.path(), "environments.json"), old)?
+        let v = std.json.Value.parse(kept(tmp.path(), "homes")?)?
+        assert (match v.get_view("homes") { .Some(l) => l.len(), .None => 0 }) == 1
+        assert std.sys.Fs.read_text(std.path.join(tmp.path(), "environments.json"))? == old
+        // Let go of them all, and they do not come back.
+        keep_homes(tmp.path(), "")?
+        assert kept(tmp.path(), "homes")? == "{}"
+    }
+    assert from_before("[{\"id\":\"e1\",\"url\":\"http://a\"}]", "{\"e1\":\"tk\"}").contains("\"token\":\"tk\"")
+    assert from_before("nonsense", "") == ""
+}
+
+test "the window comes back as large as it was, and never as nothing" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi")?
+        defer tmp.close_quiet()
+        assert read_frame(tmp.path()).w == 1180.0
+        write_private(tmp.join("window.json")?, Frame { w: 900.0, h: 700.0, x: -20.0, y: 40.5, placed: true }.text())?
+        let f = read_frame(tmp.path())
+        assert f.w == 900.0 && f.h == 700.0 && f.placed && f.x == -20.0 && f.y == 40.5
+        write_private(tmp.join("window.json")?, "{\"w\":2,\"h\":99999}")?
+        assert read_frame(tmp.path()).w == 1180.0 && !read_frame(tmp.path()).placed
+    }
+}
+
+test "each system keeps settings where its users expect them" {
+    provide { std.sys.Env.Test } {
+        assert config_dir(.Linux) is .None
+        std.sys.Env.Test.set("HOME", "/home/v")
+        assert config_dir(.Linux) == .Some("/home/v/.config/vampi")
+        assert config_dir(.MacOs) == .Some("/home/v/Library/Application Support/Vampi")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        assert config_dir(.Linux) == .Some("/cfg/vampi")
+        assert config_dir(.Windows) is .None
+        std.sys.Env.Test.set("VAMPI_CONFIG_DIR", "/elsewhere")
+        assert config_dir(.Windows) == .Some("/elsewhere")
+    }
+}

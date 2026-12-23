@@ -41,7 +41,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   let comps = new Map(), top = null, frame = null, owner = null // `frame` while its function runs, `owner` while its nodes are made
   let draws = 0, ids = 0, whole = true, drawn = [], gone = [], always = false, place = '', room = ''
   const byId = new Map(), spare = [], sized = new Map(), busy = new Set() // `busy` have something that can change without them
-  const record = (at, up) => ({ id: 0, at, up, kids: [], effects: [], timers: [], keys: [], asked: [], saved: [], mine: [], seen: 0, stale: false, always: false })
+  const record = (at, up) => ({ id: 0, at, up, kids: [], effects: [], timers: [], keys: [], asked: [], saved: [], mine: [], pics: [], layer: null, page: false, seen: 0, stale: false, always: false })
   const stale = c => { for (; c && !c.stale; c = c.up) c.stale = true }
   const drop = c => { for (const k of c.kids) if (k.seen !== draws) drop(k); for (const e of c.effects) gone.push(e[0]); busy.delete(c); if (comps.get(c.at) === c) comps.delete(c.at); if (c.id) { byId.delete(c.id); fast.drop(c.id); spare.push(c.id) } }
   const each = (c, what, out) => { if (c.deaf && what === 'keys') return out; for (const x of c[what]) out.push(x); for (const k of c.kids) each(k, what, out); return out }
@@ -54,6 +54,23 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const hook = f => { const g = (...a) => f(null, ...a); g.as = name => (...a) => f(name, ...a); g.named = f; return g }
   // Two pages may both call their component `App`: what one keeps is not the other's. In the shell the path has the page.
   const slot = name => `${engine.shell ? '' : page + '>'}${need().path}|${name ?? '#' + need().n++}`
+  // Who hears key `k`. The frame has its own keys before any page. Another is for what is in the layer in front, or for all when there is none.
+  const frameKeys = (c, k, out) => { if (c.page || c.deaf) return out; for (const [q, f] of c.keys) if (q === k) out.push(f); for (const x of c.kids) frameKeys(x, k, out); return out }
+  const front = (c, best) => { if (c.layer) best = c; for (const x of c.kids) best = front(x, best); return best }
+  const framed = k => top && engine.shell && k.startsWith('mod+') ? frameKeys(top, k, []) : []
+  const heard = k => {
+    if (!top) return []
+    const own = framed(k); if (own.length) return own
+    let c = front(top, null)
+    const only = c => Array.isArray(c.out) && c.out.length === 1 && c.out[0]?.t === 'layer'
+    // A component that is nothing but the layer is part of it, as `Search` is of its dialog.
+    // One that draws more is under it, but for what stands in the layer.
+    const l = []
+    if (!c) each(top, 'keys', l)
+    else if (!only(c)) for (const x of c.kids.slice(...c.layer)) each(x, 'keys', l)
+    else { while (c.up && c.up !== top && only(c.up)) c = c.up; each(c, 'keys', l) }
+    return l.filter(([q]) => q === k || q === '*').map(([, f]) => f)
+  }
   const need = () => { if (!frame) throw Error('A hook runs only while a component is drawn'); return frame }
   const mine = kind => kind.startsWith('./') ? `${need().home}/${kind.slice(2)}` : kind
   const rowsOf = kind => db[kind] ??= []
@@ -62,6 +79,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const versions = new Map(), asked = new Map(), bump = kind => { changes++; versions.set(kind, (versions.get(kind) ?? 0) + 1) }
   const holds = (r, words) => { const all = [r.title, r.name, r.about, r.words, r.text].filter(Boolean).join(' ').toLowerCase(); return words.every(w => all.includes(w)) }
   const answer = (kind, q) => {
+    if (wired && !LOCAL.has(kind)) return shown(question(kind, q))
     const key = `${kind} ${JSON.stringify(q)}`, l = rowsOf(kind), had = asked.get(key)
     if (had && had.from === l && had.n === l.length && had.version === versions.get(kind)) return had.rows
     const words = (q.find ?? '').toLowerCase().split(/\s+/).filter(Boolean)
@@ -78,22 +96,24 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     return rows
   }
   // A long list is made once and handed out as it is, so a draw does not copy it. It cannot be sorted in place.
-  const longs = new WeakMap(), long = (kind, rows) => { let l = longs.get(rows); if (!l) { longs.set(rows, l = Object.freeze(table(kind)([...rows]))); fast?.fixed(l) } return l }
+  const longs = new WeakMap(), long = (kind, rows) => { let l = longs.get(rows); if (!l) { longs.set(rows, l = Object.freeze(table(kind)(rows.slice()))); fast?.fixed(l) } return l }
   const same = (r, w) => Object.entries(w).every(([k, v]) => v === undefined ? true : Array.isArray(v) ? v.includes(r[k]) : r[k] === v)
   const by = (l, f) => { const down = f[0] === '-', k = down ? f.slice(1) : f; return [...l].sort((a, b) => ((a[k] ?? '') > (b[k] ?? '') ? 1 : (a[k] ?? '') < (b[k] ?? '') ? -1 : 0) * (down ? -1 : 1)) }
   // The lists of one kind share what they can do, through their prototype.
   const tables = new Map()
   const table = kind => {
     const had = tables.get(kind); if (had) return had
-    const change = (what, id, fields, was) => { bump(kind); acts.push({ [what]: `${kind}/${id}`, fields, ...(engine.hosted ? { n: wait(what, kind, id, fields, was), kind, id } : {}) }); state.dirty = true }
+    const far = wired && !LOCAL.has(kind)
+    const change = (what, id, fields, was) => { if (far) layers.push({ step: 0, what, kind, id, fields }); bump(kind); acts.push({ [what]: `${kind}/${id}`, fields, ...(engine.hosted ? { n: far || LOCAL.has(kind) ? 0 : wait(what, kind, id, fields, was), kind, id } : {}) }); state.dirty = true }
     const can = Object.create(Array.prototype), api = l => fast ? fast.as(l, can) : Object.setPrototypeOf(l, can)
     const add = (n, f) => Object.defineProperty(can, n, { value: f, enumerable: false })
     add('where', function (w) { return api(fast ? fast.pick(this, w, [], undefined, undefined) : [...this].filter(r => same(r, w))) })
     add('by', function (f) { return api(fast ? fast.pick(this, undefined, [], f, undefined) : by(this, f)) })
     add('get', function (id) { return this.find(r => r.id === id) })
-    add('add', f => { const id = String(f.id ?? `n${engine.mark ?? ''}${++uid}`), r = { ...f, id }; rowsOf(kind).push(r); change('add', id, f); return id })
-    add('put', (id, f) => { const t = rowsOf(kind), i = find(t, id), was = t[i]; if (i < 0) t.push({ ...f, id }); else t[i] = { ...was, ...f }; change('put', id, f, was) })
-    add('remove', id => { const t = rowsOf(kind), i = find(t, id), was = t[i]; if (i >= 0) t.splice(i, 1); change('del', id, undefined, was) })
+    add('add', f => { const id = String(f.id ?? `n${engine.mark ?? ''}${++uid}`), r = { ...f, id }; if (!far) rowsOf(kind).push(r); change('add', id, f); return id })
+    if (far) { add('put', (id, f) => change('put', id, f)); add('remove', id => change('del', id)) }
+    else add('put', (id, f) => { const t = rowsOf(kind), i = find(t, id), was = t[i]; if (i < 0) t.push({ ...f, id }); else t[i] = { ...was, ...f }; change('put', id, f, was) })
+    if (!far) add('remove', id => { const t = rowsOf(kind), i = find(t, id), was = t[i]; if (i >= 0) t.splice(i, 1); change('del', id, undefined, was) })
     Object.freeze(can); tables.set(kind, api)
     return api
   }
@@ -107,7 +127,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       const v = slots.get(k); if (typeof v === 'object') c.mine.push(v)
       return [v, set]
     }),
-    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); frame.saved.push(k); if (typeof first === 'function') { const f = `first ${k}`; if (!slots.has(f)) slots.set(f, first()); first = slots.get(f) } return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; engine.savedNow(k); acts.push({ saved: k, value: saved[k] }); state.dirty = true }] }),
+    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); frame.saved.push(k); if (typeof first === 'function') { const f = `first ${k}`; if (!slots.has(f)) slots.set(f, first()); first = slots.get(f) } return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; engine.savedNow(k); if (wired) { const [home, name] = parted(k); layers.push({ step: 0, what: 'put', kind: 'kept', id: home, fields: { [name]: saved[k] } }); bump('kept') } acts.push({ saved: k, value: saved[k] }); state.dirty = true }] }),
     useRef: hook((name, first) => { const k = slot(name); if (!kept.has(k)) kept.set(k, { current: first }); frame.mine.push(kept.get(k)); return kept.get(k) }),
     useMemo: hook((name, f, deps) => { const k = slot(name), had = kept.get(k); if (had && deps && had.deps.length === deps.length && had.deps.every((d, i) => Object.is(d, deps[i]))) return had.value; const value = f(); kept.set(k, { value, deps }); return value }),
     useEffect: hook((name, f, deps) => { if (!deps) always = true; frame.effects.push([slot(name), { f, deps }]) }),
@@ -115,12 +135,12 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     useNow: hook((name, ms = 1000) => { const c = frame; c.clock = clock; c.timers.push([slot(name), { f: () => { stale(c); state.dirty = true }, ms: Math.max(16, ms) }]); return clock }),
     useKey: hook((_, key, f) => { need(); for (const k of [key].flat()) frame.keys.push([k, f]) }),
     useRecords: hook((_, kind, q = {}) => { kind = mine(kind); const rows = answer(kind, q); frame.asked.push([kind, q, rows]); return rows.length > 1000 ? long(kind, rows) : table(kind)([...rows]) }),
-    useRecord: hook((_, kind, id) => { kind = mine(kind); const l = rowsOf(kind), r = l[find(l, id)]; frame.asked.push([kind, id, r]); return r && { ...r } }),
+    useRecord: hook((_, kind, id) => { kind = mine(kind); if (wired && !LOCAL.has(kind)) { const r = known(kind, id); frame.asked.push([kind, id, r]); return r && { ...r } } const l = rowsOf(kind), r = l[find(l, id)]; frame.asked.push([kind, id, r]); return r && { ...r } }),
     useStyle: hook(() => need().scope.style),
     useScreen: hook(() => screen),
   }
   const act = (name, ...args) => { acts.push({ app: name, args }); state.dirty = true }
-  const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => act('ask', text, o), copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => act('do', ...a), setStyle: s => act('setStyle', s), ...app }
+  const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => { if (!wired) return act('ask', text, o); const chat = o?.chat ?? fresh(); act('ask', text, { ...o, chat }); prompted(String(text), chat, o ?? {}); return chat }, copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => engine.hosted && a[0] && typeof a[0] === 'object' ? act('do', '', a[0]) : act('do', ...a), setStyle: s => act('setStyle', s), ...app }
   const pad = n => String(n).padStart(2, '0'), dayOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   // Dates are as in JavaScript: `getHours` and `today` are in the person's own time zone.
   const box = {
@@ -184,8 +204,13 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const scopes = { base: { style: {}, parts: {} } }
   let root = scopes.base
 
+  const inks = new Map() // of each style, the colours it was asked for
   const inkOf = (c, st, where) => {
     if (c == null || c === false || c === 'none') return undefined
+    if (typeof c === 'string') { let had = inks.get(st); if (!had) { if (inks.size > 60) inks.clear(); inks.set(st, had = new Map()) } let ink = had.get(c); if (ink === undefined) { ink = inkIn(c, st, where); if (had.size < 300) had.set(c, ink) } return ink }
+    return inkIn(c, st, where)
+  }
+  const inkIn = (c, st, where) => {
     if (typeof c === 'object') { if (c.from) return { from: inkOf(c.from, st, where), ...(c.via ? { via: inkOf(c.via, st, where) } : {}), to: inkOf(c.to, st, where), angle: c.angle ?? 180 }; throw Error(`${where}: a colour is a name, "#rrggbb" or { from, to, angle }`) }
     const [n, part] = String(c).split('/'), base = st.colors[n] ?? n
     if (typeof base === 'object') return inkOf(base, st, where)
@@ -237,7 +262,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const twin = c && c.seen === draws; if (twin) c = undefined
     if (c && c.id && !whole && !c.stale && !c.always && c.f === f && c.scope === scope && c.home === h && c.room === room && fast.same(c.id, props)) { c.seen = draws; c.up = over; over.kids.push(c); count += c.count; return c.out }
     const had = c, before = had ? had.kids : [], from = count, wasFrame = frame, wasOwner = owner, wasAlways = always
-    c = record(at, over); c.f = f; c.scope = scope; c.home = h; c.room = room; c.path = at; c.n = 0; c.seen = draws
+    c = record(at, over); c.f = f; c.scope = scope; c.home = h; c.room = room; c.path = at; c.props = props; c.n = 0; c.seen = draws
     if (++depth > 200) throw Error(`${path}: components are nested too deeply`)
     if (fast && !still) { c.id = had?.id || (spare.pop() ?? ++ids); byId.set(c.id, c) }
     if (!twin) comps.set(at, c)
@@ -274,7 +299,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     return n
   }
   if (fast) { for (const l of [PRIMS, SHAPES]) for (const [n, has] of l) fast.known(n, [...has]); fast.helps(nodeOf) }
-  const homeOf = (f, h) => { const p = home.get(f); return p?.startsWith('apps/') || p?.startsWith('pages/') ? p.split('/')[1] : h }
+  const homeOf = (f, h) => { const p = home.get(f); return p?.startsWith('apps/') || p?.startsWith('pages/') ? p.split('/')[1].split('@')[0] : h.split('/').pop() }
   const one = (el, path, scope, h, up) => {
     if (++count > 20000) throw Error('The page draws more than 20000 parts')
     const { type, props } = el, kids = el.kids.length ? el.kids : props.children === undefined ? [] : [props.children]
@@ -303,7 +328,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     }
     if (name === 'List') {
       sized.set(path, (still?.owner ?? owner)?.at)
-      const items = typeof props.items === 'number' ? { length: props.items, slice: (a, b) => Array.from({ length: Math.max(0, Math.min(b, props.items) - a) }, (_, i) => a + i) } : props.items ?? [], high = props.itemH ?? 44, view = Math.min(60, Math.ceil((sizes.get(path)?.h ?? (typeof props.h === 'number' ? props.h : screen.height)) / high) + 4), from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
+      const items = typeof props.items === 'number' ? { length: props.items, slice: (a, b) => Array.from({ length: Math.max(0, Math.min(b, props.items) - a) }, (_, i) => a + i) } : props.items ?? [], high = props.itemH ?? 44, view = Math.min(60, Math.ceil((sizes.get(path)?.h ?? (typeof props.h === 'number' ? props.h : screen.height)) / high) + (high < 80 ? 4 : high < 160 ? 2 : 1)), from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
       delete n.items; delete n.item; n.count = items.length; n.from = from; n.itemH = high
       n.kids = items.slice(from, from + view).flatMap((x, i) => inside([props.item(x, from + i)], `${path}/${x?.id ?? from + i}`, scope, h))
       return n
@@ -311,11 +336,13 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (name === 'Draw') {
       sized.set(path, (still?.owner ?? owner)?.at)
       const real = sizes.get(path), sz = real ? { w: real.w / (still?.s ?? 1), h: real.h / (still?.s ?? 1) } : { w: typeof props.w === 'number' ? props.w : 320, h: typeof props.h === 'number' ? props.h : 160 }
-      const f = kids.length === 1 && typeof kids[0] === 'function' ? kids[0] : null; if (f) { n.sized = true; still?.sized.push([path, real?.w, real?.h]) } if (still) n.was = [sz.w, sz.h]
+      const f = kids.length === 1 && typeof kids[0] === 'function' ? kids[0] : null; if (f) { n.sized = true; still?.sized.push([path, sz.w * still.s, sz.h * still.s]) } if (still) n.was = [sz.w, sz.h]
       n.kids = inside(f ? [f(sz)] : kids, path, scope, h).filter(k => { if (k.bare) throw Error('<Draw> holds shapes; put words in <Label>'); return true })
       return n
     }
+    const over = name === 'Layer' && !still && (props.onClose || props.dim) ? owner : null, from = over?.kids.length
     const made = inside(kids, path, scope, h)
+    if (over) over.layer = [from, over.kids.length]
     if (made.length) n.kids = made.some(b => b.bare) ? made.map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b) : made
     return n
   }
@@ -338,13 +365,14 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     // A page beside others does not hear the keys, and one that fails says so in its own place: the frame stays.
     const from = (owner ?? top).kids.length, inIt = () => inRoom(num(props.w, screen.width), num(props.h, screen.height), () => props.page ? inPage(o.page, props.params ?? {}, draw) : draw())
     let made; if (!props.page) made = inIt(); else try { made = inIt() } catch (e) { made = [{ t: 'text', k: path + '/failed', text: e.message, size: st.sizes.sm }] }
+    for (const k of (owner ?? top).kids.slice(from)) k.page = true
     if (props.keys === false) for (const k of (owner ?? top).kids.slice(from)) k.deaf = true
     n.kids = made.map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b)
     return { w: 'fill', h: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: o.page.id, clip: true, bg: inkOf('bg', st, 'page'), color: inkOf('text', st, 'page') }
   }
   // A picture of a page made of its own code: drawn as if it had `view` points, then made small. Nothing in it
   // answers, runs or sends. An app of the library shows its samples and a page of the person what is in it.
-  const stills = new Map()
+  const stills = new Map(), timedIn = c => c.clock !== undefined || c.day !== undefined || c.kids.some(timedIn)
   const LONG = set('w h minW maxW minH maxH gap pad radius borderW x y size track itemH frost')
   const smaller = (n, s) => {
     if (n.t === 'layer') return null
@@ -359,36 +387,53 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (n.kids) o.kids = n.kids.map(k => smaller(k, s)).filter(Boolean)
     return o
   }
-  let made = 0, still = null
+  // A page of the person's own is drawn again when records of the kinds it reads changed, or a minute after it read the time.
+  const still_ = p => (!p.kinds || p.stuck || (p.timed === undefined || clock - p.timed < 60000) && p.kinds.every(([k, v]) => versions.get(k) === v)) && p.sized.every(([k, a, b]) => { const z = sizes.get(k); return !z || Math.abs(z.w - a) < 1 && Math.abs(z.h - b) < 1 })
+  const putStill = (key, pic) => { const had = stills.get(key); if (had?.kept) fast.unkeep(had.kept); stills.delete(key); if (pic) stills.set(key, pic) }
+  const noStills = () => { for (const k of [...stills.keys()]) putStill(k) }
+  // Finished pictures that are not on the screen go, the oldest first, when there are many.
+  const fewer = () => {
+    let n = 0; for (const p of stills.values()) n += p.n ?? 0
+    if (stills.size <= 300 && n <= 30000) return
+    const on = new Set(top ? each(top, 'pics', []) : [])
+    for (const [k, p] of stills) { if (stills.size <= 200 && n <= 20000) break; if (!on.has(k)) { n -= p.n ?? 0; putStill(k) } }
+  }
+  // Two in a draw, or with `apart` none: then `picture` draws them one by one, each within limits of its own.
+  let made = 0, still = null, apart = false, doing = null
+  const todo = new Map()
   const previewNode = (n, props, path, kids, scope, h) => {
     const view = props.view ?? [1200, 800], w = props.w, high = props.h ?? Math.round(w * view[1] / view[0]), s = w / view[0], id = props.page
     const mineToo = id.startsWith('pages/'), key = `${id} ${w} ${view} ${typeof props.style === 'object' ? JSON.stringify(props.style) : props.style ?? style}`
-    if (owner) owner.stills = true
-    const had = stills.get(key), fresh = had && (!mineToo || fast && had.changes === changes && had.clock === clock) && had.sized.every(([k, a, b]) => { const z = sizes.get(k); return !z || z.w === a && z.h === b })
+    if (owner) { owner.stills = true; owner.pics.push(key) }
+    const had = stills.get(key), fresh = had && still_(had)
     let pic = fresh ? had : null
-    if (!pic && !still && made < previews) {
-      made++
-      const was = { db, handlers, comps, drawn, gone, frame, owner, top, always }
-      undo.push(() => { still = null; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always } = was) })
+    const read = () => mineToo ? [...new Set(each(owner, 'asked', []).map(a => a[0]))].map(k => [k, versions.get(k)]) : null
+    const make = () => {
+      const was = { db, handlers, comps, drawn, gone, frame, owner, top, always, wired }, did = acts.length
+      // A picture does nothing: what it wanted done while it was drawn is dropped.
+      undo.push(() => { still = null; acts.length = did; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always, wired } = was); if (!mineToo) tables.clear() })
       try {
         const o = pageOf(id, props.style ? scopeOf(scopes.base, props.style) : root)
         still = { s, sized: [], owner }
         comps = new Map(); drawn = []; gone = []; top = owner = record('still', null)
-        if (!mineToo) { db = {}; asked.clear(); seed(o.samples, o.home) }
+        if (!mineToo) { db = {}; wired = false; tables.clear(); asked.clear(); seed(o.samples, o.home) }
         const kids = inRoom(view[0], view[1], () => inPage(o.page, {}, () => component(o.f, {}, `still:${key}`, o.scope, o.home)))
-        const text = o.scope.style.fonts.body, size = o.scope.style.sizes.md
-        const fill = b => { if (['text', 'entry', 'markdown'].includes(b.t)) { b.font ??= text; b.size ??= size } b.kids?.forEach(fill); return b }
-        pic = { changes, clock, kids: kids.filter(b => !b.bare).map(b => smaller(fill(b), s)).filter(Boolean), sized: still.sized, bg: inkOf('bg', o.scope.style, 'page'), color: inkOf('text', o.scope.style, 'page') }
-        if (stills.size > 300) stills.delete(stills.keys().next().value)
-        stills.set(key, pic)
-      } catch (e) { pic = { failed: e.message, changes, clock, sized: [] }; stills.set(key, pic) }
+        const asks = mineToo ? each(owner, 'asked', []) : [], text = o.scope.style.fonts.body, size = o.scope.style.sizes.md
+        let n = 0
+        const fill = b => { n++; if (['text', 'entry', 'markdown'].includes(b.t)) { b.font ??= text; b.size ??= size } b.kids?.forEach(fill); return b }
+        const small = kids.filter(b => !b.bare).map(b => smaller(fill(b), s)).filter(Boolean)
+        pic = { kinds: read(), timed: mineToo && timedIn(owner) ? clock : undefined, asks, n, ...(apart ? { kept: fast.keep(small) } : { kids: small }), sized: still.sized, bg: inkOf('bg', o.scope.style, 'page'), color: inkOf('text', o.scope.style, 'page') }
+        putStill(key, pic)
+      } catch (e) { pic = { failed: e.message, kinds: read(), sized: [] }; putStill(key, pic) }
       finally { undo.pop()() }
+      return pic
     }
+    if (!pic && !still) if (apart) todo.set(key, make); else if (made < previews) { made++; make() }
     pic ??= had
-    if ((!pic || !fresh && fast && pic === had) && !still) { always = true; owner?.timers.push(['stills', { f: () => { state.dirty = true }, ms: 16 }]) }
+    if (!apart && (!pic || !fresh && fast && pic === had) && !still) { always = true; owner?.timers.push(['stills', { f: () => { state.dirty = true }, ms: 16 }]) }
     const box = { t: 'col', k: path, w, h: high, clip: true, still: id }
     for (const k of ['x', 'y', 'radius', 'border', 'borderW', 'label']) if (n[k] !== undefined) box[k] = n[k]
-    if (pic && !pic.failed) return { ...box, bg: pic.bg, color: pic.color, kids: pic.kids }
+    if (pic && !pic.failed && !(still && pic.kept)) return { ...box, bg: pic.bg, color: pic.color, ...(pic.kept ? { kept: pic.kept } : { kids: pic.kids }) }
     return { ...box, kids: inside(kids, path, scope, h).filter(b => !b.bare) }
   }
   const seed = (samples, h) => { for (const [k, l] of Object.entries(samples ?? {})) { const kind = k.startsWith('./') ? `${h}/${k.slice(2)}` : k; if (!rowsOf(kind).length) { db[kind] = l.map((r, i) => ({ id: String(r.id ?? `s${i + 1}`), ...r })); bump(kind) } } }
@@ -403,18 +448,115 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const wait = (what, kind, id, fields, was) => { const at = `${kind}/${id}`, n = ++sent; if (!under.has(at)) under.set(at, was); waiting.push({ n, what, kind, id, fields }); return n }
   let sent = 0
 
+  // ---- a server
+  // A client with a server keeps what that answered, question by question. `rows` are the server's; what this device
+  // changed since, `layers`, lies over them until the server says that its rows have it, or refuses it.
+  // Two components that ask the same thing share a question. Docs: docs/WIRE.md.
+  let wired = false, names = 0, turn = 0, look = null
+  const LOCAL = set('session environments notices'), PIECE = 60
+  const questions = new Map(), named = new Map(), layers = []
+  const fresh = () => `n${engine.mark ?? ''}${(++uid).toString(36)}`
+  const parted = k => { const at = k.lastIndexOf('/'); return [k.slice(0, at), k.slice(at + 1)] }
+  const question = (kind, q) => {
+    const want = { kind }
+    if (q.where && Object.values(q.where).some(v => v !== undefined)) want.where = q.where
+    if (q.find) want.find = String(q.find)
+    if (q.sort) want.sort = q.sort
+    if (q.limit !== undefined) want.limit = q.limit
+    const key = JSON.stringify(want)
+    let a = questions.get(key)
+    if (!a) questions.set(key, a = { key, kind, want: JSON.parse(key), name: '', rows: null, count: 0, part: false, old: false, known: null, shown: null, at: -1, last: 0 })
+    return a
+  }
+  // A row that is here from any question.
+  const known = (kind, id) => {
+    let row
+    for (const a of questions.values()) if (a.kind === kind && a.rows) { const i = find(a.rows, id); if (i >= 0) { row = a.rows[i]; break } }
+    for (const l of layers) if (l.kind === kind && l.id === id) row = l.what === 'del' ? undefined : (l.over && l.over[0] === row ? l.over : l.over = [row, laid(row, l)])[1]
+    return row
+  }
+  const laid = (row, l) => { const o = { ...row, ...l.fields, id: l.id }; for (const k in l.fields) if (o[k] === null) delete o[k]; return o }
+  const picked = (rows, q) => { const words = (q.find ?? '').toLowerCase().split(/\s+/).filter(Boolean); return fast ? fast.pick(rows, q.where, words, q.sort, q.limit) : rows }
+  const shown = a => {
+    const at = versions.get(a.kind) ?? 0
+    if (a.at === at && a.shown) return a.shown
+    a.at = at
+    let rows = a.rows
+    // Not answered yet: what other answers know, which is often all of it.
+    if (!rows) {
+      const all = new Map()
+      if (a.kind !== 'found' && !a.want.find) for (const b of questions.values()) if (b.kind === a.kind && b.rows) for (const r of b.rows) if (r && !all.has(r.id)) all.set(r.id, r)
+      rows = picked([...all.values()], a.want)
+    }
+    const mine = layers.filter(l => l.kind === a.kind)
+    if (mine.length) {
+      rows = rows.slice()
+      const { where, sort, limit } = a.want, field = sort?.[0] === '-' ? sort.slice(1) : sort
+      for (const l of mine) {
+        const i = find(rows, l.id)
+        if (l.what === 'del') { if (i >= 0) rows.splice(i, 1); continue }
+        const from = i >= 0 ? rows[i] : l.what === 'add' ? undefined : known(a.kind, l.id)
+        if (!l.made || l.from !== from) { l.from = from; l.made = i < 0 && from ? from : laid(from, l) }
+        const row = l.made
+        if (picked([row], { where, find: a.want.find }).length === 0) { if (i >= 0) rows.splice(i, 1); continue }
+        if (i >= 0 && !(field && field in l.fields)) { rows[i] = row; continue }
+        if (i >= 0) rows.splice(i, 1)
+        let to = rows.length
+        if (field) for (to = 0; to < rows.length; to++) if (rows[to] && picked([rows[to], row], { sort })[0] === row) break
+        rows.splice(to, 0, row)
+      }
+      if (limit !== undefined && rows.length > Math.abs(limit)) rows = limit < 0 ? rows.slice(limit) : rows.slice(0, limit)
+    }
+    // A list that is only partly here has its whole length, and says which of its rows somebody read.
+    return a.shown = rows
+  }
+  // The prompt and its chat show before the server has them.
+  const prompted = (text, chat, o) => {
+    const had = known('chats', chat), at_ms = clock, n = 1e12 + ++uid
+    if (o.instead) return
+    layers.push({ step: 0, what: 'put', kind: 'chats', id: chat, fields: had ? { at_ms, ...(had.status === 'running' ? {} : { status: 'running', started_ms: at_ms }) } : { title: text.split('\n')[0].slice(0, 80), status: 'running', at_ms, started_ms: at_ms } })
+    layers.push({ step: 0, what: 'add', kind: 'messages', id: fresh(), fields: { chat, n, role: 'user', status: had?.status === 'running' && !o.now ? 'queued' : 'sent', text, at_ms } })
+    bump('chats'); bump('messages')
+  }
+  // `saved` is what `useSaved` reads: the rows of the kind `kept`, taken apart.
+  const keptNow = () => {
+    for (const a of questions.values()) if (a.kind === 'kept' && (a.rows || layers.some(l => l.kind === 'kept'))) {
+      const home = a.want.where?.id, row = shown(a)[0] ?? {}
+      if (home === undefined) continue
+      for (const k of Object.keys(saved)) if (parted(k)[0] === home && !(parted(k)[1] in row)) { delete saved[k]; engine.savedNow(k) }
+      for (const f in row) if (f !== 'id') { const k = `${home}/${f}`; if (!(k in saved) || JSON.stringify(saved[k]) !== JSON.stringify(row[f])) { saved[k] = row[f]; engine.savedNow(k) } }
+    }
+  }
+  const changedBy = (a, ops) => {
+    const rows = a.rows.slice(), out = i => rows.splice(i, 1)
+    for (const op of ops) {
+      const id = op.del ?? op.id ?? op.put?.id, i = find(rows, id), at = Math.min(op.at ?? 0, rows.length)
+      if (op.del !== undefined) { if (i >= 0) out(i); else if (a.part && op.was < rows.length) out(op.was) }
+      else if (op.put) { if (i >= 0) out(i); else if (a.part && op.was < rows.length) out(op.was); rows.splice(Math.min(op.at ?? rows.length, rows.length), 0, op.put) }
+      else if (i >= 0) {
+        const row = { ...rows[i], ...op.set }
+        for (const f of op.cut ?? []) delete row[f]
+        for (const f in op.edit ?? {}) { const [from, gone, words] = op.edit[f]; row[f] = fast.edit(row[f] ?? '', from, gone, words) }
+        rows[i] = row
+        if (op.at !== undefined && at !== i) { out(i); rows.splice(at, 0, row) }
+      }
+      if (a.part && op.set === undefined) a.known.clear()
+    }
+    return rows
+  }
+
   // ---- one draw
   let handlers = [], acted = false, dues = new Map(), again = 0, checked = 0
   const ran = new Map()
-  const equal = (a, b) => a === b || a.length === b.length && a.every((r, i) => r === b[i])
+  const equal = (a, b) => a === b || a.length === b.length && a.length <= 1000 && a.every((r, i) => r === b[i])
   const refresh = () => {
     // What reads the time with `now()` follows it after a press or a timer; when only records came, a second late will do.
     const day = dayOf(new Date(clock)), news = checked !== changes, late = acted ? 0 : 1000
     acted = false
     for (const c of busy) if (!c.stale) {
-      if (c.clock !== undefined && c.clock !== clock && clock - c.clock >= late || c.day !== undefined && c.day !== day || c.stills && news) stale(c)
+      if (c.clock !== undefined && c.clock !== clock && clock - c.clock >= late || c.day !== undefined && c.day !== day || c.stills && c.pics.some(k => { const p = stills.get(k); return p && !still_(p) })) stale(c)
       else if (news) for (const a of c.asked) {
-        if (typeof a[1] !== 'object') { const l = rowsOf(a[0]); if (l[find(l, a[1])] !== a[2]) { stale(c); break } }
+        if (typeof a[1] !== 'object') { const l = rowsOf(a[0]); if ((wired && !LOCAL.has(a[0]) ? known(a[0], a[1]) : l[find(l, a[1])]) !== a[2]) { stale(c); break } }
         else { const rows = answer(a[0], a[1]); if (!equal(rows, a[2])) { stale(c); break } a[2] = rows }
       }
     }
@@ -447,16 +589,34 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // A limit stops the engine at once: no `finally` runs. What was under way is put right before the next call.
   let going = false
   const righted = () => { while (undo.length) undo.pop()(); frame = owner = run = null; depth = again = 0; going = false; whole = true }
+  // The next preview on the screen that waits for its picture. Those whose source is not here are only asked for.
+  const picture = () => {
+    let any = false
+    for (const key of top ? each(top, 'pics', []) : []) {
+      const make = todo.get(key); if (!make) continue
+      todo.delete(key); going = true; doing = key
+      const asked = wanted.size, pic = make()
+      going = false; doing = null; any = true; fewer()
+      for (const c of busy) if (c.pics.includes(key)) stale(c)
+      state.dirty = true
+      if (!(pic.failed && wanted.size > asked)) return true
+    }
+    if (!any) todo.clear()
+    return any
+  }
+  // It went over a limit, and is not tried again as it is.
+  const pictured = () => { const key = doing; while (undo.length) undo.pop()(); frame = owner = run = null; depth = 0; going = false; doing = null; if (key) { putStill(key, { failed: 'It takes too long', kinds: null, sized: [], stuck: true }); for (const c of busy) if (c.pics.includes(key)) stale(c); state.dirty = true } }
   let passing = null
   const timers = () => new Map(top ? each(top, 'timers', []) : [])
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
-    begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
+    begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); noStills(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopeOf(scopes.base, style), look); return engine },
     // Modules that were missing have come. One that was there before needs `begin`.
-    arrived() { for (const [k, p] of stills) if (p.failed) stills.delete(k); for (const c of busy) if (c.stills) stale(c); state.dirty = true },
+    arrived() { for (const [k, p] of stills) if (p.failed && !p.stuck) putStill(k); for (const c of busy) if (c.stills) stale(c); state.dirty = true },
     wanted() { const l = [...wanted]; wanted.clear(); return l },
-    forget(paths) { whole = true; stills.clear(); for (const p of paths) modules.delete(p) },
+    apart() { apart = true }, picture, pictured, pictures() { return todo.size > 0 },
+    forget(paths) { whole = true; noStills(); for (const p of paths) modules.delete(p) },
     draw() {
       if (going) righted()
       going = true
@@ -469,7 +629,23 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     },
     // Runs what a person did: `n.on.press` and so on hold the number of what to run.
     fire(id, ...args) { acted = true; const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
-    key(k) { acted = true; for (const [q, f] of top ? each(top, 'keys', []) : []) if (q === k || q === '*') f(k); return state.dirty },
+    // As `key`, but says whether somebody took it. `framed` is for the frame only.
+    pressed(k) { const l = heard(k); if (l.length) acted = true; for (const f of l) f(k); return l.length > 0 },
+    framed(k) { const l = framed(k); if (l.length) acted = true; for (const f of l) f(k); return l.length > 0 },
+    // Where the node with key `k` comes from: the module and the component that drew it, and the record that one was given.
+    whence(k) {
+      let c = top; if (!c) return {}
+      for (let next = c; next; c = next ?? c) next = c.kids.find(x => k.startsWith(x.at))
+      const o = {}
+      for (; c && c !== top; c = c.up) {
+        const at = home.get(c.f) ?? ''
+        if (!o.part && !at.startsWith('kit/')) { o.path = at || page; o.part = c.f.name || 'Part' }
+        if (!o.rec) for (const v of Object.values(c.props ?? {})) if (v && typeof v === 'object' && typeof v.id === 'string') for (const a of questions.values()) if (!o.rec && a.rows && find(a.rows, v.id) >= 0) o.rec = `${a.kind}/${v.id}`
+        if (c.page) break
+      }
+      return o
+    },
+    key(k) { acted = true; for (const f of heard(k)) f(k); return state.dirty },
     pass(ms, most = Infinity) {
       acted = true; let now = timers(); const p = passing ??= { end: clock + ms, due: new Map([...now].map(([k, t]) => [k, clock + t.ms])) }
       for (let i = 0; i < most; i++) {
@@ -505,6 +681,74 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     setRow(kind, id, row) { const at = `${kind}/${id}`, r = row ? { ...row, id } : undefined; if (under.has(at)) { under.set(at, r); seen(kind, id) } else lay(kind, id, r) },
     // The server's answer to change `n`: taken, or refused and so taken back.
     settled(n, ok) { const i = waiting.findIndex(w => w.n === n); if (i < 0) return; const [w] = waiting.splice(i, 1), at = `${w.kind}/${w.id}`; if (ok) under.set(at, over(under.get(at), w)); seen(w.kind, w.id); if (!waiting.some(x => x.kind === w.kind && x.id === w.id)) under.delete(at) },
+    // From now on there is a server: `mark` begins the ids of what is made here.
+    wire(mark) { wired = true; engine.mark = mark; tables.clear(); whole = true; state.dirty = true },
+    // A part of a style over all, as a person set it. It holds after the next `begin`.
+    dress(o) { look = o },
+    // Numbers of steps that were not sent yet have to be higher.
+    later(by) { for (const l of layers) if (l.step) l.step += by },
+    // What a `news` says of rows: entries of docs/WIRE.md, up to which step they have what was done here, and steps that were refused.
+    news(list, done, refused) {
+      for (const e of list ?? []) {
+        const a = named.get(e.q); if (!a) continue
+        if (e.error !== undefined) { a.rows = []; a.count = 0; a.part = false; a.old = false }
+        else if (e.rows) {
+          if (e.from === undefined) { a.rows = e.rows; a.part = false }
+          else {
+            if (e.anew || !a.part || !a.rows) { a.rows = fast.long(e.count ?? e.rows.length); a.part = true; a.known = new Set() }
+            else a.rows = a.rows.slice()
+            for (let i = 0; i < e.rows.length; i++) a.rows[e.from + i] = e.rows[i]
+          }
+          a.old = false
+        } else if (e.ops && a.rows && !a.old) a.rows = changedBy(a, e.ops)
+        if (e.count !== undefined) { a.count = e.count; if (a.part && a.rows.length !== e.count) { if (a.rows.length > e.count) a.rows.length = e.count; else a.rows = a.rows.concat(fast.long(e.count - a.rows.length)) } }
+        bump(a.kind)
+      }
+      const gone = new Set(refused ?? [])
+      for (let i = layers.length - 1; i >= 0; i--) if (layers[i].step && (layers[i].step <= done || gone.has(layers[i].step))) { bump(layers[i].kind); layers.splice(i, 1) }
+      keptNow()
+      const all = (list ?? []).some(e => named.get(e.q)?.kind === 'pages') && [...questions.values()].find(a => a.kind === 'pages' && a.rows && !a.want.where && !a.want.limit)
+      if (all) changed(appApi, { pages: shown(all) })
+      state.dirty = true
+    },
+    // What the acts taken so far belong to.
+    stepped(n) { for (const l of layers) if (!l.step) l.step = n },
+    // The server forgot what it told this client: rows stay on the screen until they come anew. All that is asked, by name.
+    again() { const o = {}; for (const a of named.values()) { a.old = true; a.known?.clear(); o[a.name] = a.want } return o },
+    // What to ask the server for, and what not any more, as the last draw has it. Nothing when that is the same.
+    wants() {
+      if (!wired || !top) return null
+      const live = new Set(), one = [], out = { want: {}, drop: [], need: {} }, all = each(top, 'asked', [])
+      for (const key of each(top, 'pics', [])) all.push(...(stills.get(key)?.asks ?? []))
+      for (const [kind, q] of all) { if (LOCAL.has(kind)) continue; if (typeof q === 'object') live.add(question(kind, q)); else if (q !== undefined && q !== null && q !== '') one.push([kind, q]) }
+      for (const k of each(top, 'saved', [])) live.add(question('kept', { where: { id: parted(k)[0] } }))
+      for (const [kind, id] of one) { let has = false; for (const a of live) if (a.kind === kind && a.rows && find(a.rows, id) >= 0) { has = true; break } if (!has) live.add(question(kind, { where: { id } })) }
+      let any = false; turn++
+      for (const a of live) { a.last = turn; if (!a.name) { a.name = `q${++names}`; named.set(a.name, a); out.want[a.name] = a.want; any = true } }
+      // What was asked before is kept a while, so that going back shows it at once.
+      const idle = [...named.values()].filter(a => a.last !== turn).sort((a, b) => a.last - b.last), most = 40
+      let words = 0; for (const a of idle) if (a.want.find) words++
+      let left = idle.length
+      for (const a of idle) if (left > most || named.size > 150 || a.want.find && words > 2) { if (a.want.find) words--; left--; out.drop.push(a.name); named.delete(a.name); questions.delete(a.key); any = true }
+      for (const [k, a] of questions) if (!a.name) questions.delete(k)
+      // Rows of long lists that were read and are not here, and those next to them.
+      const read = fast.missed(), of = new Map()
+      for (let i = 0; i < read.length; i += 2) { const l = of.get(read[i]); if (l) l.push(read[i + 1]); else of.set(read[i], [read[i + 1]]) }
+      if (of.size) for (const a of live) {
+        const places = a.part && of.get(longs.get(a.shown)); if (!places) continue
+        const ranges = []
+        for (const at of places) for (const p of [Math.floor(at / PIECE), Math.floor(at / PIECE) + 1, Math.floor(at / PIECE) - 1]) {
+          if (p < 0 || p * PIECE >= a.rows.length || a.known.has(p) || ranges.length >= 20 || a.rows[p * PIECE] && a.rows[Math.min(p * PIECE + PIECE, a.rows.length) - 1]) continue
+          a.known.add(p); ranges.push([p * PIECE, Math.min((p + 1) * PIECE, a.rows.length)])
+        }
+        if (ranges.length) { out.need[a.name] = ranges; any = true }
+      }
+      return any ? out : null
+    },
+    // Whether something on the screen was asked and has no answer yet.
+    waits() { if (!wired || !top) return false; for (const [kind, q] of each(top, 'asked', [])) if (!LOCAL.has(kind) && typeof q === 'object' && !question(kind, q).rows) return true; return false },
+    // The samples of a page as records, for a page that was never opened.
+    samples(path) { const m = load(path).exports, h = path.split('/')[1], o = {}; for (const [k, l] of Object.entries(m.samples ?? {})) o[k.startsWith('./') ? `${h}/${k.slice(2)}` : k] = l.map((r, i) => ({ ...r, id: String(r.id ?? `s${i + 1}`) })); return o },
     asks() { const all = new Map(); if (top) for (const [kind, q] of each(top, 'asked', [])) all.set(JSON.stringify([kind, q]), typeof q === 'object' ? { kind, ...q } : { kind, id: q }); return [...all.values()] },
     take() { return acts.splice(0) },
     keep() { const o = {}; for (const [k, v] of slots) if (v !== undefined && typeof v !== 'function') o[k] = v; return o },

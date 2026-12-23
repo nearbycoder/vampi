@@ -66,11 +66,13 @@ fn number(mut out: Vec<u8>, v: f32) {
 }
 
 priv fn Sheet.say_fire(mut s: Sheet, hook: i32) { put(mut s.says, "{\"fire\":$hook,\"args\":[") }
+/// The name of a node, or its number in the world that drew it.
+priv fn Sheet.say_name(mut s: Sheet, n: Node) { if n.from_id != NONE { put(mut s.says, "${n.from_id}") } else { quoted(mut s.says, s.tree.text_of(n.name)) } }
 fn Sheet.say_size(mut s: Sheet, n: Node, w: f32, h: f32) {
-    put(mut s.says, "{\"size\":"); quoted(mut s.says, s.tree.text_of(n.name)); put(mut s.says, ",\"w\":"); number(mut s.says, w); put(mut s.says, ",\"h\":"); number(mut s.says, h); put(mut s.says, "}\n")
+    put(mut s.says, "{\"size\":"); s.say_name(n); put(mut s.says, ",\"w\":"); number(mut s.says, w); put(mut s.says, ",\"h\":"); number(mut s.says, h); put(mut s.says, "}\n")
 }
 fn Sheet.say_window(mut s: Sheet, n: Node, from: u32) {
-    put(mut s.says, "{\"window\":"); quoted(mut s.says, s.tree.text_of(n.name)); put(mut s.says, ",\"from\":$from}\n")
+    put(mut s.says, "{\"window\":"); s.say_name(n); put(mut s.says, ",\"from\":$from}\n")
 }
 fn Sheet.say_focus(mut s: Sheet, i: u64) { if s.web { put(mut s.says, "{\"focus\":$i}\n") } else { s.begin_edit(i, s.ring) } }
 fn Sheet.say_text(mut s: Sheet, what: str, text: [u8]) { put(mut s.says, "{\"$what\":"); quoted(mut s.says, text); put(mut s.says, "}\n") }
@@ -91,7 +93,9 @@ priv fn Sheet.fire_press(mut s: Sheet, i: u64, x: f32, y: f32) {
     let n = s.tree.nodes[i]
     if n.own is .Copy { s.say_text("copy", s.tree.text_of(n.act)); return }
     if n.own is .Open { s.say_text("open", s.tree.text_of(n.act)); return }
-    if n.own is .Cancel { s.drop_doubt(); return }
+    if n.own is .Cancel { s.close_own(); return }
+    if n.own is .Pick { s.press_pick(n.count); return }
+    if n.own is .Help { put(mut s.says, "{\"help\":${n.count}}\n"); return }
     if n.on.press < 0 { return }
     let (b, by) = s.measure_of(i)
     s.say_fire(n.on.press)
@@ -115,7 +119,7 @@ priv fn Sheet.fire_flag(mut s: Sheet, hook: i32, v: str) { if hook >= 0 { s.say_
 /// What a person typed in field `i`, and that they ended it with Enter.
 pub fn Sheet.typed(mut s: Sheet, i: u64, value: str) {
     if i >= s.tree.nodes.len() { return }
-    if s.tree.nodes[i].own is .Given { s.give_word(i, value) } else { s.fire_words(s.tree.nodes[i].on.change, value) }
+    if s.tree.nodes[i].own is .Given { s.give_word(i, value) } else if s.tree.nodes[i].own is .Pick { s.slide_pick(s.tree.nodes[i].count, value) } else { s.fire_words(s.tree.nodes[i].on.change, value) }
 }
 pub fn Sheet.entered(mut s: Sheet, i: u64, value: str) {
     if i >= s.tree.nodes.len() { return }
@@ -133,14 +137,26 @@ pub fn Sheet.edits(mut s: Sheet, i: Option<u64>) {
 /// The node in front at a point of the screen. None when a layer dims the page there.
 pub fn Sheet.hit(s: Sheet, x: f32, y: f32) -> Option<u64> {
     let q = s.order.len()
+    // A box that shows nothing is only meant when nothing is behind it.
+    let clear: Option<u64> = .None
     while q > 0 {
         q -= 1
         let i = s.order[q].to_u64()
         let e = s.seen[i]
-        if e.at.has(x, y) && e.shown.has(x, y) { return .Some(i) }
-        if s.tree.nodes[i].kind is .Layer && s.tree.nodes[i].dim { return .None }
+        if e.at.has(x, y) && e.shown.has(x, y) { if !s.clear_through(i) { return .Some(i) }; if clear is .None { clear = .Some(i) } }
+        if s.tree.nodes[i].kind is .Layer && s.tree.nodes[i].dim { return clear }
     }
-    .None
+    clear
+}
+
+/// A box that only gives things their place: it shows nothing and does nothing. What lies behind it can be pressed.
+priv fn Sheet.clear_through(s: Sheet, i: u64) -> bool {
+    let n = s.tree.nodes[i]
+    if !(n.kind is .Col | .Row | .Grid | .Stack | .Space) || n.own != .None || n.hover > 0 || n.press > 0 || n.tip.len > 0 || n.cursor.len > 0 { return false }
+    let h = n.on
+    if h.press >= 0 || h.drag >= 0 || h.hover >= 0 || h.close >= 0 { return false }
+    let k = s.tree.skins[n.skin.to_u64()]
+    !k.bg.seen() && !k.line.seen() && (k.shade.ink & 255) == 0 && k.frost <= 0.0
 }
 
 /// A node that answers to a press.
@@ -367,7 +383,7 @@ pub fn Sheet.release(mut s: Sheet, x: f32, y: f32, now: f64, real: bool) -> bool
     }
     if h.dragging { s.fire_drag(h.drag, "end") }
     else if h.beside != 0 {
-        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; if s.tree.nodes[i].own is .Cancel { s.drop_doubt() } else { s.fire_flag(hook, "") } }
+        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; if s.tree.nodes[i].own is .Cancel { s.close_own() } else { s.fire_flag(hook, "") } }
     }
     else if h.pan != 0 {
         // A finger that rested before it left the glass does not throw.
@@ -469,6 +485,21 @@ pub fn Sheet.wheel(mut s: Sheet, x: f32, y: f32, dx: f32, dy: f32, eased: bool, 
     } else { s.push_scroll(key, if across { by } else { 0.0 }, if across { 0.0 } else { by }) }
     true
 }
+/// Two fingers left a pad while they moved this fast, in points a millisecond: what they moved runs on. For systems that do not
+/// do that themselves.
+pub fn Sheet.runs_on(mut s: Sheet, vx: f32, vy: f32) {
+    let key = s.hand.wheel
+    if key == 0 || s.still || s.now > s.hand.wheel_until { return }
+    let k = s.keep(key)
+    s.kept[k].vx = vx
+    s.kept[k].vy = vy
+}
+/// Whether something scrolls, by a finger, a wheel or of itself.
+pub fn Sheet.rolls(s: Sheet) -> bool {
+    if s.hand.down && s.hand.pan != 0 || s.now < s.hand.wheel_until { return true }
+    for k in s.kept { if k.vx.abs() > 0.05 || k.vy.abs() > 0.05 || k.by_x != 0.0 || k.by_y != 0.0 { return true } }
+    false
+}
 /// What is under a pointer that rests may be something else after the page moved.
 pub fn Sheet.settle(mut s: Sheet) -> bool { if s.hand.inside && !s.hand.down { s.feel(s.at_point(s.hand.x, s.hand.y)) } else { false } }
 
@@ -527,7 +558,9 @@ pub fn Sheet.stops(s: Sheet) -> Vec<u32> {
 pub fn Sheet.key(mut s: Sheet, name: str, shift: bool, mod: bool, real: bool) -> bool { s.key_as(name, shift, false, mod, real) }
 /// The same with the key that goes by words.
 pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, real: bool) -> bool {
+    if s.edit.key != 0 && !mod && name == "down" && s.find(s.edit.key) is .Some(i) && s.open_pick(i) { return true }
     if s.edit.key != 0 && s.edit_key(name, shift, far, mod) { return true }
+    if !mod && s.pick_key(name) { return true }
     if name == "tab" {
         let all = s.stops()
         if all.len() == 0 { return false }
@@ -543,7 +576,7 @@ pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, 
     }
     if name == "escape" {
         if s.forget_chosen() { return true }
-        if s.top_layer() is .Some(i) && s.tree.nodes[i].own is .Cancel { s.drop_doubt(); return true }
+        if s.top_layer() is .Some(i) && s.tree.nodes[i].own is .Cancel { s.close_own(); return true }
         if s.top_layer() is .Some(i) && s.tree.nodes[i].on.close >= 0 { let hook = s.tree.nodes[i].on.close; s.fire_flag(hook, ""); return true }
         if s.ring { s.ring = false; s.focus = 0; return true }
         return false
@@ -566,6 +599,62 @@ pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, 
     }
     false
 }
+
+// Selecting
+
+/// Things on the page with this name can be selected; blank is all there is.
+pub fn Sheet.select_in(mut s: Sheet, page: str) { s.chosen_page = if page.len() == 0 { 0 } else { key_of(std.bytes.of_str(page).view_of()) } }
+/// Where the page that is selected from is in the tree.
+priv fn Sheet.chosen_place(s: Sheet) -> (u64, u64) {
+    for (at, name) in s.tree.pages { if name == s.chosen_page { return (at.to_u64(), s.tree.nodes[at.to_u64()].end.to_u64()) } }
+    if s.chosen_page == 0 { (0, s.asked_at.to_u64()) } else { (0, 0) }
+}
+/// The smallest thing at this place that can be selected, by its key.
+pub fn Sheet.pick_at(s: Sheet, x: f32, y: f32) -> Option<u64> {
+    let (from, to) = s.chosen_place()
+    // What is in front of the page is not of it.
+    let top = s.at_point(x, y) ?? return .None
+    if top <= from && s.chosen_page != 0 || top >= to { return .None }
+    let j = top
+    loop {
+        let n = s.tree.nodes[j]
+        let b = s.seen[j].at
+        if n.key != 0 && !n.kind.shape() && !(n.kind is .Run) && b.w >= 16.0 && b.h >= 12.0 { return .Some(n.key) }
+        if n.parent == NONE || n.parent.to_u64() <= from { return .None }
+        j = n.parent.to_u64()
+    }
+}
+/// What is around the thing with this key and larger.
+pub fn Sheet.around(s: Sheet, key: u64) -> Option<u64> {
+    let (from, _) = s.chosen_place()
+    let i = s.find(key) ?? return .None
+    let was = s.seen[i].at
+    let j = s.tree.nodes[i].parent
+    while j != NONE && j.to_u64() > from {
+        let b = s.seen[j.to_u64()].at
+        if s.tree.nodes[j.to_u64()].key != 0 && (b.w > was.w + 1.0 || b.h > was.h + 1.0) { return .Some(s.tree.nodes[j.to_u64()].key) }
+        j = s.tree.nodes[j.to_u64()].parent
+    }
+    .None
+}
+/// The words in node `i`.
+pub fn Sheet.said_in(s: Sheet, i: u64) -> str {
+    let w = s.name_of(i)
+    std.text.from_utf8_lossy(w.view_of()[0..std.num.min<u64>(w.len(), 200)])
+}
+fn Sheet.paint_outlines(mut s: Sheet) {
+    let all = s.outlined.clone()
+    if s.outline is .Some(k) { all.push(k) }
+    for q in 0..all.len() {
+        let i = s.find(all[q]) ?? continue
+        if s.seen[i].turn != s.turn { continue }
+        let b = s.seen[i].at.wider(2.0).both(s.seen[i].shown)
+        let ink = Paint.solid(s.tree.accent | 255)
+        s.pic.rect(b, [6.0, 6.0, 6.0, 6.0], if q < s.outlined.len() { Paint.solid((s.tree.accent & 0xFFFFFF00) | 34) } else { Paint {} }, ink, [2.0, 2.0, 2.0, 2.0], Shade {})
+    }
+}
+/// The layer in front is one of the client's own.
+pub fn Sheet.top_layer_is_own(s: Sheet) -> bool { if s.top_layer() is .Some(l) { l >= s.asked_at.to_u64() } else { false } }
 
 // Tips
 

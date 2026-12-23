@@ -1,19 +1,24 @@
 #!/bin/sh
-# Builds the web client into dist/web. In its folder `draw` is what draws the pages of the rewrite:
-# `View.open(element, { base: "draw/", … })` of draw/view.js, which shell.js does not use yet.
+# Builds the web client into dist/web. `scripts/build-web.sh shell` only copies what is not WebAssembly.
 #
-# There is no quick build: Blood 0.0.19 with --dev makes a WebAssembly module that no browser
-# accepts. host.mjs checks for that.
+# There is no quick build: Blood 0.0.19 with --dev makes a WebAssembly module that no browser accepts.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 out=dist/web
-mkdir -p "$out"
-blood build vampi_web --emit cdylib --target wasm32-unknown-unknown -o "$out/surface.wasm"
-cp apps/web/shell/index.html apps/web/shell/manifest.json apps/web/shell/shell.css apps/web/shell/shell.js apps/web/shell/paint.js "$out/"
+mkdir -p "$out/fonts"
+node scripts/build-core.mjs --check
+if [ "${1:-}" != shell ]; then
+    blood build vampi_core --emit cdylib --target wasm32-unknown-unknown ${OPT:+--opt "$OPT"} -o "$out/core.wasm"
+    gzip -9 -k -f -n "$out/core.wasm"
+fi
+for f in index.html manifest.json shell.css client.js core.js view.js sheet.js faces.js; do cp "apps/web/shell/$f" "$out/$f"; done
 cp assets/icon.svg assets/icon-192.png assets/icon-512.png "$out/"
-node apps/web/shell/host.mjs "$out"
-scripts/build-sheet.sh
-mkdir -p "$out/draw"
-cp -Ru dist/sheet/. "$out/draw/"
+cp packages/lair/icons.txt "$out/icons.txt"
+cp -u assets/fonts/web/*.woff2 "$out/fonts/"
+# The name of a build is the sum of its files.
+rm -f "$out/keeper.js"
+build=$(cat "$out"/*.js "$out/index.html" "$out/shell.css" "$out/core.wasm" "$out/icons.txt" | cksum | cut -d' ' -f1)
+sed "s/= 'BUILD'/= 'vampi-$build'/" apps/web/shell/keeper.js > "$out/keeper.js"
+awk 1 third-party/lucide-LICENSE third-party/fonts/*-LICENSE > "$out/fonts/LICENSES.txt"
 echo "$out is ready"

@@ -1,0 +1,429 @@
+/// The client of Vampi, but for what only a device can do. A shell tells it what comes from outside and what a person does,
+/// carries out its [[Order]]s, and shows what [[Core.frame]] painted. packages/client/README.md is for whoever writes one.
+///
+/// It joins three things: [[line]] speaks with servers, `packages/stage` runs the pages, and the sheet lays them out, paints
+/// them and takes input. All of it runs on one thread and nothing in it waits.
+///
+/// Here is what it holds, how it starts and what it keeps; [[told]] is what servers say, [[turn]] how a page comes to the
+/// screen, [[acts]] what pages want done, and [[input]] what a person does.
+namespace vampi_client.core
+
+/// What a shell knows of the device when it starts.
+pub struct Device {
+    /// A number nobody can guess, from the system. Names of clients and records are made from it.
+    seed: u64
+    /// What the device is called when it is paired: `Pixel 9`, `Firefox on Linux`.
+    name: str
+    mac: bool = false
+    /// The shell has fields of its own to type in, as a browser. Others get theirs from the sheet.
+    fields: bool = false
+    /// The server this client itself came from, if one did: a browser. It is the first environment then.
+    from: str = ""
+    /// How many pixels a point has, for shells that draw with the toolkit.
+    px: f32 = 1.0
+}
+
+/// What every part needs: the time, the size, and where orders go.
+pub struct Desk {
+    now: f64 = 0.0
+    width: f32 = 1200.0, height: f32 = 800.0
+    out: Vec<Order> = []
+    asleep: bool = false
+    /// The person is in another program, and may still see this one.
+    away: bool = false
+    /// The state of a line changed.
+    links: bool = false
+    /// Hashes of the sources that are here, for `have`.
+    haves: str = ""
+    priv numbers: u64 = 0
+    chance: u64 = 1
+}
+fn Desk.number(mut d: Desk) -> u64 { d.numbers += 1; d.numbers }
+fn Desk.have(d: Desk) -> str { d.haves.clone() }
+/// Letters and digits nobody has used.
+fn Desk.name(mut d: Desk, long: u64) -> str {
+    let all = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let out: Vec<u8> = []
+    while out.len() < long { d.chance = std.hash.mix64(d.chance.wrapping_add(0x9E3779B97F4A7C15)); out.push(all.byte(d.chance % 36)) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A page, as `app.open` names it. `path` is blank as long as only the server knows which module `id` is.
+pub struct Spot { id: str = "", path: str = "", params: str = "{}" }
+fn Spot.is(a: Spot, b: Spot) -> bool { a.id == b.id && a.params == b.params }
+
+/// What stands on the screen, or will.
+struct View { path: str = "", id: str = "", params: str = "{}", shell: bool = false }
+fn View.is(a: View, b: View) -> bool { a.path == b.path && a.id == b.id && a.params == b.params && a.shell == b.shell }
+
+struct Notice { id: str, text: str, tone: str, at: f64, undo: str }
+/// A thing a person selected: what the server is told of it, as JSON, and its words.
+struct Pick { id: str, key: u64, words: str, rec: str, page: str, all: str }
+
+const NOWHERE: u64 = 0xFFFFFFFF
+const NIGHT: str = "styles/night"
+const SHELL: str = "screens/shell"
+const BROKEN: str = "screens/broken"
+/// What [[Core.frame]] gives when words have to be measured first.
+pub const MEASURE: f64 = -2.0
+/// How long nothing has to roll before pictures of other pages are drawn, in ms.
+const STILL_FOR: f64 = 100.0
+
+pub struct Core {
+    desk: Desk
+    device: Device
+    /// The page as it is on the screen: painting, scrolling, focus.
+    sheet: vampi_client.sheet.Sheet
+    engine: stage.Module
+    world: stage.World
+    stock: Stock = Stock {}
+    /// Environments, and which of them is on the screen.
+    lines: Vec<Line> = []
+    front: u64 = NOWHERE
+    zone: Vec<stage.ZoneStep> = []
+    locale: str = ""
+    /// Since 1970 at time 0.
+    offset: f64 = 0.0
+
+    // Modules, see [[turn]].
+    /// What is in the world, by path, as places in the stock, and what was there before and did draw.
+    placed: Map<str, u32> = Map.new<str, u32>()
+    before: Map<str, u32> = Map.new<str, u32>()
+    /// Put in since the last draw that went well.
+    new: Vec<str> = []
+    /// Hashes that did not work: not tried again.
+    broken: Set<str> = Set.new<str>()
+    /// Asked for with `load`, and what previews and the like still need.
+    loads: Vec<str> = []
+    wished: Vec<str> = []
+    /// Something about modules changed.
+    mods: bool = true
+
+    // What is open.
+    want: Spot = Spot {}
+    view: View = View {}
+    trail: Vec<Spot> = []
+    way: Way = .Replace
+    /// The step that last went to another page: until the server has it, its page is an old one. And that style was set.
+    went: u64 = 0
+    styled: u64 = 0
+    /// The page that went wrong, as [[Core.sick_name]], and why.
+    sick: str = ""
+    sick_why: str = ""
+    sick_line: u32 = 0
+    /// The style and the frame are left out, because they do not work.
+    tame: bool = false
+    bare: bool = false
+
+    // How it looks.
+    trying: str = ""
+    worn: str = ""
+    worn_look: str = ""
+    /// Safe mode: the plain style, and the frame as it came with Vampi.
+    safe: bool = false
+    plain: bool = false
+    escapes: Vec<f64> = []
+
+    /// What the pages were told last, so that they are told only what is new.
+    told: Map<str, str> = Map.new<str, str>()
+    notices: Vec<Notice> = []
+    picking: bool = false
+    picks: Vec<Pick> = []
+    /// The words that were asked for, by the name of the question.
+    words: Vec<(str, str)> = []
+    word_names: u64 = 0
+    names: Set<str> = Set.new<str>()
+    seeded: Set<str> = Set.new<str>()
+
+    // Pairing.
+    linking: bool = false
+    pairing: bool = false
+    pair_n: u64 = 0
+    pair_at: f64 = 0.0
+    pair_url: str = ""
+    pair_why: str = ""
+    /// The machine and the code of a link that the person has not said yes to.
+    guest_url: str = ""
+    guest_code: str = ""
+
+    // Starting and keeping.
+    address: str = ""
+    ready: bool = false
+    round: u32 = 0
+    save_at: f64 = 0.0
+    kept: Map<str, str> = Map.new<str, str>()
+
+    // Drawing.
+    todo: Vec<str> = []
+    goes: bool = false
+    styles: bool = false
+    due: f64 = 0.0
+    hold: f64 = 0.0
+    /// Draws of the stage, and the one that is on the sheet.
+    draws: u64 = 0
+    fed: u64 = 0
+    rest_at: f64 = 0.0
+    /// Pictures of other pages are missing on the screen, and from when on there is time for them.
+    pics: bool = false
+    quiet_at: f64 = 0.0
+}
+
+/// A client that has not started yet. `now` everywhere is in milliseconds, of a clock that only goes forward and is the
+/// one that input is timed with; `wall` is the time since 1970 at the same moment.
+pub fn Core.new(device: Device, now: f64, wall: f64) -> Result<Core, stage.Trouble> {
+    let engine = stage.engine()?
+    let desk = Desk { now, chance: std.hash.mix64(device.seed ^ 0x9E3779B97F4A7C15) }
+    let world = stage.world(engine, std.hash.mix64(device.seed ^ 0x5EED))?
+    world.wire(desk.name(10))?
+    let c = Core {
+        desk: move desk, device: device.clone(), offset: wall - now, engine: move engine, world: move world
+        sheet: if device.fields { vampi_client.sheet.Sheet.new() } else { vampi_client.sheet.Sheet.native(device.px) }
+    }
+    for (path, text) in pack() { c.stock.put("pack $path", text) }
+    .Ok(move c)
+}
+
+/// The time since 1970 at `now`: again when the system's clock was set or the device has slept.
+pub fn Core.clock(mut c: Core, now: f64, wall: f64) { c.at(now); c.offset = wall - now }
+fn Core.at(mut c: Core, now: f64) { if now > c.desk.now { c.desk.now = now } }
+fn Core.wall(c: Core) -> f64 { std.f64.round(c.desk.now + c.offset) }
+fn Core.timed(mut c: Core) {
+    let now = c.wall()
+    let _ = c.world.set_time(now)
+    let ahead: i64 = 0
+    for z in c.zone { if z.from.to_f64() <= now { ahead = z.minutes } else { break } }
+    c.sheet.today = std.f64.floor((now / 60000.0 + ahead.to_f64()) / 1440.0).to_i64()
+}
+
+/// The time zone, as [[stage.zone_steps]] makes it, and how this place writes numbers and dates: `de-DE`.
+pub fn Core.place(mut c: Core, zone: Vec<stage.ZoneStep>, locale: str) {
+    c.zone = zone.clone()
+    c.locale = locale.clone()
+    c.world.set_zone(zone)
+    if locale.len() > 0 { c.world.set_locale(locale) }
+}
+
+/// The room there is in points, the pixels in a point, and what a notch, a home bar and the like take at the top, the right,
+/// the bottom and the left. A keyboard on the screen makes the room smaller.
+pub fn Core.size(mut c: Core, width: f32, height: f32, scale: f32, safe: [f32; 4]) {
+    c.sheet.size(width, height, scale)
+    c.sheet.inset(safe)
+    // For a page the screen is what it can use of it.
+    let (w, h) = (std.num.max<f32>(width - safe[1] - safe[3], 0.0), std.num.max<f32>(height - safe[0] - safe[2], 0.0))
+    if c.desk.width == w && c.desk.height == h { return }
+    c.desk.width = w
+    c.desk.height = h
+    let _ = c.world.resize(w.to_f64(), h.to_f64())
+    for l in mut c.lines { l.resized() }
+}
+/// The person wants nothing to move.
+pub fn Core.still(mut c: Core, still: bool) { c.sheet.still = still }
+
+/// What the shell has to do, and forgets then. Ask after every call.
+pub fn Core.orders(mut c: Core) -> Vec<Order> { std.mem.replace(mut c.desk.out, []) }
+
+// Starting
+
+/// Begins: asks for what is kept, and goes on when that [[Core.came]]. `address` is what stands behind the `#` where the client
+/// was opened: a page as [[Order.Address]] gives it, `pair=CODE`, or blank.
+pub fn Core.start(mut c: Core, address: str) {
+    c.address = address.clone()
+    c.round = 1
+    c.desk.out.push(Order.Read { names: ["homes", "sources"] })
+}
+
+/// What was kept under the names of [[Order.Read]]; what there is nothing under may be left out.
+pub fn Core.came(mut c: Core, kept: Vec<(str, str)>) {
+    if c.round == 1 {
+        c.round = 2
+        let names: Vec<str> = []
+        for (name, text) in kept {
+            if name == "homes" {
+                let v = parsed(text)
+                for h in list_in(v, "homes") {
+                    let home = Home { id: text_in(h, "id"), name: text_in(h, "name"), url: text_in(h, "url"), token: text_in(h, "token"), client: text_in(h, "client") }
+                    if home.id.len() == 0 || home.url.len() == 0 { continue }
+                    if home.id == text_in(v, "front") { c.front = c.lines.len() }
+                    names.push("env.${home.id}")
+                    names.push("state.${home.id}")
+                    c.lines.push(Line.of(home, false))
+                }
+            } else if name == "sources" { for cut in items_of(text) { names.push("s.${bare(text, cut)}") } }
+        }
+        if c.front == NOWHERE && c.lines.len() > 0 { c.front = 0 }
+        if names.len() > 0 { c.desk.out.push(Order.Read { names }); return }
+    } else if c.round == 2 {
+        for (name, text) in kept {
+            if name.starts_with("s.") { c.stock.put(name[2..name.len()].clone(), text) }
+            else if name.starts_with("env.") { for l in mut c.lines { if name == "env.${l.home.id}" { l.site.read(text) } } }
+            else if text.len() > 0 { c.kept.insert(name.clone(), text.clone()) }
+        }
+    }
+    if c.round != 2 { return }
+    c.round = 3
+    c.boot()
+}
+
+/// What of an environment is kept, so that the client can start without it.
+fn Site.kept(s: Site) -> str {
+    let l: Vec<str> = []
+    for p in s.paths.keys() { l.push("${q(p)}:${q(s.paths.lookup(p) ?? "")}") }
+    let g: Vec<str> = []
+    for p in s.good.keys() { g.push("${q(p)}:${q(s.good.lookup(p) ?? "")}") }
+    "{\"paths\":{${joined(l)}},\"good\":{${joined(g)}},\"id\":${q(s.page.id)},\"path\":${q(s.page.path)},\"params\":${s.page.params},\"back\":${s.back},\"style\":${q(s.style)},\"look\":${s.look}}"
+}
+fn Site.read(mut s: Site, text: str) {
+    let v = parsed(text)
+    let paths = field_in(text, "paths")
+    for (p, cut) in fields_of(paths) { s.paths.insert(p.clone(), bare(paths, cut)) }
+    let good = field_in(text, "good")
+    for (p, cut) in fields_of(good) { s.good.insert(p.clone(), bare(good, cut)) }
+    s.page = Spot { id: text_in(v, "id"), path: text_in(v, "path"), params: or(field_in(text, "params"), "{}") }
+    s.back = int_in(v, "back")
+    s.style = or(text_in(v, "style"), NIGHT)
+    s.look = or(field_in(text, "look"), "null")
+}
+fn or(a: str, b: str) -> str { if a.len() > 0 { a.clone() } else { b.clone() } }
+
+priv fn Core.boot(mut c: Core) {
+    c.ready = true
+    c.desk.haves = std.text.join(c.stock.recent(), ".")
+    let address = c.address.clone()
+    if address.starts_with("pair=") && c.device.from.len() > 0 {
+        c.linking = true
+        c.pair(c.device.from, address[5..address.len()])
+        if c.front != NOWHERE { c.enter(c.front) }
+        return
+    }
+    if c.front == NOWHERE { return }
+    c.enter(c.front)
+    let to = spot_at(address)
+    if to.id.len() > 0 && !to.is(c.want) { c.go(to.id, to.params, true); c.commit() }
+}
+
+/// Puts environment `i` on the screen, in a world of its own.
+fn Core.enter(mut c: Core, i: u64) {
+    if c.front != NOWHERE && c.front < c.lines.len() && c.lines[c.front].front {
+        let f = c.front
+        c.keep_state()
+        for n in c.names.items_view().to_vec() { c.lines[f].drop(n) }
+        for p in c.loads.clone() { c.unload(p) }
+        c.lines[f].front = false
+    }
+    c.names = Set.new<str>()
+    c.loads = []
+    c.front = i
+    c.lines[i].front = true
+    c.fresh_world()
+    if c.kept.lookup("state.${c.lines[i].home.id}") is .Some(state) { let _ = c.world.restore(state) }
+    c.trail = []
+    c.want = c.lines[i].site.page.clone()
+    c.way = .Replace
+    c.trying = ""
+    c.desk.links = true
+    c.save_homes()
+    c.lines[i].retry(mut c.desk)
+}
+
+/// The same page in a new world: old versions of modules and pages left long ago stay behind. With `state` as it was, else empty.
+fn Core.renew(mut c: Core, state: bool) {
+    let f = c.front
+    let id = c.lines[f].home.id.clone()
+    if state { c.keep_state() } else { c.kept.insert("state.$id", "") }
+    let (want, trail, trying, picks) = (c.want.clone(), c.trail.clone(), c.trying.clone(), c.picks.clone())
+    let picking = c.picking
+    for p in c.loads.clone() { c.unload(p) }
+    for n in c.names.items_view().to_vec() { c.lines[f].drop(n) }
+    for (n, _) in c.words { c.lines[f].drop(n) }
+    c.names = Set.new<str>()
+    c.fresh_world()
+    c.stock.trim()
+    if state && c.kept.lookup("state.$id") is .Some(s) { let _ = c.world.restore(s) }
+    c.want = want
+    c.trail = trail
+    c.trying = trying
+    c.way = .Replace
+    c.picks = picks
+    c.picking = picking
+    c.asked()
+    c.desk.links = true
+}
+
+/// Begins again with nothing but what the device has.
+fn Core.fresh_world(mut c: Core) {
+    if stage.world(c.engine, std.hash.mix64(c.desk.chance)) is .Ok(w) { c.world = move w }
+    c.sheet.tree.world = (c.sheet.tree.world + 1) & 0xFFF
+    let mark = c.desk.name(10)
+    let _ = c.world.wire(mark)
+    let _ = c.world.apart()
+    c.world.set_zone(c.zone)
+    if c.locale.len() > 0 { c.world.set_locale(c.locale) }
+    let _ = c.world.resize(c.desk.width.to_f64(), c.desk.height.to_f64())
+    c.timed()
+    c.placed = Map.new<str, u32>()
+    c.before = Map.new<str, u32>()
+    c.told = Map.new<str, str>()
+    c.new = []
+    c.wished = []
+    c.words = []
+    c.sheet.words = []
+    c.sheet.ask("[]")
+    c.picks = []
+    c.picking = false
+    c.view = View {}
+    c.worn = ""
+    c.worn_look = ""
+    c.sick = ""
+    c.tame = false
+    c.bare = false
+    c.went = 0
+    c.styled = 0
+    c.mods = true
+    c.due = 0.0
+}
+
+// Keeping
+
+fn Core.save_homes(mut c: Core) {
+    let l: Vec<str> = []
+    for x in c.lines { let h = x.home; l.push("{\"id\":${q(h.id)},\"name\":${q(h.name)},\"url\":${q(h.url)},\"token\":${q(h.token)},\"client\":${q(h.client)}}") }
+    c.keep("homes", if l.len() == 0 { "" } else { "{\"front\":${q(if c.front < c.lines.len() { c.lines[c.front].home.id } else { "" })},\"homes\":[${joined(l)}]}" }, true)
+}
+/// Keeps `text` under `name`, when it is another one than before.
+fn Core.keep(mut c: Core, name: str, text: str, secret: bool = false) {
+    if (c.kept.lookup(name) ?? "") == text { return }
+    c.kept.insert(name.clone(), text.clone())
+    c.desk.out.push(Order.Keep { name: name.clone(), text: text.clone(), secret })
+}
+fn Core.keep_state(mut c: Core) {
+    if c.front == NOWHERE { return }
+    let id = c.lines[c.front].home.id.clone()
+    if c.world.keep() is .Ok(s) { if s.len() < 1_000_000 { c.keep("state.$id", s) } }
+}
+/// A while from now what changed is kept.
+fn Core.save_soon(mut c: Core) { if c.save_at == 0.0 { c.save_at = c.desk.now + 1500.0 } }
+fn Core.save(mut c: Core) {
+    c.save_at = 0.0
+    c.keep_state()
+    for i in 0..c.lines.len() { let name = "env.${c.lines[i].home.id}"; let text = c.lines[i].site.kept(); c.keep(name, text) }
+    let l = c.stock.recent()
+    c.desk.haves = std.text.join(l, ".")
+    let was = c.kept.lookup("sources") ?? "[]"
+    let text = "[${joined([q(h) for h in l])}]"
+    if text != was {
+        for cut in items_of(was) { let h = was[cut.from + 1..cut.to - 1].clone(); if !l.contains(h) { c.desk.out.push(Order.Keep { name: "s.$h", text: "", secret: false }) } }
+        c.keep("sources", text)
+    }
+}
+
+/// The client is not to be seen for now (`true`), or again. What there is to keep is kept at once: a phone may end it now.
+pub fn Core.asleep(mut c: Core, asleep: bool, now: f64) {
+    c.at(now)
+    c.desk.asleep = asleep
+    if asleep { if c.ready { c.save() } } else { for l in mut c.lines { if l.down_at > 0.0 || c.desk.now - l.heard_at > 27_000.0 { l.retry(mut c.desk) } } }
+}
+/// The person went to another program (`true`), or came back. The window may still be seen, so all goes on; what waits for them
+/// is told with [[Order.Notify]].
+pub fn Core.away(mut c: Core, away: bool) { c.desk.away = away }
+/// The system says that there is a network again.
+pub fn Core.online(mut c: Core, now: f64) { c.at(now); for l in mut c.lines { l.retry(mut c.desk) } }

@@ -1,0 +1,334 @@
+/// One environment: how it is reached, and docs/WIRE.md with it. What it says is told to [[core]] as [[Told]]; what has to
+/// be sent waits here and goes in one post at a time. Nothing here knows of pages.
+namespace vampi_client.core
+
+/// An environment this device is paired with.
+pub struct Home { id: str, name: str, url: str, token: str, client: str }
+
+@derive(Copy, Eq)
+pub enum Link { Connecting, Online, Reconnecting, Offline, Denied }
+fn Link.word(l: Link) -> str { match l { .Connecting => "connecting", .Online => "online", .Reconnecting => "reconnecting", .Offline => "offline", .Denied => "denied" } }
+
+@derive(Copy, Eq)
+priv enum Phase { Shut, Asking, Opening, Open }
+
+/// What a line has to say.
+enum Told {
+    /// The server knows nothing of this client any more: ask again.
+    Fresh
+    News { body: str }
+    /// Steps that were turned down: a JSON list `[{n, why}]`.
+    Refused { list: str }
+    /// Steps that were not sent yet have numbers higher by this.
+    Later { by: u64 }
+    Renamed
+}
+
+priv struct Step { n: u64, body: str, posted: bool = false }
+/// What goes in the next post, but for steps.
+priv struct Parcel { want: Map<str, str> = Map.new(), drop: Vec<str> = [], need: Vec<(str, str)> = [], load: Vec<str> = [], unload: Vec<str> = [], lack: Vec<str> = [], size: bool = false }
+
+/// How long to wait before the next try, in ms.
+priv const WAITS: [f64; 6] = [250.0, 1000.0, 2000.0, 4000.0, 8000.0, 15000.0]
+/// A server says something every 25 seconds. After this long a line without a word is dead.
+priv const SILENCE: f64 = 40_000.0
+/// How long a drop lasts before it is spoken of, and before the environment counts as not reachable.
+pub const QUIET: f64 = 3000.0
+priv const LOST: f64 = 25_000.0
+priv const POST_MOST: u64 = 900_000
+
+/// What an environment said about itself and this client, whether it is on the screen or not.
+pub struct Site {
+    /// The hash of every module it told of, and paths where there is none.
+    paths: Map<str, str> = Map.new<str, str>()
+    gone: Set<str> = Set.new<str>()
+    /// Paths the server does not keep up to date for this client: what they had is known, not whether it is still so.
+    loose: Set<str> = Set.new<str>()
+    /// The hash that did work, for each path whose own did not.
+    good: Map<str, str> = Map.new<str, str>()
+    page: Spot = Spot {}
+    seeded: bool = true
+    /// How many pages it can go back.
+    back: u64 = 0
+    style: str = NIGHT
+    look: str = "null"
+}
+
+pub struct Line {
+    home: Home
+    site: Site = Site {}
+    phase: Phase = .Shut
+    /// The number of the connection, and of the request that comes before it.
+    number: u64 = 0
+    /// Id of the last event, for going on where it broke off.
+    last: str = ""
+    priv rest: Vec<u8> = []
+    priv heard_at: f64 = 0.0
+    /// When it was lost, or began to be made. 0 while it is there.
+    down_at: f64 = 0.0
+    priv tries: u64 = 0
+    /// When to try again; 0 is not.
+    priv next: f64 = 0.0
+    /// It was there at least once since the device started.
+    met: bool = false
+    denied: bool = false
+    why: str = ""
+    /// The number of the last step, and whether it is above all this client ever used.
+    n: u64 = 0
+    priv sure: bool = false
+    priv steps: Vec<Step> = []
+    priv parcel: Parcel = Parcel {}
+    /// The post under way: its number, what is in it, and when the next may go after one that failed.
+    priv post: u64 = 0
+    priv sent: Parcel = Parcel {}
+    priv sent_steps: Vec<u64> = []
+    priv post_at: f64 = 0.0
+    /// It is the one on the screen: it asks for rows. Of others only the open questions are looked at.
+    front: bool = false
+    /// The open questions as the server sent them, and how many.
+    asks: str = "[]"
+    asked: u64 = 0
+    link: Link = .Connecting
+    since: f64 = 0.0
+}
+
+/// `http://` before an address without it, and nothing after the port.
+pub fn address_of(typed: str) -> str {
+    let s = typed.trim().clone()
+    let hash = s.find("#") ?? s.len()
+    s = s[0..hash].clone()
+    while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    if s.starts_with("http://") || s.starts_with("https://") { return s }
+    if s.len() == 0 { return s }
+    // A name with a port or on this network has no certificate; a name of the world has one.
+    let host = s[0..s.find(":") ?? s.len()].clone()
+    let near = s.contains(":") || host.ends_with(".local") || !host.contains(".") || (host.byte(host.len() - 1) >= '0' && host.byte(host.len() - 1) <= '9')
+    if near { "http://$s" } else { "https://$s" }
+}
+fn host_of(url: str) -> str { let at = url.find("://") ?? return url.clone(); url[at + 3..url.len()].clone() }
+
+fn Line.of(home: Home, front: bool) -> Line { Line { home: home.clone(), front } }
+
+/// Begins to connect: first who is there, because a token goes to nobody else.
+fn Line.dial(mut l: Line, mut d: Desk) {
+    if l.denied || l.phase != .Shut { return }
+    l.phase = .Asking
+    l.next = 0.0
+    l.number = d.number()
+    l.heard_at = d.now
+    if l.down_at == 0.0 { l.down_at = d.now }
+    d.out.push(Order.Send { n: l.number, url: "${l.home.url}/api/environment", token: "", body: "" })
+}
+fn Line.shut(mut l: Line, mut d: Desk) {
+    if l.phase is .Opening | .Open { d.out.push(Order.Hush { line: l.number }) }
+    l.phase = .Shut
+    l.next = 0.0
+    l.rest.clear()
+}
+/// It broke, or did not come about.
+priv fn Line.broke(mut l: Line, mut d: Desk, why: str) {
+    l.phase = .Shut
+    l.rest.clear()
+    l.why = why.clone()
+    if l.down_at == 0.0 { l.down_at = d.now }
+    l.next = d.now + WAITS[std.num.min<u64>(l.tries, WAITS.len() - 1)]
+    l.tries += 1
+}
+priv fn Line.deny(mut l: Line, why: str) { l.phase = .Shut; l.denied = true; l.next = 0.0; l.why = why.clone() }
+
+/// The answer to the question who is there.
+fn Line.met_by(mut l: Line, mut d: Desk, status: u32, body: str) {
+    if l.phase != .Asking { return }
+    if status != 200 { l.broke(mut d, if status == 0 { "It does not answer." } else { "It answers, but not as Vampi." }); return }
+    let who = parsed(body)
+    if text_in(who, "id") != l.home.id { l.broke(mut d, "Another machine answers at this address."); return }
+    l.phase = .Opening
+    l.number = d.number()
+    l.heard_at = d.now
+    let have = d.have()
+    let url = "${l.home.url}/api/live?client=${l.home.client}&width=${d.width.to_u32()}&height=${d.height.to_u32()}"
+    if have.len() > 0 { url.push("&have=$have") }
+    if l.last.len() > 0 { url.push("&last=${l.last}") }
+    d.out.push(Order.Listen { line: l.number, url, token: l.home.token.clone() })
+}
+/// The server took it.
+fn Line.opened(mut l: Line, now: f64) {
+    if l.phase != .Opening { return }
+    l.phase = .Open
+    l.heard_at = now
+    l.down_at = 0.0
+    l.tries = 0
+    l.met = true
+    l.why = ""
+}
+fn Line.dropped(mut l: Line, mut d: Desk, status: u32) {
+    if status == 401 || status == 403 { l.deny("This device was removed there."); return }
+    if l.phase is .Opening | .Open { l.broke(mut d, if status == 0 { "It does not answer." } else { "It cannot be reached right now." }) }
+}
+
+/// Bytes of the live connection.
+fn Line.heard(mut l: Line, bytes: [u8], now: f64, mut told: Vec<Told>, mut d: Desk) {
+    if l.phase is .Opening { l.opened(now) }
+    if l.phase != .Open { return }
+    l.heard_at = now
+    let from = l.rest.len()
+    l.rest.push_bytes(bytes)
+    let start: u64 = 0
+    let i = if from > 0 { from - 1 } else { 0 }
+    while i + 1 < l.rest.len() {
+        if l.rest[i] == '\n' && l.rest[i + 1] == '\n' {
+            let block = std.text.from_utf8_lossy(l.rest.view_of()[start..i])
+            l.event(block, mut told, mut d)
+            if l.phase != .Open { l.rest.clear(); return }
+            i += 2
+            start = i
+        } else { i += 1 }
+    }
+    if start > 0 { let left = l.rest.view_of()[start..l.rest.len()].to_vec(); l.rest = left }
+}
+priv fn Line.event(mut l: Line, block: str, mut told: Vec<Told>, mut d: Desk) {
+    let name = "message"
+    let id = ""
+    let data = ""
+    for row in block.split("\n") {
+        if row.starts_with("data:") { if data.len() > 0 { data.push("\n") }; data.push(row[(if row.starts_with("data: ") { 6u64 } else { 5u64 })..row.len()]) }
+        else if row.starts_with("event:") { name = row[6..row.len()].trim().clone() }
+        else if row.starts_with("id:") { id = row[3..row.len()].trim().clone() }
+    }
+    if id.len() > 0 { l.last = id.clone() }
+    if name == "hello" {
+        let v = parsed(data)
+        let env = vampi_client.at(v, "env")
+        let name = text_in(env, "name")
+        if name.len() > 0 && name != l.home.name { l.home.name = name; told.push(.Renamed) }
+        // What was under way is asked again, all of it. Steps keep their numbers, and none runs twice.
+        l.parcel = Parcel {}
+        l.sent = Parcel {}
+        told.push(.Fresh)
+    } else if name == "news" {
+        let list = field_in(data, "asks")
+        if list.len() > 0 { l.asks = list; l.asked = items_of(l.asks).len() }
+        let done = field_in(data, "done")
+        if done.len() > 0 { l.done(std.num.parse_u64(done) ?? 0, mut told) }
+        if field_in(data, "ack") == "true" { d.out.push(Order.Send { n: d.number(), url: "${l.home.url}/api/act", token: l.home.token.clone(), body: "{\"client\":${q(l.home.client)},\"seen\":${if id.len() > 0 { id.clone() } else { "0" }}}" }) }
+        told.push(.News { body: data })
+    } else if name == "bye" {
+        d.out.push(Order.Hush { line: l.number })
+        let why = text_in(parsed(data), "why")
+        l.deny(if why.len() > 0 { why } else { "This device was removed there." })
+    }
+}
+/// The server has taken in all steps up to `n`.
+priv fn Line.done(mut l: Line, n: u64, mut told: Vec<Told>) {
+    if !l.sure {
+        // Until now nobody knew which numbers this client has used before.
+        l.sure = true
+        if n > 0 { for s in mut l.steps { s.n += n }; l.n += n; told.push(.Later { by: n }) }
+        return
+    }
+    if n > l.n { l.n = n }
+    let left: Vec<Step> = []
+    for s in l.steps { if s.n > n || !s.posted { left.push(s.clone()) } }
+    l.steps = left
+}
+
+// Sending
+
+/// A step, and its number. `body` are its fields but for that.
+/// Whether steps are still on their way.
+fn Line.busy(l: Line) -> bool { l.steps.len() > 0 }
+fn Line.step(mut l: Line, body: str) -> u64 { l.n += 1; l.steps.push(Step { n: l.n, body: body.clone() }); l.n }
+fn Line.want(mut l: Line, name: str, query: str) { l.parcel.want.insert(name.clone(), query.clone()) }
+fn Line.drop(mut l: Line, name: str) { let _ = l.parcel.want.remove(name); l.parcel.drop.push(name.clone()) }
+fn Line.need(mut l: Line, name: str, ranges: str) { l.parcel.need.push((name.clone(), ranges.clone())) }
+fn Line.load(mut l: Line, path: str) { if !l.parcel.load.contains(path) { l.parcel.load.push(path.clone()) } }
+fn Line.unload(mut l: Line, path: str) { l.parcel.unload.push(path.clone()) }
+fn Line.lack(mut l: Line, hash: str) { if !l.parcel.lack.contains(hash) { l.parcel.lack.push(hash.clone()) } }
+fn Line.resized(mut l: Line) { l.parcel.size = true }
+
+priv fn Parcel.empty(p: Parcel) -> bool { p.want.len() == 0 && p.drop.len() == 0 && p.need.len() == 0 && p.load.len() == 0 && p.unload.len() == 0 && p.lack.len() == 0 && !p.size }
+priv fn quoted_all(l: Vec<str>) -> str { joined([q(x) for x in l]) }
+
+/// Posts what waits, when nothing is under way.
+fn Line.flush(mut l: Line, mut d: Desk) {
+    if l.phase != .Open || l.post != 0 || !l.sure || d.now < l.post_at || (l.parcel.empty() && l.steps.len() == 0) { return }
+    let p = std.mem.replace(mut l.parcel, Parcel {})
+    let b = "{\"client\":${q(l.home.client)}"
+    if p.size { b.push(",\"size\":{\"width\":${d.width.to_u32()},\"height\":${d.height.to_u32()}}") }
+    if p.drop.len() > 0 { b.push(",\"drop\":[${quoted_all(p.drop)}]") }
+    if p.need.len() > 0 { b.push(",\"need\":{${joined([{ let (n, r) = x; "${q(n)}:$r" } for x in p.need])}}") }
+    if p.want.len() > 0 { let l: Vec<str> = []; for k in p.want.keys() { l.push("${q(k)}:${p.want.lookup(k) ?? "null"}") }; b.push(",\"want\":{${joined(l)}}") }
+    if p.load.len() > 0 { b.push(",\"load\":[${quoted_all(p.load)}]") }
+    if p.unload.len() > 0 { b.push(",\"unload\":[${quoted_all(p.unload)}]") }
+    if p.lack.len() > 0 { b.push(",\"lack\":[${quoted_all(p.lack)}]") }
+    l.sent_steps = []
+    if l.steps.len() > 0 {
+        b.push(",\"steps\":[")
+        for s in mut l.steps {
+            if l.sent_steps.len() > 0 { if b.len() + s.body.len() > POST_MOST { break }; b.push(",") }
+            b.push("{\"n\":${s.n},${s.body}}")
+            s.posted = true
+            l.sent_steps.push(s.n)
+        }
+        b.push("]")
+    }
+    b.push("}")
+    l.sent = move p
+    l.post = d.number()
+    d.out.push(Order.Send { n: l.post, url: "${l.home.url}/api/act", token: l.home.token.clone(), body: b })
+}
+/// The post was answered; with status 0 it was not.
+fn Line.answered(mut l: Line, status: u32, body: str, mut told: Vec<Told>, mut d: Desk) {
+    l.post = 0
+    let had = std.mem.replace(mut l.sent, Parcel {})
+    if status == 401 { l.shut(mut d); l.deny("This device was removed there."); return }
+    if status == 200 {
+        let gone = l.sent_steps.clone()
+        let left: Vec<Step> = []
+        for s in l.steps { if !gone.contains(s.n) { left.push(s.clone()) } }
+        l.steps = left
+        let list = field_in(body, "refused")
+        if list.len() > 2 { told.push(.Refused { list }) }
+        return
+    }
+    if status >= 400 && status < 500 && status != 409 && status != 429 && status != 408 {
+        // It will not be taken another time either.
+        let why = text_in(parsed(body), "error")
+        let list: Vec<str> = []
+        let left: Vec<Step> = []
+        for s in l.steps { if l.sent_steps.contains(s.n) { list.push("{\"n\":${s.n},\"why\":${q(if why.len() > 0 { why.clone() } else { "It was not taken." })}}") } else { left.push(s.clone()) } }
+        l.steps = left
+        if list.len() > 0 { told.push(.Refused { list: "[${joined(list)}]" }) }
+        return
+    }
+    // Once more, with what came since laid over it. After a 409 a \`hello\` comes, and all is asked again then.
+    l.post_at = d.now + 700.0
+    if status == 409 { return }
+    let now = std.mem.replace(mut l.parcel, move had)
+    for k in now.want.keys() { l.parcel.want.insert(k.clone(), now.want.lookup(k) ?? "null") }
+    for x in now.drop { let _ = l.parcel.want.remove(x); l.parcel.drop.push(x.clone()) }
+    for x in now.need { l.parcel.need.push(x.clone()) }
+    for x in now.load { l.parcel.load.push(x.clone()) }
+    for x in now.unload { l.parcel.unload.push(x.clone()) }
+    for x in now.lack { l.parcel.lack.push(x.clone()) }
+    if now.size { l.parcel.size = true }
+}
+
+/// Does what is due, and gives when it wants to be asked again. 0 is never.
+fn Line.tend(mut l: Line, mut d: Desk) -> f64 {
+    let now = d.now
+    if l.phase != .Shut && now - l.heard_at >= SILENCE { l.shut(mut d); l.broke(mut d, "It does not answer.") }
+    if l.phase is .Shut && l.next > 0.0 && now >= l.next && !d.asleep { l.dial(mut d) }
+    l.flush(mut d)
+    let is: Link = if l.denied { .Denied } else if l.down_at == 0.0 { .Online } else if l.met { if now - l.down_at < QUIET { .Online } else if now - l.down_at < LOST { .Reconnecting } else { .Offline } } else if l.tries < 2 { .Connecting } else { .Offline }
+    if is != l.link { l.link = is; l.since = now; d.links = true }
+    let at: f64 = 0.0
+    if l.phase is .Shut { at = l.next } else { at = l.heard_at + SILENCE }
+    if l.met && l.down_at > 0.0 && l.link is .Online { at = sooner(at, l.down_at + QUIET) }
+    if l.met && l.down_at > 0.0 && l.link is .Reconnecting { at = sooner(at, l.down_at + LOST) }
+    if l.post == 0 && l.post_at > now && (l.steps.len() > 0 || !l.parcel.empty()) { at = sooner(at, l.post_at) }
+    at
+}
+/// Tries at once, whatever was before.
+fn Line.retry(mut l: Line, mut d: Desk) { l.tries = 0; if l.phase is .Asking { return }; if l.phase is .Shut { l.dial(mut d) } }
+fn sooner(a: f64, b: f64) -> f64 { if a <= 0.0 { b } else if b <= 0.0 { a } else { std.num.min<f64>(a, b) } }

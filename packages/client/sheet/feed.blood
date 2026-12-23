@@ -1,0 +1,279 @@
+/// The tree of a page straight from what [[stage]] drew, without text between them. It gives the same tree as
+/// [[Tree.read]] does for the JSON of the same page.
+///
+/// A handler is told by its node: hook number `node * 8 + event`, so what comes out as `fire` goes back with
+/// [[hook_node]] and [[hook_event]].
+namespace vampi_client.sheet
+
+pub fn hook_of(node: u32, e: stage.Event) -> i32 { (node * 8 + event_no(e)).to_i32() }
+pub fn hook_node(hook: i32) -> u32 { hook.to_u32() / 8 }
+pub fn hook_event(hook: i32) -> stage.Event { match hook.to_u32() % 8 { 0 => .Press, 1 => .Drag, 2 => .Hover, 3 => .Change, 4 => .Enter, 5 => .Close, _ => .Size } }
+priv fn event_no(e: stage.Event) -> u32 { match e { .Press => 0, .Drag => 1, .Hover => 2, .Change => 3, .Enter => 4, .Close => 5, .Size => 6 } }
+
+priv fn hook_in(id: u32, on: u32, e: stage.Event) -> i32 { if (on & stage.event_bit(e)) != 0 { hook_of(id, e) } else { -1 } }
+priv fn hooks_of(id: u32, on: u32) -> Hooks {
+    if on == 0 { return Hooks {} }
+    Hooks { press: hook_in(id, on, .Press), drag: hook_in(id, on, .Drag), hover: hook_in(id, on, .Hover), change: hook_in(id, on, .Change), enter: hook_in(id, on, .Enter), close: hook_in(id, on, .Close), size: hook_in(id, on, .Size) }
+}
+
+/// What has to be begun anew for a new tree, in the room there is.
+pub fn Tree.begin(mut t: Tree) {
+    t.nodes.clear(); t.bytes.clear(); t.points.clear(); t.tracks.clear()
+    t.skins.clear(); t.skins.push(Skin {})
+    t.up = NONE
+    t.pages.clear()
+    t.known.clear()
+}
+
+/// Fills the tree with all that `w` drew last.
+pub fn Tree.take(mut t: Tree, w: stage.World) {
+    t.begin()
+    let page: view stage.Node = w.node(0)
+    for i in 0..page.props.len() {
+        let v: view stage.Value = page.props[i].value
+        match page.props[i].name {
+            .Bg => t.bg = on_white(paint_of(v)), .Color => t.ink = paint_of(v), .Accent => t.accent = paint_of(v).from
+            .Font => t.font = font_of(word_of_value(v).view_of()), .Size => t.size = num_of(v), _ => {}
+        }
+    }
+    for id in page.kids { t.take_node(w, id, false, 0) }
+}
+
+priv fn num_of(v: stage.Value) -> f32 {
+    let n = match v { .Num(x) => x.to_f32(), .Flag(b) => if b { 1.0 } else { 0.0 }, .Word(w) => { let r = Reader {}; r.num(std.bytes.of_str(w)) }, _ => 0.0 }
+    if std.f32.is_finite(n) { n } else { 0.0 }
+}
+priv fn yes_of(v: stage.Value) -> bool { match v { .Flag(b) => b, .Num(x) => x != 0.0, .Word(w) => w.len() > 0 && w != "false", _ => true } }
+priv fn word_of_value(v: stage.Value) -> Vec<u8> { if v is .Word(w) { std.bytes.of_str(w) } else { [] } }
+priv fn Tree.keep_str(mut t: Tree, s: str) -> Words {
+    let at = t.bytes.len()
+    put(mut t.bytes, s)
+    Words { at: at.to_u32(), len: (t.bytes.len() - at).to_u32() }
+}
+priv fn Tree.keep_word(mut t: Tree, v: stage.Value) -> Words {
+    match v {
+        .Word(w) => t.keep_str(w), .Num(x) => t.keep_str("$x"), .Flag(b) => t.keep_str(if b { "true" } else { "false" }), _ => Words {}
+    }
+}
+priv fn paint_of(v: stage.Value) -> Paint {
+    match v {
+        .Ink(c) => Paint.solid(c)
+        .Blend(b) => { let p = Paint { stops: 2, from: b.from, to: b.to, angle: b.angle.to_f32() }; if b.via is .Some(c) { p.via = c; p.stops = 3 }; p }
+        .Word(w) => if colour(std.bytes.of_str(w).view_of()) is .Some(c) { Paint.solid(c) } else { Paint {} }
+        _ => Paint {}
+    }
+}
+priv fn dim_of(v: stage.Value) -> Dim {
+    match v {
+        .Num(x) => .Pt(grid(std.num.max<f32>(num_of(v), 0.0)))
+        .Word(w) => {
+            if w == "fill" { return .Fill }
+            if w == "hug" { return .Hug }
+            let b = std.bytes.of_str(w)
+            if b.len() == 0 || b[0] < '0' || b[0] > '9' { return .None }
+            let r = Reader {}
+            let n = r.num(b)
+            if b[b.len() - 1] == '%' { .Part(n / 100.0) } else { .Pt(grid(n)) }
+        }
+        _ => .None
+    }
+}
+priv fn sides_of(v: stage.Value, pair: bool) -> [f32; 4] {
+    let .List(l) = v else { let n = num_of(v); return [n, n, n, n] }
+    let q: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..std.num.min<u64>(l.len(), 4) { q[i] = num_of(l[i]) }
+    if l.len() == 1 { return [q[0], q[0], q[0], q[0]] }
+    if l.len() == 2 { return if pair { [q[1], q[0], q[1], q[0]] } else { [q[0], q[1], q[0], q[1]] } }
+    if l.len() == 3 { return [q[0], q[1], q[2], q[1]] }
+    q
+}
+priv fn place_of_value(v: stage.Value) -> Place {
+    let .Word(w) = v else { return .Usual }
+    match w {
+        "center" | "middle" => .Center, "end" | "bottom" | "right" => .End, "start" | "top" | "left" => .Start
+        "between" => .Between, "around" => .Around, "stretch" => .Stretch, "baseline" => .Baseline, _ => .Usual
+    }
+}
+priv fn is_word(v: stage.Value, word: str) -> bool { if v is .Word(w) { w == word } else { false } }
+
+/// Puts what belongs to a skin in `k`, or says that `name` does not.
+priv fn skin_from(mut k: Skin, name: stage.Name, v: stage.Value) -> bool {
+    match name {
+        .Bg => { k.bg = paint_of(v); k.has |= HAS_BG }
+        .Color => { k.ink = paint_of(v); k.has |= HAS_INK }
+        .Border => { k.line = paint_of(v); k.has |= HAS_LINE }
+        .Radius => { k.radius = sides_of(v, false); k.has |= HAS_RADIUS }
+        .Opacity => { k.opacity = std.num.clamp<f32>(num_of(v), 0.0, 1.0); k.has |= HAS_OPACITY }
+        .Shadow => {
+            if v is .Shadow(s) { k.shade = Shade { x: s.x.to_f32(), y: s.y.to_f32(), blur: std.num.max<f32>(s.blur.to_f32(), 0.0), spread: s.spread.to_f32(), ink: s.color } } else { k.shade = Shade {} }
+            k.has |= HAS_SHADE
+        }
+        .Frost => { k.frost = if v is .Flag(b) { if b { 20.0 } else { 0.0 } } else { num_of(v) }; k.has |= HAS_FROST }
+        _ => return false
+    }
+    true
+}
+
+priv fn kind_from(k: stage.Kind) -> Kind {
+    match k {
+        .Col => .Col, .Row => .Row, .Grid => .Grid, .Stack => .Stack, .Scroll => .Scroll, .List => .List, .Layer => .Layer, .Text => .Text, .Entry => .Entry
+        .Icon => .Icon, .Image => .Image, .Draw => .Draw, .Markdown => .Markdown, .Code => .Code, .Space => .Space, .Outlet => .Outlet, .Preview => .Col
+        .Trusted => .Trusted, .Path => .Path, .Circle => .Circle, .Rect => .Rect, .Line => .Line, .Arc => .Arc, .Poly => .Poly, .Label => .Label, .Run => .Run, .Page => .Other
+    }
+}
+
+/// How deep nodes may lie in each other. More is a mistake, and must not end the program.
+priv const DEEPEST: u32 = 240
+
+priv fn Tree.take_node(mut t: Tree, w: stage.World, id: u32, run: bool, deep: u32) {
+    if deep > DEEPEST { return }
+    let from: view stage.Node = w.node(id)
+    let kind = if run { Kind.Run } else { kind_from(from.kind) }
+    let at = t.open(kind)
+    let i = at.to_u64()
+    let n = t.nodes[i]
+    if kind.shape() { n.stroke_w = 1.5 }
+    let key = if from.key < 2 { std.hash.mix64(id.to_u64() + 0x7E57) } else { from.key }
+    let place: u64 = 0
+    // Each page in the frame has a scroll of its own, though they stand in the same place.
+    if kind is .Scroll { for p in from.props { if p.name is .Page && p.value is .Word(w) { place = key_of(std.bytes.of_str(w).view_of()); key = std.hash.mix64(key ^ place) } } }
+    n.key = t.own_key(key)
+    if place != 0 { t.pages.push((at, place)) }
+    n.from_id = id
+    n.on = hooks_of(id, from.on)
+    if from.text.len() > 0 { n.text = t.keep_str(from.text) }
+    let border: f32 = -1.0
+    let sides: [bool; 4] = [true, true, true, true]
+    let look = Skin {}
+    for q in 0..from.props.len() {
+        let name = from.props[q].name
+        let v: view stage.Value = from.props[q].value
+        if kind.shape() {
+            let slot = shape_slot(kind, name)
+            if slot < 5 { n.n[slot] = num_of(v); continue }
+        }
+        if name is .Hover | .Press {
+            let k = Skin {}
+            if v is .Look(l) { for p in 0..l.len() { let _ = skin_from(mut k, l[p].name, l[p].value) } }
+            let ix = t.skins.len().to_u32()
+            t.skins.push(k)
+            if name is .Hover { n.hover = ix } else { n.press = ix }
+            continue
+        }
+        if name is .Skin {
+            if v is .Look(l) {
+                for p in 0..l.len() {
+                    let x: view stage.Value = l[p].value
+                    match l[p].name {
+                        .H => n.min_h = .Pt(num_of(x)), .Pad => { let s = num_of(x); n.pad = [0.0, s, 0.0, s] }, .Size => n.size = num_of(x)
+                        .Weight => n.weight = num_of(x).to_u32(), .Line => n.edge_w = num_of(x), _ => { let _ = skin_from(mut look, l[p].name, x) }
+                    }
+                }
+                border = n.edge_w
+            }
+            continue
+        }
+        if skin_from(mut look, name, v) { continue }
+        if name is .BorderW { border = std.num.max<f32>(num_of(v), 0.0); continue }
+        if name is .Borders { let b = word_of_value(v); sides = [holds(b, 't'), holds(b, 'r'), holds(b, 'b'), holds(b, 'l')]; if border < 0.0 { border = 1.0 }; continue }
+        t.take_prop(mut n, name, v)
+    }
+    if look.has != 0 { n.skin = t.skins.len().to_u32(); t.skins.push(look) }
+    let b = if border < 0.0 { 1.0 } else { border }
+    n.edge_w = b
+    // A border takes room only when it is always there, and not when it comes with the pointer.
+    if (look.has & HAS_LINE) != 0 { for q in 0..4 { n.edge[q] = if b > 0.0 && sides[q] { b } else { 0.0 } } }
+    t.nodes[i] = n
+    for k in from.kids { t.take_node(w, k, kind is .Text | .Run, deep + 1) }
+    t.fill(i)
+    t.close()
+}
+
+priv fn shape_slot(kind: Kind, name: stage.Name) -> u64 {
+    match kind {
+        .Circle => match name { .Cx => 0, .Cy => 1, .R => 2, _ => 9 }
+        .Rect => match name { .X => 0, .Y => 1, .W => 2, .H => 3, .R => 4, _ => 9 }
+        .Line => match name { .X1 => 0, .Y1 => 1, .X2 => 2, .Y2 => 3, _ => 9 }
+        .Arc => match name { .Cx => 0, .Cy => 1, .R => 2, .From => 3, .To => 4, _ => 9 }
+        .Label => match name { .X => 0, .Y => 1, _ => 9 }
+        _ => 9
+    }
+}
+
+/// Every property that is no part of a skin.
+priv fn Tree.take_prop(mut t: Tree, mut n: Node, name: stage.Name, v: stage.Value) {
+    match name {
+        .W => n.w = dim_of(v), .H => n.h = dim_of(v), .MinW => n.min_w = dim_of(v), .MaxW => n.max_w = dim_of(v), .MinH => n.min_h = dim_of(v), .MaxH => n.max_h = dim_of(v)
+        .Gap => { let g = sides_of(v, true); n.gap = std.num.max<f32>(g[1], 0.0); n.gap_y = std.num.max<f32>(g[0], 0.0) }
+        .Pad => { let p = sides_of(v, true); for q in 0..4 { n.pad[q] = std.num.max<f32>(p[q], 0.0) }; n.padded = true }
+        .Align => n.align = place_of_value(v), .Justify => n.justify = place_of_value(v)
+        .Grow => n.grow = std.num.max<f32>(num_of(v), 0.0)
+        .X => { n.x = num_of(v); n.free = true }, .Y => { n.y = num_of(v); n.free = true }
+        .Wrap => n.wrap = yes_of(v), .Clip => { n.clip = yes_of(v); if !n.clip { n.sticks = true } }
+        .Dir => n.across = is_word(v, "x"), .Stick => n.sticks = is_word(v, "end")
+        .Cols => match v {
+            .List(l) => { let at = t.tracks.len(); for q in 0..l.len() { t.tracks.push(match dim_of(l[q]) { .Pt(x) => .Pt(x), .Hug => .Hug, _ => .Fill }) }; n.tracks = Words { at: at.to_u32(), len: l.len().to_u32() } }
+            _ => n.cols = std.num.clamp<f32>(num_of(v), 1.0, 1000.0).to_u32()
+        }
+        .MinCol => n.min_col = num_of(v)
+        // Text
+        .Size => if v is .Word(_) { n.size_of = t.keep_word(v) } else { n.size = std.num.clamp<f32>(num_of(v), 0.0, 2000.0) }
+        .Weight => n.weight = std.num.clamp<f32>(num_of(v), 0.0, 1000.0).to_u32(), .Font => n.font = font_of(word_of_value(v).view_of()), .Lines => n.lines = std.num.clamp<f32>(num_of(v), 0.0, 10000.0).to_u32()
+        .Italic => n.italic = yes_of(v), .Underline => n.underline = yes_of(v), .Strike => n.strike = yes_of(v), .Upper => n.upper = yes_of(v), .Mono => n.mono = yes_of(v), .Select => n.select = yes_of(v)
+        .Leading => n.leading = std.num.max<f32>(num_of(v), 0.0), .Track => n.track = num_of(v)
+        // How it behaves
+        .Label => n.label = t.keep_word(v), .Cursor => n.cursor = t.keep_word(v), .Tip => n.tip = t.keep_word(v)
+        .Motion => n.motion = if is_word(v, "spring") { .Spring } else if is_word(v, "smooth") { .Smooth } else { .None }
+        .Enter => n.enter = if v is .Word(w) { match w { "fade" => .Fade, "rise" => .Rise, "slide" => .Slide, "pop" => .Pop, _ => .None } } else { .None }
+        // Pictures
+        .Name => n.icon = t.keep_word(v)
+        .Stroke => if n.kind is .Icon { n.stroke_w = num_of(v) } else { n.stroke = paint_of(v) }
+        .StrokeW => n.stroke_w = std.num.max<f32>(num_of(v), 0.0), .Fill => n.fill = paint_of(v), .D | .Text => n.text = t.keep_word(v)
+        .Cap => n.cap = if is_word(v, "butt") { 1 } else if is_word(v, "square") { 2 } else { 0 }
+        .Dash => n.dash = t.take_dash(v), .Points => n.points = t.take_points(v), .Closed => n.closed = yes_of(v)
+        .Anchor => n.anchor = place_of_value(v), .Base => n.base = place_of_value(v)
+        .View => { let q = sides_of(v, false); n.view_w = q[0]; n.view_h = q[1] }
+        .Kept => n.still = (t.world << 20) | (num_of(v).to_u32() & 0xF_FFFF)
+        .Sized => n.sized = yes_of(v), .Spin => n.spin = yes_of(v), .Src => n.src = t.keep_word(v), .Fit => n.fit = t.keep_word(v)
+        // Entry
+        .Value => n.value = t.keep_word(v), .Placeholder => n.hint = t.keep_word(v), .Type => n.sort = t.keep_word(v), .Focus => n.focus = yes_of(v), .Off => n.off = yes_of(v)
+        // List, Layer, Code and Trusted
+        .Count => n.count = std.num.max<f32>(num_of(v), 0.0).to_u32(), .From => n.from = std.num.max<f32>(num_of(v), 0.0).to_u32(), .ItemH => n.item_h = std.num.max<f32>(num_of(v), 1.0)
+        .Place => n.spot = if v is .Word(w) { match w { "bottom" => .Bottom, "top" => .Top, "left" => .Left, "right" => .Right, "under" => .Under, _ => .Center } } else { .Center }
+        .Dim => n.dim = yes_of(v), .Lang => n.lang = t.keep_word(v), .Kind => n.sort_of = t.keep_word(v)
+        .Do => { let out: Vec<u8> = []; json_of(mut out, v); n.act = t.keep(out.view_of()) }
+        _ => {}
+    }
+}
+
+priv fn Tree.take_dash(mut t: Tree, v: stage.Value) -> Words {
+    let out = ""
+    let any = false
+    match v { .List(l) => { for q in 0..l.len() { let x = num_of(l[q]); if x > 0.0 { any = true }; if q > 0 { out.push(",") }; out.push("$x") } }, _ => { let x = num_of(v); any = x > 0.0; out.push("$x") } }
+    if any { t.keep_str(out) } else { Words {} }
+}
+priv fn Tree.take_points(mut t: Tree, v: stage.Value) -> Words {
+    let at = t.points.len()
+    let .List(l) = v else { return Words {} }
+    for q in 0..l.len() {
+        match l[q] {
+            .List(p) => { for k in 0..p.len() { t.points.push(num_of(p[k])) } }
+            .Word(w) => { let b = std.bytes.of_str(w); let r = Reader {}; while r.peek(b) != 0 { t.points.push(r.num(b)) } }
+            _ => t.points.push(num_of(l[q]))
+        }
+    }
+    if (t.points.len() - at) % 2 == 1 { t.points.push(0.0) }
+    Words { at: at.to_u32(), len: (t.points.len() - at).to_u32() }
+}
+
+/// A value as JSON: what a `Trusted` does.
+priv fn json_of(mut out: Vec<u8>, v: stage.Value) {
+    match v {
+        .Num(x) => put(mut out, std.json.Value.from_f64(x).encode())
+        .Flag(b) => put(mut out, if b { "true" } else { "false" })
+        .Word(w) => quoted(mut out, std.bytes.of_str(w).view_of())
+        .List(l) => { out.push('['); for q in 0..l.len() { if q > 0 { out.push(',') }; json_of(mut out, l[q]) }; out.push(']') }
+        .Fields(l) => { out.push('{'); for q in 0..l.len() { if q > 0 { out.push(',') }; quoted(mut out, std.bytes.of_str(l[q].name).view_of()); out.push(':'); json_of(mut out, l[q].value) }; out.push('}') }
+        _ => put(mut out, "null")
+    }
+}

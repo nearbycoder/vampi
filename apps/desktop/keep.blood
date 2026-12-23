@@ -1,0 +1,139 @@
+/// What the app keeps between starts, in the folder of its settings: one file for each name, which only its owner can read. What
+/// holds tokens goes to the system's own place for secrets where the toolkit knows one.
+namespace vampi_desktop
+
+priv const SECRET_SERVICE: str = "Vampi"
+priv const HOMES_ACCOUNT: str = "homes"
+priv const OWNER_ONLY: u32 = 384u32 // 0600
+priv const OWNER_FOLDER: u32 = 448u32 // 0700
+
+/// Vampi's folder where the system keeps settings, or `.None` with no home to put it in.
+pub fn config_dir(os: std.os.Os) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("VAMPI_CONFIG_DIR") is .Some(dir) { return .Some(dir) }
+    if os is .Windows {
+        let .Some(roaming) = std.sys.Env.var_non_empty("APPDATA") else { return .None }
+        return .Some(std.path.join(roaming, "Vampi"))
+    }
+    if os is .Linux {
+        // The XDG rules say to ignore a relative path.
+        if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(base) && base.starts_with("/") { return .Some(std.path.join(base, "vampi")) }
+    }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return .None }
+    .Some(std.path.join(home, if os is .Linux { ".config/vampi" } else { "Library/Application Support/Vampi" }))
+}
+
+/// Makes the folders. Only this user may look in.
+pub fn make_place(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? ".")?
+    for d in [dir.clone(), std.path.join(dir, "keep")] { if !std.sys.Fs.exists(d)? { std.sys.Fs.create_dir_mode(d, OWNER_FOLDER)? } }
+}
+
+/// A name of the core is a name of a file, unless something is wrong with it.
+priv fn file_of(dir: str, name: str) -> Option<str> {
+    if name.len() == 0 || name.len() > 200 || name.byte(0) == '.' { return .None }
+    for i in 0..name.len() { let c = name.byte(i); if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') { return .None } }
+    .Some(std.path.join(std.path.join(dir, "keep"), name))
+}
+
+/// What is under each of `names`, without those there is nothing under.
+pub fn read_kept(dir: str, names: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs, ui.desktop.CredentialHost } fails { std.sys.IoError } {
+    let out: Vec<(str, str)> = []
+    for name in names {
+        let text = if name == HOMES_ACCOUNT { homes(dir)? } else if file_of(dir, name) is .Some(path) { read_or_none(path) ?? "" } else { "" }
+        if text.len() > 0 { out.push((name.clone(), text)) }
+    }
+    out
+}
+fn read_or_none(path: str) -> Option<str> needs { std.sys.Fs } { try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { _ => .None } }
+
+/// The environments with their tokens. Fails when the system has them and does not give them: saving would then lose them.
+priv fn homes(dir: str) -> str needs { std.sys.Fs, ui.desktop.CredentialHost } fails { std.sys.IoError } {
+    let kept = secret(HOMES_ACCOUNT)?
+    if kept.len() > 0 { return kept }
+    let path = std.path.join(std.path.join(dir, "keep"), HOMES_ACCOUNT)
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => ""
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        std.Malformed { .. } => ""
+    }
+    if text.len() > 0 { return text }
+    from_before(read_or_none(std.path.join(dir, "environments.json")) ?? "", secret("tokens")?)
+}
+/// Blank when there is none, or no place for secrets.
+priv fn secret(account: str) -> str needs { ui.desktop.CredentialHost } fails { std.sys.IoError } {
+    try { std.bytes.to_str(ui.desktop.CredentialHost.get(SECRET_SERVICE, account)?)? } catch {
+        ui.desktop.CredentialError.NotFound => ""
+        ui.desktop.CredentialError.Unsupported => ""
+        std.Malformed { .. } => ""
+        _ => fail std.sys.io(.Denied, "the system's place for secrets")
+    }
+}
+/// Environments as the app kept them before it had this core. Its file stays as it is.
+pub fn from_before(list: str, tokens: str) -> str {
+    let v = std.json.Value.parse(list) ?? std.json.Value.Null
+    let t = std.json.Value.parse(tokens) ?? std.json.Value.Null
+    let rows: Vec<str> = []
+    for i in 0..v.len() {
+        let .Some(e) = v.at_view(i) else { continue }
+        let (id, url) = (word_at(e, "id"), word_at(e, "url"))
+        let token = if word_at(e, "token").len() > 0 { word_at(e, "token") } else { word_at(t, id) }
+        if id.len() == 0 || url.len() == 0 || token.len() == 0 { continue }
+        rows.push("{\"id\":${quoted(id)},\"name\":${quoted(word_at(e, "name"))},\"url\":${quoted(url)},\"token\":${quoted(token)},\"client\":${quoted(if word_at(e, "client").len() > 0 { word_at(e, "client") } else { id })}}")
+    }
+    if rows.len() == 0 { return "" }
+    "{\"front\":\"\",\"homes\":[${std.text.join(rows, ",")}]}"
+}
+fn word_at(v: std.json.Value, name: str) -> str { match v.get_view(name) { .Some(x) => if x is .Str { value } { value.clone() } else { "" }, .None => "" } }
+fn quoted(s: str) -> str { std.json.encode<str>(s) }
+
+/// Keeps `text` under `name`, or with a blank one lets go of it.
+pub fn keep(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(path) = file_of(dir, name) else { return }
+    if text.len() == 0 { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }; return }
+    write_private(path, text)?
+}
+/// Environments and tokens. Where the system has a place for them the file goes away.
+pub fn keep_homes(dir: str, text: str) needs { std.sys.Fs, ui.desktop.CredentialHost } fails { std.sys.IoError } {
+    let safe = try { ui.desktop.CredentialHost.set(SECRET_SERVICE, HOMES_ACCOUNT, if text.len() > 0 { text } else { "{}" })?; true } catch {
+        ui.desktop.CredentialError.Unsupported => false
+        _ => fail std.sys.io(.Denied, "the system's place for secrets")
+    }
+    // Also when it is empty, or the app would find what it had before.
+    keep(dir, HOMES_ACCOUNT, if safe { "" } else if text.len() > 0 { text } else { "{}" })?
+}
+/// The file is there whole or not at all, also after a power cut.
+fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let draft = "$path.new"
+    if std.sys.Fs.exists(draft)? { std.sys.Fs.remove(draft)? }
+    {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(draft), .CreateNew, OWNER_ONLY)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    std.sys.Fs.rename(draft, path)?
+}
+
+/// Writes what [[Kept]] says until it closes, one after the other, so that the window never waits for a disk.
+pub struct Kept { name: str, text: str }
+pub fn run_keeper(dir: str, kept: std.sync.Channel<Kept>) needs { std.sys.Fs, std.sys.Stdio } {
+    loop {
+        let next = try { Option<Kept>.Some(kept.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(k) = next else { return }
+        keep(dir, k.name, k.text) catch { e => std.sys.Stdio.eprintln("vampi: cannot keep ${k.name}: ${e.kind.message()}: ${e.path}") }
+    }
+}
+
+/// How large the window was, and where, if the system tells.
+@derive(Copy)
+pub struct Frame { w: f32 = 1180.0, h: f32 = 780.0, x: f32 = 0.0, y: f32 = 0.0, placed: bool = false }
+pub fn read_frame(dir: str) -> Frame needs { std.sys.Fs } {
+    let v = std.json.Value.parse(read_or_none(std.path.join(dir, "window.json")) ?? "") ?? std.json.Value.Null
+    let f = Frame {}
+    let (w, h) = (size_at(v, "w"), size_at(v, "h"))
+    if w >= 360.0 && h >= 320.0 && w <= 16000.0 && h <= 16000.0 { f.w = w; f.h = h }
+    if v.get_view("x") is .Some(_) { f.x = size_at(v, "x"); f.y = size_at(v, "y"); f.placed = true }
+    f
+}
+priv fn size_at(v: std.json.Value, name: str) -> f32 { (match v.get_view(name) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 }).to_f32() }
+pub fn Frame.text(f: Frame) -> str { "{\"w\":${f.w},\"h\":${f.h}${if f.placed { ",\"x\":${f.x},\"y\":${f.y}" } else { "" }}}" }

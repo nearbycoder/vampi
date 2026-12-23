@@ -35,7 +35,7 @@ const SYSTEM = { mono: 'ui-monospace,monospace', serif: 'Georgia,serif', type: '
 export const family = face => { const name = FACES[face]?.split(' ')[0] ?? 'sans-400'; return `"v-${name}",${SYSTEM[name.split('-')[0]] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
 
 class Fonts {
-  constructor(base, changed) { this.base = base; this.changed = changed; this.asked = new Set(); this.waiting = 0 }
+  constructor(base, changed) { this.base = base; this.changed = changed; this.asked = new Set(); this.there = new Map(); this.waiting = 0 }
   // Adds a face the first time it is drawn. The browser fetches the pieces that the words need.
   use(face) {
     if (this.asked.has(face)) return
@@ -45,14 +45,18 @@ class Fonts {
   }
   // A canvas does not wait for a font, so whatever it says is asked for by hand.
   want(face, text) {
+    // To ask the browser costs more than to write the word, so what is there is remembered.
+    const had = this.there.get(face) ?? this.there.set(face, new Set()).get(face)
+    if (had.has(text)) return true
     const font = `16px "v-${FACES[face]?.split(' ')[0] ?? 'sans-400'}"`
-    if (document.fonts.check(font, text)) return
+    if (document.fonts.check(font, text)) { if (had.size > 4000) had.clear(); had.add(text); return true }
     this.waiting++
     document.fonts.load(font, text).catch(() => {}).then(() => { if (--this.waiting === 0) this.changed() })
   }
 }
 
-const BOX = 1, CLIP = 2, END = 3, GROUP = 4, TEXT = 5, IMAGE = 6, ICON = 7, DRAW = 8, SHAPE = 9, POLY = 10, FROST = 11, MOVE = 12, FIELD = 13
+const BOX = 1, CLIP = 2, END = 3, GROUP = 4, TEXT = 5, IMAGE = 6, ICON = 7, DRAW = 8, SHAPE = 9, POLY = 10, FROST = 11, MOVE = 12, FIELD = 13, STILL = 15
+const LONG = [0, 28, 9, 1, 6, 18, 11, 12, 4, 23, 0, 11, 6, 11, 0, 6]
 
 export class Painter {
   constructor(canvas, { fonts, icons, repaint }) {
@@ -60,19 +64,32 @@ export class Painter {
     this.ctx = canvas.getContext('2d', { alpha: false })
     this.fonts = fonts; this.icons = icons; this.repaint = repaint
     this.paths = new Map(); this.images = new Map(); this.spare = []
+    // Finished pictures as they came out, by number and size: they are laid down again without painting. `raw` when one lacks something yet.
+    this.stills = new Map(); this.kept = 0; this.raw = false
     this.fields = []
   }
   size(w, h, scale) {
     this.w = w; this.h = h; this.scale = scale
     const [pw, ph] = [Math.round(w * scale), Math.round(h * scale)]
     if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph }
-    this.spare.length = 0
+    this.spare.length = 0; this.stills.clear(); this.kept = 0
   }
-  layer() {
-    const c = this.spare.pop() ?? document.createElement('canvas')
-    if (c.width !== this.canvas.width || c.height !== this.canvas.height) { c.width = this.canvas.width; c.height = this.canvas.height }
+  // A canvas of at least so many pixels to paint apart on. They come in steps of 128, so that one serves again.
+  layer(w, h) {
+    w = Math.max(1, Math.ceil(w / 128)) * 128; h = Math.max(1, Math.ceil(h / 128)) * 128
+    const at = this.spare.findLastIndex(c => c.width === w && c.height === h)
+    if (at >= 0) return this.spare.splice(at, 1)[0]
+    const c = document.createElement('canvas')
+    c.width = w; c.height = h
     return c
   }
+  // As many pixels as eight screens at most, the ones used last.
+  keep(name, c) {
+    this.stills.set(name, c); this.kept += c.width * c.height
+    const most = Math.max(8 * this.canvas.width * this.canvas.height, 8e6)
+    for (const [n, old] of this.stills) { if (this.kept <= most) break; this.stills.delete(n); this.kept -= old.width * old.height; this.free(old) }
+  }
+  free(c) { this.spare.push(c); if (this.spare.length > 24) this.spare.shift() }
   path(d) { let p = this.paths.get(d); if (!p) { if (this.paths.size > 3000) this.paths.clear(); this.paths.set(d, p = new Path2D(d)) } return p }
   image(src) {
     let i = this.images.get(src)
@@ -110,12 +127,13 @@ export class Painter {
   // Paints a picture: `U` and `F` are the same words as whole numbers and as fractions.
   paint(U, F, n, said) {
     this.U = U; this.F = F; this.said = said
-    this.fields.length = 0
+    this.fields.length = 0; this.inStill = false
     let c = this.ctx
     const s = this.scale, open = []
     c.setTransform(s, 0, 0, s, 0, 0)
     c.globalAlpha = 1
     c.lineJoin = 'round'
+    if (this.end < this.h) c.clearRect(0, this.end, this.w, this.h - this.end) // behind the keyboard
     let i = 0, font = '', track = 0
     while (i < n) {
       const op = U[i]
@@ -128,7 +146,7 @@ export class Painter {
         const x = F[i + 5], y = F[i + 6]
         c.fillStyle = this.ink(c, i + 7, F[i + 12], F[i + 13], F[i + 14], F[i + 15])
         c.fillText(text, x, y)
-        this.fonts.want(face, text)
+        if (!this.fonts.want(face, text)) this.raw = true
         const marks = U[i + 17]
         if (marks) {
           const thick = Math.max(1, Math.floor(size / 10 * s) / s), w = F[i + 16]
@@ -144,19 +162,44 @@ export class Painter {
       }
       else if (op === END) { const was = open.pop(); c.restore(); if (was) { was(); c = this.under } font = ''; i += 1 }
       else if (op === GROUP) {
+        // A single mark needs no layer to fade: nothing in it overlaps.
+        if (this.lone(i + 6)) { c.save(); c.globalAlpha = F[i + 1]; open.push(null); i += 6; continue }
         // What is in it is painted apart and laid down once, so that what overlaps in it does not show through.
-        const up = c, layer = this.layer(), g = layer.getContext('2d'), alpha = F[i + 1]
-        const x = Math.max(0, Math.floor(F[i + 2] * s)), y = Math.max(0, Math.floor(F[i + 3] * s)), w = Math.min(layer.width, Math.ceil((F[i + 2] + F[i + 4]) * s)) - x, h = Math.min(layer.height, Math.ceil((F[i + 3] + F[i + 5]) * s)) - y
-        const t = up.getTransform()
+        const up = c, alpha = F[i + 1], t = up.getTransform(), k = Math.hypot(t.a, t.b)
+        const x = Math.max(0, Math.floor(F[i + 2] * k + t.e)), y = Math.max(0, Math.floor(F[i + 3] * k + t.f)), w = Math.min(up.canvas.width, Math.ceil((F[i + 2] + F[i + 4]) * k + t.e)) - x, h = Math.min(up.canvas.height, Math.ceil((F[i + 3] + F[i + 5]) * k + t.f)) - y
+        if (w <= 0 || h <= 0) { i = this.past(i + 6); continue }
+        const layer = this.layer(w, h), g = layer.getContext('2d')
         g.setTransform(1, 0, 0, 1, 0, 0)
         g.save()
-        g.clearRect(x - 2, y - 2, w + 4, h + 4)
-        g.setTransform(t)
+        g.clearRect(0, 0, w, h)
+        g.beginPath(); g.rect(0, 0, w, h); g.clip()
+        g.setTransform(t.a, t.b, t.c, t.d, t.e - x, t.f - y)
         g.lineJoin = 'round'
         open.push(() => {
           up.save(); up.setTransform(1, 0, 0, 1, 0, 0); up.globalAlpha = alpha
-          if (w > 0 && h > 0) up.drawImage(layer, x, y, w, h, x, y, w, h)
-          up.restore(); this.spare.push(layer); this.under = up
+          up.drawImage(layer, 0, 0, w, h, x, y, w, h)
+          up.restore(); this.free(layer); this.under = up
+        })
+        c = g; font = ''; i += 6
+      }
+      else if (op === STILL) {
+        const t = c.getTransform(), w = Math.round(F[i + 4] * s), h = Math.round(F[i + 5] * s)
+        if (t.a !== s || w <= 0 || h <= 0 || w * h > 4e6 || this.inStill) { c.save(); open.push(null); i += 6; continue }
+        const name = `${U[i + 1]} ${w} ${h}`, x = Math.round(F[i + 2] * s + t.e), y = Math.round(F[i + 3] * s + t.f), had = this.stills.get(name)
+        if (had) {
+          this.stills.delete(name); this.stills.set(name, had)
+          c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(had, 0, 0, w, h, x, y, w, h); c.setTransform(t)
+          i = this.past(i + 6); continue
+        }
+        const up = c, layer = this.layer(w, h), g = layer.getContext('2d'), raw = this.raw
+        g.setTransform(1, 0, 0, 1, 0, 0); g.save()
+        g.clearRect(0, 0, layer.width, layer.height)
+        g.setTransform(s, 0, 0, s, t.e - x, t.f - y); g.lineJoin = 'round'
+        this.raw = false; this.inStill = true
+        open.push(() => {
+          up.save(); up.setTransform(1, 0, 0, 1, 0, 0); up.drawImage(layer, 0, 0, w, h, x, y, w, h); up.restore()
+          if (this.raw) this.free(layer); else this.keep(name, layer)
+          this.raw = raw; this.inStill = false; this.under = up
         })
         c = g; font = ''; i += 6
       }
@@ -169,10 +212,20 @@ export class Painter {
       else if (op === POLY) { this.poly(c, i); i += 18 + U[i + 1] }
       else if (op === IMAGE) { this.picture(c, i, said); i += 11 }
       else if (op === FROST) { this.frost(c, i); i += 11 }
-      else if (op === FIELD) { this.fields.push({ i: U[i + 1], at: [F[i + 2], F[i + 3], F[i + 4], F[i + 5]], shown: [F[i + 6], F[i + 7], F[i + 8], F[i + 9]], covered: U[i + 10] === 1 }); i += 11 }
+      else if (op === FIELD) { if (!this.inStill) this.fields.push({ i: U[i + 1], at: [F[i + 2], F[i + 3], F[i + 4], F[i + 5]], shown: [F[i + 6], F[i + 7], F[i + 8], F[i + 9]], covered: U[i + 10] === 1 }); i += 11 }
       else throw Error(`the picture has no step ${op} at ${i}`)
     }
     this.at = null
+  }
+
+  // How long a step is, and the step after the END that ends what is open at `i`.
+  long(i) { const op = this.U[i]; return op === POLY ? 18 + this.U[i + 1] : LONG[op] }
+  past(i) { for (let deep = 1; deep; ) { const op = this.U[i]; if (op === END) deep--; else if (op === CLIP || op === GROUP || op === MOVE || op === DRAW || op === STILL) deep++; i += this.long(i) } return i }
+  // A line of text without marks, or a box of one surface.
+  lone(i) {
+    const U = this.U, op = U[i]
+    if (op === TEXT ? U[i + 17] : op === BOX ? (U[i + 27] & 255) || (U[i + 9] && U[i + 14]) : true) return false
+    return U[i + LONG[op]] === END
   }
 
   box(c, i) {
@@ -267,6 +320,7 @@ export class Painter {
   }
   picture(c, i, said) {
     const F = this.F, img = this.image(said[this.U[i + 1]]), x = F[i + 2], y = F[i + 3], w = F[i + 4], h = F[i + 5], fit = this.U[i + 10]
+    if (!img.ready) this.raw = true
     if (!img.ready || !w || !h) return
     c.save()
     c.beginPath(); this.round(c, x, y, w, h, F[i + 6], F[i + 7], F[i + 8], F[i + 9]); c.clip()
@@ -282,8 +336,8 @@ export class Painter {
     const from = c.canvas, x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y)), x1 = Math.min(from.width, Math.ceil(x + w)), y1 = Math.min(from.height, Math.ceil(y + h))
     if (x1 <= x0 || y1 <= y0) return
     // A smaller copy blurs as well and costs little. What is beyond the edge is the edge again.
-    const less = Math.max(1, Math.min(8, blur / 4)), far = Math.ceil(blur * 2), a = this.layer(), g = a.getContext('2d')
-    const sw = x1 - x0, sh = y1 - y0, dw = Math.ceil(sw / less), dh = Math.ceil(sh / less), pad = Math.ceil(far / less)
+    const less = Math.max(1, Math.min(8, blur / 4)), far = Math.ceil(blur * 2), sw = x1 - x0, sh = y1 - y0, dw = Math.ceil(sw / less), dh = Math.ceil(sh / less), pad = Math.ceil(far / less)
+    const a = this.layer(dw + pad * 2, dh + pad * 2), g = a.getContext('2d')
     g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.imageSmoothingQuality = 'high'
     g.save(); g.beginPath(); g.rect(0, 0, dw + pad * 2, dh + pad * 2); g.clip()
     g.clearRect(0, 0, dw + pad * 2, dh + pad * 2)
@@ -298,14 +352,14 @@ export class Painter {
     if ('filter' in c) { c.filter = `blur(${blur}px)`; c.drawImage(a, 0, 0, dw + pad * 2, dh + pad * 2, x0 - pad * less, y0 - pad * less, (dw + pad * 2) * less, (dh + pad * 2) * less); c.filter = 'none' }
     else {
       // Safari has no filters on a canvas: halve it a few times and stretch it again.
-      const b = this.layer(), q = b.getContext('2d'); q.setTransform(1, 0, 0, 1, 0, 0); q.imageSmoothingQuality = 'high'
+      const b = this.layer(dw + pad * 2, dh + pad * 2), q = b.getContext('2d'); q.setTransform(1, 0, 0, 1, 0, 0); q.imageSmoothingQuality = 'high'
       let [fw, fh] = [dw + pad * 2, dh + pad * 2]
       for (let r = 0; r < 2; r++) { const [nw, nh] = [Math.max(1, fw >> 1), Math.max(1, fh >> 1)]; q.clearRect(0, 0, nw, nh); q.drawImage(a, 0, 0, fw, fh, 0, 0, nw, nh); g.clearRect(0, 0, nw, nh); g.drawImage(b, 0, 0, nw, nh, 0, 0, nw, nh); [fw, fh] = [nw, nh] }
       c.drawImage(a, 0, 0, fw, fh, x0 - pad * less, y0 - pad * less, (dw + pad * 2) * less, (dh + pad * 2) * less)
-      this.spare.push(b)
+      this.free(b)
     }
     c.restore()
-    this.spare.push(a)
+    this.free(a)
   }
 
   icon(c, i, said) {
@@ -334,12 +388,13 @@ export class Core {
     e.__wasm_call_ctors?.()
     return new Core(e)
   }
-  constructor(e) { this.e = e; this.h = e.open_sheet(); this.room = 0; this.take(1 << 16); this.said = []; this.epoch = 0; this.head = e.blood_alloc(16, 16) >>> 0 }
+  constructor(e, about) { this.e = e; this.about = about; this.room = 0; this.take(1 << 16); this.said = []; this.epoch = 0; this.shown = 0; this.head = e.blood_alloc(32, 16) >>> 0; new Uint8Array(e.memory.buffer, this.head, 32).fill(0); this.h = this.begin(); if (!this.h) throw Error('Vampi cannot start here.') }
+  begin() { return this.e.open_sheet() }
   // Room for what goes in and out. It only grows.
   take(n) { if (n <= this.room) return; if (this.room) this.e.blood_free(this.ptr, this.room); this.room = Math.max(n, this.room * 2); this.ptr = this.e.blood_alloc(this.room, 16) >>> 0; if (!this.ptr) throw Error('no memory') }
   put(text) { this.take(text.length * 3 + 1); const { written } = utf8.encodeInto(text, new Uint8Array(this.e.memory.buffer, this.ptr, this.room)); return written }
   get(n, read) { if (!n) return ''; this.take(n); read(this.ptr, this.room); return plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, n)) }
-  show(json) { const n = this.put(json); this.e.show_sheet(this.h, this.ptr, n) }
+  show(json) { const n = this.put(json); this.e.show_sheet(this.h, this.ptr, n); this.shown++ }
   size(w, h, scale, safe = [0, 0, 0, 0], still = false) { this.e.size_sheet(this.h, w, h, scale, ...safe, still ? 1 : 0) }
   // Two texts go in behind each other.
   two(a, b, call) { const x = utf8.encode(a), y = utf8.encode(b); this.take(x.length + y.length + 1); const m = new Uint8Array(this.e.memory.buffer, this.ptr, this.room); m.set(x); m.set(y, x.length); return call(this.ptr, x.length, this.ptr + x.length, y.length) }
@@ -352,27 +407,35 @@ export class Core {
     for (let i = 0; i < 4; i++) {
       const n = this.e.prepare_sheet(this.h) >>> 0
       if (!n) return
-      const words = this.get(n, (p, room) => this.e.read_sheet_out(this.h, p, room)).split('\n').slice(0, -1)
-      const wide = Float32Array.from(words, w => { const at = w.indexOf(' '); return measure(+w.slice(0, at), w.slice(at + 1)) })
-      this.take(wide.byteLength)
-      new Float32Array(this.e.memory.buffer, this.ptr, wide.length).set(wide)
-      this.e.learn_sheet(this.h, this.ptr, wide.length)
+      this.learn(n, measure)
     }
   }
+  learn(n, measure) {
+    const words = this.get(n, (p, room) => this.e.read_sheet_out(this.h, p, room)).split('\n').slice(0, -1)
+    const wide = Float32Array.from(words, w => { const at = w.indexOf(' '); return measure(+w.slice(0, at), w.slice(at + 1)) })
+    this.take(wide.byteLength)
+    new Float32Array(this.e.memory.buffer, this.ptr, wide.length).set(wide)
+    this.e.learn_sheet(this.h, this.ptr, wide.length)
+  }
+  // Lays out and paints.
+  frame(now, measure) { this.prepare(measure); return this.paint(now) }
   // Makes the picture and leaves it in `U`, `F`, `n` and `said`. When to come back.
   paint(now) {
     const wake = this.e.paint_sheet(this.h, now)
     this.count()
+    this.fetch()
+    return wake
+  }
+  fetch() {
     this.take(this.n * 4)
     this.e.read_sheet_ops(this.h, this.ptr, this.n)
     const m = this.e.memory.buffer
     if (this.U?.buffer !== m || this.U.byteOffset !== this.ptr || this.U.length < this.n) { this.U = new Uint32Array(m, this.ptr, this.room >> 2); this.F = new Float32Array(m, this.ptr, this.room >> 2) }
-    return wake
   }
   count() {
-    this.e.count_sheet(this.h, this.head, 4)
-    let [n, said, epoch, says] = new Uint32Array(this.e.memory.buffer, this.head, 4)
-    this.n = n; this.waits = says
+    this.e.count_sheet(this.h, this.head, 8)
+    let [n, said, epoch, says, shown, long] = new Uint32Array(this.e.memory.buffer, this.head, 6)
+    this.n = n; this.waits = says; this.long = long; if (shown) this.shown = shown
     if (epoch !== this.epoch) { this.said.length = 0; this.epoch = epoch }
     for (let i = this.said.length; i < said; i++) {
       let long = this.e.read_sheet_said(this.h, i, this.ptr, this.room) >>> 0
@@ -380,7 +443,7 @@ export class Core {
       this.said.push(plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, long)))
     }
   }
-  waiting() { this.e.count_sheet(this.h, this.head, 4); return new Uint32Array(this.e.memory.buffer, this.head, 4)[3] > 0 }
+  waiting() { this.e.count_sheet(this.h, this.head, 8); return new Uint32Array(this.e.memory.buffer, this.head, 4)[3] > 0 }
   hasFields() { return this.e.fields_sheet(this.h) > 0 }
   // What a person did. Each says whether the page has to be painted again.
   point(what, x, y, touch, real, now) { return !!this.e.point_sheet(this.h, what, x, y, touch ? 1 : 0, real ? 1 : 0, now) }
@@ -391,7 +454,7 @@ export class Core {
   type(i, enter, value) { const n = this.put(value); this.e.type_sheet(this.h, i, enter ? 1 : 0, this.ptr, n) }
   tell(what) { return this.get(this.e.tell_sheet(this.h, what) >>> 0, (p, room) => this.e.read_sheet_out(this.h, p, room)) }
   says() {
-    this.e.count_sheet(this.h, this.head, 4)
+    this.e.count_sheet(this.h, this.head, 8)
     const n = new Uint32Array(this.e.memory.buffer, this.head, 4)[3]
     this.waits = 0
     return n ? this.get(n, (p, room) => this.e.read_sheet_says(this.h, p, room)).trim().split('\n').map(l => JSON.parse(l)) : []

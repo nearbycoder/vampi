@@ -1,0 +1,446 @@
+/// A day, a month, a week, a time or a colour is chosen in a dialog of the client's own, where the host has no fields
+/// with a picker. A press on the field opens it, and so does the down key while someone writes in it. A field for a
+/// file has none: a page has no way to get what is in one.
+///
+/// The field says what a browser's would: `2026-12-23`, `2026-12`, `2026-W52`, `16:05`, `2026-12-23T16:05`, `#3a6ea5`.
+namespace vampi_client.sheet
+
+@derive(Copy, Eq)
+priv enum Picks { None, Day, Week, Month, Time, Moment, Colour }
+
+@derive(Copy)
+pub struct Pick {
+    /// The field it is for. 0 when it is closed.
+    field: u64 = 0
+    priv sort: Picks = .None
+    /// The month that shows, as months since the year 0.
+    priv month: i64 = 0
+    /// What is chosen: days since 1970, minutes since midnight, and hue, strength and light from 0 to 100.
+    priv day: i64 = 0
+    priv time: u32 = 0
+    priv hsl: [f32; 3] = [0.0, 0.0, 0.0]
+    /// Something is chosen already.
+    priv some: bool = false
+}
+
+priv fn Tree.sort_of_pick(t: Tree, n: Node) -> Picks {
+    let w = n.sort
+    if n.kind != .Entry || n.off { .None }
+    else if t.is(w, "date") { .Day } else if t.is(w, "week") { .Week } else if t.is(w, "month") { .Month } else if t.is(w, "time") { .Time }
+    else if t.is(w, "datetime-local") { .Moment } else if t.is(w, "color") { .Colour } else { .None }
+}
+
+// Days, with the calendar of today for all time
+
+priv fn day_of(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+priv fn date_of(day: i64) -> (i64, i64, i64) {
+    let z = day + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+/// 0 is Monday.
+priv fn weekday(day: i64) -> i64 { ((day + 3) % 7 + 7) % 7 }
+priv fn week_of(day: i64) -> (i64, i64) {
+    // The week belongs to the year its Thursday is in.
+    let thursday = day - weekday(day) + 3
+    let (y, _, _) = date_of(thursday)
+    (y, (thursday - day_of(y, 1, 1)) / 7 + 1)
+}
+priv fn padded(v: i64, wide: u64) -> str { let t = "$v"; while t.len() < wide { t = "0$t" }; t }
+priv fn day_words(day: i64) -> str { let (y, m, d) = date_of(day); "${padded(y, 4)}-${padded(m, 2)}-${padded(d, 2)}" }
+priv fn time_words(t: u32) -> str { "${padded((t / 60).to_i64(), 2)}:${padded((t % 60).to_i64(), 2)}" }
+/// The number in `t` from byte `from` to `to`, or -1.
+priv fn number_at(t: [u8], from: u64, to: u64) -> i64 {
+    if t.len() < to { return -1 }
+    let v: i64 = 0
+    for b in t[from..to] { if b < '0' || b > '9' { return -1 }; v = v * 10 + (b - '0').to_i64() }
+    v
+}
+priv fn day_in(t: [u8]) -> Option<i64> {
+    let (y, m, d) = (number_at(t, 0, 4), number_at(t, 5, 7), number_at(t, 8, 10))
+    if y < 1 || m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let day = day_of(y, m, d)
+    if date_of(day).1 == m { .Some(day) } else { .None }
+}
+priv fn time_in(t: [u8]) -> Option<u32> {
+    let (h, m) = (number_at(t, 0, 2), number_at(t, 3, 5))
+    if h < 0 || h > 23 || m < 0 || m > 59 { .None } else { .Some((h * 60 + m).to_u32()) }
+}
+priv fn month_in(day: i64) -> i64 { let (y, m, _) = date_of(day); y * 12 + m - 1 }
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+// Colours
+
+priv fn rgb_of(h: [f32; 3]) -> u32 {
+    let (hue, sat, light) = (h[0] / 100.0 * 6.0, h[1] / 100.0, h[2] / 100.0)
+    let c = (1.0 - std.f32.abs(2.0 * light - 1.0)) * sat
+    let out: u32 = 0
+    for q in 0..3 {
+        // Each part of the colour is full in its own third of the circle.
+        let far = std.f32.abs(hue - q.to_f32() * 2.0)
+        if far > 3.0 { far = 6.0 - far }
+        let v = light + c * (std.num.clamp<f32>(2.0 - far, 0.0, 1.0) - 0.5)
+        out = (out << 8) | std.f32.round(std.num.clamp<f32>(v, 0.0, 1.0) * 255.0).to_u32()
+    }
+    (out << 8) | 255
+}
+priv fn hsl_of(rgb: u32) -> [f32; 3] {
+    let (r, g, b) = ((rgb >> 24).to_f32() / 255.0, ((rgb >> 16) & 255).to_f32() / 255.0, ((rgb >> 8) & 255).to_f32() / 255.0)
+    let hi = std.num.max<f32>(std.num.max<f32>(r, g), b)
+    let lo = std.num.min<f32>(std.num.min<f32>(r, g), b)
+    let light = (hi + lo) / 2.0
+    let c = hi - lo
+    if c < 0.001 { return [0.0, 0.0, light * 100.0] }
+    let hue = if hi == r { (g - b) / c } else if hi == g { (b - r) / c + 2.0 } else { (r - g) / c + 4.0 }
+    if hue < 0.0 { hue += 6.0 }
+    [hue / 6.0 * 100.0, std.num.min<f32>(c / (1.0 - std.f32.abs(2.0 * light - 1.0)), 1.0) * 100.0, light * 100.0]
+}
+priv fn hex_words(rgb: u32) -> str {
+    let out: Vec<u8> = ['#']
+    for q in 0..6u32 { let d = ((rgb >> (28 - q * 4)) & 15).to_u8(); out.push(if d < 10 { '0' + d } else { 'a' + d - 10 }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+priv const SWATCHES: [u32; 16] = [0x000000FF, 0x5B6068FF, 0xA9AEB6FF, 0xFFFFFFFF, 0xC0322FFF, 0xE8743BFF, 0xF2B632FF, 0xF6E08BFF, 0x3C8D4FFF, 0x8CC26BFF, 0x2A8C8CFF, 0x7CC5D6FF, 0x2F5FB3FF, 0x7F6BD1FF, 0xB04A9EFF, 0xEFA6B8FF]
+
+// Opening, choosing, closing
+
+/// Opens the picker of field `i`. False when it has none, or the host has its own.
+fn Sheet.open_pick(mut s: Sheet, i: u64) -> bool {
+    if s.web || i >= s.tree.nodes.len() { return false }
+    let n = s.tree.nodes[i]
+    let sort = s.tree.sort_of_pick(n)
+    if sort is .None { return false }
+    let text: Vec<u8> = []
+    if s.edit.key == n.key { text.push_bytes(s.edit.text.view_of()) } else { text.push_bytes(s.tree.text_of(n.value)) }
+    s.end_edit()
+    let t = text.view_of()
+    let p = Pick { field: n.key, sort, day: s.today, time: 12 * 60 }
+    match sort {
+        .Day => { if day_in(t) is .Some(d) { p.day = d; p.some = true } }
+        .Moment => {
+            if day_in(t) is .Some(d) { p.day = d; p.some = true }
+            if t.len() >= 16 && time_in(t[11..t.len()]) is .Some(m) { p.time = m }
+        }
+        .Week => { let (y, w) = (number_at(t, 0, 4), number_at(t, 6, 8)); if y > 0 && w > 0 && w < 54 { let first = day_of(y, 1, 4); p.day = first - weekday(first) + (w - 1) * 7; p.some = true } }
+        .Month => { let (y, m) = (number_at(t, 0, 4), number_at(t, 5, 7)); if y > 0 && m > 0 && m < 13 { p.day = day_of(y, m, 1); p.some = true } }
+        .Time => { if time_in(t) is .Some(m) { p.time = m; p.some = true } }
+        _ => { p.hsl = hsl_of(if colour(t) is .Some(c) { p.some = true; c } else { 0x2F5FB3FF }) }
+    }
+    p.month = month_in(p.day)
+    s.pick = p
+    s.own_anew()
+    true
+}
+fn Sheet.close_pick(mut s: Sheet) { s.focus = s.pick.field; s.pick = Pick {}; s.own_anew() }
+/// Closes the client's own dialog that is in front.
+fn Sheet.close_own(mut s: Sheet) { if s.pick.field != 0 { s.close_pick() } else { s.drop_doubt() } }
+
+/// Tells the page what is chosen.
+priv fn Sheet.tell_pick(mut s: Sheet, word: str) {
+    let .Some(i) = s.find(s.pick.field) else { return }
+    s.tree.nodes[i].value = s.tree.keep(std.bytes.of_str(word).view_of())
+    s.typed(i, word)
+    s.stale = true
+}
+priv fn Pick.words(p: Pick) -> str {
+    match p.sort {
+        .Day => day_words(p.day)
+        .Week => { let (y, w) = week_of(p.day); "${padded(y, 4)}-W${padded(w, 2)}" }
+        .Month => day_words(p.day)[0..7].clone()
+        .Time => time_words(p.time)
+        .Moment => "${day_words(p.day)}T${time_words(p.time)}"
+        _ => hex_words(rgb_of(p.hsl))
+    }
+}
+
+// What a press in the dialog means, by the `count` of the button.
+priv const BACK: u32 = 1
+priv const ON: u32 = 2
+priv const DONE: u32 = 3
+priv const CLEAR: u32 = 4
+priv const TODAY: u32 = 5
+priv const DAYS: u32 = 100
+priv const HOURS: u32 = 200
+priv const MINUTES: u32 = 300
+priv const MONTH: u32 = 400
+priv const SWATCH: u32 = 500
+/// The first day the month shows, a Monday.
+priv fn Pick.first(p: Pick) -> i64 { let f = day_of(p.month / 12, p.month % 12 + 1, 1); f - weekday(f) }
+
+fn Sheet.press_pick(mut s: Sheet, what: u32) {
+    let p = s.pick
+    let ends = false
+    if what == BACK || what == ON {
+        let step: i64 = (if p.sort is .Month { 12 } else { 1 }) * (if what == ON { 1 } else { -1 })
+        p.month = std.num.clamp<i64>(p.month + step, 12, 9999 * 12 + 11)
+    }
+    else if what == DONE { ends = true }
+    else if what == CLEAR { s.tell_pick(""); s.close_pick(); return }
+    else if what == TODAY { p.day = s.today; p.month = month_in(p.day); p.some = true; ends = p.sort != .Moment }
+    else if what >= SWATCH { p.hsl = hsl_of(SWATCHES[(what - SWATCH).to_u64() % 16]); p.some = true }
+    else if what >= MONTH { p.day = day_of(p.month / 12, (what - MONTH).to_i64() + 1, 1); p.some = true; ends = true }
+    else if what >= MINUTES { p.time = p.time / 60 * 60 + (what - MINUTES); p.some = true }
+    else if what >= HOURS { p.time = (what - HOURS) * 60 + p.time % 60; p.some = true }
+    else if what >= DAYS { p.day = p.first() + (what - DAYS).to_i64(); p.month = month_in(p.day); p.some = true; ends = p.sort != .Moment }
+    s.pick = p
+    if ends || (p.sort is .Colour && what >= SWATCH) { s.tell_pick(p.words()) }
+    if ends { s.close_pick() } else { s.own_anew() }
+}
+/// A slider of the dialog went to `value`: 0 is the hue, 1 the strength and 2 the light.
+fn Sheet.slide_pick(mut s: Sheet, which: u32, value: str) {
+    s.pick.hsl[which.to_u64() % 3] = (std.num.parse_i64(value) ?? 0).to_f32()
+    s.pick.some = true
+    let word = s.pick.words()
+    s.tell_pick(word)
+    s.own_anew()
+}
+/// A key while the dialog is open. False when it is for the button that has the focus, or for nothing here.
+fn Sheet.pick_key(mut s: Sheet, name: str) -> bool {
+    let p = s.pick
+    if p.field == 0 { return false }
+    if name == "enter" && !s.ring { s.press_pick(DONE); return true }
+    let (days, minutes): (i64, i64) = match name {
+        "left" => (-1, -1), "right" => (1, 1), "up" => (-7, -60), "down" => (7, 60)
+        "pageup" => { s.press_pick(BACK); return true }
+        "pagedown" => { s.press_pick(ON); return true }
+        _ => { return false }
+    }
+    s.ring = false
+    match p.sort {
+        .Day | .Moment => p.day += days
+        .Week => p.day += if days == -1 || days == 1 { days * 7 } else { days }
+        .Month => { let m = std.num.clamp<i64>(month_in(p.day) + (if days == -1 || days == 1 { days } else { days / 7 * 3 }), 12, 9999 * 12 + 11); p.day = day_of(m / 12, m % 12 + 1, 1) }
+        .Time => p.time = ((p.time.to_i64() + minutes + 1440) % 1440).to_u32()
+        _ => { return false }
+    }
+    p.day = std.num.clamp<i64>(p.day, day_of(1, 1, 1), day_of(9999, 12, 31))
+    p.month = month_in(p.day)
+    p.some = true
+    s.pick = p
+    s.own_anew()
+    true
+}
+
+// The dialog
+
+/// A button of so many points, with words in its middle. `on`: it is what is chosen.
+priv fn cell(mut t: Tree, what: u32, words: str, w: f32, h: f32, on: bool, faint: bool, ringed: bool) {
+    let b = t.open(.Row).to_u64()
+    t.name(b.to_u32(), std.bytes.of_str("\u{1}pick$what").view_of())
+    t.nodes[b].own = .Pick
+    t.nodes[b].count = what
+    t.nodes[b].w = .Pt(w)
+    t.nodes[b].h = .Pt(h)
+    t.nodes[b].align = .Center
+    t.nodes[b].justify = .Center
+    if ringed { t.nodes[b].edge = [1.0, 1.0, 1.0, 1.0] }
+    let k = t.skin_ix(b.to_u32())
+    t.skins[k] = Skin { has: HAS_RADIUS | (if on { HAS_BG } else { 0 }) | (if ringed { HAS_LINE } else { 0 }), bg: if on { Paint.solid(DARK_INK) } else { Paint {} }, line: if ringed { Paint.solid(0xF7F4F055) } else { Paint {} }, radius: [8.0, 8.0, 8.0, 8.0] }
+    if !on {
+        t.nodes[b].hover = t.skins.len().to_u32()
+        t.skins.push(Skin { has: HAS_BG, bg: Paint.solid(0xFFFFFF1F) })
+    }
+    write(mut t, words, 13.0, if on { 600 } else { 400 }, if on { 0x1B1918FF } else if faint { 0xF7F4F066 } else { DARK_INK })
+    t.close()
+}
+priv fn open_line(mut t: Tree, gap: f32) -> u64 {
+    let r = t.open(.Row).to_u64()
+    t.nodes[r].gap = gap
+    t.nodes[r].gap_y = gap
+    t.nodes[r].align = .Center
+    r
+}
+priv fn open_block(mut t: Tree, gap: f32) { let c = t.open(.Col).to_u64(); t.nodes[c].gap = gap; t.nodes[c].gap_y = gap }
+
+/// The name of the month or the year, between the buttons to the one before and the next.
+priv fn add_turner(mut t: Tree, words: str) {
+    let r = open_line(mut t, 4.0)
+    t.nodes[r].w = .Fill
+    let w = t.nodes.len()
+    write(mut t, words, 15.0, 600, DARK_INK)
+    t.nodes[w].grow = 1.0
+    cell(mut t, BACK, "\u{2039}", 34.0, 34.0, false, false, false)
+    cell(mut t, ON, "\u{203A}", 34.0, 34.0, false, false, false)
+    t.close()
+}
+priv fn add_days(mut t: Tree, p: Pick, today: i64, w: f32) {
+    add_turner(mut t, "${MONTHS[(p.month % 12).to_u64()]} ${p.month / 12}")
+    open_block(mut t, 2.0)
+    let _ = open_line(mut t, 0.0)
+    for d in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+        let c = t.open(.Row).to_u64()
+        t.nodes[c].w = .Pt(w)
+        t.nodes[c].justify = .Center
+        write(mut t, d, 12.0, 400, 0xF7F4F099)
+        t.close()
+    }
+    t.close()
+    // Always six weeks, so that nothing moves under the hand from month to month.
+    let first = p.first()
+    for week in 0..6 {
+        let _ = open_line(mut t, 0.0)
+        for d in 0..7 {
+            let q = (week * 7 + d).to_i64()
+            let day = first + q
+            let on = p.some && (if p.sort is .Week { day - weekday(day) == p.day - weekday(p.day) } else { day == p.day })
+            cell(mut t, DAYS + q.to_u32(), "${date_of(day).2}", w, 32.0, on, month_in(day) != p.month, day == today && !on)
+        }
+        t.close()
+    }
+    t.close()
+}
+priv fn add_months(mut t: Tree, p: Pick, w: f32) {
+    add_turner(mut t, "${p.month / 12}")
+    open_block(mut t, 4.0)
+    for row in 0..4 {
+        let _ = open_line(mut t, 4.0)
+        for q in 0..3 {
+            let m = (row * 3 + q).to_i64()
+            cell(mut t, MONTH + m.to_u32(), MONTHS[m.to_u64()], (w - 8.0) / 3.0, 40.0, p.some && month_in(p.day) == p.month / 12 * 12 + m, false, false)
+        }
+        t.close()
+    }
+    t.close()
+}
+priv fn add_time(mut t: Tree, p: Pick, w: f32, title: bool) {
+    if title { write(mut t, time_words(p.time), 22.0, 600, DARK_INK) } else { write(mut t, "At ${time_words(p.time)}", 15.0, 600, DARK_INK) }
+    for (name, from, rows, step) in [("Hour", HOURS, 3u32, 1u32), ("Minute", MINUTES, 2u32, 5u32)] {
+        open_block(mut t, 2.0)
+        write(mut t, name, 12.0, 400, 0xF7F4F099)
+        let across: u32 = if step == 1 { 8 } else { 6 }
+        for row in 0..rows {
+            let _ = open_line(mut t, 0.0)
+            for q in 0..across {
+                let v = (row * across + q) * step
+                cell(mut t, from + v, padded(v.to_i64(), 2), w / across.to_f32(), 32.0, (if step == 1 { p.time / 60 } else { p.time % 60 }) == v, false, false)
+            }
+            t.close()
+        }
+        t.close()
+    }
+}
+priv fn add_colours(mut t: Tree, p: Pick, w: f32) {
+    let now = rgb_of(p.hsl)
+    let r = open_line(mut t, 12.0)
+    let _ = r
+    let c = t.open(.Space).to_u64()
+    t.nodes[c].w = .Pt(44.0)
+    t.nodes[c].h = .Pt(44.0)
+    t.nodes[c].edge = [1.0, 1.0, 1.0, 1.0]
+    let k = t.skin_ix(c.to_u32())
+    t.skins[k] = Skin { has: HAS_BG | HAS_RADIUS | HAS_LINE, bg: Paint.solid(now), line: Paint.solid(0xF7F4F055), radius: [10.0, 10.0, 10.0, 10.0] }
+    t.close()
+    write(mut t, hex_words(now), 17.0, 600, DARK_INK)
+    t.close()
+    open_block(mut t, 8.0)
+    for row in 0..2 {
+        let line = open_line(mut t, 0.0)
+        t.nodes[line].w = .Fill
+        t.nodes[line].justify = .Between
+        for q in 0..8 {
+            let at: u64 = row * 8 + q
+            let b = t.open(.Row).to_u64()
+            t.name(b.to_u32(), std.bytes.of_str("\u{1}swatch$at").view_of())
+            t.nodes[b].own = .Pick
+            t.nodes[b].count = SWATCH + at.to_u32()
+            t.nodes[b].w = .Pt(28.0)
+            t.nodes[b].h = .Pt(28.0)
+            t.nodes[b].edge = [1.0, 1.0, 1.0, 1.0]
+            t.nodes[b].label = t.keep(std.bytes.of_str(hex_words(SWATCHES[at])).view_of())
+            let k = t.skin_ix(b.to_u32())
+            t.skins[k] = Skin { has: HAS_BG | HAS_RADIUS | HAS_LINE, bg: Paint.solid(SWATCHES[at]), line: Paint.solid(if SWATCHES[at] == now { DARK_INK } else { 0xF7F4F033 }), radius: [8.0, 8.0, 8.0, 8.0] }
+            t.close()
+        }
+        t.close()
+    }
+    t.close()
+    for (name, q) in [("Hue", 0u64), ("Strength", 1u64), ("Light", 2u64)] {
+        let _ = open_line(mut t, 12.0)
+        let c = t.open(.Row).to_u64()
+        t.nodes[c].w = .Pt(64.0)
+        write(mut t, name, 13.0, 400, 0xF7F4F0C8)
+        t.close()
+        let e = t.open(.Entry).to_u64()
+        t.name(e.to_u32(), std.bytes.of_str("\u{1}slide$q").view_of())
+        t.nodes[e].own = .Pick
+        t.nodes[e].count = q.to_u32()
+        t.nodes[e].sort = t.keep(std.bytes.of_str("range").view_of())
+        t.nodes[e].w = .Pt(w - 76.0)
+        t.nodes[e].h = .Pt(28.0)
+        t.nodes[e].padded = true
+        t.nodes[e].label = t.keep(std.bytes.of_str(name).view_of())
+        t.nodes[e].value = t.keep(std.bytes.of_str("${std.f32.round(p.hsl[q]).to_u32()}").view_of())
+        t.close()
+        t.close()
+    }
+}
+
+/// Puts the open picker in the tree. It closes when its field is gone.
+fn Sheet.add_pick(mut s: Sheet) {
+    if s.pick.field == 0 { return }
+    let .Some(i) = s.find(s.pick.field) else { s.pick = Pick {}; return }
+    let label = s.tree.text_of(s.tree.nodes[i].label)
+    let title = std.text.from_utf8_lossy(label)
+    let p = s.pick
+    let today = s.today
+    let narrow = s.width < 560.0
+    let w: f32 = if narrow { std.num.max<f32>(s.width - 42.0, 238.0) } else { 280.0 }
+    let t = move s.tree
+    let l = open_own(mut t, "\u{1}pick", narrow)
+    t.nodes[l].own = .Cancel
+    t.nodes[l].on.close = OWN_HOOK
+    if !narrow { t.nodes[l].w = .Pt(w + 42.0) }
+    write(mut t, title, 13.0, 500, 0xF7F4F0C8)
+    match p.sort {
+        .Month => add_months(mut t, p, w)
+        .Time => add_time(mut t, p, w, true)
+        .Colour => add_colours(mut t, p, w)
+        .Moment => { add_days(mut t, p, today, w / 7.0); add_time(mut t, p, w, false) }
+        _ => add_days(mut t, p, today, w / 7.0)
+    }
+    open_answers(mut t)
+    if p.sort != .Colour {
+        let b = open_button(mut t, "\u{1}clear", narrow, false)
+        t.nodes[b].own = .Pick
+        t.nodes[b].count = CLEAR
+        write(mut t, "Clear", 13.0, 500, DARK_INK)
+        t.close()
+    }
+    let day = p.sort is .Day | .Week | .Moment
+    if day {
+        let b = open_button(mut t, "\u{1}today", narrow, true)
+        t.nodes[b].own = .Pick
+        t.nodes[b].count = TODAY
+        write(mut t, if p.sort is .Week { "This week" } else { "Today" }, 13.0, 500, DARK_INK)
+        t.close()
+    }
+    if p.sort is .Time | .Moment | .Colour {
+        let b = open_button(mut t, "\u{1}done", narrow, true)
+        t.nodes[b].own = .Pick
+        t.nodes[b].count = DONE
+        write(mut t, "Done", 13.0, 500, DARK_INK)
+        t.close()
+    }
+    t.close()
+    t.close()
+    s.tree = move t
+}
+
+/// What the field of a colour shows: the colour. False when it says none.
+fn Sheet.paint_colour(mut s: Sheet, n: Node, room: Box) -> bool {
+    if !s.tree.is(n.sort, "color") { return false }
+    let .Some(c) = colour(s.tree.text_of(n.value)) else { return false }
+    s.pic.rect(room, [4.0, 4.0, 4.0, 4.0], Paint.solid(c | 255), Paint.solid(0x88888877), [1.0, 1.0, 1.0, 1.0], Shade {})
+    true
+}

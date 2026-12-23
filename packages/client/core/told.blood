@@ -1,0 +1,234 @@
+/// What servers say: from the bytes of the live connection to pages that show it.
+namespace vampi_client.core
+
+/// The live connection `line` was opened.
+pub fn Core.opened(mut c: Core, line: u64, now: f64) { c.at(now); for l in mut c.lines { if l.number == line { l.opened(now) } } }
+/// Bytes came over it, as they are: pieces may end anywhere.
+pub fn Core.heard(mut c: Core, line: u64, bytes: [u8], now: f64) {
+    c.at(now)
+    for i in 0..c.lines.len() {
+        if c.lines[i].number != line { continue }
+        let told: Vec<Told> = []
+        c.lines[i].heard(bytes, now, mut told, mut c.desk)
+        c.tell_all(i, told)
+        return
+    }
+}
+/// It ended, or could not be opened: `status` is that of the answer, 0 when there was none.
+pub fn Core.dropped(mut c: Core, line: u64, status: u32, now: f64) { c.at(now); for l in mut c.lines { if l.number == line { l.dropped(mut c.desk, status) } } }
+
+/// The answer to [[Order.Send]] `n`; with `status` 0 there was none.
+pub fn Core.answered(mut c: Core, n: u64, status: u32, body: str, now: f64) {
+    c.at(now)
+    if n == c.pair_n && c.pairing { c.paired(status, body); return }
+    for i in 0..c.lines.len() {
+        if c.lines[i].phase is .Asking && c.lines[i].number == n { c.lines[i].met_by(mut c.desk, status, body); return }
+        if c.lines[i].post != n || n == 0 { continue }
+        let told: Vec<Told> = []
+        c.lines[i].answered(status, body, mut told, mut c.desk)
+        c.tell_all(i, told)
+        return
+    }
+}
+
+fn Core.tell_all(mut c: Core, i: u64, told: Vec<Told>) {
+    for t in told {
+        match t {
+            .Fresh => { c.lines[i].site.loosen(c.loads); if i == c.front { c.again() } }
+            .News { body } => c.news(i, body)
+            .Refused { list } => c.refused(i, list)
+            .Later { by } => if i == c.front { let _ = c.world.later(by); if c.went > 0 { c.went += by }; if c.styled > 0 { c.styled += by } }
+            .Renamed => { c.desk.links = true; c.save_homes() }
+        }
+    }
+}
+
+/// After a new start the server tells of what it keeps up to date, and all else may be old.
+priv fn Site.loosen(mut s: Site, loads: Vec<str>) {
+    s.loose = Set.new<str>()
+    for p in s.paths.keys() { if !p.starts_with("kit/") && !p.starts_with("screens/") && !loads.contains(p) { s.loose.insert(p.clone()) } }
+}
+
+/// The server forgot what this client wants: all of it once more.
+priv fn Core.again(mut c: Core) {
+    let f = c.front
+    if c.world.again() is .Ok(all) { for (name, cut) in fields_of(all) { c.lines[f].want(name, all[cut.from..cut.to].clone()); c.names.insert(name.clone()) } }
+    for (name, act) in c.words { c.lines[f].want(name, words_query(act)) }
+    for p in c.loads { c.lines[f].load(p) }
+}
+
+/// Steps that were turned down: what they changed is taken back, and the person is told why.
+priv fn Core.refused(mut c: Core, i: u64, list: str) {
+    let ns: Vec<str> = []
+    for cut in items_of(list) {
+        let v = parsed(list[cut.from..cut.to])
+        let n = int_in(v, "n")
+        ns.push("$n")
+        if i != c.front { continue }
+        c.notify(or(text_in(v, "why"), "That was refused."), "bad", "")
+        if n == c.went { c.went = 0; c.want = c.lines[i].site.page.clone(); c.way = .Replace }
+        if n == c.styled { c.styled = 0 }
+    }
+    if i == c.front && ns.len() > 0 { let _ = c.world.news("[]", 0, "[${joined(ns)}]") }
+}
+
+priv fn Core.news(mut c: Core, i: u64, body: str) {
+    let mine = i == c.front
+    let done: u64 = 0
+    let app = ""
+    let rows: Vec<str> = []
+    let asks = false
+    for (name, cut) in fields_of(body) {
+        match name {
+            "done" => done = std.num.parse_u64(body[cut.from..cut.to]) ?? 0
+            "app" => app = body[cut.from..cut.to].clone()
+            "modules" => c.modules(i, body[cut.from..cut.to])
+            "rows" => {
+                if !mine { continue }
+                let list = body[cut.from..cut.to].clone()
+                for x in items_of(list) { let row = list[x.from..x.to].clone(); if !c.words_came(row) { rows.push(row) } }
+            }
+            "asks" => asks = true
+            "say" => if mine { for x in items_of(body[cut.from..cut.to]) { let list = body[cut.from..cut.to].clone(); if parsed(list[x.from..x.to]) is .Str { value } { c.notify(value, "", "") } } }
+            "refused" => c.refused(i, body[cut.from..cut.to])
+            _ => {}
+        }
+    }
+    if asks { c.desk.links = true; if mine { c.asked() } else if c.desk.asleep || c.desk.away { c.call_for(i) } }
+    if mine {
+        if done > 0 { if c.went > 0 && done >= c.went { c.went = 0 }; if c.styled > 0 && done >= c.styled { c.styled = 0 } }
+        if rows.len() > 0 || done > 0 { if c.world.news("[${joined(rows)}]", done, "[]") is .Err(t) { c.hurt(t) } }
+    }
+    if app.len() > 0 { c.app(i, app) }
+}
+
+/// The open questions of the environment on the screen. Those a page answers by itself are left to the pages.
+fn Core.asked(mut c: Core) {
+    if c.front == NOWHERE { return }
+    let all = c.lines[c.front].asks.clone()
+    let mine: Vec<str> = []
+    for x in items_of(all) { let row = all[x.from..x.to].clone(); if field_in(row, "kind") != "\"choose\"" { mine.push(row) } }
+    c.sheet.ask("[${joined(mine)}]")
+    if c.desk.asleep || c.desk.away { c.call_for(c.front) }
+}
+/// Somebody who looks elsewhere is told that something waits for them.
+priv fn Core.call_for(mut c: Core, i: u64) {
+    let all = c.lines[i].asks.clone()
+    let n = c.lines[i].asked
+    let was = std.num.parse_u64(c.told.lookup("asks $i") ?? "0") ?? 0
+    c.told.insert("asks $i", "$n")
+    if n <= was { return }
+    let list = items_of(all)
+    let last = list[list.len() - 1]
+    c.desk.out.push(Order.Notify { title: c.lines[i].home.name.clone(), text: or(text_in(parsed(all[last.from..last.to]), "title"), "Something waits for your answer.") })
+}
+
+priv fn Core.modules(mut c: Core, i: u64, body: str) {
+    for (path, cut) in fields_of(field_in(body, "sources")) {
+        let all = field_in(body, "sources")
+        if parsed(all[cut.from..cut.to]) is .Str { value } {
+            c.stock.put(path, value)
+            c.desk.out.push(Order.Keep { name: "s.$path", text: value.clone(), secret: false })
+        }
+    }
+    let paths = field_in(body, "paths")
+    for (path, cut) in fields_of(paths) {
+        let hash = bare(paths, cut)
+        let _ = c.lines[i].site.gone.remove(path)
+        let _ = c.lines[i].site.loose.remove(path)
+        if c.stock.find(hash) is .None { c.lines[i].lack(hash) }
+        c.lines[i].site.paths.insert(path.clone(), hash)
+    }
+    for cut in items_of(field_in(body, "gone")) {
+        let list = field_in(body, "gone")
+        let path = list[cut.from + 1..cut.to - 1].clone()
+        let _ = c.lines[i].site.paths.remove(path)
+        c.lines[i].site.gone.insert(path)
+    }
+    if i == c.front { c.mods = true }
+    c.save_soon()
+}
+
+priv fn Core.app(mut c: Core, i: u64, app: str) {
+    let v = parsed(app)
+    for (name, cut) in fields_of(app) {
+        let raw = app[cut.from..cut.to].clone()
+        match name {
+            "page" => {
+                let p = vampi_client.at(v, "page")
+                let params = field_in(raw, "params")
+                let to = Spot { id: text_in(p, "id"), path: text_in(p, "path"), params: if params.starts_with("{") { params } else { "{}" } }
+                c.lines[i].site.page = to.clone()
+                c.lines[i].site.seeded = field_in(raw, "seeded") != "false"
+                if i == c.front && c.went == 0 && to.id.len() > 0 { c.led(to) }
+            }
+            "back" => c.lines[i].site.back = std.num.parse_u64(raw) ?? 0
+            "style" => if raw != "null" { let s = text_in(v, "style"); if i != c.front || c.styled == 0 { c.lines[i].site.style = if s.contains("/") { s } else { "styles/$s" } } }
+            "look" => c.lines[i].site.look = raw
+            "name" => if raw != "null" { let s = text_in(v, "name"); if s.len() > 0 && s != c.lines[i].home.name { c.lines[i].home.name = s; c.save_homes(); c.desk.links = true } }
+            _ => {}
+        }
+    }
+    c.save_soon()
+}
+
+/// The server says which page is open. Mostly that is the one already here.
+priv fn Core.led(mut c: Core, to: Spot) {
+    if to.is(c.want) { if c.want.path.len() == 0 { c.want.path = to.path.clone(); c.mods = true }; return }
+    // It resolved a name, or somebody else opened a page here, such as an agent.
+    if c.want.path.len() > 0 && c.way != .Back { c.trail.push(c.want.clone()); c.way = if c.view.path.len() == 0 { .Replace } else { .Push } }
+    c.want = to.clone()
+    c.mods = true
+}
+
+// Words of trusted buttons
+
+priv fn words_query(act: str) -> str { let v = parsed(act); if text_in(v, "show") == "pairing" { "{\"kind\":\"pairing\"}" } else { "{\"words\":$act}" } }
+
+/// A button needs its words. Those about this device are known here, all others the server gives.
+fn Core.need_words(mut c: Core, act: str) {
+    for (_, a) in c.words { if a == act { return } }
+    let v = parsed(act)
+    let url = text_in(v, "pair")
+    if vampi_client.at(v, "pair") is .Str { value: _ } {
+        let host = host_of(address_of(url))
+        c.sheet.trust(act, if host.len() > 0 { "Connect to $host" } else { "Connect" })
+        return
+    }
+    let gone = text_in(v, "forget")
+    if gone.len() > 0 && vampi_client.at(v, "connection") is .Null {
+        for l in c.lines { if l.home.id == gone { c.sheet.trust(act, "Remove ${l.home.name}"); return } }
+        return
+    }
+    if c.front == NOWHERE { return }
+    c.word_names += 1
+    let name = "t${c.word_names}"
+    c.words.push((name.clone(), act.clone()))
+    c.lines[c.front].want(name, words_query(act))
+    // Those of pages left long ago are let go of.
+    if c.words.len() > 80 {
+        let (old, was) = c.words[0].clone()
+        c.words = c.words.slice(1, c.words.len())
+        c.lines[c.front].drop(old)
+        c.sheet.unlearn(was)
+    }
+}
+/// Takes the answer to such a question. False when the entry `row` belongs to a page.
+priv fn Core.words_came(mut c: Core, row: str) -> bool {
+    let name = field_in(row, "q").replace("\"", "")
+    if !name.starts_with("t") { return false }
+    for (n, act) in c.words.clone() {
+        if n != name { continue }
+        let list = field_in(row, "rows")
+        let one = ""
+        for x in items_of(list) { one = list[x.from..x.to].clone() }
+        let ops = field_in(row, "ops")
+        if one.len() == 0 && ops.len() > 0 {
+            // Only what changed came. All of it is asked for again, which is as short.
+            for x in items_of(ops) { one = field_in(ops[x.from..x.to], "put") }
+            if one.len() == 0 { c.lines[c.front].want(name, words_query(act)); return true }
+        }
+        if one.len() > 0 { c.sheet.trust(act, one) } else if field_in(row, "error").len() > 0 { c.sheet.trust(act, "{\"button\":\"Not possible\",\"off\":${field_in(row, "error")}}") }
+    }
+    true
+}

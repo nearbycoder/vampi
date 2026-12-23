@@ -1,0 +1,46 @@
+/// The sources this device has, by their hash, and what became of them when they were compiled. The same hash is the same
+/// source in every environment, so all share them.
+namespace vampi_client.core
+
+struct Source { hash: str, text: str, module: Option<stage.Module> = .None, tried: bool = false, why: str = "", line: u32 = 0, used: u64 = 0 }
+
+struct Stock { all: Vec<Source> = [], by: Map<str, u32> = Map.new<str, u32>(), turn: u64 = 0 }
+
+/// How many are kept from one start to the next: what `have` can name.
+const KEPT: u64 = 300
+
+fn Stock.find(s: Stock, hash: str) -> Option<u64> { if s.by.lookup(hash) is .Some(i) { .Some(i.to_u64()) } else { .None } }
+fn Stock.put(mut s: Stock, hash: str, text: str) {
+    if s.by.contains(hash) { return }
+    s.by.insert(hash.clone(), s.all.len().to_u32())
+    s.all.push(Source { hash: hash.clone(), text: text.clone() })
+}
+/// Compiles source `i` once. `path` is where it lies, for what it says when it does not work.
+fn Stock.make(mut s: Stock, i: u64, path: str) -> bool {
+    s.turn += 1
+    s.all[i].used = s.turn
+    if !s.all[i].tried {
+        s.all[i].tried = true
+        match stage.compile(path, s.all[i].text) {
+            .Ok(m) => s.all[i].module = .Some(move m)
+            .Err(t) => { s.all[i].why = t.why.clone(); s.all[i].line = t.line }
+        }
+    }
+    s.all[i].module is .Some(_)
+}
+fn Stock.imports(s: Stock, i: u64) -> Vec<str> { match s.all[i].module { .Some(m) => m.facts().imports.clone(), .None => [] } }
+/// Forgets what was not used for long. Places are others afterwards: only for when nobody holds one.
+fn Stock.trim(mut s: Stock) {
+    let keep = Set.new<str>()
+    for h in s.recent() { keep.insert(h.clone()) }
+    let old = std.mem.replace(mut s.all, [])
+    s.by = Map.new<str, u32>()
+    for x in move old { if x.hash.starts_with("pack ") || keep.contains(x.hash) { s.by.insert(x.hash.clone(), s.all.len().to_u32()); s.all.push(move x) } }
+}
+/// The hashes that were used last, those of the pack left out.
+fn Stock.recent(s: Stock) -> Vec<str> {
+    let order: Vec<(u64, u64)> = []
+    for i in 0..s.all.len() { if !s.all[i].hash.starts_with("pack ") { order.push((s.all[i].used, i)) } }
+    order.sort_by({ a, b => { let (x, _) = a; let (y, _) = b; if x > y { .Less } else if x < y { .Greater } else { .Equal } } })
+    [{ let (_, i) = o; s.all[i].hash.clone() } for o in order.slice(0, std.num.min<u64>(order.len(), KEPT))]
+}
