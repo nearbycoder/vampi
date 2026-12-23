@@ -65,7 +65,7 @@ export class View {
     this.frames++
     if (this.fresh) this.readFields()
     this.placeFields()
-    if (this.fresh || this.rolled) { clearTimeout(this.reading); this.reading = setTimeout(() => this.readNames(), 120) }
+    if (this.fresh || this.rolled) { clearTimeout(this.reading); this.reading = setTimeout(() => this.readNames(), 120); this.unread = true }
     if (this.fresh || this.moved) this.pointer()
     this.fresh = this.rolled = this.moved = false
     this.hear()
@@ -129,6 +129,8 @@ export class View {
       const notched = e.deltaMode !== 0 || Math.max(Math.abs(dx), Math.abs(dy)) >= 50 && Number.isInteger(dy) && Number.isInteger(dx)
       if (this.core.wheel(x, y, dx, dy, notched, performance.now())) { e.preventDefault(); this.rolled = true; this.soon() }
     }, { passive: false })
+    // The names follow a moment later; whoever walks through them with the keys has them at once.
+    on(document, 'keydown', e => { if (e.key === 'Tab' && this.unread) { clearTimeout(this.reading); this.readNames() } }, { capture: true })
     on(el, 'keydown', e => {
       if (e.isComposing || e.keyCode === 229) return
       const name = nameOf(e), typing = field(e), mod = e.ctrlKey || e.metaKey
@@ -266,6 +268,7 @@ export class View {
 
   // Names. Buttons and texts in the order they are read, as elements nobody sees.
   readNames() {
+    this.unread = false
     const all = JSON.parse(this.core.tell(2)), list = this.names, kids = list.children
     let n = 0
     for (const m of all) {
