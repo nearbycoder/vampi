@@ -1,4 +1,4 @@
-/// The front desk answers HTTP. `docs/ARCHITECTURE.md` lists the routes.
+/// The front desk answers HTTP. docs/WIRE.md lists the routes.
 namespace vampi
 
 priv const ENVIRONMENT: u32 = 1
@@ -27,7 +27,7 @@ priv fn problem(status: u16, why: str) -> http.Outcome {
 priv fn body_of(req: http.Request) -> std.json.Value { std.json.Value.parse_bytes(req.body_bytes()) ?? std.json.Value.Null }
 
 /// The device a request proves it is, from its bearer token.
-priv fn device(req: http.Request) -> Option<str> needs { sql.Db } fails { sql.Error } {
+priv fn device(req: http.Request) -> Option<str> needs { crypt.Crypt } fails { crypt.Broken } {
     let .Some(token) = req.bearer() else { return .None }
     coven.device_of(token)?
 }
@@ -37,49 +37,41 @@ priv fn asked(pairs: Vec<(str, str)>, name: str) -> str {
     ""
 }
 
-/// Seats a screen and sends it what it lacks: everything, or for one that only lost its line what
-/// changed after the last event it `had`.
-priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Watch, http.SseHub, std.sys.Clock } fails { sql.Error } {
+/// Seats a client. One that only lost its line goes on after the last event it had.
+priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
     let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
     let client = asked(pairs, "client")
     if !coven.is_client(client) { return problem(400, "`client` must be 12 or more letters and digits") }
     let who = coven.Who { device, client }
     coven.resize(who, std.num.parse_f64(asked(pairs, "width")) ?? 0.0, std.num.parse_f64(asked(pairs, "height")) ?? 0.0)?
-    seat(meta.conn_id, who, asked(pairs, "knows") == "patch", std.num.parse_u64(asked(pairs, "last")) ?? 0, h)
-    show(h, .Some(who))?
+    let have = [x.clone() for x in asked(pairs, "have").split(".") if x.len() == 16]
+    join(meta.conn_id, who, have, std.num.parse_i64(asked(pairs, "last")) ?? 0, h)?
+    send(h)?
     .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 8_388_608, heartbeat_ms: 15_000 } }
 }
 
 priv fn act(req: http.Request, h: Hall) -> http.Outcome
-    needs { sql.Db, crypt.Watch, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
     let body = body_of(req)
     let client = veins.str_at(body, "client")
     if !coven.is_client(client) { return problem(400, "`client` must be 12 or more letters and digits") }
     let fx: Vec<coven.Effect> = []
-    let who = coven.Who { device, client }
-    if hear_client(who, body, h) && veins.at(body, "do").len() == 0 {
-        show(h, .Some(who))?
-        return json(200, "{}")
-    }
-    let trouble = try {
-        coven.act(who, veins.at(body, "do"), veins.at(body, "form"), mut fx)?
-        ""
-    } catch {
-        coven.Refused { why } => why
-        _ => ?
-    }
-    coven.notice(who, trouble)?
-    // Actions before a refused one have happened, so their host work still has to.
+    let r = take_room(h)
+    let answer: Option<std.json.Value> = .None
+    let broken = ""
+    try { answer = r.post(coven.Who { device, client }, body, mut fx)? } catch { crypt.Broken { why } => broken = "${why} " }
+    put_room(h, move r)
+    // Steps before a broken one have happened, so their host work still has to.
     perform(fx, h)?
-    // The one who pressed sees the answer now, and everyone else at the next round.
-    show(h, .Some(who))?
-    if trouble.len() > 0 { problem(400, trouble) } else { json(200, "{}") }
+    if broken.len() > 0 { fail crypt.Broken { why: broken } }
+    send(h)?
+    match answer { .Some(v) => json(200, v.encode()), .None => problem(409, "connect to /api/live first") }
 }
 
-priv fn pair(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn pair(req: http.Request, h: Hall) -> http.Outcome needs { crypt.Crypt, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
     let body = body_of(req)
     let token = try { coven.pair(veins.str_at(body, "code"), veins.str_at(body, "device"))? } catch {
         coven.Refused { why } => return problem(403, why)
@@ -102,7 +94,9 @@ priv fn run_of(req: http.Request, h: Hall) -> Option<coven.Run> {
     }
 }
 
-priv fn mcp(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+priv fn mcp(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
+ {
     // Browsers always send Origin and agents never do.
     if req.header("origin") is .Some(_) { return problem(403, "not for browsers") }
     let .Some(r) = run_of(req, h) else { return problem(401, "this run has ended") }
@@ -111,7 +105,7 @@ priv fn mcp(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome 
 
 /// A delivery for a hook feed. Its signature is the only proof accepted, and a wrong one says
 /// nothing about which feeds exist.
-priv fn hook(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+priv fn hook(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Crypt, coven.Shelf, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let fx: Vec<coven.Effect> = []
     let taken = coven.on_hook(req.param(0) ?? "", req.body_bytes(), req.header("x-hub-signature-256") ?? "", h.zone, mut fx)?
     perform(fx, h)?
@@ -128,7 +122,7 @@ priv const BACK_PAGE: str = r##"<!doctype html><html lang="en"><meta charset="ut
 <main><h1>@TITLE@</h1><p>@WORDS@</p></main></html>"##
 
 /// Where a browser ends after a sign-in at another service. Nothing from the address is repeated.
-priv fn back(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+priv fn back(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, crypt.Crypt, coven.Shelf, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let fx: Vec<coven.Effect> = []
     let l = coven.on_back(std.bytes.to_str(req.query()) ?? "", mut fx)?
     perform(fx, h)?
@@ -159,13 +153,13 @@ priv fn preflight() -> http.Outcome {
 }
 
 priv layer Desk(h: Hall): http.Exchange
-    needs { sql.Db, crypt.Watch, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
 {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/environment", ENVIRONMENT)?
         b.add_with_plan(.Post, "/api/pair", PAIR, .Buffer { max_bytes: .Some(4096) })?
         b.add_stream(.Get, "/api/live", LIVE)?
-        b.add_with_plan(.Post, "/api/act", ACT, .Buffer { max_bytes: .Some(262_144) })?
+        b.add_with_plan(.Post, "/api/act", ACT, .Buffer { max_bytes: .Some(1_048_576) })?
         b.add(.Post, "/mcp", MCP)?
         b.add(.Post, "/hook/{feed}", HOOK)?
         b.add(.Get, "/bond/back", BACK)?
@@ -187,8 +181,8 @@ priv layer Desk(h: Hall): http.Exchange
                 FILE => file(req.param(0) ?? "", h.nest.web),
                 _ => if req.method() is .Options { preflight() } else { problem(if meta.match_status == 405 { 405 } else { 404 }, "not found") }
             }
-        } catch { e => {
-            std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}")
+        } catch { crypt.Broken { why } => {
+            std.sys.Stdio.eprintln("vampi: the database failed: $why")
             problem(500, "the server had a problem; its log says more")
         } }
     }
@@ -205,7 +199,7 @@ priv layer Desk(h: Hall): http.Exchange
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
         if meta.route_id == LIVE { leave(meta.conn_id, h) }
         if meta.route_id == MCP {
-            mcp_closed(meta.conn_id, h) catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
+            mcp_closed(meta.conn_id, h) catch { crypt.Broken { why } => std.sys.Stdio.eprintln("vampi: the database failed: $why") }
         }
     }
 }

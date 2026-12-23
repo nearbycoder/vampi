@@ -16,7 +16,7 @@ priv struct Held { flight: u64, conn: http.ConnId, call: str, token: str, beat: 
 priv fn send_errand(e: bond.Errand, h: Hall) { let _ = if bond.is_api(e) { h.asks.try_send(e.clone()) } else { h.errands.try_send(e.clone()) } }
 
 /// Stores what connected servers answered since the last tick. `true` when there was anything.
-priv fn hear_bonds(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+priv fn hear_bonds(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let any = false
     loop {
         let r = match h.replies.try_recv() { .Ok(x) => move x, .Err(_) => break }
@@ -34,10 +34,10 @@ priv fn hear_bonds(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Rando
 
 /// Answers an agent's message to `/mcp`, now or once `coven` has the answer.
 priv fn mcp_answer(run: coven.Run, conn: http.ConnId, body: str, h: Hall) -> http.Outcome
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let fx: Vec<coven.Effect> = []
-    let r = coven.serve_mcp(run, body, mut fx)?
+    let r = coven.mcp(run, body, mut fx)?
     let flight: u64 = 0
     if r.held.len() > 0 {
         flight = std.sync.Mutex.with(h.den) { mut d =>
@@ -83,7 +83,7 @@ priv fn pull_held(flight: u64, mut out: std.bytes.Bytes, h: Hall) -> http.PullSt
 }
 
 /// A connection to `/mcp` closed. When it still waited for an answer, nobody hears that answer now.
-priv fn mcp_closed(conn: http.ConnId, h: Hall) needs { sql.Db } fails { sql.Error } {
+priv fn mcp_closed(conn: http.ConnId, h: Hall) needs { crypt.Crypt } fails { crypt.Broken } {
     let left = std.sync.Mutex.with(h.den) { mut d =>
         let out = [x.call.clone() for x in d.held if x.conn == conn && x.answer is .None]
         d.held.retain { x => x.conn != conn }
