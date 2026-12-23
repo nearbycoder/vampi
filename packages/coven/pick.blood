@@ -64,8 +64,7 @@ priv fn unpick(who: Who, which: std.json.Value) needs { sql.Db } fails { sql.Err
 priv fn thing_words(seat: std.json.Value, at: str, rec: str, said: str) -> str needs { sql.Db } fails { sql.Error } {
     let screen = canvas(crypt.set_field(seat, "pick", flag(true)), open_view(seat)?)?
     let .Some(node) = drawn_at(screen, at, rec) else { return if said.trim().len() > 0 { said.trim() } else { "Part of the screen" } }
-    let inside: Vec<str> = []
-    words_in(node, mut inside)
+    let inside = words_of(node)
     let parts = rec.split("/")
     if parts.len() == 2 {
         let title = title_of(crypt.get(parts[0], parts[1])? ?? empty())
@@ -82,11 +81,23 @@ priv fn thing_words(seat: std.json.Value, at: str, rec: str, said: str) -> str n
 
 priv fn drawn_at(node: std.json.Value, at: str, rec: str) -> Option<std.json.Value> {
     if glamour.str_at(node, "at") == at && glamour.str_at(node, "rec") == rec { return .Some(node.clone()) }
-    for kid in nodes_in(glamour.at(node, "children")) { if drawn_at(kid, at, rec) is .Some(n) { return .Some(n) } }
+    for kid in nodes_in(glamour.at(node, "children")) {
+        if drawn_at(kid, at, rec) is .Some(n) {
+            // The words of a row that does something when pressed are a button to a person.
+            let (whole, part) = (words_of(node), words_of(n))
+            return .Some(if has(node, "do") && part.len() > 0 && whole == part { crypt.set_field(n, "do", glamour.at(node, "do")) } else { n.clone() })
+        }
+    }
     .None
 }
 
 /// The words a drawn node shows, in reading order.
+priv fn words_of(node: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    words_in(node, mut out)
+    out
+}
+
 priv fn words_in(node: std.json.Value, mut out: Vec<str>) {
     for field in ["text", "placeholder", "label"] {
         let s = glamour.str_at(node, field).trim()

@@ -109,6 +109,10 @@ test "things are selected by what the server says they are, and let go of" {
         let _ = does(r#"[{"picked":{"at":"face#root","rec":"cards/a","words":"x"}},{"picked":{"at":"face#root.children[1]","rec":"cards/a","words":"x"}},{"picked":{"at":"list#root.children[1]","words":"x"}}]"#)?
         assert std.text.join([glamour.str_at(p, "words") for p in chosen()?], "|") == "Card: Polish fangs|Text: Mina|Button: Add card"
         assert glamour.str_at(chosen()?[0], "view") == "face"
+        crypt.put("views", "home", json(r#"{"title":"Home","root":{"type":"row","do":[],"children":[{"type":"icon","name":"plus"},{"type":"text","text":"Add book"}]}}"#), "seed")?
+        let _ = does(r#"[{"go":"home"},{"picked":{"at":"home#root.children[1]"}}]"#)?
+        assert glamour.str_at(chosen()?[3], "words") == "Button: Add book"
+        let _ = does(r#"[{"picked":{"at":"home#root.children[1]"}},{"go":"list"}]"#)?
         let _ = does(r#"[{"picked":{"at":"face#root","rec":"cards/a"}}]"#)?
         assert chosen()?.len() == 2
         let _ = does("[{\"unpick\":\"${glamour.str_at(chosen()?[0], "id")}\"}]")?
@@ -179,5 +183,16 @@ test "in the chat of a phone, words are about the view it was opened from" {
         begin()?
         crypt.put("views", "chat", json(r#"{"title":"Chat","root":{"type":"col"}}"#), "seed")?
         assert prompt_in(does(r#"[{"go":"board"},{"go":"chat"},{"ask":"Hi"}]"#)?).contains("with `board` open")
+    }
+}
+
+test "a view too long to send is named, and what is selected in it still comes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        begin()?
+        let long = ""
+        for _i in 0..4000 { long.push("many words ") }
+        crypt.put("views", "list", crypt.set_field(json(LIST), "root", json("{\"type\":\"col\",\"children\":[{\"type\":\"text\",\"text\":\"$long\"},{\"type\":\"badge\",\"text\":\"New\"}]}")), "seed")?
+        let p = prompt_in(does(r#"[{"go":"list"},{"picked":{"at":"list#root.children[1]"}},{"ask":"Hi"}]"#)?)
+        assert p.len() < 3000 && p.contains("Read it with get_view") && p.contains("\"Badge: New\", drawn by `list#root.children[1]`: {\"type\": \"badge\"")
     }
 }
