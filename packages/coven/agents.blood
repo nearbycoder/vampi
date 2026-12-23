@@ -3,7 +3,9 @@
 namespace coven
 
 pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
-    if crypt.meta("agent")? is .Some(a) { return a }
+    let picked = crypt.meta("agent")? ?? ""
+    // One that has gone since it was picked gives way to one that is here.
+    if picked.len() > 0 && glamour.str_at(crypt.get("agents", picked)? ?? empty(), "status") != "missing" { return picked }
     for a in crypt.all("agents")? { if glamour.str_at(a, "status") == "ready" { return glamour.str_at(a, "id") } }
     "claude"
 }
@@ -13,7 +15,8 @@ pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
 priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let chat = glamour.str_at(seat(who)?, "chat")
     let agent = if has(a, "agent") { glamour.str_at(a, "agent") } else if chat.len() > 0 { chat_field(chat, "agent")? } else { default_agent()? }
-    if crypt.get("agents", agent)? is .None { fail Refused { why: "there is no agent called `$agent` here" } }
+    let .Some(found) = crypt.get("agents", agent)? else { fail Refused { why: "there is no agent called `$agent` here" } }
+    if glamour.str_at(found, "status") == "missing" { fail Refused { why: "${agent_name(found)} is not installed yet" } }
     let picked = std.json.object()
     for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(glamour.str_at(a, name))) } }
     let picked = picked.finish()
@@ -31,16 +34,110 @@ priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } 
 
 /// `{"setup":"codex","task":"install"}`: installs, updates or signs in to an agent. Tasks: `look`
 /// (every agent), `models`, `account`, `install`, `update`, `sign_in` with `method`, `code` with the
-/// one-time `code`, `sign_out` and `cancel`.
+/// one-time `code`, `sign_out` and `cancel`. The record shows the task at once, so a press is felt
+/// before the work starts, and [[on_news]] takes it off again.
 priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let agent = glamour.str_at(a, "setup")
     let task = glamour.str_at(a, "task")
-    if task != "look" && crypt.get("agents", agent)? is .None { fail Refused { why: "there is no agent called `$agent` here" } }
-    let value = if task == "code" { glamour.str_at(a, "code") } else { glamour.str_at(a, "method") }
+    if task == "look" {
+        crypt.set_meta("looking", "1")?
+        fx.push(.Chore { agent: "", task, value: "" })
+        return
+    }
+    let .Some(now) = crypt.get("agents", agent)? else { fail Refused { why: "there is no agent called `$agent` here" } }
+    let name = agent_name(now)
+    let doing = glamour.str_at(now, "task")
+    let here = glamour.str_at(now, "status") != "missing"
+    let value = ""
+    match task {
+        "account" => {}
+        "cancel" => {
+            // It may have ended while the finger was on its way.
+            if doing.len() == 0 { return }
+            update("agents", agent, one("step", text("Stopping")))?
+        }
+        "code" => {
+            value = glamour.str_at(a, "code").trim()
+            if doing != "sign_in" { fail Refused { why: "$name is not waiting for a code" } }
+            if value.len() == 0 { fail Refused { why: "type the code first" } }
+        }
+        "models" | "install" | "update" | "sign_in" | "sign_out" => {
+            if doing.len() > 0 { fail Refused { why: "$name is ${busy_words(doing)}. Wait for it, or cancel it first." } }
+            if task == "install" && here { fail Refused { why: "$name is already installed" } }
+            if task != "install" && !here { fail Refused { why: "$name is not installed yet" } }
+            // Its program must not change, nor its login go away, under a running chat.
+            if (task == "update" || task == "sign_out") && works_in_a_chat(agent)? {
+                fail Refused { why: "$name is working in a chat. Wait for it, or stop it first." }
+            }
+            value = glamour.str_at(a, "method")
+            update("agents", agent, task_fields(task, if task == "install" || task == "update" { "Starting" } else { "" }, ""))?
+        }
+        _ => fail Refused { why: "there is no agent task called `$task`" },
+    }
     fx.push(.Chore { agent, task, value })
+}
+
+priv fn agent_name(v: std.json.Value) -> str {
+    let name = glamour.str_at(v, "name")
+    if name.len() > 0 { name } else { glamour.str_at(v, "id") }
+}
+
+priv fn busy_words(task: str) -> str {
+    match task {
+        "install" => "being installed",
+        "update" => "being updated",
+        "sign_in" => "signing in",
+        "sign_out" => "signing out",
+        _ => "loading its models",
+    }
+}
+
+/// The fields about a task, with everything an earlier one left taken off.
+priv fn task_fields(task: str, step: str, trouble: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("task", text(task))
+    o.push("step", text(step))
+    o.push("trouble", text(trouble))
+    for name in ["link", "code", "wants_code"] { o.push(name, .Null) }
+    o.finish()
+}
+
+priv fn works_in_a_chat(agent: str) -> bool needs { sql.Db } fails { sql.Error } {
+    for c in crypt.all("chats")? { if glamour.str_at(c, "status") == "running" && glamour.str_at(c, "agent") == agent { return true } }
+    false
+}
+
+/// Refuses a prompt while its agent's program is being replaced or its login changed.
+priv fn check_free(agent: str) needs { sql.Db } fails { sql.Error, Refused } {
+    let now = crypt.get("agents", agent)? ?? return
+    let doing = glamour.str_at(now, "task")
+    if doing.len() > 0 && doing != "models" { fail Refused { why: "${agent_name(now)} is ${busy_words(doing)}. Ask again when that is done." } }
 }
 
 /// News about an agent from the host: fields to lay over its record.
 pub fn on_news(agent: str, fields: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    update("agents", agent, fields)?
+    let now = crypt.get("agents", agent)? ?? empty()
+    let next = fields.clone()
+    if has(fields, "models") {
+        // An agent that would not say this time keeps the models we knew, so there is always a choice.
+        if glamour.at(fields, "models").len() == 0 && glamour.at(now, "models").len() > 0 { next = crypt.merge(next, one("models", .Null)) }
+        // Models also load on their own, beside another task, which this must not end.
+        if glamour.str_at(now, "task") == "models" { next = crypt.merge(next, one("task", text(""))) }
+    }
+    // It did not start before and does now, so why it did not is history.
+    if glamour.str_at(now, "status") == "missing" && glamour.str_at(fields, "status") == "ready" && !has(fields, "trouble") {
+        next = crypt.merge(next, one("trouble", text("")))
+    }
+    // `next` leaves a field alone by not having it: a null would take it off the record.
+    update("agents", agent, next)?
+}
+
+/// Takes off tasks that an earlier server never finished.
+priv fn recover_agents() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    for v in crypt.all("agents")? {
+        let task = glamour.str_at(v, "task")
+        if task.len() == 0 { continue }
+        let why = if task == "models" { "" } else { "Vampi stopped while ${agent_name(v)} was ${busy_words(task)}. Try again." }
+        update("agents", glamour.str_at(v, "id"), task_fields("", "", why))?
+    }
 }
