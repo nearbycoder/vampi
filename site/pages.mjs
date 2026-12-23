@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import { readPack } from './split.mjs'
-import { GROUPS, HEADLINE, apart, fileOf, hueOf, small, wear } from './wear.mjs'
+import { GROUPS, HEADLINE, apart, fileOf, hueOf, outline, small, wear } from './wear.mjs'
 import { FEATURED, SHOW, NEXT, TOPIC_WORDS } from './chosen.mjs'
 
 const out = process.argv[2] ?? 'dist/site', page = f => new URL(`page/${f}`, import.meta.url), text = f => fs.readFileSync(page(f), 'utf8')
@@ -77,7 +77,7 @@ const trail = (...l) => ({ '@type': 'BreadcrumbList', itemListElement: l.map(([n
 const card = (a, base, now) => { const src = `${base}shots/apps/${a.id}.webp`, tall = `${base}shots/apps/${a.id}-phone.webp`; return `<li class="card" data-app="${a.id}"><a href="${base}apps/${a.id}/"><span class="pic" style="--c:${a.ground}">${now ? `<img data-src="${src}" data-tall="${tall}" width="720" height="480" alt="">` : `<picture><source media="(max-width:700px)" srcset="${tall}" width="390" height="520"><img loading="lazy" src="${src}" width="720" height="480" alt=""></picture>`}</span><b>${esc(a.title)}</b><small>${esc(a.about)}</small></a><button data-copy="page/${a.id}" aria-label="Copy the page ${esc(a.title)}">Copy</button></li>` }
 const swatch = (d, base, on) => {
   const l = d.look, v = [`--g:${l.ground}`, `--t:${l.text}`, `--a:${l.accent}`, `--l:${l.line}`, l.corner && `--r:${l.corner}px`, l.stroke !== 1 && `--s:${l.stroke}px`].filter(Boolean).join(';')
-  return `<a href="${d === first ? base || './' : `${base}designs/${d.id}/`}" data-design-is="${d.id}" data-about="${esc(d.about)}" data-in="${[...new Set([...d.tags, ...d.groups]), hueOf(l.ground), hueOf(l.accent), l.face].filter(Boolean).join(' ')}" data-face="${l.face} ${l.weight}" data-arrives="${d.arrives}"${d.free ? ' data-free="1"' : ''} style="${v}"${on ? ' aria-current="true"' : ''}>${esc(d.title)}</a>`
+  return `<a href="${d === first ? base || './' : `${base}designs/${d.id}/`}" data-design-is="${d.id}" data-about="${esc(d.about)}" data-in="${[...new Set([...d.tags, ...d.groups]), hueOf(l.ground), hueOf(l.accent), l.face].filter(Boolean).join(' ')}" data-face="${l.face} ${l.weight}" data-arrives="${d.arrives}" style="${v}"${on ? ' aria-current="true"' : ''}>${esc(d.title)}</a>`
 }
 const topicLinks = (base, now, all = true) => `<nav class="topics" aria-label="Topics">${all ? `<a href="${base}apps/"${now === '' ? ' aria-current="true"' : ''}>All</a>` : ''}${topics.map(t => `<a href="${base}topics/${t.id}/" data-topic="${t.id}"${now === t.id ? ' aria-current="true"' : ''}>${t.title}</a>`).join('')}</nav>`
 const search = id => `<label>${svg('search')}<input id="${id}" type="search" placeholder="Find an app" aria-label="Find an app" autocomplete="off" spellcheck="false"></label>`
@@ -101,7 +101,7 @@ ${top('', '', `<div class="depth" hidden><span aria-hidden="true">Less</span><in
   <p class="acts"><a class="solid" href="#run">Run it yourself</a><a class="lined" href="${SOURCE}">Read the source</a></p>
   <div class="choose">
     <h2 class="label" id="see">See it as</h2>
-    <nav class="strip" aria-labelledby="see">${designs.map((d, i) => swatch(d, '', !i)).join('')}</nav>
+    <nav class="strip" aria-labelledby="see">${designs.slice(0, 7).map((d, i) => swatch(d, '', !i)).join('')}<span class="rest">${designs.slice(7).map(d => swatch(d, '')).join('')}</span></nav>
     <p class="seek"><button data-do="find" aria-expanded="false" aria-controls="ways">All designs</button><button class="lined" data-part="style" data-do="copy-style">Copy style</button></p>
     <div class="ways" id="ways" hidden><div role="group" aria-label="Kinds of design"><button data-way="" aria-pressed="true">All ${designs.length}</button>${Object.entries(GROUPS).filter(([g]) => designs.some(d => d.tags.includes(g))).map(([g, t]) => `<button data-way="${g}" aria-pressed="false">${t}</button>`).join('')}</div><input type="search" placeholder="red, print, calm…" aria-label="Find a design" autocomplete="off" spellcheck="false"><button data-do="surprise">Surprise me</button></div>
   </div>
@@ -300,7 +300,9 @@ write('gallery/index.html', `<!doctype html><html lang="en"><meta charset="utf-8
 const day = new Date().toISOString().slice(0, 10), urls = ['', 'apps/', 'designs/', 'show/', ...topics.map(t => `topics/${t.id}/`), ...worn.map(d => `designs/${d.id}/`), ...apps.map(a => `apps/${a.id}/`)]
 write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u => `<url><loc>${HOME}${u}</loc><lastmod>${day}</lastmod></url>`).join('\n')}\n</urlset>\n`)
 write('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${HOME}sitemap.xml\n`)
-write('designs.json', JSON.stringify(worn.map(d => [d.id, d.title, d.about])))
+write('designs.json', JSON.stringify(worn.map(d => [d.id, d.title, d.about, [d.look.ground, d.look.text, d.look.accent].map(c => c.slice(1, 7)).join('')])))
+// The names of the letters to choose from, each drawn in its own.
+write('letters.json', JSON.stringify(Object.fromEntries([...text('make.js').matchAll(/(\w+): \['([^']+)', (\d+)\]/g)].map(([, f, name, w]) => [f, outline(f, +w, name)]))))
 write('show.json', JSON.stringify(SHOW.map(x => { const [app, style] = [x].flat(), a = appOf.get(app), d = worn.find(o => o.id === (style ?? app)); return { app: a?.id, style: d?.id, title: [a?.title, d?.title].filter(Boolean).join(', in '), about: (a ?? d).about } })))
 
 write('base.css', small(text('base.css')))

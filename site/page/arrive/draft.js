@@ -1,12 +1,15 @@
-// Drawn: the sheet is laid out, then every line, with its ends running past the corners, and the words when the lines stand.
-import { add, box, play, smooth } from '../arrive.js'
-export default { ms: 760, veil: true, fresh: ['.first .lead', '.first .acts', '.choose', '.told', '.top', '.head'], go({ w, h, x, y, look, veil, ms, parts, fresh }) {
-  const word = parts.filter(p => p.n[0] === 'w').map(p => p.b), title = word.length ? [{ left: word[0].left, right: word.at(-1).right, top: Math.min(...word.map(r => r.top)), bottom: Math.max(...word.map(r => r.bottom)) }] : []
-  const lines = [...fresh.map(f => f.r), ...title, ...parts.filter(p => p.n[0] !== 'w').map(p => p.b)].flatMap(r => [[0, r.top, w, r.top], [r.left, 0, r.left, h], [w, r.bottom, 0, r.bottom], [r.right, h, r.right, 0]]).filter(l => l[0] === l[2] ? l[0] > 1 && l[0] < w - 1 : l[1] > 1 && l[1] < h - 1), once = [...new Map(lines.map(l => [l.map(v => Math.round(v / 6)).sort().join(), l])).values()].slice(0, 26)
-  add(veil, 'inset:0', `<svg width="${w}" height="${h}" fill="none" stroke="${look.text}">${once.map(l => `<path pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="1" d="M${l[0]} ${l[1]}L${l[2]} ${l[3]}"/>`).join('')}</svg>`).querySelectorAll('path').forEach((p, i) => {
-    play(p, [{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], { duration: 240, delay: i * 7, easing: 'cubic-bezier(.5,0,.2,1)' }); play(p, [{ opacity: .85 }, { opacity: 0 }], { duration: 240, delay: ms - 250 })
-  })
-  const far = Math.max(y, h - y), write = [{ clipPath: 'inset(-5% 100% -5% 0)' }, { clipPath: 'inset(-5% -2% -5% 0)' }], pen = { duration: 300, easing: 'cubic-bezier(.4,0,.2,1)' }
-  return { cells: [{ from: box(0, y, w, 0), to: box(0, y - far, w, far * 2), a: 0, b: .42, by: smooth }], travel: [0, .62],
-    come: i => ({ in: write, at: { ...pen, delay: 90 + i * 34 } }) }
+// Drawn: the sheet is rolled out from the hand, lines are ruled over it from edge to edge, and it is rolled up again.
+import { BOTH } from '../arrive.js'
+export default { in: 360, out: 400, go({ w, h, x, y, small, piece }) {
+  const line = 'color-mix(in srgb,var(--text) 16%,transparent)', grid = `linear-gradient(${line} 1px,transparent 1px) 0 0/100% 40px,linear-gradient(90deg,${line} 1px,transparent 1px) 0 0/40px 100%,var(--ground)`
+  piece({ at: [0, 0, w, y + 1], css: `background:${grid}`, from: 'translateY(-101%)', to: 'translateY(-101%)', b: .7, by: BOTH, off: BOTH, c: .2 })
+  piece({ at: [0, y, w, h - y + 1], css: `background:${grid}`, from: 'translateY(101%)', to: 'translateY(101%)', b: .7, by: BOTH, off: BOTH, c: .2 })
+  const n = small ? 3 : 5
+  for (let i = 0; i < n; i++) {
+    const t = (i + .5) / n, a = .3 + i / n * .3, at = { a, b: a + .4, c: i / n * .2, d: i / n * .2 + .4, by: BOTH, off: BOTH }
+    piece({ at: [0, h * t, w, 1.5], css: `background:var(--text);transform-origin:${i % 2 ? 0 : '100%'} 0`, from: 'scaleX(0)', to: 'scaleX(0)', ...at })
+    piece({ at: [w * t, 0, 1.5, h], css: `background:var(--text);transform-origin:0 ${i % 2 ? '100%' : 0}`, from: 'scaleY(0)', to: 'scaleY(0)', ...at })
+  }
+  // The point of the compass stands where the press was.
+  piece({ at: [x - 46, y - 46, 92, 92], css: 'border:1.5px solid var(--text);border-radius:50%', from: 'scale(0)', to: 'scale(0)', a: .35, b: 1, c: 0, d: .5 })
 } }

@@ -1,6 +1,6 @@
-// Rings about the hand, all at once: each widens until it meets the next.
-import { smooth } from '../arrive.js'
-export default { ms: 720, go({ w, h, x, y }) {
-  const far = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)) * 1.03, m = w < 700 ? 8 : 9, n = 28, d = far / m, round = r => Array.from({ length: n + 1 }, (_, i) => [x + Math.cos(i / n * Math.PI * 2) * r, y + Math.sin(i / n * Math.PI * 2) * r])
-  return { travel: [.06, .8], cells: Array.from({ length: m }, (_, i) => { const inner = round(i * d), a = i / m * .3; return { from: [...inner, ...round(i * d).reverse()], to: [...inner, ...round((i + 1) * d + .8).reverse()], a, b: a + .7, by: smooth } }) }
+// Rings of black and white grow from the hand until the last one fills the window, and shrink away into its middle.
+export default { in: 400, out: 420, go({ w, h, x, y, piece }) {
+  const n = 8, tx = w / 2, ty = h * .42, far = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)) * 1.02 + Math.hypot(x - tx, y - ty)
+  for (let i = 0; i < n; i++) { const a = i / n * .5, r = far * (1 - i * .035)
+    piece({ at: [x - r, y - r, r * 2, r * 2], css: `background:${i % 2 ? '#fff' : '#111'};border-radius:50%`, soft: 5, from: 'scale(0)', to: `translate(${(tx - x).toFixed(1)}px,${(ty - y).toFixed(1)}px) scale(0)`, a, b: a + .5, c: (n - 1 - i) / n * .5, d: (n - 1 - i) / n * .5 + .5, by: 'cubic-bezier(.3,.3,.4,1)', off: 'cubic-bezier(.6,0,.6,.7)' }) }
 } }

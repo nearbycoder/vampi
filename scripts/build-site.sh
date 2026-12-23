@@ -17,9 +17,9 @@ node site/split.mjs dist/vampi.pack "$out"
 cp -R dist/web/. "$out/app/"
 rm -f "$out/app/manifest.json" "$out/app/keeper.js"
 cp lab/ref/copy.mjs "$out/copy.js"
-cp site/app/net.js "$out/app/"
-# The client as it ships, but its network is the worker next to it.
-sed -e 's/src="client.js"/src="net.js"/' -e '/manifest.json/d' -e 's/<title>.*/<title>Vampi, live<\/title>/' apps/web/shell/index.html > "$out/app/index.html"
+cp site/app/net.js site/app/wire.js site/app/page.js site/app/work.js "$out/app/"
+# The client as it ships, but its network is the worker next to it, and it draws in a worker of its own, which fetches what it needs.
+sed -e 's/src="client.js"/src="net.js"/' -e '/manifest.json/d' -e '/modulepreload/d' -e 's/<title>.*/<title>Vampi, live<\/title>/' apps/web/shell/index.html > "$out/app/index.html"
 grep -q 'src="net.js"' "$out/app/index.html"
 cp site/demo/*.js site/demo/*.json "$out/demo/"
 cp assets/icon.svg assets/icon-192.png assets/og.png "$out/"
@@ -30,5 +30,13 @@ node apps/demo/try.mjs "$out/demo"
 # On a machine that others use too, BUDGET=--loose only reports the times and still holds the page to its weight and its shifts.
 node site/check.mjs "$out" --tour 20
 node site/budget.mjs "$out" ${BUDGET:-}
+# How long the page is busy at one go while it changes, is scrolled and runs the app: as wide, as on a phone, and on a phone that is four
+# times slower. In processor time, so another user of the machine does not matter much.
+node site/smooth.mjs "$out" --wide & wide=$!
+node site/smooth.mjs "$out" --phone & phone=$!
+node site/smooth.mjs "$out" --phone --slow 4 --only change,depth,drops,live & slow=$!
+# What drops down, used with keys, a mouse and a finger, and read in every design.
+node site/drops.mjs "$out" & drops=$!
+wait $wide; wait $phone; wait $slow; wait $drops
 echo "$out is ready"
 [ "${1:-}" != serve ] || exec node site/serve.mjs "$out" 8080

@@ -11,13 +11,22 @@ const [root, shape, ids, out] = process.argv.slice(2), list = ids.split(','), ph
 const b = await chromium.launch({ channel: 'chrome' }), p = await b.newPage({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, isMobile: phone, hasTouch: phone }), dev = await p.context().newCDPSession(p)
 let n = 0; const take = async (times = 1) => { const { data } = await dev.send('Page.captureScreenshot', { format: 'jpeg', quality: 92 }); for (let i = 0; i < times; i++) fs.writeFileSync(`${dir}/${String(n++).padStart(5, '0')}.jpg`, Buffer.from(data, 'base64')) }
 await p.goto(`${s.url}${list[0] === 'way' || list[0] === 'vampi' ? '' : `?design=${list[0]}`}`, { waitUntil: 'networkidle' })
-await p.evaluate(() => { const old = document.startViewTransition; document.startViewTransition = function (f) { return self.change = old.call(document, f) }; self.moves = () => document.getAnimations().filter(a => a.effect.getTiming().iterations !== Infinity) })
-// One press and the movement it starts, if it starts one.
+// Every movement is held as it is made. The clock of the pictures goes evenly too: the site looks at it to see whether a device keeps up.
+await p.evaluate(() => {
+  const old = Element.prototype.animate, raf = self.requestAnimationFrame.bind(self); let t = 0; self.fresh = []; self.film = false
+  Element.prototype.animate = function (...a) { const m = old.apply(this, a); if (self.film && m.effect.getTiming().iterations !== Infinity) { m.pause(); fresh.push(m) } return m }
+  self.requestAnimationFrame = f => raf(() => f(t += 1000 / 60))
+})
+// One press and the movement it starts, if it starts one: first all closes, then it opens, and each part is stepped through by itself.
 async function press(what, ...with_) {
-  await p.evaluate(() => { self.change = null }); await p.evaluate(what, ...with_); const moved = await p.waitForFunction(() => self.change, null, { timeout: 2500 }).catch(() => null); if (!moved) return
-  const ms = await p.evaluate(async () => { await change.ready; await 0; const l = moves(); l.forEach(a => a.pause()); return Math.max(...l.map(a => a.effect.getComputedTiming().endTime)) })
-  for (let t = 0; t <= ms; t += 1000 / 60) { await p.evaluate(t => moves().forEach(a => { a.currentTime = t }), t); await take() }
-  await p.evaluate(async () => { moves().forEach(a => a.finish()); await change.finished; await new Promise(f => setTimeout(f, 300)) })
+  await p.evaluate(() => { self.fresh = []; self.film = true }); await p.evaluate(what, ...with_)
+  for (let first = true; ; first = false) {
+    if (!await p.waitForFunction(() => fresh.length, null, { timeout: first ? 2500 : 1200 }).catch(() => null)) break
+    const ms = await p.evaluate(async () => { await new Promise(f => setTimeout(f, 30)); self.now = fresh.splice(0); return Math.max(...now.map(a => a.effect.getComputedTiming().endTime)) })
+    for (let t = 0; t <= ms; t += 1000 / 60) { await p.evaluate(t => now.forEach(a => { a.currentTime = t }), t); await take() }
+    await p.evaluate(() => now.forEach(a => a.finish()))
+  }
+  await p.evaluate(async () => { self.film = false; await new Promise(f => setTimeout(f, 200)) })
 }
 const near = async id => { await p.evaluate(async id => { const t = document.querySelector(`[data-design-is=${id}]`); t.scrollIntoView({ block: 'nearest', inline: 'center' }); t.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); await new Promise(f => setTimeout(f, 900)) }, id); await take(36) }
 const wear = async id => { await near(id); await press(id => document.querySelector(`[data-design-is=${id}]`).click(), id) }, level = async v => { await press(v => { const r = document.querySelector('.depth input'); r.value = v; r.dispatchEvent(new Event('input', { bubbles: true })) }, v); await take(50) }

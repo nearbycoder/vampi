@@ -1,12 +1,7 @@
-// A fan: its blades open from the foot of the page to both sides, a line of brass on each.
-import { add, ease, play } from '../arrive.js'
-export default { ms: 780, veil: true, go({ w, h, look, veil, ms }) {
-  const n = 14, r = Math.hypot(w / 2, h) * 1.12, ox = w / 2, oy = h * 1.04, at = k => [ox + r * Math.sin(k), oy - r * Math.cos(k)], half = Math.PI / 2 + .06
-  return { cells: Array.from({ length: n }, (_, i) => {
-    const s = i % 2 ? 1 : -1, k = Math.floor(i / 2), a0 = s * k / (n / 2) * half, a1 = s * (k + 1) / (n / 2) * half, a = k / (n / 2) * .5, b = a + .4, o = [ox, oy]
-    const e = add(veil, `left:${ox}px;top:${oy - r}px;width:1.5px;height:${r}px;background:linear-gradient(${look.accent},${look.accent} 60%,transparent);transform-origin:0 100%`)
-    play(e, [{ transform: `rotate(${a0}rad)`, opacity: 1 }, { transform: `rotate(${a1}rad)`, opacity: 1, offset: .7 }, { transform: `rotate(${a1}rad)`, opacity: 0 }], { duration: (b - a) * ms * 1.4, delay: a * ms, easing: 'cubic-bezier(.33,1,.68,1)' })
-    const p = [o, at(a0), at(a0)], q = [o, at(a0 - s * .02), at(a1 + s * .004)]
-    return s > 0 ? { from: p, to: q, a, b, by: ease } : { from: [o, p[2], p[1]], to: [o, q[2], q[1]], a, b, by: ease }
-  }) }
+// A fan: its blades open from the foot of the page, a line of brass on each, and close to the other side.
+export default { in: 400, out: 420, go({ w, h, small, piece }) {
+  const n = small ? 7 : 9, r = Math.hypot(w / 2, h) * 1.04, ox = w / 2, oy = h * 1.03, half = 92, step = half * 2 / n, wide = r * 2 * Math.tan(step * .5 * Math.PI / 180) + 8
+  for (let i = 0; i < n; i++) { const to = -half + (i + .5) * step, k = i / n * .3
+    piece({ at: [ox - wide / 2, oy - r, wide, r], origin: '50% 100%', soft: 3, html: `<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" style="display:block"><path d="M0 0H100L50 100Z" fill="var(--${i % 2 ? 'raised' : 'ground'})"/><path d="M0 0L50 100L51.2 97L1.4 0ZM22 0L50 100L22.8 0Z" fill="var(--accent)"/></svg>`,
+      from: [{ transform: `rotate(${-half - step}deg)` }, { transform: `rotate(${to}deg)` }], to: [{ transform: `rotate(${to}deg)` }, { transform: `rotate(${half + step}deg)` }], a: .3 - k, b: 1 - k, c: .3 - k, d: 1 - k, by: 'cubic-bezier(.35,.3,.2,1)', off: 'cubic-bezier(.6,0,.5,1)' }) }
 } }

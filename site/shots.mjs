@@ -45,7 +45,7 @@ async function take(part, again) {
   await p.setContent(`<meta name="viewport" content="width=device-width"><style>body{margin:0;background:#000}#g{position:relative;width:${w}px;height:${h}px;overflow:hidden}iframe{border:0;display:block;transform-origin:0 0}</style><div id="g"></div>`)
   await p.evaluate(async ([base, styles]) => {
     self.base = base; const { Glass } = await import(`${base}live.js`), start = [{ open: styles ? 'home' : 'apps/metronome' }]
-    self.g = new Glass(document.getElementById('g'), { world: 'shots', make: { alone: !styles }, prepare: styles, start, title: 'Vampi' }); if (!await g.show(styles ? 'screens/home' : 'apps/metronome')) throw Error('Vampi did not start')
+    self.g = new Glass(document.getElementById('g'), { world: 'shots', make: { alone: !styles }, prepare: styles, start, title: 'Vampi', here: true }); if (!await g.show(styles ? 'screens/home' : 'apps/metronome')) throw Error('Vampi did not start')
   }, [s.url, styles])
   for (const one of part) {
     const ok = await p.evaluate(async ([{ id, path, style, scene, shape }, run]) => {

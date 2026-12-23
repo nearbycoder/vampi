@@ -1,11 +1,7 @@
-// A line runs through its stations, and the page opens from the line.
-import { add, box, ease, play } from '../arrive.js'
-export default { ms: 780, veil: true, go({ w, h, y, look, veil, ms }) {
-  const at = Math.max(60, Math.min(h - 60, y)), n = w < 700 ? 4 : 8, d = w / n, far = Math.max(at, h - at) + 8, wide = 12
-  const line = add(veil, `left:0;top:${at - wide / 2}px;width:100%;height:${wide}px;background:${look.accent};transform-origin:0 0`); play(line, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: ms * .45, easing: 'cubic-bezier(.5,0,.5,1)' }); play(line, [{ opacity: 1 }, { opacity: 0 }], { duration: 140, delay: ms * .8 })
-  return { cells: Array.from({ length: n }, (_, i) => {
-    const a = .06 + i / n * .4, s = add(veil, `left:${(i + .5) * d - 15}px;top:${at - 15}px;width:30px;height:30px;border-radius:50%;border:8px solid ${look.text};background:${look.ground}`)
-    play(s, [{ transform: 'scale(0)' }, { transform: 'scale(1.15)', offset: .5 }, { transform: 'scale(1)' }], { duration: 200, delay: a * ms, easing: 'ease-out' }); play(s, [{ opacity: 1 }, { opacity: 0 }], { duration: 120, delay: ms * .8 })
-    return { from: box(i * d, at, d + .6, 0), to: box(i * d, at - far, d + .6, far * 2), a: a + .05, b: Math.min(1, a + .54), by: ease }
-  }) }
+// Lines run through their stations until the map is full, and run on to where they end.
+export default { in: 380, out: 420, go({ w, h, y, small, piece }) {
+  const n = small ? 9 : 7, d = h / n, C = ['var(--ground)', 'var(--ink1)', 'var(--ground)', 'var(--ink2)', 'var(--ground)', 'var(--ink3)'], mid = Math.floor(y / d)
+  for (let i = 0; i < n; i++) { const c = C[i % 6], k = Math.abs(i - mid) / n * .45, s = i % 2 ? -1 : 1, plain = i % 2 === 0
+    piece({ at: [-d, i * d - .5, w + d * 2, d + 1], css: `background:radial-gradient(circle at 50% 50%,var(--ground) 0 ${plain ? 5 : 11}px,var(--text) ${plain ? 5.5 : 11.5}px ${plain ? 9 : 16}px,transparent ${plain ? 9.5 : 16.5}px) ${i * 53}px 0/${small ? 130 : 240}px 100%,linear-gradient(${plain ? `transparent 47%,var(--ink${i / 2 % 3 + 1}) 47% 53%,transparent 53%` : 'transparent,transparent'}),${c};border-radius:${d / 2}px`,
+      from: `translateX(${-s * 101}%)`, to: `translateX(${s * 101}%)`, a: k, b: k + .55, c: k, d: k + .55, by: 'cubic-bezier(.4,0,.2,1)', off: 'cubic-bezier(.7,0,.5,1)' }) }
 } }
