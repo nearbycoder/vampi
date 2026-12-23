@@ -1,0 +1,132 @@
+namespace lair
+
+/// The transcript, drawn by `chat`, which brings `said` (the messages), `agent` and `busy`.
+///
+/// A step is a thought or a tool: one line, and its details below it when pressed. Details are in the
+/// tree only while they show, because input and output are long. `run`, `steps`, `left` and `failed`
+/// say where a step stands among those around it (packages/coven/steps.blood), so a long run shows its
+/// last few and one line for the others. The row that says so stands where the last hidden one would.
+///
+/// Every message is exactly one node, or none, so that each keeps its identity as others come and go.
+priv const CHAT_MESSAGES: str = r##"{"title": "Chat: messages", "icon": "chat", "hidden": true, "root": {
+  "type": "scroll", "stick": "end", "w": "fill", "h": "fill", "align": "center", "pad": [16, 12],
+  "let": {
+    "count": {"count": "{said}"},
+    "newest": {"first": "{said}", "limit": -1},
+    "prompt": {"first": "{said}", "where": {"role": "user", "status": "sent"}, "limit": -1},
+    "keep": {"when": "{screen.narrow}", "then": 3, "else": 5}
+  },
+  "children": [
+    {"type": "col", "w": "fill", "max_w": 720, "gap": 0, "children": [
+      {"type": "row", "key": "earlier", "if": {"all": [{"gt": ["{count}", 80]}, {"not": "{state.all_said}"}]}, "w": "fill", "pad": [0, 8], "justify": "center", "children": [
+        {"type": "button", "kind": "quiet", "h": 28, "text": "Show earlier messages", "do": [{"set": {"all_said": "yes"}}]}
+      ]},
+      {"type": "each", "key": "messages", "from": "{said}", "as": "m", "limit": {"when": "{state.all_said}", "then": 0, "else": -80}, "children": [
+        {"type": "group", "let": {
+          "role": "{m.role}", "status": "{m.status}", "id": "{m.id}", "left": "{m.left}",
+          "step": {"when": {"any": [{"eq": ["{m.role}", "tool"]}, {"eq": ["{m.role}", "thought"]}]}, "then": "yes", "else": ""},
+          "long": {"when": {"gt": ["{m.steps}", "{keep}"]}, "then": "yes", "else": ""},
+          "unfolded": {"when": {"eq": ["{state.run}", "{m.run|-}"]}, "then": "yes", "else": ""},
+          "open": {"when": {"eq": ["{state.step}", "{m.id}"]}, "then": "yes", "else": ""}
+        }, "children": [
+          {"type": "col", "key": "you", "if": {"eq": ["{role}", "user"]}, "w": "fill", "pad": [0, 12], "gap": 6, "align": "end",
+           "let": {"mine": {"when": {"all": [{"eq": ["{id}", "{prompt.id}"]}, {"not": "{busy}"}]}, "then": "yes", "else": ""}},
+           "children": [
+            {"type": "group", "if": {"not": {"all": ["{mine}", {"eq": ["{state.edit}", "{id}"]}]}}, "children": [
+              {"type": "each", "key": "about", "from": "{m.about}", "as": "a", "child":
+                {"type": "row", "max_w": 300, "gap": 6, "align": "center", "wrap": false, "children": [
+                  {"type": "icon", "name": "tag", "size": 12, "color": "muted"},
+                  {"type": "text", "lines": 1, "text": "{a.words}", "size": "xs", "color": "muted"}
+                ]}
+              },
+              {"type": "col", "key": "words", "max_w": {"when": {"any": ["{docked}", "{screen.narrow}"]}, "then": 300, "else": 520}, "pad": [14, 9], "radius": 12, "bg": {"when": {"eq": ["{status}", "queued"]}, "then": "bg", "else": "raised"}, "border": {"when": {"eq": ["{status}", "queued"]}, "then": "line", "else": "raised"}, "children": [
+                {"type": "text", "text": "{m.text}", "color": {"when": {"eq": ["{status}", "queued"]}, "then": "muted", "else": "text"}}
+              ]},
+              {"type": "row", "key": "queued", "if": {"eq": ["{status}", "queued"]}, "gap": 6, "align": "center", "wrap": false, "children": [
+                {"type": "icon", "name": "clock", "size": 12, "color": "muted"},
+                {"type": "text", "text": "Queued", "size": "xs", "color": "muted"}
+              ]},
+              {"type": "row", "key": "again", "if": "{mine}", "gap": 14, "align": "center", "wrap": false, "children": [
+                {"type": "text", "text": "Edit", "label": "Edit this message", "size": "sm", "color": "muted", "pad": [0, {"when": "{screen.narrow}", "then": 10, "else": 2}], "do": [{"set": {"edit": "{id}", "edit_text": "{m.text}"}}]},
+                {"type": "text", "text": "Retry", "label": "Send this message again", "size": "sm", "color": "muted", "pad": [0, {"when": "{screen.narrow}", "then": 10, "else": 2}], "do": [{"retry": true}]}
+              ]}
+            ]},
+            {"type": "col", "key": "edit", "if": {"all": ["{mine}", {"eq": ["{state.edit}", "{id}"]}]}, "w": "fill", "pad": 8, "gap": 8, "radius": 12, "bg": "surface", "border": "line", "children": [
+              {"type": "input", "bind": "edit_text", "value": "{state.edit_text}", "lines": 8, "focus": true, "w": "fill", "bg": "surface", "border": "surface", "label": "Your message", "placeholder": "Your message",
+               "enter": [{"resend": "{form.edit_text}"}, {"set": {"edit": "", "edit_text": ""}}]},
+              {"type": "row", "w": "fill", "pad": [4, 0], "gap": 8, "align": "center", "wrap": false, "children": [
+                {"type": "text", "w": "fill", "text": "What followed it leaves the chat. Changes stay.", "size": "sm", "color": "muted"},
+                {"type": "button", "key": "cancel", "kind": "quiet", "text": "Cancel", "do": [{"set": {"edit": "", "edit_text": ""}}]},
+                {"type": "button", "key": "send", "kind": "primary", "text": "Send", "do": [{"resend": "{form.edit_text}"}, {"set": {"edit": "", "edit_text": ""}}]}
+              ]}
+            ]}
+          ]},
+
+          {"type": "text", "key": "agent", "if": {"eq": ["{role}", "agent"]}, "w": "fill", "md": true, "pad": [0, 8], "text": "{m.text}"},
+
+          {"type": "row", "key": "fold", "if": {"all": ["{long}", {"not": "{unfolded}"}, {"eq": ["{left}", "{keep}"]}]}, "w": "fill", "min_h": 26, "gap": 10, "radius": 6, "align": "center", "wrap": false, "do": [{"set": {"run": "{m.run}"}}], "children": [
+            {"type": "icon", "name": "more", "size": 14, "color": "muted"},
+            {"type": "text", "text": "Show all {m.steps} steps", "size": "sm", "color": "muted"},
+            {"type": "text", "key": "failed", "if": "{m.failed}", "text": "{m.failed} failed", "size": "sm", "color": "bad"}
+          ]},
+
+          {"type": "col", "key": "step", "if": {"all": ["{step}", {"any": [{"not": "{long}"}, "{unfolded}", {"lt": ["{left}", "{keep}"]}]}]}, "w": "fill", "gap": 0, "children": [
+            {"type": "row", "key": "fewer", "if": {"all": ["{long}", "{unfolded}", {"eq": ["{id}", "{m.run}"]}]}, "w": "fill", "min_h": 26, "gap": 10, "radius": 6, "align": "center", "wrap": false, "do": [{"set": {"run": ""}}], "children": [
+              {"type": "icon", "name": "more", "size": 14, "color": "muted"},
+              {"type": "text", "text": "Show fewer steps", "size": "sm", "color": "muted"}
+            ]},
+            {"type": "row", "key": "line", "w": "fill", "min_h": 26, "gap": 10, "radius": 6, "align": "center", "wrap": false, "do": [{"set": {"step": {"when": "{open}", "then": "", "else": "{id}"}}}], "children": [
+              {"type": "col", "key": "mark", "w": 14, "h": 14, "align": "center", "justify": "center", "children": [
+                {"type": "icon", "key": "done", "if": {"all": [{"eq": ["{role}", "tool"]}, {"ne": ["{status}", "running"]}]}, "name": {"when": {"eq": ["{status}", "failed"]}, "then": "close", "else": "check"}, "size": 14, "color": {"when": {"eq": ["{status}", "failed"]}, "then": "bad", "else": "muted"}},
+                {"type": "col", "key": "dot", "if": {"any": [{"eq": ["{role}", "thought"]}, {"eq": ["{status}", "running"]}]}, "w": {"when": {"eq": ["{status}", "running"]}, "then": 6, "else": 4}, "h": {"when": {"eq": ["{status}", "running"]}, "then": 6, "else": 4}, "radius": 3, "bg": {"when": {"any": [{"eq": ["{status}", "running"]}, {"eq": ["{status}", "streaming"]}]}, "then": "accent", "else": "muted/60"}}
+              ]},
+              {"type": "text", "key": "thought", "if": {"eq": ["{role}", "thought"]}, "w": "fill", "size": "sm", "color": "muted", "text": {"when": {"eq": ["{status}", "streaming"]}, "then": "Thinking", "else": {"when": "{m.took}", "then": "Thought for {m.took}", "else": "Thought"}}},
+              {"type": "group", "if": {"eq": ["{role}", "tool"]}, "children": [
+                {"type": "text", "key": "what", "text": "{m.text}", "size": "sm", "color": {"when": {"eq": ["{status}", "failed"]}, "then": "bad", "else": "text"}},
+                {"type": "text", "key": "detail", "w": "fill", "lines": 1, "text": "{m.detail}", "size": "sm", "color": "muted"},
+                {"type": "text", "key": "took", "if": "{m.took}", "text": "{m.took}", "size": "xs", "color": "muted"}
+              ]}
+            ]},
+            {"type": "row", "key": "live", "if": {"all": [{"eq": ["{status}", "streaming"]}, {"not": "{open}"}]}, "w": "fill", "gap": 10, "align": "start", "wrap": false, "children": [
+              {"type": "space", "w": 14, "h": 1},
+              {"type": "scroll", "stick": "end", "w": "fill", "max_h": 56, "children": [{"type": "text", "w": "fill", "text": "{m.text}", "size": "sm", "color": "muted/70"}]}
+            ]},
+            {"type": "row", "key": "more", "if": "{open}", "w": "fill", "pad": [0, 6], "gap": 10, "align": "start", "wrap": false, "children": [
+              {"type": "space", "w": 14, "h": 1},
+              {"type": "col", "w": "fill", "gap": 6, "children": [
+                {"type": "text", "key": "thought", "if": {"eq": ["{role}", "thought"]}, "w": "fill", "md": true, "text": "{m.text}", "size": "sm", "color": "muted"},
+                {"type": "group", "if": {"eq": ["{role}", "tool"]}, "children": [
+                  {"type": "each", "from": [{"id": "input", "title": "Input"}, {"id": "output", "title": "Output"}], "as": "part", "child":
+                    {"type": "col", "let": {"body": {"when": {"eq": ["{part.id}", "input"]}, "then": "{m.input}", "else": "{m.output}"}}, "if": {"all": ["{body}", {"ne": ["{body}", "{}"]}]}, "w": "fill", "gap": 4, "children": [
+                      {"type": "text", "text": "{part.title}", "size": "xs", "color": "muted"},
+                      {"type": "scroll", "key": "code", "w": "fill", "max_h": 220, "pad": [12, 10], "radius": 8, "bg": "surface", "border": "line", "children": [
+                        {"type": "text", "w": "fill", "text": "{body}", "size": 12, "mono": true}
+                      ]}
+                    ]}
+                  },
+                  {"type": "text", "key": "none", "if": {"not": {"any": ["{m.output}", {"all": ["{m.input}", {"ne": ["{m.input}", "{}"]}]}]}}, "size": "sm", "color": "muted", "text": {"when": {"eq": ["{status}", "running"]}, "then": "Nothing to show yet.", "else": "It says nothing more."}}
+                ]}
+              ]}
+            ]}
+          ]},
+
+          {"type": "col", "key": "note", "if": {"all": [{"eq": ["{role}", "note"]}, {"ne": ["{status}", "failed"]}]}, "w": "fill", "pad": [0, 6], "children": [
+            {"type": "text", "w": "fill", "text": "{m.text}", "size": "sm", "color": "muted"}
+          ]},
+          {"type": "col", "key": "trouble", "if": {"all": [{"eq": ["{role}", "note"]}, {"eq": ["{status}", "failed"]}]}, "w": "fill", "pad": [0, 8], "children": [
+            {"type": "col", "w": "fill", "pad": [14, 12], "gap": 12, "radius": 8, "bg": "surface", "border": "bad/35", "let": {"reason": "{m.reason}"}, "children": [
+              {"type": "text", "w": "fill", "md": true, "text": "{m.text}", "size": "sm"},
+              {"type": "row", "key": "next", "if": {"all": [{"eq": ["{id}", "{newest.id}"]}, {"not": "{busy}"}]}, "w": "fill", "gap": 8, "align": "center", "wrap": true, "children": [
+                {"type": "button", "key": "settings", "if": {"any": [{"eq": ["{reason}", "signed_out"]}, {"eq": ["{reason}", "missing"]}]},
+                 "text": {"when": {"eq": ["{reason}", "missing"]}, "then": "Install {agent.name|it}", "else": "Sign in to {agent.name|it}"}, "do": [{"set": {"section": "agents", "open": "{chat.agent}"}}, {"go": "settings"}]},
+                {"type": "button", "key": "other", "if": {"any": [{"eq": ["{reason}", "limit"]}, {"eq": ["{reason}", "model"]}, {"eq": ["{reason}", "missing"]}]},
+                 "text": {"when": {"eq": ["{reason}", "model"]}, "then": "Choose another model", "else": "Choose another agent"}, "do": [{"set": {"over": "model", "tab": ""}}]},
+                {"type": "button", "key": "retry", "if": {"ne": ["{reason}", "missing"]}, "text": "Retry", "kind": {"when": {"any": [{"eq": ["{reason}", "signed_out"]}, {"eq": ["{reason}", "limit"]}, {"eq": ["{reason}", "model"]}]}, "then": "quiet", "else": "plain"}, "do": [{"retry": true}]}
+              ]}
+            ]}
+          ]}
+        ]}
+      ]}
+    ]}
+  ]
+}}"##

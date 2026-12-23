@@ -1,0 +1,160 @@
+namespace lair
+
+/// Where a person writes, drawn by `chat`: open questions and what the agent does now, then the words,
+/// what they are about, and which agent and model they go to. It keeps working in select mode, so
+/// that things can be selected while a prompt is being written.
+///
+/// `state.tab` is the agent whose models the choice shows, the chat's own when it is blank.
+priv const CHAT_COMPOSER: str = r##"{"title": "Chat: composer", "icon": "edit", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 8, "align": "center", "pad": [{"when": "{screen.narrow}", "then": 8, "else": 12}, {"when": "{screen.narrow}", "then": 8, "else": 12}],
+  "let": {
+    "asked": {"list": "asks", "where": {"chat": "{chat.id}", "status": "pending"}},
+    "open": {"count": "{asked}"},
+    "model": {"first": "{agent.models}", "where": {"id": "{chat.model}"}},
+    "gone": {"when": {"all": ["{chat.model}", "{agent.models}", {"not": "{model}"}]}, "then": "yes", "else": ""},
+    "levels": [
+      {"id": "none", "name": "None"}, {"id": "minimal", "name": "Minimal"}, {"id": "low", "name": "Low"}, {"id": "medium", "name": "Medium"},
+      {"id": "high", "name": "High"}, {"id": "xhigh", "name": "Extra high"}, {"id": "max", "name": "Max"}
+    ],
+    "level": {"first": "{levels}", "where": {"id": "{chat.effort}"}},
+    "choosing": {"when": {"eq": ["{state.over}", "model"]}, "then": "yes", "else": ""}
+  },
+  "children": [
+    {"type": "each", "key": "asks", "from": "{asked}", "as": "a", "limit": 1, "child":
+      {"type": "col", "w": "fill", "max_w": 720, "pad": [14, 14], "gap": 12, "radius": 12, "bg": "surface", "border": "warn/60", "label": "A question for you", "children": [
+        {"type": "row", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+          {"type": "col", "w": 6, "h": 6, "radius": 3, "bg": "warn"},
+          {"type": "text", "w": "fill", "text": "Waiting for your answer", "size": "sm", "color": "warn"},
+          {"type": "text", "key": "more", "if": {"gt": ["{open}", 1]}, "text": "1 of {open}", "size": "sm", "color": "muted"}
+        ]},
+        {"type": "text", "w": "fill", "text": "{a.title}"},
+        {"type": "row", "key": "options", "w": "fill", "gap": 8, "align": "center", "wrap": true, "children": [
+          {"type": "each", "from": "{a.options}", "as": "o", "where": {"id": {"not": "vampi-always"}}, "child": {"type": "button", "text": "{o.name}", "do": [{"answer": "{a.id}", "option": "{o.id}"}]}}
+        ]},
+        {"type": "each", "key": "always", "from": "{a.options}", "as": "o", "where": {"id": "vampi-always"}, "child":
+          {"type": "text", "text": "{o.name}", "size": "sm", "color": "muted", "pad": [0, {"when": "{screen.narrow}", "then": 8, "else": 0}], "do": [{"answer": "{a.id}", "option": "{o.id}"}]}
+        }
+      ]}
+    },
+
+    {"type": "row", "key": "now", "if": "{busy}", "w": "fill", "max_w": 720, "h": {"when": "{screen.narrow}", "then": 36, "else": 28}, "pad": [6, 0], "gap": 10, "align": "center", "wrap": false, "children": [
+      {"type": "progress", "key": "working", "if": {"not": "{open}"}, "w": "hug", "label": "Working"},
+      {"type": "text", "key": "what", "w": "fill", "lines": 1, "text": "{chat.activity|Working}", "size": "sm"},
+      {"type": "text", "key": "time", "if": "{chat.elapsed}", "text": "{chat.elapsed}", "size": "sm", "color": "muted"},
+      {"type": "button", "key": "stop", "if": {"ne": ["{chat.activity}", "Stopping"]}, "h": {"when": "{screen.narrow}", "then": 36, "else": 28}, "icon": "stop", "text": "Stop", "do": [{"stop": true}]}
+    ]},
+
+    {"type": "col", "key": "box", "w": "fill", "max_w": 720, "pad": [6, 6], "gap": 4, "radius": 12, "bg": "surface", "border": "line", "children": [
+      {"type": "row", "key": "picking", "if": "{picking}", "w": "fill", "h": 28, "pad": [6, 0], "gap": 8, "align": "center", "wrap": false, "children": [
+        {"type": "text", "w": "fill", "lines": 1, "text": {"when": "{picked}", "then": "Select more, or say what to change", "else": "Press what you want to change"}, "size": "sm", "color": "muted"},
+        {"type": "button", "key": "done", "kind": "quiet", "h": 28, "text": "Done", "do": [{"pick": false}]}
+      ]},
+      {"type": "row", "key": "picked", "if": "{picked}", "w": "fill", "pad": [4, 2], "gap": 6, "align": "center", "wrap": true, "children": [
+        {"type": "each", "from": "{picked}", "as": "p", "child":
+          {"type": "row", "h": 26, "max_w": 300, "pad": [8, 0], "gap": 6, "radius": 6, "bg": "raised", "border": "line", "align": "center", "wrap": false, "label": "Let go of {p.words}", "tip": "Let go", "do": [{"unpick": "{p.id}"}], "children": [
+            {"type": "text", "lines": 1, "text": "{p.words}", "size": "sm"},
+            {"type": "icon", "name": "close", "size": 12, "color": "muted"}
+          ]}
+        }
+      ]},
+      {"type": "input", "name": "prompt", "lines": 8, "w": "fill", "bg": "surface", "border": "surface", "label": "Message",
+       "placeholder": {"when": "{busy}", "then": "Add to the queue", "else": {"when": "{picked}", "then": "What should change here?", "else": "Ask for a change"}}, "enter": [{"ask": "{form.prompt}"}, {"set": {"over": "", "edit": ""}}]},
+      {"type": "row", "key": "tools", "w": "fill", "gap": 2, "align": "center", "wrap": false, "children": [
+        {"type": "row", "key": "setup", "if": {"not": {"any": ["{found}", "{env.looking}"]}}, "h": 28, "pad": [8, 0], "gap": 8, "radius": 6, "align": "center", "do": [{"set": {"section": "agents"}}, {"go": "settings"}], "children": [
+          {"type": "text", "text": "Set up an agent", "size": "sm", "color": "muted"}
+        ]},
+        {"type": "row", "key": "model", "if": "{found}", "h": 28, "pad": [8, 0], "gap": 6, "radius": 6, "align": "center", "wrap": false, "bg": {"when": "{choosing}", "then": "raised", "else": "surface"},
+         "label": "Agent and model: {agent.name}, {model.name|default model}", "tip": "Agent and model", "do": [{"set": {"tab": "", "model_q": "", "over": {"when": "{choosing}", "then": "", "else": "model"}}}], "children": [
+          {"type": "text", "key": "agent", "text": "{agent.name|Choose an agent}", "size": "sm"},
+          {"type": "text", "key": "name", "if": {"any": ["{model}", "{gone}"]}, "lines": 1, "text": {"when": "{gone}", "then": "Model no longer offered", "else": "{model.name}"}, "size": "sm", "color": {"when": "{gone}", "then": "warn", "else": "muted"}},
+          {"type": "text", "key": "effort", "if": {"all": ["{chat.effort}", {"not": "{gone}"}]}, "text": {"when": "{level}", "then": "{level.name}", "else": "{chat.effort}"}, "size": "sm", "color": "muted"},
+          @CHOICE@
+        ]},
+        {"type": "space", "key": "gap"},
+        {"type": "text", "key": "about", "if": {"all": ["{about.id}", {"not": "{picked}"}]}, "lines": 1, "text": "On {about.title}", "size": "sm", "color": "muted", "pad": [6, 0]},
+        {"type": "button", "key": "pick", "kind": "quiet", "h": {"when": "{screen.narrow}", "then": 44, "else": 28}, "icon": "tag", "text": "", "label": {"when": "{picking}", "then": "Stop selecting", "else": "Select things on the page"}, "tip": {"when": "{picking}", "then": "Stop selecting", "else": "Select things on the page"},
+         "color": {"when": "{picking}", "then": "text", "else": "muted"},
+         "do": [{"pick": {"when": "{picking}", "then": false, "else": true}}, {"go": {"when": {"all": [{"eq": ["{view.id}", "chat"]}, "{about.id}", {"not": "{picking}"}]}, "then": "{about.id}", "else": "{view.id}"}}]},
+        {"type": "button", "key": "send", "kind": "primary", "h": {"when": "{screen.narrow}", "then": 40, "else": 28}, "icon": "arrow-up", "text": "", "label": {"when": "{busy}", "then": "Add to the queue", "else": "Send"}, "tip": {"when": "{busy}", "then": "Add to the queue", "else": "Send"}, "do": [{"ask": "{form.prompt}"}, {"set": {"over": "", "edit": ""}}]}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// The agents that are here, what the shown one offers, and a way to those that need something first.
+priv const CHOICE: str = r##"{"type": "layer", "key": "choice", "if": "{choosing}", "place": {"when": "{screen.narrow}", "then": "bottom", "else": "under"}, "w": {"when": "{screen.narrow}", "then": "fill", "else": 340}, "pad": 6, "gap": 0, "label": "Agent and model", "away": [{"set": {"over": ""}}],
+           "let": {
+            "shown": {"first": "agents", "where": {"id": {"when": "{state.tab}", "then": "{state.tab}", "else": "{chat.agent}"}}},
+            "own": {"when": {"eq": ["{shown.id}", "{chat.agent}"]}, "then": "yes", "else": ""},
+            "many": {"count": "{shown.models}"},
+            "wide": {"when": {"gt": ["{many}", 12]}, "then": "yes", "else": ""},
+            "others": {"list": "agents", "where": {"status": {"not": "ready"}}},
+            "tall": {"when": "{screen.narrow}", "then": 13, "else": 8}
+           },
+           "children": [
+            {"type": "col", "key": "busy", "if": "{busy}", "w": "fill", "pad": [10, 12], "children": [
+              {"type": "text", "w": "fill", "text": "{agent.name} is working. Change the agent or model when it has finished, or stop it first.", "size": "sm", "color": "muted"}
+            ]},
+            {"type": "group", "if": {"not": "{busy}"}, "children": [
+              {"type": "row", "key": "tabs", "if": {"gt": ["{found}", 1]}, "w": "fill", "pad": [2, 2], "gap": 2, "align": "center", "wrap": true, "children": [
+                {"type": "each", "from": "agents", "as": "g", "where": {"status": "ready"}, "child":
+                  {"type": "button", "kind": "quiet", "h": {"when": "{screen.narrow}", "then": 40, "else": 28}, "text": "{g.name}", "bg": {"when": {"eq": ["{g.id}", "{shown.id}"]}, "then": "raised", "else": "surface"}, "color": {"when": {"eq": ["{g.id}", "{shown.id}"]}, "then": "text", "else": "muted"}, "do": [{"set": {"tab": "{g.id}", "model_q": ""}}]}
+                }
+              ]},
+              {"type": "col", "key": "out", "if": {"eq": ["{shown.account}", "out"]}, "w": "fill", "pad": [10, 12], "gap": 12, "children": [
+                {"type": "text", "w": "fill", "text": "{shown.name} is not signed in.", "size": "sm"},
+                {"type": "button", "text": "Sign in", "do": [{"set": {"over": "", "section": "agents", "open": "{shown.id}"}}, {"go": "settings"}]}
+              ]},
+              {"type": "group", "if": {"ne": ["{shown.account}", "out"]}, "children": [
+                {"type": "col", "key": "filter", "if": "{wide}", "w": "fill", "pad": [4, 6], "children": [
+                  {"type": "input", "bind": "model_q", "value": "{state.model_q}", "w": "fill", "label": "Filter models", "placeholder": "Filter {many} models"}
+                ]},
+                {"type": "scroll", "key": "models", "w": "fill", "max_h": 300, "gap": 0, "children": [
+                  {"type": "row", "key": "default", "if": {"not": "{state.model_q}"}, "w": "fill", "pad": [10, "{tall}"], "gap": 12, "radius": 6, "bg": "surface", "align": "center", "wrap": false, "do": [{"agent": "{shown.id}", "model": "", "effort": ""}, {"set": {"over": "", "tab": ""}}], "children": [
+                    {"type": "col", "w": "fill", "gap": 1, "children": [
+                      {"type": "text", "text": "Default"},
+                      {"type": "text", "w": "fill", "text": "What {shown.name} uses by itself", "size": "sm", "color": "muted"}
+                    ]},
+                    {"type": "icon", "key": "on", "if": {"all": ["{own}", {"not": "{chat.model}"}]}, "name": "check", "size": 14}
+                  ]},
+                  {"type": "each", "from": "{shown.models}", "as": "m", "where": {"name": {"has": "{state.model_q}"}}, "limit": {"when": "{wide}", "then": 40, "else": 0}, "children": [
+                    {"type": "row", "w": "fill", "pad": [10, "{tall}"], "gap": 12, "radius": 6, "bg": "surface", "align": "center", "wrap": false, "do": [{"agent": "{shown.id}", "model": "{m.id}", "effort": ""}, {"set": {"over": {"when": "{m.efforts}", "then": "model", "else": ""}, "tab": ""}}], "children": [
+                      {"type": "col", "w": "fill", "gap": 1, "children": [
+                        {"type": "text", "w": "fill", "lines": 1, "text": "{m.name}"},
+                        {"type": "text", "key": "about", "if": "{m.about}", "w": "fill", "lines": 1, "text": "{m.about}", "size": "sm", "color": "muted"}
+                      ]},
+                      {"type": "icon", "key": "on", "if": {"all": ["{own}", {"eq": ["{m.id}", "{chat.model}"]}]}, "name": "check", "size": 14}
+                    ]}
+                  ], "empty": {"type": "text", "if": "{many}", "text": "No model has that in its name.", "size": "sm", "color": "muted", "pad": [10, 10]}}
+                ]},
+                {"type": "row", "key": "unknown", "if": {"not": "{many}"}, "w": "fill", "pad": [10, 8], "gap": 12, "align": "center", "wrap": false, "children": [
+                  {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": {"eq": ["{shown.task}", "models"]}, "then": "Loading models", "else": "{shown.name} has not said which models it offers."}},
+                  {"type": "button", "key": "load", "if": {"ne": ["{shown.task}", "models"]}, "h": 28, "text": "Load", "label": "Load models", "do": [{"setup": "{shown.id}", "task": "models"}]}
+                ]},
+                {"type": "col", "key": "effort", "if": {"all": ["{own}", "{model.efforts}"]}, "w": "fill", "gap": 0, "children": [
+                  {"type": "divider"},
+                  {"type": "col", "w": "fill", "pad": [10, 8], "gap": 6, "children": [
+                    {"type": "text", "text": "Effort", "size": "sm", "color": "muted"},
+                    {"type": "row", "w": "fill", "gap": 4, "align": "center", "wrap": true, "children": [
+                      {"type": "each", "from": "{model.efforts}", "as": "e", "child":
+                        {"type": "button", "let": {"l": {"first": "{levels}", "where": {"id": "{e}"}}}, "h": {"when": "{screen.narrow}", "then": 40, "else": 28}, "text": {"when": "{l}", "then": "{l.name}", "else": "{e}"},
+                         "kind": {"when": {"any": [{"eq": ["{e}", "{chat.effort}"]}, {"all": [{"not": "{chat.effort}"}, {"eq": ["{e}", "{model.effort}"]}]}]}, "then": "plain", "else": "quiet"}, "do": [{"agent": "{shown.id}", "effort": "{e}"}, {"set": {"over": ""}}]}
+                      }
+                    ]}
+                  ]}
+                ]}
+              ]},
+              {"type": "col", "key": "others", "if": "{others}", "w": "fill", "gap": 0, "children": [
+                {"type": "divider"},
+                {"type": "each", "from": "{others}", "as": "g", "child":
+                  {"type": "row", "w": "fill", "pad": [10, "{tall}"], "gap": 12, "radius": 6, "bg": "surface", "align": "center", "wrap": false, "do": [{"set": {"over": "", "section": "agents", "open": "{g.id}"}}, {"go": "settings"}], "children": [
+                    {"type": "text", "w": "fill", "text": "{g.name}", "color": "muted"},
+                    {"type": "text", "text": "Install", "size": "sm", "color": "muted"},
+                    {"type": "icon", "name": "arrow-right", "size": 14, "color": "muted"}
+                  ]}
+                }
+              ]}
+            ]}
+          ]}"##
+
+priv fn chat_composer() -> str { CHAT_COMPOSER.replace("@CHOICE@", CHOICE) }

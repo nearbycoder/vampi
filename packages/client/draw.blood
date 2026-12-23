@@ -224,7 +224,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         need += least
         count += 1
         if is_box(n[j].kind) { boxes += 1 }
-        match natural_w(n, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => { fixed += least } }
+        match natural_w(n, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => { fixed += if n[j].kind is .Text { std.num.min<f32>(k.text_w(n[j].text, k.pt(n[j].size), n[j].face), room) } else { least } } }
         continue(n[j].end)
     }
     let gaps = if count > 1 { (count - 1).to_f32() * gap } else { 0.0 }
@@ -370,7 +370,8 @@ priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: u
                 hover_color: if live { .Some(ui.Color.mix_srgb(ink, k.p.text, 0.5)) } else { .None }
                 hover_opacity: faded(k, n[i], if n[i].color is .Some(_) { 1.0 } else { 0.8 }), pressed_opacity: faded(k, n[i], 0.6)
             })
-            v.text_box(n[i].key, n[i].text, w, n[i].h ?? .Hug, style)
+            let words = if n[i].lines > 0 { cut_to(k, n[i], ui.nonneg_f32(inner(k, n[i], place.room))) } else { n[i].text.clone() }
+            v.text_box(n[i].key, words, w, n[i].h ?? .Hug, style)
             press(n[i], keep, mut v)
         }
         .Badge => badge(k, n[i], keep, mut v)
@@ -410,6 +411,24 @@ priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: u
             press(n[i], keep, mut v)
         }
     }
+}
+
+/// The words of a text with `lines` that fit in them, with "…" for the rest. The engine has no such cut.
+priv fn cut_to(k: Look, n: Node, room: f32) -> str {
+    // One line has no line breaks, and a wrapped line loses about half a word at its end.
+    let words = if n.lines == 1 { n.text.replace("\n", " ") } else { n.text.clone() }
+    let (pt, lines) = (k.pt(n.size), n.lines.to_f32())
+    let most = if n.lines == 1 { room - 1.0 } else { room * lines - 24.0 * lines }
+    if words.len() == 0 || k.text_w(words, pt, n.face) <= most { return words }
+    let room = most - k.text_w("…", pt, n.face)
+    // Halving finds the cut in a few measurements.
+    let (from, to): (u64, u64) = (0, words.len())
+    while from + 1 < to {
+        let mid = words.floor_char_boundary((from + to) / 2)
+        if mid <= from { break }
+        if k.text_w(words[0..mid].clone(), pt, n.face) <= room { from = mid } else { to = mid }
+    }
+    "${words[0..from].clone().trim()}…"
 }
 
 priv fn text_align(word: str) -> ui.TextAlign { if word == "center" { .Center } else if word == "end" { .Right } else { .Left } }
