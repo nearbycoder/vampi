@@ -255,3 +255,5 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
   argument other users can see. `meta` is in the database file, `crypt.db`, as plain text: anyone who can
   read that file has the keys. Vampi makes it and its folder readable by the owner alone (`0600`, `0700`), and
   a copy or backup of it needs the same care.
+- Removing a bond deletes its keys, but their bytes can stay in the free space of the file until Vampi
+  writes over them. To be sure an old key is worthless, revoke it at the service.
