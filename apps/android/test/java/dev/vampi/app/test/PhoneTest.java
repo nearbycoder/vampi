@@ -90,6 +90,7 @@ public final class PhoneTest extends Instrumentation {
             case "press?": { Rect r = seek(rest, true); if (r != null) tap(r); return r == null ? "not there" : null; }
             case "hold": hold(find(rest, false), 700); return null;
             case "page": page(rest); return null;
+            case "to": to(rest); return null;                            // turns a long page until it shows that
             case "see": check(rest, () -> words().contains(rest)); return null;
             case "gone": check("no " + rest, () -> !words().contains(rest)); return null;
             case "names": return "\n" + words();
@@ -270,6 +271,17 @@ public final class PhoneTest extends Instrumentation {
     }
 
     /** Turns the page as a screen reader does when it comes to the last thing on it. */
+    private void to(String name) throws Exception {
+        for (String way : new String[] {"down", "up"}) {
+            for (int i = 0; i < 90; i++) {
+                if (seek(name, true) != null) { SystemClock.sleep(500); return; }
+                try { page(way); } catch (AssertionError end) { break; }
+                SystemClock.sleep(250);
+            }
+        }
+        throw new AssertionError("nowhere “" + name + "”");
+    }
+
     private void page(String way) {
         for (AccessibilityNodeInfo n : screen()) {
             if (n.isScrollable() && n.performAction(way.equals("up") ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return;
