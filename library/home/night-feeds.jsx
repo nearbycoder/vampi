@@ -1,15 +1,15 @@
 export const page = { title: 'Night feeds', icon: 'baby', about: 'Feeds, sleep and nappies, with one thumb in the dark', style: {
   dark: true, colors: { bg: '#17110f', surface: '#211916', raised: '#2e2420', line: '#43352f', text: '#f0dfd2', muted: '#b39c8d', accent: '#e8a06a', onAccent: '#22140b', good: '#8fae9a', warn: '#d8bd7a', bad: '#e58c7c' },
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 22, card: 26 }, sizes: { sm: 14, md: 16 } } }
-const T = (d, h, m) => Date.parse(today(d)) + (h * 60 + m) * 6e4
+const T = (d, h, m) => new Date(`${today(d)}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`).getTime()
 export const samples = { './log': [
   { kind: 'sleep', at: T(-1, 19, 40), end: T(-1, 23, 5) }, { kind: 'feed', at: T(-1, 23, 10), side: 'Left' }, { kind: 'sleep', at: T(-1, 23, 40), end: T(0, 3, 15) }, { kind: 'feed', at: T(0, 3, 20), side: 'Right' }, { kind: 'nappy', at: T(0, 3, 40), what: 'Wet' },
   { kind: 'sleep', at: T(0, 3, 55), end: T(0, 6, 50) }, { kind: 'feed', at: T(0, 7, 0), side: 'Left' }, { kind: 'nappy', at: T(0, 7, 25), what: 'Both' }, { kind: 'sleep', at: T(0, 8, 35), end: T(0, 9, 10) },
   { kind: 'feed', at: T(-1, 12, 15), side: 'Left' }, { kind: 'feed', at: T(-1, 15, 30), side: 'Right' }, { kind: 'sleep', at: T(-1, 13, 10), end: T(-1, 15, 0) }, { kind: 'nappy', at: T(-1, 15, 50), what: 'Wet' }, { kind: 'feed', at: T(-1, 18, 50), side: 'Left' }] }
 const INK = { feed: 'accent', sleep: '#7f8fc9', nappy: 'good' }, DAY = 864e5
-const clock = t => { const d = new Date(t); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}` }
+const clock = t => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 const span = ms => { const m = Math.max(0, Math.round(ms / 6e4)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ''}`.trim() }
-const angle = t => (t % DAY) / DAY * 360 - 90
+const angle = t => { const d = new Date(t); return (d.getHours() * 60 + d.getMinutes()) / 4 - 90 }
 
 function Clock({ log, t, asleep, size, children }) {
   const c = size / 2, r = c - 34, p = (a, q) => [c + Math.cos(a * Math.PI / 180) * q, c + Math.sin(a * Math.PI / 180) * q]

@@ -4,7 +4,7 @@ export const page = { title: 'Desk height', icon: 'ruler', about: 'Sit, stand, a
 
 const M = 6e4, base = now()
 export const samples = { './spells': [[151, 108, 'sit'], [108, 90, 'stand'], [90, 41, 'sit'], [41, 22, 'stand']].map(([a, b, how]) => ({ day: today(), from: base - a * M, to: base - b * M, how })), './days': [[1, 122], [2, 95], [3, 140], [4, 64], [5, 0], [6, 0]].map(([n, stand]) => ({ id: today(-n), stand })) }
-const clock = ms => { const d = new Date(ms); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}` }
+const clock = ms => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 const long = m => m >= 60 ? `${Math.floor(m / 60)} h ${Math.round(m % 60)}` : `${Math.round(m)} min`
 
 function Desk({ w, h, up }) {

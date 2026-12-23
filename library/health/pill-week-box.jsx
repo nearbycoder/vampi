@@ -42,7 +42,7 @@ function Cell({ pills, open, now: here, letter, onPress, label }) {
 export default function PillBox() {
   const pills = useRecords('./pills'), done = useRecords('./taken')
   const [edit, setEdit] = useState(null)
-  const hour = new Date(now()).getUTCHours(), slot = Math.max(0, FROM.findLastIndex(h => hour >= h)), day = today()
+  const hour = new Date(now()).getHours(), slot = Math.max(0, FROM.findLastIndex(h => hour >= h)), day = today()
   const back = (dayOf(day) + 6) % 7, week = Array.from({ length: 7 }, (_, i) => today(i - back))
   const inSlot = s => pills.filter(p => p.slots.includes(s)), isOpen = (d, s) => !!done.get(`${d}-${s}`)?.on
   const flip = (d, s) => done.put(`${d}-${s}`, { on: !isOpen(d, s) })

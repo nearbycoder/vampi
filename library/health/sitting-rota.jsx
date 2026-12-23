@@ -16,7 +16,7 @@ export default function SittingRota() {
   const [week, setWeek] = useState(0)
   const [who, setWho] = useState(null)
   const [form, setForm] = useState(null)
-  const narrow = screen.narrow, base = monday(week), here = (new Date(today() + 'T12:00:00Z').getUTCDay() + 6) % 7, hour = new Date(now()).getUTCHours(), part = hour < 8 || hour >= 21 ? 3 : hour < 12 ? 0 : hour < 16 ? 1 : 2
+  const narrow = screen.narrow, base = monday(week), here = (new Date(today() + 'T12:00:00Z').getUTCDay() + 6) % 7, hour = new Date(now()).getHours(), part = hour < 8 || hour >= 21 ? 3 : hour < 12 ? 0 : hour < 16 ? 1 : 2
   const id = (d, p) => `${base}/${d}/${p}`, at = (d, p) => people.get(shifts.get(id(d, p))?.who), on = people.get(shifts.get(`${monday(0)}/${hour < 8 ? (here + 6) % 7 : here}/${part}`)?.who)
   const gaps = DAYS.flatMap((_, d) => PARTS.map((_, p) => [d, p])).filter(([d, p]) => !at(d, p)), count = n => shifts.filter(s => s.id.startsWith(base) && s.who === n).length
   // With a name in hand a press puts it there; without one it goes round the names.

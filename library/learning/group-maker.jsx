@@ -67,7 +67,7 @@ export default function Groups() {
           <Col w="fill" gap={6}><Row w="fill" justify="between"><Text size={13} color="muted">Pairs who have met</Text><Text size={13} color="muted">{seen} of {all}</Text></Row><Progress value={all ? seen / all : 0} /></Col>
           {!rounds.length && <Text color="muted">Keep a round and the next mix will avoid the same pairs.</Text>}
           {[...rounds].sort((a, b) => b.day.localeCompare(a.day)).map(r => <Row key={r.id} w="fill" gap={8} borders="t" border="line" pad={[0, 8]}>
-            <Col grow gap={2} onPress={() => setGroups(r.groups)} label={`Show the groups of ${r.what}`}><Text weight={600} lines={1}>{r.what}</Text><Text size={13} color="muted">{new Date(r.day).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}, {r.groups.length} groups</Text></Col>
+            <Col grow gap={2} onPress={() => setGroups(r.groups)} label={`Show the groups of ${r.what}`}><Text weight={600} lines={1}>{r.what}</Text><Text size={13} color="muted">{new Date(r.day).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}, {r.groups.length} groups</Text></Col>
             <Button kind="quiet" size="sm" icon="trash" label={`Forget ${r.what}`} onPress={() => rounds.remove(r.id)} /></Row>)}
         </Col>
       </Box>

@@ -18,7 +18,7 @@ export default function Daylight() {
   const [back, setBack] = useState(0)
   const [draft, setDraft] = useState(null)
   const day = today(-back), [rise, set, high] = sun(day, north), narrow = screen.narrow, W = screen.width, H = narrow ? 480 : Math.min(560, screen.height - 210), ground = H - 74
-  const list = walks.where({ day }).by('from'), light = l => l.reduce((a, w) => a + Math.max(0, Math.min(w.to, set) - Math.max(w.from, rise)), 0), sum = light(list), d = new Date(now()), minute = d.getUTCHours() * 60 + d.getUTCMinutes()
+  const list = walks.where({ day }).by('from'), light = l => l.reduce((a, w) => a + Math.max(0, Math.min(w.to, set) - Math.max(w.from, rise)), 0), sum = light(list), d = new Date(now()), minute = d.getHours() * 60 + d.getMinutes()
   const x = m => W * 0.04 + (m - 300) / 960 * W * 0.92, tall = (ground - (narrow ? 170 : 150)) * Math.min(1, 0.35 + Math.max(0, high) / 90)
   const y = m => { const mid = (rise + set) / 2, half = Math.max(1, (set - rise) / 2), k = (m - mid) / half; return Math.abs(k) <= 1 ? ground - tall * Math.cos(k * Math.PI / 2) : ground + Math.min(60, (Math.abs(k) - 1) * 90) }
   const line = (a, b) => { const n = Math.max(2, Math.ceil((b - a) / 10)); return Array.from({ length: n + 1 }, (_, i) => { const m = a + (b - a) * i / n; return [x(m), y(m)] }) }
