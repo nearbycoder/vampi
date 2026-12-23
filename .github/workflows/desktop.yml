@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: [apps/desktop/**, packages/**, scripts/desktop*, assets/fonts/native/**, third-party/wayland/**, workspace.blood, package.lock, .github/workflows/desktop.yml]
+    paths: [apps/desktop/**, apps/server/**, packages/**, scripts/desktop*, assets/fonts/native/**, third-party/wayland/**, workspace.blood, package.lock, .github/workflows/desktop.yml]
   pull_request:
     paths: [apps/desktop/**, packages/**, scripts/desktop*, assets/fonts/native/**, third-party/wayland/**, workspace.blood, package.lock, .github/workflows/desktop.yml]
   workflow_dispatch:
@@ -19,8 +19,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The web client, which the server in each download gives to browsers.
+  web:
+    name: Web client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang lld
+          scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
+          export PATH="$RUNNER_TEMP/blood:$PATH"
+          blood pkg fetch
+          scripts/build-web.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: web, path: dist/web, retention-days: 1, if-no-files-found: error }
+
   linux:
     name: Linux x86_64
+    needs: web
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,12 +57,16 @@ jobs:
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: scripts/desktop.sh test
-      - run: scripts/desktop.sh bundle
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: web, path: dist/web }
+      - run: KEEP_WEB=1 scripts/desktop.sh bundle
       # No window here, but the same renderer, on Mesa's software Vulkan driver.
       - name: Draw one picture
         run: |
           timeout 60 dist/desktop/bin/vampi --headless-render "$PWD/dist/linux.png"
           test -s dist/linux.png
+      - name: Start the server that comes with it
+        run: node scripts/try-server.mjs dist/desktop/Vampi-linux-x86_64/bin/vampi-server
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: vampi-linux-x86_64
@@ -55,6 +77,7 @@ jobs:
 
   macos:
     name: macOS
+    needs: web
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -96,12 +119,15 @@ jobs:
             (umask 077; printf %s "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8")
             { echo "VAMPI_NOTARY_KEY=$RUNNER_TEMP/notary.p8"; echo "VAMPI_NOTARY_KEY_ID=$NOTARY_KEY_ID"; echo "VAMPI_NOTARY_ISSUER=$NOTARY_ISSUER"; } >> "$GITHUB_ENV"
           fi
-      - run: scripts/desktop.sh bundle
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: web, path: dist/web }
+      - run: KEEP_WEB=1 scripts/desktop.sh bundle
       # The app as it is in the disk image, on both kinds of processor.
       - name: Draw a picture with each half
         run: |
           at=$(hdiutil attach -nobrowse -readonly dist/Vampi-macos.dmg | grep -o '/Volumes/.*')
           codesign --verify --strict "$at/Vampi.app"
+          codesign --verify --strict "$at/Vampi.app/Contents/MacOS/vampi-server"
           lipo -archs "$at/Vampi.app/Contents/MacOS/vampi"
           for arch in arm64 x86_64; do
             arch -$arch "$at/Vampi.app/Contents/MacOS/vampi" --headless-render "$PWD/dist/macos-$arch.png" --frames 20 &
@@ -109,6 +135,7 @@ jobs:
             for _ in $(seq 60); do kill -0 $app 2>/dev/null || break; sleep 1; done
             kill $app 2>/dev/null && { echo "$arch did not finish"; exit 1; }
             test -s "dist/macos-$arch.png"
+            node scripts/try-server.mjs arch -$arch "$at/Vampi.app/Contents/MacOS/vampi-server"
           done
           hdiutil detach "$at"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -144,6 +171,8 @@ jobs:
           sed -i -E 's/^(#define MAX_TRIS +)[0-9]+u/\165536u/; s/^(#define MAX_(QUADS|STROKES) +)[0-9]+u/\116384u/' dist/ir-win/native/*/win/d3d12_win.c
           [ "$(grep -cE '^#define MAX_(TRIS +65536u|(QUADS|STROKES) +16384u)' dist/ir-win/native/*/win/d3d12_win.c)" = 3 ]
           # The fonts of pages go beside the program.
+          "$RUNNER_TEMP/blood/blood" build vampi.main --emit-ir --target x86_64-pc-windows-msvc -o dist/ir-win/server
+          node scripts/pack.mjs --out dist/ir-win/vampi.pack
           cp -r assets/fonts/native dist/ir-win/fonts
           awk 1 third-party/lucide-LICENSE third-party/fonts/*-LICENSE > dist/ir-win/fonts/LICENSES.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -155,7 +184,7 @@ jobs:
 
   windows:
     name: Windows x86_64 (experimental)
-    needs: windows-ir
+    needs: [web, windows-ir]
     runs-on: windows-2025
     timeout-minutes: 30
     continue-on-error: true
@@ -164,6 +193,10 @@ jobs:
         with:
           name: windows-ir
           path: ir-win
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: web, path: web }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: source, sparse-checkout: scripts }
       - name: Build and pack
         shell: pwsh
         env:
@@ -177,8 +210,15 @@ jobs:
           # The script leaves the shell in its own folder.
           Set-Location $env:GITHUB_WORKSPACE
           Move-Item ir-win/blood0.exe Vampi.exe
+          ./ir-win/server/bootstrap.ps1
+          Set-Location $env:GITHUB_WORKSPACE
+          Move-Item ir-win/server/blood0.exe vampi-server.exe
+          Move-Item ir-win/vampi.pack vampi.pack
           Move-Item ir-win/fonts fonts
-          Compress-Archive Vampi.exe, fonts Vampi-windows-x86_64.zip
+          Compress-Archive Vampi.exe, vampi-server.exe, vampi.pack, web, fonts Vampi-windows-x86_64.zip
+      - name: Start the server that comes with it
+        shell: pwsh
+        run: node source/scripts/try-server.mjs ./vampi-server.exe
       # WARP is the software renderer, as this machine has no graphics card.
       - name: Draw one picture
         shell: pwsh
@@ -211,4 +251,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           files=$(find . -name 'Vampi*.dmg' -o -name 'Vampi*.tar.gz' -o -name 'Vampi*.zip')
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Vampi $GITHUB_REF_NAME" $files
+          sha256sum $files | sed 's|\./||' > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Vampi $GITHUB_REF_NAME" $files SHA256SUMS.txt

@@ -1,0 +1,72 @@
+/// Vampi itself, where it came with the app: started when the person wants it here, and again with the app from then on. It ends when
+/// the app does, however that comes, because its standard input ends then.
+namespace vampi_desktop
+
+/// Where the app keeps that it runs here.
+priv const HOST_FILE: str = "host"
+priv const SERVER_FILES: [str; 2] = ["vampi-server", "vampi-server.exe"]
+/// One that ran for this long and then ended is started again.
+priv const STEADY_NS: u64 = 20_000_000_000
+
+/// The server that came with the app, or blank.
+pub fn server_file() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = program_folder()
+    for f in SERVER_FILES { if there("$home/$f") { return "$home/$f" } }
+    ""
+}
+pub fn hosts_here(dir: str) -> bool needs { std.sys.Fs } { there(std.path.join(dir, HOST_FILE)) }
+
+/// The address and the code in what the server prints when it starts.
+pub fn code_in(line: str) -> Option<(str, str)> {
+    let at = line.find("http://") ?? return .None
+    let sign = line.find("/#pair=") ?? return .None
+    if sign < at { return .None }
+    .Some((line[at..sign].clone(), line[sign + 7..line.len()].trim().clone()))
+}
+
+/// Starts the server for each word that comes: `true` with a code for this app, `false` as it was before. Tells what came of it.
+pub fn run_host(dir: str, file: str, wishes: std.sync.Channel<bool>, news: std.sync.Channel<News>) needs { Wake, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let pair = false
+    let told = false
+    loop {
+        if !told { pair = wishes.recv() catch { _ => return } }
+        told = false
+        let from = std.sys.Clock.now()
+        let (ready, why) = serve_once(dir, file, pair, news)
+        if ready && std.sys.Clock.now() - from > STEADY_NS { pair = false; told = true; continue }
+        if pair && !ready { tell(news, .NotHosted { why: if why.contains("could not listen") { "Another program uses port 1897 on this computer. If that is Vampi, connect to it with a code from there." } else if why.len() > 0 { "Vampi could not start: $why" } else { "Vampi could not start." } }) }
+    }
+}
+
+/// Until it ends. Whether it said that it runs, and else what was wrong.
+priv fn serve_once(dir: str, file: str, pair: bool, news: std.sync.Channel<News>) -> (bool, str) needs { Wake, std.sys.Process, std.sys.Fs } {
+    let cmd = std.sys.command(file)
+    cmd.args = ["--attached"]
+    if pair { cmd.args.push("--pair") }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = std.sys.Stream.MergeStdout
+    let child = std.sys.spawn_io(cmd, options) catch { e => return (false, "${e.kind.message()}") }
+    let ready = false
+    let why = ""
+    let rest = std.bytes.Bytes.new()
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let got = try { child.read_stdout_within(mut chunk, 1_000_000_000)? } catch { std.sys.IoError { kind: .TimedOut, .. } => continue, _ => 0 }
+        if got == 0 { break }
+        rest.push_bytes(chunk.view_of())
+        let text = std.text.from_utf8_lossy(rest.view_of())
+        loop {
+            let at = text.find("\n") ?? break
+            let line = text[0..at].clone()
+            text = text[at + 1..text.len()].clone()
+            if line.starts_with("Vampi is running at") { ready = true }
+            if line.starts_with("vampi: ") { why = line[7..line.len()].clone() }
+            if pair && code_in(line) is .Some((url, code)) { keep_here(dir); tell(news, .Hosted { url, code }) }
+        }
+        rest.clear()
+        rest.push_bytes(std.bytes.of_str(text).view_of())
+    }
+    std.sys.IoChild.abort(move child)
+    (ready, why)
+}
+priv fn keep_here(dir: str) needs { std.sys.Fs } { try { write_private(std.path.join(dir, HOST_FILE), "1")? } catch { _ => () } }

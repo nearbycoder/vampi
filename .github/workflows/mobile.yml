@@ -1,9 +1,11 @@
-# Builds the Android app and an unsigned iOS simulator app, and keeps both as artifacts.
+# Builds the Android app and an unsigned iOS simulator app, and keeps both as artifacts. A tag such as v0.1.0 also puts the Android app
+# into the draft release that desktop.yml makes.
 name: mobile
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths: [apps/android/**, apps/ios/**, packages/**, assets/fonts/**, scripts/*android*, scripts/*ios*, scripts/test-client.sh, workspace.blood, package.lock, .github/workflows/mobile.yml]
   pull_request:
     paths: [apps/android/**, apps/ios/**, packages/**, assets/fonts/**, scripts/*android*, scripts/*ios*, scripts/test-client.sh, workspace.blood, package.lock, .github/workflows/mobile.yml]
@@ -32,6 +34,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" "$BLOOD-linux-x86_64.tar.gz"
           echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C ~/.blood/bin
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           sudo apt-get update -qq
           sudo apt-get install -yqq --no-install-recommends bubblewrap clang lld unzip
       # The pinned NDK, SDK and JDK, which the script checks and unpacks. The key it signs with is
@@ -62,6 +65,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" "$BLOOD-macos-arm64.tar.gz"
           echo "7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128  $RUNNER_TEMP/blood.tar.gz" | shasum -a 256 -c
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C ~/.blood/bin
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: scripts/build-ios.sh
       - name: Start it in a simulator
         run: |
@@ -81,3 +85,22 @@ jobs:
           path: |
             dist/Vampi-simulator.zip
             dist/ios.png
+
+  release:
+    name: Android app into the release
+    if: github.ref_type == 'tag'
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: vampi-android-arm64
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv vampi-android-arm64-debug.apk Vampi-android-arm64.apk
+          for _ in $(seq 80); do gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break; sleep 30; done
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber Vampi-android-arm64.apk

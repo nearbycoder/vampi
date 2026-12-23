@@ -45,12 +45,13 @@ priv fn open_window() -> u8
         return 2
     }
     let mac = std.os.target() is .MacOs
+    let server = server_file()
     if frame.placed { let _ = window.set_panel_origin(frame.x, frame.y) }
     let _ = OsHost.start(window.host_handle())
     load_wide_font(mut window)
     let scale = os_scale(window, frame.w)
     let (now, wall) = (Shell.now(), wall_ms())
-    let made = vampi_client.core.Core.new(vampi_client.core.Device { seed, name: device_name(), mac, px: scale }, now, wall)
+    let made = vampi_client.core.Core.new(vampi_client.core.Device { seed, name: device_name(), mac, px: scale, hosts: server.len() > 0 && !hosts_here(dir) }, now, wall)
     let core = match move made { .Ok(c) => move c, .Err(t) => { std.sys.Stdio.eprintln("vampi: the pages cannot run: ${t.why}"); return 1 } }
     core.place(os_zone(), os_place())
     let clock = std.hot.box_new_shared<u64>(0)
@@ -69,14 +70,17 @@ priv fn open_window() -> u8
     let kept = std.sync.Channel.unbounded<Kept>()
     let asks = std.sync.Channel.unbounded<str>()
     let says = std.sync.Channel.unbounded<str>()
+    let wishes = std.sync.Channel.unbounded<bool>()
+    if server.len() > 0 && hosts_here(dir) { let _ = wishes.try_send(false) }
     provide { WindowWake(window.host_handle()) } {
         scope {
             let net = fork { run_network(jobs, news) }
             let keeper = fork { run_keeper(dir, kept) }
+            let host = fork { if server.len() > 0 { run_host(dir, server, wishes, news) } }
             let open = fork { if door is .Some(fd) { run_door(fd, secret, news) } }
             let beats = fork { beat(clock, over) }
             let asked = fork { if lab.len() > 0 { run_lab(lab, asks, says) } }
-            run_window(mut s, mut window, wish, jobs, news, kept, asks, says)
+            run_window(mut s, mut window, wish, jobs, news, kept, asks, says, wishes)
             // What is kept is on the disk before the program ends. A connection that is being made cannot be broken off, and
             // nobody is left to wait for one.
             kept.close()
@@ -86,6 +90,8 @@ priv fn open_window() -> u8
             window.close()
             std.sys.Process.exit(0)
             jobs.close()
+            wishes.close()
+            std.tasks.Task.join_ok<()>(move host)
             std.tasks.Task.join_ok<()>(move net)
             std.tasks.Task.join_ok<()>(move open)
             std.tasks.Task.join_ok<()>(move asked)
@@ -96,6 +102,7 @@ priv fn open_window() -> u8
     if move door is .Some(fd) { std.sys.Net.close(move fd) ?? () }
     jobs.release()
     news.release()
+    wishes.release()
     kept.release()
     asks.release()
     says.release()
@@ -114,7 +121,7 @@ fn beat(clock: u64, over: std.sync.WaitFlag, every: u64 = BEAT_MS) {
 const BEAT_MS: u64 = 250
 
 /// Until the window closes.
-priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, kept: std.sync.Channel<Kept>, asks: std.sync.Channel<str>, says: std.sync.Channel<str>)
+priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, kept: std.sync.Channel<Kept>, asks: std.sync.Channel<str>, says: std.sync.Channel<str>, wishes: std.sync.Channel<bool>)
     needs { OsHost, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let scene = ui.Scene.new<Msg>(s.frame.w, s.frame.h)
     let events = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
@@ -123,6 +130,7 @@ priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sy
     loop {
         while news.try_recv() is .Ok(word) { s.hear(mut window, move word) }
         s.watch_clock()
+        if s.core.hosting() { let _ = wishes.try_send(true) }
         s.obey(mut window, jobs, kept)
         if s.due >= 0.0 && s.wait() == 0 {
             // What a person did while the last picture was on its way is on this one already.

@@ -38,18 +38,36 @@ export function PairingHelp() {
   )
 }
 
+// Where Vampi itself came with the app: then it can run right here, and another machine is the second choice.
+function ThisComputer({ here, onOther }) {
+  return (
+    <Col w="fill" gap={18}>
+      <Row w="fill" gap={8} h={40}>
+        {here.pairing ? <Row gap={8}><Spinner size={14} /><Text size="sm" color="muted">Starting</Text></Row> : <Trusted do={{ host: true }} kind="primary" />}
+        {!here.first && !here.pairing && <Button kind="quiet" onPress={() => app.do('cancel_pairing')}>Cancel</Button>}
+      </Row>
+      {here.host_why && <Text size="sm" color="bad">{here.host_why}</Text>}
+      <Col w="fill" pad={[20, 0, 0, 0]} gap={14} border="line" borders="t" align="start">
+        <Text size="sm" color="muted" leading={1.5}>Everything stays in a folder of yours. Vampi works with Claude Code, Codex, OpenCode and Antigravity where they are installed, and runs as long as this app is open.</Text>
+        <Button kind="quiet" size="sm" pad={0} iconEnd="arrow-right" hover={{ color: 'text' }} onPress={onOther}>Connect to another machine</Button>
+      </Col>
+    </Col>
+  )
+}
+
 export default function Pairing() {
-  const here = useRecord('session', 'this') ?? {}, s = useStyle()
+  const here = useRecord('session', 'this') ?? {}, s = useStyle(), [other, setOther] = useState(false), own = here.hosts && !other
   return (
     <Col w="fill" minH={screen.height} align="center" justify={screen.narrow ? 'start' : 'center'} pad={screen.narrow ? [20, 56] : 24}>
       <Col w="fill" maxW={360} gap={28}>
         <Logo size={34} />
         <Col w="fill" gap={6}>
-          <Text size={titleSize(s, 'environment')} font="title" weight={s.weights.title} leading={1.15}>{here.first ? 'Connect to Vampi' : 'Add an environment'}</Text>
-          <Text color="muted">Enter the address of the machine that runs Vampi, and a pairing code from it.</Text>
+          <Text size={titleSize(s, 'environment')} font="title" weight={s.weights.title} leading={1.15}>{own ? 'Run Vampi on this computer' : here.first ? 'Connect to Vampi' : 'Add an environment'}</Text>
+          <Text color="muted">{own ? 'Pages, data and agents live here, and you change all of it by asking.' : `Enter the address of the machine that runs Vampi, and a pairing code from it.`}</Text>
         </Col>
-        <PairingForm first={here.first} busy={here.pairing} why={here.pair_why} at={here.first ? here.url : undefined} />
-        <PairingHelp />
+        {own ? <ThisComputer here={here} onOther={() => setOther(true)} /> : <PairingForm first={here.first} busy={here.pairing} why={here.pair_why} at={here.first ? here.url : undefined} />}
+        {!own && here.hosts && <Button kind="quiet" size="sm" pad={0} icon="arrow-left" onPress={() => setOther(false)}>Use this computer</Button>}
+        {!own && <PairingHelp />}
       </Col>
     </Col>
   )
@@ -57,5 +75,6 @@ export default function Pairing() {
 
 // Further pictures for the lab.
 export const states = {
+  own: { records: { session: [{ id: 'this', first: true, hosts: true }] } }, taken: { records: { session: [{ id: 'this', first: true, hosts: true, host_why: 'Another program uses port 1897 on this computer.' }] } },
   another: { records: { session: [{ id: 'this', pair_why: 'That code has been used. Make a new one on the machine.' }] } }, busy: { records: { session: [{ id: 'this', first: true, pairing: true }] } },
 }

@@ -5,6 +5,7 @@
 #   scripts/desktop.sh test      run the tests
 #   scripts/desktop.sh bundle    Linux: dist/Vampi-linux-ARCH.tar.gz. macOS: dist/Vampi.app and a .dmg of it
 #   scripts/desktop.sh smoke     build, then open it on a hidden KWin screen and save dist/smoke.png
+# The server comes with it, as vampi-server beside the program, with the web client and all that ships in share/vampi: the app starts it.
 # Windows is built by .github/workflows/desktop.yml, from LLVM IR made on Linux.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -38,6 +39,15 @@ build() {
     fi
 }
 
+# What the server needs beside it, into $1: the web client for browsers, and the kit, screens, styles and library.
+ship() {
+    [ -f dist/web/core.wasm ] && [ -n "${KEEP_WEB:-}" ] || scripts/build-web.sh
+    mkdir -p "$1"
+    node scripts/pack.mjs --out "$1/vampi.pack"
+    rm -rf "$1/web"
+    cp -R dist/web "$1/web"
+}
+
 test_it() {
     local look=
     if [ "$(uname)" = Linux ]; then look="$(scripts/desktop-wgpu.sh)/lib"; fi
@@ -51,6 +61,8 @@ bundle_linux() {
     mkdir -p "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps"
     cp -r "$out/bin" "$out/lib" "$stage/"
     cp -r "$out/share/vampi" "$stage/share/"
+    ship "$stage/share/vampi"
+    blood build vampi.main --release -o "$stage/bin/vampi-server"
     cp assets/icon.svg "$stage/share/icons/hicolor/scalable/apps/vampi.svg"
     cat > "$stage/share/applications/vampi.desktop" <<'DESKTOP'
 [Desktop Entry]
@@ -86,6 +98,10 @@ bundle_macos() {
     blood build vampi_desktop.main --target x86_64-apple-darwin --lto full -o "$out/bin/vampi-x86_64"
     lipo -create "$out/bin/vampi" "$out/bin/vampi-x86_64" -output "$app/Contents/MacOS/vampi"
     cp -R "$out/share/vampi/fonts" "$app/Contents/Resources/fonts"
+    ship "$app/Contents/Resources"
+    blood build vampi.main --release -o "$out/bin/server-here"
+    blood build vampi.main --target x86_64-apple-darwin --lto full -o "$out/bin/server-x86_64"
+    lipo -create "$out/bin/server-here" "$out/bin/server-x86_64" -output "$app/Contents/MacOS/vampi-server"
     # macOS has no certain way to draw an SVG: `brew install librsvg` gives one.
     if rsvg-convert -w 1024 -h 1024 assets/icon.svg -o "$out/icon.png" ||
         sips -s format png -z 1024 1024 assets/icon.svg --out "$out/icon.png" >/dev/null; then
@@ -123,6 +139,7 @@ PLIST
     # it until its owner allows it in System Settings, Privacy & Security.
     sign=(codesign --force --sign "${VAMPI_SIGN_ID:--}")
     if [ -n "${VAMPI_SIGN_ID:-}" ]; then sign+=(--timestamp); fi
+    "${sign[@]}" --options runtime --identifier dev.vampi.server "$app/Contents/MacOS/vampi-server"
     "${sign[@]}" --options runtime "$app"
     codesign --verify --strict "$app"
     rm -rf "$dmg" "$out/dmg"

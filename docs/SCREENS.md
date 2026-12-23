@@ -56,7 +56,7 @@ Files: `screens/shell`, `home`, `styles`, `paste`, `pictures`, `search`, `page-b
 
 | Kind or function | Fields |
 |---|---|
-| `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `safe` (safe mode) |
+| `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `hosts` (Vampi came with this app and can run here: `<Trusted do={{ host: true }} />`), `host_why` (why it could not), `safe` (safe mode) |
 | `environments` (device) | `id`, `name`, `url`, `link`, `current`, `asks` (how many questions wait there) |
 | `notices` (device) | `id`, `text`, `tone` `bad` `good` or blank, `at_ms`, `undo` (id of a change that can be taken back). `.remove` dismisses. Refused actions and `app.notify` make them |
 | `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `hash` (of its source; not of a built-in screen), `app` (on the website: the mini app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |

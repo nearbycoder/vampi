@@ -28,6 +28,7 @@ priv struct Args {
     @cli.Command(last_wins: true, default: "dist/vampi.pack", value_name: "FILE", help: "what ships with Vampi, as scripts/pack.mjs makes it") pack: str,
     @cli.Command(last_wins: true, value_name: "NAME", help: "what your devices call this machine") name: Option<str>,
     @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
+    @cli.Command(help: "stop when standard input ends, as it does with the program that started Vampi") attached: bool,
     @cli.Command(last_wins: true, value_name: "FILE", help: "put this copy in the place of everything first; what there was is copied, or set aside if it is damaged") from: Option<str>,
 }
 
@@ -41,9 +42,10 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
         let args: Args = try { cli.try_parse_env_as<Args>("vampi", VERSION)? } catch { u => return cli.report(u) }
         try {
-            // Again when a copy was put in the place of everything.
-            let from = args.from ?? ""
-            while run(args, from)? { from = "" }
+            let web = shipped(args.web, "web")
+            let pack = shipped(args.pack, "vampi.pack")
+            let args = Args { web, pack, ..args }
+            if args.attached { with_starter(args)? } else { again_and_again(args)? }
             0
         } catch {
             Stop { why } => {
@@ -54,6 +56,38 @@ pub fn main() -> u8 {
     }
 }
 
+/// Again when a copy was put in the place of everything.
+priv fn again_and_again(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let from = args.from ?? ""
+    while run(args, from)? { from = "" }
+}
+
+/// Runs until the program that started this one ends, however it does. The thread that notices cannot be woken, so the program ends with it.
+priv fn with_starter(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    scope {
+        let watch = fork { wait_for_end() }
+        let why = try { again_and_again(args)?; "" } catch { Stop { why } => why }
+        if why.len() > 0 { std.sys.Stdio.eprintln("vampi: $why") }
+        std.sys.Process.exit(if why.len() > 0 { 1 } else { 0 })
+        std.tasks.Task.join_ok<()>(move watch)
+    }
+}
+/// The number of the signal that asks a program to end, on every system.
+priv const SIGTERM: i32 = 15
+priv fn wait_for_end() needs { std.sys.Stdio, std.sys.Process } {
+    let said = std.bytes.Bytes.new()
+    loop { let n = std.sys.Stdio.read_in(mut said) ?? 0; if n == 0 { break }; said.clear() }
+    std.sys.Process.kill(std.sys.Process.pid().to_u64(), SIGTERM) ?? ()
+}
+
+/// What ships with Vampi is where it was built, or where a download has it: beside the program.
+priv fn shipped(path: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists(path) ?? false { return path.clone() }
+    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    for d in ["../share/vampi", "../Resources", "."] { let p = "$here/$d/$name"; if std.sys.Fs.exists(p) ?? false { return p } }
+    path.clone()
+}
+
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
 
 /// The data folder, made if needed and readable only by its owner.
@@ -61,8 +95,13 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { St
     let dir = match args.data {
         .Some(d) => d.clone(),
         .None => {
-            let .Some(home) = std.sys.Env.var("HOME") else { fail Stop { why: "HOME is not set, so say where to keep data with --data" } }
-            std.path.join(std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share", "vampi")
+            if std.os.windows() {
+                let .Some(own) = std.sys.Env.var("LOCALAPPDATA") else { fail Stop { why: "LOCALAPPDATA is not set, so say where to keep data with --data" } }
+                std.path.join(own, "Vampi")
+            } else {
+                let .Some(home) = std.sys.Env.var("HOME") else { fail Stop { why: "HOME is not set, so say where to keep data with --data" } }
+                std.path.join(std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share", "vampi")
+            }
         }
     }
     try {
