@@ -106,21 +106,37 @@ priv fn versions(id: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Er
 
 // Undoing what an answer did
 
-/// Whether the latest change is one that this chat's agent made since it was last asked.
-priv fn is_from_turn(chat: std.json.Value) -> bool needs { sql.Db } fails { sql.Error } {
-    let last = crypt.history(1)?
-    last.len() > 0 && last[0].author == glamour.str_at(chat, "agent") && last[0].at_ms >= int_at(chat, "started_ms")
+/// Remembers which changes a chat's turn made, as numbers in the journal. The journal only knows the
+/// agent, and two chats may have the same one at work. All changes after `last` are this chat's:
+/// nothing else runs while a tool does.
+priv fn note_made(chat: str, last: i64) needs { sql.Db } fails { sql.Error } {
+    let made = crypt.meta("made:$chat")? ?? ""
+    let news = [c.rev for c in crypt.history(BATCH.to_i64())? if c.rev > last]
+    if news.len() == 0 { return }
+    for i in 0..news.len() { made.push(" ${news[news.len() - 1 - i]}") }
+    crypt.set_meta("made:$chat", made)?
 }
 
-/// Takes back everything the last turn of this screen's chat changed. It stops at a change by
-/// anyone else, so nothing a person did since is lost.
+priv fn last_change() -> i64 needs { sql.Db } fails { sql.Error } {
+    let last = crypt.history(1)?
+    if last.len() > 0 { last[0].rev } else { 0 }
+}
+
+/// Whether something the last turn of `chat` changed can be taken back now.
+priv fn is_undoable(chat: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let made = (crypt.meta("made:$chat")? ?? "").split(" ")
+    if made.len() < 2 { return false }
+    crypt.history(50)?.any { c => c.clear && made.contains("${c.rev}") }
+}
+
+/// Takes back everything the last turn of this screen's chat changed, newest first. What anyone else
+/// changed since, a person or another chat, stays as it is.
 priv fn undo_turn(who: Who) needs { sql.Db } fails { sql.Error } {
-    let chat = crypt.get("chats", glamour.str_at(seat(who)?, "chat"))? ?? return
-    for _i in 0..200 {
-        if !is_from_turn(chat)? { return }
-        let _ = crypt.undo()?
-        // Without a start to stop at, one step is all that is safe.
-        if int_at(chat, "started_ms") == 0 { return }
+    let chat = glamour.str_at(seat(who)?, "chat")
+    let made = (crypt.meta("made:$chat")? ?? "").split(" ")
+    for i in 0..made.len() {
+        let rev = std.num.parse_i64(made[made.len() - 1 - i]) ?? 0
+        if rev > 0 { let _ = crypt.undo_one(rev)? }
     }
 }
 
@@ -408,8 +424,7 @@ priv fn bind_page(mut s: glamour.Scope, seat: std.json.Value, view: std.json.Val
     let o = std.json.object()
     let id = glamour.str_at(view, "id")
     o.push("fixed", flag(is_built_in(id)))
-    let chat = crypt.get("chats", glamour.str_at(seat, "chat"))? ?? empty()
-    if glamour.str_at(state, "page").len() > 0 { o.push("undoable", flag(is_from_turn(chat)?)) }
+    if glamour.str_at(state, "page").len() > 0 { o.push("undoable", flag(is_undoable(glamour.str_at(seat, "chat"))?)) }
     if glamour.str_at(state, "page_menu") == "history" { o.push("versions", list_of(versions(id)?)) }
     if glamour.str_at(state, "palette") == "open" { o.push("found", list_of(results(seat, view, s)?)) }
     s.bind("page", o.finish())

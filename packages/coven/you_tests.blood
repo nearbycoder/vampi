@@ -19,6 +19,8 @@ test "feeds and crons can do nothing to this machine or its devices, however the
         for what in [
             r#"{"machine":"Mine"}"#, r#"{"invite":true}"#, r#"{"backup":true}"#, r#"{"tide":"crons/x","task":"allow","terms":""}"#, r#"{"setup":"codex","task":"install"}"#,
             r#"{"bond":"x","task":"add"}"#, r#"{"original":"views/home"}"#, r#"{"undo":true}"#, r#"{"answer":"a","option":"allow"}"#, r#"{"look":{"gap":0}}"#,
+            // One that may run alone does not carry in one that may not.
+            r#"{"refresh":"x","answer":"a","option":"allow"}"#, r#"{"refresh":"x","tide":"crons/x","task":"allow","terms":""}"#, r#"{"call":"a/b","setup":"codex","task":"update"}"#, r#"{"add":"cards","del":"cards/a"}"#,
             "{\"del\":\"devices/$phone\"}", r#"{"del":"chats/c1"}"#, r#"{"put":"devices/x","fields":{"name":"x"}}"#, r#"{"add":"machine","fields":{"name":"x"}}"#,
         ] { assert refusal(alone, "[$what]")?.len() > 0 }
         assert device_of(token)? is .Some(_) && env_name()? == "Vampi" && crypt.meta("pair")? is .None
@@ -162,3 +164,27 @@ test "a QR code has the shape a camera looks for" {
 }
 
 priv const QR_SEEN: u64 = 169403039
+
+test "a code from the screen goes into no record and no prompt" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        push(r#"[{"invite":true}]"#, mut fx)?
+        let code = glamour.str_at(glamour.at(seat(me())?, "state"), "invite")
+        assert refusal(me(), "[{\"add\":\"notes\",\"fields\":{\"text\":\"x $code\"}}]")?.len() > 0
+        assert refusal(me(), r#"[{"ask":"{form.invite}"}]"#)?.len() > 0 && refusal(me(), r#"[{"set":{"other":"{form.invite}"}}]"#)?.len() > 0
+        assert refusal(me(), r#"[{"set":{"invite":""}}]"#)? == ""
+    }
+}
+
+test "an automation made again under an old name is asked about again" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        let brief = r#"{"title":"Brief","when":"0 8 * * *","do":[{"ask":"Brief me"}]}"#
+        save("crons", "brief", brief)?
+        push("[{\"tide\":\"crons/brief\",\"task\":\"allow\",\"terms\":\"${glamour.str_at(cron_now("brief")?, "terms")}\"},{\"del\":\"crons/brief\"}]", mut fx)?
+        save("crons", "brief", brief)?
+        assert glamour.str_at(cron_now("brief")?, "status") == "needs permission" && !question()?.is_null()
+    }
+}

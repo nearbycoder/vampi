@@ -208,6 +208,25 @@ priv fn text_room(k: Look, n: Node, room: f32) -> f32 {
     std.num.min<f32>(k.text_w(n.text, k.pt(n.size), n.face) + (if n.pad.specified { n.pad.left + n.pad.right } else { 0.0 }), room)
 }
 
+/// The width node `i` takes in a row that does not wrap, and how much of it are texts that may be cut:
+/// its own, or those of a small row in it, such as a chip.
+priv fn hugs(k: Look, n: Vec<Node>, i: u64, room: f32) -> (f32, f32) {
+    if n[i].kind is .Text {
+        let own = text_room(k, n[i], room)
+        return (own, if n[i].lines == 1 { own } else { 0.0 })
+    }
+    let soft: f32 = 0.0
+    if n[i].kind is .Row && n[i].wrap is .Some(false) {
+        loop (j: u64 = i + 1) {
+            if j >= n[i].end { break }
+            if n[j].kind is .Text && n[j].lines == 1 && (n[j].w is .None | .Some(.Hug)) { soft += text_room(k, n[j], room) }
+            continue(n[j].end)
+        }
+    }
+    let own = if soft > 0.0 { chip_w(k, n, i, room) } else { least_w(k, n, i) }
+    (own, std.num.min<f32>(soft, own))
+}
+
 priv fn name_box(n: Vec<Node>, i: u64, mut v: ui.View<Msg>) {
     if n[i].act.len() == 0 || n[i].label.len() > 0 { return }
     let words = first_words(n, i)
@@ -233,8 +252,9 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let boxes: u64 = 0
     let count: u64 = 0
     let shares: u64 = 0
-    // How wide the texts are that may be cut.
+    // How wide the texts are that may be cut: those of the row, and those inside its chips.
     let supple: f32 = 0.0
+    let inner_supple: f32 = 0.0
     let loose = n[i].justify.len() > 0 && n[i].justify != "start"
     loop (j: u64 = i + 1) {
         if j >= n[i].end { break }
@@ -249,9 +269,9 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         count += 1
         if is_box(n[j].kind) { boxes += 1 }
         match natural_w(n, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => {
-            let own = if n[j].kind is .Text { text_room(k, n[j], room) } else { least }
+            let (own, soft) = hugs(k, n, j, room)
             fixed += own
-            if n[j].kind is .Text && n[j].lines == 1 { supple += own }
+            if n[j].kind is .Text { supple += soft } else { inner_supple += soft }
         } }
         continue(n[j].end)
     }
@@ -261,10 +281,17 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         let g = open_box(k, n[i], keep, false, n[i].tall && !place.flat, w, place, mut v)
         name_box(n, i, mut v)
         let share = if shares > 0 { ui.nonneg_f32(room - fixed - gaps) / shares.to_f32() } else { room }
-        let kept = if supple > 0.0 { 1.0 - std.num.min<f32>(ui.nonneg_f32(fixed + gaps - room) / supple, 1.0) } else { 1.0 }
+        // A chip is there to be read, so the row's own texts give way first.
+        let short = ui.nonneg_f32(fixed + gaps - room)
+        let first = std.num.min<f32>(short, if inner_supple > 0.0 { supple * 0.7 } else { supple })
+        let kept = if supple > 0.0 { 1.0 - first / supple } else { 1.0 }
+        let kept_inside = if inner_supple > 0.0 { 1.0 - std.num.min<f32>((short - first) / inner_supple, 1.0) } else { 1.0 }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
-            let width = if natural_w(n, j, inside) is .Fill { share } else if n[j].kind is .Text && n[j].lines == 1 && kept < 1.0 { text_room(k, n[j], room) * kept } else { room }
+            let width = if natural_w(n, j, inside) is .Fill { share } else if natural_w(n, j, inside) is .Hug && short > 0.0 {
+                let (own, soft) = hugs(k, n, j, room)
+                if soft > 0.0 { own - soft * (1.0 - (if n[j].kind is .Text { kept } else { kept_inside })) } else { room }
+            } else { room }
             node(k, n, keep, j, Place { room: width, ..inside }, mut v)
             continue(n[j].end)
         }

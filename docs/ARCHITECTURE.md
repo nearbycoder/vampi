@@ -74,9 +74,14 @@ records is live without knowing about the feed. `packages/veins/guide.blood` is 
 - A person can also run one now, pause it, move it or refuse it in Settings. A refusal stays until the
   feed or cron changes.
 
-**A known limit.** Agents may redraw the chat, which is where permission questions appear. A
-misled agent could draw a question so that it reads differently. Vampi's own wording is always in
-the record's `title`.
+Agents may redraw every view, also those where permission questions appear. So the server reads each
+finished screen once more. A button that answers a question, allows a feed or cron, or lets a tool work
+unasked must carry the answer's own name, and what is allowed must be on the same screen in full, in a
+text without `lines`, `h` or `opacity`. A button that does not is drawn by the server instead, with
+those words. No key presses such a button.
+
+**A known limit.** This checks what a screen says, not where it stands. A misled agent could still lay
+something over a question.
 
 In views both also have `status` (`on`, `needs permission`, `refused`, `paused`, `trouble`), `why`, `note`,
 `words` (when it runs), `about` (what it does), `last_run`, `next_run`, `request` and `terms` (what a
@@ -351,8 +356,8 @@ the chat. It stands below the page and never over it. Its state is the client's 
 | `undone` | Set once the answer's changes were taken back |
 | `page_menu` | Which part of the page menu is open: `main`, `rename`, `icon`, `history` or `delete` |
 
-`{"undo":"turn"}` takes back every change the agent of this chat made since it was last asked, and
-stops at the first change by anyone else. `page.undoable` says whether there is one.
+`{"undo":"turn"}` takes back every change this chat made since it was last asked. What a person or
+another chat changed after that stays. `page.undoable` says whether there is something to take back.
 
 ## Pages
 

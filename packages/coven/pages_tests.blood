@@ -102,9 +102,9 @@ test "undoing an answer takes back all it did and nothing a person did" {
         start_pages()?
         assert do_now(r#"[{"go":"board"},{"put":"cards/a","fields":{"owner":"Lucy"}},{"set":{"page":"open"}},{"ask":"more"}]"#)? == ""
         let chat = glamour.str_at(seat(me())?, "chat")
-        assert !is_from_turn(crypt.get("chats", chat)? ?? empty())?
-        assert tool("put_records", r#"{"records":[{"kind":"cards","id":"a","fields":{"title":"X"}},{"kind":"cards","id":"c","fields":{"title":"Y"}}]}"#)?.starts_with("Saved")
-        assert is_from_turn(crypt.get("chats", chat)? ?? empty())?
+        assert !is_undoable(chat)?
+        assert mcp(Run { chat: chat.clone(), agent: "claude", who: me() }, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"put_records","arguments":{"records":[{"kind":"cards","id":"a","fields":{"title":"X"}},{"kind":"cards","id":"c","fields":{"title":"Y"}}]}}}"#)?.body.contains("Saved")
+        assert is_undoable(chat)?
         assert do_now(r#"[{"undo":"turn"},{"undo":"turn"}]"#)? == ""
         assert crypt.all("cards")?.len() == 2
         let a = crypt.get("cards", "a")? ?? empty()
@@ -188,5 +188,26 @@ test "selecting what is around something takes the box that holds more" {
         assert do_now(r#"[{"picked":"around"}]"#)? == "" && glamour.str_at(picked(seat(me())?)[0], "at") == "board#root"
         assert do_now(r#"[{"picked":"around"}]"#)?.contains("nothing more")
         assert picked(seat(me())?).len() == 1
+    }
+}
+
+priv fn put_as(chat: str, id: str, title: str) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    mcp(Run { chat: chat.clone(), agent: "claude", who: me() }, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"put_records\",\"arguments\":{\"records\":[{\"kind\":\"cards\",\"id\":\"$id\",\"fields\":{\"title\":\"$title\"}}]}}}")?.body
+}
+
+test "undo in one chat leaves the changes of another with the same agent" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        assert do_now(r#"[{"go":"board"},{"set":{"page":"open"}},{"ask":"one"}]"#)? == ""
+        let mine = glamour.str_at(seat(me())?, "chat")
+        assert do_now(r#"[{"new_chat":true},{"ask":"two"}]"#)? == ""
+        let other = glamour.str_at(seat(me())?, "chat")
+        let _ = put_as(mine, "a", "Mine")?
+        let _ = put_as(other, "b", "Other")?
+        let _ = put_as(mine, "c", "Mine too")?
+        assert is_undoable(mine)? && is_undoable(other)?
+        assert do_now("[{\"chat\":\"$mine\"},{\"undo\":\"turn\"}]")? == ""
+        assert std.text.join([glamour.str_at(c, "title") for c in crypt.all("cards")?], "|") == "Polish fangs|Other"
+        assert !is_undoable(mine)? && is_undoable(other)?
     }
 }
