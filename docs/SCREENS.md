@@ -29,7 +29,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `settings/safety` | `pages`, `screens`, `styles`: `live` or `draft`, for changes agents make. May put: `draft` |
 | `drafts` | Changes that wait: `id` (`pages/board`), `title`, `who`, `when`, `about`. May remove |
 | `grants` | What was allowed, newest first: `words`, `service`, `icon`, `from`, `device`, `when`, `at_ms`, `for` (`once always`), `on`. May put: `on: false` |
-| `styles` | `title`, `about`, `dark`, `style` (what it sets, as in `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
+| `styles` | `title`, `about`, `dark`, `style` (whole: what it leaves out filled in from `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
 | `settings/look` | `style` (its id), `over`: a part of a style laid over it, for every page and device. May put |
 | `devices` | `name`, `sort` (`phone tablet laptop desktop browser`), `app` (`Android app 0.6`), `this`, `here` (connected now), `seen`, `paired` (words). May put: `name` |
 | `changes` | `title`, `of` (kind in words), `who`, `sort` (`you agent automation`), `did` (`changed added deleted`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone), `undone`. Newest 200 |

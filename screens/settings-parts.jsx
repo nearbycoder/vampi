@@ -199,4 +199,4 @@ export function ModePick({ mode, onChange, onLoosen, loosening, label = 'Permiss
 }
 
 export const sizeWords = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(b >= 1e7 ? 0 : 1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB'
-export const count = (n, one, many = one + 's') => `${n === 0 ? 'No' : n} ${n === 1 ? one : many}`
+export const count = (n, one, many = one + 's') => `${n === 0 ? 'No' : String(n).replace(/\B(?=(\d{3})+$)/g, ',')} ${n === 1 ? one : many}`

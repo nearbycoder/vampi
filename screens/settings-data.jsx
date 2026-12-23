@@ -1,0 +1,169 @@
+// Data: what changed and taking it back, earlier versions, and copies of everything.
+import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingActs, SettingLine, SettingMore, SettingNote, sizeWords, count } from 'screens/settings-parts'
+
+export const page = { title: 'Data', icon: 'database', about: 'Activity, versions, copies' }
+
+const SORTS = { page: 'layout', screen: 'sidebar', style: 'palette' }
+
+export default function SettingsData() {
+  const machine = useMachine(), changes = useRecords('changes', { sort: '-at_ms' }), modules = useRecords('modules'), copies = useRecords('copies', { sort: '-at_ms' })
+  return (
+    <SettingsColumn title="Data" about={`All of it is on ${machine.name}, in one file that only you can read.`}>
+      <SpaceUsed machine={machine} />
+      <Activity changes={changes} />
+      <History modules={modules} />
+      <Copies copies={copies} machine={machine} />
+    </SettingsColumn>
+  )
+}
+
+export function SpaceUsed({ machine: m }) {
+  const s = useStyle(), space = m.space ?? [], sum = space.reduce((a, p) => a + p.bytes, 0), ink = i => s.chart[(i + 1) % s.chart.length]
+  if (!sum) return null
+  return (
+    <SettingGroup>
+      <Col w="fill" gap={14} pad={16}>
+        <Row w="fill" gap={12} align="end">
+          <Text size="xl" weight={600} grow>{sizeWords(sum)}</Text>
+          <Text size="sm" color="muted" align="end">{[count(m.records ?? 0, 'record'), count(m.chats ?? 0, 'chat'), count(m.pages ?? 0, 'page')].join(', ').toLowerCase()}</Text>
+        </Row>
+        <Draw w="fill" h={8} label={space.map(p => `${p.name} ${sizeWords(p.bytes)}`).join(', ')}>
+          {({ w }) => { let x = 0; return space.map((p, i) => { const wide = Math.max(3, p.bytes / sum * (w - (space.length - 1) * 2)), at = x; x += wide + 2; return <Rect key={p.name} x={at} y={0} w={wide} h={8} r={2} fill={ink(i)} /> }) }}
+        </Draw>
+        <Row w="fill" gap={16} wrap>{space.map((p, i) => <Row key={p.name} w="hug" gap={7}><Col w={7} h={7} radius={2} bg={ink(i)} /><Text size="sm">{p.name}</Text><Text size="sm" color="muted">{sizeWords(p.bytes)}</Text></Row>)}</Row>
+      </Col>
+    </SettingGroup>
+  )
+}
+
+export function Activity({ changes }) {
+  const [sort, setSort] = useState('all'), [find, setFind] = useState(''), [most, setMost] = useState(8), words = find.trim().toLowerCase()
+  const hits = changes.filter(c => (sort === 'all' || c.sort === sort) && (!words || `${c.title} ${c.of} ${c.who}`.toLowerCase().includes(words))), shown = hits.slice(0, most)
+  const days = [...new Set(shown.map(c => c.day))]
+  return (
+    <SettingGroup plain title="Activity" about="What you and your agents changed. Taking one back leaves the later ones as they are.">
+      {!changes.length ? <SettingGroup><Empty icon="history" title="Nothing has changed yet">Each change is listed here, and can be taken back.</Empty></SettingGroup> : (
+        <Col w="fill" gap={12}>
+          {screen.narrow && <Input icon="search" value={find} onChange={setFind} placeholder="Find a change" />}
+          <Row w="fill" gap={8}>
+            {!screen.narrow && <Input grow icon="search" value={find} onChange={setFind} placeholder="Find a change" />}
+            <Choice value={sort} options={[{ value: 'all', label: 'All' }, { value: 'you', label: 'You' }, { value: 'agent', label: 'Agents' }, { value: 'automation', label: 'Automations' }]} onChange={v => { setSort(v); setMost(8) }} />
+          </Row>
+          {!hits.length && <Text size="sm" color="muted">No change fits that.</Text>}
+          {days.map(day => <ActivityDay key={day} day={day} changes={shown.filter(c => c.day === day)} />)}
+          {shown.length < hits.length && <Button kind="quiet" wide onPress={() => setMost(most + 30)}>{`Show ${Math.min(30, hits.length - shown.length)} more`}</Button>}
+        </Col>
+      )}
+    </SettingGroup>
+  )
+}
+
+export function ActivityDay({ day, changes }) {
+  return <Col w="fill" gap={8} pad={[4, 0, 0, 0]}><Text size="sm" color="muted">{day}</Text><SettingGroup>{changes.map(c => <ChangeRow key={c.id} change={c} />)}</SettingGroup></Col>
+}
+
+export function ChangeRow({ change: c }) {
+  const rows = useRecords('changes')
+  return (
+    <SettingRow icon={{ added: 'plus', deleted: 'trash' }[c.did] ?? 'edit'} title={<Text weight={500} color={c.undone ? 'muted' : 'text'} strike={c.undone}>{c.title}</Text>} about={`${c.did[0].toUpperCase()}${c.did.slice(1)} by ${c.who === 'You' ? 'you' : c.who} in ${c.of}, ${c.when}`}
+      end={c.undone ? 'Taken back' : c.clear ? <Button size="sm" icon="undo" label={`Undo: ${c.title}`} onPress={() => app.do({ undo: Number(c.id) })}>Undo</Button> : screen.narrow ? undefined : 'Changed again since'} />
+  )
+}
+
+// Everything that has earlier versions. What differs from how it came with Vampi is first.
+export function History({ modules }) {
+  const [open, setOpen] = useState(''), [find, setFind] = useState(''), [all, setAll] = useState(false), words = find.trim().toLowerCase()
+  const order = [...modules].sort((a, b) => (b.differs || b.gone ? 1 : 0) - (a.differs || a.gone ? 1 : 0)), hits = order.filter(m => !words || m.title.toLowerCase().includes(words)), shown = all || words ? hits : hits.slice(0, 5)
+  if (!modules.length) return null
+  return (
+    <SettingGroup title="Versions" about="Pages, screens and styles keep their last thirty. Your records are not part of them.">
+      {modules.length > 8 && <Row w="fill" pad={12}><Input icon="search" value={find} onChange={setFind} placeholder={`Find among ${modules.length}`} /></Row>}
+      {shown.map(m => <ModuleRow key={m.id} module={m} open={open === m.id} onPress={() => setOpen(open === m.id ? '' : m.id)} />)}
+      {shown.length < hits.length && <SettingMore onPress={() => setAll(true)}>{`Show all ${hits.length}`}</SettingMore>}
+    </SettingGroup>
+  )
+}
+
+export function ModuleRow({ module: m, open, onPress }) {
+  return (
+    <SettingRow icon={SORTS[m.sort] ?? 'file'} title={m.title} label={`Versions of ${m.title}`} open={open} onPress={onPress} about={m.gone ? 'Deleted' : m.ships ? (m.differs ? 'Came with Vampi, changed since' : 'As it came with Vampi') : m.sort === 'page' ? 'Your page' : 'Made here'}
+      end={`${count(m.count, 'version')}${screen.narrow ? '' : `, ${m.when}`}`}>
+      <VersionList of={m} />
+    </SettingRow>
+  )
+}
+
+export function VersionList({ of: m }) {
+  const versions = useRecords('versions', { where: { of: m.id }, sort: '-n' }), [pick, setPick] = useState(0), [most, setMost] = useState(6)
+  return (
+    <Col w="fill" gap={12}>
+      {!versions.length && <Text size="sm" color="muted">Its earlier versions are not here.</Text>}
+      <Col w="fill">{versions.slice(0, most).map(v => <VersionRow key={v.id} version={v} of={m} open={pick === v.n} onPress={() => setPick(pick === v.n ? 0 : v.n)} />)}</Col>
+      <Row w="fill" gap={8} wrap>
+        {m.ships && (m.differs || m.gone) && <Trusted do={{ restore: m.id, version: 0 }} />}
+        {versions.length > most && <Button kind="quiet" onPress={() => setMost(30)}>{`${versions.length - most} earlier`}</Button>}
+      </Row>
+    </Col>
+  )
+}
+
+export function VersionRow({ version: v, of: m, open, onPress }) {
+  const s = useStyle()
+  return (
+    <Col w="fill" border="line" borders="l" borderW={2} pad={[0, 0, 0, 12]}>
+      <Row w="fill" gap={12} minH={s.control.h + 10} pad={[8, 6]} radius="control" onPress={v.now ? undefined : onPress} hover={v.now ? undefined : { bg: 'raised' }} label={`Version ${v.n}`}>
+        <Text size="sm" mono color="muted" minW={22}>{v.n}</Text>
+        <Col grow gap={1}><Text size="sm" weight={500} lines={open ? undefined : 1}>{v.about}</Text><Text size="sm" color="muted" lines={1}>{`${v.who}, ${v.when}`}</Text></Col>
+        {!screen.narrow && <Text size="xs" mono><Text color="good">{v.more ? `+${v.more}` : ''}</Text><Text color="bad">{v.less ? `  -${v.less}` : ''}</Text></Text>}
+        {v.now && <Badge>In use</Badge>}
+      </Row>
+      {open && !v.now && <Row w="fill" gap={8} pad={[4, 8, 12, screen.narrow ? 8 : 42]} wrap enter="fade"><Trusted do={{ restore: m.id, version: v.n }} kind="primary" />{m.sort === 'page' && <Button kind="quiet" icon="eye" onPress={() => app.open(m.id.split('/')[1], { version: v.n })}>Look at it</Button>}</Row>}
+    </Col>
+  )
+}
+
+export function Copies({ copies, machine }) {
+  const settings = useRecords('settings'), now = settings.get('copies') ?? { every: 'day', keep: 7 }, [open, setOpen] = useState(''), failed = copies[0]?.why
+  return (
+    <SettingGroup title="Copies" about="A copy is everything in one file: pages, records, chats and stored keys. Keep it as private as the original." action={!screen.narrow && <Trusted do={{ copy: true }} size="sm" />}>
+      {failed && <Row w="fill" gap={10} pad={16} align="start"><Icon name="alert" size={17} color="bad" /><Col grow gap={2}><Text weight={500}>The last copy failed</Text><Text size="sm" color="muted">{failed}</Text></Col></Row>}
+      <SettingRow icon="repeat" title="By itself" under about={now.every === 'never' ? 'Only when you make one' : `The newest ${now.keep} stay`} end={<Choice size="sm" wide={screen.narrow} value={now.every} options={[{ value: 'day', label: 'Every day' }, { value: 'week', label: 'Every week' }, { value: 'never', label: 'Never' }]} onChange={every => settings.put('copies', { every })} />} />
+      {screen.narrow && <Row w="fill" pad={16}><Trusted do={{ copy: true }} w="fill" /></Row>}
+      {copies.filter(c => !c.why).slice(0, 7).map(c => (
+        <SettingRow key={c.id} icon="archive" title={c.when} label={`Copy of ${c.when}`} about={c.auto ? 'Made by itself' : 'Made by you'} end={sizeWords(c.bytes)} open={open === c.id} onPress={() => setOpen(open === c.id ? '' : c.id)}>
+          <SettingLine>{c.path}</SettingLine>
+          <Text size="sm" color="muted">{`Putting it back replaces everything on ${machine.name}. What there is now is copied first, so you can return to it.`}</Text>
+          <SettingActs><Trusted do={{ restore: `copies/${c.id}` }} kind="danger" /></SettingActs>
+        </SettingRow>
+      ))}
+      {!copies.length && <Empty icon="archive" title="No copies yet" />}
+    </SettingGroup>
+  )
+}
+
+const NOW = Date.UTC(2026, 11, 23, 9, 41)
+let n = 120
+const CH = (title, of, who, sort, did, when, day, ago, f) => ({ id: String(n--), title, of, who, sort, did, when, day, at_ms: NOW - ago * 6e4, clear: true, ...f })
+const V = (of, k, who, when, about, more, less, f) => ({ id: `${of}@${k}`, of, n: k, who, when, about, more, less, ...f })
+const M = (id, title, sort, k, when, f) => ({ id, title, sort, count: k, when, ...f })
+export const samples = {
+  machine: [{ id: 'here', name: 'Studio', records: 4812, chats: 63, pages: 21, space: [{ name: 'Records', bytes: 18.4e6 }, { name: 'Chats', bytes: 11.2e6 }, { name: 'Pictures', bytes: 42e6 }, { name: 'Versions', bytes: 3.1e6 }] }],
+  settings: [{ id: 'copies', every: 'day', keep: 7 }],
+  changes: [
+    CH('Shows the calendar above the pages', 'Home', 'Claude Code', 'agent', 'changed', '09:21', 'Today', 20), CH('Renew the passport', 'Tasks', 'You', 'you', 'added', '09:02', 'Today', 39), CH('Today', 'Briefing', 'Morning brief', 'automation', 'changed', '08:00', 'Today', 101, { clear: false }), CH('Old invoices', 'Money', 'You', 'you', 'deleted', '07:48', 'Today', 113, { undone: true }),
+    CH('Filters by person and by label', 'Board', 'Codex', 'agent', 'changed', '18:12', 'Yesterday', 930), CH('Sourdough, second try', 'Recipes', 'You', 'you', 'added', '17:40', 'Yesterday', 960), CH('Paper', 'Look', 'You', 'you', 'changed', '12:15', 'Yesterday', 1290), CH('A page for the trip to Porto', 'Pages', 'Claude Code', 'agent', 'added', '10:03', 'Yesterday', 1420), CH('Budget for January', 'Money', 'You', 'you', 'changed', '09:30', 'Yesterday', 1450),
+  ],
+  modules: [
+    M('screens/home', 'Home', 'screen', 4, '20 minutes ago', { ships: true, differs: true }), M('pages/board', 'Board', 'page', 12, 'yesterday'), M('pages/money', 'Money', 'page', 9, '19 December'), M('styles/night', 'Night', 'style', 2, '2 December', { ships: true, differs: true }), M('pages/briefing', 'Briefing', 'page', 3, '1 December'), M('screens/chat', 'Chat', 'screen', 1, '4 November', { ships: true }), M('pages/porto', 'Porto', 'page', 1, 'yesterday'),
+  ],
+  versions: [
+    V('screens/home', 4, 'Claude Code', '20 minutes ago', 'Show my calendar above the pages', 18, 3, { now: true }), V('screens/home', 3, 'Claude Code', '18 December', 'Two columns of pages, and the most used first', 12, 9), V('screens/home', 2, 'You', '2 December', 'Title taken away', 0, 1), V('screens/home', 1, 'Vampi 0.6', '4 November', 'As it came', 61, 0),
+    ...Array.from({ length: 12 }, (_, i) => V('pages/board', 12 - i, i % 3 ? 'Claude Code' : 'Codex', `${22 - i} December`, ['Filters by person and by label', 'Cards show how long they have waited', 'A column for review', 'Counts on every column'][i % 4], 8 + i * 3, i, i ? {} : { now: true })),
+  ],
+  copies: [['c3', 'today at 03:00', 6.7, 74.7e6, true], ['c2', 'yesterday at 03:00', 30.7, 74.1e6, true], ['c1', '19 December at 16:22', 113, 71e6, false]].map(([id, when, h, bytes, auto]) => ({ id, when: when[0].toUpperCase() + when.slice(1), at_ms: NOW - h * 36e5, bytes, auto, path: `/home/ana/vampi/copies/vampi-${id}.db` })),
+}
+export const states = {
+  'versions open': { press: ['Versions of Home', 'Version 3'] }, 'a long history and a copy': { press: ['Versions of Board', 'Version 9', 'Copy of Yesterday at 03:00'] },
+  'only automations': { press: ['Automations'] }, 'nothing yet': { records: { changes: [], modules: [], versions: [], copies: [], machine: [{ id: 'here', name: 'Studio' }] } },
+  'a copy failed': { records: { copies: [{ id: 'c4', at_ms: NOW, when: 'Today at 09:40', why: 'No space left on Studio. The copy needs 75 MB.' }, ...samples.copies] } },
+}
