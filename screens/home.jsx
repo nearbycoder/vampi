@@ -154,7 +154,7 @@ export function RecentChats({ chats }) {
 
 const BEGIN = [
   ['clipboard', 'Paste a page or a style', 'Copied on the website, or in another Vampi', () => app.do('paste')],
-  ['external', 'Find some on the website', 'A thousand small apps and forty styles, to copy', () => app.link(SITE)],
+  ['external', 'Find some on the website', 'A thousand small apps, a hundred styles', () => app.link(SITE)],
   ['palette', 'Choose how it looks', 'Dark, light, or in your own words', () => app.open('styles')],
   ['plug', 'Connect a service', 'So that pages show your real work', () => app.open('settings', { section: 'integrations' })],
 ]
