@@ -31,9 +31,26 @@ priv fn int_at(v: std.json.Value, key: str) -> i64 { glamour.at(v, key).as_i64()
 priv fn asks_in(list: std.json.Value) -> str {
     let out: Vec<str> = []
     for i in 0..list.len() {
-        if list.at_view(i) is .Some(a) && a.get_view("ask") is .Some(p) { out.push(glamour.show(p)) }
+        if list.at_view(i) is .Some(a) {
+            if a.get_view("ask") is .Some(p) { out.push(glamour.show(p)) }
+            let later = if has(a.to_owned(), "call") { asks_in(glamour.at(a.to_owned(), "then")) } else { "" }
+            if later.len() > 0 { out.push(later) }
+        }
     }
     std.text.join(out, "; ")
+}
+
+/// The tools of connected services that `list` uses, one to a line, with what they are given.
+priv fn uses_in(list: std.json.Value) -> str {
+    let all: Vec<std.json.Value> = []
+    calls_in(list, mut all)
+    let out = ""
+    for c in all {
+        let name = glamour.str_at(c, "call").replace("__", "/")
+        let at = name.find("/") ?? 0
+        out.push("\nIt uses ${in_words(name[0..at].clone())}: ${in_words(name[at + 1..name.len()].clone())}${args_in_words(glamour.at(c, "args"))}")
+    }
+    out
 }
 
 priv fn action_problems(list: std.json.Value, field: str, mut out: Vec<str>) {
@@ -44,8 +61,9 @@ priv fn action_problems(list: std.json.Value, field: str, mut out: Vec<str>) {
     for i in 0..list.len() {
         let a = match list.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
         if !is_quiet(a) {
-            out.push("`$field[$i]` must be add, put, del, toggle or ask; nobody is at a screen when it runs")
+            out.push("`$field[$i]` must be add, put, del, toggle, ask, call or refresh; nobody is at a screen when it runs")
         }
+        if has(a, "call") && has(a, "then") { action_problems(glamour.at(a, "then"), "$field[$i].then", mut out) }
     }
 }
 
@@ -77,19 +95,26 @@ priv fn terms(kind: str, v: std.json.Value) -> str {
 }
 
 /// A cron that only changes records needs no permission: whoever wrote it could do that already.
-priv fn needs_leave(kind: str, v: std.json.Value) -> bool { kind == "feeds" || asks_in(glamour.at(v, "do")).len() > 0 }
+priv fn needs_leave(kind: str, v: std.json.Value) -> bool { kind == "feeds" || asks_in(glamour.at(v, "do")).len() > 0 || uses_in(glamour.at(v, "do")).len() > 0 }
 
 priv fn is_allowed(kind: str, v: std.json.Value, t: std.json.Value) -> bool {
     !needs_leave(kind, v) || glamour.str_at(t, "allowed") == terms(kind, v)
 }
 
-priv fn request_words(kind: str, v: std.json.Value) -> str {
+priv fn request_words(kind: str, v: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
     let title = glamour.str_at(v, "title")
-    if kind == "crons" { return "Let \"$title\" ask an agent on its own? ${veins.when_words(glamour.str_at(v, "when"))}: ${asks_in(glamour.at(v, "do"))}" }
+    let uses = uses_in(glamour.at(v, if kind == "crons" { "do" } else { "then" }))
+    if kind == "crons" {
+        let when = veins.when_words(glamour.str_at(v, "when"))
+        let asks = asks_in(glamour.at(v, "do"))
+        if asks.len() == 0 { return "Let \"$title\" run on its own? $when.$uses" }
+        return "Let \"$title\" ask an agent on its own? $when: $asks$uses"
+    }
     let every = if glamour.str_at(v, "every").len() > 0 { " ${veins.when_words(glamour.str_at(v, "every"))}." } else { "" }
     let then = asks_in(glamour.at(v, "then"))
     let after = if then.len() > 0 { " When it changes, ask an agent: ${then}" } else { "" }
-    "Turn on \"$title\"? ${veins.describe(glamour.at(v, "source"))}.$every$after"
+    let (reads, given) = source_words(glamour.at(v, "source"))?
+    "Turn on \"$title\"? $reads.$every$after$given${if uses.len() > 0 { "\nWhen it changes:$uses" } else { "" }}"
 }
 
 /// Called after a feed or cron was written. Asks for permission when it needs some, once per
@@ -120,7 +145,7 @@ priv fn propose(kind: str, id: str, chat: str) needs { sql.Db, std.sys.Clock } f
     let q = std.json.object()
     q.push("chat", text(room))
     q.push("ask", text("$OWN_ASK$kind/$id/$now"))
-    q.push("title", text(request_words(kind, v)))
+    q.push("title", text(request_words(kind, v)?))
     q.push("options", options)
     q.push("status", text("pending"))
     let _ = crypt.patch("asks", crypt.child_id(room)?, q.finish(), "vampi")?
@@ -167,18 +192,18 @@ priv fn with_status(kind: str, v: std.json.Value) -> std.json.Value needs { sql.
     o.push("words", text(if veins.is_hook(glamour.at(v, "source")) { "When something is sent" } else { veins.when_words(glamour.str_at(v, if kind == "feeds" { "every" } else { "when" })) }))
     o.push("last_run", glamour.at(t, "last_run"))
     o.push("next_run", glamour.at(t, "next_run"))
-    o.push("about", text(tide_words(kind, v)))
+    o.push("about", text(tide_words(kind, v)?))
     // What a person is asked to allow, and which version of it that is.
-    if needs_leave(kind, v) { o.push("request", text(request_words(kind, v))) }
+    if needs_leave(kind, v) { o.push("request", text(request_words(kind, v)?)) }
     o.push("terms", text(now))
     crypt.merge(v, o.finish())
 }
 
 /// What a feed reads or a cron does, in plain words.
-priv fn tide_words(kind: str, v: std.json.Value) -> str {
+priv fn tide_words(kind: str, v: std.json.Value) -> str needs { sql.Db } fails { sql.Error } {
     if kind == "feeds" {
         let then = asks_in(glamour.at(v, "then"))
-        return "${veins.describe(glamour.at(v, "source"))}.${if then.len() > 0 { " When it changes, ask an agent: $then" } else { "" }}"
+        return "${source_words(glamour.at(v, "source"))?.0}.${if then.len() > 0 { " When it changes, ask an agent: $then" } else { "" }}"
     }
     let list = glamour.at(v, "do")
     let asks = asks_in(list)
@@ -187,6 +212,7 @@ priv fn tide_words(kind: str, v: std.json.Value) -> str {
     for i in 0..list.len() {
         let a = match list.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
         let words = if has(a, "add") { "Add to ${glamour.str_at(a, "add")}" } else if has(a, "del") { "Remove ${glamour.str_at(a, "del")}" }
+            else if has(a, "call") { "Use ${glamour.str_at(a, "call")}" } else if has(a, "refresh") { "Read ${glamour.str_at(a, "refresh")} again" }
             else { "Change ${glamour.str_at(a, if has(a, "put") { "put" } else { "toggle" })}" }
         if !out.contains(words) { out.push(words) }
     }
@@ -242,6 +268,10 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { sql.Db, st
         o.push("busy", flag(true))
         o.push("now", .Null)
         set_tide("feeds", id, o.finish())?
+        if has(source, "bond") {
+            if read_bond(f, t, mut fx)? { any = true }
+            continue
+        }
         fx.push(.Fetch { feed: id, source, state: glamour.str_at(t, "state") })
     }
     for c in crypt.all("crons")? {

@@ -11,8 +11,12 @@ pub const TELL_LINK: u32 = 3
 pub const TELL_BACK: u32 = 4
 /// The keyboard's own enter key was pressed.
 pub const TELL_ENTER: u32 = 5
+/// What the clipboard holds, after `Host.paste`.
+pub const TELL_PASTED: u32 = 6
 
 const EDITOR_BYTES: u32 = 65_536
+/// The space kept around the line being typed on, in points.
+const ROOM: f32 = 20.0
 
 /// An environment to stay connected to. `stop` is the box of its running job's cancel source, or 0.
 priv struct Held { link: Link, stop: u64 = 0 }
@@ -33,6 +37,15 @@ pub linear struct Shell {
     width: f32 = 0.0
     height: f32 = 0.0
     booted: bool = false
+    /// The core knows how wide the phone's letters are.
+    fonts: bool = false
+    touch: Touch = Touch {}
+    /// Where the system's menu for selected text points, in 1/16 pt, while it is up.
+    menu: Option<(i32, i32)> = .None
+    /// The person typed since the last event, so what they typed should be in sight.
+    wrote: bool = false
+    /// The field that waits for the clipboard.
+    pasting: str = ""
 }
 
 fn draw(s: App, mut v: ui.View<vampi_client.Msg>) { vampi_client.draw(s.model, mut v) }
@@ -93,18 +106,50 @@ fn measure(mut s: Shell) needs { Host } {
     if !s.booted {
         s.booted = true
         let saved = saved_environments()
-        vampi_client.receive(mut s.app.model, "{\"t\":\"boot\",\"platform\":${std.json.encode(s.platform)},\"environments\":$saved}")
+        vampi_client.receive(mut s.app.model, "{\"t\":\"boot\",\"platform\":${std.json.encode(s.platform)},\"touch\":true,\"acted\":true,\"environments\":$saved}")
     }
     s.surface.window.invalidate()
 }
 
-/// Hands the core everything the network has said since the last event.
-fn read_mail(mut s: Shell) {
-    let news: Vec<str> = std.sync.Shared.with_mutex(s.mail, |mut m: Mail| std.mem.take(mut m.inbox))
-    if news.is_empty() { return }
-    for message in news { vampi_client.receive(mut s.app.model, message) }
+/// Tells the core how wide the phone draws each character, and how tall a line of code is. The host
+/// can only measure during an event, and not before it draws.
+fn measure_fonts(mut s: Shell, handle: u64) needs { ui.WindowHost } {
+    if s.fonts { return }
+    // Large, so that rounding to pixels does not show.
+    let size: f32 = 96.0
+    let family: [u8; 0] = []
+    let widths: Vec<f32> = []
+    for face in [ui.FACE_REGULAR, ui.FACE_MEDIUM, ui.FACE_SEMIBOLD, ui.FACE_BOLD, ui.FACE_MONO] {
+        for ch in 32u8..127u8 {
+            let one: [u8; 1] = [ch]
+            let wide = ui.WindowHost.measure_text(handle, one, size, face.to_u64(), family) / size
+            if !(wide > 0.0) { return }
+            widths.push(wide)
+        }
+    }
+    s.fonts = true
+    vampi_client.measured(mut s.app.model, move widths, false)
+    let high: [f32; 4] = [0.0; 4]
+    if ui.WindowHost.font_metrics(handle, 13.0, ui.FACE_MONO.to_u64(), mut high) == 4 {
+        vampi_client.measured_mono(mut s.app.model, (high[0] + high[1] + high[2]) / 13.0)
+    }
+    s.surface.window.invalidate()
+}
+
+/// Gives the core a message, and lets what is busy begin to move.
+fn hear(mut s: Shell, message: str) {
+    vampi_client.receive(mut s.app.model, message)
     if vampi_client.stirs(s.app.model) { ui.dispatch_with(mut s.surface.window, mut s.app, vampi_client.woke(), draw, on) }
     s.surface.window.invalidate()
+}
+
+/// Hands the core everything the network has said since the last event.
+fn read_mail(mut s: Shell) needs { Host } {
+    let news: Vec<str> = std.sync.Shared.with_mutex(s.mail, |mut m: Mail| std.mem.take(mut m.inbox))
+    for message in news {
+        let c = std.json.Cursor.new(message)
+        if field(c, "t") == "redial" { redial(mut s, field(c, "env")) } else { hear(mut s, message) }
+    }
 }
 
 fn begin(s: Shell, move work: Work) needs { Host } {
@@ -141,6 +186,15 @@ fn dial(mut s: Shell, at: u64) needs { Host } {
     }
 }
 
+/// Replaces a connection that let an action fall.
+fn redial(mut s: Shell, env: str) needs { Host } {
+    for i in 0..s.held.len() {
+        if s.held[i].link.env != env || s.held[i].stop == 0 { continue }
+        hang_up(mut s.held[i])
+        dial(mut s, i)
+    }
+}
+
 fn drop_env(mut s: Shell, env: str) {
     for h in mut s.held { if h.link.env == env { hang_up(mut h) } }
     s.held.retain(|h| h.link.env != env)
@@ -171,9 +225,14 @@ fn obey(mut s: Shell) needs { Host } {
             "act" => {
                 let text = field(c, "body")
                 let body = if text.is_empty() { raw(c, "body", "{}") } else { text }
-                if queue_act(s.mail, env, Act { url: field(c, "url"), token: field(c, "token"), body }) {
+                if queue_act(s.mail, env, Act { url: field(c, "url"), token: field(c, "token"), body, turn: field(c, "turn") }) {
                     begin(s, .Send { env })
                 }
+            }
+            "copy" => Host.copy(std.bytes.of_str(field(c, "text")))
+            "paste" => {
+                s.pasting = field(c, "field")
+                Host.paste()
             }
             "save" => Host.save(raw(c, "environments", "[]"))
             "open" => {
@@ -200,23 +259,103 @@ fn queue_act(mail: std.sync.Shared<std.sync.Mutex<Mail>>, env: str, move act: Ac
     })
 }
 
+/// What kind of field `id` is, as `Host.edit` takes it.
+fn kind_of(m: vampi_client.Model, id: ui.Id) -> u32 {
+    if m.sessions.len() > 0 { if kind_in(m.sessions[m.now].screen.nodes, id) is .Some(kind) { return kind } }
+    for part in m.parts { if kind_in(part.nodes, id) is .Some(kind) { return kind } }
+    0
+}
+
+fn kind_in(nodes: Vec<vampi_client.Node>, id: ui.Id) -> Option<u32> {
+    for n in nodes {
+        if n.kind is .Input && vampi_client.field_id(n.anchor) == id { return .Some((if n.lines > 1 { MANY } else { 0 }) | (if n.secret { SECRET } else { 0 })) }
+    }
+    .None
+}
+
+/// Whether a press at a point of the surface would land on a text field.
+fn on_field(s: Shell, x: f32, y: f32) -> bool {
+    let w = s.surface.window
+    let m = s.app.model
+    if m.pairing() || m.menu {
+        for i in 0..m.parts.len() {
+            if !m.shows(i) { continue }
+            for n in m.parts[i].nodes { if n.kind is .Input && w.rect_of(vampi_client.field_id(n.anchor)) is .Some(at) && at.contains(x, y) { return true } }
+        }
+        return false
+    }
+    let screen = m.sessions[m.now].screen
+    let .Some(b) = w.routing.current else { return false }
+    if screen.picking { return false }
+    let from = m.over.reach(screen, x, y)
+    for msg in w.bindings[b].msgs {
+        if msg is .Note { node, drawn } && node >= from && node < screen.nodes.len() && screen.nodes[node].kind is .Input && drawn < w.slab.shown.presented.len() {
+            if w.slab.shown.presented[drawn].contains(x, y) && ui.engine.clip_to(w.slab.shown.clip[drawn], w.slab.shown.presented[drawn]).contains(x, y) { return true }
+        }
+    }
+    false
+}
+
 /// Keeps the platform's text session in step with the focused field. `again` reopens a keyboard
-/// the person closed.
-fn sync_keyboard(mut s: Shell, again: bool) needs { Host } {
+/// the person closed. True when something changed.
+fn sync_keyboard(mut s: Shell, again: bool) -> bool needs { Host } {
     let now = focused_text(s.surface.window)
-    if now == s.typing && !(again && now.is_some()) { return }
+    let changed = now != s.typing
+    if !changed && !(again && now.is_some()) { return false }
+    // Without the keyboard the page grows, and a button would slip out from under the finger that
+    // presses it. So the keyboard goes when the finger does.
+    if now is .None && s.touch.down() { return false }
     match now {
-        .Some((_, text, from_byte, to_byte)) => Host.edit(text, from_byte.to_u32(), to_byte.to_u32())
+        .Some((id, text, from_byte, to_byte)) => Host.edit(text, from_byte.to_u32(), to_byte.to_u32(), kind_of(s.app.model, id))
         .None => Host.edit_end()
     }
     s.typing = move now
+    changed
+}
+
+/// Scrolls the line being typed on out from under the keyboard, or whatever else hides it. True when
+/// that moved something.
+fn reveal(mut s: Shell) -> bool {
+    let .Some((id, _, _, _)) = s.typing else { return false }
+    let w = s.surface.window
+    let .Some(at) = w.rect_of(id) else { return false }
+    let .Some(ix) = w.slab.v.decl.find(id) else { return false }
+    let i = ix.to_u64()
+    // The nearest scroll around it.
+    while i > 0 {
+        i = w.slab.v.decl.parent[i].to_u64()
+        let around = w.slab.v.decl.id[i]
+        for r in w.routing.displayed.scrolls {
+            if r.key != around.bits { continue }
+            let box = w.slab.shown.presented[i]
+            let (over, under) = (box.y + ROOM - at.y, at.bottom() + ROOM - std.num.min<f32>(box.bottom(), w.vp().h))
+            let by = if under > 0.0 { under } else if over > 0.0 { 0.0 - over } else { 0.0 }
+            let moved = by != 0.0 && s.surface.window.eph.scroll_by(around, by, r.most, w.now_ns)
+            if moved { s.surface.window.invalidate() }
+            return moved
+        }
+    }
+    false
+}
+
+/// Keeps the menu at the line being typed on, which moves when the keyboard opens.
+fn place_menu(mut s: Shell) needs { Host } {
+    let at: Option<(i32, i32)> = .None
+    if s.typing is .Some((id, _, _, _)) && s.surface.window.rect_of(id) is .Some(r) { at = .Some((s.touch.x, ((r.y + r.bottom()) * 8.0).to_i32())) }
+    if at == s.menu { return }
+    s.menu = at
+    let (x, y) = at ?? (-1, -1)
+    Host.menu(x, y)
 }
 
 /// The platform's text session now holds `text`: make the focused field match it.
 fn typed(mut s: Shell, text: str, from_byte: u64, to_byte: u64) {
     retype(mut s.surface.window, mut s.app, text, from_byte, to_byte, draw, on)
+    // The platform takes its menu away once it has done its work.
+    if from_byte == to_byte { s.menu = .None }
     // The platform already shows this, so do not send it back.
     s.typing = focused_text(s.surface.window)
+    s.wrote = true
 }
 
 /// Colours the system bars like the top-left corner of the screen.
@@ -240,27 +379,46 @@ fn srgb(x: f32) -> u32 {
     (std.num.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32()
 }
 
+/// Draws until nothing moves on its own account: a chat at its end, or a field that grew.
+fn paint(mut s: Shell, handle: u64) needs { ui.WindowHost } {
+    for _ in 0..3 {
+        s.surface.frame_with(s.app, handle, draw)
+        if !vampi_client.settle(mut s.app.model, mut s.surface.window) { return }
+    }
+}
+
 /// Delivers one surface event, draws, and returns the bytes the focused field may hold.
 /// `text` is only used by hosts that send a field's whole text with a commit.
 pub fn event(handle: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u8]) -> (bool, u32) needs { Host, ui.WindowHost } {
     let .Some(s) = std.hot.try_box_take<Shell>(handle) else { return (false, 0) }
     s.surface.window.prefer(if reduce_motion { .Reduced } else { .Full })
     read_mail(mut s)
-    if ev.kind == ui.engine.EV_DOWN && vampi_client.poke(mut s.app.model, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, ev.t_ns) {
-        s.surface.window.invalidate()
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    let long = false
+    if ev.kind == ui.engine.EV_DOWN {
+        if s.menu is .Some(_) { s.menu = .None; Host.menu(-1, -1) }
+        if vampi_client.poke(mut s.app.model, x, y, ev.t_ns) { s.surface.window.invalidate() }
     }
     if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         if (try std.text.from_utf8_slice(text)) is .Ok(value) { typed(mut s, value, value.len(), value.len()) }
     } else {
-        ui.ios.route_with(mut s.surface.window, mut s.app, ev, draw, on)
+        let heard = s.touch.hear(ev, ev.kind == ui.engine.EV_DOWN && on_field(s, x, y))
+        long = heard.long
+        for e in heard.events { ui.ios.route_with(mut s.surface.window, mut s.app, e, draw, on) }
     }
+    let high = s.height
     measure(mut s)
+    measure_fonts(mut s, handle)
+    paint(mut s, handle)
+    // The finger that brought up the menu still has to lift, which should not take the menu away.
+    if sync_keyboard(mut s, ev.kind == ui.engine.EV_UP && s.menu is .None) || s.wrote || s.height != high {
+        s.wrote = false
+        if reveal(mut s) { paint(mut s, handle) }
+    }
+    if long || s.menu is .Some(_) { place_menu(mut s) }
     obey(mut s)
-    s.surface.frame_with(s.app, handle, draw)
-    if vampi_client.settle(mut s.app.model, mut s.surface.window) { s.surface.frame_with(s.app, handle, draw) }
-    sync_keyboard(mut s, ev.kind == ui.engine.EV_UP)
     sync_tint(mut s)
-    let more = s.surface.window.wants_frame()
+    let more = s.surface.window.wants_frame() || s.touch.waits()
     let room = if s.typing is .Some(_) { EDITOR_BYTES } else { 0 }
     put_back(handle, move s)
     (more, room)
@@ -292,6 +450,10 @@ pub fn tell(handle: u64, what: u32, text: [u8]) -> u32 needs { Host } {
         }
         TELL_LINK => if (try std.text.from_utf8_slice(text)) is .Ok(link) { follow(s, link) }
         TELL_BACK => if back(mut s) { answer = 1 }
+        TELL_PASTED => if (try std.text.from_utf8_slice(text)) is .Ok(words) {
+            let to = std.mem.replace(mut s.pasting, "")
+            if !to.is_empty() { hear(mut s, "{\"t\":\"pasted\",\"field\":${std.json.encode(to)},\"text\":${std.json.encode(words)}}") }
+        }
         TELL_ENTER => s.surface.window.input_with(mut s.app, .Key { key: .Enter }, draw, on)
         _ => {}
     }
@@ -300,16 +462,23 @@ pub fn tell(handle: u64, what: u32, text: [u8]) -> u32 needs { Host } {
     answer
 }
 
-/// Back leaves a field first, then acts as Escape. Vampi used it if that changed what is written on
-/// screen, as closing a menu does.
+/// Back closes the topmost thing that can be closed: a menu, a layer, select mode, or the form for
+/// another machine. False when there was none. Unlike Escape it never counts towards the built-in
+/// frame, because people press Back quickly to get out of things.
 fn back(mut s: Shell) -> bool {
-    if s.surface.window.focused() != ui.Id.none() && s.typing is .Some(_) {
-        s.surface.window.input_with(mut s.app, .Focus { id: ui.Id.none() }, draw, on)
-        return true
-    }
-    let before = written(s.surface.window)
-    s.surface.window.input_with(mut s.app, .Key { key: .Escape }, draw, on)
-    written(s.surface.window) != before
+    let used = step_back(mut s.app.model)
+    if used { s.surface.window.invalidate() }
+    // The keyboard takes the first Back for itself, so it is closed by now.
+    else if s.typing is .Some(_) { s.surface.window.input_with(mut s.app, .Focus { id: ui.Id.none() }, draw, on) }
+    used
+}
+
+fn step_back(mut m: vampi_client.Model) -> bool {
+    let (menu, form, said) = (m.menu, m.pair.open, m.outbox.len())
+    m.doubt = ""
+    if m.pair.open && !m.sessions.is_empty() && !m.menu { m.press("[{\"cancel\":true}]", true) } else { m.step_back() }
+    m.refresh()
+    menu || (form && !m.pair.open) || m.outbox.len() != said
 }
 
 /// Reads `vampi://pair?url=…&code=…` into an address and a code.

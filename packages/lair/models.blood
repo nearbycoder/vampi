@@ -1,0 +1,118 @@
+namespace lair
+
+/// Choosing who answers and how hard it thinks: agents down the side, their models in the middle and
+/// levels of reasoning beside them. `chat` opens it in a layer, and any view may `use` it. On a phone
+/// the levels go below. The layout follows T3 Code's picker.
+///
+/// `state.tab` is what the list shows: `star`, or an agent. Blank is the person's favourites when they
+/// have any, and else the agent in use. Typing looks through every agent's models.
+priv const MODEL_PICKER: str = r##"{"title": "Choose a model", "icon": "settings", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 0,
+  "let": {
+    "now": {"first": "models", "where": {"agent": "{chat.agent}", "model": "{chat.model}"}},
+    "stars": {"count": "models", "where": {"star": true}},
+    "tab": {"when": "{state.tab}", "then": "{state.tab}", "else": {"when": "{stars}", "then": "star", "else": "{chat.agent}"}},
+    "shown": {"first": "agents", "where": {"id": "{tab}"}},
+    "only": {"when": {"any": ["{state.model_q}", {"eq": ["{tab}", "star"]}]}, "then": "", "else": "{tab}"},
+    "lit": {"when": "{state.model_q}", "then": "", "else": "{tab}"},
+    "fav": {"when": {"all": [{"eq": ["{tab}", "star"]}, {"not": "{state.model_q}"}]}, "then": "true", "else": ""},
+    "tall": {"when": "{screen.narrow}", "then": 44, "else": 36}
+  },
+  "children": [
+    {"type": "text", "key": "wait", "if": {"eq": ["{chat.status}", "running"]}, "w": "fill", "pad": [16, 14], "size": "sm", "color": "muted", "text": "This chat is working. Change the model when it has finished, or stop it first."},
+    {"type": "row", "key": "panes", "if": {"ne": ["{chat.status}", "running"]}, "w": "fill", "h": 372, "gap": 0, "align": "start", "wrap": false, "children": [
+      {"type": "col", "key": "rail", "w": 52, "h": "fill", "pad": [6, 6], "gap": 2, "align": "center", "children": [
+        {"type": "row", "key": "star", "w": 40, "h": 40, "radius": 8, "align": "center", "justify": "center", "label": "Favourites", "tip": "Favourites", "bg": {"when": {"eq": ["{lit}", "star"]}, "then": "raised", "else": "surface"}, "do": [{"set": {"tab": "star", "model_q": ""}}], "children": [
+          {"type": "icon", "name": "star", "size": 18, "color": {"when": {"eq": ["{lit}", "star"]}, "then": "text", "else": "muted"}}
+        ]},
+        {"type": "divider"},
+        {"type": "scroll", "key": "agents", "w": "fill", "h": "fill", "gap": 2, "align": "center", "children": [
+          {"type": "each", "from": "agents", "as": "g", "child":
+            {"type": "row", "w": 40, "h": 40, "radius": 8, "align": "center", "justify": "center",
+             "let": {"here": {"when": {"eq": ["{g.status}", "ready"]}, "then": "yes", "else": ""}},
+             "label": {"when": "{here}", "then": "{g.name}", "else": "Install {g.name}"}, "tip": {"when": "{here}", "then": "{g.name}", "else": "{g.name} is not installed"},
+             "opacity": {"when": "{here}", "then": 1, "else": 0.4}, "bg": {"when": {"eq": ["{lit}", "{g.id}"]}, "then": "raised", "else": "surface"},
+             "do": [{"set": {"model_q": "", "tab": "{g.id}", "section": "agents", "open": {"when": "{here}", "then": "", "else": "{g.id}"}, "over": {"when": "{here}", "then": "model", "else": ""}}}, {"go": {"when": "{here}", "then": "{view.id}", "else": "settings"}}], "children": [@MARK g.id 20@]}
+          }
+        ]},
+        {"type": "button", "key": "add", "kind": "quiet", "w": 40, "h": 40, "icon": "plus", "text": "", "color": "muted", "label": "Set up agents", "tip": "Set up agents", "do": [{"set": {"over": "", "section": "agents", "open": ""}}, {"go": "settings"}]}
+      ]},
+      {"type": "col", "key": "edge1", "w": 1, "h": "fill", "bg": "line"},
+
+      {"type": "col", "key": "list", "w": "fill", "h": "fill", "gap": 0, "children": [
+        {"type": "row", "key": "find", "w": "fill", "h": 48, "pad": [14, 0], "gap": 8, "align": "center", "wrap": false, "children": [
+          {"type": "icon", "name": "search", "size": 16, "color": "muted"},
+          {"type": "input", "bind": "model_q", "value": "{state.model_q}", "focus": {"not": "{screen.narrow}"}, "w": "fill", "bg": "surface", "border": "surface", "label": "Search models", "placeholder": "Search models"}
+        ]},
+        {"type": "divider"},
+        {"type": "col", "key": "out", "if": {"all": ["{only}", {"eq": ["{shown.account}", "out"]}]}, "w": "fill", "pad": [16, 16], "gap": 12, "children": [
+          {"type": "text", "w": "fill", "text": "{shown.name} is not signed in.", "size": "sm"},
+          {"type": "button", "text": "Sign in", "do": [{"set": {"over": "", "section": "agents", "open": "{shown.id}"}}, {"go": "settings"}]}
+        ]},
+        {"type": "scroll", "key": "models", "if": {"not": {"all": ["{only}", {"eq": ["{shown.account}", "out"]}]}}, "w": "fill", "h": "fill", "pad": [6, 6], "gap": 0, "children": [
+          {"type": "each", "from": "models", "as": "m", "limit": 80, "where": {"agent": {"is": "{only}"}, "star": {"is": "{fav}"}, "title": {"has": "{state.model_q}"}}, "child":
+            {"type": "row", "w": "fill", "h": "{tall}", "pad": [10, 0], "gap": 10, "radius": 6, "bg": "surface", "align": "center", "wrap": false, "label": "{m.title}, {m.agent_name}", "tip": "{m.about}",
+             "do": [{"agent": "{m.agent}", "model": "{m.model}"}, {"set": {"over": {"when": "{m.levels}", "then": "model", "else": ""}}}], "children": [
+              @MARK m.agent 16@,
+              {"type": "text", "lines": 1, "text": {"when": "{only}", "then": "{m.name}", "else": "{m.title}"}},
+              {"type": "icon", "key": "on", "if": {"eq": ["{m.id}", "{now.id}"]}, "name": "check", "size": 14},
+              {"type": "space", "key": "gap"},
+              {"type": "row", "key": "star", "w": 28, "h": 28, "radius": 6, "align": "center", "justify": "center", "label": {"when": "{m.star}", "then": "Remove {m.title} from favourites", "else": "Add {m.title} to favourites"},
+               "do": [{"star": "{m.id}"}], "children": [{"type": "icon", "name": "star", "size": 14, "color": {"when": "{m.star}", "then": "warn", "else": "muted/50"}}]}
+            ]},
+           "empty": {"type": "col", "w": "fill", "pad": [10, 10], "gap": 12, "children": [
+             {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": "{fav}", "then": "Star the models you use most, and they wait here.", "else": "No model has that in its name."}}
+           ]}},
+          {"type": "row", "key": "unknown", "if": {"all": ["{only}", "{shown.id}", {"not": "{shown.models}"}]}, "w": "fill", "pad": [10, 8], "gap": 12, "align": "center", "wrap": false, "children": [
+            {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": {"eq": ["{shown.task}", "models"]}, "then": "Loading models", "else": "{shown.name} has not said which models it offers."}},
+            {"type": "button", "key": "load", "if": {"ne": ["{shown.task}", "models"]}, "h": 28, "text": "Load", "label": "Load models", "do": [{"setup": "{shown.id}", "task": "models"}]}
+          ]}
+        ]}
+      ]},
+
+      {"type": "col", "key": "edge2", "if": {"not": "{screen.narrow}"}, "w": 1, "h": "fill", "bg": "line"},
+      {"type": "col", "key": "reasoning", "if": {"not": "{screen.narrow}"}, "w": 192, "h": "fill", "gap": 0, "children": [
+        {"type": "row", "key": "head", "w": "fill", "h": 48, "pad": [14, 0], "gap": 8, "align": "center", "wrap": false, "children": [
+          {"type": "text", "text": "Reasoning", "color": "muted"},
+          {"type": "text", "w": "fill", "lines": 1, "align": "end", "text": "{now.name}", "size": "sm", "color": "muted"},
+          @MARK now.agent 14@
+        ]},
+        {"type": "divider"},
+        {"type": "scroll", "key": "levels", "w": "fill", "h": "fill", "pad": [6, 6], "gap": 0, "children": [
+          {"type": "each", "from": "{now.levels}", "as": "l", "child":
+            {"type": "row", "w": "fill", "h": 36, "pad": [10, 0], "gap": 8, "radius": 6, "bg": "surface", "align": "center", "wrap": false, "label": "Reasoning: {l.name}", "do": [{"agent": "{chat.agent}", "effort": "{l.id}"}, {"set": {"over": ""}}], "children": [
+              {"type": "text", "w": "fill", "text": "{l.name}"},
+              {"type": "text", "key": "usual", "if": "{l.usual}", "text": "Default", "size": "sm", "color": "muted"},
+              {"type": "icon", "key": "on", "if": @ON@, "name": "check", "size": 14}
+            ]}
+          },
+          {"type": "text", "key": "none", "if": {"not": "{now.levels}"}, "w": "fill", "pad": [10, 10], "size": "sm", "color": "muted", "text": "This model has no levels to choose from."}
+        ]}
+      ]}
+    ]},
+    {"type": "col", "key": "below", "if": {"all": ["{screen.narrow}", "{now.levels}", {"ne": ["{chat.status}", "running"]}]}, "w": "fill", "gap": 0, "children": [
+      {"type": "divider"},
+      {"type": "col", "w": "fill", "pad": [14, 12], "gap": 10, "children": [
+        {"type": "text", "w": "fill", "lines": 1, "text": "Reasoning for {now.title}", "size": "sm", "color": "muted"},
+        {"type": "row", "w": "fill", "gap": 6, "align": "center", "wrap": true, "children": [
+          {"type": "each", "from": "{now.levels}", "as": "l", "child":
+            {"type": "button", "h": 40, "text": "{l.name}", "label": {"when": "{l.usual}", "then": "Reasoning: {l.name}, the default", "else": "Reasoning: {l.name}"}, "kind": {"when": @ON@, "then": "plain", "else": "quiet"}, "do": [{"agent": "{chat.agent}", "effort": "{l.id}"}]}
+          }
+        ]}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// Whether level `l` is the one in use. A blank one means the vendor's default.
+priv const LEVEL_ON: str = r##"{"any": [{"eq": ["{l.id}", "{chat.effort}"]}, {"all": [{"not": "{chat.effort}"}, "{l.usual}"]}]}"##
+
+/// An agent's mark in its own colour. `whose` is where its id is.
+priv fn mark(whose: str, size: u64) -> str {
+    r##"{"type": "icon", "key": "mark", "name": "{WHO}", "size": SIZE, "color": {"when": {"eq": ["{WHO}", "claude"]}, "then": "#d97757", "else": {"when": {"eq": ["{WHO}", "antigravity"]}, "then": "#6f9df5", "else": "text"}}}"##
+        .replace("WHO", whose).replace("SIZE", "$size")
+}
+
+priv fn model_picker() -> str {
+    MODEL_PICKER.replace("@MARK g.id 20@", mark("g.id", 20)).replace("@MARK m.agent 16@", mark("m.agent", 16)).replace("@MARK now.agent 14@", mark("now.agent", 14)).replace("@ON@", LEVEL_ON)
+}

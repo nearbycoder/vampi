@@ -9,7 +9,7 @@ priv fn settings(width: u64, state: str, agents: str, looking: bool = false, id:
     s.bind("env", json("{\"name\":\"Studio\",\"agent\":\"claude\",\"looking\":$looking}"))
     s.bind("screen", json("{\"width\":$width,\"height\":800,\"narrow\":${width < 720}}"))
     s.bind("view", json("{\"id\":\"$id\"}"))
-    provide { glamour.Records.Fixed(records("{\"agents\":$agents}")) } {
+    provide { glamour.Records.Fixed(records("{\"agents\":$agents,\"models\":$OFFERED}")) } {
         glamour.resolve(mut s, glamour.at(view("shell"), "root"), glamour.at(view(id), "root")).encode()
     }
 }
@@ -20,6 +20,9 @@ priv fn one_agent(fields: str) -> str { "[{\"id\":\"codex\",\"name\":\"Codex\",$
 priv const HERE: str = r##""status":"ready","version":"1.0.0","latest":"1.0.0","account":"in""##
 priv const TWO_WAYS: str = r##""methods":[{"id":"plan","name":"ChatGPT account"},{"id":"key","name":"API key"}]"##
 priv const MODELS: str = r##""models":[{"id":"big","name":"Big","about":"Slow","efforts":["low","xhigh"],"effort":"low"},{"id":"small","name":"Small","about":"","efforts":[],"effort":""}]"##
+
+/// What the server makes of [[MODELS]].
+priv const OFFERED: str = r##"[{"id":"codex/","agent":"codex","model":"","title":"Codex default","levels":[{"id":"","name":"Default","usual":false},{"id":"high","name":"High","usual":false}]},{"id":"codex/big","agent":"codex","model":"big","title":"Big","levels":[{"id":"low","name":"Low","usual":true},{"id":"xhigh","name":"Extra high","usual":false}]},{"id":"codex/small","agent":"codex","model":"small","title":"Small","levels":[]}]"##
 
 test "each state of an agent has its own words and offers what helps" {
     // The record, the status in words, and an action that must be one press away.
@@ -72,9 +75,13 @@ test "signing out is behind a press, and only for someone signed in" {
 test "a choice for new chats leaves the open chat and the default agent as they were" {
     let agents = one_agent("$HERE,$MODELS,\"model\":\"big\",\"effort\":\"xhigh\"")
     let out = settings(1440, r##"{"open":"codex:model"}"##, agents, false, "settings", r##"{"id":"c1","agent":"codex"}"##)
-    assert out.contains(r##"[{"agent":"codex","model":"small","effort":"","for":"new"}]"##)
+    assert out.contains(r##"[{"agent":"codex","model":"small","for":"new"}]"##)
     assert out.contains(r##"[{"agent":"codex","effort":"low","for":"new"}]"##)
     assert out.contains("Extra high")
+    // An agent's own choice of model has levels too. A model without any shows none.
+    let own = settings(1440, r##"{"open":"codex:model"}"##, one_agent("$HERE,$MODELS,\"model\":\"\",\"effort\":\"\""))
+    assert own.contains("Reasoning for Codex default") && own.contains(r##"[{"agent":"codex","effort":"high","for":"new"}]"##)
+    assert !settings(1440, r##"{"open":"codex:model"}"##, one_agent("$HERE,$MODELS,\"model\":\"small\"")).contains("Reasoning for")
     // With no chat open there is none to go back to, and `{"chat":""}` would be refused.
     assert !settings(1440, r##"{"open":"codex:model"}"##, agents).contains(r##"{"chat":""##)
 }

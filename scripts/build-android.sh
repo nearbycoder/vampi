@@ -90,7 +90,7 @@ cp -r "$ui" "$out/ui"
 rm -rf "$out/ui/android"
 cp -r "$host" "$out/ui/android"
 chmod -R u+w "$out/ui/android"
-patch -s -p1 -d "$out/ui/android" < $app/host/strokes.patch
+for change in $app/host/*.patch; do patch -s -p1 -d "$out/ui/android" < "$change"; done
 "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \
     -o "$out/ui/android/host/quad_frag.spv.inc" "$out/ui/android/host/shaders/quad.frag"
 flags=(-std=c23 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -I "$out/ui" -I "$out/ui/android")

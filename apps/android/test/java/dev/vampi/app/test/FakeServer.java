@@ -22,6 +22,8 @@ final class FakeServer {
     private final ServerSocket door = new ServerSocket();
     private OutputStream live;
     volatile String screen;
+    /** Answers every action with an error. */
+    volatile boolean refuses;
 
     FakeServer(String id, String screen) throws IOException {
         this.id = id;
@@ -114,7 +116,7 @@ final class FakeServer {
         note(request + " | " + auth + " | " + new String(body, StandardCharsets.UTF_8));
         String path = request.split(" ")[1];
         if (path.startsWith("/api/live")) {
-            head(out, "text/event-stream", -1);
+            head(out, "200 OK", "text/event-stream", -1);
             synchronized (this) { live = out; }
             push("screen", screen);
             while (in.read() >= 0) { }
@@ -125,16 +127,16 @@ final class FakeServer {
                 ? "{\"id\":\"" + id + "\",\"name\":\"Crypt\",\"version\":\"0\",\"protocol\":1}"
                 : path.equals("/api/pair")
                 ? "{\"token\":\"" + TOKEN + "\",\"environment\":{\"id\":\"" + id + "\",\"name\":\"Crypt\"}}"
-                : "{}";
+                : refuses ? "{\"error\":\"Not now\"}" : "{}";
         byte[] bytes = answer.getBytes(StandardCharsets.UTF_8);
-        head(out, "application/json", bytes.length);
+        head(out, refuses && path.equals("/api/act") ? "400 Bad Request" : "200 OK", "application/json", bytes.length);
         out.write(bytes);
         out.flush();
         socket.close();
     }
 
-    private static void head(OutputStream out, String type, int length) throws IOException {
-        out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nConnection: close\r\n"
+    private static void head(OutputStream out, String status, String type, int length) throws IOException {
+        out.write(("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nConnection: close\r\n"
                 + (length >= 0 ? "Content-Length: " + length + "\r\n" : "") + "\r\n").getBytes(StandardCharsets.UTF_8));
         out.flush();
     }

@@ -1,0 +1,99 @@
+/// Every model a person can choose, over all agents, in one list: what `{"from":"models"}` gives a
+/// view. Agents tell their own models (`agents/<id>.models`); here they get names for their
+/// levels of reasoning, the person's stars, and a first entry for what an agent uses by itself.
+namespace coven
+
+priv const LEVELS: [(str, str); 10] = [
+    ("none", "None"), ("minimal", "Minimal"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"),
+    ("max", "Max"), ("ultra", "Ultra"), ("persistent", "Persistent"), ("auto", "Auto"),
+]
+
+priv fn level_name(id: str) -> str {
+    for l in LEVELS { if l.0 == id { return l.1.clone() } }
+    in_words(id)
+}
+
+/// The levels in `efforts` as `[{"id","name","usual"}]`. `usual` marks the vendor's default. Where the
+/// vendor does not say which that is, a first entry with a blank id stands for it.
+priv fn levels_of(efforts: Vec<str>, usual: str) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    let known = efforts.contains(usual)
+    if !known && efforts.len() > 0 { out.push(level("", "Default", false)) }
+    for e in efforts { out.push(level(e, level_name(e), known && e == usual)) }
+    list_of(out)
+}
+
+priv fn level(id: str, name: str, usual: bool) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(id))
+    o.push("name", text(name))
+    o.push("usual", flag(usual))
+    o.finish()
+}
+
+priv fn efforts_of(model: std.json.Value) -> Vec<str> { [glamour.show(e) for e in listed(glamour.at(model, "efforts"))] }
+
+/// The levels every model of `agent` with levels takes. The agent's own choice of model could be any
+/// of them, so these are what can be asked of it.
+priv fn shared_efforts(agent: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = true
+    for m in listed(glamour.at(agent, "models")) {
+        let has = efforts_of(m)
+        if has.len() == 0 { continue }
+        if first { out = has } else { out.retain { e => has.contains(e) } }
+        first = false
+    }
+    out
+}
+
+/// Whether `agent` offers `effort` with `model`, or with its own choice when that is blank.
+priv fn takes_effort(agent: std.json.Value, model: str, effort: str) -> bool {
+    if model.len() == 0 { return shared_efforts(agent).contains(effort) }
+    for m in listed(glamour.at(agent, "models")) { if glamour.str_at(m, "id") == model { return efforts_of(m).contains(effort) } }
+    false
+}
+
+priv fn stars() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [glamour.show(x) for x in listed(std.json.Value.parse(crypt.meta("stars")? ?? "[]") ?? .Null)]
+}
+
+/// `{"star":"claude/opus"}` puts a model among the person's favourites, or takes it out.
+priv fn star(id: str) needs { sql.Db } fails { sql.Error, Refused } {
+    let all = stars()?
+    if all.contains(id) { all.retain { x => x != id } } else {
+        if !id.contains("/") || id.len() > 200 || all.len() >= 100 { fail Refused { why: "`$id` cannot be starred" } }
+        all.push(id.clone())
+    }
+    crypt.set_meta("stars", texts(all).encode())?
+}
+
+priv fn models() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let starred = stars()?
+    let out: Vec<std.json.Value> = []
+    for a in crypt.all("agents")? {
+        if glamour.str_at(a, "status") != "ready" { continue }
+        out.push(offer(a, "", "Default", "What ${agent_name(a)} uses by itself", levels_of(shared_efforts(a), ""), starred))
+        for m in listed(glamour.at(a, "models")) {
+            out.push(offer(a, glamour.str_at(m, "id"), glamour.str_at(m, "name"), glamour.str_at(m, "about"), levels_of(efforts_of(m), glamour.str_at(m, "effort")), starred))
+        }
+    }
+    out
+}
+
+priv fn offer(agent: std.json.Value, model: str, name: str, about: str, levels: std.json.Value, starred: Vec<str>) -> std.json.Value {
+    let whose = glamour.str_at(agent, "id")
+    let id = "$whose/$model"
+    let o = std.json.object()
+    o.push("id", text(id))
+    o.push("agent", text(whose))
+    o.push("agent_name", text(agent_name(agent)))
+    o.push("model", text(model))
+    o.push("name", text(name))
+    // On its own, "Default" says nothing about whose.
+    o.push("title", text(if model.len() == 0 { "${agent_name(agent)} default" } else { name.clone() }))
+    o.push("about", text(about))
+    o.push("levels", levels)
+    o.push("star", flag(starred.contains(id)))
+    o.finish()
+}
