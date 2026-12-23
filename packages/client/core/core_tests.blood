@@ -653,3 +653,43 @@ test "no more pages are kept up to date than a server keeps for a client, and on
         so(f.words().contains("an app"), f.words())
     }
 }
+
+test "a finished picture leaves neither code nor state of its page behind, and the page still opens" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([
+            ("pages/held", "export default function Held() { const [n, setN] = useState(41); return <Row w={200} h={40} onPress={() => setN(n + 1)}><Text>{'held ' + n}</Text></Row> }"),
+            ("pages/all", "export default function All() { return <Col><Text>around</Text><Preview page=\"pages/held\" w={200} /></Col> }"),
+        ])}}")
+        let _ = f.posted()
+        f.core.visit("/all", f.now)
+        f.pass(1500.0)
+        let seen = false
+        for n in f.core.sheet.tree.nodes { if n.still != 0 { seen = true } }
+        so(seen, "no picture in ${f.words()}")
+        let kept = f.core.world.keep()?
+        so(!kept.contains("still:"), kept)
+        f.core.visit("/held", f.now)
+        f.pass(300.0)
+        f.press_on("held 41")
+        so(f.words().contains("held 42"), f.words())
+    }
+}
+
+test "a preview of a page that is not here yet has its picture as soon as the page has come" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/all", "export default function All() { return <Col><Text>around</Text><Preview page=\"pages/late\" w={200} /></Col> }")])}}")
+        let _ = f.posted()
+        f.core.visit("/all", f.now)
+        f.pass(1500.0)
+        let posts = f.posted()
+        so(posts.contains("pages/late"), posts)
+        for n in f.core.sheet.tree.nodes { assert n.still == 0 }
+        f.news("{${modules_of([("pages/late", "export default function Late() { return <Text>late</Text> }")])}}")
+        f.pass(1500.0)
+        let seen = false
+        for n in f.core.sheet.tree.nodes { if n.still != 0 { seen = true } }
+        so(seen, "no picture in ${f.words()}")
+    }
+}

@@ -413,9 +413,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       // A picture does nothing: what it wanted done while it was drawn is dropped.
       undo.push(() => { still = null; acts.length = did; if (!mineToo) { db = was.db; asked.clear() } ({ handlers, comps, drawn, gone, frame, owner, top, always, wired } = was); if (!mineToo) tables.clear() })
       try {
-        const o = pageOf(id, props.style ? scopeOf(scopes.base, props.style) : root)
-        still = { s, sized: [], owner }
+        // First of all: what goes wrong from here on is told of this picture, also when its page is not here yet.
         comps = new Map(); drawn = []; gone = []; top = owner = record('still', null)
+        const o = pageOf(id, props.style ? scopeOf(scopes.base, props.style) : root)
+        still = { s, sized: [], owner: was.owner }
         if (!mineToo) { db = {}; wired = false; tables.clear(); asked.clear(); seed(o.samples, o.home) }
         const kids = inRoom(view[0], view[1], () => inPage(o.page, {}, () => component(o.f, {}, `still:${key}`, o.scope, o.home)))
         const asks = mineToo ? each(owner, 'asked', []) : [], text = o.scope.style.fonts.body, size = o.scope.style.sizes.md
@@ -589,13 +590,24 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // A limit stops the engine at once: no `finally` runs. What was under way is put right before the next call.
   let going = false
   const righted = () => { while (undo.length) undo.pop()(); frame = owner = run = null; depth = again = 0; going = false; whole = true }
+  // What was run only for a picture has done its work: its code is run again should the page be opened or change, and the state it
+  // had is no one's.
+  const letGo = was => {
+    for (const l of [slots, kept, setters]) for (const k of [...l.keys()]) if (/^([^>|]*>)?still:/.test(k)) l.delete(k)
+    for (const [p, m] of [...modules]) {
+      if (was.has(p) || !/^(apps|pages|parts)\//.test(p)) continue
+      modules.delete(p)
+      for (const f of Object.values(m.exports)) if (typeof f === 'function') { home.delete(f); part.delete(f) }
+    }
+  }
   // The next preview on the screen that waits for its picture. Those whose source is not here are only asked for.
   const picture = () => {
     let any = false
     for (const key of top ? each(top, 'pics', []) : []) {
       const make = todo.get(key); if (!make) continue
       todo.delete(key); going = true; doing = key
-      const asked = wanted.size, pic = make()
+      const asked = wanted.size, was = new Set(modules.keys()), pic = make()
+      letGo(was)
       going = false; doing = null; any = true; fewer()
       for (const c of busy) if (c.pics.includes(key)) stale(c)
       state.dirty = true
