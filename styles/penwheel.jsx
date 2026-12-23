@@ -3,7 +3,7 @@ import { Input as Line } from 'kit/controls'
 import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from 'screens/home'
 
 export const style = {
-  title: 'Spirograph', about: 'Long turning curves in lime and violet on aubergine', dark: true, tags: ['dark', 'geometric', 'colourful', 'science'],
+  title: 'Pen and wheels', about: 'Long turning curves in lime and violet on aubergine', dark: true, tags: ['dark', 'geometric', 'colourful', 'science'],
   colors: { bg: '#1b0f2b', surface: '#26173b', raised: '#35234f', line: '#4d3870', text: '#f6f0ff', muted: '#b9a8d6', accent: '#c6f24e', onAccent: '#1b0f2b', good: '#7fe3a4', warn: '#ffc765', bad: '#ff93a8' },
   fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 14, md: 15, lg: 19, xl: 28, title: 46, hero: 84 }, weights: { title: 300, label: 500 },
   radius: { control: 99, card: 28, pill: 99 }, control: { h: 40, touch: 48, pad: 20 }, card: { bg: 'surface', border: 'surface', pad: 22, shadow: null },
@@ -11,8 +11,8 @@ export const style = {
 }
 const INKS = ['#c6f24e', '#ff7ac0', '#5fd6ff', '#ffc765', '#b57bff', '#7fe3a4'], gcd = (a, b) => (b ? gcd(b, a % b) : a)
 // A wheel of `b` teeth rolls inside one of `a`; the pen stands `p` from its middle. It fills a square of 100.
-const spiro = (a, b, p) => { const n = b / gcd(a, b), k = 48 / (a - b + p), steps = Math.min(620, n * 64); return Array.from({ length: steps + 1 }, (_, i) => { const t = i / steps * 2 * Math.PI * n, q = t * (a - b) / b; return `${i ? 'L' : 'M'}${(50 + k * ((a - b) * Math.cos(t) + p * Math.cos(q))).toFixed(1)} ${(50 + k * ((a - b) * Math.sin(t) - p * Math.sin(q))).toFixed(1)}` }).join('') }
-const CURVES = [spiro(96, 36, 26), spiro(105, 45, 38), spiro(96, 60, 44), spiro(105, 30, 22), spiro(96, 28, 24), spiro(105, 63, 40)]
+const roll = (a, b, p) => { const n = b / gcd(a, b), k = 48 / (a - b + p), steps = Math.min(620, n * 64); return Array.from({ length: steps + 1 }, (_, i) => { const t = i / steps * 2 * Math.PI * n, q = t * (a - b) / b; return `${i ? 'L' : 'M'}${(50 + k * ((a - b) * Math.cos(t) + p * Math.cos(q))).toFixed(1)} ${(50 + k * ((a - b) * Math.sin(t) - p * Math.sin(q))).toFixed(1)}` }).join('') }
+const CURVES = [roll(96, 36, 26), roll(105, 45, 38), roll(96, 60, 44), roll(105, 30, 22), roll(96, 28, 24), roll(105, 63, 40)]
 const Curve = ({ i, size, ...rest }) => <Draw w={size} h={size} view={[100, 100]} {...rest}><Path d={CURVES[i % 6]} stroke={INKS[i % 6]} strokeW={size > 200 ? 0.35 : 0.9} /></Draw>
 // A long hint is set smaller, so that all of it is there.
 export function Input(p) { return <Line {...((p.placeholder ?? '').length > 17 ? { size: p.placeholder.length > 22 ? 'xs' : 'sm' } : {})} {...p} /> }

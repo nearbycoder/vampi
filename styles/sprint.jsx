@@ -5,7 +5,7 @@ import { Button as Key } from 'kit/controls'
 import { ago } from 'kit/words'
 
 export const style = {
-  title: 'Sprint', about: 'Volt on near black, leaning capitals and slashes', dark: true, tags: ['dark', 'sport', 'loud', 'bold'],
+  title: 'Sprint', about: 'Lime on near black, leaning capitals and slashes', dark: true, tags: ['dark', 'sport', 'loud', 'bold'],
   colors: { bg: '#0b0c0a', surface: '#161812', raised: '#23271c', line: '#373d2c', text: '#f6f9ec', muted: '#a9b196', accent: '#cbf526', onAccent: '#0b0c0a', good: '#7fe0a0', warn: '#ffc34d', bad: '#ff8a78' },
   fonts: { body: 'condensed', title: 'condensed' }, sizes: { xs: 12, sm: 15, md: 17, lg: 22, xl: 30, title: 56, hero: 124 }, weights: { title: 800, label: 700 },
   radius: { control: 2, card: 2, pill: 2 }, control: { h: 40, touch: 48, pad: 20 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: null },
