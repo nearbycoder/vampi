@@ -38,7 +38,7 @@ export default function TimesTableCircle() {
       <Col w={screen.narrow ? screen.width - 32 : 330} gap={screen.narrow ? 14 : 24}>
         <Col gap={2}>
           <Text size={screen.narrow ? 64 : 120} weight={700} leading={0.95}>× {k}</Text>
-          <Text color="muted" size="lg">{whole && NAMED[k] ? `Draws ${NAMED[k]}.` : whole ? `${k - 1} petals, some hidden when the points are few.` : 'Between two tables, one turns into the next.'}</Text>
+          <Text color="muted" size="lg">{whole && NAMED[k] ? `Draws ${NAMED[k]}.` : k === 1 ? 'Every number is its own product, so no line is drawn.' : whole ? `${k - 1} petals, some hidden when the points are few.` : 'Between two tables, one turns into the next.'}</Text>
         </Col>
         <Col w="fill" gap={8}>
           <Row w="fill"><Text grow color="muted">Table</Text>

@@ -27,7 +27,7 @@ export default function ForgettingCurves() {
     <Col w="fill" minH={screen.height} gap={screen.narrow ? 18 : 22} pad={screen.narrow ? [16, 20] : [44, 32]}>
       <Row w="fill" gap={24} align="end" wrap={screen.narrow}>
         <Col grow minW={230} gap={2}><Text size={screen.narrow ? 24 : 30} weight={600}>{t ? t.name : 'Nothing learned yet'}</Text>
-          <Text color="muted">{t ? `Seen ${t.times} times. ${Math.round(left(t) * 100)}% is still there. Go back ${when(dueIn(t))}.` : 'Add the first topic below'}</Text></Col>
+          <Text color="muted">{t ? `Seen ${t.times === 1 ? 'once' : `${t.times} times`}. ${Math.round(left(t) * 100)}% is still there. Go back ${when(dueIn(t))}.` : 'Add the first topic below'}</Text></Col>
         {t && <Row gap={8}><Button kind="primary" icon="refresh" onPress={() => review(t)}>Reviewed today</Button><Button kind="quiet" icon="trash" label={`Remove ${t.name}`} onPress={() => { topics.remove(t.id); setPick(null) }} /></Row>}
       </Row>
       <Draw w="fill" h={h} label="What is left over time" onHover={e => setLook(e && e.x !== undefined ? e.x / e.w : null)} onPress={e => setLook(e.x / e.w)}>

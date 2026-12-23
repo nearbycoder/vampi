@@ -4,7 +4,7 @@ export const page = { title: 'The pile of read books', icon: 'book', about: 'Eve
 
 const B = (title, by, pages, ago, stars) => ({ title, by, pages, on: today(-ago), stars })
 export const samples = { './books': [
-  B('Jane Eyre', 'Charlotte Bronte', 532, 330, 5), B('The Time Machine', 'H. G. Wells', 118, 298, 4), B('Things Fall Apart', 'Chinua Achebe', 209, 262, 5), B('Frankenstein', 'Mary Shelley', 280, 230, 4), B('A Room of One\'s Own', 'Virginia Woolf', 112, 201, 4), B('Dune', 'Frank Herbert', 688, 160, 5),
+  B('Jane Eyre', 'Charlotte Brontë', 532, 330, 5), B('The Time Machine', 'H. G. Wells', 118, 298, 4), B('Things Fall Apart', 'Chinua Achebe', 209, 262, 5), B('Frankenstein', 'Mary Shelley', 280, 230, 4), B('A Room of One\'s Own', 'Virginia Woolf', 112, 201, 4), B('Dune', 'Frank Herbert', 688, 160, 5),
   B('The Old Man and the Sea', 'Ernest Hemingway', 127, 121, 3), B('Persepolis', 'Marjane Satrapi', 341, 96, 5), B('Silent Spring', 'Rachel Carson', 378, 70, 4), B('The Hobbit', 'J. R. R. Tolkien', 310, 41, 4), B('Kindred', 'Octavia E. Butler', 264, 9, 5)] }
 const INK = [['#7a2432', '#f3dcc4'], ['#e0b03c', '#2b2110'], ['#22456b', '#e6edf2'], ['#ece4d2', '#33302a'], ['#c65a35', '#fff1e2'], ['#2f5b45', '#e4eedd'], ['#1e1d22', '#d9b46a'], ['#9fb7c9', '#1a2833'], ['#5b3b63', '#f1e3f0']]
 const lot = (s, n) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 9973, 7) % n
