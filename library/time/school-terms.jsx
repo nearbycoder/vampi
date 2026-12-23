@@ -14,9 +14,10 @@ export default function SchoolTerms() {
   const [draft, setDraft] = useState(null)
   const [why, setWhy] = useState('')
   const first = terms[0]?.from ?? t, y0 = +first.slice(0, 4), a = Date.parse(first) - dow(Date.parse(first)) * DAY, weeks = Math.min(53, Math.max(40, Math.ceil((Date.parse(terms.at(-1)?.to ?? t) - a) / DAY / 7) + 1))
-  const termOf = d => terms.find(x => x.from <= d && d <= x.to), school = d => !!termOf(d) && dow(Date.parse(d)) < 5 && !off.get(d)
+  const termOf = d => terms.find(x => x.from <= d && d <= x.to), days = useMemo(() => { const s = new Set(); for (const x of terms) for (let k = Date.parse(x.from); k <= Date.parse(x.to); k += DAY) s.add(iso(k)); return s }, [JSON.stringify(terms)])
+  const school = d => days.has(d) && dow(Date.parse(d)) < 5 && !off.get(d)
   const count = (p, q) => { let c = 0; for (let k = Date.parse(p); k <= Date.parse(q); k += DAY) if (school(iso(k))) c++; return c }
-  const now1 = termOf(t), next = terms.find(x => x.from > t), last = terms.at(-1), whole = terms.reduce((s, x) => s + count(x.from, x.to), 0), left = last && last.to >= t ? count(t < first ? first : t, last.to) : 0
+  const now1 = termOf(t), next = terms.find(x => x.from > t), last = terms.at(-1), whole = [...days].filter(school).length, left = last && last.to >= t ? count(t < first ? first : t, last.to) : 0
   // A square of the paper is a day. Weeks go across a wide page and down a narrow one.
   const u = n ? 22 : Math.floor(Math.min(22, (screen.width - 170) / weeks)), ox = n ? 66 : 96, oy = n ? 30 : 52, W = n ? screen.width : screen.width, H = n ? oy + weeks * u + 10 : oy + 7 * u + 34
   const at = (w, d) => n ? [ox + d * u, oy + w * u] : [ox + w * u, oy + d * u]
