@@ -1,0 +1,364 @@
+/// What clients watch. A [[View]] is the answer to one query, shared by every client that asks the same. When records change
+/// it works out what became different once, as operations of `packages/pulse`, and keeps the last ones, so that each client
+/// can be sent what it has not seen: a client on a slow line gets several at once, or the whole answer when that is less.
+namespace coven
+
+/// An answer with more rows than this comes in parts.
+priv const LONG: u64 = 1000
+/// How many rows the first part has.
+priv const PART: u64 = 60
+/// How much is kept of what changed in one view.
+priv const LOG_BYTES: u64 = 65_536
+
+/// Where the rows of a view come from.
+priv enum Way {
+    /// Records, all that match: each change is put in its place.
+    Every
+    /// The first or last records that match.
+    Some
+    /// The messages of one chat, by their ids.
+    Under { chat: str }
+    /// Put together from records of other kinds.
+    Made
+    /// The newest changes.
+    Recent
+    /// The library, whose rows are made as they are asked for.
+    Shelf
+    /// What a trusted button says.
+    Words { action: std.json.Value }
+}
+
+/// What became different at `ver`. `count` is how many match since.
+priv struct Turned { ver: i64, ops: str, count: u64 }
+
+pub struct View {
+    name: str, who: Who, query: crypt.Query, way: Way
+    /// Kinds that change it.
+    from: Vec<str>
+    /// The rows as they were last told, unless it is long. Then `spots` say which there are, or `picks` for the library.
+    rows: Vec<std.json.Value> = [], spots: Vec<crypt.Spot> = [], picks: Vec<u64> = [], kept: Map<str, str> = Map.new()
+    /// The rows of an [[Way.Recent]] before the query picks from them.
+    recent: Vec<Recent> = []
+    /// The place of each record of an [[Way.Every]].
+    keys: Map<str, Vec<u8>> = Map.new()
+    count: u64 = 0, long: bool = false, trouble: str = ""
+    /// Grows with every change. Who has less than `base` needs the whole.
+    ver: i64 = 0, base: i64 = 0, log: Vec<Turned> = [], bytes: u64 = 0
+    /// Records that changed since it was last looked at, or all of them.
+    stirs: Vec<str> = [], stale: bool = true, not_before: i64 = 0
+    users: u64 = 0
+}
+
+/// Makes the view that `raw` asks for.
+priv fn view_of(name: str, who: Who, raw: std.json.Value) -> View fails { Refused } {
+    let me = Who { device: who.device.clone(), client: who.client.clone() }
+    if has(raw, "words") {
+        return View { name: name.clone(), who: me, query: crypt.Query { kind: "words" }, way: .Words { action: veins.at(raw, "words") }, from: ["agents", "bonds", "feeds", "crons", "tides", "asks", "devices", "pages", "styles", "screens", "kit", "parts", "drafts", "settings", "machine"] }
+    }
+    let q = query_of(raw)?
+    let from = sources(q.kind)
+    let way: Way = .Every
+    let kinds: Vec<str> = [q.kind.clone()]
+    if from is .Some(list) {
+        kinds = list.clone()
+        way = .Made
+        if q.kind == "library" && q.sort.len() == 0 && q.limit == 0 && (q.where.len() == 0 || (q.where.len() == 1 && q.where[0].0 == "topic" && q.where[0].1.len() == 1)) { way = .Shelf }
+        if q.kind == "changes" && values_of(q, "chat").len() == 0 { way = .Recent; kinds = ["journal"] }
+    } else if q.kind == "chats" {
+        kinds.push("pages")
+        if q.find.len() > 0 { way = .Made; kinds.push("messages") } else if q.limit != 0 { way = .Some }
+    } else if q.kind == "messages" && q.find.len() == 0 && q.limit <= 0 && (q.sort == "n" || q.sort.len() == 0) && !q.down && q.where.len() == 1 && q.where[0].0 == "chat" && q.where[0].1.len() == 1 {
+        way = .Under { chat: veins.show(q.where[0].1[0]) }
+    } else if q.limit != 0 || q.find.len() > 0 { way = .Some }
+    View { name: name.clone(), who: me, query: q, way, from: kinds }
+}
+
+/// The name under which clients share a view.
+priv fn view_name(who: Who, raw: std.json.Value) -> str {
+    let kind = veins.str_at(raw, "kind")
+    let whose = if kind == "devices" { who.device.clone() } else if kind == "pairing" { "${who.device}/${who.client}" } else { "" }
+    "$whose ${raw.encode()}"
+}
+
+/// Up to `limit` spots of a query over records, in the order of its answer.
+priv fn spots_of(q: crypt.Query, limit: u64) -> crypt.Picked needs { crypt.Crypt } fails { crypt.Broken } {
+    let p = crypt.ask(q, limit)? ?? crypt.Picked { spots: [], count: 0 }
+    if q.limit < 0 { p.spots.reverse() }
+    p
+}
+
+pub fn View.limit(v: View) -> u64 { if v.query.limit == 0 { crypt.ALL } else { size_of(v.query.limit) } }
+
+priv fn rows_at(kind: str, spots: Vec<crypt.Spot>) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let out: Vec<std.json.Value> = []
+    for s in spots { if crypt.get(kind, s.id)? is .Some(b) { out.push(row_of(kind, b)?) } }
+    out
+}
+
+/// Puts the whole answer together again.
+pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    v.stale = false
+    v.stirs = []
+    let was = std.mem.take(mut v.rows)
+    let was_long = v.long
+    let first = v.ver == 0
+    match v.way {
+        .Every => {
+            let p = spots_of(v.query, crypt.ALL)?
+            v.keys = Map.new()
+            for s in p.spots { v.keys.insert(s.id.clone(), s.key.clone()) }
+            v.count = p.count
+            v.long = p.count > LONG
+            if !v.long { v.rows = rows_at(v.query.kind, p.spots)? }
+            v.spots = p.spots
+        }
+        .Some => {
+            let p = spots_of(v.query, v.limit())?
+            v.count = p.count
+            v.long = p.spots.len() > LONG
+            if !v.long { v.rows = rows_at(v.query.kind, p.spots)? }
+            v.spots = p.spots
+        }
+        .Under { chat } => {
+            v.rows = [row_of("messages", m)? for m in crypt.under("messages", chat, v.limit())?]
+            v.long = v.rows.len() > LONG
+            v.count = std.num.max<u64>(int_at(crypt.get("chats", chat)? ?? empty(), "count").to_u64(), v.rows.len())
+        }
+        .Made => {
+            let found = v.query.kind == "found" || v.query.kind == "chats"
+            let q = v.query.clone()
+            let all = made(v.who, q)?
+            if found { q.find = [] }
+            let (rows, count) = narrowed(all, q)
+            v.long = rows.len() > LONG
+            v.rows = rows
+            v.count = count
+            // Words are looked for again at most once a second.
+            if found { v.not_before = crypt.now_ms() + 1000 }
+        }
+        .Recent => { v.recent = changes([], [])?; v.pick_recent() }
+        .Shelf => {
+            let topic = if v.query.where.len() > 0 { veins.show(v.query.where[0].1[0]) } else { "" }
+            let kept = kept_apps()?
+            if first { v.picks = Shelf.apps(v.query.find, topic) } else if kept.len() + v.kept.len() > 0 {
+                // Only which of them are kept can have changed.
+                let ops: Vec<std.json.Value> = []
+                for path in kept.keys() { if v.kept.lookup(path) != kept.lookup(path) { ops.push(kept_op(path, kept.lookup(path))) } }
+                for path in v.kept.keys() { if !kept.contains(path) { ops.push(kept_op(path, .None)) } }
+                v.kept = kept
+                return v.turned(ops, false)
+            }
+            v.kept = kept
+            v.count = v.picks.len()
+            v.long = v.count > LONG
+        }
+        .Words { action } => { v.rows = [words_row(action)?]; v.count = 1 }
+    }
+    if first || was_long || v.long {
+        // A long answer that was made anew is told from its start.
+        if first || v.way is .Shelf || !v.puts(was, was_long) { v.turned([], true) }
+        return
+    }
+    let ops = pulse.diff(was, v.rows)
+    v.turned(ops, false)
+}
+
+priv fn View.pick_recent(mut v: View) {
+    let (rows, count) = narrowed([c.row.clone() for c in v.recent], v.query)
+    v.rows = rows
+    v.count = count
+}
+
+/// Picks the first or last records again when `ids` changed. Only rows that are new or changed are read.
+pub fn View.pick_again(mut v: View, ids: Vec<str>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    if v.long || v.query.find.len() > 0 { v.make()?; return }
+    let p = spots_of(v.query, v.limit())?
+    if p.spots.len() > LONG { v.make()?; return }
+    let places: Map<str, u64> = Map.new()
+    for i in 0..v.rows.len() { places.insert(pulse.id_of(v.rows[i]), i) }
+    let new = p.spots.len() != v.rows.len() || ids.any({ id => places.contains(id) })
+    let rows: Vec<std.json.Value> = []
+    for i in 0..p.spots.len() {
+        let id = p.spots[i].id.clone()
+        let at = places.lookup(id)
+        if at != .Some(i) { new = true }
+        if at is .Some(k) && !ids.contains(id) { rows.push(v.rows[k].clone()) } else if crypt.get(v.query.kind, id)? is .Some(b) { rows.push(row_of(v.query.kind, b)?) }
+    }
+    v.count = p.count
+    v.spots = p.spots
+    let ops: Vec<std.json.Value> = if new { pulse.diff(v.rows, rows) } else { [] }
+    if new { v.rows = rows }
+    v.turned(ops, false)
+}
+
+/// For a long answer whose rows are here, and are the same ones in the same order: tells those that changed.
+pub fn View.puts(mut v: View, was: Vec<std.json.Value>, was_long: bool) -> bool {
+    if !was_long || !v.long || was.len() == 0 || was.len() != v.rows.len() { return false }
+    let ops: Vec<std.json.Value> = []
+    for i in 0..was.len() {
+        if pulse.id_of(was[i]) != pulse.id_of(v.rows[i]) { return false }
+        if !same(was[i], v.rows[i]) { ops.push(moved(pulse.put(v.rows[i], i), i)) }
+        if ops.len() > LONG { return false }
+    }
+    v.turned(ops, false)
+    true
+}
+
+/// An operation of a long answer, with the place the row had.
+priv fn moved(op: std.json.Value, was: u64) -> std.json.Value { crypt.set_field(op, "was", std.json.Value.from_u64(was)) }
+
+priv fn kept_op(path: str, page: Option<str>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(split_path(path).1))
+    match page { .Some(p) => o.push("set", one("kept", text(p))), .None => o.push("cut", texts(["kept"])) }
+    o.finish()
+}
+
+/// Notes that the answer is another now. With `whole` nobody can go on from what they had.
+pub fn View.turned(mut v: View, ops: Vec<std.json.Value>, whole: bool) {
+    let last = if v.log.len() > 0 { v.log[v.log.len() - 1].count } else { v.count }
+    if !whole && ops.len() == 0 && last == v.count && v.ver > 0 { return }
+    v.ver += 1
+    if whole { v.base = v.ver; v.log = []; v.bytes = 0; v.log.push(Turned { ver: v.ver, ops: "", count: v.count }); return }
+    let said = std.text.join([o.encode() for o in ops], ",")
+    v.bytes += said.len()
+    v.log.push(Turned { ver: v.ver, ops: said, count: v.count })
+    let cut: u64 = 0
+    while v.log.len() - cut > 1 && (v.bytes > LOG_BYTES || v.log.len() - cut > 400) {
+        v.bytes -= v.log[cut].ops.len()
+        v.base = v.log[cut].ver
+        cut += 1
+    }
+    if cut > 0 { v.log = v.log.slice(cut, v.log.len()) }
+}
+
+/// Where `key` is, or would be, among `spots`.
+priv fn place_of(spots: Vec<crypt.Spot>, key: Vec<u8>) -> u64 {
+    let (lo, hi) = (0u64, spots.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if std.bytes.cmp(spots[mid].key, key) is .Less { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Puts one changed record in its place.
+pub fn View.take_in(mut v: View, id: str, mut ops: Vec<std.json.Value>) needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let r = crypt.rec(v.query.kind, id)?
+    let key: Option<Vec<u8>> = match r { .Some(x) => v.query.place(x), .None => .None }
+    let old = v.keys.lookup(id)
+    let from = match old { .Some(k) => place_of(v.spots, k), .None => 0 }
+    let .Some(key) = key else {
+        if old is .None { return }
+        let _ = try v.spots.remove(from)
+        v.keys.remove(id)
+        v.count -= 1
+        if v.long { ops.push(moved(pulse.del(id), from)) } else { let _ = try v.rows.remove(from); ops.push(pulse.del(id)) }
+        return
+    }
+    let row = row_of(v.query.kind, match r { .Some(x) => x.body.clone(), .None => std.json.Value.Null })?
+    if old is .Some(k) {
+        if k == key {
+            if v.long { ops.push(moved(pulse.put(row, from), from)); return }
+            if pulse.change(v.rows[from], row, .None) is .Some(op) { ops.push(op) }
+            v.rows[from] = row
+            return
+        }
+        let _ = try v.spots.remove(from)
+    }
+    let at = place_of(v.spots, key)
+    let _ = try v.spots.insert(at, crypt.Spot { key: key.clone(), id: id.clone() })
+    v.keys.insert(id.clone(), key)
+    if old is .None { v.count += 1 }
+    if v.long { ops.push(if old is .None { pulse.put(row, at) } else { moved(pulse.put(row, at), from) }); return }
+    if old is .None { ops.push(pulse.put(row, at)) } else {
+        if pulse.change(v.rows[from], row, if at == from { .None } else { .Some(at) }) is .Some(op) { ops.push(op) }
+        let _ = try v.rows.remove(from)
+    }
+    let _ = try v.rows.insert(at, row)
+}
+
+/// Whether one record of the last ones of a chat changed only in itself, and is told so.
+pub fn View.in_place(mut v: View, id: str) -> bool needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if v.long { return false }
+    let at = v.rows.len()
+    for i in 0..v.rows.len() { if pulse.id_of(v.rows[v.rows.len() - 1 - i]) == id { at = v.rows.len() - 1 - i; break } }
+    if at == v.rows.len() { return false }
+    let r = crypt.rec(v.query.kind, id)? ?? return false
+    let row = row_of(v.query.kind, r.body)?
+    let ops: Vec<std.json.Value> = []
+    if pulse.change(v.rows[at], row, .None) is .Some(op) { ops.push(op) }
+    v.rows[at] = row
+    v.turned(ops, false)
+    true
+}
+
+/// Takes in what changed since the last time. `false` when it has to wait a little.
+pub fn View.refresh(mut v: View, now: i64) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    if !v.stale && v.stirs.len() == 0 { return true }
+    if now < v.not_before { return false }
+    if v.stale || v.stirs.len() > 200 { v.make()?; return true }
+    let ids = std.mem.take(mut v.stirs)
+    if v.way is .Every {
+        let ops: Vec<std.json.Value> = []
+        for id in ids { v.take_in(id, mut ops)? }
+        if v.count > LONG && !v.long { v.stale = true; return v.refresh(now)? }
+        v.turned(ops, false)
+        return true
+    }
+    if v.way is .Some { v.pick_again(ids)?; return true }
+    if v.way is .Recent {
+        let was = std.mem.take(mut v.rows)
+        v.recent = changes(v.recent, ids)?
+        v.pick_recent()
+        let ops = pulse.diff(was, v.rows)
+        v.turned(ops, false)
+        return true
+    }
+    if ids.len() == 1 && v.in_place(ids[0])? { return true }
+    v.make()?
+    true
+}
+
+/// Notes that record `id` of `kind` changed, or with a blank `id` anything of it.
+pub fn View.touch(mut v: View, kind: str, id: str) {
+    if v.stale || !v.from.any({ k => k == kind }) { return }
+    if id.len() == 0 || (kind != v.query.kind && !(v.way is .Recent)) { v.stale = true; return }
+    match v.way {
+        .Under { chat } => if !id.starts_with("$chat.") { return },
+        .Every | .Some | .Recent => {}
+        _ => { v.stale = true; return }
+    }
+    if !v.stirs.contains(id) { v.stirs.push(id.clone()) }
+}
+
+/// The rows from place `from` to `to`.
+pub fn View.piece(v: View, from: u64, to: u64) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if v.way is .Shelf {
+        let end = std.num.min(to, v.picks.len())
+        return [app_row(it, v.kept) for i in from..std.num.max(from, end) if Shelf.app(v.picks[i]) is .Some(it)]
+    }
+    if v.rows.len() > 0 { return v.rows.slice(std.num.min(from, v.rows.len()), std.num.min(to, v.rows.len())) }
+    rows_at(v.query.kind, v.spots.slice(std.num.min(from, v.spots.len()), std.num.min(to, v.spots.len())))?
+}
+
+/// What is told to someone who has the answer as it was at `at`, or with -1 nothing: entries of `rows` in docs/WIRE.md.
+pub fn View.entry(v: View, q: str, at: i64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let name = text(q).encode()
+    if v.trouble.len() > 0 { return r#"{"q":$name,"error":${text(v.trouble).encode()}}"# }
+    if at < v.base {
+        let rows = v.piece(0, if v.long { PART } else { v.count + LONG })?
+        let all = std.text.join([r.encode() for r in rows], ",")
+        let more = if v.long { r#","from":0,"anew":true"# } else { "" }
+        return "{\"q\":$name,\"rows\":[$all]$more,\"count\":${v.count}}"
+    }
+    let ops = std.text.join([t.ops.clone() for t in v.log if t.ver > at && t.ops.len() > 0], ",")
+    "{\"q\":$name,\"ops\":[$ops],\"count\":${v.count}}"
+}
+
+/// Answers a query once.
+pub fn answer_once(who: Who, raw: std.json.Value) -> (Vec<std.json.Value>, u64) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let v = view_of("", who, raw)?
+    v.make()?
+    (v.piece(0, if v.query.limit == 0 { LONG } else { v.limit() })?, v.count)
+}

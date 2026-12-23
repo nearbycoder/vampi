@@ -1,0 +1,89 @@
+/// Small things that everything here uses.
+namespace coven
+
+pub fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+priv fn flag(value: bool) -> std.json.Value { .Bool { value } }
+
+priv fn num(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+
+/// An object with one field, for small patches.
+priv fn one(key: str, move value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key, value)
+    o.finish()
+}
+
+priv fn empty() -> std.json.Value { std.json.object().finish() }
+
+priv fn int_at(v: std.json.Value, key: str) -> i64 { veins.int_at(v, key) }
+
+priv fn has(a: std.json.Value, name: str) -> bool { a.get_view(name) is .Some(_) }
+
+/// The items of a list, or nothing for anything else.
+priv fn listed(v: std.json.Value) -> Vec<std.json.Value> { veins.items(v) }
+
+/// The same for what an agent sent: one thing is a list of it, and some send JSON as text.
+priv fn given_list(v: std.json.Value) -> Vec<std.json.Value> {
+    let real = match v { .Str { value } => std.json.Value.parse(value) ?? v.clone(), _ => v.clone() }
+    match real { .List { .. } => listed(real), .Null => [], _ => [real] }
+}
+
+priv fn list_of(items: Vec<std.json.Value>) -> std.json.Value { veins.list(items) }
+
+priv fn texts(list: Vec<str>) -> std.json.Value { veins.list([text(s) for s in list]) }
+
+priv fn words_in(v: std.json.Value) -> Vec<str> { [veins.show(x) for x in listed(v)] }
+
+/// The first `max` bytes of `s`, never splitting a letter.
+priv fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { s.clone() } else { "${s[0..s.floor_char_boundary(max)]}…" }
+}
+
+/// Two values that hold the same, whatever the order of their fields.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Object { keys, values } => {
+            if !b.is_object() || b.len() != keys.len() { return false }
+            for i in 0..keys.len() { if !has(b, keys.get(i)) || !same(values.get(i), veins.at(b, keys.get(i))) { return false } }
+            true
+        }
+        _ => a.encode() == b.encode(),
+    }
+}
+
+/// Lays `patch` over `base` at every depth, unlike [[crypt.merge]], which replaces whole fields.
+priv fn laid_deep(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if patch is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let v = values.get(i)
+            out.push(keys.get(i), if v.is_object() { laid_deep(veins.at(base, keys.get(i)), v) } else { v.clone() })
+        }
+    }
+    crypt.merge(base, out.finish())
+}
+
+priv fn without_id(v: std.json.Value) -> std.json.Value { crypt.merge(v, one("id", .Null)) }
+
+/// Who writes: a person, an agent, an automation, or Vampi itself.
+priv fn by(who: str, turn: str = "") -> crypt.By { crypt.By { who: who.clone(), turn: turn.clone() } }
+
+/// Lays `fields` over a record as Vampi itself, without the journal's help.
+priv fn update(kind: str, id: str, fields: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } { crypt.patch(kind, id, fields, by("vampi"))? }
+
+/// Changes a record, or makes one under a new id when `id` is blank. Gives the id.
+priv fn make(kind: str, id: str, fields: std.json.Value, who: crypt.By) -> str needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let name = if id.len() > 0 { id.clone() } else { "r${crypt.next_seq()?}" }
+    crypt.patch(kind, name, fields, who)?
+    name
+}
+
+/// Tells whoever shows the made kind `kind` that it may be different now. What is kept in settings does not say so itself.
+priv fn touched(kind: str) needs { crypt.Index } { crypt.Index.stir(kind, "") }
+
+priv fn digest(secret: str) -> str { veins.digest(secret) }
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Refused } {
+    std.sys.Random.bytes(n) catch { _ => fail Refused { why: "this machine could not make a random number" } }
+}

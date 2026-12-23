@@ -1,10 +1,7 @@
 namespace coven
 
-priv const CLOSE: str = r#"[{"call":"linear/create_issue","args":{"title":"{form.title}","estimate":"{form.points}","due":"{form.due}"},"then":[{"add":"log","fields":{"text":"made {form.title}"}},{"refresh":"issues"}]}]"#
-priv const TYPED: str = r#"{"title":"Fix it","points":"3","due":" "}"#
-
 /// Linear, with a tool that reads and one that writes and wants a title.
-priv fn with_issues() needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+priv fn with_issues() needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     with_linear()?
     let input = json(r#"{"type":"object","properties":{"title":{"type":"string"},"estimate":{"type":["integer","null"]},"due":{"type":"string"}},"required":["title"]}"#)
     let reads = json(r#"{"type":"object","properties":{"team":{"type":"string"}}}"#)
@@ -15,137 +12,34 @@ priv fn with_issues() needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sq
     ] }, mut fx)?
 }
 
-priv fn now_calls() -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } { listed(pressed(seat(me())?)?) }
-
-priv fn notice_now() -> str needs { sql.Db } fails { sql.Error } { glamour.str_at(glamour.at(seat(me())?, "state"), "notice") }
-
 /// The call sent in `fx`: its id and arguments.
 priv fn sent(fx: Vec<Effect>) -> (str, str) {
     for e in fx { if e is .Bond { errand: .Call { call, args, .. } } { return (call.clone(), args.encode()) } }
     ("", "")
 }
 
-test "a button's call asks on its own screen, runs once and then goes on" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        with_issues()?
-        let (why, fx) = press_bond(CLOSE, TYPED)?
-        assert why == "" && fx.len() == 0
-        // A second tap is the same press.
-        let _ = press_bond(CLOSE, TYPED)?
-        let c = now_calls()?
-        assert c.len() == 1 && glamour.str_at(c[0], "service") == "Linear" && glamour.str_at(c[0], "title") == "Create issue" && glamour.str_at(c[0], "state") == "asking"
-        assert glamour.at(c[0], "lines").encode() == r#"[{"name":"Title","value":"Fix it"},{"name":"Estimate","value":"3"}]"#
-        // The seeds here have no `calls` view, and the screen still tries to draw it over the page.
-        assert with_calls(json(r#"{"type":"outlet"}"#), seat(me())?)?.encode().contains("\"view\":\"calls\"")
-        let id = glamour.str_at(c[0], "id")
-
-        let none: Vec<Effect> = []
-        let other = try { act(Who { device: "d2", client: "abcdefabcdef" }, json("[{\"answer\":\"$id\",\"option\":\"once\"}]"), empty(), mut none)?; "" } catch { Refused { why } => why, _ => ? }
-        assert other.contains("another screen") && none.len() == 0
-        // The end of the open chat's turn has nothing to do with it.
-        end_calls("r1", "over", mut none)?
-        end_calls("", "over", mut none)?
-        let (_, go) = press_bond("[{\"answer\":\"$id\",\"option\":\"once\"}]")?
-        assert sent(go) == (id.clone(), r#"{"title":"Fix it","estimate":3}"#)
-        assert crypt.all("log")?.len() == 0
-        on_reply(.Answered { call: id.clone(), text: "ok", failed: false }, mut none)?
-        assert glamour.str_at(crypt.all("log")?[0], "text") == "made Fix it" && now_calls()?.len() == 0 && notice_now()? == ""
-        // Allowed once is not allowed always.
-        let _ = press_bond(CLOSE, TYPED)?
-        let again = glamour.str_at(now_calls()?[0], "id")
-        let (_, denied) = press_bond("[{\"answer\":\"$again\",\"option\":\"deny\"}]")?
-        assert denied.len() == 0 && now_calls()?.len() == 0 && notice_now()? == ""
-    }
-}
-
-test "a call that fails, is off, lacks something or loses its service says so" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        with_issues()?
-        assert press_bond(CLOSE, r#"{"title":""}"#)?.0 == "Title is needed"
-        assert press_bond(CLOSE, r#"{"title":"x","points":"many"}"#)?.0 == "Estimate must be a number"
-        assert press_bond(r#"[{"call":"linear/nope"}]"#)?.0.contains("it has list_issues, create_issue")
-        assert press_bond(r#"[{"call":"jira/x"}]"#)?.0.contains("there is linear")
-        let _ = press_bond(r#"[{"bond":"linear","task":"tool","tool":"create_issue","mode":"auto"}]"#)?
-        let (_, fx) = press_bond(CLOSE, TYPED)?
-        let id = sent(fx).0
-        assert id != "" && !glamour.truthy(glamour.at(now_calls()?[0], "slow"))
-        let _ = tick_presses(crypt.now_ms() + SLOW_MS + 100)?
-        assert glamour.truthy(glamour.at(now_calls()?[0], "slow"))
-        let out: Vec<Effect> = []
-        on_reply(.Answered { call: id, text: "no such team", failed: true }, mut out)?
-        assert notice_now()? == "Linear said it did not work: no such team" && crypt.all("log")?.len() == 0
-
-        let _ = press_bond(CLOSE, TYPED)?
-        let _ = press_bond(r#"[{"bond":"linear","task":"tool","tool":"create_issue","mode":"off"}]"#)?
-        assert press_bond(CLOSE, r#"{"title":"y"}"#)?.0.contains("is turned off in Settings")
-        let _ = press_bond(r#"[{"bond":"linear","task":"disconnect"}]"#)?
-        assert notice_now()?.contains("may still have happened") && now_calls()?.len() == 0
-        assert press_bond(CLOSE, TYPED)?.0.contains("Linear is turned off")
-    }
-}
-
-test "a button's call turned away for an old token is made again and then goes on" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        let tie = signed_in()?
-        let _ = press_bond(r#"[{"bond":"linear","task":"tool","tool":"create_issue","mode":"auto"}]"#)?
-        let id = sent(press_bond(r#"[{"call":"linear/create_issue","args":{},"then":[{"add":"log","fields":{"text":"made"}}]}]"#)?.1).0
-        let _ = hear(turned(id))?
-        // On its screen it is still on its way, and what `bond` says of it meanwhile ends nothing.
-        let _ = hear(.Answered { call: id.clone(), text: "wants you to sign in", failed: true })?
-        assert glamour.str_at(now_calls()?[0], "state") == "sent" && notice_now()? == ""
-        assert sent(hear(granted(tie, "2"))?).0 == id
-        let _ = hear(.Answered { call: id.clone(), text: "ok", failed: false })?
-        assert crypt.all("log")?.len() == 1 && now_calls()?.len() == 0 && notice_now()? == ""
-    }
-}
-
-test "a question nobody answers goes away" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        with_issues()?
-        let _ = press_bond(CLOSE, TYPED)?
-        assert !tick_presses(crypt.now_ms() + 1000)? && now_calls()?.len() == 1
-        assert tick_presses(crypt.now_ms() + PRESS_MS + 1000)? && now_calls()?.len() == 0
-    }
-}
-
-test "a view's calls are checked, and hide nothing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        with_issues()?
-        assert tool("put_view", trap_view(r#"[{"call":"linear/create_issue","args":{"titel":"x"}}]"#))?.contains("no argument `titel`")
-        assert tool("put_view", trap_view(r#"[{"call":"linear/create_issue"}]"#))?.contains("needs the argument `title`")
-        assert tool("put_view", trap_view(r#"[{"call":"linear/close"}]"#))?.contains("no tool like")
-        assert tool("put_view", trap_view(r#"[{"call":"{state.x}"}]"#))?.contains("in full")
-        for bad in [
-            r#"[{"call":"linear/list_issues","then":[{"bond":"linear","task":"tool","tool":"create_issue","mode":"auto"}]}]"#,
-            r#"[{"call":"linear/list_issues","then":[{"answer":"c1","option":"always"}]}]"#,
-            r#"[{"when":"{x}","then":{"call":"linear/list_issues","then":{"when":"{y}","then":[{"answer":"c1","option":"always"}]}}}]"#,
-            r#"[{"call":"linear/list_issues","then":"{state.x}"}]"#,
-        ] { assert tool("put_view", trap_view(bad))?.contains("nothing was changed") }
-        let _ = tool("put_view", trap_view(r#"[{"call":"linear/create_issue","args":{"title":"{state.t}"},"then":[{"refresh":"x"}]}]"#))?
-        assert crypt.get("views", "trap")? is .Some(_)
-        // The question must go on showing what is asked.
-        assert tool("put_view", r#"{"id":"calls","title":"Next","root":{"type":"button","text":"Next","do":[{"go":"home"}]}}"#)?.contains("must keep showing")
-        crypt.put("views", "calls", json(r#"{"title":"C","root":{"type":"text","text":"{c.service} {c.title} {c.lines} {l.value}"}}"#), "seed")?
-        assert tool("edit_view", r#"{"id":"calls","old":"{c.service} ","new":""}"#)?.contains("must keep showing")
-    }
+/// Does what a cron says, with nobody there. Returns why it could not.
+priv fn alone(cron: str, mut fx: Vec<Effect>) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    try { act_alone("crons-n", "Nightly", veins.at(json(cron), "do"), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
 }
 
 test "nobody at a screen means only tools that never ask" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         with_issues()?
         let cron = r#"{"title":"Nightly","when":"every 5m","do":[{"call":"linear/create_issue","args":{"title":"t"},"then":[{"ask":"look"}]}]}"#
-        let refused = try { save("crons", "n", cron)?; "" } catch { Refused { why } => why, _ => ? }
+        let refused = try { keep_row("crons", "n", cron)?; "" } catch { Refused { why } => why, _ => ? }
         assert refused.contains("asks the person first")
-        let _ = press_bond(r#"[{"bond":"linear","task":"tool","tool":"create_issue","mode":"auto"}]"#)?
-        save("crons", "n", cron)?
-        let q = glamour.str_at(question()?, "title")
+        let _ = press_bond(r#"[{"connection":"linear","task":"mode","tool":"create_issue","mode":"auto"}]"#)?
+        keep_row("crons", "n", cron)?
+        let q = question_words()?
         assert q.contains("look") && q.contains("It uses Linear: Create issue\nTitle: t")
         // The person made it ask again after the cron was allowed.
         let fx: Vec<Effect> = []
-        assert run_unattended("crons-n", "Nightly", glamour.at(json(cron), "do"), mut fx)? == "" && sent(fx).0 != ""
+        assert alone(cron, mut fx)? == "" && sent(fx).0 != ""
         on_reply(.Answered { call: sent(fx).0, text: "broke", failed: true }, mut fx)?
-        assert glamour.str_at(tide("crons", "n")?, "why").contains("broke")
-        let _ = press_bond(r#"[{"bond":"linear","task":"tool","tool":"create_issue","mode":"ask"}]"#)?
-        assert run_unattended("crons-n", "Nightly", glamour.at(json(cron), "do"), mut fx)?.contains("nobody is there")
+        assert veins.str_at(tide("crons", "n")?, "why").contains("broke")
+        let _ = press_bond(r#"[{"put":"tools","id":"linear/create_issue","fields":{"mode":"ask"}}]"#)?
+        assert alone(cron, mut fx)?.contains("nobody is there")
     }
 }

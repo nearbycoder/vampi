@@ -8,20 +8,18 @@ priv const TITLE_BYTES: u64 = 48
 /// A tool as a person would say it: doing it, having done it, the plain verb, and what it is done to.
 priv fn deed(name: str) -> Option<(str, str, str, str)> {
     let known = [
-        ("guide", "Reading", "Read", "read", "the guide"),
-        ("list_views", "Looking over", "Looked over", "look over", "the views"),
-        ("get_view", "Reading", "Read", "read", "a view"),
-        ("put_view", "Drawing", "Drew", "draw", "a view"),
-        ("edit_view", "Changing", "Changed", "change", "a view"),
-        ("preview_view", "Checking", "Checked", "check", "a view"),
-        ("open_view", "Opening", "Opened", "open", "a view"),
-        ("set_state", "Setting", "Set", "set", "a filter"),
-        ("list_records", "Reading", "Read", "read", "records"),
-        ("put_record", "Writing", "Wrote", "write", "a record"),
+        ("find", "Looking for", "Looked for", "look for", "parts"),
+        ("read", "Reading", "Read", "read", "a page"),
+        ("write", "Writing", "Wrote", "write", "a page"),
+        ("edit", "Changing", "Changed", "change", "a page"),
+        ("check", "Checking", "Checked", "check", "a page"),
+        ("open", "Opening", "Opened", "open", "a page"),
+        ("records", "Reading", "Read", "read", "records"),
         ("put_records", "Writing", "Wrote", "write", "records"),
-        ("delete_record", "Deleting", "Deleted", "delete", "a record"),
+        ("remove", "Removing", "Removed", "remove", "a record"),
         ("history", "Reading", "Read", "read", "the history"),
-        ("undo", "Undoing", "Undid", "undo", "the last change"),
+        ("undo", "Undoing", "Undid", "undo", "a change"),
+        ("run", "Running", "Ran", "run", "a program"),
         // What the vendors' own programs call theirs.
         ("command_execution", "Running", "Ran", "run", "a command"),
         ("file_change", "Changing", "Changed", "change", "files"),
@@ -59,34 +57,46 @@ priv fn tool_detail(name: str, input: str) -> str {
     let a = std.json.Value.parse(input) ?? std.json.Value.Null
     // Half of an object says nothing yet; anything else that is not JSON is already words.
     if !a.is_object() { return if input.starts_with("{") || input.starts_with("[") { "" } else { clip(one_line(input), 120) } }
-    let id = glamour.str_at(a, "id")
-    let kind = glamour.str_at(a, "kind")
     let words = match name {
-        "edit_view" => {
-            let n = glamour.at(a, "edits").len()
-            if n > 1 && id.len() > 0 { "$n edits in $id" } else { id }
+        "edit" => {
+            let n = veins.at(a, "edits").len()
+            if n > 1 { "$n edits in ${veins.str_at(a, "path")}" } else { veins.str_at(a, "path") }
         }
-        "get_view" | "put_view" | "preview_view" | "open_view" => id,
-        "set_state" => pairs_in(glamour.at(a, "values")),
-        "list_records" => kind,
-        "put_record" => {
-            let names = std.text.join(keys_in(glamour.at(a, "fields")), ", ")
-            let at = if id.len() > 0 { "$kind/$id" } else { kind }
-            if names.len() > 0 { "$at: $names" } else { at }
-        }
-        "put_records" => records_in(glamour.at(a, "records")),
-        "delete_record" => "$kind/$id",
-        _ => telling(a),
+        "put_records" => records_in(veins.at(a, "records")),
+        "remove" => "${veins.str_at(a, "kind")}/${veins.str_at(a, "id")}",
+        "undo" => veins.show(veins.at(a, "change")),
+        _ => if deed(name) is .Some(_) { aim_of(a) } else { telling(a) },
     }
     clip(one_line(words), 120)
+}
+
+/// What one of Vampi's own tools is about: a module, a kind of record, or what is looked for.
+priv fn aim_of(a: std.json.Value) -> str {
+    for f in ["path", "page", "kind", "find"] { if veins.str_at(a, f).len() > 0 { return veins.str_at(a, f) } }
+    let paths = words_in(veins.at(a, "paths"))
+    if paths.len() == 1 { paths[0].clone() } else if paths.len() > 1 { "${paths[0]} and ${paths.len() - 1} more" } else { "" }
+}
+
+/// Which sort of thing a tool does, as docs/SCREENS.md names them. `reads` when the service says that it changes nothing.
+priv fn does(name: str, reads: bool) -> str {
+    match name {
+        "read" | "records" | "history" => "read",
+        "find" | "web_search" | "ToolSearch" => "search",
+        "write" => "make",
+        "edit" | "put_records" | "remove" | "undo" | "file_change" => "change",
+        "check" => "check",
+        "run" | "command_execution" => "run",
+        "open" => "other",
+        _ => if bond_of_tool(name).len() > 0 { if reads { "read" } else { "call" } } else { "other" },
+    }
 }
 
 /// How many records of each kind a list holds, such as `cards: 3, columns: 1`.
 priv fn records_in(list: std.json.Value) -> str {
     let kinds: Vec<str> = []
     let counts: Vec<u64> = []
-    for r in nodes_in(list) {
-        let kind = glamour.str_at(r, "kind")
+    for r in given_list(list) {
+        let kind = veins.str_at(r, "kind")
         let at = kinds.len()
         for i in 0..kinds.len() { if kinds[i] == kind { at = i } }
         if at == kinds.len() { kinds.push(kind); counts.push(0) }
@@ -95,19 +105,17 @@ priv fn records_in(list: std.json.Value) -> str {
     std.text.join(["${kinds[i]}: ${counts[i]}" for i in 0..kinds.len()], ", ")
 }
 
-/// A vendor's question about one of Vampi's own tools: `Change a view: board`.
+/// A vendor's question about one of Vampi's own tools: `Change a page: pages/board`.
 priv fn ask_words(name: str, detail: str) -> str {
     let .Some(d) = deed(name) else { return tool_text(name, "running", "") }
     "${sentence(d.2)} ${d.3}${if detail.len() > 0 { ": $detail" } else { "" }}"
 }
 
-/// What the chat says while this tool runs: `Changing board` once its input names the board.
+/// What the chat says while this tool runs: `Changing pages/board` once its input names it.
 priv fn tool_activity(name: str, input: str, service: str) -> str {
     let .Some(d) = deed(name) else { return tool_text(name, "running", service) }
     let a = std.json.Value.parse(input) ?? std.json.Value.Null
-    let id = glamour.str_at(a, "id")
-    let kind = glamour.str_at(a, "kind")
-    let aim = if kind.len() > 0 && id.len() > 0 { "$kind/$id" } else { "$kind$id" }
+    let aim = aim_of(a)
     "${d.0} ${if aim.len() > 0 { clip(one_line(aim), 60) } else { d.3.clone() }}"
 }
 
@@ -121,19 +129,6 @@ priv fn telling(a: std.json.Value) -> str {
         _ => {}
     }
     ""
-}
-
-priv fn keys_in(v: std.json.Value) -> Vec<str> {
-    match v { .Object { keys, .. } => [keys.get(i).clone() for i in 0..keys.len()], _ => [] }
-}
-
-priv fn pairs_in(v: std.json.Value) -> str {
-    let out: Vec<str> = []
-    for k in keys_in(v) {
-        let value = glamour.str_at(v, k)
-        out.push(if value.len() > 0 { "$k: $value" } else { "$k cleared" })
-    }
-    std.text.join(out, ", ")
 }
 
 /// A tool's input or output as its record keeps it: laid out when it is JSON, and cut at a letter
@@ -235,7 +230,7 @@ priv fn holds_any(low: str, words: [str]) -> bool {
     false
 }
 
-/// Why a turn failed, as one word a view can act on, and what to tell the person: the vendor's own
+/// Why a turn failed, as one word a page can act on, and what to tell the person: the vendor's own
 /// words and what to do about them. A limit is the vendor's to explain, so its words come first.
 priv fn failure(agent: str, trouble: str) -> (str, str) {
     let low = lower_case(trouble)

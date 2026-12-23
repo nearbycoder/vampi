@@ -1,0 +1,126 @@
+/// Where the crypt keeps its bytes: names in order, each with a text. Two layers keep it, one in a SQLite
+/// file and one in memory, and everything above works the same on both.
+namespace crypt
+
+/// The disk or the database failed.
+pub struct Broken { why: str }
+
+pub struct Pair { key: str, value: str }
+
+/// One step of a [[Store.write]].
+pub enum Edit {
+    Set { key: str, value: str }
+    Drop { key: str }
+}
+
+pub service Store {
+    fn read(key: str) -> Option<str> fails { Broken }
+    /// The first `limit` pairs from `from` up to but not `to`, or with `back` the last ones, last first. With
+    /// `holding`, only those with that text somewhere in their value, whatever the case of its Latin letters.
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken }
+    /// All of `edits` or none of them, also when the power goes.
+    fn write(edits: Vec<Edit>) fails { Broken }
+}
+
+/// No limit for a [[Store.scan]].
+pub const ALL: u64 = 1_000_000_000
+
+priv const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS pairs(n INTEGER PRIMARY KEY, key TEXT NOT NULL, value TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS pairs_key ON pairs(key);
+"""
+
+@derive(sql.Row)
+priv struct PairRow { key: str, value: str }
+
+priv fn broken(e: sql.Error) -> Broken { Broken { why: std.text.show(e) } }
+
+/// `words` as a pattern for `LIKE`.
+priv fn like(words: str) -> str { "%${words.replace("!", "!!").replace("%", "!%").replace("_", "!_")}%" }
+
+pub layer crypt.OnSql: Store needs { sql.Db } fails { sql.Error } {
+    let _made: () = sql.exec_script(SCHEMA)?
+
+    fn read(key: str) -> Option<str> fails { Broken } {
+        try { sql"SELECT value FROM pairs WHERE key = $key".scalar_opt<str>()? } catch { e => fail broken(e) }
+    }
+
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } {
+        let most = limit.to_i64()
+        let rows: Vec<PairRow> = try {
+            if holding.len() == 0 {
+                if back { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to ORDER BY key DESC LIMIT $most".query_as<PairRow>()? }
+                else { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to ORDER BY key LIMIT $most".query_as<PairRow>()? }
+            } else {
+                let want = like(holding)
+                if back { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to AND value LIKE $want ESCAPE '!' ORDER BY key DESC LIMIT $most".query_as<PairRow>()? }
+                else { sql"SELECT key, value FROM pairs WHERE key >= $from AND key < $to AND value LIKE $want ESCAPE '!' ORDER BY key LIMIT $most".query_as<PairRow>()? }
+            }
+        } catch { e => fail broken(e) }
+        let out: Vec<Pair> = Vec.with_capacity(rows.len())
+        for r in move rows { let PairRow { key, value } = move r; out.push(Pair { key, value }) }
+        out
+    }
+
+    /// Finds the row first: the database reads by key at once, but would look through the whole table to
+    /// change or delete by key.
+    fn write(edits: Vec<Edit>) fails { Broken } {
+        try {
+            sql.tx_write { mut t =>
+                for e in edits {
+                    let key = match e { .Set { key, .. } => key.clone(), .Drop { key } => key.clone() }
+                    let row = t.scalar_opt<i64>(sql"SELECT n FROM pairs WHERE key = $key")?
+                    match e {
+                        .Set { value, .. } => if row is .Some(n) { let _ = t.exec(sql"UPDATE pairs SET value = $value WHERE n = $n")? }
+                            else { let _ = t.exec(sql"INSERT INTO pairs(key, value) VALUES($key, $value)")? },
+                        .Drop { .. } => if row is .Some(n) { let _ = t.exec(sql"DELETE FROM pairs WHERE n = $n")? },
+                    }
+                }
+            }?
+        } catch { e => fail broken(e) }
+    }
+}
+
+/// Names and texts in memory.
+pub struct Pairs { priv all: std.BTreeMap<str, str> }
+
+pub fn Pairs.new() -> Pairs { Pairs { all: std.BTreeMap.new<str, str>() } }
+
+priv fn Pairs.scan(p: Pairs, from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> {
+    let want = lower(holding)
+    let out: Vec<Pair> = []
+    // It walks on to the end, which is fine for what fits in memory.
+    p.all.for_each_range(std.Bound.Included(from.clone()), std.Bound.Excluded(to.clone())) { key, value =>
+        if (back || out.len() < limit) && (want.len() == 0 || lower(value).contains(want)) { out.push(Pair { key: key.clone(), value: value.clone() }) }
+    }
+    if back { out.reverse(); out.truncate(limit) }
+    out
+}
+
+priv fn Pairs.write(mut p: Pairs, edits: Vec<Edit>) {
+    for e in edits { match e { .Set { key, value } => p.all.insert(key.clone(), value.clone()), .Drop { key } => { let _ = p.all.remove(key) } } }
+}
+
+/// Everything in memory, gone with the layer: for tests.
+pub layer crypt.InMemory: Store {
+    let all: std.sync.Mutex<Pairs> = std.sync.Mutex.new(Pairs.new())
+
+    fn read(key: str) -> Option<str> { std.sync.Mutex.with(all) { mut p => p.all.get_cloned(key) } }
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> { std.sync.Mutex.with(all) { mut p => p.scan(from, to, limit, back, holding) } }
+    fn write(edits: Vec<Edit>) { std.sync.Mutex.with(all) { mut p => p.write(edits) } }
+}
+
+/// The same in the box `at` of `std.hot`, which holds [[Pairs]]: for a host that has neither threads nor a process that stays, as
+/// the website's demo.
+pub layer crypt.InBox(at: u64): Store {
+    fn read(key: str) -> Option<str> { std.hot.with_box_mut<Pairs, Option<str>>(at) { mut p => p.all.get_cloned(key) } }
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> { std.hot.with_box_mut<Pairs, Vec<Pair>>(at) { mut p => p.scan(from, to, limit, back, holding) } }
+    fn write(edits: Vec<Edit>) { std.hot.with_box_mut<Pairs, ()>(at) { mut p => p.write(edits) } }
+}
+
+/// `s` with the Latin letters small. Other letters stay as they are.
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    out.to_str() ?? ""
+}

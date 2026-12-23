@@ -37,7 +37,7 @@ else
     exit 2
 fi
 timeout 20 "$@" < /dev/null | tee "$out/serial.log"
-for want in 'Vampi wakes' 'glamour: {' 'file: reopened, 1 card, 1 change' ' 0 wrong' 'trap: trapped, kernel still up' 'done'; do
+for want in 'Vampi wakes' 'glamour: {' 'file: reopened, 1 card, 2 changes' ' 0 wrong' 'trap: trapped, kernel still up' 'done'; do
     grep -q "$want" "$out/serial.log" || { echo "missing from the serial log: $want" >&2; exit 1; }
 done
 echo "booted, every step passed"

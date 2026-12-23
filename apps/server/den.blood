@@ -1,10 +1,10 @@
-/// The den is what the server keeps in memory: connected screens and running agents. The database
+/// The den is what the server keeps in memory: who is connected, what each was told, and running agents. The database
 /// holds everything else, so losing the den costs nothing but a reconnect.
 namespace vampi
 
-/// How often agents' news and changed screens go out.
+/// How often agents' news and what changed go out.
 priv const TICK_MS: u64 = 40
-/// How often a quiet screen hears from us, so neither it nor a proxy takes the silence for a dead line.
+/// How often a quiet client hears from us, so neither it nor a proxy takes the silence for a dead line.
 priv const PING_MS: u64 = 25_000
 
 /// Fixed facts about this process.
@@ -17,10 +17,8 @@ priv struct Live { token: str, run: coven.Run }
 /// another, so it stays the same; `/mcp` still takes it only while a turn is in [[Den.runs]].
 priv struct Pass { chat: str, agent: str, token: str }
 
-/// `gone` are seats of closed connections. `last` numbers events: it starts at the time of the
-/// start, so a client that was here before a restart cannot name one of ours. `due` is when everyone
-/// may be sent changes again.
-priv struct Den { seats: Vec<Seat> = [], gone: Vec<Seat> = [], frame: Frame = Frame {}, last: u64 = 0, due: u64 = 0, runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false }
+/// `due` is when what changed by itself may go out again. `learning` while words are still being read into the search.
+priv struct Den { room: coven.Room, lines: Vec<Line> = [], due: u64 = 0, sent: u64 = 0, learn_due: u64 = 0, learning: bool = true, runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false }
 
 /// The token for this agent in this chat, made at its first turn. Blank when the machine gives no
 /// randomness.
@@ -55,7 +53,7 @@ priv linear struct Hall {
 
 fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.Env, std.sys.Clock } {
     Hall {
-        den: std.sync.Mutex.new(Den { last: crypt.now_ms().to_u64() })
+        den: std.sync.Mutex.new(Den { room: coven.Room.new(crypt.now_ms()) })
         jobs: std.sync.Channel.unbounded()
         events: std.sync.Channel.unbounded()
         chores: std.sync.Channel.unbounded()
@@ -105,10 +103,11 @@ priv fn mark(h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.dirty = true } }
 
 /// Does the host's part of what an action asked for.
 priv fn perform(fx: Vec<coven.Effect>, h: Hall)
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
-    for e in fx {
+    for e in coven.cast_all(fx)? {
         match e {
+            .Cast { .. } => {}
             .Start { chat, agent, model, effort, prompt, session, who } => {
                 let cwd = std.path.join(h.nest.work, chat)
                 let token = pass(chat, agent, h)
@@ -144,7 +143,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
 /// one write per tick and chat replaces dozens.
 priv struct Said { chat: str, text: str = "", thought: bool = false }
 
-priv fn flush(mut said: Said) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn flush(mut said: Said) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     if said.text.len() == 0 { return }
     if said.thought { coven.on_thought(said.chat, said.text)? } else { coven.on_text(said.chat, said.text)? }
     said.text = ""
@@ -152,7 +151,7 @@ priv fn flush(mut said: Said) needs { sql.Db, std.sys.Clock } fails { sql.Error 
 
 /// Stores what agents did since the last tick. `true` when there was anything.
 priv fn hear(h: Hall) -> bool
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let any = false
     let said: Vec<Said> = []
@@ -206,7 +205,7 @@ priv fn agent_of(h: Hall, chat: str) -> str {
 }
 
 priv fn end(chat: str, trouble: str, h: Hall)
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let agent = agent_of(h, chat)
     if agent.len() > 0 {
@@ -220,12 +219,12 @@ priv fn end(chat: str, trouble: str, h: Hall)
 }
 
 priv fn ping(h: Hall) needs { http.SseHub } {
-    let conns = std.sync.Mutex.with(h.den) { mut d => [ s.conn for s in d.seats ] }
+    let conns = std.sync.Mutex.with(h.den) { mut d => [ l.conn for l in d.lines ] }
     for c in conns { let _ = http.SseHub.push_to(c, http.SseFrame { event: "ping", data: "{}" }) }
 }
 
 /// Takes in what feeds read, and starts whatever is due. `true` when a screen may have changed.
-priv fn flow(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+priv fn flow(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let fx: Vec<coven.Effect> = []
     let any = false
     loop {
@@ -239,7 +238,7 @@ priv fn flow(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random, std
 }
 
 /// The server's heartbeat, on the same thread as every request.
-priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Watch, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
+priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
     let beats: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
@@ -250,14 +249,15 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Watch, std.sys.Cloc
             // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
             let beat = beats.fetch_add(1, .Relaxed)
             if beat % (1000 / TICK_MS) == 0 {
-                if coven.on_second(running(h))? { mark(h) }
                 if flow(h)? { mark(h) }
-                if coven.present(std.sync.Mutex.with(h.den) { mut d => [s.who.device.clone() for s in d.seats] }, h.zone)? { mark(h) }
+                if coven.present(connected(h), h.zone)? { mark(h) }
+                dismiss_removed(h)?
             }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
             look_again(beat, h)
-            if is_due(h) { show(h)? }
-        } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
+            if is_due(h) { send(h)? }
+            learn(beat, h)?
+        } catch { crypt.Broken { why } => std.sys.Stdio.eprintln("vampi: the database failed: $why") }
         .Continue
     }
 }
