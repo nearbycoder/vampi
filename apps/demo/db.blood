@@ -82,6 +82,37 @@ priv fn look(t: Store, s: str, p: [sql.Val]) -> sql.Rows fails { sql.Error } {
         } else { for r in t.rows { if r.kind == kind { out.push(record(r.id, r.seq, r.body)) } } }
         return table(three, out)
     }
+    if s.starts_with("SELECT id, seq, json_remove(body, '$$.root') AS body FROM records WHERE kind =") {
+        for r in t.rows {
+            if r.kind != words(p, 0) { continue }
+            let o = std.json.object()
+            let body: std.json.Value = std.json.Value.parse(r.body) ?? .Null
+            if body is .Object { keys, values } { for i in 0..keys.len() { if keys.get(i) != "root" { o.push(keys.get(i), values.get(i).clone()) } } }
+            out.push(record(r.id, r.seq, o.finish().encode()))
+        }
+        return table(three, out)
+    }
+    if s.starts_with("SELECT kind, id, body FROM records WHERE kind NOT IN") {
+        for i in 0..t.rows.len() {
+            let r = t.rows[t.rows.len() - 1 - i]
+            if out.len().to_i64() >= whole(p, 1) { break }
+            if !s.contains("'${r.kind}'") && holds(r.body, words(p, 0)) { out.push(sql.Record { vals: [.Text(r.kind.clone()), .Text(r.id.clone()), .Text(r.body.clone())] }) }
+        }
+        return table(["kind", "id", "body"], out)
+    }
+    if s.starts_with("SELECT after FROM journal WHERE rev =") {
+        for j in t.journal { if j.rev == whole(p, 0) && j.kind == words(p, 1) && j.id == words(p, 2) && j.after is .Text(_) { out.push(sql.Record { vals: [j.after.clone()] }) } }
+        return table(["after"], out)
+    }
+    if s.starts_with("SELECT rev, kind, id, NULL AS before") {
+        for i in 0..t.journal.len() {
+            let j = t.journal[t.journal.len() - 1 - i]
+            if out.len().to_i64() >= whole(p, 2) { break }
+            if j.undone || j.kind != words(p, 0) || j.id != words(p, 1) || j.after is .Null { continue }
+            out.push(sql.Record { vals: [.Int(j.rev), .Text(j.kind.clone()), .Text(j.id.clone()), .Null, .Text(""), .Text(j.author.clone()), .Int(j.at)] })
+        }
+        return table(["rev", "kind", "id", "before", "after", "author", "at_ms"], out)
+    }
     if s.starts_with("SELECT kind AS id, count(*)") {
         let all: Vec<(str, i64)> = []
         for r in t.rows {

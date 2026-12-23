@@ -16,6 +16,10 @@ sed -e 's/src="shell.js"/src="net.js"/' -e '/manifest.json/d' -e 's/<title>.*/<t
 grep -q 'src="net.js"' "$out/app/index.html"
 cp site/demo/* "$out/demo/"
 cp -R site/page/. "$out/"
+# The numbers on the page are this checkout's own.
+lines() { git ls-files -z "$@" | xargs -0 cat | wc -l | awk '{ printf "%d,%03d", $1 / 1000, $1 % 1000 }' | sed 's/^0,0*//'; }
+sed -i.old -e "s/@BLOOD@/$(lines '*.blood' ':!*_tests.blood')/" -e "s/@TESTS@/$(lines '*_tests.blood')/" -e "s/@JS@/$(lines apps/web/shell/shell.js apps/web/shell/paint.js)/" "$out/index.html"
+rm "$out/index.html.old"
 cp assets/icon.svg assets/icon-192.png "$out/"
 node site/check.mjs "$out"
 echo "$out is ready"

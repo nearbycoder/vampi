@@ -1,0 +1,49 @@
+# Builds the public site, with Vampi itself in it, and publishes it on GitHub Pages.
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths: [site/**, apps/demo/**, apps/web/**, packages/**, assets/**, scripts/build-site.sh, scripts/build-web.sh, workspace.blood, package.lock, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 unzip
+          scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      # Also replays every recorded run on the new build, and fails when one no longer fits.
+      - run: scripts/build-site.sh
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: dist/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

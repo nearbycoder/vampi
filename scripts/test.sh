@@ -6,7 +6,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 start() { name=$1; shift; { "$@" >"$logs/$name" 2>&1; echo $? >"$logs/$name.code"; } & }
-start core blood test packages/crypt packages/glamour packages/pulse packages/veins packages/tap packages/harness packages/bond
+start core blood test packages/crypt packages/glamour packages/pulse packages/veins packages/tap packages/harness packages/bond apps/demo
 start coven blood test packages/coven packages/lair
 start client scripts/test-client.sh
 [ "$(uname)" = Linux ] && command -v bwrap >/dev/null && start phones scripts/test-client.sh apps/android/shell

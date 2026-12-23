@@ -203,6 +203,11 @@ priv fn inner(k: Look, node: Node, room: f32) -> f32 {
     ui.nonneg_f32(capped - side)
 }
 
+/// How wide text `n` is with its padding, when it stays on one line.
+priv fn text_room(k: Look, n: Node, room: f32) -> f32 {
+    std.num.min<f32>(k.text_w(n.text, k.pt(n.size), n.face) + (if n.pad.specified { n.pad.left + n.pad.right } else { 0.0 }), room)
+}
+
 priv fn name_box(n: Vec<Node>, i: u64, mut v: ui.View<Msg>) {
     if n[i].act.len() == 0 || n[i].label.len() > 0 { return }
     let words = first_words(n, i)
@@ -228,6 +233,8 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let boxes: u64 = 0
     let count: u64 = 0
     let shares: u64 = 0
+    // How wide the texts are that may be cut.
+    let supple: f32 = 0.0
     let loose = n[i].justify.len() > 0 && n[i].justify != "start"
     loop (j: u64 = i + 1) {
         if j >= n[i].end { break }
@@ -241,7 +248,11 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         need += least
         count += 1
         if is_box(n[j].kind) { boxes += 1 }
-        match natural_w(n, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => { fixed += if n[j].kind is .Text { std.num.min<f32>(k.text_w(n[j].text, k.pt(n[j].size), n[j].face), room) } else { least } } }
+        match natural_w(n, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => {
+            let own = if n[j].kind is .Text { text_room(k, n[j], room) } else { least }
+            fixed += own
+            if n[j].kind is .Text && n[j].lines == 1 { supple += own }
+        } }
         continue(n[j].end)
     }
     let gaps = if count > 1 { (count - 1).to_f32() * gap } else { 0.0 }
@@ -250,9 +261,10 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         let g = open_box(k, n[i], keep, false, n[i].tall && !place.flat, w, place, mut v)
         name_box(n, i, mut v)
         let share = if shares > 0 { ui.nonneg_f32(room - fixed - gaps) / shares.to_f32() } else { room }
+        let kept = if supple > 0.0 { 1.0 - std.num.min<f32>(ui.nonneg_f32(fixed + gaps - room) / supple, 1.0) } else { 1.0 }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
-            let width = if natural_w(n, j, inside) is .Fill { share } else { room }
+            let width = if natural_w(n, j, inside) is .Fill { share } else if n[j].kind is .Text && n[j].lines == 1 && kept < 1.0 { text_room(k, n[j], room) * kept } else { room }
             node(k, n, keep, j, Place { room: width, ..inside }, mut v)
             continue(n[j].end)
         }
@@ -278,14 +290,23 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let line: u64 = 0
     while j < n[i].end {
         let r = v.open_row_ix(line, ui.Box { gap, align: .Center, justify: justify_of(n[i].justify) })
+        // What goes on this line, and then what is left for those that fill it.
         let used: f32 = 0.0
+        let taken: f32 = 0.0
         let held: u64 = 0
-        while j < n[i].end {
-            let least = chip_w(k, n, j, room)
+        let fills: u64 = 0
+        let end = j
+        while end < n[i].end {
+            let least = chip_w(k, n, end, room)
             if held > 0 && used + least > room { break }
-            node(k, n, keep, j, Place { row: true, room: ui.nonneg_f32(room - used), loose, flat: place.flat, over: place.over }, mut v)
             used += least + gap
             held += 1
+            if natural_w(n, end, inside) is .Fill { fills += 1; taken += gap } else { taken += least + gap }
+            end = n[end].end
+        }
+        let share = if fills > 0 { ui.nonneg_f32(room + gap - taken) / fills.to_f32() } else { room }
+        while j < end {
+            node(k, n, keep, j, Place { room: if natural_w(n, j, inside) is .Fill { share } else { room }, ..inside }, mut v)
             j = n[j].end
         }
         v.end(move r)

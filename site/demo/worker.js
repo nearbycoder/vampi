@@ -122,7 +122,7 @@ const GONE = 'This was recorded on Vampi as it starts out, and the page has chan
 async function play(chat, prompt, client) {
   const run = runs.find(r => r.prompt === prompt.trim() || prompt.includes(r.prompt))
   running = chat; stopped = false; refused = false
-  postMessage({ playing: run?.id ?? '' })
+  postMessage({ playing: run?.id ?? '', seconds: run?.seconds })
   const over = () => stopped
   let call = 0, trouble = ''
   await sleep(350)
@@ -178,7 +178,7 @@ const answers = {
     const s = seat(m)
     s.start = m.start
     s.follows = m.follows
-    m.port.postMessage({ hello: { id: environment.id, name: environment.name, url: URL_HERE, token, client: s.client } })
+    postMessage({ seated: m.name, env: { id: environment.id, name: environment.name, url: URL_HERE, token, client: s.client } })
   },
   seen({ name, seen }) {
     const s = seats.find(s => s.name === name)
