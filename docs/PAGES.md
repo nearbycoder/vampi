@@ -64,7 +64,7 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
 - `align` (across) and `justify` (along): `start center end between stretch`. In a `Stack`, `align` is left to right and `justify`
   top to bottom, and a child with `x` and `y` stands exactly there.
 - `bg color border borderW borders` (`"b"`, `"tl"`: only those sides) `radius shadow opacity frost` (blurs what is behind) `clip`.
-- `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y e.dx e.dy e.phase`: `start move end`; with both, a press
+- `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y`, `e.dx e.dy` since the start, `e.phase`: `start move end`; with both, a press
   that moves less than 4 points is a press, more is a drag), `hover={{ bg: 'raised' }}`,
   `label` for screen readers, `tip`.
 - `motion="smooth"` or `"spring"` moves it to its new place, size and colour. `enter="fade"`, `"rise"`, `"slide"` or `"pop"` as it appears.

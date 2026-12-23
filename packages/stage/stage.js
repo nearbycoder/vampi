@@ -130,7 +130,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const base = found ? scopes.base : over
     const { default: _, ...rest } = parts
     // A style named by its id starts afresh; an object only changes what is around it.
-    return { style: merge(base.style, st), parts: found ? { ...rest } : over.parts }
+    // A page that turns light or dark and names no colours for good and bad gets ones that can be read there.
+    const turned = typeof st.dark === 'boolean' && st.dark !== base.style.dark && base.style.colors
+    const own = turned ? { ...st, colors: { ...(st.dark ? { good: '#7fb394', warn: '#d6a65a', bad: '#ee7f76' } : { good: '#2f6b47', warn: '#855a0a', bad: '#b3261e' }), ...st.colors } } : st
+    return { style: merge(base.style, own), parts: found ? { ...rest } : over.parts }
   }
   const scopes = { base: { style: {}, parts: {} } }
   let root = scopes.base
