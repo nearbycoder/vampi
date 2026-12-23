@@ -45,10 +45,10 @@ priv fn page_task(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } f
         "copy" => {
             let n: u64 = 2
             while crypt.get("views", "$id-$n")? is .Some(_) { n += 1 }
+            // Its place first, so that one undo takes the copy away.
+            place_view("$id-$n", id, true)?
             let next = crypt.merge(v, one("hidden", .Null))
-            let made = write("views", "$id-$n", crypt.set_field(next, "title", text("${glamour.str_at(v, "title")} copy")), "you")?
-            place_view(made, id, true)?
-            go(who, made)?
+            go(who, write("views", "$id-$n", crypt.set_field(next, "title", text("${glamour.str_at(v, "title")} copy")), "you")?)?
         }
         "up" | "down" => {
             let shown = [glamour.str_at(r, "id") for r in view_rows()? if is_listed(r)]
@@ -149,8 +149,8 @@ priv fn days_ago(at: i64, midnight: i64) -> i64 { if at >= midnight { 0 } else {
 priv fn when_words(at: i64, midnight: i64, exact: bool) -> str {
     let days = days_ago(at, midnight)
     let minute = ((at - midnight) % DAY_MS + DAY_MS) % DAY_MS / 60_000
-    let two = |n: i64| -> str { if n < 10 { "0$n" } else { "$n" } }
-    let clock = "${two(minute / 60)}:${two(minute % 60)}"
+    let (hours, minutes) = (minute / 60, minute % 60)
+    let clock = "${if hours < 10 { "0" } else { "" }}$hours:${if minutes < 10 { "0" } else { "" }}$minutes"
     if days == 0 { return clock }
     let day = if days == 1 { "Yesterday" } else { "$days days ago" }
     if exact { "$day, $clock" } else { day }
@@ -219,19 +219,12 @@ priv const RESULTS: u64 = 9
 /// Something quick search found, and how well it fits.
 priv struct Hit { fit: u64, row: std.json.Value }
 
-/// `s` in small letters, for comparing.
-priv fn small(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
-    out.to_str() ?? s.clone()
-}
-
 /// How well something fits `words`: 0 when one of them is missing, more when its title begins with
 /// them. `more` is other text to look in.
 priv fn fit(title: str, more: str, words: Vec<str>) -> u64 {
     if words.len() == 0 { return 1 }
-    let name = " ${small(title)}"
-    let rest = small(more)
+    let name = " ${lower_case(title)}"
+    let rest = lower_case(more)
     let (starts, inside) = (true, true)
     for w in words {
         if !name.contains(w) { inside = false; if !rest.contains(w) { return 0 } }
@@ -259,9 +252,9 @@ priv const OPEN_CHAT: str = r##"{"go":{"when":{"all":[{"gt":["{screen.width}",10
 
 /// What quick search finds for `state.find`, best first. The last one always asks an agent, so any
 /// words lead somewhere. Commands are the field `commands` of `views/palette`.
-priv fn found(seat: std.json.Value, view: std.json.Value, s: glamour.Scope) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+priv fn results(seat: std.json.Value, view: std.json.Value, s: glamour.Scope) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let query = glamour.str_at(glamour.at(seat, "state"), "find").trim()
-    let words = [w.clone() for w in small(query).split(" ") if w.len() > 0]
+    let words = [w.clone() for w in lower_case(query).split(" ") if w.len() > 0]
     let blank = words.len() == 0
     let open = glamour.str_at(view, "id")
     let views = view_rows()?
@@ -270,12 +263,14 @@ priv fn found(seat: std.json.Value, view: std.json.Value, s: glamour.Scope) -> V
     for v in views {
         let id = glamour.str_at(v, "id")
         let hidden = glamour.truthy(glamour.at(v, "hidden"))
-        if id == "shell" || (is_built_in(id) && hidden) || (blank && (id == open || hidden || hits.len() >= 5)) { continue }
+        if id == "shell" || (is_built_in(id) && hidden) || (blank && (id == open || !is_listed(v) || hits.len() >= 3)) { continue }
         let title = glamour.str_at(v, "title")
         hits.push(Hit { fit: fit(title, "$id ${glamour.str_at(v, "about")}", words), row: result("views/$id", title, glamour.str_at(v, "icon"), "View", if hidden { "Not in navigation" } else { glamour.str_at(v, "about") }, deed_of("go", id)) })
     }
+    let first = hits.len() + 3
     let commands = glamour.at(crypt.get("views", "palette")? ?? empty(), "commands")
     for i in 0..commands.len() {
+        if blank && hits.len() >= first { break }
         let c = match commands.at_view(i) { .Some(x) => x.to_owned(), .None => continue }
         if c.get_view("if") is .Some(when) && !glamour.holds(s, when) { continue }
         let title = glamour.str_at(c, "title")
@@ -300,12 +295,16 @@ priv fn found(seat: std.json.Value, view: std.json.Value, s: glamour.Scope) -> V
     })
     let newest: u64 = 0
     for c in chats {
-        if glamour.truthy(glamour.at(c, "archived")) || (blank && newest >= 3) { continue }
+        if glamour.truthy(glamour.at(c, "archived")) { continue }
+        // Never so many chats that they push the records out.
+        let good = fit(glamour.str_at(c, "title"), "", words)
+        if good == 0 { continue }
+        if newest >= (if blank { 3 } else { 5 }) { break }
         newest += 1
         let id = glamour.str_at(c, "id")
         let title = glamour.str_at(c, "title")
         let todo = list_of([one("chat", text(id)), std.json.Value.parse(OPEN_CHAT) ?? empty()])
-        hits.push(Hit { fit: fit(title, "", words), row: result("chats/$id", title, "chat", "Chat", glamour.str_at(c, "when"), todo) })
+        hits.push(Hit { fit: good, row: result("chats/$id", title, "chat", "Chat", glamour.str_at(c, "when"), todo) })
     }
     if !blank { found_records(words, views, mut hits)? }
 
@@ -358,7 +357,7 @@ priv fn asking(query: str, open: str, title: str) -> std.json.Value {
     let say = std.json.object()
     say.push("ask", text(query))
     if open != "chat" { say.push("about", text(open)) }
-    let todo = [say.finish()]
+    let todo: Vec<std.json.Value> = [say.finish()]
     // The chat shows its own progress.
     if open != "chat" { todo.push(one("set", bar.finish())) }
     result("ask/", "Ask: $query", "edit", "", "", list_of(todo))
@@ -379,7 +378,7 @@ priv fn choose_found(who: Who, which: str, mut fx: Vec<Effect>) needs { sql.Db, 
     let state = glamour.at(seat, "state")
     // Without the results themselves among the names.
     let s = scope_for(crypt.set_field(seat, "state", crypt.merge(state, one("palette", .Null))), view)?
-    let rows = found(seat, view, s)?
+    let rows = results(seat, view, s)?
     let query = glamour.str_at(state, "find").trim()
     let at = marked_at(seat, query, rows.len())
     if which == "next" || which == "back" {
@@ -413,6 +412,6 @@ priv fn bind_page(mut s: glamour.Scope, seat: std.json.Value, view: std.json.Val
     let chat = crypt.get("chats", glamour.str_at(seat, "chat"))? ?? empty()
     if glamour.str_at(state, "page").len() > 0 { o.push("undoable", flag(is_from_turn(chat)?)) }
     if glamour.str_at(state, "page_menu") == "history" { o.push("versions", list_of(versions(id)?)) }
-    if glamour.str_at(state, "palette") == "open" { o.push("found", list_of(found(seat, view, s)?)) }
+    if glamour.str_at(state, "palette") == "open" { o.push("found", list_of(results(seat, view, s)?)) }
     s.bind("page", o.finish())
 }

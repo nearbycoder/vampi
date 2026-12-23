@@ -1,0 +1,170 @@
+/// What a person does to a page as a whole, how chats are listed, and quick search.
+namespace coven
+
+priv const LOOKUP: str = r##"{"title":"Search","hidden":true,"root":{"type":"text","text":"x"},"commands":[
+  {"title":"Hide the chat","keys":"mod+j","do":[{"set":{"panel":{"when":"{state.panel}","then":"","else":"off"}}}]},
+  {"title":"Stop","if":{"eq":["{chat.status}","running"]},"do":[{"stop":true}]},
+  {"title":"Look again","do":[{"found":true}]}]}"##
+
+priv fn start_pages() needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    open(seeds())?
+    crypt.put("views", "palette", json(LOOKUP), "seed")?
+    crypt.put("views", "settings-agents", json(r#"{"title":"Agents","hidden":true,"root":{"type":"text","text":"x"}}"#), "seed")?
+}
+
+/// Runs actions as a person, and says why they were refused, if they were.
+priv fn do_now(actions: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let fx: Vec<Effect> = []
+    try { act(me(), json(actions), empty(), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+}
+
+priv fn listed() -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join([glamour.str_at(v, "id") for v in view_rows()? if is_listed(v)], " ")
+}
+
+/// The titles quick search shows for `query`, the marked one in brackets.
+priv fn look_up(query: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let _ = do_now("[{\"set\":{\"palette\":\"open\",\"find\":${text(query).encode()}}}]")?
+    let seat = seat(me())?
+    let s = scope_for(seat, open_view(seat)?)?
+    let out: Vec<str> = []
+    for r in nodes_in(glamour.lookup(s, "page.found")) {
+        let title = glamour.str_at(r, "title")
+        out.push(if glamour.truthy(glamour.at(r, "on")) { "[$title]" } else { title })
+    }
+    std.text.join(out, " | ")
+}
+
+test "a page is renamed, copied, moved and deleted, and a built-in one is never deleted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        assert do_now(r#"[{"go":"board"},{"page":"board","task":"rename","title":" Launch "},{"page":"board","task":"rename","title":"  "}]"#)? == ""
+        assert glamour.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Launch"
+        assert do_now(r#"[{"page":"board","task":"copy"}]"#)? == ""
+        assert listed()? == "home board board-2" && glamour.str_at(seat(me())?, "view") == "board-2"
+        assert do_now(r#"[{"undo":true}]"#)? == "" && listed()? == "home board"
+        assert do_now(r#"[{"page":"board","task":"copy"}]"#)? == ""
+        assert do_now(r#"[{"page":"board-2","task":"up"},{"page":"board-2","task":"up"},{"page":"board-2","task":"up"}]"#)? == ""
+        assert listed()? == "board-2 home board"
+        assert do_now(r#"[{"page":"board-2","task":"down"}]"#)? == "" && listed()? == "home board-2 board"
+        // Moving is a change like any other, and leaves the views themselves alone.
+        assert do_now(r#"[{"undo":true}]"#)? == "" && listed()? == "board-2 home board"
+        assert do_now(r#"[{"page":"board-2","task":"delete"}]"#)? == ""
+        assert listed()? == "home board" && glamour.str_at(seat(me())?, "view") == "home"
+        for id in ["shell", "home", "palette", "settings-agents"] {
+            assert do_now("[{\"page\":\"$id\",\"task\":\"delete\"}]")?.contains("part of Vampi")
+            assert tool("delete_record", "{\"kind\":\"views\",\"id\":\"$id\"}")?.starts_with("refused")
+        }
+        let fx: Vec<Effect> = []
+        let nobody = try { act(Who { device: "vampi", client: "crons-x" }, json(r#"[{"page":"board","task":"delete"}]"#), empty(), mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+        assert nobody.contains("only a person")
+    }
+}
+
+test "any version of a page can be put back" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        let first = without_id(crypt.get("views", "home")? ?? empty()).encode()
+        assert tool("edit_view", r#"{"id":"home","edits":[{"old":"hi","new":"hello"}]}"#)?.starts_with("Saved")
+        assert do_now(r#"[{"put":"views/home","fields":{"icon":"star"}}]"#)? == ""
+        let had = versions("home")?
+        assert [glamour.str_at(v, "who") for v in had] == ["You", "claude", "Vampi"]
+        assert glamour.truthy(glamour.at(had[0], "now")) && !glamour.truthy(glamour.at(had[1], "now"))
+        assert do_now("[{\"page\":\"home\",\"task\":\"put_back\",\"version\":\"${glamour.str_at(had[2], "id")}\"}]")? == ""
+        assert without_id(crypt.get("views", "home")? ?? empty()).encode() == first
+        // Another page's version is not one of this page's.
+        let other = glamour.str_at(versions("board")?[0], "id")
+        assert do_now("[{\"page\":\"home\",\"task\":\"put_back\",\"version\":\"$other\"}]")?.contains("gone")
+        assert do_now(r#"[{"undo":true}]"#)? == "" && glamour.str_at(crypt.get("views", "home")? ?? empty(), "icon") == "star"
+    }
+}
+
+test "undoing an answer takes back all it did and nothing a person did" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        assert do_now(r#"[{"go":"board"},{"put":"cards/a","fields":{"owner":"Lucy"}},{"set":{"page":"open"}},{"ask":"more"}]"#)? == ""
+        let chat = glamour.str_at(seat(me())?, "chat")
+        assert !is_from_turn(crypt.get("chats", chat)? ?? empty())?
+        assert tool("put_records", r#"{"records":[{"kind":"cards","id":"a","fields":{"title":"X"}},{"kind":"cards","id":"c","fields":{"title":"Y"}}]}"#)?.starts_with("Saved")
+        assert is_from_turn(crypt.get("chats", chat)? ?? empty())?
+        assert do_now(r#"[{"undo":"turn"},{"undo":"turn"}]"#)? == ""
+        assert crypt.all("cards")?.len() == 2
+        let a = crypt.get("cards", "a")? ?? empty()
+        assert glamour.str_at(a, "title") == "Polish fangs" && glamour.str_at(a, "owner") == "Lucy"
+    }
+}
+
+test "chats know the day they were last used and whether they wait" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        let noon: i64 = 1_766_404_800_000
+        crypt.set_meta("midnight", "${noon - DAY_MS / 2}")?
+        for c in [("a", 5 * 60_000i64), ("b", 13 * 3_600_000), ("c", 3 * DAY_MS), ("d", 20 * DAY_MS), ("e", 90 * DAY_MS)] {
+            update("chats", c.0, one("started_ms", num(noon - c.1)))?
+        }
+        on_ask("c", "q1", "Allow it?", empty())?
+        let rows = chat_rows()?
+        assert [glamour.str_at(r, "day") for r in rows] == ["today", "yesterday", "week", "month", "older"]
+        assert [glamour.str_at(r, "when") for r in rows] == ["11:55", "Yesterday", "3 days ago", "20 days ago", "90 days ago"]
+        assert [glamour.str_at(r, "waits") for r in rows] == ["false", "false", "true", "false", "false"]
+    }
+}
+
+test "quick search finds every kind of thing, and any words can be asked" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        update("chats", "k", json(r#"{"title":"Board filters","started_ms":5}"#))?
+        assert look_up("boa")? == "[Board] | Board filters | Ask: boa"
+        assert look_up("chat")? == "[Hide the chat] | Ask: chat"
+        assert look_up("agents")? == "[Agents] | Ask: agents"
+        assert look_up("AIR cape")? == "[Air the cape] | Ask: AIR cape"
+        // A record is also found by what else is in it.
+        assert look_up("vlad")? == "[Air the cape] | Ask: vlad"
+        assert look_up("50% off_")? == "[Ask: 50% off_]"
+        assert look_up("")?.ends_with("Ask for a change to Home")
+    }
+}
+
+test "the arrows move the mark, and Enter goes by what is typed now" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        update("chats", "k", json(r#"{"title":"Board filters","started_ms":5}"#))?
+        let _ = look_up("boa")?
+        assert do_now(r#"[{"found":"next"}]"#)? == "" && look_up("boa")? == "Board | [Board filters] | Ask: boa"
+        assert do_now(r#"[{"found":"next"},{"found":"next"},{"found":"back"}]"#)? == "" && look_up("boa")? == "Board | Board filters | [Ask: boa]"
+        // The mark was for other words.
+        assert do_now(r#"[{"set":{"find":"board"}},{"found":true}]"#)? == ""
+        assert glamour.str_at(seat(me())?, "view") == "board"
+        assert do_now(r#"[{"set":{"find":"hide"}},{"found":true}]"#)? == ""
+        assert glamour.str_at(glamour.at(seat(me())?, "state"), "panel") == "off"
+        assert do_now(r#"[{"set":{"find":"look again"}},{"found":true}]"#)?.contains("cannot run quick search")
+        assert do_now(r#"[{"set":{"find":"boa"}},{"found":"cards/zz"}]"#)?.contains("no longer")
+        assert do_now(r#"[{"set":{"find":"make {x} blue"}},{"found":true}]"#)? == ""
+        let asked = crypt.under("messages", glamour.str_at(seat(me())?, "chat"), 5)?
+        assert glamour.str_at(asked[0], "text") == "make {x} blue"
+        let state = glamour.at(seat(me())?, "state")
+        assert glamour.str_at(state, "page") == "open" && glamour.str_at(state, "asked") == "make {x} blue"
+    }
+}
+
+test "a press reads live text as it is when it arrives" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        assert do_now(r#"[{"set":{"page_name":"Plan"}},{"page":"board","task":"rename","title":"{form.page_name}"}]"#)? == ""
+        assert glamour.str_at(crypt.get("views", "board")? ?? empty(), "title") == "Plan"
+    }
+}
+
+test "selecting what is around something takes the box that holds more" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        start_pages()?
+        crypt.put("views", "board", json(r##"{"title":"Board","root":{"type":"col","children":[{"type":"text","text":"Top"},{"type":"each","from":"cards","as":"c","child":
+          {"type":"card","children":[{"type":"row","children":[{"type":"text","text":"{c.title}"}]}]}}]}}"##), "you")?
+        assert do_now(r##"[{"go":"board"},{"pick":true},{"picked":{"at":"board#root.children[1].child.children[0].children[0]","rec":"cards/a","words":"Polish fangs"}},{"picked":"around"}]"##)? == ""
+        let now = picked(seat(me())?)
+        assert now.len() == 1 && glamour.str_at(now[0], "at") == "board#root.children[1].child" && glamour.str_at(now[0], "rec") == "cards/a"
+        assert do_now(r#"[{"picked":"around"}]"#)? == "" && glamour.str_at(picked(seat(me())?)[0], "at") == "board#root"
+        assert do_now(r#"[{"picked":"around"}]"#)?.contains("nothing more")
+        assert picked(seat(me())?).len() == 1
+    }
+}
