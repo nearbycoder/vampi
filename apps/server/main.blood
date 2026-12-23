@@ -105,9 +105,9 @@ priv fn serve(move server: http.BoundServer, move hall: Hall, signals: std.sys.S
     let here = std.sys.Env.snapshot()
     scope {
         let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        threads.push_linear(fork { look_around(hall, here) })
-        for _i in 0..RUNNERS { threads.push_linear(fork { runner(hall) }) }
-        for _i in 0..READERS { threads.push_linear(fork { reader(hall) }) }
+        threads.push_linear(fork { look_around(hall.agents, here) })
+        for _i in 0..RUNNERS { threads.push_linear(fork { runner(hall.jobs, hall.events, hall.control) }) }
+        for _i in 0..READERS { threads.push_linear(fork { reader(hall.reads, hall.got) }) }
         attend(move server, hall, signals)
         dismiss(hall)
         Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
@@ -128,31 +128,31 @@ priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.Signa
 }
 
 /// Asks which agents are installed, off the main thread because each program takes a moment.
-priv fn look_around(h: Hall, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn look_around(agents: std.sync.Channel<Vec<harness.Found>>, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let found = provide { std.sys.Env.Fixed(env.clone()) } { harness.detect() }
     if found.len() == 0 { say("No agents found. Install Claude Code, Codex, Antigravity or OpenCode, then restart.") } else {
         say("Agents: ${std.text.join(["${f.name} ${f.version}" for f in found], ", ")}")
     }
-    let _ = h.agents.try_send(move found)
+    let _ = agents.try_send(move found)
 }
 
 /// Runs queued agent jobs one after another until the server stops.
-priv fn runner(h: Hall) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    let sink = h.events.sink()
-    let control = h.control.share()
+priv fn runner(jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let sink = events.sink()
+    let stops = control.share()
     loop {
-        let job = h.jobs.recv() catch { _ => break }
-        harness.run(job, sink, control)
+        let job = jobs.recv() catch { _ => break }
+        harness.run(job, sink, stops)
     }
     std.sync.Sink.release(move sink)
-    harness.Control.release(move control)
+    harness.Control.release(move stops)
 }
 
 /// Reads feeds one after another until the server stops.
-priv fn reader(h: Hall) needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+priv fn reader(reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>) needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
     loop {
-        let f = h.reads.recv() catch { _ => break }
-        let _ = h.got.try_send((f.feed.clone(), tap.fetch(f)))
+        let f = reads.recv() catch { _ => break }
+        let _ = got.try_send((f.feed.clone(), tap.fetch(f)))
     }
 }
 
