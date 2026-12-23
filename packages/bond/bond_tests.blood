@@ -81,8 +81,13 @@ priv fn seen(base: str) -> Vec<str> needs { std.sys.Process } {
     out
 }
 
-priv fn is_alive(pid: str) -> bool needs { std.sys.Process } {
-    try { std.sys.Process.kill(std.num.parse_u64(pid)?, 0)?; true } catch { _ => false }
+/// Whether it still runs. One that was killed counts for a moment, until the system has collected it.
+priv fn is_alive(pid: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _i in 0..50 {
+        if !(try { std.sys.Process.kill(std.num.parse_u64(pid)?, 0)?; true } catch { _ => false }) { return false }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    true
 }
 
 /// The program and its child, as the tool `pids` told them.
@@ -92,11 +97,12 @@ test "a program: tools over two pages, answers side by side, and nothing left ru
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = local("p")
         let began = std.sys.Clock.now()
-        let said = play([[open(d)], [call(d, "a", "slow", "{\"seconds\":1.5}"), call(d, "b", "echo", "{\"say\":\"hi\"}"), call(d, "c", "pids")], [call(d, "e", "slow", "{\"seconds\":1.5}"), call(d, "f", "slow", "{\"seconds\":1.5}"), call(d, "g", "slow", "{\"seconds\":1.5}")]], 0, Limits {})
+        let said = play([[open(d)], [call(d, "a", "slow", "{\"seconds\":2.5}"), call(d, "b", "echo", "{\"say\":\"hi\"}"), call(d, "c", "pids")], [call(d, "e", "slow", "{\"seconds\":2.5}"), call(d, "f", "slow", "{\"seconds\":2.5}"), call(d, "g", "slow", "{\"seconds\":2.5}")]], 0, Limits {})
         assert said[0] == "p opened Fake echo,slow!"
         assert said[1] == "b yes: hi" || said[2] == "b yes: hi"
         assert said[3] == "a yes: slept"
-        assert std.sys.Clock.now() - began < 6 * SECOND
+        // One after another they would take 10 s.
+        assert std.sys.Clock.now() - began < 10 * SECOND
         for line in said { if line.starts_with("c yes: ") { for pid in pids(line) { assert !is_alive(pid) } } }
     }
 }
@@ -123,13 +129,13 @@ test "programs that are missing, broken, dying, slow or stubborn" {
         let none = Door { id: "n", via: "stdio", command: "uvx-not-here" }
         let broken = local("b", ["--broken"])
         let d = local("p", ["--stubborn"])
-        let quick = Limits { call: SECOND, leave: SECOND / 2 }
-        let said = play([[open(none)], [open(broken)], [open(d)], [call(d, "a", "die")], [call(d, "b", "echo", "{\"say\":\"again\"}")], [call(d, "c", "slow", "{\"seconds\":5}")], [call(d, "d", "pids")]], 0, quick)
+        let quick = Limits { call: 3 * SECOND, leave: SECOND / 2 }
+        let said = play([[open(none)], [open(broken)], [open(d)], [call(d, "a", "die")], [call(d, "b", "echo", "{\"say\":\"again\"}")], [call(d, "c", "slow", "{\"seconds\":20}")], [call(d, "d", "pids")]], 0, quick)
         assert said[0] == "n failed: `uvx-not-here` is not installed on this machine"
         assert said[1] == "b failed: `python3` ended: Error: no key in •••"
         assert said[3].starts_with("a no: `python3` ended")
         assert said[4] == "b yes: again"
-        assert said[5] == "c no: `python3` did not answer within 1 seconds"
+        assert said[5] == "c no: `python3` did not answer within 3 seconds"
         for pid in pids(said[6]) { assert !is_alive(pid) }
         assert missing("/usr/bin/npx").contains("nodejs.org")
     }

@@ -6,7 +6,10 @@ namespace coven
 pub struct Run { chat: str, agent: str, who: Who }
 
 /// An HTTP status and a JSON body.
-pub struct Reply { status: u16, body: str }
+///
+/// When `held` names a call, the answer comes later in an [[Effect.Say]]. `token` is then what the
+/// agent wants named in news that it is still going, as JSON, or blank.
+pub struct Reply { status: u16, body: str, held: str = "", token: str = "" }
 
 priv const TOOLS: str = r##"[
 {"name":"edit_view","description":"Changes a view. Put every change in one call: all `edits` are made together, or none. Each edit is one of:\n- {\"old\":TEXT,\"new\":TEXT} replaces text of the view. Keep `old` short but unique, or add \"all\":true to change every place it occurs, such as the wide and the phone layout. Spaces and line breaks between JSON parts do not matter.\n- {\"at\":PATH,\"set\":{FIELDS}} lays fields over the node at PATH, such as root.children[0].child; null removes one. Also {\"at\":PATH,\"before\":NODE}, \"after\", \"inside\" (added as its last child) and \"remove\":true. Paths count from the view as you were given it, whatever else the call changes.\nIt answers with what the view now draws and what looks wrong on a wide screen and a phone, so no preview is needed.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"},"at":{"type":"string"},"set":{"type":"object"},"before":{"type":"object"},"after":{"type":"object"},"inside":{"type":"object"},"remove":{"type":"boolean"}}}}},"required":["id","edits"]},"annotations":{"destructiveHint":false}},
@@ -27,7 +30,7 @@ priv const TOOLS: str = r##"[
 priv const BATCH: u64 = 100
 
 /// Kinds an agent may look at. The rest hold the person's devices and other conversations.
-priv fn is_readable(kind: str) -> bool { crypt.is_journaled(kind) || kind == "agents" || kind == "bonds" }
+priv fn is_readable(kind: str) -> bool { crypt.is_journaled(kind) || kind == "agents" || kind == "bonds" || kind == "catalog" }
 
 /// The most of one tool result an agent is sent.
 priv const RESULT_BYTES: u64 = 60_000
@@ -124,7 +127,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
         if kind.len() == 0 { return list_kinds()? }
         if !is_readable(kind) { fail Refused { why: "`$kind` is private to the person" } }
         let limit = glamour.at(a, "limit").as_u64() ?? 100
-        let rows = crypt.all(kind)?
+        let rows = if kind == "catalog" { catalog()? } else { crypt.all(kind)? }
         let out = "${rows.len()} in `$kind`"
         for i in 0..rows.len() { if i < limit { out.push("\n${rows[i].encode()}") } }
         return out
@@ -193,6 +196,7 @@ priv fn edit_view(run: Run, id: str, a: std.json.Value) -> str needs { sql.Db, s
     let now = without_id(view_named(id)?)
     let next = edited(id, now, edits)?
     let bad = view_problems(id, next)
+    bond_view_problems(id, next, mut bad)?
     if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     crypt.put("views", id, next, run.agent)?
     // An agent that had the view can work out what its own edits made of it. One that did not has

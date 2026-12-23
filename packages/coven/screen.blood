@@ -14,10 +14,13 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
   {"type":"button","text":"Send","kind":"primary","do":[{"ask":"{form.prompt}"}]}]}]}"##
 
 /// Records as views see them. Messages are those of the current chat, so a long history costs nothing.
-priv layer coven.Stored(chat: str): glamour.Records needs { sql.Db } {
+/// `finds` is off when an agent is looking: it may not read other conversations through a search.
+priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db } {
     fn all(kind: str) -> Vec<std.json.Value> {
-        if kind == "messages" { crypt.under(kind, chat, HISTORY) ?? [] }
+        if kind == "messages" { transcript(chat) ?? [] }
+        else if kind.starts_with(FOUND) { find_chats(if finds { kind[FOUND.len()..kind.len()] } else { "" }) ?? [] }
         else if kind == "asks" { questions(chat) ?? [] }
+        else if kind == "catalog" { catalog() ?? [] }
         else if is_tide(kind) { tides(kind) ?? [] } else { crypt.all(kind) ?? [] }
     }
 }
@@ -77,6 +80,8 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     s.bind("screen", size.finish())
     let env = std.json.object()
     env.push("name", text(env_name()?))
+    // What new chats start with. `chat.agent` is the open chat's own.
+    env.push("agent", text(default_agent()?))
     env.push("looking", flag((crypt.meta("looking")? ?? "").len() > 0))
     s.bind("env", env.finish())
     let none = std.json.object()
@@ -118,7 +123,7 @@ priv fn canvas(seat: std.json.Value, view: std.json.Value) -> std.json.Value nee
         from = ""
     }
     let s = scope_for(seat, view)?
-    provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.resolve(mut s, shell, glamour.at(view, "root"), from) }
+    provide { coven.Stored(glamour.str_at(seat, "chat"), true) } { glamour.resolve(mut s, shell, glamour.at(view, "root"), from) }
 }
 
 /// The whole screen for `who`, ready to draw: `{"view","title","theme","look","root"}`, and
@@ -160,5 +165,5 @@ priv fn names(all: Vec<glamour.Problem>, p: glamour.Problem) -> bool {
 
 priv fn review_at(seat: std.json.Value, view: std.json.Value, width: f64) -> glamour.Review needs { sql.Db } fails { sql.Error } {
     let s = scope_for(crypt.set_field(seat, "width", std.json.Value.from_f64(width)), view)?
-    provide { coven.Stored(glamour.str_at(seat, "chat")) } { glamour.review(mut s, glamour.at(view, "root")) }
+    provide { coven.Stored(glamour.str_at(seat, "chat"), false) } { glamour.review(mut s, glamour.at(view, "root")) }
 }

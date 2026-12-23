@@ -1,0 +1,93 @@
+/// `coven-probe FOLDER` times what the server does with a long chat: 2,000 messages, then an answer of
+/// 50 KB that arrives a tick at a time. Each line is one call's median, 95th percentile and worst.
+/// FOLDER is a new, empty folder; the database is made there.
+namespace coven_probe
+
+priv const MESSAGES: u64 = 2000
+/// What an agent writes in one tick when it is fast.
+priv const DELTA: str = "The board now groups its cards by owner, and the count above each column follows. It reads **the same records** as before.\nNothing else on this screen moved, so your filter and place stay. "
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("usage: coven-probe FOLDER"); return 2 }
+        try {
+            provide { sql.sqlite.Open(std.path.join(args[0], "crypt.db"), .{}) } { probe()? }
+            0
+        } catch {
+            coven.Refused { why } => { std.sys.Stdio.eprintln("coven-probe: $why"); 1 }
+            e => { std.sys.Stdio.eprintln("coven-probe: ${std.text.show(e)}"); 1 }
+        }
+    }
+}
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+
+priv fn micros(from: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - from) / 1000 }
+
+priv fn report(what: str, mut times: Vec<u64>) needs { std.sys.Stdio } {
+    times.sort()
+    let total: u64 = 0
+    for t in times { total += t }
+    let n = times.len()
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$what: ${times[n / 2]} us median, ${times[n * 95 / 100]} us p95, ${times[n - 1]} us worst, ${total / 1000} ms for $n\n"))
+}
+
+priv fn probe() needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, coven.Refused } {
+    coven.open([coven.Seed { kind: s.kind.clone(), id: s.id.clone(), body: s.body.clone() } for s in lair.seeds()])?
+    coven.on_news("claude", json(r#"{"name":"Claude Code","version":"1","status":"ready"}"#))?
+    let who = coven.Who { device: "d1", client: "abcdefabcdef" }
+    let fx: Vec<coven.Effect> = []
+    coven.resize(who, 1400.0, 900.0)?
+    coven.act(who, json(r#"[{"ask":"Group the board by owner"}]"#), json("{}"), mut fx)?
+    let .Start { chat, .. } = fx[0].clone() else { return }
+
+    let output = ""
+    while output.len() < 6000 { output.push(DELTA) }
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    for i in 0..MESSAGES {
+        let from = std.sys.Clock.now()
+        coven.on_tool(chat, "t$i", "edit_view", "running", r#"{"id":"board","old":"x","new":"y"}"#, "")?
+        starts.push(micros(from))
+        let from = std.sys.Clock.now()
+        coven.on_tool(chat, "t$i", "edit_view", "done", "", output)?
+        ends.push(micros(from))
+    }
+    report("a tool starts", mut starts)
+    report("a tool ends", mut ends)
+
+    let writes: Vec<u64> = []
+    let screens: Vec<u64> = []
+    let sent: u64 = 0
+    while sent < 50_000 {
+        let from = std.sys.Clock.now()
+        coven.on_text(chat, DELTA)?
+        writes.push(micros(from))
+        sent += DELTA.len()
+        if writes.len() % 8 == 0 {
+            let from = std.sys.Clock.now()
+            let _ = coven.screen(who)?
+            screens.push(micros(from))
+        }
+    }
+    report("a tick of text, first quarter", mut writes.slice(0, writes.len() / 4))
+    report("a tick of text, last quarter", mut writes.slice(writes.len() * 3 / 4, writes.len()))
+    report("a tick of text", mut writes)
+    report("drawing the screen", mut screens)
+    let seek = r#"{"title":"Seek","root":{"type":"each","from":"chats?{state.q}","as":"c","child":{"type":"text","text":"{c.match}"}}}"#
+    let _ = coven.write("views", "seek", json(seek), "you")?
+    for q in ["owner", "e", "nowhere"] {
+        coven.act(who, json("[{\"go\":\"seek\"},{\"set\":{\"q\":\"$q\"}}]"), json("{}"), mut fx)?
+        let times: Vec<u64> = []
+        for _i in 0..10 {
+            let from = std.sys.Clock.now()
+            let _ = coven.screen(who)?
+            times.push(micros(from))
+        }
+        report("the same screen with a search for `$q`", mut times)
+    }
+    let from = std.sys.Clock.now()
+    coven.on_end(chat, "", mut fx)?
+    report("the turn ends", mut [micros(from)])
+}

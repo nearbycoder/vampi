@@ -42,21 +42,27 @@ priv fn word(params: [sql.Val], i: u64) -> str {
     match params[i] { .Text(s) => s.clone(), _ => "" }
 }
 
-/// What statement `s` touches.
-priv fn span(s: str, params: [sql.Val]) -> Span {
-    if s == "SELECT value FROM meta WHERE name = ?" || s == "DELETE FROM meta WHERE name = ?" || s.starts_with("INSERT INTO meta(name, value) VALUES(?, ?)") { return one_name(META, word(params, 0)) }
-    if s == "SELECT id, seq, body FROM records WHERE kind = ? ORDER BY seq" { return Span { kind: word(params, 0) } }
-    if s == "SELECT id, seq, body FROM records WHERE kind = ? AND id >= ? AND id < ? ORDER BY id DESC LIMIT ?" { return Span { kind: word(params, 0), from: word(params, 1), to: word(params, 2) } }
-    if s == "SELECT body FROM records WHERE kind = ? AND id = ?" || s == "DELETE FROM records WHERE kind = ? AND id = ?" || s == "INSERT INTO records(kind, id, seq, body) VALUES(?, ?, ?, ?)" { return one_name(word(params, 0), word(params, 1)) }
-    if s == "UPDATE records SET body = ? WHERE kind = ? AND id = ?" { return one_name(word(params, 1), word(params, 2)) }
+/// What statement `s` touches, and whether it changes that.
+priv fn span(s: str, params: [sql.Val], reads: bool) -> (Span, bool) {
+    let first = word(params, 0)
+    // To change a record the crypt first asks where it is, and then names only that place.
+    if s == "SELECT rowid FROM records WHERE kind = ? AND id = ?" { return (one_name(first, word(params, 1)), true) }
+    if s == "UPDATE records SET body = ? WHERE rowid = ?" || s == "DELETE FROM records WHERE rowid = ?" { return (Span { kind: "found/" }, true) }
+    if s == "INSERT INTO records(kind, id, seq, body) VALUES(?, ?, ?, ?)" { return (one_name(first, word(params, 1)), true) }
+    if s == "SELECT value FROM meta WHERE name = ?" { return (one_name(META, first), false) }
+    if s == "DELETE FROM meta WHERE name = ?" || s.starts_with("INSERT INTO meta(name, value) VALUES(?, ?)") { return (one_name(META, first), true) }
+    if s == "SELECT id, seq, body FROM records WHERE kind = ? ORDER BY seq" { return (Span { kind: first }, false) }
+    if s == "SELECT id, seq, body FROM records WHERE kind = ? AND id >= ? AND id < ? ORDER BY id DESC LIMIT ?" { return (Span { kind: first, from: word(params, 1), to: word(params, 2) }, false) }
+    if s == "SELECT body FROM records WHERE kind = ? AND id = ?" { return (one_name(first, word(params, 1)), false) }
+    if s.starts_with("SELECT id, seq, body FROM records WHERE kind = ? AND body NOT LIKE ? ") { return (Span { kind: first }, false) }
     // No screen reads the journal, and undoing writes records as well.
-    if s.starts_with("INSERT INTO journal(") || s.starts_with("UPDATE journal ") { return Span { kind: "journal/" } }
-    Span {}
+    if s.starts_with("INSERT INTO journal(") || s.starts_with("UPDATE journal ") { return (Span { kind: "journal/" }, true) }
+    (Span {}, !reads)
 }
 
-priv fn note(notes: std.sync.Mutex<Notes>, reads: bool, move s: Span) {
+priv fn note(notes: std.sync.Mutex<Notes>, s: Span, wrote: bool) {
     std.sync.Mutex.with(notes) { mut n =>
-        if reads { if n.reading { add(mut n.seen, s.clone()) } } else { add(mut n.stirred, s.clone()) }
+        if wrote { add(mut n.stirred, s.clone()) } else if n.reading { add(mut n.seen, s.clone()) }
     }
 }
 
@@ -72,12 +78,13 @@ pub layer crypt.Watched: sql.Db, Watch needs { sql.Db } {
     fn dialect() -> sql.Dialect { sql.Db.dialect() }
 
     fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
-        note(notes, kind is .Query, span(s, params))
+        let (at, wrote) = span(s, params, kind is .Query)
+        note(notes, at, wrote)
         sql.Db.run(tx, kind, s, params, stmt_id)?
     }
 
     fn exec_script(s: str) fails { sql.Error } {
-        note(notes, false, Span {})
+        note(notes, Span {}, true)
         sql.Db.exec_script(s)?
     }
 

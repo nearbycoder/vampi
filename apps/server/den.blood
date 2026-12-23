@@ -20,7 +20,7 @@ priv struct Pass { chat: str, agent: str, token: str }
 /// `gone` are seats of closed connections. `last` numbers events: it starts at the time of the
 /// start, so a client that was here before a restart cannot name one of ours. `due` is when everyone
 /// may be sent changes again.
-priv struct Den { seats: Vec<Seat> = [], gone: Vec<Seat> = [], frame: Frame = Frame {}, last: u64 = 0, due: u64 = 0, runs: Vec<Live> = [], passes: Vec<Pass> = [], dirty: bool = false }
+priv struct Den { seats: Vec<Seat> = [], gone: Vec<Seat> = [], frame: Frame = Frame {}, last: u64 = 0, due: u64 = 0, runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false }
 
 /// The token for this agent in this chat, made at its first turn. Blank when the machine gives no
 /// randomness.
@@ -110,6 +110,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
                     continue
                 }
                 let run = coven.Run { chat: chat.clone(), agent: agent.clone(), who: coven.Who { device: who.device.clone(), client: who.client.clone() } }
+                if running(h).len() >= RUNNERS { coven.on_activity(chat, "Waiting for another chat to finish")? }
                 std.sync.Mutex.with(h.den) { mut d => d.runs.push(Live { token: token.clone(), run: run.clone() }) }
                 h.control.expect(chat)
                 let job = harness.Job {
@@ -121,18 +122,20 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
             .Fetch { feed, source, state } => { let _ = h.reads.try_send(veins.Fetch { feed: feed.clone(), source: source.clone(), state: state.clone() }) }
             .Chore { agent, task, value } => send_chore(agent, task, value, h),
             .Bond { errand } => send_errand(errand, h),
+            .Say { call, body } => answer_held(call, body, h),
             .Stop { chat } => h.control.stop(chat),
             .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
     }
 }
 
-/// Text that arrived for one chat and is not stored yet. Agents send a few letters at a time, so
-/// one write per tick replaces dozens.
-priv struct Said { chat: str, text: str }
+/// Words that arrived for one chat and are not stored yet. Agents send a few letters at a time, so
+/// one write per tick and chat replaces dozens.
+priv struct Said { chat: str, text: str = "", thought: bool = false }
 
 priv fn flush(mut said: Said) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    if said.text.len() > 0 { coven.on_text(said.chat, said.text)? }
+    if said.text.len() == 0 { return }
+    if said.thought { coven.on_thought(said.chat, said.text)? } else { coven.on_text(said.chat, said.text)? }
     said.text = ""
 }
 
@@ -141,22 +144,25 @@ priv fn hear(h: Hall) -> bool
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
     let any = false
-    let said = Said { chat: "", text: "" }
+    let said: Vec<Said> = []
     loop {
         let (chat, event) = match h.events.try_recv() { .Ok(x) => move x, .Err(_) => break }
         any = true
-        if chat != said.chat {
-            flush(mut said)?
-            said.chat = chat.clone()
-        }
-        if event is .Text { delta } { said.text.push(delta) } else {
-            flush(mut said)?
+        let at = said.len()
+        for i in 0..said.len() { if said[i].chat == chat { at = i } }
+        if at == said.len() { said.push(Said { chat: chat.clone() }) }
+        let words: Option<(str, bool)> = match event { .Text { delta } => .Some((delta.clone(), false)), .Thinking { delta } => .Some((delta.clone(), true)), _ => .None }
+        if words is .Some(w) {
+            if said[at].thought != w.1 { flush(mut said[at])? }
+            said[at].thought = w.1
+            said[at].text.push(w.0)
+        } else {
+            flush(mut said[at])?
             match event {
-                .Text { .. } => {}
+                .Text { .. } | .Thinking { .. } => {}
                 .Session { id } => coven.on_session(chat, agent_of(h, chat), id)?,
-                .Thinking { delta } => coven.on_thought(chat, delta)?,
                 .Tool { id, name, status, input, output } => coven.on_tool(chat, id, name, status, input, output)?,
-                .Ask { id, title, options } => {
+                .Ask { id, title, options, own } => {
                     let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
                     for o in options {
                         let c = std.json.object()
@@ -164,16 +170,21 @@ priv fn hear(h: Hall) -> bool
                         c.push("name", coven.text(o.name))
                         list.push(c.finish())
                     }
-                    coven.on_ask(chat, id, title, .List { items: move list })?
+                    let fx: Vec<coven.Effect> = []
+                    coven.on_ask(chat, id, title, .List { items: move list }, own, mut fx)?
+                    perform(fx, h)?
                 }
                 .Done => end(chat, "", h)?,
                 .Failed { message } => end(chat, message, h)?,
             }
         }
     }
-    flush(mut said)?
+    for s in mut said { flush(mut s)? }
     any
 }
+
+/// The chats that have a turn under way.
+priv fn running(h: Hall) -> Vec<str> { std.sync.Mutex.with(h.den) { mut d => [r.run.chat.clone() for r in d.runs] } }
 
 priv fn agent_of(h: Hall, chat: str) -> str {
     std.sync.Mutex.with(h.den) { mut d =>
@@ -222,7 +233,10 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Watch, std.sys.Cloc
             if hear_bonds(h)? { mark(h) }
             // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
             let beat = beats.fetch_add(1, .Relaxed)
-            if beat % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }
+            if beat % (1000 / TICK_MS) == 0 {
+                if coven.on_second(running(h))? { mark(h) }
+                if flow(h)? { mark(h) }
+            }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
             look_again(beat, h)
             if is_due(h) { show(h)? }
