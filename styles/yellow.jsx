@@ -7,7 +7,7 @@ import { Card as Slab } from 'kit/layout'
 export const style = {
   title: 'Signal yellow', about: 'Black letters on one loud yellow, and nothing else', dark: false, tags: ['light', 'loud', 'bold', 'minimal'],
   colors: { bg: '#ffd400', surface: '#ffe04a', raised: '#f2c500', line: '#0f0e0a', text: '#0f0e0a', muted: '#4a3f00', accent: '#0f0e0a', onAccent: '#ffd400', good: '#0c4a22', warn: '#5a2f00', bad: '#860e0e' },
-  fonts: { body: 'grotesk', title: 'black' }, sizes: { xs: 12, sm: 14, md: 15, lg: 20, xl: 30, title: 46, hero: 100 }, weights: { title: 400, label: 700 },
+  fonts: { body: 'grotesk', title: 'black' }, sizes: { xs: 12, sm: 14, md: 15, lg: 20, xl: 26, title: 40, hero: 100 }, weights: { title: 400, label: 700 },
   radius: { control: 99, card: 0, pill: 99 }, control: { h: 40, touch: 48, pad: 20 }, card: { bg: 'bg', border: 'line', pad: 20, shadow: null }, line: 2,
   chart: ['accent', '#8c6f00', '#ffffff', '#4a3f00', '#d64a00', '#fff0a0'], motion: 'none',
 }

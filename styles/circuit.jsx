@@ -16,7 +16,7 @@ export function Rail(p) { return <Styled with={SIDE}><Col w={56} h="fill" gap={0
 export function PhoneTabs(p) { return <Styled with={SIDE}><Feet {...p} /></Styled> }
 const GOLD = '#c99a35', turns = (x, y, l) => `M${x} ${y}` + l.map(([a, b]) => `l${a} ${b}`).join('')
 // Tracks run in bundles, turn at half right angles, and end on a drilled pad.
-const Tracks = ({ w, h }) => { const n = 11, at = i => w - 60 - i * 15, end = i => 60 + i * 17; return <Draw w={w} h={h}><Path d={Array.from({ length: n }, (_, i) => turns(at(i), 0, [[0, 30 + i * 6], [-46, 46], [0, end(i)]])).join('') + Array.from({ length: 6 }, (_, i) => turns(w, 150 + i * 14, [[-40 - i * 8, 0], [-34, 34], [0, 40 + (i * 37) % 90]])).join('')} stroke={GOLD} strokeW={3} /><Path d={Array.from({ length: n }, (_, i) => { const x = at(i) - 46, y = 76 + i * 6 + end(i); return `M${x - 7} ${y}a7 7 0 1 0 14 0a7 7 0 1 0 -14 0ZM${x - 3} ${y}a3 3 0 1 1 6 0a3 3 0 1 1 -6 0Z` }).join('')} fill={GOLD} evenodd /></Draw> }
+const Tracks = ({ w, h }) => { const n = 20, at = i => w - 40 - i * 16, end = i => 6 + (i * 7) % 5 * 7; return <Draw w={w} h={h}><Path d={Array.from({ length: n }, (_, i) => turns(at(i), 0, [[0, 12 + i * 2], [-46, 46], [0, end(i)]])).join('')} stroke={GOLD} strokeW={3} /><Path d={Array.from({ length: n }, (_, i) => { const x = at(i) - 46, y = 58 + i * 2 + end(i); return `M${x - 7} ${y}a7 7 0 1 0 14 0a7 7 0 1 0 -14 0ZM${x - 3} ${y}a3 3 0 1 1 6 0a3 3 0 1 1 -6 0Z` }).join('')} fill={GOLD} evenodd /></Draw> }
 export function HomeSection({ title, ...p }) { return <Plain title={<Text mono upper size={11} track={1.2}>{title}</Text>} {...p} /> }
 // A long hint is set smaller, so that all of it is there.
 export function Input(p) { return <Line {...((p.placeholder ?? '').length > 17 ? { size: p.placeholder.length > 22 ? 'xs' : 'sm' } : {})} {...p} /> }
@@ -33,5 +33,5 @@ function Rest({ h, w }) {
 }
 export function Home() {
   const h = useHome(), phone = screen.narrow, pad = phone ? 16 : 48, w = Math.min(1040, screen.width - 2 * pad)
-  return <Stack w="fill">{!phone && <Tracks w={screen.width} h={360} />}<Col w="fill" align="center" pad={[phone ? 28 : 72, pad, 64, pad]}><Col w={w} gap={phone ? 34 : 56}><Col w="fill" gap={20}><Text size={phone ? 27 : 'hero'} font="mono" weight={500} leading={1.15} track={-1} maxW={phone ? undefined : 620}>What do you want to make?</Text>{h.able ? <AskBox words={h.words} onChange={h.setWords} onSend={h.send} /> : <SetUp agents={h.agents} />}</Col><Rest h={h} w={w} /></Col></Col></Stack>
+  return <Stack w="fill"><Tracks w={screen.width} h={150} /><Col w="fill" align="center" pad={[phone ? 146 : 72, pad, 64, pad]}><Col w={w} gap={phone ? 34 : 56}><Col w="fill" gap={20}><Text size={phone ? 27 : 'hero'} font="mono" weight={500} leading={1.15} track={-1} maxW={phone ? undefined : 620}>What do you want to make?</Text>{h.able ? <AskBox words={h.words} onChange={h.setWords} onSend={h.send} /> : <SetUp agents={h.agents} />}</Col><Rest h={h} w={w} /></Col></Col></Stack>
 }

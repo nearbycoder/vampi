@@ -6,7 +6,7 @@ import { useHome, AskBox, SetUp, HomeSection as Plain, NowList, RecentChats, Sta
 export const style = {
   title: 'Chocolate box', about: 'Dark brown and rose, a paper cup for every page', dark: true, tags: ['dark', 'warm', 'elegant', 'craft'],
   colors: { bg: '#371d1a', surface: '#452723', raised: '#57342e', line: '#754c44', text: '#ffefe6', muted: '#dcb9ac', accent: '#f6b3ac', onAccent: '#38140f', good: '#b9e0b0', warn: '#f7cd84', bad: '#ffbaa7' },
-  fonts: { body: 'serif', title: 'script' }, sizes: { xs: 12, sm: 14, md: 15, lg: 20, xl: 30, title: 48, hero: 76 }, weights: { title: 400, label: 600 },
+  fonts: { body: 'serif', title: 'script' }, sizes: { xs: 12, sm: 14, md: 15, lg: 18, xl: 28, title: 48, hero: 76 }, weights: { title: 400, label: 600 },
   radius: { control: 99, card: 16, pill: 99 }, control: { h: 39, touch: 48, pad: 20 }, card: { bg: 'surface', border: 'line', pad: 20, shadow: null },
   chart: ['accent', '#d9a066', '#fbe6cf', '#a8655a', '#b9e0b0', '#e87f7a'],
 }

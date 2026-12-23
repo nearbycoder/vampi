@@ -5,7 +5,7 @@ import { useHome, AskBox, SetUp, NowList, RecentChats, Start } from 'screens/hom
 
 export const style = {
   title: 'Red wedge', about: 'Cream and black on full red, everything on a slant', dark: true, tags: ['dark', 'loud', 'print', 'geometric'],
-  colors: { bg: '#bd1c16', surface: '#a01510', raised: '#8a0f0b', line: '#e2766a', text: '#fff4e0', muted: '#ffe7de', accent: '#fff4e0', onAccent: '#8a0f0b', good: '#e6f7c4', warn: '#ffe28a', bad: '#fff2eb' },
+  colors: { bg: '#b21812', surface: '#96120e', raised: '#800d09', line: '#e2766a', text: '#fff4e0', muted: '#fff1e8', accent: '#fff4e0', onAccent: '#8a0f0b', good: '#e6f7c4', warn: '#ffe28a', bad: '#ffe7e0' },
   fonts: { body: 'sans', title: 'condensed' }, sizes: { xs: 12, sm: 13, md: 14, lg: 19, xl: 28, title: 46, hero: 110 }, weights: { title: 800, label: 700 },
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: null },
   chart: ['accent', '#1a1210', '#ffb03b', '#f08a7c', '#5a0a07', '#ffe28a'], motion: 'none',

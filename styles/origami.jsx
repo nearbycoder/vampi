@@ -6,7 +6,7 @@ import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from
 export const style = {
   title: 'Folded paper', about: 'Flat facets of coloured paper with sharp folds', dark: false, tags: ['light', 'paper', 'craft', 'geometric'],
   colors: { bg: '#eef1f2', surface: '#ffffff', raised: '#dde4e7', line: '#c2ccd1', text: '#1f2f3a', muted: '#4d5c67', accent: '#c53c27', onAccent: '#ffffff', good: '#1f6b57', warn: '#83530b', bad: '#9a2a1e' },
-  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 14, md: 15, lg: 19, xl: 26, title: 40, hero: 64 }, weights: { title: 600, label: 600 },
+  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 13, md: 15, lg: 19, xl: 26, title: 40, hero: 64 }, weights: { title: 600, label: 600 },
   radius: { control: 0, card: 0, pill: 0 }, control: { h: 40, touch: 48, pad: 20 }, card: { bg: 'surface', border: 'surface', pad: 20, shadow: null },
   chart: ['accent', '#2f7f95', '#f0b13c', '#7a5aa6', '#5fa777', '#94a5ae'],
 }

@@ -5,7 +5,7 @@ import { Button as Key, Input as Line } from 'kit/controls'
 export const style = {
   title: 'One bit', about: 'Only black and white, every grey a pattern of dots', dark: false, tags: ['light', 'computer', 'vintage'],
   colors: { bg: '#ffffff', surface: '#ffffff', raised: '#ececec', line: '#000000', text: '#000000', muted: '#3b3b3b', accent: '#000000', onAccent: '#ffffff', good: '#1b1b1b', warn: '#1b1b1b', bad: '#000000' },
-  fonts: { body: 'mono', title: 'pixel' }, sizes: { xs: 11, sm: 12, md: 13, lg: 16, xl: 20, title: 24, hero: 40 }, weights: { title: 400, label: 600 },
+  fonts: { body: 'mono', title: 'pixel' }, sizes: { xs: 11, sm: 12, md: 13, lg: 16, xl: 18, title: 21, hero: 40 }, weights: { title: 400, label: 600 },
   radius: { control: 7, card: 0, pill: 7 }, control: { h: 34, touch: 45, pad: 15 }, card: { bg: 'surface', border: 'line', pad: 16, shadow: { x: 3, y: 3, blur: 0, color: '#000000' } }, line: 1.5,
   chart: ['accent', '#8a8a8a', '#4a4a4a', '#c4c4c4', '#262626', '#a8a8a8'], motion: 'none',
 }

@@ -6,7 +6,7 @@ import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from
 export const style = {
   title: 'Records', about: 'Black discs with fine grooves and coloured labels', dark: true, tags: ['dark', 'music', 'warm', 'vintage'],
   colors: { bg: '#2b2724', surface: '#38332f', raised: '#48423d', line: '#5f5750', text: '#fbf3e6', muted: '#cabfae', accent: '#ffb03b', onAccent: '#2a1a03', good: '#a6dcae', warn: '#ffcb6b', bad: '#ffc2b3' },
-  fonts: { body: 'grotesk', title: 'grotesk' }, sizes: { xs: 11, sm: 13, md: 14, lg: 18, xl: 25, title: 38, hero: 62 }, weights: { title: 700, label: 600 },
+  fonts: { body: 'grotesk', title: 'grotesk' }, sizes: { xs: 11, sm: 12, md: 13, lg: 17, xl: 25, title: 38, hero: 62 }, weights: { title: 700, label: 600 },
   radius: { control: 8, card: 10, pill: 99 }, control: { h: 37, touch: 47, pad: 17 }, card: { bg: 'surface', border: 'surface', pad: 18, shadow: null },
   chart: ['accent', '#ef6f4e', '#5fc3b6', '#d98bd0', '#9fc25a', '#fbf3e6'], motion: 'spring',
 }

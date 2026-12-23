@@ -6,7 +6,7 @@ import { useHome, AskBox, SetUp, HomeSection, NowList, RecentChats, Start } from
 export const style = {
   title: 'Space age', about: 'Moulded cream windows, orange and teal, planets outside', dark: true, tags: ['dark', 'vintage', 'playful', 'travel'],
   colors: { bg: '#0c4149', surface: '#125059', raised: '#1b626c', line: '#33818b', text: '#fff6e4', muted: '#d2e5e3', accent: '#ff8a4c', onAccent: '#2b0e02', good: '#a9efc4', warn: '#ffd27a', bad: '#ffe7e1' },
-  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 14, md: 15, lg: 19, xl: 26, title: 42, hero: 70 }, weights: { title: 800, label: 600 },
+  fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 13, md: 14, lg: 18, xl: 26, title: 42, hero: 70 }, weights: { title: 800, label: 600 },
   radius: { control: 99, card: 30, pill: 99 }, control: { h: 40, touch: 48, pad: 20 }, card: { bg: 'surface', border: 'surface', pad: 22, shadow: null },
   chart: ['accent', '#ffd27a', '#7fd6cf', '#fff6e4', '#e8576b', '#a9efc4'], motion: 'spring',
 }
