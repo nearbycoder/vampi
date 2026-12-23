@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // How fast Vampi feels, in numbers: from a press to the changed screen, what a streaming answer
-// costs the server and the line, and what a screen costs the client. It takes under a minute.
+// costs the server and the line, and what a screen costs the client. It takes under a minute,
+// but for `--whole`, where a slow line stays behind for longer.
 //
 //   blood build vampi.main --release -o dist/bin/vampi && scripts/build-web.sh
 //   node scripts/bench.mjs [--whole] [--port 19519] [--json FILE] [--bin FILE]
@@ -248,7 +249,7 @@ try {
   await phone.until(s => s.view === 'chat')
   report.stream_5 = await stream([one, phone, ...more])
   const end = performance.now()
-  report.slow_line = { kb: kb(phone.bytes), events: phone.log.length, behind_ms: ms(await phone.until(idle) - end) }
+  report.slow_line = { kb: kb(phone.bytes), events: phone.log.length, behind_ms: await phone.until(idle).then(at => ms(at - end), () => 'over a minute') }
 
   // Whoever followed by patches must see what a newcomer sees.
   if (!whole) for (const d of [one, phone, ...more]) {

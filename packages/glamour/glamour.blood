@@ -30,6 +30,19 @@ pub fn Scope.bind(mut s: Scope, name: str, value: std.json.Value) {
     s.vals.push(value.clone())
 }
 
+/// The same for a value nobody else needs, which spares a copy of a whole record.
+priv fn Scope.take(mut s: Scope, name: str, move value: std.json.Value) {
+    s.names.push(name.clone())
+    s.vals.push(move value)
+}
+
+/// Adds a field that nobody else needs. A tree is built from its leaves up, and copying every branch
+/// into the one above it would copy a leaf once for each level.
+priv fn put(mut o: std.json.ObjectBuilder, key: str, move value: std.json.Value) {
+    o.keys.push(key.clone())
+    o.values.push(move value)
+}
+
 priv fn Scope.pop_to(mut s: Scope, len: u64) {
     s.names.truncate(len)
     s.vals.truncate(len)
@@ -83,16 +96,15 @@ pub fn lookup(s: Scope, path: str) -> std.json.Value {
     if parts.len() == 0 { return .Null }
     loop (i: u64 = s.names.len()) {
         if i == 0 { break std.json.Value.Null }
-        if s.names[i - 1] == parts[0] {
-            let cur = s.vals[i - 1].clone()
-            for p in 1..parts.len() {
-                let next = match cur.get_view(parts[p]) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
-                cur = move next
-            }
-            break move cur
-        }
+        if s.names[i - 1] == parts[0] { break follow(s.vals[i - 1], parts, 1) }
         continue(i - 1)
     }
+}
+
+/// What `parts` from `at` on lead to in `v`. Only the end is copied.
+priv fn follow(v: std.json.Value, parts: Vec<str>, at: u64) -> std.json.Value {
+    if at >= parts.len() { return v.clone() }
+    match v.get_view(parts[at]) { .Some(x) => follow(x, parts, at + 1), .None => .Null }
 }
 
 /// `{form.x}` stays as written: only the client knows what was typed, so [[fill_form]] fills it.
@@ -168,7 +180,7 @@ priv fn deep(s: Scope, v: std.json.Value, form: bool) -> std.json.Value {
                 return if holds(s, c) { deep(s, yes, form) } else { deep(s, at(v, "else"), form) }
             }
             let out = std.json.object()
-            for i in 0..keys.len() { out.push(keys.get(i), deep(s, values.get(i), form)) }
+            for i in 0..keys.len() { put(mut out, keys.get(i), deep(s, values.get(i), form)) }
             out.finish()
         }
         _ => v.clone(),
@@ -274,17 +286,17 @@ pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> ne
     }
     let tests = deep(s, at(q, "where"), false)
     let out: Vec<std.json.Value> = []
-    for row in rows {
+    for r in 0..rows.len() {
         let ok = true
         match tests {
             .Object { keys, values } => {
                 for i in 0..keys.len() {
-                    if !passes(at(row, keys.get(i)), values.get(i)) { ok = false }
+                    if ok && !passes(at(rows[r], keys.get(i)), values.get(i)) { ok = false }
                 }
             }
             _ => {}
         }
-        if ok { out.push(row.clone()) }
+        if ok { out.push(std.mem.replace(mut rows[r], std.json.Value.Null)) }
     }
     let sort = show(deep(s, at(q, "sort"), false))
     if sort.len() > 0 {
@@ -295,7 +307,11 @@ pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> ne
     let limit = number(deep(s, at(q, "limit"), false))
     if limit > 0.0 && limit < out.len().to_f64() { out.truncate(limit.to_u64()) }
     // A negative limit keeps the end of the list, which is what a chat shows.
-    if limit < 0.0 && -limit < out.len().to_f64() { return out.slice(out.len() - (-limit).to_u64(), out.len()) }
+    if limit < 0.0 && -limit < out.len().to_f64() {
+        let last: Vec<std.json.Value> = []
+        for i in out.len() - (-limit).to_u64()..out.len() { last.push(std.mem.replace(mut out[i], std.json.Value.Null)) }
+        return last
+    }
     out
 }
 
@@ -395,11 +411,11 @@ pub fn review(mut s: Scope, view: std.json.Value) -> Review needs { Records } {
 priv fn build(mut s: Scope, view: std.json.Value, mut b: Build) -> std.json.Value needs { Records } {
     let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
     node(mut s, view, "root", "root", 0, mut b, mut out)
-    if out.len() == 1 { return out.get(0).clone() }
+    if out.len() == 1 { return std.mem.replace(mut out[0], std.json.Value.Null) }
     let o = std.json.object()
     o.push("type", std.json.Value.Str { value: "col" })
     o.push("key", std.json.Value.Str { value: "root" })
-    o.push("children", std.json.Value.List { items: move out })
+    put(mut o, "children", std.json.Value.List { items: move out })
     o.finish()
 }
 
@@ -408,7 +424,7 @@ priv fn below(b: Build, path: str, step: str) -> str { if b.from.len() > 0 { "$p
 
 priv fn children(mut s: Scope, v: std.json.Value, path: str, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
     if v.get_view("child") is .Some(c) { node(mut s, c, "child", below(b, path, ".child"), depth, mut b, mut out) }
-    let kids = at(v, "children")
+    let .Some(kids) = v.get_view("children") else { return }
     let seen: Map<str, u64> = Map.new()
     match kids {
         .List { items } => {
@@ -469,15 +485,12 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
     let tracing = b.from.len() > 0
     let mark = s.names.len()
     let lists = b.lists.len()
-    match at(v, "let") {
-        .Object { keys, values } => {
-            for i in 0..keys.len() {
-                let value = compute(s, values.get(i))
-                s.bind(keys.get(i), value)
-                if tracing { b.lists.push((keys.get(i).clone(), str_at(values.get(i), "list"))) }
-            }
+    if v.get_view("let") is .Some(names) && names is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let value = compute(s, values.get(i))
+            s.take(keys.get(i), move value)
+            if tracing { b.lists.push((keys.get(i).clone(), str_at(values.get(i), "list"))) }
         }
-        _ => {}
     }
     if v.get_view("if") is .Some(c) && !holds(s, c) {
         s.pop_to(mark)
@@ -494,17 +507,16 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
         let of = if tracing { kind_of(s, at(v, "from"), b) } else { "" }
         let outer = b.rec.clone()
         for i in 0..rows.len() {
-            let row = rows[i]
             let at = s.names.len()
-            s.bind(var, row)
+            let id = str_at(rows[i], "id")
+            s.take(var, std.mem.replace(mut rows[i], std.json.Value.Null))
             s.bind("index", std.json.Value.from_u64(i))
-            let id = str_at(row, "id")
             if of.len() > 0 && id.len() > 0 { b.rec = "$of/$id" }
             let made: buf<std.json.Value> = std.buf.new<std.json.Value>()
             children(mut s, v, path, depth + 1, mut b, mut made)
             // The record's id is the key, so a card keeps its place in the client as rows move.
             let prefix = if id.len() > 0 { move id } else { "$i" }
-            for k in 0..made.len() { out.push(rekey(made.get(k), "$key/$prefix/$k")) }
+            for k in 0..made.len() { out.push(rekey(std.mem.replace(mut made[k], std.json.Value.Null), "$key/$prefix/$k")) }
             s.pop_to(at)
         }
         b.rec = outer
@@ -546,7 +558,7 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
                 for i in 0..keys.len() {
                     let name = keys.get(i)
                     // A view cannot say where a node came from; only the drawing can.
-                    if !is_control(name) && !(tracing && (name == "at" || name == "rec")) { o.push(name, deep(s, values.get(i), false)) }
+                    if !is_control(name) && !(tracing && (name == "at" || name == "rec")) { put(mut o, name, deep(s, values.get(i), false)) }
                 }
             }
             _ => {}
@@ -558,23 +570,18 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
         o.push("key", std.json.Value.Str { value: move key })
         let kids: buf<std.json.Value> = std.buf.new<std.json.Value>()
         children(mut s, v, path, depth + 1, mut b, mut kids)
-        if kids.len() > 0 { o.push("children", std.json.Value.List { items: move kids }) }
+        if kids.len() > 0 { put(mut o, "children", std.json.Value.List { items: move kids }) }
         out.push(o.finish())
     }
     s.pop_to(mark)
     b.lists.truncate(lists)
 }
 
-priv fn rekey(v: std.json.Value, key: str) -> std.json.Value {
-    let o = std.json.object()
-    match v {
-        .Object { keys, values } => {
-            for i in 0..keys.len() { if keys.get(i) != "key" { o.push(keys.get(i), values.get(i)) } }
-        }
-        _ => {}
-    }
-    o.push("key", std.json.Value.Str { value: key.clone() })
-    o.finish()
+/// `v` with `key`, which goes where [[node]] puts it: before the children.
+priv fn rekey(move v: std.json.Value, key: str) -> std.json.Value {
+    let .Object { keys, values } = move v else { return .Null }
+    for i in 0..keys.len() { if keys.get(i) == "key" { values[i] = std.json.Value.Str { value: key.clone() } } }
+    .Object { keys: move keys, values: move values }
 }
 
 /// Everything wrong with `view`. An empty list means it is safe to show.
