@@ -58,6 +58,7 @@ build() {
     # The fonts of pages, where apps/desktop/fonts.blood looks for them.
     mkdir -p "$out/share/vampi/fonts"
     cp -u assets/fonts/native/*.ttf "$out/share/vampi/fonts/"
+    awk 1 third-party/lucide-LICENSE third-party/fonts/*-LICENSE > "$out/share/vampi/fonts/LICENSES.txt"
     if [ "$(uname)" = Linux ]; then
         cp "$(scripts/desktop-wgpu.sh)/lib/libwgpu_native.so" "$out/lib/"
     fi
@@ -68,8 +69,8 @@ picture() {
     [ $# -eq 2 ] || { echo "usage: scripts/desktop.sh picture TREE.json OUT.png" >&2; exit 2; }
     local look=
     if [ "$(uname)" = Linux ]; then look="$(scripts/desktop-wgpu.sh)/lib"; fi
-    blood_here "$look" build vampi_picture.main -o "$out/bin/picture"
-    VAMPI_TREE=$1 VAMPI_FONTS="$PWD/assets/fonts/native" "$out/bin/picture" --headless-render "$2"
+    blood_here "$look" build vampi_picture.main -o "$out/tools/picture"
+    VAMPI_TREE=$1 VAMPI_FONTS="$PWD/assets/fonts/native" "$out/tools/picture" --headless-render "$2"
 }
 
 test_it() {
@@ -207,7 +208,7 @@ case "${1:-build}" in
     run) build; exec "$out/bin/vampi" ;;
     test) shift; test_it "$@" ;;
     bundle) build; if [ "$(uname)" = Darwin ]; then bundle_macos; else bundle_linux; fi ;;
-    picture) shift; mkdir -p "$out/bin"; picture "$@" ;;
+    picture) shift; mkdir -p "$out/tools"; picture "$@" ;;
     smoke) build; smoke ;;
     smoke-inside) smoke inside ;;
     *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;

@@ -140,6 +140,7 @@ jar --update --file "$out/unaligned.apk" --no-compress -C "$out/apk" lib/arm64-v
 jar --update --file "$out/unaligned.apk" -C "$out/apk" classes.dex
 # The fonts of pages, by the number of their face.
 mkdir -p "$out/apk/assets/fonts"
+awk 1 third-party/lucide-LICENSE third-party/fonts/*-LICENSE > "$out/apk/assets/fonts/LICENSES.txt"
 awk -F"[:' ]+" '/^  [0-9]/ { print $2, $3 }' apps/web/shell/faces.js | while read -r face file; do
     cp "assets/fonts/native/$file.ttf" "$out/apk/assets/fonts/$face.ttf"
 done
