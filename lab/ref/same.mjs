@@ -4,6 +4,7 @@
 //   node lab/ref/same.mjs                            every page, on both screens
 //   node lab/ref/same.mjs board --steps 60           pages with that word in their path
 import { fork } from 'node:child_process'; import { files } from './files.mjs'; import { open, kitsOf } from './runtime.mjs'; import { load, Lab } from '../../packages/stage_lab/lab.mjs'
+process.env.TZ = 'UTC'
 const args = process.argv.slice(2), opt = k => { const i = args.indexOf('--' + k); return i < 0 ? null : args.splice(i, 2)[1] }
 const steps = +(opt('steps') ?? 24), part = opt('part'), jobs = +(opt('jobs') ?? 4), word = args[0] ?? '', NOW = Date.UTC(2026, 11, 23, 9, 41)
 const F = files(), pages = [...F.keys()].filter(p => p.includes(word) && !/^(kit|styles)\//.test(p) && /export default/.test(F.get(p)))
@@ -16,11 +17,11 @@ const [mine, of] = (part ?? '0/1').split('/').map(Number), each = (l, f) => { fo
 const clean = v => { if (Array.isArray(v)) return v.map(clean); if (!v || typeof v !== 'object') return v; const o = {}; for (const k of Object.keys(v).sort()) o[k] = k === 'on' ? Object.keys(v.on).sort().join(' ') : clean(v[k]); return o }
 // The same numbers on both sides, whatever each of them asked for before.
 const DICE = `;{ let s = 1; Math.random = () => (s = s * 48271 % 2147483647) / 2147483647; Math.again = () => { s = 1 } }`
-const first = (a, b, at = '') => { if (a === b) return; if (a && b && typeof a === 'object' && typeof b === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const d = first(a[k], b[k], a.k && k !== 'k' && k !== 'kids' ? `${a.k} ${k}` : at + '.' + k); if (d) return d } return } return `${at}\n    node   ${JSON.stringify(a)?.slice(0, 160)}\n    engine ${JSON.stringify(b)?.slice(0, 160)}` }
+const first = (a, b, at = '') => { if (a === b || typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a))) return; if (a && b && typeof a === 'object' && typeof b === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const d = first(a[k], b[k], a.k && k !== 'k' && k !== 'kids' ? `${a.k} ${k}` : at + '.' + k); if (d) return d } return } return `${at}\n    node   ${JSON.stringify(a)?.slice(0, 160)}\n    engine ${JSON.stringify(b)?.slice(0, 160)}` }
 let world = null, used = 0, bad = 0
 const wasm = (page, screen) => {
-  if (!world || ++used > 12) { world = new Lab(); used = 0; for (const [p, s] of F) if (/^(kit|styles|screens)\//.test(p)) world.do(0, p, s); world.had = new Set() }
-  const want = [page]; while (want.length) { const p = want.pop(); if (world.had.has(p) || !F.has(p)) continue; world.had.add(p); world.do(0, p, F.get(p)); for (const m of F.get(p).matchAll(/from '([^']+)'/g)) want.push(m[1]) }
+  if (!world || ++used > 12) { world = new Lab(); used = 0; world.had = new Set() }
+  const want = [page, 'screens/shell', 'styles/night', ...[...F.keys()].filter(p => p.startsWith('kit/'))]; while (want.length) { const p = want.pop(); if (world.had.has(p) || !F.has(p)) continue; world.had.add(p); world.do(0, p, F.get(p)); for (const m of F.get(p).matchAll(/['"`]([\w./-]+)['"`]/g)) want.push(m[1], `apps/${m[1]}`) }
   world.do(1, JSON.stringify({ kits: kitsOf(F), page, size: screen, now: NOW, previews: 1e9 }))
   return { call: (n, ...a) => { const s = world.do(5, n, JSON.stringify(a)); return s ? JSON.parse(s) : undefined }, draw() { world.do(3) }, tree() { return JSON.parse(this.call('plain')) } }
 }

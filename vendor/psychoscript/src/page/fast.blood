@@ -21,6 +21,7 @@ priv const PAGE_HELPS: u32 = 2013u32
 priv const PAGE_MARK: u32 = 2014u32
 priv const PAGE_LOADED: u32 = 2015u32
 priv const PAGE_AS: u32 = 2016u32
+priv const PAGE_LOOSENED: u32 = 2017u32
 
 /// How many values the props or the state of one component may hold and still be compared. Past it, it is drawn.
 priv const PAGE_SUM_MAX: i64 = 20_000i64
@@ -99,9 +100,12 @@ priv struct PageState {
     /// Functions below this prototype are the stage's own.
     stage_protos: u32 = 0u32
     /// Which cells belong to modules: they stay for as long as the page runs.
-    module_cells: Vec<bool> = []
-    /// For each prototype, whether its module changes one of its own variables while it runs.
-    loose: Vec<bool> = []
+    /// 1 for one of a module, 2 when it was set after the module had run.
+    module_cells: Vec<u8> = []
+    loose_cells: u32 = 0u32
+    loosened: bool = false
+    /// By prototype, whether the function reads such a cell.
+    readers: Map<u32, bool> = Map.new<u32, bool>()
     /// The page read the clock since it was last asked.
     looked: bool = false
 }
@@ -136,7 +140,7 @@ priv fn page_install(mut vm: Vm) -> Slot {
     }
     let fast: Slot = page_object(mut vm)
     vm.page.roots.push(fast)
-    for (name, id) in [("el", PAGE_EL), ("node", PAGE_NODE), ("pick", PAGE_PICK), ("find", PAGE_FIND), ("looked", PAGE_LOOKED), ("hold", PAGE_HOLD), ("same", PAGE_SAME), ("moved", PAGE_MOVED), ("drop", PAGE_DROP), ("clear", PAGE_CLEAR), ("fixed", PAGE_FIXED), ("known", PAGE_KNOWN), ("helps", PAGE_HELPS), ("mark", PAGE_MARK), ("loaded", PAGE_LOADED), ("as", PAGE_AS)] {
+    for (name, id) in [("el", PAGE_EL), ("node", PAGE_NODE), ("pick", PAGE_PICK), ("find", PAGE_FIND), ("looked", PAGE_LOOKED), ("hold", PAGE_HOLD), ("same", PAGE_SAME), ("moved", PAGE_MOVED), ("drop", PAGE_DROP), ("clear", PAGE_CLEAR), ("fixed", PAGE_FIXED), ("known", PAGE_KNOWN), ("helps", PAGE_HELPS), ("mark", PAGE_MARK), ("loaded", PAGE_LOADED), ("as", PAGE_AS), ("loosened", PAGE_LOOSENED)] {
         let f: Slot = page_native(mut vm, name, id)
         page_set(mut vm, fast, name, f)
     }
@@ -163,7 +167,7 @@ priv fn page_dispatch(mut vm: Vm, native_id: u32, _data: i64, _this: Slot, args:
     if native_id == PAGE_LOOKED {
         let looked: bool = vm.page.looked
         vm.page.looked = false
-        return val_u32((if looked { 1u32 } else { 0u32 }) + (if page_is_loose(vm, a) { 2u32 } else { 0u32 }))
+        return val_u32((if looked { 1u32 } else { 0u32 }) + (if page_is_loose(mut vm, a) { 2u32 } else { 0u32 }))
     }
     if native_id == PAGE_MOVED { return page_moved(mut vm) }
     if native_id == PAGE_DROP {
@@ -181,12 +185,17 @@ priv fn page_dispatch(mut vm: Vm, native_id: u32, _data: i64, _this: Slot, args:
         if val_is_obj(a) && val_is_obj(b) { vm.heap.objs[val_as_id(a).to_u64()].proto = val_as_id(b).to_i32() }
         return a
     }
+    if native_id == PAGE_LOOSENED {
+        let was: bool = vm.page.loosened
+        vm.page.loosened = false
+        return val_bool(was)
+    }
     if native_id == PAGE_HELPS { vm.page.slow = a; vm.page.roots.push(a); return SLOT_UNDEF }
     if native_id == PAGE_MARK { return val_num(vm.cells.len().to_f64()) }
     if native_id == PAGE_LOADED {
         let from: u64 = val_as_num(a).to_u64()
-        while vm.page.module_cells.len() < from { vm.page.module_cells.push(false) }
-        while vm.page.module_cells.len() < vm.cells.len() { vm.page.module_cells.push(true) }
+        while vm.page.module_cells.len() < from { vm.page.module_cells.push(0u8) }
+        while vm.page.module_cells.len() < vm.cells.len() { vm.page.module_cells.push(1u8) }
         return SLOT_UNDEF
     }
     if native_id == PAGE_LOAD {
@@ -578,7 +587,7 @@ priv fn page_sum(mut vm: Vm, mut s: PageSum, v: Slot, call: bool) {
         let stage: bool = proto < vm.page.stage_protos
         for i in 0u64..vm.heap.closures[p].upvals.len() {
             let cell: u64 = vm.heap.closures[p].upvals[i].to_u64()
-            if cell < vm.page.module_cells.len() && vm.page.module_cells[cell] { page_mix(mut s, cell); continue }
+            if cell < vm.page.module_cells.len() && vm.page.module_cells[cell] == 1u8 { page_mix(mut s, cell); continue }
             let held: Slot = if cell < vm.cells.len() { vm.cells[cell] } else { SLOT_UNDEF }
             if stage && val_is_obj(held) { continue }
             page_sum(mut vm, mut s, held, false)
@@ -674,43 +683,35 @@ priv fn page_moved(mut vm: Vm) -> Slot {
     page_array(mut vm, move out)
 }
 
-priv fn page_is_loose(vm: Vm, f: Slot) -> bool {
+/// Whether a function of a module, or one it calls by its name, reads a variable of the module that was set after
+/// the module had run (`let last = null` outside of all functions). Nothing says when such a variable changes, so
+/// the component is drawn every time.
+priv fn page_is_loose(mut vm: Vm, f: Slot) -> bool {
     if page_kind(vm, f) != KIND_CLOSURE { return true }
-    let proto: u64 = vm.heap.closures[vm.heap.objs[val_as_id(f).to_u64()].payload.to_u64()].proto_id.to_u64()
-    proto < vm.page.loose.len() && vm.page.loose[proto]
+    if vm.page.loose_cells == 0u32 { return false }
+    let at: u64 = vm.heap.objs[val_as_id(f).to_u64()].payload.to_u64()
+    let proto: u32 = vm.heap.closures[at].proto_id
+    if proto < vm.page.stage_protos { return false }
+    if vm.page.readers.lookup(proto) is .Some(known) { return known }
+    vm.page.readers.insert(proto, false)
+    for i in 0u64..vm.heap.closures[at].upvals.len() {
+        let cell: u64 = vm.heap.closures[at].upvals[i].to_u64()
+        if cell >= vm.page.module_cells.len() || vm.page.module_cells[cell] == 0u8 { continue }
+        let loose: bool = vm.page.module_cells[cell] == 2u8
+        if !loose && page_kind(vm, vm.cells[cell]) == KIND_CLOSURE { loose = page_is_loose(mut vm, vm.cells[cell]) }
+        if loose {
+            vm.page.readers.insert(proto, true)
+            return true
+        }
+    }
+    false
 }
 
-/// Says for each prototype of a module just put in (`from` and up) whether one of its functions sets a variable
-/// that stands outside of all functions. Its components are drawn every time then.
-priv fn page_mark_loose(mut vm: Vm, from: u64, module: u64) {
-    let n: u64 = vm.program.protos.len()
-    while vm.page.loose.len() < n { vm.page.loose.push(false) }
-    // `outer[p]` is the prototype around p.
-    let outer: Vec<i64> = Vec.filled<i64>(n - from, -1i64)
-    for p in from..n {
-        for i in 0u64..vm.program.protos[p].code.len() {
-            let ins: Inst = vm.program.protos[p].code[i]
-            if ins.op == OP_CLOSURE && ins.a.to_u64() >= from && ins.a.to_u64() < n { outer[ins.a.to_u64() - from] = p.to_i64() }
-        }
-    }
-    let loose: bool = false
-    for p in from..n {
-        for i in 0u64..vm.program.protos[p].code.len() {
-            let ins: Inst = vm.program.protos[p].code[i]
-            if ins.op != OP_SET_UPVAL { continue }
-            let at: i64 = p.to_i64()
-            let cap: u32 = ins.a
-            while at >= from.to_i64() {
-                if cap.to_u64() >= vm.program.protos[at.to_u64()].captures.len() { break }
-                let c: Capture = vm.program.protos[at.to_u64()].captures[cap.to_u64()]
-                at = outer[at.to_u64() - from]
-                if c.is_local {
-                    if at == module.to_i64() { loose = true }
-                    break
-                }
-                cap = c.idx
-            }
-        }
-    }
-    if loose { for p in from..n { vm.page.loose[p] = true } }
+/// A function set cell `cell`: when that is a variable of a module, those who read it are loose from now on.
+priv fn page_cell_set(mut vm: Vm, cell: u64) {
+    if cell >= vm.page.module_cells.len() || vm.page.module_cells[cell] != 1u8 { return }
+    vm.page.module_cells[cell] = 2u8
+    vm.page.loose_cells = vm.page.loose_cells + 1u32
+    vm.page.loosened = true
+    vm.page.readers = Map.new<u32, bool>()
 }

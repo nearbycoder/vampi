@@ -402,6 +402,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (!engine.seeded) { engine.seeded = true; if (!engine.hosted) { seed(m.exports.samples, homeOf(P, page)); if (engine.shell) seed(load('screens/shell').exports.samples, 'shell') } }
     const { f: Now, scope } = instead(P, scopeOf(root, engine.meta.style)), h0 = homeOf(P, page)
     appApi.page = { id: page, title: engine.meta.title ?? '', ...app.page }; roomed()
+    if (fast?.loosened()) whole = true
     if (whole) { comps = new Map(); byId.clear(); ids = spare.length = 0; busy.clear(); sized.clear(); fast?.clear(); checked = changes; top = null } else refresh()
     const before = top?.kids ?? []
     frame = owner = null; always = false; top = record('', null)
