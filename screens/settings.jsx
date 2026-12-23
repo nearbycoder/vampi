@@ -1,6 +1,6 @@
 // Settings: its frame, and the way around in it. Each section is a file of its own.
 import { useSettingsPlace } from 'screens/settings-parts'
-import SettingsAgents, { agentState, samples as agentSamples } from 'screens/settings-agents'
+import SettingsAgents, { samples as agentSamples } from 'screens/settings-agents'
 import SettingsIntegrations, { samples as integrationSamples } from 'screens/settings-integrations'
 import SettingsAutomations, { samples as automationSamples } from 'screens/settings-automations'
 import SettingsSafety, { samples as safetySamples } from 'screens/settings-safety'
@@ -54,7 +54,7 @@ export default function Settings() {
 export function SettingsRail({ now, place, news }) {
   const { go } = place, s = useStyle(), [find, setFind] = useState('')
   return (
-    <Col w={232} h="fill" gap={14} pad={[20, 12]} border="line" borders="r" borderW={Math.max(1, s.line)}>
+    <Col w={232} h="fill" gap={14} pad={[12, 20]} border="line" borders="r" borderW={Math.max(1, s.line)}>
       <Row w="fill" pad={[10, 0]}><Text size="lg" font="title" weight={s.weights.title}>Settings</Text></Row>
       <Input icon="search" value={find} onChange={setFind} placeholder="Find a setting" />
       {find.trim() ? <SettingsFound find={find} onOpen={id => { setFind(''); go(id) }} /> : (

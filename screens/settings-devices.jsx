@@ -1,5 +1,5 @@
 // Devices: what is paired with this machine, pairing another, and what the machine is called.
-import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingActs, SettingFact, SettingLine, SettingNote, count } from 'screens/settings-parts'
+import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingActs, SettingFact, SettingLine, count } from 'screens/settings-parts'
 
 export const page = { title: 'Devices', icon: 'phone', about: 'Pair and remove devices' }
 

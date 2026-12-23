@@ -1,5 +1,5 @@
 // Agents: install, update, sign in, plan limits, and what new chats start with.
-import { useSettingsPlace, useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingNote, SettingActs, SettingFact, SettingLine, SettingMeter, SettingMore, ServiceMark } from 'screens/settings-parts'
+import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingNote, SettingActs, SettingFact, SettingLine, SettingMeter, ServiceMark } from 'screens/settings-parts'
 
 export const page = { title: 'Agents', icon: 'terminal', about: 'Install, sign in, and choose models' }
 

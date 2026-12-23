@@ -1,5 +1,5 @@
 // Safety: what agents and services may do, what always asks, whether changes go live, and what was allowed when.
-import { useSettingsPlace, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingActs, SettingMore, ServiceMark, ModePick, count } from 'screens/settings-parts'
+import { useSettingsPlace, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingMore, ServiceMark, ModePick, count } from 'screens/settings-parts'
 
 export const page = { title: 'Safety', icon: 'shield', about: 'What may happen without asking you' }
 
@@ -174,7 +174,7 @@ const FIXED = (...l) => l.map((title, i) => ({ id: 'f' + i, title, fixed: true, 
 export const samples = {
   asks: [{ id: 'q1', title: 'Post a message to #launch in Slack', detail: '"The build is green. We ship at 15:00."', service: 'Slack', icon: 'hash', from: 'Launch checklist', when: '2 minutes ago', always: true }],
   connections: [
-    { id: 'linear', title: 'Linear', icon: 'check', status: 'ready', reads: 'auto', writes: 'mixed', used: '4 minutes ago' }, { id: 'gmail', title: 'Gmail', icon: 'mail', status: 'ready', reads: 'ask', writes: 'ask', used: 'yesterday' },
+    { id: 'linear', title: 'Linear', icon: 'layers', status: 'ready', reads: 'auto', writes: 'mixed', used: '4 minutes ago' }, { id: 'gmail', title: 'Gmail', icon: 'mail', status: 'ready', reads: 'ask', writes: 'ask', used: 'yesterday' },
     { id: 'slack', title: 'Slack', icon: 'hash', status: 'ready', reads: 'auto', writes: 'ask', used: '2 minutes ago' }, { id: 'postgres', title: 'Postgres', icon: 'database', status: 'failed', reads: 'auto', writes: 'off' },
   ],
   tools: [{ id: 'linear/create_issue', connection: 'linear', name: 'create_issue', writes: true, mode: 'auto' }],

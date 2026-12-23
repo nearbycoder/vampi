@@ -1,5 +1,5 @@
 // About: the version, what it is made of, and where to look for help.
-import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingFact, count } from 'screens/settings-parts'
+import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingFact } from 'screens/settings-parts'
 
 export const page = { title: 'About', icon: 'info', about: 'Version, licence, source' }
 

@@ -1,5 +1,5 @@
 // Data: what changed and taking it back, earlier versions, and copies of everything.
-import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingActs, SettingLine, SettingMore, SettingNote, sizeWords, count } from 'screens/settings-parts'
+import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingLine, SettingMore, sizeWords, count } from 'screens/settings-parts'
 
 export const page = { title: 'Data', icon: 'database', about: 'Activity, versions, copies' }
 
