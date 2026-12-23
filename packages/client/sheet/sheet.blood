@@ -138,6 +138,8 @@ pub fn Sheet.inset(mut s: Sheet, safe: [f32; 4]) { if s.flow.safe != safe { s.fl
 /// Lays the tree out if it has to be. True when the host must measure `type.wants` and call again.
 pub fn Sheet.prepare(mut s: Sheet) -> bool {
     if !s.stale { return false }
+    // A border is whole pixels, and at least one.
+    for n in mut s.tree.nodes { for q in 0..4 { if n.edge[q] > 0.0 { n.edge[q] = std.num.max<f32>(std.f32.floor(n.edge_w * s.scale), 1.0) / s.scale } } }
     if s.flow.lay(s.tree, mut s.type, s.width, s.height) { return true }
     s.stale = false
     s.seen.clear()
@@ -318,7 +320,7 @@ priv fn Sheet.place_of(mut s: Sheet, n: Node, i: u64, mut moving: bool) -> Box {
 
 /// How far a node with `enter` has come, 0 to 1.
 priv fn Sheet.arrived(mut s: Sheet, n: Node) -> f32 {
-    if n.enter is .None || n.key == 0 { return 1.0 }
+    if n.enter is .None || n.key == 0 || s.still { return 1.0 }
     let ix = s.keep(n.key)
     if s.kept[ix].born < 0.0 { s.kept[ix].born = s.now }
     let long: f64 = match n.enter { .Fade => 160.0, .Pop => 220.0, _ => 260.0 }
@@ -378,8 +380,7 @@ priv fn Sheet.walk(mut s: Sheet, i: u64, up: In, in_layer: bool) {
 priv fn Sheet.box_of(mut s: Sheet, n: Node, k: Skin, b: Box, r: [f32; 4]) {
     let edge = n.edge
     // A border that comes with the pointer is drawn over what is in the box.
-    if k.line.seen() && (s.tree.skins[n.skin.to_u64()].has & HAS_LINE) == 0 { edge = [n.edge_w, n.edge_w, n.edge_w, n.edge_w] }
-    for q in 0..4 { if edge[q] > 0.0 { edge[q] = std.num.max<f32>(std.f32.floor(edge[q] * s.scale), 1.0) / s.scale } }
+    if k.line.seen() && (s.tree.skins[n.skin.to_u64()].has & HAS_LINE) == 0 { let e = std.num.max<f32>(std.f32.floor(n.edge_w * s.scale), 1.0) / s.scale; edge = [e, e, e, e] }
     let shade = if (k.has & HAS_SHADE) != 0 { k.shade } else { Shade {} }
     if k.bg.seen() || k.line.seen() || (shade.ink & 255) != 0 { s.pic.rect(b, r, k.bg, if k.line.seen() { k.line } else { Paint {} }, edge, shade) }
 }
@@ -561,7 +562,7 @@ priv fn Sheet.paint_draw(mut s: Sheet, i: u64, n: Node, b: Box, snapped: Box, r:
     if n.end.to_u64() == i + 1 { return }
     let clips = !n.sticks
     if clips { s.pic.clip(snapped, r) }
-    let (x, y, by) = s.view_of(n, b)
+    let (x, y, by) = s.view_of(n, Box { x: snapped.x, y: snapped.y, ..b })
     s.pic.draw(x, y, by)
     let j = i + 1
     while j < n.end.to_u64() {

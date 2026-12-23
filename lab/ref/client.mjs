@@ -2,6 +2,7 @@
 // differ: how many points of the picture, and which boxes stand somewhere else. Build the client first: scripts/build-sheet.sh
 //   node lab/ref/client.mjs library/start kit       folders or files; without any, everything in library
 //   --style noir   --narrow or --wide only one of them   --scale 2   --out DIR   --worst 12 how many pairs to put on the sheet
+//   --part 1/3   only every third, so that several of these can run side by side
 //   --tree FILE.json   trees that are there already, `{ "name": TREE }`
 import fs from 'node:fs'; import http from 'node:http'; import path from 'node:path'
 import { chromium } from 'playwright-core'
@@ -11,7 +12,7 @@ import { body } from './html.mjs'
 import { FACES, PIECES } from '../../apps/web/shell/faces.js'
 
 const args = process.argv.slice(2), opt = (n, d) => { const i = args.indexOf('--' + n); return i < 0 ? d : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
-const style = opt('style', 'night'), scale = +opt('scale', 1), out = path.resolve(opt('out', ROOT + '/lab/out/client')), worst = +opt('worst', 8), trees = opt('tree'), more = opt('library')
+const style = opt('style', 'night'), scale = +opt('scale', 1), out = path.resolve(opt('out', ROOT + '/lab/out/client')), worst = +opt('worst', 8), trees = opt('tree'), [part, parts] = opt('part', '1/1').split('/').map(Number), more = opt('library')
 const only = flag('narrow') ? 'narrow' : flag('wide') ? 'wide' : null, sizes = [['wide', 1200, 800], ['narrow', 390, 844]].filter(s => !only || s[0] === only)
 const built = ROOT + '/dist/sheet'
 if (!fs.existsSync(built + '/sheet.wasm')) { console.log('build the client first: scripts/build-sheet.sh'); process.exit(1) }
@@ -27,6 +28,8 @@ else {
   for (const name of ids) for (const s of sizes) jobs.push({ name, size: s })
 }
 
+if (parts > 1) jobs.splice(0, jobs.length, ...jobs.filter((_, i) => (i >> 1) % parts === part - 1))
+
 // The reference uses the files the client uses, or every width would differ a little.
 const faces = Object.values(FACES).flatMap(f => { const [name, ...more] = f.split(' '), [, font, weight, slant] = name.match(/^(\w+)-(\d+)(i?)$/); return ['', ...more].map(p => `@font-face{font-family:"v-${font}";font-weight:${weight};font-style:${slant ? 'italic' : 'normal'};src:url("/fonts/${name}${p && '-' + p}.woff2") format("woff2");unicode-range:${PIECES[p]}}`) }).join('\n')
 const REF = `<!doctype html><meta charset="utf-8"><style>${faces}
@@ -39,7 +42,7 @@ const probe = document.createElement('canvas').getContext('2d')
 const measure = (face, word) => { probe.font = '100px "Noto Color Emoji",system-ui,sans-serif'; return probe.measureText(word).width / 100 }
 window.lay = json => { painter.size(innerWidth, innerHeight, devicePixelRatio); core.size(innerWidth, innerHeight, devicePixelRatio, [0, 0, 0, 0], true); core.show(json); core.prepare(measure); core.paint(1000); return core.says() }
 window.paint = async () => { for (let i = 0; i < 6; i++) { core.paint(1000 + i); painter.paint(core.U, core.F, core.n, core.said); if (!fonts.waiting && [...painter.images.values()].every(i => i.complete)) break; await document.fonts.ready; await new Promise(f => setTimeout(f, 30)) } return core.tell(3) }
-window.time = json => { const t = []; for (let i = 0; i < 40; i++) { const a = performance.now(); core.show(json); core.prepare(measure); const b = performance.now(); core.paint(1000 + i); const c = performance.now(); painter.paint(core.U, core.F, core.n, core.said); t.push([b - a, c - b, performance.now() - c]) } return [0, 1, 2].map(q => t.map(x => x[q]).sort((a, b) => a - b)[20]) }
+window.time = json => { const t = []; for (let i = 0; i < 9; i++) { const a = performance.now(); core.show(json); core.prepare(measure); const b = performance.now(); core.paint(1000 + i); const c = performance.now(); painter.paint(core.U, core.F, core.n, core.said); t.push([b - a, c - b, performance.now() - c]) } return [0, 1, 2].map(q => t.map(x => x[q]).sort((a, b) => a - b)[4]) }
 window.ready = true
 </script>`
 const TYPES = { js: 'text/javascript', wasm: 'application/wasm', woff2: 'font/woff2', txt: 'text/plain', html: 'text/html' }
@@ -59,7 +62,7 @@ const settle = async () => {
   for (const e of document.querySelectorAll('[data-under]')) { let r = e.getBoundingClientRect(); const over = e.parentElement.getBoundingClientRect(); if (r.bottom > innerHeight && over.top > innerHeight - over.bottom) e.style.inset = 'auto auto calc(100% + 4px) 0'; r = e.getBoundingClientRect(); const by = r.right > innerWidth - 8 ? innerWidth - 8 - r.right : r.left < 8 ? 8 - r.left : 0; if (by) e.style.left = by + 'px' }
   await new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f)))
   const seen = {}
-  for (const e of document.querySelectorAll('#v [data-k]')) { if (e.namespaceURI.endsWith('svg') && e.tagName !== 'svg' || e.tagName === 'SPAN') continue; const r = e.getBoundingClientRect(); seen[e.dataset.k] ??= [r.x, r.y, r.width, r.height] }
+  for (const e of document.querySelectorAll('#v [data-k]')) { if (e.namespaceURI.endsWith('svg') && e.tagName !== 'svg' || e.tagName === 'SPAN') continue; const r = e.getBoundingClientRect(); (seen[e.dataset.k] ??= []).push([r.x, r.y, r.width, r.height]) }
   return seen
 }
 const compare = async ([a, b]) => {
@@ -97,7 +100,7 @@ await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
       const a = await ref.screenshot({ path: `${out}/${file}-html.png` })
       const [off, sum] = await two.evaluate(compare, [a, b].map(x => 'data:image/png;base64,' + x.toString('base64')))
       const moved = []
-      for (const p of places) { const r = boxes[p.k]; if (!r) continue; const d = Math.max(...r.map((v, i) => Math.abs(v - p.at[i]))); if (d > .6) moved.push({ k: p.k, d, html: r.map(v => +v.toFixed(1)), client: p.at.map(v => +v.toFixed(1)) }) }
+      for (const p of places) { const r = boxes[p.k]?.shift(); if (!r) continue; const d = Math.max(...r.map((v, i) => Math.abs(v - p.at[i]))); if (d > .6) moved.push({ k: p.k, d, html: r.map(v => +v.toFixed(1)), client: p.at.map(v => +v.toFixed(1)) }) }
       results.push({ file, off, sum, moved, times, nodes: places.length, kb: json.length / 1024 })
       fs.writeFileSync(`${out}/${file}.json`, JSON.stringify({ tree, moved }))
     } catch (x) { results.push({ file, off: 100, sum: 0, moved: [], times: [0, 0, 0], error: String(x.message).split('\n')[0] }) }
@@ -113,7 +116,7 @@ if (worst) {
   const p = await browser.newPage({ viewport: { width: 1640, height: 100 } }), top = results.filter(r => !r.error).slice(0, worst)
   await p.goto(at + '/two')
   await p.setContent(`<style>body{margin:8px;background:#777;font:12px sans-serif;color:#fff;display:flex;flex-wrap:wrap;gap:8px}img{height:400px}</style>` + top.map(r => `<div>${r.file} ${r.off.toFixed(2)}%<br><img src="${at}/out/${r.file}-html.png"> <img src="${at}/out/${r.file}-client.png"></div>`).join(''), { waitUntil: 'load' })
-  await p.screenshot({ path: `${out}/worst.png`, fullPage: true })
-  console.log(`the worst are in ${path.relative(process.cwd(), out)}/worst.png, the page as html left and as the client right`)
+  await p.screenshot({ path: `${out}/worst${parts > 1 ? part : ''}.png`, fullPage: true })
+  console.log(`the worst are in ${path.relative(process.cwd(), out)}/worst${parts > 1 ? part : ''}.png, the page as html left and as the client right`)
 }
 await browser.close(); server.close()

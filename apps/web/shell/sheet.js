@@ -110,7 +110,7 @@ export class Painter {
       else if (op === TEXT) {
         const text = said[U[i + 1]], face = U[i + 2], size = F[i + 3]
         const f = size + 'px ' + family(face)
-        if (f !== font || c !== this.at) { this.fonts.use(face); font = c.font = f; c.fontKerning = 'normal'; c.textRendering = 'geometricPrecision'; this.at = c; track = NaN }
+        if (f !== font || c !== this.at) { this.fonts.use(face); font = c.font = f; c.fontKerning = 'normal'; c.textRendering = this.scale < 1.5 ? 'auto' : 'geometricPrecision'; this.at = c; track = NaN }
         if (F[i + 4] !== track) { track = F[i + 4]; c.letterSpacing = track + 'px' }
         const x = F[i + 5], y = F[i + 6]
         c.fillStyle = this.ink(c, i + 7, F[i + 12], F[i + 13], F[i + 14], F[i + 15])

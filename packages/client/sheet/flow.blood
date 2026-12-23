@@ -69,6 +69,8 @@ priv fn held(v: f32, least: Dim, most: Dim, room: f32) -> f32 {
 priv fn low(least: Dim, room: f32) -> f32 { match least { .Pt(m) => m, .Part(p) => p * std.num.max<f32>(room, 0.0), _ => 0.0 } }
 priv fn high(most: Dim, room: f32) -> f32 { match most { .Pt(m) => m, .Part(p) => if room >= 0.0 { p * room } else { std.f32.MAX }, _ => std.f32.MAX } }
 
+/// How much of what is left a node takes. One that says how wide it is takes nothing.
+priv fn Node.grows(n: Node) -> f32 { if n.w is .Pt(_) | .Part(_) { 0.0 } else { n.grow } }
 /// Whether a node that stands under others is as wide as they allow.
 priv fn Node.fills(n: Node) -> bool { n.w is .Fill || n.grow > 0.0 || (n.w is .None && n.boxed()) }
 /// Whether a node in a row takes what is left there.
@@ -295,7 +297,7 @@ priv fn Flow.share_row(mut f: Flow, t: Tree, i: u64, n: Node, inner: f32) {
                 .Pt(v) => { it.base = v; it.shrink = 0.0 }
                 .Part(p) => { it.base = p * inner }
                 _ => {
-                    if k.takes() { it.base = 0.0; it.grow = if k.grow > 0.0 { k.grow } else { 1.0 }; it.least = std.num.max<f32>(least, if gives { 0.0 } else { f.at[j].want_w }) }
+                    if k.takes() { it.base = k.side_w(); it.grow = if k.grow > 0.0 { k.grow } else { 1.0 }; it.least = std.num.max<f32>(least, if gives { 0.0 } else { f.at[j].want_w }) }
                     else if k.wide_as > 0.0 { it.base = std.num.min<f32>(it.base, std.num.max<f32>(inner, k.tracks.len.to_f32() * k.wide_as)); it.shrink = 0.0 }
                     else if k.kind is .Draw && !(k.w is .Hug) { it.base = inner }
                     else if k.kind is .Icon | .Space | .Trusted { it.shrink = 0.0 }
@@ -431,7 +433,19 @@ priv fn Flow.content_h(mut f: Flow, t: Tree, mut y: Type, i: u64, n: Node) -> f3
         }
         .Trusted => { let p = f.at[i].para; return y.lay(p, std.num.max<f32>(w - TRUSTED_PAD[1] - TRUSTED_PAD[3], 1.0), 0) + TRUSTED_PAD[0] + TRUSTED_PAD[2] }
         .Icon => { let s = if n.size > 0.0 { n.size } else { ICON }; f.at[i].base = s; return s }
-        .Entry => { let q = n.field_pad(); return n.field_line(t) * (if n.lines > 0 { n.lines.to_f32() } else { 1.0 }) + (if n.padded { 0.0 } else { q[0] + q[2] }) }
+        .Entry => {
+            let q = n.field_pad()
+            let line = n.field_line(t)
+            let all = line * (if n.lines > 0 { n.lines.to_f32() } else { 1.0 }) + (if n.padded { 0.0 } else { q[0] + q[2] })
+            // Its words stand in the middle of it, however tall it is.
+            let high = match n.h { .Pt(v) => v, _ => all + n.side_h() }
+            let o = t.typo().within(n)
+            let r = vampi_client.font_ink(face_of(o.face))
+            let up = std.f32.round(r.up * o.size)
+            let above = std.f32.floor((line - up - std.f32.round(r.down * o.size)) / 2.0) + up
+            f.at[i].base = if n.lines > 0 { n.edge[0] + q[0] + above } else { n.edge[0] + q[0] + (high - n.edge[0] - n.edge[2] - q[0] - q[2] - line) / 2.0 + above }
+            return all
+        }
         .Draw => { f.at[i].base = DRAW_H; return DRAW_H }
         .Image | .Space | .Outlet => { return 0.0 }
         _ => {}
@@ -580,9 +594,9 @@ priv fn Flow.stand_col(mut f: Flow, t: Tree, i: u64, first: u64, end: u64, n: No
                 .Pt(_) => { it.shrink = 0.0; it.least = want }
                 .Part(p) => { it.base = p * h; it.least = low(k.min_h, h); it.shrink = 0.0 }
                 _ => {
-                    if k.h is .Fill || k.grow > 0.0 || (k.kind is .Space && k.w is .None && k.h is .None) {
-                        it.base = if scrolls { want } else { 0.0 }
-                        it.grow = if k.grow > 0.0 { k.grow } else { 1.0 }
+                    if k.h is .Fill || k.grows() > 0.0 || (k.kind is .Space && k.w is .None && k.h is .None) {
+                        it.base = if scrolls { want } else { k.side_h() }
+                        it.grow = if k.grows() > 0.0 { k.grow } else { 1.0 }
                         it.least = if scrolls { want } else { std.num.max<f32>(low(k.min_h, h), k.side_h()) }
                         it.shrink = 1.0
                     } else if k.kind is .Scroll && !k.across && k.max_h is .None { it.grow = 1.0 }
