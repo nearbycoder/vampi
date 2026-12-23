@@ -27,7 +27,9 @@ const worn = styles.map(m => ({ ...wear(m.id, m.meta.style, night), module: m, t
 const next = NEXT.map(id => worn.find(d => d.id === id)).filter(Boolean), designs = [first, ...next, ...apart(worn.filter(d => !next.includes(d)), 'lacquer')]
 for (const d of designs) write(`d/${d.id}.css`, d.css)
 fs.mkdirSync(`${out}/fonts`, { recursive: true })
-for (const f of new Set(designs.flatMap(d => [...d.faces, `${d.look.face}-${d.look.weight}`]))) fs.copyFileSync(fileOf(f), `${out}/fonts/${f}.woff2`)
+// The faces that somebody can choose for a style of their own, in site/page/make.js.
+const LETTERS = ['sans-600', 'grotesk-600', 'geo-700', 'rounded-800', 'condensed-600', 'black-400', 'serif-600', 'didone-700', 'slab-600', 'mono-600', 'type-700', 'hand-600', 'terminal-400']
+for (const f of new Set([...LETTERS, ...designs.flatMap(d => [...d.faces, `${d.look.face}-${d.look.weight}`])])) fs.copyFileSync(fileOf(f), `${out}/fonts/${f}.woff2`)
 const FACE = { gloock: 'Gloock', hanken: 'Hanken Grotesk', sans: 'Inter', serif: 'Source Serif 4', mono: 'JetBrains Mono', grotesk: 'Space Grotesk', geo: 'Outfit', rounded: 'Nunito', didone: 'Playfair Display', slab: 'Zilla Slab', display: 'Anton', black: 'Archivo Black', condensed: 'Barlow Condensed', type: 'Courier Prime', hand: 'Caveat', script: 'Pacifico', pixel: 'Press Start 2P', terminal: 'VT323' }
 const PART = { WideFrame: 'the frame on a computer', Shell: 'the frame', PhoneFrame: 'the frame on a phone', Home: 'the home page', Prompt: 'the line to ask in', Answer: 'how an answer looks', Button: 'buttons', Input: 'fields', Card: 'cards', Check: 'ticks', Switch: 'switches', Choice: 'choices', Tabs: 'tabs', Progress: 'progress bars', Badge: 'badges', Section: 'sections', SearchLayer: 'the search', SidebarRow: 'the rows of the sidebar', PageSheet: 'the sheet a page lies on' }
 const HUE = { '': 'grey', red: 'red', orange: 'orange', yellow: 'yellow', green: 'green', teal: 'teal', blue: 'blue', purple: 'purple', pink: 'pink' }

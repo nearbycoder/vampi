@@ -10,8 +10,20 @@ const bars = () => $$('.first .frames .glass:not(.on)').map(h => $('.load', h) ?
 hear(({ came, whole, broken }) => { if (whole) for (const b of bars()) b.style.setProperty('--got', Math.min(1, came / whole).toFixed(3)); if (broken) { broke = true; for (const h of open()) { h.classList.add('broken'); h.dataset.why = 'Vampi could not start in this browser. These are pictures of it.' } } })
 
 const first = { home: [{ open: 'home' }], board: [{ open: 'board' }], 'day-in-144': [{ open: 'day-in-144' }], chat: [{ open: 'board' }] }
-export function start(pressed) {
+// A style somebody made here is written before it is worn, also into a world that begins again.
+let own; const written = async () => { if (!own) return ''; const why = await write(...own); if (!why && style !== own[2]) style = own[2]; return why }
+export async function dress(path, source) {
+  const id = path.split('/')[1], had = own; own = [path, source, id]
+  if (!glasses.size) { await start(); return '' }
+  const why = await write(path, source); if (why) { own = had; return why }
+  if (style !== id) { style = id; await main().act([{ style: id }]) }
+  return ''
+}
+export async function undress(id) { own = null; if (glasses.size) await wear(id, true); else style = undefined }
+let starting; export const start = pressed => starting ??= begin(pressed).finally(() => { starting = null })
+async function begin(pressed) {
   style ??= dressOf(now().design)
+  if (!glasses.size) await written()
   return Promise.all(open().map(h => {
     if (glasses.has(h)) return glasses.get(h).ready
     const phone = h.classList.contains('tall'), lead = !glasses.size
@@ -26,7 +38,7 @@ const main = () => glasses.get($('.far .glass')) ?? [...glasses.values()][0]
 
 // A design for the live app. What was on the screens stays over them until the page changes with it.
 export async function wear(id, quick) {
-  style = id
+  style = id; own = null
   if (!glasses.size) return
   const on = [...glasses].filter(([h]) => h.classList.contains('on'))
   if (!quick) for (const [h, g] of on) cover(h, g)
