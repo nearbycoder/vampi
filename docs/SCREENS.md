@@ -55,7 +55,19 @@ Files: `screens/shell`, `home`, `library`, `styles`, `search`, `page-bar`, `envi
 | `{ forget: env }` | Removes an environment from this device |
 
 Asked of the client: `mod+k`, `mod+e`, `mod+j`, `mod+b` and `mod+,` reach the frame from any page and field, before the page. A `Layer` stops all other keys
-from reaching what is under it.
+from reaching what is under it. A plain key such as `?` is not given to `useKey` while someone types in a field. `app.mac` is true on a
+Mac, for how keys are written.
+
+Every part of the frame gets `frame` (from `useFrame` in `screens/shell`), so a style that replaces one, `Sidebar` for example, has all it needs:
+
+| `frame` | |
+|---|---|
+| `at`, `title` | The page on screen: its id and its name |
+| `phone`, `roomy`, `slim`, `docked`, `listed` | The room there is: a phone, a wide window, the rail in place of the sidebar, a chat beside the page, the page lists the chats itself |
+| `bar`, `menu`, `over`, `chat`, `browse`, with `setBar` and so on | What is open: the page bar, the page's menu, `search` or `keys`, the chat beside the page, the phone's list of pages |
+| `go(id, params)`, `select()`, `fold()`, `openChat(id)`, `newChat()`, `toggleChat()` | What a person does |
+
+The library's grid is `Tiles` of `kit/layout`: `count`, `w`, `minW`, `gap`, `rowGap`, `itemH(w)`, `item(i, w)`. It draws the rows on screen and no more.
 
 ## Chat
 
