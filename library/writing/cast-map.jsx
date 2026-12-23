@@ -44,7 +44,7 @@ export default function CastMap() {
         {!cast.length && <Label x={room / 2} y={h / 2} anchor="center" size={20}>No one is on stage</Label>}
       </Draw>
       <Col w={screen.narrow ? 'fill' : 330} bg="surface" pad={screen.narrow ? [20, 20] : [30, 40]} gap={20}>
-        <Row w="fill" gap={8}><Text grow size={15} color="muted">{cast.length} people, {ties.length} ties</Text><Button kind="outline" icon="plus" onPress={add}>Someone</Button></Row>
+        <Row w="fill" gap={8}><Text grow size={15} color="muted">{cast.length} {cast.length === 1 ? 'person' : 'people'}, {ties.length} {ties.length === 1 ? 'tie' : 'ties'}</Text><Button kind="outline" icon="plus" onPress={add}>Someone</Button></Row>
         {me ? <>
           <Entry size={34} weight={700} value={me.name} onChange={name => cast.put(on, { name })} label="Name" placeholder="Name" />
           <Row gap={7} wrap>{INKS.map((c, i) => <Col key={c} w={28} h={28} radius={14} bg={c} border={me.ink === i ? 'text' : 'surface'} borderW={3} onPress={() => cast.put(on, { ink: i })} label={`Colour ${i + 1}`} />)}<Button kind="quiet" size="sm" onPress={() => cast.put(on, { shape: (me.shape + 1) % SHAPES.length })}>Shape</Button></Row>

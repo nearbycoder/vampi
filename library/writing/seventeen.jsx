@@ -3,14 +3,14 @@ export const page = { title: 'Seventeen', icon: 'sun', about: 'Haiku, with the s
   fonts: { body: 'serif', title: 'serif' }, radius: { control: 20, card: 0 } } }
 export const samples = { './haiku': [
   { day: today(-2), lines: ['Frost on the window', 'the neighbour scrapes one small hole', 'and drives off through it'] },
-  { day: today(-9), lines: ['Last leaf on the birch', 'the whole street has an opinion', 'about when it falls'] },
+  { day: today(-9), lines: ['Last leaf on the birch', 'the street has an opinion', 'about when it falls'] },
   { day: today(-20), lines: ['Kettle, then silence', 'two cups out of old habit', 'I put one away'] } ] }
 const WANT = [5, 7, 5], KNOWN = { every: 2, evening: 2, fire: 1, hour: 1, poem: 2, quiet: 2, being: 2, idea: 3, area: 3, science: 2, people: 2, little: 2, table: 2, chocolate: 2, different: 2, something: 2, somewhere: 2, sometimes: 2, lonely: 2, silence: 2, once: 1, opinion: 3, neighbour: 2 }
 const syllables = w => {
   w = w.toLowerCase().replace(/[^a-z]/g, '')
   if (!w) return 0
   if (KNOWN[w]) return KNOWN[w]
-  const bare = w.length > 3 ? w.replace(/([^laeiouy])e$/, '$1').replace(/([^aeioutd])ed$/, '$1').replace(/([^aeioucsxzgh])es$/, '$1') : w
+  const bare = w.length > 2 ? w.replace(/([aeiouy]l|[^laeiouy])e$/, '$1').replace(/([^aeioutd])ed$/, '$1').replace(/([aeiouy]l|[^laeioucsxzgh])es$/, '$1') : w
   return Math.max(1, bare.match(/[aeiouy]+/g)?.length ?? 1)
 }
 const total = l => l.split(/\s+/).reduce((n, w) => n + syllables(w), 0)
