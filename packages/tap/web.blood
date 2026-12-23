@@ -1,0 +1,85 @@
+/// Public web pages that hold data: JSON, RSS and Atom. GET only.
+///
+/// The system's `curl` does the transfer, because Blood's own TLS is not audited yet. We resolve
+/// the name ourselves, refuse any address that is not on the public internet, and pin curl to the
+/// addresses we checked. A name that answers differently a moment later gains nothing. Redirects
+/// come back here and are checked the same way.
+namespace tap
+
+priv const MAX_BODY: u64 = 2_097_152
+priv const MAX_HOPS: u64 = 5
+
+/// The addresses `host` may be read from. One private answer spoils them all.
+priv fn public_addresses(host: str) -> Vec<str> needs { std.sys.Dns } fails { Trouble } {
+    let found = std.sys.Dns.resolve(host) catch {
+        std.sys.DnsError.InvalidHost { .. } | std.sys.DnsError.NotFound { .. } => fail Trouble { why: "there is no host called $host", wait_ms: 10 * veins.MINUTE },
+        _ => fail Trouble { why: "$host could not be looked up", wait_ms: veins.MINUTE },
+    }
+    let out: Vec<str> = []
+    for a in found {
+        let .Some(ip) = (try std.sys.IpAddr.parse(a)).ok() else { continue }
+        if !veins.is_public(ip) { fail Trouble { why: "$host leads to a private address; only the public web can be read", wait_ms: veins.HOUR } }
+        out.push(if ip is .V6(_) { "[$a]" } else { a.clone() })
+    }
+    if out.len() == 0 { fail Trouble { why: "$host has no address", wait_ms: 10 * veins.MINUTE } }
+    out
+}
+
+priv fn fetch_web(source: std.json.Value, old: Memory) -> veins.Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { Trouble } {
+    let look = veins.Look { now: now_ms(), until: now_ms() + 6 * veins.HOUR }
+    let url = veins.web_href(glamour.str_at(source, "web"))
+    let news = news_only(old, look.now)
+    loop (hop: u64 = 0) {
+        let r = get(url, news)?
+        if r.status == 304 { break .Unchanged { state: remember(old, source), wait_ms: web_wait(r) } }
+        if r.status == 200 {
+            let items = veins.web_items(source, url, r.body, mut look) catch { veins.Unreadable { why } => fail Trouble { why, wait_ms: veins.HOUR } }
+            break settle(source, old, r, look, move items, web_wait(r))
+        }
+        let to = header(r, "location")
+        if r.status < 300 || r.status > 399 || to == "" { fail web_trouble(r, url, look.now) }
+        if hop >= MAX_HOPS { fail Trouble { why: "$url redirects too many times", wait_ms: veins.HOUR } }
+        let next = (try std.url.resolve(url, to)).ok()
+        url = match next { .Some(u) => u.text.clone(), .None => fail Trouble { why: "$url redirects to an address that cannot be read", wait_ms: veins.HOUR } }
+        if veins.web_problem(url) is .Some(p) { fail Trouble { why: "it redirects, and $p", wait_ms: veins.HOUR } }
+        continue(hop + 1)
+    }
+}
+
+/// One GET of an address whose host has just been checked. curl reads no settings file, uses no
+/// proxy, follows nothing and speaks only HTTPS.
+priv fn get(url: str, news: Vec<str>) -> Reply needs { std.sys.Process, std.sys.Dns } fails { Trouble } {
+    let .Some(u) = (try std.url.parse(url)).ok() else { fail Trouble { why: "the address cannot be read", wait_ms: veins.HOUR } }
+    if veins.web_problem(url) is .Some(p) { fail Trouble { why: p, wait_ms: veins.HOUR } }
+    let args: Vec<str> = ["-q", "--silent", "--show-error", "--include", "--globoff", "--proto", "=https", "--noproxy", "*",
+        "--connect-timeout", "10", "--max-time", "25", "--max-filesize", "$MAX_BODY", "--user-agent", "vampi",
+        "--header", "Accept: application/json, application/atom+xml, application/rss+xml, application/xml;q=0.9, */*;q=0.5"]
+    if veins.literal(u.host) is .None {
+        let port = match u.port { .Some(p) => p.to_u64(), .None => 443u64 }
+        args.push("--resolve")
+        args.push("${u.host}:$port:${std.text.join(public_addresses(u.host)?, ",")}")
+    }
+    for h in news { args.push("--header"); args.push(h.clone()) }
+    args.push("--url")
+    args.push(u.text.clone())
+    let said = run("curl", args, 30)?
+    if said.code == 63 || said.out.len() > MAX_BODY + 65_536 { fail Trouble { why: "${u.host} sent more than 2 MB", wait_ms: veins.HOUR } }
+    if said.code != 0 { fail Trouble { why: "${u.host} could not be read: ${first_line(said.err)}", wait_ms: 2 * veins.MINUTE } }
+    parse_reply(said.out) ?? fail Trouble { why: "${u.host} did not answer in HTTP", wait_ms: 10 * veins.MINUTE }
+}
+
+priv fn web_trouble(r: Reply, url: str, now: i64) -> Trouble {
+    let retry = retry_after(r, now)
+    if r.status == 429 || r.status == 503 { return Trouble { why: "$url asked us to slow down", wait_ms: std.num.max(retry, 5 * veins.MINUTE) } }
+    if r.status >= 500 { return Trouble { why: "$url is having trouble (${r.status})", wait_ms: 2 * veins.MINUTE } }
+    Trouble { why: "$url answered ${r.status}", wait_ms: veins.HOUR }
+}
+
+/// The site's own `max-age`, up to an hour: asking sooner would only get the same copy.
+priv fn web_wait(r: Reply) -> i64 {
+    for part in header(r, "cache-control").split(",") {
+        let p = part.trim()
+        if p.starts_with("max-age=") { return std.num.clamp((std.num.parse_i64(p[8..p.len()]) ?? 0) * 1000, veins.POLL_MS, veins.HOUR) }
+    }
+    veins.POLL_MS
+}
