@@ -15,7 +15,7 @@ fi
 for f in index.html manifest.json shell.css client.js core.js view.js sheet.js faces.js; do cp "apps/web/shell/$f" "$out/$f"; done
 cp assets/icon.svg assets/icon-192.png assets/icon-512.png "$out/"
 cp packages/lair/icons.txt "$out/icons.txt"
-cp -u assets/fonts/web/*.woff2 "$out/fonts/"
+cp assets/fonts/web/*.woff2 "$out/fonts/"
 # The name of a build is the sum of its files.
 rm -f "$out/keeper.js"
 build=$(cat "$out"/*.js "$out/index.html" "$out/shell.css" "$out/core.wasm" "$out/icons.txt" | cksum | cut -d' ' -f1)

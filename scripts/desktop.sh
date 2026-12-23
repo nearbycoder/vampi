@@ -31,7 +31,7 @@ build() {
     blood_here '$ORIGIN/../lib' build vampi_desktop.main --release -o "$out/bin/vampi"
     # The fonts of pages, where apps/desktop/fonts.blood looks for them.
     mkdir -p "$out/share/vampi/fonts"
-    cp -u assets/fonts/native/*.ttf "$out/share/vampi/fonts/"
+    cp assets/fonts/native/*.ttf "$out/share/vampi/fonts/"
     awk 1 third-party/lucide-LICENSE third-party/fonts/*-LICENSE > "$out/share/vampi/fonts/LICENSES.txt"
     if [ "$(uname)" = Linux ]; then
         cp "$(scripts/desktop-wgpu.sh)/lib/libwgpu_native.so" "$out/lib/"
