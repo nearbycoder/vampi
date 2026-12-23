@@ -70,4 +70,5 @@ uint64_t vampi_os_raise(uint64_t host, const uint8_t *token, uint64_t n) {
     return 1;
 }
 uint64_t vampi_os_turn(uint64_t host) { (void)host; return 0; }
+uint64_t vampi_os_dense(uint64_t host) { (void)host; return 0; }
 uint64_t vampi_os_given(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0; }

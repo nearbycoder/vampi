@@ -56,9 +56,10 @@ static void vampi_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_s
 }
 static void vampi_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
     LinuxShell *s = d;
-    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && !s->axis_fine) { vampi_theirs.axis(d, p, t, axis, v); return; }
-    int32_t by = clamp_fp16(-wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4));
-    uint32_t mods = s->axis_fine ? UI_WHEEL_PRECISE | UI_WHEEL_PHASE_CHANGED << UI_WHEEL_PHASE_SHIFT : 0u;
+    (void)p; (void)t;
+    // A notch, which is 15 here, is 24 on every other system. Shift turns it to the side.
+    int32_t by = clamp_fp16(-wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 1.6));
+    uint32_t mods = s->axis_fine ? UI_WHEEL_PRECISE | UI_WHEEL_PHASE_CHANGED << UI_WHEEL_PHASE_SHIFT : s->xkb_st ? xkb_mods(s->xkb_st) : 0u;
     bool down = axis == WL_POINTER_AXIS_VERTICAL_SCROLL;
     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = down ? 0 : by, .b = down ? by : 0, .t_ns = mono_ns() });
 }
@@ -138,6 +139,12 @@ uint64_t vampi_os_turn(uint64_t host) {
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->frame_cb || s->frame_skipped) return 0u;
     (void)wayland_frame_ready(s);
     return 1u;
+}
+
+// The toolkit tells how many pixels it paints only of a window that is not on a screen.
+uint64_t vampi_os_dense(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && !s->dead ? (uint64_t)(effective_scale(s) * 1000.0f + 0.5f) : 0u;
 }
 
 // An accent waits for its letter, as the system's own table for this language has it.

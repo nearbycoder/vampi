@@ -36,9 +36,11 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
   // Takes the place of the desktop's notices, and writes them down.
   const notes = [], bell = start('/usr/bin/python3', ['-I', join(ROOT, 'lab/ref/native/notices.py')])
   createInterface({ input: bell.stdout }).on('line', l => notes.push(l))
-  start('/usr/bin/kwin_wayland', ['--virtual', '--no-lockscreen', '--no-global-shortcuts', '--width', String(width * scale), '--height', String(height * scale), '--scale', String(scale), '--socket', socket], { KWIN_WAYLAND_NO_PERMISSION_CHECKS: '1', KWIN_SCREENSHOT_NO_PERMISSION_CHECKS: '1' })
+  start('/usr/bin/kwin_wayland', ['--virtual', '--no-lockscreen', '--no-global-shortcuts', '--width', String(width), '--height', String(height), '--scale', String(scale), '--socket', socket], { KWIN_WAYLAND_NO_PERMISSION_CHECKS: '1', KWIN_SCREENSHOT_NO_PERMISSION_CHECKS: '1' })
   for (let i = 0; i < 500 && !existsSync(`${run}/${socket}`); i++) await sleep(20)
   env.WAYLAND_DISPLAY = socket
+  // What it is given on its own command line it forgets again.
+  if (scale !== 1) await new Promise(done => start('/usr/bin/kscreen-doctor', [`output.1.scale.${scale}`], { QT_QPA_PLATFORM: 'wayland' }).once('exit', done))
   const built = join(ROOT, 'dist/native/hands'); mkdirSync(join(ROOT, 'dist/native'), { recursive: true })
   execFileSync('/usr/bin/cc', ['-O1', '-o', built, join(ROOT, 'lab/ref/native/hands.c'), '-lwayland-client', '-lm'], { stdio: 'inherit' })
   const hands = start(built, []), waits = []

@@ -147,36 +147,11 @@ PLIST
     echo "$dmg"
 }
 
-# Opens the real window on a desktop nobody sees, so it proves Wayland and Vulkan work, and takes
-# the picture there. A private D-Bus keeps KWin and Spectacle away from your own session.
+# Opens the real window on a desktop nobody sees, so it proves Wayland and Vulkan work, and takes the picture there. The desktop, its
+# message bus and all folders are made for it: nothing of your own session is seen or started.
 smoke() {
-    [ "${1:-}" = inside ] || { exec timeout -k 5 60 dbus-run-session -- "$PWD/scripts/desktop.sh" smoke-inside; }
-    local socket
-    tmp=$(mktemp -d) vampi= # not local: the trap reads these when the script ends
-    socket="vampi-smoke-$$"
     rm -f dist/smoke.png
-    KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --no-lockscreen --width 1280 --height 860 \
-        --socket "$socket" >"$tmp/log" 2>&1 &
-    kwin=$!
-    trap 'kill $vampi $kwin 2>/dev/null; wait; rm -rf "$tmp"' EXIT
-    for _ in $(seq 200); do [ -S "$XDG_RUNTIME_DIR/$socket" ] && break; sleep 0.1; done
-    unset DISPLAY
-    export WAYLAND_DISPLAY="$socket" VAMPI_CONFIG_DIR="$tmp/config"
-    "$out/bin/vampi" >>"$tmp/log" 2>&1 &
-    vampi=$!
-    # A desktop with nothing on it yet is one flat color, which packs into a few KB.
-    for _ in $(seq 8); do
-        sleep 2
-        QT_QPA_PLATFORM=wayland timeout 20 spectacle --background --nonotify --fullscreen \
-            --output "$PWD/dist/smoke.png" >>"$tmp/log" 2>&1 || true
-        [ "$(stat -c %s dist/smoke.png 2>/dev/null || echo 0)" -gt 8000 ] && break
-        rm -f dist/smoke.png
-    done
-    if ! kill -0 "$vampi" 2>/dev/null || ! kill -0 "$kwin" 2>/dev/null || [ ! -s dist/smoke.png ]; then
-        cat "$tmp/log" >&2
-        exit 1
-    fi
-    echo dist/smoke.png
+    timeout -k 5 60 node lab/ref/native/smoke.mjs dist/smoke.png
 }
 
 case "${1:-build}" in
@@ -185,6 +160,5 @@ case "${1:-build}" in
     test) shift; test_it "$@" ;;
     bundle) build; if [ "$(uname)" = Darwin ]; then bundle_macos; else bundle_linux; fi ;;
     smoke) build; smoke ;;
-    smoke-inside) smoke inside ;;
     *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
