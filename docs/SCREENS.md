@@ -38,7 +38,7 @@ Files: `screens/shell`, `home`, `library`, `styles`, `search`, `page-bar`, `envi
 | `notices` (device) | `id`, `text`, `tone` `bad` `good` or blank, `at_ms`, `undo` (id of a change that can be taken back). `.remove` dismisses. Refused actions and `app.notify` make them |
 | `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `app` (the library app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |
 | `versions` | As under Settings, asked with `where: { of: 'pages/board' }`. `<Preview page="pages/board@12">` shows version 12 |
-| `chats`, `messages`, `asks`, `changes`, `agents` | As under Chat. Also `asks.from`: the title of its chat, and `asks.at_ms` |
+| `chats`, `messages`, `asks`, `changes`, `agents` | As under Chat. Also `asks.at_ms`. `asks.from` is where the data comes from; the title of its chat is read from `chats` |
 | `automations` | As under Settings |
 | `library` (made, long) | `id`, `path` (`apps/water`), `title`, `icon`, `about`, `topic`, `dark`, `kept` (id of the page made from it), `look` `{ bg, surface, text, muted, accent, line }`: what its card is drawn with before the code is here |
 | `topics` (made) | `id`, `title`, `count` |

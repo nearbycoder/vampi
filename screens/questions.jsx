@@ -5,21 +5,21 @@ import { ago } from 'kit/words'
 export const page = { title: 'Waiting for you', icon: 'inbox', about: 'Questions of agents and automations' }
 const T = 1798018860000
 export const samples = { asks: [
-  { id: 'a1', chat: 'c2', from: 'Remind the team about Friday', kind: 'allow', status: 'pending', service: 'Slack', title: 'Send a message to #launch in Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'no', name: 'Do not allow' }], at_ms: T - 6 * 60000 },
-  { id: 'a2', chat: 'c5', from: 'A calendar for the launch', kind: 'choose', status: 'pending', title: 'Which day does a week start on?', options: [{ id: 'mon', name: 'Monday' }, { id: 'sun', name: 'Sunday' }], at_ms: T - 50 * 60000 },
+  { id: 'a1', chat: 'c2', kind: 'allow', status: 'pending', service: 'Slack', title: 'Send a message to #launch in Slack', detail: 'Launch review is on Friday at 10:00. Please update your cards on the board before then.', options: [{ id: 'once', name: 'Allow once' }, { id: 'always', name: 'Always allow', always: true }, { id: 'no', name: 'Do not allow' }], at_ms: T - 6 * 60000 },
+  { id: 'a2', chat: 'c5', kind: 'choose', status: 'pending', title: 'Which day does a week start on?', options: [{ id: 'mon', name: 'Monday' }, { id: 'sun', name: 'Sunday' }], at_ms: T - 50 * 60000 },
 ] }
 
 export const usePending = () => useRecords('asks', { where: { status: 'pending' }, sort: '-at_ms' })
 
 // One question with its answers. `plain` leaves out where it comes from.
 export function Question({ ask, plain }) {
-  const asks = useRecords('asks'), s = useStyle()
+  const asks = useRecords('asks'), chat = useRecord('chats', ask.chat), s = useStyle()
   const answer = o => asks.put(ask.id, { status: 'answered', answer: { picks: [o.id], words: '' } })
   return (
     <Col w="fill" gap={12}>
       <Col w="fill" gap={3}>
         <Text weight={s.weights.title}>{ask.title}</Text>
-        {!plain && <Text size="sm" color="muted" lines={1}>{[ask.from, ago(ask.at_ms)].filter(Boolean).join(', ')}</Text>}
+        {!plain && <Text size="sm" color="muted" lines={1}>{[chat?.title, ago(ask.at_ms)].filter(Boolean).join(', ')}</Text>}
         {ask.about && <Text size="sm" color="muted">{ask.about}</Text>}
       </Col>
       {ask.detail && <Text size="sm" lines={6} w="fill">{ask.detail}</Text>}

@@ -102,7 +102,7 @@ export function SettingsHome({ place, news }) {
   const { go } = place, s = useStyle(), [find, setFind] = useState('')
   return (
     <Col w="fill" gap={20} pad={[24, 16, 40, 16]}>
-      <Text size="title" font="title" weight={s.weights.title}>Settings</Text>
+      {!screen.narrow && <Text size="title" font="title" weight={s.weights.title}>Settings</Text>}
       <Input icon="search" value={find} onChange={setFind} placeholder="Find a setting" />
       {find.trim() ? <SettingsFound find={find} onOpen={id => go(id)} /> : [SECTIONS.slice(0, 4), SECTIONS.slice(4)].map((l, i) => (
         <Col key={i} w="fill" bg={s.card.bg} border={s.card.border} borderW={s.line} radius="card" shadow={s.card.shadow} clip>
