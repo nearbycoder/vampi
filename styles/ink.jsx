@@ -1,7 +1,7 @@
 // Pen on paper: outlines drawn by hand, typed text, and a red and a blue pen for what matters.
 import { Question } from 'screens/questions'
 import { ChatState } from 'screens/shell'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { SettingsBack } from 'screens/settings-parts'
 import { ago } from 'kit/words'
 

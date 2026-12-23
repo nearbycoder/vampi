@@ -1,7 +1,7 @@
 // One thing at a time. The page has the whole window; one line at the foot goes, finds, asks and changes. Pressed, it is all there is.
 import { useHome, SetUp } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { useSearch, commandsOf } from 'screens/search'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
@@ -72,8 +72,8 @@ export function SearchLayer({ frame, onClose }) {
   const go = (id, title, icon) => ({ id: 'go/' + id, title, icon, group: 'Go', run: () => frame.go(id, {}) }), words = q.trim()
   const rows = words ? found : [
     ...(asks ? [go('questions', asks === 1 ? 'One question waits' : `${asks} questions wait`, 'help')] : []), ...pages.filter(p => p.id !== frame.at).slice(0, 12).map(p => ({ id: p.id, title: p.title, icon: p.icon ?? 'file', group: 'Page', detail: ago(p.opened_ms), run: () => frame.go(p.id) })),
-    go('home', 'Home', 'home'), go('chat', 'Chats', 'chat'), go('library', 'Library', 'grid'), go('styles', 'Styles', 'palette'), go('settings', 'Settings', 'settings'),
-    ...commandsOf(frame).filter(c => !['home', 'library', 'styles', 'settings'].includes(c.id)).map(c => ({ ...c, group: 'Do' })), { id: 'env', title: `${here?.env_name ?? 'Vampi'}, change environment`, icon: 'server', group: 'Do', run: () => frame.setOver('environments') },
+    go('home', 'Home', 'home'), go('chat', 'Chats', 'chat'), go('styles', 'Styles', 'palette'), go('settings', 'Settings', 'settings'),
+    ...commandsOf(frame).filter(c => !['home', 'styles', 'settings'].includes(c.id)).map(c => ({ ...c, group: 'Do' })), { id: 'env', title: `${here?.env_name ?? 'Vampi'}, change environment`, icon: 'server', group: 'Do', run: () => frame.setOver('environments') },
     ...chats.slice(0, 6).map(c => ({ id: 'c' + c.id, title: c.title || 'New chat', icon: 'chat', group: 'Chat', detail: c.waits ? 'Needs you' : ago(c.at_ms), run: () => frame.openChat(c.id) })),
   ]
   const on = Math.min(at, rows.length - 1), first = Math.max(0, on - 5), run = r => { if (!r) return; onClose(); r.run() }, size = phone ? 23 : 30, side = phone ? 20 : Math.round(W * 0.16)

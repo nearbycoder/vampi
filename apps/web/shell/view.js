@@ -126,7 +126,7 @@ export class View {
       for (const p of all.length > 1 ? all : [e]) changed = point(MOVED, p) || changed
       this.did(changed)
     })
-    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)); this.atOnce() })
+    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)); this.atOnce(); this.hear() })
     on(el, 'pointercancel', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(GONE, e)) })
     on(el, 'pointerleave', e => { if (id === null) this.did(point(GONE, e)) })
     on(el, 'contextmenu', e => { if (!field(e)) e.preventDefault() })

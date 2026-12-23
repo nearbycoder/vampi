@@ -24,7 +24,7 @@ const CLOTH = { from: '#4a1722', to: '#351019', angle: 150 }, ROMAN = ['i', 'ii'
 // Chapters: the pages with numbers, and what belongs to the book itself with small roman ones.
 function useBook(frame) {
   const { pages, ...rest } = usePlaces()
-  const front = [['home', 'Title page'], ['chat', 'Chats'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']].map(([id, title], i) => ({ id, title, leaf: ROMAN[i] })), body = pages.map((p, i) => ({ id: p.id, title: p.title, about: p.about, broken: p.broken, leaf: String(i + 1) }))
+  const front = [['home', 'Title page'], ['chat', 'Chats'], ['styles', 'Styles'], ['settings', 'Settings']].map(([id, title], i) => ({ id, title, leaf: ROMAN[i] })), body = pages.map((p, i) => ({ id: p.id, title: p.title, about: p.about, broken: p.broken, leaf: String(i + 1) }))
   const all = [front[0], ...body, ...front.slice(1)], i = all.findIndex(l => l.id === frame.at)
   return { ...rest, front, body, i, leaf: all[i]?.leaf ?? '', before: i > 0 ? all[i - 1] : null, next: i >= 0 ? all[i + 1] : all[0] }
 }

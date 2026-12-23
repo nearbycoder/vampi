@@ -1,7 +1,7 @@
 // A newspaper: a nameplate, sections across the page, and a front page set in columns with rules between them.
 import { useHome, SetUp } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -60,7 +60,7 @@ export function WideFrame({ frame }) {
         {sections.map(x => <Word key={x.id} on={frame.at === x.id} onPress={() => frame.go(x.id)}>{x.title}</Word>)}
         {pages.length > few && <Word onPress={() => frame.setOver('search')}>{`${pages.length - few} more`}</Word>}
         <Space />
-        {[['library', 'Library'], ['chat', 'Chats'], ['styles', 'Styles'], ['settings', 'Settings']].map(([id, t]) => <Word key={id} on={frame.at === id} onPress={() => frame.go(id, {})}>{t}</Word>)}
+        {[['chat', 'Chats'], ['styles', 'Styles'], ['settings', 'Settings']].map(([id, t]) => <Word key={id} on={frame.at === id} onPress={() => frame.go(id, {})}>{t}</Word>)}
       </Row>
       <Rule />
       <OfflineBar /><PageTrouble page={frame.at} />
@@ -104,7 +104,7 @@ function Contents({ frame, pages, asks }) {
     <Scroll w="fill" h="fill" gap={0} pad={[6, 16, 24, 16]}>
       {asks > 0 && row('questions', asks === 1 ? 'One question waits for you' : `${asks} questions wait for you`, 'An agent goes on as soon as you answer', () => frame.go('questions'))}
       {pages.map(p => row(p.id, p.title, p.broken ? 'Its last change does not work' : p.about, () => frame.go(p.id)))}
-      {row('library', 'Library', 'Apps to keep and change', () => frame.go('library'))}{row('styles', 'Styles', 'How all of it looks', () => frame.go('styles'))}{row('settings', 'Settings', 'Agents, integrations, safety', () => frame.go('settings'))}{row('undo', 'Undo the last change', '', () => app.do('undo'))}
+      {row('styles', 'Styles', 'How all of it looks', () => frame.go('styles'))}{row('paste', 'Paste', 'A page or a style that was copied', () => app.do('paste'))}{row('settings', 'Settings', 'Agents, integrations, safety', () => frame.go('settings'))}{row('undo', 'Undo the last change', '', () => app.do('undo'))}
     </Scroll>
   )
 }
@@ -152,19 +152,15 @@ export function Home() {
       <Rule />
       {phone ? rest.slice(0, 5).map(p => <Story key={p.id} page={p} w={main} words />) : <Grid cols={pair ? 2 : 1} gap={[gap, 26]}>{rest.slice(0, 6).map(p => <Story key={p.id} page={p} w={half} />)}</Grid>}
     </Col>
-  ) : <Col w={main} gap={10}><Text font="didone" size={phone ? 38 : 58} weight={900} leading={1.04}>Nothing has been made yet</Text><Text size="lg">Say what you need, or take an app from the library and change it.</Text><Row><Button onPress={() => app.open('library')}>Open the library</Button></Row></Col>
+  ) : <Col w={main} gap={10}><Text font="didone" size={phone ? 38 : 58} weight={900} leading={1.04}>Nothing has been made yet</Text><Text size="lg">Say what you need, or paste a page that was copied on the website or in another Vampi.</Text><Row><Button onPress={() => app.do('paste')}>Paste a page</Button></Row></Col>
   if (phone) return <Col w="fill" gap={24} pad={[16, 16, 40, 16]}>{wants}{story}{order}{wrong}{letters}</Col>
   return (
     <Row w="fill" gap={gap} align="stretch" pad={[20, 0, 40, 0]}>
-      <Col w={side} gap={24}>{order}{wrong}{letters}</Col><Col w={1} h="fill" bg="line" />
+      <Col w={side} gap={24}>{order}{wrong}</Col><Col w={1} h="fill" bg="line" />
       {story}<Col w={1} h="fill" bg="line" />
-      <Col w={side} gap={24}>{wants}<Column title="From the library" action="All" onAction={() => app.open('library')}><FromShelf w={side} /></Column></Col>
+      <Col w={side} gap={24}>{wants}{letters}</Col>
     </Row>
   )
-}
-function FromShelf({ w }) {
-  const apps = useRecords('library'), at = now() / 864e5 | 0
-  return <Col w="fill" gap={18} pad={[0, 8]}>{Array.from({ length: Math.min(3, apps.length) }, (_, i) => apps[(at * 5 + i * 7) % apps.length]).filter(Boolean).map(a => <Row key={a.id} w="fill" gap={12} align="start" label={a.title} onPress={() => app.open('library', { q: a.title })}><Picture of={a} w={96} view={[960, 760]} /><Col grow gap={2}><Text font="didone" size={up(18)} weight={700} leading={1.1}>{a.title}</Text><Text size="sm" color="muted" lines={2}>{a.about}</Text></Col></Row>)}</Col>
 }
 
 // ---- parts

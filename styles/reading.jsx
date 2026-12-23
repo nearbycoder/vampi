@@ -1,7 +1,7 @@
 // A reading room in the evening: dark wood, lamplight on cream letters, wide lines and nothing that hurries.
 import { ChatState } from 'screens/shell'
 import { PageMenu } from 'screens/page-bar'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { SettingsBack } from 'screens/settings-parts'
 import { EnvironmentMenu } from 'screens/environments'
 import { ago } from 'kit/words'

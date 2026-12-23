@@ -20,7 +20,7 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const GROUND = '#a9beb4', RINGS = '#9ab1a6', BAR = 44
-const FIXED = [['home', 'home', 'Start'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const FIXED = [['home', 'home', 'Start'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const iconOf = (id, pages) => FIXED.find(f => f[0] === id)?.[1] ?? pages.find(p => p.id === id)?.icon ?? 'file'
 const nameOf = (id, pages) => FIXED.find(f => f[0] === id)?.[2] ?? pages.find(p => p.id === id)?.title ?? id.split('/').pop()
 
@@ -208,7 +208,7 @@ export function Home() {
       {asks.length > 0 && box(asks.length === 1 ? 'One question waits for you' : `${asks.length} questions wait for you`, asks.length > 1 && <Button size="sm" kind="quiet" onPress={() => app.open('questions')}>All</Button>, <Col w="fill" pad={12} border="line" borders="t"><Question ask={asks[0]} /></Col>)}
       {(working.length > 0 || trouble.length > 0) && box('Going on', null, <Col w="fill" gap={0}>{working.map(c => <Row key={c.id} w="fill" minH={34} pad={[12, 4]} gap={10} border="line" borders="t" label={c.title} onPress={() => app.open('chat', { chat: c.id })}><Spinner size={14} /><Text size="sm" weight={500} lines={1}>{c.title}</Text><Text size="sm" color="muted" lines={1} grow>{c.activity || 'Working'}</Text></Row>)}
         {trouble.map(t => <Row key={t.id} w="fill" minH={34} pad={[12, 4]} gap={10} border="line" borders="t" label={t.title} onPress={() => app.open('settings', { section: 'automations', item: t.id })}><Icon name="alert" size={14} color="bad" /><Text size="sm" weight={500} lines={1}>{t.title}</Text><Text size="sm" color="muted" lines={1} grow>{t.why}</Text></Row>)}</Col>)}
-      {box('Pages', <Button size="sm" kind="quiet" onPress={() => app.open('library')}>From the library</Button>, <Col w="fill" gap={0} border="line" borders="t">{head('Name', 'What it is', 'Opened')}{pages.map(p => file(p.id, p.icon ?? 'file', p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Row pad={12}><Text size="sm" color="muted">Pages you make or keep stand here.</Text></Row>}</Col>)}
+      {box('Pages', <Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button>, <Col w="fill" gap={0} border="line" borders="t">{head('Name', 'What it is', 'Opened')}{pages.map(p => file(p.id, p.icon ?? 'file', p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Row pad={12}><Text size="sm" color="muted">Pages you make or paste stand here.</Text></Row>}</Col>)}
       {box('Chats', <Button size="sm" kind="quiet" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button>, <Col w="fill" gap={0} border="line" borders="t">{chats.slice(0, 6).map(c => file(c.id, 'chat', c.title || 'New chat', c.page_title ?? '', ago(c.at_ms), () => app.open('chat', { chat: c.id }), c.unread && <Dot label="New answer" />))}{!chats.length && <Row pad={12}><Text size="sm" color="muted">No chats yet.</Text></Row>}</Col>)}
     </Col>
   )

@@ -2,7 +2,7 @@
 import { ChatState } from 'screens/shell'
 import { PageMenu } from 'screens/page-bar'
 import { SettingsBack } from 'screens/settings-parts'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 
 export const style = {
   title: 'Instrument', about: 'A dark panel with coloured keys and a lit display', dark: true,

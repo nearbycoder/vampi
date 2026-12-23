@@ -1,7 +1,7 @@
 // A conversation first. What is said stands on the left, always, and the page it is about lies beside it.
 import { useHome } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
-import { AppCard, Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -35,7 +35,7 @@ export function WideFrame({ frame }) {
         <Scroll dir="x" grow h={40} gap={6} align="center"><Pill icon="layers" title="All pages" on={frame.at === 'home'} onPress={() => frame.go('home')} />{pages.map(p => <Pill key={p.id} icon={p.icon ?? 'file'} title={p.title} on={frame.at === p.id} onPress={() => frame.go(p.id)} />)}</Scroll>
         {asks > 0 && <Row h={38} pad={[16, 0]} radius={99} bg="warn" label="Open questions" onPress={() => frame.go('questions')}><Text size="sm" weight={800} color="onAccent">{asks === 1 ? 'One question' : `${asks} questions`}</Text></Row>}
         {busy && <Spinner size={16} />}
-        <Round icon="search" label="Search" onPress={() => frame.setOver('search')} /><Round icon="grid" label="Library" on={frame.at === 'library'} onPress={() => frame.go('library')} /><Round icon="palette" label="Styles" on={frame.at === 'styles'} onPress={() => frame.go('styles')} /><Round icon="settings" label="Settings" on={frame.at === 'settings'} onPress={() => frame.go('settings')} />
+        <Round icon="search" label="Search" onPress={() => frame.setOver('search')} /><Round icon="palette" label="Styles" on={frame.at === 'styles'} onPress={() => frame.go('styles')} /><Round icon="settings" label="Settings" on={frame.at === 'settings'} onPress={() => frame.go('settings')} />
       </Row>
       <Row w="fill" h="fill" gap={14} align="stretch">
         {talk > 0 && <Col w={talk} h="fill" gap={0}><Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => { frame.setDock(false); frame.fold(true) }} /></Col>}
@@ -59,7 +59,7 @@ export function WideFrame({ frame }) {
 
 // On a phone the page is on top, and what to say about it always at hand under it.
 export function PhoneFrame({ frame }) {
-  const { pages, asks, waits, busy } = usePlaces(), here = useRecord('session', 'this'), page = !['chat', 'home', 'library', 'styles', 'settings'].includes(frame.at)
+  const { pages, asks, waits, busy } = usePlaces(), here = useRecord('session', 'this'), page = !['chat', 'home', 'styles', 'settings'].includes(frame.at)
   const [away, setAway] = useState('')
   const talk = frame.bar || (page && away !== frame.at && !frame.browse)
   return (
@@ -73,7 +73,7 @@ export function PhoneFrame({ frame }) {
         <Scroll w="fill" h="fill" gap={8} pad={[6, 14, 24, 14]}>
           <Stack w="fill"><Row w="fill" h={54} gap={12} pad={[16, 0]} radius={18} bg="surface" label="Environments" onPress={() => frame.setOver('environments')}><Logo size={18} /><Text weight={700} grow>{here?.env_name ?? 'Vampi'}</Text><Text size="sm" color="muted">Change machine</Text></Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
           {asks > 0 && <Row w="fill" h={54} pad={[16, 0]} radius={18} bg="warn" label="Open questions" onPress={() => frame.go('questions')}><Text weight={800} color="onAccent">{asks === 1 ? 'One question waits for you' : `${asks} questions wait for you`}</Text></Row>}
-          <Row w="fill" gap={8} wrap>{[['home', 'layers', 'All pages'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']].map(([id, icon, t]) => <Pill key={id} icon={icon} title={t} on={frame.at === id} onPress={() => frame.go(id)} />)}<Pill icon="undo" title="Undo" onPress={() => app.do('undo')} /></Row>
+          <Row w="fill" gap={8} wrap>{[['home', 'layers', 'All pages'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']].map(([id, icon, t]) => <Pill key={id} icon={icon} title={t} on={frame.at === id} onPress={() => frame.go(id)} />)}<Pill icon="clipboard" title="Paste" onPress={() => app.do('paste')} /><Pill icon="undo" title="Undo" onPress={() => app.do('undo')} /></Row>
           <Col w="fill" gap={0} radius={22} bg="surface" pad={[16, 6]}>{pages.map((p, i) => <Row key={p.id} w="fill" minH={56} gap={14} border={i ? 'line' : undefined} borders="t" label={p.title} onPress={() => frame.go(p.id)}><Icon name={p.icon ?? 'file'} size={20} color="accent" /><Col grow gap={0}><Text weight={700} lines={1}>{p.title}</Text><Text size="sm" color="muted" lines={1}>{p.about}</Text></Col></Row>)}</Col>
         </Scroll>
       ) : (
@@ -88,15 +88,13 @@ export function PhoneFrame({ frame }) {
 
 // The pages, since what to ask stands beside them.
 export function Home() {
-  const { pages, working, asks, trouble } = useHome(), apps = useRecords('library'), phone = screen.narrow, pad = phone ? 16 : 26, w = screen.width - pad * 2, cols = phone ? 2 : Math.max(2, Math.floor(w / 250)), gap = phone ? 14 : 20, each = Math.floor((w - gap * (cols - 1)) / cols), view = phone ? [390, 340] : [960, 640]
-  const head = (t, end) => <Row w="fill" h={32}><Text size="lg" weight={800} grow>{t}</Text>{end}</Row>
+  const { pages, working, asks, trouble } = useHome(), phone = screen.narrow, pad = phone ? 16 : 26, w = screen.width - pad * 2, cols = phone ? 2 : Math.max(2, Math.floor(w / 250)), gap = phone ? 14 : 20, each = Math.floor((w - gap * (cols - 1)) / cols), view = phone ? [390, 340] : [960, 640]
   return (
     <Col w="fill" gap={26} pad={[12, pad, 40, pad]}>
       {asks[0] && <Col w="fill" pad={18} radius={22} bg="surface" border="warn" borderW={2}><Question ask={asks[0]} /></Col>}
       {[...working, ...trouble].map(c => <Row key={c.id} w="fill" minH={50} gap={12} pad={[18, 8]} radius={18} bg="surface" label={c.title} onPress={() => (c.why ? app.open('settings', { section: 'automations', item: c.id }) : app.open('chat', { chat: c.id }))}>{c.why ? <Icon name="alert" size={17} color="bad" /> : <Spinner size={17} color="accent" />}<Text weight={700} lines={1}>{c.title}</Text><Row grow><Text size="sm" color="muted" lines={1}>{c.why ?? (c.activity || 'Working')}</Text></Row></Row>)}
       {pages.length > 0 && <Row w="fill" gap={gap} wrap align="start">{pages.map(p => <Col key={p.id} w={each} gap={8} label={`Open ${p.title}`} hover={{ opacity: 0.88 }} onPress={() => app.open(p.id)}><Picture of={p} w={each} view={view} /><Row w="fill" gap={8} pad={[6, 0]}><Text weight={700} lines={1} grow>{p.title}</Text><Text size="xs" color="muted">{ago(p.opened_ms)}</Text></Row></Col>)}</Row>}
-      {!pages.length && <Empty icon="layers" title="No pages yet">Say what you need, or keep an app from the library.</Empty>}
-      {apps.length > 0 && <Col w="fill" gap={12}>{head('From the library', <Button kind="quiet" size="sm" onPress={() => app.open('library')}>All of it</Button>)}<Row w="fill" gap={gap} align="start">{Array.from({ length: Math.min(cols, apps.length) }, (_, i) => <AppCard key={i} app={apps[(11 + i * 7) % apps.length]} w={each} view={view} onPress={() => app.open('library', { q: apps[(11 + i * 7) % apps.length]?.title })} />)}</Row></Col>}
+      {!pages.length && <Empty icon="layers" title="No pages yet" action={<Button icon="clipboard" onPress={() => app.do('paste')}>Paste a page</Button>}>Say what you need, or paste a page that was copied.</Empty>}
     </Col>
   )
 }

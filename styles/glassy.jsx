@@ -1,7 +1,7 @@
 // Night behind glass: deep fields of colour far off, thin lit edges, and a bar of light at the foot that holds every place.
 import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -76,7 +76,7 @@ export function WideFrame({ frame }) {
           </Col>
           {dock > 0 && <Col w={dock} h="fill" gap={0} radius={24} bg="bg" border={EDGE} clip><Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} /></Col>}
         </Row>
-        <Row w="fill" h={foot} justify="center"><Row w="hug" maxW={W - 28} h={54} gap={3} pad={[6, 0]} radius={99} bg={PANE} border={EDGE} frost={40}>{place('home', 'home', 'Home')}{place('library', 'grid', 'Library')}{place('chat', 'chat', 'Chats', waits && '#ffd27d')}{bar}{pages.slice(0, 14).map(p => place(p.id, p.icon ?? 'file', p.title, p.broken && '#ff9fae'))}{bar}{place('styles', 'palette', 'Styles')}{place('settings', 'settings', 'Settings')}<Light icon="undo" title="Undo the last change" onPress={() => app.do('undo')} /><Light icon="search" title="Search" onPress={() => frame.setOver('search')} /></Row></Row>
+        <Row w="fill" h={foot} justify="center"><Row w="hug" maxW={W - 28} h={54} gap={3} pad={[6, 0]} radius={99} bg={PANE} border={EDGE} frost={40}>{place('home', 'home', 'Home')}{place('chat', 'chat', 'Chats', waits && '#ffd27d')}{bar}{pages.slice(0, 14).map(p => place(p.id, p.icon ?? 'file', p.title, p.broken && '#ff9fae'))}{bar}{place('styles', 'palette', 'Styles')}{place('settings', 'settings', 'Settings')}<Light icon="undo" title="Undo the last change" onPress={() => app.do('undo')} /><Light icon="search" title="Search" onPress={() => frame.setOver('search')} /></Row></Row>
       </Col>
     </Stack>
   )

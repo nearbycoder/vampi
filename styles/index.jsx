@@ -20,8 +20,8 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const WOOD = '#5a3823', EDGE = '#3c2415', DARK = '#24150c', BRASS = '#c9a45c', TABLE = '#cdbfa6', RULE = '#c4473a', LINE = '#bcd0dd', LABEL = '#fbf3dc', INK = '#2a2018'
-const DRAWERS = [['pages', 'Pages'], ['chat', 'Chats'], ['home', 'Home'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']]
-const PLACES = ['home', 'library', 'styles', 'settings', 'questions', 'search', 'run', 'models']
+const DRAWERS = [['pages', 'Pages'], ['chat', 'Chats'], ['home', 'Home'], ['styles', 'Styles'], ['settings', 'Settings']]
+const PLACES = ['home', 'styles', 'settings', 'questions', 'search', 'run', 'models']
 
 // Every card there is: a number, a title, and what else is known.
 function useCards(frame) {
@@ -156,6 +156,6 @@ export function Home() {
   ) : <SetUp agents={agents} />
   const wait = asks[0] && <Col w="fill" gap={0} {...paper} border="accent"><Row w="fill" h={40} pad={[16, 0]} bg="accent"><Text font="type" size="md" weight={700} color="onAccent" grow>{waitsFor(asks.length)}</Text>{asks.length > 1 && <Row h={40} label="All questions" onPress={() => app.open('questions')}><Text size={up(14)} weight={600} color="onAccent" underline>All</Text></Row>}</Row><Col w="fill" pad={16}><Question ask={asks[0]} /></Col></Col>
   const talk = <Col w="fill" gap={0} {...paper}><Row w="fill" h={44} pad={[0, 6, 0, 14]} border={RULE} borders="b" borderW={1.5}><Text font="type" size="lg" weight={700} grow>Chats</Text><Button size="sm" kind="quiet" onPress={() => app.open('chat', { chat: 'new' })}>New</Button></Row>{trouble.map(t => line({ id: t.id, title: t.title, end: 'Failed', hot: true }, () => app.open('settings', { section: 'automations', item: t.id })))}{cards.chat.slice(0, 8).map(c => line(c))}{!cards.chat.length && <Row pad={14}><Text color="muted">No chats yet.</Text></Row>}<Space h={14} /></Col>
-  const mine = <Col w="fill" gap={12}><Row w="fill" h={34}><Text font="type" size={19} weight={700} grow>Pages</Text><Button size="sm" kind="quiet" onPress={() => app.open('library')}>Library</Button></Row>{near.length ? <Grid minCol={phone ? 280 : 210} gap={12}>{near.map(c => <IndexCard key={c.id} c={c} h={phone ? 118 : 128} />)}</Grid> : <Text color="muted">Pages you make or keep get a card here.</Text>}</Col>
+  const mine = <Col w="fill" gap={12}><Row w="fill" h={34}><Text font="type" size={19} weight={700} grow>Pages</Text><Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button></Row>{near.length ? <Grid minCol={phone ? 280 : 210} gap={12}>{near.map(c => <IndexCard key={c.id} c={c} h={phone ? 118 : 128} />)}</Grid> : <Text color="muted">Pages you make or paste get a card here.</Text>}</Col>
   return <Col w="fill" align="center" pad={[phone ? 14 : 28, 0, 44, 0]}><Col w={W} gap={phone ? 20 : 26}>{two ? <Row w="fill" gap={26} align="start"><Col grow gap={26}>{ask}{mine}</Col><Col w={Math.round(W * 0.36)} gap={22}>{wait}{talk}</Col></Row> : <>{ask}{wait}{mine}{talk}</>}</Col></Col>
 }

@@ -1,7 +1,7 @@
 // Very large and quiet. One thing after another, plain words on every button, and room around everything.
 import { ChatState } from 'screens/shell'
 import { PageMenu } from 'screens/page-bar'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { SettingsBack } from 'screens/settings-parts'
 import { StepMark } from 'screens/run'
 import { EnvironmentMenu, EnvironmentName } from 'screens/environments'
@@ -48,7 +48,7 @@ export function SettingGroup({ title, about, action, children, plain }) {
 // ---- the frame's parts
 
 export function SidebarHead({ frame }) { return <Col w="fill" gap={0} pad={[10, 0, 4, 0]}><EnvironmentName onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')} />{frame.over === 'environments' && <Stack w="fill"><EnvironmentMenu onClose={() => frame.setOver('')} /></Stack>}</Col> }
-export function SidebarNav({ frame }) { return <Col w="fill" gap={4}><SidebarRow icon="home" title="Home" on={frame.at === 'home'} onPress={() => frame.go('home')} /><SidebarRow icon="search" title="Search" onPress={() => frame.setOver('search')} /><SidebarRow icon="grid" title="Library" on={frame.at === 'library'} onPress={() => frame.go('library')} /><SidebarRow icon="chat" title="Chats" on={frame.at === 'chat'} onPress={() => frame.go('chat', {})} /></Col> }
+export function SidebarNav({ frame }) { return <Col w="fill" gap={4}><SidebarRow icon="home" title="Home" on={frame.at === 'home'} onPress={() => frame.go('home')} /><SidebarRow icon="search" title="Search" onPress={() => frame.setOver('search')} /><SidebarRow icon="chat" title="Chats" on={frame.at === 'chat'} onPress={() => frame.go('chat', {})} /></Col> }
 export function SidebarRow({ icon, title, on, end, onPress, tone, label, about }) { return <Row w="fill" minH={50} gap={13} pad={[13, about ? 8 : 0]} radius={14} bg={on ? 'accent' : undefined} hover={on ? undefined : { bg: 'raised' }} label={label ?? title} onPress={onPress}>{icon && <Icon name={icon} size={23} stroke={1.9} color={on ? 'onAccent' : 'accent'} />}<Col grow gap={0}><Text size={up(18)} lines={1} color={on ? 'onAccent' : tone ?? 'text'} weight={on ? 600 : 500}>{title}</Text>{about && <Text size="xs" lines={1} color={on ? 'onAccent' : 'muted'}>{about}</Text>}</Col>{!on && end}</Row> }
 export function SidebarSection({ title, children }) { return <Col w="fill" gap={3} pad={[22, 0, 0, 0]}><Row w="fill" h={36} pad={[13, 0]}><Text size="sm" weight={600} color="muted">{title}</Text></Row>{children}</Col> }
 export function SidebarChats() { return null }
@@ -71,7 +71,6 @@ export function RecentPages({ pages, w }) {
   const phone = screen.narrow, pic = phone ? 104 : 190
   return <HomeSection title="Your pages"><Col w="fill" gap={14}>{pages.slice(0, phone ? 5 : 4).map(p => <Row key={p.id} w="fill" gap={phone ? 16 : 24} pad={14} radius={22} bg="surface" shadow={{ y: 2, blur: 14, color: '#1a2a2214' }} hover={{ bg: '#f8faf7' }} label={`Open ${p.title}`} onPress={() => app.open(p.id)}><Picture of={p} w={pic} h={Math.round(pic * 0.62)} view={[960, 595]} /><Col grow gap={4}><Text size="lg" weight={600} lines={2} leading={1.15}>{p.title}</Text><Text size="sm" color="muted" lines={1}>{ago(p.opened_ms)}</Text></Col></Row>)}</Col></HomeSection>
 }
-export function FromLibrary() { return null }
 export function Prompt({ message, last, docked, onEdit }) { return <Col w="fill" align="end" gap={8}><Col w="hug" maxW={docked || screen.narrow ? '94%' : 640} pad={[24, 18]} radius={22} bg="raised"><Text select>{message.text}</Text></Col>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit}>Change what I wrote</Button>}</Col> }
 export function StepLine({ status, icon, title, detail, end, open, onPress, children }) { const s = useStyle(); return <Col w="fill" gap={0}><Row w="fill" minH={48} pad={[12, 6]} gap={13} radius={14} label={title} onPress={onPress} hover={onPress ? { bg: 'raised' } : undefined}><StepMark status={status} icon={icon} /><Text size={up(18)} lines={1} color={status === 'failed' ? 'bad' : 'text'}>{title}</Text><Text size="sm" color="muted" lines={1} grow>{beside(s, title, detail, 120)}</Text>{onPress && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={20} color="muted" />}</Row>{open && <Col w="fill" gap={12} pad={[4, 12, 16, 40]}>{children}</Col>}</Col> }
 export function ChatRow({ chat, on, onOpen, onMore }) { return <Row w="fill" h="fill" pad={[0, 4, 0, 14]} gap={10} radius={14} bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={chat.title || 'New chat'} onPress={onOpen}><Text lines={1} size="sm" weight={on || chat.unread ? 600 : 500} grow>{chat.title || 'New chat'}</Text><ChatState chat={chat} /><Stack w={34} h={34} align="center" justify="center" radius={10} hover={{ bg: 'surface' }} label={'More for ' + (chat.title || 'this chat')} onPress={onMore}><Icon name="more" size={20} /></Stack></Row> }

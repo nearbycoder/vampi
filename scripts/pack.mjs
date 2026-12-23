@@ -1,14 +1,15 @@
 #!/usr/bin/env node
-// Packs everything that ships as source into one file beside the server: the parts of kit/, styles/, screens/, the guide for
-// agents and the library of apps. packages/coven/shelf.blood says how the file is laid out. It needs nothing but Node.
+// Packs what ships as source into one file beside the server: the parts of kit/, screens/, the two styles a new Vampi has and
+// the guide for agents. packages/coven/shelf.blood says how the file is laid out. It needs nothing but Node.
 //
-//   node scripts/pack.mjs [--out dist/vampi.pack] [--copies N]     N: that many apps, made by repeating the library, for tests of size
+//   node scripts/pack.mjs [--out dist/vampi.pack] [--all]     --all: with the catalog of the website, the apps of library/ and every style
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const SHIPPED = ['night', 'day'], CATALOG = process.argv.includes('--all')
 const arg = (name, or) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? or : process.argv[i + 1] }
 
 const hash = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16)
@@ -72,27 +73,18 @@ night = styles.get('styles/night')
 
 const all = [['docs/PAGES.md', '', text('docs/PAGES.md'), {}, ''], ['docs/PROGRAMS.md', '', text('packages/spell/guide.md'), {}, '']]
 for (const dir of ['kit', 'styles', 'screens']) for (const [name, file] of read(dir)) {
+  if (dir === 'styles' && !CATALOG && !SHIPPED.includes(name)) continue
   const source = text(file), at = `${dir}/${name}`, { meta } = describe(at, source, file)
   all.push([at, '', source, meta, ''])
 }
-let apps = []
+const apps = []
 const seen = new Map()
-for (const [name, file] of read('library')) {
+for (const [name, file] of CATALOG ? read('library') : []) {
   const id = path.basename(name), source = text(file), { meta, tags } = describe(`apps/${id}`, source, file)
   if (seen.has(id)) throw Error(`${file} and ${seen.get(id)} have the same name`)
   seen.set(id, file)
   apps.push([`apps/${id}`, path.dirname(name) === '.' ? 'other' : path.dirname(name).split(path.sep)[0], source, meta, tags])
 }
-const copies = Number(arg('copies', 0))
-if (copies) {
-  const words = 'amber basil cedar delta ember flint grove harbor indigo juniper krill lunar maple nickel orbit pepper quartz river saffron tundra umber violet willow xenon yarrow zephyr'.split(' ')
-  apps = Array.from({ length: copies }, (_, i) => {
-    const [at, topic, source, meta, tags] = apps[i % apps.length]
-    const name = `${words[i % 26]} ${words[Math.floor(i / 26) % 26]} ${i}`
-    return [`${at}-${i}`, i % 7 ? topic : words[i % 26], `${source}\n// ${name}\n`, { ...meta, title: `${meta.title} ${name}` }, tags]
-  })
-}
-
 const body = [], index = []
 let at = 0
 for (const [name, topic, source, meta, tags] of [...all, ...apps]) {
@@ -106,4 +98,4 @@ const out = path.resolve(ROOT, arg('out', 'dist/vampi.pack'))
 fs.mkdirSync(path.dirname(out), { recursive: true })
 fs.writeFileSync(`${out}.new`, `vampi-pack 1 ${hash(head + whole)} ${Buffer.byteLength(head)}\n${head}${whole}`)
 fs.renameSync(`${out}.new`, out)
-console.log(`${path.relative(ROOT, out)}: ${all.length - 1} modules, ${apps.length} apps, ${Math.round(fs.statSync(out).size / 1024)} KB`)
+console.log(`${path.relative(ROOT, out)}: ${all.length - 2} modules, ${CATALOG ? `${apps.length} apps, ` : ''}${Math.round(fs.statSync(out).size / 1024)} KB`)

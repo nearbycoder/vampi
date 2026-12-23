@@ -75,7 +75,7 @@ function Sea({ w, h }) {
 export function WideFrame({ frame }) {
   useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, t = 6, slim = frame.slim, side = slim ? 82 : 244, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - t * 2 - side - dock
-  const all = [{ id: 'home', title: 'Home' }, { id: 'library', title: 'Library' }, { id: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, title: p.title, mark: p.broken && 'bad' })), { id: 'styles', title: 'Styles' }, { id: 'settings', title: 'Settings' }], h = Math.max(32, Math.min(50, Math.floor((H - 190) / all.length))), now = all.findIndex(p => p.id === frame.at), at = i => `${reach(i)} ${h * (i + 0.5)}`
+  const all = [{ id: 'home', title: 'Home' }, { id: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, title: p.title, mark: p.broken && 'bad' })), { id: 'styles', title: 'Styles' }, { id: 'settings', title: 'Settings' }], h = Math.max(32, Math.min(50, Math.floor((H - 190) / all.length))), now = all.findIndex(p => p.id === frame.at), at = i => `${reach(i)} ${h * (i + 0.5)}`
   const tool = (icon, label, go) => <Stack w={slim ? 50 : 44} h={slim ? 34 : 40} align="center" justify="center" hover={{ bg: 'raised' }} label={label} tip={label} onPress={go}><Icon name={icon} size={17} stroke={1.6} /></Stack>
   return (
     <Stack w="fill" h="fill" bg="bg">
