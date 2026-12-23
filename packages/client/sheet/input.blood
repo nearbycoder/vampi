@@ -91,6 +91,7 @@ priv fn Sheet.fire_press(mut s: Sheet, i: u64, x: f32, y: f32) {
     let n = s.tree.nodes[i]
     if n.own is .Copy { s.say_text("copy", s.tree.text_of(n.act)); return }
     if n.own is .Open { s.say_text("open", s.tree.text_of(n.act)); return }
+    if n.own is .Cancel { s.drop_doubt(); return }
     if n.on.press < 0 { return }
     let (b, by) = s.measure_of(i)
     s.say_fire(n.on.press)
@@ -112,8 +113,14 @@ priv fn Sheet.fire_drag(mut s: Sheet, key: u64, phase: str) {
 priv fn Sheet.fire_flag(mut s: Sheet, hook: i32, v: str) { if hook >= 0 { s.say_fire(hook); put(mut s.says, v); put(mut s.says, "]}\n") } }
 
 /// What a person typed in field `i`, and that they ended it with Enter.
-pub fn Sheet.typed(mut s: Sheet, i: u64, value: str) { if i < s.tree.nodes.len() { s.fire_words(s.tree.nodes[i].on.change, value) } }
-pub fn Sheet.entered(mut s: Sheet, i: u64, value: str) { if i < s.tree.nodes.len() { s.fire_words(s.tree.nodes[i].on.enter, value) } }
+pub fn Sheet.typed(mut s: Sheet, i: u64, value: str) {
+    if i >= s.tree.nodes.len() { return }
+    if s.tree.nodes[i].own is .Given { s.give_word(i, value) } else { s.fire_words(s.tree.nodes[i].on.change, value) }
+}
+pub fn Sheet.entered(mut s: Sheet, i: u64, value: str) {
+    if i >= s.tree.nodes.len() { return }
+    if s.tree.nodes[i].own is .Given { s.give_word(i, value); s.focus = s.tree.nodes[i].key; let _ = s.key("tab", false, false, true) } else { s.fire_words(s.tree.nodes[i].on.enter, value) }
+}
 priv fn Sheet.fire_words(mut s: Sheet, hook: i32, value: str) { if hook >= 0 { s.say_fire(hook); quoted(mut s.says, std.bytes.of_str(value).view_of()); put(mut s.says, "]}\n") } }
 
 /// The host's own field has the cursor, or no field has.
@@ -137,7 +144,7 @@ pub fn Sheet.hit(s: Sheet, x: f32, y: f32) -> Option<u64> {
 }
 
 /// A node that answers to a press.
-pub fn Node.presses(n: Node) -> bool { n.on.press >= 0 || n.own != .None }
+pub fn Node.presses(n: Node) -> bool { n.on.press >= 0 || (n.own != .None && n.kind != .Entry && n.kind != .Layer) }
 
 /// The part of a text with a press of its own at a point, or the text itself.
 priv fn Sheet.run_at(s: Sheet, i: u64, x: f32, y: f32) -> u64 {
@@ -360,7 +367,7 @@ pub fn Sheet.release(mut s: Sheet, x: f32, y: f32, now: f64, real: bool) -> bool
     }
     if h.dragging { s.fire_drag(h.drag, "end") }
     else if h.beside != 0 {
-        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; s.fire_flag(hook, "") }
+        if s.find(h.beside) is .Some(i) && !s.seen[i].at.has(x, y) { let hook = s.tree.nodes[i].on.close; if s.tree.nodes[i].own is .Cancel { s.drop_doubt() } else { s.fire_flag(hook, "") } }
     }
     else if h.pan != 0 {
         // A finger that rested before it left the glass does not throw.
@@ -536,6 +543,7 @@ pub fn Sheet.key_as(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool, 
     }
     if name == "escape" {
         if s.forget_chosen() { return true }
+        if s.top_layer() is .Some(i) && s.tree.nodes[i].own is .Cancel { s.drop_doubt(); return true }
         if s.top_layer() is .Some(i) && s.tree.nodes[i].on.close >= 0 { let hook = s.tree.nodes[i].on.close; s.fire_flag(hook, ""); return true }
         if s.ring { s.ring = false; s.focus = 0; return true }
         return false

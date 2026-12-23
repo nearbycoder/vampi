@@ -10,7 +10,7 @@ const { chromium } = createRequire(ROOT + '/lab/ref/x.js')('playwright-core')
 const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>html,body{margin:0;height:100%;overflow:hidden}#v{height:100%}</style><div id="v"></div><script type="module">
 import { View } from '/view.js'
 window.log = []; const say = (...a) => { log.push(a); window.after?.(...a) }
-window.view = await View.open(document.querySelector('#v'), { fire: (n, ...a) => say('fire', n, ...a), size: (...a) => say('size', ...a), window: (...a) => say('window', ...a), trusted: a => say('trusted', a), need: a => say('need', a), key: n => { say('key', n) }, copy: t => say('copy', t), open: u => say('open', u) })
+window.view = await View.open(document.querySelector('#v'), { fire: (n, ...a) => say('fire', n, ...a), size: (...a) => say('size', ...a), window: (...a) => say('window', ...a), trusted: (...a) => say('trusted', ...a.filter(x => x !== undefined)), need: a => say('need', a), key: n => { say('key', n) }, copy: t => say('copy', t), open: u => say('open', u) })
 window.ready = true
 </script>`
 const TYPES = { js: 'text/javascript', wasm: 'application/wasm', woff2: 'font/woff2' }
@@ -132,6 +132,22 @@ checks['only a real press starts a Trusted, and not at once'] = async () => {
   await t.p.evaluate(([x, y]) => { for (const type of ['pointerdown', 'pointerup']) document.querySelector('#v canvas').dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 1, button: 0 })) }, [x, y]); await t.rest(); same(await t.log('trusted'), [], 'a press a program made')
   await t.show(page(true)); await new Promise(f => setTimeout(f, 450)); await t.p.mouse.click(x, y); await t.rest()
   const seen = await t.p.evaluate(([x, y]) => { const s = devicePixelRatio; return [...view.canvas.getContext('2d').getImageData((x - 45) * s, y * s, 1, 1).data] }, [x, y]); truth(!(seen[0] === 255 && seen[1] === 0), 'it is painted over'); await t.close()
+}
+checks['what needs a key is asked in a dialog of the client'] = async () => {
+  for (const [width, height, touch] of [[800, 600, false], [390, 700, true]]) {
+    const t = await Tab.open({ width, height, touch }), act = { connection: 'linear', task: 'key' }, page = tree(T('The page'), N('trusted', { k: 't', do: act }), N('col', { k: 'b', w: 380, h: 500, on: { press: 2 } }))
+    const words = proof => JSON.stringify({ id: 'words', button: 'Enter the API key', title: 'Give Linear its key?', lines: [{ name: 'Runs on Studio, with your access to it', value: 'npx linear-mcp --token-from-env --and-some-more words' }], fields: [{ name: 'key', label: 'API key', about: 'From Settings, API in Linear', secret: true }], proof })
+    const answer = async name => { const n = (await t.p.evaluate(() => JSON.parse(view.core.tell(2)))).filter(m => m.name === name).at(-1); await t.p.mouse.click(n.at[0] + n.at[2] / 2, n.at[1] + n.at[3] / 2); await t.rest(200) }
+    await t.show(page); await t.p.evaluate(([a, w]) => view.trust(JSON.stringify(a), w), [act, words('p1')]); await t.rest(500)
+    await t.click('t'); await t.rest(500); same(await t.log('trusted'), [], 'the first press')
+    await t.p.keyboard.type('s3cret'); await t.rest(500)
+    same(await t.p.evaluate(() => [document.activeElement.type, document.activeElement.value]), ['password', 's3cret'], 'the field')
+    await t.show(page); await new Promise(f => setTimeout(f, 1100)); same(await t.p.evaluate(() => document.activeElement.value), 's3cret', 'after another tree')
+    if (process.env.SHOTS) await t.p.screenshot({ path: `${process.env.SHOTS}/dialog-${width}.png` })
+    await answer('Enter the API key'); same([await t.log('trusted'), await t.log('fire')], [[[act, 'p1', { key: 's3cret' }]], []], 'the second')
+    same(await t.p.evaluate(() => document.querySelectorAll('#v input').length), 0, 'fields left')
+    await t.click('t'); await t.rest(100); await answer('Cancel'); same((await t.log('trusted')).length, 1, 'after Cancel'); await t.close()
+  }
 }
 checks['questions are in front of everything'] = async () => {
   const t = await Tab.open({ width: 390, height: 700 }), act = { ask: 'a1', answer: 'once' }

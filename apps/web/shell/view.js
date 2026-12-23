@@ -4,8 +4,9 @@
 //   const view = await View.open(element, { base: '/', fire, size, window, trusted, need, key, copy, open })
 //   view.show(stage.draw())
 //
-// `fire(number, ...args)` is the only way into the page. `trusted(act)` is an action a person really pressed, and
-// `need(act)` asks for its words, which come back through `view.trust(act, words)`.
+// `fire(number, ...args)` is the only way into the page. `trusted(act, proof, given)` is an action a person really
+// pressed, and `need(act)` asks for its words, which come back through `view.trust(act, JSON.stringify(row))` as
+// docs/WIRE.md has them under "Trusted steps". `view.ask(rows)` draws the open questions over everything.
 import { Core, Painter, Fonts, family } from './sheet.js'
 
 const KEYS = { ' ': 'space', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', PageUp: 'pageup', PageDown: 'pagedown' }
@@ -80,9 +81,10 @@ export class View {
       if ('fire' in s) (on.fire ?? nothing)(s.fire, ...s.args)
       else if ('size' in s) (on.size ?? nothing)(s.size, s.w, s.h)
       else if ('window' in s) (on.window ?? nothing)(s.window, s.from)
-      else if ('trusted' in s) (on.trusted ?? nothing)(s.trusted)
+      else if ('trusted' in s) (on.trusted ?? nothing)(s.trusted, s.proof, s.given)
       else if ('need' in s) (on.need ?? nothing)(s.need)
       else if ('focus' in s) this.focusOn(s.focus)
+      else if ('anew' in s) { this.fresh = true; this.soon() }
       else if ('copy' in s) (on.copy ?? (t => navigator.clipboard?.writeText(t)))(s.copy)
       else if ('open' in s) (on.open ?? (u => { if (/^(https?|mailto|tel):/i.test(u)) window.open(u, '_blank', 'noopener') }))(s.open)
     }
@@ -205,7 +207,7 @@ export class View {
         this.fonts.use(f.face)
         Object.assign(el.style, { font: `${f.size}px/${f.line}px ${family(f.face)}`, letterSpacing: f.track + 'px', color: f.ink, caretColor: f.accent, accentColor: f.accent, textAlign: f.align, padding: f.pad.map(p => p + 'px').join(' '), appearance: k.own ? 'auto' : 'none', colorScheme: this.dark() ? 'dark' : 'light' })
       }
-      k.enters = f.enter
+      k.enters = f.enter; k.mine = f.mine
       this.follow(k, f.value ?? '')
     }
     for (const key of left) { const k = this.fields.get(key); this.fields.delete(key); k.box.remove() }
@@ -233,6 +235,8 @@ export class View {
     k.sent.push(k.el.value); if (k.sent.length > 50) k.sent.shift(); k.at = performance.now()
     this.core.type(k.i, false, k.el.value)
     this.hear()
+    // One of the client's own dialog has said yes already.
+    if (k.mine) { this.fresh = true; this.soon(); return }
     // A page that wants something else, or nothing, says so by not changing.
     if (k.sent.length && this.next === null) { clearTimeout(k.late); k.late = setTimeout(() => { if (k.sent.length && this.next === null) { k.sent.length = 0; this.follow(k, k.value ?? '') } }, 1000) }
   }

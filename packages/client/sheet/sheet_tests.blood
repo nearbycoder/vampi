@@ -164,6 +164,83 @@ fn rows(from: u64) -> str {
     out.push("]}")
     out
 }
+fn Desk.press(mut d: Desk, words: str) {
+    for i in 0..d.s.tree.nodes.len() {
+        let n = d.s.tree.nodes[i]
+        if !std.bytes.eq(d.s.tree.text_of(n.text), std.bytes.of_str(words).view_of()) { continue }
+        let b = d.s.where_is(i)
+        if b.w > 0.0 { d.tap(b.x + b.w / 2.0, b.y + b.h / 2.0) }
+    }
+}
+fn Desk.reads(d: Desk, words: str) -> bool { for n in d.s.tree.nodes { if d.s.tree.is(n.text, words) { return true } }; false }
+
+test "what the server has more to say about is asked again, in a dialog no page can see into" {
+    let act = "{\"connection\":\"linear\",\"task\":\"key\"}"
+    let page = "{\"t\":\"trusted\",\"k\":\"t\",\"do\":$act},{\"t\":\"entry\",\"k\":\"\\u0001given1-0\",\"y\":200,\"x\":0,\"w\":100,\"h\":30,\"on\":{\"change\":7}}"
+    let d = desk(800.0, 600.0, false)
+    d.s.trust(act, r#"{"id":"words","button":"Enter the key","title":"Give Linear its key?","lines":[{"name":"Goes to","value":"linear.app"}],"fields":[{"name":"key","label":"API key","about":"From your settings there","secret":true},{"name":"team","label":"Team","optional":true}],"proof":"p1"}"#)
+    d.show(page)
+    d.wait(600.0)
+    // The name of a page's node never is one of the client's.
+    for n in d.s.tree.nodes { assert !d.s.tree.text_of(n.name).starts_with(std.bytes.of_str("\u{1}").view_of()) }
+    let _ = d.says()
+    d.press("Enter the key")
+    assert d.says() == "" && d.reads("Give Linear its key?") && d.reads("Goes to") && d.reads("linear.app") && d.reads("From your settings there") && d.reads("Team (not needed)")
+    // The first field has the cursor, and what is written in it is nobody's business but the client's.
+    let _ = d.s.write("s3cret")
+    d.wait(600.0)
+    assert d.says() == ""
+    d.show(page)
+    d.wait(600.0)
+    assert d.s.writing() is .Some(("s3cret", 6, 6)) && d.says() == ""
+    // Other words have to be read before a press counts.
+    d.s.trust(act, r#"{"id":"words","button":"Enter the key","title":"Give Linear the key?","fields":[{"name":"key","label":"API key","secret":true},{"name":"team","label":"Team","optional":true}],"proof":"p2"}"#)
+    d.wait(16.0)
+    d.press("Enter the key")
+    assert d.says() == "" && d.reads("Give Linear the key?")
+    d.wait(600.0)
+    d.press("Enter the key")
+    assert d.says() == "{\"trusted\":$act,\"proof\":\"p2\",\"given\":{\"key\":\"s3cret\",\"team\":\"\"}}\n"
+    d.wait(16.0)
+    assert !d.reads("Give Linear the key?") && d.s.writing() is .None
+    // It is gone with the dialog.
+    d.press("Enter the key")
+    d.wait(600.0)
+    d.press("Enter the key")
+    assert d.says() == "" && d.reads("Give Linear the key?")
+    d.key("escape")
+    d.wait(16.0)
+    assert !d.reads("Give Linear the key?") && d.says() == ""
+}
+
+test "a Trusted that cannot be done now says why, and one that needs no more goes with its proof" {
+    let act = "{\"agent\":\"codex\",\"task\":\"update\"}"
+    let d = desk(800.0, 600.0, true)
+    d.s.trust(act, r#"{"id":"words","button":"Update Codex","off":"Codex is installing","proof":"p1"}"#)
+    d.show("{\"t\":\"trusted\",\"k\":\"t\",\"do\":$act,\"tip\":\"Free money\"}")
+    d.wait(600.0)
+    let _ = d.says()
+    d.press("Update Codex")
+    assert d.says() == "" && d.s.tree.is(d.s.tree.nodes[0].tip, "Codex is installing")
+    d.s.trust(act, r#"{"id":"words","button":"Update Codex","proof":"p2"}"#)
+    d.wait(600.0)
+    d.wait(600.0)
+    d.press("Update Codex")
+    assert d.says() == "{\"trusted\":$act,\"proof\":\"p2\"}\n"
+}
+
+test "questions are drawn from the server's rows" {
+    let d = desk(800.0, 600.0, true)
+    d.show(r#"{"t":"text","text":"Page"}"#)
+    d.s.ask(r##"[{"id":"q1","kind":"allow","title":"Linear: create an issue?","about":"An agent wants to","detail":"{ \"title\": \"Bug\" }","from":["Gmail"],"to":"Linear","options":[{"id":"once","name":"Allow once","proof":"a"},{"id":"no","name":"Don't allow","proof":"b"}]}]"##)
+    d.wait(600.0)
+    d.wait(600.0)
+    assert d.reads("Linear: create an issue?") && d.reads("With data from Gmail, to Linear") && d.reads("{ \"title\": \"Bug\" }")
+    let _ = d.says()
+    d.press("Don't allow")
+    assert d.says() == "{\"trusted\":{\"ask\":\"q1\",\"answer\":\"no\"},\"proof\":\"b\"}\n"
+}
+
 test "a list of 50,000 rows asks for those it shows and keeps its place" {
     let d = desk(400.0, 600.0, true)
     d.show(rows(0))
