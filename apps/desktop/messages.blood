@@ -18,7 +18,7 @@ pub enum Order {
 @derive(std.Eq)
 pub struct Link { pub env: str, pub url: str, pub token: str, pub client: str, pub width: u64, pub height: u64 }
 
-pub struct Act { pub env: str, pub url: str, pub token: str, pub body: str }
+pub struct Act { pub env: str, pub url: str, pub token: str, pub body: str, pub turn: str }
 
 /// Reads one message from the core. `.None` is one this shell does not know.
 pub fn read_order(text: str) -> Option<Order> {
@@ -30,7 +30,7 @@ pub fn read_order(text: str) -> Option<Order> {
         }))
         "disconnect" => .Some(.Disconnect { env: field(m, "env") })
         "pair" => .Some(.Pair { url: base_url(field(m, "url")), code: field(m, "code"), device: field(m, "device") })
-        "act" => .Some(.Act(Act { env: field(m, "env"), url: base_url(field(m, "url")), token: field(m, "token"), body: body_of(m) }))
+        "act" => .Some(.Act(Act { env: field(m, "env"), url: base_url(field(m, "url")), token: field(m, "token"), body: body_of(m), turn: field(m, "turn") }))
         "save" => .Some(.Save { environments: match m.get_view("environments") { .Some(list) => list.encode(), .None => "[]" } })
         "open" => .Some(.Open { url: field(m, "url") })
         "copy" => .Some(.Copy { text: field(m, "text") })
@@ -88,14 +88,14 @@ pub fn base_url(url: str) -> str {
 }
 
 pub fn boot_message(platform: str, environments: str) -> str {
-    "{\"t\":\"boot\",\"platform\":${quote(platform)},\"environments\":$environments}"
+    "{\"t\":\"boot\",\"platform\":${quote(platform)},\"acted\":true,\"environments\":$environments}"
 }
 
 /// One event of a server's stream, whatever its name: the core decides what it means. `.None` is one
 /// without JSON, or one named like a message only this shell may send. A server that could say
 /// `boot` or `link` could speak for every other environment.
 pub fn event_message(env: str, name: str, data: str) -> Option<str> {
-    if name.is_empty() || (["t", "env", "boot", "link", "paired", "pair_failed", "pasted"].any { own => own == name }) { return .None }
+    if name.is_empty() || (["t", "env", "boot", "link", "paired", "pair_failed", "pasted", "acted"].any { own => own == name }) { return .None }
     let .Ok(value) = try { std.json.Value.parse(data)? } else { return .None }
     .Some("{\"t\":${quote(name)},\"env\":${quote(env)},${quote(name)}:${value.encode()}}")
 }
@@ -110,6 +110,9 @@ pub fn paired_message(url: str, token: str, environment: str) -> str {
 }
 
 pub fn pair_failed_message(why: str) -> str { "{\"t\":\"pair_failed\",\"why\":${quote(why)}}" }
+
+/// How an act went, by the `turn` it came with.
+pub fn acted_message(env: str, turn: str, ok: bool) -> str { "{\"t\":\"acted\",\"env\":${quote(env)},\"turn\":${quote(turn)},\"ok\":$ok}" }
 
 pub fn pasted_message(field: str, text: str) -> str { "{\"t\":\"pasted\",\"field\":${quote(field)},\"text\":${quote(text)}}" }
 

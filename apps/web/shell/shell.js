@@ -125,7 +125,7 @@ function copy({ text }) {
 // Network
 
 // These names mean something to the core, so a server may not send them as events.
-const OURS = new Set(['boot', 'size', 'link', 'paired', 'pair_failed', 'pasted', 't', 'env'])
+const OURS = new Set(['boot', 'size', 'link', 'paired', 'pair_failed', 'pasted', 'acted', 't', 'env'])
 const lines = new Map() // environment id -> its connection
 const WAITS = [500, 1000, 2000, 4000, 8000, 15000]
 const SILENCE = 40000 // the server speaks at least every 15 seconds
@@ -215,13 +215,18 @@ function act(m) {
 async function flush(l) {
   if (l.busy) return
   l.busy = true
+  let m
   try {
     while (l.queue.length && l.up && !l.over) {
-      const m = l.queue.shift()
+      m = l.queue.shift()
       const r = await fetch(`${m.url}/api/act`, { method: 'POST', headers: { Authorization: `Bearer ${m.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(m.body) })
+      tell({ t: 'acted', env: m.env, turn: m.turn, ok: r.ok })
       if (!r.ok) console.warn('Vampi refused an action:', (await r.json().catch(() => ({}))).error ?? r.status)
     }
-  } catch { l.abort?.abort() } finally { l.busy = false }
+  } catch {
+    tell({ t: 'acted', env: m.env, turn: m.turn, ok: false })
+    l.abort?.abort()
+  } finally { l.busy = false }
 }
 async function pair({ url, code, device }) {
   let why = 'No answer from that address. Check it, and that Vampi is running there.'
@@ -367,4 +372,4 @@ fit()
 window.visualViewport?.addEventListener('resize', fit)
 window.visualViewport?.addEventListener('scroll', fit)
 new ResizeObserver(fit).observe(surface)
-tell({ t: 'boot', platform: 'web', touch: matchMedia('(pointer: coarse)').matches, apple, environments, here: location.origin, code: code || undefined })
+tell({ t: 'boot', platform: 'web', acted: true, touch: matchMedia('(pointer: coarse)').matches, apple, environments, here: location.origin, code: code || undefined })

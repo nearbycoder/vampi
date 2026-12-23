@@ -16,6 +16,8 @@ const changes = {
     // The shell starts the host itself.
     ["if (typeof document !== 'undefined' && document.getElementById('surface')) {\n  start().catch(fail)\n}", ''],
     ['    resize()\n    return teardown\n', '    Object.assign(teardown, { send, resize, window: ui })\n    resize()\n    return teardown\n'],
+    // Shift turns a wheel sideways. Some browsers leave that to the page.
+    ['      const dx = -e.deltaX * mult\n      const dy = -e.deltaY * mult\n', '      const side = e.shiftKey && !e.deltaX\n      const dx = -(side ? e.deltaY : e.deltaX) * mult\n      const dy = side ? 0 : -e.deltaY * mult\n'],
     // The shell hears about every frame once the page shows it.
     ['      sync(frame, type === ev.down)\n', '      sync(frame, type === ev.down)\n      teardown.after?.(frame)\n'],
     // Enter in a text field belongs to the core.
@@ -28,9 +30,10 @@ const changes = {
     ['const end = encoder.encode(b.value).length', "const end = encoder.encode(b.value.replaceAll('\\n', '\\ue00a')).length"],
     ['if (b && input !== isInputElement(b))', 'if (b && (input !== isInputElement(b) || (input && b.tagName.toLowerCase() !== kindOf(c))))'],
     ['b ??= create(c.id, input)', 'b ??= create(c.id, input && kindOf(c))'],
-    // A box has no text of its own, so its name arrives as its value. The canvas leaves text fields
+    // A label written for a control arrives as its value, and says more than its text does. The canvas leaves text fields
     // to the page, and so also what an empty one says.
-    ['        if (b.ariaLabel !== c.name) b.ariaLabel = c.name\n', '        const named = c.name.replace(/^[\ue00a\ue00b]/, \'\') || (input ? \'\' : c.value)\n        if (b.ariaLabel !== named) b.ariaLabel = named\n        if (input && b.placeholder !== named) b.placeholder = named\n        const type = c.name[0] === \'\ue00b\' ? \'password\' : \'text\'\n        if (b.tagName === \'INPUT\' && b.type !== type) { b.type = type; b.autocomplete = type === \'password\' ? \'new-password\' : \'off\' }\n'],
+    ['        if (b.ariaLabel !== c.name) b.ariaLabel = c.name\n', '        const [hint, said] = c.name.replace(/^[\ue00a\ue00b]/, \'\').split(\'\ue00c\'), named = (input ? said : c.value) || hint\n        if (b.ariaLabel !== named) b.ariaLabel = named\n        if (input && b.placeholder !== hint) b.placeholder = hint\n        const type = c.name[0] === \'\ue00b\' ? \'password\' : \'text\'\n        if (b.tagName === \'INPUT\' && b.type !== type) { b.type = type; b.autocomplete = type === \'password\' ? \'new-password\' : \'off\' }\n'],
+    ['c.value !== c.name && !isMixedSwitch', 'c.value !== b.ariaLabel && !isMixedSwitch'],
   ],
   'window.js': [
     ['    get dead() { return dead },\n', '    get dead() { return dead },\n    raw: { e, handle, guard, alloc },\n'],

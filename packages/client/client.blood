@@ -64,6 +64,9 @@ pub enum Link { Idle, Connecting, Online, Offline, Denied }
 /// A `secret` is sent only with an action that reads it, and is dropped when its field is gone.
 pub struct Draft { name: str, text: str, secret: bool = false }
 
+/// What a person typed that an act has taken along. It comes back when the server refuses the act.
+pub struct Lent { turn: str, drafts: Vec<Draft> }
+
 /// A live input. What is typed wins until the server says the same thing back.
 pub struct Live {
     name: str
@@ -85,6 +88,7 @@ pub struct Store {
     /// The pairing form's, which stays on this device.
     own: bool = false
     drafts: Vec<Draft> = []
+    lent: Vec<Lent> = []
     live: Vec<Live> = []
     slides: Vec<Slide> = []
     typing: Vec<Typing> = []
@@ -157,6 +161,9 @@ pub struct Model {
     copied: u64 = 0
     copies: u64 = 0
     outbox: Vec<str> = []
+    /// How many acts were sent, and whether the shell says how each one went.
+    acts: u64 = 0
+    tells: bool = false
     wish: Option<Wish> = .None
 }
 
@@ -268,6 +275,8 @@ priv fn Model.act_with(mut s: Model, list: std.json.Value, form: std.json.Value)
     o.push("url", text(s.sessions[i].url))
     o.push("token", text(s.sessions[i].token))
     o.push("body", (move body).finish())
+    s.acts += 1
+    o.push("turn", text("${s.acts}"))
     s.post(move o)
 }
 
@@ -334,7 +343,8 @@ pub fn Model.press(mut s: Model, act: str, own: bool) {
             }
         }
     }
-    if online && list.len() > 0 {
+    let list_sent = online && list.len() > 0
+    if list_sent {
         if own {
             // The pairing form's words, a code among them, leave this device only where an action asks.
             let form = std.json.object()
@@ -346,7 +356,7 @@ pub fn Model.press(mut s: Model, act: str, own: bool) {
     let from = if own || !online { s.own.drafts.clone() } else { s.sessions[i].keep.drafts.clone() }
     for d in from { form.push(d.name, text(d.text)) }
     let form = (move form).finish()
-    if online && !own { s.sessions[i].keep.used(asks) }
+    if online && !own { s.sessions[i].keep.used(asks, if s.tells && list_sent { "${s.acts}" } else { "" }) }
     for a in mine { s.obey(glamour.fill_form(form, a)) }
 }
 
@@ -361,11 +371,30 @@ priv fn Model.put_away(mut s: Model, words: str) {
     s.copies += 1
 }
 
-/// Clears the drafts `act` read.
-priv fn Store.used(mut k: Store, act: str) {
-    let kept: Vec<Draft> = []
-    for d in k.drafts { if !reads(act, d.name) { kept.push(d.clone()) } }
+/// Clears the drafts `act` read. They are kept aside until [[Model.on_acted]] when it was sent as `turn`.
+priv fn Store.used(mut k: Store, act: str, turn: str) {
+    let (kept, gone): (Vec<Draft>, Vec<Draft>) = ([], [])
+    for d in k.drafts { if reads(act, d.name) { gone.push(d.clone()) } else { kept.push(d.clone()) } }
     k.drafts = move kept
+    if turn.len() > 0 && gone.len() > 0 { k.lent.push(Lent { turn: turn.clone(), drafts: move gone }) }
+}
+
+/// Hears how an act went. Of a refused one everything that was typed comes back, except where
+/// something new has been typed since.
+priv fn Model.on_acted(mut s: Model, m: std.json.Value) {
+    let .Some(i) = s.find(str_at(m, "env")) else { return }
+    let turn = str_at(m, "turn")
+    let left: Vec<Lent> = []
+    for l in std.mem.take(mut s.sessions[i].keep.lent) {
+        if l.turn != turn { left.push(l.clone()); continue }
+        if truthy(at(m, "ok")) { continue }
+        for d in l.drafts {
+            if s.sessions[i].keep.draft(d.name).len() > 0 || (d.secret && !s.sessions[i].screen.asks_secret(d.name)) { continue }
+            s.sessions[i].keep.write(d.name, d.text)
+            for k in mut s.sessions[i].keep.drafts { if k.name == d.name { k.secret = d.secret } }
+        }
+    }
+    s.sessions[i].keep.lent = move left
 }
 
 /// Carries out one of this device's own actions.
@@ -475,6 +504,7 @@ pub fn receive(mut s: Model, message: str) {
     else if t == "size" { s.on_size(m) }
     else if t == "boot" { s.on_boot(m) }
     else if t == "paired" { s.on_paired(m) }
+    else if t == "acted" { s.on_acted(m) }
     else if t == "pasted" && str_at(m, "env").len() == 0 { s.on_pasted(m) }
     else if t == "pair_failed" {
         s.pair.busy = false
@@ -488,6 +518,7 @@ priv fn Model.on_boot(mut s: Model, m: std.json.Value) {
     s.booted = true
     s.platform = str_at(m, "platform")
     s.touch = truthy(at(m, "touch"))
+    s.tells = truthy(at(m, "acted"))
     s.apple = truthy(at(m, "apple")) || s.platform == "macos" || s.platform == "mac" || s.platform == "ios"
     s.sessions.clear()
     s.now = 0
