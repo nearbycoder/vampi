@@ -1,0 +1,102 @@
+# Writing pages for Vampi
+
+A page is one file of JSX and plain JavaScript. It runs on the device that shows it, inside psychoscript: there is no
+DOM, HTML, CSS, `fetch`, `async`, timers or packages. Everything it can use is on this page.
+
+```jsx
+export const page = { title: 'Water', icon: 'drop', about: 'Glasses today' }
+export const samples = { './days': [{ id: '2026-12-22', glasses: 6 }] }
+
+export default function Water() {
+  const days = useRecords('./days')
+  const day = today()
+  const glasses = days.get(day)?.glasses ?? 0
+  return (
+    <Page title="Water" about={`${glasses} of 8 glasses`}>
+      <Ring value={glasses / 8} size={140} />
+      <Row gap={8}>
+        <Button kind="primary" icon="plus" onPress={() => days.put(day, { glasses: glasses + 1 })}>Add a glass</Button>
+        <Button kind="quiet" onPress={() => days.put(day, { glasses: 0 })}>Start again</Button>
+      </Row>
+    </Page>
+  )
+}
+```
+
+`page` has `title`, `icon`, `about` (one line) and optionally `style` (see Styles). `samples` are records to start with.
+Write helpers and components as functions in the same file. Import shared parts by path: `import { Price } from 'parts/price'`.
+Every component looks right with nothing set. Set a property only to differ.
+
+## What a page can read and keep
+
+| | |
+|---|---|
+| `const [x, setX] = useState(first)` | State of this device. It survives edits of the page and is kept by its name |
+| `const [x, setX] = useSaved('key', first)` | The same, on every device of this person |
+| `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone |
+| `const card = useRecord('cards', id)` | One of them, or `undefined` |
+| `useMemo(f, [deps])`, `useRef(first)`, `useEffect(f, [deps])` | As in React |
+| `useInterval(f, ms)` | Runs `f` over and over. `null` stops it |
+| `useNow(ms)` | The time in milliseconds, drawing again every `ms` |
+| `useKey('left', f)` | Keys: a letter or digit, `left right up down space enter escape`, `mod+k`, or `*` for all |
+| `useStyle()` | The style in force: `colors`, `sizes`, `radius`, `control`, `card`, … |
+
+Records are plain objects with an `id`. The list is an array and also has `.get(id)`, `.where({ stage: 'todo' })`,
+`.by('-date')`, `.add({…})` (gives the new id), `.put(id, {…})` (changes those fields, or makes it) and `.remove(id)`.
+Never change a record in place.
+
+`screen.width`, `screen.height`, `screen.narrow` (a phone). `today()` is `'2026-12-23'`, `today(-1)` yesterday, `now()` milliseconds.
+`app.open(id, params)`, `app.back()`, `app.params`, `app.page`, `app.pages`, `app.ask(words)` (asks the agent), `app.copy(text)`,
+`app.link(url)`, `app.notify(text)`, `app.setStyle(id)`.
+
+## Boxes
+
+`Col` stacks downwards, `Row` side by side, `Grid` in columns (`cols={3}`, `cols={[200, 'fill']}` or `minCol={220}` for as many as
+fit), `Stack` puts things over each other, `Scroll` scrolls (`dir="x"` sideways, `stick="end"` stays at the end), `List` shows
+thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over the page (`place` `center bottom top left right under`, `dim`, `onClose`).
+
+- In a `Col`, boxes are as wide as it is and other things as wide as they need. In a `Row` everything is as wide as it needs;
+  `grow` takes what is left. Say `w="hug"` for a box that should be no wider than its content. The page scrolls by itself.
+- `w h minW maxW minH maxH`: points, `"fill"`, `"hug"` or `"50%"`. `gap`. `pad`: `16`, `[x, y]` or `[top, right, bottom, left]`.
+- `align` (across) and `justify` (along): `start center end between stretch`. In a `Stack`, `align` is left to right and `justify`
+  top to bottom, and a child with `x` and `y` stands exactly there.
+- `bg color border borderW borders` (`"b"`, `"tl"`: only those sides) `radius shadow opacity frost` (blurs what is behind) `clip`.
+- `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y e.dx e.dy e.phase`: `start move end`), `hover={{ bg: 'raised' }}`,
+  `label` for screen readers, `tip`.
+- `motion="smooth"` or `"spring"` moves it to its new place, size and colour. `enter="fade"`, `"rise"`, `"slide"` or `"pop"` as it appears.
+
+## Words and pictures
+
+`Text` (`size` `xs sm md lg xl title hero` or points, `weight`, `font`, `color`, `italic underline strike upper mono`, `align`, `lines={1}` cuts,
+`leading`, `track`). A `Text` inside a `Text` styles a part of it. `Icon name size color stroke spin`, `Image src w h fit`, `Markdown text`, `Code text lang`.
+Fonts: `sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal`.
+
+`Draw` is a canvas of shapes: `Path d`, `Circle cx cy r`, `Rect x y w h r`, `Line x1 y1 x2 y2`, `Arc cx cy r from to` (degrees, 0 is right, clockwise),
+`Poly points closed`, `Label x y size anchor base` with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
+function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`.
+
+## Parts
+
+`Page title about actions maxW` · `Section title action` · `Card` · `Divider` · `Empty icon title` · `ListRow icon title about end onPress on` ·
+`Button kind icon iconEnd size off wide onPress` (`primary plain outline quiet danger`) · `Input value onChange onEnter icon placeholder lines type focus` ·
+`Field label help error …` · `Check checked onChange` · `Switch checked onChange` · `Choice value options onChange` · `Tabs` · `Select` · `Menu items` ·
+`Slider value min max step onChange` · `Stepper` · `Stars` · `Dialog title onClose actions` · `Sheet title onClose` · `Badge tone` (`good warn bad accent`) · `Kbd` ·
+`Avatar name` · `Stat label value about trend` · `Progress value` · `Ring value` · `Spinner` · `Table columns rows onRow` ·
+`Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts`
+
+`onChange` gets the new value itself, not an event. `options` are words or `{ value, label, icon }`.
+
+## Styles
+
+Colours have names: `bg surface raised line text muted accent onAccent good warn bad`, `"accent/20"` for a fifth of it, `"#rrggbb"`, or
+`{ from: '#ff8a00', to: '#e52e71', angle: 135 }`. A page follows the person's own style unless it brings one:
+
+```jsx
+export const page = { title: 'Tape', icon: 'music', about: 'Mixtapes', style: {
+  colors: { bg: '#f4ead8', surface: '#fffaf0', raised: '#efe2ca', line: '#2b2118', text: '#2b2118', muted: '#7d6b57', accent: '#d7421f', onAccent: '#fff7ea' },
+  fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 }, line: 2,
+  card: { bg: 'surface', border: 'line', pad: 16, shadow: { x: 4, y: 4, blur: 0, color: '#2b2118' } } } }
+```
+
+`styles/night.jsx` lists all that a style has. A style file may also replace parts: a style that exports `Button` draws every button
+in Vampi its way, and one that exports `Shell` replaces the whole frame around the pages. `<Styled with={{ colors: { … } }}>` changes a part of a page.

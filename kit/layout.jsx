@@ -1,0 +1,111 @@
+// The parts pages are laid out with. A style may replace any of them by exporting one with the same name.
+
+export function Page({ title, about, actions, children, maxW = 1080, pad, gap = 24, ...rest }) {
+  const s = useStyle()
+  return (
+    <Col w="fill" align="center" pad={pad ?? (screen.narrow ? [16, 20] : [32, 36])} {...rest}>
+      <Col w="fill" maxW={maxW} gap={gap}>
+        {(title || actions) && (
+          <Row w="fill" gap={12} wrap={screen.narrow}>
+            <Col grow gap={4} minW={160}>
+              {title && <Text size="title" font="title" weight={s.weights.title} leading={1.15}>{title}</Text>}
+              {about && <Text color="muted">{about}</Text>}
+            </Col>
+            {actions && <Row gap={8}>{actions}</Row>}
+          </Row>
+        )}
+        {children}
+      </Col>
+    </Col>
+  )
+}
+
+export function Section({ title, action, children, gap = 12, ...rest }) {
+  const s = useStyle()
+  return (
+    <Col w="fill" gap={gap} {...rest}>
+      {(title || action) && (
+        <Row w="fill" gap={8}>
+          {title && <Text size="lg" weight={s.weights.title} grow>{title}</Text>}
+          {action}
+        </Row>
+      )}
+      {children}
+    </Col>
+  )
+}
+
+export function Card({ children, onPress, hover, ...rest }) {
+  const { card, line } = useStyle()
+  return (
+    <Col w="fill" gap={10} pad={card.pad} bg={card.bg} border={card.border} borderW={line} radius="card" shadow={card.shadow}
+      onPress={onPress} hover={onPress ? hover ?? { border: 'muted' } : hover} motion={onPress ? 'smooth' : undefined} {...rest}>
+      {children}
+    </Col>
+  )
+}
+
+export function Divider({ color = 'line', vertical, ...rest }) {
+  return vertical ? <Col w={1} h="fill" bg={color} {...rest} /> : <Col w="fill" h={1} bg={color} {...rest} />
+}
+
+export function Empty({ icon = 'inbox', title = 'Nothing here yet', children, action }) {
+  return (
+    <Col w="fill" align="center" gap={8} pad={[24, 40]}>
+      <Icon name={icon} size={26} color="muted" />
+      <Text weight={500}>{title}</Text>
+      {children && <Text color="muted" size="sm" align="center" maxW={320}>{children}</Text>}
+      {action}
+    </Col>
+  )
+}
+
+export function ListRow({ icon, title, about, end, onPress, on, ...rest }) {
+  return (
+    <Row w="fill" gap={12} pad={[12, 9]} radius="control" bg={on ? 'raised' : undefined} onPress={onPress}
+      hover={onPress ? { bg: 'raised' } : undefined} {...rest}>
+      {typeof icon === 'string' ? <Icon name={icon} color="muted" /> : icon}
+      <Col grow gap={2}>
+        {typeof title === 'string' ? <Text weight={500} lines={1}>{title}</Text> : title}
+        {about && (typeof about === 'string' ? <Text size="sm" color="muted" lines={1}>{about}</Text> : about)}
+      </Col>
+      {typeof end === 'string' || typeof end === 'number' ? <Text size="sm" color="muted">{end}</Text> : end}
+    </Row>
+  )
+}
+
+export function Dialog({ open = true, title, children, onClose, actions, w = 420 }) {
+  const { card, line } = useStyle()
+  if (!open) return null
+  return (
+    <Layer dim place={screen.narrow ? 'bottom' : 'center'} onClose={onClose}>
+      <Col w={screen.narrow ? screen.width : w} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" enter="rise"
+        radius={screen.narrow ? [18, 18, 0, 0] : 'card'}>
+        {title && (
+          <Row w="fill" gap={8}>
+            <Text size="lg" weight={600} grow>{title}</Text>
+            {onClose && <Button kind="quiet" size="sm" icon="close" label="Close" onPress={onClose} />}
+          </Row>
+        )}
+        {children}
+        {actions && <Row w="fill" gap={8} justify="end">{actions}</Row>}
+      </Col>
+    </Layer>
+  )
+}
+
+export function Sheet({ open = true, title, children, onClose, side = 'right', w = 380 }) {
+  if (!open) return null
+  return (
+    <Layer dim place={screen.narrow ? 'bottom' : side} onClose={onClose}>
+      <Scroll w={screen.narrow ? screen.width : w} h={screen.narrow ? undefined : 'fill'} maxH={screen.narrow ? screen.height * 0.85 : undefined}
+        gap={16} pad={22} bg="surface" shadow="pop" enter="slide" radius={screen.narrow ? [18, 18, 0, 0] : 0}>
+        <Row w="fill" gap={8}>
+          <Text size="lg" weight={600} grow>{title}</Text>
+          <Button kind="quiet" size="sm" icon="close" label="Close" onPress={onClose} />
+        </Row>
+        {children}
+      </Scroll>
+    </Layer>
+  )
+}

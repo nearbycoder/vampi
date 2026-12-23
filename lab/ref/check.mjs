@@ -1,0 +1,103 @@
+// Checks pages the way a person would use them: reads the code, runs it wide and narrow, presses, types and drags
+// everything, draws it in Chrome, and looks for what goes wrong. Then it writes pictures.
+//   node lab/ref/check.mjs apps/board apps/pomodoro      or a folder: node lab/ref/check.mjs library/money
+//   --style noir   draws them in another style    --shell   with the whole interface around them    --no-shots
+import fs from 'node:fs'; import path from 'node:path'
+import { chromium } from 'playwright-core'
+import { files as all, ROOT } from './files.mjs'
+import { open, parse, walk } from './runtime.mjs'
+import { pageHtml, body, ICON, FACES } from './html.mjs'
+import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
+
+export const read = (src, id, kit) => {
+  const bad = [], at = n => `line ${n.loc.start.line}`, own = new Set(), used = [], tree = parse(src, id)
+  const take = p => { if (!p) return; if (p.type === 'Identifier') own.add(p.name); else if (p.type === 'ObjectPattern') p.properties.forEach(q => take(q.value ?? q.argument)); else if (p.type === 'ArrayPattern') p.elements.forEach(take); else if (p.type === 'AssignmentPattern') take(p.left); else if (p.type === 'RestElement') take(p.argument) }
+  walk(tree, (n, up) => {
+    if (!SYNTAX.has(n.type)) bad.push(`${at(n)}: ${n.type} is not part of the page language`)
+    if (n.async) bad.push(`${at(n)}: there is no async code in a page`)
+    if (n.type === 'VariableDeclarator') take(n.id)
+    if (/Function/.test(n.type)) { take(n.id); n.params.forEach(take) }
+    if (n.type === 'CatchClause') take(n.param)
+    if (n.type === 'ImportDeclaration') n.specifiers.forEach(s => own.add(s.local.name))
+    if (n.type === 'Identifier' && !(up?.type === 'MemberExpression' && up.property === n && !up.computed) && !(up?.type === 'Property' && up.key === n && !up.computed && !up.shorthand)) used.push(n)
+    if (n.type === 'MemberExpression' && !n.computed && up?.type === 'CallExpression' && up.callee === n && !METHODS.has(n.property.name) && !['app', 'props'].includes(n.object.name) && !/^on[A-Z]/.test(n.property.name)) used.push({ loc: n.loc, call: n.property.name })
+    if (n.type === 'JSXOpeningElement') { const t = n.name.name; if (t) used.push({ loc: n.loc, tag: t })
+      const known = PRIMS.get(t); if (known && !own.has(t)) for (const a of n.attributes) if (a.name && !known.has(a.name.name) && a.name.name !== 'key') bad.push(`${at(n)}: <${t}> has no property "${a.name.name}"`)
+      if (t === 'Icon' || true) for (const a of n.attributes) if ((a.name?.name === 'icon' || (t === 'Icon' && a.name?.name === 'name')) && a.value?.type === 'Literal' && !ICON.has(a.value.value)) bad.push(`${at(n)}: there is no icon "${a.value.value}"`) }
+  })
+  const props = new Set(); walk(tree, n => { if (n.type === 'Property' && !n.computed) props.add(n.key.name ?? n.key.value) })
+  for (const u of used) if (u.tag) { if (!own.has(u.tag) && !kit.has(u.tag) && !PRIMS.has(u.tag) && !SHAPES.has(u.tag) && !NAMES.has(u.tag)) bad.push(`${at(u)}: there is no <${u.tag}>`) }
+    else if (u.call) { if (!props.has(u.call) && !own.has(u.call)) bad.push(`${at(u)}: .${u.call}() is not available`) }
+    else if (!own.has(u.name) && !NAMES.has(u.name) && !HOOKS.has(u.name) && !kit.has(u.name) && !PRIMS.has(u.name) && !SHAPES.has(u.name)) bad.push(`${at(u)}: "${u.name}" is not defined`)
+  return [...new Set(bad)]
+}
+const each = (l, f) => { for (const n of l ?? []) { f(n); each(n.kids, f) } }
+// Presses, types and drags everything there is, a few rounds, and says what broke.
+export const use = (e, id) => {
+  const bad = new Set(), go = (what, f) => { try { f(); e.draw() } catch (x) { bad.add(`${what}: ${x.message}`); try { e.draw() } catch {} } }
+  for (let round = 0; round < 3; round++) {
+    for (let i = 0; i < 400; i++) { const l = []; each(e.tree.kids, n => n.on && l.push(n)); const n = l[i]; if (!n) break; const say = n.label ?? n.name ?? n.t, w = typeof n.w === 'number' ? n.w : 300, h = typeof n.h === 'number' ? n.h : 40
+      if (n.on.change !== undefined) go(`typing in ${say}`, () => e.fire(n.on.change, n.type === 'number' ? ['7', '', '12.5'][round] : ['Ana', '', 'Ünal & co'][round]))
+      if (n.on.enter !== undefined) go(`Enter in ${say}`, () => e.fire(n.on.enter, n.value ?? ''))
+      if (n.on.drag !== undefined) for (const s of ['start', 'move', 'end']) go(`dragging ${say}`, () => { const m = []; each(e.tree.kids, x => x.k === n.k && m.push(x)); if (m[0]?.on?.drag !== undefined) e.fire(m[0].on.drag, { x: s === 'start' ? 10 : w * .6, y: h / 2, dx: s === 'start' ? 0 : w * .6 - 10, dy: 0, w, h, phase: s }) })
+      if (n.on.press !== undefined && !(round < 2 && /delete|remove|clear|reset/i.test(n.label ?? JSON.stringify(n.kids ?? '')))) go(`pressing ${say}`, () => { const m = []; each(e.tree.kids, x => x.k === n.k && m.push(x)); if (m[0]?.on?.press !== undefined) e.fire(m[0].on.press, { x: w / 2, y: h / 2, w, h }) }) }
+    go('waiting', () => e.pass(3000)); for (const k of ['left', 'right', 'up', 'down', 'space', 'enter', 'a', '1', 'escape']) go(`the key ${k}`, () => e.key(k))
+  }
+  return [...bad].slice(0, 6)
+}
+// What Chrome measures: things that stick out, words cut to nothing, words nobody can read.
+const LOOK = () => {
+  const out = [], W = innerWidth, seen = new Set(), say = (k, el) => { const t = `${k}: "${(el.textContent || el.placeholder || el.tagName).trim().slice(0, 40)}"`; if (!seen.has(t)) { seen.add(t); out.push(t) } }
+  const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4 }); return .2126 * r + .7152 * g + .0722 * b }
+  const rgba = s => { const m = s.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0, 0]; return [m[0], m[1], m[2], m[3] ?? 1] }
+  const behind = el => { let c = [0, 0, 0, 0]; for (let e = el; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.backgroundImage !== 'none' || s.position === 'absolute' || e.previousElementSibling?.tagName === 'svg' || s.display === 'grid' && s.position === 'relative') return null; const b = rgba(s.backgroundColor); if (b[3]) { const a = c[3] + b[3] * (1 - c[3]); c = [0, 1, 2].map(i => (c[i] * c[3] + b[i] * b[3] * (1 - c[3])) / a).concat(a) } if (c[3] > .99) return c } return c[3] ? c : null }
+  const slides = el => { for (let e = el.parentElement; e && e.id !== 'v'; e = e.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(e).overflowX)) return true; return false }
+  for (const el of document.querySelectorAll('#v div, #v input, #v textarea, #v svg')) {
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue
+    if ((r.right > W + 1 || r.left < -1) && !slides(el)) say('sticks out of the page', el)
+    const words = [...el.childNodes].some(n => n.nodeType === 3 && n.data.trim())
+    if (!words) continue
+    if (el.clientWidth < 14 && el.textContent.trim().length > 3) say('has no room', el)
+    if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth < 40 && el.textContent.length > 5) say('is cut to almost nothing', el)
+    const s = getComputedStyle(el), b = behind(el); if (b && +s.opacity > .6 && s.color !== 'rgba(0, 0, 0, 0)') { const f = rgba(s.color), m = [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3])), a = lum(m), c = lum(b), k = (Math.max(a, c) + .05) / (Math.min(a, c) + .05); if (k < 2.6) say(`is hard to read (${k.toFixed(1)}:1)`, el) }
+  }
+  const v = document.querySelector('#v'); if (v && !v.innerText.trim() && !v.querySelector('svg')) out.push('draws nothing')
+  return out.slice(0, 8)
+}
+export const sizeOf = page => page.evaluate(() => [...document.querySelectorAll('svg[data-sized]')].map(e => [e.dataset.k, e.clientWidth, e.clientHeight]))
+export const paint = async (e, p, html = pageHtml) => { // draws, measures what asked for its size, draws again
+  e.draw(); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f); fs.unlinkSync(f)
+  const z = await sizeOf(p); if (z.length) { for (const [k, w, h] of z) e.sizes.set(k, { w, h }); e.draw(); await p.evaluate(h => { document.querySelector('#v').innerHTML = h }, body(e.tree)) }
+  await p.evaluate(() => document.fonts.ready)
+}
+if (process.argv[1] === import.meta.filename) {
+  const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
+  const style = opt('style') ?? 'night', shell = flag('shell'), quick = flag('no-shots'), F = all()
+  const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx')).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
+  const kit = new Set([...F].filter(([p]) => p.startsWith('kit/')).flatMap(([, s]) => [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])))
+  fs.mkdirSync(ROOT + '/lab/out', { recursive: true })
+  const b = quick ? null : await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome-stable' }), queue = [...ids], results = new Map()
+  const one = async id => {
+    const bad = []; results.set(id, bad)
+    try {
+      if (!F.has(id)) { bad.push('no such page'); return }
+      bad.push(...read(F.get(id), id, kit))
+      for (const [name, width, height] of [['wide', 1200, 800], ['narrow', 390, 844]]) {
+        const make = () => { const e = open({ files: F, page: id, style, screen: { width, height } }); e.shell = shell; e.draw(); return e }
+        const e = make(), page = e.meta; if (name === 'wide') for (const k of ['title', 'icon', 'about']) if (!page[k]) bad.push(`page.${k} is missing`)
+        if (name === 'wide' && page.icon && !ICON.has(page.icon)) bad.push(`there is no icon "${page.icon}"`)
+        let n = 0; each(e.tree.kids, () => n++); if (n > 1500) bad.push(`${name}: draws ${n} parts; keep it under 1500`)
+        bad.push(...use(e, id).map(t => `${name}: ${t}`))
+        if (b) { const p = await b.newPage({ viewport: { width, height } }); await paint(make(), p); bad.push(...(await p.evaluate(LOOK)).map(t => `${name}: ${t}`)); await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}-${name}.png` }); await p.close() }
+      }
+    } catch (x) { bad.push(String(x.message).split('\n')[0]) }
+  }
+  await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await one(queue.shift()) }))
+  // Contact sheets: twelve pages to a picture, so that many can be looked at with one read.
+  if (b) { const good = ids.filter(i => fs.existsSync(`${ROOT}/lab/out/${i.replaceAll('/', '-')}-wide.png`)); let k = 0
+    for (let i = 0; i < good.length; i += 12) { const p = await b.newPage({ viewport: { width: 1640, height: 100 } }), f = `${ROOT}/lab/out/.s${process.pid}.html`
+      fs.writeFileSync(f, `<style>body{margin:8px;background:#777;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font:12px sans-serif;color:#fff}div{display:flex;gap:4px;align-items:flex-start}img{height:270px}</style>` + good.slice(i, i + 12).map(g => `<section>${g}<div><img src="${g.replaceAll('/', '-')}-wide.png"><img src="${g.replaceAll('/', '-')}-narrow.png"></div></section>`).join('')); await p.goto('file://' + f); await p.screenshot({ path: `${ROOT}/lab/out/sheet-${process.env.SHEET ?? ''}${++k}.png`, fullPage: true }); fs.unlinkSync(f); await p.close(); console.log(`sheet lab/out/sheet-${process.env.SHEET ?? ''}${k}.png`) }
+    await b.close() }
+  let wrong = 0; for (const [id, bad] of results) if (bad.length) { wrong++; console.log(`\n${id}`); for (const t of new Set(bad)) console.log('  ' + t) }
+  console.log(`\n${results.size - wrong} of ${results.size} are fine`); process.exit(wrong ? 1 : 0)
+}

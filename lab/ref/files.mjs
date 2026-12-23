@@ -1,0 +1,6 @@
+// Every page, part and style in this checkout, by the path a page imports it with.
+import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url'
+export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const DIRS = { kit: 'kit', styles: 'styles', screens: 'screens', library: 'apps' }
+export const files = () => { const m = new Map(); for (const [dir, name] of Object.entries(DIRS)) { const d = path.join(ROOT, dir); if (!fs.existsSync(d)) continue
+  for (const f of fs.readdirSync(d, { recursive: true })) if (f.endsWith('.jsx')) m.set(dir === 'library' ? `apps/${path.basename(f, '.jsx')}` : `${name}/${f.slice(0, -4)}`, fs.readFileSync(path.join(d, f), 'utf8')) } return m }
