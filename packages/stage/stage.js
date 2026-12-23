@@ -74,7 +74,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const state = { dirty: false }
   const hooks = {
     useState: hook((name, first) => { const k = slot(name); if (!slots.has(k)) slots.set(k, typeof first === 'function' ? first() : first); return [slots.get(k), v => { slots.set(k, typeof v === 'function' ? v(slots.get(k)) : v); state.dirty = true }] }),
-    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; state.dirty = true }] }),
+    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); if (typeof first === 'function') { const f = `first ${k}`; if (!slots.has(f)) slots.set(f, first()); first = slots.get(f) } return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; state.dirty = true }] }),
     useRef: hook((name, first) => { const k = slot(name); if (!kept.has(k)) kept.set(k, { current: first }); return kept.get(k) }),
     useMemo: hook((name, f, deps) => { const k = slot(name), had = kept.get(k); if (had && deps && had.deps.length === deps.length && had.deps.every((d, i) => Object.is(d, deps[i]))) return had.value; const value = f(); kept.set(k, { value, deps }); return value }),
     useEffect: hook((name, f, deps) => { effects.set(slot(name), { f, deps }) }),
