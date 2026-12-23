@@ -58,8 +58,13 @@ device can hold several servers and switch between them from the name at the top
 | Web | `scripts/build-web.sh` | In Chrome at desktop and phone sizes, against the real server |
 | Linux | `scripts/desktop.sh run`, or `bundle` for an archive (clang 19 or newer) | On one machine |
 | Android | `scripts/build-android.sh` (downloads about 5 GB of tools) | On an emulator, not on a phone |
-| macOS, Windows | `.github/workflows/desktop.yml` | Built and started on GitHub, up to the connect screen |
+| macOS 15 or newer | `scripts/desktop.sh bundle`, on a Mac: one `.dmg` for Apple silicon and Intel | Built and started on GitHub, up to the connect screen |
+| Windows | `.github/workflows/desktop.yml` | Built and started on GitHub, up to the connect screen |
 | iOS | `scripts/build-ios.sh`, on a Mac with Xcode | In a simulator on GitHub, up to the connect screen |
+
+GitHub builds the Linux, macOS and Windows apps when their code changes on `main`. Signed in to
+GitHub, you find them at the end of each [desktop run](https://github.com/nearbycoder/vampi/actions/workflows/desktop.yml?query=branch%3Amain+is%3Asuccess).
+The macOS app is not signed by Apple yet, so the first time, allow it in System Settings → Privacy & Security.
 
 `scripts/test.sh` runs every test.
 

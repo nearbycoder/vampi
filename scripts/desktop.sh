@@ -3,7 +3,7 @@
 #   scripts/desktop.sh build     dist/desktop/bin/vampi (and lib/ on Linux), ready to run
 #   scripts/desktop.sh run       build, then open it
 #   scripts/desktop.sh test      run the tests
-#   scripts/desktop.sh bundle    Linux: dist/Vampi-linux-ARCH.tar.gz. macOS: dist/Vampi.app and a zip
+#   scripts/desktop.sh bundle    Linux: dist/Vampi-linux-ARCH.tar.gz. macOS: dist/Vampi.app and a .dmg of it
 #   scripts/desktop.sh smoke     build, then open it on a hidden KWin screen and save dist/smoke.png
 # Windows is built by .github/workflows/desktop.yml, from LLVM IR made on Linux.
 set -euo pipefail
@@ -88,10 +88,16 @@ DESKTOP
 }
 
 bundle_macos() {
-    local app=dist/Vampi.app icons="$out/Vampi.iconset" size
+    local app=dist/Vampi.app icons="$out/Vampi.iconset" size number=0.0.0 dmg=dist/Vampi-macos.dmg sign
+    # Apple takes only digits and dots here. A build without a version tag is 0.0.0.
+    if [[ $version =~ ^v?([0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then number=${BASH_REMATCH[1]}; fi
     rm -rf "$app" "$icons"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
-    cp "$out/bin/vampi" "$app/Contents/MacOS/vampi"
+    # One app for both kinds of Mac. Blood 0.0.19 splits the program into parts, and for Intel each
+    # then names functions of the others in a way Apple's object files cannot hold. Optimising at
+    # link time puts the parts together first.
+    blood build vampi_desktop.main --target x86_64-apple-darwin --lto full -o "$out/bin/vampi-x86_64"
+    lipo -create "$out/bin/vampi" "$out/bin/vampi-x86_64" -output "$app/Contents/MacOS/vampi"
     # macOS has no certain way to draw an SVG: `brew install librsvg` gives one.
     if rsvg-convert -w 1024 -h 1024 assets/icon.svg -o "$out/icon.png" ||
         sips -s format png -z 1024 1024 assets/icon.svg --out "$out/icon.png" >/dev/null; then
@@ -112,17 +118,41 @@ bundle_macos() {
     <key>CFBundleExecutable</key><string>vampi</string>
     <key>CFBundleIconFile</key><string>Vampi</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>${version#v}</string>
+    <key>CFBundleShortVersionString</key><string>$number</string>
+    <key>CFBundleVersion</key><string>$number</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>Vampi connects to the servers you pair it with on your network.</string>
 </dict></plist>
 PLIST
     plutil -lint "$app/Contents/Info.plist"
-    # Only an ad hoc signature: macOS asks before it opens a copy that was downloaded.
-    codesign --force --sign - "$app"
-    ditto -c -k --keepParent "$app" "dist/Vampi-macos-$(uname -m).zip"
-    echo "dist/Vampi-macos-$(uname -m).zip"
+    # With VAMPI_SIGN_ID, a "Developer ID Application" certificate in the keychain, the app is signed
+    # for others to open. Without it the signature is ad hoc: a Mac that downloaded the app refuses
+    # it until its owner allows it in System Settings, Privacy & Security.
+    sign=(codesign --force --sign "${VAMPI_SIGN_ID:--}")
+    if [ -n "${VAMPI_SIGN_ID:-}" ]; then sign+=(--timestamp); fi
+    "${sign[@]}" --options runtime "$app"
+    codesign --verify --strict "$app"
+    rm -rf "$dmg" "$out/dmg"
+    mkdir "$out/dmg"
+    cp -R "$app" "$out/dmg/"
+    ln -s /Applications "$out/dmg/Applications"
+    # Something on the machine now and then still holds the volume.
+    for size in 1 2 3; do
+        hdiutil create -quiet -ov -volname Vampi -srcfolder "$out/dmg" -format UDZO "$dmg" && break
+        [ $size -lt 3 ] || exit 1
+        sleep 5
+    done
+    "${sign[@]}" "$dmg"
+    # Apple looks at it and gives a ticket, which goes into the file. VAMPI_NOTARY_KEY is the path of
+    # an App Store Connect API key.
+    if [ -n "${VAMPI_SIGN_ID:-}" ] && [ -n "${VAMPI_NOTARY_KEY:-}" ]; then
+        xcrun notarytool submit "$dmg" --key "$VAMPI_NOTARY_KEY" --key-id "$VAMPI_NOTARY_KEY_ID" \
+            --issuer "$VAMPI_NOTARY_ISSUER" --wait --timeout 20m
+        xcrun stapler staple "$dmg"
+        spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+    fi
+    echo "$dmg"
 }
 
 # Opens the real window on a desktop nobody sees, so it proves Wayland and Vulkan work, and takes
