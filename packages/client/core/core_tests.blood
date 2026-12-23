@@ -101,6 +101,9 @@ priv const BOARD: str = r#"export const page = { title: 'Board', icon: 'home', a
 export const samples = { './days': [{ id: 'd1', title: 'First' }] }
 export default function Board() { const days = useRecords('./days'); const cards = useRecords('cards', { sort: 'n' }); return <Col w="fill" pad={20}><Text>{`day ${app.params.day}, ${days.length} days, ${cards.length} cards`}</Text><Row w={100} h={40} label="back" onPress={() => app.back()}><Text>back</Text></Row></Col> }"#
 
+priv const ONE: str = r#"export default function One() { const c = useRecord('cards', 'new'), cards = useRecords('cards'); return <Col><Row w={100} h={40} label="put" onPress={() => cards.put('new', { title: 'Mine' })} /><Text>{`it is ${c ? c.title : 'not there'}`}</Text></Col> }"#
+priv const LONG: str = r#"export default function Long() { const l = useRecords('things'); return <List w="fill" h={300} items={l.length} itemH={30} item={i => <Row h={30}><Text>{`${i}: ${l[i] ? l[i].title : 'to come'}`}</Text></Row>} /> }"#
+
 /// Pairs, connects, and gets a home page.
 priv fn started() -> Result<Fake, stage.Trouble> {
     let f = fake()?
@@ -126,8 +129,19 @@ priv fn Fake.meet(mut f: Fake) {
 }
 /// All words on the screen.
 priv fn Fake.words(f: Fake) -> str { let out = ""; for i in 0..f.core.sheet.tree.nodes.len() { let n = f.core.sheet.tree.nodes[i]; if n.kind is .Text | .Trusted { out.push(std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.text))); out.push("|") } }; out }
-priv fn Fake.press(mut f: Fake, label: str) { f.press_as(label, true) }
-priv fn Fake.press_as(mut f: Fake, label: str, real: bool) {
+/// Presses where these words stand.
+priv fn Fake.press_on(mut f: Fake, words: str) needs { std.sys.Stdio } {
+    for i in 0..f.core.sheet.tree.nodes.len() {
+        if !(f.core.sheet.tree.nodes[i].kind is .Text) || std.text.from_utf8_lossy(f.core.sheet.tree.text_of(f.core.sheet.tree.nodes[i].text)) != words { continue }
+        let b = f.core.sheet.where_is(i)
+        for what in [Point.Move, Point.Down, Point.Up] { let _ = f.core.point(what, b.x + 5.0, b.y + 5.0, false, true, f.now) }
+        f.pass(20.0)
+        return
+    }
+    so(false, "no words $words in ${f.words()}")
+}
+priv fn Fake.press(mut f: Fake, label: str) needs { std.sys.Stdio } { f.press_as(label, true) }
+priv fn Fake.press_as(mut f: Fake, label: str, real: bool) needs { std.sys.Stdio } {
     for i in 0..f.core.sheet.tree.nodes.len() {
         let n = f.core.sheet.tree.nodes[i]
         if std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.label)) != label && !(n.kind is .Trusted && std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.text)) == label) { continue }
@@ -425,5 +439,142 @@ test "addresses keep what kind of value a parameter is" {
         let s = spot_at("/board?day=3&name=a%20b&code=%2242%22&on=true")
         so(s.params == r#"{"day":3,"name":"a b","code":"42","on":true}"#, s.params)
         so(address_for(s.id, s.params) == "/board?day=3&name=a%20b&code=%2242%22&on=true", address_for(s.id, s.params))
+    }
+}
+
+test "after a restart a version that breaks still gives way to the one that worked" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("screens/home", "export default function Home() { return <Text>{null.x}</Text> }")])}}")
+        f.pass(20.0)
+        so(f.words().contains("times 0"), f.words())
+        f.core.asleep(true, f.now)
+        f.pass(0.0)
+        let g = fake()?
+        g.kept = f.kept.clone()
+        g.core.start("")
+        g.pass(500.0)
+        so(g.words().contains("times 0"), g.words())
+    }
+}
+
+test "a change to a record nobody has yet shows at once" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/one", ONE)])}}")
+        f.core.visit("/one", f.now)
+        f.pass(500.0)
+        so(f.words().contains("it is not there"), f.words())
+        f.press("put")
+        so(!f.words().contains("cannot"), f.words())
+        assert f.posted().contains("\"put\":\"cards\"")
+    }
+}
+
+test "a button that does something else now has to be read again before a press counts" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/swap", "export default function Swap() { const [b, setB] = useState(false); return <Col pad={40}><Row w={90} h={30} label=\"swap\" onPress={() => setB(!b)} /><Trusted do={{ device: b ? 'p2' : 'p1', task: 'remove' }} /></Col> }")])}}")
+        let _ = f.posted()
+        f.core.visit("/swap", f.now)
+        f.pass(500.0)
+        let name = asked_as(f.posted(), "p1")
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[{\"id\":\"words\",\"button\":\"Remove one\",\"proof\":\"k1\"}],\"count\":1}]}")
+        f.press("swap")
+        let other = asked_as(f.posted(), "p2")
+        f.news("{\"rows\":[{\"q\":\"$other\",\"rows\":[{\"id\":\"words\",\"button\":\"Remove one\",\"proof\":\"k2\"}],\"count\":1}]}")
+        f.press("swap")
+        f.pass(600.0)
+        // Both are known, look the same and stand in the same place.
+        f.press("swap")
+        f.press("Remove one")
+        assert !f.posted().contains("trusted")
+        f.pass(500.0)
+        f.press("Remove one")
+        let posts = f.posted()
+        so(posts.contains("\"device\":\"p2\"") && posts.contains("k2"), posts)
+    }
+}
+
+test "two environments keep apart what they have, and each token goes to its own" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.press("more")
+        f.core.visit("pair=SECO-NDXX", f.now)
+        f.pass(0.0)
+        let (n, _) = f.pairs[0].clone()
+        f.pairs = []
+        f.core.answered(n, 200, r#"{"token":"other","environment":{"id":"e2","name":"Garage"}}"#, f.now)
+        f.pass(0.0)
+        let l = std.mem.replace(mut f.gets, [])
+        for (n, _) in l { f.core.answered(n, 200, r#"{"id":"e2","name":"Garage","version":"1","protocol":2}"#, f.now) }
+        f.pass(0.0)
+        f.core.opened(f.line, f.now)
+        f.say("hello", r#"{"env":{"id":"e2","name":"Garage","version":"1"},"device":"d","fresh":true}"#)
+        f.news("{\"done\":0,\"app\":{\"page\":{\"id\":\"home\",\"path\":\"screens/home\",\"params\":{}},\"back\":0,\"style\":\"styles/night\",\"look\":null},${modules_of([("screens/shell", FRAME), ("screens/home", HOME.replace("times", "garage"))])}}")
+        f.pass(500.0)
+        so(f.words().contains("garage 0"), f.words())
+        assert f.core.lines.len() == 2
+        f.core.enter(0)
+        f.pass(500.0)
+        so(f.words().contains("times 1"), f.words())
+    }
+}
+
+test "a long answer comes in pieces, and what is looked at is asked for" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/long", LONG)])}}")
+        let _ = f.posted()
+        f.core.visit("/long", f.now)
+        f.pass(300.0)
+        let name = asked_as(f.posted(), "things")
+        let first = joined([{ "{\"id\":\"i$i\",\"title\":\"thing $i\"}" } for i in 0..60])
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[$first],\"from\":0,\"anew\":true,\"count\":5000}]}")
+        f.pass(50.0)
+        so(f.words().contains("3: thing 3"), f.words())
+        let _ = f.posted()
+        let _ = f.core.wheel(500.0, 200.0, 0.0, 60_000.0, false, f.now)
+        f.pass(400.0)
+        so(f.words().contains("2000: to come"), f.words())
+        let posts = f.posted()
+        so(posts.contains("\"need\""), posts)
+        let more = joined([{ "{\"id\":\"i$i\",\"title\":\"thing $i\"}" } for i in 1980..2040])
+        f.news("{\"rows\":[{\"q\":\"$name\",\"rows\":[$more],\"from\":1980}]}")
+        f.pass(50.0)
+        so(f.words().contains("2000: thing 2000"), f.words())
+    }
+}
+
+test "previews that break, never end or pretend leave the page around them" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([
+            ("pages/bad", "export default function Bad() { return <Text>{null.x}</Text> }"),
+            ("pages/ever", "export default function Ever() { while (true) {} }"),
+            ("pages/sly", "export default function Sly() { app.do({ forget: 'e1' }); return <Layer><Trusted do={{ device: 'p1', task: 'remove' }} /></Layer> }"),
+            ("pages/all", "export default function All() { return <Col><Text>around</Text><Preview page=\"pages/bad\" w={200} /><Preview page=\"pages/ever\" w={200} /><Preview page=\"pages/sly\" w={200} /></Col> }"),
+        ])}}")
+        let _ = f.posted()
+        f.core.visit("/all", f.now)
+        f.pass(500.0)
+        so(f.words().contains("around") && f.words().contains("frame all"), f.words())
+        let posts = f.posted()
+        so(!posts.contains("p1") && !posts.contains("forget"), posts)
+        assert f.core.lines.len() == 1
+    }
+}
+
+test "a style that breaks is taken off, and safe mode opens whatever the screen looks like" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{\"app\":{\"style\":\"styles/bad\"},${modules_of([("styles/bad", "export const style = { title: 'Bad', dark: true }\nexport function Button() { return null.x }\nexport function Page() { return null.x }"), ("screens/home", HOME.replace("<Text>add</Text>", "<Button>add</Button>"))])}}")
+        f.pass(500.0)
+        so(f.words().contains("times 0") && f.words().contains("frame home"), f.words())
+        for _ in 0..3 { let _ = f.core.key("escape", false, false, false, true, f.now); f.pass(50.0) }
+        f.pass(500.0)
+        so(f.words().contains("Safe mode"), f.words())
+        f.press_on("Go to Home")
+        so(!f.words().contains("Safe mode") && f.words().contains("times 0"), f.words())
     }
 }

@@ -240,6 +240,7 @@ export class View {
     k.sent.push(k.el.value); if (k.sent.length > 50) k.sent.shift(); k.at = performance.now()
     this.core.type(k.i, false, k.el.value)
     this.hear()
+    this.soon()
     // One of the client's own dialog has said yes already.
     if (k.mine) { this.fresh = true; this.soon(); return }
     // A page that wants something else, or nothing, says so by not changing.

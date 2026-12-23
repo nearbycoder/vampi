@@ -52,6 +52,8 @@ priv fn Core.give(mut c: Core, all: Vec<(str, u64)>) {
         if was is .Some(w) && w.to_u64() == i { continue }
         if c.stock.all[i].module is .Some(m) { c.world.put(path, m) } else { continue }
         if was is .Some(w) { if !c.new.contains(path) { c.before.insert(path.clone(), w) } }
+        // After a restart: the version that worked the last time, should this one still not.
+        if was is .None && c.front != NOWHERE { if c.lines[c.front].site.good.lookup(path) is .Some(h) { if c.stock.find(h) is .Some(g) { if g != i && c.stock.make(g, path) { c.before.insert(path.clone(), g.to_u32()) } } } }
         c.placed.insert(path.clone(), i.to_u32())
         c.new.push(path.clone())
         if path == c.view.path { c.sick = "" }
@@ -177,6 +179,8 @@ priv fn Core.revert(mut c: Core, t: stage.Trouble) -> bool {
         let i = c.before.lookup(p) ?? 0
         let _ = c.before.remove(p)
         c.placed.insert(p.clone(), i)
+        let good = c.stock.all[i.to_u64()].hash.clone()
+        if c.front != NOWHERE && !good.starts_with("pack ") { c.lines[c.front].site.good.insert(p.clone(), good); c.save_soon() }
         if c.stock.all[i.to_u64()].module is .Some(m) { c.world.put(p, m) }
     }
     c.new = []
@@ -223,6 +227,7 @@ pub fn Core.frame(mut c: Core, now: f64) -> f64 {
     }
     c.sheet.outlined = if c.picking { [p.key for p in c.picks] } else { [] }
     let wake = c.sheet.paint(now)
+    if c.sheet.rolls() { c.quiet_at = now + STILL_FOR }
     if c.sheet.says.len() > 0 { c.hear(); if c.world.stale() { wake = 0.0 } }
     // Orders for the server that came of it go out with this turn.
     for l in mut c.lines { l.flush(mut c.desk) }
@@ -232,6 +237,7 @@ pub fn Core.frame(mut c: Core, now: f64) -> f64 {
     if c.fed != c.draws { at = sooner(at, c.hold) }
     if c.save_at > 0.0 { at = sooner(at, c.save_at) }
     if c.rest_at > 0.0 { at = sooner(at, c.rest_at) }
+    if c.pics { at = sooner(at, std.num.max<f64>(c.quiet_at, now)) }
     if at > 0.0 { let left = std.num.max<f64>(at - now, 0.0); wake = if wake < 0.0 { left } else { std.num.min<f64>(wake, left) } }
     wake
 }
@@ -265,6 +271,8 @@ priv fn Core.turn(mut c: Core) {
         c.did()
     }
     c.tell()
+    // One picture of another page at a time, when nothing else goes on.
+    if c.pics && !c.mods && c.desk.now >= c.quiet_at && !c.world.stale() { let _ = c.world.picture() }
     for _ in 0..4 {
         if c.mods { c.settle() }
         c.dress()
@@ -291,6 +299,7 @@ priv fn Core.draw(mut c: Core) {
     if !good { return }
     c.new = []
     c.did()
+    c.pics = c.world.pictures()
     c.due = 0.0
     if c.world.due() is .Ok(at) { if at is .Some(ms) { c.due = ms } }
     if c.front == NOWHERE { return }
