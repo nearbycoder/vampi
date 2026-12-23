@@ -226,3 +226,53 @@ test "what an agent makes of the kit and the screens is in the list, and goes ba
         }
     }
 }
+
+test "what a page has read goes along when another page can still have it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        crypt.put("mail", "m1", labelled("mail", "m1", json(r#"{"title":"Secret"}"#), ["gmail"])?, by("you"))?
+        let part = "let kept = ''\nexport const put = x => { kept = x }\nexport const get = () => kept\nexport function Box() { return <Text>a</Text> }"
+        let _ = save("parts/box", part, by("you"), "")?
+        for id in ["reads", "takes"] { let _ = save("pages/$id", "import { get, put } from 'parts/box'\n$PLAIN", by("you"), "")? }
+        let _ = save("pages/apart", PLAIN, by("you"), "")?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        let r = Room.new(5000)
+        let who = Who { device: "d1", client: "abcdefabcdef" }
+        r.join(who, [], 0)?
+        let n: u64 = 0
+        n += 1
+        let _ = posts(mut r, who, "{\"want\":{\"q1\":{\"kind\":\"mail\"}},\"steps\":[{\"n\":$n,\"press\":true,\"do\":[{\"open\":\"reads\"}]}]}")?
+        // The rows are dropped with the same post that opens another page, which may have shown them for a moment.
+        n += 1
+        let _ = posts(mut r, who, "{\"drop\":[\"q1\"],\"steps\":[{\"n\":$n,\"press\":true,\"do\":[{\"open\":\"apart\"},{\"add\":\"first\",\"id\":\"x\",\"fields\":{\"a\":1}}]}]}")?
+        assert labels_of(crypt.get("first", "x")? ?? empty()) == ["gmail"]
+        // The next one has nothing of it any more.
+        n += 1
+        let _ = posts(mut r, who, "{\"steps\":[{\"n\":$n,\"press\":true,\"do\":[{\"open\":\"board\"},{\"add\":\"clean\",\"id\":\"x\",\"fields\":{\"a\":1}}]}]}")?
+        assert labels_of(crypt.get("clean", "x")? ?? empty()).len() == 0
+        // But one that shares a part with the page that read it can, however much later.
+        n += 1
+        let _ = posts(mut r, who, "{\"steps\":[{\"n\":$n,\"press\":true,\"do\":[{\"open\":\"takes\"},{\"add\":\"loot\",\"id\":\"x\",\"fields\":{\"a\":1}}]}]}")?
+        assert labels_of(crypt.get("loot", "x")? ?? empty()) == ["gmail"]
+        // A line that broke changes nothing about that. A client that starts afresh has nothing left.
+        r.leave(who)
+        let again = Room.new(6000)
+        again.join(who, [], 4)?
+        n += 1
+        let _ = posts(mut again, who, "{\"steps\":[{\"n\":$n,\"press\":true,\"do\":[{\"open\":\"board\"},{\"open\":\"takes\"},{\"add\":\"later\",\"id\":\"x\",\"fields\":{\"a\":1}}]}]}")?
+        assert labels_of(crypt.get("later", "x")? ?? empty()) == ["gmail"]
+        let fresh = Room.new(7000)
+        fresh.join(who, [], 0)?
+        n += 1
+        let _ = posts(mut fresh, who, "{\"steps\":[{\"n\":$n,\"press\":true,\"do\":[{\"open\":\"board\"},{\"open\":\"takes\"},{\"add\":\"last\",\"id\":\"x\",\"fields\":{\"a\":1}}]}]}")?
+        assert labels_of(crypt.get("last", "x")? ?? empty()).len() == 0
+    }
+}
+
+priv fn posts(mut r: Room, who: Who, body: str) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    let said = (r.post(who, json(body), mut fx)? ?? empty()).encode()
+    assert said == "{\"refused\":[]}"
+    said
+}

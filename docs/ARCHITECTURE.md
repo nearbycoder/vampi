@@ -181,13 +181,15 @@ is asked about before such data goes to another service or the web. Marks are on
 - **Feeds and programs** mark what they write with where it came from. Services an agent has read from in a chat count for everything it writes there afterwards, since it may repeat what it saw.
 - **Page code** can copy anything it reads anywhere, and nobody can tell what is in what it writes. So everything a client asked for since its page was opened counts for everything that page writes, starts or
   hands to the next page, pressed or not. That is more than is true: a page that shows mail and keeps a shopping list marks the list as from the mail, and an automation that sends the list on asks once more.
+- **From one page to the next**: the client keeps some rows after a page has gone, so that going back shows them at once, and a new page that asks the same finds them in its first moment. So all a client still asks for counts, and
+  what it stops asking for in the same post. A part that both pages use can keep something in a variable of its own; so what a page has read also counts for every page opened later that shares a module with it, until the client starts
+  afresh. Modules that are as they came with Vampi keep nothing and do not count.
 - An agent's own call to a tool that reaches the open web asks each time once its chat has seen what a service said, also when the tool is set to `auto`.
 
 What this does not cover:
 
 - What every client shows all the time, and would mark everything: titles of chats and pages, open questions, the style in force. A page that writes a secret into a title has washed it.
 - Signals without data: whether, when and in which order a page does something, and what it undoes.
-- What a page finds in its first moment that the page before it had asked for, if the client keeps a query of the same name. A client could say for which page each `want` is; the wire has no field for that yet.
 - What agents say. An answer that repeats a service's words is read by people; an agent that uses a tool set to `auto` of another service, not of the web, is not asked again. That is what `auto` means.
 - What a person copies by hand.
 

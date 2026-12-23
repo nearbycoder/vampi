@@ -85,8 +85,40 @@ priv fn labels_in_page(id: str) -> Vec<str> needs { crypt.Crypt, Shelf } fails {
     out
 }
 
+/// The modules in which the page `id` can leave something for another page: a part that both use may keep it in a variable of its own. What came with
+/// Vampi and is as it came keeps nothing.
+priv fn carriers(id: str) -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    [m.path[0..m.path.find("@") ?? m.path.len()].clone() for m in closure([path_of(id)?, "screens/shell"])? if m.ours]
+}
+
+/// Notes that all modules of the page in view may hold `labels` from now on, for as long as this client runs.
+priv fn hold(who: Who, labels: Vec<str>) needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if labels.len() == 0 { return }
+    let s = seat(who)?
+    let (held, more) = (veins.at(s, "held"), std.json.object())
+    let any = false
+    for path in carriers(veins.str_at(s, "page"))? {
+        let had = words_in(veins.at(held, path))
+        let now = joined(had, labels)
+        if now.len() > had.len() { more.push(path, texts(now)); any = true }
+    }
+    if any { set_seat(who, one("held", crypt.merge(if held.is_object() { held } else { empty() }, more.finish())))? }
+}
+
+/// What the modules of the page in view may hold from pages before it.
+priv fn held_by(who: Who) -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let s = seat(who)?
+    let out: Vec<str> = []
+    if veins.at(s, "held").len() == 0 { return out }
+    for path in carriers(veins.str_at(s, "page"))? { out = joined(out, words_in(veins.at(veins.at(s, "held"), path))) }
+    out
+}
+
+/// A client that starts afresh has no module left with something in it.
+priv fn let_go(who: Who) needs { crypt.Crypt } fails { crypt.Broken } { if has(seat(who)?, "held") { set_seat(who, one("held", .Null))? } }
+
 /// What a client has read. `labels` go with what it writes now, and `stays` is what is left of them when another page opens: what is
-/// still asked for.
+/// still asked for, and what it stopped asking for just now, for the new page may have been shown that for a moment.
 pub struct Read { labels: Vec<str> = [], stays: Vec<str> = []
     /// Pages that were copied so far, see [[COPIES]].
     copied: u64 = 0
@@ -102,14 +134,17 @@ priv fn read_by(who: Who, queries: Vec<crypt.Query>, left: Vec<crypt.Query>) -> 
     for q in queries { stays = joined(stays, labels_read(q)?) }
     let had = words_in(veins.at(s, "read"))
     let now = joined(had, stays)
-    for q in left { now = joined(now, labels_read(q)?) }
+    for q in left { let l = labels_read(q)?; now = joined(now, l); stays = joined(stays, l) }
     if now.len() > had.len() { set_seat(who, one("read", texts(now)))? }
-    Read { labels: joined(joined(now, words_in(veins.at(s, "params_from"))), labels_in_page(veins.str_at(s, "page"))?), stays }
+    let labels = joined(joined(joined(now, words_in(veins.at(s, "params_from"))), labels_in_page(veins.str_at(s, "page"))?), held_by(who)?)
+    hold(who, labels)?
+    Read { labels, stays }
 }
 
-/// Another page is open for `who`, so what the one before had read is gone, except what it handed over.
+/// Another page is open for `who`, so what the one before had read is gone, except what it handed over and what it can have left in a part they share.
 priv fn read_anew(who: Who, mut read: Read) needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let s = seat(who)?
     if words_in(veins.at(s, "read")).len() != read.stays.len() { set_seat(who, one("read", if read.stays.len() > 0 { texts(read.stays) } else { .Null }))? }
-    read.labels = joined(joined(read.stays, words_in(veins.at(s, "params_from"))), labels_in_page(veins.str_at(s, "page"))?)
+    read.labels = joined(joined(joined(read.stays, words_in(veins.at(s, "params_from"))), labels_in_page(veins.str_at(s, "page"))?), held_by(who)?)
+    hold(who, read.labels)?
 }
