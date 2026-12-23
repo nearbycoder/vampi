@@ -86,10 +86,13 @@ pub fn mcp(run: Run, body: str) -> Reply needs { sql.Db, std.sys.Clock } fails {
     if method != "tools/call" { return rpc_error(id, -32601, "there is no method called `$method`") }
 
     let bad = false
+    let before = last_change()?
     let said = try { call(run, glamour.str_at(params, "name"), glamour.at(params, "arguments"))? } catch {
         Refused { why } => { bad = true; why }
         _ => ?
     }
+    // A refused batch may have saved its first records.
+    note_made(run.chat, before)?
     let part = std.json.object()
     part.push("type", text("text"))
     part.push("text", text(clip(said, RESULT_BYTES)))
@@ -207,6 +210,7 @@ priv fn edit_view(run: Run, id: str, a: std.json.Value) -> str needs { sql.Db, s
     let next = edited(id, now, edits)?
     let bad = view_problems(id, next)
     hand_problems(id, next, mut bad)?
+    call_view_problems(id, next, mut bad)?
     if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     crypt.put("views", id, next, run.agent)?
     // An agent that had the view can work out what its own edits made of it. One that did not has
