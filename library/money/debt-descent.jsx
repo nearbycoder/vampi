@@ -1,6 +1,6 @@
 export const page = { title: 'Debt Descent', icon: 'mountain', about: 'Pay debts off in the order that ends them soonest' }
 export const samples = { './debts': [
-  { name: 'Visa', left: 3400, rate: 21.9, pay: 90 }, { name: 'Car', left: 8200, rate: 6.4, pay: 210 }, { name: 'Student loan', left: 11600, rate: 4.1, pay: 130 }, { name: 'Sofa on credit', left: 940, rate: 12.5, pay: 45 },
+  { name: 'Credit card', left: 3400, rate: 21.9, pay: 90 }, { name: 'Car', left: 8200, rate: 6.4, pay: 210 }, { name: 'Student loan', left: 11600, rate: 4.1, pay: 130 }, { name: 'Sofa on credit', left: 940, rate: 12.5, pay: 45 },
 ] }
 const usd = n => '$' + Math.round(n).toLocaleString('en-US'), INK = ['#ee7f76', '#d6a65a', '#7fb394', '#6f9df5', '#5fb8c4', '#b48ce0']
 // Month by month. What a finished debt no longer needs goes to the next one in the order.
@@ -16,7 +16,7 @@ const plan = (debts, order, extra) => {
   }
   return { path, cost, months: m, stuck: m >= 480 }
 }
-const span = m => m < 12 ? `${m} months` : `${Math.floor(m / 12)} y ${m % 12} m`
+const span = m => m < 12 ? `${m} month${m === 1 ? '' : 's'}` : `${Math.floor(m / 12)} y ${m % 12} m`
 
 export default function DebtDescent() {
   const debts = useRecords('./debts')

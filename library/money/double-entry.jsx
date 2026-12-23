@@ -6,11 +6,13 @@ export const samples = { './entries': [
   { id: 'e2', day: '2026-12-03', note: 'Studio rent, December', debit: 'Rent', credit: 'Bank', sum: 640 },
   { id: 'e3', day: '2026-12-08', note: 'Clay and glaze, on account', debit: 'Materials', credit: 'Suppliers', sum: 218.4 },
   { id: 'e4', day: '2026-12-12', note: 'Christmas market takings', debit: 'Bank', credit: 'Sales', sum: 1386.5 },
-  { id: 'e5', day: '2026-12-17', note: 'Paid Potclays invoice', debit: 'Suppliers', credit: 'Bank', sum: 218.4 },
+  { id: 'e5', day: '2026-12-17', note: 'Paid the clay merchant', debit: 'Suppliers', credit: 'Bank', sum: 218.4 },
   { id: 'e6', day: '2026-12-21', note: 'Dinner set for the Harpers', debit: 'Customers', credit: 'Sales', sum: 480 },
 ] }
 const ACCOUNTS = ['Bank', 'Customers', 'Suppliers', 'Capital', 'Sales', 'Materials', 'Rent', 'Travel', 'Fees']
 const fmt = n => n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const monthOf = e => `${FULL[+e.day.slice(5, 7) - 1]} ${e.day.slice(0, 4)}`, spanOf = l => !l.length ? 'No entries yet' : monthOf(l[0]) === monthOf(l[l.length - 1]) ? monthOf(l[0]) : `${monthOf(l[0])} to ${monthOf(l[l.length - 1])}`
 const dayOf = d => `${+d.slice(8)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+d.slice(5, 7) - 1]}`
 
 function Money({ children, w, color }) { return <Text w={w} align="right" lines={1} font="mono" size={13} color={color}>{children}</Text> }
@@ -59,7 +61,7 @@ export default function DoubleEntry() {
     <Col w="fill" minH={screen.height} gap={0}>
       <Row w="fill" pad={narrow ? [16, 18] : [36, 26]} align="end" border="text" borders="b" borderW={3}>
         <Text font="title" size={narrow ? 26 : 38} weight={700} leading={1} grow>General Ledger</Text>
-        <Text italic color="muted">{only ? `${only} only` : 'December 2026'}</Text>
+        <Text italic color="muted">{only ? `${only} only` : spanOf(entries)}</Text>
       </Row>
       <Grid cols={narrow ? 1 : ['fill', 330]} gap={0} w="fill" grow={!narrow}>
         <Col gap={0} bg="surface" border="text" borders={narrow ? 'b' : 'r'}>

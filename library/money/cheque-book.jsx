@@ -7,7 +7,7 @@ export const samples = { './cheques': [
 ] }
 const ONES = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' '), TENS = '- - twenty thirty forty fifty sixty seventy eighty ninety'.split(' ')
 const say = n => n < 20 ? ONES[n] : n < 100 ? TENS[Math.floor(n / 10)] + (n % 10 ? '-' + ONES[n % 10] : '') : n < 1000 ? ONES[Math.floor(n / 100)] + ' hundred' + (n % 100 ? ' and ' + say(n % 100) : '') : n < 1e6 ? say(Math.floor(n / 1000)) + ' thousand' + (n % 1000 ? (n % 1000 < 100 ? ' and ' : ' ') + say(n % 1000) : '') : 'more than fits here'
-const words = v => { const n = Math.round(v * 100), w = say(Math.floor(n / 100)); return n ? `${w[0].toUpperCase()}${w.slice(1)} pounds ${n % 100 ? `and ${String(n % 100).padStart(2, '0')} pence` : 'only'}` : '' }
+const words = v => { const n = Math.round(v * 100), w = say(Math.floor(n / 100)); return n ? `${w[0].toUpperCase()}${w.slice(1)} pound${n >= 100 && n < 200 ? '' : 's'} ${n % 100 ? `and ${String(n % 100).padStart(2, '0')} pence` : 'only'}` : '' }
 const fmt = n => n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 // The woven line work of a bank's paper.

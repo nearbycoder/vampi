@@ -2,7 +2,7 @@ export const page = { title: 'Pocket Circles', icon: 'baby', about: 'A child sha
   dark: false, colors: { bg: '#ff7a66', surface: '#ff9080', raised: '#ffab9e', line: '#d9543f', text: '#1b1f4b', muted: '#5a2430', accent: '#1b1f4b', onAccent: '#fff4e6', cream: '#fff4e6', sun: '#ffd23f', navy: '#1b1f4b' },
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 999, card: 24 } } }
 export const samples = { './log': [
-  { jar: 'save', n: 3, day: '2026-11-29' }, { jar: 'spend', n: 2, day: '2026-11-29' }, { jar: 'give', n: 1, day: '2026-11-29' }, { jar: 'save', n: 4, day: '2026-12-06' }, { jar: 'spend', n: 2, day: '2026-12-06' }, { jar: 'spend', n: -3, day: '2026-12-09', why: 'Stickers' }, { jar: 'save', n: 3, day: '2026-12-13' }, { jar: 'give', n: 1, day: '2026-12-13' }, { jar: 'spend', n: 2, day: '2026-12-13' },
+  { jar: 'save', n: 3, day: today(-24) }, { jar: 'spend', n: 2, day: today(-24) }, { jar: 'give', n: 1, day: today(-24) }, { jar: 'save', n: 4, day: today(-17) }, { jar: 'spend', n: 2, day: today(-17) }, { jar: 'spend', n: -3, day: today(-14), why: 'Stickers' }, { jar: 'save', n: 3, day: today(-10) }, { jar: 'give', n: 1, day: today(-10) }, { jar: 'spend', n: 2, day: today(-10) },
 ] }
 const JARS = { spend: { name: 'Spend', bg: 'sun', ink: 'navy' }, save: { name: 'Save', bg: 'navy', ink: 'cream' }, give: { name: 'Give', bg: 'cream', ink: 'navy' } }
 

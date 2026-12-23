@@ -2,7 +2,7 @@ export const page = { title: 'Mortgage Offers', icon: 'bank', about: 'What each 
   dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#eef1f1', line: '#0b0b0b', text: '#0b0b0b', muted: '#666b6b', accent: '#00d1b2', onAccent: '#0b0b0b' },
   fonts: { body: 'sans', title: 'condensed' }, radius: { control: 0, card: 0 }, line: 1 } }
 export const samples = { './offers': [
-  { name: 'Volksbank', rate: 3.62, fee: 1900, fixed: 10, later: 4.9 }, { name: 'ING, no fee', rate: 3.89, fee: 0, fixed: 10, later: 4.9 }, { name: 'Hypo Direkt', rate: 3.35, fee: 4200, fixed: 5, later: 5.2 },
+  { name: 'Town bank', rate: 3.62, fee: 1900, fixed: 10, later: 4.9 }, { name: 'Lindenbank, no fee', rate: 3.89, fee: 0, fixed: 10, later: 4.9 }, { name: 'Direct lender', rate: 3.35, fee: 4200, fixed: 5, later: 5.2 },
 ] }
 const eur = n => Math.round(n).toLocaleString('en-US').replaceAll(',', ' ')
 // Interest and fees up to a year, and the payment while the rate is fixed.

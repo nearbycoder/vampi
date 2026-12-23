@@ -1,4 +1,5 @@
-const months = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'], walk = (from, to, wave = 0) => Object.fromEntries(months.map((m, i) => [m, Math.round((from + (to - from) * i / 11 + Math.sin(i * 1.7) * wave) / 10) * 10]))
+const back = (t, n) => { const k = +t.slice(0, 4) * 12 + +t.slice(5, 7) - 1 - n; return `${Math.floor(k / 12)}-${String(k % 12 + 1).padStart(2, '0')}` }
+const months = Array.from({ length: 12 }, (_, i) => back(today().slice(0, 7), 11 - i)), walk = (from, to, wave = 0) => Object.fromEntries(months.map((m, i) => [m, Math.round((from + (to - from) * i / 11 + Math.sin(i * 1.7) * wave) / 10) * 10]))
 export const page = { title: 'Net Worth Strata', icon: 'mountain', about: 'What you own in layers, what you owe below ground', style: {
   dark: false, colors: { bg: '#e4edf0', surface: '#f1f6f7', raised: '#d3e0e4', line: '#b3c6cc', text: '#2b211a', muted: '#6b6259', accent: '#2b211a', onAccent: '#f1f6f7' },
   fonts: { body: 'geo', title: 'serif' }, radius: { control: 6, card: 0 }, chart: ['#5e4330', '#a5673f', '#d79a5b', '#e8c98d', '#8a8f5c', '#5f7a61'] } }
@@ -6,7 +7,6 @@ export const samples = { './layers': [
   { name: 'Pension', at: walk(38200, 44100, 300) }, { name: 'Index funds', at: walk(21400, 29800, 1300) }, { name: 'Savings', at: walk(9800, 12600, 700) }, { name: 'Current account', at: walk(2400, 3100, 900) }, { name: 'Student loan', debt: true, at: walk(16800, 13900) }, { name: 'Car loan', debt: true, at: walk(9200, 5800) },
 ] }
 const eur = n => (n < 0 ? '\u2212' : '') + '€' + Math.abs(Math.round(n)).toLocaleString('en-US'), M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], EARTH = ['#46505a', '#6f7a80', '#959fa3']
-const back = (t, n) => { const k = +t.slice(0, 4) * 12 + +t.slice(5, 7) - 1 - n; return `${Math.floor(k / 12)}-${String(k % 12 + 1).padStart(2, '0')}` }
 
 export default function NetWorthStrata() {
   const layers = useRecords('./layers')

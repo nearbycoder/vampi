@@ -3,9 +3,9 @@ export const page = { title: 'Invoice Sheet', icon: 'file', about: 'Write an inv
   fonts: { body: 'sans', title: 'sans' }, radius: { control: 0, card: 0 } } }
 export const samples = {
   './invoices': [
-    { id: 'i1', no: 118, to: 'Halden & Roth Architects', street: 'Limmatquai 42, 8001 Zürich', day: '2026-12-14', days: 30, vat: 8.1, state: 'Sent' },
-    { id: 'i2', no: 117, to: 'Kiosk Verlag', street: 'Aarbergergasse 9, 3011 Bern', day: '2026-11-20', days: 14, vat: 8.1, state: 'Paid' },
-    { id: 'i3', no: 119, to: 'Museum für Druckkunst', street: 'Seefeldstrasse 201, 8008 Zürich', day: '2026-12-22', days: 30, vat: 8.1, state: 'Draft' },
+    { id: 'i1', no: 118, to: 'Halden & Roth Architects', street: 'Limmatquai 42, 8001 Zürich', day: today(-9), days: 30, vat: 8.1, state: 'Sent' },
+    { id: 'i2', no: 117, to: 'Kiosk Verlag', street: 'Aarbergergasse 9, 3011 Bern', day: today(-33), days: 14, vat: 8.1, state: 'Paid' },
+    { id: 'i3', no: 119, to: 'Museum am Kanal', street: 'Seefeldstrasse 201, 8008 Zürich', day: today(-1), days: 30, vat: 8.1, state: 'Draft' },
   ],
   './lines': [
     { invoice: 'i1', what: 'Wayfinding concept, three floors', qty: 4, rate: 960 }, { invoice: 'i1', what: 'Sign drawings for fabrication', qty: 6.5, rate: 960 }, { invoice: 'i1', what: 'Site visit and measuring', qty: 1, rate: 480 },

@@ -2,14 +2,14 @@ export const page = { title: 'Tax Stairs', icon: 'percent', about: 'See which pa
   dark: false, colors: { bg: '#f7f8fa', surface: '#ffffff', raised: '#e8ebf2', line: '#ccd2de', text: '#0b1220', muted: '#5b6474', accent: '#0a3cff', onAccent: '#ffffff' },
   fonts: { body: 'sans', title: 'geo' }, radius: { control: 6, card: 6 } } }
 export const samples = { './steps': [
-  { id: 'b1', to: 11925, rate: 10 }, { id: 'b2', to: 48475, rate: 12 }, { id: 'b3', to: 103350, rate: 22 }, { id: 'b4', to: 197300, rate: 24 }, { id: 'b5', to: 250525, rate: 32 }, { id: 'b6', to: 626350, rate: 35 }, { id: 'b7', to: 9999999, rate: 37 },
+  { id: 'b1', to: 12400, rate: 10 }, { id: 'b2', to: 50400, rate: 12 }, { id: 'b3', to: 105700, rate: 22 }, { id: 'b4', to: 201775, rate: 24 }, { id: 'b5', to: 256225, rate: 32 }, { id: 'b6', to: 640600, rate: 35 }, { id: 'b7', to: 9999999, rate: 37 },
 ] }
 const usd = n => '$' + Math.round(n).toLocaleString('en-US'), k = n => '$' + Math.round(n / 1000) + 'k'
 
 export default function TaxStairs() {
   const steps = useRecords('./steps', { sort: 'to' })
   const [income, setIncome] = useSaved('income', 118000)
-  const [off, setOff] = useSaved('deduction', 15750)
+  const [off, setOff] = useSaved('deduction', 16100)
   const [edit, setEdit] = useState(false)
   const narrow = screen.narrow, taxed = Math.max(0, income - off)
   const parts = steps.map((s, i) => { const from = i ? steps[i - 1].to : 0; return { ...s, from, part: Math.max(0, Math.min(taxed, s.to) - from) } }).map(s => ({ ...s, tax: s.part * s.rate / 100 }))
@@ -54,7 +54,7 @@ export default function TaxStairs() {
       {narrow ? <Col grow gap={20}>{words}{stairs}</Col> : <Row grow maxW={1200} gap={72} align="start">{words}<Col grow>{stairs}</Col></Row>}
       {edit && (
         <Sheet title="Brackets" onClose={() => setEdit(false)}>
-          <Text color="muted">These are the 2025 brackets. Change them for another year or country.</Text>
+          <Text color="muted">These are the 2026 US brackets for one person. Change them for another year or country.</Text>
           {steps.map((s, i) => (
             <Row key={s.id} w="fill" gap={8}>
               {i === steps.length - 1 ? <Text grow color="muted">Above that</Text> : <Input grow type="number" label="Up to" value={String(s.to)} onChange={v => steps.put(s.id, { to: parseInt(v) || 0 })} />}

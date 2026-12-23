@@ -2,7 +2,7 @@ export const page = { title: 'Bond Coupons', icon: 'scissors', about: 'Clip coup
   dark: false, colors: { bg: '#a9b9a4', surface: '#f8f3df', raised: '#e9e4c8', line: '#7f9a7c', text: '#12382a', muted: '#4c6b57', accent: '#12382a', onAccent: '#f8f3df', gold: '#b88a2c' },
   fonts: { body: 'serif', title: 'didone' }, sizes: { md: 15, sm: 13 }, radius: { control: 2, card: 0 } } }
 export const samples = { './bonds': [
-  { id: 'b1', name: 'Tyne Water Board', face: 1000, rate: 4.5, start: 2022, end: 2032, price: 962, cut: [2023, 2024, 2025, 2026] }, { id: 'b2', name: 'Kingdom of Norway', face: 1000, rate: 3, start: 2021, end: 2031, price: 948, cut: [2022, 2023, 2024, 2025, 2026] }, { id: 'b3', name: 'Alder & Sons Foundry', face: 500, rate: 7.25, start: 2024, end: 2030, price: 521, cut: [2025] },
+  { id: 'b1', name: 'Tyne Water Board', face: 1000, rate: 4.5, start: 2022, end: 2032, price: 962, cut: [2023, 2024, 2025, 2026] }, { id: 'b2', name: 'Harbour City Council', face: 1000, rate: 3, start: 2021, end: 2031, price: 948, cut: [2022, 2023, 2024, 2025, 2026] }, { id: 'b3', name: 'Alder & Sons Foundry', face: 500, rate: 7.25, start: 2024, end: 2030, price: 521, cut: [2025] },
 ] }
 const NOW = () => +today().slice(0, 4), eur = n => '€' + n.toLocaleString('en-GB', { maximumFractionDigits: 2 })
 // The rate at which everything still to come is worth today's price.

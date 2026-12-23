@@ -2,7 +2,7 @@ export const page = { title: 'Dividend Coins', icon: 'trending-up', about: 'The 
   dark: true, colors: { bg: '#04212b', surface: '#0a2f3c', raised: '#113f4f', line: '#1d5567', text: '#e9f6f5', muted: '#86aeb5', accent: '#ffcf5c', onAccent: '#04212b' },
   fonts: { body: 'grotesk', title: 'grotesk' }, radius: { control: 6, card: 10 }, chart: ['#ffcf5c', '#ff8f6b', '#7fe0c3', '#8fb8ff', '#f3f0e6', '#e58fb8'] } }
 export const samples = { './shares': [
-  { name: 'Unilever', qty: 140, each: 0.45, first: 2, times: 4 }, { name: 'Allianz', qty: 12, each: 15.4, first: 4, times: 1 }, { name: 'Coca-Cola', qty: 90, each: 0.47, first: 3, times: 4 }, { name: 'Realty Income', qty: 60, each: 0.25, first: 0, times: 12 }, { name: 'Nestlé', qty: 25, each: 3.1, first: 3, times: 1 },
+  { name: 'Harrow Foods', qty: 140, each: 0.45, first: 2, times: 4 }, { name: 'Norden Assurance', qty: 12, each: 15.4, first: 4, times: 1 }, { name: 'Brightwell Drinks', qty: 90, each: 0.47, first: 3, times: 4 }, { name: 'Lantern Property', qty: 60, each: 0.25, first: 0, times: 12 }, { name: 'Valcroix', qty: 25, each: 3.1, first: 3, times: 1 },
 ] }
 const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], eur = n => '€' + n.toLocaleString('en-US', { minimumFractionDigits: n % 1 && n < 100 ? 2 : 0, maximumFractionDigits: n < 100 ? 2 : 0 })
 const months = s => Array.from({ length: s.times }, (_, i) => (s.first + i * 12 / s.times) % 12)
