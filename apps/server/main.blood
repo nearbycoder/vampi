@@ -1,0 +1,157 @@
+/// Starts Vampi: opens the crypt, looks for agents, and serves until it is told to stop.
+namespace vampi
+
+pub const VERSION: str = "0.1.0"
+
+/// How many agents can work at once. More chats than this wait their turn.
+priv const RUNNERS: u64 = 8
+
+@derive(cli.Command)
+priv struct Args {
+    @cli.Command(last_wins: true, default: "1897", value_name: "PORT", help: "port to serve on") port: u16,
+    @cli.Command(last_wins: true, default: "127.0.0.1", value_name: "IP", help: "address to listen on; 0.0.0.0 lets other devices in") listen: str,
+    @cli.Command(last_wins: true, value_name: "URL", help: "address your devices reach this machine at, for pairing links") url: Option<str>,
+    @cli.Command(last_wins: true, value_name: "DIR", help: "where Vampi keeps its data (default ~/.local/share/vampi)") data: Option<str>,
+    @cli.Command(last_wins: true, default: "dist/web", value_name: "DIR", help: "the built web client") web: str,
+    @cli.Command(last_wins: true, value_name: "NAME", help: "what your devices call this machine") name: Option<str>,
+    @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
+}
+
+/// Why Vampi could not start.
+priv struct Stop { why: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args: Args = try { cli.try_parse_env_as<Args>("vampi", VERSION)? } catch { u => return cli.report(u) }
+        try {
+            run(args)?
+            0
+        } catch {
+            Stop { why } => {
+                std.sys.Stdio.eprintln("vampi: $why")
+                1
+            }
+        }
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
+
+/// The data folder, made if needed and readable only by its owner.
+priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { Stop } {
+    let dir = match args.data {
+        .Some(d) => d.clone(),
+        .None => {
+            let .Some(home) = std.sys.Env.var("HOME") else { fail Stop { why: "HOME is not set, so say where to keep data with --data" } }
+            std.path.join(std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share", "vampi")
+        }
+    }
+    try {
+        if !std.sys.Fs.exists(dir)? {
+            std.sys.Fs.make_dir_all(std.path.parent(dir) ?? ".")?
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+        }
+        std.sys.Fs.make_dir_all(std.path.join(dir, "work"))?
+    } catch { std.sys.IoError { .. } => fail Stop { why: "could not make the data folder $dir" } }
+    dir
+}
+
+priv fn seeds() -> Vec<coven.Seed> {
+    [coven.Seed { kind: s.kind.clone(), id: s.id.clone(), body: s.body.clone() } for s in lair.seeds()]
+}
+
+priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let .Some(ip) = (try std.sys.Ipv4Addr.parse(args.listen)).ok() else { fail Stop { why: "--listen needs an IPv4 address, not `${args.listen}`" } }
+    let dir = data_dir(args)?
+    try {
+        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), http.SseHub.Memory(http.SseHubConfig {}) } {
+            coven.open(seeds())?
+            if args.name is .Some(n) { crypt.set_meta("env_name", n)? }
+            let found = harness.detect()
+            note_agents(found)?
+            let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), config: http.Config { idle_ms: 120_000 } }
+            let code = if args.pair || crypt.all("devices")?.len() == 0 { coven.invite()? } else { "" }
+            let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+            defer { signals.close() ?? () }
+            let (server, handle) = http.BoundServer.bind(config)?
+            defer handle.release()
+            greet(args, found, handle.port(), code)
+            serve(move server, dir, args.web, handle.port(), signals)
+        }
+    } catch {
+        coven.Refused { why } => fail Stop { why }
+        std.sys.IoError { kind, .. } => fail Stop { why: "could not listen on ${args.listen}:${args.port}: $kind" }
+        e => fail Stop { why: "the database failed: ${std.text.show(e)}" }
+    }
+}
+
+/// Agents that were here before and are gone now show as missing, so old chats still have a name.
+priv fn note_agents(found: Vec<harness.Found>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    for a in crypt.all("agents")? { coven.set_agent(glamour.str_at(a, "id"), glamour.str_at(a, "name"), "", "missing")? }
+    for f in found { coven.set_agent(f.agent, f.name, f.version, "ready")? }
+}
+
+priv fn greet(args: Args, found: Vec<harness.Found>, port: u16, code: str) needs { std.sys.Stdio } {
+    let url = args.url ?? "http://127.0.0.1:$port"
+    say("Vampi is awake at $url")
+    say(if found.len() == 0 { "No agents found. Install Claude Code, Codex, Antigravity or OpenCode, then restart." } else {
+        "Agents: ${std.text.join(["${f.name} ${f.version}" for f in found], ", ")}"
+    })
+    if code.len() > 0 {
+        say("\nPair a device within ten minutes:")
+        say("  open   $url/#code=$code")
+        say("  or enter the code $code in a Vampi app")
+        if args.url is .None && args.listen != "127.0.0.1" { say("  From another device, use this machine's own address in place of 127.0.0.1.") }
+    }
+}
+
+/// Runs the HTTP server on this thread, which also owns the database, beside a few threads that
+/// wait on agents.
+priv fn serve(move server: http.BoundServer, dir: str, web: str, port: u16, signals: std.sys.SignalWatcher)
+    needs { sql.Db, http.SseHub, std.sys.Host, std.tasks.Tasks }
+{
+    let jobs: std.sync.Channel<harness.Job> = std.sync.Channel.unbounded()
+    let events: std.sync.Channel<(str, harness.Event)> = std.sync.Channel.unbounded()
+    let den = std.sync.Mutex.new(Den {})
+    let control = harness.Control.new()
+    let nest = Nest { work: std.path.join(dir, "work"), web: web.clone(), mcp_url: "http://127.0.0.1:$port/mcp" }
+    scope {
+        let runners = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _i in 0..RUNNERS { runners.push_linear(fork { runner(jobs, events, control) }) }
+        attend(move server, den, jobs, events, control, nest, signals)
+        let left = std.sync.Mutex.with(den) { mut d => d.runs.clone() }
+        for r in left { control.stop(r.run.chat) }
+        jobs.close()
+        Vec.drain_with(move runners) { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move events)
+    harness.Control.release(move control)
+    let _ = std.sync.Mutex.into_inner(move den)
+}
+
+/// Answers requests until a signal asks it to stop.
+priv fn attend(move server: http.BoundServer, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control, nest: Nest, signals: std.sys.SignalWatcher)
+    needs { sql.Db, http.SseHub, std.sys.Host }
+{
+    provide { Desk(den, jobs, control, nest), Pulse(den, jobs, events, control, nest), http.WorkerLane.None, http.PipeLane.None } {
+        server.run_on_signals(signals) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vampi: the server stopped: $kind")
+            e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
+        }
+    }
+}
+
+/// Runs queued jobs one after another until the server stops.
+priv fn runner(jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, theirs: harness.Control)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
+{
+    let sink = events.sink()
+    let control = theirs.share()
+    loop {
+        let job = jobs.recv() catch { _ => break }
+        harness.run(job, sink, control)
+    }
+    std.sync.Sink.release(move sink)
+    harness.Control.release(move control)
+}

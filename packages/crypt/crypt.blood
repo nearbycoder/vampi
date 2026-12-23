@@ -183,11 +183,15 @@ priv fn write(kind: str, id: str, after: Option<str>) needs { sql.Db } fails { s
 priv fn commit(kind: str, id: str, after: Option<str>, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let before = raw(kind, id)?
     if before == after { return }
-    write(kind, id, after)?
-    if is_journaled(kind) {
-        let at = now_ms()
-        let _ = sql"INSERT INTO journal(kind, id, before, after, author, at_ms) VALUES($kind, $id, $before, $after, $author, $at)".exec()?
-    }
+    if !is_journaled(kind) { return write(kind, id, after)? }
+    let at = now_ms()
+    // One transaction, so a power cut can never keep a change without its undo step.
+    sql.tx_write { mut t =>
+        provide { sql.InTx(t.id()) } {
+            write(kind, id, after)?
+            let _ = sql"INSERT INTO journal(kind, id, before, after, author, at_ms) VALUES($kind, $id, $before, $after, $author, $at)".exec()?
+        }
+    }?
 }
 
 /// Stores `body` whole, replacing any earlier record.
@@ -215,9 +219,13 @@ pub fn delete(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } f
 pub fn undo() -> Option<Change> needs { sql.Db } fails { sql.Error } {
     let last = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE undone = 0 AND author <> 'seed' ORDER BY rev DESC LIMIT 1".query_opt<JournalRow>()?
     let .Some(j) = last else { return .None }
-    write(j.kind, j.id, j.before)?
     let rev = j.rev
-    let _ = sql"UPDATE journal SET undone = 1 WHERE rev = $rev".exec()?
+    sql.tx_write { mut t =>
+        provide { sql.InTx(t.id()) } {
+            write(j.kind, j.id, j.before)?
+            let _ = sql"UPDATE journal SET undone = 1 WHERE rev = $rev".exec()?
+        }
+    }?
     .Some(change_of(j))
 }
 
