@@ -1,0 +1,38 @@
+/// Work about agents rather than in a chat: finding, installing, updating and signing in. It runs on
+/// threads of its own, because a download must not hold up a chat.
+namespace vampi
+
+/// How many of these can run at once.
+priv const CHORES: u64 = 3
+
+/// Starts a chore, or passes a sign-in code or a cancel to the one that runs.
+priv fn send_chore(agent: str, task: str, value: str, h: Hall) {
+    let name = harness.chore_name(agent)
+    if task == "cancel" { h.control.stop(name) } else if task == "code" { let _ = h.control.answer(name, value) } else {
+        let _ = h.chores.try_send(harness.Chore { agent: agent.clone(), task: task.clone(), value: value.clone() })
+    }
+}
+
+/// Stores what chores reported since the last tick. `true` when there was anything.
+priv fn hear_chores(h: Hall) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let any = false
+    loop {
+        let n = match h.news.try_recv() { .Ok(x) => move x, .Err(_) => break }
+        any = true
+        // The first look ends with a line about no agent in particular.
+        if n.agent.len() == 0 { coven.looked()? } else { coven.on_news(n.agent, n.fields)? }
+    }
+    any
+}
+
+/// Does chores one after another until the server stops.
+priv fn helper(chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>, control: harness.Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let sink = news.sink()
+    let stops = control.share()
+    loop {
+        let c = chores.recv() catch { _ => break }
+        harness.chore(c, sink, stops)
+    }
+    std.sync.Sink.release(move sink)
+    harness.Control.release(move stops)
+}

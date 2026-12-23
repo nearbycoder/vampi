@@ -1,0 +1,76 @@
+/// Everything about an agent outside a chat: whether it is installed, which models it offers, and
+/// installing, updating and signing in. All of it runs the vendor's own programs.
+namespace harness
+
+/// An installed agent.
+pub struct Found { agent: str, name: str, path: str, version: str }
+
+/// Agent id, its program and its name.
+priv fn agents() -> Vec<(str, str, str)> {
+    [("claude", "claude", "Claude Code"), ("codex", "codex", "Codex"), ("antigravity", "agy", "Antigravity"), ("opencode", "opencode", "OpenCode")]
+}
+
+/// The program's path. Services often start with a short `PATH`, so this also looks where the
+/// vendors' installers put things.
+priv fn locate(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which(program, .BinaryOnly) is .Some(p) { return .Some(p) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dirs: Vec<str> = ["/usr/local/bin", "/opt/homebrew/bin"]
+    if !home.is_empty() { dirs.push("$home/.local/bin") }
+    for d in dirs { if std.sys.which("$d/$program", .BinaryOnly) is .Some(p) { return .Some(p) } }
+    .None
+}
+
+/// The first word of `--version` output that starts with a number: `codex-cli 0.179.0` is `0.179.0`.
+priv fn version_in(printed: str) -> str {
+    for w in printed.replace("\n", " ").split(" ") {
+        let bare = if w.starts_with("v") { w[1..w.len()].clone() } else { w.clone() }
+        if bare.len() > 0 && bare.byte(0) >= '0' && bare.byte(0) <= '9' { return bare }
+    }
+    ""
+}
+
+/// The agents installed here. It only asks each for `--version`, never for a session.
+pub fn detect() -> Vec<Found> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out: Vec<Found> = []
+    for a in agents() {
+        let .Some(path) = locate(a.1) else { continue }
+        let cmd = std.sys.command(path)
+        std.sys.arg(mut cmd, "--version")
+        cmd.timeout_ns = 10_000_000_000
+        let printed = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => continue }
+        out.push(Found { agent: a.0.clone(), name: a.2.clone(), path, version: version_in(printed) })
+    }
+    out
+}
+
+/// A model an agent offers. `efforts` is empty when there is nothing to choose.
+pub struct Model { id: str, name: str, about: str, efforts: Vec<str>, effort: str }
+
+/// Something to do about an agent. `task` is `look` (every agent, `agent` blank), `models`, `account`,
+/// `install`, `update`, `sign_in` (`value` is the method) or `sign_out`.
+pub struct Chore { agent: str, task: str, value: str = "" }
+
+/// What is now known about an agent: fields to lay over its record. docs/ARCHITECTURE.md lists them.
+/// A blank `agent` says that a look at all of them is over.
+pub struct News { agent: str, fields: std.json.Value }
+
+/// The name a chore answers to in [[Control]]: `stop` ends it, and `answer` hands a sign-in its code.
+pub fn chore_name(agent: str) -> str { "chore:$agent" }
+
+/// Does one chore and blocks until it ends, reporting as it goes. It never fails: trouble is news.
+pub fn chore(c: Chore, news: std.sync.Sink<News>, control: Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let _ = control
+    if c.task == "look" {
+        let found = provide { std.sys.Env.Fixed(control.env.clone()) } { detect() }
+        for a in agents() {
+            let version = ""
+            let here = false
+            for f in found { if f.agent == a.0 { here = true; version = f.version.clone() } }
+            let _ = news.send(News { agent: a.0.clone(), fields: obj([("name", s(a.2)), ("version", s(version)), ("status", s(if here { "ready" } else { "missing" }))]) })
+        }
+        let _ = news.send(News { agent: "", fields: obj([]) })
+        return
+    }
+    let _ = news.send(News { agent: c.agent.clone(), fields: obj([("task", s("")), ("trouble", s("Not built yet"))]) })
+}

@@ -1,0 +1,43 @@
+/// The client side of the Model Context Protocol. It holds connections open between calls.
+namespace bond
+
+/// How to reach one server. `via` is `http` (`url`, `headers`) or `stdio` (`command`, `args`, `env`).
+/// `headers` and `env` may hold secrets: never print them, and never put them in an argument.
+pub struct Door {
+    id: str, via: str, url: str = "", headers: Vec<(str, str)> = []
+    command: str = "", args: Vec<str> = [], env: Vec<(str, str)> = []
+}
+
+/// A tool a server offers. `input` is its JSON Schema. `writes` unless the server says it only reads.
+pub struct Tool { name: str, about: str, input: std.json.Value, writes: bool }
+
+pub enum Errand {
+    /// Connect and list the tools.
+    Open { door: Door }
+    /// Use a tool, connecting first when needed. `call` names the answer.
+    Call { door: Door, call: str, tool: str, args: std.json.Value }
+    /// Let go of the connection and end its program.
+    Close { id: str }
+}
+
+pub enum Reply {
+    Opened { id: str, name: str, tools: Vec<Tool> }
+    /// The server wants a sign-in. `where` is the metadata address it named, or blank.
+    SignIn { id: str, where: str }
+    Failed { id: str, why: str }
+    /// What a call gave back, as text.
+    Answered { call: str, text: str, failed: bool }
+}
+
+/// Does errands one after another until the channel closes. Run one per thread.
+pub fn work(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>) needs { std.sys.Process, std.sys.Clock } {
+    loop {
+        let e = errands.recv() catch { _ => break }
+        let r: Option<Reply> = match e {
+            .Open { door } => .Some(.Failed { id: door.id.clone(), why: "Not built yet" }),
+            .Call { call, .. } => .Some(.Answered { call: call.clone(), text: "Not built yet", failed: true }),
+            .Close { .. } => .None,
+        }
+        if r is .Some(x) { let _ = replies.try_send(move x) }
+    }
+}

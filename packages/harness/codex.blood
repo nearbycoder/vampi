@@ -1,0 +1,69 @@
+/// Codex: how it is started and what its output means. The reader does no I/O.
+namespace harness
+
+/// Codex tools and extras a run must not have. MCP tools are not in this list.
+priv const CODEX_OFF: [str; 14] = [
+    "shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent", "image_generation", "view_image",
+    "browser_use", "computer_use", "goals", "tool_suggest", "sleep_tool", "skill_mcp_dependency_install",
+]
+
+priv fn codex_arguments(job: Job) -> Vec<str> {
+    let out: Vec<str> = ["exec"]
+    if !job.session.is_empty() { out.push("resume") }
+    for flag in ["--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"] { out.push(flag.clone()) }
+    // A JSON string is also a TOML string. `approve` is Codex's setting for trusting a server's
+    // tools; it covers Vampi's server and nothing else.
+    let settings: Vec<str> = [
+        "sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"",
+        "mcp_servers.vampi.url=${s(job.mcp_url).encode()}",
+        "mcp_servers.vampi.bearer_token_env_var=\"$TOKEN\"",
+        "mcp_servers.vampi.required=true",
+        "mcp_servers.vampi.default_tools_approval_mode=\"approve\"",
+    ]
+    for name in CODEX_OFF { settings.push("features.$name=false") }
+    if !job.system.is_empty() { settings.push("developer_instructions=${s(job.system).encode()}") }
+    for x in settings { out.push("-c"); out.push(x.clone()) }
+    if !job.model.is_empty() { out.push("-m"); out.push(job.model.clone()) }
+    if !job.session.is_empty() { out.push(job.session.clone()) }
+    out.push("-")
+    out
+}
+
+/// One line of `codex exec --json`. Codex reports whole messages, not deltas.
+priv fn codex_line(mut t: Turn, line: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    if t.end is .Some(_) { return out }
+    let item = field(v, "item")
+    match text(v, "type") {
+        "thread.started" => out.push(.Session { id: text(v, "thread_id") }),
+        "turn.completed" => t.end = .Some(.Done),
+        "turn.failed" => t.end = .Some(.Failed { message: words(text(field(v, "error"), "message")) }),
+        // Codex also sends these while it reconnects, so they only matter if the turn never ends.
+        "error" => t.error = words(text(v, "message")),
+        "item.started" | "item.updated" => if codex_tool(item) is .Some(name) {
+            tool(mut t, text(item, "id"), name, "running", mut out)
+        },
+        "item.completed" => match text(item, "type") {
+            "agent_message" => {
+                t.gap = true
+                say(mut t, text(item, "text"), mut out)
+            }
+            "reasoning" => think(text(item, "text"), mut out),
+            _ => if codex_tool(item) is .Some(name) {
+                let status = if text(item, "status") == "failed" || text(item, "status") == "declined" { "failed" } else { "done" }
+                tool(mut t, text(item, "id"), name, status, mut out)
+            },
+        },
+        _ => {}
+    }
+    out
+}
+
+priv fn codex_tool(item: std.json.Value) -> Option<str> {
+    match text(item, "type") {
+        "mcp_tool_call" => .Some(text(item, "tool")),
+        "command_execution" | "file_change" | "web_search" | "collab_tool_call" => .Some(text(item, "type")),
+        _ => .None,
+    }
+}

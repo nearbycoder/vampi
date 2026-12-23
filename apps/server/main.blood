@@ -80,7 +80,8 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
             let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone())
-            serve(move server, hall, signals, hall.agents, hall.jobs, hall.events, hall.control, hall.reads, hall.got)
+            send_chore("", "look", "", hall)
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.replies)
             release(move hall)
         }
     } catch {
@@ -105,17 +106,18 @@ priv fn greet(args: Args, port: u16, code: str) needs { std.sys.Stdio } {
 /// wait on agents and feeds. The channels are parameters of their own because a thread may borrow a
 /// whole parameter but not a part of `hall`.
 priv fn serve(
-    move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, agents: std.sync.Channel<Vec<harness.Found>>,
+    move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>,
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
+    errands: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>,
 )
     needs { sql.Db, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
 {
-    let here = std.sys.Env.snapshot()
     scope {
         let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        threads.push_linear(fork { look_around(agents, here) })
+        for _i in 0..CHORES { threads.push_linear(fork { helper(chores, news, control) }) }
         for _i in 0..RUNNERS { threads.push_linear(fork { runner(jobs, events, control) }) }
+        for _i in 0..BINDERS { threads.push_linear(fork { bond.work(errands, replies) }) }
         for _i in 0..READERS { threads.push_linear(fork { reader(reads, got) }) }
         attend(move server, hall, signals)
         dismiss(hall)
@@ -133,15 +135,6 @@ priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.Signa
             e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
         }
     }
-}
-
-/// Asks which agents are installed, off the main thread because each program takes a moment.
-priv fn look_around(agents: std.sync.Channel<Vec<harness.Found>>, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
-    let found = provide { std.sys.Env.Fixed(env.clone()) } { harness.detect() }
-    if found.len() == 0 { say("No agents found. Install Claude Code, Codex, Antigravity or OpenCode, then restart.") } else {
-        say("Agents: ${std.text.join(["${f.name} ${f.version}" for f in found], ", ")}")
-    }
-    let _ = agents.try_send(move found)
 }
 
 /// Runs queued agent jobs one after another until the server stops.

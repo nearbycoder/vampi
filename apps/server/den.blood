@@ -19,14 +19,17 @@ priv struct Live { token: str, run: coven.Run }
 priv struct Den { seats: Vec<Seat> = [], runs: Vec<Live> = [], dirty: bool = false }
 
 /// Everything the main thread shares with the threads that wait on agents and feeds. Work goes out
-/// through `jobs` and `reads`; news comes back through `events`, `agents` and `got`.
+/// through `jobs`, `chores` and `reads`; it comes back through `events`, `news` and `got`.
 priv linear struct Hall {
     den: std.sync.Mutex<Den>
     jobs: std.sync.Channel<harness.Job>
     events: std.sync.Channel<(str, harness.Event)>
-    agents: std.sync.Channel<Vec<harness.Found>>
+    chores: std.sync.Channel<harness.Chore>
+    news: std.sync.Channel<harness.News>
     reads: std.sync.Channel<veins.Fetch>
     got: std.sync.Channel<(str, veins.Got)>
+    errands: std.sync.Channel<bond.Errand>
+    replies: std.sync.Channel<bond.Reply>
     control: harness.Control
     nest: Nest
     zone: time.TimeZone
@@ -37,9 +40,12 @@ fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.E
         den: std.sync.Mutex.new(Den {})
         jobs: std.sync.Channel.unbounded()
         events: std.sync.Channel.unbounded()
-        agents: std.sync.Channel.unbounded()
+        chores: std.sync.Channel.unbounded()
+        news: std.sync.Channel.unbounded()
         reads: std.sync.Channel.unbounded()
         got: std.sync.Channel.unbounded()
+        errands: std.sync.Channel.unbounded()
+        replies: std.sync.Channel.unbounded()
         control: harness.Control.new()
         nest, zone
     }
@@ -50,17 +56,22 @@ priv fn dismiss(h: Hall) {
     let left = std.sync.Mutex.with(h.den) { mut d => d.runs.clone() }
     for r in left { h.control.stop(r.run.chat) }
     h.jobs.close()
+    h.chores.close()
+    h.errands.close()
     h.reads.close()
 }
 
 priv fn release(move h: Hall) {
-    let Hall { den, jobs, events, agents, reads, got, control, .. } = move h
+    let Hall { den, jobs, events, chores, news, reads, got, errands, replies, control, .. } = move h
     let _ = std.sync.Mutex.into_inner(move den)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move events)
-    std.sync.Channel.release(move agents)
+    std.sync.Channel.release(move chores)
+    std.sync.Channel.release(move news)
     std.sync.Channel.release(move reads)
     std.sync.Channel.release(move got)
+    std.sync.Channel.release(move errands)
+    std.sync.Channel.release(move replies)
     harness.Control.release(move control)
 }
 
@@ -74,7 +85,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
 {
     for e in fx {
         match e {
-            .Start { chat, agent, prompt, session, who } => {
+            .Start { chat, agent, model, effort, prompt, session, who } => {
                 let cwd = std.path.join(h.nest.work, chat)
                 let token = try { std.enc.hex_str(std.sys.Random.bytes(32)?) } catch { _ => "" }
                 let made = try { std.sys.Fs.make_dir_all(cwd)?; true } catch { std.sys.IoError { .. } => false }
@@ -88,11 +99,13 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
                 h.control.expect(chat)
                 let job = harness.Job {
                     chat: chat.clone(), agent: agent.clone(), prompt: prompt.clone(), session: session.clone(), system: coven.system(who)?,
-                    model: "", cwd, mcp_url: h.nest.mcp_url.clone(), mcp_token: token,
+                    model: model.clone(), effort: effort.clone(), cwd, mcp_url: h.nest.mcp_url.clone(), mcp_token: token,
                 }
                 let _ = h.jobs.try_send(move job)
             }
             .Fetch { feed, source, state } => { let _ = h.reads.try_send(veins.Fetch { feed: feed.clone(), source: source.clone(), state: state.clone() }) }
+            .Chore { agent, task, value } => send_chore(agent, task, value, h),
+            .Bond { errand } => send_errand(errand, h),
             .Stop { chat } => h.control.stop(chat),
             .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
@@ -126,8 +139,8 @@ priv fn hear(h: Hall) -> bool
             match event {
                 .Text { .. } => {}
                 .Session { id } => coven.on_session(chat, agent_of(h, chat), id)?,
-                .Thinking { .. } => coven.on_activity(chat, "Thinking")?,
-                .Tool { id, name, status } => coven.on_tool(chat, id, name, status)?,
+                .Thinking { delta } => coven.on_thought(chat, delta)?,
+                .Tool { id, name, status, input, output } => coven.on_tool(chat, id, name, status, input, output)?,
                 .Ask { id, title, options } => {
                     let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
                     for o in options {
@@ -184,18 +197,6 @@ priv fn ping(h: Hall) needs { http.SseHub } {
     for s in seats { let _ = http.SseHub.push_to(s.conn, http.SseFrame { event: "ping", data: "{}" }) }
 }
 
-/// Agents that were here before and are gone now show as missing, so old chats still have a name.
-priv fn note_agents(found: Vec<harness.Found>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    for a in crypt.all("agents")? {
-        let id = glamour.str_at(a, "id")
-        let here = false
-        for f in found { if f.agent == id { here = true } }
-        if !here { coven.set_agent(id, glamour.str_at(a, "name"), "", "missing")? }
-    }
-    for f in found { coven.set_agent(f.agent, f.name, f.version, "ready")? }
-    coven.looked()?
-}
-
 /// Takes in what feeds read, and starts whatever is due. `true` when a screen may have changed.
 priv fn flow(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
     let fx: Vec<coven.Effect> = []
@@ -217,10 +218,8 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Ra
     fn on_tick(_now_ms: u64) -> http.TickAction {
         try {
             if hear(h)? { mark(h) }
-            if h.agents.try_recv() is .Ok(found) {
-                note_agents(found)?
-                mark(h)
-            }
+            if hear_chores(h)? { mark(h) }
+            if hear_bonds(h)? { mark(h) }
             // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
             let beat = beats.fetch_add(1, .Relaxed)
             if beat % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }

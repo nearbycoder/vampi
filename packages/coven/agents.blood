@@ -1,0 +1,46 @@
+/// The agents this machine has or could have, and what a person picks for them. The record
+/// `agents/<id>` is what every screen about agents reads; docs/ARCHITECTURE.md lists its fields.
+namespace coven
+
+pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
+    if crypt.meta("agent")? is .Some(a) { return a }
+    for a in crypt.all("agents")? { if glamour.str_at(a, "status") == "ready" { return glamour.str_at(a, "id") } }
+    "claude"
+}
+
+/// `{"agent":"claude","model":"opus","effort":"high"}`: any of the three. It changes this screen's
+/// chat, and is what new chats start with. A blank model or effort is the vendor's default.
+priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let chat = glamour.str_at(seat(who)?, "chat")
+    let agent = if has(a, "agent") { glamour.str_at(a, "agent") } else if chat.len() > 0 { chat_field(chat, "agent")? } else { default_agent()? }
+    if crypt.get("agents", agent)? is .None { fail Refused { why: "there is no agent called `$agent` here" } }
+    let picked = std.json.object()
+    for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(glamour.str_at(a, name))) } }
+    let picked = picked.finish()
+    if chat.len() > 0 && chat_field(chat, "status")? == "running" { fail Refused { why: "wait for the agent to finish, or stop it first" } }
+    crypt.set_meta("agent", agent)?
+    update("agents", agent, picked)?
+    if chat.len() == 0 { return }
+    let now = crypt.get("agents", agent)? ?? empty()
+    let o = std.json.object()
+    o.push("agent", text(agent))
+    o.push("model", glamour.at(now, "model"))
+    o.push("effort", glamour.at(now, "effort"))
+    update_chat(chat, o.finish())?
+}
+
+/// `{"setup":"codex","task":"install"}`: installs, updates or signs in to an agent. Tasks: `look`
+/// (every agent), `models`, `account`, `install`, `update`, `sign_in` with `method`, `code` with the
+/// one-time `code`, `sign_out` and `cancel`.
+priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let agent = glamour.str_at(a, "setup")
+    let task = glamour.str_at(a, "task")
+    if task != "look" && crypt.get("agents", agent)? is .None { fail Refused { why: "there is no agent called `$agent` here" } }
+    let value = if task == "code" { glamour.str_at(a, "code") } else { glamour.str_at(a, "method") }
+    fx.push(.Chore { agent, task, value })
+}
+
+/// News about an agent from the host: fields to lay over its record.
+pub fn on_news(agent: str, fields: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    update("agents", agent, fields)?
+}

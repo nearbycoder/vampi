@@ -16,11 +16,8 @@ priv const GRACE_NS: u64 = 2_000_000_000
 priv const SIGTERM: i32 = 15
 
 /// One turn. `cwd` is an empty folder kept for this chat: agents tie sessions to their folder.
-/// Blank `session` starts a new one, and blank `model` is the vendor's default.
-pub struct Job { chat: str, agent: str, prompt: str, session: str, system: str, model: str, cwd: str, mcp_url: str, mcp_token: str }
-
-/// An installed agent.
-pub struct Found { agent: str, name: str, path: str, version: str }
+/// Blank `session` starts a new one. Blank `model` and `effort` are the vendor's defaults.
+pub struct Job { chat: str, agent: str, prompt: str, session: str, system: str, model: str, effort: str, cwd: str, mcp_url: str, mcp_token: str }
 
 /// One thing the person may answer.
 pub struct Choice { id: str, name: str }
@@ -30,51 +27,13 @@ pub enum Event {
     Session { id: str },
     Text { delta: str },
     Thinking { delta: str },
-    /// `status` is `running`, `done` or `failed`.
-    Tool { id: str, name: str, status: str },
+    /// `status` is `running`, `done` or `failed`. The same `id` comes again as more is known.
+    /// `input` is the arguments as JSON, `output` what the tool said; blank while unknown.
+    Tool { id: str, name: str, status: str, input: str, output: str },
     /// The run waits until [[Control.answer]] or [[Control.stop]].
     Ask { id: str, title: str, options: Vec<Choice> },
     Done,
     Failed { message: str },
-}
-
-/// Agent id, its program and its name.
-priv fn agents() -> Vec<(str, str, str)> {
-    [("claude", "claude", "Claude Code"), ("codex", "codex", "Codex"), ("antigravity", "agy", "Antigravity"), ("opencode", "opencode", "OpenCode")]
-}
-
-/// The program's path. Services often start with a short `PATH`, so this also looks where the
-/// vendors' installers put things.
-priv fn locate(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.which(program, .BinaryOnly) is .Some(p) { return .Some(p) }
-    let home = std.sys.Env.var("HOME") ?? ""
-    let dirs: Vec<str> = ["/usr/local/bin", "/opt/homebrew/bin"]
-    if !home.is_empty() { dirs.push("$home/.local/bin") }
-    for d in dirs { if std.sys.which("$d/$program", .BinaryOnly) is .Some(p) { return .Some(p) } }
-    .None
-}
-
-/// The first word of `--version` output that starts with a number: `codex-cli 0.179.0` is `0.179.0`.
-priv fn version_in(printed: str) -> str {
-    for w in printed.replace("\n", " ").split(" ") {
-        let bare = if w.starts_with("v") { w[1..w.len()].clone() } else { w.clone() }
-        if bare.len() > 0 && bare.byte(0) >= '0' && bare.byte(0) <= '9' { return bare }
-    }
-    ""
-}
-
-/// The agents installed here. It only asks each for `--version`, never for a session.
-pub fn detect() -> Vec<Found> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let out: Vec<Found> = []
-    for a in agents() {
-        let .Some(path) = locate(a.1) else { continue }
-        let cmd = std.sys.command(path)
-        std.sys.arg(mut cmd, "--version")
-        cmd.timeout_ns = 10_000_000_000
-        let printed = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => continue }
-        out.push(Found { agent: a.0.clone(), name: a.2.clone(), path, version: version_in(printed) })
-    }
-    out
 }
 
 /// Runs one turn and blocks until it ends. The last event is exactly one `Done` or `Failed`; a
@@ -128,50 +87,6 @@ priv fn arguments(job: Job) -> Vec<str> {
         "antigravity" => ["acp", "--sandbox", "--agent", "vampi"],
         _ => ["acp"],
     }
-}
-
-priv fn claude_arguments(job: Job) -> Vec<str> {
-    // Claude Code fills `${NAME}` from its environment.
-    let header = obj([("Authorization", s("Bearer $${VAMPI_MCP_TOKEN}"))])
-    let server = obj([("type", s("http")), ("url", s(job.mcp_url)), ("headers", header)])
-    let config = obj([("mcpServers", obj([("vampi", server)]))])
-    let out: Vec<str> = [
-        "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-        "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", config.encode(),
-        "--allowedTools", "mcp__vampi",
-    ]
-    if !job.system.is_empty() { out.push("--append-system-prompt"); out.push(job.system.clone()) }
-    if !job.model.is_empty() { out.push("--model"); out.push(job.model.clone()) }
-    if !job.session.is_empty() { out.push("--resume"); out.push(job.session.clone()) }
-    out
-}
-
-/// Codex tools and extras a run must not have. MCP tools are not in this list.
-priv const CODEX_OFF: [str; 14] = [
-    "shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent", "image_generation", "view_image",
-    "browser_use", "computer_use", "goals", "tool_suggest", "sleep_tool", "skill_mcp_dependency_install",
-]
-
-priv fn codex_arguments(job: Job) -> Vec<str> {
-    let out: Vec<str> = ["exec"]
-    if !job.session.is_empty() { out.push("resume") }
-    for flag in ["--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"] { out.push(flag.clone()) }
-    // A JSON string is also a TOML string. `approve` is Codex's setting for trusting a server's
-    // tools; it covers Vampi's server and nothing else.
-    let settings: Vec<str> = [
-        "sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"",
-        "mcp_servers.vampi.url=${s(job.mcp_url).encode()}",
-        "mcp_servers.vampi.bearer_token_env_var=\"$TOKEN\"",
-        "mcp_servers.vampi.required=true",
-        "mcp_servers.vampi.default_tools_approval_mode=\"approve\"",
-    ]
-    for name in CODEX_OFF { settings.push("features.$name=false") }
-    if !job.system.is_empty() { settings.push("developer_instructions=${s(job.system).encode()}") }
-    for x in settings { out.push("-c"); out.push(x.clone()) }
-    if !job.model.is_empty() { out.push("-m"); out.push(job.model.clone()) }
-    if !job.session.is_empty() { out.push(job.session.clone()) }
-    out.push("-")
-    out
 }
 
 /// The settings file that leaves an agent only Vampi's tools, for agents that read one from the

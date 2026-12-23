@@ -21,6 +21,7 @@ record, and every connected device redraws. Nothing recompiles, and no state is 
 | `packages/glamour` | View language: check and resolve. `guide.blood` is its reference | nothing |
 | `packages/coven` | Every decision: pairing, actions, chats, agent tools, approvals, feeds and crons | `sql.Db`, the clock, randomness |
 | `packages/veins` | Checks feeds, turns answers into records, works out schedules | nothing |
+| `packages/bond` | Talks to other people's MCP servers | network, processes |
 | `packages/tap` | Reads feeds through the `gh` and `curl` programs | processes, DNS, the clock |
 | `packages/lair` | The mark, icons, theme and starter screens | nothing |
 | `packages/harness` | Runs vendor agents and normalises their events | processes, the clock |
@@ -38,6 +39,9 @@ product logic; where a platform demands some, it only moves bytes.
 |---|---|
 | `views/shell` | Navigation and the frame around the open view |
 | `views/<id>` | One view |
+| `views/page` | Drawn over every open view: change this page by asking, and select mode |
+| `views/palette` | Drawn over everything: find a view, a chat or an action by typing |
+| `views/settings`, `views/settings-<section>` | Settings: agents, bonds (integrations), tides (automations), you |
 | `views/frame-*` | The app's own parts: environment bar and menu, pairing, waiting, offline |
 | `settings/theme`, `settings/look` | Colours; sizes, corners, weights and button styles |
 
@@ -100,7 +104,7 @@ The default address is `127.0.0.1:1897`.
 open view live on the server under it, so a reload changes nothing. A client reports a new size
 with the action `{"screen":{"width":W,"height":H}}`.
 
-Records an agent cannot write: `chats`, `messages`, `asks`, `devices`, `agents`. Tokens, pairing codes
+Records an agent cannot write: `chats`, `messages`, `asks`, `devices`, `agents`, `bonds`. Tokens, pairing codes
 and what a person has allowed live in the database's `meta` table, which no record tool reaches.
 
 A resolved NODE has the guide's fields with templates filled, a `key` unique among its siblings, and
@@ -141,23 +145,98 @@ Messages are JSON objects with `t`.
 
 ## Harness
 
-```blood
-pub struct Job { chat: str, agent: str, prompt: str, session: str, system: str, model: str, cwd: str, mcp_url: str, mcp_token: str }
-pub struct Found { agent: str, name: str, path: str, version: str }
-pub enum Event {                       // each travels with its chat id, as (str, Event)
-    Session { id: str }                // the vendor's session id, for resuming
-    Text { delta: str }
-    Thinking { delta: str }
-    Tool { id: str, name: str, status: str }      // running, done or failed
-    Ask { id: str, title: str, options: Vec<Choice> }
-    Done
-    Failed { message: str }
-}
-pub struct Choice { id: str, name: str }
-pub fn detect() -> Vec<Found>
-pub fn run(job: Job, events: std.sync.Sink<(str, Event)>, control: Control)   // blocks until the turn ends
-```
+The types are in `packages/harness/harness.blood` and `setup.blood`.
 
-`Control` is shareable: `Control.stop(chat)`, `Control.answer(ask_id, option_id)`. Every run ends in
-exactly one `Done` or `Failed`. Runs get only Vampi's MCP tools, not files or a shell.
-The MCP token goes through the environment or stdin, never an argument other users can see.
+- `run(job, events, control)` does one turn and blocks until it ends, in exactly one `Done` or
+  `Failed`. An agent's program may stay open between the turns of a chat, so a second prompt starts
+  at once. It is closed after a few idle minutes, and when the server stops.
+- `Tool` events come again with the same `id` as more is known: `input` is JSON, `output` is text.
+- `chore(c, news, control)` does everything outside a chat: look, models, account, install, update,
+  sign in, sign out. What it finds arrives as `News`: fields to lay over `agents/<id>`.
+- `Control.stop(chat)`, `Control.answer(ask_id, option_id)`. A chore answers to `chore_name(agent)`:
+  `stop` cancels it, and `answer` hands a sign-in its one-time code.
+
+Runs get only Vampi's MCP tools, not files or a shell. The MCP token goes through the environment or
+stdin, never an argument other users can see. It works only while a turn of its chat runs.
+
+## Agents: what is installed, and what a person picks
+
+`agents/<id>` for each of `claude`, `codex`, `antigravity`, `opencode`, installed or not:
+
+| Field | |
+|---|---|
+| `name`, `version`, `latest` | `latest` is blank when unknown |
+| `status` | `ready` or `missing` |
+| `account` | `in`, `out` or `unknown`; `plan` says which kind, such as `Claude Max`. Never an address or a name |
+| `models` | `[{"id","name","about","efforts":["low",...],"effort":"medium"}]`, best first |
+| `model`, `effort` | What new chats start with. Blank is the vendor's default |
+| `how`, `site` | The vendor's install command, shown before it runs, and its page |
+| `methods` | Ways to sign in: `[{"id","name","about"}]` |
+| `task` | What runs now: blank, `install`, `update`, `sign_in`, `sign_out`, `models` |
+| `step` | One plain line about how far it is |
+| `link`, `code`, `wants_code` | A sign-in in progress: page to open, code to type there, whether a code comes back |
+| `trouble` | Why the last task failed, in words a person can act on |
+
+| Action | |
+|---|---|
+| `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. Changes this chat, and what new chats start with |
+| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out`, `cancel` |
+
+Install and update run the vendor's own script or updater, only after a person presses the button.
+
+## Chats and messages
+
+`chats/<id>`: `title`, `agent`, `model`, `effort`, `status` (`idle` or `running`), `activity` (what it
+does now, in words), `started_ms`, `elapsed` (words, while running), `pinned`, `archived`.
+
+`messages/<chat>.<n>`: `role`, `status`, `text`, `at_ms`, and by role:
+
+| Role | |
+|---|---|
+| `user` | `status` `sent` or `queued`; `about`: `[{"words","rec"}]`, the things that were selected |
+| `agent` | Markdown. `streaming` or `done` |
+| `thought` | What the agent thought. `took` in words |
+| `tool` | `text` in plain words, `detail` (what it acted on, one line), `name`, `input`, `output` (both clipped), `status` `running`, `done` or `failed`, `took` |
+| `note` | Something Vampi says. `failed` when it is trouble |
+
+## Asking about this page, and selecting things
+
+`{"ask":"...","about":"board"}` sends words about a view; without `about`, the open one. The agent
+gets the view's JSON and the selected things with the words, so it need not look for them.
+
+**Select mode** is server state of one screen. `{"pick":true}` turns it on. The screen then has
+`"picking": true`, and every node that a view drew has:
+
+- `"at"`: `<view id>#<path>`, the path as `glamour.check` writes it, such as `board#root.children[1]`
+- `"rec"`: `<kind>/<id>` of the innermost record it shows, if any
+
+While `picking`, the client outlines what is under the pointer and a press sends
+`{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page` and `shell`
+views keep working. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
+`picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
+clears the selection.
+
+## Bonds: other software
+
+A bond connects an MCP server or a service with a key. `bonds/<id>`:
+
+`title`, `about`, `icon`, `site`, `via` (`http`, `stdio`), `url`, `command`, `args`, `on`,
+`status` (`off`, `connecting`, `ready`, `sign_in`, `failed`), `why`, `link` (a sign-in page to open),
+`needs` (`[{"name","label","about","set"}]`: keys it wants, never their values),
+`tools` (`[{"name","about","writes","mode"}]`, `mode` is `auto`, `ask` or `off`).
+
+`catalog` is a read-only kind: well-known services that connect in a press or two.
+
+| Action | |
+|---|---|
+| `{"bond":"linear","task":"add"}` | From the catalog. With `fields`, one of the person's own |
+| `connect`, `disconnect`, `check`, `remove`, `cancel` | |
+| `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key |
+| `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
+
+- Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one.
+- Agents reach a bond's tools through Vampi's own MCP server, as `linear__create_issue`. So every
+  agent has the same tools, and none ever sees a key.
+- Tools that write ask first unless the person says otherwise.
+- Keys and tokens live in `meta`. They never appear in a record, a view, a log, the journal or an
+  argument other users can see.
