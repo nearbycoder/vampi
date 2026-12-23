@@ -1,0 +1,321 @@
+/// What a program may call: the services a person connected, Vampi's own tools and the open web.
+///
+/// The host fills a [[Book]] from its own records whenever it hands a run something, so a tool that was
+/// turned off, or a service that lost its sign-in, counts from the next step on.
+namespace spell
+
+/// Whose tools they are. `Own` is Vampi itself: writing there can be undone, so what comes from
+/// elsewhere may go in without a question. `Web` is any address on the internet.
+@derive(Copy, Eq, std.Json)
+pub enum Place { Own, Web, Service }
+
+@derive(Copy, Eq, std.Json)
+pub enum Mode {
+    /// Runs without a question, except when it would send on what another service said.
+    Auto,
+    Ask,
+    Off,
+}
+
+pub struct Service {
+    /// Also the label on everything it says.
+    pub id: str
+    pub title: str
+    pub place: Place = .Service
+    /// Why it cannot be used now, blank when it can.
+    pub why: str = ""
+}
+
+pub struct Tool {
+    /// The id of its service.
+    pub service: str
+    pub name: str
+    pub about: str = ""
+    /// The JSON schema of its arguments and of its answer, as text. Only read when it is called or found.
+    pub input: str = "{}"
+    pub output: str = ""
+    /// It only reads.
+    pub reads: bool = false
+    /// Sending the same call twice does what sending it once does.
+    pub repeat: bool = false
+    pub mode: Mode = .Ask
+    /// Ids of the services whose data a person allowed to go here every time.
+    pub from: Vec<str> = []
+}
+
+pub struct Book {
+    pub services: Vec<Service>
+    pub tools: Vec<Tool>
+    /// Keys and tokens of any service. None ever reaches a program, a question or a record.
+    pub secrets: Vec<str> = []
+}
+
+/// The label of what comes from the open web.
+pub const WEB: str = "web"
+
+/// Names a service may not have in a program, since something else has them.
+priv const TAKEN: str = " find call input console Object Array String Number Boolean Math JSON Date Promise Map Set Error undefined globalThis await async break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments "
+
+/// `id` as a name in a program: `google-drive` as `google_drive`.
+pub fn js_name(id: str) -> str {
+    let out = ""
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+        let digit = b >= '0' && b <= '9'
+        if digit && i == 0 { out.push("_") }
+        out.push(if letter || digit { id[i..i + 1] } else if b >= 128 && b < 192 { "" } else { "_" })
+    }
+    if out.len() == 0 { return "_" }
+    if TAKEN.contains(" $out ") { out.push("_") }
+    out
+}
+
+/// The names of all services in a program, in their order. Two that would share one get a number.
+priv fn js_names(b: Book) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in b.services {
+        let name = js_name(s.id)
+        if out.contains(name) {
+            let n: u64 = 2
+            while out.contains("$name$n") { n += 1 }
+            name = "$name$n"
+        }
+        out.push(name)
+    }
+    out
+}
+
+priv fn service_at(b: Book, id: str) -> Option<u64> {
+    for i in 0..b.services.len() { if b.services[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn tool_at(b: Book, service: str, name: str) -> Option<u64> {
+    for i in 0..b.tools.len() { if b.tools[i].service == service && b.tools[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The title of the service a label names.
+priv fn title_of(b: Book, label: str) -> str {
+    if service_at(b, label) is .Some(i) { return if b.services[i].place == .Web { "the web" } else { b.services[i].title.clone() } }
+    if label == WEB { "the web" } else { label.clone() }
+}
+
+/// The tool a program names inside a service: by its own name, or as it is written in a program.
+priv fn seek_tool(b: Book, service: str, path: str) -> Result<u64, str> {
+    if tool_at(b, service, path) is .Some(i) { return .Ok(i) }
+    let same: Vec<u64> = []
+    let want = js_name(path)
+    for i in 0..b.tools.len() { if b.tools[i].service == service && js_name(b.tools[i].name) == want { same.push(i) } }
+    if same.len() == 1 { return .Ok(same[0]) }
+    let title = title_of(b, service)
+    if same.len() > 1 {
+        let names = std.text.join(["call('$service.${b.tools[i].name}', …)" for i in same], " or ")
+        return .Err("$title has more than one tool written like that. Use $names.")
+    }
+    let near = nearest(path, [t.name.clone() for t in b.tools if t.service == service && t.mode != .Off])
+    let hint = if near.len() > 0 { " Did you mean `${js_name(near)}`?" } else { "" }
+    .Err("$title has no tool `$path`.$hint `await find('a few words')` looks tools up.")
+}
+
+/// The one of `names` that `word` is most likely a slip for, or blank.
+priv fn nearest(word: str, names: Vec<str>) -> str {
+    let best = ""
+    let least: u64 = 1000
+    let w = plain(word)
+    for n in names {
+        let p = plain(n)
+        let cap = std.num.max(2u64, w.len() / 3)
+        let d: Option<u64> = if p.len() > 2 && w.len() > 2 && (p.contains(w) || w.contains(p)) { .Some(1) } else { std.text.damerau_levenshtein(w, p, cap) }
+        if d is .Some(k) { if k < least { least = k; best = n.clone() } }
+    }
+    best
+}
+
+/// Without case and what joins words.
+priv fn plain(name: str) -> str { name.lower().replace("_", "").replace("-", "").replace(".", "") }
+
+// --- Looking tools up ---
+
+/// The tools that hold the most words of `query`, best first, at most `most`. Tools that are off are left out.
+pub fn find(b: Book, query: str, most: u64) -> Vec<Tool> {
+    let words = [w.clone() for w in std.text.join(words_of(query), " ").lower().split(" ") if w.len() > 0]
+    let found: Vec<(u64, u64)> = []
+    for i in 0..b.tools.len() {
+        let t = b.tools[i]
+        if t.mode == .Off { continue }
+        let name = " ${std.text.join(words_of(t.name), " ")} ".lower()
+        let title = " ${title_of(b, t.service)} ${t.service} ".lower()
+        let about = t.about.lower()
+        let score: u64 = if words.len() == 0 { 1 } else { 0 }
+        for w in words {
+            // `issues` finds `issue` and the other way round.
+            let stem = if w.len() > 3 && w.ends_with("s") { w[0..w.len() - 1].clone() } else { w.clone() }
+            score += if name.contains(" $w ") { 12 } else if name.contains(" $stem") { 9 } else if name.contains(stem) { 4 } else { 0 }
+            if title.contains(" $w ") { score += 8 }
+            if about.contains(stem) { score += 2 }
+        }
+        if score > 0 { found.push((score, i)) }
+    }
+    found.sort_by({ (x: (u64, u64), y: (u64, u64)) -> Ordering => if x.0 == y.0 { x.1.cmp(y.1) } else { y.0.cmp(x.0) } })
+    let out: Vec<Tool> = []
+    for f in found { if out.len() < most { out.push(b.tools[f.1].clone()) } }
+    out
+}
+
+/// `createIssue`, `create_issue` and `issues.create` in words.
+priv fn words_of(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let big = c >= 'A' && c <= 'Z'
+        let after_small = i > 0 && ((name.byte(i - 1) >= 'a' && name.byte(i - 1) <= 'z') || (name.byte(i - 1) >= '0' && name.byte(i - 1) <= '9'))
+        let gap = c == '_' || c == '-' || c == '.' || c == '/' || c == ' ' || c == ':'
+        if (gap || (big && after_small)) && word.len() > 0 { out.push(std.mem.take(mut word)) }
+        // A name is cut only at letters of one byte, so what is between them stays whole.
+        if !gap { let from = i; if c < 128 || c >= 192 { word.push(name[from..next_char(name, from)]) } }
+    }
+    if word.len() > 0 { out.push(word) }
+    out
+}
+
+priv fn next_char(s: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+    i
+}
+
+// --- As TypeScript ---
+
+/// How a tool is called, as TypeScript: `linear.create_issue({ title: string, team?: string })`.
+pub fn signature(b: Book, t: Tool) -> str {
+    let schema = std.json.Value.parse(t.input) ?? .Null
+    let names = js_names(b)
+    let owner = if service_at(b, t.service) is .Some(i) { names[i].clone() } else { js_name(t.service) }
+    let args = if field(schema, "properties").len() == 0 { "" } else { ts_type(schema, schema, 0) }
+    let back = if t.output.len() > 0 { ": Promise<${ts_type(std.json.Value.parse(t.output) ?? .Null, std.json.Value.parse(t.output) ?? .Null, 0)}>" } else { "" }
+    "$owner.${js_name(t.name)}($args)$back"
+}
+
+/// How long a type may get before what is deeper is written as `object`.
+priv const TS_DEEP: u64 = 4
+
+priv fn ts_type(s: std.json.Value, root: std.json.Value, deep: u64) -> str {
+    if deep > TS_DEEP { return "any" }
+    let ref = word_at(s, "$$ref")
+    if ref.len() > 0 { return if follow_ref(root, ref) is .Some(to) { ts_type(to, root, deep + 1) } else { "any" } }
+    let choices = items_at(s, "enum")
+    if choices.len() > 0 {
+        let shown = [c.encode() for c in choices]
+        if shown.len() > 24 { shown.truncate(24); shown.push("…") }
+        return std.text.join(shown, " | ")
+    }
+    if s.get_view("const") is .Some(c) { return c.encode() }
+    for k in ["anyOf", "oneOf"] {
+        let any = items_at(s, k)
+        if any.len() > 0 {
+            let kinds: Vec<str> = []
+            for a in any { let one = ts_type(a, root, deep + 1); if !kinds.contains(one) { kinds.push(one) } }
+            return std.text.join(kinds, " | ")
+        }
+    }
+    let kinds = types_of(s)
+    if kinds.len() == 0 && !field(s, "properties").is_null() { kinds.push("object") }
+    if kinds.len() == 0 { return "any" }
+    let out: Vec<str> = []
+    for k in kinds {
+        out.push(match k {
+            "string" => "string",
+            "integer" => "number",
+            "number" => "number",
+            "boolean" => "boolean",
+            "null" => "null",
+            "array" => { let of = ts_type(field(s, "items"), root, deep + 1); if of.contains(" ") && !of.starts_with("{") { "($of)[]" } else { "$of[]" } }
+            _ => ts_object(s, root, deep),
+        })
+    }
+    std.text.join(out, " | ")
+}
+
+priv fn ts_object(s: std.json.Value, root: std.json.Value, deep: u64) -> str {
+    let props = field(s, "properties")
+    let need = texts_at(s, "required")
+    let parts: Vec<str> = []
+    for k in keys_in_order(props, need) {
+        let key = if js_name(k) == k { k.clone() } else { std.json.Value.Str { value: k.clone() }.encode() }
+        parts.push("$key${if need.contains(k) { "" } else { "?" }}: ${ts_type(field(props, k), root, deep + 1)}")
+    }
+    if parts.len() == 0 { return "object" }
+    "{ ${std.text.join(parts, ", ")} }"
+}
+
+/// The names of `props`, those that are needed first: also the order of arguments given without names.
+priv fn keys_in_order(props: std.json.Value, need: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = keys_of(props)
+    for n in need { if all.contains(n) && !out.contains(n) { out.push(n.clone()) } }
+    for k in all { if !out.contains(k) { out.push(k.clone()) } }
+    out
+}
+
+// --- For agents ---
+
+/// What an agent is told about calling tools, blank when there is nothing to call. As long for three
+/// tools as for a thousand.
+pub fn brief(b: Book) -> str {
+    let names = js_names(b)
+    let ready: Vec<str> = []
+    let off: Vec<str> = []
+    for i in 0..b.services.len() {
+        let s = b.services[i]
+        let n: u64 = 0
+        for t in b.tools { if t.service == s.id && t.mode != .Off { n += 1 } }
+        if n == 0 { continue }
+        if s.why.len() > 0 { off.push(s.title.clone()) } else { ready.push("`${names[i]}` (${s.title}, $n ${if n == 1 { "tool" } else { "tools" }})") }
+    }
+    if ready.len() == 0 { return "" }
+    let gone = if off.len() > 0 { " Not connected right now: ${std.text.join(off, ", ")}." } else { "" }
+    "`run` runs a JavaScript program that calls tools as functions of ${std.text.join(ready, ", ")}. `return await find('create issue')` in it looks tools up by a few words and says how each is called. Do as much as you can in one program, and return only what you need.$gone"
+}
+
+/// The `run` tool as MCP lists it.
+pub const RUN_TOOL: str = r##"{"name":"run","description":"Runs a JavaScript (or TypeScript) program that calls the person's tools as functions, such as `const issues = await linear.list_issues({ team: 'ENG' })`. `await find('create issue')` finds tools by a few words and says how each is called: start there. What tools answer stays in the program; you get back only what it returns, so filter and shorten there. Several calls at once: `await Promise.all([...])`. Whatever changes something, or sends one service's data to another, asks the person first and waits as long as that takes; calls in a loop are asked about together. If they refuse, do not try another way. It has no network, files or modules of its own.","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"the body of an async function; end it with `return`"}},"required":["code"]},"annotations":{"destructiveHint":false}}"##
+
+/// What is wrong with a program before it runs, blank when nothing is.
+pub fn trouble(code: str) -> str {
+    match ps.trouble(ps.Script { name: "program", code: code.clone() }, true) {
+        .Some(e) => if e.located { "${e.message} (line ${e.line})" } else { e.message },
+        .None => "",
+    }
+}
+
+/// The tools a program names in plain sight, for a card that asks a person to allow an automation. It is
+/// a help for reading, not a promise: a program can make up a name as it runs, and the rules count then.
+pub fn mentions(b: Book, code: str) -> Vec<Tool> {
+    let names = js_names(b)
+    let out: Vec<Tool> = []
+    for i in 0..b.services.len() {
+        if !code.contains(names[i]) && !code.contains(b.services[i].id) { continue }
+        for t in b.tools {
+            if t.service != b.services[i].id { continue }
+            if names_it(code, "${names[i]}.${js_name(t.name)}") || names_it(code, "${t.service}.${t.name}") { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether `code` holds `name` as a whole word.
+priv fn names_it(code: str, name: str) -> bool {
+    loop (from: u64 = 0) {
+        let at = code.find_from(name, from) ?? code.len()
+        if at >= code.len() { break false }
+        let end = at + name.len()
+        let clear = (at == 0 || !in_word(code.byte(at - 1))) && (end >= code.len() || !in_word(code.byte(end)))
+        if clear { break true }
+        continue(end)
+    }
+}
+
+priv fn in_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$' }
