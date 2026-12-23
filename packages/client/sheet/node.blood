@@ -1,0 +1,688 @@
+/// The tree of nodes a page draws, as docs/REWRITE.md "Nodes" describes it, in the order a person
+/// reads it. Everything after this file works on [[Tree]]; [[Tree.read]] is the one place that knows
+/// they arrive as JSON. Whoever has typed nodes makes a tree with [[Tree.open]], the `set_*` functions
+/// and [[Tree.close]], and skips the text.
+namespace vampi_client.sheet
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Col, Row, Grid, Stack, Scroll, List, Layer, Text, Entry, Icon, Image, Draw, Markdown, Code, Space, Outlet, Trusted
+    /// A part of a text with a look of its own.
+    Run
+    // Shapes, inside a `Draw`.
+    Path, Circle, Rect, Line, Arc, Poly, Label
+    /// Something this client does not know.
+    Other
+}
+
+pub fn Kind.shape(k: Kind) -> bool { k is .Path | .Circle | .Rect | .Line | .Arc | .Poly | .Label }
+
+/// A width or a height as it is asked for.
+@derive(Copy, Eq)
+pub enum Dim { None, Pt(f32), Part(f32), Fill, Hug }
+
+@derive(Copy, Eq)
+pub enum Place { Usual, Start, Center, End, Between, Around, Stretch, Baseline }
+
+/// A colour, or a gradient of up to three. Colours are 0xRRGGBBAA; `stops` is how many there are.
+@derive(Copy, Eq)
+pub struct Paint { stops: u8 = 0, from: u32 = 0, via: u32 = 0, to: u32 = 0, angle: f32 = 180.0 }
+
+pub fn Paint.solid(c: u32) -> Paint { Paint { stops: 1, from: c, to: c } }
+pub fn Paint.seen(p: Paint) -> bool { p.stops > 0 && ((p.from | p.to | (if p.stops > 2 { p.via } else { 0 })) & 255) != 0 }
+
+@derive(Copy, Eq)
+pub struct Shade { x: f32 = 0.0, y: f32 = 4.0, blur: f32 = 12.0, spread: f32 = 0.0, ink: u32 = 0 }
+
+/// How a box looks. Under the pointer another one of these is laid over it, of which only what is in
+/// `has` counts.
+@derive(Copy, Eq)
+pub struct Skin {
+    has: u32 = 0
+    bg: Paint = Paint {}
+    line: Paint = Paint {}
+    ink: Paint = Paint {}
+    /// Top left, top right, bottom right, bottom left.
+    radius: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    shade: Shade = Shade {}
+    opacity: f32 = 1.0
+    frost: f32 = 0.0
+}
+pub const HAS_BG: u32 = 1
+pub const HAS_LINE: u32 = 2
+pub const HAS_INK: u32 = 4
+pub const HAS_RADIUS: u32 = 8
+pub const HAS_SHADE: u32 = 16
+pub const HAS_OPACITY: u32 = 32
+pub const HAS_FROST: u32 = 64
+
+pub fn Skin.under(s: Skin, o: Skin) -> Skin {
+    let n = s
+    n.has = s.has | o.has
+    if (o.has & HAS_BG) != 0 { n.bg = o.bg }
+    if (o.has & HAS_LINE) != 0 { n.line = o.line }
+    if (o.has & HAS_INK) != 0 { n.ink = o.ink }
+    if (o.has & HAS_RADIUS) != 0 { n.radius = o.radius }
+    if (o.has & HAS_SHADE) != 0 { n.shade = o.shade }
+    if (o.has & HAS_OPACITY) != 0 { n.opacity = o.opacity }
+    if (o.has & HAS_FROST) != 0 { n.frost = o.frost }
+    n
+}
+
+/// Some bytes of [[Tree.bytes]].
+@derive(Copy, Eq)
+pub struct Words { at: u32 = 0, len: u32 = 0 }
+
+@derive(Copy, Eq)
+pub enum Motion { None, Smooth, Spring }
+@derive(Copy, Eq)
+pub enum Enter { None, Fade, Rise, Slide, Pop }
+/// Where a layer stands.
+@derive(Copy, Eq)
+pub enum Spot { Center, Bottom, Top, Left, Right, Under }
+
+/// The numbers `fire` takes. -1 is none.
+@derive(Copy, Eq)
+pub struct Hooks { press: i32 = -1, drag: i32 = -1, hover: i32 = -1, change: i32 = -1, enter: i32 = -1, close: i32 = -1, size: i32 = -1 }
+
+@derive(Copy)
+pub struct Node {
+    kind: Kind = .Col
+    /// Stands for `k`, which is in `name`: the same node has the same one in the next tree.
+    key: u64 = 0
+    name: Words = Words {}
+    parent: u32 = NONE
+    /// One past its last descendant. Its children are the next node and then the `end` of each.
+    end: u32 = 0
+    on: Hooks = Hooks {}
+
+    w: Dim = .None, h: Dim = .None
+    min_w: Dim = .None, max_w: Dim = .None, min_h: Dim = .None, max_h: Dim = .None
+    grow: f32 = 0.0
+    gap: f32 = 0.0, gap_y: f32 = 0.0
+    /// Top, right, bottom, left.
+    pad: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    padded: bool = false
+    /// How thick the border is on each side, which takes room inside the box.
+    edge: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    edge_w: f32 = 1.0
+    align: Place = .Usual, justify: Place = .Usual
+    /// It stands at `x` and `y` in its parent and takes no room there.
+    free: bool = false
+    x: f32 = 0.0, y: f32 = 0.0
+    wrap: bool = false, clip: bool = false, across: bool = false, sticks: bool = false
+    /// Columns of a grid: how many, or a list in [[Tree.tracks]], or how wide each is at least.
+    cols: u32 = 0
+    tracks: Words = Words {}
+    min_col: f32 = 0.0
+    /// A table inside a sideways scroll: columns get no narrower than this before it scrolls. 0 is no table.
+    wide_as: f32 = 0.0
+
+    /// Indexes of [[Tree.skins]]; 0 is none.
+    skin: u32 = 0, hover: u32 = 0, press: u32 = 0
+    motion: Motion = .None, enter: Enter = .None
+    cursor: Words = Words {}, label: Words = Words {}, tip: Words = Words {}
+
+    // Text
+    text: Words = Words {}
+    size: f32 = 0.0
+    weight: u32 = 0
+    font: u8 = NO_FONT
+    italic: bool = false, underline: bool = false, strike: bool = false, upper: bool = false, mono: bool = false, select: bool = false
+    leading: f32 = 0.0, track: f32 = 0.0
+    /// At most so many lines, or how many an entry has. 0 is any.
+    lines: u32 = 0
+
+    // Entry
+    value: Words = Words {}, hint: Words = Words {}, sort: Words = Words {}
+    focus: bool = false, off: bool = false
+
+    // List
+    count: u32 = 0, from: u32 = 0, item_h: f32 = 0.0
+
+    // Layer
+    spot: Spot = .Center, dim: bool = false
+
+    // Icon, Image and Draw. A shape uses `text` for its path or its words.
+    icon: Words = Words {}, src: Words = Words {}, fit: Words = Words {}, lang: Words = Words {}
+    spin: bool = false, sized: bool = false
+    stroke_w: f32 = 0.0
+    view_w: f32 = 0.0, view_h: f32 = 0.0
+    fill: Paint = Paint {}, stroke: Paint = Paint {}
+    /// A shape's measures in the order of the guide: `cx cy r`, `x y w h r`, `x1 y1 x2 y2`, `cx cy r from to`.
+    n: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    /// Points of a `Poly`, in [[Tree.points]] as x and y in turn.
+    points: Words = Words {}
+    closed: bool = false
+    /// 0 is round, 1 is butt and 2 is square.
+    cap: u8 = 0
+    dash_on: f32 = 0.0, dash_off: f32 = 0.0
+    anchor: Place = .Start, base: Place = .Baseline
+
+    // Trusted. The client's own buttons keep what they copy or open in `act`.
+    act: Words = Words {}, sort_of: Words = Words {}
+    own: Own = .None
+}
+
+/// What a press does that no page has a part in.
+@derive(Copy, Eq)
+pub enum Own { None, Copy, Open }
+
+pub const NONE: u32 = 0xFFFFFFFF
+pub const NO_FONT: u8 = 255
+
+@derive(Copy)
+pub enum Track { Pt(f32), Fill, Hug }
+
+pub struct Tree {
+    nodes: Vec<Node> = []
+    skins: Vec<Skin> = []
+    bytes: Vec<u8> = []
+    points: Vec<f32> = []
+    tracks: Vec<Track> = []
+    /// The page's own colours, font and size.
+    bg: Paint = Paint { stops: 1, from: 0x0C0B0BFF, to: 0x0C0B0BFF }
+    ink: Paint = Paint { stops: 1, from: 0xEEEBE9FF, to: 0xEEEBE9FF }
+    accent: u32 = 0xC61B36FF
+    font: u8 = 0
+    size: f32 = 14.0
+    priv up: u32 = NONE
+}
+
+pub fn Tree.text_of(t: Tree, w: Words) -> [u8] { t.bytes.view_of()[w.at.to_u64()..(w.at + w.len).to_u64()] }
+pub fn Tree.str_of(t: Tree, w: Words) -> str { std.text.from_utf8_lossy(t.text_of(w)) }
+pub fn Tree.is(t: Tree, w: Words, word: str) -> bool { std.bytes.eq(t.text_of(w), std.bytes.of_str(word).view_of()) }
+
+/// Keeps `text` in the tree.
+pub fn Tree.keep(mut t: Tree, text: [u8]) -> Words {
+    let at = t.bytes.len()
+    t.bytes.push_bytes(text)
+    Words { at: at.to_u32(), len: text.len().to_u32() }
+}
+
+/// Starts a node inside the one that is open. Nothing is set but its kind and its place.
+pub fn Tree.open(mut t: Tree, kind: Kind) -> u32 {
+    let i = t.nodes.len().to_u32()
+    t.nodes.push(Node { kind, parent: t.up, end: i + 1 })
+    t.up = i
+    i
+}
+pub fn Tree.close(mut t: Tree) {
+    let i = t.up.to_u64()
+    t.nodes[i].end = t.nodes.len().to_u32()
+    t.up = t.nodes[i].parent
+}
+pub fn Tree.name(mut t: Tree, i: u32, k: [u8]) {
+    let w = t.keep(k)
+    t.nodes[i.to_u64()].name = w
+    t.nodes[i.to_u64()].key = key_of(k)
+}
+/// The skin of node `i`, to write in. It gets one when it has none.
+pub fn Tree.skin_ix(mut t: Tree, i: u32) -> u64 {
+    if t.nodes[i.to_u64()].skin == 0 {
+        t.nodes[i.to_u64()].skin = t.skins.len().to_u32()
+        t.skins.push(Skin {})
+    }
+    t.nodes[i.to_u64()].skin.to_u64()
+}
+pub fn Tree.new() -> Tree { Tree { skins: [Skin {}] } }
+
+pub fn key_of(k: [u8]) -> u64 { std.num.max<u64>(std.hash.mix64(std.hash.fnv1a(k)), 1) }
+
+// Reading JSON
+
+/// A place in a JSON text. A text that is not JSON ends early and draws what was read.
+priv struct Reader { at: u64 = 0, bad: bool = false }
+
+/// Reads `{ style, kids }`.
+pub fn Tree.read(text: str) -> Tree {
+    let t = Tree.new()
+    t.read_into(text)
+    t
+}
+
+/// The same, in the room a tree already has.
+pub fn Tree.read_into(mut t: Tree, text: str) {
+    t.nodes.clear(); t.bytes.clear(); t.points.clear(); t.tracks.clear()
+    t.skins.clear(); t.skins.push(Skin {})
+    t.up = NONE
+    let s = std.bytes.of_str(text)
+    let r = Reader {}
+    if !r.enter(s, '{') { return }
+    while r.next_key(s) is .Some(k) {
+        let name = s.view_of()[k.at.to_u64()..(k.at + k.len).to_u64()]
+        if same(name, "style") { t.read_style(s, mut r) } else if same(name, "kids") { t.read_kids(s, mut r, false) } else { r.skip(s) }
+    }
+}
+
+priv fn same(a: [u8], b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b.byte(i) { return false } }
+    true
+}
+
+priv fn Reader.blank(mut r: Reader, s: [u8]) { while r.at < s.len() && (s[r.at] == ' ' || s[r.at] == '\n' || s[r.at] == '\t' || s[r.at] == '\r' || s[r.at] == ',' || s[r.at] == ':') { r.at += 1 } }
+priv fn Reader.peek(mut r: Reader, s: [u8]) -> u8 { r.blank(s); if r.at < s.len() { s[r.at] } else { 0 } }
+priv fn Reader.enter(mut r: Reader, s: [u8], open: u8) -> bool {
+    if r.peek(s) != open { r.skip(s); return false }
+    r.at += 1
+    true
+}
+/// Steps over the end of a list or an object.
+priv fn Reader.over(mut r: Reader, s: [u8], close: u8) -> bool {
+    let b = r.peek(s)
+    if b == 0 { r.bad = true; return true }
+    if b == close { r.at += 1; return true }
+    false
+}
+/// The next name in an object, or none after its last. Names have no escapes in them.
+priv fn Reader.next_key(mut r: Reader, s: [u8]) -> Option<Words> {
+    if r.over(s, '}') { return .None }
+    if s[r.at] != '"' { r.at = s.len(); r.bad = true; return .None }
+    let from = r.at + 1
+    r.at = from
+    while r.at < s.len() && s[r.at] != '"' { r.at += 1 }
+    let to = r.at
+    r.at += 1
+    .Some(Words { at: from.to_u32(), len: (to - from).to_u32() })
+}
+priv fn Reader.skip_string(mut r: Reader, s: [u8]) {
+    r.at += 1
+    while r.at < s.len() && s[r.at] != '"' { r.at += if s[r.at] == '\\' { 2 } else { 1 } }
+    r.at = std.num.min<u64>(r.at + 1, s.len())
+}
+priv fn Reader.skip(mut r: Reader, s: [u8]) {
+    let b = r.peek(s)
+    if b == '"' { r.skip_string(s); return }
+    if b == '{' || b == '[' {
+        let deep: u64 = 0
+        while r.at < s.len() {
+            let c = s[r.at]
+            if c == '"' { r.skip_string(s); continue }
+            if c == '{' || c == '[' { deep += 1 }
+            if c == '}' || c == ']' { deep -= 1 }
+            r.at += 1
+            if deep == 0 { return }
+        }
+        return
+    }
+    let from = r.at
+    while r.at < s.len() && s[r.at] != ',' && s[r.at] != '}' && s[r.at] != ']' { r.at += 1 }
+    if r.at == from { r.at = std.num.min<u64>(r.at + 1, s.len()) }
+}
+priv fn Reader.yes(mut r: Reader, s: [u8]) -> bool {
+    let b = r.peek(s)
+    r.skip(s)
+    b == 't' || (b >= '1' && b <= '9')
+}
+
+priv fn Reader.num(mut r: Reader, s: [u8]) -> f32 {
+    let b = r.peek(s)
+    if !(b == '-' || (b >= '0' && b <= '9')) { r.skip(s); return 0.0 }
+    let minus = b == '-'
+    if minus { r.at += 1 }
+    let whole: f64 = 0.0
+    while r.at < s.len() && s[r.at] >= '0' && s[r.at] <= '9' { whole = whole * 10.0 + (s[r.at] - '0').to_f64(); r.at += 1 }
+    if r.at < s.len() && s[r.at] == '.' {
+        r.at += 1
+        let part: f64 = 0.0
+        let unit: f64 = 1.0
+        while r.at < s.len() && s[r.at] >= '0' && s[r.at] <= '9' {
+            if unit < 1.0e15 { part = part * 10.0 + (s[r.at] - '0').to_f64(); unit *= 10.0 }
+            r.at += 1
+        }
+        whole += part / unit
+    }
+    if r.at < s.len() && (s[r.at] == 'e' || s[r.at] == 'E') {
+        r.at += 1
+        let down = r.at < s.len() && s[r.at] == '-'
+        if r.at < s.len() && (s[r.at] == '-' || s[r.at] == '+') { r.at += 1 }
+        let e: u64 = 0
+        while r.at < s.len() && s[r.at] >= '0' && s[r.at] <= '9' { if e < 400 { e = e * 10 + (s[r.at] - '0').to_u64() }; r.at += 1 }
+        for _ in 0..std.num.min<u64>(e, 320) { whole = if down { whole / 10.0 } else { whole * 10.0 } }
+    }
+    let v = (if minus { -whole } else { whole }).to_f32()
+    // What a page got from a division by zero must not reach the layout.
+    if std.f32.is_finite(v) { v } else { 0.0 }
+}
+
+priv fn hex4(s: [u8], at: u64) -> u32 {
+    let n: u32 = 0
+    for i in at..std.num.min<u64>(at + 4, s.len()) { n = n * 16 + hex_digit(s[i]) }
+    n
+}
+priv fn hex_digit(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { 0 }
+}
+fn push_char(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 { out.push(c.to_u8()) }
+    else if c < 0x800 { out.push((0xC0 | (c >> 6)).to_u8()); out.push((0x80 | (c & 63)).to_u8()) }
+    else if c < 0x10000 { out.push((0xE0 | (c >> 12)).to_u8()); out.push((0x80 | ((c >> 6) & 63)).to_u8()); out.push((0x80 | (c & 63)).to_u8()) }
+    else { out.push((0xF0 | ((c >> 18) & 7)).to_u8()); out.push((0x80 | ((c >> 12) & 63)).to_u8()); out.push((0x80 | ((c >> 6) & 63)).to_u8()); out.push((0x80 | (c & 63)).to_u8()) }
+}
+
+/// A string, or a number or a truth as it is written.
+priv fn Reader.words(mut r: Reader, s: [u8], mut t: Tree) -> Words {
+    let b = r.peek(s)
+    let at = t.bytes.len()
+    if b != '"' {
+        let from = r.at
+        r.skip(s)
+        if b == 'n' || b == '{' || b == '[' { return Words {} }
+        t.bytes.push_bytes(s[from..r.at])
+        return Words { at: at.to_u32(), len: (t.bytes.len() - at).to_u32() }
+    }
+    r.at += 1
+    while r.at < s.len() && s[r.at] != '"' {
+        let from = r.at
+        while r.at < s.len() && s[r.at] != '"' && s[r.at] != '\\' { r.at += 1 }
+        if r.at > from { t.bytes.push_bytes(s[from..r.at]) }
+        if r.at + 1 < s.len() && s[r.at] == '\\' {
+            let c = s[r.at + 1]
+            r.at += 2
+            if c == 'u' {
+                let u = hex4(s, r.at)
+                r.at += 4
+                if u >= 0xD800 && u < 0xDC00 && r.at + 1 < s.len() && s[r.at] == '\\' && s[r.at + 1] == 'u' {
+                    let low = hex4(s, r.at + 2)
+                    if low >= 0xDC00 && low < 0xE000 { r.at += 6; u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00) }
+                }
+                push_char(mut t.bytes, if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
+            } else { t.bytes.push(if c == 'n' { '\n' } else if c == 't' { '\t' } else if c == 'r' { '\r' } else if c == 'b' || c == 'f' { ' ' } else { c }) }
+        }
+    }
+    r.at = std.num.min<u64>(r.at + 1, s.len())
+    Words { at: at.to_u32(), len: (t.bytes.len() - at).to_u32() }
+}
+/// A word that is only looked at.
+priv fn Reader.word(mut r: Reader, s: [u8]) -> Words {
+    if r.peek(s) != '"' { r.skip(s); return Words {} }
+    let from = r.at + 1
+    r.skip_string(s)
+    let to = std.num.max<u64>(from, r.at) - (if r.at > from { 1 } else { 0 })
+    Words { at: from.to_u32(), len: (to - from).to_u32() }
+}
+priv fn cut(s: [u8], w: Words) -> [u8] { s[w.at.to_u64()..(w.at + w.len).to_u64()] }
+
+/// `#rrggbb` or `#rrggbbaa` as 0xRRGGBBAA.
+pub fn colour(s: [u8]) -> Option<u32> {
+    if s.len() != 7 && s.len() != 9 { return .None }
+    let n: u32 = 0
+    for i in 1..s.len() { n = (n << 4) | hex_digit(s[i]) }
+    .Some(if s.len() == 7 { (n << 8) | 255 } else { n })
+}
+
+priv fn Reader.paint(mut r: Reader, s: [u8]) -> Paint {
+    let b = r.peek(s)
+    if b == '"' { return if colour(cut(s, r.word(s))) is .Some(c) { Paint.solid(c) } else { Paint {} } }
+    if b != '{' { r.skip(s); return Paint {} }
+    r.at += 1
+    let p = Paint { stops: 2 }
+    while r.next_key(s) is .Some(k) {
+        let name = cut(s, k)
+        if same(name, "angle") { p.angle = r.num(s); continue }
+        let c = if r.peek(s) == '"' { colour(cut(s, r.word(s))) } else { r.skip(s); Option<u32>.None }
+        let .Some(c) = c else { continue }
+        if same(name, "from") { p.from = c } else if same(name, "to") { p.to = c } else if same(name, "via") { p.via = c; p.stops = 3 }
+    }
+    p
+}
+
+priv fn Reader.dim(mut r: Reader, s: [u8]) -> Dim {
+    let b = r.peek(s)
+    if b == '-' || (b >= '0' && b <= '9') { return .Pt(std.num.max<f32>(r.num(s), 0.0)) }
+    if b != '"' { r.skip(s); return .None }
+    let w = cut(s, r.word(s))
+    if same(w, "fill") { return .Fill }
+    if same(w, "hug") { return .Hug }
+    if w.len() > 1 && w[w.len() - 1] == '%' { let q = Reader {}; return .Part(q.num(w) / 100.0) }
+    let q = Reader {}
+    if w.len() > 0 && w[0] >= '0' && w[0] <= '9' { return .Pt(q.num(w)) }
+    .None
+}
+
+/// `16`, `[x, y]` or `[a, b, c, d]`, as four in order. `pair` says how two of them go.
+priv fn Reader.four(mut r: Reader, s: [u8], pair: bool) -> [f32; 4] {
+    if r.peek(s) != '[' { let n = r.num(s); return [n, n, n, n] }
+    r.at += 1
+    let v: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let n: u64 = 0
+    while !r.over(s, ']') { let x = r.num(s); if n < 4 { v[n] = x }; n += 1 }
+    if n == 1 { return [v[0], v[0], v[0], v[0]] }
+    if n == 2 { return if pair { [v[1], v[0], v[1], v[0]] } else { [v[0], v[1], v[0], v[1]] } }
+    if n == 3 { return [v[0], v[1], v[2], v[1]] }
+    v
+}
+
+priv fn Reader.place(mut r: Reader, s: [u8]) -> Place {
+    let w = cut(s, r.word(s))
+    if same(w, "center") || same(w, "middle") { .Center } else if same(w, "end") || same(w, "bottom") || same(w, "right") { .End } else if same(w, "start") || same(w, "top") || same(w, "left") { .Start }
+    else if same(w, "between") { .Between } else if same(w, "around") { .Around } else if same(w, "stretch") { .Stretch } else if same(w, "baseline") { .Baseline } else { .Usual }
+}
+
+priv fn Reader.shade(mut r: Reader, s: [u8]) -> Shade {
+    let d = Shade { ink: 0x00000055 }
+    if !r.enter(s, '{') { return Shade {} }
+    while r.next_key(s) is .Some(k) {
+        let name = cut(s, k)
+        if same(name, "x") { d.x = r.num(s) } else if same(name, "y") { d.y = r.num(s) } else if same(name, "blur") { d.blur = std.num.max<f32>(r.num(s), 0.0) } else if same(name, "spread") { d.spread = r.num(s) }
+        else if same(name, "color") { d.ink = r.paint(s).from } else { r.skip(s) }
+    }
+    d
+}
+
+/// Reads what belongs to a skin, or says that `name` does not.
+priv fn Reader.skin(mut r: Reader, s: [u8], name: [u8], mut k: Skin) -> bool {
+    if same(name, "bg") { k.bg = r.paint(s); k.has |= HAS_BG }
+    else if same(name, "color") { k.ink = r.paint(s); k.has |= HAS_INK }
+    else if same(name, "border") { k.line = r.paint(s); k.has |= HAS_LINE }
+    else if same(name, "radius") { k.radius = r.four(s, false); k.has |= HAS_RADIUS }
+    else if same(name, "opacity") { k.opacity = std.num.clamp<f32>(r.num(s), 0.0, 1.0); k.has |= HAS_OPACITY }
+    else if same(name, "shadow") { k.shade = r.shade(s); k.has |= HAS_SHADE }
+    else if same(name, "frost") { let b = r.peek(s); k.frost = if b == 't' { r.skip(s); 20.0 } else { r.num(s) }; k.has |= HAS_FROST }
+    else { return false }
+    true
+}
+
+priv fn Tree.read_style(mut t: Tree, s: [u8], mut r: Reader) {
+    if !r.enter(s, '{') { return }
+    while r.next_key(s) is .Some(k) {
+        let name = cut(s, k)
+        if same(name, "bg") { t.bg = r.paint(s) } else if same(name, "text") { t.ink = r.paint(s) } else if same(name, "accent") { t.accent = r.paint(s).from }
+        else if same(name, "font") { t.font = font_of(cut(s, r.word(s))) } else if same(name, "size") { t.size = r.num(s) } else { r.skip(s) }
+    }
+}
+
+priv fn Tree.read_kids(mut t: Tree, s: [u8], mut r: Reader, runs: bool) {
+    if !r.enter(s, '[') { return }
+    while !r.over(s, ']') {
+        if r.peek(s) != '{' { r.skip(s); continue }
+        r.at += 1
+        // Nesting this deep is a mistake, and must not end the program.
+        if t.depth() > 240 { r.at -= 1; r.skip(s); continue }
+        t.read_node(s, mut r, runs)
+    }
+}
+priv fn Tree.depth(t: Tree) -> u64 {
+    let n: u64 = 0
+    let i = t.up
+    while i != NONE { n += 1; i = t.nodes[i.to_u64()].parent }
+    n
+}
+
+pub fn kind_of(w: [u8]) -> Kind {
+    if same(w, "col") { .Col } else if same(w, "row") { .Row } else if same(w, "text") { .Text } else if same(w, "icon") { .Icon } else if same(w, "stack") { .Stack } else if same(w, "draw") { .Draw }
+    else if same(w, "rect") { .Rect } else if same(w, "line") { .Line } else if same(w, "path") { .Path } else if same(w, "circle") { .Circle } else if same(w, "label") { .Label } else if same(w, "arc") { .Arc } else if same(w, "poly") { .Poly }
+    else if same(w, "grid") { .Grid } else if same(w, "scroll") { .Scroll } else if same(w, "list") { .List } else if same(w, "layer") { .Layer } else if same(w, "entry") { .Entry } else if same(w, "image") { .Image }
+    else if same(w, "markdown") { .Markdown } else if same(w, "code") { .Code } else if same(w, "space") { .Space } else if same(w, "outlet") { .Outlet } else if same(w, "trusted") { .Trusted } else { .Other }
+}
+
+/// Which of a shape's numbers `name` is.
+priv fn slot_of(kind: Kind, name: [u8]) -> u64 {
+    let names = match kind { .Circle => ["cx", "cy", "r", "", ""], .Rect => ["x", "y", "w", "h", "r"], .Line => ["x1", "y1", "x2", "y2", ""], .Arc => ["cx", "cy", "r", "from", "to"], .Label => ["x", "y", "", "", ""], _ => ["", "", "", "", ""] }
+    for i in 0..5 { if names[i].len() > 0 && same(name, names[i]) { return i } }
+    9
+}
+
+priv fn Tree.read_node(mut t: Tree, s: [u8], mut r: Reader, run: bool) {
+    let at = t.open(if run { .Run } else { .Other })
+    let i = at.to_u64()
+    let border: f32 = -1.0
+    let sides = Words {}
+    while r.next_key(s) is .Some(key) {
+        let name = cut(s, key)
+        if same(name, "t") {
+            let k = kind_of(cut(s, r.word(s)))
+            if !run { t.nodes[i].kind = k; if k.shape() { t.nodes[i].stroke_w = 1.5 } }
+            continue
+        }
+        if same(name, "k") { let w = r.words(s, mut t); t.nodes[i].name = w; let h = key_of(t.text_of(w)); t.nodes[i].key = h; continue }
+        if same(name, "kids") { t.read_kids(s, mut r, false); continue }
+        if same(name, "runs") { t.read_kids(s, mut r, true); continue }
+        if same(name, "text") { let w = r.words(s, mut t); t.nodes[i].text = w; continue }
+        if same(name, "on") { t.nodes[i].on = r.hooks(s); continue }
+        let kind = t.nodes[i].kind
+        if kind.shape() {
+            let slot = slot_of(kind, name)
+            if slot < 5 { let v = r.num(s); t.nodes[i].n[slot] = v; continue }
+        }
+        if name[0] == 'h' && same(name, "hover") || name[0] == 'p' && same(name, "press") {
+            let k = Skin {}
+            if r.enter(s, '{') { while r.next_key(s) is .Some(q) { if !r.skin(s, cut(s, q), mut k) { r.skip(s) } } }
+            let ix = t.skins.len().to_u32()
+            t.skins.push(k)
+            if name[0] == 'h' { t.nodes[i].hover = ix } else { t.nodes[i].press = ix }
+            continue
+        }
+        let look = t.nodes[i].skin.to_u64()
+        let k = if look > 0 { t.skins[look] } else { Skin {} }
+        if r.skin(s, name, mut k) { let ix = t.skin_ix(at); t.skins[ix] = k; continue }
+        if same(name, "borderW") { border = std.num.max<f32>(r.num(s), 0.0); continue }
+        if same(name, "borders") { sides = r.word(s); continue }
+        let n = t.nodes[i]
+        t.read_rest(s, mut r, name, mut n)
+        t.nodes[i] = n
+    }
+    let look = t.nodes[i].skin.to_u64()
+    let b = if border < 0.0 { 1.0 } else { border }
+    t.nodes[i].edge_w = b
+    // A border takes room only when it is always there, and not when it comes with the pointer.
+    if look > 0 && (t.skins[look].has & HAS_LINE) != 0 {
+        let on = cut(s, sides)
+        let side = [holds(on, 't'), holds(on, 'r'), holds(on, 'b'), holds(on, 'l')]
+        for q in 0..4 { t.nodes[i].edge[q] = if on.len() == 0 || side[q] { b } else { 0.0 } }
+    }
+    t.fill(i)
+    t.close()
+}
+priv fn holds(s: [u8], b: u8) -> bool { for c in s { if c == b { return true } }; false }
+
+priv fn Reader.hooks(mut r: Reader, s: [u8]) -> Hooks {
+    let h = Hooks {}
+    if !r.enter(s, '{') { return h }
+    while r.next_key(s) is .Some(k) {
+        let name = cut(s, k)
+        let v = std.num.clamp<f32>(r.num(s), -1.0, 1.0e6).to_i32()
+        if same(name, "press") { h.press = v } else if same(name, "drag") { h.drag = v } else if same(name, "hover") { h.hover = v } else if same(name, "change") { h.change = v }
+        else if same(name, "enter") { h.enter = v } else if same(name, "close") { h.close = v } else if same(name, "size") { h.size = v }
+    }
+    h
+}
+
+/// Every other property of a node.
+priv fn Tree.read_rest(mut t: Tree, s: [u8], mut r: Reader, name: [u8], mut n: Node) {
+    // Sizes and places
+    if same(name, "w") { n.w = r.dim(s) }
+    else if same(name, "h") { n.h = r.dim(s) }
+    else if same(name, "gap") { let g = r.four(s, true); n.gap = std.num.max<f32>(g[1], 0.0); n.gap_y = std.num.max<f32>(g[0], 0.0) }
+    else if same(name, "pad") { let p = r.four(s, true); n.pad = [std.num.max<f32>(p[0], 0.0), std.num.max<f32>(p[1], 0.0), std.num.max<f32>(p[2], 0.0), std.num.max<f32>(p[3], 0.0)]; n.padded = true }
+    else if same(name, "align") { n.align = r.place(s) }
+    else if same(name, "justify") { n.justify = r.place(s) }
+    else if same(name, "grow") { let b = r.peek(s); n.grow = if b == 't' { r.skip(s); 1.0 } else { std.num.max<f32>(r.num(s), 0.0) } }
+    else if same(name, "minW") { n.min_w = r.dim(s) }
+    else if same(name, "maxW") { n.max_w = r.dim(s) }
+    else if same(name, "minH") { n.min_h = r.dim(s) }
+    else if same(name, "maxH") { n.max_h = r.dim(s) }
+    else if same(name, "x") { n.x = r.num(s); n.free = true }
+    else if same(name, "y") { n.y = r.num(s); n.free = true }
+    else if same(name, "wrap") { n.wrap = r.yes(s) }
+    else if same(name, "clip") { n.clip = r.yes(s); if !n.clip { n.sticks = true } }
+    else if same(name, "dir") { n.across = same(cut(s, r.word(s)), "x") }
+    else if same(name, "stick") { n.sticks = same(cut(s, r.word(s)), "end") }
+    else if same(name, "cols") { t.read_cols(s, mut r, mut n) }
+    else if same(name, "minCol") { n.min_col = r.num(s) }
+    // Text
+    else if same(name, "size") { n.size = std.num.clamp<f32>(r.num(s), 0.0, 2000.0) }
+    else if same(name, "weight") { n.weight = std.num.clamp<f32>(r.num(s), 0.0, 1000.0).to_u32() }
+    else if same(name, "font") { n.font = font_of(cut(s, r.word(s))) }
+    else if same(name, "lines") { n.lines = std.num.clamp<f32>(r.num(s), 0.0, 10000.0).to_u32() }
+    else if same(name, "italic") { n.italic = r.yes(s) }
+    else if same(name, "underline") { n.underline = r.yes(s) }
+    else if same(name, "strike") { n.strike = r.yes(s) }
+    else if same(name, "upper") { n.upper = r.yes(s) }
+    else if same(name, "mono") { n.mono = r.yes(s) }
+    else if same(name, "select") { n.select = r.yes(s) }
+    else if same(name, "leading") { n.leading = std.num.max<f32>(r.num(s), 0.0) }
+    else if same(name, "track") { n.track = r.num(s) }
+    // How it behaves
+    else if same(name, "label") { n.label = r.words(s, mut t) }
+    else if same(name, "motion") { let w = cut(s, r.word(s)); n.motion = if same(w, "spring") { .Spring } else if same(w, "smooth") { .Smooth } else { .None } }
+    else if same(name, "enter") { let w = cut(s, r.word(s)); n.enter = if same(w, "fade") { .Fade } else if same(w, "rise") { .Rise } else if same(w, "slide") { .Slide } else if same(w, "pop") { .Pop } else { .None } }
+    else if same(name, "cursor") { n.cursor = r.words(s, mut t) }
+    else if same(name, "tip") { n.tip = r.words(s, mut t) }
+    // Pictures
+    else if same(name, "name") { n.icon = r.words(s, mut t) }
+    else if same(name, "stroke") { if n.kind is .Icon { n.stroke_w = r.num(s) } else { n.stroke = r.paint(s) } }
+    else if same(name, "strokeW") { n.stroke_w = std.num.max<f32>(r.num(s), 0.0) }
+    else if same(name, "fill") { n.fill = r.paint(s) }
+    else if same(name, "d") { n.text = r.words(s, mut t) }
+    else if same(name, "cap") { let w = cut(s, r.word(s)); n.cap = if same(w, "butt") { 1 } else if same(w, "square") { 2 } else { 0 } }
+    else if same(name, "dash") { let d = r.four(s, false); n.dash_on = std.num.max<f32>(d[0], 0.0); n.dash_off = std.num.max<f32>(d[1], 0.0) }
+    else if same(name, "points") { n.points = t.read_points(s, mut r) }
+    else if same(name, "closed") { n.closed = r.yes(s) }
+    else if same(name, "anchor") { n.anchor = r.place(s) }
+    else if same(name, "base") { n.base = r.place(s) }
+    else if same(name, "view") { let v = r.four(s, false); n.view_w = v[0]; n.view_h = v[1] }
+    else if same(name, "sized") { n.sized = r.yes(s) }
+    else if same(name, "spin") { n.spin = r.yes(s) }
+    else if same(name, "src") { n.src = r.words(s, mut t) }
+    else if same(name, "fit") { n.fit = r.words(s, mut t) }
+    // Entry
+    else if same(name, "value") { n.value = r.words(s, mut t) }
+    else if same(name, "placeholder") { n.hint = r.words(s, mut t) }
+    else if same(name, "type") { n.sort = r.words(s, mut t) }
+    else if same(name, "focus") { n.focus = r.yes(s) }
+    else if same(name, "off") { n.off = r.yes(s) }
+    // List, Layer, Code and Trusted
+    else if same(name, "count") { n.count = std.num.max<f32>(r.num(s), 0.0).to_u32() }
+    else if same(name, "from") { n.from = std.num.max<f32>(r.num(s), 0.0).to_u32() }
+    else if same(name, "itemH") { n.item_h = std.num.max<f32>(r.num(s), 1.0) }
+    else if same(name, "place") { let w = cut(s, r.word(s)); n.spot = if same(w, "bottom") { .Bottom } else if same(w, "top") { .Top } else if same(w, "left") { .Left } else if same(w, "right") { .Right } else if same(w, "under") { .Under } else { .Center } }
+    else if same(name, "dim") { n.dim = r.yes(s) }
+    else if same(name, "lang") { n.lang = r.words(s, mut t) }
+    else if same(name, "kind") { n.sort_of = r.words(s, mut t) }
+    else if same(name, "do") { let _ = r.peek(s); let from = r.at; r.skip(s); n.act = t.keep(s[from..r.at]) }
+    else { r.skip(s) }
+}
+
+priv fn Tree.read_cols(mut t: Tree, s: [u8], mut r: Reader, mut n: Node) {
+    if r.peek(s) != '[' { n.cols = std.num.clamp<f32>(r.num(s), 1.0, 1000.0).to_u32(); return }
+    r.at += 1
+    let at = t.tracks.len()
+    while !r.over(s, ']') { t.tracks.push(match r.dim(s) { .Pt(v) => .Pt(v), .Hug => .Hug, _ => .Fill }) }
+    n.tracks = Words { at: at.to_u32(), len: (t.tracks.len() - at).to_u32() }
+}
+
+/// Points come as `[[x, y], …]`, `["x y", …]`, or one list of numbers.
+priv fn Tree.read_points(mut t: Tree, s: [u8], mut r: Reader) -> Words {
+    let at = t.points.len()
+    if !r.enter(s, '[') { return Words {} }
+    while !r.over(s, ']') {
+        let b = r.peek(s)
+        if b == '[' { r.at += 1; while !r.over(s, ']') { t.points.push(r.num(s)) } }
+        else if b == '"' { let w = cut(s, r.word(s)); let q = Reader {}; while q.peek(w) != 0 { t.points.push(q.num(w)) } }
+        else { t.points.push(r.num(s)) }
+    }
+    if (t.points.len() - at) % 2 == 1 { t.points.push(0.0) }
+    Words { at: at.to_u32(), len: (t.points.len() - at).to_u32() }
+}

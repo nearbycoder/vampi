@@ -1,0 +1,153 @@
+/// What a page looks like, as a list of numbers that a host paints from first to last. A host needs no
+/// tree, no layout and no state: `apps/web/shell/sheet.js` paints it on a canvas and [[native]] with the
+/// toolkit.
+///
+/// Every step is its code and then a fixed number of words, fractions as their bits, points on the
+/// screen, colours as 0xRRGGBBAA. A paint is five words: how many colours, up to three colours, the
+/// angle. A string is its number in [[Type.said]].
+namespace vampi_client.sheet
+
+/// `x y w h`, 4 radii, fill paint, line paint, 4 line widths, shadow `x y blur spread colour`.
+pub const OP_BOX: u32 = 1
+/// `x y w h`, 4 radii. Everything until its [[OP_END]] stays inside.
+pub const OP_CLIP: u32 = 2
+/// Ends a clip, a group, a move or a drawing.
+pub const OP_END: u32 = 3
+/// Alpha, `x y w h` of all that is in it. What is in it fades as one.
+pub const OP_GROUP: u32 = 4
+/// String, face, size, track, x, base line, paint, the box a gradient covers `x y w h`, width, marks
+/// (1 underline, 2 strike).
+pub const OP_TEXT: u32 = 5
+/// String, `x y w h`, 4 radii, fit (0 cover, 1 contain, 2 fill).
+pub const OP_IMAGE: u32 = 6
+/// String with its name, x, y, size, stroke, paint, turn in degrees.
+pub const OP_ICON: u32 = 7
+/// `x y`, scale. Shapes until its [[OP_END]] are in their own units from there.
+pub const OP_DRAW: u32 = 8
+/// Kind (see [[shape_code]]), 5 measures, string of a path, fill paint, stroke paint, stroke width, cap,
+/// dash on and off, alpha.
+pub const OP_SHAPE: u32 = 9
+/// How many numbers, closed, fill paint, stroke paint, stroke width, cap, dash on and off, alpha, numbers.
+pub const OP_POLY: u32 = 10
+/// `x y w h`, 4 radii, blur, alpha. Blurs what is there already.
+pub const OP_FROST: u32 = 11
+/// Moves by `x y` and scales by a factor around a point `x y`.
+pub const OP_MOVE: u32 = 12
+/// Node, `x y w h`, the part that shows `x y w h`, whether it is covered. A field a person types in.
+pub const OP_FIELD: u32 = 13
+
+pub struct Picture { ops: Vec<u32> = [] }
+
+@derive(Copy, Eq)
+pub struct Box { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+pub fn Box.meets(a: Box, b: Box) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+pub fn Box.has(a: Box, x: f32, y: f32) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
+pub fn Box.both(a: Box, b: Box) -> Box {
+    let x = std.num.max<f32>(a.x, b.x)
+    let y = std.num.max<f32>(a.y, b.y)
+    Box { x, y, w: std.num.max<f32>(std.num.min<f32>(a.x + a.w, b.x + b.w) - x, 0.0), h: std.num.max<f32>(std.num.min<f32>(a.y + a.h, b.y + b.h) - y, 0.0) }
+}
+pub fn Box.wider(a: Box, by: f32) -> Box { Box { x: a.x - by, y: a.y - by, w: a.w + by * 2.0, h: a.h + by * 2.0 } }
+
+priv fn Picture.f(mut p: Picture, v: f32) { p.ops.push(v.to_bits()) }
+priv fn Picture.box(mut p: Picture, b: Box) { p.f(b.x); p.f(b.y); p.f(b.w); p.f(b.h) }
+priv fn Picture.four(mut p: Picture, v: [f32; 4]) { for q in 0..4 { p.f(v[q]) } }
+priv fn Picture.paint(mut p: Picture, c: Paint) { p.ops.push(c.stops.to_u32()); p.ops.push(c.from); p.ops.push(c.via); p.ops.push(c.to); p.f(c.angle) }
+
+pub fn Picture.rect(mut p: Picture, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4], shade: Shade) {
+    p.ops.push(OP_BOX); p.box(b); p.four(r); p.paint(fill); p.paint(line); p.four(edge)
+    p.f(shade.x); p.f(shade.y); p.f(shade.blur); p.f(shade.spread); p.ops.push(shade.ink)
+}
+pub fn Picture.plain(mut p: Picture, b: Box, r: f32, c: u32) { p.rect(b, [r, r, r, r], Paint.solid(c), Paint {}, [0.0, 0.0, 0.0, 0.0], Shade {}) }
+pub fn Picture.clip(mut p: Picture, b: Box, r: [f32; 4]) { p.ops.push(OP_CLIP); p.box(b); p.four(r) }
+pub fn Picture.end(mut p: Picture) { p.ops.push(OP_END) }
+pub fn Picture.group(mut p: Picture, alpha: f32, b: Box) { p.ops.push(OP_GROUP); p.f(alpha); p.box(b) }
+pub fn Picture.text(mut p: Picture, said: u32, t: Typo, x: f32, base: f32, ink: Paint, over: Box, w: f32, marks: u32) {
+    p.ops.push(OP_TEXT); p.ops.push(said); p.ops.push(face_of(t.face).to_u32()); p.f(t.size); p.f(t.track); p.f(x); p.f(base); p.paint(ink); p.box(over); p.f(w); p.ops.push(marks)
+}
+pub fn Picture.image(mut p: Picture, said: u32, b: Box, r: [f32; 4], fit: u32) { p.ops.push(OP_IMAGE); p.ops.push(said); p.box(b); p.four(r); p.ops.push(fit) }
+pub fn Picture.icon(mut p: Picture, said: u32, x: f32, y: f32, size: f32, stroke: f32, ink: Paint, turn: f32) { p.ops.push(OP_ICON); p.ops.push(said); p.f(x); p.f(y); p.f(size); p.f(stroke); p.paint(ink); p.f(turn) }
+pub fn Picture.draw(mut p: Picture, x: f32, y: f32, by: f32) { p.ops.push(OP_DRAW); p.f(x); p.f(y); p.f(by) }
+pub fn Picture.frost(mut p: Picture, b: Box, r: [f32; 4], blur: f32, alpha: f32) { p.ops.push(OP_FROST); p.box(b); p.four(r); p.f(blur); p.f(alpha) }
+pub fn Picture.shift(mut p: Picture, x: f32, y: f32, by: f32, cx: f32, cy: f32) { p.ops.push(OP_MOVE); p.f(x); p.f(y); p.f(by); p.f(cx); p.f(cy) }
+pub fn Picture.field(mut p: Picture, node: u32, b: Box, shown: Box, covered: bool) { p.ops.push(OP_FIELD); p.ops.push(node); p.box(b); p.box(shown); p.ops.push(if covered { 1 } else { 0 }) }
+
+/// 0 path, 1 circle, 2 rectangle, 3 line, 4 arc.
+pub fn shape_code(k: Kind) -> u32 { match k { .Circle => 1, .Rect => 2, .Line => 3, .Arc => 4, _ => 0 } }
+
+priv fn Picture.pen(mut p: Picture, n: Node, alpha: f32) {
+    p.paint(n.fill); p.paint(n.stroke); p.f(if n.stroke.stops == 0 { 0.0 } else { n.stroke_w }); p.ops.push(n.cap.to_u32()); p.f(n.dash_on); p.f(n.dash_off); p.f(alpha)
+}
+
+/// A shape inside a `Draw`. A stand-in for the one of packages/client/shapes.blood.
+pub fn Picture.shape(mut p: Picture, t: Tree, n: Node, mut y: Type, alpha: f32) {
+    if n.kind is .Poly {
+        let from = n.points.at.to_u64()
+        p.ops.push(OP_POLY); p.ops.push(n.points.len); p.ops.push(if n.closed || n.fill.stops > 0 { 1 } else { 0 })
+        p.pen(n, alpha)
+        for q in from..from + n.points.len.to_u64() { p.f(t.points[q]) }
+        return
+    }
+    p.ops.push(OP_SHAPE); p.ops.push(shape_code(n.kind))
+    for q in 0..5 { p.f(n.n[q]) }
+    p.ops.push(if n.kind is .Path { y.say(t.text_of(n.text)) } else { 0 })
+    p.pen(n, alpha)
+}
+
+/// No corner reaches past the middle of its sides together with its neighbour.
+pub fn fair(r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
+    let by: f32 = 1.0
+    let sides = [(r[0] + r[1], w), (r[3] + r[2], w), (r[0] + r[3], h), (r[1] + r[2], h)]
+    for q in 0..4 { let (sum, room) = sides[q]; if sum > room && sum > 0.0 { by = std.num.min<f32>(by, std.num.max<f32>(room, 0.0) / sum) } }
+    [std.num.max<f32>(r[0], 0.0) * by, std.num.max<f32>(r[1], 0.0) * by, std.num.max<f32>(r[2], 0.0) * by, std.num.max<f32>(r[3], 0.0) * by]
+}
+pub fn fade(c: u32, by: f32) -> u32 { (c & 0xFFFFFF00) | std.f32.round((c & 255).to_f32() * by).to_u32() }
+pub fn Paint.faded(p: Paint, by: f32) -> Paint { if by >= 1.0 { p } else { Paint { from: fade(p.from, by), via: fade(p.via, by), to: fade(p.to, by), ..p } } }
+pub fn mixed(a: u32, b: u32, by: f32) -> u32 {
+    if a == b { return a }
+    // A colour that cannot be seen has no hue to give.
+    let a2 = if (a & 255) == 0 { b & 0xFFFFFF00 } else { a }
+    let b2 = if (b & 255) == 0 { a & 0xFFFFFF00 } else { b }
+    let out: u32 = 0
+    for q in 0..4 {
+        let at = (24 - q * 8).to_u32()
+        let x = ((a2 >> at) & 255).to_f32()
+        let y = ((b2 >> at) & 255).to_f32()
+        out |= std.num.clamp<f32>(std.f32.round(x + (y - x) * by), 0.0, 255.0).to_u32() << at
+    }
+    out
+}
+pub fn Paint.blend(a: Paint, b: Paint, by: f32) -> Paint {
+    if a.stops == 0 && b.stops == 0 { return b }
+    let a = if a.stops == 0 { b.faded(0.0) } else { a }
+    let b = if b.stops == 0 { a.faded(0.0) } else { b }
+    if a.stops <= 1 && b.stops <= 1 { return Paint.solid(mixed(a.from, b.from, by)) }
+    let mid_a = if a.stops > 2 { a.via } else { mixed(a.from, a.to, 0.5) }
+    let mid_b = if b.stops > 2 { b.via } else { mixed(b.from, b.to, 0.5) }
+    let turn = if a.stops < 2 { b.angle } else if b.stops < 2 { a.angle } else { a.angle + (b.angle - a.angle) * by }
+    Paint { stops: if a.stops > 2 || b.stops > 2 { 3 } else { 2 }, from: mixed(a.from, b.from, by), via: mixed(mid_a, mid_b, by), to: mixed(a.to, b.to, by), angle: turn }
+}
+pub fn Skin.blend(a: Skin, b: Skin, by: f32) -> Skin {
+    let r = b.radius
+    for q in 0..4 { r[q] = a.radius[q] + (b.radius[q] - a.radius[q]) * by }
+    let s = a.shade
+    let e = b.shade
+    if (s.ink & 255) == 0 { s = Shade { ink: fade(e.ink, 0.0), ..e } }
+    if (e.ink & 255) == 0 { e = Shade { ink: fade(s.ink, 0.0), ..s } }
+    Skin {
+        has: b.has | a.has, bg: a.bg.blend(b.bg, by), line: a.line.blend(b.line, by), ink: a.ink.blend(b.ink, by), radius: r
+        shade: Shade { x: s.x + (e.x - s.x) * by, y: s.y + (e.y - s.y) * by, blur: s.blur + (e.blur - s.blur) * by, spread: s.spread + (e.spread - s.spread) * by, ink: mixed(s.ink, e.ink, by) }
+        opacity: a.opacity + (b.opacity - a.opacity) * by, frost: a.frost + (b.frost - a.frost) * by
+    }
+}
+/// How bright a colour is to an eye, 0 to 1.
+pub fn bright(c: u32) -> f32 {
+    let sum: f32 = 0.0
+    let part = [0.2126f32, 0.7152f32, 0.0722f32]
+    for q in 0..3 {
+        let v = ((c >> (24 - q * 8).to_u32()) & 255).to_f32() / 255.0
+        sum += part[q] * (if v <= 0.03928 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    sum
+}
