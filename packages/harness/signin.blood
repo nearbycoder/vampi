@@ -109,7 +109,7 @@ priv fn account_fields(agent: str, now: Standing) -> Vec<(str, std.json.Value)> 
 priv fn standing(agent: str, path: str) -> Standing needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let unknown = Standing { account: "unknown" }
     if agent == "codex" {
-        let reply = codex_ask("account/read", obj([]))
+        let reply = codex_ask("account/read", obj([]), { || false })
         if reply.is_null() { return Standing { account: "" } }
         let result = field(reply, "result")
         let who = field(result, "account")
@@ -203,7 +203,7 @@ priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var(if std.os.windows(
 priv fn usage_fields(agent: str, path: str, control: Control) -> Vec<(str, std.json.Value)> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if agent != "codex" && agent != "antigravity" { return [] }
     if !is_usage_due(control, agent, std.sys.Clock.now(), USAGE_NS) { return [] }
-    let limits = if agent == "codex" { codex_limits(field(codex_ask("account/rateLimits/read", .Null), "result")) } else {
+    let limits = if agent == "codex" { codex_limits(field(codex_ask("account/rateLimits/read", .Null, { || control.is_closed() }), "result")) } else {
         agy_limits(std.json.Value.parse(run_short(path, ["usage", "--json"]).stdout) ?? std.json.Value.Null)
     }
     if limits.is_empty() { [] } else { [("limits", array(limits))] }
@@ -565,7 +565,7 @@ priv fn sign_out(f: Flow, which: str, news: std.sync.Sink<News>) -> str needs { 
     tell(news, f.agent, obj([("step", s("Signing out"))]))
     let done = match f.agent {
         "codex" => {
-            let reply = codex_ask("account/logout", .Null)
+            let reply = codex_ask("account/logout", .Null, { || false })
             reply.is_object() && field(reply, "error").is_null()
         }
         "opencode" => {
