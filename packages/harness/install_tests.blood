@@ -57,9 +57,10 @@ priv fn staged(task: str, curl: str, agy: str, stop: bool = false) -> str needs 
     let out = [n.fields.encode() for n in std.sync.Channel.into_vec(move ch)]
     if stop {
         let look = std.sys.command("/bin/sh")
-        look.args = ["-c", r#"cat tidied; kill -0 "$(cat pid)" 2>/dev/null && echo alive"#]
+        // One that was killed still counts for a moment, until the system has collected it.
+        look.args = ["-c", r#"cat tidied; p=$(cat pid); for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || exit; sleep 0.5; done; echo alive"#]
         look.cwd = home.clone()
-        out.push(std.sys.Process.run_status(look)?.stdout.trim())
+        out.push(std.sys.Process.run_status(look)?.stdout.replace("\n", " ").trim())
     }
     std.text.join(out, "\n")
 }
@@ -114,7 +115,9 @@ test "a cancel ends everything the installer started and lets it tidy up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let began = std.sys.Clock.now()
         let said = staged("install", ENDLESS, "", true)?
-        assert said.ends_with("{\"task\":\"\",\"step\":\"\",\"trouble\":\"\"}\ntidied")
+        let lines = said.lines()
+        assert lines[lines.len() - 2] == r#"{"task":"","step":"","trouble":""}"#
+        assert lines[lines.len() - 1] == "tidied"
         assert std.sys.Clock.now() - began < 30_000_000_000
     }
 }

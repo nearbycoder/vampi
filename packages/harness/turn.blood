@@ -12,8 +12,30 @@ priv struct Turn {
     gap: bool = false,
     /// Messages whose text already arrived as deltas.
     streamed: Vec<str> = [],
-    /// Tools seen, as id, name and last status.
-    tools: Vec<(str, str, str)> = [],
+    tools: Vec<Seen> = [],
+}
+
+/// A tool this turn used, and all that is known about it.
+priv struct Seen { id: str, name: str, status: str, input: str = "", output: str = "" }
+
+/// More than this of one input or output is cut off. Nothing a person reads is this long.
+priv const MOST_TEXT: u64 = 65536
+
+priv fn clip(all: str) -> str {
+    if all.len() <= MOST_TEXT { all.clone() } else { "${all[0..all.floor_char_boundary(MOST_TEXT)]}…" }
+}
+
+/// What a tool said, from MCP's list of content blocks or plain text.
+priv fn tool_text(content: std.json.Value) -> str {
+    if content.as_str() is .Some(plain) { return plain }
+    let parts: Vec<str> = []
+    for i in 0..content.len() {
+        if content.at_view(i) is .Some(block) {
+            let kind = text(block, "type")
+            parts.push(if kind == "text" { text(block, "text") } else { "[$kind]" })
+        }
+    }
+    std.text.join(parts, "\n")
 }
 
 priv fn field(v: std.json.Value, key: str) -> std.json.Value {
@@ -66,19 +88,20 @@ priv fn think(delta: str, mut out: Vec<Event>) {
     if !delta.is_empty() { out.push(.Thinking { delta: delta.clone() }) }
 }
 
-/// Reports a tool when its status changes. An empty `name` keeps the one it started with.
-priv fn tool(mut t: Turn, id: str, name: str, status: str, mut out: Vec<Event>) {
+/// Reports a tool when anything new is known about it. Blank `status`, `input` and `output` keep
+/// what was known, and a tool keeps the name it started with.
+priv fn tool(mut t: Turn, id: str, name: str, status: str, input: str, output: str, mut out: Vec<Event>) {
     t.gap = true
-    for i in 0..t.tools.len() {
-        if t.tools[i].0 == id {
-            let known = t.tools[i].1.clone()
-            if t.tools[i].2 == status { return }
-            t.tools[i].2 = status.clone()
-            out.push(.Tool { id: id.clone(), name: known, status: status.clone(), input: "", output: "" })
-            return
-        }
-    }
-    t.tools.push((id.clone(), name.clone(), status.clone()))
-    out.push(.Tool { id: id.clone(), name: name.clone(), status: status.clone(), input: "", output: "" })
+    let at = t.tools.len()
+    for i in 0..t.tools.len() { if t.tools[i].id == id { at = i } }
+    if at == t.tools.len() { t.tools.push(Seen { id: id.clone(), name: name.clone(), status: "" }) }
+    let changed = false
+    if !status.is_empty() && status != t.tools[at].status { t.tools[at].status = status.clone(); changed = true }
+    let given = clip(input)
+    if !given.is_empty() && given != t.tools[at].input { t.tools[at].input = given; changed = true }
+    let said = clip(output)
+    if !said.is_empty() && said != t.tools[at].output { t.tools[at].output = said; changed = true }
+    if !changed { return }
+    let now = t.tools[at]
+    out.push(.Tool { id: id.clone(), name: now.name.clone(), status: now.status.clone(), input: now.input.clone(), output: now.output.clone() })
 }
-

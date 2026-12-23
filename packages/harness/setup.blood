@@ -62,9 +62,6 @@ priv fn locate(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     .None
 }
 
-/// The environment here as a child takes it.
-priv fn env_list() -> Vec<str> needs { std.sys.Env } { ["${v.0}=${v.1}" for v in std.sys.Env.vars()] }
-
 /// The first word of `--version` output that starts with a number: `codex-cli 0.179.0` is `0.179.0`.
 priv fn version_in(printed: str) -> str {
     for w in printed.replace("\n", " ").split(" ") {
@@ -76,11 +73,11 @@ priv fn version_in(printed: str) -> str {
 
 /// What asking a program for its version showed. A blank `path` means there is none. `trouble` says
 /// why one that is there does not start.
-priv struct Seen { agent: str, name: str, path: str = "", version: str = "", trouble: str = "" }
+priv struct Probed { agent: str, name: str, path: str = "", version: str = "", trouble: str = "" }
 
 /// Asks the agents for `--version`, all at once, and never for a session. A blank `only` is all.
-priv fn see(only: str, limit_ns: u64) -> Vec<Seen> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let out: Vec<Seen> = []
+priv fn see(only: str, limit_ns: u64) -> Vec<Probed> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out: Vec<Probed> = []
     let asks: Vec<std.sys.Command> = []
     for a in agents() {
         if !only.is_empty() && a.0 != only { continue }
@@ -88,11 +85,11 @@ priv fn see(only: str, limit_ns: u64) -> Vec<Seen> needs { std.sys.Process, std.
         if !path.is_empty() {
             let cmd = std.sys.command(path)
             std.sys.arg(mut cmd, "--version")
-            cmd.env = .Some(env_list())
+            cmd.env = .Some(own_env())
             cmd.timeout_ns = limit_ns
             asks.push(cmd)
         }
-        out.push(Seen { agent: a.0.clone(), name: a.2.clone(), path })
+        out.push(Probed { agent: a.0.clone(), name: a.2.clone(), path })
     }
     let said: Vec<std.sys.Output> = []
     let progress = std.sys.batch_progress()
@@ -135,6 +132,8 @@ pub fn chore(c: Chore, news: std.sync.Sink<News>, control: Control) needs { std.
             "models" => obj([("models", array([model_json(m) for m in models_of(c.agent)]))]),
             _ => signin(c, news, control),
         }
+        // Open programs are the old version, or signed in as before, so the next turns start new ones.
+        if is_big(c.task) && c.task != "install" { control.renew() }
         // Before the last news: whoever hears it may start the next task at once.
         if is_big(c.task) { finish(control, name, [name.clone()]) }
         if last.len() > 0 { tell(news, c.agent, last) }
@@ -154,7 +153,7 @@ priv fn look(only: str, news: std.sync.Sink<News>, control: Control) needs { std
     for v in newest_versions(seen) { tell(news, v.0, obj([("latest", s(v.1))])) }
 }
 
-priv fn seen_json(x: Seen) -> std.json.Value {
+priv fn seen_json(x: Probed) -> std.json.Value {
     let recipe = recipe_for(x.agent)
     let there = !x.path.is_empty()
     let out: Vec<(str, std.json.Value)> = [("name", s(x.name)), ("status", s(if there && x.trouble.is_empty() { "ready" } else { "missing" })), ("how", s(recipe.how)), ("site", s(recipe.site))]
@@ -173,8 +172,7 @@ priv fn models_of(agent: str) -> Vec<Model> needs { std.sys.Process, std.sys.Env
     match agent { "claude" => claude_models(), "codex" => codex_models(), _ => acp_models(agent) }
 }
 
-// Stubs, until each agent's own file has them. Delete these three then.
-priv fn claude_models() -> Vec<Model> { [] }
+// Stubs, until each agent's own file has them. Delete these two then.
 priv fn codex_models() -> Vec<Model> { [] }
 priv fn acp_models(_agent: str) -> Vec<Model> { [] }
 

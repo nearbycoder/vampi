@@ -4,6 +4,8 @@ namespace harness
 
 /// How long an installer may take. T3 Code gives it the same.
 priv const INSTALL_NS: u64 = 900_000_000_000
+/// How long one that was stopped may take to clear away its downloads.
+priv const TIDY_NS: u64 = 5_000_000_000
 /// How much of an installer's output is kept to find out why it failed.
 priv const SAID_MAX: u64 = 16384
 
@@ -57,7 +59,7 @@ priv fn set_up(c: Chore, news: std.sync.Sink<News>, control: Control) -> std.jso
         cmd = std.sys.command(before.path)
         cmd.args = recipe.update.clone()
         // It turns the updater off for good, though a person asked for it now.
-        cmd.env = .Some([v.clone() for v in env_list() if !v.starts_with("AGY_CLI_DISABLE_AUTO_UPDATE=")])
+        cmd.env = .Some([v.clone() for v in own_env() if !v.starts_with("AGY_CLI_DISABLE_AUTO_UPDATE=")])
     } else {
         if std.os.windows() {
             cmd = std.sys.command("powershell.exe")
@@ -72,8 +74,9 @@ priv fn set_up(c: Chore, news: std.sync.Sink<News>, control: Control) -> std.jso
         }
         // The person's own `PATH`, not the widened one: the scripts add their folder to the shell's
         // settings only when it is not there yet.
-        cmd.env = .Some(provide { std.sys.Env.Fixed(control.env.clone()) } { env_list() })
+        cmd.env = .Some(provide { std.sys.Env.Fixed(control.env.clone()) } { own_env() })
     }
+    if is_stopped(control, chore_name(c.agent)) { return over("") }
     cmd.cwd = std.sys.Env.var(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? ""
     tell(news, c.agent, obj([("step", s(if updating { "Updating" } else { "Downloading" }))]))
     let ran = try { follow(cmd, c.agent, INSTALL_NS, news, control)? } catch {
@@ -119,7 +122,7 @@ priv fn follow(cmd: std.sys.Command, agent: str, limit_ns: u64, news: std.sync.S
     child.close_stdin()
     let said = std.bytes.Bytes.new()
     let end = try { listen(mut child, mut said, agent, limit_ns, news, control)? } catch { std.sys.IoError { .. } => End.Bad }
-    if end is .Stopped || end is .Late { hush(mut child) }
+    if end is .Stopped || end is .Late { wind_down(mut child) }
     // Ends everything the installer started that is still there.
     std.sys.IoChild.abort(move child)
     Ran { end, said: std.sys.decode_utf8_lossy(said.view_of().to_vec()) }
@@ -154,14 +157,14 @@ priv fn listen(mut child: std.sys.IoChild, mut said: std.bytes.Bytes, agent: str
 }
 
 /// Asks everything an installer started to end, and gives it a moment to clear away its downloads.
-priv fn hush(mut child: std.sys.IoChild) needs { std.sys.Process, std.sys.Clock } {
+priv fn wind_down(mut child: std.sys.IoChild) needs { std.sys.Process, std.sys.Clock } {
     if std.os.windows() { return }
     let ask = std.sys.command("/bin/sh")
     ask.args = ["-c", "kill -TERM -${child.pid()}"]
-    ask.timeout_ns = GRACE_NS
+    ask.timeout_ns = TIDY_NS
     let _ = try std.sys.Process.run_status(ask)
     // The pipe closes when the last of them is gone.
-    let until = std.sys.Clock.now() + GRACE_NS
+    let until = std.sys.Clock.now() + TIDY_NS
     let rest = std.bytes.Bytes.new()
     loop {
         if std.sys.Clock.now() > until { return }
@@ -195,7 +198,8 @@ priv fn step_in(said: str) -> str {
         let l = lower(line)
         // curl's bar: `#####    45.2%`.
         if l.starts_with("#") && l.ends_with("%") {
-            step = "Downloading, ${l.replace("#", "").replace("%", "").trim().split(".")[0]}%"
+            let percent = l.replace("#", "").replace("%", "").trim().split(".")[0].clone()
+            step = if percent == "100" { "Installing" } else { "Downloading, $percent%" }
         } else if holds(l, ["downloading"]) { step = "Downloading" }
         else if holds(l, ["extracting", "setting up", "installing standalone", "configuring", "installing update"]) { step = "Installing" }
     }
@@ -250,7 +254,7 @@ priv fn short(line: str) -> str { if line.len() <= 240 { line.clone() } else { "
 ///
 /// It asks the address each vendor publishes for this, as its installer or T3 Code does. The request
 /// says nothing about the person: no cookies, no settings of theirs, and `vampi` as its name.
-priv fn newest_versions(seen: Vec<Seen>) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn newest_versions(seen: Vec<Probed>) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let .Some(curl) = std.sys.which("curl", .BinaryOnly) else { return [] }
     let asks: Vec<std.sys.Command> = []
     for x in seen {
@@ -293,7 +297,7 @@ priv fn is_older(a: str, b: str) -> bool {
     false
 }
 
-priv fn is_behind(x: Seen) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn is_behind(x: Probed) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     for v in newest_versions([x.clone()]) { return is_older(x.version, v.1) }
     false
 }
