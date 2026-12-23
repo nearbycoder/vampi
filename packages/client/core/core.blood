@@ -29,6 +29,8 @@ pub struct Desk {
     width: f32 = 1200.0, height: f32 = 800.0
     out: Vec<Order> = []
     asleep: bool = false
+    /// The person is in another program, and may still see this one.
+    away: bool = false
     /// The state of a line changed.
     links: bool = false
     /// Hashes of the sources that are here, for `have`.
@@ -140,6 +142,9 @@ pub struct Core {
     pair_at: f64 = 0.0
     pair_url: str = ""
     pair_why: str = ""
+    /// The machine and the code of a link that the person has not said yes to.
+    guest_url: str = ""
+    guest_code: str = ""
 
     // Starting and keeping.
     address: str = ""
@@ -184,7 +189,13 @@ pub fn Core.new(device: Device, now: f64, wall: f64) -> Result<Core, stage.Troub
 pub fn Core.clock(mut c: Core, now: f64, wall: f64) { c.at(now); c.offset = wall - now }
 fn Core.at(mut c: Core, now: f64) { if now > c.desk.now { c.desk.now = now } }
 fn Core.wall(c: Core) -> f64 { std.f64.round(c.desk.now + c.offset) }
-fn Core.timed(mut c: Core) { let _ = c.world.set_time(c.wall()) }
+fn Core.timed(mut c: Core) {
+    let now = c.wall()
+    let _ = c.world.set_time(now)
+    let ahead: i64 = 0
+    for z in c.zone { if z.from.to_f64() <= now { ahead = z.minutes } else { break } }
+    c.sheet.today = std.f64.floor((now / 60000.0 + ahead.to_f64()) / 1440.0).to_i64()
+}
 
 /// The time zone, as [[stage.zone_steps]] makes it, and how this place writes numbers and dates: `de-DE`.
 pub fn Core.place(mut c: Core, zone: Vec<stage.ZoneStep>, locale: str) {
@@ -413,5 +424,8 @@ pub fn Core.asleep(mut c: Core, asleep: bool, now: f64) {
     c.desk.asleep = asleep
     if asleep { if c.ready { c.save() } } else { for l in mut c.lines { if l.down_at > 0.0 || c.desk.now - l.heard_at > 27_000.0 { l.retry(mut c.desk) } } }
 }
+/// The person went to another program (`true`), or came back. The window may still be seen, so all goes on; what waits for them
+/// is told with [[Order.Notify]].
+pub fn Core.away(mut c: Core, away: bool) { c.desk.away = away }
 /// The system says that there is a network again.
 pub fn Core.online(mut c: Core, now: f64) { c.at(now); for l in mut c.lines { l.retry(mut c.desk) } }

@@ -125,6 +125,21 @@ priv fn put_tool(id: str, fields: std.json.Value) needs { crypt.Crypt, std.sys.C
     set_mode(b, name, mode)?
 }
 
+/// The same for all tools of a connection that read, or that change something.
+priv fn put_modes(id: str, fields: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    for name in veins.keys(fields) {
+        if name == "id" { continue }
+        if name != "reads" && name != "writes" { fail Refused { why: "`$name` cannot be written here" } }
+        let b = crypt.get("bonds", id)? ?? fail Refused { why: "that integration is not here any more" }
+        let mode = veins.str_at(fields, name)
+        // A screen may have set each tool already, and then says it once more for all of them.
+        let as_is = listed(veins.at(b, "tools")).all({ t => veins.truthy(veins.at(t, "writes")) != (name == "writes") || veins.str_at(t, "mode") == mode })
+        if as_is { continue }
+        if mode == "auto" { fail Refused { why: "only a press on Vampi's own button lets agents use a tool without asking" } }
+        let _ = set_modes(b, mode) { t => veins.truthy(veins.at(t, "writes")) == (name == "writes") }?
+    }
+}
+
 // --- Adding ---
 
 /// `s` as a bond's id, which starts its tools' names: lowercase letters, digits and single dashes.

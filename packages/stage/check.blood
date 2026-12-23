@@ -30,9 +30,9 @@ pub fn stage.Report.words(r: stage.Report) -> str {
 /// A style is tried on a small page of its own, and a part or a file of the kit is only loaded.
 ///
 /// `modules` are all there are, by their paths: the kit, the styles, parts, other pages. The page itself need not be
-/// among them. `now` is the time it is given, in milliseconds since 1970. It takes well under a second for a usual page,
+/// among them. `now` is the time it is given, in milliseconds since 1970, and `style` the one in force, such as `noir`. It takes well under a second for a usual page,
 /// and stops at the limits of a `World` for a bad one.
-pub fn stage.check(engine: stage.Module, path: str, source: str, modules: Map<str, stage.Module>, now: f64) -> stage.Report {
+pub fn stage.check(engine: stage.Module, path: str, source: str, modules: Map<str, stage.Module>, now: f64, style: str = "", clock: u64 = 0) -> stage.Report {
     let r = stage.Report { problems: ps.page_read(path, source, modules) }
     let page = match stage.compile(path, source) {
         .Ok(m) => m,
@@ -53,14 +53,18 @@ pub fn stage.check(engine: stage.Module, path: str, source: str, modules: Map<st
         (stage.compile(shown, "import * as it from '$path'\nexport default () => <Col><Text size=\"xl\" weight=\"bold\">A title</Text><Text color=\"muted\">Some words</Text><Row pad={12} bg=\"raised\" border=\"line\" radius=\"card\"><Icon name=\"star\" color=\"accent\" /></Row>$button</Col>")).ok()
     }
     let over = false
-    r.wide = try_out(engine, page, probe, modules, Trial { path: path.clone(), shown: shown.clone(), now, width: 1200.0, height: 800.0, name: "wide" }, mut r, mut over)
+    r.wide = try_out(engine, page, probe, modules, Trial { path: path.clone(), shown: shown.clone(), style: style.clone(), now, width: 1200.0, height: 800.0, name: "wide", clock }, mut r, mut over)
     // What takes too long on one screen would on the other.
-    if !over { r.narrow = try_out(engine, page, probe, modules, Trial { path: path.clone(), shown: shown.clone(), now, width: 390.0, height: 844.0, name: "narrow" }, mut r, mut over) }
+    if !over { r.narrow = try_out(engine, page, probe, modules, Trial { path: path.clone(), shown: shown.clone(), style: style.clone(), now, width: 390.0, height: 844.0, name: "narrow", clock }, mut r, mut over) }
     r
 }
 
+/// How long one draw or press may take, and how long everything on one screen is pressed. Steps stop most pages long before.
+priv const CALL_MS: u64 = 3_000
+priv const SCREEN_MS: u64 = 4_000
+
 /// One screen to try a module on. `shown` is the page that is opened, `path` what is tried.
-priv struct Trial { path: str, shown: str, now: f64, width: f64, height: f64, name: str }
+priv struct Trial { path: str, shown: str, style: str, now: f64, width: f64, height: f64, name: str, clock: u64 }
 
 priv fn problem_of(path: str, t: stage.Trouble, when: str) -> stage.Problem {
     stage.Problem { path: if t.path.len() > 0u64 { t.path.clone() } else { path.clone() }, line: t.line, column: t.column, why: "$when${t.why}" }
@@ -115,8 +119,9 @@ priv fn try_out(engine: stage.Module, page: stage.Module, probe: Option<stage.Mo
     // draw the page anew.
     let done = Map.new<str, bool>()
     let most = w.page.spent() + PRESSES
+    let until = (ps.clock_ms(t.clock) ?? 0) + SCREEN_MS
     for _turn in 0u64..80u64 {
-        if w.page.spent() > most { break }
+        if w.page.spent() > most || (ps.clock_ms(t.clock) ?? 0) > until { break }
         let found: Option<(u32, stage.Event, str)> = .None
         for (id, label) in w.reached() {
             let n = w.node(id)
@@ -141,12 +146,13 @@ priv fn try_out(engine: stage.Module, page: stage.Module, probe: Option<stage.Mo
 
 priv fn world_with(engine: stage.Module, page: stage.Module, probe: Option<stage.Module>, modules: Map<str, stage.Module>, t: Trial) -> Result<stage.World, stage.Trouble> {
     let w = world_of(engine, 1u64, false)?
+    if t.clock != 0 { w.page.set_within(CALL_MS, t.clock) }
     for at in modules.keys_view() {
         if at != t.path && (at.starts_with("kit/") || at.starts_with("styles/")) { if modules.get_view(at) is .Some(m) { w.put(at, m) } }
     }
     w.put(t.path, page)
     if probe is .Some(m) { w.put(t.shown, m) }
-    if t.path.starts_with("styles/") { w.set_style(t.path[7u64..t.path.len()]) }
+    if t.path.starts_with("styles/") { w.set_style(t.path[7u64..t.path.len()]) } else if t.style.len() > 0u64 && modules.contains("styles/${t.style}") { w.set_style(t.style) }
     w.set_time(t.now)?
     w.resize(t.width, t.height)?
     w.open(t.shown, "{}", false)?

@@ -91,6 +91,9 @@ A list, one entry per query that changed. `q` is the name the client gave it in 
 | `{"q","ops":[OP],"count":8}` | What changed. `count` only when that changed |
 | `{"q","error":"words"}` | The query cannot be answered |
 
+Any of the first three can also say `"partial":true`: the server is still reading its records after a start, and this is what the search found so far. The rest comes by itself, and
+the first entry without `partial` says that this is all. A client may show that more is coming, or ignore it.
+
 An OP names a row by its id. They run in order, and `at` is a place in the list as it is by then.
 
 | OP | |
@@ -145,7 +148,9 @@ The answer is `200 {"refused":[{"n","why"}]}`. What changed comes over the live 
 
 - **One post at a time**, but for `seen`. What happens meanwhile waits and goes in the next one together.
 - `want` replaces a query of the same name. Two components that ask the same thing should share one.
-- At most 200 queries. A post is at most 1 MiB, a record 512 KB.
+- At most 200 queries, each at most 32 KB. A post is at most 1 MiB, a record 512 KB, the `params` of a page 16 KB, what a page keeps 2 MB, a path in `load` 200 letters. At most 3 steps
+  of a post may copy a page. What goes beyond is refused with words; a query comes back with `error`.
+- What a client asked for since its page was opened counts as read by that page, and marks what it writes (docs/ARCHITECTURE.md, "Where data came from"). So drop what is not needed.
 
 ### Steps
 
@@ -173,6 +178,7 @@ refused; those before it stand. Start above the `done` of the `hello`'s first `n
 | `{"style":"noir"}` | `app.setStyle`, for every device |
 | `{"ask":"words","chat":ID,"page":ID,"picked":[PICK],"instead":MESSAGE,"now":true,"quiet":true}` | `app.ask`. The client always gives `chat`: the open one, or for a new chat a new random id, so that `app.ask` has it to return and it can show at once |
 | `{"failed":PATH,"hash","why","line"}` | A module did not run here. The agent that wrote it is told |
+| `{"do":"stop","run":ID}` | `app.do('stop', { run })`: stops one run of a program, by its id in the kind `runs`. Refused when it is over. The turn of a chat is stopped with `status` of the kind `chats` |
 
 **Everything else** is `app.do`. `app.do('name', {…})` is sent as `{"do":"name",…}` with the fields beside it, and `app.do({…})` as it is. The client handles by itself those that
 docs/SCREENS.md gives to it (`pick`, `unpick`, `pick_around`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`) and passes on the others without a look inside.

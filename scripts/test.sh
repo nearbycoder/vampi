@@ -6,7 +6,10 @@ export PATH="$HOME/.blood/bin:$PATH"
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 start() { name=$1; shift; { "$@" >"$logs/$name" 2>&1; echo $? >"$logs/$name.code"; } & }
-start core blood test packages/crypt packages/pulse packages/veins packages/spell packages/tap packages/harness packages/bond
+# Two tests let a page use up its 50 million steps in the slowest ways there are. A test build, which is not optimised, needs over 30 seconds for that on a busy machine.
+start core blood test apps/server packages/stage packages/crypt packages/pulse packages/veins packages/spell packages/tap packages/harness packages/bond \
+    --timeout='stage.long work on texts is stopped=120' \
+    --timeout='stage.patterns that try everything are stopped=120'
 start coven blood test packages/coven
 start stage blood test packages/stage
 start client scripts/test-client.sh

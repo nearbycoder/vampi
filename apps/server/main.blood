@@ -10,6 +10,11 @@ priv const RUNNERS: u64 = 8
 priv const DRAIN_MS: u64 = 500
 /// How many feeds can be read at once.
 priv const READERS: u64 = 3
+/// How many programs can compute at once, and how many modules can be tried at once. None of them ever runs on the thread that answers.
+priv const CASTERS: u64 = 4
+priv const TRIERS: u64 = 2
+/// How far those that compute step back for the thread that answers, and for everything else on this machine.
+priv const STEP_BACK: i32 = 10
 /// How many steps of sign-ins can wait for a server at once.
 priv const SIGNERS: u64 = 3
 
@@ -25,11 +30,14 @@ priv struct Args {
     @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
 }
 
+/// Of the thread that asks when `which` and `who` are 0. Linux only: elsewhere it would be the whole program.
+priv shareable extern service Threads { fn set_nice(which: i32, who: u32, nice: i32) -> i32 = "setpriority" }
+
 /// Why Vampi could not start.
 priv struct Stop { why: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
         let args: Args = try { cli.try_parse_env_as<Args>("vampi", VERSION)? } catch { u => return cli.report(u) }
         try {
             run(args)?
@@ -72,12 +80,16 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { St
     dir
 }
 
-priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
     let .Some(ip) = (try std.sys.Ipv4Addr.parse(args.listen)).ok() else { fail Stop { why: "--listen needs an IPv4 address, not `${args.listen}`" } }
     let dir = data_dir(args)?
+    let writes: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
+    let written: std.sync.Channel<crypt.News> = std.sync.Channel.unbounded()
+    defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written) }
     try {
+        // The file is ours, and [[keep]] looks it over. Without `trusted` this thread would do that with every look at what is new.
         provide {
-            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql, crypt.Indexed, coven.OnDisk(args.pack), coven.Glance, http.SseHub.Memory(http.SseHubConfig {})
+            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), crypt.Behind(writes, written, true), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
         } {
             coven.open()?
             if args.name is .Some(n) { coven.name_at_start(n)? }
@@ -92,9 +104,10 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
             // Agents run on this machine, so they come in at whatever address we took.
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
             let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
-            let hall = Hall.new(move nest, local_zone())
+            let hall = Hall.new(move nest, local_zone(), writes.sink())
+            std.sync.Mutex.with(hall.den) { mut d => for _i in 0..TRIERS { d.clocks.push(coven.clock()) } }
             send_chore("", "look", "", hall)
-            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, std.sys.Env.snapshot())
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, hall.trials, hall.programs, hall.labored, writes, written, hall.copied, dir, handle, std.sys.Env.snapshot())
             release(move hall)
         }
     } catch {
@@ -140,10 +153,12 @@ priv fn serve(
     move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>,
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
-    errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>, env: std.sys.EnvMap,
+    errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>,
+    trials: std.sync.Channel<coven.Labor>, programs: std.sync.Channel<coven.Labor>, labored: std.sync.Channel<coven.Labored>, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, dir: str, handle: http.ServerHandle, env: std.sys.EnvMap,
 )
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, Threads }
 {
+    let clocks = std.sync.Mutex.with(hall.den) { mut d => d.clocks.clone() }
     scope {
         let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _i in 0..CHORES { threads.push_linear(fork { helper(chores, news, control) }) }
@@ -153,22 +168,44 @@ priv fn serve(
         for _i in 0..SIGNERS { threads.push_linear(fork { signer(signs, replies) }) }
         for _i in 0..READERS { threads.push_linear(fork { reader(reads, got) }) }
         for _i in 0..READERS { threads.push_linear(fork { bond.work_api(asks, replies) }) }
-        attend(move server, hall, signals)
+        for _i in 0..CASTERS { threads.push_linear(fork { laborer(programs, labored, handle, 0) }) }
+        for clock in clocks { threads.push_linear(fork { laborer(trials, labored, handle, clock) }) }
+        threads.push_linear(fork { keep(dir, writes, written, copied) })
+        threads.push_linear(fork { sync_log(dir, writes) })
+        attend(move server, hall, signals, handle)
         dismiss(hall)
+        // Nothing is decided any more, so what is on its way is the last of it.
+        writes.close()
         Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
     }
 }
 
 /// Answers requests until a signal asks it to stop.
-priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher)
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
+priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, handle: http.ServerHandle)
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
 {
-    provide { Desk(hall), Pulse(hall), http.WorkerLane.None, http.PipeLane.None } {
+    provide { Desk(hall, handle), Pulse(hall), Bell(hall, handle), http.PipeLane.None } {
         server.run_on_signals(signals) catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vampi: the server stopped: $kind")
             e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
         }
     }
+}
+
+/// Lets this thread wait whenever another has something to do.
+priv fn step_back() needs { Threads } { if std.os.target() == .Linux { let _ = Threads.set_nice(0, 0, STEP_BACK) } }
+
+/// Tries modules, or computes for programs, one after another until the server stops, and rings when something is done.
+priv fn laborer(work: std.sync.Channel<coven.Labor>, done: std.sync.Channel<coven.Labored>, handle: http.ServerHandle, clock: u64) needs { std.sys.Clock, Threads } {
+    step_back()
+    let compiled = coven.Compiled.new(clock)
+    let bell = handle.share()
+    loop {
+        let l = work.recv() catch { _ => break }
+        let _ = done.try_send(coven.labor(move l, mut compiled))
+        bell.wake()
+    }
+    http.ServerHandle.release(move bell)
 }
 
 /// Runs queued agent jobs one after another until the server stops.

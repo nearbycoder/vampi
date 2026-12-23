@@ -1,0 +1,111 @@
+/// Where data came from. What a service said stays marked with it wherever it goes in Vampi: a record in its hidden field `_from`, and
+/// a kind, a module and a chat in the metas `from:<kind>`, `from:<path>` and `from:chat:<id>`. A program that reads any of these gets
+/// the labels back, and `packages/spell` asks the person before such data goes to another service.
+///
+/// Page code moves data between records too. Nobody can say which of what it read is in what it writes, so all of it counts: what a
+/// client asked for since its page was opened goes with everything it writes, whether or not somebody pressed. docs/ARCHITECTURE.md
+/// lists what this leaves open.
+namespace coven
+
+/// `a` with what is only in `b`.
+priv fn joined(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = a.clone()
+    for x in b { if !out.contains(x) { out.push(x.clone()) } }
+    out
+}
+
+/// The services that the data of a record came from.
+priv fn labels_of(body: std.json.Value) -> Vec<str> { words_in(veins.at(body, "_from")) }
+
+/// The same of everything that was ever in a kind or a module, which `at` names.
+priv fn labels_at(at: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } { words_in(std.json.Value.parse(crypt.meta("from:$at")? ?? "[]") ?? .Null) }
+
+priv fn label(at: str, from: Vec<str>) needs { crypt.Crypt } fails { crypt.Broken } {
+    let had = labels_at(at)?
+    let all = joined(had, from)
+    if all.len() > had.len() { crypt.set_meta("from:$at", texts(all).encode())? }
+}
+
+/// `fields` as they are stored in `kind/id`: with where they came from, which nobody else can write.
+priv fn labelled(kind: str, id: str, fields: std.json.Value, from: Vec<str>) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    let bare = if has(fields, "_from") { crypt.merge(fields, one("_from", .Null)) } else { fields.clone() }
+    if from.len() == 0 { return bare }
+    label(kind, from)?
+    crypt.set_field(bare, "_from", texts(joined(if id.len() > 0 { labels_of(crypt.get(kind, id)? ?? empty()) } else { [] }, from)))
+}
+
+/// The services whose data the agent of `chat` has read.
+priv fn seen_in(chat: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } { labels_at("chat:$chat")? }
+
+priv fn note_seen(chat: str, from: Vec<str>) needs { crypt.Crypt } fails { crypt.Broken } { if chat.len() > 0 && from.len() > 0 { label("chat:$chat", from)? } }
+
+/// Where the items of a feed come from.
+priv fn source_label(source: std.json.Value) -> str { if has(source, "bond") { veins.str_at(source, "bond") } else if has(source, "github") { "github" } else { spell.WEB.clone() } }
+
+/// Every service that anything kept here came from.
+priv fn labels_anywhere() -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<str> = []
+    for m in crypt.metas("from:")? { out = joined(out, words_in(std.json.Value.parse(m.1) ?? .Null)) }
+    out
+}
+
+/// The services whose data the answer to `q` may hold.
+priv fn labels_read(q: crypt.Query) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<str> = []
+    match q.kind {
+        // Every client has these on screen all the time. Counted, they would mark everything, and a question that always comes says nothing.
+        "chats" => if q.find.len() == 0 { return [] } else { return labels_anywhere()? },
+        "pages" | "asks" | "words" => return [],
+        "messages" | "changes" => {
+            let chats = values_of(q, "chat")
+            if chats.len() == 0 { return labels_anywhere()? }
+            for c in chats { out = joined(out, seen_in(c)?) }
+        }
+        "found" => return labels_anywhere()?,
+        "kept" => {
+            let homes = values_of(q, "id")
+            if homes.len() == 0 { return labels_anywhere()? }
+            for h in homes { out = joined(out, labels_at("kept/$h")?) }
+        }
+        "automations" => for k in ["automations", "feeds", "crons"] { out = joined(out, labels_at(k)?) },
+        "drafts" | "versions" | "modules" => out = labels_at("modules")?,
+        _ => out = labels_at(q.kind)?,
+    }
+    out
+}
+
+/// The services whose data is in the code of the page `id` or in what that is made of.
+priv fn labels_in_page(id: str) -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    // Most of the time no module holds any.
+    if labels_at("modules")?.len() == 0 { return [] }
+    let path = path_of(id)?
+    if path.starts_with("screens/") { return [] }
+    let out: Vec<str> = []
+    for m in closure([path])? { out = joined(out, labels_at(m.path[0..m.path.find("@") ?? m.path.len()])?) }
+    out
+}
+
+/// What a client has read. `labels` go with what it writes now, and `stays` is what is left of them when another page opens: what is
+/// still asked for.
+pub struct Read { labels: Vec<str> = [], stays: Vec<str> = []
+    /// Pages that were copied so far, see [[COPIES]].
+    copied: u64 = 0 }
+
+/// What was read by the client `who`, that wants `queries`. `left` are those it stops wanting now.
+priv fn read_by(who: Who, queries: Vec<crypt.Query>, left: Vec<crypt.Query>) -> Read needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let s = seat(who)?
+    let stays: Vec<str> = []
+    for q in queries { stays = joined(stays, labels_read(q)?) }
+    let had = words_in(veins.at(s, "read"))
+    let now = joined(had, stays)
+    for q in left { now = joined(now, labels_read(q)?) }
+    if now.len() > had.len() { set_seat(who, one("read", texts(now)))? }
+    Read { labels: joined(joined(now, words_in(veins.at(s, "params_from"))), labels_in_page(veins.str_at(s, "page"))?), stays }
+}
+
+/// Another page is open for `who`, so what the one before had read is gone, except what it handed over.
+priv fn read_anew(who: Who, mut read: Read) needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let s = seat(who)?
+    if words_in(veins.at(s, "read")).len() != read.stays.len() { set_seat(who, one("read", if read.stays.len() > 0 { texts(read.stays) } else { .Null }))? }
+    read.labels = joined(joined(read.stays, words_in(veins.at(s, "params_from"))), labels_in_page(veins.str_at(s, "page"))?)
+}
