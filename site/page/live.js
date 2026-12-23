@@ -61,11 +61,16 @@ export class Glass {
   async show(path, style) {
     await this.loaded
     if (this.prepare) { this.prepare = false; await answer({ t: 'act', world: this.world, name: this.name, list: this.start, prepare: true }, 'done') }
-    return this.closed ? false : this.frame.contentWindow.shows(path, style && `styles/${style}`)
+    if (this.closed) return false
+    const ok = await this.frame.contentWindow.shows(path, style && `styles/${style}`)
+    // Some browsers do not take a picture from a worker while the frame is not to be seen, so it is drawn again when it is.
+    for (const ms of [50, 400]) setTimeout(() => this.draw(), ms)
+    return ok
   }
   key(key) { this.frame.contentWindow.key(key) }
   // Nothing changes in the page of it while the page around moves; with `all` it draws nothing either.
   hold(on, all) { this.frame.contentWindow?.hold?.(on, all) }
+  draw() { this.frame.contentWindow?.draw?.() }
   // What is on it, to be laid over it.
   picture() { return this.frame.contentWindow?.picture?.() ?? null }
   use() { this.frame.contentWindow.use?.(); this.frame.focus({ preventScroll: true }) }

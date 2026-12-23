@@ -56,6 +56,8 @@ async function cover(h, g) {
 }
 // While the page moves, the screens stand still.
 let moving = false; export const moves = on => { moving = on; for (const g of glasses.values()) g.hold(on) }
+// In some browsers a picture that was drawn while the frame was not to be seen is lost.
+export const draw = () => { for (const g of glasses.values()) g.draw() }
 export const bare = () => { for (const c of $$('.glass .cover')) c.remove() }
 // A screen that has just come into the page is live like the other.
 export const fit = () => { for (const [h, g] of glasses) if (h.offsetWidth) g.fit(); if (glasses.size && open().some(h => !glasses.has(h))) start() }

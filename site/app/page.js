@@ -108,14 +108,17 @@ export async function begin(port, env) {
   new ResizeObserver(fit).observe(scr); if (self.visualViewport) on(self.visualViewport, 'resize', fit)
 
   const off = canvas.transferControlToOffscreen()
+  // Until the first drawing has come, what lies under the frame is seen: the picture of the same page.
+  document.head.append(Object.assign(document.createElement('style'), { textContent: ':root { background: none !important; color-scheme: light !important }' }))
   self.shows = (path, style) => ask({ type: 'shows', path, style })
   self.key = key => work.postMessage({ type: 'keydown', id: 0, real: false, at: performance.now() + performance.timeOrigin, key, ctrlKey: true, stopped: true })
   self.use = () => { used = true; work.postMessage({ type: 'used', on: true }) }
   self.picture = () => ask({ type: 'picture' })
+  self.draw = () => work.postMessage({ type: 'draw' })
   // `all`: the app draws nothing either.
   self.hold = (on, all) => { held = on; work.postMessage({ type: 'hold', on: on && !!all }); if (!on && !turn) { turn = 1; line.port2.postMessage(0) } }
   new IntersectionObserver(([e]) => work.postMessage({ type: 'seen', on: e.isIntersecting })).observe(scr)
-  const is = await ask({ type: 'start', canvas: off, port, env, size: size() }, [off, port])
+  const is = await ask({ type: 'start', canvas: off, port, env, size: size(), hidden: document.hidden }, [off, port])
   if (is.broken) throw Error(is.broken)
   return true
 }

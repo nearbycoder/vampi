@@ -153,8 +153,8 @@ const event = ({ at, real, id, type, ask, ...more }) => ({ isTrusted: real, time
 const POINTER = new Set(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave'])
 let canvas, view
 const does = {
-  async start({ canvas: c, port, env, size: s, ask }) {
-    size = s; first = canvas = c; wire(port, env)
+  async start({ canvas: c, port, env, size: s, hidden, ask }) {
+    size = s; first = canvas = c; document.hidden = hidden; wire(port, env)
     try { await import('./client.js'); view = await self.vampi; post({ ask, is: true }) } catch (e) { post({ ask, is: { broken: String(e?.message ?? e) } }) }
   },
   resize({ size: s }) { size = s; for (const f of sized) f() },
@@ -164,6 +164,7 @@ const does = {
   async shows({ path, style, ask }) { awaited++; wake(); const is = await shows(view, path, style, raf); awaited--; post({ ask, is }) },
   async picture({ ask }) { const is = canvas.width ? await createImageBitmap(canvas) : null; post({ ask, is }, is ? [is] : []) },
   image({ src, b }) { for (const i of pictures.get(src) ?? []) { i.bitmap = b; i.onload?.() } pictures.delete(src) },
+  draw() { if (!view) return; awaited++; wake(); view.soon(); raf(() => { awaited-- }) },
   clip(m) { clips.get(m.n)?.(m); clips.delete(m.n) },
   blur() { fire('blur', self) },
   focusin(m) { const t = find(m.id); document.activeElement = t; fire('focusin', t, event(m)) },

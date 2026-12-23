@@ -128,7 +128,7 @@ export async function choose(id, from) {
   const [way] = await Promise.race([Promise.all([ways(tile(id)?.dataset.arrives), fetchDesign(id)]), sleep(3000).then(() => [])])
   if (wants !== id) return
   stop(); ruled(id)
-  const change = () => { const rest = put(id); live?.bare(); return rest }
+  const change = () => [...put(id), () => live?.draw(), () => live?.bare()]
   if (!way || calm.matches || quick || document.hidden) { await Promise.race([come, sleep(live ? 600 : 160)]); if (wants === id) { for (const f of change()) f(); settle() } return }
   // The pieces close at once; what the page needs to be shown in the new design comes meanwhile.
   live?.moves(true); if (way.default.letters) lettered(id)
@@ -172,12 +172,12 @@ function unfoldRest() {
 function put(id) {
   // What is at the top of the window stays there, however much taller or shorter the parts above it become.
   const y = scrollY, part = y > 80 && $$('main > section, main > section .head, main > section .cards').filter(e => e.getBoundingClientRect().top < 90).at(-1), was = part && part.getBoundingClientRect()
-  const steps = moving ? setAside() : []
+  const steps = moving ? setAside() : [], held = document.activeElement; if (moving) root.dataset.covered = ''
   lettered(id, true); if (root.hasAttribute('style')) root.removeAttribute('style'); root.dataset.design = id; if (front) follow(); dressed()
   // Last, when all of it has its height again.
   if (part) steps.push(() => { const now = part.getBoundingClientRect(), k = was.height ? Math.max(0, Math.min(1, (40 - was.top) / was.height)) : 0; scrollTo({ top: scrollY + (now.top + now.height * k) - (was.top + was.height * k), behavior: 'instant' }) })
   kept('design', id === FIRST ? null : id); address()
-  return [...steps, () => dispatchEvent(new CustomEvent('design', { detail: id })), () => { const t = tile(wants); if (t) reach(t) }]
+  return [...steps, () => dispatchEvent(new CustomEvent('design', { detail: id })), () => { const t = tile(wants); if (t) reach(t) }, () => { delete root.dataset.covered; if (held !== document.activeElement && held?.isConnected) held.focus({ preventScroll: true }) }]
 }
 const START = $('.told .what')?.textContent
 // As long as the row is short, only the first designs are in the page. One of the others stands before them while it is worn.
