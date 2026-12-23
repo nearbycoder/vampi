@@ -1,0 +1,568 @@
+/// Signing in to and out of agents, whether one is signed in, and what is left of its plan.
+///
+/// All of it is the vendor's own program, unmodified. It keeps the login; Vampi passes on the page to
+/// open and the code to type, and hands the program the code a person brings back, once. What a
+/// program prints here may hold such a code, so none of it is stored, and little of it is shown.
+///
+/// Which commands to use, and which flows work from another device, follow T3 Code's ClaudeAuth.ts,
+/// CodexCliAuth.ts and AntigravityAuth.ts (MIT, T3 Tools Inc.).
+namespace harness
+
+/// How long a person has to finish. The vendors' own codes last about as long.
+priv const SIGN_IN_NS: u64 = 900_000_000_000
+/// How long a program may take to show its page.
+priv const PAGE_NS: u64 = 90_000_000_000
+/// How long a program may take to say whether it is signed in, or to sign out.
+priv const STATUS_NS: u64 = 30_000_000_000
+/// How often to see whether the person signed in some other way meanwhile.
+priv const ELSEWHERE_NS: u64 = 15_000_000_000
+/// How long what is known about a plan's limits stays good enough.
+priv const USAGE_NS: u64 = 300_000_000_000
+
+priv const WAIT_TYPE: str = "Open the page and enter the code. This screen follows by itself."
+priv const WAIT_PASTE: str = "Open the page and sign in, then paste the code it shows."
+priv const WRONG_CODE: str = "That code did not work. Open the page again and paste the new code."
+priv const NO_CODE: str = "That is not a code. Paste only the code, without spaces."
+
+/// A way to sign in. `args` are for the vendor's program; Codex has none, since it is asked over
+/// its app server.
+priv struct Way { id: str, name: str, about: str, args: Vec<str> = [] }
+
+/// The usual one first. Those that work from any device come before those that do not.
+priv fn ways(agent: str) -> Vec<Way> {
+    match agent {
+        "claude" => [
+            Way { id: "claudeai", name: "Claude subscription", about: "Pro, Max, Team or Enterprise", args: ["auth", "login", "--claudeai"] },
+            Way { id: "console", name: "Anthropic Console", about: "Pay for what you use", args: ["auth", "login", "--console"] },
+            Way { id: "sso", name: "Single sign-on", about: "Your organization's own sign-in", args: ["auth", "login", "--sso"] },
+        ],
+        "codex" => [
+            Way { id: "device", name: "ChatGPT", about: "Enter a short code on any device" },
+            Way { id: "key", name: "OpenAI API key", about: "Pay for what you use" },
+            // OpenAI sends this one back to the machine Codex runs on.
+            Way { id: "browser", name: "ChatGPT, on this machine", about: "Only in a browser on the machine Vampi runs on" },
+        ],
+        "antigravity" => [Way { id: "google", name: "Google account", about: "Sign in on any device", args: ["login", "--no-browser"] }],
+        "opencode" => [
+            Way { id: "opencode", name: "OpenCode account", about: "Go and Zen models", args: ["auth", "login", "opencode", "--method", "device"] },
+            Way { id: "openai", name: "ChatGPT", about: "Use your ChatGPT plan", args: ["auth", "login", "openai", "--method", "chatgpt-headless"] },
+            Way { id: "github-copilot", name: "GitHub Copilot", about: "Use your Copilot plan", args: ["auth", "login", "github-copilot", "--method", "device", "--answer", "deploymentType=github.com"] },
+            Way { id: "xai", name: "xAI", about: "Use your Grok plan", args: ["auth", "login", "xai", "--method", "device"] },
+            // OpenCode takes keys only in a real terminal.
+            Way { id: "terminal", name: "Another provider", about: "Run `opencode auth login` in a terminal" },
+        ],
+        _ => [],
+    }
+}
+
+/// Does `account`, `usage`, `sign_in` (`c.value` is the method) and `sign_out`, and returns the
+/// task's last fields, with a blank `task` for the last two. An empty object says nothing. The code a
+/// person types arrives through [[Control]] under [[chore_name]].
+priv fn signin(c: Chore, news: std.sync.Sink<News>, control: Control) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let program = ""
+    let name = c.agent.clone()
+    for a in agents() { if a.0 == c.agent { program = a.1.clone(); name = a.2.clone() } }
+    let path = if program.is_empty() { "" } else { locate(program) ?? "" }
+    if !is_big(c.task) {
+        // A program that is being replaced or signed in says so itself when that is done.
+        if path.is_empty() || is_expected(control, chore_name(c.agent)) { return obj([]) }
+        if c.task == "usage" { return obj(usage_fields(c.agent, path, control)) }
+        let now = standing(c.agent, path)
+        let out = account_fields(c.agent, now)
+        if now.account == "in" { for f in usage_fields(c.agent, path, control) { out.push(f.clone()) } }
+        return obj(out)
+    }
+    let trouble = if path.is_empty() { "$name is not installed on this machine." } else {
+        let f = Flow { agent: c.agent.clone(), name, path: path.clone(), until: std.sys.Clock.now() + SIGN_IN_NS }
+        if c.task == "sign_in" { sign_in(f, c.value, news, control) } else { sign_out(f, c.value, news) }
+    }
+    forget_usage(control, c.agent)
+    let last = over_with(trouble)
+    for k in ["link", "code", "wants_code"] { last.push((k.clone(), .Null)) }
+    if !path.is_empty() { for x in account_fields(c.agent, standing(c.agent, path)) { last.push(x.clone()) } }
+    obj(last)
+}
+
+/// Whether a chat failed because its agent is not signed in, by the vendor's own words.
+pub fn wants_sign_in(trouble: str) -> bool {
+    holds(lower(trouble), [
+        "not logged in", "not signed in", "run /login", "please log in", "please sign in", "sign in again", "log in again", "authentication required",
+        "auth_required", "authentication_error", "failed to authenticate", "invalid api key", "invalid authentication", "401 unauthorized", "token_expired",
+    ])
+}
+
+// Whether an agent is signed in.
+
+/// `account` is `in`, `out`, `unknown`, or blank when the program was too slow to say. `plan` is in words.
+priv struct Standing { account: str, plan: str = "" }
+
+/// Blank says nothing, so what was known stays.
+priv fn account_fields(agent: str, now: Standing) -> Vec<(str, std.json.Value)> {
+    let offer = array([obj([("id", s(w.id)), ("name", s(w.name)), ("about", s(w.about))]) for w in ways(agent)])
+    let out: Vec<(str, std.json.Value)> = [("methods", offer)]
+    if !now.account.is_empty() { out.push(("account", s(now.account))); out.push(("plan", s(now.plan))) }
+    if now.account == "out" { out.push(("limits", .Null)) }
+    out
+}
+
+/// Asks the vendor's own status command. Its answer also names the person; only the plan is kept.
+priv fn standing(agent: str, path: str) -> Standing needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let unknown = Standing { account: "unknown" }
+    if agent == "codex" {
+        let reply = codex_ask("account/read", obj([]))
+        if reply.is_null() { return Standing { account: "" } }
+        let result = field(reply, "result")
+        let who = field(result, "account")
+        if !result.is_object() { return unknown }
+        if who.is_null() { return Standing { account: if truth(result, "requiresOpenaiAuth") { "out" } else { "in" } } }
+        let plan = match text(who, "type") {
+            "chatgpt" => plan_words("ChatGPT", text(who, "planType")),
+            "apiKey" => "OpenAI API key", "amazonBedrock" => "Amazon Bedrock", "gcp" => "Google Cloud", _ => "",
+        }
+        return Standing { account: "in", plan }
+    }
+    let said = run_short(path, match agent {
+        "claude" => ["auth", "status", "--json"],
+        "antigravity" => ["login", "--status"],
+        // On its own, so that a look does not leave OpenCode's service running.
+        _ => ["--standalone", "auth", "list", "--format", "json"],
+    })
+    if said.timed_out { return Standing { account: "" } }
+    match agent {
+        "claude" => {
+            // It ends with 1 when signed out, so its words count and not its code.
+            let v = std.json.Value.parse(said.stdout) ?? std.json.Value.Null
+            if v.get_view("loggedIn") is .None { return unknown }
+            if !truth(v, "loggedIn") { return Standing { account: "out" } }
+            Standing { account: "in", plan: match text(v, "authMethod") {
+                "api_key" | "api_key_helper" => "Anthropic API key",
+                "third_party" => "Cloud provider",
+                _ => plan_words("Claude", text(v, "subscriptionType")),
+            } }
+        }
+        "antigravity" => {
+            let all = lower("${said.stdout}\n${said.stderr}")
+            if said.status is .Code { code: 0 } {
+                return Standing { account: "in", plan: if all.contains("google oauth") { "Google account" } else if all.contains("api key") { "Gemini API key" } else { "" } }
+            }
+            if all.contains("not signed in") { Standing { account: "out" } } else { unknown }
+        }
+        _ => {
+            let v = std.json.Value.parse(said.stdout) ?? std.json.Value.Null
+            if v.is_array() { opencode_standing(v) } else if said.stdout.contains("No authenticated") { Standing { account: "out" } } else { unknown }
+        }
+    }
+}
+
+/// The providers in `opencode auth list --format json` that have a login or a key.
+priv fn opencode_standing(all: std.json.Value) -> Standing {
+    let names: Vec<str> = []
+    for i in 0..all.len() {
+        let x = all.at_view(i) ?? continue
+        // A provider of the person's own may be named after an address.
+        if !list(x, "connections").is_empty() { names.push(if holds(text(x, "name"), ["@", "/", "."]) { "another provider" } else { text(x, "name") }) }
+    }
+    if names.is_empty() { return Standing { account: "out" } }
+    let more = if names.len() > 3 { " and ${names.len() - 3} more" } else { "" }
+    Standing { account: "in", plan: "${std.text.join(names[0..std.num.min(names.len(), 3)].to_vec(), ", ")}$more" }
+}
+
+/// `max` of Claude is `Claude Max`. A name too long to be one a person knows is left out.
+priv fn plan_words(brand: str, plan: str) -> str {
+    let parts = plan.replace("-", "_").split("_")
+    if plan.is_empty() || plan == "unknown" || parts.len() > 2 { return brand.clone() }
+    let out = brand.clone()
+    for p in parts { if !p.is_empty() { out.push(" "); out.push(upper_first(p)) } }
+    out
+}
+
+priv fn upper_first(word: str) -> str {
+    let b = word.byte(0)
+    if b < 'a' || b > 'z' { return word.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(b - 32)
+    "${out.to_str() ?? ""}${word[1..word.len()]}"
+}
+
+/// Runs a short command of the vendor's to its end. It gets no input.
+priv fn run_short(path: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(path)
+    cmd.args = args.clone()
+    cmd.env = .Some(own_env())
+    cmd.cwd = home()
+    cmd.timeout_ns = STATUS_NS
+    std.sys.Process.run_status(cmd) catch { _ => std.sys.Output { status: .Code { code: 127 }, stdout: "", stderr: "", timed_out: false } }
+}
+
+priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "" }
+
+// What is left of a plan.
+
+/// `limits`, unless they were read a moment ago or the vendor has no documented way to read them
+/// without a prompt. Claude Code tells its own only on its status line, and OpenCode has no command.
+priv fn usage_fields(agent: str, path: str, control: Control) -> Vec<(str, std.json.Value)> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if agent != "codex" && agent != "antigravity" { return [] }
+    if !is_usage_due(control, agent, std.sys.Clock.now(), USAGE_NS) { return [] }
+    let limits = if agent == "codex" { codex_limits(field(codex_ask("account/rateLimits/read", .Null), "result")) } else {
+        agy_limits(std.json.Value.parse(run_short(path, ["usage", "--json"]).stdout) ?? std.json.Value.Null)
+    }
+    if limits.is_empty() { [] } else { [("limits", array(limits))] }
+}
+
+priv fn limit(name: str, used: f64, resets_ns: i64) -> std.json.Value needs { std.sys.Clock } {
+    let whole = std.num.min(std.num.max((used + 0.5).to_i64(), 0), 100)
+    obj([("name", s(name)), ("used", std.json.Value.from_i64(whole)), ("resets", s(moment(resets_ns)))])
+}
+
+priv fn codex_limits(result: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Clock } {
+    let out: Vec<std.json.Value> = []
+    let all = field(result, "rateLimits")
+    let own = field(field(result, "rateLimitsByLimitId"), "codex")
+    if own.is_object() { all = own }
+    for key in ["primary", "secondary"] {
+        let w = field(all, key)
+        let used = field(w, "usedPercent").as_f64() ?? continue
+        out.push(limit(window_name(field(w, "windowDurationMins").as_i64() ?? 0), used, (field(w, "resetsAt").as_i64() ?? 0) * 1_000_000_000))
+    }
+    out
+}
+
+priv fn window_name(minutes: i64) -> str {
+    if minutes == 10_080 { "Weekly" } else if minutes >= 40_000 { "Monthly" } else if minutes == 1_440 { "Daily" }
+    else if minutes >= 60 { "${minutes / 60} hours" } else { "Plan" }
+}
+
+/// `agy usage --json` tells what remains, for each group of models.
+priv fn agy_limits(v: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Clock } {
+    let out: Vec<std.json.Value> = []
+    for g in list(field(field(v, "command"), "data"), "groups") {
+        for b in list(g, "buckets") {
+            let left = field(b, "remaining_fraction").as_f64() ?? continue
+            let window = match text(b, "window") { "weekly" => "weekly", "5h" => "5 hours", _ => lower(text(b, "name")) }
+            let at = std.time.parse_rfc3339(text(b, "reset_time")) catch { _ => std.time.Timestamp { ns: 0 } }
+            out.push(limit("${text(g, "name")}, $window", (1.0 - left) * 100.0, at.ns))
+        }
+    }
+    out
+}
+
+/// When a limit starts afresh, on this machine's clock: `today 14:20`, `Tuesday 09:00`, `12 Jan`.
+priv fn moment(at_ns: i64) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    if at_ns <= now.ns { return "" }
+    let at = std.time.local(std.time.Timestamp { ns: at_ns }) catch { _ => return "" }
+    let today = std.time.local(now) catch { _ => return "" }
+    let clock = "${two(at.time.hour.to_i64())}:${two(at.time.minute.to_i64())}"
+    if at_ns - now.ns < 86_400_000_000_000 && at.date.day.to_i64() == today.date.day.to_i64() { return "today $clock" }
+    if at_ns - now.ns < 6 * 86_400_000_000_000 { return "${std.time.weekday_long(std.time.weekday(at.date))} $clock" }
+    "${at.date.day.to_i64()} ${std.time.month_short(at.date.month)}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// Signing in.
+
+/// One sign-in from press to end. `watch` is whether being signed in now means that it is done.
+priv struct Flow { agent: str, name: str, path: str, until: u64, watch: bool = false, look_at: u64 = 0 }
+
+/// How one try ended. `Again` is a code that the program refused by ending.
+priv enum Outcome { In, Stopped, Late, Again, Failed { why: str } }
+
+/// What a person must see or do now.
+priv struct Page { link: str = "", code: str = "", wants_code: bool = false }
+
+/// Returns what went wrong, or nothing.
+priv fn sign_in(flow: Flow, method: str, news: std.sync.Sink<News>, control: Control) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let f = flow.clone()
+    let all = ways(f.agent)
+    let way = all[0].clone()
+    if !method.is_empty() {
+        let known = false
+        for w in all { if w.id == method { way = w.clone(); known = true } }
+        if !known { return "${f.name} has no way to sign in called `$method`." }
+    }
+    if way.id == "terminal" { return "OpenCode takes other providers' keys only in a terminal. On the machine Vampi runs on, run `opencode auth login`, then come back." }
+    tell(news, f.agent, obj([("step", s("Starting"))]))
+    // Someone who is signed in may want another account, and OpenCode has many at once. Then only the
+    // program can say when it is done.
+    f.watch = f.agent != "opencode" && standing(f.agent, f.path).account == "out"
+    f.look_at = std.sys.Clock.now() + ELSEWHERE_NS
+    let step = ""
+    loop {
+        let end = try { if f.agent == "codex" { codex_try(mut f, way, news, control)? } else { program_try(mut f, way, step, news, control)? } } catch {
+            e => Outcome.Failed { why: "Could not start ${f.name}: ${std.text.show(e)}" },
+        }
+        match end {
+            .In => {
+                show(news, f.agent, "Checking", Page {})
+                return if standing(f.agent, f.path).account == "out" { "${f.name} still says it is not signed in. Try again." } else { "" }
+            }
+            .Stopped => return "",
+            .Late => return "Nobody finished the sign-in within 15 minutes. Try again.",
+            .Failed { why } => return why,
+            .Again => {
+                step = WRONG_CODE.clone()
+                show(news, f.agent, "That code did not work. Getting a new page.", Page {})
+            }
+        }
+    }
+}
+
+priv fn show(news: std.sync.Sink<News>, agent: str, step: str, p: Page) {
+    let wants: std.json.Value = if p.wants_code { yes() } else { .Null }
+    tell(news, agent, obj([("step", s(step)), ("link", or_null(p.link)), ("code", or_null(p.code)), ("wants_code", wants)]))
+}
+
+/// A null takes a field off the record.
+priv fn or_null(words: str) -> std.json.Value { if words.is_empty() { .Null } else { s(words) } }
+
+/// Why a try must end now, whatever the program does.
+priv fn cut(mut f: Flow, control: Control) -> Option<Outcome> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if is_stopped(control, chore_name(f.agent)) { return .Some(.Stopped) }
+    let now = std.sys.Clock.now()
+    if now > f.until { return .Some(.Late) }
+    if f.watch && now > f.look_at {
+        let done = standing(f.agent, f.path).account == "in"
+        f.look_at = std.sys.Clock.now() + ELSEWHERE_NS
+        if done { return .Some(.In) }
+    }
+    .None
+}
+
+/// Starts the vendor's sign-in command and follows it to its end.
+priv fn program_try(mut f: Flow, way: Way, first: str, news: std.sync.Sink<News>, control: Control) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command(f.path)
+    cmd.args = way.args.clone()
+    cmd.cwd = home()
+    let env = [v.clone() for v in own_env() if !v.starts_with("BROWSER=")]
+    // A program that opens a page would do so here, not where the person is.
+    env.push("BROWSER=true")
+    cmd.env = .Some(env)
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .MergeStdout
+    // Without a terminal it reads the code from its input. Windows has none to lose; see [[follow]].
+    options.detached = !std.os.windows()
+    let child = std.sys.spawn_io(cmd, options)?
+    let end = try { converse(mut child, mut f, first, news, control)? } catch { std.sys.IoError { .. } => Outcome.Failed { why: "Lost touch with ${f.name}. Try again." } }
+    if (child.try_wait() ?? .None) is .None { wind_down(mut child) }
+    std.sys.IoChild.abort(move child)
+    end
+}
+
+priv fn converse(mut child: std.sys.IoChild, mut f: Flow, first: str, news: std.sync.Sink<News>, control: Control) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let ask = chore_name(f.agent)
+    let began = std.sys.Clock.now()
+    let said = std.bytes.Bytes.new()
+    let page = Page {}
+    let step = first.clone()
+    let sent = false
+    loop {
+        if cut(mut f, control) is .Some(end) { return end }
+        let got = try { child.read_stdout_within(mut said, TICK_NS)? } catch { std.sys.IoError { kind: .TimedOut, .. } => 0, _ => ? }
+        if got > 0 {
+            if said.len() > SAID_MAX { return .Failed { why: "${f.name} did not show a page to sign in on. Try again." } }
+            let next = page_in(std.sys.decode_utf8_lossy(said.view_of().to_vec()))
+            // Asked again after a code: the page is still the one it showed first.
+            if next.link.is_empty() { next.link = page.link.clone() }
+            if next.link.is_empty() || (next.link == page.link && next.code == page.code && next.wants_code == page.wants_code) { continue }
+            if next.wants_code && !page.wants_code { wait_for_words(control, ask) }
+            page = next
+            if !sent || page.wants_code { show(news, f.agent, if !step.is_empty() { step } else if page.wants_code { WAIT_PASTE } else { WAIT_TYPE }, page) }
+            continue
+        }
+        if answer_to(control, ask) is .Some(code) {
+            if is_code(code) {
+                child.write_all(std.bytes.of_str("$code\n").view_of())?
+                said.clear()
+                sent = true
+                step = WRONG_CODE.clone()
+                page = Page { link: page.link.clone() }
+                show(news, f.agent, "Checking", Page {})
+            } else {
+                wait_for_words(control, ask)
+                show(news, f.agent, NO_CODE, page)
+            }
+        }
+        if child.wait_within(TICK_NS)? is .Some(exit) {
+            if exit is .Code { code: 0 } { return .In }
+            if sent { return .Again }
+            return .Failed { why: refusal(f.name, last_in(std.sys.decode_utf8_lossy(said.view_of().to_vec()))) }
+        }
+        if page.link.is_empty() && std.sys.Clock.now() - began > PAGE_NS {
+            return .Failed { why: "${f.name} did not show a page to sign in on. Check this machine's internet connection, then try again." }
+        }
+    }
+}
+
+/// The page, code and question in what a sign-in command printed. Only whole lines count for the
+/// first two, because the rest of a line may be on its way.
+priv fn page_in(said: str) -> Page {
+    let p = Page { wants_code: lower(said).contains("paste ") }
+    let lines = said.split("\n")
+    for line in shown_lines(std.text.join(lines[0..lines.len() - 1].to_vec(), "\n")) {
+        for w in line.split(" ") {
+            // The last one, because it may have the code in it already.
+            if is_vendor_page(w) { p.link = w.clone() }
+        }
+        let at = lower(line).split("enter code: ")
+        if at.len() == 2 { p.code = line[at[0].len() + 12..line.len()].trim() }
+    }
+    p
+}
+
+/// Whether `link` is a page of a vendor's, so that no other link they print is taken for one.
+priv fn is_vendor_page(link: str) -> bool {
+    if !link.starts_with("https://") { return false }
+    let host = link.replace("?", "/").split("/")[2].clone()
+    for h in ["claude.ai", "claude.com", "anthropic.com", "openai.com", "accounts.google.com", "opencode.ai", "github.com", "x.ai"] {
+        if host == h || host.ends_with(".$h") { return true }
+    }
+    false
+}
+
+/// Whether a person typed something that can be a code, a key or a page's address: one word.
+priv fn is_code(typed: str) -> bool {
+    if typed.is_empty() || typed.len() > 4096 { return false }
+    for i in 0..typed.len() { if typed.byte(i) <= ' ' || typed.byte(i) == 127 { return false } }
+    true
+}
+
+/// A vendor's reason, unless it might hold a code, a link or someone's address.
+priv fn refusal(name: str, why: str) -> str {
+    if why.is_empty() || holds(why, ["@", "://", "code=", "sk-"]) { "$name could not finish the sign-in. Try again." } else { "$name could not finish the sign-in. It said: $why" }
+}
+
+/// Codex signs in through its app server, which stays open until the person is done.
+priv fn codex_try(mut f: Flow, way: Way, news: std.sync.Sink<News>, control: Control) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command(f.path)
+    cmd.args = codex_arguments()
+    cmd.env = .Some(own_env())
+    let options = std.sys.SpawnOptions.piped()
+    // Nobody reads it, and a full pipe would hold Codex up.
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    let login = ""
+    let end = try { codex_converse(mut child, mut f, way, mut login, news, control)? } catch { std.sys.IoError { .. } => Outcome.Failed { why: "Lost touch with Codex. Try again." } }
+    if !(end is .In) && !login.is_empty() { let _ = try child.write_all(rpc(3, "account/login/cancel", obj([("loginId", s(login))])).view_of()) }
+    child.close_stdin()
+    let _ = child.wait_within(GRACE_NS) ?? .None
+    std.sys.IoChild.abort(move child)
+    end
+}
+
+priv fn rpc(id: i64, method: str, params: std.json.Value) -> Vec<u8> {
+    std.bytes.of_str("${obj([("id", std.json.Value.from_i64(id)), ("method", s(method)), ("params", params.clone())]).encode()}\n")
+}
+
+priv fn codex_converse(mut child: std.sys.IoChild, mut f: Flow, way: Way, mut login: str, news: std.sync.Sink<News>, control: Control) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let ask = chore_name(f.agent)
+    let key_page = Page { link: "https://platform.openai.com/api-keys", wants_code: true }
+    let began = std.sys.Clock.now()
+    let answered = false
+    let who = obj([("name", s("vampi")), ("title", s("Vampi")), ("version", s(VERSION))])
+    child.write_all(rpc(1, "initialize", obj([("clientInfo", who)])).view_of())?
+    let rest = std.bytes.Bytes.new()
+    loop {
+        if cut(mut f, control) is .Some(end) { return end }
+        if answer_to(control, ask) is .Some(key) {
+            if is_code(key) {
+                show(news, f.agent, "Checking", Page {})
+                child.write_all(rpc(2, "account/login/start", obj([("type", s("apiKey")), ("apiKey", s(key))])).view_of())?
+            } else {
+                wait_for_words(control, ask)
+                show(news, f.agent, "That is not a key. Paste only the key, without spaces.", key_page)
+            }
+        }
+        let chunk = std.bytes.Bytes.new()
+        let got = try { child.read_stdout_within(mut chunk, TICK_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                if !answered && std.sys.Clock.now() - began > PAGE_NS { return .Failed { why: "Codex does not answer. Check this machine's internet connection, then try again." } }
+                continue
+            },
+            _ => ?
+        }
+        if got == 0 { return .Failed { why: "Codex stopped before the sign-in was done. Try again." } }
+        for line in lines_in(mut rest, chunk.view_of()) {
+            let v = std.json.Value.parse(line) ?? std.json.Value.Null
+            let error = field(v, "error")
+            // It may come before the reply that names this sign-in, and there is only one here.
+            if text(v, "method") == "account/login/completed" {
+                let p = field(v, "params")
+                if !login.is_empty() && !text(p, "loginId").is_empty() && text(p, "loginId") != login { continue }
+                return if truth(p, "success") { .In } else { .Failed { why: codex_refusal(text(p, "error")) } }
+            }
+            if !text(v, "method").is_empty() { continue }
+            match field(v, "id").as_i64() ?? 0 {
+                1 => {
+                    child.write_all(std.bytes.of_str("${obj([("method", s("initialized"))]).encode()}\n").view_of())?
+                    if way.id == "key" {
+                        answered = true
+                        wait_for_words(control, ask)
+                        show(news, f.agent, "Create a key on the page, then paste it here. Codex keeps it, Vampi does not.", key_page)
+                    } else {
+                        let kind = if way.id == "browser" { "chatgpt" } else { "chatgptDeviceCode" }
+                        child.write_all(rpc(2, "account/login/start", obj([("type", s(kind))])).view_of())?
+                    }
+                }
+                2 => {
+                    answered = true
+                    let r = field(v, "result")
+                    if way.id == "key" {
+                        if error.is_null() { return .In }
+                        // Its reason is not shown, because it may repeat the key.
+                        wait_for_words(control, ask)
+                        show(news, f.agent, "Codex did not take that key. Paste it again.", key_page)
+                        continue
+                    }
+                    if !error.is_null() { return .Failed { why: codex_refusal(text(error, "message")) } }
+                    login = text(r, "loginId")
+                    let page = Page { link: text(r, if way.id == "browser" { "authUrl" } else { "verificationUrl" }), code: text(r, "userCode") }
+                    if !is_vendor_page(page.link) { return .Failed { why: "Codex did not show a page to sign in on. Try again." } }
+                    show(news, f.agent, if way.id == "browser" { "Open the page in a browser on the machine Vampi runs on." } else { WAIT_TYPE }, page)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// T3 Code found which words mean that an account has device codes turned off.
+priv fn codex_refusal(why: str) -> str {
+    let l = lower(why)
+    if holds(l, ["device code login is not enabled", "request failed with status 403", "request failed with status 404"]) {
+        return "ChatGPT refused a sign-in by code. Turn on device code sign-in for Codex in ChatGPT's security settings, or choose another way."
+    }
+    refusal("Codex", short(why))
+}
+
+// Signing out.
+
+/// Returns what went wrong, or nothing. `which` is one of OpenCode's providers, which it may have
+/// several of.
+priv fn sign_out(f: Flow, which: str, news: std.sync.Sink<News>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    tell(news, f.agent, obj([("step", s("Signing out"))]))
+    let done = match f.agent {
+        "codex" => {
+            let reply = codex_ask("account/logout", .Null)
+            reply.is_object() && field(reply, "error").is_null()
+        }
+        "opencode" => {
+            let found: Vec<(str, str)> = []
+            let all = std.json.Value.parse(run_short(f.path, ["--standalone", "auth", "list", "--format", "json"]).stdout) ?? std.json.Value.Null
+            for i in 0..all.len() {
+                let x = all.at_view(i) ?? continue
+                for c in list(x, "connections") {
+                    if text(c, "type") == "credential" && (which.is_empty() || text(x, "id") == which) { found.push((text(x, "id"), text(c, "id"))) }
+                }
+            }
+            if found.is_empty() { return "OpenCode has no login of its own to remove." }
+            if found.len() > 1 { return "OpenCode is signed in to more than one account. On the machine Vampi runs on, run `opencode auth logout` to choose one." }
+            run_short(f.path, ["auth", "logout", found[0].0.clone(), found[0].1.clone()]).status is .Code { code: 0 }
+        }
+        "antigravity" => run_short(f.path, ["logout"]).status is .Code { code: 0 },
+        _ => run_short(f.path, ["auth", "logout"]).status is .Code { code: 0 },
+    }
+    if !done { return "${f.name} could not sign out. Try again." }
+    // A key in this machine's settings or environment is not the program's to forget.
+    if f.agent != "opencode" && standing(f.agent, f.path).account == "in" { "${f.name} signed out, but still finds a key in this machine's settings." } else { "" }
+}

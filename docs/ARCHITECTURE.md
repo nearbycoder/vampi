@@ -151,8 +151,8 @@ The types are in `packages/harness/harness.blood` and `setup.blood`.
   `Failed`. An agent's program may stay open between the turns of a chat, so a second prompt starts
   at once. It is closed after a few idle minutes, and when the server stops.
 - `Tool` events come again with the same `id` as more is known: `input` is JSON, `output` is text.
-- `chore(c, news, control)` does everything outside a chat: look, models, account, install, update,
-  sign in, sign out. What it finds arrives as `News`: fields to lay over `agents/<id>`.
+- `chore(c, news, control)` does everything outside a chat: look, models, account, usage, install,
+  update, sign in, sign out. What it finds arrives as `News`: fields to lay over `agents/<id>`.
 - `Control.stop(chat)`, `Control.answer(ask_id, option_id)`. A chore answers to `chore_name(agent)`:
   `stop` cancels it, and `answer` hands a sign-in its one-time code.
 
@@ -171,7 +171,8 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | `models` | `[{"id","name","about","efforts":["low",...],"effort":"medium"}]`, best first |
 | `model`, `effort` | What new chats start with. Blank is the vendor's default |
 | `how`, `site` | The vendor's install command, shown before it runs, and its page |
-| `methods` | Ways to sign in: `[{"id","name","about"}]` |
+| `limits` | What is used of the plan: `[{"name":"Weekly","used":42,"resets":"Tuesday 09:00"}]`. `used` is percent, `resets` may be blank. Only where the vendor's program documents it (Codex, Antigravity). Read again when Settings opens the agents and after turns, at most every five minutes |
+| `methods` | Ways to sign in: `[{"id","name","about"}]`, the usual one first. A sign-in without a `method` takes that one |
 | `task` | What runs now: blank, `install`, `update`, `sign_in`, `sign_out`, `models` |
 | `step` | One plain line about how far it is |
 | `link`, `code`, `wants_code` | A sign-in in progress: page to open, code to type there, whether a code comes back |
@@ -180,7 +181,7 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | Action | |
 |---|---|
 | `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. Changes this chat, and what new chats start with |
-| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out`, `cancel` |
+| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `usage`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out` (for OpenCode, `method` may name one provider), `cancel` |
 
 Install and update run the vendor's own script or updater, only after a person presses the button.
 
