@@ -28,6 +28,10 @@ import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -35,7 +39,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * Drives the installed app against {@link FakeServer}. scripts/test-android.sh runs these parts, each
  * in a fresh process: `pair`, then `again` (it must reconnect by itself), `write` (fields, the
  * clipboard, scrolling and layers), then `stranger` (another server has taken the address and must
- * not see the token).
+ * not see the token). Two more only take pictures, and run when named: `show` draws every screen
+ * saved in a folder, and `real` pairs with a Vampi that is running.
  */
 public final class PhoneTest extends Instrumentation {
     // The input fills the top of the screen under the client's own bar, the panel all the rest.
@@ -72,7 +77,7 @@ public final class PhoneTest extends Instrumentation {
     private static final String LAYER = ",{\"type\":\"layer\",\"key\":\"l\",\"place\":\"bottom\",\"dim\":true,\"away\":[{\"set\":{\"open\":\"\"}}],\"children\":["
             + "{\"type\":\"text\",\"key\":\"t\",\"text\":\"A sheet over the page\"},{\"type\":\"button\",\"key\":\"b\",\"text\":\"Done\",\"do\":[{\"set\":{\"open\":\"\"}}]}]}";
 
-    private String part = "pair";
+    private String part = "pair", from;
     private FakeServer server;
     private Activity activity;
     private final StringBuilder log = new StringBuilder();
@@ -81,6 +86,7 @@ public final class PhoneTest extends Instrumentation {
     public void onCreate(Bundle args) {
         super.onCreate(args);
         part = args.getString("part", part);
+        from = args.getString("from");
         start();
     }
 
@@ -95,6 +101,8 @@ public final class PhoneTest extends Instrumentation {
                 case "pair": pair(); break;
                 case "again": again(); break;
                 case "write": write(); break;
+                case "show": show(); break;
+                case "real": real(); break;
                 case "stranger": stranger(); break;
                 default: throw new AssertionError("no part " + part);
             }
@@ -271,6 +279,33 @@ public final class PhoneTest extends Instrumentation {
         drag(r.exactCenterX(), r.top + dp(CODE_Y + 160), 0, -dp(260));
         SystemClock.sleep(1500);
         shot("17-scrolled"); // The last line shows.
+    }
+
+    /** `from` holds `frame.json` and the screens, each the data of an event as `/api/live` sends it. */
+    private void show() throws Exception {
+        File[] files = new File(from).listFiles((dir, name) -> name.endsWith(".json") && !name.equals("frame.json"));
+        check("there are screens in " + from, files != null && files.length > 0);
+        Arrays.sort(files);
+        launch(getTargetContext().getPackageManager().getLaunchIntentForPackage("dev.vampi.app"));
+        saw("it connects", 0, "GET /api/live");
+        SystemClock.sleep(1500);
+        server.push("frame", read(new File(from, "frame.json")));
+        for (File file : files) {
+            server.push("screen", read(file));
+            SystemClock.sleep(1500);
+            shot("show-" + file.getName().replace(".json", ""));
+        }
+    }
+
+    private static String read(File file) throws IOException { return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8); }
+
+    /** `from` is a pairing link. */
+    private void real() throws Exception {
+        launch(new Intent(Intent.ACTION_VIEW, Uri.parse(from)).setPackage("dev.vampi.app"));
+        SystemClock.sleep(1500);
+        press("Pair");
+        SystemClock.sleep(6000);
+        shot("real");
     }
 
     private void stranger() throws Exception {
