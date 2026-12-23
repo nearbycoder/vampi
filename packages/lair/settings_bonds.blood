@@ -1,4 +1,505 @@
 namespace lair
 
-/// Integrations: what is connected, the catalog, and one connection in detail.
-priv const SETTINGS_BONDS: str = r##"{"title": "Integrations", "icon": "link", "hidden": true, "root": {"type": "group", "children": []}}"##
+/// Integrations: what is connected, the catalog, and the pages behind them. docs/ARCHITECTURE.md
+/// lists the fields of `bonds` and `catalog` under "Bonds".
+///
+/// `state.bond` is the connection whose page is open, by id or, just after adding one's own, by the
+/// title that was typed, because only the server knows the id it gets; `+` is the catalog. `state.part` is what is open
+/// within a page: `add:<id>` for the keys of a catalog entry, `own` for adding a server, and on a
+/// connection's page `instead` (a key in place of signing in), `key:<name>`, `tool:<name>` or `remove`.
+///
+/// The parts are views of their own, so each can be changed by asking without touching the rest.
+priv fn bond_views(mut out: Vec<Seed>) {
+    out.push(bond_view("", BONDS.replace("@STATE@", BOND_STATE)))
+    out.push(bond_view("-add", BOND_ADD.replace("@BACK@", BOND_BACK)))
+    out.push(bond_view("-group", BOND_GROUP))
+    out.push(bond_view("-key", BOND_KEY.replace("@SAVE@", SAVE_KEYS)))
+    out.push(bond_view("-own", BOND_OWN.replace("@HTTP@", ADD_HTTP).replace("@PROGRAM@", ADD_PROGRAM).replace("@PASTE@", ADD_PASTED)))
+    out.push(bond_view("-one", BOND_ONE.replace("@STATE@", BOND_STATE).replace("@BACK@", BOND_BACK)))
+    out.push(bond_view("-tools", BOND_TOOLS))
+    out.push(bond_view("-ideas", BOND_IDEAS))
+}
+
+priv fn bond_view(part: str, body: str) -> Seed { Seed { kind: "views", id: "settings-bonds$part", body: body.clone() } }
+
+/// How connection `b` is doing, as names for the views that show it. `lacks` is the first key it
+/// cannot do without. `is` is what it needs from the person: `key`, `sign_in`, `refused` (it did not
+/// accept the key), `failed`, `off`, or nothing while it is `ready` or `connecting`. A connection
+/// that failed without a reason is one that opens again after a restart.
+priv const BOND_STATE: str = r##"
+  "lacks": {"first": "{b.needs}", "where": {"set": {"not": true}, "optional": {"not": true}}},
+  "keyed": {"first": "{b.needs}", "where": {"set": true, "name": {"not": ["client_id", "client_secret"]}}},
+  "count": {"count": "{b.tools}"},
+  "tools": {"when": {"eq": ["{count}", 1]}, "then": "1 tool", "else": {"when": "{count}", "then": "{count} tools", "else": "no tools"}},
+  "is": {"when": {"eq": ["{b.status}", "ready"]}, "then": "ready", "else":
+    {"when": {"any": [{"eq": ["{b.status}", "connecting"]}, {"all": [{"eq": ["{b.status}", "failed"]}, {"not": "{b.why}"}]}]}, "then": "connecting", "else":
+    {"when": "{lacks}", "then": "key", "else":
+    {"when": {"all": [{"eq": ["{b.status}", "sign_in"]}, "{keyed}", {"not": "{b.link}"}]}, "then": "refused", "else": "{b.status|off}"}}}},
+  "names": [
+    {"id": "ready", "word": "Connected", "tone": "good"}, {"id": "connecting", "word": "Connecting", "tone": "muted"},
+    {"id": "key", "word": "Setup needed", "tone": "warn"}, {"id": "sign_in", "word": "Sign in needed", "tone": "warn"},
+    {"id": "refused", "word": "Key not accepted", "tone": "bad"}, {"id": "failed", "word": "Failed", "tone": "bad"},
+    {"id": "off", "word": "Off", "tone": "muted/40"}
+  ],
+  "now": {"first": "{names}", "where": {"id": "{is}"}}"##
+
+/// The way back to the list.
+priv const BOND_BACK: str = r##"{"type": "row", "key": "back", "w": "hug", "h": {"when": "{screen.narrow}", "then": 44, "else": 28}, "gap": 8, "radius": 0, "align": "center", "label": "Back to all integrations", "do": [{"set": {"bond": "", "part": "", "tool_q": "", "tool_all": ""}}], "children": [
+  {"type": "icon", "name": "arrow-left", "size": 16, "color": "muted"},
+  {"type": "text", "text": "All integrations", "size": "sm", "color": "muted"}
+]}"##
+
+priv const BONDS: str = r##"{"title": "Integrations", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 36,
+  "let": {
+    "by_id": {"first": "bonds", "where": {"id": "{state.bond}"}},
+    "by_title": {"first": "bonds", "where": {"title": "{state.bond}"}},
+    "open": {"when": "{by_id}", "then": "{by_id}", "else": "{by_title}"},
+    "here": {"count": "bonds"},
+    "adding": {"when": {"any": [{"not": "{here}"}, {"eq": ["{state.bond}", "+"]}]}, "then": "yes", "else": ""}
+  },
+  "children": [
+    {"type": "use", "key": "one", "if": "{open}", "view": "settings-bonds-one", "with": {"b": "{open}"}},
+
+    {"type": "use", "key": "add", "if": {"all": ["{adding}", {"not": "{open}"}]}, "view": "settings-bonds-add"},
+
+    {"type": "group", "if": {"not": {"any": ["{open}", "{adding}"]}}, "children": [
+      {"type": "col", "key": "here", "w": "fill", "gap": 0, "children": [
+        {"type": "row", "w": "fill", "gap": 12, "align": "center", "wrap": false, "children": [
+          {"type": "text", "w": "fill", "text": "Your integrations", "size": "sm", "color": "muted"},
+          {"type": "button", "key": "add", "icon": "plus", "text": "Add", "label": "Add an integration", "do": [{"set": {"bond": "+", "part": "", "catalog_q": ""}}]}
+        ]},
+        {"type": "space", "h": 12},
+        {"type": "each", "from": "bonds", "as": "b", "children": [
+          {"type": "divider"},
+          {"type": "row", "w": "fill", "gap": 12, "align": "center", "wrap": false, "let": {@STATE@}, "children": [
+            {"type": "row", "key": "what", "w": "fill", "pad": [0, 14], "gap": 14, "radius": 0, "align": "center", "wrap": false, "label": "Open {b.title}, {now.word}", "do": [{"set": {"bond": "{b.id}", "part": "", "tool_q": ""}}], "children": [
+              {"type": "icon", "name": "{b.icon|link}", "size": 16, "color": "muted"},
+              {"type": "col", "w": "fill", "gap": 3, "children": [
+                {"type": "text", "w": "fill", "text": "{b.title|Untitled}", "weight": "medium"},
+                {"type": "row", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+                  {"type": "progress", "key": "busy", "if": {"eq": ["{is}", "connecting"]}, "w": "hug", "label": "Connecting"},
+                  {"type": "col", "key": "dot", "if": {"ne": ["{is}", "connecting"]}, "w": 6, "h": 6, "radius": 3, "bg": "{now.tone}"},
+                  {"type": "text", "w": "fill", "size": "sm", "color": {"when": {"any": [{"eq": ["{is}", "failed"]}, {"eq": ["{is}", "refused"]}]}, "then": "bad", "else": "muted"},
+                   "text": {"when": {"eq": ["{is}", "ready"]}, "then": "{now.word}, {tools}", "else": "{now.word}"}}
+                ]},
+                {"type": "text", "key": "why", "if": {"eq": ["{is}", "failed"]}, "w": "fill", "text": "{b.why}", "size": "sm", "color": "muted"}
+              ]}
+            ]},
+            {"type": "button", "key": "set-up", "if": {"eq": ["{is}", "key"]}, "text": "Set up", "label": "Set up {b.title}", "do": [{"set": {"bond": "{b.id}", "part": ""}}]},
+            {"type": "button", "key": "key", "if": {"eq": ["{is}", "refused"]}, "text": "Change key", "label": "Change the key for {b.title}", "do": [{"set": {"bond": "{b.id}", "part": ""}}]},
+            {"type": "button", "key": "sign-in", "if": {"eq": ["{is}", "sign_in"]}, "text": "Sign in", "label": "Sign in to {b.title}",
+             "do": [{"set": {"bond": "{b.id}", "part": ""}}, {"when": "{b.link}", "then": {"set": {"part": ""}}, "else": {"bond": "{b.id}", "task": "connect"}}]},
+            {"type": "button", "key": "retry", "if": {"eq": ["{is}", "failed"]}, "text": "Try again", "label": "Try {b.title} again", "do": [{"bond": "{b.id}", "task": "connect"}]},
+            {"type": "button", "key": "on", "if": {"eq": ["{is}", "off"]}, "text": "Turn on", "label": "Turn on {b.title}", "do": [{"bond": "{b.id}", "task": "connect"}]},
+            {"type": "button", "key": "cancel", "if": {"eq": ["{is}", "connecting"]}, "kind": "quiet", "text": "Cancel", "label": "Stop connecting {b.title}", "do": [{"bond": "{b.id}", "task": "cancel"}]},
+            {"type": "icon", "key": "go", "if": {"eq": ["{is}", "ready"]}, "name": "arrow-right", "size": 14, "color": "muted"}
+          ]}
+        ]}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// The catalog, and the way to a server that is not in it. It is what Integrations shows while
+/// nothing is connected, and a page of its own, `state.bond` `+`, after that. A search looks at what
+/// services do only when no title matches, so "calendar" does not bring up everything with dates.
+priv const BOND_ADD: str = r##"{"title": "Integrations: add", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 0,
+  "let": {
+   "groups": ["Work", "Mail and chat", "Code", "Files", "Data", "Hosting", "Design and web", "Business", "Search"],
+   "own": {"when": {"eq": ["{state.part}", "own"]}, "then": "yes", "else": ""},
+   "all": {"count": "catalog"},
+   "titled": {"count": "catalog", "where": {"added": {"not": true}, "title": {"has": "{state.catalog_q}"}}},
+   "in_title": {"when": "{titled}", "then": "{state.catalog_q}", "else": ""},
+   "in_about": {"when": "{titled}", "then": "", "else": "{state.catalog_q}"},
+   "found": {"count": "catalog", "where": {"added": {"not": true}, "title": {"has": "{in_title}"}, "about": {"has": "{in_about}"}}}
+  },
+  "children": [
+    {"type": "group", "if": "{here}", "children": [
+      @BACK@,
+      {"type": "space", "h": 20}
+    ]},
+    {"type": "group", "if": {"not": "{here}"}, "children": [
+      {"type": "text", "key": "about", "w": "fill", "color": "muted", "text": "Connect the software you already use. Then ask for screens built on it, or have an agent work in it for you. Agents ask before they change anything there."},
+      {"type": "space", "h": 24}
+    ]},
+    {"type": "row", "key": "head", "w": "fill", "gap": 12, "align": "center", "wrap": false, "children": [
+      {"type": "text", "w": "fill", "text": {"when": "{own}", "then": "Your own MCP server", "else": "Choose a service"}, "size": "sm", "color": "muted"},
+      {"type": "button", "key": "own", "if": {"not": "{own}"}, "kind": "quiet", "icon": "plus", "text": "Your own MCP server", "do": [{"set": {"part": "own"}}]},
+      {"type": "button", "key": "close", "if": "{own}", "kind": "quiet", "icon": "close", "text": "", "label": "Back to the services", "do": [{"set": {"part": ""}}]}
+    ]},
+    {"type": "space", "h": 8},
+    {"type": "use", "key": "form", "if": "{own}", "view": "settings-bonds-own"},
+    {"type": "group", "key": "services", "if": {"not": "{own}"}, "children": [
+      {"type": "input", "key": "find", "if": "{all}", "bind": "catalog_q", "value": "{state.catalog_q}", "w": "fill", "label": "Search services", "placeholder": "Search {all} services"},
+      {"type": "text", "key": "none", "if": {"not": "{all}"}, "w": "fill", "pad": [0, 12], "color": "muted", "text": "The list of services is not here. You can still add your own MCP server."},
+      {"type": "text", "key": "missing", "if": {"all": ["{all}", {"not": "{found}"}]}, "w": "fill", "pad": [0, 16], "color": "muted",
+       "text": {"when": "{state.catalog_q}", "then": "Nothing here matches \"{state.catalog_q}\". If it has an MCP server, add it as your own.", "else": "Every service in the list is connected."}},
+
+      {"type": "each", "from": "{groups}", "as": "g", "child": {"type": "group", "let": {"group": "{g}", "those": {"list": "catalog", "where": {"group": "{g}", "added": {"not": true}, "title": {"has": "{in_title}"}, "about": {"has": "{in_about}"}}}}, "children": [
+        {"type": "use", "if": "{those}", "view": "settings-bonds-group"}
+      ]}},
+      {"type": "group", "key": "rest", "let": {"group": "Other", "those": {"list": "catalog", "where": {"group": {"not": "{groups}"}, "added": {"not": true}, "title": {"has": "{in_title}"}, "about": {"has": "{in_about}"}}}}, "children": [
+        {"type": "use", "if": "{those}", "view": "settings-bonds-group"}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// One group of the catalog, `those` under the heading `group`. The button says how each connects.
+priv const BOND_GROUP: str = r##"{"title": "Integrations: one group", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 0, "children": [
+    {"type": "space", "h": 20},
+    {"type": "text", "text": "{group}", "size": "sm", "color": "muted", "pad": [0, 6]},
+    {"type": "each", "from": "{those}", "as": "c", "children": [
+      {"type": "divider"},
+      {"type": "col", "w": "fill", "pad": [0, 10], "gap": 12,
+       "let": {
+        "asks": {"first": "{c.needs}", "where": {"optional": {"not": true}}},
+        "more": {"first": "{c.needs}", "where": {"optional": {"not": true}, "name": {"not": "{asks.name}"}}},
+        "open": {"when": {"all": ["{asks}", {"eq": ["{state.part}", "add:{c.id}"]}]}, "then": "yes", "else": ""},
+        "local": {"when": {"eq": ["{c.via}", "stdio"]}, "then": "yes", "else": ""}
+       },
+       "children": [
+        {"type": "row", "key": "row", "w": "fill", "gap": 14, "align": "center", "wrap": false, "children": [
+          {"type": "icon", "name": "{c.icon|link}", "size": 16, "color": "muted"},
+          {"type": "col", "w": "fill", "gap": 2, "children": [
+            {"type": "text", "w": "fill", "text": "{c.title}"},
+            {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": "{local}", "then": "{c.about}. Runs on {env.name}", "else": "{c.about}"}}
+          ]},
+          {"type": "button", "key": "one-press", "if": {"not": "{asks}"}, "text": {"when": "{c.sign_in}", "then": "Sign in", "else": "Connect"},
+           "label": {"when": "{c.sign_in}", "then": "Sign in to {c.title}", "else": "Connect {c.title}"},
+           "do": [{"bond": "{c.id}", "task": "add"}, {"set": {"bond": "{c.id}", "part": "", "tool_q": ""}}]},
+          {"type": "button", "key": "keys", "if": {"all": ["{asks}", {"not": "{open}"}]}, "label": "Set up {c.title}",
+           "text": {"when": {"any": ["{more}", "{c.sign_in}", "{local}"]}, "then": "Set up", "else": "Add key"}, "do": [{"set": {"part": "add:{c.id}"}}]},
+          {"type": "button", "key": "close", "if": "{open}", "kind": "quiet", "icon": "close", "text": "", "label": "Close", "do": [{"set": {"part": ""}}]}
+        ]},
+        {"type": "use", "key": "form", "if": "{open}", "view": "settings-bonds-key", "with": {"id": "{c.id}", "title": "{c.title}", "site": "{c.site}", "adding": "yes", "k1": "{asks}", "k2": "{more}"}}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// Asks for one key, or two that belong together, `k1` and `k2` as in `needs`, for connection `id`.
+/// `adding` when it comes from the catalog and is not here yet. A need that is `plain`, such as a
+/// folder, is no secret and shows as it is typed.
+priv const BOND_KEY: str = r##"{"title": "Integrations: a key", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "pad": 16, "gap": 16, "radius": 8, "bg": "surface",
+  "children": [
+    {"type": "col", "key": "k1", "w": "fill", "gap": 6, "children": [
+      {"type": "text", "w": "fill", "text": "{k1.label}", "size": "sm", "weight": "medium"},
+      {"type": "input", "key": "field-{k1.name}", "name": "bond_key", "secret": {"when": "{k1.plain}", "then": false, "else": true}, "focus": true, "w": "fill", "label": "{k1.label}", "placeholder": {"when": "{k1.plain}", "then": "", "else": "Paste it here"},
+       "enter": {"when": "{k2}", "then": [], "else": [@SAVE@]}},
+      {"type": "text", "key": "about", "if": "{k1.about}", "w": "fill", "text": "{k1.about}", "size": "sm", "color": "muted"}
+    ]},
+    {"type": "col", "key": "k2", "if": "{k2}", "w": "fill", "gap": 6, "children": [
+      {"type": "text", "w": "fill", "text": "{k2.label}", "size": "sm", "weight": "medium"},
+      {"type": "input", "key": "field-{k2.name}", "name": "bond_key_2", "secret": {"when": "{k2.plain}", "then": false, "else": true}, "w": "fill", "label": "{k2.label}", "placeholder": {"when": "{k2.plain}", "then": "", "else": "Paste it here"}, "enter": [@SAVE@]},
+      {"type": "text", "key": "about", "if": "{k2.about}", "w": "fill", "text": "{k2.about}", "size": "sm", "color": "muted"}
+    ]},
+    {"type": "row", "key": "act", "w": "fill", "gap": 16, "align": "center", "wrap": false, "children": [
+      {"type": "button", "key": "save", "kind": "primary", "text": "Connect", "label": "Connect {title}", "do": [@SAVE@]},
+      {"type": "link", "key": "site", "if": "{site}", "text": {"when": "{k1.plain}", "then": "Read about it", "else": "Where to get it"}, "url": "{site}", "size": "sm", "color": "muted"}
+    ]},
+    {"type": "text", "key": "kept", "if": {"any": [{"not": "{k1.plain}"}, "{k2}"]}, "w": "fill", "text": "Kept on {env.name}. Agents use {title} through Vampi and never see this.", "size": "sm", "color": "muted"}
+  ]
+}}"##
+
+/// Adds the connection when it is new, stores its keys, which connects it, and opens its page.
+priv const SAVE_KEYS: str = r##"
+  {"when": "{adding}", "then": {"bond": "{id}", "task": "add"}, "else": {"set": {"part": ""}}},
+  {"bond": "{id}", "task": "secret", "name": "{k1.name}", "value": "{form.bond_key}"},
+  {"when": "{k2}", "then": {"bond": "{id}", "task": "secret", "name": "{k2.name}", "value": "{form.bond_key_2}"}, "else": {"set": {"part": ""}}},
+  {"set": {"bond": "{id}", "part": "", "tool_q": ""}}"##
+
+/// Adding a server that is not in the catalog: at a web address, a program, or as its page shows it.
+/// `state.own` is `program` or `paste`, and blank for a web address.
+priv const BOND_OWN: str = r##"{"title": "Integrations: your own", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "pad": 16, "gap": 16, "radius": 8, "bg": "surface",
+  "let": {
+    "ways": [
+      {"id": "", "name": "Web address", "about": "A server that runs somewhere else. Its page gives an address that starts with https://."},
+      {"id": "program", "name": "Program", "about": "A server that runs on {env.name}, as you, with your access to its files. Its page gives a command, often one that starts with npx or uvx. Add only what you trust."},
+      {"id": "paste", "name": "Paste", "about": "Paste what the server's page tells you to add: a block with mcpServers in it, a command, or an address. Programs in it run on {env.name}, as you, so paste only what you trust."}
+    ],
+    "way": {"first": "{ways}", "where": {"id": "{state.own}"}}
+  },
+  "children": [
+    {"type": "row", "key": "ways", "w": "fill", "gap": 4, "align": "center", "wrap": true, "children": [
+      {"type": "each", "from": "{ways}", "as": "y", "child":
+        {"type": "button", "text": "{y.name}", "kind": {"when": {"eq": ["{y.id}", "{way.id}"]}, "then": "plain", "else": "quiet"}, "do": [{"set": {"own": "{y.id}"}}]}}
+    ]},
+    {"type": "text", "key": "about", "w": "fill", "text": "{way.about}", "size": "sm", "color": "muted"},
+
+    {"type": "col", "key": "pasted", "if": {"eq": ["{way.id}", "paste"]}, "w": "fill", "gap": 16, "children": [
+      {"type": "input", "name": "own_text", "lines": 10, "focus": true, "w": "fill", "label": "What the page says to add", "placeholder": "{ \"mcpServers\": { … } }"},
+      {"type": "button", "key": "add", "kind": "primary", "text": "Add", "do": [@PASTE@]},
+      {"type": "text", "key": "kept", "w": "fill", "text": "Keys in it are kept on {env.name}. Agents never see them.", "size": "sm", "color": "muted"}
+    ]},
+
+    {"type": "col", "key": "typed", "if": {"ne": ["{way.id}", "paste"]}, "w": "fill", "gap": 16,
+     "let": {"program": {"when": {"eq": ["{way.id}", "program"]}, "then": "yes", "else": ""}},
+     "children": [
+      {"type": "col", "key": "name", "w": "fill", "gap": 6, "children": [
+        {"type": "text", "text": "Name", "size": "sm", "weight": "medium"},
+        {"type": "input", "name": "own_title", "focus": true, "w": "fill", "label": "Name", "placeholder": "What you call it"}
+      ]},
+      {"type": "col", "key": "url", "if": {"not": "{program}"}, "w": "fill", "gap": 6, "children": [
+        {"type": "text", "text": "Address", "size": "sm", "weight": "medium"},
+        {"type": "input", "name": "own_url", "w": "fill", "label": "Address", "placeholder": "https://mcp.example.com/mcp"}
+      ]},
+      {"type": "col", "key": "command", "if": "{program}", "w": "fill", "gap": 6, "children": [
+        {"type": "text", "text": "Command", "size": "sm", "weight": "medium"},
+        {"type": "input", "name": "own_command", "w": "fill", "label": "Command, with its arguments", "placeholder": "npx -y @example/mcp-server"},
+        {"type": "text", "w": "fill", "text": "The whole line, with its arguments. No keys: other people on that machine can read it.", "size": "sm", "color": "muted"}
+      ]},
+      {"type": "col", "key": "needs", "w": "fill", "gap": 6, "children": [
+        {"type": "text", "text": "Names of its keys, if it needs any", "size": "sm", "weight": "medium"},
+        {"type": "input", "name": "own_needs", "w": "fill", "label": "Names of its keys", "placeholder": {"when": "{program}", "then": "EXAMPLE_API_KEY", "else": "Authorization"}},
+        {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": "{program}", "then": "The environment variables its page lists. You enter the keys next.", "else": "The headers its page lists. You enter the keys next."}}
+      ]},
+      {"type": "button", "key": "add", "kind": "primary", "if": {"not": "{program}"}, "text": "Add", "do": [@HTTP@]},
+      {"type": "button", "key": "add-program", "kind": "primary", "if": "{program}", "text": "Add", "do": [@PROGRAM@]}
+    ]}
+  ]
+}}"##
+
+priv const ADD_HTTP: str = r##"
+  {"bond": "{form.own_title}", "task": "add", "fields": {"title": "{form.own_title}", "url": "{form.own_url}", "needs": "{form.own_needs}"}},
+  {"set": {"bond": "{form.own_title}", "part": "", "own": "", "tool_q": ""}}"##
+priv const ADD_PROGRAM: str = r##"
+  {"bond": "{form.own_title}", "task": "add", "fields": {"title": "{form.own_title}", "command": "{form.own_command}", "needs": "{form.own_needs}"}},
+  {"set": {"bond": "{form.own_title}", "part": "", "own": "", "tool_q": ""}}"##
+priv const ADD_PASTED: str = r##"
+  {"bond": "", "task": "paste", "text": "{form.own_text}"},
+  {"set": {"part": "", "own": ""}}"##
+
+/// One connection, `b`: what it needs now, what to ask for, what each tool may do, how it is set up.
+priv const BOND_ONE: str = r##"{"title": "Integrations: one connection", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 28,
+  "let": {@STATE@,
+    "next": {"first": "{b.needs}", "where": {"set": {"not": true}, "optional": {"not": true}, "name": {"not": "{lacks.name}"}}},
+    "other": {"first": "{b.needs}", "where": {"optional": true, "name": {"not": ["client_id", "client_secret"]}}}
+  },
+  "children": [
+    @BACK@,
+
+    {"type": "col", "key": "head", "w": "fill", "gap": 6, "children": [
+      {"type": "text", "w": "fill", "text": "{b.title|Untitled}", "size": "lg", "weight": "medium"},
+      {"type": "text", "key": "about", "if": "{b.about}", "w": "fill", "text": "{b.about}", "color": "muted"},
+      {"type": "row", "key": "state", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+        {"type": "progress", "key": "busy", "if": {"eq": ["{is}", "connecting"]}, "w": "hug", "label": "Connecting"},
+        {"type": "col", "key": "dot", "if": {"ne": ["{is}", "connecting"]}, "w": 6, "h": 6, "radius": 3, "bg": "{now.tone}"},
+        {"type": "text", "w": "fill", "size": "sm", "color": {"when": {"any": [{"eq": ["{is}", "failed"]}, {"eq": ["{is}", "refused"]}]}, "then": "bad", "else": "text"},
+         "text": {"when": {"eq": ["{is}", "ready"]}, "then": "{now.word}, {tools}", "else": "{now.word}"}}
+      ]}
+    ]},
+
+    {"type": "col", "key": "connecting", "if": {"eq": ["{is}", "connecting"]}, "w": "fill", "pad": 16, "gap": 12, "radius": 8, "bg": "surface", "children": [
+      {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": {"eq": ["{b.via}", "stdio"]}, "then": "Starting it on {env.name}. The first time can take a few minutes, because it may download itself.", "else": "Waiting for {b.title} to answer."}},
+      {"type": "button", "text": "Cancel", "do": [{"bond": "{b.id}", "task": "cancel"}]}
+    ]},
+    {"type": "use", "key": "setup", "if": {"eq": ["{is}", "key"]}, "view": "settings-bonds-key", "with": {"id": "{b.id}", "title": "{b.title}", "site": "{b.site}", "adding": "", "k1": "{lacks}", "k2": "{next}"}},
+    {"type": "group", "if": {"eq": ["{is}", "refused"]}, "children": [
+      {"type": "text", "key": "refused", "w": "fill", "text": "{b.why|It did not accept the key}. It may be old, or made for something else. Get a new one and enter it here."},
+      {"type": "use", "key": "again", "view": "settings-bonds-key", "with": {"id": "{b.id}", "title": "{b.title}", "site": "{b.site}", "adding": "", "k1": "{keyed}", "k2": ""}}
+    ]},
+    {"type": "col", "key": "sign-in", "if": {"eq": ["{is}", "sign_in"]}, "w": "fill", "pad": 16, "gap": 14, "radius": 8, "bg": "surface", "children": [
+      {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": "{b.link}", "then": "Sign in on {b.title}'s own page and allow Vampi there. Vampi never sees your password. This page goes on by itself when you are done.", "else": "You sign in on {b.title}'s own page. Vampi never sees your password."}},
+      {"type": "row", "key": "page", "if": "{b.link}", "w": "hug", "pad": [14, {"when": "{screen.narrow}", "then": 0, "else": 5}], "gap": 8, "radius": 8, "bg": "accent", "align": "center", "wrap": false, "children": [
+        {"type": "link", "text": "Open the sign-in page", "url": "{b.link}", "color": "accent_text", "size": "sm"},
+        {"type": "icon", "name": "external", "size": 14, "color": "accent_text"}
+      ]},
+      {"type": "button", "key": "sign", "if": {"not": "{b.link}"}, "kind": "primary", "text": "Sign in", "label": "Sign in to {b.title}", "do": [{"bond": "{b.id}", "task": "connect"}]},
+      {"type": "row", "key": "instead", "if": {"all": ["{other}", {"ne": ["{state.part}", "instead"]}]}, "w": "hug", "radius": 0, "bg": "surface", "align": "center", "do": [{"set": {"part": "instead"}}], "children": [
+        {"type": "text", "text": "Use a key instead", "size": "sm", "color": "muted"}
+      ]}
+    ]},
+    {"type": "use", "key": "instead", "if": {"all": [{"eq": ["{is}", "sign_in"]}, "{other}", {"eq": ["{state.part}", "instead"]}]}, "view": "settings-bonds-key", "with": {"id": "{b.id}", "title": "{b.title}", "site": "{b.site}", "adding": "", "k1": "{other}", "k2": ""}},
+    {"type": "col", "key": "failed", "if": {"eq": ["{is}", "failed"]}, "w": "fill", "pad": 16, "gap": 12, "radius": 8, "bg": "surface", "children": [
+      {"type": "text", "w": "fill", "text": "{b.why}"},
+      {"type": "text", "key": "hint", "w": "fill", "size": "sm", "color": "muted", "text": {"when": {"eq": ["{b.via}", "stdio"]}, "then": "Check that the program is installed on {env.name}. Vampi keeps trying, less often each time.", "else": "Check the address below, and that the service is up. Vampi keeps trying, less often each time."}},
+      {"type": "button", "key": "retry", "text": "Try again", "do": [{"bond": "{b.id}", "task": "connect"}]}
+    ]},
+    {"type": "col", "key": "off", "if": {"eq": ["{is}", "off"]}, "w": "fill", "pad": 16, "gap": 12, "radius": 8, "bg": "surface", "children": [
+      {"type": "text", "w": "fill", "text": "Agents cannot use {b.title} while it is off. Its keys and your choices are kept.", "size": "sm", "color": "muted"},
+      {"type": "button", "text": "Turn on", "do": [{"bond": "{b.id}", "task": "connect"}]}
+    ]},
+
+    {"type": "use", "key": "ideas", "if": {"all": ["{count}", {"eq": ["{is}", "ready"]}]}, "view": "settings-bonds-ideas"},
+    {"type": "use", "key": "tools", "if": {"all": ["{count}", {"eq": ["{is}", "ready"]}]}, "view": "settings-bonds-tools"},
+    {"type": "text", "key": "no-tools", "if": {"all": [{"not": "{count}"}, {"eq": ["{is}", "ready"]}]}, "w": "fill", "text": "{b.title} answered but offers no tools, so agents have nothing to use yet.", "color": "muted"},
+
+    {"type": "col", "key": "about-it", "w": "fill", "gap": 0, "children": [
+      {"type": "text", "text": "Connection", "size": "sm", "color": "muted", "pad": [0, 6]},
+      {"type": "divider"},
+      {"type": "row", "key": "where", "w": "fill", "pad": [0, 12], "gap": 12, "align": "start", "wrap": false, "children": [
+        {"type": "text", "w": 96, "text": {"when": {"eq": ["{b.via}", "stdio"]}, "then": "Program", "else": "Address"}},
+        {"type": "text", "key": "url", "if": {"ne": ["{b.via}", "stdio"]}, "w": "fill", "text": "{b.url}", "size": "sm", "mono": true, "color": "muted"},
+        {"type": "row", "key": "command", "if": {"eq": ["{b.via}", "stdio"]}, "w": "fill", "gap": 8, "wrap": true, "children": [
+          {"type": "text", "text": "{b.command}", "size": "sm", "mono": true, "color": "muted"},
+          {"type": "each", "from": "{b.args}", "as": "x", "child": {"type": "text", "text": "{x}", "size": "sm", "mono": true, "color": "muted"}}
+        ]}
+      ]},
+      {"type": "each", "key": "keys", "from": "{b.needs}", "as": "n", "children": [
+        {"type": "group", "if": {"not": {"any": [{"eq": ["{is}", "key"]}, {"eq": ["{is}", "refused"]}, {"all": [{"eq": ["{is}", "sign_in"]}, {"not": "{n.set}"}]}]}}, "children": [
+          {"type": "divider"},
+          {"type": "row", "key": "key", "w": "fill", "pad": [0, 6], "gap": 12, "align": "center", "wrap": false, "children": [
+            {"type": "col", "w": "fill", "gap": 2, "children": [
+              {"type": "text", "w": "fill", "text": "{n.label|Key}"},
+              {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": "{n.set}", "then": "Kept on {env.name}", "else": {"when": "{n.optional}", "then": "Not set. {b.title} can do without it", "else": "Not set"}}}
+            ]},
+            {"type": "button", "key": "change", "if": {"ne": ["{state.part}", "key:{n.name}"]}, "kind": "quiet", "text": {"when": "{n.set}", "then": "Change", "else": "Add"}, "label": {"when": "{n.set}", "then": "Change {n.label}", "else": "Add {n.label}"}, "do": [{"set": {"part": "key:{n.name}"}}]},
+            {"type": "button", "key": "close", "if": {"eq": ["{state.part}", "key:{n.name}"]}, "kind": "quiet", "icon": "close", "text": "", "label": "Close", "do": [{"set": {"part": ""}}]}
+          ]},
+          {"type": "group", "if": {"eq": ["{state.part}", "key:{n.name}"]}, "children": [
+            {"type": "use", "key": "form", "view": "settings-bonds-key", "with": {"id": "{b.id}", "title": "{b.title}", "site": "{b.site}", "adding": "", "k1": "{n}", "k2": ""}},
+            {"type": "space", "h": 16}
+          ]}
+        ]}
+      ]},
+      {"type": "divider"},
+      {"type": "row", "key": "acts", "if": {"ne": ["{state.part}", "remove"]}, "w": "fill", "pad": [0, 14], "gap": 8, "align": "center", "wrap": true, "children": [
+        {"type": "button", "key": "check", "if": {"eq": ["{is}", "ready"]}, "text": "Check again", "label": "Check {b.title} again", "do": [{"bond": "{b.id}", "task": "check"}]},
+        {"type": "button", "key": "off", "if": "{b.on}", "text": "Turn off", "label": "Turn off {b.title}", "do": [{"bond": "{b.id}", "task": "disconnect"}]},
+        {"type": "button", "key": "remove", "color": "bad", "text": "Remove", "label": "Remove {b.title}", "do": [{"set": {"part": "remove"}}]},
+        {"type": "link", "key": "site", "if": "{b.site}", "text": "Website", "url": "{b.site}", "size": "sm", "color": "muted"}
+      ]},
+      {"type": "group", "if": {"eq": ["{state.part}", "remove"]}, "children": [
+        {"type": "space", "h": 14},
+        {"type": "col", "key": "sure", "w": "fill", "pad": 16, "gap": 12, "radius": 8, "bg": "surface", "children": [
+          {"type": "text", "w": "fill", "text": "Remove {b.title}?", "weight": "medium"},
+          {"type": "text", "w": "fill", "text": "Its keys and your choices about its tools are deleted from {env.name}. This cannot be undone. Screens and records made with it stay.", "size": "sm", "color": "muted"},
+          {"type": "row", "w": "fill", "gap": 8, "align": "center", "children": [
+            {"type": "button", "key": "yes", "text": "Remove", "color": "bad", "label": "Remove {b.title} now", "do": [{"bond": "{b.id}", "task": "remove"}, {"set": {"bond": "", "part": ""}}]},
+            {"type": "button", "key": "no", "kind": "quiet", "text": "Keep it", "do": [{"set": {"part": ""}}]}
+          ]}
+        ]}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// What each tool of `b` may do. Those that change things come first, because they are why a person
+/// comes here. A long list starts short, and `state.tool_all` shows the rest.
+priv const BOND_TOOLS: str = r##"{"title": "Integrations: tools", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 28,
+  "let": {
+    "modes": [
+      {"id": "auto", "name": "Automatic", "about": "Agents use it without asking"},
+      {"id": "ask", "name": "Ask first", "about": "You approve each use"},
+      {"id": "off", "name": "Off", "about": "Agents cannot use it"}
+    ],
+    "kinds": [
+      {"writes": true, "name": "tools that change things", "one": "tool that changes things"},
+      {"writes": false, "name": "tools that only read", "one": "tool that only reads"}
+    ],
+    "many": {"count": "{b.tools}"},
+    "hits": {"count": "{b.tools}", "where": {"name": {"has": "{state.tool_q}"}}}
+  },
+  "children": [
+    {"type": "input", "key": "find", "if": {"gt": ["{many}", 12]}, "bind": "tool_q", "value": "{state.tool_q}", "w": "fill", "label": "Filter tools", "placeholder": "Filter {many} tools"},
+    {"type": "text", "key": "none", "if": {"not": "{hits}"}, "w": "fill", "text": "No tool is called \"{state.tool_q}\".", "color": "muted"},
+    {"type": "each", "key": "kinds", "from": "{kinds}", "as": "k", "child":
+      {"type": "col", "w": "fill", "gap": 0,
+       "let": {
+        "all": {"count": "{b.tools}", "where": {"writes": "{k.writes}"}},
+        "found": {"count": "{b.tools}", "where": {"writes": "{k.writes}", "name": {"has": "{state.tool_q}"}}},
+        "most": {"when": {"any": ["{state.tool_all}", {"lt": ["{found}", 16]}]}, "then": 150, "else": 10}
+       },
+       "if": "{found}",
+       "children": [
+        {"type": "row", "key": "head", "w": "fill", "gap": 12, "align": "center", "wrap": {"when": "{screen.narrow}", "then": true, "else": false}, "children": [
+          {"type": "text", "w": {"when": "{screen.narrow}", "then": "hug", "else": "fill"}, "text": {"when": "{state.tool_q}", "then": "{found} of {all} {k.name}", "else": {"when": {"eq": ["{all}", 1]}, "then": "1 {k.one}", "else": "{all} {k.name}"}}, "size": "sm", "color": "muted"},
+          {"type": "row", "key": "all", "if": {"all": [{"gt": ["{all}", 1]}, {"not": "{state.tool_q}"}]}, "gap": 2, "align": "center", "wrap": false, "children": [
+            {"type": "each", "from": "{modes}", "as": "o", "child":
+              {"type": "button", "let": {"so": {"count": "{b.tools}", "where": {"writes": "{k.writes}", "mode": "{o.id}"}}}, "text": "{o.name}", "label": "{o.name} for all {k.name}",
+               "kind": {"when": {"eq": ["{so}", "{all}"]}, "then": "plain", "else": "quiet"}, "do": [{"bond": "{b.id}", "task": "tools", "writes": "{k.writes}", "mode": "{o.id}"}]}}
+          ]}
+        ]},
+        {"type": "space", "h": 8},
+        {"type": "each", "from": "{b.tools}", "as": "t", "where": {"writes": "{k.writes}", "name": {"has": "{state.tool_q}"}}, "limit": "{most}", "children": [
+          {"type": "divider"},
+          {"type": "row", "w": "fill", "pad": [0, 10], "gap": 12, "radius": 0, "align": "center", "wrap": false,
+           "let": {"mode": {"first": "{modes}", "where": {"id": "{t.mode}"}}}, "label": "{t.name}, {mode.name}", "do": [{"set": {"part": {"when": {"eq": ["{state.part}", "tool:{t.name}"]}, "then": "", "else": "tool:{t.name}"}}}], "children": [
+            {"type": "col", "w": "fill", "gap": 2, "children": [
+              {"type": "text", "w": "fill", "text": "{t.name}", "size": "sm", "mono": true},
+              {"type": "text", "key": "about", "if": "{t.about}", "w": "fill", "text": "{t.about}", "size": "sm", "color": "muted"}
+            ]},
+            {"type": "text", "text": "{mode.name|Ask first}", "size": "sm", "color": {"when": {"eq": ["{t.mode}", "off"]}, "then": "muted", "else": "text"}},
+            {"type": "icon", "name": {"when": {"eq": ["{state.part}", "tool:{t.name}"]}, "then": "close", "else": "edit"}, "size": 14, "color": "muted"}
+          ]},
+          {"type": "col", "key": "modes", "if": {"eq": ["{state.part}", "tool:{t.name}"]}, "w": "fill", "pad": [16, 4], "gap": 0, "radius": 8, "bg": "surface", "children": [
+            {"type": "each", "from": "{modes}", "as": "o", "child":
+              {"type": "row", "w": "fill", "pad": [0, 10], "gap": 12, "radius": 0, "bg": "surface", "align": "center", "wrap": false, "do": [{"bond": "{b.id}", "task": "tool", "tool": "{t.name}", "mode": "{o.id}"}, {"set": {"part": ""}}], "children": [
+                {"type": "col", "w": "fill", "gap": 2, "children": [
+                  {"type": "text", "text": "{o.name}"},
+                  {"type": "text", "w": "fill", "text": "{o.about}", "size": "sm", "color": "muted"}
+                ]},
+                {"type": "icon", "key": "on", "if": {"eq": ["{o.id}", "{t.mode}"]}, "name": "check", "size": 14}
+              ]}}
+          ]}
+        ]},
+        {"type": "group", "if": {"gt": ["{found}", "{most}"]}, "children": [
+          {"type": "divider"},
+          {"type": "row", "key": "rest", "w": "fill", "h": 44, "radius": 0, "align": "center", "do": [{"set": {"tool_all": "yes"}}], "if": {"not": "{state.tool_all}"}, "children": [{"type": "text", "text": "Show all {found}", "size": "sm", "color": "muted"}]},
+          {"type": "text", "key": "cut", "if": "{state.tool_all}", "w": "fill", "pad": [0, 12], "text": "The first {most} of {found}. Filter to find the others.", "size": "sm", "color": "muted"}
+        ]}
+      ]}
+    }
+  ]
+}}"##
+
+/// Things to ask for now that `b` is connected. A press starts a new chat, because the open one may be
+/// busy with something else, and shows Home beside it, so the words are not about Settings.
+priv const BOND_IDEAS: str = r##"{"title": "Integrations: what to ask for", "icon": "link", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 0,
+  "let": {
+    "after": {"when": {"all": [{"gt": ["{screen.width}", 1099]}, {"not": "{state.panel}"}]}, "then": "home", "else": "chat"},
+    "own": [
+      "Look at what {b.title} offers and build me a useful screen with it",
+      "What can you do for me with {b.title}?"
+    ],
+    "ideas": [
+      {"for": "linear", "ask": ["Build a board of my open Linear issues", "What is at risk in this Linear cycle?", "Write up this week's finished Linear issues"]},
+      {"for": "notion", "ask": ["Build a reading list from my recent Notion pages", "Find our onboarding notes in Notion and sum them up"]},
+      {"for": "atlassian", "ask": ["Build a board of my open Jira issues", "Sum up what changed in Confluence this week"]},
+      {"for": "asana", "ask": ["Build a list of my Asana tasks by due date", "Which of my Asana projects are behind?"]},
+      {"for": "clickup", "ask": ["Build a board of my ClickUp tasks", "What is overdue in ClickUp?"]},
+      {"for": "todoist", "ask": ["Build a plan for today from my Todoist", "Sort my Todoist inbox into projects"]},
+      {"for": "airtable", "ask": ["Build a screen for one of my Airtable bases", "What is in my Airtable bases?"]},
+      {"for": "miro", "ask": ["Turn my latest Miro board into a list of tasks", "Sum up my latest Miro board"]},
+      {"for": "slack", "ask": ["Build a page of Slack messages waiting for my reply", "Sum up what I missed in Slack today"]},
+      {"for": "gmail", "ask": ["Build a page of mail waiting for my reply", "Draft answers to today's mail"]},
+      {"for": "google-calendar", "ask": ["Build a page of my week, with free time marked", "Find an hour for a meeting this week"]},
+      {"for": "intercom", "ask": ["Build a page of open Intercom conversations", "What do customers ask about most this week?"]},
+      {"for": "granola", "ask": ["Build a list of what I promised in this week's meetings", "Sum up my last meeting"]},
+      {"for": "google-drive", "ask": ["Build a page of my recent Drive files by project", "Find our latest budget in Drive and sum it up"]},
+      {"for": "github", "ask": ["Build a dashboard of pull requests waiting for me", "Turn my open GitHub issues into a board", "What changed in my repositories this week?"]},
+      {"for": "gitlab", "ask": ["Build a dashboard of merge requests waiting for me", "What changed in my GitLab projects this week?"]},
+      {"for": "sentry", "ask": ["Build a page of this week's new Sentry errors", "Which Sentry error hurts the most people?"]},
+      {"for": "vercel", "ask": ["Build a page of my latest Vercel deployments", "Why did my last Vercel deployment fail?"]},
+      {"for": "supabase", "ask": ["Build a screen for one of my Supabase tables", "Describe my Supabase tables"]},
+      {"for": "postgres", "ask": ["Build a dashboard of the busiest tables in my database", "Describe the tables in my database"]},
+      {"for": "sqlite", "ask": ["Build a screen for a table in my database", "Describe the tables in my database"]},
+      {"for": "bigquery", "ask": ["Build a dashboard from one of my BigQuery tables", "Which BigQuery tables do I have?"]},
+      {"for": "posthog", "ask": ["Build a dashboard of this week's PostHog numbers", "Where do people drop out of sign-up?"]},
+      {"for": "stripe", "ask": ["Build a page of this month's Stripe payments", "Which Stripe invoices are overdue?"]},
+      {"for": "hubspot", "ask": ["Build a board of my HubSpot deals by stage", "Which HubSpot deals have gone quiet?"]},
+      {"for": "figma", "ask": ["Build a screen that looks like my selected Figma frame", "Describe the frame selected in Figma"]}
+    ],
+    "mine": {"first": "{ideas}", "where": {"for": "{b.id}"}}
+  },
+  "children": [
+    {"type": "text", "text": "Now you can ask", "size": "sm", "color": "muted", "pad": [0, 6]},
+    {"type": "each", "from": {"when": "{mine}", "then": "{mine.ask}", "else": "{own}"}, "as": "i", "children": [
+      {"type": "divider"},
+      {"type": "row", "w": "fill", "pad": [0, 11], "gap": 12, "radius": 0, "align": "center", "wrap": false, "label": "Ask: {i}",
+       "do": [{"go": "home"}, {"new_chat": true}, {"ask": "{i}"}, {"go": "{after}"}], "children": [
+        {"type": "text", "w": "fill", "text": "{i}"},
+        {"type": "icon", "name": "arrow-right", "size": 14, "color": "muted"}
+      ]}
+    ]}
+  ]
+}}"##

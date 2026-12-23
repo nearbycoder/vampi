@@ -97,7 +97,7 @@ trusts only bearer tokens, never cookies.
 | `POST /api/pair` `{"code","device"}` | `{"token","environment":{"id","name"}}`. Codes are single use, short lived and rate limited |
 | `GET /api/live?client=ID&width=W&height=H` | Bearer. SSE. `event: screen`, data `{"view","title","theme":{name:"#rrggbb"},"look":{},"root":NODE}`, and `event: frame`, data `{"bar","banner","menu","connect","waiting"}`: roots of the `views/frame-*` records, which the client fills in itself so they work offline. Sends both at once, then after each change. `event: ping` every 25 seconds means nothing |
 | `POST /api/act` `{"client","do":[ACTION],"form":{}}` | Bearer. Runs actions |
-| `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP |
+| `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP. A call to a bond's tool is answered as an event stream that stays open until the answer is there |
 | `POST /hook/{feed}` | A signed delivery for a `{"hook":true}` feed: `X-Hub-Signature-256`, as GitHub sends it |
 | `GET /…` | The web client |
 
@@ -249,7 +249,10 @@ A bond connects an MCP server or a service with a key. `bonds/<id>`:
 `needs` (`[{"name","label","about","set"}]`: keys it wants, never their values),
 `tools` (`[{"name","about","writes","mode"}]`, `mode` is `auto`, `ask` or `off`).
 
-`catalog` is a read-only kind: well-known services that connect in a press or two.
+`catalog` is a read-only kind: well-known services that connect in a press or two. Each has `title`,
+`about`, `icon`, `group`, `site`, `via`, `url` or `command` and `args`, `needs`, `sign_in` (it signs in
+through the browser) and `added` (it is here already). A key in `needs` may be `optional`, there and in
+`bonds`.
 
 | Action | |
 |---|---|
@@ -258,9 +261,23 @@ A bond connects an MCP server or a service with a key. `bonds/<id>`:
 | `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key |
 | `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
 
-- Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one.
+- Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
+  `suggest_bond`, and the question shows exactly what would be added.
+- So that an agent cannot put such an action behind a button of its own, no written view may bring a
+  new one (nor a new `answer` or `setup`), or take an action whole from a `{template}`. Shipped views keep the ones they have.
+- One of the person's own has `fields`: `title`, then `url`, or `command` with `args`, and `needs`, the
+  names of its keys. A name is the header the key goes in, or the environment variable. `args` and
+  `needs` may each be one line of text, as typed.
 - Agents reach a bond's tools through Vampi's own MCP server, as `linear__create_issue`. So every
   agent has the same tools, and none ever sees a key.
-- Tools that write ask first unless the person says otherwise.
+- Tools that write ask first unless the person says otherwise. The call waits for the answer. Should
+  the agent's program give up before that, the same call made again in that turn picks up where it was.
+- Above 40 tools, or 60 kB of them, agents get `find_tools` and `use_tool` in place of the list.
+- What a tool returns is passed on as content and marked as such. A server's word that a tool only
+  reads is taken as it is.
 - Keys and tokens live in `meta`. They never appear in a record, a view, a log, the journal or an
-  argument other users can see.
+  argument other users can see. `meta` is in the database file, `crypt.db`, as plain text: anyone who can
+  read that file has the keys. Vampi makes it and its folder readable by the owner alone (`0600`, `0700`), and
+  a copy or backup of it needs the same care.
+- Removing a bond deletes its keys, but their bytes can stay in the free space of the file until Vampi
+  writes over them. To be sure an old key is worthless, revoke it at the service.

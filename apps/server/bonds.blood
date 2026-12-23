@@ -1,5 +1,17 @@
-/// Moves errands and answers between `coven`, which decides, and `bond`, which talks to other servers.
+/// Moves errands and answers between `coven`, which decides, and `bond`, which talks to other
+/// servers, and keeps agents' requests open while their answer is on its way.
+///
+/// A held request is answered as an event stream, which MCP allows for any call. It starts at once,
+/// says every few seconds that it is still going, so no program or proxy on the way takes the
+/// silence for a dead line, and ends after the one answer.
 namespace vampi
+
+/// How often a held request hears from us.
+priv const NEWS_MS: i64 = 8_000
+
+/// An agent's request that waits for the answer to `call`. `token` is the name it gave for news of
+/// progress, as JSON, or blank. Its `flight` tells it apart from other requests.
+priv struct Held { flight: u64, conn: http.ConnId, call: str, token: str, beat: i64 = 0, next: i64 = 0, answer: Option<str> = .None }
 
 priv fn send_errand(e: bond.Errand, h: Hall) { let _ = h.errands.try_send(e.clone()) }
 
@@ -13,5 +25,69 @@ priv fn hear_bonds(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Rando
         coven.on_reply(r, mut fx)?
         perform(fx, h)?
     }
+    // An agent's program reads the list of tools once, when it starts.
+    let rev = coven.tools_rev()?
+    let moved = std.sync.Mutex.with(h.den) { mut d => std.mem.replace(mut d.tools_rev, rev.clone()) != rev }
+    if moved { h.control.renew() }
     any
+}
+
+/// Answers an agent's message to `/mcp`, now or once `coven` has the answer.
+priv fn mcp_answer(run: coven.Run, conn: http.ConnId, body: str, h: Hall) -> http.Outcome
+    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
+{
+    let fx: Vec<coven.Effect> = []
+    let r = coven.serve_mcp(run, body, mut fx)?
+    let flight: u64 = 0
+    if r.held.len() > 0 {
+        flight = std.sync.Mutex.with(h.den) { mut d =>
+            d.flights += 1
+            d.held.push(Held { flight: d.flights, conn, call: r.held.clone(), token: r.token.clone(), next: crypt.now_ms() + NEWS_MS })
+            d.flights
+        }
+    }
+    perform(fx, h)?
+    mark(h)
+    if flight > 0 { return .Pull { head: http.ResponseHead.sse(), flight: http.FlightId.new(flight) } }
+    if r.status == 202 { .Reply(http.Response.empty(202)) } else { json(r.status, r.body) }
+}
+
+/// Gives the held request for `call` its answer, or ends it unanswered when `body` is blank.
+priv fn answer_held(call: str, body: str, h: Hall) {
+    std.sync.Mutex.with(h.den) { mut d => for x in mut d.held { if x.call == call && x.answer is .None { x.answer = .Some(body.clone()) } } }
+}
+
+/// The next piece of a held request's answer.
+priv fn pull_held(flight: u64, mut out: std.bytes.Bytes, h: Hall) -> http.PullStep needs { std.sys.Clock } {
+    let now = crypt.now_ms()
+    std.sync.Mutex.with(h.den) { mut d =>
+        let step = http.PullStep.Done
+        for x in mut d.held {
+            if x.flight != flight { continue }
+            if x.answer is .Some(body) {
+                // JSON has no bare line breaks, so an event is one line.
+                if body.len() > 0 { out.push_str("event: message\ndata: $body\n\n") }
+                continue
+            }
+            step = .Wait
+            if now < x.next { continue }
+            x.next = now + NEWS_MS
+            x.beat += 1
+            out.push_str(if x.token.len() == 0 { ": waiting\n\n" } else {
+                "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":${x.token},\"progress\":${x.beat}}}\n\n"
+            })
+        }
+        if step == .Done { d.held.retain { x => x.flight != flight } }
+        step
+    }
+}
+
+/// A connection to `/mcp` closed. When it still waited for an answer, nobody hears that answer now.
+priv fn mcp_closed(conn: http.ConnId, h: Hall) needs { sql.Db } fails { sql.Error } {
+    let left = std.sync.Mutex.with(h.den) { mut d =>
+        let out = [x.call.clone() for x in d.held if x.conn == conn && x.answer is .None]
+        d.held.retain { x => x.conn != conn }
+        out
+    }
+    for call in left { coven.on_hung_up(call)? }
 }
