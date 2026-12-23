@@ -41,6 +41,7 @@ product logic; where a platform demands some, it only moves bytes.
 | `views/<id>` | One view |
 | `views/page` | Drawn over every open view: change this page by asking, and select mode |
 | `views/palette` | Drawn over everything: find a view, a chat or an action by typing |
+| `views/chat`, `views/chat-messages`, `views/chat-composer`, `views/chat-list` | The chat: its frame, the transcript, where a person writes, and every chat |
 | `views/settings`, `views/settings-<section>` | Settings: agents, bonds (integrations), tides (automations), you |
 | `views/frame-*` | The app's own parts: environment bar and menu, pairing, waiting, offline |
 | `settings/theme`, `settings/look` | Colours; sizes, corners, weights and button styles |
@@ -255,6 +256,10 @@ does now, in words), `started_ms` (the last turn's start, so `-started_ms` sorts
 
 A queued prompt sorts after every other message until it is sent.
 
+Thoughts and tools are steps. Views read four more fields on each, which are worked out and not
+stored: `run` (the id of the first step in this unbroken run), `steps` (how many it has), `left` (how
+many come after this one) and `failed` (how many failed).
+
 | Action | |
 |---|---|
 | `{"retry":true}` | Sends the last prompt of this chat again. What followed it leaves the chat; changes to screens and records stay |
@@ -268,7 +273,8 @@ message, whatever the case. `match` is the text around the newest one. Blank wor
 
 ## Asking about this page, and selecting things
 
-`{"ask":"...","about":"board"}` sends words about a view; without `about`, the open one. The agent
+`{"ask":"...","about":"board"}` sends words about a view; without `about`, the open one. Views
+read that one as `about` (`id`, `title`): in a chat that fills the screen it is the view it was opened from. The agent
 gets the view's JSON and the selected things with the words, so it need not look for them.
 
 **Select mode** is server state of one screen. `{"pick":true}` turns it on. The screen then has
@@ -278,8 +284,8 @@ gets the view's JSON and the selected things with the words, so it need not look
 - `"rec"`: `<kind>/<id>` of the innermost record it shows, if any
 
 While `picking`, the client outlines what is under the pointer and a press sends
-`{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page` and `shell`
-views keep working. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
+`{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page`, `shell`
+and `chat-composer` views keep working, so words can be typed while things are being selected. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
 `picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
 clears the selection and leaves select mode.
 
