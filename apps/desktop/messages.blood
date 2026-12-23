@@ -1,0 +1,109 @@
+/// The JSON messages of docs/ARCHITECTURE.md, "Client core and its shells", as this shell sees them.
+namespace vampi_desktop
+
+/// Something the core asks for. `env` is always an environment's id.
+pub enum Order {
+    Connect(Link)
+    Disconnect { env: str }
+    Pair { url: str, code: str, device: str }
+    Act(Act)
+    Save { environments: str }
+    Open { url: str }
+}
+
+/// One environment to stay connected to.
+@derive(std.Eq)
+pub struct Link { pub env: str, pub url: str, pub token: str, pub client: str, pub width: u64, pub height: u64 }
+
+pub struct Act { pub env: str, pub url: str, pub token: str, pub body: str }
+
+/// Reads one message from the core. `.None` is one this shell does not know.
+pub fn read_order(text: str) -> Option<Order> {
+    let m = parse(text)
+    match field(m, "t") {
+        "connect" => .Some(.Connect(Link {
+            env: field(m, "env"), url: base_url(field(m, "url")), token: field(m, "token"), client: field(m, "client")
+            width: points(m, "width"), height: points(m, "height")
+        }))
+        "disconnect" => .Some(.Disconnect { env: field(m, "env") })
+        "pair" => .Some(.Pair { url: base_url(field(m, "url")), code: field(m, "code"), device: field(m, "device") })
+        "act" => .Some(.Act(Act { env: field(m, "env"), url: base_url(field(m, "url")), token: field(m, "token"), body: body_of(m) }))
+        "save" => .Some(.Save { environments: match m.get_view("environments") { .Some(list) => list.encode(), .None => "[]" } })
+        "open" => .Some(.Open { url: field(m, "url") })
+        _ => .None
+    }
+}
+
+/// What `text` holds, or null when it is not JSON.
+pub fn parse(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+pub fn field(m: std.json.Value, name: str) -> str {
+    let .Some(v) = m.get_view(name) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn points(m: std.json.Value, name: str) -> u64 {
+    let .Some(v) = m.get_view(name) else { return 0 }
+    let n = v.as_f64() ?? 0.0
+    if n > 0.0 && n < 100000.0 { n.to_u64() } else { 0 }
+}
+
+/// An act's body, whether the core sent it as an object or as text.
+priv fn body_of(m: std.json.Value) -> str {
+    let .Some(v) = m.get_view("body") else { return "{}" }
+    v.as_str() ?? v.encode()
+}
+
+/// The size an act reports with `{"screen":{"width":W,"height":H}}`, so a reconnect asks for the
+/// size the window has now.
+pub fn screen_size(body: str) -> Option<(u64, u64)> {
+    let m = parse(body)
+    let .Some(actions) = m.get_view("do") else { return .None }
+    let size: Option<(u64, u64)> = .None
+    for i in 0..actions.len() {
+        let .Some(action) = actions.at_view(i) else { continue }
+        let .Some(screen) = action.get_view("screen") else { continue }
+        let (w, h) = (points(screen, "width"), points(screen, "height"))
+        if w > 0 && h > 0 { size = .Some((w, h)) }
+    }
+    size
+}
+
+/// The port a server listens on unless told otherwise.
+priv const PORT: str = "1897"
+
+/// `url` as every route is appended to it. A bare host is a server on this network.
+pub fn base_url(url: str) -> str {
+    let u = url.trim()
+    if u.is_empty() { return "" }
+    let full = if u.contains("://") { u.clone() } else if u.contains(":") || u.contains("/") { "http://$u" } else { "http://$u:$PORT" }
+    let end = full.len()
+    while end > 0 && full.byte(end - 1) == '/' { end -= 1 }
+    full[0..end].clone()
+}
+
+pub fn boot_message(platform: str, environments: str) -> str {
+    "{\"t\":\"boot\",\"platform\":${quote(platform)},\"environments\":$environments}"
+}
+
+/// One event of a server's stream, whatever its name: the core decides what it means. `.None` is one
+/// without JSON, or one named like a message only this shell may send. A server that could say
+/// `boot` or `link` could speak for every other environment.
+pub fn event_message(env: str, name: str, data: str) -> Option<str> {
+    if name.is_empty() || (["t", "env", "boot", "link", "paired", "pair_failed"].any { own => own == name }) { return .None }
+    let .Ok(value) = try { std.json.Value.parse(data)? } else { return .None }
+    .Some("{\"t\":${quote(name)},\"env\":${quote(env)},${quote(name)}:${value.encode()}}")
+}
+
+pub fn link_message(env: str, state: str, why: str) -> str {
+    let tail = if why.is_empty() { "" } else { ",\"why\":${quote(why)}" }
+    "{\"t\":\"link\",\"env\":${quote(env)},\"state\":${quote(state)}$tail}"
+}
+
+pub fn paired_message(url: str, token: str, environment: str) -> str {
+    "{\"t\":\"paired\",\"url\":${quote(url)},\"token\":${quote(token)},\"environment\":$environment}"
+}
+
+pub fn pair_failed_message(why: str) -> str { "{\"t\":\"pair_failed\",\"why\":${quote(why)}}" }
+
+pub fn quote(s: str) -> str { std.json.encode<str>(s) }

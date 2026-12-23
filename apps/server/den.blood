@@ -4,6 +4,8 @@ namespace vampi
 
 /// How often agents' news and changed screens go out.
 priv const TICK_MS: u64 = 40
+/// How often a quiet screen hears from us, so neither it nor a proxy takes the silence for a dead line.
+priv const PING_MS: u64 = 25_000
 
 /// Fixed facts about this process.
 priv struct Nest { work: str, web: str, mcp_url: str }
@@ -177,6 +179,11 @@ priv fn show(h: Hall) needs { sql.Db, http.SseHub } fails { sql.Error } {
     std.sync.Mutex.with(h.den) { mut d => d.seats = seats.clone() }
 }
 
+priv fn ping(h: Hall) needs { http.SseHub } {
+    let seats = std.sync.Mutex.with(h.den) { mut d => d.seats.clone() }
+    for s in seats { let _ = http.SseHub.push_to(s.conn, http.SseFrame { event: "ping", data: "{}" }) }
+}
+
 /// Agents that were here before and are gone now show as missing, so old chats still have a name.
 priv fn note_agents(found: Vec<harness.Found>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for a in crypt.all("agents")? {
@@ -215,7 +222,9 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Ra
                 mark(h)
             }
             // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
-            if beats.fetch_add(1, .Relaxed) % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }
+            let beat = beats.fetch_add(1, .Relaxed)
+            if beat % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }
+            if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
             if is_dirty(h) { show(h)? }
         } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
         .Continue

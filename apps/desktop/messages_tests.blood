@@ -1,0 +1,46 @@
+namespace vampi_desktop
+
+test "orders from the core are read, and unknown ones are left alone" {
+    let .Some(.Connect(link)) = read_order(r#"{"t":"connect","env":"e1","url":"https://v.example/","token":"tk","client":"c1","width":800,"height":600.5}"#) else { assert false; return }
+    assert link == Link { env: "e1", url: "https://v.example", token: "tk", client: "c1", width: 800, height: 600 }
+    let .Some(.Act(act)) = read_order(r#"{"t":"act","env":"e1","url":"http://x","token":"tk","body":{"do":["a"]}}"#) else { assert false; return }
+    assert act.body == r#"{"do":["a"]}"#
+    let .Some(.Act(text)) = read_order(r#"{"t":"act","body":"{\"do\":[]}"}"#) else { assert false; return }
+    assert text.body == r#"{"do":[]}"#
+    assert read_order(r#"{"t":"later"}"#) is .None
+    assert read_order("not json") is .None
+}
+
+test "messages to the core stay valid JSON whatever a server says" {
+    let m = parse(link_message("e\"1", "offline", "line\none \"two\""))
+    assert field(m, "env") == "e\"1" && field(m, "why") == "line\none \"two\""
+    assert parse(link_message("e1", "online", "")).get_view("why") is .None
+}
+
+test "every event of a server reaches the core, except one that would speak for this shell" {
+    assert event_message("e1", "frame", "{\"rows\": 2}") == .Some(r#"{"t":"frame","env":"e1","frame":{"rows":2}}"#)
+    assert event_message("e1", "a\"b", "[]") == .Some(r#"{"t":"a\"b","env":"e1","a\"b":[]}"#)
+    for name in ["boot", "link", "paired", "pair_failed", "t", "env"] { assert event_message("e1", name, "{}") is .None }
+    assert event_message("e1", "screen", "{\"title\":") is .None
+}
+
+test "an address typed by hand becomes a base for routes" {
+    assert base_url(" 10.0.0.2:4810/ ") == "http://10.0.0.2:4810"
+    assert base_url("https://v.example//") == "https://v.example"
+    assert base_url("den.local") == "http://den.local:1897"
+    assert base_url("") == ""
+}
+
+test "a size report is found among other actions" {
+    assert screen_size(r#"{"client":"c","do":[{"set":{"a":1}},{"screen":{"width":300,"height":400}}]}"#) == .Some((300, 400))
+    assert screen_size(r#"{"do":[{"set":{"a":1}}]}"#) is .None
+}
+
+test "only this machine, private networks and Tailscale count as local" {
+    for a in ["127.0.0.1", "10.1.2.3", "192.168.1.9", "172.16.0.1", "172.31.9.9", "169.254.1.1", "100.64.0.1", "100.127.1.1", "::1", "fd7a:115c:a1e0::1", "fe80::1%eth0"] {
+        assert is_local(a)
+    }
+    for a in ["8.8.8.8", "172.32.0.1", "172.15.0.1", "100.63.0.1", "100.128.0.1", "192.169.0.1", "2606:4700::1111", "::ffff:8.8.8.8", "nonsense", ""] {
+        assert !is_local(a)
+    }
+}

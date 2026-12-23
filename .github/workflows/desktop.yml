@@ -1,0 +1,119 @@
+# Builds the desktop client for each system and keeps the results as artifacts.
+name: desktop
+
+on:
+  push:
+    branches: [main]
+    paths: [apps/desktop/**, packages/**, scripts/desktop*, workspace.blood, package.lock, .github/workflows/desktop.yml]
+  pull_request:
+    paths: [apps/desktop/**, packages/**, scripts/desktop*, workspace.blood, package.lock, .github/workflows/desktop.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the libraries `ui` uses
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang lld unzip mesa-vulkan-drivers fonts-dejavu-core \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev \
+            libfreetype-dev libdbus-1-dev
+      - name: Install Blood
+        run: |
+          scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: scripts/desktop.sh test
+      - run: scripts/desktop.sh bundle
+      # No window here, but the same renderer, on Mesa's software Vulkan driver.
+      - name: Draw one picture
+        run: |
+          timeout 60 dist/desktop/bin/vampi --headless-render "$PWD/dist/linux.png"
+          test -s dist/linux.png
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vampi-linux-x86_64
+          path: |
+            dist/Vampi-linux-x86_64.tar.gz
+            dist/linux.png
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood and an SVG renderer for the icon
+        run: |
+          brew install --quiet librsvg
+          scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: scripts/desktop.sh test
+      - run: scripts/desktop.sh bundle
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vampi-macos-arm64
+          path: dist/Vampi-macos-arm64.zip
+          if-no-files-found: error
+
+  # Blood 0.0.19 has no Windows archive. Its compiler on Linux writes LLVM IR for Windows instead,
+  # with a script that needs only clang there. Experimental, so neither job can fail the run.
+  windows-ir:
+    name: Windows x86_64, part 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Write the IR
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang lld
+          scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
+          "$RUNNER_TEMP/blood/blood" build vampi_desktop.main --emit-ir --target x86_64-pc-windows-msvc -o dist/ir-win
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-ir
+          path: dist/ir-win
+          retention-days: 1
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64 (experimental)
+    needs: windows-ir
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-ir
+          path: ir-win
+      - name: Build and pack
+        shell: pwsh
+        env:
+          # lld-link reads LINK. The script names only the C runtime's libraries, so these are the
+          # ones the `ui` and `ui.desktop` manifests list, and no console opens beside the window.
+          LINK: >-
+            /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup d3d12.lib dxgi.lib dwrite.lib dcomp.lib dwmapi.lib imm32.lib
+            ole32.lib oleaut32.lib dxguid.lib user32.lib gdi32.lib shell32.lib uuid.lib
+        run: |
+          ./ir-win/bootstrap.ps1
+          Move-Item ir-win/blood0.exe Vampi.exe
+          Compress-Archive Vampi.exe Vampi-windows-x86_64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vampi-windows-x86_64
+          path: Vampi-windows-x86_64.zip
+          if-no-files-found: error
