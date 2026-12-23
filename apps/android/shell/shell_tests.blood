@@ -1,0 +1,82 @@
+/// The shell without a phone: scripts/test-client.sh apps/android/shell. scripts/speed-phone.mjs runs all of it with a phone that is played.
+namespace vampi_mobile
+
+test "a pairing link gives its address and code, and nothing else does" {
+    let .Some((url, code)) = pair_link("vampi://pair?url=http%3A%2F%2F10.0.0.2%3A1897&code=12-34") else { assert false; return }
+    assert url == "http://10.0.0.2:1897"
+    assert code == "12-34"
+    assert pair_link("vampi://pair?url=file%3A%2F%2F%2Fetc&code=1") is .None
+    assert pair_link("vampi://pair?url=http%3A%2F%2Fa") is .None
+    assert pair_link("https://pair?url=http%3A%2F%2Fa&code=1") is .None
+    // What is cut short or is no number stays as it was.
+    assert unescaped("a%2") == "a%2"
+    assert unescaped("%zz%C3%BC") == "%zz\u{fc}"
+}
+
+priv fn felt(mut f: Fingers, what: Touch, id: u32, x: f32, y: f32, now: f64) -> str {
+    match f.feel(what, id, x, y, now) {
+        .Nothing => "nothing"
+        .Leave => "leave"
+        .Point { what, .. } => match what { .Down => "down", .Up => "up", .Move => "move", _ => "else" }
+    }
+}
+
+test "one finger is the pointer, and one that is held means something once" {
+    let f = Fingers {}
+    assert felt(mut f, .Down, 4, 10.0, 10.0, 1000.0) == "down"
+    assert felt(mut f, .Move, 4, 14.0, 12.0, 1010.0) == "move"
+    assert f.next() == 1000.0 + HELD_MS
+    assert f.held(1200.0) is .None
+    assert f.held(1000.0 + HELD_MS) == .Some((14.0, 12.0))
+    assert f.held(3000.0) is .None
+    assert felt(mut f, .Up, 4, 14.0, 12.0, 3010.0) == "up"
+    // One that strays is not held, and one whose hold did something presses nothing.
+    assert felt(mut f, .Down, 1, 10.0, 10.0, 4000.0) == "down"
+    assert felt(mut f, .Move, 1, 10.0, 40.0, 4010.0) == "move"
+    assert f.held(6000.0) is .None
+    f.spent = true
+    assert felt(mut f, .Up, 1, 10.0, 40.0, 6010.0) == "nothing"
+    assert felt(mut f, .Down, 1, 0.0, 0.0, 7000.0) == "down"
+    assert felt(mut f, .Cancel, 0, 0.0, 0.0, 7010.0) == "leave"
+    assert f.next() == 0.0
+}
+
+test "two fingers press nothing, and held they ask for help once" {
+    let f = Fingers {}
+    assert felt(mut f, .Down, 0, 10.0, 10.0, 1000.0) == "down"
+    assert felt(mut f, .Down, 1, 90.0, 10.0, 1100.0) == "leave"
+    assert felt(mut f, .Move, 0, 12.0, 10.0, 1200.0) == "nothing"
+    assert f.held(2000.0) is .None
+    assert !f.helps(2000.0)
+    assert f.helps(1100.0 + HELP_MS)
+    assert !f.helps(5000.0)
+    assert felt(mut f, .Up, 0, 12.0, 10.0, 5010.0) == "nothing"
+    // The one that is left does not become the pointer.
+    assert felt(mut f, .Move, 1, 90.0, 80.0, 5020.0) == "nothing"
+    assert felt(mut f, .Up, 1, 90.0, 80.0, 5030.0) == "nothing"
+    assert felt(mut f, .Down, 0, 1.0, 1.0, 6000.0) == "down"
+    // Neither do two that move, nor three.
+    assert felt(mut f, .Down, 1, 50.0, 1.0, 6000.0) == "leave"
+    assert felt(mut f, .Move, 1, 50.0, 30.0, 6100.0) == "nothing"
+    assert !f.helps(9000.0)
+    assert felt(mut f, .Down, 2, 80.0, 1.0, 9100.0) == "nothing"
+    assert f.next() == 0.0
+}
+
+test "what is kept has a plain name, so that no name leads out of the folder" {
+    for name in ["home", "stock.a1-B2", "x_y"] { assert plain_name(name) }
+    for name in ["", ".", "..", ".hidden", "a/b", "../homes", "a\\b", "a b", "\u{e4}"] { assert !plain_name(name) }
+    assert !plain_name("a".repeat(201))
+}
+
+test "one job writes, in order, and of two words for a name only the last" {
+    let mail = std.sync.Shared.new_mutex(Mail {})
+    assert post(mail, Letter { name: "a", text: "1" })
+    assert !post(mail, Letter { name: "b", text: "2" })
+    assert !post(mail, Letter { name: "a", text: "3" })
+    let said = ""
+    while next_letter(mail) is .Some(l) { said.push("${l.name}${l.text} ") }
+    assert said == "b2 a3 "
+    assert post(mail, Letter { name: "a", text: "4" })
+    std.sync.Shared.release_mutex(move mail)
+}
