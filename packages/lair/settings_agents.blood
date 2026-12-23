@@ -1,4 +1,275 @@
 namespace lair
 
-/// Agents: install, update, sign in, and what new chats start with.
-priv const SETTINGS_AGENTS: str = r##"{"title": "Agents", "icon": "settings", "hidden": true, "root": {"type": "group", "children": []}}"##
+/// Agents: install, update, sign in, and what new chats start with. It shows `agents/<id>`, whose
+/// fields docs/ARCHITECTURE.md lists.
+///
+/// `state.open` is `<id>` while an install or a sign-in waits for the person's choice, `<id>:more`
+/// for the quiet actions, and `<id>:model` for the choice of model. `next` is what an agent needs:
+/// `install`, `sign_in`, `update` or nothing.
+priv const SETTINGS_AGENTS: str = r##"{"title": "Agents", "icon": "settings", "hidden": true, "root": {
+  "type": "col", "w": "fill", "gap": 36,
+  "let": {
+    "makers": [
+      {"id": "claude", "by": "Anthropic", "about": "Anthropic's coding agent"},
+      {"id": "codex", "by": "OpenAI", "about": "OpenAI's coding agent"},
+      {"id": "antigravity", "by": "Google", "about": "Google's coding agent"},
+      {"id": "opencode", "by": "OpenCode", "about": "Open source, many model providers"}
+    ],
+    "levels": [
+      {"id": "none", "name": "None"}, {"id": "minimal", "name": "Minimal"}, {"id": "low", "name": "Low"}, {"id": "medium", "name": "Medium"},
+      {"id": "high", "name": "High"}, {"id": "xhigh", "name": "Extra high"}, {"id": "max", "name": "Max"}
+    ],
+    "tasks": [
+      {"id": "install", "name": "Installing"}, {"id": "update", "name": "Updating"},
+      {"id": "sign_in", "name": "Signing in"}, {"id": "sign_out", "name": "Signing out"}
+    ],
+    "known": {"count": "agents"},
+    "here": {"count": "agents", "where": {"status": "ready"}},
+    "columns": {"when": {"gt": ["{screen.width}", 1239]}, "then": "yes", "else": ""},
+    "default": {"when": "{env.agent}", "then": "{env.agent}", "else": "{chat.agent}"}
+  },
+  "children": [
+    {"type": "row", "key": "looking", "if": {"all": ["{env.looking}", {"not": "{known}"}]}, "w": "fill", "gap": 12, "align": "center", "children": [
+      {"type": "progress", "w": "hug", "label": "Looking"},
+      {"type": "text", "text": "Looking for agents on {env.name}", "color": "muted"}
+    ]},
+    {"type": "col", "key": "nothing", "if": {"not": {"any": ["{env.looking}", "{known}"]}}, "w": "fill", "gap": 12, "children": [
+      {"type": "text", "w": "fill", "text": "Vampi has not looked for agents on {env.name} yet.", "color": "muted"},
+      {"type": "button", "text": "Look now", "do": [{"setup": "", "task": "look"}]}
+    ]},
+    {"type": "col", "key": "first", "if": {"all": ["{known}", {"not": "{here}"}, {"not": "{env.looking}"}]}, "w": "fill", "gap": 6, "children": [
+      {"type": "text", "w": "fill", "text": "Choose an agent to begin", "size": "lg", "weight": "medium"},
+      {"type": "text", "w": "fill", "color": "muted", "text": "An agent makes the changes you ask for. Each one is its maker's own program. It runs on {env.name} and uses your account with that maker. One is enough, and you can add others later."}
+    ]},
+
+    {"type": "col", "key": "agents", "if": "{known}", "w": "fill", "gap": 0, "children": [
+      {"type": "row", "key": "head", "w": "fill", "h": 32, "gap": 8, "align": "center", "wrap": false, "children": [
+        {"type": "text", "w": "fill", "text": "On {env.name}", "size": "sm", "color": "muted"},
+        {"type": "progress", "key": "looking", "if": "{env.looking}", "w": "hug", "label": "Looking"},
+        {"type": "text", "key": "check", "if": {"not": "{env.looking}"}, "text": "Check again", "size": "sm", "color": "muted", "do": [{"setup": "", "task": "look"}]}
+      ]},
+      {"type": "space", "h": 4},
+      {"type": "each", "from": "agents", "as": "a", "children": [
+        {"type": "divider"},
+        {"type": "col", "w": "fill", "pad": [0, 14], "gap": 14,
+         "let": {
+          "maker": {"first": "{makers}", "where": {"id": "{a.id}"}},
+          "doing": {"first": "{tasks}", "where": {"id": "{a.task}"}},
+          "way": {"first": "{a.methods}"},
+          "ways": {"count": "{a.methods}"},
+          "next": {"when": {"eq": ["{a.status}", "missing"]}, "then": "install", "else":
+            {"when": {"eq": ["{a.account}", "out"]}, "then": "sign_in", "else":
+            {"when": {"all": ["{a.latest}", "{a.version}", {"ne": ["{a.latest}", "{a.version}"]}]}, "then": "update", "else": ""}}},
+          "failed": {"when": {"all": ["{a.trouble}", {"not": "{doing}"}]}, "then": "yes", "else": ""},
+          "asks": {"when": {"any": [{"eq": ["{next}", "install"]}, {"all": [{"eq": ["{next}", "sign_in"]}, {"gt": ["{ways}", 1]}]}]}, "then": "yes", "else": ""},
+          "open": {"when": {"all": [{"eq": ["{state.open}", "{a.id}"]}, "{asks}", {"not": "{doing}"}]}, "then": "yes", "else": ""},
+          "word": {"when": "{doing}", "then": "{doing.name}", "else":
+            {"when": "{failed}", "then": {"when": {"eq": ["{next}", "update"]}, "then": "Update failed", "else": "Failed"}, "else":
+            {"when": {"eq": ["{next}", "install"]}, "then": "Not installed", "else":
+            {"when": {"eq": ["{next}", "sign_in"]}, "then": "Sign in needed", "else":
+            {"when": {"eq": ["{next}", "update"]}, "then": "Update available", "else": "Ready"}}}}},
+          "tone": {"when": "{failed}", "then": "bad", "else":
+            {"when": {"eq": ["{next}", "install"]}, "then": "muted/40", "else":
+            {"when": {"eq": ["{next}", "sign_in"]}, "then": "warn", "else":
+            {"when": {"eq": ["{next}", "update"]}, "then": "text", "else": "good"}}}}
+         },
+         "children": [
+          {"type": "row", "key": "row", "w": "fill", "gap": 12, "align": "center", "wrap": false, "children": [
+            {"type": "col", "key": "what", "w": "fill", "gap": 3, "children": [
+              {"type": "row", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+                {"type": "text", "text": "{a.name|Agent}", "weight": "medium"},
+                {"type": "text", "key": "version", "if": "{a.version}", "text": "{a.version}", "size": "sm", "color": "muted"}
+              ]},
+              {"type": "row", "key": "state", "if": "{screen.narrow}", "gap": 8, "align": "center", "wrap": false, "children": [
+                {"type": "progress", "key": "busy", "if": "{doing}", "w": "hug", "label": "{word}"},
+                {"type": "col", "key": "dot", "if": {"not": "{doing}"}, "w": 6, "h": 6, "radius": 3, "bg": "{tone}"},
+                {"type": "text", "text": "{word}", "size": "sm", "color": {"when": "{failed}", "then": "bad", "else": "text"}}
+              ]},
+              {"type": "text", "key": "about", "w": "fill", "size": "sm", "color": "muted", "text":
+                {"when": {"all": ["{doing}", "{a.step}", {"ne": ["{a.step}", "{word}"]}]}, "then": "{a.step}", "else":
+                {"when": {"all": [{"eq": ["{next}", "update"]}, {"not": "{doing}"}]}, "then": "Version {a.latest} is out", "else":
+                {"when": {"all": ["{a.plan}", {"eq": ["{a.account}", "in"]}]}, "then": "{a.plan}", "else": "{maker.about}"}}}}
+            ]},
+            {"type": "row", "key": "state-wide", "if": {"not": "{screen.narrow}"}, "w": {"when": "{columns}", "then": 124, "else": "hug"}, "gap": 8, "align": "center", "wrap": false, "children": [
+              {"type": "progress", "key": "busy", "if": "{doing}", "w": "hug", "label": "{word}"},
+              {"type": "col", "key": "dot", "if": {"not": "{doing}"}, "w": 6, "h": 6, "radius": 3, "bg": "{tone}"},
+              {"type": "text", "text": "{word}", "size": "sm", "color": {"when": "{failed}", "then": "bad", "else": {"when": {"any": ["{doing}", {"eq": ["{next}", "sign_in"]}, {"eq": ["{next}", "update"]}]}, "then": "text", "else": "muted"}}}
+            ]},
+            {"type": "row", "key": "actions", "w": {"when": "{columns}", "then": 148, "else": "hug"}, "gap": 4, "align": "center", "justify": "end", "wrap": false, "children": [
+              {"type": "group", "if": {"not": {"any": ["{doing}", "{open}"]}}, "children": [
+                {"type": "button", "key": "ask", "if": "{asks}", "label": {"when": {"eq": ["{next}", "install"]}, "then": "Install {a.name}", "else": "Sign in to {a.name}"},
+                 "text": {"when": "{failed}", "then": "Try again", "else": {"when": {"eq": ["{next}", "install"]}, "then": "Install", "else": "Sign in"}},
+                 "do": [{"set": {"open": "{a.id}"}}]},
+                {"type": "button", "key": "sign-in", "if": {"all": [{"not": "{asks}"}, {"eq": ["{next}", "sign_in"]}]}, "label": "Sign in to {a.name}",
+                 "text": {"when": "{failed}", "then": "Try again", "else": "Sign in"}, "do": [{"set": {"open": ""}}, {"setup": "{a.id}", "task": "sign_in", "method": "{way.id}"}]},
+                {"type": "button", "key": "update", "if": {"eq": ["{next}", "update"]}, "label": "Update {a.name}",
+                 "text": {"when": "{failed}", "then": "Try again", "else": "Update"}, "do": [{"set": {"open": ""}}, {"setup": "{a.id}", "task": "update"}]},
+                {"type": "button", "key": "check", "if": {"all": ["{failed}", {"not": "{next}"}]}, "text": "Check again", "label": "Check {a.name} again",
+                 "do": [{"setup": "{a.id}", "task": "look"}, {"setup": "{a.id}", "task": "account"}]}
+              ]},
+              {"type": "button", "key": "close", "if": "{open}", "kind": "quiet", "icon": "close", "text": "", "label": "Close", "do": [{"set": {"open": ""}}]},
+              {"type": "button", "key": "cancel", "if": {"all": ["{doing}", {"ne": ["{a.step}", "Stopping"]}]}, "kind": "quiet", "text": "Cancel", "label": "Cancel {a.name}", "do": [{"setup": "{a.id}", "task": "cancel"}]},
+              {"type": "button", "key": "more", "if": {"all": [{"ne": ["{a.status}", "missing"]}, {"not": "{doing}"}, {"not": "{open}"}]}, "kind": "quiet", "icon": "more", "text": "", "label": "More about {a.name}",
+               "do": [{"set": {"open": {"when": {"eq": ["{state.open}", "{a.id}:more"]}, "then": "", "else": "{a.id}:more"}}}]}
+            ]}
+          ]},
+
+          {"type": "text", "key": "trouble", "if": "{failed}", "w": "fill", "text": "{a.trouble}", "size": "sm"},
+
+          {"type": "col", "key": "install", "if": {"all": ["{open}", {"eq": ["{next}", "install"]}]}, "w": "fill", "pad": 16, "gap": 14, "radius": 8, "bg": "surface", "children": [
+            {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": "This is the command {maker.by|the maker} publishes. Vampi runs it on {env.name} as you, exactly as written."},
+            {"type": "col", "key": "how", "if": "{a.how}", "w": "fill", "pad": [12, 10], "radius": 6, "bg": "bg", "border": "line", "children": [
+              {"type": "text", "w": "fill", "text": "{a.how}", "size": "sm", "mono": true}
+            ]},
+            {"type": "row", "w": "fill", "gap": 16, "align": "center", "wrap": false, "children": [
+              {"type": "button", "kind": "primary", "text": "Install {a.name}", "do": [{"set": {"open": ""}}, {"setup": "{a.id}", "task": "install"}]},
+              {"type": "link", "key": "site", "if": "{a.site}", "text": "Read about it", "url": "{a.site}", "size": "sm", "color": "muted"}
+            ]}
+          ]},
+
+          {"type": "col", "key": "ways", "if": {"all": ["{open}", {"eq": ["{next}", "sign_in"]}]}, "w": "fill", "pad": [16, 6], "gap": 0, "radius": 8, "bg": "surface", "children": [
+            {"type": "text", "text": "How do you want to sign in?", "size": "sm", "color": "muted", "pad": [0, 10]},
+            {"type": "each", "from": "{a.methods}", "as": "m", "children": [
+              {"type": "divider"},
+              {"type": "row", "w": "fill", "pad": [0, 11], "gap": 12, "radius": 0, "align": "center", "bg": "surface", "wrap": false,
+               "do": [{"set": {"open": ""}}, {"setup": "{a.id}", "task": "sign_in", "method": "{m.id}"}], "children": [
+                {"type": "col", "w": "fill", "gap": 2, "children": [
+                  {"type": "text", "w": "fill", "text": "{m.name}"},
+                  {"type": "text", "key": "about", "if": "{m.about}", "w": "fill", "text": "{m.about}", "size": "sm", "color": "muted"}
+                ]},
+                {"type": "icon", "name": "arrow-right", "size": 14, "color": "muted"}
+              ]}
+            ]}
+          ]},
+
+          {"type": "col", "key": "signing", "if": {"all": [{"eq": ["{a.task}", "sign_in"]}, {"any": ["{a.link}", "{a.code}", "{a.wants_code}"]}]}, "w": "fill", "pad": 16, "gap": 16, "radius": 8, "bg": "surface", "children": [
+            {"type": "col", "key": "page", "if": "{a.link}", "w": "fill", "gap": 8, "children": [
+              {"type": "text", "w": "fill", "text": "Sign in on {maker.by|the maker}'s own page. Vampi never sees your password.", "size": "sm", "color": "muted"},
+              {"type": "row", "w": "hug", "pad": [14, {"when": "{screen.narrow}", "then": 0, "else": 5}], "gap": 8, "radius": 8, "bg": "accent", "align": "center", "wrap": false, "children": [
+                {"type": "link", "text": "Open the sign-in page", "url": "{a.link}", "color": "accent_text", "size": "sm"},
+                {"type": "icon", "name": "external", "size": 14, "color": "accent_text"}
+              ]}
+            ]},
+            {"type": "col", "key": "code", "if": "{a.code}", "w": "fill", "gap": 6, "children": [
+              {"type": "text", "w": "fill", "text": "Type this code there", "size": "sm", "color": "muted"},
+              {"type": "text", "text": "{a.code}", "size": "xl", "mono": true, "label": "Code {a.code}"}
+            ]},
+            {"type": "col", "key": "answer", "if": "{a.wants_code}", "w": "fill", "gap": 8, "children": [
+              {"type": "text", "w": "fill", "text": "When the page gives you a code, enter it here", "size": "sm", "color": "muted"},
+              {"type": "row", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+                {"type": "input", "name": "signin_code", "w": "fill", "label": "Code from the sign-in page", "placeholder": "Paste the code", "enter": [{"setup": "{a.id}", "task": "code", "code": "{form.signin_code}"}]},
+                {"type": "button", "text": "Continue", "do": [{"setup": "{a.id}", "task": "code", "code": "{form.signin_code}"}]}
+              ]}
+            ]},
+            {"type": "text", "key": "wait", "if": {"not": "{a.wants_code}"}, "w": "fill", "text": "This page goes on by itself when you are done.", "size": "sm", "color": "muted"}
+          ]},
+
+          {"type": "col", "key": "more", "if": {"all": [{"eq": ["{state.open}", "{a.id}:more"]}, {"ne": ["{a.status}", "missing"]}, {"not": "{doing}"}]}, "w": "fill", "pad": 16, "gap": 12, "radius": 8, "bg": "surface", "children": [
+            {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text":
+              {"when": {"eq": ["{a.account}", "in"]}, "then": "Signed in on {env.name}. Signing out also signs you out of {a.name} in the terminal there.", "else":
+              {"when": {"eq": ["{a.account}", "out"]}, "then": "Not signed in on {env.name}.", "else": "{a.name} does not say whether it is signed in."}}},
+            {"type": "col", "key": "limits", "if": "{a.limits}", "w": "fill", "gap": 6, "children": [
+              {"type": "each", "from": "a.limits", "as": "l", "child": {"type": "row", "w": "fill", "gap": 8, "wrap": false, "children": [
+                {"type": "text", "w": "fill", "text": "{l.name}", "size": "sm"},
+                {"type": "text", "text": {"when": "{l.resets}", "then": "{l.used}% used, resets {l.resets}", "else": "{l.used}% used"}, "size": "sm", "color": "muted"}
+              ]}}
+            ]},
+            {"type": "row", "w": "fill", "gap": 8, "align": "center", "wrap": true, "children": [
+              {"type": "button", "text": "Check again", "do": [{"setup": "{a.id}", "task": "look"}, {"setup": "{a.id}", "task": "account"}]},
+              {"type": "button", "key": "out", "if": {"eq": ["{a.account}", "in"]}, "text": "Sign out", "do": [{"set": {"open": ""}}, {"setup": "{a.id}", "task": "sign_out"}]},
+              {"type": "button", "key": "trust", "if": "{a.trusted}", "text": "Ask before each Vampi tool again", "do": [{"trust": "{a.id}", "on": false}]},
+              {"type": "link", "key": "site", "if": "{a.site}", "text": "Website", "url": "{a.site}", "size": "sm", "color": "muted"}
+            ]}
+          ]}
+        ]}
+      ]}
+    ]},
+
+    {"type": "col", "key": "new-chats", "if": "{here}", "w": "fill", "gap": 0, "children": [
+      {"type": "row", "w": "fill", "h": 32, "align": "center", "children": [{"type": "text", "text": "New chats start with", "size": "sm", "color": "muted"}]},
+      {"type": "space", "h": 4},
+      {"type": "each", "from": "agents", "as": "a", "where": {"status": "ready"}, "children": [
+        {"type": "divider"},
+        {"type": "col", "w": "fill", "gap": 0,
+         "let": {
+          "many": {"count": "{a.models}"},
+          "model": {"first": "{a.models}", "where": {"id": "{a.model}"}},
+          "level": {"first": "{levels}", "where": {"id": "{a.effort}"}},
+          "gone": {"when": {"all": ["{a.model}", "{many}", {"not": "{model}"}]}, "then": "yes", "else": ""},
+          "chosen": {"when": {"eq": ["{a.id}", "{default}"]}, "then": "yes", "else": ""},
+          "open": {"when": {"eq": ["{state.open}", "{a.id}:model"]}, "then": "yes", "else": ""}
+         },
+         "children": [
+          {"type": "row", "key": "row", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
+            {"type": "row", "key": "agent", "w": "fill", "h": 48, "gap": 12, "radius": 0, "align": "center", "wrap": false, "label": "Start new chats with {a.name}",
+             "do": [{"agent": "{a.id}", "for": "new"}], "children": [
+              {"type": "col", "key": "mark", "if": {"gt": ["{here}", 1]}, "w": 16, "h": 16, "radius": 8, "border": {"when": "{chosen}", "then": "accent", "else": "muted/50"}, "align": "center", "justify": "center", "children": [
+                {"type": "col", "key": "on", "if": "{chosen}", "w": 8, "h": 8, "radius": 4, "bg": "accent"}
+              ]},
+              {"type": "text", "text": "{a.name}", "color": {"when": "{chosen}", "then": "text", "else": "muted"}}
+            ]},
+            {"type": "row", "key": "model", "h": 48, "gap": 8, "radius": 0, "align": "center", "wrap": false, "label": "Model for {a.name}",
+             "do": [{"set": {"model_q": "", "open": {"when": "{open}", "then": "", "else": "{a.id}:model"}}}], "children": [
+              {"type": "text", "size": "sm", "color": {"when": "{gone}", "then": "warn", "else": "text"}, "text": {"when": "{gone}", "then": "Model no longer offered", "else": "{model.name|Default model}"}},
+              {"type": "text", "key": "effort", "if": {"all": ["{a.effort}", {"not": "{gone}"}]}, "size": "sm", "color": "muted", "text": {"when": "{level}", "then": "{level.name}", "else": "{a.effort}"}},
+              {"type": "icon", "name": {"when": "{open}", "then": "close", "else": "edit"}, "size": 14, "color": "muted"}
+            ]}
+          ]},
+
+          {"type": "col", "key": "models", "if": "{open}", "w": "fill", "pad": [16, 8], "gap": 0, "radius": 8, "bg": "surface",
+           "let": {
+            "long": {"when": {"gt": ["{many}", 12]}, "then": "yes", "else": ""},
+            "found": {"count": "{a.models}", "where": {"name": {"has": "{state.model_q}"}}}
+           },
+           "children": [
+            {"type": "col", "key": "effort", "if": {"all": ["{model}", "{model.efforts}"]}, "w": "fill", "pad": [0, 10], "gap": 8, "children": [
+              {"type": "text", "text": "Effort for {model.name}", "size": "sm", "color": "muted"},
+              {"type": "row", "w": "fill", "gap": 4, "align": "center", "wrap": true, "children": [
+                {"type": "button", "key": "default", "text": "Default", "kind": {"when": "{a.effort}", "then": "quiet", "else": "plain"}, "do": [{"agent": "{a.id}", "effort": "", "for": "new"}]},
+                {"type": "each", "from": "{model.efforts}", "as": "e", "child":
+                  {"type": "button", "let": {"level": {"first": "{levels}", "where": {"id": "{e}"}}}, "text": {"when": "{level}", "then": "{level.name}", "else": "{e}"},
+                   "kind": {"when": {"eq": ["{e}", "{a.effort}"]}, "then": "plain", "else": "quiet"}, "do": [{"agent": "{a.id}", "effort": "{e}", "for": "new"}]}
+                }
+              ]}
+            ]},
+            {"type": "text", "key": "gone", "if": "{gone}", "w": "fill", "pad": [0, 10], "size": "sm", "text": "{a.name} no longer offers {a.model}. Choose another."},
+            {"type": "row", "key": "loading", "if": {"eq": ["{a.task}", "models"]}, "w": "fill", "pad": [0, 12], "gap": 12, "align": "center", "children": [
+              {"type": "progress", "w": "hug", "label": "Loading models"},
+              {"type": "text", "text": "Loading models", "size": "sm", "color": "muted"}
+            ]},
+            {"type": "row", "key": "unknown", "if": {"not": {"any": ["{many}", {"eq": ["{a.task}", "models"]}]}}, "w": "fill", "pad": [0, 8], "gap": 12, "align": "center", "wrap": false, "children": [
+              {"type": "text", "w": "fill", "size": "sm", "color": "muted", "text": {"when": {"eq": ["{a.account}", "out"]}, "then": "Sign in to see which models {a.name} offers.", "else": "{a.name} has not said which models it offers."}},
+              {"type": "button", "key": "load", "if": {"ne": ["{a.account}", "out"]}, "text": "Load models", "do": [{"setup": "{a.id}", "task": "models"}]}
+            ]},
+            {"type": "group", "if": "{many}", "children": [
+              {"type": "col", "key": "filter", "if": "{long}", "w": "fill", "pad": [0, 8], "children": [
+                {"type": "input", "bind": "model_q", "value": "{state.model_q}", "w": "fill", "label": "Filter models", "placeholder": "Filter {many} models"}
+              ]},
+              {"type": "row", "key": "default", "if": {"not": "{state.model_q}"}, "w": "fill", "pad": [0, 10], "gap": 12, "radius": 0, "bg": "surface", "align": "center", "wrap": false,
+               "do": [{"agent": "{a.id}", "model": "", "effort": "", "for": "new"}], "children": [
+                {"type": "col", "w": "fill", "gap": 2, "children": [
+                  {"type": "text", "text": "Default model"},
+                  {"type": "text", "w": "fill", "text": "Whatever {a.name} uses by itself", "size": "sm", "color": "muted"}
+                ]},
+                {"type": "icon", "key": "on", "if": {"not": "{a.model}"}, "name": "check", "size": 14}
+              ]},
+              {"type": "each", "from": "{a.models}", "as": "m", "where": {"name": {"has": "{state.model_q}"}}, "limit": {"when": "{long}", "then": 8, "else": 0}, "children": [
+                {"type": "divider"},
+                {"type": "row", "w": "fill", "pad": [0, 10], "gap": 12, "radius": 0, "bg": "surface", "align": "center", "wrap": false,
+                 "do": [{"agent": "{a.id}", "model": "{m.id}", "effort": "", "for": "new"}], "children": [
+                  {"type": "col", "w": "fill", "gap": 2, "children": [
+                    {"type": "text", "w": "fill", "text": "{m.name}"},
+                    {"type": "text", "key": "about", "if": "{m.about}", "w": "fill", "text": "{m.about}", "size": "sm", "color": "muted"}
+                  ]},
+                  {"type": "icon", "key": "on", "if": {"eq": ["{m.id}", "{a.model}"]}, "name": "check", "size": 14}
+                ]}
+              ], "empty": {"type": "text", "text": "No model has that in its name.", "size": "sm", "color": "muted", "pad": [0, 12]}},
+              {"type": "text", "key": "rest", "if": {"all": ["{long}", {"gt": ["{found}", 8]}]}, "w": "fill", "pad": [0, 12], "size": "sm", "color": "muted", "text": "The first 8 of {found}. Type to find another."}
+            ]}
+          ]},
+          {"type": "space", "key": "after", "if": "{open}", "h": 14}
+        ]}
+      ]}
+    ]}
+  ]
+}}"##

@@ -44,8 +44,16 @@ priv fn is_box(kind: Kind) -> bool { kind is .Col | .Card | .Scroll | .Stack }
 
 /// Sets a click on the node just opened or drawn.
 priv fn press(n: Node, keep: Store, mut v: ui.View<Msg>) {
-    if n.act.len() > 0 { v.on_click(.Press { act: n.act.clone(), own: keep.own }) }
+    if n.act.len() > 0 { v.on_click(hit(n, keep)) }
     if n.label.len() > 0 { v.describe(0, n.label) }
+}
+
+/// What a press on `n` says.
+pub fn hit(n: Node, keep: Store) -> Msg { if n.act.len() > 0 { .Hit { act: n.act.clone(), own: keep.own, tag: n.tag } } else { .Nop } }
+
+/// How much of words or an icon a pointer over it, or a press, leaves. A box changes its colour instead.
+priv fn faded(k: Look, n: Node, by: f32) -> Option<f32> {
+    if n.act.len() == 0 && !(n.kind is .Link) { .None } else if n.tag == k.hot { .Some(n.opacity * 0.6) } else { .Some(n.opacity * by) }
 }
 
 /// What a box that can be pressed is called when the view does not say: the first words in it.
@@ -92,7 +100,7 @@ priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
             }
             std.num.min<f32>(if count > 1 { sum + (count - 1).to_f32() * (n[i].gap ?? k.gap) } else { sum }, 240.0)
         }
-        .Col | .Card | .Scroll | .Stack => {
+        .Col | .Card | .Scroll | .Stack | .Layer => {
             let most: f32 = 0.0
             loop (j: u64 = i + 1) {
                 if j >= n[i].end { break }
@@ -129,17 +137,19 @@ priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w:
     let card = node.kind is .Card
     let live = node.act.len() > 0
     let fill: Option<ui.Color> = if node.bg is .Some(c) { .Some(c) } else if card { k.card.bg } else { .None }
-    let under = fill ?? k.p.bg
     let edge: Option<ui.Color> = if node.border is .Some(c) { .Some(c) } else if card { k.card.border } else { .None }
-    // A press lightens what is there. On a scrim it would only make the scrim flicker.
-    let answers = live && under.a >= 1.0
+    // A pointer or a press lightens what is there. On something as large as the window it would only flicker.
+    let answers = live && !(node.w is .Some(.Fill) && node.h is .Some(.Fill))
+    let hover = brighter(k, fill, 0.05)
+    let down = brighter(k, fill, 0.08)
+    let hot = live && node.tag == k.hot
     let style = v.style(ui.Style {
         radius: node.radius ?? (if card { k.card.radius } else if live { k.plain.radius } else { 0.0 })
-        bg: fill
+        bg: if hot { .Some(down) } else { fill }
         border: edge
         border_w: if edge is .Some(_) { 1.0 } else { 0.0 }
-        hover_bg: if answers { .Some(lift(k, under, 0.04)) } else { .None }
-        pressed_bg: if answers { .Some(lift(k, under, 0.08)) } else { .None }
+        hover_bg: if hot { .Some(down) } else if answers { .Some(hover) } else { .None }
+        pressed_bg: if answers { .Some(down) } else { .None }
         hover_border: if answers && card { .Some(lift(k, edge ?? k.p.line, 0.12)) } else { .None }
         opacity: node.opacity
         clip_children: node.across
@@ -162,6 +172,11 @@ priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w:
         if place.over && card && !live { v.on_click(.Nop) }
     }
     g
+}
+
+/// `fill` as a pointer over it finds it. A box without a colour of its own shows what is below it.
+priv fn brighter(k: Look, fill: Option<ui.Color>, by: f32) -> ui.Color {
+    match fill { .None => k.p.text.with_alpha(by), .Some(c) => if c.a >= 1.0 { lift(k, c, by) } else { c.with_alpha(std.num.min<f32>(1.0, c.a + by)) } }
 }
 
 priv fn inner(k: Look, node: Node, room: f32) -> f32 {
@@ -304,10 +319,34 @@ priv fn across(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.S
 }
 
 priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui.View<Msg>) {
+    // An empty row that only listens for a key is not there to be seen.
+    if n[i].keys.len() > 0 && n[i].end == i + 1 && n[i].kind is .Col | .Row && n[i].h is .None { return }
+    let first = v.decl.id.len()
+    let marks = v.decl.marks.len()
+    paint(k, n, keep, i, place, mut v)
+    if first >= v.decl.id.len() || !k.notes { return }
+    let picked = k.picking && n[i].pickable()
+    // While a press selects, a field must neither take the focus nor hear of keys.
+    if picked && n[i].kind is .Input { disable(first.to_u32(), marks, mut v) }
+    // Where it is drawn matters. `settle` finds these among the messages, which cost no layout.
+    if picked || n[i].hung || n[i].tip.len() > 0 || n[i].kind is .Input { v.msgs.push(.Note { node: i, drawn: first }) }
+}
+
+priv fn disable(first: u32, marks: u64, mut v: ui.View<Msg>) {
+    let field = first
+    for i in first.to_u64()..v.decl.id.len() { if (v.fields.any { f => f.id == v.decl.id[i] }) { field = i.to_u32() } }
+    for i in marks..v.decl.marks.len() {
+        if v.decl.marks[i].node == field { v.decl.marks[i].flags = v.decl.marks[i].flags | ui.DISABLED; return }
+    }
+    // Marks go by the order of their nodes, and nothing after the field has one.
+    v.decl.marks.push(ui.engine.Mark { node: field, flags: ui.DISABLED, value_at: 0u32, value_len: 0u32 })
+}
+
+priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui.View<Msg>) {
     let w = natural_w(n, i, place)
     match n[i].kind {
         .Row => row(k, n, keep, i, place, w, mut v)
-        .Col | .Card | .Stack | .Scroll => {
+        .Col | .Card | .Stack | .Scroll | .Layer => {
             if n[i].across && !place.flat { across(k, n, keep, i, place, w, mut v); return }
             let scrolls = n[i].kind is .Scroll && !place.flat
             let tall = n[i].tall && !place.flat
@@ -329,6 +368,7 @@ priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui
                 font: ui.Font.aligned(k.pt(n[i].size), n[i].face, text_align(n[i].align)), color: .Some(ink), opacity: n[i].opacity
                 pad: n[i].pad, bg: n[i].bg, radius: n[i].radius ?? 0.0
                 hover_color: if live { .Some(ui.Color.mix_srgb(ink, k.p.text, 0.5)) } else { .None }
+                hover_opacity: faded(k, n[i], if n[i].color is .Some(_) { 1.0 } else { 0.8 }), pressed_opacity: faded(k, n[i], 0.6)
             })
             v.text_box(n[i].key, n[i].text, w, n[i].h ?? .Hug, style)
             press(n[i], keep, mut v)
@@ -345,8 +385,9 @@ priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui
             let style = v.style(ui.Style {
                 font: ui.Font.sized(k.pt(n[i].size), ui.FACE_MEDIUM), color: .Some(n[i].color ?? k.p.text)
                 hover_color: .Some(k.p.muted), pad: ui.Insets.xy(0.0, if k.narrow { 12.0 } else { 2.0 }), bg: .Some(ui.Color.clear())
+                opacity: n[i].opacity, pressed_opacity: faded(k, n[i], 0.6)
             })
-            v.button_box(n[i].key, if n[i].text.len() > 0 { n[i].text } else { n[i].sort }, w, .Hug, style, .Open { url: n[i].sort.clone() })
+            v.button_box(n[i].key, if n[i].text.len() > 0 { n[i].text } else { n[i].sort }, w, .Hug, style, .Open { url: n[i].sort.clone(), tag: n[i].tag })
         }
         .Check => check(k, n[i], keep, w, mut v)
         .Input => input(k, n[i], keep, w, mut v)
@@ -355,7 +396,7 @@ priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui
         .Logo => {
             let side = side_of(k, n[i])
             let ink = n[i].color ?? k.p.text
-            v.canvas_static(n[i].key, ui.Size { w: side, h: side }) { mut c =>
+            v.canvas_static_styled(n[i].key, ui.Size { w: side, h: side }, fading(k, n[i], mut v)) { mut c =>
                 let mark = art.logo(side)
                 let st = ui.canvas.StrokeStyle { width: mark.width, ink }
                 for m in mark.curves {
@@ -365,7 +406,7 @@ priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui
             press(n[i], keep, mut v)
         }
         .Icon => {
-            icon(k, n[i].key, n[i].sort, side_of(k, n[i]), n[i].color ?? k.p.text, mut v)
+            icon(k, n[i].key, n[i].sort, side_of(k, n[i]), n[i].color ?? k.p.text, fading(k, n[i], mut v), mut v)
             press(n[i], keep, mut v)
         }
     }
@@ -381,10 +422,15 @@ priv fn side_of(k: Look, n: Node) -> f32 {
     if points > 0.0 { std.num.clamp<f32>(points.to_f32(), 8.0, 512.0) } else { std.f32.round(k.pt(n.size) * 1.2) }
 }
 
+/// The style of an icon that may be pressed.
+priv fn fading(k: Look, n: Node, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { opacity: n.opacity, hover_opacity: faded(k, n, 0.75), pressed_opacity: faded(k, n, 0.6) })
+}
+
 /// An icon this client does not have leaves its space empty.
-priv fn icon(k: Look, key: str, name: str, side: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+priv fn icon(k: Look, key: str, name: str, side: f32, ink: ui.Color, style: ui.StyleId, mut v: ui.View<Msg>) {
     let shape = art.icon(name)
-    v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
+    v.canvas_static_styled(key, ui.Size { w: side, h: side }, style) { mut c =>
         if shape is .Some(i) {
             let unit = side / lair.ICON_GRID
             let st = ui.canvas.StrokeStyle { width: std.num.max<f32>(1.0, unit * lair.ICON_STROKE), ink, caps: ui.CAP_ROUND }
@@ -478,7 +524,8 @@ priv fn badge(k: Look, n: Node, keep: Store, mut v: ui.View<Msg>) {
     let style = v.style(ui.Style {
         radius: n.radius ?? 4.0, bg: .Some(n.bg ?? ink.with_alpha(0.12)), color: .Some(ink), opacity: n.opacity
         pad: ui.Insets.xy(8.0, 2.0), font: ui.Font.aligned(k.sizes[0], ui.FACE_MEDIUM, .Center)
-        hover_bg: if n.act.len() > 0 { .Some(ink.with_alpha(0.2)) } else { .None }
+        hover_bg: if n.act.len() > 0 { .Some(ink.with_alpha(if n.tag == k.hot { 0.28 } else { 0.2 })) } else { .None }
+        pressed_bg: if n.act.len() > 0 { .Some(ink.with_alpha(0.28)) } else { .None }
     })
     v.text_box(n.key, n.text, .Hug, .Hug, style)
     press(n, keep, mut v)
@@ -492,25 +539,26 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
     let quiet = skin.bg is .None && skin.border is .None
     let edge: Option<ui.Color> = if n.border is .Some(c) { .Some(c) } else { skin.border }
     let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, if k.narrow { 32.0 } else { 16.0 }) } else { k.tall() }
+    let down = if solid { ui.Color.mix_srgb(bg, ink, 0.16) } else { ink.with_alpha(0.14) }
+    let hot = n.tag == k.hot
     let style = ui.Style {
-        radius: n.radius ?? skin.radius, bg: .Some(bg), color: .Some(ink), border: edge, border_w: if edge is .Some(_) { 1.0 } else { 0.0 }
-        hover_bg: .Some(if solid { ui.Color.mix_srgb(bg, ink, 0.08) } else { ink.with_alpha(0.08) })
-        pressed_bg: .Some(if solid { ui.Color.mix_srgb(bg, ink, 0.16) } else { ink.with_alpha(0.14) })
+        radius: n.radius ?? skin.radius, bg: .Some(if hot { down } else { bg }), color: .Some(ink), border: edge, border_w: if edge is .Some(_) { 1.0 } else { 0.0 }
+        hover_bg: .Some(if hot { down } else if solid { ui.Color.mix_srgb(bg, ink, 0.08) } else { ink.with_alpha(0.08) })
+        pressed_bg: .Some(down)
         hover_color: if quiet { .Some(ui.Color.mix_srgb(ink, k.p.text, 0.7)) } else { .None }
         pad: if n.icon.len() > 0 { ui.Insets.xy(if n.text.len() == 0 { 0.0 } else { skin.pad }, 0.0) } else { k.middle(skin.pad, high, skin.size) }, font: ui.Font.aligned(skin.size, skin.face, .Center), opacity: n.opacity
     }
-    let msg: Msg = if n.act.len() > 0 { .Press { act: n.act.clone(), own: keep.own } } else { .Nop }
     if n.icon.len() == 0 {
-        v.button_box(n.key, n.text, w, .Fixed { pt: high }, v.style(style), move msg)
+        v.button_box(n.key, n.text, w, .Fixed { pt: high }, v.style(style), hit(n, keep))
         if n.label.len() > 0 { v.describe(0, n.label) }
         return
     }
     let g = v.open_row(n.key, ui.Box {
         w: if n.text.len() == 0 && w is .Hug { .Fixed { pt: high } } else { w }, h: .Fixed { pt: high }, gap: 8.0, align: .Center, justify: .Center, style: v.style(style)
     })
-    v.on_click(move msg)
+    v.on_click(hit(n, keep))
     v.describe(0, if n.label.len() > 0 { n.label } else if n.text.len() > 0 { n.text } else { n.icon })
-    icon(k, "icon", n.icon, 16.0, ink, mut v)
+    icon(k, "icon", n.icon, 16.0, ink, ui.StyleId.none(), mut v)
     if n.text.len() > 0 { v.text("text", n.text, v.style(ui.Style { font: ui.Font.sized(skin.size, skin.face), color: .Some(ink) })) }
     v.end(move g)
 }
@@ -518,12 +566,13 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
 priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) {
     let g = v.open_row(n.key, ui.Box {
         w, gap: 10.0, align: .Center, min_h: k.tall()
-        style: v.style(ui.Style { radius: k.plain.radius, opacity: n.opacity }), pad: k.middle(0.0, k.tall(), k.pt(n.size))
+        style: v.style(ui.Style { radius: k.plain.radius, opacity: n.opacity, pressed_opacity: faded(k, n, 0.6) }), pad: k.middle(0.0, k.tall(), k.pt(n.size))
     })
     press(n, keep, mut v)
     let mark = v.style(ui.Style {
         radius: 5.0, bg: .Some(if n.on { k.p.raised } else { ui.Color.clear() }), border_w: 1.0
         border: .Some(if n.on { k.p.line } else { ui.Color.mix_srgb(k.p.line, k.p.muted, 0.6) })
+        inherit_hover: n.act.len() > 0, hover_border: if n.act.len() > 0 { .Some(k.p.muted) } else { .None }
     })
     let m = v.open_stack("mark", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: mark })
     v.canvas_static("tick", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
@@ -647,7 +696,7 @@ priv fn chart(k: Look, n: Node, w: ui.Sizing, room: f32, mut v: ui.View<Msg>) {
 pub fn draw_tree(k: Look, t: Screen, keep: Store, key: str, room: f32, fill: bool, over: bool, mut v: ui.View<Msg>) {
     if t.nodes.len() == 0 { return }
     // A view with no scroll of its own must still let every node be reached.
-    let page = fill && !over && !t.has(.Scroll)
+    let page = fill && !over && !t.has(0, .Scroll)
     let high: ui.Sizing = if fill { .Fill } else { .Hug }
     let g = if page { v.open_scroll(key, ui.Box { h: high }) } else { v.open_col(key, ui.Box { h: high }) }
     if page { pin(mut v, "page ${t.pre}${t.view}") }

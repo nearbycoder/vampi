@@ -1,0 +1,665 @@
+/// What is drawn over a screen: layers, tips and the outlines of select mode, and the keys that press
+/// nodes. All of it follows from where things are, so [[settle]] measures each draw for the next one.
+namespace vampi_client
+
+/// Where a layer was last drawn, and the node it hangs from.
+@derive(Copy)
+pub struct Spot { tag: u64, from: ui.Rect, panel: ui.Rect }
+
+/// Where a node was last drawn that select mode may select. `glass` when no other is around it.
+@derive(Copy)
+pub struct Zone { node: u64, at: ui.Rect, glass: bool }
+
+/// Where a field was last drawn that something covers now.
+@derive(Copy)
+pub struct Still { node: u64, at: ui.Rect }
+
+/// A layer that has the focus, and what had it before.
+@derive(Copy)
+pub struct Opened { tag: u64, back: ui.Id, quiet: bool }
+
+pub struct Over {
+    spots: Vec<Spot> = []
+    zones: Vec<Zone> = []
+    stills: Vec<Still> = []
+    /// The node a press would select now.
+    aim: Option<u64> = .None
+    open: Vec<Opened> = []
+    /// Layers asked to close, until the server answers with a screen.
+    gone: Vec<u64> = []
+    /// Someone moved the focus to a control with the keyboard, so Enter presses that.
+    ring: bool = false
+    hot: u64 = 0
+    hot_turn: u64 = 0
+    tip: u64 = 0
+    tip_at: ui.Rect = ui.Rect.zero()
+    tip_on: bool = false
+    tip_turn: u64 = 0
+    /// The node pressed last in select mode. Pressing it again selects what is around it.
+    walk: u64 = 0
+    /// A selection is on its way to the server.
+    waits: bool = false
+    pick_turn: u64 = 0
+}
+
+/// How long a pressed node looks pressed, how long a pointer rests before a tip shows, and how long
+/// a selection may take before the next press counts again.
+priv const HOT_MS: i64 = 160
+priv const TIP_MS: i64 = 500
+priv const PICK_MS: i64 = 1200
+
+priv const NEVER: u64 = std.u64.MAX
+
+/// The node of `s` with `tag`.
+pub fn Screen.find(s: Screen, tag: u64) -> Option<u64> {
+    for i in 0..s.nodes.len() { if s.nodes[i].tag == tag { return .Some(i) } }
+    .None
+}
+
+/// The node that directly holds `i` in the same layer or page.
+pub fn Screen.above(s: Screen, i: u64) -> Option<u64> {
+    for back in 0..i {
+        let j = i - 1 - back
+        if s.nodes[j].end > i { return .Some(j) }
+    }
+    .None
+}
+
+/// Where the layers begin that can be used now: everything before is behind one that is modal.
+pub fn Screen.floor(s: Screen) -> u64 {
+    let from: u64 = 0
+    for l in s.layers { if l.modal() { from = l.node } }
+    from
+}
+
+// Keys
+
+/// Reads "mod+shift+k". `mod` is Command on a Mac, and every shell reports Control as Command
+/// elsewhere, so it is `cmd` for all.
+pub fn chord(keys: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let mods = ui.Mods {}
+    let parts = keys.trim().split("+")
+    if parts.len() == 0 { return .None }
+    for i in 0..parts.len() - 1 {
+        let p = parts[i]
+        if p == "mod" { mods.cmd = true } else if p == "shift" { mods.shift = true } else if p == "alt" { mods.opt = true } else if p == "ctrl" { mods.ctrl = true } else { return .None }
+    }
+    let last = parts[parts.len() - 1]
+    let key: ui.KeyIn = if last == "escape" { .Escape } else if last == "enter" { .Enter } else if last == "up" { .Up } else if last == "down" { .Down }
+        else if last == "left" { .Left } else if last == "right" { .Right } else if last == "space" { .Space } else if last == "tab" { .Tab }
+        else if last == "backspace" { .Backspace } else if last == "delete" { .Delete } else if last == "home" { .Home } else if last == "end" { .End }
+        else if last == "pageup" { .PageUp } else if last == "pagedown" { .PageDown }
+        else if last.len() == 1 { .Char { ch: last.byte(0).to_u32() } } else { return .None }
+    .Some((key, mods))
+}
+
+/// A chord as people write it: ⇧⌘K on a Mac, Ctrl+Shift+K elsewhere.
+pub fn chord_words(keys: str, apple: bool) -> str {
+    let out: str = ""
+    for p in keys.trim().split("+") {
+        if apple {
+            out.push(if p == "mod" { "⌘" } else if p == "shift" { "⇧" } else if p == "alt" { "⌥" } else if p == "ctrl" { "⌃" } else if p == "enter" { "↩" } else { named(p) })
+        } else {
+            if out.len() > 0 { out.push("+") }
+            out.push(if p == "mod" || p == "ctrl" { "Ctrl" } else { named(p) })
+        }
+    }
+    out
+}
+
+priv fn named(key: str) -> str {
+    if key == "up" { return "↑" } else if key == "down" { return "↓" } else if key == "left" { return "←" } else if key == "right" { return "→" } else if key == "escape" { return "Esc" }
+    if key.len() == 0 { return "" }
+    let first: [u8; 1] = [key.byte(0)]
+    if first[0] >= 'a' && first[0] <= 'z' { first[0] -= 32 }
+    "${std.text.from_utf8_lossy(first)}${key[1..key.len()].clone()}"
+}
+
+/// A key that presses node `node` now.
+@derive(Copy)
+pub struct Bound { key: ui.KeyIn, mods: ui.Mods, node: u64 }
+
+/// The keys that press something now. What is behind a modal layer hears none, plain keys work only in
+/// such a layer, and the topmost of two wins. Escape is not among them: see [[Model.step_back]].
+pub fn Model.bound(s: Model) -> Vec<Bound> {
+    let out: Vec<Bound> = []
+    if s.menu || s.pairing() { return out }
+    let scr = s.sessions[s.now].screen
+    let from = scr.floor()
+    let types = false
+    for i in from..scr.nodes.len() { if scr.nodes[i].kind is .Input { types = true } }
+    for back in from..scr.nodes.len() {
+        let i = scr.nodes.len() - 1 - (back - from)
+        if scr.nodes[i].keys.len() == 0 || scr.nodes[i].act.len() == 0 || (scr.picking && scr.nodes[i].pickable()) { continue }
+        let .Some((key, mods)) = chord(scr.nodes[i].keys) else { continue }
+        let plain = !mods.cmd && !mods.opt && !mods.ctrl
+        if plain {
+            if from == 0 || key is .Escape || (key is .Enter && s.over.ring) { continue }
+            // These write or move in a field, so there they belong to it.
+            if types && !(key is .Enter | .Up | .Down | .PageUp | .PageDown) { continue }
+        }
+        if !(out.any { b => b.key == key && b.mods == mods }) { out.push(Bound { key, mods, node: i }) }
+    }
+    out
+}
+
+/// Whether a key presses something now, for a shell whose own controls would take it first.
+pub fn wants(s: Model, key: ui.KeyIn, mods: ui.Mods) -> bool { s.bound().any { b => b.key == key && b.mods == mods } }
+
+/// What one Escape does: it closes the topmost thing that can be closed.
+pub fn Model.step_back(mut s: Model) {
+    if s.menu { s.menu = false; return }
+    if s.pairing() { return }
+    let scr = s.sessions[s.now].screen.clone()
+    for back in 0..scr.layers.len() {
+        let l = scr.layers[scr.layers.len() - 1 - back].clone()
+        let tag = scr.nodes[l.node].tag
+        if s.over.gone.contains(tag) { continue }
+        for i in l.node..scr.nodes[l.node].end {
+            if scr.nodes[i].keys == "escape" && scr.nodes[i].act.len() > 0 { s.over.gone.push(tag); s.press(scr.nodes[i].act, false); return }
+        }
+        if l.away.len() > 0 { s.leave(tag); return }
+        if l.dim { return }
+    }
+    if scr.picking { s.press("[{\"pick\":false}]", false) }
+}
+
+/// Runs what a press beside a layer runs, once until the server answers.
+pub fn Model.leave(mut s: Model, tag: u64) {
+    if s.pairing() || s.over.gone.contains(tag) { return }
+    let away: str = ""
+    for l in s.sessions[s.now].screen.layers { if s.sessions[s.now].screen.nodes[l.node].tag == tag { away = l.away.clone() } }
+    if away.len() == 0 { return }
+    s.over.gone.push(tag)
+    s.press(away, false)
+}
+
+pub fn Model.flash(mut s: Model, tag: u64, mut cmds: ui.Cmds<Msg>) {
+    s.over.hot = tag
+    s.over.hot_turn += 1
+    cmds.after(std.time.millis(HOT_MS), .Cool { turn: s.over.hot_turn })
+}
+
+pub fn Model.rest(mut s: Model, tag: u64, mut cmds: ui.Cmds<Msg>) {
+    // From one tip to the next there is no wait.
+    let shown = s.over.tip_on
+    s.over.tip = tag
+    s.over.tip_turn += 1
+    s.over.tip_on = shown && tag != 0
+    if tag != 0 && !shown { cmds.after(std.time.millis(TIP_MS), .Tip { turn: s.over.tip_turn }) }
+}
+
+// Select mode
+
+/// What a person would call node `i`.
+priv fn words_of(n: Vec<Node>, i: u64) -> str {
+    let words = if n[i].kind is .Input && n[i].label.len() > 0 { n[i].label.clone() } else if n[i].text.len() > 0 { n[i].text.clone() }
+        else if n[i].label.len() > 0 { n[i].label.clone() } else { first_words(n, i) }
+    clipped(if words.len() > 0 { words } else { kind_word(n[i].kind).clone() }, 120)
+}
+
+/// The first `most` characters of one line.
+priv fn clipped(words: str, most: u64) -> str {
+    let line = words.replace("\n", " ").trim()
+    let count: u64 = 0
+    for i in 0..line.len() {
+        if !ui.utf8_is_lead(line.byte(i)) { continue }
+        if count == most { return "${line[0..i].clone().trim()}…" }
+        count += 1
+    }
+    line
+}
+
+priv fn kind_word(kind: Kind) -> str {
+    match kind {
+        .Col | .Row | .Stack => "Group", .Scroll => "List", .Card => "Card", .Text => "Text", .Badge => "Label", .Divider => "Line", .Space => "Space"
+        .Button => "Button", .Input => "Field", .Check => "Check", .Link => "Link", .Progress => "Progress", .Chart => "Chart", .Logo => "Logo", .Icon => "Icon", .Layer => "Panel"
+    }
+}
+
+/// The id of node `i` among what is selected, or "".
+pub fn Screen.selected(s: Screen, i: u64) -> str {
+    for p in s.picked { if p.at == s.nodes[i].at && p.rec == s.nodes[i].rec { return p.id.clone() } }
+    ""
+}
+
+pub fn Over.zone(o: Over, node: u64) -> Option<ui.Rect> {
+    for z in o.zones { if z.node == node { return .Some(z.at) } }
+    .None
+}
+
+/// A press on node `tag` selects it while select mode is on. This also holds for a press by keyboard.
+pub fn Model.picks_instead(mut s: Model, tag: u64, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.sessions.len() == 0 || !s.sessions[s.now].screen.picking { return false }
+    let .Some(i) = s.sessions[s.now].screen.find(tag) else { return false }
+    if !s.sessions[s.now].screen.nodes[i].pickable() { return false }
+    s.choose_node(i, mut cmds)
+    true
+}
+
+pub fn Model.pick(mut s: Model, mut cmds: ui.Cmds<Msg>) { if s.over.aim is .Some(i) { s.choose_node(i, mut cmds) } }
+
+/// Selects node `i`. Pressing the same one again selects what is around it instead, a step at a time,
+/// and in the end nothing.
+pub fn Model.choose_node(mut s: Model, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.over.waits || i >= s.sessions[s.now].screen.nodes.len() { return }
+    let list: Vec<str> = []
+    let tag = s.sessions[s.now].screen.nodes[i].tag
+    let next: Option<u64> = .Some(i)
+    if s.over.walk == tag {
+        let j: Option<u64> = .Some(i)
+        while j is .Some(at) {
+            let id = s.sessions[s.now].screen.selected(at)
+            if id.len() > 0 { list.push("{\"unpick\":${quote(id)}}"); next = s.outward(at); break }
+            j = s.sessions[s.now].screen.above(at)
+        }
+    }
+    s.over.walk = if next is .Some(_) { tag } else { 0 }
+    if next is .Some(to) {
+        let scr = s.sessions[s.now].screen
+        // The server drops one that it already has.
+        if scr.selected(to).len() > 0 { s.over.walk = 0 }
+        let rec = if scr.nodes[to].rec.len() > 0 { ",\"rec\":${quote(scr.nodes[to].rec)}" } else { "" }
+        list.push("{\"picked\":{\"at\":${quote(scr.nodes[to].at)}$rec,\"words\":${quote(words_of(scr.nodes, to))}}}")
+    }
+    s.over.waits = true
+    s.over.pick_turn += 1
+    cmds.after(std.time.millis(PICK_MS), .Picked { turn: s.over.pick_turn })
+    s.press("[${std.text.join(list, ",")}]", false)
+}
+
+/// The next node around `i` that looks different from it on screen.
+pub fn Model.outward(s: Model, i: u64) -> Option<u64> {
+    let scr = s.sessions[s.now].screen
+    let was = s.over.zone(i) ?? ui.Rect.zero()
+    let j = scr.above(i)
+    while j is .Some(at) {
+        if scr.nodes[at].pickable() && scr.selected(at).len() == 0 && s.over.zone(at) is .Some(r) && !same(r, was) { return .Some(at) }
+        j = scr.above(at)
+    }
+    .None
+}
+
+priv fn quote(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
+
+/// Takes over from the screen before: a press may be half done.
+pub fn Over.meet(mut o: Over, next: Screen, was: Screen) {
+    o.gone.clear()
+    o.waits = false
+    o.aim = .None
+    let places: Map<u64, u64> = Map.new()
+    if next.picking && o.zones.len() > 0 { for i in 0..next.nodes.len() { places.insert(next.nodes[i].tag, i) } }
+    let kept: Vec<Zone> = []
+    for z in o.zones {
+        if z.node < was.nodes.len() && places.lookup(was.nodes[z.node].tag) is .Some(i) { kept.push(Zone { node: i, ..z }) }
+    }
+    o.zones = move kept
+}
+
+/// The first node a pointer at a point can reach: a panel hides what is behind it.
+pub fn Over.reach(o: Over, scr: Screen, x: f32, y: f32) -> u64 {
+    let from = scr.floor()
+    for l in scr.layers {
+        for p in o.spots { if p.tag == scr.nodes[l.node].tag && p.panel.contains(x, y) && l.node > from { from = l.node } }
+    }
+    from
+}
+
+/// Finds what a press at a point would select: the smallest node there, which is drawn last.
+pub fn Model.take_aim(mut s: Model, x: f32, y: f32) {
+    s.over.aim = .None
+    if s.menu || s.pairing() { return }
+    let from = s.over.reach(s.sessions[s.now].screen, x, y)
+    for z in s.over.zones { if z.node >= from && z.at.contains(x, y) { s.over.aim = .Some(z.node) } }
+}
+
+// Measuring
+
+pub fn same(a: ui.Rect, b: ui.Rect) -> bool {
+    std.f32.abs(a.x - b.x) < 0.1 && std.f32.abs(a.y - b.y) < 0.1 && std.f32.abs(a.w - b.w) < 0.1 && std.f32.abs(a.h - b.h) < 0.1
+}
+
+/// The part of `a` inside `clip`. All of it when `clip` is blank, which is how the engine says that nothing clips it.
+priv fn cut(a: ui.Rect, clip: ui.Rect) -> ui.Rect {
+    if clip.x == 0.0 && clip.y == 0.0 && clip.w == 0.0 && clip.h == 0.0 { return a }
+    let (x, y) = (std.num.max<f32>(a.x, clip.x), std.num.max<f32>(a.y, clip.y))
+    ui.Rect { x, y, w: ui.nonneg_f32(std.num.min<f32>(a.right(), clip.right()) - x), h: ui.nonneg_f32(std.num.min<f32>(a.bottom(), clip.bottom()) - y) }
+}
+
+/// Reads where the last draw put things. True when something drawn from that has to move.
+pub fn Model.measure(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
+    let .Some(b) = w.routing.current else { return false }
+    let drawn: Vec<u64> = []
+    for _ in s.sessions[s.now].screen.nodes { drawn.push(NEVER) }
+    for m in w.bindings[b].msgs { if m is .Note { node, drawn: at } && node < drawn.len() && at < w.slab.shown.presented.len() { drawn[node] = at } }
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let hovers = w.eph.pointer is .Hovers
+    let presses = hovers || (w.eph.pointer is .Touches { .. })
+    let moved = false
+
+    let spots: Vec<Spot> = []
+    let zones: Vec<Zone> = []
+    let stills: Vec<Still> = []
+    let (tip, tip_at): (u64, ui.Rect) = (0, s.over.tip_at)
+    {
+        let scr = s.sessions[s.now].screen
+        for l in scr.layers {
+            if drawn[l.node] == NEVER { continue }
+            let from = if drawn[l.from] == NEVER { ui.Rect.zero() } else { w.slab.shown.presented[drawn[l.from]] }
+            spots.push(Spot { tag: scr.nodes[l.node].tag, from, panel: w.slab.shown.presented[drawn[l.node]] })
+        }
+        // A browser's own fields are above everything, so it takes away those that are covered, and
+        // their words with them. The words are drawn in their place.
+        let hidden = if s.platform != "web" { 0u64 } else if s.menu { drawn.len() } else { scr.floor() }
+        for i in 0..hidden {
+            if drawn[i] == NEVER || !(scr.nodes[i].kind is .Input) { continue }
+            let at = w.slab.shown.presented[drawn[i]]
+            if same(at, cut(at, w.slab.shown.clip[drawn[i]])) { stills.push(Still { node: i, at }) }
+        }
+        if scr.picking {
+            let covered: u64 = 0
+            for i in 0..drawn.len() {
+                if drawn[i] == NEVER || !scr.nodes[i].pickable() { continue }
+                let at = cut(w.slab.shown.presented[drawn[i]], w.slab.shown.clip[drawn[i]])
+                if at.w < 2.0 || at.h < 1.0 { continue }
+                zones.push(Zone { node: i, at, glass: i >= covered })
+                if i >= covered { covered = scr.nodes[i].end }
+            }
+        }
+    }
+    if stills.len() != s.over.stills.len() || spots.len() != s.over.spots.len() || zones.len() != s.over.zones.len() { moved = true }
+    else {
+        for i in 0..spots.len() { if spots[i].tag != s.over.spots[i].tag || !same(spots[i].from, s.over.spots[i].from) || !same(spots[i].panel, s.over.spots[i].panel) { moved = true } }
+        for i in 0..zones.len() { if zones[i].node != s.over.zones[i].node || zones[i].glass != s.over.zones[i].glass || !same(zones[i].at, s.over.zones[i].at) { moved = true } }
+    }
+    s.over.spots = move spots
+    s.over.zones = move zones
+    s.over.stills = move stills
+    let aim = s.over.aim
+    if presses { s.take_aim(x, y) } else { s.over.aim = .None }
+    if aim != s.over.aim { moved = true }
+
+    if hovers && !s.menu {
+        let scr = s.sessions[s.now].screen
+        for i in s.over.reach(scr, x, y)..drawn.len() {
+            if drawn[i] == NEVER || scr.nodes[i].tip.len() == 0 { continue }
+            let at = cut(w.slab.shown.presented[drawn[i]], w.slab.shown.clip[drawn[i]])
+            if at.contains(x, y) { tip = scr.nodes[i].tag; tip_at = at }
+        }
+    }
+    s.over.tip_at = tip_at
+    if tip != s.over.tip {
+        if s.over.tip_on { moved = true }
+        ui.dispatch_with(mut w, mut s, .Rest { tag: tip }, draw, on)
+    }
+    moved
+}
+
+/// Moves the focus into a layer that dims what is below, so that nobody types in a field they cannot
+/// see, and back to where it was when the layer goes.
+pub fn Model.usher(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
+    let to: Option<ui.Id> = .None
+    let quiet = true
+    let now: Vec<u64> = []
+    {
+        let scr = s.sessions[s.now].screen
+        for l in scr.layers { if l.dim { now.push(scr.nodes[l.node].tag) } }
+        while s.over.open.len() > 0 && !now.contains(s.over.open[s.over.open.len() - 1].tag) {
+            let last = s.over.open[s.over.open.len() - 1]
+            s.over.open.truncate(s.over.open.len() - 1)
+            to = .Some(if w.rect_of(last.back) is .Some(_) { last.back } else { ui.Id.none() })
+            quiet = last.quiet
+        }
+        for l in scr.layers {
+            let tag = scr.nodes[l.node].tag
+            if !l.dim || (s.over.open.any { o => o.tag == tag }) { continue }
+            let back = if to is .Some(id) { id } else if w.focused().is_none() { s.held.id } else { w.focused() }
+            s.over.open.push(Opened { tag, back, quiet: !s.over.ring })
+            let into = ui.Id.none()
+            for i in l.node..scr.nodes[l.node].end {
+                // On a phone the focus brings up a keyboard, so there only a view that asks gets it.
+                if scr.nodes[i].kind is .Input && (scr.nodes[i].focus || (into.is_none() && s.width >= PHONE)) { into = field_id(scr.nodes[i].anchor) }
+            }
+            to = .Some(into)
+            quiet = true
+        }
+    }
+    let ring = !w.focused().is_none() && !w.eph.pointer_focus && !(w.slab.v.fields.any { f => f.id == w.focused() })
+    let turned = ring != s.over.ring
+    s.over.ring = ring
+    let .Some(id) = to else { return turned && s.sessions[s.now].screen.floor() > 0 }
+    s.held = Held { id, news: s.news }
+    if id == w.focused() { return false }
+    ui.dispatch_with(mut w, mut s, .Refocus { id }, draw, on)
+    w.eph.pointer_focus = quiet
+    true
+}
+
+/// The space beside a layer is a control to the engine, but not to someone who moves with Tab. From it
+/// the focus goes on to the first control in the layer, or to the last when it came from the first.
+pub fn Model.pass_by(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
+    let .Some(b) = w.routing.current else { return false }
+    if w.focused().is_none() || s.sessions[s.now].screen.layers.len() == 0 { return false }
+    let (first, last) = (ui.Id.none(), ui.Id.none())
+    let end: u64 = 0
+    for i in 0..w.slab.v.decl.len() {
+        let msg = w.slab.v.decl.msg[i]
+        if w.slab.v.decl.id[i] == w.focused() {
+            let .Some(m) = msg else { return false }
+            if m.to_u64() >= w.bindings[b].msgs.len() || !(w.bindings[b].msgs[m.to_u64()] is .Away { .. }) { return false }
+            end = w.slab.v.decl.end[w.slab.v.decl.parent[i].to_u64()].to_u64()
+        } else if i < end {
+            let id = w.slab.v.decl.id[i]
+            if msg is .None && !(w.slab.v.fields.any { f => f.id == id }) { continue }
+            if first.is_none() { first = id }
+            last = id
+        }
+    }
+    if first.is_none() { return false }
+    ui.dispatch_with(mut w, mut s, .Refocus { id: if s.held.id == first { last } else { first } }, draw, on)
+    true
+}
+
+/// How the pointer should look where it is.
+pub fn cursor(s: Model, w: ui.Scene<Msg>) -> ui.PointerCursor {
+    if !(w.eph.pointer is .Hovers) || w.hovered().is_none() { return .Default }
+    for f in w.slab.v.fields { if f.id == w.hovered() { return .Text } }
+    let .Some(b) = w.routing.current else { return .Default }
+    for i in 0..w.slab.v.decl.len() {
+        if w.slab.v.decl.id[i] != w.hovered() { continue }
+        let .Some(m) = w.slab.v.decl.msg[i] else { return .Default }
+        if m.to_u64() >= w.bindings[b].msgs.len() { return .Default }
+        return match w.bindings[b].msgs[m.to_u64()] { .Nop | .Away { .. } => .Default, .Pick => if s.over.aim is .Some(_) { .Pointer } else { .Default }, _ => .Pointer }
+    }
+    .Default
+}
+
+// Drawing
+
+/// Opens a box whose content starts at a point of the window. Close it with `v.end`.
+priv fn open_at(key: str, x: f32, y: f32, mut v: ui.View<Msg>) -> ui.Group {
+    v.open_col(key, ui.Box { h: .Fill, pad: ui.Insets { left: ui.nonneg_f32(x), top: ui.nonneg_f32(y), right: 0.0, bottom: 0.0, specified: true } })
+}
+
+/// The space between a layer and the edge of the window, and between a menu and what it hangs from.
+priv const EDGE: f32 = 8.0
+priv const HANG: f32 = 4.0
+
+/// Draws layer `i` of `t` over what is there.
+priv fn draw_layer(k: Look, s: Model, t: Screen, i: u64, keep: Store, wide: f32, high: f32, mut v: ui.View<Msg>) {
+    let l = t.layers[i].clone()
+    let n = t.nodes[l.node].clone()
+    let (under, bottom, right, top) = (l.place == "under", l.place == "bottom", l.place == "right", l.place == "top")
+    let phone = k.narrow
+    let sheet = bottom && phone
+    let spot = Spot { tag: 0, from: ui.Rect.zero(), panel: ui.Rect.zero() }
+    for p in s.over.spots { if p.tag == n.tag { spot = p } }
+    let placed = !under || spot.tag != 0
+
+    let margin: f32 = if sheet || right { 0.0 } else if under { EDGE } else { 16.0 }
+    let room = ui.nonneg_f32(wide - margin * 2.0)
+    let normal: ui.Sizing = if under { .Fixed { pt: 240.0 } } else if right { .Fixed { pt: if phone { wide } else { 400.0 } } } else if sheet { .Fixed { pt: wide } }
+        else if top { .Fixed { pt: 560.0 } } else if bottom { if l.modal() { .Fixed { pt: 560.0 } } else { .Hug } } else { .Fixed { pt: 480.0 } }
+    let w: ui.Sizing = match n.w ?? normal {
+        .Fixed { pt } => .Fixed { pt: std.num.min<f32>(pt, room) }
+        .Hug => .Hug
+        .Fill => .Fixed { pt: std.num.min<f32>(if under && spot.tag != 0 { spot.from.w } else { room }, room) }
+    }
+
+    // How far down it starts, and how tall it may be.
+    let start: f32 = if right || sheet { 0.0 } else if top { if l.dim { std.num.min<f32>(high * 0.12, 72.0) } else { 12.0 } } else { margin }
+    let most = ui.nonneg_f32(high - start - margin)
+    if sheet { most = high * 0.88 }
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    if under && placed {
+        let below = high - EDGE - spot.from.bottom() - HANG
+        let above = spot.from.y - HANG - EDGE
+        if spot.panel.h <= below + 0.5 || below >= above { most = below; y = spot.from.bottom() + HANG }
+        else { most = above; y = spot.from.y - HANG - std.num.min<f32>(spot.panel.h, above) }
+        x = if n.align == "end" { spot.from.right() - spot.panel.w } else if n.align == "center" { spot.from.x + (spot.from.w - spot.panel.w) / 2.0 } else { spot.from.x }
+        x = std.num.clamp<f32>(x, EDGE, std.num.max<f32>(EDGE, wide - EDGE - spot.panel.w))
+    }
+    if n.max_h > 0.0 { most = std.num.min<f32>(most, n.max_h) }
+    let tall = n.tall && n.h is .None
+    let h: ui.Sizing = if right { .Fill } else if tall { .Fixed { pt: std.num.min<f32>(most, if sheet { most } else { 480.0 }) } }
+        else { match n.h ?? .Hug { .Fixed { pt } => .Fixed { pt: std.num.min<f32>(pt, most) }, .Fill => .Fixed { pt: most }, .Hug => .Hug } }
+
+    let over = v.open_stack("layer ${n.tag}", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: l.modal() }) })
+    // Only the shade fades in. The panel is there at once, so that it can be used at once.
+    if l.dim {
+        v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.56)), fade_enter: true }) })
+        v.decorative()
+    }
+    if l.away.len() > 0 {
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Away { tag: n.tag })
+        v.decorative()
+    }
+    let g = if under { open_at("at", x, y, mut v) } else {
+        v.open_col("at", ui.Box {
+            h: .Fill, align: if right { .End } else { .Center }, justify: if bottom { .End } else if top || right { .Start } else { .Center }
+            pad: ui.Insets { left: margin, top: start, right: margin, bottom: margin, specified: true }
+        })
+    }
+    let round = n.radius ?? (if right { 0.0 } else { k.card.radius })
+    let pad = if n.pad.specified { n.pad } else { ui.Insets.all(if under { 6.0 } else if !l.modal() { 8.0 } else { 16.0 }) }
+    let gap = n.gap ?? (if under { 2.0 } else { k.gap })
+    let bg = n.bg ?? k.card.bg ?? k.p.surface
+    let style = v.style(ui.Style {
+        overlay: true, blocks_input: true, clip_children: true, bg: .Some(bg), border: .Some(n.border ?? k.p.line), border_w: 1.0, radius: round
+        radii: if sheet && n.radius is .None { .Some(ui.CornerRadii { tl: 16.0, tr: 16.0, br: 0.0, bl: 0.0 }) } else { .None }
+        shadow_blur: if under { 24.0 } else { 40.0 }, shadow_dy: if under { 8.0 } else { 16.0 }, shadow_alpha: 0.45
+        opacity: if placed { n.opacity } else { 0.0 }
+    })
+    let first = v.decl.id.len()
+    let bare = !t.has(l.node, .Scroll)
+    let align = if under { ui.Align.Start } else { align_of(n.align, .Start) }
+    let panel = v.open_col("panel", ui.Box { w, h, style, max_w: n.max_w, min_w: n.min_w, min_h: n.min_h, max_h: most, pad: if bare { ui.Insets.zero() } else { pad }, gap, align })
+    if n.label.len() > 0 { v.describe(0, n.label) }
+    let inside = Place { row: false, room: ui.nonneg_f32((if w is .Fixed { pt } { pt } else { room }) - pad.left - pad.right), over: true }
+    if bare {
+        // Whatever the window's size, all of it can be reached.
+        let body = v.open_scroll("body", ui.Box { w: if w is .Hug { .Hug } else { .Fill }, h: if h is .Hug { .Hug } else { .Fill }, max_h: most, pad, gap })
+        let c = v.open_col("in", ui.Box { w: if w is .Hug { .Hug } else { .Fill }, gap, align })
+        children(k, t.nodes, keep, l.node, inside, mut v)
+        v.end(move c)
+        v.end(move body)
+    } else { children(k, t.nodes, keep, l.node, inside, mut v) }
+    v.end(move panel)
+    v.msgs.push(.Note { node: l.node, drawn: first })
+    v.end(move g)
+    if t.picking { outlines(k, s, t, l.node, n.end, wide, mut v) }
+    v.end(move over)
+}
+
+/// Lies over the nodes from `from` to `to` in select mode, so that a press selects: clear glass over
+/// all of them, an outline around the one under the pointer, and around those selected.
+priv fn outlines(k: Look, s: Model, t: Screen, from: u64, to: u64, wide: f32, mut v: ui.View<Msg>) {
+    for z in s.over.zones {
+        if z.node < from || z.node >= to { continue }
+        let tag = t.nodes[z.node].tag
+        if z.glass {
+            let g = open_at("glass $tag", z.at.x, z.at.y, mut v)
+            v.rect("glass", ui.Box { w: .Fixed { pt: z.at.w }, h: .Fixed { pt: z.at.h }, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+            v.on_click(.Pick)
+            v.describe(0, "Select")
+            v.end(move g)
+        }
+        let aimed = s.over.aim == .Some(z.node)
+        let has = t.selected(z.node).len() > 0
+        if !aimed && !has { continue }
+        let edge = if has { k.p.accent } else { k.p.text.with_alpha(0.6) }
+        // A line as tight as the letters would be hard to read.
+        let air: f32 = if t.nodes[z.node].kind is .Text | .Check | .Link | .Badge | .Icon | .Logo { 3.0 } else { 0.0 }
+        let g = open_at("line $tag", z.at.x - air, z.at.y - air, mut v)
+        v.rect("line", ui.Box { w: .Fixed { pt: z.at.w + air * 2.0 }, h: .Fixed { pt: z.at.h + air * 2.0 }, style: v.style(ui.Style {
+            bg: .Some(if has { k.p.accent.with_alpha(0.06) } else { ui.Color.clear() }), border: .Some(edge), border_w: 1.5, radius: t.nodes[z.node].radius ?? 4.0
+        }) })
+        v.decorative()
+        v.end(move g)
+    }
+    let .Some(i) = s.over.aim else { return }
+    if i < from || i >= to { return }
+    let at = s.over.zone(i) ?? ui.Rect.zero()
+    let kind = kind_word(t.nodes[i].kind)
+    let words = clipped(words_of(t.nodes, i), 36)
+    note(k, "name", kind, if words == kind { "" } else { words }, at, true, wide, mut v)
+}
+
+/// How tall a note is.
+priv const NOTE_H: f32 = 24.0
+
+/// A line of small words beside `at`: above it or below it, and inside the window.
+priv fn note(k: Look, key: str, first: str, then: str, at: ui.Rect, above: bool, wide: f32, mut v: ui.View<Msg>) {
+    let pt = k.sizes[0]
+    let w = k.text_w(first, pt, ui.FACE_MEDIUM) + (if then.len() > 0 { k.text_w(then, pt, ui.FACE_REGULAR) + 8.0 } else { 0.0 }) + 18.0
+    let (over, below) = (at.y - NOTE_H - 4.0, at.bottom() + 4.0)
+    let high = v.height()
+    let y = if above { if over >= 0.0 { over } else if below + NOTE_H <= high { below } else { at.y + 4.0 } } else { if below + NOTE_H <= high { below } else { std.num.max<f32>(over, 0.0) } }
+    let x = std.num.clamp<f32>(if above { at.x } else { at.x + (at.w - w) / 2.0 }, 4.0, std.num.max<f32>(4.0, wide - w - 4.0))
+    let g = open_at(key, x, y, mut v)
+    let style = v.style(ui.Style { bg: .Some(k.p.raised), border: .Some(k.p.line), border_w: 1.0, radius: 6.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.3 })
+    let r = v.open_row("words", ui.Box { w: .Hug, h: .Fixed { pt: NOTE_H }, gap: 8.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style })
+    v.text("a", first, v.style(ui.Style { font: ui.Font.sized(pt, ui.FACE_MEDIUM), color: .Some(k.p.text) }))
+    if then.len() > 0 { v.text("b", then, v.style(ui.Style { font: ui.Font.sized(pt, ui.FACE_REGULAR), color: .Some(k.p.muted) })) }
+    v.end(move r)
+    v.decorative()
+    v.end(move g)
+}
+
+/// The words of a covered field.
+priv fn still(k: Look, s: Model, n: Node, at: ui.Rect, mut v: ui.View<Msg>) {
+    let keep = s.sessions[s.now].keep
+    let value = if n.bind.len() > 0 { keep.live_text(n.bind) } else { keep.draft(n.name) }
+    let ink = if value.len() > 0 { k.input.color } else { k.p.muted }
+    let g = open_at("still ${n.tag}", at.x, at.y, mut v)
+    let style = v.style(ui.Style { font: ui.Font.sized(k.field_pt(), ui.FACE_REGULAR), color: .Some(ink), pad: k.middle(k.input.pad + 1.0, at.h, k.field_pt()) })
+    let c = v.open_col("in", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: v.style(ui.Style { clip_children: true }) })
+    v.text_box("words", if value.len() > 0 { value } else { n.text }, .Fill, .Fill, style)
+    v.end(move c)
+    v.end(move g)
+}
+
+/// Draws everything that stands over the screen.
+priv fn draw_over(k: Look, s: Model, wide: f32, high: f32, mut v: ui.View<Msg>) {
+    let t = s.sessions[s.now].screen
+    if t.nodes.len() == 0 { return }
+    for f in s.over.stills { if f.node < t.nodes.len() && t.nodes[f.node].kind is .Input { still(k, s, t.nodes[f.node], f.at, mut v) } }
+    if t.picking { outlines(k, s, t, 0, if t.layers.len() > 0 { t.layers[0].node } else { t.nodes.len() }, wide, mut v) }
+    for i in 0..t.layers.len() { draw_layer(k, s, t, i, s.sessions[s.now].keep, wide, high, mut v) }
+    if !s.over.tip_on || s.menu { return }
+    let .Some(i) = t.find(s.over.tip) else { return }
+    let g = v.open_stack("tip", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true }) })
+    note(k, "at", t.nodes[i].tip, if t.nodes[i].act.len() > 0 { chord_words(t.nodes[i].keys, s.apple) } else { "" }, s.over.tip_at, false, wide, mut v)
+    v.end(move g)
+}
+
+/// Listens for the keys that do something now. It is drawn last and over everything, because the
+/// engine keeps keys from what is behind a modal layer.
+priv fn draw_keys(s: Model, mut v: ui.View<Msg>) {
+    let modal = s.menu || (!s.pairing() && s.sessions[s.now].screen.floor() > 0)
+    let g = v.open_col("keys", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { overlay: modal, blocks_input: false }) })
+    v.key(.Escape, ui.Mods {}, .Escape)
+    for b in s.bound() { v.key(b.key, b.mods, hit(s.sessions[s.now].screen.nodes[b.node], s.sessions[s.now].keep)) }
+    v.end(move g)
+}

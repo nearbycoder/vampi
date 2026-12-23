@@ -12,6 +12,9 @@ pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
 
 /// `{"agent":"claude","model":"opus","effort":"high"}`: any of the three. It changes this screen's
 /// chat, and is what new chats start with. A blank model or effort is the vendor's default.
+///
+/// With `"for":"new"` it leaves the open chat alone. An agent by itself is then the one new chats
+/// use; with a model or effort, that is what new chats with this agent start with.
 priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let chat = glamour.str_at(seat(who)?, "chat")
     let agent = if has(a, "agent") { glamour.str_at(a, "agent") } else if chat.len() > 0 { chat_field(chat, "agent")? } else { default_agent()? }
@@ -20,6 +23,10 @@ priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } 
     let picked = std.json.object()
     for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(glamour.str_at(a, name))) } }
     let picked = picked.finish()
+    if glamour.str_at(a, "for") == "new" {
+        if picked.len() == 0 { return crypt.set_meta("agent", agent)? }
+        return update("agents", agent, picked)?
+    }
     if chat.len() > 0 && chat_field(chat, "status")? == "running" { fail Refused { why: "wait for the agent to finish, or stop it first" } }
     crypt.set_meta("agent", agent)?
     update("agents", agent, picked)?
@@ -149,4 +156,26 @@ priv fn recover_agents() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
         let why = if task == "models" { "" } else { "Vampi stopped while ${agent_name(v)} was ${busy_words(task)}. Try again." }
         update("agents", glamour.str_at(v, "id"), task_fields("", "", why))?
     }
+}
+
+/// The answer Vampi adds to a vendor's question about one of Vampi's own tools.
+priv const ALWAYS: str = "vampi-always"
+
+priv fn with_always(options: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(ALWAYS))
+    o.push("name", text("Always allow Vampi's own tools"))
+    let all = nodes_in(options)
+    all.push(o.finish())
+    list_of(all)
+}
+
+/// Whether the person said that this agent may use Vampi's own tools without asking.
+priv fn is_trusted(agent: str) -> bool needs { sql.Db } fails { sql.Error } {
+    glamour.truthy(glamour.at(crypt.get("agents", agent)? ?? empty(), "trusted"))
+}
+
+/// Turned on by answering a question with `ALWAYS`, and off by `{"trust":"antigravity","on":false}`.
+priv fn trust(agent: str, on: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if crypt.get("agents", agent)? is .Some(_) { update("agents", agent, one("trusted", if on { flag(true) } else { .Null }))? }
 }

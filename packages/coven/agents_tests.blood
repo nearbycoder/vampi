@@ -114,3 +114,53 @@ test "opening the agents asks what is left of their plans, and a chat can find t
         assert known("claude", "limits")? == ""
     }
 }
+
+test "a choice for new chats leaves the open chat alone" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        found()?
+        on_news("codex", json(r#"{"name":"Codex","status":"ready","version":"1"}"#))?
+        let fx: Vec<Effect> = []
+        let chat = start_chat("Hi", mut fx)?
+        // The chat is working, which would refuse a change to the chat itself.
+        assert press(r#"{"agent":"codex","for":"new"}"#)? == ""
+        assert (crypt.meta("agent")? ?? "") == "codex" && chat_field(chat, "agent")? == "claude"
+        assert press(r#"{"agent":"claude","model":"big","effort":"high","for":"new"}"#)? == ""
+        assert (crypt.meta("agent")? ?? "") == "codex"
+        assert known("claude", "model")? == "big" && chat_field(chat, "model")? == ""
+    }
+}
+
+test "a person can always allow Vampi's own tools, and nothing else, and take it back" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        found()?
+        let fx: Vec<Effect> = []
+        let chat = start_chat("Hi", mut fx)?
+        let once = json(r#"[{"id":"once","name":"Allow once"}]"#)
+        assert press(r#"{"trust":"claude","on":true}"#)?.starts_with("no: ")
+        assert press(r#"{"toggle":"agents/claude","field":"trusted"}"#)?.starts_with("no: ")
+        // A question about anything else has no "always".
+        on_ask(chat, "a1", "Run a command?", once, "", mut fx)?
+        let other = crypt.under("asks", chat, 5)?[0]
+        assert !glamour.at(other, "options").encode().contains("vampi-always")
+        let id = glamour.str_at(other, "id")
+        let _ = press("{\"answer\":\"$id\",\"option\":\"vampi-always\"}")?
+        assert known("claude", "trusted")? == ""
+
+        on_ask(chat, "a2", "Edit a view?", once, "once", mut fx)?
+        for a in crypt.under("asks", chat, 5)? {
+            if glamour.str_at(a, "own") != "once" { continue }
+            let id = glamour.str_at(a, "id")
+            act(me(), json("[{\"answer\":\"$id\",\"option\":\"vampi-always\"}]"), empty(), mut fx)?
+        }
+        assert known("claude", "trusted")? == "true"
+        assert fx[fx.len() - 1] is .Answer { ask: "a2", option: "once" }
+        let asked = crypt.under("asks", chat, 9)?.len()
+        on_ask(chat, "a3", "Edit a view?", once, "once", mut fx)?
+        assert fx[fx.len() - 1] is .Answer { ask: "a3", option: "once" }
+        assert crypt.under("asks", chat, 9)?.len() == asked
+        on_ask(chat, "a4", "Run a command?", once, "", mut fx)?
+        assert crypt.under("asks", chat, 9)?.len() == asked + 1
+
+        assert press(r#"{"trust":"claude","on":false}"#)? == "" && known("claude", "trusted")? == ""
+    }
+}
