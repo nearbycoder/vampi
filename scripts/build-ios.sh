@@ -23,6 +23,10 @@ find_ui() {
     echo "Blood has not fetched ui" >&2
     return 1
 }
+# A library has only what its own package exports, so the calls for the glue are there twice.
+diff <(sed 's/^namespace vampi_phone$/namespace vampi_iphone/' apps/android/src/app.blood) $app/src/app.blood ||
+    { echo "$app/src/app.blood has to have what apps/android/src/app.blood has." >&2; exit 1; }
+
 if ! find_ui >/dev/null 2>&1; then blood pkg fetch; fi
 ui=$(find_ui)
 
