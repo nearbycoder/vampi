@@ -68,9 +68,9 @@ priv fn signin(c: Chore, news: std.sync.Sink<News>, control: Control) -> std.jso
         if path.is_empty() || is_expected(control, chore_name(c.agent)) { return obj([]) }
         if c.task == "usage" { return obj(usage_fields(c.agent, path, control)) }
         let now = standing(c.agent, path)
-        let out = account_fields(c.agent, now)
-        if now.account == "in" { for f in usage_fields(c.agent, path, control) { out.push(f.clone()) } }
-        return obj(out)
+        // At once, because reading the limits takes the network.
+        tell(news, c.agent, obj(account_fields(c.agent, now)))
+        return obj(if now.account == "in" { usage_fields(c.agent, path, control) } else { [] })
     }
     let trouble = if path.is_empty() { "$name is not installed on this machine." } else {
         let f = Flow { agent: c.agent.clone(), name, path: path.clone(), until: std.sys.Clock.now() + SIGN_IN_NS }
@@ -124,7 +124,7 @@ priv fn standing(agent: str, path: str) -> Standing needs { std.sys.Process, std
     let said = run_short(path, match agent {
         "claude" => ["auth", "status", "--json"],
         "antigravity" => ["login", "--status"],
-        // On its own, so that a look does not leave OpenCode's service running.
+        // On its own, so that a look does not leave OpenCode's shared server running.
         _ => ["--standalone", "auth", "list", "--format", "json"],
     })
     if said.timed_out { return Standing { account: "" } }
@@ -265,8 +265,9 @@ priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 /// One sign-in from press to end. `watch` is whether being signed in now means that it is done.
 priv struct Flow { agent: str, name: str, path: str, until: u64, watch: bool = false, look_at: u64 = 0 }
 
-/// How one try ended. `Again` is a code that the program refused by ending.
-priv enum Outcome { In, Stopped, Late, Again, Failed { why: str } }
+/// How one try ended. `Again` is a code that the program refused by ending, `NoPage` a program that
+/// ended before it showed anything.
+priv enum Outcome { In, Stopped, Late, Again, NoPage { why: str }, Failed { why: str } }
 
 /// What a person must see or do now.
 priv struct Page { link: str = "", code: str = "", wants_code: bool = false }
@@ -288,6 +289,7 @@ priv fn sign_in(flow: Flow, method: str, news: std.sync.Sink<News>, control: Con
     f.watch = f.agent != "opencode" && standing(f.agent, f.path).account == "out"
     f.look_at = std.sys.Clock.now() + ELSEWHERE_NS
     let step = ""
+    let tries: u64 = 1
     loop {
         let end = try { if f.agent == "codex" { codex_try(mut f, way, news, control)? } else { program_try(mut f, way, step, news, control)? } } catch {
             e => Outcome.Failed { why: "Could not start ${f.name}: ${std.text.show(e)}" },
@@ -300,12 +302,25 @@ priv fn sign_in(flow: Flow, method: str, news: std.sync.Sink<News>, control: Con
             .Stopped => return "",
             .Late => return "Nobody finished the sign-in within 15 minutes. Try again.",
             .Failed { why } => return why,
+            .NoPage { why } => {
+                // A server of OpenCode's that just started may not know every way in yet, and the one
+                // it shares may not start at all. So each gets a turn.
+                if f.agent != "opencode" || tries == 3 { return why }
+                tries += 1
+                way.args = if way.args[0] == "--standalone" { way.args[1..way.args.len()].to_vec() } else { all_args(way) }
+            }
             .Again => {
                 step = WRONG_CODE.clone()
                 show(news, f.agent, "That code did not work. Getting a new page.", Page {})
             }
         }
     }
+}
+
+priv fn all_args(way: Way) -> Vec<str> {
+    let out: Vec<str> = ["--standalone"]
+    for a in way.args { out.push(a.clone()) }
+    out
 }
 
 priv fn show(news: std.sync.Sink<News>, agent: str, step: str, p: Page) {
@@ -386,7 +401,8 @@ priv fn converse(mut child: std.sys.IoChild, mut f: Flow, first: str, news: std.
         if child.wait_within(TICK_NS)? is .Some(exit) {
             if exit is .Code { code: 0 } { return .In }
             if sent { return .Again }
-            return .Failed { why: refusal(f.name, last_in(std.sys.decode_utf8_lossy(said.view_of().to_vec()))) }
+            let why = refusal(f.name, cause_in(std.sys.decode_utf8_lossy(said.view_of().to_vec())))
+            return if page.link.is_empty() { .NoPage { why } } else { .Failed { why } }
         }
         if page.link.is_empty() && std.sys.Clock.now() - began > PAGE_NS {
             return .Failed { why: "${f.name} did not show a page to sign in on. Check this machine's internet connection, then try again." }
@@ -425,6 +441,12 @@ priv fn is_code(typed: str) -> bool {
     if typed.is_empty() || typed.len() > 4096 { return false }
     for i in 0..typed.len() { if typed.byte(i) <= ' ' || typed.byte(i) == 127 { return false } }
     true
+}
+
+/// The last line, or the one OpenCode marks as its trouble.
+priv fn cause_in(said: str) -> str {
+    for line in shown_lines(said) { if line.starts_with("■") { return short(line.replace("■", "").trim()) } }
+    last_in(said)
 }
 
 /// A vendor's reason, unless it might hold a code, a link or someone's address.
@@ -557,7 +579,7 @@ priv fn sign_out(f: Flow, which: str, news: std.sync.Sink<News>) -> str needs { 
             }
             if found.is_empty() { return "OpenCode has no login of its own to remove." }
             if found.len() > 1 { return "OpenCode is signed in to more than one account. On the machine Vampi runs on, run `opencode auth logout` to choose one." }
-            run_short(f.path, ["auth", "logout", found[0].0.clone(), found[0].1.clone()]).status is .Code { code: 0 }
+            run_short(f.path, ["--standalone", "auth", "logout", found[0].0.clone(), found[0].1.clone()]).status is .Code { code: 0 }
         }
         "antigravity" => run_short(f.path, ["logout"]).status is .Code { code: 0 },
         _ => run_short(f.path, ["auth", "logout"]).status is .Code { code: 0 },
