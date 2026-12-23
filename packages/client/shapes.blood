@@ -492,7 +492,7 @@ priv fn blend(a: u32, b: u32, e: f32) -> u32 {
 }
 priv fn Ink.at(k: Ink, t: f32) -> u32 { let t = std.num.clamp<f32>(t, 0.0, 1.0); if k.stops < 2 { k.from } else if k.stops == 2 { blend(k.from, k.to, t) } else if t < 0.5 { blend(k.from, k.via, t * 2.0) } else { blend(k.via, k.to, t * 2.0 - 1.0) } }
 priv fn Ink.solid(k: Ink, opacity: f32) -> bool { opacity > 0.995 && (k.from & 255) == 255 && (k.stops < 2 || (k.to & 255) == 255) && (k.stops < 3 || (k.via & 255) == 255) }
-/// The ground of a shape that reaches from `(x0, y0)` to `(x1, y1)`, in points.
+/// The ground of a shape that reaches from `(x0, y0)` to `(x1, y1)`, in points: the last one that is under nearly all of it.
 priv fn Drawing.behind(d: Drawing, x0: f32, y0: f32, x1: f32, y1: f32) -> Behind {
     let i = d.covers.len()
     let least = i - std.num.min<u64>(i, 200)
@@ -500,10 +500,14 @@ priv fn Drawing.behind(d: Drawing, x0: f32, y0: f32, x1: f32, y1: f32) -> Behind
     under.fade = d.fade
     under.page = under.at(0.5)
     if d.as_light { under.as_light = true; return under }
+    // Only what shows of it counts.
+    let (ax, ay, bx, by) = (x0, y0, x1, y1)
+    if d.clip { ax = std.num.clamp<f32>(x0, 0.0, d.w); bx = std.num.clamp<f32>(x1, 0.0, d.w); ay = std.num.clamp<f32>(y0, 0.0, d.h); by = std.num.clamp<f32>(y1, 0.0, d.h) }
+    let (sx, sy) = (std.num.max<f32>((bx - ax) * 0.05, 0.5), std.num.max<f32>((by - ay) * 0.05, 0.5))
     while i > least {
         i -= 1
         let c = d.covers[i]
-        if x0 < c.x0 - 0.5 || y0 < c.y0 - 0.5 || x1 > c.x1 + 0.5 || y1 > c.y1 + 0.5 { continue }
+        if ax < c.x0 - sx || ay < c.y0 - sy || bx > c.x1 + sx || by > c.y1 + sy { continue }
         let b = c.along(x0, y0, x1, y1)
         if d.fade < 1.0 { b.from = blend(under.page, b.from, d.fade); b.via = blend(under.page, b.via, d.fade); b.to = blend(under.page, b.to, d.fade) }
         return Behind { fade: d.fade, page: under.page, own: true, ..b }
