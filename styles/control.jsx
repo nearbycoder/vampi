@@ -7,7 +7,7 @@ import { OfflineBar } from 'screens/offline'
 import { PageTrouble } from 'screens/notices'
 import { TryBar } from 'screens/styles'
 import { Question } from 'screens/questions'
-import { ago, clock } from 'kit/words'
+import { ago, clock, date, daysAgo } from 'kit/words'
 import Chat from 'screens/chat'
 
 export const style = {
@@ -40,7 +40,7 @@ function useLog() {
     ...chats.slice(0, 10).map(c => ({ id: c.id, at: c.at_ms, tone: c.waits ? 'warn' : c.status === 'running' ? 'accent' : c.unread ? 'good' : 'muted', text: c.title || 'New chat', more: c.waits ? 'waits for your answer' : c.status === 'running' ? c.activity || 'working' : c.unread ? 'answered' : 'done', go: () => app.open('chat', { chat: c.id }) })),
     ...changes.filter(c => c.at_ms).map(c => ({ id: 'ch' + c.id, at: c.at_ms, tone: 'muted', text: c.title, more: c.text ?? 'changed', go: () => c.page && app.open(c.page) }))].sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
 }
-const LogLine = ({ l }) => <Row w="fill" h={screen.narrow ? 40 : 24} gap={12} pad={[12, 0]} hover={{ bg: 'raised' }} label={l.text} onPress={l.go}><Text mono size={12} color="muted" w={40}>{l.at ? clock(l.at) : ''}</Text><Col w={8} h={8} radius={4} bg={l.tone} /><Text size={15} lines={1}>{l.text}</Text><Text size={15} color="muted" lines={1} grow>{l.more}</Text></Row>
+const LogLine = ({ l }) => <Row w="fill" h={screen.narrow ? 40 : 24} gap={12} pad={[12, 0]} hover={{ bg: 'raised' }} label={l.text} onPress={l.go}><Text mono size={12} color="muted" w={50} lines={1}>{!l.at ? '' : daysAgo(l.at) ? date(l.at) : clock(l.at)}</Text><Col w={8} h={8} radius={4} bg={l.tone} /><Text size={15} lines={1}>{l.text}</Text><Text size={15} color="muted" lines={1} grow>{l.more}</Text></Row>
 
 export function WideFrame({ frame }) {
   const { pages, waits, busy, asks, pathOf } = usePlaces(), here = useRecord('session', 'this'), at = useNow(1000), log = useLog(), W = screen.width, H = screen.height, link = linkOf(here?.link ?? 'online')
