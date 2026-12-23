@@ -251,7 +251,7 @@ uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) {
     nw_path_monitor_set_update_handler(_network, ^(nw_path_t path) {
         BOOL was = first;
         first = NO;
-        if (!was && nw_path_get_status(path) == nw_path_status_satisfied) vampiTell(TELL_ONLINE, nil);
+        if (!was) vampiTell(TELL_ONLINE, nw_path_get_status(path) == nw_path_status_satisfied ? nil : @"lost");
     });
     nw_path_monitor_start(_network);
     [self scene:scene openURLContexts:options.URLContexts];

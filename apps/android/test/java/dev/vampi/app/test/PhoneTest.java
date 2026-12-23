@@ -87,7 +87,7 @@ public final class PhoneTest extends Instrumentation {
         switch (verb) {
             case "open": return open(rest);
             case "agree": click(rest); return null;                       // a button of the system
-            case "press": tap(find(rest, true)); return null;
+            case "press": { Rect r = find(rest, true); tap(r); return "at " + r.centerX() + "," + r.centerY(); }
             case "press?": { Rect r = seek(rest, true); if (r != null) tap(r); return r == null ? "not there" : null; }
             case "hold": hold(find(rest, false), 700); return null;
             case "page": page(rest); return null;

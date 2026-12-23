@@ -4,8 +4,8 @@
 //   blood build vampi.main -o dist/bin/vampi && scripts/build-android.sh
 //   node scripts/test-android.mjs emulator-5554 [apps speed …]      every file without names
 //
-// It installs the app afresh, so it refuses real phones. In a file, {link} is the link that pairs, {url} the server, {picture} and {small}
-// two pictures; `---` ends the app and begins again. Every other line is a step of PhoneTest.java.
+// It installs the app afresh, so it refuses real phones. In a file, {link} is the link that pairs, {url} the server, {typed} the code for
+// hands and {wrong} one that is not, {picture} and {small} two pictures; `---` ends the app and begins again. Every other line is a step of PhoneTest.java.
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { crc32, deflateSync } from 'node:zlib'
 import { copied } from '../lab/fill.mjs'
+import { person } from '../lab/person.mjs'
 import { serve } from '../lab/server.mjs'
 
 const [serial, ...names] = process.argv.slice(2)
@@ -67,8 +68,8 @@ for (const name of names.length ? names : all) {
   const s = await serve({ pages: Number(pages), records: Number(records) })
   try {
     const link = `vampi://pair?url=${encodeURIComponent(seen(s.url))}&code=${s.code}`
-    const told = { link, url: seen(s.url), picture: seen(`http://127.0.0.1:${pictures.address().port}/large.png`), small }
-    const text = file.replace(/\{(link|url|picture|small)\}/g, (_, k) => told[k])
+    const told = { link, url: seen(s.url), typed: s.typed, wrong: s.typed === 'AAAA-BBBB' ? 'BBBB-AAAA' : 'AAAA-BBBB', picture: seen(`http://127.0.0.1:${pictures.address().port}/large.png`), small }
+    const text = file.replace(/\{(link|url|typed|wrong|picture|small)\}/g, (_, k) => told[k])
       // What the website copies for these files, as `clip64` and `clipped` take it.
       .replace(/\{copied ([^}]+)\}/g, (_, files) => Buffer.from(copied(...files.split(' '))).toString('base64'))
     for (const part of text.split(/^---$/m)) {
@@ -80,6 +81,16 @@ for (const name of names.length ? names : all) {
       const { stdout: said } = await later('adb', ['-s', serial, 'shell', 'am', 'instrument', '-w', '-e', 'steps', '/data/data/dev.vampi.app/files/test.steps', 'dev.vampi.app.test/.PhoneTest'], { env, encoding: 'utf8', maxBuffer: 1 << 28 })
       console.log(`${name}:${said.replace(/INSTRUMENTATION_\w+: ?\w*=?|\r/g, '')}`)
       if (!said.includes('PASSED')) { bad.push(name); break }
+    }
+    // `# the server has KIND WORD …`: asked by another device, once the server was stopped and began again.
+    const [, kind, words] = /^# the server has (\S+) (.+)$/m.exec(file) ?? []
+    if (kind && !bad.includes(name)) {
+      await s.stop(); await s.start('--pair')
+      s.token = (await (await s.post('/api/pair', { code: s.code, device: 'A second device' })).json()).token
+      const p = await person(s), rows = JSON.stringify(await p.want({ kind })), gone = words.split(' ').filter(w => !rows.includes(w))
+      p.close()
+      console.log(gone.length ? `BAD the server has no ${gone.join(', ')} in ${kind}: ${rows.slice(0, 600)}` : `ok  the server has ${words} in ${kind}`)
+      if (gone.length) bad.push(name)
     }
     for (const f of mine('ls', 'files').split(/\s+/).filter(f => /^test-.*\.png$/.test(f))) {
       writeFileSync(join(shots, f.slice(5)), execFileSync('adb', ['-s', serial, 'exec-out', 'run-as', 'dev.vampi.app', 'cat', `files/${f}`], { env, maxBuffer: 1 << 28 }))

@@ -97,7 +97,9 @@ public final class VampiActivity extends Activity {
             public void onAvailable(Network now) {
                 boolean was = first;
                 first = false;
-                if (!was) screen.post(() -> { if (Host.app == VampiActivity.this) Host.tell(Host.TELL_ONLINE, ""); });
+                if (was) return;
+                news("lost"); // From one network to another it says only this.
+                news("");
             }
 
             // Without a network when it begins, the first one that comes is news.
@@ -105,7 +107,9 @@ public final class VampiActivity extends Activity {
             public void onUnavailable() { first = false; }
 
             @Override
-            public void onLost(Network gone) { first = false; }
+            public void onLost(Network gone) { first = false; news("lost"); }
+
+            private void news(String what) { screen.post(() -> { if (Host.app == VampiActivity.this) Host.tell(Host.TELL_ONLINE, what); }); }
         };
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
         zone = new BroadcastReceiver() {

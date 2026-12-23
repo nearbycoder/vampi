@@ -18,7 +18,7 @@ pub const TELL_ENTER: u32 = 5
 pub const TELL_PASTED: u32 = 6
 /// What was picked, after `Host.pick`.
 pub const TELL_PICKED: u32 = 7
-/// There is a network again.
+/// There is a network again; or with any text the one that was there is gone.
 pub const TELL_ONLINE: u32 = 8
 /// The time zone and the locale, each on a line.
 pub const TELL_PLACE: u32 = 9
@@ -196,6 +196,14 @@ fn begin(s: Shell, move work: Work) needs { Host } {
             std.sync.Shared.release_mutex(move mail)
         }
     }
+}
+/// Ends the live connections. The core makes new ones, and while asleep it does so on waking.
+fn Shell.cut(mut s: Shell, now: f64) {
+    for h in mut s.held { hang_up(mut h) }
+    if s.asleep_at > 0.0 { return }
+    let gone = [h.line for h in s.held]
+    s.held = []
+    for line in gone { s.core.dropped(line, 0, now) }
 }
 fn hang_up(mut h: Held) {
     let box = std.mem.take(mut h.stop)
@@ -422,7 +430,8 @@ pub fn tell(handle: u64, what: u32, text: str, now: f64) -> u32 needs { Host, st
         TELL_AWAY => s.core.away(text.len() > 0)
         TELL_UP => did = s.core.released(text, now)
         TELL_ONLINE => {
-            s.core.online(now)
+            // What went over the network that is gone is dead, though nothing may ever say so.
+            if text.len() > 0 { s.cut(now) } else { s.core.online(now) }
             for f in s.photos { if f.failed { s.core.sheet.stale = true } }
             s.photos.retain(|f| !f.failed)
         }
