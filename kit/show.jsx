@@ -51,7 +51,7 @@ export function Progress({ value = 0, color = 'accent', h = 6 }) {
     <Draw w="fill" h={h}>
       {({ w }) => (
         <>
-          <Rect x={0} y={0} w={w} h={h} r={h / 2} fill="line" />
+          <Rect x={0} y={0} w={w} h={h} r={h / 2} fill="text/15" />
           {at > 0 && <Rect x={0} y={0} w={Math.max(h, w * at)} h={h} r={h / 2} fill={color} motion="smooth" />}
         </>
       )}
@@ -64,7 +64,7 @@ export function Ring({ value = 0, size = 96, thick = 9, color = 'accent', childr
   return (
     <Stack w={size} h={size} align="center" justify="center">
       <Draw w={size} h={size} x={0} y={0}>
-        <Circle cx={size / 2} cy={size / 2} r={r} stroke="line" strokeW={thick} />
+        <Circle cx={size / 2} cy={size / 2} r={r} stroke="text/15" strokeW={thick} />
         {at > 0 && <Arc cx={size / 2} cy={size / 2} r={r} from={-90} to={-90 + Math.min(359.9, 360 * at)} stroke={color} strokeW={thick} motion="smooth" />}
       </Draw>
       {children ?? <Text weight={600} size={Math.round(size / 5)}>{Math.round(at * 100) + '%'}</Text>}
@@ -98,11 +98,11 @@ export function Table({ columns, rows, onRow, empty = 'Nothing here yet' }) {
 
 const short = n => Math.abs(n) >= 1e6 ? +(n / 1e6).toFixed(1) + 'M' : Math.abs(n) >= 1e4 ? Math.round(n / 1e3) + 'k' : Math.abs(n) >= 1e3 ? +(n / 1e3).toFixed(1) + 'k' : String(+n.toFixed(1))
 
-// values: numbers, or several lists of them as series: [{ name, values }]
-export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180, axis = true, color, format = short }) {
+// values: numbers, or several lists of them as series: [{ name, values }]. Bars start at 0; a line whose values lie close together starts at the least, or at `from`.
+export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180, axis = true, from, color, format = short }) {
   const { chart } = useStyle()
   const sets = series ?? [{ values, color }]
-  const all = sets.flatMap(s => s.values), top = Math.max(...all, 0), low = Math.min(...all, 0), span = top - low || 1
+  const all = sets.flatMap(s => s.values), most = Math.max(...all), least = Math.min(...all), base = from ?? (kind !== 'bar' && least > 0 && most - least < most / 2 ? least : 0), top = Math.max(most, base), low = Math.min(least, base), span = top - low || 1
   const n = Math.max(...sets.map(s => s.values.length), 1)
   return (
     <Draw w="fill" h={h}>
@@ -116,7 +116,7 @@ export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180,
             {axis && [0, 0.5, 1].map(p => (
               <Fragment key={p}>
                 <Line x1={left} x2={w} y1={y(low + span * p)} y2={y(low + span * p)} stroke="line" strokeW={1} />
-                <Label x={left - 8} y={y(low + span * p)} anchor="end" base="middle" size={10} color="muted">{format(low + span * p)}</Label>
+                <Label x={left - 8} y={y(low + span * p)} anchor="end" base="middle" size={11} color="muted">{format(low + span * p)}</Label>
               </Fragment>
             ))}
             {sets.map((s, k) => {
@@ -133,7 +133,7 @@ export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180,
                 </Fragment>
               )
             })}
-            {labels.map((l, i) => i % every === 0 && <Label key={i} x={x(i)} y={h - 4} anchor="center" size={10} color="muted">{l}</Label>)}
+            {labels.map((l, i) => i % every === 0 && <Label key={i} x={x(i)} y={h - 4} anchor="center" size={11} color="muted">{l}</Label>)}
           </>
         )
       }}

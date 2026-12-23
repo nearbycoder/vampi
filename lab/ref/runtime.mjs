@@ -1,5 +1,6 @@
 // Runs packages/stage/stage.js on Node, for writing pages and checking them. Nothing here ships.
 import fs from 'node:fs'
+process.env.TZ ??= 'UTC' // the same pictures on every machine; set TZ to see a page elsewhere
 import vm from 'node:vm'
 import * as acorn from 'acorn'
 import jsx from 'acorn-jsx'

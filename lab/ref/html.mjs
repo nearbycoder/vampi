@@ -36,7 +36,7 @@ const css = (n, up) => {
   for (const [k, c] of [['minW', 'min-width'], ['maxW', 'max-width'], ['minH', 'min-height'], ['maxH', 'max-height']]) if (n[k] !== undefined) s.push(`${c}:${px(n[k])}`)
   if (n.pad !== undefined) s.push(`padding:${four(n.pad)}`)
   if (n.bg) s.push(`background:${paint(n.bg)}`)
-  if (n.border) { const b = n.borderW ?? 1; s.push(n.borders ? [...n.borders].map(x => `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[x]}:${b}px solid ${paint(n.border)}`).join(';') : `border:${b}px solid ${typeof n.border === 'object' ? n.border.from : n.border}`) }
+  if (n.border) { const b = n.borderW ?? 1; s.push(n.borders === '' ? '' : n.borders ? [...n.borders].map(x => `border-${{ t: 'top', r: 'right', b: 'bottom', l: 'left' }[x]}:${b}px solid ${paint(n.border)}`).join(';') : `border:${b}px solid ${typeof n.border === 'object' ? n.border.from : n.border}`) }
   if (n.radius !== undefined) s.push(`border-radius:${four(n.radius)}`)
   if (n.shadow) s.push(`box-shadow:${n.shadow.x}px ${n.shadow.y}px ${n.shadow.blur}px ${n.shadow.spread ?? 0}px ${n.shadow.color}`)
   if (n.opacity !== undefined) s.push(`opacity:${n.opacity}`)
@@ -61,7 +61,7 @@ const md = t => esc(t).split(/\n{2,}/).map(p => /^#+ /.test(p) ? `<h3>${p.replac
 const layered = n => n.t === 'layer' || !!n.kids?.some(layered) // a Layer lies over everything, so what holds one keeps no order of its own
 export const draw = (n, up = 'col', base = '#fff') => {
   const st = x => `style="${[...css(n, up), ...x].join(';').replaceAll('"', "'")}"${ev(n)}`, kids = (u = n.t) => (n.kids ?? []).map(k => draw(k, u, n.color ?? base)).join('')
-  const flow = [`gap:${px(n.gap ?? 0)}`, `align-items:${FLOW[n.align] ?? (n.t === 'row' ? 'center' : 'flex-start')}`, `justify-content:${FLOW[n.justify] ?? 'flex-start'}`]
+  const flow = [`gap:${Array.isArray(n.gap) ? `${n.gap[1]}px ${n.gap[0]}px` : px(n.gap ?? 0)}`, `align-items:${FLOW[n.align] ?? (n.t === 'row' ? 'center' : 'flex-start')}`, `justify-content:${FLOW[n.justify] ?? 'flex-start'}`]
   switch (n.t) {
     case 'col': return `<div ${st(['display:flex;flex-direction:column', ...flow])}>${kids()}</div>`
     case 'row': return `<div ${st(['display:flex', n.wrap ? 'flex-wrap:wrap' : '', ...flow])}>${kids()}</div>`
@@ -89,6 +89,7 @@ export const draw = (n, up = 'col', base = '#fff') => {
   return ''
 }
 export const pageHtml = (tree, fonts = fontCss()) => `<!doctype html><meta charset="utf-8"><style>${fonts}
+::placeholder{color:inherit;opacity:.6}
 *{box-sizing:border-box}html,body{height:100%;margin:0}@keyframes spin{to{transform:rotate(360deg)}}.md p,.md h3,.md ul{margin:0 0 .6em}#v{height:100%;display:flex;flex-direction:column;overflow-y:auto;scrollbar-width:none;position:relative}#v>*{flex-shrink:0}</style>
 <body><div id="v" style="background:${paint(tree.style.bg)};color:${paint(tree.style.text)};font:${tree.style.size}px/1.45 'v-${tree.style.font}',sans-serif">${body(tree)}</div>`
 export const body = tree => tree.kids.map(k => draw(k, 'col', tree.style.text)).join('')

@@ -12,7 +12,7 @@ export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, of
   const high = { sm: s.control.h - 6, md: s.control.h, lg: s.control.h + 10 }[size]
   const words = children !== undefined && children !== null
   return (
-    <Row h={screen.narrow ? Math.max(high, 40) : high} minW={words ? undefined : high} pad={[words ? (size === 'sm' ? s.control.pad - 4 : s.control.pad) : 0, 0]} gap={7}
+    <Row h={screen.narrow ? Math.max(high, 40) : high} minW={words ? undefined : screen.narrow ? Math.max(high, 40) : high} pad={[words ? (size === 'sm' ? s.control.pad - 4 : s.control.pad) : 0, 0]} gap={7}
       justify="center" radius="control" borderW={s.line} w={wide ? 'fill' : 'hug'} opacity={off && kind !== 'primary' ? 0.45 : 1} label={label}
       onPress={off ? undefined : onPress} motion="smooth" {...(off && kind === 'primary' ? { bg: 'muted/15', color: 'muted' } : skins[kind])} {...rest}>
       {icon && <Icon name={icon} size={size === 'lg' ? 18 : 16} />}
@@ -59,7 +59,7 @@ export function Check({ checked, onChange, children, label, round, off, ...rest 
 export function Switch({ checked, onChange, children, label, off }) {
   return (
     <Row gap={12} minH={screen.narrow ? 40 : 24} opacity={off ? 0.45 : 1} label={label ?? (typeof children === 'string' ? children : 'Switch')} onPress={off ? undefined : () => onChange?.(!checked)}>
-      <Stack w={40} h={24} radius={12} bg={checked ? 'accent' : 'line'} motion="smooth">
+      <Stack w={40} h={24} radius={12} bg={checked ? 'accent' : 'text/20'} motion="smooth">
         <Col x={checked ? 19 : 3} y={3} w={18} h={18} radius={9} bg={checked ? 'onAccent' : 'text'} motion="spring" />
       </Stack>
       {typeof children === 'string' ? <Text>{children}</Text> : children}
@@ -89,7 +89,7 @@ export function Tabs({ value, options, onChange }) {
   return (
     <Row w="fill" gap={20} border="line" borders="b">
       {options.map(optionOf).map(o => (
-        <Col key={o.value} gap={8} pad={[0, 8, 0, 0]} align="center" onPress={() => onChange?.(o.value)} label={o.label}>
+        <Col key={o.value} gap={8} pad={[8, 0, 0, 0]} align="center" onPress={() => onChange?.(o.value)} label={o.label}>
           <Text weight={500} color={o.value === value ? 'text' : 'muted'}>{o.label}</Text>
           <Col w="fill" h={2} bg={o.value === value ? 'accent' : 'line/0'} />
         </Col>
@@ -158,7 +158,7 @@ export function Slider({ value, min = 0, max = 100, step = 1, onChange, label = 
     <Draw w="fill" h={24} label={label} onPress={move} onDrag={move} cursor="pointer">
       {({ w }) => (
         <>
-          <Rect x={0} y={10} w={w} h={4} r={2} fill="line" />
+          <Rect x={0} y={10} w={w} h={4} r={2} fill="text/15" />
           <Rect x={0} y={10} w={8 + at * (w - 16)} h={4} r={2} fill={color} />
           <Circle cx={8 + at * (w - 16)} cy={12} r={8} fill="text" />
         </>

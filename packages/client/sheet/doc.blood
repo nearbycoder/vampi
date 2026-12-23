@@ -1,0 +1,253 @@
+/// Markdown and code as nodes: a `Markdown` or `Code` gets children when it is closed, and nothing after
+/// this file knows of them.
+namespace vampi_client.sheet
+
+/// Greys that show on light and on dark, for what a page gave no colour.
+priv const FAINT: u32 = 0x8080801F
+priv const THIN: u32 = 0x80808040
+
+/// How many lines of code are one text. A change in a long file measures only its own part.
+priv const LINES: u64 = 40
+
+/// How the words of a document are set.
+@derive(Copy)
+priv struct Setting { size: f32, font: u8, weight: u32 = 0, leading: f32, dim: f32 = 1.0, count: u32 = 0, key: u64 = 0 }
+
+priv fn Tree.part(mut t: Tree, mut o: Setting, kind: Kind) -> u64 {
+    let i = t.open(kind).to_u64()
+    o.count += 1
+    t.nodes[i].key = std.num.max<u64>(std.hash.mix64(o.key ^ (o.count.to_u64() * 0x9E3779B1)), 2)
+    i
+}
+priv fn Tree.dress(mut t: Tree, i: u64, k: Skin) { let ix = t.skin_ix(i.to_u32()); t.skins[ix] = k }
+
+/// Gives node `i`, which is the last one and still open, what it draws.
+pub fn Tree.fill(mut t: Tree, i: u64) {
+    let n = t.nodes[i]
+    if n.kind is .Code { t.fill_code(i, n) } else if n.kind is .Markdown { t.fill_text(i, n) }
+}
+
+priv fn Tree.fill_code(mut t: Tree, i: u64, n: Node) {
+    if !n.padded { t.nodes[i].pad = [12.0, 12.0, 12.0, 12.0] }
+    if n.lines > 0 { t.nodes[i].max_h = .Pt(n.lines.to_f32() * 20.0 + 24.0) }
+    let o = Setting { size: if n.size > 0.0 { n.size } else { 13.0 }, font: if n.font != NO_FONT { n.font } else { MONO }, leading: if n.leading > 0.0 { n.leading } else { 1.5 }, key: n.key }
+    let text = t.text_of(n.text).to_vec()
+    t.code(mut o, text.view_of())
+}
+
+/// Lines of code, as they are.
+priv fn Tree.code(mut t: Tree, mut o: Setting, text: [u8]) {
+    let tabs = false
+    for b in text { if b == '\t' { tabs = true } }
+    let flat = if tabs { std.bytes.of_str(vampi_client.md.untab(std.text.from_utf8_lossy(text))) } else { text.to_vec() }
+    let from: u64 = 0
+    // A new line at the end is only the end of the last one.
+    let all = flat.len()
+    if all > 0 && flat[all - 1] == '\n' { all -= 1 }
+    loop {
+        let to = from
+        let lines: u64 = 0
+        while to < all { if flat[to] == '\n' { lines += 1; if lines == LINES { break } }; to += 1 }
+        let i = t.part(mut o, .Text)
+        let w = t.keep(flat.view_of()[from..to])
+        t.nodes[i].text = w
+        t.plain(i, o)
+        t.close()
+        if to >= all { break }
+        from = to + 1
+    }
+}
+priv fn Tree.plain(mut t: Tree, i: u64, o: Setting) { t.nodes[i].size = o.size; t.nodes[i].font = o.font; t.nodes[i].weight = o.weight; t.nodes[i].leading = o.leading; if o.dim < 1.0 { t.dress(i, Skin { has: HAS_OPACITY, opacity: o.dim }) } }
+
+priv fn Tree.fill_text(mut t: Tree, i: u64, n: Node) {
+    let blocks = vampi_client.md.parse(t.str_of(n.text))
+    let o = Setting { size: if n.size > 0.0 { n.size } else { t.size }, font: if n.mono { MONO } else { n.font }, weight: n.weight, leading: if n.leading > 0.0 { n.leading } else { 1.5 }, key: n.key }
+    let size = o.size
+    for b in 0..blocks.len() {
+        let above = if b == 0 { 0.0 } else { air(blocks[b - 1], blocks[b], size) }
+        t.block(mut o, blocks[b], above, b > 0 && blocks[b - 1].quote >= blocks[b].quote)
+    }
+}
+
+/// The room above a block: a heading belongs to what follows it, and a list holds together.
+priv fn air(above: vampi_client.md.Block, b: vampi_client.md.Block, size: f32) -> f32 {
+    std.f32.round(size * (if b.shape is .Head { if b.level < 3 { 1.5 } else { 1.2 } } else if above.shape is .Head { 0.45 } else if b.shape is .Item && !b.apart { if above.shape is .Item { 0.25 } else { 0.5 } } else { 0.7 }))
+}
+
+priv fn Tree.block(mut t: Tree, mut o: Setting, b: vampi_client.md.Block, above: f32, joined: bool) {
+    let holds = b.quote > 0 || b.deep > 0 || b.shape is .Item
+    if !holds {
+        let c = t.part(mut o, .Col)
+        t.nodes[c].pad[0] = above
+        t.say(mut o, b)
+        t.close()
+        return
+    }
+    let row = t.part(mut o, .Row)
+    t.nodes[row].align = .Stretch
+    t.nodes[row].w = .Fill
+    if !joined || b.quote == 0 { t.nodes[row].pad[0] = above }
+    for q in 0..std.num.min<u64>(b.quote, 6) {
+        let bar = t.part(mut o, .Space)
+        t.nodes[bar].w = .Pt(2.0)
+        t.nodes[bar].h = .Fill
+        t.dress(bar, Skin { has: HAS_BG, bg: Paint.solid(THIN) })
+        t.close()
+        let gap = t.part(mut o, .Space)
+        t.nodes[gap].w = .Pt(12.0)
+        t.nodes[gap].h = .Pt(1.0)
+        t.close()
+    }
+    let step = std.f32.round(o.size * 1.5)
+    if b.deep > 0 { let g = t.part(mut o, .Space); t.nodes[g].w = .Pt(std.num.min<u64>(b.deep, 8).to_f32() * step); t.nodes[g].h = .Pt(1.0); t.close() }
+    let inner = if joined && b.quote > 0 { above } else { 0.0 }
+    if b.shape is .Item {
+        let m = t.part(mut o, .Text)
+        t.nodes[m].min_w = .Pt(step)
+        t.nodes[m].pad = [inner, 8.0, 0.0, 0.0]
+        t.plain(m, Setting { dim: 0.6, ..o })
+        let mark = if b.done is .Some(done) { if done { "☑" } else { "☐" } } else { b.mark.clone() }
+        let w = t.keep(std.bytes.of_str(mark).view_of())
+        t.nodes[m].text = w
+        t.close()
+    }
+    let c = t.part(mut o, .Col)
+    t.nodes[c].grow = 1.0
+    t.nodes[c].pad[0] = inner
+    let was = o.dim
+    if b.quote > 0 { o.dim = 0.72 }
+    if b.done is .Some(true) { o.dim = 0.6 }
+    t.say(mut o, b)
+    o.dim = was
+    t.close()
+    t.close()
+}
+
+priv fn Tree.say(mut t: Tree, mut o: Setting, b: vampi_client.md.Block) {
+    match b.shape {
+        .Para | .Item => { let i = t.part(mut o, .Text); t.words(mut o, i, b.spans); t.close() }
+        .Head => {
+            let was = o
+            o.size = std.f32.round(o.size * (if b.level == 1 { 1.5 } else if b.level == 2 { 1.25 } else { 1.06 }))
+            o.weight = if b.level < 3 { 650 } else { 600 }
+            o.leading = 1.3
+            let i = t.part(mut o, .Text)
+            t.words(mut o, i, b.spans)
+            t.close()
+            o.size = was.size; o.weight = was.weight; o.leading = was.leading
+        }
+        .Rule => { let i = t.part(mut o, .Col); t.nodes[i].h = .Pt(1.0); t.dress(i, Skin { has: HAS_BG, bg: Paint.solid(THIN) }); t.close() }
+        .Code => t.code_block(mut o, b)
+        .Table => t.table(mut o, b)
+    }
+}
+
+/// Words of several styles in one text.
+priv fn Tree.words(mut t: Tree, mut o: Setting, i: u64, spans: Vec<vampi_client.md.Span>) {
+    t.plain(i, o)
+    if spans.len() == 1 && !spans[0].code && !spans[0].strike && !spans[0].italic && !spans[0].bold && spans[0].url.len() == 0 {
+        let w = t.keep(std.bytes.of_str(spans[0].text).view_of())
+        t.nodes[i].text = w
+        return
+    }
+    for q in 0..spans.len() {
+        let s = spans[q]
+        let r = t.part(mut o, .Run)
+        let w = t.keep(std.bytes.of_str(s.text).view_of())
+        t.nodes[r].text = w
+        t.nodes[r].italic = s.italic
+        t.nodes[r].strike = s.strike
+        if s.bold { t.nodes[r].weight = 700 }
+        if s.code {
+            t.nodes[r].font = MONO
+            t.nodes[r].size = std.f32.round(o.size * 0.92)
+            t.nodes[r].leading = 1.2
+            t.dress(r, Skin { has: HAS_BG | HAS_RADIUS, bg: Paint.solid(0x80808033), radius: [4.0, 4.0, 4.0, 4.0] })
+        }
+        if s.url.len() > 0 {
+            t.nodes[r].underline = true
+            t.nodes[r].own = .Open
+            let u = t.keep(std.bytes.of_str(s.url).view_of())
+            t.nodes[r].act = u
+            t.nodes[r].cursor = t.keep(std.bytes.of_str("pointer").view_of())
+        }
+        t.close()
+    }
+}
+
+/// Code with its language and a button that copies it.
+priv fn Tree.code_block(mut t: Tree, mut o: Setting, b: vampi_client.md.Block) {
+    let out = t.part(mut o, .Col)
+    t.nodes[out].clip = true
+    t.nodes[out].edge = [1.0, 1.0, 1.0, 1.0]
+    t.dress(out, Skin { has: HAS_BG | HAS_LINE | HAS_RADIUS, bg: Paint.solid(FAINT), line: Paint.solid(THIN), radius: [8.0, 8.0, 8.0, 8.0] })
+    let was = o
+    o.size = 12.0; o.leading = 1.4; o.dim = 0.6
+    let head = t.part(mut o, .Row)
+    t.nodes[head].w = .Fill
+    t.nodes[head].pad = [4.0, 4.0, 0.0, 12.0]
+    let lang = t.part(mut o, .Text)
+    t.plain(lang, o)
+    t.nodes[lang].grow = 1.0
+    let w = t.keep(std.bytes.of_str(b.lang).view_of())
+    t.nodes[lang].text = w
+    t.close()
+    let copy = t.part(mut o, .Row)
+    t.nodes[copy].pad = [3.0, 8.0, 3.0, 8.0]
+    t.nodes[copy].own = .Copy
+    let label = t.keep(std.bytes.of_str("Copy").view_of())
+    t.nodes[copy].label = label
+    let code = t.keep(std.bytes.of_str(b.code).view_of())
+    t.nodes[copy].act = code
+    t.dress(copy, Skin { has: HAS_RADIUS, radius: [5.0, 5.0, 5.0, 5.0] })
+    t.nodes[copy].hover = t.skins.len().to_u32()
+    t.skins.push(Skin { has: HAS_BG, bg: Paint.solid(0x80808033) })
+    let c = t.part(mut o, .Text)
+    t.plain(c, o)
+    t.nodes[c].text = label
+    t.close()
+    t.close()
+    t.close()
+    o = Setting { count: o.count, size: std.f32.round(was.size * 0.92), font: MONO, leading: 1.5, weight: 0, ..was }
+    let body = t.part(mut o, .Code)
+    t.nodes[body].pad = [6.0, 12.0, 12.0, 12.0]
+    t.code(mut o, std.bytes.of_str(b.code).view_of())
+    t.close()
+    t.close()
+    let count = o.count
+    o = was
+    o.count = count
+}
+
+priv fn Tree.table(mut t: Tree, mut o: Setting, b: vampi_client.md.Block) {
+    let cols = b.columns()
+    if cols == 0 { return }
+    let side = t.part(mut o, .Scroll)
+    t.nodes[side].across = true
+    t.nodes[side].align = .Start
+    let g = t.part(mut o, .Grid)
+    t.nodes[g].wide_as = 132.0
+    let at = t.tracks.len()
+    for _ in 0..cols { t.tracks.push(.Hug) }
+    t.nodes[g].tracks = Words { at: at.to_u32(), len: cols.to_u32() }
+    t.nodes[g].clip = true
+    t.nodes[g].edge = [1.0, 1.0, 1.0, 1.0]
+    t.dress(g, Skin { has: HAS_LINE | HAS_RADIUS, line: Paint.solid(THIN), radius: [8.0, 8.0, 8.0, 8.0] })
+    let weight = o.weight
+    for i in 0..b.cells.len() {
+        let c = t.part(mut o, .Col)
+        t.nodes[c].pad = [7.0, 12.0, 7.0, 12.0]
+        if i < cols { t.dress(c, Skin { has: HAS_BG, bg: Paint.solid(FAINT) }) }
+        else { t.nodes[c].edge[0] = 1.0; t.dress(c, Skin { has: HAS_LINE, line: Paint.solid(THIN) }) }
+        o.weight = if i < cols { 600 } else { weight }
+        let w = t.part(mut o, .Text)
+        t.nodes[w].w = .Fill
+        t.nodes[w].align = match b.sides[i % cols] { .Left => .Start, .Middle => .Center, .Right => .End }
+        t.words(mut o, w, b.cells[i])
+        t.close()
+        t.close()
+    }
+    o.weight = weight
+    t.close()
+    t.close()
+}

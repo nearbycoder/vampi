@@ -5,6 +5,7 @@
 // and tells whether a component was given the same as before. Then only what changed is drawn again. On Node there is
 // no `fast`: everything is drawn every time, which gives the same tree and is what the engine is compared with.
 const set = s => new Set(s.trim().split(/\s+/))
+const FONTS = new Set('sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal'.split(' '))
 const BOX = 'w h minW maxW minH maxH grow gap pad align justify bg color border borderW borders radius shadow opacity frost clip x y hover press motion enter label tip cursor onPress onDrag onHover'
 const EVENTS = set('onPress onDrag onHover onChange onEnter onClose onSize')
 const PRIMS = new Map(Object.entries({
@@ -103,7 +104,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       const v = slots.get(k); if (typeof v === 'object') c.mine.push(v)
       return [v, set]
     }),
-    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); frame.saved.push(k); return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; engine.savedNow(k); acts.push({ saved: k, value: saved[k] }); state.dirty = true }] }),
+    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); frame.saved.push(k); if (typeof first === 'function') { const f = `first ${k}`; if (!slots.has(f)) slots.set(f, first()); first = slots.get(f) } return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; engine.savedNow(k); acts.push({ saved: k, value: saved[k] }); state.dirty = true }] }),
     useRef: hook((name, first) => { const k = slot(name); if (!kept.has(k)) kept.set(k, { current: first }); frame.mine.push(kept.get(k)); return kept.get(k) }),
     useMemo: hook((name, f, deps) => { const k = slot(name), had = kept.get(k); if (had && deps && had.deps.length === deps.length && had.deps.every((d, i) => Object.is(d, deps[i]))) return had.value; const value = f(); kept.set(k, { value, deps }); return value }),
     useEffect: hook((name, f, deps) => { if (!deps) always = true; frame.effects.push([slot(name), { f, deps }]) }),
@@ -117,12 +118,12 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   }
   const act = (name, ...args) => { acts.push({ app: name, args }); state.dirty = true }
   const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => act('ask', text, o), copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => act('do', ...a), setStyle: s => act('setStyle', s), ...app }
-  const pad = n => String(n).padStart(2, '0')
-  // Dates are as in JavaScript, in a zone that is the same on every machine that runs the checks.
+  const pad = n => String(n).padStart(2, '0'), dayOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  // Dates are as in JavaScript: `getHours` and `today` are in the person's own time zone.
   const box = {
     ...hooks, app: appApi, screen,
     $el: fast ? fast.el : (type, props, ...kids) => ({ [own]: 1, type, props: props ?? {}, kids }), Fragment: 'fragment',
-    today: (days = 0) => { if (owner) owner.day = Math.floor(clock / 864e5); const d = new Date(clock + days * 864e5); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` },
+    today: (days = 0) => { const at = new Date(clock); if (owner) owner.day = dayOf(at); if (days) at.setDate(at.getDate() + days); return dayOf(at) },
     now: () => { if (owner) owner.clock = clock; return clock }, useStyle: hooks.useStyle, Styled: { styled: true },
   }
   // Blood's lowering writes `useState.as('open')(false)` as `$useState('open', false)`.
@@ -194,7 +195,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       if (['bg', 'color', 'border', 'fill', 'stroke'].includes(k) && !(k === 'stroke' && typeof v === 'number')) { const c = inkOf(v, st, where); if (c !== undefined) o[k] = c }
       else if (k === 'hover' || k === 'press') o[k] = lookOf(v, st, where)
       else if (k === 'size') o[k] = typeof v === 'number' ? v : st.sizes[v] ?? (() => { throw Error(`${where}: there is no size "${v}"`) })()
-      else if (k === 'font') { const f = st.fonts[v] ?? v; o[k] = f }
+      else if (k === 'font') { const f = st.fonts[v] ?? v; if (!FONTS.has(f)) throw Error(`${where}: there is no font "${f}"`); o[k] = f }
       else if (k === 'radius') o[k] = typeof v === 'string' ? st.radius[v] ?? (() => { throw Error(`${where}: there is no radius "${v}"`) })() : v
       else if (k === 'shadow') { const s = typeof v === 'string' ? st.shadow[v] : v === true ? st.shadow.card : v; if (s) o[k] = { x: 0, y: 4, blur: 12, ...s, color: inkOf(s.color ?? '#00000055', st, where) } }
       else if (k === 'weight') o[k] = typeof v === 'string' ? { light: 300, normal: 400, medium: 500, semibold: 600, bold: 700, black: 900 }[v] ?? 400 : v
@@ -208,7 +209,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const loose = (x, where, out) => { throw Error(typeof x === 'function' ? `${where}: a function cannot be shown; call it or give it to a component` : `${where}: an object cannot be shown: ${JSON.stringify(x).slice(0, 60)}`) }
   let run = null // the words before, which more words join
   const add = (x, i, out, path, scope, home, up) => {
-    if (x == null || x === true || x === false) return
+    if (x == null || x === true || x === false || x === '') return
     if (typeof x === 'string' || typeof x === 'number') { if (run) run.text += x; else out.push(run = { bare: true, text: String(x) }); return }
     if (Array.isArray(x)) { for (let j = 0; j < x.length; j++) add(x[j], x[j]?.props?.key !== undefined ? i : `${i}.${j}`, out, path, scope, home, up); return }
     if (typeof x === 'function' || !x[own]) loose(x, path)
@@ -274,12 +275,13 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       const f = scope.parts[type.token] ?? kit[type.token]; if (!f) throw Error(`${path}: there is no <${type.token}>`)
       return component(f, kids.length ? { ...props, children: kids.length === 1 ? kids[0] : kids } : props, `${path}`, scope, h)
     }
+    if (type.styled) for (const k of Object.keys(props)) if (k !== 'with' && k !== 'key' && k !== 'children') throw Error(`<Styled> has no property "${k}"; give it with={…}`)
     if (type.styled) return inside(kids, path, scopeOf(scope, props.with), h, up)
     const name = type.prim ?? type.shape, st = scope.style, where = `<${name}>`
     const n = fast ? fast.node(name, path, props, st) : nodeOf(name, path, props, st)
     // Words inside a page or preview with its own style cannot rely on what the whole screen is set in.
     if (st !== root.style && up !== 'text' && WORDS.has(name)) { n.font ??= st.fonts.body; n.size ??= st.sizes.md }
-    if (name === 'Text') { const bits = inside(kids, path, scope, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.map(b => b.bare ? { text: b.text } : b); return n }
+    if (name === 'Text') { const bits = inside(kids, path, scope, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.flatMap(b => b.bare ? { text: b.text } : b.runs ? b.runs.map(({ ...r }) => { const { runs, t, k, ...look } = b; return { ...look, ...r, on: r.on ?? b.on } }) : b); return n }
     if (name === 'Outlet') return outletNode(n, props, path)
     if (name === 'Preview') return previewNode(n, props, path, kids, scope, h)
     if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'], off: ['muted/15', 'muted'] }[n.off ? 'off' : n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return n }
@@ -386,7 +388,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const equal = (a, b) => a === b || a.length === b.length && a.every((r, i) => r === b[i])
   const refresh = () => {
     // What reads the time with `now()` follows it after a press or a timer; when only records came, a second late will do.
-    const day = Math.floor(clock / 864e5), news = checked !== changes, late = acted ? 0 : 1000
+    const day = dayOf(new Date(clock)), news = checked !== changes, late = acted ? 0 : 1000
     acted = false
     for (const c of busy) if (!c.stale) {
       if (c.clock !== undefined && c.clock !== clock && clock - c.clock >= late || c.day !== undefined && c.day !== day || c.stills && news) stale(c)

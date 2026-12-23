@@ -1,0 +1,42 @@
+export const page = { title: 'Raga hours', icon: 'sun', about: 'Which ragas belong to this part of the day', style: {
+  dark: false, colors: { bg: '#f2b23e', surface: '#f8c765', raised: '#e59f2a', line: '#b8741a', text: '#4a0f1c', muted: '#6f2f22', accent: '#8c1230', onAccent: '#ffe9bd' },
+  fonts: { body: 'serif', title: 'didone' }, sizes: { md: 16, sm: 14, lg: 19 }, radius: { control: 20, card: 12 } } }
+// Small letters are the flat notes, M is the raised fourth. A stroke marks the Sa above.
+const RAGAS = [['Lalit', 3, 'N r G m M d N S\'', 'S\' N d M m G r S', 'm', 'S', 'Both fourths, side by side'], ['Sohini', 4, 'S G M D N S\'', 'S\' N D M G r S', 'D', 'G', 'Stays in the upper octave'], ['Bhairav', 6, 'S r G m P d N S\'', 'S\' N d P m G r S', 'd', 'r', 'The r and d swing slowly'], ['Ahir Bhairav', 7, 'S r G m P D n S\'', 'S\' n D P m G r S', 'm', 'S', ''], ['Miyan ki Todi', 9, 'S r g M d N S\'', 'S\' N d P M g r S', 'd', 'g', 'P is touched only on the way down'], ['Jaunpuri', 10, 'S R m P d n S\'', 'S\' n d P m g R S', 'd', 'g', ''], ['Vrindavani Sarang', 12, 'S R m P N S\'', 'S\' n P m R S', 'R', 'P', 'No third and no sixth'], ['Bhimpalasi', 13, 'n S g m P n S\'', 'S\' n D P m g R S', 'm', 'S', ''], ['Multani', 15, 'N S g M P N S\'', 'S\' N d P M g r S', 'P', 'S', ''], ['Marwa', 17, 'N r G M D N S\'', 'S\' N D M G r S', 'r', 'D', 'P is left out, S is held back'], ['Yaman', 18, 'N R G M D N S\'', 'S\' N D P M G R S', 'G', 'N', 'Often the first raga taught'], ['Bhupali', 19, 'S R G P D S\'', 'S\' D P G R S', 'G', 'D', 'Five notes'], ['Desh', 21, 'S R m P N S\'', 'S\' n D P m G R S', 'R', 'P', 'Of the rains'], ['Bageshri', 22, 'S g m D n S\'', 'S\' n D m g R S', 'm', 'S', ''], ['Malkauns', 0, 'S g m d n S\'', 'S\' n d m g S', 'm', 'S', 'Five notes, low and slow'], ['Darbari Kanada', 1, 'S R g m P d n S\'', 'S\' d n P m P g m R S', 'R', 'P', 'The g swings, never held still']]
+export const samples = { './ragas': RAGAS.map(([name, hour, up, down, vadi, sam, note]) => ({ name, hour, up, down, vadi, sam, note, last: { Yaman: '2026-12-21', Bhupali: '2026-12-22', Bhairav: '2026-12-12' }[name] ?? '' })) }
+const SEMI = { S: 0, r: 1, R: 2, g: 3, G: 4, m: 5, M: 6, P: 7, d: 8, D: 9, n: 10, N: 11 }, WEST = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'], PARTS = ['Midnight', 'Before dawn', 'Sunrise', 'Late morning', 'Midday', 'Late afternoon', 'Sunset', 'Night']
+// A line that does not begin on S begins just below it.
+const heights = line => { return line.trim().split(/ +/).map((s, i) => [s, (SEMI[s[0]] ?? 0) + (s.endsWith("'") ? 12 : 0) - (!i && s[0] !== 'S' ? 12 : 0)]) }
+
+export default function RagaHours() {
+  const ragas = useRecords('./ragas', { sort: 'hour' }), n = screen.narrow, Box = n ? Col : Row, size = n ? 362 : 560, c = size / 2
+  const t = new Date(useNow(60000)), here = t.getHours() + t.getMinutes() / 60, near = h => Math.min((h - here + 24) % 24, (here - h + 24) % 24)
+  const [open, setOpen] = useState(null)
+  const [sa, setSa] = useSaved('sa', 1)
+  const [edit, setEdit] = useState(false)
+  const r = ragas.get(open) ?? [...ragas].sort((a, b) => near(a.hour + 0.5) - near(b.hour + 0.5))[0], put = f => ragas.put(r.id, f)
+  const spot = (h, d) => { const a = (h / 24 + 0.5) * 2 * Math.PI; return [c + d * Math.sin(a), c - d * Math.cos(a)] }
+  const up = r ? heights(r.up) : [], down = r ? heights(r.down) : [], all = [...up, ...down]
+  const press = e => { const x = e.x - e.w / 2, y = e.y - e.h / 2, h = (Math.atan2(x, -y) / 2 / Math.PI * 24 + 36) % 24, d = v => Math.min((v - h + 24) % 24, (h - v + 24) % 24); const hit = [...ragas].sort((a, b) => d(a.hour + 0.5) - d(b.hour + 0.5))[0]; if (hit) setOpen(hit.id) }
+  return (
+    <Box w="fill" minH={screen.height} gap={n ? 16 : 60} pad={n ? [14, 16] : [52, 0]} align="center">
+      <Draw w={size} h={size} onPress={press} cursor="pointer" label="The day as a circle">
+        <Circle cx={c} cy={c} r={c - 2} fill="#8c1230" /><Circle cx={c} cy={c} r={c * 0.62} fill="surface" />
+        {[0, 3, 6, 9, 12, 15, 18, 21].map(h => { const [a, b] = spot(h, c * 0.62), [x, y] = spot(h, c - 2), [p, q] = spot(h, c * 0.54); return <Fragment key={h}><Line x1={a} y1={b} x2={x} y2={y} stroke="#f2b23e" strokeW={1.5} /><Label x={p} y={q} anchor="center" base="middle" size={n ? 14 : 18} color="text">{String(h)}</Label></Fragment> })}
+        {ragas.map(x => { const h = x.hour + 0.5, on = x.id === r?.id, a = spot(h, c * 0.67), b = spot(h, c * (on ? 0.95 : 0.88)); return <Line key={x.id} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={on ? '#ffffff' : x.last ? '#f8c765' : '#d9795f'} strokeW={on ? (n ? 13 : 20) : n ? 7 : 11} /> })}
+        <Line x1={spot(here, c * 0.2)[0]} y1={spot(here, c * 0.2)[1]} x2={spot(here, c * 0.47)[0]} y2={spot(here, c * 0.47)[1]} stroke="accent" strokeW={3} /><Circle cx={c} cy={c} r={c * 0.17} fill="accent" /><Label x={c} y={c} anchor="center" base="middle" size={n ? 15 : 22} color="#ffe9bd">{`${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`}</Label>
+      </Draw>
+      {r ? <Col grow={!n} w={n ? 'fill' : undefined} gap={n ? 12 : 20}>
+        <Col w="fill" gap={0}><Text color="muted">{PARTS[Math.floor(r.hour / 3)]}, from {r.hour}:00</Text><Text font="title" size={n ? 38 : 62} weight={700} leading={1.1}>{r.name}</Text>{!!r.note && <Text italic size="lg">{r.note}</Text>}</Col>
+        <Draw w="fill" h={n ? 170 : 230} label="Up and down the scale">{({ w, h }) => { const low = Math.min(0, ...all.map(x => x[1])), y = v => h - 22 - (v - low) / (12 - low) * (h - 50), x = i => 14 + i * (w - 28) / Math.max(1, all.length - 1), p = all.map(([, v], i) => [x(i), y(v)]); return <><Line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke="line" strokeW={1} /><Line x1={0} x2={w} y1={y(12)} y2={y(12)} stroke="line" strokeW={1} /><Poly points={p} stroke="accent" strokeW={2} />{all.map(([s], i) => { const v = s[0] === r.vadi, q = s[0] === r.sam; return <Fragment key={i}><Circle cx={p[i][0]} cy={p[i][1]} r={v ? 15 : 12} fill={v ? 'accent' : q ? '#ffffff' : 'surface'} stroke="accent" strokeW={1.8} /><Label x={p[i][0]} y={p[i][1]} anchor="center" base="middle" size={15} weight={700} color={v ? '#ffe9bd' : 'text'}>{s[0]}</Label></Fragment> })}</> }}</Draw>
+        <Text>Rests on {r.vadi}, answered by {r.sam}. With Sa on {WEST[sa]}: {[...new Set(up.concat(down).map(([, v]) => (v + 12) % 12))].sort((a, b) => a - b).map(v => WEST[(v + sa) % 12]).join(' ')}</Text>
+        <Row w="fill" gap={8} wrap><Row gap={8}><Text color="muted">Sa</Text><Button size="sm" icon="minus" label="Lower Sa" onPress={() => setSa((sa + 11) % 12)} /><Text w={26} align="center" weight={700}>{WEST[sa]}</Text><Button size="sm" icon="plus" label="Raise Sa" onPress={() => setSa((sa + 1) % 12)} /></Row>
+          <Button kind="primary" onPress={() => put({ last: r.last === today() ? '' : today() })}>{r.last === today() ? 'Sung today' : 'Sing it today'}</Button><Button icon="edit" label="Change raga" onPress={() => setEdit(true)} /><Button icon="plus" label="New raga" onPress={() => { setOpen(ragas.add({ name: 'New raga', hour: Math.floor(here), up: "S R G P D S'", down: "S' D P G R S", vadi: 'G', sam: 'D', note: '', last: '' })); setEdit(true) }} /></Row>
+        <Text size="sm" color="muted">{r.last ? `Last sung ${r.last === today() ? 'today' : r.last}` : 'Not sung yet'}. {ragas.filter(x => x.last).length} of {ragas.length} begun.</Text>
+      </Col> : <Empty icon="sun" title="No ragas" action={<Button onPress={() => setOpen(ragas.add({ name: 'Bhupali', hour: 19, up: "S R G P D S'", down: "S' D P G R S", vadi: 'G', sam: 'D', note: '', last: '' }))}>Begin with Bhupali</Button>} />}
+      {edit && r && <Dialog title="Raga" onClose={() => setEdit(false)} actions={<><Button kind="danger" icon="trash" onPress={() => { ragas.remove(r.id); setEdit(false) }}>Remove</Button><Button kind="primary" onPress={() => setEdit(false)}>Done</Button></>}>
+        <Input w="fill" label="Name" value={r.name} onChange={name => put({ name })} />{[['up', 'Aroha, going up'], ['down', 'Avaroha, coming down']].map(([k, l]) => <Input key={k} w="fill" label={l} value={r[k]} onChange={v => put({ [k]: v.replace(/[^SrRgGmMPdDnN' ]/g, '') })} />)}<Input w="fill" label="Note" placeholder="What to watch for" value={r.note} onChange={note => put({ note })} />
+        <Row w="fill"><Text grow>From the hour</Text><Stepper value={r.hour} min={0} max={23} onChange={hour => put({ hour })} /></Row></Dialog>}
+    </Box>
+  )
+}

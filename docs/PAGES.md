@@ -32,8 +32,8 @@ Every component looks right with nothing set. Set a property only to differ.
 | | |
 |---|---|
 | `const [x, setX] = useState(first)` | State of this device. It survives edits of the page and is kept by its name |
-| `const [x, setX] = useSaved('key', first)` | The same, on every device of this person |
-| `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone |
+| `const [x, setX] = useSaved('key', first)` | The same, on every device of this person. A first value that is random or slow to make is given as a function, `() => deal()`: it is made once |
+| `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone. It is a list with `.get`, `.where` and `.by` besides; what `.filter` and `.map` give is a plain list |
 | `const card = useRecord('cards', id)` | One of them, or `undefined` |
 | `useMemo(f, [deps])`, `useRef(first)`, `useEffect(f, [deps])` | As in React |
 | `useInterval(f, ms)` | Runs `f` over and over. `null` stops it |
@@ -46,6 +46,8 @@ Records are plain objects with an `id`. The list is an array and also has `.get(
 Never change a record in place.
 
 `screen.width`, `screen.height`, `screen.narrow` (a phone). `today()` is `'2026-12-23'`, `today(-1)` yesterday, `now()` milliseconds.
+Time is the person's own: `new Date(now()).getHours()` is the hour on their clock. Only a date that was words, `new Date('2026-12-23')`, is read with
+`getUTCDate` and the like. Never show a clock with the UTC ones.
 `app.open(id, params)`, `app.back()`, `app.params`, `app.page`, `app.pages`, `app.ask(words)` (asks the agent), `app.copy(text)`,
 `app.link(url)`, `app.notify(text)`, `app.setStyle(id)`.
 
@@ -57,23 +59,26 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
 
 - In a `Col`, boxes are as wide as it is and other things as wide as they need. In a `Row` everything is as wide as it needs;
   `grow` takes what is left. Say `w="hug"` for a box that should be no wider than its content. The page scrolls by itself.
-- `w h minW maxW minH maxH`: points, `"fill"`, `"hug"` or `"50%"`. `gap`. `pad`: `16`, `[x, y]` or `[top, right, bottom, left]`.
+- `w h minW maxW minH maxH`: points, `"fill"`, `"hug"` or `"50%"`. `gap`: `12`, or `[x, y]`. `pad`: `16`, `[x, y]` or `[top, right, bottom, left]`.
+- A `Row` with `wrap` moves a child to the next line when it does not fit: give what grows or fills a `minW`, or it shrinks instead.
 - `align` (across) and `justify` (along): `start center end between stretch`. In a `Stack`, `align` is left to right and `justify`
   top to bottom, and a child with `x` and `y` stands exactly there.
 - `bg color border borderW borders` (`"b"`, `"tl"`: only those sides) `radius shadow opacity frost` (blurs what is behind) `clip`.
-- `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y e.dx e.dy e.phase`: `start move end`), `hover={{ bg: 'raised' }}`,
+- `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y e.dx e.dy e.phase`: `start move end`; with both, a press
+  that moves less than 4 points is a press, more is a drag), `hover={{ bg: 'raised' }}`,
   `label` for screen readers, `tip`.
 - `motion="smooth"` or `"spring"` moves it to its new place, size and colour. `enter="fade"`, `"rise"`, `"slide"` or `"pop"` as it appears.
 
 ## Words and pictures
 
 `Text` (`size` `xs sm md lg xl title hero` or points, `weight`, `font`, `color`, `italic underline strike upper mono`, `align`, `lines={1}` cuts,
-`leading`, `track`). A `Text` inside a `Text` styles a part of it. `Icon name size color stroke spin`, `Image src w h fit`, `Markdown text`, `Code text lang`.
+`leading`, `track`). A `Text` inside a `Text` styles a part of it. What an `Entry` or `Input` shows while it is empty has its own colour of words, at 60 percent. `Icon name size color stroke spin`, `Image src w h fit`, `Markdown text`, `Code text lang`.
 Fonts: `sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal`.
 
 `Draw` is a canvas of shapes: `Path d`, `Circle cx cy r`, `Rect x y w h r`, `Line x1 y1 x2 y2`, `Arc cx cy r from to` (degrees, 0 is right, clockwise),
 `Poly points closed`, `Label x y size anchor base` with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
-function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`.
+function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`; where they happened is
+in points, or in the units of `view`.
 
 ## Parts
 
