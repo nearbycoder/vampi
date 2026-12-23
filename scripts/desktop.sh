@@ -4,6 +4,7 @@
 #   scripts/desktop.sh run       build, then open it
 #   scripts/desktop.sh test      run the tests
 #   scripts/desktop.sh bundle    Linux: dist/Vampi-linux-ARCH.tar.gz. macOS: dist/Vampi.app and a .dmg of it
+#   scripts/desktop.sh picture TREE.json OUT.png   draw a page's tree with the toolkit, to compare with lab/ref/html.mjs
 #   scripts/desktop.sh smoke     build, then open it on a hidden KWin screen and save dist/smoke.png
 # Windows is built by .github/workflows/desktop.yml, from LLVM IR made on Linux.
 set -euo pipefail
@@ -54,9 +55,21 @@ SHIM
 build() {
     mkdir -p "$out/bin" "$out/lib"
     blood_here '$ORIGIN/../lib' build vampi_desktop.main -o "$out/bin/vampi"
+    # The fonts of pages, where apps/desktop/fonts.blood looks for them.
+    mkdir -p "$out/share/vampi/fonts"
+    cp -u assets/fonts/native/*.ttf "$out/share/vampi/fonts/"
     if [ "$(uname)" = Linux ]; then
         cp "$(scripts/desktop-wgpu.sh)/lib/libwgpu_native.so" "$out/lib/"
     fi
+}
+
+# Draws the tree in a file with the toolkit, for comparing with lab/ref/html.mjs. VAMPI_FRAMES=100 measures.
+picture() {
+    [ $# -eq 2 ] || { echo "usage: scripts/desktop.sh picture TREE.json OUT.png" >&2; exit 2; }
+    local look=
+    if [ "$(uname)" = Linux ]; then look="$(scripts/desktop-wgpu.sh)/lib"; fi
+    blood_here "$look" build vampi_picture.main -o "$out/bin/picture"
+    VAMPI_TREE=$1 VAMPI_FONTS="$PWD/assets/fonts/native" "$out/bin/picture" --headless-render "$2"
 }
 
 test_it() {
@@ -71,6 +84,7 @@ bundle_linux() {
     rm -rf "$stage"
     mkdir -p "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps"
     cp -r "$out/bin" "$out/lib" "$stage/"
+    cp -r "$out/share/vampi" "$stage/share/"
     cp assets/icon.svg "$stage/share/icons/hicolor/scalable/apps/vampi.svg"
     cat > "$stage/share/applications/vampi.desktop" <<'DESKTOP'
 [Desktop Entry]
@@ -98,6 +112,7 @@ bundle_macos() {
     # link time puts the parts together first.
     blood build vampi_desktop.main --target x86_64-apple-darwin --lto full -o "$out/bin/vampi-x86_64"
     lipo -create "$out/bin/vampi" "$out/bin/vampi-x86_64" -output "$app/Contents/MacOS/vampi"
+    cp -R "$out/share/vampi/fonts" "$app/Contents/Resources/fonts"
     # macOS has no certain way to draw an SVG: `brew install librsvg` gives one.
     if rsvg-convert -w 1024 -h 1024 assets/icon.svg -o "$out/icon.png" ||
         sips -s format png -z 1024 1024 assets/icon.svg --out "$out/icon.png" >/dev/null; then
@@ -192,7 +207,8 @@ case "${1:-build}" in
     run) build; exec "$out/bin/vampi" ;;
     test) shift; test_it "$@" ;;
     bundle) build; if [ "$(uname)" = Darwin ]; then bundle_macos; else bundle_linux; fi ;;
+    picture) shift; mkdir -p "$out/bin"; picture "$@" ;;
     smoke) build; smoke ;;
     smoke-inside) smoke inside ;;
-    *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+    *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

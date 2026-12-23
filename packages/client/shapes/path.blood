@@ -8,11 +8,16 @@ pub struct Pt { x: f32 = 0.0, y: f32 = 0.0 }
 @derive(Copy)
 pub struct Seg { a: Pt, c: Pt, b: Pt, bent: bool = false }
 
+/// A part of a circle around `m`, which `to - from` segs go along: from the angle `a` by `by`, in radians.
+@derive(Copy)
+pub struct Round { from: u32, to: u32, m: Pt, r: f32, a: f32, by: f32 }
+
 /// Lines that belong together. Each run of `segs` up to the next of `ends` is one of them, and says whether it
 /// comes back to where it began.
 pub struct Path {
     segs: Vec<Seg> = []
     ends: Vec<(u32, bool)> = []
+    rounds: Vec<Round> = []
     priv from: u32 = 0
     priv start: Pt = Pt {}
     priv at: Pt = Pt {}
@@ -73,6 +78,7 @@ priv fn Path.sweep(mut p: Path, m: Pt, rx: f32, ry: f32, tilt: f32, from: f32, b
     let step = by / n.to_f32()
     let (tc, ts) = (std.f32.cos(tilt), std.f32.sin(tilt))
     let far = 1.0 / std.f32.cos(step / 2.0)
+    let first = p.segs.len().to_u32()
     for i in 0..n {
         let mid = from + (i.to_f32() + 0.5) * step
         let to = from + (i + 1).to_f32() * step
@@ -81,6 +87,7 @@ priv fn Path.sweep(mut p: Path, m: Pt, rx: f32, ry: f32, tilt: f32, from: f32, b
         let b = if i + 1 == n { end } else { Pt { x: m.x + x * tc - y * ts, y: m.y + x * ts + y * tc } }
         p.push(Pt { x: m.x + cx * tc - cy * ts, y: m.y + cx * ts + cy * tc }, b, true)
     }
+    if std.f32.abs(rx - ry) <= rx * 0.001 { p.rounds.push(Round { from: first, to: p.segs.len().to_u32(), m, r: rx, a: from + tilt, by }) }
 }
 /// Around `(x, y)` from one angle to another, in degrees: 0 is right, and more goes clockwise.
 pub fn Path.arc(mut p: Path, x: f32, y: f32, r: f32, from: f32, to: f32) {
@@ -121,6 +128,7 @@ pub fn Path.finish(mut p: Path, closed: bool) {
 }
 
 pub fn Path.shift(mut p: Path, dx: f32, dy: f32) {
+    for i in 0..p.rounds.len() { let g = p.rounds[i]; p.rounds[i] = Round { m: Pt { x: g.m.x + dx, y: g.m.y + dy }, ..g } }
     for i in 0..p.segs.len() {
         let g = p.segs[i]
         p.segs[i] = Seg { a: Pt { x: g.a.x + dx, y: g.a.y + dy }, c: Pt { x: g.c.x + dx, y: g.c.y + dy }, b: Pt { x: g.b.x + dx, y: g.b.y + dy }, bent: g.bent }
