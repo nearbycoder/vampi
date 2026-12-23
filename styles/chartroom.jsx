@@ -19,7 +19,7 @@ export const style = {
   radius: { control: 3, card: 2, pill: 99 }, control: { h: 36, touch: 46, pad: 16 }, card: { bg: 'surface', border: 'line', pad: 18, shadow: null }, line: 1,
   shadow: { card: null, pop: { y: 12, blur: 34, color: '#1c2a3550' } }, chart: ['#9a1266', '#2c6f86', '#b98a2c', '#1c2a35', '#7db0bd', '#6c7a4a'], motion: 'smooth',
 }
-const INK = '#1c2a35', LAND = '#f3e4b5', DRY = '#fbf4dd', DEEP = '#e4eff0', MID = '#cde2e6', SHOAL = '#add0d9', DEPTH = '#3f6672', COURSE = '#9a1266', PALE = '#fffaf0'
+const INK = '#1c2a35', LAND = '#f3e4b5', DRY = '#fbf4dd', DEEP = '#e4eff0', MID = '#cde2e6', SHOAL = '#add0d9', DEPTH = '#2f5462', COURSE = '#9a1266', PALE = '#fffaf0'
 const noise = (seed, i) => { const x = Math.sin(seed * 91.7 + i * 47.3) * 437.58; return x - Math.floor(x) }
 // The shore of an island, and the same shore further out for each line of equal depth.
 const shore = (cx, cy, rx, ry, seed, out = 0) => {
@@ -68,7 +68,7 @@ export function SettingGroup({ title, about, action, children, plain }) {
 const reach = i => 24 + Math.round(16 * Math.sin(i * 1.35 + 0.4))
 function Sea({ w, h }) {
   const deep = Array.from({ length: Math.floor(h / 62) }, (_, i) => [w * (0.72 + 0.22 * noise(i, 2)), 34 + i * 62 + 16 * noise(i, 5)])
-  return <Draw x={0} y={0} w={w} h={h}><Rect x={0} y={0} w={w} h={h} fill={DEEP} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 42)} fill={MID} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 18)} fill={SHOAL} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5)} fill={LAND} stroke={INK} strokeW={1.2} /><Path d={[-14, -28, -42].map(o => shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, o)).join('')} stroke="#a58a4a" strokeW={0.8} />{deep.map(([x, y], i) => y < h * 0.72 && <Label key={i} x={x} y={y} size={11} color="#7499a4">{String(Math.round(4 + noise(i, 9) * 38))}</Label>)}</Draw>
+  return <Draw x={0} y={0} w={w} h={h}><Rect x={0} y={0} w={w} h={h} fill={DEEP} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 42)} fill={MID} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, 18)} fill={SHOAL} /><Path d={shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5)} fill={LAND} stroke={INK} strokeW={1.2} /><Path d={[-14, -28, -42].map(o => shore(w * 0.2, h * 0.94, w * 0.95, h * 0.17, 5, o)).join('')} stroke="#a58a4a" strokeW={0.8} />{deep.map(([x, y], i) => y < h * 0.72 && <Label key={i} x={x} y={y} size={11} color="#41707d">{String(Math.round(4 + noise(i, 9) * 38))}</Label>)}</Draw>
 }
 export function WideFrame({ frame }) {
   const { pages, waits, busy, asks } = usePlaces(), here = useRecord('session', 'this'), W = screen.width, H = screen.height, t = 6, slim = frame.slim, side = slim ? 82 : 244, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - t * 2 - side - dock
