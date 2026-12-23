@@ -20,7 +20,13 @@ about('sun-day-ring', id => { const { day, HOUSE, SKIES } = inside(id, 'day', 'H
 about('satellite-passes', id => { const { auto, PASSES, clash } = inside(id, 'auto', 'PASSES', 'clash'), a = auto().map(x => PASSES.find(p => p.id === x)); is('the dish never follows two', a.every((p, i) => a.every((q, j) => i === j || !clash(p, q))), true) })
 about('ascent-console', id => { const { PATH } = inside(id, 'PATH'); is('orbital speed at 200 km', PATH.at(-1)[3], Math.sqrt(398600.4 / 6578), 0.02); is('distance is speed over time', PATH.slice(4, 10).every((p, i) => { const q = PATH[5 + i]; return q && (q[2] - p[2]) / (q[0] - p[0]) <= Math.max(p[3], q[3]) + 0.05 }), true) })
 about('election-night', id => { const { SEATS, NEED, shift } = inside(id, 'SEATS', 'NEED', 'shift'); is('more than half of the seats', NEED, Math.floor(SEATS.length / 2) + 1); is('every place adds up to a hundred', SEATS.every(s => Math.abs(s.was.reduce((a, b) => a + b, 0) - 100) < 0.01), true); is('and after a swing', shift([40, 30, 20, 10], [5, -2, 1, 0]).reduce((a, b) => a + b, 0), 100, 1e-9) })
-about('annual-spreads', id => is('it says something', page(id).words().length > 5, true))
+about('annual-spreads', id => { // shares of a whole never pass it, whatever the year; a year with a loss keeps nothing
+  const { YEARS, ALL, WHERE, SPENT } = inside(id, 'YEARS', 'ALL', 'WHERE', 'SPENT'), at = (year, n) => { const p = page(id, { state: { year } }); for (let i = 1; i < n; i++) p.press('Next page'); return p }
+  is('ten years, one after another', ALL, Array.from({ length: 10 }, (_, i) => 2017 + i)); is('the rooms hold everybody', WHERE.reduce((a, [, s]) => a + s * 100, 0), 100, 1e-6); is('what was spent leaves room for the profit', SPENT.reduce((a, [, v]) => a + v, 0) <= 100, true)
+  says('sales up', at(2026, 1), 'Up from 84 the year before. 7.4 million remained as profit.'); says('a loss', at(2020, 1), 'Down from 64 the year before. The year ended 1.8 million short.')
+  for (const [y, c] of [[2026, 8], [2017, 5], [2020, 0]]) says(`cents kept in ${y}`, at(y, 4), `${c} cents kept`)
+  for (const y of ALL) { const n = (at(y, 2).says().match(/(?:Vats|Drying|Finishing|Transport|Laboratory|Offices), (\d+)/g) ?? []).reduce((a, s) => a + +s.match(/\d+/)[0], 0); is(`heads of ${y}`, n, YEARS[y][1]) }
+})
 about('one-number', id => says('the weekday is the person’s own', page(id), 'Wednesday'))
 about('dam-gates', id => { // a keeper who lets out some 390 m³/s, a little of each gate, keeps the flood off the crest and the town dry
   const { step, first, BANK, CREST } = inside(id, 'step', 'first', 'BANK', 'CREST'); let s = first, top = 0; while (s.t < 167) { const g = s.level < 198 ? 0 : Math.floor(Math.min(1, (390 - 110) / (Math.sqrt(Math.max(0, s.level - 194) / 14) * 760)) * 20) * 5; s = step({ ...s, gates: [g, g, g, g] }); top = Math.max(top, s.level) }

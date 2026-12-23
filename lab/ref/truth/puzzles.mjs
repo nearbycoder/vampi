@@ -85,5 +85,14 @@ about('nine-by-nine', id => { // one answer each, by another solver: fill the sq
   for (const [s, l] of [[20261223, 'Gentle'], [20261224, 'Steady'], [20270229, 'Severe'], [7, 'Severe']]) { const p = print(s, l), g = p.given ?? p.cells ?? p; is(`${l} ${s}`, many([...g]), 1) }
 })
 about('five-towers', id => { const { plan, seen, lineOf } = inside(id, 'plan', 'seen', 'lineOf'); is('seen from the street', [seen([2, 1, 4, 3, 5]), seen([5, 4, 3, 2, 1]), seen([1, 2, 3, 4, 5])], [3, 1, 5]); for (const s of [5, 9, 77]) { const p = plan(4, s); let n = 0; const go = g => { if (n > 1) return; const i = g.length; if (i === 16) { if (p.looks.every((v, k) => !v || seen(lineOf(4, k).map(q => g[q])) === v)) n++; return } for (let v = 1; v < 5; v++) if (range(i).every(j => g[j] !== v || (j % 4 !== i % 4 && Math.floor(j / 4) !== Math.floor(i / 4)))) go([...g, v]) }; go([]); is(`plan ${s}`, n, 1) } })
-about('false-coin', id => is('it is drawn', page(id).words().length > 5, true))
+about('false-coin', id => { // three weighings fixed beforehand tell all 24 cases apart, and the page reads each as a balance would
+  // Each coin gets its own row of left, right and off, never the reverse of another's; the signs are tried until every weighing has four a side.
+  const rows = range(27).map(n => [n % 3 - 1, Math.floor(n / 3) % 3 - 1, Math.floor(n / 9) - 1]).filter(v => v.find(x => x) === 1 && v.join() !== '1,1,1'), signs = range(4096).find(m => [0, 1, 2].every(k => rows.reduce((a, v, i) => a + v[k] * (m >> i & 1 ? 1 : -1), 0) === 0))
+  const way = rows.map((v, i) => v.map(x => x * (signs >> i & 1 ? 1 : -1))), PLAN = [0, 1, 2].map(k => [-1, 1].map(s => range(12).filter(i => way[i][k] === s).map(i => 'ABCDEFGHIJKL'[i]).join('')))
+  const none = Array(12).fill(0), read = (odd, heavy) => { const p = page(id, { state: { case: { odd, heavy, at: none, notes: none, log: [], end: '', tilt: null } } })
+    return [p, PLAN.map(([l, r]) => { for (const c of l) p.press(`Coin ${c}`); for (const c of r) { p.press(`Coin ${c}`); p.press(`Coin ${c}`) } p.press('Weigh'); p.press('Clear pans') }) && [...p.says().matchAll(/\| ([<>=]) \|/g)].map(m => ({ '<': 'r', '>': 'l', '=': '0' })[m[1]]).join('')] }
+  const want = (odd, heavy) => PLAN.map(([l, r]) => { const c = 'ABCDEFGHIJKL'[odd]; return l.includes(c) ? (heavy ? 'l' : 'r') : r.includes(c) ? (heavy ? 'r' : 'l') : '0' }).join('')
+  const all = range(12).flatMap(o => [true, false].map(h => [o, h])); is('the pans', all.map(([o, h]) => read(o, h)[1]), all.map(([o, h]) => want(o, h)))
+  is('no two cases look alike', new Set(all.map(([o, h]) => want(o, h))).size, 24)
+})
 about('wood-type-word', id => { const { proof, WORDS } = inside(id, 'proof', 'WORDS'); is('two of a letter, one in the word', proof('crane', 'eerie'), [0, 0, 1, 0, 2]); is('one in place, one elsewhere', proof('paper', 'poppy'), [2, 0, 2, 0, 0]); const W = typeof WORDS === 'string' ? WORDS.split(' ') : WORDS; is('five letters each, none twice', W.every(w => w.length === 5) && new Set(W).size === W.length, true) })

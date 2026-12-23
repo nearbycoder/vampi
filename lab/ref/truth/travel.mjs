@@ -13,7 +13,11 @@ about('stay-days', id => {
   const stays = [[-168, -147], [-96, -83], [-47, -20]], on = n => stays.some(([a, b]) => n >= a && n <= b), used = n => each(180, i => n - i).filter(on).length
   const p = page(id); is('days left', +p.words().find(w => /^-?\d+$/.test(w)), 90 - used(0)); let k = 0; const more = new Set(); while (k < 200) { more.add(k); if (each(180, i => k - i).filter(n => on(n) || more.has(n)).length > 90) break; k++ } says('the longest stay', p, `you could stay ${k} days in one go`)
 })
-about('contour-hike', id => is('it has a time', /\d:\d\d/.test(page(id).says()), true))
+about('contour-hike', id => { // the same walk in very small steps; Naismith: 5 km an hour, and an hour for 600 m of climb
+  const { height, KM } = inside(id, 'height', 'KM'), walk = [[.08, .84], [.2, .7], [.27, .52], [.36, .38], [.44, .3], [.56, .36], [.63, .5], [.72, .43], [.79, .36], [.88, .5], [.9, .7], [.8, .86]]
+  let km = 0, up = 0, down = 0; for (let i = 1; i < walk.length; i++) { const [a, b] = [walk[i - 1], walk[i]]; km += Math.sqrt(((b[0] - a[0]) * KM) ** 2 + ((b[1] - a[1]) * KM * .68) ** 2); for (let k = 0; k < 400; k++) { const p = t => height(a[0] + (b[0] - a[0]) * t / 400, a[1] + (b[1] - a[1]) * t / 400), d = p(k + 1) - p(k); if (d > 0) up += d; else down -= d } }
+  const [, K, U, D, H, M] = page(id).says().match(/([\d.]+) \| km \| (\d+) \| m up \| (\d+) \| m down \| (\d+):(\d\d)/); is('length', +K, km, .051); is('climb', +U, up, up * .02); is('descent', +D, down, down * .02); is('up less down is the end less the start', U - D, height(.8, .86) - height(.08, .84), 1.1); is('minutes', H * 60 + +M, (km / 5 + up / 600) * 60, 5)
+})
 about('dive-log', id => { const { LIMIT } = inside(id, 'LIMIT'); is('no-stop times grow shorter', LIMIT.every((l, i) => !i || l[0] > LIMIT[i - 1][0] && l[1] < LIMIT[i - 1][1]), true); says('it says what it is not', page(id), 'It is no dive computer') })
 about('foreign-signs', id => { const { SIGN, inches } = inside(id, 'SIGN', 'inches'); is('30 mph', SIGN.Speed.to(30), 48.28, 0.01); is('a mile on foot', SIGN.Distance.say(SIGN.Distance.to(1)), 'About 20 minutes on foot'); is('3 miles', SIGN.Distance.say(SIGN.Distance.to(3)), 'About 60 minutes on foot'); is('68 °F', SIGN.Warmth.to(68), 20, 1e-9); is('9.75 ft', inches(9.75), '9′ 9″'); for (const [k, s] of Object.entries(SIGN)) is(`${k} there and back`, s.back(s.to(s.max)), s.max, 1e-9) })
 about('market-numbers', id => {
@@ -34,7 +38,11 @@ about('sun-clocks', id => {
   const { there } = inside(id, 'there'), zones = { 'Europe/Lisbon': [0, 'eu'], 'America/New_York': [-300, 'us'], 'Australia/Sydney': [600, 'au'], 'Asia/Kolkata': [330, ''], 'Europe/Berlin': [60, 'eu'] }
   for (const [z, [off, rule]] of Object.entries(zones)) { let bad = null; for (let t = Date.UTC(2026, 0, 1); t < Date.UTC(2029, 0, 1); t += 36e5 * 7) { const d = there({ off, rule }, t), q = new Date(t).toLocaleString('sv', { timeZone: z }).slice(0, 16); if (d.toISOString().slice(0, 16).replace('T', ' ') !== q) { bad = `${d.toISOString().slice(0, 16)}, not ${q}`; break } } is(`${z}, three years`, bad, null) }
 })
-about('tide-window', id => says('half way between the tides', page(id, { state: { draft: 1.8 }, now: new Date('2026-12-23T06:42').getTime() }), /06:42 at/))
+about('tide-window', id => { // low 03:38 of 1.1 m, high 09:46 of 5.4 m: half way there is half the water; the rule of twelfths for the rest
+  const at = t => page(id, { state: { draft: 1.8 }, now: new Date(`2026-12-23T${t}`).getTime() }); says('half way between the tides', at('06:42'), /1\.[01] m \| under the keel/); says('at the top of the tide', at('09:46'), '3.2 m | under the keel'); says('at the bottom', at('03:38'), '1.1 m short')
+  // 2.7 m are needed; the angle is counted from the nearest turn
+  const wait = 218 + 368 * Math.acos(-(2.7 - 3.25) / 2.15) / Math.PI, shut = 586 + 375 * Math.acos((2.7 - 3.15) / 2.25) / Math.PI, min = s => +s.slice(0, 2) * 60 + +s.slice(3); is('water enough from', min(at('04:30').says().match(/Wait for (\d\d:\d\d)/)[1]), wait, 2); is('and until', min(at('09:46').says().match(/Go, until (\d\d:\d\d)/)[1]), shut, 2)
+})
 about('pace-beads', id => { const p = page(id, { state: { metres: 4900 } }); p.press('Pull a bead'); says('fifty beads', p, '5.0') })
 about('odometer-log', id => says('last leg', page(id), '6.1'))
 about('exchange-rule', id => is('a price there and back', (() => { const p = page(id, { state: { at: Math.log10(14500 / 163.2) } }); return p.has('14,500') && p.has('88.8') })(), true))

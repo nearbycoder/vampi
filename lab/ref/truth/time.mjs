@@ -42,4 +42,8 @@ about('week-spread', id => { const { weekNo, mon } = inside(id, 'weekNo', 'mon')
 about('tape-measure-days', id => { const { months, between } = inside(id, 'months', 'between'); is('31 January to 1 March', months('2027-01-31', '2027-03-01').join(), '1,1'); is('a leap February', between('2028-02-01', '2028-03-01'), 29); is('a year', months('2026-12-23', '2027-12-23').join(), '12,0') })
 about('round-numbers', id => { const { comes } = inside(id, 'comes'), l = comes({ id: 'a', name: '', day: '1988-02-29' }, 0, 1e13), t = (v, u) => iso(l.find(x => x.v === v && x.unit === u).t); is('ten thousand days', t(10000, 'days'), '2015-07-17'); is('a billion seconds', t(1e9, 'seconds'), '2019-11-07'); is('forty years', t(40, 'years'), '2028-02-29'); is('five hundred months', t(500, 'months'), '2029-10-29') })
 about('lamp-rows-clock', id => { const { lampsOf } = inside(id, 'lampsOf'); is('13:58', lampsOf(838).join(), '2,3,11,3'); is('every minute adds up', each(1440, m => lampsOf(m)).every((l, m) => l[0] * 300 + l[1] * 60 + l[2] * 5 + l[3] === m), true) })
-about('life-weeks', id => { is('it draws', page(id).words().length > 5, true) })
+about('life-weeks', id => { // counted day by day: a week ends after seven days, the last of a year at the birthday
+  const count = (born, day, first = [born.slice(5)]) => { let n = 1, d = 0; for (let t = Date.parse(born); t < Date.parse(day);) { t += 864e5; const s = new Date(t).toISOString().slice(5, 10); if (first.includes(s)) { n += 52 - Math.min(51, Math.floor(d / 7)); d = 0 } else { const w = Math.min(51, Math.floor(d / 7)); d++; n += Math.min(51, Math.floor(d / 7)) - w } } return n }
+  for (const born of ['1988-07-04', '1951-12-24', '2000-01-01', '2026-12-22']) says(`born ${born}`, page(id, { state: { born } }), `Week ${count(born, '2026-12-23').toLocaleString('en-GB')} `)
+  says('born on a leap day, so first of March', page(id), 'Week 2,019'); says('years', page(id, { state: { born: '1951-12-24' } }), 'aged 74')
+})
