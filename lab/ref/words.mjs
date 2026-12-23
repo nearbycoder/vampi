@@ -43,5 +43,5 @@ export const ICONS = set(`home board check chat more menu plus minus close arrow
  coffee cup wine pizza apple egg carrot bread cake utensils pot cart bag basket gift credit-card wallet coins dollar receipt percent bank trending-up trending-down pie activity target trophy medal crown flag
  lock unlock key shield alert info help ban wifi battery plug power cpu server database terminal monitor phone tablet laptop keyboard mouse printer gamepad dice puzzle chess
  mail inbox archive bookmark paperclip clipboard note newspaper quote pen brush palette scissors ruler layers box package truck store building house bed bath door sofa lamp tool hammer wrench gear
- smile frown meh brain lightbulb graduation school baby dumbbell run heart-pulse pill stethoscope syringe tooth glasses shirt watch hourglass timer alarm history refresh download upload share save login logout
+ smile frown meh brain lightbulb graduation school baby dumbbell run heart-pulse pill stethoscope syringe tooth glasses shirt watch hourglass timer alarm history refresh spinner download upload share save login logout
  sliders toggle move maximize minimize expand collapse columns rows sidebar layout table kanban at-sign hash phone-call message voicemail thumbs-up thumbs-down sparkles wand magnet atom flask telescope microscope planet satellite ghost anchor feather key-round tent`)
