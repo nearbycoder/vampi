@@ -1,0 +1,160 @@
+/// The chat: what it shows in each state, and which actions are one press away.
+namespace lair
+
+priv const PAIR: str = r##"{"id":"claude","name":"Claude Code","status":"ready","account":"in","models":[{"id":"big","name":"Big","about":"Slow","efforts":["low","xhigh"],"effort":"low"},{"id":"small","name":"Small","efforts":[]}]}"##
+
+/// The chat beside a page or alone, with `kinds` as the records, written as fields of an object.
+priv fn talk(width: u64, state: str, kinds: str, chat: str = IDLE_CHAT, id: str = "chat", more: str = "{}") -> str {
+    let s = glamour.Scope.new()
+    s.bind("state", json(state))
+    s.bind("chat", json(chat))
+    s.bind("env", json(r##"{"name":"Studio","agent":"claude"}"##))
+    s.bind("screen", json("{\"width\":$width,\"height\":800,\"narrow\":${width < 720}}"))
+    s.bind("view", json("{\"id\":\"$id\",\"title\":\"Board\"}"))
+    s.bind("about", json(r##"{"id":"board","title":"Board"}"##))
+    match json(more) { .Object { keys, values } => { for i in 0..keys.len() { s.bind(keys.get(i), values.get(i)) } }, _ => {} }
+    provide { glamour.Records.Fixed(records("{$kinds}")) } {
+        glamour.resolve(mut s, glamour.at(view("shell"), "root"), glamour.at(view(id), "root")).encode()
+    }
+}
+
+/// `agents` and the messages of the open chat.
+priv fn said(messages: str, agents: str = PAIR) -> str { "\"agents\":[$agents],\"messages\":[$messages]" }
+
+priv fn step(n: u64, of: u64, more: str = "") -> str {
+    "{\"id\":\"c1.$n\",\"chat\":\"c1\",\"role\":\"tool\",\"status\":\"done\",\"text\":\"Step $n.\",\"run\":\"c1.0\",\"steps\":$of,\"left\":${of - 1 - n}$more}"
+}
+
+priv const ASKED: str = r##"{"id":"c1.1","chat":"c1","role":"user","status":"sent","text":"Sort the board"}"##
+
+test "a closed step costs one line, and only the open one brings its input and output" {
+    let rows = said("${step(0, 2, r##","input":"{\"a\":1}","output":"first out""##)},${step(1, 2, r##","input":"{}","output":"second out""##)}")
+    let closed = talk(390, "{}", rows)
+    assert closed.contains("Step 0.") && !closed.contains("first out") && !closed.contains("second out")
+    let open = talk(390, r##"{"step":"c1.1"}"##, rows)
+    // An empty input is not worth a box.
+    assert open.contains("second out") && !open.contains("first out") && !open.contains(r##""text":"Input""##)
+}
+
+test "a long run shows its last steps and one line for the others" {
+    let rows: Vec<str> = []
+    for i in 0..12u64 { rows.push(step(i, 12, r##","failed":2"##)) }
+    let all = said(std.text.join(rows, ","))
+    let folded = talk(1440, "{}", all)
+    assert times(folded, "\"text\":\"Step ") == 5 && folded.contains("Step 11.") && folded.contains("Show all 12 steps") && folded.contains("2 failed")
+    let open = talk(1440, r##"{"run":"c1.0"}"##, all)
+    assert times(open, "\"text\":\"Step ") == 12 && times(open, "Show fewer steps") == 1 && !open.contains("Show all")
+    assert times(talk(390, "{}", all), "\"text\":\"Step ") == 3
+    // Nothing is hidden for the sake of one line.
+    let few: Vec<str> = []
+    for i in 0..5u64 { few.push(step(i, 5)) }
+    assert !talk(1440, "{}", said(std.text.join(few, ","))).contains("Show all")
+}
+
+test "an answer can be copied once it is whole, and what came before it cannot" {
+    let answer = r##"{"id":"c1.2","chat":"c1","role":"agent","status":"done","text":"It is sorted.","last":true}"##
+    assert talk(900, "{}", said("$ASKED,$answer")).contains(r##"[{"copy":"It is sorted."}]"##)
+    assert !talk(900, "{}", said("$ASKED,${answer.replace("done", "streaming")}")).contains(r##""copy":"##)
+    let part = answer.replace(r##","last":true"##, "")
+    assert !talk(900, "{}", said("$ASKED,$part")).contains(r##""copy":"##)
+}
+
+test "each failure offers what helps, and only the newest one" {
+    let retry = r##"[{"retry":true}]"##
+    let settings = r##"[{"set":{"section":"agents","open":"claude"}},{"go":"settings"}]"##
+    let choose = r##"[{"set":{"over":"model","tab":""}}]"##
+    for (reason, wants) in [
+        ("signed_out", settings.clone()), ("missing", settings.clone()), ("missing", choose.clone()), ("limit", choose.clone()), ("model", choose.clone()),
+        ("network", ""), ("busy", ""), ("session", ""), ("", ""),
+    ] {
+        let out = talk(390, "{}", said("$ASKED,{\"id\":\"c1.2\",\"chat\":\"c1\",\"role\":\"note\",\"status\":\"failed\",\"text\":\"No.\",\"reason\":\"$reason\"}"))
+        assert out.contains(wants) && times(out, retry) == 1
+        if wants.len() == 0 { assert !out.contains(settings) && !out.contains(choose) }
+    }
+    let old = talk(390, "{}", said(r##"{"id":"c1.1","chat":"c1","role":"note","status":"failed","text":"No.","reason":"limit"},{"id":"c1.2","chat":"c1","role":"agent","status":"done","text":"Yes."}"##))
+    assert !old.contains(choose) && !old.contains(retry)
+}
+
+test "the last prompt can be sent again or reworded, but not while the agent works" {
+    let rows = said("${ASKED.replace("c1.1", "c1.0").replace("Sort", "Open")},$ASKED")
+    let idle = talk(900, "{}", rows)
+    assert times(idle, r##"{"retry":true}"##) == 1 && idle.contains(r##""edit":"c1.1","edit_text":"Sort the board""##)
+    let edit = talk(900, r##"{"edit":"c1.1","edit_text":"Sort it"}"##, rows)
+    assert edit.contains(r##"{"resend":"{form.edit_text}"}"##) && edit.contains(r##""value":"Sort it""##)
+    let busy = talk(900, r##"{"edit":"c1.1"}"##, rows, BUSY_CHAT)
+    assert !busy.contains("retry") && !busy.contains("resend") && busy.contains(r##"{"stop":true}"##)
+}
+
+priv const ALWAYS: str = r##"{"answer":"a1","option":"vampi-always"}"##
+
+test "a question shows the vendor's options, and Vampi's own apart and last" {
+    let kinds = "${said(ASKED)},\"asks\":[{\"id\":\"a1\",\"chat\":\"c1\",\"status\":\"pending\",\"title\":\"Run edit_view?\",\"options\":[{\"id\":\"once\",\"name\":\"Allow once\"},{\"id\":\"no\",\"name\":\"Reject\"},{\"id\":\"vampi-always\",\"name\":\"Always allow Vampi's own tools\"}]},{\"id\":\"a2\",\"chat\":\"c1\",\"status\":\"pending\",\"title\":\"And this?\",\"options\":[]}]"
+    for width in WIDTHS {
+        let out = talk(width, "{}", kinds, BUSY_CHAT)
+        assert times(out, r##"{"answer":"a1""##) == 3 && times(out, ALWAYS) == 1
+        assert (out.find(ALWAYS) ?? 0) > (out.find("Reject") ?? 0)
+        // One at a time, with word of the other, and above the words being written.
+        assert out.contains("1 of 2") && !out.contains("And this?") && (out.find("Run edit_view?") ?? 0) < (out.find(COMPOSER) ?? 0)
+    }
+}
+
+test "only models an agent listed can be chosen, for this chat, and never while it works" {
+    let out_agent = r##"{"id":"codex","name":"Codex","status":"ready","account":"out","models":[{"id":"gpt","name":"GPT"}]},{"id":"opencode","name":"OpenCode","status":"missing"}"##
+    let kinds = said(ASKED, "$PAIR,$out_agent")
+    let state = r##"{"over":"model"}"##
+    let out = talk(390, state, kinds, r##"{"id":"c1","agent":"claude","model":"big","status":"idle"}"##)
+    assert out.contains(r##"{"agent":"claude","model":"small","effort":""}"##) && out.contains(r##"{"agent":"claude","effort":"xhigh"}"##) && out.contains("Extra high")
+    assert !out.contains(r##""for":"new""##) && !out.contains("GPT")
+    assert out.contains(r##""section":"agents","open":"opencode""##)
+    // One that is signed out leads to signing in, not to its models.
+    let other = talk(390, r##"{"over":"model","tab":"codex"}"##, kinds)
+    assert other.contains(r##""section":"agents","open":"codex""##) && !other.contains(r##""model":"gpt""##) && !other.contains("Effort")
+    assert !talk(390, state, kinds, BUSY_CHAT).contains(r##"{"agent":"##)
+    let gone = talk(1440, "{}", kinds, r##"{"id":"c1","agent":"claude","model":"old","status":"idle"}"##)
+    assert gone.contains("Model no longer offered")
+}
+
+test "what is selected can be dropped one at a time, and selecting starts on the page" {
+    let more = r##"{"picked":[{"id":"p1","words":"Card: Pricing"},{"id":"p2","words":"Button: Add"}],"picking":true}"##
+    let out = talk(1440, "{}", said(ASKED), IDLE_CHAT, "board", more)
+    assert out.contains(r##"{"unpick":"p1"}"##) && out.contains(r##"{"unpick":"p2"}"##) && out.contains(r##"{"pick":false}"##)
+    // A chat that fills the screen has nothing to select, so it goes back to its page.
+    assert talk(390, "{}", said(ASKED)).contains(r##"[{"pick":true},{"go":"board"}]"##)
+    assert talk(1440, "{}", said(ASKED)).contains("On Board")
+}
+
+priv const CHATS_HERE: str = r##"[
+  {"id":"c1","title":"Now","started_ms":5},{"id":"c2","title":"Before","started_ms":3},{"id":"c3","title":"Kept","started_ms":1,"pinned":true},{"id":"c4","title":"Gone","started_ms":9,"archived":true}
+]"##
+
+/// The list of chats on a phone.
+priv fn listing(state: str) -> str {
+    talk(390, "{\"over\":\"chats\"$state}", "${said("")},\"chats?\":$CHATS_HERE,\"chats?go\":[{\"id\":\"c4\",\"title\":\"Gone\",\"archived\":true,\"match\":\"it is gone\"}]")
+}
+
+priv fn place_of(chat: str, out: str) -> u64 { out.find("{\"chat\":\"$chat\"}") ?? 0 }
+
+test "the list has pinned chats first and archived ones behind a press, unless one is searched for" {
+    let out = listing("")
+    assert place_of("c3", out) > 0 && place_of("c3", out) < place_of("c1", out) && place_of("c1", out) < place_of("c2", out)
+    assert place_of("c4", out) == 0 && out.contains("Archived") && times(out, COMPOSER) == 0
+    assert place_of("c4", listing(r##","archived":"yes""##)) > 0
+    let found = listing(r##","chat_q":"go""##)
+    assert found.contains("it is gone") && place_of("c4", found) > 0 && place_of("c1", found) == 0
+    assert listing(r##","chat_q":"zz""##).contains("No chat holds all of those words.")
+}
+
+test "a chat is deleted only after a second press in its row" {
+    let menu = listing(r##","chat_open":"c2:menu""##)
+    assert !menu.contains(r##"{"del":"##) && menu.contains(r##"{"chat_open":"c2:delete"}"##) && menu.contains(r##"{"pin":"c2"}"##) && menu.contains(r##"{"archive":"c2"}"##)
+    assert menu.contains(r##"[{"set":{"chat_title":"Before"}},{"set":{"chat_open":"c2:rename"}}]"##)
+    assert times(listing(r##","chat_open":"c2:delete""##), r##"{"del":"chats/c2"}"##) == 1
+    assert listing(r##","chat_open":"c2:rename""##).contains(r##"{"rename":"c2","title":"{form.chat_title}"}"##)
+}
+
+test "before the first message the chat says what it can do, or what is missing" {
+    let none = said("")
+    assert talk(390, "{}", none).contains("Change Board") && talk(390, "{}", none).contains(r##"{"ask":"Add a search box"##)
+    let signed_out = talk(390, "{}", said("", PAIR.replace(r##""account":"in""##, r##""account":"out""##)))
+    assert signed_out.contains("Claude Code is not signed in") && !signed_out.contains("Change Board")
+}

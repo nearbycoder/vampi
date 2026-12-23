@@ -42,6 +42,7 @@ product logic; where a platform demands some, it only moves bytes.
 | `views/page` | Drawn over every open view: change this page by asking, and select mode |
 | `views/palette` | Drawn over everything: find a view, a chat or an action by typing |
 | `views/calls` | Drawn over everything while a button's `call` waits: the question, and that it is under way |
+| `views/chat`, `views/chat-messages`, `views/chat-composer`, `views/chat-list` | The chat: its frame, the transcript, where a person writes, and every chat |
 | `views/settings`, `views/settings-<section>` | Settings: agents, bonds (integrations), tides (automations), you |
 | `views/frame-*` | The app's own parts: environment bar and menu, pairing, waiting, offline |
 | `settings/theme`, `settings/look` | Colours; sizes, corners, weights and button styles |
@@ -143,6 +144,7 @@ trusts only bearer tokens, never cookies.
 | `POST /api/act` `{"client","do":[ACTION],"form":{}}` | Bearer. Runs actions |
 | `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP. A call to a bond's tool is answered as an event stream that stays open until the answer is there |
 | `POST /hook/{feed}` | A signed delivery for a `{"hook":true}` feed: `X-Hub-Signature-256`, as GitHub sends it |
+| `GET /bond/back` | Where a browser returns after signing in to a bond. It trusts only the `state` of one sign-in, once, and answers with a page that runs nothing |
 | `GET /…` | The web client |
 
 The default address is `127.0.0.1:1897`.
@@ -260,8 +262,13 @@ does now, in words), `started_ms` (the last turn's start, so `-started_ms` sorts
 
 A queued prompt sorts after every other message until it is sent.
 
+Thoughts and tools are steps. Views read four more fields on each, which are worked out and not
+stored: `run` (the id of the first step in this unbroken run), `steps` (how many it has), `left` (how
+many come after this one) and `failed` (how many failed).
+
 | Action | |
 |---|---|
+| `{"unqueue":"MESSAGE"}` | Takes back a prompt that is still `queued` |
 | `{"retry":true}` | Sends the last prompt of this chat again. What followed it leaves the chat; changes to screens and records stay |
 | `{"resend":"words"}` | The same, with other words |
 | `{"rename":"ID","title":"words"}` | |
@@ -273,7 +280,8 @@ message, whatever the case. `match` is the text around the newest one. Blank wor
 
 ## Asking about this page, and selecting things
 
-`{"ask":"...","about":"board"}` sends words about a view; without `about`, the open one. The agent
+`{"ask":"...","about":"board"}` sends words about a view; without `about`, the open one. Views
+read that one as `about` (`id`, `title`): in a chat that fills the screen it is the view it was opened from. The agent
 gets the view's JSON and the selected things with the words, so it need not look for them.
 
 **Select mode** is server state of one screen. `{"pick":true}` turns it on. The screen then has
@@ -283,8 +291,8 @@ gets the view's JSON and the selected things with the words, so it need not look
 - `"rec"`: `<kind>/<id>` of the innermost record it shows, if any
 
 While `picking`, the client outlines what is under the pointer and a press sends
-`{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page` and `shell`
-views keep working. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
+`{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page`, `shell`
+and `chat-composer` views keep working, so words can be typed while things are being selected. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
 `picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
 clears the selection and leaves select mode.
 
@@ -311,6 +319,7 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
 | `{"bond":"","task":"paste","text":"{form.x}"}` | Adds what a server's page shows: `mcpServers` or `servers`, one entry of it, a command or an address. All or nothing. Values in `env` and `headers` become keys, and placeholders such as `<YOUR_KEY>` become keys it still needs |
 | `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
 | `{"bond":"x","task":"tools","writes":true,"mode":"ask"}` | Every tool there is now that writes, or with `false` only reads |
+| `{"bond":"x","task":"code","value":"{form.back}"}` | Ends a sign-in with the whole address the person ended on |
 
 - Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
   `suggest_bond`, and the question shows exactly what would be added.
@@ -318,8 +327,8 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
   new one. The same goes for `answer`, `setup`, `machine`, `invite`, `backup`, `tide` and `original`, and
   for an action taken whole from a `{template}`. Shipped views keep the ones they have.
 - One of the person's own has `fields`: `title`, then `url`, or `command` with `args`, and `needs`, the
-  names of its keys. `"via":"api"` says that `url` is the base address of an API. A name is the header the key goes in, or the environment variable. `args` and
-  `needs` may each be one line of text, as typed.
+  names of its keys. `"via":"api"` says that `url` is the base address of an API. A name is the header
+  the key goes in, or the environment variable. `args` and `needs` may each be one line of text, as typed.
 - Agents reach a bond's tools through Vampi's own MCP server, as `linear__create_issue`. So every
   agent has the same tools, and none ever sees a key.
 - Tools that write ask first unless the person says otherwise. The call waits for the answer. Should
@@ -333,6 +342,24 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
   a copy or backup of it needs the same care.
 - Removing a bond deletes its keys, but their bytes can stay in the free space of the file until Vampi
   writes over them. To be sure an old key is worthless, revoke it at the service.
+
+**Signing in** follows the MCP authorization spec of 2026-07-28. `packages/bond/oauth.blood` talks to the
+servers and `packages/coven/bond_signin.blood` decides.
+
+- It starts only after a person adds or connects the bond, and the page is good once, for ten minutes.
+  Agents never see its address (`link`).
+- Vampi registers itself as `Vampi`, or uses the person's own `client_id` and `client_secret`. Those go
+  only to the authorization server they were first used with.
+- The browser returns to `http://127.0.0.1:PORT/bond/back`, or to `--url` when that is https. Views
+  read the address as `env.back`. On another device the loopback page does not open, so the person
+  pastes its address.
+- Addresses named by a server must be https and public, and no redirect is followed. A bond on
+  loopback may also use loopback. A bond on a private network therefore cannot sign in this way.
+- Tokens are renewed a minute before they end, and once after the server turns one away. A call that
+  was turned away is then made again; another that writes and may have been done is not. When renewing
+  fails for good, the bond goes back to `sign_in`.
+- An `Authorization` key the person entered is used in place of a sign-in.
+- Removing a bond revokes its tokens where the server offers that.
 
 ### In pages
 
@@ -365,4 +392,5 @@ tool from a button. `then` runs once it worked. `mark` is any word, to find the 
   exception to both. The name is looked up first and the request is held to the addresses that were checked.
 - `read` takes a GraphQL document only when every operation in it is a query. Anything else is a change.
 - Answers stop at 2 MB, and agents see 60 kB of one. Keys are taken out of them.
+- There is no browser sign-in. Without a good key the bond is at `sign_in` and `why` says so.
 - A catalog entry may have `check`: a path only a good key can read, tried when it connects.

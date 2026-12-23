@@ -160,16 +160,31 @@ priv fn header(h: Head, name: str) -> str { headers(h, name).get(0) ?? "" }
 
 /// The metadata address in a `WWW-Authenticate: Bearer resource_metadata="https://…"`, or blank.
 priv fn sign_in_at(h: Head) -> str {
+    let u = std.url.parse(challenge_of(h, "resource_metadata")) catch { _ => return "" }
+    if u.scheme == "https" || u.scheme == "http" { u.text.clone() } else { "" }
+}
+
+/// The value called `name` in what a server says when it turns us away, or blank.
+priv fn challenge_of(h: Head, name: str) -> str {
     for v in headers(h, "www-authenticate") {
-        let at = std.text.ascii_lower_str(v).find("resource_metadata") ?? continue
-        let rest = v[at + 17..v.len()].trim()
-        if !rest.starts_with("=") { continue }
-        rest = rest[1..rest.len()].trim()
-        let end = if rest.starts_with("\"") { rest = rest[1..rest.len()].clone(); rest.find("\"") ?? rest.len() } else {
-            std.num.min(rest.find(",") ?? rest.len(), rest.find(" ") ?? rest.len())
+        // What stands in quotes is a value, even where it looks like a name.
+        let key = ""
+        let value = ""
+        let quoted = false
+        let named = false
+        for i in 0..v.len() + 1 {
+            let c = if i < v.len() { v[i..i + 1].clone() } else { "," }
+            if c == "\"" { quoted = !quoted }
+            else if quoted && i < v.len() { value.push(c) }
+            else if c == "=" && !named { named = true }
+            else if c == "," || (c == " " && value != "") || (c == " " && !named) {
+                if named && std.text.eq_ignore_ascii_case(key, name) { return value }
+                key = ""
+                value = ""
+                named = false
+            }
+            else if c != " " { if named { value.push(c) } else { key.push(c) } }
         }
-        let u = std.url.parse(rest[0..end]) catch { _ => continue }
-        if u.scheme == "https" || u.scheme == "http" { return u.text.clone() }
     }
     ""
 }

@@ -1,0 +1,455 @@
+/// Signing in to a server through the browser, as the MCP authorization spec of 2026-07-28 asks:
+/// protected resource metadata (RFC 9728), authorization server metadata (RFC 8414 and OpenID
+/// Connect), registration (RFC 7591), PKCE, resource indicators (RFC 8707) and issuer checks (RFC
+/// 9207). `coven` decides when each step happens and keeps what comes of it.
+///
+/// Every address here was named by someone else's server. So each one must be https, is looked up by
+/// us and refused when it is private, and `curl` is held to the addresses we checked. Redirects are
+/// not followed. Only a server on this machine may name others on this machine.
+namespace bond
+
+/// The app we are to one authorization server. `how` is the way its token endpoint knows us:
+/// `none`, `client_secret_post` or `client_secret_basic`. `own` marks an app a person made
+/// themselves. `until` is when it ends, in seconds, or 0.
+@derive(std.Json)
+pub struct Client { id: str = "", secret: str = "", how: str = "none", issuer: str = "", redirect: str = "", until: i64 = 0, own: bool = false }
+
+/// Everything about a sign-in that stays the same while its tokens change. `names_itself` when the
+/// server promised to say who it is as it sends the person back.
+@derive(std.Json)
+pub struct Terms {
+    url: str = "", resource: str = "", scope: str = "", issuer: str = "", authorize: str = "", token: str = "", revoke: str = ""
+    names_itself: bool = false, client: Client = Client {}
+}
+
+/// What signing in gave. `life` is how many seconds `access` lasts, or 0 when nobody said.
+@derive(std.Json)
+pub struct Grant { access: str = "", refresh: str = "", life: i64 = 0 }
+
+/// One step of a sign-in. `tie` comes back with its answer.
+pub enum Step {
+    /// Find where the server at `url` signs people in, and become an app there. `where` and `scope`
+    /// are what it said when it turned us away. `client` is the app we have, if any.
+    Find { id: str, tie: str, url: str, where: str, scope: str, redirect: str, client: Client }
+    /// Trade the code a person came back with for tokens.
+    Trade { id: str, tie: str, terms: Terms, code: str, verifier: str }
+    Renew { id: str, tie: str, terms: Terms, grant: Grant }
+    /// Tell the server that nobody uses these any more. Nothing answers.
+    Revoke { terms: Terms, grant: Grant }
+}
+
+pub enum Signed {
+    Found { terms: Terms }
+    Granted { terms: Terms, grant: Grant }
+    /// `code` is the server's own word for why, such as `invalid_grant`, and blank when it could not
+    /// be asked. Then trying again may help.
+    Stuck { why: str, code: str }
+}
+
+priv struct Trouble { why: str, code: str = "" }
+
+/// The code for trouble that no second try will change.
+priv const FINAL: str = "refused"
+priv const MOST_META: u64 = 262_144
+priv const STEP_SECONDS: u64 = 12
+
+/// Does one step and blocks until it is done, which takes a minute at the very worst.
+pub fn sign(step: Step) -> Option<Reply> needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    match step {
+        .Find { id, tie, url, where, scope, redirect, client } => {
+            let r = try { find_out(url, where, scope, redirect, client)? } catch { Trouble { why, code } => Signed.Stuck { why, code } }
+            .Some(.Signed { id: id.clone(), tie: tie.clone(), what: r })
+        }
+        .Trade { id, tie, terms, code, verifier } => {
+            let fields: Vec<(str, str)> = [("grant_type", "authorization_code"), ("code", code.clone()), ("redirect_uri", terms.client.redirect.clone()), ("code_verifier", verifier.clone())]
+            let r = try { Signed.Granted { terms: terms.clone(), grant: ask_tokens(terms, fields, [code.clone(), verifier.clone()])? } } catch { Trouble { why, code: c } => Signed.Stuck { why, code: c } }
+            .Some(.Signed { id: id.clone(), tie: tie.clone(), what: r })
+        }
+        .Renew { id, tie, terms, grant } => {
+            let fields: Vec<(str, str)> = [("grant_type", "refresh_token"), ("refresh_token", grant.refresh.clone())]
+            let r = try {
+                let new = ask_tokens(terms, fields, [grant.refresh.clone(), grant.access.clone()])?
+                // A server that does not hand out a new one means the old one to stay in use.
+                if new.refresh == "" { new.refresh = grant.refresh.clone() }
+                Signed.Granted { terms: terms.clone(), grant: new }
+            } catch { Trouble { why, code } => Signed.Stuck { why, code } }
+            .Some(.Signed { id: id.clone(), tie: tie.clone(), what: r })
+        }
+        .Revoke { terms, grant } => {
+            for (token, kind) in [(grant.refresh.clone(), "refresh_token"), (grant.access.clone(), "access_token")] {
+                if token == "" || terms.revoke == "" { continue }
+                let _ = try fetch(form_post(terms.client, terms.revoke, [("token", token.clone()), ("token_type_hint", kind.clone())]), is_here(terms.url))
+            }
+            .None
+        }
+    }
+}
+
+// --- Finding out ---
+
+priv fn find_out(url: str, where: str, scope: str, redirect: str, client: Client) -> Signed needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { Trouble } {
+    let here = is_here(url)
+    let site = host_of(url)
+    let about = first_json(resource_places(url, where), here, { v => if is_resource_for(text(v, "resource"), url) { "" } else { "$site describes its sign-in for another address, so Vampi stopped" } }, "$site asks for a sign-in but does not say where")?
+    let servers = [x.as_str() ?? "" for x in list(about, "authorization_servers")]
+    if servers.len() == 0 { fail Trouble { why: "$site asks for a sign-in but does not say where", code: FINAL } }
+    let last = Trouble { why: "" }
+    for i in 0..std.num.min(servers.len(), 3) {
+        let issuer = servers[i].clone()
+        let meta = first_json(issuer_places(issuer), here, { v => if is_same_issuer(text(v, "issuer"), issuer) { "" } else { "The sign-in server of $site gives itself another name, so Vampi stopped" } }, "The sign-in server of $site does not describe itself") catch {
+            Trouble { why, code } => { last = Trouble { why, code }; continue }
+        }
+        let terms = terms_in(meta, here, site)?
+        terms.url = url.clone()
+        terms.resource = text(about, "resource")
+        terms.scope = scopes(scope, about, meta)
+        terms.client = client_for(terms, meta, redirect, client, here, site)?
+        return .Found { terms }
+    }
+    fail last
+}
+
+/// The first of `places` that answers with JSON that `trouble` has nothing to say about.
+priv fn first_json(places: Vec<str>, here: bool, trouble: (std.json.Value) -> str, none: str) -> std.json.Value from { trouble } needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { Trouble } {
+    let why = none.clone()
+    for p in places {
+        let r = fetch(Post { url: p.clone(), method: "GET", headers: [("Accept", "application/json"), ("MCP-Protocol-Version", STATELESS)] }, here)?
+        if r.status != 200 || !r.body.is_object() { continue }
+        let bad = trouble(r.body)
+        if bad == "" { return r.body.clone() }
+        why = bad
+    }
+    fail Trouble { why, code: FINAL }
+}
+
+/// Where a server's protected resource metadata can be: where it said, or else in its usual places.
+priv fn resource_places(url: str, where: str) -> Vec<str> {
+    if where != "" { return [where.clone()] }
+    let u = std.url.parse(url) catch { _ => return [] }
+    let base = "${u.origin()}/.well-known/oauth-protected-resource"
+    let path = bare(u.path)
+    if path == "" { [base] } else { ["$base$path", base] }
+}
+
+/// Where the metadata of the authorization server called `issuer` can be, in the spec's order.
+priv fn issuer_places(issuer: str) -> Vec<str> {
+    let u = std.url.parse(issuer) catch { _ => return [] }
+    let path = bare(u.path)
+    let base = "${u.origin()}/.well-known"
+    let out = ["$base/oauth-authorization-server$path", "$base/openid-configuration$path"]
+    if path != "" { out.push("${u.origin()}$path/.well-known/openid-configuration") }
+    out
+}
+
+/// A path or address without a slash at its end.
+priv fn bare(path: str) -> str { if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() } }
+
+/// Whether tokens for `resource` are tokens for the server at `url`: the same address, or one above
+/// it on the same server.
+priv fn is_resource_for(resource: str, url: str) -> bool {
+    let a = std.url.parse(resource) catch { _ => return false }
+    let b = std.url.parse(url) catch { _ => return false }
+    if a.origin() != b.origin() || a.userinfo != "" || a.fragment is .Some(_) { return false }
+    if a.query is .Some(q) && b.query != .Some(q.clone()) { return false }
+    let above = bare(a.path)
+    let path = bare(b.path)
+    path == above || path.starts_with("$above/")
+}
+
+/// The spec wants the two to be identical. The one difference let through is the slash after a bare
+/// host, which changes nothing about who is meant and which Google's servers get wrong.
+priv fn is_same_issuer(said: str, issuer: str) -> bool {
+    said != "" && host_only(said) == host_only(issuer)
+}
+
+priv fn host_only(s: str) -> str { if s.ends_with("/") && s.split("/").len() == 4 { bare(s) } else { s.clone() } }
+
+/// What an authorization server's metadata says, checked.
+priv fn terms_in(meta: std.json.Value, here: bool, site: str) -> Terms fails { Trouble } {
+    let t = Terms { issuer: text(meta, "issuer"), authorize: text(meta, "authorization_endpoint"), token: text(meta, "token_endpoint"), revoke: text(meta, "revocation_endpoint"), names_itself: field(meta, "authorization_response_iss_parameter_supported").as_bool() ?? false }
+    for a in [t.authorize.clone(), t.token.clone()] {
+        let bad = address_trouble(a, here)
+        if bad != "" { fail Trouble { why: "The sign-in server of $site names an address Vampi does not use: $bad", code: FINAL } }
+    }
+    if t.revoke != "" && address_trouble(t.revoke, here) != "" { t.revoke = "" }
+    if !says(meta, "code_challenge_methods_supported", "S256") { fail Trouble { why: "The sign-in server of $site does not protect the code it hands out (PKCE), so Vampi does not sign in there", code: FINAL } }
+    t
+}
+
+priv fn says(v: std.json.Value, key: str, word: str) -> bool {
+    for x in list(v, key) { if x.as_str() == .Some(word.clone()) { return true } }
+    false
+}
+
+/// What to ask for: what the server wanted when it turned us away, or else what it lists. With it,
+/// if the server knows the word, that the sign-in may be renewed without the person.
+priv fn scopes(asked: str, about: std.json.Value, meta: std.json.Value) -> str {
+    let words = if asked.trim() != "" { std.text.split_whitespace(asked) } else { [x.as_str() ?? "" for x in list(about, "scopes_supported")] }
+    let out: Vec<str> = []
+    for w in words { if is_visible(w) && !out.contains(w) { out.push(w.clone()) } }
+    if says(meta, "scopes_supported", "offline_access") && !out.contains("offline_access") { out.push("offline_access") }
+    std.text.join(out, " ")
+}
+
+/// The app to sign in as: the person's own, the one we registered before, or a new one.
+///
+/// A client id metadata document would be the newer way, but it needs a public https address that
+/// speaks for Vampi, and a program on a person's own machine has none.
+priv fn client_for(t: Terms, meta: std.json.Value, redirect: str, had: Client, here: bool, site: str) -> Client needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { Trouble } {
+    let post = says(meta, "token_endpoint_auth_methods_supported", "client_secret_post")
+    let with_secret = if post { "client_secret_post" } else { "client_secret_basic" }
+    if had.own && had.id != "" {
+        // Its secret belongs to one authorization server. A server that starts to name another could
+        // be after it.
+        if had.issuer != "" && had.issuer != t.issuer {
+            fail Trouble { why: "$site now signs people in at ${host_of(t.issuer)}, and your client ID was used at ${host_of(had.issuer)}. If that is right, enter the client ID and secret again", code: FINAL }
+        }
+        return Client { issuer: t.issuer.clone(), redirect: redirect.clone(), how: if had.secret == "" { "none" } else { with_secret }, ..had.clone() }
+    }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if had.id != "" && had.issuer == t.issuer && had.redirect == redirect && (had.until == 0 || had.until > now + 600) { return had.clone() }
+
+    let at = text(meta, "registration_endpoint")
+    if at == "" { fail Trouble { why: "$site only takes apps it already knows. Make an app of your own there, then add $site again as your own server with the keys client_id and client_secret", code: FINAL } }
+    let methods = list(meta, "token_endpoint_auth_methods_supported")
+    let how = if methods.len() == 0 || says(meta, "token_endpoint_auth_methods_supported", "none") { "none" } else { with_secret }
+    let ask: Vec<(str, std.json.Value)> = [
+        ("client_name", s("Vampi")), ("redirect_uris", strs([redirect.clone()])),
+        ("grant_types", strs(["authorization_code", "refresh_token"])), ("response_types", strs(["code"])),
+        ("token_endpoint_auth_method", s(how)), ("application_type", s(if redirect.starts_with("https://") { "web" } else { "native" })),
+    ]
+    if t.scope != "" { ask.push(("scope", s(t.scope))) }
+    let r = fetch(Post { url: at, method: "POST", headers: [("Content-Type", "application/json"), ("Accept", "application/json")], body: obj(ask).encode() }, here)?
+    let id = text(r.body, "client_id")
+    if (r.status != 201 && r.status != 200) || !is_visible(id) {
+        if r.status >= 500 || r.status == 429 { fail Trouble { why: status_words(site, r.status, "") } }
+        fail Trouble { why: "$site did not take Vampi as a new app${because(r.body)}", code: FINAL }
+    }
+    let secret = text(r.body, "client_secret")
+    let said = text(r.body, "token_endpoint_auth_method")
+    Client {
+        id, secret: secret.clone(), issuer: t.issuer.clone(), redirect: redirect.clone(), until: number(r.body, "client_secret_expires_at")
+        how: if secret == "" { "none" } else if said == "client_secret_post" || said == "client_secret_basic" || said == "none" { said } else { with_secret }
+    }
+}
+
+priv fn strs(all: Vec<str>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in all { out.push(s(x)) }
+    .List { items: move out }
+}
+
+// --- The person's part ---
+
+/// The page where the person signs in and agrees.
+pub fn sign_in_page(t: Terms, state: str, verifier: str) -> str {
+    let out = t.authorize.clone()
+    let fields: Vec<(str, str)> = [
+        ("response_type", "code"), ("client_id", t.client.id.clone()), ("redirect_uri", t.client.redirect.clone()), ("state", state.clone()),
+        ("code_challenge", challenge(verifier)), ("code_challenge_method", "S256"), ("resource", t.resource.clone()),
+    ]
+    if t.scope != "" { fields.push(("scope", t.scope.clone())) }
+    // Without these Google gives a sign-in that ends after an hour. OpenID Connect asks for the
+    // second whenever a sign-in is to last.
+    let google = t.issuer == "https://accounts.google.com"
+    if google { fields.push(("access_type", "offline")) }
+    if google || std.text.split_whitespace(t.scope).contains("offline_access") { fields.push(("prompt", "consent")) }
+    out.push(if out.contains("?") { "&" } else { "?" })
+    out.push(form(fields))
+    out
+}
+
+/// What `verifier` looks like to those who may not know it yet.
+priv fn challenge(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad) }
+
+priv fn form(fields: Vec<(str, str)>) -> str {
+    let out = ""
+    for f in fields {
+        if out != "" { out.push("&") }
+        out.push("${f.0}=")
+        std.url.encode_component(mut out, f.1)
+    }
+    out
+}
+
+/// What a person came back with.
+pub struct Back { state: str = "", code: str = "", iss: Option<str> = .None, error: str = "", about: str = "" }
+
+/// Reads a query, or a whole address as it was pasted. A name that comes twice counts for nothing,
+/// as OAuth wants.
+pub fn read_back(raw: str) -> Back {
+    let line = raw.trim().clone()
+    let from = match (try line.find("?")).ok() { .Some(i) => i + 1, .None => 0u64 }
+    let query = line[from..line.len()].clone()
+    query = query[0..query.find("#") ?? query.len()].clone()
+    let out = Back {}
+    if query.len() > 16_384 { return out }
+    let seen: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let p = std.url.next_param(query, mut at) catch { NotFound { .. } => break, _ => return Back {} }
+        if seen.contains(p.key) { return Back {} }
+        seen.push(p.key.clone())
+        match p.key {
+            "state" => out.state = p.value.clone(),
+            "code" => out.code = p.value.clone(),
+            "iss" => out.iss = .Some(p.value.clone()),
+            "error" => out.error = p.value.clone(),
+            "error_description" => out.about = p.value.clone(),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether `b` comes from the server that `t` sent the person to. When it does not, nothing in it
+/// may be used or shown.
+pub fn is_from(b: Back, t: Terms) -> bool { match b.iss { .Some(i) => i == t.issuer, .None => !t.names_itself } }
+
+// --- Tokens ---
+
+/// Asks the token endpoint. `secrets` are what it may not repeat to the person.
+priv fn ask_tokens(t: Terms, move fields: Vec<(str, str)>, move secrets: Vec<str>) -> Grant needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { Trouble } {
+    let site = host_of(t.url)
+    fields.push(("resource", t.resource.clone()))
+    let r = fetch(form_post(t.client, t.token, fields), is_here(t.url))?
+    let access = text(r.body, "access_token")
+    if r.status != 200 || access == "" {
+        if r.status >= 500 || r.status == 429 { fail Trouble { why: status_words(site, r.status, "") } }
+        if t.client.secret != "" { secrets.push(t.client.secret.clone()) }
+        let code = text(r.body, "error")
+        fail Trouble { why: "$site did not finish the sign-in${scrub(because(r.body), secrets)}", code: if is_visible(code) { code } else { FINAL } }
+    }
+    let kind = text(r.body, "token_type")
+    if (kind != "" && !std.text.eq_ignore_ascii_case(kind, "bearer")) || !is_visible(access) { fail Trouble { why: "$site gave a kind of sign-in Vampi cannot use", code: FINAL } }
+    Grant { access, refresh: text(r.body, "refresh_token"), life: std.num.clamp(number(r.body, "expires_in"), 0, 315_360_000) }
+}
+
+/// A form for an endpoint that has to know which app is asking.
+priv fn form_post(c: Client, url: str, move fields: Vec<(str, str)>) -> Post {
+    let headers: Vec<(str, str)> = [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")]
+    if c.how == "client_secret_basic" {
+        let both = ""
+        std.url.encode_form(mut both, c.id)
+        both.push(":")
+        std.url.encode_form(mut both, c.secret)
+        headers.push(("Authorization", "Basic ${std.enc.base64_str(std.bytes.of_str(both), .Standard)}"))
+    } else {
+        fields.push(("client_id", c.id.clone()))
+        if c.how == "client_secret_post" { fields.push(("client_secret", c.secret.clone())) }
+    }
+    Post { url: url.clone(), method: "POST", headers, body: form(fields) }
+}
+
+/// A server's own reason, cleaned, to follow our words.
+priv fn because(body: std.json.Value) -> str {
+    let why = text(body, "error_description")
+    if why == "" { why = text(body, "error") }
+    let clean = veins.clean_text(why.trim(), 200)
+    if clean == "" { "" } else { ": $clean" }
+}
+
+/// A number, which some servers write as text.
+priv fn number(v: std.json.Value, key: str) -> i64 {
+    let x = field(v, key)
+    if x is .Str { value } { return std.num.parse_i64(value) ?? 0 }
+    x.as_i64() ?? 0
+}
+
+/// `true` for what may stand in a header or a list of words: visible ASCII and no spaces.
+priv fn is_visible(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) <= 0x20 || s.byte(i) > 0x7e { return false } }
+    s.len() > 0 && s.len() <= 16_384
+}
+
+// --- Requests ---
+
+priv fn host_of(url: str) -> str { match (try std.url.parse(url)).ok() { .Some(u) => spot(u), .None => "The server" } }
+
+/// Whether the server at `url` runs on this machine. Then its sign-in may too.
+priv fn is_here(url: str) -> bool {
+    let u = std.url.parse(url) catch { _ => return false }
+    is_local(u.host)
+}
+
+priv fn is_local(host: str) -> bool {
+    if host == "localhost" { return true }
+    match veins.literal(host) { .Some(ip) => is_loopback(ip), .None => false }
+}
+
+priv fn is_loopback(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(a) => a.bits() >> 24 == 127,
+        .V6(a) => { let b = a.octets(); for i in 0u64..15 { if b[i] != 0 { return false } }; b[15] == 1 }
+    }
+}
+
+/// Why an address someone else named is not used, or blank.
+priv fn address_trouble(url: str, here: bool) -> str {
+    let u = std.url.parse(url) catch { _ => return "it is not a web address" }
+    if u.fragment is .Some(_) { return "it cannot be read" }
+    if here && is_local(u.host) && u.userinfo == "" && (u.scheme == "http" || u.scheme == "https") { return "" }
+    veins.web_problem(url) ?? ""
+}
+
+/// The addresses `host` may be reached at, for `curl` to be held to. One bad one spoils them all.
+priv fn pins(host: str, here: bool) -> Vec<str> needs { std.sys.Dns } fails { Trouble } {
+    let found = std.sys.Dns.resolve(host) catch { _ => fail Trouble { why: "There is no server called $host" } }
+    let out: Vec<str> = []
+    for a in found {
+        let .Some(ip) = (try std.sys.IpAddr.parse(a)).ok() else { continue }
+        if !veins.is_public(ip) && !(here && is_loopback(ip)) { fail Trouble { why: "$host leads to a private address, which a sign-in may not do", code: FINAL } }
+        out.push(if ip is .V6(_) { "[$a]" } else { a.clone() })
+    }
+    if out.len() == 0 { fail Trouble { why: "There is no server called $host" } }
+    out
+}
+
+/// What `curl` brought. `body` is null when it is not JSON.
+priv struct Got { status: i64, body: std.json.Value }
+
+/// One request to an address someone else named. Its settings, which hold secrets, go to `curl`
+/// through a pipe.
+priv fn fetch(move p: Post, here: bool) -> Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { Trouble } {
+    let bad = address_trouble(p.url, here)
+    let where = host_of(p.url)
+    if bad != "" { fail Trouble { why: "The sign-in leads to an address Vampi does not use: $bad", code: FINAL } }
+    let u = std.url.parse(p.url) catch { _ => fail Trouble { why: "The sign-in leads to an address Vampi does not use", code: FINAL } }
+    p.seconds = STEP_SECONDS
+    let settings = curl_settings(p)
+    settings.push("max-filesize = $MOST_META\n")
+    if !here { settings.push("proto = \"=https\"\n") }
+    if veins.literal(u.host) is .None {
+        let port = match u.port { .Some(n) => n.to_u64(), .None => if u.scheme == "http" { 80u64 } else { 443u64 } }
+        setting(mut settings, "resolve", "${u.host}:$port:${std.text.join(pins(u.host, here)?, ",")}")
+    }
+    let (inbox, code) = carry_once(settings)?
+    if code == 63 || inbox.rest.len() > MOST_META { fail Trouble { why: "$where sent far more than a sign-in needs", code: FINAL } }
+    if code != 0 || !inbox.begun { fail Trouble { why: curl_words(where, code) } }
+    Got { status: inbox.head.status, body: std.json.Value.parse(body(inbox)) ?? .Null }
+}
+
+/// Runs one `curl` to its end.
+priv fn carry_once(settings: str) -> (Inbox, i64) needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "--config", "-"]
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { _ => fail Trouble { why: curl_words("", 127) } }
+    let inbox = Inbox { bare: false }
+    let until = std.sys.Clock.now() + (STEP_SECONDS + 5) * SECOND
+    let _ = try io.write_all(std.bytes.of_str(settings))
+    io.close_stdin()
+    let chunk = std.bytes.Bytes.new()
+    let size: u64 = 0
+    let late = false
+    loop {
+        if std.sys.Clock.now() > until || size > 2 * MOST_META { late = true; break }
+        chunk.clear()
+        let n = io.read_stdout_within(mut chunk, SECOND) catch { std.sys.IoError { kind: .TimedOut, .. } => continue, _ => 0 }
+        if n == 0 { break }
+        size += n
+        let _ = feed(mut inbox, chunk.view_of())
+    }
+    let code = if late { 28 } else { match io.wait_within(SECOND) ?? .None { .Some(.Code { code }) => code.to_i64(), _ => -1 } }
+    std.sys.IoChild.abort(move io)
+    (inbox, code)
+}
