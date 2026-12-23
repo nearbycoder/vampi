@@ -68,7 +68,7 @@ export function Ring({ value = 0, size = 96, thick = 9, color = 'accent', childr
   )
 }
 
-export function Spinner({ size = 18, color = 'muted' }) { return <Icon name="refresh" size={size} color={color} spin /> }
+export function Spinner({ size = 18, color = 'muted' }) { return <Icon name="spinner" size={size} color={color} spin /> }
 
 // columns: [{ key, title, w, align, show: row => anything }]
 export function Table({ columns, rows, onRow, empty = 'Nothing here yet' }) {
