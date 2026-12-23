@@ -93,8 +93,10 @@ bundle_macos() {
     if [[ $version =~ ^v?([0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then number=${BASH_REMATCH[1]}; fi
     rm -rf "$app" "$icons"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
-    # One app for both kinds of Mac.
-    blood build vampi_desktop.main --target x86_64-apple-darwin -o "$out/bin/vampi-x86_64"
+    # One app for both kinds of Mac. Blood 0.0.19 splits the program into parts, and for Intel each
+    # then names functions of the others in a way Apple's object files cannot hold. Optimising at
+    # link time puts the parts together first.
+    blood build vampi_desktop.main --target x86_64-apple-darwin --lto full -o "$out/bin/vampi-x86_64"
     lipo -create "$out/bin/vampi" "$out/bin/vampi-x86_64" -output "$app/Contents/MacOS/vampi"
     # macOS has no certain way to draw an SVG: `brew install librsvg` gives one.
     if rsvg-convert -w 1024 -h 1024 assets/icon.svg -o "$out/icon.png" ||
