@@ -64,6 +64,8 @@ const SHELL: str = "screens/shell"
 const BROKEN: str = "screens/broken"
 /// What [[Core.frame]] gives when words have to be measured first.
 pub const MEASURE: f64 = -2.0
+/// How long nothing has to roll before pictures of other pages are drawn, in ms.
+const STILL_FOR: f64 = 100.0
 
 pub struct Core {
     desk: Desk
@@ -156,6 +158,9 @@ pub struct Core {
     draws: u64 = 0
     fed: u64 = 0
     rest_at: f64 = 0.0
+    /// Pictures of other pages are missing on the screen, and from when on there is time for them.
+    pics: bool = false
+    quiet_at: f64 = 0.0
 }
 
 /// A client that has not started yet. `now` everywhere is in milliseconds, of a clock that only goes forward and is the
@@ -250,12 +255,16 @@ pub fn Core.came(mut c: Core, kept: Vec<(str, str)>) {
 fn Site.kept(s: Site) -> str {
     let l: Vec<str> = []
     for p in s.paths.keys() { l.push("${q(p)}:${q(s.paths.lookup(p) ?? "")}") }
-    "{\"paths\":{${joined(l)}},\"id\":${q(s.page.id)},\"path\":${q(s.page.path)},\"params\":${s.page.params},\"back\":${s.back},\"style\":${q(s.style)},\"look\":${s.look}}"
+    let g: Vec<str> = []
+    for p in s.good.keys() { g.push("${q(p)}:${q(s.good.lookup(p) ?? "")}") }
+    "{\"paths\":{${joined(l)}},\"good\":{${joined(g)}},\"id\":${q(s.page.id)},\"path\":${q(s.page.path)},\"params\":${s.page.params},\"back\":${s.back},\"style\":${q(s.style)},\"look\":${s.look}}"
 }
 fn Site.read(mut s: Site, text: str) {
     let v = parsed(text)
     let paths = field_in(text, "paths")
     for (p, cut) in fields_of(paths) { s.paths.insert(p.clone(), bare(paths, cut)) }
+    let good = field_in(text, "good")
+    for (p, cut) in fields_of(good) { s.good.insert(p.clone(), bare(good, cut)) }
     s.page = Spot { id: text_in(v, "id"), path: text_in(v, "path"), params: or(field_in(text, "params"), "{}") }
     s.back = int_in(v, "back")
     s.style = or(text_in(v, "style"), NIGHT)
@@ -308,6 +317,7 @@ fn Core.fresh_world(mut c: Core) {
     if stage.world(c.engine, std.hash.mix64(c.desk.chance)) is .Ok(w) { c.world = move w }
     let mark = c.desk.name(10)
     let _ = c.world.wire(mark)
+    let _ = c.world.apart()
     c.world.set_zone(c.zone)
     if c.locale.len() > 0 { c.world.set_locale(c.locale) }
     let _ = c.world.resize(c.desk.width.to_f64(), c.desk.height.to_f64())
