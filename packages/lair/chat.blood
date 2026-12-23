@@ -1,0 +1,89 @@
+namespace lair
+
+priv fn chat() -> str { r##"{"title":"Chat","icon":"☾","fixed":true,"root":@CHAT@}"##.replace("@CHAT@", CHAT) }
+
+/// The conversation. The shell shows it beside other views and `views/chat` shows it alone. A view
+/// cannot include another, so both records carry a copy.
+priv const CHAT: str = r##"{
+  "type": "col", "w": "fill", "h": "fill", "bg": "surface",
+  "let": {
+    "found": {"count": "agents"},
+    "said": {"count": "messages", "where": {"chat": "{chat.id}"}},
+    "agent": {"first": "agents", "where": {"id": "{chat.agent}"}}
+  },
+  "children": [
+    {"type": "row", "w": "fill", "pad": [16, 12], "gap": 8, "align": "center", "justify": "between", "children": [
+      {"type": "text", "text": "Chat", "weight": "bold", "size": "lg"},
+      {"type": "row", "gap": 4, "align": "center", "children": [
+        {"type": "button", "key": "pick", "kind": "quiet", "text": "{agent.name|Pick an agent}", "if": {"all": ["{found}", {"not": "{state.picking}"}]}, "do": [{"set": {"picking": "yes"}}]},
+        {"type": "button", "key": "picked", "kind": "quiet", "text": "Close", "if": "{state.picking}", "do": [{"set": {"picking": ""}}]},
+        {"type": "button", "key": "new", "kind": "quiet", "text": "New chat", "if": "{screen.narrow}", "do": [{"new_chat": true}]}
+      ]}
+    ]},
+    {"type": "col", "key": "picker", "if": "{state.picking}", "w": "fill", "pad": [16, 8], "gap": 6, "children": [
+      {"type": "text", "text": "Who should do the work?", "size": "sm", "color": "muted"},
+      {"type": "each", "from": "agents", "as": "g", "child":
+        {"type": "row", "w": "fill", "pad": [12, 10], "gap": 8, "radius": 10, "bg": "raised", "border": "line", "align": "center", "justify": "between",
+         "do": [{"agent": "{g.id}"}, {"set": {"picking": ""}}],
+         "children": [
+          {"type": "col", "gap": 2, "children": [
+            {"type": "text", "text": "{g.name}", "weight": "medium"},
+            {"type": "text", "text": "{g.version}", "size": "xs", "color": "muted", "if": "{g.version}"}
+          ]},
+          {"type": "badge", "key": "current", "text": "In use", "tone": "accent", "if": {"eq": ["{g.id}", "{chat.agent}"]}},
+          {"type": "badge", "key": "status", "text": "{g.status}", "tone": "muted", "if": {"all": ["{g.status}", {"ne": ["{g.id}", "{chat.agent}"]}]}}
+        ]}
+      }
+    ]},
+    {"type": "divider"},
+    {"type": "scroll", "key": "talk", "w": "fill", "h": "fill", "pad": 16, "gap": 14, "children": [
+      {"type": "col", "key": "asleep", "if": {"not": "{found}"}, "w": "fill", "pad": [8, 32], "gap": 10, "align": "center", "children": [
+        {"type": "mascot", "mood": "asleep", "w": 96, "h": 96},
+        {"type": "text", "text": "No agent found", "weight": "medium"},
+        {"type": "text", "text": "Install Claude Code, Codex, Antigravity or OpenCode on the machine that runs Vampi, and sign in there.", "size": "sm", "color": "muted"}
+      ]},
+      {"type": "col", "key": "hello", "if": {"all": ["{found}", {"not": "{said}"}]}, "w": "fill", "pad": [8, 32], "gap": 10, "align": "center", "children": [
+        {"type": "mascot", "mood": "idle", "w": 96, "h": 96},
+        {"type": "text", "text": "What should we change?", "weight": "medium"},
+        {"type": "text", "text": "Ask for a new screen, or a fix to the one you are looking at.", "size": "sm", "color": "muted"}
+      ]},
+      {"type": "each", "key": "messages", "from": "messages", "as": "m", "where": {"chat": "{chat.id}"}, "children": [
+        {"type": "row", "if": {"eq": ["{m.role}", "user"]}, "w": "fill", "justify": "end", "children": [
+          {"type": "col", "max_w": 280, "pad": [14, 10], "radius": 14, "bg": "raised", "border": "line", "children": [
+            {"type": "text", "text": "{m.text}"}
+          ]}
+        ]},
+        {"type": "row", "if": {"eq": ["{m.role}", "tool"]}, "w": "fill", "gap": 8, "align": "center", "children": [
+          {"type": "text", "text": "{m.text}", "mono": true, "size": "xs", "color": "muted"},
+          {"type": "badge", "key": "failed", "text": "failed", "tone": "bad", "if": {"eq": ["{m.status}", "failed"]}},
+          {"type": "badge", "key": "running", "text": "running", "tone": "warn", "if": {"eq": ["{m.status}", "running"]}}
+        ]},
+        {"type": "text", "if": {"all": [{"eq": ["{m.role}", "agent"]}, {"ne": ["{m.status}", "failed"]}, "{m.text}"]}, "w": "fill", "text": "{m.text}"},
+        {"type": "text", "if": {"all": [{"eq": ["{m.role}", "agent"]}, {"eq": ["{m.status}", "failed"]}]}, "w": "fill", "text": "{m.text|The agent stopped with an error.}", "color": "bad"}
+      ]},
+      {"type": "row", "key": "feeding", "if": {"eq": ["{chat.status}", "running"]}, "w": "fill", "gap": 10, "align": "center", "children": [
+        {"type": "mascot", "mood": "feeding", "w": 40, "h": 40},
+        {"type": "text", "text": "{agent.name|The agent} is working", "size": "sm", "color": "muted"}
+      ]}
+    ]},
+    {"type": "each", "key": "asks", "from": "asks", "as": "a", "where": {"chat": "{chat.id}", "status": "pending"}, "child":
+      {"type": "col", "w": "fill", "pad": [16, 6], "children": [
+        {"type": "card", "w": "fill", "gap": 10, "border": "warn", "children": [
+          {"type": "text", "text": "{agent.name|The agent} is asking", "size": "sm", "color": "warn", "weight": "medium"},
+          {"type": "text", "text": "{a.title}"},
+          {"type": "col", "w": "fill", "gap": 6, "children": [
+            {"type": "each", "from": "{a.options}", "as": "o", "child":
+              {"type": "button", "w": "fill", "text": "{o.name}", "do": [{"answer": "{a.id}", "option": "{o.id}"}]}
+            }
+          ]}
+        ]}
+      ]}
+    },
+    {"type": "divider"},
+    {"type": "row", "key": "composer", "w": "fill", "pad": 12, "gap": 8, "align": "center", "children": [
+      {"type": "input", "name": "prompt", "w": "fill", "placeholder": "Ask for a change", "enter": [{"ask": "{form.prompt}"}]},
+      {"type": "button", "key": "stop", "kind": "danger", "text": "Stop", "if": {"eq": ["{chat.status}", "running"]}, "do": [{"stop": true}]},
+      {"type": "button", "key": "send", "kind": "primary", "text": "Send", "if": {"ne": ["{chat.status}", "running"]}, "do": [{"ask": "{form.prompt}"}]}
+    ]}
+  ]
+}"##
