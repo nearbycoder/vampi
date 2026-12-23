@@ -53,6 +53,9 @@ const changes = {
     ['    current = value\n', "    current = many ? value.replaceAll('\\ue00a', '\\n') : value\n"],
   ],
   'render.js': [
+    // WebGPU draws only the boxes. Text, icons and charts go onto a 2D canvas either way, and as boxes lie
+    // over some of them, the host copies the GPU's picture onto that canvas several times for each frame.
+    ["if (typeof navigator !== 'undefined' && navigator.gpu) {", 'if (false) {'],
     // Slanted text: FACE_ITALIC and FACE_BOLD_ITALIC of packages/client/prose.blood.
     ["const FACES = {\n", "const FACES = {\n  16: 'italic 400 {s}px system-ui,sans-serif',\n  17: 'italic 700 {s}px system-ui,sans-serif',\n"],
     ["import {\n  STRIDE, QUAD,", "import { drawLines } from './paint.js'\nimport {\n  STRIDE, QUAD,"],
@@ -70,7 +73,6 @@ for (const name of ['abi.js', 'trap.js', 'host.js', 'window.js', 'render.js', 'e
   }
   writeFileSync(join(out, name), text)
 }
-// Not a copy, because dependencies are read-only and the next build must replace this.
+// Left by earlier builds, which drew with WebGPU.
 rmSync(join(out, 'ui.wgsl'), { force: true })
-writeFileSync(join(out, 'ui.wgsl'), readFileSync(holding('linux/shaders.wgsl.inc')))
 await WebAssembly.compile(readFileSync(join(out, 'surface.wasm')))

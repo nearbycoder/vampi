@@ -28,15 +28,20 @@ function put(bytes) {
 
 // Text. The core decides widths and line breaks, from measurements made once here.
 
-const FACES = ['400 100px system-ui,sans-serif', '500 100px system-ui,sans-serif', '600 100px system-ui,sans-serif', '700 100px system-ui,sans-serif', '400 100px ui-monospace,SFMono-Regular,Menlo,monospace']
+const FACES = [400, 500, 600, 700].map(w => px => `${w} ${px}px system-ui,sans-serif`).concat(px => `400 ${px}px ui-monospace,SFMono-Regular,Menlo,monospace`)
 function measure() {
   const ink = document.createElement('canvas').getContext('2d')
   ink.textRendering = 'geometricPrecision'
-  const widths = new Float32Array(FACES.length * 95)
-  FACES.forEach((font, f) => {
-    ink.font = font
-    for (let i = 0; i < 95; i++) widths[f * 95 + i] = ink.measureText(String.fromCharCode(32 + i)).width / 100
-  })
+  const wide = (font, px, text) => { ink.font = font(px); return ink.measureText(text).width / px }
+  // Apple's font is spaced wider the smaller it is, so there every size is measured by itself.
+  const probe = 'The quick brown fox', even = FACES.every(f => Math.abs(wide(f, 14, probe) / wide(f, 100, probe) - 1) < 0.002)
+  const sizes = even ? [100] : [100, ...Array.from({ length: 20 }, (_, i) => 9 + i)]
+  const widths = new Float32Array(sizes.length * FACES.length * 95)
+  let at = 0
+  for (const px of sizes) for (const font of FACES) {
+    ink.font = font(px)
+    for (let i = 0; i < 95; i++) widths[at++] = ink.measureText(String.fromCharCode(32 + i)).width / px
+  }
   guard(() => e.measure_client(handle, put(widths), widths.length))
   broken.clear()
 }
@@ -58,13 +63,19 @@ drawLines.of = (text, face, size, width) => {
   return lines
 }
 
-// Messages
+// Messages. However many arrive between two pictures, the page is laid out and drawn once for them.
 
+let due = 0
+const draw = () => { cancelAnimationFrame(due); clearTimeout(late); due = 0; host.send() }
+let late = 0
 function tell(message) { pass(JSON.stringify(message)) }
 function pass(text) {
   const bytes = encoder.encode(text)
   guard(() => e.tell_client(handle, put(bytes), bytes.length))
-  host.send()
+  if (due) return
+  due = requestAnimationFrame(draw)
+  // A hidden page gets no pictures, and still has to answer.
+  late = setTimeout(draw, 200)
 }
 const jobs = { connect, disconnect, pair, act, save, open, copy }
 let draining = false
