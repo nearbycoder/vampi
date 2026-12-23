@@ -15,6 +15,7 @@ node scripts/pack.mjs --all
 node site/split.mjs dist/vampi.pack "$out"
 cp -R dist/web/. "$out/app/"
 rm -f "$out/app/manifest.json" "$out/app/keeper.js"
+cp lab/ref/copy.mjs "$out/copy.js"
 cp site/app/net.js "$out/app/"
 # The client as it ships, but its network is the worker next to it.
 sed -e 's/src="client.js"/src="net.js"/' -e '/manifest.json/d' -e 's/<title>.*/<title>Vampi, live<\/title>/' apps/web/shell/index.html > "$out/app/index.html"

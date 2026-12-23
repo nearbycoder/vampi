@@ -26,9 +26,12 @@ function advance(face, weight) {
   const f = text => [...text].reduce((w, c) => w + b.readUInt16BE(table.hmtx + Math.min(glyph(c.codePointAt(0)), count - 1) * 4) / unit, 0)
   widths.set(file, f); return f
 }
+// The two faces the site itself has. One file of Hanken holds all of its weights.
+const OURS = { gloock: 'gloock', hanken: 'hanken' }, OWN = new URL('page/fonts/', import.meta.url)
+export const fileOf = f => OURS[f.split('-')[0]] ? new URL(`${OURS[f.split('-')[0]]}.woff2`, OWN) : `${FACES}/${f}.woff2`
 const has = fs.readdirSync(FACES).filter(f => /^[a-z]+-\d+i?\.woff2$/.test(f)).map(f => f.slice(0, -6))
-const nearest = (face, weight) => has.filter(f => f.startsWith(`${face}-`) && !f.endsWith('i')).map(f => +f.split('-')[1]).sort((a, b) => Math.abs(a - weight) - Math.abs(b - weight) || b - a)[0]
-const KIND = { serif: 'Georgia, serif', didone: '"Times New Roman", serif', slab: 'Georgia, serif', mono: 'monospace', type: '"Courier New", monospace', terminal: 'monospace', pixel: 'monospace', hand: 'cursive', script: 'cursive', condensed: '"Arial Narrow", sans-serif' }
+const nearest = (face, weight) => OURS[face] ? weight : has.filter(f => f.startsWith(`${face}-`) && !f.endsWith('i')).map(f => +f.split('-')[1]).sort((a, b) => Math.abs(a - weight) - Math.abs(b - weight) || b - a)[0]
+const KIND = { gloock: 'Georgia, serif', serif: 'Georgia, serif', didone: '"Times New Roman", serif', slab: 'Georgia, serif', mono: 'monospace', type: '"Courier New", monospace', terminal: 'monospace', pixel: 'monospace', hand: 'cursive', script: 'cursive', condensed: '"Arial Narrow", sans-serif' }
 
 export function wear(id, style, night) {
   const file = new URL(`page/designs/${id}.css`, import.meta.url), own = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', set = JSON.parse(/^\/\* (\{.*?\}) \*\//.exec(own)?.[1] ?? '{}')
@@ -38,27 +41,27 @@ export function wear(id, style, night) {
   const ground = over(plain(colors.bg), style.dark ? [0, 0, 0, 1] : [255, 255, 255, 1]), surface = over(plain(colors.surface), ground), raised = over(plain(colors.raised), ground), text = legible(over(plain(colors.text), ground), style.dark ? [255, 255, 255, 1] : [0, 0, 0, 1], [ground, surface, raised], 7)
   const accent = over(plain(colors.accent), ground), on = legible(over(plain(colors.onAccent), accent), bright(accent) > .3 ? [0, 0, 0, 1] : [255, 255, 255, 1], [accent])
   const face = set.face ?? fonts.title, weight = nearest(face, set.weight ?? weights.title), track = set.track ?? (KIND[face] ? 0 : -.014), body = set.body ?? fonts.body, w = [nearest(body, 400), nearest(body, Math.max(600, weights.label))]
-  const word = t => set.case === 'upper' ? t.toUpperCase() : set.case === 'lower' ? t.toLowerCase() : t, wide = t => advance(face, weight)(word(t)) + t.length * track
-  const faces = [...new Set([`${face}-${weight}`, ...w.map(n => `${body}-${n}`), ...(set.also ?? [])])]
+  const word = t => set.case === 'upper' ? t.toUpperCase() : set.case === 'lower' ? t.toLowerCase() : t, wide = t => OURS[face] ? 0 : advance(face, weight)(word(t)) + t.length * track
+  const faces = [...new Set([`${face}-${weight}`, ...(OURS[body] ? [`${body}-400`] : w.map(n => `${body}-${n}`)), ...(set.also ?? [])])]
   const drop = v => v ? `${v.x ?? 0}px ${v.y ?? 0}px ${v.blur ?? 0}px ${v.spread ?? 0}px ${hex(plain(v.color))}` : '0 0 0 0 transparent', px = v => `${v ?? 0}px`
   const vars = {
     bg: css(colors.bg), ground: hex(ground), surface: hex(surface), raised: hex(raised), line: hex(over(plain(colors.line), ground)), text: hex(text), muted: hex(legible(over(plain(colors.muted), ground), text, [ground, surface, raised])), accent: hex(accent), on: hex(on), tint: hex(legible(accent, text, [ground, surface, raised])),
     corner: px(radius.control), card: px(radius.card), pill: px(radius.pill), stroke: px(style.line ?? night.line ?? 1), tall: px(Math.max(38, Math.min(48, control.h + 4))), shadow: drop(card.shadow ?? shadow.card), pop: drop(shadow.pop),
     display: `f-${face}, ${KIND[face] ?? 'sans-serif'}`, heavy: weight, body: `f-${body}, ${KIND[body] ?? 'sans-serif'}`, strong: w[1], track: `${track}em`, case: { upper: 'uppercase', lower: 'lowercase' }[set.case] ?? 'none',
-    fit: (.995 / wide(HEADLINE.join(' '))).toFixed(4), fit2: (.99 / Math.max(...HEADLINE.map(wide))).toFixed(4), scheme: style.dark ? 'dark' : 'light',
+    space: `${(set.space ?? wide(' ')).toFixed(3)}em`, fit: set.fit ?? (.995 / wide(HEADLINE.join(' '))).toFixed(4), fit2: set.fit2 ?? (.99 / Math.max(...HEADLINE.map(wide))).toFixed(4), scheme: style.dark ? 'dark' : 'light',
     ...Object.fromEntries([0, 1, 2].map(i => [`ink${i + 1}`, hex(plain((style.chart ?? night.chart)[i] ?? 'accent'))])),
   }
-  const at = f => { const [n, k] = f.split('-'); return `@font-face{font-family:f-${n};font-weight:${parseInt(k)};${k.endsWith('i') ? 'font-style:italic;' : ''}font-display:swap;src:url(../fonts/${f}.woff2) format("woff2")}` }
+  const at = f => { const [n, k] = f.split('-'); return `@font-face{font-family:f-${n};font-weight:${n === 'hanken' ? '100 900' : parseInt(k)};${k.endsWith('i') ? 'font-style:italic;' : ''}font-display:swap;src:url(../fonts/${f}.woff2) format("woff2")}` }
   const is = groups({ style, ground, accent, radius, face: fonts.title, body })
   return {
     id, faces, vars, set, composed: !!own,
     css: `${faces.map(at).join('')}\n[data-design=${id}]{${Object.entries(vars).map(([k, v]) => `--${k}:${v}`).join(';')}}\n${small(own.replace(/^\/\* \{.*?\} \*\/\n?/, ''))}`,
-    look: { ground: vars.ground, text: vars.text, accent: vars.accent, line: vars.line, corner: radius.control, stroke: +(style.line ?? night.line ?? 1), face: fonts.title, weight: nearest(fonts.title, weights.title) },
+    free: !!set.free, look: { ground: vars.ground, text: vars.text, accent: vars.accent, line: vars.line, corner: radius.control, stroke: +(style.line ?? night.line ?? 1), face: fonts.title, weight: nearest(fonts.title, weights.title) },
     groups: is, arrives: style.arrive ?? set.arrive ?? WAYS[id] ?? (is.includes('machine') ? 'lines' : is.includes('sharp') ? 'grid' : is.includes('print') ? 'plates' : is.includes('round') ? 'light' : style.dark ? 'doors' : 'windows'),
   }
 }
 // How a design comes onto the page: site/page/arrive/. One without a line here gets the way that goes with what it is.
-const WAYS = { lacquer: 'doors', broadsheet: 'columns', terminal: 'lines', blueprint: 'draft', outline: 'draft', tiles: 'turn', columns: 'turn', deck: 'turn', metro: 'route', timeline: 'route', deco: 'fan', bauhaus: 'shapes', riso: 'plates', seventies: 'plates', pixel: 'squares', book: 'leaf', reading: 'leaf', index: 'leaf', glassy: 'light', desk: 'windows', canvas: 'windows', tabs: 'windows', swiss: 'grid', brutal: 'grid', grid: 'grid', chartroom: 'contour', garden: 'contour', ring: 'dial', ink: 'blot', clay: 'blot' }
+const WAYS = { vampi: 'fangs', lacquer: 'doors', broadsheet: 'columns', terminal: 'lines', blueprint: 'draft', outline: 'draft', tiles: 'turn', columns: 'turn', deck: 'turn', metro: 'route', timeline: 'route', deco: 'fan', bauhaus: 'shapes', riso: 'plates', seventies: 'plates', pixel: 'squares', book: 'leaf', reading: 'leaf', index: 'leaf', glassy: 'light', desk: 'windows', canvas: 'windows', tabs: 'windows', swiss: 'grid', brutal: 'grid', grid: 'grid', chartroom: 'contour', garden: 'contour', ring: 'dial', ink: 'blot', clay: 'blot' }
 export const small = css => css.replace(/\/\*[^]*?\*\//g, '').replace(/\s*\n\s*/g, ' ').replace(/ ?([{};,>]) ?/g, '$1').replace(/;}/g, '}').trim()
 
 // Ways to find one among many, from what a style is and not from a list, so new ones are in them by themselves.

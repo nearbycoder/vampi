@@ -1,10 +1,12 @@
 // Takes the pack apart for the site: node site/split.mjs dist/vampi.pack dist/site
 //   demo/vampi.pack.gz    the index of everything, with the sources of the kit, the styles, the screens and the guides
-//   demo/apps/ID.txt      the source of each app of the library, fetched when somebody opens it
+//   code/page/ID.txt      each app as it is copied, docs/COPY.md: what the pages of the site put on the clipboard, and what the demo reads
+//   code/style/ID.txt     each style in the same way
 //   catalog.json          what the pages of the site know of the apps and styles
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { gzipSync } from 'node:zlib'
+import { read, write } from '../lab/ref/copy.mjs'
 
 export function readPack(file) {
   const raw = fs.readFileSync(file), line = raw.indexOf(10), start = line + 1 + +raw.toString('utf8', 0, line).split(' ')[3]
@@ -30,9 +32,16 @@ function look(style, night) {
 if (import.meta.filename === process.argv[1]) {
   const [, , from, out] = process.argv, { raw, start, modules } = readPack(from), apps = modules.filter(m => m.path.startsWith('apps/')), first = apps.reduce((n, a) => n + Buffer.byteLength(a.source), 0)
   // The apps come last in a pack, so all before them is what is always needed.
-  fs.mkdirSync(`${out}/demo/apps`, { recursive: true })
+  fs.mkdirSync(`${out}/demo`, { recursive: true })
   fs.writeFileSync(`${out}/demo/vampi.pack.gz`, gzipSync(raw.subarray(0, raw.length - first), { level: 9 }))
-  for (const a of apps) fs.writeFileSync(`${out}/demo/apps/${a.id}.txt`, a.source)
+  for (const [kind, where] of [['page', 'apps/'], ['style', 'styles/']]) {
+    fs.mkdirSync(`${out}/code/${kind}`, { recursive: true })
+    for (const m of modules.filter(m => m.path.startsWith(where))) {
+      const text = write({ title: m.meta.title, modules: [{ kind, id: m.id, source: m.source }] })
+      if (read(text)?.modules?.[0].id !== m.id) throw Error(`${m.path} cannot be copied: ${read(text)?.why}`)
+      fs.writeFileSync(`${out}/code/${kind}/${m.id}.txt`, text)
+    }
+  }
   const other = apps.map(a => a.topic).filter(t => !TOPICS[t])
   if (other.length) throw Error(`site/split.mjs has no name for the topics ${[...new Set(other)].join(', ')}`)
   const topics = Object.entries(TOPICS).map(([id, title]) => ({ id, title, count: apps.filter(a => a.topic === id).length })).filter(t => t.count)

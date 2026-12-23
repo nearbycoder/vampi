@@ -21,9 +21,11 @@ const json = name => fetch(new URL(name, import.meta.url)).then(r => r.json())
 let runs, pulls
 const recorded = () => runs ??= json('runs.json'), sampled = () => pulls ??= json('pulls.json')
 
+// The files are as they are copied, with three lines before the source and one after it: docs/COPY.md.
+const bare = text => text.split('\n').slice(3, -2).join('\n') + '\n'
 const sources = new Map()
 const sourceOf = id => {
-  if (!sources.has(id)) sources.set(id, fetch(new URL(`apps/${id}.txt`, import.meta.url)).then(r => r.ok ? r.text() : null, () => null))
+  if (!sources.has(id)) sources.set(id, fetch(new URL(`../code/page/${id}.txt`, import.meta.url)).then(r => r.ok ? r.text().then(bare) : null, () => null))
   return sources.get(id)
 }
 
@@ -49,7 +51,7 @@ class World {
   }
   lacks(message) {
     const text = JSON.stringify(message), ids = new Set()
-    for (const [, id] of text.matchAll(/\bapps\/([a-z0-9][a-z0-9-]*)/g)) if (!this.has.has(id)) ids.add(id)
+    for (const [, id] of text.matchAll(/(?:\bapps\/|"app":")([a-z0-9][a-z0-9-]*)/g)) if (!this.has.has(id)) ids.add(id)
     return [...ids]
   }
   // In the order they came. Without anything to fetch it is done at once.

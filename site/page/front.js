@@ -1,0 +1,70 @@
+// Vampi itself in the first view: on a computer and on a phone, one server under both. It is fetched when somebody presses it.
+import { Glass, answer, hear, tell } from './live.js'
+import { $, $$, now, dressOf } from './site.js'
+const runs = fetch(new URL('demo/runs.json', import.meta.url)).then(r => r.json()), glasses = new Map(), WORLD = () => `front${turn}`, open = () => $$('.first .frames .glass').filter(h => h.offsetWidth)
+let turn = 0, style, busy = null, broke = false
+const state = words => { const s = $('.asks .state'); if (s) s.textContent = words }
+
+// How far it has come, on the lower edge of the screens.
+const bars = () => $$('.first .frames .glass:not(.on)').map(h => $('.load', h) ?? h.appendChild(Object.assign(document.createElement('i'), { className: 'load' })))
+hear(({ came, whole, broken }) => { if (whole) for (const b of bars()) b.style.setProperty('--got', Math.min(1, came / whole).toFixed(3)); if (broken) { broke = true; for (const h of open()) { h.classList.add('broken'); h.dataset.why = 'Vampi could not start in this browser. These are pictures of it.' } } })
+
+const first = { home: [{ open: 'home' }], board: [{ open: 'board' }], 'day-in-144': [{ open: 'day-in-144' }], chat: [{ open: 'board' }] }
+export function start(pressed) {
+  style ??= dressOf(now().design)
+  return Promise.all(open().map(h => {
+    if (glasses.has(h)) return glasses.get(h).ready
+    const phone = h.classList.contains('tall'), lead = !glasses.size
+    const g = new Glass(h, { world: WORLD(), prepare: lead, start: [{ style }, ...first[now().scene]], title: phone ? 'Vampi, live, as on a phone' : 'Vampi, live, as on a computer', least: phone ? 0 : w => w < 700 ? 0 : 1180 })
+    glasses.set(h, g)
+    g.ready = g.show(null, style).then(ok => { if (ok && glasses.get(h) === g) { h.classList.add('on'); $('.load', h)?.remove(); if (h === pressed) g.use() } return ok })
+    return g.ready
+  }))
+}
+const main = () => glasses.get($('.far .glass')) ?? [...glasses.values()][0]
+
+// A design for the live app. What was on the screens stays over them until the page changes with it.
+export async function wear(id, quick) {
+  style = id
+  if (!glasses.size) return
+  const on = [...glasses].filter(([h]) => h.classList.contains('on'))
+  if (!quick) for (const [h, g] of on) cover(h, g)
+  await main().act([{ style: id }])
+  await Promise.all(on.map(([, g]) => g.show(null, id)))
+}
+function cover(h, g) {
+  const from = g.frame.contentDocument?.querySelector('canvas'); if (!from?.width || $('.cover', h)) return
+  const c = Object.assign(document.createElement('canvas'), { className: 'cover', width: from.width, height: from.height }); c.getContext('2d').drawImage(from, 0, 0); h.append(c)
+}
+export const bare = () => { for (const c of $$('.glass .cover')) c.remove() }
+// A screen that has just come into the page is live like the other.
+export const fit = () => { for (const [h, g] of glasses) if (h.offsetWidth) g.fit(); if (glasses.size && open().some(h => !glasses.has(h))) start() }
+export async function scene(id) { if (glasses.size) await main().act(first[id]) }
+
+// What was asked, played on the live app.
+const over = () => { busy = null; for (const b of $$('[data-run]')) b.disabled = false }
+export async function run(id) {
+  if (busy) return
+  busy = id; for (const b of $$('[data-run]')) { b.disabled = true; if (b.dataset.run === id) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current') }
+  const asks = $('.first .asks'), at = asks.getBoundingClientRect()
+  if (at.top < 0 || at.bottom > innerHeight * .7) asks.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  if (!glasses.size) state('Vampi is starting.')
+  const r = (await runs).find(r => r.id === id); await start()
+  if (broke) { state('Vampi could not start in this browser.'); return over() }
+  if (r.app) await main().act([{ do: 'keep', app: r.app }]); else await main().act([{ open: r.page ?? 'home' }])
+  state(`“${r.prompt}”`)
+  let done; const ended = new Promise(f => { done = f }), off = hear(m => { if (m.world === WORLD() && m.played !== undefined) { off(); done(m) } })
+  await main().act([{ ask: r.prompt, page: r.app ?? r.page ?? 'home' }])
+  const m = await ended
+  if (r.shows && !m.broke) await main().act([{ open: r.shows }])
+  state(m.broke ? 'That no longer fits what is on the page. Start over, and ask again.' : r.after ?? 'Done. All of it is live: use it.')
+  $('.asks [data-do=again]').hidden = false; over()
+}
+export async function again() {
+  const old = WORLD(), on = [...glasses]; turn++; glasses.clear(); state('')
+  for (const [h, g] of on) cover(h, g)
+  for (const b of $$('[data-run]')) b.removeAttribute('aria-current')
+  await start(); for (const [, g] of on) g.close(); tell({ t: 'end', world: old }); bare()
+}
+export const write = (path, source) => answer({ t: 'write', world: WORLD(), path, source }, 'id').then(d => d.why)
+export { glasses, main }

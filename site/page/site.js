@@ -1,34 +1,118 @@
-// What every page of the site does: it wears a design, and changes to another when somebody chooses one. All else is fetched
-// when it is wanted.
-const root = document.documentElement, $ = (q, at = document) => at.querySelector(q), $$ = (q, at = document) => [...at.querySelectorAll(q)]
-const BASE = new URL('.', import.meta.url), MARK = import.meta.url.split('?')[1] ?? '', calm = matchMedia('(prefers-reduced-motion: reduce)')
-const strip = $('.strip'), tiles = strip ? $$('a', strip) : [], tile = id => tiles.find(t => t.dataset.designIs === id)
-let scene = 'home', wants = root.dataset.design, last = 0, moving
+// What every page of the site does: it wears a design and changes to another when somebody chooses one, shows more as it is used and
+// less when that is wanted, and puts pages and styles on the clipboard. All else is fetched when it is wanted.
+export const root = document.documentElement, $ = (q, at = document) => at.querySelector(q), $$ = (q, at = document) => [...at.querySelectorAll(q)]
+export const BASE = new URL('.', import.meta.url), MARK = import.meta.url.split('?')[1] ?? '', calm = matchMedia('(prefers-reduced-motion: reduce)'), FIRST = 'vampi'
+const kept = (k, v) => { try { return v === undefined ? sessionStorage[k] : v === null ? delete sessionStorage[k] : sessionStorage[k] = v } catch {} }
+const front = document.body.classList.contains('front'), strip = $('.strip'), tiles = strip ? $$('a', strip) : [], tile = id => tiles.find(t => t.dataset.designIs === id)
+export const dressOf = id => id === FIRST ? 'night' : id
+let scene = 'home', wants = root.dataset.design, last = 0, moving, live = null
+export const now = () => ({ design: wants, scene })
+const live_ = () => import('./front.js').then(m => live = m)
+
+// ---- to the clipboard
+
+const texts = new Map()
+export function textOf(what) {
+  if (!texts.has(what)) texts.set(what, fetch(new URL(`code/${what}.txt?${MARK}`, BASE)).then(r => r.ok ? r.text() : Promise.reject(Error(r.status))).catch(e => { texts.delete(what); throw e }))
+  return texts.get(what)
+}
+// Two of them in one text: an app in a design.
+const both = async (a, b) => { const [m, ...t] = await Promise.all([import(`./copy.js?${MARK}`), textOf(a), textOf(b)]); return m.write({ modules: t.flatMap(x => m.read(x).modules) }) }
+const mac = /Mac|iP(hone|ad)/.test(navigator.platform)
+export async function copy(what, b) {
+  const text = typeof what === 'string' && what.includes('/') ? what.includes(' ') ? both(...what.split(' ')) : textOf(what) : Promise.resolve(what.text)
+  const how = what.told ?? `Copied. Paste it into Vampi${matchMedia('(pointer: coarse)').matches ? ', with its Paste button.' : ` with ${mac ? '⌘' : 'Ctrl '}V.`}`
+  try {
+    // The press lasts until the text has come.
+    if (self.ClipboardItem && navigator.clipboard?.write) await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })])
+    else await navigator.clipboard.writeText(await text)
+    tell(how); if (b) { const w = b.dataset.words ??= b.textContent; b.textContent = 'Copied'; clearTimeout(b.wait); b.wait = setTimeout(() => { b.textContent = w }, 1800) }
+    return true
+  } catch { const t = await text.catch(() => null); if (t === null) tell('It could not be fetched. Is there a network?'); else byHand(t) }
+}
+// Where a page may not write to the clipboard, the text is there to be copied by hand.
+function byHand(text) {
+  const d = Object.assign(document.createElement('dialog'), { className: 'hand', innerHTML: `<p><b>Copy this, then paste it into Vampi.</b> This browser does not let a page do it.</p><textarea readonly aria-label="The text to copy"></textarea><p><button class="solid">Close</button></p>` }), t = $('textarea', d)
+  t.value = text; $('button', d).onclick = () => d.close(); d.onclose = () => d.remove(); document.body.append(d); d.showModal(); t.focus(); t.select()
+}
+let toast
+export function tell(words) {
+  toast?.remove(); toast = Object.assign(document.createElement('p'), { className: 'toast', textContent: words }); toast.setAttribute('role', 'status')
+  ;($('dialog[open]') ?? document.body).append(toast); const mine = toast; setTimeout(() => mine.remove(), 4200)
+}
+
+// ---- how much is shown
+
+const PARTS = ['style', 'app', 'ask', 'make'], SAYS = { style: 'the name of the design, and Copy style', app: 'the phone, and what the app shows', ask: 'things to ask for', make: 'colours, letters and corners to change' }
+let has = (root.dataset.has ?? '').split(' ').filter(p => PARTS.includes(p)), acts = 0, grew = 0, touched = [...has], chose = kept('chose') === '1'
+const needs = { make: () => import('./make.js').then(m => m.open()) }
+function setParts(list) {
+  has = list; root.dataset.has = has.join(' ')
+  for (const r of $$('.depth input')) { r.value = has.length; r.setAttribute('aria-valuetext', has.length ? `${has.length} of ${PARTS.length}: ${has.map(p => SAYS[p]).join('; ')}` : 'The start') }
+  kept('has', has.join(' ') || null); address()
+  for (const p of has) needs[p]?.()
+}
+const order = () => [...new Set([...touched, ...PARTS])]
+// What comes next is what somebody has just used, and otherwise the next in line, once in a while. One thing at a time.
+function more(kind) {
+  acts++; if (!touched.includes(kind)) touched.push(kind)
+  if (chose || !front) return has
+  if (!has.includes(kind)) return grew = acts, [...has, kind]
+  const next = order().find(p => !has.includes(p))
+  if (next && acts - grew >= (next === 'make' ? 4 : 2)) return grew = acts, [...has, next]
+  return has
+}
+const spoken = front && document.body.appendChild(Object.assign(document.createElement('p'), { className: 'unseen', ariaLive: 'polite' }))
+export async function show(list, from) {
+  const new_ = list.filter(p => !has.includes(p)); if (!new_.length && list.length === has.length) return
+  if (new_.length && spoken) spoken.textContent = `New here: ${new_.map(p => SAYS[p]).join('; ')}.`
+  const m = !calm.matches && document.startViewTransition && !document.hidden && await import('./arrive.js')
+  moving?.skipTransition(); moving = null
+  if (!m) return setParts(list), live?.fit()
+  const t = moving = m.shift(() => { setParts(list); live?.fit() }, from); t.finished.finally(() => { if (moving === t) moving = null })
+}
+const used = (kind, from) => { const l = more(kind); if (l !== has) show(l, from) }
+export { used }
+if (front) {
+  for (const r of $$('.depth')) r.hidden = false
+  setParts(has)
+  document.addEventListener('input', e => { if (e.target.closest('.depth')) { chose = +e.target.value < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, +e.target.value), e.target) } })
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || !['-', '+', '='].includes(e.key) || e.target.closest('input:not([type=range]), textarea, select, dialog')) return
+    const n = Math.max(0, Math.min(PARTS.length, has.length + (e.key === '-' ? -1 : 1))); chose = n < has.length; kept('chose', chose ? '1' : null); show(order().slice(0, n))
+  })
+}
+
+// ---- designs
 
 // The clothes of a design: its rules, and then its faces, so that nothing is ever half dressed.
 const clothes = new Map([[wants, Promise.resolve()]])
 export function fetchDesign(id) {
   if (!clothes.has(id)) clothes.set(id, new Promise(done => {
     const l = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(`d/${id}.css?${MARK}`, BASE) })
-    l.onload = () => { const t = tile(id)?.dataset.face.split(' '); done(t && Promise.race([document.fonts.load(`${t[1]} 20px f-${t[0]}`), new Promise(f => setTimeout(f, 250))])) }
+    l.onload = () => { const t = tile(id)?.dataset.face.split(' '); done(t && Promise.race([document.fonts.load(`${t[1]} 20px f-${t[0]}`), new Promise(f => setTimeout(f, 120))])) }
     l.onerror = done; document.head.append(l)
   }))
   return clothes.get(id)
 }
-const picture = (id, tall) => new URL(`shots/styles/${id}-${scene}${tall ? '-phone' : ''}.webp`, BASE).href
+const picture = (id, tall) => new URL(`shots/styles/${dressOf(id)}-${scene}${tall ? '-phone' : ''}.webp`, BASE).href
+function address() { if (!front) return; const at = new URL(location); if (wants === FIRST) at.searchParams.delete('design'); else at.searchParams.set('design', wants); if (has.length) at.searchParams.set('depth', has.length); else at.searchParams.delete('depth'); if (at.href !== location.href) history.replaceState(history.state, '', at) }
 
 export async function choose(id, from) {
   if (wants === id) return
-  wants = id
+  const old = wants; wants = id
   // What was pressed shows it at once, the page a moment later.
-  for (const t of tiles) t.toggleAttribute('aria-current', t.dataset.designIs === id) || t.dataset.designIs !== id || t.setAttribute('aria-current', 'true')
-  const way = (await Promise.race([Promise.all([ways(tile(id)?.dataset.arrives), fetchDesign(id), Promise.race([drawn(id), new Promise(f => setTimeout(f, 160))])]), new Promise(f => setTimeout(f, 3000))]))?.[0]
-  if (wants !== id) return
+  for (const t of tiles) if (t.dataset.designIs === id) t.setAttribute('aria-current', 'true'); else t.removeAttribute('aria-current')
   // Choices that come quickly go straight over: a movement that is cut off again and again would only flicker.
   const quick = performance.now() - last < 420; last = performance.now()
+  const parts = more('style'), dressed = live?.wear(dressOf(id), quick)
+  const [way] = await Promise.race([Promise.all([ways(tile(id)?.dataset.arrives), fetchDesign(id), Promise.race([Promise.all([drawn(id), dressed]), new Promise(f => setTimeout(f, live ? 380 : 160))])]), new Promise(f => setTimeout(() => f([]), 3000))])
+  if (wants !== id) return
   moving?.skipTransition(); moving = null
-  if (!way || calm.matches || quick || document.hidden) return put(id)
-  const t = moving = way.arrive(() => put(id), way.default, from?.isConnected && from.getBoundingClientRect())
+  const change = () => { put(id); if (parts !== has) setParts(parts); live?.fit(); live?.bare() }
+  if (!way || calm.matches || quick || document.hidden) return change()
+  const free = tile(id)?.dataset.free || tile(old)?.dataset.free
+  const t = moving = way.arrive(change, way.default, from?.isConnected && from.getBoundingClientRect(), free)
   t.finished.finally(() => { if (moving === t) moving = null })
 }
 // How a design arrives is fetched with it.
@@ -39,64 +123,95 @@ function ways(name) {
   return came.get(name)
 }
 // Its pictures too, so that the frames change with the rest.
-const drawn = id => Promise.all($$('.frames .glass:not(.on)').filter(g => g.getBoundingClientRect().top < innerHeight && g.getBoundingClientRect().bottom > 0).map(g => { const i = new Image(); i.src = picture(id, g.classList.contains('tall')); return i.decode().catch(() => {}) }))
+const inSight = e => { const r = e.getBoundingClientRect(); return r.width && r.top < innerHeight && r.bottom > 0 }
+const drawn = id => Promise.all($$('.frames .glass:not(.on)').filter(inSight).map(g => { const i = new Image(); i.src = picture(id, g.classList.contains('tall')); return i.decode().catch(() => {}) }))
 function put(id) {
   // What is at the top of the window stays there, however much taller or shorter the parts above it become.
   const y = scrollY, part = y > 80 && $$('main > section, main > section .head, main > section .cards').filter(e => e.getBoundingClientRect().top < 90).at(-1), was = part && part.getBoundingClientRect()
-  root.dataset.design = id
-  const t = tile(id)
-  if (t) {
-    $('.told .now b').textContent = t.textContent; $('.told .now span').textContent = t.dataset.about
-    $('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--ground')
-    for (const b of tiles) b.tabIndex = b === t ? 0 : -1
-    reach(t)
-  }
-  for (const e of $$('.dock .at')) e.textContent = t?.textContent ?? id
-  show()
+  root.dataset.design = id; dressed()
   if (part) { const now = part.getBoundingClientRect(), k = was.height ? Math.max(0, Math.min(1, (40 - was.top) / was.height)) : 0; scrollTo({ top: scrollY + (now.top + now.height * k) - (was.top + was.height * k), behavior: 'instant' }) }
-  try { sessionStorage.design = id } catch {}
-  const at = new URL(location); at.searchParams.set('design', id); history.replaceState(history.state, '', at)
+  kept('design', id === FIRST ? null : id); address()
   dispatchEvent(new CustomEvent('design', { detail: id }))
 }
-const reach = t => { const a = t.offsetLeft, w = strip.clientWidth; if (a < strip.scrollLeft + 40 || a + t.offsetWidth > strip.scrollLeft + w - 40) strip.scrollTo({ left: a - w / 2 + t.offsetWidth / 2, behavior: 'instant' }) }
-
-// The pictures of the frames, in the design that is worn.
-function show() {
-  for (const g of $$('.frames .glass')) { const i = $('img', g), src = picture(wants, g.classList.contains('tall')); if (i.src !== src) i.src = src }
+const START = $('.told .what')?.textContent
+function dressed() {
+  const t = tile(wants)
+  if (t) {
+    for (const b of tiles) b.tabIndex = b === t ? 0 : -1
+    if ($('.told .now b')) { $('.told .now b').textContent = t.textContent; $('.told .what').textContent = wants === FIRST ? START : `${t.dataset.about}.` }
+    for (const b of $$('.does [data-do=copy-style], .seek [data-do=copy-style]')) b.hidden = wants === FIRST
+    for (const e of $$('.dock .at')) e.textContent = t.textContent
+    reach(t)
+  }
+  $('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--ground').trim()
+  pictures()
 }
+const reach = t => { const a = t.offsetLeft, w = strip.clientWidth; if (a < strip.scrollLeft + 40 || a + t.offsetWidth > strip.scrollLeft + w - 40) strip.scrollTo({ left: a - w / 2 + t.offsetWidth / 2, behavior: 'instant' }) }
+// The pictures of the frames, in the design that is worn.
+const pictures = () => { for (const g of $$('.first .frames .glass')) { const i = $('img', g), src = picture(wants, g.classList.contains('tall')); if (i.src !== src) i.src = src } }
+
 if (strip) {
-  const shown = () => tiles.filter(t => !t.hidden)
-  if (tile(wants)) { for (const b of tiles) { b.tabIndex = b.dataset.designIs === wants ? 0 : -1; if (b.tabIndex) b.removeAttribute('aria-current'); else b.setAttribute('aria-current', 'true') } const t = tile(wants); if (t !== tiles[0]) { $('.told .now b').textContent = t.textContent; $('.told .now span').textContent = t.dataset.about; for (const e of $$('.dock .at')) e.textContent = t.textContent; show(); reach(t) } }
+  const shown = () => tiles.filter(t => !t.hidden && t.offsetWidth)
+  for (const b of tiles) if (b.dataset.designIs === wants) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current')
+  dressed()
+  const ready = t => { fetchDesign(t.dataset.designIs); ways(t.dataset.arrives) }
   strip.addEventListener('click', e => { const t = e.target.closest('a'); if (!t || e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); choose(t.dataset.designIs, t) })
-  for (const w of ['pointerover', 'focusin', 'touchstart']) strip.addEventListener(w, e => { const t = e.target.closest('a'); if (t) { fetchDesign(t.dataset.designIs); ways(t.dataset.arrives); if (e.type !== 'touchstart') drawn(t.dataset.designIs); letters() } }, { passive: true })
+  for (const w of ['pointerover', 'focusin', 'touchstart']) strip.addEventListener(w, e => { const t = e.target.closest('a'); if (t) { ready(t); if (e.type !== 'touchstart') drawn(t.dataset.designIs) } }, { passive: true })
   strip.addEventListener('keydown', e => {
-    const by = { ArrowRight: 2, ArrowLeft: -2, ArrowDown: 1, ArrowUp: -1, Home: -1e9, End: 1e9 }[e.key], list = shown(), i = list.indexOf(e.target)
+    const rows = getComputedStyle(strip).gridTemplateRows.split(' ').length, by = { ArrowRight: rows, ArrowLeft: -rows, ArrowDown: 1, ArrowUp: -1, Home: -1e9, End: 1e9 }[e.key], list = shown(), i = list.indexOf(e.target)
     if (!by || i < 0) return
     e.preventDefault()
     const t = list[Math.max(0, Math.min(list.length - 1, i + by))]; t.tabIndex = 0; t.focus({ preventScroll: true }); reach(t); choose(t.dataset.designIs, t)
-    for (const n of [by, -by]) { const near = list[list.indexOf(t) + n]; if (near) { fetchDesign(near.dataset.designIs); ways(near.dataset.arrives) } }
+    for (const n of [by, -by]) { const near = list[list.indexOf(t) + n]; if (near) ready(near) }
   })
-  strip.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.shiftKey) { strip.scrollLeft += e.deltaY; e.preventDefault() } })
-  // Names stand in their own letters once somebody is here to look at them.
+  strip.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.shiftKey) { strip.scrollLeft += e.deltaY; e.preventDefault() } }, { passive: false })
+  // All of them stand in their own letters, once somebody looks at all of them.
   let lettered; const letters = () => {
     if (lettered || navigator.connection?.saveData) return
     lettered = true
-    const faces = new Set(tiles.map(t => t.dataset.face))
-    for (const f of faces) { const [n, w] = f.split(' '), face = new FontFace(`n-${n}`, `url(${new URL(`fonts/${n}-${w}.woff2`, BASE)})`, { weight: w }); face.load().then(() => { document.fonts.add(face); for (const t of tiles) if (t.dataset.face === f) t.style.cssText += `;--f:n-${n};--w:${w}` }, () => {}) }
+    for (const f of new Set(tiles.map(t => t.dataset.face))) { const [n, w] = f.split(' '), face = new FontFace(`n-${n}`, `url(${new URL(`fonts/${n}-${w}.woff2`, BASE)})`, { weight: w }); face.load().then(() => { document.fonts.add(face); for (const t of tiles) if (t.dataset.face === f) t.style.cssText += `;--f:n-${n};--w:${w}` }, () => {}) }
   }
-  strip.addEventListener('scroll', letters, { once: true, passive: true })
-
   let way = '', words = ''
   const sift = () => { for (const t of tiles) { const all = `${t.textContent} ${t.dataset.about} ${t.dataset.in}`.toLowerCase(); t.hidden = !(!way || t.dataset.in.split(' ').includes(way)) || !words.split(/\s+/).every(w => all.includes(w)) } const l = shown(); strip.scrollLeft = 0; if (!l.some(t => !t.tabIndex) && l[0]) l[0].tabIndex = 0 }
+  const unfold = open => { const b = $('[data-do=find]'), w = $('.ways'); if (w.hidden !== open) return; w.hidden = !open; w.parentElement.classList.toggle('open', open); b.setAttribute('aria-expanded', open); b.textContent = open ? 'Fewer' : 'All designs'; if (open) letters(); else if (way || words) { way = words = $('input', w).value = ''; for (const o of $$('[data-way]')) o.setAttribute('aria-pressed', !o.dataset.way); sift() } reach(tile(wants) ?? tiles[0]) }
   $('.ways').addEventListener('click', e => { const b = e.target.closest('[data-way]'); if (!b) return; way = b.dataset.way; for (const o of $$('[data-way]')) o.setAttribute('aria-pressed', o === b); sift() })
   $('.ways input').addEventListener('input', e => { words = e.target.value.trim().toLowerCase(); sift() })
   $('.ways input').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'ArrowDown') { const t = shown()[0]; if (t) { e.preventDefault(); t.focus({ preventScroll: true }); if (e.key === 'Enter') choose(t.dataset.designIs, t) } } })
-  const step = n => { const l = tiles, i = l.findIndex(t => t.dataset.designIs === wants); return l[(i + n + l.length) % l.length] }
-  document.addEventListener('click', e => {
-    const b = e.target.closest('[data-do]'), what = b?.dataset.do
-    if (what === 'surprise') { const seen = JSON.parse(sessionStorage.seen ?? '[]'), l = tiles.filter(t => t.dataset.designIs !== wants && !seen.includes(t.dataset.designIs)), t = (l.length ? l : tiles)[Math.floor(Math.random() * (l.length || tiles.length))]; sessionStorage.seen = JSON.stringify([...(l.length ? seen : []), t.dataset.designIs]); choose(t.dataset.designIs, b) }
-    if (what === 'on' || what === 'back') { choose(step(what === 'on' ? 1 : -1).dataset.designIs, b); fetchDesign(step(what === 'on' ? 1 : -1).dataset.designIs) }
-  })
-  $('.scenes').addEventListener('click', e => { const b = e.target.closest('[data-scene]'); if (!b) return; scene = b.dataset.scene; for (const o of $$('[data-scene]')) o.setAttribute('aria-pressed', o === b); show(); dispatchEvent(new CustomEvent('scene', { detail: scene })) })
-  new IntersectionObserver(([e]) => { $('.dock').hidden = e.isIntersecting || e.boundingClientRect.top > 0 }).observe($('.choose'))
+  const step = n => tiles[(tiles.findIndex(t => t.dataset.designIs === wants) + n + tiles.length) % tiles.length]
+  const DO = {
+    find: () => unfold($('.ways').hidden),
+    surprise: b => { const seen = JSON.parse(kept('seen') ?? '[]'), l = tiles.filter(t => t.dataset.designIs !== wants && !seen.includes(t.dataset.designIs)), t = (l.length ? l : tiles)[Math.floor(Math.random() * (l.length || tiles.length))]; kept('seen', JSON.stringify([...(l.length ? seen : []), t.dataset.designIs])); choose(t.dataset.designIs, b) },
+    on: b => { choose(step(1).dataset.designIs, b); ready(step(1)) }, back: b => { choose(step(-1).dataset.designIs, b); ready(step(-1)) },
+    'copy-style': b => copy(`style/${wants}`, b),
+    'copy-commands': b => copy({ text: $('code', b.parentElement).textContent, told: 'Copied. Paste it into a terminal.' }, b),
+    // The name leads to the very start.
+    start: async (b, e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); unfold(false); touched = []; chose = false; kept('chose', null); acts = grew = 0; scrollTo({ top: 0, behavior: calm.matches ? 'instant' : 'smooth' }); if (scene !== 'home') setScene('home'); const go = has.length ? show([], b) : 0; await go; if (wants !== FIRST) { chose = true; await choose(FIRST, b); chose = false } },
+    again: async b => { b.hidden = true; await (live ?? await live_()).again() },
+  }
+  document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) DO[b.dataset.do]?.(b, e) })
+  const setScene = (id, quiet) => { scene = id; for (const o of $$('[data-scene]')) o.setAttribute('aria-pressed', o.dataset.scene === id); pictures(); if (!quiet) live?.scene(id) }
+  $('.scenes').addEventListener('click', e => { const b = e.target.closest('[data-scene]'); if (b) { setScene(b.dataset.scene); used('app', b) } })
+  // Vampi itself comes when somebody presses it.
+  $('.first .frames').addEventListener('click', async e => { const b = e.target.closest('.touch'); if (!b) return; if (!touched.includes('app')) touched.push('app'); (live ?? await live_()).start(b.closest('.glass')) })
+  // A sentence, and what an agent did with it.
+  document.addEventListener('click', async e => { const b = e.target.closest('[data-run]'); if (!b) return; const l = live ?? await live_(); if (!has.includes('ask')) { touched.push('ask'); await show([...has, 'ask'], b) } l.run(b.dataset.run) })
+  new IntersectionObserver(([e]) => { $('.dock').hidden = e.isIntersecting || e.boundingClientRect.top > 0 }).observe($('.first'))
+  addEventListener('scene', e => setScene(e.detail, true))
 }
+
+// ---- pictures and cards
+
+const eager = new IntersectionObserver(l => { for (const { isIntersecting, target: i } of l) if (isIntersecting) { eager.unobserve(i); i.src = i.dataset.tall && innerWidth <= 700 ? i.dataset.tall : i.dataset.src } }, { rootMargin: '240px 0px' })
+export const lazily = at => { for (const i of $$('img[data-src]', at)) eager.observe(i) }
+lazily(document)
+for (const w of ['pointerover', 'focusin']) document.addEventListener(w, e => { const c = e.target.closest?.('[data-copy]'); if (c) for (const w of c.dataset.copy.split(' ')) textOf(w).catch(() => {}) }, { passive: true })
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-copy]'); if (c) return copy(c.dataset.copy, c)
+  const a = e.target.closest('.card > a'); if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
+  e.preventDefault(); import('./view.js').then(m => m.open(a.parentElement.dataset.app, a))
+})
+if (document.body.dataset.app) for (const b of $$('.touch, [data-do=open]')) b.addEventListener('click', () => import('./view.js').then(m => m.here(document.body.dataset.app)))
+if ($('.find')) { const wake = e => { if (e.target.closest?.('.find')) import('./list.js').then(m => m.wake()) }; for (const w of ['pointerover', 'focusin', 'touchstart']) document.addEventListener(w, wake, { passive: true }) }
+if ($('#rest')) import('./list.js').then(m => m.rest())
+if (document.body.classList.contains('show')) import('./show.js')
+if ($('.edit')) { const e = $('.edit').parentElement, wake = () => import('./edit.js').then(m => m.wake()); for (const w of ['pointerdown', 'focusin']) e.addEventListener(w, wake, { once: true }) }

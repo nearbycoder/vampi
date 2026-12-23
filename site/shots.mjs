@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pictures for the site: every app of the library, wide and on a phone, and one Vampi in every style. The real client draws them in
 // Chrome, as somebody finds them when the page is opened. One is taken again only when what it shows has changed.
-//   node site/shots.mjs dist/site [--jobs 5] [--only metronome,swiss]
+//   node site/shots.mjs dist/site [--jobs 5] [--only metronome,swiss] [--shapes wide,phone]
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { chromium } from '../lab/node_modules/playwright-core/index.mjs'
@@ -9,7 +9,7 @@ import { serve } from './serve.mjs'
 import { readPack } from './split.mjs'
 
 const args = process.argv.slice(2), opt = (n, or) => { const i = args.indexOf(`--${n}`); return i < 0 ? or : args.splice(i, 2)[1] }
-const jobs = +opt('jobs', 5), only = opt('only')?.split(','), out = args[0] ?? 'dist/site', from = Date.now()
+const jobs = +opt('jobs', 5), only = opt('only')?.split(','), shapes = opt('shapes')?.split(','), out = args[0] ?? 'dist/site', from = Date.now()
 const { modules } = readPack('dist/vampi.pack'), sum = (...t) => createHash('sha256').update(t.join('\n')).digest('hex').slice(0, 16)
 // How a picture is made is a part of what it shows; the screens are only in those of the styles.
 const kit = sum(...modules.filter(m => m.path.startsWith('kit/') || m.path === 'styles/night').map(m => m.hash)), screens = sum(...modules.filter(m => m.path.startsWith('screens/')).map(m => m.hash), fs.readFileSync(new URL('demo/world.js', import.meta.url)))
@@ -28,7 +28,7 @@ for (const m of modules) for (const [shape, s] of Object.entries(SHAPES)) {
 }
 const dir = `${out}/shots`, index = `${dir}/index.json`, had = fs.existsSync(index) ? JSON.parse(fs.readFileSync(index)) : {}
 for (const d of ['apps', 'styles']) fs.mkdirSync(`${dir}/${d}`, { recursive: true })
-const todo = list.filter(p => only ? only.includes(p.id) : had[p.file] !== p.key || !fs.existsSync(`${dir}/${p.file}`))
+const todo = list.filter(p => !shapes || shapes.includes(p.shape)).filter(p => only ? only.includes(p.id) : had[p.file] !== p.key || !fs.existsSync(`${dir}/${p.file}`))
 for (const f of Object.keys(had)) if (!list.some(p => p.file === f)) { fs.rmSync(`${dir}/${f}`, { force: true }); delete had[f] }
 
 const s = await serve(out), b = todo.length && await chromium.launch({ channel: 'chrome' }), wrong = []

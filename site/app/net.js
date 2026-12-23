@@ -58,9 +58,11 @@ const view = await self.vampi
 self.shows = async (path, style) => {
   for (const from = performance.now(); performance.now() - from < 15000;) {
     const t = view.core.told()
-    if (t.path === path && !t.waits && (!style || t.style === style)) { await new Promise(requestAnimationFrame); return true }
+    if ((path === null || t.path === path) && !t.waits && (!style || t.style === style)) { await new Promise(requestAnimationFrame); return true }
     await new Promise(done => setTimeout(done, 16))
   }
   return false
 }
+// A key, as if it was pressed here: 'j' with the key for commands.
+self.key = key => document.getElementById('screen').dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }))
 parent.postMessage('vampi shows', location.origin)

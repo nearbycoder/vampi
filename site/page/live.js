@@ -62,6 +62,7 @@ export class Glass {
     if (this.prepare) { this.prepare = false; await answer({ t: 'act', world: this.world, name: this.name, list: this.start, prepare: true }, 'done') }
     return this.closed ? false : this.frame.contentWindow.shows(path, style && `styles/${style}`)
   }
+  key(key) { this.frame.contentWindow.key(key) }
   use() { this.frame.contentWindow.use?.(); this.frame.focus({ preventScroll: true }) }
   close() { this.closed = true; this.sees.disconnect(); this.looks.disconnect(); all.delete(this.name); if (this.joined) tell({ t: 'left', world: this.world, name: this.name }); this.frame.remove() }
 }

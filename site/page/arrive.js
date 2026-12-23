@@ -2,7 +2,7 @@
 // window turn first, and may lay something over them. What is in both designs travels, and changes when the edge reaches it.
 export const ease = t => 1 - (1 - t) ** 3, hard = t => t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2, clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 export const box = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
-const root = document.documentElement, KEEPS = ['w0', 'w1', 'far', 'near'], at = n => document.querySelector({ w0: 'h1 > span', w1: 'h1 > span + span' }[n] ?? `.${n} .glass`)
+const root = document.documentElement, ALL = ['w0', 'w1', 'far', 'near'], at = n => document.querySelector({ w0: 'h1 > span', w1: 'h1 > span + span' }[n] ?? `.${n} .glass`)
 const bounds = p => [Math.min(...p.map(q => q[0])), Math.min(...p.map(q => q[1])), Math.max(...p.map(q => q[0])), Math.max(...p.map(q => q[1]))]
 
 // All cells at one moment, as one shape of a fixed number of points, so that the browser moves between two of them by itself.
@@ -16,7 +16,9 @@ function shape(cells, t, dx = 0, dy = 0, sx = 1, sy = 1, not) {
   return `polygon(${not ? 'evenodd,' : ''}${pts.join()})`
 }
 
-export function arrive(put, way, from) {
+export function arrive(put, way, from, free) {
+  // A headline that is set in another number of lines does not travel: the edge goes over it where it stands.
+  const KEEPS = free ? ALL.slice(2) : ALL
   const w = innerWidth, h = innerHeight, x = clamp(from ? from.x + from.width / 2 : w / 2, 0, w), y = clamp(from ? from.y + from.height / 2 : h / 2, 0, h), seen = r => r && r.width && r.bottom > 0 && r.top < h
   const token = k => getComputedStyle(root).getPropertyValue(`--${k}`), was = Object.fromEntries(KEEPS.map(n => [n, at(n)?.getBoundingClientRect()])), ground = token('ground')
   // Only what can be seen gets a picture of its own.
@@ -55,6 +57,25 @@ export function arrive(put, way, from) {
     fresh.forEach((e, i) => { const own = how.come?.(i); if (own) on(`new(f${i})`, own.in, own.at) })
   }, () => {})
   t.finished.finally(() => { for (const n of KEEPS) at(n)?.style.removeProperty('view-transition-name'); for (const e of fresh) e.style.removeProperty('view-transition-name'); veil?.remove() })
+  return t
+}
+// More is shown, or less. What stays goes to its new place; what is new comes out of the row above it, and what goes folds back there.
+const MOVES = ['.top', '.first h1', '.first .lead', '.first .acts', '.first .choose', '.first .asks', '.first .make', '.first .far', '.first .near', '.first .told', '.first + section', '.first .orn']
+export function shift(put) {
+  const all = MOVES.map((q, i) => [`m${i}`, document.querySelector(q), q]).filter(m => m[1]), here = () => { const l = []; for (const [n, e] of all) { const r = e.getBoundingClientRect(), on = r.width && r.top < innerHeight && r.bottom > 0; e.style.viewTransitionName = on ? n : ''; if (on) l.push(n) } return l }
+  const was = here(); let is
+  const t = document.startViewTransition(() => { put(); is = here() }), on = (part, frames, ms, delay = 0) => root.animate(frames, { duration: ms, delay, fill: 'both', easing: 'cubic-bezier(.2,.7,.2,1)', pseudoElement: `::view-transition-${part}` })
+  t.ready.then(() => {
+    on('old(root)', [{ opacity: 0 }, { opacity: 0 }], 1)
+    for (const a of document.getAnimations()) if (a.effect.pseudoElement?.startsWith('::view-transition-group(')) a.effect.updateTiming({ duration: 460, easing: 'cubic-bezier(.3,.7,.1,1)' })
+    for (const [n, , q] of all) {
+      const side = q.endsWith('near') ? 'translateX(46px)' : 'translateY(-26px)', a = was.includes(n), b = is.includes(n)
+      if (b && !a) on(`new(${n})`, [{ opacity: 0, transform: side }, { opacity: 1, transform: 'none' }], 380, 90)
+      if (a && !b) on(`old(${n})`, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: side }], 240)
+      if (a && b) on(`old(${n})`, [{ opacity: 0 }, { opacity: 0 }], 1)
+    }
+  }, () => {})
+  t.finished.finally(() => { for (const [, e] of all) e.style.removeProperty('view-transition-name') })
   return t
 }
 const hard2 = t => t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2
