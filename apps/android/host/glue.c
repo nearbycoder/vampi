@@ -33,6 +33,7 @@ void vampi_size(uint64_t handle, float w, float h, float scale, float top, float
 bool vampi_touch(uint64_t handle, uint32_t what, uint32_t finger, float x, float y, double now);
 bool vampi_hover(uint64_t handle, float x, float y, bool inside, double now);
 bool vampi_wheel(uint64_t handle, float x, float y, float dx, float dy, double now);
+bool vampi_zoom(uint64_t handle, float x, float y, float by, double now);
 bool vampi_key(uint64_t handle, const uint8_t *name, size_t len, uint32_t mods, double now);
 void vampi_edited(uint64_t handle, const uint8_t *text, size_t len, uint32_t from, uint32_t to, double now);
 uint32_t vampi_tell(uint64_t handle, uint32_t what, const uint8_t *text, size_t len, double now);
@@ -413,6 +414,11 @@ static jboolean j_wheel(JNIEnv *env, jclass c, jfloat x, jfloat y, jfloat dx, jf
     (void)c;
     return vampi_wheel(shell, x, y, dx, dy, now);
 }
+static jboolean j_zoom(JNIEnv *env, jclass c, jfloat x, jfloat y, jfloat by, jdouble now) {
+    (void)env;
+    (void)c;
+    return vampi_zoom(shell, x, y, by, now);
+}
 static jboolean j_key(JNIEnv *env, jclass c, jbyteArray name, jint mods, jdouble now) {
     (void)c;
     Bytes b = borrow(env, name);
@@ -499,6 +505,7 @@ jint vampi_host_loaded(JavaVM *from) {
         {"touch", "(IIFFD)Z", (void *)j_touch},
         {"hover", "(FFZD)Z", (void *)j_hover},
         {"wheel", "(FFFFD)Z", (void *)j_wheel},
+        {"zoom", "(FFFD)Z", (void *)j_zoom},
         {"key", "([BID)Z", (void *)j_key},
         {"edited", "([BIID)V", (void *)j_edited},
         {"tell", "(I[BD)I", (void *)j_tell},

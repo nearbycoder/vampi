@@ -1,15 +1,32 @@
 package dev.vampi.app;
 
+import android.util.SparseArray;
 import android.view.KeyEvent;
 
 /** A keyboard that is plugged in. While a field is typed in, what edits text stays with {@link Field}. */
 final class Keys {
     private static final int SHIFT = 1, FAR = 2, MOD = 4;
 
+    /** Keys the core was told of and that are down, by what it was told: with another key the same one writes something else. */
+    private static final SparseArray<String> down = new SparseArray<>();
+
     private Keys() {}
+
+    /** Another window hears the keys from now on. */
+    static void lost(VampiActivity app) {
+        if (down.size() == 0) return;
+        down.clear();
+        if (Host.tell(Host.TELL_UP, "") != 0) app.screen.soon();
+    }
 
     static boolean take(VampiActivity app, KeyEvent e) {
         int code = e.getKeyCode();
+        if (e.getAction() == KeyEvent.ACTION_UP && down.get(code) != null) {
+            String was = down.get(code);
+            down.remove(code);
+            if (Host.tell(Host.TELL_UP, was) != 0) app.screen.soon();
+            return false;
+        }
         if (e.getAction() != KeyEvent.ACTION_DOWN || KeyEvent.isModifierKey(code) || (e.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return false;
         String name = name(code);
         boolean mod = e.isCtrlPressed() || e.isMetaPressed();
@@ -25,6 +42,7 @@ final class Keys {
         }
         boolean moves = name.length() > 1 && !name.equals("enter") && !name.equals("escape") && !name.equals("tab");
         int mods = (e.isShiftPressed() ? SHIFT : 0) | (e.isAltPressed() || mod && moves ? FAR : 0) | (mod && !moves ? MOD : 0);
+        down.put(code, name);
         boolean took = Host.key(Host.utf8(name), mods, Host.now());
         app.screen.soon();
         return took;

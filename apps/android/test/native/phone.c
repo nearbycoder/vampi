@@ -193,8 +193,8 @@ int phone(int argc, char **argv) {
     vampi_tell(shell, TELL_READER, (const uint8_t *)"on", 2, now());
     vampi_tell(shell, TELL_LINK, (const uint8_t *)argv[1], strlen(argv[1]), now());
     wants = 0;
-    need("Not now", true, &x, &y); press("Connect");
     float x, y;
+    need("Not now", true, &x, &y); press("Connect");
     from = now();
     need("Ask for anything", false, &x, &y);
     printf("%-46s %.0f ms\n", "Paired, and home is there", now() - from);

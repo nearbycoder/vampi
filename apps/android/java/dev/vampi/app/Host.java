@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets;
 final class Host {
     // Match apps/android/shell/shell.blood.
     static final int TELL_AWAKE = 1, TELL_ASLEEP = 2, TELL_LINK = 3, TELL_BACK = 4, TELL_ENTER = 5, TELL_PASTED = 6, TELL_PICKED = 7,
-            TELL_ONLINE = 8, TELL_PLACE = 9, TELL_READER = 10, TELL_PRESS = 11, TELL_TURN = 15, TELL_KEEP = 16, TELL_AWAY = 17;
+            TELL_ONLINE = 8, TELL_PLACE = 9, TELL_READER = 10, TELL_PRESS = 11, TELL_TURN = 15, TELL_KEEP = 16, TELL_AWAY = 17, TELL_UP = 18;
     static final int MOVE = 0, DOWN = 1, UP = 2, CANCEL = 3;
 
     /** The activity that is there now. */
@@ -31,6 +31,7 @@ final class Host {
     static native boolean touch(int what, int finger, float x, float y, double now);
     static native boolean hover(float x, float y, boolean inside, double now);
     static native boolean wheel(float x, float y, float dx, float dy, double now);
+    static native boolean zoom(float x, float y, float by, double now);
     static native boolean key(byte[] name, int mods, double now);
     static native void edited(byte[] text, int from, int to, double now);
     static native int tell(int what, byte[] text, double now);

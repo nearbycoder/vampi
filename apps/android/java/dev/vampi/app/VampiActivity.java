@@ -193,6 +193,12 @@ public final class VampiActivity extends Activity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (!has) Keys.lost(this);
+    }
+
+    @Override
     protected void onPause() {
         Host.tell(Host.TELL_KEEP, ""); // onStop may come seconds later, or never.
         super.onPause();

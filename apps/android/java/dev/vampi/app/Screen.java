@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.view.Choreographer;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -156,7 +157,9 @@ final class Screen extends SurfaceView implements SurfaceHolder.Callback2 {
             ViewConfiguration by = ViewConfiguration.get(app);
             float dx = e.getAxisValue(MotionEvent.AXIS_HSCROLL) * by.getScaledHorizontalScrollFactor() / s;
             float dy = -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * by.getScaledVerticalScrollFactor() / s;
-            if (Host.wheel(e.getX() / s, e.getY() / s, dx, dy, e.getEventTime())) soon();
+            boolean larger = (e.getMetaState() & (KeyEvent.META_CTRL_ON | KeyEvent.META_META_ON)) != 0;
+            if (larger && Host.zoom(e.getX() / s, e.getY() / s, (float) Math.exp(e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 0.2), e.getEventTime())) soon();
+            else if (Host.wheel(e.getX() / s, e.getY() / s, dx, dy, e.getEventTime())) soon();
             return true;
         }
         return super.onGenericMotionEvent(e);

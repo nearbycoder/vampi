@@ -129,15 +129,11 @@ public final class PhoneTest extends Instrumentation {
             case "took": return took();
             case "lags": return lags(rest);
             case "memory": { Debug.MemoryInfo m = new Debug.MemoryInfo(); Debug.getMemoryInfo(m); return m.getTotalPss() / 1024 + " MB in all, " + m.getMemoryStat("summary.native-heap") + " kB of it native heap, " + m.getMemoryStat("summary.java-heap") + " kB Java, " + m.getMemoryStat("summary.graphics") + " kB graphics, " + m.getMemoryStat("summary.code") + " kB code"; }
-            case "reader": { // This test finds things as a screen reader does, which the app pays for. Off, it runs as for most people.
-                Method m = getTargetContext().getClassLoader().loadClass("dev.vampi.app.Host").getDeclaredMethod("tell", int.class, String.class);
-                m.setAccessible(true);
-                AtomicReference<Exception> bad = new AtomicReference<>();
-                runOnMainSync(() -> { try { m.invoke(null, 10, rest.equals("on") ? "on" : ""); } catch (Exception e) { bad.set(e); } });
-                if (bad.get() != null) throw bad.get();
-                SystemClock.sleep(400);
-                return null;
-            }
+            // This test finds things as a screen reader does, which the app pays for. Off, it runs as for most people.
+            case "reader": host("tell", new Class<?>[] {int.class, String.class}, 10, rest.equals("on") ? "on" : ""); SystemClock.sleep(400); return null;
+            case "order": host(rest, new Class<?>[0]); SystemClock.sleep(400); return null; // As the core orders it, such as `order paste`.
+            case "pinch": { float[] v = numbers(rest); pinch(v[0], v[1], v[2], v[3]); return null; }
+            case "down": case "up": sendKeySync(new KeyEvent(verb.equals("down") ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, KeyEvent.keyCodeFromString("KEYCODE_" + rest.toUpperCase(Locale.ROOT)))); return null;
             case "quiet": return quiet(Long.parseLong(rest));
             default: throw new IllegalArgumentException("no step " + verb);
         }
@@ -358,6 +354,15 @@ public final class PhoneTest extends Instrumentation {
         return out;
     }
 
+    /** Calls a method of the app's Host, which this test cannot name, where the app calls it. */
+    private void host(String name, Class<?>[] of, Object... with) throws Exception {
+        Method m = getTargetContext().getClassLoader().loadClass("dev.vampi.app.Host").getDeclaredMethod(name, of);
+        m.setAccessible(true);
+        AtomicReference<Exception> bad = new AtomicReference<>();
+        runOnMainSync(() -> { try { m.invoke(null, with); } catch (Exception e) { bad.set(e); } });
+        if (bad.get() != null) throw bad.get();
+    }
+
     private void touch(int what, long down, float... at) {
         int n = at.length / 2;
         MotionEvent.PointerProperties[] who = new MotionEvent.PointerProperties[n];
@@ -400,6 +405,21 @@ public final class PhoneTest extends Instrumentation {
         touch(MotionEvent.ACTION_MOVE, down, px(x + dx), px(y + dy));
         if (rests) { SystemClock.sleep(120); touch(MotionEvent.ACTION_MOVE, down, px(x + dx), px(y + dy)); }
         touch(MotionEvent.ACTION_UP, down, px(x + dx), px(y + dy));
+    }
+
+    /** Two fingers around a point, first so far from it and at the end so far. */
+    private void pinch(float x, float y, float from, float to) {
+        long down = SystemClock.uptimeMillis();
+        int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        touch(MotionEvent.ACTION_DOWN, down, px(x - from), px(y));
+        touch(MotionEvent.ACTION_POINTER_DOWN | second, down, px(x - from), px(y), px(x + from), px(y));
+        for (int i = 1; i <= 30; i++) {
+            float r = from + (to - from) * i / 30;
+            touch(MotionEvent.ACTION_MOVE, down, px(x - r), px(y), px(x + r), px(y));
+            SystemClock.sleep(8);
+        }
+        touch(MotionEvent.ACTION_POINTER_UP | second, down, px(x - to), px(y), px(x + to), px(y));
+        touch(MotionEvent.ACTION_UP, down, px(x - to), px(y));
     }
 
     private void two(long ms) {

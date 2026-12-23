@@ -46,6 +46,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t n, c
 @end
 
 @implementation VampiScreen {
+    NSMutableDictionary<NSNumber *, NSString *> *_keys; // Those that are down, by what the core was told.
     CADisplayLink *_link;
     NSTimer *_later;
     double _latest;  // Touches carry the time they happened, which may be after the time a picture is for.
@@ -74,6 +75,10 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t n, c
     wheel.allowedScrollTypesMask = UIScrollTypeMaskAll;
     wheel.allowedTouchTypes = @[];
     [self addGestureRecognizer:wheel];
+    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinch:)];
+    pinch.allowedTouchTypes = @[]; // On a pad. Fingers on the glass are told apart by the shell.
+    [self addGestureRecognizer:pinch];
+    _keys = [NSMutableDictionary dictionary];
     NSNotificationCenter *news = NSNotificationCenter.defaultCenter;
     [news addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
     [news addObserver:self selector:@selector(fit) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
@@ -228,6 +233,12 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t n, c
     _rolled = by;
 }
 
+- (void)pinch:(UIPinchGestureRecognizer *)pinch {
+    CGPoint p = [self at:[pinch locationInView:self]];
+    if (pinch.state == UIGestureRecognizerStateChanged && vampi_zoom(shell, p.x, p.y, (float)pinch.scale, vampiNow())) [self soon];
+    pinch.scale = 1;
+}
+
 // --- A keyboard that is plugged in. While a field is typed in, what edits text stays with it ---
 
 static NSString *named(UIKeyboardHIDUsage code) {
@@ -263,6 +274,7 @@ static NSString *named(UIKeyboardHIDUsage code) {
         if (_field.markedTextRange) continue; // A keyboard that composes takes Enter for itself.
         moves = moves && !plain;
         uint32_t mods = ((key.modifierFlags & UIKeyModifierShift) ? SHIFT : 0u) | ((key.modifierFlags & UIKeyModifierAlternate) || (mod && moves) ? FAR : 0u) | (mod && !moves ? MOD : 0u);
+        _keys[@(key.keyCode)] = name;
         NSData *bytes = [name dataUsingEncoding:NSUTF8StringEncoding];
         took |= vampi_key(shell, bytes.bytes, bytes.length, mods, vampiNow());
         vampiCheck("key");
@@ -271,6 +283,17 @@ static NSString *named(UIKeyboardHIDUsage code) {
     return took;
 }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { if (![self take:presses]) [super pressesBegan:presses withEvent:event]; }
+- (void)lift:(NSSet<UIPress *> *)presses {
+    for (UIPress *press in presses) {
+        NSNumber *code = press.key ? @(press.key.keyCode) : nil;
+        NSString *name = code ? _keys[code] : nil;
+        if (!name) continue;
+        [_keys removeObjectForKey:code];
+        if (vampiTell(TELL_UP, name)) [self soon];
+    }
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { [self lift:presses]; [super pressesEnded:presses withEvent:event]; }
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { [self lift:presses]; [super pressesCancelled:presses withEvent:event]; }
 
 // --- VoiceOver ---
 
