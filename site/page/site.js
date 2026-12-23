@@ -209,7 +209,7 @@ lazily(document)
 for (const w of ['pointerover', 'focusin']) document.addEventListener(w, e => { const c = e.target.closest?.('[data-copy]'); if (c) for (const w of c.dataset.copy.split(' ')) textOf(w).catch(() => {}) }, { passive: true })
 document.addEventListener('click', e => {
   const c = e.target.closest('[data-copy]'); if (c) return copy(c.dataset.copy, c)
-  const a = e.target.closest('.card > a'); if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
+  const a = e.target.closest('.card[data-app] > a'); if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
   e.preventDefault(); import('./view.js').then(m => m.open(a.parentElement.dataset.app, a))
 })
 if (document.body.dataset.app) for (const b of $$('.touch, [data-do=open]')) b.addEventListener('click', () => import('./view.js').then(m => m.here(document.body.dataset.app)))

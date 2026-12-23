@@ -24,7 +24,7 @@ async function show(i) {
   history.replaceState(null, '', `?at=${at + 1}`); document.title = `${x.title} · Vampi, as a show`
   const s = await prepare(at); if (mine !== turn) return
   bar.hidden = true
-  for (const o of screens.values()) o.host.classList.toggle('now', o === s)
+  for (const o of screens.values()) for (const c of ['now', 'on']) o.host.classList.toggle(c, o === s)
   ready.clear()
   // The next one gets ready once this one has come to rest, unless it would need the same screen.
   setTimeout(() => { if (mine === turn && screen(list[n(at + 1)], n(at + 1) % 2) !== s) prepare(n(at + 1)).catch(() => {}) }, 900)

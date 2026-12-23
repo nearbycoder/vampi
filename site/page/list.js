@@ -23,7 +23,7 @@ async function sift() {
   if (words !== field.value.trim().toLowerCase()) return
   for (const a of $$('.topics a')) { const on = (a.dataset.topic ?? '') === (words ? null : topic); if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current') }
   const i = topics.findIndex(t => t.id === topic)
-  if (words) { const w = words.split(/\s+/), l = apps.map(a => [rank(a, w), a]).filter(x => x[0]).sort((x, y) => y[0] - x[0]).map(x => x[1]); fill(l, words); said.textContent = `${l.length} found` }
+  if (words) { const w = words.split(/\s+/), by = f => apps.map(a => [f(a), a]).filter(x => x[0]).sort((x, y) => y[0] - x[0]).map(x => x[1]), whole = by(a => rank(a, w)), l = whole.length ? whole : by(a => w.reduce((n, x) => n + rank(a, [x]), 0)); fill(l, words); said.textContent = `${l.length} found` }
   else if (!topic && front) { grid.innerHTML = begin; lazily(grid) }
   else fill(i < 0 ? all(apps, topics) : apps.filter(a => a[3] === i), '')
 }

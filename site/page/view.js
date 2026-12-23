@@ -27,6 +27,9 @@ const choices = async select => { select.innerHTML = '<option value="">As it was
 
 let box, stage, at, list, before
 async function build() {
+  // The address is that of the app while one is open, so what is on the page behind it says in full where it leads.
+  for (const [q, k] of [['a[href]', 'href'], ['link[rel~=icon]', 'href'], ['img[src]', 'src']]) for (const e of $$(q)) if (!e.getAttribute(k).startsWith('#')) e[k] = e[k]
+  for (const i of $$('img[data-src]')) for (const k of ['src', 'tall']) if (i.dataset[k]) i.dataset[k] = new URL(i.dataset[k], document.baseURI).href
   box = Object.assign(document.createElement('dialog'), { className: 'view', innerHTML: `<div class="bar"><p class="now" aria-live="polite"><b></b><span></span></p><select aria-label="The design it is shown in"></select><button class="plain" data-go="-1" aria-label="The app before">‹</button><button class="plain" data-go="1" aria-label="The next app">›</button><button class="solid" data-do-copy>Copy page</button><button class="plain" data-close aria-label="Close">✕</button></div><div class="glass"><img alt=""><button class="touch" tabindex="-1" aria-label="Use it"></button></div>` })
   document.body.append(box); stage = new Stage($('.glass', box)); choices($('select', box))
   box.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(+g.dataset.go); if (e.target.closest('[data-close]')) shut(); const c = e.target.closest('[data-do-copy]'); if (c) take(c); if (e.target.closest('.touch')) live() })

@@ -194,7 +194,7 @@ ${top(base, '')}
   </div>
   ${whole(a.source, 'The whole of it')}
 </article>
-<section class="like"><h2>Near it in ${esc(t.title)}</h2><ul class="cards">${related(a).map(b => card(b, base)).join('')}</ul><p class="more"><a class="plain" href="${base}apps/${before.id}/" rel="prev">‹ ${esc(before.title)}</a><a class="plain" href="${base}topics/${t.id}/">All ${all.length} in ${esc(t.title)}</a><a class="plain" href="${base}apps/${after.id}/" rel="next">${esc(after.title)} ›</a></p></section>
+<section class="bone like"><h2>Near it in ${esc(t.title)}</h2><ul class="cards">${related(a).map(b => card(b, base)).join('')}</ul><p class="more"><a class="plain" href="${base}apps/${before.id}/" rel="prev">‹ ${esc(before.title)}</a><a class="plain" href="${base}topics/${t.id}/">All ${all.length} in ${esc(t.title)}</a><a class="plain" href="${base}apps/${after.id}/" rel="next">${esc(after.title)} ›</a></p></section>
 </main>
 ${foot(base)}
 </body>
@@ -213,8 +213,8 @@ ${top(base, 'Apps')}
 <main id="main" class="wide">
 ${crumbs(base, ['Apps', 'apps/'], [t.title])}
 <div class="title"><div><h1>${esc(t.title)}</h1><p class="lead">${esc(TOPIC_WORDS[t.id])}</p></div></div>
-<div class="find">${search('find')}${topicLinks(base, t.id)}</div>
-<ul class="cards" data-list="${t.id}">${all.map(a => card(a, base)).join('')}</ul>
+<section class="bone list"><div class="find">${search('find')}${topicLinks(base, t.id)}</div>
+<ul class="cards" data-list="${t.id}">${all.map(a => card(a, base)).join('')}</ul></section>
 </main>
 ${foot(base)}
 </body>
@@ -227,9 +227,9 @@ write('apps/index.html', `${head({ title: `${number(apps.length)} apps for Vampi
 ${top('../', 'Apps')}
 <main id="main" class="wide">
 <div class="title"><div><h1>${number(apps.length)} apps</h1><p class="lead">Open one and use it. Copy it, paste it into Vampi, and it is yours to change.</p></div><p class="does"><a class="lined" href="../show/">${svg('play')}Play the show</a></p></div>
-<div class="find">${search('find')}${topicLinks('../', '')}</div>
+<section class="bone list"><div class="find">${search('find')}${topicLinks('../', '')}</div>
 <ul class="cards" data-list="all">${some.map(a => card(a, '../')).join('')}</ul>
-<p class="more" id="rest"><span>All of them, by topic: ${topics.map(t => `<a href="../topics/${t.id}/">${esc(t.title)} (${t.count})</a>`).join(', ')}.</span></p>
+<p class="more" id="rest"><span>All of them, by topic: ${topics.map(t => `<a href="../topics/${t.id}/">${esc(t.title)} (${t.count})</a>`).join(', ')}.</span></p></section>
 </main>
 ${foot('../')}
 </body>
@@ -238,7 +238,7 @@ ${foot('../')}
 // ---- designs
 
 const nearTo = d => worn.filter(o => o !== d).map(o => [o.groups.filter(g => d.groups.includes(g)).length + (o.look.face === d.look.face ? 1 : 0) + (hueOf(o.look.ground) === hueOf(d.look.ground) ? .5 : 0), o]).sort((a, b) => b[0] - a[0] || (a[1].id < b[1].id ? -1 : 1)).slice(0, 4).map(x => x[1])
-const plate = (d, base) => `<li class="plate" data-design-card="${d.id}"><a href="${base}designs/${d.id}/"><span class="pic" style="--c:${d.look.ground}"><img loading="lazy" src="${base}shots/styles/${d.id}-home.webp" width="1280" height="800" alt=""></span><b>${esc(d.title)}</b><small>${esc(d.about)}</small></a><button data-copy="style/${d.id}" aria-label="Copy the style ${esc(d.title)}">Copy</button></li>`
+const plate = (d, base) => `<li class="card plate" data-design-card="${d.id}"><a href="${base}designs/${d.id}/"><span class="pic" style="--c:${d.look.ground}"><img loading="lazy" src="${base}shots/styles/${d.id}-home.webp" width="1280" height="800" alt=""></span><b>${esc(d.title)}</b><small>${esc(d.about)}</small></a><button data-copy="style/${d.id}" aria-label="Copy the style ${esc(d.title)}">Copy</button></li>`
 for (const d of worn) {
   const base = '../../', s = d.module.meta.style, tokens = Object.entries({ Ground: d.look.ground, Surface: d.vars.surface, Text: d.look.text, Accent: d.look.accent, Line: d.look.line }), parts = d.parts.map(p => PART[p]).filter(Boolean), title = FACE[s.fonts?.title ?? night.fonts.title], body = FACE[s.fonts?.body ?? night.fonts.body]
   const about = `${d.about}. A design for all of Vampi: every page, on every device, ${title === body ? `in ${title}` : `in ${title} and ${body}`}.`
@@ -259,7 +259,7 @@ ${top(base, 'Designs')}
   <div class="frames"><figure class="far"><div class="glass">${pic(d.id, 'board', false, false, base, `A board in the design ${d.title}`)}</div></figure><figure class="near"><div class="glass tall">${pic(d.id, 'board', true, false, base, `The board on a phone, in the design ${d.title}`)}</div></figure></div>
   ${whole(d.module.source, 'The whole of it')}
 </article>
-<section class="like"><h2>Others near it</h2><ul class="cards plates">${nearTo(d).map(o => plate(o, base)).join('')}</ul><p class="more"><a class="plain" href="${base}designs/">All ${worn.length} designs</a></p></section>
+<section class="bone like"><h2>Others near it</h2><ul class="cards plates">${nearTo(d).map(o => plate(o, base)).join('')}</ul><p class="more"><a class="plain" href="${base}designs/">All ${worn.length} designs</a></p></section>
 </main>
 ${foot(base)}
 </body>
@@ -272,7 +272,7 @@ write('designs/index.html', `${head({ title: `${worn.length} designs for Vampi`,
 ${top('../', 'Designs')}
 <main id="main" class="wide">
 <div class="title"><div><h1>${worn.length} designs</h1><p class="lead">The same pages and the same data, drawn in another way. Each is one file, and every one can be changed by asking.</p></div></div>
-<ul class="cards plates">${shown.map(d => plate(d, '../')).join('')}</ul>
+<section class="bone"><ul class="cards plates">${shown.map(d => plate(d, '../')).join('')}</ul></section>
 </main>
 ${foot('../')}
 </body>

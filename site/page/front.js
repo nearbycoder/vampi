@@ -52,7 +52,8 @@ function cover(h, g) {
 export const bare = () => { for (const c of $$('.glass .cover')) c.remove() }
 // A screen that has just come into the page is live like the other.
 export const fit = () => { for (const [h, g] of glasses) if (h.offsetWidth) g.fit(); if (glasses.size && open().some(h => !glasses.has(h))) start() }
-export async function scene(id) { if (glasses.size) await main().act(first[id]) }
+// With an agent: there the first of the recorded sentences is asked, and the chat opens beside the board.
+export async function scene(id) { if (!glasses.size) return; if (id === 'chat') return run('filter'); await main().act(first[id]) }
 
 // What was asked, played on the live app.
 const over = () => { busy = null; for (const b of $$('[data-run]')) b.disabled = false }
