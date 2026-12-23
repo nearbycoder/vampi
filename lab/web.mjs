@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The web client with the real server, in Chrome, from the first pairing on. Four parts side by side, each with a server and a
+// The web client with the real server, in Chrome, from the first pairing on. Five parts side by side, each with a server and a
 // folder of its own; the agents only pretend. Build first: scripts/build-web.sh, blood build vampi.main --release -o dist/bin/vampi
 //   node lab/web.mjs            node lab/web.mjs chat --shots lab/out/web
 import fs from 'node:fs'
@@ -50,6 +50,11 @@ const PARTS = {
       await h.until(async () => (await h.told()).style === `styles/${id}`, `${title} to be tried`); await sleep(500)
       await h.press('Keep it'); await h.until(async () => !(await h.names()).some(n => n.name === 'Keep it'), `${title} to be kept`); await sleep(300); same((await h.told()).style, `styles/${id}`, title)
       worn.push(await ground()); await shot(h, `style-${id}`); did(`style ${title}`)
+      if (id !== 'swiss') continue
+      // Its fonts are kept too: without a server it starts as it was.
+      await kept(h, 'grotesk-400', 'grotesk-700'); await s.stop(); await h.again()
+      await h.until(async () => (await h.told()).style === 'styles/swiss' && (await fontsOf(page)).there.includes('grotesk-400'), 'the style in its own fonts'); same((await fontsOf(page)).lost, 0, 'fonts that are lost'); await shot(h, 'style-kept')
+      await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('and in its own fonts without a server')
     }
     yes(new Set(worn).size > 1, 'every style has the same ground')
     await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.until(async () => (await h.told()).style === 'styles/desk', 'the style after loading again'); did('the style is there after loading again')
@@ -90,6 +95,23 @@ const PARTS = {
     await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.says('Made by the agent'); await h.press('Library'); await h.says('Afterimage'); did('loaded again, all of it is there')
   },
 
+  // Fonts that come late: the words are in them all the same, and stand where they would have stood. The words between Chinese
+  // signs are measured by the browser, with whatever font it has.
+  async late({ s, b, did }) {
+    const context = await b.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' }), clients = new Set()
+    context.on('request', r => { const m = /\/api\/live\?client=(\w+)/.exec(r.url()); if (m) clients.add(m[1]) })
+    try {
+      const first = new Hands(await context.newPage()); await first.open(`${s.url}/#pair=${s.code}`); await first.says('What do you want to make')
+      await first.press('Show the chat'); await first.write('Message', 'RUN:漢字Interface漢字, 漢Wiggle字 and a word'); await first.page.keyboard.press('Enter'); await first.says('You said: 漢字Interface'); await sleep(300)
+      const url = first.page.url(), look = async h => { await h.says('You said: 漢字Interface'); await h.page.mouse.move(640, 5); await sleep(600); return (await h.names()).map(n => [n.name, ...n.at]) }
+      const good = new Hands(await context.newPage()); await good.open(url); await good.press(/^RUN:漢字/); const want = await look(good), picture = await good.page.screenshot()
+      const page = await context.newPage(), h = new Hands(page); await page.route('**/fonts/**', r => r.abort()); await h.open(url); await h.press(/^RUN:漢字/); await look(h)
+      yes((await fontsOf(page)).there.length === 0 && !(await page.screenshot()).equals(picture), 'the fonts were there before they came'); await shot(h, 'late-before')
+      await page.unroute('**/fonts/**'); await h.until(async () => { const f = await fontsOf(page); return f.lost === 0 && f.there.includes('sans-400') }, 'the fonts to be asked for again', 25000)
+      same(await look(h), want, 'where the words stand'); await shot(h, 'late-after'); yes((await page.screenshot()).equals(picture), 'the picture is another one than with the fonts from the start'); did('words are in fonts that come late, and measured with them')
+      same(clients.size, 3, 'clients in three tabs'); did('each tab is a client of its own')
+    } finally { await context.close() }
+  },
   // A phone with a notch, a home bar and a keyboard on its screen: fingers only.
   async phone({ h, s, page, did }) {
     const d = await page.context().newCDPSession(page)
@@ -101,8 +123,9 @@ const PARTS = {
     yes((await h.find('Search')).at[1] >= 47, 'the search is under the notch'); await shot(h, 'phone-home'); did('nothing is under the notch or the home bar')
     const bad = (await d.send('Page.getInstallabilityErrors')).installabilityErrors.filter(e => e.errorId !== 'in-incognito'); same(bad, [], 'why it cannot be installed'); did('it can be installed')
     // The client itself is kept, and opens with no server there.
-    await page.evaluate(() => navigator.serviceWorker.ready); await s.stop(); await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.says('What do you want to make')
+    await kept(h, 'sans-400', 'sans-500', 'sans-600'); await s.stop(); await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.says('What do you want to make')
     await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('it starts without a server')
+    const { lost, there } = await fontsOf(page); same(lost, 0, 'fonts that are lost'); yes(there.includes('sans-400'), 'the words are not in Inter'); did('in its own fonts')
     // A throw goes on after the finger has left.
     await h.go('/library'); await h.says('Afterimage'); await sleep(300)
     const top = async () => Math.min(...(await h.names()).filter(n => n.name.startsWith('Afterimage')).map(n => n.at[1]), 9e9), first = await top()
@@ -120,6 +143,8 @@ const PARTS = {
     await tap(/^Send/); await h.says('You said: From a phone'); await shot(h, 'phone-chat'); did('an agent answers')
   },
 }
+const fontsOf = page => page.evaluate(() => { const l = [...document.fonts]; return { lost: l.filter(f => f.status === 'error').length, there: l.filter(f => f.status === 'loaded').map(f => f.family.replace(/^\W*v-|\W+$/g, '')) } })
+const kept = (h, ...names) => h.until(() => h.page.evaluate(async names => { await navigator.serviceWorker.ready; for (const n of names) if (!await caches.match(`fonts/${n}.woff2`)) return false; return true }, names), `the fonts ${names} to be kept`)
 const shot = async (h, name) => { if (shots) await h.page.screenshot({ path: `${shots}/${name}.png` }) }
 
 const only = args.filter(a => PARTS[a]), names = only.length ? only : Object.keys(PARTS), b = await browser(), from = Date.now()
@@ -127,7 +152,7 @@ const results = await Promise.all(names.map(async name => {
   const s = await serve(), context = await b.newContext(name === 'phone' ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 } : { viewport: { width: 1280, height: 800 } }), page = await context.newPage(), h = new Hands(page), log = []
   // An agent is asked from another device, as a person at a phone would.
   s.ask = async (words, h, agent = 'claude') => { const chat = 'labchat' + Math.random().toString(36).slice(2, 10); await page.evaluate(async ([words, chat, agent]) => { const v = self.view, home = JSON.parse(await new Promise(done => { const r = indexedDB.open('vampi'); r.onsuccess = () => { const g = r.result.transaction('kept').objectStore('kept').getAll(); g.onsuccess = () => done(g.result.find(t => t.includes('"token"')) ?? 'null'); } })); self.lab ??= { n: 0, home }; const find = o => o && typeof o === 'object' ? o.token ? o : Object.values(o).map(find).find(Boolean) : null; const { token } = find(home); const r = await fetch('/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n: ++self.lab.n, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent } }, { ask: words, chat }] }] }) }); const t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }, [words, chat, agent]) }
-  try { await PARTS[name]({ h, s, page, did: w => log.push(w) }); if (h.wrong.filter(w => !/ERR_|Failed to load/.test(w)).length) throw Error('errors in the browser:\n' + h.wrong.join('\n')); return { name, log } }
+  try { await PARTS[name]({ h, s, b, page, did: w => log.push(w) }); if (h.wrong.filter(w => !/ERR_|Failed to load/.test(w)).length) throw Error('errors in the browser:\n' + h.wrong.join('\n')); return { name, log } }
   catch (e) { await shot(h, `${name}-failed`); return { name, log, error: e } } finally { await context.close(); await s.end() }
 }))
 await b.close()

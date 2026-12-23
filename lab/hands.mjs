@@ -6,6 +6,7 @@ export const browser = () => chromium.launch({ channel: 'chrome', args: ['--enab
 export class Hands {
   constructor(page) { this.page = page; this.wrong = []; page.on('pageerror', e => this.wrong.push(String(e.stack ?? e))); page.on('console', m => { if (m.type() === 'error') this.wrong.push(m.text()) }) }
   async open(url) { await this.page.goto(url); await this.page.evaluate(() => self.vampi.then(v => { self.view = v })) }
+  async again() { await this.page.reload(); await this.page.evaluate(() => self.vampi.then(v => { self.view = v })) }
   told() { return this.page.evaluate(() => self.view.core.told()) }
   names() { return this.page.evaluate(() => JSON.parse(self.view.core.tell(2))) }
   async words() { return (await this.names()).map(n => n.name).join('\n') }
