@@ -1,0 +1,67 @@
+namespace vampi
+
+/// The same step on whichever store is there.
+priv fn try_step(at: u64, r: u64) -> str needs { crypt.Store } fails { crypt.Broken } {
+    let key = "k${(r / 7) % 300}"
+    match r % 10 {
+        0 | 1 | 2 => { crypt.Store.write([.Set { key, value: "$at ${std.text.join(["abcdefgh" for _i in 0..(r / 11) % 900], "")}" }, .Set { key: "last", value: "$at" }])?; "" }
+        3 => { crypt.Store.write([.Drop { key }])?; "" }
+        4 | 5 | 6 | 7 => crypt.Store.read(key)? ?? "none",
+        _ => std.text.join(["${p.key}=${p.value}" for p in crypt.Store.scan(key, "l", 1 + r % 9, r % 20 == 9, if r % 3 == 0 { "9 a" } else { "" })?], "\n"),
+    }
+}
+
+priv fn everything() -> str needs { crypt.Store } fails { crypt.Broken } { std.text.join(["${p.key}=${p.value}" for p in crypt.Store.scan("", "~", crypt.ALL, false, "")?], "\n") }
+
+/// Reads and writes at random, and gives what is there at the end.
+priv fn wander(dir: str, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, box: u64) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Threads } fails { crypt.Broken, sql.Error }
+{
+    let last = ""
+    provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), crypt.Behind(writes, written, true) } {
+        scope {
+            let keeper = fork { keep(dir, writes, written, copied) }
+            let r: u64 = 12345
+            let wrong = ""
+            for at in 0..6000u64 {
+                r = (r * 1103515245 + 12345) % 2147483648
+                let said = try { try_step(at, r / 8)? } catch { crypt.Broken { why } => why }
+                let real = try { provide { crypt.InBox(box) } { try_step(at, r / 8)? } } catch { crypt.Broken { why } => why }
+                if said != real && wrong.len() == 0 { wrong = "step $at: $said, not $real" }
+                if at == 3000 { let _ = writes.try_send(.Other { name: "one.db" }) }
+                if at % 40 == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+            }
+            // The keeper may be behind, and waits for the reader's next look.
+            for _i in 0..5000 { if copied.len() > 0 { break }; let _ = crypt.Store.read("last") ?? .None; std.sys.Clock.sleep(std.time.millis(2)) }
+            last = if wrong.len() > 0 { wrong } else { try { everything()? } catch { crypt.Broken { why } => why } }
+            writes.close()
+            std.tasks.Task.join_ok(move keeper)
+        }
+    }
+    last
+}
+
+test "one thread reads while another writes, folds the log and copies" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
+        let temp = std.fs_ops.TempFile.create("vampi-keeper")?
+        defer temp.remove()
+        let dir = "${temp.path()}-more"
+        let writes: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
+        let written: std.sync.Channel<crypt.News> = std.sync.Channel.unbounded()
+        let copied: std.sync.Channel<Copied> = std.sync.Channel.unbounded()
+        defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written); std.sync.Channel.release(move copied); let _ = try std.sys.Fs.remove_tree(dir) }
+        std.sys.Fs.create_dir(dir)?
+        let box = std.hot.box_new<crypt.Pairs>(crypt.Pairs.new())
+        let last = wander(dir, writes, written, copied, box)?
+        let real = provide { crypt.InBox(box) } { everything()? }
+        assert (if last == real { "" } else { last[0..std.num.min(last.len(), 600)].clone() }) == ""
+        // Everything is on the disk once it has ended, and the copy is a database of its own.
+        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql } { assert everything()? == real }
+        let c = match copied.try_recv() { .Ok(c) => move c, .Err(_) => Copied { why: "there is no word of it" } }
+        assert c.why == ""
+        assert c.bytes > 0 && c.to.ends_with("copies/one.db")
+        provide { sql.sqlite.Open(std.path.join(dir, "copies/one.db"), .{}), crypt.OnSql } { assert (std.num.parse_u64(crypt.Store.read("last")? ?? "") ?? 0) >= 2900 }
+        // The log was folded in on the way, or it would be far longer.
+        assert std.sys.Fs.lstat(std.path.join(dir, "crypt.db"))?.len > 100_000
+    }
+}

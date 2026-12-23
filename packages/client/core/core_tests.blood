@@ -616,6 +616,50 @@ test "a style that breaks is taken off, and safe mode opens whatever the screen 
     }
 }
 
+test "a link to pair asks first, and nothing is sent before the person says yes" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.core.meet("http://other.test:1897", "WXYZ-2345", f.now)
+        f.pass(50.0)
+        so(f.core.sheet.help.starts_with("Connect to other.test") && f.pairs.len() == 0, f.core.sheet.help)
+        f.press_on("Not now")
+        so(f.pairs.len() == 0 && f.core.sheet.help == "", f.words())
+        f.core.meet("http://other.test:1897", "WXYZ-2345", f.now)
+        f.pass(50.0)
+        f.press_on("Connect")
+        assert f.pairs.len() == 1
+        so(f.pairs[0].1.contains("WXYZ-2345"), f.pairs[0].1)
+    }
+}
+
+test "a question calls somebody who is in another program" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{\"asks\":[{\"id\":\"q1\",\"title\":\"Run it?\"}]}")
+        assert f.called == ""
+        f.core.away(true)
+        f.news("{\"asks\":[{\"id\":\"q1\",\"title\":\"Run it?\"},{\"id\":\"q2\",\"title\":\"Delete it?\"}]}")
+        so(f.called.contains("Delete it?"), f.called)
+    }
+}
+
+test "the button that pairs has its words with the letter that changed them, and stands still after it" {
+    provide { std.sys.SystemStdio } {
+        let c = Core.new(Device { seed: 77, name: "Test", from: "" }, 1000.0, WALL)?
+        c.size(1000.0, 700.0, 1.0, [0.0, 0.0, 0.0, 0.0])
+        let f = Fake { core: move c }
+        f.core.start("")
+        f.pass(100.0)
+        // The first field has the cursor.
+        for c in ["a", "b", ":", "1"] {
+            let _ = f.core.hears(ui.InputEvent { kind: .Text { text: c.clone() }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods: ui.Mods {}, time_ns: (f.now * 1.0e6).to_u64() }, false, f.now)
+            f.pass(16.0)
+        }
+        so(f.words().contains("Connect to ab:1"), f.words())
+        assert !f.core.sheet.stale
+    }
+}
+
 test "a world made anew shows the same, with its state, and asks its questions again" {
     provide { std.sys.SystemStdio } {
         let f = started()?
@@ -651,5 +695,45 @@ test "no more pages are kept up to date than a server keeps for a client, and on
         f.core.visit("/apps/a0", f.now)
         f.pass(500.0)
         so(f.words().contains("an app"), f.words())
+    }
+}
+
+test "a finished picture leaves neither code nor state of its page behind, and the page still opens" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([
+            ("pages/held", "export default function Held() { const [n, setN] = useState(41); return <Row w={200} h={40} onPress={() => setN(n + 1)}><Text>{'held ' + n}</Text></Row> }"),
+            ("pages/all", "export default function All() { return <Col><Text>around</Text><Preview page=\"pages/held\" w={200} /></Col> }"),
+        ])}}")
+        let _ = f.posted()
+        f.core.visit("/all", f.now)
+        f.pass(1500.0)
+        let seen = false
+        for n in f.core.sheet.tree.nodes { if n.still != 0 { seen = true } }
+        so(seen, "no picture in ${f.words()}")
+        let kept = f.core.world.keep()?
+        so(!kept.contains("still:"), kept)
+        f.core.visit("/held", f.now)
+        f.pass(300.0)
+        f.press_on("held 41")
+        so(f.words().contains("held 42"), f.words())
+    }
+}
+
+test "a preview of a page that is not here yet has its picture as soon as the page has come" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/all", "export default function All() { return <Col><Text>around</Text><Preview page=\"pages/late\" w={200} /></Col> }")])}}")
+        let _ = f.posted()
+        f.core.visit("/all", f.now)
+        f.pass(1500.0)
+        let posts = f.posted()
+        so(posts.contains("pages/late"), posts)
+        for n in f.core.sheet.tree.nodes { assert n.still == 0 }
+        f.news("{${modules_of([("pages/late", "export default function Late() { return <Text>late</Text> }")])}}")
+        f.pass(1500.0)
+        let seen = false
+        for n in f.core.sheet.tree.nodes { if n.still != 0 { seen = true } }
+        so(seen, "no picture in ${f.words()}")
     }
 }

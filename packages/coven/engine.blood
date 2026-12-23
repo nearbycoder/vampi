@@ -1,47 +1,161 @@
-/// Between Vampi and what reads and tries out the code of pages. Nothing else here knows how that is done, so another
-/// engine means another layer.
+/// Between Vampi and what runs code that somebody else wrote: pages, and the programs of agents and automations. Nothing else here
+/// knows how that is done, so another engine means another layer.
+///
+/// Such code may loop for as long as its limits let it. [[coven.Staged]] runs it where it is asked, which is right where nobody
+/// else waits, as in a browser and in tests. [[coven.Aside]] hands it out as [[Labor]] and is told later, so the thread that
+/// answers everybody never runs it.
 namespace coven
 
 /// Something wrong with a module. `hint` is what would be right, or blank.
 pub struct Fault { line: u64, why: str, hint: str = "" }
 
-/// What came of trying a module: what is wrong, and what its `page` or `style` says about it.
-pub struct Tried { faults: Vec<Fault> = [], meta: std.json.Value = .Null }
+/// What came of trying a module: what is wrong, what its `page` or `style` says about it, and the paths it takes something from.
+pub struct Tried { faults: Vec<Fault> = [], meta: std.json.Value = .Null, imports: Vec<str> = [] }
+
+/// A module and its source.
+pub struct Piece { path: str, hash: str, source: str }
+
+/// `source`, to be tried as `path`. `modules` are all it could need, and all that `pages` could: those use it, and are tried with
+/// it too. `old` is what it would replace, blank when there is nothing. `style` is the one in force.
+pub struct Trial { path: str, source: str, modules: Vec<Piece> = [], pages: Vec<str> = [], old: str = "", style: str = "" }
+
+/// What came of it is not known yet. The host is told once it is, see [[on_labored]].
+pub struct Later { key: str }
+
+/// Something to compute on a thread that has nothing else to do.
+pub enum Labor { Try { key: str, trial: Trial }, Run { id: str, job: spell.Job } }
+
+/// What came of it.
+pub enum Labored { Tried { key: str, tried: Tried }, Ran { id: str, done: spell.Done } }
 
 pub service Engine {
-    /// The paths a module takes something from.
-    fn imports(source: str) -> Vec<str>
-    /// Reads `source` and runs it at two sizes with `modules`, which are paths and sources of all it could need.
-    fn check(path: str, source: str, modules: Vec<(str, str)>) -> Tried
+    fn check(t: Trial) -> Tried fails { Later }
+    /// Takes run `id` on. Nothing when that happens elsewhere. News for a run that is computing waits for it.
+    fn compute(id: str, move job: spell.Job) -> Option<spell.Done>
+    /// Run `id` was computed elsewhere. Gives the news that came meanwhile.
+    fn computed(id: str) -> Vec<spell.News>
+    /// A trial was done elsewhere.
+    fn settled(key: str, t: Tried)
 }
 
-/// The engine that runs pages, `packages/stage`. What was compiled is kept by its hash, so a check compiles what changed.
-/// A module is tried within the limits of that engine: a page that never ends costs some seconds and nothing else.
+/// The work that [[coven.Aside]] has to hand out.
+pub service Outbox { fn labors() -> Vec<Labor> }
+
+/// How long all of one trial may take before no more pages are begun, in milliseconds.
+priv const TRIAL_MS: u64 = 6_000
+
+/// Trials whose outcome is remembered, so that what was held can go on.
+priv const VERDICTS: u64 = 60
+
+/// The engine that runs pages, `packages/stage`. What was compiled is kept by its hash, so a trial compiles what changed.
 pub layer coven.Staged: Engine needs { std.sys.Clock } {
     let made: std.sync.Mutex<Compiled> = std.sync.Mutex.new(Compiled {})
 
-    fn imports(source: str) -> Vec<str> { stage.facts(source).imports }
+    fn check(t: Trial) -> Tried { std.sync.Mutex.with(made) { mut c => c.try_out(t) } }
+    fn compute(_id: str, move job: spell.Job) -> Option<spell.Done> { .Some(spell.work(move job)) }
+    fn computed(_id: str) -> Vec<spell.News> { [] }
+    fn settled(_key: str, _t: Tried) {}
+}
 
-    fn check(path: str, source: str, modules: Vec<(str, str)>) -> Tried {
-        let around = Map.new<str, stage.Module>()
-        let engine: Option<stage.Module> = .None
-        std.sync.Mutex.with(made) { mut c =>
-            engine = c.engine()
-            for (at, code) in modules { if c.module(at, code) is .Some(m) { around.insert(at.clone(), m) } }
-        }
-        let .Some(e) = engine else { return Tried { faults: [Fault { line: 0, why: "the engine that runs pages does not start" }] } }
-        let r = stage.check(e, path, source, around, std.sys.Clock.wall().ns.to_f64() / 1_000_000.0)
-        let out = Tried { meta: std.json.Value.parse(r.told) ?? .Null }
-        for p in r.problems { out.faults.push(Fault { line: p.line.to_u64(), why: if p.path == path { p.why.clone() } else { "in `${p.path}`: ${p.why}" }, hint: if p.near.len() > 0 { "Use ${p.near}" } else { "" } }) }
+/// A clock that stands, for a place where time only passes between two messages.
+priv layer Still(ms: f64): std.sys.Clock {
+    fn now() -> u64 { (ms * 1_000_000.0).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: ms.to_i64() * 1_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+/// The same where there are no threads. `m` is a box of `std.hot` with [[Compiled]].
+pub layer coven.StagedIn(m: u64, now_ms: f64): Engine {
+    fn check(t: Trial) -> Tried {
+        let .Some(c) = std.hot.try_box_take<Compiled>(m) else { return Tried {} }
+        let out = provide { Still(now_ms) } { c.try_out(t) }
+        std.hot.box_put<Compiled>(m, move c)
         out
+    }
+    fn compute(_id: str, move job: spell.Job) -> Option<spell.Done> { .Some(provide { Still(now_ms) } { spell.work(move job) }) }
+    fn computed(_id: str) -> Vec<spell.News> { [] }
+    fn settled(_key: str, _t: Tried) {}
+}
+
+// --- Elsewhere ---
+
+/// `asked` are the trials that are under way, `runs` the runs, each with the news it has not been told.
+priv struct Pile { out: Vec<Labor> = [], asked: Set<str> = Set.new(), known: Vec<(str, Tried)> = [], runs: Map<str, Vec<spell.News>> = Map.new() }
+
+priv fn Pile.take(mut d: Pile, id: str, move job: spell.Job) {
+    let waits = d.runs.lookup(id)
+    if waits is .Some(all) {
+        for n in job.news { all.push(n.clone()) }
+        d.runs.insert(id.clone(), all)
+        return
+    }
+    d.runs.insert(id.clone(), [])
+    d.out.push(.Run { id: id.clone(), job: move job })
+}
+
+/// Hands everything out. The host takes [[Outbox.labors]] to threads that call [[labor]], and tells [[on_labored]].
+pub layer coven.Aside: Engine, Outbox {
+    let desk: std.sync.Mutex<Pile> = std.sync.Mutex.new(Pile {})
+
+    fn check(t: Trial) -> Tried fails { Later } {
+        let key = key_of(t)
+        let had = std.sync.Mutex.with(desk) { mut d =>
+            let had: Option<Tried> = .None
+            for k in d.known { if k.0 == key { had = .Some(k.1.clone()) } }
+            if had is .None && d.asked.insert(key.clone()) { d.out.push(.Try { key: key.clone(), trial: t.clone() }) }
+            had
+        }
+        had ?? fail Later { key }
+    }
+    fn compute(id: str, move job: spell.Job) -> Option<spell.Done> {
+        std.sync.Mutex.with(desk) { mut d => d.take(id, move job) }
+        Option.None
+    }
+    fn computed(id: str) -> Vec<spell.News> { std.sync.Mutex.with(desk) { mut d => d.runs.remove(id) ?? [] } }
+    fn settled(key: str, t: Tried) {
+        std.sync.Mutex.with(desk) { mut d =>
+            let _ = d.asked.remove(key)
+            if d.known.len() >= VERDICTS { let _ = try d.known.remove(0) }
+            d.known.push((key.clone(), t.clone()))
+        }
+    }
+    fn labors() -> Vec<Labor> { std.sync.Mutex.with(desk) { mut d => std.mem.take(mut d.out) } }
+}
+
+/// Does one piece of work. Every thread has a `compiled` of its own.
+pub fn labor(move l: Labor, mut compiled: Compiled) -> Labored needs { std.sys.Clock } {
+    match move l {
+        .Try { key, trial } => { let tried = compiled.try_out(trial); .Tried { key, tried } }
+        .Run { id, job } => .Ran { id, done: spell.work(move job) },
     }
 }
 
-/// Compiled modules by path, each with the hash of what it was made of.
-priv struct Compiled {
-    engine: Option<stage.Module> = .None
-    all: Map<str, (str, stage.Module)> = Map.new<str, (str, stage.Module)>()
+/// The same for everything that a trial depends on.
+priv fn key_of(t: Trial) -> str {
+    let all = "${t.path} ${hash_of(t.source)} ${hash_of(t.old)} ${t.style}"
+    for m in t.modules { all.push(" ${m.path} ${m.hash}") }
+    for p in t.pages { all.push(" $p") }
+    hash_of(all)
 }
+
+// --- Trying ---
+
+/// Compiled modules by path, each with the hash of what it was made of.
+pub struct Compiled {
+    priv engine: Option<stage.Module> = .None
+    priv all: Map<str, (str, stage.Module)> = Map.new<str, (str, stage.Module)>()
+    /// A box with the time in milliseconds, see [[clock]], so that no page can take long whatever it does. Without it pages are
+    /// stopped by their steps alone.
+    priv clock: u64 = 0
+}
+
+pub fn Compiled.new(clock: u64 = 0) -> Compiled { Compiled { clock } }
+
+/// A clock for one [[Compiled]]. Another thread has to [[wind]] it, some times in a second.
+pub fn clock() -> u64 needs { std.sys.Clock } { std.hot.box_new_shared<u64>(std.sys.Clock.now() / 1_000_000) }
+
+pub fn wind(clock: u64) needs { std.sys.Clock } { let _ = std.hot.try_with_box_mut<u64, ()>(clock) { mut v => v = std.sys.Clock.now() / 1_000_000 } }
 
 priv fn Compiled.engine(mut c: Compiled) -> Option<stage.Module> {
     if c.engine is .None { c.engine = (stage.engine()).ok() }
@@ -49,26 +163,69 @@ priv fn Compiled.engine(mut c: Compiled) -> Option<stage.Module> {
 }
 
 /// Nothing for one that cannot be compiled: whoever imports it is told that it is not there.
-priv fn Compiled.module(mut c: Compiled, path: str, source: str) -> Option<stage.Module> {
-    let hash = hash_of(source)
+priv fn Compiled.module(mut c: Compiled, path: str, hash: str, source: str) -> Option<stage.Module> {
     if c.all.get_view(path) is .Some(had) && had.0 == hash { return .Some(had.1.clone()) }
     let m = (stage.compile(path, source)).ok() ?? return .None
     // The kit, the styles and some parts stay far below this. Old versions go with the rest.
     if c.all.len() > 400 { c.all.clear() }
-    c.all.insert(path.clone(), (hash, m.clone()))
+    c.all.insert(path.clone(), (hash.clone(), m.clone()))
     .Some(m)
 }
 
-/// Looks without running anything: brackets, quotes, imports and what is exported. It is enough for tests of all else.
-pub layer coven.Glance: Engine {
-    fn imports(source: str) -> Vec<str> { imports_in(source) }
+pub fn Compiled.try_out(mut c: Compiled, t: Trial) -> Tried needs { std.sys.Clock } {
+    let from = std.sys.Clock.now()
+    let .Some(e) = c.engine() else { return Tried { faults: [Fault { line: 0, why: "the engine that runs pages does not start" }] } }
+    let around = Map.new<str, stage.Module>()
+    for m in t.modules { if m.path != t.path && c.module(m.path, m.hash, m.source) is .Some(x) { around.insert(m.path.clone(), x) } }
+    let now = std.sys.Clock.wall().ns.to_f64() / 1_000_000.0
+    let r = stage.check(e, t.path, t.source, around, now, t.style, c.clock)
+    let out = Tried { meta: std.json.Value.parse(r.told) ?? .Null, imports: stage.facts(t.source).imports }
+    for p in r.problems { out.faults.push(fault_in(p, t.path)) }
+    if out.faults.len() > 0 || t.pages.len() == 0 { return out }
 
-    fn check(path: str, source: str, modules: Vec<(str, str)>) -> Tried {
-        let out = Tried { meta: meta_in(path, source) }
+    // Those that use it. Only what they did right before is this change's fault.
+    let style = if t.path.starts_with("styles/") { t.path[7..t.path.len()].clone() } else { t.style.clone() }
+    if (stage.compile(t.path, t.source)).ok() is .Some(new) { around.insert(t.path.clone(), new) }
+    for page in t.pages {
+        if (std.sys.Clock.now() - from) / 1_000_000 > TRIAL_MS { break }
+        let source = for m in t.modules { if m.path == page { break m.source.clone() } } else { continue }
+        let r = stage.check(e, page, source, around, now, style, c.clock)
+        if r.problems.len() == 0 { continue }
+        let before = around.clone()
+        if t.old.len() > 0 && (stage.compile(t.path, t.old)).ok() is .Some(old) { before.insert(t.path.clone(), old) } else { let _ = before.remove(t.path) }
+        let was = stage.check(e, page, source, before, now, if t.path.starts_with("styles/") { t.style.clone() } else { style.clone() }, c.clock)
+        for p in r.problems {
+            if was.problems.any({ x => x.path == p.path && x.why == p.why }) { continue }
+            let f = fault_in(p, t.path)
+            if p.path != t.path { f = Fault { line: 0, why: "${lower_first(p.why)}, in `${p.path}` at line ${p.line}", hint: f.hint } }
+            f.why = "`$page` uses this and would break: ${f.why}"
+            out.faults.push(f)
+        }
+        if out.faults.len() > 8 { break }
+    }
+    out
+}
+
+priv fn fault_in(p: stage.Problem, path: str) -> Fault {
+    Fault { line: if p.path == path { p.line.to_u64() } else { 0 }, why: if p.path == path { p.why.clone() } else { "in `${p.path}` at line ${p.line}: ${p.why}" }, hint: if p.near.len() > 0 { "Use ${p.near}" } else { "" } }
+}
+
+// --- Only looking ---
+
+/// Looks without running anything: brackets, quotes, imports and what is exported. It is enough for tests of all else.
+pub layer coven.Glance: Engine needs { std.sys.Clock } {
+    fn compute(_id: str, move job: spell.Job) -> Option<spell.Done> { .Some(spell.work(move job)) }
+    fn computed(_id: str) -> Vec<spell.News> { [] }
+    fn settled(_key: str, _t: Tried) {}
+
+    fn check(t: Trial) -> Tried {
+        let (path, source) = (t.path.clone(), t.source.clone())
+        let imports = imports_in(source)
+        let out = Tried { meta: meta_in(path, source), imports: imports.clone() }
         let trouble = brackets(source)
         if trouble is .Some(f) { out.faults.push(f); return out }
-        for m in imports_in(source) {
-            if m.ends_with("(gone)") || !modules.any({ x => x.0 == m }) { out.faults.push(Fault { line: line_of(source, source.find(m) ?? 0), why: "there is no module `$m`", hint: "use `find` to see what there is" }) }
+        for m in imports {
+            if m.ends_with("(gone)") || !t.modules.any({ x => x.path == m }) { out.faults.push(Fault { line: line_of(source, source.find(m) ?? 0), why: "there is no module `$m`", hint: "use `find` to see what there is" }) }
         }
         let kind = path[0..path.find("/") ?? 0].clone()
         if (kind == "pages" || kind == "apps") && !source.contains("export default") { out.faults.push(Fault { line: 1, why: "the page exports no component", hint: "export default function Name() { return <Page …> }" }) }
@@ -96,6 +253,30 @@ priv fn imports_in(source: str) -> Vec<str> {
             let path = l[from..end].clone()
             if !out.contains(path) { out.push(path) }
         }
+    }
+    out
+}
+
+/// Every path of a module that `source` has in quotes: what it imports, and what it may open by name. Reading it for real is left to
+/// whoever tries it out, because a source may be made to take long.
+priv fn paths_in(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < source.len() && out.len() < 100 {
+        let q = source.byte(i)
+        i += 1
+        if q != '\'' && q != '"' && q != '`' { continue }
+        let from = i
+        let cuts: u64 = 0
+        while i < source.len() && i - from < 100 {
+            let b = source.byte(i)
+            if b == '/' { cuts += 1 } else if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { break }
+            i += 1
+        }
+        if i >= source.len() || source.byte(i) != q || cuts != 1 { i = from; continue }
+        let path = source[from..i].clone()
+        i += 1
+        if (is_code(split_path(path).0) || path.starts_with("apps/")) && !out.contains(path) { out.push(path) }
     }
     out
 }

@@ -89,7 +89,7 @@ priv fn author(run: Run) -> crypt.By needs { crypt.Crypt } fails { crypt.Broken 
 }
 
 /// Runs one of Vampi's own tools. A refusal is told to the agent, which can do better.
-priv fn own_tool(run: Run, name: str, a: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+priv fn own_tool(run: Run, name: str, a: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Later } {
     let bad = false
     let before = crypt.last_rev()?
     let said = try { call(run, name, a)? } catch {
@@ -107,12 +107,13 @@ priv fn module_at(path: str) -> (Mod, str) needs { crypt.Crypt, Shelf } fails { 
     (m.clone(), source_of(m)? ?? fail Refused { why: "the source of `$path` is gone" })
 }
 
-priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let path = veins.str_at(a, "path")
     match name {
         "edit" => {
             let (m, source) = module_at(path)?
             let next = edited(source, veins.at(a, "edits"))?
+            note_code_from(run, path, "")?
             saved(run, path, next, m.hash)?
         }
         "write" => {
@@ -121,6 +122,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
             if from.len() > 0 { source = module_at(from)?.1 }
             if source.trim().len() == 0 { fail Refused { why: "give the `source`, or `from` to start from another module" } }
             if has(a, "edits") { source = edited(source, veins.at(a, "edits"))? }
+            note_code_from(run, path, from)?
             let said = saved(run, path, source, "")?
             if from.starts_with("apps/") && path.starts_with("pages/") { said.push(" It started as $from, which has its own examples; its records are of kinds `${split_path(path).1}/…`.") }
             if veins.truthy(veins.at(a, "open")) && run.who.device != "vampi" { go(run.who, id_of_path(path), .Null, false)?; said.push(" It is open on their screen.") }
@@ -154,6 +156,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
             if id.len() == 0 { fail Refused { why: "name the record with `id`" } }
             if !crypt.has(kind, id)? { fail Refused { why: "there is no $kind/$id" } }
             remove(kind, id, author(run)?)?
+            label(kind, seen_in(run.chat)?)?
             "Deleted $kind/$id. `undo` brings it back."
         }
         "history" => {
@@ -170,6 +173,8 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
             let c = if n > 0 { crypt.change(n)? } else { last_done()? }
             let c = c ?? fail Refused { why: "there is nothing to undo" }
             if is_tide(c.kind) && is_paused(crypt.get(c.kind, c.id)? ?? empty()) { fail Refused { why: ONLY_YOU_RESUME.clone() } }
+            // Where changes wait as drafts, going back is a change like any other.
+            if is_code(c.kind) && safety(c.kind)? { fail Refused { why: "the person looks at every change to ${c.kind} before it goes live, so they undo it themselves; or write the module as it was, which gives a draft" } }
             undo("${c.rev}")?
             "Undid: ${c.author} ${c.did} ${c.kind}/${c.id}."
         }
@@ -211,8 +216,14 @@ priv fn near(source: str, old: str) -> str {
     ""
 }
 
+/// What an agent writes into a module may repeat what it has read, and what `other`, the module it began with, holds.
+priv fn note_code_from(run: Run, path: str, other: str) needs { crypt.Crypt } fails { crypt.Broken } {
+    let from = joined(seen_in(run.chat)?, if other.len() > 0 { labels_at(other)? } else { [] })
+    if from.len() > 0 { label(path, from)?; label("modules", from)? }
+}
+
 /// Saves a module for an agent, and says how it went. `had` is the source it was made from, if it was an edit.
-priv fn saved(run: Run, path: str, source: str, had: str) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn saved(run: Run, path: str, source: str, had: str) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let words = ""
     for s in asked_last(run.chat)? { words = s.words.clone() }
     let out = save(path, source, author(run)?, words)?
@@ -277,7 +288,7 @@ priv fn brief(meta: str) -> str {
     clip("${veins.str_at(m, "title")}${if about.len() > 0 { ". $about" } else { "" }}", 300)
 }
 
-priv fn read_records(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn read_records(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let kind = veins.str_at(a, "kind")
     if kind.len() == 0 {
         let out = "Kinds with records:"
@@ -287,7 +298,7 @@ priv fn read_records(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Sh
     if !is_readable(kind) { fail Refused { why: "`$kind` is not for agents. Pages, styles and parts are read with `read`" } }
     let q = if has(a, "limit") { a.clone() } else { crypt.set_field(a, "limit", num(50)) }
     let (rows, count) = answer_once(run.who, q)?
-    note_seen(run.chat, if rows.len() > 0 { labels_among(kind, rows)? } else { [] })?
+    note_seen(run.chat, if is_made(kind) { labels_read(query_of(q)?)? } else if rows.len() > 0 { labels_among(kind, rows)? } else { [] })?
     let out = "$count in `$kind`${if rows.len() < count { "; ${rows.len()} of them" } else { "" }}"
     for r in rows { out.push("\n${for_agents(r).encode()}") }
     out

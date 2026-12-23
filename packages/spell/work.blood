@@ -1,0 +1,73 @@
+/// The computing of a run, apart from everything that decides or stores. A program may loop until its limits end it, so a host
+/// that has other things to do hands a [[Job]] to a thread of its own and goes on with the [[Done]] that comes back.
+namespace spell
+
+/// What a run is told.
+pub enum News {
+    Answered { call: u64, answer: Answer }
+    Decided { question: str, choice: str }
+    /// The server started again. What it is told beside this goes first.
+    Woke
+}
+
+/// `program` for a run that begins, and otherwise the run: as it is, or asleep in `held`, which [[Run.asleep]] wrote.
+pub struct Job { pub program: Option<Program> = .None, pub run: Option<Run> = .None, pub held: str = "", pub news: Vec<News> = [], pub book: Book }
+
+/// `turn` holds what all of the news brought together. `held` is the program asleep, unless the run goes on with nothing but calls
+/// that only read in Vampi: those are made again without harm, so nothing has to be kept in between.
+pub struct Done { pub run: Run, pub turn: Turn, pub held: Option<str> }
+
+/// The most a program may hold while it waits, as [[Run.asleep]] writes it. The host stores that at every step.
+priv const ASLEEP_BYTES: u64 = 8_000_000
+
+/// Does a job. It takes at most as long as the limits of the program say, and a little for looking ahead.
+pub fn work(move j: Job) -> Done needs { std.sys.Clock } {
+    let Job { program, run, held, news, book: b } = move j
+    if program is .Some(p) { let made = begin(b, p); return done_with(move made.0, b, move made.1) }
+    let r = run ?? nobody()
+    if held.len() > 0 && r.held.len() == 0 { r.bytes = std.enc.base64_decode_vec(std.bytes.of_str(held), .Standard) ?? [] }
+    let all = turn_of(r)
+    for n in news {
+        let t = match n {
+            .Answered { call, answer } => r.answered(b, call, answer),
+            .Decided { question, choice } => r.decided(b, question, choice),
+            .Woke => r.recover(b),
+        }
+        for s in all.send { t.send.push(s.clone()) }
+        for g in all.allow { t.allow.push(g.clone()) }
+        for c in all.cancel { t.cancel.push(c) }
+        all = move t
+    }
+    // They were asked for in this order.
+    all.send.sort_by({ (x: Send, y: Send) -> std.Ordering => x.call.cmp(y.call) })
+    done_with(move r, b, move all)
+}
+
+priv fn nobody() -> Run { Run { note: Note { code: "", seen: [], limits: Limits {}, names: [], ids: [], state: .Stopped }, held: [], bytes: [] } }
+
+priv fn done_with(move run: Run, b: Book, move t: Turn) -> Done {
+    if t.done { return Done { run: move run, turn: move t, held: .Some("") } }
+    let light = t.ask is .None && t.send.len() > 0 && t.send.all({ x => is_own(b, x.service) && (if tool_at(b, x.service, x.tool) is .Some(i) { b.tools[i].reads } else { false }) })
+    if light { return Done { run: move run, turn: move t, held: .None } }
+    let held = run.asleep()
+    if held.len() > ASLEEP_BYTES {
+        end_failed(mut run, "The program holds ${held.len() / 1_000_000} MB while it waits, and may hold ${ASLEEP_BYTES / 1_000_000}. Keep only what is needed of an answer before the next call.")
+        // What this step would have sent was not.
+        for s in t.send { if call_at(run.note, s.call) is .Some(at) { run.note.calls[at].state = .Dropped } }
+        let cancel = [c.id for c in run.note.calls if c.state == .Sent]
+        return Done { turn: Turn { cancel, allow: t.allow.clone(), ..turn_of(run) }, run: move run, held: .Some("") }
+    }
+    Done { run: move run, turn: move t, held: .Some(held) }
+}
+
+/// The program where it waits, as text to store beside [[Run.words]].
+pub fn Run.asleep(mut run: Run) -> str { std.enc.base64_str(if run.held.len() > 0 { run.held[0].save().ok() ?? [] } else { run.bytes.clone() }, .Standard) }
+
+/// Everything about the run but the program: what it called, was asked and may do.
+pub fn Run.words(run: Run) -> str { std.json.encode(run.note) }
+
+/// The run that [[Run.words]] wrote, with its program still asleep: a [[Job]] brings that.
+pub fn run_of(words: str) -> Result<Run, str> {
+    let note = std.json.decode<Note>(words) ?? return .Err(if words.len() == 0 { "It was cut off before its first step was kept." } else { "The saved run was written by another version of Vampi." })
+    .Ok(Run { note, held: [], bytes: [] })
+}

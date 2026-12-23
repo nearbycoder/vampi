@@ -99,6 +99,13 @@ priv fn recover_devices() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Bro
     for d in crypt.all("devices")? { if has(d, "here") { update("devices", veins.str_at(d, "id"), one("here", .Null))? } }
 }
 
+/// Forgets a device: its token, and what it had open.
+priv fn forget_device(id: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    crypt.delete("devices", id, by("you"))?
+    for m in crypt.metas("token:")? { if m.1 == id { crypt.drop_meta("token:${m.0}")? } }
+    for m in crypt.metas("client:$id:")? { crypt.drop_meta("client:$id:${m.0}")? }
+}
+
 pub fn is_device(id: str) -> bool needs { crypt.Crypt } fails { crypt.Broken } { crypt.get("devices", id)? is .Some(_) }
 
 /// The kind `devices`, as device `me` sees it.
@@ -144,6 +151,8 @@ priv fn set_style(id: str) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { c
     crypt.patch("settings", "look", one("style", text(name)), by("you"))?
 }
 
+priv const LOOK_BYTES: u64 = 32_000
+
 priv fn put_settings(id: str, fields: std.json.Value) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     match id {
         "chat" => {
@@ -160,6 +169,8 @@ priv fn put_settings(id: str, fields: std.json.Value) needs { crypt.Crypt, Shelf
                     "over" => {
                         let over = veins.at(fields, name)
                         if !over.is_object() && !over.is_null() { fail Refused { why: "`over` is a part of a style" } }
+                        // Every client gets all of it.
+                        if over.encode().len() > LOOK_BYTES { fail Refused { why: "that is too much for one look; make it a style" } }
                         crypt.patch("settings", "look", one("over", if over.len() == 0 { std.json.Value.Null } else { over }), by("you"))?
                     }
                     "id" => {}
@@ -173,7 +184,13 @@ priv fn put_settings(id: str, fields: std.json.Value) needs { crypt.Crypt, Shelf
             if veins.str_at(fields, name) != "draft" { fail Refused { why: "only a press on Vampi's own button lets changes go live" } }
             crypt.set_meta("draft:$name", "yes")?
         },
-        "copies" => crypt.patch("settings", "copies", fields, by("you"))?,
+        "copies" => {
+            for name in veins.keys(fields) { if name != "id" && name != "every" && name != "keep" { fail Refused { why: "there is no setting `$name` here" } } }
+            let o = std.json.object()
+            if has(fields, "every") { o.push("every", text(clip(veins.str_at(fields, "every"), 40))) }
+            if has(fields, "keep") { o.push("keep", num(std.num.clamp<i64>(int_at(fields, "keep"), 1, 1000))) }
+            crypt.patch("settings", "copies", o.finish(), by("you"))?
+        }
         _ => fail Refused { why: "there are no settings called `$id`" },
     }
     touched("settings")
@@ -229,14 +246,25 @@ priv struct Recent { rev: i64, on: str, row: std.json.Value }
 priv fn recent(c: crypt.Change) -> Recent needs { crypt.Crypt, Shelf } fails { crypt.Broken } { Recent { rev: c.rev, on: "${c.kind}\t${c.id}", row: change_row("${c.rev}", c, did_words(c.did))?.finish() } }
 
 /// The kind `changes`: the newest 200, each write by itself. `was` is what it was, of which only the changes `on` some records are
-/// looked at again: whether they can still be undone may be different.
+/// looked at again: whether they can still be undone may be different, also when a later one put something back.
 priv fn changes(was: Vec<Recent>, on: Vec<str>) -> Vec<Recent> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let out = [recent(c)? for c in crypt.history(200, if was.len() > 0 { was[0].rev } else { 0 })?]
+    let new = out.len()
     for w in was {
         if out.len() >= 200 { break }
-        if !on.contains(w.on) { out.push(w.clone()) } else if crypt.change(w.rev)? is .Some(c) { out.push(recent(c)?) }
+        if !on.contains(w.on) || still_so(w, out, new)? { out.push(w.clone()) } else if crypt.change(w.rev)? is .Some(c) { out.push(recent(c)?) }
     }
     out
+}
+
+/// Whether the row of `w` would be the same if it were made again. The title of a module may be another one by now.
+/// Then the first `new` of `out` say what it is called.
+priv fn still_so(w: Recent, out: Vec<Recent>, new: u64) -> bool needs { crypt.Crypt } fails { crypt.Broken } {
+    if is_code(w.on[0..w.on.find("\t") ?? 0].clone()) {
+        let same_name = for i in 0..new { if out[i].on == w.on { break ["title", "icon"].all({ f => same(veins.at(w.row, f), veins.at(out[i].row, f)) }) } } else { false }
+        if !same_name { return false }
+    }
+    crypt.standing(w.rev)? == (veins.truthy(veins.at(w.row, "clear")), veins.truthy(veins.at(w.row, "undone")))
 }
 
 /// What an agent did to one thing in one turn: `revs` are its writes, oldest first.
@@ -289,9 +317,15 @@ pub fn note_edits(chat: str, since: i64) needs { crypt.Crypt } fails { crypt.Bro
     touched("changes")
 }
 
-/// Takes back a change, and ends the runs of an automation that is gone with it.
-pub fn undo(id: str, back: bool = false) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
+/// Takes back a change, and ends the runs of an automation that is gone with it. An automation that was paused stays so: letting it go on
+/// takes a press on Vampi's own button, and page code can ask for this.
+pub fn undo(id: str, back: bool = false) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let paused: Vec<(str, str)> = []
+    for kind in ["feeds", "crons"] { for v in crypt.all(kind)? { if is_paused(v) { paused.push((kind.clone(), veins.str_at(v, "id"))) } } }
     undo_change(id, back)?
+    let held = false
+    for p in paused { if crypt.get(p.0, p.1)? is .Some(v) && !is_paused(v) { crypt.patch(p.0, p.1, one("paused", flag(true)), by("vampi"))?; held = true } }
+    if held { fail Refused { why: "it stays paused; only a press on Resume, in Settings, lets an automation go on" } }
     for s in crypt.all("spells")? {
         let at = veins.str_at(s, "automation")
         if at.len() == 0 || is_over(s) { continue }

@@ -36,8 +36,13 @@ priv fn carry(o: coven.Out, h: Hall) -> bool needs { http.SseHub } {
     http.SseHub.push_to(lines[0], http.SseFrame { event: o.event.clone(), id: "${o.id}", data: o.data.clone() })
 }
 
+priv fn tell(who: coven.Who, words: str, h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.room.tell(who, words); d.dirty = true } }
+
 /// Sends every client what changed for it.
-priv fn send(h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } {
+priv fn send(h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } { send_to(.None, h)? }
+
+/// Sends what changed to `who` alone, or to everyone. The others get it when the server's thread comes by again, see [[Bell]].
+priv fn send_to(who: Option<coven.Who>, h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } {
     let from = now_ms()
     let r = take_room(h)
     let waits = false
@@ -46,7 +51,8 @@ priv fn send(h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clo
     try {
         waits = r.settle()?
         loop {
-            let o = match r.next()? { .Some(o) => o, .None => break }
+            let next = match who { .Some(w) => r.next_for(w)?, .None => r.next()? }
+            let o = match next { .Some(o) => o, .None => break }
             some = true
             // It is still in the room's hands, and goes again when the client is back.
             if !carry(o, h) { r.leave(coven.Who { device: o.device.clone(), client: o.client.clone() }) }
@@ -54,7 +60,8 @@ priv fn send(h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clo
     } catch { crypt.Broken { why } => broken = "${why} " }
     put_room(h, move r)
     std.sync.Mutex.with(h.den) { mut d =>
-        d.dirty = waits
+        d.dirty = waits || (who is .Some(_) && d.dirty)
+        d.rest = who is .Some(_)
         if some { d.sent = now_ms() }
         d.due = now_ms() + std.num.clamp<u64>((now_ms() - from) * REST, ROUND_MS, REST_MS)
     }

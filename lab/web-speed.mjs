@@ -42,7 +42,7 @@ try {
   }
   const chat = async words => { await h.press('New chat'); await h.write('Message', words); await p.keyboard.press('Enter') }
   {
-    const source = `export const page = { title: 'Hundred' }\nexport default function P() { const [n, setN] = useState(0); return <Col pad={20} gap={4}><Button onPress={() => setN(n + 1)}>Next</Button>{Array.from({ length: 24 }, (_, i) => <Row key={i} gap={8}><Text>{'Row ' + (i + n)}</Text><Text color="muted">{'value ' + i * n}</Text><Row w={20 + (i + n) % 60} h={8} bg="accent" /></Row>)}</Col> }`
+    const source = `export const page = { title: 'Hundred', icon: 'list', about: 'A hundred rows' }\nexport default function P() { const [n, setN] = useState(0); return <Col pad={20} gap={4}><Button onPress={() => setN(n + 1)}>Next</Button>{Array.from({ length: 24 }, (_, i) => <Row key={i} gap={8}><Text>{'Row ' + (i + n)}</Text><Text color="muted">{'value ' + i * n}</Text><Row w={20 + (i + n) % 60} h={8} bg="accent" /></Row>)}</Col> }`
     await chat(`RUN:call write ${JSON.stringify({ path: 'pages/hundred', source })}ENDRUN`); await h.says('Saved and live')
     await h.go('/hundred'); await h.says('Row 23'); await sleep(300); await clear(p)
   }

@@ -1,0 +1,49 @@
+namespace vampi_desktop
+
+priv fn said(word: str) -> str { match wish_of(word) { .None => "", .Safe => "safe", .Go { address } => "go $address", .Pair { url, code } => "pair $url $code" } }
+
+test "a link opens a page, asks to pair, or does nothing" {
+    assert said("--safe") == "safe"
+    assert said("vampi:/board?day=3") == "go /board?day=3" && said("vampi:///board") == "go /board"
+    assert said("http://192.168.1.5:1897/#pair=ABCD-EFGH") == "pair http://192.168.1.5:1897 ABCD-EFGH"
+    assert said("https://vampi.example.org/#pair=ABCD-EFGH") == "pair https://vampi.example.org ABCD-EFGH"
+    assert said("vampi://studio.local:1897/#pair=ABCD-EFGH") == "pair studio.local:1897 ABCD-EFGH"
+    assert said("vampi://pair?url=http%3A%2F%2F10.0.0.2%3A1897&code=ABCD-EFGH") == "pair http://10.0.0.2:1897 ABCD-EFGH"
+    for word in ["", "-", "--help", "/etc/passwd", "file:///etc/passwd", "javascript:alert(1)", "http://example.org/", "vampi:", "vampi:/", "vampi:board", "vampi://pair?url=&code=A", "vampi://pair?url=a", "http://#pair=ABCD",
+        "http://bank.example@10.0.0.2/#pair=A", "http://10.0.0.2/x/#pair=A", "ftp://a/#pair=A", "vampi:/a b", "vampi:/a\nb", "http://a/#pair="] { assert said(word) == "" }
+    assert said("vampi:/${"x".repeat(3000)}") == ""
+}
+
+test "a second start tells the first what it was opened with, and nobody else can" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live, Quiet, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi")?
+        defer tmp.close_quiet()
+        assert !hand_over(tmp.path(), "- vampi:/board")
+        // A file left by one that is gone.
+        std.sys.write_text(std.path.join(tmp.path(), "running"), "1 old")?
+        assert !hand_over(tmp.path(), "- vampi:/board")
+        let news = std.sync.Channel.unbounded<News>()
+        let good = try_door(tmp.path(), news)
+        news.release()
+        assert good == "true true true true"
+        assert std.sys.Fs.stat(std.path.join(tmp.path(), "running"))?.mode & 511 == 384
+    }
+}
+priv fn try_door(dir: str, news: std.sync.Channel<News>) -> str needs { Wake, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let out = "no door"
+    let door = stand(dir, "word")
+    if move door is .Some(fd) {
+        scope {
+                let first = fork { for _ in 0..2 { open_once(fd, "word", news) } }
+                let took = hand_over(dir, "- vampi:/board")
+                let heard = told(news) == "given - vampi:/board"
+                let port = std.sys.Net.local_port(fd) ?? 0
+                try { write_private(std.path.join(dir, "running"), "$port guess")? } catch { _ => () }
+                let refused = !hand_over(dir, "- vampi:/board")
+                out = "$took $heard $refused ${told(news, 100) == ""}"
+                std.tasks.Task.join_ok<()>(move first)
+        }
+        std.sys.Net.close(move fd) ?? ()
+    }
+    out
+}
