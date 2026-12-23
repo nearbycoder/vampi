@@ -35,7 +35,7 @@ loop {
 |---|---|
 | `Core.new(Device, now, wall)` | Once. `seed` is a random number from the system. `fields: true` only for a shell with text fields of its own (a browser). `from` is the address of the server the client was loaded from, if one was |
 | `place(zone, locale)` | Before `start`, and when either changes |
-| `size(w, h, scale, insets)` | Before `start`, and when it changes. Points, pixels in a point, and what notch, status bar and home bar take. While a keyboard covers part of the screen, `h` is what is left |
+| `size(w, h, scale, insets)` | Before `start`, and when it changes. Points, pixels in a point, and what notch, status bar and home bar take. While a keyboard covers part of the screen, `h` is what is left and the bottom inset is 0. Pages are told of the room without the insets |
 | `still(yes)` | The system asks for less motion |
 | `start(address)` | Once, last. `address`: what was behind `#`, or a link the app was opened with (`/board?day=3`), or blank |
 | `came([(name, text)])` | The answer to `Read`, also when there is nothing |
@@ -50,11 +50,12 @@ loop {
 **Input.** `point(what, x, y, touch, real, now)`, `wheel(…)` and `key(name, shift, far, mod, real, now)`, or for the toolkit `hears(event, touch, now)`,
 which takes an `ui.InputEvent` and does the same. Each says whether there is something to paint; `key` says whether the key was taken. `real` is false for what a
 program made: a trusted button takes only real presses, so never say `true` for what page code or a test in the page could cause. Call `point(.Rest, …)` half a second
-after a finger went down and did not move. A shell with its own fields puts them where `sheet.fields()` says, and tells `edits(node)` and `typed(node, text, enter, now)`.
+after a finger went down and did not move, and `point(.Gone, …)` for the first finger when a second one comes down, so that it presses nothing. A shell with its own fields puts them where `sheet.fields()` says, and tells `edits(node)` and `typed(node, text, enter, now)`.
 For a screen reader: `sheet.marks()` in a browser, `sheet.view` with `sheet.reads = true` in the toolkit, and `act_on(key, now)` for a press.
 
 **Painting.** `paint(now, measure)` does all that is due, lays out and paints. It gives how many milliseconds later it wants to be called, 0 for the next frame, -1 for
-when something happens. Call it at most once a frame. `frame(now)` is the same for a shell that cannot measure in a closure: it may give `MEASURE`, and then the shell
+when something happens. Call it at most once a frame, but right away after a press or a key, without waiting for the next frame. When it asks to be called although nothing
+changed, it sweeps up memory, draws pictures of other pages or makes the world of the pages anew: do call it, also when the window shows nothing new. `frame(now)` is the same for a shell that cannot measure in a closure: it may give `MEASURE`, and then the shell
 measures `sheet.type.wants`, calls `sheet.type.learn(i, width)` for each and `sheet.type.learned()`, and calls `frame` again.
 
 ## What the core orders
