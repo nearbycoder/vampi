@@ -51,7 +51,7 @@ const client = 'programaaaaaa'
 const post = (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...token && { Authorization: `Bearer ${token}` } }, body: JSON.stringify(body) }).then(r => r.json())
 async function until(test, what) { for (const from = Date.now(); ;) { const got = test(); if (got) return got; if (Date.now() - from > 15_000) throw Error(`waited too long for ${what}: ${JSON.stringify({ asks, rows, refused }).slice(0, 3000)}`); await sleep(5) } }
 async function start() {
-  server = spawn(bin, ['--port', String(port), '--data', join(dir, 'data'), '--web', dir, '--pack', pack, ...(token ? [] : ['--pair'])], { env: { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, HOME: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
+  server = spawn(bin, ['--port', String(port), '--data', join(dir, 'data'), '--web', dir, '--pack', pack, ...(token ? [] : ['--pair'])], { env: { PATH: join(dir, 'bin'), HOME: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
   let said = ''; server.stdout.on('data', d => said += d)
   if (!token) token = (await post('/api/pair', { code: await until(() => said.match(/pair=([A-Z0-9-]+)/)?.[1], 'a code'), device: 'Lab' })).token
   else for (;;) { try { await fetch(url + '/api/environment'); break } catch { await sleep(10) } }
