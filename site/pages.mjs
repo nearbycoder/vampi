@@ -74,8 +74,15 @@ ${design.faces.slice(0, 2).map(f => `<link rel="preload" href="${base}fonts/${f}
 <script type="module" src="${base}site.js?${mark}"></script>${more}${data ? `\n<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>` : ''}
 </head>`
 const top = (base, here, more = '') => `<a class="skip" href="#main">Go to the content</a>
-<header class="top wide"><a class="name" href="${base || './'}"${base ? '' : ' data-do="start"'}>${sign}Vampi</a><nav aria-label="Main">${[['apps/', 'Apps'], ['designs/', 'Designs'], ...(more ? [] : [['#run', 'Run it'], [SOURCE, 'Source']])].map(([to, name]) => `<a href="${to[0] === 'h' ? to : base + to}"${here === name ? ' aria-current="page"' : ''}${name === 'Source' ? ' class="far-link"' : ''}>${name}</a>`).join('')}</nav>${more}</header>`
+<header class="top wide"><a class="name" href="${base || './'}"${base ? '' : ' data-do="start"'}>${sign}Vampi</a><nav aria-label="Main">${[['apps/', 'Apps'], ['designs/', 'Designs'], ...(more ? [] : [['#download', 'Download'], [SOURCE, 'Source']])].map(([to, name]) => `<a href="${to[0] === 'h' ? to : base + to}"${here === name ? ' aria-current="page"' : ''}${name === 'Source' ? ' class="far-link"' : ''}>${name}</a>`).join('')}</nav>${more}</header>`
 const foot = base => `<footer class="foot wide"><a class="name" href="${base || './'}">${sign}Vampi</a><a href="${base}apps/">Apps</a><a href="${base}designs/">Designs</a><a href="${base}show/">Show</a><a href="${SOURCE}">Source</a><a href="${SOURCE}/blob/main/docs/ARCHITECTURE.md">Architecture</a><a href="${SOURCE}/blob/main/LICENSE">MIT licence</a></footer>`
+// What there is to download: .github/workflows/desktop.yml and mobile.yml put these files into each release.
+const GETS = [
+  ['mac', 'Mac', 'For Apple silicon and Intel, with macOS 15 or newer. Signed, and checked by Apple.', 'Vampi-macos.dmg', '.dmg'],
+  ['windows', 'Windows', 'For 64-bit PCs. Unpack it and open Vampi.exe. It is not signed yet, so Windows asks before the first start.', 'Vampi-windows-x86_64.zip', '.zip'],
+  ['linux', 'Linux', 'For x86_64 systems from 2024 on, such as Ubuntu 24.04, with a Vulkan driver. Unpack it and start bin/vampi.', 'Vampi-linux-x86_64.tar.gz', '.tar.gz'],
+  ['android', 'Android', 'For Android 9 or newer. A window on the Vampi of your computer, which has to let other devices in: see below.', 'Vampi-android-arm64.apk', '.apk'],
+]
 const crumbs = (base, ...l) => `<nav class="crumbs" aria-label="You are here"><ol>${l.map(([name, to], i) => `<li>${to === undefined ? `<span aria-current="page">${esc(name)}</span>` : `<a href="${base}${to}">${esc(name)}</a>`}</li>`).join('')}</ol></nav>`
 const trail = (...l) => ({ '@type': 'BreadcrumbList', itemListElement: l.map(([name, to], i) => ({ '@type': 'ListItem', position: i + 1, name, item: HOME + to })) })
 const card = (a, base, now) => { const src = `${base}shots/apps/${a.id}.webp`, tall = `${base}shots/apps/${a.id}-phone.webp`; return `<li class="card" data-app="${a.id}"><a href="${base}apps/${a.id}/"><span class="pic" style="--c:${a.ground}">${now ? `<img data-src="${src}" data-tall="${tall}" width="720" height="480" alt="">` : `<picture><source media="(max-width:700px)" srcset="${tall}" width="390" height="520"><img loading="lazy" src="${src}" width="720" height="480" alt=""></picture>`}</span><b>${esc(a.title)}</b><small>${esc(a.about)}</small></a><button data-copy="page/${a.id}" aria-label="Copy the page ${esc(a.title)}">Copy</button></li>` }
@@ -102,7 +109,7 @@ ${top('', '', `<div class="depth" hidden><span aria-hidden="true">Less</span><in
   <i class="orn" aria-hidden="true">${'<i></i>'.repeat(5)}</i>
   <h1>${HEADLINE.map(t => `<span>${t}</span>`).join(' ')}</h1>
   <p class="lead">Vampi is a workspace that runs on your own computer. Say what should be different, and the coding agent you already use rebuilds the screen while you keep working on it.</p>
-  <p class="acts"><a class="solid" href="#run">Run it yourself</a><a class="lined" href="${SOURCE}">Read the source</a></p>
+  <p class="acts"><a class="solid" href="#download">Download</a><a class="lined" href="${SOURCE}">Read the source</a></p>
   <div class="choose">
     <h2 class="label" id="see">See it as</h2>
     <nav class="strip" aria-labelledby="see">${designs.slice(0, 7).map((d, i) => swatch(d, '', !i)).join('')}<span class="rest">${designs.slice(7).map(d => swatch(d, '')).join('')}</span></nav>
@@ -160,15 +167,21 @@ ${top('', '', `<div class="depth" hidden><span aria-hidden="true">Less</span><in
   </div>
 </section>
 
-<section class="wide red" id="run">
-  <div class="head"><h2>Run it yourself</h2><p>You need <a href="https://github.com/anomalyco/blood#install">Blood 0.0.19</a>, Node 20 for the web build, and one of the four agents. The last command prints a link that pairs your browser.</p></div>
+<section class="wide red" id="download">
+  <div class="head"><h2>Download Vampi</h2><p>Open it, press “Use this computer”, and it runs. Your pages and data stay on your machine, and the coding agent you already have does the work.</p></div>
+  <ul class="gets">${GETS.map(([os, name, about, file, kind]) => `<li data-os="${os}"><h3>${name}</h3><p>${about}</p><a class="solid" href="${SOURCE}/releases/latest/download/${file}" aria-label="Download Vampi for ${name}">Download<span class="kind">${kind}</span></a></li>`).join('')}</ul>
+  <p class="early">There is no iPhone app to download yet: Apple allows that only through its store. All versions, with their checksums, are on <a href="${SOURCE}/releases">GitHub</a>.</p>
+  <details class="more-ways"><summary>Use it from your phone and other devices</summary><p>The app keeps Vampi to this computer. To reach it from others, close the app and start the server that came with it by itself. It prints a link and a code for each device. Do this only on a network you trust, or over Tailscale: what passes between them is not encrypted.</p>
+  <div class="cmd"><pre tabindex="0"><code>/Applications/Vampi.app/Contents/MacOS/vampi-server --listen 0.0.0.0 --pair   # Mac
+bin/vampi-server --listen 0.0.0.0 --pair                                      # Linux</code></pre></div></details>
+  <details class="more-ways"><summary>Build it from the source</summary><p>You need <a href="https://github.com/anomalyco/blood#install">Blood 0.0.19</a> and Node 20. The last command prints a link that pairs your browser.</p>
   <div class="cmd"><pre tabindex="0"><code>git clone ${SOURCE} &amp;&amp; cd vampi
 blood pkg fetch
 scripts/build-web.sh
 node scripts/pack.mjs
 blood build vampi.main -o dist/bin/vampi
-dist/bin/vampi</code></pre><button class="solid" data-do="copy-commands">Copy</button></div>
-  <p class="early">Vampi is early. Expect rough edges and changes that break your data, so keep a copy of what matters. Reach it over a local network or Tailscale, and not on the open internet: Blood’s cryptography has not been audited.</p>
+dist/bin/vampi</code></pre><button class="solid" data-do="copy-commands">Copy</button></div></details>
+  <p class="early">Vampi is early. Expect rough edges and changes that break your data, so keep a copy of what matters. Do not put it on the open internet: Blood’s cryptography has not been audited.</p>
 </section>
 </main>
 ${foot('')}

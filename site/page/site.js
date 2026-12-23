@@ -279,6 +279,10 @@ if (strip) {
   addEventListener('scene', e => setScene(e.detail, true))
 }
 
+// What there is for the system of whoever looks stands out.
+const os = /Android/.test(navigator.userAgent) ? 'android' : mac ? 'mac' : /Win/.test(navigator.platform) ? 'windows' : /Linux|X11/.test(navigator.userAgent) ? 'linux' : ''
+if (os) for (const l of $$('.gets li')) if (l.dataset.os !== os) $('a', l).className = 'lined'
+
 // ---- pictures and cards
 
 const eager = new IntersectionObserver(l => { for (const { isIntersecting, target: i } of l) if (isIntersecting) { eager.unobserve(i); i.src = i.dataset.tall && innerWidth <= 700 ? i.dataset.tall : i.dataset.src } }, { rootMargin: '240px 0px' })
