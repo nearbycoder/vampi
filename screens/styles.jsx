@@ -75,8 +75,8 @@ export function StyleAsk() {
   const [words, setWords] = useState('')
   const make = () => { if (words.trim()) { app.ask(`Make a style for all of Vampi: ${words.trim()}`); setWords('') } }
   return (
-    <Row w={screen.narrow ? 'fill' : 420} gap={8}>
-      <Input grow label="Describe a style" placeholder="Describe a style, and have it made" value={words} onChange={setWords} onEnter={make} />
+    <Row w={screen.narrow ? 'fill' : 500} gap={8}>
+      <Input grow label="Describe a style" placeholder={screen.narrow ? 'Describe a style' : 'Describe a style, and have it made'} value={words} onChange={setWords} onEnter={make} />
       <Button kind="primary" off={!words.trim()} onPress={make}>Make</Button>
     </Row>
   )

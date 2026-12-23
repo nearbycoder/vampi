@@ -5,6 +5,7 @@ import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu, linkOf } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
 import { PageTrouble } from 'screens/notices'
+import { FindMore } from 'screens/paste'
 import { TryBar } from 'screens/styles'
 import { Question } from 'screens/questions'
 import { ago, clock, date, daysAgo } from 'kit/words'
@@ -64,7 +65,7 @@ export function WideFrame({ frame }) {
           <OfflineBar /><PageTrouble page={frame.at} /><Outlet w={main - 18} h="fill" radius={5} border={PIT} borderW={1} /><TryBar />{frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}
         </Col>
         {dock > 0 && <Col w={dock} h="fill" bg="bg" border={EDGE} radius={7} clip><Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} /></Col>}
-        {wall > 0 && <Scroll w={wall} h="fill" gap={8}>{others.map(p => <Monitor key={p.id} page={p} path={pathOf(p.id)} n={String(pages.indexOf(p) + 1).padStart(2, '0')} w={wall} onPress={() => frame.go(p.id)} />)}{!others.length && <Text size="sm" color="muted">Pages you make or keep show here.</Text>}</Scroll>}
+        {wall > 0 && <Scroll w={wall} h="fill" gap={8}>{others.map(p => <Monitor key={p.id} page={p} path={pathOf(p.id)} n={String(pages.indexOf(p) + 1).padStart(2, '0')} w={wall} onPress={() => frame.go(p.id)} />)}{!others.length && <Text size="sm" color="muted">Pages you make or paste show here.</Text>}</Scroll>}
       </Row>
       <Row w="fill" h={118} gap={10} align="stretch">
         <Col grow h="fill" gap={0} bg={PIT} border={EDGE} radius={5}><Row w="fill" h={24} pad={[12, 0]}><Text size="xs" weight={600} upper track={1} color="muted">Log</Text></Row><Scroll w="fill" h="fill" gap={0}>{log.map(l => <LogLine key={l.id} l={l} />)}</Scroll></Col>
@@ -109,7 +110,7 @@ export function Home() {
         {panel('Waiting for you', asks.length, asks[0] ? <Col w="fill" pad={14} border="line" borders="t"><Question ask={asks[0]} /></Col> : <Row h={44} pad={[14, 0]}><Text color="muted">Nothing waits for you.</Text></Row>, asks.length ? 'warn' : 'good')}
         {panel('Running', working.length, <>{working.map(c => line(c.id, 'accent', c.title, c.activity || 'working', ago(c.at_ms), () => app.open('chat', { chat: c.id })))}{trouble.map(t => line(t.id, 'bad', t.title, t.why, ago(t.at_ms), () => app.open('settings', { section: 'automations', item: t.id })))}{!working.length && !trouble.length && <Row h={44} pad={[14, 0]}><Text color="muted">Nothing runs now.</Text></Row>}</>)}
       </Grid>
-      {panel('Pages', pages.length, pages.map(p => line(p.id, p.broken ? 'bad' : 'good', p.title, p.broken ? 'Its last change does not work' : p.about, ago(p.opened_ms), () => app.open(p.id))))}
+      {panel('Pages', pages.length, pages.length ? pages.map(p => line(p.id, p.broken ? 'bad' : 'good', p.title, p.broken ? 'Its last change does not work' : p.about, ago(p.opened_ms), () => app.open(p.id))) : <Row w="fill" pad={[10, 14]} border="line" borders="t"><FindMore /></Row>)}
       {panel('Chats', chats.length, chats.slice(0, 6).map(c => line(c.id, c.unread ? 'good' : 'off', c.title || 'New chat', c.unread ? 'a new answer' : 'done', ago(c.at_ms), () => app.open('chat', { chat: c.id }))))}
     </Col>
   )

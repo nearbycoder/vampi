@@ -9,8 +9,8 @@ What only a person may do goes through `Trusted`. `samples` in `screens/*` are f
   fields of every table that names it. Where two tables give one field differently, the one under Chat holds. An option of an ask that allows
   something is `once`, `always` or `no`, answered with `<Trusted do={{ ask: ID, answer: 'once' }} />`.
 - **`app.do('name', { … })`** sends `{ do: 'name', … }`; `app.do({ … })` sends its fields as they are.
-- **Ids.** `app.open` takes `home` `library` `styles` `settings` `chat`, the id of a page (`board`), or `apps/<id>` to try an app of the library
-  without keeping it. `app.page` is `{ id, title }` of what is open, with the same ids (the lab gives paths: `screens/home`).
+- **Ids.** `app.open` takes `home` `styles` `settings` `chat` or the id of a page (`board`). In the demo of the website also `apps/<id>`, a mini app that
+  is not kept. `app.page` is `{ id, title }` of what is open, with the same ids (the lab gives paths: `screens/home`).
 - **Room.** `screen` is the room a page has, not the window: beside a chat it is narrower.
 - **Replaceable.** A style replaces any component that a file in `screens/` exports by exporting the same name, the default one too (`Home`, `Shell`).
   The original stays in reach there: `import { Sidebar } from 'screens/shell'`.
@@ -21,32 +21,34 @@ What only a person may do goes through `Trusted`. `samples` in `screens/*` are f
 |---|---|
 | `<Outlet w h radius border borderW shadow />` | The open page: scrolls, painted with the page's own background, words and fonts. Numbers for `w` and `h` are its `screen` |
 | `<Outlet page="screens/chat" params={{…}} />` | Another page in the same way, with its own `app.page` and `app.params`. What is inside `<Outlet>` shows until its code is there; if it fails, it says so in its own place. `keys={false}`: it does not hear the keys, for pages beside the one in use |
-| `<Preview page="apps/water" w={320} view={[1200, 800]} style="paper" />` | A still picture of a page, made by running it at `view` points and making it small. Nothing in it answers. An app shows its `samples`, a page of the person (`pages/…`) what is in it now. What is inside `<Preview>` shows until the code is there. A draw makes at most two new ones and keeps them. When `load` does not have the path yet, fetch it and draw again |
+| `<Preview page="apps/water" w={320} view={[1200, 800]} style="paper" />` | A still picture of a page, made by running it at `view` points and making it small. Nothing in it answers. An app shows its `samples`, a page of the person (`pages/…`) what is in it now. What is inside `<Preview>` shows until the code is there. A draw makes at most two new ones and keeps them. When `load` does not have the path yet, fetch it and draw again. `frame`: with the whole interface of its style around it |
 | `<Styled with="paper">` | A whole style by its id, or some tokens with `with={{ colors: … }}`, for what is inside |
 | `useRecords(kind, { find: 'words' })` | Rows that hold all of these words. `.length` is the number of all that match |
 | **Long** kinds | Come in parts. `.length` is right from the start. A row that is not here yet is `undefined` when read with `list[i]`; reading it asks for it and those around it |
 | `<List items={n} item={i => …} />` | `n` rows by number, for long kinds |
 
-## Frame, home, library, styles, search, page bar
+## Frame, home, styles, pasting, search, page bar
 
-Files: `screens/shell`, `home`, `library`, `styles`, `search`, `page-bar`, `environments`, `pairing`, `waiting`, `offline`, `notices`, `questions`.
+Files: `screens/shell`, `home`, `styles`, `paste`, `pictures`, `search`, `page-bar`, `environments`, `pairing`, `waiting`, `offline`, `notices`, `questions`.
 
 | Kind or function | Fields |
 |---|---|
 | `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `safe` (safe mode) |
 | `environments` (device) | `id`, `name`, `url`, `link`, `current`, `asks` (how many questions wait there) |
 | `notices` (device) | `id`, `text`, `tone` `bad` `good` or blank, `at_ms`, `undo` (id of a change that can be taken back). `.remove` dismisses. Refused actions and `app.notify` make them |
-| `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `app` (the library app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |
+| `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `hash` (of its source; not of a built-in screen), `app` (on the website: the mini app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |
+| `pasted` (device), one row, `now`, or none | `n`, `title`, `page` and `style`: `{ id, path, title, about, icon, hash, samples, trouble }`, where `path` is for a `Preview`; `parts` (how many come along), `why` (it cannot be used: `cut` `damaged` `newer` `large` `names` `other` `empty`, or `ask`: a field has to take it), `field` (it was pasted into a field, and goes in as text a second time), `adding`, `refused` (words) |
 | `versions` | As under Settings, asked with `where: { of: 'pages/board' }`. `<Preview page="pages/board@12">` shows version 12 |
 | `chats`, `messages`, `asks`, `changes`, `agents` | As under Chat. Also `asks.at_ms`. `asks.from` is where the data comes from; the title of its chat is read from `chats` |
 | `automations` | As under Settings |
-| `library` (made, long) | `id`, `path` (`apps/water`), `title`, `icon`, `about`, `topic`, `dark`, `kept` (id of the page made from it), `look` `{ bg, surface, text, muted, accent, line }`: what its card is drawn with before the code is here |
-| `topics` (made) | `id`, `title`, `count` |
 | `styles` | As under Settings. `settings/look` says which one is in use |
-| `found` (made), asked with `{ find, limit }` | `id`, `title`, `icon`, `kind` (`Chat` `Record` `Setting` `Library`), `detail`, `page`, `params`: what to open. Best first, under 50 ms. Pages and commands are found on the device |
+| `found` (made), asked with `{ find, limit }` | `id`, `title`, `icon`, `kind` (`Chat` `Record` `Setting`), `detail`, `page`, `params`: what to open. Best first, under 50 ms. Pages and commands are found on the device |
 | `app.ask(words, { chat, page, quiet })` | As under Chat. Without `chat` it starts a new one. It gives the chat's id. `quiet: true` stays on the page |
 | `app.do('undo', { change })`, the same as `app.do({ undo: change })` | Takes back one change, or without `change` the last one |
-| `app.do('keep', { app, instead, ask })` | Makes a page of a library app and opens it. `instead`: the page whose place in the navigation it takes; that page is hidden and its records stay. `ask`: words for an agent as soon as it is kept |
+| `app.do('paste')` | Reads the clipboard and shows what is in it. Only within a press or a key of the person |
+| `app.do('close_paste')` | Lets go of what was pasted |
+| `app.do('copy_out', { page, style })` | Puts the source of a page, a style or both on the clipboard, with the parts they import and without a record: docs/COPY.md |
+| `app.do('keep', { app, instead, ask })` | On the website: makes a page of a mini app and opens it. `instead`: the page whose place in the navigation it takes; that page is hidden and its records stay. `ask`: words for an agent as soon as it is kept |
 | `app.do('try_style', { style })` | This device wears a style until it is kept with `app.setStyle(id)` or left, with no `style` |
 | `app.do('pick_around')` | Select mode: lets go of the last thing and takes what is around it |
 | `app.do('switch', { env })`, `('add_environment')`, `('cancel_pairing')`, `('retry')` | Environments of this device. `retry` connects now |
@@ -57,6 +59,7 @@ Files: `screens/shell`, `home`, `library`, `styles`, `search`, `page-bar`, `envi
 | `{ delete_page: id }` | Its records stay, and undo brings it back |
 | `{ pair: url, code }` | |
 | `{ forget: env }` | Removes an environment from this device |
+| `{ add: 'page', paste: n, replace, empty }`, `'style'`, `'both'` | Adds what was pasted, where `n` is that of the row in `pasted`. `replace`: what has the name already gives way, else what comes gets another name. `empty`: without its examples. The client puts the paths and hashes in place of the word and sends the sources with the press |
 
 Asked of the client: `mod+k`, `mod+e`, `mod+j`, `mod+b` and `mod+,` reach the frame from any page and field, before the page. A `Layer` stops all other keys
 from reaching what is under it. A plain key such as `?` is not given to `useKey` while someone types in a field. `app.mac` is true on a
@@ -77,9 +80,12 @@ key does it. One with the `id` of a common command says it otherwise (`{ id: 'si
 
 A frame of one's own also has `usePlaces()` of `screens/shell`: `pages`, `chats`, `waits`, `busy`, `asks` (how many questions are open) and `pathOf(id)`,
 what an `<Outlet page>` takes. A `Home` of one's own has `useHome()` of `screens/home`: `pages`, `chats`, `asks`, `working`, `trouble`, `agents`, `able`, `words`, `setWords`, `send`.
-While there are no pages it shows `<Start onPick={able && setWords} w={w} />` of `screens/home`: things to ask for, and apps of the library.
+While there are no pages it shows `<Start onPick={able && setWords} w={w} />` of `screens/home`: things to ask for, and other ways to begin: Paste, the website, the styles, a service.
 
-The library's grid is `Tiles` of `kit/layout`: `count`, `w`, `minW`, `gap`, `rowGap`, `itemH(w)`, `item(i, w)`. It draws the rows on screen and no more.
+**Pasting.** The frame draws `screens/paste` over itself; a style's own frame does so with `<Overlays>`. `PasteButton` and `FindMore` of `screens/paste` are for wherever something can be added. `SITE` there is the address of the website.
+`screens/pictures` has `Picture` and `Cover`, how the card of a page is drawn.
+
+A long grid is `Tiles` of `kit/layout`: `count`, `w`, `minW`, `gap`, `rowGap`, `itemH(w)`, `item(i, w)`. It draws the rows on screen and no more.
 
 ## Chat
 
@@ -148,7 +154,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `settings/safety` | `pages`, `screens`, `styles`: `live` or `draft`, for changes agents make. May put: `draft` |
 | `drafts` | Changes that wait: `id` (`pages/board`), `title`, `who`, `when`, `about`. May remove |
 | `grants` | What was allowed, newest first: `words`, `service`, `icon`, `from`, `device`, `when`, `at_ms`, `for` (`once always`), `on`. May put: `on: false` |
-| `styles` | `title`, `about`, `dark`, `style` (whole: what it leaves out filled in from `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
+| `styles` | `title`, `about`, `dark`, `hash`, `style` (whole: what it leaves out filled in from `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
 | `settings/look` | `style` (its id), `over`: a part of a style laid over it, for every page and device. May put |
 | `devices` | `name`, `sort` (`phone tablet laptop desktop browser`), `app` (`Android app 0.6`), `this`, `here` (connected now), `seen`, `paired` (words). May put: `name` |
 | `changes` | As under Chat, but here all of them, also those a person made: `of` (kind in words, `Tasks`), `who`, `sort` (`you agent automation`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone). For a record `title` is its name and `text` is blank. Newest 200 |

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// The web client with the real server, in Chrome, from the first pairing on. Five parts side by side, each with a server and a
+// The web client with the real server, in Chrome, from the first pairing on. Six parts side by side, each with a server and a
 // folder of its own; the agents only pretend. Build first: scripts/build-web.sh, blood build vampi.main --release -o dist/bin/vampi
 //   node lab/web.mjs            node lab/web.mjs chat --shots lab/out/web
 import fs from 'node:fs'
 import { serve } from './server.mjs'
 import { browser, Hands, sleep } from './hands.mjs'
+import { copied, HOSTILE } from './fill.mjs'
+import { write } from './ref/copy.mjs'
 
 const args = process.argv.slice(2), at = args.indexOf('--shots'), shots = at < 0 ? null : args.splice(at, 2)[1]
 if (shots) fs.mkdirSync(shots, { recursive: true })
@@ -12,7 +14,7 @@ const same = (a, b, what) => { if (JSON.stringify(a) !== JSON.stringify(b)) thro
 const yes = (a, what) => { if (!a) throw Error(what) }
 
 const PARTS = {
-  // Pairing with a code typed by hand, a wrong one first; home; five apps of the library, used.
+  // Pairing with a code typed by hand, a wrong one first; home; five pages from the website, pasted and used.
   async apps({ h, s, page, did }) {
     await h.open(s.url)
     await h.says('Connect to Vampi')
@@ -25,30 +27,27 @@ const PARTS = {
     const code = await h.field('Pairing code'); await code.click({ clickCount: 3 }); await page.keyboard.type(s.code); await sleep(500)
     await h.press(/^Connect to/); await h.says('What do you want to make'); did('paired by hand, and home is there')
     yes(!(await page.evaluate(() => location.href)).includes(s.code), 'the code stayed in the address')
-    await h.press('Library'); await h.says('Afterimage'); did('the library shows its pictures')
-    await h.write('Search the library', 'metronome'); await h.press(/^Metronome:/); await h.press('Try it')
-    await h.until(async () => (await h.told()).path === 'apps/metronome', 'the metronome')
-    const was = await h.words(); await h.press('More'); await h.until(async () => await h.words() !== was, 'another beat'); did('metronome: one more beat')
-    const use = async (app, press, shows) => { await h.go(`/apps/${app}`); await h.until(async () => (await h.told()).path === `apps/${app}`, app); const before = await h.words(); await h.press(press); await h.until(async () => { const w = await h.words(); return shows ? shows.test(w) : w !== before }, `${app} to change`); did(`${app}: used`) }
-    await use('ten-thousand', 'Roll six')
-    await use('freezer-drawers', /^Ice, 1/)
-    await use('egg-minutes', 'It is in the water')
-    await use('curling-sheet', 'More Aim')
-    await page.goBack(); await h.until(async () => (await h.told()).path === 'apps/egg-minutes', 'the page before'); did('the browser goes back')
-    await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.until(async () => (await h.told()).path === 'apps/egg-minutes', 'the same page after loading again'); did('loaded again, it is where it was')
+    const use = async (file, press) => {
+      const id = file.split('/').at(-1), at = () => h.until(async () => (await h.told()).path === `pages/${id}`, id)
+      await h.paste(copied(`library/${file}.jsx`)); await sleep(500); await h.press('Add page'); await at(); await h.until(async () => !(await h.told()).waits, `${id} to be drawn`); await sleep(200)
+      const before = await h.words(); await h.press(press); await h.until(async () => await h.words() !== before, `${id} to change`); did(`${id}: pasted and used`)
+    }
+    await use('start/metronome', 'More'); await shot(h, 'metronome')
+    await use('arcade/ten-thousand', 'Roll six')
+    await use('kitchen/freezer-drawers', /^Ice, 1/)
+    await use('kitchen/egg-minutes', 'It is in the water')
+    await use('arcade/curling-sheet', 'More Aim')
+    await page.goBack(); await h.until(async () => (await h.told()).path === 'pages/egg-minutes', 'the page before'); did('the browser goes back')
+    await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.until(async () => (await h.told()).path === 'pages/egg-minutes', 'the same page after loading again'); did('loaded again, it is where it was')
   },
 
-  // Styles: two that dress the frame, one that replaces it, a broken one, and the way out of that.
+  // Styles from the website: two that dress the frame, one that replaces it, a broken one, and the way out of that.
   async styles({ h, s, page, did }) {
     await h.open(`${s.url}/#pair=${s.code}`); await h.says('What do you want to make')
     const worn = [], ground = () => page.evaluate(() => JSON.parse(self.view.core.tell(5)).bg)
     for (const [title, id] of [['Swiss', 'swiss'], ['Terminal', 'terminal'], ['Desk', 'desk']]) {
-      await h.go('/styles'); await h.until(async () => (await h.told()).path === 'screens/styles', 'the styles')
-      const card = await h.until(async () => { const l = await h.names(), n = l.find(n => n.role === 'button' && n.name.startsWith(title + ':')); if (n && n.at[1] > 60 && n.at[1] + 40 < 780) return n; await page.mouse.move(700, 500); await page.mouse.wheel(0, n && n.at[1] <= 60 ? -200 : 200); await sleep(60) }, `the style ${title}`)
-      await page.mouse.click(card.at[0] + card.at[2] / 2, Math.min(card.at[1] + card.at[3] / 2, 780))
-      // It is on at once, to try, and moves things about; then it is kept.
-      await h.until(async () => (await h.told()).style === `styles/${id}`, `${title} to be tried`); await sleep(500)
-      await h.press('Keep it'); await h.until(async () => !(await h.names()).some(n => n.name === 'Keep it'), `${title} to be kept`); await sleep(300); same((await h.told()).style, `styles/${id}`, title)
+      await h.paste(copied(`styles/${id}.jsx`)); await h.says(title); await sleep(500); await h.press('Add style')
+      await h.until(async () => (await h.told()).style === `styles/${id}`, `${title} to be worn`); await sleep(500)
       worn.push(await ground()); await shot(h, `style-${id}`); did(`style ${title}`)
       if (id !== 'swiss') continue
       // Its fonts are kept too: without a server it starts as it was.
@@ -69,7 +68,7 @@ const PARTS = {
     await h.press('New chat'); const send = async w => { await h.write('Message', w); await page.keyboard.press('Enter') }
     await send('RUN:Hello there'); await h.says('You said: Hello there'); did('an agent answers')
     await send('RUN:call put_records {"records":[{"kind":"board/cards","id":"c1","fields":{"title":"Order the banners","stage":"To do"}}]}ENDRUN')
-    await sleep(500); await h.press('Board'); await h.says('Order the banners'); did('an agent writes a record, and the page has it')
+    await h.paste(copied('library/start/board.jsx')); await sleep(500); await h.press('Add page'); await h.says('Order the banners'); did('an agent wrote a record, and the page that was pasted has it')
     // A page changed while it is on the screen.
     const chat = await page.evaluate(() => 0)
     await s.ask('RUN:call write {"path":"pages/board","source":"export const page = { title: \'Board\', icon: \'board\', about: \'Work by stage\' }\\nexport default function P() { const [n, setN] = useState(0); return <Col><Text>Made by the agent</Text><Button onPress={() => setN(n + 1)}>{\'Pressed \' + n}</Button></Col> }"}ENDRUN', h)
@@ -92,7 +91,7 @@ const PARTS = {
     await h.until(async () => (await h.told()).link !== 'online', 'the end of the line to be noticed', 8000); await sleep(3500); await shot(h, 'offline'); did('a line that is gone is said, a short drop is not')
     await h.press('Board'); await h.says('Made by the agent'); did('pages open without a server')
     await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('it comes back by itself')
-    await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.says('Made by the agent'); await h.press('Library'); await h.says('Afterimage'); did('loaded again, all of it is there')
+    await page.reload(); await page.evaluate(() => self.vampi.then(v => { self.view = v })); await h.says('Made by the agent'); await h.press('Home'); await h.says('What do you want to make'); did('loaded again, all of it is there')
   },
 
   // Fonts that come late: the words are in them all the same, and stand where they would have stood. The words between Chinese
@@ -108,9 +107,40 @@ const PARTS = {
       const page = await context.newPage(), h = new Hands(page); await page.route('**/fonts/**', r => r.abort()); await h.open(url); await h.press(/^RUN:漢字/); await look(h)
       yes((await fontsOf(page)).there.length === 0 && !(await page.screenshot()).equals(picture), 'the fonts were there before they came'); await shot(h, 'late-before')
       await page.unroute('**/fonts/**'); await h.until(async () => { const f = await fontsOf(page); return f.lost === 0 && f.there.includes('sans-400') }, 'the fonts to be asked for again', 25000)
-      same(await look(h), want, 'where the words stand'); await shot(h, 'late-after'); yes((await page.screenshot()).equals(picture), 'the picture is another one than with the fonts from the start'); did('words are in fonts that come late, and measured with them')
+      same(await look(h), want, 'where the words stand'); await shot(h, 'late-after'); if (shots) fs.writeFileSync(`${shots}/late-want.png`, picture); yes(await alike(page, picture, await page.screenshot()), 'the picture is another one than with the fonts from the start'); did('words are in fonts that come late, and measured with them')
       same(clients.size, 3, 'clients in three tabs'); did('each tab is a client of its own')
     } finally { await context.close() }
+  },
+  // Pages and styles that were copied, and copying out. What is on the clipboard never goes further than the sheet before a person adds it.
+  async paste({ h, s, page, context, did }) {
+    await h.open(`${s.url}/#pair=${s.code}`); await h.says('What do you want to make'); await shot(h, 'home-new')
+    const path = p => h.until(async () => (await h.told()).path === p, p), gone = w => h.until(async () => !(await h.words()).includes(w), `“${w}” to be gone`), add = async n => { await sleep(500); await h.press(n) }
+    const water = copied('library/start/metronome.jsx'), style = copied('styles/terminal.jsx'), both = copied('library/arcade/ten-thousand.jsx', 'styles/swiss.jsx')
+    await h.paste(water); await sleep(900); await shot(h, 'paste-page'); await add('Add page'); await path('pages/metronome'); did('a page')
+    await h.press('Undo'); await h.until(async () => (await h.told()).path !== 'pages/metronome' || /not here|gone/.test(await h.words()), 'the page to be gone'); await h.go('/home'); await h.says('What do you want to make'); yes(!(await h.names()).some(n => n.name === 'Metronome'), 'it is still in the list'); did('and undone')
+    await h.paste(style); await sleep(900); await shot(h, 'paste-style'); await add('Add style'); await h.until(async () => (await h.told()).style === 'styles/terminal', 'the style'); await h.says('was added'); await h.press('Undo', { last: true }); await h.until(async () => (await h.told()).style !== 'styles/terminal', 'the style before'); did('a style, and undone')
+    await h.paste(both); await sleep(900); await shot(h, 'paste-both'); await add('Add both'); await path('pages/ten-thousand'); await h.until(async () => (await h.told()).style === 'styles/swiss', 'the style'); did('both together')
+    // Text that cannot be used, each with its words.
+    for (const [what, text, words] of [['cut', water.slice(0, water.length >> 1), 'A part of it is missing'], ['damaged', water.replace('export default', 'export  default'), 'The text was changed on its way'], ['newer', water.replace('vampi 1', 'vampi 2'), 'It needs a newer Vampi'], ['too large', water + ' '.repeat(600_000), 'It is too large']]) { await h.paste(text); await h.says(words); did(`${what} is said`); await h.press('Close', { last: true }); await gone(words) }
+    // A name that is taken.
+    await h.go('/home'); await h.says('What do you want to make'); await h.paste(water); await add('Add page'); await path('pages/metronome')
+    await h.paste(water); await h.says('You have this page already'); await h.press('Open it'); await gone('You have this page already'); did('what is here already is opened')
+    const other = write({ modules: [{ kind: 'page', id: 'metronome', source: LINES }] })
+    await h.paste(other); await h.says('You have Metronome already'); await shot(h, 'paste-taken'); await add('Add page'); await path('pages/metronome-2'); did('a taken name: both stay')
+    await h.until(async () => !(await h.names()).some(n => n.name === 'Undo'), 'the notices before to pass', 20000); await h.paste(other); await h.press('Replace'); await h.until(async () => (await h.names()).some(n => n.name === 'Replace Metronome'), 'the button that replaces'); await add('Replace Metronome'); await path('pages/metronome'); await h.says('Line 3'); await h.press('Undo'); await gone('Line 3'); did('or it is replaced, and that is undone')
+    // Out, and in again.
+    await h.clip('nothing', async () => { await h.press('Metronome: page menu'); await h.press('Copy page'); await h.until(async () => (await h.clipboard()) !== 'nothing', 'the copied text'); same(await h.clipboard(), water, 'the text that was copied out') }); did('copied out, the same bytes')
+    // A hostile page only has its picture.
+    await h.go('/home'); await h.says('What do you want to make'); const pages = (await h.told()).path; await h.clip(HOSTILE, async () => { await page.keyboard.press('Control+V'); await h.says('Means no good'); await sleep(2500); await shot(h, 'paste-hostile'); same(await h.clipboard(), HOSTILE, 'the clipboard') })
+    same((await h.told()).path, pages, 'where a page that is only looked at went'); yes(!(await h.words()).includes('Sly was here') && (await h.words()).includes('Means no good'), 'a page that is only looked at did something'); same(page.context().pages().length, 1, 'tabs'); same((await h.names()).filter(n => n.name === 'Add page').length, 1, 'buttons that add'); yes((await h.names()).some(n => n.role === 'img' && n.name === 'How Sly looks'), 'the picture has no name'); await h.press('Close', { last: true }); did('a hostile page does nothing in its picture')
+    // In a field: offered, not sent. A second time it is text.
+    await h.write('Ask for anything', 'Look: '); await h.paste(water); await h.says('To put it in as text'); await h.press('Close', { last: true }); await gone('To put it in as text'); const f = await h.field('Ask for anything'); same(await f.evaluate(e => e.value), 'Look: ', 'the prompt'); await f.click(); await h.paste(water); await h.until(async () => (await f.evaluate(e => e.value)).includes('//@ end'), 'the text in the field'); await shot(h, 'prompt-long'); did('in a prompt it is offered, and a second time it is text')
+    await page.keyboard.press('Control+A'); await page.keyboard.press('Delete')
+    // The button, where the browser does not let it read: a field takes it.
+    await rights(context, s, false); await h.clip(style, async () => { await h.go('/styles'); await path('screens/styles'); await h.press('Paste a copied page or style'); await h.says('This device does not let Vampi read'); await shot(h, 'paste-field'); await page.keyboard.press('Control+V'); await h.says('Type a command, and it is done') }); await h.press('Close', { last: true }); did('without the right to read it, a field asks for it')
+    await rights(context, s); await h.clip(style, async () => { await h.press('Paste a copied page or style'); await h.says('Type a command, and it is done') }); await h.press('Close', { last: true }); did('with it, one press')
+    // Without a server it waits.
+    await s.stop(); await h.until(async () => (await h.told()).link !== 'online', 'the end of the line to be noticed', 8000); await h.paste(copied('library/home/bed-linen.jsx')); await h.says('is not connected', 20000); await shot(h, 'paste-offline'); await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); await gone('is not connected'); await add('Add page'); await path('pages/bed-linen'); did('offline it waits, and is added after')
   },
   // A phone with a notch, a home bar and a keyboard on its screen: fingers only.
   async phone({ h, s, page, did }) {
@@ -127,13 +157,13 @@ const PARTS = {
     await s.start(); await h.until(async () => (await h.told()).link === 'online', 'the line to be back', 20000); did('it starts without a server')
     const { lost, there } = await fontsOf(page); same(lost, 0, 'fonts that are lost'); yes(there.includes('sans-400'), 'the words are not in Inter'); did('in its own fonts')
     // A throw goes on after the finger has left.
-    await h.go('/library'); await h.says('Afterimage'); await sleep(300)
-    const top = async () => Math.min(...(await h.names()).filter(n => n.name.startsWith('Afterimage')).map(n => n.at[1]), 9e9), first = await top()
-    const sent = [touch('touchStart', [200, 700])]; for (let y = 680; y >= 520; y -= 20) { await sleep(16); sent.push(touch('touchMove', [200, y])) } sent.push(touch('touchEnd')); await Promise.all(sent); const left = await top(); await sleep(700)
-    yes(left < first - 60, 'the finger did not take the list along'); const end = await top(); yes(end < left - 20 || end === 9e9, 'the list stopped with the finger'); yes((await h.told()).path === 'screens/library', 'the finger that scrolled also pressed'); did('a finger scrolls, and the list runs on')
+    await h.paste(LINES); await sleep(500); await tap('Add page'); await h.says('Line 3'); await sleep(300)
+    const top = async () => (await h.names()).find(n => /^Line \d+$/.test(n.name)) ? Math.min(...(await h.names()).filter(n => n.name === 'Line 4').map(n => n.at[1]), 9e9) : 9e9, first = await top()
+    const sent = [touch('touchStart', [200, 560])]; for (let y = 540; y >= 380; y -= 20) { await sleep(16); sent.push(touch('touchMove', [200, y])) } sent.push(touch('touchEnd')); await Promise.all(sent); const left = await top(); await sleep(700)
+    yes(left < first - 60, 'the finger did not take the list along'); const end = await top(); yes(end < left - 20 || end === 9e9, 'the list stopped with the finger'); yes((await h.told()).path === 'pages/lines', 'the finger that scrolled also pressed'); did('a finger scrolls, and the list runs on')
     // Two fingers held open the way out and press nothing.
     await touch('touchStart', [100, 300], [250, 420]); await sleep(1400); await touch('touchEnd'); await h.says('Safe mode'); await tap('Close', { last: true }); await sleep(200)
-    yes((await h.told()).path === 'screens/library', 'two fingers pressed something'); did('two fingers open the way out')
+    yes((await h.told()).path === 'pages/lines', 'two fingers pressed something'); did('two fingers open the way out')
     // The keyboard takes the lower half.
     await tap('Chat'); const f = await h.field('Message'), b = await f.boundingBox(); await touch('touchStart', [b.x + 40, b.y + b.height / 2]); await sleep(50); await touch('touchEnd')
     await h.until(() => f.evaluate(e => e === document.activeElement), 'the cursor in the field')
@@ -143,6 +173,12 @@ const PARTS = {
     await tap(/^Send/); await h.says('You said: From a phone'); await shot(h, 'phone-chat'); did('an agent answers')
   },
 }
+// A source by itself, as a person has it from somewhere.
+const LINES = `export const page = { title: 'Lines', icon: 'list', about: 'Two hundred of them' }\nexport default function P() { return <Page title="Lines">{Array.from({ length: 200 }, (_, i) => <Row key={i} h={40} w="fill" onPress={() => app.open('home')}><Text>{'Line ' + i}</Text></Row>)}</Page> }`
+// Whether Vampi may read the clipboard, as a person says who is asked.
+const rights = async (context, s, read = true) => { await context.clearPermissions(); await context.grantPermissions(read ? ['clipboard-read', 'clipboard-write'] : ['clipboard-write'], { origin: s.url }) }
+// Whether two pictures are the same to the eye: at the rim of a curve the graphics card rounds now and then by one of 255.
+const alike = (page, a, b) => page.evaluate(async l => { const [x, y] = await Promise.all(l.map(async s => { const i = new Image(); i.src = 'data:image/png;base64,' + s; await i.decode(); const c = new OffscreenCanvas(i.width, i.height).getContext('2d'); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data })); return x.length === y.length && x.every((v, i) => Math.abs(v - y[i]) <= 2) }, [a, b].map(x => x.toString('base64')))
 const fontsOf = page => page.evaluate(() => { const l = [...document.fonts]; return { lost: l.filter(f => f.status === 'error').length, there: l.filter(f => f.status === 'loaded').map(f => f.family.replace(/^\W*v-|\W+$/g, '')) } })
 const kept = (h, ...names) => h.until(() => h.page.evaluate(async names => { await navigator.serviceWorker.ready; for (const n of names) if (!await caches.match(`fonts/${n}.woff2`)) return false; return true }, names), `the fonts ${names} to be kept`)
 const shot = async (h, name) => { if (shots) await h.page.screenshot({ path: `${shots}/${name}.png` }) }
@@ -152,7 +188,8 @@ const results = await Promise.all(names.map(async name => {
   const s = await serve(), context = await b.newContext(name === 'phone' ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 } : { viewport: { width: 1280, height: 800 } }), page = await context.newPage(), h = new Hands(page), log = []
   // An agent is asked from another device, as a person at a phone would.
   s.ask = async (words, h, agent = 'claude') => { const chat = 'labchat' + Math.random().toString(36).slice(2, 10); await page.evaluate(async ([words, chat, agent]) => { const v = self.view, home = JSON.parse(await new Promise(done => { const r = indexedDB.open('vampi'); r.onsuccess = () => { const g = r.result.transaction('kept').objectStore('kept').getAll(); g.onsuccess = () => done(g.result.find(t => t.includes('"token"')) ?? 'null'); } })); self.lab ??= { n: 0, home }; const find = o => o && typeof o === 'object' ? o.token ? o : Object.values(o).map(find).find(Boolean) : null; const { token } = find(home); const r = await fetch('/api/act', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'labsecondwindow', steps: [{ n: ++self.lab.n, do: [{ add: 'chats', id: chat, fields: { title: 'From the lab', agent } }, { ask: words, chat }] }] }) }); const t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }, [words, chat, agent]) }
-  try { await PARTS[name]({ h, s, b, page, did: w => log.push(w) }); if (h.wrong.filter(w => !/ERR_|Failed to load/.test(w)).length) throw Error('errors in the browser:\n' + h.wrong.join('\n')); return { name, log } }
+  await rights(context, s)
+  try { await Promise.race([PARTS[name]({ h, s, b, page, context, did: w => { log.push(w); if (process.env.TELL) console.log(name, w) } }), sleep(150000).then(() => { throw Error('it took longer than 150 seconds after: ' + log.at(-1)) })]); if (h.wrong.filter(w => !/ERR_|Failed to load/.test(w)).length) throw Error('errors in the browser:\n' + h.wrong.join('\n')); return { name, log } }
   catch (e) { await shot(h, `${name}-failed`); return { name, log, error: e } } finally { await context.close(); await s.end() }
 }))
 await b.close()

@@ -4,6 +4,7 @@
 //   --style noir   draws them in another style    --shell   with the whole interface around them    --no-shots
 //   A page may export `states`: { 'a name': { records, params, press: ['words'] } }, laid over its samples. Each is pictured too; --state name draws one.
 //   --text larger   with the size of text a person may choose: small, standard, large, larger
+//   --out DIR   where the pictures go, else lab/out
 //   --full   pictures of the whole page, however long    --size wide   only that size, so that two can run side by side
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'; import path from 'node:path'
@@ -17,6 +18,7 @@ import { hardAll } from './hard.mjs'
 // --deep opens every dialog and menu, and what unfolds in the page, and looks at those as well.
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
+const OUT = (i => i > 0 ? path.resolve(process.argv[i + 1]) : ROOT + '/lab/out')(process.argv.indexOf('--out'))
 // How many letters apart two words are, two that changed places counting once.
 const far = (a, b) => { const d = [[...Array(b.length + 1).keys()]]; for (let i = 1; i <= a.length; i++) { d[i] = [i]; for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1] ? d[i - 2][j - 2] + 1 : 99) } return d[a.length][b.length] }
 export const read = (src, id, kit) => {
@@ -123,7 +125,7 @@ export const LOOK = () => {
 }
 export const sizeOf = page => page.evaluate(() => [...document.querySelectorAll('svg[data-sized]')].map(e => [e.dataset.k, e.clientWidth, e.clientHeight]))
 export const paint = async (e, p, html = pageHtml) => { // draws, measures what asked for its size, draws again
-  e.draw(); trust(e); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f).catch(() => p.goto('file://' + f, { timeout: 60000 })); fs.unlinkSync(f) // a busy machine gets a second try
+  e.draw(); trust(e); const f = `${OUT}/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f).catch(() => p.goto('file://' + f, { timeout: 60000 })); fs.unlinkSync(f) // a busy machine gets a second try
   const z = await sizeOf(p); if (z.length) { for (const [k, w, h] of z) e.sizes.set(k, { w, h }); e.draw(); trust(e); await p.evaluate(h => { document.querySelector('#v').innerHTML = h }, body(e.tree)) }
   await p.evaluate(() => document.fonts.ready); await p.evaluate(places)
   await p.evaluate(async () => {
@@ -132,21 +134,21 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
     await new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f))) })
 }
 if (process.argv[1] === import.meta.filename) {
-  const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
-  const asked = [...args]
+  const args = process.argv.slice(2).filter((x, i, l) => x !== '--out' && l[i - 1] !== '--out'), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
+  const asked = process.argv.slice(2)
   const style = opt('style') ?? 'night', only = opt('state'), size = opt('size'), said = opt('text') ?? 'standard', text = TEXTS[said], full = flag('full'), shell = flag('shell'), quick = flag('no-shots'), deep = flag('deep'), rough = flag('hard'), F = all()
   const ids = args.flatMap(a => fs.existsSync(path.join(ROOT, a)) && fs.statSync(path.join(ROOT, a)).isDirectory() ? fs.readdirSync(path.join(ROOT, a), { recursive: true }).filter(f => f.endsWith('.jsx') && /export default/.test(fs.readFileSync(path.join(ROOT, a, f), 'utf8'))).map(f => a.startsWith('library') ? 'apps/' + path.basename(f, '.jsx') : a.replace(/\/$/, '') + '/' + f.slice(0, -4)) : [a.replace(/^library\/.*\//, 'apps/').replace(/\.jsx$/, '')])
   if (rough) { let odd = 0; for (const [id, l] of await hardAll(ids)) if (l.length) { odd++; console.log(`\n${id}\n  ${l.join('\n  ')}`) } console.log(`\n${ids.length - odd} of ${ids.length} are fine`); process.exit(odd ? 1 : 0) }
   // Many pages are shared out between four processes; each makes its own contact sheets.
   if (ids.length > 12 && !process.env.CHECK_PART) {
-    const opts = asked.filter((x, i) => x.startsWith('--') || ['--style', '--state', '--size', '--text'].includes(asked[i - 1])), parts = [0, 1, 2, 3].map(k => ids.filter((_, i) => i % 4 === k))
+    const opts = asked.filter((x, i) => x.startsWith('--') || ['--style', '--state', '--size', '--text', '--out'].includes(asked[i - 1])), parts = [0, 1, 2, 3].map(k => ids.filter((_, i) => i % 4 === k))
     const outs = await Promise.all(parts.map((l, k) => new Promise(done => { let out = ''; const c = spawn(process.execPath, [import.meta.filename, ...l, ...opts], { env: { ...process.env, CHECK_PART: '1', SHEET: `${process.env.SHEET ?? ''}${'abcd'[k]}` } }); c.stdout.on('data', d => { out += d }); c.stderr.on('data', d => { out += d }); c.on('close', code => done({ out, code })) })))
     let fine = 0, all = 0; for (const { out } of outs) { const m = out.match(/(\d+) of (\d+) are fine\s*$/); if (m) { fine += +m[1]; all += +m[2] } console.log(out.replace(/\n*\d+ of \d+ are fine\s*$/, '')) }
     if (all !== ids.length) console.log(`${ids.length - all} pages were not checked: a process stopped early`)
     console.log(`${fine} of ${ids.length} are fine`); process.exit(outs.some(o => o.code !== 0) || all !== ids.length ? 1 : 0)
   }
   const kit = new Set([...F].filter(([p]) => p.startsWith('kit/')).flatMap(([, s]) => [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])))
-  fs.mkdirSync(ROOT + '/lab/out', { recursive: true })
+  fs.mkdirSync(OUT, { recursive: true })
   const b = quick ? null : await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome-stable' }), queue = [...ids], results = new Map()
   const one = async id => {
     const bad = []; results.set(id, bad)
@@ -159,17 +161,17 @@ if (process.argv[1] === import.meta.filename) {
         if (name === 'wide' && page.icon && !ICON.has(page.icon)) bad.push(`there is no icon "${page.icon}"`)
         let n = 0; each(e.tree.kids, () => n++); if (n > 1500) bad.push(`${name}: draws ${n} parts; keep it under 1500`)
         bad.push(...use(e, id).map(t => `${name}: ${t}`))
-        if (b) { const p = await b.newPage({ viewport: { width, height } }); await paint(make(), p); bad.push(...(await p.evaluate(LOOK)).map(t => `${name}: ${t}`)); if (full) await whole(p, width); await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}-${name}.png` }); await p.close() }
+        if (b) { const p = await b.newPage({ viewport: { width, height } }); await paint(make(), p); bad.push(...(await p.evaluate(LOOK)).map(t => `${name}: ${t}`)); if (full) await whole(p, width); await p.screenshot({ path: `${OUT}/${id.replaceAll('/', '-')}-${name}.png` }); await p.close() }
         bad.push(...trust(e))
         // --deep: what opens over the page is looked at too, each from a fresh start.
         if (b && deep) { const l = [], has = e => { let y = false; each(e.tree.kids, n => { if (n.t === 'layer') y = true }); return y }, first = make(); if (!has(first)) each(first.tree.kids, n => n.on?.press !== undefined && l.length < 60 && l.push(n))
           for (const { k, label, t } of l) { const e = make(), count = () => { let c = 0; each(e.tree.kids, () => c++); return c }, before = count(); let m; each(e.tree.kids, x => { if (x.k === k) m ??= x }); try { e.fire(m.on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() } catch { continue } if (!has(e) && count() < before + 4) continue // nothing opened or unfolded
-            const p = await b.newPage({ viewport: { width, height } }); await paint(e, p); const found = await p.evaluate(LOOK); bad.push(...found.map(f => `${name}, after pressing ${label ?? t}: ${f}`)); if (found.length) await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}--deep-${name}.png` }); await p.close() } }
+            const p = await b.newPage({ viewport: { width, height } }); await paint(e, p); const found = await p.evaluate(LOOK); bad.push(...found.map(f => `${name}, after pressing ${label ?? t}: ${f}`)); if (found.length) await p.screenshot({ path: `${OUT}/${id.replaceAll('/', '-')}--deep-${name}.png` }); await p.close() } }
         const S = e.exportsOf(id)?.states ?? {}
         // A few at a time: most of it is waiting for Chrome.
         const todo = Object.entries(S).filter(([k]) => !only || k.includes(only)), next = async () => { for (let j; j = todo.shift();) { const [k, s] = j
           try { inState(make(s.params), s); bad.push(...use(inState(make(s.params), s), id).map(t => `${k}, ${name}: ${t}`))
-            if (b) { const p = await b.newPage({ viewport: { width, height } }), e = inState(make(s.params), s); await paint(e, p); bad.push(...(await p.evaluate(LOOK)).map(t => `${k}, ${name}: ${t}`)); await whole(p, width); await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}--${k.replaceAll(' ', '-')}-${name}.png` }); await p.close() } }
+            if (b) { const p = await b.newPage({ viewport: { width, height } }), e = inState(make(s.params), s); await paint(e, p); bad.push(...(await p.evaluate(LOOK)).map(t => `${k}, ${name}: ${t}`)); await whole(p, width); await p.screenshot({ path: `${OUT}/${id.replaceAll('/', '-')}--${k.replaceAll(' ', '-')}-${name}.png` }); await p.close() } }
           catch (x) { bad.push(`${k}, ${name}: ${x.message}`) } } }
         await Promise.all([next(), next(), next()])
       }))
@@ -177,9 +179,9 @@ if (process.argv[1] === import.meta.filename) {
   }
   await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await one(queue.shift()) }))
   // Contact sheets: twelve pages to a picture, so that many can be looked at with one read.
-  if (b) { const good = ids.filter(i => fs.existsSync(`${ROOT}/lab/out/${i.replaceAll('/', '-')}-wide.png`)); let k = 0
-    for (let i = 0; i < good.length; i += 12) { const p = await b.newPage({ viewport: { width: 1640, height: 100 } }), f = `${ROOT}/lab/out/.s${process.pid}.html`
-      fs.writeFileSync(f, `<style>body{margin:8px;background:#777;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font:12px sans-serif;color:#fff}div{display:flex;gap:4px;align-items:flex-start}img{height:270px}</style>` + good.slice(i, i + 12).map(g => `<section>${g}<div><img src="${g.replaceAll('/', '-')}-wide.png"><img src="${g.replaceAll('/', '-')}-narrow.png"></div></section>`).join('')); await p.goto('file://' + f); await p.screenshot({ path: `${ROOT}/lab/out/sheet-${process.env.SHEET ?? ''}${++k}.png`, fullPage: true }); fs.unlinkSync(f); await p.close(); console.log(`sheet lab/out/sheet-${process.env.SHEET ?? ''}${k}.png`) }
+  if (b) { const good = ids.filter(i => fs.existsSync(`${OUT}/${i.replaceAll('/', '-')}-wide.png`)); let k = 0
+    for (let i = 0; i < good.length; i += 12) { const p = await b.newPage({ viewport: { width: 1640, height: 100 } }), f = `${OUT}/.s${process.pid}.html`
+      fs.writeFileSync(f, `<style>body{margin:8px;background:#777;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font:12px sans-serif;color:#fff}div{display:flex;gap:4px;align-items:flex-start}img{height:270px}</style>` + good.slice(i, i + 12).map(g => `<section>${g}<div><img src="${g.replaceAll('/', '-')}-wide.png"><img src="${g.replaceAll('/', '-')}-narrow.png"></div></section>`).join('')); await p.goto('file://' + f); await p.screenshot({ path: `${OUT}/sheet-${process.env.SHEET ?? ''}${++k}.png`, fullPage: true }); fs.unlinkSync(f); await p.close(); console.log(`sheet lab/out/sheet-${process.env.SHEET ?? ''}${k}.png`) }
     await b.close() }
   let wrong = 0; for (const [id, bad] of results) if (bad.length) { wrong++; console.log(`\n${id}`); for (const t of new Set(bad)) console.log('  ' + t) }
   console.log(`\n${results.size - wrong} of ${results.size} are fine`); process.exit(wrong ? 1 : 0)

@@ -26,14 +26,14 @@ export function Notice({ notice, onClose }) {
   )
 }
 
-// The last few, over the foot of the screen. Trouble stays until it is dismissed.
+// The last few, over the foot of the screen, and on a phone under its head, where they do not stand on what is written and sent. Trouble stays until it is dismissed.
 export function NoticeStack({ frame }) {
   const notices = useRecords('notices', { sort: '-at_ms' })
   const passing = notices.filter(n => n.tone !== 'bad')
   useInterval(() => { for (const n of passing) if (now() - n.at_ms > (n.undo ? 12000 : 5000)) notices.remove(n.id) }, passing.length ? 1000 : null)
   if (!notices.length) return null
   return (
-    <Col w="fill" h="fill" align="center" justify="end" pad={frame?.phone ? [0, 12, 70, 12] : [0, 16, frame?.bar ? 84 : 24, 16]}>
+    <Col w="fill" h="fill" align="center" justify={frame?.phone ? 'start' : 'end'} pad={frame?.phone ? [58, 12, 0, 12] : [0, 16, frame?.bar ? 84 : 24, 16]}>
       <Col w="fill" maxW={440} gap={8}>{notices.slice(0, 3).reverse().map(n => <Notice key={n.id} notice={n} onClose={() => notices.remove(n.id)} />)}</Col>
     </Col>
   )

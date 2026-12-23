@@ -19,9 +19,12 @@ struct Pasting {
 /// The mark at the end of the path of a module that is only looked at.
 fn is_pasted(path: str) -> bool { path.contains("@paste") }
 
+/// What a copied text is known by, however a field keeps its line ends and the blanks around it.
+priv fn told_by(text: str) -> str { hash_of(text.replace("\r\n", "\n").trim()) }
+
 /// Takes `text` for what it holds. False when it is no page and no style, or a person pastes it a second time, to have it as text.
 priv fn Core.takes(mut c: Core, text: str, field: bool) -> bool {
-    if c.front == NOWHERE || c.linking || (field && c.passed.len() > 0 && c.passed == hash_of(text)) { return false }
+    if c.front == NOWHERE || c.linking || (field && c.passed.len() > 0 && c.passed == told_by(text)) { return false }
     let .Some(x) = copied(text) else { return false }
     c.sheet_for(Pasting { n: 0, all: x.modules.clone(), title: x.title.clone(), why: x.why.clone(), text: if field { text.clone() } else { "" }, field })
     true
@@ -45,7 +48,7 @@ priv fn shown_at(m: Carried, n: u64) -> str { "${if m.kind == "page" { "apps" } 
 /// Lets go of what was pasted, and of its code.
 fn Core.unpaste(mut c: Core) {
     let .Some(p) = std.mem.replace(mut c.paste, Option.None) else { return }
-    if p.field { c.passed = hash_of(p.text) }
+    if p.field { c.passed = told_by(p.text) }
     for m in p.all {
         let path = shown_at(m, p.n)
         c.stock.drop("paste $path")
@@ -99,9 +102,8 @@ fn Core.pasted_rows(c: Core) -> str {
     for m in p.all {
         if m.kind == "part" { parts += 1; continue }
         let path = shown_at(m, p.n)
-        b.push(",${q(m.kind)}:{\"id\":${q(m.id)},\"path\":${q(if m.kind == "style" { path[7..path.len()].clone() } else { path.clone() })},\"title\":${q(title_in(m.source, m.kind))},\"about\":${q(word_in(m.source, m.kind, "about"))}")
+        b.push(",${q(m.kind)}:{\"id\":${q(m.id)},\"path\":${q(if m.kind == "style" { path[7..path.len()].clone() } else { path.clone() })},\"title\":${q(title_in(m.source, m.kind))},\"about\":${q(word_in(m.source, m.kind, "about"))},\"hash\":\"${hash_of(m.source)}\"")
         if m.kind == "page" { b.push(",\"icon\":${q(word_in(m.source, m.kind, "icon"))}"); if line_with(m.source, "export const samples") is .Some(_) { b.push(",\"samples\":true") } }
-        if c.front != NOWHERE && c.lines[c.front].site.paths.lookup(m.path()) == .Some(hash_of(m.source)) { b.push(",\"same\":true") }
         if c.stock.find("paste $path") is .Some(i) && c.stock.all[i].why.len() > 0 { b.push(",\"trouble\":${q(c.stock.all[i].why)}") }
         b.push("}")
     }
@@ -194,5 +196,5 @@ fn Core.copy_now(mut c: Core) {
     let text = copy_of(all)
     if copied(text) is .Some(x) && x.why == "large" { c.notify("That is too much to copy: ${text.len() / 1000} KB.", "bad", ""); return }
     c.desk.out.push(Order.Copy { text })
-    c.notify("Copied, with its parts and examples. Paste it into any Vampi.", "", "")
+    c.notify("Copied. Paste it into any Vampi.", "", "")
 }

@@ -84,7 +84,7 @@ function CommandLine({ t, frame, here, focus }) {
   return (
     <Col w="fill" gap={0} border="line" borders="t">
       <Row w="fill" h={screen.narrow ? 40 : 28} gap={screen.narrow ? 4 : 14} pad={[12, 0]}>{t.guess.map(g => <Row key={g} h="fill" pad={[screen.narrow ? 8 : 0, 0]} label={g} hover={{ bg: 'raised' }} onPress={() => (['change'].includes(g) ? t.setLine(g + ' ') : t.enter(g))}><Text size="md" color="muted" underline lines={1}>{g}</Text></Row>)}</Row>
-      <Row w="fill" h={screen.narrow ? 48 : 38} gap={8} pad={[12, 0]} bg="raised">{here && <Text size={up(screen.narrow ? 15 : 13)} weight={700} color="good" lines={1}>{here}</Text>}<Text size={up(screen.narrow ? 15 : 13)} weight={700}>$</Text><Entry grow focus={focus} size={screen.narrow ? 16 : 13} label="Command" placeholder={screen.narrow ? 'a command, or any words' : 'a command, a name, or any words'} value={t.line} onChange={t.setLine} onEnter={t.enter} /></Row>
+      <Row w="fill" h={screen.narrow ? 48 : 38} gap={8} pad={[12, 0]} bg="raised">{here && <Text size={up(screen.narrow ? 15 : 13)} weight={700} color="good" lines={1}>{here}</Text>}<Text size={up(screen.narrow ? 15 : 13)} weight={700}>$</Text><Entry grow focus={focus} size={screen.narrow ? 16 : 13} label="Command" placeholder={here?.length > 8 ? 'a command, any words' : screen.narrow ? 'a command, or any words' : 'a command, a name, or any words'} value={t.line} onChange={t.setLine} onEnter={t.enter} /></Row>
     </Col>
   )
 }
