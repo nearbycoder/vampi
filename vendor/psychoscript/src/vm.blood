@@ -4093,8 +4093,37 @@ priv fn vm_fuel_settle(mut vm: Vm, fuel_batch: u32, fuel: u32) -> (u32, u32) {
 // Native dispatch by id range
 // ---------------------------------------------------------------------------
 
-/// Routes a built-in call to the module that owns its native-id range.
+/// How large a value has to be for a built-in on it to count as long.
+priv const VM_LONG: u64 = 4096u64
+
+/// Whether a built-in may take long on `given`.
+priv fn vm_is_long(vm: Vm, given: Slot) -> bool {
+    if vm_val_is_num(given) { return false }
+    let s: Slot = lbl_see_through(vm, given)
+    if val_is_big(s) { return true }
+    if val_is_str(s) { return str_len_utf16(vm.strs, val_as_id(s)) > VM_LONG }
+    if !val_is_obj(s) { return false }
+    let id: u64 = val_as_id(s).to_u64()
+    if id >= vm.heap.objs.len() { return false }
+    let kind: u8 = vm.heap.objs[id].kind
+    let p: u64 = vm.heap.objs[id].payload.to_u64()
+    if kind == KIND_ARRAY { return p < vm.heap.arrays.len() && vm.heap.arrays[p].len() > VM_LONG }
+    if kind == KIND_TYPED_VIEW { return p < vm.heap.typed_views.len() && vm.heap.typed_views[p].byte_len > VM_LONG }
+    if kind == KIND_STORAGE { return p < vm.heap.storages.len() && vm.heap.storages[p].data.len() > VM_LONG }
+    vm.heap.objs[id].props.len() > VM_LONG
+}
+
+/// Runs a built-in, then looks at the clock if it was given much: one such call may take as long as
+/// thousands of instructions, so a loop over them would otherwise pass its time limit by far.
 priv fn vm_dispatch_native(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    let long: bool = vm.limits.has_timeout_ms && (vm_is_long(vm, this_val) || (args.len() > 0u64 && vm_is_long(vm, args[0u64])) || (args.len() > 1u64 && vm_is_long(vm, args[1u64])))
+    let out: Slot = vm_route_native(mut vm, native_id, data, this_val, args, is_ctor)
+    if long || (vm.limits.has_timeout_ms && vm_is_long(vm, out)) { let _: bool = vm_check_limits(mut vm, 0u64) }
+    out
+}
+
+/// Routes a built-in call to the module that owns its native-id range.
+priv fn vm_route_native(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     if native_id >= 800u32 {
         return std_host_dispatch(mut vm, native_id, data, this_val, args, is_ctor)
     }

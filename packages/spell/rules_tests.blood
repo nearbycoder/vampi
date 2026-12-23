@@ -170,6 +170,23 @@ test "hostile answers change nothing about the program that reads them" {
     }
 }
 
+test "a question the settings answered is gone, and answering it late sends nothing twice" {
+    provide { std.sys.Clock.Fixed } {
+        for mode in [Mode.Auto, Mode.Off] {
+            let w = world("try { await slack.slack_send_message('#a', 'x') } catch (e) {}\nawait linear.create_issue('y'); return 'end'")
+            assert w.asked.len() == 1
+            for t in mut w.book.tools { if t.service == "slack" { t.mode = mode } }
+            let t = w.run.recover(w.book)
+            w.take(t)
+            assert w.sent.len() == (if mode == .Auto { 1u64 } else { 0u64 })
+            for say in ["once", "deny"] { w.take(w.run.decided(w.book, "q1", say)) }
+            w.live()
+            assert same(w.tools(), if mode == .Auto { "slack_send_message create_issue" } else { "create_issue" })
+            assert w.run.state() == .Done
+        }
+    }
+}
+
 test "a tool turned off while a question is open is not used" {
     provide { std.sys.Clock.Fixed } {
         let w = world("try { await slack.slack_send_message('#a', 'x') } catch (e) { return e.message }")

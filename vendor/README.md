@@ -15,6 +15,8 @@ Changes:
   (`snap_from_bytes_as`); with labels on, the program went on at the wrong instruction.
 - `src/builtin/json.blood`: writing JSON checks the limits as it goes, so an object whose parts are shared cannot run for ever.
 - `src/host.blood`: looking for forgotten promises in arguments visits shared parts once, and sees through labels.
+- `src/vm.blood`: with a time limit, the clock is also looked at after every built-in that was given or made
+  something large, and not only every 4,096 instructions.
 - `src/vm/ops.blood`: with a heap limit, `+` on texts that together are too long throws "Invalid string length", as
   elsewhere. It cut the result without a word and spent the time to copy it again and again.
 - Labels held on in more places, all proven by `packages/spell/washing_tests.blood`:

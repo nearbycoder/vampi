@@ -242,7 +242,7 @@ pub fn Run.decided(mut run: Run, b: Book, id: str, choice: str) -> Turn needs { 
         let ids: Vec<u64> = []
         for c in q.calls {
             if !unsure && !is_denied(run.note, c.service, c.tool) { run.note.denied.push(Pair { service: c.service.clone(), tool: c.tool.clone() }) }
-            if c.id > 0 { ids.push(c.id) }
+            if is_open(run.note, c.id) { ids.push(c.id) }
         }
         for c in ids { if call_at(run.note, c) is .Some(at) { run.note.calls[at].state = if unsure { .Left } else { .Refused } } }
         for c in ids {
@@ -263,6 +263,7 @@ pub fn Run.decided(mut run: Run, b: Book, id: str, choice: str) -> Turn needs { 
     }
     for c in q.calls {
         if call_at(run.note, c.id) is .Some(at) {
+            if !is_open(run.note, c.id) { continue }
             run.note.calls[at].state = .Ready
             if unsure { run.note.calls[at].again += 1 } else { run.note.calls[at].allowed = choice.clone() }
         } else {
@@ -314,6 +315,9 @@ priv fn call_at(n: Note, id: u64) -> Option<u64> {
     for i in 0..n.calls.len() { if n.calls[i].id == id { return .Some(i) } }
     .None
 }
+
+/// Whether a call still waits for a person.
+priv fn is_open(n: Note, id: u64) -> bool { if call_at(n, id) is .Some(at) { n.calls[at].state == .Waits || n.calls[at].state == .Unsure } else { false } }
 
 priv fn is_denied(n: Note, service: str, tool: str) -> bool { for d in n.denied { if d.service == service && d.tool == tool { break true } } else { false } }
 
@@ -548,20 +552,20 @@ priv fn arguments(args: Vec<ps.Value>, schema: std.json.Value) -> Given {
             if args[i].unlabeled() is .Object { keys, values } {
                 for j in 0..keys.len() {
                     if used.contains(keys[j]) { g.bad = "`${keys[j]}` is given twice"; continue }
-                    put_arg(mut out, mut g, mut used, keys[j], values[j], labels, schema)
+                    put_arg(mut out, mut g, mut used, keys[j], values[j], labels)
                 }
             }
             continue
         }
         if args[i].unlabeled() is .Undefined { if free.len() > 0 { used.push(free) }; continue }
         if free.len() == 0 { g.bad = if order.len() == 0 { "it takes no arguments" } else { "it takes at most ${order.len()} arguments" }; break }
-        put_arg(mut out, mut g, mut used, free, args[i], [], schema)
+        put_arg(mut out, mut g, mut used, free, args[i], [])
     }
     g.value = as_wanted(out.finish(), schema, schema)
     g
 }
 
-priv fn put_arg(mut out: std.json.ObjectBuilder, mut g: Given, mut used: Vec<str>, key: str, v: ps.Value, more: Vec<str>, _schema: std.json.Value) {
+priv fn put_arg(mut out: std.json.ObjectBuilder, mut g: Given, mut used: Vec<str>, key: str, v: ps.Value, more: Vec<str>) {
     used.push(key.clone())
     let from = more.clone()
     let bad = ""
@@ -620,6 +624,11 @@ priv fn go_on(mut run: Run, b: Book, move grants: Vec<Grant>) -> Turn needs { st
         if !again { break }
     }
     if over(run) { return Turn { allow: grants, ..turn_of(run) } }
+    // The settings may have answered an open question in the meantime. What is left is asked anew.
+    if run.note.question.clone() is .Some(q) {
+        let whole = for c in q.calls { if c.id > 0 && !is_open(run.note, c.id) { break false } } else { true }
+        if !whole { run.note.question = .None; run.note.state = .Working }
+    }
     let reading: u64 = 0
     let busy: Vec<str> = []
     for c in run.note.calls { if c.state == .Sent { if c.reads { reading += 1 } else { busy.push(c.service.clone()) } } }
