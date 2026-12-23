@@ -87,7 +87,7 @@ for (const name of names.length ? names : all) {
     if (kind && !bad.includes(name)) {
       await s.stop(); await s.start('--pair')
       s.token = (await (await s.post('/api/pair', { code: s.code, device: 'A second device' })).json()).token
-      const p = await person(s), rows = JSON.stringify(await p.want({ kind })), gone = words.split(' ').filter(w => !rows.includes(w))
+      const p = await person(s), rows = JSON.stringify(await p.want({ kind })), gone = words.match(/("[^"]*"|[^ "])+/g).filter(w => !rows.includes(w))
       p.close()
       console.log(gone.length ? `BAD the server has no ${gone.join(', ')} in ${kind}: ${rows.slice(0, 600)}` : `ok  the server has ${words} in ${kind}`)
       if (gone.length) bad.push(name)
