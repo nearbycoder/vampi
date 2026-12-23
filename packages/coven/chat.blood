@@ -46,12 +46,10 @@ priv fn ask(who: Who, prompt: str, about: str, mut fx: Vec<Effect>) needs { sql.
         chat = crypt.patch("chats", "", o.finish(), "vampi")?
         set_seat(who, "chat", text(chat))?
     }
-    if chat_field(chat, "status")? == "running" {
-        let _ = say(chat, "user", words, "queued")?
-        return
-    }
-    let _ = say(chat, "user", words, "sent")?
-    start(chat, with_context(who, words, about)?, who, mut fx)?
+    let waits = chat_field(chat, "status")? == "running"
+    let id = say(chat, "user", words, if waits { "queued" } else { "sent" })?
+    update("messages", id, asked_on(who, about)?)?
+    if !waits { start(chat, with_context(who, chat, [id])?, who, mut fx)? }
 }
 
 priv fn start(chat: str, words: str, who: Who, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -155,7 +153,7 @@ priv fn tool_words(name: str) -> str {
     let known = [
         ("guide", "Reading the guide"), ("list_views", "Looking around"), ("get_view", "Reading a screen"),
         ("put_view", "Drawing a screen"), ("edit_view", "Changing a screen"), ("preview_view", "Checking its work"),
-        ("list_records", "Reading records"), ("put_record", "Writing a record"), ("delete_record", "Removing a record"),
+        ("list_records", "Reading records"), ("put_record", "Writing a record"), ("put_records", "Writing records"), ("delete_record", "Removing a record"),
         ("open_view", "Opening a screen"), ("set_state", "Setting a filter"), ("undo", "Undoing"), ("history", "Checking history"),
     ]
     for k in known { if bare == k.0 || bare.ends_with(".${k.0}") { return k.1.clone() } }
@@ -191,7 +189,11 @@ pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { sql.Db, std.
     let .Some(c) = crypt.get("chats", chat)? else { return }
     close_text(chat)?
     close_asks(chat)?
-    if trouble.len() > 0 { let _ = say(chat, "note", trouble, "failed")? }
+    if trouble.len() > 0 {
+        let _ = say(chat, "note", trouble, "failed")?
+        // What this turn was given may never have reached the agent.
+        update_chat(chat, one("given", .Null))?
+    }
     let o = std.json.object()
     o.push("status", text("idle"))
     o.push("activity", .Null)
@@ -203,13 +205,14 @@ pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { sql.Db, std.
         let status = glamour.str_at(m, "status")
         if status == "running" { update("messages", id, one("status", text("failed")))? }
         if status == "queued" {
-            waiting.push(glamour.str_at(m, "text"))
+            waiting.push(id.clone())
             update("messages", id, one("status", text("sent")))?
         }
     }
     let seat = glamour.str_at(c, "who").split("/")
     if waiting.len() > 0 && seat.len() == 2 {
-        start(chat, std.text.join(waiting, "\n\n"), Who { device: seat[0].clone(), client: seat[1].clone() }, mut fx)?
+        let who = Who { device: seat[0].clone(), client: seat[1].clone() }
+        start(chat, with_context(who, chat, waiting)?, who, mut fx)?
     }
 }
 

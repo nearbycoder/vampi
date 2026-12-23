@@ -341,12 +341,34 @@ priv struct Build {
     lists: Vec<(str, str)> = [],
     /// Set by [[review]].
     noting: bool = false,
-    blanks: Vec<Blank> = [],
-    idle: Vec<Problem> = [],
+    blanks: Vec<Tally> = [],
+    idle: Vec<Tally> = [],
 }
 
-/// How often a template drew nothing, over every time it was drawn.
-priv struct Blank { path: str, expr: str, drawn: u64, blank: u64 }
+/// How often something in a view came out as nothing, over every time it was drawn.
+priv struct Tally { path: str, what: str, drawn: u64, blank: u64 }
+
+priv fn count(mut all: Vec<Tally>, path: str, what: str, is_blank: bool) {
+    let blank: u64 = if is_blank { 1 } else { 0 }
+    for i in 0..all.len() {
+        if all[i].path == path && all[i].what == what {
+            all[i].drawn += 1
+            all[i].blank += blank
+            return
+        }
+    }
+    all.push(Tally { path: path.clone(), what: what.clone(), drawn: 1, blank })
+}
+
+/// What was never anything else, as problems.
+priv fn always_blank(all: Vec<Tally>) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    for x in all {
+        let times = if x.drawn > 1 { ", all ${x.drawn} times" } else { "" }
+        if x.blank == x.drawn { out.push(Problem { path: x.path.clone(), message: "${x.what}$times" }) }
+    }
+    out
+}
 
 /// The screen for `view`, with `outlet` drawn wherever the view has an `outlet` node.
 ///
@@ -367,11 +389,7 @@ pub struct Review { root: std.json.Value, blanks: Vec<Problem>, idle: Vec<Proble
 pub fn review(mut s: Scope, view: std.json.Value) -> Review needs { Records } {
     let b = Build { outlet: std.json.Value.Null, from: show(lookup(s, "view.id")), noting: true }
     let root = build(mut s, view, mut b)
-    let blanks: Vec<Problem> = []
-    for x in b.blanks {
-        if x.blank == x.drawn { blanks.push(Problem { path: x.path.clone(), message: "`{${x.expr}}` is blank${if x.drawn > 1 { " all ${x.drawn} times" } else { "" }}" }) }
-    }
-    Review { root, blanks, idle: b.idle.clone() }
+    Review { root, blanks: always_blank(b.blanks), idle: always_blank(b.idle) }
 }
 
 priv fn build(mut s: Scope, view: std.json.Value, mut b: Build) -> std.json.Value needs { Records } {
@@ -427,16 +445,7 @@ priv fn note_blanks(s: Scope, v: std.json.Value, path: str, mut b: Build) {
             let first = expr.split(".")[0]
             if expr.contains("|") || first == "state" || first == "form" || first == "chat" || first == "env" { continue }
             let found = lookup(s, expr)
-            let blank: u64 = if found.is_null() || found.as_str() == .Some("") { 1 } else { 0 }
-            let known = false
-            for i in 0..b.blanks.len() {
-                if b.blanks[i].path == path && b.blanks[i].expr == expr {
-                    known = true
-                    b.blanks[i].drawn += 1
-                    b.blanks[i].blank += blank
-                }
-            }
-            if !known { b.blanks.push(Blank { path: path.clone(), expr: expr.clone(), drawn: 1, blank }) }
+            count(mut b.blanks, path, "`{$expr}` is blank", found.is_null() || found.as_str() == .Some(""))
         }
     }
 }
@@ -499,7 +508,7 @@ priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, path: str, depth: u
             s.pop_to(at)
         }
         b.rec = outer
-        if rows.len() == 0 && b.noting { b.idle.push(Problem { path: path.clone(), message: if of.len() > 0 { "no `$of` to show" } else { "nothing to show" } }) }
+        if b.noting { count(mut b.idle, path, if of.len() > 0 { "no `$of` to show" } else { "nothing to show" }, rows.len() == 0) }
         if rows.len() == 0 && v.get_view("empty") is .Some(e) { node(mut s, e, "$key/empty", below(b, path, ".empty"), depth + 1, mut b, mut out) }
     } else if kind == "group" {
         children(mut s, v, path, depth + 1, mut b, mut out)
