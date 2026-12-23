@@ -2,10 +2,13 @@
 /// lines into events and replies; [[run]] moves the bytes.
 namespace harness
 
-priv enum Phase { Initialize, Open, Model, Prompt }
+priv enum Phase { Initialize, Open, Configure, Prompt }
 
 /// A permission request the person has not answered. `rpc` is the agent's request id as JSON.
 priv struct Asked { id: str, rpc: str }
+
+/// A tool the agent called, as last reported.
+priv struct Call { id: str, name: str, status: str, input: str, output: str }
 
 priv struct Acp {
     job: Job,
@@ -16,8 +19,19 @@ priv struct Acp {
     /// The id of the request we wait on.
     waiting: i64 = 0,
     session: str = "",
+    /// What the agent said it can do.
+    can: std.json.Value = .Null,
+    /// The agent's settings, such as its model, as it last listed them.
+    settings: Vec<std.json.Value> = [],
+    /// The settings asked for in this turn, by category.
+    asked_for: Vec<str> = [],
+    /// What each setting was before a job changed it, by category. A blank job goes back to it.
+    before: Vec<(str, str)> = [],
     /// Set when `job.system` travels in the prompt, because the agent takes no system prompt.
     inline_system: bool = false,
+    /// The `job.system` this session already has.
+    told: str = "",
+    calls: Vec<Call> = [],
     asked: Vec<Asked> = [],
     asks: u64 = 0,
     /// Lines to send, oldest first.
@@ -53,7 +67,7 @@ priv fn request(mut a: Acp, move phase: Phase, method: str, params: std.json.Val
 }
 
 priv fn acp_start(job: Job, tag: str) -> Acp {
-    let a = Acp { job: job.clone(), tag: tag.clone() }
+    let a = Acp { job: job.clone(), tag: tag.clone(), told: if job.session.is_empty() { "" } else { job.system.clone() } }
     let none = std.json.Value.Bool { value: false }
     request(mut a, .Initialize, "initialize", obj([
         ("protocolVersion", std.json.Value.from_i64(1)),
@@ -66,6 +80,27 @@ priv fn acp_start(job: Job, tag: str) -> Acp {
     a
 }
 
+/// Whether [[acp_next]] may follow: the agent itself ended the last turn, so nothing of it is
+/// still to come.
+priv fn acp_ready(a: Acp) -> bool {
+    a.turn.end is .Some(_) && (a.phase is .Configure || a.phase is .Prompt)
+}
+
+/// Starts another turn on a connection that is [[acp_ready]]. Program and session stay open, so the
+/// agent loads nothing again. New words or a new address or token for Vampi's tools reach it by
+/// resuming the session where it is, which takes about a tenth of a second.
+priv fn acp_next(mut a: Acp, job: Job) {
+    let same = job.mcp_url == a.job.mcp_url && job.mcp_token == a.job.mcp_token && job.system == a.job.system
+    a.job = job.clone()
+    a.job.session = a.session.clone()
+    a.turn = Turn {}
+    a.calls.clear()
+    a.asked.clear()
+    a.asked_for.clear()
+    a.out.clear()
+    if same { configure(mut a) } else { open_session(mut a) }
+}
+
 /// One line from the agent.
 priv fn acp_line(mut a: Acp, line: str) -> Vec<Event> {
     let out: Vec<Event> = []
@@ -74,10 +109,8 @@ priv fn acp_line(mut a: Acp, line: str) -> Vec<Event> {
     let method = text(v, "method")
     let has_id = v.get_view("id") is .Some(_)
     if method == "session/update" {
-        // Replayed history and the work of an agent's own sub-sessions are not this turn's.
-        if a.phase is .Prompt && text(field(v, "params"), "sessionId") == a.session {
-            update(mut a, field(field(v, "params"), "update"), mut out)
-        }
+        // The work of an agent's own sub-sessions is not this turn's.
+        if text(field(v, "params"), "sessionId") == a.session { update(mut a, field(field(v, "params"), "update"), mut out) }
     } else if method == "session/request_permission" && has_id {
         permission(mut a, v, mut out)
     } else if !method.is_empty() {
@@ -88,7 +121,9 @@ priv fn acp_line(mut a: Acp, line: str) -> Vec<Event> {
     } else if has_id && field(v, "id").as_i64() == .Some(a.waiting) {
         let error = field(v, "error")
         if error.is_null() { reply(mut a, field(v, "result"), mut out) } else {
-            a.turn.end = .Some(.Failed { message: rpc_words(error) })
+            // The protocol's own number for "sign in first".
+            let signed_out = field(error, "code").as_i64() == .Some(-32000)
+            fail_run(mut a, if signed_out { "${called(a)} is signed out. Sign in from Settings, then try again." } else { rpc_words(error) })
         }
     }
     out
@@ -103,39 +138,45 @@ priv fn rpc_words(error: std.json.Value) -> str {
     if message.is_empty() { more } else { "$message: $more" }
 }
 
+/// The agent's name as people know it.
+priv fn called(a: Acp) -> str {
+    for x in agents() { if x.0 == a.job.agent { return x.2.clone() } }
+    a.job.agent.clone()
+}
+
 priv fn fail_run(mut a: Acp, message: str) { a.turn.end = .Some(.Failed { message: message.clone() }) }
 
 priv fn reply(mut a: Acp, result: std.json.Value, mut out: Vec<Event>) {
+    learn(mut a, result)
     match a.phase {
-        .Initialize => open_session(mut a, result),
+        .Initialize => {
+            a.can = field(result, "agentCapabilities")
+            let version = field(result, "protocolVersion").as_i64() ?? 0
+            if version != 1 {
+                fail_run(mut a, "${called(a)} speaks version $version of the agent protocol; Vampi speaks 1")
+            } else if !truth(field(a.can, "mcpCapabilities"), "http") {
+                fail_run(mut a, "${called(a)} cannot connect to Vampi's tools over HTTP; update it")
+            } else { open_session(mut a) }
+        }
         .Open => {
             if a.session.is_empty() { a.session = text(result, "sessionId") }
             if a.session.is_empty() {
-                fail_run(mut a, "${a.job.agent} opened no session")
+                fail_run(mut a, "${called(a)} opened no session")
                 return
             }
             out.push(.Session { id: a.session.clone() })
-            if a.job.model.is_empty() { prompt(mut a) } else { choose_model(mut a, result) }
+            configure(mut a)
         }
-        .Model => prompt(mut a),
+        .Configure => configure(mut a),
         .Prompt => a.turn.end = .Some(match text(result, "stopReason") {
             "end_turn" | "cancelled" => Event.Done,
-            why => Event.Failed { message: "${a.job.agent} stopped early: $why" },
+            why => Event.Failed { message: "${called(a)} stopped early: $why" },
         }),
     }
 }
 
-priv fn open_session(mut a: Acp, result: std.json.Value) {
-    let version = field(result, "protocolVersion").as_i64() ?? 0
-    if version != 1 {
-        fail_run(mut a, "${a.job.agent} speaks version $version of the agent protocol; Vampi speaks 1")
-        return
-    }
-    let can = field(result, "agentCapabilities")
-    if !truth(field(can, "mcpCapabilities"), "http") {
-        fail_run(mut a, "${a.job.agent} cannot connect to Vampi's tools over HTTP; update it")
-        return
-    }
+priv fn open_session(mut a: Acp) {
+    let can = a.can.clone()
     let sessions = field(can, "sessionCapabilities")
     let server = obj([
         ("type", s("http")), ("name", s("vampi")), ("url", s(a.job.mcp_url)),
@@ -154,7 +195,7 @@ priv fn open_session(mut a: Acp, result: std.json.Value) {
     if !a.job.system.is_empty() && !appends(google) {
         if !field(sessions, "systemPrompt").is_null() {
             params.push(("systemPrompt", obj([("mode", s("append")), ("content", array([text_block(a.job.system)]))])))
-        } else { a.inline_system = !resumes }
+        } else { a.inline_system = a.told != a.job.system }
     }
     if !resumes {
         request(mut a, .Open, "session/new", obj(params))
@@ -167,54 +208,162 @@ priv fn open_session(mut a: Acp, result: std.json.Value) {
     } else if truth(can, "loadSession") {
         request(mut a, .Open, "session/load", obj(params))
     } else {
-        fail_run(mut a, "${a.job.agent} cannot continue an earlier session")
+        fail_run(mut a, "${called(a)} cannot continue an earlier session")
     }
 }
 
 priv fn appends(google: std.json.Value) -> bool { truth(field(google, "systemPrompt"), "append") }
 
-priv fn choose_model(mut a: Acp, result: std.json.Value) {
-    for o in list(result, "configOptions") {
-        if text(o, "category") == "model" || text(o, "id") == "model" {
-            let offered = false
-            for c in list(o, "options") {
-                if text(c, "value") == a.job.model { offered = true }
-                for g in list(c, "options") { if text(g, "value") == a.job.model { offered = true } }
-            }
-            if offered {
-                let params = obj([("sessionId", s(a.session)), ("configId", s(text(o, "id"))), ("value", s(a.job.model))])
-                request(mut a, .Model, "session/set_config_option", params)
-                return
-            }
+/// Sets the model, then how hard it thinks, then sends the prompt. Each answer comes back here,
+/// because the efforts on offer depend on the model. Both agents list the two as settings.
+priv fn configure(mut a: Acp) {
+    for kind in ["model", "thought_level"] {
+        if a.asked_for.contains(kind) { continue }
+        let chosen = if kind == "model" { a.job.model.clone() } else { a.job.effort.clone() }
+        let found: Option<std.json.Value> = .None
+        for o in a.settings { if text(o, "category") == kind || text(o, "id") == kind { found = .Some(o.clone()) } }
+        let .Some(setting) = found else {
+            // A model that thinks only one way lists no efforts, so there is nothing to set.
+            if kind == "thought_level" || chosen.is_empty() { continue }
+            fail_run(mut a, "${called(a)} does not let Vampi choose a model. Set the model to its default, or update ${called(a)}.")
+            return
         }
+        let now = text(setting, "currentValue")
+        let wanted = chosen.clone()
+        if chosen.is_empty() { for b in a.before { if b.0 == kind { wanted = b.1.clone() } } }
+        if wanted.is_empty() || wanted == now { continue }
+        let offered = values(setting)
+        if !offered.contains(wanted) {
+            // What a blank choice goes back to may not exist for a new model; the vendor's pick stands.
+            if chosen.is_empty() { continue }
+            fail_run(mut a, if kind == "model" { "${called(a)} no longer offers the model $wanted. Choose another model." } else {
+                "This model has no effort called $wanted. Choose one of: ${std.text.join(offered, ", ")}."
+            })
+            return
+        }
+        let known = false
+        for b in a.before { if b.0 == kind { known = true } }
+        if !known { a.before.push((kind.clone(), now)) }
+        a.asked_for.push(kind.clone())
+        request(mut a, .Configure, "session/set_config_option", obj([
+            ("sessionId", s(a.session)), ("configId", s(text(setting, "id"))), ("value", s(wanted)),
+        ]))
+        return
     }
-    fail_run(mut a, "${a.job.agent} offers no model named ${a.job.model}")
+    prompt(mut a)
+}
+
+/// Every value a setting offers. They may come in groups.
+priv fn values(setting: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in list(setting, "options") {
+        let inner = list(o, "options")
+        if inner.is_empty() { out.push(text(o, "value")) }
+        for g in inner { out.push(text(g, "value")) }
+    }
+    out
+}
+
+/// Keeps the agent's settings when `v` lists them.
+priv fn learn(mut a: Acp, v: std.json.Value) {
+    let settings = list(v, "configOptions")
+    if !settings.is_empty() { a.settings = settings }
 }
 
 priv fn prompt(mut a: Acp) {
     let blocks: Vec<std.json.Value> = []
     if a.inline_system { blocks.push(text_block(a.job.system)) }
+    a.inline_system = false
+    a.told = a.job.system.clone()
     blocks.push(text_block(a.job.prompt))
     let params = obj([("sessionId", s(a.session)), ("prompt", array(blocks))])
     request(mut a, .Prompt, "session/prompt", params)
 }
 
 priv fn update(mut a: Acp, u: std.json.Value, mut out: Vec<Event>) {
+    learn(mut a, u)
+    // An agent replays history while it loads a session.
+    if !(a.phase is .Prompt) { return }
     match text(u, "sessionUpdate") {
         "agent_message_chunk" => say(mut a.turn, text(field(u, "content"), "text"), mut out),
         "agent_thought_chunk" => think(text(field(u, "content"), "text"), mut out),
-        "tool_call" | "tool_call_update" => {
-            let status = match text(u, "status") { "completed" => "done", "failed" => "failed", _ => "running" }
-            tool(mut a.turn, text(u, "toolCallId"), tool_name(text(u, "title")), status, mut out)
-        }
+        "tool_call" | "tool_call_update" => called_tool(mut a, u, mut out),
         _ => {}
     }
 }
 
+/// Reports a tool when something about it is new. An update carries only what changed.
+priv fn called_tool(mut a: Acp, u: std.json.Value, mut out: Vec<Event>) {
+    a.turn.gap = true
+    let id = text(u, "toolCallId")
+    let at = a.calls.len()
+    for i in 0..a.calls.len() { if a.calls[i].id == id { at = i } }
+    let fresh = at == a.calls.len()
+    if fresh {
+        let name = text(u, "name")
+        a.calls.push(Call { id: id.clone(), name: bare_name(if name.is_empty() { text(u, "title") } else { name }), status: "running", input: "", output: "" })
+    }
+    let was = a.calls[at].clone()
+    let now = was.clone()
+    match text(u, "status") {
+        "completed" => now.status = "done",
+        "failed" => now.status = "failed",
+        "" => {}
+        _ => now.status = "running",
+    }
+    let input = tool_input(field(u, "rawInput"))
+    if !input.is_empty() { now.input = input }
+    let output = tool_output(u)
+    if !output.is_empty() { now.output = output }
+    if !fresh && now.status == was.status && now.input == was.input && now.output == was.output { return }
+    out.push(.Tool { id, name: now.name.clone(), status: now.status.clone(), input: now.input.clone(), output: now.output.clone() })
+    a.calls[at] = now
+}
+
+/// `put_view` for `vampi_put_view` and `mcp_vampi_put_view`. Antigravity puts eight letters more in
+/// front once a session was resumed with a new token: `mcp_vampi_89d1c8f1_put_view`.
+priv fn bare_name(raw: str) -> str {
+    let name = tool_name(if raw.starts_with("mcp_vampi_") { "Run $raw" } else { raw.clone() })
+    if name == raw || name.len() < 10 || name.byte(8) != '_' { return name }
+    for i in 0..8 {
+        let c = name.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return name }
+    }
+    name[9..name.len()].clone()
+}
+
+/// The arguments as JSON, or blank when there are none yet. Antigravity adds its own words about the
+/// call to them, which the tool did not ask for.
+priv fn tool_input(raw: std.json.Value) -> str {
+    let .Object { keys, values } = raw else { return if raw.is_null() { "" } else { raw.encode() } }
+    let kept: Vec<(str, std.json.Value)> = []
+    for i in 0..keys.len() {
+        if keys[i] != "toolSummary" && keys[i] != "toolAction" { kept.push((keys[i].clone(), values[i].clone())) }
+    }
+    if kept.is_empty() { "" } else { obj(kept).encode() }
+}
+
+/// What a tool said: its text blocks, or else its raw answer.
+priv fn tool_output(u: std.json.Value) -> str {
+    let said: Vec<str> = []
+    for c in list(u, "content") {
+        let words = text(field(c, "content"), "text")
+        if !words.is_empty() { said.push(words) }
+    }
+    if !said.is_empty() { return std.text.join(said, "\n") }
+    let raw = field(u, "rawOutput")
+    if raw.as_str() is .Some(words) { return words.clone() }
+    for key in ["output", "error", "message"] { if !text(raw, key).is_empty() { return text(raw, key) } }
+    ""
+}
+
 priv fn permission(mut a: Acp, v: std.json.Value, mut out: Vec<Event>) {
     let call = field(field(v, "params"), "toolCall")
+    called_tool(mut a, call, mut out)
     let title = text(call, "title")
-    for t in a.turn.tools { if title.is_empty() && t.0 == text(call, "toolCallId") { title = t.1.clone() } }
+    for c in a.calls {
+        if c.id == text(call, "toolCallId") && (title.is_empty() || title.contains("vampi_")) { title = "Use ${c.name}" }
+    }
     a.asks += 1
     let id = "${a.tag}x${a.asks}"
     let options = [Choice { id: text(o, "optionId"), name: text(o, "name") } for o in list(field(v, "params"), "options")]
