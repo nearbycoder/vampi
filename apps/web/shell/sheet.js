@@ -380,10 +380,20 @@ export class Core {
       this.said.push(plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, long)))
     }
   }
+  waiting() { this.e.count_sheet(this.h, this.head, 4); return new Uint32Array(this.e.memory.buffer, this.head, 4)[3] > 0 }
+  hasFields() { return this.e.fields_sheet(this.h) > 0 }
+  // What a person did. Each says whether the page has to be painted again.
+  point(what, x, y, touch, real, now) { return !!this.e.point_sheet(this.h, what, x, y, touch ? 1 : 0, real ? 1 : 0, now) }
+  wheel(x, y, dx, dy, eased, now) { return !!this.e.wheel_sheet(this.h, x, y, dx, dy, eased ? 1 : 0, now) }
+  key(name, shift, mod, real) { const n = this.put(name); return !!this.e.key_sheet(this.h, shift ? 1 : 0, mod ? 1 : 0, real ? 1 : 0, this.ptr, n) }
+  edit(i) { this.e.edit_sheet(this.h, i) }
+  reveal(i) { this.e.reveal_sheet(this.h, i) }
+  type(i, enter, value) { const n = this.put(value); this.e.type_sheet(this.h, i, enter ? 1 : 0, this.ptr, n) }
   tell(what) { return this.get(this.e.tell_sheet(this.h, what) >>> 0, (p, room) => this.e.read_sheet_out(this.h, p, room)) }
   says() {
     this.e.count_sheet(this.h, this.head, 4)
     const n = new Uint32Array(this.e.memory.buffer, this.head, 4)[3]
+    this.waits = 0
     return n ? this.get(n, (p, room) => this.e.read_sheet_says(this.h, p, room)).trim().split('\n').map(l => JSON.parse(l)) : []
   }
 }

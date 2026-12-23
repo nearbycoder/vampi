@@ -282,12 +282,37 @@ pub fn Sheet.press(mut s: Sheet, x: f32, y: f32, touch: bool, now: f64) -> bool 
         if s.hand.press != 0 && s.hand.drag != 0 { break }
         j = if n.kind is .Layer { NONE } else { n.parent }
     }
+    if touch && s.hand.press == 0 && s.hand.drag == 0 { s.hand.press = s.near(x, y) }
     s.held = s.hot.clone()
+    if s.hand.press != 0 && s.held.len() == 0 { s.held.push(s.hand.press) }
     // Nothing here is only pressed, so it follows the pointer from the start.
     if s.hand.drag != 0 && s.hand.press == 0 {
         if !touch || s.scroller(over, false, 0.0) == 0 && s.scroller(over, true, 0.0) == 0 { let _ = s.start_drag() }
     }
     true
+}
+
+/// How much further than its edges a finger may touch something: small things answer as if they were 44 points large.
+priv fn Sheet.reach_of(s: Sheet, i: u64) -> f32 { let b = s.seen[i].at; std.num.clamp<f32>((44.0 - std.num.min<f32>(b.w, b.h)) / 2.0, 0.0, 14.0) }
+/// What a finger beside everything meant: the nearest small thing that takes a press.
+priv fn Sheet.near(s: Sheet, x: f32, y: f32) -> u64 {
+    let best: f32 = 1.0e9
+    let found: u64 = 0
+    let q = s.order.len()
+    while q > 0 {
+        q -= 1
+        let i = s.order[q].to_u64()
+        let n = s.tree.nodes[i]
+        if n.kind is .Layer { return found }
+        // An action only a person may start has to be hit.
+        if !n.presses() || n.kind.shape() || n.kind is .Run | .Trusted { continue }
+        let b = s.seen[i].at
+        if !s.seen[i].shown.has(x, y) || !b.wider(s.reach_of(i)).has(x, y) { continue }
+        let dx = std.num.max<f32>(std.num.max<f32>(b.x - x, x - b.x - b.w), 0.0)
+        let dy = std.num.max<f32>(std.num.max<f32>(b.y - y, y - b.y - b.h), 0.0)
+        if dx * dx + dy * dy < best { best = dx * dx + dy * dy; found = n.key }
+    }
+    found
 }
 
 /// A finger stayed where it was. A thing that is dragged and pressed starts to move then.
@@ -331,7 +356,7 @@ pub fn Sheet.release(mut s: Sheet, x: f32, y: f32, now: f64, real: bool) -> bool
         while s.tree.nodes[up].kind is .Run { up = s.tree.nodes[up].parent.to_u64() }
         s.focus = n.key
         if n.kind is .Trusted { if real && s.steady(i) { s.trust_said(i) } }
-        else if s.seen[up].at.has(x, y) {
+        else if s.seen[up].at.wider(if h.touch { s.reach_of(up) + 6.0 } else { 0.0 }).has(x, y) {
             if up != i { s.seen[i] = s.seen[up] }
             s.fire_press(i, x, y)
         }
