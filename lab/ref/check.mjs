@@ -69,6 +69,8 @@ export const paint = async (e, p, html = pageHtml) => { // draws, measures what 
   e.draw(); const f = `${ROOT}/lab/out/.p${process.pid}-${Math.random().toString(36).slice(2)}.html`; fs.writeFileSync(f, html(e.tree)); await p.goto('file://' + f); fs.unlinkSync(f)
   const z = await sizeOf(p); if (z.length) { for (const [k, w, h] of z) e.sizes.set(k, { w, h }); e.draw(); await p.evaluate(h => { document.querySelector('#v').innerHTML = h }, body(e.tree)) }
   await p.evaluate(() => document.fonts.ready)
+  // What hangs under a button stays inside the window, as clients keep it.
+  await p.evaluate(() => { for (const el of document.querySelectorAll('[data-place=under]')) { const r = el.firstElementChild.getBoundingClientRect(), dx = Math.min(0, innerWidth - 8 - r.right), dy = r.bottom > innerHeight - 8 && r.height < el.parentElement.getBoundingClientRect().top ? -r.height - el.parentElement.offsetHeight - 8 : 0; el.style.transform = `translate(${dx}px,${dy}px)` } })
 }
 if (process.argv[1] === import.meta.filename) {
   const args = process.argv.slice(2), opt = n => { const i = args.indexOf('--' + n); return i < 0 ? null : args.splice(i, 2)[1] }, flag = n => { const i = args.indexOf('--' + n); return i >= 0 && !!args.splice(i, 1) }
