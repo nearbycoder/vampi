@@ -39,12 +39,28 @@ window.fetch = async (url, init = {}) => {
 // Nothing is kept, and a reload starts over. The client finds itself paired.
 self.kept = new Map([['homes', JSON.stringify({ front: env.id, homes: [env] })]])
 
+// The address of the page around stays its own: where this client is does not go into the history of the browser.
+history.pushState = history.replaceState.bind(history)
+history.back = () => {}
+
 // A screen in a page must not take the focus, scroll the page, or stop its wheel until it is used.
 let used = false
 addEventListener('pointerdown', () => { used = true }, true)
 addEventListener('blur', () => { if (document.activeElement?.tagName !== 'IFRAME') used = false })
+self.use = () => { used = true }
 const focus = HTMLElement.prototype.focus
 HTMLElement.prototype.focus = function () { if (used) focus.call(this, { preventScroll: true }) }
-addEventListener('wheel', ev => { if (!used) ev.stopImmediatePropagation() }, { capture: true, passive: true })
+addEventListener('wheel', ev => { if (!used && !self.whole) ev.stopImmediatePropagation() }, { capture: true, passive: true })
 
 await import('./client.js')
+// Tells the page around when what it wanted is on the screen: `await self.shows(path)`.
+const view = await self.vampi
+self.shows = async (path, style) => {
+  for (const from = performance.now(); performance.now() - from < 15000;) {
+    const t = view.core.told()
+    if (t.path === path && !t.waits && (!style || t.style === style)) { await new Promise(requestAnimationFrame); return true }
+    await new Promise(done => setTimeout(done, 16))
+  }
+  return false
+}
+parent.postMessage('vampi shows', location.origin)
