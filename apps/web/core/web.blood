@@ -1,0 +1,239 @@
+/// `vampi_client.core.Core` for a browser. What has `sheet` in its name is the same as in apps/web/sheet, so that
+/// apps/web/shell/view.js shows either. The rest is packages/client/README.md, call by call.
+namespace vampi_core
+
+struct State { core: vampi_client.core.Core, out: Vec<u8> = [], orders: Vec<u8> = [], trouble: str = "" }
+
+priv fn text(data: [u8]) -> str { std.text.from_utf8_lossy(data) }
+
+/// `about` is `{"seed","name","mac","from"}`; `seed` is hex. 0 when it cannot begin.
+@export("open_core")
+pub fn open_core(about: [u8], now: f64, wall: f64) -> u64 {
+    let v = std.json.Value.parse(text(about)) ?? std.json.Value.Null
+    let seed: u64 = 1
+    let hex = vampi_client.str_at(v, "seed")
+    for i in 0..hex.len() { let b = hex.byte(i); seed = seed.wrapping_mul(16).wrapping_add((if b >= 'a' { b - 'a' + 10 } else { b - '0' }).to_u64()) }
+    let device = vampi_client.core.Device { seed, name: vampi_client.str_at(v, "name"), mac: vampi_client.str_at(v, "mac") == "true", fields: true, from: vampi_client.str_at(v, "from") }
+    match vampi_client.core.Core.new(device, now, wall) {
+        .Ok(core) => std.hot.box_new<State>(State { core: move core })
+        .Err(_) => 0
+    }
+}
+
+/// Steps of the time zone, two numbers each: from when, and how many minutes local time is ahead then.
+@export("place_core")
+pub fn place_core(handle: u64, steps: [f64], locale: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let zone: Vec<stage.ZoneStep> = []
+    let i: u64 = 0
+    while i + 1 < steps.len() { zone.push(stage.ZoneStep { from: steps[i].to_i64(), minutes: steps[i + 1].to_i64() }); i += 2 }
+    s.core.place(zone, text(locale))
+}
+@export("size_sheet")
+pub fn size_sheet(handle: u64, w: f32, h: f32, scale: f32, top: f32, right: f32, bottom: f32, left: f32, still: bool) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.size(w, h, scale, [top, right, bottom, left])
+    s.core.still(still)
+}
+@export("start_core")
+pub fn start_core(handle: u64, address: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.start(text(address))
+}
+/// What was kept: for each name four bytes with its length and four with that of its text, then both.
+@export("came_core")
+pub fn came_core(handle: u64, data: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let kept: Vec<(str, str)> = []
+    let i: u64 = 0
+    while i + 8 <= data.len() {
+        let a = four(data, i)
+        let b = four(data, i + 4)
+        i += 8
+        if i + a + b > data.len() { break }
+        kept.push((text(data[i..i + a]), text(data[i + a..i + a + b])))
+        i += a + b
+    }
+    s.core.came(kept)
+}
+priv fn four(d: [u8], i: u64) -> u64 { d[i].to_u64() | (d[i + 1].to_u64() << 8) | (d[i + 2].to_u64() << 16) | (d[i + 3].to_u64() << 24) }
+
+/// The live connection `line`: 0 it opened, 1 bytes came, 2 it ended with `status`.
+@export("line_core")
+pub fn line_core(handle: u64, what: u32, line: f64, status: u32, data: [u8], now: f64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = line.to_u64()
+    if what == 0 { s.core.opened(n, now) } else if what == 1 { s.core.heard(n, data, now) } else { s.core.dropped(n, status, now) }
+}
+@export("answered_core")
+pub fn answered_core(handle: u64, n: f64, status: u32, body: [u8], now: f64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.answered(n.to_u64(), status, text(body), now)
+}
+/// What else happens: 0 the client is out of sight, 1 it is back, 2 there is a network, 3 the clock says `word` at `now`, 4 the
+/// person went to address `word`, 5 back, 6 safe mode. True when it did something.
+@export("tell_core")
+pub fn tell_core(handle: u64, what: u32, word: [u8], now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    match what {
+        0 => s.core.asleep(true, now), 1 => s.core.asleep(false, now), 2 => s.core.online(now)
+        3 => s.core.clock(now, std.num.parse_f64(text(word)) ?? now)
+        4 => s.core.visit(text(word), now)
+        5 => return s.core.back(now)
+        _ => s.core.help()
+    }
+    true
+}
+
+/// A turn of everything, and the picture. In how many milliseconds to come back, -1 when something happens, and -2 when the
+/// words in [[read_sheet_out]] have to be measured first: a line for each, its face, a space and the word.
+@export("frame_core")
+pub fn frame_core(handle: u64, now: f64) -> f64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return -1.0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let wake = s.core.frame(now)
+    if wake == vampi_client.core.MEASURE {
+        s.out.clear()
+        for w in s.core.sheet.type.wants { s.out.append_copy(std.bytes.of_str("${vampi_client.sheet.face_of(w.face)} ${w.text}\n")) }
+    }
+    wake
+}
+@export("learn_sheet")
+pub fn learn_sheet(handle: u64, widths: [f32]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    for i in 0..widths.len() { s.core.sheet.type.learn(i, widths[i]) }
+    s.core.sheet.type.learned()
+}
+@export("forget_sheet")
+pub fn forget_sheet(handle: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.sheet.type.forget()
+    s.core.sheet.stale = true
+}
+
+/// How many words the picture has, strings there are, which set of strings they are, how long the orders are that wait, which
+/// tree is shown, and how long [[read_sheet_out]] is.
+@export("count_sheet")
+pub fn count_sheet(handle: u64, mut out: [u32]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 6 { return }
+    for o in s.core.orders() { s.orders.append_copy(std.bytes.of_str(o.json())); s.orders.push('\n') }
+    out[0] = s.core.sheet.pic.ops.len().to_u32()
+    out[1] = s.core.sheet.type.said.len().to_u32()
+    out[2] = s.core.sheet.type.epoch
+    out[3] = s.orders.len().to_u32()
+    out[4] = s.core.sheet.shown
+    out[5] = s.out.len().to_u32()
+}
+@export("read_sheet_ops")
+pub fn read_sheet_ops(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.core.sheet.pic.ops.len()
+    if out.len() < n { return 0u32 }
+    for i in 0..n { out[i] = s.core.sheet.pic.ops[i] }
+    n.to_u32()
+}
+@export("read_sheet_said")
+pub fn read_sheet_said(handle: u64, i: u32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if i.to_u64() >= s.core.sheet.type.said.len() { return 0u32 }
+    put(std.bytes.of_str(s.core.sheet.type.said[i.to_u64()]).view_of(), mut out)
+}
+priv fn put(from: [u8], mut out: [u8]) -> u32 {
+    let n = from.len()
+    if n <= out.len() { for i in 0..n { out[i] = from[i] } }
+    n.to_u32()
+}
+@export("read_sheet_out")
+pub fn read_sheet_out(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    put(s.out.view_of(), mut out)
+}
+/// The orders, a line of JSON for each, and forgets them.
+@export("read_sheet_says")
+pub fn read_sheet_says(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = put(s.orders.view_of(), mut out)
+    if n.to_u64() <= out.len() { s.orders.clear() }
+    n
+}
+
+// What a person does. Each says whether there is something to paint.
+
+@export("point_sheet")
+pub fn point_sheet(handle: u64, what: u32, x: f32, y: f32, touch: bool, real: bool, now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let kind: vampi_client.core.Point = match what { 0 => .Move, 1 => .Down, 2 => .Up, 3 => .Leave, 4 => .Rest, _ => .Settle }
+    s.core.point(kind, x, y, touch, real, now)
+}
+@export("wheel_sheet")
+pub fn wheel_sheet(handle: u64, x: f32, y: f32, dx: f32, dy: f32, eased: bool, now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.wheel(x, y, dx, dy, eased, now)
+}
+@export("key_sheet")
+pub fn key_sheet(handle: u64, shift: bool, mod: bool, real: bool, name: [u8], now: f64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.key(text(name), shift, false, mod, real, now)
+}
+@export("edit_sheet")
+pub fn edit_sheet(handle: u64, i: i32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.edits(i)
+}
+@export("reveal_sheet")
+pub fn reveal_sheet(handle: u64, i: u32) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if i.to_u64() < s.core.sheet.tree.nodes.len() { s.core.sheet.reveal(i.to_u64()) }
+}
+@export("type_sheet")
+pub fn type_sheet(handle: u64, i: u32, enter: bool, value: [u8], now: f64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let _ = s.core.typed(i, text(value), enter, now)
+}
+@export("fields_sheet")
+pub fn fields_sheet(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n: u32 = 0
+    for k in s.core.sheet.tree.nodes { if k.kind is .Entry { n += 1 } }
+    n
+}
+/// As in apps/web/sheet, and 6 for what a test wants to know: the page, the link and how often was drawn.
+@export("tell_sheet")
+pub fn tell_sheet(handle: u64, what: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let said = match what {
+        0 => if s.core.picking { "crosshair" } else { s.core.sheet.cursor() }, 1 => s.core.sheet.fields(), 2 => s.core.sheet.marks(), 3 => s.core.sheet.places()
+        4 => s.core.sheet.chosen_text() ?? "", 5 => s.core.sheet.ground(), _ => s.core.told_of()
+    }
+    s.out = std.bytes.of_str(said)
+    s.out.len().to_u32()
+}
+@export("draws_core")
+pub fn draws_core(handle: u64) -> f64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0.0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.core.draws.to_f64()
+}

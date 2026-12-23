@@ -1,0 +1,313 @@
+/// What pages want done, and what the client does by itself: environments, pairing, trying a style, selecting, the way out.
+namespace vampi_client.core
+
+/// Something to tell the person for a moment. `tone` is `bad`, `good` or blank, and `undo` the id of a change that can be taken back.
+fn Core.notify(mut c: Core, text: str, tone: str, undo: str) {
+    // The same thing is not said twice in a row.
+    if c.notices.len() > 0 { let l = c.notices.len() - 1; if c.notices[l].text == text { c.notices[l].at = c.wall(); return } }
+    if c.notices.len() > 20 { c.notices = c.notices.slice(1, c.notices.len()) }
+    let id = c.desk.name(8)
+    c.notices.push(Notice { id, text: text.clone(), tone: tone.clone(), at: c.wall(), undo: undo.clone() })
+}
+
+/// Takes in what the pages asked for, as one step.
+fn Core.did(mut c: Core) {
+    match c.world.acts() {
+        .Ok(list) => { for a in list { c.act(a) } }
+        .Err(t) => c.hurt(t)
+    }
+    c.commit()
+}
+/// Sends what came together as one step.
+fn Core.commit(mut c: Core) {
+    if c.todo.len() == 0 { return }
+    let all = std.mem.replace(mut c.todo, [])
+    if c.front == NOWHERE { c.goes = false; c.styles = false; return }
+    let n = c.lines[c.front].step("\"do\":[${joined(all)}]")
+    let _ = c.world.stepped(n)
+    if c.goes { c.went = n }
+    if c.styles { c.styled = n }
+    c.goes = false
+    c.styles = false
+}
+
+priv fn Core.act(mut c: Core, a: stage.Act) {
+    match a {
+        .Change(x) => {
+            if x.kind == "notices" { if x.what is .Remove { c.notices = c.notices.filter({ n => n.id != x.id }) }; return }
+            if x.kind == "session" || x.kind == "environments" { return }
+            let word = match x.what { .Add => "add", .Put => "put", .Remove => "del" }
+            c.todo.push("{\"$word\":${q(x.kind)},\"id\":${q(x.id)}${if x.what is .Remove { "" } else { ",\"fields\":${or(x.fields, "{}")}" }}}")
+        }
+        .Saved { key, value } => {
+            let at: u64 = 0
+            for i in 0..key.len() { if key.byte(i) == '/' { at = i } }
+            c.todo.push("{\"keep\":${q(key[0..at])},\"set\":{${q(key[at + 1..key.len()])}:${or(value, "null")}}}")
+        }
+        .Open { page, params } => c.go(page, if params.starts_with("{") { params.clone() } else { "{}" }, false)
+        .Back => { let _ = c.go_back() }
+        .Ask { words, more } => {
+            let b = "{\"ask\":${q(words)}"
+            for (name, cut) in fields_of(more) { if name != "ask" && name != "picked" { b.push(",${q(name)}:${more[cut.from..cut.to]}") } }
+            if c.picks.len() > 0 { b.push(",\"picked\":[${joined([p.all.clone() for p in c.picks])}]"); c.picks = [] }
+            b.push("}")
+            c.todo.push(b)
+        }
+        .Copy(text) => { c.desk.out.push(Order.Copy { text: text.clone() }); c.notify("Copied", "", "") }
+        .Link(url) => c.browse(url)
+        .Notify(text) => c.notify(text, "", "")
+        .SetStyle(id) => {
+            let id = if id.starts_with("styles/") { id[7..id.len()].clone() } else { id.clone() }
+            c.trying = ""
+            c.tame = false
+            c.styles = true
+            if c.front != NOWHERE { c.lines[c.front].site.style = "styles/$id" }
+            c.todo.push("{\"style\":${q(id)}}")
+        }
+        .Do { name, args } => {
+            let one = ""
+            for cut in items_of(args) { if one.len() == 0 { one = args[cut.from..cut.to].clone() } }
+            if !one.starts_with("{") { one = "{}" }
+            if name.len() > 0 && c.does(name, parsed(one)) { return }
+            let rest = one[1..one.len()].clone()
+            if name.len() == 0 { if one.len() > 2 { c.todo.push(one) } } else { c.todo.push("{\"do\":${q(name)}${if one.len() > 2 { "," } else { "" }}$rest") }
+        }
+    }
+}
+/// Opens an address outside: only of the web and mail.
+fn Core.browse(mut c: Core, url: str) { if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") { c.desk.out.push(Order.Browse { url: url.clone() }) } }
+
+/// What the client does by itself. False when it is for the server.
+priv fn Core.does(mut c: Core, name: str, v: std.json.Value) -> bool {
+    match name {
+        "pick" => { let on = vampi_client.at(v, "on"); c.picking = if on is .Bool { value } { value } else { !c.picking }; if !c.picking { c.sheet.outline = .None } }
+        "unpick" => { let id = text_in(v, "id"); c.picks = c.picks.filter({ p => id.len() > 0 && p.id != id }) }
+        "pick_around" => c.pick_around()
+        "try_style" => {
+            let id = text_in(v, "style")
+            c.tame = false
+            c.trying = if id.len() == 0 { "" } else if id.starts_with("styles/") { id } else { "styles/$id" }
+        }
+        "switch" => { let to = text_in(v, "env"); for i in 0..c.lines.len() { if c.lines[i].home.id == to && i != c.front { c.commit(); c.enter(i); return true } } }
+        "retry" => { c.sick = ""; c.sick_why = ""; c.tame = false; c.bare = false; c.broken = Set.new<str>(); c.mods = true; if c.front != NOWHERE { c.lines[c.front].retry(mut c.desk) } }
+        "add_environment" => { c.linking = true; c.pair_why = "" }
+        "cancel_pairing" => { c.linking = false; c.pairing = false; c.pair_why = "" }
+        _ => return false
+    }
+    true
+}
+
+// Going about
+
+/// Opens a page at once when it is here. The server follows.
+fn Core.go(mut c: Core, id: str, params: str, replace: bool) {
+    let to = Spot { id: id.clone(), path: c.path_of(id, params), params: params.clone() }
+    if id.len() == 0 || to.is(c.want) { c.sick = ""; return }
+    if !replace && c.want.id.len() > 0 { c.trail.push(c.want.clone()); if c.trail.len() > 50 { c.trail = c.trail.slice(1, c.trail.len()) } }
+    c.want = to.clone()
+    c.way = if replace { .Replace } else { .Push }
+    c.sick = ""
+    c.sick_why = ""
+    c.goes = true
+    c.todo.push("{\"open\":${q(id)},\"params\":$params${if replace { ",\"replace\":true" } else { "" }}}")
+    c.save_soon()
+}
+fn Core.go_back(mut c: Core) -> bool {
+    if c.trail.len() > 0 {
+        c.want = c.trail[c.trail.len() - 1].clone()
+        c.trail.truncate(c.trail.len() - 1)
+        c.way = .Back
+        c.goes = true
+        c.sick = ""
+        c.todo.push("{\"back\":true}")
+        return true
+    }
+    if c.front != NOWHERE && c.lines[c.front].site.back > 0 && c.lines[c.front].link is .Online { c.way = .Back; c.todo.push("{\"back\":true}"); return true }
+    if c.want.id.len() > 0 && c.want.id != "home" { c.go("home", "{}", true); return true }
+    false
+}
+
+/// A page as it stands in an address: `/board?day=3`. Values that are no words are JSON.
+fn address_for(id: str, params: str) -> str {
+    let out = "/$id"
+    let first = true
+    for (name, cut) in fields_of(params) {
+        let raw = params[cut.from..cut.to].clone()
+        let v = parsed(raw)
+        let word = if v is .Str { value } { if value.len() > 0 && !(parsed(value) is .Null && value != "null") { raw } else { value } } else { raw }
+        out.push(if first { "?" } else { "&" })
+        first = false
+        out.push("${escaped(name)}=${escaped(word)}")
+    }
+    out
+}
+priv fn escaped(s: str) -> str {
+    let out: Vec<u8> = []
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '/' || b == ':' || b == ',' { out.push(b) }
+        else { out.push('%'); out.push(hex.byte((b >> 4).to_u64())); out.push(hex.byte((b & 15).to_u64())) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn plainly(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() { let (x, y) = (hex_of(s.byte(i + 1)), hex_of(s.byte(i + 2))); if x < 16 && y < 16 { out.push(x * 16 + y); i += 3; continue } }
+        out.push(if b == '+' { ' ' } else { b })
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn hex_of(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 99 } }
+fn spot_at(address: str) -> Spot {
+    let s = if address.starts_with("/") { address[1..address.len()].clone() } else { return Spot {} }
+    let at = s.find("?") ?? s.len()
+    let l: Vec<str> = []
+    if at < s.len() {
+        for part in s[at + 1..s.len()].clone().split("&") {
+            let e = part.find("=") ?? continue
+            let word = plainly(part[e + 1..part.len()])
+            let v = parsed(word)
+            l.push("${q(plainly(part[0..e]))}:${if v is .Null && word != "null" { q(word) } else { word }}")
+        }
+    }
+    Spot { id: plainly(s[0..at]), params: "{${joined(l)}}" }
+}
+
+/// The person went to `address` by the means of the shell: the back button of a browser, a link from outside. No
+/// [[Order.Address]] comes of it.
+pub fn Core.visit(mut c: Core, address: str, now: f64) {
+    c.at(now)
+    if address.starts_with("pair=") { if c.device.from.len() > 0 { c.linking = true; c.pair(c.device.from, address[5..address.len()]) }; return }
+    let to = spot_at(address)
+    if to.id.len() == 0 || to.is(c.want) || c.front == NOWHERE { return }
+    if c.trail.len() > 0 && c.trail[c.trail.len() - 1].is(to) { let _ = c.go_back() } else { c.go(to.id, to.params, false) }
+    c.way = .Replace
+    c.commit()
+}
+/// The button or the gesture that goes back, where the system has one: closes what is in front, or goes a page back. False when there
+/// is nothing to go back to, and the client may be left.
+pub fn Core.back(mut c: Core, now: f64) -> bool {
+    c.at(now)
+    if c.sheet.top_layer() is .Some(_) && c.key("escape", false, false, false, true, now) { return true }
+    if c.linking && c.front != NOWHERE { c.linking = false; return true }
+    let went = c.go_back()
+    c.commit()
+    went
+}
+
+// Environments
+
+/// What the pages are told of this device, when it changed.
+fn Core.tell(mut c: Core) {
+    c.desk.links = false
+    let env = "\"first\":${c.lines.len() == 0}"
+    if c.front != NOWHERE {
+        let l: view Line = c.lines[c.front]
+        env.push(",\"env\":${q(l.home.id)},\"env_name\":${q(l.home.name)},\"url\":${q(host_of(l.home.url))},\"link\":\"${l.link.word()}\",\"since\":${std.f64.round(l.since + c.offset)}")
+        if l.why.len() > 0 && !(l.link is .Online) { env.push(",\"why\":${q(l.why)}") }
+    } else { env.push(",\"env_name\":\"Vampi\",\"link\":\"offline\",\"url\":${q(host_of(c.device.from))}") }
+    if c.trying.len() > 0 { env.push(",\"trying\":${q(c.trying[7..c.trying.len()])}") }
+    if c.pairing { env.push(",\"pairing\":true") }
+    if c.pair_why.len() > 0 { env.push(",\"pair_why\":${q(c.pair_why)}") }
+    if c.safe { env.push(",\"safe\":true") }
+    c.tell_rows("session", "[{\"id\":\"this\",$env}]")
+    let rows: Vec<str> = []
+    for i in 0..c.lines.len() { let l: view Line = c.lines[i]; rows.push("{\"id\":${q(l.home.id)},\"name\":${q(l.home.name)},\"url\":${q(host_of(l.home.url))},\"link\":\"${l.link.word()}\",\"current\":${i == c.front},\"asks\":${l.asked}}") }
+    c.tell_rows("environments", "[${joined(rows)}]")
+    c.tell_rows("notices", "[${joined([{ "{\"id\":${q(n.id)},\"text\":${q(n.text)},\"at_ms\":${n.at}${if n.tone.len() > 0 { ",\"tone\":${q(n.tone)}" } else { "" }}${if n.undo.len() > 0 { ",\"undo\":${q(n.undo)}" } else { "" }}}" } for n in c.notices])}]")
+    let facts = "{\"mac\":${c.device.mac},\"picking\":${c.picking},\"picked\":[${joined([{ "{\"id\":${q(p.id)},\"words\":${q(p.words)},\"rec\":${q(p.rec)},\"page\":${q(p.page)}}" } for p in c.picks])}]}"
+    if (c.told.lookup("about") ?? "") != facts { let _ = c.world.about(facts); c.told.insert("about", facts) }
+}
+priv fn Core.tell_rows(mut c: Core, kind: str, rows: str) {
+    if (c.told.lookup(kind) ?? "") == rows { return }
+    c.told.insert(kind.clone(), rows.clone())
+    let _ = c.world.set_rows(kind, rows)
+}
+
+/// Pairs with the machine at `url`. The code goes where the person said.
+fn Core.pair(mut c: Core, url: str, code: str) {
+    let to = address_of(url)
+    if to.len() == 0 || c.pairing { return }
+    c.pairing = true
+    c.pair_why = ""
+    c.pair_url = to.clone()
+    c.pair_at = c.desk.now
+    c.pair_n = c.desk.number()
+    c.desk.out.push(Order.Send { n: c.pair_n, url: "$to/api/pair", token: "", body: "{\"code\":${q(plainly(code).trim().clone())},\"device\":${q(c.device.name)}}" })
+}
+fn Core.paired(mut c: Core, status: u32, body: str) {
+    c.pairing = false
+    let v = parsed(body)
+    let env = vampi_client.at(v, "environment")
+    let token = text_in(v, "token")
+    let id = text_in(env, "id")
+    if status != 200 || token.len() == 0 || id.len() == 0 {
+        c.linking = true
+        c.pair_why = if status == 0 { "Nothing answered at ${host_of(c.pair_url)}." } else { or(text_in(v, "error"), "That is not a Vampi this client can talk to.") }
+        return
+    }
+    let client = c.desk.name(20)
+    let home = Home { id: id.clone(), name: or(text_in(env, "name"), host_of(c.pair_url)), url: c.pair_url.clone(), token, client }
+    let at = c.lines.len()
+    for i in 0..c.lines.len() { if c.lines[i].home.id == id { at = i } }
+    if at < c.lines.len() { c.lines[at].shut(mut c.desk); let site = c.lines[at].site.clone(); c.lines[at] = Line { site, ..Line.of(home, c.lines[at].front) } } else { c.lines.push(Line.of(home, false)) }
+    c.linking = false
+    c.address = ""
+    c.enter(at)
+}
+/// Lets go of an environment on this device.
+fn Core.forget(mut c: Core, id: str) {
+    let at = c.lines.len()
+    for i in 0..c.lines.len() { if c.lines[i].home.id == id { at = i } }
+    if at == c.lines.len() { return }
+    c.lines[at].shut(mut c.desk)
+    c.lines[at].front = false
+    let left: Vec<Line> = []
+    let all = std.mem.replace(mut c.lines, [])
+    for i in 0..all.len() { if i != at { left.push(all[i].clone()) } }
+    c.lines = move left
+    c.keep("env.$id", "")
+    c.keep("state.$id", "", false)
+    if at == c.front {
+        c.front = NOWHERE
+        if c.lines.len() > 0 { c.enter(0) } else { c.fresh_world(); c.want = Spot {}; c.trail = [] }
+    } else if c.front != NOWHERE && at < c.front { c.front -= 1 }
+    c.desk.links = true
+    c.save_homes()
+}
+
+/// A person pressed a trusted button that shows the action `act`. What is about this device never reaches a server.
+fn Core.trusted(mut c: Core, act: str, proof: str, given: str) {
+    let v = parsed(act)
+    if vampi_client.at(v, "pair") is .Str { value } { c.pair(value, text_in(v, "code")); return }
+    if text_in(v, "forget").len() > 0 && vampi_client.at(v, "connection") is .Null { c.forget(text_in(v, "forget")); return }
+    if c.front == NOWHERE { return }
+    let _ = c.lines[c.front].step("\"trusted\":$act,\"proof\":${or(proof, "\"\"")},\"given\":${or(given, "{}")}")
+}
+
+// The way out
+
+/// Opens the client's own way out. It is not drawn by any page and no style reaches it: three times Escape, or in a shell with
+/// touch two fingers held still, and a shell may have a menu for it.
+pub fn Core.help(mut c: Core) { c.offer_help("Vampi looks or works wrong? This is drawn by the app itself and always works.") }
+fn Core.offer_help(mut c: Core, why: str) {
+    c.sheet.offer("Safe mode\n${why.replace("\n", " ")}\n${if c.safe { "Use my style again" } else { "Use the plain style" }}\n${if c.plain { "Use my frame again" } else { "Use the frame Vampi came with" }}\n${"Go to Home"}\nStart the screen again\nClose")
+}
+fn Core.helped(mut c: Core, n: u64) {
+    c.sheet.offer("")
+    match n {
+        0 => { c.safe = !c.safe; c.tame = false; c.trying = "" }
+        1 => { c.plain = !c.plain; c.bare = false; let _ = c.placed.remove(SHELL); if c.plain && c.front != NOWHERE { c.loads.insert("$SHELL@0"); c.lines[c.front].load("$SHELL@0") } }
+        2 => { c.bare = false; c.linking = false; c.go("home", "{}", false); c.commit() }
+        3 => {
+            if c.front != NOWHERE { let want = c.want.clone(); c.kept.insert("state.${c.lines[c.front].home.id}", ""); let f = c.front; c.fresh_world(); c.want = want; if c.lines[f].phase is .Open { for n in c.names.items_view().to_vec() { c.lines[f].drop(n) } }; c.names = Set.new<str>(); c.asked() }
+        }
+        _ => {}
+    }
+    c.mods = true
+}

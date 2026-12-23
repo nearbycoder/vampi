@@ -110,6 +110,44 @@ pub fn stage.World.asks(mut w: stage.World) -> Result<Vec<stage.Ask>, stage.Trou
 /// What the page wants done, since the last time. Look after every `fire`, `key`, `tick` and `draw`.
 pub fn stage.World.acts(mut w: stage.World) -> Result<Vec<stage.Act>, stage.Trouble> { w.page.acts() }
 
+// ---- a server that answers questions (docs/WIRE.md)
+
+/// From now on records come from a server, question by question, and what the page changes lies over them until `news`
+/// says that they have it. `mark` begins the ids of what is made here: letters and digits nobody else has.
+pub fn stage.World.wire(mut w: stage.World, mark: str) -> Result<bool, stage.Trouble> { w.call("wire", "[${stage.quoted(mark)}]") }
+
+/// Rows as the server sent them: `rows` is the JSON list of docs/WIRE.md, `done` the last step that they have, and `refused` a
+/// JSON list of the numbers of steps that were turned down.
+pub fn stage.World.news(mut w: stage.World, rows: str, done: u64, refused: str) -> Result<bool, stage.Trouble> { w.call("news", "[$rows,$done,$refused]") }
+
+/// Steps that were not sent yet have numbers higher by `by`.
+pub fn stage.World.later(mut w: stage.World, by: u64) -> Result<bool, stage.Trouble> { w.page.call_json("later", "[$by]")?; .Ok(true) }
+
+/// A part of a style laid over the one in force, as a JSON object, or `null`.
+pub fn stage.World.dress(mut w: stage.World, look: str) -> Result<bool, stage.Trouble> { w.page.call_json("dress", "[$look]")?; w.renew = true; .Ok(true) }
+
+/// The changes among the `acts` taken so far are part of step `n`.
+pub fn stage.World.stepped(mut w: stage.World, n: u64) -> Result<bool, stage.Trouble> { w.page.call_json("stepped", "[$n]")?; .Ok(true) }
+
+/// What the server should be asked and what not any more, as a JSON object `{ want, drop, need }`. `""` when that is as it was.
+/// Look after each `draw`.
+pub fn stage.World.wants(mut w: stage.World) -> Result<str, stage.Trouble> { let s = w.page.call_json("wants", "[]")?; .Ok(if s == "null" { "" } else { s }) }
+
+/// The server forgot its questions: all of them as a JSON object by their names. What is on the screen stays until they are answered.
+pub fn stage.World.again(mut w: stage.World) -> Result<str, stage.Trouble> { w.page.call_json("again", "[]") }
+
+/// Whether something on the screen was asked and has no answer yet.
+pub fn stage.World.waits(mut w: stage.World) -> bool { match w.page.call_json("waits", "[]") { .Ok(s) => s == "true", .Err(_) => false } }
+
+/// The `samples` of the page at `path` as a JSON object of its kinds.
+pub fn stage.World.samples(mut w: stage.World, path: str) -> Result<str, stage.Trouble> { w.page.call_json("samples", "[${stage.quoted(path)}]") }
+
+/// Shows a page as `open` does. `id` is what `app.page.id` is there.
+pub fn stage.World.show(mut w: stage.World, path: str, id: str, params: str, shell: bool) -> Result<bool, stage.Trouble> {
+    w.cold = true
+    w.call("open", "[${stage.quoted(path)},$params,{\"shell\":$shell,\"page\":{\"id\":${stage.quoted(id)}}}]")
+}
+
 // ---- drawing
 
 /// Whether something has changed since the last draw.
@@ -172,6 +210,16 @@ pub fn stage.World.change(mut w: stage.World, id: u32, words: str) -> Result<boo
 
 /// A key was pressed that no field took: `a`, `left`, `enter`, `space`, as `useKey` names them.
 pub fn stage.World.key(mut w: stage.World, name: str) -> Result<bool, stage.Trouble> { w.call("key", "[${stage.quoted(name)}]") }
+
+/// The same, and says whether somebody took it. While a layer is in front only what is in it hears keys, and the frame's own
+/// come before all others.
+pub fn stage.World.pressed(mut w: stage.World, name: str) -> Result<bool, stage.Trouble> { .Ok(w.page.call_json("pressed", "[${stage.quoted(name)}]")? == "true") }
+
+/// A key for the frame alone: `mod+k` from any page and field. False when it has none for it.
+pub fn stage.World.framed(mut w: stage.World, name: str) -> Result<bool, stage.Trouble> { .Ok(w.page.call_json("framed", "[${stage.quoted(name)}]")? == "true") }
+
+/// Where node `id` comes from, as a JSON object of what is known: `path` of the module, `part` the component, `rec` the record it was given.
+pub fn stage.World.whence(mut w: stage.World, id: u32) -> Result<str, stage.Trouble> { w.page.call_json("whence", "[${stage.quoted(w.page.path(id))}]") }
 
 /// How large node `id` came out. Needed for a `List`, and a `Draw` that has `Sized`.
 pub fn stage.World.measured(mut w: stage.World, id: u32, width: f64, height: f64) -> Result<bool, stage.Trouble> {

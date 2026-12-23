@@ -1,0 +1,172 @@
+/// What a person does, and what comes of it: a press is told to the page, a trusted one to the server.
+namespace vampi_client.core
+
+/// Takes in what the sheet says after something was done to it.
+fn Core.hear(mut c: Core) {
+    if c.sheet.says.len() == 0 { return }
+    let said = std.text.from_utf8_lossy(c.sheet.says.view_of())
+    c.sheet.says.clear()
+    c.timed()
+    // What is on the screen is older than the stage while a new page waits for its rows: it does not answer any more.
+    let old = c.fed != c.draws
+    for line in said.split("\n") {
+        if line.len() < 3 { continue }
+        let name = line[2..line.find("\":") ?? 2].clone()
+        match name {
+            "fire" => {
+                if old { continue }
+                let hook = std.num.parse_u64(field_in(line, "fire")) ?? continue
+                let args = field_in(line, "args")
+                let arg = if args.len() > 2 { args[1..args.len() - 1].clone() } else { "" }
+                if c.world.fire((hook / 8).to_u32(), vampi_client.sheet.hook_event(hook.to_i32()), arg) is .Err(t) { c.hurt(t) }
+            }
+            "size" => { if !old { let v = parsed(line); if c.world.measured(int_in(v, "size").to_u32(), real_in(v, "w"), real_in(v, "h")) is .Err(t) { c.hurt(t) } } }
+            "window" => { if !old { let v = parsed(line); if c.world.scrolled(int_in(v, "window").to_u32(), int_in(v, "from")) is .Err(t) { c.hurt(t) } } }
+            "need" => c.need_words(field_in(line, "need"))
+            "trusted" => c.trusted(field_in(line, "trusted"), field_in(line, "proof"), field_in(line, "given"))
+            "help" => c.helped(std.num.parse_u64(field_in(line, "help")) ?? 9)
+            "focus" => c.desk.out.push(Order.Focus { node: if line.contains("-1") { -1 } else { int_in(parsed(line), "focus").to_i32() } })
+            "copy" => c.desk.out.push(Order.Copy { text: text_in(parsed(line), "copy") })
+            "open" => c.browse(text_in(parsed(line), "open"))
+            "paste" => c.desk.out.push(Order.Paste)
+            _ => {}
+        }
+    }
+    c.did()
+}
+priv fn real_in(v: std.json.Value, name: str) -> f64 { match v.get_view(name) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 } }
+
+/// Whether the screen has to be painted again: call [[Core.frame]] with the next one.
+priv fn Core.after(mut c: Core, changed: bool) -> bool {
+    c.hear()
+    changed || c.world.stale() || c.desk.links || c.sheet.stale || c.mods || c.todo.len() > 0
+}
+
+@derive(Copy, Eq)
+pub enum Point {
+    Move, Down, Up
+    /// It left the screen, or the system took it away.
+    Leave
+    /// It has been held still for half a second.
+    Rest
+    /// The page moved under a pointer that did not.
+    Settle
+}
+/// A pointer or a finger. `real` is false for what a program made: then no trusted button takes it. True when there is
+/// something to paint.
+pub fn Core.point(mut c: Core, what: Point, x: f32, y: f32, touch: bool, real: bool, now: f64) -> bool {
+    c.at(now)
+    if c.picking && c.over_page(x, y) {
+        if what is .Move | .Settle | .Down { return c.point_out(x, y) }
+        if what is .Up { c.pick_at(x, y); return true }
+        return false
+    }
+    let changed = match what {
+        .Move => c.sheet.point(x, y, now), .Down => c.sheet.press(x, y, touch, now), .Up => c.sheet.release(x, y, now, real)
+        .Leave => c.sheet.leave(), .Rest => c.sheet.rest(now), .Settle => c.sheet.settle()
+    }
+    c.after(changed)
+}
+/// A wheel or two fingers on a pad. `eased`: a wheel with notches, whose way is made smooth.
+pub fn Core.wheel(mut c: Core, x: f32, y: f32, dx: f32, dy: f32, eased: bool, now: f64) -> bool { c.at(now); let changed = c.sheet.wheel(x, y, dx, dy, eased, now); c.after(changed) }
+
+/// A key by its name, `tab enter space escape up …` or what it writes in small letters. `mod` is Control, on a Mac Command. `far`
+/// is the key that goes by words. `real` as in [[Core.point]]. True when it was taken, and then the shell does nothing with it.
+pub fn Core.key(mut c: Core, name: str, shift: bool, far: bool, mod: bool, real: bool, now: f64) -> bool {
+    c.at(now)
+    if name == "escape" {
+        // The way out comes before all else.
+        c.escapes = c.escapes.filter({ t => now - t < 900.0 })
+        c.escapes.push(now)
+        if c.escapes.len() >= 3 { c.escapes = []; c.help(); return true }
+        if c.sheet.help.len() > 0 { c.helped(9); return true }
+    } else { c.escapes = [] }
+    let long = "${if mod { "mod+" } else { "" }}${if shift && (mod || name.len() > 1) { "shift+" } else { "" }}$name"
+    if mod && c.fed == c.draws && c.sheet.help.len() == 0 {
+        c.timed()
+        let before = c.world.stale()
+        match c.world.framed(long) { .Ok(took) => if took { c.did(); return true }, .Err(t) => { c.hurt(t); return true } }
+    }
+    if c.sheet.key_as(name, shift, far, mod, real) { c.hear(); return true }
+    c.hear()
+    if c.fed != c.draws || c.sheet.top_layer_is_own() { return false }
+    // A plain key is for the field somebody types in.
+    let types = c.sheet.typing != 0 || c.sheet.edit.key != 0
+    if types && !mod && name != "up" && name != "down" && name != "escape" { return false }
+    c.timed()
+    match c.world.pressed(long) {
+        .Ok(took) => { c.did(); took }
+        .Err(t) => { c.hurt(t); true }
+    }
+}
+
+// Fields of the shell's own, by the number of their node
+
+/// Field `node` has the cursor, or with -1 none has.
+pub fn Core.edits(mut c: Core, node: i32) { c.sheet.edits(if node < 0 { .None } else { .Some(node.to_u64()) }) }
+/// What is in field `node` is now `text`, or somebody pressed Enter there.
+pub fn Core.typed(mut c: Core, node: u32, text: str, enter: bool, now: f64) -> bool {
+    c.at(now)
+    if enter { c.sheet.entered(node.to_u64(), text) } else { c.sheet.typed(node.to_u64(), text) }
+    c.after(false)
+}
+/// The clipboard, after [[Order.Paste]].
+pub fn Core.pasted(mut c: Core, text: str, now: f64) -> bool { c.at(now); c.sheet.write(text); c.after(true) }
+
+// For shells that draw with the toolkit
+
+/// An event of the toolkit, as [[vampi_client.sheet.Sheet.view]] gives it.
+pub fn Core.hears(mut c: Core, e: ui.InputEvent, touch: bool, now: f64) -> bool {
+    match e.kind {
+        .Down { button: _, clicks: _ } | .Move | .Up { button: _ } => {
+            if c.picking && c.over_page(e.x, e.y) { return c.point(if e.kind is .Move { .Move } else if e.kind is .Up { button: _ } { .Up } else { .Down }, e.x, e.y, touch, true, now) }
+        }
+        .Key { key, repeat: _ } => {
+            let steps = key is .Left | .Right | .Backspace | .Delete | .Home | .End
+            let mod = e.mods.cmd || (e.mods.ctrl && !steps)
+            let name = vampi_client.sheet.key_name(key)
+            if name.len() == 0 { return false }
+            let _ = c.key(name, e.mods.shift, e.mods.opt || (e.mods.ctrl && steps), mod, true, now)
+            return true
+        }
+        _ => {}
+    }
+    c.at(now)
+    let changed = c.sheet.heard(e, touch)
+    c.after(changed)
+}
+/// A screen reader pressed the node with this key.
+pub fn Core.act_on(mut c: Core, key: u64, now: f64) -> bool { c.at(now); let changed = c.sheet.act_on(key); c.after(changed) }
+
+// Selecting
+
+/// Whether this place is on the open page, not on the frame around it.
+priv fn Core.over_page(c: Core, x: f32, y: f32) -> bool { c.sheet.pick_at(x, y) is .Some(_) }
+priv fn Core.point_out(mut c: Core, x: f32, y: f32) -> bool {
+    let was = c.sheet.outline
+    c.sheet.outline = c.sheet.pick_at(x, y)
+    was != c.sheet.outline
+}
+priv fn Core.pick_at(mut c: Core, x: f32, y: f32) { if c.sheet.pick_at(x, y) is .Some(key) { c.pick(key) } }
+priv fn Core.pick(mut c: Core, key: u64) {
+    let .Some(i) = c.sheet.find(key) else { return }
+    for q in 0..c.picks.len() { if c.picks[q].key == key { c.picks = c.picks.filter({ p => p.key != key }); return } }
+    let words = c.sheet.said_in(i)
+    let id = "p${c.desk.name(6)}"
+    let page = c.view.id.clone()
+    let from = match c.world.whence(c.sheet.tree.nodes[i].from_id) { .Ok(s) => s, .Err(_) => "{}" }
+    let all = "{\"words\":${q(words)},\"path\":${q(or(text_in(parsed(from), "path"), c.view.path))}"
+    let v = parsed(from)
+    if int_in(v, "line") > 0 { all.push(",\"line\":${int_in(v, "line")}") }
+    if text_in(v, "part").len() > 0 { all.push(",\"part\":${q(text_in(v, "part"))}") }
+    if text_in(v, "rec").len() > 0 { all.push(",\"rec\":${q(text_in(v, "rec"))}") }
+    all.push("}")
+    c.picks.push(Pick { id, key, words, rec: text_in(v, "rec"), page, all })
+}
+/// Lets go of the last thing and takes what is around it.
+fn Core.pick_around(mut c: Core) {
+    if c.picks.len() == 0 { return }
+    let last = c.picks[c.picks.len() - 1].key
+    c.picks.truncate(c.picks.len() - 1)
+    if c.sheet.around(last) is .Some(key) { c.pick(key) }
+}
