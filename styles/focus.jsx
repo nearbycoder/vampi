@@ -57,7 +57,7 @@ export function PhoneFrame({ frame }) {
       {frame.bar ? <PageBar frame={frame} onClose={() => frame.setBar(false)} /> : (
         <Row w="fill" h={foot} gap={0} pad={[6, 0]}>
           <Title frame={frame} size={16} />
-          <Row grow h={48} pad={[10, 0]} label="Pages, search, ask or change" onPress={() => frame.setOver('search')}><Text size={15} color="muted" lines={1} grow>Go, find, ask</Text></Row>
+          <Row grow h={48} pad={[10, 0]} label="Pages, search, ask or change" onPress={() => frame.setOver('search')}><Text size={15} color="muted" lines={1} grow>Go or ask</Text></Row>
           {asks > 0 ? <Waits asks={asks} onPress={() => frame.go('questions')} /> : waits ? <Dot tone="warn" size={9} /> : null}<Space w={6} />
         </Row>
       )}
