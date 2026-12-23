@@ -81,6 +81,59 @@ priv fn page_strip(d: str, least: u64) -> str {
     out
 }
 
+/// `v` with `places` digits after the point, rounded the way it is written: 1.005 is 1.01, though the number behind it is a
+/// little less. `up` moves the point to the right first.
+priv fn page_rounded(v: f64, places: u64, up: i64) -> str {
+    let s: str = val_f64_to_str(v)
+    let digits: Vec<u8> = []
+    let point: i64 = -1i64
+    let power: i64 = 0i64
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == '.' { point = digits.len().to_i64() }
+        else if c == 'e' {
+            let below: bool = i + 1u64 < s.len() && s.byte(i + 1u64) == '-'
+            for j in i + 1u64..s.len() { if bi_date_is_digit(s.byte(j)) { power = power * 10i64 + (s.byte(j) - '0').to_i64() } }
+            if below { power = 0i64 - power }
+            break
+        } else if bi_date_is_digit(c) { digits.push(c - '0') }
+        i += 1u64
+    }
+    if point < 0i64 { point = digits.len().to_i64() }
+    point += power + up
+    // Digits from the front to keep: those before the point and `places` after it.
+    let keep: i64 = point + places.to_i64()
+    let more: bool = keep >= 0i64 && keep < digits.len().to_i64() && digits[keep.to_u64()] >= 5u8
+    while digits.len().to_i64() < keep { digits.push(0u8) }
+    digits.truncate((if keep < 0i64 { 0i64 } else { keep }).to_u64())
+    if more {
+        let j: i64 = digits.len().to_i64() - 1i64
+        while j >= 0i64 && digits[j.to_u64()] == 9u8 { digits[j.to_u64()] = 0u8; j -= 1i64 }
+        if j >= 0i64 { digits[j.to_u64()] = digits[j.to_u64()] + 1u8 }
+        else {
+            let longer: Vec<u8> = [1u8]
+            for d in digits { longer.push(d) }
+            std.mem.swap(mut digits, mut longer)
+            point += 1i64
+        }
+    }
+    let out: str = if point <= 0i64 { "0" } else { "" }
+    for k in 0i64..point { out.push_byte('0' + (if k < digits.len().to_i64() { digits[k.to_u64()] } else { 0u8 })) }
+    if places > 0u64 {
+        out.push(".")
+        // Zeros between the point and the first digit there is.
+        let from: i64 = digits.len().to_i64() - places.to_i64()
+        for k in from..digits.len().to_i64() { out.push_byte('0' + (if k < 0i64 { 0u8 } else { digits[k.to_u64()] })) }
+    }
+    // `0012` when the number began with a zero that moved.
+    let lead: u64 = 0u64
+    while lead + 1u64 < out.len() && out.byte(lead) == '0' && out.byte(lead + 1u64) != '.' { lead += 1u64 }
+    let plain: str = ""
+    plain.push(out[lead..out.len()])
+    plain
+}
+
 /// `1234567` with a mark every three digits.
 priv fn page_grouped(whole: str, t: PageTongue) -> str {
     let n: u64 = whole.len()
@@ -98,6 +151,7 @@ priv fn page_number_words(mut vm: Vm, x: f64, locale: Slot, opt: Slot) -> Slot {
     let (lang, land): (str, str) = page_tag(page_locale(mut vm, locale))
     let t: PageTongue = page_tongue(lang, land)
     let style: str = page_opt_word(vm, opt, "style")
+    if lang == "de" && land == "AT" && style == "currency" { t.group = "." }
     let coin: str = page_opt_word(vm, opt, "currency")
     let money: bool = style == "currency"
     if money && coin.len() != 3u64 {
@@ -124,7 +178,7 @@ priv fn page_number_words(mut vm: Vm, x: f64, locale: Slot, opt: Slot) -> Slot {
         if least > most { least = most }
     }
     let v: f64 = std.f64.abs(x)
-    if style == "percent" { v = v * 100.0 }
+    let up: i64 = if style == "percent" { 2i64 } else { 0i64 }
     let tail: str = ""
     if compact {
         for (size, word) in [(1.0e12f64, "T"), (1.0e9f64, "B"), (1.0e6f64, "M"), (1.0e3f64, "K")] {
@@ -146,15 +200,15 @@ priv fn page_number_words(mut vm: Vm, x: f64, locale: Slot, opt: Slot) -> Slot {
         if (least_big > 0i64 || most_big > 0i64) && v > 0.0 {
             let many: i64 = if most_big > 0i64 { most_big } else { 21i64 }
             // The digits before the point: 3 for 123, 0 for 0.5, -1 for 0.05.
-            let e: i64 = std.f64.log10(v).floor().to_i64() + 1i64
+            let e: i64 = std.f64.log10(v).floor().to_i64() + 1i64 + up
             let after: i64 = many - e
-            if after >= 0i64 { digits = page_strip(bi_core_to_fixed(v, (if after > 100i64 { 100i64 } else { after }).to_u64()), (if least_big > e { least_big - e } else { 0i64 }).to_u64()) }
+            if after >= 0i64 { digits = page_strip(page_rounded(v, (if after > 100i64 { 100i64 } else { after }).to_u64(), up), (if least_big > e { least_big - e } else { 0i64 }).to_u64()) }
             else {
                 let unit: f64 = 1.0
                 for _i in 0i64..(0i64 - after) { unit = unit * 10.0 }
-                digits = bi_core_to_fixed((v / unit).round() * unit, 0u64)
+                digits = page_rounded((v * (if up > 0i64 { 100.0 } else { 1.0 }) / unit).round() * unit, 0u64, 0i64)
             }
-        } else { digits = page_strip(bi_core_to_fixed(v, most.to_u64()), least.to_u64()) }
+        } else { digits = page_strip(page_rounded(v, most.to_u64(), up), least.to_u64()) }
         let whole: str = digits.clone()
         let part: str = ""
         for i in 0u64..digits.len() {
@@ -174,17 +228,23 @@ priv fn page_number_words(mut vm: Vm, x: f64, locale: Slot, opt: Slot) -> Slot {
         }
     }
     body.push(tail)
-    if style == "percent" { body.push(if t.apart { "$PAGE_NBSP%" } else { "%" }) }
-    if money {
-        let sign: str = page_coin(coin, lang, land, page_opt_word(vm, opt, "currencyDisplay") == "code")
-        let word: bool = sign.byte(sign.len() - 1u64) >= 'A' && sign.byte(sign.len() - 1u64) <= 'Z'
-        body = if t.coin == 2u8 { "$body$PAGE_NBSP$sign" } else if t.coin == 1u8 || word { "$sign$PAGE_NBSP$body" } else { "$sign$body" }
-    }
-    if style == "unit" { body.push(" ${page_unit(page_opt_word(vm, opt, "unit"))}") }
+    if style == "percent" { if lang == "tr" { body = "%$body" } else { body.push(if t.apart { "$PAGE_NBSP%" } else { "%" }) } }
     let below: bool = x < 0.0 || (x == 0.0 && 1.0 / x < 0.0)
     let shown: str = page_opt_word(vm, opt, "signDisplay")
-    if below && shown != "never" { body = "${t.minus}$body" }
-    else if shown == "always" || (shown == "exceptZero" && x != 0.0) { body = "+$body" }
+    let sign: str = if below && shown != "never" { t.minus.clone() } else if shown == "always" && !below || (shown == "exceptZero" && x > 0.0) { "+" } else { "" }
+    let signed: bool = false
+    if money {
+        let coin_sign: str = page_coin(coin, lang, land, page_opt_word(vm, opt, "currencyDisplay") == "code")
+        let last: u8 = coin_sign.byte(coin_sign.len() - 1u64)
+        // Where the minus stands between the currency and the number.
+        let inner: bool = t.coin == 1u8 && (lang == "nl" || land == "CH")
+        signed = inner && sign.len() > 0u64
+        if signed { body = if land == "CH" { "$coin_sign$sign$body" } else { "$coin_sign$PAGE_NBSP$sign$body" } }
+        else if t.coin == 2u8 { body = "$body$PAGE_NBSP$coin_sign" }
+        else { body = if t.coin == 1u8 || last >= 'A' && last <= 'Z' { "$coin_sign$PAGE_NBSP$body" } else { "$coin_sign$body" } }
+    }
+    if style == "unit" { body.push(" ${page_unit(page_opt_word(vm, opt, "unit"))}") }
+    if !signed { body = "$sign$body" }
     val_str(str_alloc(mut vm.strs, body))
 }
 
@@ -192,7 +252,7 @@ priv fn page_coin(code: str, lang: str, land: str, as_code: bool) -> str {
     if as_code { return code.clone() }
     let home: bool = lang == "en" && (land == "" || land == "US")
     match code {
-        "EUR" => if land == "CH" { "EUR" } else { "€" },
+        "EUR" => if land == "CH" || lang == "uk" || lang == "hu" || lang == "ro" { "EUR" } else { "€" },
         "GBP" => "£",
         "INR" => "₹",
         "JPY" => if lang == "en" || lang == "ja" { "¥" } else { "JPY" },
@@ -327,7 +387,6 @@ priv fn page_when_words(mut vm: Vm, t: f64, mode: u8, locale: Slot, opt: Slot) -
             if clock != "short" { w.second = PART_TWO }
             plain = true
         }
-        w.joined = tall == "full" || tall == "long"
     } else {
         let has_date: bool = (w.weekday | w.day | w.month | w.year) != 0u8
         let has_time: bool = (w.hour | w.minute | w.second) != 0u8
@@ -353,8 +412,9 @@ priv fn page_when_words(mut vm: Vm, t: f64, mode: u8, locale: Slot, opt: Slot) -
         let half: bool = if val_is_bool(twelve) { val_as_bool(twelve) } else if cycle.len() > 0u64 { cycle == "h12" || cycle == "h11" } else { lang == "en" && land != "GB" && land != "IE" }
         if w.hour != PART_NONE {
             let h: i64 = if half { (f.hours + 11i64) % 12i64 + 1i64 } else { f.hours }
-            // On a clock of 24 hours the first nine have a zero, but where the page asked for hours and minutes alone.
-            let wide: bool = !half && lang != "es" && (plain || dated || w.minute == PART_NONE && lang != "it")
+            // On a clock of 24 hours the first nine have a zero, but not where a page asked for hours and minutes in numbers.
+            let bare: bool = dated && w.day == PART_NONE && w.month == PART_NONE && w.year == PART_NONE
+            let wide: bool = !half && lang != "es" && (plain || w.minute == PART_NONE && lang != "it" || bare && w.minute != PART_NONE)
             time.push(page_num_part(h, w.hour, wide))
         }
         if w.minute != PART_NONE {
@@ -368,7 +428,7 @@ priv fn page_when_words(mut vm: Vm, t: f64, mode: u8, locale: Slot, opt: Slot) -
         if w.hour != PART_NONE && half {
             let am: bool = f.hours < 12i64
             time.push(match lang {
-                "es" => if am { "${PAGE_NBSP}a.${PAGE_NBSP}m." } else { "${PAGE_NBSP}p.${PAGE_NBSP}m." },
+                "es" => if am { " a. m." } else { " p. m." },
                 "nl" => if am { " a.m." } else { " p.m." },
                 _ => if lang == "en" && !states { if am { " am" } else { " pm" } } else if am { " AM" } else { " PM" },
             })
@@ -377,6 +437,8 @@ priv fn page_when_words(mut vm: Vm, t: f64, mode: u8, locale: Slot, opt: Slot) -
     if !dated { return page_text(mut vm, time) }
     if time.len() == 0u64 { return page_text(mut vm, date) }
     let worded: bool = w.month >= PART_LONG
+    // In Spanish a comma joins them once there is a weekday.
+    if w.month == PART_LONG && !(lang == "es" && w.weekday != PART_NONE) { w.joined = true }
     let only_day: bool = w.day == PART_NONE && w.month == PART_NONE && w.year == PART_NONE
     let between: str = if w.joined {
         match lang { "de" => " um ", "fr" => " à ", "es" => " a las ", "it" => " alle ore ", "pt" => " às ", "nl" => " om ", _ => " at " }
@@ -422,7 +484,7 @@ priv fn page_date_part(w: PageWhen, f: BiDateFields, lang: str, english: bool, s
         }
     } else if w.month != PART_NONE {
         // Where a date in numbers always has two digits for the day and the month.
-        let wide: bool = !states && lang != "de" && lang != "es" && lang != "nl" && w.day != PART_NONE
+        let wide: bool = !states && lang != "de" && lang != "es" && lang != "nl" && (w.day != PART_NONE || year.len() > 0u64)
         // Spanish leaves the zeros out of a day and a month that stand alone, whatever was asked.
         let lean: bool = lang == "es" && year.len() == 0u64
         let day: str = page_num_part(f.date, if lean { PART_NUM } else { w.day }, wide)
@@ -438,6 +500,7 @@ priv fn page_date_part(w: PageWhen, f: BiDateFields, lang: str, english: bool, s
         if week.len() > 0u64 && states { return "$out $week" }
         if week.len() > 0u64 && lang == "de" { out.push(".") }
         if year.len() > 0u64 { out = "$out $year" }
+        if week.len() > 0u64 && lang == "es" { return "$week $out" }
     } else { out = year.clone() }
     if week.len() == 0u64 { return out }
     let comma: bool = states || lang == "de" || lang == "es" || lang == "pt" || (english && w.month >= PART_LONG && year.len() > 0u64) || (english && !states && w.month != PART_NONE && w.month < PART_LONG && year.len() > 0u64)
@@ -601,13 +664,12 @@ priv fn page_rank(c: u32) -> u32 {
         return 1u32
     }
     if c < 0xc0u32 || c >= 0x2000u32 && c < 0x2c00u32 { return 100u32 + c % 700u32 }
-    // Letters of their own that lie beside another one: ø ł đ ð þ ı æ œ ß are opened up by the caller.
+    // Letters of their own right behind another one. Those that only differ from one by a mark are opened up before.
     match c {
-        0xf8u32 | 0xd8u32 => 1000u32 + 14u32 * 4u32 + 1u32,
-        0x142u32 | 0x141u32 => 1000u32 + 11u32 * 4u32 + 1u32,
-        0x111u32 | 0x110u32 => 1000u32 + 3u32 * 4u32 + 1u32,
-        0xf0u32 | 0xd0u32 => 1000u32 + 3u32 * 4u32 + 2u32,
         0x131u32 => 1000u32 + 8u32 * 4u32 + 1u32,
+        0x167u32 | 0x166u32 => 1000u32 + 19u32 * 4u32 + 1u32,
+        0x14bu32 | 0x14au32 => 1000u32 + 13u32 * 4u32 + 1u32,
+        0x259u32 | 0x18fu32 => 1000u32 + 4u32 * 4u32 + 1u32,
         0xfeu32 | 0xdeu32 => 1000u32 + 25u32 * 4u32 + 3u32,
         _ => 2000u32 + page_small(c),
     }
@@ -679,16 +741,31 @@ priv fn page_codes(s: str) -> Vec<u32> {
     out
 }
 
-/// æ as a and e, ß as two s.
+/// Letters that count as others with a mark: æ as a and e, ß as two s, ø as o.
 priv fn page_opened(l: Vec<u32>) -> Vec<u32> {
     let out: Vec<u32> = Vec.with_capacity<u32>(l.len())
     for c in l {
-        if c == 0xe6u32 { out.push(97u32); out.push(101u32) }
-        else if c == 0xc6u32 { out.push(65u32); out.push(69u32) }
-        else if c == 0x153u32 { out.push(111u32); out.push(101u32) }
-        else if c == 0x152u32 { out.push(79u32); out.push(69u32) }
-        else if c == 0xdfu32 { out.push(115u32); out.push(115u32) }
-        else { out.push(c) }
+        let (a, b): (u32, u32) = match c {
+            0xe6u32 => (97u32, 101u32),
+            0xc6u32 => (65u32, 69u32),
+            0x153u32 => (111u32, 101u32),
+            0x152u32 => (79u32, 69u32),
+            0xdfu32 => (115u32, 115u32),
+            0x1e9eu32 => (83u32, 83u32),
+            0xf8u32 => (111u32, 0u32),
+            0xd8u32 => (79u32, 0u32),
+            0x111u32 | 0xf0u32 => (100u32, 0u32),
+            0x110u32 | 0xd0u32 => (68u32, 0u32),
+            0x142u32 => (108u32, 0u32),
+            0x141u32 => (76u32, 0u32),
+            0x127u32 => (104u32, 0u32),
+            0x126u32 => (72u32, 0u32),
+            _ => (0u32, 0u32),
+        }
+        if a == 0u32 { out.push(c); continue }
+        out.push(a)
+        if b != 0u32 { out.push(b) }
+        out.push(0x335u32)
     }
     out
 }

@@ -27,3 +27,20 @@ Changes:
     property that converts what it is given (`url.hash = x`, `bytes[0] = x`) report the labels they lose.
   - `src/builtin/array.blood`: `flat` and `flatMap` open labeled arrays.
   - `src/builtin/collections.blood`: keys are compared and kept without labels; their labels are reported.
+- **Pages** (`packages/stage`). `src/page/` is new and holds nearly all of it: lowering of JSX, natives for `stage.js`, typed nodes, limits, time
+  zones, and numbers, dates and words the way of a place. Everything it changes elsewhere asks `vm.page.on` first and is off for other programs,
+  but for the three marked with *.
+  - `src/parser/expr.blood`, `src/parser/stmt.blood`: `Parser.page` turns on JSX and names hooks (`const [x] = useState(0)` becomes `$useState('x', 0)`).
+  - `src/vm.blood`: the field `page`; natives from 2000 on go to `page_dispatch`, others through `page_builtin`, which counts what a built-in walks
+    through as steps; setting a variable of a module is noticed (`page_cell_set`); texts are joined without measuring the heap, up to `text_cap`; the
+    heap is measured where a collection may run; cells are used again (`page_new_cell`); the place of a stop is remembered (`page_stopped_at`).
+  - `src/vm/heap.blood`: objects have a `mark`, closures `older`; with `heap.recycle`, freed arrays, closures and so on are used again.
+  - `src/vm/gc.blood`: fills those free lists, and traces `bound_this_cell` and `older`.
+  - `src/vm/ops.blood`: putting an object into an array does not look for a cycle.
+  - `src/strings.blood`: `made` counts the bytes of texts that were made.
+  - `src/builtin/date.blood`: local time has a zone (`page_local`, `page_utc`); `src/builtin/core.blood`, `src/builtin/string.blood`: `toLocaleString`
+    takes a place and options, `localeCompare` and `normalize` do what they say. Upstream has UTC, American English, and texts as they are.
+  - * `src/compiler/compiled.blood`: a module put into a running VM interns all of its constants. Others were lost at the next collection.
+  - * `src/builtin/array.blood`: `sort` asks the comparator about the later item first, as V8 does, so that `(a, b) => a < b ? -1 : 1` keeps equal
+    items in their order.
+  - * `src/vm/gc.blood`: a cell that only `bound_this_cell` holds is reached.
