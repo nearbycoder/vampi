@@ -9,6 +9,7 @@ int64_t vampi_os_ahead(int64_t ms);
 uint64_t vampi_os_place(uint8_t *out, uint64_t cap);
 uint64_t vampi_os_look(void);
 uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len);
+uint64_t vampi_os_raise(uint64_t host, const uint8_t *token, uint64_t n);
 uint64_t vampi_os_given(uint8_t *out, uint64_t cap);
 
 enum { LOOK_DARK = 1, LOOK_LIGHT = 2, LOOK_STILL = 4 };

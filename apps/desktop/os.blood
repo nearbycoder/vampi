@@ -1,0 +1,65 @@
+/// What the app needs of a system beyond a window. os/ has one small file for each system.
+namespace vampi_desktop
+
+priv extern service OsHost {
+    /// Once, with the window. It is told of changes by [[LOOK_EVENT]] and [[GIVEN_EVENT]].
+    fn start(host: u64) -> u64 = "vampi_os_start"
+    /// How many minutes this place is ahead of UTC at a time, in milliseconds since 1970.
+    fn ahead(ms: i64) -> i64 = "vampi_os_ahead"
+    /// How numbers and dates are written here: `de-DE`.
+    fn place(mut out: [u8]) -> u64 = "vampi_os_place"
+    /// 1 dark, 2 light, 4 less motion.
+    fn look() -> u64 = "vampi_os_look"
+    /// 1 when it is done.
+    fn notify(title: [u8], text: [u8]) -> u64 = "vampi_os_notify"
+    /// To the front. `token` is what the desktop gave the start that asks for it.
+    fn raise(host: u64, token: [u8]) -> u64 = "vampi_os_raise"
+    /// A link that came by the system since the start.
+    fn given(mut out: [u8]) -> u64 = "vampi_os_given"
+}
+
+priv const LOOK_DARK: u64 = 1
+priv const LOOK_LIGHT: u64 = 2
+priv const LOOK_STILL: u64 = 4
+priv const LEFT_EVENT: u32 = 0x5642
+priv const LOOK_EVENT: u32 = 0x5644
+priv const GIVEN_EVENT: u32 = 0x5645
+
+priv fn os_place() -> str needs { OsHost } {
+    let b = std.buf.filled<u8>(64, 0)
+    let n = OsHost.place(mut std.buf.slice_mut<u8>(mut b, 0, 64))
+    std.text.from_utf8_lossy(std.buf.slice<u8>(b, 0, std.num.min<u64>(n, 64)))
+}
+priv fn os_given() -> str needs { OsHost } {
+    let b = std.buf.filled<u8>(4096, 0)
+    let n = OsHost.given(mut std.buf.slice_mut<u8>(mut b, 0, 4096))
+    std.text.from_utf8_lossy(std.buf.slice<u8>(b, 0, std.num.min<u64>(n, 4096)))
+}
+priv fn os_notify(title: str, text: str) needs { OsHost, ui.desktop.Host } {
+    // Linux takes some markup in the text.
+    let plain = if std.os.target() is .Linux { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") } else { text.clone() }
+    if OsHost.notify(title, plain) == 1 { return }
+    ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: text.clone() }) catch { _ => () }
+}
+
+priv const DAY: i64 = 86_400_000
+priv const YEAR_2100: i64 = 4_102_444_800_000
+/// The time zone of this place from 1970 to 2100, as [[vampi_client.core.Core.place]] takes it. The same as `stage.zone_steps`,
+/// which takes a function that may ask no system.
+priv fn os_zone() -> Vec<stage.ZoneStep> needs { OsHost } {
+    let had = OsHost.ahead(0)
+    let out: Vec<stage.ZoneStep> = [stage.ZoneStep { from: 0, minutes: had }]
+    let at: i64 = 0
+    while at < YEAR_2100 {
+        let next = at + 21 * DAY
+        let new = OsHost.ahead(next)
+        if new != had {
+            let (lo, hi) = (at / 60_000, next / 60_000)
+            while hi - lo > 1 { let mid = (lo + hi) / 2; if OsHost.ahead(mid * 60_000) == had { lo = mid } else { hi = mid } }
+            out.push(stage.ZoneStep { from: hi * 60_000, minutes: new })
+            had = new
+        }
+        at = next
+    }
+    out
+}

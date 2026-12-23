@@ -1,0 +1,64 @@
+/// For tests and measuring. With `VAMPI_LAB=FOLDER` the app writes `FOLDER/port`, and there answers what it is asked: what is on
+/// the screen and how long that took. It can only be asked, and it tells no tokens. Without that it is not there.
+namespace vampi_desktop
+
+/// What frames took, in ms.
+pub struct Lab {
+    on: bool = false
+    frames: u64 = 0, quiets: u64 = 0
+    paint: Vec<f32> = [], draw: Vec<f32> = [], show: Vec<f32> = [], touch: Vec<f32> = [], gap: Vec<f32> = []
+    last: f64 = 0.0
+}
+fn Lab.quiet(mut l: Lab, paint: f64) { l.quiets += 1; if l.on { l.paint.push(paint.to_f32()) } }
+fn Lab.frame(mut l: Lab, paint: f64, draw: f64, show: f64, touch: f64, at: f64) {
+    l.frames += 1
+    if !l.on { return }
+    l.paint.push(paint.to_f32())
+    l.draw.push(draw.to_f32())
+    l.show.push(show.to_f32())
+    if touch > 0.0 { l.touch.push(touch.to_f32()) }
+    if l.last > 0.0 { l.gap.push((at - l.last).to_f32()) }
+    l.last = at
+}
+priv fn listed(v: Vec<f32>) -> str { let l: Vec<str> = []; for x in v { l.push("$x") }; "[${std.text.join(l, ",")}]" }
+
+/// `told`, `names`, `fields`, `times` (and begins them anew).
+fn Shell.says(mut s: Shell, ask: str) -> str {
+    if ask == "times" {
+        let l = std.mem.replace(mut s.lab, Lab { on: true })
+        return "{\"frames\":${l.frames},\"quiets\":${l.quiets},\"paint\":${listed(l.paint)},\"draw\":${listed(l.draw)},\"show\":${listed(l.show)},\"touch\":${listed(l.touch)},\"gap\":${listed(l.gap)}}"
+    }
+    if ask == "names" { return s.core.sheet.marks() }
+    if ask == "fields" {
+        let l: Vec<str> = []
+        for i in 0..s.core.sheet.tree.nodes.len() {
+            let n = s.core.sheet.tree.nodes[i]
+            if !(n.kind is .Entry) { continue }
+            let b = s.core.sheet.where_is(i)
+            l.push("{\"name\":${quoted(std.text.from_utf8_lossy(s.core.sheet.tree.text_of(n.label)))},\"value\":${quoted(std.text.from_utf8_lossy(s.core.sheet.tree.text_of(n.value)))},\"at\":[${b.x},${b.y},${b.w},${b.h}]}")
+        }
+        return "[${std.text.join(l, ",")}]"
+    }
+    let told = s.core.told_of()
+    "${told[0..told.len() - 1]},\"width\":${s.frame.w},\"height\":${s.frame.h},\"scale\":${s.scale},\"frames\":${s.lab.frames},\"help\":${quoted(s.core.sheet.help)},\"typing\":${s.core.sheet.edit.key != 0},\"title\":${quoted(s.title)},\"cursor\":${s.cursor},\"pointer\":[${s.x},${s.y}],\"light\":${s.light},\"spot\":[${s.ime.x},${s.ime.y},${s.ime.active}],\"still\":${s.core.sheet.still},\"due\":${s.due}}"
+}
+
+pub fn run_lab(dir: str, asks: std.sync.Channel<str>, says: std.sync.Channel<str>) needs { Wake, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    try {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close(move door) ?? ()
+        write_private(std.path.join(dir, "port"), "${std.sys.Net.local_port(door)?}")?
+        let open = true
+        while open {
+            let fd = std.sys.Net.accept(door)?
+            defer std.sys.Net.close(move fd) ?? ()
+            let ask = line_from(fd, 1_000)?
+            if ask.len() == 0 { continue }
+            let _ = asks.try_send(ask)
+            Wake.wake()
+            let answer = says.recv() ?? ""
+            std.sys.Net.set_nonblocking(fd, false)?
+            std.sys.Net.send(fd, "$answer\n")?
+        }
+    } catch { _ => () }
+}

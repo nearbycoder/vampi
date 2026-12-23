@@ -4,7 +4,6 @@
 #   scripts/desktop.sh run       build, then open it
 #   scripts/desktop.sh test      run the tests
 #   scripts/desktop.sh bundle    Linux: dist/Vampi-linux-ARCH.tar.gz. macOS: dist/Vampi.app and a .dmg of it
-#   scripts/desktop.sh picture TREE.json OUT.png   draw a page's tree with the toolkit, to compare with lab/ref/html.mjs
 #   scripts/desktop.sh smoke     build, then open it on a hidden KWin screen and save dist/smoke.png
 # Windows is built by .github/workflows/desktop.yml, from LLVM IR made on Linux.
 set -euo pipefail
@@ -18,33 +17,8 @@ blood_here() {
     local look=$1
     shift
     if [ "$(uname)" = Linux ]; then
-        local wgpu clang shim
-        wgpu=$(scripts/desktop-wgpu.sh)
-        clang=$(command -v clang)
-        # Blood lets a fetched package read headers only from the system and from the prefix of the
-        # clang in use, so wgpu's go beside this one.
-        shim="$PWD/dist/cc/$1/bin/clang"
-        mkdir -p "${shim%/*}"
-        ln -sfn "$wgpu/include" "$PWD/dist/cc/$1/include"
-        # A clang that differs in two ways. `ui` looks for wgpu in /usr/local, and this finds the copy
-        # of scripts/desktop-wgpu.sh, and WGPU_DIR at run time. And `ui` names its libraries in inline assembly, which Blood 0.0.19 refuses in a
-        # fetched package, but only for ELF: without that macro it leaves them to package.blood,
-        # which names the same ones. The refusal itself stays on.
-        cat > "$shim.$$" <<SHIM
-#!/bin/sh
-n=\$# elf=
-while [ \$n -gt 0 ]; do
-    a=\$1; shift; n=\$((n - 1))
-    case \$a in
-        -Wl,-rpath,/usr/local/lib) set -- "\$@" '-Wl,-rpath,$look' ;;
-        */linux/*_linux.c) elf=-U__ELF__; set -- "\$@" "\$a" ;;
-        *) set -- "\$@" "\$a" ;;
-    esac
-done
-exec "$clang" \$elf "-I$wgpu/include" "-L$wgpu/lib" "\$@"
-SHIM
-        chmod +x "$shim.$$"
-        mv "$shim.$$" "$shim"
+        local shim
+        shim=$(scripts/desktop-cc.sh "$look")
         # With DIRECT_LD off Blood links through clang too.
         BLOOD_DIRECT_LD=0 BLOOD_CC=$shim blood "$@"
     else
@@ -54,7 +28,7 @@ SHIM
 
 build() {
     mkdir -p "$out/bin" "$out/lib"
-    blood_here '$ORIGIN/../lib' build vampi_desktop.main -o "$out/bin/vampi"
+    blood_here '$ORIGIN/../lib' build vampi_desktop.main --release -o "$out/bin/vampi"
     # The fonts of pages, where apps/desktop/fonts.blood looks for them.
     mkdir -p "$out/share/vampi/fonts"
     cp -u assets/fonts/native/*.ttf "$out/share/vampi/fonts/"
@@ -62,15 +36,6 @@ build() {
     if [ "$(uname)" = Linux ]; then
         cp "$(scripts/desktop-wgpu.sh)/lib/libwgpu_native.so" "$out/lib/"
     fi
-}
-
-# Draws the tree in a file with the toolkit, for comparing with lab/ref/html.mjs. VAMPI_FRAMES=100 measures.
-picture() {
-    [ $# -eq 2 ] || { echo "usage: scripts/desktop.sh picture TREE.json OUT.png" >&2; exit 2; }
-    local look=
-    if [ "$(uname)" = Linux ]; then look="$(scripts/desktop-wgpu.sh)/lib"; fi
-    blood_here "$look" build vampi_picture.main -o "$out/tools/picture"
-    VAMPI_TREE=$1 VAMPI_FONTS="$PWD/assets/fonts/native" "$out/tools/picture" --headless-render "$2"
 }
 
 test_it() {
@@ -92,10 +57,17 @@ bundle_linux() {
 Type=Application
 Name=Vampi
 Comment=Software you change by asking
-Exec=vampi
+Exec=vampi %u
 Icon=vampi
 StartupWMClass=vampi
+StartupNotify=true
 Categories=Utility;
+MimeType=x-scheme-handler/vampi;
+Actions=safe;
+
+[Desktop Action safe]
+Name=Safe mode
+Exec=vampi --safe
 DESKTOP
     # Unpack it over ~/.local and the menu entry, the icon and the program are all in place.
     tar -C "$out" --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
@@ -138,6 +110,10 @@ bundle_macos() {
     <key>CFBundleVersion</key><string>$number</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleURLTypes</key><array><dict>
+        <key>CFBundleURLName</key><string>dev.vampi.desktop</string>
+        <key>CFBundleURLSchemes</key><array><string>vampi</string></array>
+    </dict></array>
     <key>NSLocalNetworkUsageDescription</key><string>Vampi connects to the servers you pair it with on your network.</string>
 </dict></plist>
 PLIST
@@ -208,7 +184,6 @@ case "${1:-build}" in
     run) build; exec "$out/bin/vampi" ;;
     test) shift; test_it "$@" ;;
     bundle) build; if [ "$(uname)" = Darwin ]; then bundle_macos; else bundle_linux; fi ;;
-    picture) shift; mkdir -p "$out/tools"; picture "$@" ;;
     smoke) build; smoke ;;
     smoke-inside) smoke inside ;;
     *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;

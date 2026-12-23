@@ -57,4 +57,16 @@ uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t
     (void)Shell_NotifyIconW(NIM_DELETE, &n);
     return Shell_NotifyIconW(NIM_ADD, &n) ? 1 : 0;
 }
+static BOOL CALLBACK front(HWND w, LPARAM none) {
+    (void)none;
+    if (w == hidden || !IsWindowVisible(w)) return TRUE;
+    if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+    (void)SetForegroundWindow(w);
+    return FALSE;
+}
+uint64_t vampi_os_raise(uint64_t host, const uint8_t *token, uint64_t n) {
+    (void)host; (void)token; (void)n;
+    (void)EnumThreadWindows(GetCurrentThreadId(), front, 0);
+    return 1;
+}
 uint64_t vampi_os_given(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0; }

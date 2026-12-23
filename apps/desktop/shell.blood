@@ -1,0 +1,359 @@
+/// The window: what a person does goes to the core, what the core orders is done, and what it painted is shown. Nothing here
+/// waits but for the next thing to happen.
+namespace vampi_desktop
+
+/// Scene messages: what a screen reader presses. All else comes from the events themselves.
+enum Msg { Heard, Act { key: u64 } }
+
+priv const WAKE_EVENT: u32 = 0x5641
+/// The longest sleep with nothing to do. Whatever happens ends it at once.
+priv const IDLE_MS: u64 = 60_000
+/// Two presses are one double press when they are this near.
+priv const TAP_MS: f64 = 500.0
+priv const TAP_PT: f32 = 4.0
+/// What the pictures of pages may take in all.
+priv const PHOTO_ROOM: u64 = 256_000_000
+/// Cursors by the names of CSS, as the window numbers them. Those after the fifth are for Linux: see os/linux_window.h.
+priv const CURSORS: [str; 14] = ["default", "pointer", "text", "ew-resize", "ns-resize", "grab", "grabbing", "crosshair", "move", "not-allowed", "zoom-in", "col-resize", "row-resize", "zoom-out"]
+
+pub struct Shell {
+    core: vampi_client.core.Core
+    /// Where things are kept, and the font files.
+    dir: str
+    fonts: str
+
+    // The pointer.
+    x: f32 = -1.0, y: f32 = -1.0
+    tap_at: f64 = -9999.0, tap_x: f32 = 0.0, tap_y: f32 = 0.0, taps: u32 = 0
+    /// Where two fingers on a pad have been in the last moments, to know how fast they left it.
+    slid: Vec<(f64, f32, f32)> = []
+    rolled: bool = false
+    cursor: u32 = 0
+    /// A taken key does not write what it stands for.
+    mute: bool = false
+
+    // Drawing.
+    /// When the core wants to paint again. Below 0 it does not.
+    due: f64 = 0.0
+    /// Show it even if it is the same as before.
+    force: bool = true
+    shown: Vec<u32> = []
+    frame: Frame
+    scale: f32 = 0.0
+    light: bool = false
+    title: str = ""
+    ime: ui.ImeCursor = ui.ImeCursor { x: 0.0, y: 0.0, w: 0.0, h: 0.0, sel_start: 0, sel_end: 0, active: 0, pad: 0 }
+
+    // Pictures of pages.
+    asked: u64 = 0
+    photos: Vec<ui.ImageId> = []
+    photo_bytes: u64 = 0
+
+    /// Since 1970, less the clock of events, in ms: another one means that the clock was set or the machine slept.
+    offset: f64 = 0.0
+    quit: bool = false
+    /// The first thing a person did that is not on the screen yet.
+    touched: f64 = 0.0
+    lab: Lab = Lab {}
+}
+
+pub fn Shell.now() -> f64 needs { ui.WindowHost } { ui.WindowHost.now_ns().to_f64() / 1.0e6 }
+fn wall_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1.0e6 }
+
+
+// Orders
+
+/// Does what the core asks for. Some of it has an answer, which may bring more.
+fn Shell.obey(mut s: Shell, mut window: ui.Window, jobs: std.sync.Channel<Job>, kept: std.sync.Channel<Kept>)
+    needs { ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, OsHost, std.sys.Fs, std.sys.Stdio } {
+    for _ in 0..8 {
+        let all = s.core.orders()
+        if all.len() == 0 { return }
+        for o in all {
+            match o {
+                .Keep { name, text, secret } => {
+                    if secret { keep_homes(s.dir, text) catch { e => std.sys.Stdio.eprintln("vampi: cannot keep the environments: ${e.kind.message()}: ${e.path}") } }
+                    else { let _ = kept.try_send(Kept { name: name.clone(), text: text.clone() }) }
+                }
+                .Read { names } => {
+                    let l = try { read_kept(s.dir, names)? } catch { e => { std.sys.Stdio.eprintln("vampi: cannot read ${e.path}: ${e.kind.message()}"); [] } }
+                    s.core.came(l)
+                    s.due = 0.0
+                }
+                .Listen { line, url, token } => { let _ = jobs.try_send(.Listen { line, url: url.clone(), token: token.clone() }) }
+                .Hush { line } => { let _ = jobs.try_send(.Hush { line }) }
+                .Send { n, url, token, body } => { let _ = jobs.try_send(.Send { n, url: url.clone(), token: token.clone(), body: body.clone() }) }
+                .Copy { text } => if !window.clipboard_write(text) { std.sys.Stdio.eprintln("vampi: could not copy") }
+                .Paste => { if window.clipboard_read() is .Some(text) { if s.core.pasted(text, Shell.now()) { s.due = 0.0 } } }
+                .Browse { url } => { if !opened_here(url) { let _ = jobs.try_send(.Browse { url: url.clone() }) } }
+                .Notify { title, text } => os_notify(title, text)
+                .Address { title, .. } => { if title != s.title { s.title = title.clone(); let _ = window.set_title(if title.len() > 0 { title.clone() } else { "Vampi" }) } }
+                .Focus { .. } => {}
+            }
+        }
+    }
+}
+/// Opens a link where the toolkit can.
+priv fn opened_here(url: str) -> bool needs { ui.desktop.Host } {
+    try { ui.desktop.open_url(url)?; true } catch { ui.desktop.Error.Unsupported => false, _ => true }
+}
+
+// News
+
+fn Shell.hear(mut s: Shell, mut window: ui.Window, move word: News) needs { ui.WindowHost, OsHost } {
+    let now = Shell.now()
+    match move word {
+        .Opened { line } => s.core.opened(line, now)
+        .Heard { line, bytes } => s.core.heard(line, bytes.view_of(), now)
+        .Dropped { line, status } => s.core.dropped(line, status, now)
+        .Answered { n, status, body } => s.core.answered(n, status, body, now)
+        .Photo { src, picture } => s.got_photo(mut window, src, picture)
+        .Given { words } => {
+            let at = words.find(" ") ?? words.len()
+            let _ = OsHost.raise(window.host_handle(), words[0..at])
+            if at < words.len() { s.wish(wish_of(words[at + 1..words.len()].clone())) }
+        }
+    }
+    s.due = 0.0
+}
+/// Does what a link or the command line asks for.
+fn Shell.wish(mut s: Shell, w: Wish) needs { ui.WindowHost } {
+    match w {
+        .None => {}
+        .Safe => s.core.help()
+        .Go { address } => s.core.visit(address, Shell.now())
+        .Pair { url, code } => s.core.meet(url, code, Shell.now())
+    }
+    s.due = 0.0
+}
+
+/// Asks for the pictures pages show and that are not here.
+priv fn Shell.ask_photos(mut s: Shell, jobs: std.sync.Channel<Job>) {
+    while s.asked < s.core.sheet.native.wants.len() {
+        let src = s.core.sheet.native.wants[s.asked].clone()
+        s.asked += 1
+        let home = if s.core.front < s.core.lines.len() { s.core.lines[s.core.front].home.url.clone() } else { "" }
+        let url = photo_url(src, home)
+        if url.len() > 0 { let _ = jobs.try_send(.Fetch { src, url }) }
+    }
+}
+priv fn Shell.got_photo(mut s: Shell, mut window: ui.Window, src: str, p: Photo) needs { ui.WindowHost } {
+    if p.w == 0 { return }
+    if s.photo_bytes + p.pixels.len() > PHOTO_ROOM {
+        // The ones on the screen are asked for again.
+        for id in s.photos { window.release_image(id) }
+        s.photos = []
+        s.photo_bytes = 0
+        s.asked = 0
+        s.core.sheet.native.wants = []
+        s.core.sheet.native.photos = []
+    }
+    let id = window.upload_image(p.pixels.view_of(), p.w.to_u64(), p.h.to_u64())
+    if id.is_none() { return }
+    s.photos.push(id)
+    s.photo_bytes += p.pixels.len()
+    s.core.sheet.photo_came(src, id, p.w.to_f32(), p.h.to_f32())
+    s.force = true
+}
+
+// What a person does
+
+/// The size of the window and how many pixels a point has.
+fn Shell.measure(mut s: Shell, window: ui.Window, w: f32, h: f32) needs { ui.WindowHost } {
+    if !(w >= 1.0 && h >= 1.0) { return }
+    let px = window.pixel_size()
+    let scale = if px.w > 0 { std.f32.round(px.w.to_f32() / w * 120.0) / 120.0 } else { 1.0 }
+    s.frame.w = w
+    s.frame.h = h
+    s.scale = scale
+    s.core.size(w, h, scale, [0.0, 0.0, 0.0, 0.0])
+    s.due = 0.0
+    s.force = true
+}
+
+fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs: std.sync.Channel<Job>)
+    needs { ui.WindowHost, OsHost, std.sys.Clock } {
+    let now = if ev.t_ns > 0 { ev.t_ns.to_f64() / 1.0e6 } else { Shell.now() }
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    let changed = false
+    let real = true
+    if ev.kind == ui.engine.EV_MOVE { s.x = x; s.y = y; changed = s.core.point(.Move, x, y, false, true, now) }
+    else if ev.kind == ui.engine.EV_DOWN {
+        s.x = x; s.y = y
+        s.taps = if now - s.tap_at < TAP_MS && (x - s.tap_x).abs() < TAP_PT && (y - s.tap_y).abs() < TAP_PT { s.taps + 1 } else { 1 }
+        s.tap_at = now; s.tap_x = x; s.tap_y = y
+        changed = s.core.hears(s.event(.Down { button: .Left, clicks: s.taps }, ev, now), false, now)
+    }
+    else if ev.kind == ui.engine.EV_UP { s.x = x; s.y = y; changed = s.core.hears(s.event(.Up { button: .Left }, ev, now), false, now) }
+    else if ev.kind == LEFT_EVENT { changed = s.core.point(.Leave, 0.0, 0.0, false, true, now) }
+    else if ev.kind == ui.engine.EV_SCROLL { changed = s.wheel(ev, now) }
+    else if ev.kind == ui.engine.EV_KEY && ev.a > 0 { changed = s.key(ui.engine.mac_key(ev.a), ev.mods, now); real = changed }
+    else if ev.kind == ui.engine.EV_TEXT && ev.b > 0 { changed = s.letter(ev.b.to_u32(), ev.mods, now) }
+    else if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
+        if window.event_input(ev, 0.0, 0.0) is .Some(input) {
+            match input {
+                .Preedit { text, cursor_end, .. } => changed = s.core.hears(s.event(.Composing { text: text.clone(), caret: cursor_end.to_u64() }, ev, now), false, now)
+                .Commit { text, composed } => {
+                    // A Mac writes also single letters this way, and they are keys of pages too.
+                    if !composed && text.len() == 1 { changed = s.letter(text.byte(0).to_u32(), ev.mods, now) }
+                    else { changed = s.core.hears(s.event(.Text { text: text.clone() }, ev, now), false, now) }
+                }
+                _ => {}
+            }
+        }
+    }
+    else if ev.kind == ui.engine.EV_BLUR { s.core.away(true); changed = s.core.point(.Leave, 0.0, 0.0, false, true, now); s.keep_frame(window) }
+    else if ev.kind == ui.engine.EV_FOCUS { s.core.away(false) }
+    else if ev.kind == ui.engine.EV_RESIZE { s.measure(window, x, y); return }
+    else if ev.kind == ui.engine.EV_QUIT { s.quit = true; return }
+    else if ev.kind == LOOK_EVENT { s.look(); return }
+    else if ev.kind == GIVEN_EVENT { s.wish(if ev.mods == 1 { .Safe } else { wish_of(os_given()) }); return }
+    else { return }
+    if changed { s.due = 0.0; if real && s.touched == 0.0 { s.touched = now } }
+}
+priv fn Shell.event(s: Shell, move kind: ui.InputKind, ev: ui.engine.HostEvent, now: f64) -> ui.InputEvent {
+    ui.InputEvent { kind: move kind, x: s.x, y: s.y, rect: ui.Rect { x: 0.0, y: 0.0, w: s.frame.w, h: s.frame.h }, mods: ui.engine.mac_mods(ev.mods), time_ns: (now * 1.0e6).to_u64() }
+}
+/// The system wants less motion, or not.
+fn Shell.look(mut s: Shell) needs { OsHost } { s.core.still((OsHost.look() & LOOK_STILL) != 0); s.due = 0.0 }
+
+priv fn Shell.wheel(mut s: Shell, ev: ui.engine.HostEvent, now: f64) -> bool {
+    let fine = ui.engine.wheel_precise(ev.mods)
+    let (dx, dy) = (-ev.a.to_f32() / 16.0, -ev.b.to_f32() / 16.0)
+    if !fine {
+        // A notch moves as far as in a browser, and with Shift to the side.
+        dx *= NOTCH; dy *= NOTCH
+        if ui.engine.mac_mods(ev.mods).shift && dx == 0.0 { dx = dy; dy = 0.0 }
+        return s.core.wheel(s.x, s.y, dx, dy, true, now)
+    }
+    if ui.engine.wheel_phase(ev.mods) is .Ended && std.os.target() is .Linux {
+        // Other systems let it run on themselves.
+        let (mx, my): (f32, f32) = (0.0, 0.0)
+        let from = now
+        for (t, x, y) in s.slid { if now - t < 90.0 { from = std.num.min<f64>(from, t); mx += x; my += y } }
+        s.slid = []
+        let long = std.num.max<f64>(now - from, 12.0).to_f32()
+        if (mx / long).abs() > 0.15 || (my / long).abs() > 0.15 { s.core.sheet.runs_on(mx / long, my / long); return true }
+        return false
+    }
+    if s.slid.len() > 40 { s.slid = s.slid.slice(20, s.slid.len()) }
+    s.slid.push((now, dx, dy))
+    s.core.wheel(s.x, s.y, dx, dy, false, now)
+}
+priv const NOTCH: f32 = 2.0
+
+/// A key with a name, or one with Control or Command held.
+priv fn Shell.key(mut s: Shell, key: ui.KeyIn, bits: u32, now: f64) -> bool {
+    s.mute = false
+    if key is .F { n } { if n == 1 { s.core.help(); return true }; return false }
+    let name = vampi_client.sheet.key_name(key)
+    // In a field it is a letter like any other.
+    if name.len() == 0 || (key is .Space && s.core.sheet.typing != 0) { return false }
+    let m = ui.engine.mac_mods(bits)
+    // Words go by Option on a Mac and by Control elsewhere, where the toolkit gives Control as Command.
+    let mac = std.os.target() is .MacOs
+    let steps = key is .Left | .Right | .Backspace | .Delete | .Home | .End
+    let taken = s.core.key(name, m.shift, m.opt || (m.cmd && steps && !mac), m.cmd && (mac || !steps), true, now)
+    if key is .Space { s.mute = taken }
+    taken
+}
+/// A letter: for the page if it wants that key, else for the field.
+priv fn Shell.letter(mut s: Shell, c: u32, bits: u32, now: f64) -> bool {
+    if c == ' ' { if s.mute { s.mute = false; return false } }
+    else if c < 128 && s.core.sheet.typing == 0 {
+        let m = ui.engine.mac_mods(bits)
+        if s.core.key(vampi_client.sheet.key_name(.Char { ch: c }), m.shift, m.opt, false, true, now) { return true }
+    }
+    let b: Vec<u8> = []
+    if c < 128 { b.push(c.to_u8()) }
+    else if c < 0x800 { b.push((0xC0 | (c >> 6)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    else if c < 0x10000 { b.push((0xE0 | (c >> 12)).to_u8()); b.push((0x80 | ((c >> 6) & 63)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    else { b.push((0xF0 | (c >> 18)).to_u8()); b.push((0x80 | ((c >> 12) & 63)).to_u8()); b.push((0x80 | ((c >> 6) & 63)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    let e = ui.InputEvent { kind: .Text { text: std.text.from_utf8_lossy(b) }, x: s.x, y: s.y, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods: ui.Mods {}, time_ns: (now * 1.0e6).to_u64() }
+    s.core.hears(e, false, now)
+}
+
+// The clock
+
+/// Tells the core when the system's clock was set, or the machine slept.
+fn Shell.watch_clock(mut s: Shell) needs { ui.WindowHost, std.sys.Clock } {
+    let now = Shell.now()
+    let wall = wall_ms()
+    let by = wall - now - s.offset
+    if by.abs() < 700.0 { return }
+    let first = s.offset == 0.0
+    s.offset = wall - now
+    if first { return }
+    s.core.clock(now, wall)
+    if by > 5_000.0 { s.core.online(now) }
+    s.due = 0.0
+}
+
+// Drawing
+
+/// Lets the core paint, and shows it when it is another picture than before.
+fn Shell.show(mut s: Shell, mut window: ui.Window, mut scene: ui.Scene<Msg>, jobs: std.sync.Channel<Job>)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    let start = Shell.now()
+    let wake = s.core.paint(start, |words| window.measure_text(words, 100.0, 0, "") / 100.0)
+    if s.core.sheet.native.fonts.len() > 0 {
+        // The outlines of words that are very large.
+        for f in std.mem.replace(mut s.core.sheet.native.fonts, []) { try { s.core.sheet.font_came(f, std.sys.Fs.read("${s.fonts}/${vampi_client.font_file(f)}.ttf")?) } catch { _ => () } }
+        wake = s.core.paint(start, |words| window.measure_text(words, 100.0, 0, "") / 100.0)
+    }
+    let painted = Shell.now()
+    s.due = if wake < 0.0 { -1.0 } else { start + wake }
+    // What moved away under a pointer that rests.
+    let rolls = s.core.sheet.rolls()
+    if s.rolled && !rolls { if s.core.point(.Settle, s.x, s.y, false, true, painted) { s.due = 0.0 } }
+    s.rolled = rolls
+    if s.core.sheet.native.faces.len() > 0 {
+        for f in std.mem.replace(mut s.core.sheet.native.faces, []) { let _ = window.font(f, "${s.fonts}/${vampi_client.font_file(f)}.ttf", 0) }
+        s.force = true
+    }
+    s.ask_photos(jobs)
+    s.point_out(mut window)
+    if s.core.sheet.native.bakes { s.core.sheet.load(mut window); s.force = true }
+    let same = !s.force && wake != 0.0 && s.shown.view_of() == s.core.sheet.pic.ops.view_of() && !scene.wants_frame_now()
+    if same { s.touched = 0.0; s.lab.quiet(painted - start); return }
+    s.shown.clear()
+    for v in s.core.sheet.pic.ops { s.shown.push(v) }
+    let loaded = Shell.now()
+    scene.invalidate()
+    let kind = scene.step_host_with(s.core.sheet, mut window, |sheet: vampi_client.sheet.Sheet, mut v: ui.View<Msg>| { sheet.view(mut v, |move e| Msg.Heard, |key| Msg.Act { key }) })
+    let drawn = Shell.now()
+    // On a Mac the display says when to go on, as long as something moves.
+    let moves = std.os.target() is .MacOs && wake == 0.0
+    let us = window.present(mut scene, kind, moves)
+    let there = Shell.now()
+    s.lab.frame(painted - start, drawn - loaded, there - drawn, if s.touched > 0.0 && us > 0 { there - s.touched } else { 0.0 }, there)
+    s.force = false
+    if us > 0 { s.touched = 0.0 }
+    // It cannot be seen now: no hurry. The window says when it can.
+    else if s.due >= 0.0 { s.due = std.num.max<f64>(s.due, there + 100.0) }
+}
+/// The cursor, the frame's light or dark, and where a keyboard that composes has its window.
+priv fn Shell.point_out(mut s: Shell, mut window: ui.Window) needs { ui.WindowHost } {
+    let name = if s.core.picking { "crosshair" } else { s.core.sheet.cursor() }
+    let k: u32 = 0
+    for i in 0..CURSORS.len() { if CURSORS[i] == name { k = i.to_u32() } }
+    if k == 11 { k = 3 } else if k == 12 { k = 4 } else if k == 13 { k = 10 }
+    if k > 4 && !(std.os.target() is .Linux) { k = if k == 5 || k == 6 { 1 } else { 0 } }
+    if k != s.cursor { s.cursor = k; let _ = ui.WindowHost.set_cursor(window.host_handle(), k) }
+    let light = s.core.sheet.ground().contains("\"dark\":false")
+    if light != s.light { s.light = light; let _ = window.set_theme(if light { .Light } else { .Dark }) }
+    let e: view vampi_client.sheet.Edit = s.core.sheet.edit
+    let ime = if e.key != 0 { ui.ImeCursor { x: e.spot.x, y: e.spot.y, w: e.spot.w, h: e.spot.h, active: 1, ..s.ime } } else { ui.ImeCursor { active: 0, ..s.ime } }
+    if ime != s.ime { s.ime = ime; let _ = window.set_ime_cursor(ime) }
+}
+/// How long to sleep.
+fn Shell.wait(s: Shell) -> u64 needs { ui.WindowHost } {
+    if s.due < 0.0 { return IDLE_MS }
+    let left = s.due - Shell.now()
+    if left <= 0.0 { 0 } else { std.num.min<u64>(std.f64.ceil(left).to_u64(), IDLE_MS) }
+}
+
+/// Remembers where the window is.
+fn Shell.keep_frame(mut s: Shell, window: ui.Window) needs { ui.WindowHost } {
+    if window.panel_origin() is .Some((x, y)) { s.frame.x = x; s.frame.y = y; s.frame.placed = true }
+}

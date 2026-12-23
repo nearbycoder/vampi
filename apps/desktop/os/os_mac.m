@@ -66,6 +66,11 @@ uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t
     (void)title; (void)title_len; (void)text; (void)text_len;
     return 0;
 }
+uint64_t vampi_os_raise(uint64_t host, const uint8_t *token, uint64_t n) {
+    (void)host; (void)token; (void)n;
+    [NSApp activateIgnoringOtherApps:YES];
+    return 1;
+}
 uint64_t vampi_os_given(uint8_t *out, uint64_t cap) {
     NSString *link;
     @synchronized(hears) { link = given; given = nil; }

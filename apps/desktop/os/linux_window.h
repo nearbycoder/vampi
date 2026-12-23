@@ -1,7 +1,11 @@
 // What the toolkit's window on Linux lacks. scripts/desktop-cc.sh puts it into its code, before the part for Wayland: the shape of the
-// pointer, that it left the window, and scrolling sideways, with two fingers, and the end of that. The rest of the platform is in os_linux.c.
+// pointer, that it left the window, scrolling sideways, with two fingers, and the end of that, accents typed before their letter, and to
+// come to the front. The rest of the platform is in os_linux.c.
 #pragma once
+#include <xkbcommon/xkbcommon-compose.h>
 #include "cursor-shape-v1-client-protocol.h"
+#include "xdg-activation-v1-client-protocol.h"
+#include "xdg-activation-v1-protocol.c"
 // The protocol names a pen, which is not used here.
 static const struct wl_interface vampi_pen = { "zwp_tablet_tool_v2", 1, 0, NULL, 0, NULL };
 #define zwp_tablet_tool_v2_interface vampi_pen
@@ -17,6 +21,7 @@ static struct {
     uint32_t serial, kind, fine;
     bool inside, asked;
 } vampi_ptr;
+static struct xdg_activation_v1 *vampi_front;
 
 // The kinds of ui.PointerCursor and, after them, those of apps/desktop/shell.blood.
 static const uint32_t vampi_shapes[] = { 1u, 4u, 9u, 26u, 27u, 16u, 17u, 8u, 13u, 15u, 33u };
@@ -28,6 +33,7 @@ static void vampi_put_cursor(LinuxShell *s) {
 static void vampi_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version) {
     (void)version;
     LinuxShell *s = d;
+    if (!vampi_front && strcmp(iface, xdg_activation_v1_interface.name) == 0) { vampi_front = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1); return; }
     if (vampi_ptr.mgr || strcmp(iface, wp_cursor_shape_manager_v1_interface.name) != 0) return;
     vampi_ptr.mgr = wl_registry_bind(r, name, &wp_cursor_shape_manager_v1_interface, 1);
     if (vampi_ptr.mgr && s->wl_ptr) vampi_ptr.dev = wp_cursor_shape_manager_v1_get_pointer(vampi_ptr.mgr, s->wl_ptr);
@@ -101,3 +107,54 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
     if (s->kind == UI_SURFACE_WAYLAND) vampi_put_cursor(s);
     return 1u;
 }
+
+// To the front, for a second start of the app: `token` is what the desktop gave that one.
+uint64_t vampi_os_raise(uint64_t host, const uint8_t *token, uint64_t n) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead) return 0u;
+    if (s->kind == UI_SURFACE_WAYLAND) {
+        char word[256];
+        if (!vampi_front || n == 0u || n >= sizeof word) return 0u;
+        memcpy(word, token, n);
+        word[n] = 0;
+        xdg_activation_v1_activate(vampi_front, word, s->wl_surf);
+        (void)wl_display_flush(s->wl_dpy);
+        return 1u;
+    }
+    if (s->kind != UI_SURFACE_XCB) return 0u;
+    xcb_intern_atom_reply_t *a = xcb_intern_atom_reply(s->xcb, xcb_intern_atom(s->xcb, 0, 18, "_NET_ACTIVE_WINDOW"), NULL);
+    if (!a) return 0u;
+    xcb_client_message_event_t e = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = s->xwin, .type = a->atom, .data.data32 = { 1u } };
+    free(a);
+    xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(s->xcb)).data->root;
+    (void)xcb_send_event(s->xcb, 0, root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&e);
+    (void)xcb_flush(s->xcb);
+    return 1u;
+}
+
+// An accent waits for its letter, as the system's own table for this language has it.
+static void vampi_key_down(LinuxShell *s, uint32_t key) {
+    static struct xkb_compose_state *letters;
+    static bool asked;
+    if (!s->xkb_st) return;
+    if (!asked) {
+        asked = true;
+        const char *names[] = { getenv("LC_ALL"), getenv("LC_CTYPE"), getenv("LANG"), "C" };
+        int i = 0;
+        while (!names[i] || !names[i][0]) i++;
+        struct xkb_compose_table *t = xkb_compose_table_new_from_locale(s->xkb_ctx, names[i], XKB_COMPOSE_COMPILE_NO_FLAGS);
+        if (t) letters = xkb_compose_state_new(t, XKB_COMPOSE_STATE_NO_FLAGS);
+    }
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
+    if (letters && (xkb_mods(s->xkb_st) & (MOD_PRIMARY | MOD_SUPER)) == 0u && xkb_compose_state_feed(letters, sym) == XKB_COMPOSE_FEED_ACCEPTED) {
+        enum xkb_compose_status is = xkb_compose_state_get_status(letters);
+        if (is == XKB_COMPOSE_COMPOSING) return;
+        if (is == XKB_COMPOSE_COMPOSED) {
+            xkb_keysym_t made = xkb_compose_state_get_one_sym(letters);
+            key_down_sym_repeat(s, made, xkb_keysym_to_utf32(made), false);
+        }
+        if (is != XKB_COMPOSE_NOTHING) { xkb_compose_state_reset(letters); return; }
+    }
+    (key_down)(s, key);
+}
+#define key_down(s, key) vampi_key_down(s, key)
