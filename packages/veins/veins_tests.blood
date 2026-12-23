@@ -1,0 +1,188 @@
+namespace veins
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+priv fn list(s: str) -> Vec<std.json.Value> {
+    let v = json(s)
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+/// Changes as short text, so a test reads at a glance.
+priv fn show_changes(changes: Vec<Change>) -> str {
+    let out: Vec<str> = []
+    for c in changes { out.push(match c { .Put { id, fields } => "put $id ${fields.encode()}", .Drop { id } => "drop $id" }) }
+    std.text.join(out, "; ")
+}
+
+priv const FEED: str = r#"{"id":"mine","title":"Mine","source":{"github":"my_prs"},"into":"prs","every":"60s","key":"{item.id}","fields":{"title":"{item.title}","n":"{item.number}"}}"#
+
+test "place adds, changes only what differs, and drops what is gone" {
+    let items = list(r#"[{"id":"A","title":"One","number":1},{"id":"B","title":"Two","number":2}]"#)
+    assert show_changes(place(json(FEED), items, [])) == r#"put mine.A {"title":"One","n":1,"feed":"mine"}; put mine.B {"title":"Two","n":2,"feed":"mine"}"#
+    let have = list(r#"[{"id":"mine.A","title":"One","n":1,"feed":"mine","note":"mine to keep"},{"id":"mine.B","title":"Old","n":2,"feed":"mine"},{"id":"mine.C","title":"Gone","feed":"mine"}]"#)
+    assert show_changes(place(json(FEED), items, have)) == r#"put mine.B {"title":"Two"}; drop mine.C"#
+}
+
+test "place leaves every record that is not this feed's alone" {
+    let items = list(r#"[{"id":"A","title":"One","number":1}]"#)
+    let have = list(r#"[{"id":"mine.A","title":"A person's own"},{"id":"x","feed":"other"},{"id":"y"}]"#)
+    assert show_changes(place(json(FEED), items, have)) == ""
+    assert show_changes(place(json(FEED), [], have)) == ""
+    assert show_changes(place(json(FEED.replace("\"into\":\"prs\"", "\"into\":\"views\"")), items, [])) == ""
+    assert show_changes(place(json(FEED.replace("\"id\":\"mine\",", "")), items, [])) == ""
+}
+
+test "keep and hook feeds never drop" {
+    let have = list(r#"[{"id":"mine.C","title":"Gone","feed":"mine"}]"#)
+    assert show_changes(place(json(FEED), [], have)) == "drop mine.C"
+    assert show_changes(place(json(FEED.replace("\"into\"", "\"keep\":true,\"into\"")), [], have)) == ""
+    assert show_changes(place(json(FEED.replace("{\"github\":\"my_prs\"}", "{\"hook\":true}")), [], have)) == ""
+}
+
+test "a field the item no longer has is removed, and odd keys still make usable ids" {
+    let have = list(r#"[{"id":"mine.A","title":"One","n":1,"feed":"mine"}]"#)
+    assert show_changes(place(json(FEED), list(r#"[{"id":"A","title":"One"}]"#), have)) == r#"put mine.A {"n":null}"#
+    let odd = place(json(FEED), list(r#"[{"id":"https://a.b/c?d","title":"T"},{"id":"https://a.b/c?d","title":"again"},{"id":"","title":"no key"},{"title":"none"}]"#), [])
+    assert odd.len() == 1
+    if odd[0] is .Put { id, .. } { assert is_name(id) && id.len() == 41 }
+}
+
+test "place cleans hook data, caps the count and never fills a template twice" {
+    let feed = json(r#"{"id":"h","source":{"hook":true},"into":"events","key":"{item.id}","fields":{"t":"{item.t}","kind":"event"}}"#)
+    let out = place(feed, list(r#"[{"id":"1","t":"a\u0000\u202eb {item.id}"}]"#), [])
+    assert show_changes(out) == r#"put h.1 {"t":"ab {item.id}","kind":"event","feed":"h"}"#
+    let many: Vec<std.json.Value> = []
+    for i in 0..600 { many.push(json("{\"id\":$i}")) }
+    assert place(feed, many, []).len() == 500
+}
+
+test "text is stripped of what hides and cut on a whole letter" {
+    assert clean_text("a\u{1b}[31mb\u{200b}c\u{2066}d\te\nf\u{85}g", 100) == "a[31mbcd e\nfg"
+    let cut = clean_text("ééééé", 5)
+    assert cut == "ééé…"
+    assert clean_text(cut, 5) == cut
+    let long = ""
+    for _i in 0..3000 { long.push("x") }
+    let v = clean(json("{\"a\":\"$long\",\"n\":1$long}".replace("1$long", "1")))
+    assert glamour.str_at(v, "a").len() == 2003
+    let deep = "1"
+    for _i in 0..20 { deep = "[$deep]" }
+    assert clean(json(deep)).encode() == "[[[[[[[[null]]]]]]]]"
+    assert web_link("javascript:alert(1)") == "" && web_link(" https://a.b ") == "https://a.b"
+}
+
+test "ago is coarse and says when it goes stale" {
+    let now: i64 = 1_800_000_000_000
+    let l = Look { now, until: std.i64.MAX }
+    assert ago(mut l, now - 1000) == "just now"
+    assert l.until == now - 1000 + 5 * MINUTE
+    assert ago(mut l, now - 17 * MINUTE) == "15 minutes ago"
+    assert l.until == now + 3 * MINUTE
+    assert ago(mut l, now - HOUR) == "1 hour ago"
+    assert ago(mut l, now - 26 * HOUR) == "1 day ago"
+    assert ago(mut l, now - 15 * DAY) == "2 weeks ago"
+    assert ago(mut l, now - 800 * DAY) == "2 years ago"
+    assert ago(mut l, now + HOUR) == "just now"
+    assert l.until > now
+}
+
+test "dates from mail and RFC 3339 agree" {
+    assert parse_when("Wed, 23 Dec 2026 00:08:06 +0000") == parse_when("2026-12-23T00:08:06Z")
+    assert parse_when("23 Dec 2026 00:08 -0600") == parse_when("2026-12-23T06:08:00Z")
+    assert parse_when("Wed, 23 Dec 2026 00:08:06 GMT") is .Some(_)
+    for bad in ["", "soon", "Wed, 99 Dec 2026 00:08:06 GMT", "Wed, 23 Dec 2026", "Wed, 31 Feb 2026 00:00:00 GMT"] { assert parse_when(bad) is .None }
+}
+
+test "a fingerprint ignores field order and nothing else" {
+    let a = fingerprint(json(r#"{"github":"search","query":"is:open"}"#))
+    assert a.len() == 64
+    assert a == fingerprint(json(r#"{ "query":"is:open", "github":"search" }"#))
+    assert a != fingerprint(json(r#"{"github":"search","query":"is:open "}"#))
+    assert a != fingerprint(json(r#"{"github":"search","query":"is:open","x":1}"#))
+    assert fingerprint(json(r#"{"web":"a","web":"b"}"#)) != fingerprint(json(r#"{"web":"b","web":"a"}"#))
+    assert fingerprint(json(r#"{"hook":true}"#)) == digest(r#"{"hook":true}"#)
+}
+
+test "hook signatures match GitHub's published example only" {
+    let secret = "It's a Secret to Everybody"
+    let good = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+    let body = std.bytes.of_str("Hello, World!")
+    assert check_hook(secret, body, good)
+    assert !check_hook(secret, std.bytes.of_str("Hello, World?"), good)
+    assert !check_hook("other", body, good)
+    assert !check_hook("", body, good)
+    for bad in ["", "sha256=", good.replace("sha256=", "sha1=").clone(), good.replace("7571", "7572"), good.replace("7571", "zz71"), "${good}00"] {
+        assert !check_hook(secret, body, bad)
+    }
+}
+
+test "each source is described by what it reaches" {
+    assert describe(json(r#"{"github":"my_prs"}"#)) == "Read your open pull requests from GitHub with the gh program"
+    assert describe(json(r#"{"github":"repo_runs","repo":"cli/cli"}"#)) == "Read the latest workflow runs in cli/cli from GitHub with the gh program"
+    assert describe(json(r#"{"github":"search","query":"is:open"}"#)) == "Search GitHub for \"is:open\" with the gh program"
+    assert describe(json(r#"{"web":"https://EXAMPLE.com"}"#)) == "Read https://example.com/ with the curl program"
+    assert describe(json(r#"{"hook":true}"#)) == "Take in data that other programs send to this feed"
+    // Anything a person would not be told about is refused, not left out.
+    for bad in [r#"{"github":"my_prs","web":"https://a.b"}"#, r#"{"web":"https://a.com","web":"https://b.com"}"#, r#"{"command":"ls"}"#, r#"{"hook":false}"#, "null", r#"{"github":"my_prs","repo":"a/b"}"#] {
+        assert describe(json(bad)).starts_with("This source cannot be used: ")
+    }
+}
+
+test "check explains what is wrong and passes what is right" {
+    assert check(json(FEED)).len() == 0
+    let says = check(json(r#"{"source":{"github":"my_pr"},"into":"views","every":"5s","key":"x","fields":{"id":"{item.id}","a b":[1]},"keep":1}"#))
+    let all = std.text.join(says, "\n")
+    for want in ["`title`", "no GitHub source `my_pr`", "belongs to Vampi", "`every`", "`key`", "cannot set `id`", "`a b`", "`keep`"] { assert all.contains(want) }
+    assert check(json(FEED.replace("{item.title}", "{item.titel}")))[0].contains("{item.titel}")
+    assert check(json(FEED.replace("{item.title}", "{item.review|none} by {item.author}"))).len() == 0
+    assert check(json(FEED.replace("60s", "0 8 * * 1-5"))).len() == 0
+    assert check(json(r#"{"title":"H","source":{"hook":true},"into":"events","key":"{item.x.y}","fields":{"a":"{item.b}"}}"#)).len() == 0
+    assert check(.Null).len() == 1
+}
+
+test "a repository or query can never become an option or another address" {
+    for bad in ["a", "a/b/c", "../b", "a/..", "a/b?x=1", "--help/x y", "a/b%2f", "", "a/"] {
+        assert source_problems(json("{\"github\":\"repo_prs\",\"repo\":\"$bad\"}")).len() > 0
+    }
+    assert source_problems(json(r#"{"github":"repo_prs","repo":"cli/cli.github.io"}"#)).len() == 0
+    assert source_problems(json(r#"{"github":"search","query":"a\u202eb"}"#)).len() > 0
+}
+
+test "the guide's example is a sound feed and view" {
+    let feed_at = GUIDE.find("1. feeds/my-prs\n")? + 16
+    let view_at = GUIDE.find("2. views/prs\n")?
+    let feed = json(GUIDE[feed_at..view_at].clone())
+    assert check(feed).len() == 0
+    let view = json(GUIDE[view_at + 13..GUIDE.len()].clone())
+    let root = glamour.at(view, "root")
+    assert glamour.check(root).len() == 0
+    let named = json(GUIDE[GUIDE.find("{\"title\":\"My pull requests\"")?..GUIDE.find("\n\nThe person approves")?].clone())
+    assert check(named).len() == 0
+
+    let items = list(r#"[{"id":"P1","title":"Fix it","repo":"a/b","number":7,"url":"https://github.com/a/b/pull/7","draft":false,"review":"approved","checks":"failing","additions":3,"deletions":1,"updated_at":"2026-01-01T00:00:00Z","ago":"1 day ago"}]"#)
+    let rows: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for c in place(crypt_like(feed, "my-prs"), items, []) {
+        if c is .Put { id, fields } { rows.push(crypt_like(fields, id)) }
+    }
+    let data = std.json.object()
+    data.push("prs", std.json.Value.List { items: move rows })
+    provide { glamour.Records.Fixed(data.finish()) } {
+        let s = glamour.Scope.new()
+        let drawn = glamour.resolve(mut s, root, std.json.Value.Null).encode()
+        for want in ["1 open", "1 failing", "Fix it", "a/b #7 · +3 -1 · 1 day ago", "checks failing", "\"approved\""] { assert drawn.contains(want) }
+        assert !drawn.contains("draft") && !drawn.contains("Nothing open") && !drawn.contains("needs review")
+    }
+}
+
+/// A record as the database hands it out: its fields and its id.
+priv fn crypt_like(v: std.json.Value, id: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(id))
+    match v {
+        .Object { keys, values } => { for i in 0..keys.len() { o.push(keys.get(i), values.get(i)) } }
+        _ => {}
+    }
+    o.finish()
+}
