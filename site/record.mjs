@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { chromium } from '../lab/node_modules/playwright-core/index.mjs'
 import { NAME, PAGES } from './demo/world.js'
+import { Hands } from '../lab/hands.mjs'
+import { copied } from '../lab/fill.mjs'
 
 const ROOT = path.join(import.meta.dirname, '..'), OUT = `${ROOT}/dist/runs`, KEPT = `${ROOT}/site/demo/runs.json`, sleep = ms => new Promise(d => setTimeout(d, ms))
 // `page` is open when the words are said, `app` is taken from the library first, and `shows` is what to look at afterwards.
@@ -36,9 +38,12 @@ for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => c.kill(s))
     const { token, device } = await p.evaluate(async () => { const all = await new Promise(done => { const r = indexedDB.open('vampi'); r.onsuccess = () => { const g = r.result.transaction('kept').objectStore('kept').get('homes'); g.onsuccess = () => done(g.result) } }); return JSON.parse(all).homes[0] })
     let n = 0
     const act = async (...list) => { const r = await fetch(`${url}/api/act`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'recorderwindow', steps: [{ n: ++n, press: true, do: list }] }) }), t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }
-    // What was kept from the library, each opened once so that it has the samples it brings.
-    for (const app of [...PAGES, ...(run.app ? [run.app] : [])].filter(a => a !== 'board')) await act({ do: 'keep', app })
-    for (const id of [...PAGES, ...(run.app ? [run.app] : [])].reverse()) { await p.evaluate(a => { location.hash = `/${a}` }, id); await until(async () => (await told()).path === `pages/${id}`); await sleep(400) }
+    // The pages of the demo, pasted as somebody does who copied them from the site.
+    const h = new Hands(p), library = fs.readdirSync(`${ROOT}/library`, { recursive: true })
+    for (const id of [...PAGES, ...(run.app ? [run.app] : [])].reverse()) {
+      await h.paste(copied(`library/${library.find(f => path.basename(f) === `${id}.jsx`)}`)); await sleep(500); await h.press('Add page'); await until(async () => (await told()).path === `pages/${id}`); await sleep(400)
+    }
+    if (run.page) { await p.evaluate(a => { location.hash = `/${a}` }, run.page); await sleep(400) }
     await until(async () => JSON.parse(await p.evaluate(() => self.view.core.tell(2))).length > 5)
     // Until the server has looked for its agents.
     await sleep(2500)

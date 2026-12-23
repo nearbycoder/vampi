@@ -76,6 +76,9 @@ const PARTS = {
     await s.ask('RUN:call edit {"path":"pages/board","edits":[{"old":"Made by the agent","new":"Made again by the agent"}]}ENDRUN', h)
     await h.says('Made again by the agent'); await h.says('Pressed 2'); did('and keeps what it held')
     await h.press('Undo the last change'); await h.until(async () => !(await h.words()).includes('Made again'), 'the change to be gone'); await h.says('Made by the agent'); did('undone')
+    // The frame around every page is changed the same way.
+    await s.ask('RUN:call edit {"path":"screens/shell","edits":[{"old":"tip=\\"Change how Vampi looks\\"","new":"tip=\\"Change how Vampi looks\\" bg=\\"raised\\""},{"old":"label=\\"Hide the sidebar\\"","new":"label=\\"Fold the sidebar\\""}]}ENDRUN', h)
+    await h.says('Fold the sidebar'); did('the frame is changed by an agent too'); await h.press('Undo the last change'); await h.says('Hide the sidebar')
     // One that breaks when it runs: the last one that worked stays.
     await s.ask('RUN:call edit {"path":"pages/board","edits":[{"old":"<Text>Made by the agent</Text>","new":"<Text>{n > 1 ? null.x : 1}</Text>"}]}ENDRUN', h)
     await sleep(700); await h.says('Made by the agent'); did('a version that breaks leaves the one before')

@@ -18,7 +18,7 @@ export const SHAPES = new Map(Object.entries({
   Path: INK + ' d evenodd', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
   Poly: INK + ' points closed evenodd', Label: 'x y size weight font color anchor base opacity italic track turn', Group: 'x y turn clip',
 }).map(([k, v]) => [k, set(v)]))
-export const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
+export const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen useWindowButtons')
 export const NAMES = set('Math JSON Object Array String Number Boolean Date Map Set RegExp Error parseInt parseFloat isNaN isFinite NaN Infinity undefined console app screen today now Fragment Styled')
 // What values can do. A page that uses another method is refused with these to choose from.
 export const METHODS = set(`length map filter find findIndex findLast findLastIndex some every reduce reduceRight forEach includes indexOf lastIndexOf slice splice push pop shift unshift concat
