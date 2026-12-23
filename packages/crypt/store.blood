@@ -28,6 +28,7 @@ pub const ALL: u64 = 1_000_000_000
 priv const SCHEMA: str = """
 CREATE TABLE IF NOT EXISTS pairs(n INTEGER PRIMARY KEY, key TEXT NOT NULL, value TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS pairs_key ON pairs(key);
+CREATE TABLE IF NOT EXISTS noted(one INTEGER PRIMARY KEY, n INTEGER NOT NULL, sum INTEGER NOT NULL);
 """
 
 @derive(sql.Row)
@@ -66,13 +67,13 @@ pub layer crypt.OnSql: Store needs { sql.Db } fails { sql.Error } {
 
     fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } { scan_sql(from, to, limit, back, holding)? }
 
-    fn write(edits: Vec<Edit>) fails { Broken } { settle([Batch { n: 0, edits: edits.clone() }])? }
+    fn write(edits: Vec<Edit>) fails { Broken } { settle([Batch { mark: Mark {}, edits: edits.clone() }])? }
 }
 
-/// The edits of one [[Store.write]].
-priv struct Batch { n: u64, edits: Vec<Edit> }
+/// The edits of one [[Store.write]], and what is noted of them: see [[Slate]].
+priv struct Batch { mark: Mark, edits: Vec<Edit> }
 
-/// Stores all of `batches` or none, in their order. It finds the row first: the database reads by key at once, but would look through the
+/// Stores all of `batches` or none, in their order, and with them which was the last. It finds the row first: the database reads by key at once, but would look through the
 /// whole table to change or delete by key.
 priv fn settle(batches: Vec<Batch>) needs { sql.Db } fails { Broken } {
     try {
@@ -87,6 +88,11 @@ priv fn settle(batches: Vec<Batch>) needs { sql.Db } fails { Broken } {
                         .Drop { .. } => if row is .Some(n) { let _ = t.exec(sql"DELETE FROM pairs WHERE n = $n")? },
                     }
                 }
+            }
+            if batches.len() > 0 && batches[batches.len() - 1].mark.n > 0 {
+                let m = batches[batches.len() - 1].mark
+                let (n, sum) = (m.n.to_i64(), m.sum.to_i64())
+                let _ = t.exec(sql"INSERT INTO noted(one, n, sum) VALUES(1, $n, $sum) ON CONFLICT(one) DO UPDATE SET n = excluded.n, sum = excluded.sum")?
             }
         }?
     } catch { e => fail broken(e) }

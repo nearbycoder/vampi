@@ -104,21 +104,67 @@ test "a cron waits for its time, runs once when it was missed and needs leave to
     }
 }
 
-test "a hook takes only signed deliveries" {
+priv fn hmac(secret: [u8], words: str) -> [u8; 32] { std.crypto.hmac_sha256(secret, std.bytes.of_str(words)) }
+priv fn as_github(secret: str, body: str) -> Vec<(str, str)> { [("x-hub-signature-256", "sha256=${std.enc.hex_32(hmac(std.bytes.of_str(secret), body))}")] }
+priv fn as_standard(secret: str, id: str, at: i64, body: str) -> Vec<(str, str)> {
+    let key = std.enc.base64_decode_vec(std.bytes.of_str(secret[6..secret.len()]), .Standard) ?? []
+    [("webhook-id", id.clone()), ("webhook-timestamp", "$at"), ("webhook-signature", "v1,AAAA v1,${std.enc.base64_str(hmac(key, "$id.$at.$body"), .Standard)}")]
+}
+
+priv fn taken_in(feed: str, body: [u8], headers: Vec<(str, str)>, mut fx: Vec<Effect>) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let pace = Pace.new(1.0, 10.0)
+    on_hook(feed, body, headers, utc(), mut pace, mut fx)? is .Yes
+}
+
+test "a feed takes what a service sends: once, signed and fresh" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
-        wait(5000)
+        wait(2_000_000_000)
         open()?
+        at_address("https://vampi.example.org", true)?
         let fx: Vec<Effect> = []
-        keep_row("feeds", "in", r#"{"title":"In","source":{"hook":true},"into":"events","key":"{item.id}","fields":{"title":"{item.title}"}}"#)?
+        keep_row("feeds", "in", r#"{"title":"Orders","source":{"hook":true},"into":"events","key":"{item.id}","fields":{"title":"{item.title}"},"then":[{"ask":"Look at the new order"}]}"#)?
         reply("once", mut fx)?
-        let secret = hook_secret("in")?
+        fx.clear()
+        // The person has Vampi make a secret, sees it once, and no query and no agent ever does.
+        let (set, show) = (r#"{"automation":"feeds/in","task":"secret"}"#, r#"{"automation":"feeds/in","task":"show_secret"}"#)
+        assert has(words_row(json(show))?, "off") && asked(r#"{"kind":"automations"}"#)?.contains(r#""address":"https://vampi.example.org/hook/in","secret":"none""#)
+        press(set, r#"{"secret":""}"#, mut fx)?
+        let shown = words_row(json(show))?.encode()
+        let secret = veins.str_at(tide("feeds", "in")?, "secret")
+        assert secret.starts_with("whsec_") && secret.len() > 40 && shown.contains(secret) && shown.contains("https://vampi.example.org/hook/in")
+        for q in [r#"{"kind":"automations"}"#, r#"{"kind":"feeds"}"#, r#"{"kind":"changes"}"#] { assert !asked(q)?.contains(secret) }
+        assert !tool("records", r#"{"kind":"feeds"}"#)?.contains(secret) && !tool("read", r#"{"paths":["feeds/in"]}"#)?.contains(secret)
+        press(show, "{}", mut fx)?
+        assert has(words_row(json(show))?, "off") && !words_row(json(show))?.encode().contains(secret) && asked(r#"{"kind":"automations"}"#)?.contains(r#""secret":"set""#)
+        // One delivery: a record, and the automation runs once.
         let body = r#"{"id":"e1","title":"Pushed"}"#
-        let good = "sha256=${std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(body)))}"
-        assert !on_hook("in", std.bytes.of_str(body), "sha256=00", utc(), mut fx)?
-        assert !on_hook("none", std.bytes.of_str(body), good, utc(), mut fx)?
-        assert crypt.all("events")?.len() == 0
-        assert on_hook("in", std.bytes.of_str(body), good, utc(), mut fx)?
-        assert crypt.all("events")?.len() == 1
+        let now = crypt.now_ms() / 1000
+        assert !taken_in("in", std.bytes.of_str(body), [("x-hub-signature-256", "sha256=00")], mut fx)? && !taken_in("in", std.bytes.of_str(body), [], mut fx)?
+        assert !taken_in("none", std.bytes.of_str(body), as_standard(secret, "m1", now, body), mut fx)? && !taken_in("in", std.bytes.of_str(body.replace("e1", "e2")), as_standard(secret, "m1", now, body), mut fx)?
+        for at in [now - 301, now + 301, 0] { assert !taken_in("in", std.bytes.of_str(body), as_standard(secret, "m1", at, body), mut fx)? }
+        assert crypt.all("events")?.len() == 0 && started(fx).1 == 0
+        assert taken_in("in", std.bytes.of_str(body), as_standard(secret, "m1", now, body), mut fx)?
+        assert crypt.all("events")?.len() == 1 && started(fx).1 == 1
+        // The same again is taken and does nothing, also when the record went meanwhile.
+        for e in crypt.all("events")? { crypt.delete("events", veins.str_at(e, "id"), by("you"))? }
+        for _i in 0..3 { assert taken_in("in", std.bytes.of_str(body), as_standard(secret, "m1", now, body), mut fx)? }
+        assert crypt.all("events")?.len() == 0 && started(fx).1 == 1
+        // A new secret ends the old one.
+        press(set, r#"{"secret":"a secret of the service"}"#, mut fx)?
+        assert has(words_row(json(show))?, "off") && !taken_in("in", std.bytes.of_str(body), as_standard(secret, "m2", now, body), mut fx)?
+        assert (try { press(set, r#"{"secret":"short"}"#, mut fx)?; "" } catch { Refused { why } => why, _ => "" }).contains("16 to 500")
+        // GitHub signs no time, so what it sent once stays known for long.
+        let mark = as_github("a secret of the service", r#"{"id":"g1"}"#)
+        assert taken_in("in", std.bytes.of_str(r#"{"id":"g1"}"#), mark, mut fx)? && crypt.all("events")?.len() == 1
+        for e in crypt.all("events")? { crypt.delete("events", veins.str_at(e, "id"), by("you"))? }
+        wait(20 * HOUR_MS)
+        let _ = tick(utc(), mut fx)?
+        assert taken_in("in", std.bytes.of_str(r#"{"id":"g1"}"#), mark, mut fx)? && crypt.all("events")?.len() == 0
+        // Those with a time are forgotten once nobody could send them again anyway.
+        assert crypt.metas("sent:in/")?.len() == 1
+        // One that is paused takes nothing.
+        crypt.patch("feeds", "in", one("paused", flag(true)), by("you"))?
+        assert !taken_in("in", std.bytes.of_str(r#"{"id":"g2"}"#), as_github("a secret of the service", r#"{"id":"g2"}"#), mut fx)?
     }
 }
 

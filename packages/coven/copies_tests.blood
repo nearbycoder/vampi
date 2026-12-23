@@ -1,0 +1,79 @@
+namespace coven
+
+priv fn file(name: str, at_ms: i64, sort: CopySort) -> CopyFile { CopyFile { path: "/d/copies/$name", bytes: 5, at_ms, sort } }
+
+/// Lets `ms` pass and says what is asked for about copies.
+priv fn asks_copy(ms: i64) -> u64 needs { std.sys.Clock, std.sys.Clock.TestControl, crypt.Crypt } fails { crypt.Broken } {
+    wait(ms)
+    let fx: Vec<Effect> = []
+    tick_copies(utc(), mut fx)?
+    fx.len()
+}
+
+test "a copy is made each night, or when Vampi runs again, and one that failed is tried again" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(20 * HOUR_MS)
+        open()?
+        // At first there is nothing to copy. At three there is.
+        assert asks_copy(0)? == 0 && asks_copy(6 * HOUR_MS + 3_599_000)? == 0 && asks_copy(1000)? == 1
+        let fx: Vec<Effect> = []
+        // Not twice while it is being made.
+        assert asks_copy(60_000)? == 0
+        on_copy("the disk is full", [], mut fx)?
+        assert asked(r#"{"kind":"copies"}"#)?.contains("the disk is full") && asks_copy(60_000)? == 0
+        assert asks_copy(HOUR_MS)? == 1
+        let night = crypt.now_ms()
+        on_copy("", [file("a", night, .Alone)], mut fx)?
+        assert crypt.count("copies")? == 1 && !asked(r#"{"kind":"copies"}"#)?.contains("full") && asks_copy(HOUR_MS)? == 0
+        // It was off for three days.
+        assert asks_copy(3 * DAY_MS)? == 1
+        on_copy("", [file("a", night, .Alone), file("b", crypt.now_ms(), .Alone)], mut fx)?
+        // One that a person made does not count.
+        assert is_refused(r#"[{"put":"settings","id":"copies","fields":{"every":"week"}}]"#) == ""
+        assert asks_copy(6 * DAY_MS)? == 0 && asks_copy(DAY_MS)? == 1
+        assert is_refused(r#"[{"put":"settings","id":"copies","fields":{"every":"never"}}]"#) == "" && asks_copy(40 * DAY_MS)? == 0
+        assert is_refused(r#"[{"put":"settings","id":"copies","fields":{"every":"hour"}}]"#).contains("day, week or never")
+    }
+}
+
+test "old copies go only when a new one is there, never those a person made, and never the last" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        assert is_refused(r#"[{"put":"settings","id":"copies","fields":{"keep":2}}]"#) == ""
+        let all: Vec<CopyFile> = [file("1", 1000, .Asked), file("2", 2000, .Alone), file("4", 4000, .Alone), file("3", 3000, .Alone), file("5", 5000, .Before), file("6", 6000, .Alone)]
+        let fx: Vec<Effect> = []
+        on_copies(all)?
+        assert crypt.count("copies")? == 6
+        on_copy("it is damaged", all, mut fx)?
+        assert fx.len() == 0
+        on_copy("", all, mut fx)?
+        let gone = [match f { .DropCopy { path } => path.clone(), _ => "" } for f in fx]
+        gone.sort()
+        assert gone == ["/d/copies/2", "/d/copies/3"]
+        // However few are wanted, the newest stays.
+        crypt.patch("settings", "copies", one("keep", num(0)), by("you"))?
+        fx = []
+        on_copy("", [file("6", 6000, .Alone)], mut fx)?
+        assert fx.len() == 0 && crypt.count("copies")? == 1
+        // Those that somebody deleted are not shown.
+        on_copies([])?
+        assert crypt.count("copies")? == 0
+    }
+}
+
+test "everything is put back only by a press on the client's own button" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        on_copies([file("vampi-1.db", 1000, .Asked)])?
+        let id = veins.str_at(crypt.all("copies")?[0], "id")
+        assert is_refused("[{\"restore\":\"copies/$id\"}]").len() > 0
+        let row = words_row(json("{\"restore\":\"copies/$id\"}"))?
+        assert veins.str_at(row, "button").starts_with("Put everything back to") && veins.str_at(row, "title").contains("copied first")
+        let fx: Vec<Effect> = []
+        press("{\"restore\":\"copies/$id\"}", "{}", mut fx)?
+        assert fx.len() == 1 && match fx[0] { .PutBack { path } => path == "/d/copies/vampi-1.db", _ => false }
+        assert has(words_row(json(r#"{"restore":"copies/none"}"#))?, "off")
+    }
+}

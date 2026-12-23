@@ -69,7 +69,7 @@ function hear(block) {
   // Every query here has a few rows, and whole new rows are all that is looked at.
   for (const e of news.rows ?? []) { const old = e.rows ?? rows[e.q] ?? []; for (const op of e.ops ?? []) { const i = old.findIndex(r => r.id === (op.del ?? op.id ?? op.put.id)); if (op.put) old.splice(i < 0 ? old.length : i, i < 0 ? 0 : 1, op.put); else if (i >= 0) op.del ? old.splice(i, 1) : Object.assign(old[i], op.set) } rows[e.q] = old }
 }
-const step = async s => { const r = await post('/api/act', { client, steps: [{ n: ++n, ...s }] }); assert.deepEqual(r.refused ?? [], [], JSON.stringify(r)) }
+const step = async s => { const r = await post('/api/act', { client, steps: [{ n: ++n, press: true, ...s }] }); assert.deepEqual(r.refused ?? [], [], JSON.stringify(r)) }
 // What the client does for a `Trusted` button: asks for its words, shows them, and sends their proof with the press.
 async function press(action, given = {}) {
   const q = `t${n}`; await post('/api/act', { client, want: { [q]: { words: action } } })

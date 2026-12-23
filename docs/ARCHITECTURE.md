@@ -75,9 +75,17 @@ after that, so a query costs what it gives back and not what there is. An order 
 a new order waits for it; a search answers from what was read so far and says so (`partial`) until it is whole.
 
 **The disk.** The thread that answers everybody never waits for a disk, which can take seconds on a busy machine. `packages/crypt/behind.blood` reads from a snapshot, keeps what is newer in
-memory, and hands every change to a thread that stores it. A change counts once it was handed over, and is in the log of the database as a rule within a millisecond, from where it survives the end of the process. Another
-thread has the disk take the log all the time. So **a server that is killed can lose the last moment**, namely when it was just folding the log into the database, which waits for the disk (in a test on a busy disk 3 of 30
-kills lost something, up to 33 changes of the 100 just made), and a machine that loses power what the disk had not taken yet. An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.
+memory, and hands every change to a thread that stores it. Before a change counts it is on the **slate** (`packages/crypt/slate.blood`, `apps/server/slate.blood`): files beside the database that only
+grow, written with one call to the system. Only then does a client hear `done`, or an agent, a program or a service its answer. So **a server that is killed loses nothing it had confirmed**: the next start
+takes up from the slate what the database does not have, in order, and stops at the first place that is cut or spoiled. `lab/kill.mjs` checks it: 400 kills under heavy writing, half of them with the log of the
+database cut as well, lost none.
+Even that one call can wait: on btrfs, with a disk that others keep busy, it took up to two seconds. So where the system has a folder in memory for the person, `XDG_RUNTIME_DIR` on Linux, a change is written there first, which
+nothing holds up and a killed process does not take along. The thread of the disk carries it to the file beside the database. `crypt.quick` says where that folder is, so a start in other surroundings finds it. When it is full, or goes
+because the person signed out, the server writes beside the database from then on, first of all what was only in memory. Without such a folder, as on a Mac, in a container or for a service of the system, it is as before: nothing is
+lost, and on a very busy disk a press can wait for it.
+**A machine that loses power** can lose what the disk had not taken yet. The slate is handed to the disk after each change, at most every 20 ms, on a thread of its own, and all that gathered meanwhile goes together.
+So what can be lost is at most the last 60 ms and the time the disk takes for one flush: some milliseconds, on a very busy disk up to seconds. Waiting for that before `done` would make every press as slow as the disk.
+An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.
 
 **Watchers.** `packages/coven/live.blood` holds each query that some client watches, once, however many watch it. A change reaches those whose kind changed, each works out what is
 different for it from the record that changed, and `packages/coven/seat.blood` sends each client the news since it was last told. A slow line gets less at a time and skips states.
@@ -91,6 +99,51 @@ Pages are code that agents write, so a page is never trusted to ask for somethin
 a device, allowing an automation and the like come only as **trusted steps** ([WIRE.md](WIRE.md)): the client asks the server for the words of exactly that action, draws them itself, and sends
 a `proof` that stands for both. If the words or the action are others by the time the press arrives, nothing happens. An action of that sort without a proof is refused, whoever sends it.
 `packages/coven/trusted.blood` has them all. Agents have no tool for any of them, and cannot answer a question.
+
+In between is what a page may ask for **only when somebody presses or types something**: starting an agent, opening an address, copying, changing settings. The client says of each step whether a press made it, and the server
+refuses the rest. The whole table is in [SCREENS.md](SCREENS.md#who-may-do-what).
+
+**Everything an agent changes can be undone.** It may change the kit and the built-in screens like any page, since everything here can be changed by asking. Each change is in the list of changes and one version of that module, and what
+came with Vampi stays beside it as version 0. If a change makes the screen unusable, press Escape three times, or hold two fingers on the screen: the client draws that dialog itself. There, "Use the plain style" and "Use the screens Vampi came with"
+show every screen, every part and the style as they came, on this device only; Settings then puts them back for good.
+An agent's `undo` takes back only what its own chat changed. For anything else the person is asked, with who changed it and when.
+
+## Copies
+
+Each night at three, or as soon after that as Vampi runs, all of it is copied to one file in `copies` in the data folder; Settings makes that weekly or never, and a press makes one at any time. The files hold the keys of connected services too,
+so only their owner can read them. They are on the same disk: they help when something was changed or broken, not when the disk is lost. Copy that folder elsewhere for that.
+
+- **A copy counts only once it was opened and read through.** Until then its name ends in `.part`. One that failed is tried again after an hour, and Settings says why it failed.
+- **Old ones go only after a new one was made and looked over**, and only those made by themselves, when there are more than `keep`. So a full disk or a damaged database never costs a good copy.
+- **Putting one back** is a trusted step. Vampi stops, copies what there is first (`…-before.db`), and starts again with the copy in place, in the same process. Until the last step, which gives one file another name, everything is as it
+  was; when the machine stops before that, it is done again at the next start. If the copy or the copying does not work, nothing changes and Settings says why.
+- **Who may come in is not put back**: devices and their tokens stay as they are now. A phone that was removed since stays out, and the device that is used for this stays in. All else is as it was then, also what was allowed and connected.
+- When the database does not open any more, stop Vampi and start it once with `--from FILE`. What there was is set aside as `damaged-…`.
+
+`packages/coven/copies.blood` decides, `apps/server/copy.blood` does it, and `node lab/copies.mjs` tries it on the real server.
+
+## Limits
+
+So that no page, agent or service fills the machine or keeps it busy. Each can be changed in Settings, Data: lower by a page after a press, higher only on the client's own button. `packages/coven/limits.blood` has them.
+
+| | At first | At most |
+|---|---|---|
+| Records of one kind | 64 MB | 100 MB, because all of a kind may go to a client in one answer |
+| All kinds of one page (`board/…`) | 256 MB | 4 GB |
+| Records and sources of modules together | 4 GB | 64 GB |
+| Changes to records that can be undone | 1 GB, then the oldest go | 16 GB |
+| Prompts from one device | 200 an hour | 5,000 |
+| Runs of one automation, also of one that sets itself off | 60 an hour | 3,600 |
+| Tool calls of one agent's chat | 600 a minute | 10,000 |
+
+Versions of pages, screens, styles and parts are never let go. What makes a record smaller or removes it is always taken, so a full Vampi can be emptied. The crypt keeps the sums as it writes (`crypt.bytes`, `crypt.size`), so asking costs
+nothing. Whoever hits a limit is told which one it was and what to do: a page and its person, an agent as the answer of its tool, an automation or feed as why it is failing.
+
+Two more are not settings. A device that sends over 200 actions a second for long, and a service that sends over 2 deliveries a second, get 429 and send again by themselves; both may send much more at once after a rest. Only
+deliveries with a right signature count, so a stranger cannot use up what a service has.
+
+**Time.** Pages are stopped by the steps they take, which are the same on every machine. A long pattern takes few steps and much time, so a shell with threads also gives the client a clock (`Core.within`): the desktop client ends
+whatever takes over 5 seconds, and the server when it tries a page after 3. In a browser one thread does everything, so there steps alone count.
 
 ## Agents and their tools
 
@@ -135,13 +188,17 @@ is asked about before such data goes to another service or the web. Marks are on
 - **Feeds and programs** mark what they write with where it came from. Services an agent has read from in a chat count for everything it writes there afterwards, since it may repeat what it saw.
 - **Page code** can copy anything it reads anywhere, and nobody can tell what is in what it writes. So everything a client asked for since its page was opened counts for everything that page writes, starts or
   hands to the next page, pressed or not. That is more than is true: a page that shows mail and keeps a shopping list marks the list as from the mail, and an automation that sends the list on asks once more.
+- **A style** that brings components sees and does what a page can, so where its code came from counts for every page it is around. One of colours and sizes alone counts for nothing.
+- **From one page to the next**: the client keeps some rows after a page has gone, so that going back shows them at once, and a new page that asks the same finds them in its first moment. So all a client still asks for counts, and
+  what it stops asking for in the same post. A part that both pages use, or the style around both, can keep something in a variable of its own; so what a page has read also counts for every page opened later that shares a module with it, until the client starts
+  afresh. Modules that are as they came with Vampi keep nothing and do not count.
 - An agent's own call to a tool that reaches the open web asks each time once its chat has seen what a service said, also when the tool is set to `auto`.
 
 What this does not cover:
 
 - What every client shows all the time, and would mark everything: titles of chats and pages, open questions, the style in force. A page that writes a secret into a title has washed it.
 - Signals without data: whether, when and in which order a page does something, and what it undoes.
-- What a page finds in its first moment that the page before it had asked for, if the client keeps a query of the same name. A client could say for which page each `want` is; the wire has no field for that yet.
+- A style that is only tried: the server does not hear of it until it is put on. Only one that is here already can be tried so; what is pasted is shown as a picture, where code sees nothing.
 - What agents say. An answer that repeats a service's words is read by people; an agent that uses a tool set to `auto` of another service, not of the web, is not asked again. That is what `auto` means.
 - What a person copies by hand.
 
@@ -156,6 +213,11 @@ records, so a page over a feed's records is live without knowing about the feed.
 - `do` and `then` are lists of plain actions. There, only tools that never ask may be used.
 - GitHub is read through the person's own signed-in `gh`. Vampi never sees that login. It polls, 30 seconds at the fastest, and slows down when GitHub asks.
 - Web feeds are HTTPS only and never reach private addresses.
+- **Hooks.** A service delivers to `/hook/FEED`. The feed says who signs with `"source":{"hook":NAME}`: `standard` (Standard Webhooks, which `true` also means), `github`, `stripe`, `slack` or `linear`. `packages/veins/hook.blood`
+  checks the signature over the bytes as they came and compares in constant time. The secret is made by Vampi and shown once, in the client's own dialog, or is one the service gave and the person enters there. No page, agent or record
+  ever has it, and a new one replaces the old at once. Without a secret nothing is taken.
+- **A delivery counts once.** Those that carry a time are refused when it is more than five minutes off; all are remembered, over a restart too: by a signed id, else by what they say. A repeated one is answered
+  with 200, so that the service stops sending it, and does nothing. GitHub signs no time and Stripe sends an event again under a new one, so theirs are remembered for 90 days, the last 20,000 of each feed.
 - A feed over a bond (`{"bond","tool","args","items"}`) may only use a tool that reads and whose mode is `auto`. While the service is away the feed waits, says so in `why`, and goes on by itself. An agent has to call the tool with the same
   arguments before it may write such a feed, and the feed is checked against that answer.
 - What a feed writes stays out of undo, which is for what people and agents did.
@@ -179,7 +241,26 @@ We follow the line T3 Code draws, so accounts stay in good standing.
 
 ## The server
 
-[WIRE.md](WIRE.md) has the routes. `/api/*` answers any origin, because it trusts only bearer tokens, never cookies. The default address is `127.0.0.1:1897`.
+[WIRE.md](WIRE.md) has the routes. The default address is `127.0.0.1:1897`, which only this machine reaches.
+
+**What a stranger gets.** `/api/*` may be called from any origin, because clients on phones and other pages of the person need it and it trusts only bearer tokens, never cookies. Without one it says its id and
+nothing else; a website that does not know the id is not even told that. The name of the machine is for paired devices. A request that names a public host which is not that of `--url` is
+turned away (421), so a website cannot point its own name at this server and read what it says (DNS rebinding). Addresses, names without a dot and `.local`, `.lan`, `.internal`, `.ts.net` and the like
+are taken. No page may put Vampi in a frame, and a window that opened it cannot reach into it. `/hook/…` is open to any host, because every delivery is signed.
+
+**Pairing** is in [WIRE.md](WIRE.md#pairing). A link cannot be guessed (130 bits). A typed code has 32⁸ values, counts only while somebody looks at it, and 50 tries a second for ten minutes find it once in 36 million
+invitations. Somebody who sends wrong codes all the time can keep typed codes from working and never the link or the QR code. The limit is one for all, since the server is not told a caller's address and
+behind a proxy they would all have the same one.
+
+**Encryption.** Vampi speaks plain HTTP. On `127.0.0.1` nobody else can listen. With `--host 0.0.0.0` everything crosses the network as it is: **whoever can listen on it, for example on a
+shared Wi-Fi, can read records, chats and tokens, and use a token as that device.** The server says so when it starts that way. A home network you trust with that is your choice; for all others use one of these:
+
+- **A private network between your devices**, for example [Tailscale](https://tailscale.com) or WireGuard. Recommended: it encrypts everything, works away from home and opens nothing to the internet. Start Vampi with
+  `--host` and this machine's address in that network, and pair with that address.
+- **A proxy with a certificate** in front, for example Caddy, nginx or `tailscale serve`. Leave Vampi on `127.0.0.1` and start it with `--url https://your.name`. The proxy must pass `Host` on and must not
+  hold back `/api/live`.
+
+Never open the plain port to the internet. Vampi makes no certificates of its own.
 
 `packages/coven` runs on one thread and does no I/O of its own: what it wants done outside comes back as a list of `Effect`s, which `apps/server` does and `apps/demo` hands to the page. Agents, services, feeds and sign-ins have
 threads of their own and send news back.

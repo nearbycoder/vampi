@@ -67,7 +67,7 @@ priv fn asked(q: str) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails {
 test "a pairing code works once and gives a token that names the device" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
         open()?
-        let code = invite()?
+        let code = invite()?.typed
         assert code.len() == 9
         let token = pair("  ${code.replace("-", "").trim()} ", "Phone")?
         let .Some(device) = device_of(token)? else { assert false; return }
@@ -100,8 +100,9 @@ test "a page kept from an app follows it until somebody changes it" {
         assert asked(r#"{"kind":"versions","where":{"of":"pages/timer"},"sort":"-n"}"#)?.starts_with("2: ")
         press(r#"{"restore":"pages/timer","version":0}"#, "{}", mut fx)?
         assert title_at("pages/timer")? == "Timer"
-        assert tool("undo", "{}")?.starts_with("Undid")
-        assert title_at("pages/timer")? == "Tea timer"
+        // The person takes that back again; an agent has to ask them.
+        assert tool("undo", "{\"change\":${crypt.last_rev()?}}")?.contains("the person is asked") && title_at("pages/timer")? == "Timer"
+        assert is_refused(r#"[{"undo":""}]"#) == "" && title_at("pages/timer")? == "Tea timer"
         press(r#"{"delete_page":"timer"}"#, "{}", mut fx)?
         assert module("pages/timer")? is .None
     }
@@ -175,7 +176,7 @@ test "a press counts only for the words that were shown" {
         // The code for another device is only for the screen that asked for it.
         at_address("http://10.0.0.2:1897", true)?
         press(r#"{"pair":true}"#, "{}", mut fx)?
-        assert asked(r#"{"kind":"pairing"}"#)?.starts_with("1: ")
+        assert answer_once(me(), json(SHOW))?.0.len() == 1
         assert pairing(Who { device: "d2", client: "abcdefabcdeg" })?.len() == 0
     }
 }

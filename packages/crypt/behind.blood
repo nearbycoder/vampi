@@ -6,13 +6,13 @@
 /// was at one moment, for the first look after a change costs it about as much as reading the whole log of the database. It moves on when
 /// the log is long enough to be folded in: first to the end of the log, and once the keeper has folded that, to a database without a log.
 ///
-/// A process that is killed loses what was still under way: next to nothing as a rule, and what came while the log was being folded in, which
-/// waits for the disk. One that ends in order loses nothing.
+/// What is still under way is on the [[Slate]] before [[Store.write]] returns, so a process that is killed loses none of it: the next one takes
+/// it up from there.
 namespace crypt
 
 /// What one [[Store.write]] asked for, on its way to the keeper, or something else for it to do once all before that is stored.
 pub enum Job {
-    Write { n: u64, edits: Vec<Edit> }
+    Write { mark: Mark, edits: Vec<Edit> }
     /// The reader looks at the end of the log.
     Fold
     /// Something of the host's, by name: see [[keep]].
@@ -27,8 +27,8 @@ pub enum News {
     Failed { why: str }
     /// The log is long: move on to its end, and answer with [[Job.Fold]].
     MoveOn
-    /// Done. The database has everything up to `n`.
-    Folded { n: u64 }
+    /// Done. The database has everything up to `n`, and with `safe` also when the power goes.
+    Folded { n: u64, safe: bool }
 }
 
 /// A change that the reader does not see in the database yet. `.None` for a name that was dropped.
@@ -36,11 +36,11 @@ priv struct Fresh { n: u64, value: Option<str> }
 
 /// `sent` are the names in each change the reader does not see. `held` is the transaction that holds the moment it looks at, 0 for none.
 /// `known` is what the database said for names that nobody wrote since, for the same few are read all the time.
-priv struct Ahead { fresh: std.BTreeMap<str, Fresh>, known: Map<str, Option<str>> = Map.new(), sent: Vec<(u64, Vec<str>, u64)> = [], n: u64 = 0, bytes: u64 = 0, why: str = "", apart: bool, held: u64 = 0 }
+priv struct Ahead { fresh: std.BTreeMap<str, Fresh>, known: Map<str, Option<str>> = Map.new(), sent: Vec<(u64, Vec<str>, u64)> = [], last: Mark, bytes: u64 = 0, why: str = "", apart: bool, held: u64 = 0 }
 
 priv fn Ahead.new(apart: bool) -> std.sync.Mutex<Ahead> needs { sql.Db } fails { sql.Error } {
-    sql.exec_script(SCHEMA)?
-    std.sync.Mutex.new(Ahead { fresh: std.BTreeMap.new<str, Fresh>(), apart, held: if apart { sql.Db.begin(.ReadOnly)? } else { 0 } })
+    let last = last_mark()?
+    std.sync.Mutex.new(Ahead { fresh: std.BTreeMap.new<str, Fresh>(), last, apart, held: if apart { sql.Db.begin(.ReadOnly)? } else { 0 } })
 }
 
 /// How much may be in memory before a write waits after all.
@@ -80,7 +80,7 @@ priv fn Ahead.look(mut a: Ahead) needs { sql.Db } {
     a.held = if a.apart { sql.Db.begin(.ReadOnly) ?? 0 } else { 0 }
 }
 
-priv fn Ahead.hear(mut a: Ahead, x: News, out: std.sync.Channel<Job>) needs { sql.Db } {
+priv fn Ahead.hear(mut a: Ahead, x: News, out: std.sync.Channel<Job>) needs { sql.Db, Slate } {
     match x {
         .Stored { .. } => a.why = "",
         .Failed { why } => a.why = why.clone(),
@@ -90,12 +90,12 @@ priv fn Ahead.hear(mut a: Ahead, x: News, out: std.sync.Channel<Job>) needs { sq
             let _ = out.try_send(.Fold)
         }
         // And whoever looks at a database without a log is not in the way of starting it again.
-        .Folded { n } => { a.look(); a.seen(n) }
+        .Folded { n, safe } => { a.look(); a.seen(n); if safe { Slate.settled(n) } }
     }
 }
 
 /// The reader. `apart` says that the keeper has a connection of its own, as it should; tests let both use one.
-pub layer crypt.Behind(out: std.sync.Channel<Job>, back: std.sync.Channel<News>, apart: bool): Store needs { sql.Db } fails { sql.Error } {
+pub layer crypt.Behind(out: std.sync.Channel<Job>, back: std.sync.Channel<News>, apart: bool): Store needs { sql.Db, Slate, std.sys.Clock } fails { sql.Error } {
     let ahead: std.sync.Mutex<Ahead> = Ahead.new(apart)?
 
     fn read(key: str) -> Option<str> fails { Broken } {
@@ -136,8 +136,11 @@ pub layer crypt.Behind(out: std.sync.Channel<Job>, back: std.sync.Channel<News>,
             if !full { break }
             if back.recv_timeout(1_000_000_000) is .Ok(x) { std.sync.Mutex.with(ahead) { mut a => a.hear(x, out) } }
         }
-        let n = std.sync.Mutex.with(ahead) { mut a =>
-            a.n += 1
+        // Nothing counts before the system has it: whoever is told of this change may rely on it.
+        let (mark, note) = note_of(std.sync.Mutex.with(ahead) { mut a => a.last }, std.sys.Clock.wall().ns, edits)
+        Slate.write(mark.n, note.view_of())?
+        std.sync.Mutex.with(ahead) { mut a =>
+            a.last = mark
             let names: Vec<str> = []
             let bytes: u64 = 0
             for e in edits {
@@ -145,13 +148,12 @@ pub layer crypt.Behind(out: std.sync.Channel<Job>, back: std.sync.Channel<News>,
                 let (key, value): (str, Option<str>) = match e { .Set { key, value } => (key.clone(), .Some(value.clone())), .Drop { key } => (key.clone(), .None) }
                 names.push(key.clone())
                 a.known.remove(key)
-                a.fresh.insert(move key, Fresh { n: a.n, value })
+                a.fresh.insert(move key, Fresh { n: mark.n, value })
             }
             a.bytes += bytes
-            a.sent.push((a.n, move names, bytes))
-            a.n
+            a.sent.push((mark.n, move names, bytes))
         }
-        if out.try_send(.Write { n, edits: edits.clone() }) is .Err(_) { fail Broken { why: "the server is stopping" } }
+        if out.try_send(.Write { mark, edits: edits.clone() }) is .Err(_) { fail Broken { why: "the server is stopping" } }
     }
 }
 
@@ -162,7 +164,8 @@ priv fn put_fresh(f: (str, Option<str>), want: str, mut out: Vec<Pair>) {
 /// What the keeper has yet to do. It outlives a connection, so that nothing accepted is given up when the disk fails for a while.
 pub struct Left { priv jobs: Vec<Job> = [], priv n: u64 = 0, priv pages: u64 = 0, priv asked: bool = false, priv holds: bool = false, priv others: Vec<str> = [] }
 
-pub fn Left.new() -> Left { Left {} }
+/// `pages` are those the log has from before.
+pub fn Left.new(pages: u64) -> Left { Left { pages } }
 
 /// Stores what comes from `work`, several changes at once when they gathered, until it is closed and everything is stored. The rest is for the
 /// host: `fold` folds in the log and says whether that is all of it, and `other` does what [[Job.Other]] names, while the file of the
@@ -194,11 +197,11 @@ priv fn keep_some(work: std.sync.Channel<Job>, back: std.sync.Channel<News>, mut
         }
         if left.jobs.len() == 0 { return }
         let some: Vec<Batch> = []
-        for j in left.jobs { if j is .Write { n, edits } { some.push(Batch { n, edits: edits.clone() }) } else { break } }
+        for j in left.jobs { if j is .Write { mark, edits } { some.push(Batch { mark, edits: edits.clone() }) } else { break } }
         if some.len() > 0 {
             settle(some)?
             left.jobs = left.jobs.slice(some.len(), left.jobs.len())
-            left.n = some[some.len() - 1].n
+            left.n = some[some.len() - 1].mark.n
             for b in some { for e in b.edits { left.pages += EDIT_PAGES + weight(e) / PAGE_BYTES } }
             let _ = back.try_send(.Stored { n: left.n })
         } else {
@@ -215,9 +218,10 @@ priv fn keep_some(work: std.sync.Channel<Job>, back: std.sync.Channel<News>, mut
 
 priv fn fold_in(back: std.sync.Channel<News>, mut left: Left, fold: || -> bool, pause: || -> (), other: |str| -> ()) {
     // A look of someone else can be in the way for a moment.
-    for _i in 0..FOLD_TRIES { if fold() { break }; pause() }
+    let safe = false
+    for _i in 0..FOLD_TRIES { if fold() { safe = true; break }; pause() }
     for name in std.mem.take(mut left.others) { other(name) }
     left.pages = 0
     left.asked = false
-    let _ = back.try_send(.Folded { n: left.n })
+    let _ = back.try_send(.Folded { n: left.n, safe })
 }

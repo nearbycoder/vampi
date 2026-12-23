@@ -1,9 +1,9 @@
 // The real server in a folder of its own, with agents that only pretend. Nothing of the person who runs it is seen or touched:
 // PATH holds the pretend agents alone, and HOME is the folder.
 //
-//   const s = await serve({ pages: 1000 }); … s.url, s.code, s.pages; await s.stop(); await s.start(); s.end()
+//   const s = await serve({ pages: 1000 }); … s.url, s.code (of a link), s.typed, s.pages; await s.stop(); await s.start(); s.end()
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -58,22 +58,27 @@ process.stdin.on('data', d => { rest += d; for (let k; (k = rest.indexOf('\\n'))
 process.stdin.on('end', () => process.exit(0))
 `
 
-export async function serve({ pages = 0, records = 0, web = join(ROOT, 'dist/web'), bin = join(ROOT, 'dist/bin/vampi') } = {}) {
+/// Where the system keeps files in memory. The server has a folder there for what it says is done, as it has for a person who is signed in.
+export const MEMORY = existsSync('/dev/shm') ? '/dev/shm' : ''
+
+export async function serve({ pages = 0, records = 0, web = join(ROOT, 'dist/web'), bin = process.env.VAMPI_BIN ?? join(ROOT, 'dist/bin/vampi'), agent = CLAUDE, memory = MEMORY } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vampi-lab-')), data = join(dir, 'data'), pack = join(dir, 'vampi.pack'), port = await free(), url = `http://127.0.0.1:${port}`
+  const mem = memory && mkdtempSync(join(memory, 'vampi-lab-'))
   mkdirSync(join(dir, 'bin'))
-  for (const [name, code] of [['claude', CLAUDE], ['opencode', OPENCODE]]) { writeFileSync(join(dir, 'bin', name), code); chmodSync(join(dir, 'bin', name), 0o755) }
+  for (const [name, code] of [['claude', agent], ['opencode', OPENCODE]]) { writeFileSync(join(dir, 'bin', name), code); chmodSync(join(dir, 'bin', name), 0o755) }
   execFileSync(process.execPath, [join(ROOT, 'scripts/pack.mjs'), '--out', pack], { stdio: ['ignore', 'ignore', 'inherit'] })
-  const s = { url, port, dir, data, child: null, code: '', said: '', token: '',
+  process.on('exit', () => { if (mem) rmSync(mem, { recursive: true, force: true }) })
+  const s = { url, port, dir, data, child: null, code: '', typed: '', said: '', token: '',
     async start(...more) {
       const from = s.said.length
-      s.child = spawn(bin, ['--port', String(port), '--data', data, '--web', web, '--pack', pack, ...more], { env: { PATH: join(dir, 'bin'), HOME: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
+      s.child = spawn(bin, ['--port', String(port), '--data', data, '--web', web, '--pack', pack, ...more], { env: { PATH: join(dir, 'bin'), HOME: dir, ...mem && { XDG_RUNTIME_DIR: mem } }, stdio: ['ignore', 'pipe', 'inherit'] })
       s.child.stdout.on('data', d => s.said += d)
-      for (let i = 0; ; i++) { try { await fetch(url + '/api/environment'); break } catch { if (i > 1500 || s.child.exitCode !== null) throw Error('the server did not start: ' + s.said); await sleep(20) } }
-      if (more.includes('--pair')) for (let i = 0; i < 250; i++) { const m = s.said.slice(from).match(/pair=([A-Z0-9-]+)/); if (m) { s.code = m[1]; break } await sleep(20) }
+      for (let i = 0; ; i++) { try { await fetch(url + '/api/environment'); break } catch { if (i > 1500 || s.child.exitCode !== null || s.child.signalCode) throw Error('the server did not start: ' + s.said); await sleep(20) } }
+      if (more.includes('--pair')) for (let i = 0; i < 250; i++) { const m = s.said.slice(from).match(/pair=([A-Z0-9-]+)/); if (m) { s.code = m[1]; s.typed = s.said.slice(from).match(/enter the code ([A-Z0-9-]+)/)?.[1] ?? ''; break } await sleep(20) }
       return s
     },
     stop: () => new Promise(done => { const c = s.child; if (!c || c.exitCode !== null || c.signalCode !== null) return done(); const late = setTimeout(() => c.kill('SIGKILL'), 4000); c.once('exit', () => { clearTimeout(late); done() }); c.kill('SIGTERM') }),
-    async end() { await s.stop(); rmSync(dir, { recursive: true, force: true }) },
+    async end() { await s.stop(); rmSync(dir, { recursive: true, force: true }); if (mem) rmSync(mem, { recursive: true, force: true }) },
     post: (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...s.token && { Authorization: `Bearer ${s.token}` } }, body: JSON.stringify(body) }),
   }
   // With pages in it from the start: they are put where a server that has been there once keeps them.

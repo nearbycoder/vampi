@@ -71,6 +71,8 @@ const BROKEN: str = "screens/broken"
 pub const MEASURE: f64 = -2.0
 /// How long nothing has to roll before pictures of other pages are drawn, in ms.
 const STILL_FOR: f64 = 100.0
+/// The longest a page may take at once where there is a clock, in ms.
+const WITHIN: u64 = 5_000
 
 pub struct Core {
     desk: Desk
@@ -84,6 +86,8 @@ pub struct Core {
     lines: Vec<Line> = []
     front: u64 = NOWHERE
     zone: Vec<stage.ZoneStep> = []
+    /// See [[Core.within]].
+    clock_box: u64 = 0
     locale: str = ""
     /// Since 1970 at time 0.
     offset: f64 = 0.0
@@ -168,6 +172,10 @@ pub struct Core {
 
     // Drawing.
     todo: Vec<str> = []
+    /// A person is doing something with their own hand: said by the shell, and over with what comes of it.
+    hand: bool = false
+    /// The module whose button was pressed, blank for a key.
+    pressed_in: str = ""
     goes: bool = false
     styles: bool = false
     due: f64 = 0.0
@@ -209,6 +217,10 @@ fn Core.timed(mut c: Core) {
     for z in c.zone { if z.from.to_f64() <= now { ahead = z.minutes } else { break } }
     c.sheet.today = std.f64.floor((now / 60000.0 + ahead.to_f64()) / 1440.0).to_i64()
 }
+
+/// Lets no page take longer than some seconds at once, whatever it does. `clock` is a box of `std.hot` that a thread of the shell keeps adding
+/// milliseconds to, see [[stage.World.set_within]]. A shell without threads leaves it out: then a page is stopped by its steps alone.
+pub fn Core.within(mut c: Core, clock: u64) { c.clock_box = clock; c.world.set_within(WITHIN, clock) }
 
 /// The time zone, as [[stage.zone_steps]] makes it, and how this place writes numbers and dates: `de-DE`.
 pub fn Core.place(mut c: Core, zone: Vec<stage.ZoneStep>, locale: str) {
@@ -367,6 +379,7 @@ fn Core.renew(mut c: Core, state: bool) {
 /// Begins again with nothing but what the device has.
 fn Core.fresh_world(mut c: Core) {
     if stage.world(c.engine, std.hash.mix64(c.desk.chance)) is .Ok(w) { c.world = move w }
+    if c.clock_box != 0 { c.world.set_within(WITHIN, c.clock_box) }
     c.sheet.tree.world = (c.sheet.tree.world + 1) & 0xFFF
     let mark = c.desk.name(10)
     let _ = c.world.wire(mark)

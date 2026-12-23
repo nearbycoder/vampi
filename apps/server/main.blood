@@ -28,6 +28,7 @@ priv struct Args {
     @cli.Command(last_wins: true, default: "dist/vampi.pack", value_name: "FILE", help: "what ships with Vampi, as scripts/pack.mjs makes it") pack: str,
     @cli.Command(last_wins: true, value_name: "NAME", help: "what your devices call this machine") name: Option<str>,
     @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
+    @cli.Command(last_wins: true, value_name: "FILE", help: "put this copy in the place of everything first; what there was is copied, or set aside if it is damaged") from: Option<str>,
 }
 
 /// Of the thread that asks when `which` and `who` are 0. Linux only: elsewhere it would be the whole program.
@@ -40,7 +41,9 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
         let args: Args = try { cli.try_parse_env_as<Args>("vampi", VERSION)? } catch { u => return cli.report(u) }
         try {
-            run(args)?
+            // Again when a copy was put in the place of everything.
+            let from = args.from ?? ""
+            while run(args, from)? { from = "" }
             0
         } catch {
             Stop { why } => {
@@ -68,33 +71,58 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { St
             std.sys.Fs.create_dir_mode(dir, 0o700)?
         }
         std.sys.Fs.make_dir_all(std.path.join(dir, "work"))?
+    } catch { std.sys.IoError { .. } => fail Stop { why: "could not make the data folder $dir" } }
+    dir
+}
+
+/// Makes the files that hold everything, if they are not there.
+priv fn data_files(dir: str) needs { std.sys.Fs } fails { Stop } {
+    try {
         // The database and its log hold the keys of connected services, so they are private even in a
         // folder that is not. Made here, because the database makes its files readable by others.
-        for name in ["crypt.db", "crypt.db-wal"] {
+        for name in ["crypt.db", "crypt.db-wal", "crypt.slate0", "crypt.slate1", "crypt.slate2", "crypt.slate3"] {
             let path = std.path.join(dir, name)
             if !std.sys.Fs.exists(path)? {
                 std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?)?
             }
         }
-    } catch { std.sys.IoError { .. } => fail Stop { why: "could not make the data folder $dir" } }
-    dir
+    } catch { std.sys.IoError { .. } => fail Stop { why: "could not make the files in $dir" } }
 }
 
-priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
+/// The folder in memory that the system has for the person who runs this, or blank: see [[InFiles]].
+priv fn memory() -> str needs { std.sys.Env, std.sys.Fs } {
+    let at = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if at.starts_with("/") && (std.sys.Fs.exists(at) ?? false) { at } else { "" }
+}
+
+/// Serves until it is told to stop. `true` when it should start again. `from` is a copy to put back first.
+priv fn run(args: Args, from: str) -> bool needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
     let .Some(ip) = (try std.sys.Ipv4Addr.parse(args.listen)).ok() else { fail Stop { why: "--listen needs an IPv4 address, not `${args.listen}`" } }
     let dir = data_dir(args)?
+    data_files(dir)?
+    let wish = if from.len() > 0 { from.clone() } else { wished(dir) }
+    let not_back = if wish.len() > 0 { put_back(dir, wish, from.len() > 0) } else { "" }
+    drop_file(wish_file(dir))
+    if not_back.len() > 0 && from.len() > 0 { fail Stop { why: not_back } }
+    data_files(dir)?
     let writes: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
     let written: std.sync.Channel<crypt.News> = std.sync.Channel.unbounded()
-    defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written) }
+    let syncs: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let synced: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written); std.sync.Channel.release(move syncs); std.sync.Channel.release(move synced) }
     try {
+        // What a killed server had said is done and not stored yet.
+        let slates = provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }) } { sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?; open_slate(dir, memory())? }
         // The file is ours, and [[keep]] looks it over. Without `trusted` this thread would do that with every look at what is new.
         provide {
-            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), crypt.Behind(writes, written, true), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
+            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{ trusted: true }), InFiles(dir, slates, syncs, synced), crypt.Behind(writes, written, true), crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
         } {
             coven.open()?
+            coven.on_copies(copy_files(dir))?
+            if not_back.len() > 0 { coven.copy_trouble(not_back, true)? }
             if args.name is .Some(n) { coven.name_at_start(n)? }
             let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS, config: http.Config { idle_ms: 120_000 } }
-            let code = if args.pair || crypt.all("devices")?.len() == 0 { coven.invite()? } else { "" }
+            let code: Option<coven.Invite> = if args.pair || crypt.all("devices")?.len() == 0 { .Some(coven.invite()?) } else { .None }
             let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
             defer { signals.close() ?? () }
             let (server, handle) = http.BoundServer.bind(config)?
@@ -103,12 +131,14 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
             coven.at_address(args.url ?? "http://${reach(args.listen)}:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen), handle.port()) ?? ()
             // Agents run on this machine, so they come in at whatever address we took.
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
-            let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
+            let nest = Nest { dir: dir.clone(), host: if args.url is .Some(u) { host_in(u) } else { "" }, work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone(), writes.sink())
             std.sync.Mutex.with(hall.den) { mut d => for _i in 0..TRIERS { d.clocks.push(coven.clock()) } }
             send_chore("", "look", "", hall)
-            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, hall.trials, hall.programs, hall.labored, writes, written, hall.copied, dir, handle, std.sys.Env.snapshot())
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, hall.trials, hall.programs, hall.labored, writes, written, syncs, synced, hall.copied, dir, slates.quick, handle, std.sys.Env.snapshot())
+            let again = std.sync.Mutex.with(hall.den) { mut d => d.again }
             release(move hall)
+            again
         }
     } catch {
         coven.Refused { why } => fail Stop { why }
@@ -119,13 +149,18 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
     }
 }
 
-priv fn greet(args: Args, port: u16, code: str) needs { std.sys.Stdio } {
+priv fn greet(args: Args, port: u16, code: Option<coven.Invite>) needs { std.sys.Stdio } {
     let url = args.url ?? "http://${if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }}:$port"
     say("Vampi is running at $url")
-    if code.len() > 0 {
+    if !is_loopback(args.listen) && !url.starts_with("https://") {
+        say("\nOther devices can reach it, and nothing between them is encrypted: whoever can read along on the network sees")
+        say("what you see, and can take over a device. Use it only on a network you trust, through a tunnel such as Tailscale")
+        say("or WireGuard, or behind a proxy with TLS. docs/ARCHITECTURE.md says how.")
+    }
+    if code is .Some(c) {
         say("\nPair a device within ten minutes:")
-        say("  open   $url/#pair=$code")
-        say("  or enter the code $code in a Vampi app")
+        say("  open   $url/#pair=${c.long}")
+        say("  or enter the code ${c.typed} in a Vampi app")
         if args.url is .None && args.listen == "0.0.0.0" { say("  From another device, use this machine's own address in place of 127.0.0.1.") }
     }
 }
@@ -154,9 +189,9 @@ priv fn serve(
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
     errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>,
-    trials: std.sync.Channel<coven.Labor>, programs: std.sync.Channel<coven.Labor>, labored: std.sync.Channel<coven.Labored>, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, dir: str, handle: http.ServerHandle, env: std.sys.EnvMap,
+    trials: std.sync.Channel<coven.Labor>, programs: std.sync.Channel<coven.Labor>, labored: std.sync.Channel<coven.Labored>, writes: std.sync.Channel<crypt.Job>, written: std.sync.Channel<crypt.News>, syncs: std.sync.Channel<u64>, synced: std.sync.Channel<u64>, copied: std.sync.Channel<Copied>, dir: str, quick: str, handle: http.ServerHandle, env: std.sys.EnvMap,
 )
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, Threads }
+    needs { sql.Db, crypt.Slate, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, Threads }
 {
     let clocks = std.sync.Mutex.with(hall.den) { mut d => d.clocks.clone() }
     scope {
@@ -171,18 +206,19 @@ priv fn serve(
         for _i in 0..CASTERS { threads.push_linear(fork { laborer(programs, labored, handle, 0) }) }
         for clock in clocks { threads.push_linear(fork { laborer(trials, labored, handle, clock) }) }
         threads.push_linear(fork { keep(dir, writes, written, copied) })
-        threads.push_linear(fork { sync_log(dir, writes) })
+        threads.push_linear(fork { sync_slate(dir, quick, syncs, synced) })
         attend(move server, hall, signals, handle)
         dismiss(hall)
         // Nothing is decided any more, so what is on its way is the last of it.
         writes.close()
+        syncs.close()
         Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
     }
 }
 
 /// Answers requests until a signal asks it to stop.
 priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, handle: http.ServerHandle)
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    needs { sql.Db, crypt.Slate, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
 {
     provide { Desk(hall, handle), Pulse(hall), Bell(hall, handle), http.PipeLane.None } {
         server.run_on_signals(signals) catch {

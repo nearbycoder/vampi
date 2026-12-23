@@ -65,12 +65,12 @@ export function ChatRename({ chat, onSave, onClose }) {
   )
 }
 
-export function ChatDelete({ chat, onDelete, onClose }) {
+export function ChatDelete({ chat, onClose }) {
   return (
     <Row w="fill" h="fill" pad={[0, 4, 0, 10]} gap={4} radius="control" bg="raised">
       <Text grow size="sm" lines={1}>{'Delete ' + (chat.title || 'this chat') + ' for good?'}</Text>
       <Button kind="quiet" size="sm" onPress={onClose}>Keep</Button>
-      <Button kind="danger" size="sm" onPress={onDelete}>Delete</Button>
+      <Trusted do={{ chat: chat.id, task: 'delete' }} kind="danger" size="sm" />
     </Row>
   )
 }
@@ -108,7 +108,7 @@ export function ChatList({ current, onOpen, onNew, focus }) {
   const row = c => {
     if (c.part) return <ChatGroup title={c.part} count={c.count} open={archive} onPress={c.count ? () => setArchive(!archive) : undefined} />
     if (open.id === c.id && open.what === 'rename') return <ChatRename chat={c} onSave={title => chats.put(c.id, { title })} onClose={shut} />
-    if (open.id === c.id && open.what === 'delete') return <ChatDelete chat={c} onDelete={() => { chats.remove(c.id); shut() }} onClose={shut} />
+    if (open.id === c.id && open.what === 'delete') return <ChatDelete chat={c} onClose={shut} />
     if (open.id === c.id) return <ChatTools chat={c} onPin={() => set(c, { pinned: !c.pinned })} onArchive={() => set(c, { archived: !c.archived })} onRename={() => setOpen({ id: c.id, what: 'rename' })} onDelete={() => setOpen({ id: c.id, what: 'delete' })} onClose={shut} />
     return <ChatRow chat={c} on={c.id === current} tall={!!words.trim() || screen.narrow} onOpen={() => onOpen(c.id)} onMore={() => setOpen({ id: c.id, what: 'tools' })} />
   }
