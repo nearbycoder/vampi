@@ -12,8 +12,17 @@ pub struct Palette {
 
 priv fn rgb(word: u32) -> ui.Color { ui.Color.from_rgb(word, 1.0) }
 
-/// Near-black neutrals with one crimson. Used before a screen has brought a theme, and in safe mode.
+/// The theme a new Vampi starts with. Used before a screen has brought its own, and in safe mode.
 pub fn Palette.night() -> Palette {
+    for s in lair.seeds() { if s.id == "theme" { return Palette.bare().over(std.json.Value.parse(s.body) ?? std.json.Value.Null) } }
+    Palette.bare()
+}
+
+/// The palette with a screen's `theme` laid over it.
+pub fn Palette.from_theme(theme: std.json.Value) -> Palette { Palette.night().over(theme) }
+
+/// What is left when even the starter theme lacks a colour.
+priv fn Palette.bare() -> Palette {
     Palette {
         bg: rgb(0x0a0a0b), surface: rgb(0x111113), raised: rgb(0x19191c), line: rgb(0x27272b), text: rgb(0xededef), muted: rgb(0x92929b)
         accent: rgb(0xc8193c), accent_text: rgb(0xffffff), good: rgb(0x4cb782), warn: rgb(0xd9a13b), bad: rgb(0xf0616d)
@@ -60,9 +69,7 @@ pub fn Palette.named(p: Palette, name: str) -> Option<ui.Color> {
     else { hex(name) }
 }
 
-/// The palette with a screen's `theme` laid over it.
-pub fn Palette.from_theme(theme: std.json.Value) -> Palette {
-    let p = Palette.night()
+priv fn Palette.over(p: Palette, theme: std.json.Value) -> Palette {
     Palette {
         bg: tint(theme, "bg", p.bg), surface: tint(theme, "surface", p.surface), raised: tint(theme, "raised", p.raised)
         line: tint(theme, "line", p.line), text: tint(theme, "text", p.text), muted: tint(theme, "muted", p.muted)
@@ -73,8 +80,9 @@ pub fn Palette.from_theme(theme: std.json.Value) -> Palette {
 
 priv fn tint(theme: std.json.Value, name: str, other: ui.Color) -> ui.Color { hex(str_at(theme, name)) ?? other }
 
-/// Below this width a screen is a phone, and the look's `phone` part applies.
-pub const PHONE: f32 = 640.0
+/// Below this width a screen is a phone, and the look's `phone` part applies. The server says
+/// `screen.narrow` for the same widths.
+pub const PHONE: f32 = 720.0
 
 /// How one kind of widget looks.
 @derive(Copy)
@@ -86,6 +94,10 @@ pub struct Skin {
     face: u8 = 0
     /// Space at the left and right, and for a card all round.
     pad: f32
+    /// Space above and below in a card.
+    pad_y: f32
+    /// The size of its words, and for a text field its height in place of `control`.
+    size: f32 = 0.0
 }
 
 /// What a draw needs to know everywhere.
@@ -97,6 +109,8 @@ pub struct Look {
     /// How tall a control is with a mouse, and with a finger.
     control: f32
     touch: f32
+    /// How tall a text field is with a mouse.
+    field: f32
     gap: f32
     primary: Skin
     quiet: Skin
@@ -151,6 +165,8 @@ priv fn Shelf.skin(s: Shelf, p: Palette, path: str, round: f32) -> Skin {
         bg: p.named(show(s.find("$path.bg"))), color: p.named(show(s.find("$path.color"))) ?? p.text, border: p.named(show(s.find("$path.border")))
         radius: if s.find("$path.radius").is_null() { round } else { s.num("$path.radius", 0.0, 64.0) }
         face: face_of(show(s.find("$path.weight")), "", false), pad: s.num("$path.pad", 0.0, 64.0)
+        pad_y: s.num(if s.find("$path.pad_y").is_null() { "$path.pad" } else { "$path.pad_y" }, 0.0, 64.0)
+        size: s.num(if s.find("$path.size").is_null() { "button.size" } else { "$path.size" }, 8.0, 96.0)
     }
 }
 
@@ -162,7 +178,7 @@ pub fn Look.read(p: Palette, stored: std.json.Value, narrow: bool) -> Look {
     let round = s.num("radius.control", 0.0, 64.0)
     let card = s.num("radius.card", 0.0, 64.0)
     Look {
-        p, narrow, sizes, control: s.num("control", 24.0, 96.0), touch: s.num("touch", 32.0, 96.0), gap: s.num("gap", 0.0, 64.0)
+        p, narrow, sizes, control: s.num("control", 24.0, 96.0), touch: s.num("touch", 32.0, 96.0), field: s.num("input.height", 24.0, 96.0), gap: s.num("gap", 0.0, 64.0)
         primary: s.skin(p, "button.primary", round), quiet: s.skin(p, "button.quiet", round), danger: s.skin(p, "button.danger", round)
         plain: s.skin(p, "button.plain", round), input: s.skin(p, "input", round), card: s.skin(p, "card", card)
     }
@@ -170,6 +186,8 @@ pub fn Look.read(p: Palette, stored: std.json.Value, narrow: bool) -> Look {
 
 /// How tall a control is in this window.
 pub fn Look.tall(k: Look) -> f32 { if k.narrow { k.touch } else { k.control } }
+/// How tall a text field is in this window.
+pub fn Look.field_tall(k: Look) -> f32 { if k.narrow { k.touch } else { k.field } }
 /// Phones zoom into a text field smaller than 16 points.
 pub fn Look.field_pt(k: Look) -> f32 { if k.narrow { std.num.max<f32>(k.sizes[2], 16.0) } else { k.sizes[2] } }
 

@@ -1,0 +1,125 @@
+/// Everything that arrives from outside passes through here before it can become a record.
+namespace veins
+
+pub const MAX_ITEMS: u64 = 500
+priv const MAX_TEXT: u64 = 2000
+priv const MAX_FIELDS: u64 = 100
+priv const MAX_NEST: u64 = 8
+
+/// Control characters, and the invisible ones that reorder or hide text so it reads as something else.
+priv fn is_hidden(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0xad || c == 0x61c || (c >= 0x200b && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff
+        || (c >= 0xe0000 && c <= 0xe007f)
+}
+
+/// `s` without hidden characters, cut after about `max` bytes. Line breaks stay.
+pub fn clean_text(s: str, max: u64) -> str {
+    let out = std.text.Builder.new()
+    for c in s.chars() {
+        if out.len() >= max {
+            out.push_str("…")
+            break
+        }
+        if c == 10 || !is_hidden(c) { let _ = out.push_scalar(c) }
+        else if c == 9 { out.push_str(" ") }
+    }
+    out.finish()
+}
+
+/// `v` made safe to store: text cleaned and cut, and size and nesting bounded.
+pub fn clean(v: std.json.Value) -> std.json.Value { clean_at(v, 0) }
+
+priv fn clean_at(v: std.json.Value, depth: u64) -> std.json.Value {
+    match v {
+        .Str { value } => text(clean_text(value, MAX_TEXT)),
+        .Number { value } => if value.text.len() > 40 { std.json.Value.Null } else { v.clone() },
+        .List { items } => {
+            if depth >= MAX_NEST { return .Null }
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..std.num.min(items.len(), MAX_FIELDS) { out.push(clean_at(items.get(i), depth + 1)) }
+            std.json.Value.List { items: move out }
+        }
+        .Object { keys, values } => {
+            if depth >= MAX_NEST { return .Null }
+            let o = std.json.object()
+            for i in 0..std.num.min(keys.len(), MAX_FIELDS) {
+                o.push(clean_text(keys.get(i), 100), clean_at(values.get(i), depth + 1))
+            }
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+priv fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+/// `url` when it is an ordinary web link, else nothing, so a record can never hold a script link.
+priv fn web_link(url: str) -> str {
+    let u = url.trim()
+    if u.starts_with("https://") || u.starts_with("http://") { clean_text(u, MAX_TEXT) } else { "" }
+}
+
+/// The SHA-256 of `s` in hex.
+pub fn digest(s: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(s))) }
+
+pub const MINUTE: i64 = 60_000
+pub const HOUR: i64 = 3_600_000
+pub const DAY: i64 = 86_400_000
+
+/// The moment a fetch happens, and when the first "3 hours ago" it wrote stops being true.
+@derive(Copy)
+pub struct Look { now: i64, until: i64 }
+
+/// How long ago `at` was. The steps are coarse on purpose, so records do not change every minute.
+pub fn ago(mut l: Look, at: i64) -> str {
+    let gone = std.num.max(l.now - at, 0)
+    let (step, word) = if gone < 5 * MINUTE { (5 * MINUTE, "") }
+        else if gone < HOUR { (5 * MINUTE, "minute") }
+        else if gone < DAY { (HOUR, "hour") }
+        else if gone < 14 * DAY { (DAY, "day") }
+        else if gone < 60 * DAY { (7 * DAY, "week") }
+        else if gone < 730 * DAY { (30 * DAY, "month") }
+        else { (365 * DAY, "year") }
+    let steps = gone / step
+    l.until = std.num.min(l.until, std.num.max(at, l.now - gone) + (steps + 1) * step)
+    if word == "" { return "just now" }
+    let n = if word == "minute" { steps * 5 } else { steps }
+    if n == 1 { "1 $word ago" } else { "$n ${word}s ago" }
+}
+
+/// Milliseconds since 1970 for an RFC 3339 or an email style date.
+pub fn parse_when(s: str) -> Option<i64> {
+    if (try std.time.parse_rfc3339(s.trim())).ok() is .Some(t) { return .Some(t.ns / 1_000_000) }
+    parse_mail_date(s)
+}
+
+/// `Wed, 23 Dec 2026 00:08:06 +0000`, as RSS and HTTP write dates.
+pub fn parse_mail_date(s: str) -> Option<i64> {
+    let w = std.text.split_whitespace(s)
+    let at: u64 = if w.len() > 0 && w[0].ends_with(",") { 1 } else { 0 }
+    if w.len() < at + 4 { return .None }
+    let month: u64 = 0
+    for m in 1u8..=12u8 { if std.time.month_short(std.time.Month(m)) == w[at + 1] { month = m.to_u64() } }
+    let day = std.num.parse_u64(w[at]) ?? 0
+    let year = std.num.parse_u64(w[at + 2]) ?? 0
+    if month == 0 || day > 31 || year > 9999 { return .None }
+    let clock = if w[at + 3].len() == 5 { "${w[at + 3]}:00" } else { w[at + 3].clone() }
+    let zone = if w.len() > at + 4 { w[at + 4].clone() } else { "GMT" }
+    let shift = if zone.len() == 5 && (zone.byte(0) == '+' || zone.byte(0) == '-') { "${zone[0..3]}:${zone[3..5]}" } else { mail_zone(zone) }
+    let t = (try std.time.parse_rfc3339("${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T$clock$shift")).ok()
+    match t { .Some(x) => .Some(x.ns / 1_000_000), .None => .None }
+}
+
+priv fn mail_zone(name: str) -> str {
+    if name == "EST" || name == "CDT" { "-05:00" } else if name == "EDT" { "-04:00" }
+    else if name == "CST" || name == "MDT" { "-06:00" } else if name == "MST" || name == "PDT" { "-07:00" }
+    else if name == "PST" { "-08:00" } else { "Z" }
+}
+
+priv fn pad(n: u64, width: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for _i in digits.len()..width { out.push("0") }
+    "$out$digits"
+}

@@ -1,0 +1,82 @@
+namespace veins
+
+/// US Central time as a zone file with only its rule: -06:00, and -05:00 from the second Sunday of
+/// March to the first Sunday of November.
+priv fn chicago() -> time.TimeZone fails { time.TzError } {
+    let b = std.bytes.Bytes.new()
+    for _i in 0..2 {
+        b.push_str("TZif2")
+        for _z in 0..15 { b.push_byte(0) }
+        for n in [0u32, 0u32, 0u32, 0u32, 1u32, 4u32] { b.push_u32_be(n) }
+        b.push_u32_be(0xffff_aba0u32)      // -21600 seconds
+        b.push_byte(0); b.push_byte(0)
+        b.push_str("CST"); b.push_byte(0)
+    }
+    b.push_str("\nCST6CDT,M3.2.0,M11.1.0\n")
+    time.TimeZone.parse(b.view_of())?
+}
+
+priv fn ms(at: str) -> i64 fails { std.Malformed } { std.time.parse_rfc3339(at)?.ns / 1_000_000 }
+
+priv fn due(when: str, after: str) -> str fails { time.TzError, std.Malformed } {
+    let zone = chicago()?
+    match next(when, { (secs: i64) -> i32 => zone.offset_at(secs).offset_secs }, ms(after)?) {
+        .Some(t) => std.time.format_rfc3339(std.time.Timestamp { ns: t * 1_000_000 }),
+        .None => "never",
+    }
+}
+
+test "a weekday cron keeps its local hour when clocks go forward" {
+    assert due("0 8 * * 1-5", "2027-03-11T20:00:00Z")? == "2027-03-12T14:00:00Z"
+    assert due("0 8 * * 1-5", "2027-03-12T14:00:00Z")? == "2027-03-15T13:00:00Z"
+    assert due("0 8 * * 1-5", "2027-11-05T13:00:00Z")? == "2027-11-08T14:00:00Z"
+}
+
+test "a time the clocks skip runs once as they move" {
+    assert due("30 2 * * *", "2027-03-13T18:00:00Z")? == "2027-03-14T08:00:00Z"
+    assert due("30 2 * * *", "2027-03-14T08:00:00Z")? == "2027-03-15T07:30:00Z"
+}
+
+test "a time that comes twice runs the first time only" {
+    assert due("30 1 * * *", "2027-11-06T18:00:00Z")? == "2027-11-07T06:30:00Z"
+    assert due("30 1 * * *", "2027-11-07T06:30:00Z")? == "2027-11-08T07:30:00Z"
+}
+
+test "a steady pace carries through both clock changes" {
+    assert due("*/30 * * * *", "2027-11-07T06:30:00Z")? == "2027-11-07T07:00:00Z"
+    assert due("*/30 * * * *", "2027-11-07T07:00:00Z")? == "2027-11-07T07:30:00Z"
+    assert due("0 * * * *", "2027-03-14T07:00:00Z")? == "2027-03-14T08:00:00Z"
+    assert due("0 * * * *", "2027-03-14T08:00:00Z")? == "2027-03-14T09:00:00Z"
+}
+
+test "every counts on from the last run and bad schedules never run" {
+    assert next("every 5m", { (_s: i64) -> i32 => 0i32 }, 1000) == .Some(301_000)
+    assert next("60s", { (_s: i64) -> i32 => 0i32 }, 0) == .Some(60_000)
+    assert next("Every 2 hours", { (_s: i64) -> i32 => 0i32 }, 0) == .Some(7_200_000)
+    assert next("every day", { (_s: i64) -> i32 => 0i32 }, 0) == .Some(86_400_000)
+    for bad in ["", "every", "5", "every 1s", "every 5 fortnights", "every 999999d", "every -5m", "61 * * * *", "0 0 30 2 *", "* * * *", "every |"] {
+        assert next(bad, { (_s: i64) -> i32 => 0i32 }, 0) == .None
+        assert when_words(bad).starts_with("Never: ")
+    }
+    assert next("* * * * *", { (_s: i64) -> i32 => 0i32 }, -1) == .None
+    assert next("* * * * *", { (_s: i64) -> i32 => 0i32 }, std.i64.MAX) == .None
+    assert next("0 0 29 2 *", { (_s: i64) -> i32 => 0i32 }, 1_800_000_000_000) == .Some(1_835_395_200_000)
+}
+
+test "schedules read as plain words" {
+    assert when_words("0 8 * * 1-5") == "Weekdays at 08:00"
+    assert when_words("30 9 1 * *") == "Day 1 of every month at 09:30"
+    assert when_words("0 8,18 * * *") == "Every day at 08:00 and 18:00"
+    assert when_words("0 9 * * mon,3,5") == "Mondays, Wednesdays and Fridays at 09:00"
+    assert when_words("0 10 * * 6,0") == "Weekends at 10:00"
+    assert when_words("*/15 * * * *") == "Every 15 minutes"
+    assert when_words("0 * * * *") == "Every hour"
+    assert when_words("5 */2 * * *") == "Every 2 hours at 5 past"
+    assert when_words("*/15 * * * 1-5") == "Weekdays, every 15 minutes"
+    assert when_words("@daily") == "Every day at 00:00"
+    assert when_words("every 5m") == "Every 5 minutes"
+    assert when_words("every 60s") == "Every minute"
+    assert when_words("0 8 1-7 * 1") == "On the schedule 0 8 1-7 * 1"
+    // These pace themselves unevenly, so no tidy phrase would be true.
+    assert when_words("*/7 * * * *") == "On the schedule */7 * * * *"
+}

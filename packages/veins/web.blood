@@ -1,0 +1,169 @@
+/// Public web data: which addresses may be read at all, and what JSON, RSS and Atom answers mean.
+namespace veins
+
+priv const MAX_URL: u64 = 500
+
+/// Why `url` cannot be a source, before any name is looked up.
+pub fn web_problem(url: str) -> Option<str> {
+    if url.len() > MAX_URL { return .Some("the address is longer than $MAX_URL letters") }
+    let .Some(u) = (try std.url.parse(url)).ok() else { return .Some("`web` must be a full address, such as \"https://example.com/feed.xml\"") }
+    if u.scheme != "https" { return .Some("only https:// addresses can be read") }
+    if u.userinfo != "" { return .Some("an address cannot hold a user name or password") }
+    if u.host == "" { return .Some("the address has no host") }
+    if literal(u.host) is .Some(ip) && !is_public(ip) { return .Some("`${u.host}` is a private address; only the public web can be read") }
+    if u.host == "localhost" || u.host.ends_with(".localhost") || u.host.ends_with(".local") || u.host.ends_with(".internal") {
+        return .Some("`${u.host}` is on a private network; only the public web can be read")
+    }
+    .None
+}
+
+/// `url` as it will be requested.
+pub fn web_href(url: str) -> str { match (try std.url.parse(url)).ok() { .Some(u) => u.text.clone(), .None => "" } }
+
+/// The address a host spells out itself, if it is one.
+pub fn literal(host: str) -> Option<std.sys.IpAddr> {
+    let bare = if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
+    (try std.sys.IpAddr.parse(bare)).ok()
+}
+
+/// Whether `ip` is an ordinary address on the public internet. Anything special is refused: private,
+/// loopback, link-local, shared, reserved, multicast, and IPv6 forms that carry an IPv4 address.
+pub fn is_public(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(a) => is_public_v4(a.bits()),
+        .V6(a) => {
+            let b = a.octets()
+            let first = b[0].to_u32() * 256 + b[1].to_u32()
+            let second = b[2].to_u32() * 256 + b[3].to_u32()
+            // Only 2000::/3 is in public use. Within it: 2001::/23 is for protocols such as Teredo,
+            // 2001:db8::/32 and 3fff::/20 for examples, and 2002::/16 wraps IPv4.
+            if first < 0x2000 || first > 0x3fff || first == 0x2002 { return false }
+            if first == 0x2001 && (second < 0x200 || second == 0xdb8) { return false }
+            !(first == 0x3fff && second < 0x1000)
+        }
+    }
+}
+
+priv fn in_block(ip: u32, base: u32, bits: u32) -> bool { (ip >> (32 - bits)) == (base >> (32 - bits)) }
+
+priv fn is_public_v4(ip: u32) -> bool {
+    let special = in_block(ip, 0x0000_0000, 8) || in_block(ip, 0x0a00_0000, 8) || in_block(ip, 0x6440_0000, 10)
+        || in_block(ip, 0x7f00_0000, 8) || in_block(ip, 0xa9fe_0000, 16) || in_block(ip, 0xac10_0000, 12)
+        || in_block(ip, 0xc000_0000, 24) || in_block(ip, 0xc000_0200, 24) || in_block(ip, 0xc058_6300, 24)
+        || in_block(ip, 0xc0a8_0000, 16) || in_block(ip, 0xc612_0000, 15) || in_block(ip, 0xc633_6400, 24)
+        || in_block(ip, 0xcb00_7100, 24) || in_block(ip, 0xe000_0000, 3)
+    !special
+}
+
+/// An answer with no items to be had from it.
+pub struct Unreadable { why: str }
+
+/// The items in a body: RSS or Atom entries, the JSON list at `items`, or one JSON object.
+pub fn web_items(source: std.json.Value, url: str, body: str, mut look: Look) -> Vec<std.json.Value> fails { Unreadable } {
+    let path = glamour.str_at(source, "items")
+    let start = clean_text(body[0..body.floor_char_boundary(std.num.min(body.len(), 200))], 300).trim().clone()
+    if path == "" && start.starts_with("<") { return entries(body, url, mut look)? }
+    let v = std.json.Value.parse(body) ?? fail Unreadable { why: "$url is not JSON, RSS or Atom" }
+    if path != "" {
+        for name in path.split(".") {
+            let next = glamour.at(v, name)
+            v = move next
+        }
+        if !v.is_array() { fail Unreadable { why: "$url has no list at `$path`" } }
+    }
+    let out: Vec<std.json.Value> = []
+    if v.is_object() { out.push(clean(v)) }
+    for i in 0..std.num.min(v.len(), MAX_ITEMS) { if v.at_view(i) is .Some(x) && x.is_object() { out.push(clean(x)) } }
+    out
+}
+
+/// Parts of one RSS item or Atom entry, by element name.
+priv struct Entry { parts: Map<str, str>, link: str }
+
+/// Every item of an RSS or Atom feed, with the same fields for both.
+priv fn entries(body: str, url: str, mut look: Look) -> Vec<std.json.Value> fails { Unreadable } {
+    let out: Vec<std.json.Value> = []
+    let s = xml.Scanner.with_options(xml.Options { max_token_bytes: 2_097_152, max_attributes: 200 })
+    s.push(std.bytes.of_str(body))
+    s.finish()
+    let open: Vec<str> = []       // element names inside the current item
+    let inside = false
+    let e = Entry { parts: Map.new(), link: "" }
+    let feed = false
+    while out.len() < MAX_ITEMS {
+        let step = s.next() catch { _ => fail Unreadable { why: "$url is not valid RSS or Atom" } }
+        let .Token { token } = step else { break }
+        let b = s.buffer()
+        let name = std.text.from_utf8_lossy(token.qualified(b))
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                if name == "rss" || name == "feed" || name == "rdf:RDF" { feed = true }
+                if inside {
+                    if name == "link" && open.len() == 0 && token.attr(b, "href") is .Some(href) {
+                        let rel = match token.attr(b, "rel") { .Some(r) => r.value(b), .None => "alternate" }
+                        if rel == "alternate" { e.link = href.value(b) }
+                    }
+                    if token.kind is .StartTag { open.push(name) }
+                } else if (name == "item" || name == "entry") && token.kind is .StartTag { inside = true }
+            }
+            .EndTag => {
+                if inside {
+                    if open.len() > 0 { let _ = open.pop() ?? "" } else {
+                        inside = false
+                        out.push(entry_item(e, url, mut look))
+                        e = Entry { parts: Map.new(), link: "" }
+                    }
+                }
+            }
+            .Text | .Cdata => {
+                if inside && open.len() > 0 && open.len() <= 2 {
+                    let said = if token.kind is .Text { xml.decode(token.content(b)) } else { std.text.from_utf8_lossy(token.content(b)) }
+                    let at = std.text.join(open, "/")
+                    let before = e.parts.get(at) ?? ""
+                    e.parts.insert(at, "$before$said")
+                }
+            }
+            _ => {}
+        }
+    }
+    if !feed { fail Unreadable { why: "$url is not JSON, RSS or Atom" } }
+    out
+}
+
+/// The first of `names` that the entry filled.
+priv fn Entry.first(e: Entry, names: str) -> str {
+    for n in names.split(" ") {
+        let v = e.parts.get(n) ?? ""
+        if v.trim() != "" { return v.trim().clone() }
+    }
+    ""
+}
+
+priv fn entry_item(e: Entry, base: str, mut look: Look) -> std.json.Value {
+    let link = if e.link != "" { e.link.clone() } else { e.first("link") }
+    let full = match (try std.url.resolve(base, link)).ok() { .Some(u) => if link == "" { "" } else { u.text.clone() }, .None => "" }
+    let url = web_link(full)
+    let id = e.first("guid id")
+    let t = std.json.object()
+    set_text(mut t, "id", if id != "" { id } else { url.clone() })
+    set_text(mut t, "title", plain(e.first("title")))
+    set_text(mut t, "url", url)
+    set_text(mut t, "author", plain(e.first("author/name dc:creator author")))
+    set_text(mut t, "summary", clean_text(plain(e.first("summary description content content:encoded")), 500))
+    let at = parse_when(e.first("published pubDate updated dc:date"))
+    set_text(mut t, "published_at", match at { .Some(ms) => std.time.format_rfc3339(std.time.Timestamp { ns: ms * 1_000_000 }), .None => "" })
+    set_text(mut t, "ago", match at { .Some(ms) => ago(mut look, ms), .None => "" })
+    t.finish()
+}
+
+/// HTML as one line of text.
+priv fn plain(html: str) -> str {
+    let out = std.text.Builder.new()
+    let tag = false
+    for c in html.chars() {
+        if c == '<' { tag = true; out.push_str(" ") } else if c == '>' && tag { tag = false }
+        else if !tag { let _ = out.push_scalar(c) }
+    }
+    let words = xml.decode(std.bytes.of_str(out.finish().replace("&nbsp;", " ")))
+    std.text.join(std.text.split_whitespace(words), " ")
+}

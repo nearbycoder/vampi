@@ -17,8 +17,15 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
 /// history costs nothing.
 priv layer coven.Stored(chat: str): glamour.Records needs { sql.Db } {
     fn all(kind: str) -> Vec<std.json.Value> {
-        if kind == "messages" || kind == "asks" { crypt.under(kind, chat, HISTORY) ?? [] } else { crypt.all(kind) ?? [] }
+        if kind == "messages" || kind == "asks" { crypt.under(kind, chat, HISTORY) ?? [] }
+        else if is_tide(kind) { tides(kind) ?? [] } else { crypt.all(kind) ?? [] }
     }
+}
+
+priv fn tides(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<std.json.Value> = []
+    for v in crypt.all(kind)? { out.push(with_status(kind, v)?) }
+    out
 }
 
 priv fn is_colour(s: str) -> bool {
@@ -64,7 +71,18 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     s
 }
 
-/// The whole screen for `who`, ready to draw: `{"view","title","theme","root"}`.
+/// The parts of the client around a screen, as views the client fills in itself, because only it
+/// knows its other environments. Missing or broken parts fall back to the client's own copy.
+pub fn frame() -> str needs { sql.Db } fails { sql.Error } {
+    let o = std.json.object()
+    for part in ["bar", "banner", "menu", "connect", "waiting"] {
+        let root = glamour.at(crypt.get("views", "frame-$part")? ?? empty(), "root")
+        if !root.is_null() && glamour.check(root).len() == 0 { o.push(part, root) }
+    }
+    o.finish().encode()
+}
+
+/// The whole screen for `who`, ready to draw: `{"view","title","theme","look","root"}`.
 pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
     let seat = seat(who)?
     let view = match crypt.get("views", glamour.str_at(seat, "view"))? {
@@ -81,6 +99,7 @@ pub fn screen(who: Who) -> str needs { sql.Db } fails { sql.Error } {
     o.push("view", glamour.at(view, "id"))
     o.push("title", glamour.at(view, "title"))
     o.push("theme", theme()?)
+    o.push("look", without_id(crypt.get("settings", "look")? ?? empty()))
     o.push("root", root)
     o.finish().encode()
 }

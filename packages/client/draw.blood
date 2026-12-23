@@ -56,8 +56,8 @@ priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
     match n[i].kind {
         .Text => std.num.min<f32>(k.text_w(n[i].text, k.pt(n[i].size), n[i].face), 130.0)
         .Button => {
-            let words = if n[i].text.len() > 0 { k.text_w(n[i].text, k.sizes[1], ui.FACE_SEMIBOLD) } else { 0.0 }
-            words + 24.0 + (if n[i].icon.len() > 0 { 22.0 } else { 0.0 })
+            let words = if n[i].text.len() > 0 { k.text_w(n[i].text, k.plain.size, ui.FACE_SEMIBOLD) } else { 0.0 }
+            words + k.plain.pad * 2.0 + (if n[i].icon.len() > 0 { 22.0 } else { 0.0 })
         }
         .Badge => k.text_w(n[i].text, k.sizes[0], ui.FACE_MEDIUM) + 18.0
         .Link => k.text_w(n[i].text, k.pt(n[i].size), ui.FACE_MEDIUM)
@@ -134,7 +134,7 @@ priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w:
         style, w, h: node.h ?? (if tall { .Fill } else { .Hug }), min_w: node.min_w, max_w: node.max_w
         gap: node.gap ?? k.gap, max_h: node.max_h
         align: align_of(node.align, if node.kind is .Row && !node.tall { .Center } else { .Start }), justify: justify_of(node.justify)
-        pad: if node.pad.specified { node.pad } else if card { ui.Insets.all(k.card.pad) } else { ui.Insets.zero() }
+        pad: if node.pad.specified { node.pad } else if card { ui.Insets.xy(k.card.pad, k.card.pad_y) } else { ui.Insets.zero() }
         min_h: std.num.max<f32>(node.min_h, if answers && k.narrow { k.touch } else { 0.0 })
     }
     let g = if scrolls { v.open_scroll(node.key, b) }
@@ -192,7 +192,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     }
     let gaps = if count > 1 { (count - 1).to_f32() * gap } else { 0.0 }
     let fits = need + gaps <= room + 1.0
-    if fits || count < 2 || n[i].wrap is .Some(false) {
+    if fits || count < 2 || n[i].wrap is .Some(false) || (boxes >= 2 && !k.narrow && n[i].wrap is .None) {
         let g = open_box(k, n[i], keep, false, n[i].tall && !place.flat, w, place.over, mut v)
         let share = if shares > 0 { ui.nonneg_f32(room - fixed - gaps) / shares.to_f32() } else { room }
         loop (j: u64 = i + 1) {
@@ -204,7 +204,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         v.end(move g)
         return
     }
-    if boxes >= 2 && !(n[i].wrap is .Some(true)) {
+    if boxes >= 2 && k.narrow && !(n[i].wrap is .Some(true)) {
         // Columns side by side become one scroll of sections, so a thumb never meets a scroll in a scroll.
         let scrolls = n[i].tall && !place.flat
         let g = open_box(k, Node { kind: .Col, h: .None, gap: .Some(std.num.max<f32>(gap, 12.0)), ..n[i] }, keep, scrolls, scrolls, .Fill, place.over, mut v)
@@ -324,7 +324,7 @@ priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui
         .Chart => chart(k, n[i], w, place.room, mut v)
         .Logo => {
             let side = side_of(k, n[i])
-            let ink = n[i].color ?? k.p.accent
+            let ink = n[i].color ?? k.p.text
             v.canvas_static(n[i].key, ui.Size { w: side, h: side }) { mut c =>
                 for t in art.logo() {
                     c.tri_solid(ui.canvas.Pt.new(t.ax * side, t.ay * side), ui.canvas.Pt.new(t.bx * side, t.by * side), ui.canvas.Pt.new(t.cx * side, t.cy * side), ink, 0)
@@ -354,8 +354,8 @@ priv fn icon(k: Look, key: str, name: str, side: f32, ink: ui.Color, mut v: ui.V
     let shape = art.icon(name)
     v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
         if shape is .Some(i) {
-            let unit = side / 24.0
-            let st = ui.canvas.StrokeStyle { width: std.num.max<f32>(1.25, unit * 1.75), ink, caps: ui.CAP_ROUND }
+            let unit = side / lair.ICON_GRID
+            let st = ui.canvas.StrokeStyle { width: std.num.max<f32>(1.0, unit * lair.ICON_STROKE), ink, caps: ui.CAP_ROUND }
             for l in i.lines {
                 for p in 1..l.len() {
                     c.line(ui.canvas.Pt.new(l[p - 1].0 * unit, l[p - 1].1 * unit), ui.canvas.Pt.new(l[p].0 * unit, l[p].1 * unit), st)
@@ -464,7 +464,7 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
         hover_bg: .Some(if solid { ui.Color.mix_srgb(bg, ink, 0.08) } else { ink.with_alpha(0.08) })
         pressed_bg: .Some(if solid { ui.Color.mix_srgb(bg, ink, 0.16) } else { ink.with_alpha(0.14) })
         hover_color: if quiet { .Some(ui.Color.mix_srgb(ink, k.p.text, 0.7)) } else { .None }
-        pad: ui.Insets.xy(if n.text.len() == 0 { 0.0 } else { skin.pad }, 0.0), font: ui.Font.aligned(k.sizes[1], skin.face, .Center), opacity: n.opacity
+        pad: ui.Insets.xy(if n.text.len() == 0 { 0.0 } else { skin.pad }, 0.0), font: ui.Font.aligned(skin.size, skin.face, .Center), opacity: n.opacity
     }
     let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, if k.narrow { 32.0 } else { 16.0 }) } else { k.tall() }
     let msg: Msg = if n.act.len() > 0 { .Press { act: n.act.clone(), own: keep.own } } else { .Nop }
@@ -479,7 +479,7 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
     v.on_click(move msg)
     v.describe(0, if n.label.len() > 0 { n.label } else if n.text.len() > 0 { n.text } else { n.icon })
     icon(k, "icon", n.icon, 16.0, ink, mut v)
-    if n.text.len() > 0 { v.text("text", n.text, v.style(ui.Style { font: ui.Font.sized(k.sizes[1], skin.face), color: .Some(ink) })) }
+    if n.text.len() > 0 { v.text("text", n.text, v.style(ui.Style { font: ui.Font.sized(skin.size, skin.face), color: .Some(ink) })) }
     v.end(move g)
 }
 
@@ -490,13 +490,13 @@ priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) 
     })
     press(n, keep, mut v)
     let mark = v.style(ui.Style {
-        radius: 4.0, bg: .Some(if n.on { k.p.accent } else { ui.Color.clear() }), border_w: 1.5
-        border: .Some(if n.on { k.p.accent } else { ui.Color.mix_srgb(k.p.line, k.p.muted, 0.6) })
+        radius: 5.0, bg: .Some(if n.on { k.p.raised } else { ui.Color.clear() }), border_w: 1.0
+        border: .Some(if n.on { k.p.line } else { ui.Color.mix_srgb(k.p.line, k.p.muted, 0.6) })
     })
     let m = v.open_stack("mark", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: mark })
     v.canvas_static("tick", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
         if n.on {
-            let st = ui.canvas.StrokeStyle { width: 1.75, ink: k.p.accent_text, caps: ui.CAP_ROUND }
+            let st = ui.canvas.StrokeStyle { width: 1.5, ink: k.p.muted, caps: ui.CAP_ROUND }
             c.line(ui.canvas.Pt.new(4.8, 9.4), ui.canvas.Pt.new(7.8, 12.3), st)
             c.line(ui.canvas.Pt.new(7.8, 12.3), ui.canvas.Pt.new(13.2, 6.0), st)
         }
@@ -527,7 +527,7 @@ priv fn input(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) 
     let live = n.bind.len() > 0 && !keep.own
     let name = if live || n.name.len() == 0 { n.bind.clone() } else { n.name.clone() }
     let value = if live { keep.live_text(name) } else { keep.draft(name) }
-    let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, 24.0) } else { k.tall() }
+    let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, 24.0) } else { k.field_tall() }
     let spec = ui.FieldSpec { h: .Fixed { pt: high }, style: field_style(k, n, value.len() == 0, mut v) }
     v.field("field", if n.text.len() > 0 { n.text } else if n.label.len() > 0 { n.label } else { name }, value, spec) { move text =>
         if live { Msg.Live { name: name.clone(), text: move text } } else { Msg.Draft { name: name.clone(), text: move text, own: keep.own } }

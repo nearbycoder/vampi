@@ -1,0 +1,248 @@
+/// A client for the Agent Client Protocol, version 1 (agentclientprotocol.com). It only turns
+/// lines into events and replies; [[run]] moves the bytes.
+namespace harness
+
+priv enum Phase { Initialize, Open, Model, Prompt }
+
+/// A permission request the person has not answered. `rpc` is the agent's request id as JSON.
+priv struct Asked { id: str, rpc: str }
+
+priv struct Acp {
+    job: Job,
+    /// Starts every question id, so two runs never share one.
+    tag: str,
+    turn: Turn = Turn {},
+    phase: Phase = .Initialize,
+    /// The id of the request we wait on.
+    waiting: i64 = 0,
+    session: str = "",
+    /// Set when `job.system` travels in the prompt, because the agent takes no system prompt.
+    inline_system: bool = false,
+    asked: Vec<Asked> = [],
+    asks: u64 = 0,
+    /// Lines to send, oldest first.
+    out: Vec<str> = [],
+}
+
+priv fn obj(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for f in fields { o.push(f.0, f.1) }
+    o.finish()
+}
+
+priv fn s(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+priv fn array(items: Vec<std.json.Value>) -> std.json.Value {
+    let parts: Vec<str> = [i.encode() for i in items]
+    std.json.Value.parse("[${std.text.join(parts, ",")}]") ?? std.json.Value.Null
+}
+
+priv fn text_block(value: str) -> std.json.Value { obj([("type", s("text")), ("text", s(value))]) }
+
+priv fn send(mut a: Acp, body: Vec<(str, std.json.Value)>) {
+    let all: Vec<(str, std.json.Value)> = [("jsonrpc", s("2.0"))]
+    for b in body { all.push((b.0.clone(), b.1.clone())) }
+    a.out.push(obj(all).encode())
+}
+
+priv fn request(mut a: Acp, move phase: Phase, method: str, params: std.json.Value) {
+    a.phase = move phase
+    a.waiting += 1
+    let id = a.waiting
+    send(mut a, [("id", std.json.Value.from_i64(id)), ("method", s(method)), ("params", params.clone())])
+}
+
+priv fn acp_start(job: Job, tag: str) -> Acp {
+    let a = Acp { job: job.clone(), tag: tag.clone() }
+    let none = std.json.Value.Bool { value: false }
+    request(mut a, .Initialize, "initialize", obj([
+        ("protocolVersion", std.json.Value.from_i64(1)),
+        ("clientCapabilities", obj([
+            ("fs", obj([("readTextFile", none.clone()), ("writeTextFile", none.clone())])),
+            ("terminal", none.clone()),
+        ])),
+        ("clientInfo", obj([("name", s("vampi")), ("title", s("Vampi")), ("version", s(VERSION))])),
+    ]))
+    a
+}
+
+/// One line from the agent.
+priv fn acp_line(mut a: Acp, line: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    if a.turn.end is .Some(_) { return out }
+    let method = text(v, "method")
+    let has_id = v.get_view("id") is .Some(_)
+    if method == "session/update" {
+        // Replayed history and the work of an agent's own sub-sessions are not this turn's.
+        if a.phase is .Prompt && text(field(v, "params"), "sessionId") == a.session {
+            update(mut a, field(field(v, "params"), "update"), mut out)
+        }
+    } else if method == "session/request_permission" && has_id {
+        permission(mut a, v, mut out)
+    } else if !method.is_empty() {
+        if has_id {
+            let error = obj([("code", std.json.Value.from_i64(-32601)), ("message", s("Method not found"))])
+            send(mut a, [("id", field(v, "id")), ("error", error)])
+        }
+    } else if has_id && field(v, "id").as_i64() == .Some(a.waiting) {
+        let error = field(v, "error")
+        if error.is_null() { reply(mut a, field(v, "result"), mut out) } else {
+            a.turn.end = .Some(.Failed { message: rpc_words(error) })
+        }
+    }
+    out
+}
+
+priv fn rpc_words(error: std.json.Value) -> str {
+    let message = text(error, "message")
+    let data = field(error, "data")
+    let more = data.as_str() ?? ""
+    for key in ["message", "details", "error"] { if more.is_empty() { more = text(data, key) } }
+    if more.is_empty() || more == message { return message }
+    if message.is_empty() { more } else { "$message: $more" }
+}
+
+priv fn fail_run(mut a: Acp, message: str) { a.turn.end = .Some(.Failed { message: message.clone() }) }
+
+priv fn reply(mut a: Acp, result: std.json.Value, mut out: Vec<Event>) {
+    match a.phase {
+        .Initialize => open_session(mut a, result),
+        .Open => {
+            if a.session.is_empty() { a.session = text(result, "sessionId") }
+            if a.session.is_empty() {
+                fail_run(mut a, "${a.job.agent} opened no session")
+                return
+            }
+            out.push(.Session { id: a.session.clone() })
+            if a.job.model.is_empty() { prompt(mut a) } else { choose_model(mut a, result) }
+        }
+        .Model => prompt(mut a),
+        .Prompt => a.turn.end = .Some(match text(result, "stopReason") {
+            "end_turn" | "cancelled" => Event.Done,
+            why => Event.Failed { message: "${a.job.agent} stopped early: $why" },
+        }),
+    }
+}
+
+priv fn open_session(mut a: Acp, result: std.json.Value) {
+    let version = field(result, "protocolVersion").as_i64() ?? 0
+    if version != 1 {
+        fail_run(mut a, "${a.job.agent} speaks version $version of the agent protocol; Vampi speaks 1")
+        return
+    }
+    let can = field(result, "agentCapabilities")
+    if !truth(field(can, "mcpCapabilities"), "http") {
+        fail_run(mut a, "${a.job.agent} cannot connect to Vampi's tools over HTTP; update it")
+        return
+    }
+    let sessions = field(can, "sessionCapabilities")
+    let server = obj([
+        ("type", s("http")), ("name", s("vampi")), ("url", s(a.job.mcp_url)),
+        ("headers", array([obj([("name", s("Authorization")), ("value", s("Bearer ${a.job.mcp_token}"))])])),
+    ])
+    let params: Vec<(str, std.json.Value)> = [("cwd", s(a.job.cwd)), ("mcpServers", array([move server]))]
+    let resumes = !a.job.session.is_empty()
+    // Antigravity's own extension, used only when it says it has it. Its built-in tool for reaching
+    // MCP servers is switched off with the rest, so Vampi's tools must be loaded directly.
+    let google = field(field(can, "_meta"), "antigravity")
+    if !google.is_null() {
+        let extra: Vec<(str, std.json.Value)> = [("eagerMcpServers", array([s("vampi")]))]
+        if appends(google) && !a.job.system.is_empty() { extra.push(("systemPrompt", obj([("append", s(a.job.system))]))) }
+        params.push(("_meta", obj([("antigravity", obj(extra))])))
+    }
+    if !a.job.system.is_empty() && !appends(google) {
+        if !field(sessions, "systemPrompt").is_null() {
+            params.push(("systemPrompt", obj([("mode", s("append")), ("content", array([text_block(a.job.system)]))])))
+        } else { a.inline_system = !resumes }
+    }
+    if !resumes {
+        request(mut a, .Open, "session/new", obj(params))
+        return
+    }
+    a.session = a.job.session.clone()
+    params.push(("sessionId", s(a.session)))
+    if !field(sessions, "resume").is_null() {
+        request(mut a, .Open, "session/resume", obj(params))
+    } else if truth(can, "loadSession") {
+        request(mut a, .Open, "session/load", obj(params))
+    } else {
+        fail_run(mut a, "${a.job.agent} cannot continue an earlier session")
+    }
+}
+
+priv fn appends(google: std.json.Value) -> bool { truth(field(google, "systemPrompt"), "append") }
+
+priv fn choose_model(mut a: Acp, result: std.json.Value) {
+    for o in list(result, "configOptions") {
+        if text(o, "category") == "model" || text(o, "id") == "model" {
+            let offered = false
+            for c in list(o, "options") {
+                if text(c, "value") == a.job.model { offered = true }
+                for g in list(c, "options") { if text(g, "value") == a.job.model { offered = true } }
+            }
+            if offered {
+                let params = obj([("sessionId", s(a.session)), ("configId", s(text(o, "id"))), ("value", s(a.job.model))])
+                request(mut a, .Model, "session/set_config_option", params)
+                return
+            }
+        }
+    }
+    fail_run(mut a, "${a.job.agent} offers no model named ${a.job.model}")
+}
+
+priv fn prompt(mut a: Acp) {
+    let blocks: Vec<std.json.Value> = []
+    if a.inline_system { blocks.push(text_block(a.job.system)) }
+    blocks.push(text_block(a.job.prompt))
+    let params = obj([("sessionId", s(a.session)), ("prompt", array(blocks))])
+    request(mut a, .Prompt, "session/prompt", params)
+}
+
+priv fn update(mut a: Acp, u: std.json.Value, mut out: Vec<Event>) {
+    match text(u, "sessionUpdate") {
+        "agent_message_chunk" => say(mut a.turn, text(field(u, "content"), "text"), mut out),
+        "agent_thought_chunk" => think(text(field(u, "content"), "text"), mut out),
+        "tool_call" | "tool_call_update" => {
+            let status = match text(u, "status") { "completed" => "done", "failed" => "failed", _ => "running" }
+            tool(mut a.turn, text(u, "toolCallId"), tool_name(text(u, "title")), status, mut out)
+        }
+        _ => {}
+    }
+}
+
+priv fn permission(mut a: Acp, v: std.json.Value, mut out: Vec<Event>) {
+    let call = field(field(v, "params"), "toolCall")
+    let title = text(call, "title")
+    for t in a.turn.tools { if title.is_empty() && t.0 == text(call, "toolCallId") { title = t.1.clone() } }
+    a.asks += 1
+    let id = "${a.tag}x${a.asks}"
+    let options = [Choice { id: text(o, "optionId"), name: text(o, "name") } for o in list(field(v, "params"), "options")]
+    a.asked.push(Asked { id: id.clone(), rpc: field(v, "id").encode() })
+    out.push(.Ask { id, title, options })
+}
+
+/// Sends the person's choice, or `cancelled` when `option` is empty.
+priv fn acp_answer(mut a: Acp, ask: str, option: str) {
+    for i in 0..a.asked.len() {
+        if a.asked[i].id == ask {
+            let rpc = std.json.Value.parse(a.asked[i].rpc) ?? std.json.Value.Null
+            let outcome = if option.is_empty() { obj([("outcome", s("cancelled"))]) } else {
+                obj([("outcome", s("selected")), ("optionId", s(option))])
+            }
+            send(mut a, [("id", rpc), ("result", obj([("outcome", outcome)]))])
+            a.asked.retain { x => x.id != ask }
+            return
+        }
+    }
+}
+
+/// Asks the agent to end the turn. `false` when no turn has begun, so there is nothing to cancel.
+priv fn acp_cancel(mut a: Acp) -> bool {
+    let open = [x.id.clone() for x in a.asked]
+    for id in open { acp_answer(mut a, id, "") }
+    if !(a.phase is .Prompt) { return false }
+    let params = obj([("sessionId", s(a.session))])
+    send(mut a, [("method", s("session/cancel")), ("params", params)])
+    true
+}

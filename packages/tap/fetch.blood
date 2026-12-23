@@ -1,0 +1,145 @@
+/// Reading a source. The two programs run here, `gh` and `curl`, are fixed, and so are their
+/// options. A feed can only fill in values we have checked, each passed as its own argument.
+namespace tap
+
+/// A read that failed, and how long to leave it.
+priv struct Trouble { why: str, wait_ms: i64 }
+
+/// What the next read needs to know about this one.
+priv struct Memory { etag: str, modified: str, sum: str, until: i64 }
+
+/// The memory in `f.state`, if it was made for this same source.
+priv fn recall(f: veins.Fetch) -> Memory {
+    let v = std.json.Value.parse(f.state) ?? std.json.Value.Null
+    if glamour.str_at(v, "for") != veins.fingerprint(f.source) { return Memory { etag: "", modified: "", sum: "", until: 0 } }
+    Memory {
+        etag: header_safe(glamour.str_at(v, "etag")),
+        modified: header_safe(glamour.str_at(v, "modified")),
+        sum: glamour.str_at(v, "sum"),
+        until: glamour.at(v, "until").as_i64() ?? 0,
+    }
+}
+
+priv fn remember(m: Memory, source: std.json.Value) -> str {
+    let o = std.json.object()
+    o.push("for", word(veins.fingerprint(source)))
+    o.push("etag", word(m.etag))
+    o.push("modified", word(m.modified))
+    o.push("sum", word(m.sum))
+    o.push("until", std.json.Value.from_i64(m.until))
+    o.finish().encode()
+}
+
+/// `s` if it can be sent back in a header, else nothing.
+priv fn header_safe(s: str) -> str {
+    if s.len() > 300 { return "" }
+    for i in 0..s.len() { if s.byte(i) < 0x20 || s.byte(i) > 0x7e { return "" } }
+    s.clone()
+}
+
+/// Headers that ask for news only. Once an "ago" in the last answer has gone stale they are left
+/// out, so the words are written again.
+priv fn news_only(m: Memory, now: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    if now >= m.until { return out }
+    if m.etag != "" { out.push("If-None-Match: ${m.etag}") }
+    if m.modified != "" { out.push("If-Modified-Since: ${m.modified}") }
+    out
+}
+
+/// Reads a feed's source once and blocks until it answers. It runs on a worker thread.
+///
+/// It does not know whether a person approved the source; ask that first, using [[veins.fingerprint]].
+/// A failed read says how long to wait for its kind of failure; see [[veins.backoff]] for repeats.
+pub fn fetch(f: veins.Fetch) -> veins.Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    let bad = veins.source_problems(f.source)
+    if bad.len() > 0 { return .Failed { why: bad[0].clone(), wait_ms: veins.HOUR } }
+    if veins.is_hook(f.source) { return .Failed { why: "a hook feed waits for others to send data; it is not read", wait_ms: veins.DAY } }
+    let old = recall(f)
+    try {
+        if f.source.get_view("web") is .Some(_) { fetch_web(f.source, old)? } else { fetch_github(f.source, old)? }
+    } catch { Trouble { why, wait_ms } => .Failed { why: veins.clean_text(why, 300), wait_ms: std.num.clamp(wait_ms, veins.POLL_MS, veins.DAY) } }
+}
+
+/// `items` and `note` as news, or as unchanged when they are what the last read found.
+priv fn settle(source: std.json.Value, old: Memory, r: Reply, look: veins.Look, move items: Vec<std.json.Value>, wait_ms: i64, note: str = "") -> veins.Got {
+    let sum = std.crypto.Sha256.new()
+    for i in items { sum.update(std.bytes.of_str(i.encode())); sum.update(b"\n") }
+    sum.update(std.bytes.of_str(note))
+    let now = Memory { etag: header_safe(header(r, "etag")), modified: header_safe(header(r, "last-modified")), sum: std.enc.hex_32(sum.finish()), until: look.until }
+    let state = remember(now, source)
+    if now.sum == old.sum { .Unchanged { state, wait_ms } } else { .Items { items, state, wait_ms, note: note.clone() } }
+}
+
+priv fn word(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// An HTTP answer as `gh -i` and `curl -i` print it.
+priv struct Reply { status: i64, head: str, body: str }
+
+/// Splits headers from body, skipping interim 1xx answers. `.None` when `out` is not HTTP.
+priv fn parse_reply(out: str) -> Option<Reply> {
+    let at: u64 = 0
+    loop {
+        if !out[at..out.len()].starts_with("HTTP/") { return .None }
+        let start = at
+        let line = at
+        loop {
+            let end = out.find_from("\n", line) ?? out.len()
+            if end == out.len() { return .None }
+            let blank = end == line || (end == line + 1 && out.byte(line) == '\r')
+            line = end + 1
+            if blank { break }
+        }
+        let head = out[start..line].clone()
+        let words = std.text.split_whitespace(head[0..head.find("\n") ?? head.len()])
+        let status = if words.len() > 1 { std.num.parse_i64(words[1]) ?? 0 } else { 0 }
+        if status >= 200 { return .Some(Reply { status, head, body: out[line..out.len()].clone() }) }
+        if status < 100 { return .None }
+        at = line
+    }
+}
+
+priv fn header(r: Reply, name: str) -> str {
+    for line in r.head.lines() {
+        let colon = line.find(":") ?? 0
+        if colon > 0 && std.text.eq_ignore_ascii_case(line[0..colon], name) { return line[colon + 1..line.len()].trim().clone() }
+    }
+    ""
+}
+
+/// `Retry-After` in milliseconds, or 0. It is either seconds or a date.
+priv fn retry_after(r: Reply, now: i64) -> i64 {
+    let v = header(r, "retry-after")
+    if (try std.num.parse_u64(v)).ok() is .Some(n) { return std.num.min(n, 86_400).to_i64() * 1000 }
+    match veins.parse_mail_date(v) { .Some(t) => std.num.max(t - now, 0), .None => 0 }
+}
+
+priv struct Said { code: i64, out: str, err: str }
+
+/// Runs one of our two programs with exactly these arguments and no shell.
+priv fn run(program: str, args: Vec<str>, seconds: u64) -> Said needs { std.sys.Process } fails { Trouble } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let o = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { fail Trouble { why: missing(program), wait_ms: veins.HOUR } }
+            if kind is .TimedOut { fail Trouble { why: "$program took more than $seconds seconds", wait_ms: 2 * veins.MINUTE } }
+            fail Trouble { why: "$program could not be started", wait_ms: 10 * veins.MINUTE }
+        }
+    }
+    if o.timed_out { fail Trouble { why: "$program took more than $seconds seconds", wait_ms: 2 * veins.MINUTE } }
+    Said { code: match o.status { .Code { code } => code.to_i64(), _ => -1 }, out: o.stdout, err: o.stderr }
+}
+
+priv fn missing(program: str) -> str {
+    if program == "gh" { "the gh program is not installed; get it from https://cli.github.com, then run: gh auth login" }
+    else { "the $program program is not installed" }
+}
+
+priv fn first_line(s: str) -> str {
+    for l in s.lines() { if l.trim() != "" { return veins.clean_text(l.trim(), 200) } }
+    "no reason was given"
+}

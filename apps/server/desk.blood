@@ -8,6 +8,7 @@ priv const ACT: u32 = 4
 priv const MCP: u32 = 5
 priv const PAGE: u32 = 6
 priv const FILE: u32 = 7
+priv const HOOK: u32 = 8
 
 /// A page may only run its own code, and can talk to any Vampi server the person adds.
 priv const POLICY: str = "default-src 'self'; connect-src *; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
@@ -35,21 +36,21 @@ priv fn asked(pairs: Vec<(str, str)>, name: str) -> str {
     ""
 }
 
-priv fn live(meta: http.RequestMeta, req: http.Request, den: std.sync.Mutex<Den>) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+priv fn live(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { sql.Db } fails { sql.Error } {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
     let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
     let client = asked(pairs, "client")
     if !coven.is_client(client) { return problem(400, "`client` must be 12 or more letters and digits") }
     let who = coven.Who { device, client }
     coven.resize(who, std.num.parse_f64(asked(pairs, "width")) ?? 0.0, std.num.parse_f64(asked(pairs, "height")) ?? 0.0)?
-    std.sync.Mutex.with(den) { mut d =>
+    std.sync.Mutex.with(h.den) { mut d =>
         d.seats.push(Seat { conn: meta.conn_id, who: who.clone() })
         d.dirty = true
     }
     .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: 8_388_608, heartbeat_ms: 15_000 } }
 }
 
-priv fn act(req: http.Request, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, control: harness.Control, nest: Nest) -> http.Outcome
+priv fn act(req: http.Request, h: Hall) -> http.Outcome
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
     let .Some(device) = device(req)? else { return problem(401, "this device is not paired") }
@@ -65,37 +66,48 @@ priv fn act(req: http.Request, den: std.sync.Mutex<Den>, jobs: std.sync.Channel<
         _ => ?
     }
     // Actions before a refused one have happened, so their host work still has to.
-    perform(fx, den, jobs, control, nest)?
-    mark(den)
+    perform(fx, h)?
+    mark(h)
     if trouble.len() > 0 { problem(400, trouble) } else { json(200, "{}") }
 }
 
-priv fn pair(req: http.Request, den: std.sync.Mutex<Den>) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn pair(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let body = body_of(req)
     let token = try { coven.pair(glamour.str_at(body, "code"), glamour.str_at(body, "device"))? } catch {
         coven.Refused { why } => return problem(403, why)
         _ => ?
     }
-    mark(den)
+    mark(h)
     let o = std.json.object()
     o.push("token", coven.text(token))
     o.push("environment", coven.environment(VERSION)?)
     json(200, o.finish().encode())
 }
 
-priv fn mcp(req: http.Request, den: std.sync.Mutex<Den>) -> http.Outcome needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn mcp(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     // Browsers always send Origin and agents never do.
     if req.header("origin") is .Some(_) { return problem(403, "not for browsers") }
     let token = req.bearer() ?? ""
-    let run = std.sync.Mutex.with(den) { mut d =>
+    let run = std.sync.Mutex.with(h.den) { mut d =>
         let found: Option<coven.Run> = .None
         for r in d.runs { if std.crypto.ct_eq(std.bytes.of_str(r.token), std.bytes.of_str(token)) { found = .Some(r.run.clone()) } }
         found
     }
     let .Some(r) = run else { return problem(401, "this run has ended") }
     let reply = coven.mcp(r, std.bytes.to_str(req.body_bytes()) ?? "")?
-    mark(den)
+    mark(h)
     if reply.status == 202 { .Reply(http.Response.empty(202)) } else { json(reply.status, reply.body) }
+}
+
+/// A delivery for a hook feed. Its signature is the only proof accepted, and a wrong one says
+/// nothing about which feeds exist.
+priv fn hook(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+    let fx: Vec<coven.Effect> = []
+    let taken = coven.on_hook(req.param(0) ?? "", req.body_bytes(), req.header("x-hub-signature-256") ?? "", h.zone, mut fx)?
+    perform(fx, h)?
+    if !taken { return problem(403, "not accepted") }
+    mark(h)
+    json(200, "{}")
 }
 
 /// A file of the web client. Names are plain, so no path can leave the folder.
@@ -117,7 +129,7 @@ priv fn preflight() -> http.Outcome {
         .with_header("Access-Control-Max-Age", "86400"))
 }
 
-priv layer Desk(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, control: harness.Control, nest: Nest): http.Exchange
+priv layer Desk(h: Hall): http.Exchange
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
 {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -126,6 +138,7 @@ priv layer Desk(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, c
         b.add_stream(.Get, "/api/live", LIVE)?
         b.add_with_plan(.Post, "/api/act", ACT, .Buffer { max_bytes: .Some(262_144) })?
         b.add(.Post, "/mcp", MCP)?
+        b.add(.Post, "/hook/{feed}", HOOK)?
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/*file", FILE)?
     }
@@ -134,12 +147,13 @@ priv layer Desk(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, c
         try {
             match meta.route_id {
                 ENVIRONMENT => json(200, coven.environment(VERSION)?.encode()),
-                PAIR => pair(req, den)?,
-                LIVE => live(meta, req, den)?,
-                ACT => act(req, den, jobs, control, nest)?,
-                MCP => mcp(req, den)?,
-                PAGE => file("index.html", nest.web),
-                FILE => file(req.param(0) ?? "", nest.web),
+                PAIR => pair(req, h)?,
+                LIVE => live(meta, req, h)?,
+                ACT => act(req, h)?,
+                MCP => mcp(req, h)?,
+                HOOK => hook(req, h)?,
+                PAGE => file("index.html", h.nest.web),
+                FILE => file(req.param(0) ?? "", h.nest.web),
                 _ => if req.method() is .Options { preflight() } else { problem(if meta.match_status == 405 { 405 } else { 404 }, "not found") }
             }
         } catch { e => {
@@ -156,6 +170,6 @@ priv layer Desk(den: std.sync.Mutex<Den>, jobs: std.sync.Channel<harness.Job>, c
     }
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
-        if meta.route_id == LIVE { std.sync.Mutex.with(den) { mut d => d.seats.retain { s => s.conn != meta.conn_id } } }
+        if meta.route_id == LIVE { std.sync.Mutex.with(h.den) { mut d => d.seats.retain { s => s.conn != meta.conn_id } } }
     }
 }

@@ -1,0 +1,156 @@
+/// What GitHub's answers mean: each pull request, issue, notification, run and release as one flat
+/// item with the names the guide promises.
+namespace veins
+
+/// The names each source fills, for [[check]] and the guide.
+priv fn item_fields(what: str) -> str {
+    let issue = "id kind number title repo url author state labels comments created_at updated_at ago"
+    let pr = "$issue draft review checks additions deletions branch"
+    if what == "my_prs" || what == "review_requests" || what == "repo_prs" || what == "search" { pr }
+    else if what == "my_issues" || what == "repo_issues" { issue }
+    else if what == "notifications" { "id title repo url kind reason unread updated_at ago" }
+    else if what == "repo_runs" { "id number title workflow repo url author branch event status updated_at ago" }
+    else if what == "repo_releases" { "id title tag repo url author prerelease notes published_at ago" }
+    else { "" }
+}
+
+/// The items in `nodes`, a list of what the source `what` answers with.
+pub fn github_items(what: str, repo: str, nodes: std.json.Value, mut look: Look) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..std.num.min(nodes.len(), MAX_ITEMS) {
+        let n = match nodes.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+        // GitHub leaves null where an organisation hides an item from this sign-in.
+        if glamour.str_at(n, "id") == "" { continue }
+        out.push(if what == "notifications" { notification_item(n, mut look) }
+            else if what == "repo_runs" { run_item(n, repo, mut look) }
+            else if what == "repo_releases" { release_item(n, repo, mut look) }
+            else { issue_item(n, mut look) })
+    }
+    out
+}
+
+priv fn set_text(mut t: std.json.ObjectBuilder, name: str, value: str) { t.push(name, text(clean_text(value, 1000))) }
+priv fn set_clean(mut t: std.json.ObjectBuilder, name: str, v: std.json.Value) { t.push(name, clean(v)) }
+
+/// `updated_at`, or whichever date this is, and `ago`.
+priv fn set_date(mut t: std.json.ObjectBuilder, name: str, value: str, mut look: Look) {
+    set_text(mut t, name, value)
+    set_text(mut t, "ago", match parse_when(value) { .Some(ms) => ago(mut look, ms), .None => "" })
+}
+
+priv fn deep_at(v: std.json.Value, a: str, b: str) -> std.json.Value { glamour.at(glamour.at(v, a), b) }
+
+priv fn lower(s: str) -> str { std.text.ascii_lower_str(s.replace("_", " ")) }
+
+priv fn issue_item(n: std.json.Value, mut look: Look) -> std.json.Value {
+    let is_pr = glamour.str_at(n, "__typename") == "PullRequest"
+    let t = std.json.object()
+    set_text(mut t, "id", glamour.str_at(n, "id"))
+    set_text(mut t, "kind", if is_pr { "pull request" } else { "issue" })
+    set_clean(mut t, "number", glamour.at(n, "number"))
+    set_text(mut t, "title", glamour.str_at(n, "title"))
+    set_text(mut t, "repo", glamour.show(deep_at(n, "repository", "nameWithOwner")))
+    set_text(mut t, "url", web_link(glamour.str_at(n, "url")))
+    let who = glamour.show(deep_at(n, "author", "login"))
+    set_text(mut t, "author", if who == "" { "ghost" } else { who })
+    set_text(mut t, "state", lower(glamour.str_at(n, "state")))
+    let labels: Vec<str> = []
+    let nodes = deep_at(n, "labels", "nodes")
+    for i in 0..nodes.len() { if nodes.at_view(i) is .Some(l) { labels.push(glamour.str_at(l, "name")) } }
+    set_text(mut t, "labels", std.text.join(labels, ", "))
+    set_clean(mut t, "comments", if is_pr { glamour.at(n, "totalCommentsCount") } else { deep_at(n, "comments", "totalCount") })
+    set_text(mut t, "created_at", glamour.str_at(n, "createdAt"))
+    set_date(mut t, "updated_at", glamour.str_at(n, "updatedAt"), mut look)
+    if is_pr {
+        set_clean(mut t, "draft", glamour.at(n, "isDraft"))
+        set_text(mut t, "review", review_words(glamour.str_at(n, "reviewDecision")))
+        let commits = deep_at(n, "commits", "nodes")
+        let last = match commits.at_view(0) { .Some(c) => deep_at(c, "commit", "statusCheckRollup"), .None => std.json.Value.Null }
+        set_text(mut t, "checks", check_words(glamour.str_at(last, "state")))
+        set_clean(mut t, "additions", glamour.at(n, "additions"))
+        set_clean(mut t, "deletions", glamour.at(n, "deletions"))
+        set_text(mut t, "branch", glamour.str_at(n, "headRefName"))
+    }
+    t.finish()
+}
+
+/// GitHub answers nothing when a repository does not ask for reviews.
+priv fn review_words(s: str) -> str {
+    if s == "APPROVED" { "approved" } else if s == "CHANGES_REQUESTED" { "changes requested" }
+    else if s == "REVIEW_REQUIRED" { "needed" } else { "none" }
+}
+
+priv fn check_words(s: str) -> str {
+    if s == "SUCCESS" { "passing" } else if s == "FAILURE" || s == "ERROR" { "failing" }
+    else if s == "PENDING" || s == "EXPECTED" { "running" } else { "none" }
+}
+
+priv fn notification_item(n: std.json.Value, mut look: Look) -> std.json.Value {
+    let subject = glamour.at(n, "subject")
+    let t = std.json.object()
+    set_text(mut t, "id", glamour.str_at(n, "id"))
+    set_text(mut t, "title", glamour.str_at(subject, "title"))
+    set_text(mut t, "repo", glamour.show(deep_at(n, "repository", "full_name")))
+    set_text(mut t, "url", page_url(glamour.str_at(subject, "url"), glamour.show(deep_at(n, "repository", "html_url"))))
+    set_text(mut t, "kind", split_words(glamour.str_at(subject, "type")))
+    set_text(mut t, "reason", lower(glamour.str_at(n, "reason")))
+    set_clean(mut t, "unread", glamour.at(n, "unread"))
+    set_date(mut t, "updated_at", glamour.str_at(n, "updated_at"), mut look)
+    t.finish()
+}
+
+/// `PullRequest` as `pull request`.
+priv fn split_words(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 128 { return s.clone() }
+        if i > 0 && std.text.is_ascii_upper(b) { out.push(" ") }
+        out.push(std.text.ascii_lower_str(s[i..i + 1].clone()))
+    }
+    out
+}
+
+/// The page a person can open for an API address, or the repository when there is none.
+priv fn page_url(api: str, repo: str) -> str {
+    let root = "https://api.github.com/repos/"
+    if !api.starts_with(root) { return web_link(repo) }
+    let p = api[root.len()..api.len()].clone().split("/")
+    if p.len() != 4 { return web_link(repo) }
+    let kind = if p[2] == "pulls" { "pull" } else if p[2] == "commits" { "commit" } else if p[2] == "issues" || p[2] == "discussions" { p[2].clone() } else { return web_link(repo) }
+    web_link("https://github.com/${p[0]}/${p[1]}/$kind/${p[3]}")
+}
+
+priv fn run_item(n: std.json.Value, repo: str, mut look: Look) -> std.json.Value {
+    let t = std.json.object()
+    set_text(mut t, "id", glamour.str_at(n, "id"))
+    set_clean(mut t, "number", glamour.at(n, "run_number"))
+    set_text(mut t, "title", glamour.str_at(n, "display_title"))
+    set_text(mut t, "workflow", glamour.str_at(n, "name"))
+    set_text(mut t, "repo", repo)
+    set_text(mut t, "url", web_link(glamour.str_at(n, "html_url")))
+    set_text(mut t, "author", glamour.show(deep_at(n, "actor", "login")))
+    set_text(mut t, "branch", glamour.str_at(n, "head_branch"))
+    set_text(mut t, "event", lower(glamour.str_at(n, "event")))
+    let end = glamour.str_at(n, "conclusion")
+    set_text(mut t, "status", if glamour.str_at(n, "status") != "completed" { "running" } else if end == "success" { "passing" }
+        else if end == "failure" || end == "timed_out" || end == "startup_failure" { "failing" } else { lower(end) })
+    set_date(mut t, "updated_at", glamour.str_at(n, "updated_at"), mut look)
+    t.finish()
+}
+
+priv fn release_item(n: std.json.Value, repo: str, mut look: Look) -> std.json.Value {
+    let tag = glamour.str_at(n, "tag_name")
+    let name = glamour.str_at(n, "name")
+    let t = std.json.object()
+    set_text(mut t, "id", glamour.str_at(n, "id"))
+    set_text(mut t, "title", if name == "" { tag.clone() } else { name })
+    set_text(mut t, "tag", tag)
+    set_text(mut t, "repo", repo)
+    set_text(mut t, "url", web_link(glamour.str_at(n, "html_url")))
+    set_text(mut t, "author", glamour.show(deep_at(n, "author", "login")))
+    set_clean(mut t, "prerelease", glamour.at(n, "prerelease"))
+    set_text(mut t, "notes", glamour.str_at(n, "body"))
+    set_date(mut t, "published_at", glamour.str_at(n, "published_at"), mut look)
+    t.finish()
+}

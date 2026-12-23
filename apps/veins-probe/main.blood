@@ -1,0 +1,96 @@
+/// `veins-probe [--show] [SOURCE ...]` reads each source twice, places the items and reports. Each
+/// SOURCE is JSON, as in a feed. Everything it runs only reads. Titles and names stay out of the
+/// output unless you pass `--show`.
+namespace veins_probe
+
+priv const DEFAULTS: [str; 3] = [r#"{"github":"my_prs"}"#, r#"{"github":"notifications"}"#, r#"{"web":"https://hnrss.org/frontpage"}"#]
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let show = false
+        let sources: Vec<str> = []
+        for a in std.os.args() { if a == "--show" { show = true } else { sources.push(a.clone()) } }
+        if sources.len() == 0 { for d in DEFAULTS { sources.push(d.clone()) } }
+        try {
+            say(when_line())?
+            for s in sources { probe(s, show)? }
+            0
+        } catch { std.sys.IoError { .. } => 1 }
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+/// The next weekday morning in a real zone file.
+priv fn when_line() -> str needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    try {
+        let zone = time.load_system("America/Chicago")?
+        let at = tap.next("0 8 * * 1-5", zone, now) ?? 0
+        "cron: ${veins.when_words("0 8 * * 1-5")} in Chicago is next ${std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000 })}"
+    } catch { time.TzError { .. } | std.sys.IoError { .. } => "cron: no zone file for Chicago here" }
+}
+
+/// Reads on a worker thread, the way the server does.
+priv fn read(f: veins.Fetch) -> veins.Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let t = fork { tap.fetch(f) }
+        t.join_ok()
+    }
+}
+
+priv fn probe(source: str, show: bool) needs { std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let v = std.json.Value.parse(source) ?? std.json.Value.Null
+    say("\n${veins.describe(v)}\n  fingerprint ${veins.fingerprint(v)}")?
+    let state = ""
+    for turn in 1..=2 {
+        let from = std.sys.Clock.now()
+        let got = read(veins.Fetch { feed: "probe", source: v.clone(), state: state.clone() })
+        let took = (std.sys.Clock.now() - from) / 1_000_000
+        match got {
+            .Items { items, state: next, wait_ms, .. } => {
+                state = next.clone()
+                say("  read $turn: ${items.len()} items in $took ms, next in ${wait_ms / 1000} s; ${placed(v, items)}")?
+                if items.len() > 0 {
+                    let names: Vec<str> = []
+                    match items[0] {
+                        .Object { keys, .. } => { for i in 0..keys.len() { names.push(keys.get(i).clone()) } }
+                        _ => {}
+                    }
+                    say("  fields: ${std.text.join(names, " ")}")?
+                }
+                if show { for i in items { say("  ${i.encode()}")? } }
+            }
+            .Unchanged { state: next, wait_ms } => {
+                state = next.clone()
+                say("  read $turn: unchanged in $took ms, next in ${wait_ms / 1000} s")?
+            }
+            .Failed { why, wait_ms } => say("  read $turn: failed in $took ms: $why; next in ${wait_ms / 1000} s")?,
+        }
+    }
+}
+
+/// Places `items` into no records, then into the records that made.
+priv fn placed(source: std.json.Value, items: Vec<std.json.Value>) -> str {
+    let feed = std.json.object()
+    feed.push("id", .Str { value: "probe" })
+    feed.push("source", source)
+    feed.push("into", .Str { value: "probe_items" })
+    feed.push("key", .Str { value: "{item.id}" })
+    feed.push("fields", std.json.Value.parse(r#"{"title":"{item.title}","url":"{item.url}","ago":"{item.ago}"}"#) ?? std.json.Value.Null)
+    let f = feed.finish()
+    let first = veins.place(f, items, [])
+    let have: Vec<std.json.Value> = []
+    for c in first {
+        if c is .Put { id, fields } {
+            let o = std.json.object()
+            o.push("id", .Str { value: id.clone() })
+            match fields {
+                .Object { keys, values } => { for i in 0..keys.len() { o.push(keys.get(i), values.get(i)) } }
+                _ => {}
+            }
+            have.push(o.finish())
+        }
+    }
+    "${first.len()} records, then ${veins.place(f, items, have).len()} changes when placed again, ${veins.place(f, [], have).len()} when all are gone"
+}

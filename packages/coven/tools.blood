@@ -9,7 +9,7 @@ pub struct Run { chat: str, agent: str, who: Who }
 pub struct Reply { status: u16, body: str }
 
 priv const TOOLS: str = r##"[
-{"name":"guide","description":"The whole view language: nodes, templates, queries and actions. Read it before changing a view.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
+{"name":"guide","description":"The whole view language, plus feeds (live outside data such as GitHub) and crons (schedules). Read it before changing a view.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
 {"name":"list_views","description":"Every view, its title, and which one the person has open.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
 {"name":"get_view","description":"One view as formatted JSON text. `edit_view` matches against exactly this text.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"annotations":{"readOnlyHint":true}},
 {"name":"edit_view","description":"Changes part of a view by replacing `old` with `new` in the text from `get_view`. `old` must occur exactly once. Prefer this to put_view for existing views.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["id","old","new"]},"annotations":{"destructiveHint":false}},
@@ -96,7 +96,7 @@ priv fn view_named(id: str) -> std.json.Value needs { sql.Db } fails { sql.Error
 priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let id = glamour.str_at(a, "id")
     let kind = glamour.str_at(a, "kind")
-    if name == "guide" { return glamour.GUIDE.clone() }
+    if name == "guide" { return "${glamour.GUIDE}\n${veins.GUIDE}" }
     if name == "list_views" { return list_views(run)? }
     if name == "get_view" { return pretty(without_id(view_named(id)?)) }
     if name == "edit_view" { return edit_view(run, id, glamour.str_at(a, "old"), glamour.str_at(a, "new"))? }
@@ -122,7 +122,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
         for i in 0..rows.len() { if i < limit { out.push("\n${rows[i].encode()}") } }
         return out
     }
-    if name == "put_record" { return "Saved $kind/${write(kind, id, glamour.at(a, "fields"), run.agent)?}." }
+    if name == "put_record" { return "Saved $kind/${write(kind, id, glamour.at(a, "fields"), run.agent, run.chat)?}.${if is_tide(kind) { tide_note(kind, id)? } else { "" }}" }
     if name == "delete_record" {
         if id.len() == 0 { fail Refused { why: "name the record with `id`" } }
         remove(kind, id, run.agent)?
@@ -142,9 +142,14 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { sql.Db, std.
     fail Refused { why: "there is no tool called `$name`" }
 }
 
+priv fn tide_note(kind: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(v) = crypt.get(kind, id)? else { return "" }
+    if is_allowed(kind, v, tide(kind, id)?) { " It is on." } else { " It starts once the person allows it; they have been asked." }
+}
+
 priv fn list_views(run: Run) -> str needs { sql.Db } fails { sql.Error } {
     let open = glamour.str_at(seat(run.who)?, "view")
-    let out = "The person has `$open` open. `shell` is the frame around every view.\n"
+    let out = "The person has `$open` open. `shell` is the frame around every view. The frame-* views are the client's own parts: environment bar, offline banner, environment menu, pairing and waiting. Colours are the record settings/theme; sizes, corners and button styles are settings/look.\n"
     for v in crypt.all("views")? { out.push("${glamour.str_at(v, "id")}: ${glamour.str_at(v, "title")}\n") }
     out
 }

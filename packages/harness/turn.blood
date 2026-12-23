@@ -1,0 +1,183 @@
+/// Reads what Claude Code and Codex print, one JSON line at a time. Nothing here does I/O.
+namespace harness
+
+/// What a run has said so far.
+priv struct Turn {
+    /// The final event. Once set, later lines change nothing.
+    end: Option<Event> = .None,
+    /// The latest error that did not end the run. It explains a run that dies without a result.
+    error: str = "",
+    wrote: bool = false,
+    /// The next text starts a new paragraph.
+    gap: bool = false,
+    /// Messages whose text already arrived as deltas.
+    streamed: Vec<str> = [],
+    /// Tools seen, as id, name and last status.
+    tools: Vec<(str, str, str)> = [],
+}
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+priv fn text(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn truth(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) { .Some(x) => x.as_bool() ?? false, .None => false }
+}
+
+priv fn list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(x) {
+        for i in 0..x.len() { if x.at_view(i) is .Some(item) { out.push(item.to_owned()) } }
+    }
+    out
+}
+
+/// The words inside an error. Vendors wrap them as `{"error":{"message":..}}`, sometimes as text.
+priv fn words(raw: str) -> str {
+    let v = std.json.Value.parse(raw) ?? std.json.Value.Null
+    let inner = text(field(v, "error"), "message")
+    if !inner.is_empty() { return inner }
+    let plain = text(v, "message")
+    if plain.is_empty() { raw.trim() } else { plain }
+}
+
+/// Vampi's `put_view` is `mcp__vampi__put_view`, `vampi_put_view` or `Run mcp_vampi_put_view`,
+/// depending on the vendor.
+priv fn tool_name(raw: str) -> str {
+    for mark in ["mcp__vampi__", "vampi_", "Run mcp_vampi_"] {
+        if raw.starts_with(mark) { return raw[mark.len()..raw.len()].clone() }
+    }
+    raw.clone()
+}
+
+priv fn say(mut t: Turn, delta: str, mut out: Vec<Event>) {
+    if delta.is_empty() { return }
+    if t.gap && t.wrote { out.push(.Text { delta: "\n\n" }) }
+    t.gap = false
+    t.wrote = true
+    out.push(.Text { delta: delta.clone() })
+}
+
+priv fn think(delta: str, mut out: Vec<Event>) {
+    if !delta.is_empty() { out.push(.Thinking { delta: delta.clone() }) }
+}
+
+/// Reports a tool when its status changes. An empty `name` keeps the one it started with.
+priv fn tool(mut t: Turn, id: str, name: str, status: str, mut out: Vec<Event>) {
+    t.gap = true
+    for i in 0..t.tools.len() {
+        if t.tools[i].0 == id {
+            let known = t.tools[i].1.clone()
+            if t.tools[i].2 == status { return }
+            t.tools[i].2 = status.clone()
+            out.push(.Tool { id: id.clone(), name: known, status: status.clone() })
+            return
+        }
+    }
+    t.tools.push((id.clone(), name.clone(), status.clone()))
+    out.push(.Tool { id: id.clone(), name: name.clone(), status: status.clone() })
+}
+
+/// One line of `claude -p --output-format stream-json --include-partial-messages`.
+priv fn claude_line(mut t: Turn, line: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    if t.end is .Some(_) || !text(v, "parent_tool_use_id").is_empty() { return out }
+    match text(v, "type") {
+        "system" => if text(v, "subtype") == "init" { out.push(.Session { id: text(v, "session_id") }) },
+        "stream_event" => {
+            let e = field(v, "event")
+            let block = field(e, "content_block")
+            let delta = field(e, "delta")
+            match text(e, "type") {
+                "message_start" => t.streamed.push(text(field(e, "message"), "id")),
+                "content_block_start" => {
+                    if text(block, "type") == "tool_use" {
+                        tool(mut t, text(block, "id"), tool_name(text(block, "name")), "running", mut out)
+                    } else if text(block, "type") == "text" { t.gap = true }
+                }
+                "content_block_delta" => match text(delta, "type") {
+                    "text_delta" => say(mut t, text(delta, "text"), mut out),
+                    "thinking_delta" => think(text(delta, "thinking"), mut out),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        "assistant" => {
+            let message = field(v, "message")
+            if !text(v, "error").is_empty() {
+                for b in list(message, "content") { t.error = text(b, "text") }
+            } else if !t.streamed.contains(text(message, "id")) {
+                for b in list(message, "content") {
+                    t.gap = true
+                    if text(b, "type") == "text" { say(mut t, text(b, "text"), mut out) }
+                    if text(b, "type") == "tool_use" { tool(mut t, text(b, "id"), tool_name(text(b, "name")), "running", mut out) }
+                }
+            }
+        }
+        "user" => for b in list(field(v, "message"), "content") {
+            if text(b, "type") == "tool_result" {
+                tool(mut t, text(b, "tool_use_id"), "", if truth(b, "is_error") { "failed" } else { "done" }, mut out)
+            }
+        },
+        "result" => t.end = .Some(claude_end(v, t.error)),
+        _ => {}
+    }
+    out
+}
+
+priv fn claude_end(v: std.json.Value, last_error: str) -> Event {
+    if !truth(v, "is_error") && text(v, "subtype") == "success" { return .Done }
+    let message = text(v, "result")
+    for e in list(v, "errors") {
+        if !message.is_empty() { message.push("\n") }
+        message.push(e.as_str() ?? "")
+    }
+    if message.is_empty() { message = last_error.clone() }
+    if message.is_empty() { message = text(v, "subtype") }
+    .Failed { message }
+}
+
+/// One line of `codex exec --json`. Codex reports whole messages, not deltas.
+priv fn codex_line(mut t: Turn, line: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    if t.end is .Some(_) { return out }
+    let item = field(v, "item")
+    match text(v, "type") {
+        "thread.started" => out.push(.Session { id: text(v, "thread_id") }),
+        "turn.completed" => t.end = .Some(.Done),
+        "turn.failed" => t.end = .Some(.Failed { message: words(text(field(v, "error"), "message")) }),
+        // Codex also sends these while it reconnects, so they only matter if the turn never ends.
+        "error" => t.error = words(text(v, "message")),
+        "item.started" | "item.updated" => if codex_tool(item) is .Some(name) {
+            tool(mut t, text(item, "id"), name, "running", mut out)
+        },
+        "item.completed" => match text(item, "type") {
+            "agent_message" => {
+                t.gap = true
+                say(mut t, text(item, "text"), mut out)
+            }
+            "reasoning" => think(text(item, "text"), mut out),
+            _ => if codex_tool(item) is .Some(name) {
+                let status = if text(item, "status") == "failed" || text(item, "status") == "declined" { "failed" } else { "done" }
+                tool(mut t, text(item, "id"), name, status, mut out)
+            },
+        },
+        _ => {}
+    }
+    out
+}
+
+priv fn codex_tool(item: std.json.Value) -> Option<str> {
+    match text(item, "type") {
+        "mcp_tool_call" => .Some(text(item, "tool")),
+        "command_execution" | "file_change" | "web_search" | "collab_tool_call" => .Some(text(item, "type")),
+        _ => .None,
+    }
+}

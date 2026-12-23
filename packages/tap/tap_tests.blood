@@ -1,0 +1,204 @@
+namespace tap
+
+/// Stands in for `gh` and `curl`. `pages` maps a piece of the command line to what the program
+/// prints; the first piece found wins. "echo" prints the arguments back as a JSON body.
+priv layer Fake(pages: std.json.Value): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let line = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+        match pages {
+            .Object { keys, values } => {
+                for i in 0..keys.len() {
+                    if line.contains(keys.get(i)) {
+                        let v = values.get(i)
+                        let code = (glamour.at(v, "code").as_u64() ?? 0).to_u8()
+                        let echo = std.json.object()
+                        echo.push("id", word("1")); echo.push("line", word(line))
+                        let out = if glamour.str_at(v, "out") == "echo" { "HTTP/1.1 200 OK\r\n\r\n[${echo.finish().encode()}]" } else { glamour.str_at(v, "out") }
+                        return std.sys.Output { status: .Code { code }, stdout: out, stderr: glamour.str_at(v, "err") }
+                    }
+                }
+            }
+            _ => {}
+        }
+        fail std.sys.io(.NotFound, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+priv fn page(key: str, out: str, code: u64, err: str) -> std.json.Value {
+    let v = std.json.object()
+    v.push("out", word(out)); v.push("code", std.json.Value.from_u64(code)); v.push("err", word(err))
+    let o = std.json.object()
+    o.push(key, v.finish())
+    o.finish()
+}
+
+priv fn both(a: std.json.Value, b: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    for v in [a.clone(), b.clone()] {
+        match v {
+            .Object { keys, values } => { for i in 0..keys.len() { o.push(keys.get(i), values.get(i)) } }
+            _ => {}
+        }
+    }
+    o.finish()
+}
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+/// A result as one line: items as JSON, or the reason, then the wait in seconds.
+priv fn show_got(g: veins.Got) -> str {
+    match g {
+        .Items { items, wait_ms, .. } => {
+            let out: Vec<str> = []
+            for i in items { out.push(i.encode()) }
+            "items ${std.text.join(out, " ")} wait ${wait_ms / 1000}"
+        }
+        .Unchanged { wait_ms, .. } => "unchanged wait ${wait_ms / 1000}",
+        .Failed { why, wait_ms } => "failed $why wait ${wait_ms / 1000}",
+    }
+}
+
+priv fn state_of(g: veins.Got) -> str {
+    match g { .Items { state, .. } => state.clone(), .Unchanged { state, .. } => state.clone(), .Failed { .. } => "" }
+}
+
+priv fn read(source: str, state: str) -> veins.Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    fetch(veins.Fetch { feed: "f", source: json(source), state: state.clone() })
+}
+
+/// Recorded from `gh api graphql --include`, with names, ids and numbers replaced. GitHub hides one
+/// item behind an organisation's sign-on, and `gh` exits with 1 for that.
+priv const PRS: str = "HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\r\nX-Ratelimit-Remaining: 4988\r\nX-Ratelimit-Reset: 7200\r\n\r\n" 
+priv const PRS_BODY: str = r#"{"data":{"list":{"pageInfo":{"hasNextPage":false,"endCursor":"Y3Vyc29yOjI="},"nodes":[{"__typename":"PullRequest","id":"PR_kwDOAAAA01","number":12,"title":"Add a thing","url":"https://github.com/acme/rocket/pull/12","isDraft":false,"state":"OPEN","reviewDecision":"REVIEW_REQUIRED","additions":36,"deletions":2,"createdAt":"1969-12-20T00:00:00Z","updatedAt":"1969-12-31T21:00:00Z","headRefName":"add-thing","author":{"login":"sam"},"repository":{"nameWithOwner":"acme/rocket"},"totalCommentsCount":6,"labels":{"nodes":[{"name":"new"},{"name":"ready"}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}},null,{"__typename":"PullRequest","id":"PR_kwDOAAAA02","number":3,"title":"Draft","url":"https://github.com/sam/site/pull/3","isDraft":true,"state":"OPEN","reviewDecision":null,"additions":1,"deletions":0,"createdAt":"1969-12-20T00:00:00Z","updatedAt":"1969-12-21T00:00:00Z","headRefName":"wip","author":null,"repository":{"nameWithOwner":"sam/site"},"totalCommentsCount":0,"labels":{"nodes":[]},"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}]}},"errors":[{"type":"FORBIDDEN","path":["list","nodes",1],"extensions":{"saml_failure":true},"message":"Resource protected by organization SAML enforcement."}]}"#
+
+test "my_prs keeps what it may see and names every documented field" {
+    provide { Fake(page("gh api graphql", "$PRS$PRS_BODY", 1, "gh: Resource protected")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        let g = read(r#"{"github":"my_prs"}"#, "")
+        assert show_got(g) == r#"items {"id":"PR_kwDOAAAA01","kind":"pull request","number":12,"title":"Add a thing","repo":"acme/rocket","url":"https://github.com/acme/rocket/pull/12","author":"sam","state":"open","labels":"new, ready","comments":6,"created_at":"1969-12-20T00:00:00Z","updated_at":"1969-12-31T21:00:00Z","ago":"3 hours ago","draft":false,"review":"needed","checks":"passing","additions":36,"deletions":2,"branch":"add-thing"} {"id":"PR_kwDOAAAA02","kind":"pull request","number":3,"title":"Draft","repo":"sam/site","url":"https://github.com/sam/site/pull/3","author":"ghost","state":"open","labels":"","comments":0,"created_at":"1969-12-20T00:00:00Z","updated_at":"1969-12-21T00:00:00Z","ago":"11 days ago","draft":true,"review":"none","checks":"none","additions":1,"deletions":0,"branch":"wip"} wait 30"#
+        assert show_got(read(r#"{"github":"my_prs"}"#, state_of(g))) == "unchanged wait 30"
+        // Another source's state is no use, so it reads as new.
+        assert show_got(read(r#"{"github":"review_requests"}"#, state_of(g))).starts_with("items ")
+        assert show_got(read(r#"{"github":"my_prs"}"#, "not json")).starts_with("items ")
+        if g is .Items { items, note, .. } {
+            assert items.len() == 2 && note.starts_with("1 more is hidden")
+        }
+    }
+}
+
+test "a half failed answer fails the read, so no record is dropped for it" {
+    provide { Fake(page("graphql", "$PRS${PRS_BODY.replace("FORBIDDEN", "INTERNAL")}", 1, "")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        assert show_got(read(r#"{"github":"my_prs"}"#, "")) == "failed GitHub: Resource protected by organization SAML enforcement. wait 120"
+    }
+}
+
+test "every page of a long list is read" {
+    let first = PRS_BODY.replace("\"hasNextPage\":false", "\"hasNextPage\":true").replace("PR_kwDOAAAA0", "PR_first")
+    provide { Fake(both(page("after=Y3Vyc29yOjI=", "$PRS$PRS_BODY", 0, ""), page("graphql", "$PRS$first", 0, ""))), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        if read(r#"{"github":"my_issues"}"#, "") is .Items { items, .. } { assert items.len() == 4 } else { assert false }
+    }
+}
+
+test "notifications ask only for news and heed the poll interval" {
+    let head = "HTTP/2.0 200 OK\nEtag: W/\"abc\"\r\nX-Poll-Interval: 60\r\nX-Ratelimit-Remaining: 4991\r\n\r\n"
+    let body = r#"[{"id":"77","unread":true,"reason":"review_requested","updated_at":"1969-12-31T00:00:00Z","subject":{"title":"Look at this","url":"https://api.github.com/repos/acme/rocket/pulls/12","type":"PullRequest"},"repository":{"full_name":"acme/rocket","html_url":"https://github.com/acme/rocket"}},{"id":"78","unread":true,"reason":"subscribed","updated_at":"1969-12-31T00:00:00Z","subject":{"title":"v1","url":"https://api.github.com/repos/acme/rocket/releases/5","type":"Release"},"repository":{"full_name":"acme/rocket","html_url":"https://github.com/acme/rocket"}}]"#
+    let quiet = page("If-None-Match: W/\"abc\"", "HTTP/2.0 304 Not Modified\nX-Poll-Interval: 90\r\n\r\n", 1, "gh: HTTP 304")
+    provide { Fake(both(quiet, page("--method GET", "$head$body", 0, ""))), std.sys.Dns.Memory, std.sys.Clock.Test } {
+        let g = read(r#"{"github":"notifications"}"#, "")
+        assert show_got(g) == r#"items {"id":"77","title":"Look at this","repo":"acme/rocket","url":"https://github.com/acme/rocket/pull/12","kind":"pull request","reason":"review requested","unread":true,"updated_at":"1969-12-31T00:00:00Z","ago":"1 day ago"} {"id":"78","title":"v1","repo":"acme/rocket","url":"https://github.com/acme/rocket","kind":"release","reason":"subscribed","unread":true,"updated_at":"1969-12-31T00:00:00Z","ago":"1 day ago"} wait 60"#
+        let later = read(r#"{"github":"notifications"}"#, state_of(g))
+        assert show_got(later) == "unchanged wait 90"
+        // After six hours at most the whole list is read again, so "1 day ago" cannot stay wrong.
+        std.sys.Clock.Test.advance(std.time.seconds(7 * 3600))
+        assert show_got(read(r#"{"github":"notifications"}"#, state_of(later))) == "unchanged wait 60"
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        assert show_got(read(r#"{"github":"notifications"}"#, state_of(later))).contains("2 days ago")
+    }
+}
+
+test "runs and releases become flat items" {
+    let runs = "HTTP/2.0 200 OK\n\r\n{\"workflow_runs\":[{\"id\":5,\"run_number\":9,\"display_title\":\"Fix\",\"name\":\"CI\",\"html_url\":\"https://github.com/a/b/actions/runs/5\",\"actor\":{\"login\":\"sam\"},\"head_branch\":\"main\",\"event\":\"pull_request\",\"status\":\"completed\",\"conclusion\":\"failure\",\"updated_at\":\"1969-12-31T23:30:00Z\"}]}"
+    let releases = "HTTP/2.0 200 OK\n\r\n[{\"id\":6,\"tag_name\":\"v2\",\"name\":\"\",\"html_url\":\"javascript:x\",\"author\":{\"login\":\"sam\"},\"prerelease\":false,\"body\":\"Notes\",\"published_at\":\"1969-12-31T23:59:00Z\"}]"
+    provide { Fake(both(page("repos/a/b/actions/runs", runs, 0, ""), page("repos/a/b/releases", releases, 0, ""))), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        assert show_got(read(r#"{"github":"repo_runs","repo":"a/b"}"#, "")) == r#"items {"id":"5","number":9,"title":"Fix","workflow":"CI","repo":"a/b","url":"https://github.com/a/b/actions/runs/5","author":"sam","branch":"main","event":"pull request","status":"failing","updated_at":"1969-12-31T23:30:00Z","ago":"30 minutes ago"} wait 30"#
+        assert show_got(read(r#"{"github":"repo_releases","repo":"a/b"}"#, "")) == r#"items {"id":"6","title":"v2","tag":"v2","repo":"a/b","url":"","author":"sam","prerelease":false,"notes":"Notes","published_at":"1969-12-31T23:59:00Z","ago":"just now"} wait 30"#
+    }
+}
+
+priv fn gh_says(out: str, code: u64, err: str) -> str {
+    provide { Fake(page("gh", out, code, err)), std.sys.Dns.Memory, std.sys.Clock.Fixed } { show_got(read(r#"{"github":"notifications"}"#, "")) }
+}
+
+test "GitHub's failures say what to do and how long to wait" {
+    assert gh_says("", 4, "To get started with GitHub CLI, please run:  gh auth login").contains("gh is not signed in")
+    assert gh_says("", 1, "error connecting to api.github.com") == "failed gh could not reach GitHub: error connecting to api.github.com wait 60"
+    assert gh_says("HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 900\r\n\r\n{}", 1, "") == "failed GitHub asked us to slow down wait 900"
+    assert gh_says("HTTP/2.0 429 Too Many\nRetry-After: 240\r\n\r\n{}", 1, "") == "failed GitHub asked us to slow down wait 240"
+    assert gh_says("HTTP/2.0 403 Forbidden\n\r\n{\"message\":\"You have exceeded a secondary rate limit\"}", 1, "") == "failed GitHub asked us to slow down wait 120"
+    assert gh_says("HTTP/2.0 502 Bad\n\r\n", 1, "") == "failed GitHub is having trouble (502) wait 120"
+    assert gh_says("HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 12\r\nX-Ratelimit-Reset: 600\r\n\r\n[]", 0, "") == "items  wait 600"
+    provide { Fake(std.json.Value.Null), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        assert show_got(read(r#"{"github":"my_prs"}"#, "")).contains("gh program is not installed")
+    }
+}
+
+priv fn web(url: str, addresses: Vec<str>, pages: std.json.Value) -> str {
+    provide { Fake(pages), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        std.sys.DnsTable.set("example.com", addresses)
+        std.sys.DnsTable.set("inside.example.com", ["10.0.0.5"])
+        show_got(fetch(veins.Fetch { feed: "f", source: json("{\"web\":\"$url\"}"), state: "" }))
+    }
+}
+
+test "a name that leads somewhere private is refused, even beside a public address" {
+    let any = page("curl", "echo", 0, "")
+    assert web("https://inside.example.com/", ["1.1.1.1"], any).contains("leads to a private address")
+    assert web("https://example.com/", ["1.1.1.1", "127.0.0.1"], any).contains("leads to a private address")
+    assert web("https://example.com/", ["fe80::1"], any).contains("leads to a private address")
+    assert web("https://nowhere.example/", ["1.1.1.1"], any).contains("no host called nowhere.example")
+}
+
+test "curl is pinned to the checked addresses and given nothing else to follow" {
+    let said = web("https://example.com/x", ["1.1.1.1", "2606:4700::1111"], page("curl", "echo", 0, ""))
+    assert said.contains("curl -q --silent")
+    assert said.contains("--proto =https --noproxy * ")
+    assert said.contains("--resolve example.com:443:1.1.1.1,[2606:4700::1111] --url https://example.com/x")
+    assert !said.contains("--location") && !said.contains(" -L")
+}
+
+test "redirects are followed only to places that pass the same checks" {
+    let ok = page("--url https://example.com/new", "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/2 200\r\ncache-control: max-age=600\r\n\r\n[{\"id\":1}]", 0, "")
+    assert web("https://example.com/old", ["1.1.1.1"], both(ok, page("/old", "HTTP/2 302\r\nLocation: /new\r\n\r\n", 0, ""))) == r#"items {"id":1} wait 600"#
+    for bad in ["http://example.com/new", "https://127.0.0.1/", "https://inside.example.com/", "file:///etc/passwd", "https://169.254.169.254/latest"] {
+        assert web("https://example.com/old", ["1.1.1.1"], both(ok, page("/old", "HTTP/2 302\r\nLocation: $bad\r\n\r\n", 0, ""))).starts_with("failed ")
+    }
+    assert web("https://example.com/old", ["1.1.1.1"], page("/old", "HTTP/2 302\r\nLocation: /old\r\n\r\n", 0, "")).contains("too many times")
+}
+
+test "web failures and oversized answers are turned away" {
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "", 63, "")).contains("more than 2 MB")
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "", 60, "curl: (60) SSL certificate problem")).contains("SSL certificate problem")
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 429\r\nRetry-After: 900\r\n\r\n", 0, "")).contains("slow down wait 900")
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 404\r\n\r\n", 0, "")) == "failed https://example.com/ answered 404 wait 3600"
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 200\r\n\r\n<html><body>Hi</body></html>", 0, "")).contains("not JSON, RSS or Atom")
+}
+
+test "a JSON path finds the list" {
+    provide { Fake(page("curl", "HTTP/2 200\r\n\r\n{\"data\":{\"posts\":[{\"id\":1,\"u\":{\"n\":\"a\\u0007\"}},7]}}", 0, "")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        std.sys.DnsTable.set("example.com", ["1.1.1.1"])
+        assert show_got(read(r#"{"web":"https://example.com/","items":"data.posts"}"#, "")) == r#"items {"id":1,"u":{"n":"a"}} wait 30"#
+        assert show_got(read(r#"{"web":"https://example.com/","items":"data.nope"}"#, "")).contains("no list at `data.nope`")
+    }
+}
+
+test "a refused source runs nothing" {
+    provide { Fake(page("", "echo", 0, "")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        assert show_got(read(r#"{"command":"rm"}"#, "")).starts_with("failed ")
+        assert show_got(read(r#"{"hook":true}"#, "")).starts_with("failed ")
+        assert show_got(read(r#"{"github":"repo_prs","repo":"a/b/../c"}"#, "")).starts_with("failed ")
+    }
+}
