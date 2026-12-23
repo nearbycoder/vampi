@@ -82,7 +82,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const tables = new Map()
   const table = kind => {
     const had = tables.get(kind); if (had) return had
-    const change = (what, id, fields, was) => { bump(kind); acts.push({ [what]: `${kind}/${id}`, fields, ...(engine.hosted ? { n: wait(what, kind, id, fields, was) } : {}) }); state.dirty = true }
+    const change = (what, id, fields, was) => { bump(kind); acts.push({ [what]: `${kind}/${id}`, fields, ...(engine.hosted ? { n: wait(what, kind, id, fields, was), kind, id } : {}) }); state.dirty = true }
     const can = Object.create(Array.prototype), api = l => fast ? fast.as(l, can) : Object.setPrototypeOf(l, can)
     const add = (n, f) => Object.defineProperty(can, n, { value: f, enumerable: false })
     add('where', function (w) { return api(fast ? fast.pick(this, w, [], undefined, undefined) : [...this].filter(r => same(r, w))) })
@@ -133,15 +133,15 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
 
   // ---- modules
   // `source(path)` gives a module as a function of (module, exports, require), or undefined.
+  const wanted = new Set() // what was asked for and is not there: a client gets it and draws again
   const load = path => {
     if (modules.has(path)) return modules.get(path)
     const run = source(path)
-    if (!run) throw Error(`There is no module "${path}"`)
+    if (!run) { wanted.add(path); throw Error(`There is no module "${path}"`) }
     const m = { path, exports: {} }, mod = { exports: m.exports }
     modules.set(path, m)
     const from = fast?.mark()
-    run(mod, mod.exports, name => load(name).exports)
-    fast?.loaded(from)
+    try { run(mod, mod.exports, name => load(name).exports) } catch (e) { modules.delete(path); throw e } finally { fast?.loaded(from) }
     m.exports = mod.exports
     for (const f of Object.values(m.exports)) if (typeof f === 'function') home.set(f, path)
     // A style replaces a part of the screens by its name, as it does with the kit's.
@@ -437,6 +437,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
     begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
+    // Modules that were missing have come. One that was there before needs `begin`.
+    arrived() { for (const [k, p] of stills) if (p.failed) stills.delete(k); for (const c of busy) if (c.stills) stale(c); state.dirty = true },
+    wanted() { const l = [...wanted]; wanted.clear(); return l },
     forget(paths) { whole = true; stills.clear(); for (const p of paths) modules.delete(p) },
     draw() {
       if (going) righted()
@@ -470,6 +473,8 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     sized(k, z) { const had = sizes.get(k) ?? {}; if (Object.keys(z).every(p => had[p] === z[p])) return state.dirty; sizes.set(k, { ...had, ...z }); const c = comps.get(sized.get(k)); if (c) { stale(c); state.dirty = true } return state.dirty },
     savedNow(k) { for (const c of busy) if (c.saved.includes(k)) stale(c) },
     setSaved(o) { for (const [k, v] of Object.entries(o)) { if (v === null || v === undefined) delete saved[k]; else saved[k] = v; engine.savedNow(k) } state.dirty = true },
+    // What the app says about itself: `app.pages`, `app.person` and the like.
+    about(o) { whole = true; Object.assign(app, o); Object.assign(appApi, o); state.dirty = true },
     open(p, params = {}, more = {}) { whole = true; page = p; Object.assign(app, more); Object.assign(appApi, more); appApi.params = params; engine.shell = more.shell ?? engine.shell; state.dirty = true },
     setRows(kind, rows) { const l = rows.map(r => ({ ...r })); for (const k of [...under.keys()]) if (k.startsWith(kind + '/')) { const id = k.slice(kind.length + 1), i = find(l, id); under.set(k, i < 0 ? undefined : l[i]) } db[kind] = l; bump(kind); state.dirty = true; for (const id of new Set(waiting.filter(w => w.kind === kind).map(w => w.id))) seen(kind, id) },
     setRow(kind, id, row) { const at = `${kind}/${id}`, r = row ? { ...row, id } : undefined; if (under.has(at)) { under.set(at, r); seen(kind, id) } else lay(kind, id, r) },
@@ -480,7 +485,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     keep() { const o = {}; for (const [k, v] of slots) if (v !== undefined && typeof v !== 'function') o[k] = v; return o },
     restore(o) { whole = true; for (const [k, v] of Object.entries(o)) slots.set(k, v); state.dirty = true },
     get dirty() { return state.dirty },
+    isDirty() { return state.dirty },
     rows(kind) { return db[kind] },
+    // The previews that could not be drawn, and why.
+    failed() { return [...stills].filter(([, p]) => p.failed).map(([k, p]) => [k, p.failed]) },
     fresh() { whole = true; state.dirty = true },
     // For comparing two engines: the tree as words, and an event of the node with that key.
     plain() { return JSON.stringify(engine.tree, (k, v) => typeof v === 'function' ? 1 : v) },

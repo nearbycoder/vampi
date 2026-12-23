@@ -20,7 +20,7 @@ pub fn lab_do(handle: u64, verb: u32, cut: u32, data: [u8]) -> i32 {
     let a = std.text.from_utf8_lossy(data[0..cut.to_u64()])
     let b = std.text.from_utf8_lossy(data[cut.to_u64()..data.len()])
     let .Some(p) = l.page.take() else { return 0i32 - l.said.len().to_i32() }
-    let out: Result<str, ps.PageTrouble> = lab_act(mut p, verb, a, b)
+    let out: Result<str, stage.Trouble> = lab_act(mut p, verb, a, b)
     l.page = .Some(move p)
     match out {
         .Ok(s) => {
@@ -34,7 +34,7 @@ pub fn lab_do(handle: u64, verb: u32, cut: u32, data: [u8]) -> i32 {
     }
 }
 
-priv fn lab_act(mut p: ps.Page, verb: u32, a: str, b: str) -> Result<str, ps.PageTrouble> {
+priv fn lab_act(mut p: ps.Page, verb: u32, a: str, b: str) -> Result<str, stage.Trouble> {
     if verb == 0u32 {
         let m = ps.page_compile(a, b)?
         p.put(a, m)
@@ -58,7 +58,107 @@ priv fn lab_act(mut p: ps.Page, verb: u32, a: str, b: str) -> Result<str, ps.Pag
         p = ps.page_new(js, 1, 64_000_000)?
         return .Ok("")
     }
+    // The last draw as typed nodes, written the way stage.js has them. See `typed` in lab/ref/same.mjs.
+    if verb == 7u32 { return .Ok(lab_node(p, 0u32)) }
+    // A time zone: "from,minutes from,minutes …".
+    if verb == 8u32 {
+        let steps: Vec<stage.ZoneStep> = []
+        for one in a.split(" ") {
+            let two = one.split(",")
+            if two.len() == 2u64 { steps.push(stage.ZoneStep { from: std.num.parse_i64(two[0]) ?? 0i64, minutes: std.num.parse_i64(two[1]) ?? 0i64 }) }
+        }
+        p.set_zone(steps)
+        return .Ok("")
+    }
+    if verb == 9u32 {
+        p.rest()
+        return .Ok("")
+    }
     .Ok("?")
+}
+
+priv fn lab_node(p: ps.Page, id: u32) -> str {
+    let n: view stage.Node = p.node(id)
+    let out = "{\"t\":${stage.quoted(lab_kind(n.kind))},\"k\":${stage.quoted(p.path(id))}"
+    if n.text.len() > 0u64 { out.push(",\"text\":${stage.quoted(n.text)}") }
+    out.push(lab_props(n.props))
+    if n.on != 0u32 {
+        out.push(",\"on\":{")
+        let first = true
+        for e in [stage.Event.Press, stage.Event.Drag, stage.Event.Hover, stage.Event.Change, stage.Event.Enter, stage.Event.Close, stage.Event.Size] {
+            if !n.answers(e) { continue }
+            out.push(if first { "\"${stage.event_word(e)}\":1" } else { ",\"${stage.event_word(e)}\":1" })
+            first = false
+        }
+        out.push("}")
+    }
+    if n.kids.len() > 0u64 {
+        out.push(if n.kind == .Text { ",\"runs\":[" } else { ",\"kids\":[" })
+        for i in 0u64..n.kids.len() {
+            if i > 0u64 { out.push(",") }
+            out.push(lab_node(p, n.kids[i]))
+        }
+        out.push("]")
+    }
+    out.push("}")
+    out
+}
+
+priv fn lab_props(props: Vec<stage.Prop>) -> str {
+    let out = ""
+    for i in 0u64..props.len() { out.push(",\"${lab_name(props[i].name)}\":${lab_value(props[i].value)}") }
+    out
+}
+
+priv fn lab_kind(k: stage.Kind) -> str {
+    for (w, x) in stage.kind_table() { if x == k { return w.clone() } }
+    "?"
+}
+
+priv fn lab_name(k: stage.Name) -> str {
+    for (w, x) in stage.name_table() { if x == k { return w.clone() } }
+    "?"
+}
+
+priv fn lab_ink(c: u32) -> str {
+    let hex: str = "0123456789abcdef"
+    let out: Vec<u8> = ['"', '#']
+    for i in 0u32..8u32 { out.push(hex.byte(((c >> (28u32 - i * 4u32)) & 15u32).to_u64())) }
+    out.push('"')
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn lab_value(v: stage.Value) -> str {
+    match v {
+        .Num(x) => "$x",
+        .Flag(b) => "$b",
+        .Word(w) => stage.quoted(w),
+        .Ink(c) => lab_ink(c),
+        .Blend(b) => "{\"from\":${lab_ink(b.from)},${if b.via is .Some(c) { "\"via\":${lab_ink(c)}," } else { "" }}\"to\":${lab_ink(b.to)},\"angle\":${b.angle}}",
+        .Shadow(s) => "{\"x\":${s.x},\"y\":${s.y},\"blur\":${s.blur},\"spread\":${s.spread},\"color\":${lab_ink(s.color)}}",
+        .List(l) => {
+            let out = "["
+            for i in 0u64..l.len() {
+                if i > 0u64 { out.push(",") }
+                out.push(lab_value(l[i]))
+            }
+            out.push("]")
+            out
+        },
+        .Look(l) => {
+            let body = lab_props(l)
+            if body.len() == 0u64 { "{}" } else { "{${body[1u64..body.len()]}}" }
+        },
+        .Fields(l) => {
+            let out = "{"
+            for i in 0u64..l.len() {
+                if i > 0u64 { out.push(",") }
+                out.push("${stage.quoted(l[i].name)}:${lab_value(l[i].value)}")
+            }
+            out.push("}")
+            out
+        },
+    }
 }
 
 @export("lab_said")

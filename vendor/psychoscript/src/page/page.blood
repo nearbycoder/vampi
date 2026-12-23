@@ -8,7 +8,7 @@ namespace ps
 priv const PAGE_NATIVES: u32 = 2000u32
 
 /// What went wrong in a page: why, and where when it is known. `line` is 0 when it is not.
-pub struct ps.PageTrouble {
+pub struct stage.Trouble {
     pub why: str
     pub path: str = ""
     pub line: u32 = 0u32
@@ -36,19 +36,19 @@ pub struct ps.Page {
 }
 
 /// A module, compiled. It does not depend on a VM: keep it and give it to every screen that uses it.
-pub fn ps.page_compile(path: str, source: str) -> Result<ps.Compiled, ps.PageTrouble> {
+pub fn ps.page_compile(path: str, source: str) -> Result<ps.Compiled, stage.Trouble> {
     match page_compile_module(path, source, 1_048_576u64) {
         .Ok(c) => .Ok(c),
         .Err(d) => .Err(page_diagnostic(d, path)),
     }
 }
 
-priv fn page_diagnostic(d: Diagnostic, path: str) -> ps.PageTrouble {
-    ps.PageTrouble { why: d.message.clone(), path: path.clone(), line: d.line, column: d.col }
+priv fn page_diagnostic(d: Diagnostic, path: str) -> stage.Trouble {
+    stage.Trouble { why: d.message.clone(), path: path.clone(), line: d.line, column: d.col }
 }
 
 /// A new VM with `stage` (stage.js, compiled) in it. `steps` and `bytes` are what one draw or press may use.
-pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page, ps.PageTrouble> {
+pub fn ps.page_new(stage: ps.Compiled, seed: u64, bytes: u64) -> Result<ps.Page, stage.Trouble> {
     let lim: VmLimits = diag_limits_default()
     lim.has_max_heap_bytes = true
     lim.max_heap_bytes = bytes
@@ -121,18 +121,18 @@ priv fn page_set(mut vm: Vm, of: Slot, name: str, val: Slot) {
 priv fn page_text(mut vm: Vm, s: str) -> Slot { val_str(str_alloc(mut vm.strs, s)) }
 
 /// Takes the exception or the fatal error of the last call, if there was one, and leaves the VM ready for the next.
-priv fn page_trouble(mut vm: Vm) -> Option<ps.PageTrouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+priv fn page_trouble(mut vm: Vm) -> Option<stage.Trouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     if vm.has_fatal {
         let d: Diagnostic = vm.fatal.clone()
         page_rest(mut vm)
-        let at: view ps.PageTrouble = vm.page.stopped
+        let at: view stage.Trouble = vm.page.stopped
         let why: str = if d.kind == DIAG_STEP_EXCEEDED { "The page takes too long" } else if d.kind == DIAG_MEMORY_LIMIT_EXCEEDED { "The page uses too much memory" } else { d.message.clone() }
-        return .Some(ps.PageTrouble { why: move why, path: at.path.clone(), line: at.line, column: at.column, over: true })
+        return .Some(stage.Trouble { why: move why, path: at.path.clone(), line: at.line, column: at.column, over: true })
     }
     if !vm.has_exception { return .None }
     let e: Slot = vm.exception
     page_rest(mut vm)
-    let out: ps.PageTrouble = ps.PageTrouble { why: "" }
+    let out: stage.Trouble = stage.Trouble { why: "" }
     if val_is_obj(e) && vm_obj_kind(vm, val_as_id(e)) == KIND_ERROR {
         let at: u64 = vm.heap.objs[val_as_id(e)].payload.to_u64()
         let msg: Slot = page_get(vm, e, "message")
@@ -146,7 +146,7 @@ priv fn page_trouble(mut vm: Vm) -> Option<ps.PageTrouble> needs { ps.Host, ps.S
 }
 
 /// The first line of a stack that lies in a page's module, not in the stage.
-priv fn page_where(mut vm: Vm, stack: u32, mut out: ps.PageTrouble) {
+priv fn page_where(mut vm: Vm, stack: u32, mut out: stage.Trouble) {
     let text: str = str_get_utf8(vm.strs, stack)
     for line in text.split("\n") {
         if line.contains("stage.js:") { continue }
@@ -182,7 +182,7 @@ priv fn page_rest(mut vm: Vm) {
 }
 
 /// Starts the stage. `setup` is JSON: what `stage()` in stage.js takes, without its functions.
-pub fn ps.Page.start(mut p: ps.Page, setup: str) -> Result<bool, ps.PageTrouble> {
+pub fn ps.Page.start(mut p: ps.Page, setup: str) -> Result<bool, stage.Trouble> {
     provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
         let make: Slot = p.make
         let cfg: Slot = bi_json_parse_str(mut p.vm, setup) ?? SLOT_UNDEF
@@ -212,7 +212,7 @@ priv fn page_names(mut p: ps.Page) {
 }
 
 /// Loads the kit and the style, once the modules are there, and again when one of them was put in anew.
-pub fn ps.Page.begin(mut p: ps.Page, style: str) -> Result<bool, ps.PageTrouble> {
+pub fn ps.Page.begin(mut p: ps.Page, style: str) -> Result<bool, stage.Trouble> {
     let kit: str = ""
     for path in p.vm.page.entries.keys_view() { if path.starts_with("kit/") { kit.push(if kit.len() > 0u64 { ",\"$path\"" } else { "\"$path\"" }) } }
     p.call_json("begin", "[$style,[$kit]]")?
@@ -225,7 +225,7 @@ priv fn page_native(mut vm: Vm, name: str, id: u32) -> Slot {
     val_obj(heap_alloc_native(mut vm.heap, vm.protos.function_proto.to_i32(), id, name_id, 0u8, false, false, 0u32))
 }
 
-priv fn page_invoke(mut p: ps.Page, f: Slot, this: Slot, args: Vec<Slot>) -> Result<Slot, ps.PageTrouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+priv fn page_invoke(mut p: ps.Page, f: Slot, this: Slot, args: Vec<Slot>) -> Result<Slot, stage.Trouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     p.vm.steps = 0u64
     p.vm.last_limit_steps = 0u64
     let out: Option<Slot> = vm_call(mut p.vm, f, this, args)
@@ -234,14 +234,14 @@ priv fn page_invoke(mut p: ps.Page, f: Slot, this: Slot, args: Vec<Slot>) -> Res
 }
 
 /// Calls a function of the running stage.
-priv fn page_call(mut p: ps.Page, name: str, args: Vec<Slot>) -> Result<Slot, ps.PageTrouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+priv fn page_call(mut p: ps.Page, name: str, args: Vec<Slot>) -> Result<Slot, stage.Trouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     let f: Slot = page_get(p.vm, p.engine, name)
     let on: Slot = p.engine
     page_invoke(mut p, f, on, args)
 }
 
 /// Draws, and gives what `stage.draw()` gives as JSON. For tests and for comparing with stage.js on Node.
-pub fn ps.Page.draw_json(mut p: ps.Page) -> Result<str, ps.PageTrouble> {
+pub fn ps.Page.draw_json(mut p: ps.Page) -> Result<str, stage.Trouble> {
     provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
         let tree: Slot = page_call(mut p, "draw", [])?
         .Ok(bi_json_stringify_slot(mut p.vm, tree, 1000u32) ?? "null")
@@ -249,7 +249,7 @@ pub fn ps.Page.draw_json(mut p: ps.Page) -> Result<str, ps.PageTrouble> {
 }
 
 /// Draws and says nothing: what a draw costs.
-pub fn ps.Page.draw_only(mut p: ps.Page) -> Result<bool, ps.PageTrouble> {
+pub fn ps.Page.draw_only(mut p: ps.Page) -> Result<bool, stage.Trouble> {
     provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
         let tree: Slot = page_call(mut p, "draw", [])?
         page_take_tree(mut p.vm, tree)
@@ -277,16 +277,43 @@ priv fn page_roots(vm: Vm, mut roots: Vec<Slot>) {
 }
 
 /// Calls a function of the running stage with arguments as a JSON list, and gives what it gives as JSON.
-pub fn ps.Page.call_json(mut p: ps.Page, name: str, args: str) -> Result<str, ps.PageTrouble> {
+pub fn ps.Page.call_json(mut p: ps.Page, name: str, args: str) -> Result<str, stage.Trouble> {
     provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
-        let list: Slot = bi_json_parse_str(mut p.vm, args) ?? SLOT_UNDEF
-        if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
-        let given: Vec<Slot> = []
-        if page_items(p.vm, list) is .Some(at) { given = p.vm.heap.arrays[at].clone() }
-        let out: Slot = page_call(mut p, name, given)?
+        let out: Slot = page_call_args(mut p, name, args)?
         .Ok(bi_json_stringify_slot(mut p.vm, out, 1000u32) ?? "null")
     }
 }
+
+/// The same for a function that gives a list of words.
+pub fn ps.Page.call_words(mut p: ps.Page, name: str, args: str) -> Result<Vec<str>, stage.Trouble> {
+    provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
+        let out: Slot = page_call_args(mut p, name, args)?
+        let words: Vec<str> = []
+        if page_items(p.vm, out) is .Some(at) { for s in p.vm.heap.arrays[at] { if val_is_str(s) { words.push(str_get_utf8(p.vm.strs, val_as_id(s))) } } }
+        .Ok(words)
+    }
+}
+
+/// The same for a function that gives a number or nothing.
+pub fn ps.Page.call_num(mut p: ps.Page, name: str, args: str) -> Result<Option<f64>, stage.Trouble> {
+    provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
+        let out: Slot = page_call_args(mut p, name, args)?
+        .Ok(if val_is_num(out) { .Some(val_as_num(out)) } else { .None })
+    }
+}
+
+priv fn page_call_args(mut p: ps.Page, name: str, args: str) -> Result<Slot, stage.Trouble> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    let given: Vec<Slot> = []
+    if args != "[]" {
+        let list: Slot = bi_json_parse_str(mut p.vm, args) ?? SLOT_UNDEF
+        if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
+        if page_items(p.vm, list) is .Some(at) { given = p.vm.heap.arrays[at].clone() }
+    }
+    page_call(mut p, name, given)
+}
+
+/// How many functions its modules have brought.
+pub fn ps.Page.functions(p: ps.Page) -> u64 { p.vm.program.protos.len() }
 
 // ---- limits and memory
 
@@ -338,7 +365,7 @@ priv fn page_collected(mut vm: Vm) {
 
 /// Remembers the innermost place in a page's own code, for the trouble that follows.
 priv fn page_stopped_at(mut vm: Vm) {
-    vm.page.stopped = ps.PageTrouble { why: "" }
+    vm.page.stopped = stage.Trouble { why: "" }
     let i: u64 = vm.frames.len()
     while i > 0u64 {
         i -= 1u64
@@ -350,7 +377,7 @@ priv fn page_stopped_at(mut vm: Vm) {
         let at: u64 = if pc == 0u64 { 0u64 } else if pc > code { code - 1u64 } else { pc - 1u64 }
         let offset: u32 = vm.program.protos[proto.to_u64()].pos[at]
         let where: (u32, u32, str, u32, bool) = vm_proto_line_col(mut vm, proto, offset)
-        vm.page.stopped = ps.PageTrouble { why: "", path: where.2.clone(), line: where.0, column: where.1 }
+        vm.page.stopped = stage.Trouble { why: "", path: where.2.clone(), line: where.0, column: where.1 }
         return
     }
 }
@@ -388,8 +415,8 @@ pub fn ps.Page.rest(mut p: ps.Page) {
 /// The time from now on, in milliseconds since 1970. It never goes back.
 pub fn ps.Page.set_time(mut p: ps.Page, ms: f64) { if ms > p.now { p.now = ms } }
 
-/// The time zone, from `ps.zone_steps`. An empty list is UTC.
-pub fn ps.Page.set_zone(mut p: ps.Page, steps: Vec<ps.ZoneStep>) { p.vm.page.zone = steps.clone() }
+/// The time zone, from `stage.zone_steps`. An empty list is UTC.
+pub fn ps.Page.set_zone(mut p: ps.Page, steps: Vec<stage.ZoneStep>) { p.vm.page.zone = steps.clone() }
 
 /// The number of steps one call may take.
 pub fn ps.Page.set_steps(mut p: ps.Page, most: u64) { p.vm.limits.max_steps = most }
@@ -416,7 +443,7 @@ pub fn ps.Page.path(p: ps.Page, id: u32) -> str {
 }
 
 /// Runs what node `id` does on `event`, with arguments as a JSON list. False when it does nothing.
-pub fn ps.Page.fire(mut p: ps.Page, id: u32, event: str, args: str) -> Result<bool, ps.PageTrouble> {
+pub fn ps.Page.fire(mut p: ps.Page, id: u32, event: str, args: str) -> Result<bool, stage.Trouble> {
     let i: u64 = id.to_u64()
     if i >= p.vm.page.tree.links.len() || !val_is_obj(p.vm.page.tree.links[i].js) { return .Ok(false) }
     let on: Slot = page_own(p.vm, val_as_id(p.vm.page.tree.links[i].js), p.vm.page.keys.on)

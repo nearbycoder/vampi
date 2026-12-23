@@ -115,9 +115,9 @@ priv struct PageState {
     resting: bool = false
     free_cells: Vec<u32> = []
     /// Where the page was when a limit stopped it.
-    stopped: ps.PageTrouble = ps.PageTrouble { why: "" }
+    stopped: stage.Trouble = stage.Trouble { why: "" }
     /// How far local time is ahead, by time. Empty is UTC.
-    zone: Vec<ps.ZoneStep> = []
+    zone: Vec<stage.ZoneStep> = []
     /// The page read the clock since it was last asked.
     looked: bool = false
 }
@@ -676,15 +676,36 @@ priv fn page_same(mut vm: Vm, id: u32, props: Slot) -> bool {
     for i in 0u64..a.calls.len() {
         let old: Slot = vm.page.held[at].calls[i]
         let new: Slot = a.calls[i]
-        if old.raw == new.raw { continue }
-        let o: u64 = vm.heap.objs[val_as_id(old).to_u64()].payload.to_u64()
-        let n: u64 = vm.heap.objs[val_as_id(new).to_u64()].payload.to_u64()
+        if old.raw != new.raw { page_follow(mut vm, old, new) }
+    }
+    true
+}
+
+/// From now on `old` does what `new` does, and so does every function that followed `old`. `new` remembers `old`: it
+/// may be held by a component further out, which is told of the next one while `old` is what is on the screen.
+priv fn page_follow(mut vm: Vm, old: Slot, new: Slot) {
+    let n: u64 = vm.heap.objs[val_as_id(new).to_u64()].payload.to_u64()
+    let all: Vec<Slot> = [old]
+    let i: u64 = 0u64
+    while i < all.len() {
+        let o: u64 = vm.heap.objs[val_as_id(all[i]).to_u64()].payload.to_u64()
+        i += 1u64
+        if o == n { continue }
         let up: Vec<u32> = vm.heap.closures[n].upvals.clone()
         vm.heap.closures[o].upvals = move up
         vm.heap.closures[o].bound_this = vm.heap.closures[n].bound_this
         vm.heap.closures[o].bound_this_cell = vm.heap.closures[n].bound_this_cell
+        for j in 0u64..vm.heap.closures[o].older.len() {
+            let s: Slot = vm.heap.closures[o].older[j]
+            if !page_has(all, s) { all.push(s) }
+        }
     }
-    true
+    if !page_has(vm.heap.closures[n].older, old) { vm.heap.closures[n].older.push(old) }
+}
+
+priv fn page_has(l: Vec<Slot>, s: Slot) -> bool {
+    for i in 0u64..l.len() { if l[i].raw == s.raw { return true } }
+    false
 }
 
 /// `moved()`: the components whose own objects (`useRef`, objects in `useState`) were changed in place.

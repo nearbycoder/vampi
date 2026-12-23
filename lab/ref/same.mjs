@@ -23,7 +23,8 @@ const wasm = (page, screen) => {
   if (!world || ++used > 12) { world = new Lab(); used = 0; world.had = new Set() }
   const want = [page, 'screens/shell', 'styles/night', ...[...F.keys()].filter(p => p.startsWith('kit/'))]; while (want.length) { const p = want.pop(); if (world.had.has(p) || !F.has(p)) continue; world.had.add(p); world.do(0, p, F.get(p)); for (const m of F.get(p).matchAll(/['"`]([\w./-]+)['"`]/g)) want.push(m[1], `apps/${m[1]}`) }
   world.do(1, JSON.stringify({ kits: kitsOf(F), page, size: screen, now: NOW, previews: 1e9 }))
-  return { call: (n, ...a) => { const s = world.do(5, n, JSON.stringify(a)); return s ? JSON.parse(s) : undefined }, draw() { world.do(3) }, tree() { return JSON.parse(this.call('plain')) } }
+  const put = l => { const come = l.filter(p => F.has(p) && !world.had.has(p)); for (const p of come) { world.had.add(p); world.do(0, p, F.get(p)) } return come.length }
+  return { call: (n, ...a) => { const s = world.do(5, n, JSON.stringify(a)); return s ? JSON.parse(s) : undefined }, draw() { while (true) { let bad; try { world.do(3) } catch (e) { bad = e } if (put(this.call('wanted'))) this.call('arrived'); else if (bad) throw bad; else return } }, tree() { return JSON.parse(this.call('plain')) } }
 }
 const attempt = f => { try { f() } catch (e) { return e.message.replace(/^[^ ]*:\d+: /, '').replace(/^\w*Error: /, '') } }
 for (const [i, page] of pages.entries()) {

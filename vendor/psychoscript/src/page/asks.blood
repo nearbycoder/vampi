@@ -1,0 +1,100 @@
+namespace ps
+
+// Reading what the page wants off the heap: records it changed, calls of `app`, and the records it reads.
+
+/// Takes what the page asked for since the last time, in order.
+pub fn ps.Page.acts(mut p: ps.Page) -> Result<Vec<stage.Act>, stage.Trouble> {
+    provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
+        let list: Slot = page_call(mut p, "take", [])?
+        let out: Vec<stage.Act> = []
+        let .Some(at) = page_items(p.vm, list) else { return .Ok(out) }
+        // What they are written with may run `toJSON` of the page, and a collection must not take them meanwhile.
+        p.vm.page.roots.push(list)
+        let items: Vec<Slot> = p.vm.heap.arrays[at].clone()
+        for a in items { if page_act(mut p.vm, a) is .Some(x) { out.push(x) } }
+        p.vm.page.roots.truncate(p.vm.page.roots.len() - 1u64)
+        if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
+        .Ok(out)
+    }
+}
+
+/// The records on the screen, as the last draw asked for them.
+pub fn ps.Page.asks(mut p: ps.Page) -> Result<Vec<stage.Ask>, stage.Trouble> {
+    provide { PageClock(p.now), ps.NoHost, ps.InternalSecrets, ps.NoOs, ps.NoCodeStore } {
+        let list: Slot = page_call(mut p, "asks", [])?
+        let out: Vec<stage.Ask> = []
+        let .Some(at) = page_items(p.vm, list) else { return .Ok(out) }
+        p.vm.page.roots.push(list)
+        let items: Vec<Slot> = p.vm.heap.arrays[at].clone()
+        for a in items {
+            let id: Slot = page_get(p.vm, a, "id")
+            let limit: Slot = page_get(p.vm, a, "limit")
+            out.push(stage.Ask {
+                kind: page_words(mut p.vm, page_get(p.vm, a, "kind"))
+                id: if val_is_undef(id) { .None } else { .Some(page_words(mut p.vm, id)) }
+                where: page_json(mut p.vm, page_get(p.vm, a, "where"))
+                find: page_words(mut p.vm, page_get(p.vm, a, "find"))
+                sort: page_words(mut p.vm, page_get(p.vm, a, "sort"))
+                limit: if val_is_num(limit) { .Some(val_as_num(limit).to_i64()) } else { .None }
+            })
+        }
+        p.vm.page.roots.truncate(p.vm.page.roots.len() - 1u64)
+        if page_trouble(mut p.vm) is .Some(t) { return .Err(t) }
+        .Ok(out)
+    }
+}
+
+priv fn page_act(mut vm: Vm, a: Slot) -> Option<stage.Act> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    let key: Slot = page_get(vm, a, "saved")
+    if val_is_str(key) { return .Some(stage.Act.Saved { key: page_words(mut vm, key), value: page_json(mut vm, page_get(vm, a, "value")) }) }
+    let name: Slot = page_get(vm, a, "app")
+    if val_is_str(name) {
+        let args: Slot = page_get(vm, a, "args")
+        let first: Slot = page_at(vm, args, 0u64)
+        let second: Slot = page_at(vm, args, 1u64)
+        return match page_words(mut vm, name) {
+            "open" => .Some(stage.Act.Open { page: page_words(mut vm, first), params: page_json(mut vm, second) }),
+            "back" => .Some(stage.Act.Back),
+            "ask" => .Some(stage.Act.Ask { words: page_words(mut vm, first), more: page_json(mut vm, second) }),
+            "copy" => .Some(stage.Act.Copy(page_words(mut vm, first))),
+            "link" => .Some(stage.Act.Link(page_words(mut vm, first))),
+            "notify" => .Some(stage.Act.Notify(page_words(mut vm, first))),
+            "setStyle" => .Some(stage.Act.SetStyle(page_words(mut vm, first))),
+            "do" => {
+                let rest: Vec<Slot> = []
+                if page_items(vm, args) is .Some(at) { for i in 1u64..vm.heap.arrays[at].len() { rest.push(vm.heap.arrays[at][i]) } }
+                let list: Slot = page_array(mut vm, move rest)
+                .Some(stage.Act.Do { name: page_words(mut vm, first), args: page_json(mut vm, list) })
+            },
+            _ => .None,
+        }
+    }
+    let n: Slot = page_get(vm, a, "n")
+    if !val_is_num(n) { return .None }
+    let what: stage.What = if !val_is_undef(page_get(vm, a, "add")) { stage.What.Add } else if !val_is_undef(page_get(vm, a, "put")) { stage.What.Put } else { stage.What.Remove }
+    .Some(stage.Act.Change(stage.Change {
+        n: val_as_num(n).to_u64()
+        what: what
+        kind: page_words(mut vm, page_get(vm, a, "kind"))
+        id: page_words(mut vm, page_get(vm, a, "id"))
+        fields: page_json(mut vm, page_get(vm, a, "fields"))
+    }))
+}
+
+priv fn page_at(vm: Vm, list: Slot, i: u64) -> Slot {
+    let .Some(at) = page_items(vm, list) else { return SLOT_UNDEF }
+    if i < vm.heap.arrays[at].len() { vm.heap.arrays[at][i] } else { SLOT_UNDEF }
+}
+
+/// A value as words: nothing gives `""`.
+priv fn page_words(mut vm: Vm, s: Slot) -> str needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    if val_is_str(s) { return str_get_utf8(vm.strs, val_as_id(s)) }
+    if val_is_undef(s) || val_is_null(s) { return "" }
+    match ops_to_string(mut vm, s) { .Some(id) => str_get_utf8(vm.strs, id), .None => "" }
+}
+
+/// A value as JSON: what has none gives `null`.
+priv fn page_json(mut vm: Vm, s: Slot) -> str needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+    if val_is_undef(s) { return "null" }
+    bi_json_stringify_slot(mut vm, s, 1000u32) ?? "null"
+}

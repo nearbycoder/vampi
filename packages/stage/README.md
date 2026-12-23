@@ -1,0 +1,56 @@
+# Stage
+
+Runs pages. `docs/PAGES.md` is the language they are written in; here is what a client or the server does with them.
+
+A page is JavaScript with JSX. `stage.js` turns what it returns into nodes; it runs in psychoscript, the JavaScript engine in `vendor/`,
+which is Blood too, so it is the same on every device. The hot parts are in `vendor/psychoscript/src/page`. The package needs no
+capability: no clock, network, files or chance. The time and the records come from outside.
+
+## One screen
+
+```blood
+let engine = stage.engine()?                          // once
+let world = stage.world(engine, seed)?                // one for each screen
+for (path, source) in modules { world.put(path, stage.compile(path, source)?) }   // `kit/…`, `styles/night`, `screens/…`, `apps/…`
+world.set_zone(stage.zone_steps(|ms| ahead(ms)))      // minutes ahead of UTC at a time; in a browser -new Date(ms).getTimezoneOffset()
+world.set_time(now)?
+world.resize(1200.0, 800.0)?
+world.open("screens/home", "{}", true)?
+
+let n = world.draw()?                                 // then walk from world.node(0)
+for ask in world.asks()? { … }                        // the records it reads: get them, set_rows, and draw again
+```
+
+Then, for as long as the screen is there:
+
+| What happens | What to call |
+|---|---|
+| A press, a drag, words typed, a key | `set_time`, then `press` `hover` `drag` `change` `fire` `key` |
+| A timer is due (`due` after each draw says when) | `tick(now)` |
+| The server sends records or saved values | `set_rows` `set_row` `set_saved` |
+| The server answers a change | `settled(change.n, taken)` |
+| A module is new or was edited | `put`, `forget` |
+| A list was scrolled, a drawing got its size | `scrolled`, `measured` |
+
+Each says whether a draw is due. After it, look at `acts()`: what the page wants done (records changed, pages opened, words copied, …). A change
+of a record already shows; the server may refuse it, and `settled(n, false)` takes it back.
+
+`wanted()` names modules that a page or a preview asked for and that are not there. When nothing is to be done, `rest()` frees memory.
+
+## Nodes
+
+`world.node(id)` gives a `stage.Node`: its kind, words, properties, the numbers of the nodes in it, and what it answers to. Everything is worked
+out: colours are `0xrrggbbaa`, sizes are points. A number stays with its node for as long as that is there. Compare `touched` with the
+number the draw gave: when it is lower, nothing in that part has changed. `changed` is about the node alone.
+
+`stage.Trouble` says why, and the line in the page's own source. `over` means that it was stopped for taking too much time or memory.
+
+## Files
+
+| | |
+|---|---|
+| `stage.js` | How pages become nodes. The lab runs the same file on Node (`lab/ref`) |
+| `source.blood` | `stage.js` as Blood text, made by `build.mjs`. Do not edit it |
+| `stage.blood` | The interface |
+| `../stage_lab` | The stage as a WebAssembly module, for `lab/ref/same.mjs` and for measuring |
+| `vendor/psychoscript/src/page` | Lowering of JSX, typed nodes, what is drawn again and what is not, limits, time zones |
