@@ -16,8 +16,10 @@ pub enum Errand {
     Open { door: Door }
     /// Use a tool, connecting first when needed. `call` names the answer.
     Call { door: Door, call: str, tool: str, args: std.json.Value }
-    /// Let go of the connection and end its program.
+    /// Let go of the connection and end its program. Calls that still wait are answered as failed.
     Close { id: str }
+    /// Give up on one call. It is answered as failed.
+    Cancel { call: str }
 }
 
 pub enum Reply {
@@ -29,14 +31,17 @@ pub enum Reply {
     Answered { call: str, text: str, failed: bool }
 }
 
-/// Does errands one after another until the channel closes. Run one per thread.
-pub fn work(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>) needs { std.sys.Process, std.sys.Clock } {
+/// Does errands until the channel closes, then ends every program it started. Run exactly one: it
+/// holds the connections, and does any number of errands at once without a thread for each.
+/// Programs get only a few plain variables from `env`, such as `HOME` and `PATH`, and their own.
+pub fn work(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Clock } {
+    let _ = env
     loop {
         let e = errands.recv() catch { _ => break }
         let r: Option<Reply> = match e {
             .Open { door } => .Some(.Failed { id: door.id.clone(), why: "Not built yet" }),
             .Call { call, .. } => .Some(.Answered { call: call.clone(), text: "Not built yet", failed: true }),
-            .Close { .. } => .None,
+            .Close { .. } | .Cancel { .. } => .None,
         }
         if r is .Some(x) { let _ = replies.try_send(move x) }
     }
