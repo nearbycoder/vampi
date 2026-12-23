@@ -39,7 +39,7 @@ export class View {
     this.probe = document.createElement('canvas').getContext('2d')
     this.measure = (face, word) => { this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
     this.tick = () => { this.raf = 0; this.frame() }
-    this.tree = 0
+    this.tree = 0; this.began = 0
     this.end = new AbortController()
     this.listen()
     this.resize()
@@ -53,17 +53,20 @@ export class View {
 
   soon() { if (!this.raf) this.raf = requestAnimationFrame(this.tick) }
   stop() { cancelAnimationFrame(this.raf); this.raf = 0 }
+  // A press or a key is answered at once: to wait for the next frame would only show it later. Not twice in one frame.
+  atOnce(often) { if (this.raf > 0 && (!often || performance.now() - this.began > 7)) { this.stop(); this.frame() } }
 
   // One frame. It may also be called at once, by a test.
   frame() {
     clearTimeout(this.later)
-    const core = this.core, now = performance.now()
+    const core = this.core, now = this.began = performance.now()
     if (this.next !== null) { core.show(this.next); this.json = this.next; this.next = null }
     if (!this.json) return
     let wake = core.frame(now, this.measure)
     if (core.shown !== this.tree) { this.tree = core.shown; this.fresh = true }
     // What is under a pointer that rests may be another thing now.
     if ((this.fresh || this.rolled) && core.point(SETTLES, 0, 0, false, true, now)) wake = core.frame(now, this.measure)
+    core.fetch() // last, because what it reads into is used by all calls and may move
     this.painter.paint(core.U, core.F, core.n, core.said)
     this.frames++
     if (this.fresh) this.readFields()
@@ -102,7 +105,9 @@ export class View {
     const field = e => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
     const point = (what, e, now = e.timeStamp || performance.now()) => { const [x, y] = at(e); return this.core.point(what, x, y, e.pointerType === 'touch', e.isTrusted || !!this.on.pretend, now) }
     on(el, 'pointerdown', e => {
-      if (id !== null && id !== e.pointerId || e.button > 0) return
+      if (e.button > 0) return
+      // With a second finger it is no press any more.
+      if (id !== null && id !== e.pointerId) { clearTimeout(held); this.did(point(GONE, e)); return }
       this.box = null; id = e.pointerId
       if (!field(e)) { el.setPointerCapture?.(id); if (document.activeElement !== document.body && this.el.contains(document.activeElement)) document.activeElement.blur(); el.focus({ preventScroll: true }) }
       this.did(point(DOWN, e))
@@ -116,7 +121,7 @@ export class View {
       for (const p of all.length > 1 ? all : [e]) changed = point(MOVED, p) || changed
       this.did(changed)
     })
-    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)) })
+    on(el, 'pointerup', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(UP, e)); this.atOnce() })
     on(el, 'pointercancel', e => { if (id !== e.pointerId) return; id = null; clearTimeout(held); this.did(point(GONE, e)) })
     on(el, 'pointerleave', e => { if (id === null) this.did(point(GONE, e)) })
     on(el, 'contextmenu', e => { if (!field(e)) e.preventDefault() })
@@ -148,6 +153,7 @@ export class View {
       if (mine) { e.preventDefault(); this.rolled = true }
       this.did(true)
       if (!mine && this.on.key?.(name, { shift: e.shiftKey, mod, alt: e.altKey, repeat: e.repeat }) === true) e.preventDefault()
+      this.atOnce(e.repeat)
     })
     on(el, 'focusin', e => { const i = this.of(e.target); if (i) { this.core.edit(i.i); i.box.style.opacity = 1; this.soon() } })
     on(el, 'focusout', e => { const i = this.of(e.target); if (i) { this.core.edit(-1); this.soon() } })
@@ -169,7 +175,7 @@ export class View {
     const w = r.width, h = Math.max(r.height - (up ? covered : 0), 0), s = devicePixelRatio || 1, p = getComputedStyle(this.edge)
     const safe = [p.paddingTop, p.paddingRight, up ? 0 : p.paddingBottom, p.paddingLeft].map(v => parseFloat(v) || 0)
     if (!w || !h) return
-    this.painter.size(r.width, r.height, s)
+    this.painter.size(r.width, r.height, s); this.painter.end = h
     this.core.size(w, h, s, safe, this.still.matches)
     if (typing) this.core.reveal(typing.i)
     this.fresh = this.rolled = true
@@ -241,6 +247,7 @@ export class View {
     this.core.type(k.i, false, k.el.value)
     this.hear()
     this.soon()
+    if (!k.mine) this.atOnce(true)
     // One of the client's own dialog has said yes already.
     if (k.mine) { this.fresh = true; this.soon(); return }
     // A page that wants something else, or nothing, says so by not changing.

@@ -3,10 +3,11 @@
 import { Core } from './core.js'
 import { View } from './view.js'
 
-// Keeping. IndexedDB, or this page alone where a browser forbids it.
+// Keeping. IndexedDB, or this page alone where a browser forbids it, or where the page around it brought `kept` itself.
 const Store = {
   async open() {
-    this.memory = new Map()
+    this.memory = self.kept ?? new Map()
+    if (self.kept) return
     try {
       this.db = await new Promise((yes, no) => {
         const r = indexedDB.open('vampi', 1)
@@ -149,7 +150,19 @@ const start = async () => {
   for (const t of ['pointerup', 'pointercancel']) addEventListener(t, e => { fingers.delete(e.pointerId); clearTimeout(hold) }, { capture: true })
   // An app of its own may tell the person that something waits. It is asked for with a press, and once.
   if (matchMedia('(display-mode: standalone)').matches && self.Notification?.permission === 'default') addEventListener('pointerup', () => Notification.requestPermission().catch(() => {}), { once: true })
+  keep()
   return view
+}
+
+// The next start needs no server (keeper.js). After a new build the page is still the old one: it starts again when nobody has
+// done anything yet, and otherwise the next time.
+const keep = () => {
+  const kept = navigator.serviceWorker
+  if (!kept || !document.querySelector('link[rel=manifest]')) return
+  let used = false
+  for (const t of ['pointerdown', 'keydown']) addEventListener(t, () => { used = true }, { once: true, capture: true })
+  if (kept.controller) kept.addEventListener('controllerchange', () => { if (!used) location.reload() }, { once: true })
+  setTimeout(() => kept.register('keeper.js').catch(() => {}), 1500)
 }
 
 self.vampi = start().catch(e => { const p = document.getElementById('error'); p.textContent = `Vampi cannot start in this browser. ${e?.message ?? e}`; p.hidden = false; throw e })

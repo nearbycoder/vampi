@@ -34,7 +34,7 @@ pub fn Core.answered(mut c: Core, n: u64, status: u32, body: str, now: f64) {
 fn Core.tell_all(mut c: Core, i: u64, told: Vec<Told>) {
     for t in told {
         match t {
-            .Fresh => if i == c.front { c.again() }
+            .Fresh => { c.lines[i].site.loosen(c.loads); if i == c.front { c.again() } }
             .News { body } => c.news(i, body)
             .Refused { list } => c.refused(i, list)
             .Later { by } => if i == c.front { let _ = c.world.later(by); if c.went > 0 { c.went += by }; if c.styled > 0 { c.styled += by } }
@@ -43,12 +43,18 @@ fn Core.tell_all(mut c: Core, i: u64, told: Vec<Told>) {
     }
 }
 
+/// After a new start the server tells of what it keeps up to date, and all else may be old.
+priv fn Site.loosen(mut s: Site, loads: Vec<str>) {
+    s.loose = Set.new<str>()
+    for p in s.paths.keys() { if !p.starts_with("kit/") && !p.starts_with("screens/") && !loads.contains(p) { s.loose.insert(p.clone()) } }
+}
+
 /// The server forgot what this client wants: all of it once more.
 priv fn Core.again(mut c: Core) {
     let f = c.front
     if c.world.again() is .Ok(all) { for (name, cut) in fields_of(all) { c.lines[f].want(name, all[cut.from..cut.to].clone()); c.names.insert(name.clone()) } }
     for (name, act) in c.words { c.lines[f].want(name, words_query(act)) }
-    for p in c.loads.items_view().to_vec() { c.lines[f].load(p) }
+    for p in c.loads { c.lines[f].load(p) }
 }
 
 /// Steps that were turned down: what they changed is taken back, and the person is told why.
@@ -129,6 +135,7 @@ priv fn Core.modules(mut c: Core, i: u64, body: str) {
     for (path, cut) in fields_of(paths) {
         let hash = bare(paths, cut)
         let _ = c.lines[i].site.gone.remove(path)
+        let _ = c.lines[i].site.loose.remove(path)
         if c.stock.find(hash) is .None { c.lines[i].lack(hash) }
         c.lines[i].site.paths.insert(path.clone(), hash)
     }

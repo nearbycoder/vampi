@@ -52,11 +52,14 @@ try {
     put('Redraw of 100 nodes, all of them new words: in the core, ms', at(l.map(l => l[2]), .5), 4, `95th percentile ${r1(at(l.map(l => l[2]), .95))}, with painting ${r1(at(l.map(l => l[1]), .5))}, nodes ${(await h.told()).nodes}`)
   }
   if (wants('click')) {
-    const round = async () => { for (const n of ['Home', 'Hundred', 'Search', 'Library', 'Settings', 'Styles']) { await h.press(n); await sleep(120); if (n === 'Search') { await p.keyboard.press('Escape'); await sleep(60) } } }
+    // With `--worst` each press by its name: until it was painted, and of that the core and painting.
+    const each = [], round = async () => { for (const n of ['Home', 'Hundred', 'Search', 'Library', 'Settings', 'Styles']) { await p.evaluate(() => { self.at = self.log.length }); await h.press(n); await sleep(120); if (process.argv.includes('--worst')) each.push(await p.evaluate(n => { const l = self.log.slice(self.at).find(l => l[3]); return l && `${n} ${l[3].toFixed(1)} core ${l[2].toFixed(1)} paint ${l[5].toFixed(1)}` }, n)); if (n === 'Search') { await p.keyboard.press('Escape'); await sleep(60) } } }
     await round(); await clear(p); await round(); await round()
     let l = (await logs(p)).log.filter(l => l[3])
     put('Click to paint, 95th percentile, ms', at(l.map(l => l[3]), .95), 16, `half ${r1(at(l.map(l => l[3]), .5))}, of that work ${r1(at(l.map(l => l[1]), .5))}, 95th ${r1(at(l.map(l => l[1]), .95))}, presses ${l.length}`)
+    if (each.length) console.log('        ' + each.splice(0).slice(6).join('; '))
     await chat('RUN:slow'); await sleep(300); await clear(p); await round(); await round()
+    if (each.length) console.log('        ' + each.splice(0).join('; '))
     l = (await logs(p)).log.filter(l => l[3])
     put('The same while an agent writes in another chat', at(l.map(l => l[3]), .95), 16, `half ${r1(at(l.map(l => l[3]), .5))}, of that work ${r1(at(l.map(l => l[1]), .5))}, 95th ${r1(at(l.map(l => l[1]), .95))}, presses ${l.length}`)
   }
@@ -84,6 +87,9 @@ try {
   if (profile) fs.writeFileSync(profile, JSON.stringify((await client.on.send('Profiler.stop')).profile))
   if (h.wrong.length) console.log(h.wrong.slice(0, 5).join('\n'))
 } catch (e) { console.log(e.stack.slice(0, 2500)); process.exitCode = 1 } finally { await b.close(); await s.end() }
+// The same bit of work each time: how fast this machine is while others use it too.
+const pace = () => { const t = performance.now(); let x = 1; for (let i = 0; i < 2e7; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5 } return x && performance.now() - t }
+const paces = Array.from({ length: 9 }, pace)
 const sizes = ['core.wasm', 'core.wasm.gz'].map(f => `${f} ${(fs.statSync(`dist/web/${f}`).size / 1e6).toFixed(2)} MB`).join(', ')
-console.log(`${sizes}. ${((Date.now() - from) / 1000).toFixed(0)} s, with a load of ${os.loadavg()[0].toFixed(0)} on ${os.cpus().length} processors`)
+console.log(`${sizes}. ${((Date.now() - from) / 1000).toFixed(0)} s, with a load of ${os.loadavg()[0].toFixed(0)} on ${os.cpus().length} processors; a fixed piece of work took ${r1(at(paces, .5))} ms, at best ${r1(Math.min(...paces))}`)
 if (option('json')) fs.writeFileSync(option('json'), JSON.stringify(out, null, 1))

@@ -4,9 +4,16 @@ namespace vampi_client.core
 @derive(Copy, Eq)
 priv enum Have { All, Coming, Missing }
 
-/// How many objects may lie about before they are swept up: after a frame that drew nothing, and after any.
-priv const SOME: u64 = 12_000
-priv const FULL: u64 = 45_000
+/// How many objects may lie about before they are swept up, which takes a few milliseconds: when nothing was drawn for
+/// `PAUSE`, after a frame that drew nothing, and after any.
+priv const FEW: u64 = 8_000
+priv const SOME: u64 = 40_000
+priv const FULL: u64 = 90_000
+priv const PAUSE: f64 = 350.0
+/// So many functions in the world, and it is made anew at the next rest. One after the start holds about 1,300, and each page a hundred or two.
+priv const HEAVY: u64 = 12_000
+/// How many other pages are kept up to date at most.
+const LOADS: u64 = 150
 
 // Modules
 
@@ -27,14 +34,33 @@ priv fn Core.source_of(mut c: Core, path: str) -> Option<u64> {
     }
     if c.placed.lookup(path) is .Some(i) { return .Some(i.to_u64()) }
     if hash.len() > 0 && !c.broken.contains(hash) { return .None }
+    if hash.len() > 0 && c.lines[c.front].site.good.lookup(path) is .Some(h) { if c.stock.find(h) is .Some(i) { if c.stock.make(i, path) { return .Some(i) } } }
     if c.stock.find("pack $path") is .Some(i) { if c.stock.make(i, path) { return .Some(i) } }
     .None
+}
+
+/// Asks the server for `path` and all it needs, and to be told when it changes. It keeps no more than 200 for a client.
+fn Core.load(mut c: Core, path: str) {
+    if c.front == NOWHERE || c.loads.contains(path) { return }
+    if c.loads.len() >= LOADS { for p in c.loads.slice(0, LOADS / 3) { if p != c.view.path && p != c.want.path && !p.starts_with(SHELL) { c.unload(p) } } }
+    let _ = c.lines[c.front].site.loose.remove(path)
+    c.loads.push(path.clone())
+    c.lines[c.front].load(path)
+}
+/// It stays in the world as it is, for the pictures of it, and is asked for again when somebody opens it.
+fn Core.unload(mut c: Core, path: str) {
+    c.lines[c.front].unload(path)
+    c.lines[c.front].site.loose.insert(path.clone())
+    c.loads = [p.clone() for p in c.loads if p != path]
+    let _ = c.placed.remove(path)
+    let _ = c.before.remove(path)
 }
 
 /// Finds what `path` needs to run, itself included, in `all`.
 priv fn Core.gather(mut c: Core, path: str, mut all: Vec<(str, u64)>, mut seen: Set<str>) -> Have {
     if seen.contains(path) { return .All }
     seen.insert(path.clone())
+    if c.front != NOWHERE && c.lines[c.front].site.loose.contains(path) && path != c.want.path { c.load(path) }
     let have: Have = .All
     match c.source_of(path) {
         .Some(i) => { all.push((path.clone(), i)); for p in c.stock.imports(i) { let h = c.gather(p, mut all, mut seen); if h is .Missing || have is .All { have = h } } }
@@ -43,7 +69,7 @@ priv fn Core.gather(mut c: Core, path: str, mut all: Vec<(str, u64)>, mut seen: 
             let site: view Site = c.lines[c.front].site
             let hash = site.paths.lookup(path) ?? ""
             if site.gone.contains(path) || c.broken.contains(hash) { return .Missing }
-            if hash.len() == 0 && !c.loads.contains(path) { c.loads.insert(path.clone()); c.lines[c.front].load(path) }
+            if hash.len() == 0 { c.load(path) }
             return .Coming
         }
     }
@@ -237,7 +263,7 @@ pub fn Core.frame(mut c: Core, now: f64) -> f64 {
     // Orders for the server that came of it go out with this turn.
     for l in mut c.lines { l.flush(mut c.desk) }
     if c.world.stale() || c.mods { wake = 0.0 }
-    if c.ready { let litter = c.world.litter(); if litter > FULL || (litter > SOME && draws == c.draws) { c.world.rest() } }
+    if c.ready { let litter = c.world.litter(); if litter > FULL || (litter > SOME && draws == c.draws) { c.world.rest() } else if litter > FEW && c.rest_at > now + PAUSE && draws != c.draws { c.rest_at = now + PAUSE } }
     let at = next
     if c.due > 0.0 { at = sooner(at, c.due - c.offset) }
     if c.fed != c.draws { at = sooner(at, c.hold) }
@@ -258,6 +284,9 @@ pub fn Core.paint(mut c: Core, now: f64, measure: |str| -> f32) -> f64 {
     0.0
 }
 
+/// Whether nobody would notice a new world: nothing is on its way, nobody writes, no box is open.
+priv fn Core.may_renew(c: Core) -> bool { c.front != NOWHERE && !c.linking && c.lines[c.front].phase is .Open && !c.lines[c.front].busy() && !c.sheet.writes() && c.fed == c.draws && !c.mods && c.wished.len() == 0 }
+
 /// The lines, and what else goes by the clock. When the next of it is due, 0 is never.
 priv fn Core.tend(mut c: Core) -> f64 {
     let at: f64 = 0.0
@@ -265,7 +294,7 @@ priv fn Core.tend(mut c: Core) -> f64 {
     if c.pairing && c.desk.now > c.pair_at + 20_000.0 { c.paired(0, "") }
     if c.pairing { at = sooner(at, c.pair_at + 20_000.0) }
     if c.save_at > 0.0 && c.desk.now >= c.save_at { c.save() }
-    if c.rest_at > 0.0 && c.desk.now >= c.rest_at { c.rest_at = 0.0; c.world.rest() }
+    if c.rest_at > 0.0 && c.desk.now >= c.rest_at { c.rest_at = 0.0; if c.world.weight() > HEAVY && c.may_renew() { c.renew(true) } else { c.world.rest() } }
     at
 }
 
