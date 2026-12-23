@@ -1,0 +1,134 @@
+/// The store of `crypt` without its database engine, which needs threads and WebAssembly here has none.
+/// `crypt` sends a fixed set of statements, so this answers just those, from lists. Anything else is
+/// refused, and db_tests.blood runs the same story over this and over the real engine.
+namespace vampi_demo
+
+priv struct Row { kind: str, id: str, seq: i64, body: str }
+priv struct Entry { rev: i64, kind: str, id: str, before: sql.Val, after: sql.Val, author: str, at: i64, undone: bool }
+priv struct Store { rows: Vec<Row> = [], journal: Vec<Entry> = [], meta: Vec<(str, str)> = [] }
+
+/// A new, empty store.
+@export("open_demo")
+pub fn open_demo() -> u64 { std.hot.box_new<Store>(Store {}) }
+
+/// `at` is what [[open_demo]] gave.
+priv layer Kept(at: u64): sql.Db {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let .Some(t) = std.hot.try_box_take<Store>(at) else { fail sql.Error.Connection }
+        defer { std.hot.box_put<Store>(at, move t) }
+        if kind is .Exec { .Exec { changes: change(mut t, s, params)? } } else { .Rows { rows: look(t, s, params)? } }
+    }
+    fn exec_script(_s: str) fails { sql.Error } {}
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { 1 }
+    fn commit(_tx_id: u64) fails { sql.Error } {}
+    fn rollback(_tx_id: u64) fails { sql.Error } {}
+}
+
+priv fn words(p: [sql.Val], i: u64) -> str { if i < p.len() && p[i] is .Text(s) { s.clone() } else { "" } }
+priv fn whole(p: [sql.Val], i: u64) -> i64 { if i < p.len() && p[i] is .Int(n) { n } else { 0 } }
+priv fn value(p: [sql.Val], i: u64) -> sql.Val { if i < p.len() { p[i].clone() } else { .Null } }
+
+priv fn table(columns: Vec<str>, items: Vec<sql.Record>) -> sql.Rows { sql.Rows { columns: columns.clone(), items: items.clone() } }
+priv fn record(id: str, seq: i64, body: str) -> sql.Record { sql.Record { vals: [.Text(id.clone()), .Int(seq), .Text(body.clone())] } }
+
+priv fn find(t: Store, kind: str, id: str) -> Option<u64> {
+    for i in 0..t.rows.len() { if t.rows[i].id == id && t.rows[i].kind == kind { return .Some(i) } }
+    .None
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    out.to_str() ?? s.clone()
+}
+
+/// Whether a LIKE pattern made by `crypt.like` fits: words anywhere, whatever their case.
+priv fn holds(body: str, pattern: str) -> bool {
+    let bare = pattern[1..pattern.len() - 1].clone()
+    lower(body).contains(lower(bare.replace("!%", "%").replace("!_", "_").replace("!!", "!")))
+}
+
+priv fn look(t: Store, s: str, p: [sql.Val]) -> sql.Rows fails { sql.Error } {
+    let three: Vec<str> = ["id", "seq", "body"]
+    let out: Vec<sql.Record> = []
+    if s.starts_with("SELECT value FROM meta WHERE name =") {
+        for m in t.meta { if m.0 == words(p, 0) { out.push(sql.Record { vals: [.Text(m.1.clone())] }) } }
+        return table(["value"], out)
+    }
+    if s.starts_with("SELECT body FROM records WHERE kind =") {
+        if find(t, words(p, 0), words(p, 1)) is .Some(i) { out.push(sql.Record { vals: [.Text(t.rows[i].body.clone())] }) }
+        return table(["body"], out)
+    }
+    if s.starts_with("SELECT rowid FROM records WHERE kind =") {
+        if find(t, words(p, 0), words(p, 1)) is .Some(i) { out.push(sql.Record { vals: [.Int(t.rows[i].seq)] }) }
+        return table(["rowid"], out)
+    }
+    if s.starts_with("SELECT id, seq, body FROM records WHERE kind =") {
+        let kind = words(p, 0)
+        if s.contains("ORDER BY id DESC") {
+            // Ids under a parent are added in order.
+            for i in 0..t.rows.len() {
+                let r = t.rows[t.rows.len() - 1 - i]
+                if out.len().to_i64() >= whole(p, 3) { break }
+                if r.kind == kind && std.bytes.cmp(r.id, words(p, 1)) != .Less && std.bytes.cmp(r.id, words(p, 2)) == .Less { out.push(record(r.id, r.seq, r.body)) }
+            }
+        } else if s.contains("NOT LIKE") {
+            for i in 0..t.rows.len() {
+                let r = t.rows[t.rows.len() - 1 - i]
+                if out.len().to_i64() >= whole(p, 3) { break }
+                if r.kind == kind && !holds(r.body, words(p, 1)) && holds(r.body, words(p, 2)) { out.push(record(r.id, r.seq, r.body)) }
+            }
+        } else { for r in t.rows { if r.kind == kind { out.push(record(r.id, r.seq, r.body)) } } }
+        return table(three, out)
+    }
+    if s.starts_with("SELECT kind AS id, count(*)") {
+        let all: Vec<(str, i64)> = []
+        for r in t.rows {
+            let at = all.len()
+            for i in 0..all.len() { if all[i].0 == r.kind { at = i } }
+            if at == all.len() { all.push((r.kind.clone(), 1)) } else { all[at].1 += 1 }
+        }
+        let by_count = s.contains("seq DESC")
+        all.sort_by({ (a: (str, i64), b: (str, i64)) -> std.Ordering => if by_count && a.1 != b.1 { if a.1 > b.1 { .Less } else { .Greater } } else { std.bytes.cmp(a.0, b.0) } })
+        for a in all { out.push(record(a.0, a.1, "")) }
+        return table(three, out)
+    }
+    if s.starts_with("SELECT name AS id, 0 AS seq") {
+        for m in t.meta { if m.0.starts_with(words(p, 1)) { out.push(record(m.0, 0, m.1)) } }
+        return table(three, out)
+    }
+    if s.starts_with("SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE") {
+        let most = if s.ends_with("LIMIT 1") { 1 } else if s.contains("LIMIT") { whole(p, 0) } else { 1 }
+        for i in 0..t.journal.len() {
+            let j = t.journal[t.journal.len() - 1 - i]
+            if out.len().to_i64() >= most { break }
+            if j.undone || j.author == "seed" || (s.contains("WHERE rev =") && j.rev != whole(p, 0)) { continue }
+            out.push(sql.Record { vals: [.Int(j.rev), .Text(j.kind.clone()), .Text(j.id.clone()), j.before.clone(), j.after.clone(), .Text(j.author.clone()), .Int(j.at)] })
+        }
+        return table(["rev", "kind", "id", "before", "after", "author", "at_ms"], out)
+    }
+    fail sql.Error.Usage
+}
+
+priv fn change(mut t: Store, s: str, p: [sql.Val]) -> i64 fails { sql.Error } {
+    if s.starts_with("INSERT INTO meta") {
+        for m in mut t.meta { if m.0 == words(p, 0) { m.1 = words(p, 1); return 1 } }
+        t.meta.push((words(p, 0), words(p, 1)))
+    } else if s.starts_with("DELETE FROM meta") {
+        let name = words(p, 0)
+        t.meta.retain { m => m.0 != name }
+    } else if s.starts_with("INSERT INTO records") {
+        t.rows.push(Row { kind: words(p, 0), id: words(p, 1), seq: whole(p, 2), body: words(p, 3) })
+    } else if s.starts_with("UPDATE records") {
+        for r in mut t.rows { if r.seq == whole(p, 1) { r.body = words(p, 0) } }
+    } else if s.starts_with("DELETE FROM records") {
+        let at = whole(p, 0)
+        t.rows.retain { r => r.seq != at }
+    } else if s.starts_with("INSERT INTO journal") {
+        t.journal.push(Entry { rev: t.journal.len().to_i64() + 1, kind: words(p, 0), id: words(p, 1), before: value(p, 2), after: value(p, 3), author: words(p, 4), at: whole(p, 5), undone: false })
+    } else if s.starts_with("UPDATE journal") {
+        for j in mut t.journal { if j.rev == whole(p, 0) { j.undone = true } }
+    } else { fail sql.Error.Usage }
+    1
+}

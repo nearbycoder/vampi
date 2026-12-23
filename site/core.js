@@ -1,0 +1,23 @@
+// The server's core, as apps/demo builds it: one message in, one answer out. This file only moves bytes.
+export async function openCore(bytes) {
+  const { instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
+  e.__wasm_call_ctors?.()
+  const store = e.open_demo(), said = e.open_said(), utf8 = new TextEncoder(), text = new TextDecoder()
+  let at = 0, room = 0
+  const reserve = size => {
+    if (size <= room) return
+    if (at) e.blood_free(at, room)
+    room = Math.max(size, 65536)
+    at = e.blood_alloc(room, 16) >>> 0
+  }
+  return message => {
+    const data = utf8.encode(JSON.stringify(message))
+    reserve(data.length)
+    new Uint8Array(e.memory.buffer, at, data.length).set(data)
+    const random = BigInt(Math.floor(Math.random() * 2 ** 52)) * 2048n + 1n
+    const size = e.tell_demo(store, said, Date.now(), random, at, data.length)
+    if (!size) throw Error('The core gave no answer.')
+    reserve(size)
+    return JSON.parse(text.decode(new Uint8Array(e.memory.buffer, at, e.read_demo(said, at, room))))
+  }
+}

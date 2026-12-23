@@ -213,6 +213,17 @@ priv fn write(kind: str, id: str, after: Option<str>) needs { sql.Db } fails { s
     }
 }
 
+/// Every statement inside goes to transaction `id`. Like `sql.InTx`, but for one level and so without a
+/// lock, which WebAssembly does not have; see apps/demo.
+priv layer Within(id: u64): sql.Db needs { sql.Db } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { sql.Db.run(.In(id), kind, s, params, stmt_id)? }
+    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Transaction }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Transaction }
+    fn commit(_tx_id: u64) fails { sql.Error } { fail sql.Error.Transaction }
+    fn rollback(_tx_id: u64) fails { sql.Error } { fail sql.Error.Transaction }
+}
+
 priv fn commit(kind: str, id: str, after: Option<str>, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let before = raw(kind, id)?
     if before == after { return }
@@ -220,7 +231,7 @@ priv fn commit(kind: str, id: str, after: Option<str>, author: str) needs { sql.
     let at = now_ms()
     // One transaction, so a power cut can never keep a change without its undo step.
     sql.tx_write { mut t =>
-        provide { sql.InTx(t.id()) } {
+        provide { Within(t.id()) } {
             write(kind, id, after)?
             let _ = sql"INSERT INTO journal(kind, id, before, after, author, at_ms) VALUES($kind, $id, $before, $after, $author, $at)".exec()?
         }
@@ -275,7 +286,7 @@ pub fn undo_one(rev: i64) -> Option<Change> needs { sql.Db } fails { sql.Error }
 priv fn take_back(j: JournalRow, body: Option<str>) needs { sql.Db } fails { sql.Error } {
     let rev = j.rev
     sql.tx_write { mut t =>
-        provide { sql.InTx(t.id()) } {
+        provide { Within(t.id()) } {
             write(j.kind, j.id, body)?
             let _ = sql"UPDATE journal SET undone = 1 WHERE rev = $rev".exec()?
         }

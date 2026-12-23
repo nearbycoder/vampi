@@ -1,0 +1,143 @@
+/// The WebAssembly exports: one message in, one answer out, both JSON.
+namespace vampi_demo
+
+/// The last answer, until JavaScript has read it.
+priv struct Said { out: Vec<u8> }
+
+/// The page says what time it is, because the core has no clock of its own here.
+priv layer PageClock(ms: f64): std.sys.Clock {
+    fn now() -> u64 { (ms * 1_000_000.0).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: ms.to_i64() * 1_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+/// Names only have to differ from each other: nothing here is secret, and nobody else can connect.
+priv layer PageRandom(from: u64): std.sys.Random {
+    let step: std.sync.Atomic<u64> = std.sync.Atomic.new(from)
+    fn bytes(n: u64) -> Vec<u8> {
+        let out: Vec<u8> = []
+        for _ in 0..n {
+            let x = step.load(.Relaxed)
+            x = x ^ (x << 13)
+            x = x ^ (x >> 7)
+            x = x ^ (x << 17)
+            step.store(x, .Relaxed)
+            out.push(((x >> 24) & 255).to_u8())
+        }
+        out
+    }
+}
+
+@export("open_said")
+pub fn open_said() -> u64 { std.hot.box_new<Said>(Said { out: [] }) }
+
+/// Does what the message asks, puts the answer into `said` and tells how long it is. See [[answer]].
+@export("tell_demo")
+pub fn tell_demo(handle: u64, said: u64, now_ms: f64, random: u64, data: [u8]) -> u32 {
+    let out = hear(handle, now_ms, random, std.text.from_utf8_lossy(data))
+    let .Some(p) = std.hot.try_box_take<Said>(said) else { return 0u32 }
+    defer { std.hot.box_put<Said>(said, move p) }
+    p.out = std.bytes.of_str(out)
+    p.out.len().to_u32()
+}
+
+@export("read_demo")
+pub fn read_demo(said: u64, mut out: [u8]) -> u32 {
+    let .Some(p) = std.hot.try_box_take<Said>(said) else { return 0u32 }
+    defer { std.hot.box_put<Said>(said, move p) }
+    if out.len() < p.out.len() { return 0u32 }
+    for i in 0..p.out.len() { out[i] = p.out[i] }
+    p.out.len().to_u32()
+}
+
+priv fn hear(db: u64, now_ms: f64, random: u64, raw: str) -> str {
+    let m = std.json.Value.parse(raw) ?? .Null
+    provide { PageClock(now_ms), PageRandom(random), Kept(db) } {
+        let said = try { answer(m)? } catch {
+            coven.Refused { why } => one("trouble", why)
+            e => one("trouble", "the database failed: ${std.text.show(e)}")
+        }
+        said.encode()
+    }
+}
+
+priv fn one(key: str, value: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key, coven.text(value))
+    o.finish()
+}
+
+/// `t` is what the host heard: `open`, `pair`, `size`, `act`, a tool call of the agent (`mcp`), its
+/// words (`text`, `thought`), a step (`tool`), the end of its turn (`end`), news of an agent (`news`),
+/// or a second that went by (`tick`). The answer has what the host must do now in `fx`.
+priv fn answer(m: std.json.Value) -> std.json.Value
+    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, coven.Refused }
+{
+    let who = coven.Who { device: glamour.str_at(m, "device"), client: glamour.str_at(m, "client") }
+    let chat = glamour.str_at(m, "chat")
+    let fx: Vec<coven.Effect> = []
+    let o = std.json.object()
+    match glamour.str_at(m, "t") {
+        "open" => {
+            coven.open([coven.Seed { kind: s.kind.clone(), id: s.id.clone(), body: s.body.clone() } for s in lair.seeds()])?
+            coven.name_at_start(glamour.str_at(m, "name"))?
+            coven.looked()?
+            let token = coven.pair(coven.invite()?, "This page")?
+            o.push("token", coven.text(token))
+            o.push("device", coven.text(coven.device_of(token)? ?? ""))
+        }
+        "environment" => o.push("environment", coven.environment("demo")?),
+        "size" => coven.resize(who, glamour.at(m, "width").as_f64() ?? 0.0, glamour.at(m, "height").as_f64() ?? 0.0)?,
+        "act" => {
+            let trouble = try { coven.act(who, glamour.at(m, "do"), glamour.at(m, "form"), mut fx)?; "" } catch { coven.Refused { why } => why, _ => ? }
+            coven.notice(who, trouble)?
+            if trouble.len() > 0 { o.push("trouble", coven.text(trouble)) }
+        }
+        "put" => crypt.pour(glamour.str_at(m, "kind"), glamour.str_at(m, "id"), .Some(glamour.at(m, "body")))?,
+        "news" => coven.on_news(glamour.str_at(m, "agent"), glamour.at(m, "fields"))?,
+        "mcp" => {
+            let r = coven.serve_mcp(coven.Run { chat: chat.clone(), agent: glamour.str_at(m, "agent"), who }, glamour.at(m, "body").encode(), mut fx)?
+            o.push("body", coven.text(r.body))
+        }
+        "text" => coven.on_text(chat, glamour.str_at(m, "text"))?,
+        "thought" => coven.on_thought(chat, glamour.str_at(m, "text"))?,
+        "tool" => coven.on_tool(chat, glamour.str_at(m, "id"), glamour.str_at(m, "name"), glamour.str_at(m, "status"), glamour.str_at(m, "input"), glamour.str_at(m, "output"))?,
+        "end" => coven.on_end(chat, glamour.str_at(m, "trouble"), mut fx)?,
+        "tick" => {
+            let _ = coven.on_second(names(glamour.at(m, "running")))?
+            let _ = coven.tick(time.TimeZone.utc(), mut fx)?
+        }
+        "screen" => {
+            o.push("frame", std.json.Value.parse(coven.frame()?) ?? .Null)
+            o.push("screen", std.json.Value.parse(coven.screen(who)?) ?? .Null)
+        }
+        _ => fail coven.Refused { why: "no such message" }
+    }
+    o.push("fx", effects(fx))
+    o.finish()
+}
+
+priv fn effects(fx: Vec<coven.Effect>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for e in fx {
+        let o = std.json.object()
+        match e {
+            .Start { chat, agent, prompt, .. } => {
+                o.push("start", coven.text(chat))
+                o.push("agent", coven.text(agent))
+                o.push("prompt", coven.text(prompt))
+            }
+            .Stop { chat } => o.push("stop", coven.text(chat)),
+            _ => o.push("other", .Bool { value: true }),
+        }
+        out.push(o.finish())
+    }
+    .List { items: move out }
+}
+
+priv fn names(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .List { items } { for i in 0..items.len() { out.push(glamour.show(items.get(i))) } }
+    out
+}
