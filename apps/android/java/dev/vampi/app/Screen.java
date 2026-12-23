@@ -140,7 +140,10 @@ final class Screen extends SurfaceView implements SurfaceHolder.Callback2 {
             case MotionEvent.ACTION_CANCEL: draw = Host.touch(Host.CANCEL, 0, 0, 0, at); break;
             default: return false;
         }
-        if (draw) soon();
+        if (!draw) return true;
+        // On a still page a press is answered right away. While pictures come it takes the next, or it would wait for the one before.
+        if (e.getActionMasked() != MotionEvent.ACTION_MOVE && !queued && shown && ready) turn(Host.now());
+        else soon();
         return true;
     }
 

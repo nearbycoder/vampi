@@ -40,7 +40,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A person at the installed app, for scripts/test-android.sh. It does the steps of a file, one on a line, and finds what is on the
+ * A person at the installed app, for scripts/test-android.mjs. It does the steps of a file, one on a line, and finds what is on the
  * screen by its name as a screen reader does. Then it touches it there. The steps are the cases of {@link #step}.
  */
 public final class PhoneTest extends Instrumentation {

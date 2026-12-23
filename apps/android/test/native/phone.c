@@ -66,28 +66,24 @@ uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) { (void)face; 
 void vampi_host_knock(void) {}
 int32_t vampi_host_loaded(uint64_t vm) { (void)vm; return 0; }
 
-float blood_ui_measure_text(uint64_t h, const uint8_t *t, uint64_t n, float size, uint64_t face, const uint8_t *f, uint64_t fn) {
+float phone_measure_text(uint64_t h, const uint8_t *t, uint64_t n, float size, uint64_t face, const uint8_t *f, uint64_t fn) {
     (void)h; (void)face; (void)f; (void)fn;
     float w = 0;
     for (uint64_t i = 0; i < n; i++) if ((t[i] & 0xC0) != 0x80) w += strchr(" il.,:;'|!", t[i]) != NULL ? 0.28f : 0.55f;
     return w * size;
 }
-uint64_t blood_ui_font_metrics(uint64_t h, float size, uint64_t face, float *out, uint64_t cap) {
+uint64_t phone_font_metrics(uint64_t h, float size, uint64_t face, float *out, uint64_t cap) {
     (void)h; (void)face;
     if (cap < 4) return 0;
     out[0] = size * 0.93f; out[1] = size * 0.24f; out[2] = 0; out[3] = size * 0.72f;
     return 4;
 }
-uint64_t blood_ui_present_frame(uint64_t h, const void *q, uint64_t qn, const void *t, uint64_t tn, const void *i, uint64_t in, const void *r, uint64_t rn,
+uint64_t phone_present_frame(uint64_t h, const void *q, uint64_t qn, const void *t, uint64_t tn, const void *i, uint64_t in, const void *r, uint64_t rn,
     const uint8_t *x, uint64_t xn, const void *s, uint64_t sn, const void *m, uint64_t mn, const void *c, uint64_t cn, uint64_t flags, uint64_t side) {
     (void)h; (void)q; (void)t; (void)i; (void)r; (void)x; (void)xn; (void)s; (void)m; (void)c; (void)cn; (void)flags; (void)side;
     things = qn + tn + in + rn + sn + mn;
     return 1;
 }
-uint64_t blood_ui_a11y_update(uint64_t h, const void *n, uint64_t a, const uint64_t *r, uint64_t b, const uint8_t *t, uint64_t c, uint64_t f, uint64_t d) {
-    (void)h; (void)n; (void)a; (void)r; (void)b; (void)t; (void)c; (void)f; (void)d; return 1;
-}
-uint64_t blood_ui_toggle_fullscreen(uint64_t h) { (void)h; return 0; }
 
 // --- The screen: a picture every sixtieth of a second when one is wanted ---
 
@@ -141,8 +137,15 @@ static bool find(const char *name, bool last, float *x, float *y) {
 static void need(const char *name, bool last, float *x, float *y) {
     for (double until = now() + 15000; !find(name, last, x, y); wait_ms(20)) if (now() > until) { fprintf(stderr, "waited for “%s”. There is:\n%.6000s\n", name, names); exit(1); }
 }
-static void touch(uint32_t what, float x, float y) { double t = now(); if (vampi_touch(shell, what, 0, x, y, t)) wants = 0; press_work = now() - t; }
-static void tap(float x, float y) { touch(DOWN, x, y); wait_ms(30); double down = press_work; touch(UP, x, y); press_work += down; pressed = true; wants = 0; }
+// As Screen.java: a still page answers a press right away, a moving one with its next picture.
+static void touch(uint32_t what, float x, float y) {
+    double t = now();
+    bool still = wants > t, draw = vampi_touch(shell, what, 0, x, y, t);
+    press_work = now() - t;
+    if (what == UP) pressed = true;
+    if (draw) { wants = 0; if (still && what != MOVE) turn(); }
+}
+static void tap(float x, float y) { touch(DOWN, x, y); wait_ms(30); touch(UP, x, y); }
 static void press(const char *name) { float x, y; need(name, false, &x, &y); wait_ms(60); need(name, false, &x, &y); tap(x, y); wait_ms(120); }
 static void write_in(const char *name, const char *text) {
     press(name);
@@ -219,7 +222,7 @@ int phone(int argc, char **argv) {
     printf("%-46s %d pictures, %.1f ms of the processor in %.0f ms\n", "Idle at home", turns_n, cpu() - was, now() - of);
 
     // The library, thrown through.
-    reader(true); press("Pages"); press("Library"); need("Search the library", false, &x, &y); wait_ms(1200); reader(false); again();
+    reader(true); press("Open Hundred"); need("Pages", true, &x, &y); tap(x, y); press("Library"); need("Search the library", false, &x, &y); wait_ms(1200); reader(false); again();
     for (int i = 0; i < 14; i++) { drag(200, 700, -520, 70); wait_ms(420); }
     tell("Thrown through the library, a picture", turns, turns_n); parts();
     wait_ms(1500);

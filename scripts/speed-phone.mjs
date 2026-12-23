@@ -2,13 +2,14 @@
 // a library of many and an agent that only pretends. About a minute. Build the server first: blood build vampi.main --release -o dist/bin/vampi
 //   node scripts/speed-phone.mjs [--library 50000] [--skip-build]
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { serve } from '../lab/server.mjs'
 
 const root = join(import.meta.dirname, '..'), out = join(root, 'dist/phone'), src = join(root, 'apps/android/test/native')
 const option = (name, or) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : or }
-const run = (program, ...args) => execFileSync(program, args, { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] })
+const run = (program, ...args) => execFileSync(program, args, { cwd: root, stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, ...more } })
+let more = {}
 if (!process.argv.includes('--skip-build')) {
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
@@ -16,8 +17,13 @@ if (!process.argv.includes('--skip-build')) {
   writeFileSync(join(out, 'none.c'), 'int vampi_nothing_here;\n')
   for (const name of ['vampi_host', 'jnigraphics', 'log']) run('cc', '-shared', '-fPIC', '-o', join(out, `lib${name}.so`), join(out, 'none.c'))
   run('cc', '-shared', '-fPIC', '-O2', '-D_GNU_SOURCE', '-Wall', '-o', join(out, 'libandroid.so'), join(src, 'phone.c'), '-lm', '-lpthread')
+  // Without a desktop the toolkit measures and draws nothing here. When the library is linked, three functions of the stand-in come first.
+  run('cc', '-c', '-fPIC', '-O2', '-o', join(out, 'kit.o'), join(src, 'kit.c'))
+  writeFileSync(join(out, 'cc'), `#!/bin/bash\nfor a in "$@"; do [ "$a" = -shared ] && exec clang "${out}/kit.o" -Wl,--allow-multiple-definition "$@"; done\nexec clang "$@"\n`)
+  chmodSync(join(out, 'cc'), 0o755)
   mkdirSync(join(root, 'apps/android/build'), { recursive: true })
   const hide = ['/usr/include/xcb', '/usr/include/fontconfig', '/usr/include/webgpu'].filter(existsSync).flatMap(d => ['--tmpfs', d]) // As scripts/test-client.sh does.
+  more = { BLOOD_CC: join(out, 'cc'), BLOOD_CACHE_DIR: join(root, 'dist/phone-cache') }
   run('bwrap', '--dev-bind', '/', '/', ...hide, '--bind', out, join(root, 'apps/android/build'), 'blood', 'build', 'apps/android', '--release', '--emit', 'cdylib', '-o', join(out, 'libphone.so'))
   run('cc', '-o', join(out, 'phone'), join(src, 'main.c'), '-L', out, '-Wl,--no-as-needed', '-lphone', '-landroid', '-ljnigraphics', '-llog', '-lvampi_host', `-Wl,-rpath,${out}`)
 }
