@@ -246,15 +246,18 @@ A bond connects an MCP server or a service with a key. `bonds/<id>`:
 
 `catalog` is a read-only kind: well-known services that connect in a press or two. Each has `title`,
 `about`, `icon`, `group`, `site`, `via`, `url` or `command` and `args`, `needs`, `sign_in` (it signs in
-through the browser) and `added` (it is here already). A key in `needs` may be `optional`, there and in
-`bonds`.
+through the browser) and `added` (it is here already). A key in `needs` may be `optional`, or
+`plain` (no secret, so it shows as it is typed), there and in `bonds`.
 
 | Action | |
 |---|---|
 | `{"bond":"linear","task":"add"}` | From the catalog. With `fields`, one of the person's own |
 | `connect`, `disconnect`, `check`, `remove`, `cancel` | |
-| `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key |
+| `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key. A blank value changes nothing |
+| `{"bond":"x","task":"forget","name":"key"}` | Deletes a stored key |
+| `{"bond":"","task":"paste","text":"{form.x}"}` | Adds what a server's page shows: `mcpServers` or `servers`, one entry of it, a command or an address. All or nothing. Values in `env` and `headers` become keys, and placeholders such as `<YOUR_KEY>` become keys it still needs |
 | `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
+| `{"bond":"x","task":"tools","writes":true,"mode":"ask"}` | Every tool there is now that writes, or with `false` only reads |
 
 - Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
   `suggest_bond`, and the question shows exactly what would be added.
