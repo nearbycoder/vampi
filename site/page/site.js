@@ -105,6 +105,7 @@ export async function choose(id, from) {
   const old = wants; wants = id
   // What was pressed shows it at once, the page a moment later.
   for (const t of tiles) if (t.dataset.designIs === id) t.setAttribute('aria-current', 'true'); else t.removeAttribute('aria-current')
+  await new Promise(f => requestAnimationFrame(() => setTimeout(f))); if (wants !== id) return
   // Choices that come quickly go straight over: a movement that is cut off again and again would only flicker.
   const quick = performance.now() - last < 420; last = performance.now()
   more('style'); const dressed = live?.wear(dressOf(id), quick)
