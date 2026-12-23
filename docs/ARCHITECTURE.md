@@ -77,8 +77,12 @@ a new order waits for it; a search answers from what was read so far and says so
 **The disk.** The thread that answers everybody never waits for a disk, which can take seconds on a busy machine. `packages/crypt/behind.blood` reads from a snapshot, keeps what is newer in
 memory, and hands every change to a thread that stores it. Before a change counts it is on the **slate** (`packages/crypt/slate.blood`, `apps/server/slate.blood`): files beside the database that only
 grow, written with one call to the system. Only then does a client hear `done`, or an agent, a program or a service its answer. So **a server that is killed loses nothing it had confirmed**: the next start
-takes up from the slate what the database does not have, in order, and stops at the first place that is cut or spoiled. `lab/kill.mjs` checks it: 200 kills under heavy writing, half of them with the log of the
+takes up from the slate what the database does not have, in order, and stops at the first place that is cut or spoiled. `lab/kill.mjs` checks it: 400 kills under heavy writing, half of them with the log of the
 database cut as well, lost none.
+Even that one call can wait: on btrfs, with a disk that others keep busy, it took up to two seconds. So where the system has a folder in memory for the person, `XDG_RUNTIME_DIR` on Linux, a change is written there first, which
+nothing holds up and a killed process does not take along. The thread of the disk carries it to the file beside the database. `crypt.quick` says where that folder is, so a start in other surroundings finds it. When it is full, or goes
+because the person signed out, the server writes beside the database from then on, first of all what was only in memory. Without such a folder, as on a Mac, in a container or for a service of the system, it is as before: nothing is
+lost, and on a very busy disk a press can wait for it.
 **A machine that loses power** can lose what the disk had not taken yet. The slate is handed to the disk after each change, at most every 20 ms, on a thread of its own, and all that gathered meanwhile goes together.
 So what can be lost is at most the last 60 ms and the time the disk takes for one flush: some milliseconds, on a very busy disk up to seconds. Waiting for that before `done` would make every press as slow as the disk.
 An orderly stop loses nothing. When the disk takes nothing, for example because it is full, further changes are refused with words and those accepted are tried again.

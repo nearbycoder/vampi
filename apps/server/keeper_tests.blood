@@ -120,3 +120,78 @@ test "a server that starts again has what the last one said, however often that 
         }
     }
 }
+
+/// Writes `k<from>` to `k<to>`, on a slate that begins as `open_slate` gives it, with the disk's part done beside it when `carries`. `lose` takes the folder
+/// in memory away before that number. Nothing gets to the database. Gives that folder.
+priv fn jot(dir: str, memory: str, from: u64, to: u64, carries: bool, lose: u64 = 1_000) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, Threads } fails { crypt.Broken, sql.Error, std.sys.IoError } {
+    let (writes, written): (std.sync.Channel<crypt.Job>, std.sync.Channel<crypt.News>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+    let (syncs, synced): (std.sync.Channel<u64>, std.sync.Channel<u64>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+    defer { std.sync.Channel.release(move writes); std.sync.Channel.release(move written); std.sync.Channel.release(move syncs); std.sync.Channel.release(move synced) }
+    provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } {
+        let files = open_slate(dir, memory)?
+        let quick = files.quick.clone()
+        let why = ""
+        provide { InFiles(dir, files, syncs, synced), crypt.Behind(writes, written, false) } {
+            scope {
+                let disk = fork { if carries { sync_slate(dir, quick, syncs, synced) } }
+                for i in from..to {
+                    if i == lose { let _ = try std.sys.Fs.remove_tree(quick) }
+                    try { crypt.Store.write([.Set { key: "k$i", value: "$i" }])? } catch { crypt.Broken { why: w } => { why = w } }
+                    if carries { std.sys.Clock.sleep(std.time.millis(3)); crypt.Slate.turn() }
+                }
+                // One more look, so that the last of it is on its way.
+                if carries { for _i in 0..60 { std.sys.Clock.sleep(std.time.millis(3)); crypt.Slate.turn() } }
+                syncs.close()
+                std.tasks.Task.join_ok(move disk)
+            }
+        }
+        if why.len() > 0 { fail crypt.Broken { why } }
+        quick
+    }
+}
+priv fn there(dir: str) -> u64 needs { std.sys.Fs } fails { crypt.Broken, sql.Error } {
+    provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } { let _ = read_slate(dir)?; provide { crypt.OnSql } { crypt.Store.scan("k", "l", crypt.ALL, false, "")?.len() } }
+}
+
+test "a change is in memory first and beside the database soon, and either is enough" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
+        let temp = std.fs_ops.TempFile.create("vampi-quick")?
+        defer temp.remove()
+        let (dir, memory) = ("${temp.path()}-data", "${temp.path()}-memory")
+        defer { let _ = try std.sys.Fs.remove_tree(dir); let _ = try std.sys.Fs.remove_tree(memory) }
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.create_dir(memory)?
+        // Killed before the disk had any of it.
+        let quick = jot(dir, memory, 0, 10, false)?
+        assert quick.starts_with("$memory/vampi-") && std.sys.Fs.lstat(slate_file(dir, 0))?.len == 0 && std.sys.Fs.lstat(quick_file(dir, 0))?.len == 0
+        assert there(dir)? == 10
+        // Started in other surroundings, where there is no such folder: what is in memory is found by its own path, and then not used any more.
+        assert jot(dir, "", 10, 20, false)? == "" && there(dir)? == 20 && !std.sys.Fs.exists(quick)?
+        // The machine lost power, and with that its memory.
+        let quick = jot(dir, memory, 20, 30, true)?
+        std.sys.Fs.remove_tree(quick)?
+        assert there(dir)? == 30
+        // The system takes the folder away while the server runs, as it may when the person signs out.
+        for carries in [false, true] {
+            let n = there(dir)?
+            let quick = jot(dir, memory, n, n + 20, carries, n + 7)?
+            assert !std.sys.Fs.exists(quick)?
+            assert there(dir)? == n + 20
+        }
+        // Again and again on the same files.
+        for _i in 0..4 { let n = there(dir)?; let _ = jot(dir, memory, n, n + 10, n % 20 == 0)?; assert there(dir)? == n + 10 }
+        // What the database has for good is emptied in memory at once and beside it soon.
+        let (syncs, synced): (std.sync.Channel<u64>, std.sync.Channel<u64>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+        defer { std.sync.Channel.release(move syncs); std.sync.Channel.release(move synced) }
+        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } {
+            let files = open_slate(dir, memory)?
+            provide { InFiles(dir, files, syncs, synced) } {
+                crypt.Slate.write(1_000, std.bytes.of_str("a note"))?
+                assert syncs.try_recv() is .Ok(x) && x == CARRY
+                let _ = synced.try_send(CARRY)
+                crypt.Slate.settled(1_000)
+                assert syncs.try_recv() is .Ok(x) && x == WIPE && std.sys.Fs.lstat(quick_file(files.quick, 0))?.len == 0
+            }
+        }
+    }
+}

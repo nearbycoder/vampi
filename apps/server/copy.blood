@@ -23,7 +23,7 @@ priv fn keep(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel
                 sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
                 crypt.keep(work, news, mut left, { || is_folded() }, { || std.sys.Clock.sleep(std.time.millis(PAUSE_MS)) }, { name => do_other(dir, name, copied) })?
                 // Everything is in the database now, and on the disk, so the slate is wiped.
-                if is_folded() { for i in 0..FILES { let _ = empty_slate(dir, i) } }
+                if is_folded() { wipe_slate(dir) }
             }
             return
         } catch { crypt.Broken { why } => why, e => std.text.show(e) }
@@ -172,6 +172,9 @@ priv fn put_back(dir: str, from: str, by_hand: bool) -> str needs { std.sys.Fs, 
             if !by_hand { drop_file(new); return "What there is could not be copied first: $trouble" }
             let aside = "${crypt.now_ms() / 1000}"
             for name in ["crypt.db", "crypt.db-wal", "crypt.slate0", "crypt.slate1", "crypt.slate2", "crypt.slate3"] { let _ = try std.sys.Fs.rename(std.path.join(dir, name), std.path.join(dir, "damaged-$aside-$name")) }
+            // What is in memory goes along, for that is where the last changes are.
+            let quick = quick_of(dir)
+            if quick.len() > 0 { for i in 0..FILES { let kept = std.path.join(dir, "damaged-$aside-crypt.quick$i"); let _ = try { make_file(kept)?; fill(quick_file(quick, i), kept)? } } }
             there = .None
         }
         if there is .Some(p) && p.devices.len() > 0 {
@@ -181,7 +184,7 @@ priv fn put_back(dir: str, from: str, by_hand: bool) -> str needs { std.sys.Fs, 
         for more in ["-wal", "-shm"] { drop_file("$new$more") }
         sync_file(new)?
         // The database has all of this, and its copy too.
-        for i in 0..FILES { let _ = empty_slate(dir, i) }
+        wipe_slate(dir)
         for more in ["-wal", "-shm"] { drop_file("$db$more") }
         std.sys.Fs.rename(new, db)?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?

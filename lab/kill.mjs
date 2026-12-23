@@ -3,8 +3,9 @@
 // service was told of must be there after every start.
 //
 //   blood build vampi.main --release -o dist/bin/vampi
-//   node lab/kill.mjs [--rounds 200] [--lanes 8] [--bin FILE] [--cut]
+//   node lab/kill.mjs [--rounds 200] [--lanes 8] [--bin FILE] [--cut] [--disk]
 //
+// `--disk` runs it where the system has no folder in memory, so changes are said to be done once the file beside the database has them.
 // `--cut` also cuts the log of the database at any byte before the next start, as a machine that loses power can. What was said to be
 // done is then still on the slate (packages/crypt/slate.blood), whose own tests cut that at every byte.
 import { existsSync, readFileSync, statSync, truncateSync } from 'node:fs'
@@ -39,7 +40,10 @@ const seen = async (s, client, id) => { for (let i = 0; i < 5; i++) try { return
 async function live(s, client, heard) {
   const over = new AbortController(), r = await fetch(`${s.url}/api/live?client=${client}&width=900&height=700`, { headers: { Authorization: `Bearer ${s.token}` }, signal: over.signal })
   if (!r.ok) throw Error(await r.text())
-  ;(async () => { const utf8 = new TextDecoder(); let text = ''; for await (const b of r.body) { text += utf8.decode(b, { stream: true }); for (let k; (k = text.indexOf('\n\n')) >= 0; text = text.slice(k + 2)) { const lines = text.slice(0, k).split('\n'), f = n => lines.filter(l => l.startsWith(n + ':')).map(l => l.slice(n.length + 1).trim()).join(''); if (f('event') === 'news') { const n = JSON.parse(f('data')); if (n.ack) seen(s, client, +f('id')); heard(n) } } } })().catch(e => { if (e.name === 'Error' || e instanceof SyntaxError || e instanceof ReferenceError) console.error(e) })
+  ;(async () => { const utf8 = new TextDecoder(); let rest = ''
+    // An answer can be tens of megabytes, so its pieces are put together once.
+    const parts = []; for await (const b of r.body) { const more = rest + utf8.decode(b, { stream: true }); if (!more.includes('\n\n')) { rest = more.slice(-1); parts.push(more.slice(0, -1)); continue }
+      let text = parts.splice(0).join('') + more; rest = ''; for (let k; (k = text.indexOf('\n\n')) >= 0; text = text.slice(k + 2)) { const lines = text.slice(0, k).split('\n'), f = n => lines.filter(l => l.startsWith(n + ':')).map(l => l.slice(n.length + 1).trim()).join(''); if (f('event') === 'news') { const n = JSON.parse(f('data')); if (n.ack) seen(s, client, +f('id')); heard(n) } } rest = text.slice(-1); parts.push(text.slice(0, -1)) } })().catch(e => { if (e.name === 'Error' || e instanceof SyntaxError || e instanceof ReferenceError) console.error(e) })
   return () => over.abort()
 }
 /// All rows of `kinds`.
@@ -57,7 +61,7 @@ const servers = []
 process.on('exit', () => { for (const s of servers) s.child?.kill('SIGKILL') })
 for (const how of ['SIGTERM', 'SIGINT']) process.on(how, () => process.exit(1))
 async function lane(l, rounds) {
-  const s = await serve({ bin, agent: AGENT }); servers.push(s)
+  const s = await serve({ bin, agent: AGENT, ...process.argv.includes('--disk') && { memory: '' } }); servers.push(s)
   s.token = (await (await s.post('/api/pair', { code: s.code, device: 'Kill' })).json()).token
   const before = new Map()
   try {
@@ -93,8 +97,7 @@ async function lane(l, rounds) {
       if (missing.length) { sum.bad_rounds++; lost.push(`${kind}: ${missing.length} of ${told.size}, ${missing.slice(0, 5)}`) }
     }
     // What was there after one start is there after all of them.
-    const all = await rows(s, [...before.keys()])
-    for (const [kind, n] of before) if (all[kind].length < n) { sum.lost += n - all[kind].length; lost.push(`${kind}: ${all[kind].length} of ${n} at the end`) }
+    for (const [kind, n] of before) { const all = await rows(s, [kind]); if (all[kind].length < n) { sum.lost += n - all[kind].length; lost.push(`${kind}: ${all[kind].length} of ${n} at the end`) } }
     if (existsSync(join(s.dir, 'agent.trouble'))) throw Error(readFileSync(join(s.dir, 'agent.trouble'), 'utf8'))
   } finally { await s.end() }
 }

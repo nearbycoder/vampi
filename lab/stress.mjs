@@ -57,11 +57,13 @@ process.stdin.on('end', () => process.exit(0))
 `
 
 const dir = mkdtempSync(join(tmpdir(), 'vampi-stress-')), data = join(dir, 'data'), pack = join(dir, 'vampi.pack')
+// As for a person who is signed in: see apps/server/slate.blood. `--disk` is without.
+const mem = existsSync('/dev/shm') && !process.argv.includes('--disk') && mkdtempSync('/dev/shm/vampi-stress-')
 mkdirSync(join(dir, 'bin')); writeFileSync(join(dir, 'bin/claude'), AGENT); chmodSync(join(dir, 'bin/claude'), 0o755)
 let server, token = ''
 async function start(pair) {
   const t = now()
-  server = spawn(bin, ['--port', String(port), '--data', data, '--web', dir, '--pack', pack, ...(pair ? ['--pair'] : [])], { env: { PATH: join(dir, 'bin'), HOME: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
+  server = spawn(bin, ['--port', String(port), '--data', data, '--web', dir, '--pack', pack, ...(pair ? ['--pair'] : [])], { env: { PATH: join(dir, 'bin'), HOME: dir, ...mem && { XDG_RUNTIME_DIR: mem } }, stdio: ['ignore', 'pipe', 'inherit'] })
   let said = ''; server.stdout.on('data', d => said += d)
   for (;;) { try { await fetch(url + '/api/environment'); break } catch { if (now() - t > 60_000 || server.exitCode !== null) throw Error('it did not start: ' + said); await sleep(5) } }
   const took = now() - t
@@ -235,7 +237,7 @@ try {
   out.wrong_answers = wrong; out.refused = all.flatMap(d => d.refused).length; if (out.refused) console.error(JSON.stringify(all.find(d => d.refused.length).refused[0]))
   out.memory_mb = round(+readFileSync(`/proc/${server.pid}/status`, 'utf8').match(/VmHWM:\s+(\d+)/)[1] / 1000)
   for (const d of [...all, fresh]) d.over.abort()
-} finally { try { server?.kill('SIGKILL') } catch {} rmSync(dir, { recursive: true, force: true }) }
+} finally { try { server?.kill('SIGKILL') } catch {} rmSync(dir, { recursive: true, force: true }); if (mem) rmSync(mem, { recursive: true, force: true }) }
 console.log(JSON.stringify(out, null, 1).replace(/\{\s+"(p50|ms)"[^}]+\}/g, s => s.replace(/\s+/g, ' ')))
 if (option('json')) writeFileSync(option('json'), JSON.stringify(out))
 // On a machine that others keep busy the clock says more about them than about Vampi: compare `press_cpu_ms`.
