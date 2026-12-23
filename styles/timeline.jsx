@@ -170,7 +170,7 @@ export function Home() {
       {list.map((m, i) => {
         const day = i > 0 && dawn(list[i - 1].t) !== dawn(m.t), next = list[i + 1], h = 68 + (day ? 40 : 0)
         const hours = <Stack w={mid} h={h} align="center" justify="end" pad={[0, 0, 20, 0]} bg={{ from: sky(m.t), to: sky(next?.t ?? m.t), angle: 180 }}><Row w="hug" h={26} pad={[8, 0]} radius={6} bg="surface"><Text size={13} weight={600}>{clock(m.t)}</Text></Row></Stack>
-        const side = <Col w={half} h={h} justify="end" pad={phone ? [0, 0, 6, 0] : [0, 14, 6, 14]}>{card(m)}</Col>, name = day && <Row x={phone ? mid + 14 : 14} y={8} h={30}><Text font="didone" size={21} weight={500}>{dayName(m.t)}</Text></Row>
+        const side = <Col w={half} h={h} justify="end" pad={phone ? [0, 0, 6, 0] : [0, 14, 6, 14]}>{card(m)}</Col>, name = day && <Row x={phone ? mid + 14 : 14} y={8} w="hug" h={30}><Text font="didone" size={21} weight={500}>{dayName(m.t)}</Text></Row>
         return <Stack key={m.id} w="fill" h={h}><Row w="fill" h={h} gap={0}>{phone || m.chat ? <>{!phone && <Space w={half} />}{hours}{side}</> : <>{side}{hours}<Space w={half} /></>}</Row>{name}</Stack>
       })}
       {!list.length && <Row pad={16}><Text color="muted">What you use stands here at its hour.</Text></Row>}
