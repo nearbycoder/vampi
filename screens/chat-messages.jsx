@@ -95,8 +95,8 @@ export function Answer({ message }) {
 const ICON = { read: 'eye', search: 'search', change: 'edit', make: 'plus', run: 'code', call: 'plug', check: 'check' }
 
 export function Elapsed({ since, size = 'xs' }) {
-  const s = Math.max(0, Math.floor((useNow(1000) - since) / 1000))
-  return <Text size={size} color="muted" lines={1} minW={size === 'sm' ? 32 : 26} align="end">{Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')}</Text>
+  const s = Math.max(0, Math.floor((useNow(1000) - since) / 1000)), said = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+  return <Text size={size} color="muted" lines={1} minW={Math.max(size === 'sm' ? 32 : 26, Math.ceil(useStyle().sizes[size] * said.length * 0.62))} align="end">{said}</Text>
 }
 
 export function Thought({ message }) {

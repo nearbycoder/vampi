@@ -64,12 +64,13 @@ export function PageAnswer({ chat, frame, onDone }) {
   const busy = chat.status !== 'idle', last = messages.findLast(m => m.role === 'agent' || m.role === 'note'), step = messages.findLast(m => m.role === 'tool' && m.status === 'running')
   const turn = messages.findLast(m => m.role === 'user')?.id, made = changes.filter(c => c.turn === turn && c.did), gone = made.length > 0 && made.every(c => c.undone)
   const line = { w: 'fill', border: 'line', borders: 'b' }
+  const room = Math.min(screen.width, 560) - 120 - useStyle().sizes.sm * 0.62 * ((chat.activity || 'Working').length + 9) // what the detail of a step has beside the rest of its line
   if (ask) return <Col {...line} pad={16}><Question ask={ask} plain /></Col>
   if (busy) return (
     <Row {...line} h={44} gap={10} pad={[0, 8, 0, 14]}>
       <Spinner size={14} />
       <Text size="sm" weight={500} lines={1}>{chat.activity || 'Working'}</Text>
-      <Row grow>{step?.detail && <Text size="sm" color="muted" lines={1}>{step.detail}</Text>}</Row>
+      <Row grow>{step?.detail && room > 70 && <Text size="sm" color="muted" lines={1}>{step.detail}</Text>}</Row>
       <Elapsed from={chat.started_ms} />
       <Button size="sm" kind="quiet" onPress={() => chats.put(chat.id, { status: 'stopping' })}>Stop</Button>
     </Row>
@@ -93,7 +94,8 @@ export function PageAnswer({ chat, frame, onDone }) {
 
 export function Elapsed({ from }) {
   const seconds = Math.max(0, Math.floor((useNow(1000) - (from ?? now())) / 1000))
-  return <Text size="sm" color="muted" lines={1}>{seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}</Text>
+  const said = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`
+  return <Text size="sm" color="muted" lines={1} align="end" minW={Math.ceil(useStyle().sizes.sm * said.length * 0.48)}>{said}</Text>
 }
 
 export function Picked({ picked, picking }) {
