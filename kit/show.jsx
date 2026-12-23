@@ -98,11 +98,11 @@ export function Table({ columns, rows, onRow, empty = 'Nothing here yet' }) {
 
 const short = n => Math.abs(n) >= 1e6 ? +(n / 1e6).toFixed(1) + 'M' : Math.abs(n) >= 1e4 ? Math.round(n / 1e3) + 'k' : Math.abs(n) >= 1e3 ? +(n / 1e3).toFixed(1) + 'k' : String(+n.toFixed(1))
 
-// values: numbers, or several lists of them as series: [{ name, values }]
-export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180, axis = true, color, format = short }) {
+// values: numbers, or several lists of them as series: [{ name, values }]. Bars start at 0; a line whose values lie close together starts at the least, or at `from`.
+export function Chart({ kind = 'bar', values = [], labels = [], series, h = 180, axis = true, from, color, format = short }) {
   const { chart } = useStyle()
   const sets = series ?? [{ values, color }]
-  const all = sets.flatMap(s => s.values), top = Math.max(...all, 0), low = Math.min(...all, 0), span = top - low || 1
+  const all = sets.flatMap(s => s.values), most = Math.max(...all), least = Math.min(...all), base = from ?? (kind !== 'bar' && least > 0 && most - least < most / 2 ? least : 0), top = Math.max(most, base), low = Math.min(least, base), span = top - low || 1
   const n = Math.max(...sets.map(s => s.values.length), 1)
   return (
     <Draw w="fill" h={h}>

@@ -46,6 +46,8 @@ Records are plain objects with an `id`. The list is an array and also has `.get(
 Never change a record in place.
 
 `screen.width`, `screen.height`, `screen.narrow` (a phone). `today()` is `'2026-12-23'`, `today(-1)` yesterday, `now()` milliseconds.
+Time is the person's own: `new Date(now()).getHours()` is the hour on their clock. Only a date that was words, `new Date('2026-12-23')`, is read with
+`getUTCDate` and the like. Never show a clock with the UTC ones.
 `app.open(id, params)`, `app.back()`, `app.params`, `app.page`, `app.pages`, `app.ask(words)` (asks the agent), `app.copy(text)`,
 `app.link(url)`, `app.notify(text)`, `app.setStyle(id)`.
 
@@ -57,7 +59,8 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
 
 - In a `Col`, boxes are as wide as it is and other things as wide as they need. In a `Row` everything is as wide as it needs;
   `grow` takes what is left. Say `w="hug"` for a box that should be no wider than its content. The page scrolls by itself.
-- `w h minW maxW minH maxH`: points, `"fill"`, `"hug"` or `"50%"`. `gap`. `pad`: `16`, `[x, y]` or `[top, right, bottom, left]`.
+- `w h minW maxW minH maxH`: points, `"fill"`, `"hug"` or `"50%"`. `gap`: `12`, or `[x, y]`. `pad`: `16`, `[x, y]` or `[top, right, bottom, left]`.
+- A `Row` with `wrap` moves a child to the next line when it does not fit: give what grows or fills a `minW`, or it shrinks instead.
 - `align` (across) and `justify` (along): `start center end between stretch`. In a `Stack`, `align` is left to right and `justify`
   top to bottom, and a child with `x` and `y` stands exactly there.
 - `bg color border borderW borders` (`"b"`, `"tl"`: only those sides) `radius shadow opacity frost` (blurs what is behind) `clip`.
