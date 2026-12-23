@@ -258,7 +258,7 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
 - Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
   `suggest_bond`, and the question shows exactly what would be added.
 - So that an agent cannot put such an action behind a button of its own, no written view may bring a
-  new one, or take an action whole from a `{template}`. Shipped views keep the ones they have.
+  new one (nor a new `answer` or `setup`), or take an action whole from a `{template}`. Shipped views keep the ones they have.
 - One of the person's own has `fields`: `title`, then `url`, or `command` with `args`, and `needs`, the
   names of its keys. A name is the header the key goes in, or the environment variable. `args` and
   `needs` may each be one line of text, as typed.
