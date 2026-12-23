@@ -1,125 +1,134 @@
 # How Vampi fits together
 
-Vampi is software you change by asking. Every screen is a record in a database. An agent edits the
-record, and every connected device redraws. Nothing recompiles, and no state is lost.
+Vampi is software you change by asking. Every screen is a small program in a database. An agent edits its source, the server checks it, and
+every connected device runs the new version. Nothing is compiled or restarted, and no state is lost.
 
 ```
- phone / laptop / tablet                      a machine you own ("environment")
-┌──────────────────────────┐               ┌───────────────────────────────────────┐
-│ shell: web, desktop,     │  SSE screens  │ apps/server                           │
-│ android, ios             │◄──────────────│  packages/coven    what Vampi decides │
-│  └ packages/client       │  POST actions │  packages/crypt    database (bsqlite) │
-│    draws one node tree   │──────────────►│  packages/harness  claude codex agy … │
-│                          │               │  packages/tap      GitHub, web feeds  │
-└──────────────────────────┘               └───────────────▲───────────────────────┘
-      can hold many environments                           │ MCP: agents read and edit views
+ every client (web, desktop, Android, iOS)                          a machine you own ("environment")
+┌────────────────────────────────────────┐                   ┌───────────────────────────────────────────┐
+│ packages/client   draws, sends what    │  SSE: modules,    │ apps/server                               │
+│                   people do            │  rows, questions  │  packages/coven    decides, checks, keeps │
+│  packages/stage   runs pages           │◄──────────────────│  packages/spell    programs of agents     │
+│   vendor/psychoscript  the engine      │  POST: what a     │  packages/crypt    records, journal, undo │
+│                                        │──────────────────►│  packages/harness  claude codex agy …     │
+└────────────────────────────────────────┘  person did       │  packages/bond     other people's tools   │
+      can hold many environments                             └─────────────▲─────────────────────────────┘
+                                                                           │ MCP: agents read and write
 ```
+
+| Document | |
+|---|---|
+| [PAGES.md](PAGES.md) | The language of pages, as people and agents read it. It is in every agent's prompt |
+| [SCREENS.md](SCREENS.md) | Every kind and action that the built-in screens use |
+| [WIRE.md](WIRE.md) | Between server and client: the live connection and what a client posts |
+| [LIBRARY.md](LIBRARY.md) | How the mini apps are written |
 
 | Part | Job | May touch |
 |---|---|---|
-| `packages/crypt` | Records, journal, undo | `sql.Db`, the clock |
-| `packages/glamour` | View language: check and resolve. `guide.blood` is its reference | nothing |
-| `packages/pulse` | What changed between two screens, and applying it | nothing |
-| `packages/coven` | Every decision: pairing, actions, chats, agent tools, approvals, feeds and crons | `sql.Db`, the clock, randomness |
+| `packages/crypt` | Records, journal, undo, orders and the word index | `sql.Db`, the clock |
+| `packages/pulse` | What changed between two lists of rows, and applying it | nothing |
+| `packages/coven` | Every decision: pairing, modules, actions, chats, agent tools, permission, feeds and crons | `sql.Db`, the clock, randomness, the pack |
+| `packages/spell` | Runs programs that call tools, and says what a person has to be asked | the clock |
 | `packages/veins` | Checks feeds, turns answers into records, works out schedules | nothing |
 | `packages/bond` | Talks to other people's MCP servers, and to services with an HTTP API and a key | network, processes |
 | `packages/tap` | Reads feeds through the `gh` and `curl` programs | processes, DNS, the clock |
-| `packages/lair` | The mark, icons, theme and starter screens | nothing |
 | `packages/harness` | Runs vendor agents and normalises their events | processes, the clock |
+| `packages/stage` | Runs pages and gives what they draw as nodes | nothing |
 | `packages/client` | Client state, drawing, environment list | nothing |
-| `apps/server` | HTTP, threads and processes. Hands every decision to `coven` | the host |
-| `apps/web`, `apps/desktop`, `apps/android`, `apps/ios` | Move bytes between the client core and a server | the platform |
+| `packages/lair` | The mark and the icons | nothing |
+| `apps/server` | HTTP, SSE and threads around `coven` | everything the machine offers |
+| `apps/demo` | `coven` as WebAssembly, for the public site | nothing: the page hands in time, chance and the pack |
 
-**The rule that keeps Vampi OS possible:** packages are pure Blood and reach the world only through
-Blood services in `needs`. Host code lives in `apps/`. No C, JavaScript, Kotlin or Swift holds
-product logic; where a platform demands some, it only moves bytes.
+## Modules
 
-## Everything on screen is a record
+Everything on screen is a module: `kit/*` (parts), `styles/*`, `screens/*`, `pages/<id>` (the person's), `parts/*` (shared by pages) and `apps/<id>`
+(the library). Its hash is the first 16 hex digits of the SHA-256 of its source.
 
-| Record | Holds |
+- **What ships** comes from `kit/`, `styles/`, `screens/` and `library/` in this repository. `scripts/pack.mjs` puts them into one file, `vampi.pack`, which stands
+  beside the server. The server keeps its index in memory and reads a source when it is asked for one, so a library of 50,000 costs a prompt nothing. Shipped modules are not
+  stored in the database, so they follow new versions of Vampi until somebody changes them here. `docs/PAGES.md` and the guide for programs
+  (`packages/spell/guide.md`) are in the pack too.
+- **What was changed here** is a record of the kind `kit`, `styles`, `screens`, `parts` or `pages`, and a source by its hash. So every version stays, undo works on
+  modules as on records, and equal sources are kept once.
+- **Keeping an app** makes a record `pages/<id>` that names the app. It has no source of its own until it is changed.
+- **A change is checked before it is saved.** A source that does not parse, or names what is not there, is refused with the line, the reason and what would be right. The
+  screen never shows a broken version. When a page still fails on a device, the client keeps the last that ran and says so (`failed`), and the agent that wrote it is told.
+- **Drafts.** A person can choose in Settings that agents' changes to pages, screens or styles wait. They are then seen as a preview at `pages/ID@draft` and go live
+  with a press.
+
+`packages/coven/engine.blood` is the only place that knows how a source is read and tried out. For now it looks at brackets, imports and exports
+without running anything (`Glance`). `stage.check`, which runs a page at two sizes and tries every button, takes its place there.
+
+## Records
+
+`packages/crypt` keeps JSON records by kind and id in SQLite (`crypt.db`, readable by its owner alone). Writes to most kinds also go to a journal, so any change can be
+undone alone while nothing later touched the same field. Kinds that Vampi writes all the time (messages, chats, what a feed brings) stay out of it.
+
+**Queries** go through orders kept in memory: which records of a kind have some values, sorted by a field. One is made the first time a query needs it and follows every change
+after that, so a query costs what it gives back and not what there is. Words are found through an index that is learnt in the quiet after start.
+
+**Watchers.** `packages/coven/live.blood` holds each query that some client watches, once, however many watch it. A change reaches those whose kind changed, each works out what is
+different for it from the record that changed, and `packages/coven/seat.blood` sends each client the news since it was last told. A slow line gets less at a time and skips states.
+
+Kinds made by the server (`runs`, `automations`, `connections`, … see [SCREENS.md](SCREENS.md)) are put together from others when somebody watches them, and again when one of
+those changes. They hold no secrets. Tokens, pairing codes, keys of services, what a person allowed and the bytes of waiting programs live in the table `meta`, which no query and no tool reaches.
+
+## What only a person may do
+
+Pages are code that agents write, so a page is never trusted to ask for something on a person's behalf. Answering a question, signing in, installing, pairing, connecting, removing
+a device, allowing an automation and the like come only as **trusted steps** ([WIRE.md](WIRE.md)): the client asks the server for the words of exactly that action, draws them itself, and sends
+a `proof` that stands for both. If the words or the action are others by the time the press arrives, nothing happens. An action of that sort without a proof is refused, whoever sends it.
+`packages/coven/trusted.blood` has them all. Agents have no tool for any of them, and cannot answer a question.
+
+## Agents and their tools
+
+An agent talks to Vampi's own MCP server at `/mcp`, with a token that works only while a turn of its chat runs. The list of tools is the same always, however many services are connected, so vendors
+can keep it in their cache:
+
+| Tool | |
 |---|---|
-| `views/shell` | Navigation and the frame around the open view |
-| `views/<id>` | One view |
-| `views/page` | Drawn over every open view: change this page by asking, and select mode |
-| `views/palette` | Drawn over everything: find a view, a chat or an action by typing |
-| `views/calls` | Drawn over everything while a button's `call` waits: the question, and that it is under way |
-| `views/chat`, `views/chat-messages`, `views/chat-composer`, `views/chat-list` | The chat: its frame, the transcript, where a person writes, and every chat |
-| `views/settings`, `views/settings-<section>` | Settings: agents, bonds (integrations), tides (automations), you |
-| `views/frame-*` | The app's own parts: environment bar and menu, pairing, waiting, offline |
-| `settings/theme`, `settings/look` | Colours; sizes, corners, weights and button styles |
+| `find` `read` | Modules by words, the library included; their source |
+| `edit` `write` `check` | Exact replacements, all or none; a whole module, or one made `from` another with edits; a check without saving |
+| `records` `put_records` `remove` | Records, read as a page does and written many at once |
+| `open` | Shows the person a page or style |
+| `history` `undo` | Versions, and taking back |
+| `suggest_bond` | Asks the person to connect a service |
+| `run` | Runs a program that calls all of these and the tools of connected services as functions |
 
-All of it can be changed by asking. Shipped records follow new versions until someone changes them.
+The system prompt is the rules, [PAGES.md](PAGES.md) and the guide for feeds and crons. It is the same for every chat. What is about this turn comes with the person's words: the
+source of the page in view and of what it imports, unless the agent has it already, a few of its records, what was selected, and one line about connected services.
 
-**One part is fixed on purpose.** If a change makes the screen unusable, Escape three times (or five
-taps in the top left corner) opens a built-in frame with Undo. It is code, so no edit can remove it.
+## Programs
+
+`run` takes the body of an async function in JavaScript. In it `linear.list_issues({ … })` calls a tool of a connected service, `vampi.records('cards')` one of Vampi's own, and
+`find('create issue')` looks tools up. What tools answer stays in the program and only what it returns goes to the agent. `packages/spell/guide.md` is what agents read about it.
+`packages/spell` decides; `packages/coven/spells.blood` gives it the tools, keeps runs, sends calls and shows questions.
+
+- **A tool that changes something asks**, unless the person said otherwise for that tool. Calls that are ready together are one question, with all they would send.
+- **Every value knows which services it came from**, through any computation and also when an `if` depended on it. A call that would send what one service said to another, or to the web, asks and says
+  so. "Always" covers that tool and those sources, and the kind `flows` lists what may pass, to be taken back.
+- **Saving in Vampi does not wash that off.** A record written by a program or a feed keeps the services its content came from in the hidden field `_from`, and a program that reads it gets them back. The same goes for modules.
+  Services an agent has read from in a chat count for everything it does there afterwards, since it may repeat what it saw.
+- **A run outlives a restart.** It is saved as bytes before anything it wants is sent. After a restart a waiting question is still there and its answer still counts. A call that was on its way may have happened: if it changes something, the person is asked
+  whether to do it again. An agent's own runs end with its turn; those of automations wait as long as it takes.
+- A tool whose schema says nothing about what it takes asks each time, unless the person chose otherwise, because Vampi cannot tell a right call from a wrong one.
+- A program computes for at most two seconds in all (waiting is free) in 64 MB, and has no network, files or modules.
 
 ## Feeds and crons
 
-A **feed** (`feeds/<id>`) keeps records up to date from GitHub, a web address, a bond's tool or signed webhooks. A
-**cron** (`crons/<id>`) runs actions on a schedule. Views only show records, so a view over a feed's
-records is live without knowing about the feed. `packages/veins/guide.blood` is the reference.
+A **feed** (`feeds/<id>`) keeps records up to date from GitHub, a web address, a bond's tool or signed webhooks. A **cron** (`crons/<id>`) does something on a schedule. Pages show
+records, so a page over a feed's records is live without knowing about the feed. `packages/veins/guide.blood` is the reference.
 
-- An agent may write either. A feed reads nothing, and a cron starts no agent, until a person allows
-  it. The answer covers exactly what was shown: changing the source, schedule or actions asks again.
-- GitHub is read through the person's own signed-in `gh`. Vampi never sees that login. It polls, 30
-  seconds at the fastest, and slows down when GitHub asks.
+- An agent may write either. A feed reads nothing, and a cron that starts agents or runs a program does nothing, until a person allows it. The answer covers exactly what was shown, a program in
+  full: changing the source, schedule, actions or code asks again.
+- `code` is a program as above, with nobody at a screen: what asks still asks, under Permissions, and the run waits. A feed hands it what was added, changed and removed, marked with where it came from.
+- `do` and `then` are lists of plain actions. There, only tools that never ask may be used.
+- GitHub is read through the person's own signed-in `gh`. Vampi never sees that login. It polls, 30 seconds at the fastest, and slows down when GitHub asks.
 - Web feeds are HTTPS only and never reach private addresses.
-- A feed over a bond (`{"bond","tool","args","items"}`) may only use a tool that reads and whose mode
-  is `auto`. The question names the service, the tool and its arguments. While the service is away the
-  feed waits, says so in `why`, and goes on by itself. An agent has to call the tool with the same
+- A feed over a bond (`{"bond","tool","args","items"}`) may only use a tool that reads and whose mode is `auto`. While the service is away the feed waits, says so in `why`, and goes on by itself. An agent has to call the tool with the same
   arguments before it may write such a feed, and the feed is checked against that answer.
 - What a feed writes stays out of undo, which is for what people and agents did.
-- `then` starts an agent when a feed's data changes, at most every five minutes.
 - A cron that came due while the server was off runs once at start.
-- A person can also run one now, pause it, move it or refuse it in Settings. A refusal stays until the
-  feed or cron changes.
-
-Agents may redraw every view, also those where permission questions appear. So the server reads each
-finished screen once more. A button that answers a question, allows a feed or cron, or lets a tool work
-unasked must carry the answer's own name, and what is allowed must be on the same screen in full, in a
-text without `lines`, `h` or `opacity`. A button that does not is drawn by the server instead, with
-those words. No key presses such a button.
-
-**A known limit.** This checks what a screen says, not where it stands. A misled agent could still lay
-something over a question.
-
-In views both also have `status` (`on`, `needs permission`, `refused`, `paused`, `trouble`), `why`, `note`,
-`words` (when it runs), `about` (what it does), `last_run`, `next_run`, `request` and `terms` (what a
-person is asked to allow, and which version of it), `view` and `view_title` (where its records show).
-
-| Action | |
-|---|---|
-| `{"tide":"crons/brief","task":"run"}` | Also `pause`, `resume`, and `schedule` with `when` (a feed's `every` too) |
-| `{"tide":"feeds/prs","task":"allow","terms":"{t.terms}"}` | Or `refuse`. Fails when `terms` is no longer what is asked |
-
-## This machine
-
-| Action | |
-|---|---|
-| `{"machine":"Studio"}` | Renames it. `--name` counts once, so a restart does not undo this |
-| `{"invite":true}` | Makes a pairing code in `{state.invite}`: one use, ten minutes |
-| `{"del":"devices/ID"}` | Removes a device. Its token stops at once, and its screen says so |
-| `{"look":{"sizes":{"md":16}}}` | Changes parts of `settings/look` and keeps the rest |
-| `{"undo":57}` | Undoes one change and keeps later ones. Fails if a later one touched the same field. `{"undo":true}` undoes the last |
-| `{"original":"views/board"}` | Puts a view or setting that ships with Vampi back as it came |
-| `{"backup":true}` | Writes the whole database to `<data>/copies/vampi-<seconds>.db`, which only its owner can read |
-
-**These, and `tide`, `setup` and `bond`, are for people only.** Agents have no tool for them. Crons and
-feeds may only `add`, `put`, `del`, `toggle` and `ask`, and never touch devices, chats or questions. An
-agent's edit that puts one behind a button is refused, unless the view had that very action already.
-
-Some kinds are made when a view asks for them. They are read-only and hold no secrets:
-
-| Kind | |
-|---|---|
-| `machine` | One record: `version`, `address`, `open` (others can reach it), `inviting`, `records`, `chats`, `views`, `kinds`, `copy` (`path`, `when`, `why`) |
-| `changes?20` | Latest changes: `id` for `undo`, `title`, `of`, `who`, `did`, `when`, `clear` (can be undone alone) |
-| `originals` | Shipped records that differ now: `id`, `title`, `gone` |
-| `open_asks` | Open questions of every chat, with the chat's title as `from`. `asks` has the open chat's |
-| `qr?TEXT` | A QR code as rows: `h`, `runs` (`[{"w","dark"}]`), in points |
-
-`devices` has `name`, `paired_ms`, `here` (connected now) and `seen` (words). `{env.device}` is the
-device that is looking.
 
 ## Provider boundaries
 
@@ -137,109 +146,18 @@ We follow the line T3 Code draws, so accounts stay in good standing.
   because Vampi asks for them itself.
 - Health checks are passive: `--version`, never a session.
 
-## Server API
+## The server
 
-JSON. Errors are `{"error":"words"}` with a 4xx status. `/api/*` answers any origin, because it
-trusts only bearer tokens, never cookies.
+[WIRE.md](WIRE.md) has the routes. `/api/*` answers any origin, because it trusts only bearer tokens, never cookies. The default address is `127.0.0.1:1897`.
 
-| Route | |
-|---|---|
-| `GET /api/environment` | Public: `{"id","name","version","protocol":1}`. A client checks `id` before it sends a token to an address |
-| `POST /api/pair` `{"code","device"}` | `{"token","environment":{"id","name"}}`. Codes are single use, short lived and rate limited |
-| `GET /api/live?client=ID&width=W&height=H` | Bearer. SSE. `event: screen`, data `{"view","title","theme":{name:"#rrggbb"},"look":{},"root":NODE}`, and `event: frame`, data `{"bar","banner","menu","connect","waiting"}`: roots of the `views/frame-*` records, which the client fills in itself so they work offline. Sends both at once, then after each change. With `&knows=patch`, see [Patches](#patches). `event: ping` every 25 seconds means nothing |
-| `POST /api/act` `{"client","do":[ACTION],"form":{}}` | Bearer. Runs actions |
-| `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP. A call to a bond's tool is answered as an event stream that stays open until the answer is there |
-| `POST /hook/{feed}` | A signed delivery for a `{"hook":true}` feed: `X-Hub-Signature-256`, as GitHub sends it |
-| `GET /bond/back` | Where a browser returns after signing in to a bond. It trusts only the `state` of one sign-in, once, and answers with a page that runs nothing |
-| `GET /…` | The web client |
+`packages/coven` runs on one thread and does no I/O of its own: what it wants done outside comes back as a list of `Effect`s, which `apps/server` does and `apps/demo` hands to the page. Agents, services, feeds and sign-ins have
+threads of their own and send news back. A step of a program (`Effect.Cast`) is the exception: `coven.cast_all` does those before anything goes out.
 
-The default address is `127.0.0.1:1897`.
+`lab/stress.mjs` starts a server with 50,000 library entries, 200,000 records and 50 devices and measures what docs/REWRITE.md promises. It also compares every followed answer with a fresh one:
 
-`client` is a random name (`[a-z0-9]{12,}`) a device picks once per environment. Its `state` and
-open view live on the server under it, so a reload changes nothing. A client reports a new size
-with the action `{"screen":{"width":W,"height":H}}`.
-
-Records an agent cannot write: `chats`, `messages`, `asks`, `devices`, `agents`, `bonds`. Tokens, pairing codes
-and what a person has allowed live in the database's `meta` table, which no record tool reaches.
-
-### Patches
-
-A client that adds `&knows=patch` to `/api/live` gets most changes as `event: patch`. One that does not
-keeps getting whole screens. Every event has an SSE `id`, a growing number.
-
-- A `screen` then also has its number: `"id": N`.
-- `patch` is `{"from":N,"to":M,"ops":[OP]}`. It turns the screen the client has under number `from`
-  into number `to`. When `from` is not the number the client has, or an OP names what is not there, the
-  client posts `{"client","do":[],"whole":true}` to `/api/act` and gets a whole screen.
-- When either has `"ack":true`, the client posts `{"client","do":[],"seen":ID}` with its number. The
-  server sends at most about 16 KB more until it hears that. Then it sends one patch from what the
-  client has to what is there by then, so a slow line skips states and never falls behind.
-- After a drop the client connects again with `&last=ID`, the `id` of the last event it got. When
-  nothing was lost, the server goes on from there. Otherwise it starts with a whole screen. The core
-  keeps the last screen up and says nothing about a drop shorter than three seconds.
-
-An OP changes one thing. They run in order. `p` is where: indexes into `children`, from the root,
-in the tree as it is by then. `[]` is the root, and without `p` it is the screen object itself.
-What an OP has of these is done in this order:
-
-| | |
-|---|---|
-| `"cut":[FIELD]` | Removes fields |
-| `"set":{FIELD:VALUE}` | Sets fields |
-| `"edit":{FIELD:[AT,GONE,"words"]}` | In that text, `words` take the place of the `GONE` bytes at byte `AT` of its UTF-8. A streamed answer costs its new words |
-| `"kids":[[FROM,COUNT] or NODE, …]` | The new `children`: runs of the old ones, each used at most once, and new nodes |
-
-`packages/pulse` makes and applies them. `node scripts/bench.mjs` measures what they save and checks
-that a client which followed them has the screen a new client gets.
-
-### Nodes
-
-A resolved NODE has the guide's fields with templates filled, a `key` unique among its siblings, and
-`children`. Clients must ignore fields and types they do not know. `{form.x}` stays unfilled in
-actions; the server fills it from `form`.
-
-## Client core and its shells
-
-`packages/client` (`namespace vampi_client`) does no I/O:
-
-```blood
-pub fn Model.new() -> Model
-pub fn draw(s: Model, mut v: ui.View<Msg>)
-pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
-pub fn receive(mut s: Model, message: str)   // shell to core
-pub fn take(mut s: Model) -> Vec<str>        // core to shell; call after every step
+```sh
+blood build vampi.main --release -o dist/bin/vampi && node lab/stress.mjs
 ```
-
-After `receive`, a shell dispatches `woke()` when `stirs(model)` says that a timer has to start. It
-draws the screen, so a shell that always did it would draw every change twice.
-
-Messages are JSON objects with `t`.
-
-| Shell to core | |
-|---|---|
-| `boot` `{platform, environments:[ENV], here?:url, code?, touch?, acted?}` | First message. `here` is the address the web page came from. `touch` when fingers are the usual way in. `acted: true` when this shell reports how each `act` went |
-| `screen` `{env, screen}`, `patch` `{env, patch}`, `frame` `{env, frame}` | One SSE event of that name |
-| `link` `{env, state, why?}` | `connecting`, `online`, `offline` or `denied` |
-| `acted` `{env, turn, ok}` | How the `act` with that `turn` went. What a person typed is forgotten only when the server took it |
-| `pasted` `{field, text}` | The clipboard, after `paste` |
-| `paired` `{url, token, environment}` / `pair_failed` `{why}` | |
-
-| Core to shell | |
-|---|---|
-| `connect` `{env, url, token, client, width, height, query}` | Hold one SSE connection, retry with backoff, report `link`. `query` goes at the end of the address as it is. After a drop, add `&last=` and the `id` of the last event |
-| `disconnect` `{env}` | |
-| `pair` `{url, code, device}` | |
-| `act` `{env, url, token, body, turn}` | POST `body` to `/api/act` |
-| `copy` `{text}` | Put it on the clipboard |
-| `paste` `{field}` | Read the clipboard, and answer `pasted` |
-| `save` `{environments:[ENV]}` | Persist. Use the platform's secret store where there is one |
-| `open` `{url}` | Open a link outside |
-
-`ENV` is `{id, name, url, token, client}`. A server may not name an event `acted` or `pasted`.
-
-Text fields that a shell draws itself (`packages/client/field.blood`): U+E00A stands for a new line
-inside a field, U+E00B marks the label of a secret one, and U+E00C parts its hint from its spoken name.
-A shell calls `measured` and `measured_mono` with the widths of its real fonts.
 
 ## Harness
 
@@ -257,189 +175,17 @@ The types are in `packages/harness/harness.blood` and `setup.blood`.
 Runs get only Vampi's MCP tools, not files or a shell. The MCP token goes through the environment or
 stdin, never an argument other users can see. It works only while a turn of its chat runs.
 
-## Agents: what is installed, and what a person picks
-
-`agents/<id>` for each of `claude`, `codex`, `antigravity`, `opencode`, installed or not:
-
-| Field | |
-|---|---|
-| `name`, `version`, `latest` | `latest` is blank when unknown |
-| `status` | `ready` or `missing` |
-| `account` | `in`, `out` or `unknown`; `plan` says which kind, such as `Claude Max`. Never an address or a name |
-| `models` | `[{"id","name","about","efforts":["low",...],"effort":"medium"}]`, best first |
-| `model`, `effort` | What new chats start with. Blank is the vendor's default |
-| `how`, `site` | The vendor's install command, shown before it runs, and its page |
-| `limits` | What is used of the plan: `[{"name":"Weekly","used":42,"resets":"Tuesday 09:00"}]`. `used` is percent, `resets` may be blank. Only where the vendor's program documents it (Codex, Antigravity). Read again when Settings opens the agents and after turns, at most every five minutes |
-| `methods` | Ways to sign in: `[{"id","name","about"}]`, the usual one first. A sign-in without a `method` takes that one |
-| `task` | What runs now: blank, `install`, `update`, `sign_in`, `sign_out`, `models` |
-| `step` | One plain line about how far it is |
-| `link`, `code`, `wants_code` | A sign-in in progress: page to open, code to type there, whether a code comes back |
-| `trouble` | Why the last task failed, in words a person can act on |
-
-`models` is a read-only kind with every model of every agent that is ready, for choosing one:
-`{"id":"claude/opus","agent","agent_name","model","name","title","about","star","levels":[{"id","name","usual"}]}`.
-An entry with a blank `model` is what the agent uses by itself. Its levels are those all of its models
-take. The view `model-picker` is made of it.
-
-| Action | |
-|---|---|
-| `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. A model by itself keeps the effort where it has that level. Changes this chat, and what new chats start with |
-| `{"star":"claude/opus"}` | Puts a model among the favourites, or takes it out |
-| `{"agent":"codex","model":"x","for":"new"}` | Leaves the open chat alone. An agent by itself is the one new chats use (`env.agent`); with a model or effort, what new chats with it start with |
-| `{"trust":"antigravity","on":false}` | Ends "Always allow Vampi's own tools" (`trusted` on the record). Only answering one of the agent's questions turns it on; an action cannot |
-| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `usage`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out` (for OpenCode, `method` may name one provider), `cancel` |
-
-Install and update run the vendor's own script or updater, only after a person presses the button.
-
-## Chats and messages
-
-`chats/<id>`: `title`, `agent`, `model`, `effort`, `status` (`idle` or `running`), `activity` (what it
-does now, in words), `started_ms` (the last turn's start, so `-started_ms` sorts by latest use),
-`elapsed` (words, while running), `pinned`, `archived`.
-
-`messages/<chat>.<n>`: `role`, `status`, `text`, `at_ms`, and by role:
-
-| Role | |
-|---|---|
-| `user` | `status` `sent` or `queued`; `about`: `[{"words","rec"}]`, the things that were selected |
-| `agent` | Markdown. `streaming` or `done` |
-| `thought` | What the agent thought. `took` in words |
-| `tool` | `text` in plain words, `detail` (what it acted on, one line), `name`, `input`, `output` (both clipped), `status` `running`, `done` or `failed`, `took` |
-| `note` | Something Vampi says. `failed` when it is trouble, and then `reason` may say which: `signed_out`, `limit`, `missing`, `network`, `busy`, `session` or `model` |
-
-A queued prompt sorts after every other message until it is sent.
-
-Thoughts and tools are steps. Views read four more fields on each, which are worked out and not
-stored: `run` (the id of the first step in this unbroken run), `steps` (how many it has), `left` (how
-many come after this one) and `failed` (how many failed).
-
-| Action | |
-|---|---|
-| `{"unqueue":"MESSAGE"}` | Takes back a prompt that is still `queued` |
-| `{"retry":true}` | Sends the last prompt of this chat again. What followed it leaves the chat; changes to screens and records stay |
-| `{"resend":"words"}` | The same, with other words |
-| `{"rename":"ID","title":"words"}` | |
-| `{"pin":"ID"}`, `{"archive":"ID"}` | On, or off again. A new screen never opens an archived chat; asking in one brings it back |
-| `{"del":"chats/ID"}` | Deletes a chat and its messages |
-
-`{"from":"chats?{state.q}"}` lists the chats that hold all of those words in their title or in one
-message, whatever the case. `match` is the text around the newest one. Blank words list every chat.
-
-## Asking about this page, and selecting things
-
-`{"ask":"...","about":"board"}` sends words about a view; without `about`, the open one. Views
-read that one as `about` (`id`, `title`): in a chat that fills the screen it is the view it was opened from. The agent
-gets the view's JSON and the selected things with the words, so it need not look for them.
-
-**Select mode** is server state of one screen. `{"pick":true}` turns it on. The screen then has
-`"picking": true` and `"picked"`, what is selected, and every node that a view drew has:
-
-- `"at"`: `<view id>#<path>`, the path as `glamour.check` writes it, such as `board#root.children[1]`
-- `"rec"`: `<kind>/<id>` of the innermost record it shows, if any
-
-While `picking`, the client outlines what is under the pointer and a press sends
-`{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page`, `shell`
-and `chat-composer` views keep working, so words can be typed while things are being selected. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
-`picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
-clears the selection and leaves select mode.
-
-`{"picked":"around"}` lets go of the last thing selected and takes the box around it. Nothing
-happens to the selection when the whole view is selected already; the person is told.
-
-**The bar on the page.** `views/page` draws it, so a change is asked for and watched without opening
-the chat. It stands below the page and never over it. Its state is the client's own:
-
-| `state.` | |
-|---|---|
-| `page` | `open` while the bar is there |
-| `asked`, `asked_on` | What was asked in it, and the title of the page it was about |
-| `undone` | Set once the answer's changes were taken back |
-| `page_menu` | Which part of the page menu is open: `main`, `rename`, `icon`, `history` or `delete` |
-
-`{"undo":"turn"}` takes back every change this chat made since it was last asked. What a person or
-another chat changed after that stays. `page.undoable` says whether there is something to take back.
-
-## Pages
-
-The shell draws `views/page` twice, with `"part"` `bar` or `menu`. Both, and `views/palette`, read
-the name `page`:
-
-| `page.` | |
-|---|---|
-| `fixed` | The open view is a built-in part: `shell`, `home`, `chat`, `settings`, `page`, `palette`, `chat-*`, `settings-*` and `frame-*`. It can be changed, never deleted, by people and agents alike |
-| `undoable` | While `state.page` is set: the last answer changed something that can be taken back |
-| `versions` | While `state.page_menu` is `history`: `[{"id","who","when","now"}]`, newest first, at most 30 |
-| `found` | While `state.palette` is `open`: `[{"id","title","icon","kind","detail","keys","on"}]` |
-
-`{"page":"ID","task":"TASK"}` does something to a whole page. Only a person's device may; an agent
-has its record tools, and a cron is refused.
-
-| Task | |
-|---|---|
-| `rename` | With `title` |
-| `copy` | Puts a copy after it, opens it |
-| `up`, `down` | Moves it in the navigation. The order is `settings/nav`, `{"order":["board","home"]}`; views it does not name follow in the order they were made |
-| `put_back` | With `version`, one of `page.versions`. A change like any other, so undo takes it back. Refused when that version is not a valid view any more |
-| `delete` | Refused for a built-in part. What the page showed is kept |
-
-To hide a page, `put` `hidden` on its view. `views` and `chats` in a template come with what a list
-needs: views in the order above and without their `root`; chats with `day` (`today`, `yesterday`, `week`, `month` or `older`),
-`when` in words, and `waits` while the agent waits for an answer.
-
-**Quick search** goes over views, commands, settings, chats and the person's own records for
-`state.find`. The last result always asks an agent, so any words lead somewhere. Commands are the
-field `commands` of `views/palette`: `[{"title","icon","keys","words","if","do"}]`. They are a part of
-the view, so an agent can add one. The shortcuts list shows those with `keys`. `keys` in a command
-only shows; the button that has the same `keys` is what answers to them.
-
-`{"found":"next"}` and `{"found":"back"}` move the mark, `{"found":true}` runs the marked result and
-`{"found":"ID"}` another one. They go by what is typed when they arrive, so Enter never runs a result
-for older words.
-
-`{form.x}` in an action is filled from the form it came with, or else from `state.x` as it is by
-then. An input with `bind` writes to `state`, so its Enter key can use what was just typed.
-
 ## Bonds: other software
 
-A bond connects an MCP server, or a service that has an HTTP API and a key. `bonds/<id>`:
+A bond connects an MCP server, or a service that has an HTTP API and a key. Its record is `bonds/<id>`, which pages see as `connections` and `tools`; keys and tokens never are in either.
 
-`title`, `about`, `icon`, `site`, `via` (`http`, `stdio`, `api`), `url`, `command`, `args`, `on`,
-`status` (`off`, `connecting`, `ready`, `sign_in`, `failed`), `why`, `link` (a sign-in page to open),
-`needs` (`[{"name","label","about","set"}]`: keys it wants, never their values),
-`tools` (`[{"name","about","writes","mode"}]`, `mode` is `auto`, `ask` or `off`).
-
-`catalog` is a read-only kind: well-known services that connect in a press or two. Each has `title`,
-`about`, `icon`, `group`, `site`, `via`, `url` or `command` and `args`, `needs`, `sign_in` (it signs in
-through the browser) and `added` (it is here already). A key in `needs` may be `optional`, or
-`plain` (no secret, so it shows as it is typed), there and in `bonds`.
-
-| Action | |
-|---|---|
-| `{"bond":"linear","task":"add"}` | From the catalog. With `fields`, one of the person's own |
-| `connect`, `disconnect`, `check`, `remove`, `cancel` | |
-| `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key. A blank value changes nothing |
-| `{"bond":"x","task":"forget","name":"key"}` | Deletes a stored key |
-| `{"bond":"","task":"paste","text":"{form.x}"}` | Adds what a server's page shows: `mcpServers` or `servers`, one entry of it, a command or an address. All or nothing. Values in `env` and `headers` become keys, and placeholders such as `<YOUR_KEY>` become keys it still needs |
-| `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
-| `{"bond":"x","task":"tools","writes":true,"mode":"ask"}` | Every tool there is now that writes, or with `false` only reads |
-| `{"bond":"x","task":"code","value":"{form.back}"}` | Ends a sign-in with the whole address the person ended on |
-
-- Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
-  `suggest_bond`, and the question shows exactly what would be added.
-- So that an agent cannot put such an action behind a button of its own, no written view may bring a
-  new one. The same goes for `answer`, `setup`, `machine`, `invite`, `backup`, `tide` and `original`, and
-  for an action taken whole from a `{template}`. Shipped views keep the ones they have.
-- One of the person's own has `fields`: `title`, then `url`, or `command` with `args`, and `needs`, the
-  names of its keys. `"via":"api"` says that `url` is the base address of an API. A name is the header
-  the key goes in, or the environment variable. `args` and `needs` may each be one line of text, as typed.
-- Agents reach a bond's tools through Vampi's own MCP server, as `linear__create_issue`. So every
-  agent has the same tools, and none ever sees a key.
-- Tools that write ask first unless the person says otherwise. The call waits for the answer. Should
-  the agent's program give up before that, the same call made again in that turn picks up where it was.
-- Above 40 tools, or 60 kB of them, agents get `find_tools` and `use_tool` in place of the list.
-- What a tool returns is passed on as content and marked as such. A server's word that a tool only
-  reads is taken as it is.
-- Keys and tokens live in `meta`. They never appear in a record, a view, a log, the journal or an
+- Only a person adds a bond, stores a key or loosens a tool's mode (`auto`, `ask`, `off`). An agent may ask for one with `suggest_bond`, and the question shows exactly what would be added.
+- One of the person's own has `title`, then `url`, or `command` with `args`, and `needs`, the names of its keys. `"via":"api"` says that `url` is the base address of an API. What a server's page says to paste is
+  understood too. A bond cannot be called `vampi` or `web`.
+- Agents reach a bond's tools through programs, or one at a time as `linear__create_issue`, always through Vampi's own MCP server. So every agent has the same tools, and none ever sees a key.
+- Tools that write ask first unless the person says otherwise. The call waits for the answer. Should the agent's program give up before that, the same call or program made again in that turn picks up where it was.
+- What a tool returns is passed on as content and marked as such. A server's word that a tool only reads is taken as it is.
+- Keys and tokens live in `meta`. They never appear in a record, a page, a log, the journal or an
   argument other users can see. `meta` is in the database file, `crypt.db`, as plain text: anyone who can
   read that file has the keys. Vampi makes it and its folder readable by the owner alone (`0600`, `0700`), and
   a copy or backup of it needs the same care.
@@ -453,8 +199,8 @@ servers and `packages/coven/bond_signin.blood` decides.
   Agents never see its address (`link`).
 - Vampi registers itself as `Vampi`, or uses the person's own `client_id` and `client_secret`. Those go
   only to the authorization server they were first used with.
-- The browser returns to `http://127.0.0.1:PORT/bond/back`, or to `--url` when that is https. Views
-  read the address as `env.back`. On another device the loopback page does not open, so the person
+- The browser returns to `http://127.0.0.1:PORT/bond/back`, or to `--url` when that is https. Settings
+  shows it. On another device the loopback page does not open, so the person
   pastes its address.
 - Addresses named by a server must be https and public, and no redirect is followed. A bond on
   loopback may also use loopback. A bond on a private network therefore cannot sign in this way.
@@ -466,19 +212,8 @@ servers and `packages/coven/bond_signin.blood` decides.
 
 ### In pages
 
-`{"call":"linear/create_issue","args":{"title":"{form.title}"},"then":[ACTION],"mark":"x"}` uses a bond's
-tool from a button. `then` runs once it worked. `mark` is any word, to find the call again in `calls`.
-
-- Whoever drew the button chose its words, so a press is not enough for a tool whose mode is `ask`.
-  Vampi asks on the screen that pressed, in `views/calls`, whether a chat is open or not. A tool that is
-  `auto` runs at once, and one that is `off` is refused. In feeds and crons only `auto` tools run.
-- A call that fails says why in `state.notice`, or in the `why` of the feed or cron it came from.
-- Drafts left blank are left out of `args`, and typed text becomes the number the tool asks for.
-- `calls` is a name every view can read: what this screen waits for, as `[{"id","service","tool","title",
-  "lines":[{"name","value"}],"mark","state","slow"}]`. `state` is `asking` or `sent`; `slow` is set after a
-  moment. `{"answer":ID,"option":"once"}`, `always` or `deny` answers it, from that screen only. A question
-  nobody answers goes after ten minutes. `views/calls` can be redrawn but not deleted, and has to keep
-  showing the service, the tool and the arguments. A shell without it gets it anyway.
+`app.do({ call: 'linear/create_issue', args: { … }, then: [ACTION] })` uses a tool from a button. `then` runs once it worked. Page code chose the words on that button, so a press is not enough for a tool that asks: the client asks above
+the page, with the service, the tool and all it would be sent. A tool that is `auto` runs at once, and one that is `off` is refused.
 
 ### Services with an API and a key
 

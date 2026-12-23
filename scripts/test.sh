@@ -6,11 +6,12 @@ export PATH="$HOME/.blood/bin:$PATH"
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 start() { name=$1; shift; { "$@" >"$logs/$name" 2>&1; echo $? >"$logs/$name.code"; } & }
-start core blood test packages/crypt packages/glamour packages/pulse packages/veins packages/tap packages/harness packages/bond apps/demo
-start coven blood test packages/coven packages/lair
+start core blood test packages/crypt packages/pulse packages/veins packages/spell packages/tap packages/harness packages/bond
+start coven blood test packages/coven
 start client scripts/test-client.sh
 [ "$(uname)" = Linux ] && command -v bwrap >/dev/null && start phones scripts/test-client.sh apps/android/shell
 start desktop scripts/desktop.sh test
+start pack node scripts/pack.mjs --out "$logs/vampi.pack"
 wait
 bad=0
 for code in "$logs"/*.code; do
