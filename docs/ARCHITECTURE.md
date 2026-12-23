@@ -19,6 +19,7 @@ record, and every connected device redraws. Nothing recompiles, and no state is 
 |---|---|---|
 | `packages/crypt` | Records, journal, undo | `sql.Db`, the clock |
 | `packages/glamour` | View language: check and resolve. `guide.blood` is its reference | nothing |
+| `packages/pulse` | What changed between two screens, and applying it | nothing |
 | `packages/coven` | Every decision: pairing, actions, chats, agent tools, approvals, feeds and crons | `sql.Db`, the clock, randomness |
 | `packages/veins` | Checks feeds, turns answers into records, works out schedules | nothing |
 | `packages/bond` | Talks to other people's MCP servers | network, processes |
@@ -92,7 +93,7 @@ trusts only bearer tokens, never cookies.
 |---|---|
 | `GET /api/environment` | Public: `{"id","name","version","protocol":1}`. A client checks `id` before it sends a token to an address |
 | `POST /api/pair` `{"code","device"}` | `{"token","environment":{"id","name"}}`. Codes are single use, short lived and rate limited |
-| `GET /api/live?client=ID&width=W&height=H` | Bearer. SSE. `event: screen`, data `{"view","title","theme":{name:"#rrggbb"},"look":{},"root":NODE}`, and `event: frame`, data `{"bar","banner","menu","connect","waiting"}`: roots of the `views/frame-*` records, which the client fills in itself so they work offline. Sends both at once, then after each change. `event: ping` every 25 seconds means nothing |
+| `GET /api/live?client=ID&width=W&height=H` | Bearer. SSE. `event: screen`, data `{"view","title","theme":{name:"#rrggbb"},"look":{},"root":NODE}`, and `event: frame`, data `{"bar","banner","menu","connect","waiting"}`: roots of the `views/frame-*` records, which the client fills in itself so they work offline. Sends both at once, then after each change. With `&knows=patch`, see [Patches](#patches). `event: ping` every 25 seconds means nothing |
 | `POST /api/act` `{"client","do":[ACTION],"form":{}}` | Bearer. Runs actions |
 | `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP |
 | `POST /hook/{feed}` | A signed delivery for a `{"hook":true}` feed: `X-Hub-Signature-256`, as GitHub sends it |
@@ -106,6 +107,37 @@ with the action `{"screen":{"width":W,"height":H}}`.
 
 Records an agent cannot write: `chats`, `messages`, `asks`, `devices`, `agents`, `bonds`. Tokens, pairing codes
 and what a person has allowed live in the database's `meta` table, which no record tool reaches.
+
+### Patches
+
+A client that adds `&knows=patch` to `/api/live` gets most changes as `event: patch`. One that does not
+keeps getting whole screens. Every event has an SSE `id`, a growing number.
+
+- A `screen` then also has its number: `"id": N`.
+- `patch` is `{"from":N,"to":M,"ops":[OP]}`. It turns the screen the client has under number `from`
+  into number `to`. When `from` is not the number the client has, or an OP names what is not there, the
+  client posts `{"client","do":[],"whole":true}` to `/api/act` and gets a whole screen.
+- When either has `"ack":true`, the client posts `{"client","do":[],"seen":ID}` with its number. The
+  server sends at most about 16 KB more until it hears that. Then it sends one patch from what the
+  client has to what is there by then, so a slow line skips states and never falls behind.
+- After a drop the client connects again with `&last=ID`, the `id` of the last event it got. When
+  nothing was lost, the server goes on from there. Otherwise it starts with a whole screen.
+
+An OP changes one thing. They run in order. `p` is where: indexes into `children`, from the root,
+in the tree as it is by then. `[]` is the root, and without `p` it is the screen object itself.
+What an OP has of these is done in this order:
+
+| | |
+|---|---|
+| `"cut":[FIELD]` | Removes fields |
+| `"set":{FIELD:VALUE}` | Sets fields |
+| `"edit":{FIELD:[AT,GONE,"words"]}` | In that text, `words` take the place of the `GONE` bytes at byte `AT` of its UTF-8. A streamed answer costs its new words |
+| `"kids":[[FROM,COUNT] or NODE, …]` | The new `children`: runs of the old ones, each used at most once, and new nodes |
+
+`packages/pulse` makes and applies them. `node scripts/bench.mjs` measures what they save and checks
+that a client which followed them has the screen a new client gets.
+
+### Nodes
 
 A resolved NODE has the guide's fields with templates filled, a `key` unique among its siblings, and
 `children`. Clients must ignore fields and types they do not know. `{form.x}` stays unfilled in
@@ -128,13 +160,13 @@ Messages are JSON objects with `t`.
 | Shell to core | |
 |---|---|
 | `boot` `{platform, environments:[ENV], here?:url, code?}` | First message. `here` is the address the web page came from |
-| `screen` `{env, screen}`, `frame` `{env, frame}` | One SSE event of that name |
+| `screen` `{env, screen}`, `patch` `{env, patch}`, `frame` `{env, frame}` | One SSE event of that name |
 | `link` `{env, state, why?}` | `connecting`, `online`, `offline` or `denied` |
 | `paired` `{url, token, environment}` / `pair_failed` `{why}` | |
 
 | Core to shell | |
 |---|---|
-| `connect` `{env, url, token, client, width, height}` | Hold one SSE connection, retry with backoff, report `link` |
+| `connect` `{env, url, token, client, width, height, query}` | Hold one SSE connection, retry with backoff, report `link`. `query` goes at the end of the address as it is. After a drop, add `&last=` and the `id` of the last event |
 | `disconnect` `{env}` | |
 | `pair` `{url, code, device}` | |
 | `act` `{env, url, token, body}` | POST `body` to `/api/act` |

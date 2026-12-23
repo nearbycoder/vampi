@@ -1,0 +1,38 @@
+namespace crypt
+
+priv fn text_of(all: Vec<Span>) -> str { std.text.join([ "${s.kind}:${s.from}:${s.to.trim()}" for s in all ], ", ") }
+
+test "every statement of the crypt is known by what it touches" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        provide { crypt.Watched } {
+            Watch.look()
+            let _ = all("cards")?
+            let _ = get("chats", "c1")?
+            let _ = under("messages", "c1", 5)?
+            let _ = meta("theme")?
+            assert text_of(Watch.seen()) == "cards::, chats:c1:c1, messages:c1.:c1/, meta/:theme:theme"
+            assert Watch.stirred().len() == 0
+
+            put("cards", "a", obj(r#"{"n":1}"#), "me")?
+            assert text_of(Watch.stirred()) == "cards:a:a, meta/:seq:seq, journal/::"
+            put("messages", "c1.0000000001", obj("{}"), "me")?
+            delete("messages", "c1.0000000001", "me")?
+            assert text_of(Watch.stirred()) == "messages:c1.0000000001:c1.0000000001, meta/:seq:seq"
+            let _ = undo()?
+            assert text_of(Watch.stirred()) == "cards:a:a, journal/::"
+            drop_meta("theme")?
+            assert text_of(Watch.stirred()) == "meta/:theme:theme"
+            assert Watch.seen().len() == 0
+        }
+    }
+}
+
+test "a screen looks again only when something it read was written" {
+    let messages = Span { kind: "messages", from: "c1.", to: "c1/" }
+    assert messages.meets(one_name("messages", "c1.0000000007")) && one_name("messages", "c1.0000000007").meets(messages)
+    assert !messages.meets(one_name("messages", "c2.0000000007")) && !messages.meets(one_name("messages", "c10.0000000007"))
+    assert !messages.meets(one_name("cards", "c1.0000000007")) && one_name("cards", "a").meets(Span { kind: "cards" })
+    assert Span {}.meets(messages) && messages.meets(Span {})
+    assert one_name("cards", "a").meets(one_name("cards", "a")) && !one_name("cards", "a").meets(one_name("cards", "ab"))
+}

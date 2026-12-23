@@ -3,7 +3,7 @@
 namespace vampi_mobile
 
 /// What a connection needs to know. `env` is the id the address must answer with.
-pub struct Link { env: str, url: str, token: str, client: str, width: u64, height: u64 }
+pub struct Link { env: str, url: str, token: str, client: str, width: u64, height: u64, query: str = "" }
 
 pub struct Act { url: str, token: str, body: str }
 
@@ -115,13 +115,14 @@ pub fn forwarded(env: str, event: str, data: str) -> str {
 enum Ended { Stopped, Denied, Stranger, Dropped { why: str, was_online: bool } }
 
 /// Holds one connection until it ends. `quiet` skips the connecting notice for a routine renewal.
-fn hold_once(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tasks.CancelToken, quiet: bool) -> Ended needs { Wire, Host } {
+/// `last` is the number of the last event, so the server needs to send only what came after it.
+fn hold_once(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tasks.CancelToken, quiet: bool, mut last: u64) -> Ended needs { Wire, Host } {
     let online = false
     if !quiet { say_link(mail, l.env, "connecting", "") }
     try {
         let url = base(l.url)
         if !is_env(url, l.env)? { return .Stranger }
-        let r = request(.Get, "$url/api/live?client=${l.client}&width=${l.width}&height=${l.height}", l.token)?
+        let r = request(.Get, "$url/api/live?client=${l.client}&width=${l.width}&height=${l.height}${if last > 0 { "&last=$last" } else { "" }}${if l.query.len() > 0 { "&${l.query}" } else { "" }}", l.token)?
         r.timeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: 20_000, total_ms: 0, idle_ms: 90_000 }
         let s = http.HttpStream.open_with_cancel(r, policy(.None), stop)?
         defer http.HttpStream.close(move s)
@@ -134,6 +135,7 @@ fn hold_once(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tas
             let .Some(ev) = s.next_sse_with_cancel(mut parser, stop)? else { break }
             // Every named event goes to the core as it came, so a new kind needs no new app.
             if !ev.event.is_empty() && !ev.data.is_empty() { say(mail, forwarded(l.env, ev.event, ev.data)) }
+            last = std.num.parse_u64(ev.id) ?? last
         }
         .Dropped { why: "The connection closed.", was_online: true }
     } catch {
@@ -144,8 +146,9 @@ fn hold_once(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tas
 fn hold(mail: std.sync.Shared<std.sync.Mutex<Mail>>, l: Link, stop: std.tasks.CancelToken) needs { Wire, Host } {
     let wait = RETRY_FIRST_MS
     let quiet = false
+    let last: u64 = 0
     while !stop.is_cancelled() {
-        match hold_once(mail, l, stop, quiet) {
+        match hold_once(mail, l, stop, quiet, mut last) {
             .Stopped => return
             .Denied => {
                 say_link(mail, l.env, "denied", "This device is no longer paired.")

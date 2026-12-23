@@ -60,8 +60,9 @@ drawLines.of = (text, face, size, width) => {
 
 // Messages
 
-function tell(message) {
-  const bytes = encoder.encode(JSON.stringify(message))
+function tell(message) { pass(JSON.stringify(message)) }
+function pass(text) {
+  const bytes = encoder.encode(text)
   guard(() => e.tell_client(handle, put(bytes), bytes.length))
   host.send()
 }
@@ -113,7 +114,7 @@ function disconnect({ env }) {
 }
 function connect(m) {
   disconnect(m)
-  const l = { env: m.env, up: false, over: false, queue: [], wake: null, abort: null }
+  const l = { env: m.env, up: false, over: false, queue: [], wake: null, abort: null, last: '' }
   l.stop = () => { l.over = true; l.abort?.abort(); l.wake?.() }
   lines.set(m.env, l)
   hold(l, m)
@@ -146,7 +147,9 @@ async function listen(l, m, link, reached) {
   const who = await fetch(`${m.url}/api/environment`, { signal, cache: 'no-store' })
   if (!who.ok || (await who.json()).id !== m.env) throw Error('Another machine answers at this address.')
   const q = new URLSearchParams({ client: m.client, width: m.width, height: m.height })
-  const r = await fetch(`${m.url}/api/live?${q}`, { signal, cache: 'no-store', headers: { Authorization: `Bearer ${m.token}` } })
+  // After a drop the server needs to send only what came after the last event.
+  if (l.last) q.set('last', l.last)
+  const r = await fetch(`${m.url}/api/live?${q}${m.query ? `&${m.query}` : ''}`, { signal, cache: 'no-store', headers: { Authorization: `Bearer ${m.token}` } })
   if (r.status === 401) { link('denied'); lines.delete(l.env); l.over = true; return true }
   if (!r.ok || !r.body) throw Error(`The server answered ${r.status}.`)
   reached()
@@ -167,15 +170,18 @@ async function listen(l, m, link, reached) {
       for (let cut; (cut = text.search(/\r?\n\r?\n/)) >= 0;) {
         const block = text.slice(0, cut)
         text = text.slice(cut).replace(/^\r?\n\r?\n/, '')
-        let event = '', data = []
+        let event = '', data = [], id = ''
         for (const line of block.split(/\r?\n/)) {
           if (line.startsWith('event:')) event = line.slice(6).trim()
+          else if (line.startsWith('id:')) id = line.slice(3).trim()
           else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
         }
         if (!event || !data.length || OURS.has(event) || l.over) continue
-        let value
-        try { value = JSON.parse(data.join('\n')) } catch { continue }
-        tell({ t: event, env: l.env, [event]: value })
+        // It goes on as it came, but only when it is one value: more could pose as a message of ours.
+        const name = JSON.stringify(event), value = data.join('\n')
+        try { JSON.parse(value) } catch { continue }
+        pass(`{"t":${name},"env":${JSON.stringify(l.env)},${name}:${value}}`)
+        if (id) l.last = id
       }
     }
   } finally { clearTimeout(quiet) }

@@ -10,9 +10,6 @@ priv const PING_MS: u64 = 25_000
 /// Fixed facts about this process.
 priv struct Nest { work: str, web: str, mcp_url: str }
 
-/// One connected screen and the last thing it was sent.
-priv struct Seat { conn: http.ConnId, who: coven.Who, last: str = "", frame: str = "" }
-
 /// A running agent and the token its tool calls carry.
 priv struct Live { token: str, run: coven.Run }
 
@@ -20,7 +17,10 @@ priv struct Live { token: str, run: coven.Run }
 /// another, so it stays the same; `/mcp` still takes it only while a turn is in [[Den.runs]].
 priv struct Pass { chat: str, agent: str, token: str }
 
-priv struct Den { seats: Vec<Seat> = [], runs: Vec<Live> = [], passes: Vec<Pass> = [], dirty: bool = false }
+/// `gone` are seats of closed connections. `last` numbers events: it starts at the time of the
+/// start, so a client that was here before a restart cannot name one of ours. `due` is when everyone
+/// may be sent changes again.
+priv struct Den { seats: Vec<Seat> = [], gone: Vec<Seat> = [], frame: Frame = Frame {}, last: u64 = 0, due: u64 = 0, runs: Vec<Live> = [], passes: Vec<Pass> = [], dirty: bool = false }
 
 /// The token for this agent in this chat, made at its first turn. Blank when the machine gives no
 /// randomness.
@@ -50,9 +50,9 @@ priv linear struct Hall {
     zone: time.TimeZone
 }
 
-fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.Env } {
+fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.Env, std.sys.Clock } {
     Hall {
-        den: std.sync.Mutex.new(Den {})
+        den: std.sync.Mutex.new(Den { last: crypt.now_ms().to_u64() })
         jobs: std.sync.Channel.unbounded()
         events: std.sync.Channel.unbounded()
         chores: std.sync.Channel.unbounded()
@@ -91,8 +91,6 @@ priv fn release(move h: Hall) needs { std.sys.Process } {
     std.sync.Channel.release(move replies)
     harness.Control.release(move control)
 }
-
-priv fn is_dirty(h: Hall) -> bool { std.sync.Mutex.with(h.den) { mut d => d.dirty } }
 
 priv fn mark(h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.dirty = true } }
 
@@ -194,24 +192,9 @@ priv fn end(chat: str, trouble: str, h: Hall)
     perform(fx, h)?
 }
 
-/// Sends every connected screen that now looks different.
-priv fn show(h: Hall) needs { sql.Db, http.SseHub } fails { sql.Error } {
-    let seats = std.sync.Mutex.with(h.den) { mut d =>
-        d.dirty = false
-        std.mem.take(mut d.seats)
-    }
-    let frame = coven.frame()?
-    for s in mut seats {
-        if frame != s.frame && http.SseHub.push_to(s.conn, http.SseFrame { event: "frame", data: frame.clone() }) { s.frame = frame.clone() }
-        let now = coven.screen(s.who)?
-        if now != s.last && http.SseHub.push_to(s.conn, http.SseFrame { event: "screen", data: now.clone() }) { s.last = now }
-    }
-    std.sync.Mutex.with(h.den) { mut d => d.seats = seats.clone() }
-}
-
 priv fn ping(h: Hall) needs { http.SseHub } {
-    let seats = std.sync.Mutex.with(h.den) { mut d => d.seats.clone() }
-    for s in seats { let _ = http.SseHub.push_to(s.conn, http.SseFrame { event: "ping", data: "{}" }) }
+    let conns = std.sync.Mutex.with(h.den) { mut d => [ s.conn for s in d.seats ] }
+    for c in conns { let _ = http.SseHub.push_to(c, http.SseFrame { event: "ping", data: "{}" }) }
 }
 
 /// Takes in what feeds read, and starts whatever is due. `true` when a screen may have changed.
@@ -229,7 +212,7 @@ priv fn flow(h: Hall) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random, std
 }
 
 /// The server's heartbeat, on the same thread as every request.
-priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
+priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Watch, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
     let beats: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
@@ -242,7 +225,7 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Ra
             if beat % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
             look_again(beat, h)
-            if is_dirty(h) { show(h)? }
+            if is_due(h) { show(h)? }
         } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
         .Continue
     }
