@@ -1,0 +1,208 @@
+Teaches the renderer of ui.android 0.0.19 to draw strokes, which it leaves out, so that the logo,
+icons and line charts show. scripts/build-android.sh applies this to its own copy.
+--- a/host/vulkan_android.c
++++ b/host/vulkan_android.c
+@@ -51,6 +51,9 @@
+ 
+ #include "../../ui_clips.h"
+ #include "shaders_spv.h"
++static const uint32_t k_vampi_quad_frag_spv[] =
++#include "quad_frag.spv.inc"
++;
+ #include "vulkan_text_android.h"
+ 
+ #define BLOOD_VK_FRAMES                     2u
+@@ -76,6 +79,7 @@
+ _Static_assert(offsetof(VkQuadGpu, shadow) == 96u, "VkQuadGpu.shadow offset");
+ _Static_assert(offsetof(VkQuadGpu, meta) == 112u, "VkQuadGpu.meta offset");
+ _Static_assert(offsetof(VkQuadGpu, clip_radii) == 128u, "VkQuadGpu.clip_radii offset");
++_Static_assert(sizeof(StrokeInst) <= sizeof(QuadInst) && _Alignof(StrokeInst) <= _Alignof(QuadInst), "strokes fit the quad scratch");
+ _Static_assert(sizeof(blood_f16x4) == sizeof(uint16_t[4]), "blood_f16x4 must be 8 bytes");
+ _Static_assert(sizeof(blood_f32x4) == sizeof(float[4]), "blood_f32x4 must be 16 bytes");
+ 
+@@ -396,6 +400,40 @@
+     return out_n;
+ }
+ 
++// Vampi: strokes share the quads' buffer and pipeline as one more kind, which quad.frag draws. Whole
++// lines and curves only: it has no arcs, dashes or partly drawn curves.
++#define VAMPI_QUAD_STROKE 6u
++
++static uint32_t vk_unpack_strokes(
++    VkQuadGpu *dst, const StrokeInst *s, uint32_t n, const ClipRect *clips, uint32_t fb_cn,
++    uint32_t bands[BLOOD_VK_TEXT_BUCKETS]) {
++    uint32_t out_n = 0u;
++    for (uint32_t i = 0u; i < n; i++) {
++        float c[4], e[4];
++        memcpy(c, &s[i].ctrl, sizeof(c));
++        memcpy(e, &s[i].end_w, sizeof(e));
++        if (s[i].meta[3] > 1u || !vk_finite4(c) || !vk_finite4(e)) continue;
++        VkQuadGpu g = { .meta = { VAMPI_QUAD_STROKE, s[i].meta[2] } };
++        float pad = e[2] + 1.0f;
++        g.rect[0] = fminf(c[0], fminf(c[2], e[0])) - pad;
++        g.rect[1] = fminf(c[1], fminf(c[3], e[1])) - pad;
++        g.rect[2] = fmaxf(c[0], fmaxf(c[2], e[0])) + pad - g.rect[0];
++        g.rect[3] = fmaxf(c[1], fmaxf(c[3], e[1])) + pad - g.rect[1];
++        uint32_t ci = s[i].meta[0];
++        if (ci != UI_NO_CLIP) {
++            if (clips == NULL || ci >= fb_cn) continue;
++            memcpy(g.clip, &clips[ci].rect, sizeof(g.clip));
++            memcpy(g.clip_radii, &clips[ci].radii, sizeof(g.clip_radii));
++        }
++        memcpy(g.radii, c, sizeof(c));
++        memcpy(g.border, e, sizeof(e));
++        vk_unpack_f16x4(g.fill, &s[i].ink);
++        dst[out_n++] = g;
++        bands[((s[i].meta[2] & UI_STROKE_OVERLAY) != 0u ? 256u : 0u) | ui_stroke_band(&s[i])]++;
++    }
++    return out_n;
++}
++
+ static bool vk_has_ext(const VkExtensionProperties *exts, uint32_t n, const char *name) {
+     for (uint32_t i = 0u; i < n; i++) {
+         if (strcmp(exts[i].extensionName, name) == 0) return true;
+@@ -554,7 +592,7 @@
+ 
+ static bool vk_create_pipeline(BloodAndroidRenderer *r) {
+     const VkShaderModuleCreateInfo vci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof(k_blood_android_quad_vert_spv), .pCode = k_blood_android_quad_vert_spv };
+-    const VkShaderModuleCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof(k_blood_android_quad_frag_spv), .pCode = k_blood_android_quad_frag_spv };
++    const VkShaderModuleCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof(k_vampi_quad_frag_spv), .pCode = k_vampi_quad_frag_spv };
+     VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE, mod_tmp = VK_NULL_HANDLE;
+     VkResult rc = r->vk.CreateShaderModule(r->device, &vci, NULL, &mod_tmp);
+     if (rc != VK_SUCCESS) { vk_note_err(r, rc); return false; }
+@@ -993,6 +1031,7 @@
+ static bool vk_record_frame(
+     BloodAndroidRenderer *r, const BloodVkFrame *f, uint32_t frame_idx, uint32_t img_idx,
+     uint32_t draw_nq, const uint32_t quad_bands[BLOOD_VK_TEXT_BUCKETS],
++    uint32_t draw_ns, const uint32_t stroke_bands[BLOOD_VK_TEXT_BUCKETS],
+     const BloodVkTextFramePrep *tprep) {
+     const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+     VkResult rc = r->vk.ResetCommandPool(r->device, f->cmd_pool, 0u);
+@@ -1009,7 +1048,7 @@
+     r->vk.CmdBeginRenderPass(f->cmd_buf, &rp, VK_SUBPASS_CONTENTS_INLINE);
+     r->vk.CmdSetViewport(f->cmd_buf, 0u, 1u, &vp);
+     r->vk.CmdSetScissor(f->cmd_buf, 0u, 1u, &sc);
+-    if (draw_nq > 0u || tprep->total_quads > 0u) {
++    if (draw_nq > 0u || draw_ns > 0u || tprep->total_quads > 0u) {
+         float s = (isfinite(r->scale) && r->scale > 0.0f) ? r->scale : 1.0f;
+         bool swap_axes = vk_transform_swaps_axes(r->pre_transform);
+         float vp_w = (float)(swap_axes ? r->extent.height : r->extent.width) / s;
+@@ -1018,17 +1057,19 @@
+         const VkQuadPushConstants pc = { { vp_w, vp_h }, s, rot };
+         const BloodVkTextPush tpc = { { vp_w, vp_h }, s, rot };
+         const VkDeviceSize off = 0u;
+-        uint32_t bound = 0u, q_off = 0u, t_off = 0u;
++        uint32_t bound = 0u, q_off = 0u, s_off = draw_nq, t_off = 0u;
+         for (uint32_t b = 0u; b < BLOOD_VK_TEXT_BUCKETS; b++) {
+-            if (quad_bands[b] > 0u) {
++            if (quad_bands[b] > 0u || stroke_bands[b] > 0u) {
+                 if (bound != 1u) {
+                     r->vk.CmdBindPipeline(f->cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, r->pipeline);
+                     r->vk.CmdPushConstants(f->cmd_buf, r->pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, sizeof(pc), &pc);
+                     r->vk.CmdBindVertexBuffers(f->cmd_buf, 0u, 1u, &f->vb, &off);
+                     bound = 1u;
+                 }
+-                r->vk.CmdDraw(f->cmd_buf, 6u, quad_bands[b], 0u, q_off);
++                if (quad_bands[b] > 0u) r->vk.CmdDraw(f->cmd_buf, 6u, quad_bands[b], 0u, q_off);
+                 q_off += quad_bands[b];
++                if (stroke_bands[b] > 0u) r->vk.CmdDraw(f->cmd_buf, 6u, stroke_bands[b], 0u, s_off);
++                s_off += stroke_bands[b];
+             }
+             if (tprep->band_counts[b] > 0u) {
+                 if (bound != 2u) {
+@@ -1250,7 +1291,7 @@
+     const IconRun *icons, uint32_t ni, const TextRun *runs, uint32_t nr, const uint8_t *bytes,
+     uint64_t nb, const StrokeInst *lines, uint32_t nl, const ImageInst *images, uint32_t nm,
+     const ClipRect *clips, uint32_t nc, bool offscreen) {
+-    (void)tri; (void)nt; (void)icons; (void)ni; (void)lines; (void)nl; (void)images; (void)nm;
++    (void)tri; (void)nt; (void)icons; (void)ni; (void)images; (void)nm;
+     if (r == NULL || offscreen || r->device_lost || (nq > 0u && q == NULL)) return 0uLL;
+ 
+     struct timespec t0 = { 0 };
+@@ -1280,14 +1321,23 @@
+     // Partition, grow, and upload before acquiring so OOM never strands an acquired image or semaphore.
+     uint32_t fb_cn = (clips == NULL) ? 0u : (nc > UI_CLIP_CAP ? UI_CLIP_CAP : nc);
+     uint32_t quad_bands[BLOOD_VK_TEXT_BUCKETS] = { 0 };
+-    uint32_t draw_nq = 0u;
+-    if (dst_cap > 0u) {
+-        if (!vk_ensure_scratch(r, dst_cap)) goto drop;
++    uint32_t stroke_bands[BLOOD_VK_TEXT_BUCKETS] = { 0 };
++    uint32_t draw_nq = 0u, draw_ns = 0u;
++    if (lines == NULL) nl = 0u;
++    if (nl > BLOOD_VK_MAX_QUADS - dst_cap) nl = BLOOD_VK_MAX_QUADS - dst_cap;
++    if (dst_cap + nl > 0u) {
++        // The scratch is sized in quads, which are larger than strokes, so it holds either.
++        if (!vk_ensure_scratch(r, dst_cap > nl ? dst_cap : nl)) goto drop;
+         uint32_t base_n = 0u, ov_n = 0u;
+         ui_partition_quads_banded(q, nq, fb_cn, r->quad_scratch, dst_cap, &base_n, NULL, NULL, &ov_n, NULL, NULL);
+         uint32_t part_nq = base_n + ov_n;
+-        if (!vk_ensure_vb(r, f, part_nq)) goto drop;
++        if (!vk_ensure_vb(r, f, part_nq + nl)) goto drop;
+         if (part_nq > 0u) draw_nq = vk_unpack_quads((VkQuadGpu *)f->vb_mapped, r->quad_scratch, part_nq, clips, fb_cn, quad_bands);
++        if (nl > 0u) {
++            StrokeInst *sorted = (StrokeInst *)(void *)r->quad_scratch;
++            ui_partition_strokes_banded(lines, nl, fb_cn, sorted, nl, &base_n, NULL, NULL, &ov_n, NULL, NULL);
++            draw_ns = vk_unpack_strokes((VkQuadGpu *)f->vb_mapped + draw_nq, sorted, base_n + ov_n, clips, fb_cn, stroke_bands);
++        }
+     }
+     BloodVkTextFramePrep tprep = { 0 };
+     if (r->text_pass != NULL && !r->text_disabled) {
+@@ -1347,7 +1397,7 @@
+     }
+     r->images_in_flight[img_idx] = f->in_flight;
+ 
+-    if (!vk_record_frame(r, f, r->frame_index, img_idx, draw_nq, quad_bands, &tprep)) {
++    if (!vk_record_frame(r, f, r->frame_index, img_idx, draw_nq, quad_bands, draw_ns, stroke_bands, &tprep)) {
+         (void)vk_recover_sync(r, f, false);
+         if (!r->device_lost) r->swapchain_dirty = true;
+         goto drop;
+--- a/host/shaders/quad.frag
++++ b/host/shaders/quad.frag
+@@ -24,6 +24,31 @@
+ const uint QUAD_GLOW = 4u;
+ const uint QUAD_GRADIENT = 5u;
+ const uint QUAD_SQUIRCLE = 1u;
++// Vampi: a line or quadratic curve. radii holds its start and control point, border its end and half
++// width, fill its ink. Everything is as in stroke_fs of pkg/ui/linux/shaders.wgsl.inc.
++const uint QUAD_STROKE = 6u;
++const uint STROKE_ROUND = 1u;
++
++vec2 bezier_at(vec2 a, vec2 b, vec2 c, float t) {
++    float m = 1.0 - t;
++    return m * m * a + 2.0 * m * t * b + t * t * c;
++}
++
++float stroke_coverage(vec2 p, vec2 a, vec2 b, vec2 c, float hw, bool round_caps, float scale) {
++    float t = 0.5;
++    for (int i = 0; i < 5; i++) {
++        vec2 db = 2.0 * (1.0 - t) * (b - a) + 2.0 * t * (c - b);
++        t = clamp(t - dot(bezier_at(a, b, c, t) - p, db) / (dot(db, db) + 1e-5), 0.0, 1.0);
++    }
++    if (!round_caps) {
++        vec2 from = b - a, to = c - b;
++        if (dot(from, from) < 1e-8) from = c - a;
++        if (dot(to, to) < 1e-8) to = c - a;
++        if ((t <= 0.0 && dot(p - a, from) < 0.0) || (t >= 1.0 && dot(p - c, to) > 0.0)) return 0.0;
++    }
++    float aa = 0.75 / max(scale, 1.0);
++    return clamp((hw + 0.5 * aa - length(p - bezier_at(a, b, c, t))) / aa, 0.0, 1.0);
++}
+ 
+ // Exact 4-corner CSG intersection clip coverage in [0, 1], matching pkg/ui/linux/shaders.wgsl.inc.
+ // All-zero rect is unclipped (1.0); max(radii) <= 0.01 keeps the exact AABB fast path (0 or 1).
+@@ -152,6 +177,15 @@
+         discard;
+     }
+ 
++    if (kind == QUAD_STROKE) {
++        cov *= stroke_coverage(v_pt, v_radii.xy, v_radii.zw, v_border.xy, v_border.z, (flags & STROKE_ROUND) != 0u, pc.scale);
++        if (cov <= 0.002) {
++            discard;
++        }
++        out_color = finalize_color(v_fill, cov);
++        return;
++    }
++
+     vec2 half_sz = v_rect.zw * 0.5;
+     vec2 p = v_pt - (v_rect.xy + half_sz);
+ 

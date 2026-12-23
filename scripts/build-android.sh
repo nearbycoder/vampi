@@ -89,6 +89,10 @@ cc=$llvm/aarch64-linux-android$min_api-clang
 cp -r "$ui" "$out/ui"
 rm -rf "$out/ui/android"
 cp -r "$host" "$out/ui/android"
+chmod -R u+w "$out/ui/android"
+patch -s -p1 -d "$out/ui/android" < $app/host/strokes.patch
+"$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c \
+    -o "$out/ui/android/host/quad_frag.spv.inc" "$out/ui/android/host/shaders/quad.frag"
 flags=(-std=c23 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -I "$out/ui" -I "$out/ui/android")
 for src in "$out"/ui/android/host/{native_activity,vulkan_android,vulkan_text_android,text_android,text_atlas_android,bootstrap_android}.c $app/host/{glue,text}.c; do
     name=$(basename "$src" .c)

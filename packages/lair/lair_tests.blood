@@ -243,22 +243,18 @@ test "icons are drawn inside the grid and have no stray points" {
     assert icon("unknown") is .None
 }
 
-priv fn area(t: Tri) -> f32 {
-    let twice = (t.bx - t.ax) * (t.cy - t.ay) - (t.cx - t.ax) * (t.by - t.ay)
-    (if twice < 0.0 { -twice } else { twice }) / 2.0
-}
-
-test "the mark's triangles stay in the square, never collapse and cover what the path covers" {
-    let tris = logo()
-    for t in tris {
-        for n in [t.ax, t.ay, t.bx, t.by, t.cx, t.cy] { assert n >= 0.0 && n <= 1.0 }
-        assert area(t) > 0.0
+test "the mark's strokes stay in the square, fit a canvas and cover what the path covers" {
+    for side in [12.0f32, 24.0, 96.0, 512.0] {
+        let mark = logo(side)
+        assert mark.curves.len() > 0 && mark.curves.len() <= LOGO_CURVES
+        for c in mark.curves { for n in [c.ax, c.ay, c.bx, c.by, c.cx, c.cy] { assert n >= 0.0 && n <= side } }
     }
     let left: u64 = 0
     let right: u64 = 0
+    let mark = logo(192.0)
     for i in 0..48u64 {
         for j in 0..48u64 {
-            if covers(tris, (i.to_f32() + 0.5) / 48.0, (j.to_f32() + 0.5) / 48.0) { if i < 24 { left += 1 } else { right += 1 } }
+            if covers(mark.curves, mark.width / 2.0, (i.to_f32() + 0.5) * 4.0, (j.to_f32() + 0.5) * 4.0) { if i < 24 { left += 1 } else { right += 1 } }
         }
     }
     assert left == right
@@ -267,14 +263,21 @@ test "the mark's triangles stay in the square, never collapse and cover what the
     assert part > 0.285 && part < 0.302
 }
 
-priv fn side(ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) -> bool { (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0.0 }
-
-priv fn covers(tris: Vec<Tri>, x: f32, y: f32) -> bool {
-    for t in tris {
-        let a = side(t.ax, t.ay, t.bx, t.by, x, y)
-        let b = side(t.bx, t.by, t.cx, t.cy, x, y)
-        let c = side(t.cx, t.cy, t.ax, t.ay, x, y)
-        if a == b && b == c { return true }
+/// Whether a point is within `near` of one of the curves, taken as 24 straight pieces each.
+priv fn covers(curves: Vec<Curve>, near: f32, x: f32, y: f32) -> bool {
+    for c in curves {
+        let (px, py) = (c.ax, c.ay)
+        for k in 1..25u64 {
+            let t = k.to_f32() / 24.0
+            let m = 1.0 - t
+            let qx = m * m * c.ax + 2.0 * m * t * c.bx + t * t * c.cx
+            let qy = m * m * c.ay + 2.0 * m * t * c.by + t * t * c.cy
+            let (dx, dy) = (qx - px, qy - py)
+            let at = std.num.clamp<f32>(((x - px) * dx + (y - py) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+            if std.f32.hypot(x - px - dx * at, y - py - dy * at) <= near { return true }
+            px = qx
+            py = qy
+        }
     }
     false
 }

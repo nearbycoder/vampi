@@ -36,6 +36,13 @@ public final class PhoneTest extends Instrumentation {
             + "{\"type\":\"input\",\"key\":\"in\",\"name\":\"note\",\"placeholder\":\"Write here\",\"enter\":[{\"entered\":\"{form.note}\"}]},"
             + "{\"type\":\"card\",\"key\":\"big\",\"h\":\"fill\",\"do\":[{\"pressed\":\"panel\"}],\"children\":[{\"type\":\"text\",\"key\":\"t\",\"text\":\"%s\"}]}]}}";
 
+    // What the renderer draws as strokes: the logo, icons and lines of a chart, in a color of their own.
+    private static final String MARKS = "{\"view\":\"home\",\"title\":\"Test\",\"theme\":{},\"root\":{\"type\":\"col\",\"key\":\"root\","
+            + "\"pad\":16,\"gap\":24,\"h\":\"fill\",\"children\":["
+            + "{\"type\":\"logo\",\"key\":\"l\",\"w\":96,\"color\":\"#00ff00\"},{\"type\":\"icon\",\"key\":\"i\",\"name\":\"plus\",\"w\":48,\"color\":\"#00ff00\"},"
+            + "{\"type\":\"button\",\"key\":\"b\",\"label\":\"Add\",\"icon\":\"plus\",\"do\":[{\"pressed\":\"add\"}]},"
+            + "{\"type\":\"chart\",\"key\":\"c\",\"kind\":\"line\",\"values\":[3,1,4,1,5,9,2,6]}]}}";
+
     private static final String LONG = "Long text wraps at its spaces and stays inside the card, however many lines it takes. Grüße 🦇\\n\\n"
             + "A second paragraph, then a word wider than the screen: https://example.org/"
             + "a-very-long-address/that-has-no-spaces/and-must-be-split/somewhere/0123456789.";
@@ -154,6 +161,12 @@ public final class PhoneTest extends Instrumentation {
         server.push("screen", String.format(SCREEN, LONG));
         SystemClock.sleep(1500);
         shot("8-long-text"); // Look at it: every line is inside the card.
+        server.push("screen", MARKS);
+        SystemClock.sleep(1500);
+        shot("10-marks");
+        // The fangs fill 29% of their square and the plus about 1% of its own.
+        float green = green() / (dp(96) * dp(96));
+        check("the logo and icons are drawn, " + green, green > 0.27f && green < 0.35f);
     }
 
     private void stranger() throws Exception {
@@ -288,6 +301,16 @@ public final class PhoneTest extends Instrumentation {
             typing.run(c);
         });
         SystemClock.sleep(150);
+    }
+
+    /** How many pixels of the screen are green, half covered ones as half. */
+    private float green() {
+        Bitmap b = getUiAutomation().takeScreenshot().copy(Bitmap.Config.ARGB_8888, false);
+        int[] all = new int[b.getWidth() * b.getHeight()];
+        b.getPixels(all, 0, b.getWidth(), 0, 0, b.getWidth(), b.getHeight());
+        float n = 0;
+        for (int c : all) if ((c >> 8 & 255) > (c >> 16 & 255) + 60 && (c >> 8 & 255) > (c & 255) + 60) n += (c >> 8 & 255) / 255f;
+        return n;
     }
 
     private void shot(String name) throws Exception {

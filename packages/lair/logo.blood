@@ -2,9 +2,12 @@
 /// the right one mirrors the left. assets/logo.svg holds the same path for people and app stores.
 namespace lair
 
-/// A filled triangle in a square from 0 to 1, with y downwards.
+/// A quadratic curve from `a` towards `b` to `c`, in points with y downwards.
 @derive(Copy)
-pub struct Tri { ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32 }
+pub struct Curve { ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32 }
+
+/// Curves to stroke `width` points wide.
+pub struct Mark { width: f32, curves: Vec<Curve> }
 
 /// The side of the square [[LOGO_PATH]] is drawn in.
 pub const LOGO_BOX: f32 = 96.0
@@ -12,48 +15,55 @@ pub const LOGO_BOX: f32 = 96.0
 /// The mark as SVG path data.
 pub const LOGO_PATH: str = "M3 7L35 17.4A190 190 0 0 0 46.3 90A165 165 0 0 1 3 7ZM93 7L61 17.4A190 190 0 0 1 49.7 90A165 165 0 0 0 93 7Z"
 
-/// Slices per fang. At 200 px the arcs are within a tenth of a pixel.
-priv const SLICES: u64 = 32
+/// The most curves [[logo]] gives. A canvas holds 256 strokes.
+pub const LOGO_CURVES: u64 = 160
 
-/// The mark as triangles, for a client that fills shapes itself. Each piece reaches over the next
-/// one, because triangles that only touch show hairlines where their soft edges meet. Fill them in
-/// one opaque color; for a faint mark, fade the whole and not the pieces.
-pub fn logo() -> Vec<Tri> {
-    let out: Vec<Tri> = []
-    for i in 0..SLICES {
-        let end = if i + 2 < SLICES { i + 2 } else { SLICES }
-        let (t, u) = (i.to_f32() / SLICES.to_f32(), end.to_f32() / SLICES.to_f32())
-        let (a, b) = (on_arc((3.0, 7.0), TIP, 165.0, t), on_arc((3.0, 7.0), TIP, 165.0, u))
-        let (c, d) = (on_arc((35.0, 17.4), TIP, 190.0, t), on_arc((35.0, 17.4), TIP, 190.0, u))
-        both(mut out, a, b, c)
-        // A piece that ends in the point has no second triangle.
-        if end < SLICES { both(mut out, c, b, d) }
+/// The mark `side` points wide, as curves to stroke `width` wide with flat ends. They run from each
+/// cut to its point, closer together than they are wide, so they fill the fang. Strokes, because
+/// every client smooths the edge of a stroke and not every one smooths a triangle's.
+pub fn logo(side: f32) -> Mark {
+    let unit = side / LOGO_BOX
+    let width = std.num.max<f32>(0.75, side / 100.0)
+    let out: Vec<Curve> = []
+    let (l, r) = (bow(LEFT, TIP, 165.0), bow(RIGHT, TIP, 190.0))
+    // How far the outermost curves sit inside the cut's ends for their edges to follow the arcs.
+    let half = width / unit / 2.0
+    let long = std.f32.hypot(RIGHT.0 - LEFT.0, RIGHT.1 - LEFT.1)
+    let from = half / across(LEFT, RIGHT, LEFT, l)
+    let to = 1.0 - half / across(LEFT, RIGHT, RIGHT, r)
+    // The curves meet in the point, so half as much again here keeps them that far inside midway.
+    let bend = 1.5 * half / across(l, r, LEFT, TIP)
+    if to <= from { return Mark { width, curves: out } }
+    let gaps = std.num.clamp<f32>(std.f32.ceil((to - from) * long / half), 1.0, LOGO_CURVES.to_f32() / 2.0 - 1.0)
+    let i: f32 = 0.0
+    while i <= gaps {
+        let t = from + (to - from) * i / gaps
+        let (a, b) = (between(LEFT, RIGHT, t), between(l, r, bend + (1.0 - 2.0 * bend) * i / gaps))
+        out.push(Curve { ax: a.0 * unit, ay: a.1 * unit, bx: b.0 * unit, by: b.1 * unit, cx: TIP.0 * unit, cy: TIP.1 * unit })
+        out.push(Curve { ax: side - a.0 * unit, ay: a.1 * unit, bx: side - b.0 * unit, by: b.1 * unit, cx: side - TIP.0 * unit, cy: TIP.1 * unit })
+        i += 1.0
     }
-    out
+    Mark { width, curves: out }
 }
 
-/// Where the left fang ends.
+/// The left fang: the ends of its cut, and its point.
+priv const LEFT: (f32, f32) = (3.0, 7.0)
+priv const RIGHT: (f32, f32) = (35.0, 17.4)
 priv const TIP: (f32, f32) = (46.3, 90.0)
 
-/// Adds a triangle of the left fang and its mirror image.
-priv fn both(mut out: Vec<Tri>, a: (f32, f32), b: (f32, f32), c: (f32, f32)) {
-    let k = LOGO_BOX
-    out.push(Tri { ax: a.0 / k, ay: a.1 / k, bx: b.0 / k, by: b.1 / k, cx: c.0 / k, cy: c.1 / k })
-    out.push(Tri { ax: 1.0 - a.0 / k, ay: a.1 / k, bx: 1.0 - b.0 / k, by: b.1 / k, cx: 1.0 - c.0 / k, cy: c.1 / k })
+priv fn between(a: (f32, f32), b: (f32, f32), t: f32) -> (f32, f32) { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) }
+
+/// The control point of a curve like the arc of radius `r` from `a` down to `b` that bows left: where
+/// its tangents at both ends meet. It stays within 0.2 of the arc.
+priv fn bow(a: (f32, f32), b: (f32, f32), r: f32) -> (f32, f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let half = std.f32.hypot(dx, dy) / 2.0
+    let out = half * half / std.f32.sqrt(r * r - half * half) / (half * 2.0)
+    ((a.0 + b.0) / 2.0 - dy * out, (a.1 + b.1) / 2.0 + dx * out)
 }
 
-/// The point a fraction `t` along the arc of radius `r` from `a` down to `b` that bows left.
-priv fn on_arc(a: (f32, f32), b: (f32, f32), r: f32, t: f32) -> (f32, f32) {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
-    let half = std.f32.sqrt(dx * dx + dy * dy) / 2.0
-    let reach = std.f32.sqrt(r * r - half * half) / (half * 2.0)
-    let (ox, oy) = ((a.0 + b.0) / 2.0 + dy * reach, (a.1 + b.1) / 2.0 - dx * reach)
-    let from = std.f32.atan2(a.1 - oy, a.0 - ox)
-    let to = std.f32.atan2(b.1 - oy, b.0 - ox)
-    // Both ends sit left of the center, where atan2 jumps from pi to -pi.
-    let turn = 6.2831855f32
-    let start = if from < 0.0 { from + turn } else { from }
-    let end = if to < 0.0 { to + turn } else { to }
-    let at = start + (end - start) * t
-    (ox + r * std.f32.cos(at), oy + r * std.f32.sin(at))
+/// How far `a` to `b` reaches across the direction from `p` to `q`.
+priv fn across(a: (f32, f32), b: (f32, f32), p: (f32, f32), q: (f32, f32)) -> f32 {
+    let (vx, vy) = (q.0 - p.0, q.1 - p.1)
+    ((b.0 - a.0) * vy - (b.1 - a.1) * vx) / std.f32.hypot(vx, vy)
 }
