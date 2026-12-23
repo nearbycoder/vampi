@@ -89,10 +89,12 @@ priv fn spec_of(name: str, fields: std.json.Value) -> std.json.Value fails { Ref
     o.push("about", text(clip(glamour.str_at(fields, "about").trim(), 120)))
     o.push("icon", text("link"))
     o.push("site", text(""))
-    let via = if url.len() > 0 { "http" } else { "stdio" }
+    let via = if url.len() == 0 { "stdio" } else if glamour.str_at(fields, "via") == "api" { "api" } else { "http" }
     o.push("via", text(via))
     if url.len() > 0 {
         if web_trouble(url) is .Some(why) { fail Refused { why } }
+        if via == "api" && (url.contains("?") || url.contains("#")) { fail Refused { why: "give the address every path of the API goes after, without a question" } }
+        if via == "api" && url.starts_with("https://") && !url.starts_with("https://localhost") && !url.starts_with("https://127.") && veins.web_problem(url) is .Some(why) { fail Refused { why } }
         o.push("url", text(url))
     } else {
         let args = args_in(glamour.at(fields, "args"))
@@ -113,7 +115,7 @@ priv fn spec_of(name: str, fields: std.json.Value) -> std.json.Value fails { Ref
         let k = std.json.object()
         k.push("name", text(n))
         k.push("label", text(n))
-        k.push("about", text(if via == "http" { "Sent as the header $n" } else { "Given to the program as $n" }))
+        k.push("about", text(if via != "stdio" { "Sent as the header $n" } else { "Given to the program as $n" }))
         wanted.push(k.finish())
     }
     o.push("needs", .List { items: move wanted })
@@ -194,11 +196,11 @@ priv fn holds_secret(s: str) -> bool {
 priv fn key_trouble(via: str, name: str) -> Option<str> {
     for i in 0..name.len() {
         let b = name.byte(i)
-        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || (b == '-' && via == "http") || (b >= '0' && b <= '9' && i > 0)
-        if !ok { return .Some("`$name` cannot be the name of a ${if via == "http" { "header" } else { "variable" }}") }
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || (b == '-' && via != "stdio") || (b >= '0' && b <= '9' && i > 0)
+        if !ok { return .Some("`$name` cannot be the name of a ${if via != "stdio" { "header" } else { "variable" }}") }
     }
     let low = name.lower()
-    if via == "http" && (low == "host" || low == "connection" || low == "accept" || low == "origin" || low == "transfer-encoding" || low == "expect" || low == "upgrade" || low.starts_with("content-") || low.starts_with("mcp-")) {
+    if via != "stdio" && (low == "host" || low == "connection" || low == "accept" || low == "origin" || low == "transfer-encoding" || low == "expect" || low == "upgrade" || low.starts_with("content-") || low.starts_with("mcp-")) {
         return .Some("`$name` is a header Vampi sets itself")
     }
     .None
@@ -246,7 +248,7 @@ priv fn list_buf(list: Vec<std.json.Value>) -> buf<std.json.Value> {
 }
 
 priv fn remove_bond(id: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    drop_calls_of(id, "The person removed this integration.", mut fx)?
+    drop_calls_of(id, "This integration was removed.", mut fx)?
     fx.push(.Bond { errand: .Close { id: id.clone() } })
     crypt.delete("bonds", id, "you")?
     crypt.drop_meta("bond:$id")?
@@ -268,7 +270,7 @@ priv fn store_key(b: std.json.Value, name: str, value: str, mut fx: Vec<Effect>)
     for i in 0..value.len() {
         // A line break in a header would let the rest pass for another header.
         let c = value.byte(i)
-        if c == 0 || c == 127 || (c < 32 && glamour.str_at(b, "via") == "http") { fail Refused { why: "a key cannot hold line breaks; copy it again" } }
+        if c == 0 || c == 127 || (c < 32 && glamour.str_at(b, "via") != "stdio") { fail Refused { why: "a key cannot hold line breaks; copy it again" } }
     }
     let needs: Vec<std.json.Value> = []
     let found = false
@@ -319,7 +321,8 @@ priv fn door_of(b: std.json.Value) -> bond.Door needs { sql.Db } fails { sql.Err
     let headers: Vec<(str, str)> = []
     let env: Vec<(str, str)> = []
     let args = [glamour.show(x) for x in listed(glamour.at(b, "args"))]
-    let known = from_catalog(id) is .Some(_)
+    let entry = from_catalog(id)
+    let known = entry is .Some(_)
     if glamour.at(bond_notes(id)?, "keys") is .Object { keys, values } {
         for i in 0..keys.len() {
             let name = keys.get(i)
@@ -329,11 +332,11 @@ priv fn door_of(b: std.json.Value) -> bond.Door needs { sql.Db } fails { sql.Err
             for j in 0..args.len() { if known && args[j] == "{$name}" { at = j } }
             if at < args.len() { args[at] = value }
             // Vendors show the bare key, and its header wants a word before it.
-            else if via == "http" { headers.push((name.clone(), if name == "Authorization" && !value.contains(" ") { "Bearer $value" } else { value })) }
+            else if via != "stdio" { headers.push((name.clone(), if name == "Authorization" && !value.contains(" ") { "Bearer $value" } else { value })) }
             else { env.push((name.clone(), value)) }
         }
     }
-    bond.Door { id, via, url: glamour.str_at(b, "url"), headers, command: glamour.str_at(b, "command"), args, env }
+    bond.Door { id, via, url: glamour.str_at(b, "url"), headers, command: glamour.str_at(b, "command"), args, env, check: glamour.str_at(entry ?? empty(), "check") }
 }
 
 // --- Connecting ---
@@ -364,7 +367,7 @@ priv fn open_bond(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sy
 
 priv fn disconnect(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let id = glamour.str_at(b, "id")
-    drop_calls_of(id, "The person turned this integration off.", mut fx)?
+    drop_calls_of(id, "This integration was turned off.", mut fx)?
     update("bonds", id, one("on", flag(false)))?
     set_status(id, "off", "")?
     fx.push(.Bond { errand: .Close { id } })
@@ -415,9 +418,9 @@ priv fn bond_failed(b: std.json.Value, why: str) needs { sql.Db, std.sys.Clock }
 }
 
 /// A connected server answered.
-pub fn on_reply(r: bond.Reply, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+pub fn on_reply(r: bond.Reply, mut fx: Vec<Effect>, zone: time.TimeZone = time.TimeZone.utc()) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     match r {
-        .Answered { call, text: words, failed } => on_answered(call, words, failed, mut fx)?,
+        .Answered { call, text: words, failed, data } => on_answered(call, words, failed, data, zone, mut fx)?,
         .Opened { id, tools, .. } => {
             if waiting_for(id)? is .Some(b) { on_opened(b, tools)? }
         }
@@ -431,7 +434,7 @@ pub fn on_reply(r: bond.Reply, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cloc
             note_bond(id, one("where", text(where)))?
             // Trying again changes nothing until the person does something, so it waits for them.
             let signs_in = glamour.truthy(glamour.at(from_catalog(id) ?? empty(), "sign_in")) || where.len() > 0
-            set_status(id, "sign_in", if keyed && !signs_in { "$title did not accept the key" } else if keyed { "$title did not accept the key. Check it, or sign in" } else { "Sign in to $title to connect" })?
+            set_status(id, "sign_in", if keyed && !signs_in { "$title did not accept the key" } else if keyed { "$title did not accept the key. Check it, or sign in" } else if glamour.str_at(b, "via") == "api" { "$title wants a key" } else { "Sign in to $title to connect" })?
             tools_changed()?
         }
     }
@@ -531,7 +534,8 @@ priv fn spec_words(spec: std.json.Value) -> str {
     let title = glamour.str_at(spec, "title")
     let known = from_catalog(glamour.str_at(spec, "id")) is .Some(_)
     let out = if known { "Add $title from the catalog?" } else { "Add \"$title\"? It is not in Vampi's catalog, so add it only if you know it." }
-    if glamour.str_at(spec, "via") == "http" { out.push("\nIt connects to ${glamour.str_at(spec, "url")}") } else {
+    if glamour.str_at(spec, "via") == "http" { out.push("\nIt connects to ${glamour.str_at(spec, "url")}") }
+    else if glamour.str_at(spec, "via") == "api" { out.push("\nIt sends requests to addresses that start with ${glamour.str_at(spec, "url")}") } else {
         out.push("\nIt runs this program on your machine, with your access to it:\n${glamour.str_at(spec, "command")}")
         for x in listed(glamour.at(spec, "args")) {
             let part = glamour.show(x)
@@ -557,8 +561,15 @@ priv fn settle_suggestion(ask: str, option: str, mut fx: Vec<Effect>) needs { sq
 /// written view may bring a new one: an agent could label it "Next". Views that have such buttons keep them, and may move and
 /// restyle them. An action taken whole from a record or state could be anything, so none may be.
 priv fn bond_view_problems(id: str, next: std.json.Value, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let old = crypt.get("views", id)? ?? empty()
+    call_problems(old, next, false, mut out)?
+    if id == "calls" {
+        for part in [".service}", ".title}", ".lines", ".value}", "\"answer\""] {
+            if !next.encode().contains(part) { out.push("this view asks before something is done in the person's name, so it must keep showing the service, what it would do and with what (`$part`)") }
+        }
+    }
     let had: Vec<str> = []
-    presses(crypt.get("views", id)? ?? empty(), "", mut had)
+    presses(old, "", mut had)
     let has: Vec<str> = []
     presses(next, "", mut has)
     for p in has {
@@ -581,7 +592,8 @@ priv fn presses(v: std.json.Value, field: str, mut out: Vec<str>) {
             for i in 0..keys.len() {
                 let key = keys.get(i)
                 let branch = acts && has(v, "when") && has(v, "then") && (key == "then" || key == "else")
-                presses(values.get(i), if branch { field } else { key }, mut out)
+                // What follows a `call` is a list of actions like any other.
+                presses(values.get(i), if key == "then" && has(v, "call") { "do" } else if branch { field } else { key }, mut out)
             }
         }
         _ => {}

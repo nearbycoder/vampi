@@ -1,0 +1,259 @@
+/// Buttons that use a connected service: `{"call":"linear/create_issue","args":{},"then":[ACTION]}`.
+///
+/// Whoever drew the button chose its words, so a press alone does not prove what the person wanted.
+/// A tool that asks first asks on the screen where it was pressed, in the view `calls`, with the
+/// service, the tool and what it is given in Vampi's own words. Such a call lives beside those of
+/// agents in calls.blood. It has `who` pressed, and `then`.
+namespace coven
+
+/// A call that takes longer shows that it is under way.
+priv const SLOW_MS: i64 = 1200
+/// A question nobody answers goes away, so an old press cannot act much later.
+priv const PRESS_MS: i64 = 600_000
+priv const MANY_PRESSES: u64 = 12
+
+/// The tool `name` means, as `linear/create_issue` or the way agents see it, `linear__create_issue`.
+priv fn reach_of(name: str) -> Reach needs { sql.Db } fails { sql.Error, Refused } {
+    for t in all_tools(false)? { if name == "${t.bond}/${t.tool}" || name == t.shown { return t.clone() } }
+    let id = name[0..name.find("/") ?? name.find("__") ?? name.len()].clone()
+    let .Some(b) = crypt.get("bonds", id)? else {
+        let there = [glamour.str_at(b, "id") for b in crypt.all("bonds")?]
+        fail Refused { why: "there is no integration called `$id`; ${if there.len() == 0 { "none is connected" } else { "there is ${std.text.join(there, ", ")}" }}" }
+    }
+    if !glamour.truthy(glamour.at(b, "on")) { fail Refused { why: not_ready(b) } }
+    let has_tools = [glamour.str_at(t, "name") for t in listed(glamour.at(b, "tools"))]
+    fail Refused { why: "${glamour.str_at(b, "title")} has no tool like `$name`; it has ${clip(std.text.join(has_tools, ", "), 1500)}" }
+}
+
+/// Why `b` cannot be used now, blank when it can.
+priv fn not_ready(b: std.json.Value) -> str {
+    let title = glamour.str_at(b, "title")
+    let why = glamour.str_at(b, "why")
+    match glamour.str_at(b, "status") {
+        "ready" => "",
+        "off" => if why.len() > 0 { "$title is not connected. $why" } else { "$title is turned off in Settings, under Integrations" },
+        "connecting" => "$title is still connecting",
+        _ => "$title is not connected right now. $why",
+    }
+}
+
+priv fn press_call(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let t = reach_of(glamour.str_at(a, "call"))?
+    let what = "${t.service}: ${in_words(t.tool)}"
+    if t.mode == "off" { fail Refused { why: "$what is turned off in Settings, under Integrations" } }
+    let trouble = not_ready(crypt.get("bonds", t.bond)? ?? empty())
+    if trouble.len() > 0 { fail Refused { why: trouble } }
+    if who.device == "vampi" && t.mode != "auto" { fail Refused { why: "$what asks first, and nobody is there to answer. Set it to Always allow in Settings to let it run by itself" } }
+    let args = fit_args(t, glamour.at(raw, "args"), glamour.at(a, "args"))?
+    let me = "${who.device}/${who.client}"
+    let terms = call_terms(t, args)
+    let mine: Vec<std.json.Value> = []
+    for c in call_ids()? {
+        let call = glamour.at(calls()?, c)
+        if glamour.str_at(call, "who") != me { continue }
+        // A second tap means the first one.
+        if glamour.str_at(call, "terms") == terms { return }
+        mine.push(text(c))
+    }
+    if mine.len() >= MANY_PRESSES { fail Refused { why: "too much is still under way; wait for that first" } }
+    let id = "c${crypt.next_seq()?}"
+    let o = std.json.object()
+    o.push("who", text(me))
+    // No chat has such a name, so the end of a turn never ends this.
+    o.push("chat", text("@$me"))
+    o.push("bond", text(t.bond))
+    o.push("service", text(t.service))
+    o.push("tool", text(t.tool))
+    o.push("args", args)
+    o.push("terms", text(terms))
+    o.push("then", glamour.at(a, "then"))
+    o.push("mark", glamour.at(a, "mark"))
+    o.push("state", text("asking"))
+    o.push("since", num(crypt.now_ms()))
+    note_call(id, o.finish())?
+    mine.push(text(id))
+    set_seat(who, "calls", .List { items: list_buf(mine) })?
+    if t.mode == "auto" { send_call(id, mut fx)? }
+}
+
+/// Stands for one tool with one set of arguments.
+priv fn call_terms(t: Reach, args: std.json.Value) -> str {
+    let o = std.json.object()
+    o.push("bond", text(t.bond))
+    o.push("tool", text(t.tool))
+    o.push("args", args)
+    veins.fingerprint(o.finish())
+}
+
+/// Arguments as the tool takes them: drafts left blank are left out, and what was typed as text
+/// becomes the number or yes-or-no the tool asks for.
+priv fn fit_args(t: Reach, raw: std.json.Value, given: std.json.Value) -> std.json.Value fails { Refused } {
+    let takes = glamour.at(t.input, "properties")
+    let o = std.json.object()
+    if without_blanks(raw, given) is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            let v = values.get(i).clone()
+            let wants = glamour.at(glamour.at(takes, name), "type").encode()
+            if v is .Str { value } && !wants.contains("\"string\"") {
+                let typed = value.trim()
+                if wants.contains("\"number\"") || wants.contains("\"integer\"") {
+                    v = std.json.Value.parse(typed) ?? .Null
+                    if !(v is .Number { .. }) { fail Refused { why: "${in_words(name)} must be a number" } }
+                } else if wants.contains("\"boolean\"") { v = flag(glamour.truthy(text(typed))) }
+                else if wants.contains("\"array\"") { v = .List { items: list_buf([text(typed)]) } }
+            }
+            o.push(name, v)
+        }
+    }
+    let out = o.finish()
+    for n in listed(glamour.at(t.input, "required")) {
+        if glamour.at(out, glamour.show(n)).is_null() { fail Refused { why: "${in_words(glamour.show(n))} is needed" } }
+    }
+    out
+}
+
+priv fn without_blanks(raw: std.json.Value, given: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = given else { return given.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() {
+        let was = glamour.at(raw, keys.get(i))
+        if was is .Str { .. } && is_blank_draft(was, values.get(i)) { continue }
+        o.push(keys.get(i), without_blanks(was, values.get(i)))
+    }
+    o.finish()
+}
+
+/// Whether question `id` came from a press rather than an agent.
+priv fn is_press(id: str) -> bool needs { sql.Db } fails { sql.Error } { has(glamour.at(calls()?, id), "who") }
+
+priv fn answer_press(who: Who, id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    let call = glamour.at(calls()?, id)
+    if glamour.str_at(call, "who") != "${who.device}/${who.client}" { fail Refused { why: "that was asked on another screen" } }
+    if glamour.str_at(call, "state") != "asking" { return }
+    if option == "once" || option == "always" { answer_call(id, option, mut fx)? } else { drop_call(id)? }
+}
+
+/// Says what became of a pressed call: on the screen it came from, or with the feed or cron that made it.
+priv fn tell_presser(call: std.json.Value, why: str) needs { sql.Db } fails { sql.Error } {
+    let p = glamour.str_at(call, "who").split("/")
+    if p.len() != 2 { return }
+    if p[0] != "vampi" { return notice(Who { device: p[0].clone(), client: p[1].clone() }, clip(why, 400))? }
+    for kind in ["feeds", "crons"] {
+        if p[1].starts_with("$kind-") { set_tide(kind, p[1][kind.len() + 1..p[1].len()], one("why", text(clip(why, 400))))? }
+    }
+}
+
+/// A pressed call worked, so what was to follow it does.
+priv fn go_on(call: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let then = glamour.at(call, "then")
+    let p = glamour.str_at(call, "who").split("/")
+    if then.is_null() || p.len() != 2 { return }
+    let trouble = try {
+        act(Who { device: p[0].clone(), client: p[1].clone() }, then, empty(), mut fx)?
+        ""
+    } catch { Refused { why } => why, _ => ? }
+    if trouble.len() > 0 { tell_presser(call, "It worked, but what should follow did not: $trouble")? }
+}
+
+/// What the screen of `seat` waits for, as views read it in `calls`.
+priv fn pressed(seat: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    let out: Vec<std.json.Value> = []
+    let ids = listed(glamour.at(seat, "calls"))
+    if ids.len() == 0 { return .List { items: list_buf(out) } }
+    let all = calls()?
+    for i in ids {
+        let id = glamour.show(i)
+        let call = glamour.at(all, id)
+        if call.is_null() { continue }
+        let o = std.json.object()
+        o.push("id", text(id))
+        o.push("service", glamour.at(call, "service"))
+        o.push("tool", glamour.at(call, "tool"))
+        o.push("title", text(in_words(glamour.str_at(call, "tool"))))
+        o.push("mark", text(glamour.show(glamour.at(call, "mark"))))
+        o.push("state", glamour.at(call, "state"))
+        o.push("slow", glamour.at(call, "slow"))
+        o.push("lines", lines_of(glamour.at(call, "args")))
+        out.push(o.finish())
+    }
+    .List { items: list_buf(out) }
+}
+
+/// What a tool is given, as `name` and `value`. Marks that hide or turn round text are shown as such,
+/// and what is cut says so.
+priv fn lines_of(args: std.json.Value) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    if args is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let full = glamour.show(values.get(i))
+            let some = clip(full, 600)
+            let o = std.json.object()
+            o.push("name", text(in_words(keys.get(i))))
+            o.push("value", text("${if is_plain(text(full.replace("\n", " ").replace("\t", " "))) { some } else { "$some (this holds characters that cannot be shown)" }}${if some.len() < full.len() { " (cut here; ${full.len()} letters in all)" } else { "" }}"))
+            out.push(o.finish())
+        }
+    }
+    .List { items: list_buf(out) }
+}
+
+/// `shell` with the view `calls` over it while something waits for an answer. A shell somebody drew
+/// without that view must not leave the person with a button that does nothing.
+priv fn with_calls(shell: std.json.Value, seat: std.json.Value) -> std.json.Value needs { sql.Db } fails { sql.Error } {
+    if pressed(seat)?.len() == 0 || shell.encode().contains("\"view\":\"calls\"") { return shell.clone() }
+    let o = std.json.object()
+    o.push("type", text("group"))
+    o.push("children", .List { items: list_buf([shell.clone(), std.json.Value.parse(r#"{"type":"use","key":"calls","view":"calls"}"#) ?? .Null]) })
+    o.finish()
+}
+
+/// Shows what takes long, and lets go of questions nobody answered. `true` when a screen changed.
+priv fn tick_presses(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let any = false
+    for id in call_ids()? {
+        let call = glamour.at(calls()?, id)
+        if !has(call, "who") { continue }
+        let age = now - int_at(call, "since")
+        let asking = glamour.str_at(call, "state") == "asking"
+        if asking && age > PRESS_MS { drop_call(id)?; any = true }
+        if !asking && age > SLOW_MS && !has(call, "slow") { note_call(id, one("slow", flag(true)))?; any = true }
+    }
+    any
+}
+
+// --- Checks when a view, feed or cron is written ---
+
+/// Every `call` in `v`, at any depth.
+priv fn calls_in(v: std.json.Value, mut out: Vec<std.json.Value>) {
+    match v {
+        .List { items } => for i in 0..items.len() { calls_in(items.get(i), mut out) },
+        .Object { values, .. } => {
+            if has(v, "call") { out.push(v.clone()) }
+            for i in 0..values.len() { calls_in(values.get(i), mut out) }
+        }
+        _ => {}
+    }
+}
+
+/// What is wrong with the calls in `next` that `old` did not have. `alone` when nobody will be at a screen.
+priv fn call_problems(old: std.json.Value, next: std.json.Value, alone: bool, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let had: Vec<std.json.Value> = []
+    calls_in(old, mut had)
+    let has_now: Vec<std.json.Value> = []
+    calls_in(next, mut has_now)
+    for c in has_now {
+        if (had.any { h => h == c }) { continue }
+        let name = glamour.str_at(c, "call")
+        if name.contains("{") { out.push("a `call` must name its tool in full, not with a `{template}`"); continue }
+        let t = reach_of(name) catch { Refused { why } => { out.push("`call`: $why"); continue }, _ => ? }
+        if alone && t.mode != "auto" { out.push("`$name` asks the person first, so it cannot run with nobody there. They can set it to Always allow in Settings"); continue }
+        let takes = glamour.at(t.input, "properties")
+        let given = glamour.at(c, "args")
+        let about = "it takes ${clip(takes.encode(), 1500)}"
+        if !given.is_null() && !given.is_object() { out.push("`args` of `$name` must be an object; $about"); continue }
+        if given is .Object { keys, .. } && takes.len() > 0 && !glamour.truthy(glamour.at(t.input, "additionalProperties")) {
+            for i in 0..keys.len() { if !has(takes, keys.get(i)) { out.push("`$name` has no argument `${keys.get(i)}`; $about") } }
+        }
+        for n in listed(glamour.at(t.input, "required")) { if !has(given, glamour.show(n)) { out.push("`$name` needs the argument `${glamour.show(n)}`; $about") } }
+    }
+}

@@ -89,7 +89,7 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
             let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone())
             send_chore("", "look", "", hall)
-            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.replies, std.sys.Env.snapshot())
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, std.sys.Env.snapshot())
             release(move hall)
         }
     } catch {
@@ -117,7 +117,7 @@ priv fn serve(
     move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>,
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
-    errands: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, env: std.sys.EnvMap,
+    errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, env: std.sys.EnvMap,
 )
     needs { sql.Db, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
 {
@@ -128,6 +128,7 @@ priv fn serve(
         threads.push_linear(fork { harness.tend(control) })
         threads.push_linear(fork { bond.work(errands, replies, env) })
         for _i in 0..READERS { threads.push_linear(fork { reader(reads, got) }) }
+        for _i in 0..READERS { threads.push_linear(fork { bond.work_api(asks, replies) }) }
         attend(move server, hall, signals)
         dismiss(hall)
         Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
