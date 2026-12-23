@@ -1,4 +1,4 @@
-// What the app needs of a system beyond a window: apps/desktop/os/os.blood says what each is. One file for each system.
+// What the app needs of a system beyond a window: apps/desktop/os.blood says what each is. One file for each system.
 #pragma once
 #include <stdint.h>
 #include <string.h>
