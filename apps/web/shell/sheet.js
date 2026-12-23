@@ -83,11 +83,12 @@ export class Painter {
     g.addColorStop(0, css(U[at + 1])); if (n > 2) g.addColorStop(.5, css(U[at + 2])); g.addColorStop(1, css(U[at + 3]))
     return g
   }
-  // SVG spreads a gradient over the box of a shape as if that were a square.
+  // SVG spreads a gradient over the box of a shape as if that were a square, so its stripes lean with the box.
   span(c, at, b) {
     const n = this.U[at]
     if (n < 2) return css(this.U[at + 1])
-    const a = (this.F[at + 4] - 90) * Math.PI / 180, dx = Math.cos(a) / 2 * b[2], dy = Math.sin(a) / 2 * b[3], mx = b[0] + b[2] / 2, my = b[1] + b[3] / 2
+    const a = (this.F[at + 4] - 90) * Math.PI / 180, gx = b[2] > 1e-4 ? Math.cos(a) / b[2] : 0, gy = b[3] > 1e-4 ? Math.sin(a) / b[3] : 0, by = 2 * (gx * gx + gy * gy) || 1
+    const dx = gx / by, dy = gy / by, mx = b[0] + b[2] / 2, my = b[1] + b[3] / 2
     const g = c.createLinearGradient(mx - dx, my - dy, mx + dx, my + dy)
     g.addColorStop(0, css(this.U[at + 1])); if (n > 2) g.addColorStop(.5, css(this.U[at + 2])); g.addColorStop(1, css(this.U[at + 3]))
     return g
