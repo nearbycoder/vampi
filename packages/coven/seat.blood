@@ -2,8 +2,11 @@
 /// server and the demo in a browser. It only decides what is sent: the host carries it. See docs/WIRE.md.
 namespace coven
 
-/// How much a client may be sent before it says that it has seen it, and from how much on it is asked to say so.
+/// How much a client may be sent before it says that it has seen it, and from how much on it is asked to say so. The first grows up to
+/// `WIDE` as long as it says so within `BRISK_MS`, and shrinks when it does not: a slow line gets little at a time, and so news soon.
 priv const WINDOW: u64 = 16_384
+priv const WIDE: u64 = 262_144
+priv const BRISK_MS: i64 = 400
 priv const ASK_ACK: u64 = 4_096
 /// How long a client that dropped can come back without loss.
 priv const AWAY_MS: i64 = 120_000
@@ -12,7 +15,7 @@ priv const WANTS: u64 = 200
 priv const AHEAD: u64 = 60
 
 /// One event for one client: `event`, `id` and `data` of a server-sent event.
-pub struct Out { client: str, device: str, event: str, id: i64, data: str }
+pub struct Out { client: str, device: str, event: str, id: i64, data: str, priv at_ms: i64 = 0 }
 
 /// A query of a client. `at` is the state of the view it was last told, -1 when it was told nothing.
 priv struct Want { q: str, view: str, at: i64 = -1, need: Vec<(u64, u64)> = [], trouble: str = "" }
@@ -35,7 +38,7 @@ priv struct Seat {
     /// The last step that was run, and the last that it was told of.
     done: i64 = 0, done_told: i64 = -1
     /// Events since the last one it has seen, which is `seen`.
-    out: Vec<Out> = [], unseen: u64 = 0, seen: i64 = 0, last: i64 = 0
+    out: Vec<Out> = [], unseen: u64 = 0, seen: i64 = 0, last: i64 = 0, window: u64 = WINDOW
 }
 
 pub struct Room {
@@ -45,6 +48,8 @@ pub struct Room {
     priv asks: str = "[]", asks_at: i64 = 0, asks_stale: bool = true
     /// Numbers events. It starts at the time of the start, so a client that was here before a restart cannot name one of ours.
     priv last: i64 = 0
+    /// When it last settled, and whose turn it is in [[Room.next]].
+    priv now: i64 = 0, turn: u64 = 0
 }
 
 /// A room for a server that starts `now`.
@@ -68,7 +73,7 @@ pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt
     if r.find(who) is .Some(i) {
         // Everything after `last` is still here, so it goes on as if nothing had happened.
         if last > 0 && last >= r.seats[i].seen && last <= r.seats[i].last {
-            see(mut r.seats[i], last)
+            see(mut r.seats[i], last, 0)
             r.seats[i].here = true
             for o in mut r.seats[i].out { o.event = again(o.event) }
             return
@@ -86,23 +91,24 @@ pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt
     o.push("device", text(who.device))
     o.push("fresh", flag(true))
     r.last += 1
-    post_out(mut s, "hello", r.last, o.finish().encode())
+    post_out(mut s, "hello", r.last, crypt.now_ms(), o.finish().encode())
     r.seats.push(s)
 }
 
 /// An event that is to be sent once more.
 priv fn again(event: str) -> str { if event.starts_with("+") { event.clone() } else { "+$event" } }
 
-priv fn post_out(mut s: Seat, event: str, id: i64, data: str) {
+priv fn post_out(mut s: Seat, event: str, id: i64, now: i64, data: str) {
     s.unseen += data.len()
     s.last = id
     // A plus says that the host has not taken it yet.
-    s.out.push(Out { client: s.who.client.clone(), device: s.who.device.clone(), event: "+$event", id, data: data.clone() })
+    s.out.push(Out { client: s.who.client.clone(), device: s.who.device.clone(), event: "+$event", id, data: data.clone(), at_ms: now })
 }
 
-/// The client has seen everything up to event `id`.
-priv fn see(mut s: Seat, id: i64) {
+/// The client has seen everything up to event `id`, as it says `now`, or 0 when that tells nothing about its line.
+priv fn see(mut s: Seat, id: i64, now: i64) {
     if id <= s.seen || id > s.last { return }
+    for o in s.out { if o.id == id && now > 0 { s.window = if now - o.at_ms <= BRISK_MS { std.num.min(s.window * 2, WIDE) } else { std.num.max(s.window / 2, WINDOW) } } }
     s.seen = id
     s.out.retain { o => o.id > id }
     s.unseen = 0
@@ -165,7 +171,7 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
     if at is .None && ["want", "need", "load", "lack"].any({ f => veins.at(body, f).len() > 0 }) { return .None }
     if has(body, "size") { resize(who, veins.at(veins.at(body, "size"), "width").as_f64() ?? 0.0, veins.at(veins.at(body, "size"), "height").as_f64() ?? 0.0)? }
     if at is .Some(i) {
-        if has(body, "seen") { see(mut r.seats[i], int_at(body, "seen")) }
+        if has(body, "seen") { see(mut r.seats[i], int_at(body, "seen"), crypt.now_ms()) }
         for q in words_in(veins.at(body, "drop")) { r.drop(i, q) }
         let need = veins.at(body, "need")
         for q in veins.keys(need) {
@@ -212,6 +218,12 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
     .Some(one("refused", list_of(refused)))
 }
 
+/// Does `actions` as the person at `who` would, for a host that has something of its own to do there.
+pub fn Room.perform(mut r: Room, who: Who, actions: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    if r.find(who) is .Some(i) { r.seats[i].app_stale = true }
+    act(who, actions, mut fx)?
+}
+
 /// Tells a client something for a moment.
 pub fn Room.tell(mut r: Room, who: Who, words: str) { if r.find(who) is .Some(i) { r.seats[i].say.push(words.clone()) } }
 
@@ -219,15 +231,14 @@ pub fn Room.tell(mut r: Room, who: Who, words: str) { if r.find(who) is .Some(i)
 /// wait a little.
 pub fn Room.settle(mut r: Room) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     let now = crypt.now_ms()
-    let journal = false
+    r.now = now
     for s in crypt.Index.stirred() {
         for v in mut r.views { v.touch(s.kind, s.id) }
         if s.kind == "asks" || s.kind == "calls" { r.asks_stale = true }
         if is_code(s.kind) || s.kind == "drafts" { r.needs = Map.new(); r.code += 1 }
         if s.kind == "settings" || s.kind == "machine" || s.kind == "styles" || s.kind == "pages" { for x in mut r.seats { x.app_stale = true } }
-        if crypt.is_journaled(s.kind) || is_code(s.kind) { journal = true }
+        if crypt.is_journaled(s.kind) || is_code(s.kind) { for v in mut r.views { v.touch("journal", "${s.kind}\t${s.id}") } }
     }
-    if journal { for v in mut r.views { v.touch("journal", "") } }
     if r.asks_stale {
         r.asks_stale = false
         let now = list_of(questions()?).encode()
@@ -275,23 +286,26 @@ priv fn app_now(who: Who) -> std.json.Value needs { crypt.Crypt, Shelf } fails {
 
 /// The next event for some client that is ready to take one, or `.None` when there is nothing to send now.
 pub fn Room.next(mut r: Room) -> Option<Out> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    for i in 0..r.seats.len() {
+    // It goes on where it was, so that all of them together are looked at once and not once for each event.
+    for i in r.turn..r.seats.len() {
+        r.turn = i
         if !r.seats[i].here { continue }
         for o in mut r.seats[i].out {
             if !o.event.starts_with("+") { continue }
             o.event = o.event[1..o.event.len()].clone()
             return .Some(o.clone())
         }
-        if r.seats[i].unseen >= WINDOW { continue }
+        if r.seats[i].unseen >= r.seats[i].window { continue }
         let data = r.news(i)?
         if data.len() == 0 { continue }
         let ack = r.seats[i].unseen + data.len() >= ASK_ACK
         r.last += 1
-        post_out(mut r.seats[i], "news", r.last, if ack { "{\"ack\":true,$data}" } else { "{$data}" })
+        post_out(mut r.seats[i], "news", r.last, r.now, if ack { "{\"ack\":true,$data}" } else { "{$data}" })
         let last = r.seats[i].out.len() - 1
         r.seats[i].out[last].event = "news"
         return .Some(r.seats[i].out[last].clone())
     }
+    r.turn = 0
     .None
 }
 

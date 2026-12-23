@@ -81,30 +81,41 @@ pub layer crypt.OnSql: Store needs { sql.Db } fails { sql.Error } {
     }
 }
 
-/// Everything in memory, gone with the layer: for the website's demo and for tests.
+/// Names and texts in memory.
+pub struct Pairs { priv all: std.BTreeMap<str, str> }
+
+pub fn Pairs.new() -> Pairs { Pairs { all: std.BTreeMap.new<str, str>() } }
+
+priv fn Pairs.scan(p: Pairs, from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> {
+    let want = lower(holding)
+    let out: Vec<Pair> = []
+    // It walks on to the end, which is fine for what fits in memory.
+    p.all.for_each_range(std.Bound.Included(from.clone()), std.Bound.Excluded(to.clone())) { key, value =>
+        if (back || out.len() < limit) && (want.len() == 0 || lower(value).contains(want)) { out.push(Pair { key: key.clone(), value: value.clone() }) }
+    }
+    if back { out.reverse(); out.truncate(limit) }
+    out
+}
+
+priv fn Pairs.write(mut p: Pairs, edits: Vec<Edit>) {
+    for e in edits { match e { .Set { key, value } => p.all.insert(key.clone(), value.clone()), .Drop { key } => { let _ = p.all.remove(key) } } }
+}
+
+/// Everything in memory, gone with the layer: for tests.
 pub layer crypt.InMemory: Store {
-    let all: std.sync.Mutex<std.BTreeMap<str, str>> = std.sync.Mutex.new(std.BTreeMap.new<str, str>())
+    let all: std.sync.Mutex<Pairs> = std.sync.Mutex.new(Pairs.new())
 
-    fn read(key: str) -> Option<str> { std.sync.Mutex.with(all) { mut m => m.get_cloned(key) } }
+    fn read(key: str) -> Option<str> { std.sync.Mutex.with(all) { mut p => p.all.get_cloned(key) } }
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> { std.sync.Mutex.with(all) { mut p => p.scan(from, to, limit, back, holding) } }
+    fn write(edits: Vec<Edit>) { std.sync.Mutex.with(all) { mut p => p.write(edits) } }
+}
 
-    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> {
-        let want = lower(holding)
-        std.sync.Mutex.with(all) { mut m =>
-            let out: Vec<Pair> = []
-            // It walks on to the end, which is fine for what fits in memory.
-            m.for_each_range(std.Bound.Included(from.clone()), std.Bound.Excluded(to.clone())) { key, value =>
-                if (back || out.len() < limit) && (want.len() == 0 || lower(value).contains(want)) { out.push(Pair { key: key.clone(), value: value.clone() }) }
-            }
-            if back { out.reverse(); out.truncate(limit) }
-            out
-        }
-    }
-
-    fn write(edits: Vec<Edit>) {
-        std.sync.Mutex.with(all) { mut m =>
-            for e in edits { match e { .Set { key, value } => m.insert(key.clone(), value.clone()), .Drop { key } => { let _ = m.remove(key) } } }
-        }
-    }
+/// The same in the box `at` of `std.hot`, which holds [[Pairs]]: for a host that has neither threads nor a process that stays, as
+/// the website's demo.
+pub layer crypt.InBox(at: u64): Store {
+    fn read(key: str) -> Option<str> { std.hot.with_box_mut<Pairs, Option<str>>(at) { mut p => p.all.get_cloned(key) } }
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> { std.hot.with_box_mut<Pairs, Vec<Pair>>(at) { mut p => p.scan(from, to, limit, back, holding) } }
+    fn write(edits: Vec<Edit>) { std.hot.with_box_mut<Pairs, ()>(at) { mut p => p.write(edits) } }
 }
 
 /// `s` with the Latin letters small. Other letters stay as they are.

@@ -16,7 +16,8 @@ pub struct Spot { key: Vec<u8>, id: str }
 
 pub struct Picked { spots: Vec<Spot>, count: u64 }
 
-/// A record that was written or deleted. `kind` is `journal` for the history.
+/// A record that was written or deleted. With `kind` `journal` a part of the history is another now, and `id` is `KIND\tID` of what
+/// it is about, or blank for all of it.
 pub struct Stir { kind: str, id: str }
 
 /// How many records all orders together may name, and how many orders there may be. The one used longest ago goes first.
@@ -33,7 +34,8 @@ pub service Index {
     fn stirred() -> Vec<Stir>
     fn knows(name: str) -> bool
     fn make(order: Order, rows: Vec<Rec>)
-    fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64) -> Picked
+    /// With `among`, only records with those ids.
+    fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked
     /// Whether the words of `kind` are known, and otherwise the id of the last one that is.
     fn learned(kind: str) -> Option<str>
     /// Takes in the words of some records. A blank `last` says that these were the last ones.
@@ -41,89 +43,123 @@ pub service Index {
     fn find(want: Vec<str>, under: str, limit: u64) -> Hits
 }
 
-priv struct Held { name: str, order: Order, tree: std.BTreeMap<Vec<u8>, str>, used: u64 }
+/// `counts` says how many records there are with the same values of `eq`, by the start of their keys.
+priv struct Held { name: str, order: Order, tree: std.BTreeMap<Vec<u8>, str>, counts: Map<Vec<u8>, u64>, used: u64 }
 
-priv struct Mind { orders: Vec<Held>, stirs: Vec<Stir>, seen: Set<str>, words: Words, learning: Map<str, str>, clock: u64 }
+priv fn Held.count(mut h: Held, start: Vec<u8>, more: bool) {
+    let n = h.counts.lookup(start) ?? 0
+    if more { h.counts.insert(start.clone(), n + 1) } else if n > 1 { h.counts.insert(start.clone(), n - 1) } else { let _ = h.counts.remove(start) }
+}
 
-pub layer crypt.Indexed: Index {
-    let mind: std.sync.Mutex<Mind> = std.sync.Mutex.new(Mind { orders: [], stirs: [], seen: Set.new(), words: Words.new(), learning: Map.new(), clock: 0 })
+/// As much was found as was asked for.
+priv struct Enough {}
 
-    fn changed(kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) {
-        std.sync.Mutex.with(mind) { mut m =>
-            m.note(kind, id)
-            let known = m.learning.contains(kind)
-            if !known && !m.orders.any({ h => h.order.kind == kind }) { return }
-            let old = match before { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
-            let new = match now { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
-            for h in mut m.orders {
-                if h.order.kind != kind { continue }
-                let (a, b) = (h.order.key(old, n), h.order.key(new, n))
-                if before is .Some(_) && now is .Some(_) && a == b { continue }
-                if before is .Some(_) { let _ = h.tree.remove(a) }
-                if now is .Some(_) { h.tree.insert(b, id.clone()) }
-            }
-            if !known { return }
-            if now is .Some(_) { m.read(kind, id, new) } else { m.words.drop("$kind\t$id") }
-        }
+/// What an [[Index]] holds.
+pub struct Mind { priv orders: Vec<Held>, priv stirs: Vec<Stir>, priv seen: Set<str>, priv words: Words, priv learning: Map<str, str>, priv clock: u64 }
+
+pub fn Mind.new() -> Mind { Mind { orders: [], stirs: [], seen: Set.new(), words: Words.new(), learning: Map.new(), clock: 0 } }
+
+priv fn Mind.changed(mut m: Mind, kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) {
+    m.note(kind, id)
+    let known = m.learning.contains(kind)
+    if !known && !m.orders.any({ h => h.order.kind == kind }) { return }
+    let old = match before { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
+    let new = match now { .Some(raw) => std.json.Value.parse(raw) ?? std.json.Value.Null, .None => std.json.Value.Null }
+    for h in mut m.orders {
+        if h.order.kind != kind { continue }
+        let (a, b) = (h.order.key(old, n), h.order.key(new, n))
+        if before is .Some(_) && now is .Some(_) && a == b { continue }
+        if before is .Some(_) && h.tree.remove(a) is .Some(_) { h.count(h.order.start(old), false) }
+        if now is .Some(_) { h.tree.insert(b, id.clone()); h.count(h.order.start(new), true) }
     }
+    if !known { return }
+    if now is .Some(_) { m.read(kind, id, new) } else { m.words.drop("$kind\t$id") }
+}
 
-    fn stir(kind: str, id: str) { std.sync.Mutex.with(mind) { mut m => m.note(kind, id) } }
-
-    fn stirred() -> Vec<Stir> { std.sync.Mutex.with(mind) { mut m => m.seen = Set.new(); std.mem.take(mut m.stirs) } }
-
-    fn knows(name: str) -> bool { std.sync.Mutex.with(mind) { mut m => m.orders.any { h => h.name == name } } }
-
-    fn make(order: Order, rows: Vec<Rec>) {
-        std.sync.Mutex.with(mind) { mut m =>
-            let tree: std.BTreeMap<Vec<u8>, str> = std.BTreeMap.new<Vec<u8>, str>()
-            for r in rows { tree.insert(order.key(r.body, r.n), id_of(r.body)) }
-            let total = tree.len()
-            for h in m.orders { total += h.tree.len() }
-            while m.orders.len() > 0 && (total > NAMED || m.orders.len() >= ORDERS) {
-                let oldest: u64 = 0
-                for i in 0..m.orders.len() { if m.orders[i].used < m.orders[oldest].used { oldest = i } }
-                total -= m.orders[oldest].tree.len()
-                let _ = try m.orders.remove(oldest)
-            }
-            m.clock += 1
-            m.orders.push(Held { name: order.name(), order: order.clone(), tree: move tree, used: m.clock })
-        }
+priv fn Mind.make(mut m: Mind, order: Order, rows: Vec<Rec>) {
+    let tree: std.BTreeMap<Vec<u8>, str> = std.BTreeMap.new<Vec<u8>, str>()
+    let counts: Map<Vec<u8>, u64> = Map.new()
+    for r in rows {
+        let start = order.start(r.body)
+        counts.insert(start.clone(), (counts.lookup(start) ?? 0) + 1)
+        tree.insert(order.key(r.body, r.n), id_of(r.body))
     }
+    let total = tree.len()
+    for h in m.orders { total += h.tree.len() }
+    while m.orders.len() > 0 && (total > NAMED || m.orders.len() >= ORDERS) {
+        let oldest: u64 = 0
+        for i in 0..m.orders.len() { if m.orders[i].used < m.orders[oldest].used { oldest = i } }
+        total -= m.orders[oldest].tree.len()
+        let _ = try m.orders.remove(oldest)
+    }
+    m.clock += 1
+    m.orders.push(Held { name: order.name(), order: order.clone(), tree: move tree, counts, used: m.clock })
+}
 
-    fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64) -> Picked {
-        std.sync.Mutex.with(mind) { mut m =>
-            m.clock += 1
-            let now = m.clock
-            let out = Picked { spots: [], count: 0 }
-            for i in 0..m.orders.len() {
-                if m.orders[i].name != name { continue }
-                m.orders[i].used = now
-                for start in starts {
-                    let skip = start.len()
-                    let n: u64 = 0
-                    m.orders[i].tree.for_each_range(std.Bound.Included(start.clone()), std.Bound.Excluded(next(start))) { key, id =>
+priv fn Mind.pick(mut m: Mind, name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked {
+    let some: Set<str> = Set.new()
+    for id in among { some.insert(id.clone()) }
+    m.clock += 1
+    let now = m.clock
+    let out = Picked { spots: [], count: 0 }
+    for i in 0..m.orders.len() {
+        if m.orders[i].name != name { continue }
+        m.orders[i].used = now
+        for start in starts {
+            let skip = start.len()
+            let n: u64 = 0
+            // It stops at the limit, so a short answer costs little however many there are.
+            try {
+                m.orders[i].tree.for_each_range(std.Bound.Included(start.clone()), std.Bound.Excluded(next(start))) { key, id =>
+                    if some.len() == 0 || some.contains(id) {
                         if n < limit { out.spots.push(Spot { key: key.slice(skip, key.len()), id: id.clone() }) }
                         n += 1
+                        if n >= limit && some.len() == 0 { fail Enough {} }
                     }
-                    out.count += n
                 }
-            }
-            if starts.len() > 1 { out.spots.sort_by({ (a: Spot, b: Spot) -> std.Ordering => std.bytes.cmp(a.key, b.key) }) }
-            out.spots.truncate(limit)
-            out
+            } catch { Enough {} => {} }
+            out.count += if some.len() > 0 { n } else { m.orders[i].counts.lookup(start) ?? 0 }
         }
     }
+    if starts.len() > 1 { out.spots.sort_by({ (a: Spot, b: Spot) -> std.Ordering => std.bytes.cmp(a.key, b.key) }) }
+    out.spots.truncate(limit)
+    out
+}
 
-    fn learned(kind: str) -> Option<str> { std.sync.Mutex.with(mind) { mut m => match m.learning.get_view(kind) { .Some(last) => if last.len() == 0 { .None } else { .Some(last.to_owned()) }, .None => .Some("") } } }
+priv fn Mind.learn(mut m: Mind, kind: str, rows: Vec<Rec>, last: str) {
+    m.learning.insert(kind.clone(), last.clone())
+    for r in rows { m.read(kind, id_of(r.body), r.body) }
+}
 
-    fn learn(kind: str, rows: Vec<Rec>, last: str) {
-        std.sync.Mutex.with(mind) { mut m =>
-            m.learning.insert(kind.clone(), last.clone())
-            for r in rows { m.read(kind, id_of(r.body), r.body) }
-        }
-    }
+priv fn Mind.stirred(mut m: Mind) -> Vec<Stir> { m.seen = Set.new(); std.mem.take(mut m.stirs) }
 
+priv fn Mind.learned(m: Mind, kind: str) -> Option<str> { match m.learning.get_view(kind) { .Some(last) => if last.len() == 0 { .None } else { .Some(last.to_owned()) }, .None => .Some("") } }
+
+pub layer crypt.Indexed: Index {
+    let mind: std.sync.Mutex<Mind> = std.sync.Mutex.new(Mind.new())
+
+    fn changed(kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) { std.sync.Mutex.with(mind) { mut m => m.changed(kind, id, n, before, now) } }
+    fn stir(kind: str, id: str) { std.sync.Mutex.with(mind) { mut m => m.note(kind, id) } }
+    fn stirred() -> Vec<Stir> { std.sync.Mutex.with(mind) { mut m => m.stirred() } }
+    fn knows(name: str) -> bool { std.sync.Mutex.with(mind) { mut m => m.orders.any { h => h.name == name } } }
+    fn make(order: Order, rows: Vec<Rec>) { std.sync.Mutex.with(mind) { mut m => m.make(order, rows) } }
+    fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked { std.sync.Mutex.with(mind) { mut m => m.pick(name, starts, limit, among) } }
+    fn learned(kind: str) -> Option<str> { std.sync.Mutex.with(mind) { mut m => m.learned(kind) } }
+    fn learn(kind: str, rows: Vec<Rec>, last: str) { std.sync.Mutex.with(mind) { mut m => m.learn(kind, rows, last) } }
     fn find(want: Vec<str>, under: str, limit: u64) -> Hits { std.sync.Mutex.with(mind) { mut m => m.words.find(want, under, limit, true) } }
+}
+
+/// The same in the box `at`, which holds a [[Mind]]. See [[InBox]].
+pub layer crypt.IndexedIn(at: u64): Index {
+    fn changed(kind: str, id: str, n: i64, before: Option<str>, now: Option<str>) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.changed(kind, id, n, before, now) } }
+    fn stir(kind: str, id: str) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.note(kind, id) } }
+    fn stirred() -> Vec<Stir> { std.hot.with_box_mut<Mind, Vec<Stir>>(at) { mut m => m.stirred() } }
+    fn knows(name: str) -> bool { std.hot.with_box_mut<Mind, bool>(at) { mut m => m.orders.any { h => h.name == name } } }
+    fn make(order: Order, rows: Vec<Rec>) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.make(order, rows) } }
+    fn pick(name: str, starts: Vec<Vec<u8>>, limit: u64, among: Vec<str>) -> Picked { std.hot.with_box_mut<Mind, Picked>(at) { mut m => m.pick(name, starts, limit, among) } }
+    fn learned(kind: str) -> Option<str> { std.hot.with_box_mut<Mind, Option<str>>(at) { mut m => m.learned(kind) } }
+    fn learn(kind: str, rows: Vec<Rec>, last: str) { std.hot.with_box_mut<Mind, ()>(at) { mut m => m.learn(kind, rows, last) } }
+    fn find(want: Vec<str>, under: str, limit: u64) -> Hits { std.hot.with_box_mut<Mind, Hits>(at) { mut m => m.words.find(want, under, limit, true) } }
 }
 
 priv fn id_of(v: std.json.Value) -> str { text(v, "id") ?? "" }
@@ -196,9 +232,15 @@ priv fn Order.rest(o: Order, v: std.json.Value, n: i64) -> Vec<u8> {
     out
 }
 
-priv fn Order.key(o: Order, v: std.json.Value, n: i64) -> Vec<u8> {
+/// How the keys of all records begin that have the same values as `v`.
+priv fn Order.start(o: Order, v: std.json.Value) -> Vec<u8> {
     let out: Vec<u8> = []
     for f in o.eq { push_value(v.get_view(f), ALL, mut out) }
+    out
+}
+
+priv fn Order.key(o: Order, v: std.json.Value, n: i64) -> Vec<u8> {
+    let out = o.start(v)
     for b in o.rest(v, n) { out.push(b) }
     out
 }
@@ -258,13 +300,15 @@ pub fn Query.place(q: Query, r: Rec) -> Option<Vec<u8>> {
 /// The first `limit` places of the answer to `q`, whatever its own limit, and how many it has in all. With a negative
 /// limit in `q` they come last first. `.None` when it asks for too many values at once.
 pub fn ask(q: Query, limit: u64) -> Option<Picked> needs { Crypt } fails { Broken } {
+    let among: Vec<str> = []
     if q.find.len() > 0 {
         learn(q.kind)?
+        among = [key[q.kind.len() + 1..key.len()].clone() for key in Index.find(q.find, "${q.kind}\t", ALL).keys]
+    }
+    // Reading a few records is quicker than going through an order.
+    if q.find.len() > 0 && among.len() < 500 {
         let spots: Vec<Spot> = []
-        for key in Index.find(q.find, "${q.kind}\t", ALL).keys {
-            let id = key[q.kind.len() + 1..key.len()].clone()
-            if rec(q.kind, id)? is .Some(r) && q.place(r) is .Some(place) { spots.push(Spot { key: place, id }) }
-        }
+        for id in among { if rec(q.kind, id)? is .Some(r) && q.place(r) is .Some(place) { spots.push(Spot { key: place, id: id.clone() }) } }
         spots.sort_by({ (a: Spot, b: Spot) -> std.Ordering => std.bytes.cmp(a.key, b.key) })
         let count = spots.len()
         spots.truncate(limit)
@@ -274,16 +318,19 @@ pub fn ask(q: Query, limit: u64) -> Option<Picked> needs { Crypt } fails { Broke
     let order = q.order()
     let name = order.name()
     if !Index.knows(name) { Index.make(order, rows(q.kind)?) }
-    .Some(Index.pick(name, starts, limit))
+    .Some(Index.pick(name, starts, limit, among))
 }
 
 /// Takes in the words of `kind`, if that was not done yet.
 pub fn learn(kind: str) needs { Crypt } fails { Broken } { while learn_some(kind)? {} }
 
+/// How many records are read at a time.
+priv const LESSON: u64 = 500
+
 /// Takes in the words of some more records of `kind`. `true` when there may be more.
 pub fn learn_some(kind: str) -> bool needs { Crypt } fails { Broken } {
     let .Some(last) = Index.learned(kind) else { return false }
-    let more = some(kind, last, 2000)?
-    Index.learn(kind, more, if more.len() < 2000 { "" } else { id_of(more[more.len() - 1].body) })
-    more.len() == 2000
+    let more = some(kind, last, LESSON)?
+    Index.learn(kind, more, if more.len() < LESSON { "" } else { id_of(more[more.len() - 1].body) })
+    more.len() == LESSON
 }

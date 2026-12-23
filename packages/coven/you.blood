@@ -223,8 +223,21 @@ priv fn change_row(id: str, c: crypt.Change, did: str) -> std.json.ObjectBuilder
 
 priv fn did_words(did: str) -> str { if did == "added" { "made" } else if did == "deleted" { "removed" } else { did.clone() } }
 
-/// The kind `changes`: the newest 200, each write by itself.
-priv fn changes() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } { [change_row("${c.rev}", c, did_words(c.did))?.finish() for c in crypt.history(200)?] }
+/// One change among the newest, and which record it is `on`.
+priv struct Recent { rev: i64, on: str, row: std.json.Value }
+
+priv fn recent(c: crypt.Change) -> Recent needs { crypt.Crypt, Shelf } fails { crypt.Broken } { Recent { rev: c.rev, on: "${c.kind}\t${c.id}", row: change_row("${c.rev}", c, did_words(c.did))?.finish() } }
+
+/// The kind `changes`: the newest 200, each write by itself. `was` is what it was, of which only the changes `on` some records are
+/// looked at again: whether they can still be undone may be different.
+priv fn changes(was: Vec<Recent>, on: Vec<str>) -> Vec<Recent> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let out = [recent(c)? for c in crypt.history(200, if was.len() > 0 { was[0].rev } else { 0 })?]
+    for w in was {
+        if out.len() >= 200 { break }
+        if !on.contains(w.on) { out.push(w.clone()) } else if crypt.change(w.rev)? is .Some(c) { out.push(recent(c)?) }
+    }
+    out
+}
 
 /// What an agent did to one thing in one turn: `revs` are its writes, oldest first.
 priv struct Deed { id: str, turn: str, on: str, revs: Vec<i64> }

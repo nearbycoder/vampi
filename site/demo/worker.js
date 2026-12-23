@@ -3,16 +3,40 @@
 import { openCore } from './core.js'
 
 const here = name => fetch(new URL(name, import.meta.url))
-const [core, runs, pulls] = await Promise.all([
-  here('core.wasm').then(r => r.arrayBuffer()).then(openCore),
+const bytes = name => here(name).then(r => r.arrayBuffer())
+const [ask, runs, pulls] = await Promise.all([
+  Promise.all([bytes('core.wasm'), bytes('vampi.pack')]).then(([wasm, pack]) => openCore(wasm, pack)),
   here('runs.json').then(r => r.json()),
   here('pulls.json').then(r => r.json()),
 ])
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 const URL_HERE = 'http://this-page.invalid', AGENT = 'claude'
 
-const { token, device } = core({ t: 'open', name: 'Studio' })
-const { environment } = core({ t: 'environment' })
+// Every message may change what screens show, so its answer also has the events for them.
+const seats = [] // { port, client, name, seen, live, late }
+const watched = []
+let looking = 0
+function core(message) {
+  const r = ask(message)
+  for (const e of r.out ?? []) {
+    const s = seats.find(s => s.client === e.client), m = { event: e.event, n: e.id, data: e.data }
+    if (!s?.live) continue
+    if (s.seen) s.port.postMessage(m); else s.late.push(m)
+  }
+  if (watched.length) looking ||= setTimeout(look, 16)
+  return r
+}
+// Tells the page around the screens about records it shows as they are stored.
+function look() {
+  looking = 0
+  for (const w of watched) {
+    const row = ask({ t: 'read', device, client: seats[0]?.client ?? 'pageaaaaaaaa', query: { kind: w.kind, where: { id: w.id } } }).rows?.[0]
+    const text = row ? JSON.stringify(row, null, 2) : ''
+    if (text !== w.text) postMessage({ record: `${w.kind}/${w.id}`, text: w.text = text })
+  }
+}
+
+const { token, device, environment } = core({ t: 'open', name: 'Studio' })
 const agents = () => core({ t: 'news', agent: AGENT, fields: {
   name: 'Claude Code', status: 'ready', account: 'in', version: '',
   models: [
@@ -25,48 +49,33 @@ agents()
 
 // Screens
 
-const seats = [] // { port, client, name, seen, live, frame, screen }
-let due = 0
-const show = () => { due ||= setTimeout(draw, 16) }
-function draw() {
-  due = 0
-  let frame
-  for (const s of seats) {
-    if (!s.live || !s.seen) continue
-    const now = core({ t: 'screen', device, client: s.client })
-    frame = JSON.stringify(now.frame)
-    const screen = JSON.stringify(now.screen)
-    if (frame !== s.frame) s.port.postMessage({ event: 'frame', data: s.frame = frame })
-    if (screen !== s.screen) s.port.postMessage({ event: 'screen', data: s.screen = screen })
-  }
-  for (const w of watched) {
-    const { text = '' } = core({ t: 'record', kind: w.kind, id: w.id })
-    if (text !== w.text) postMessage({ record: `${w.kind}/${w.id}`, text: w.text = text })
-  }
-}
-const watched = []
-
-function act(client, list, form = {}) {
-  const r = core({ t: 'act', device, client, do: list, form })
+function act(client, list) {
+  const r = core({ t: 'act', device, client, do: list })
   perform(r.fx, client)
   beat()
-  for (const a of list) if (a.answer && a.option !== 'allow') refused = true
   if (seats[0]?.client === client) postMessage({ used: list })
-  show()
   return r.trouble ?? ''
 }
 
 function seat({ port, name }) {
-  const s = { port, name, client: `${name}aaaaaaaaaaaa`.slice(0, 16), seen: true, live: false }
+  const s = { port, name, client: `${name}aaaaaaaaaaaa`.slice(0, 16), seen: true, live: false, late: [] }
   seats.push(s)
   port.onmessage = ({ data: m }) => {
     if (m.t === 'live') {
-      core({ t: 'size', device, client: s.client, width: m.width, height: m.height })
-      Object.assign(s, { live: true, frame: '', screen: '', width: m.width })
+      Object.assign(s, { live: true, late: [], width: m.width })
       port.postMessage({ id: m.id })
-      if (s.start) { act(s.client, s.start); s.start = null }
-      show()
-    } else if (m.t === 'act') port.postMessage({ id: m.id, trouble: act(s.client, m.body.do, m.body.form) })
+      if (s.start) { ask({ t: 'act', device, client: s.client, do: s.start }); s.start = null }
+      core({ t: 'join', device, client: s.client, width: m.width, height: m.height, last: m.last, have: m.have })
+    } else if (m.t === 'left') { s.live = false; core({ t: 'leave', device, client: s.client }) }
+    else if (m.t === 'act') {
+      const r = core({ t: 'post', device, client: s.client, body: m.body })
+      port.postMessage({ id: m.id, answer: r.answer, away: r.away, trouble: r.trouble })
+      perform(r.fx, s.client)
+      if (m.body.steps?.length) beat()
+      for (const x of m.body.steps ?? []) if (x.trusted?.answer === 'no') refused = true
+      const done = (m.body.steps ?? []).flatMap(x => x.do ?? [])
+      if (seats[0] === s && done.length) postMessage({ used: done })
+    }
   }
   return s
 }
@@ -77,10 +86,10 @@ setInterval(() => { for (const s of seats) if (s.live) s.port.postMessage({ even
 let running = '', stopped = false, refused = false
 const read = new Map() // feed -> how often it was read
 function beat() {
-  const { fx } = core({ t: 'tick', running: running ? [running] : [] })
+  const { fx } = core({ t: 'tick' })
   perform(fx)
 }
-setInterval(() => { beat(); show() }, 1000)
+setInterval(beat, 1000)
 
 function perform(fx = [], client = '') {
   for (const e of fx) {
@@ -88,7 +97,7 @@ function perform(fx = [], client = '') {
     else if (e.stop) stopped = true
     else if (e.fetch) fetchFeed(e.fetch, e.source)
     else if (e.other && client) {
-      core({ t: 'act', device, client, do: [{ set: { notice: 'This needs Vampi on a computer of yours. Here it is only a page.' } }], form: {} })
+      core({ t: 'say', device, client, words: 'This needs Vampi on a computer of yours. Here it is only a page.' })
       agents()
     }
   }
@@ -110,7 +119,6 @@ async function fetchFeed(feed, source) {
   const times = read.get(feed) ?? 0
   read.set(feed, times + 1)
   perform(core({ t: 'got', feed, items: rows(source, times), state: `read ${times}` }).fx)
-  show()
 }
 
 // Agents. What one did in a real run is done again, for real, on the records of this page. Only its
@@ -134,7 +142,6 @@ async function play(chat, prompt, client) {
       if (s.text) { await say(chat, s.text, over); await sleep(250); continue }
       const id = `call${++call}`, input = JSON.stringify(s.args, null, 2)
       core({ t: 'tool', chat, id, name: s.tool, status: 'running', input, output: '' })
-      show()
       await sleep(Math.min(900, 350 + s.s * 60))
       const { body = '', fx } = core({ t: 'mcp', device, client, chat, agent: AGENT, body: { jsonrpc: '2.0', id: call, method: 'tools/call', params: { name: s.tool, arguments: s.args } } })
       perform(fx, client)
@@ -142,13 +149,12 @@ async function play(chat, prompt, client) {
       const words = result?.content?.map(c => c.text ?? '').join('\n') ?? error?.message ?? ''
       const failed = Boolean(error || result?.isError)
       core({ t: 'tool', chat, id, name: s.tool, status: failed ? 'failed' : 'done', input: '', output: words })
-      show()
       if (failed) { console.warn(s.tool, words); await say(chat, GONE, over); break }
       const feeds = s.tool === 'put_records' ? s.args.records.filter(r => r.kind === 'feeds').map(r => r.id) : []
       if (feeds.some(f => !read.has(f))) {
         postMessage({ asking: true })
         // A narrow screen has no room for the chat beside the page, and the question is in the chat.
-        if (seats.find(s => s.client === client)?.width < 720) act(client, [{ go: 'chat' }])
+        if (seats.find(s => s.client === client)?.width < 720) act(client, [{ open: 'chat' }])
         beat()
         while (!over() && !refused && feeds.some(f => !read.has(f))) await sleep(150)
         postMessage({ asking: false })
@@ -159,16 +165,14 @@ async function play(chat, prompt, client) {
   } catch (err) { trouble = String(err?.message ?? err) }
   perform(core({ t: 'end', chat, trouble: over() ? '' : trouble }).fx, client)
   running = ''
-  if (run && !over()) for (const s of seats) if (s.client !== client && s.live && s.follows) act(s.client, [{ go: run.view }])
+  if (run && !over()) for (const s of seats) if (s.client !== client && s.live && s.follows) act(s.client, [{ open: run.page }])
   postMessage({ played: run?.id ?? '' })
-  show()
 }
 // A few words at a time, as they come from an agent, in a second or two whatever their number.
 async function say(chat, text, over, t = 'text') {
   const words = text.match(/\S+\s*/g) ?? [], each = Math.max(2, Math.ceil(words.length / 28))
   for (let i = 0; i < words.length && !over(); i += each) {
     core({ t, chat, text: words.slice(i, i + each).join('') })
-    show()
     await sleep(t === 'text' ? 45 : 32)
   }
 }
@@ -184,22 +188,23 @@ const answers = {
   },
   seen({ name, seen }) {
     const s = seats.find(s => s.name === name)
-    if (s) { s.seen = seen; if (seen) show() }
+    if (!s) return
+    s.seen = seen
+    if (seen) for (const m of s.late.splice(0)) s.port.postMessage(m)
   },
   play({ run }) {
     if (running) return
     const r = runs.find(r => r.id === run), first = seats[0]
-    for (const s of seats) if (s !== first && s.follows) act(s.client, [{ go: 'board' }])
-    act(first.client, [{ go: 'board' }, { new_chat: true }, { ask: r.prompt }])
+    for (const s of seats) if (s !== first && s.follows) act(s.client, [{ open: 'board' }])
+    act(first.client, [{ open: 'board' }, { ask: r.prompt, page: 'board' }])
   },
   act({ name, list }) { act(seats.find(s => s.name === name).client, list) },
-  watch({ kind, id }) { watched.push({ kind, id, text: null }); show() },
-  // A view someone wrote by hand, checked the way an agent's is.
-  write({ view }) {
-    const { body } = core({ t: 'mcp', device, client: seats[0]?.client ?? 'pageaaaaaaaa', chat: '', agent: AGENT, body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'put_view', arguments: view } } })
+  watch({ kind, id }) { watched.push({ kind, id, text: null }); look() },
+  // A page someone wrote by hand, checked the way an agent's is.
+  write({ path, source }) {
+    const { body } = core({ t: 'mcp', device, client: seats[0]?.client ?? 'pageaaaaaaaa', chat: '', agent: AGENT, body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'write', arguments: { path, source } } } })
     const { result, error } = JSON.parse(body || '{}')
     postMessage({ wrote: error?.message ?? (result?.isError ? result.content.map(c => c.text).join('\n') : '') })
-    show()
   },
 }
 onmessage = ({ data }) => answers[data.t]?.(data)

@@ -58,7 +58,7 @@ async function start(pair) {
 }
 const stop = () => new Promise(d => { server.once('exit', d); server.kill('SIGTERM'); setTimeout(() => server.kill('SIGKILL'), 4000).unref() })
 const post = (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...token && { Authorization: `Bearer ${token}` } }, body: JSON.stringify(body) })
-async function until(test, what = 'something', limit = 60_000) { const t = now(); while (!test()) { if (now() - t > limit) throw Error(`waited too long for ${what}`); await sleep(1) } return now() - t }
+async function until(test, what = 'something', limit = 20_000) { const t = now(); while (!test()) { if (now() - t > limit) throw Error(`waited too long for ${what}`); await sleep(1) } return now() - t }
 
 // docs/WIRE.md, as a client reads it.
 function apply(old, e) {
@@ -78,9 +78,13 @@ function apply(old, e) {
   }
   return rows
 }
+// The server's own time in ms, which other programs on a busy machine do not change.
+const cpu = () => { const f = readFileSync(`/proc/${server.pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10 }
 class Device {
   constructor(i) { this.name = `stress${String(i).padStart(6, '0')}abc`; this.rows = {}; this.count = {}; this.at = {}; this.app = {}; this.paths = {}; this.sources = new Map(); this.bytes = 0; this.over = new AbortController(); this.wants = {}; this.n = 0; this.refused = []; this.heard = () => {} }
-  async open(have = []) {
+  // `kept` are sources by hash from an earlier time.
+  async open(kept = new Map()) {
+    this.sources = new Map([...kept].slice(-300)); const have = [...this.sources.keys()]
     const t = now(), r = await fetch(`${url}/api/live?client=${this.name}&width=1280&height=800&have=${have.join('.')}`, { headers: { Authorization: `Bearer ${token}` }, signal: this.over.signal })
     if (!r.ok) throw Error(await r.text())
     ;(async () => { const utf8 = new TextDecoder(); let text = ''; for await (const b of r.body) { this.bytes += b.length; text += utf8.decode(b, { stream: true }); for (let k; (k = text.indexOf('\n\n')) >= 0; text = text.slice(k + 2)) this.take(text.slice(0, k)) } })().catch(e => { if (e.name !== 'AbortError') console.error(e) })
@@ -127,13 +131,13 @@ try {
   const me = new Device(0)
   out.first_page_ms = round(await me.open()); await me.want('chats', { kind: 'chats' }); out.first_page_kb = kb(me.bytes)
   out.first_query_ms = round(await me.want('cold', { kind: 'board/cards', where: { stage: 'todo' }, sort: '-date', limit: 50 }))
-  const again = new Device(9999); out.warm_page_ms = round(await again.open([...me.sources.keys()].slice(-300))); out.warm_page_kb = kb(again.bytes); again.over.abort()
+  const again = new Device(9999); out.warm_page_ms = round(await again.open(me.sources)); out.warm_page_kb = kb(again.bytes); again.over.abort()
   // Words are read in while nothing else happens.
   await sleep(4000)
 
   const all = [me]
   const joins = [], asks = []
-  await Promise.all(Array.from({ length: DEVICES - 1 }, async (_, k) => { const d = new Device(k + 1); all.push(d); joins.push(await d.open([...me.sources.keys()].slice(-300))) }))
+  await Promise.all(Array.from({ length: DEVICES - 1 }, async (_, k) => { const d = new Device(k + 1); all.push(d); joins.push(await d.open(me.sources)) }))
   out.join_ms = both(joins)
   await Promise.all(all.map(async (d, k) => {
     asks.push(await d.want('stage', { kind: 'board/cards', where: { stage: STAGES[k % 5] }, sort: '-date', limit: 50 }))
@@ -145,7 +149,7 @@ try {
 
   // A press: the card moves to the top of the first column, seen by who pressed and by everyone who watches that column.
   const mine = [], others = []
-  const watching = all.filter((d, k) => k % 5 === 0)
+  const watching = all.filter((d, k) => k % 5 === 0), before = cpu()
   for (let i = 0; i < 40; i++) {
     const id = `c${1 + i * 37}`, date = `2027-01-${String(1 + i % 28).padStart(2, '0')}T${pad(i)}`
     const t = now(), seen = d => d.rows.stage.some(r => r?.id === id && r.date === date)
@@ -153,24 +157,23 @@ try {
     await until(() => seen(me), 'the pressed card'); mine.push(now() - t)
     await until(() => watching.every(seen), 'the others'); others.push(now() - t)
   }
-  out.press_ms = both(mine); out.press_all_ms = both(others)
+  out.press_cpu_ms = round((cpu() - before) / 40); out.press_ms = both(mine); out.press_all_ms = both(others)
   const undo = []; for (let i = 0; i < 10; i++) { const was = me.at.stage, t = now(); await me.act({ do: 'undo' }); await until(() => me.at.stage !== was, 'the undo'); undo.push(now() - t) } out.undo_ms = both(undo)
 
-  const found = []
+  const found = [], c0 = cpu()
   for (const w of ['coff', 'coffin garlic', 'midnight', 'velvet 77', 'timer', 'wolf river', 'invoice', 'ga']) found.push(await me.want('found', { kind: 'found', find: w, limit: 30 }))
-  out.search_ms = both(found)
+  out.search_ms = both(found); out.search_cpu_ms = round((cpu() - c0) / found.length)
   const lib = []
   for (const w of ['', 'timer', 'plan', 'water', 'budget', 'ga']) lib.push(await me.want('library', { kind: 'library', find: w }))
   out.library_ms = both(lib); await me.want('library', { kind: 'library' }); out.library_count = me.count.library
   { const far = me.count.library - 100, t = now(); await me.send({ need: { library: [[far, far + 60]] } }); await until(() => me.rows.library[far + 59], 'the end of the library'); out.library_jump_ms = round(now() - t) }
-  const opens = []
+  const opens = [], c1 = cpu()
   const some = Array.from({ length: 20 }, (_, i) => me.rows.library[i]?.id).filter(Boolean)
   for (const id of [...some, 'home', 'library']) { const path = id, t = now(); await me.act({ open: id }); await until(() => me.app.page.path.endsWith(path) && me.ready(), `${id} to open`); opens.push(now() - t) }
-  out.open_page_ms = both(opens)
+  out.open_page_ms = both(opens); out.open_page_cpu_ms = round((cpu() - c1) / opens.length)
 
   // One agent at work in a chat that everyone has open.
   writeFileSync(join(dir, 'calls.json'), JSON.stringify([['find', 'find', { find: 'timer' }], ['records', 'records', { kind: 'notes', find: 'coffin', limit: 20 }], ['put', 'put_records', { records: [{ kind: 'notes', id: 'agent', fields: { text: 'From the agent', at: 1e9 } }] }], ['read', 'read', { paths: ['screens/home'] }]]))
-  const cpu = () => { const f = readFileSync(`/proc/${server.pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10 }
   const chat = 'stressstress', late = [], last = new Map()
   await Promise.all(all.map(d => d.want('messages', { kind: 'messages', where: { chat }, limit: 60 })))
   for (const d of all) d.heard = n => { for (const e of n.rows ?? []) if (e.q === 'messages') { const m = d.rows.messages.findLast(r => r?.role === 'agent')?.text?.match(/@(\d+)@(?!.*@\d+@)/s); if (m && last.get(d) !== m[1]) { last.set(d, m[1]); late.push(Date.now() - m[1]) } } }
