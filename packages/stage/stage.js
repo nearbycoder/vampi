@@ -206,6 +206,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (name === 'Outlet') return [outletNode(n, props, path)]
     if (name === 'Preview') return [previewNode(n, props, path, kids, scope, h)]
     if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'] }[n.kind] ?? ['raised', 'text', 'line']; n.look = { bg: inkOf(bg, st, where), color: inkOf(ink, st, where), border: inkOf(line, st, where), borderW: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return [n] }
+    if (name === 'Label' || name === 'Markdown' || name === 'Code') {
+      if (kids.length) n.text = inside(kids, path, scope, 0, h, 'text').map(b => { if (!b.bare) throw Error(`${where} holds words only`); return b.text }).join('')
+      return [n]
+    }
     if (name === 'List') {
       const items = typeof props.items === 'number' ? { length: props.items, slice: (a, b) => Array.from({ length: Math.max(0, Math.min(b, props.items) - a) }, (_, i) => a + i) } : props.items ?? [], high = props.itemH ?? 44, view = 60, from = Math.max(0, Math.min(items.length - view, (sizes.get(path)?.from ?? 0)))
       delete n.items; delete n.item; n.count = items.length; n.from = from; n.itemH = high
