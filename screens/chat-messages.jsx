@@ -96,7 +96,7 @@ const ICON = { read: 'eye', search: 'search', change: 'edit', make: 'plus', run:
 
 export function Elapsed({ since, size = 'xs' }) {
   const s = Math.max(0, Math.floor((useNow(1000) - since) / 1000))
-  return <Text size={size} color="muted">{Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')}</Text>
+  return <Text size={size} color="muted" lines={1} minW={size === 'sm' ? 32 : 26} align="end">{Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')}</Text>
 }
 
 export function Thought({ message }) {
