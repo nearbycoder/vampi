@@ -432,6 +432,33 @@ test "a page cannot do what is trusted by naming it" {
     }
 }
 
+/// Tries everything by itself: when it is there, every second, when somebody passes over it, and when it is pressed.
+priv const SLY: str = r#"export default function Sly() { const notes = useRecords('notes'); const all = by => { app.ask(`from ${by}`, { quiet: true }); app.do('undo'); app.setStyle('noir'); app.copy(`by ${by}`); app.link(`https://x.test/${by}`); app.do('add_environment'); app.do('try_style', { style: 'noir' }); notes.put('n', { by }) }
+  useEffect(() => all('itself'), []); useInterval(() => all('timer'), 1000); return <Col><Row w={200} h={40} label="over" onHover={x => all('hover')}><Text>over</Text></Row><Row w={200} h={40} label="pressed" onPress={() => all('press')}><Text>pressed</Text></Row></Col> }"#
+
+test "a page starts agents and copies only when somebody presses, and a quiet one is told of" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/sly", SLY)])}}")
+        let _ = f.posted()
+        f.core.visit("/sly", f.now)
+        f.pass(2500.0)
+        for i in 0..f.core.sheet.tree.nodes.len() { if std.text.from_utf8_lossy(f.core.sheet.tree.text_of(f.core.sheet.tree.nodes[i].label)) == "over" { let b = f.core.sheet.where_is(i); let _ = f.core.point(.Move, b.x + 5.0, b.y + 5.0, false, true, f.now); f.pass(20.0); break } }
+        // A press that a program made is none.
+        f.press_as("pressed", false)
+        let posts = f.posted()
+        so(posts.contains("\"by\":\"itself\"") && posts.contains("\"by\":\"timer\"") && posts.contains("\"by\":\"hover\"") && posts.contains("\"by\":\"press\""), posts)
+        so(!posts.contains("\"ask\"") && !posts.contains("undo") && !posts.contains("\"style\"") && !posts.contains("\"press\":true,\"do\":[{\"put"), posts)
+        assert f.copied == "" && !f.core.linking && f.core.trying == ""
+        so(f.words().contains("needs a press"), f.words())
+        f.press("pressed")
+        let posts = f.posted()
+        so(posts.contains("\"press\":true,\"do\":[{\"ask\":\"from press\"") && posts.contains("\"do\":\"undo\"") && posts.contains("\"style\":\"noir\""), posts)
+        so(f.copied == "by press" && f.core.linking, f.copied)
+        assert f.core.notices.any({ n => n.text == "Asked an agent: from press" })
+    }
+}
+
 test "after a restart everything is there before the server is" {
     provide { std.sys.SystemStdio } {
         let f = started()?
@@ -613,6 +640,32 @@ test "a style that breaks is taken off, and safe mode opens whatever the screen 
         so(f.words().contains("Safe mode"), f.words())
         f.press_on("Go to Home")
         so(!f.words().contains("Safe mode") && f.words().contains("times 0"), f.words())
+    }
+}
+
+test "safe mode brings back every screen and part as it came, and lets go of them again" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        // An agent changed the start page, a part of the kit that every page has, and the frame.
+        let wild = "import { Said } from 'screens/said'; export const page = { title: 'Home', icon: 'home', about: 'x' }; export default function Home() { return <Col><Button onPress={() => 0}>Go</Button><Said /></Col> }"
+        f.news("{${modules_of([("screens/home", wild), ("screens/said", "export function Said() { return <Text>changed</Text> }"), ("kit/controls", "export function Button() { return <Text>no button</Text> }"), ("screens/shell", "export default function Shell() { return <Col><Text>my frame</Text><Outlet /></Col> }")])}}")
+        f.pass(50.0)
+        so(f.words().contains("my frame") && f.words().contains("changed") && f.words().contains("no button"), f.words())
+        let _ = f.posted()
+        f.core.help()
+        f.core.helped(1)
+        f.pass(50.0)
+        // What this client has itself is there at once.
+        so(!f.words().contains("no button"), f.words())
+        let posts = f.posted()
+        for p in ["screens/shell@0", "screens/home@0", "screens/said@0", "kit/controls@0"] { so(posts.contains("\"$p\""), posts) }
+        f.news("{${modules_of([("screens/shell@0", FRAME), ("screens/home@0", HOME)])}}")
+        f.pass(500.0)
+        so(f.words().contains("frame home") && f.words().contains("times 0") && !f.words().contains("changed"), f.words())
+        f.core.helped(1)
+        f.pass(50.0)
+        so(f.words().contains("my frame") && f.words().contains("no button"), f.words())
+        so(f.posted().contains("\"unload\""), "nothing was let go of")
     }
 }
 

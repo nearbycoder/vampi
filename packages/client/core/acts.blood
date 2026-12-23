@@ -10,20 +10,23 @@ fn Core.notify(mut c: Core, text: str, tone: str, undo: str) {
     c.notices.push(Notice { id, text: text.clone(), tone: tone.clone(), at: c.wall(), undo: undo.clone() })
 }
 
-/// Takes in what the pages asked for, as one step.
-fn Core.did(mut c: Core) {
+/// Takes in what the pages asked for, as one step. `pressed`: a person just pressed or typed something, and this came of it. Without that a
+/// page may change what is its own and go about, and nothing else: docs/SCREENS.md has the table.
+fn Core.did(mut c: Core, pressed: bool) {
     match c.world.acts() {
-        .Ok(list) => { for a in list { c.act(a) } }
+        .Ok(list) => { for a in list { if pressed || is_free(a) { c.act(a) } else { c.notify("This page tried to do something by itself that needs a press.", "bad", "") } } }
         .Err(t) => c.hurt(t)
     }
-    c.commit()
+    c.commit(pressed)
 }
+/// What a page may do with nobody there. Which records are its own is for the server to say.
+priv fn is_free(a: stage.Act) -> bool { a is .Change(_) | .Saved { key: _, value: _ } | .Open { page: _, params: _ } | .Back | .Notify(_) }
 /// Sends what came together as one step.
-fn Core.commit(mut c: Core) {
+fn Core.commit(mut c: Core, pressed: bool = true) {
     if c.todo.len() == 0 { return }
     let all = std.mem.replace(mut c.todo, [])
     if c.front == NOWHERE { c.goes = false; c.styles = false; return }
-    let n = c.lines[c.front].step("\"do\":[${joined(all)}]")
+    let n = c.lines[c.front].step("${if pressed { "\"press\":true," } else { "" }}\"do\":[${joined(all)}]")
     let _ = c.world.stepped(n)
     if c.goes { c.went = n }
     if c.styles { c.styled = n }
@@ -52,6 +55,8 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
             if c.picks.len() > 0 { b.push(",\"picked\":[${joined([p.all.clone() for p in c.picks])}]"); c.picks = [] }
             b.push("}")
             c.todo.push(b)
+            // The chat is not opened, so it is said here, unless the frame asked, which shows it itself.
+            if field_in(more, "quiet") == "true" && !["screens/", "styles/", "kit/"].any({ p => c.pressed_in.starts_with(p) }) { c.notify("Asked an agent: ${brief(words)}", "", "") }
         }
         .Copy(text) => { c.desk.out.push(Order.Copy { text: text.clone() }); c.notify("Copied", "", "") }
         .Link(url) => c.browse(url)
@@ -73,6 +78,14 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
             if name.len() == 0 { if one.len() > 2 { c.todo.push(one) } } else { c.todo.push("{\"do\":${q(name)}${if one.len() > 2 { "," } else { "" }}$rest") }
         }
     }
+}
+/// The first words of it, on one line.
+priv fn brief(words: str) -> str {
+    let s = words.trim().replace("\n", " ")
+    if s.len() <= 80 { return s.clone() }
+    let n: u64 = 80
+    while n < s.len() && (s.byte(n) & 0xc0) == 0x80 { n += 1 }
+    "${s[0..n]}…"
 }
 /// Opens an address outside: only of the web and mail.
 fn Core.browse(mut c: Core, url: str) { if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") { c.desk.out.push(Order.Browse { url: url.clone() }) } }
@@ -307,7 +320,7 @@ fn Core.trusted(mut c: Core, act: str, proof: str, given: str) {
 pub fn Core.help(mut c: Core) { c.offer_help("Vampi looks or works wrong? This is drawn by the app itself and always works.") }
 fn Core.offer_help(mut c: Core, why: str) {
     c.guest_url = ""
-    c.sheet.offer("Safe mode\n${why.replace("\n", " ")}\n${if c.safe { "Use my style again" } else { "Use the plain style" }}\n${if c.plain { "Use my frame again" } else { "Use the frame Vampi came with" }}\n${"Go to Home"}\nStart the screen again\nClose")
+    c.sheet.offer("Safe mode\n${why.replace("\n", " ")}\n${if c.safe { "Use my style again" } else { "Use the plain style" }}\n${if c.plain { "Use my screens again" } else { "Use the screens Vampi came with" }}\n${"Go to Home"}\nStart the screen again\nClose")
 }
 fn Core.helped(mut c: Core, n: u64) {
     c.sheet.offer("")
@@ -319,7 +332,12 @@ fn Core.helped(mut c: Core, n: u64) {
     }
     match n {
         0 => { c.safe = !c.safe; c.tame = false; c.trying = "" }
-        1 => { c.plain = !c.plain; c.bare = false; let _ = c.placed.remove(SHELL); if c.plain && c.front != NOWHERE { c.load("$SHELL@0") } }
+        1 => { 
+            c.plain = !c.plain
+            c.bare = false
+            c.sick = ""
+            if !c.plain && c.front != NOWHERE { for p in c.loads.clone() { if p.ends_with("@0") && !p.starts_with(NIGHT) { c.unload(p) } } }
+        }
         2 => { c.bare = false; c.linking = false; c.go("home", "{}", false); c.commit() }
         3 => {
             if c.front != NOWHERE { c.renew(false) }
