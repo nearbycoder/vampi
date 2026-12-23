@@ -65,7 +65,7 @@ const PARTS = {
     await sleep(500); await h.press('Board'); await h.says('Order the banners'); did('an agent writes a record, and the page has it')
     // A page changed while it is on the screen.
     const chat = await page.evaluate(() => 0)
-    await s.ask('RUN:call write {"path":"pages/board","source":"export const page = { title: \'Board\' }\\nexport default function P() { const [n, setN] = useState(0); return <Col><Text>Made by the agent</Text><Button onPress={() => setN(n + 1)}>{\'Pressed \' + n}</Button></Col> }"}ENDRUN', h)
+    await s.ask('RUN:call write {"path":"pages/board","source":"export const page = { title: \'Board\', icon: \'board\', about: \'Work by stage\' }\\nexport default function P() { const [n, setN] = useState(0); return <Col><Text>Made by the agent</Text><Button onPress={() => setN(n + 1)}>{\'Pressed \' + n}</Button></Col> }"}ENDRUN', h)
     await h.says('Made by the agent'); await h.press('Pressed 0'); await h.press('Pressed 1'); await h.says('Pressed 2'); did('a page changes while it is open')
     await s.ask('RUN:call edit {"path":"pages/board","edits":[{"old":"Made by the agent","new":"Made again by the agent"}]}ENDRUN', h)
     await h.says('Made again by the agent'); await h.says('Pressed 2'); did('and keeps what it held')

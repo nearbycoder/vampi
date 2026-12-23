@@ -13,7 +13,7 @@ const sum = t => t.draw.map((d, i) => d + t.paint[t.paint.length - t.draw.length
 const cpu = pid => { const f = fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' '); return (+f[11] + +f[12]) * 10 }
 const memory = pid => { const t = fs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'), kb = n => +t.match(new RegExp(`^${n}:\\s+(\\d+)`, 'm'))[1] / 1024; return `${kb('Pss').toFixed(0)} MB its own share, ${kb('Rss').toFixed(0)} MB with what others use too` }
 const paired = async (s, d, o) => { const a = await d.app({ args: [`${s.url}/#pair=${s.code}`], ...o }); await a.place(); await a.press('Connect'); await a.says('What do you want to make'); return a }
-const COUNTER = 'export const page = { title: "Hundred" }\nexport default function P() { const [n, setN] = useState(0); return <Col><Button onPress={() => setN(n + 1)}>{"Pressed " + n}</Button><Grid cols={8}>{Array.from({ length: 48 }, (_, i) => <Card key={i}><Text>{"Card " + i + " of " + n}</Text></Card>)}</Grid></Col> }'
+const COUNTER = 'export const page = { title: "Hundred", icon: "list", about: "A hundred rows" }\nexport default function P() { const [n, setN] = useState(0); return <Col><Button onPress={() => setN(n + 1)}>{"Pressed " + n}</Button><Grid cols={8}>{Array.from({ length: 48 }, (_, i) => <Card key={i}><Text>{"Card " + i + " of " + n}</Text></Card>)}</Grid></Col> }'
 
 const PARTS = {
   async press({ s, d, say }) {
