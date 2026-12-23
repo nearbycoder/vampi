@@ -49,6 +49,53 @@ priv fn result_text(result: std.json.Value) -> (str, bool) {
     (if all == "" { "Done. The tool gave nothing back." } else { clip(all, MOST_TEXT) }, field(result, "isError").as_bool() ?? false)
 }
 
+/// A result as data, or null. Most servers put JSON in their text, some with words before it, and some
+/// send a list as one text for each item.
+priv fn result_data(result: std.json.Value) -> std.json.Value {
+    let data = field(result, "structuredContent")
+    if !data.is_null() { return data }
+    let found: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for c in list(result, "content") {
+        let raw = text(c, "text")
+        if raw == "" { raw = text(field(c, "resource"), "text") }
+        let v = json_in(raw)
+        if !v.is_null() { found.push(v) }
+    }
+    if found.len() == 0 { return .Null }
+    if found.len() == 1 { found.get(0).clone() } else { .List { items: move found } }
+}
+
+/// The JSON object or list that `t` is, or that stands in it after some words. Null when there is none.
+priv fn json_in(t: str) -> std.json.Value {
+    let curly = t.find("{") ?? t.len()
+    let square = t.find("[") ?? t.len()
+    for from in [std.num.min(curly, square), std.num.max(curly, square)] {
+        if from >= t.len() { continue }
+        let end = t.rfind(if from == curly { "}" } else { "]" }) ?? continue
+        if end > from && (try std.json.Value.parse(t[from..end + 1])).ok() is .Some(v) { return v }
+    }
+    .Null
+}
+
+/// [[scrub]] for every text in `v`.
+priv fn scrub_in(v: std.json.Value, secrets: Vec<str>) -> std.json.Value {
+    if secrets.len() == 0 { return v.clone() }
+    match v {
+        .Str { value } => s(scrub(value, secrets)),
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(scrub_in(items.get(i), secrets)) }
+            .List { items: move out }
+        }
+        .Object { keys, values } => {
+            let o = std.json.object()
+            for i in 0..keys.len() { o.push(scrub(keys.get(i), secrets), scrub_in(values.get(i), secrets)) }
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
 priv fn named(c: std.json.Value) -> str {
     for k in ["title", "name"] { if text(c, k) != "" { return text(c, k) } }
     "file"
@@ -68,14 +115,21 @@ priv fn error_words(error: std.json.Value) -> str {
     if m == "" { "It gave an error without a reason" } else { clip(m, 2000) }
 }
 
-/// What an answer that is not a success says, without the web page around it.
-priv fn status_words(where: str, status: i64, body: str) -> str {
+/// The reason a service gives in the body of its error, or blank.
+priv fn reason_in(body: str) -> str {
     let v = std.json.Value.parse(body) ?? std.json.Value.Null
     let e = field(v, "error")
     let why = if e is .Str { value } { value.clone() } else { text(e, "message") }
     for k in ["error_description", "message", "detail"] { if why == "" { why = text(v, k) } }
+    for x in list(v, "errors") { if why == "" { why = if x is .Str { value } { value.clone() } else { text(x, "message") } } }
     let plain = body.trim()
     if why == "" && plain.len() < 200 && !plain.starts_with("<") && !plain.starts_with("{") { why = plain.clone() }
+    why
+}
+
+/// What an answer that is not a success says, without the web page around it.
+priv fn status_words(where: str, status: i64, body: str) -> str {
+    let why = reason_in(body)
     let what = match status {
         403 => "$where does not allow this",
         404 | 405 => "$where has no MCP server at this address",
@@ -140,7 +194,7 @@ priv fn secrets(d: Door, all: bool) -> Vec<str> {
             for w in std.text.split_whitespace(e.1) { hide(mut out, w) }
         }
     }
-    if d.via == "http" {
+    if d.via != "stdio" {
         let u = std.url.parse(d.url) catch { _ => return out }
         hide(mut out, u.password().to_owned())
         for p in (u.query ?? "").split("&") {

@@ -5,6 +5,7 @@ namespace veins
 
 /// The least time between two reads of anything.
 pub const POLL_MS: i64 = 30_000
+priv const BOND_MS: i64 = 60_000
 
 /// One read of a feed's source. `state` is what the last [[Got]] returned. Start with "", and go
 /// back to "" when anything in the feed changes, or its new fields would wait for new data.
@@ -59,7 +60,11 @@ pub fn check(feed: std.json.Value) -> Vec<str> {
         let every = glamour.str_at(feed, "every")
         match parse_when_text(every) {
             .Bad { why } => out.push("`every`: $why"),
-            .Every { ms } => { if ms < POLL_MS { out.push("`every` must be at least 30s") } }
+            .Every { ms } => {
+                // Other people's services count what one account asks of them.
+                if source.get_view("bond") is .Some(_) { if ms < BOND_MS { out.push("`every` must be at least 60s when it reads from a connected service") } }
+                else if ms < POLL_MS { out.push("`every` must be at least 30s") }
+            }
             .Cron { .. } => {}
         }
     }
@@ -105,7 +110,7 @@ pub fn is_hook(source: std.json.Value) -> bool { source.get_view("hook") is .Som
 /// Everything wrong with `source` alone. A source with an unknown or repeated field is refused, so
 /// [[describe]] can never leave out something a person should have seen.
 pub fn source_problems(source: std.json.Value) -> Vec<str> {
-    let shape = "`source` must be {\"github\":\"my_prs\"}, {\"web\":\"https://...\"} or {\"hook\":true}"
+    let shape = "`source` must be {\"github\":\"my_prs\"}, {\"web\":\"https://...\"}, {\"bond\":\"linear\",\"tool\":\"list_issues\"} or {\"hook\":true}"
     let names: Vec<str> = []
     match source {
         .Object { keys, .. } => { for i in 0..keys.len() { names.push(keys.get(i).clone()) } }
@@ -115,7 +120,7 @@ pub fn source_problems(source: std.json.Value) -> Vec<str> {
     let what = glamour.str_at(source, "github")
     let repo = what.starts_with("repo_")
     let allowed = if names.contains("github") { if repo { "github repo" } else if what == "search" { "github query" } else { "github" } }
-        else if names.contains("web") { "web items" } else if names.contains("hook") { "hook" } else { "" }
+        else if names.contains("web") { "web items" } else if names.contains("bond") { "bond tool args items" } else if names.contains("hook") { "hook" } else { "" }
     if allowed == "" { return [shape] }
     for i in 0..names.len() {
         if !contains(allowed.split(" "), names[i]) { out.push("`source` has `${clean_text(names[i], 40)}`, which it cannot use here") }
@@ -137,6 +142,16 @@ pub fn source_problems(source: std.json.Value) -> Vec<str> {
         if web_problem(glamour.str_at(source, "web")) is .Some(p) { out.push(p) }
         let items = glamour.at(source, "items")
         if !items.is_null() && !is_name(items.as_str() ?? "") { out.push("`items` must be the path to the list, such as \"data.posts\"") }
+    } else if names.contains("bond") {
+        for name in ["bond", "tool"] {
+            let v = glamour.str_at(source, name)
+            if v.trim() == "" || clean_text(v, 200) != v { out.push("`source` needs `$name`, such as {\"bond\":\"linear\",\"tool\":\"list_issues\"}") }
+        }
+        let args = glamour.at(source, "args")
+        if !args.is_null() && !args.is_object() { out.push("`args` must be an object") }
+        if clean(args) != args { out.push("`args` has hidden characters, or is too long or too deep") }
+        let items = glamour.at(source, "items")
+        if !items.is_null() && !is_name(items.as_str() ?? "") { out.push("`items` must be the path to the list, such as \"data.issues\"") }
     } else if glamour.at(source, "hook").as_bool() != .Some(true) { out.push(shape) }
     out
 }
@@ -153,6 +168,7 @@ pub fn describe(source: std.json.Value) -> str {
     if bad.len() > 0 { return "This source cannot be used: ${bad[0]}" }
     if is_hook(source) { return "Take in data that other programs send to this feed" }
     let web = glamour.str_at(source, "web")
+    if source.get_view("bond") is .Some(_) { return "Read from ${glamour.str_at(source, "bond")} with its tool ${glamour.str_at(source, "tool")}" }
     if web != "" { return "Read ${web_href(web)} with the curl program" }
     let what = glamour.str_at(source, "github")
     let repo = glamour.str_at(source, "repo")
