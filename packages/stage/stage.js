@@ -473,7 +473,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     pass(ms, most = Infinity) {
       acted = true; let now = timers(); const p = passing ??= { end: clock + ms, due: new Map([...now].map(([k, t]) => [k, clock + t.ms])) }
       for (let i = 0; i < most; i++) {
-        const next = [...p.due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > p.end) { clock = p.end; passing = null; return false }
+        const next = [...p.due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > p.end) { clock = p.end; acted = true; passing = null; return false }
         clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); p.due.set(next[0], clock + t.ms) } else p.due.delete(next[0])
         if (state.dirty) { engine.draw(); now = timers() }
       }

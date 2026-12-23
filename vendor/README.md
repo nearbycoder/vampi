@@ -60,6 +60,8 @@ Changes:
     built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns. Whole numbers with `n` end at
     8,192 bits on pages.
   - * `src/strings.blood`: a text of more than 16 units is looked for in time that grows with both lengths, not their product (`str_find_long`).
+  - * `src/strings.blood`: `str_concat_str_i64` remembers what it joined by ids, and an id may have been given to another text since; when that was a long
+    text of digits, looking at it overflowed and ended the program.
   - * `src/vm/iter.blood`, `src/vm/ops.blood`: `for in` and the keys of an object no longer look through all keys for each one.
   - Pages have only the names of `docs/PAGES.md`, and nothing the language brings can be changed (`page_close`, `page_shut` in `src/page/`).
     `read.blood` and `check.blood` find names that do not exist without running a page; `names.blood` is made by `packages/stage_lab/names.mjs`.
