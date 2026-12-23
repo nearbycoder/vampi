@@ -334,12 +334,13 @@ export class Core {
     e.__wasm_call_ctors?.()
     return new Core(e)
   }
-  constructor(e) { this.e = e; this.h = e.open_sheet(); this.room = 0; this.take(1 << 16); this.said = []; this.epoch = 0; this.head = e.blood_alloc(16, 16) >>> 0 }
+  constructor(e, about) { this.e = e; this.about = about; this.room = 0; this.take(1 << 16); this.said = []; this.epoch = 0; this.shown = 0; this.head = e.blood_alloc(32, 16) >>> 0; new Uint8Array(e.memory.buffer, this.head, 32).fill(0); this.h = this.begin(); if (!this.h) throw Error('Vampi cannot start here.') }
+  begin() { return this.e.open_sheet() }
   // Room for what goes in and out. It only grows.
   take(n) { if (n <= this.room) return; if (this.room) this.e.blood_free(this.ptr, this.room); this.room = Math.max(n, this.room * 2); this.ptr = this.e.blood_alloc(this.room, 16) >>> 0; if (!this.ptr) throw Error('no memory') }
   put(text) { this.take(text.length * 3 + 1); const { written } = utf8.encodeInto(text, new Uint8Array(this.e.memory.buffer, this.ptr, this.room)); return written }
   get(n, read) { if (!n) return ''; this.take(n); read(this.ptr, this.room); return plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, n)) }
-  show(json) { const n = this.put(json); this.e.show_sheet(this.h, this.ptr, n) }
+  show(json) { const n = this.put(json); this.e.show_sheet(this.h, this.ptr, n); this.shown++ }
   size(w, h, scale, safe = [0, 0, 0, 0], still = false) { this.e.size_sheet(this.h, w, h, scale, ...safe, still ? 1 : 0) }
   // Two texts go in behind each other.
   two(a, b, call) { const x = utf8.encode(a), y = utf8.encode(b); this.take(x.length + y.length + 1); const m = new Uint8Array(this.e.memory.buffer, this.ptr, this.room); m.set(x); m.set(y, x.length); return call(this.ptr, x.length, this.ptr + x.length, y.length) }
@@ -352,27 +353,35 @@ export class Core {
     for (let i = 0; i < 4; i++) {
       const n = this.e.prepare_sheet(this.h) >>> 0
       if (!n) return
-      const words = this.get(n, (p, room) => this.e.read_sheet_out(this.h, p, room)).split('\n').slice(0, -1)
-      const wide = Float32Array.from(words, w => { const at = w.indexOf(' '); return measure(+w.slice(0, at), w.slice(at + 1)) })
-      this.take(wide.byteLength)
-      new Float32Array(this.e.memory.buffer, this.ptr, wide.length).set(wide)
-      this.e.learn_sheet(this.h, this.ptr, wide.length)
+      this.learn(n, measure)
     }
   }
+  learn(n, measure) {
+    const words = this.get(n, (p, room) => this.e.read_sheet_out(this.h, p, room)).split('\n').slice(0, -1)
+    const wide = Float32Array.from(words, w => { const at = w.indexOf(' '); return measure(+w.slice(0, at), w.slice(at + 1)) })
+    this.take(wide.byteLength)
+    new Float32Array(this.e.memory.buffer, this.ptr, wide.length).set(wide)
+    this.e.learn_sheet(this.h, this.ptr, wide.length)
+  }
+  // Lays out and paints.
+  frame(now, measure) { this.prepare(measure); return this.paint(now) }
   // Makes the picture and leaves it in `U`, `F`, `n` and `said`. When to come back.
   paint(now) {
     const wake = this.e.paint_sheet(this.h, now)
     this.count()
+    this.fetch()
+    return wake
+  }
+  fetch() {
     this.take(this.n * 4)
     this.e.read_sheet_ops(this.h, this.ptr, this.n)
     const m = this.e.memory.buffer
     if (this.U?.buffer !== m || this.U.byteOffset !== this.ptr || this.U.length < this.n) { this.U = new Uint32Array(m, this.ptr, this.room >> 2); this.F = new Float32Array(m, this.ptr, this.room >> 2) }
-    return wake
   }
   count() {
-    this.e.count_sheet(this.h, this.head, 4)
-    let [n, said, epoch, says] = new Uint32Array(this.e.memory.buffer, this.head, 4)
-    this.n = n; this.waits = says
+    this.e.count_sheet(this.h, this.head, 8)
+    let [n, said, epoch, says, shown, long] = new Uint32Array(this.e.memory.buffer, this.head, 6)
+    this.n = n; this.waits = says; this.long = long; if (shown) this.shown = shown
     if (epoch !== this.epoch) { this.said.length = 0; this.epoch = epoch }
     for (let i = this.said.length; i < said; i++) {
       let long = this.e.read_sheet_said(this.h, i, this.ptr, this.room) >>> 0
@@ -380,7 +389,7 @@ export class Core {
       this.said.push(plain.decode(new Uint8Array(this.e.memory.buffer, this.ptr, long)))
     }
   }
-  waiting() { this.e.count_sheet(this.h, this.head, 4); return new Uint32Array(this.e.memory.buffer, this.head, 4)[3] > 0 }
+  waiting() { this.e.count_sheet(this.h, this.head, 8); return new Uint32Array(this.e.memory.buffer, this.head, 4)[3] > 0 }
   hasFields() { return this.e.fields_sheet(this.h) > 0 }
   // What a person did. Each says whether the page has to be painted again.
   point(what, x, y, touch, real, now) { return !!this.e.point_sheet(this.h, what, x, y, touch ? 1 : 0, real ? 1 : 0, now) }
@@ -391,7 +400,7 @@ export class Core {
   type(i, enter, value) { const n = this.put(value); this.e.type_sheet(this.h, i, enter ? 1 : 0, this.ptr, n) }
   tell(what) { return this.get(this.e.tell_sheet(this.h, what) >>> 0, (p, room) => this.e.read_sheet_out(this.h, p, room)) }
   says() {
-    this.e.count_sheet(this.h, this.head, 4)
+    this.e.count_sheet(this.h, this.head, 8)
     const n = new Uint32Array(this.e.memory.buffer, this.head, 4)[3]
     this.waits = 0
     return n ? this.get(n, (p, room) => this.e.read_sheet_says(this.h, p, room)).trim().split('\n').map(l => JSON.parse(l)) : []

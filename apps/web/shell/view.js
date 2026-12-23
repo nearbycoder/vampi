@@ -39,6 +39,7 @@ export class View {
     this.probe = document.createElement('canvas').getContext('2d')
     this.measure = (face, word) => { this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
     this.tick = () => { this.raf = 0; this.frame() }
+    this.tree = 0
     this.end = new AbortController()
     this.listen()
     this.resize()
@@ -51,17 +52,18 @@ export class View {
   close() { this.end.abort(); this.seen?.disconnect(); cancelAnimationFrame(this.raf); clearTimeout(this.later); clearTimeout(this.reading); this.el.replaceChildren() }
 
   soon() { if (!this.raf) this.raf = requestAnimationFrame(this.tick) }
+  stop() { cancelAnimationFrame(this.raf); this.raf = 0 }
 
   // One frame. It may also be called at once, by a test.
   frame() {
     clearTimeout(this.later)
     const core = this.core, now = performance.now()
-    if (this.next !== null) { core.show(this.next); this.json = this.next; this.next = null; this.fresh = true }
+    if (this.next !== null) { core.show(this.next); this.json = this.next; this.next = null }
     if (!this.json) return
-    core.prepare(this.measure)
-    let wake = core.paint(now)
+    let wake = core.frame(now, this.measure)
+    if (core.shown !== this.tree) { this.tree = core.shown; this.fresh = true }
     // What is under a pointer that rests may be another thing now.
-    if ((this.fresh || this.rolled) && core.point(SETTLES, 0, 0, false, true, now)) wake = core.paint(now)
+    if ((this.fresh || this.rolled) && core.point(SETTLES, 0, 0, false, true, now)) wake = core.frame(now, this.measure)
     this.painter.paint(core.U, core.F, core.n, core.said)
     this.frames++
     if (this.fresh) this.readFields()
@@ -133,11 +135,14 @@ export class View {
     }, { passive: false })
     // The names follow a moment later; whoever walks through them with the keys has them at once.
     on(document, 'keydown', e => { if (e.key === 'Tab' && this.unread) { clearTimeout(this.reading); this.readNames() } }, { capture: true })
-    on(el, 'keydown', e => {
-      if (e.isComposing || e.keyCode === 229) return
-      const name = nameOf(e), typing = field(e), mod = e.ctrlKey || e.metaKey
-      if (typing && name === 'enter') { this.enter(e); return }
-      if (typing && !['tab', 'escape'].includes(name)) return
+    // With `whole` the page is all there is in the window, and hears a key wherever that was pressed.
+    on(this.on.whole ? window : el, 'keydown', e => {
+      if (e.isComposing || e.keyCode === 229 || ['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'Dead'].includes(e.key)) return
+      const name = nameOf(e), typing = field(e), mod = (e.ctrlKey || e.metaKey) && !e.getModifierState('AltGraph')
+      if (typing && name === 'enter' && !mod) { this.enter(e); return }
+      // What writes, and what moves in the words or changes them, is the field's.
+      if (typing && !['tab', 'escape', 'up', 'down'].includes(name) && !(mod && !['a', 'c', 'v', 'x', 'y', 'z', 'left', 'right', 'home', 'end', 'backspace', 'delete'].includes(name))) return
+      if (!typing && mod && name === 'v') return
       if (name === 'tab' && (e.altKey || mod)) return
       const mine = this.core.key(name, e.shiftKey, mod, e.isTrusted || !!this.on.pretend)
       if (mine) { e.preventDefault(); this.rolled = true }
