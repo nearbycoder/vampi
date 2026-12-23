@@ -1,0 +1,125 @@
+namespace vampi_client.shapes
+
+/// How much the triangles cover, where one that fades out counts for what is left of it.
+priv fn covered(v: Vec<Vert>) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i + 2 < v.len() {
+        let (a, b, c) = (v[i], v[i + 1], v[i + 2])
+        sum += std.f32.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2.0 * (a.a + b.a + c.a) / 3.0
+        i += 3
+    }
+    sum
+}
+priv fn area_of(data: str, px: f32) -> f32 {
+    let p = Path {}
+    p.read(std.bytes.of_str(data).view_of(), 0.02)
+    let v: Vec<Vert> = []
+    trace(p, px).areas().cut(CutBy { px }, mut v)
+    covered(v)
+}
+priv fn line_of(data: str, width: f32, cap: u8, on: f32, off: f32) -> f32 {
+    let p = Path {}
+    p.read(std.bytes.of_str(data).view_of(), 0.02)
+    let v: Vec<Vert> = []
+    let l = trace(p, 4.0)
+    if off > 0.0 { l = l.dashed(on * 4.0, off * 4.0) }
+    l.outline(width * 2.0, cap).cut(CutBy { px: 4.0 }, mut v)
+    covered(v)
+}
+priv fn check(got: f32, want: f32, part: f32, what: str, mut wrong: str) { if !near(got, want, part) { wrong.push("$what: $got for $want. ") } }
+priv fn near(a: f32, b: f32, part: f32) -> bool { std.f32.abs(a - b) <= b * part }
+
+test "areas cover what their outline encloses" {
+    let wrong: str = ""
+    check(area_of("M10 10h80v60h-80z", 2.0), 4800.0, 0.002, "M10 10h80v60h-80z", mut wrong)
+    // Open, turned the other way, and written tightly.
+    check(area_of("M10,10v60h80V10", 1.0), 4800.0, 0.002, "M10,10v60h80V10", mut wrong)
+    check(area_of("m50 10a40 40 0 1 1-.01 0z", 2.0), 5026.5, 0.004, "m50 10a40 40 0 1 1-.01 0z", mut wrong)
+    // A hole goes the other way round; the same way round it is filled.
+    check(area_of("M0 0h90v90h-90zM30 30v30h30v-30z", 2.0), 7200.0, 0.003, "M0 0h90v90h-90zM30 30v30h30v-30z", mut wrong)
+    check(area_of("M0 0h90v90h-90zM30 30h30v30h-30z", 2.0), 8100.0, 0.003, "M0 0h90v90h-90zM30 30h30v30h-30z", mut wrong)
+    // Two squares that overlap, and one that crosses itself.
+    check(area_of("M0 0h40v40h-40zM20 20h40v40h-40z", 2.0), 2800.0, 0.002, "M0 0h40v40h-40zM20 20h40v40h-40z", mut wrong)
+    check(area_of("M0 0L40 40V0L0 40z", 2.0), 800.0, 0.004, "M0 0L40 40V0L0 40z", mut wrong)
+    // A star of five lines, filled in the middle too.
+    check(area_of("M50 5L79.4 95.5L2.4 39.5H97.6L20.6 95.5z", 2.0), 2806.0, 0.004, "M50 5L79.4 95.5L2.4 39.5H97.6L20.6 95.5z", mut wrong)
+    check(area_of("M0 0C0 40 60 40 60 0z", 2.0), 1440.0, 0.004, "M0 0C0 40 60 40 60 0z", mut wrong)
+    check(area_of("M0 0Q30 60 60 0T120 0", 2.0), 2400.0, 0.004, "M0 0Q30 60 60 0T120 0", mut wrong)
+    check(area_of("M1e1.5e1H2E1v5h-10", 8.0), 50.0, 0.01, "M1e1.5e1H2E1v5h-10", mut wrong)
+    assert wrong == ""
+}
+
+test "a gradient changes no area" {
+    let p = Path {}
+    p.circle(50.0, 50.0, 40.0)
+    for angle in [0.0f32, 37.0, 90.0, 180.0, 300.0] {
+        let v: Vec<Vert> = []
+        let a = rad(angle)
+        let (gx, gy) = (std.f32.cos(a) / 80.0, std.f32.sin(a) / 80.0)
+        trace(p, 2.0).areas().cut(CutBy { px: 2.0, slices: 8, gx, gy, g0: 0.5 - 50.0 * (gx + gy) }, mut v)
+        assert near(covered(v), 5026.5, 0.004)
+        for q in v { assert std.f32.abs(q.t - (q.x * gx + q.y * gy + 0.5 - 50.0 * (gx + gy))) < 0.001 }
+    }
+}
+
+test "lines cover their width" {
+    let wrong: str = ""
+    check(line_of("M0 0H100", 10.0, 1, 0.0, 0.0), 1000.0, 0.003, "M0 0H100", mut wrong)
+    check(line_of("M0 0H100", 10.0, 2, 0.0, 0.0), 1100.0, 0.003, "M0 0H100", mut wrong)
+    check(line_of("M0 0H100", 10.0, 0, 0.0, 0.0), 1078.5, 0.003, "M0 0H100", mut wrong)
+    check(line_of("M50 10a40 40 0 1 1-.01 0z", 10.0, 0, 0.0, 0.0), 2513.0, 0.004, "M50 10a40 40 0 1 1-.01 0z", mut wrong)
+    // Two arms with a round corner outside and one overlap inside.
+    check(line_of("M0 0H50V50", 10.0, 1, 0.0, 0.0), 994.6, 0.004, "M0 0H50V50", mut wrong)
+    check(line_of("M0 0H100", 4.0, 1, 6.0, 4.0), 240.0, 0.004, "M0 0H100", mut wrong)
+    assert wrong == ""
+    // A dot.
+    assert near(line_of("M20 20h.01", 10.0, 0, 0.0, 0.0), 78.6, 0.01)
+}
+
+test "what is under a point" {
+    let s = Shapes.new(false, 2.0)
+    s.begin(7, 200.0, 100.0, (100.0, 100.0), true)
+    let red = Ink.of(0xff0000ff)
+    s.add(Shape { form: .Rect, n: [10.0, 10.0, 30.0, 20.0, 0.0], fill: red, hot: true }, [], [])
+    s.add(Shape { form: .Path, fill: red, hot: true }, std.bytes.of_str("M50 50h40v40h-40zM60 60v20h20v-20z").view_of(), [])
+    s.add(Shape { form: .Line, n: [0.0, 95.0, 100.0, 95.0, 0.0], stroke: red, hot: true }, [], [])
+    s.add(Shape { form: .Circle, n: [20.0, 20.0, 5.0, 0.0, 0.0], fill: red }, [], [])
+    let d = s.end()
+    // One unit is one point, and the drawing stands in the middle.
+    assert s.hit(d, 70.0, 20.0).shape == .Some(0)
+    assert s.hit(d, 105.0, 55.0).shape == .Some(1)
+    assert s.hit(d, 120.0, 70.0).shape is .None
+    assert s.hit(d, 100.0, 97.0).shape == .Some(2)
+    assert s.hit(d, 0.0, 20.0).x == -50.0
+}
+
+test "smooth shapes move from where they are" {
+    let s = Shapes.new(true, 1.0)
+    assert !s.step(1000)
+    s.begin(7, 100.0, 100.0, (0.0, 0.0), true); s.add(ball(10.0), [], []); let d = s.end()
+    assert !s.step(2000) && first(s, d) == 10.0
+    s.begin(7, 100.0, 100.0, (0.0, 0.0), true); s.add(ball(20.0), [], []); let _ = s.end()
+    assert first(s, d) == 10.0 && s.step(2000 + SMOOTH_NS / 2)
+    let half = first(s, d)
+    assert half > 15.0 && half < 20.0
+    // A new goal on the way.
+    s.begin(7, 100.0, 100.0, (0.0, 0.0), true); s.add(ball(0.0), [], []); let _ = s.end()
+    assert std.f32.abs(first(s, d) - half) < 0.01
+    assert !s.step(3000 + SMOOTH_NS * 2) && first(s, d) == 0.0
+}
+priv fn ball(x: f32) -> Shape { Shape { key: 3, form: .Circle, n: [x, 0.0, 5.0, 0.0, 0.0], fill: Ink.of(0xff0000ff), smooth: true } }
+/// The first number of the first shape.
+priv fn first(s: Shapes, d: u32) -> f32 { s.shown(d, 0).n[0] }
+
+test "moving a shape cuts nothing" {
+    let s = Shapes.new(false, 2.0)
+    for step in 0..5 {
+        s.begin(1, 100.0, 100.0, (0.0, 0.0), true)
+        let x = step.to_f32() * 3.0
+        s.add(Shape { form: .Path, fill: Ink.of(0xffffff80) }, std.bytes.of_str("M$x 10c5 0 10 5 10 10s-5 10-10 10z").view_of(), [])
+        let _ = s.end()
+        s.sweep()
+    }
+    assert s.made() == 1
+}
