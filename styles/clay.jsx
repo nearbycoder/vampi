@@ -1,7 +1,7 @@
 // One warm clay. Things you press stand up from it, things you fill are pressed into it, and nothing has a line round it.
 import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -72,7 +72,7 @@ export function WideFrame({ frame }) {
     <Row w="fill" h="fill" gap={0} align="stretch" bg="bg">
       <Col w={side} h="fill" gap={8} pad={[18, 16, 16, 18]}>
         <Stack w="fill"><Row w={slim ? 48 : 'fill'} h={48} gap={11} pad={[slim ? 10 : 12, 0]} radius={99} hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={22} />{!slim && <Text size={21} weight={800} lines={1}>{here?.env_name ?? 'Vampi'}</Text>}{here && here.link !== 'online' && <Dot tone="warn" size={9} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
-        <Scroll w="fill" h="fill" gap={2} pad={[2, 4, 12, 0]}>{stone('home', 'home', 'Home')}{stone('library', 'grid', 'Library')}{stone('chat', 'chat', 'Chats', waits && 'warn')}<Col h={8} />{pages.map(p => stone(p.id, p.icon ?? 'file', p.title, p.broken && 'bad'))}<Col h={8} />{stone('styles', 'palette', 'Styles')}{stone('settings', 'settings', 'Settings')}</Scroll>
+        <Scroll w="fill" h="fill" gap={2} pad={[2, 4, 12, 0]}>{stone('home', 'home', 'Home')}{stone('chat', 'chat', 'Chats', waits && 'warn')}<Col h={8} />{pages.map(p => stone(p.id, p.icon ?? 'file', p.title, p.broken && 'bad'))}<Col h={8} />{stone('styles', 'palette', 'Styles')}{stone('settings', 'settings', 'Settings')}</Scroll>
         <Well w={slim ? 48 : 'fill'} h={slim ? undefined : 50} pad={4} gap={2} justify="between" radius={25} wrap={slim}>{[['search', 'Search', () => frame.setOver('search')], ['plus', 'New chat', frame.newChat], ['undo', 'Undo the last change', () => app.do('undo')], ['sidebar', slim ? 'Show the names' : 'Hide the names', () => frame.fold(!slim)]].map(([icon, label, go]) => <Stack key={icon} w={slim ? 40 : 46} h={40} radius={20} align="center" justify="center" hover={{ bg: 'surface' }} label={label} tip={label} onPress={go}><Icon name={icon} size={18} stroke={2.2} /></Stack>)}</Well>
       </Col>
       <Col w={w} h="fill" pad={[0, 18]}><Up w={w} h={H - 36} radius={36} inner={{ clip: true }}>

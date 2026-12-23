@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// How fast the web client is, with the real server, 50,000 apps in the library and an agent that writes meanwhile. About a minute.
+// How fast the web client is, with the real server, 300 pages, 50,000 records in one list and an agent that writes meanwhile. About a minute.
 // The budgets are those of docs/REWRITE.md. Build first: scripts/build-web.sh, blood build vampi.main --release -o dist/bin/vampi
-//   node lab/web-speed.mjs [--library 50000] [--json FILE] [--profile FILE.cpuprofile] [--only click,open]
+//   node lab/web-speed.mjs [--pages 300] [--records 50000] [--json FILE] [--profile FILE.cpuprofile] [--only click,open]
 import fs from 'node:fs'
 import os from 'node:os'
 import { serve } from './server.mjs'
@@ -12,7 +12,7 @@ const at = (l, p) => l.length ? [...l].sort((a, b) => a - b)[Math.min(l.length -
 const only = option('only')?.split(','), wants = n => !only || only.includes(n)
 const out = [], put = (what, value, budget, more = '') => { out.push({ what, value: r1(value), budget, more }); console.log(`${budget === undefined ? '     ' : value <= budget ? 'ok   ' : 'OVER '} ${what.padEnd(58)} ${String(r1(value)).padStart(8)}${budget === undefined ? '' : `  of ${budget}`}   ${more}`) }
 
-const s = await serve({ library: +option('library', 50000) }), b = await browser(), from = Date.now()
+const s = await serve({ pages: +option('pages', 300), records: +option('records', 50000) }), b = await browser(), from = Date.now()
 // Every frame: when it began, how long it took here, how much of that was the core, and the press it answers.
 const WATCH = () => {
   const v = self.view, core = v.core, f0 = v.frame, c0 = core.frame
@@ -53,7 +53,7 @@ try {
   }
   if (wants('click')) {
     // With `--worst` each press by its name: until it was painted, and of that the core and painting.
-    const each = [], round = async () => { for (const n of ['Home', 'Hundred', 'Search', 'Library', 'Settings', 'Styles']) { await p.evaluate(() => { self.at = self.log.length }); await h.press(n); await sleep(120); if (process.argv.includes('--worst')) each.push(await p.evaluate(n => { const l = self.log.slice(self.at).find(l => l[3]); return l && `${n} ${l[3].toFixed(1)} core ${l[2].toFixed(1)} paint ${l[5].toFixed(1)}` }, n)); if (n === 'Search') { await p.keyboard.press('Escape'); await sleep(60) } } }
+    const each = [], round = async () => { for (const n of ['Home', 'Open Hundred', 'Search', 'New chat', 'Settings', 'Styles']) { await p.evaluate(() => { self.at = self.log.length }); await h.press(n); await sleep(120); if (process.argv.includes('--worst')) each.push(await p.evaluate(n => { const l = self.log.slice(self.at).find(l => l[3]); return l && `${n} ${l[3].toFixed(1)} core ${l[2].toFixed(1)} paint ${l[5].toFixed(1)}` }, n)); if (n === 'Search') { await p.keyboard.press('Escape'); await sleep(60) } } }
     await round(); await clear(p); for (let i = 0; i < 4; i++) await round()
     let l = (await logs(p)).log.filter(l => l[3])
     put('Click to paint, 95th percentile, ms', at(l.map(l => l[3]), .95), 16, `half ${r1(at(l.map(l => l[3]), .5))}, of that work ${r1(at(l.map(l => l[1]), .5))}, 95th ${r1(at(l.map(l => l[1]), .95))}, presses ${l.length}`)
@@ -64,16 +64,16 @@ try {
     put('The same while an agent writes in another chat', at(l.map(l => l[3]), .95), 16, `half ${r1(at(l.map(l => l[3]), .5))}, of that work ${r1(at(l.map(l => l[1]), .5))}, 95th ${r1(at(l.map(l => l[1]), .95))}, presses ${l.length}`)
   }
   if (wants('open')) {
-    // With a library of many, each app of the real one is there under more names.
-    const pack = fs.readFileSync(`${s.dir}/vampi.pack`, 'latin1'), apps = ['metronome', 'ten-thousand', 'curling-sheet', 'egg-minutes', 'freezer-drawers', 'klondike-felt'].map(a => pack.match(new RegExp(`apps/(${a}(-\\d+)?)\t`))[1])
-    const open = () => p.evaluate(async apps => { const out = []; for (const a of apps) { const t = performance.now(); location.hash = `/apps/${a}`; for (;;) { await new Promise(requestAnimationFrame); const o = self.view.core.told(); if (o.path === `apps/${a}` && !o.waits) break; if (performance.now() - t > 3000) throw Error(`${a} did not open`) } out.push(performance.now() - t); await new Promise(d => setTimeout(d, 150)) } return out }, apps)
+    const apps = Array.from({ length: 6 }, (_, i) => s.pages[Math.floor((i + .5) * s.pages.length / 6)])
+    const open = () => p.evaluate(async apps => { const out = []; for (const a of apps) { const t = performance.now(); location.hash = `/${a}`; for (;;) { await new Promise(requestAnimationFrame); const o = self.view.core.told(); if (o.path === `pages/${a}` && !o.waits) break; if (performance.now() - t > 3000) throw Error(`${a} did not open`) } out.push(performance.now() - t); await new Promise(d => setTimeout(d, 150)) } return out }, apps)
     const cold = await open(), warm = await open(), warm2 = await open()
     put('Open an app that was open before, 95th percentile, ms', at([...warm, ...warm2], .95), 50, `half ${r1(at([...warm, ...warm2], .5))}; the first time half ${r1(at(cold, .5))}, longest ${r1(Math.max(...cold))}`)
   }
   if (wants('scroll')) {
-    await h.press('Library'); await h.says('apps'); await sleep(800); await p.mouse.move(800, 500); await clear(p)
+    { const source = `export const page = { title: 'Notes', icon: 'list', about: 'All of them' }\nexport default function P() { const l = useRecords('notes', { sort: '-at' }); return <Col w="fill" h="fill" pad={20} gap={12}><Text>{l.length + ' notes'}</Text><List w="fill" grow items={l.length} itemH={64} item={i => <Row h={64} w="fill" gap={12} border="line" borders="b"><Icon name="file" size={16} color="muted" /><Col grow gap={2}><Text weight={600} lines={1}>{l[i] ? l[i].text : ''}</Text><Text size="sm" color="muted" lines={1}>{l[i] ? l[i].tag : ''}</Text></Col></Row>} /></Col> }`; await chat(`RUN:call write ${JSON.stringify({ path: 'pages/notes', source })}ENDRUN`); await h.says('Saved and live') }
+    await h.go('/notes'); await h.says('50000 notes'); await sleep(800); await p.mouse.move(800, 500); await clear(p)
     const roll = (n, by) => p.evaluate(async ([n, by]) => { const el = document.getElementById('screen'); for (let i = 0; i < n; i++) { el.dispatchEvent(new WheelEvent('wheel', { deltaY: by, clientX: 800, clientY: 500, bubbles: true, cancelable: true })); await new Promise(requestAnimationFrame) } }, [n, by])
-    for (const [what, by] of [['Scroll 50,000 apps, 6,000 points a second', 100], ['Thrown through them, 150,000 points a second', 2500]]) {
+    for (const [what, by] of [['Scroll 50,000 records, 6,000 points a second', 100], ['Thrown through them, 150,000 points a second', 2500]]) {
       await clear(p); await roll(150, by)
       const { log, gaps } = await logs(p), l = log.map(l => l[1])
       put(`${what}: a frame, 95th, ms`, at(l, .95), 16, `half ${r1(at(l, .5))}, longest ${r1(Math.max(...l))}, in the core half ${r1(at(log.map(l => l[2]), .5))} 95th ${r1(at(log.map(l => l[2]), .95))}; late ${r1(gaps.filter(g => g > 25).length / gaps.length * 100)}% of ${gaps.length} frames`); worst(log)

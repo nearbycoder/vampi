@@ -20,7 +20,7 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const INK = '#12161b', LINES = { ask: '#f0b400', place: '#0a7f49', page: '#d3272f', chat: '#0f57bd' }, NAMES = { ask: 'Needs you', place: 'Vampi', page: 'Pages', chat: 'Chats' }
-const PLACES = [['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const PLACES = [['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 
 // The network: every line with its stations, and where the person is on it.
 function useNetwork(frame, most = 8) {
@@ -157,7 +157,7 @@ export function Home() {
       <Row w="fill" align="end"><Text size={phone ? 40 : 60} weight={800} leading={1} track={-1.5} grow>Where to?</Text><Text size={phone ? 20 : 27} weight={800}>{clock(at)}</Text></Row>
       {able ? <Row w="fill" minH={60} gap={8} pad={[9, 9, 9, 18]} radius={8} border="text" borderW={3} align={words.length > 60 ? 'end' : 'center'}><Entry grow lines={words.length > 60 ? 3 : 1} pad={[8, 0]} size={17} focus={!phone} label="Ask for anything" placeholder={phone ? 'A page, a change, an answer' : 'A page, a change to one, an answer, or something to do'} value={words} onChange={setWords} onEnter={send} /><Button kind="primary" onPress={send}>Ask</Button></Row> : <SetUp agents={agents} />}
       {asks[0] && <Col w="fill" gap={0} radius={8} bg="surface" clip><Row w="fill" h={44} gap={10} pad={[0, 8, 0, 16]} bg={LINES.ask}><Icon name="help" size={18} stroke={2.4} color={INK} /><Text size={up(16)} weight={800} color={INK} grow>{asks.length === 1 ? 'One question waits' : `${asks.length} questions wait`}</Text>{asks.length > 1 && <Row h={34} pad={[10, 0]} label="All questions" onPress={() => app.open('questions')}><Text size={up(14)} weight={700} color={INK}>All</Text></Row>}</Row><Col w="fill" pad={18}><Question ask={asks[0]} /></Col></Col>}
-      <Row w="fill" gap={20} align="start" wrap={!two}>{board('Pages', more('Library', () => app.open('library')), pages.slice(0, 8).map(p => row(p.id, LINES.page, p.title, p.about, ago(p.opened_ms), () => app.open(p.id))), 'Pages you make or keep stand here.')}{board('Chats', more('New chat', () => app.open('chat', { chat: 'new' })), talk, 'No chats yet.')}</Row>
+      <Row w="fill" gap={20} align="start" wrap={!two}>{board('Pages', more('Paste', () => app.do('paste')), pages.slice(0, 8).map(p => row(p.id, LINES.page, p.title, p.about, ago(p.opened_ms), () => app.open(p.id))), 'Pages you make or paste stand here.')}{board('Chats', more('New chat', () => app.open('chat', { chat: 'new' })), talk, 'No chats yet.')}</Row>
     </Col></Col>
   )
 }

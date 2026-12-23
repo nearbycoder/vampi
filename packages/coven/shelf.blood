@@ -1,13 +1,13 @@
-/// What ships with Vampi: its parts, styles and screens, the guide for agents, and the library of apps, in one packed
-/// file beside the server that `scripts/pack.mjs` makes. The library may hold tens of thousands of apps, so its
-/// sources stay in the file until somebody opens one.
+/// What ships with Vampi: its parts, styles and screens, and the guide for agents, in one packed file beside the server that
+/// `scripts/pack.mjs` makes. The pack of the website's demo has the apps and styles of the catalog too, which open by their path.
+/// Sources stay in the file until somebody opens one.
 ///
 /// The file is text. Its first line is `vampi-pack 1 MARK N`, with N the bytes of the index that follows. Each line of
-/// that is one module: `path`, `hash`, where its source begins after the index, how long it is, `topic`, other `words`
-/// to find it by, and `meta` as JSON, with a tab between them. Then come the sources.
+/// that is one module: `path`, `hash`, where its source begins after the index, how long it is, `topic` and `words` for the pages
+/// of the website, and `meta` as JSON, with a tab between them. Then come the sources.
 namespace coven
 
-pub struct Item { path: str, hash: str, at: u64, len: u64, topic: str, meta: str }
+pub struct Item { path: str, hash: str, at: u64, len: u64, meta: str }
 
 /// A pack that cannot be read.
 pub struct BadPack { why: str }
@@ -17,16 +17,8 @@ pub service Shelf {
     fn mark() -> str
     fn item(path: str) -> Option<Item>
     fn source(path: str) -> Option<str>
-    /// Everything but the library, by the start of its path.
+    /// Everything but apps, by the start of its path.
     fn under(start: str) -> Vec<Item>
-    /// App number `i` of the library.
-    fn app(i: u64) -> Option<Item>
-    /// The numbers of the apps that hold all of `want`, best first, or in the order of the pack without any.
-    fn apps(want: Vec<str>, topic: str) -> Vec<u64>
-    /// The best `limit` of them, and how many there are.
-    fn best(want: Vec<str>, limit: u64) -> (Vec<Item>, u64)
-    fn number(path: str) -> Option<u64>
-    fn topics() -> Vec<(str, u64)>
 }
 
 /// A pack in memory, with or without its sources.
@@ -36,8 +28,6 @@ pub struct Pack {
     items: Vec<Item> = []
     first_app: u64 = 0
     places: Map<str, u64> = Map.new()
-    words: crypt.Words = crypt.Words.new()
-    topics: Vec<(str, u64)> = []
     /// Where the sources begin in the file.
     start: u64 = 0
     body: str = ""
@@ -54,26 +44,16 @@ pub fn Pack.read(raw: str, whole: bool) -> Pack fails { BadPack } {
     if start > raw.len() { fail BadPack { why: "it ends too early" } }
     let p = Pack { mark: head[2].clone(), start }
     let (items, apps): (Vec<Item>, Vec<Item>) = ([], [])
-    let more: Vec<str> = []
     let at = line + 1
     while at < start {
         let end = raw.find_from("\n", at) ?? start
         let f = raw[at..end].clone().split("\t")
         at = end + 1
         if f.len() != 7 { continue }
-        let it = Item { path: f[0].clone(), hash: f[1].clone(), at: number(f[2]), len: number(f[3]), topic: f[4].clone(), meta: f[6].clone() }
-        if it.path.starts_with("apps/") { more.push(f[5].clone()); apps.push(it) } else { items.push(it) }
+        let it = Item { path: f[0].clone(), hash: f[1].clone(), at: number(f[2]), len: number(f[3]), meta: f[6].clone() }
+        if it.path.starts_with("apps/") { apps.push(it) } else { items.push(it) }
     }
     p.first_app = items.len()
-    let counts: Map<str, u64> = Map.new()
-    for i in 0..apps.len() {
-        let meta = std.json.Value.parse(apps[i].meta) ?? .Null
-        p.words.put(apps[i].path, veins.str_at(meta, "title"), "${veins.str_at(meta, "about")} ${apps[i].topic} ${more[i]}")
-        let had = counts.lookup(apps[i].topic)
-        if had is .None { p.topics.push((apps[i].topic.clone(), 0)) }
-        counts.insert(apps[i].topic.clone(), (had ?? 0) + 1)
-    }
-    for t in mut p.topics { t = (t.0.clone(), counts.lookup(t.0) ?? 0) }
     for a in move apps { items.push(a) }
     for i in 0..items.len() { p.places.insert(items[i].path.clone(), i) }
     p.items = move items
@@ -81,33 +61,11 @@ pub fn Pack.read(raw: str, whole: bool) -> Pack fails { BadPack } {
     p
 }
 
-priv fn Pack.pick(p: Pack, want: Vec<str>, topic: str) -> Vec<u64> {
-    let out: Vec<u64> = []
-    if want.len() == 0 {
-        for i in p.first_app..p.items.len() { if topic.len() == 0 || p.items[i].topic == topic { out.push(i - p.first_app) } }
-        return out
-    }
-    for key in p.words.find(want, "", crypt.ALL, false).keys {
-        let i = p.places.lookup(key) ?? continue
-        if topic.len() == 0 || p.items[i].topic == topic { out.push(i - p.first_app) }
-    }
-    out
-}
-
-priv fn Pack.few(p: Pack, want: Vec<str>, limit: u64) -> (Vec<Item>, u64) {
-    let hits = p.words.find(want, "", limit, false)
-    ([p.items[p.places.lookup(k) ?? 0].clone() for k in hits.keys], hits.count)
-}
-
 priv fn Pack.item(p: Pack, path: str) -> Option<Item> { match p.places.lookup(path) { .Some(i) => .Some(p.items[i].clone()), .None => .None } }
 
 priv fn Pack.source(p: Pack, path: str) -> Option<str> { match p.places.lookup(path) { .Some(i) => .Some(p.body[p.items[i].at..p.items[i].at + p.items[i].len].clone()), .None => .None } }
 
 priv fn Pack.under(p: Pack, start: str) -> Vec<Item> { [p.items[i].clone() for i in 0..p.first_app if p.items[i].path.starts_with(start)] }
-
-priv fn Pack.app(p: Pack, i: u64) -> Option<Item> { if p.first_app + i < p.items.len() { .Some(p.items[p.first_app + i].clone()) } else { .None } }
-
-priv fn Pack.number(p: Pack, path: str) -> Option<u64> { match p.places.lookup(path) { .Some(i) => if i >= p.first_app { .Some(i - p.first_app) } else { .None }, .None => .None } }
 
 /// Everything in memory: for tests.
 pub layer coven.Held(raw: str): Shelf fails { BadPack } {
@@ -117,11 +75,6 @@ pub layer coven.Held(raw: str): Shelf fails { BadPack } {
     fn item(path: str) -> Option<Item> { p.item(path) }
     fn source(path: str) -> Option<str> { p.source(path) }
     fn under(start: str) -> Vec<Item> { p.under(start) }
-    fn app(i: u64) -> Option<Item> { p.app(i) }
-    fn apps(want: Vec<str>, topic: str) -> Vec<u64> { p.pick(want, topic) }
-    fn best(want: Vec<str>, limit: u64) -> (Vec<Item>, u64) { p.few(want, limit) }
-    fn number(path: str) -> Option<u64> { p.number(path) }
-    fn topics() -> Vec<(str, u64)> { p.topics.clone() }
 }
 
 /// The same with a pack that the host keeps itself: for the website's demo.
@@ -130,11 +83,6 @@ pub layer coven.HeldBy(p: Pack): Shelf {
     fn item(path: str) -> Option<Item> { p.item(path) }
     fn source(path: str) -> Option<str> { p.source(path) }
     fn under(start: str) -> Vec<Item> { p.under(start) }
-    fn app(i: u64) -> Option<Item> { p.app(i) }
-    fn apps(want: Vec<str>, topic: str) -> Vec<u64> { p.pick(want, topic) }
-    fn best(want: Vec<str>, limit: u64) -> (Vec<Item>, u64) { p.few(want, limit) }
-    fn number(path: str) -> Option<u64> { p.number(path) }
-    fn topics() -> Vec<(str, u64)> { p.topics.clone() }
 }
 
 /// The index in memory, and each source read from the file `path` when it is asked for.
@@ -145,11 +93,6 @@ pub layer coven.OnDisk(path: str): Shelf needs { std.sys.Fs } fails { BadPack } 
     fn item(name: str) -> Option<Item> { p.item(name) }
     fn source(name: str) -> Option<str> { match p.places.lookup(name) { .Some(i) => piece(path, p.start + p.items[i].at, p.items[i].len), .None => .None } }
     fn under(start: str) -> Vec<Item> { p.under(start) }
-    fn app(i: u64) -> Option<Item> { p.app(i) }
-    fn apps(want: Vec<str>, topic: str) -> Vec<u64> { p.pick(want, topic) }
-    fn best(want: Vec<str>, limit: u64) -> (Vec<Item>, u64) { p.few(want, limit) }
-    fn number(path: str) -> Option<u64> { p.number(path) }
-    fn topics() -> Vec<(str, u64)> { p.topics.clone() }
 }
 
 /// `len` bytes of the file from `at` on, or nothing when it cannot be read.

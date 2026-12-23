@@ -11,7 +11,7 @@ export const PRIMS = new Map(Object.entries({
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
   Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover onWheel cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
-  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style radius border borderW label x y', Trusted: 'do kind w label size icon off',
+  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style frame radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
 const INK = 'fill stroke strokeW cap dash opacity motion turn onPress'
 export const SHAPES = new Map(Object.entries({

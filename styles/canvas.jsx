@@ -1,7 +1,8 @@
 // An endless plane. Pages, chats and places lie on it as cards; the open one is the card you stand close to, and its neighbours look in at the edges.
+import { SITE } from 'screens/paste'
 import { useHome, SetUp } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -21,21 +22,21 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const PLANE = '#c4c9c5', DOTS = '#98a09b', INK = '#191b1a', LIFT = { y: 2, blur: 8, color: '#191b1a26' }
-const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const ZOOMS = [0.4, 0.6, 0.8, 1], CARD = 260
 
 // Every card with the middle of where it lies. What a person has moved stays there, on every device.
 function usePlane(frame) {
-  const { pages, chats, waits, asks, pathOf } = usePlaces(), at = frame.at, apps = useRecords('topics').reduce((n, t) => n + t.count, 0), work = chats.filter(c => c.status === 'running' && !c.waits).length
+  const { pages, chats, waits, asks, pathOf } = usePlaces(), at = frame.at, work = chats.filter(c => c.status === 'running' && !c.waits).length
   const [moved, setMoved] = useSaved('canvas', {})
-  const say = { home: asks ? count(asks, 'question') : work ? `${count(work, 'chat')} at work` : 'Ask for anything', chat: waits ? 'One needs you' : count(chats.length, 'chat'), library: apps ? count(apps, 'app') : 'Apps to keep', styles: 'How all of it looks', settings: 'Agents, services, safety' }
+  const say = { home: asks ? count(asks, 'question') : work ? `${count(work, 'chat')} at work` : 'Ask for anything', chat: waits ? 'One needs you' : count(chats.length, 'chat'), styles: 'How all of it looks', settings: 'Agents, services, safety' }
   const cards = [
     ...PLACES.map(([id, icon, title], i) => ({ id, icon, title, about: say[id], kind: 'place', x: -290, y: i * 112 - 60, w: CARD, h: 88, mark: id === 'chat' && waits })),
     ...pages.map((p, i) => ({ id: p.id, icon: p.icon ?? 'file', title: p.title, page: p, kind: 'page', x: i % 3 * 286, y: Math.floor(i / 3) * 246, w: CARD, h: 220, mark: p.broken })),
     ...chats.slice(0, 16).map((c, i) => ({ id: `chat/${c.id}`, icon: 'chat', title: c.title || 'New chat', about: c.waits ? 'Needs you' : c.status === 'running' ? c.activity || 'Working' : c.unread ? 'A new answer' : ago(c.at_ms), chat: c, kind: 'chat', x: 862 + Math.floor(i / 8) * 286, y: i % 8 * 98 - 67, w: CARD, h: 78, mark: c.waits })),
   ]
   const id = at === 'chat' && cards.some(c => c.id === `chat/${app.params.chat}`) ? `chat/${app.params.chat}` : at
-  if (!cards.some(c => c.id === id)) cards.push({ id, icon: 'file', title: frame.title, kind: 'place', about: at.startsWith('apps/') ? 'From the library' : '', x: 286, y: -190, w: CARD, h: 88 })
+  if (!cards.some(c => c.id === id)) cards.push({ id, icon: 'file', title: frame.title, kind: 'place', about: '', x: 286, y: -190, w: CARD, h: 88 })
   const all = cards.map(c => ({ ...c, ...moved[c.id] })), cur = all.find(c => c.id === id)
   return { cards: all, cur, asks, waits, pathOf, tidy: Object.keys(moved).length ? () => setMoved({}) : null, move: (c, x, y) => setMoved({ ...moved, [c.id]: { x: Math.round(x), y: Math.round(y) } }), open: c => (c.chat ? frame.go('chat', { chat: c.chat.id }) : c.id === at ? frame.setBrowse(false) : frame.go(c.id)) }
 }
@@ -172,7 +173,7 @@ export function Home() {
   const wait = asks[0] && card('question', <><Question ask={asks[0]} />{asks.length > 1 && <Button size="sm" kind="quiet" onPress={() => app.open('questions')}>{`All ${asks.length} questions`}</Button>}</>)
   const now_ = (working.length > 0 || trouble.length > 0) && card('now', <><Text weight={600}>Going on</Text><Col w="fill" gap={0}>{working.map(c => line(c.id, <Spinner size={14} color="accent" />, c.title, c.activity || 'Working', () => app.open('chat', { chat: c.id })))}{trouble.map(t => line(t.id, <Icon name="alert" size={15} color="bad" />, t.title, 'Failed', () => app.open('settings', { section: 'automations', item: t.id })))}</Col></>)
   const talk = card('chats', <><Row w="fill"><Text weight={600} grow>Chats</Text><Button size="sm" kind="quiet" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button></Row><Col w="fill" gap={0}>{chats.slice(0, 6).map(c => line(c.id, <Icon name="chat" size={14} color={c.unread ? 'accent' : 'muted'} />, c.title || 'New chat', c.unread ? 'New answer' : ago(c.at_ms), () => app.open('chat', { chat: c.id })))}{!chats.length && <Text size="sm" color="muted">No chats yet.</Text>}</Col></>)
-  const more = card('library', <><Text weight={600}>{pages.length ? 'Something else?' : 'Start with an app'}</Text><Text size="sm" color="muted">The library has apps to keep and change.</Text><Row><Button onPress={() => app.open('library')}>Open the library</Button></Row></>)
+  const more = card('paste', <><Text weight={600}>{pages.length ? 'Something else?' : 'Start with a page'}</Text><Text size="sm" color="muted">Copy one on the website or in another Vampi, and paste it here.</Text><Row gap={8}><Button onPress={() => app.do('paste')}>Paste</Button><Button kind="quiet" iconEnd="external" onPress={() => app.link(SITE)}>Website</Button></Row></>)
   const shots = pages.slice(0, phone ? 4 : 5).map((p, i) => shot(p, phone ? 190 : i % 2 ? Math.round(high * 0.8) : high)), piles = cols === 1 ? [[ask, wait, now_, ...shots, talk, more]] : cols === 2 ? [[ask, now_, talk, more], [wait, ...shots]] : [[ask, shots[1], now_, shots[4]], [shots[0], talk, shots[3]], [wait, shots[2], more]]
   return (
     <Stack w="fill" minH={screen.height} bg="#dfe2df">

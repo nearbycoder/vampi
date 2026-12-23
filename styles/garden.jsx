@@ -1,7 +1,7 @@
 // A plate from a book of plants: pale paper, deep green ink, and a stem that everything grows from.
 import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, ChatState, SidebarRow as PlainRow } from 'screens/shell'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { Question } from 'screens/questions'

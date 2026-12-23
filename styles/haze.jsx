@@ -1,6 +1,6 @@
 // Clear panes over a pale morning sky. Nothing has an outline; light and depth tell things apart.
 import { WideFrame as Wide, PhoneFrame as Phone, ChatState, PageTitle } from 'screens/shell'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { ago } from 'kit/words'
 
 export const style = {

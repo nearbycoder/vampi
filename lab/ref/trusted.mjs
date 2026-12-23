@@ -10,6 +10,7 @@ export const whenWords = w => {
 export const wordsOf = (d, db) => {
   const name = (kind, id) => { const r = (db[kind] ?? []).find(r => r.id === id); return r?.title ?? r?.name ?? cap(String(id ?? '').split('/').pop()) }
   if (d.show) return ''
+  if (d.add) { const p = db.pasted?.[0] ?? {}, l = d.add === 'both' ? [p.page, p.style] : [p[d.add]]; return d.replace ? `Replace ${l.filter(Boolean).map(x => x.title).join(' and ')}` : { page: 'Add page', style: 'Add style', both: 'Add both' }[d.add] }
   if (d.option) return db.asks?.find(a => a.id === d.answer)?.options?.find(o => o.id === d.option)?.name
   if (d.delete_page) return `Delete ${name('pages', d.delete_page)}`
   if (d.code !== undefined) return 'Connect'

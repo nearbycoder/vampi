@@ -53,7 +53,7 @@ priv fn Site.loosen(mut s: Site, loads: Vec<str>) {
 priv fn Core.again(mut c: Core) {
     let f = c.front
     if c.world.again() is .Ok(all) { for (name, cut) in fields_of(all) { c.lines[f].want(name, all[cut.from..cut.to].clone()); c.names.insert(name.clone()) } }
-    for (name, act) in c.words { c.lines[f].want(name, words_query(act)) }
+    for (name, act) in c.words { if c.query_of(act) is .Some(query) { c.lines[f].want(name, query) } }
     for p in c.loads { c.lines[f].load(p) }
 }
 
@@ -65,6 +65,7 @@ priv fn Core.refused(mut c: Core, i: u64, list: str) {
         let n = int_in(v, "n")
         ns.push("$n")
         if i != c.front { continue }
+        if c.paste is .Some(p) && p.step == n { c.added(or(text_in(v, "why"), "That was refused.")); continue }
         c.notify(or(text_in(v, "why"), "That was refused."), "bad", "")
         if n == c.went { c.went = 0; c.want = c.lines[i].site.page.clone(); c.way = .Replace }
         if n == c.styled { c.styled = 0 }
@@ -89,7 +90,7 @@ priv fn Core.news(mut c: Core, i: u64, body: str) {
                 for x in items_of(list) { let row = list[x.from..x.to].clone(); if !c.words_came(row) { rows.push(row) } }
             }
             "asks" => asks = true
-            "say" => if mine { for x in items_of(body[cut.from..cut.to]) { let list = body[cut.from..cut.to].clone(); if parsed(list[x.from..x.to]) is .Str { value } { c.notify(value, "", "") } } }
+            "say" => if mine { for x in items_of(body[cut.from..cut.to]) { let list = body[cut.from..cut.to].clone(); let v = parsed(list[x.from..x.to]); if v is .Str { value } { c.notify(value, "", "") } else { c.said_more(v) } } }
             "refused" => c.refused(i, body[cut.from..cut.to])
             _ => {}
         }
@@ -147,7 +148,7 @@ priv fn Core.modules(mut c: Core, i: u64, body: str) {
         let _ = c.lines[i].site.paths.remove(path)
         c.lines[i].site.gone.insert(path)
     }
-    if i == c.front { c.mods = true }
+    if i == c.front { c.mods = true; c.copy_now() }
     c.save_soon()
 }
 
@@ -185,6 +186,17 @@ priv fn Core.led(mut c: Core, to: Spot) {
 
 // Words of trusted buttons
 
+/// Something the server says with more to it than words: an undo, or what came of what was pasted.
+priv fn Core.said_more(mut c: Core, v: std.json.Value) {
+    let text = text_in(v, "text")
+    let of = text_in(v, "paste")
+    if of == "refused" { c.added(or(text, "It was not added.")); return }
+    if of == "added" { c.added("") }
+    if text.len() > 0 { c.notify(text, text_in(v, "tone"), text_in(v, "undo")) }
+}
+
+/// What the server is asked for the words of `act`. Nothing when it is about something pasted that is gone.
+priv fn Core.query_of(c: Core, act: str) -> Option<str> { let (whole, _) = c.whole(act); if whole.len() == 0 { .None } else { .Some(words_query(whole)) } }
 priv fn words_query(act: str) -> str { let v = parsed(act); if text_in(v, "show") == "pairing" { "{\"kind\":\"pairing\"}" } else { "{\"words\":$act}" } }
 
 /// A button needs its words. Those about this device are known here, all others the server gives.
@@ -203,10 +215,11 @@ fn Core.need_words(mut c: Core, act: str) {
         return
     }
     if c.front == NOWHERE { return }
+    let query = c.query_of(act) ?? return
     c.word_names += 1
     let name = "t${c.word_names}"
     c.words.push((name.clone(), act.clone()))
-    c.lines[c.front].want(name, words_query(act))
+    c.lines[c.front].want(name, query)
     // Those of pages left long ago are let go of.
     if c.words.len() > 80 {
         let (old, was) = c.words[0].clone()
@@ -228,7 +241,7 @@ priv fn Core.words_came(mut c: Core, row: str) -> bool {
         if one.len() == 0 && ops.len() > 0 {
             // Only what changed came. All of it is asked for again, which is as short.
             for x in items_of(ops) { one = field_in(ops[x.from..x.to], "put") }
-            if one.len() == 0 { c.lines[c.front].want(name, words_query(act)); return true }
+            if one.len() == 0 { if c.query_of(act) is .Some(query) { c.lines[c.front].want(name, query) }; return true }
         }
         if one.len() > 0 { c.sheet.trust(act, one) } else if field_in(row, "error").len() > 0 { c.sheet.trust(act, "{\"button\":\"Not possible\",\"off\":${field_in(row, "error")}}") }
     }

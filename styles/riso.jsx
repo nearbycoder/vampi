@@ -1,6 +1,6 @@
 // Two or three soft inks printed one over the other, never quite in register, on uncoated paper.
 import { ChatState } from 'screens/shell'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { SettingsBack } from 'screens/settings-parts'
 import { ago } from 'kit/words'
 

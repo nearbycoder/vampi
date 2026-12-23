@@ -33,6 +33,8 @@ export class Core extends Sheet {
   visit(address) { this.happens(4, address) }
   back() { return this.happens(5) }
   help() { this.happens(6) }
+  pasted(text) { return this.happens(7, text) }
+  unread() { this.happens(8) }
 
   key(name, shift, mod, real) { const n = this.put(name); return !!this.e.key_sheet(this.h, shift ? 1 : 0, mod ? 1 : 0, real ? 1 : 0, this.ptr, n, performance.now()) }
   released(name) { const n = this.put(name); return !!this.e.released_sheet(this.h, this.ptr, n, performance.now()) }

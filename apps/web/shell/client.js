@@ -86,7 +86,15 @@ class Client extends View {
       } catch { status = 0; text = '' }
       this.core.answered(n, status, text); this.after()
     },
-    copy({ text }) { navigator.clipboard?.writeText(text).catch(() => {}) },
+    // Over plain http there is no clipboard but for what is chosen in a field.
+    copy({ text }) { navigator.clipboard ? navigator.clipboard.writeText(text).catch(() => copied(text)) : copied(text) },
+    // Follows a press of the person, and some browsers ask them once more. Without leave a field takes it.
+    async paste() {
+      let text = null
+      try { text = await navigator.clipboard.readText() } catch {}
+      if (text === null) this.core.unread(); else this.core.pasted(text)
+      this.after()
+    },
     browse({ url }) { window.open(url, '_blank', 'noopener,noreferrer') },
     notify({ title, text }) { if (self.Notification?.permission === 'granted') { const n = new Notification(title, { body: text, icon: 'icon-192.png', tag: 'vampi' }); n.onclick = () => { window.focus(); n.close() } } },
     address({ path, title, way }) {
@@ -101,6 +109,12 @@ class Client extends View {
   }
 }
 
+const copied = text => {
+  const had = document.activeElement, el = document.body.appendChild(document.createElement('textarea'))
+  el.value = text; el.style.cssText = 'position:fixed;opacity:0'; el.select()
+  try { document.execCommand('copy') } catch {}
+  el.remove(); had?.focus?.({ preventScroll: true })
+}
 const nameOf = () => {
   const s = navigator.userAgent, of = l => l.find(([, r]) => r.test(s))?.[0]
   return `${of([['Edge', /Edg\//], ['Firefox', /Firefox\//], ['Chrome', /Chrome\//], ['Safari', /Safari\//]]) ?? 'Browser'} on ${of([['iPhone', /iPhone/], ['iPad', /iPad/], ['Android', /Android/], ['Windows', /Windows/], ['Mac', /Mac OS/], ['Linux', /Linux/]]) ?? 'this device'}`
@@ -166,6 +180,11 @@ const start = async () => {
   if (first.startsWith('pair=')) history.replaceState(null, '', location.pathname)
   view.begin(first)
 
+  // Pasted with the keys, with the menu of the browser or of a phone: in a field it goes on as text when the core has no use for it.
+  addEventListener('paste', e => {
+    const text = e.clipboardData?.getData('text/plain') ?? ''
+    if (e.isTrusted && text && core.pasted(text)) { e.preventDefault(); view.after() }
+  }, { capture: true })
   addEventListener('popstate', () => { core.visit(location.hash.slice(1)); view.after() })
   addEventListener('online', () => { core.online(); view.fonts.again(); view.after() })
   document.addEventListener('visibilitychange', () => { core.clock(); core.asleep(document.hidden); view.hear(); if (document.hidden) Store.flush(); view.stop(); view.soon() })

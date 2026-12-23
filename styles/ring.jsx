@@ -1,7 +1,7 @@
 // A large dial. Everything there is to open sits on a ring behind the page; turn it, and what stops at the mark opens.
 import { useHome, SetUp } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -21,7 +21,7 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const DEEP = '#170a11', BAND = '#3a2030', EDGE = '#6b4257'
-const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const rad = a => a * Math.PI / 180
 
 // What sits on the ring, in its order, and how far it is turned. A turn lets go at the nearest thing, and opens it.
@@ -175,7 +175,7 @@ export function Home() {
     <Col w="fill" align="center" pad={[phone ? 22 : 40, 0, 48, 0]}><Col w={W} gap={phone ? 28 : 36}>
       {two ? <Row w="fill" gap={48} align="center">{face}<Col grow gap={24}>{ask}{wait}</Col></Row> : <>{ask}{wait}{face}</>}
       <Row w="fill" gap={36} align="start" wrap={!two}>
-        <Col w={two ? (W - 36) / 2 : W} gap={2}>{head('Pages', <Button size="sm" kind="quiet" onPress={() => app.open('library')}>Library</Button>)}{pages.slice(0, 7).map(p => row(p.id, <Icon name={p.icon ?? 'file'} size={17} color="accent" />, p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Text color="muted">Pages you make or keep stand here.</Text>}</Col>
+        <Col w={two ? (W - 36) / 2 : W} gap={2}>{head('Pages', <Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button>)}{pages.slice(0, 7).map(p => row(p.id, <Icon name={p.icon ?? 'file'} size={17} color="accent" />, p.title, p.about, ago(p.opened_ms), () => app.open(p.id)))}{!pages.length && <Text color="muted">Pages you make or paste stand here.</Text>}</Col>
         <Col w={two ? (W - 36) / 2 : W} gap={2}>{head('Chats', <Button size="sm" kind="quiet" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button>)}{trouble.map(t => row(t.id, <Icon name="alert" size={17} color="bad" />, t.title, t.why, '', () => app.open('settings', { section: 'automations', item: t.id })))}{working.map(x => row(x.id, <Spinner size={16} color="accent" />, x.title, x.activity || 'Working', '', () => app.open('chat', { chat: x.id })))}{chats.slice(0, 6).map(x => row(x.id, <Icon name="chat" size={16} color={x.unread ? 'accent' : 'muted'} />, x.title || 'New chat', x.unread ? 'A new answer' : '', ago(x.at_ms), () => app.open('chat', { chat: x.id })))}{!trouble.length && !working.length && !chats.length && <Text color="muted">No chats yet.</Text>}</Col>
       </Row>
     </Col></Col>

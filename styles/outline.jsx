@@ -7,7 +7,7 @@ import { OfflineBar } from 'screens/offline'
 import { PageTrouble } from 'screens/notices'
 import { TryBar } from 'screens/styles'
 import { Question } from 'screens/questions'
-import { ago, thousands } from 'kit/words'
+import { ago } from 'kit/words'
 import Chat from 'screens/chat'
 
 export const style = {
@@ -24,7 +24,7 @@ const SECTIONS = [['agents', 'Agents'], ['integrations', 'Integrations'], ['auto
 
 // The lines there are: { id, n, title, note, end, go, kids }. `open` is the path to what is on screen.
 function useOutline(frame) {
-  const { pages, chats, asks, waits, busy } = usePlaces(), topics = useRecords('topics'), styles = useRecords('styles'), at = frame.at, go = (id, p) => () => frame.go(id, p)
+  const { pages, chats, asks, waits, busy } = usePlaces(), styles = useRecords('styles'), at = frame.at, go = (id, p) => () => frame.go(id, p)
   const [unfolded, setUnfolded] = useState({ pages: true, chat: true })
   const chatEnd = c => (c.waits ? 'Needs you' : c.status === 'running' ? c.activity || 'Working' : c.unread ? 'New answer' : ago(c.at_ms))
   const top = [
@@ -32,11 +32,10 @@ function useOutline(frame) {
     { id: 'questions', title: 'Questions', note: asks ? asks === 1 ? 'One waits for you' : `${asks} wait for you` : 'Nothing waits for you', hot: asks > 0, go: go('questions') },
     { id: 'pages', title: 'Pages', count: pages.length, kids: pages.map(p => ({ id: p.id, title: p.title, note: p.broken ? 'Its last change does not work' : p.about, hot: p.broken, end: ago(p.opened_ms), go: go(p.id) })) },
     { id: 'chat', title: 'Chats', count: chats.length, note: waits ? 'One needs you' : busy ? 'An agent is working' : '', hot: waits, go: go('chat', {}), kids: [{ id: 'chat/new', title: 'New chat', go: frame.newChat }, ...chats.slice(0, 24).map(c => ({ id: `chat/${c.id}`, title: c.title || 'New chat', end: chatEnd(c), hot: c.waits, go: () => frame.openChat(c.id) }))] },
-    { id: 'library', title: 'Library', note: 'Apps to keep and change', go: go('library', {}), kids: topics.map(t => ({ id: `library/${t.id}`, title: t.title, end: thousands(t.count), go: go('library', { topic: t.id }) })) },
     { id: 'styles', title: 'Styles', note: 'How all of it looks', go: go('styles'), kids: styles.slice(0, 40).map(s => ({ id: `styles/${s.id}`, title: s.title, note: s.about, go: () => app.do('try_style', { style: s.id }) })) },
     { id: 'settings', title: 'Settings', note: 'Agents, integrations, safety', go: go('settings', {}), kids: SECTIONS.map(([id, title]) => ({ id: `settings/${id}`, title, go: go('settings', { section: id }) })) },
   ]
-  if (!top.some(g => g.id === at || g.kids?.some(k => k.id === at))) { const g = top[at.startsWith('apps/') ? 4 : /^settings|^run/.test(at) ? 6 : 2]; g.kids = [...(g.kids ?? []), { id: at, title: frame.title, go: go(at) }] }
+  if (!top.some(g => g.id === at || g.kids?.some(k => k.id === at))) { const g = top[/^settings|^run/.test(at) ? 5 : 2]; g.kids = [...(g.kids ?? []), { id: at, title: frame.title, go: go(at) }] }
   const list = top.map((g, i) => ({ ...g, n: `${i + 1}`, deep: 0, kids: g.kids?.map((k, j) => ({ ...k, n: `${i + 1}.${j + 1}`, deep: 1 })) }))
   const group = list.find(g => g.id === at || g.kids?.some(k => k.id === at)), kid = group.id === at ? null : group.kids.find(k => k.id === at)
   return { list, group, kid, here: kid ?? group, unfolded, fold: id => setUnfolded({ ...unfolded, [id]: !unfolded[id] }), waits, asks, find: words => { const q = words.trim().replace(/\.$/, ''); return list.flatMap(g => [g, ...(g.kids ?? [])]).find(l => l.n === q) } }
@@ -114,7 +113,7 @@ export function WideFrame({ frame }) {
           </Col>
         </Row>
         {shown && <Scroll w="fill" maxH={Math.round(H * 0.34)} gap={0}>{kids.map(l => <OutlineLine key={l.id} l={l} h={row} />)}</Scroll>}
-        {kids.length > 0 && !less && <OutlineLine key="more" l={{ id: 'more', n: '', deep: 1, title: shown ? 'Fewer' : `${kids.length} more ${group.id === 'pages' ? 'pages' : group.id === 'library' ? 'topics' : 'lines'}`, note: shown ? '' : kids.slice(0, 5).map(k => k.title).join(', '), kids: [1] }} o={{ unfolded: { more: shown } }} h={row} onFold={() => o.fold('more')} />}
+        {kids.length > 0 && !less && <OutlineLine key="more" l={{ id: 'more', n: '', deep: 1, title: shown ? 'Fewer' : `${kids.length} more ${group.id === 'pages' ? 'pages' : 'lines'}`, note: shown ? '' : kids.slice(0, 5).map(k => k.title).join(', '), kids: [1] }} o={{ unfolded: { more: shown } }} h={row} onFold={() => o.fold('more')} />}
         {after.map(l => <OutlineLine key={l.id} l={l} o={{ unfolded: {} }} h={row} onFold={l.kids?.length ? () => { if (!o.unfolded[l.id]) o.fold(l.id); frame.setBrowse(true) } : undefined} onPress={l.go ?? (() => frame.setBrowse(true))} />)}
         <Space h={4} />
       </>}
@@ -165,7 +164,7 @@ export function Home() {
       {part('ask', 'What do you want to make?', able ? <Row w="fill" minH={phone ? 52 : 44} gap={10} pad={[12, 8]} radius={3} bg={MARKED} align="end"><Entry grow lines={phone || words.length > 80 ? 3 : 1} focus={!phone} size={phone ? 16 : 15} label="Ask for anything" placeholder={phone ? 'A page, a change, an answer' : 'A page, a change to one, an answer, or something to do'} value={words} onChange={setWords} onEnter={send} /><Button kind="primary" size="sm" off={!words.trim()} onPress={send}>Ask</Button></Row> : <SetUp agents={agents} />)}
       {asks.length > 0 && part('waits', asks.length === 1 ? 'One question waits for you' : `${asks.length} questions wait for you`, <Col w="fill" gap={16} pad={[4, 0]}>{asks.slice(0, 2).map(a => <Question key={a.id} ask={a} />)}{asks.length > 2 && <Row><Button size="sm" onPress={() => app.open('questions')}>All questions</Button></Row>}</Col>)}
       {(working.length > 0 || trouble.length > 0) && part('now', 'Going on', <>{working.map(c => line({ key: c.id, title: c.title, about: c.activity || 'Working', go: () => app.open('chat', { chat: c.id }) }, <Spinner size={13} color="accent" />))}{trouble.map(t => line({ key: t.id, title: t.title, about: t.why, go: () => app.open('settings', { section: 'automations', item: t.id }) }, <Icon name="alert" size={14} color="bad" />))}</>)}
-      {part('last', last.length ? 'Used last' : 'Nothing here yet', last.length ? last.map(l => line(l)) : <Row><Button onPress={() => app.open('library')}>Start from the library</Button></Row>)}
+      {part('last', last.length ? 'Used last' : 'Nothing here yet', last.length ? last.map(l => line(l)) : <Row><Button onPress={() => app.do('paste')}>Paste a page</Button></Row>)}
     </Col>
   )
 }

@@ -75,7 +75,7 @@ everything it imports, however deep. After those come, when the line is quiet, t
 
 - At connect, `have` lists hashes the client keeps, joined with `.`, at most 300: those last used.
 - When a hash in `paths` has no source on the client, it posts `"lack":["HASH"]` and gets it.
-- To run other modules (a preview of a library page), post `"load":["apps/metronome","styles/noir"]`. They come with what they import and are kept up to
+- To run other modules (a preview of another page or style), post `"load":["pages/metronome","styles/noir"]`. They come with what they import and are kept up to
   date until `"unload":["…"]`. Paths that do not exist come back in `gone`.
 - A draft and an older version have paths of their own, `pages/board@draft` and `pages/board@12`. Load them like any other to show a preview.
 - When a module does not run, keep the last version that did and post the step `{"failed":PATH,"hash":HASH,"why":"words","line":12}`.
@@ -106,7 +106,7 @@ An OP that names a row the client does not have changes nothing.
 
 `packages/pulse` makes them and applies them: `pulse.apply(rows, ops)`.
 
-**Long answers.** The kind `library` and any answer of more than 1,000 rows come in parts: the first 60 rows, with `"from":0,"anew":true`, then what is asked for with
+**Long answers.** An answer of more than 1,000 rows comes in parts: the first 60 rows, with `"from":0,"anew":true`, then what is asked for with
 `"need":{"q":[[120,180]]}` in a post: at most 20 ranges, each of at most 500 rows. In `ops` for such an answer, `at` counts from its start and rows the client does not have
 stay unknown and only move. So that they can, a `del` and a `put` of a row that was there also say `"was"`: the place it had by then. A client takes that place out, whether it knew
 the row or not, and then puts the new one in at `at`. When too much changed, a piece comes with `"anew":true` again: forget the other pieces.
@@ -121,7 +121,8 @@ Rows of the kind `asks` (docs/SCREENS.md), where each of the `options` also has 
 ### `refused` and `say`
 
 `refused`: `[{"n":41,"why":"words"}]`, steps that were turned down. Take their layers off and show the words.
-`say`: `["words"]`, something to tell the person for a moment (`app.notify`).
+`say`: `["words"]`, something to tell the person for a moment (`app.notify`). In place of words also `{"text","tone","undo"}`, where `undo` is what `{"do":"undo","change":…}` takes to take it back: the number of a change,
+or several with commas between them, which are undone together or not at all. With `"paste":"added"` or `"refused"` it is what came of adding something pasted.
 
 ### Slow lines
 
@@ -181,7 +182,7 @@ refused; those before it stand. Start above the `done` of the `hello`'s first `n
 | `{"do":"stop","run":ID}` | `app.do('stop', { run })`: stops one run of a program, by its id in the kind `runs`. Refused when it is over. The turn of a chat is stopped with `status` of the kind `chats` |
 
 **Everything else** is `app.do`. `app.do('name', {…})` is sent as `{"do":"name",…}` with the fields beside it, and `app.do({…})` as it is. The client handles by itself those that
-docs/SCREENS.md gives to it (`pick`, `unpick`, `pick_around`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`) and passes on the others without a look inside.
+docs/SCREENS.md gives to it (`pick`, `unpick`, `pick_around`, `try_style`, `paste`, `close_paste`, `copy_out`, `switch`, `retry`, `add_environment`, `cancel_pairing`) and passes on the others without a look inside.
 
 A PICK is a thing the person selected: `{"path":"pages/board","line":42,"words":"Card: Agree on pricing","part":"Card","rec":"cards/c7"}`. All but
 `words` optional: `path` and `line` where it is written, `part` the component, `rec` the record it shows.
@@ -200,10 +201,14 @@ If either has changed when the press arrives, the step is refused and nothing ha
 `{"name","label","secret":true,"about","optional"}`. Their values go in `given`.
 
 ACTION is what is in `do`, as docs/SCREENS.md lists it, and `{"ask":ID,"answer":OPTION}` with the `id` of one of the question's options. Those that are about the device itself (`pair` with a `url`, `forget` with `env`) never reach a server.
+**Adding what was pasted** (docs/COPY.md): the action is `{"add":[{"path":"pages/metronome","hash":HASH},{"path":"styles/terminal","hash":HASH}],"replace":true,"empty":true}`, only `pages/`, `styles/` and `parts/`, at most 40, and
+`given` has `{"sources":{HASH:"source"}}`. The server compares each source with its hash, tries it like a page of an agent, and adds all or nothing. What has a taken name gets a new one, `pages/metronome-2`,
+unless `replace` is there. `empty`: the page starts without its `samples`. Then the page is open or the style is on, and `say` tells it. The same bytes under the same name are only opened.
+
 `{"show":"pairing"}` is not an action: draw the one row of `useRecords('pairing')`, which only the client that made the code gets: `{"id":"now","code","link","until_ms","qr"}`,
 `qr` a list of rows of 0 and 1.
 
 ## Kinds
 
 docs/SCREENS.md has the kinds and their fields. Nobody but the server writes them, save for the fields it names. Times end in `_ms`. A field that begins with `_` never leaves the server.
-Kinds of the client itself (`session`, `environments`, `notices`) are never asked for. `kept` is described under `keep`. An answer to `found` is one to those words and is not kept up to date.
+Kinds of the client itself (`session`, `environments`, `notices`, `pasted`) are never asked for. `kept` is described under `keep`. An answer to `found` is one to those words and is not kept up to date.

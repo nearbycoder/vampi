@@ -19,7 +19,7 @@ export const style = {
 }
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
-const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const HOUR = 36e5, SUN = '#d9702f', DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const SKY = [[0, '#18224f'], [5, '#3b4c8f'], [7, '#efb295'], [9, '#bfdcf3'], [13, '#d8ecfb'], [17, '#c6def3'], [19, '#f0ac83'], [21, '#56589c'], [24, '#18224f']]
 const hourOf = ms => { const d = new Date(ms); return d.getHours() + d.getMinutes() / 60 }, dawn = ms => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() }
@@ -175,7 +175,7 @@ export function Home() {
         return <Stack key={m.id} w="fill" h={h}><Row w="fill" h={h} gap={0}>{phone || m.chat ? <>{!phone && <Space w={half} />}{hours}{side}</> : <>{side}{hours}<Space w={half} /></>}</Row>{name}</Stack>
       })}
       {!list.length && <Row pad={16}><Text color="muted">What you use stands here at its hour.</Text></Row>}
-      <Row w="fill" justify="center" pad={[22, 0, 0, 0]} gap={8}><Button icon="grid" onPress={() => app.open('library')}>Library</Button><Button icon="chat" kind="quiet" onPress={() => app.open('chat', {})}>All chats</Button></Row>
+      <Row w="fill" justify="center" pad={[22, 0, 0, 0]} gap={8}><Button icon="clipboard" onPress={() => app.do('paste')}>Paste a page</Button><Button icon="chat" kind="quiet" onPress={() => app.open('chat', {})}>All chats</Button></Row>
     </Col></Col>
   )
 }

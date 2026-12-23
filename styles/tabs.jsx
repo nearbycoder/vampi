@@ -2,7 +2,7 @@
 import { useHome, SetUp, Start } from 'screens/home'
 import { usePlaces, useCommands } from 'screens/shell'
 import { useSearch } from 'screens/search'
-import { Picture } from 'screens/library'
+import { Picture } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu, linkOf } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -21,7 +21,7 @@ export const style = {
 }
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
-const STRIP = '#d9e0e9', NAMES = { home: ['home', 'New tab'], library: ['grid', 'Library'], styles: ['palette', 'Styles'], settings: ['settings', 'Settings'], chat: ['chat', 'Chats'], questions: ['help', 'Questions'] }
+const STRIP = '#d9e0e9', NAMES = { home: ['home', 'New tab'], styles: ['palette', 'Styles'], settings: ['settings', 'Settings'], chat: ['chat', 'Chats'], questions: ['help', 'Questions'] }
 
 function useTabs(frame) {
   const { pages, ...rest } = usePlaces(), at = frame.at, last = [...pages].sort((a, b) => (b.opened_ms ?? 0) - (a.opened_ms ?? 0)).filter(p => p.id !== at).slice(0, 3).map(p => p.id)
@@ -92,7 +92,7 @@ export function WideFrame({ frame }) {
       {!frame.slim && (
         <Row w="fill" h={36} gap={2} pad={[0, 12, 4, 12]} bg="surface" border="line" borders="b">
           <Scroll dir="x" grow h={36} gap={2} align="center">{loose.map(p => <Row key={p.id} h={28} gap={7} pad={[10, 0]} radius={7} hover={{ bg: 'raised' }} label={p.title} onPress={() => frame.go(p.id)}><Icon name={p.icon ?? 'file'} size={14} color="muted" /><Text size="sm" lines={1}>{p.title}</Text></Row>)}</Scroll>
-          {['library', 'chat', 'styles', 'settings'].map(id => <Row key={id} h={28} gap={7} pad={[10, 0]} radius={7} hover={{ bg: 'raised' }} label={NAMES[id][1]} onPress={() => frame.go(id, {})}><Icon name={NAMES[id][0]} size={14} color="muted" /><Text size="sm">{NAMES[id][1]}</Text></Row>)}
+          {['chat', 'styles', 'settings'].map(id => <Row key={id} h={28} gap={7} pad={[10, 0]} radius={7} hover={{ bg: 'raised' }} label={NAMES[id][1]} onPress={() => frame.go(id, {})}><Icon name={NAMES[id][0]} size={14} color="muted" /><Text size="sm">{NAMES[id][1]}</Text></Row>)}
         </Row>
       )}
       <Row w="fill" h="fill" gap={0} align="stretch" bg="surface">
@@ -116,7 +116,7 @@ export function PhoneFrame({ frame }) {
               <Preview page={page?.path ?? `screens/${id}`} w={each - 6} view={[390, 460]}><Stack w={each - 6} h={180} align="center" justify="center" bg="raised"><Icon name={icon} size={30} color="muted" /></Stack></Preview>
             </Col>
           ) })}</Row>
-          <Col w="fill" gap={0} radius={14} bg="surface" pad={[14, 4]}>{[...t.pages.filter(p => !t.tabs.includes(p.id)), ...['library', 'styles', 'settings'].map(id => ({ id, icon: NAMES[id][0], title: NAMES[id][1] }))].map((p, i) => <Row key={p.id} w="fill" h={50} gap={12} border={i ? 'line' : undefined} borders="t" label={p.title} onPress={() => frame.go(p.id)}><Icon name={p.icon ?? 'file'} size={18} color="muted" /><Text weight={500} grow lines={1}>{p.title}</Text></Row>)}
+          <Col w="fill" gap={0} radius={14} bg="surface" pad={[14, 4]}>{[...t.pages.filter(p => !t.tabs.includes(p.id)), ...['styles', 'settings'].map(id => ({ id, icon: NAMES[id][0], title: NAMES[id][1] }))].map((p, i) => <Row key={p.id} w="fill" h={50} gap={12} border={i ? 'line' : undefined} borders="t" label={p.title} onPress={() => frame.go(p.id)}><Icon name={p.icon ?? 'file'} size={18} color="muted" /><Text weight={500} grow lines={1}>{p.title}</Text></Row>)}
             <Row w="fill" h={50} gap={12} border="line" borders="t" label="Undo the last change" onPress={() => app.do('undo')}><Icon name="undo" size={18} color="muted" /><Text weight={500}>Undo the last change</Text></Row></Col>
         </Scroll>
       ) : <><OfflineBar /><PageTrouble page={frame.at} /><Outlet w={W} h="fill" /><TryBar />{frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}</>}

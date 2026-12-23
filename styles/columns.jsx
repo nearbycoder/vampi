@@ -20,8 +20,8 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const sized = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 // The colours of columns. A page keeps its own wherever it is named.
-const INK = '#15151a', HUES = ['#f7cd4b', '#f29b7b', '#93c6e8', '#a3d39c', '#cdb0e4', '#f3b0c3', '#b9d6cf'], OWN = { home: '#dcdad3', chat: '#93c6e8', library: '#a3d39c', styles: '#cdb0e4', settings: '#c3c7cf', questions: '#f7cd4b' }
-const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
+const INK = '#15151a', HUES = ['#f7cd4b', '#f29b7b', '#93c6e8', '#a3d39c', '#cdb0e4', '#f3b0c3', '#b9d6cf'], OWN = { home: '#dcdad3', chat: '#93c6e8', styles: '#cdb0e4', settings: '#c3c7cf', questions: '#f7cd4b' }
+const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const hueOf = (id, pages) => { const i = pages.findIndex(p => p.id === id); return OWN[id] ?? HUES[i < 0 ? [...id].reduce((n, c) => n + c.charCodeAt(0), 0) % HUES.length : i % HUES.length] }
 const iconOf = (id, pages) => PLACES.find(p => p[0] === id)?.[1] ?? pages.find(p => p.id === id)?.icon ?? 'file'
 const nameOf = (id, pages) => PLACES.find(p => p[0] === id)?.[2] ?? pages.find(p => p.id === id)?.title ?? id.split('/').pop().replaceAll('-', ' ')
@@ -168,7 +168,7 @@ export function Home() {
     {(working.length > 0 || trouble.length > 0) && part('Going on', null, <>{working.map(c => row(c.id, '#efeff1', <Spinner size={18} color={INK} />, c.title, c.activity || 'Working', '', () => app.open('chat', { chat: c.id })))}{trouble.map(t => row(t.id, HUES[1], 'alert', t.title, t.why, '', () => app.open('settings', { section: 'automations', item: t.id })))}</>)}
     {part('Chats', <Button size="sm" kind="quiet" icon="plus" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button>, <>{chats.slice(0, 6).map(c => <Row key={c.id} w="fill" h={phone ? 48 : 42} gap={12} border="line" borders="b" hover={{ bg: 'raised' }} label={c.title} onPress={() => app.open('chat', { chat: c.id })}><Text grow lines={1} weight={c.unread ? 600 : 400}>{c.title || 'New chat'}</Text><ChatState chat={c} /><Text size="sm" color="muted">{ago(c.at_ms)}</Text></Row>)}{!chats.length && <Text color="muted">No chats yet.</Text>}</>)}
   </>
-  const mine = part('Pages', <Button size="sm" kind="quiet" onPress={() => app.open('library')}>Library</Button>, <>{pages.map(p => row(p.id, hueOf(p.id, order), p.icon ?? 'file', p.title, p.about, W > 460 ? ago(p.opened_ms) : '', () => app.open(p.id)))}{!pages.length && <Text color="muted">Pages you make or keep stand here.</Text>}</>)
+  const mine = part('Pages', <Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button>, <>{pages.map(p => row(p.id, hueOf(p.id, order), p.icon ?? 'file', p.title, p.about, W > 460 ? ago(p.opened_ms) : '', () => app.open(p.id)))}{!pages.length && <Text color="muted">Pages you make or paste stand here.</Text>}</>)
   return (
     <Col w="fill" gap={phone ? 26 : 34} pad={[0, 0, 48, 0]}>
       {able ? <Col w="fill" gap={12} pad={[phone ? 20 : 30, pad]} bg={OWN.home}><Text font="condensed" size={phone ? 32 : 46} weight={600} leading={1} color={INK}>What do you want to make?</Text><Row w="fill" gap={0} align="stretch"><Row grow minH={56} pad={[16, 10]} bg="#ffffff"><Entry grow lines={words.length > 70 ? 3 : 1} focus={!phone} size={16} label="Ask for anything" placeholder={W > 640 ? 'A page, a change to one, an answer, or something to do' : 'A page, a change, an answer'} value={words} onChange={setWords} onEnter={send} /></Row><Stack w={64} minH={56} align="center" justify="center" bg={INK} label="Ask" onPress={send}><Icon name="arrow-right" size={22} color="#ffffff" stroke={2} /></Stack></Row></Col> : <Col w="fill" pad={pad}><SetUp agents={agents} /></Col>}

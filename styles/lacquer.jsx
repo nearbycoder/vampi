@@ -1,7 +1,7 @@
 // Red and black lacquer with a thin line of gold. Places are the tiers of a stacked box; pages stand as the panels of a screen.
 import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -68,7 +68,7 @@ function Name({ frame, h = 50 }) { const here = useRecord('session', 'this'); re
 export function WideFrame({ frame }) {
   useCommands(frame, [{ id: 'side', title: `${frame.slim ? 'Show' : 'Hide'} the names` }])
   const { pages, waits, busy, asks } = usePlaces(), W = screen.width, H = screen.height, slim = frame.slim, side = slim ? 74 : 240, dock = frame.docked ? Math.min(390, Math.round(W * 0.33)) : 0, w = W - side - 18 - (dock ? dock + 12 : 0)
-  const tiers = [{ id: 'home', icon: 'home', title: 'Home' }, { id: 'library', icon: 'grid', title: 'Library' }, { id: 'chat', icon: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, icon: p.icon ?? 'file', title: p.title, mark: p.broken && 'bad' })), { id: 'styles', icon: 'palette', title: 'Styles' }, { id: 'settings', icon: 'settings', title: 'Settings' }]
+  const tiers = [{ id: 'home', icon: 'home', title: 'Home' }, { id: 'chat', icon: 'chat', title: 'Chats', mark: waits && 'warn' }, ...pages.map(p => ({ id: p.id, icon: p.icon ?? 'file', title: p.title, mark: p.broken && 'bad' })), { id: 'styles', icon: 'palette', title: 'Styles' }, { id: 'settings', icon: 'settings', title: 'Settings' }]
   const h = Math.max(36, Math.min(54, Math.floor((H - 250) / tiers.length)))
   return (
     <Stack w="fill" h="fill" bg={GROUND}>

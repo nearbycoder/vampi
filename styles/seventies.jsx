@@ -1,7 +1,7 @@
 // Brown, orange and cream. Five stripes run up beside the places, turn the corner and go on over the page.
 import { useHome, SetUp, Start, NowRow } from 'screens/home'
 import { usePlaces, useCommands, ChatState } from 'screens/shell'
-import { Cover } from 'screens/library'
+import { Cover } from 'screens/pictures'
 import { PageBar, PageMenu } from 'screens/page-bar'
 import { EnvironmentMenu } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
@@ -66,7 +66,7 @@ export function WideFrame({ frame }) {
       <Row x={0} y={0} w={W} h={H} gap={0} align="stretch">
         <Col w={side} h="fill" gap={12} pad={[18, 12, 14, 12]}>
           <Stack w="fill"><Row w="fill" h={48} gap={11} pad={[slim ? 13 : 12, 0]} radius={99} hover={{ bg: '#6b3417' }} label={`${here?.env_name ?? 'Vampi'}: environments`} onPress={() => frame.setOver(frame.over === 'environments' ? '' : 'environments')}><Logo size={22} color={ORANGE} />{!slim && <Fat size={26} lines={1} color={CREAM}>{here?.env_name ?? 'Vampi'}</Fat>}{here && here.link !== 'online' && <Dot tone="warn" size={9} />}</Row>{frame.over === 'environments' && <EnvironmentMenu onClose={() => frame.setOver('')} />}</Stack>
-          <Scroll w="fill" h="fill" gap={2}>{place('home', 'home', 'Home')}{place('library', 'grid', 'Library')}{place('chat', 'chat', 'Chats', waits && ORANGE)}<Col h={9} />{pages.map(p => place(p.id, p.icon ?? 'file', p.title, p.broken && '#ff9a80'))}<Col h={9} />{place('styles', 'palette', 'Styles')}{place('settings', 'settings', 'Settings')}</Scroll>
+          <Scroll w="fill" h="fill" gap={2}>{place('home', 'home', 'Home')}{place('chat', 'chat', 'Chats', waits && ORANGE)}<Col h={9} />{pages.map(p => place(p.id, p.icon ?? 'file', p.title, p.broken && '#ff9a80'))}<Col h={9} />{place('styles', 'palette', 'Styles')}{place('settings', 'settings', 'Settings')}</Scroll>
           <Row w="fill" gap={2} wrap={slim} justify="between">{tool('search', 'Search', () => frame.setOver('search'))}{tool('plus', 'New chat', frame.newChat)}{tool('undo', 'Undo the last change', () => app.do('undo'))}{tool('sidebar', slim ? 'Show the names' : 'Hide the names', () => frame.fold(!slim))}</Row>
         </Col>
         <Col w={w + in_} h="fill" gap={0} pad={[b * 4, 0, 0, b * 3]}>
@@ -80,7 +80,7 @@ export function WideFrame({ frame }) {
 }
 export function PhoneTop({ frame }) { return <Col w="fill" gap={0} bg={BROWN}><Row w="fill" h={56} pad={[0, 4, 0, 18]}><Stack grow><Row h={52} gap={9} label={`${frame.title}: page menu`} onPress={() => frame.setMenu('main')}><Fat size={25} lines={1} color={CREAM}>{frame.title}</Fat><Icon name="chevron-down" size={16} stroke={3} color={GOLD} /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack><Stack w={48} h={48} align="center" justify="center" label="Search" onPress={() => frame.setOver('search')}><Icon name="search" size={21} stroke={2.6} color={GOLD} /></Stack></Row><Stripes h={5} /></Col> }
 export function PhoneTab({ icon, title, on, dot, onPress }) { return <Col grow h="fill" gap={3} align="center" justify="center" bg={BROWN} label={title} onPress={onPress}><Stack w={58} h={32} radius={16} align="center" justify="center" bg={on ? GOLD : undefined} motion="smooth"><Icon name={icon} size={19} stroke={2.4} color={on ? BROWN : CREAM} />{dot && <Col x={40} y={2} w={10} h={10} radius={5} bg={on ? RUST : ORANGE} />}</Stack><Text font="rounded" size="xs" weight={800} lines={1} color={on ? GOLD : CREAM}>{title}</Text></Col> }
-export function BrowseTile({ icon, title, onPress }) { return <Row w="fill" h={64} gap={12} pad={[18, 0]} radius={32} bg={{ library: GOLD, settings: GOLD }[title.toLowerCase()] ?? '#f08a45'} color={BROWN} label={title} onPress={onPress}><Icon name={icon} size={20} stroke={2.4} color={BROWN} /><Fat size={19} color={BROWN}>{title}</Fat></Row> }
+export function BrowseTile({ icon, title, onPress }) { return <Row w="fill" h={64} gap={12} pad={[18, 0]} radius={32} bg={{ paste: GOLD, settings: GOLD }[title.toLowerCase()] ?? '#f08a45'} color={BROWN} label={title} onPress={onPress}><Icon name={icon} size={20} stroke={2.4} color={BROWN} /><Fat size={19} color={BROWN}>{title}</Fat></Row> }
 
 // ---- home: the stripes sweep under the question and up the wall
 

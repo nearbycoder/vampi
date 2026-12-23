@@ -20,7 +20,7 @@ export const style = {
 // The frame's own words grow with the size of text a person chose.
 const up = n => Math.round(n * 2 * useStyle().sizes.md / style.sizes.md) / 2
 const HEAD = '#eceef1', EDGE = '#b9bfc6', ROW = 28, NUM = 40, COL = 100, A = 128, B = 90
-const PLACES = [['home', 'Home'], ['chat', 'Chats'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']]
+const PLACES = [['home', 'Home'], ['chat', 'Chats'], ['styles', 'Styles'], ['settings', 'Settings']]
 const letter = n => (n < 26 ? '' : String.fromCharCode(64 + Math.floor(n / 26))) + String.fromCharCode(65 + (n % 26))
 
 // The letters over the columns, and the numbers down the side. What the open range covers is lit.
@@ -79,7 +79,7 @@ export function WideFrame({ frame }) {
       <Row w="fill" h={foot} gap={0} bg={HEAD} border={EDGE} borders="t">
         <Tool icon="arrow-left" label="The sheet before" onPress={() => step(-1)} /><Tool icon="arrow-right" label="The next sheet" onPress={() => step(1)} />
         <Scroll dir="x" grow h={33} gap={0} pad={0}>{sheets.map(s => <Row key={s.id} h={33} pad={[15, 0]} bg={s.id === here ? 'bg' : undefined} border={s.id === here ? 'accent' : EDGE} borders={s.id === here ? 'b' : 'r'} borderW={s.id === here ? 3 : 1} hover={{ bg: 'bg' }} label={`Sheet ${s.title}`} onPress={() => frame.go(s.id)}><Text size="sm" weight={s.id === here ? 700 : 500} color={s.id === here ? 'accent' : 'text'} lines={1}>{s.title}</Text></Row>)}</Scroll>
-        <Row h={33} pad={[14, 0]} gap={8} hover={{ bg: 'bg' }} label="More pages in the library" onPress={() => frame.go('library')}><Icon name="plus" size={14} color="muted" /><Text size="sm" color="muted">Library</Text></Row>
+        <Row h={33} pad={[14, 0]} gap={8} hover={{ bg: 'bg' }} label="Paste a page" onPress={() => app.do('paste')}><Icon name="plus" size={14} color="muted" /><Text size="sm" color="muted">Paste</Text></Row>
         {asks > 0 && <Row h={33} pad={[14, 0]} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size="sm" weight={600} color="onAccent" lines={1}>{asks === 1 ? 'One question waits' : `${asks} questions wait`}</Text></Row>}
       </Row>
     </Col>
@@ -149,7 +149,7 @@ export function Home() {
         {asks[0] && <Col w={half} gap={12} pad={phone ? 16 : 22} bg="#fdf6e3" border="line" borders="rb"><Row w="fill" h={24}><Text size="sm" weight={700} color="warn" grow>{asks.length === 1 ? 'One question waits' : `${asks.length} questions wait`}</Text>{asks.length > 1 && <Button size="sm" kind="quiet" onPress={() => app.open('questions')}>All</Button>}</Row><Question ask={asks[0]} /></Col>}
       </Row>
       <Row w="fill" gap={0} align="start" wrap={!two}>
-        {table('Pages', ['Name', 'What it is', 'Used'], pages.slice(0, 12).map(p => ({ id: p.id, a: p.title, b: p.about, c: ago(p.opened_ms), go: () => app.open(p.id) })), <Button size="sm" kind="quiet" onPress={() => app.open('library')}>Library</Button>, 'Pages you make or keep stand here.')}
+        {table('Pages', ['Name', 'What it is', 'Used'], pages.slice(0, 12).map(p => ({ id: p.id, a: p.title, b: p.about, c: ago(p.opened_ms), go: () => app.open(p.id) })), <Button size="sm" kind="quiet" onPress={() => app.do('paste')}>Paste</Button>, 'Pages you make or paste stand here.')}
         {table('Chats', ['Name', 'State', 'When'], [...trouble.map(t => ({ id: t.id, a: t.title, b: t.why, c: 'Failed', tone: 'bad', go: () => app.open('settings', { section: 'automations', item: t.id }) })), ...working.map(c => ({ id: c.id, a: c.title, b: c.activity, c: 'Working', tone: 'accent', go: () => talk(c) })), ...chats.slice(0, 10).map(c => ({ id: c.id, a: c.title || 'New chat', b: c.unread ? 'A new answer' : '', c: ago(c.at_ms), go: () => talk(c) }))], <Button size="sm" kind="quiet" onPress={() => app.open('chat', { chat: 'new' })}>New chat</Button>, 'No chats yet.')}
       </Row>
     </Col>
