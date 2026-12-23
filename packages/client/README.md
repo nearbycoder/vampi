@@ -68,7 +68,7 @@ Take them with `orders()` after every call, and carry them out in this order. No
 
 | Order | |
 |---|---|
-| `Keep { name, text, secret }` | Keep it, or with a blank text let go of it. `secret`: it holds tokens, so it goes where the system keeps passwords, or at least in a file only this user reads. Names are letters, digits, `.` and `-`. There are `homes` (secret), `sources`, `s.HASH` (one source each), `env.ID` and `state.ID`; a few megabytes in all |
+| `Keep { name, text, secret }` | Keep it, or with a blank text let go of it. `secret`: it holds tokens, so it goes where the system keeps passwords, or at least in a file only this user reads. Names are letters, digits, `.` and `-`. There are `homes` (secret), `sources`, `s.HASH` (one source each), `env.ID`, `state.ID` and `steps.ID` (what waits to be sent); a few megabytes in all |
 | `Read { names }` | Answer with one `came`. This happens twice at the start and never after |
 | `Listen { line, url, token }` | `GET url` with `Authorization: Bearer token` and `Accept: text/event-stream`; its bytes go to `heard` as they come. One for each environment |
 | `Hush { line }` | Close it, and say nothing more of it |
