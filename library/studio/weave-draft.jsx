@@ -6,9 +6,9 @@ const ENDS = 32, PICKS = 32, SHAFTS = 4
 const run = (seq, n) => Array.from({ length: n }, (_, i) => +seq[i % seq.length]), TWILL = '1100011000111001'
 // The tie-up is 16 signs: for each treadle, the shafts it lifts.
 const DRAFTS = {
-  'Plain': { th: run('02', 32), tr: run('02', 32), tie: '1000010000100001'.replace(/./g, (c, i) => ((i >> 2) % 2 === (i % 4) % 2 ? '1' : '0')) },
+  'Plain': { th: run('0123', 32), tr: run('01', 32), tie: '1010010100000000' },
   'Twill': { th: run('0123', 32), tr: run('0123', 32), tie: TWILL }, 'Herringbone': { th: run('0123012321032103', 32), tr: run('0123', 32), tie: TWILL },
-  'Diamonds': { th: run('01230123210321', 32), tr: run('01230123210321', 32), tie: TWILL }, 'Basket': { th: run('0022', 32), tr: run('0022', 32), tie: '1010000001010000' },
+  'Diamonds': { th: run('01230123210321', 32), tr: run('01230123210321', 32), tie: TWILL }, 'Basket': { th: run('0011', 32), tr: run('0011', 32), tie: '1010010100000000' },
   'Rosepath': { th: run('012321', 32), tr: run('012321', 32), tie: TWILL },
 }
 const YARNS = ['#23211c', '#f3ecdc', '#8c3b2a', '#c9922e', '#2f4a5e', '#6c7f5b', '#b98a8a', '#8f8371']
