@@ -1,0 +1,479 @@
+/// Glamour is Vampi's view language. A view is a JSON tree stored in the crypt. [[resolve]] fills
+/// it with live records and hands clients a plain tree to draw, so a client never needs to know
+/// what app it is showing.
+///
+/// Views hold no records. Changing one leaves cards, drafts, filters and focus alone, because
+/// records live in the crypt, `state` belongs to the device, and nodes keep stable keys.
+namespace glamour
+
+/// Where [[resolve]] reads records from.
+pub service Records { fn all(kind: str) -> Vec<std.json.Value>; }
+
+/// A fixed set of records: an object whose fields are kinds and whose values are record lists.
+pub layer glamour.Records.Fixed(data: std.json.Value): Records {
+    fn all(kind: str) -> Vec<std.json.Value> { items_of(at(data, kind)) }
+}
+
+pub const MAX_DEPTH: u64 = 48
+/// The most nodes one screen may hold. It bounds a runaway `each`, not normal apps.
+pub const MAX_NODES: u64 = 4000
+
+priv const KINDS: [str; 19] = ["col", "row", "card", "scroll", "stack", "text", "button", "input", "each", "group", "outlet", "badge", "divider", "space", "progress", "mascot", "chart", "check", "link"]
+
+/// Names in reach of a template, innermost last.
+pub struct Scope { names: Vec<str>, vals: Vec<std.json.Value> }
+
+pub fn Scope.new() -> Scope { Scope { names: [], vals: [] } }
+
+pub fn Scope.bind(mut s: Scope, name: str, value: std.json.Value) {
+    s.names.push(name.clone())
+    s.vals.push(value.clone())
+}
+
+priv fn Scope.pop_to(mut s: Scope, len: u64) {
+    s.names.truncate(len)
+    s.vals.truncate(len)
+}
+
+/// Why a view cannot be used, in words an agent can act on.
+pub struct Problem { path: str, message: str }
+
+/// `v` as display text. Lists and objects show as JSON.
+pub fn show(v: std.json.Value) -> str {
+    match v {
+        .Null => "",
+        .Str { value } => value.clone(),
+        .Bool { value } => if value { "true" } else { "false" },
+        _ => v.encode(),
+    }
+}
+
+pub fn str_at(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => show(x), .None => "" }
+}
+
+/// An owned copy of field `key`, or null.
+pub fn at(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Str { value } => value.len() > 0 && value != "false" && value != "0",
+        .Number { .. } => (v.as_f64() ?? 0.0) != 0.0,
+        .List { items } => items.len() > 0,
+        .Object { .. } => true,
+    }
+}
+
+priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match v {
+        .List { items } => { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+        _ => {}
+    }
+    out
+}
+
+/// Follows `path` such as `card.owner.name` from the innermost name outwards.
+pub fn lookup(s: Scope, path: str) -> std.json.Value {
+    let parts = path.trim().split(".")
+    if parts.len() == 0 { return .Null }
+    loop (i: u64 = s.names.len()) {
+        if i == 0 { break std.json.Value.Null }
+        if s.names[i - 1] == parts[0] {
+            let cur = s.vals[i - 1].clone()
+            for p in 1..parts.len() {
+                let next = match cur.get_view(parts[p]) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+                cur = move next
+            }
+            break move cur
+        }
+        continue(i - 1)
+    }
+}
+
+/// `{form.x}` stays as written: only the client knows what was typed, so [[fill_form]] fills it.
+priv fn is_form(path: str) -> bool { path.starts_with("form.") }
+
+priv fn lookup_or(s: Scope, expr: str) -> std.json.Value {
+    let bar = expr.find("|") ?? expr.len()
+    let found = lookup(s, expr[0..bar])
+    let blank = found.is_null() || (found.as_str() ?? "x") == ""
+    if blank && bar < expr.len() { .Str { value: expr[bar + 1..expr.len()].clone() } } else { move found }
+}
+
+/// Fills every `{path}` in `text`. A text that is one `{path}` keeps the value's own type.
+/// `{path|words}` shows `words` when the value is missing or blank.
+pub fn fill(s: Scope, text: str) -> std.json.Value { fill_with(s, text, false) }
+
+/// Fills `{form.x}` in an action the client sent back.
+pub fn fill_form(form: std.json.Value, v: std.json.Value) -> std.json.Value {
+    let s = Scope.new()
+    s.bind("form", form)
+    deep(s, v, true)
+}
+
+priv fn fill_with(s: Scope, text: str, form: bool) -> std.json.Value {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = text.find_from("{", at) ?? text.len()
+        out.push(text[at..open])
+        if open == text.len() { at = open } else {
+            let close = text.find_from("}", open) ?? text.len()
+            if close == text.len() {
+                out.push(text[open..close])
+                at = close
+            } else {
+                let expr = text[open + 1..close]
+                if is_form(expr) != form || !is_path(expr) {
+                    out.push(text[open..close + 1])
+                } else if open == 0 && close + 1 == text.len() {
+                    return lookup_or(s, expr)
+                } else {
+                    out.push(show(lookup_or(s, expr)))
+                }
+                at = close + 1
+            }
+        }
+    }
+    .Str { value: move out }
+}
+
+/// Braces that do not hold a path, such as JSON in a prompt, are left alone.
+priv fn is_path(expr: str) -> bool {
+    if expr.len() == 0 { return false }
+    let end = expr.find("|") ?? expr.len()
+    for i in 0..end {
+        let b = expr.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    end > 0
+}
+
+priv fn deep(s: Scope, v: std.json.Value, form: bool) -> std.json.Value {
+    match v {
+        .Str { value } => fill_with(s, value, form),
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(deep(s, items.get(i), form)) }
+            std.json.Value.List { items: move out }
+        }
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() { out.push(keys.get(i), deep(s, values.get(i), form)) }
+            out.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+priv fn pair(s: Scope, v: std.json.Value) -> (str, str) {
+    let a = match v.at_view(0) { .Some(x) => show(deep(s, x, false)), .None => "" }
+    let b = match v.at_view(1) { .Some(x) => show(deep(s, x, false)), .None => "" }
+    (a, b)
+}
+
+/// Whether condition `c` holds. See `guide.blood` for the forms.
+pub fn holds(s: Scope, c: std.json.Value) -> bool {
+    match c {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let v = values.get(i)
+                let key = keys.get(i)
+                let ok = if key == "eq" { let (a, b) = pair(s, v); a == b }
+                    else if key == "ne" { let (a, b) = pair(s, v); a != b }
+                    else if key == "not" { !holds(s, v) }
+                    else if key == "all" { every(s, v, true) }
+                    else if key == "any" { !every(s, v, false) }
+                    else { false }
+                if !ok { return false }
+            }
+            true
+        }
+        .Str { value } => truthy(fill(s, value)),
+        _ => truthy(c),
+    }
+}
+
+priv fn every(s: Scope, v: std.json.Value, want: bool) -> bool {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() { if holds(s, items.get(i)) != want { return false } }
+            true
+        }
+        _ => holds(s, v) == want,
+    }
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Whether `row` passes one `where` test against an already filled `want`.
+priv fn passes(have: std.json.Value, want: std.json.Value) -> bool {
+    match want {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                let v = values.get(i)
+                let ok = if key == "is" { show(v).len() == 0 || show(have) == show(v) }
+                    else if key == "not" { show(have) != show(v) }
+                    else if key == "has" { show(v).len() == 0 || lower(show(have)).contains(lower(show(v))) }
+                    else if key == "gt" { (have.as_f64() ?? 0.0) > number(v) }
+                    else if key == "lt" { (have.as_f64() ?? 0.0) < number(v) }
+                    else { false }
+                if !ok { return false }
+            }
+            true
+        }
+        .List { items } => {
+            for i in 0..items.len() { if show(items.get(i)) == show(have) { return true } }
+            false
+        }
+        _ => show(have) == show(want),
+    }
+}
+
+priv fn number(v: std.json.Value) -> f64 {
+    match v.as_f64() { .Some(x) => x, .None => std.num.parse_f64(show(v)) ?? 0.0 }
+}
+
+priv fn row_order(a: std.json.Value, b: std.json.Value, field: str) -> std.Ordering {
+    let x = at(a, field)
+    let y = at(b, field)
+    if x.is_number() && y.is_number() {
+        let (m, n) = (number(x), number(y))
+        if m < n { .Less } else if m > n { .Greater } else { .Equal }
+    } else {
+        std.bytes.cmp(show(x), show(y))
+    }
+}
+
+/// The records a `from`/`where`/`sort`/`limit` query names. `from` is a kind, or `{path}` to a list.
+pub fn query(s: Scope, q: std.json.Value, source: str) -> Vec<std.json.Value> needs { Records } {
+    let from = at(q, source)
+    let target = deep(s, from, false)
+    let rows: Vec<std.json.Value> = match target {
+        .Str { value } => Records.all(value),
+        _ => items_of(target),
+    }
+    let tests = deep(s, at(q, "where"), false)
+    let out: Vec<std.json.Value> = []
+    for row in rows {
+        let ok = true
+        match tests {
+            .Object { keys, values } => {
+                for i in 0..keys.len() {
+                    if !passes(at(row, keys.get(i)), values.get(i)) { ok = false }
+                }
+            }
+            _ => {}
+        }
+        if ok { out.push(row.clone()) }
+    }
+    let sort = show(deep(s, at(q, "sort"), false))
+    if sort.len() > 0 {
+        let down = sort.starts_with("-")
+        let field = if down { sort[1..sort.len()].clone() } else { sort.clone() }
+        out.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering => if down { row_order(b, a, field) } else { row_order(a, b, field) } })
+    }
+    let limit = number(deep(s, at(q, "limit"), false))
+    if limit > 0.0 && limit < out.len().to_f64() { out.truncate(limit.to_u64()) }
+    out
+}
+
+/// A `let` value: a query (`count`, `first`, `list`, `sum`) or any template.
+priv fn compute(s: Scope, v: std.json.Value) -> std.json.Value needs { Records } {
+    if v.get_view("count") is .Some(_) { return std.json.Value.from_u64(query(s, v, "count").len()) }
+    if v.get_view("first") is .Some(_) {
+        let rows = query(s, v, "first")
+        return if rows.len() > 0 { rows[0].clone() } else { std.json.Value.Null }
+    }
+    if v.get_view("list") is .Some(_) {
+        let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        for r in query(s, v, "list") { out.push(r.clone()) }
+        return .List { items: move out }
+    }
+    if v.get_view("sum") is .Some(_) {
+        let field = str_at(v, "field")
+        let total = 0.0
+        for r in query(s, v, "sum") { total += number(at(r, field)) }
+        return std.json.Value.from_f64(total)
+    }
+    deep(s, v, false)
+}
+
+/// Structure `resolve` consumes itself, so clients never see it.
+priv fn is_control(key: str) -> bool {
+    key == "children" || key == "child" || key == "if" || key == "let" || key == "from" || key == "as"
+        || key == "where" || key == "sort" || key == "limit" || key == "empty" || key == "key"
+}
+
+priv struct Build { nodes: u64 = 0, outlet: std.json.Value, in_outlet: bool = false }
+
+/// The screen for `view`, with `outlet` drawn wherever the view has an `outlet` node.
+pub fn resolve(mut s: Scope, view: std.json.Value, outlet: std.json.Value) -> std.json.Value needs { Records } {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let b = Build { outlet: outlet.clone() }
+    node(mut s, view, "root", 0, mut b, mut out)
+    if out.len() == 1 { return out.get(0).clone() }
+    let o = std.json.object()
+    o.push("type", std.json.Value.Str { value: "col" })
+    o.push("key", std.json.Value.Str { value: "root" })
+    o.push("children", std.json.Value.List { items: move out })
+    o.finish()
+}
+
+priv fn children(mut s: Scope, v: std.json.Value, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
+    if v.get_view("child") is .Some(c) { node(mut s, c, "child", depth, mut b, mut out) }
+    let kids = at(v, "children")
+    let seen: Map<str, u64> = Map.new()
+    match kids {
+        .List { items } => {
+            for i in 0..items.len() {
+                let kid = items.get(i)
+                // Counting per type keeps a node's key steady when a sibling of another type arrives.
+                let kind = str_at(kid, "type")
+                let n = seen.get(kind) ?? 0
+                seen.insert(kind.clone(), n + 1)
+                node(mut s, kid, "$kind$n", depth, mut b, mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn node(mut s: Scope, v: std.json.Value, auto_key: str, depth: u64, mut b: Build, mut out: buf<std.json.Value>) needs { Records } {
+    if depth > MAX_DEPTH || b.nodes >= MAX_NODES { return }
+    let mark = s.names.len()
+    match at(v, "let") {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let value = compute(s, values.get(i))
+                s.bind(keys.get(i), value)
+            }
+        }
+        _ => {}
+    }
+    if v.get_view("if") is .Some(c) && !holds(s, c) {
+        s.pop_to(mark)
+        return
+    }
+    let kind = str_at(v, "type")
+    let named = show(deep(s, at(v, "key"), false))
+    let key = if named.len() > 0 { move named } else { auto_key.clone() }
+    if kind == "each" {
+        let rows = query(s, v, "from")
+        let name = str_at(v, "as")
+        let var = if name.len() > 0 { move name } else { "it" }
+        for i in 0..rows.len() {
+            let row = rows[i]
+            let at = s.names.len()
+            s.bind(var, row)
+            s.bind("index", std.json.Value.from_u64(i))
+            let id = str_at(row, "id")
+            let made: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            children(mut s, v, depth + 1, mut b, mut made)
+            // The record's id is the key, so a card keeps its place in the client as rows move.
+            let prefix = if id.len() > 0 { move id } else { "$i" }
+            for k in 0..made.len() { out.push(rekey(made.get(k), "$key/$prefix/$k")) }
+            s.pop_to(at)
+        }
+        if rows.len() == 0 && v.get_view("empty") is .Some(e) { node(mut s, e, "$key/empty", depth + 1, mut b, mut out) }
+    } else if kind == "group" {
+        children(mut s, v, depth + 1, mut b, mut out)
+    } else if kind == "outlet" {
+        if !b.in_outlet {
+            b.in_outlet = true
+            let inner = b.outlet.clone()
+            node(mut s, inner, "outlet/${show(lookup(s, "view.id"))}", depth + 1, mut b, mut out)
+            b.in_outlet = false
+        }
+    } else {
+        b.nodes += 1
+        let o = std.json.object()
+        match v {
+            .Object { keys, values } => {
+                for i in 0..keys.len() {
+                    if !is_control(keys.get(i)) { o.push(keys.get(i), deep(s, values.get(i), false)) }
+                }
+            }
+            _ => {}
+        }
+        o.push("key", std.json.Value.Str { value: move key })
+        let kids: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        children(mut s, v, depth + 1, mut b, mut kids)
+        if kids.len() > 0 { o.push("children", std.json.Value.List { items: move kids }) }
+        out.push(o.finish())
+    }
+    s.pop_to(mark)
+}
+
+priv fn rekey(v: std.json.Value, key: str) -> std.json.Value {
+    let o = std.json.object()
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() { if keys.get(i) != "key" { o.push(keys.get(i), values.get(i)) } }
+        }
+        _ => {}
+    }
+    o.push("key", std.json.Value.Str { value: key.clone() })
+    o.finish()
+}
+
+/// Everything wrong with `view`. An empty list means it is safe to show.
+pub fn check(view: std.json.Value) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    check_node(view, "root", 0, mut out)
+    out
+}
+
+priv fn need(v: std.json.Value, field: str, kind: str, path: str, mut out: Vec<Problem>) {
+    if v.get_view(field) is .None { out.push(Problem { path: path.clone(), message: "`$kind` needs `$field`" }) }
+}
+
+priv fn check_node(v: std.json.Value, path: str, depth: u64, mut out: Vec<Problem>) {
+    if out.len() >= 12 { return }
+    if depth > MAX_DEPTH {
+        out.push(Problem { path: path.clone(), message: "nested deeper than $MAX_DEPTH" })
+        return
+    }
+    if !v.is_object() {
+        out.push(Problem { path: path.clone(), message: "a node must be an object with a `type`" })
+        return
+    }
+    let kind = str_at(v, "type")
+    let known = false
+    for k in KINDS { if k == kind { known = true } }
+    if !known {
+        let all: Vec<str> = []
+        for k in KINDS { all.push(k.clone()) }
+        out.push(Problem { path: path.clone(), message: "unknown type `$kind`; use one of ${std.text.join(all, ", ")}" })
+    }
+    if kind == "text" || kind == "badge" { need(v, "text", kind, path, mut out) }
+    if kind == "button" { need(v, "text", kind, path, mut out); need(v, "do", kind, path, mut out) }
+    if kind == "input" && v.get_view("name") is .None && v.get_view("bind") is .None {
+        out.push(Problem { path: path.clone(), message: "`input` needs `name` (a draft) or `bind` (a live state name)" })
+    }
+    if kind == "each" { need(v, "from", kind, path, mut out) }
+    if v.get_view("do") is .Some(d) && !d.is_array() {
+        out.push(Problem { path: path.clone(), message: "`do` must be a list of actions" })
+    }
+    if v.get_view("child") is .Some(c) { check_node(c, "$path.child", depth + 1, mut out) }
+    if v.get_view("empty") is .Some(c) { check_node(c, "$path.empty", depth + 1, mut out) }
+    match at(v, "children") {
+        .List { items } => { for i in 0..items.len() { check_node(items.get(i), "$path.children[$i]", depth + 1, mut out) } }
+        .Null => {}
+        _ => out.push(Problem { path: path.clone(), message: "`children` must be a list" }),
+    }
+}

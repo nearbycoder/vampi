@@ -1,0 +1,64 @@
+namespace glamour
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+priv fn board() -> std.json.Value {
+    json(r#"{"cards":[{"id":"a","title":"Sip","col":"todo","pts":3},{"id":"b","title":"Bite","col":"done","pts":1},{"id":"c","title":"Nap","col":"todo","pts":2}]}"#)
+}
+
+priv fn draw(view: str, state: str) -> str needs { Records } {
+    let s = Scope.new()
+    s.bind("state", json(state))
+    resolve(mut s, json(view), std.json.Value.Null).encode()
+}
+
+test "each repeats per record and keys nodes by record id" {
+    provide { glamour.Records.Fixed(board()) } {
+        let out = draw(r#"{"type":"col","children":[{"type":"each","from":"cards","as":"c","where":{"col":"todo"},"sort":"pts","child":{"type":"text","text":"{c.title}"}}]}"#, "{}")
+        assert out == r#"{"type":"col","key":"root","children":[{"type":"text","text":"Nap","key":"each0/c/0"},{"type":"text","text":"Sip","key":"each0/a/0"}]}"#
+    }
+}
+
+test "a live filter from state narrows rows and an empty filter shows all" {
+    provide { glamour.Records.Fixed(board()) } {
+        let view = r#"{"type":"text","let":{"n":{"count":"cards","where":{"title":{"has":"{state.q}"},"col":{"is":"{state.col}"}}}},"text":"{n}"}"#
+        assert draw(view, "{}").contains(r#""text":3"#)
+        assert draw(view, r#"{"q":"SI"}"#).contains(r#""text":1"#)
+        assert draw(view, r#"{"col":"todo"}"#).contains(r#""text":2"#)
+    }
+}
+
+test "adding a sibling of another type leaves existing keys alone" {
+    provide { glamour.Records.Fixed(board()) } {
+        let before = draw(r#"{"type":"col","children":[{"type":"input","name":"t"}]}"#, "{}")
+        let after = draw(r#"{"type":"col","children":[{"type":"text","text":"new"},{"type":"input","name":"t"}]}"#, "{}")
+        assert before.contains(r#""key":"input0""#) && after.contains(r#""key":"input0""#)
+    }
+}
+
+test "typed text is filled only from the form, and record text cannot pose as a template" {
+    let s = Scope.new()
+    s.bind("c", json(r#"{"title":"{form.secret}"}"#))
+    let action = fill(s, "add {form.t}")
+    assert show(action) == "add {form.t}"
+    assert show(fill_form(json(r#"{"t":"{c.title}"}"#), action)) == "add {c.title}"
+}
+
+test "conditions, defaults and values keep their type" {
+    let s = Scope.new()
+    s.bind("n", json("4"))
+    assert fill(s, "{n}").is_number()
+    assert show(fill(s, "{x.y|none}")) == "none"
+    assert show(fill(s, "{\"a\": 1}")) == "{\"a\": 1}"
+    assert holds(s, json(r#"{"eq":["{n}","4"]}"#))
+    assert holds(s, json(r#"{"any":["{x}","{n}"]}"#))
+    assert !holds(s, json(r#"{"all":["{x}","{n}"]}"#))
+}
+
+test "check names the broken node" {
+    assert check(json(r#"{"type":"col","children":[{"type":"text","text":"ok"}]}"#)).len() == 0
+    let bad = check(json(r#"{"type":"col","children":[{"type":"blink"},{"type":"button","text":"x"}]}"#))
+    assert bad.len() == 2
+    assert bad[0].path == "root.children[0]"
+    assert bad[1].message.contains("`do`")
+}

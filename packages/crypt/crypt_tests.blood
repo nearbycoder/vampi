@@ -1,0 +1,56 @@
+namespace crypt
+
+priv fn obj(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+test "a patch keeps the fields it does not name and null removes one" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), "me")?
+        let _ = patch("cards", "a", obj(r#"{"col":"done"}"#), "me")?
+        assert (get("cards", "a")? ?? std.json.Value.Null).encode() == r#"{"title":"Feed","col":"done","id":"a"}"#
+        let _ = patch("cards", "a", obj(r#"{"title":null}"#), "me")?
+        assert (get("cards", "a")? ?? std.json.Value.Null).encode() == r#"{"col":"done","id":"a"}"#
+    }
+}
+
+test "undo walks back through edits, deletes and additions" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        let id = patch("cards", "", obj(r#"{"n":1}"#), "me")?
+        let _ = patch("cards", id, obj(r#"{"n":2}"#), "agent")?
+        delete("cards", id, "agent")?
+        assert get("cards", id)? is .None
+        let _ = undo()?
+        assert (get("cards", id)? ?? std.json.Value.Null).get_view("n") is .Some(_)
+        let _ = undo()?
+        assert (get("cards", id)? ?? std.json.Value.Null).encode() == "{\"n\":1,\"id\":\"$id\"}"
+        let _ = undo()?
+        assert get("cards", id)? is .None
+        assert undo()? is .None
+    }
+}
+
+test "a new record never reuses the id of a deleted one" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        let a = patch("cards", "", obj("{}"), "me")?
+        delete("cards", a, "me")?
+        let b = patch("cards", "", obj("{}"), "me")?
+        assert a != b
+    }
+}
+
+test "streaming chat text stays out of the journal" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        let _ = patch("messages", "m", obj(r#"{"text":"hi"}"#), "agent")?
+        assert history(10)?.len() == 0
+    }
+}
+
+test "names refuse paths and quotes" {
+    assert is_name("kanban-2.v_1")
+    assert !is_name("../etc")
+    assert !is_name("a/b")
+    assert !is_name("")
+}

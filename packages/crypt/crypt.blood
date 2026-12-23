@@ -1,0 +1,208 @@
+/// The crypt keeps everything Vampi knows: views, cards, chats, settings. Every record is a JSON
+/// document named by a `kind` and an `id`. Screens are records too, which is what makes the
+/// software malleable: changing a view never touches the records it shows.
+///
+/// Writes to journaled kinds also append to `journal`, so any change can be undone.
+namespace crypt
+
+priv const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS records(
+    kind TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY(kind, id)
+);
+CREATE TABLE IF NOT EXISTS journal(
+    rev INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL,
+    before TEXT, after TEXT, author TEXT NOT NULL, at_ms INTEGER NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+@derive(sql.Row)
+priv struct Row { id: str, seq: i64, body: str }
+
+@derive(sql.Row)
+priv struct JournalRow { rev: i64, kind: str, id: str, before: Option<str>, after: Option<str>, author: str, at_ms: i64 }
+
+/// One journaled change, newest first in [[history]].
+@derive(std.Json)
+pub struct Change { rev: i64, kind: str, id: str, author: str, at_ms: i64, action: str }
+
+/// Creates the tables on first use. Safe to call on every start.
+pub fn open() needs { sql.Db } fails { sql.Error } { sql.exec_script(SCHEMA)? }
+
+/// Chat text streams in many small writes. Those kinds skip the journal so undo stays about the
+/// things a person changed.
+pub fn is_journaled(kind: str) -> bool {
+    kind != "messages" && kind != "chats" && kind != "asks" && kind != "devices" && kind != "agents"
+}
+
+/// `true` for names that are safe as a record kind or id.
+pub fn is_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 80 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// The stored setting `name`, if any.
+pub fn meta(name: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM meta WHERE name = $name".scalar_opt<str>()?
+}
+
+pub fn set_meta(name: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO meta(name, value) VALUES($name, $value) ON CONFLICT(name) DO UPDATE SET value = $value".exec()?
+}
+
+/// A number no earlier call returned, even across restarts and deletes.
+pub fn next_seq() -> i64 needs { sql.Db } fails { sql.Error } {
+    let last = std.num.parse_i64(meta("seq")? ?? "0") ?? 0
+    set_meta("seq", "${last + 1}")?
+    last + 1
+}
+
+/// `body` as an object that also carries its `id`, the shape views bind to.
+priv fn with_id(body: str, id: str) -> std.json.Value {
+    let parsed = std.json.Value.parse(body) ?? std.json.Value.Null
+    set_field(parsed, "id", std.json.Value.Str { value: id.clone() })
+}
+
+/// A copy of the object `v` with `key` set to `value`. Anything but an object starts empty.
+pub fn set_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let found = false
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == key {
+                    if !found { out.push(key, value) }
+                    found = true
+                } else {
+                    out.push(keys.get(i), values.get(i))
+                }
+            }
+        }
+        _ => {}
+    }
+    if !found { out.push(key, value) }
+    out.finish()
+}
+
+/// `base` with every field of `patch` laid over it. A `null` in `patch` removes the field.
+pub fn merge(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    match base {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if patch.get_view(keys.get(i)) is .None { out.push(keys.get(i), values.get(i)) }
+            }
+        }
+        _ => {}
+    }
+    match patch {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if !values.get(i).is_null() { out.push(keys.get(i), values.get(i)) }
+            }
+        }
+        _ => {}
+    }
+    out.finish()
+}
+
+/// Every record of `kind` in the order they were first added.
+pub fn all(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind ORDER BY seq".query_as<Row>()?
+    let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(with_id(r.body, r.id)) }
+    out
+}
+
+/// One record, or `.None`.
+pub fn get(kind: str, id: str) -> Option<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    match raw(kind, id)? { .Some(body) => .Some(with_id(body, id)), .None => .None }
+}
+
+priv fn raw(kind: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT body FROM records WHERE kind = $kind AND id = $id".scalar_opt<str>()?
+}
+
+/// Every kind that holds at least one record.
+pub fn kinds() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT kind AS id, count(*) AS seq, '' AS body FROM records GROUP BY kind ORDER BY kind".query_as<Row>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.id.clone()) }
+    out
+}
+
+priv fn write(kind: str, id: str, after: Option<str>) needs { sql.Db } fails { sql.Error } {
+    match after {
+        .Some(body) => {
+            let changed = sql"UPDATE records SET body = $body WHERE kind = $kind AND id = $id".exec()?
+            if changed == 0 {
+                let seq = next_seq()?
+                let _ = sql"INSERT INTO records(kind, id, seq, body) VALUES($kind, $id, $seq, $body)".exec()?
+            }
+        }
+        .None => { let _ = sql"DELETE FROM records WHERE kind = $kind AND id = $id".exec()? }
+    }
+}
+
+priv fn commit(kind: str, id: str, after: Option<str>, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let before = raw(kind, id)?
+    if before == after { return }
+    write(kind, id, after)?
+    if is_journaled(kind) {
+        let at = now_ms()
+        let _ = sql"INSERT INTO journal(kind, id, before, after, author, at_ms) VALUES($kind, $id, $before, $after, $author, $at)".exec()?
+    }
+}
+
+/// Stores `body` whole, replacing any earlier record.
+pub fn put(kind: str, id: str, body: std.json.Value, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    commit(kind, id, .Some(body.encode()), author)?
+}
+
+/// Lays `fields` over the record, creating it if needed, and returns its id. An empty `id` picks one.
+pub fn patch(kind: str, id: str, fields: std.json.Value, author: str) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let name = if id.len() > 0 { id.clone() } else { "r${next_seq()?}" }
+    let base = match raw(kind, name)? {
+        .Some(body) => std.json.Value.parse(body) ?? std.json.Value.Null,
+        .None => std.json.Value.Null,
+    }
+    put(kind, name, merge(base, fields), author)?
+    name
+}
+
+pub fn delete(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    commit(kind, id, .None, author)?
+}
+
+/// Puts back what the latest change that has not been undone replaced. Returns what it restored,
+/// or `.None` when nothing is left to undo.
+pub fn undo() -> Option<Change> needs { sql.Db } fails { sql.Error } {
+    let last = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE undone = 0 AND author <> 'seed' ORDER BY rev DESC LIMIT 1".query_opt<JournalRow>()?
+    let .Some(j) = last else { return .None }
+    write(j.kind, j.id, j.before)?
+    let rev = j.rev
+    let _ = sql"UPDATE journal SET undone = 1 WHERE rev = $rev".exec()?
+    .Some(change_of(j))
+}
+
+priv fn change_of(j: JournalRow) -> Change {
+    let action = if j.before is .None { "added" } else if j.after is .None { "deleted" } else { "changed" }
+    Change { rev: j.rev, kind: j.kind.clone(), id: j.id.clone(), author: j.author.clone(), at_ms: j.at_ms, action }
+}
+
+/// The latest changes that still stand, newest first.
+pub fn history(limit: i64) -> Vec<Change> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT rev, kind, id, before, after, author, at_ms FROM journal WHERE undone = 0 AND author <> 'seed' ORDER BY rev DESC LIMIT $limit".query_as<JournalRow>()?
+    let out: Vec<Change> = []
+    for r in rows { out.push(change_of(r)) }
+    out
+}
