@@ -2,13 +2,17 @@
 /// threads of its own, because a download must not hold up a chat.
 namespace vampi
 
-/// How many of these can run at once.
-priv const CHORES: u64 = 3
+/// How many of these can run at once: every agent installing, with room to look and load models.
+priv const CHORES: u64 = 6
+/// How often to look again by itself, for programs and versions that changed outside Vampi.
+priv const LOOK_MS: u64 = 14_400_000
 
 /// Starts a chore, or passes a sign-in code or a cancel to the one that runs.
 priv fn send_chore(agent: str, task: str, value: str, h: Hall) {
     let name = harness.chore_name(agent)
     if task == "cancel" { h.control.stop(name) } else if task == "code" { let _ = h.control.answer(name, value) } else {
+        // From here on, so a cancel counts while it still waits for a thread.
+        if harness.is_big(task) { h.control.expect(name) }
         let _ = h.chores.try_send(harness.Chore { agent: agent.clone(), task: task.clone(), value: value.clone() })
     }
 }
@@ -19,11 +23,24 @@ priv fn hear_chores(h: Hall) -> bool needs { sql.Db, std.sys.Clock } fails { sql
     loop {
         let n = match h.news.try_recv() { .Ok(x) => move x, .Err(_) => break }
         any = true
-        // The first look ends with a line about no agent in particular.
-        if n.agent.len() == 0 { coven.looked()? } else { coven.on_news(n.agent, n.fields)? }
+        // A look ends with a line about no agent in particular.
+        if n.agent.len() == 0 { coven.looked()?; continue }
+        coven.on_news(n.agent, n.fields)?
+        // A task that ended may have changed anything, so look at that agent again. An agent that a
+        // look found is asked what it offers. Looks bring no `task`, so this
+        // comes to rest.
+        if n.fields.get_view("task") is .Some(_) && glamour.str_at(n.fields, "task").len() == 0 { send_chore(n.agent, "look", "", h) } else if glamour.str_at(n.fields, "status") == "ready" {
+            for task in ["models", "account"] { send_chore(n.agent, task, "", h) }
+        }
     }
     any
 }
+
+/// Looks again every few hours. The first look is at the start.
+priv fn look_again(beat: u64, h: Hall) { if beat > 0 && beat % (LOOK_MS / TICK_MS) == 0 { send_chore("", "look", "", h) } }
+
+/// Ends every task about an agent, so a download does not hold up the server's own end.
+priv fn stop_chores(h: Hall) { for a in harness.agent_ids() { h.control.stop(harness.chore_name(a)) } }
 
 /// Does chores one after another until the server stops.
 priv fn helper(chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>, control: harness.Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
