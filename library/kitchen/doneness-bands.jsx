@@ -45,9 +45,9 @@ export default function Doneness() {
         <Row w="fill" gap={small ? 24 : 56} align="start">
           <Col w="hug" gap={0}><Text color={ink} size={14}>At the core</Text><Text color={ink} size={small ? 32 : 46} weight={600} leading={1.1}>{deg(t)}</Text></Col>
           <Col w="hug" gap={0}><Text color={ink} size={14}>Take it off at</Text><Text color={ink} size={small ? 32 : 46} weight={600} leading={1.1}>{deg(t - c.rise)}</Text></Col>
-          {!small && <Col grow gap={0} pad={[4, 0, 0, 0]}><Text color={ink} size={17} leading={1.5} maxW={360}>{c.tell}</Text></Col>}
+          {!small && <Col grow gap={0} pad={[4, 0, 0, 0]}><Text color={ink} size={17} leading={1.5} maxW={360}>{far ? c.tell.replace(/(\d+) °C/g, (_, v) => deg(Number(v))) : c.tell}</Text></Col>}
         </Row>
-        {small && <Text color={ink} size={16} leading={1.45}>{c.tell}</Text>}
+        {small && <Text color={ink} size={16} leading={1.45}>{far ? c.tell.replace(/(\d+) °C/g, (_, v) => deg(Number(v))) : c.tell}</Text>}
       </Col>
     </Stack>
   )

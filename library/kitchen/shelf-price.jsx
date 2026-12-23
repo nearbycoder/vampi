@@ -12,7 +12,7 @@ function Num({ value, onChange, size, w, label, color = 'text' }) {
   return <Entry w={w} label={label} type="number" size={size} weight={600} color={color} value={typed ?? String(value)} onChange={v => { setTyped(v); onChange(num(v)) }} onEnter={() => setTyped(null)} />
 }
 function Ticket({ p, best, more, onPut, onRemove }) {
-  const v = per(p), [whole, cents] = (Number.isFinite(v) ? v : 0).toFixed(2).split('.')
+  const v = per(p), [whole, cents] = Number.isFinite(v) ? v.toFixed(2).split('.') : ['–', '']
   return (
     <Col bg={best ? 'accent' : 'surface'} border="line" borderW={3} radius="card" gap={0} motion="smooth" shadow={best ? { x: 6, y: 6, blur: 0, color: '#111111' } : undefined}>
       <Row w="fill" pad={[16, 8]} gap={8} border="line" borders="b" borderW={3}><Entry grow label="Which one" value={p.name} size={22} weight={600} onChange={name => onPut({ name })} /><Icon name="close" size={18} label={`Remove ${p.name}`} onPress={onRemove} /></Row>

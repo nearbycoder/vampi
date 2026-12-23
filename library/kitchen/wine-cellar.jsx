@@ -1,11 +1,11 @@
 export const page = { title: 'Cellar', icon: 'wine', about: 'What lies below, and when to open it', style: {
-  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#f4f1f2', line: '#d9d3d5', text: '#141012', muted: '#746a6e', accent: '#6d0f2b', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#f4f1f2', line: '#d9d3d5', text: '#141012', muted: '#746a6e', accent: '#6d0f2b', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'didone', title: 'didone' }, radius: { control: 0, card: 0 }, sizes: { md: 16, sm: 14, xs: 12 } } }
 export const samples = { './wines': [
-  { name: 'Barolo Bussia', maker: 'Aldo Conterno', region: 'Piedmont', year: 2013, from: 2023, to: 2038, left: 4, price: 78 }, { name: 'Barbaresco Montestefano', maker: 'Produttori', region: 'Piedmont', year: 2017, from: 2025, to: 2036, left: 6, price: 52 },
-  { name: 'Chablis Montée de Tonnerre', maker: 'William Fèvre', region: 'Burgundy', year: 2020, from: 2023, to: 2030, left: 3, price: 46 }, { name: 'Gevrey-Chambertin', maker: 'Domaine Trapet', region: 'Burgundy', year: 2019, from: 2026, to: 2037, left: 5, price: 69 },
-  { name: 'Riesling Kabinett', maker: 'Willi Schaefer', region: 'Mosel', year: 2021, from: 2023, to: 2041, left: 8, price: 24 }, { name: 'Château Musar', maker: 'Hochar', region: 'Bekaa', year: 2001, from: 2009, to: 2025, left: 1, price: 58 },
-  { name: 'Viña Tondonia Reserva', maker: 'López de Heredia', region: 'Rioja', year: 2011, from: 2022, to: 2036, left: 6, price: 39 }, { name: 'Brunello di Montalcino', maker: 'Il Poggione', region: 'Tuscany', year: 2020, from: 2028, to: 2042, left: 6, price: 61 }] }
+  { name: 'Barolo Rocca Nera', maker: 'Fratelli Ansaldi', region: 'Piedmont', year: 2013, from: 2023, to: 2038, left: 4, price: 78 }, { name: 'Barbaresco San Lupo', maker: 'Cascina Verri', region: 'Piedmont', year: 2017, from: 2025, to: 2036, left: 6, price: 52 },
+  { name: 'Chablis Les Aubiers', maker: 'Domaine Marchais', region: 'Burgundy', year: 2020, from: 2023, to: 2030, left: 3, price: 46 }, { name: 'Gevrey-Chambertin', maker: 'Domaine Rosier-Blanc', region: 'Burgundy', year: 2019, from: 2026, to: 2037, left: 5, price: 69 },
+  { name: 'Riesling Kabinett', maker: 'Weingut Altenau', region: 'Mosel', year: 2021, from: 2023, to: 2041, left: 8, price: 24 }, { name: 'Cedar Terrace red', maker: 'Domaine Nassif', region: 'Bekaa', year: 2001, from: 2009, to: 2025, left: 1, price: 58 },
+  { name: 'Viña Alborán Reserva', maker: 'Bodegas Ortueta', region: 'Rioja', year: 2011, from: 2022, to: 2036, left: 6, price: 39 }, { name: 'Brunello di Montalcino', maker: 'Podere Falcino', region: 'Tuscany', year: 2020, from: 2028, to: 2042, left: 6, price: 61 }] }
 
 const YEAR = +today().slice(0, 4), FIRST = 2020, LAST = 2045
 const state = w => YEAR < w.from ? 'keep' : YEAR > w.to ? 'past' : w.to - YEAR <= 3 ? 'soon' : 'ready'

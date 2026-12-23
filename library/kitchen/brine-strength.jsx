@@ -24,7 +24,7 @@ export default function Brine() {
   const [kind, setKind] = useSaved('kind', 'Fine salt')
   const t = useNow(120) / 1000 % 1000, small = screen.narrow, pad = small ? 20 : 64, h = Math.max(screen.height, small ? 844 : 700)
   const salt = water * 1000 * pc / 100, spoon = salt / (KINDS.find(k => k[0] === kind)?.[1] ?? 18), on = FOR.find(f => f.pc === pc)
-  const spoons = spoon >= 1 ? `${big(Math.round(spoon * 2) / 2)} tablespoons` : `${big(Math.round(spoon * 6) / 2)} teaspoons`
+  const count = (n, what) => `${big(n)} ${what}${n > 1 ? 's' : ''}`, spoons = spoon >= 1 ? count(Math.round(spoon * 2) / 2, 'tablespoon') : count(Math.max(0.5, Math.round(spoon * 6) / 2), 'teaspoon')
   useKey('up', () => setPc(Math.min(12, +(pc + 0.5).toFixed(1)))); useKey('down', () => setPc(Math.max(0.5, +(pc - 0.5).toFixed(1))))
   return (
     <Stack w="fill" h={h} clip>
@@ -38,7 +38,7 @@ export default function Brine() {
           <Text size={16} color="muted" leading={1.5}>{on ? on.tell : pc < 2 ? 'Seasons, does not preserve.' : pc < 7 ? 'Strong enough to season meat right through.' : 'Short baths only, minutes and not hours.'}</Text>
         </Col>
         <Grid cols={small ? 1 : ['fill', 'fill', 'hug']} gap={small ? 12 : 48} align="end">
-          <Col gap={6}><Text weight={500}>{water} litres of water</Text><Slider value={water} min={0.25} max={10} step={0.25} onChange={setWater} label="Water" /></Col>
+          <Col gap={6}><Text weight={500}>{water} {water === 1 ? 'litre' : 'litres'} of water</Text><Slider value={water} min={0.25} max={10} step={0.25} onChange={setWater} label="Water" /></Col>
           <Col gap={6}><Text weight={500}>{pc}% strong</Text><Slider value={pc} min={0.5} max={12} step={0.5} onChange={setPc} label="Strength" /></Col>
           <Row gap={6}>{KINDS.map(([k]) => <Row key={k} h={42} pad={[14, 0]} radius="pill" bg={k === kind ? 'text' : 'bg/45'} onPress={() => setKind(k)}><Text size={14} weight={500} color={k === kind ? 'bg' : 'text'}>{k}</Text></Row>)}</Row>
         </Grid>

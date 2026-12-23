@@ -1,5 +1,5 @@
 export const page = { title: 'Reservations', icon: 'calendar', about: 'The diary by the door', style: {
-  dark: false, colors: { bg: '#14403a', surface: '#fbfbf4', raised: '#eaf0ea', line: '#b9d2dd', text: '#13262b', muted: '#56696d', accent: '#c2392b', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#14403a', surface: '#fbfbf4', raised: '#eaf0ea', line: '#b9d2dd', text: '#13262b', muted: '#56696d', accent: '#c2392b', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'sans', title: 'serif' }, radius: { control: 6, card: 4 } } }
 export const samples = { './tables': [
   [0, '18:00', 'Hartmann', 2, 'Theatre at eight'], [0, '18:30', 'Okafor', 4, 'High chair'], [0, '19:00', 'Lindqvist', 6, 'Birthday, cake in the fridge'], [0, '19:00', 'Bell', 2, ''], [0, '19:30', 'Moreau', 3, 'No shellfish'], [0, '19:30', 'Tanaka', 2, 'Window'], [0, '20:00', 'Petrov', 5, ''], [0, '20:30', 'Ferrari', 2, ''], [0, '21:00', 'Castellan', 4, 'Coming from the airport'],

@@ -1,7 +1,7 @@
 export const page = { title: 'Jam labels', icon: 'tag', about: 'Weigh the fruit, fill the jars, print the labels', style: {
   dark: false, colors: { bg: '#fbd3da', surface: '#fff7f3', raised: '#f8dfe0', line: '#dba3ab', text: '#3c0f1c', muted: '#84505c', accent: '#b3173c', onAccent: '#ffffff' },
   fonts: { body: 'slab', title: 'script' }, radius: { control: 8, card: 8 }, sizes: { md: 16, sm: 14 } } }
-export const samples = { './batches': [{ day: '2026-09-12', fruit: 'Damson', words: 'Damson', n: 4, jar: 340 }, { day: '2026-07-04', fruit: 'Strawberry', words: 'Strawberry', n: 2, jar: 340 }] }
+export const samples = { './batches': [{ day: today(-102), fruit: 'Damson', words: 'Damson', n: 4, jar: 340 }, { day: today(-172), fruit: 'Strawberry', words: 'Strawberry', n: 2, jar: 340 }] }
 // Sugar to a kilo of fruit, how well it sets by itself, and the colours of the jam and of its lid.
 const FRUIT = { Strawberry: [800, 'low', '#c8203c', '#e2476a'], Raspberry: [900, 'medium', '#a3123d', '#c9205a'], Apricot: [750, 'medium', '#ee8a1d', '#f2a33a'], Blackberry: [850, 'medium', '#3b1236', '#6b2a62'], Damson: [1000, 'high', '#5a1235', '#83305a'], Orange: [1400, 'high', '#ea6a12', '#ef8b2e'], Rhubarb: [900, 'low', '#d9647a', '#e78a98'], Quince: [900, 'high', '#d1582f', '#de7b4f'] }
 const JARS = [[190, 'Small'], [340, 'Standard'], [450, 'Large']], SHAPES1 = ['Oval', 'Ticket', 'Round'], MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']

@@ -38,15 +38,16 @@ export default function Measure() {
   const [what, setWhat] = useSaved('what', 'Plain flour')
   const [turn, setTurn] = useState(0)
   const small = screen.narrow, [, dense, ink] = STUFF.find(s => s[0] === what) ?? STUFF[0], g = ml * dense, Flow = small ? Col : Row
+  const cups = frac(ml / 236.6), cup = ml > 0 && ml < 266 ? 'cup' : 'cups' // up to one, as one says it
   const drag = v => { setMl(v); setTurn(turn + 1) }, hold = v => setMl(Math.max(0, Math.min(MAX, Math.round(v * 10) / 10)))
   useKey('up', () => drag(Math.min(MAX, ml + 5))); useKey('down', () => drag(Math.max(0, ml - 5)))
   const jug = <Jug ml={ml} ink={ink} w={small ? 350 : 520} h={small ? 390 : 690} onSet={drag} />
   return (
     <Flow w="fill" minH={screen.height} gap={small ? 8 : 70} pad={small ? [20, 18] : [64, 40]} align={small ? 'center' : 'center'} justify="center">
-      {small && <Text size={44} font="condensed" weight={600} leading={1}>{frac(ml / 236.6)} cups of {what.toLowerCase()}</Text>}
+      {small && <Text size={44} font="condensed" weight={600} leading={1}>{cups} {cup} of {what.toLowerCase()}</Text>}
       {jug}
       <Col w={small ? 'fill' : undefined} grow={!small} gap={small ? 18 : 26}>
-        {!small && <Text size={62} font="condensed" weight={600} leading={1}>{frac(ml / 236.6)} cups of {what.toLowerCase()} weigh {Math.round(g)} grams</Text>}
+        {!small && <Text size={62} font="condensed" weight={600} leading={1}>{cups} {cup} of {what.toLowerCase()} {cup === 'cup' ? 'weighs' : 'weigh'} {Math.round(g)} grams</Text>}
         <Grid cols={3} gap={[18, 6]}>
           {UNITS.map(([u, name, k]) => <Read key={u + turn + what} n={neat(g / k)} unit={name} onType={v => hold(v * k / dense)} />)}
         </Grid>
