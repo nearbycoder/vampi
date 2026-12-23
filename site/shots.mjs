@@ -21,7 +21,7 @@ const SHAPES = {
 // What each style is seen with: its home, a board, the board with a chat beside it, and a page of another kind. The chat is a run
 // that was recorded, so those come last: the board is another one after it.
 const SCENES = ['home', 'board', 'day-in-144', 'chat'], RUN = JSON.parse(fs.readFileSync(new URL('demo/runs.json', import.meta.url))).find(r => r.id === 'filter'), SAMPLE = fs.readFileSync(new URL('demo/sample.jsx', import.meta.url), 'utf8')
-const list = []
+const list = []; let taken = 0
 for (const m of modules) for (const [shape, s] of Object.entries(SHAPES)) {
   const style = m.path.startsWith('styles/')
   if (style !== shape.startsWith('style') || !style && !m.path.startsWith('apps/')) continue
@@ -64,7 +64,7 @@ async function take(part, again) {
     // What failed may leave its trouble on the screen, so all after it are taken by a client that starts afresh.
     if (!ok) { if (again) wrong.push(`${one.file}: it did not open`); else failed = part.slice(part.indexOf(one)); break }
     const { data } = await dev.send('Page.captureScreenshot', { format: 'webp', quality })
-    fs.writeFileSync(`${dir}/${one.file}`, Buffer.from(data, 'base64')); had[one.file] = one.key
+    fs.writeFileSync(`${dir}/${one.file}`, Buffer.from(data, 'base64')); had[one.file] = one.key; if (!(++taken % 40)) fs.writeFileSync(index, JSON.stringify(had))
   }
   await c.close()
   // The one that failed gets one more chance, alone.
