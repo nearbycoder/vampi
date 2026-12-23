@@ -123,11 +123,12 @@ export function SettingNote({ tone = 'warn', icon = 'alert', title, children, ac
 export function SettingActs({ children }) { return <Row w="fill" gap={8} wrap>{children}</Row> }
 
 export function SettingFact({ label, children }) {
-  const s = useStyle()
+  const s = useStyle(), said = typeof children === 'string' ? <Text size="sm" grow select>{children}</Text> : <Col grow>{children}</Col>
+  if (screen.narrow && s.sizes.sm > 15) return <Col w="fill" gap={2}><Text size="sm" color="muted">{label}</Text>{typeof children === 'string' ? <Text size="sm" select>{children}</Text> : children}</Col> // large letters: one above the other
   return (
     <Row w="fill" gap={12} align="start">
       <Text size="sm" color="muted" w={Math.max(screen.narrow ? 92 : 120, Math.round(s.sizes.sm * 7.25))}>{label}</Text>
-      {typeof children === 'string' ? <Text size="sm" grow select>{children}</Text> : <Col grow>{children}</Col>}
+      {said}
     </Row>
   )
 }
