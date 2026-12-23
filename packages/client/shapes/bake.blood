@@ -1,0 +1,272 @@
+/// A drawing as a picture, for windows that hold only so many triangles.
+///
+/// The toolkit's window on Linux and on Windows has room for 4096 boxes, as many lines and as many triangles, and
+/// leaves out the rest. A drawing with more than its share is painted here instead, from what the window would have
+/// got and by the same rules: light is mixed, a triangle has the points whose middle is in it, and edges are soft by
+/// one point.
+namespace vampi_client.shapes
+
+/// What a window has room for, of each.
+priv const ROOM: u64 = 4096
+/// Rows that are painted at once.
+priv const BAND: u64 = 48
+
+/// The pictures drawings are shown as.
+pub struct Baked { image: ui.ImageId = ui.ImageId.none(), on: bool = false, fresh: bool = false }
+
+/// Decides which drawings become pictures so that a window has room for all of `shown`. `boxes` are there besides
+/// them. True when the shell has to call [[Shapes.bake]].
+pub fn Shapes.fit(mut s: Shapes, shown: Vec<u32>, boxes: u64) -> bool {
+    let (tris, lines, quads): (u64, u64, u64) = (0, 0, boxes)
+    for i in shown { let d = s.drawings[i.to_u64()]; if d.baked.on && d.can_bake() { continue }; tris += d.tris.len(); lines += d.strokes.len(); quads += d.quads.len() }
+    while tris > ROOM || lines > ROOM || quads > ROOM {
+        let (best, most): (u64, u64) = (0, 0)
+        for i in shown {
+            let d = s.drawings[i.to_u64()]
+            let has = (if tris > ROOM { d.tris.len() } else { 0 }) + (if lines > ROOM { d.strokes.len() } else { 0 }) + (if quads > ROOM { d.quads.len() } else { 0 })
+            if has > most && !d.baked.on && d.can_bake() { best = i.to_u64(); most = has }
+        }
+        if most == 0 { break }
+        s.drawings[best].baked.on = true
+        let d = s.drawings[best]
+        tris -= d.tris.len(); lines -= d.strokes.len(); quads -= d.quads.len()
+    }
+    for i in shown { let d = s.drawings[i.to_u64()]; if d.baked.on && !d.baked.fresh && d.can_bake() { return true } }
+    false
+}
+/// One that turns or that sticks out of its box is left as it is.
+priv fn Drawing.can_bake(d: Drawing) -> bool { d.clip && !d.spin && d.w >= 1.0 && d.h >= 1.0 && d.w * d.h < 6.0e6 }
+
+/// Gives the window the pictures it lacks and takes back those of drawings that are gone.
+pub fn Shapes.bake(mut s: Shapes, mut window: ui.Window) needs { ui.WindowHost } {
+    for id in s.gone { window.release_image(id) }
+    s.gone.clear()
+    let px = s.shop.px
+    for i in 0..s.drawings.len() {
+        if !s.drawings[i].baked.on || s.drawings[i].baked.fresh { continue }
+        let (w, h) = (std.f32.ceil(s.drawings[i].w * px).to_u64(), std.f32.ceil(s.drawings[i].h * px).to_u64())
+        let points = s.drawings[i].painted(w, h, px)
+        s.drawings[i].baked.image = window.replace_image(s.drawings[i].baked.image, points.view_of(), w, h)
+        s.drawings[i].baked.fresh = true
+    }
+}
+
+/// The points of a drawing, `w` by `h` of them with `px` to one of its points, as `[r, g, b, a]` in bytes.
+fn Drawing.painted(d: Drawing, w: u64, h: u64, px: f32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0)
+    let code = Vec.filled(4097, 0u8)
+    for i in 0..4097u64 { let v = i.to_f32() / 4096.0; code[i] = std.f32.round((if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 }) * 255.0).to_u8() }
+    // Triangles that reach a band, by the band they begin in: most are small.
+    let bands = (h + BAND - 1) / BAND
+    let list: Vec<Tri> = Vec.with_capacity<Tri>(d.tris.len())
+    for t in d.tris { list.push(Tri.of(t, px)) }
+    let none = std.simd.f32x4.splat(0.0)
+    let light: Vec<simd<f32, 4>> = Vec.filled(w * BAND, none)
+    let row: Vec<f32> = Vec.filled(w, 0.0f32)
+    for b in 0..bands {
+        let top = b * BAND
+        let rows = std.num.min<u64>(BAND, h - top)
+        for q in 0..light.len() { light[q] = none }
+        let c = Canvas { w, rows, top: top.to_f32() }
+        for r in d.runs {
+            match r.sort {
+                .Tris => { for q in r.from.to_u64()..r.to.to_u64() { let t = list[q]; if t.y1 > c.top && t.y0 < c.top + rows.to_f32() { c.tri(t, mut light) } } }
+                .Quads => { for q in r.from.to_u64()..r.to.to_u64() { c.box(d.quads[q], px, mut light) } }
+                .Strokes => { for q in r.from.to_u64()..r.to.to_u64() { let k = d.strokes[q]; if reaches(k, px, c) { c.stroke(k, px, mut row, mut light) } } }
+                .Words => {}
+            }
+        }
+        for q in 0..rows * w {
+            let k = std.simd.f32x4.to_array(light[q])
+            let a = k[3]
+            if a <= 0.002 { continue }
+            let to = (top * w + q) * 4
+            let by = if a > 0.999 { 4096.0f32 } else { 4096.0 / a }
+            for z in 0..3u64 { out[to + z] = code[std.num.min<u64>((k[z] * by + 0.5).to_u64(), 4096)] }
+            out[to + 3] = std.num.min<f32>(a * 255.0 + 0.5, 255.0).to_u8()
+        }
+    }
+    out
+}
+
+/// A triangle in pixels, its corners from top to bottom.
+@derive(Copy)
+priv struct Tri { x: [f32; 3], y: [f32; 3], y0: f32, y1: f32, ink: [f32; 4], dx: [f32; 4], dy: [f32; 4], flat: bool }
+priv fn Tri.of(t: ui.engine.TriInst, px: f32) -> Tri {
+    let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+    let (ka, kb, kc) = (std.simd.f16x4.to_array(t.ink_a), std.simd.f16x4.to_array(t.ink_b), std.simd.f16x4.to_array(t.ink_c))
+    let x: [f32; 3] = [a[0] * px, b[0] * px, c[0] * px]
+    let y: [f32; 3] = [a[1] * px, b[1] * px, c[1] * px]
+    let none: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let o = Tri { x, y, y0: 0.0, y1: 0.0, ink: none, dx: none, dy: none, flat: true }
+    let area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])
+    for q in 0..4u64 {
+        let (p, u, v) = (ka[q].to_f32(), kb[q].to_f32() - ka[q].to_f32(), kc[q].to_f32() - ka[q].to_f32())
+        o.ink[q] = p
+        if (u == 0.0 && v == 0.0) || area == 0.0 { continue }
+        o.flat = false
+        o.dx[q] = (u * (y[2] - y[0]) - v * (y[1] - y[0])) / area
+        o.dy[q] = (v * (x[1] - x[0]) - u * (x[2] - x[0])) / area
+        // What it is at the corner of the drawing.
+        o.ink[q] = p - o.dx[q] * x[0] - o.dy[q] * y[0]
+    }
+    for _ in 0..2 { for q in 0..2u64 { if o.y[q] > o.y[q + 1] || (o.y[q] == o.y[q + 1] && o.x[q] > o.x[q + 1]) { let (kx, ky) = (o.x[q], o.y[q]); o.x[q] = o.x[q + 1]; o.y[q] = o.y[q + 1]; o.x[q + 1] = kx; o.y[q + 1] = ky } } }
+    o.y0 = o.y[0]
+    o.y1 = o.y[2]
+    o
+}
+/// Where the side between two corners is at a height. Two triangles on either side of it get the same answer.
+priv fn Tri.side(t: Tri, a: u64, b: u64, y: f32) -> f32 { if t.y[b] == t.y[a] { t.x[a] } else { t.x[a] + (t.x[b] - t.x[a]) * ((y - t.y[a]) / (t.y[b] - t.y[a])) } }
+
+@derive(Copy)
+priv struct Canvas { w: u64, rows: u64, top: f32 }
+
+/// The first whole number whose point has its middle at `v` or after it.
+priv fn point_from(v: f32, most: u64) -> u64 { std.num.clamp<f32>(std.f32.ceil(v - 0.5), 0.0, most.to_f32()).to_u64() }
+
+priv fn Canvas.tri(c: Canvas, t: Tri, mut light: Vec<simd<f32, 4>>) {
+    for r in point_from(t.y0 - c.top, c.rows)..point_from(t.y1 - c.top, c.rows) {
+        let y = c.top + r.to_f32() + 0.5
+        let far = t.side(0, 2, y)
+        let near = if y < t.y[1] { t.side(0, 1, y) } else { t.side(1, 2, y) }
+        let (from, to) = (point_from(std.num.min<f32>(far, near), c.w), point_from(std.num.max<f32>(far, near), c.w))
+        if from >= to { continue }
+        let at = r * c.w
+        if t.flat {
+            let ink = std.simd.f32x4.from_array(t.ink)
+            if t.ink[3] > 0.999 { for q in at + from..at + to { light[q] = ink }; continue }
+            let left = std.simd.f32x4.splat(1.0 - t.ink[3])
+            for q in at + from..at + to { light[q] = light[q] * left + ink }
+            continue
+        }
+        let k = t.ink
+        for q in 0..4u64 { k[q] += t.dy[q] * y + t.dx[q] * (from.to_f32() + 0.5) }
+        let ink = std.simd.f32x4.from_array(k)
+        let step = std.simd.f32x4.from_array(t.dx)
+        for q in at + from..at + to {
+            let left = 1.0 - std.num.clamp<f32>(k[3], 0.0, 1.0)
+            light[q] = light[q] * std.simd.f32x4.splat(left) + ink
+            ink = ink + step
+            k[3] += t.dx[3]
+        }
+    }
+}
+/// Lays `by` of a colour over a point.
+priv fn lay(mut light: Vec<simd<f32, 4>>, at: u64, k: ui.Color, by: f32) {
+    let a = k.a * by
+    light[at] = light[at] * std.simd.f32x4.splat(1.0 - a) + std.simd.f32x4.from_array([k.r * a, k.g * a, k.b * a, a])
+}
+priv fn inside(far: f32) -> f32 { std.num.clamp<f32>(0.5 - far, 0.0, 1.0) }
+
+priv fn Canvas.box(c: Canvas, b: ui.PaintRect, px: f32, mut light: Vec<simd<f32, 4>>) {
+    let (x0, y0, w, h) = (b.at.x * px, b.at.y * px - c.top, b.at.w * px, b.at.h * px)
+    let r = std.num.min<f32>(b.radius * px, std.num.min<f32>(w, h) / 2.0)
+    let edge = b.border_w * px
+    for q in point_from(y0 - 0.5, c.rows)..point_from(y0 + h + 0.5, c.rows) {
+        let dy = std.f32.abs(q.to_f32() + 0.5 - y0 - h / 2.0) - h / 2.0 + r
+        for p in point_from(x0 - 0.5, c.w)..point_from(x0 + w + 0.5, c.w) {
+            let dx = std.f32.abs(p.to_f32() + 0.5 - x0 - w / 2.0) - w / 2.0 + r
+            let far = (if dx > 0.0 && dy > 0.0 { std.f32.sqrt(dx * dx + dy * dy) } else { std.num.max<f32>(dx, dy) }) - r
+            let all = inside(far)
+            if all <= 0.0 { continue }
+            let at = q * c.w + p
+            if edge <= 0.0 { lay(mut light, at, b.fill, all); continue }
+            let mid = inside(far + edge)
+            if mid > 0.0 && b.fill.a > 0.0 { lay(mut light, at, b.fill, mid) }
+            if all > mid { lay(mut light, at, b.border_color, all - mid) }
+        }
+    }
+}
+
+/// How far `(x, y)` is from the piece between two points, and how far along it: below 0 and above its length are
+/// beyond its ends.
+priv fn beside(x: f32, y: f32, a: Pt, b: Pt, long: f32) -> (f32, f32) {
+    if long <= 0.0 { return (std.f32.sqrt((x - a.x) * (x - a.x) + (y - a.y) * (y - a.y)), 0.0) }
+    let (ux, uy) = ((b.x - a.x) / long, (b.y - a.y) / long)
+    let along = (x - a.x) * ux + (y - a.y) * uy
+    (std.f32.abs((x - a.x) * uy - (y - a.y) * ux), along)
+}
+/// Whether a stroke has anything on these rows.
+priv fn reaches(k: Stroke, px: f32, c: Canvas) -> bool {
+    let (y0, y1) = if k.kind == ui.engine.STROKE_ARC { (k.a.y - k.b.x, k.a.y + k.b.x) } else { (std.num.min<f32>(k.a.y, std.num.min<f32>(k.b.y, k.c.y)), std.num.max<f32>(k.a.y, std.num.max<f32>(k.b.y, k.c.y))) }
+    let more = k.half * px + 1.0
+    y1 * px + more > c.top && y0 * px - more < c.top + c.rows.to_f32()
+}
+priv fn Canvas.stroke(c: Canvas, k: Stroke, px: f32, mut row: Vec<f32>, mut light: Vec<simd<f32, 4>>) {
+    let half = k.half * px
+    let round = k.caps != 0
+    // As straight pieces.
+    let pts: Vec<Pt> = []
+    if k.kind == ui.engine.STROKE_ARC {
+        let r = k.b.x * px
+        let by = k.c.y - k.c.x
+        let n = std.num.clamp<u64>(std.f32.ceil(std.f32.abs(by) * std.f32.sqrt(r) * 1.2).to_u64(), 2, 256)
+        for i in 0..n + 1 { let a = k.c.x + by * (i.to_f32() / n.to_f32()); pts.push(Pt { x: k.a.x * px + r * std.f32.cos(a), y: k.a.y * px + r * std.f32.sin(a) }) }
+    } else if k.kind == ui.engine.STROKE_BEZIER {
+        let n = std.num.clamp<u64>(std.f32.ceil(std.f32.sqrt(k.long * px)).to_u64(), 2, 48)
+        for i in 0..n + 1 { let p = seg_at(Seg { a: k.a, c: k.c, b: k.b, bent: true }, i.to_f32() / n.to_f32()); pts.push(Pt { x: p.x * px, y: p.y * px }) }
+    } else { pts.push(Pt { x: k.a.x * px, y: k.a.y * px }); pts.push(Pt { x: k.b.x * px, y: k.b.y * px }) }
+    let more = half + 1.0
+    let last = pts.len() - 2
+    let (y0, y1) = (pts[0].y, pts[0].y)
+    for p in pts { y0 = std.num.min<f32>(y0, p.y); y1 = std.num.max<f32>(y1, p.y) }
+    for q in point_from(y0 - more - c.top, c.rows)..point_from(y1 + more - c.top, c.rows) {
+        let y = c.top + q.to_f32() + 0.5
+        // How much of each point of the row is covered, by whichever piece covers most.
+        let (start, stop) = (c.w, 0u64)
+        for i in 0..last + 1 {
+            let (a, b) = (pts[i], pts[i + 1])
+            if y < std.num.min<f32>(a.y, b.y) - more || y > std.num.max<f32>(a.y, b.y) + more { continue }
+            let long = std.f32.sqrt(far2(a, b))
+            // Only where this row comes near the piece.
+            let (left, right) = (std.num.min<f32>(a.x, b.x), std.num.max<f32>(a.x, b.x))
+            let high = std.f32.abs(b.y - a.y)
+            if high > 0.5 {
+                let slope = (b.x - a.x) / (b.y - a.y)
+                let wide = more * std.f32.sqrt(1.0 + slope * slope)
+                let x = a.x + slope * (y - a.y)
+                left = std.num.max<f32>(left, x - wide); right = std.num.min<f32>(right, x + wide)
+                if left > right { left = std.num.min<f32>(a.x, b.x); right = std.num.max<f32>(a.x, b.x) }
+            }
+            let (from, to) = (point_from(left - more, c.w), point_from(right + more, c.w))
+            start = std.num.min<u64>(start, from)
+            stop = std.num.max<u64>(stop, to)
+            for p in from..to {
+                let (off, along) = beside(p.to_f32() + 0.5, y, a, b, long)
+                let over = std.num.max<f32>(-along, along - long)
+                let end = (i == 0 && along < 0.0) || (i == last && along > long)
+                let got = if over <= 0.0 { inside(off - half) } else if round || !end { inside(std.f32.sqrt(off * off + over * over) - half) } else { inside(off - half) * inside(over) }
+                if got > row[p] { row[p] = got }
+            }
+        }
+        for p in start..stop { if row[p] > 0.0 { lay(mut light, q * c.w + p, k.ink, row[p]); row[p] = 0.0 } }
+    }
+}
+
+priv fn point_of(b: Vec<u8>, x: u64, y: u64) -> [u8; 4] { let q = (y * 20 + x) * 4; [b[q], b[q + 1], b[q + 2], b[q + 3]] }
+test "a drawing is painted as a window would show it" {
+    let s = Shapes.new(false, 1.0)
+    s.begin(5, 20.0, 10.0, (0.0, 0.0), true)
+    s.add(Shape { form: .Path, fill: Ink.of(0xFF0000FF), closed: true }, "M2 2h6v6h-6z", [])
+    s.add(Shape { form: .Rect, n: [10.0, 0.0, 10.0, 10.0, 0.0], fill: Ink.of(0x00FF00FF) }, "", [])
+    s.add(Shape { form: .Line, n: [0.0, 9.0, 20.0, 9.0, 0.0], stroke: Ink.of(0x0000FFFF), width: 2.0, cap: 1 }, "", [])
+    let i = s.end().to_u64()
+    let b = s.drawings[i].painted(20, 10, 1.0)
+    assert point_of(b, 4, 4) == [255, 0, 0, 255]
+    assert point_of(b, 1, 4)[3] == 0
+    assert point_of(b, 15, 4) == [0, 255, 0, 255]
+    assert point_of(b, 15, 9) == [0, 0, 255, 255] && point_of(b, 3, 8) == [0, 0, 255, 255]
+}
+test "only what a window has no room for becomes a picture" {
+    let s = Shapes.new(false, 2.0)
+    let all: Vec<u32> = []
+    for k in 0..3u64 {
+        s.begin(k + 2, 400.0, 400.0, (0.0, 0.0), true)
+        let d = ""
+        for i in 0..(if k == 1 { 900u64 } else { 20 }) { d.push("M${i % 30 * 12} ${i / 30 * 12}l8 3l-5 6z") }
+        s.add(Shape { form: .Path, fill: Ink.of(0xFF0000FF), closed: true }, d, [])
+        all.push(s.end())
+    }
+    assert s.fit(all, 10)
+    assert !s.drawings[all[0].to_u64()].baked.on && s.drawings[all[1].to_u64()].baked.on && !s.drawings[all[2].to_u64()].baked.on
+}

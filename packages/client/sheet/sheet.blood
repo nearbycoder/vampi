@@ -112,7 +112,7 @@ pub const PAGE: u64 = 1
 
 pub fn Sheet.new() -> Sheet { Sheet {} }
 /// For a shell that paints shapes as triangles. `px` is how many pixels a point has.
-pub fn Sheet.native(px: f32) -> Sheet { Sheet { web: false, shapes: vampi_client.shapes.Shapes.new(false, px) } }
+pub fn Sheet.native(px: f32) -> Sheet { Sheet { web: false, whole_fonts: std.os.target() is .Linux, shapes: vampi_client.shapes.Shapes.new(false, px) } }
 
 /// What is kept for `key`, as its place in `kept`.
 pub fn Sheet.keep(mut s: Sheet, key: u64) -> u64 {
@@ -618,35 +618,16 @@ priv fn Sheet.give(mut s: Sheet, i: u64) -> u32 {
     let at = s.flow.at[i]
     s.shapes.begin(d.key, std.num.max<f32>(at.w - d.side_w(), 0.0), std.num.max<f32>(at.h - d.side_h(), 0.0), (d.view_w, d.view_h), !d.sticks)
     let ink = s.ink_in(i)
-    let ground = if s.web { 0 } else { s.ground_of(i, true) }
     j = i + 1
     while j < end {
         let q = s.tree.nodes[j]
-        s.shapes.add(s.shape_of(q, ink, ground), s.tree.text_of(q.text), s.tree.points.view_of()[(if q.kind is .Poly { q.points.at.to_u64() } else { 0 })..(if q.kind is .Poly { (q.points.at + q.points.len).to_u64() } else { 0 })])
+        let k = vampi_client.shapes.shape_of(s.tree, q, ink.from)
+        if s.still { k.smooth = false }
+        s.shapes.add(k, s.tree.text_of(q.text), s.tree.points.view_of()[(if q.kind is .Poly { q.points.at.to_u64() } else { 0 })..(if q.kind is .Poly { (q.points.at + q.points.len).to_u64() } else { 0 })])
         j = q.end.to_u64()
     }
     s.shapes.end()
 }
-priv fn inked(ground: u32, p: Paint) -> vampi_client.shapes.Ink { if ground != 0 { ink_on(p, ground) } else { inked_as(p) } }
-priv fn inked_as(p: Paint) -> vampi_client.shapes.Ink { vampi_client.shapes.Ink { stops: p.stops, from: p.from, via: p.via, to: p.to, angle: p.angle } }
-/// On a `ground` colours are changed for the toolkit, see [[Marks]].
-priv fn Sheet.shape_of(s: Sheet, q: Node, ink: Paint, ground: u32) -> vampi_client.shapes.Shape {
-    let k = s.tree.skins[q.skin.to_u64()]
-    let label = q.kind is .Label
-    let sized = q
-    if label && sized.size == 0.0 { sized.size = 12.0 }
-    let t = s.tree.typo().within(sized)
-    let (on, off) = if q.dash.len > 0 { two_of(s.tree.text_of(q.dash)) } else { (0.0f32, 0.0f32) }
-    vampi_client.shapes.Shape {
-        form: match q.kind { .Circle => .Circle, .Rect => .Rect, .Line => .Line, .Arc => .Arc, .Poly => .Poly, .Label => .Label, _ => .Path }
-        key: q.key, n: q.n
-        fill: inked(ground, if label { if (k.has & HAS_INK) != 0 && k.ink.stops > 0 { k.ink } else { ink } } else { q.fill }), stroke: inked(ground, q.stroke), width: q.stroke_w
-        cap: q.cap, dash_on: on, dash_off: off, opacity: if (k.has & HAS_OPACITY) != 0 { k.opacity } else { 1.0 }, closed: q.closed
-        face: face_of(t.face), size: t.size, anchor: match q.anchor { .Center => 1, .End => 2, _ => 0 }, base: match q.base { .Center => 1, .Start => 2, _ => 0 }
-        smooth: q.motion != .None && !s.still, hot: q.presses() || q.on.drag >= 0
-    }
-}
-
 priv fn Sheet.paint_draw(mut s: Sheet, i: u64, n: Node, b: Box, snapped: Box, r: [f32; 4], here: In) {
     if n.end.to_u64() == i + 1 { return }
     let clips = !n.sticks
