@@ -1,29 +1,28 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Vampi, a small pixel-art vampire in front of a full moon. Software you change by asking.">
+  <img src="assets/banner.png" alt="Vampi">
 </p>
 
 # Vampi
 
-Vampi is software you change by asking.
+Software you change by asking.
 
-It starts as a small set of screens: a board, a to-do list and a chat. Open the chat, say what you
-want to be different, and a coding agent on your own machine changes it. You can keep using the
-screen while that happens.
+Vampi starts with a board, a task list and a chat. Describe what you want to be different, and a
+coding agent on your own computer changes it while you keep working. Ask for something new, such as
+a live dashboard of your open pull requests, and it becomes another view.
 
-Vampi is written in [Blood](https://github.com/anomalyco/blood), a young programming language. The
-mascot is a vampire who lives on it.
+It runs on a machine you own. Everything in it is written in
+[Blood](https://github.com/anomalyco/blood), a young programming language.
 
-## How changing it live works
+## How it works
 
-A screen in Vampi is not compiled code. It is a record in a database, next to your cards and notes.
+A screen in Vampi is not compiled code. It is a record in a database, next to your cards and tasks.
 
-1. You ask for something, such as "add a filter for who owns each card".
+1. You ask for a change.
 2. The agent reads the screen's record and edits it.
-3. Vampi checks the edit, then every connected device redraws.
+3. Vampi checks the edit, and every connected device redraws.
 
-Nothing restarts. Your records, your filters and the words you were halfway through typing are kept
-apart from the screen, so changing the screen leaves them alone. If you do not like the result,
-press Undo.
+Nothing restarts. Your records, filters and unfinished text are kept apart from the screen, so
+changing the screen leaves them alone. Any change can be undone.
 
 The agent is a program you already use: Claude Code, Codex, Antigravity or OpenCode. Vampi runs the
 vendor's own program and never sees your login.
@@ -41,7 +40,7 @@ vendor's own program and never sees your login.
 
 <!-- END INTEGRATOR -->
 
-Then open Home and tap one of the suggestions. "Add filters to the board" is a good first one.
+Then open Home and choose a suggestion. Filters on the board is a good first one.
 
 ## Where things are
 
@@ -51,9 +50,10 @@ Then open Home and tap one of the suggestions. "Add filters to the board" is a g
 | `packages/glamour` | The language screens are written in. `guide.blood` is its reference |
 | `packages/harness` | Runs the agents |
 | `packages/client` | What every app shares: state and drawing |
-| `packages/lair` | The mascot, the theme and the screens you start with |
+| `packages/coven` | Pairing, chats, actions and the tools agents use |
+| `packages/lair` | The mark, the icons, the theme and the screens you start with |
 | `apps/` | The server, and the web, desktop, Android and iOS apps |
-| `assets/` | Pictures, drawn from `packages/lair/mascot.blood` by `scripts/build-mascot.sh` |
+| `assets/` | The logo, app icon and banner. `scripts/build-icons.sh` renders the PNGs |
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
 
