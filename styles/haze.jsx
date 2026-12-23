@@ -5,7 +5,7 @@ import { ago } from 'kit/words'
 
 export const style = {
   title: 'Haze', about: 'Soft clear panes over a pale sky', dark: false,
-  colors: { bg: '#eef4fbb8', surface: '#ffffffe6', raised: '#fffffff2', line: '#5a789829', text: '#1c2a3a', muted: '#3e4f64', accent: '#2b5fd0', onAccent: '#ffffff', good: '#176b52', warn: '#875200', bad: '#b02a45' },
+  colors: { bg: '#eef4fbb8', surface: '#ffffffe6', raised: '#fffffff2', line: '#5a789829', text: '#1c2a3a', muted: '#3e4f64', accent: '#2b5fd0', onAccent: '#ffffff', good: '#176b52', warn: '#7a4900', bad: '#b02a45' },
   fonts: { body: 'geo', title: 'geo' }, sizes: { xs: 12, sm: 13, md: 15, lg: 18, xl: 23, title: 36, hero: 60 }, weights: { title: 500, label: 500 },
   radius: { control: 18, card: 26, pill: 999 }, control: { h: 38, touch: 48, pad: 18 }, card: { bg: 'surface', border: '#ffffff', pad: 22, shadow: { y: 10, blur: 34, color: '#3a5b861f' } },
   shadow: { card: { y: 10, blur: 34, color: '#3a5b861f' }, pop: { y: 24, blur: 70, color: '#2c486d45' } }, chart: ['accent', '#e0708a', '#2f9f86', '#c98a2b', '#8a6fd8', '#4da3cf'], motion: 'spring',
