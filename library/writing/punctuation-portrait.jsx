@@ -1,5 +1,5 @@
 export const page = { title: 'Only the points', icon: 'quote', about: 'A text with every word taken away', style: {
-  dark: false, colors: { bg: '#bdebd3', surface: '#d9f5e6', raised: '#a2dcc0', line: '#0e2b1f', text: '#0e2b1f', muted: '#386350', accent: '#f0442c', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#bdebd3', surface: '#d9f5e6', raised: '#a2dcc0', line: '#0e2b1f', text: '#0e2b1f', muted: '#386350', accent: '#f0442c', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'didone' }, radius: { control: 20, card: 0 } } }
 export const samples = { './texts': [
   { title: 'Bleak House', by: 'Charles Dickens', text: 'London. Michaelmas Term lately over, and the Lord Chancellor sitting in Lincoln’s Inn Hall. Implacable November weather. As much mud in the streets as if the waters had but newly retired from the face of the earth, and it would not be wonderful to meet a Megalosaurus, forty feet long or so, waddling like an elephantine lizard up Holborn Hill. Fog everywhere. Fog up the river, where it flows among green aits and meadows; fog down the river, where it rolls defiled among the tiers of shipping and the waterside pollutions of a great (and dirty) city.' },

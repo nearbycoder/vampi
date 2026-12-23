@@ -1,5 +1,5 @@
 export const page = { title: 'Trip Kitty', icon: 'users', about: 'Who paid on the trip, and the fewest payments to settle', style: {
-  dark: false, colors: { bg: '#e3f59b', surface: '#eefac0', raised: '#d2e97f', line: '#b2cf53', text: '#14301c', muted: '#4e6a35', accent: '#14301c', onAccent: '#e3f59b', owe: '#ff5436', due: '#0f8a5f' },
+  dark: false, colors: { bg: '#e3f59b', surface: '#eefac0', raised: '#d2e97f', line: '#b2cf53', text: '#14301c', muted: '#4e6a35', accent: '#14301c', onAccent: '#e3f59b', owe: '#ff5436', due: '#0f8a5f', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'black' }, radius: { control: 999, card: 20 } } }
 export const samples = {
   './folk': [{ id: 'f1', name: 'Jonas' }, { id: 'f2', name: 'Amira' }, { id: 'f3', name: 'Teo' }, { id: 'f4', name: 'Sanne' }, { id: 'f5', name: 'Kit' }],

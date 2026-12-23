@@ -1,5 +1,5 @@
 export const page = { title: 'On the board', icon: 'pen', about: 'Today’s workout in marker, rounds in tallies', style: {
-  dark: false, colors: { bg: '#d9dde0', surface: '#fdfdfd', raised: '#eceff1', line: '#c3cacf', text: '#1c2b5a', muted: '#5c6785', accent: '#d42a2a', onAccent: '#ffffff', good: '#14803c' },
+  dark: false, colors: { bg: '#d9dde0', surface: '#fdfdfd', raised: '#eceff1', line: '#c3cacf', text: '#1c2b5a', muted: '#5c6785', accent: '#d42a2a', onAccent: '#ffffff', good: '#14803c', bad: '#a8321f' },
   fonts: { body: 'hand', title: 'hand' }, sizes: { xs: 17, sm: 20, md: 23, lg: 28, xl: 34 }, control: { h: 42, touch: 46, pad: 16 }, radius: { control: 21, card: 6 } } }
 export const samples = { './boards': [
   { name: 'Grey Tuesday', kind: 'rounds', mins: 20, goal: 5, moves: [{ n: 10, what: 'pull-ups' }, { n: 20, what: 'push-ups' }, { n: 30, what: 'air squats' }, { n: 400, what: 'm run' }], results: [{ day: '2026-12-08', text: '5 rounds in 19:42' }] },

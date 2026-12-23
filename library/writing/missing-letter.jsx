@@ -1,5 +1,5 @@
 export const page = { title: 'Missing key', icon: 'keyboard', about: 'Write a paragraph without one letter of the alphabet', style: {
-  dark: false, colors: { bg: '#17a398', surface: '#fff6e0', raised: '#128277', line: '#0d5f57', text: '#062b28', muted: '#0a4540', accent: '#ff5e3a', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#17a398', surface: '#fff6e0', raised: '#128277', line: '#0d5f57', text: '#062b28', muted: '#0a4540', accent: '#ff5e3a', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 12, card: 16 } } }
 const ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm']
 // How often each letter turns up in English, in hundredths.

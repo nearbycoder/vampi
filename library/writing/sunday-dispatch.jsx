@@ -1,5 +1,5 @@
 export const page = { title: 'Dispatch', icon: 'send', about: 'A newsletter, written beside the phone it will be read on', style: {
-  dark: false, colors: { bg: '#ff7aa2', surface: '#ffffff', raised: '#ffa3bf', line: '#17131a', text: '#17131a', muted: '#5a2438', accent: '#17131a', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#ff7aa2', surface: '#ffffff', raised: '#ffa3bf', line: '#17131a', text: '#17131a', muted: '#5a2438', accent: '#17131a', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 10, card: 14 }, line: 1.5 } }
 const KINDS = { head: ['Heading', 'flag'], text: ['Words', 'edit'], quote: ['Quote', 'quote'], link: ['Link', 'link'], line: ['Break', 'minus'] }
 const LETTER = { subject: 'The bakery that opens at four', preview: 'And who is queuing at that hour', sent: '', blocks: [
