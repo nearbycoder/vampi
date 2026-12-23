@@ -348,8 +348,21 @@ const CODES = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 
 // The whole page is ours, and the host gives a text field the focus only when the surface has it. On
 // a page nobody clicked yet, a field that a shortcut opens would otherwise hear letters but no Backspace.
 const own = () => { if (document.activeElement === document.body) surface.focus({ preventScroll: true }) }
+// A shortcut may open a field, which takes a trip to the server. What is typed in the meantime waits
+// here and goes into that field.
+const AHEAD_MS = 2000
+let ahead = '', until = 0
+const writes = () => document.activeElement?.matches('input, textarea')
+function catch_up() {
+  if (!ahead || !writes()) return
+  const text = ahead
+  ahead = ''; until = 0
+  document.execCommand('insertText', false, text)
+}
+window.addEventListener('focusin', () => { if (ahead) setTimeout(catch_up) })
 window.addEventListener('keydown', ev => {
   own()
+  catch_up()
   if (ev.isComposing || ev.key === 'Escape') return
   // As every shell does: bit 0 is Command, or Control where there is no Command key.
   const command = apple ? ev.metaKey : ev.ctrlKey, control = apple ? ev.ctrlKey : ev.metaKey
@@ -359,10 +372,14 @@ window.addEventListener('keydown', ev => {
   // Shift is part of a sign such as "?", but not of a chord such as Control and Shift and P.
   const shift = ev.shiftKey && (command || control || ev.altKey || ev.key.length > 1)
   const mods = (command ? 1 : 0) | (shift ? 2 : 0) | (ev.altKey ? 4 : 0) | (control ? 8 : 0)
-  if (!code || !guard(() => e.wants_client(handle, mods, code))) return
+  if (!code) return
+  const wanted = guard(() => e.wants_client(handle, mods, code)), now = performance.now()
+  if (wanted) { ahead = ''; until = now + AHEAD_MS }
+  else if (now < until && !writes() && !command && !control && ev.key.length === 1) ahead += ev.key
+  else return
   ev.preventDefault()
   ev.stopImmediatePropagation()
-  host.send(EV.key, mods, code)
+  if (wanted) host.send(EV.key, mods, code)
 }, true)
 
 // Begin
