@@ -95,7 +95,11 @@ public final class PhoneTest extends Instrumentation {
             case "names": return "\n" + words();
             case "field": tap(find(rest, true)); check("the keyboard", this::keyboard); return null;
             case "type": input(c -> { c.finishComposingText(); c.commitText(rest.replace("\\n", "\n"), 1); }); return null;
-            case "compose": for (int i = 1; i <= rest.length(); i++) { String part = rest.substring(0, i); input(c -> c.setComposingText(part, 1)); } input(InputConnection::finishComposingText); return null;
+            case "compose": { // The phone's own keyboard is there as well and marks what it saw a while ago, so say each time what is written over.
+                int at = text().length();
+                for (int i = 1; i <= rest.length(); i++) { int had = at + i - 1; String part = rest.substring(0, i); input(c -> { if (had > at) c.setComposingRegion(at, had); c.setComposingText(part, 1); }); }
+                input(InputConnection::finishComposingText); return null;
+            }
             case "rub": input(c -> { c.finishComposingText(); c.deleteSurroundingText(Integer.parseInt(rest), 0); }); return null;
             case "enter": input(c -> c.performEditorAction(EditorInfo.IME_ACTION_GO)); return null;
             case "holds": check(rest, () -> rest.equals(text())); return null;
@@ -434,6 +438,9 @@ public final class PhoneTest extends Instrumentation {
 
     private void shot(String name) throws Exception {
         Bitmap picture = getUiAutomation().takeScreenshot();
+        // A system that is busy gives none in time.
+        for (int i = 0; picture == null && i < 5; i++) { SystemClock.sleep(1000); picture = getUiAutomation().takeScreenshot(); }
+        if (picture == null) throw new IllegalStateException("the system gives no picture of the screen");
         try (FileOutputStream out = new FileOutputStream(new File(getTargetContext().getFilesDir(), "test-" + name + ".png"))) {
             picture.compress(Bitmap.CompressFormat.PNG, 100, out);
         }
