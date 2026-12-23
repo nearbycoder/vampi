@@ -1,0 +1,272 @@
+/// A feed says where outside data comes from and which records it becomes. This file checks feeds,
+/// describes them to the person who approves them, and works out which records must change.
+/// See `guide.blood` for the format.
+namespace veins
+
+/// The least time between two reads of anything.
+pub const POLL_MS: i64 = 30_000
+
+/// One read of a feed's source. `state` is what the last [[Got]] returned. Start with "", and go
+/// back to "" when anything in the feed changes, or its new fields would wait for new data.
+pub struct Fetch { feed: str, source: std.json.Value, state: str }
+
+/// What a read found. `wait_ms` is the least time before the next try, which may be longer than
+/// the feed's own `every`.
+pub enum Got {
+    Items { items: Vec<std.json.Value>, state: str, wait_ms: i64 }
+    Unchanged { state: str, wait_ms: i64 }
+    Failed { why: str, wait_ms: i64 }
+}
+
+/// A change to one record of the feed's `into` kind. A null field is removed, as in `crypt.merge`.
+pub enum Change {
+    Put { id: str, fields: std.json.Value }
+    Drop { id: str }
+}
+
+/// Kinds that shape or run Vampi itself. Outside data must never reach them: a feed into `views`
+/// could redraw the screen, and one into `crons` could start agents.
+priv const OWN_KINDS: [str; 11] = ["views", "feeds", "crons", "chats", "messages", "asks", "devices", "agents", "settings", "themes", "journal"]
+
+priv const GITHUB: [str; 9] = ["my_prs", "review_requests", "my_issues", "notifications", "repo_prs", "repo_runs", "repo_issues", "repo_releases", "search"]
+
+/// The same rule as `crypt.is_name`, repeated here so this package needs no database.
+priv fn is_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 80 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.') { return false }
+    }
+    true
+}
+
+priv fn contains(list: [str], s: str) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+/// Everything wrong with `feed`, in words an agent can act on. Empty means it can be used.
+pub fn check(feed: std.json.Value) -> Vec<str> {
+    if !feed.is_object() { return ["a feed must be an object"] }
+    let out: Vec<str> = []
+    let source = glamour.at(feed, "source")
+    if glamour.str_at(feed, "title").trim() == "" { out.push("the feed needs a `title`") }
+    for p in source_problems(source) { out.push(p.clone()) }
+    let into = glamour.str_at(feed, "into")
+    if !is_name(into) { out.push("`into` must name the kind of record to fill, such as \"prs\"") }
+    else if contains(OWN_KINDS, into) { out.push("`into` cannot be `$into`, which belongs to Vampi; choose a kind of your own") }
+    if !is_hook(source) {
+        let every = glamour.str_at(feed, "every")
+        match parse_when_text(every) {
+            .Bad { why } => out.push("`every`: $why"),
+            .Every { ms } => { if ms < POLL_MS { out.push("`every` must be at least 30s") } }
+            .Cron { .. } => {}
+        }
+    }
+    let known = item_fields(glamour.str_at(source, "github"))
+    let key = glamour.str_at(feed, "key")
+    if !key.contains("{item.") { out.push("`key` must tell items apart, such as \"{item.id}\"") }
+    check_template("key", key, known, mut out)
+    match glamour.at(feed, "fields") {
+        .Object { keys, values } => {
+            if keys.len() == 0 || keys.len() > 40 { out.push("`fields` needs between 1 and 40 fields") }
+            for i in 0..keys.len() {
+                let name = keys.get(i)
+                if name == "id" || name == "feed" { out.push("`fields` cannot set `$name`, which Vampi fills in") }
+                else if !is_name(name) { out.push("`${clean_text(name, 80)}` is not a usable field name; use letters, digits, - and _") }
+                let v = values.get(i)
+                if v.is_object() || v.is_array() { out.push("`fields.${clean_text(name, 80)}` must be text, a number, true or false") }
+                check_template("fields.${clean_text(name, 80)}", glamour.show(v), known, mut out)
+            }
+        }
+        _ => out.push("`fields` must say what to keep, such as {\"title\":\"{item.title}\"}"),
+    }
+    let keep = glamour.at(feed, "keep")
+    if !keep.is_null() && !keep.is_bool() { out.push("`keep` must be true or false") }
+    out
+}
+
+/// Names the first `{item.x}` in `template` that this source never fills.
+priv fn check_template(at: str, template: str, known: str, mut out: Vec<str>) {
+    if known == "" { return }
+    let parts = template.split("{item.")
+    for i in 1..parts.len() {
+        let end = std.num.min(parts[i].find("}") ?? 0, parts[i].find("|") ?? parts[i].len())
+        let name = parts[i][0..end].clone()
+        if !contains(known.split(" "), name) {
+            out.push("`$at` uses {item.${clean_text(name, 40)}}, which this source does not have; it has: $known")
+            return
+        }
+    }
+}
+
+pub fn is_hook(source: std.json.Value) -> bool { source.get_view("hook") is .Some(_) }
+
+/// Everything wrong with `source` alone. A source with an unknown or repeated field is refused, so
+/// [[describe]] can never leave out something a person should have seen.
+pub fn source_problems(source: std.json.Value) -> Vec<str> {
+    let shape = "`source` must be {\"github\":\"my_prs\"}, {\"web\":\"https://...\"} or {\"hook\":true}"
+    let names: Vec<str> = []
+    match source {
+        .Object { keys, .. } => { for i in 0..keys.len() { names.push(keys.get(i).clone()) } }
+        _ => return [shape],
+    }
+    let out: Vec<str> = []
+    let what = glamour.str_at(source, "github")
+    let repo = what.starts_with("repo_")
+    let allowed = if names.contains("github") { if repo { "github repo" } else if what == "search" { "github query" } else { "github" } }
+        else if names.contains("web") { "web items" } else if names.contains("hook") { "hook" } else { "" }
+    if allowed == "" { return [shape] }
+    for i in 0..names.len() {
+        if !contains(allowed.split(" "), names[i]) { out.push("`source` has `${clean_text(names[i], 40)}`, which it cannot use here") }
+        for j in 0..i { if names[i] == names[j] { out.push("`source` has `${clean_text(names[i], 40)}` twice") } }
+    }
+    if names.contains("github") {
+        if !contains(GITHUB, what) {
+            let all: Vec<str> = []
+            for g in GITHUB { all.push(g.clone()) }
+            out.push("there is no GitHub source `${clean_text(what, 40)}`; use one of ${std.text.join(all, ", ")}")
+        }
+        if repo && !is_repo(glamour.str_at(source, "repo")) { out.push("`$what` needs `repo` as \"owner/name\"") }
+        if what == "search" {
+            let q = glamour.str_at(source, "query")
+            if q.trim() == "" || q.len() > 250 { out.push("`search` needs a `query` of at most 250 letters, such as \"is:pr is:open label:bug\"") }
+            if clean_text(q, 1000) != q || q.contains("\n") { out.push("`query` has hidden characters or line breaks") }
+        }
+    } else if names.contains("web") {
+        if web_problem(glamour.str_at(source, "web")) is .Some(p) { out.push(p) }
+        let items = glamour.at(source, "items")
+        if !items.is_null() && !is_name(items.as_str() ?? "") { out.push("`items` must be the path to the list, such as \"data.posts\"") }
+    } else if glamour.at(source, "hook").as_bool() != .Some(true) { out.push(shape) }
+    out
+}
+
+/// `owner/name`, with nothing in it that could change which address is read.
+priv fn is_repo(s: str) -> bool {
+    let p = s.split("/")
+    p.len() == 2 && is_name(p[0]) && is_name(p[1]) && !p[0].starts_with(".") && p[1] != "." && p[1] != ".."
+}
+
+/// One plain sentence that names exactly what `source` reaches, for the person to approve.
+pub fn describe(source: std.json.Value) -> str {
+    let bad = source_problems(source)
+    if bad.len() > 0 { return "This source cannot be used: ${bad[0]}" }
+    if is_hook(source) { return "Take in data that other programs send to this feed" }
+    let web = glamour.str_at(source, "web")
+    if web != "" { return "Read ${web_href(web)} with the curl program" }
+    let what = glamour.str_at(source, "github")
+    let repo = glamour.str_at(source, "repo")
+    if what == "search" { return "Search GitHub for \"${glamour.str_at(source, "query")}\" with the gh program" }
+    let thing = if what == "my_prs" { "your open pull requests" }
+        else if what == "review_requests" { "the open pull requests waiting for your review" }
+        else if what == "my_issues" { "the open issues assigned to you" }
+        else if what == "notifications" { "your unread notifications" }
+        else if what == "repo_prs" { "the open pull requests in $repo" }
+        else if what == "repo_runs" { "the latest workflow runs in $repo" }
+        else if what == "repo_issues" { "the open issues in $repo" }
+        else { "the releases of $repo" }
+    "Read $thing from GitHub with the gh program"
+}
+
+/// The SHA-256 of `source` with its fields in a fixed order. Approval is stored against this, so an
+/// edited source needs approval again.
+pub fn fingerprint(source: std.json.Value) -> str { digest(canonical(source).encode()) }
+
+priv fn canonical(v: std.json.Value) -> std.json.Value {
+    match v {
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(canonical(items.get(i))) }
+            std.json.Value.List { items: move out }
+        }
+        .Object { keys, values } => {
+            let order: Vec<u64> = []
+            for i in 0..keys.len() { order.push(i) }
+            // Equal names keep their written order, so a repeated field still counts.
+            order.sort_by({ (a: u64, b: u64) -> std.Ordering => {
+                let (x, y): (str, str) = (keys.get(a).clone(), keys.get(b).clone())
+                let c = std.bytes.cmp(x, y)
+                if c is .Equal { a.cmp(b) } else { c }
+            } })
+            let o = std.json.object()
+            for i in order { o.push(keys.get(i), canonical(values.get(i))) }
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+/// How long to wait after `failures` failed reads in a row, when the last one said `wait_ms`.
+pub fn backoff(wait_ms: i64, failures: i64) -> i64 {
+    let wait = std.num.max(wait_ms, POLL_MS)
+    for _i in 1..std.num.min(failures, 10) { if wait < HOUR { wait = std.num.min(wait * 2, HOUR) } }
+    wait
+}
+
+/// The record id for an item: readable where the key allows it, and always the same for the same key.
+priv fn record_id(feed: str, key: str) -> str {
+    let plain = "$feed.$key"
+    if is_name(plain) { plain } else { "f${digest(plain)[0..40]}" }
+}
+
+/// The fewest changes that make the feed's records match `items`. `have` is every record of the
+/// feed's `into` kind.
+///
+/// It only touches records that carry this feed's id in `feed`. Fields the feed does not name stay
+/// as they are. Records whose item is gone are dropped unless the feed has `keep`. Items from a
+/// hook arrive a few at a time, so a hook feed never drops.
+pub fn place(feed: std.json.Value, items: Vec<std.json.Value>, have: Vec<std.json.Value>) -> Vec<Change> {
+    let out: Vec<Change> = []
+    let id = glamour.str_at(feed, "id")
+    if !is_name(id) || contains(OWN_KINDS, glamour.str_at(feed, "into")) { return out }
+    let at: Map<str, u64> = Map.new()
+    for i in 0..have.len() { at.insert(glamour.str_at(have[i], "id"), i) }
+    let wanted: Set<str> = Set.new()
+    for i in 0..std.num.min(items.len(), MAX_ITEMS) {
+        let item = clean(items[i])
+        let s = glamour.Scope.new()
+        s.bind("item", item)
+        let key = glamour.show(glamour.fill(s, glamour.str_at(feed, "key")))
+        if key.trim() == "" { continue }
+        let rid = record_id(id, key)
+        if !wanted.insert(rid.clone()) { continue }
+        let old = match at.get_view(rid) { .Some(n) => have[n.to_owned()].clone(), .None => std.json.Value.Null }
+        // Someone else's record already has this id. It is theirs, so leave it alone.
+        if !old.is_null() && glamour.str_at(old, "feed") != id { continue }
+        let fields = filled(s, glamour.at(feed, "fields"), old)
+        if old.is_null() { fields.push("feed", text(id)) }
+        let change = fields.finish()
+        if change.len() > 0 { out.push(.Put { id: rid, fields: change }) }
+    }
+    if glamour.truthy(glamour.at(feed, "keep")) || is_hook(glamour.at(feed, "source")) { return out }
+    for r in have {
+        let rid = glamour.str_at(r, "id")
+        if glamour.str_at(r, "feed") == id && !wanted.contains(rid) { out.push(.Drop { id: rid }) }
+    }
+    out
+}
+
+/// The feed's fields for one item, less those `old` already holds.
+priv fn filled(s: glamour.Scope, fields: std.json.Value, old: std.json.Value) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    match fields {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let name = keys.get(i)
+                if name == "id" || name == "feed" { continue }
+                let v = match values.get(i) { .Str { value } => clean(glamour.fill(s, value)), _ => values.get(i).clone() }
+                if v != glamour.at(old, name) { o.push(name, v) }
+            }
+        }
+        _ => {}
+    }
+    o
+}
+
+/// Whether `signature` is GitHub's `X-Hub-Signature-256` for `body` under `secret`. The comparison
+/// takes the same time wherever the two differ. An empty secret never matches.
+pub fn check_hook(secret: str, body: [u8], signature: str) -> bool {
+    if secret == "" || !signature.starts_with("sha256=") || signature.len() != 71 { return false }
+    let .Some(tag) = (try std.enc.hex_decode_vec(signature[7..71])).ok() else { return false }
+    std.crypto.hmac_sha256_verify(std.bytes.of_str(secret), body, tag)
+}

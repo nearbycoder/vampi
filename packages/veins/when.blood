@@ -1,0 +1,145 @@
+/// When things run: "every 5m", or a five-field cron in the person's own time zone.
+namespace veins
+
+priv enum When {
+    Every { ms: i64 }
+    Cron { cron: schedule.CronSchedule, wild: bool }
+    Bad { why: str }
+}
+
+priv const UNITS: str = " s sec second seconds | m min minute minutes | h hour hours | d day days "
+
+/// `every 5m`, `every 5 minutes`, `every hour` and plain `60s`.
+priv fn parse_every(s: str) -> Option<i64> {
+    let t = std.text.ascii_lower_str(s.trim())
+    let rest = if t.starts_with("every ") { t[6..t.len()].trim().clone() } else { t.clone() }
+    let digits: u64 = 0
+    while digits < rest.len() && std.text.is_ascii_digit(rest.byte(digits)) { digits += 1 }
+    let unit = rest[digits..rest.len()].trim().clone()
+    if digits > 6 || unit == "" || unit == "|" || unit.contains(" ") || (digits == 0 && !t.starts_with("every ")) { return .None }
+    let groups = UNITS.split("|")
+    let sizes: [i64; 4] = [1000, MINUTE, HOUR, DAY]
+    let n = if digits == 0 { 1 } else { std.num.parse_i64(rest[0..digits]) ?? 0 }
+    for i in 0..4 { if groups[i].contains(" $unit ") { return .Some(n * sizes[i]) } }
+    .None
+}
+
+priv fn preset(s: str) -> str {
+    let t = std.text.ascii_lower_str(s.trim())
+    if t == "@hourly" { "0 * * * *" } else if t == "@daily" || t == "@midnight" { "0 0 * * *" }
+    else if t == "@weekly" { "0 0 * * 0" } else if t == "@monthly" { "0 0 1 * *" }
+    else if t == "@yearly" || t == "@annually" { "0 0 1 1 *" } else { s.trim().clone() }
+}
+
+priv fn parse_when_text(when: str) -> When {
+    if parse_every(when) is .Some(ms) {
+        if ms < 10_000 { return .Bad { why: "`$when` is too often; the least is every 10s" } }
+        if ms > 366 * DAY { return .Bad { why: "`$when` is too rare; the most is every 366d" } }
+        return .Every { ms }
+    }
+    let line = preset(when)
+    let hint = "write \"every 5m\", or a cron such as \"0 8 * * 1-5\" (minute hour day month weekday)"
+    let parsed = try schedule.CronSchedule.parse(line)
+    match parsed {
+        .Ok(cron) => .Cron { cron, wild: std.text.split_whitespace(line)[1].starts_with("*") },
+        .Err(e) => if e.kind is .ImpossibleDate { .Bad { why: "`$when` names a date that never comes" } }
+            else { .Bad { why: "`${clean_text(when, 80)}` is not a schedule; $hint" } },
+    }
+}
+
+/// The first moment after `after_ms` that `when` is due, or `.None` when it is not a schedule.
+/// `offset` answers how many seconds east of UTC the person's clock is at a moment given in seconds
+/// since 1970. It is a lookup, not a `time.TimeZone`, since naming that type takes file access;
+/// `tap.next` takes the zone itself.
+///
+/// Clock changes behave as people expect. A job at a set hour runs once a day: when its time is
+/// skipped it runs as the clocks move, and when its time comes twice it runs the first time. A job
+/// that runs every hour or few minutes just keeps its pace.
+pub fn next(when: str, offset: i64 -> i32, after_ms: i64) -> Option<i64> {
+    // Beyond these the moment no longer fits in nanoseconds.
+    if after_ms < 0 || after_ms > 9_000_000_000_000 { return .None }
+    match parse_when_text(when) {
+        .Every { ms } => .Some(after_ms + ms),
+        .Cron { cron, wild } => {
+            let gap: schedule.GapPolicy = if wild { .Skip } else { .ShiftForward }
+            let fold: schedule.FoldPolicy = if wild { .Both } else { .First }
+            let found = cron.next_after_with_offset(after_ms * 1_000_000, { (ns: i64) -> i32 => offset(std.i64.div_floor(ns, 1_000_000_000)) }, gap, fold)
+            match found { .Some(ns) => .Some(ns / 1_000_000), .None => .None }
+        }
+        .Bad { .. } => .None,
+    }
+}
+
+/// `when` as a person would say it: "Weekdays at 08:00".
+pub fn when_words(when: str) -> str {
+    match parse_when_text(when) {
+        .Every { ms } => every_words(ms),
+        .Cron { .. } => cron_words(std.text.split_whitespace(preset(when))),
+        .Bad { why } => "Never: $why",
+    }
+}
+
+priv fn every_words(ms: i64) -> str {
+    let (n, unit) = if ms % DAY == 0 { (ms / DAY, "day") } else if ms % HOUR == 0 { (ms / HOUR, "hour") }
+        else if ms % MINUTE == 0 { (ms / MINUTE, "minute") } else { (ms / 1000, "second") }
+    if n == 1 { "Every $unit" } else { "Every $n ${unit}s" }
+}
+
+priv fn number_of(s: str) -> Option<u64> { (try std.num.parse_u64(s)).ok() }
+
+/// The step in `*/5`.
+priv fn step_of(s: str) -> Option<u64> { if s.starts_with("*/") { number_of(s[2..s.len()]) } else { .None } }
+
+priv fn cron_words(f: Vec<str>) -> str {
+    let raw = "On the schedule ${std.text.join(f, " ")}"
+    let .Some(days) = day_words(f[2], f[3], f[4]) else { return raw }
+    let daily = days == "Every day"
+    let minute = number_of(f[0])
+    if minute is .Some(m) {
+        let times: Vec<str> = []
+        for h in f[1].split(",") { if number_of(h) is .Some(n) { times.push("${pad(n, 2)}:${pad(m, 2)}") } }
+        if times.len() == f[1].split(",").len() { return "$days at ${and_list(times)}" }
+    }
+    let past = if minute is .Some(m) && m > 0 { " at $m past" } else { "" }
+    let pace = if f[1] == "*" && f[0] == "*" { "every minute" }
+        else if f[1] == "*" && minute is .Some(_) { "every hour$past" }
+        else if f[1] == "*" && step_of(f[0]) is .Some(n) && n > 0 && 60 % n == 0 { "every $n minutes" }
+        else if minute is .Some(_) && step_of(f[1]) is .Some(n) && n > 0 && 24 % n == 0 { "every $n hours$past" }
+        else { return raw }
+    if daily { "E${pace[1..pace.len()]}" } else { "$days, $pace" }
+}
+
+priv const DAYS: [str; 8] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]
+
+priv fn day_words(dom: str, month: str, dow: str) -> Option<str> {
+    if month != "*" { return .None }
+    if dow == "*" {
+        if dom == "*" { return .Some("Every day") }
+        return match number_of(dom) { .Some(n) => .Some("Day $n of every month"), .None => .None }
+    }
+    if dom != "*" { return .None }
+    let d = std.text.ascii_upper_str(dow)
+    if d == "1-5" || d == "MON-FRI" { return .Some("Weekdays") }
+    if d == "0,6" || d == "6,0" || d == "6-7" || d == "6,7" || d == "SAT,SUN" || d == "SUN,SAT" { return .Some("Weekends") }
+    let names: Vec<str> = []
+    for part in d.split(",") {
+        let at = match number_of(part) { .Some(n) => n, .None => day_index(part) }
+        if at > 7 { return .None }
+        names.push(DAYS[at].clone())
+    }
+    .Some(and_list(names))
+}
+
+priv fn day_index(name: str) -> u64 {
+    for i in 0..7 { if std.text.ascii_upper_str(DAYS[i][0..3].clone()) == name { return i } }
+    99
+}
+
+priv fn and_list(parts: Vec<str>) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(if i + 1 == parts.len() { " and " } else { ", " }) }
+        out.push(parts[i])
+    }
+    out
+}

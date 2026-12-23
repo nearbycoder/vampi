@@ -1,0 +1,87 @@
+namespace veins
+
+priv const RSS: str = r#"<?xml version="1.0"?><rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>News</title><link>https://example.com/</link>
+<item><title><![CDATA[Bats & <b>moons</b>]]></title><description>&lt;p&gt;One&amp;nbsp;two &amp;amp; three&lt;/p&gt;</description><media:title>Not this</media:title><pubDate>Wed, 31 Dec 1969 22:00:00 +0000</pubDate><link>/a</link><dc:creator>sam</dc:creator><guid isPermaLink="false">g1</guid></item>
+<item><title>No id</title><link>javascript:alert(1)</link></item></channel></rss>"#
+
+priv const ATOM: str = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Blog</title><entry><id>tag:1</id><title>Hello</title><link rel="self" href="https://example.com/self"/><link href="https://example.com/post"/><author><name>Ann</name><email>hidden@example.com</email></author><updated>1969-12-31T23:00:00Z</updated><content type="html">Body</content></entry></feed>"#
+
+priv fn shown(items: Vec<std.json.Value>) -> str {
+    let out: Vec<str> = []
+    for i in items { out.push(i.encode()) }
+    std.text.join(out, " ")
+}
+
+priv fn page_items(source: str, body: str) -> str {
+    let look = Look { now: 0, until: HOUR }
+    try { shown(web_items(json(source), "https://example.com/f", body, mut look)?) } catch { Unreadable { why } => why }
+}
+
+test "RSS and Atom give the same fields" {
+    assert page_items("{}", RSS) == r#"{"id":"g1","title":"Bats & moons","url":"https://example.com/a","author":"sam","summary":"One two & three","published_at":"1969-12-31T22:00:00Z","ago":"2 hours ago"} {"id":"","title":"No id","url":"","author":"","summary":"","published_at":"","ago":""}"#
+    assert page_items("{}", ATOM) == r#"{"id":"tag:1","title":"Hello","url":"https://example.com/post","author":"Ann","summary":"Body","published_at":"1969-12-31T23:00:00Z","ago":"1 hour ago"}"#
+    assert page_items("{}", RSS[0..400].clone()).contains("not valid RSS or Atom")
+    assert page_items("{}", "<html><body>Hi</body></html>").contains("not JSON, RSS or Atom")
+}
+
+test "JSON gives the list at a path, a bare list, or one object" {
+    let body = r#"{"data":{"posts":[{"id":1,"u":{"n":"a\u0007"}},7]}}"#
+    assert page_items(r#"{"items":"data.posts"}"#, body) == r#"{"id":1,"u":{"n":"a"}}"#
+    assert page_items(r#"{"items":"data.nope"}"#, body).contains("no list at `data.nope`")
+    assert page_items("{}", r#"[{"id":1}]"#) == r#"{"id":1}"#
+    assert page_items("{}", r#"{"temp":21}"#) == r#"{"temp":21}"#
+}
+
+test "GitHub items carry exactly the names the guide and check promise" {
+    let samples = [("my_prs", r#"[{"__typename":"PullRequest","id":"P"},null]"#), ("my_issues", r#"[{"__typename":"Issue","id":"I"}]"#), ("notifications", r#"[{"id":"1"}]"#), ("repo_runs", r#"[{"id":5}]"#), ("repo_releases", r#"[{"id":6}]"#)]
+    for (what, nodes) in samples {
+        let look = Look { now: 0, until: HOUR }
+        let items = github_items(what, "a/b", json(nodes), mut look)
+        assert items.len() == 1
+        let names: Vec<str> = []
+        match items[0] {
+            .Object { keys, .. } => { for i in 0..keys.len() { names.push(keys.get(i).clone()) } }
+            _ => {}
+        }
+        let want = item_fields(what).split(" ")
+        assert names.len() == want.len()
+        for n in want { assert names.contains(n) && GUIDE.contains(n) }
+    }
+}
+
+test "GitHub's words become plain ones" {
+    let states = [("SUCCESS", "passing"), ("FAILURE", "failing"), ("ERROR", "failing"), ("PENDING", "running"), ("EXPECTED", "running"), ("", "none")]
+    for (raw, plain_word) in states { assert check_words(raw) == plain_word }
+    let reviews = [("APPROVED", "approved"), ("CHANGES_REQUESTED", "changes requested"), ("REVIEW_REQUIRED", "needed"), ("", "none")]
+    for (raw, plain_word) in reviews { assert review_words(raw) == plain_word }
+    let repo = "https://github.com/a/b"
+    assert page_url("https://api.github.com/repos/a/b/pulls/4", repo) == "$repo/pull/4"
+    assert page_url("https://api.github.com/repos/a/b/issues/4", repo) == "$repo/issues/4"
+    assert page_url("https://api.github.com/repos/a/b/commits/abc", repo) == "$repo/commit/abc"
+    assert page_url("", repo) == repo
+    assert page_url("https://evil.example/repos/a/b/pulls/4", "javascript:x") == ""
+}
+
+test "only the public internet counts as public" {
+    for a in ["0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.168.1.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.9", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+        "::", "::1", "::ffff:127.0.0.1", "::ffff:8.8.8.8", "64:ff9b::a00:1", "fc00::1", "fd12::1", "fe80::1", "ff02::1", "2001::1", "2001:db8::1", "2002:7f00:1::", "3fff::1", "100::1"] {
+        assert !is_public(std.sys.IpAddr.parse(a)?)
+    }
+    for a in ["1.1.1.1", "8.8.8.8", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.167.1.1", "198.17.0.1", "223.255.255.255", "2606:4700::1111", "2001:4860:4860::8888", "2a00:1450::1"] {
+        assert is_public(std.sys.IpAddr.parse(a)?)
+    }
+}
+
+test "private, odd and disguised addresses are refused before any lookup" {
+    for bad in ["http://example.com/", "ftp://example.com/", "file:///etc/passwd", "https://127.0.0.1/", "https://2130706433/", "https://0x7f.1/", "https://0177.0.0.1/", "https://127.1/", "https://[::1]/", "https://[::ffff:127.0.0.1]/", "https://localhost/", "https://a.localhost/", "https://printer.local/", "https://metadata.google.internal/", "https://user:pass@example.com/", "https://user@example.com/", "example.com", "", "https://"] {
+        assert web_problem(bad) is .Some(_)
+    }
+    for ok in ["https://example.com/a?b=c", "https://example.com:8443/", "https://1.1.1.1/"] { assert web_problem(ok) is .None }
+}
+
+test "backoff doubles up to an hour" {
+    assert backoff(30_000, 1) == 30_000
+    assert backoff(30_000, 3) == 120_000
+    assert backoff(60_000, 50) == HOUR
+    assert backoff(2 * HOUR, 9) == 2 * HOUR
+}
