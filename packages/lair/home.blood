@@ -1,15 +1,24 @@
 namespace lair
 
-/// The first screen: say what to build, pick a suggestion, or open something that exists. Asking
-/// keeps this view open when the chat is beside it, and opens the chat when it is not. While no agent
-/// can answer, it points to the page that sets one up instead.
+/// The first screen, where a day starts: ask for something, see what goes on and what waits for an
+/// answer, then open a view or a chat. Suggestions show only while there is little else. Asking keeps
+/// this view open when the chat is beside it, and opens the chat when it is not.
+///
+/// `open_asks` is every open question, whichever chat it is in. `able` counts the agents that can work.
 priv const HOME: str = r##"{"title": "Home", "icon": "home", "root": {
   "type": "scroll", "w": "fill", "h": "fill", "align": "center",
-  "pad": {"when": "{screen.narrow}", "then": [20, 32], "else": [40, 88]},
+  "pad": {"when": "{screen.narrow}", "then": [20, 32], "else": [40, 72]},
   "let": {
     "agents": {"count": "agents", "where": {"status": "ready", "account": {"not": "out"}}},
     "none": {"when": {"any": ["{agents}", "{env.looking}"]}, "then": "", "else": "yes"},
     "after": {"when": {"all": [{"gt": ["{screen.width}", 1099]}, {"not": "{state.panel}"}]}, "then": "home", "else": "chat"},
+    "able": {"count": "agents", "where": {"status": "ready", "account": {"not": "out"}}},
+    "out": {"first": "agents", "where": {"status": "ready", "account": "out"}},
+    "chats": {"count": "chats", "where": {"archived": {"not": true}}},
+    "asks": {"count": "open_asks"},
+    "busy": {"count": "chats", "where": {"status": "running"}},
+    "bad_feeds": {"count": "feeds", "where": {"status": "trouble"}},
+    "bad_crons": {"count": "crons", "where": {"status": "trouble"}},
     "ideas": [
       {"id": "pulls", "icon": "git-pull-request", "title": "A live dashboard of my open pull requests", "ask": "Build a live dashboard of my open pull requests: title, repository, review state and checks, with the ones waiting on me first."},
       {"id": "filters", "icon": "filter", "title": "Filters on the board, by title and owner", "ask": "Add filters to the board: a search box for card titles and a choice of owner. Both should filter as I type."},
@@ -18,46 +27,119 @@ priv const HOME: str = r##"{"title": "Home", "icon": "home", "root": {
     ]
   },
   "children": [
-    {"type": "col", "w": "fill", "max_w": 640, "gap": {"when": "{screen.narrow}", "then": 36, "else": 48}, "children": [
-      {"type": "col", "key": "set-up", "if": "{none}", "w": "fill", "gap": 20, "children": [
-        {"type": "col", "w": "fill", "gap": 8, "children": [
-          {"type": "text", "w": "fill", "text": "Set up an agent", "size": "title", "weight": "medium"},
-          {"type": "text", "w": "fill", "color": "muted", "text": "You change this software by asking, and an agent makes the change. Install one and sign in, all from here."}
-        ]},
-        {"type": "button", "kind": "primary", "text": "Choose an agent", "do": [{"set": {"section": "agents"}}, {"go": "settings"}]}
-      ]},
-      {"type": "col", "key": "start", "if": {"not": "{none}"}, "w": "fill", "gap": 20, "children": [
-        {"type": "text", "text": "What do you want to build?", "size": "title", "weight": "medium"},
-        {"type": "row", "w": "fill", "gap": 8, "align": "center", "children": [
+    {"type": "col", "w": "fill", "max_w": 720, "gap": {"when": "{screen.narrow}", "then": 36, "else": 44}, "children": [
+      {"type": "col", "key": "start", "if": {"any": ["{able}", "{env.looking}"]}, "w": "fill", "gap": 20, "children": [
+        {"type": "text", "w": "fill", "text": "What do you want to build?", "size": "title", "weight": "medium"},
+        {"type": "row", "w": "fill", "gap": 8, "align": "center", "wrap": false, "children": [
           {"type": "input", "name": "build", "w": "fill", "h": 48, "placeholder": "Describe a screen or a change", "label": "What to build", "enter": [{"ask": "{form.build}"}, {"go": "{after}"}]},
           {"type": "button", "kind": "primary", "h": 48, "text": "Build", "do": [{"ask": "{form.build}"}, {"go": "{after}"}]}
         ]}
       ]},
-      {"type": "col", "key": "ideas", "if": {"not": "{none}"}, "w": "fill", "gap": 0, "children": [
+
+      {"type": "col", "key": "setup", "if": {"not": {"any": ["{able}", "{env.looking}"]}}, "w": "fill", "gap": 20, "children": [
+        {"type": "col", "w": "fill", "gap": 8, "children": [
+          {"type": "text", "w": "fill", "size": "title", "weight": "medium", "text": {"when": "{out}", "then": "Sign in to {out.name}", "else": "Choose an agent to begin"}},
+          {"type": "text", "w": "fill", "color": "muted", "text":
+            {"when": "{out}", "then": "It is on {env.name} and not signed in. Sign in, then ask for any screen or change.",
+             "else": "An agent makes the changes you ask for. Claude Code, Codex, Antigravity and OpenCode work here, each with your own account. Vampi can install one for you."}}
+        ]},
+        {"type": "button", "kind": "primary", "h": 40, "text": {"when": "{out}", "then": "Sign in", "else": "Set up an agent"}, "do": [{"set": {"section": "agents", "open": ""}}, {"go": "settings"}]}
+      ]},
+
+      {"type": "col", "key": "now", "if": {"any": ["{asks}", "{busy}", "{bad_feeds}", "{bad_crons}"]}, "w": "fill", "gap": 0, "children": [
+        {"type": "text", "text": "Now", "size": "sm", "color": "muted"},
+        {"type": "space", "h": 8},
+        {"type": "each", "key": "asks", "from": "open_asks", "as": "a", "limit": {"when": "{state.waiting}", "then": 100, "else": 3}, "children": [
+          {"type": "divider"},
+          {"type": "col", "w": "fill", "pad": [0, 14], "gap": 12, "children": [
+            {"type": "row", "w": "fill", "gap": 12, "align": "start", "wrap": false, "children": [
+              {"type": "col", "w": 16, "h": 20, "align": "center", "justify": "center", "children": [{"type": "col", "w": 6, "h": 6, "radius": 3, "bg": "warn"}]},
+              {"type": "col", "w": "fill", "gap": 3, "label": "Open {a.from|the chat}", "do": [{"chat": "{a.chat}"}, {"go": "{after}"}], "children": [
+                {"type": "text", "w": "fill", "text": "{a.title}"},
+                {"type": "text", "w": "fill", "text": "Waiting for you in {a.from|a chat}", "size": "sm", "color": "muted"}
+              ]}
+            ]},
+            {"type": "row", "w": "fill", "pad": [28, 0], "gap": 8, "align": "center", "wrap": true, "children": [
+              {"type": "each", "from": "{a.options}", "as": "o", "child": {"type": "button", "text": "{o.name}", "do": [{"answer": "{a.id}", "option": "{o.id}"}]}}
+            ]}
+          ]}
+        ]},
+        {"type": "group", "key": "waiting", "if": {"all": [{"gt": ["{asks}", 3]}, {"not": "{state.waiting}"}]}, "children": [
+          {"type": "divider"},
+          {"type": "row", "w": "fill", "pad": [0, 12], "radius": 0, "align": "center", "do": [{"set": {"waiting": "yes"}}], "gap": 0, "children": [{"type": "space", "w": 28}, {"type": "text", "text": "Show all {asks} questions", "color": "muted"}]}
+        ]},
+        {"type": "each", "key": "busy", "from": "chats", "as": "c", "where": {"status": "running"}, "child":
+          {"type": "group", "let": {"held": {"count": "open_asks", "where": {"chat": "{c.id}"}}}, "if": {"not": "{held}"}, "children": [
+            {"type": "divider"},
+            {"type": "row", "w": "fill", "pad": [0, 14], "gap": 12, "radius": 0, "align": "center", "wrap": false, "label": "Open {c.title}", "do": [{"chat": "{c.id}"}, {"go": "{after}"}], "children": [
+              {"type": "col", "w": 16, "align": "center", "children": [{"type": "col", "w": 6, "h": 6, "radius": 3, "bg": "accent"}]},
+              {"type": "col", "w": "fill", "gap": 3, "children": [
+                {"type": "text", "w": "fill", "text": "{c.title|Untitled}"},
+                {"type": "text", "w": "fill", "text": "{c.activity|Working}", "size": "sm", "color": "muted"}
+              ]},
+              {"type": "text", "key": "elapsed", "if": "{c.elapsed}", "text": "{c.elapsed}", "size": "sm", "color": "muted"}
+            ]}
+          ]}
+        },
+        {"type": "each", "key": "crons", "from": "crons", "as": "t", "where": {"status": "trouble"}, "children": [@FAILED@]},
+        {"type": "each", "key": "feeds", "from": "feeds", "as": "t", "where": {"status": "trouble"}, "children": [@FAILED@]}
+      ]},
+
+      {"type": "col", "key": "views", "w": "fill", "gap": 12, "children": [
+        {"type": "text", "text": "Your views", "size": "sm", "color": "muted"},
+        {"type": "row", "key": "grid", "w": "fill", "gap": 12, "align": "start", "wrap": true, "children": [
+          {"type": "each", "from": "views", "as": "v", "where": {"id": {"not": ["shell", "home", "chat", "settings"]}, "hidden": {"not": true}}, "child":
+            {"type": "col", "w": "fill", "min_w": {"when": "{screen.narrow}", "then": 150, "else": 210}, "h": {"when": "{screen.narrow}", "then": 146, "else": 122}, "pad": 16, "gap": 0, "radius": 8, "bg": "surface", "border": "line", "label": "Open {v.title|Untitled}", "do": [{"go": "{v.id}"}], "children": [
+              {"type": "icon", "name": "{v.icon|file}", "size": 18, "color": "muted"},
+              {"type": "space", "h": 14},
+              {"type": "text", "w": "fill", "text": "{v.title|Untitled}", "weight": "medium"},
+              {"type": "space", "h": 3},
+              {"type": "text", "key": "about", "w": "fill", "text": "{v.about}", "size": "sm", "color": "muted", "if": "{v.about}"}
+            ]}
+          },
+          {"type": "col", "key": "air0", "w": "fill", "min_w": {"when": "{screen.narrow}", "then": 150, "else": 210}, "h": 0, "children": []},
+          {"type": "col", "key": "air1", "if": {"not": "{screen.narrow}"}, "w": "fill", "min_w": 210, "h": 0, "children": []}
+        ]}
+      ]},
+
+      {"type": "col", "key": "recent", "if": "{chats}", "w": "fill", "gap": 0, "children": [
+        {"type": "text", "text": "Recent chats", "size": "sm", "color": "muted"},
+        {"type": "space", "h": 8},
+        {"type": "each", "from": "chats", "as": "c", "where": {"archived": {"not": true}, "status": {"not": "running"}}, "sort": "-started_ms", "limit": 5, "children": [
+          {"type": "divider"},
+          {"type": "row", "w": "fill", "pad": [0, {"when": "{screen.narrow}", "then": 14, "else": 11}], "gap": 12, "radius": 0, "align": "center", "wrap": false, "do": [{"chat": "{c.id}"}, {"go": "{after}"}], "let": {"by": {"first": "agents", "where": {"id": "{c.agent}"}}}, "children": [
+            {"type": "icon", "name": "chat", "size": 16, "color": "muted"},
+            {"type": "text", "w": "fill", "text": "{c.title|Untitled}"},
+            {"type": "text", "key": "by", "if": {"not": "{screen.narrow}"}, "text": "{by.name}", "size": "sm", "color": "muted"}
+          ]}
+        ]}
+      ]},
+
+      {"type": "col", "key": "ideas", "if": {"all": [{"any": ["{able}", "{env.looking}"]}, {"lt": ["{chats}", 3]}]}, "w": "fill", "gap": 0, "children": [
         {"type": "text", "text": "Suggestions", "size": "sm", "color": "muted"},
         {"type": "space", "h": 8},
         {"type": "each", "from": "{ideas}", "as": "i", "children": [
           {"type": "divider"},
-          {"type": "row", "w": "fill", "pad": [0, {"when": "{screen.narrow}", "then": 14, "else": 11}], "gap": 12, "radius": 0, "align": "center", "do": [{"ask": "{i.ask}"}, {"go": "{after}"}], "children": [
+          {"type": "row", "w": "fill", "pad": [0, {"when": "{screen.narrow}", "then": 14, "else": 11}], "gap": 12, "radius": 0, "align": "center", "wrap": false, "do": [{"ask": "{i.ask}"}, {"go": "{after}"}], "children": [
             {"type": "icon", "name": "{i.icon}", "size": 16, "color": "muted"},
             {"type": "text", "w": "fill", "text": "{i.title}"},
             {"type": "icon", "key": "go", "name": "arrow-right", "size": 14, "color": "muted"}
-          ]}
-        ]}
-      ]},
-      {"type": "col", "key": "views", "w": "fill", "gap": 0, "children": [
-        {"type": "text", "text": "Your views", "size": "sm", "color": "muted"},
-        {"type": "space", "h": 8},
-        {"type": "each", "from": "views", "as": "v", "where": {"id": {"not": ["shell", "home", "chat"]}, "hidden": {"not": true}}, "children": [
-          {"type": "divider"},
-          {"type": "row", "w": "fill", "pad": [0, {"when": "{screen.narrow}", "then": 14, "else": 11}], "gap": 12, "radius": 0, "align": "center", "do": [{"go": "{v.id}"}], "children": [
-            {"type": "icon", "name": "{v.icon|file}", "size": 16, "color": "muted"},
-            {"type": "text", "text": "{v.title|Untitled}"},
-            {"type": "space"},
-            {"type": "text", "key": "about", "text": "{v.about}", "size": "sm", "color": "muted", "if": "{v.about}"}
           ]}
         ]}
       ]}
     ]}
   ]
 }}"##
+
+/// A feed or cron `t` that fails, and the way to it.
+priv const HOME_FAILED: str = r##"
+{"type": "divider"},
+{"type": "row", "w": "fill", "pad": [0, 14], "gap": 12, "radius": 0, "align": "start", "wrap": false, "label": "Open {t.title} in Settings", "do": [{"set": {"section": "tides", "open": ""}}, {"go": "settings"}], "children": [
+  {"type": "col", "w": 16, "h": 20, "align": "center", "justify": "center", "children": [{"type": "col", "w": 6, "h": 6, "radius": 3, "bg": "bad"}]},
+  {"type": "col", "w": "fill", "gap": 3, "children": [
+    {"type": "text", "w": "fill", "text": "{t.title|An automation} is failing"},
+    {"type": "text", "w": "fill", "text": "{t.why}", "size": "sm", "color": "muted"}
+  ]}
+]}"##
+
+priv fn home() -> str { HOME.replace("@FAILED@", HOME_FAILED) }

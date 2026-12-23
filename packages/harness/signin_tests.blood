@@ -1,0 +1,269 @@
+/// Signing in and out with fake programs that print what the real ones were recorded to print
+/// (Claude Code 2.1.355, Codex 0.179.0, agy 1.6.2, OpenCode 2.6.7) in a home folder of their own.
+/// What they do with a wrong code is a guess, so both ways are here: Claude's ends, agy's asks again.
+namespace harness
+
+priv const DOOR_CLAUDE: str = r#"#!/bin/sh
+case "$*" in
+  "auth status --json")
+    if [ -f "$HOME/in" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","email":"someone@example.com","orgId":"org-77","orgName":"Someone","subscriptionType":"max"}'
+    else echo '{"loggedIn":false,"authMethod":"none"}'; exit 1; fi;;
+  "auth login --claudeai")
+    [ "$BROWSER" = true ] || echo "a browser opened"
+    n=$(cat "$HOME/tries" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$HOME/tries"
+    printf 'Opening browser to sign in…\nIf the browser did not open, visit:\nhttps://claude.ai/oauth/'; sleep 0.2
+    printf 'authorize?try=%s\nPaste code here if prompted > ' $n
+    read -r code
+    if [ "$code" = good-code ]; then touch "$HOME/in"; echo 'Login successful.'; else echo "Login failed: $code"; exit 1; fi;;
+  "auth logout") rm -f "$HOME/in";;
+  *) exit 9;;
+esac
+"#
+
+priv const DOOR_AGY: str = r#"#!/bin/sh
+case "$*" in
+  "login --status") if [ -f "$HOME/in" ]; then echo 'Signed in as someone@example.com (Google OAuth).'; else echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1; fi;;
+  "login --no-browser")
+    printf 'Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?state=1\n\n'
+    while :; do
+      printf 'Paste the authorization code (or full callback URL) and press Enter:\n'
+      read -r code || { echo 'Error: login cancelled: no authorization code was entered'; exit 1; }
+      [ "$code" = good-code ] && { touch "$HOME/in"; exit 0; }
+      echo 'Error: that code is not valid'
+    done;;
+  "logout") exit 3;;
+  "usage --json") echo x >> "$HOME/asked"; echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.7434,"reset_time":"2020-12-27T01:11:07Z"},{"name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}]}]}}}';;
+esac
+"#
+
+/// `approve` in the home folder is the person entering the code on the page.
+priv const DOOR_CODEX: str = r#"#!/bin/sh
+[ "$1" = app-server ] || exit 9
+while read -r line; do case "$line" in
+  *'"initialize"'*) echo '{"id":1,"result":{"userAgent":"vampi"}}'; echo '{"method":"remoteControl/status/changed","params":{}}';;
+  *account/read*) if [ -f "$HOME/in" ]; then echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"someone@example.com","planType":"pro"},"requiresOpenaiAuth":true}}'
+    else echo '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'; fi;;
+  *rateLimits*) echo '{"id":2,"result":{"accountId":"id-77","rateLimits":{"primary":{"usedPercent":47,"windowDurationMins":10080,"resetsAt":1},"secondary":null}}}';;
+  *chatgptDeviceCode*)
+    if [ -f "$HOME/refuse" ]; then echo '{"id":2,"error":{"code":-1,"message":"device code request failed with status 403"}}'; continue; fi
+    echo '{"id":2,"result":{"type":"chatgptDeviceCode","loginId":"L1","verificationUrl":"https://auth.openai.com/codex/device","userCode":"HB0Z-10SIB"}}'
+    (while [ ! -f "$HOME/approve" ]; do sleep 0.1; done; touch "$HOME/in"; echo '{"method":"account/login/completed","params":{"loginId":"L1","success":true,"error":null}}') & p=$!;;
+  *apiKey*) case "$line" in *'"sk-good"'*) touch "$HOME/in"; echo '{"id":2,"result":{"type":"apiKey"}}';; *) echo '{"id":2,"error":{"code":-1,"message":"bad key sk-wrong"}}';; esac;;
+  *login/cancel*L1*) touch "$HOME/cancelled";;
+  *account/logout*) rm -f "$HOME/in"; echo '{"id":2,"result":{}}';;
+esac; done
+[ -z "$p" ] || kill $p 2>/dev/null
+"#
+
+priv const DOOR_OPENCODE: str = r#"#!/bin/sh
+case "$*" in
+  "--standalone auth list --format json") cat "$HOME/list" 2>/dev/null || echo '[]';;
+  *"auth login openai "*) echo x >> "$HOME/tries"; printf '│\n■  Service is down\n│\n└  Failed\n\n'; exit 1;;
+  "auth login opencode --method device") printf '│\n■  Authentication method not found: device. Available: key\n│\n└  Failed\n\n'; exit 1;;
+  "--standalone auth login opencode --method device")
+    printf '┌  Connect an integration\n\033[?25l│\n◒  Starting authorization\033[999D\033[J◇  Authorization started\n\033[?25h│\n'
+    printf '●  Enter code: KCDQ-KCVW\n│\n●  https://opencode.ai/console/device?user_code=KCDQ-KCVW\n│\n◇  Waiting for authorization...\n'
+    while [ ! -f "$HOME/approve" ]; do sleep 0.1; done
+    echo '[{"id":"opencode","name":"OpenCode","connections":[{"type":"credential","id":"c1","label":"someone@example.com","method":"oauth"}]}]' > "$HOME/list";;
+  "--standalone auth logout opencode c1") echo '[]' > "$HOME/list";;
+  *) exit 9;;
+esac
+"#
+
+/// Something a person does once the news contains `on`: `type X`, `stop`, or `make X`, a file.
+priv struct Move { on: str, act: str }
+
+/// Does one chore with one fake program. `files` are there from the start. Returns the news, one
+/// line each, and then the files in the home folder.
+priv fn played(agent: str, task: str, value: str, files: Vec<(str, str)>, moves: Vec<Move>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("vampi-signin")?
+    defer std.r#test.TempDir.close(move dir)?
+    let home = dir.path()
+    match agent {
+        "claude" => program("$home/bin", "claude", DOOR_CLAUDE)?,
+        "codex" => program("$home/bin", "codex", DOOR_CODEX)?,
+        "antigravity" => program("$home/bin", "agy", DOOR_AGY)?,
+        _ => program("$home/bin", "opencode", DOOR_OPENCODE)?,
+    }
+    for f in files { std.sys.write_text("$home/${f.0}", f.1)? }
+    let env = std.sys.EnvMap.from([("PATH", "$home/bin:/usr/bin:/bin"), ("HOME", home.clone())]) ?? std.sys.EnvMap.empty()
+    let control = provide { std.sys.Env.Fixed(env) } { Control.new() }
+    let ch: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    let out = act_out(Chore { agent: agent.clone(), task: task.clone(), value: value.clone() }, ch, control, moves, home)
+    let _ = std.sync.Channel.into_vec(move ch)
+    Control.release(move control)
+    let left = std.sys.command("/bin/ls")
+    left.args = [home.clone()]
+    "$out\nfiles: ${std.sys.Process.run_status(left)?.stdout.replace("\n", " ")}"
+}
+
+priv fn chore_to_end(c: Chore, sink: std.sync.Sink<News>, control: Control) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    chore(c, sink, control)
+    tell(sink, "end", obj([]))
+}
+
+priv fn act_out(c: Chore, ch: std.sync.Channel<News>, control: Control, moves: Vec<Move>, home: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let sink = ch.sink()
+    let out: Vec<str> = []
+    scope {
+        let t = fork { chore_to_end(c, sink, control) }
+        let at: u64 = 0
+        let since = std.sys.Clock.now()
+        loop {
+            let n = match ch.try_recv() { .Ok(x) => move x, .Err(_) => {
+                // Something hangs: end it, so that the test fails with what was said so far.
+                if std.sys.Clock.now() - since > 20_000_000_000 { control.stop(chore_name(c.agent)) }
+                std.sys.Clock.sleep(std.time.millis(10))
+                continue
+            } }
+            if n.agent == "end" { break }
+            let line = n.fields.encode()
+            if at < moves.len() && line.contains(moves[at].on) {
+                let act = moves[at].act.clone()
+                at += 1
+                if act == "stop" { control.stop(chore_name(c.agent)) }
+                else if act.starts_with("type ") { if !control.answer(chore_name(c.agent), act[5..act.len()].clone()) { out.push("nobody waits for this") } }
+                else { let _ = try std.sys.write_text("$home/${act[5..act.len()]}", "") }
+            }
+            out.push(line)
+        }
+        std.tasks.Task.join_ok(move t)
+    }
+    std.sync.Sink.release(move sink)
+    std.text.join(out, "\n")
+}
+
+/// The part of a last line that ends every task.
+priv const ENDED: str = r#"{"task":"","step":"","trouble":"","link":null,"code":null,"wants_code":null,"#
+
+test "Claude: a pasted code signs in, and a wrong one gets a new page" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = played("claude", "sign_in", "", [], [
+            Move { on: "try=1\",\"code\":null,\"wants_code\":true", act: "type two words" },
+            Move { on: "not a code", act: "type bad-code" },
+            Move { on: "try=2\",\"code\":null,\"wants_code\":true", act: "type good-code" },
+        ])?
+        assert said.contains(WAIT_PASTE) && said.contains(r#"{"step":"That code did not work. Open the page again and paste the new code.","link":"https://claude.ai/oauth/authorize?try=2""#)
+        assert said.contains(ENDED) && said.contains(r#""account":"in","plan":"Claude Max""#)
+        // Neither a code nor anything about the person.
+        for x in ["bad-code", "good-code", "@", "org-77", "Someone", "a browser opened"] { assert !said.contains(x) }
+    }
+}
+
+test "Antigravity: a program that asks again keeps its page" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = played("antigravity", "sign_in", "google", [], [
+            Move { on: "\"wants_code\":true", act: "type bad-code" }, Move { on: WRONG_CODE, act: "type good-code" },
+        ])?
+        assert said.contains(r#"paste the new code.","link":"https://accounts.google.com/o/oauth2/auth?state=1","code":null,"wants_code":true"#)
+        assert said.contains(r#""account":"in","plan":"Google account""#) && !said.contains("@")
+    }
+}
+
+test "Codex: a code to enter elsewhere, a key, a refusal and a cancel" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = played("codex", "sign_in", "", [], [Move { on: "HB0Z", act: "make approve" }])?
+        assert said.contains(r#""link":"https://auth.openai.com/codex/device","code":"HB0Z-10SIB","wants_code":null"#)
+        assert said.contains(ENDED) && said.contains(r#""account":"in","plan":"ChatGPT Pro""#) && !said.contains("@")
+        let key = played("codex", "sign_in", "key", [], [Move { on: "\"wants_code\":true", act: "type sk-wrong" }, Move { on: "did not take", act: "type sk-good" }])?
+        assert key.contains(ENDED) && key.contains(r#""account":"in""#) && !key.contains("sk-")
+        assert played("codex", "sign_in", "", [("refuse", "")], [])?.contains("Turn on device code sign-in")
+        let stopped = played("codex", "sign_in", "", [], [Move { on: "HB0Z", act: "stop" }])?
+        assert stopped.contains(ENDED) && stopped.contains(r#""account":"out""#) && stopped.contains("cancelled")
+    }
+}
+
+test "OpenCode: its own page with the code, and keys only in a terminal" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = played("opencode", "sign_in", "", [], [Move { on: "\"code\":\"KCDQ-KCVW\"", act: "make approve" }])?
+        assert said.contains(r#""link":"https://opencode.ai/console/device?user_code=KCDQ-KCVW","code":"KCDQ-KCVW""#)
+        assert said.contains(ENDED) && said.contains(r#""account":"in","plan":"OpenCode""#) && !said.contains("@")
+        assert played("opencode", "sign_in", "openai", [], [])?.contains("It said: Service is down")
+        assert played("opencode", "sign_in", "terminal", [], [])?.contains("run `opencode auth login`")
+        assert played("opencode", "sign_in", "nonsense", [], [])?.contains("no way to sign in called `nonsense`")
+    }
+}
+
+test "a cancel ends the program and leaves nothing on the record" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = played("claude", "sign_in", "", [], [Move { on: "\"wants_code\":true", act: "stop" }])?
+        assert said.contains(ENDED) && said.contains(r#""account":"out""#)
+    }
+}
+
+test "a sign-in ends when the person signed in elsewhere, or took too long" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vampi-signin")?
+        defer std.r#test.TempDir.close(move dir)?
+        let home = dir.path()
+        program("$home/bin", "claude", DOOR_CLAUDE)?
+        let env = std.sys.EnvMap.from([("PATH", "/usr/bin:/bin"), ("HOME", home.clone())]) ?? std.sys.EnvMap.empty()
+        provide { std.sys.Env.Fixed(env) } {
+            let control = Control.new()
+            let f = Flow { agent: "claude", name: "Claude Code", path: "$home/bin/claude", until: std.sys.Clock.now() + SIGN_IN_NS, watch: true }
+            assert cut(mut f, control) is .None
+            let _ = try std.sys.write_text("$home/in", "")
+            // It waits its turn, then sees it.
+            assert cut(mut f, control) is .None
+            f.look_at = 0
+            assert cut(mut f, control) is .Some(.In)
+            f.until = 0
+            assert cut(mut f, control) is .Some(.Late)
+            Control.release(move control)
+        }
+    }
+}
+
+test "signing out runs the vendor's own command and says when that failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for agent in ["claude", "codex"] {
+            let said = played(agent, "sign_out", "", [("in", "")], [])?
+            assert said.contains(ENDED) && said.contains(r#""account":"out","plan":"","limits":null"#)
+        }
+        let failed = played("antigravity", "sign_out", "", [("in", "")], [])?
+        assert failed.contains("Antigravity could not sign out") && failed.contains(r#""account":"in""#)
+        let one = r#"{"id":"opencode","name":"OpenCode","connections":[{"type":"credential","id":"c1"}]}"#
+        assert played("opencode", "sign_out", "", [("list", "[$one]")], [])?.contains(r#""account":"out""#)
+        let two = r#"[ONE,{"id":"xai","name":"xAI","connections":[{"type":"credential","id":"c2"}]}]"#.replace("ONE", one)
+        let said = played("opencode", "sign_out", "", [("list", two.clone())], [])?
+        assert said.contains("more than one account") && said.contains(r#""plan":"OpenCode, xAI""#)
+        assert !played("opencode", "sign_out", "opencode", [("list", two)], [])?.contains("more than one")
+    }
+}
+
+test "a look at the account tells the ways in, the plan and its limits" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let codex = played("codex", "account", "", [("in", "")], [])?
+        assert codex.contains(r#""methods":[{"id":"device","name":"ChatGPT""#) && codex.contains(r#""limits":[{"name":"Weekly","used":47,"resets":""}]"#)
+        assert !codex.contains("id-77") && !codex.contains("@")
+        let agy = played("antigravity", "usage", "", [("in", "")], [])?
+        assert agy.contains(r#"{"limits":[{"name":"Gemini Models, weekly","used":26,"resets":""},{"name":"Gemini Models, 5 hours","used":0,"resets":""}]}"#)
+        assert played("claude", "account", "", [], [])?.contains(r#""account":"out","plan":"","limits":null"#)
+        assert !played("claude", "usage", "", [("in", "")], [])?.contains("limits")
+    }
+}
+
+test "limits are read at most every few minutes, and again for another account" {
+    provide { std.sys.Host } {
+        let control = Control.new()
+        assert is_usage_due(control, "codex", 1000, 500) && !is_usage_due(control, "codex", 1400, 500)
+        assert is_usage_due(control, "antigravity", 1400, 500) && is_usage_due(control, "codex", 1500, 500)
+        forget_usage(control, "codex")
+        assert is_usage_due(control, "codex", 1501, 500)
+        Control.release(move control)
+    }
+}
+
+test "only a vendor's page is a link, and only whole lines count" {
+    assert page_in("visit https://claude.ai/oauth/auth").link == ""
+    assert page_in("see https://evil.example/claude.ai\nhttps://notclaude.ai/x\nhttps://claude.ai@evil.example/\n").link == ""
+    let p = page_in("●  Open https://accounts.x.ai/oauth2/device on any device and enter code: B2XT-HH8D\n│\n●  https://accounts.x.ai/oauth2/device?user_code=B2XT-HH8D\n")
+    assert p.link.ends_with("user_code=B2XT-HH8D") && p.code == "B2XT-HH8D" && !p.wants_code
+}
+
+test "words for plans, and for chats that need a sign-in" {
+    assert plan_words("ChatGPT", "plus") == "ChatGPT Plus" && plan_words("Claude", "") == "Claude"
+    assert plan_words("ChatGPT", "self_serve_business_usage_based") == "ChatGPT"
+    assert wants_sign_in("Not logged in · Please run /login") && wants_sign_in("Codex is not signed in. Sign in from Settings, or run `codex login`.")
+    assert !wants_sign_in("You have reached your weekly limit") && !wants_sign_in("")
+}
