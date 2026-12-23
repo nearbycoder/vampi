@@ -25,7 +25,7 @@ const SHAPES = new Map(Object.entries({
 }).map(([k, v]) => [k, set(v)]))
 const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
 const WORDS = set('Text Entry Markdown'), own = '$own'
-function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2, fast = null }) {
+function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2, fast = null, hosted = false }) {
   const size = { width: 1200, height: 800, ...given }
   let clock = now, acts = [], uid = 0
   const screen = { width: size.width, height: size.height, narrow: size.width < 720 }
@@ -152,7 +152,8 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // `kits` says which parts each file of the kit has: { 'kit/show': ['Badge', …] }.
   const kit = {}
   for (const n of Object.values(kits).flat()) if (!(n in box)) box[n] = KIT(n)
-  const loadKit = () => { for (const p of Object.keys(kits)) for (const [n, f] of Object.entries(load(p).exports)) kit[n] = f }
+  // The files of the kit are all there is under `kit/`. A name the engine has itself stays the engine's.
+  const loadKit = () => { for (const p of Object.keys(kits)) for (const [n, f] of Object.entries(load(p).exports)) { kit[n] = f; if (!(n in box)) box[n] = KIT(n) } }
 
   // ---- styles: a scope is a style laid over the one around it, with the parts it replaces
   const merge = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b ?? {})) o[k] = v && typeof v === 'object' && !Array.isArray(v) && a?.[k] && typeof a[k] === 'object' ? { ...a[k], ...v } : v; return o }
@@ -380,13 +381,15 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   let sent = 0
 
   // ---- one draw
-  let handlers = [], dues = new Map(), again = 0, checked = 0
+  let handlers = [], acted = false, dues = new Map(), again = 0, checked = 0
   const ran = new Map()
   const equal = (a, b) => a === b || a.length === b.length && a.every((r, i) => r === b[i])
   const refresh = () => {
-    const day = Math.floor(clock / 864e5), news = checked !== changes
+    // What reads the time with `now()` follows it after a press or a timer; when only records came, a second late will do.
+    const day = Math.floor(clock / 864e5), news = checked !== changes, late = acted ? 0 : 1000
+    acted = false
     for (const c of busy) if (!c.stale) {
-      if (c.clock !== undefined && c.clock !== clock || c.day !== undefined && c.day !== day || c.stills && news) stale(c)
+      if (c.clock !== undefined && c.clock !== clock && clock - c.clock >= late || c.day !== undefined && c.day !== day || c.stills && news) stale(c)
       else if (news) for (const a of c.asked) {
         if (typeof a[1] !== 'object') { const l = rowsOf(a[0]); if (l[find(l, a[1])] !== a[2]) { stale(c); break } }
         else { const rows = answer(a[0], a[1]); if (!equal(rows, a[2])) { stale(c); break } a[2] = rows }
@@ -422,7 +425,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
-    begin(s = style) { style = s; whole = true; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
+    begin(s = style, files) { style = s; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); stills.clear(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopes.base, style); return engine },
     forget(paths) { whole = true; stills.clear(); for (const p of paths) modules.delete(p) },
     draw() {
       try {
@@ -433,9 +436,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       } catch (e) { whole = true; throw e } finally { again = 0 }
     },
     // Runs what a person did: `n.on.press` and so on hold the number of what to run.
-    fire(id, ...args) { const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
-    key(k) { for (const [q, f] of top ? each(top, 'keys', []) : []) if (q === k || q === '*') f(k); return state.dirty },
-    pass(ms) { const end = clock + ms; let now = timers(); const due = new Map([...now].map(([k, t]) => [k, clock + t.ms])); while (true) { const next = [...due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > end) break; clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); due.set(next[0], clock + t.ms) } else due.delete(next[0]); if (state.dirty) { engine.draw(); now = timers() } } clock = end },
+    fire(id, ...args) { acted = true; const f = handlers[id]; if (!f) return; f(...args); return state.dirty },
+    key(k) { acted = true; for (const [q, f] of top ? each(top, 'keys', []) : []) if (q === k || q === '*') f(k); return state.dirty },
+    pass(ms) { acted = true; const end = clock + ms; let now = timers(); const due = new Map([...now].map(([k, t]) => [k, clock + t.ms])); while (true) { const next = [...due].sort((a, b) => a[1] - b[1])[0]; if (!next || next[1] > end) break; clock = next[1]; const t = now.get(next[0]); if (t) { t.f(); due.set(next[0], clock + t.ms) } else due.delete(next[0]); if (state.dirty) { engine.draw(); now = timers() } } clock = end },
     resize(w, h) { size.width = screen.width = w; size.height = screen.height = h; screen.narrow = w < 720; state.dirty = true },
 
     // ---- for a client, which has the time, the records and the sizes
@@ -446,8 +449,11 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       let at; for (const d of dues.values()) if (at === undefined || d.at < at) at = d.at
       return at
     },
+    // The time, as handlers and the next draw see it.
+    at(now) { clock = Math.max(clock, now) },
+    run(f, ...args) { acted = true; f(...args); return state.dirty },
     // Runs each timer that is due once, however long the client was away.
-    tick(now) { engine.due(); clock = Math.max(clock, now); const all = timers(); for (const [k, d] of dues) if (d.at <= clock) { d.at = Math.max(d.at + d.ms, clock + 1); all.get(k)?.f() } return state.dirty },
+    tick(now) { engine.due(); clock = Math.max(clock, now); const all = timers(); for (const [k, d] of dues) if (d.at <= clock) { acted = true; d.at = Math.max(d.at + d.ms, clock + 1); all.get(k)?.f() } return state.dirty },
     sized(k, z) { const had = sizes.get(k) ?? {}; if (Object.keys(z).every(p => had[p] === z[p])) return state.dirty; sizes.set(k, { ...had, ...z }); const c = comps.get(sized.get(k)); if (c) { stale(c); state.dirty = true } return state.dirty },
     savedNow(k) { for (const c of busy) if (c.saved.includes(k)) stale(c) },
     setSaved(o) { for (const [k, v] of Object.entries(o)) { if (v === null || v === undefined) delete saved[k]; else saved[k] = v; engine.savedNow(k) } state.dirty = true },
@@ -467,8 +473,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     plain() { return JSON.stringify(engine.tree, (k, v) => typeof v === 'function' ? 1 : v) },
     fireAt(k, on, ...args) {
       const seek = l => { for (const n of l ?? []) { if (n.k === k && n.on?.[on] !== undefined) return n; const m = seek(n.kids) ?? seek(n.runs); if (m) return m } }
-      const f = seek(engine.tree.kids)?.on[on]; (typeof f === 'function' ? f : handlers[f])?.(...args); return state.dirty
+      const f = seek(engine.tree.kids)?.on[on]; acted = true; (typeof f === 'function' ? f : handlers[f])?.(...args); return state.dirty
     },
   }
+  engine.hosted = hosted
   return engine
 }
