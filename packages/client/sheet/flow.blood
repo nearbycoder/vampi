@@ -1,0 +1,770 @@
+/// Where everything goes: the rules of docs/PAGES.md "Boxes", with the finer points as browsers have
+/// them, which is what `lab/ref/html.mjs` shows.
+///
+/// A width never depends on a height, so four passes over the nodes are enough and each costs the
+/// same per node however deep the page is: how wide things want to be (children first), how wide they
+/// are (parents first), how tall that makes them (children first), and how tall and where they are
+/// (parents first). A parent comes before its children in the list, so passes need no recursion.
+namespace vampi_client.sheet
+
+/// What layout knows of a node. `x` and `y` are in its parent's box; a layer's are on the screen.
+@derive(Copy)
+pub struct Spotted {
+    x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0
+    /// How wide and how tall it would be if nothing held it back.
+    want_w: f32 = 0.0, want_h: f32 = 0.0
+    /// Its text in [[Type.paras]].
+    para: u32 = NONE
+    /// The row of a wrapped line or a grid it is in.
+    line: u32 = 0
+    /// How far down and to the right what is in it reaches, seen from its own corner.
+    deep: f32 = 0.0, far: f32 = 0.0
+    /// Its first text's line, from its top.
+    base: f32 = 0.0
+}
+
+/// A node on the line that is being shared out.
+@derive(Copy)
+priv struct Item { node: u32, base: f32, size: f32, least: f32, most: f32, grow: f32, shrink: f32, set: bool = false }
+
+/// The rows of a list that are not all here.
+@derive(Copy)
+pub struct Rows { node: u32, slot: f32 }
+
+pub struct Flow {
+    at: Vec<Spotted> = []
+    rows: Vec<Rows> = []
+    width: f32 = 0.0, height: f32 = 0.0
+    /// What the edges of the screen take: a notch, a home bar. Top, right, bottom, left.
+    safe: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    /// How long the page itself is.
+    long: f32 = 0.0
+    priv items: Vec<Item> = []
+    priv lines: Vec<f32> = []
+    priv told: Told = Told {}
+}
+
+pub const ICON: f32 = 18.0
+pub const DRAW_H: f32 = 160.0
+pub const TRUSTED_PAD: [f32; 4] = [9.0, 16.0, 9.0, 16.0]
+
+/// Whether a node takes a place in its parent.
+fn Node.flows(n: Node) -> bool { !n.free && !(n.kind is .Layer | .Run | .Other) && !n.kind.shape() }
+pub fn Node.scrolls(n: Node) -> bool { n.kind is .Scroll | .List }
+/// It holds what is in it to its own box.
+pub fn Node.holds(n: Node) -> bool { n.scrolls() || n.clip }
+/// Its children stand side by side.
+priv fn Node.sideways(n: Node) -> bool { n.kind is .Row || (n.kind is .Scroll && n.across) }
+priv fn Node.boxed(n: Node) -> bool { n.kind is .Col | .Row | .Grid | .Stack | .Scroll | .List | .Draw | .Entry | .Markdown | .Code | .Outlet }
+
+fn Node.side_w(n: Node) -> f32 { n.pad[1] + n.pad[3] + n.edge[1] + n.edge[3] }
+fn Node.side_h(n: Node) -> f32 { n.pad[0] + n.pad[2] + n.edge[0] + n.edge[2] }
+
+priv fn held(v: f32, least: Dim, most: Dim, room: f32) -> f32 {
+    let x = v
+    match most { .Pt(m) => { x = std.num.min<f32>(x, m) }, .Part(p) => { if room >= 0.0 { x = std.num.min<f32>(x, p * room) } }, _ => {} }
+    match least { .Pt(m) => { x = std.num.max<f32>(x, m) }, .Part(p) => { if room >= 0.0 { x = std.num.max<f32>(x, p * room) } }, _ => {} }
+    x
+}
+priv fn low(least: Dim, room: f32) -> f32 { match least { .Pt(m) => m, .Part(p) => p * std.num.max<f32>(room, 0.0), _ => 0.0 } }
+priv fn high(most: Dim, room: f32) -> f32 { match most { .Pt(m) => m, .Part(p) => if room >= 0.0 { p * room } else { std.f32.MAX }, _ => std.f32.MAX } }
+
+/// Whether a node that stands under others is as wide as they allow.
+priv fn Node.fills(n: Node) -> bool { n.w is .Fill || n.grow > 0.0 || (n.w is .None && n.boxed()) }
+/// Whether a node in a row takes what is left there.
+priv fn Node.takes(n: Node) -> bool {
+    n.w is .Fill || n.grow > 0.0 || (n.w is .None && (n.kind is .Entry | .Scroll | .List | .Grid || (n.kind is .Space && n.h is .None)))
+}
+
+pub fn Flow.new() -> Flow { Flow {} }
+
+/// Lays the whole tree out. True when the host has to measure words first, and then nothing is placed.
+pub fn Flow.lay(mut f: Flow, t: Tree, mut y: Type, width: f32, height: f32) -> bool {
+    f.width = width
+    f.height = height
+    f.at.clear()
+    f.at.reserve(t.nodes.len())
+    for _ in 0..t.nodes.len() { f.at.push(Spotted {}) }
+    f.rows.clear()
+    y.begin()
+    f.read_texts(t, mut y)
+    if y.wants.len() > 0 { return true }
+    f.want_widths(t, y)
+    f.give_widths(t)
+    f.want_heights(t, mut y)
+    f.give_heights(t, y)
+    f.reach(t)
+    y.wants.len() > 0
+}
+
+/// Lays out again in another size of the screen, or after words were measured.
+priv fn Flow.read_texts(mut f: Flow, t: Tree, mut y: Type) {
+    let base = t.typo()
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if n.kind is .Text {
+            f.told.clear()
+            f.told.folds = n.lines > 0
+            let own = base.within(n)
+            if n.end == i.to_u32() + 1 { f.told.add(t.text_of(n.text), own) } else { f.tell(t, i, own) }
+            f.at[i].para = y.para(f.told)
+        } else if n.kind is .Trusted {
+            f.told.clear()
+            f.told.folds = true
+            f.told.add(t.text_of(n.label), base.within(Node { weight: 600, size: n.size }))
+            f.at[i].para = y.para(f.told)
+        } else if n.kind is .Entry && !n.hidden() {
+            f.told.clear()
+            f.told.folds = n.lines == 0
+            let own = base.within(n)
+            f.told.add(t.text_of(if n.value.len > 0 { n.value } else { n.hint }), own)
+            f.at[i].para = y.para(f.told)
+        }
+    }
+}
+fn Node.hidden(n: Node) -> bool { false }
+
+/// The runs inside node `i`, each in the style of what it is in.
+priv fn Flow.tell(mut f: Flow, t: Tree, i: u64, typo: Typo) {
+    let j = i + 1
+    let end = t.nodes[i].end.to_u64()
+    while j < end {
+        let n = t.nodes[j]
+        let own = typo.within(n)
+        if n.end.to_u64() == j + 1 { f.told.add(t.text_of(n.text), own) } else { f.tell(t, j, own) }
+        j = n.end.to_u64()
+    }
+}
+
+// 1. How wide things want to be
+
+priv fn Flow.want_widths(mut f: Flow, t: Tree, y: Type) {
+    let i = t.nodes.len()
+    while i > 0 {
+        i -= 1
+        let n = t.nodes[i]
+        if n.kind is .Run | .Other || n.kind.shape() { continue }
+        let w = match n.w { .Pt(v) => v, _ => f.content_w(t, y, i, n) + n.side_w() }
+        f.at[i].want_w = std.num.max<f32>(held(w, n.min_w, n.max_w, -1.0), 0.0)
+    }
+}
+
+priv fn Flow.content_w(mut f: Flow, t: Tree, y: Type, i: u64, n: Node) -> f32 {
+    match n.kind {
+        .Text => { return y.paras[f.at[i].para.to_u64()].wide }
+        .Trusted => { return y.paras[f.at[i].para.to_u64()].wide + TRUSTED_PAD[1] + TRUSTED_PAD[3] + (if n.icon.len > 0 { 24.0 } else { 0.0 }) }
+        .Icon => { return if n.size > 0.0 { n.size } else { ICON } }
+        .Entry => { return if n.size > 0.0 { n.size * 12.0 } else { t.size * 12.0 } }
+        .Draw => { return if n.view_w > 0.0 && n.view_h > 0.0 { (match n.h { .Pt(h) => h, _ => DRAW_H }) * n.view_w / n.view_h } else { 300.0 } }
+        .Image | .Space | .Outlet => { return 0.0 }
+        _ => {}
+    }
+    let j = i + 1
+    let end = n.end.to_u64()
+    let most: f32 = 0.0
+    let sum: f32 = 0.0
+    let count: u64 = 0
+    while j < end {
+        let k = t.nodes[j]
+        if k.flows() {
+            most = std.num.max<f32>(most, f.at[j].want_w)
+            sum += f.at[j].want_w
+            count += 1
+        }
+        j = k.end.to_u64()
+    }
+    if count == 0 { return 0.0 }
+    if n.sideways() { return sum + n.gap * (count - 1).to_f32() }
+    if n.kind is .Grid {
+        if n.tracks.len > 0 {
+            let all: f32 = 0.0
+            for q in 0..n.tracks.len.to_u64() { all += match t.tracks[n.tracks.at.to_u64() + q] { .Pt(v) => v, _ => most } }
+            return all + n.gap * (n.tracks.len - 1).to_f32()
+        }
+        let cols = if n.min_col > 0.0 { std.num.min<u64>(count, 1) } else if n.cols > 0 { n.cols.to_u64() } else { 2 }
+        return most * cols.to_f32() + n.gap * (cols - 1).to_f32()
+    }
+    most
+}
+
+// 2. How wide they are
+
+priv fn Flow.give_widths(mut f: Flow, t: Tree) {
+    let i: u64 = 0
+    // The page itself is a column.
+    let inner = f.width - f.safe[1] - f.safe[3]
+    while i < t.nodes.len() {
+        let n = t.nodes[i]
+        if n.kind is .Run | .Other || n.kind.shape() { i = n.end.to_u64(); continue }
+        if n.kind is .Layer { f.at[i].w = f.layer_w(n, i) }
+        else if n.parent == NONE { f.at[i].w = f.width_in(n, i, inner, false) }
+        f.share_width(t, i, n)
+        i += 1
+    }
+}
+
+priv fn Flow.layer_w(f: Flow, n: Node, i: u64) -> f32 {
+    let room = f.width
+    let w = match n.w { .Pt(v) => v, .Part(p) => p * room, .Fill => room, _ => f.at[i].want_w }
+    std.num.min<f32>(held(w, n.min_w, n.max_w, room), room)
+}
+
+/// How wide a node is that stands under others with `room` for it.
+priv fn Flow.width_in(f: Flow, n: Node, i: u64, room: f32, stretch: bool) -> f32 {
+    let w = match n.w {
+        .Pt(v) => v
+        .Part(p) => p * room
+        _ => if n.fills() || (stretch && !(n.w is .Hug) && !(n.kind is .Icon | .Image | .Trusted)) { room } else { std.num.min<f32>(f.at[i].want_w, room) }
+    }
+    std.num.max<f32>(held(w, n.min_w, n.max_w, room), 0.0)
+}
+
+priv fn Flow.share_width(mut f: Flow, t: Tree, i: u64, n: Node) {
+    if n.end.to_u64() == i + 1 || n.kind is .Text | .Draw { return }
+    let inner = std.num.max<f32>(f.at[i].w - n.side_w(), 0.0)
+    let end = n.end.to_u64()
+    if n.sideways() { f.share_row(t, i, n, inner) }
+    if n.kind is .Grid { f.share_grid(t, i, n, inner) }
+    let j = i + 1
+    while j < end {
+        let k = t.nodes[j]
+        if k.free && !(k.kind is .Layer) {
+            // It stands in the box within the border, whatever the padding is.
+            let room = std.num.max<f32>(f.at[i].w - n.edge[1] - n.edge[3], 0.0)
+            let w = match k.w { .Pt(v) => v, .Part(p) => p * room, _ => if k.fills() { room } else { std.num.min<f32>(f.at[j].want_w, std.num.max<f32>(room - k.x, 0.0)) } }
+            f.at[j].w = std.num.max<f32>(held(w, k.min_w, k.max_w, room), 0.0)
+        } else if k.flows() && !n.sideways() && !(n.kind is .Grid) {
+            f.at[j].w = f.width_in(k, j, inner, n.align is .Stretch)
+        }
+        j = k.end.to_u64()
+    }
+}
+
+/// Shares a line among what is on it: what grows takes what is left, and what gives way shares what
+/// is missing by how large it is.
+priv fn share(mut items: Vec<Item>, from: u64, to: u64, room: f32) {
+    let sum: f32 = 0.0
+    for q in from..to { items[q].size = std.num.min<f32>(std.num.max<f32>(items[q].base, items[q].least), std.num.max<f32>(items[q].most, items[q].least)); sum += items[q].size }
+    let growing = sum < room
+    for q in from..to {
+        let it = items[q]
+        items[q].set = if growing { it.grow == 0.0 || it.base > it.size } else { it.shrink == 0.0 || it.base < it.size }
+    }
+    loop {
+        let left = room
+        let parts: f32 = 0.0
+        let open = false
+        for q in from..to {
+            if items[q].set { left -= items[q].size } else { left -= items[q].base; parts += if growing { items[q].grow } else { items[q].shrink * items[q].base }; open = true }
+        }
+        if !open { break }
+        if growing && parts < 1.0 { left = left * parts }
+        // Who goes over a limit stays there, and the others share again.
+        let off: f32 = 0.0
+        for q in from..to {
+            if items[q].set { continue }
+            let by = if parts <= 0.0 { 0.0 } else if growing { std.num.max<f32>(left, 0.0) * items[q].grow / parts } else { std.num.min<f32>(left, 0.0) * items[q].shrink * items[q].base / parts }
+            let want = items[q].base + by
+            items[q].size = std.num.max<f32>(std.num.min<f32>(want, items[q].most), items[q].least)
+            off += items[q].size - want
+        }
+        let done = true
+        for q in from..to {
+            if items[q].set { continue }
+            let want = items[q].base + (if parts <= 0.0 { 0.0 } else if growing { std.num.max<f32>(left, 0.0) * items[q].grow / parts } else { std.num.min<f32>(left, 0.0) * items[q].shrink * items[q].base / parts })
+            let over = items[q].size - want
+            if off == 0.0 || (off > 0.0 && over > 0.0) || (off < 0.0 && over < 0.0) { items[q].set = true } else { done = false }
+        }
+        if done { break }
+    }
+}
+
+priv fn Flow.share_row(mut f: Flow, t: Tree, i: u64, n: Node, inner: f32) {
+    f.items.clear()
+    let gives = !(n.kind is .Scroll)
+    let j = i + 1
+    while j < n.end.to_u64() {
+        let k = t.nodes[j]
+        if k.flows() {
+            let least = std.num.max<f32>(low(k.min_w, inner), 0.0)
+            let most = high(k.max_w, inner)
+            let it = Item { node: j.to_u32(), base: f.at[j].want_w, size: 0.0, least, most, grow: 0.0, shrink: if gives { 1.0 } else { 0.0 } }
+            match k.w {
+                .Pt(v) => { it.base = v; it.shrink = 0.0 }
+                .Part(p) => { it.base = p * inner }
+                _ => {
+                    if k.takes() { it.base = 0.0; it.grow = if k.grow > 0.0 { k.grow } else { 1.0 }; it.least = std.num.max<f32>(least, if gives { 0.0 } else { f.at[j].want_w }) }
+                    else if k.kind is .Draw && !(k.w is .Hug) { it.base = inner }
+                    else if k.kind is .Icon | .Space | .Trusted { it.shrink = 0.0 }
+                }
+            }
+            // Its own padding is the least it can be.
+            it.least = std.num.max<f32>(it.least, k.side_w())
+            f.items.push(it)
+        }
+        j = k.end.to_u64()
+    }
+    let from: u64 = 0
+    let line: u32 = 0
+    while from < f.items.len() {
+        let to = from
+        let sum: f32 = 0.0
+        while to < f.items.len() {
+            let it = f.items[to]
+            let size = std.num.max<f32>(std.num.min<f32>(it.base, it.most), it.least) + (if to > from { n.gap } else { 0.0 })
+            if n.wrap && to > from && sum + size > inner + 0.02 { break }
+            sum += size
+            to += 1
+        }
+        share(mut f.items, from, to, inner - n.gap * (to - from - 1).to_f32())
+        for q in from..to { let k = f.items[q].node.to_u64(); f.at[k].w = f.items[q].size; f.at[k].line = line }
+        line += 1
+        from = to
+    }
+}
+
+/// How wide the columns of a grid are, into `lines`.
+priv fn Flow.columns(mut f: Flow, t: Tree, i: u64, n: Node, inner: f32) {
+    f.lines.clear()
+    if n.tracks.len > 0 {
+        let count = n.tracks.len.to_u64()
+        let left = inner - n.gap * (count - 1).to_f32()
+        let fills: f32 = 0.0
+        let hugs: u64 = 0
+        for q in 0..count {
+            match t.tracks[n.tracks.at.to_u64() + q] {
+                .Pt(v) => { f.lines.push(v); left -= v }
+                .Fill => { f.lines.push(0.0); fills += 1.0 }
+                .Hug => {
+                    // As wide as the widest in it.
+                    let most: f32 = 0.0
+                    let j = i + 1
+                    let at: u64 = 0
+                    while j < n.end.to_u64() { let k = t.nodes[j]; if k.flows() { if at % count == q { most = std.num.max<f32>(most, f.at[j].want_w) }; at += 1 }; j = k.end.to_u64() }
+                    f.lines.push(most)
+                    left -= most
+                    hugs += 1
+                }
+            }
+        }
+        for q in 0..count {
+            match t.tracks[n.tracks.at.to_u64() + q] {
+                .Fill => { f.lines[q] = std.num.max<f32>(left, 0.0) / fills }
+                .Hug => { if left < 0.0 { f.lines[q] = std.num.max<f32>(f.lines[q] + left / hugs.to_f32(), 0.0) } else if fills == 0.0 { f.lines[q] += left / hugs.to_f32() } }
+                _ => {}
+            }
+        }
+        return
+    }
+    let count: u64 = if n.cols > 0 { n.cols.to_u64() } else { 2 }
+    if n.min_col > 0.0 { count = std.num.max<u64>(((inner + n.gap + 0.01) / (std.num.min<f32>(n.min_col, std.num.max<f32>(inner, 1.0)) + n.gap)).to_u64(), 1) }
+    let each = std.num.max<f32>((inner - n.gap * (count - 1).to_f32()) / count.to_f32(), 0.0)
+    for _ in 0..count { f.lines.push(each) }
+}
+
+priv fn Flow.share_grid(mut f: Flow, t: Tree, i: u64, n: Node, inner: f32) {
+    f.columns(t, i, n, inner)
+    let count = f.lines.len()
+    let j = i + 1
+    let at: u64 = 0
+    while j < n.end.to_u64() {
+        let k = t.nodes[j]
+        if k.flows() {
+            let room = f.lines[at % count]
+            let x: f32 = 0.0
+            for q in 0..at % count { x += f.lines[q] + n.gap }
+            let w = f.width_in(k, j, room, true)
+            f.at[j].w = w
+            f.at[j].x = n.pad[3] + n.edge[3] + x
+            f.at[j].line = (at / count).to_u32()
+            at += 1
+        }
+        j = k.end.to_u64()
+    }
+}
+
+// 3. How tall they want to be
+
+priv fn Flow.want_heights(mut f: Flow, t: Tree, mut y: Type) {
+    let i = t.nodes.len()
+    while i > 0 {
+        i -= 1
+        let n = t.nodes[i]
+        if n.kind is .Run | .Other || n.kind.shape() { continue }
+        let h = f.content_h(t, mut y, i, n) + n.side_h()
+        if n.h is .Pt(v) { h = v }
+        f.at[i].want_h = std.num.max<f32>(held(h, n.min_h, n.max_h, -1.0), 0.0)
+    }
+}
+
+/// The height of a line in a field, and the room around it when a page asked for none: a browser's.
+pub fn Node.field_line(n: Node, t: Tree) -> f32 { let o = t.typo().within(n); o.size * o.leading }
+pub fn Node.field_pad(n: Node) -> [f32; 4] { if n.padded { n.pad } else if n.lines > 0 { [2.0, 2.0, 2.0, 2.0] } else { [1.0, 2.0, 1.0, 2.0] } }
+
+priv fn Flow.content_h(mut f: Flow, t: Tree, mut y: Type, i: u64, n: Node) -> f32 {
+    let w = f.at[i].w
+    match n.kind {
+        .Text => {
+            let p = f.at[i].para
+            let h = y.lay(p, w - n.side_w(), n.lines)
+            f.at[i].base = if y.paras[p.to_u64()].lines.len() > 0 { y.paras[p.to_u64()].lines[0].base + n.pad[0] + n.edge[0] } else { h }
+            return h
+        }
+        .Trusted => { let p = f.at[i].para; return y.lay(p, std.num.max<f32>(w - TRUSTED_PAD[1] - TRUSTED_PAD[3] - (if n.icon.len > 0 { 24.0 } else { 0.0 }), 1.0), 0) + TRUSTED_PAD[0] + TRUSTED_PAD[2] }
+        .Icon => { let s = if n.size > 0.0 { n.size } else { ICON }; f.at[i].base = s; return s }
+        .Entry => { let q = n.field_pad(); return n.field_line(t) * (if n.lines > 0 { n.lines.to_f32() } else { 1.0 }) + (if n.padded { 0.0 } else { q[0] + q[2] }) }
+        .Draw => { f.at[i].base = DRAW_H; return DRAW_H }
+        .Image | .Space | .Outlet => { return 0.0 }
+        _ => {}
+    }
+    let end = n.end.to_u64()
+    let top = n.pad[0] + n.edge[0]
+    let j = i + 1
+    let sum: f32 = 0.0
+    let most: f32 = 0.0
+    let count: u64 = 0
+    let base: f32 = -1.0
+    if n.sideways() || n.kind is .Grid {
+        let line: u32 = 0
+        // With `align="baseline"` the first lines of texts agree, and that can take more room.
+        let above: f32 = 0.0
+        let below: f32 = 0.0
+        while j < end {
+            let k = t.nodes[j]
+            if k.flows() {
+                if f.at[j].line != line { sum += most + n.gap_y; most = 0.0; above = 0.0; below = 0.0; line = f.at[j].line }
+                let h = f.at[j].want_h
+                if n.align is .Baseline {
+                    above = std.num.max<f32>(above, f.at[j].base)
+                    below = std.num.max<f32>(below, h - f.at[j].base)
+                    most = std.num.max<f32>(most, above + below)
+                } else { most = std.num.max<f32>(most, h) }
+                if base < 0.0 { base = f.at[j].base }
+                count += 1
+            }
+            j = k.end.to_u64()
+        }
+        f.at[i].base = std.num.max<f32>(base, 0.0) + top
+        return sum + most
+    }
+    if n.kind is .Stack {
+        while j < end { let k = t.nodes[j]; if k.flows() { most = std.num.max<f32>(most, f.at[j].want_h); if base < 0.0 { base = f.at[j].base } }; j = k.end.to_u64() }
+        f.at[i].base = std.num.max<f32>(base, 0.0) + top
+        return most
+    }
+    let least: f32 = std.f32.MAX
+    while j < end {
+        let k = t.nodes[j]
+        if k.flows() {
+            sum += f.at[j].want_h
+            most = std.num.max<f32>(most, f.at[j].want_h)
+            least = std.num.min<f32>(least, f.at[j].want_h)
+            if base < 0.0 { base = f.at[j].base }
+            count += 1
+        }
+        j = k.end.to_u64()
+    }
+    f.at[i].base = std.num.max<f32>(base, 0.0) + top
+    if n.kind is .List && n.count.to_u64() > count {
+        // Rows that are all as tall as each other say how tall one is. Otherwise the page does.
+        let slot = if count > 0 && most - least < 0.5 { most } else { std.num.max<f32>(n.item_h, 1.0) }
+        f.rows.push(Rows { node: i.to_u32(), slot })
+        return n.count.to_f32() * (slot + n.gap_y) - n.gap_y
+    }
+    if count == 0 { return 0.0 }
+    sum + n.gap_y * (count - 1).to_f32()
+}
+
+pub fn Flow.slot(f: Flow, node: u64) -> f32 { for r in f.rows { if r.node.to_u64() == node { return r.slot } }; 0.0 }
+
+// 4. How tall they are, and where
+
+priv fn Flow.give_heights(mut f: Flow, t: Tree, y: Type) {
+    f.stand_page(t)
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if n.kind is .Run | .Other || n.kind.shape() { continue }
+        if n.kind is .Layer { f.stand_layer(t, i, n) }
+        if n.end.to_u64() == i + 1 || n.kind is .Text | .Draw { continue }
+        let left = n.pad[3] + n.edge[3]
+        let top = n.pad[0] + n.edge[0]
+        let (w, h) = (std.num.max<f32>(f.at[i].w - n.side_w(), 0.0), std.num.max<f32>(f.at[i].h - n.side_h(), 0.0))
+        if n.sideways() { f.stand_row(t, i, n, left, top, w, h) }
+        else if n.kind is .Grid { f.stand_grid(t, i, n, top, h) }
+        else if n.kind is .Stack { f.stand_stack(t, i, n, left, top, w, h) }
+        else { f.stand_col(t, i, i + 1, n.end.to_u64(), n, left, top, w, h) }
+        let j = i + 1
+        while j < n.end.to_u64() {
+            let k = t.nodes[j]
+            if k.free && !(k.kind is .Layer) {
+                let room = std.num.max<f32>(f.at[i].h - n.edge[0] - n.edge[2], 0.0)
+                let v = match k.h { .Fill => room, .Part(p) => p * room, _ => f.at[j].want_h }
+                f.at[j].h = std.num.max<f32>(held(v, k.min_h, k.max_h, room), 0.0)
+                f.at[j].x = n.edge[3] + k.x
+                f.at[j].y = n.edge[0] + k.y
+            }
+            j = k.end.to_u64()
+        }
+    }
+}
+
+/// The page is a column as tall as the screen that scrolls when it is longer.
+priv fn Flow.stand_page(mut f: Flow, t: Tree) {
+    let page = Node { kind: .Scroll }
+    f.stand_col(t, NONE.to_u64(), 0, t.nodes.len(), page, f.safe[3], f.safe[0], std.num.max<f32>(f.width - f.safe[1] - f.safe[3], 0.0), std.num.max<f32>(f.height - f.safe[0] - f.safe[2], 0.0))
+}
+
+priv fn aside(a: Place, usual: f32, room: f32, size: f32) -> f32 {
+    match a { .Center => (room - size) / 2.0, .End => room - size, .Start | .Stretch | .Baseline => 0.0, _ => (room - size) * usual }
+}
+
+/// Where the first of `count` things stands when `left` is not used, and how much more goes between them.
+priv fn spread(a: Place, left: f32, count: u64) -> (f32, f32) {
+    match a {
+        .Center => (left / 2.0, 0.0)
+        .End => (left, 0.0)
+        .Between => if count > 1 && left > 0.0 { (0.0, left / (count - 1).to_f32()) } else { (0.0, 0.0) }
+        .Around => if count > 0 && left > 0.0 { (left / count.to_f32() / 2.0, left / count.to_f32()) } else { (left / 2.0, 0.0) }
+        _ => (0.0, 0.0)
+    }
+}
+
+priv fn Flow.stand_col(mut f: Flow, t: Tree, i: u64, first: u64, end: u64, n: Node, left: f32, top: f32, w: f32, h: f32) {
+    let slot = if n.kind is .List { f.slot(i) } else { 0.0 }
+    if slot > 0.0 {
+        let j = first
+        let at = n.from.to_f32()
+        while j < end {
+            let k = t.nodes[j]
+            if k.flows() {
+                f.at[j].x = left + aside(n.align, 0.0, w, f.at[j].w)
+                f.at[j].y = top + at * (slot + n.gap_y)
+                f.at[j].h = if k.h is .Pt(v) { v } else { slot }
+                at += 1.0
+            }
+            j = k.end.to_u64()
+        }
+        return
+    }
+    let scrolls = n.kind is .Scroll | .List
+    f.items.clear()
+    let j = first
+    let natural: f32 = 0.0
+    while j < end {
+        let k = t.nodes[j]
+        if k.flows() {
+            let want = f.at[j].want_h
+            // What is in a box keeps it from getting smaller, unless the box can hide or scroll it.
+            let gives = !scrolls && (k.clip || k.kind is .Scroll | .List | .Code)
+            let it = Item { node: j.to_u32(), base: want, size: want, least: if gives { std.num.max<f32>(low(k.min_h, h), k.side_h()) } else { want }, most: high(k.max_h, h), grow: 0.0, shrink: if gives { 1.0 } else { 0.0 } }
+            match k.h {
+                .Pt(_) => { it.shrink = 0.0; it.least = want }
+                .Part(p) => { it.base = p * h; it.least = low(k.min_h, h); it.shrink = 0.0 }
+                _ => {
+                    if k.h is .Fill || k.grow > 0.0 || (k.kind is .Space && k.w is .None && k.h is .None) {
+                        it.base = if scrolls { want } else { 0.0 }
+                        it.grow = if k.grow > 0.0 { k.grow } else { 1.0 }
+                        it.least = if scrolls { want } else { std.num.max<f32>(low(k.min_h, h), k.side_h()) }
+                        it.shrink = 1.0
+                    } else if k.kind is .Scroll && !k.across && k.max_h is .None { it.grow = 1.0 }
+                }
+            }
+            natural += want
+            f.items.push(it)
+        }
+        j = k.end.to_u64()
+    }
+    let count = f.items.len()
+    if count == 0 { return }
+    let gaps = n.gap_y * (count - 1).to_f32()
+    // As tall as its content: everybody has what they want already.
+    if (natural + gaps - h).abs() > 0.05 { share(mut f.items, 0, count, h - gaps) } else { for q in 0..count { let k = t.nodes[f.items[q].node.to_u64()]; if k.h is .Part(_) { f.items[q].size = f.items[q].base } } }
+    let sum = gaps
+    for q in 0..count { sum += f.items[q].size }
+    let spare = h - sum
+    let (y, more) = spread(n.justify, if scrolls { std.num.max<f32>(spare, 0.0) } else { spare }, count)
+    let y = y + top
+    for q in 0..count {
+        let k = f.items[q].node.to_u64()
+        f.at[k].h = f.items[q].size
+        f.at[k].y = y
+        let a = aside(n.align, 0.0, w, f.at[k].w)
+        f.at[k].x = left + (if scrolls { std.num.max<f32>(a, 0.0) } else { a })
+        y += f.items[q].size + n.gap_y + more
+    }
+}
+
+/// How tall a node is in a row or a cell of `room`, where it is as tall as it wants if nothing says more.
+priv fn tall_in(k: Node, want: f32, room: f32, stretch: bool) -> f32 {
+    let v = match k.h { .Fill => room, .Part(p) => p * room, .Pt(v) => v, _ => if stretch && !(k.kind is .Icon | .Draw | .Trusted) { room } else { want } }
+    std.num.max<f32>(held(v, k.min_h, k.max_h, room), 0.0)
+}
+
+priv fn Flow.stand_row(mut f: Flow, t: Tree, i: u64, n: Node, left: f32, top: f32, w: f32, h: f32) {
+    // The height of each line, and what all of them leave.
+    f.lines.clear()
+    let j = i + 1
+    let end = n.end.to_u64()
+    let above: f32 = 0.0
+    while j < end {
+        let k = t.nodes[j]
+        if k.flows() {
+            let line = f.at[j].line.to_u64()
+            while f.lines.len() <= line { f.lines.push(0.0); above = 0.0 }
+            f.lines[line] = std.num.max<f32>(f.lines[line], f.at[j].want_h)
+        }
+        j = k.end.to_u64()
+    }
+    let lines = f.lines.len()
+    if lines == 0 { return }
+    if lines == 1 { f.lines[0] = h } else {
+        let sum = n.gap_y * (lines - 1).to_f32()
+        for l in f.lines { sum += l }
+        if h > sum { for q in 0..lines { f.lines[q] += (h - sum) / lines.to_f32() } }
+    }
+    let y = top
+    let first = i + 1
+    for line in 0..lines {
+        let high = f.lines[line]
+        // What is on this line.
+        let count: u64 = 0
+        let sum: f32 = 0.0
+        let base: f32 = 0.0
+        let below: f32 = 0.0
+        j = first
+        while j < end {
+            let k = t.nodes[j]
+            if k.flows() {
+                if f.at[j].line.to_u64() != line { break }
+                count += 1
+                sum += f.at[j].w
+                base = std.num.max<f32>(base, f.at[j].base)
+                below = std.num.max<f32>(below, f.at[j].want_h - f.at[j].base)
+            }
+            j = k.end.to_u64()
+        }
+        let spare = w - sum - n.gap * (std.num.max<u64>(count, 1) - 1).to_f32()
+        let (x, more) = spread(n.justify, if n.kind is .Scroll { std.num.max<f32>(spare, 0.0) } else { spare }, count)
+        let x = x + left
+        j = first
+        while j < end {
+            let k = t.nodes[j]
+            if k.flows() {
+                if f.at[j].line.to_u64() != line { break }
+                let tall = tall_in(k, f.at[j].want_h, high, n.align is .Stretch)
+                f.at[j].h = tall
+                f.at[j].x = x
+                f.at[j].y = y + (if n.align is .Baseline { base - f.at[j].base } else if n.align is .Between | .Around { 0.0 } else { aside(n.align, 0.5, high, tall) })
+                x += f.at[j].w + n.gap + more
+            }
+            j = k.end.to_u64()
+        }
+        first = j
+        y += high + n.gap_y
+    }
+}
+
+priv fn Flow.stand_grid(mut f: Flow, t: Tree, i: u64, n: Node, top: f32, h: f32) {
+    f.lines.clear()
+    let j = i + 1
+    let end = n.end.to_u64()
+    while j < end {
+        let k = t.nodes[j]
+        if k.flows() {
+            let line = f.at[j].line.to_u64()
+            while f.lines.len() <= line { f.lines.push(0.0) }
+            f.lines[line] = std.num.max<f32>(f.lines[line], f.at[j].want_h)
+        }
+        j = k.end.to_u64()
+    }
+    let lines = f.lines.len()
+    if lines == 0 { return }
+    let sum = n.gap_y * (lines - 1).to_f32()
+    for l in f.lines { sum += l }
+    if h > sum { for q in 0..lines { f.lines[q] += (h - sum) / lines.to_f32() } }
+    j = i + 1
+    let y = top
+    let line: u64 = 0
+    while j < end {
+        let k = t.nodes[j]
+        if k.flows() {
+            while line < f.at[j].line.to_u64() { y += f.lines[line] + n.gap_y; line += 1 }
+            let high = f.lines[line]
+            let tall = tall_in(k, f.at[j].want_h, high, n.align is .Usual | .Stretch)
+            f.at[j].h = tall
+            f.at[j].y = y + (if n.align is .Usual { 0.0 } else { aside(n.align, 0.0, high, tall) })
+        }
+        j = k.end.to_u64()
+    }
+}
+
+priv fn Flow.stand_stack(mut f: Flow, t: Tree, i: u64, n: Node, left: f32, top: f32, w: f32, h: f32) {
+    let j = i + 1
+    while j < n.end.to_u64() {
+        let k = t.nodes[j]
+        if k.flows() {
+            let tall = tall_in(k, f.at[j].want_h, h, n.justify is .Stretch)
+            f.at[j].h = tall
+            f.at[j].x = left + aside(n.align, 0.0, w, f.at[j].w)
+            f.at[j].y = top + aside(n.justify, 0.0, h, tall)
+        }
+        j = k.end.to_u64()
+    }
+}
+
+/// A layer stands on the screen, or under what it is in.
+priv fn Flow.stand_layer(mut f: Flow, t: Tree, i: u64, n: Node) {
+    let (sw, sh) = (f.width, f.height)
+    let room = sh
+    let h = match n.h { .Fill => room, .Part(p) => p * room, _ => if n.spot is .Left | .Right { room } else { std.num.min<f32>(f.at[i].want_h, room) } }
+    h = std.num.min<f32>(held(h, n.min_h, n.max_h, room), room)
+    f.at[i].h = h
+    let w = f.at[i].w
+    let (x, y): (f32, f32) = match n.spot {
+        .Center => ((sw - w) / 2.0, (sh - h) / 2.0)
+        .Bottom => ((sw - w) / 2.0, sh - h)
+        .Top => ((sw - w) / 2.0, 0.0)
+        .Left => (0.0, 0.0)
+        .Right => (sw - w, 0.0)
+        // Under its parent; painting knows where that is.
+        .Under => (0.0, 0.0)
+    }
+    f.at[i].x = x
+    f.at[i].y = y
+}
+
+// 5. How far what is in a box reaches
+
+priv fn Flow.reach(mut f: Flow, t: Tree) {
+    let i = t.nodes.len()
+    while i > 0 {
+        i -= 1
+        let n = t.nodes[i]
+        if n.kind is .Run | .Other || n.kind.shape() { continue }
+        let deep: f32 = 0.0
+        let far: f32 = 0.0
+        if !(n.kind is .Text | .Draw) {
+            let j = i + 1
+            while j < n.end.to_u64() {
+                let k = t.nodes[j]
+                if k.flows() || (k.free && !(k.kind is .Layer) && !k.kind.shape()) {
+                    let holds = k.holds()
+                    deep = std.num.max<f32>(deep, f.at[j].y + (if holds { f.at[j].h } else { std.num.max<f32>(f.at[j].h, f.at[j].deep) }))
+                    far = std.num.max<f32>(far, f.at[j].x + (if holds { f.at[j].w } else { std.num.max<f32>(f.at[j].w, f.at[j].far) }))
+                }
+                j = k.end.to_u64()
+            }
+        }
+        if n.scrolls() { if f.slot(i) > 0.0 { deep = n.pad[0] + n.edge[0] + n.count.to_f32() * (f.slot(i) + n.gap_y) - n.gap_y }; deep += n.pad[2]; far += n.pad[1] }
+        f.at[i].deep = deep
+        f.at[i].far = far
+    }
+    let long: f32 = 0.0
+    let j: u64 = 0
+    while j < t.nodes.len() {
+        let k = t.nodes[j]
+        if k.flows() || (k.free && !(k.kind is .Layer) && !k.kind.shape()) { long = std.num.max<f32>(long, f.at[j].y + (if k.holds() { f.at[j].h } else { std.num.max<f32>(f.at[j].h, f.at[j].deep) })) }
+        j = k.end.to_u64()
+    }
+    f.long = long + f.safe[2]
+}
