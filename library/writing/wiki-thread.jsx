@@ -12,15 +12,18 @@ export const samples = { './notes': [
 const LINK = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g
 const linksOf = text => [...text.matchAll(LINK)].map(m => m[1].trim())
 
+// The map draws the first notes of a large collection; every note can still be read by its links.
+const SHOWN = 120
+
 // A few hundred small pushes and pulls: linked notes come close, the rest keep away.
 const settle = (notes, links) => {
-  const p = notes.map((_, i) => ({ x: 0.5 + 0.34 * Math.cos(i * 2.4), y: 0.5 + 0.34 * Math.sin(i * 2.4) }))
+  const p = notes.slice(0, SHOWN).map((_, i) => ({ x: 0.5 + 0.34 * Math.cos(i * 2.4), y: 0.5 + 0.34 * Math.sin(i * 2.4) }))
   for (let t = 0; t < 90; t++) {
     const heat = 0.02 * (1 - t / 90)
     for (let i = 0; i < p.length; i++) {
       let fx = (0.5 - p[i].x) * 0.6, fy = (0.5 - p[i].y) * 0.6
       for (let j = 0; j < p.length; j++) if (i !== j) { const dx = p[i].x - p[j].x, dy = p[i].y - p[j].y, d = Math.max(0.02, Math.hypot(dx, dy)); fx += dx / d * 0.03 / d; fy += dy / d * 0.03 / d }
-      for (const [a, b] of links) if (a === i || b === i) { const o = p[a === i ? b : a]; fx += (o.x - p[i].x) * 1.5; fy += (o.y - p[i].y) * 1.5 }
+      for (const [a, b] of links) if ((a === i || b === i) && a < SHOWN && b < SHOWN) { const o = p[a === i ? b : a]; fx += (o.x - p[i].x) * 1.5; fy += (o.y - p[i].y) * 1.5 }
       const f = Math.max(0.001, Math.hypot(fx, fy))
       p[i].x = Math.max(0.1, Math.min(0.9, p[i].x + fx / f * Math.min(f, 1) * heat)); p[i].y = Math.max(0.08, Math.min(0.9, p[i].y + fy / f * Math.min(f, 1) * heat))
     }
@@ -31,7 +34,7 @@ export default function LinkedNotes() {
   const notes = useRecords('./notes')
   const [open, setOpen] = useSaved('open', null)
   const [edit, setEdit] = useState(false)
-  const note = notes.get(open) ?? notes[0], at = t => notes.findIndex(n => n.title.toLowerCase() === t.toLowerCase())
+  const note = notes.get(open) ?? notes[0], place = new Map(notes.map((n, i) => [n.title.toLowerCase(), i]).reverse()), at = t => place.get(t.toLowerCase()) ?? -1
   const links = notes.flatMap((n, i) => linksOf(n.text).map(t => [i, at(t)])).filter(([a, b]) => b >= 0 && a !== b), shape = notes.length + ':' + links.join(';')
   const spots = useMemo(() => settle(notes, links), [shape])
   const here = notes.findIndex(n => n.id === note?.id), near = new Set(links.filter(l => l.includes(here)).flat())
@@ -47,13 +50,14 @@ export default function LinkedNotes() {
     <Side w="fill" minH={screen.height} align="stretch">
       <Draw w={screen.narrow ? 'fill' : screen.width - 470} h={high} label="Map of notes">{({ w }) => (
         <>
-          {links.map(([a, b], i) => { const lit = a === here || b === here; return <Line key={i} x1={spots[a].x * w} y1={spots[a].y * high} x2={spots[b].x * w} y2={spots[b].y * high} stroke={lit ? 'accent' : 'line'} strokeW={lit ? 2 : 1.2} /> })}
-          {notes.map((n, i) => { const p = spots[i] ?? { x: 0.5, y: 0.5 }, deg = links.filter(l => l.includes(i)).length, r = 6 + deg * (screen.narrow ? 2 : 3.4); return (
+          {links.filter(([a, b]) => a < SHOWN && b < SHOWN).map(([a, b], i) => { const lit = a === here || b === here; return <Line key={i} x1={spots[a].x * w} y1={spots[a].y * high} x2={spots[b].x * w} y2={spots[b].y * high} stroke={lit ? 'accent' : 'line'} strokeW={lit ? 2 : 1.2} /> })}
+          {notes.slice(0, SHOWN).map((n, i) => { const p = spots[i] ?? { x: 0.5, y: 0.5 }, deg = links.filter(l => l.includes(i)).length, r = 6 + deg * (screen.narrow ? 2 : 3.4); return (
             <Fragment key={n.id}>
               <Circle cx={p.x * w} cy={p.y * high} r={r + 14} fill="bg/1" onPress={() => { setOpen(n.id); setEdit(false) }} />
               <Circle cx={p.x * w} cy={p.y * high} r={r} fill={i === here ? 'accent' : near.has(i) ? 'text' : 'raised'} stroke={i === here ? 'accent' : 'muted'} strokeW={1.5} motion="spring" onPress={() => { setOpen(n.id); setEdit(false) }} />
               <Label x={p.x * w} y={p.y * high + r + 17} anchor="center" size={screen.narrow ? 12 : 14} weight={i === here ? 700 : 400} color={i === here ? 'accent' : near.has(i) ? 'text' : 'muted'}>{n.title}</Label>
             </Fragment>) })}
+          {notes.length > SHOWN && <Label x={14} y={high - 12} size={13} color="muted">{`${SHOWN} of ${notes.length} notes drawn`}</Label>}
         </>)}</Draw>
       <Col w={screen.narrow ? 'fill' : 470} bg="surface" pad={screen.narrow ? [22, 24] : [44, 52]} gap={20}>
         {note ? <>

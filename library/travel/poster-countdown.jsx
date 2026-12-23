@@ -45,7 +45,7 @@ export default function Poster() {
       </Col>}
       {t && <Row x={small ? 22 : 56} y={H - (small ? 214 : 212)} w={small ? W - 44 : 700} align="end" gap={16}>
         <Text font="display" size={small ? 104 : 150} leading={0.95} color="#fff5e0">{Math.abs(days)}</Text>
-        <Col w="hug" gap={0} pad={[0, 0, small ? 8 : 14, 0]}><Text size={small ? 20 : 26} weight={600} color="#fff5e0">{days === 0 ? 'days: it is today' : days < 0 ? 'days since' : days === 1 ? 'day to go' : 'days to go'}</Text><Text size={16} color="#fff5e0">{Math.floor(Math.abs(days) / 7)} weeks and {Math.abs(days) % 7} days</Text></Col>
+        <Col w="hug" gap={0} pad={[0, 0, small ? 8 : 14, 0]}><Text size={small ? 20 : 26} weight={600} color="#fff5e0">{days === 0 ? 'days: it is today' : days < 0 ? 'days since' : days === 1 ? 'day to go' : 'days to go'}</Text><Text size={16} color="#fff5e0">{[[Math.floor(Math.abs(days) / 7), 'week'], [Math.abs(days) % 7, 'day']].map(([v, w]) => `${v} ${w}${v === 1 ? '' : 's'}`).join(' and ')}</Text></Col>
       </Row>}
       {!t && <Col w="fill" h="fill" justify="center"><Styled with={{ colors: { text: '#fdf3dd', muted: '#cbbf9f' } }}><Empty icon="map" title="No posters yet">Name a place and the day you leave.</Empty></Styled></Col>}
       <Row x={0} y={H - 72} w={W} h={72} pad={[small ? 16 : 56, 0]} gap={8} bg="#120d08/55">

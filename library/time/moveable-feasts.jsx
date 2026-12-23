@@ -8,6 +8,7 @@ const DAY = 864e5, GOLD = '#b8862b', BLUE = '#23508a', GREEN = '#3f6b3a', MONTHS
 const west = y => { const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), n = h + l - 7 * m + 114; return Date.UTC(y, Math.floor(n / 31) - 1, n % 31 + 1) }
 const east = y => { const d = (19 * (y % 19) + 15) % 30, e = (2 * (y % 4) + 4 * (y % 7) - d + 34) % 7, n = d + e + 114; return Date.UTC(y, Math.floor(n / 31) - 1, n % 31 + 1) + (Math.floor(y / 100) - Math.floor(y / 400) - 2) * DAY }
 const FEASTS = [[-47, 'Shrove Tuesday', GREEN], [-46, 'Ash Wednesday', '#6b1f4a'], [-7, 'Palm Sunday', '#a32a2a'], [-3, 'Maundy Thursday', '#6b1f4a'], [-2, 'Good Friday', '#2c1b12'], [0, 'Easter Day', GOLD], [1, 'Easter Monday', GOLD], [39, 'Ascension', GOLD], [49, 'Pentecost', '#a32a2a'], [56, 'Trinity Sunday', GOLD], [60, 'Corpus Christi', GOLD]]
+const EAST = [[-48, 'Clean Monday', '#6b1f4a'], [-7, 'Palm Sunday', GREEN], [-3, 'Holy Thursday', '#6b1f4a'], [-2, 'Holy Friday', '#2c1b12'], [0, 'Pascha', GOLD], [1, 'Bright Monday', GOLD], [39, 'Ascension', GOLD], [49, 'Pentecost', GREEN], [56, 'All Saints', GOLD]]
 const nice = t => { const d = new Date(t); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` }
 
 export default function MoveableFeasts() {
@@ -17,7 +18,7 @@ export default function MoveableFeasts() {
   const [by, setBy] = useState('')
   const E = easter(year), d = new Date(E), away = Math.round((E - t) / DAY), num = by.trim() === '' ? null : Number(by.trim().replace('+', '')), ok = name.trim() && num !== null && Number.isInteger(num) && Math.abs(num) < 200
   const add = () => { if (ok) { own.add({ name: name.trim(), off: num }); setName(''); setBy('') } }
-  const all = [...FEASTS.map(([off, w, c]) => ({ off, name: w, c })), ...own.map(o => ({ ...o, c: BLUE }))].sort((a, b) => a.off - b.off || (a.id ? 1 : -1)), next = all.find(f => E + f.off * DAY >= t)
+  const all = [...(orth ? EAST : FEASTS).map(([off, w, c]) => ({ off, name: w, c })), ...own.map(o => ({ ...o, c: BLUE }))].sort((a, b) => a.off - b.off || (a.id ? 1 : -1)), next = all.find(f => E + f.off * DAY >= t)
   // Fifty years, each with its Easter, on the thirty-five days it may fall on.
   const Y1 = year - (n ? 12 : 25), many = n ? 25 : 51, low = orth ? 12 : 0, spot = y => (easter(y) - Date.UTC(y, 2, 22)) / DAY - low
   const pick = e => { const k = Math.floor((e.x - 8) / (e.w - 16) * many); if (k >= 0 && k < many) setYear(Y1 + k) }

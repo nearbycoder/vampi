@@ -39,7 +39,7 @@ export default function Spines() {
   return (
     <Col w="fill" minH={screen.height} pad={screen.narrow ? [20, 18, 300, 18] : [30, 60, 170, 60]} gap={0}>
       <Row w="fill" gap={16} align="end" wrap pad={[0, 0, 8, 0]}>
-        <Text grow minW={230} font="title" size={screen.narrow ? 28 : 38} leading={1.1}>{books.length} books, {metres.toFixed(2)} metres</Text>
+        <Text grow minW={230} font="title" size={screen.narrow ? 28 : 38} leading={1.1}>{books.length} book{books.length === 1 ? '' : 's'}, {metres.toFixed(2)} metres</Text>
         <Choice value={by} onChange={setBy} options={[{ value: 'place', label: 'As placed' }, { value: 'author', label: 'Author' }, { value: 'cloth', label: 'Cloth' }, { value: 'size', label: 'Height' }]} />
         <Button kind="primary" icon="plus" onPress={add}>Add</Button>
       </Row>

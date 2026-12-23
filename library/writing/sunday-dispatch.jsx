@@ -1,11 +1,11 @@
 export const page = { title: 'Dispatch', icon: 'send', about: 'A newsletter, written beside the phone it will be read on', style: {
-  dark: false, colors: { bg: '#ff7aa2', surface: '#ffffff', raised: '#ffa3bf', line: '#17131a', text: '#17131a', muted: '#5a2438', accent: '#17131a', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#ff7aa2', surface: '#ffffff', raised: '#ffa3bf', line: '#17131a', text: '#17131a', muted: '#5a2438', accent: '#17131a', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 10, card: 14 }, line: 1.5 } }
 const KINDS = { head: ['Heading', 'flag'], text: ['Words', 'edit'], quote: ['Quote', 'quote'], link: ['Link', 'link'], line: ['Break', 'minus'] }
 const LETTER = { subject: 'The bakery that opens at four', preview: 'And who is queuing at that hour', sent: '', blocks: [
   { k: 'text', t: 'Good morning from a very dark kitchen.' }, { k: 'head', t: 'Four o’clock bread' }, { k: 'text', t: 'On Tuesday I set an alarm for half past three and walked to the bakery on Canal Street. There were nine people ahead of me: three nurses, a taxi driver, and five who would not say.' },
   { k: 'quote', t: 'If I opened at seven I’d only meet people who’ve slept.' }, { k: 'link', t: 'Where to find it, and what to order' }, { k: 'line', t: '' }, { k: 'text', t: 'Next Sunday: the last typewriter repairer in town.' } ] }
-export const samples = { './letters': [{ ...LETTER, no: 14 }, { no: 13, subject: 'Everything I got wrong in November', preview: 'A short list', sent: today(-7), blocks: [{ k: 'head', t: 'Corrections' }, { k: 'text', t: 'The bridge is older than I said, and the man on it was not a ferryman.' }] }] }
+export const samples = { './letters': [{ ...LETTER, no: 14 }, { no: 13, subject: 'Everything I got wrong last month', preview: 'A short list', sent: today(-7), blocks: [{ k: 'head', t: 'Corrections' }, { k: 'text', t: 'The bridge is older than I said, and the man on it was not a ferryman.' }] }] }
 
 function Preview({ l }) {
   return (

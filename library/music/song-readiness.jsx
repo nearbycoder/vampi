@@ -23,7 +23,7 @@ export default function SongReadiness() {
   return (
     <Col w="fill" minH={screen.height} pad={n ? [14, 18] : [56, 40]} gap={n ? 16 : 26}>
       <Row w="fill" align="end" gap={16}>
-        <Col grow gap={2}><Text font="title" size={n ? 54 : 104} leading={0.95}>{Math.round(all * 100)}%</Text><Text>{only === null ? `ready across ${songs.length} songs` : `${who[only]} still has ${shown.length} to finish`}</Text></Col>
+        <Col grow gap={2}><Text font="title" size={n ? 54 : 104} leading={0.95}>{Math.round(all * 100)}%</Text><Text>{only === null ? `ready across ${songs.length} song${songs.length === 1 ? '' : 's'}` : `${who[only]} still has ${shown.length} to finish`}</Text></Col>
         {!n && <Row gap={18}>{STEPS.map((s, i) => <Row key={s} gap={8}><Mark v={i} size={26} /><Text size="sm">{s}</Text></Row>)}</Row>}
       </Row>
       <Col w="fill" gap={0}>
@@ -32,7 +32,7 @@ export default function SongReadiness() {
           {who.map((w, i) => <Col key={i} w={cell} align="center" onPress={() => setOnly(only === i ? null : i)} label={`Only ${w}`}><Text size={n ? 12 : 15} weight={700} lines={1} color={only === null || only === i ? 'text' : 'muted'}>{w}</Text></Col>)}
           {!n && <Text w={70} align="right" size="sm" color="muted">Ready</Text>}
         </Row>
-        {shown.map(s => (
+        {shown.length > 120 && <Text color="muted">The first 120 of {shown.length}</Text>}{shown.slice(0, 120).map(s => (
           <Col key={s.id} w="fill" gap={0} border="text" borders="t" motion="smooth">
             <Row w="fill" gap={n ? 4 : 10} h={n ? 52 : 70}>
               <Row grow gap={8} onPress={() => setOpen(open === s.id ? null : s.id)} label={s.name}>{s.first && <Col w={8} h={n ? 26 : 34} bg="accent" />}<Text grow lines={n ? 2 : 1} size={n ? 15 : 24} weight={600} leading={1.15}>{s.name}</Text></Row>

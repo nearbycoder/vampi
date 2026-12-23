@@ -22,7 +22,7 @@ export default function HeadLog() {
     return Array.from({ length: n + 1 }, (_, i) => { const at = i / n * 168; let up = Math.abs(Math.sin(i * 2.7 + w * 5)) * 1.3; for (const a of own) { const mid = place(a) % 168 + a.hours / 2, far = (at - mid) / (3 + a.hours * 0.55); up += a.level / 10 * tall * Math.exp(-far * far) * (1 + 0.1 * Math.sin(i * 1.9)) } return `${i ? 'L' : 'M'}${(i / n * wide).toFixed(1)} ${(y(w) - up).toFixed(1)}` }).join('') }
   const press = e => { const near = attacks.map(a => { const p = place(a), w = Math.floor(p / 168); return [a.id, Math.hypot(((p % 168) + a.hours / 2) / 168 * (e.w - 52) - e.x, y(w) - a.level / 20 * tall - e.y)] }).filter(x => x[1] < 44).sort((a, b) => a[1] - b[1])[0]; setId(near ? near[0] : null) }
   const begin = () => setSince(now())
-  const end = () => { const d = new Date(since); setId(attacks.add({ day: d.toISOString().slice(0, 10), hour: d.getUTCHours(), hours: Math.max(1, Math.round((now() - since) / 36e5)), level: 5, near: [] })); setSince(null) }
+  const end = () => { const d = new Date(since); setId(attacks.add({ day: today(-Math.round((new Date(today() + 'T00:00:00') - new Date(since).setHours(0, 0, 0, 0)) / 864e5)), hour: d.getHours(), hours: Math.max(1, Math.round((now() - since) / 36e5)), level: 5, near: [] })); setSince(null) }
   const put = f => attacks.put(id, f), run = since ? Math.floor((t - since) / 6e4) : 0, Flow = narrow ? Col : Row
   return (
     <Flow w="fill" minH={screen.height} gap={narrow ? 20 : 56} pad={narrow ? [16, 22] : [56, 40]} align={narrow ? 'start' : 'center'}>
@@ -52,7 +52,7 @@ export default function HeadLog() {
           <Col gap={0}><Text size={narrow ? 84 : 120} weight={300} leading={0.9}>{since ? (run >= 60 ? `${Math.floor(run / 60)}h${String(run % 60).padStart(2, '0')}` : `${run}m`) : month.length}</Text><Text size="lg" color="muted">{since ? 'since it started' : 'in the last thirty days'}</Text></Col>
           {since ? <Row gap={6}><Button size="lg" kind="primary" onPress={end}>It has passed</Button><Button size="lg" kind="quiet" onPress={() => setSince(null)}>Discard</Button></Row> : <Button size="lg" kind="primary" onPress={begin}>One is starting</Button>}
           <Col w="fill" gap={0} border="line" borders="t">
-            {often.map(([n, k]) => <Row key={n} w="fill" minH={38} border="line" borders="b"><Text grow>{n}</Text><Text color="muted">{k} times</Text></Row>)}
+            {often.map(([n, k]) => <Row key={n} w="fill" minH={38} border="line" borders="b"><Text grow>{n}</Text><Text color="muted">{k} {k === 1 ? 'time' : 'times'}</Text></Row>)}
           </Col>
           <Text size="sm" color="muted">Press a ridge to read or change it.</Text>
         </>}

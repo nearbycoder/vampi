@@ -1,5 +1,5 @@
 export const page = { title: 'Rings', icon: 'tree', about: 'Every week without it grows a ring', style: {
-  dark: false, colors: { bg: '#f3e9d6', surface: '#fbf5e8', raised: '#e6d6b8', line: '#cfb88f', text: '#3d2a16', muted: '#7d6546', accent: '#8a5a24', onAccent: '#fbf5e8' },
+  dark: false, colors: { bg: '#f3e9d6', surface: '#fbf5e8', raised: '#e6d6b8', line: '#cfb88f', text: '#3d2a16', muted: '#7d6546', accent: '#8a5a24', onAccent: '#fbf5e8', bad: '#a8321f' },
   fonts: { body: 'slab', title: 'didone' }, sizes: { sm: 14, md: 15, lg: 18 }, radius: { control: 99, card: 12 } } }
 
 export const samples = { './trees': [{ name: 'Cigarettes', from: today(-173), cost: 7.5, order: 1 }, { name: 'Alcohol', from: today(-51), cost: 4, order: 2 }], './slips': [{ tree: 's1', day: today(-131) }, { tree: 's1', day: today(-74) }, { tree: 's2', day: today(-30) }] }
@@ -51,7 +51,7 @@ export default function Rings() {
         </Col>
         {sure ? <Col gap={8}>
           <Text>A mark stays in the wood. The rings stay too.</Text>
-          <Row gap={8}><Button kind="primary" onPress={() => { slips.add({ tree: tree.id, day: today() }); setSure(false) }}>Mark today</Button><Button onPress={() => setSure(false)}>Leave it</Button></Row>
+          <Row gap={8}><Button kind="primary" onPress={() => { if (own.at(-1)?.day !== today()) slips.add({ tree: tree.id, day: today() }); setSure(false) }}>Mark today</Button><Button onPress={() => setSure(false)}>Leave it</Button></Row>
         </Col>
           : <Row gap={8}><Button onPress={() => setSure(true)}>I had some today</Button>{own.length > 0 && <Button kind="quiet" icon="undo" label="Take back the last mark" onPress={() => slips.remove(own.at(-1).id)} />}<Button kind="quiet" icon="edit" label="Change" onPress={() => setForm({ ...tree })} /></Row>}
       </Col>

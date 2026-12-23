@@ -6,7 +6,7 @@ export const samples = { './tickets': [
   { who: 'Ama Boateng', subject: 'Charged twice for order 5521', body: 'I see two payments of 84 on the same day. The second one is not in my account with you. Can you send it back before the weekend?', at: m(96), within: 120, state: 'open' },
   { who: 'Lars Eide', subject: 'The parcel says delivered but is not here', body: 'My neighbour has not seen it either. It was meant to be a birthday present for Saturday.', at: m(52), within: 120, state: 'open' },
   { who: 'Carmen Vidal', subject: 'Which size for wide feet?', body: 'I wear 39 in most shoes. Should I take the 40 or the wide 39?', at: m(140), within: 480, state: 'open' },
-  { who: 'Piotr Maj', subject: 'Invoice with the VAT number', body: 'Please add PL 526 104 0828 to the invoice of 3 December.', at: m(210), within: 480, state: 'open' },
+  { who: 'Piotr Maj', subject: 'Invoice with the VAT number', body: 'Please add PL 555 012 0199 to the invoice of last week.', at: m(210), within: 480, state: 'open' },
   { who: 'Dilan Kaya', subject: 'Cannot sign in on my phone', body: 'It says the code has expired although I type it at once.', at: m(8), within: 120, state: 'open' }, { who: 'Joan Price', subject: 'A thank you', body: 'The repair is perfect.', at: m(300), within: 480, state: 'done', took: 41 },
 ] }
 const span = min => { const a = Math.abs(Math.round(min)); return a < 60 ? `${a} min` : `${Math.floor(a / 60)} h ${a % 60 ? a % 60 + ' min' : ''}`.trim() }

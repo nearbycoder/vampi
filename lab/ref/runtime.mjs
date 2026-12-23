@@ -23,17 +23,19 @@ const named = (code, path) => {
   for (const [at, s] of cuts.sort((a, b) => b[0] - a[0])) code = code.slice(0, at) + s + code.slice(at)
   return code
 }
-export const moduleJs = (src, path) => transformSync(named(src, path), { loader: 'jsx', jsx: 'transform', jsxFactory: '$el', jsxFragment: 'Fragment', format: 'cjs', sourcefile: path, target: 'es2022', supported: { 'template-literal': true } }).code
+const compiled = new Map() // a file is compiled once in a process, however many times pages are opened
+export const moduleJs = (src, path) => { const k = path + '\n' + src; if (!compiled.has(k)) compiled.set(k, transformSync(named(src, path), { loader: 'jsx', jsx: 'transform', jsxFactory: '$el', jsxFragment: 'Fragment', format: 'cjs', sourcefile: path, target: 'es2022', supported: { 'template-literal': true } }).code); return compiled.get(k) }
 export const kitsOf = files => Object.fromEntries([...files].filter(([p]) => p.startsWith('kit/')).map(([p, s]) => [p, [...s.matchAll(/^export (?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])]))
 const STAGE = fs.readFileSync(ROOT + '/packages/stage/stage.js', 'utf8')
-export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, previews = Infinity, log = () => {}, random }) {
+export function open({ files, page, style = 'night', records, screen, saved, now = Date.UTC(2026, 11, 23, 9, 41), app, previews = Infinity, seed = 1, log = () => {}, random }) {
   const live = vm.createContext({ console: { log: (...a) => log(a.map(String).join(' ')), warn() {}, error() {} } }, { codeGeneration: { strings: false, wasm: false } })
-  if (random) vm.runInContext('Math', live).random = random
   const made = new Map(), seen = new Map(), source = path => {
     if (!files.has(path)) return
     if (!made.has(path)) made.set(path, vm.runInContext(`(function(module, exports, require) {'use strict';${moduleJs(files.get(path), path)}\n})`, live, { filename: path }))
     return (m, ...a) => { made.get(path)(m, ...a); seen.set(path, m.exports) }
   }
+  // Chance is the same in every run, so that a fault can be found again.
+  let r = seed; vm.runInContext('f => { Math.random = f }', live)(random ?? (() => { r = (r + 0x6d2b79f5) | 0; let t = Math.imul(r ^ r >>> 15, 1 | r); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 }))
   vm.runInContext(STAGE + '\nglobalThis.$stage = stage', live, { filename: 'stage.js' })
   const engine = live.$stage({ load: source, kits: kitsOf(files), page, style, records, size: screen, saved, now, app, previews })
   Object.assign(live, engine.names)

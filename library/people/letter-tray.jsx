@@ -26,7 +26,7 @@ export default function Tray() {
   const W = small ? screen.width - 24 : Math.min(600, screen.width - 460), paper = PAPERS[l?.ink % 5]
   const sheet = l && (l.stage === 'write' ? (
     <Col w={W} bg={paper} pad={small ? [22, 24] : [54, 46]} gap={14} minH={small ? 420 : 560} shadow={{ y: 12, blur: 28, color: '#00000055' }}>
-      <Row w="fill" align="start"><Entry grow value={l.why} onChange={why => set({ why })} placeholder="What it is about" label="What it is about" color="muted" /><Text color="muted" italic>{count(l.words)} words</Text></Row>
+      <Row w="fill" align="start"><Entry grow value={l.why} onChange={why => set({ why })} placeholder="What it is about" label="What it is about" color="muted" /><Text color="muted" italic>{count(l.words)} word{count(l.words) === 1 ? '' : 's'}</Text></Row>
       <Entry w="fill" lines={small ? 13 : Math.max(8, Math.floor((screen.height - 260) / 33))} value={l.words} onChange={words => set({ words })} placeholder={`Dear ${l.to},`} label="Letter" font="hand" size={small ? 24 : 27} />
       <Space /><Row w="fill" gap={8}><Row gap={6} grow>{PAPERS.map((c, i) => <Col key={c} w={26} h={26} radius={13} bg={c} border={l.ink === i ? 'text' : 'line'} borderW={l.ink === i ? 3 : 1} onPress={() => set({ ink: i })} label={`Paper ${i + 1}`} />)}</Row><Button size="lg" kind="primary" onPress={next}>Fold and seal</Button></Row>
     </Col>) : (
@@ -37,7 +37,7 @@ export default function Tray() {
     </Col>))
   const pile = (title, list, note) => list.length > 0 && (
     <Col key={title} w="fill" gap={6}><Text color="#fbf6ea" size={20} weight={600}>{title}</Text>
-      {list.map(x => <Row key={x.id} w="fill" minH={54} gap={12} pad={[14, 8]} bg={PAPERS[x.ink % 5]} radius={2} opacity={x.id === l?.id ? 1 : 0.86} border={x.id === l?.id ? 'accent' : PAPERS[x.ink % 5]} borderW={2} onPress={() => setOn(x.id)} label={`Letter to ${x.to}`} hover={{ opacity: 1 }}><Col grow gap={0}><Text weight={600} lines={1} leading={1.3}>{x.to}</Text><Text size="sm" color="muted" lines={1}>{note(x)}</Text></Col><Stamp i={x.ink} s={26} post={x.stage === 'post'} /></Row>)}</Col>)
+      {list.length > 120 && <Text color="muted">The first 120 of {list.length}</Text>}{list.slice(0, 120).map(x => <Row key={x.id} w="fill" minH={54} gap={12} pad={[14, 8]} bg={PAPERS[x.ink % 5]} radius={2} opacity={x.id === l?.id ? 1 : 0.86} border={x.id === l?.id ? 'accent' : PAPERS[x.ink % 5]} borderW={2} onPress={() => setOn(x.id)} label={`Letter to ${x.to}`} hover={{ opacity: 1 }}><Col grow gap={0}><Text weight={600} lines={1} leading={1.3}>{x.to}</Text><Text size="sm" color="muted" lines={1}>{note(x)}</Text></Col><Stamp i={x.ink} s={26} post={x.stage === 'post'} /></Row>)}</Col>)
   const side = (
     <Col w={small ? 'fill' : 340} gap={22}>
       <Text size={small ? 28 : 36} weight={600} leading={1.08} color="#fbf6ea">{write.length ? `${write.length} ${write.length === 1 ? 'letter waits' : 'letters wait'} for you` : 'Nothing left to write'}</Text>

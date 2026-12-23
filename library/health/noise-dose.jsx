@@ -4,7 +4,7 @@ export const page = { title: 'Noise dose', icon: 'headphones', about: 'How much 
 
 const SOUNDS = [['Open office', 62], ['Vacuum', 75], ['City bus', 80], ['Headphones, half', 78], ['Headphones, high', 94], ['Hair dryer', 88], ['Motorway ride', 91], ['Gym class', 97], ['Drill', 100], ['Concert', 105]]
 export const samples = { './heard': [{ day: today(), name: 'City bus', db: 80, min: 35 }, { day: today(), name: 'Headphones, high', db: 94, min: 20 }, { day: today(-1), name: 'Gym class', db: 97, min: 45 }, { day: today(-2), name: 'City bus', db: 80, min: 70 }, { day: today(-3), name: 'Concert', db: 105, min: 12 }, { day: today(-5), name: 'Vacuum', db: 75, min: 30 }] }
-const span = m => m >= 1440 ? 'all day' : m >= 60 ? `${Math.floor(m / 60)} h${Math.round(m % 60) ? ` ${Math.round(m % 60)}` : ''}` : m >= 1 ? `${Math.round(m)} min` : `${Math.round(m * 60)} s`
+const span = x => { const m = Math.round(x); return m >= 1440 ? 'all day' : m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60}` : ''}` : x >= 1 ? `${m} min` : `${Math.round(x * 60)} s` }
 
 // The needle runs on a scale that gets wider towards the end, as on an old meter.
 function Meter({ w, h, share }) {
@@ -13,7 +13,7 @@ function Meter({ w, h, share }) {
   return <>
     <Arc cx={cx} cy={cy} r={R} from={at(0)} to={at(1)} stroke="text" strokeW={2} cap="butt" /><Arc cx={cx} cy={cy} r={R} from={at(1)} to={at(1.5)} stroke="bad" strokeW={9} cap="butt" />
     {Array.from({ length: 31 }, (_, i) => i / 20).map(v => { const [a, b] = p(v, R), [c, d] = p(v, R + 9); return <Line key={v} x1={a} y1={b} x2={c} y2={d} stroke={v > 1 ? 'bad' : 'text'} strokeW={1} /> })}
-    {marks.map(v => { const [a, b] = p(v, R), [c, d] = p(v, R + 18), [x, y] = p(v, R + 34); return <Fragment key={v}><Line x1={a} y1={b} x2={c} y2={d} stroke={v > 1 ? 'bad' : 'text'} strokeW={2.4} /><Label x={x} y={y} anchor="center" base="middle" size={w < 500 ? 11 : 14} color={v > 1 ? 'bad' : 'text'}>{Math.round(v * 100)}</Label></Fragment> })}
+    {marks.map(v => { const [a, b] = p(v, R), [c, d] = p(v, R + 18), [x, y] = p(v, R + 34); return <Fragment key={v}><Line x1={a} y1={b} x2={c} y2={d} stroke={v > 1 ? 'bad' : 'text'} strokeW={2.4} /><Label x={Math.max(12, Math.min(w - 12, x))} y={y} anchor="center" base="middle" size={w < 500 ? 11 : 14} color={v > 1 ? 'bad' : 'text'}>{Math.round(v * 100)}</Label></Fragment> })}
     <Line x1={cx} y1={cy} x2={nx} y2={ny} stroke="accent" strokeW={3} motion="smooth" />
     <Rect x={0} y={h - 6} w={w} h={6} fill="line" />
   </>

@@ -1,4 +1,5 @@
-const day0 = '2026-12-21', put = (d, a, b, who) => Array.from({ length: (b - a) * 2 }, (_, i) => ({ id: `${new Date(Date.parse(day0) + d * 864e5).toISOString().slice(0, 10)}/${a * 2 + i}`, who }))
+// The sample is this week, from its Monday.
+const day0 = today(-(new Date(today()).getUTCDay() + 6) % 7), put = (d, a, b, who) => Array.from({ length: (b - a) * 2 }, (_, i) => ({ id: `${new Date(Date.parse(day0) + d * 864e5).toISOString().slice(0, 10)}/${a * 2 + i}`, who }))
 export const page = { title: 'Hours Painter', icon: 'brush', about: 'Paint the week in client colours and bill it', style: {
   dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#f3f3f1', line: '#e2e2de', text: '#16161a', muted: '#74747c', accent: '#16161a', onAccent: '#ffffff' },
   fonts: { body: 'grotesk', title: 'grotesk' }, radius: { control: 8, card: 10 } } }

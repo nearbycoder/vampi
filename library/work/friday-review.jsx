@@ -27,7 +27,7 @@ export default function FridayReview() {
       <Grid w="fill" cols={small ? 1 : ['fill', 250]} gap={small ? 48 : 96} align="start">
         <Col minH={small ? 440 : screen.height - 150} justify={old ? 'start' : 'center'} gap={small ? 24 : 34} pad={old ? [0, small ? 0 : 44, 0, 0] : 0}>
           {old ? <>
-            {ASK.map(([q], i) => <Col key={q} gap={6} w="fill" maxW={720}><Text italic size={16} color="muted">{q}</Text><Text size={small ? 20 : 25} leading={1.35} color={old.a[i] ? 'text' : 'line'}>{old.a[i] || 'Left empty'}</Text></Col>)}
+            {ASK.map(([q], i) => <Col key={q} gap={6} w="fill" maxW={720}><Text italic size={16} color="muted">{q}</Text><Text size={small ? 20 : 25} leading={1.35} color={old.a[i] ? 'text' : 'muted'}>{old.a[i] || 'Left empty'}</Text></Col>)}
             <Row gap={10}><Text color="accent" italic>{MOOD[old.mood - 1]}</Text><Button kind="quiet" size="sm" onPress={() => { if (old.id === id) setDraft({ id, a: old.a }); weeks.remove(old.id); setRead(null) }}>{old.id === id ? 'Write it again' : 'Forget this week'}</Button></Row>
           </> : done ? <>
             <Text font="didone" size={small ? 42 : 72} leading={1.05}>And how was it, all in all?</Text>

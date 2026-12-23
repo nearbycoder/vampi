@@ -87,7 +87,7 @@ export default function ChordShapes() {
         </Row>
       </Row>
       <Neck frets={frets} onFret={put} />
-      {shapes.length ? <Grid cols={n ? 3 : 8} gap={n ? 14 : 18}>{shapes.map(s => <Shape key={s.id} frets={s.frets} on={s.id === here?.id} onPress={() => setFrets(s.frets)} onRemove={() => shapes.remove(s.id)} />)}</Grid>
+      {shapes.length ? <Grid cols={n ? 3 : 8} gap={n ? 14 : 18}>{shapes.length > 120 && <Text color="muted">The first 120 of {shapes.length}</Text>}{shapes.slice(0, 120).map(s => <Shape key={s.id} frets={s.frets} on={s.id === here?.id} onPress={() => setFrets(s.frets)} onRemove={() => shapes.remove(s.id)} />)}</Grid>
         : <Text color="muted">No shapes kept yet. Press one on the neck and keep it.</Text>}
     </Col>
   )

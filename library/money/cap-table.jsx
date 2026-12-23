@@ -22,7 +22,7 @@ export default function CapTable() {
   const river = (
     <Draw w="fill" h={H} label="Ownership after each round">
       {({ w, h }) => {
-        const bw = narrow ? 34 : 74, gapX = (w - bw) / (steps.length - 1), X = i => i * gapX, y0 = 26, high = h - y0 - 4
+        const bw = narrow ? 34 : 74, gapX = (w - bw) / Math.max(1, steps.length - 1), X = i => i * gapX, y0 = 26, high = h - y0 - 4
         const y = (i, k) => y0 + high * steps[i].slice(0, k).reduce((a, p) => a + p.v, 0)
         return <>
           {last.map((p, k) => steps.map((s, i) => {

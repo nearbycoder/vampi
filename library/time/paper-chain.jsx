@@ -2,7 +2,7 @@ export const page = { title: 'Paper chain', icon: 'link', about: 'One link for e
   dark: false, colors: { bg: '#fff4ee', surface: '#ffffff', raised: '#ffe2d6', line: '#f1c3b2', text: '#33181c', muted: '#87605f', accent: '#d92b3a', onAccent: '#ffffff' },
   fonts: { body: 'rounded', title: 'rounded' }, sizes: { xs: 12, sm: 14, md: 16, lg: 20, xl: 28 }, radius: { control: 999, card: 20 } } }
 const PAPER = ['#d92b3a', '#f4a62a', '#1f8a78', '#f27aa0', '#2c5aa8', '#f6d14a']
-export const samples = { './chains': [{ name: 'New Year at the lake', day: today(8), torn: today(-1), from: today(-22) }, { name: 'Ines comes home', day: today(31), torn: today(), from: today(-29) }, { name: 'The marathon', day: today(74), torn: today(-1), from: today(-46) }] }
+export const samples = { './chains': [{ name: 'A week at the lake', day: today(8), torn: today(-1), from: today(-22) }, { name: 'Ines comes home', day: today(31), torn: today(), from: today(-29) }, { name: 'The marathon', day: today(74), torn: today(-1), from: today(-46) }] }
 
 const MONTHS = 'January February March April May June July August September October November December'.split(' '), DAYS = 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'.split(' '), nice = d => `${DAYS[new Date(Date.parse(d)).getUTCDay()]} ${+d.slice(8)} ${MONTHS[+d.slice(5, 7) - 1]}`
 const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5)

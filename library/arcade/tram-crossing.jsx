@@ -66,7 +66,7 @@ export default function Crossing() {
             {q.kind === 'canal' ? <Rect x={0} y={y(q.i)} w={C * s} h={s + 1} fill={WATER} /> : <><Line x1={0} x2={C * s} y1={mid} y2={mid} stroke={c} strokeW={s * 0.16} cap="butt" />{[0.12, 0.62].map((f, i) => { const x = C * s * f + (q.no * 37) % 90; return <Circle key={i} cx={x} cy={mid} r={s * 0.13} fill="#ffffff" stroke="text" strokeW={2.5} /> })}</>}
             {list.map((x, i) => q.kind === 'canal' ? <Fragment key={'b' + i}><Rect x={x * s} y={mid - s * 0.36} w={q.len * s} h={s * 0.72} r={s * 0.3} fill="#7a5a3c" /><Rect x={(x + 0.2) * s} y={mid - s * 0.22} w={(q.len - 0.4) * s} h={s * 0.44} r={s * 0.14} fill="#c49a68" /></Fragment>
               : <Fragment key={'c' + i}><Rect x={x * s} y={mid - s * 0.34} w={q.len * s} h={s * 0.68} r={s * 0.16} fill={c} /><Rect x={(x + 0.14) * s} y={mid - s * 0.18} w={(q.len - 0.28) * s} h={s * 0.36} r={s * 0.06} fill="#ffffff" opacity={0.92} /></Fragment>)}
-            {q.kind === 'tram' && list[1] !== undefined && <Label x={(list[1] + q.len / 2) * s} y={mid + 1} anchor="center" base="middle" size={s * 0.24} font="grotesk" weight={700} color={c}>{`${q.no + 1}`}</Label>}
+            {q.kind === 'tram' && list[1] > -q.len / 3 && list[1] + q.len * 0.7 < C && <Label x={(list[1] + q.len / 2) * s} y={mid + 1} anchor="center" base="middle" size={s * 0.24} font="grotesk" weight={700} color={c}>{`${q.no + 1}`}</Label>}
           </Fragment> })}
         <Circle cx={g.sx * s} cy={y(g.sr) + s / 2} r={s * 0.25} fill={g.state === 'over' ? 'muted' : 'text'} /><Circle cx={g.sx * s} cy={y(g.sr) + s / 2} r={s * 0.1} fill="#ffffff" />
       </Draw>

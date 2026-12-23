@@ -4,7 +4,7 @@ export const page = { title: 'Issue Triage', icon: 'inbox', about: 'Go through n
 const hour = 36e5
 export const samples = { './reports': [
   ['Export drops the last row when the filter is on', 'Marta Oliveira', 'Export', 2, 0.4, 'Filter by status, then export to CSV. The file has 41 rows, the table shows 42. Without the filter both are 42.'],
-  ['Password reset link opens a blank page on Safari', 'Dev Khanna', 'Accounts', 0, 1.2, 'iOS 19.1. The address is right but nothing is drawn. Works in a private window.'],
+  ['Password reset link opens a blank page on phones', 'Dev Khanna', 'Accounts', 0, 1.2, 'Newest version. The address is right but nothing is drawn. Works in a private window.'],
   ['Column widths are forgotten after signing out', 'Ines Roth', 'Table', 0, 2.6, 'I set them every morning. They should follow my account.'],
   ['Search is slow above fifty thousand records', 'Paul Adeyemi', 'Search', 3, 3.1, 'Four to six seconds for a single word. It used to be under one before the update of last Tuesday.'],
   ['Wrong currency on invoices for Norway', 'Sigrid Lund', 'Billing', 1, 5.5, 'The amount is right but it says SEK. Two customers have refused to pay until we send new ones.'],

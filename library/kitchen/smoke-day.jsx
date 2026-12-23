@@ -13,7 +13,7 @@ function Log({ reads, goal, f, high, time }) {
   return (
     <Draw w="fill" h={high} label="Meat and pit temperature over the day">{({ w }) => {
       const t0 = reads[0].at, t1 = Math.max(time + 36e5, Math.min(f?.at ?? 0, time + 216e5)), x = t => 44 + (t - t0) / (t1 - t0) * (w - 60), y = v => high - 30 - v / 140 * (high - 50)
-      const path = k => reads.map((r, i) => `${i ? 'L' : 'M'}${x(r.at).toFixed(1)} ${y(r[k]).toFixed(1)}`).join(''), z = reads.at(-1), hours = Array.from({ length: Math.ceil((t1 - t0) / 36e5) }, (_, i) => Math.ceil(t0 / 36e5) * 36e5 + i * 36e5).filter(t => t < t1), step = hours.length > w / 60 ? 2 : 1
+      const path = k => reads.map((r, i) => `${i ? 'L' : 'M'}${x(r.at).toFixed(1)} ${y(r[k]).toFixed(1)}`).join(''), z = reads.at(-1), first = new Date(t0).setMinutes(60, 0, 0), hours = Array.from({ length: Math.ceil((t1 - t0) / 36e5) }, (_, i) => first + i * 36e5).filter(t => t < t1), step = hours.length > w / 60 ? 2 : 1
       return <>
         <Rect x={44} y={y(74)} w={w - 60} h={y(65) - y(74)} fill="raised" opacity={0.7} /><Label x={w - 22} y={y(69.5)} base="middle" anchor="end" size={12} color="muted">the stall</Label>
         {[0, 40, 80, 120].map(v => <Fragment key={v}><Line x1={44} x2={w - 16} y1={y(v)} y2={y(v)} stroke="line" strokeW={0.7} /><Label x={34} y={y(v)} anchor="end" base="middle" size={12} color="muted">{String(v)}</Label></Fragment>)}

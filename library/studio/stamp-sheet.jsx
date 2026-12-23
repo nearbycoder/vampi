@@ -46,7 +46,7 @@ export default function StampSheet() {
   const add = () => setOpenId(stamps.add({ motif: 'Moon', cents: 40, ink: 4, hold: 4 }))
   const use = () => { for (const st of stamps) { const n = way.ids.filter(i => i === st.id).length; if (n) stamps.put(st.id, { hold: st.hold - n }) } app.notify(`${way.ids.length} stamps used`) }
   const w = slim ? 98 : 146
-  const sheet = <Row w="fill" gap={slim ? 10 : 20} wrap align="start">{stamps.map(q => <Col key={q.id} gap={6} align="center" pad={6} bg={q.id === s?.id ? 'raised' : undefined}><Stamp s={q} w={w} name={name} on={q.id === s?.id ? 'raised' : 'bg'} onPress={() => setOpenId(q.id)} /><Text size="sm" color="muted">{q.hold ? `${q.hold} left` : 'none left'}</Text></Col>)}</Row>
+  const sheet = <Row w="fill" gap={slim ? 10 : 20} wrap align="start">{stamps.length > 120 && <Text color="muted">The first 120 of {stamps.length}</Text>}{stamps.slice(0, 120).map(q => <Col key={q.id} gap={6} align="center" pad={6} bg={q.id === s?.id ? 'raised' : undefined}><Stamp s={q} w={w} name={name} on={q.id === s?.id ? 'raised' : 'bg'} onPress={() => setOpenId(q.id)} /><Text size="sm" color="muted">{q.hold ? `${q.hold} left` : 'none left'}</Text></Col>)}</Row>
   const envelope = (
     <Stack w={slim ? screen.width - 32 : 520} h={slim ? 214 : 270} bg="#efe3cb" shadow={{ y: 8, blur: 22, color: '#2a233833' }}>
       <Draw x={0} y={0} w={slim ? screen.width - 32 : 520} h={slim ? 214 : 270}>{({ h }) => [0, 1, 2].map(i => <Line key={i} x1={slim ? 24 : 50} x2={slim ? 190 : 250} y1={h - 84 + i * 24} y2={h - 84 + i * 24} stroke="#b7a684" strokeW={1.2} />)}</Draw>

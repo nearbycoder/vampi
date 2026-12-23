@@ -31,7 +31,7 @@ export default function Huts() {
     <Col w="fill" minH={screen.height} align="center" pad={small ? [12, 22] : [48, 38]} gap={small ? 20 : 26}>
       <Row w={W} wrap={small} align="end" gap={small ? 16 : 40}>
         <Col grow gap={4} minW={small ? W : 0}><Text font="title" weight={700} size={small ? 38 : 58} leading={1.05} track={-1.5}>{!huts.length ? 'Name the huts on your way' : good.length ? `Set off ${say(go.s)}` : go ? 'No clear run yet' : 'More huts than nights'}</Text>
-          <Text size={18} color="muted">{!huts.length ? 'In the order you walk them.' : good.length ? `${huts.length} nights, ${party} ${party === 1 ? 'bed' : 'beds'} in each hut${good.length > 1 ? `. You could leave on ${good.length} different days.` : '. The only start that works.'}` : go ? `Closest is ${say(go.s)}. Ring ${go.full.map(q => `${q.name} about ${say(go.s + huts.indexOf(q))}`).slice(0, 2).join(' and ')}.` : ''}</Text></Col>
+          <Text size={18} color="muted">{!huts.length ? 'In the order you walk them.' : good.length ? `${huts.length} night${huts.length === 1 ? '' : 's'}, ${party} ${party === 1 ? 'bed' : 'beds'} in each hut${good.length > 1 ? `. You could leave on ${good.length} different days.` : '. The only start that works.'}` : go ? `Closest is ${say(go.s)}. Ring ${go.full.map(q => `${q.name} about ${say(go.s + huts.indexOf(q))}`).slice(0, 2).join(' and ')}.` : ''}</Text></Col>
         <Row gap={12}><Text>Beds needed</Text><Stepper label="Beds needed" value={party} min={1} max={12} onChange={v => { setParty(v); setWant(null) }} /></Row>
       </Row>
       <Col w={W} gap={small ? 14 : 12}>

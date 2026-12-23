@@ -12,7 +12,7 @@ function Num({ value, onChange, size, w, label, color = 'text' }) {
   return <Entry w={w} label={label} type="number" size={size} weight={600} color={color} value={typed ?? String(value)} onChange={v => { setTyped(v); onChange(num(v)) }} onEnter={() => setTyped(null)} />
 }
 function Ticket({ p, best, more, onPut, onRemove }) {
-  const v = per(p), [whole, cents] = (Number.isFinite(v) ? v : 0).toFixed(2).split('.')
+  const v = per(p), [whole, cents] = Number.isFinite(v) ? v.toFixed(2).split('.') : ['–', '']
   return (
     <Col bg={best ? 'accent' : 'surface'} border="line" borderW={3} radius="card" gap={0} motion="smooth" shadow={best ? { x: 6, y: 6, blur: 0, color: '#111111' } : undefined}>
       <Row w="fill" pad={[16, 8]} gap={8} border="line" borders="b" borderW={3}><Entry grow label="Which one" value={p.name} size={22} weight={600} onChange={name => onPut({ name })} /><Icon name="close" size={18} label={`Remove ${p.name}`} onPress={onRemove} /></Row>
@@ -36,7 +36,7 @@ export default function Shelf() {
   const kinds = [...new Set(packs.map(p => BASE[p.unit][1]))], fair = kinds.length < 2, best = fair && packs.length > 1 ? [...packs].sort((a, b) => per(a) - per(b))[0] : null
   const more = p => best && Number.isFinite(per(best)) && per(best) > 0 && Number.isFinite(per(p)) ? Math.round((per(p) / per(best) - 1) * 100) : 0, worst = best && Math.max(...packs.map(more))
   const add = () => packs.length < 6 && packs.add({ name: 'Another', price: packs.at(-1)?.price ?? 3, size: packs.at(-1)?.size ?? 500, unit: packs.at(-1)?.unit ?? 'g', n: 1 })
-  const keep = () => { if (what.trim() && best) { const old = seen.find(s => s.what.toLowerCase() === what.trim().toLowerCase()), v = { what: what.trim(), per: +per(best).toFixed(2), unit: BASE[best.unit][1], where: best.name, day: today() }; old ? seen.put(old.id, v) : seen.add(v); setWhat('') } }
+  const keep = () => { if (what.trim() && best && Number.isFinite(per(best))) { const old = seen.find(s => s.what.toLowerCase() === what.trim().toLowerCase()), v = { what: what.trim(), per: +per(best).toFixed(2), unit: BASE[best.unit][1], where: best.name, day: today() }; old ? seen.put(old.id, v) : seen.add(v); setWhat('') } }
   const known = seen.find(s => what.trim() && s.what.toLowerCase().includes(what.trim().toLowerCase()))
   return (
     <Col w="fill" minH={screen.height} gap={0}>

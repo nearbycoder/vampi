@@ -24,7 +24,7 @@ export default function Dues() {
   const s = small ? Math.floor((screen.width - 40) / 6) : Math.min(58, Math.floor((screen.width - 80 - 250 - 90) / 12))
   const cell = (q, i) => { const paid = q.paid[i] === '1', out = i < q.since - 1; return (
     <Stack key={i} w={s} h={small ? 50 : 50} align="center" justify="center" border="line" borders="l" bg={!paid && !out && i < upTo ? 'bad/10' : undefined} onPress={out ? undefined : () => flip(q, i)} label={`${q.name}, ${M[i]}, ${paid ? 'paid' : out ? 'not a member yet' : 'open'}`} hover={out ? undefined : { bg: 'raised' }}>
-      {paid ? <Stamp s={50} seed={q.name.length * 3 + i * 5 + q.name.charCodeAt(1)} /> : out ? <Draw w={s} h={50}><Line x1={8} x2={s - 8} y1={25} y2={25} stroke="line" strokeW={1.5} /></Draw> : null}
+      {paid ? <Stamp s={50} seed={q.name.length * 3 + i * 5 + (q.name.charCodeAt(1) || 0)} /> : out ? <Draw w={s} h={50}><Line x1={8} x2={s - 8} y1={25} y2={25} stroke="line" strokeW={1.5} /></Draw> : null}
     </Stack>) }
   const head = (
     <Row w="fill" gap={small ? 14 : 40} wrap={small} align="end">
@@ -41,7 +41,7 @@ export default function Dues() {
           {[0, 6].map(k => <Row key={k} gap={0} border="line" borders="t">{[0, 1, 2, 3, 4, 5].map(i => cell(q, k + i))}</Row>)}</Col>)
         : <Col w="hug" bg="surface" border="line" borderW={2} gap={0}>
           <Row gap={0} h={36} border="line" borders="b" borderW={2}><Text w={250} color="muted">   Member</Text>{M.map((t, i) => <Row key={t} w={s} h={34} justify="center" border="line" borders="l" bg={i + 1 === upTo ? 'raised' : undefined} onPress={() => setUpTo(i + 1)} label={`Due up to ${t}`}><Text weight={i + 1 === upTo ? 700 : 400} color={i < upTo ? 'text' : 'muted'}>{t}</Text></Row>)}<Row w={88} h={34} justify="center" border="line" borders="l"><Text color="muted">Owes</Text></Row></Row>
-          {shown.map(q => <Row key={q.id} gap={0} border="line" borders="b"><Row w={250} h={50} pad={[14, 0]} gap={8} onPress={() => setOn(q.id)} label={`Open ${q.name}`} hover={{ bg: 'raised' }}><Text grow lines={1} weight={700}>{q.name}</Text>{q.fee !== 12 && <Text size="sm" color="muted">at {q.fee}</Text>}</Row>{M.map((_, i) => cell(q, i))}<Row w={88} h={50} justify="center" border="line" borders="l" onPress={owes(q) ? () => settle(q) : undefined} tip="Stamp all that is due" label={owes(q) ? `Stamp all that ${q.name} owes` : 'Nothing owed'}><Text weight={700} color={owes(q) ? 'bad' : 'muted'}>{owes(q) ? owes(q) * q.fee : '–'}</Text></Row></Row>)}
+          {shown.length > 120 && <Text color="muted">The first 120 of {shown.length}</Text>}{shown.slice(0, 120).map(q => <Row key={q.id} gap={0} border="line" borders="b"><Row w={250} h={50} pad={[14, 0]} gap={8} onPress={() => setOn(q.id)} label={`Open ${q.name}`} hover={{ bg: 'raised' }}><Text grow lines={1} weight={700}>{q.name}</Text>{q.fee !== 12 && <Text size="sm" color="muted">at {q.fee}</Text>}</Row>{M.map((_, i) => cell(q, i))}<Row w={88} h={50} justify="center" border="line" borders="l" onPress={owes(q) ? () => settle(q) : undefined} tip="Stamp all that is due" label={owes(q) ? `Stamp all that ${q.name} owes` : 'Nothing owed'}><Text weight={700} color={owes(q) ? 'bad' : 'muted'}>{owes(q) ? owes(q) * q.fee : '–'}</Text></Row></Row>)}
           {foot}</Col>}
       {small && foot}
       {!shown.length && <Text>{late ? 'Nobody owes a thing.' : 'The book is empty.'}</Text>}

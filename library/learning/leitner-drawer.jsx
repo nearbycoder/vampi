@@ -50,7 +50,7 @@ export default function CardDrawer() {
   const [back, setBack] = useState('')
   const [done, setDone] = useSaved('done', {})
   const due = cards.by('box').filter(c => c.due <= today()), card = due[0], count = done[today()] ?? 0
-  const next = cards.by('due')[0]
+  const next = cards.by('due')[0], wait = next ? Math.round((new Date(next.due) - new Date(today())) / 864e5) : 0
   const answer = right => {
     if (!card || !open) return
     const to = right ? Math.min(5, card.box + 1) : 1
@@ -79,7 +79,7 @@ export default function CardDrawer() {
               <Text font="type" size={screen.narrow ? 18 : 22} color={open ? '#b03a24' : '#857a66'} align="center">{open ? card.back : 'Say it aloud, then turn'}</Text>
             </> : <>
               <Text font="type" size={30} weight={700} color={INK} align="center">{cards.length ? 'Nothing is due' : 'The drawer is empty'}</Text>
-              <Text font="type" size={16} color="#857a66" align="center">{next ? `The next card comes back on ${next.due}` : 'Write your first card'}</Text>
+              <Text font="type" size={16} color="#857a66" align="center">{next ? `The next card comes back ${wait === 1 ? 'tomorrow' : `in ${wait} days`}` : 'Write your first card'}</Text>
             </>}
           </Col>
         </Stack>

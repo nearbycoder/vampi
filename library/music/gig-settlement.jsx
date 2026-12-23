@@ -2,7 +2,7 @@ export const page = { title: 'Gig settlement', icon: 'receipt', about: 'What the
   dark: false, colors: { bg: '#3f6f8f', surface: '#fdfdf8', raised: '#eceadf', line: '#b9c4cc', text: '#1c2a5a', muted: '#5d6a8c', accent: '#1c2a5a', onAccent: '#fdfdf8', bad: '#b3261e' },
   fonts: { body: 'type', title: 'type' }, sizes: { sm: 14, md: 16, lg: 18 }, radius: { control: 0, card: 0 } } }
 export const samples = {
-  './nights': [{ id: 'n1', room: 'Molotow, Hamburg', day: '2026-12-19', sold: 214, price: 16, floor: 900, cut: 70, tax: 7 }, { id: 'n2', room: 'Lido, Berlin', day: '2026-12-20', sold: 96, price: 18, floor: 1100, cut: 80, tax: 7 }],
+  './nights': [{ id: 'n1', room: 'Hafenkeller, Hamburg', day: today(-4), sold: 214, price: 16, floor: 900, cut: 70, tax: 7 }, { id: 'n2', room: 'Saal Nord, Berlin', day: today(-3), sold: 96, price: 18, floor: 1100, cut: 80, tax: 7 }],
   './costs': [['n1', 'Sound engineer', 180], ['n1', 'Support act', 250], ['n1', 'Posters', 65], ['n2', 'Sound engineer', 220], ['n2', 'Room hire', 300]].map(([night, what, sum]) => ({ night, what, sum })),
   './people': [['Noor', 3], ['Elif', 3], ['Jonas', 3], ['Mara', 3], ['Van and fuel', 2]].map(([name, share]) => ({ name, share })) }
 const COPIES = [['White', '#fdfdf8', 'Settlement'], ['Yellow', '#fbeea6', 'Band copy'], ['Pink', '#f9cfd6', 'Costs']], money = v => `${v < 0 ? '-' : ''}${Math.abs(v).toFixed(2).replace(/\B(?=(\d{3})+\.)/g, ',')}`
@@ -36,7 +36,7 @@ export default function GigSettlement() {
           <Row w="fill" align="end"><Entry grow value={night.room} label="Room" onChange={room => put({ room })} size={n ? 20 : 26} weight={700} />{!n && <Text>{night.day}</Text>}</Row>
           {copy === 0 && <Col w="fill" gap={0}>
             <Line2 a="Tickets sold" b={<Num label="Tickets sold" value={night.sold} onChange={sold => put({ sold })} />} /><Line2 a="Price of a ticket" b={<Num label="Price" value={night.price} onChange={price => put({ price })} />} /><Line2 a="Door" b={money(gross)} bold />
-            <Line2 a="Tax in the price" b={<Num label="Tax" value={night.tax} unit="%" onChange={v => put({ tax: v })} />} /><Line2 a="Tax" b={money(-tax)} /><Line2 a={`Costs, ${costs.length} lines`} b={money(-spent)} /><Line2 a="Left to divide" b={money(left)} bold />
+            <Line2 a="Tax in the price" b={<Num label="Tax" value={night.tax} unit="%" onChange={v => put({ tax: v })} />} /><Line2 a="Tax" b={money(-tax)} /><Line2 a={`Costs, ${costs.length} line${costs.length === 1 ? '' : 's'}`} b={money(-spent)} /><Line2 a="Left to divide" b={money(left)} bold />
             <Line2 a="Band's part" b={<Num label="Part of the band" value={night.cut} unit="%" onChange={v => put({ cut: Math.min(100, v) })} />} /><Line2 a="Comes to" b={money(part)} /><Line2 a="Never less than" b={<Num label="Guarantee" value={night.floor} onChange={floor => put({ floor })} />} />
             <Space h={12} /><Line2 top bold a="To the band" b={money(fee)} /><Text size="sm" color={left - fee < 0 ? 'bad' : 'muted'}>{left - fee < 0 ? `The room pays ${money(fee - left)} of its own.` : `The room keeps ${money(left - fee)}.`}</Text></Col>}
           {copy === 1 && <Col w="fill" gap={0}>

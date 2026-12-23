@@ -6,8 +6,9 @@ export const samples = { './letters': [
   { to: 'Tomas', place: 'Valparaíso', body: 'Tomas,\n\nYou asked what I miss. The noise of your street, and being wrong about everything over breakfast.', begun: today(-41), posted: today(-40), answered: '' },
   { to: 'Mrs Okafor', place: 'Leeds', body: 'Dear Mrs Okafor,\n\nThank you for the piano. It got through the door with a thumb’s width to spare.', begun: today(-30), posted: today(-29), answered: today(-12) } ] }
 const days = (a, b = today()) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5)
+const many = n => `${n} ${n === 1 ? 'day' : 'days'}`
 const MONTHS = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' '), dayOf = d => `${+d.slice(8)} ${MONTHS[+d.slice(5, 7) - 1]}`
-const statusOf = l => l.answered ? `Answered after ${days(l.posted, l.answered)} days` : l.posted ? days(l.posted) ? `Waiting ${days(l.posted)} days` : 'Posted today' : 'On the desk'
+const statusOf = l => l.answered ? `Answered after ${many(days(l.posted, l.answered))}` : l.posted ? days(l.posted) ? `Waiting ${many(days(l.posted))}` : 'Posted today' : 'On the desk'
 
 const Edge = () => <Draw w="fill" h={12}>{({ w }) => <>{Array.from({ length: Math.ceil(w / 22) + 1 }, (_, i) => <Poly key={i} points={[[i * 22 + 6, 0], [i * 22 + 18, 0], [i * 22 + 12, 12], [i * 22, 12]]} fill={i % 2 ? '#1f4e8c' : 'accent'} stroke="none" closed />)}</>}</Draw>
 function Stamp({ letter, onPress }) {
@@ -45,7 +46,7 @@ export default function Airmail() {
             </Row>
             <Entry font="hand" size={screen.narrow ? 24 : 29} lines={Math.max(screen.narrow ? 11 : 14, long)} value={letter.body} onChange={body => set({ body })} off={!!letter.posted} label="Letter" placeholder="Dear" />
             <Row w="fill" gap={8} wrap border="line" borders="t" pad={[14, 0, 0, 0]}>
-              <Text grow minW={150} size={14} color="muted">{letter.body.split(/\s+/).filter(Boolean).length} words, begun {dayOf(letter.begun)}</Text>
+              <Text grow minW={150} size={14} color="muted">{letter.body.split(/\s+/).filter(Boolean).length} word{letter.body.split(/\s+/).filter(Boolean).length === 1 ? '' : 's'}, begun {dayOf(letter.begun)}</Text>
               {!letter.posted && <Button kind="primary" icon="send" off={!letter.to || !letter.body} onPress={() => set({ posted: today() })}>Post it</Button>}
               {letter.posted && !letter.answered && <Button kind="primary" icon="inbox" onPress={() => set({ answered: today() })}>A reply came</Button>}
               {letter.answered && <Button kind="outline" onPress={() => setOpen(letters.add({ to: letter.to, place: letter.place, body: '', begun: today(), posted: '', answered: '' }))}>Write back</Button>}

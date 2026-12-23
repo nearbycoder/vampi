@@ -9,7 +9,7 @@ export const samples = { './animals': [
   A('0102', 'Goat', '2023-02-14', today(-88), [[today(-30), 49]]), A('0421', 'Ewe', '2022-04-04', today(-147), [[today(-60), 73], [today(-2), 80]], '', '', 'Watch tonight'), A('0077', 'Sow', '2023-08-30', today(-100), [[today(-40), 190]])] }
 const gap = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5),
   plus = (d, k) => new Date(Date.parse(d + 'T12:00:00Z') + k * 864e5).toISOString().slice(0, 10),
-  say = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), fine = d => !!d && !isNaN(Date.parse(d))
+  say = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), fine = d => /^\d{4}-\d\d-\d\d$/.test(d ?? '') && !isNaN(Date.parse(d))
 const due = a => (fine(a.put) ? plus(a.put, DAYS[a.kind] ?? 147) : ''), held = a => fine(a.until) && a.until >= today()
 
 function Tag({ a, w, on, onPress }) {

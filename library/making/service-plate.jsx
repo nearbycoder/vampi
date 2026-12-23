@@ -4,7 +4,7 @@ export const page = { title: 'Service plate', icon: 'wrench', about: 'What the v
 const J = (what, km, months, atKm, on) => ({ what, km, months, atKm, on })
 export const samples = { './jobs': [J('Engine oil and filter', 15000, 12, 171200, today(-214)), J('Air filter', 30000, 24, 158400, today(-420)), J('Diesel filter', 40000, 36, 158400, today(-420)), J('Brake fluid', 0, 24, 142000, today(-744)), J('Timing belt', 120000, 72, 96500, today(-1480)), J('Coolant', 100000, 60, 96500, today(-1480)), J('Tyres, front to rear', 10000, 0, 176900, today(-96)), J('Gearbox oil', 80000, 60, 130200, today(-930))] }
 const days = d => (Date.parse(d) - Date.parse(today())) / 864e5,
-  say = d => new Date(d).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+  say = d => new Date(typeof d === 'string' ? d + 'T12:00' : d + 432e5).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
 
 function Num({ value, onChange, label, w = 92, size = 17, h = 34 }) {
   const [t, setT] = useState('')

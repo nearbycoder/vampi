@@ -2,7 +2,7 @@ export const page = { title: 'Life in two inks', icon: 'grid', about: "Conway's 
   dark: false, colors: { bg: '#f8ded3', surface: '#fbeae3', raised: '#f3c9b9', line: '#e2a994', text: '#1d2a8f', muted: '#4b549c', accent: '#1d2a8f', onAccent: '#fbeae3' },
   fonts: { body: 'geo', title: 'black' }, radius: { control: 999, card: 0 } } }
 export const samples = { './prints': [
-  { name: 'Glider gun', rows: ['24.', '22.o1.', '12.2o6.2o12.2o', '11.o3.o4.2o12.2o', '2o8.o5.o3.2o', '2o8.o3.o1.2o4.o1.o', '10.o5.o7.o', '11.o3.o', '12.2o'] },
+  { name: 'Glider gun', rows: ['24.o', '22.o1.o', '12.2o6.2o12.2o', '11.o3.o4.2o12.2o', '2o8.o5.o3.2o', '2o8.o3.o1.2o4.o1.o', '10.o5.o7.o', '11.o3.o', '12.2o'] },
   { name: 'R-pentomino', rows: ['1.2o', '2o', '1.o'] }, { name: 'Pulsar', rows: ['2.3o3.3o', '', 'o4.o1.o4.o', 'o4.o1.o4.o', 'o4.o1.o4.o', '2.3o3.3o', '', '2.3o3.3o', 'o4.o1.o4.o', 'o4.o1.o4.o', 'o4.o1.o4.o', '', '2.3o3.3o'] },
   { name: 'Acorn', rows: ['1.o', '3.o', '2o2.3o'] }] }
 

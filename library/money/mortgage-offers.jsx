@@ -2,7 +2,7 @@ export const page = { title: 'Mortgage Offers', icon: 'bank', about: 'What each 
   dark: false, colors: { bg: '#ffffff', surface: '#ffffff', raised: '#eef1f1', line: '#0b0b0b', text: '#0b0b0b', muted: '#666b6b', accent: '#00d1b2', onAccent: '#0b0b0b' },
   fonts: { body: 'sans', title: 'condensed' }, radius: { control: 0, card: 0 }, line: 1 } }
 export const samples = { './offers': [
-  { name: 'Volksbank', rate: 3.62, fee: 1900, fixed: 10, later: 4.9 }, { name: 'ING, no fee', rate: 3.89, fee: 0, fixed: 10, later: 4.9 }, { name: 'Hypo Direkt', rate: 3.35, fee: 4200, fixed: 5, later: 5.2 },
+  { name: 'Town bank', rate: 3.62, fee: 1900, fixed: 10, later: 4.9 }, { name: 'Lindenbank, no fee', rate: 3.89, fee: 0, fixed: 10, later: 4.9 }, { name: 'Direct lender', rate: 3.35, fee: 4200, fixed: 5, later: 5.2 },
 ] }
 const eur = n => Math.round(n).toLocaleString('en-US').replaceAll(',', ' ')
 // Interest and fees up to a year, and the payment while the rate is fixed.
@@ -33,7 +33,7 @@ export default function MortgageOffers() {
       <Text color="muted" lines={1}>{i ? `${eur(o.sum - best.sum)} more than the cheapest` : 'cheapest if you leave then'}</Text>
       <Space h={18} />
       <Row w="fill" h={36} border="line" borders="t"><Text size={13} color="muted" grow>Each month at first</Text><Text weight={700}>{eur(o.first)}</Text><Space w={18} /></Row>
-      <Row w="fill" h={36} border="line" borders="t"><Text size={13} color="muted" grow>Still owed after {stay} years</Text><Text>{eur(o.left)}</Text><Space w={18} /></Row>
+      <Row w="fill" h={36} border="line" borders="t"><Text size={13} color="muted" grow>Still owed after {stay} year{stay === 1 ? '' : 's'}</Text><Text>{eur(o.left)}</Text><Space w={18} /></Row>
       <Row1 t="Rate" id={o.id} k="rate" v={o.rate} unit="%" /><Row1 t="Fixed for" id={o.id} k="fixed" v={o.fixed} unit="y" /><Row1 t="Rate after that" id={o.id} k="later" v={o.later} unit="%" /><Row1 t="Fees" id={o.id} k="fee" v={o.fee} unit="€" />
     </Col>
   )

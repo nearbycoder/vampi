@@ -53,7 +53,7 @@ export default function GuestRoom() {
           <Col gap={8}><Text color="accent" weight={500}>{here ? 'Staying now' : wait === 1 ? 'Tomorrow' : `In ${wait} days`}</Text>
             <Text font="didone" italic size={screen.narrow ? 46 : 62} leading={1}>{next.who}</Text><Text size="lg">{say(next.from)} to {say(iso(end(next)))}, {next.nights} {next.nights === 1 ? 'night' : 'nights'}</Text>{next.note && <Text color="muted">{next.note}</Text>}</Col>
           <Col w="fill" gap={0}>{READY.map(k => <Row key={k} w="fill" h={42} gap={12} border="line" borders="b" onPress={() => tick(k)} label={k}><Icon name={list.includes(k) ? 'check' : 'bed'} size={16} color={list.includes(k) ? 'good' : 'line'} /><Text grow color={list.includes(k) ? 'muted' : 'text'} strike={list.includes(k)}>{k}</Text></Row>)}</Col>
-          <Text size="sm" color="muted">{list.length === READY.length ? 'The room is ready.' : `${READY.length - list.length} things left to do`}</Text>
+          <Text size="sm" color="muted">{list.length === READY.length ? 'The room is ready.' : `${READY.length - list.length} ${READY.length - list.length === 1 ? 'thing' : 'things'} left to do`}</Text>
         </> : <><Text font="didone" italic size={56} leading={1}>Nobody</Text><Text color="muted">The room is yours. Tap a night to give it away.</Text></>}
       </Col>
       {month}

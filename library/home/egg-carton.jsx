@@ -24,7 +24,7 @@ export default function EggCarton() {
     <Col w="fill" minH={screen.height} align="center" justify="center" gap={screen.narrow ? 22 : 34} pad={screen.narrow ? [14, 22] : [48, 32]}>
       <Row w={w} align="end" gap={14}>
         <Text grow size={screen.narrow ? 26 : 40} weight={800} leading={1.05}>{box.length} {box.length === 1 ? 'egg' : 'eggs'} in the house</Text>
-        <Text color="muted" align="end">{boxes > 0 ? `${boxes} full ${boxes === 1 ? 'box' : 'boxes'} beside this one` : old > 0 ? `the oldest is ${old} days old` : 'all fresh'}</Text>
+        <Text color="muted" align="end">{boxes > 0 ? `${boxes} full ${boxes === 1 ? 'box' : 'boxes'} beside this one` : old > 0 ? `the oldest is ${old} ${old === 1 ? 'day' : 'days'} old` : 'all fresh'}</Text>
       </Row>
       <Draw w={w} h={h} label={`Egg box with ${shown.length} of 12`}>
         <Rect x={0} y={6} w={w} h={h - 6} r={26} fill="#7d8f96" /><Rect x={0} y={0} w={w} h={h - 6} r={26} fill="#93a5ab" />

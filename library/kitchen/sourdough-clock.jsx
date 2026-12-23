@@ -40,7 +40,8 @@ export default function Clock() {
   const [warm, setWarm] = useSaved('warm', 24)
   const time = useNow(20000), small = screen.narrow, size = small ? Math.min(366, screen.width - 24) : 540
   const base = new Date(time); base.setHours(0, 0, 0, 0)
-  const end = base.getTime() + ahead * 864e5 + minute * 60000, dayName = t => { const d = Math.floor((t - base.getTime()) / 864e5); return ['Today', 'Tomorrow'][d] ?? DAY[new Date(t).getDay()] }
+  const out = new Date(base); out.setDate(out.getDate() + ahead); out.setHours(0, minute)
+  const end = out.getTime(), dayName = t => { const d = Math.round((new Date(t).setHours(0, 0, 0, 0) - base.getTime()) / 864e5); return ['Today', 'Tomorrow'][d] ?? DAY[new Date(t).getDay()] }
   let t = end
   const parts = [...STEPS].reverse().map(s => { const mins = Math.round((own[s.id] ?? s.min) * (s.warm ? Math.pow(2, (24 - warm) / 8) : 1) / 5) * 5, p = { ...s, mins, to: t, from: t - mins * 60000 }; t = p.from; return p }).reverse()
   const now1 = parts.find(p => time >= p.from && time < p.to), late = time > parts[0].from && !now1

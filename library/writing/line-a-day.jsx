@@ -5,8 +5,8 @@ const MONTHS = 'January February March April May June July August September Octo
 const Y = +today().slice(0, 4)
 const back = (years, days = 0) => `${Y - years}${today(days).slice(4)}`
 export const samples = { './lines': [
-  [back(1), 'Drove to Mother’s with the tree on the roof. It lost its top at the roundabout and nobody has told her.'], [back(2), 'Snow by four. The baker gave us the last two loaves and would not be paid.'], [back(3), 'First night in the flat. We ate on the floor off one plate.'], [back(4), 'Worked late. The office cat has been adopted by the man from accounts.'],
-  [back(0, -1), 'Shortest day. Lit the stove at three and called it evening.'], [back(1, -1), 'Queue at the post office went round the corner and was, for once, cheerful.'], [back(3, -1), 'Signed for the keys. My hand shook, which the agent pretended not to see.'], [back(0, -2), 'Finished the quilt. One square is upside down and stays that way.'], [back(2, -3), 'Ice on the inside of the window.'],
+  [back(1), 'Drove to Mother’s with the wardrobe on the roof. It lost a door at the roundabout and nobody has told her.'], [back(2), 'Rain by four. The baker gave us the last two loaves and would not be paid.'], [back(3), 'First night in the flat. We ate on the floor off one plate.'], [back(4), 'Worked late. The office cat has been adopted by the man from accounts.'],
+  [back(0, -1), 'No power all day. Lit the stove at three and called it evening.'], [back(1, -1), 'Queue at the post office went round the corner and was, for once, cheerful.'], [back(3, -1), 'Signed for the keys. My hand shook, which the agent pretended not to see.'], [back(0, -2), 'Finished the quilt. One square is upside down and stays that way.'], [back(2, -3), 'Somebody else’s washing on our line.'],
   ...Array.from({ length: 60 }, (_, i) => i * 5 % 7 && [back(0, -4 - i), ['Walked home the long way.', 'Rain, soup, early bed.', 'A letter from Ilse at last.', 'The heron was back.'][i % 4]]).filter(Boolean),
 ].map(([id, text]) => ({ id, text })) }
 const LIMIT = 180
@@ -30,7 +30,7 @@ export default function LineADay() {
           <Row w="fill" gap={12} align="end"><Text font="didone" weight={700} size={big} leading={0.96} track={-4}>{+day.slice(8)}</Text>{screen.narrow && <Text grow font="didone" italic size={30}>{MONTHS[+day.slice(5, 7) - 1]}</Text>}</Row>
           {!screen.narrow && <Text font="didone" italic size={46} leading={1}>{MONTHS[+day.slice(5, 7) - 1]}</Text>}
           <Row gap={6}><Button kind="outline" icon="chevron-left" label="Day before" onPress={() => { setOff(off - 1); setOn(null) }} /><Button kind="outline" icon="chevron-right" label="Next day" off={off >= 0} onPress={() => { setOff(off + 1); setOn(null) }} />{off !== 0 && <Button kind="quiet" onPress={() => { setOff(0); setOn(null) }}>Today</Button>}</Row>
-          <Text size={16} color="muted">{run > 1 ? `${run} days in a row, ${lines.length} lines in all` : `${lines.length} lines in all`}</Text>
+          <Text size={16} color="muted">{run > 1 ? `${run} days in a row, ${lines.length} line${lines.length === 1 ? '' : 's'} in all` : `${lines.length} line${lines.length === 1 ? '' : 's'} in all`}</Text>
         </Col>
         <Col grow={!screen.narrow} w={screen.narrow ? 'fill' : undefined} gap={0}>
           {Array.from({ length: 5 }, (_, i) => {

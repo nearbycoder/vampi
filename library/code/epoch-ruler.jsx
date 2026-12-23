@@ -44,7 +44,7 @@ export default function EpochRuler() {
         const X = v => w / 2 + (v - s) / span * w, big = STEPS.find(q => q / span * w > (n ? 74 : 96)) ?? 315360000, small = STEPS.findLast(q => q < big && q / span * w > 7) ?? big
         return (<>
           <Path d={ticks(small).map(v => `M${X(v).toFixed(1)} 0v18`).join('')} stroke="muted" strokeW={1} cap="butt" /><Path d={ticks(big).map(v => `M${X(v).toFixed(1)} 0v40`).join('')} stroke="text" strokeW={2} cap="butt" />
-          {ticks(big).map(v => <Label key={v} x={X(v) + 7} y={38} size={n ? 14 : 17} color="text">{says(v, big)}</Label>)}
+          {ticks(big).filter(v => X(v) + 14 + String(says(v, big)).length * (n ? 8 : 10) < w).map(v => <Label key={v} x={X(v) + 7} y={38} size={n ? 14 : 17} color="text">{says(v, big)}</Label>)}
           {marks.map((m, i) => { const x = X(m.s), y = 78 + i % 5 * 27, end = x > w - 170; return Math.abs(x - w / 2) < w / 2 && <Fragment key={m.id}><Line x1={x} y1={0} x2={x} y2={y + 6} stroke="accent" strokeW={1} opacity={0.7} /><Circle cx={x} cy={y} r={4.5} fill="accent" /><Label x={x + (end ? -10 : 10)} y={y} anchor={end ? 'end' : 'start'} base="middle" size={14}>{m.name}</Label></Fragment> })}
           {at !== null && Math.abs(X(live) - w / 2) < w / 2 && <><Line x1={X(live)} y1={0} x2={X(live)} y2={RH} stroke="muted" dash={[3, 5]} /><Label x={X(live) + 6} y={RH - 10} size={13} color="muted">now</Label></>}
           <Path d={`M${w / 2 - 9} ${RH}L${w / 2} ${RH - 14}L${w / 2 + 9} ${RH}Z`} fill="bad" /><Line x1={w / 2} y1={0} x2={w / 2} y2={RH - 10} stroke="bad" strokeW={2} />

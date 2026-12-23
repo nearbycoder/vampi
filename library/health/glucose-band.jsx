@@ -13,7 +13,7 @@ export default function GlucoseBand() {
   const [when, setWhen] = useState(0)
   const [id, setId] = useState(null)
   const [setup, setSetup] = useState(false)
-  const s = useStyle(), narrow = screen.narrow, d = new Date(now()), minute = d.getUTCHours() * 60 + d.getUTCMinutes(), list = readings.filter(r => r.day > today(-14)), one = readings.get(id)
+  const s = useStyle(), narrow = screen.narrow, d = new Date(now()), minute = d.getHours() * 60 + d.getMinutes(), list = readings.filter(r => r.day > today(-14)), one = readings.get(id)
   const show = v => mg ? String(Math.round(v * 18)) : v.toFixed(1), unit = mg ? 'mg/dl' : 'mmol/l', inside = list.filter(r => r.v >= band[0] && r.v <= band[1]).length, share = list.length ? Math.round(inside / list.length * 100) : 0
   const H = narrow ? 320 : Math.min(470, screen.height - 330), y = v => 12 + (H - 44) * (1 - (Math.max(2, Math.min(15, v)) - 2) / 13)
   // For each half hour the middle and the outer fifths of what was read within an hour and a half.

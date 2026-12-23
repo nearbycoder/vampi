@@ -33,7 +33,7 @@ export default function DoseRing() {
   const s = useStyle(), doses = useRecords('./doses').by('at'), log = useRecords('./log')
   const [picked, setPicked] = useState(null)
   const [form, setForm] = useState(null)
-  const t = new Date(useNow(20000)), minute = t.getUTCHours() * 60 + t.getUTCMinutes(), key = id => `${today()}-${id}`
+  const t = new Date(useNow(20000)), minute = t.getHours() * 60 + t.getMinutes(), key = id => `${today()}-${id}`
   const taken = id => !!log.get(key(id)), open = doses.filter(d => !taken(d.id))
   const next = doses.get(picked) ?? open[0]
   const mark = id => { if (taken(id)) log.remove(key(id)); else { log.put(key(id), { at: minute }); setPicked(null) } }

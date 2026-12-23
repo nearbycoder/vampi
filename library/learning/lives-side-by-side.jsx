@@ -21,7 +21,7 @@ export default function Lives() {
   const rowH = screen.narrow ? 24 : Math.max(20, Math.min(27, (screen.height - 250) / Math.max(1, people.length))), h = people.length * rowH + 34
   const move = e => setYear(Math.max(from, Math.min(to, Math.round(from + e.x / e.w * (to - from)))))
   useKey('left', () => setYear(year - 1)); useKey('right', () => setYear(year + 1))
-  const a = Number(born), b = Number(died), good = name.trim() && a > 0 && b >= a && b - a < 125
+  const a = Number(born), b = Number(died), good = name.trim() && a > 0 && b >= a && b - a < 125 && b < 2200
   const add = () => { if (good) { people.add({ name: name.trim(), born: a, died: b, what: '' }); setName(''); setBorn(''); setDied(''); setAdding(false) } }
   const one = people.get(picked)
   return (

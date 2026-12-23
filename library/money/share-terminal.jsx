@@ -2,11 +2,11 @@ export const page = { title: 'Share Terminal', icon: 'terminal', about: 'Holding
   dark: true, colors: { bg: '#050505', surface: '#0d0c09', raised: '#1d1809', line: '#2e2712', text: '#ffb000', muted: '#a57a1c', accent: '#ffb000', onAccent: '#050505', good: '#36d399', bad: '#ff5c4d', cyan: '#5ad1e6' },
   fonts: { body: 'mono', title: 'mono' }, radius: { control: 0, card: 0 }, sizes: { md: 13, sm: 12 } } }
 export const samples = { './held': [
-  { id: 'ASML', name: 'ASML Holding', qty: 6, cost: 742.1, prices: [742, 751, 738, 729, 744, 760, 771, 766, 782, 795, 788, 801, 813, 806, 798, 812, 827, 834] },
-  { id: 'NVO', name: 'Novo Nordisk', qty: 40, cost: 88.35, prices: [88, 86, 87, 83, 80, 78, 81, 79, 74, 70, 68, 71, 69, 66, 63, 65, 61, 62.4] },
-  { id: 'COST', name: 'Costco Wholesale', qty: 3, cost: 871, prices: [871, 880, 892, 886, 899, 905, 921, 917, 909, 924, 938, 930, 942, 951, 947, 960, 955, 968.2] },
-  { id: 'SHEL', name: 'Shell plc', qty: 120, cost: 26.8, prices: [26.8, 27.1, 27.5, 27.2, 26.9, 26.4, 26.7, 27.3, 27.9, 28.2, 28, 28.4, 28.1, 27.6, 27.8, 28.3, 28.8, 28.65] },
-  { id: 'MELI', name: 'MercadoLibre', qty: 1, cost: 1710, prices: [1710, 1742, 1698, 1720, 1765, 1801, 1788, 1830, 1866, 1851, 1822, 1790, 1814, 1843, 1880, 1902, 1931, 1918] },
+  { id: 'HLDN', name: 'Halden Optics', qty: 6, cost: 742.1, prices: [742, 751, 738, 729, 744, 760, 771, 766, 782, 795, 788, 801, 813, 806, 798, 812, 827, 834] },
+  { id: 'NRVN', name: 'Norvane Pharma', qty: 40, cost: 88.35, prices: [88, 86, 87, 83, 80, 78, 81, 79, 74, 70, 68, 71, 69, 66, 63, 65, 61, 62.4] },
+  { id: 'MTNW', name: 'Marten Wholesale', qty: 3, cost: 871, prices: [871, 880, 892, 886, 899, 905, 921, 917, 909, 924, 938, 930, 942, 951, 947, 960, 955, 968.2] },
+  { id: 'TDWL', name: 'Tidewell Energy', qty: 120, cost: 26.8, prices: [26.8, 27.1, 27.5, 27.2, 26.9, 26.4, 26.7, 27.3, 27.9, 28.2, 28, 28.4, 28.1, 27.6, 27.8, 28.3, 28.8, 28.65] },
+  { id: 'LUMQ', name: 'Lumo Commerce', qty: 1, cost: 1710, prices: [1710, 1742, 1698, 1720, 1765, 1801, 1788, 1830, 1866, 1851, 1822, 1790, 1814, 1843, 1880, 1902, 1931, 1918] },
 ] }
 const fmt = (n, d = 2) => n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
 const sign = n => (n >= 0 ? '+' : '-') + fmt(Math.abs(n))
@@ -32,9 +32,9 @@ function Curve({ s, h }) {
 
 export default function ShareTerminal() {
   const held = useRecords('./held')
-  const [at, setAt] = useSaved('at', 'ASML')
+  const [at, setAt] = useSaved('at', 'HLDN')
   const [line, setLine] = useState('')
-  const [said, setSaid] = useState('BUY ASML 2 830  /  SELL NVO 10  /  PX SHEL 28.9')
+  const [said, setSaid] = useState('BUY HLDN 2 830  /  SELL NRVN 10  /  PX TDWL 28.9')
   const [wrong, setWrong] = useState(false)
   const narrow = screen.narrow, s = held.get(at) ?? held[0], last = r => r.prices.at(-1)
   const worth = held.reduce((a, r) => a + r.qty * last(r), 0), paid = held.reduce((a, r) => a + r.qty * r.cost, 0)
@@ -43,7 +43,7 @@ export default function ShareTerminal() {
   const run = () => {
     const [verb, code, a, b] = line.trim().toUpperCase().split(/\s+/), r = held.get(code), n = parseFloat(a), say = (t, bad) => { setSaid(t); setWrong(!!bad); if (!bad) setLine('') }
     if (!verb) return
-    if (!code) return say('A command needs a code: BUY ASML 2 830', true)
+    if (!code) return say('A command needs a code: BUY HLDN 2 830', true)
     if (verb === 'BUY') { const px = parseFloat(b) || (r && last(r)); if (!(n > 0) || !px) return say(`How many, and at what price? BUY ${code} 10 42.50`, true)
       held.put(code, r ? { qty: r.qty + n, cost: (r.qty * r.cost + n * px) / (r.qty + n), prices: [...r.prices, px].slice(-24) } : { name: code, qty: n, cost: px, prices: [px] }); setAt(code); return say(`Bought ${n} ${code} at ${fmt(px)}`) }
     if (!r) return say(`You hold no ${code}`, true)

@@ -39,7 +39,7 @@ export default function AgendaClock() {
         <Col gap={18}>
           <Col gap={4}>
             <Text size={small ? 26 : 34} weight={600} leading={1.12} track={-0.5}>{on ? items[at].name : run ? 'That is everything' : `Out by ${hm(from)}`}</Text>
-            <Text size={16} color={on && left < 0 ? 'accent' : 'muted'}>{on ? `${left < 0 ? 'Over by' : 'Leaves'} ${Math.floor(Math.abs(left) / 6e4)}:${two(Math.floor(Math.abs(left) / 1e3) % 60)}. Meeting ends ${hm(from)}${over > 0 ? `, ${over} min late` : ''}` : run ? `Ended ${hm(from)}${over > 0 ? `, ${over} min late` : over < 0 ? `, ${-over} min early` : ''}` : `${items.length} things in ${items.reduce((n, i) => n + i.mins, 0)} minutes`}</Text>
+            <Text size={16} color={on && left < 0 ? 'accent' : 'muted'}>{on ? `${left < 0 ? 'Over by' : 'Leaves'} ${Math.floor(Math.abs(left) / 6e4)}:${two(Math.floor(Math.abs(left) / 1e3) % 60)}. Meeting ends ${hm(from)}${over > 0 ? `, ${over} min late` : ''}` : run ? `Ended ${hm(from)}${over > 0 ? `, ${over} min late` : over < 0 ? `, ${-over} min early` : ''}` : `${items.length} thing${items.length === 1 ? '' : 's'} in ${items.reduce((n, i) => n + i.mins, 0)} minutes`}</Text>
           </Col>
           <Col gap={0}>
             {items.map((it, i) => (

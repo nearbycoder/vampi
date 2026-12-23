@@ -3,7 +3,7 @@ export const page = { title: 'Firewood stack', icon: 'flame', about: 'How long t
   fonts: { body: 'slab', title: 'slab' }, radius: { control: 4, card: 6 }, sizes: { sm: 15, md: 17, lg: 20 } } }
 // Months until it burns well, bark, wood, heart, and kilowatt hours in a stacked cubic metre.
 const WOOD = { Birch: [12, '#d8d2c6', '#e3bf8c', '#cf9f63', 1900], Beech: [18, '#7f786c', '#dba873', '#b97f4a', 2100], Oak: [24, '#574535', '#c08a52', '#8f5c30', 2100], Spruce: [9, '#6b4a33', '#ecd09a', '#d9ad66', 1500], Ash: [12, '#8a8575', '#e6cda0', '#c49b63', 2100] }
-export const samples = { './stacks': [{ wood: 'Birch', cut: '2025-03', m3: 2.4, full: 4 }, { wood: 'Beech', cut: '2025-02', m3: 1.6, full: 2 }, { wood: 'Oak', cut: '2026-01', m3: 3, full: 3 }], './burnt': Array.from({ length: 12 }, (_, i) => ({ id: today(i - 12), n: [2, 1, 2, 3, 2, 1, 0, 2, 3, 3, 2, 2][i] })) }
+export const samples = { './stacks': [{ wood: 'Birch', cut: today(-650).slice(0, 7), m3: 2.4, full: 4 }, { wood: 'Beech', cut: today(-680).slice(0, 7), m3: 1.6, full: 2 }, { wood: 'Oak', cut: today(-340).slice(0, 7), m3: 3, full: 3 }], './burnt': Array.from({ length: 12 }, (_, i) => ({ id: today(i - 12), n: [2, 1, 2, 3, 2, 1, 0, 2, 3, 3, 2, 2][i] })) }
 const BASKET = 0.05, MON = 'January February March April May June July August September October November December'.split(' '), monthsTo = (cut, wait) => { const [y, m] = cut.split('-').map(Number), [a, b] = today().split('-').map(Number); return y * 12 + m + wait - a * 12 - b }
 const dayFrom = n => { const d = today(n); return `${+d.slice(8)} ${MON[+d.slice(5, 7) - 1]}` }
 
@@ -23,7 +23,7 @@ function Pile({ s, w, h }) {
 
 export default function FirewoodStack() {
   const stacks = useRecords('./stacks'), burnt = useRecords('./burnt', { sort: 'id' })
-  const [spring, setSpring] = useSaved('spring', 105)
+  const [last, setLast] = useSaved('last', today(105)), spring = Math.max(0, Math.round((Date.parse(last) - Date.parse(today())) / 864e5))
   const [form, setForm] = useState(null)
   const dry = stacks.filter(s => monthsTo(s.cut, WOOD[s.wood][0]) <= 0), ready = dry.reduce((a, s) => a + s.m3, 0), past = Array.from({ length: 14 }, (_, i) => burnt.get(today(i - 13))?.n ?? 0), fires = past.slice(0, 13).filter((n, i) => i > 0), pace = fires.reduce((a, n) => a + n, 0) / fires.length || 1
   const days = Math.floor(ready / BASKET / pace), fine = days >= spring, todayN = past[13]
@@ -34,7 +34,7 @@ export default function FirewoodStack() {
     <Col w="fill" minH={screen.height} align="center" justify="between" gap={screen.narrow ? 26 : 30} pad={screen.narrow ? [16, 22] : [48, 40]}>
       <Row w="fill" maxW={1120} gap={24} align="end">
         <Col grow gap={6}><Text size={screen.narrow ? 38 : 68} weight={700} leading={1} track={-1.5}>{!ready ? 'No dry wood' : `Warm until ${dayFrom(days)}`}</Text>
-          <Text size={screen.narrow ? 16 : 20} color="muted">{ready.toFixed(1)} m³ is dry. At {pace.toFixed(1)} baskets a day {fine ? `it outlasts the winter by ${days - spring} days.` : `it runs out ${spring - days} days before the last fire.`}</Text></Col>
+          <Text size={screen.narrow ? 16 : 20} color="muted">{ready.toFixed(1)} m³ is dry. At {pace.toFixed(1)} baskets a day {fine ? `it outlasts the winter by ${days - spring} ${days - spring === 1 ? 'day' : 'days'}.` : `it runs out ${spring - days} ${spring - days === 1 ? 'day' : 'days'} before the last fire.`}</Text></Col>
         {!screen.narrow && <Button size="lg" icon="plus" onPress={() => setForm({ wood: 'Birch', month: +today().slice(5, 7), year: +today().slice(0, 4), m3: 2 })}>Delivery</Button>}
       </Row>
       <Grid w="fill" maxW={1120} cols={cols} gap={24}>
@@ -50,7 +50,7 @@ export default function FirewoodStack() {
       <Row w="fill" maxW={1120} gap={screen.narrow ? 18 : 44} align="end" wrap>
         <Row gap={5} align="end" h={58}>{past.map((n, i) => <Col key={i} align="center" justify="end" h={58} gap={3}><Col w={screen.narrow ? 14 : 18} h={4 + n * 12} radius={2} bg={i === 13 ? 'accent' : 'line'} motion="smooth" /></Col>)}</Row>
         <Text color="muted">{todayN ? `${todayN} ${todayN === 1 ? 'basket' : 'baskets'} today` : 'No fire yet today'}</Text>{!screen.narrow && <Space />}
-        <Row gap={12}><Text color="muted">Last fire of the winter, {dayFrom(spring)}</Text><Stepper value={spring} min={0} max={200} step={5} onChange={setSpring} /></Row>
+        <Row gap={12}><Text color="muted">Last fire of the winter, {dayFrom(spring)}</Text><Stepper value={spring} min={0} max={200} step={5} onChange={n => setLast(today(n))} /></Row>
         {screen.narrow && <Button wide icon="plus" onPress={() => setForm({ wood: 'Birch', month: 3, year: +today().slice(0, 4), m3: 2 })}>Delivery</Button>}
       </Row>
       {form && (

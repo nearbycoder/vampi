@@ -1,5 +1,5 @@
 export const page = { title: 'Blue pencil', icon: 'edit', about: 'Mark up a page the way editors do, then read the fair copy', style: {
-  dark: false, colors: { bg: '#2a5bd7', surface: '#ffffff', raised: '#e6edff', line: '#c3d1f5', text: '#15171c', muted: '#5f6678', accent: '#2a5bd7', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#2a5bd7', surface: '#ffffff', raised: '#e6edff', line: '#c3d1f5', text: '#15171c', muted: '#5f6678', accent: '#2a5bd7', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'sans', title: 'type' }, radius: { control: 8, card: 0 } } }
 const TOOLS = { cut: ['Cut', 'Take the word out'], add: ['Insert', 'Put words after it'], swap: ['Swap', 'Change places with the next word'], cap: ['Capital', 'Turn the first letter round'], join: ['Close up', 'Join it to the next word'], para: ['New line', 'Begin a paragraph here'] }
 const PAGE = 'the harbour master was was a careful man, and he kept careful records of of everything that came in to the harbour. He did not like Surprises. On the morning of the storm he had already wrote the date in the book when window the broke. It is said that he finished the line before he looked up, which everybody agreed was very typical of him, and of the harbour.'

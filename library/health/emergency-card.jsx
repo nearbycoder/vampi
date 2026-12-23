@@ -6,7 +6,7 @@ const CARD = { name: 'Helena Brandt', born: '14.03.1958', blood: 'A−', speaks:
 const PARTS = [['Allergy', 'Allergic to'], ['Condition', 'Has'], ['Medicine', 'Takes'], ['Implant', 'Carries']], BLOOD = ['A+', 'A−', 'B+', 'B−', 'AB+', 'AB−', 'O+', 'O−']
 export const samples = {
   './facts': [{ part: 'Allergy', text: 'Penicillin' }, { part: 'Allergy', text: 'Latex' }, { part: 'Condition', text: 'Type 1 diabetes' }, { part: 'Medicine', text: 'Insulin, by pump' }, { part: 'Medicine', text: 'Apixaban 5 mg, twice a day' }, { part: 'Implant', text: 'Insulin pump, left side' }],
-  './contacts': [{ name: 'Peter Brandt', who: 'Husband', phone: '+49 171 555 0142' }, { name: 'Dr. S. Yilmaz', who: 'Practice', phone: '+49 30 555 0190' }],
+  './contacts': [{ name: 'Peter Brandt', who: 'Husband', phone: '+49 171 39200 42' }, { name: 'Dr. S. Yilmaz', who: 'Practice', phone: '+49 30 23125 190' }],
 }
 
 export default function EmergencyCard() {

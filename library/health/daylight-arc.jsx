@@ -4,7 +4,7 @@ export const page = { title: 'Daylight', icon: 'sun', about: 'Mark the part of t
 
 export const samples = { './walks': [{ day: today(), from: 515, to: 545 }, { day: today(-1), from: 720, to: 765 }, { day: today(-1), from: 905, to: 925 }, { day: today(-2), from: 500, to: 520 }, { day: today(-3), from: 660, to: 800 }, { day: today(-4), from: 750, to: 780 }, { day: today(-6), from: 600, to: 735 }] }
 const clock = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(Math.floor(m % 60)).padStart(2, '0')}`
-const long = m => m >= 60 ? `${Math.floor(m / 60)} h ${String(Math.round(m % 60)).padStart(2, '0')}` : `${Math.round(m)} min`
+const long = x => { const m = Math.round(x); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `${m} min` }
 // Length of the day from the date and how far north one lives, by the sun's own clock.
 const sun = (day, north) => {
   const n = Math.round((new Date(day + 'T12:00:00Z') - new Date(day.slice(0, 4) + '-01-01T12:00:00Z')) / 864e5) + 1, tilt = -23.44 * Math.cos((n + 10) * 2 * Math.PI / 365) * Math.PI / 180
@@ -18,7 +18,7 @@ export default function Daylight() {
   const [back, setBack] = useState(0)
   const [draft, setDraft] = useState(null)
   const day = today(-back), [rise, set, high] = sun(day, north), narrow = screen.narrow, W = screen.width, H = narrow ? 480 : Math.min(560, screen.height - 210), ground = H - 74
-  const list = walks.where({ day }).by('from'), light = l => l.reduce((a, w) => a + Math.max(0, Math.min(w.to, set) - Math.max(w.from, rise)), 0), sum = light(list), d = new Date(now()), minute = d.getUTCHours() * 60 + d.getUTCMinutes()
+  const list = walks.where({ day }).by('from'), light = l => l.reduce((a, w) => a + Math.max(0, Math.min(w.to, set) - Math.max(w.from, rise)), 0), sum = light(list), d = new Date(now()), minute = d.getHours() * 60 + d.getMinutes()
   const x = m => W * 0.04 + (m - 300) / 960 * W * 0.92, tall = (ground - (narrow ? 170 : 150)) * Math.min(1, 0.35 + Math.max(0, high) / 90)
   const y = m => { const mid = (rise + set) / 2, half = Math.max(1, (set - rise) / 2), k = (m - mid) / half; return Math.abs(k) <= 1 ? ground - tall * Math.cos(k * Math.PI / 2) : ground + Math.min(60, (Math.abs(k) - 1) * 90) }
   const line = (a, b) => { const n = Math.max(2, Math.ceil((b - a) / 10)); return Array.from({ length: n + 1 }, (_, i) => { const m = a + (b - a) * i / n; return [x(m), y(m)] }) }
@@ -45,14 +45,14 @@ export default function Daylight() {
           {set > rise && [rise, set].map((m, i) => m > 300 && m < 1260 && <Label key={i} x={x(m)} y={ground - (narrow ? 26 : 30)} anchor={i ? 'start' : 'end'} size={13} weight={700} color="text">{` ${clock(m)} `}</Label>)}
           {draft && <Label x={x((a + b) / 2)} y={Math.min(y(a), y(b)) - 34} anchor="center" size={16} weight={800} color="text">{`${clock(a)} to ${clock(b)}`}</Label>}
         </Draw>
-        <Col x={narrow ? 18 : 60} y={narrow ? 18 : 34} gap={0}><Text size={narrow ? 50 : 84} weight={800} leading={1} track={-2}>{long(sum)}</Text><Text weight={700}>of daylight outside {back ? (back === 1 ? 'yesterday' : `${back} days ago`) : 'today'}</Text></Col>
+        <Col x={narrow ? 18 : 60} y={narrow ? 18 : 34} gap={0}><Text size={narrow ? 50 : 84} weight={800} leading={1} track={-2}>{long(sum)}</Text><Text weight={700}>of daylight outside {back ? (back === 1 ? 'yesterday' : `${back} day${back === 1 ? '' : 's'} ago`) : 'today'}</Text></Col>
       </Stack>
       <Row w="fill" gap={narrow ? 18 : 60} pad={narrow ? [16, 20] : [60, 28]} wrap align="start">
         <Row gap={narrow ? 8 : 14} align="end">{week.map((v, i) => { const r = 8 + Math.min(1, v / 150) * (narrow ? 32 : 46), on = i === 6 - back; return (
-          <Col key={i} w={narrow ? 42 : 62} h={narrow ? 74 : 92} align="center" justify="between" onPress={() => setBack(6 - i)} label={`${6 - i} days ago, ${long(v)}`}><Stack w={narrow ? 42 : 62} h={narrow ? 48 : 62} align="center" justify="center"><Col w={r} h={r} radius={40} bg={on ? 'accent' : v ? '#f2a03c' : 'line'} motion="spring" /></Stack><Text size="sm" weight={on ? 800 : 600} color={on ? 'text' : 'muted'}>{'SMTWTFS'[new Date(today(i - 6) + 'T12:00:00Z').getUTCDay()]}</Text></Col>) })}</Row>
+          <Col key={i} w={narrow ? 42 : 62} h={narrow ? 74 : 92} align="center" justify="between" onPress={() => setBack(6 - i)} label={`${6 - i} day${(6 - i) === 1 ? '' : 's'} ago, ${long(v)}`}><Stack w={narrow ? 42 : 62} h={narrow ? 48 : 62} align="center" justify="center"><Col w={r} h={r} radius={40} bg={on ? 'accent' : v ? '#f2a03c' : 'line'} motion="spring" /></Stack><Text size="sm" weight={on ? 800 : 600} color={on ? 'text' : 'muted'}>{'SMTWTFS'[new Date(today(i - 6) + 'T12:00:00Z').getUTCDay()]}</Text></Col>) })}</Row>
         <Col grow minW={narrow ? 350 : 260} gap={10}>
           <Row w="fill" gap={8} wrap>{list.map(w => <Row key={w.id} h={40} gap={8} pad={[14, 0]} radius={20} bg="surface" onPress={() => walks.remove(w.id)} label={`Remove ${clock(w.from)}`}><Text weight={700} size="sm">{clock(w.from)} to {clock(w.to)}</Text><Icon name="trash" size={14} color="muted" /></Row>)}{!list.length && <Text color="muted">Drag along the sun's path to mark when you were out.</Text>}</Row>
-          <Row w="fill" gap={12}><Text size="sm" color="muted" w={150}>Home at {Math.abs(north)}° {north < 0 ? 'south' : 'north'}</Text><Col grow><Slider label="Latitude" min={-60} max={66} value={north} onChange={setNorth} /></Col></Row>
+          <Row w="fill" gap={12}><Text size="sm" color="muted" w={210} tip="The sun's own time. Summer time and your place in the time zone can move it by an hour or two">Home at {Math.abs(north)}° {north < 0 ? 'south' : 'north'}, by sun time</Text><Col grow><Slider label="Latitude" min={-60} max={66} value={north} onChange={setNorth} /></Col></Row>
         </Col>
       </Row>
     </Col>

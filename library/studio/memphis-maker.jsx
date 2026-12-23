@@ -54,7 +54,7 @@ export default function Memphis() {
       <Col gap={4}><Text size="sm" weight={600}>Scatter</Text><Slider label="Scatter" min={0} max={1} step={0.05} value={p.loose} onChange={loose => set({ loose })} /></Col>
       <Row w="fill" gap={8}><Button kind="primary" icon="shuffle" grow onPress={() => set({ seed: Math.floor(Math.random() * 9000) + 1000 })}>Shuffle</Button><Button icon="plus" onPress={() => swatches.add(p)}>Keep</Button></Row>
       <Scroll dir="x" gap={8}>
-        {swatches.map(s => <Stack key={s.id} w={64} h={64} align="end"><Draw w={64} h={64} label="Use this swatch" onPress={() => setP({ seed: s.seed, set: s.set, gap: s.gap, loose: s.loose, kinds: s.kinds })}><Pattern p={s} w={64} h={64} zoom={0.3} /><Rect x={1} y={1} w={62} h={62} stroke="line" strokeW={2} /></Draw>
+        {swatches.length > 120 && <Text color="muted">The first 120 of {swatches.length}</Text>}{swatches.slice(0, 120).map(s => <Stack key={s.id} w={64} h={64} align="end"><Draw w={64} h={64} label="Use this swatch" onPress={() => setP({ seed: s.seed, set: s.set, gap: s.gap, loose: s.loose, kinds: s.kinds })}><Pattern p={s} w={64} h={64} zoom={0.3} /><Rect x={1} y={1} w={62} h={62} stroke="line" strokeW={2} /></Draw>
           <Stack w={22} h={22} bg="surface" border="line" align="center" justify="center" label="Remove swatch" onPress={() => swatches.remove(s.id)}><Icon name="close" size={12} /></Stack></Stack>)}
         {!swatches.length && <Text size="sm" color="muted">Kept swatches stay here</Text>}
       </Scroll>

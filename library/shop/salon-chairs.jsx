@@ -24,7 +24,7 @@ export default function SalonChairs() {
     const mine = day.where({ chair: c }), busy = mine.reduce((a, v) => a + long(v), 0)
     return (
       <Col grow w={narrow ? 'fill' : undefined} gap={10}>
-        {!narrow && <Row w="fill" gap={8} align="end"><Text font="title" size={24} grow>{WHO[c]}</Text><Text size="sm" color="muted">{mine.length} guests, {Math.round(busy / (TO - FROM) * 100)}% full</Text></Row>}
+        {!narrow && <Row w="fill" gap={8} align="end"><Text font="title" size={24} grow>{WHO[c]}</Text><Text size="sm" color="muted">{mine.length} guest{mine.length === 1 ? '' : 's'}, {Math.round(busy / (TO - FROM) * 100)}% full</Text></Row>}
         <Stack w="fill" h={high} bg="surface">
           <Draw x={0} y={0} w={narrow ? 306 : (screen.width - 172) / 3} h={high} onPress={e => touch(c, e)} label={`Book with ${WHO[c]}`}>{({ w }) => Array.from({ length: 19 }, (_, i) => <Line key={i} x1={0} x2={w} y1={i * 30 * px} y2={i * 30 * px} stroke="line" strokeW={i % 2 ? 0.5 : 1} opacity={i % 2 ? 0.6 : 1} />)}</Draw>
           {!ahead && clock > FROM && clock < TO && <Col x={0} y={(clock - FROM) * px} w={narrow ? 306 : (screen.width - 172) / 3} h={2} bg="accent" />}
@@ -43,7 +43,7 @@ export default function SalonChairs() {
     <Col w="fill" gap={narrow ? 16 : 18} pad={narrow ? [16, 18] : [36, 26]}>
       <Row w="fill" gap={8} align="end">
         <Col grow gap={0}><Text font="title" italic size={narrow ? 30 : 40} leading={1.15}>{ahead === 0 ? 'Today' : ahead === 1 ? 'Tomorrow' : DAYS[wd]}</Text>{narrow && <Text size="sm" color="muted">{DAYS[wd]} {n} {MON[m - 1]}</Text>}</Col>
-        {!narrow && <Text color="muted" size={17}>{DAYS[wd]} {n} {MON[m - 1]}, {day.length} guests, about €{day.reduce((a, v) => a + (WORK[v.what]?.[2] ?? 0), 0)}</Text>}
+        {!narrow && <Text color="muted" size={17}>{DAYS[wd]} {n} {MON[m - 1]}, {day.length} guest{day.length === 1 ? '' : 's'}, about €{day.reduce((a, v) => a + (WORK[v.what]?.[2] ?? 0), 0)}</Text>}
         {!narrow && <Space />}<Button kind="quiet" icon="chevron-left" label="Day before" off={ahead < 1} onPress={() => setAhead(ahead - 1)} /><Button kind="quiet" icon="chevron-right" label="Day after" onPress={() => setAhead(ahead + 1)} />
         <Button kind="primary" icon="plus" label="Book" onPress={() => { const c = narrow ? chair : [0, 1, 2].sort((a, b) => (gap(a, 60) ?? 9999) - (gap(b, 60) ?? 9999))[0]; setForm({ chair: c, at: gap(c, 60) ?? FROM, name: '', what: 'Cut', note: '' }) }}>{narrow ? null : 'First free hour'}</Button>
       </Row>

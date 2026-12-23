@@ -50,7 +50,7 @@ export default function ShrinkingNote() {
         {stage}
         <Col gap={narrow ? 14 : 22}>
           <Dial t="Years from now" v={years} show={years} set={setYears} max={50} step={1} /><Dial t="Prices rise each year" v={rate} show={rate + '%'} set={setRate} max={12} step={0.1} /><Dial t="Your account pays" v={earn} show={earn + '%'} set={setEarn} max={12} step={0.1} />
-          <Text leading={1.5}>{half ? `It is half gone after ${half} years. ` : ''}In the account it would be worth {fmt(kept)} in today's money{kept >= sum - 0.005 ? ', so it keeps up.' : ', still a loss.'}</Text>
+          <Text leading={1.5}>{half ? `It is half gone after ${half === 1 ? 'a year' : `${half} years`}. ` : ''}In the account it would be worth {fmt(kept)} in today's money{kept >= sum - 0.005 ? ', so it keeps up.' : ', still a loss.'}</Text>
           {narrow && <Field label="The sum" type="number" value={String(sum)} onChange={v => setSum(Math.max(0, parseFloat(v) || 0))} />}
         </Col>
       </Grid>

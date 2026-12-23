@@ -21,7 +21,7 @@ export default function SlushPile() {
         <Button kind="primary" icon="plus" onPress={() => setForm({ kind: 'story', title: '', words: '' })}>Story</Button>
       </Row>
       <Col w="fill" gap={0}>
-        {stories.map(s => {
+        {stories.length > 120 && <Text color="muted">The first 120 of {stories.length}</Text>}{stories.slice(0, 120).map(s => {
           const mine = sent.where({ story: s.id }), high = Math.max(1, mine.length) * 30 + 6, sold = mine.some(x => x.how === 'yes')
           return (
             <Col key={s.id} w="fill" gap={8} border="line" borders="t" pad={[0, 14]}>

@@ -32,7 +32,7 @@ export default function FortyWeeks() {
     <Col w="fill" minH={screen.height} justify="between" gap={narrow ? 18 : 10}>
       <Row w="fill" align="start" gap={16} pad={[side, narrow ? 20 : 36]}>
         <Col grow gap={0}><Text italic color="muted" size="lg">Week</Text><Text font="title" size={narrow ? 92 : 150} leading={1.18} weight={600}>{week}</Text></Col>
-        <Col align="end" gap={2}><Text font="title" size={narrow ? 22 : 34} weight={600}>{nice(due)}</Text><Text color="muted">{left > 0 ? `${left} days to go` : left === 0 ? 'today' : `${-left} days past`}</Text>
+        <Col align="end" gap={2}><Text font="title" size={narrow ? 22 : 34} weight={600}>{nice(due)}</Text><Text color="muted">{left > 0 ? `${left} ${left === 1 ? 'day' : 'days'} to go` : left === 0 ? 'today' : `${-left} ${left === -1 ? 'day' : 'days'} past`}</Text>
           <Button size="sm" kind="quiet" icon="edit" onPress={() => setSetup(true)}>Change date</Button>
         </Col>
       </Row>

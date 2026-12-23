@@ -46,7 +46,7 @@ export default function CompostLayers() {
         <Row w="fill" gap={8} wrap>{Object.entries(STUFF).map(([s, [r, , col]]) => <Row key={s} h={screen.narrow ? 40 : 36} gap={8} pad={[13, 0]} radius={99} border={(ratio > 36 && r < 40) || (ratio < 22 && r > 40) ? 'text' : 'line'} borderW={1.5} onPress={() => add(s)} label={`Add a bucket of ${s.toLowerCase()}`} hover={{ bg: 'raised' }}><Col w={11} h={11} radius={6} bg={col} />
           <Text size="sm" weight={500}>{s}</Text></Row>)}</Row>
         <Row w="fill" gap={screen.narrow ? 10 : 22} wrap align="center"><Choice value={wet} options={['Dry', 'Moist', 'Wet'].map((label, value) => ({ value, label }))} onChange={setWet} />
-          <Text color="muted">{since < 1 ? 'Turned today' : `Turned ${since} days ago`}</Text>{since > 0 && <Button size="sm" icon="refresh" onPress={() => setTurned(today())}>Turned it</Button>}</Row>
+          <Text color="muted">{since < 1 ? 'Turned today' : `Turned ${since} ${since === 1 ? 'day' : 'days'} ago`}</Text>{since > 0 && <Button size="sm" icon="refresh" onPress={() => setTurned(today())}>Turned it</Button>}</Row>
       </Col>
       <Draw w="fill" h={room + 14} label="The heap, cut through" cursor="pointer" onPress={e => { let y = e.h;
         const i = sizes.findIndex(s => (y -= s * k) <= e.y); setPick(layers[i]?.id ?? null) }}>
@@ -58,7 +58,7 @@ export default function CompostLayers() {
       {one && <Dialog title={one.what} onClose={() => setPick(null)} actions={<><Button kind="danger" onPress={() => { layers.remove(one.id);
         setPick(null) }}>Take it out</Button><Space /><Button kind="primary" onPress={() => setPick(null)}>Done</Button></>}>
         <Row w="fill"><Text grow>Buckets</Text><Stepper value={one.n} min={1} max={30} onChange={v => layers.put(one.id, { n: v })} /></Row>
-          <Text color="muted">{kilos(one)} kg, put on {age(one.on) ? `${age(one.on)} days ago` : 'today'}. {STUFF[one.what][0]} parts carbon to one of nitrogen.</Text></Dialog>}
+          <Text color="muted">{kilos(one)} kg, put on {age(one.on) ? `${age(one.on)} ${age(one.on) === 1 ? 'day' : 'days'} ago` : 'today'}. {STUFF[one.what][0]} parts carbon to one of nitrogen.</Text></Dialog>}
     </Col>
   )
 }

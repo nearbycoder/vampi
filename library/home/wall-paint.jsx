@@ -6,8 +6,12 @@ const CUTS = { none: [0, 'Plain'], window: [1.8, 'Window'], door: [1.9, 'Door'],
 const light = hex => [1, 3, 5].reduce((a, i, k) => a + parseInt(hex.slice(i, i + 2), 16) * [0.3, 0.59, 0.11][k], 0) > 150
 const areaOf = w => Math.max(0, w.w * w.h - CUTS[w.cut][0])
 
-// The fewest tins that hold enough.
-const tinsFor = litres => { const out = []; let left = litres; for (const t of TINS) while (left >= t || (t === 1 && left > 0)) { out.push(t); left = +(left - t).toFixed(3) } return out }
+// The tins that leave little over without being many: a tin more has to save more than half a litre.
+const tinsFor = litres => {
+  const tens = Math.max(0, Math.ceil(litres / 10) - 1), left = litres - tens * 10; let best = [], low = Infinity
+  if (litres > 0) for (let i = 0; i < 48; i++) { const l = [i % 2, (i >> 1) % 2, (i >> 2) % 3, Math.floor(i / 12)].flatMap((n, k) => Array(n).fill(TINS[k])), sum = l.reduce((a, t) => a + t, 0), bad = sum + l.length * 0.55; if (sum >= left - 1e-6 && bad < low) { low = bad; best = l } }
+  return [...Array(tens).fill(10), ...best]
+}
 
 function Walls({ walls, ink, color, picked, onPick }) {
   const total = walls.reduce((a, w) => a + w.w, 0) || 1, tall = Math.max(2, ...walls.map(w => w.h))

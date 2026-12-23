@@ -2,7 +2,7 @@ export const page = { title: 'Coin Jar', icon: 'coins', about: 'Drop coins in an
   dark: false, colors: { bg: '#cfe3ea', surface: '#e4f0f4', raised: '#b9d4dd', line: '#9dbfca', text: '#0f3440', muted: '#416470', accent: '#0f3440', onAccent: '#e4f0f4', copper: '#c07048', brass: '#d9a93a', silver: '#eef2f3', edge: '#0f3440' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 999, card: 24 } } }
 export const samples = { './drops': [
-  ...[2, 1, 2, 0.5, 2, 1, 2, 2, 0.5, 1, 2, 2, 0.2, 1, 2, 2, 0.5, 2, 1, 2, 2, 1, 0.2, 2, 2, 1, 2, 0.5, 2, 2, 1, 2, 2, 0.5, 2, 1, 2, 2].map((v, i) => ({ id: `c${100 + i}`, v, day: `2026-12-${String(2 + Math.floor(i / 2)).padStart(2, '0')}` })) ] }
+  ...[2, 1, 2, 0.5, 2, 1, 2, 2, 0.5, 1, 2, 2, 0.2, 1, 2, 2, 0.5, 2, 1, 2, 2, 1, 0.2, 2, 2, 1, 2, 0.5, 2, 2, 1, 2, 2, 0.5, 2, 1, 2, 2].map((v, i) => ({ id: `c${100 + i}`, v, day: today(Math.floor(i / 2) - 21) })) ] }
 const COINS = [[2, 17], [1, 15], [0.5, 16], [0.2, 13], [0.1, 11]]
 const tone = v => v >= 1 ? 'brass' : v >= 0.2 ? 'silver' : 'copper', r = v => COINS.find(c => c[0] === v)?.[1] ?? 14
 const name = v => v >= 1 ? '€' + v : Math.round(v * 100) + 'c'
@@ -53,7 +53,7 @@ export default function CoinJar() {
         <Entry w="fill" label="What you save for" size={narrow ? 17 : 22} weight={500} value={what} onChange={setWhat} />
         <Text size={narrow ? 64 : 112} weight={600} leading={0.95} track={-3} lines={1}>€{sum.toFixed(2)}</Text>
         <Row gap={10} wrap><Text size="lg" color="muted">{left > 0 ? `€${left.toFixed(2)} short of` : 'You reached'}</Text><Stepper value={goal} min={10} step={10} max={5000} onChange={setGoal} /></Row>
-        {!narrow && <Text color="muted">{week > 0 ? `€${week.toFixed(2)} went in this week.${left > 0 ? ` At that pace it is full in ${Math.ceil(left / week)} weeks.` : ''}` : 'Nothing went in this week.'}</Text>}
+        {!narrow && <Text color="muted">{week > 0 ? `€${week.toFixed(2)} went in this week.${left > 0 ? ` At that pace it is full in ${left <= week ? 'a week' : `${Math.ceil(left / week)} weeks`}.` : ''}` : 'Nothing went in this week.'}</Text>}
         {!narrow && <Space h={26} />}
         {!narrow && <Coins drop={drop} />}
         {!narrow && <Button kind="quiet" icon="undo" off={!drops.length} onPress={() => drops.length && drops.remove(drops.at(-1).id)}>Take the last coin out</Button>}

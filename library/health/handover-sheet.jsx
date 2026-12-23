@@ -32,8 +32,8 @@ export default function Handover() {
   const [back, setBack] = useState(0)
   const [text, setText] = useState('')
   const [flag, setFlag] = useState(false)
-  const day = today(-back), list = notes.where({ day }).by('at'), t = new Date(now()), shift = t.getUTCHours() < 13 ? 0 : t.getUTCHours() < 21 ? 1 : 2
-  const add = () => { if (!text.trim()) return; notes.add({ day, at: `${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}`, by: by || '–', text: text.trim(), flag }); setText(''); setFlag(false) }
+  const day = today(-back), list = notes.where({ day }).by('at'), t = new Date(now()), shift = t.getHours() < 13 ? 0 : t.getHours() < 21 ? 1 : 2
+  const add = () => { if (!text.trim()) return; notes.add({ day, at: `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`, by: by || '–', text: text.trim(), flag }); setText(''); setFlag(false) }
   const wide = !screen.narrow, cols = wide ? ['fill', 120, 120, 120] : ['fill', 64, 64, 64]
   const copy = () => app.copy([`${name}, ${day}`, ...ROWS.map((r, i) => `${r}: ${SHIFTS.map((_, k) => boxes.get(`${day}/${k}/${i}`)?.v || '-').join(' / ')}`), ...list.map(n => `${n.at} ${n.by} ${n.flag ? '(!) ' : ''}${n.text}`)].join('\n'))
   return (

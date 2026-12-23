@@ -2,10 +2,10 @@ export const page = { title: 'Overdue Drift', icon: 'mail', about: 'Unpaid invoi
   dark: false, colors: { bg: '#f7efe2', surface: '#fffaf2', raised: '#efe0cb', line: '#d9c3a5', text: '#2a1015', muted: '#75545a', accent: '#2a1015', onAccent: '#fffaf2', hot: '#d61f3c', warm: '#f7a072' },
   fonts: { body: 'grotesk', title: 'grotesk' }, radius: { control: 999, card: 18 } } }
 export const samples = { './bills': [
-  { id: 'v1', who: 'Atelier Nord', sum: 1840, sent: '2026-12-16', days: 30, asked: 0 }, { id: 'v2', who: 'Café Lumen', sum: 320, sent: '2026-12-02', days: 14, asked: 0 }, { id: 'v3', who: 'Brandt & Co', sum: 5200, sent: '2026-11-18', days: 30, asked: 1 },
-  { id: 'v4', who: 'Festival West', sum: 2650, sent: '2026-10-20', days: 30, asked: 2 }, { id: 'v5', who: 'Ola Rygg', sum: 480, sent: '2026-12-09', days: 14, asked: 0 }, { id: 'v6', who: 'Hotel Fjord', sum: 940, sent: '2026-11-29', days: 14, asked: 0 }, { id: 'v7', who: 'Kontur Press', sum: 1210, sent: '2026-12-20', days: 14, asked: 0 },
+  { id: 'v1', who: 'Atelier Nord', sum: 1840, sent: today(-7), days: 30, asked: 0 }, { id: 'v2', who: 'Café Lumen', sum: 320, sent: today(-21), days: 14, asked: 0 }, { id: 'v3', who: 'Brandt & Co', sum: 5200, sent: today(-35), days: 30, asked: 1 },
+  { id: 'v4', who: 'Festival West', sum: 2650, sent: today(-64), days: 30, asked: 2 }, { id: 'v5', who: 'Ola Rygg', sum: 480, sent: today(-14), days: 14, asked: 0 }, { id: 'v6', who: 'Hotel Fjord', sum: 940, sent: today(-24), days: 14, asked: 0 }, { id: 'v7', who: 'Kontur Press', sum: 1210, sent: today(-3), days: 14, asked: 0 },
 ] }
-const eur = n => '€' + Math.round(n).toLocaleString('en-US'), gone = d => Math.round((Date.parse(today()) - Date.parse(d)) / 864e5)
+const eur = n => '€' + Math.round(n).toLocaleString('en-US'), gone = d => Math.round((Date.parse(today()) - Date.parse(d)) / 864e5), days = n => `${n} day${n === 1 ? '' : 's'}`
 
 export default function OverdueDrift() {
   const bills = useRecords('./bills')
@@ -22,7 +22,7 @@ export default function OverdueDrift() {
     laid.push({ ...b, r, p, c: best.c })
   }
   const zero = (0 - LO) / (HI - LO), paid = bills.filter(b => b.paid).reduce((a, b) => a + b.sum, 0)
-  const letter = b => [`Dear ${b.who},`, late(b) > 0 ? `our invoice of ${b.sent} for ${eur(b.sum)} was due ${late(b)} days ago.${b.asked > 1 ? ' We have written about it before.' : ''} Please pay it within a week.` : `our invoice of ${b.sent} for ${eur(b.sum)} is due in ${-late(b)} days. Thank you for paying on time.`].join('\n\n')
+  const letter = b => [`Dear ${b.who},`, late(b) > 0 ? `our invoice of ${b.sent} for ${eur(b.sum)} was due ${days(late(b))} ago.${b.asked > 1 ? ' We have written about it before.' : ''} Please pay it within a week.` : `our invoice of ${b.sent} for ${eur(b.sum)} is due ${late(b) ? `in ${days(-late(b))}` : 'today'}. Thank you for paying on time.`].join('\n\n')
   const remind = () => { app.copy(letter(sel)); bills.put(sel.id, { asked: (sel.asked ?? 0) + 1 }); app.notify('The reminder is copied') }
   const save = () => { const n = parseFloat(form.sum), d = parseInt(form.days); if (form.who.trim() && n > 0 && /^\d{4}-\d\d-\d\d$/.test(form.sent)) { setAt(bills.add({ who: form.who.trim(), sum: n, sent: form.sent, days: d > 0 ? d : 30, asked: 0 })); setForm(null) } }
   return (
@@ -47,7 +47,7 @@ export default function OverdueDrift() {
       </Stack>
       {sel ? (
         <Row w="fill" pad={narrow ? [16, 16] : [48, 22]} gap={12} wrap={narrow}>
-          <Col grow minW={200} gap={0}><Text size={narrow ? 19 : 24} weight={600}>{sel.who}, {eur(sel.sum)}</Text><Text color="muted">{late(sel) > 0 ? `${late(sel)} days late` : `due in ${-late(sel)} days`}, sent {sel.sent}{sel.asked ? `, reminded ${sel.asked === 1 ? 'once' : sel.asked + ' times'}` : ''}</Text></Col>
+          <Col grow minW={200} gap={0}><Text size={narrow ? 19 : 24} weight={600}>{sel.who}, {eur(sel.sum)}</Text><Text color="muted">{late(sel) > 0 ? `${days(late(sel))} late` : late(sel) ? `due in ${days(-late(sel))}` : 'due today'}, sent {sel.sent}{sel.asked ? `, reminded ${sel.asked === 1 ? 'once' : sel.asked + ' times'}` : ''}</Text></Col>
           <Button kind="primary" size="lg" icon="check" onPress={() => { bills.put(sel.id, { paid: today() }); setAt(null) }}>Paid</Button><Button size="lg" icon="copy" onPress={remind}>Copy a reminder</Button><Button size="lg" kind="quiet" icon="trash" label="Delete invoice" onPress={() => { bills.remove(sel.id); setAt(null) }} />
         </Row>
       ) : <Row w="fill" pad={narrow ? [16, 24] : [48, 32]}><Text color="muted">{open.length ? 'Tap an invoice to mark it paid or write a reminder.' : 'Every invoice is paid.'}{paid ? ` ${eur(paid)} has come in.` : ''}</Text></Row>}

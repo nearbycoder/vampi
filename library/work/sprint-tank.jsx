@@ -38,7 +38,7 @@ export default function SprintTank() {
         <Col gap={small ? 18 : 24}>
           <Col gap={4}>
             <Text size={small ? 34 : 56} weight={600} leading={1} track={-1} color={over > 0 ? 'bad' : 'text'}>{over > 0 ? `${over} over` : over === 0 ? 'Exactly full' : `Room for ${-over}`}</Text>
-            <Row gap={6} onPress={() => setTeam(!team)} label="Who is here" minH={small ? 40 : 28}><Text size={16} color="muted">{people.length} people, {days} days, {pace.toFixed(1)} points a day</Text><Icon name={team ? 'chevron-up' : 'chevron-down'} size={16} color="muted" /></Row>
+            <Row gap={6} onPress={() => setTeam(!team)} label="Who is here" minH={small ? 40 : 28}><Text size={16} color="muted">{people.length} {people.length === 1 ? 'person' : 'people'}, {days} days, {pace.toFixed(1)} points a day</Text><Icon name={team ? 'chevron-up' : 'chevron-down'} size={16} color="muted" /></Row>
           </Col>
           {team && <Col gap={8} pad={16} bg="surface" radius={10} enter="fade">
             {people.map(p => <Row key={p.id} w="fill" gap={8}><Text grow size={15} weight={500}>{p.name}</Text><Text size={14} color="muted">days here</Text><Stepper value={p.days} max={10} onChange={days => people.put(p.id, { days })} /><Button kind="quiet" size="sm" icon="close" label={`Remove ${p.name}`} onPress={() => people.remove(p.id)} /></Row>)}

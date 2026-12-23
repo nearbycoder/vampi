@@ -17,10 +17,10 @@ export default function WhatCameFirst() {
   const put = gap => {
     if (!card) return
     const before = row[gap - 1], after = row[gap], ok = (!before || before.year <= card.year) && (!after || after.year >= card.year)
-    const n = line.length + (ok ? 1 : 0)
+    const n = Math.max(0, placed) + (ok ? 1 : 0)
     setSaid({ ok, id: card.id }); setLine([...line, card.id]); setTurn(turn + 1)
     if (!ok) setLives(lives - 1)
-    if (n - 4 > best) setBest(n - 4)
+    if (n > best) setBest(n)
   }
   const again = () => { const s = seed + 1; setSeed(s); setLine(mix(s).slice(0, 1)); setTurn(1); setLives(3); setSaid(null) }
   const last = said && ALL[said.id], placed = turn - (3 - lives) - 1

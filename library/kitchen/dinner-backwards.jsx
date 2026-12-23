@@ -5,7 +5,7 @@ export const samples = { './dishes': [
 
 const clock = m => `${String(Math.floor(((m % 1440) + 1440) % 1440 / 60)).padStart(2, '0')}:${String(((m % 60) + 60) % 60).padStart(2, '0')}`
 const long = d => d.steps.reduce((a, s) => a + s[1], 0)
-const read = t => t.split(',').map(p => p.trim().match(/^(.*?)\s*(\d+)$/)).filter(Boolean).map(m => [m[1] || 'Cook', +m[2]])
+const read = t => t.split(',').map(p => p.trim().match(/^(.*?)\s*(\d+)$/)).filter(Boolean).map(m => [m[1] || 'Cook', Math.min(1440, +m[2])])
 
 function Bar({ d, serve, first, wide, ink, on, onPress, onShift }) {
   const was = useRef(0), total = long(d), span = serve - first, x = m => (m - first) / span * wide, from = serve - d.early - total

@@ -9,7 +9,7 @@ export default function Stairwell() {
   const flats = useRecords('./flats', { sort: 'at' }), small = screen.narrow
   const [on, setOn] = useState('s2')
   const [q, setQ] = useState('')
-  const f = flats.get(on) ?? flats[0], gone = x => x.away && x.away > today(), lived = flats.filter(x => x.names), out = lived.filter(gone), hit = x => q.trim() && Object.values(x).join(' ').toLowerCase().includes(q.trim().toLowerCase())
+  const f = flats.get(on) ?? flats[0], gone = x => /^\d{4}-\d\d-\d\d$/.test(x.away) && x.away > today(), lived = flats.filter(x => x.names), out = lived.filter(gone), hit = x => q.trim() && Object.values(x).join(' ').toLowerCase().includes(q.trim().toLowerCase())
   const W = small ? screen.width - 24 : Math.min(620, screen.width - 470), rows = Math.max(1, Math.ceil(flats.length / 3)), H = small ? 560 : screen.height - 50, roof = small ? 30 : 46, ground = small ? 92 : 118, fh = (H - roof - ground) / rows, cw = (W - 24) / 3, ww = cw * .23, wh = fh * .56
   const put = (k, v) => flats.put(f.id, { [k]: v })
   const pane = (x, y, flat, i, n) => { const shut = !flat.names || gone(flat), s = ww * .34, warm = (i * 7 + n * 3) % 5; return <Fragment key={`${i} ${n}`}>

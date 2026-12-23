@@ -4,7 +4,7 @@ export const page = { title: 'Wall numerals', icon: 'calendar', about: 'A month 
 export const samples = { './dates': [
   { day: today(), at: '11:00', what: 'Collect the goose from Marlow’s' }, { day: today(), at: '20:00', what: 'Drinks with the Okafors' },
   { day: today(1), at: '18:00', what: 'Carols at St Olave’s' }, { day: today(2), at: '13:00', what: 'Lunch at Mum’s, bring the pudding' }, { day: today(-6), at: '19:30', what: 'Office dinner' },
-  { day: today(-14), at: '08:50', what: 'Dentist' }, { day: today(5), at: '10:15', what: 'Train to Leeds' }, { day: today(8), at: '21:00', what: 'New Year at the Okafors’' }, { day: today(19), at: '09:00', what: 'Boiler service' }] }
+  { day: today(-14), at: '08:50', what: 'Dentist' }, { day: today(5), at: '10:15', what: 'Train to Leeds' }, { day: today(8), at: '21:00', what: 'Late supper at the Okafors’' }, { day: today(19), at: '09:00', what: 'Boiler service' }] }
 
 const MONTHS = 'January February March April May June July August September October November December'.split(' '), DAYS = 'Sun Mon Tue Wed Thu Fri Sat'.split(' ')
 const key = (y, m, d) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10), daysIn = (y, m) => new Date(Date.UTC(y, m + 1, 0)).getUTCDate(), dayOf = k => new Date(Date.parse(k)).getUTCDay()

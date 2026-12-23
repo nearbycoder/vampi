@@ -1,7 +1,7 @@
 export const page = { title: 'Freezer', icon: 'layers', about: 'Which drawer, how old, how many', style: {
   dark: true, colors: { bg: '#071a2b', surface: '#0c2740', raised: '#143654', line: '#24507a', text: '#e8f6ff', muted: '#86aecb', accent: '#6fe3ff', onAccent: '#071a2b', warn: '#ffb648' },
   fonts: { body: 'mono', title: 'mono' }, radius: { control: 4, card: 6 }, sizes: { md: 14, sm: 12.5, xs: 11 } } }
-const ago = m => { const d = new Date(today()); d.setUTCMonth(d.getUTCMonth() - m); return d.toISOString().slice(0, 7) }
+const ago = m => { const d = new Date(today().slice(0, 8) + '01'); d.setUTCMonth(d.getUTCMonth() - m); return d.toISOString().slice(0, 7) }
 export const samples = { './bags': [
   { name: 'Peas', n: 2, on: ago(2), keep: 12, drawer: 0, w: 2 }, { name: 'Broad beans', n: 1, on: ago(5), keep: 12, drawer: 0, w: 1 }, { name: 'Berries', n: 3, on: ago(5), keep: 12, drawer: 0, w: 2 }, { name: 'Ice', n: 1, on: ago(1), keep: 24, drawer: 0, w: 1 },
   { name: 'Ragù', n: 4, on: ago(1), keep: 4, drawer: 1, w: 3 }, { name: 'Chicken stock', n: 3, on: ago(5), keep: 6, drawer: 1, w: 2 }, { name: 'Dal', n: 1, on: ago(4), keep: 4, drawer: 1, w: 1 },
@@ -49,7 +49,7 @@ export default function Freezer() {
         {b ? (
           <Col gap={14} enter="fade">
             <Entry label="Name" value={b.name} size={24} weight={700} onChange={v => bags.put(b.id, { name: v })} />
-            <Text color={age(b) >= 1 ? 'warn' : 'muted'}>{age(b) >= 1 ? 'Past its best, use it now' : `Good for ${b.keep - months(b)} more months`}</Text>
+            <Text color={age(b) >= 1 ? 'warn' : 'muted'}>{age(b) >= 1 ? 'Past its best, use it now' : `Good for ${b.keep - months(b)} more ${b.keep - months(b) === 1 ? 'month' : 'months'}`}</Text>
             <Row w="fill"><Text grow>Bags</Text><Stepper value={b.n} min={1} max={40} onChange={n => bags.put(b.id, { n })} /></Row>
             <Row w="fill"><Text grow>Keeps, months</Text><Stepper value={b.keep} min={1} max={24} onChange={keep => bags.put(b.id, { keep })} /></Row>
             <Row w="fill"><Text grow>Takes up</Text><Stepper value={b.w} min={1} max={Math.min(4, b.w + room(b.drawer))} onChange={w => bags.put(b.id, { w })} /></Row>

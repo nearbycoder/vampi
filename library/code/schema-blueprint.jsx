@@ -67,7 +67,7 @@ export default function SchemaBlueprint() {
         </Col>
       </Row>
       <Row w="fill" border="text" borderW={2} borders="lrb" pad={[n ? 14 : 20, 12]} gap={n ? 12 : 28} wrap={n}>
-        <Text size="xl" weight={600} lines={1}>Schema</Text><Text grow color="muted" lines={1}>{tables.length} tables, {joins.length} joins</Text>
+        <Text size="xl" weight={600} lines={1}>Schema</Text><Text grow color="muted" lines={1}>{tables.length} table{tables.length === 1 ? '' : 's'}, {joins.length} joins</Text>
         <Row w={n ? '100%' : 260} gap={8}><Input h={36} label="New table" placeholder="Name of a new table" value={word} onChange={setWord} onEnter={addTable} /><Button icon="plus" label="Add table" onPress={addTable} /></Row>
         <Button kind="primary" onPress={() => setShow(!show)}>{show ? 'Columns' : 'Show the SQL'}</Button>
       </Row>

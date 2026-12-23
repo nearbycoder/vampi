@@ -46,7 +46,7 @@ export default function Scatter() {
           <Text weight={600}>{mostWalk}</Text></Row>
           <Slider label="Longest walk" value={mostWalk} max={far} onChange={setMostWalk} /></Col>
         {s && <Row w="fill" gap={12} align="start"><Col grow gap={6}><Text weight={600} size="lg">{s.name}</Text>
-          <Text color="muted">{s.price * nights} for {nights} nights, {s.walk} min away{fine.includes(s) ? '. Nothing is both cheaper and nearer' : ''}</Text>
+          <Text color="muted">{s.price * nights} for {nights} {nights === 1 ? 'night' : 'nights'}, {s.walk} min away{fine.includes(s) ? '. Nothing is both cheaper and nearer' : ''}</Text>
             <Stars value={s.stars} size={18} onChange={v => stays.put(s.id, { stars: v })} /></Col>
           <Button kind="outline" onPress={() => stays.put(s.id, { state: s.state === 'out' ? '' : 'out' })}>{s.state === 'out' ? 'Back in' : 'Rule out'}</Button>
             <Button kind="quiet" icon="edit" label={`Change ${s.name}`} onPress={() => setDraft(s)} /></Row>}

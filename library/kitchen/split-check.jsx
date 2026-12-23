@@ -1,5 +1,5 @@
 export const page = { title: 'Split the bill', icon: 'receipt', about: 'Drop each dish on whoever ate it', style: {
-  dark: false, colors: { bg: '#f9e3e6', surface: '#ffffff', raised: '#f3d3d8', line: '#e2b3ba', text: '#2a1117', muted: '#7c545d', accent: '#2a1117', onAccent: '#ffffff' },
+  dark: false, colors: { bg: '#f9e3e6', surface: '#ffffff', raised: '#f3d3d8', line: '#e2b3ba', text: '#2a1117', muted: '#7c545d', accent: '#2a1117', onAccent: '#ffffff', bad: '#a8321f' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 14, card: 16 } } }
 export const samples = {
   './people': [{ id: 'a', name: 'Mira', ink: '#ff5a5f' }, { id: 'b', name: 'Jonas', ink: '#ffb400' }, { id: 'c', name: 'Ada', ink: '#3a86c8' }, { id: 'd', name: 'Luis', ink: '#2a9d6f' }],

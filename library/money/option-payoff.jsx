@@ -30,7 +30,7 @@ export default function OptionPayoff() {
     <Col w="fill" minH={screen.height} pad={narrow ? [0, 20] : [0, 34]} gap={narrow ? 16 : 24}>
       <Row w="fill" pad={[narrow ? 18 : 56, 0]} gap={narrow ? 18 : 48} align="end">
         <Col grow gap={2}><Text color="muted" lines={1}>At ${seen} on the last day</Text><Text size={narrow ? 48 : 84} weight={500} leading={1} track={-2} color={at(seen) >= 0 ? 'good' : 'bad'} lines={1}>{fmt(at(seen))}</Text></Col>
-        {[['Most to win', endless ? 'No limit' : fmt(best), 'good'], ['Most to lose', ruin ? 'No limit' : fmt(Math.min(worst, ...far)), 'bad'], ...(narrow ? [] : [['Even at', even.length ? even.slice(0, 3).map(e => e.toFixed(1)).join(' and ') : 'never', 'text']])].map(([t, v, c]) => <Col key={t} gap={2}><Text size={narrow ? 12 : 14} color="muted" lines={1}>{t}</Text><Text size={narrow ? 17 : 26} weight={500} color={c} lines={1}>{v}</Text></Col>)}
+        {[['Most to win', endless ? 'No limit' : fmt(Math.max(best, ...far)), 'good'], ['Most to lose', ruin ? 'No limit' : fmt(Math.min(worst, ...far)), 'bad'], ...(narrow ? [] : [['Even at', even.length ? even.slice(0, 3).map(e => e.toFixed(1)).join(' and ') : 'never', 'text']])].map(([t, v, c]) => <Col key={t} gap={2}><Text size={narrow ? 12 : 14} color="muted" lines={1}>{t}</Text><Text size={narrow ? 17 : 26} weight={500} color={c} lines={1}>{v}</Text></Col>)}
       </Row>
       <Draw w="fill" h={H} label="Profit by price" onDrag={drag} onPress={e => drag({ ...e, phase: 'start' })} cursor="crosshair">
         {({ w, h }) => {

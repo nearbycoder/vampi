@@ -40,7 +40,7 @@ export default function ConcretePour() {
       <Col w="fill" h={n ? 12 : 16} clip><Draw w="fill" h={16}>{({ w }) => <><Rect x={0} y={0} w={w} h={16} fill="accent" /><Path d={Array.from({ length: Math.ceil(w / 32) + 1 }, (_, i) => `M${i * 32} 16l16 -16h-16l-16 16Z`).join('')} fill="text" /></>}</Draw></Col>
       <Row w="fill" wrap={n} align="start" gap={n ? 26 : 44}>
         <Col grow minW={300} gap={0}>
-          {casts.map(p => { const names = (KINDS[p.kind] ?? KINDS.slab)[1]; return <Row key={p.id} w="fill" gap={n ? 10 : 20} pad={[0, 8]} border="line" borders="b" borderW={2}>
+          {casts.length > 120 && <Text color="muted">The first 120 of {casts.length}</Text>}{casts.slice(0, 120).map(p => { const names = (KINDS[p.kind] ?? KINDS.slab)[1]; return <Row key={p.id} w="fill" gap={n ? 10 : 20} pad={[0, 8]} border="line" borders="b" borderW={2}>
             {!n && <Solid p={p} />}
             <Col grow gap={4}>
               <Row w="fill" gap={8}><Entry grow label="Name" value={p.name} size={21} weight={600} onChange={name => casts.put(p.id, { name })} /><Text size={21} weight={600}>{volume(p).toFixed(2)} m³</Text><Icon name="close" size={18} label={`Remove ${p.name}`} onPress={() => casts.remove(p.id)} /></Row>

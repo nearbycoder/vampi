@@ -63,7 +63,7 @@ export default function JabBooklet() {
         <Field label="Against" value={form.what} onChange={what => setForm({ ...form, what })} />
         <Field label="Date" placeholder="2026-10-19" error={tidy(form.day) ? null : 'Write it as year-month-day'} value={form.day} onChange={day => setForm({ ...form, day })} />
         <Row w="fill" gap={10}><Field grow label="Where" value={form.place} onChange={place => setForm({ ...form, place })} /><Field w={110} label="Batch" value={form.batch} onChange={batch => setForm({ ...form, batch })} /></Row>
-        <Row w="fill"><Text grow>{form.every ? `Repeat after ${form.every} years` : 'No repeat'}</Text><Stepper value={form.every} max={20} onChange={every => setForm({ ...form, every })} /></Row>
+        <Row w="fill"><Text grow>{form.every ? `Repeat after ${form.every} ${form.every === 1 ? 'year' : 'years'}` : 'No repeat'}</Text><Stepper value={form.every} max={20} onChange={every => setForm({ ...form, every })} /></Row>
       </Dialog>}
     </Col>
   )

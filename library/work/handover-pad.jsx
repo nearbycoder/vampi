@@ -43,7 +43,7 @@ export default function HandoverPad() {
                 <Row w="fill" h={42} border="line" borders="b"><Entry grow size={17} label={name} placeholder={hint} value={draft[k] ?? ''} onChange={v => setDraft({ ...draft, [k]: v })} onEnter={() => add(k)} /></Row>
               </Col>
             ))}
-            <Row w="fill" gap={12} wrap={small}><Text grow minW={small ? W - 60 : 100} size={15} color="muted">{points.length} points. Tick what is settled before you sign.</Text><Button kind="primary" size="lg" off={!points.length || !to.trim()} onPress={sign}>Sign over to {to.trim() || '…'}</Button></Row>
+            <Row w="fill" gap={12} wrap={small}><Text grow minW={small ? W - 60 : 100} size={15} color="muted">{points.length} point{points.length === 1 ? '' : 's'}. Tick what is settled before you sign.</Text><Button kind="primary" size="lg" off={!points.length || !to.trim()} onPress={sign}>Sign over to {to.trim() || '…'}</Button></Row>
           </Col>
         </Styled>
       </Stack>

@@ -45,7 +45,7 @@ export default function Lost() {
           : <Row gap={8}><Button kind="outline" h={44} onPress={() => things.put(t.id, { to: '' })}>It came back</Button><Button kind="danger" h={44} icon="trash" onPress={() => { things.remove(t.id); setOn(null) }}>Strike it off</Button></Row>}
       </Col>}
       <Col w={small ? 'fill' : 'hug'} gap={small ? 14 : 22}>
-        <Row w={small ? 'fill' : w * 4 + 48} gap={10}><Col grow gap={0}><Text font="title" size={22} weight={600}>{here.length ? `${here.length} things wait` : 'Nothing is waiting'}</Text><Text size="sm" color="muted">{last} returned{due.length ? `, ${due.length} past ${KEEP} days` : ''}</Text></Col><Button h={small ? 44 : 36} icon="plus" onPress={() => setDraft({ kind: 'other', what: '', where: '', ask: '' })}>Found</Button></Row>
+        <Row w={small ? 'fill' : w * 4 + 48} gap={10}><Col grow gap={0}><Text font="title" size={22} weight={600}>{here.length ? `${here.length} thing${here.length === 1 ? ' waits' : 's wait'}` : 'Nothing is waiting'}</Text><Text size="sm" color="muted">{last} returned{due.length ? `, ${due.length} past ${KEEP} days` : ''}</Text></Col><Button h={small ? 44 : 36} icon="plus" onPress={() => setDraft({ kind: 'other', what: '', where: '', ask: '' })}>Found</Button></Row>
         <Grid cols={Array.from({ length: 4 }, () => w)} gap={small ? [10, 14] : [16, 20]}>{[...here, ...things.filter(x => x.to)].map(tile)}</Grid>
       </Col>
       {draft && <Dialog title="Something was found" w={480} onClose={() => setDraft(null)} actions={<Button kind="primary" onPress={save}>Give it a number</Button>}>

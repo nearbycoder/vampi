@@ -2,8 +2,8 @@ export const page = { title: 'Appliance ages', icon: 'plug', about: 'What will b
 // Years each kind lasts, as repair shops count it.
 const LIFE = { Boiler: 16, 'Washing machine': 11, Dishwasher: 11, Fridge: 13, Oven: 15, Hob: 14, Dryer: 12, 'Vacuum cleaner': 8, Television: 9, 'Coffee machine': 7, 'Roof gutters': 25, 'Smoke alarms': 10 }
 export const samples = { './things': [
-  { kind: 'Boiler', make: 'Vaillant ecoTEC', from: '2012-10', cover: 5, price: 3400 }, { kind: 'Washing machine', make: 'Miele W1', from: '2019-03', cover: 2, price: 1100 }, { kind: 'Fridge', make: 'Liebherr', from: '2016-06', cover: 2, price: 950 }, { kind: 'Dishwasher', make: 'Bosch Serie 4', from: '2015-11', cover: 2, price: 620 },
-  { kind: 'Oven', make: 'Siemens', from: '2021-02', cover: 3, price: 800 }, { kind: 'Television', make: 'LG, 48 inch', from: '2022-12', cover: 5, price: 1200 }, { kind: 'Smoke alarms', make: 'Four of them', from: '2017-09', cover: 10, price: 90 }, { kind: 'Coffee machine', make: 'Rancilio Silvia', from: '2024-05', cover: 2, price: 640 }] }
+  { kind: 'Boiler', make: 'In the cellar, gas', from: '2012-10', cover: 5, price: 3400 }, { kind: 'Washing machine', make: 'Front loader, 8 kg', from: '2019-03', cover: 2, price: 1100 }, { kind: 'Fridge', make: 'Freezer below', from: '2016-06', cover: 2, price: 950 }, { kind: 'Dishwasher', make: 'Under the worktop', from: '2015-11', cover: 2, price: 620 },
+  { kind: 'Oven', make: 'Built in', from: '2021-02', cover: 3, price: 800 }, { kind: 'Television', make: '48 inch', from: '2022-12', cover: 5, price: 1200 }, { kind: 'Smoke alarms', make: 'Four of them', from: '2017-09', cover: 10, price: 90 }, { kind: 'Coffee machine', make: 'Steel, with a steam wand', from: '2024-05', cover: 2, price: 640 }] }
 const MON = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '), at = s => +s.slice(0, 4) + (+s.slice(5, 7) - 1) / 12, NOW = at(today()) + +today().slice(8) / 365
 const money = n => '€' + Math.round(n).toLocaleString('en'), endOf = t => at(t.from) + LIFE[t.kind], when = y => `${MON[Math.min(11, Math.floor(y % 1 * 12 + 0.01))]} ${Math.floor(y)}`
 

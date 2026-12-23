@@ -1,7 +1,7 @@
 export const page = { title: 'Rowing machine', icon: 'activity', about: 'Turn a split into a time, watts and a race', style: {
   dark: false, colors: { bg: '#8f9a8b', surface: '#b9c4a9', raised: '#a5b196', line: '#6f7a69', text: '#1b2118', muted: '#3e4839', accent: '#1b2118', onAccent: '#c6d1b4' },
   fonts: { body: 'mono', title: 'terminal' }, sizes: { sm: 13, md: 14 }, radius: { control: 6, card: 10 } } }
-export const samples = { './pieces': [{ metres: 2000, secs: 447.2, day: '2026-12-19' }, { metres: 5000, secs: 1201.5, day: '2026-12-15' }, { metres: 2000, secs: 452.8, day: '2026-11-28' }, { metres: 6000, secs: 1452, day: '2026-11-21' }, { metres: 500, secs: 97.6, day: '2026-11-14' }] }
+export const samples = { './pieces': [{ metres: 2000, secs: 447.2, day: today(-4) }, { metres: 5000, secs: 1201.5, day: today(-8) }, { metres: 2000, secs: 452.8, day: today(-25) }, { metres: 6000, secs: 1452, day: today(-32) }, { metres: 500, secs: 97.6, day: today(-39) }] }
 const DIST = [500, 1000, 2000, 5000, 6000, 10000]
 const t = s => { const r = Math.round(s * 10) / 10, m = Math.floor(r / 60), x = (r - m * 60).toFixed(1).padStart(4, '0'); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${x}` : `${m}:${x}` }
 const watts = split => 2.8 / (split / 500) ** 3

@@ -5,8 +5,8 @@ export const page = { title: 'Night feeds', icon: 'baby', about: 'Two big halves
 const M = 6e4, base = now()
 export const samples = { './feeds': [[182, 14, 'left'], [355, 18, 'right'], [520, 11, 'left'], [540, 9, 'right'], [705, 90, 'bottle'], [880, 16, 'right'], [1060, 13, 'left']].map(([ago, n, side]) => ({ at: base - ago * M, side, n })), './nappies': [{ at: base - 170 * M, kind: 'Wet' }, { at: base - 510 * M, kind: 'Both' }, { at: base - 860 * M, kind: 'Wet' }] }
 const NAME = { left: 'Left', right: 'Right', bottle: 'Bottle' }
-const two = n => String(n).padStart(2, '0'), clock = ms => { const d = new Date(ms); return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}` }
-const ago = m => m < 60 ? `${Math.max(0, Math.round(m))} min` : `${Math.floor(m / 60)} h ${two(Math.round(m % 60))}`
+const two = n => String(n).padStart(2, '0'), clock = ms => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}` }
+const ago = x => { const m = Math.max(0, Math.round(x)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${two(m % 60)}` }
 
 function Half({ side, on, next, secs, last, onPress }) {
   const narrow = screen.narrow

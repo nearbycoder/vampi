@@ -4,11 +4,11 @@ export const page = { title: 'Dome night', icon: 'telescope', about: 'Plan which
 // Right ascension in hours, declination in degrees.
 const SKY = [['Andromeda galaxy', 0.712, 41.27], ['Double Cluster', 2.33, 57.13], ['Pleiades', 3.79, 24.12], ['Orion nebula', 5.588, -5.39], ['Crab nebula', 5.575, 22.01], ['Beehive', 8.67, 19.67], ['Leo triplet', 11.31, 13.1], ['Whirlpool', 13.5, 47.2], ['Hercules cluster', 16.695, 36.46]]
 const RAD = Math.PI / 180, LAT = 45, FROM = 17, HOURS = 14, turn = (v, m) => ((v % m) + m) % m
-const DAY = Math.floor(now() / 864e5), J = DAY - 10957.5 // days since J2000 at midnight of today
+const DAY = Date.parse(today()) / 864e5, J = DAY - 10957.5 // days since J2000 at midnight of today
 // Sidereal time at an hour of local mean time, on the zero meridian.
-const lst = h => turn(6.697374558 + 0.06570982441908 * (J + 0.5) + 1.00273790935 * h, 24)
+const lst = h => turn(6.697374558 + 0.06570982441908 * J + 1.00273790935 * h, 24)
 const place = (ra, dec, h) => { const H = (lst(h) - ra) * 15 * RAD, d = dec * RAD, p = LAT * RAD, alt = Math.asin(Math.sin(d) * Math.sin(p) + Math.cos(d) * Math.cos(p) * Math.cos(H)), az = Math.atan2(-Math.cos(d) * Math.sin(H), Math.sin(d) * Math.cos(p) - Math.cos(d) * Math.sin(p) * Math.cos(H)); return { alt: alt / RAD, az: turn(az / RAD, 360) } }
-const sun = h => { const n = J + 0.5 + h / 24, L = (280.46 + 0.9856474 * n) * RAD, g = (357.528 + 0.9856003 * n) * RAD, l = L + (1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * RAD; return place(turn(Math.atan2(Math.cos(23.44 * RAD) * Math.sin(l), Math.cos(l)) / RAD / 15, 24), Math.asin(Math.sin(23.44 * RAD) * Math.sin(l)) / RAD, h).alt }
+const sun = h => { const n = J + h / 24, L = (280.46 + 0.9856474 * n) * RAD, g = (357.528 + 0.9856003 * n) * RAD, l = L + (1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * RAD; return place(turn(Math.atan2(Math.cos(23.44 * RAD) * Math.sin(l), Math.cos(l)) / RAD / 15, 24), Math.asin(Math.sin(23.44 * RAD) * Math.sin(l)) / RAD, h).alt }
 const air = alt => alt < 3 ? 20 : 1 / (Math.sin(alt * RAD) + 0.50572 * (alt + 6.07995) ** -1.6364), clock = h => `${String(Math.floor(turn(h, 24))).padStart(2, '0')}:${String(Math.floor(turn(h, 1) * 60 + 0.01)).padStart(2, '0')}`
 
 export default function DomeNight() {

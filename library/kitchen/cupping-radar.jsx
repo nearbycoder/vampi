@@ -7,7 +7,7 @@ export const samples = { './cups': [
   { id: 'c2', name: 'Pink Bourbon', from: 'Colombia', ink: '#1f6b4a', v: [8, 8.5, 8, 7, 8.8, 8, 8.5, 7.5], note: 'Red apple, panela, very tidy' },
   { id: 'c3', name: 'Mandheling', from: 'Sumatra', ink: '#27408f', v: [7, 5.5, 7, 9, 6, 7.5, 7, 5.5], note: 'Cedar, dark chocolate, heavy' }] }
 const INKS = ['#ff4f1f', '#1f6b4a', '#27408f', '#8a2a6b', '#a56a00', '#16211b'], LO = 4, HI = 10
-const mean = v => v.reduce((a, x) => a + x, 0) / v.length, score = c => (mean(c.v) * 8 + 20 + (mean(c.v) - 7) * 4)
+const mean = v => v.reduce((a, x) => a + x, 0) / v.length, score = c => mean(c.v) * 8 + 20 // of a hundred, as cuppers count
 
 function Radar({ size, cup, over, onPull }) {
   const c = size / 2, R = c - (size > 400 ? 88 : 76), dir = i => (i * 45 - 90) * Math.PI / 180, at = (v, i) => { const r = (v - LO) / (HI - LO) * R; return [c + Math.cos(dir(i)) * r, c + Math.sin(dir(i)) * r] }
