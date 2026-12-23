@@ -33,7 +33,7 @@ pub fn truthy(v: std.json.Value) -> bool {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Col, Row, Stack, Scroll, Card, Text, Badge, Divider, Space, Button, Input, Check, Link, Progress, Chart, Logo, Icon, Layer }
+pub enum Kind { Col, Row, Stack, Scroll, Card, Text, Badge, Divider, Space, Button, Input, Check, Link, Progress, Chart, Logo, Icon, Code, Layer }
 
 /// `.None` for a type this client does not know, which draws nothing.
 priv fn kind_of(name: str) -> Option<Kind> {
@@ -42,7 +42,7 @@ priv fn kind_of(name: str) -> Option<Kind> {
     else if name == "card" { .Some(.Card) } else if name == "text" { .Some(.Text) } else if name == "badge" { .Some(.Badge) }
     else if name == "divider" { .Some(.Divider) } else if name == "space" { .Some(.Space) } else if name == "button" { .Some(.Button) }
     else if name == "input" { .Some(.Input) } else if name == "check" { .Some(.Check) } else if name == "link" { .Some(.Link) }
-    else if name == "progress" { .Some(.Progress) } else if name == "chart" { .Some(.Chart) } else if name == "logo" { .Some(.Logo) } else if name == "icon" { .Some(.Icon) }
+    else if name == "progress" { .Some(.Progress) } else if name == "chart" { .Some(.Chart) } else if name == "logo" { .Some(.Logo) } else if name == "icon" { .Some(.Icon) } else if name == "code" { .Some(.Code) }
     else if name == "layer" { .Some(.Layer) }
     else { .None }
 }
@@ -57,7 +57,7 @@ pub struct Node {
     text: str = ""
     /// What a screen reader calls it, when that is not its text.
     label: str = ""
-    /// `kind` of a button or chart, `tone` of a badge, `url` of a link, `name` of an icon.
+    /// `kind` of a button or chart, `tone` of a badge, `url` of a link, `name` of an icon, `lang` of code.
     sort: str = ""
     /// The icon in a button.
     icon: str = ""
@@ -96,10 +96,16 @@ pub struct Node {
     stick: bool = false
     /// An input that takes the focus when it appears.
     focus: bool = false
-    /// The most lines a text takes. What does not fit ends in "…".
+    /// An input that hides what is typed.
+    secret: bool = false
+    /// A text with `md`, and what is in it.
+    md: bool = false
+    doc: md.Doc = md.Doc {}
+    /// Where it was on screen when its blocks were last chosen, and what their heights depend on.
+    y: Option<f32> = .None
+    sized: u64 = 0
+    /// How many lines code shows before it scrolls, an input grows to, or a text takes before it ends in "…".
     lines: u64 = 0
-    /// The blocks of a text with `md`.
-    blocks: Vec<md.Block> = []
     values: Vec<f32> = []
     labels: Vec<str> = []
     /// Something inside wants all the height, or all the width, it can get.
@@ -145,6 +151,8 @@ pub struct Screen {
     ready: bool = false
     view: str = ""
     title: str = ""
+    /// How many texts have been given a name so far. See [[Screen.carry]].
+    named: u64 = 0
     /// Set before every anchor, so that two trees on screen at once never share one.
     pre: str = ""
     nodes: Vec<Node> = []
@@ -164,6 +172,12 @@ pub fn Screen.has(s: Screen, i: u64, kind: Kind) -> bool {
 pub fn Screen.offers_menu(s: Screen) -> bool {
     // Written as the encoder writes an action. `{"set":{"menu":true}}` is something else.
     for n in s.nodes { if n.act.contains("[{\"menu\":true}") || n.act.contains(",{\"menu\":true}") { return true } }
+    false
+}
+
+/// Whether a field for secret `name` is in it.
+fn Screen.asks_secret(s: Screen, name: str) -> bool {
+    for n in s.nodes { if n.secret && kept_as(n, false).0 == name { return true } }
     false
 }
 
@@ -209,7 +223,7 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, above: u64, mut out: Vec
     let .Some(kind) = kind_of(str_at(v, "type")) else { return }
     let size = str_at(v, "size")
     let sort = str_at(v, "kind")
-    if kind is .Badge { sort = str_at(v, "tone") } else if kind is .Icon { sort = str_at(v, "name") } else if kind is .Link { sort = str_at(v, "url") }
+    if kind is .Badge { sort = str_at(v, "tone") } else if kind is .Icon { sort = str_at(v, "name") } else if kind is .Link { sort = str_at(v, "url") } else if kind is .Code { sort = str_at(v, "lang") }
     let text = str_at(v, "text")
     if kind is .Input { text = str_at(v, "placeholder") }
     let me = out.len()
@@ -223,16 +237,15 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, above: u64, mut out: Vec
         radius: num_at(v, "radius"), size: size.clone(), face: face_of(str_at(v, "weight"), size, truthy(at(v, "mono")))
         opacity: num_at(v, "opacity") ?? 1.0, on: truthy(at(v, "checked")), num: num_at(v, "value")
         wrap: if v.get_view("wrap") is .Some(x) && !x.is_null() { .Some(truthy(x)) } else { .None }
-        across: kind is .Scroll && str_at(v, "dir") == "x", stick: kind is .Scroll && str_at(v, "stick") == "end"
-        focus: kind is .Input && v.get_view("focus") is .Some(x) && truthy(x)
-        lines: std.num.clamp<f32>(num_at(v, "lines") ?? 0.0, 0.0, 500.0).to_u64()
+        across: kind is .Scroll && str_at(v, "dir") == "x", stick: kind is .Scroll | .Code && str_at(v, "stick") == "end"
+        md: kind is .Text && truthy(at(v, "md")), lines: std.num.clamp<f32>(num_at(v, "lines") ?? 0.0, 0.0, 500.0).to_u64()
+        secret: kind is .Input && truthy(at(v, "secret")), focus: kind is .Input && v.get_view("focus") is .Some(x) && truthy(x)
         at: str_at(v, "at"), rec: str_at(v, "rec"), tip: str_at(v, "tip"), keys: str_at(v, "keys")
     }
     if n.key.len() == 0 { n.key = "n$me" }
     let tag = step(above, n.key)
     n.tag = tag
-    if kind is .Text && truthy(at(v, "md")) { n.blocks = md.parse(n.text) }
-    if kind is .Input && v.get_view("value") is .Some(have) { n.value = .Some(show(have)) }
+    if kind is .Input && !n.secret && v.get_view("value") is .Some(have) { n.value = .Some(show(have)) }
     if kind is .Chart {
         if v.get_view("values") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.values.push((x.as_f64() ?? 0.0).to_f32()) } } }
         if v.get_view("labels") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { n.labels.push(show(x)) } } }
@@ -243,7 +256,7 @@ priv fn read(v: std.json.Value, p: Palette, depth: u64, above: u64, mut out: Vec
     out[me].end = out.len()
     // One with a limit is only as tall as what is in it, up to that.
     let tall = kind is .Scroll && !out[me].across && out[me].max_h == 0.0
-    let wide = kind is .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Space | .Divider
+    let wide = kind is .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Code | .Space | .Divider
     loop (i: u64 = me + 1) {
         if i >= out.len() { break }
         if out[i].tall { tall = true }
@@ -395,5 +408,40 @@ pub fn Screen.inherit(mut next: Screen, prev: Screen) {
         while used.contains(anchor) { extra += 1; anchor = "$base #$extra" }
         used.push(anchor.clone())
         next.nodes[m.node].anchor = move anchor
+    }
+}
+
+/// Takes over what `prev` had read of each Markdown text, so that only what is new gets read, and
+/// gives texts and code a name that lasts as long as they do, for how far they were moved.
+pub fn Screen.carry(mut next: Screen, mut prev: Screen) {
+    next.named = prev.named
+    // Where the search goes on: texts mostly come in the order they had.
+    let from: u64 = 0
+    let olds: Vec<u64> = []
+    for i in 0..prev.nodes.len() { if prev.nodes[i].md || prev.nodes[i].kind is .Code { olds.push(i) } }
+    for n in mut next.nodes {
+        if !n.md && !(n.kind is .Code) { continue }
+        let found: Option<u64> = .None
+        for step in 0..olds.len() {
+            let o = olds[(from + step) % olds.len()]
+            let same = prev.nodes[o].kind is .Code == (n.kind is .Code) && prev.nodes[o].anchor.len() > 0
+            // It says more than it did, or it is something else in the same place.
+            if same && (n.text.starts_with(prev.nodes[o].text) && prev.nodes[o].text.len() > 0 || prev.nodes[o].key == n.key && step == 0) { found = .Some(o); from += step + 1; break }
+        }
+        if found is .Some(o) {
+            n.anchor = std.mem.take(mut prev.nodes[o].anchor)
+            n.doc = std.mem.replace(mut prev.nodes[o].doc, md.Doc {})
+            if n.size == prev.nodes[o].size && n.face == prev.nodes[o].face {
+                n.y = prev.nodes[o].y
+                n.sized = prev.nodes[o].sized
+            }
+        } else {
+            next.named += 1
+            n.anchor = "${next.pre}text ${next.named}"
+        }
+        if n.md {
+            let text = n.text.clone()
+            let _ = n.doc.grow(text)
+        }
     }
 }
