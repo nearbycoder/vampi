@@ -15,7 +15,7 @@ export const linkOf = link => { const [tone, words] = LINKS[link] ?? LINKS.offli
 export function EnvironmentName({ onPress }) {
   const s = useStyle(), here = useRecord('session', 'this'), link = linkOf(here?.link ?? 'online')
   return (
-    <Row w="hug" maxW="fill" h={screen.narrow ? 44 : 32} gap={9} pad={[8, 0]} radius="control" hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}, ${link.words}: environments`} onPress={onPress}>
+    <Row w="hug" maxW="fill" h={screen.narrow ? 44 : 32} gap={9} pad={[screen.narrow ? 0 : 8, 0]} radius="control" hover={{ bg: 'raised' }} label={`${here?.env_name ?? 'Vampi'}, ${link.words}: environments`} onPress={onPress}>
       <Logo size={18} />
       <Text size={screen.narrow ? 'lg' : 'sm'} weight={s.weights.title} lines={1}>{here?.env_name ?? 'Vampi'}</Text>
       {here && here.link !== 'online' && <Dot tone={link.tone} />}
@@ -30,7 +30,7 @@ export function EnvironmentMenu({ onClose }) {
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={onClose}>
       <Col w={phone ? screen.width : 300} gap={2} pad={phone ? [12, 12, 24, 12] : 5} bg="raised" border="line" borderW={s.line} radius={phone ? [18, 18, 0, 0] : 'card'} shadow="pop" enter={phone ? 'rise' : 'fade'}>
-        <Text size="xs" weight={500} color="muted">{phone ? 'Environments' : ' Environments'}</Text>
+        <Row h={phone ? 32 : 26} pad={[10, 0]}><Text size="xs" weight={500} color="muted">Environments</Text></Row>
         {all.map(e => <EnvironmentRow key={e.id} env={e} compact onPress={() => { app.do('switch', { env: e.id }); onClose() }} />)}
         <Divider />
         <Row w="fill" h={phone ? 48 : 34} gap={10} pad={[10, 0]} radius="control" hover={{ bg: 'line' }} onPress={() => { app.do('add_environment'); onClose() }}>

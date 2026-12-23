@@ -1,6 +1,5 @@
 import { ago } from 'kit/words'
 import { Question } from 'screens/questions'
-import { Picture } from 'screens/library'
 
 // What a person does with the page they are on. The bar at its foot changes it by asking, without leaving: it stands below
 // the page and never over it, so it does not cover what someone wants to select. The menu under its name does the rest.
@@ -42,7 +41,7 @@ export function PageBar({ frame, onClose }) {
         {(picking || picked.length > 0) && <Picked picked={picked} picking={picking} />}
         {canWork(agents) ? (
           <Row w="fill" gap={4} pad={6} align="end">
-            <Button kind="quiet" h={36} icon="pin" bg={picking ? 'accent/20' : undefined} color={picking ? 'text' : 'muted'} label={picking ? 'Done selecting' : 'Select things on the page'} tip="Select things on the page (mod+shift+e)" onPress={() => app.do('pick', { on: !picking })} />
+            <Button kind="quiet" h={36} icon="target" bg={picking ? 'accent/20' : undefined} color={picking ? 'text' : 'muted'} label={picking ? 'Done selecting' : 'Select things on the page'} tip="Select things on the page (mod+shift+e)" onPress={() => app.do('pick', { on: !picking })} />
             <Entry grow focus={!picking} lines={words.length > 80 || words.includes('\n') ? 3 : 1} pad={[6, 8]} label="Change this page" value={words} onChange={setWords} onEnter={send}
               placeholder={chat?.status === 'running' ? 'Say what comes next' : picked.length ? 'What should change about it?' : `What should change on ${frame.title}?`} />
             <Button kind="quiet" h={36} icon="close" label="Close" tip="Close (esc)" onPress={onClose} />
@@ -151,11 +150,11 @@ export function PageMenuMain({ frame, page, pages, onClose }) {
       {!page.ships && (
         <>
           <Divider />
-          <MenuRow icon="pen" title="Rename" onPress={() => frame.setMenu('rename')} />
+          <MenuRow icon="tag" title="Rename" onPress={() => frame.setMenu('rename')} />
           <MenuRow icon={page.icon ?? 'file'} title="Icon" onPress={() => frame.setMenu('icon')} />
           {i > 0 && <MenuRow icon="arrow-up" title="Move up" onPress={() => move(-1)} />}
           {i >= 0 && i < shown.length - 1 && <MenuRow icon="arrow-down" title="Move down" onPress={() => move(1)} />}
-          <MenuRow icon={page.hidden ? 'eye' : 'eye-off'} title={page.hidden ? 'Show in the sidebar' : 'Hide from the sidebar'} onPress={do_(() => pages.put(page.id, { hidden: !page.hidden }))} />
+          <MenuRow icon={page.hidden ? 'eye' : 'eye-off'} title={page.hidden ? 'Show in the list' : 'Hide from the list'} onPress={do_(() => pages.put(page.id, { hidden: !page.hidden }))} />
           <Divider />
           <MenuRow icon="trash" title="Delete" danger onPress={() => frame.setMenu('delete')} />
         </>
@@ -214,7 +213,9 @@ export function VersionRow({ version, page, open, onPress }) {
       </Row>
       {open && (
         <>
-          <Picture of={{ ...page, path: `${version.of}@${version.n}` }} w={w} view={screen.narrow ? [390, 260] : [1050, 600]} />
+          <Preview page={`${version.of}@${version.n}`} w={w} view={screen.narrow ? [390, 260] : [1050, 600]} radius="control" border="line" label={`${page.title}, version ${version.n}`}>
+            <Stack w={w} h={Math.round(w * (screen.narrow ? 260 / 390 : 600 / 1050))} align="center" justify="center"><Spinner /></Stack>
+          </Preview>
           <Text size="xs" color="muted">What the page keeps, such as cards and notes, stays as it is now.</Text>
           <Row><Trusted do={{ restore: version.of, version: version.n }} size="sm" kind="primary" label="Put it back" /></Row>
         </>

@@ -21,7 +21,7 @@ export const samples = {
 // What can be done from anywhere. `also` are other words to find it by, `keys` how it is done without searching.
 export const commandsOf = frame => [
   { id: 'change', title: 'Change this page', icon: 'edit', keys: 'mod E', also: 'edit ask prompt', run: () => frame.setBar(true) },
-  { id: 'select', title: 'Select things on this page', icon: 'pin', keys: 'mod shift E', also: 'pick point', run: frame.select },
+  { id: 'select', title: 'Select things on this page', icon: 'target', keys: 'mod shift E', also: 'pick point', run: frame.select },
   { id: 'new-chat', title: 'New chat', icon: 'plus', keys: 'mod shift O', also: 'conversation agent', run: frame.newChat },
   { id: 'undo', title: 'Undo the last change', icon: 'undo', also: 'revert back', run: () => app.do('undo') },
   { id: 'versions', title: 'Versions of this page', icon: 'history', also: 'history restore put back', run: () => frame.setMenu('versions') },
@@ -133,7 +133,7 @@ export function ShortcutsLayer({ onClose }) {
 // The same as a page, for those who want it open.
 export default function Search() {
   const none = () => {}
-  const frame = { at: idOf(app.page.id), title: 'this page', phone: screen.narrow, go: app.open, openChat: id => app.open('chat', { chat: id }), newChat: () => app.open('chat', {}), setBar: none, setMenu: none, setOver: none, select: none, toggleChat: none, fold: none }
+  const frame = { at: idOf(app.page.id), title: 'this page', phone: screen.narrow, go: app.open, openChat: id => app.open('chat', { chat: id }), newChat: () => app.open('chat', { chat: 'new' }), setBar: none, setMenu: none, setOver: none, select: none, toggleChat: none, fold: none }
   return (
     <Col w="fill" h={screen.height} align="center" pad={screen.narrow ? 0 : [24, 40]}>
       <Col w="fill" maxW={680} h="fill" gap={0}><SearchPanel frame={frame} /></Col>

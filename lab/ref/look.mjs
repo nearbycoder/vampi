@@ -11,7 +11,7 @@ const sizes = o.size ? [o.size.split('x').map(Number)] : [[1440, 900], [390, 844
 fs.mkdirSync(ROOT + '/lab/out', { recursive: true })
 for (const [width, height] of sizes) {
   const params = Object.fromEntries(steps.filter(s => s[0] === 'params').map(s => s[1].split('=')))
-  const e = open({ files: files(), page, style: o.style ?? 'night', screen: { width, height }, app: { params, ...(o.session ? {} : {}) } }); e.shell = !!o.shell; e.draw()
+  const e = open({ files: files(), page, style: o.style ?? 'night', screen: { width, height }, app: { params, ...JSON.parse(o.app ?? '{}') } }); e.shell = !!o.shell; e.draw()
   if (o.set) for (const s of o.set.split(';')) { const [at, v] = s.split('='), [kind, id, field] = at.split('/'); Object.assign(e.db[kind].find(r => r.id === id), { [field]: JSON.parse(v) }) }
   for (const [k, v] of steps) { if (k === 'key') e.key(v); else if (k === 'press') e.fire(find(e, v, 'press').on.press, { x: 1, y: 1, w: 10, h: 10 }); else if (k === 'type') { const [f, ...t] = v.split('='); e.fire(find(e, f, 'change').on.change, t.join('=')) } else if (k === 'wait') e.pass(+v); e.draw() }
   const p = await b.newPage({ viewport: { width, height } }); await paint(e, p)

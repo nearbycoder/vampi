@@ -133,7 +133,7 @@ export function RecentPages({ pages, w }) {
 
 export function RecentChats({ chats }) {
   return (
-    <HomeSection title="Chats" gap={6} action={<More onPress={() => app.open('chat', {})}>New chat</More>}>
+    <HomeSection title="Chats" gap={6} action={<More onPress={() => app.open('chat', { chat: 'new' })}>New chat</More>}>
       <Col w="fill" gap={0}>
         {chats.map(c => (
           <Row key={c.id} w="fill" h={screen.narrow ? 50 : 40} gap={12} border="line" borders="b" label={c.title} hover={{ bg: 'raised/50' }} onPress={() => app.open('chat', { chat: c.id })}>

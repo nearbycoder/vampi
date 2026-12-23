@@ -54,13 +54,15 @@ export function useFrame() {
   const go = (id, params) => { setBrowse(false); setOver(''); setMenu(''); app.open(id, params) }
   return {
     phone, roomy, at, bar, menu, over, chat, browse,
+    // The chat has its own list beside it when there is room, so the sidebar leaves it out then.
+    listed: alone && screen.width - 244 >= 1000,
     title: app.page.title || 'Untitled', slim: side === 'slim' || (!side && screen.width < 900), docked: dock && !alone && !phone,
     go, setMenu, setOver, setBrowse, setChat, setDock,
     setBar: on => { setBar(on); setMenu(''); if (!on) app.do('pick', { on: false }) },
     fold: slim => setSide(slim ? 'slim' : 'open'),
     // A chat opens beside the page when that is where chats are, and alone otherwise.
     openChat: id => { if (dock && !alone && !phone) { setChat(id); setBrowse(false) } else go('chat', { chat: id }) },
-    newChat: () => { if (dock && !alone && !phone) setChat('') ; else go('chat', { chat: '' }) },
+    newChat: () => { if (dock && !alone && !phone) setChat('new'); else go('chat', { chat: 'new' }) },
     toggleChat: () => (phone || alone ? go(alone ? 'home' : 'chat', {}) : setDock(!dock)),
     select: () => { setBar(true); app.do('pick', { on: !app.picking }) },
   }
@@ -115,7 +117,7 @@ export function PageSheet({ w, h }) { return <Outlet w={w} h="fill" radius="card
 
 export function ChatPanel({ frame, w }) {
   return (
-    <Col w={w} h="fill" pad={[0, 8, 8, 0]}>
+    <Col w={w} h="fill" pad={[8, 8, 8, 0]}>
       <Col w="fill" h="fill" gap={0} radius="card" border="line" borderW={useStyle().line} clip>
         <Chat docked chat={frame.chat} about={{ id: frame.at, title: frame.title }} onClose={() => frame.setDock(false)} />
       </Col>
@@ -158,7 +160,7 @@ export function Sidebar({ frame, w }) {
       <SidebarNav frame={frame} />
       <Scroll w="fill" h="fill" gap={0} pad={[0, 10]}>
         <SidebarPages frame={frame} />
-        <SidebarChats frame={frame} />
+        {!frame.listed && <SidebarChats frame={frame} />}
       </Scroll>
       <SidebarFoot frame={frame} />
     </Col>
@@ -258,7 +260,7 @@ export function SidebarChat({ chat, on, onPress }) {
 
 // Waits for an answer, works, or has something not read yet.
 export function ChatState({ chat }) {
-  if (chat.waits) return <Text size="xs" weight={500} color="warn">Answer</Text>
+  if (chat.waits) return <Text size="xs" weight={500} color="warn">Needs you</Text>
   if (chat.status === 'running' || chat.status === 'stopping') return <Spinner size={13} />
   return chat.unread ? <Dot label="New answer" /> : null
 }
@@ -346,7 +348,7 @@ export function PhoneTabs({ frame }) {
       <PhoneTab icon="home" title="Home" on={at === 'home'} onPress={() => frame.go('home')} />
       <PhoneTab icon="layers" title="Pages" on={at === 'browse'} onPress={() => frame.setBrowse(!frame.browse)} />
       <PhoneTab icon="edit" title="Change" onPress={() => { frame.setBrowse(false); frame.setBar(true) }} />
-      <PhoneTab icon="chat" title={waits ? 'Answer' : busy ? 'Working' : 'Chat'} dot={waits ? 'warn' : busy ? 'accent' : null} on={at === 'chat'} onPress={() => frame.go('chat', {})} />
+      <PhoneTab icon="chat" title={waits ? 'Needs you' : busy ? 'Working' : 'Chat'} dot={waits ? 'warn' : busy ? 'accent' : null} on={at === 'chat'} onPress={() => frame.go('chat', {})} />
     </Row>
   )
 }
