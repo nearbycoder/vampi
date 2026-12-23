@@ -1,7 +1,8 @@
 // The server's core, as apps/demo builds it: one message in, one answer out. This file only moves bytes.
-// `pack` has the kit, the screens and the library, as scripts/pack.mjs writes them.
-export async function openCore(bytes, pack) {
-  const { instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
+// `code` is the WebAssembly, or a module made of it. `pack` has the kit, the screens and the library, as scripts/pack.mjs writes
+// them, or without the sources of the library, which then come as messages `source`.
+export async function openCore(code, pack) {
+  const made = await WebAssembly.instantiate(code, {}), { exports: e } = made.instance ?? made
   e.__wasm_call_ctors?.()
   const said = e.open_said(), utf8 = new TextEncoder(), text = new TextDecoder()
   let at = 0, room = 0

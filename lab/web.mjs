@@ -103,8 +103,8 @@ const PARTS = {
       const first = new Hands(await context.newPage()); await first.open(`${s.url}/#pair=${s.code}`); await first.says('What do you want to make')
       await first.press('Show the chat'); await first.write('Message', 'RUN:漢字Interface漢字, 漢Wiggle字 and a word'); await first.page.keyboard.press('Enter'); await first.says('You said: 漢字Interface'); await sleep(300)
       const url = first.page.url(), look = async h => { await h.says('You said: 漢字Interface'); await h.page.mouse.move(640, 5); await sleep(600); return (await h.names()).map(n => [n.name, ...n.at]) }
-      const good = new Hands(await context.newPage()); await good.open(url); await good.press(/^RUN:漢字/); const want = await look(good), picture = await good.page.screenshot()
-      const page = await context.newPage(), h = new Hands(page); await page.route('**/fonts/**', r => r.abort()); await h.open(url); await h.press(/^RUN:漢字/); await look(h)
+      const good = new Hands(await context.newPage()); await good.open(url); await good.says('What do you want to make'); await sleep(600); await good.press(/^RUN:漢字/); const want = await look(good), picture = await good.page.screenshot()
+      const page = await context.newPage(), h = new Hands(page); await page.route('**/fonts/**', r => r.abort()); await h.open(url); await h.says('What do you want to make'); await sleep(600); await h.press(/^RUN:漢字/); await look(h)
       yes((await fontsOf(page)).there.length === 0 && !(await page.screenshot()).equals(picture), 'the fonts were there before they came'); await shot(h, 'late-before')
       await page.unroute('**/fonts/**'); await h.until(async () => { const f = await fontsOf(page); return f.lost === 0 && f.there.includes('sans-400') }, 'the fonts to be asked for again', 25000)
       same(await look(h), want, 'where the words stand'); await shot(h, 'late-after'); if (shots) fs.writeFileSync(`${shots}/late-want.png`, picture); yes(await alike(page, picture, await page.screenshot()), 'the picture is another one than with the fonts from the start'); did('words are in fonts that come late, and measured with them')
