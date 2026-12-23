@@ -448,8 +448,10 @@ priv fn page_compared(mut vm: Vm, a: Slot, b: Slot) needs { std.sys.Clock } {
 /// Runs a built-in of JavaScript and counts what it was given as steps, eight letters or items to one: a loop over
 /// them would otherwise go on far longer than its steps say.
 priv fn page_builtin(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
-    let much: u64 = page_weight(vm, this_val)
-    for a in args { much += page_weight(vm, a) }
+    // These look at one end of a list, however long it is.
+    let ends: bool = (native_id == BI_ARR_PUSH || native_id == BI_ARR_POP || native_id == BI_ARR_AT) && bi_arr_is_dense(vm, this_val)
+    let much: u64 = if ends { args.len() * 4u64 } else { page_weight(vm, this_val) }
+    if !ends && native_id != BI_ARR_IS_ARRAY { for a in args { much += page_weight(vm, a) } }
     // Looking for a long text in another goes through that one unit by unit (`str_find_long`).
     if args.len() > 0u64 && val_is_str(this_val) && val_is_str(args[0]) && str_len_utf16(vm.strs, val_as_id(args[0])) > 16u64 { much *= 3u64 }
     let out: Slot = vm_route_native(mut vm, native_id, data, this_val, args, is_ctor)

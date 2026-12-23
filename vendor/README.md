@@ -60,7 +60,8 @@ Changes:
     tells of (objects, properties, errors, collections, texts), and `vm_check_limits` adds them on pages (`page_work`). `page_builtin` counts what
     built-ins read and made, `page_compared` long comparisons, `bi_re_took` in `src/builtin/regexp.blood` patterns,
     `page_far_angle` sines of far numbers; reading dates and writing numbers in other bases count what they walk through. Whole numbers with `n` end at
-    8,192 bits on pages.
+    8,192 bits on pages. `push`, `pop` and `at` look at one end of a list and do not cost its length, so a list filled one by one costs what it holds;
+    `push` puts an object in without the general path (`bi_arr_push_one_direct`).
   - * `src/strings.blood`: a text of more than 16 units is looked for in time that grows with both lengths, not their product (`str_find_long`).
   - * `src/strings.blood`: `str_concat_str_i64` remembers what it joined by ids, and an id may have been given to another text since; when that was a long
     text of digits, looking at it overflowed and ended the program.

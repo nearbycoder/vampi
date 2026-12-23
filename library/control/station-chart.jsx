@@ -6,18 +6,22 @@ const COAST = Array.from({ length: 120 }, (_, i) => { const a = i * Math.PI / 60
 const STATIONS = [['Skerry', 12, 12, 4], ['Norhead', 45, 12, 1], ['Ram Point', 71, 21, 2], ['Oakmoor', 34, 28, 5], ['High Cairn', 53, 32, -3], ['Easting', 78, 40, 3], ['Lantern Bay', 26, 45, 6], ['Mid Vale', 45, 48, 5], ['Fellgate', 63, 52, 2], ['South Mole', 48, 67, 7], ['Tern Rock', 10, 63, 6], ['Outer Bank', 88, 66, 4]]
 const low = t => [-14 + t * 4.6, 58 - t * 1.5], deep = t => 24 + 8 * Math.sin(t / 24 * Math.PI)
 const base = (x, y, t) => { const [a, b] = low(t), r = ((x - a) ** 2 + ((y - b) * 1.15) ** 2) / 1500; return 1019 - y * 0.05 - deep(t) * Math.exp(-r) }
-const field = (x, y, t, fix) => { let s = 0, sum = 0.004; STATIONS.forEach(([name, a, b]) => { const w = 1 / ((x - a) ** 2 + (y - b) ** 2 + 8); sum += w; s += w * (fix[name] ?? 0) }); return base(x, y, t) + s / sum }
+const field = (x, y, t, fix) => { let s = 0, sum = 0.004; for (const q of STATIONS) { const a = x - q[1], b = y - q[2], w = 1 / (a * a + b * b + 8); sum += w; s += w * (fix[q[0]] ?? 0) } return base(x, y, t) + s / sum }
 const wind = (x, y, t, fix) => { const e = 2, gx = (field(x + e, y, t, fix) - field(x - e, y, t, fix)) / 4, gy = (field(x, y + e, t, fix) - field(x, y - e, t, fix)) / 4, kn = Math.min(65, Math.hypot(gx, gy) * 62 + 3); return { kn: Math.round(kn / 5) * 5, from: (Math.atan2(gx, gy) * 180 / Math.PI + 25 + 720) % 360 } }
 const POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 // Lines of equal pressure, square by square over a grid.
 const isobars = (t, fix) => {
-  const N = 30, M = 24, g = Array.from({ length: M + 1 }, (_, j) => Array.from({ length: N + 1 }, (_, i) => field(i * 100 / N, j * 78 / M, t, fix))), out = []
-  for (let v = 980; v <= 1032; v += 4) { let d = '', mark = null
-    for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) { const c = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], hit = []
-      for (let k = 0; k < 4; k++) { const [a, b] = c[k], [e, f] = c[(k + 1) % 4], p = g[b][a], q = g[f][e]; if (p < v !== q < v) { const m = (v - p) / (q - p); hit.push([(a + (e - a) * m) * 100 / N, (b + (f - b) * m) * 78 / M]) } }
-      if (hit.length > 1) { d += `M${hit[0].map(z => z.toFixed(1)).join(' ')}L${hit[1].map(z => z.toFixed(1)).join(' ')}`; if (hit[0][1] < 74 && hit[0][0] > 4 && hit[0][0] < 94 && (!mark || Math.abs(hit[0][1] - 5) < Math.abs(mark[1] - 5))) mark = hit[0] } }
-    if (d) out.push({ v, d, mark }) }
-  return out
+  const N = 30, M = 24, g = Array.from({ length: M + 1 }, (_, j) => Array.from({ length: N + 1 }, (_, i) => field(i * 100 / N, j * 78 / M, t, fix))), out = Array.from({ length: 14 }, (_, k) => ({ v: 980 + k * 4, d: '', mark: null }))
+  for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) { const a = g[j][i], b = g[j][i + 1], c = g[j + 1][i + 1], e = g[j + 1][i], low = Math.min(a, b, c, e), high = Math.max(a, b, c, e)
+    // Only the lines between the lowest and the highest corner cross this square.
+    for (let k = Math.max(0, Math.floor((low - 980) / 4)); k < 14 && 980 + k * 4 <= high; k++) { const line = out[k], v = line.v, hit = []
+      if (a < v !== b < v) hit.push([(i + (v - a) / (b - a)) * 100 / N, j * 78 / M])
+      if (b < v !== c < v) hit.push([(i + 1) * 100 / N, (j + (v - b) / (c - b)) * 78 / M])
+      if (c < v !== e < v) hit.push([(i + 1 - (v - c) / (e - c)) * 100 / N, (j + 1) * 78 / M])
+      if (e < v !== a < v) hit.push([i * 100 / N, (j + 1 - (v - e) / (a - e)) * 78 / M])
+      if (hit.length < 2) continue
+      const [p, q] = hit; line.d += `M${p[0].toFixed(1)} ${p[1].toFixed(1)}L${q[0].toFixed(1)} ${q[1].toFixed(1)}`; if (p[1] < 74 && p[0] > 4 && p[0] < 94 && (!line.mark || Math.abs(p[1] - 5) < Math.abs(line.mark[1] - 5))) line.mark = p } }
+  return out.filter(l => l.d)
 }
 const barb = (x, y, w) => { const a = (w.from - 90) * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a), at = r => [x + ux * r, y + uy * r]; let d = `M${at(1.1).join(' ')}L${at(7.5).join(' ')}`, r = 7.5, k = w.kn; const side = l => { const [p, q] = at(r); d += `M${p} ${q}L${p - uy * l + ux * l * 0.35} ${q + ux * l + uy * l * 0.35}`; r -= 1.3 }; while (k >= 10) { side(3); k -= 10 } if (k >= 5) { if (r > 7) r -= 1.3; side(1.6) } return d }
 

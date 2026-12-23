@@ -5,33 +5,38 @@ export const samples = { './starts': [{ a: 120, b: 150, gap: 0.01 }, { a: 90, b:
 
 const G = 9.81, RAD = Math.PI / 180
 // Two rods of a metre with a kilogram at each end: angles a and b from straight down, and how fast they turn.
-function push([a, b, p, q]) {
-  const d = a - b, s = Math.sin(d), c = Math.cos(d), k = 2 - c * c
-  return [p, q, (-s * (c * p * p + q * q) - 2 * G * Math.sin(a) + G * Math.sin(b) * c) / k, (s * (2 * p * p + c * q * q) + 2 * G * Math.sin(a) * c - 2 * G * Math.sin(b)) / k]
+function push(y) {
+  const a = y[0], b = y[1], p = y[2], q = y[3], d = a - b, s = Math.sin(d), c = Math.cos(d), k = 2 - c * c, u = 2 * G * Math.sin(a), v = G * Math.sin(b)
+  return [p, q, (v * c - u - s * (c * p * p + q * q)) / k, (s * (2 * p * p + c * q * q) + u * c - 2 * v) / k]
 }
-const add = (y, d, h) => y.map((v, i) => v + d[i] * h)
-function step(y, h) { const a = push(y), b = push(add(y, a, h / 2)), c = push(add(y, b, h / 2)), d = push(add(y, c, h)); return y.map((v, i) => v + h / 6 * (a[i] + 2 * b[i] + 2 * c[i] + d[i])) }
+const add = (y, d, h) => [y[0] + d[0] * h, y[1] + d[1] * h, y[2] + d[2] * h, y[3] + d[3] * h]
+function step(y, h) { const a = push(y), b = push(add(y, a, h / 2)), c = push(add(y, b, h / 2)), d = push(add(y, c, h)), k = h / 6, on = i => y[i] + k * (a[i] + 2 * b[i] + 2 * c[i] + d[i]); return [on(0), on(1), on(2), on(3)] }
 const tip = y => [Math.sin(y[0]) + Math.sin(y[1]), Math.cos(y[0]) + Math.cos(y[1])]
 const energy = ([a, b, p, q]) => p * p + q * q / 2 + p * q * Math.cos(a - b) - 2 * G * Math.cos(a) - G * Math.cos(b)
 const MOST = 700, begin = ({ a, b, gap }) => { const one = [a * RAD, b * RAD, 0, 0], two = [(a + gap) * RAD, b * RAD, 0, 0]; return { one, two, t: 0, ink: [tip(one)], red: [tip(two)], apart: [] } }
-function tick(s) {
+const run = (s, times) => {
   let { one, two } = s
-  for (let i = 0; i < 4; i++) { one = step(one, 1 / 120); two = step(two, 1 / 120) }
-  const a = tip(one), b = tip(two)
-  return { one, two, t: s.t + 1 / 30, ink: [...s.ink, a].slice(-MOST), red: [...s.red, b].slice(-MOST), apart: [...s.apart, Math.hypot(a[0] - b[0], a[1] - b[1])].slice(-900) }
+  const ink = [...s.ink], red = [...s.red], apart = [...s.apart]
+  for (let k = 0; k < times; k++) {
+    for (let i = 0; i < 4; i++) { one = step(one, 1 / 120); two = step(two, 1 / 120) }
+    const a = tip(one), b = tip(two), x = a[0] - b[0], y = a[1] - b[1]
+    ink.push(a); red.push(b); apart.push(Math.sqrt(x * x + y * y))
+  }
+  return { one, two, t: s.t + times / 30, ink: ink.slice(-MOST), red: red.slice(-MOST), apart: apart.slice(-900) }
 }
+const tick = s => run(s, 1)
 
 export default function DoublePendulum() {
   const n = screen.narrow, starts = useRecords('./starts'), high = n ? 440 : screen.height
   const [from, setFrom] = useSaved('from', { a: 120, b: 150, gap: 0.01 })
-  const [s, setS] = useState(() => { let q = begin({ a: 120, b: 150, gap: 0.01 }); for (let i = 0; i < 400; i++) q = tick(q); return q })
-  const [run, setRun] = useState(false)
+  const [s, setS] = useState(() => run(begin({ a: 120, b: 150, gap: 0.01 }), 400))
+  const [going, setGoing] = useState(false)
   const grip = useRef('b')
-  useInterval(() => setS(tick), run ? 33 : null)
+  useInterval(() => setS(tick), going ? 33 : null)
   const go = f => { setFrom(f); setS(begin(f)) }, size = e => Math.min(e.w * (n ? 0.23 : 0.19), e.h * 0.225), mid = e => [e.w * (n ? 0.5 : 0.62), e.h * 0.48]
   const drag = e => {
     const k = size(e), [cx, cy] = mid(e), x = (e.x - cx) / k, y = (e.y - cy) / k, hx = Math.sin(s.one[0]), hy = Math.cos(s.one[0])
-    if (e.phase === 'start') { grip.current = Math.hypot(x - hx, y - hy) < Math.hypot(x - tip(s.one)[0], y - tip(s.one)[1]) ? 'a' : 'b'; setRun(false) }
+    if (e.phase === 'start') { grip.current = Math.hypot(x - hx, y - hy) < Math.hypot(x - tip(s.one)[0], y - tip(s.one)[1]) ? 'a' : 'b'; setGoing(false) }
     const turn = v => Math.round(v / RAD), at = { a: turn(s.one[0]), b: turn(s.one[1]) }
     if (grip.current === 'a') go({ ...from, ...at, a: turn(Math.atan2(x, y)) }); else go({ ...from, ...at, b: turn(Math.atan2(x - hx, y - hy)) })
   }
@@ -57,10 +62,10 @@ export default function DoublePendulum() {
       <Draw w="fill" h={high} label="Drag a weight to a new start" cursor="grab" onDrag={drag}>{sheet}</Draw>
       <Col x={n ? 18 : 52} y={n ? high : 48} w={n ? screen.width - 36 : 330} gap={n ? 18 : 26}>
         <Col gap={6}><Text size={n ? 34 : 44} weight={700} leading={1.03} track={-1.2}>{split >= 0 ? `Strangers after ${(split / 30 + Math.max(0, s.t - s.apart.length / 30)).toFixed(1)} seconds` : gone > 0.05 ? 'They begin to differ' : 'Still moving as one'}</Text><Text size="lg" color="muted">The red one starts {from.gap}° further out. Nothing else is different.</Text></Col>
-        <Row gap={8}><Button size="lg" kind="primary" icon={run ? 'pause' : 'play'} onPress={() => setRun(!run)}>{run ? 'Hold' : 'Swing'}</Button><Button size="lg" kind="outline" onPress={() => { setS(begin(from)); setRun(true) }}>From the start</Button></Row>
+        <Row gap={8}><Button size="lg" kind="primary" icon={going ? 'pause' : 'play'} onPress={() => setGoing(!going)}>{going ? 'Hold' : 'Swing'}</Button><Button size="lg" kind="outline" onPress={() => { setS(begin(from)); setGoing(true) }}>From the start</Button></Row>
         <Col w="fill" gap={6}><Text size="sm" color="muted">Distance between the two tips</Text><Draw w="fill" h={96} label="Distance between the tips">{gap}</Draw></Col>
         <Choice value={from.gap} options={[{ value: 1, label: '1°' }, { value: 0.1, label: '0.1°' }, { value: 0.01, label: '0.01°' }, { value: 0.001, label: '0.001°' }]} onChange={v => go({ ...from, gap: v })} />
-        <Col w="fill" gap={0}>{starts.map(q => <Row key={q.id} w="fill" gap={10} minH={36} border="line" borders="t" onPress={() => { go({ a: q.a, b: q.b, gap: q.gap }); setRun(true) }} hover={{ bg: 'raised' }}><Text grow weight={q === same ? 700 : 400}>{q.a}° and {q.b}°</Text><Text size="sm" color="muted">{q.gap}° apart</Text><Icon name="trash" size={14} color="muted" label="Remove" onPress={() => starts.remove(q.id)} /></Row>)}
+        <Col w="fill" gap={0}>{starts.map(q => <Row key={q.id} w="fill" gap={10} minH={36} border="line" borders="t" onPress={() => { go({ a: q.a, b: q.b, gap: q.gap }); setGoing(true) }} hover={{ bg: 'raised' }}><Text grow weight={q === same ? 700 : 400}>{q.a}° and {q.b}°</Text><Text size="sm" color="muted">{q.gap}° apart</Text><Icon name="trash" size={14} color="muted" label="Remove" onPress={() => starts.remove(q.id)} /></Row>)}
           {!same && <Button kind="quiet" icon="plus" onPress={() => starts.add(from)}>Keep {from.a}° and {from.b}°</Button>}</Col>
         <Text size="sm" color="muted">Energy has drifted by {drift < 0.0001 ? 'less than 0.0001' : drift.toFixed(4)} J since the start, so the sums hold.</Text>
       </Col>

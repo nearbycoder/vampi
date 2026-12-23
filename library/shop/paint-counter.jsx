@@ -34,7 +34,7 @@ export default function PaintCounter() {
   const parts = recipe(m), most = Math.max(1, ...parts.map(p => p[2])), biggest = buy ? TINS[buy.n.findIndex(Boolean)] : 1
   const side = (
     <Col grow={!narrow} w={narrow ? 'fill' : undefined} pad={narrow ? [16, 22] : [48, 40]} gap={narrow ? 24 : 28}>
-      <Row w="fill" gap={16}><Text w={76}>Strength</Text><Slider grow value={m.s} min={0} max={90} step={2} onChange={v => put({ s: v })} /></Row>
+      <Row w="fill" gap={16}><Text w={76}>Strength</Text><Col grow><Slider label="Strength" value={m.s} min={0} max={90} step={2} onChange={v => put({ s: v })} /></Col></Row>
       <Row w="fill" gap={16}><Text grow>Wall, square metres</Text><Stepper value={m.area} min={1} max={400} onChange={v => put({ area: v })} /></Row>
       <Row w="fill" gap={16}><Text grow>Coats</Text><Stepper value={m.coats} min={1} max={5} onChange={v => put({ coats: v })} /></Row>
       <Col w="fill" gap={4} border="text" borders="t" pad={[18, 0, 0, 0]}>

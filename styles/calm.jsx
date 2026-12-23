@@ -5,7 +5,7 @@ import { Picture } from 'screens/library'
 import { SettingsBack } from 'screens/settings-parts'
 import { StepMark } from 'screens/run'
 import { EnvironmentMenu, EnvironmentName } from 'screens/environments'
-import { ago } from 'kit/words'
+import { ago, beside } from 'kit/words'
 
 export const style = {
   title: 'Large and calm', about: 'Very large words, few things at once, a word on every button', dark: false,
@@ -71,5 +71,5 @@ export function RecentPages({ pages, w }) {
 }
 export function FromLibrary() { return null }
 export function Prompt({ message, last, docked, onEdit }) { return <Col w="fill" align="end" gap={8}><Col w="hug" maxW={docked || screen.narrow ? '94%' : 640} pad={[24, 18]} radius={22} bg="raised"><Text select>{message.text}</Text></Col>{last && <Button kind="quiet" size="sm" icon="edit" label="Edit and send again" onPress={onEdit}>Change what I wrote</Button>}</Col> }
-export function StepLine({ status, icon, title, detail, end, open, onPress, children }) { return <Col w="fill" gap={0}><Row w="fill" minH={48} pad={[12, 6]} gap={13} radius={14} label={title} onPress={onPress} hover={onPress ? { bg: 'raised' } : undefined}><StepMark status={status} icon={icon} /><Text size={18} lines={1} color={status === 'failed' ? 'bad' : 'text'}>{title}</Text><Text size="sm" color="muted" lines={1} grow>{detail ?? ''}</Text>{onPress && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={20} color="muted" />}</Row>{open && <Col w="fill" gap={12} pad={[4, 12, 16, 40]}>{children}</Col>}</Col> }
+export function StepLine({ status, icon, title, detail, end, open, onPress, children }) { const s = useStyle(); return <Col w="fill" gap={0}><Row w="fill" minH={48} pad={[12, 6]} gap={13} radius={14} label={title} onPress={onPress} hover={onPress ? { bg: 'raised' } : undefined}><StepMark status={status} icon={icon} /><Text size={18} lines={1} color={status === 'failed' ? 'bad' : 'text'}>{title}</Text><Text size="sm" color="muted" lines={1} grow>{beside(s, title, detail, 120)}</Text>{onPress && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={20} color="muted" />}</Row>{open && <Col w="fill" gap={12} pad={[4, 12, 16, 40]}>{children}</Col>}</Col> }
 export function ChatRow({ chat, on, onOpen, onMore }) { return <Row w="fill" h="fill" pad={[0, 4, 0, 14]} gap={10} radius={14} bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={chat.title || 'New chat'} onPress={onOpen}><Text lines={1} size={17} weight={on || chat.unread ? 600 : 500} grow>{chat.title || 'New chat'}</Text><ChatState chat={chat} /><Stack w={34} h={34} align="center" justify="center" radius={10} hover={{ bg: 'surface' }} label={'More for ' + (chat.title || 'this chat')} onPress={onMore}><Icon name="more" size={20} /></Stack></Row> }

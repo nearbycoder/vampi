@@ -1,4 +1,4 @@
-import { ago, idOf } from 'kit/words'
+import { ago, beside, idOf } from 'kit/words'
 
 // Quick search over everything. What is on this device is found while typing; the machine adds what was said in chats,
 // records, settings and the library. The last lines always ask an agent, so any words lead somewhere.
@@ -77,6 +77,7 @@ export function SearchLayer({ frame, onClose }) {
 }
 
 export function SearchPanel({ frame, onClose, maxH }) {
+  const s = useStyle()
   const [q, setQ] = useState('')
   const [at, setAt] = useState(0)
   const rows = useSearch(frame, q), on = Math.min(at, rows.length - 1)
@@ -97,7 +98,7 @@ export function SearchPanel({ frame, onClose, maxH }) {
           return (
             <Fragment key={r.id}>
               {first && <SearchGroup title={r.group} />}
-              <SearchRow row={r} on={i === on} onPress={() => run(r)} />
+              <SearchRow row={beside(s, r.title, r.words ?? r.detail, 74) ? r : { ...r, words: undefined, detail: undefined }} on={i === on} onPress={() => run(r)} />
             </Fragment>
           )
         })}

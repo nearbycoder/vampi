@@ -1,4 +1,6 @@
 // Connects this device to a machine that runs Vampi. The button is drawn by the client: only a person pairs.
+import { titleSize } from 'kit/layout'
+
 export const page = { title: 'Connect', icon: 'link', about: 'Connect this device to a machine that runs Vampi' }
 export const samples = { session: [{ id: 'this', first: true, link: 'offline' }] }
 
@@ -42,7 +44,7 @@ export default function Pairing() {
       <Col w="fill" maxW={360} gap={28}>
         <Logo size={34} />
         <Col w="fill" gap={6}>
-          <Text size="title" font="title" weight={s.weights.title} leading={1.15}>{here.first ? 'Connect to Vampi' : 'Add an environment'}</Text>
+          <Text size={titleSize(s, 'environment')} font="title" weight={s.weights.title} leading={1.15}>{here.first ? 'Connect to Vampi' : 'Add an environment'}</Text>
           <Text color="muted">Enter the address of the machine that runs Vampi, and a pairing code from it.</Text>
         </Col>
         <PairingForm first={here.first} busy={here.pairing} why={here.pair_why} />
