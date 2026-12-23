@@ -157,8 +157,9 @@ export function AgentSigningIn({ agent: a }) {
 }
 
 export function AgentLimits({ agent: a }) {
+  const s = useStyle()
   return (
-    <Grid minCol={200} gap={[24, 14]}>
+    <Grid minCol={Math.round(s.sizes.sm * 19)} gap={[24, 14]}>
       {a.limits.map(l => <SettingMeter key={l.name} label={l.name} value={l.used / 100} about={l.resets ? `${l.used}%, resets ${l.resets}` : `${l.used}%`} />)}
     </Grid>
   )

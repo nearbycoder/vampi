@@ -1,0 +1,177 @@
+/// Between Vampi and what reads and tries out the code of pages. Nothing else here knows how that is done, so another
+/// engine means another layer.
+namespace coven
+
+/// Something wrong with a module. `hint` is what would be right, or blank.
+pub struct Fault { line: u64, why: str, hint: str = "" }
+
+/// What came of trying a module: what is wrong, and what its `page` or `style` says about it.
+pub struct Tried { faults: Vec<Fault> = [], meta: std.json.Value = .Null }
+
+pub service Engine {
+    /// The paths a module takes something from.
+    fn imports(source: str) -> Vec<str>
+    /// Reads `source` and runs it at two sizes with `modules`, which are paths and sources of all it could need.
+    fn check(path: str, source: str, modules: Vec<(str, str)>) -> Tried
+}
+
+/// Looks without running anything: brackets, quotes, imports and what is exported. It stands in until the engine that
+/// runs pages is here, and is enough for tests of all else.
+pub layer coven.Glance: Engine {
+    fn imports(source: str) -> Vec<str> { imports_in(source) }
+
+    fn check(path: str, source: str, modules: Vec<(str, str)>) -> Tried {
+        let out = Tried { meta: meta_in(path, source) }
+        let trouble = brackets(source)
+        if trouble is .Some(f) { out.faults.push(f); return out }
+        for m in imports_in(source) {
+            if m.ends_with("(gone)") || !modules.any({ x => x.0 == m }) { out.faults.push(Fault { line: line_of(source, source.find(m) ?? 0), why: "there is no module `$m`", hint: "use `find` to see what there is" }) }
+        }
+        let kind = path[0..path.find("/") ?? 0].clone()
+        if (kind == "pages" || kind == "apps") && !source.contains("export default") { out.faults.push(Fault { line: 1, why: "the page exports no component", hint: "export default function Name() { return <Page …> }" }) }
+        if (kind == "pages" || kind == "apps") && veins.str_at(out.meta, "title").len() == 0 { out.faults.push(Fault { line: 1, why: "the page has no title", hint: "export const page = { title: 'Water', icon: 'drop', about: 'Glasses today' }" }) }
+        if kind == "styles" && !source.contains("export const style") { out.faults.push(Fault { line: 1, why: "the style exports no `style`", hint: "export const style = { title: 'Noir', dark: true, colors: { … } }" }) }
+        out
+    }
+}
+
+priv fn line_of(s: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min<u64>(at, s.len()) { if s.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+/// Paths after `from`, in lines that import or pass on.
+priv fn imports_in(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in source.lines() {
+        let l = line.trim()
+        if !l.starts_with("import ") && !l.starts_with("export {") && !l.starts_with("export *") && !l.starts_with("}") { continue }
+        for mark in [" from '", " from \"", "import '", "import \""] {
+            let from = (l.find(mark) ?? continue) + mark.len()
+            let end = l.find_from(mark[mark.len() - 1..mark.len()], from) ?? continue
+            let path = l[from..end].clone()
+            if !out.contains(path) { out.push(path) }
+        }
+    }
+    out
+}
+
+/// The first bracket that is not closed or was never opened. It steps over strings, comments and patterns. Words
+/// between tags may hold quotes, so a quote that does not end on its line is a word's.
+priv fn brackets(s: str) -> Option<Fault> {
+    let open: Vec<(u8, u64)> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '/' && i + 1 < s.len() && s.byte(i + 1) == '/' && (i == 0 || s.byte(i - 1) != ':') { i = s.find_from("\n", i) ?? s.len(); continue }
+        if b == '/' && i + 1 < s.len() && s.byte(i + 1) == '*' { i = (s.find_from("*/", i) ?? s.len()) + 2; continue }
+        if b == '\'' || b == '"' {
+            let j = i + 1
+            while j < s.len() && s.byte(j) != b && s.byte(j) != '\n' { j += if s.byte(j) == '\\' { 2 } else { 1 } }
+            i = if j < s.len() && s.byte(j) == b { j + 1 } else { i + 1 }
+            continue
+        }
+        if b == '(' || b == '[' || b == '{' { open.push((b, i)) }
+        if b == ')' || b == ']' || b == '}' {
+            let want: u8 = if b == ')' { '(' } else if b == ']' { '[' } else { '{' }
+            let n = open.len()
+            if n == 0 { return .Some(Fault { line: line_of(s, i), why: "`${s[i..i + 1]}` closes nothing" }) }
+            if open[n - 1].0 != want { return .Some(Fault { line: line_of(s, i), why: "`${s[i..i + 1]}` closes `${s[open[n - 1].1..open[n - 1].1 + 1]}` of line ${line_of(s, open[n - 1].1)}" }) }
+            let _ = try open.pop()
+        }
+        i += 1
+    }
+    if open.len() == 0 { return .None }
+    let at = open[open.len() - 1].1
+    .Some(Fault { line: line_of(s, at), why: "`${s[at..at + 1]}` is never closed" })
+}
+
+/// What a module says about itself, as far as it is written out: `page` of a page, `style` of a style.
+priv fn meta_in(path: str, source: str) -> std.json.Value {
+    let mark = if path.starts_with("styles/") { "export const style = " } else { "export const page = " }
+    let from = source.find(mark) ?? return empty()
+    let at = from + mark.len()
+    literal(source, mut at) ?? empty()
+}
+
+priv fn skip(s: str, mut at: u64) {
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == ',' { at += 1 }
+        else if b == '/' && at + 1 < s.len() && s.byte(at + 1) == '/' { at = s.find_from("\n", at) ?? s.len() }
+        else if b == '/' && at + 1 < s.len() && s.byte(at + 1) == '*' { at = std.num.min<u64>((s.find_from("*/", at) ?? s.len()) + 2, s.len()) }
+        else { break }
+    }
+}
+
+/// An object, list, string, number or word written out in JavaScript, and nothing that would have to run.
+priv fn literal(s: str, mut at: u64) -> Option<std.json.Value> {
+    skip(s, mut at)
+    if at >= s.len() { return .None }
+    let b = s.byte(at)
+    if b == '{' {
+        at += 1
+        let o = std.json.object()
+        loop {
+            skip(s, mut at)
+            if at >= s.len() { return .None }
+            if s.byte(at) == '}' { at += 1; return .Some((move o).finish()) }
+            let key = if s.byte(at) == '\'' || s.byte(at) == '"' { quoted(s, mut at) ?? return .None } else { word(s, mut at) }
+            if key.len() == 0 { return .None }
+            skip(s, mut at)
+            if at >= s.len() || s.byte(at) != ':' { return .None }
+            at += 1
+            o.push(key, literal(s, mut at) ?? return .None)
+        }
+    }
+    if b == '[' {
+        at += 1
+        let all: Vec<std.json.Value> = []
+        loop {
+            skip(s, mut at)
+            if at >= s.len() { return .None }
+            if s.byte(at) == ']' { at += 1; return .Some(list_of(all)) }
+            all.push(literal(s, mut at) ?? return .None)
+        }
+    }
+    if b == '\'' || b == '"' || b == '`' { return match quoted(s, mut at) { .Some(x) => .Some(text(x)), .None => .None } }
+    let w = word(s, mut at)
+    match w {
+        "true" => .Some(flag(true)),
+        "false" => .Some(flag(false)),
+        "null" | "undefined" => .Some(.Null),
+        _ => {
+            let n = if w.starts_with(".") { "0$w" } else if w.starts_with("-.") { "-0${w[1..w.len()]}" } else { w.clone() }
+            (try std.json.Value.parse(n)).ok()
+        }
+    }
+}
+
+priv fn word(s: str, mut at: u64) -> str {
+    let from = at
+    while at < s.len() {
+        let b = s.byte(at)
+        if !(std.text.is_ascii_alnum(b) || b == '_' || b == '$' || b == '.' || b == '-') { break }
+        at += 1
+    }
+    s[from..at].clone()
+}
+
+priv fn quoted(s: str, mut at: u64) -> Option<str> {
+    let q = s.byte(at)
+    let out = std.bytes.Bytes.new()
+    at += 1
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == q { at += 1; return (try out.to_str()).ok() }
+        if q == '`' && b == '$' { return .None }
+        if b == '\\' && at + 1 < s.len() {
+            at += 1
+            let c = s.byte(at)
+            out.push_byte(if c == 'n' { '\n' } else if c == 't' { '\t' } else { c })
+        } else { out.push_byte(b) }
+        at += 1
+    }
+    .None
+}

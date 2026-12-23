@@ -20,7 +20,7 @@ What only a person may do goes through `Trusted`. `samples` in `screens/*` are f
 | What | Meaning |
 |---|---|
 | `<Outlet w h radius border borderW shadow />` | The open page: scrolls, painted with the page's own background, words and fonts. Numbers for `w` and `h` are its `screen` |
-| `<Outlet page="screens/chat" params={{…}} />` | Another page in the same way, with its own `app.page` and `app.params` |
+| `<Outlet page="screens/chat" params={{…}} />` | Another page in the same way, with its own `app.page` and `app.params`. What is inside `<Outlet>` shows until its code is there; if it fails, it says so in its own place. `keys={false}`: it does not hear the keys, for pages beside the one in use |
 | `<Preview page="apps/water" w={320} view={[1200, 800]} style="paper" />` | A still picture of a page, made by running it at `view` points and making it small. Nothing in it answers. An app shows its `samples`, a page of the person (`pages/…`) what is in it now. What is inside `<Preview>` shows until the code is there. A draw makes at most two new ones and keeps them. When `load` does not have the path yet, fetch it and draw again |
 | `<Styled with="paper">` | A whole style by its id, or some tokens with `with={{ colors: … }}`, for what is inside |
 | `useRecords(kind, { find: 'words' })` | Rows that hold all of these words. `.length` is the number of all that match |
@@ -70,6 +70,9 @@ Every part of the frame gets `frame` (from `useFrame` in `screens/shell`), so a 
 | `phone`, `roomy`, `slim`, `docked`, `listed` | The room there is: a phone, a wide window, the rail in place of the sidebar, a chat beside the page, the page lists the chats itself |
 | `bar`, `menu`, `over`, `chat`, `browse`, with `setBar` and so on | What is open: the page bar, the page's menu, `search` or `keys`, the chat beside the page, the phone's list of pages |
 | `go(id, params)`, `select()`, `fold()`, `openChat(id)`, `newChat()`, `toggleChat()` | What a person does |
+
+A frame of one's own also has `usePlaces()` of `screens/shell`: `pages`, `chats`, `waits`, `busy`, `asks` (how many questions are open) and `pathOf(id)`,
+what an `<Outlet page>` takes. A `Home` of one's own has `useHome()` of `screens/home`: `pages`, `chats`, `asks`, `working`, `trouble`, `agents`, `able`, `words`, `setWords`, `send`.
 
 The library's grid is `Tiles` of `kit/layout`: `count`, `w`, `minW`, `gap`, `rowGap`, `itemH(w)`, `item(i, w)`. It draws the rows on screen and no more.
 

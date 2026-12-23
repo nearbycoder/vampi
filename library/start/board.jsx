@@ -27,6 +27,7 @@ function Task({ card, onMove, onRemove }) {
 
 export default function Board() {
   const cards = useRecords('./cards')
+  const s = useStyle()
   const [q, setQ] = useState('')
   const [adding, setAdding] = useState(null)
   const [title, setTitle] = useState('')
@@ -38,7 +39,7 @@ export default function Board() {
   }
   return (
     <Page title="Board" about={`${cards.length} card${cards.length === 1 ? '' : 's'}`} actions={<Input icon="search" placeholder="Filter" w={200} value={q} onChange={setQ} />}>
-      <Grid cols={screen.narrow ? 1 : 3} gap={20}>
+      <Grid cols={screen.narrow ? 1 : screen.width < s.sizes.md * 48 ? 2 : 3} gap={20}>
         {STAGES.map(stage => {
           const list = shown.filter(c => c.stage === stage)
           return (

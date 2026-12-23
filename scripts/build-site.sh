@@ -8,6 +8,7 @@ out=dist/site
 [ -n "${KEEP_WEB:-}" ] && [ -f dist/web/surface.wasm ] || scripts/build-web.sh
 mkdir -p "$out/app" "$out/demo"
 [ -n "${KEEP_WEB:-}" ] && [ -f "$out/demo/core.wasm" ] || blood build vampi_demo --emit cdylib --target wasm32-unknown-unknown -o "$out/demo/core.wasm"
+node scripts/pack.mjs --out "$out/demo/vampi.pack"
 cp -R dist/web/. "$out/app/"
 rm -f "$out/app/manifest.json"
 cp site/app/net.js "$out/app/"

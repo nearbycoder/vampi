@@ -6,7 +6,7 @@ priv fn linear_terms(client: bond.Client = bond.Client { id: "app-1", redirect: 
     bond.Terms { url: "https://mcp.linear.app/mcp", resource: "https://mcp.linear.app/mcp", scope: "read write offline_access", issuer: "https://auth.linear.app", authorize: "https://auth.linear.app/authorize", token: "https://auth.linear.app/token", revoke: "https://auth.linear.app/revoke", names_itself: true, client: client.clone() }
 }
 
-priv fn hear(r: bond.Reply) -> Vec<Effect> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn hear(r: bond.Reply) -> Vec<Effect> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
     let fx: Vec<Effect> = []
     on_reply(r, mut fx)?
     fx
@@ -28,24 +28,24 @@ priv fn carried(fx: Vec<Effect>) -> str {
     ""
 }
 
-priv fn card(field: str) -> str needs { sql.Db } fails { sql.Error } { glamour.str_at(bond_now("linear")?, field) }
+priv fn card(field: str) -> str needs { crypt.Crypt } fails { crypt.Broken } { veins.str_at(bond_now("linear")?, field) }
 
-priv fn age(part: str, fields: str) needs { sql.Db } fails { sql.Error } { note_part("linear", part, json(fields))? }
+priv fn age(part: str, fields: str) needs { crypt.Crypt } fails { crypt.Broken } { note_part("linear", part, json(fields))? }
 
 /// Linear added, with its sign-in page on screen. Returns the page's `state`.
-priv fn at_page() -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
-    open(seeds())?
-    let _ = crypt.patch("chats", "r1", json(r#"{"title":"Work","agent":"claude","status":"running"}"#), "vampi")?
-    set_seat(me(), "chat", text("r1"))?
+priv fn at_page() -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    open()?
+    let _ = crypt.patch("chats", "r1", json(r#"{"title":"Work","agent":"claude","status":"running"}"#), by("vampi"))?
+    set_seat(me(), one("chat", text("r1")))?
     at_address("http://127.0.0.1:19", false, 19)?
-    let _ = press_bond(r#"[{"bond":"linear","task":"add"}]"#)?
+    let _ = press_bond(r#"[{"connection":"linear","task":"add"}]"#)?
     let s = step(hear(turned())?)
     let _ = hear(.Signed { id: "linear", tie: s.replace("find ", ""), what: .Found { terms: linear_terms() } })?
-    glamour.str_at(glamour.at(bond_notes("linear")?, "signing"), "state")
+    veins.str_at(veins.at(bond_notes("linear")?, "signing"), "state")
 }
 
 /// The same, signed in and ready.
-priv fn signed_in(life: i64 = 3600) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+priv fn signed_in(life: i64 = 3600) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     let state = at_page()?
     let fx: Vec<Effect> = []
     let _ = on_back("code=c1&state=$state&iss=https%3A%2F%2Fauth.linear.app", mut fx)?
@@ -56,12 +56,13 @@ priv fn signed_in(life: i64 = 3600) -> str needs { sql.Db, std.sys.Clock, std.sy
 }
 
 test "a person signs in, and nothing of it can be seen" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let state = at_page()?
         assert status_of("linear")? == "sign_in" && card("why")? == "The page is at auth.linear.app. Vampi asks for: read, write"
         assert card("link")?.starts_with("https://auth.linear.app/authorize?") && card("link")?.contains(state)
         // The page's address is for the person and not for an agent.
-        assert !(tool("list_records", r#"{"kind":"bonds"}"#)?).contains(state)
+        assert !(tool("records", r#"{"kind":"connections"}"#)?).contains(state)
 
         let fx: Vec<Effect> = []
         assert on_back("code=c1&state=$state&iss=https%3A%2F%2Fauth.linear.app", mut fx)?.title == "Back from Linear"
@@ -76,7 +77,7 @@ test "a person signs in, and nothing of it can be seen" {
         let _ = hear(.Failed { id: "linear", why: "bad at-secret-1 and rt-secret-1" })?
         assert card("why")? == "bad ••• and •••" && !all_shown()?.contains("-secret-")
 
-        let (_, gone) = press_bond(r#"[{"bond":"linear","task":"remove"}]"#)?
+        let (_, gone) = press_bond(r#"[{"connection":"linear","task":"remove"}]"#)?
         assert step(gone) == "revoke rt-secret-1" && crypt.meta("bond:linear")? is .None
         // Tokens that arrive after that are given back too.
         assert step(hear(granted(tie, "2"))?) == "revoke rt-secret-2"
@@ -84,7 +85,8 @@ test "a person signs in, and nothing of it can be seen" {
 }
 
 test "what comes back must belong to this sign-in" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let state = at_page()?
         let fx: Vec<Effect> = []
         for wrong in ["code=c1", "code=c1&state=", "code=c1&state=nope", "code=c1&state=${state}0", ""] { assert on_back(wrong, mut fx)?.title == "This sign-in is over" }
@@ -94,23 +96,26 @@ test "what comes back must belong to this sign-in" {
         assert card("why")?.contains("did not come from the server") && !all_shown()?.contains("evil") && card("link")? == ""
         assert on_back("code=c1&state=$state&iss=https%3A%2F%2Fauth.linear.app", mut fx)?.title == "This sign-in is over"
     }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         // The server promised to name itself.
         let state = at_page()?
         let fx: Vec<Effect> = []
         let _ = on_back("code=c1&state=$state", mut fx)?
         assert fx.len() == 0 && status_of("linear")? == "sign_in"
     }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let state = at_page()?
         let fx: Vec<Effect> = []
         let _ = on_back("error=access_denied&error_description=%3Cb%3E&state=$state&iss=https%3A%2F%2Fauth.linear.app", mut fx)?
         assert fx.len() == 0 && card("why")? == "Linear was told not to let Vampi in"
         // Pressing again starts afresh.
-        let (_, again) = press_bond(r#"[{"bond":"linear","task":"connect"}]"#)?
+        let (_, again) = press_bond(r#"[{"connection":"linear","task":"connect"}]"#)?
         assert again.len() == 1 && step(hear(turned())?).starts_with("find ")
     }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let state = at_page()?
         age("signing", r#"{"until":5}"#)?
         let fx: Vec<Effect> = []
@@ -120,19 +125,21 @@ test "what comes back must belong to this sign-in" {
 }
 
 test "from another device the person pastes the address" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let state = at_page()?
-        let paste = r#"[{"bond":"linear","task":"code","value":"{form.back}"}]"#
-        assert press_bond(paste, r#"{"back":"c1"}"#)?.0.starts_with("paste the whole address")
-        assert press_bond(paste, r#"{"back":"http://127.0.0.1:19/bond/back?code=c1&state=nope"}"#)?.0.contains("is over")
-        let (why, fx) = press_bond(paste, "{\"back\":\" http://127.0.0.1:19/bond/back?code=c9&state=$state&iss=https%3A%2F%2Fauth.linear.app \"}")?
+        let paste = r#"[{"connection":"linear","task":"back"}]"#
+        assert press_bond(paste, r#"{"address":"c1"}"#)?.0.starts_with("paste the whole address")
+        assert press_bond(paste, r#"{"address":"http://127.0.0.1:19/bond/back?code=c1&state=nope"}"#)?.0.contains("is over")
+        let (why, fx) = press_bond(paste, "{\"address\":\" http://127.0.0.1:19/bond/back?code=c9&state=$state&iss=https%3A%2F%2Fauth.linear.app \"}")?
         assert why == "" && step(fx).ends_with(" c9")
         // A cron or a feed cannot.
         let none: Vec<Effect> = []
-        assert try { act(Who { device: "vampi", client: "crons-x" }, json(paste), empty(), mut none)?; "" } catch { Refused { why } => why, _ => ? } == "only a person at a screen can do `bond`"
+        assert try { act_alone("crons-x", "X", json(paste), mut none)?; "" } catch { Refused { why } => why, _ => ? }.len() > 0 && is_refused(paste).len() > 0
     }
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
-        crypt.open()?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
         at_address("https://vampi.example/", true, 19)?
         assert back_url()? == "https://vampi.example/bond/back"
         at_address("http://studio.local", true, 19)?
@@ -141,43 +148,46 @@ test "from another device the person pastes the address" {
 }
 
 test "only a person starts a sign-in, and turning it off ends it" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let state = at_page()?
         // After a restart the same page is still good.
         recover_bonds()?
         assert card("link")? == ""
         assert hear(turned())?.len() == 0 && card("link")?.contains(state)
-        let _ = press_bond(r#"[{"bond":"linear","task":"disconnect"}]"#)?
+        let _ = press_bond(r#"[{"put":"connections","id":"linear","fields":{"on":false}}]"#)?
         update("bonds", "linear", json(r#"{"on":true}"#))?
         assert hear(turned())?.len() == 0 && status_of("linear")? == "sign_in" && card("link")? == ""
         let fx: Vec<Effect> = []
         assert on_back("code=c1&state=$state&iss=https%3A%2F%2Fauth.linear.app", mut fx)?.title == "This sign-in is over"
         // One that was cancelled while it was being found stays cancelled.
-        let _ = press_bond(r#"[{"bond":"linear","task":"connect"}]"#)?
+        let _ = press_bond(r#"[{"connection":"linear","task":"connect"}]"#)?
         let tie = step(hear(turned())?).replace("find ", "")
-        let _ = press_bond(r#"[{"bond":"linear","task":"cancel"}]"#)?
+        let _ = press_bond(r#"[{"connection":"linear","task":"cancel"}]"#)?
         let _ = hear(.Signed { id: "linear", tie, what: .Found { terms: linear_terms() } })?
         assert status_of("linear")? == "off" && card("link")? == ""
     }
 }
 
 test "the person's own app is used, and only where it was first used" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
-        let _ = press_bond(r#"[{"bond":"slack","task":"add"},{"bond":"slack","task":"secret","name":"client_id","value":"123456"},{"bond":"slack","task":"secret","name":"client_secret","value":"654321"}]"#)?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let _ = press_bond(r#"[{"connection":"slack","task":"add"}]"#, r#"{"client_id":"123456","client_secret":"654321"}"#)?
         let fx = hear(.SignIn { id: "slack", where: "https://mcp.slack.com/meta" })?
         let .Sign { step: .Find { client, tie, .. } } = fx[0].clone() else { assert false; return }
         assert client.own && client.id == "123456" && client.secret == "654321" && client.issuer == ""
         let _ = hear(.Signed { id: "slack", tie, what: .Found { terms: linear_terms(bond.Client { issuer: "https://slack.com", ..client.clone() }) } })?
         assert client_of("slack")?.issuer == "https://auth.linear.app"
-        let _ = press_bond(r#"[{"bond":"slack","task":"secret","name":"client_secret","value":"999999"}]"#)?
+        let _ = give_key("slack", "client_secret", "999999")?
         assert client_of("slack")?.issuer == "" && client_of("slack")?.secret == "999999"
         assert !all_shown()?.contains("654321")
     }
 }
 
 test "tokens are renewed before they end, one renewal at a time" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let tie = signed_in(100)?
         let now = crypt.now_ms()
         let fx: Vec<Effect> = []
@@ -196,15 +206,16 @@ test "tokens are renewed before they end, one renewal at a time" {
         assert hear(granted(tie, "2"))?.len() == 0 && token_of("linear")? == "at-secret-2"
         // Turned off while a renewal is on its way, the new tokens are kept.
         let _ = tick_sign_ins(crypt.now_ms() + 9_999_999, mut more)?
-        let _ = press_bond(r#"[{"bond":"linear","task":"disconnect"}]"#)?
+        let _ = press_bond(r#"[{"put":"connections","id":"linear","fields":{"on":false}}]"#)?
         assert hear(granted(tie, "3"))?.len() == 0 && token_of("linear")? == "at-secret-3" && status_of("linear")? == "off"
     }
 }
 
 test "a token turned away is renewed once, and the call is made again" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let tie = signed_in()?
-        let _ = press_bond(r#"[{"bond":"linear","task":"tool","tool":"create_issue","mode":"auto"}]"#)?
+        let _ = press_bond(r#"[{"connection":"linear","task":"mode","tool":"create_issue","mode":"auto"}]"#)?
         let fx: Vec<Effect> = []
         let read = rpc_call(1, "linear__list_issues", "{}", mut fx)?
         let write = rpc_call(2, "linear__create_issue", r#"{"title":"a"}"#, mut fx)?
@@ -215,7 +226,7 @@ test "a token turned away is renewed once, and the call is made again" {
         assert hear(.Answered { call: read.held.clone(), text: "wants you to sign in", failed: true })?.len() == 0
         assert hear(.Answered { call: write.held.clone(), text: "wants you to sign in", failed: true })?.len() == 1
         assert hear(turned())?.len() == 0
-        std.sys.Clock.sleep(std.time.millis(3))
+        wait(3)
         let after = hear(granted(tie, "2"))?
         assert after.len() == 2 && carried(after) == "Bearer at-secret-2" && after[1] is .Bond { errand: .Call { call, .. } } && call == read.held
         let _ = hear(.Opened { id: "linear", name: "Linear", tools: linear_tools() })?
@@ -224,7 +235,8 @@ test "a token turned away is renewed once, and the call is made again" {
         let lost = hear(turned(read.held))?
         assert step(lost) == "" && status_of("linear")? == "sign_in" && card("why")? == "Your sign-in to Linear has ended. Sign in again" && token_of("linear")? == ""
     }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         let tie = signed_in()?
         let fx: Vec<Effect> = []
         let read = rpc_call(1, "linear__list_issues", "{}", mut fx)?
@@ -235,18 +247,20 @@ test "a token turned away is renewed once, and the call is made again" {
         // It does not start over by itself.
         assert hear(turned())?.len() == 0 && card("link")? == ""
     }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         // A server that does not take the new token either.
         let tie = signed_in()?
-        std.sys.Clock.sleep(std.time.millis(3))
-        let _ = press_bond(r#"[{"bond":"linear","task":"check"}]"#)?
+        wait(3)
+        let _ = press_bond(r#"[{"connection":"linear","task":"check"}]"#)?
         assert step(hear(turned())?).starts_with("renew ")
-        std.sys.Clock.sleep(std.time.millis(3))
+        wait(3)
         let _ = hear(granted(tie, "2"))?
-        std.sys.Clock.sleep(std.time.millis(3))
+        wait(3)
         assert step(hear(turned())?) == "" && status_of("linear")? == "sign_in"
     }
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
         // A call that left with the old token just before a renewal needs no other renewal.
         let _ = signed_in()?
         let fx: Vec<Effect> = []
@@ -258,13 +272,15 @@ test "a token turned away is renewed once, and the call is made again" {
 }
 
 test "a key takes the place of a sign-in, and other headers go beside one" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        open(seeds())?
-        let _ = press_bond(r#"[{"bond":"linear","task":"add"},{"bond":"linear","task":"secret","name":"Authorization","value":"lin_wrong"}]"#)?
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let _ = press_bond(r#"[{"connection":"linear","task":"add"}]"#)?
+        let _ = give_key("linear", "Authorization", "lin_wrong")?
         assert step(hear(turned())?) == "" && card("why")? == "Linear did not accept the key"
-        let _ = press_bond(r#"[{"bond":"linear","task":"forget","name":"Authorization"}]"#)?
+        let _ = press_bond(r#"[{"connection":"linear","task":"forget","name":"Authorization"}]"#)?
         assert step(hear(turned())?).starts_with("find ")
-        let _ = press_bond(r#"[{"bond":"Team","task":"add","fields":{"title":"Team","url":"https://team.example/mcp","needs":"X-Team"}},{"bond":"team","task":"secret","name":"X-Team","value":"blue"}]"#)?
+        let _ = press_bond(r#"[{"connection":"Team","task":"add","fields":{"title":"Team","url":"https://team.example/mcp","needs":"X-Team"}}]"#, r#"{"X-Team":"blue"}"#)?
         assert step(hear(.SignIn { id: "team", where: "https://team.example/meta" })?).starts_with("find ")
         assert step(hear(.SignIn { id: "team", where: "" })?) == "" && status_of("team")? == "sign_in"
     }

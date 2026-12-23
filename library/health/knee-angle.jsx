@@ -26,7 +26,7 @@ export default function Bend() {
   const words = <>
     <Row gap={6} wrap>{Object.keys(JOINTS).map(j => <Button key={j} kind={j === joint ? 'primary' : 'outline'} onPress={() => setJoint(j)}>{j}</Button>)}<Button kind="outline" onPress={() => setSide(side === 'Left' ? 'Right' : 'Left')}>{side}</Button></Row>
     <Col gap={2}><Text size={narrow ? 72 : 120} weight={500} leading={1} track={-5}>{now1}°</Text><Text color="muted">{part === 'bend' ? `Furthest bend. Full is ${max}°, ${JOINTS[joint][1]}` : 'As straight as it goes. Flat is 0°'}</Text></Col>
-    <Row w="hug" gap={6}>{[['bend', 'Bent'], ['rest', 'Straight']].map(([k, n]) => <Button key={k} kind={part === k ? 'primary' : 'outline'} onPress={() => setPart(k)}>{n} {value[k]}°</Button>)}<Button icon="check" onPress={save}>Keep</Button></Row></>
+    <Row w={narrow ? 'fill' : 'hug'} wrap gap={6}>{[['bend', 'Bent'], ['rest', 'Straight']].map(([k, n]) => <Button key={k} kind={part === k ? 'primary' : 'outline'} onPress={() => setPart(k)}>{n} {value[k]}°</Button>)}<Button icon="check" onPress={save}>Keep</Button></Row></>
   const history = (
     <Col w={narrow ? 'fill' : 330} gap={8}>
       <Row w="fill"><Text grow>{last && first !== last ? `${last.bend < first.bend ? '−' : '+'}${Math.abs(last.bend - first.bend)}° since ${short(first.day)}` : 'No earlier measures'}</Text></Row>

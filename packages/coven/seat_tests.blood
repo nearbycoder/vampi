@@ -1,0 +1,222 @@
+namespace coven
+
+/// A client as docs/WIRE.md describes it, as far as these tests need one.
+priv struct Screen {
+    who: Who
+    rows: Map<str, std.json.Value> = Map.new(), counts: Map<str, i64> = Map.new(), app: std.json.Value = .Null
+    paths: Map<str, str> = Map.new(), sources: Map<str, str> = Map.new(), gone: Vec<str> = []
+    done: i64 = -1, last: i64 = 0, hellos: u64 = 0, bytes: u64 = 0, events: u64 = 0, asks: str = "", refused: str = "", troubles: Vec<str> = []
+}
+
+priv fn Screen.take(mut c: Screen, o: Out) {
+    c.last = o.id
+    c.events += 1
+    c.bytes += o.data.len()
+    let d = json(o.data)
+    if o.event == "hello" { c.hellos += 1; c.rows = Map.new(); c.app = empty(); return }
+    if d.is_null() { c.troubles.push("not JSON: ${clip(o.data, 200)}") }
+    if has(d, "done") { c.done = int_at(d, "done") }
+    c.app = crypt.merge(c.app, veins.at(d, "app"))
+    let m = veins.at(d, "modules")
+    for p in veins.keys(veins.at(m, "paths")) { c.paths.insert(p.clone(), veins.str_at(veins.at(m, "paths"), p)) }
+    for h in veins.keys(veins.at(m, "sources")) { c.sources.insert(h.clone(), veins.str_at(veins.at(m, "sources"), h)) }
+    for p in words_in(veins.at(m, "gone")) { c.gone.push(p.clone()) }
+    if has(d, "asks") { c.asks = veins.at(d, "asks").encode() }
+    if has(d, "refused") { c.refused = veins.at(d, "refused").encode() }
+    for e in listed(veins.at(d, "rows")) {
+        let q = veins.str_at(e, "q")
+        if has(e, "error") { c.troubles.push("$q: ${veins.str_at(e, "error")}"); continue }
+        if has(e, "count") { c.counts.insert(q.clone(), int_at(e, "count")) }
+        if has(e, "rows") && int_at(e, "from") == 0 { c.rows.insert(q, veins.at(e, "rows")); continue }
+        if has(e, "rows") { continue }
+        let rows = listed(c.rows.lookup(q) ?? .Null)
+        if (try pulse.apply(mut rows, veins.at(e, "ops"))) is .Err(_) { c.troubles.push("$q: the operations do not fit: ${clip(veins.at(e, "ops").encode(), 300)}") }
+        c.rows.insert(q, list_of(rows))
+    }
+}
+
+/// Sends everything there is to send to `c`, which sees it at once.
+priv fn flow_to(mut r: Room, mut c: Screen) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let _ = r.settle()?
+    for _i in 0..200 {
+        let o = r.next()? ?? return
+        if o.client == c.who.client { c.take(o); let _ = post(mut r, c.who, "{\"seen\":${o.id}}")? }
+    }
+    c.troubles.push("it never ends")
+}
+
+priv fn post(mut r: Room, who: Who, body: str) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    match r.post(who, json(body), mut fx)? { .Some(v) => v.encode(), .None => "409" }
+}
+
+priv fn screen(client: str) -> Screen { Screen { who: Who { device: "d1", client: client.clone() } } }
+
+/// What `c` shows for each query against a new answer, blank when they are the same.
+priv fn differs(c: Screen, queries: Vec<(str, str)>) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let out = std.text.join(c.troubles, "\n")
+    for q in queries {
+        let (rows, count) = try { answer_once(c.who, json(q.1))? } catch { Refused { why } => { out.push(why); continue }, _ => ? }
+        let (want, got) = (rows, listed(c.rows.lookup(q.0) ?? .Null))
+        let same_rows = want.len() == got.len()
+        for i in 0..std.num.min(want.len(), got.len()) { if !same(want[i], got[i]) { same_rows = false } }
+        if !same_rows || c.counts.lookup(q.0) != .Some(count.to_i64()) { out.push("\n${q.0}: ${list_of(got).encode()}\nshould be: ${list_of(want).encode()} of $count, has ${c.counts.lookup(q.0) ?? -1}") }
+    }
+    out
+}
+
+priv fn wants(queries: Vec<(str, str)>) -> str { "{\"want\":{${std.text.join(["\"${q.0}\":${q.1}" for q in queries], ",")}}}" }
+
+test "whatever happens to records, every client has what it asked for" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        let r = Room.new(5000)
+        let c = screen("abcdefabcdef")
+        r.join(c.who, [], 0)?
+        let queries: Vec<(str, str)> = [
+            ("all", r#"{"kind":"cards"}"#), ("todo", r#"{"kind":"cards","where":{"stage":"todo"},"sort":"-n"}"#), ("two", r#"{"kind":"cards","where":{"stage":["todo","done"]},"sort":"title"}"#),
+            ("top", r#"{"kind":"cards","sort":"-n","limit":3}"#), ("last", r#"{"kind":"cards","limit":-4}"#), ("some", r#"{"kind":"cards","find":"tea","sort":"n"}"#), ("none", r#"{"kind":"cards","where":{"gone":null},"sort":"n","limit":2}"#),
+            ("pages", r#"{"kind":"pages","sort":"order"}"#), ("changes", r#"{"kind":"changes","limit":5}"#), ("look", r#"{"kind":"settings","where":{"id":"look"}}"#), ("lib", r#"{"kind":"library"}"#),
+        ]
+        assert post(mut r, c.who, wants(queries))? == r#"{"refused":[]}"#
+        flow_to(mut r, mut c)?
+        assert differs(c, queries)? == ""
+        let seed: u64 = 7
+        let n: i64 = 0
+        for round in 0..160 {
+            let steps: Vec<str> = []
+            for _k in 0..1 + round % 3 {
+                seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+                let pick = seed / 65_536
+                let id = "k${pick % 14}"
+                let what = pick / 14 % 10
+                steps.push(if what < 2 { "{\"del\":\"cards\",\"id\":\"$id\"}" }
+                    else if what < 7 { "{\"put\":\"cards\",\"id\":\"$id\",\"fields\":{\"stage\":\"${["todo", "done", "later"][pick / 140 % 3]}\",\"n\":${pick / 420 % 9},\"title\":\"${["Tea", "Coffee", "Green tea", "Milk"][pick / 7 % 4]} ${pick % 5}\"}}" }
+                    else if what == 7 { "{\"do\":\"undo\"}" }
+                    else if what == 8 { "{\"style\":\"${["night", "paper"][pick / 140 % 2]}\"}" }
+                    else { "{\"open\":\"${["home", "library", "board", "apps/water"][pick / 140 % 4]}\"}" })
+            }
+            n += 1
+            let _ = post(mut r, c.who, "{\"steps\":[{\"n\":$n,\"do\":[${std.text.join(steps, ",")}]}]}")?
+            flow_to(mut r, mut c)?
+            wait(1100)
+            flow_to(mut r, mut c)?
+            assert "round $round ${std.text.join(steps, " ")}${differs(c, queries)?}" == "round $round ${std.text.join(steps, " ")}"
+            assert c.done == n
+        }
+        assert c.hellos == 1
+    }
+}
+
+test "a client gets the modules it runs, once, and what comes of a change" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        let r = Room.new(5000)
+        let c = screen("abcdefabcdef")
+        let night = hash_of("export const style = { title: 'Night', dark: true }")
+        r.join(c.who, [night.clone()], 0)?
+        flow_to(mut r, mut c)?
+        for p in ["kit/controls", "styles/night", "screens/shell", "screens/home", "pages/board"] { assert c.paths.contains(p) }
+        assert !c.paths.contains("apps/water") && !c.sources.contains(night)
+        assert c.sources.len() + 1 == c.paths.len()
+        assert veins.str_at(veins.at(c.app, "page"), "id") == "home" && veins.str_at(c.app, "style") == "styles/night"
+        // Another page of the library, shown as a picture, then a page nobody has.
+        let _ = post(mut r, c.who, r#"{"load":["apps/water","apps/nope"]}"#)?
+        flow_to(mut r, mut c)?
+        assert c.paths.contains("apps/water") && c.gone.contains("apps/nope")
+        // An agent writes a part, and the page that uses it.
+        let before = c.bytes
+        assert tool("write", r#"{"path":"parts/price","source":"export function Price() { return <Text>1</Text> }"}"#)?.starts_with("Saved")
+        assert tool("edit", r#"{"path":"pages/board","edits":[{"old":"export const page","new":"import { Price } from 'parts/price'\nexport const page"}]}"#)?.starts_with("Saved")
+        flow_to(mut r, mut c)?
+        assert c.paths.contains("parts/price") && (c.sources.lookup(c.paths.lookup("pages/board") ?? "") ?? "").starts_with("import { Price }")
+        assert c.bytes - before < 1500
+        // It lost a source.
+        let hash = c.paths.lookup("parts/price") ?? ""
+        c.sources = Map.new()
+        let _ = post(mut r, c.who, "{\"lack\":[\"$hash\"]}")?
+        flow_to(mut r, mut c)?
+        assert c.sources.contains(hash)
+        assert std.text.join(c.troubles, "\n") == ""
+    }
+}
+
+test "a dropped line loses nothing, a slow one gets less, and no step runs twice" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        let r = Room.new(5000)
+        let c = screen("abcdefabcdef")
+        let q: Vec<(str, str)> = [("all", r#"{"kind":"cards","sort":"n"}"#)]
+        r.join(c.who, [], 0)?
+        let _ = post(mut r, c.who, wants(q))?
+        flow_to(mut r, mut c)?
+        let add = r#"{"steps":[{"n":1,"do":[{"add":"cards","id":"x","fields":{"n":1}}]}]}"#
+        assert post(mut r, c.who, add)? == r#"{"refused":[]}"#
+        // The answer got lost, so it comes again.
+        assert post(mut r, c.who, add)? == r#"{"refused":[]}"#
+        assert crypt.count("cards")? == 1 && crypt.history(9)?.len() == 1
+        // Something was sent that never arrived.
+        let _ = r.settle()?
+        let _ = r.next()?
+        r.leave(c.who)
+        let _ = post(mut r, c.who, r#"{"steps":[{"n":2,"do":[{"add":"cards","id":"y","fields":{"n":2}}]}]}"#)?
+        r.join(c.who, [], c.last)?
+        flow_to(mut r, mut c)?
+        assert differs(c, q)? == "" && c.hellos == 1 && c.done == 2
+        // One that comes back too late starts anew.
+        r.leave(c.who)
+        wait(200_000)
+        let _ = r.settle()?
+        r.join(c.who, [], c.last)?
+        let _ = post(mut r, c.who, wants(q))?
+        flow_to(mut r, mut c)?
+        assert differs(c, q)? == "" && c.hellos == 2 && c.done == 2
+        // Nobody says that they saw anything, while a long text grows.
+        let sent: u64 = 0
+        for i in 0..300 {
+            crypt.patch("cards", "x", one("text", text("words ".repeat(i * 20))), by("you"))?
+            let _ = r.settle()?
+            while r.next()? is .Some(o) { c.take(o); sent += o.data.len() }
+        }
+        assert sent < WINDOW + 70_000
+        let _ = post(mut r, c.who, "{\"seen\":${c.last}}")?
+        flow_to(mut r, mut c)?
+        assert differs(c, q)? == ""
+        assert post(mut r, screen("nobodynobody").who, wants(q))? == "409"
+        // A removed device hears so and is gone.
+        crypt.delete("devices", "d1", by("you"))?
+        assert r.removed()?.len() == 1 && r.devices().len() == 0
+    }
+}
+
+test "a long answer comes in parts and changes in place" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        for i in 0..1500 { crypt.pour("cards", "c$i", .Some(one("n", num(i.to_i64()))))? }
+        let r = Room.new(5000)
+        let c = screen("abcdefabcdef")
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        r.join(c.who, [], 0)?
+        let _ = post(mut r, c.who, wants([("all", r#"{"kind":"cards","sort":"n"}"#)]))?
+        flow_to(mut r, mut c)?
+        assert listed(c.rows.lookup("all") ?? .Null).len() == PART && c.counts.lookup("all") == .Some(1500)
+        let _ = post(mut r, c.who, r#"{"need":{"all":[[100,120]]}}"#)?
+        let _ = r.settle()?
+        let piece = r.next()? ?? return
+        assert piece.data.contains(r#""from":100"#) && piece.data.contains(r#""id":"c119""#) && !piece.data.contains(r#""id":"c120""#)
+        let _ = post(mut r, c.who, "{\"seen\":${piece.id}}")?
+        crypt.patch("cards", "c700", one("n", num(3)), by("you"))?
+        crypt.delete("cards", "c5", by("you"))?
+        let _ = r.settle()?
+        let o = r.next()? ?? return
+        assert o.data.contains(r#""was":700"#) && o.data.contains(r#"{"del":"c5","was":"#) && o.data.contains(r#""count":1499"#)
+        assert o.data.len() < 400
+    }
+}

@@ -68,6 +68,16 @@ export function useFrame() {
   }
 }
 
+// Where there is to go, and what waits, for frames that are not this one.
+const OWN = ['home', 'library', 'styles', 'settings', 'chat', 'questions', 'environments', 'run', 'notices']
+export function usePlaces() {
+  const all = useRecords('pages', { sort: 'order' }), chats = useRecords('chats', { sort: '-at_ms' }).filter(c => !c.archived)
+  return {
+    pages: all.filter(p => !p.hidden && !p.ships), chats, waits: chats.some(c => c.waits), busy: chats.some(c => c.status === 'running'), asks: useRecords('asks', { where: { status: 'pending' } }).length,
+    pathOf: id => all.get(id)?.path ?? (id.includes('/') ? id : OWN.includes(id) ? `screens/${id}` : `pages/${id}`),
+  }
+}
+
 export default function Shell() {
   const frame = useFrame()
   useKey('mod+k', () => frame.setOver(frame.over === 'search' ? '' : 'search'))

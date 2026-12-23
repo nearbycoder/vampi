@@ -67,7 +67,7 @@ layer KernelClock: std.sys.Clock needs { Cpu } {
 /// The crypt, unchanged, over a pure-Blood SQLite in memory.
 @export("vampi_step_crypt") pub fn store() {
     provide { Cpu, KernelClock } {
-        try { provide { sql.sqlite.Memory } { records()? } } catch { _ => say("crypt: failed") }
+        try { provide { sql.sqlite.Memory, crypt.OnSql, crypt.IndexedIn(mind()) } { records()? } } catch { _ => say("crypt: failed") }
     }
 }
 
@@ -76,11 +76,11 @@ layer KernelClock: std.sys.Clock needs { Cpu } {
 @export("vampi_step_file") pub fn file() {
     provide { Cpu, KernelClock, std.sys.MemFs() } {
         try {
-            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}) } { records()? }
-            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}) } {
-                say("file: reopened, ${crypt.all("cards")?.len()} card, ${crypt.history(10)?.len()} change")
+            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(mind()) } { records()? }
+            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(mind()) } {
+                say("file: reopened, ${crypt.all("cards")?.len()} card, ${crypt.history(10)?.len()} changes")
             }
-        } catch { e => say("file: failed: $e") }
+        } catch { crypt.Broken { why } => say("file: failed: $why"), _ => say("file: failed") }
     }
 }
 
@@ -131,11 +131,13 @@ fn work() -> u64 {
     }
 }
 
-fn records() needs { Cpu, sql.Db, std.sys.Clock } fails { sql.Error } {
-    crypt.open()?
+/// Where the crypt keeps its orders: there are no threads here, so a box will do.
+fn mind() -> u64 { std.hot.box_new<crypt.Mind>(crypt.Mind.new()) }
+
+fn records() needs { Cpu, crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let before = std.sys.Clock.now()
-    let _ = crypt.patch("cards", "a", std.json.Value.parse(r#"{"title":"Feed","col":"todo"}"#) ?? std.json.Value.Null, "me")?
-    let _ = crypt.patch("cards", "a", std.json.Value.parse(r#"{"col":"done"}"#) ?? std.json.Value.Null, "agent")?
+    let _ = crypt.patch("cards", "a", std.json.Value.parse(r#"{"title":"Feed","col":"todo"}"#) ?? std.json.Value.Null, crypt.By { who: "me" })?
+    let _ = crypt.patch("cards", "a", std.json.Value.parse(r#"{"col":"done"}"#) ?? std.json.Value.Null, crypt.By { who: "agent" })?
     say("crypt: ${(crypt.get("cards", "a")? ?? std.json.Value.Null).encode()}")
     let undone = crypt.undo()?
     if undone is .Some(c) { say("crypt: undid ${c.author} at ${c.at_ms} ms") }

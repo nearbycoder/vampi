@@ -24,7 +24,7 @@ export function SpaceUsed({ machine: m }) {
     <SettingGroup>
       <Col w="fill" gap={14} pad={16}>
         <Row w="fill" gap={12} align="end">
-          <Text size="xl" weight={600} grow>{sizeWords(sum)}</Text>
+          <Text size="xl" weight={600} grow minW={Math.ceil(s.sizes.xl * 3.8)}>{sizeWords(sum)}</Text>
           <Text size="sm" color="muted" align="end">{[count(m.records ?? 0, 'record'), count(m.chats ?? 0, 'chat'), count(m.pages ?? 0, 'page')].join(', ').toLowerCase()}</Text>
         </Row>
         <Draw w="fill" h={8} label={space.map(p => `${p.name} ${sizeWords(p.bytes)}`).join(', ')}>

@@ -13,7 +13,7 @@ const PRIMS = new Map(Object.entries({
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
   Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
-  Space: 'w h', Outlet: 'w h page params radius border borderW shadow label', Preview: 'page w h view style radius border borderW label x y', Trusted: 'do kind w label size icon off',
+  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
 const INK = 'fill stroke strokeW cap dash opacity motion onPress'
 const SHAPES = new Map(Object.entries({
@@ -210,7 +210,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (st !== root.style && up !== 'text' && WORDS.has(name)) { n.font ??= st.fonts.body; n.size ??= st.sizes.md }
     for (const e of EVENTS) if (props[e] !== undefined && props[e] !== null && props[e] !== false) { if (typeof props[e] !== 'function') throw Error(`${where}: ${e} takes a function`); (n.on ??= {})[e.slice(2).toLowerCase()] = handlers.push(props[e]) - 1 }
     if (name === 'Text') { const bits = inside(kids, path, scope, 0, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.flatMap(b => b.bare ? { text: b.text } : b.runs ? b.runs.map(({ ...r }) => { const { runs, t, k, ...look } = b; return { ...look, ...r, on: r.on ?? b.on } }) : b); return [n] }
-    if (name === 'Outlet') return [outletNode(n, props, path)]
+    if (name === 'Outlet') return [outletNode(n, props, path, kids, scope, h)]
     if (name === 'Preview') return [previewNode(n, props, path, kids, scope, h)]
     if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'], off: ['muted/15', 'muted'] }[n.off ? 'off' : n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return [n] }
     if (name === 'Label') { if (n.anchor === 'middle') n.anchor = 'center'; if (n.base === 'center') n.base = 'middle' }
@@ -242,13 +242,19 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const inRoom = (w, h, f) => { const was = { ...screen }; Object.assign(screen, { width: w, height: h, narrow: w < 720 }); try { return f() } finally { Object.assign(screen, was) } }
   const inPage = (page, params, f) => { const was = [appApi.page, appApi.params]; appApi.page = page; appApi.params = params; try { return f() } finally { [appApi.page, appApi.params] = was } }
   const pageOf = (path, over) => { const m = load(path), f = m.exports.default, meta = m.exports.page ?? {}, use = instead(f, scopeOf(over, meta.style)); return { ...use, home: homeOf(f, path), page: { id: path, title: meta.title ?? '' }, samples: m.exports.samples } }
-  const outletNode = (n, props, path) => {
-    const o = props.page ? pageOf(props.page, root) : outlet
+  const outletNode = (n, props, path, kids, scope, h) => {
+    let o = outlet
+    // A page whose code is not here yet shows what stands inside the Outlet until it is.
+    if (props.page) try { o = pageOf(props.page, root) } catch (e) { const st = root.style; return { w: 'fill', h: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: props.page, clip: true, bg: inkOf('bg', st, 'page'), color: inkOf('text', st, 'page'), kids: inside(kids, path, scope, 0, h).filter(b => !b.bare) } }
     if (!o) return n
     const num = (v, or) => typeof v === 'number' ? v : or, st = o.scope.style
     const draw = () => component(o.f, {}, `${path}/${o.page.id}`, o.scope, o.home)
-    n.kids = inRoom(num(props.w, screen.width), num(props.h, screen.height), () => props.page ? inPage(o.page, props.params ?? {}, draw) : draw()).map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b)
-    return { w: 'fill', h: 'fill', ...n, t: 'scroll', params: undefined, page: o.page.id, clip: true, bg: inkOf('bg', st, 'page'), color: inkOf('text', st, 'page') }
+    // A page beside others does not hear the keys, and one that fails says so in its own place: the frame stays.
+    const heard = keys.length, inIt = () => inRoom(num(props.w, screen.width), num(props.h, screen.height), () => props.page ? inPage(o.page, props.params ?? {}, draw) : draw())
+    let made; if (!props.page) made = inIt(); else try { made = inIt() } catch (e) { made = [{ t: 'text', k: path + '/failed', text: e.message, size: st.sizes.sm }] }
+    if (props.keys === false) keys.length = heard
+    n.kids = made.map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b)
+    return { w: 'fill', h: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: o.page.id, clip: true, bg: inkOf('bg', st, 'page'), color: inkOf('text', st, 'page') }
   }
   // A picture of a page made of its own code: drawn as if it had `view` points, then made small. Nothing in it
   // answers, runs or sends. An app of the library shows its samples and a page of the person what is in it.
