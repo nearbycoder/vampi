@@ -249,6 +249,15 @@ pub fn Shapes.sweep(mut s: Shapes) {
 /// Keeps a drawing that is shown again and was not begun again.
 pub fn Shapes.keep(mut s: Shapes, drawing: u32) { if drawing.to_u64() < s.drawings.len() { s.drawings[drawing.to_u64()].used = s.shop.turn } }
 
+/// The drawing of a key that is there already, which is kept.
+pub fn Shapes.known_drawing(mut s: Shapes, key: u64) -> Option<u32> {
+    let .Some(i) = s.by_key.lookup(key) else { return .None }
+    s.keep(i)
+    .Some(i)
+}
+/// Turns the drawing that was begun around its middle, once a second.
+pub fn Shapes.turning(mut s: Shapes, on: bool) { s.drawings[s.open].spin = on }
+
 priv fn Shop.tidy(mut p: Shop) {
     let old = p.turn - std.num.min<u64>(p.turn, if p.cuts.len() > 8192 { 2 } else { 120 })
     let cuts: Vec<Cut> = []
@@ -568,7 +577,10 @@ pub fn Shapes.show<M>(s: Shapes, drawing: u32, name: str, mut v: ui.View<M>) {
             rank = own
             match r.sort {
                 .Quads => { for q in r.from.to_u64()..r.to.to_u64() { let _ = v.paint_rect(d.quads[q]) } }
-                .Tris => { v.tris(d.tris.view_of()[r.from.to_u64()..r.to.to_u64()]) }
+                .Tris => {
+                    if turn == 0.0 { v.tris(d.tris.view_of()[r.from.to_u64()..r.to.to_u64()]) }
+                    else { for q in r.from.to_u64()..r.to.to_u64() { v.tri(d.turned_tri(d.tris[q], turn)) } }
+                }
                 _ => { for q in r.from.to_u64()..r.to.to_u64() { d.say(d.said[q], mut v) } }
             }
             i += 1
@@ -600,6 +612,13 @@ priv fn Drawing.show_strokes<M>(d: Drawing, r: Run, i: u64, turn: f32, mut v: ui
         v.decl.drift.push(ui.canvas.Drift.Still)
     }
     v.decl.canvases.push(ui.canvas.Rec { node, from, to: v.decl.strokes.len().to_u32(), live: true, pure: true })
+}
+priv fn Drawing.turned_tri(d: Drawing, t: ui.engine.TriInst, turn: f32) -> ui.engine.TriInst {
+    let m = Pt { x: d.w / 2.0, y: d.h / 2.0 }
+    let (cs, sn) = (std.f32.cos(turn), std.f32.sin(turn))
+    let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+    let (p, q, r) = (turned(Pt { x: a[0], y: a[1] }, m, cs, sn), turned(Pt { x: b[0], y: b[1] }, m, cs, sn), turned(Pt { x: c[0], y: c[1] }, m, cs, sn))
+    ui.engine.TriInst { a: std.simd.f32x2.from_array([p.x, p.y]), b: std.simd.f32x2.from_array([q.x, q.y]), c: std.simd.f32x2.from_array([r.x, r.y]), ..t }
 }
 priv fn turned(p: Pt, m: Pt, c: f32, s: f32) -> Pt { Pt { x: m.x + (p.x - m.x) * c - (p.y - m.y) * s, y: m.y + (p.x - m.x) * s + (p.y - m.y) * c } }
 
