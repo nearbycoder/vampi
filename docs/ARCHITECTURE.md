@@ -214,7 +214,7 @@ While `picking`, the client outlines what is under the pointer and a press sends
 `{"picked":{"at","rec","words"}}` in place of the node's own actions. Nodes of the `page` and `shell`
 views keep working. `picked` toggles. `{"unpick":"ID"}` drops one and `{"unpick":true}` all.
 `picking` and `picked` (`[{"id","at","view","rec","words"}]`) are names every view can read. Asking
-clears the selection.
+clears the selection and leaves select mode.
 
 ## Bonds: other software
 
