@@ -2,7 +2,8 @@
 /// scrolls up and down, so lines of mixed style are laid out here and wide things slide.
 ///
 /// An answer is drawn again each time it grows. Each block is remembered by its stamp, so only the
-/// block that changed is laid out again.
+/// block that changed is laid out again. And as the engine goes over all that is declared for every
+/// change on screen, blocks far out of sight are left as empty space of the height they had.
 namespace vampi_client
 
 /// Slanted text, which the engine has no face for. A shell that draws its own text shows these; it
@@ -15,10 +16,17 @@ priv fn prose(k: Look, n: Node, keep: Store, w: ui.Sizing, room: f32, mut v: ui.
     let pt = k.pt(n.size)
     let ink = n.color ?? k.p.text
     let g = v.open_col(n.key, ui.Box { w: if w is .Hug { .Fill } else { w }, max_w: n.max_w, pad: n.pad, style: v.style(ui.Style { bg: n.bg, radius: n.radius ?? 0.0, opacity: n.opacity }) })
+    pin(mut v, n.anchor)
     press(n, keep, mut v)
     let wide = inner(k, n, room)
+    let window = v.height()
+    let (top, away): (f32, f32) = (n.y ?? 0.0, 0.0)
     let base = stamp_of([k.stamp, tint_bits(ink), pt.to_bits().to_u64(), n.face.to_u64(), wide.to_bits().to_u64()])
     for i in 0..n.doc.blocks.len() {
+        let high = n.doc.blocks[i].high
+        top += high
+        if high > 0.0 && n.y is .Some(_) && (top < -window || top - high > window * 2.0) { away += high; continue }
+        if away > 0.0 { v.spacer("away$i", .Fill, .Fixed { pt: away }); away = 0.0 }
         let above = if i == 0 { 0.0f32 } else { space_between(n.doc.blocks[i - 1], n.doc.blocks[i], pt) }
         let name = "${n.anchor} $i"
         let shape = n.doc.blocks[i].shape
@@ -30,7 +38,36 @@ priv fn prose(k: Look, n: Node, keep: Store, w: ui.Sizing, room: f32, mut v: ui.
             v.end_memo(move m)
         }
     }
+    if away > 0.0 { v.spacer("away", .Fill, .Fixed { pt: away }) }
     v.end(move g)
+}
+
+/// Learns how tall each block turned out, and where the text is. True when other blocks are in
+/// sight now than were drawn.
+priv fn settle_prose(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
+    let changed = false
+    let (window, look) = (s.height, s.look(s.width).stamp)
+    for n in mut s.sessions[s.now].screen.nodes {
+        // A short text is not worth the trouble.
+        if !n.md || n.doc.blocks.len() < 12 { continue }
+        let id = anchor_id(n.anchor)
+        let .Some(box) = w.rect_of(id) else { continue }
+        let stamp = stamp_of([look, box.w.to_bits().to_u64()])
+        if n.sized != stamp {
+            n.sized = stamp
+            if n.y is .Some(_) { changed = true }
+            n.y = .None
+            for b in mut n.doc.blocks { b.high = 0.0 }
+        }
+        for i in 0..n.doc.blocks.len() {
+            if n.doc.blocks[i].high == 0.0 && w.rect_of(id.child("$i")) is .Some(r) { n.doc.blocks[i].high = r.h }
+        }
+        // It may move half a window before the next look, as a whole one is drawn at each side.
+        if n.y is .Some(y) && std.f32.abs(y - box.y) < window / 2.0 { continue }
+        n.y = .Some(box.y)
+        changed = true
+    }
+    changed
 }
 
 priv fn stamp_of(parts: [u64]) -> u64 {
@@ -61,7 +98,9 @@ priv fn block(k: Look, n: Node, i: u64, above: f32, name: str, pt: f32, ink: ui.
     let left = b.quote.to_f32() * QUOTE + std.num.min<u64>(b.deep, 8).to_f32() * STEP
     let room = std.num.max<f32>(wide - left - (if b.shape is .Item { lead } else { 0.0 }), 60.0)
     let dim = if b.quote > 0 { ui.Color.mix_srgb(ink, k.p.muted, 0.6) } else { ink }
-    let g = v.open_row_ix(i, ui.Box { align: .Start })
+    // An answer has thousands of these, so boxes nobody needs are left out.
+    if b.quote == 0 && b.deep == 0 && !(b.shape is .Item) { content(k, b, "$i", above, name, pt, n.face, ink, room, keep, mut v); return }
+    let g = v.open_row("$i", ui.Box { align: .Start })
     for q in 0..b.quote {
         // One bar runs through the blocks of a quote.
         let first = above > 0.0 && (i == 0 || n.doc.blocks[i - 1].quote <= q)
@@ -77,19 +116,24 @@ priv fn block(k: Look, n: Node, i: u64, above: f32, name: str, pt: f32, ink: ui.
         else { v.text_box("t", b.mark, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(pt, n.face), color: .Some(k.p.muted) })) }
         v.end(move m)
     }
-    let c = v.open_col("c", ui.Box { pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0, specified: true } })
+    content(k, b, "c", above, name, pt, n.face, dim, room, keep, mut v)
+    v.end(move g)
+}
+
+/// What a block says, under `above` points of air.
+priv fn content(k: Look, b: md.Block, key: str, above: f32, name: str, pt: f32, face: u8, ink: ui.Color, room: f32, keep: Store, mut v: ui.View<Msg>) {
+    let c = v.open_col(key, ui.Box { pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0, specified: true } })
     match b.shape {
-        .Para | .Item => flow(k, b.spans, pt, n.face, if b.done is .Some(true) { k.p.muted } else { dim }, room, .Left, mut v)
+        .Para | .Item => flow(k, b.spans, pt, face, if b.done is .Some(true) { k.p.muted } else { ink }, room, .Left, mut v)
         .Head => {
             let big: f32 = if b.level == 1 { 1.35 } else if b.level == 2 { 1.18 } else { 1.0 }
-            flow(k, b.spans, std.f32.round(pt * big), if b.level < 3 { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, dim, room, .Left, mut v)
+            flow(k, b.spans, std.f32.round(pt * big), if b.level < 3 { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, ink, room, .Left, mut v)
         }
         .Rule => v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(k.p.line) }) })
         .Code => code(k, Code { text: b.code.clone(), lang: b.lang.clone(), name: name.clone(), pt: pt - 1.0, ink }, room, keep, mut v)
-        .Table => table(k, b, name, pt, n.face, ink, room, keep, mut v)
+        .Table => table(k, b, name, pt, face, ink, room, keep, mut v)
     }
     v.end(move c)
-    v.end(move g)
 }
 
 /// The box in front of a task.
@@ -204,6 +248,14 @@ priv fn flow(k: Look, spans: Vec<md.Span>, pt: f32, face: u8, ink: ui.Color, roo
     let line = std.f32.ceil(line_h(pt, k.roomy))
     let g = v.open_col("t", ui.Box { gap: if k.roomy { 0.0 } else { pt * 0.2 } })
     for l in 0..lines.len() {
+        if lines[l].len() == 1 && side is .Left {
+            let run = lines[l][0]
+            let s = spans[run.span]
+            if !s.code && !s.strike && s.url.len() == 0 {
+                v.text_box("w$l", s.text[run.from..run.to], .Fill, .Fixed { pt: line }, v.style(ui.Style { font: ui.Font.sized(size_in(s, pt), face_in(k, s, face)), color: .Some(ink) }))
+                continue
+            }
+        }
         let row = v.open_row_ix(l, ui.Box { align: if k.roomy { .Center } else { .Baseline }, h: .Fixed { pt: line }, justify: match side { .Left => .Start, .Middle => .Center, .Right => .End } })
         for r in 0..lines[l].len() {
             let run = lines[l][r]
