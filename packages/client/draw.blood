@@ -84,7 +84,7 @@ priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
             let words = k.text_w(n[i].text, k.pt(n[i].size), n[i].face)
             (if n[i].w is .Some(.Fill) { std.num.min<f32>(words, 130.0) } else { words }) + 28.0
         }
-        .Input => 140.0
+        .Input | .Code => 140.0
         .Progress => 60.0
         .Chart => 140.0
         .Logo | .Icon => k.pt(n[i].size) + 4.0
@@ -125,7 +125,7 @@ priv fn natural_w(n: Vec<Node>, i: u64, place: Place) -> ui.Sizing {
         }
     }
     match n[i].kind {
-        .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Space => .Fill
+        .Card | .Scroll | .Stack | .Input | .Progress | .Chart | .Code | .Space => .Fill
         .Col => if place.loose && !n[i].wide { .Hug } else { .Fill }
         .Row => if n[i].wide { .Fill } else { .Hug }
         _ => .Hug
@@ -361,7 +361,8 @@ priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: u
             } else { children(k, n, keep, i, inside, mut v) }
             v.end(move g)
         }
-        .Text => if n[i].blocks.len() > 0 { prose(k, n[i], keep, w, place.room, mut v) } else {
+        .Code => code_node(k, n[i], keep, w, place.room, mut v)
+        .Text => if n[i].doc.blocks.len() > 0 { prose(k, n[i], keep, w, place.room, mut v) } else {
             let live = n[i].act.len() > 0
             let ink = n[i].color ?? k.p.text
             let style = v.style(ui.Style {
@@ -390,7 +391,7 @@ priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: u
             v.button_box(n[i].key, if n[i].text.len() > 0 { n[i].text } else { n[i].sort }, w, .Hug, style, .Open { url: n[i].sort.clone(), tag: n[i].tag })
         }
         .Check => check(k, n[i], keep, w, mut v)
-        .Input => input(k, n[i], keep, w, mut v)
+        .Input => input(k, n[i], keep, w, place.room, mut v)
         .Progress => if n[i].num is .Some(_) { progress(k, n[i], w, mut v) } else { busy(k, n[i], w, mut v) }
         .Chart => chart(k, n[i], w, place.room, mut v)
         .Logo => {
@@ -443,78 +444,6 @@ priv fn icon(k: Look, key: str, name: str, side: f32, ink: ui.Color, style: ui.S
     }
 }
 
-/// Text with `md`. The engine draws one style per text, so a paragraph with several is laid out
-/// here, a line at a time.
-priv fn prose(k: Look, n: Node, keep: Store, w: ui.Sizing, room: f32, mut v: ui.View<Msg>) {
-    let pt = k.pt(n.size)
-    let ink = n.color ?? k.p.text
-    let g = v.open_col(n.key, ui.Box { w: if w is .Hug { .Fill } else { w }, max_w: n.max_w, gap: 8.0, pad: n.pad, style: v.style(ui.Style { bg: n.bg, radius: n.radius ?? 0.0, opacity: n.opacity }) })
-    press(n, keep, mut v)
-    let wide = inner(k, n, room)
-    for b in 0..n.blocks.len() {
-        match n.blocks[b].shape {
-            .Code => {
-                let style = v.style(ui.Style { font: ui.Font.sized(pt - 1.0, ui.FACE_MONO), color: .Some(ink), bg: .Some(k.p.raised), radius: k.plain.radius, pad: ui.Insets.xy(12.0, 8.0) })
-                v.text_box("b$b", n.blocks[b].spans[0].text, .Fill, .Hug, style)
-            }
-            .Item => {
-                let mark = n.blocks[b].mark.clone()
-                let lead = std.num.max<f32>(16.0, k.text_w(mark, pt, n.face) + 8.0)
-                let r = v.open_row("b$b", ui.Box { align: .Start })
-                v.text_box("mark", mark, .Fixed { pt: lead }, .Hug, v.style(ui.Style { font: ui.Font.sized(pt, n.face), color: .Some(k.p.muted) }))
-                flow(k, "words", n.blocks[b].spans, pt, n.face, ink, ui.nonneg_f32(wide - lead), mut v)
-                v.end(move r)
-            }
-            .Head => flow(k, "b$b", n.blocks[b].spans, pt * 1.1, ui.FACE_BOLD, ink, wide, mut v)
-            .Para => flow(k, "b$b", n.blocks[b].spans, pt, n.face, ink, wide, mut v)
-        }
-    }
-    v.end(move g)
-}
-
-priv fn flow(k: Look, key: str, spans: Vec<md.Span>, pt: f32, face: u8, ink: ui.Color, room: f32, mut v: ui.View<Msg>) {
-    if spans.len() == 1 && !spans[0].code {
-        let style = v.style(ui.Style { font: ui.Font.sized(pt, if spans[0].bold { ui.FACE_BOLD } else { face }), color: .Some(ink) })
-        v.text_box(key, spans[0].text, .Fill, .Hug, style)
-        return
-    }
-    let g = v.open_col(key, ui.Box {})
-    let line: u64 = 0
-    let row = v.open_row_ix(line, ui.Box { align: .Baseline })
-    let used: f32 = 0.0
-    let part: u64 = 0
-    for s in spans {
-        let face = if s.code { ui.FACE_MONO } else if s.bold { ui.FACE_BOLD } else { face }
-        let size = if s.code { pt - 1.0 } else { pt }
-        let style = v.style(if s.code {
-            ui.Style { font: ui.Font.sized(size, face), color: .Some(ink), bg: .Some(k.p.raised), radius: 4.0, pad: ui.Insets.xy(4.0, 0.0) }
-        } else { ui.Style { font: ui.Font.sized(size, face), color: .Some(ink) } })
-        let held: str = ""
-        let from: u64 = 0
-        while from < s.text.len() {
-            // One word and the space after it.
-            let end = s.text.find_from(" ", from) ?? s.text.len()
-            let next = if end < s.text.len() { end + 1 } else { end }
-            let word = s.text[from..end].clone()
-            // A little early is better than a line that the engine has to break again.
-            if used > 0.0 && (used + k.text_w(word, size, face)) * 1.02 > room {
-                if held.len() > 0 { v.text("t$part", held, style); part += 1; held = "" }
-                v.end(move row)
-                line += 1
-                row = v.open_row_ix(line, ui.Box { align: .Baseline })
-                used = 0.0
-            }
-            held.push(s.text[from..next])
-            used += k.text_w(s.text[from..next].clone(), size, face)
-            from = next
-        }
-        if s.code { used += 8.0 }
-        if held.len() > 0 { v.text("t$part", held, style); part += 1 }
-    }
-    v.end(move row)
-    v.end(move g)
-}
-
 priv fn tone(k: Look, name: str) -> ui.Color {
     if name == "accent" { ui.Color.mix_srgb(k.p.accent, k.p.text, 0.4) } else { k.p.named(name) ?? k.p.muted }
 }
@@ -548,8 +477,10 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
         hover_color: if quiet { .Some(ui.Color.mix_srgb(ink, k.p.text, 0.7)) } else { .None }
         pad: if n.icon.len() > 0 { ui.Insets.xy(if n.text.len() == 0 { 0.0 } else { skin.pad }, 0.0) } else { k.middle(skin.pad, high, skin.size) }, font: ui.Font.aligned(skin.size, skin.face, .Center), opacity: n.opacity
     }
+    let copied = k.copied != 0 && k.copied == copy_mark(n.act)
+    let text: str = if copied && n.text.len() > 0 { "Copied" } else { n.text.clone() }
     if n.icon.len() == 0 {
-        v.button_box(n.key, n.text, w, .Fixed { pt: high }, v.style(style), hit(n, keep))
+        v.button_box(n.key, text, w, .Fixed { pt: high }, v.style(style), hit(n, keep))
         if n.label.len() > 0 { v.describe(0, n.label) }
         return
     }
@@ -558,8 +489,8 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
     })
     v.on_click(hit(n, keep))
     v.describe(0, if n.label.len() > 0 { n.label } else if n.text.len() > 0 { n.text } else { n.icon })
-    icon(k, "icon", n.icon, 16.0, ink, ui.StyleId.none(), mut v)
-    if n.text.len() > 0 { v.text("text", n.text, v.style(ui.Style { font: ui.Font.sized(skin.size, skin.face), color: .Some(ink) })) }
+    icon(k, "icon", if copied { "check" } else { n.icon }, 16.0, ink, ui.StyleId.none(), mut v)
+    if n.text.len() > 0 { v.text("text", text, v.style(ui.Style { font: ui.Font.sized(skin.size, skin.face), color: .Some(ink) })) }
     v.end(move g)
 }
 
@@ -587,33 +518,6 @@ priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) 
         let ink = n.color ?? (if n.on { k.p.muted } else { k.p.text })
         v.text_box("text", n.text, if w is .Hug { .Hug } else { .Fill }, .Hug, v.style(ui.Style { font: ui.Font.sized(k.pt(n.size), n.face), color: .Some(ink) }))
     }
-    v.end(move g)
-}
-
-/// The box a text field sits in.
-priv fn field_style(k: Look, n: Node, high: f32, empty: bool, mut v: ui.View<Msg>) -> ui.StyleId {
-    let base = n.bg ?? k.input.bg ?? k.p.bg
-    let edge = n.border ?? k.input.border ?? base
-    v.style(ui.Style {
-        radius: n.radius ?? k.input.radius, bg: .Some(base), hover_bg: .Some(base), pressed_bg: .Some(base), color: .Some(if empty { k.p.muted.with_alpha(0.8) } else { k.input.color })
-        border: .Some(edge), border_w: 1.0, hover_border: .Some(lift(k, edge, 0.14)), pressed_border: .Some(lift(k, edge, 0.24))
-        pad: k.middle(k.input.pad, high, k.field_pt()), caret_ink: .Some(k.p.accent), font: ui.Font.sized(k.field_pt(), ui.FACE_REGULAR)
-    })
-}
-
-priv fn input(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) {
-    let g = v.open_col(n.key, ui.Box { w, min_w: n.min_w, max_w: n.max_w })
-    pin(mut v, n.anchor)
-    // The pairing form has no server to hold live state, so there everything typed is a draft.
-    let live = n.bind.len() > 0 && !keep.own
-    let name = if live || n.name.len() == 0 { n.bind.clone() } else { n.name.clone() }
-    let value = if live { keep.live_text(name) } else { keep.draft(name) }
-    let high = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, 24.0) } else { k.field_tall() }
-    let spec = ui.FieldSpec { h: .Fixed { pt: high }, style: field_style(k, n, high, value.len() == 0, mut v) }
-    v.field("field", if n.text.len() > 0 { n.text } else if n.label.len() > 0 { n.label } else { name }, value, spec) { move text =>
-        if live { Msg.Live { name: name.clone(), text: move text } } else { Msg.Draft { name: name.clone(), text: move text, own: keep.own } }
-    }
-    if n.enter.len() > 0 { v.on_key(.Enter, ui.Mods {}, .Press { act: n.enter.clone(), own: keep.own }) }
     v.end(move g)
 }
 

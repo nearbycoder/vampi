@@ -14,14 +14,19 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
   {"type":"button","text":"Send","kind":"primary","do":[{"ask":"{form.prompt}"}]}]}]}"##
 
 /// Records as views see them. Messages are those of the current chat, so a long history costs nothing.
-/// `finds` is off when an agent is looking: it may not read other conversations through a search.
+/// `finds` is off when an agent is looking: it may not read other
+/// conversations through a search, nor the code of a sign-in.
 priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db } {
     fn all(kind: str) -> Vec<std.json.Value> {
         if kind == "messages" { transcript(chat) ?? [] }
         else if kind.starts_with(FOUND) { find_chats(if finds { kind[FOUND.len()..kind.len()] } else { "" }) ?? [] }
         else if kind == "asks" { questions(chat) ?? [] }
         else if kind == "catalog" { catalog() ?? [] }
-        else if is_tide(kind) { tides(kind) ?? [] } else { crypt.all(kind) ?? [] }
+        else if is_tide(kind) { tides(kind) ?? [] }
+        // Questions of other chats are those chats' own.
+        else if kind == "open_asks" && !finds { questions(chat) ?? [] }
+        else if (try made_kind(kind)).ok() is .Some(.Some(rows)) { rows }
+        else if finds { crypt.all(kind) ?? [] } else { [for_agents(kind, r) for r in crypt.all(kind) ?? []] }
     }
 }
 
@@ -40,7 +45,9 @@ priv fn questions(chat: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql
 
 priv fn tides(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
     let out: Vec<std.json.Value> = []
-    for v in crypt.all(kind)? { out.push(with_status(kind, v)?) }
+    let rows = crypt.all(kind)?
+    let views = if rows.len() > 0 { crypt.all("views")? } else { [] }
+    for v in rows { out.push(crypt.merge(with_status(kind, v)?, seen_in(kind, v, views))) }
     out
 }
 
@@ -83,6 +90,7 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     // What new chats start with. `chat.agent` is the open chat's own.
     env.push("agent", text(default_agent()?))
     env.push("looking", flag((crypt.meta("looking")? ?? "").len() > 0))
+    env.push("device", glamour.at(seat, "device"))
     s.bind("env", env.finish())
     let none = std.json.object()
     none.push("id", text(""))
@@ -161,6 +169,6 @@ priv fn names(all: Vec<glamour.Problem>, p: glamour.Problem) -> bool {
 }
 
 priv fn review_at(seat: std.json.Value, view: std.json.Value, width: f64) -> glamour.Review needs { sql.Db } fails { sql.Error } {
-    let s = scope_for(crypt.set_field(seat, "width", std.json.Value.from_f64(width)), view)?
+    let s = scope_for(crypt.set_field(without_codes(seat), "width", std.json.Value.from_f64(width)), view)?
     provide { coven.Stored(glamour.str_at(seat, "chat"), false) } { glamour.review(mut s, glamour.at(view, "root")) }
 }

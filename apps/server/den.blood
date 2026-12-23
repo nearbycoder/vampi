@@ -130,6 +130,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
             .Chore { agent, task, value } => send_chore(agent, task, value, h),
             .Bond { errand } => send_errand(errand, h),
             .Say { call, body } => answer_held(call, body, h),
+            .Copy => copy_all(h.nest.work)?,
             .Stop { chat } => h.control.stop(chat),
             .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
@@ -204,6 +205,11 @@ priv fn agent_of(h: Hall, chat: str) -> str {
 priv fn end(chat: str, trouble: str, h: Hall)
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
+    let agent = agent_of(h, chat)
+    if agent.len() > 0 {
+        if harness.wants_sign_in(trouble) { coven.on_signed_out(agent)? }
+        send_chore(agent, "usage", "", h)
+    }
     std.sync.Mutex.with(h.den) { mut d => d.runs.retain { r => r.run.chat != chat } }
     let fx: Vec<coven.Effect> = []
     coven.on_end(chat, trouble, mut fx)?
@@ -217,6 +223,9 @@ priv fn show(h: Hall) needs { sql.Db, http.SseHub } fails { sql.Error } {
         std.mem.take(mut d.seats)
     }
     let frame = coven.frame()?
+    // A device that was removed loses what it had on screen too. Its token is worth nothing by now.
+    for s in seats { if !coven.is_device(s.who.device)? { let _ = http.SseHub.push_to(s.conn, http.SseFrame { event: "screen", data: coven.farewell()? }) } }
+    seats.retain { s => coven.is_device(s.who.device) ?? true }
     for s in mut seats {
         if frame != s.frame && http.SseHub.push_to(s.conn, http.SseFrame { event: "frame", data: frame.clone() }) { s.frame = frame.clone() }
         let now = coven.screen(s.who)?
@@ -258,6 +267,7 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Ra
             if beat % (1000 / TICK_MS) == 0 {
                 if coven.on_second(running(h))? { mark(h) }
                 if flow(h)? { mark(h) }
+                if coven.present(std.sync.Mutex.with(h.den) { mut d => [s.who.device.clone() for s in d.seats] }, h.zone)? { mark(h) }
             }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
             look_again(beat, h)

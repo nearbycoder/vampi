@@ -20,7 +20,7 @@ priv fn feed_tool(source: std.json.Value) -> Reach needs { sql.Db } fails { sql.
     t
 }
 
-/// Starts the read of a feed that is due. `true` when a screen may have changed.
+/// Starts the read of a feed that is due, already marked busy. `true` when a screen may have changed.
 priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let feed = glamour.str_at(f, "id")
     let source = glamour.at(f, "source")
@@ -28,6 +28,7 @@ priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> 
         Refused { why } => {
             // Not a failure of the feed's own: it goes on as soon as the service is back.
             let o = std.json.object()
+            o.push("busy", .Null)
             o.push("why", text(why))
             o.push("due", num(crypt.now_ms() + WAIT_MS))
             set_tide("feeds", feed, o.finish())?
@@ -46,7 +47,6 @@ priv fn read_bond(f: std.json.Value, t: std.json.Value, mut fx: Vec<Effect>) -> 
     o.push("args", args)
     o.push("terms", text(veins.fingerprint(f)))
     note_call(id, o.finish())?
-    set_tide("feeds", feed, one("busy", flag(true)))?
     send_call(id, mut fx)?
     false
 }
@@ -215,8 +215,9 @@ priv fn item_names(template: str, mut out: Vec<str>) {
     }
 }
 
-/// What a feed over a connected service does, for the question that allows it, and what it sends along.
-priv fn bond_words(source: std.json.Value) -> (str, str) needs { sql.Db } fails { sql.Error } {
+/// What a feed reads, for the question that allows it, and what it sends a connected service for that.
+priv fn source_words(source: std.json.Value) -> (str, str) needs { sql.Db } fails { sql.Error } {
+    if !has(source, "bond") { return (veins.describe(source), "") }
     let b = crypt.get("bonds", glamour.str_at(source, "bond"))? ?? empty()
     let tool = glamour.str_at(source, "tool")
     ("Read from ${glamour.str_at(b, "title")} with its tool ${in_words(tool)}", args_in_words(glamour.at(source, "args")))

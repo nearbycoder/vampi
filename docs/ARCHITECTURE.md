@@ -21,7 +21,7 @@ record, and every connected device redraws. Nothing recompiles, and no state is 
 | `packages/glamour` | View language: check and resolve. `guide.blood` is its reference | nothing |
 | `packages/coven` | Every decision: pairing, actions, chats, agent tools, approvals, feeds and crons | `sql.Db`, the clock, randomness |
 | `packages/veins` | Checks feeds, turns answers into records, works out schedules | nothing |
-| `packages/bond` | Talks to other people's MCP servers | network, processes |
+| `packages/bond` | Talks to other people's MCP servers, and to services with an HTTP API and a key | network, processes |
 | `packages/tap` | Reads feeds through the `gh` and `curl` programs | processes, DNS, the clock |
 | `packages/lair` | The mark, icons, theme and starter screens | nothing |
 | `packages/harness` | Runs vendor agents and normalises their events | processes, the clock |
@@ -41,6 +41,7 @@ product logic; where a platform demands some, it only moves bytes.
 | `views/<id>` | One view |
 | `views/page` | Drawn over every open view: change this page by asking, and select mode |
 | `views/palette` | Drawn over everything: find a view, a chat or an action by typing |
+| `views/calls` | Drawn over everything while a button's `call` waits: the question, and that it is under way |
 | `views/settings`, `views/settings-<section>` | Settings: agents, bonds (integrations), tides (automations), you |
 | `views/frame-*` | The app's own parts: environment bar and menu, pairing, waiting, offline |
 | `settings/theme`, `settings/look` | Colours; sizes, corners, weights and button styles |
@@ -52,7 +53,7 @@ taps in the top left corner) opens a built-in frame with Undo. It is code, so no
 
 ## Feeds and crons
 
-A **feed** (`feeds/<id>`) keeps records up to date from GitHub, a web address or signed webhooks. A
+A **feed** (`feeds/<id>`) keeps records up to date from GitHub, a web address, a bond's tool or signed webhooks. A
 **cron** (`crons/<id>`) runs actions on a schedule. Views only show records, so a view over a feed's
 records is live without knowing about the feed. `packages/veins/guide.blood` is the reference.
 
@@ -61,13 +62,57 @@ records is live without knowing about the feed. `packages/veins/guide.blood` is 
 - GitHub is read through the person's own signed-in `gh`. Vampi never sees that login. It polls, 30
   seconds at the fastest, and slows down when GitHub asks.
 - Web feeds are HTTPS only and never reach private addresses.
+- A feed over a bond (`{"bond","tool","args","items"}`) may only use a tool that reads and whose mode
+  is `auto`. The question names the service, the tool and its arguments. While the service is away the
+  feed waits, says so in `why`, and goes on by itself. An agent has to call the tool with the same
+  arguments before it may write such a feed, and the feed is checked against that answer.
 - What a feed writes stays out of undo, which is for what people and agents did.
 - `then` starts an agent when a feed's data changes, at most every five minutes.
 - A cron that came due while the server was off runs once at start.
+- A person can also run one now, pause it, move it or refuse it in Settings. A refusal stays until the
+  feed or cron changes.
 
 **A known limit.** Agents may redraw the chat, which is where permission questions appear. A
 misled agent could draw a question so that it reads differently. Vampi's own wording is always in
 the record's `title`.
+
+In views both also have `status` (`on`, `needs permission`, `refused`, `paused`, `trouble`), `why`, `note`,
+`words` (when it runs), `about` (what it does), `last_run`, `next_run`, `request` and `terms` (what a
+person is asked to allow, and which version of it), `view` and `view_title` (where its records show).
+
+| Action | |
+|---|---|
+| `{"tide":"crons/brief","task":"run"}` | Also `pause`, `resume`, and `schedule` with `when` (a feed's `every` too) |
+| `{"tide":"feeds/prs","task":"allow","terms":"{t.terms}"}` | Or `refuse`. Fails when `terms` is no longer what is asked |
+
+## This machine
+
+| Action | |
+|---|---|
+| `{"machine":"Studio"}` | Renames it. `--name` counts once, so a restart does not undo this |
+| `{"invite":true}` | Makes a pairing code in `{state.invite}`: one use, ten minutes |
+| `{"del":"devices/ID"}` | Removes a device. Its token stops at once, and its screen says so |
+| `{"look":{"sizes":{"md":16}}}` | Changes parts of `settings/look` and keeps the rest |
+| `{"undo":57}` | Undoes one change and keeps later ones. Fails if a later one touched the same field. `{"undo":true}` undoes the last |
+| `{"original":"views/board"}` | Puts a view or setting that ships with Vampi back as it came |
+| `{"backup":true}` | Writes the whole database to `<data>/copies/vampi-<seconds>.db`, which only its owner can read |
+
+**These, and `tide`, `setup` and `bond`, are for people only.** Agents have no tool for them. Crons and
+feeds may only `add`, `put`, `del`, `toggle` and `ask`, and never touch devices, chats or questions. An
+agent's edit that puts one behind a button is refused, unless the view had that very action already.
+
+Some kinds are made when a view asks for them. They are read-only and hold no secrets:
+
+| Kind | |
+|---|---|
+| `machine` | One record: `version`, `address`, `open` (others can reach it), `inviting`, `records`, `chats`, `views`, `kinds`, `copy` (`path`, `when`, `why`) |
+| `changes?20` | Latest changes: `id` for `undo`, `title`, `of`, `who`, `did`, `when`, `clear` (can be undone alone) |
+| `originals` | Shipped records that differ now: `id`, `title`, `gone` |
+| `open_asks` | Open questions of every chat, with the chat's title as `from`. `asks` has the open chat's |
+| `qr?TEXT` | A QR code as rows: `h`, `runs` (`[{"w","dark"}]`), in points |
+
+`devices` has `name`, `paired_ms`, `here` (connected now) and `seen` (words). `{env.device}` is the
+device that is looking.
 
 ## Provider boundaries
 
@@ -129,9 +174,11 @@ Messages are JSON objects with `t`.
 
 | Shell to core | |
 |---|---|
-| `boot` `{platform, environments:[ENV], here?:url, code?}` | First message. `here` is the address the web page came from |
+| `boot` `{platform, environments:[ENV], here?:url, code?, touch?, acted?}` | First message. `here` is the address the web page came from. `touch` when fingers are the usual way in. `acted: true` when this shell reports how each `act` went |
 | `screen` `{env, screen}`, `frame` `{env, frame}` | One SSE event of that name |
 | `link` `{env, state, why?}` | `connecting`, `online`, `offline` or `denied` |
+| `acted` `{env, turn, ok}` | How the `act` with that `turn` went. What a person typed is forgotten only when the server took it |
+| `pasted` `{field, text}` | The clipboard, after `paste` |
 | `paired` `{url, token, environment}` / `pair_failed` `{why}` | |
 
 | Core to shell | |
@@ -139,11 +186,17 @@ Messages are JSON objects with `t`.
 | `connect` `{env, url, token, client, width, height}` | Hold one SSE connection, retry with backoff, report `link` |
 | `disconnect` `{env}` | |
 | `pair` `{url, code, device}` | |
-| `act` `{env, url, token, body}` | POST `body` to `/api/act` |
+| `act` `{env, url, token, body, turn}` | POST `body` to `/api/act` |
+| `copy` `{text}` | Put it on the clipboard |
+| `paste` `{field}` | Read the clipboard, and answer `pasted` |
 | `save` `{environments:[ENV]}` | Persist. Use the platform's secret store where there is one |
 | `open` `{url}` | Open a link outside |
 
-`ENV` is `{id, name, url, token, client}`.
+`ENV` is `{id, name, url, token, client}`. A server may not name an event `acted` or `pasted`.
+
+Text fields that a shell draws itself (`packages/client/field.blood`): U+E00A stands for a new line
+inside a field, U+E00B marks the label of a secret one, and U+E00C parts its hint from its spoken name.
+A shell calls `measured` and `measured_mono` with the widths of its real fonts.
 
 ## Harness
 
@@ -153,8 +206,8 @@ The types are in `packages/harness/harness.blood` and `setup.blood`.
   `Failed`. An agent's program may stay open between the turns of a chat, so a second prompt starts
   at once. It is closed after a few idle minutes, and when the server stops.
 - `Tool` events come again with the same `id` as more is known: `input` is JSON, `output` is text.
-- `chore(c, news, control)` does everything outside a chat: look, models, account, install, update,
-  sign in, sign out. What it finds arrives as `News`: fields to lay over `agents/<id>`.
+- `chore(c, news, control)` does everything outside a chat: look, models, account, usage, install,
+  update, sign in, sign out. What it finds arrives as `News`: fields to lay over `agents/<id>`.
 - `Control.stop(chat)`, `Control.answer(ask_id, option_id)`. A chore answers to `chore_name(agent)`:
   `stop` cancels it, and `answer` hands a sign-in its one-time code.
 
@@ -173,7 +226,8 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | `models` | `[{"id","name","about","efforts":["low",...],"effort":"medium"}]`, best first |
 | `model`, `effort` | What new chats start with. Blank is the vendor's default |
 | `how`, `site` | The vendor's install command, shown before it runs, and its page |
-| `methods` | Ways to sign in: `[{"id","name","about"}]` |
+| `limits` | What is used of the plan: `[{"name":"Weekly","used":42,"resets":"Tuesday 09:00"}]`. `used` is percent, `resets` may be blank. Only where the vendor's program documents it (Codex, Antigravity). Read again when Settings opens the agents and after turns, at most every five minutes |
+| `methods` | Ways to sign in: `[{"id","name","about"}]`, the usual one first. A sign-in without a `method` takes that one |
 | `task` | What runs now: blank, `install`, `update`, `sign_in`, `sign_out`, `models` |
 | `step` | One plain line about how far it is |
 | `link`, `code`, `wants_code` | A sign-in in progress: page to open, code to type there, whether a code comes back |
@@ -184,7 +238,7 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. Changes this chat, and what new chats start with |
 | `{"agent":"codex","model":"x","for":"new"}` | Leaves the open chat alone. An agent by itself is the one new chats use (`env.agent`); with a model or effort, what new chats with it start with |
 | `{"trust":"antigravity","on":false}` | Ends "Always allow Vampi's own tools" (`trusted` on the record). Only answering one of the agent's questions turns it on; an action cannot |
-| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out`, `cancel` |
+| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `usage`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out` (for OpenCode, `method` may name one provider), `cancel` |
 
 Install and update run the vendor's own script or updater, only after a person presses the button.
 
@@ -236,31 +290,35 @@ clears the selection and leaves select mode.
 
 ## Bonds: other software
 
-A bond connects an MCP server or a service with a key. `bonds/<id>`:
+A bond connects an MCP server, or a service that has an HTTP API and a key. `bonds/<id>`:
 
-`title`, `about`, `icon`, `site`, `via` (`http`, `stdio`), `url`, `command`, `args`, `on`,
+`title`, `about`, `icon`, `site`, `via` (`http`, `stdio`, `api`), `url`, `command`, `args`, `on`,
 `status` (`off`, `connecting`, `ready`, `sign_in`, `failed`), `why`, `link` (a sign-in page to open),
 `needs` (`[{"name","label","about","set"}]`: keys it wants, never their values),
 `tools` (`[{"name","about","writes","mode"}]`, `mode` is `auto`, `ask` or `off`).
 
 `catalog` is a read-only kind: well-known services that connect in a press or two. Each has `title`,
 `about`, `icon`, `group`, `site`, `via`, `url` or `command` and `args`, `needs`, `sign_in` (it signs in
-through the browser) and `added` (it is here already). A key in `needs` may be `optional`, there and in
-`bonds`.
+through the browser) and `added` (it is here already). A key in `needs` may be `optional`, or
+`plain` (no secret, so it shows as it is typed), there and in `bonds`.
 
 | Action | |
 |---|---|
 | `{"bond":"linear","task":"add"}` | From the catalog. With `fields`, one of the person's own |
 | `connect`, `disconnect`, `check`, `remove`, `cancel` | |
-| `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key |
+| `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key. A blank value changes nothing |
+| `{"bond":"x","task":"forget","name":"key"}` | Deletes a stored key |
+| `{"bond":"","task":"paste","text":"{form.x}"}` | Adds what a server's page shows: `mcpServers` or `servers`, one entry of it, a command or an address. All or nothing. Values in `env` and `headers` become keys, and placeholders such as `<YOUR_KEY>` become keys it still needs |
 | `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
+| `{"bond":"x","task":"tools","writes":true,"mode":"ask"}` | Every tool there is now that writes, or with `false` only reads |
 
 - Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
   `suggest_bond`, and the question shows exactly what would be added.
 - So that an agent cannot put such an action behind a button of its own, no written view may bring a
-  new one (nor a new `answer` or `setup`), or take an action whole from a `{template}`. Shipped views keep the ones they have.
+  new one. The same goes for `answer`, `setup`, `machine`, `invite`, `backup`, `tide` and `original`, and
+  for an action taken whole from a `{template}`. Shipped views keep the ones they have.
 - One of the person's own has `fields`: `title`, then `url`, or `command` with `args`, and `needs`, the
-  names of its keys. A name is the header the key goes in, or the environment variable. `args` and
+  names of its keys. `"via":"api"` says that `url` is the base address of an API. A name is the header the key goes in, or the environment variable. `args` and
   `needs` may each be one line of text, as typed.
 - Agents reach a bond's tools through Vampi's own MCP server, as `linear__create_issue`. So every
   agent has the same tools, and none ever sees a key.
@@ -275,3 +333,36 @@ through the browser) and `added` (it is here already). A key in `needs` may be `
   a copy or backup of it needs the same care.
 - Removing a bond deletes its keys, but their bytes can stay in the free space of the file until Vampi
   writes over them. To be sure an old key is worthless, revoke it at the service.
+
+### In pages
+
+`{"call":"linear/create_issue","args":{"title":"{form.title}"},"then":[ACTION],"mark":"x"}` uses a bond's
+tool from a button. `then` runs once it worked. `mark` is any word, to find the call again in `calls`.
+
+- Whoever drew the button chose its words, so a press is not enough for a tool whose mode is `ask`.
+  Vampi asks on the screen that pressed, in `views/calls`, whether a chat is open or not. A tool that is
+  `auto` runs at once, and one that is `off` is refused. In feeds and crons only `auto` tools run.
+- A call that fails says why in `state.notice`, or in the `why` of the feed or cron it came from.
+- Drafts left blank are left out of `args`, and typed text becomes the number the tool asks for.
+- `calls` is a name every view can read: what this screen waits for, as `[{"id","service","tool","title",
+  "lines":[{"name","value"}],"mark","state","slow"}]`. `state` is `asking` or `sent`; `slow` is set after a
+  moment. `{"answer":ID,"option":"once"}`, `always` or `deny` answers it, from that screen only. A question
+  nobody answers goes after ten minutes. `views/calls` can be redrawn but not deleted, and has to keep
+  showing the service, the tool and the arguments. A shell without it gets it anyway.
+
+### Services with an API and a key
+
+`"via":"api"` is for services without an MCP server. Vampi itself gives each two tools:
+
+| Tool | Arguments |
+|---|---|
+| `read` | `path`, `query`: a GET. Or, where the address ends in `/graphql`, `graphql` and `variables` |
+| `change` | `method` (`POST`, `PUT`, `PATCH`, `DELETE`), `path`, `query`, `body` as JSON |
+
+- A path never leaves the base address, however it is written. A redirect is followed only for `read` and
+  only below that address, so the key goes nowhere else.
+- HTTPS only, and only public addresses. This machine itself (`localhost`, `127.0.0.1`, `[::1]`) is the
+  exception to both. The name is looked up first and the request is held to the addresses that were checked.
+- `read` takes a GraphQL document only when every operation in it is a query. Anything else is a change.
+- Answers stop at 2 MB, and agents see 60 kB of one. Keys are taken out of them.
+- A catalog entry may have `check`: a path only a good key can read, tried when it connects.

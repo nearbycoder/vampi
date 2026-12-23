@@ -54,3 +54,25 @@ test "names refuse paths and quotes" {
     assert !is_name("a/b")
     assert !is_name("")
 }
+
+test "one change is undone alone, unless a later one is in its way" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open()?
+        put("cards", "a", obj(r#"{"title":"Feed","col":"todo"}"#), "me")?
+        let _ = patch("cards", "a", obj(r#"{"col":"done"}"#), "me")?
+        let _ = patch("cards", "a", obj(r#"{"title":"Fed","owner":"Mina"}"#), "agent")?
+        let all = history(10)?
+        assert all.len() == 3 && all[0].title == "Fed" && all[0].clear && all[1].clear
+        // Its beginning cannot go while the rest stands.
+        assert !all[2].clear && undo_one(all[2].rev)? is .None
+        assert undo_one(all[1].rev)? is .Some(_)
+        let now = get("cards", "a")? ?? std.json.Value.Null
+        assert now.encode().contains("todo") && now.encode().contains("Mina") && now.encode().contains("Fed")
+        assert undo_one(all[1].rev)? is .None
+        // Undoing the last one must not bring back what was undone before it.
+        let _ = undo()?
+        assert (get("cards", "a")? ?? std.json.Value.Null).encode().contains("\"title\":\"Feed\"")
+        assert !(get("cards", "a")? ?? std.json.Value.Null).encode().contains("Mina")
+        assert (get("cards", "a")? ?? std.json.Value.Null).encode().contains("todo")
+    }
+}

@@ -1,0 +1,119 @@
+namespace vampi_client.md
+
+/// Blocks as short text: shape, depth, then spans with the marks of their style.
+priv fn say(b: Vec<Block>) -> str {
+    let out: Vec<str> = []
+    for x in b {
+        let s = "${mark_of(x)}"
+        for _ in 0..x.quote { s = "> $s" }
+        out.push(move s)
+    }
+    std.text.join(out, " / ")
+}
+
+priv fn words(l: Vec<Span>) -> str {
+    let s: str = ""
+    for p in l {
+        let m = "${if p.bold { "B" } else { "" }}${if p.italic { "I" } else { "" }}${if p.strike { "S" } else { "" }}${if p.code { "C" } else { "" }}"
+        let t = if p.url.len() > 0 { "${p.text}@${p.url}" } else { p.text.clone() }
+        s.push(if m.len() > 0 { "{$m $t}" } else if p.url.len() > 0 { "{$t}" } else { t })
+    }
+    s
+}
+
+priv fn mark_of(x: Block) -> str {
+    match x.shape {
+        .Para => "p${if x.deep > 0 { "${x.deep}" } else { "" }} ${words(x.spans)}"
+        .Head => "h${x.level} ${words(x.spans)}"
+        .Item => "i${x.deep} ${if x.done is .Some(d) { if d { "[x]" } else { "[ ]" } } else { x.mark }} ${words(x.spans)}"
+        .Code => "code(${x.lang}) ${x.code}"
+        .Rule => "rule"
+        .Table => { let c: Vec<str> = []; for y in x.cells { c.push(words(y)) }; "table${x.sides.len()} ${std.text.join(c, "|")}" }
+    }
+}
+
+priv fn see(text: str) -> str { say(parse(text)) }
+
+test "blocks" {
+    assert see("# One\n## Two ##\ntext\nmore\n\nnext  \nline") == "h1 One / h2 Two / p text more / p next\nline"
+    assert see("- a\n  - b\n    more\n  1. c\n- d\n\n  under d\n\nout") == "i0 • a / i1 • b more / i1 1. c / i0 • d / p1 under d / p out"
+    assert see("- [ ] to do\n- [x] done\n* * *\n---") == "i0 [ ] to do / i0 [x] done / rule / rule"
+    assert see("> said\n> - so\n>> twice\n\nme") == "> p said / > i0 • so / > > p twice / p me"
+    assert see("```blood title\nfn a() {\n\n  b\n}\n```\nx") == "code(blood) fn a() {\n\n  b\n} / p x"
+    assert see("- a\n  ```\n  one\n    two\n  ```\n- b") == "i0 • a / code() one\n  two / i0 • b"
+    assert see("````md\n```\nin\n```\n````") == "code(md) ```\nin\n```"
+    assert see("| a | b |\n|:--|--:|\n| 1 | `x|y` |\n| 2 |\n\nend") == "table2 a|b|1|{C x|y}|2| / p end"
+    assert see("a | b\n--- | ---\n1 \\| 2 | 3") == "table2 a|b|1 | 2|3"
+    assert see("5 - 3\n2026 was") == "p 5 - 3 2026 was"
+    assert see("") == "" && see("\n\n") == ""
+}
+
+priv fn s(t: str) -> str { words(spans(t)) }
+
+test "styles within a line" {
+    assert s("a **b** c *d* _e_ ~~f~~ `g`") == "a {B b} c {I d} {I e} {S f} {C g}"
+    assert s("**bold with *both* and `**code**`**") == "{B bold with }{BI both}{B  and }{BC **code**}"
+    assert s("***all***") == "{BI all}"
+    assert s("snake_case_name 5 * 3 * 2 a ** b `open **open") == "snake_case_name 5 * 3 * 2 a ** b `open **open"
+    assert s("\\*no\\* \\\\ ``a`b``") == "*no* \\ {C a`b}"
+    assert s("[docs](https://a.b/c_(d)) and <https://e.f>, https://g.h/i.") == "{docs@https://a.b/c_(d)} and {https://e.f@https://e.f}, {https://g.h/i@https://g.h/i}."
+    // Only addresses that `open` accepts are links.
+    assert s("[x](javascript:alert(1)) [y](file:///etc)") == "x y"
+    assert s("[1] and a[0](b)") == "[1] and a0"
+    assert s("héllo **wörld** — ok") == "héllo {B wörld} — ok"
+}
+
+priv const LONG: str = "# Plan\n\nWe **do** it in [two](https://a.b) steps, `one` at a time.\n\n1. First *this*\n   - inner `x`\n   - [ ] task\n2. Then\n\n> quoted **words**\n> more\n\n```js\nlet a = 1\n\nlet b\n```\n\n| k | v |\n|---|---|\n| a | **1** |\n| b | 2 |\n\n---\nLast ~~line~~ here."
+
+test "an answer read as it grows ends as the same blocks as one read whole" {
+    for step in [1u64, 3, 7, 40] {
+        let d = Doc {}
+        let n: u64 = 0
+        while n < LONG.len() {
+            n = std.num.min<u64>(n + step, LONG.len())
+            let _ = d.grow(LONG[0..n].clone())
+        }
+        assert say(d.blocks) == see(LONG)
+    }
+}
+
+/// How `t` shows at the end of an answer that is still coming.
+priv fn half(t: str) -> str {
+    let d = Doc.read("x")
+    let _ = d.grow("x\n\n$t")
+    say(d.blocks)
+}
+
+test "half an answer never shows a mark that is about to become a style" {
+    let d = Doc {}
+    let _ = d.grow("Now")
+    for n in 1..LONG.len() + 1 {
+        let _ = d.grow("Now\n\n${LONG[0..n]}")
+        for b in d.blocks {
+            if b.shape is .Code { assert !b.code.contains("`"); continue }
+            for s in b.spans { if !s.code { assert !s.text.contains("*") && !s.text.contains("`") && !s.text.contains("~") && !s.text.contains("](") && !s.text.contains("|") } }
+        }
+    }
+    assert half("**bo") == "p x / p {B bo}" && half("a `co") == "p x / p a {C co}" && half("```js\nlet") == "p x / code(js) let"
+    assert half("-") == "p x" && half("12.") == "p x" && half("##") == "p x" && half("| a | b") == "p x / table2 a|b" && half("| a | b |\n|--") == "p x / table2 a|b"
+    assert half("see [docs](https://a.") == "p x / p see docs"
+}
+
+test "text that changed instead of growing is read again" {
+    let d = Doc.read("one **two**")
+    assert d.grow("one **two**") == 0
+    let _ = d.grow("other")
+    assert say(d.blocks) == "p other" && !d.open
+}
+
+test "a long answer that grows is read only at its end" {
+    let whole: str = ""
+    for i in 0..120 { whole.push("## Part $i\n\nSome **bold** words and `code` in a line that is long enough to be like an answer.\n\n- one\n- two\n\n```js\nlet a = $i\n```\n\n") }
+    let d = Doc.read(whole)
+    let read: u64 = 0
+    for i in 0..100 {
+        whole.push("more words ")
+        read += d.grow(whole)
+    }
+    assert read < 100 * 1300
+}

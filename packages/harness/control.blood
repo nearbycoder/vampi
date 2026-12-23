@@ -1,10 +1,11 @@
 /// Stops runs and carries people's answers to them, from any thread.
 namespace harness
 
-/// A question a run is waiting on.
-priv struct Pending { id: str, options: Vec<str>, answer: str = "" }
+/// A question a run is waiting on. A `typed` one takes any words, such as a sign-in code.
+priv struct Pending { id: str, options: Vec<str>, typed: bool = false, answer: str = "" }
 
-priv struct Desk { open: Vec<str> = [], stopped: Vec<str> = [], asks: Vec<Pending> = [] }
+/// `usage` is when each agent was last asked what is left of its plan.
+priv struct Desk { open: Vec<str> = [], stopped: Vec<str> = [], asks: Vec<Pending> = [], usage: Vec<(str, u64)> = [] }
 
 /// One per server. Hand each task its own [[Control.share]] and release every handle.
 ///
@@ -45,12 +46,12 @@ pub fn Control.stop(c: Control, chat: str) {
 }
 
 /// Gives a person's choice for the question `ask_id`. `false` when nothing waits for it, or it
-/// never offered `option_id`.
+/// never offered `option_id`. A sign-in that waits for a code takes any words, once.
 pub fn Control.answer(c: Control, ask_id: str, option_id: str) -> bool {
     std.sync.Shared.with_mutex(c.desk) { mut d =>
         let taken = false
         for p in mut d.asks {
-            if p.id == ask_id && p.answer.is_empty() && p.options.contains(option_id) {
+            if p.id == ask_id && p.answer.is_empty() && (p.typed || p.options.contains(option_id)) {
                 p.answer = option_id.clone()
                 taken = true
             }
@@ -78,6 +79,14 @@ priv fn wait_on(c: Control, ask: str, options: Vec<Choice>) {
     std.sync.Shared.with_mutex(c.desk) { mut d => d.asks.push(Pending { id: ask.clone(), options: ids.clone() }) }
 }
 
+/// Waits for words a person types, instead of a choice.
+priv fn wait_for_words(c: Control, ask: str) {
+    std.sync.Shared.with_mutex(c.desk) { mut d =>
+        d.asks.retain { p => p.id != ask }
+        d.asks.push(Pending { id: ask.clone(), options: [], typed: true })
+    }
+}
+
 /// The answer to `ask` once there is one; it is handed out once.
 priv fn answer_to(c: Control, ask: str) -> Option<str> {
     std.sync.Shared.with_mutex(c.desk) { mut d =>
@@ -96,3 +105,19 @@ priv fn finish(c: Control, chat: str, asks: Vec<str>) {
         d.asks.retain { p => !asks.contains(p.id) }
     }
 }
+
+/// `true` when `agent` was not asked about its plan for `apart`, and then counts as asked at `now`.
+priv fn is_usage_due(c: Control, agent: str, now: u64, apart: u64) -> bool {
+    std.sync.Shared.with_mutex(c.desk) { mut d =>
+        let due = true
+        for u in d.usage { if u.0 == agent && now - u.1 < apart { due = false } }
+        if due {
+            d.usage.retain { u => u.0 != agent }
+            d.usage.push((agent.clone(), now))
+        }
+        due
+    }
+}
+
+/// Another account may have other limits, so the next look asks again.
+priv fn forget_usage(c: Control, agent: str) { std.sync.Shared.with_mutex(c.desk) { mut d => d.usage.retain { u => u.0 != agent } } }

@@ -1,0 +1,447 @@
+/// Text fields. The engine's field is one line of plain text, and everything a person expects of
+/// one works there: undo, selecting, composing, the clipboard. A field of several lines, and one
+/// that hides what is typed, is that same field with its text drawn here instead. It holds
+/// [[BREAK]] where the text has a new line, because it would turn a real one into a space.
+///
+/// A shell that lays the system's own fields over the drawing, as the web page does, is told what a
+/// field is by the first character of its label: [[BREAK]] for several lines, [[HIDE]] for a secret.
+/// What it is called follows [[SAID]] where that is not what it says while it is empty.
+namespace vampi_client
+
+/// A new line inside a text field: U+E00A, three bytes in UTF-8.
+pub const BREAK: str = "\u{e00a}"
+pub const HIDE: str = "\u{e00b}"
+pub const SAID: str = "\u{e00c}"
+
+/// Where a person is in a field that is drawn here, as of the last draw.
+pub struct Typing {
+    anchor: str
+    /// How wide its lines may be.
+    room: f32 = 0.0
+    /// The first line shown, and what is left of a wheel movement shorter than a line.
+    top: u64 = 0
+    rest: f32 = 0.0
+    /// It has the keyboard. The selection goes from `from` to `at`, where the caret is, in bytes.
+    on: bool = false
+    from: u64 = 0
+    at: u64 = 0
+    /// The line the caret is on.
+    row: u64 = 0
+    /// What is being composed in place of the selection, and the caret in it.
+    pre: str = ""
+    pre_at: u64 = 0
+}
+
+/// What a person does in such a field, where the engine's own handling would not fit.
+pub enum Stroke {
+    Point { x: f32, y: f32, clicks: u32, extend: bool }
+    Go { key: ui.KeyIn, extend: bool }
+    Insert { text: str }
+    /// Copy, or cut.
+    Clip { cut: bool }
+    Paste
+    Wheel { dy: f32 }
+}
+
+/// An edit that waits for the scene. See [[settle]].
+pub struct Wish { anchor: str, from: u64, to: u64, text: Option<str> }
+
+pub fn Store.typing(e: Store, anchor: str) -> Typing {
+    for t in e.typing { if t.anchor == anchor { return t.clone() } }
+    Typing { anchor: anchor.clone() }
+}
+
+priv fn Store.typed(mut e: Store, move next: Typing) {
+    for t in mut e.typing { if t.anchor == next.anchor { t = move next; return } }
+    e.typing.push(move next)
+}
+
+/// Whether the text of `n` is drawn here.
+priv fn special(n: Node) -> bool { n.kind is .Input && (n.lines > 1 || n.secret) }
+
+/// The name of what is typed, and whether the server keeps it. The pairing form has no server, and
+/// a secret goes to one only with the action that asks for it.
+priv fn kept_as(n: Node, own: bool) -> (str, bool) {
+    let live = n.bind.len() > 0 && !own && !n.secret
+    (if live || n.name.len() == 0 { n.bind.clone() } else { n.name.clone() }, live)
+}
+
+priv fn text_in(n: Node, keep: Store) -> str {
+    let (name, live) = kept_as(n, keep.own)
+    if live { keep.live_text(name) } else { keep.draft(name) }
+}
+
+/// The text as the engine's field holds it.
+priv fn held_in(n: Node, keep: Store) -> str {
+    let text = text_in(n, keep)
+    if n.lines > 1 { text.replace("\n", BREAK) } else { text }
+}
+
+/// A dot for each character of a secret.
+priv fn dots(text: str) -> str { "•".repeat(leads(text, text.len())) }
+priv fn leads(text: str, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min<u64>(to, text.len()) { if ui.utf8_is_lead(text.byte(i)) { n += 1 } }
+    n
+}
+/// Where character `nth` of `text` starts.
+priv fn start_of(text: str, nth: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { if ui.utf8_is_lead(text.byte(i)) { if n == nth { return i }; n += 1 } }
+    text.len()
+}
+
+/// Breaks `text` into lines no wider than `room`, at spaces where it can. A space stays at the end
+/// of its line, so a caret after it has a place.
+pub fn wrap(k: Look, text: str, pt: f32, room: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let bytes = std.bytes.of_str(text)
+    // Where this line starts, and where it could end.
+    let (start, gap, i): (u64, u64, u64) = (0, 0, 0)
+    let w: f32 = 0.0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if !ui.utf8_is_lead(b) { i += 1; continue }
+        if b == 0xee && i + 2 < bytes.len() && bytes[i + 1] == 0x80 && bytes[i + 2] == 0x8a {
+            out.push((start, i))
+            i += 3
+            start = i
+            gap = i
+            w = 0.0
+            continue
+        }
+        let step = k.bytes_w(bytes, i, i + 1, pt, ui.FACE_REGULAR)
+        if b != ' ' && w + step > room && i > start {
+            let cut = if gap > start { gap } else { i }
+            out.push((start, cut))
+            start = cut
+            gap = cut
+            w = k.bytes_w(bytes, cut, i, pt, ui.FACE_REGULAR)
+            continue
+        }
+        w += step
+        i += 1
+        if b == ' ' { gap = i }
+    }
+    out.push((start, bytes.len()))
+    out
+}
+
+/// The line that byte `at` is on. At the end of a wrapped line that is the next one.
+priv fn line_at(lines: Vec<(u64, u64)>, at: u64) -> u64 {
+    let n = lines.len()
+    while n > 1 && lines[n - 1].0 > at { n -= 1 }
+    n - 1
+}
+
+/// The byte of `text[from..to]` nearest to `x`.
+priv fn byte_at(k: Look, text: str, from: u64, to: u64, x: f32) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let (i, w): (u64, f32) = (from, 0.0)
+    while i < to {
+        let next = i + 1
+        while next < to && !ui.utf8_is_lead(bytes[next]) { next += 1 }
+        let step = k.bytes_w(bytes, i, next, k.field_pt(), ui.FACE_REGULAR)
+        if x < w + step / 2.0 { break }
+        w += step
+        i = next
+    }
+    i
+}
+
+fn Look.field_line(k: Look) -> f32 { std.f32.ceil(line_h(k.field_pt(), k.roomy)) }
+
+/// The box a text field sits in.
+priv fn field_style(k: Look, n: Node, high: f32, empty: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+    let base = n.bg ?? k.input.bg ?? k.p.bg
+    let edge = n.border ?? k.input.border ?? base
+    v.style(ui.Style {
+        radius: n.radius ?? k.input.radius, bg: .Some(base), hover_bg: .Some(base), pressed_bg: .Some(base), color: .Some(if empty { k.p.muted.with_alpha(0.8) } else { k.input.color })
+        border: .Some(edge), border_w: 1.0, hover_border: .Some(lift(k, edge, 0.14)), pressed_border: .Some(lift(k, edge, 0.24))
+        pad: k.middle(k.input.pad, high, k.field_pt()), caret_ink: .Some(k.p.accent), font: ui.Font.sized(k.field_pt(), ui.FACE_REGULAR)
+    })
+}
+
+priv fn input(k: Look, n: Node, keep: Store, w: ui.Sizing, room: f32, mut v: ui.View<Msg>) {
+    let one = if n.h is .Some(.Fixed { pt }) { std.num.max<f32>(pt, 24.0) } else { k.field_tall() }
+    let label: str = if n.text.len() > 0 { n.text.clone() } else if n.label.len() > 0 { n.label.clone() } else { kept_as(n, keep.own).0 }
+    let said: str = if k.roomy && n.text.len() > 0 && n.label.len() > 0 { "$label$SAID${n.label}" } else { label.clone() }
+    if !special(n) {
+        let g = v.open_col(n.key, ui.Box { w, min_w: n.min_w, max_w: n.max_w })
+        pin(mut v, n.anchor)
+        let value = text_in(n, keep)
+        engine_field(k, n, keep, said, value, one, field_style(k, n, one, value.len() == 0, mut v), mut v)
+        v.end(move g)
+        return
+    }
+    let t = keep.typing(n.anchor)
+    let value = held_in(n, keep)
+    // The page's own fields have a border around their padding.
+    let side = k.input.pad + (if k.roomy { 1.0 } else { 0.0 })
+    let line = k.field_line()
+    let wide = if t.room > 0.0 { t.room } else { std.num.max<f32>(inner(k, n, room) - side * 2.0, 40.0) }
+    let shown = if n.secret { dots(value) } else { value.clone() }
+    let (from, at) = if n.secret { (leads(value, t.from) * 3, leads(value, t.at) * 3) } else { (t.from, t.at) }
+    let (low, top) = (std.num.min<u64>(from, at), std.num.max<u64>(from, at))
+    let composing = t.on && t.pre.len() > 0 && !n.secret && top <= shown.len()
+    if composing { shown = "${shown[0..low]}${t.pre}${shown[top..shown.len()]}" }
+    let lines = wrap(k, shown, k.field_pt(), wide)
+    let rows = std.num.clamp<u64>(lines.len(), 1, std.num.max<u64>(n.lines, 1))
+    let high = rows.to_f32() * line + ui.nonneg_f32(one - line)
+    if k.roomy {
+        // The page has a field of its own here, which draws the text. It only needs to know its size.
+        let g = v.open_col(n.key, ui.Box { w, min_w: n.min_w, max_w: n.max_w })
+        pin(mut v, n.anchor)
+        engine_field(k, n, keep, "${if n.secret { HIDE } else { BREAK }}$said", value, high, field_style(k, n, one, value.len() == 0, mut v), mut v)
+        v.end(move g)
+        return
+    }
+    let edge = n.border ?? k.input.border ?? k.p.line
+    let g = v.open_stack(n.key, ui.Box { w, min_w: n.min_w, max_w: n.max_w, h: .Fixed { pt: high }, style: v.style(ui.Style {
+        radius: n.radius ?? k.input.radius, bg: .Some(n.bg ?? k.input.bg ?? k.p.bg), border: .Some(if t.on { lift(k, edge, 0.24) } else { edge }), border_w: 1.0, hover_border: .Some(lift(k, edge, if t.on { 0.24 } else { 0.14 })), clip_children: true
+    }) })
+    let above = ui.nonneg_f32(one - line) / 2.0
+    let c = v.open_col("lines", ui.Box { pad: ui.Insets { left: side, top: above, right: 0.0, bottom: 0.0, specified: true } })
+    v.decorative()
+    let first = std.num.min<u64>(t.top, lines.len() - rows)
+    let caret = if composing { low + std.num.min<u64>(t.pre_at, t.pre.len()) } else { std.num.min<u64>(at, shown.len()) }
+    let here = line_at(lines, caret)
+    let font = ui.Font.sized(k.field_pt(), ui.FACE_REGULAR)
+    let ink = v.style(ui.Style { font, color: .Some(k.input.color) })
+    let (mark_from, mark_to) = if composing { (low, low + t.pre.len()) } else { (low, top) }
+    for i in first..first + rows {
+        let (a, b) = lines[i]
+        let r = v.open_row_ix(i, ui.Box { h: .Fixed { pt: line }, align: .Center })
+        if value.len() == 0 && !composing {
+            piece(k, "hint", label, v.style(ui.Style { font, color: .Some(k.p.muted.with_alpha(0.8)) }), line, t.on, mut v)
+            v.end(move r)
+            break
+        }
+        let (s, e) = if t.on { (std.num.clamp<u64>(mark_from, a, b), std.num.clamp<u64>(mark_to, a, b)) } else { (b, b) }
+        let c = if t.on && i == here { caret } else { shown.len() + 1 }
+        if s > a { v.text("a", shown[a..s], ink) }
+        if e > s {
+            let m = v.open_row("m", ui.Box { w: .Hug, h: .Fixed { pt: line }, style: v.style(ui.Style { bg: if composing { .None } else { .Some(ui.Color.mix_srgb(k.p.bg, k.p.text, 0.26)) } }) })
+            if composing { v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: line - 3.0, w: k.text_w(shown[s..e].clone(), k.field_pt(), ui.FACE_REGULAR), h: 1.0 }, fill: k.p.muted }) }
+            let mid = if c > s && c < e { c } else { s }
+            if mid > s { piece(k, "t", shown[s..mid], ink, line, false, mut v) }
+            piece(k, "u", shown[mid..e], ink, line, c == mid, mut v)
+            v.end(move m)
+        }
+        let last = c == e && (c != s || e == s)
+        if b > e || last { piece(k, "b", shown[e..b], ink, line, last, mut v) }
+        v.end(move r)
+    }
+    v.end(move c)
+    // The engine's own field, out of sight, on the line of the caret. It has the keyboard.
+    let p = v.open_col("place", ui.Box { pad: ui.Insets { left: side, top: above + (here - std.num.min<u64>(first, here)).to_f32() * line, right: side, bottom: 0.0, specified: true } })
+    let h = v.open_col("field", ui.Box { h: .Fixed { pt: 2.0 } })
+    pin(mut v, n.anchor)
+    engine_field(k, n, keep, if n.label.len() > 0 { n.label } else { label }, value, 2.0, v.style(ui.Style { opacity: 0.01, font: ui.Font.sized(2.0, ui.FACE_REGULAR) }), mut v)
+    v.end(move h)
+    v.end(move p)
+    v.end(move g)
+    let held = keep.held == n.anchor
+    v.on_input { move e =>
+        let (x, y) = (e.x - side, e.y - above)
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(stroke(n, keep, .Point { x, y, clicks, extend: e.mods.shift }))
+            .Move => if held { .Send(stroke(n, keep, .Point { x, y, clicks: 1, extend: true })) } else { .Pass }
+            .Up { .. } | .Cancel => .Send(Msg.Hold { anchor: "", own: keep.own })
+            .Wheel { dy, .. } => if lines.len() > rows { .Send(stroke(n, keep, .Wheel { dy })) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// Part of a line. The caret before it takes no room, so that text does not move when the caret does.
+priv fn piece(k: Look, key: str, words: str, ink: ui.StyleId, line: f32, caret: bool, mut v: ui.View<Msg>) {
+    let g = v.open_row(key, ui.Box { w: if words.len() > 0 { .Hug } else { .Fixed { pt: 2.0 } }, h: .Fixed { pt: line }, align: .Center })
+    if caret { v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 1.0, w: 1.5, h: line - 2.0 }, fill: k.p.accent }) }
+    if words.len() > 0 { v.text("t", words, ink) }
+    v.end(move g)
+}
+
+priv fn stroke(n: Node, keep: Store, move what: Stroke) -> Msg { .Stroke { anchor: n.anchor.clone(), own: keep.own, stroke: move what } }
+
+/// The engine's field and its keys.
+priv fn engine_field(k: Look, n: Node, keep: Store, label: str, value: str, high: f32, style: ui.StyleId, mut v: ui.View<Msg>) {
+    let (name, live) = kept_as(n, keep.own)
+    let many = n.lines > 1
+    v.field("field", label, value, ui.FieldSpec { h: .Fixed { pt: high }, style }) { move text =>
+        let text: str = if many { text.replace(BREAK, "\n") } else { move text }
+        if live { Msg.Live { name: name.clone(), text: move text } } else { Msg.Draft { name: name.clone(), text: move text, own: keep.own, secret: n.secret } }
+    }
+    // With a finger there is no Shift, and a button sends.
+    if many && (k.finger || n.enter.len() == 0) { v.on_key(.Enter, ui.Mods {}, stroke(n, keep, .Insert { text: "\n" })) }
+    else if n.enter.len() > 0 { v.on_key(.Enter, ui.Mods {}, .Press { act: n.enter.clone(), own: keep.own }) }
+    if many { v.on_key(.Enter, ui.Mods { shift: true }, stroke(n, keep, .Insert { text: "\n" })) }
+    if !special(n) || k.roomy { return }
+    for key in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Home, ui.KeyIn.End] {
+        v.on_key(key, ui.Mods {}, stroke(n, keep, .Go { key, extend: false }))
+        v.on_key(key, ui.Mods { shift: true }, stroke(n, keep, .Go { key, extend: true }))
+    }
+    if !k.clips { return }
+    // The clipboard has real new lines in it, and none of a secret.
+    for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+        v.on_key(.Char { ch: 'c' }, mods, stroke(n, keep, .Clip { cut: false }))
+        v.on_key(.Char { ch: 'x' }, mods, stroke(n, keep, .Clip { cut: true }))
+        v.on_key(.Char { ch: 'v' }, mods, stroke(n, keep, .Paste))
+    }
+}
+
+// What the keys and the pointer do
+
+/// The input `anchor` names, wherever it is on screen.
+priv fn Model.input_at(s: Model, anchor: str) -> Option<Node> {
+    if s.sessions.len() > 0 { for n in s.sessions[s.now].screen.nodes { if n.kind is .Input && n.anchor == anchor { return .Some(n.clone()) } } }
+    for t in s.parts { for n in t.nodes { if n.kind is .Input && n.anchor == anchor { return .Some(n.clone()) } } }
+    .None
+}
+
+priv fn Model.store(s: Model, own: bool) -> Store { if own || s.sessions.len() == 0 { s.own.clone() } else { s.sessions[s.now].keep.clone() } }
+
+/// The look as [[draw]] uses it.
+pub fn Model.look(s: Model, wide: f32) -> Look {
+    let base = if wide < PHONE { s.slim.clone() } else { s.wide.clone() }
+    let desk = s.platform == "linux" || s.platform == "macos" || s.platform == "windows"
+    Look { beat: s.beat, copied: s.copied, hot: s.over.hot, widths: s.widths.clone(), roomy: s.roomy, mono_line: s.mono_line, finger: s.touch || s.platform == "ios" || s.platform == "android", clips: desk, ..base }
+}
+
+/// The byte of a text that byte `at` of what is shown for it stands for.
+priv fn back(n: Node, text: str, at: u64) -> u64 { if n.secret { start_of(text, at / 3) } else { at } }
+
+/// The last place on line `r`. A wrapped line ends before its last space, or that would be the start of the next.
+priv fn end_of(lines: Vec<(u64, u64)>, r: u64) -> u64 {
+    if r + 1 < lines.len() && lines[r + 1].0 == lines[r].1 && lines[r].1 > lines[r].0 { lines[r].1 - 1 } else { lines[r].1 }
+}
+
+fn Model.stroke(mut s: Model, anchor: str, own: bool, move stroke: Stroke) {
+    let .Some(n) = s.input_at(anchor) else { return }
+    let keep = s.store(own)
+    let t = keep.typing(anchor)
+    let (k, text) = (s.look(s.width), held_in(n, keep))
+    let shown = if n.secret { dots(text) } else { text.clone() }
+    let (at, room) = (if n.secret { leads(text, t.at) * 3 } else { std.num.min<u64>(t.at, text.len()) }, if t.room > 0.0 { t.room } else { 1000.0 })
+    let lines = wrap(k, shown, k.field_pt(), room)
+    let (low, high) = (std.num.min<u64>(t.from, t.at), std.num.max<u64>(t.from, t.at))
+    match move stroke {
+        .Point { x, y, clicks, extend } => {
+            let row = std.num.clamp<f32>(std.f32.floor(y / k.field_line()) + t.top.to_f32(), 0.0, (lines.len() - 1).to_f32()).to_u64()
+            let to = byte_at(k, shown, lines[row].0, lines[row].1, x)
+            let from = to
+            if clicks == 2 && !n.secret {
+                while from > lines[row].0 && shown.byte(from - 1) != ' ' { from -= 1 }
+                while to < lines[row].1 && shown.byte(to) != ' ' { to += 1 }
+            } else if clicks > 2 || (clicks == 2 && n.secret) { from = lines[row].0; to = lines[row].1 }
+            s.wish = .Some(Wish { anchor: anchor.clone(), from: if extend { t.from } else { back(n, text, from) }, to: back(n, text, to), text: .None })
+            if own || s.sessions.len() == 0 { s.own.held = anchor.clone() } else { s.sessions[s.now].keep.held = anchor.clone() }
+        }
+        .Go { key, extend } => {
+            let row = line_at(lines, at)
+            let x = k.bytes_w(std.bytes.of_str(shown), lines[row].0, at, k.field_pt(), ui.FACE_REGULAR)
+            let to = if key == ui.KeyIn.Home { lines[row].0 } else if key == ui.KeyIn.End { end_of(lines, row) }
+                else if key == ui.KeyIn.Up { if row == 0 { 0 } else { std.num.min<u64>(byte_at(k, shown, lines[row - 1].0, lines[row - 1].1, x), end_of(lines, row - 1)) } }
+                else if row + 1 == lines.len() { shown.len() } else { std.num.min<u64>(byte_at(k, shown, lines[row + 1].0, lines[row + 1].1, x), end_of(lines, row + 1)) }
+            s.wish = .Some(Wish { anchor: anchor.clone(), from: if extend { t.from } else { back(n, text, to) }, to: back(n, text, to), text: .None })
+        }
+        .Insert { text } => { s.wish = .Some(Wish { anchor: anchor.clone(), from: t.from, to: t.at, text: .Some(plain(text, n.lines > 1)) }) }
+        .Clip { cut } => {
+            if low < high && !n.secret && high <= text.len() {
+                let o = message("copy")
+                let words: str = text[low..high].clone().replace(BREAK, "\n")
+                o.push("text", vampi_client.text(words))
+                s.post(move o)
+                if cut { s.wish = .Some(Wish { anchor: anchor.clone(), from: t.from, to: t.at, text: .Some("") }) }
+            }
+        }
+        .Paste => {
+            let o = message("paste")
+            o.push("field", vampi_client.text(anchor))
+            s.post(move o)
+        }
+        .Wheel { dy } => {
+            let line = k.field_line()
+            let most = lines.len() - std.num.min<u64>(std.num.max<u64>(n.lines, 1), lines.len())
+            let to = std.num.clamp<f32>(t.top.to_f32() * line + t.rest + dy, 0.0, most.to_f32() * line)
+            let top = std.f32.floor(to / line)
+            let next = Typing { top: top.to_u64(), rest: to - top * line, ..t.clone() }
+            if own || s.sessions.len() == 0 { s.own.typed(move next) } else { s.sessions[s.now].keep.typed(move next) }
+        }
+    }
+}
+
+/// `text` as the engine's field takes it.
+priv fn plain(text: str, many: bool) -> str {
+    if many { text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").replace("\n", BREAK) } else { text.trim() }
+}
+
+/// Answers `paste` with what the clipboard holds.
+fn Model.on_pasted(mut s: Model, m: std.json.Value) {
+    let anchor = str_at(m, "field")
+    let own = s.pairing() || s.sessions.len() == 0
+    s.stroke(anchor, own, .Insert { text: str_at(m, "text") })
+}
+
+/// The line of the caret in the field of several lines that has the keyboard, for a shell whose own
+/// field does not scroll to it.
+pub fn caret_row(s: Model) -> Option<u64> {
+    for t in s.store(s.pairing()).typing { if t.on { return .Some(t.row) } }
+    .None
+}
+
+/// Carries out the last wish, and learns where the caret is and how wide each field turned out.
+/// True when that changes the drawing.
+priv fn settle_fields(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
+    let changed = false
+    if std.mem.replace(mut s.wish, .None) is .Some(wish) {
+        let id = field_id(wish.anchor)
+        let rev: Option<u64> = .None
+        for f in w.slab.v.fields { if f.id == id { rev = .Some(f.text_rev) } }
+        let where = ui.FieldSelection { anchor: wish.from, caret: wish.to }
+        let change = match wish.text {
+            .Some(text) => if text.len() == 0 { ui.FieldChange { operation: .Backspace, selection: where, basis: rev, time_ns: w.now_ns } } else { ui.FieldChange { operation: .Paste, selection: where, text: text.clone(), basis: rev, time_ns: w.now_ns } }
+            .None => ui.FieldChange { operation: .Select, selection: where, basis: rev, time_ns: w.now_ns }
+        }
+        if w.focused() != id { ui.dispatch_with(mut w, mut s, .Refocus { id }, draw, on) }
+        let _ = w.edit_field_with(mut s, id, change, draw, on)
+        changed = true
+    }
+    let own = s.pairing()
+    let k = s.look(s.width)
+    let mine: Vec<Node> = []
+    for i in 0..s.parts.len() { if s.shows(i) { for n in s.parts[i].nodes { if special(n) { mine.push(n.clone()) } } } }
+    if !own { for n in s.sessions[s.now].screen.nodes { if special(n) { mine.push(n.clone()) } } }
+    for n in mine {
+        let id = field_id(n.anchor)
+        let .Some(box) = w.rect_of(id) else { continue }
+        let keep = s.store(own)
+        let old = keep.typing(n.anchor)
+        let next = old.clone()
+        // The page's field covers the whole box. Ours is already as wide as a line.
+        next.room = std.num.max<f32>(if k.roomy { box.w - (k.input.pad + 1.0) * 2.0 } else { box.w }, 20.0)
+        next.on = w.focused() == id
+        next.pre = ""
+        if next.on {
+            if w.eph.selection is .Some(sel) && sel.field == id { next.from = sel.anchor.to_u64(); next.at = sel.head.to_u64() }
+            else if w.eph.caret is .Some(c) && c.field == id { next.from = c.at.to_u64(); next.at = next.from }
+            if w.eph.preedit is .Some(p) && p.field == id { next.pre = std.text.from_utf8_lossy(w.eph.preedit_text()); next.pre_at = p.cursor_start.to_u64() }
+        }
+        let resized = std.f32.abs(next.room - old.room) >= 0.5
+        let moved = next.on != old.on || next.from != old.from || next.at != old.at || next.pre != old.pre || next.pre_at != old.pre_at
+        if !resized && !moved && next.on { continue }
+        let text = held_in(n, keep)
+        let (shown, at) = if n.secret { (dots(text), leads(text, next.at) * 3) } else { (move text, next.at) }
+        let lines = wrap(k, shown, k.field_pt(), next.room)
+        let rows = std.num.min<u64>(lines.len(), std.num.max<u64>(n.lines, 1))
+        next.row = line_at(lines, at)
+        // The caret stays in sight when it moves. A wheel may leave it behind.
+        if next.on { if next.row < next.top { next.top = next.row } else if next.row >= next.top + rows { next.top = next.row + 1 - rows } }
+        next.top = std.num.min<u64>(next.top, lines.len() - rows)
+        if !resized && !moved && next.top == old.top { continue }
+        // The page shows the caret itself. It is only noted.
+        if resized || !k.roomy { changed = true }
+        if own || s.sessions.len() == 0 { s.own.typed(move next) } else { s.sessions[s.now].keep.typed(move next) }
+    }
+    changed
+}
