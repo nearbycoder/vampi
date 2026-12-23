@@ -43,6 +43,8 @@ loop {
 | `answered(n, status, body, now)` | The answer to `Send`. 0 when there was none, after 15 seconds at the latest |
 | `clock(now, wall)` | The system's clock was set, or the device slept |
 | `asleep(yes, now)`, `online(now)` | The client went out of sight or came back; there is a network again |
+| `away(yes)` | The person went to another program, or came back, and the window may still be seen. Then what waits for them comes as `Notify` |
+| `meet(url, code, now)` | A link from outside asks to pair. The client asks the person first, in a dialog of its own |
 | `visit(address, now)` | The person went to an address by the shell's means: the back button of a browser, a link from outside |
 | `back(now) -> bool` | The system's back button or gesture. `false`: there is nothing left to close or go back to |
 | `help()` | Opens safe mode. `esc esc esc` does it by itself. A shell with touch calls it for **two fingers held still for 1.2 seconds**, and a desktop has it in its menu. It must work whatever is on the screen |
