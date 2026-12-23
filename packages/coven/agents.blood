@@ -12,6 +12,7 @@ pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
 
 /// `{"agent":"claude","model":"opus","effort":"high"}`: any of the three. It changes this screen's
 /// chat, and is what new chats start with. A blank model or effort is the vendor's default.
+/// A model by itself keeps the effort that was chosen, where the model has it.
 ///
 /// With `"for":"new"` it leaves the open chat alone. An agent by itself is then the one new chats
 /// use; with a model or effort, that is what new chats with this agent start with.
@@ -22,6 +23,11 @@ priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } 
     if glamour.str_at(found, "status") == "missing" { fail Refused { why: "${agent_name(found)} is not installed yet" } }
     let picked = std.json.object()
     for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(glamour.str_at(a, name))) } }
+    if has(a, "model") && !has(a, "effort") {
+        // Another model keeps the level of reasoning that was chosen, where it has that level.
+        let now = if glamour.str_at(a, "for") == "new" || chat.len() == 0 { glamour.str_at(found, "effort") } else { chat_field(chat, "effort")? }
+        picked.push("effort", text(if takes_effort(found, glamour.str_at(a, "model"), now) { now } else { "" }))
+    }
     let picked = picked.finish()
     if glamour.str_at(a, "for") == "new" {
         if picked.len() == 0 { return crypt.set_meta("agent", agent)? }

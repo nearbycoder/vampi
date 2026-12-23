@@ -230,9 +230,15 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | `link`, `code`, `wants_code` | A sign-in in progress: page to open, code to type there, whether a code comes back |
 | `trouble` | Why the last task failed, in words a person can act on |
 
+`models` is a read-only kind with every model of every agent that is ready, for choosing one:
+`{"id":"claude/opus","agent","agent_name","model","name","title","about","star","levels":[{"id","name","usual"}]}`.
+An entry with a blank `model` is what the agent uses by itself. Its levels are those all of its models
+take. The view `model-picker` is made of it.
+
 | Action | |
 |---|---|
-| `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. Changes this chat, and what new chats start with |
+| `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. A model by itself keeps the effort where it has that level. Changes this chat, and what new chats start with |
+| `{"star":"claude/opus"}` | Puts a model among the favourites, or takes it out |
 | `{"agent":"codex","model":"x","for":"new"}` | Leaves the open chat alone. An agent by itself is the one new chats use (`env.agent`); with a model or effort, what new chats with it start with |
 | `{"trust":"antigravity","on":false}` | Ends "Always allow Vampi's own tools" (`trusted` on the record). Only answering one of the agent's questions turns it on; an action cannot |
 | `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `usage`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out` (for OpenCode, `method` may name one provider), `cancel` |
