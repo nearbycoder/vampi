@@ -45,6 +45,7 @@ priv linear struct Hall {
     got: std.sync.Channel<(str, veins.Got)>
     errands: std.sync.Channel<bond.Errand>
     replies: std.sync.Channel<bond.Reply>
+    signs: std.sync.Channel<bond.Step>
     control: harness.Control
     nest: Nest
     zone: time.TimeZone
@@ -61,6 +62,7 @@ fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.E
         got: std.sync.Channel.unbounded()
         errands: std.sync.Channel.unbounded()
         replies: std.sync.Channel.unbounded()
+        signs: std.sync.Channel.unbounded()
         control: harness.Control.new()
         nest, zone
     }
@@ -75,11 +77,12 @@ priv fn dismiss(h: Hall) {
     h.jobs.close()
     h.chores.close()
     h.errands.close()
+    h.signs.close()
     h.reads.close()
 }
 
 priv fn release(move h: Hall) needs { std.sys.Process } {
-    let Hall { den, jobs, events, chores, news, reads, got, errands, replies, control, .. } = move h
+    let Hall { den, jobs, events, chores, news, reads, got, errands, replies, signs, control, .. } = move h
     let _ = std.sync.Mutex.into_inner(move den)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move events)
@@ -89,6 +92,7 @@ priv fn release(move h: Hall) needs { std.sys.Process } {
     std.sync.Channel.release(move got)
     std.sync.Channel.release(move errands)
     std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move signs)
     harness.Control.release(move control)
 }
 
@@ -124,6 +128,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
             .Fetch { feed, source, state } => { let _ = h.reads.try_send(veins.Fetch { feed: feed.clone(), source: source.clone(), state: state.clone() }) }
             .Chore { agent, task, value } => send_chore(agent, task, value, h),
             .Bond { errand } => send_errand(errand, h),
+            .Sign { step } => { let _ = h.signs.try_send(step.clone()) }
             .Say { call, body } => answer_held(call, body, h),
             .Copy => copy_all(h.nest.work)?,
             .Stop { chat } => h.control.stop(chat),

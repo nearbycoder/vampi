@@ -10,6 +10,8 @@ priv const RUNNERS: u64 = 8
 priv const DRAIN_MS: u64 = 500
 /// How many feeds can be read at once.
 priv const READERS: u64 = 3
+/// How many steps of sign-ins can wait for a server at once.
+priv const SIGNERS: u64 = 3
 
 @derive(cli.Command)
 priv struct Args {
@@ -87,13 +89,13 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
             let (server, handle) = http.BoundServer.bind(config)?
             defer handle.release()
             greet(args, handle.port(), code)
-            coven.at_address(args.url ?? "http://${reach(args.listen)}:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen)) ?? ()
+            coven.at_address(args.url ?? "http://${reach(args.listen)}:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen), handle.port()) ?? ()
             // Agents run on this machine, so they come in at whatever address we took.
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
             let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone())
             send_chore("", "look", "", hall)
-            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.replies, std.sys.Env.snapshot())
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.replies, hall.signs, std.sys.Env.snapshot())
             release(move hall)
         }
     } catch {
@@ -137,7 +139,7 @@ priv fn serve(
     move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>,
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
-    errands: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, env: std.sys.EnvMap,
+    errands: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>, env: std.sys.EnvMap,
 )
     needs { sql.Db, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
 {
@@ -147,6 +149,7 @@ priv fn serve(
         for _i in 0..RUNNERS { threads.push_linear(fork { runner(jobs, events, control) }) }
         threads.push_linear(fork { harness.tend(control) })
         threads.push_linear(fork { bond.work(errands, replies, env) })
+        for _i in 0..SIGNERS { threads.push_linear(fork { signer(signs, replies) }) }
         for _i in 0..READERS { threads.push_linear(fork { reader(reads, got) }) }
         attend(move server, hall, signals)
         dismiss(hall)
@@ -183,6 +186,14 @@ priv fn reader(reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str,
     loop {
         let f = reads.recv() catch { _ => break }
         let _ = got.try_send((f.feed.clone(), tap.fetch(f)))
+    }
+}
+
+/// Does steps of sign-ins one after another until the server stops.
+priv fn signer(signs: std.sync.Channel<bond.Step>, replies: std.sync.Channel<bond.Reply>) needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    loop {
+        let step = signs.recv() catch { _ => break }
+        if bond.sign(step) is .Some(r) { let _ = replies.try_send(r) }
     }
 }
 

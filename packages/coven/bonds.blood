@@ -50,6 +50,11 @@ priv fn bond_task(who: Who, a: std.json.Value, mut fx: Vec<Effect>) needs { sql.
             forget_draft(who, value)?
         }
         "forget" => store_key(b, glamour.str_at(a, "name"), "", mut fx)?,
+        "code" => {
+            let value = glamour.str_at(a, "value").trim()
+            paste_back(b, value, mut fx)?
+            forget_draft(who, value)?
+        }
         "tool" => set_mode(b, glamour.str_at(a, "tool"), glamour.str_at(a, "mode"))?,
         "tools" => {
             let writes = glamour.show(glamour.at(a, "writes")) == "true"
@@ -262,6 +267,7 @@ priv fn list_buf(list: Vec<std.json.Value>) -> buf<std.json.Value> {
 priv fn remove_bond(id: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     drop_calls_of(id, "The person removed this integration.", mut fx)?
     fx.push(.Bond { errand: .Close { id: id.clone() } })
+    give_back(id, mut fx)?
     crypt.delete("bonds", id, "you")?
     crypt.drop_meta("bond:$id")?
     crypt.drop_meta("bond-tools:$id")?
@@ -489,8 +495,10 @@ priv fn forget_draft(who: Who, value: str) needs { sql.Db } fails { sql.Error } 
 /// folder, belongs in its answers.
 priv fn scrub(id: str, words: str) -> str needs { sql.Db } fails { sql.Error } {
     let out = words.clone()
+    let notes = bond_notes(id)?
+    for secret in sign_in_secrets(notes) { if secret.len() >= 6 { out = out.replace(secret, "•••") } }
     let plain = [glamour.str_at(n, "name") for n in listed(glamour.at(from_catalog(id) ?? empty(), "needs")) if glamour.truthy(glamour.at(n, "plain"))]
-    if glamour.at(bond_notes(id)?, "keys") is .Object { keys, values } {
+    if glamour.at(notes, "keys") is .Object { keys, values } {
         for i in 0..values.len() {
             if plain.contains(keys.get(i)) { continue }
             let secret = glamour.show(values.get(i))
@@ -521,6 +529,8 @@ priv fn door_of(b: std.json.Value) -> bond.Door needs { sql.Db } fails { sql.Err
             else { env.push((name.clone(), value)) }
         }
     }
+    let token = token_of(id)?
+    if via == "http" && token.len() > 0 && !headers.any({ h => h.0.lower() == "authorization" }) { headers.push(("Authorization", "Bearer $token")) }
     bond.Door { id, via, url: glamour.str_at(b, "url"), headers, command: glamour.str_at(b, "command"), args, env }
 }
 
@@ -538,14 +548,20 @@ priv fn connect(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.
     let lacks = missing(b)
     if lacks.len() > 0 { fail Refused { why: "${glamour.str_at(b, "title")} needs ${std.text.join(lacks, " and ")} first" } }
     let id = glamour.str_at(b, "id")
-    note_bond(id, one("failures", .Null))?
+    let o = std.json.object()
+    o.push("failures", .Null)
+    o.push("asked", flag(true))
+    note_bond(id, o.finish())?
     update("bonds", id, one("on", flag(true)))?
     open_bond(b, mut fx)?
 }
 
 priv fn open_bond(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let id = glamour.str_at(b, "id")
-    note_bond(id, one("due", num(crypt.now_ms() + CONNECT_MS)))?
+    let o = std.json.object()
+    o.push("due", num(crypt.now_ms() + CONNECT_MS))
+    o.push("opened_at", num(crypt.now_ms()))
+    note_bond(id, o.finish())?
     set_status(id, "connecting", "")?
     fx.push(.Bond { errand: .Open { door: door_of(b)? } })
 }
@@ -553,6 +569,7 @@ priv fn open_bond(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sy
 priv fn disconnect(b: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let id = glamour.str_at(b, "id")
     drop_calls_of(id, "The person turned this integration off.", mut fx)?
+    drop_signing(id)?
     update("bonds", id, one("on", flag(false)))?
     set_status(id, "off", "")?
     fx.push(.Bond { errand: .Close { id } })
@@ -569,6 +586,7 @@ priv fn recover_bonds() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
         o.push("due", num(0))
         o.push("failures", .Null)
         note_bond(id, o.finish())?
+        if glamour.at(bond_notes(id)?, "grant").is_object() { note_part(id, "grant", one("renewing", .Null))? }
         set_status(id, "failed", "")?
     }
 }
@@ -577,6 +595,7 @@ priv fn recover_bonds() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
 priv fn tick_bonds(mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = crypt.now_ms()
     let any = expire_calls(now, mut fx)?
+    if tick_sign_ins(now, mut fx)? { any = true }
     for b in crypt.all("bonds")? {
         let status = glamour.str_at(b, "status")
         if !glamour.truthy(glamour.at(b, "on")) || (status != "failed" && status != "connecting") { continue }
@@ -612,16 +631,10 @@ pub fn on_reply(r: bond.Reply, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cloc
         .Failed { id, why } => {
             if waiting_for(id)? is .Some(b) { bond_failed(b, why)? }
         }
-        .SignIn { id, where } => {
-            let .Some(b) = waiting_for(id)? else { return }
-            let title = glamour.str_at(b, "title")
-            let keyed = glamour.at(bond_notes(id)?, "keys").len() > 0
-            note_bond(id, one("where", text(where)))?
-            // Trying again changes nothing until the person does something, so it waits for them.
-            let signs_in = glamour.truthy(glamour.at(from_catalog(id) ?? empty(), "sign_in")) || where.len() > 0
-            set_status(id, "sign_in", if keyed && !signs_in { "$title did not accept the key" } else if keyed { "$title did not accept the key. Check it, or sign in" } else { "Sign in to $title to connect" })?
-            tools_changed()?
+        .SignIn { id, where, scope, call } => {
+            if waiting_for(id)? is .Some(b) { on_turned_away(b, where, scope, call, mut fx)? }
         }
+        .Signed { id, tie, what } => on_signed(id, tie, what, mut fx)?,
     }
 }
 
@@ -662,6 +675,7 @@ priv fn on_opened(b: std.json.Value, tools: Vec<bond.Tool>) needs { sql.Db, std.
     o.push("due", .Null)
     o.push("modes", modes)
     note_bond(id, o.finish())?
+    sign_in_works(id)?
     update("bonds", id, one("tools", .List { items: move shown }))?
     set_status(id, "ready", "")?
     tools_changed()?
