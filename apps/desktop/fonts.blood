@@ -1,0 +1,39 @@
+/// The sixteen fonts pages are written in, as files beside the program. [[vampi_client.font_file]] names them.
+namespace vampi_desktop
+
+/// Where the files may be, from the folder the program is in: as an installed Linux program has them, inside a Mac's
+/// app, and beside the program on Windows.
+priv const FONT_FOLDERS: [str; 3] = ["../share/vampi/fonts", "../Resources/fonts", "fonts"]
+
+/// Tells the window which file each face is. Without the files, text is drawn in the system's font.
+pub fn load_fonts(mut window: ui.Window) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    // Linux looks for what a font lacks in one other font only, which has no Chinese, Japanese or Korean.
+    if std.os.target() is .Linux {
+        for name in ["Noto Sans CJK JP", "Noto Sans CJK SC", "Source Han Sans", "Noto Sans JP", "WenQuanYi Zen Hei", "Droid Sans Fallback"] { if window.font(vampi_client.WIDE_FACE, name, 0) { break } }
+    }
+    let .Some(dir) = font_folder() else { return false }
+    let all = true
+    for face in vampi_client.FONT_FACES..=255u8 {
+        let file = vampi_client.font_file(face)
+        if file == "" { continue }
+        all = window.font(face, "$dir/$file.ttf", 0) && all
+    }
+    all
+}
+
+priv fn font_folder() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("VAMPI_FONTS") is .Some(dir) { return .Some(dir) }
+    let home = program_folder()
+    for f in FONT_FOLDERS { if there("$home/$f") { return .Some("$home/$f") } }
+    .None
+}
+priv fn there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+
+/// The folder of the running program. Linux knows it; elsewhere it is in the name the program was started by.
+priv fn program_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let path = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { _ => std.sys.Env.arg(0) ?? "" }
+    let b = std.bytes.of_str(path)
+    let i = b.len()
+    while i > 0 && b[i - 1] != '/' && b[i - 1] != '\\' { i -= 1 }
+    if i == 0 { "." } else { std.text.from_utf8_lossy(b.view_of()[0..i - 1]) }
+}

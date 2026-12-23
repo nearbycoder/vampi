@@ -29,6 +29,13 @@ ui=$(find_ui)
 mkdir -p "$out" dist
 rm -rf "$out/ui"
 cp -R "$ui" "$out/ui"
+# The fonts of pages, by the number of their face.
+rm -rf "$out/fonts"
+mkdir "$out/fonts"
+awk 1 third-party/lucide-LICENSE third-party/fonts/*-LICENSE > "$out/fonts/LICENSES.txt"
+awk -F"[:' ]+" '/^  [0-9]/ { print $2, $3 }' apps/web/shell/faces.js | while read -r face file; do
+    cp "assets/fonts/native/$file.ttf" "$out/fonts/$face.ttf"
+done
 if [ -e assets/icon-1024.png ]; then cp assets/icon-1024.png $app/Assets.xcassets/AppIcon.appiconset/; fi
 if [ "$kind" = sources ]; then exit; fi
 

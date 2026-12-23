@@ -8,6 +8,7 @@
 
 #import "BloodApp.h"
 #import "BloodViewController.h"
+#import "../mac/ui_abi.h"
 
 enum { TELL_AWAKE = 1, TELL_ASLEEP = 2, TELL_LINK = 3, TELL_BACK = 4, TELL_ENTER = 5, TELL_PASTED = 6 };
 enum { EV_MOVE = 3, EV_DOWN = 4, EV_UP = 5, EV_BLUR = 12, EV_FOCUS = 13 };
@@ -20,6 +21,7 @@ static const size_t kJobStack = 4u << 20;
 
 // What BloodViewController.m declares privately and this file uses.
 @interface BloodSurface : UIView
+@property(nonatomic) UiMetal *renderer;
 @property(nonatomic) UITextField *input;
 @property(nonatomic) NSUInteger editorBytes;
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
@@ -187,7 +189,23 @@ void vampi_host_log(const uint8_t *bytes, uint64_t len) {
 
 // --- Touch ---
 
+// Tells the renderer which file each face of a page's font is: scripts/build-ios.sh puts them in the app by number.
+static void loadFonts(UiMetal *renderer) {
+    static UiMetal *told;
+    if (!renderer || renderer == told) return;
+    told = renderer;
+    for (NSString *path in [NSBundle.mainBundle pathsForResourcesOfType:@"ttf" inDirectory:@"fonts"]) {
+        NSData *name = [path dataUsingEncoding:NSUTF8StringEncoding];
+        uint32_t face = (uint32_t)path.lastPathComponent.stringByDeletingPathExtension.intValue;
+        if (!ui_metal_register_face(renderer, face, name.bytes, name.length, 0)) NSLog(@"Vampi: no font in %@", path);
+    }
+}
+
 @implementation VampiSurface
+- (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text {
+    loadFonts(self.renderer);
+    return [super send:kind mods:mods a:a b:b text:text];
+}
 - (void)tell:(uint32_t)kind of:(UITouch *)touch {
     CGPoint p = [touch locationInView:self];
     [self send:kind mods:0 a:(int32_t)lrint(p.x * 16) b:(int32_t)lrint(p.y * 16) text:nil];
