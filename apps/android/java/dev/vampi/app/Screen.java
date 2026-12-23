@@ -65,7 +65,8 @@ final class Screen extends SurfaceView implements SurfaceHolder.Callback2 {
         latest = Math.max(latest, now);
         double wait = Host.frame(latest, shown && ready);
         if (wait == 0) soon();
-        else if (wait > 0 && !queued) later.postDelayed(turn, (long) Math.ceil(wait));
+        // It counts from the picture's time, and the work on it has taken some of it.
+        else if (wait > 0 && !queued) later.postDelayed(turn, (long) Math.ceil(Math.max(latest + wait - Host.now(), 0)));
     }
 
     void shown(boolean is) {

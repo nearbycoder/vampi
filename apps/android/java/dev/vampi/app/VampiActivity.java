@@ -191,6 +191,12 @@ public final class VampiActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        Host.tell(Host.TELL_KEEP, ""); // onStop may come seconds later, or never.
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
         screen.shown(false);
         Host.tell(Host.TELL_ASLEEP, "");

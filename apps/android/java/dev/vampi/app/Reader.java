@@ -84,6 +84,9 @@ final class Reader extends AccessibilityNodeProvider {
             AccessibilityNodeInfo all = AccessibilityNodeInfo.obtain(screen);
             screen.onInitializeAccessibilityNodeInfo(all);
             for (Mark m : marks) all.addChild(screen, m.id);
+            all.setScrollable(true);
+            all.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            all.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
             return all;
         }
         Mark m = find(id);
@@ -132,6 +135,9 @@ final class Reader extends AccessibilityNodeProvider {
 
     @Override
     public boolean performAction(int id, int action, Bundle with) {
+        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+            return Host.tell(Host.TELL_TURN, action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ? "down" : "up") != 0;
+        }
         if (id == View.NO_ID) return screen.performAccessibilityAction(action, with);
         Mark m = find(id);
         if (m == null) return false;

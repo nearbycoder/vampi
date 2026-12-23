@@ -82,20 +82,21 @@ public final class PhoneTest extends Instrumentation {
 
     private String step(String line) throws Exception {
         int cut = line.indexOf(' ');
-        String verb = cut < 0 ? line : line.substring(0, cut), rest = cut < 0 ? "" : line.substring(cut + 1).trim();
+        String verb = cut < 0 ? line : line.substring(0, cut), rest = cut < 0 ? "" : line.substring(cut + 1);
         switch (verb) {
             case "open": return open(rest);
             case "agree": click(rest); return null;                       // a button of the system
             case "press": tap(find(rest, true)); return null;
             case "press?": { Rect r = seek(rest, true); if (r != null) tap(r); return r == null ? "not there" : null; }
             case "hold": hold(find(rest, false), 700); return null;
+            case "page": page(rest); return null;
             case "see": check(rest, () -> words().contains(rest)); return null;
             case "gone": check("no " + rest, () -> !words().contains(rest)); return null;
             case "names": return "\n" + words();
             case "field": tap(find(rest, true)); check("the keyboard", this::keyboard); return null;
-            case "type": input(c -> c.commitText(rest.replace("\\n", "\n"), 1)); return null;
+            case "type": input(c -> { c.finishComposingText(); c.commitText(rest.replace("\\n", "\n"), 1); }); return null;
             case "compose": for (int i = 1; i <= rest.length(); i++) { String part = rest.substring(0, i); input(c -> c.setComposingText(part, 1)); } input(InputConnection::finishComposingText); return null;
-            case "rub": input(c -> c.deleteSurroundingText(Integer.parseInt(rest), 0)); return null;
+            case "rub": input(c -> { c.finishComposingText(); c.deleteSurroundingText(Integer.parseInt(rest), 0); }); return null;
             case "enter": input(c -> c.performEditorAction(EditorInfo.IME_ACTION_GO)); return null;
             case "holds": check(rest, () -> rest.equals(text())); return null;
             case "clip": runOnMainSync(() -> clips().setPrimaryClip(ClipData.newPlainText("", rest))); return null;
@@ -248,6 +249,14 @@ public final class PhoneTest extends Instrumentation {
         return out;
     }
 
+    /** Turns the page as a screen reader does when it comes to the last thing on it. */
+    private void page(String way) {
+        for (AccessibilityNodeInfo n : screen()) {
+            if (n.isScrollable() && n.performAction(way.equals("up") ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return;
+        }
+        throw new AssertionError("nothing turns " + way);
+    }
+
     private String words() {
         StringBuilder out = new StringBuilder();
         for (AccessibilityNodeInfo n : screen()) {
@@ -284,11 +293,11 @@ public final class PhoneTest extends Instrumentation {
         AtomicReference<Rect> out = new AtomicReference<>();
         check("“" + name + "”", () -> { out.set(seek(name, acts)); return out.get() != null; });
         // It may still be moving into its place.
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0, same = 0; i < 40 && same < 4; i++) {
             SystemClock.sleep(50);
             Rect now = seek(name, acts);
-            if (now == null || now.equals(out.get())) break;
-            out.set(now);
+            same = now != null && now.equals(out.get()) ? same + 1 : 0;
+            if (now != null) out.set(now);
         }
         return out.get();
     }
