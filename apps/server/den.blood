@@ -30,7 +30,7 @@ priv linear struct Hall {
     zone: time.TimeZone
 }
 
-priv fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.Env } {
+fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.Env } {
     Hall {
         den: std.sync.Mutex.new(Den {})
         jobs: std.sync.Channel.unbounded()
@@ -44,14 +44,14 @@ priv fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.
 }
 
 /// Asks every thread to finish what it is doing and take no more.
-priv fn Hall.dismiss(h: Hall) {
+priv fn dismiss(h: Hall) {
     let left = std.sync.Mutex.with(h.den) { mut d => d.runs.clone() }
     for r in left { h.control.stop(r.run.chat) }
     h.jobs.close()
     h.reads.close()
 }
 
-priv fn Hall.release(move h: Hall) {
+priv fn release(move h: Hall) {
     let Hall { den, jobs, events, agents, reads, got, control, .. } = move h
     let _ = std.sync.Mutex.into_inner(move den)
     std.sync.Channel.release(move jobs)
@@ -62,9 +62,9 @@ priv fn Hall.release(move h: Hall) {
     harness.Control.release(move control)
 }
 
-priv fn Hall.is_dirty(h: Hall) -> bool { std.sync.Mutex.with(h.den) { mut d => d.dirty } }
+priv fn is_dirty(h: Hall) -> bool { std.sync.Mutex.with(h.den) { mut d => d.dirty } }
 
-priv fn Hall.mark(h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.dirty = true } }
+priv fn mark(h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.dirty = true } }
 
 /// Does the host's part of what an action asked for.
 priv fn perform(fx: Vec<coven.Effect>, h: Hall)
@@ -208,14 +208,14 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, std.sys.Clock, std.sys.Ra
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
         try {
-            if hear(h)? { h.mark() }
+            if hear(h)? { mark(h) }
             if h.agents.try_recv() is .Ok(found) {
                 note_agents(found)?
-                h.mark()
+                mark(h)
             }
             // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
-            if beats.fetch_add(1, .Relaxed) % (1000 / TICK_MS) == 0 && flow(h)? { h.mark() }
-            if h.is_dirty() { show(h)? }
+            if beats.fetch_add(1, .Relaxed) % (1000 / TICK_MS) == 0 && flow(h)? { mark(h) }
+            if is_dirty(h) { show(h)? }
         } catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
         .Continue
     }
