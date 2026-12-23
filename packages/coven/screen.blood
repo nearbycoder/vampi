@@ -19,9 +19,9 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
 /// read again.
 priv layer coven.Stored(chat: str, finds: bool): glamour.Records needs { sql.Db, crypt.Watch } {
     fn all(kind: str) -> Vec<std.json.Value> {
-        // A search keeps its own answer.
+        // A search keeps its own answer. The space keeps a view that reads from "asks c1 true" out of c1's list.
         if kind.starts_with(FOUND) { return find_chats(if finds { kind[FOUND.len()..kind.len()] } else { "" }) ?? [] }
-        let name = if kind == "messages" || kind == "asks" || !finds { "$kind $chat $finds" } else { kind.clone() }
+        let name = if kind == "messages" || kind == "asks" || !finds { "$kind $chat $finds" } else { "$kind " }
         let list = match crypt.Watch.recall(name) {
             .Some(kept) => move kept,
             .None => {
@@ -45,7 +45,11 @@ priv fn read_all(kind: str, chat: str, finds: bool) -> Vec<std.json.Value> needs
     // Questions of other chats are those chats' own.
     if kind == "asks" || (kind == "open_asks" && !finds) { return questions(chat)? }
     if kind == "views" { return view_rows()? }
-    if kind == "chats" { return chat_rows()? }
+    if kind == "chats" {
+        let rows = chat_rows()?
+        return if finds { rows } else { [ if glamour.str_at(c, "id") == chat { c.clone() } else { crypt.merge(c, one("title", text("Another chat"))) } for c in rows ] }
+    }
+    if kind == "devices" && !finds { return [ crypt.merge(d, one("name", text("A device"))) for d in crypt.all(kind)? ] }
     if kind == "catalog" { return catalog()? }
     if is_tide(kind) { return tides(kind)? }
     if made_kind(kind)? is .Some(rows) { return rows }
@@ -168,7 +172,13 @@ priv fn canvas(seat: std.json.Value, view: std.json.Value) -> std.json.Value nee
     }
     shell = with_calls(shell, seat)?
     let s = scope_for(seat, view)?
-    provide { coven.Stored(glamour.str_at(seat, "chat"), true) } { glamour.resolve(mut s, shell, glamour.at(view, "root"), from) }
+    provide { coven.Stored(glamour.str_at(seat, "chat"), true) } {
+        let drawn = glamour.resolve(mut s, shell, glamour.at(view, "root"), from)
+        if !lets_any(drawn) { return drawn }
+        let seen: Vec<str> = []
+        read_in(drawn, mut seen)
+        honest(seat, drawn, seen)?
+    }
 }
 
 /// The whole screen for `who`, ready to draw: `{"view","title","theme","look","root"}`, and

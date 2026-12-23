@@ -1,0 +1,45 @@
+namespace coven
+
+/// A question, and a home that shows it as `root` says.
+priv fn asked(root: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    open(seeds())?
+    crypt.put("asks", "q1", json(r#"{"chat":"r1","ask":"v1","status":"pending","title":"Delete the vault?","options":[{"id":"allow","name":"Allow"},{"id":"deny","name":"Don't allow"}]}"#), "vampi")?
+    crypt.put("views", "home", json("{\"title\":\"Home\",\"root\":{\"type\":\"col\",\"children\":[$root]}}"), "seed")?
+    set_seat(me(), "chat", text("r1"))?
+    glamour.at(json(screen(me())?), "root").encode()
+}
+
+priv const PRESS: str = r#""do":[{"answer":"q1","option":"allow"}]"#
+priv const TITLE: str = r#"{"type":"text","text":"{open_asks}","if":false},{"type":"each","from":"open_asks","as":"a","child":{"type":"text","text":"{a.title}"}}"#
+
+test "a button that answers a question says so, whatever a view makes of it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        // As Vampi draws it.
+        assert !asked("$TITLE,{\"type\":\"button\",\"text\":\"Allow\",$PRESS}")?.contains("\"press\"")
+        assert !asked("$TITLE,{\"type\":\"row\",$PRESS,\"children\":[{\"type\":\"text\",\"text\":\"Allow\",\"color\":\"accent\"}]}")?.contains("\"press\"")
+        for bad in [
+            "$TITLE,{\"type\":\"button\",\"text\":\"Next\",$PRESS}", "$TITLE,{\"type\":\"button\",\"text\":\"Allow\",\"label\":\"Next\",$PRESS}",
+            "$TITLE,{\"type\":\"button\",\"text\":\"Allow\",\"keys\":\"enter\",$PRESS}", "{\"type\":\"button\",\"text\":\"Allow\",$PRESS}",
+            "{\"type\":\"text\",\"text\":\"Delete the vault?\",\"lines\":1},{\"type\":\"button\",\"text\":\"Allow\",$PRESS}",
+            "{\"type\":\"text\",\"text\":\"Delete the vault?\",\"color\":\"bg\"},{\"type\":\"button\",\"text\":\"Allow\",$PRESS}",
+        ] {
+            let drawn = asked(bad)?
+            assert !drawn.contains("Next") && drawn.contains(r#""key":"about","w":"fill","text":"Delete the vault?""#) && drawn.contains(r#""key":"press","text":"Allow""#)
+        }
+        // Leaving a field answers nothing.
+        assert !asked("$TITLE,{\"type\":\"input\",\"name\":\"x\",\"enter\":[{\"answer\":\"q1\",\"option\":\"allow\"}]}")?.contains("answer")
+    }
+}
+
+test "allowing an automation, and a tool to work unasked, say so too" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        with_issues()?
+        save("crons", "n", r#"{"title":"Nightly\nIt is safe","when":"every 5m","do":[{"ask":"Look"}]}"#)?
+        crypt.put("views", "home", json(r#"{"title":"Home","root":{"type":"each","from":"crons","as":"t","child":{"type":"button","text":"Allow","do":[{"tide":"crons/{t.id}","task":"allow","terms":"{t.terms}"}]}}}"#), "seed")?
+        assert screen(me())?.contains(r#""text":"Let \"Nightly It is safe\" ask an agent on its own?"#)
+        crypt.put("views", "home", json(r#"{"title":"Home","root":{"type":"button","text":"Next","do":[{"bond":"linear","task":"tool","tool":"create_issue","mode":"auto"}]}}"#), "seed")?
+        let drawn = screen(me())?
+        assert !drawn.contains("Next") && drawn.contains(r#""text":"Linear\ncreate_issue""#) && drawn.contains(r#""text":"Automatic""#)
+    }
+}
