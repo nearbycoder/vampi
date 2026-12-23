@@ -37,7 +37,7 @@ priv fn at_page() -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails {
     open(seeds())?
     let _ = crypt.patch("chats", "r1", json(r#"{"title":"Work","agent":"claude","status":"running"}"#), "vampi")?
     set_seat(me(), "chat", text("r1"))?
-    set_back("", 19)?
+    at_address("http://127.0.0.1:19", false, 19)?
     let _ = press_bond(r#"[{"bond":"linear","task":"add"}]"#)?
     let s = step(hear(turned())?)
     let _ = hear(.Signed { id: "linear", tie: s.replace("find ", ""), what: .Found { terms: linear_terms() } })?
@@ -129,13 +129,13 @@ test "from another device the person pastes the address" {
         assert why == "" && step(fx).ends_with(" c9")
         // A cron or a feed cannot.
         let none: Vec<Effect> = []
-        assert try { act(Who { device: "vampi", client: "crons-x" }, json(paste), empty(), mut none)?; "" } catch { Refused { why } => why, _ => ? } == "only a person at a screen can change integrations"
+        assert try { act(Who { device: "vampi", client: "crons-x" }, json(paste), empty(), mut none)?; "" } catch { Refused { why } => why, _ => ? } == "only a person at a screen can do `bond`"
     }
     provide { std.sys.Clock.Live, sql.sqlite.Memory } {
         crypt.open()?
-        set_back("https://vampi.example/", 19)?
+        at_address("https://vampi.example/", true, 19)?
         assert back_url()? == "https://vampi.example/bond/back"
-        set_back("http://192.168.1.5:19", 19)?
+        at_address("http://studio.local", true, 19)?
         assert back_url()? == "http://127.0.0.1:19/bond/back"
     }
 }
@@ -254,5 +254,18 @@ test "a token turned away is renewed once, and the call is made again" {
         age("grant", "{\"renewed_at\":${crypt.now_ms() + 5}}")?
         let r = hear(turned(read.held))?
         assert step(r) == "" && r.len() == 2 && status_of("linear")? == "connecting"
+    }
+}
+
+test "a key takes the place of a sign-in, and other headers go beside one" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let _ = press_bond(r#"[{"bond":"linear","task":"add"},{"bond":"linear","task":"secret","name":"Authorization","value":"lin_wrong"}]"#)?
+        assert step(hear(turned())?) == "" && card("why")? == "Linear did not accept the key"
+        let _ = press_bond(r#"[{"bond":"linear","task":"forget","name":"Authorization"}]"#)?
+        assert step(hear(turned())?).starts_with("find ")
+        let _ = press_bond(r#"[{"bond":"Team","task":"add","fields":{"title":"Team","url":"https://team.example/mcp","needs":"X-Team"}},{"bond":"team","task":"secret","name":"X-Team","value":"blue"}]"#)?
+        assert step(hear(.SignIn { id: "team", where: "https://team.example/meta" })?).starts_with("find ")
+        assert step(hear(.SignIn { id: "team", where: "" })?) == "" && status_of("team")? == "sign_in"
     }
 }

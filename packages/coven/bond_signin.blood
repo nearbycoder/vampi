@@ -18,12 +18,11 @@ priv const STEP_MS: i64 = 120_000
 /// Where a browser goes back to. A machine with a public https address is reached there from any
 /// device. Otherwise only a browser on this very machine gets back by itself; from another device
 /// the person copies the address they ended on.
-pub fn set_back(public: str, port: u16) needs { sql.Db } fails { sql.Error } {
-    let base = if public.starts_with("https://") { if public.ends_with("/") { public[0..public.len() - 1].clone() } else { public.clone() } } else { "http://127.0.0.1:$port" }
-    crypt.set_meta("back_url", "$base/bond/back")?
+priv fn back_url() -> str needs { sql.Db } fails { sql.Error } {
+    let address = crypt.meta("address")? ?? ""
+    if !address.starts_with("https://") { return "http://127.0.0.1:${crypt.meta("port")? ?? "1897"}/bond/back" }
+    "${if address.ends_with("/") { address[0..address.len() - 1].clone() } else { address }}/bond/back"
 }
-
-priv fn back_url() -> str needs { sql.Db } fails { sql.Error } { crypt.meta("back_url")? ?? "http://127.0.0.1:1897/bond/back" }
 
 /// What the page says that a person lands on after signing in.
 pub struct Landing { title: str, words: str }
@@ -37,19 +36,24 @@ priv fn on_turned_away(b: std.json.Value, where: str, scope: str, call: str, mut
     let notes = bond_notes(id)?
     note_bond(id, one("where", text(where)))?
     let s = glamour.at(notes, "signing")
-    if has_key(notes) {
+    if has_key(notes, where.len() > 0) {
         // Trying again changes nothing until the person does something, so it waits for them.
-        let signs_in = glamour.truthy(glamour.at(from_catalog(id) ?? empty(), "sign_in")) || where.len() > 0
-        wants_person(id, if signs_in { "$title did not accept the key. Check it, or sign in" } else { "$title did not accept the key" })?
+        wants_person(id, "$title did not accept the key")?
     } else if glamour.at(notes, "grant").is_object() { on_stale(b, glamour.at(notes, "grant"), call, mut fx)? }
     else if glamour.str_at(s, "stage") == "waiting" && int_at(s, "until") > crypt.now_ms() { show_page(b, s)? }
     else if glamour.truthy(glamour.at(notes, "asked")) { find_sign_in(b, where, scope, mut fx)? }
     else { wants_person(id, "Sign in to $title to connect")? }
 }
 
-/// Whether the person gave a key that is sent with every request, and not only one for signing in.
-priv fn has_key(notes: std.json.Value) -> bool {
-    if glamour.at(notes, "keys") is .Object { keys, .. } { for i in 0..keys.len() { if !is_sign_in_key(keys.get(i)) { return true } } }
+/// Whether the person gave a key that the server just turned away. When it `signs_in`, only one in the
+/// header of a token takes the place of a sign-in: others, such as a team's name, go beside it.
+priv fn has_key(notes: std.json.Value, signs_in: bool) -> bool {
+    if glamour.at(notes, "keys") is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            if !is_sign_in_key(name) && (!signs_in || name.lower() == "authorization") { return true }
+        }
+    }
     false
 }
 

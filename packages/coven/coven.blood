@@ -14,6 +14,8 @@ pub enum Effect {
     Fetch { feed: str, source: std.json.Value, state: str }
     /// Look for, install, update or sign in to an agent, then call [[on_news]]. See [[setup]].
     Chore { agent: str, task: str, value: str }
+    /// Write a copy of the database to the data folder, then call [[on_copy]].
+    Copy
     /// Talk to a connected server, then call [[on_reply]].
     Bond { errand: bond.Errand }
     /// Do a step of a sign-in, then call [[on_reply]].
@@ -62,6 +64,7 @@ pub fn open(seeds: Vec<Seed>) needs { sql.Db, std.sys.Clock, std.sys.Random } fa
     if crypt.meta("env_id")? is .None { crypt.set_meta("env_id", std.enc.hex_str(random(12)?))? }
     for s in seeds {
         let body = std.json.Value.parse(s.body) ?? std.json.Value.Null
+        keep_original(s, body)?
         let mark = "seed:${s.kind}/${s.id}"
         let now = digest(body.encode())
         let was = crypt.meta(mark)?
@@ -77,6 +80,7 @@ pub fn open(seeds: Vec<Seed>) needs { sql.Db, std.sys.Clock, std.sys.Random } fa
     recover_agents()?
     recover_tides()?
     recover_bonds()?
+    recover_devices()?
 }
 
 priv fn without_id(v: std.json.Value) -> std.json.Value { crypt.merge(v, one("id", .Null)) }
@@ -167,8 +171,9 @@ priv fn seat_name(who: Who) -> str { "client:${who.device}:${who.client}" }
 
 /// What the server remembers for one screen: open view, current chat, size and live state.
 pub fn seat(who: Who) -> std.json.Value needs { sql.Db } fails { sql.Error } {
-    if crypt.meta(seat_name(who))? is .Some(raw) { return std.json.Value.parse(raw) ?? empty() }
+    if crypt.meta(seat_name(who))? is .Some(raw) { return crypt.set_field(std.json.Value.parse(raw) ?? empty(), "device", text(who.device)) }
     let o = std.json.object()
+    o.push("device", text(who.device))
     o.push("view", text("home"))
     // A new screen joins the latest chat, so a phone picks up where the laptop left off. Work
     // nobody watches gets a chat of its own.

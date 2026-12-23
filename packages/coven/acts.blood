@@ -2,7 +2,7 @@ namespace coven
 
 /// Kinds only the server writes. Agents never may, or one could mark its own permission question
 /// as answered; people reach them through their own actions such as `ask`.
-priv fn is_kept(kind: str) -> bool { !crypt.is_journaled(kind) || kind == "catalog" }
+priv fn is_kept(kind: str) -> bool { !crypt.is_journaled(kind) || kind == "catalog" || is_made(kind) }
 
 priv fn check_name(kind: str, id: str) fails { Refused } {
     if !crypt.is_name(kind) { fail Refused { why: "`$kind` is not a usable kind; use letters, digits, - and _" } }
@@ -13,6 +13,7 @@ priv fn check_name(kind: str, id: str) fails { Refused } {
 priv fn view_problems(id: str, view: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     if view.get_view("title") is .None { out.push("the view needs a `title`") }
+    if glamour.str_at(view, "about").len() > 48 { out.push("`about` is one short line on Home: at most 48 letters") }
     let .Some(root) = view.get_view("root") else {
         out.push("the view needs a `root` node")
         return out
@@ -36,7 +37,7 @@ pub fn write(kind: str, id: str, fields: std.json.Value, author: str, chat: str 
         if id.len() == 0 { fail Refused { why: "a view needs an id" } }
         let next = crypt.merge(crypt.get(kind, id)? ?? empty(), fields)
         let bad = view_problems(id, next)
-        bond_view_problems(id, next, mut bad)?
+        hand_problems(id, next, mut bad)?
         if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     }
     if is_tide(kind) {
@@ -53,6 +54,7 @@ pub fn remove(kind: str, id: str, author: str) needs { sql.Db, std.sys.Clock } f
     check_name(kind, id)?
     if is_kept(kind) { fail Refused { why: "`$kind` belongs to Vampi and cannot be deleted directly" } }
     if kind == "views" && (id == "shell" || id == "home") { fail Refused { why: "`$id` is needed; change it instead" } }
+    if is_tide(kind) { close_own_asks(kind, id)? }
     crypt.delete(kind, id, author)?
 }
 
@@ -96,26 +98,33 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
     needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused }
 {
     let verb = match a { .Object { keys, .. } => if keys.len() > 0 { keys.get(0).clone() } else { "" }, _ => "" }
+    // Feeds and crons run as this device.
+    let alone = who.device == "vampi"
+    if alone && !is_quiet(a) { fail Refused { why: "only a person at a screen can do `$verb`" } }
+    let by = if alone { who.client.clone() } else { "you" }
     if has(a, "add") {
         if is_blank_draft(glamour.at(raw, "fields"), glamour.at(a, "fields")) { return }
-        let _ = write(glamour.str_at(a, "add"), glamour.str_at(a, "id"), glamour.at(a, "fields"), "you", glamour.str_at(seat(who)?, "chat"))?
+        let _ = write(glamour.str_at(a, "add"), glamour.str_at(a, "id"), glamour.at(a, "fields"), by, glamour.str_at(seat(who)?, "chat"))?
     } else if has(a, "put") {
         let (kind, id) = split_ref(glamour.str_at(a, "put"))?
-        let _ = write(kind, id, glamour.at(a, "fields"), "you", glamour.str_at(seat(who)?, "chat"))?
+        let _ = write(kind, id, glamour.at(a, "fields"), by, glamour.str_at(seat(who)?, "chat"))?
     } else if has(a, "del") {
         let (kind, id) = split_ref(glamour.str_at(a, "del"))?
-        if kind == "chats" { delete_chat(id, mut fx)? }
+        if alone { remove(kind, id, by)? }
+        else if kind == "chats" { delete_chat(id, mut fx)? }
         else if kind == "devices" { crypt.delete(kind, id, "you")? }
         else { remove(kind, id, "you")? }
     } else if has(a, "toggle") {
         let (kind, id) = split_ref(glamour.str_at(a, "toggle"))?
         let field = glamour.str_at(a, "field")
         let now = glamour.truthy(glamour.at(crypt.get(kind, id)? ?? empty(), field))
-        let _ = write(kind, id, one(field, flag(!now)), "you")?
+        let _ = write(kind, id, one(field, flag(!now)), by)?
     } else if has(a, "set") {
         set_state(who, glamour.at(a, "set"))?
+        if glamour.str_at(glamour.at(a, "set"), "section") == "agents" { check_usage(mut fx)? }
     } else if has(a, "go") {
         go(who, glamour.str_at(a, "go"))?
+        if glamour.str_at(a, "go").starts_with("settings") { check_usage(mut fx)? }
     } else if has(a, "ask") {
         ask(who, glamour.str_at(a, "ask"), glamour.str_at(a, "about"), mut fx)?
     } else if has(a, "stop") {
@@ -154,7 +163,17 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
     } else if has(a, "bond") {
         bond_task(who, a, mut fx)?
     } else if has(a, "undo") {
-        let _ = crypt.undo()?
+        undo_what(glamour.at(a, "undo"))?
+    } else if has(a, "tide") {
+        tide_task(glamour.str_at(a, "tide"), a)?
+    } else if has(a, "machine") {
+        rename_machine(glamour.str_at(a, "machine"))?
+    } else if has(a, "look") {
+        set_look(glamour.at(a, "look"))?
+    } else if has(a, "original") {
+        restore(glamour.str_at(a, "original"))?
+    } else if has(a, "backup") {
+        fx.push(.Copy)
     } else if has(a, "answer") {
         answer(glamour.str_at(a, "answer"), glamour.str_at(a, "option"), mut fx)?
     } else if has(a, "invite") {
