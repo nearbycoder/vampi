@@ -1,0 +1,149 @@
+namespace lair
+
+/// One connection in each state, and services that connect in each way. `odd` is in a group the view
+/// does not know.
+priv const BONDED: str = r##"{
+  "bonds": [
+    {"id":"linear","title":"Linear","via":"http","url":"https://mcp.linear.app/mcp","on":true,"status":"ready","needs":[{"name":"Authorization","label":"API key","optional":true,"set":false}],
+     "tools":[{"name":"create_issue","about":"Creates one","writes":true,"mode":"ask"},{"name":"delete_issue","about":"Deletes one","writes":true,"mode":"off"},{"name":"list_issues","about":"Lists them","writes":false,"mode":"auto"}]},
+    {"id":"notion","title":"Notion","via":"http","on":true,"status":"sign_in","link":"https://notion.example/go","needs":[{"name":"Authorization","label":"Token","optional":true,"set":false}],"tools":[]},
+    {"id":"sentry","title":"Sentry","via":"http","on":true,"status":"sign_in","link":"","needs":[],"tools":[]},
+    {"id":"github","title":"GitHub","via":"http","on":true,"status":"sign_in","link":"","why":"GitHub did not accept the key","needs":[{"name":"Authorization","label":"Token","set":true}],"tools":[]},
+    {"id":"asana","title":"Asana","via":"http","on":true,"status":"sign_in","link":"","needs":[{"name":"client_id","label":"Client ID","set":true},{"name":"client_secret","label":"Client secret","set":true}],"tools":[]},
+    {"id":"slack","title":"Slack","via":"http","on":false,"status":"off","why":"Needs Client ID and Client secret","needs":[{"name":"client_id","label":"Client ID","set":false},{"name":"client_secret","label":"Client secret","set":false}],"tools":[]},
+    {"id":"broken","title":"Broken","via":"stdio","command":"npx","args":["-y","it"],"on":true,"status":"failed","why":"`npx` is not installed","needs":[],"tools":[]},
+    {"id":"waking","title":"Waking","via":"http","on":true,"status":"failed","why":"","needs":[],"tools":[]},
+    {"id":"exa","title":"Exa","via":"http","on":false,"status":"off","why":"","needs":[],"tools":[]},
+    {"id":"my-server","title":"My Server","via":"http","on":false,"status":"off","why":"","needs":[],"tools":[]}
+  ],
+  "catalog": [
+    {"id":"todoist","title":"Todoist","about":"To-dos","icon":"check","group":"Work","via":"http","sign_in":true},
+    {"id":"wiki","title":"Wiki","about":"Public repositories","icon":"book","group":"Code","via":"http"},
+    {"id":"maps","title":"Maps","about":"Places","icon":"globe","group":"Search","via":"http","site":"https://maps.example","needs":[{"name":"X-Key","label":"API key","about":"From the console"}]},
+    {"id":"box","title":"Box","about":"Files","icon":"folder","group":"Files","via":"http","sign_in":true,"needs":[{"name":"client_id","label":"Client ID"},{"name":"client_secret","label":"Client secret"}]},
+    {"id":"odd","title":"Odd","about":"Something new","icon":"globe","group":"A new group","via":"http"},
+    {"id":"linear","title":"Linear","about":"Issues","icon":"check","group":"Work","via":"http","sign_in":true,"added":true}
+  ]
+}"##
+
+/// Integrations for a screen `width` wide whose live state is `state`.
+priv fn bonded(state: str, width: u64) -> str needs { glamour.Records } {
+    let s = glamour.Scope.new()
+    s.bind("state", json(state))
+    s.bind("env", json(r##"{"name":"Studio"}"##))
+    s.bind("screen", json("{\"width\":$width,\"height\":800,\"narrow\":${if width < 720 { "true" } else { "false" }}}"))
+    s.bind("view", json(r##"{"id":"settings","title":"Settings"}"##))
+    glamour.resolve(mut s, glamour.at(view("settings-bonds"), "root"), .Null).encode()
+}
+
+/// The list row of the connection called `title`.
+priv fn row_of(list: str, title: str) -> str {
+    let from = list.find("\"label\":\"Open $title, ") ?? return ""
+    let end = list.find_from("\"type\":\"divider\"", from) ?? list.len()
+    list[from..end].clone()
+}
+
+test "each state is said in words and offers the one action it needs" {
+    provide { glamour.Records.Fixed(records(BONDED)) } {
+        let list = bonded("{}", 1440)
+        for (title, word, act) in [
+            ("Linear", "Connected, 3 tools", ""),
+            ("Notion", "Sign in needed", "Sign in"),
+            ("Sentry", "Sign in needed", "Sign in"),
+            ("GitHub", "Key not accepted", "Change key"),
+            // Its keys belong to the sign-in, so nothing is wrong with them.
+            ("Asana", "Sign in needed", "Sign in"),
+            ("Slack", "Setup needed", "Set up"),
+            ("Broken", "Failed", "Try again"),
+            // Opening again after a restart, which is no failure.
+            ("Waking", "Connecting", "Cancel"),
+            ("Exa", "Off", "Turn on"),
+        ] {
+            let row = row_of(list, title)
+            assert row.contains("\"text\":\"$word\"")
+            assert times(row, r##""type":"button""##) == (if act.len() > 0 { 1 } else { 0 })
+            assert act.len() == 0 || row.contains("\"text\":\"$act\"")
+        }
+        // A server that already gave a page to sign in on is not started over.
+        assert !row_of(list, "Notion").contains(r##""task":"connect""##) && row_of(list, "Sentry").contains(r##""task":"connect""##)
+    }
+}
+
+test "a connection's page shows what its state needs, at every width" {
+    provide { glamour.Records.Fixed(records(BONDED)) } {
+        for width in WIDTHS {
+            for (id, part) in [
+                ("linear", "create_issue"), ("notion", "https://notion.example/go"), ("sentry", r##"{"bond":"sentry","task":"connect"}"##), ("github", r##""name":"bond_key""##),
+                ("slack", r##""name":"bond_key_2""##), ("broken", "`npx` is not installed"), ("waking", "Waiting for Waking"), ("exa", "Turn on"),
+                // The title a person typed finds a server of their own.
+                ("My Server", r##"{"bond":"my-server","task":"connect"}"##),
+            ] {
+                let out = bonded("{\"bond\":\"$id\"}", width)
+                assert out.contains(part)
+                let filled = out.replace("{form.", "")
+                for mark in ["{b.", "{k1.", "{k2.", "{t.", "{n.", "{state.", "\"when\"", "@"] { assert !filled.contains(mark) }
+            }
+        }
+    }
+}
+
+test "the catalog says how each service connects, and shows groups it does not know" {
+    provide { glamour.Records.Fixed(records(BONDED)) } {
+        let out = bonded(r##"{"bond":"+"}"##, 390)
+        assert out.contains("Sign in to Todoist") && out.contains("Connect Wiki") && out.contains(r##""text":"Add key""##) && out.contains("Set up Box")
+        assert out.contains("Connect Odd") && !out.contains("Sign in to Linear")
+        // What services do counts only when no title matches.
+        let found = bonded(r##"{"bond":"+","catalog_q":"box"}"##, 390)
+        assert found.contains("Set up Box") && !found.contains("Connect Wiki")
+        assert bonded(r##"{"bond":"+","catalog_q":"places"}"##, 390).contains("Set up Maps")
+        assert bonded(r##"{"bond":"+","catalog_q":"zzz"}"##, 390).contains("Nothing here matches")
+    }
+    // With nothing connected the catalog is the first thing to see, and without one there is a way on.
+    provide { glamour.Records.Fixed(records("{}")) } { assert bonded("{}", 390).contains("Your own MCP server") }
+}
+
+test "a key is asked for once, hidden, and stored before the page opens" {
+    provide { glamour.Records.Fixed(records(BONDED)) } {
+        let one = bonded(r##"{"bond":"+","part":"add:maps"}"##, 1440)
+        assert one.contains(r##""do":[{"bond":"maps","task":"add"},{"bond":"maps","task":"secret","name":"X-Key","value":"{form.bond_key}"}"##)
+        assert times(one, r##""secret":true"##) == 1 && one.contains("https://maps.example")
+        let two = bonded(r##"{"bond":"+","part":"add:box"}"##, 1440)
+        assert times(two, r##""secret":true"##) == 2 && two.contains(r##""name":"client_secret","value":"{form.bond_key_2}"##)
+        // One already here is not added again.
+        assert !bonded(r##"{"bond":"github"}"##, 1440).contains(r##""task":"add""##)
+    }
+}
+
+test "tools that change things can be set at once, and one by one" {
+    provide { glamour.Records.Fixed(records(BONDED)) } {
+        let out = bonded(r##"{"bond":"linear","part":"tool:create_issue"}"##, 1440)
+        assert out.contains(r##"{"bond":"linear","task":"tools","writes":true,"mode":"ask"}"##)
+        assert times(out, r##"{"bond":"linear","task":"tool","tool":"create_issue""##) == 3 && !out.contains(r##""tool":"list_issues""##)
+        assert (out.find("2 tools that change things") ?? 0) < (out.find("1 tool that only reads") ?? 0)
+    }
+}
+
+test "a very long list of tools starts short, opens, and stays under what a screen may hold" {
+    let tools: Vec<str> = []
+    for i in 0..400u64 { tools.push("{\"name\":\"tool_$i\",\"about\":\"Does it\",\"writes\":${if i % 2 == 0 { "true" } else { "false" }},\"mode\":\"ask\"}") }
+    let many = "{\"bonds\":[{\"id\":\"big\",\"title\":\"Big\",\"on\":true,\"status\":\"ready\",\"needs\":[],\"tools\":[${std.text.join(tools, ",")}]}]}"
+    provide { glamour.Records.Fixed(records(many)) } {
+        assert times(bonded(r##"{"bond":"big"}"##, 390), "Does it") == 20
+        let all = bonded(r##"{"bond":"big","tool_all":"yes"}"##, 390)
+        // The end of the page is still there.
+        assert times(all, "Does it") == 300 && all.contains("The first 150 of 200") && all.contains("Remove Big")
+        assert times(bonded(r##"{"bond":"big","tool_q":"tool_39"}"##, 390), "Does it") == 11
+    }
+}
+
+test "every icon Integrations names is one we draw" {
+    provide { glamour.Records.Fixed(records(BONDED)) } {
+        for state in ["{}", r##"{"bond":"+"}"##, r##"{"bond":"linear"}"##, r##"{"bond":"notion"}"##] {
+            let parts = bonded(state, 390).split(r##""type":"icon","##)
+            for i in 1..parts.len() {
+                let at = (parts[i].find(r##""name":""##) ?? 0) + 8
+                assert icon(parts[i][at..parts[i].find_from("\"", at) ?? at].clone()) is .Some(_)
+            }
+        }
+    }
+}
