@@ -24,7 +24,7 @@ const hueOf = (id, pages) => { const i = pages.findIndex(p => p.id === id); retu
 const iconOf = (id, pages) => PLACES.find(p => p[0] === id)?.[1] ?? pages.find(p => p.id === id)?.icon ?? 'file'
 const nameOf = (id, pages) => PLACES.find(p => p[0] === id)?.[2] ?? pages.find(p => p.id === id)?.title ?? id.split('/').pop().replaceAll('-', ' ')
 const STRIP = 92, HEAD = 52
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The columns that are open, in their order. What is opened goes to the right of the one in use, unless it has a column already.
 function useColumns(frame) {

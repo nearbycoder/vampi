@@ -20,7 +20,7 @@ export const style = {
   shadow: { card: null, pop: { y: 18, blur: 60, color: '#1a201a33' } }, chart: ['accent', '#b0713f', '#4e8a86', '#a5536e', '#7f8a45', '#4f584d'], motion: 'smooth',
 }
 const LINE = 52
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 function Title({ frame, size }) {
   return <Stack w="hug"><Row h={44} gap={8} pad={[12, 0]} radius={12} hover={{ bg: 'raised' }} label={`${frame.title}: page menu`} onPress={() => frame.setMenu(frame.menu ? '' : 'main')}><Text size={size} weight={600} lines={1}>{frame.title}</Text><Icon name="chevron-up" size={14} color="muted" /></Row>{frame.menu && <PageMenu frame={frame} />}</Stack>

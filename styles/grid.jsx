@@ -20,7 +20,7 @@ export const style = {
 const HEAD = '#eceef1', EDGE = '#b9bfc6', ROW = 28, NUM = 40, COL = 100, A = 128, B = 90
 const PLACES = [['home', 'Home'], ['chat', 'Chats'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']]
 const letter = n => (n < 26 ? '' : String.fromCharCode(64 + Math.floor(n / 26))) + String.fromCharCode(65 + (n % 26))
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The letters over the columns, and the numbers down the side. What the open range covers is lit.
 const Letters = ({ xs, lit, h = 24 }) => <Row w="fill" h={h} gap={0} bg={HEAD} border={EDGE} borders="b">{xs.map((w, i) => <Stack key={i} w={w} h={h} align="center" justify="center" bg={lit(i) ? '#f3dbe8' : undefined} border={i ? EDGE : undefined} borders="l"><Text size={12} weight={lit(i) ? 700 : 500} color={lit(i) ? 'accent' : 'muted'}>{letter(i)}</Text></Stack>)}</Row>

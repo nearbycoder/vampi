@@ -39,7 +39,7 @@ function usePlane(frame) {
 }
 
 // How high the page may be: a number while nothing stands above or below it, so that it is composed for exactly that room.
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 function Dots({ w, h, x, y }) {
   const step = 26, ox = ((x % step) + step) % step, oy = ((y % step) + step) % step
@@ -105,9 +105,11 @@ function Plane({ frame }) {
   const wait = plane.asks > 0 && <Row h={phone ? 44 : 34} pad={[12, 0]} radius={8} bg="accent" label="Open questions" onPress={() => frame.go('questions')}><Text size={13} weight={600} color="onAccent" lines={1}>{plane.asks === 1 ? 'One question' : `${plane.asks} questions`}</Text></Row>
   return (
     <Stack w="fill" h={H} bg={PLANE} color={INK} clip={!frame.menu && !frame.over}>
-      <Stack x={0} y={0} w={W} h={H} cursor="grab" onDrag={slide} label="The plane: drag to move over it"><Dots w={W} h={H} x={far ? W / 2 - v.x * z : pan.x} y={far ? H / 2 - v.y * z : pan.y} /></Stack>
-      {far && [['Vampi', PLACES.map(p => p[0])], ['Pages', cards.filter(c => c.kind === 'page').map(c => c.id)], ['Chats', cards.filter(c => c.kind === 'chat').map(c => c.id)]].map(([t, ids]) => { const own = cards.filter(c => ids.includes(c.id)); if (!own.length) return null; const p = at({ x: Math.min(...own.map(c => c.x - c.w / 2)), y: Math.min(...own.map(c => c.y - c.h / 2)) }); return <Text key={t} x={Math.round(p.x)} y={Math.round(p.y - 26 - 22 * z)} font="grotesk" size={Math.round(18 + 12 * z)} weight={600} leading={1} lines={1} color={INK}>{t}</Text> })}
-      {cards.filter(c => far || c !== cur).map(c => { const p = far ? at(c) : near(c); return p.x < -200 || p.x > W + 200 || p.y < -200 || p.y > H + 200 ? null : <PlaneCard key={c.id} c={c} {...p} z={far ? z : 1} on={far && c === chosen} tip={!far} flip={!far && c.x < cur.x} onPress={() => plane.open(c)} onDrag={far ? carry(c) : undefined} /> })}
+      <Stack x={0} y={0} w={W} h={H} clip>
+        <Stack x={0} y={0} w={W} h={H} cursor="grab" onDrag={slide} label="The plane: drag to move over it"><Dots w={W} h={H} x={far ? W / 2 - v.x * z : pan.x} y={far ? H / 2 - v.y * z : pan.y} /></Stack>
+        {far && [['Vampi', PLACES.map(p => p[0])], ['Pages', cards.filter(c => c.kind === 'page').map(c => c.id)], ['Chats', cards.filter(c => c.kind === 'chat').map(c => c.id)]].map(([t, ids]) => { const own = cards.filter(c => ids.includes(c.id)); if (!own.length) return null; const p = at({ x: Math.min(...own.map(c => c.x - c.w / 2)), y: Math.min(...own.map(c => c.y - c.h / 2)) }); return <Text key={t} x={Math.round(p.x)} y={Math.round(p.y - 26 - 22 * z)} font="grotesk" size={Math.round(18 + 12 * z)} weight={600} leading={1} lines={1} color={INK}>{t}</Text> })}
+        {cards.filter(c => far || c !== cur).map(c => { const p = far ? at(c) : near(c); return p.x < -200 || p.x > W + 200 || p.y < -200 || p.y > H + 200 ? null : <PlaneCard key={c.id} c={c} {...p} z={far ? z : 1} on={far && c === chosen} tip={!far} flip={!far && c.x < cur.x} onPress={() => plane.open(c)} onDrag={far ? carry(c) : undefined} /> })}
+      </Stack>
       {!far && (
         <Row key="near" x={mx + pan.x} y={top + pan.y} w={sw} h={sh} gap={phone ? 0 : 14} align="stretch">
           <Col w={sw - (dock ? dock + 14 : 0)} h={sh} gap={0} bg="surface" radius={12} shadow="pop" clip={!frame.menu} enter="pop">

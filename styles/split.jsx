@@ -19,7 +19,7 @@ export const style = {
 }
 const GAP = 5, BACK = '#141618', HEAD = 28, BAR = 30
 const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // ---- the division: a leaf is a pane's number, a branch is { d: 'x' or 'y', r: the share of the first, a, b }
 const leaves = t => (typeof t === 'number' ? [t] : [...leaves(t.a), ...leaves(t.b)])

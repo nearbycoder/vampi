@@ -19,7 +19,7 @@ export const style = {
 }
 const MARKED = '#fff0a3', STEP = 26, NUM = 46
 const SECTIONS = [['agents', 'Agents'], ['integrations', 'Integrations'], ['automations', 'Automations'], ['safety', 'Safety'], ['look', 'Look'], ['devices', 'Devices'], ['data', 'Data'], ['about', 'About']]
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The lines there are: { id, n, title, note, end, go, kids }. `open` is the path to what is on screen.
 function useOutline(frame) {
@@ -146,7 +146,7 @@ export function PhoneFrame({ frame }) {
 
 export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, off, wide, label, children, ...rest }) {
   const s = useStyle(), high = { sm: s.control.h - 4, md: s.control.h, lg: s.control.h + 8 }[size], words = children !== undefined && children !== null
-  const skin = off ? { bg: 'raised', color: 'muted' } : { primary: { bg: 'accent', color: 'onAccent', hover: { opacity: 0.9 } }, plain: { bg: 'raised', color: 'text', hover: { bg: 'line' } }, outline: { color: 'text', border: 'line', hover: { bg: 'raised' } }, quiet: { color: 'accent', hover: { bg: 'raised' } }, danger: { color: 'bad', border: 'bad', hover: { bg: 'bad/10' } } }[kind]
+  const skin = off ? { bg: 'raised', color: 'muted' } : { primary: { bg: 'accent', color: 'onAccent', hover: { opacity: 0.9 } }, plain: { bg: 'raised', color: 'text', hover: { bg: 'line' } }, outline: { color: 'text', border: 'line', hover: { bg: 'raised' } }, quiet: { color: 'text', hover: { bg: 'raised', color: 'accent' } }, danger: { color: 'bad', border: 'bad', hover: { bg: 'bad/10' } } }[kind]
   return <Row h={screen.narrow ? Math.max(high, 40) : high} minW={words ? undefined : high} pad={[words ? (size === 'sm' ? 8 : s.control.pad) : 0, 0]} gap={7} justify="center" radius="control" w={wide ? 'fill' : 'hug'} label={label} onPress={off ? undefined : onPress} {...skin} {...rest}>{icon && <Icon name={icon} size={15} />}{words && <Text size="sm" weight={600} lines={1}>{children}</Text>}{iconEnd && <Icon name={iconEnd} size={15} />}</Row>
 }
 export function Section({ title, action, children, gap = 8, ...rest }) {

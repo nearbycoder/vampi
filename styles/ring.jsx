@@ -21,7 +21,7 @@ export const style = {
 const DEEP = '#170a11', BAND = '#3a2030', EDGE = '#6b4257'
 const PLACES = [['home', 'home', 'Home'], ['chat', 'chat', 'Chats'], ['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
 const rad = a => a * Math.PI / 180
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // What sits on the ring, in its order, and how far it is turned. A turn lets go at the nearest thing, and opens it.
 function useDial(frame) {

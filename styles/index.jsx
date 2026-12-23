@@ -20,7 +20,7 @@ export const style = {
 const WOOD = '#5a3823', EDGE = '#3c2415', DARK = '#24150c', BRASS = '#c9a45c', TABLE = '#cdbfa6', RULE = '#c4473a', LINE = '#bcd0dd', LABEL = '#fbf3dc', INK = '#2a2018'
 const DRAWERS = [['pages', 'Pages'], ['chat', 'Chats'], ['home', 'Home'], ['library', 'Library'], ['styles', 'Styles'], ['settings', 'Settings']]
 const PLACES = ['home', 'library', 'styles', 'settings', 'questions', 'search', 'run', 'models']
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // Every card there is: a number, a title, and what else is known.
 function useCards(frame) {

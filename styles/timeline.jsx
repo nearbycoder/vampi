@@ -24,7 +24,7 @@ const hourOf = ms => { const d = new Date(ms); return d.getHours() + d.getMinute
 const dayName = ms => { const n = daysAgo(ms); return n < 1 ? 'Today' : n === 1 ? 'Yesterday' : n < 7 ? DAYS[new Date(ms).getDay()] : date(ms) }
 // The colour over the hour, between the two it lies between.
 function sky(ms) { const h = hourOf(ms), i = SKY.findIndex(s => s[0] > h), [a, from] = SKY[i - 1], [b, to] = SKY[i], k = (h - a) / (b - a), part = (c, n) => parseInt(c.slice(n, n + 2), 16); return '#' + [1, 3, 5].map(n => Math.round(part(from, n) + (part(to, n) - part(from, n)) * k).toString(16).padStart(2, '0')).join('') }
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // Pages and chats as moments, the last one first. The page that is open is always now.
 function useMoments(frame, at) {

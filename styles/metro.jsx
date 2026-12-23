@@ -19,7 +19,7 @@ export const style = {
 }
 const INK = '#12161b', LINES = { ask: '#f0b400', place: '#0a7f49', page: '#d3272f', chat: '#0f57bd' }, NAMES = { ask: 'Needs you', place: 'Vampi', page: 'Pages', chat: 'Chats' }
 const PLACES = [['library', 'grid', 'Library'], ['styles', 'palette', 'Styles'], ['settings', 'settings', 'Settings']]
-function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || !['online', 'connecting'].includes(s?.link ?? 'online') || p?.broken ? 'fill' : h }
+function useRoom(frame, h) { const s = useRecord('session', 'this'), p = useRecord('pages', frame.at); return frame.bar || s?.trying || (s && !['online', 'connecting'].includes(s.link)) || p?.broken ? 'fill' : h }
 
 // The network: every line with its stations, and where the person is on it.
 function useNetwork(frame, most = 8) {
