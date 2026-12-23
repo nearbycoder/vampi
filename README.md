@@ -85,3 +85,7 @@ anything you care about.
 
 Blood is pre-alpha, and its cryptography has not been audited. Do not put Vampi on the open
 internet. Reach it over [Tailscale](https://tailscale.com) or a local network you trust.
+
+## License
+
+[MIT](LICENSE).
