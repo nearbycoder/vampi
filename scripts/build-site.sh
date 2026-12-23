@@ -30,5 +30,11 @@ node apps/demo/try.mjs "$out/demo"
 # On a machine that others use too, BUDGET=--loose only reports the times and still holds the page to its weight and its shifts.
 node site/check.mjs "$out" --tour 20
 node site/budget.mjs "$out" ${BUDGET:-}
+# How long the page is busy at one go while it changes, is scrolled and runs the app: as wide, as on a phone, and on a phone that is four
+# times slower. In processor time, so another user of the machine does not matter much.
+node site/smooth.mjs "$out" --wide & wide=$!
+node site/smooth.mjs "$out" --phone & phone=$!
+node site/smooth.mjs "$out" --phone --slow 4 --only change,depth,live & slow=$!
+wait $wide; wait $phone; wait $slow
 echo "$out is ready"
 [ "${1:-}" != serve ] || exec node site/serve.mjs "$out" 8080
