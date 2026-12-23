@@ -20,7 +20,7 @@ priv struct Live { token: str, run: coven.Run }
 /// another, so it stays the same; `/mcp` still takes it only while a turn is in [[Den.runs]].
 priv struct Pass { chat: str, agent: str, token: str }
 
-priv struct Den { seats: Vec<Seat> = [], runs: Vec<Live> = [], passes: Vec<Pass> = [], dirty: bool = false }
+priv struct Den { seats: Vec<Seat> = [], runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false }
 
 /// The token for this agent in this chat, made at its first turn. Blank when the machine gives no
 /// randomness.
@@ -124,6 +124,7 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
             .Fetch { feed, source, state } => { let _ = h.reads.try_send(veins.Fetch { feed: feed.clone(), source: source.clone(), state: state.clone() }) }
             .Chore { agent, task, value } => send_chore(agent, task, value, h),
             .Bond { errand } => send_errand(errand, h),
+            .Say { call, body } => answer_held(call, body, h),
             .Stop { chat } => h.control.stop(chat),
             .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
@@ -163,7 +164,7 @@ priv fn hear(h: Hall) -> bool
                 .Text { .. } | .Thinking { .. } => {}
                 .Session { id } => coven.on_session(chat, agent_of(h, chat), id)?,
                 .Tool { id, name, status, input, output } => coven.on_tool(chat, id, name, status, input, output)?,
-                .Ask { id, title, options } => {
+                .Ask { id, title, options, own } => {
                     let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
                     for o in options {
                         let c = std.json.object()
@@ -171,7 +172,9 @@ priv fn hear(h: Hall) -> bool
                         c.push("name", coven.text(o.name))
                         list.push(c.finish())
                     }
-                    coven.on_ask(chat, id, title, .List { items: move list })?
+                    let fx: Vec<coven.Effect> = []
+                    coven.on_ask(chat, id, title, .List { items: move list }, own, mut fx)?
+                    perform(fx, h)?
                 }
                 .Done => end(chat, "", h)?,
                 .Failed { message } => end(chat, message, h)?,
@@ -196,6 +199,11 @@ priv fn agent_of(h: Hall, chat: str) -> str {
 priv fn end(chat: str, trouble: str, h: Hall)
     needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error }
 {
+    let agent = agent_of(h, chat)
+    if agent.len() > 0 {
+        if harness.wants_sign_in(trouble) { coven.on_signed_out(agent)? }
+        send_chore(agent, "usage", "", h)
+    }
     std.sync.Mutex.with(h.den) { mut d => d.runs.retain { r => r.run.chat != chat } }
     let fx: Vec<coven.Effect> = []
     coven.on_end(chat, trouble, mut fx)?

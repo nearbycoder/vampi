@@ -80,7 +80,9 @@ We follow the line T3 Code draws, so accounts stay in good standing.
 - Never pose as another client. Where a protocol asks who we are, say `vampi`.
 - No account pooling, rotation or limit evasion. Show the vendor's limit errors as they are.
 - Offer only permission modes the vendor enforces. Permission questions go to the person; never
-  answer them in code.
+  answer them in code. The one exception is T3 Code's too: a vendor that asks before each of Vampi's
+  own tools can be told "always" by the person, for those tools only. Connected services still ask,
+  because Vampi asks for them itself.
 - Health checks are passive: `--version`, never a session.
 
 ## Server API
@@ -94,7 +96,7 @@ trusts only bearer tokens, never cookies.
 | `POST /api/pair` `{"code","device"}` | `{"token","environment":{"id","name"}}`. Codes are single use, short lived and rate limited |
 | `GET /api/live?client=ID&width=W&height=H` | Bearer. SSE. `event: screen`, data `{"view","title","theme":{name:"#rrggbb"},"look":{},"root":NODE}`, and `event: frame`, data `{"bar","banner","menu","connect","waiting"}`: roots of the `views/frame-*` records, which the client fills in itself so they work offline. Sends both at once, then after each change. `event: ping` every 25 seconds means nothing |
 | `POST /api/act` `{"client","do":[ACTION],"form":{}}` | Bearer. Runs actions |
-| `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP |
+| `POST /mcp` | A run's own bearer, which stops working when the run ends. MCP over streamable HTTP. A call to a bond's tool is answered as an event stream that stays open until the answer is there |
 | `POST /hook/{feed}` | A signed delivery for a `{"hook":true}` feed: `X-Hub-Signature-256`, as GitHub sends it |
 | `GET /…` | The web client |
 
@@ -151,8 +153,8 @@ The types are in `packages/harness/harness.blood` and `setup.blood`.
   `Failed`. An agent's program may stay open between the turns of a chat, so a second prompt starts
   at once. It is closed after a few idle minutes, and when the server stops.
 - `Tool` events come again with the same `id` as more is known: `input` is JSON, `output` is text.
-- `chore(c, news, control)` does everything outside a chat: look, models, account, install, update,
-  sign in, sign out. What it finds arrives as `News`: fields to lay over `agents/<id>`.
+- `chore(c, news, control)` does everything outside a chat: look, models, account, usage, install,
+  update, sign in, sign out. What it finds arrives as `News`: fields to lay over `agents/<id>`.
 - `Control.stop(chat)`, `Control.answer(ask_id, option_id)`. A chore answers to `chore_name(agent)`:
   `stop` cancels it, and `answer` hands a sign-in its one-time code.
 
@@ -171,7 +173,8 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | `models` | `[{"id","name","about","efforts":["low",...],"effort":"medium"}]`, best first |
 | `model`, `effort` | What new chats start with. Blank is the vendor's default |
 | `how`, `site` | The vendor's install command, shown before it runs, and its page |
-| `methods` | Ways to sign in: `[{"id","name","about"}]` |
+| `limits` | What is used of the plan: `[{"name":"Weekly","used":42,"resets":"Tuesday 09:00"}]`. `used` is percent, `resets` may be blank. Only where the vendor's program documents it (Codex, Antigravity). Read again when Settings opens the agents and after turns, at most every five minutes |
+| `methods` | Ways to sign in: `[{"id","name","about"}]`, the usual one first. A sign-in without a `method` takes that one |
 | `task` | What runs now: blank, `install`, `update`, `sign_in`, `sign_out`, `models` |
 | `step` | One plain line about how far it is |
 | `link`, `code`, `wants_code` | A sign-in in progress: page to open, code to type there, whether a code comes back |
@@ -180,7 +183,9 @@ stdin, never an argument other users can see. It works only while a turn of its 
 | Action | |
 |---|---|
 | `{"agent":"claude","model":"opus","effort":"high"}` | Any of the three. Changes this chat, and what new chats start with |
-| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out`, `cancel` |
+| `{"agent":"codex","model":"x","for":"new"}` | Leaves the open chat alone. An agent by itself is the one new chats use (`env.agent`); with a model or effort, what new chats with it start with |
+| `{"trust":"antigravity","on":false}` | Ends "Always allow Vampi's own tools" (`trusted` on the record). Only answering one of the agent's questions turns it on; an action cannot |
+| `{"setup":"codex","task":"install"}` | Also `look`, `models`, `account`, `usage`, `update`, `sign_in` (`method`), `code` (`code`), `sign_out` (for OpenCode, `method` may name one provider), `cancel` |
 
 Install and update run the vendor's own script or updater, only after a person presses the button.
 
@@ -295,7 +300,10 @@ A bond connects an MCP server or a service with a key. `bonds/<id>`:
 `needs` (`[{"name","label","about","set"}]`: keys it wants, never their values),
 `tools` (`[{"name","about","writes","mode"}]`, `mode` is `auto`, `ask` or `off`).
 
-`catalog` is a read-only kind: well-known services that connect in a press or two.
+`catalog` is a read-only kind: well-known services that connect in a press or two. Each has `title`,
+`about`, `icon`, `group`, `site`, `via`, `url` or `command` and `args`, `needs`, `sign_in` (it signs in
+through the browser) and `added` (it is here already). A key in `needs` may be `optional`, there and in
+`bonds`.
 
 | Action | |
 |---|---|
@@ -304,9 +312,23 @@ A bond connects an MCP server or a service with a key. `bonds/<id>`:
 | `{"bond":"x","task":"secret","name":"key","value":"{form.key}"}` | Stores a key |
 | `{"bond":"x","task":"tool","tool":"create_issue","mode":"ask"}` | |
 
-- Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one.
+- Only a person adds a bond, stores a key or changes a tool's mode. An agent may ask for one with
+  `suggest_bond`, and the question shows exactly what would be added.
+- So that an agent cannot put such an action behind a button of its own, no written view may bring a
+  new one (nor a new `answer` or `setup`), or take an action whole from a `{template}`. Shipped views keep the ones they have.
+- One of the person's own has `fields`: `title`, then `url`, or `command` with `args`, and `needs`, the
+  names of its keys. A name is the header the key goes in, or the environment variable. `args` and
+  `needs` may each be one line of text, as typed.
 - Agents reach a bond's tools through Vampi's own MCP server, as `linear__create_issue`. So every
   agent has the same tools, and none ever sees a key.
-- Tools that write ask first unless the person says otherwise.
+- Tools that write ask first unless the person says otherwise. The call waits for the answer. Should
+  the agent's program give up before that, the same call made again in that turn picks up where it was.
+- Above 40 tools, or 60 kB of them, agents get `find_tools` and `use_tool` in place of the list.
+- What a tool returns is passed on as content and marked as such. A server's word that a tool only
+  reads is taken as it is.
 - Keys and tokens live in `meta`. They never appear in a record, a view, a log, the journal or an
-  argument other users can see.
+  argument other users can see. `meta` is in the database file, `crypt.db`, as plain text: anyone who can
+  read that file has the keys. Vampi makes it and its folder readable by the owner alone (`0600`, `0700`), and
+  a copy or backup of it needs the same care.
+- Removing a bond deletes its keys, but their bytes can stay in the free space of the file until Vampi
+  writes over them. To be sure an old key is worthless, revoke it at the service.

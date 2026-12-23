@@ -187,6 +187,7 @@ priv fn again(who: Who, words: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys
 /// Asks the agent of this screen's chat to stop.
 priv fn stop(who: Who, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let chat = glamour.str_at(seat(who)?, "chat")
+    end_calls(chat, "The person stopped this.", mut fx)?
     if turn_of(chat)? is .Some(t) {
         t.stopped = true
         keep_turn(chat, t)?
@@ -214,6 +215,7 @@ priv fn rename_chat(chat: str, title: str) needs { sql.Db, std.sys.Clock } fails
 }
 
 priv fn delete_chat(chat: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    end_calls(chat, "The person deleted this chat.", mut fx)?
     fx.push(.Stop { chat: chat.clone() })
     for kind in ["messages", "asks"] {
         for m in crypt.under(kind, chat, 100_000)? { crypt.delete(kind, glamour.str_at(m, "id"), "you")? }
@@ -371,14 +373,22 @@ pub fn on_tool(chat: str, tool: str, name: str, status: str, input: str, output:
 }
 
 /// The vendor's program wants permission. Only a person may answer.
-pub fn on_ask(chat: str, ask: str, title: str, options: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    if crypt.get("chats", chat)? is .None { return }
+///
+/// `own` is the option that allows one of Vampi's own tools once, or blank. Some vendors ask before
+/// each of those, so the person can answer for all of them, once. It covers nothing else.
+pub fn on_ask(chat: str, ask: str, title: str, options: std.json.Value, own: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Some(c) = crypt.get("chats", chat)? else { return }
+    if own.len() > 0 && is_trusted(glamour.str_at(c, "agent"))? {
+        fx.push(.Answer { ask: ask.clone(), option: own.clone() })
+        return
+    }
     let o = std.json.object()
     o.push("chat", text(chat))
     o.push("ask", text(ask))
     o.push("title", text(title))
-    o.push("options", options)
+    o.push("options", if own.len() > 0 { with_always(options) } else { options.clone() })
     o.push("status", text("pending"))
+    if own.len() > 0 { o.push("own", text(own)) }
     let id = crypt.patch("asks", crypt.child_id(chat)?, o.finish(), "vampi")?
     if turn_of(chat)? is .Some(t) {
         t.asks.push(id)
@@ -390,23 +400,34 @@ pub fn on_ask(chat: str, ask: str, title: str, options: std.json.Value) needs { 
 /// Questions exist only while they are open.
 priv fn drop_ask(id: str) needs { sql.Db } fails { sql.Error } { crypt.pour("asks", id, .None)? }
 
-priv fn answer(id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    // Another device, or a second tap, got here first.
-    let .Some(a) = crypt.get("asks", id)? else { return }
+/// Takes a question away while its turn goes on.
+priv fn end_ask(chat: str, id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     drop_ask(id)?
-    let chat = glamour.str_at(a, "chat")
     if turn_of(chat)? is .Some(t) && t.asks.contains(id) {
         t.asks.retain { x => x != id }
         keep_turn(chat, t)?
         on_activity(chat, doing(t))?
     }
+}
+
+priv fn answer(id: str, option: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    // Another device, or a second tap, got here first.
+    let .Some(a) = crypt.get("asks", id)? else { return }
+    end_ask(glamour.str_at(a, "chat"), id)?
     let ask = glamour.str_at(a, "ask")
-    if ask.starts_with(OWN_ASK) { settle(ask, option)? } else { fx.push(.Answer { ask, option: option.clone() }) }
+    if ask.starts_with(CALL_ASK) { return answer_call(ask[CALL_ASK.len()..ask.len()].clone(), option, mut fx)? }
+    if ask.starts_with(SUGGEST_ASK) { return settle_suggestion(ask, option, mut fx)? }
+    if ask.starts_with(OWN_ASK) { return settle(ask, option)? }
+    let own = glamour.str_at(a, "own")
+    let always = option == ALWAYS && own.len() > 0
+    if always { trust(chat_field(glamour.str_at(a, "chat"), "agent")?, true)? }
+    fx.push(.Answer { ask, option: if always { own } else { option.clone() } })
 }
 
 /// The turn ended. `trouble` is empty when it went well. Prompts that waited start the next turn;
 /// after trouble they wait for the person to try again.
 pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    end_calls(chat, "This turn has ended.", mut fx)?
     let .Some(c) = crypt.get("chats", chat)? else { return }
     let t = turn_of(chat)? ?? ChatTurn {}
     close_text(mut t, true)?

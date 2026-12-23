@@ -12,6 +12,9 @@ pub fn default_agent() -> str needs { sql.Db } fails { sql.Error } {
 
 /// `{"agent":"claude","model":"opus","effort":"high"}`: any of the three. It changes this screen's
 /// chat, and is what new chats start with. A blank model or effort is the vendor's default.
+///
+/// With `"for":"new"` it leaves the open chat alone. An agent by itself is then the one new chats
+/// use; with a model or effort, that is what new chats with this agent start with.
 priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
     let chat = glamour.str_at(seat(who)?, "chat")
     let agent = if has(a, "agent") { glamour.str_at(a, "agent") } else if chat.len() > 0 { chat_field(chat, "agent")? } else { default_agent()? }
@@ -20,6 +23,10 @@ priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } 
     let picked = std.json.object()
     for name in ["model", "effort"] { if has(a, name) { picked.push(name, text(glamour.str_at(a, name))) } }
     let picked = picked.finish()
+    if glamour.str_at(a, "for") == "new" {
+        if picked.len() == 0 { return crypt.set_meta("agent", agent)? }
+        return update("agents", agent, picked)?
+    }
     if chat.len() > 0 && chat_field(chat, "status")? == "running" { fail Refused { why: "wait for the agent to finish, or stop it first" } }
     crypt.set_meta("agent", agent)?
     update("agents", agent, picked)?
@@ -33,7 +40,7 @@ priv fn pick_agent(who: Who, a: std.json.Value) needs { sql.Db, std.sys.Clock } 
 }
 
 /// `{"setup":"codex","task":"install"}`: installs, updates or signs in to an agent. Tasks: `look`
-/// (every agent), `models`, `account`, `install`, `update`, `sign_in` with `method`, `code` with the
+/// (every agent), `models`, `account`, `usage`, `install`, `update`, `sign_in` with `method`, `code` with the
 /// one-time `code`, `sign_out` and `cancel`. The record shows the task at once, so a press is felt
 /// before the work starts, and [[on_news]] takes it off again.
 priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
@@ -50,7 +57,7 @@ priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cl
     let here = glamour.str_at(now, "status") != "missing"
     let value = ""
     match task {
-        "account" => {}
+        "account" | "usage" => {}
         "cancel" => {
             // It may have ended while the finger was on its way.
             if doing.len() == 0 { return }
@@ -75,6 +82,12 @@ priv fn setup(a: std.json.Value, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Cl
         _ => fail Refused { why: "there is no agent task called `$task`" },
     }
     fx.push(.Chore { agent, task, value })
+}
+
+/// Asks what is left of every agent's plan, for a screen that shows it. The harness asks a vendor at
+/// most every few minutes, so opening the screen often costs nothing.
+priv fn check_usage(mut fx: Vec<Effect>) needs { sql.Db } fails { sql.Error } {
+    for v in crypt.all("agents")? { if glamour.str_at(v, "status") == "ready" { fx.push(.Chore { agent: glamour.str_at(v, "id"), task: "usage", value: "" }) } }
 }
 
 priv fn agent_name(v: std.json.Value) -> str {
@@ -132,6 +145,9 @@ pub fn on_news(agent: str, fields: std.json.Value) needs { sql.Db, std.sys.Clock
     update("agents", agent, next)?
 }
 
+/// A chat of this agent failed because nobody is signed in.
+pub fn on_signed_out(agent: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } { update("agents", agent, one("account", text("out")))? }
+
 /// Takes off tasks that an earlier server never finished.
 priv fn recover_agents() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for v in crypt.all("agents")? {
@@ -140,4 +156,26 @@ priv fn recover_agents() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
         let why = if task == "models" { "" } else { "Vampi stopped while ${agent_name(v)} was ${busy_words(task)}. Try again." }
         update("agents", glamour.str_at(v, "id"), task_fields("", "", why))?
     }
+}
+
+/// The answer Vampi adds to a vendor's question about one of Vampi's own tools.
+priv const ALWAYS: str = "vampi-always"
+
+priv fn with_always(options: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(ALWAYS))
+    o.push("name", text("Always allow Vampi's own tools"))
+    let all = nodes_in(options)
+    all.push(o.finish())
+    list_of(all)
+}
+
+/// Whether the person said that this agent may use Vampi's own tools without asking.
+priv fn is_trusted(agent: str) -> bool needs { sql.Db } fails { sql.Error } {
+    glamour.truthy(glamour.at(crypt.get("agents", agent)? ?? empty(), "trusted"))
+}
+
+/// Turned on by answering a question with `ALWAYS`, and off by `{"trust":"antigravity","on":false}`.
+priv fn trust(agent: str, on: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if crypt.get("agents", agent)? is .Some(_) { update("agents", agent, one("trusted", if on { flag(true) } else { .Null }))? }
 }
