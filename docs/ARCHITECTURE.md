@@ -187,7 +187,8 @@ Install and update run the vendor's own script or updater, only after a person p
 ## Chats and messages
 
 `chats/<id>`: `title`, `agent`, `model`, `effort`, `status` (`idle` or `running`), `activity` (what it
-does now, in words), `started_ms`, `elapsed` (words, while running), `pinned`, `archived`.
+does now, in words), `started_ms` (the last turn's start, so `-started_ms` sorts by latest use),
+`elapsed` (words, while running), `pinned`, `archived`.
 
 `messages/<chat>.<n>`: `role`, `status`, `text`, `at_ms`, and by role:
 
@@ -197,7 +198,20 @@ does now, in words), `started_ms`, `elapsed` (words, while running), `pinned`, `
 | `agent` | Markdown. `streaming` or `done` |
 | `thought` | What the agent thought. `took` in words |
 | `tool` | `text` in plain words, `detail` (what it acted on, one line), `name`, `input`, `output` (both clipped), `status` `running`, `done` or `failed`, `took` |
-| `note` | Something Vampi says. `failed` when it is trouble |
+| `note` | Something Vampi says. `failed` when it is trouble, and then `reason` may say which: `signed_out`, `limit`, `missing`, `network`, `busy`, `session` or `model` |
+
+A queued prompt sorts after every other message until it is sent.
+
+| Action | |
+|---|---|
+| `{"retry":true}` | Sends the last prompt of this chat again. What followed it leaves the chat; changes to screens and records stay |
+| `{"resend":"words"}` | The same, with other words |
+| `{"rename":"ID","title":"words"}` | |
+| `{"pin":"ID"}`, `{"archive":"ID"}` | On, or off again. A new screen never opens an archived chat; asking in one brings it back |
+| `{"del":"chats/ID"}` | Deletes a chat and its messages |
+
+`{"from":"chats?{state.q}"}` lists the chats that hold all of those words in their title or in one
+message, whatever the case. `match` is the text around the newest one. Blank words list every chat.
 
 ## Asking about this page, and selecting things
 

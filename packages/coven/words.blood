@@ -1,0 +1,243 @@
+/// Plain words for what happens in a chat: tools, times, titles and failures. No I/O.
+namespace coven
+
+/// The most of a tool's input or output its record keeps.
+priv const SHOWN_BYTES: u64 = 4096
+priv const TITLE_BYTES: u64 = 48
+
+/// A tool as a person would say it: doing it, having done it, the plain verb, and what it is done to.
+priv fn deed(name: str) -> Option<(str, str, str, str)> {
+    let known = [
+        ("guide", "Reading", "Read", "read", "the guide"),
+        ("list_views", "Looking over", "Looked over", "look over", "the views"),
+        ("get_view", "Reading", "Read", "read", "a view"),
+        ("put_view", "Drawing", "Drew", "draw", "a view"),
+        ("edit_view", "Changing", "Changed", "change", "a view"),
+        ("preview_view", "Checking", "Checked", "check", "a view"),
+        ("open_view", "Opening", "Opened", "open", "a view"),
+        ("set_state", "Setting", "Set", "set", "a filter"),
+        ("list_records", "Reading", "Read", "read", "records"),
+        ("put_record", "Writing", "Wrote", "write", "a record"),
+        ("delete_record", "Deleting", "Deleted", "delete", "a record"),
+        ("history", "Reading", "Read", "read", "the history"),
+        ("undo", "Undoing", "Undid", "undo", "the last change"),
+        // What the vendors' own programs call theirs.
+        ("command_execution", "Running", "Ran", "run", "a command"),
+        ("file_change", "Changing", "Changed", "change", "files"),
+        ("web_search", "Searching", "Searched", "search", "the web"),
+        ("ToolSearch", "Looking for", "Found", "find", "tools"),
+    ]
+    for k in known { if k.0 == name { return .Some((k.1.clone(), k.2.clone(), k.3.clone(), k.4.clone())) } }
+    .None
+}
+
+/// The tool's own name, without what a vendor puts before Vampi's.
+priv fn bare_tool(name: str) -> str {
+    for mark in ["mcp__vampi__", "vampi__", "vampi."] { if name.starts_with(mark) { return name[mark.len()..name.len()].clone() } }
+    name.clone()
+}
+
+/// The bond a tool such as `linear__create_issue` belongs to, or blank.
+priv fn bond_of_tool(name: str) -> str {
+    let at = name.find("__") ?? 0
+    name[0..at].clone()
+}
+
+/// What a tool does, in words. `service` is the title of the connected service it belongs to.
+priv fn tool_text(name: str, status: str, service: str) -> str {
+    if deed(name) is .Some(d) {
+        return if status == "running" { "${d.0} ${d.3}" } else if status == "failed" { "Could not ${d.2} ${d.3}" } else { "${d.1} ${d.3}" }
+    }
+    let from = bond_of_tool(name)
+    if from.len() == 0 { return sentence(spaced(name)) }
+    "${if service.len() > 0 { service.clone() } else { sentence(spaced(from)) }}: ${spaced(name[from.len() + 2..name.len()])}"
+}
+
+/// What a tool acted on, in one line.
+priv fn tool_detail(name: str, input: str) -> str {
+    let a = std.json.Value.parse(input) ?? std.json.Value.Null
+    // Half of an object says nothing yet; anything else that is not JSON is already words.
+    if !a.is_object() { return if input.starts_with("{") || input.starts_with("[") { "" } else { clip(one_line(input), 120) } }
+    let id = glamour.str_at(a, "id")
+    let kind = glamour.str_at(a, "kind")
+    let words = match name {
+        "edit_view" => {
+            let n = glamour.at(a, "edits").len()
+            if n > 1 && id.len() > 0 { "$n edits in $id" } else { id }
+        }
+        "get_view" | "put_view" | "preview_view" | "open_view" => id,
+        "set_state" => pairs_in(glamour.at(a, "values")),
+        "list_records" => kind,
+        "put_record" => {
+            let names = std.text.join(keys_in(glamour.at(a, "fields")), ", ")
+            let at = if id.len() > 0 { "$kind/$id" } else { kind }
+            if names.len() > 0 { "$at: $names" } else { at }
+        }
+        "delete_record" => "$kind/$id",
+        _ => telling(a),
+    }
+    clip(one_line(words), 120)
+}
+
+/// What the chat says while this tool runs: `Changing board` once its input names the board.
+priv fn tool_activity(name: str, input: str, service: str) -> str {
+    let .Some(d) = deed(name) else { return tool_text(name, "running", service) }
+    let a = std.json.Value.parse(input) ?? std.json.Value.Null
+    let id = glamour.str_at(a, "id")
+    let kind = glamour.str_at(a, "kind")
+    let aim = if kind.len() > 0 && id.len() > 0 { "$kind/$id" } else { "$kind$id" }
+    "${d.0} ${if aim.len() > 0 { clip(one_line(aim), 60) } else { d.3.clone() }}"
+}
+
+/// The field of an unknown tool's input that most likely names what it acts on.
+priv fn telling(a: std.json.Value) -> str {
+    for key in ["title", "name", "query", "q", "command", "path", "url", "id", "key", "text", "message"] {
+        if a.get_view(key) is .Some(v) && (v.as_str() ?? "").trim().len() > 0 { return v.as_str() ?? "" }
+    }
+    match a {
+        .Object { values, .. } => { for i in 0..values.len() { if values.get(i) is .Str { value } && value.trim().len() > 0 { return value.clone() } } }
+        _ => {}
+    }
+    ""
+}
+
+priv fn keys_in(v: std.json.Value) -> Vec<str> {
+    match v { .Object { keys, .. } => [keys.get(i).clone() for i in 0..keys.len()], _ => [] }
+}
+
+priv fn pairs_in(v: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for k in keys_in(v) {
+        let value = glamour.str_at(v, k)
+        out.push(if value.len() > 0 { "$k: $value" } else { "$k cleared" })
+    }
+    std.text.join(out, ", ")
+}
+
+/// A tool's input or output as its record keeps it: laid out when it is JSON, and cut at a letter
+/// with a note that says so.
+priv fn shown(raw: str) -> str {
+    let s = if raw.starts_with("{") || raw.starts_with("[") { std.json.format_pretty(raw) ?? raw.clone() } else { raw.clone() }
+    if s.len() <= SHOWN_BYTES { return s }
+    "${s[0..s.floor_char_boundary(SHOWN_BYTES)]}\n… cut here; ${s.len() / 1024} KB in all"
+}
+
+priv fn is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+priv fn lower_case(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(if is_upper(s.byte(i)) { s.byte(i) + 32 } else { s.byte(i) }) }
+    out.to_str() ?? s.clone()
+}
+
+/// `create_issue`, `create-issue` and `createIssue` are all `create issue`.
+priv fn spaced(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len() + 4)
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if is_upper(b) && i > 0 && name.byte(i - 1) >= 'a' && name.byte(i - 1) <= 'z' { out.push_byte(' ') }
+        out.push_byte(if b == '_' || b == '-' || b == '.' { ' ' } else if is_upper(b) { b + 32 } else { b })
+    }
+    (out.to_str() ?? name.clone()).trim()
+}
+
+/// `s` with a capital first letter.
+priv fn sentence(s: str) -> str {
+    if s.len() == 0 || s.byte(0) < 'a' || s.byte(0) > 'z' { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    out.push_byte(s.byte(0) - 32)
+    out.push_str(s[1..s.len()])
+    out.to_str() ?? s.clone()
+}
+
+/// `s` with every run of spaces and line breaks as one space.
+priv fn one_line(s: str) -> str {
+    std.text.join([w.clone() for w in s.replace("\n", " ").replace("\t", " ").split(" ") if w.len() > 0], " ")
+}
+
+/// How long something took: `0.4 s`, `12 s`, `1 min 5 s`, `1 h 2 min`.
+priv fn took_words(ms: i64) -> str {
+    if ms >= 10_000 { return elapsed_words(ms) }
+    let tenths = std.num.max(ms / 100, 1)
+    "${tenths / 10}.${tenths % 10} s"
+}
+
+/// How long something has been going on, in whole seconds.
+priv fn elapsed_words(ms: i64) -> str {
+    let s = std.num.max(ms, 0) / 1000
+    if s < 60 { "$s s" } else if s < 3600 { "${s / 60} min ${s % 60} s" } else { "${s / 3600} h ${s % 3600 / 60} min" }
+}
+
+/// A short title from the first words of a chat: the request without its politeness, up to the end
+/// of its first thought, never cut inside a word.
+priv fn title_of(words: str) -> str {
+    let s = ""
+    for line in words.lines() { if s.len() == 0 { s = one_line(line.replace("`", "").replace("*", "").replace("#", "")) } }
+    loop {
+        let low = lower_case(s)
+        let skip: u64 = 0
+        for lead in ["please ", "hey ", "hi ", "ok ", "okay ", "so ", "now ", "can you ", "could you ", "would you ", "will you ", "i want you to ", "i would like you to ", "i'd like you to ", "i want to ", "i'd like to ", "i need you to ", "let's ", "hey, ", "hi, ", "ok, ", "- "] {
+            if skip == 0 && low.starts_with(lead) && low.len() > lead.len() { skip = lead.len() }
+        }
+        if skip == 0 { break }
+        s = s[skip..s.len()].trim()
+    }
+    // The first thought ends at a full stop, question, colon or semicolon that a space follows.
+    let end = s.len()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let stops = b == '.' || b == '?' || b == '!' || b == ':' || b == ';'
+        if stops && i >= 8 && i < end && (i + 1 == s.len() || s.byte(i + 1) == ' ') { end = i }
+    }
+    s = s[0..end].clone()
+    if s.len() > TITLE_BYTES {
+        let cut = s.floor_char_boundary(TITLE_BYTES)
+        let space = cut
+        while space > 0 && s.byte(space) != ' ' { space -= 1 }
+        s = s[0..if space > 0 { space } else { cut }].clone()
+        // A title should not end on a word that leads into the part that was cut.
+        loop {
+            let less = s.len()
+            for tail in [" a", " an", " the", " of", " to", " in", " on", " by", " for", " and", " or", " with", " from", " that", " my", " its", " so", ","] {
+                if less == s.len() && lower_case(s).ends_with(tail) { less = s.len() - tail.len() }
+            }
+            if less == s.len() { break }
+            s = s[0..less].clone()
+        }
+    }
+    if s.len() == 0 { "New chat" } else if s.split(" ")[0].contains("://") { s } else { sentence(s) }
+}
+
+priv fn holds_any(low: str, words: [str]) -> bool {
+    for w in words { if low.contains(w) { return true } }
+    false
+}
+
+/// Why a turn failed, as one word a view can act on, and what to tell the person: the vendor's own
+/// words and what to do about them. A limit is the vendor's to explain, so its words come first.
+priv fn failure(agent: str, trouble: str) -> (str, str) {
+    let low = lower_case(trouble)
+    let said = "$agent said: $trouble"
+    if low.contains("is not installed") {
+        return ("missing", "$agent is not installed on the computer that runs Vampi. Install it in Settings under Agents, or choose another agent for this chat.")
+    }
+    if holds_any(low, ["usage limit", "rate limit", "rate_limit", "hit your", "limit reached", "limit exceeded", "spend limit", "quota", "too many requests", "credit balance", "insufficient credit"]) {
+        return ("limit", "$trouble\n\nThis limit is set by $agent. Try again when it resets, or choose another agent for this chat.")
+    }
+    if holds_any(low, ["not logged in", "/login", "auth login", "codex login", "not signed in", "please sign in", "please log in", "unauthorized", "authentication", "not authenticated", "invalid api key", "token has expired", "token expired", " 401"]) {
+        return ("signed_out", "$agent is not signed in. Sign in under Agents in Settings, then try again.\n\n$said")
+    }
+    if holds_any(low, ["no conversation found", "no rollout found", "session not found", "unknown session"]) {
+        return ("session", "$agent no longer has this conversation. Try again: it starts afresh and is told what was said here.\n\n$said")
+    }
+    if holds_any(low, ["unable to connect", "connection error", "network error", "network is unreachable", "enotfound", "econnrefused", "econnreset", "etimedout", "getaddrinfo", "fetch failed", "could not resolve", "dns error", "stream disconnected", "error sending request", "connection refused", "connection reset", "timed out"]) {
+        return ("network", "$agent could not reach its service. Check the internet connection of the computer that runs Vampi, then try again.\n\n$said")
+    }
+    if holds_any(low, ["overloaded", "service unavailable", "internal server error", " 529", " 503", " 500"]) {
+        return ("busy", "The service behind $agent has trouble right now. Try again in a minute.\n\n$said")
+    }
+    if low.contains("model") && holds_any(low, ["not found", "does not exist", "not supported", "not available", "do not have access", "don't have access", "unknown model", "invalid model"]) {
+        return ("model", "$agent cannot use this model. Choose another one for this chat, then try again.\n\n$said")
+    }
+    ("", trouble.clone())
+}

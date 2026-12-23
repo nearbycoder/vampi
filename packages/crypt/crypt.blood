@@ -142,6 +142,24 @@ pub fn under(kind: str, parent: str, limit: i64) -> Vec<std.json.Value> needs { 
     out
 }
 
+/// The newest `limit` records of `kind` that hold `words` somewhere, whatever their case, and do not
+/// hold `without`. Both are compared with the stored JSON.
+pub fn holding(kind: str, words: str, without: str, limit: i64) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let want = like(words)
+    let not = like(without)
+    let rows = sql"SELECT id, seq, body FROM records WHERE kind = $kind AND body LIKE $want ESCAPE '!' AND body NOT LIKE $not ESCAPE '!' ORDER BY seq DESC LIMIT $limit".query_as<Row>()?
+    let out: Vec<std.json.Value> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(with_id(r.body, r.id)) }
+    out
+}
+
+/// A pattern for `words` anywhere in a JSON text.
+priv fn like(words: str) -> str {
+    let raw = std.json.Value.Str { value: words.clone() }.encode()
+    let bare = raw[1..raw.len() - 1].clone()
+    "%${bare.replace("!", "!!").replace("%", "!%").replace("_", "!_")}%"
+}
+
 /// An id for [[under]].
 pub fn child_id(parent: str) -> str needs { sql.Db } fails { sql.Error } {
     let digits = "${next_seq()?}"

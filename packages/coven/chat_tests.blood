@@ -1,0 +1,272 @@
+namespace coven
+
+/// The chat's messages, one per line: role, text, then each named field that is set.
+priv fn told(chat: str, fields: [str]) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for m in transcript(chat)? {
+        let line = "${glamour.str_at(m, "role")} ${glamour.str_at(m, "text")}"
+        for f in fields { if has(m, f) { line.push(" [${glamour.str_at(m, f)}]") } }
+        out.push(line)
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn press(actions: str, mut fx: Vec<Effect>) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    act(me(), json(actions), empty(), mut fx)?
+}
+
+priv fn is_refused(actions: str, mut fx: Vec<Effect>) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    try { press(actions, mut fx)?; false } catch { _ => true }
+}
+
+/// Asks in a new database and returns the chat that started.
+priv fn begin(words: str, mut fx: Vec<Effect>) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, Refused } {
+    open(seeds())?
+    on_news("claude", json(r#"{"name":"Claude Code","status":"ready"}"#))?
+    on_news("codex", json(r#"{"name":"Codex","status":"ready"}"#))?
+    act(me(), json(r#"[{"ask":"{form.p}"}]"#), one("p", text(words)), mut fx)?
+    glamour.str_at(seat(me())?, "chat")
+}
+
+priv fn found(q: str) -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join([glamour.str_at(c, "id") for c in find_chats(q)?], ",")
+}
+
+priv fn wait(ms: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.millis(ms)) }
+
+test "every step of a turn shows with its time, and the chat always says what happens" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        wait(5_000)
+        let fx: Vec<Effect> = []
+        let chat = begin("Add filters", mut fx)?
+        assert screen(me())?.len() > 0
+        assert chat_field(chat, "activity")? == "Waking Claude Code" && chat_field(chat, "started_ms")? == "5000"
+        wait(900)
+        on_session(chat, "claude", "s1")?
+        assert chat_field(chat, "activity")? == "Thinking"
+        wait(2_300)
+        on_thought(chat, " \n")?
+        on_thought(chat, "The board needs ")?
+        on_thought(chat, "a filter.")?
+        assert told(chat, ["status", "took"])?.ends_with("thought The board needs a filter. [streaming]")
+        on_tool(chat, "t1", "mcp__vampi__edit_view", "running", "", "")?
+        assert chat_field(chat, "activity")? == "Changing a view"
+        on_tool(chat, "t1", "", "running", r#"{"id":"board","edits":[1,2,3]}"#, "")?
+        assert chat_field(chat, "activity")? == "Changing board"
+        on_ask(chat, "v1", "May I?", json("[]"))?
+        assert chat_field(chat, "activity")? == "Waiting for you"
+        let id = glamour.str_at(crypt.under("asks", chat, 5)?[0], "id")
+        press("[{\"answer\":\"$id\",\"option\":\"yes\"}]", mut fx)?
+        assert chat_field(chat, "activity")? == "Changing board"
+        wait(72_000)
+        assert on_second([chat.clone()])? && chat_field(chat, "elapsed")? == "1 min 15 s"
+        assert !on_second([chat.clone()])?
+        on_tool(chat, "t1", "", "done", "", "Changed. It is live.")?
+        assert chat_field(chat, "activity")? == "Thinking"
+        on_tool(chat, "t2", "linear__createIssue", "running", r#"{"team":"A","title":"Fix\nit"}"#, "")?
+        assert chat_field(chat, "activity")? == "Linear: create issue"
+        on_tool(chat, "t2", "", "failed", "", "")?
+        on_text(chat, "Done.")?
+        assert chat_field(chat, "activity")? == "Writing"
+        on_end(chat, "", mut fx)?
+        assert told(chat, ["detail", "status", "took"])? == """
+user Add filters [sent]
+thought The board needs a filter. [done] [2.3 s]
+tool Changed a view [3 edits in board] [done] [1 min 12 s]
+tool Linear: create issue [Fix it] [failed] [0.1 s]
+agent Done. [done]
+""".trim()
+        let c = crypt.get("chats", chat)? ?? empty()
+        assert glamour.str_at(c, "status") == "idle" && !has(c, "activity") && !has(c, "elapsed")
+        assert crypt.meta("turn:$chat")? is .None
+    }
+}
+
+test "thinking without words leaves nothing, and long text is whole on screen and in the record" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fx: Vec<Effect> = []
+        let chat = begin("Go", mut fx)?
+        on_thought(chat, "\n")?
+        let whole = ""
+        for i in 0..900 {
+            whole.push("né $i ")
+            on_text(chat, "né $i ")?
+        }
+        assert told(chat, [])? == "user Go\nagent $whole"
+        on_end(chat, "", mut fx)?
+        assert told(chat, [])? == "user Go\nagent $whole"
+        // Late news about a turn that ended changes nothing.
+        on_text(chat, "late")?
+        on_tool(chat, "t9", "undo", "running", "", "")?
+        assert crypt.under("messages", chat, 9)?.len() == 2
+    }
+}
+
+test "long input and output are cut at a letter and say so" {
+    let long = ""
+    while long.len() < 9000 { long.push("aé") }
+    let s = shown(long)
+    assert s.len() < 4200 && s.ends_with("… cut here; 8 KB in all")
+    assert shown(r#"{"id":"board"}"#) == "{\n  \"id\": \"board\"\n}"
+}
+
+test "every Vampi tool has words of its own" {
+    let tools = json(TOOLS)
+    for i in 0..tools.len() {
+        let name = match tools.at_view(i) { .Some(t) => glamour.str_at(t, "name"), .None => "" }
+        assert deed(name) is .Some(_)
+    }
+    assert tool_text("edit_view", "failed", "") == "Could not change a view"
+    assert tool_text("gh__list-prs", "done", "GitHub") == "GitHub: list prs"
+    assert tool_text("brand_new_tool", "running", "") == "Brand new tool"
+    assert tool_detail("put_record", r#"{"kind":"cards","id":"pricing","fields":{"owner":"Mina"}}"#) == "cards/pricing: owner"
+    assert tool_detail("set_state", r#"{"values":{"owner":"Mina","q":""}}"#) == "owner: Mina, q cleared"
+    assert tool_detail("edit_view", r#"{"id":"boa"#) == ""
+    assert tool_activity("put_record", r#"{"kind":"cards"}"#, "") == "Writing cards"
+}
+
+test "titles are short, whole and to the point" {
+    assert title_of("Can you please add filters to the board? Thanks!") == "Add filters to the board"
+    assert title_of("Build a live dashboard of my open pull requests: title, repository") == "Build a live dashboard of my open pull requests"
+    assert title_of("\n## i'd like to have a weekly page that charts the sign-ups, revenue and churn") == "Have a weekly page that charts the sign-ups"
+    assert title_of("https://example.com/a.b is broken") == "https://example.com/a.b is broken"
+    assert title_of("please ") == "Please"
+    assert title_of("ボードにタイトルと担当者で絞り込めるフィルターを追加してください").len() <= 48
+}
+
+test "a failure keeps the vendor's words and says what to do" {
+    let cases = [
+        ("Not logged in · Please run /login", "signed_out", "Sign in under Agents in Settings"),
+        ("You've hit your usage limit. Try again at 3:37 PM.", "limit", "choose another agent"),
+        ("Codex is not installed on this machine", "missing", "Install it in Settings"),
+        ("Unable to connect to API (ENOTFOUND)", "network", "internet connection"),
+        ("No conversation found with session ID: 1", "session", "starts afresh"),
+        ("The model gpt-9 does not exist", "model", "Choose another one"),
+    ]
+    for c in cases {
+        let (reason, words) = failure("Codex", c.0)
+        assert reason == c.1 && words.contains(c.2)
+        assert reason == "missing" || words.contains(c.0)
+    }
+    assert failure("Codex", "Something odd").1 == "Something odd"
+}
+
+test "retry and resend replace the last exchange and nothing before it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fx: Vec<Effect> = []
+        let chat = begin("Make a board", mut fx)?
+        on_text(chat, "Made.")?
+        on_end(chat, "", mut fx)?
+        press(r#"[{"ask":"Add filters"}]"#, mut fx)?
+        assert is_refused(r#"[{"retry":true}]"#, mut fx)
+        on_end(chat, "Not logged in", mut fx)?
+        press(r#"[{"retry":true}]"#, mut fx)?
+        assert told(chat, [])? == "user Make a board\nagent Made.\nuser Add filters"
+        // The agent never saw it, so nothing says "again".
+        let .Start { prompt, .. } = fx[2].clone() else { assert false; return }
+        assert prompt.ends_with("Now:\n\nAdd filters")
+        on_session(chat, "claude", "s1")?
+        on_tool(chat, "t1", "edit_view", "done", "", "")?
+        on_end(chat, "", mut fx)?
+        press(r#"[{"resend":" "},{"resend":"Add owner filters"}]"#, mut fx)?
+        assert fx.len() == 4 && told(chat, ["status"])? == "user Make a board [sent]\nagent Made. [done]\nuser Add owner filters [sent]"
+        let .Start { prompt, session, .. } = fx[3].clone() else { assert false; return }
+        assert session == "s1" && prompt.starts_with("This replaces my last message:") && prompt.ends_with("Add owner filters")
+        assert chat_field(chat, "title")? == "Make a board"
+    }
+}
+
+test "prompts that wait come last, go together, and survive a failure" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fx: Vec<Effect> = []
+        let chat = begin("One", mut fx)?
+        press(r#"[{"ask":"Two"},{"ask":"Three"}]"#, mut fx)?
+        on_text(chat, "Hm")?
+        assert told(chat, ["status"])? == "user One [sent]\nagent Hm [streaming]\nuser Two [queued]\nuser Three [queued]"
+        on_end(chat, "You've hit your usage limit.", mut fx)?
+        assert fx.len() == 1 && told(chat, [])?.contains("agent Hm\nuser Two\nuser Three\nnote You've hit")
+        press(r#"[{"retry":true}]"#, mut fx)?
+        let .Start { prompt, .. } = fx[1].clone() else { assert false; return }
+        assert prompt.contains("One") && prompt.contains("Two\n\nThree")
+        press(r#"[{"ask":"Four"},{"stop":true}]"#, mut fx)?
+        assert chat_field(chat, "activity")? == "Stopping"
+        on_end(chat, "", mut fx)?
+        let .Start { prompt, .. } = fx[3].clone() else { assert false; return }
+        assert prompt.ends_with("Four") && told(chat, [])?.ends_with("note Stopped.\nuser Four")
+    }
+}
+
+test "what was selected goes with the words and into the message" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open(seeds())?
+        let fx: Vec<Effect> = []
+        set_seat(me(), "picked", json(r#"[{"id":"p1","at":"board#root","view":"board","rec":"cards/a","words":"Polish fangs"}]"#))?
+        press(r#"[{"ask":"Make this red"}]"#, mut fx)?
+        let chat = glamour.str_at(seat(me())?, "chat")
+        assert glamour.at(crypt.under("messages", chat, 1)?[0], "about").encode() == r#"[{"words":"Polish fangs","rec":"cards/a"}]"#
+        assert glamour.at(seat(me())?, "picked").is_null()
+    }
+}
+
+test "a chat that ran when the server died ends cleanly" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fx: Vec<Effect> = []
+        let chat = begin("One", mut fx)?
+        on_tool(chat, "t1", "undo", "running", "", "")?
+        on_thought(chat, "Hmm, ")?
+        on_thought(chat, "so")?
+        press(r#"[{"ask":"Two"}]"#, mut fx)?
+        open(seeds())?
+        assert told(chat, ["status", "took"])? == """
+user One [sent]
+tool Undoing the last change [failed]
+thought Hmm, so [done]
+user Two [sent]
+note Vampi restarted while this was running. Try again to continue. [failed]
+""".trim()
+        assert chat_field(chat, "status")? == "idle" && chat_field(chat, "activity")? == ""
+        press(r#"[{"retry":true}]"#, mut fx)?
+        let .Start { prompt, .. } = fx[1].clone() else { assert false; return }
+        assert prompt.contains("One") && prompt.contains("Two")
+    }
+}
+
+test "a chat can be renamed, pinned, put away and found" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fx: Vec<Effect> = []
+        let first = begin("Make a board", mut fx)?
+        on_text(first, "It lists 100% of the \"launch\" cards,\nby Owner.")?
+        on_tool(first, "t1", "get_view", "done", r#"{"id":"zebra"}"#, "")?
+        on_end(first, "", mut fx)?
+        press(r#"[{"new_chat":true},{"ask":"Weekly metrics"}]"#, mut fx)?
+        let second = glamour.str_at(seat(me())?, "chat")
+        assert found("")? == "$first,$second" && found("owner LAUNCH")? == first && found("metrics")? == second
+        assert found("100%")? == first && found("\"launch\"")? == first && found("zebra")? == "" && found("owner metrics")? == ""
+        assert glamour.str_at(find_chats("owner")?[0], "match").contains("cards, by Owner.")
+        press("[{\"rename\":\"$first\",\"title\":\" Launch  board \"},{\"pin\":\"$first\"},{\"archive\":\"$second\"}]", mut fx)?
+        let c = crypt.get("chats", first)? ?? empty()
+        assert glamour.str_at(c, "title") == "Launch board" && glamour.truthy(glamour.at(c, "pinned"))
+        // Put away, it is neither on this screen nor what a new screen opens.
+        assert glamour.str_at(seat(me())?, "chat") == ""
+        assert glamour.str_at(seat(Who { device: "d2", client: "abcdefabcdef" })?, "chat") == first
+        assert is_refused(r#"[{"pin":"gone"}]"#, mut fx)
+        let v = json(r#"{"type":"each","from":"chats?{state.q}","as":"c","child":{"type":"text","text":"{c.match}"}}"#)
+        press(r#"[{"set":{"q":"owner"}}]"#, mut fx)?
+        assert glamour.check(v).len() == 0 && preview(me(), one("root", v))?.encode().contains("by Owner.")
+    }
+}
+
+test "a long chat and a long answer cost no more per event than short ones" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fx: Vec<Effect> = []
+        let chat = begin("Go", mut fx)?
+        for i in 0..300 {
+            on_tool(chat, "t$i", "get_view", "running", "", "")?
+            on_tool(chat, "t$i", "", "done", "", "x")?
+        }
+        // The turn is all that is read and written, and it stays small.
+        assert (crypt.meta("turn:$chat")? ?? "").len() < 4_000
+        for _i in 0..1000 { on_text(chat, "Fifty bytes of an answer that goes on and on, yes.")? }
+        assert (crypt.meta("turn:$chat")? ?? "").len() < 8_500
+    }
+}

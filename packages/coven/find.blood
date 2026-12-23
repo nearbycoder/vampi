@@ -1,0 +1,44 @@
+/// Finding a chat by the words in it.
+namespace coven
+
+/// A view lists the chats that hold some words with `"from": "chats?{state.q}"`. It only reads.
+priv const FOUND: str = "chats?"
+/// How many of the newest messages with the rarest word are looked at.
+priv const FOUND_ROWS: i64 = 400
+
+/// Every chat whose title, or one message a person or agent wrote, holds all of `query`'s words, with
+/// the words around the newest one as `match`. A blank query finds every chat.
+priv fn find_chats(query: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let chats = crypt.all("chats")?
+    let words = [w.clone() for w in one_line(lower_case(query)).split(" ") if w.len() > 0]
+    if words.len() == 0 { return chats }
+    // The longest word is likely the rarest, so it leaves the fewest messages to read.
+    let rare = 0u64
+    for i in 0..words.len() { if words[i].len() > words[rare].len() { rare = i } }
+    let hits: Map<str, str> = Map.new()
+    for m in crypt.holding("messages", words[rare], r#""role":"tool""#, FOUND_ROWS)? {
+        let chat = glamour.str_at(m, "chat")
+        if hits.contains(chat) { continue }
+        let said = one_line(glamour.str_at(m, "text"))
+        if glamour.str_at(m, "role") != "thought" && holds_all(said, words) { hits.insert(chat, around(said, words[rare])) }
+    }
+    let out: Vec<std.json.Value> = []
+    for c in chats {
+        let hit = hits.lookup(glamour.str_at(c, "id"))
+        if hit is .Some(m) { out.push(crypt.merge(c, one("match", text(m)))) } else if holds_all(glamour.str_at(c, "title"), words) { out.push(c.clone()) }
+    }
+    out
+}
+
+priv fn holds_all(s: str, words: Vec<str>) -> bool {
+    let low = lower_case(s)
+    for w in words { if !low.contains(w) { return false } }
+    true
+}
+
+/// About a line of `s` around `word`.
+priv fn around(s: str, word: str) -> str {
+    let at = lower_case(s).find(word) ?? 0
+    let from = if at > 40 { s.floor_char_boundary(at - 40) } else { 0 }
+    "${if from > 0 { "…" } else { "" }}${clip(s[from..s.len()].clone(), 120)}"
+}
