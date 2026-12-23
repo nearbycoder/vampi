@@ -66,6 +66,7 @@ export class View {
     if (core.shown !== this.tree) { this.tree = core.shown; this.fresh = true }
     // What is under a pointer that rests may be another thing now.
     if ((this.fresh || this.rolled) && core.point(SETTLES, 0, 0, false, true, now)) wake = core.frame(now, this.measure)
+    core.fetch() // last, because what it reads into is used by all calls and may move
     this.painter.paint(core.U, core.F, core.n, core.said)
     this.frames++
     if (this.fresh) this.readFields()

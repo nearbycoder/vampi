@@ -104,7 +104,7 @@ const PARTS = {
     // A throw goes on after the finger has left.
     await h.go('/library'); await h.says('Afterimage'); await sleep(300)
     const top = async () => Math.min(...(await h.names()).filter(n => n.name.startsWith('Afterimage')).map(n => n.at[1]), 9e9), first = await top()
-    let y = 700; await touch('touchStart', [200, y]); for (let i = 0; i < 10; i++) { y -= 12; await touch('touchMove', [200, y]); await sleep(16) } const left = await top(); await touch('touchEnd'); await sleep(600)
+    const sent = [touch('touchStart', [200, 700])]; for (let y = 680; y >= 520; y -= 20) { await sleep(16); sent.push(touch('touchMove', [200, y])) } sent.push(touch('touchEnd')); await Promise.all(sent); const left = await top(); await sleep(700)
     yes(left < first - 60, 'the finger did not take the list along'); const end = await top(); yes(end < left - 20 || end === 9e9, 'the list stopped with the finger'); yes((await h.told()).path === 'screens/library', 'the finger that scrolled also pressed'); did('a finger scrolls, and the list runs on')
     // Two fingers held open the way out and press nothing.
     await touch('touchStart', [100, 300], [250, 420]); await sleep(1400); await touch('touchEnd'); await h.says('Safe mode'); await tap('Close', { last: true }); await sleep(200)
