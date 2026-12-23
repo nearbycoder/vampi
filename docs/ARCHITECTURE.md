@@ -331,7 +331,7 @@ has its record tools, and a cron is refused.
 | `delete` | Refused for a built-in part. What the page showed is kept |
 
 To hide a page, `put` `hidden` on its view. `views` and `chats` in a template come with what a list
-needs: views in the order above; chats with `day` (`today`, `yesterday`, `week`, `month` or `older`),
+needs: views in the order above and without their `root`; chats with `day` (`today`, `yesterday`, `week`, `month` or `older`),
 `when` in words, and `waits` while the agent waits for an answer.
 
 **Quick search** goes over views, commands, settings, chats and the person's own records for
