@@ -1,0 +1,139 @@
+/// Keeps agents' programs open between the turns of a chat, so a second prompt starts at once.
+/// Every vendor uses it; whether a program can take another turn is up to [[again]].
+///
+/// Only idle programs are here. One that works belongs to the [[run]] that uses it.
+namespace harness
+
+/// How long a program may wait for its chat's next prompt.
+priv const IDLE_NS: u64 = 300_000_000_000
+/// How many programs may be open at once, unless more chats than this work at the same time.
+priv const MOST_OPEN: u64 = 6
+priv const TEND_MS: u64 = 200
+
+/// An open program and where its talk stands.
+priv struct Open {
+    child: std.sys.IoChild,
+    voice: Voice,
+    chat: str,
+    /// What it was started with. It serves only jobs that want exactly this.
+    fit: str,
+    /// Its place in [[Kept.round]].
+    round: u64,
+    session: str = "",
+    /// The start of a line that has not ended yet.
+    rest: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Whether it said anything in this turn.
+    heard: bool = false,
+    /// Whether its turn ended the way the vendor ends one, so another may follow.
+    sound: bool = false,
+    idle_since: u64 = 0,
+}
+
+/// `idle` is oldest first. `leaving` waits for [[tend]] to end it.
+priv struct Kept { idle: Vec<Open>, leaving: Vec<Open>, closed: bool = false, round: u64 = 0 }
+
+priv fn no_programs() -> Kept { Kept { idle: Vec.new_linear<Open>(), leaving: Vec.new_linear<Open>() } }
+
+/// What a program must have been started with to serve `job`.
+priv fn fit_of(job: Job, path: str) -> str {
+    // These take another model, effort, token or system words while they are open.
+    if speaks_acp(job.agent) { return std.text.join([job.agent.clone(), path.clone(), job.cwd.clone()], "\u{1f}") }
+    std.text.join([job.agent.clone(), path.clone(), job.model.clone(), job.effort.clone(), job.system.clone(), job.cwd.clone(), job.mcp_url.clone(), job.mcp_token.clone()], "\u{1f}")
+}
+
+/// Ends a program: a moment to go by itself, then it and anything it started is killed.
+priv fn part(move o: Open) needs { std.sys.Process } {
+    let Open { child, .. } = move o
+    child.close_stdin()
+    let _ = child.wait_within(GRACE_NS) ?? .None
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn part_all(move all: Vec<Open>) needs { std.sys.Process } {
+    // All hear it first, so they leave together.
+    let told = Vec.new_linear<Open>()
+    std.Vec.drain_with(move all) { move o =>
+        o.child.close_stdin()
+        told.push_linear(move o)
+    }
+    std.Vec.drain_with(move told) { move o => part(move o) }
+}
+
+/// Moves every idle program that `leaves` says must go to `leaving`, and keeps the others' order.
+priv fn sift(mut k: Kept, leaves: |mut Open| -> bool) {
+    let all = std.mem.replace(mut k.idle, Vec.new_linear<Open>())
+    std.Vec.drain_with(move all) { move o => if leaves(mut o) { k.leaving.push_linear(move o) } else { k.idle.push_linear(move o) } }
+}
+
+/// Lets the longest idle go until `others` working programs and the idle ones are few enough.
+priv fn trim(mut k: Kept, others: u64) {
+    let room = if others < MOST_OPEN { MOST_OPEN - others } else { 1 }
+    let extra = if k.idle.len_linear() > room { k.idle.len_linear() - room } else { 0 }
+    sift(mut k) { mut _o =>
+        let go = extra > 0
+        if go { extra -= 1 }
+        go
+    }
+}
+
+/// The program that waits for `chat`, whatever it was started with. The caller now owns it.
+priv fn take(c: Control, chat: str) -> Option<Open> {
+    let others = working(c, chat)
+    std.sync.Shared.with_mutex(c.kept) { mut k =>
+        let at = k.idle.len_linear()
+        for i in 0..k.idle.len_linear() { if k.idle.view_linear()[i].chat == chat { at = i } }
+        let found = (try std.Vec.remove(mut k.idle, at)).ok()
+        // Its place, or the new program's, is one of those that may be open.
+        trim(mut k, others + 1)
+        found
+    }
+}
+
+/// Puts a program aside for its chat's next turn, or ends it when it must not stay.
+priv fn keep(c: Control, move o: Open) needs { std.sys.Process, std.sys.Clock } {
+    o.idle_since = std.sys.Clock.now()
+    let others = working(c, o.chat)
+    let hand = Vec.new_linear<Open>()
+    hand.push_linear(move o)
+    std.sync.Shared.with_mutex(c.kept) { mut k =>
+        if !k.closed {
+            let given = std.mem.replace(mut hand, Vec.new_linear<Open>())
+            std.Vec.drain_with(move given) { move x => if x.round == k.round { k.idle.push_linear(move x) } else { k.leaving.push_linear(move x) } }
+            trim(mut k, others)
+        }
+    }
+    part_all(move hand)
+}
+
+priv fn round_now(c: Control) -> u64 { std.sync.Shared.with_mutex(c.kept) { mut k => k.round } }
+
+/// Lets every open program go once its turn is over, so the next turns start new ones. For when
+/// something they read only at the start has changed: Vampi's tools, a sign-in, the program itself.
+pub fn Control.renew(c: Control) {
+    std.sync.Shared.with_mutex(c.kept) { mut k =>
+        k.round += 1
+        sift(mut k) { mut _o => true }
+    }
+}
+
+/// Lets every program go and keeps no more. [[tend]] ends them and returns.
+pub fn Control.close(c: Control) { std.sync.Shared.with_mutex(c.kept) { mut k => k.closed = true } }
+
+/// Ends programs that waited too long, died or are not wanted, until [[Control.close]]. A server
+/// gives it a thread of its own.
+pub fn tend(c: Control) needs { std.sys.Process, std.sys.Clock } {
+    loop {
+        let now = std.sys.Clock.now()
+        let gone = Vec.new_linear<Open>()
+        let over = std.sync.Shared.with_mutex(c.kept) { mut k =>
+            let closed = k.closed
+            sift(mut k) { mut o => closed || now - o.idle_since > IDLE_NS || (o.child.try_wait() ?? .None) is .Some(_) }
+            let going = std.mem.replace(mut k.leaving, Vec.new_linear<Open>())
+            std.Vec.drain_with(move going) { move o => gone.push_linear(move o) }
+            closed
+        }
+        part_all(move gone)
+        if over { return }
+        std.sys.Clock.sleep(std.time.millis(TEND_MS.to_i64()))
+    }
+}

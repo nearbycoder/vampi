@@ -7,9 +7,6 @@ priv enum Phase { Initialize, Open, Configure, Prompt }
 /// A permission request the person has not answered. `rpc` is the agent's request id as JSON.
 priv struct Asked { id: str, rpc: str }
 
-/// A tool the agent called, as last reported.
-priv struct Call { id: str, name: str, status: str, input: str, output: str }
-
 priv struct Acp {
     job: Job,
     /// Starts every question id, so two runs never share one.
@@ -31,7 +28,6 @@ priv struct Acp {
     inline_system: bool = false,
     /// The `job.system` this session already has.
     told: str = "",
-    calls: Vec<Call> = [],
     asked: Vec<Asked> = [],
     asks: u64 = 0,
     /// Lines to send, oldest first.
@@ -94,7 +90,6 @@ priv fn acp_next(mut a: Acp, job: Job) {
     a.job = job.clone()
     a.job.session = a.session.clone()
     a.turn = Turn {}
-    a.calls.clear()
     a.asked.clear()
     a.asked_for.clear()
     a.out.clear()
@@ -292,32 +287,15 @@ priv fn update(mut a: Acp, u: std.json.Value, mut out: Vec<Event>) {
     }
 }
 
-/// Reports a tool when something about it is new. An update carries only what changed.
+/// Reports what an update says about a tool. It carries only what changed.
 priv fn called_tool(mut a: Acp, u: std.json.Value, mut out: Vec<Event>) {
-    a.turn.gap = true
     let id = text(u, "toolCallId")
-    let at = a.calls.len()
-    for i in 0..a.calls.len() { if a.calls[i].id == id { at = i } }
-    let fresh = at == a.calls.len()
-    if fresh {
-        let name = text(u, "name")
-        a.calls.push(Call { id: id.clone(), name: bare_name(if name.is_empty() { text(u, "title") } else { name }), status: "running", input: "", output: "" })
-    }
-    let was = a.calls[at].clone()
-    let now = was.clone()
-    match text(u, "status") {
-        "completed" => now.status = "done",
-        "failed" => now.status = "failed",
-        "" => {}
-        _ => now.status = "running",
-    }
-    let input = tool_input(field(u, "rawInput"))
-    if !input.is_empty() { now.input = input }
-    let output = tool_output(u)
-    if !output.is_empty() { now.output = output }
-    if !fresh && now.status == was.status && now.input == was.input && now.output == was.output { return }
-    out.push(.Tool { id, name: now.name.clone(), status: now.status.clone(), input: now.input.clone(), output: now.output.clone() })
-    a.calls[at] = now
+    let known = false
+    for t in a.turn.tools { if t.id == id { known = true } }
+    let status = match text(u, "status") { "completed" => "done", "failed" => "failed", "" => if known { "" } else { "running" }, _ => "running" }
+    let name = text(u, "name")
+    if name.is_empty() { name = text(u, "title") }
+    tool(mut a.turn, id, bare_name(name), status, tool_input(field(u, "rawInput")), tool_output(u), mut out)
 }
 
 /// `put_view` for `vampi_put_view` and `mcp_vampi_put_view`. Antigravity puts eight letters more in
@@ -345,14 +323,10 @@ priv fn tool_input(raw: std.json.Value) -> str {
 
 /// What a tool said: its text blocks, or else its raw answer.
 priv fn tool_output(u: std.json.Value) -> str {
-    let said: Vec<str> = []
-    for c in list(u, "content") {
-        let words = text(field(c, "content"), "text")
-        if !words.is_empty() { said.push(words) }
-    }
-    if !said.is_empty() { return std.text.join(said, "\n") }
+    let said = tool_text(array([field(c, "content") for c in list(u, "content")]))
+    if !said.is_empty() { return said }
     let raw = field(u, "rawOutput")
-    if raw.as_str() is .Some(words) { return words.clone() }
+    if raw.as_str() is .Some(plain) { return plain }
     for key in ["output", "error", "message"] { if !text(raw, key).is_empty() { return text(raw, key) } }
     ""
 }
@@ -361,8 +335,8 @@ priv fn permission(mut a: Acp, v: std.json.Value, mut out: Vec<Event>) {
     let call = field(field(v, "params"), "toolCall")
     called_tool(mut a, call, mut out)
     let title = text(call, "title")
-    for c in a.calls {
-        if c.id == text(call, "toolCallId") && (title.is_empty() || title.contains("vampi_")) { title = "Use ${c.name}" }
+    for t in a.turn.tools {
+        if t.id == text(call, "toolCallId") && (title.is_empty() || title.contains("vampi_")) { title = "Use ${t.name}" }
     }
     a.asks += 1
     let id = "${a.tag}x${a.asks}"

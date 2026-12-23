@@ -12,7 +12,7 @@ priv fn told(events: Vec<Event>) -> str {
             .Session { id } => "session $id",
             .Text { delta } => "text $delta",
             .Thinking { delta } => "thinking $delta",
-            .Tool { id: _, name, status, .. } => "tool $name $status",
+            .Tool { id: _, name, status, input, output } => "tool $name $status${if input.is_empty() { "" } else { " $input" }}${if output.is_empty() { "" } else { " = $output" }}",
             .Ask { id, title, options } => "ask $id $title ${options.len()}",
             .Done => "done",
             .Failed { message } => "failed $message",
@@ -24,12 +24,10 @@ priv fn told(events: Vec<Event>) -> str {
 
 /// Everything a turn said, with its end last.
 priv fn heard(agent: str, recorded: str) -> str {
-    let t = Turn {}
+    let v = begin(job(agent), "ask")
     let all: Vec<Event> = []
-    for line in recorded.lines() {
-        for e in (if agent == "claude" { claude_line(mut t, line) } else { codex_line(mut t, line) }) { all.push(e.clone()) }
-    }
-    if t.end is .Some(end) { all.push(end.clone()) }
+    for line in recorded.lines() { for e in hear(mut v, line) { all.push(e.clone()) } }
+    if turn_of(v).end is .Some(end) { all.push(end.clone()) }
     told(all)
 }
 
@@ -43,7 +41,7 @@ priv fn play(j: Job, recorded: str) -> (Acp, str) {
 }
 
 test "Claude Code: a tool, then streamed text said once" {
-    assert heard("claude", CLAUDE_TURN) == "session id-1;tool ping running;tool ping done;text m;text cp__vampi__;text ping\nok;done;"
+    assert heard("claude", CLAUDE_TURN) == "session id-1;tool ping running;tool ping running {};tool ping done {} = pong;text m;text cp__vampi__;text ping\nok;done;"
 }
 
 test "Claude Code signed out fails in its own words" {
@@ -74,7 +72,7 @@ test "Antigravity: the question reaches the person and their answer goes back" {
     j.model = "gemini-helium"
     j.system = "be kind"
     let (a, said) = play(j, ANTIGRAVITY_TURN)
-    assert said.starts_with("session id-1;tool ping running;ask askx1 Use ping 2;tool ping done;text pong")
+    assert said.starts_with("session id-1;tool ping running;ask askx1 Use ping 2;tool ping done = pong;text pong")
     assert said.ends_with("done;")
     acp_answer(mut a, "askx1", "allow")
     assert a.out.len() == 5
@@ -91,7 +89,7 @@ test "OpenCode: a tool, then text; system words travel in the first prompt" {
     j.model = "openai/gpt-5.6-luna"
     j.system = "be kind"
     let (a, said) = play(j, OPENCODE_TURN)
-    assert said == "session id-1;tool ping running;tool ping done;text functions;text .vampi_ping\n;text multi_tool_use.parallel\nok;done;"
+    assert said == "session id-1;tool ping running;tool ping done = pong;text functions;text .vampi_ping\n;text multi_tool_use.parallel\nok;done;"
     assert a.out[3].contains(r#""prompt":[{"type":"text","text":"be kind"},{"type":"text","text":"hello"}]"#)
 }
 
@@ -183,7 +181,7 @@ test "versions are read from what each vendor prints" {
 }
 
 test "a stop reaches only a run that is on its way, and an answer counts once" {
-    provide { std.sys.Env.Empty } {
+    provide { std.sys.Host } {
         let c = Control.new()
         c.stop("a")
         c.expect("a")
@@ -275,4 +273,109 @@ test "a stop ends an agent that ignores it" {
         assert stage("claude", "claude", "trap '' TERM; while :; do /bin/sleep 0.1; done", true)? == "done;"
         assert std.sys.Clock.now() - start < 20_000_000_000
     }
+}
+
+/// A stand-in for Claude Code that stays open. It says which start of the program this is, waits
+/// when told to, and notes when it leaves by itself.
+priv const FAKE_CLAUDE: str = r#"
+n=0; [ -f "$0.n" ] && read n < "$0.n"; n=$((n+1)); echo $n > "$0.n"
+while read -r line; do
+    case "$line" in
+        *interrupt*) echo '{"type":"result","subtype":"error_during_execution","is_error":true}'; continue;;
+        *wait*) echo '{"type":"system","subtype":"init","session_id":"s"}'; continue;;
+    esac
+    echo '{"type":"system","subtype":"init","session_id":"s"}'
+    echo "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"$n\"}]}}"
+    echo '{"type":"result","subtype":"success","is_error":false}'
+    case "$line" in *die*) exit;; esac
+done
+echo bye >> "$0.log"
+"#
+
+/// Runs prompts one after another in one chat on one [[Control]], and says which start of the
+/// program answered each. `stop` and `renew` before a prompt do that first; `chat:` and `model:`
+/// change the job. The last word counts the programs that ended by themselves.
+priv fn acts(prompts: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("vampi-harness")?
+    defer std.r#test.TempDir.close(move dir)?
+    let bin = dir.join("claude")?
+    std.sys.write_text(bin, "#!/bin/sh\n$FAKE_CLAUDE")?
+    let chmod = std.sys.command("/bin/chmod")
+    chmod.args = ["755", bin.clone()]
+    let _ = std.sys.Process.run_status(chmod)?
+    let env = std.sys.EnvMap.from([("PATH", dir.path())]) ?? std.sys.EnvMap.empty()
+    let control = provide { std.sys.Env.Fixed(env) } { Control.new() }
+    let events: std.sync.Channel<(str, Event)> = std.sync.Channel.unbounded()
+    let sink = events.sink()
+    let sessions: Vec<str> = []
+    let out: Vec<str> = []
+    for p in prompts {
+        let j = job("claude")
+        j.cwd = dir.path()
+        j.prompt = p.clone()
+        if p.starts_with("chat:") { j.chat = p.clone() }
+        if p.starts_with("model:") { j.model = p.clone() }
+        if sessions.contains(j.chat) { j.session = "s" }
+        sessions.push(j.chat.clone())
+        if p.starts_with("renew") { control.renew() }
+        control.expect(j.chat)
+        if p.starts_with("stop") { control.stop(j.chat) }
+        run(j, sink, control)
+        let said = ""
+        loop {
+            match events.try_recv() {
+                .Ok((_, e)) => match e { .Text { delta } => said.push(delta), .Failed { message } => said.push("failed $message"), .Done => said.push("."), _ => {} },
+                .Err(_) => break,
+            }
+        }
+        out.push(said)
+    }
+    std.sync.Sink.release(move sink)
+    Control.release(move control)
+    std.sync.Channel.release(move events)
+    let log = std.sys.Fs.read_text("$bin.log") ?? ""
+    "${std.text.join(out, " ")} ${log.lines().len()}"
+}
+
+test "a chat's program serves its next prompt, and leaves with the last handle" {
+    provide { std.sys.Host } { assert acts(["a", "b", "c"])? == "1. 1. 1. 1" }
+}
+
+test "a stop interrupts the turn and the same program takes the next one" {
+    provide { std.sys.Host } { assert acts(["a", "stop wait", "b"])? == "1. . 1. 1" }
+}
+
+test "another model, a renewal or a dead program means a new start" {
+    provide { std.sys.Host } {
+        assert acts(["a", "model:x", "model:x"])? == "1. 2. 2. 2"
+        assert acts(["a", "renew", "b"])? == "1. 2. 2. 2"
+        assert acts(["die", "b"])? == "1. 2. 1"
+    }
+}
+
+test "only so many programs stay open, and the longest idle goes first" {
+    provide { std.sys.Host } {
+        let names: Vec<str> = ["chat:$i" for i in 0..7]
+        for n in ["chat:6", "chat:0"] { names.push(n.clone()) }
+        assert acts(names)? == "1. 2. 3. 4. 5. 6. 7. 7. 8. 8"
+    }
+}
+
+test "what is too long is cut between letters" {
+    assert clip("short") == "short"
+    let long = clip("a${"é".repeat(40000)}")
+    assert long.len() < 65600 && long.ends_with("é…")
+}
+
+test "Claude Code's models: the recommended one first, and no row that only points at it" {
+    let reply = std.json.Value.parse(r#"{"account":{"email":"x"},"models":[{"value":"default","resolvedModel":"m-2","displayName":"Default (recommended)"},{"value":"small","resolvedModel":"m-1","displayName":"Small","description":"Fast"},{"value":"big","resolvedModel":"m-2","displayName":"Big","description":"Deep","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}"#) ?? std.json.Value.Null
+    let models = claude_offer(reply)
+    assert std.text.join(["${m.id} ${m.name} ${m.about} ${std.text.join(m.efforts, ",")}" for m in models], "|") == "big Big Deep low,high|small Small Fast "
+}
+
+test "a question from Claude Code that nobody can answer is refused, so the turn goes on" {
+    let v = begin(job("claude"), "ask")
+    assert hear(mut v, r#"{"type":"control_request","request_id":"r1","request":{"subtype":"elicitation"}}"#).len() == 0
+    let sent = outbox(mut v)
+    assert sent.len() == 2 && sent[1].contains(r#""subtype":"error","request_id":"r1""#)
 }
