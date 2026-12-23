@@ -23,9 +23,10 @@ pub struct Mail {
     /// Files that wait for the one job that writes, and whether it runs.
     letters: Vec<Letter> = []
     writes: bool = false
-    /// Jobs that send, and those of them that wait for something to send.
+    /// Jobs that send, those of them that wait for something to send, and what waits for one of them.
     senders: u64 = 0
     idle: u64 = 0
+    unsent: u64 = 0
 }
 
 pub linear enum Work {
@@ -81,11 +82,20 @@ fn send(p: Post) -> (u32, str) needs { http.Client } {
         (a.status.to_u32(), std.text.from_utf8_lossy(a.bytes()))
     } catch { _ => (0u32, "") }
 }
+/// One more request waits. True when it takes a new job: those that are idle may be meant for the ones before it.
+fn wants_sender(mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> bool {
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| -> bool {
+        m.unsent += 1
+        if m.unsent <= m.idle || m.senders >= SENDERS { return false }
+        m.senders += 1
+        true
+    })
+}
 fn send_all(mail: std.sync.Shared<std.sync.Mutex<Mail>>, posts: std.sync.Shared<std.sync.Channel<Post>>) needs { http.Client, Host } {
     loop {
         std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.idle += 1 })
         let next: Option<Post> = std.sync.Shared.with(posts, |c: std.sync.Channel<Post>| -> Option<Post> { try { .Some(c.recv()?) } catch { _ => .None } })
-        std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.idle -= 1 })
+        std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.idle -= 1; if next is .Some(_) { m.unsent -= 1 } })
         let .Some(p) = next else { return }
         let (status, body) = send(p)
         say(mail, .Answered { n: p.n, status, body })
