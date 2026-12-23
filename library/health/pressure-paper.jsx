@@ -51,7 +51,7 @@ export default function Pressure() {
   const [chosen, setChosen] = useState(-1)
   const all = readings.by('n'), list = all.slice(screen.narrow ? -10 : -24), one = list[chosen]
   const early = all.filter(r => r.part === 'Morning'), late = all.filter(r => r.part === 'Evening')
-  const add = () => { readings.add({ day: today(), part: new Date(now()).getUTCHours() < 14 ? 'Morning' : 'Evening', n: (all.at(-1)?.n ?? 0) + 1, ...now3 }); setChosen(-1) }
+  const add = () => { readings.add({ day: today(), part: new Date(now()).getHours() < 14 ? 'Morning' : 'Evening', n: (all.at(-1)?.n ?? 0) + 1, ...now3 }); setChosen(-1) }
   return (
     <Col w="fill" minH={screen.height} pad={screen.narrow ? [16, 22] : [52, 36]} gap={screen.narrow ? 20 : 26} align="center">
       <Col w="fill" maxW={1120} gap={screen.narrow ? 20 : 24}>

@@ -1,5 +1,5 @@
 export const page = { title: 'Puffs', icon: 'wind', about: 'A counter for each inhaler', style: {
-  dark: false, colors: { bg: '#c9ced4', surface: '#e3e7eb', raised: '#b9c0c8', line: '#98a2ad', text: '#1c232b', muted: '#4c5966', accent: '#2566a8', onAccent: '#ffffff', warn: '#b03a1c' },
+  dark: false, colors: { bg: '#c9ced4', surface: '#e3e7eb', raised: '#b9c0c8', line: '#98a2ad', text: '#1c232b', muted: '#4c5966', accent: '#2566a8', onAccent: '#ffffff', warn: '#b03a1c', bad: '#a8321f' },
   fonts: { body: 'sans', title: 'mono' }, radius: { control: 8, card: 16 } } }
 
 export const samples = {

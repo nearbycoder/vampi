@@ -1,5 +1,5 @@
 export const page = { title: 'Pill box', icon: 'pill', about: 'A week of compartments to press', style: {
-  dark: false, colors: { bg: '#e4ebe8', surface: '#f7faf8', raised: '#d3dfdb', line: '#a9beb8', text: '#16302b', muted: '#4c6a63', accent: '#0f6b5c', onAccent: '#f4fffb' },
+  dark: false, colors: { bg: '#e4ebe8', surface: '#f7faf8', raised: '#d3dfdb', line: '#a9beb8', text: '#16302b', muted: '#4c6a63', accent: '#0f6b5c', onAccent: '#f4fffb', bad: '#a8321f' },
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 17, card: 22 } } }
 
 const SLOTS = ['Morning', 'Noon', 'Evening', 'Night'], FROM = [5, 11, 16, 21]

@@ -1,5 +1,5 @@
 export const page = { title: 'Three questions', icon: 'stethoscope', about: 'What to ask at the next appointment', style: {
-  dark: true, colors: { bg: '#1f4a3a', surface: '#285c49', raised: '#326b56', line: '#4a8570', text: '#f3f0e2', muted: '#b9d1c4', accent: '#f3f0e2', onAccent: '#1f4a3a' },
+  dark: true, colors: { bg: '#1f4a3a', surface: '#285c49', raised: '#326b56', line: '#4a8570', text: '#f3f0e2', muted: '#b9d1c4', accent: '#f3f0e2', onAccent: '#1f4a3a', bad: '#ffc4b5' },
   fonts: { body: 'sans', title: 'serif' }, radius: { control: 8, card: 4 } } }
 
 const INK = '#22365c', RED = '#d8685f', RULE = '#a9c4dd'
@@ -28,7 +28,7 @@ function Sheet3({ q, n, w, h, asking, onAnswer, onEdit, turn }) {
 export default function ThreeQuestions() {
   const questions = useRecords('./questions'), list = questions.by('rank')
   const [who, setWho] = useSaved('who', 'Dr. Okafor')
-  const [when, setWhen] = useSaved('when', 'Thursday 8 January, 10:20')
+  const [when, setWhen] = useSaved('when', 'Thursday, 10:20')
   const [asking, setAsking] = useState(false)
   const [text, setText] = useState('')
   const [form, setForm] = useState(null)
