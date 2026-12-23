@@ -12,9 +12,11 @@ start stage blood test packages/stage
 start client scripts/test-client.sh
 [ "$(uname)" = Linux ] && command -v bwrap >/dev/null && start phones scripts/test-client.sh apps/android/shell
 start desktop scripts/desktop.sh test
-command -v wasm-ld >/dev/null && start hostile sh -c 'sh packages/stage_lab/build.sh && node packages/stage_lab/hostile.mjs'
+command -v wasm-ld >/dev/null && start wasm sh packages/stage_lab/build.sh
 start pack node scripts/pack.mjs --out "$logs/vampi.pack"
 wait
+# It takes times, so nothing else of ours runs beside it.
+[ "$(cat "$logs/wasm.code" 2>/dev/null)" = 0 ] && start hostile node packages/stage_lab/hostile.mjs && wait
 bad=0
 for code in "$logs"/*.code; do
     name=$(basename "$code" .code)

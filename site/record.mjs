@@ -35,7 +35,7 @@ for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => c.kill(s))
     await p.goto(`${url}/#pair=${said.match(/pair=([A-Z0-9-]+)/)[1]}`); await p.evaluate(() => self.vampi.then(v => { self.view = v })); await until(async () => (await told()).path === 'screens/home')
     const { token, device } = await p.evaluate(async () => { const all = await new Promise(done => { const r = indexedDB.open('vampi'); r.onsuccess = () => { const g = r.result.transaction('kept').objectStore('kept').get('homes'); g.onsuccess = () => done(g.result) } }); return JSON.parse(all).homes[0] })
     let n = 0
-    const act = async (...list) => { const r = await fetch(`${url}/api/act`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'recorderwindow', steps: [{ n: ++n, do: list }] }) }), t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }
+    const act = async (...list) => { const r = await fetch(`${url}/api/act`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ client: 'recorderwindow', steps: [{ n: ++n, press: true, do: list }] }) }), t = await r.text(); if (!r.ok || t.includes('"why"')) throw Error(t) }
     // What was kept from the library, each opened once so that it has the samples it brings.
     for (const app of [...PAGES, ...(run.app ? [run.app] : [])].filter(a => a !== 'board')) await act({ do: 'keep', app })
     for (const id of [...PAGES, ...(run.app ? [run.app] : [])].reverse()) { await p.evaluate(a => { location.hash = `/${a}` }, id); await until(async () => (await told()).path === `pages/${id}`); await sleep(400) }
