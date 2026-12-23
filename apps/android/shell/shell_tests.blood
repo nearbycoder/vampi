@@ -1,51 +1,5 @@
-/// The shell without a phone. On Linux, run these with scripts/test-android.sh --host.
+/// The shell without a phone: scripts/test-client.sh apps/android/shell. scripts/speed-phone.mjs runs all of it with a phone that is played.
 namespace vampi_mobile
-
-priv enum Say { Text { text: str } }
-priv struct Page { text: str = "" }
-
-priv fn page(s: Page, mut v: ui.View<Say>) {
-    v.field("name", "Name", s.text, ui.FieldSpec {}) { move text => Say.Text { text: move text } }
-}
-
-priv fn heard(mut s: Page, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
-    match move msg { .Text { text } => s.text = move text }
-    move cmds
-}
-
-priv fn seen(w: ui.Scene<Say>) -> (str, u64, u64) {
-    match focused_text(w) { .Some((_, text, a, b)) => (text, a, b), .None => ("nothing focused", 0, 0) }
-}
-
-priv fn type_all(framed: bool) needs { std.test.Asserts } {
-    let app = Page {}
-    let w = ui.Scene.open<Say>(64, 400.0, 300.0)
-    let shell = ui.FakeShell {}
-    let _ = w.step_with(app, mut shell, ui.OutlineText {}, page)
-    w.input_with(mut app, .Key { key: .Tab }, page, heard)
-    let _ = w.step_with(app, mut shell, ui.OutlineText {}, page)
-    assert seen(w) == ("", 0, 0)
-    let steps: Vec<(str, u64)> = [("hel", 3), ("hello", 5), ("hello Gr\u{fc}\u{df}e", 13), ("hello Gr\u{fc}\u{df}e", 0), ("Oh hello Gr\u{fc}\u{df}e", 3), ("Oh hello Gr\u{fc}\u{df}e", 8), ("Oh hel Gr\u{fc}\u{df}e", 6), ("", 0), ("x", 1)]
-    for row in steps {
-        retype(mut w, mut app, row.0, row.1, row.1, page, heard)
-        assert app.text == row.0
-        let now = seen(w)
-        assert now.0 == row.0
-        assert (now.1, now.2) == (row.1, row.1)
-        if framed {
-            let _ = w.step_with(app, mut shell, ui.OutlineText {}, page)
-            let after = seen(w)
-            assert after.0 == row.0
-            assert (after.1, after.2) == (row.1, row.1)
-        }
-    }
-    let _ = w.step_with(app, mut shell, ui.OutlineText {}, page)
-    assert seen(w).0 == "x"
-}
-
-test "keyboard edits arrive whole, many between two frames" { type_all(false) }
-
-test "a frame leaves the text and caret of the last edit alone" { type_all(true) }
 
 test "a pairing link gives its address and code, and nothing else does" {
     let .Some((url, code)) = pair_link("vampi://pair?url=http%3A%2F%2F10.0.0.2%3A1897&code=12-34") else { assert false; return }
@@ -54,129 +8,123 @@ test "a pairing link gives its address and code, and nothing else does" {
     assert pair_link("vampi://pair?url=file%3A%2F%2F%2Fetc&code=1") is .None
     assert pair_link("vampi://pair?url=http%3A%2F%2Fa") is .None
     assert pair_link("https://pair?url=http%3A%2F%2Fa&code=1") is .None
+    // What is cut short or is no number stays as it was.
+    assert unescaped("a%2") == "a%2"
+    assert unescaped("%zz%C3%BC") == "%zz\u{fc}"
 }
 
-test "server events reach the core under their own name" {
-    assert forwarded("home", "frame", "{\"a\":1}") == .Some("{\"t\":\"frame\",\"env\":\"home\",\"frame\":{\"a\":1}}")
-    // Nor can one say what only this shell may say, in its name or by breaking out of its data.
-    for event in ["boot", "link", "acted", "pasted", "redial", "env", ""] { assert forwarded("home", event, "{}") is .None }
-    assert forwarded("home", "x", "1},\"t\":\"boot\",\"y\":{\"z\":1") is .None
-    assert base("http://a:1897//") == "http://a:1897"
+priv fn felt(mut f: Fingers, what: Touch, id: u32, x: f32, y: f32, now: f64) -> str {
+    match f.feel(what, id, x, y, now) {
+        .Nothing => "nothing"
+        .Leave => "leave"
+        .Zoom { by, .. } => if by > 1.0 { "larger" } else { "smaller" }
+        .Point { what, .. } => match what { .Down => "down", .Up => "up", .Move => "move", _ => "else" }
+    }
 }
 
-test "actions for one environment wait for each other" {
+test "one finger is the pointer, and one that is held means something once" {
+    let f = Fingers {}
+    assert felt(mut f, .Down, 4, 10.0, 10.0, 1000.0) == "down"
+    assert felt(mut f, .Move, 4, 14.0, 12.0, 1010.0) == "move"
+    assert f.next() == 1000.0 + HELD_MS
+    assert f.held(1200.0) is .None
+    assert f.held(1000.0 + HELD_MS) == .Some((14.0, 12.0))
+    assert f.held(3000.0) is .None
+    assert felt(mut f, .Up, 4, 14.0, 12.0, 3010.0) == "up"
+    // One that strays is not held, and one whose hold did something presses nothing.
+    assert felt(mut f, .Down, 1, 10.0, 10.0, 4000.0) == "down"
+    assert felt(mut f, .Move, 1, 10.0, 40.0, 4010.0) == "move"
+    assert f.held(6000.0) is .None
+    f.spent = true
+    assert felt(mut f, .Up, 1, 10.0, 40.0, 6010.0) == "nothing"
+    assert felt(mut f, .Down, 1, 0.0, 0.0, 7000.0) == "down"
+    assert felt(mut f, .Cancel, 0, 0.0, 0.0, 7010.0) == "leave"
+    assert f.next() == 0.0
+}
+
+test "a tap on a phone that was busy for a while is not taken for a finger that is held" {
+    let f = Fingers {}
+    assert felt(mut f, .Down, 0, 10.0, 10.0, 1000.0) == "down"
+    // One picture took 700 ms, and the finger that was lifted meanwhile is told of only now.
+    assert f.held(1700.0) is .None
+    assert felt(mut f, .Up, 0, 10.0, 10.0, 1060.0) == "up"
+    assert f.next() == 0.0
+    // One that stays down is held all the same.
+    assert felt(mut f, .Down, 0, 10.0, 10.0, 3000.0) == "down"
+    assert f.held(3700.0) is .None
+    assert f.held(f.next()) is .Some(_)
+    let _ = f.feel(.Cancel, 0, 0.0, 0.0, 4000.0)
+    let _ = f.feel(.Down, 0, 10.0, 10.0, 5000.0)
+    let _ = f.feel(.Down, 1, 90.0, 10.0, 5000.0)
+    assert !f.helps(9000.0)
+    assert f.helps(f.next())
+}
+
+test "two fingers press nothing, and held they ask for help once" {
+    let f = Fingers {}
+    assert felt(mut f, .Down, 0, 10.0, 10.0, 1000.0) == "down"
+    assert felt(mut f, .Down, 1, 90.0, 10.0, 1100.0) == "leave"
+    assert felt(mut f, .Move, 0, 12.0, 10.0, 1200.0) == "nothing"
+    assert f.held(2000.0) is .None
+    assert !f.helps(2000.0)
+    assert f.helps(1100.0 + HELP_MS)
+    assert !f.helps(5000.0)
+    assert felt(mut f, .Up, 0, 12.0, 10.0, 5010.0) == "nothing"
+    // The one that is left does not become the pointer.
+    assert felt(mut f, .Move, 1, 90.0, 80.0, 5020.0) == "nothing"
+    assert felt(mut f, .Up, 1, 90.0, 80.0, 5030.0) == "nothing"
+    assert felt(mut f, .Down, 0, 1.0, 1.0, 6000.0) == "down"
+    // Neither do two that move, nor three.
+    assert felt(mut f, .Down, 1, 50.0, 1.0, 6000.0) == "leave"
+    assert felt(mut f, .Move, 1, 50.0, 30.0, 6100.0) == "nothing"
+    assert !f.helps(9000.0)
+    assert felt(mut f, .Down, 2, 80.0, 1.0, 9100.0) == "nothing"
+    assert f.next() == 0.0
+}
+
+test "two fingers that part make larger, and together smaller, from where they began to" {
+    let f = Fingers {}
+    let _ = f.feel(.Down, 0, 100.0, 100.0, 1000.0)
+    let _ = f.feel(.Down, 1, 200.0, 100.0, 1010.0)
+    assert felt(mut f, .Move, 1, 208.0, 100.0, 1020.0) == "nothing"
+    assert felt(mut f, .Move, 1, 220.0, 100.0, 1030.0) == "nothing"
+    assert f.feel(.Move, 1, 280.0, 100.0, 1040.0) == .Zoom { x: 190.0, y: 100.0, by: 1.5 }
+    assert felt(mut f, .Move, 1, 280.0, 100.0, 1045.0) == "nothing"
+    assert felt(mut f, .Move, 0, 160.0, 100.0, 1050.0) == "smaller"
+    assert !f.helps(9000.0)
+    // Two that go the same way do neither, and one alone or three do nothing.
+    assert felt(mut f, .Down, 2, 300.0, 100.0, 1060.0) == "nothing"
+    assert felt(mut f, .Move, 2, 400.0, 100.0, 1070.0) == "nothing"
+    assert felt(mut f, .Up, 2, 400.0, 100.0, 1080.0) == "nothing"
+    assert felt(mut f, .Up, 1, 280.0, 100.0, 1090.0) == "nothing"
+    assert felt(mut f, .Move, 0, 10.0, 100.0, 1100.0) == "nothing"
+}
+
+test "what is kept has a plain name, so that no name leads out of the folder" {
+    for name in ["home", "stock.a1-B2", "x_y"] { assert plain_name(name) }
+    for name in ["", ".", "..", ".hidden", "a/b", "../homes", "a\\b", "a b", "\u{e4}"] { assert !plain_name(name) }
+    assert !plain_name("a".repeat(201))
+}
+
+test "one job writes, in order, and of two words for a name only the last" {
     let mail = std.sync.Shared.new_mutex(Mail {})
-    assert queue_act(mail, "a", Act { url: "u", token: "t", body: "1", turn: "1" })
-    assert !queue_act(mail, "a", Act { url: "u", token: "t", body: "2", turn: "2" })
-    assert queue_act(mail, "b", Act { url: "u", token: "t", body: "3", turn: "3" })
-    assert next_act(mail, "a") is .Some(first) && first.0.body == "1"
-    assert next_act(mail, "a") is .Some(second) && second.0.body == "2"
-    assert next_act(mail, "a") is .None
-    assert queue_act(mail, "a", Act { url: "u", token: "t", body: "4", turn: "4" })
+    assert post(mail, Letter { name: "a", text: "1" })
+    assert !post(mail, Letter { name: "b", text: "2" })
+    assert !post(mail, Letter { name: "a", text: "3" })
+    let said = ""
+    while next_letter(mail) is .Some(l) { said.push("${l.name}${l.text} ") }
+    assert said == "b2 a3 "
+    assert post(mail, Letter { name: "a", text: "4" })
     std.sync.Shared.release_mutex(move mail)
 }
 
-fn heard_by(mut t: Touch, kind: u32, a: i32, b: i32, ms: u64, field: bool) -> (str, bool) {
-    let h = t.hear(ui.engine.HostEvent { kind, mods: 0, a: a * 16, b: b * 16, t_ns: ms * 1_000_000 }, field)
-    let out: str = ""
-    for e in h.events {
-        out.push(if e.kind == ui.engine.EV_DOWN { "down " } else if e.kind == ui.engine.EV_UP { "up " } else if e.kind == ui.engine.EV_MOVE { "move " }
-            else if e.kind == ui.engine.EV_BLUR { "cancel " } else if e.kind == ui.engine.EV_SCROLL { if e.a != 0 { "across " } else { "along " } } else { "" })
-    }
-    (out.trim(), h.long)
-}
-
-test "a finger presses, or scrolls one way, and a thrown scroll runs out" {
-    let t = Touch {}
-    let (down, move_to, up, tick) = (ui.engine.EV_DOWN, ui.engine.EV_MOVE, ui.engine.EV_UP, ui.engine.EV_TICK)
-    assert heard_by(mut t, down, 100, 100, 1000, false).0 == "down"
-    assert heard_by(mut t, move_to, 104, 103, 1010, false).0 == ""
-    assert heard_by(mut t, up, 104, 103, 1050, false).0 == "up"
-    // Sideways, and it stays so although the finger strays.
-    assert heard_by(mut t, down, 100, 100, 2000, false).0 == "down"
-    assert heard_by(mut t, move_to, 80, 95, 2010, false).0 == "move cancel"
-    assert heard_by(mut t, move_to, 60, 60, 2020, false).0 == "across"
-    assert heard_by(mut t, move_to, 60, 20, 2030, false).0 == ""
-    assert heard_by(mut t, up, 60, 20, 2300, false).0 == ""
-    assert !t.waits()
-    // Let go while it moves.
-    let _ = heard_by(mut t, down, 100, 300, 3000, false)
-    for i in 1..11 { let _ = heard_by(mut t, move_to, 100, 300 - i.to_i32() * 15, 3000 + i * 10, false) }
-    assert heard_by(mut t, up, 100, 150, 3105, false).0 == ""
-    assert t.waits()
-    assert heard_by(mut t, tick, 0, 0, 3121, false).0 == "along"
-    // A touch only stops it.
-    let caught = t
-    assert heard_by(mut caught, down, 100, 100, 3130, false).0 == ""
-    assert heard_by(mut caught, up, 100, 100, 3150, false).0 == ""
-    assert !caught.waits()
-    let ms: u64 = 3121
-    while t.waits() { ms += 16; assert ms < 7000; let _ = heard_by(mut t, tick, 0, 0, ms, false) }
-}
-
-test "a field takes the press when the finger lifts, and a long one selects" {
-    let t = Touch {}
-    let (down, move_to, up, tick) = (ui.engine.EV_DOWN, ui.engine.EV_MOVE, ui.engine.EV_UP, ui.engine.EV_TICK)
-    assert heard_by(mut t, down, 10, 10, 1000, true).0 == ""
-    assert heard_by(mut t, up, 10, 10, 1090, false).0 == "down up"
-    // A scroll that begins on a field leaves it alone.
-    assert heard_by(mut t, down, 10, 10, 2000, true).0 == ""
-    assert heard_by(mut t, move_to, 10, 30, 2010, false).0 == "move cancel"
-    assert heard_by(mut t, up, 10, 30, 2300, false).0 == ""
-    assert heard_by(mut t, down, 10, 10, 3000, true).0 == ""
-    assert t.waits()
-    assert heard_by(mut t, tick, 0, 0, 3400, false) == ("", false)
-    assert heard_by(mut t, tick, 0, 0, 3510, false) == ("down up down up", true)
-    assert heard_by(mut t, move_to, 10, 60, 3600, false).0 == ""
-    assert heard_by(mut t, up, 10, 60, 3700, false).0 == ""
-}
-
-/// A core with one environment that shows `root`.
-fn phone(root: str) -> App {
-    let app = App { model: vampi_client.Model.new() }
-    for m in [
-        "{\"t\":\"size\",\"width\":390,\"height\":800}"
-        "{\"t\":\"boot\",\"platform\":\"android\",\"touch\":true,\"acted\":true,\"environments\":[{\"id\":\"e\",\"name\":\"E\",\"url\":\"http://e\",\"token\":\"t\",\"client\":\"abcdefghijkl\"}]}"
-        "{\"t\":\"screen\",\"env\":\"e\",\"screen\":{\"view\":\"home\",\"title\":\"Home\",\"theme\":{},\"look\":{},\"root\":$root}}"
-    ] { vampi_client.receive(mut app.model, m) }
-    let _ = vampi_client.take(mut app.model)
-    app
-}
-
-test "back closes a layer, then the form for another machine, then leaves" {
-    let app = phone("{\"type\":\"col\",\"key\":\"r\",\"children\":[{\"type\":\"layer\",\"key\":\"l\",\"place\":\"bottom\",\"dim\":true,\"away\":[{\"set\":{\"open\":\"\"}}],\"children\":[]}]}")
-    assert step_back(mut app.model)
-    let said = vampi_client.take(mut app.model)
-    assert said.len() == 1 && said[0].contains("\"open\"")
-    assert !step_back(mut app.model)
-    app.model.press("[{\"connect\":true}]", false)
-    assert app.model.pairing()
-    assert step_back(mut app.model)
-    assert !app.model.pairing()
-    // However quickly it is pressed, it does not bring the built-in frame.
-    for _ in 0..4 { assert !step_back(mut app.model) }
-    assert !app.model.safe
-}
-
-test "a field of several lines and a secret one mirror what is typed, new lines and all" {
-    let app = phone("{\"type\":\"col\",\"key\":\"r\",\"children\":[{\"type\":\"input\",\"key\":\"a\",\"name\":\"a\",\"lines\":5,\"focus\":true},{\"type\":\"input\",\"key\":\"b\",\"name\":\"b\",\"secret\":true}]}")
-    let w = ui.Scene.open<vampi_client.Msg>(256, 390.0, 800.0)
-    let shell = ui.FakeShell {}
-    for _ in 0..3 {
-        let _ = w.step_with(app, mut shell, ui.OutlineText {}, draw)
-        let _ = vampi_client.settle(mut app.model, mut w)
-    }
-    let .Some((id, _, _, _)) = focused_text(w) else { assert false; return }
-    assert kind_of(app.model, id) == MANY
-    // Dictation hands over the whole text again and again. A keyboard that composes changes its end.
-    for (text, says) in [("first", "first"), ("first\u{e00a}", "first\n"), ("First line\u{e00a}second", "First line\nsecond"), ("First line\u{e00a}\u{306b}", "First line\n\u{306b}"), ("First line\u{e00a}\u{65e5}\u{672c}", "First line\n\u{65e5}\u{672c}")] {
-        retype(mut w, mut app, text, text.len(), text.len(), draw, on)
-        assert app.model.sessions[0].keep.draft("a") == says
-        let _ = w.step_with(app, mut shell, ui.OutlineText {}, draw)
-        let _ = vampi_client.settle(mut app.model, mut w)
-        let .Some((_, now, from, to)) = focused_text(w) else { assert false; return }
-        assert now == text
-        assert (from, to) == (text.len(), text.len())
-    }
-    for n in app.model.sessions[0].screen.nodes { if n.secret { assert kind_of(app.model, vampi_client.field_id(n.anchor)) == SECRET } }
+test "two requests at once get two jobs, also when one is idle, and never more than there may be" {
+    let mail = std.sync.Shared.new_mutex(Mail { senders: 1, idle: 1 })
+    assert !wants_sender(mail)
+    assert wants_sender(mail)
+    assert wants_sender(mail)
+    assert wants_sender(mail)
+    assert !wants_sender(mail)
+    assert std.sync.Shared.with_mutex(mail, |mut m: Mail| -> u64 { m.senders }) == SENDERS
+    std.sync.Shared.release_mutex(move mail)
 }

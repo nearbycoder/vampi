@@ -273,6 +273,7 @@ pub fn Core.came(mut c: Core, kept: Vec<(str, str)>) {
                     if home.id == text_in(v, "front") { c.front = c.lines.len() }
                     names.push("env.${home.id}")
                     names.push("state.${home.id}")
+                    if c.device.seat.len() == 0 { names.push("steps.${home.id}") }
                     c.lines.push(Line.of(home, false))
                 }
             } else if name == "sources" { for cut in items_of(text) { names.push("s.${bare(text, cut)}") } }
@@ -283,7 +284,10 @@ pub fn Core.came(mut c: Core, kept: Vec<(str, str)>) {
         for (name, text) in kept {
             if name.starts_with("s.") { c.stock.put(name[2..name.len()].clone(), text) }
             else if name.starts_with("env.") { for l in mut c.lines { if name == "env.${l.home.id}" { l.site.read(text) } } }
-            else if text.len() > 0 { c.kept.insert(name.clone(), text.clone()) }
+            else if text.len() > 0 {
+                c.kept.insert(name.clone(), text.clone())
+                for l in mut c.lines { if name == "steps.${l.home.id}" { l.wait_again(text) } }
+            }
         }
     }
     if c.round != 2 { return }
@@ -428,12 +432,20 @@ fn Core.keep_state(mut c: Core) {
     let id = c.lines[c.front].home.id.clone()
     if c.world.keep() is .Ok(s) { if s.len() < 1_000_000 { c.keep("state.$id", s) } }
 }
+/// What waits to be sent to environment `i`. A second window has nowhere to: the first would send it as well.
+fn Core.keep_steps(mut c: Core, i: u64) {
+    if c.device.seat.len() > 0 { return }
+    let text = c.lines[i].waiting()
+    c.keep("steps.${c.lines[i].home.id}", text)
+}
 /// A while from now what changed is kept.
 fn Core.save_soon(mut c: Core) { if c.save_at == 0.0 { c.save_at = c.desk.now + 1500.0 } }
-fn Core.save(mut c: Core) {
+/// Keeps now what there is to keep. A shell calls it when it may be ended without another word.
+pub fn Core.save(mut c: Core) {
+    if !c.ready { return }
     c.save_at = 0.0
     c.keep_state()
-    for i in 0..c.lines.len() { let name = "env.${c.lines[i].home.id}"; let text = c.lines[i].site.kept(); c.keep(name, text) }
+    for i in 0..c.lines.len() { let name = "env.${c.lines[i].home.id}"; let text = c.lines[i].site.kept(); c.keep(name, text); c.keep_steps(i) }
     let l = c.stock.recent()
     c.desk.haves = std.text.join(l, ".")
     let was = c.kept.lookup("sources") ?? "[]"
@@ -448,7 +460,7 @@ fn Core.save(mut c: Core) {
 pub fn Core.asleep(mut c: Core, asleep: bool, now: f64) {
     c.at(now)
     c.desk.asleep = asleep
-    if asleep { if c.ready { c.save() } } else { for l in mut c.lines { if l.down_at > 0.0 || c.desk.now - l.heard_at > 27_000.0 { l.retry(mut c.desk) } } }
+    if asleep { c.save() } else { for l in mut c.lines { if l.down_at > 0.0 || c.desk.now - l.heard_at > 27_000.0 { l.retry(mut c.desk) } } }
 }
 /// The person went to another program (`true`), or came back. The window may still be seen, so all goes on; what waits for them
 /// is told with [[Order.Notify]].

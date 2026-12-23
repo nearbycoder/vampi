@@ -71,7 +71,7 @@ device can hold several servers and switch between them from the name at the top
 | Android | `scripts/build-android.sh` (downloads about 5 GB of tools) | On an emulator, not on a phone |
 | macOS 15 or newer | `scripts/desktop.sh bundle`, on a Mac: one `.dmg` for Apple silicon and Intel | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
 | Windows | `.github/workflows/desktop.yml` | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
-| iOS | `scripts/build-ios.sh`, on a Mac with Xcode | The client before this one started on GitHub, up to the connect screen. The new one has not been tried there yet |
+| iOS | `scripts/build-ios.sh`, on a Mac with Xcode | The client before this one started on GitHub, up to the connect screen. The new one shares its shell with Android; only its Blood half has been compiled, and it has not been built or started on a Mac yet |
 
 GitHub builds the Linux, macOS and Windows apps when their code changes on `main`. Signed in to
 GitHub, you find them at the end of each [desktop run](https://github.com/nearbycoder/vampi/actions/workflows/desktop.yml?query=branch%3Amain+is%3Asuccess).

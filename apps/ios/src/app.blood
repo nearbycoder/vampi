@@ -1,45 +1,63 @@
-/// The iOS library: the four calls BloodViewController makes, over the shell both phones share.
-namespace vampi_ios
+/// The library in the app: the calls of the shell both phones share, for the thin glue of each. All of them are on the main
+/// thread but `vampi_run`. `now` is in milliseconds of the clock that touches are timed with.
+///
+/// A library has only what its own package exports, so apps/ios/src has this file too, the same but for its namespace.
+namespace vampi_iphone
 
-/// Vampi keeps its own state in the Keychain, so the controller's snapshot is not used.
-@export("blood_ios_open")
-pub fn blood_ios_open(_snapshot: [u8]) -> u64 {
-    provide { vampi_mobile.Host } { vampi_mobile.open("ios") }
+@export("vampi_open")
+pub fn vampi_open(about: [u8], now: f64) -> u64 { provide { vampi_mobile.Host } { vampi_mobile.open(words(about), now) } }
+@export("vampi_close")
+pub fn vampi_close(handle: u64) { provide { vampi_mobile.Host } { vampi_mobile.close(handle) } }
+
+/// The screen in points, the pixels in one, what a notch and bars take, and what the keyboard takes of the bottom.
+@export("vampi_size")
+pub fn vampi_size(handle: u64, w: f32, h: f32, scale: f32, top: f32, right: f32, bottom: f32, left: f32, under: f32, still: bool, now: f64) {
+    provide { vampi_mobile.Host } { vampi_mobile.size(handle, w, h, scale, [top, right, bottom, left], under, still, now) }
 }
-
-@export("blood_ios_close")
-pub fn blood_ios_close(handle: u64) -> bool {
-    provide { vampi_mobile.Host } { vampi_mobile.close(handle) }
+/// `what` is 0 for a finger that moved, 1 down, 2 up, 3 when the system took it away. True when there is something to draw.
+@export("vampi_touch")
+pub fn vampi_touch(handle: u64, what: u32, finger: u32, x: f32, y: f32, now: f64) -> bool {
+    provide { vampi_mobile.Host } { vampi_mobile.touch(handle, match what { 0 => .Move, 1 => .Down, 2 => .Up, _ => .Cancel }, finger, x, y, now) }
 }
-
-@export("blood_ios_event")
-pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 {
-    provide { vampi_mobile.Host, ui.WindowHost } {
-        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-        let (more, room) = vampi_mobile.event(handle, ev, reduce_motion, text)
-        // The controller opens its text session while a field has room: bit 1, and the bytes above bit 8.
-        let keyboard: u32 = if room > 0 { 2 } else { 0 }
-        (room << 8) | keyboard | (if more { 1 } else { 0 })
-    }
+/// A mouse with no button down.
+@export("vampi_hover")
+pub fn vampi_hover(handle: u64, x: f32, y: f32, inside: bool, now: f64) -> bool { vampi_mobile.hover(handle, x, y, inside, now) }
+@export("vampi_wheel")
+pub fn vampi_wheel(handle: u64, x: f32, y: f32, dx: f32, dy: f32, now: f64) -> bool { vampi_mobile.wheel(handle, x, y, dx, dy, now) }
+@export("vampi_zoom")
+pub fn vampi_zoom(handle: u64, x: f32, y: f32, by: f32, now: f64) -> bool { vampi_mobile.zoom(handle, x, y, by, now) }
+/// A key by its name or by what it writes. `mods`: 1 is Shift, 2 the key that goes by words, 4 the one of shortcuts.
+@export("vampi_key")
+pub fn vampi_key(handle: u64, name: [u8], mods: u32, now: f64) -> bool {
+    provide { vampi_mobile.Host } { vampi_mobile.key(handle, words(name), (mods & 1) != 0, (mods & 2) != 0, (mods & 4) != 0, now) }
 }
-
-@export("blood_ios_snapshot")
-pub fn blood_ios_snapshot(_handle: u64, mut _out: [u8]) -> u64 { 0 }
-
+/// The system's text field holds `text` now, with what is chosen in UTF-8 bytes.
+@export("vampi_edited")
+pub fn vampi_edited(handle: u64, text: [u8], from_byte: u32, to_byte: u32, now: f64) {
+    provide { vampi_mobile.Host } { vampi_mobile.edited(handle, words(text), from_byte.to_u64(), to_byte.to_u64(), now) }
+}
+/// What else there is, by the numbers in shell.blood.
+@export("vampi_tell")
+pub fn vampi_tell(handle: u64, what: u32, text: [u8], now: f64) -> u32 {
+    provide { vampi_mobile.Host, std.sys.Clock.Live } { vampi_mobile.tell(handle, what, words(text), now) }
+}
+/// Picture `number` is there, or with no width it is not.
+@export("vampi_photo")
+pub fn vampi_photo(handle: u64, number: u32, w: u32, h: u32) { provide { vampi_mobile.Host } { vampi_mobile.photo(handle, number, w, h) } }
+/// A turn of everything. In how many milliseconds to call again, 0 with the next picture of the screen, -1 when something happens.
+@export("vampi_frame")
+pub fn vampi_frame(handle: u64, now: f64, shown: bool) -> f64 {
+    provide { vampi_mobile.Host, ui.WindowHost, std.sys.Clock.Live } { vampi_mobile.frame(handle, now, shown) }
+}
+/// Pictures drawn, what the core and what the drawing of them took in all, and what the last press waited, in milliseconds.
+@export("vampi_took")
+pub fn vampi_took(handle: u64, mut out: [f64]) { vampi_mobile.took(handle, mut out) }
 @export("vampi_run")
 pub fn vampi_run(job: u64) {
     provide {
-        vampi_mobile.Host, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+        vampi_mobile.Host, std.sys.SystemFs, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
         std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live
     } { vampi_mobile.run(job) }
 }
 
-@export("vampi_tell")
-pub fn vampi_tell(handle: u64, what: u32, text: [u8]) -> u32 {
-    provide { vampi_mobile.Host } { vampi_mobile.tell(handle, what, text) }
-}
-
-@export("vampi_edited")
-pub fn vampi_edited(handle: u64, text: [u8], from_byte: u32, to_byte: u32) {
-    vampi_mobile.edited(handle, text, from_byte, to_byte)
-}
+priv fn words(b: [u8]) -> str { std.text.from_utf8_lossy(b) }

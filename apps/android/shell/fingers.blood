@@ -1,0 +1,128 @@
+/// The fingers on the screen. The first one is the core's pointer; two make larger and smaller, and held still they open safe mode.
+namespace vampi_mobile
+
+@derive(Copy)
+priv struct Finger { id: u32, x: f32, y: f32, from_x: f32, from_y: f32 }
+
+/// How far a finger may stray and still be held, in points.
+const STILL: f32 = 10.0
+/// How long one finger is held until that means something, and two until they open safe mode.
+const HELD_MS: f64 = 480.0
+const HELP_MS: f64 = 1200.0
+/// When the look at them comes later than this, the phone was busy, and a finger may be lifted without being told of. Then how long
+/// to wait for that.
+const LATE_MS: f64 = 60.0
+const AGAIN_MS: f64 = 120.0
+
+@derive(Copy, Eq)
+pub enum Touch { Move, Down, Up, Cancel }
+
+/// What comes of it, for the core.
+@derive(Copy, Eq)
+enum Felt { Nothing, Point { what: vampi_client.core.Point, x: f32, y: f32 }, Leave, Zoom { x: f32, y: f32, by: f32 } }
+
+struct Fingers {
+    down: Vec<Finger> = []
+    /// One finger is down, and was from the start.
+    lone: bool = false
+    /// What it did is done, so that lifting it does nothing.
+    spent: bool = false
+    /// When what is held means something, or 0.
+    held_at: f64 = 0.0
+    help_at: f64 = 0.0
+    /// The look came late once.
+    late: bool = false
+    /// How far apart two fingers are, or 0, and whether that changed enough to mean something.
+    apart: f32 = 0.0
+    zooms: bool = false
+}
+
+/// How far apart the first two are. Never so little that a point more makes everything twice as large.
+priv fn Fingers.gap(f: Fingers) -> f32 {
+    let (a, b) = (f.down[0], f.down[1])
+    std.num.max<f32>(std.f32.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)), 16.0)
+}
+
+/// `what` happened to finger `id`.
+fn Fingers.feel(mut f: Fingers, what: Touch, id: u32, x: f32, y: f32, now: f64) -> Felt {
+    match what {
+        .Down => {
+            f.late = false
+            if f.down.len() == 0 { f.lone = true; f.spent = false; f.held_at = now + HELD_MS }
+            f.down.push(Finger { id, x, y, from_x: x, from_y: y })
+            if f.down.len() == 1 { return .Point { what: .Down, x, y } }
+            // More fingers than one press nothing.
+            let was = f.lone && !f.spent
+            f.lone = false
+            f.held_at = 0.0
+            f.help_at = if f.down.len() == 2 { now + HELP_MS } else { 0.0 }
+            f.apart = if f.down.len() == 2 { f.gap() } else { 0.0 }
+            f.zooms = false
+            if was { .Leave } else { .Nothing }
+        }
+        .Move => {
+            for d in mut f.down {
+                if d.id != id { continue }
+                d.x = x
+                d.y = y
+                if std.num.max<f32>((x - d.from_x).abs(), (y - d.from_y).abs()) > STILL { f.held_at = 0.0; f.help_at = 0.0 }
+            }
+            if f.lone && !f.spent { return .Point { what: .Move, x, y } }
+            if f.apart == 0.0 { return .Nothing }
+            let gap = f.gap()
+            if !f.zooms {
+                // From here on, so that nothing jumps when it begins.
+                if (gap - f.apart).abs() > STILL { f.zooms = true; f.apart = gap; f.help_at = 0.0 }
+                return .Nothing
+            }
+            let by = gap / f.apart
+            f.apart = gap
+            if by == 1.0 { return .Nothing }
+            .Zoom { x: (f.down[0].x + f.down[1].x) * 0.5, y: (f.down[0].y + f.down[1].y) * 0.5, by }
+        }
+        .Up => {
+            f.down.retain(|d| d.id != id)
+            f.held_at = 0.0
+            f.help_at = 0.0
+            f.apart = 0.0
+            let was = f.lone && !f.spent
+            if f.down.len() == 0 { f.lone = false }
+            if was { .Point { what: .Up, x, y } } else { .Nothing }
+        }
+        .Cancel => {
+            let was = f.lone && !f.spent
+            f.down.clear()
+            f.lone = false
+            f.held_at = 0.0
+            f.help_at = 0.0
+            f.apart = 0.0
+            if was { .Leave } else { .Nothing }
+        }
+    }
+}
+
+/// Whether it is time for what is due `at`. When it is long past that, what waits to be told comes first.
+priv fn Fingers.is_time(mut f: Fingers, mut at: f64, now: f64) -> bool {
+    if at == 0.0 || now < at { return false }
+    if now - at > LATE_MS && !f.late { f.late = true; at = now + AGAIN_MS; return false }
+    at = 0.0
+    true
+}
+/// Two fingers were held long enough. True once.
+fn Fingers.helps(mut f: Fingers, now: f64) -> bool {
+    let at = f.help_at
+    let due = f.is_time(mut at, now)
+    f.help_at = at
+    due
+}
+/// One finger was held long enough, and where. Once.
+fn Fingers.held(mut f: Fingers, now: f64) -> Option<(f32, f32)> {
+    if f.down.len() == 0 { return .None }
+    let at = f.held_at
+    let due = f.is_time(mut at, now)
+    f.held_at = at
+    if !due { return .None }
+    .Some((f.down[0].x, f.down[0].y))
+}
+/// When to look again, or 0.
+fn Fingers.next(f: Fingers) -> f64 { if f.held_at > 0.0 { f.held_at } else { f.help_at } }
