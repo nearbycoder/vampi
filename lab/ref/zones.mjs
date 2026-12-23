@@ -16,9 +16,10 @@ export const WALLS = Object.entries({
   '2026-12-31T23:30': [NY], '2027-01-01T00:30': [TOKYO, INDIA], '2026-03-07T23:30': [NY], '2026-03-08T00:30': [NY], '2026-03-08T12:00': [NY], '2026-03-09T00:30': [NY],
   '2026-10-31T23:30': [NY], '2026-11-01T00:30': [NY], '2026-11-01T12:00': [NY], '2026-11-01T23:30': [NY], '2026-11-02T00:30': [NY] }), TIMES = WALLS.reduce((n, w) => n + w[1].length, 0)
 // Pages about something that is the same everywhere at once, or that move by themselves. Say why.
-export const ELSEWHERE = { 'moon-year': 'the Moon is full at one moment for all the world', 'sun-clocks': 'the time in other cities', 'laundry-drum': 'the drum turns with the time', 'fish-tank': 'the fish swim with the time', 'brine-strength': 'the water moves with the time', 'plate-stack': 'the belt moves with the time' }
+export const ELSEWHERE = { 'moon-year': 'the Moon is full at one moment for all the world', 'sun-clocks': 'the time in other cities', 'laundry-drum': 'the drum turns with the time', 'fish-tank': 'the fish swim with the time', 'brine-strength': 'the water moves with the time', 'plate-stack': 'the belt moves with the time',
+  'epoch-ruler': 'the seconds since 1970', 'token-reader': 'a token holds seconds since 1970', 'uuid-mint': 'the id begins with the milliseconds since 1970', 'season-quarters': 'a solstice is one moment for all the world', 'one-dial-world': 'the city where it is this hour', 'zone-bands': 'the time in other cities', 'friends-awake': 'who is awake in other countries', 'horizon-tonight': 'the place is first guessed from the zone', 'water-clocks': 'the water moves with the time', 'candle-clock': 'the flame moves with the time', 'incense-seal': 'the smoke moves with the time' }
 // Pages that count real hours. On the days the clocks change, eight hours before noon is not four in the morning.
-export const HOURS = { 'night-feeds': 'hours slept', 'dark-hour-feeds': 'hours since a feed', 'sourdough-clock': 'hours a dough takes', 'fever-line': 'the last 72 hours', 'smoke-day': 'hours over the fire' }
+export const HOURS = { 'night-feeds': 'hours slept', 'dark-hour-feeds': 'hours since a feed', 'sourdough-clock': 'hours a dough takes', 'fever-line': 'the last 72 hours', 'smoke-day': 'hours over the fire', 'handover-pad': 'hours since the last hand-over', 'spool-queue': 'hours a print takes', 'running-order': 'minutes a show lasts' }
 
 const each = (l, f) => { for (const n of l ?? []) { f(n); each(n.kids, f) } }
 export const wordsIn = e => { const out = []; each(e.tree.kids, n => { if (n.runs) out.push(n.runs.map(r => r.text ?? '').join('')); for (const k of ['text', 'value', 'placeholder', 'label', 'tip']) if (typeof n[k] === 'string' && n[k].trim()) out.push(n[k]); else if (typeof n[k] === 'number' && k !== 'label') out.push(String(n[k])) }); return out }
@@ -33,7 +34,7 @@ const differ = (a, b) => { const A = wordsIn(a), B = wordsIn(b), i = A.findIndex
 const DATE = /\b(?:\d{1,2}\.? (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*|\d{4}-\d\d-\d\d|\d\d?[./]\d\d)\b/g
 const datesIn = e => wordsIn(e).flatMap(w => w.match(DATE) ?? [])
 // Pages whose dates rightly move during a day: what is ready in nine hours is ready tomorrow when it is late.
-export const MOVES = { 'school-bags': 'from two in the afternoon it packs for tomorrow' }
+export const MOVES = { 'school-bags': 'from two in the afternoon it packs for tomorrow', 'painted-hours': 'after closing it names the next day it opens', 'spool-queue': 'a print that takes the night is ready tomorrow', 'handover-pad': 'its samples lie so many hours back' }
 export const sameDay = id => { const said = ['00:30', '11:30', '12:30', '23:30'].map(h => datesIn(at(id, 'UTC', '2026-12-23T' + h))), s = said.map(l => l.join(', ')), i = s.findIndex(x => x !== s[0]); if (i < 0) return []; const j = said[i].findIndex((x, k) => x !== said[0][k]); return [`the dates change during the day: "${said[0][j] ?? ''}" after midnight, "${said[i][j] ?? ''}" at ${['00:30', '11:30', '12:30', '23:30'][i]}`] }
 export const check = (id, { presses = false } = {}) => {
   const bad = []
