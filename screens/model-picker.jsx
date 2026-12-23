@@ -114,6 +114,7 @@ export function ModelPicker({ use, onUse, onClose, running, flat = screen.narrow
   // It stays open for a model with levels, so that one can be chosen; pressing the model in use closes it.
   const pick = m => { if (!m) return; if (m.id !== now?.id) onUse(switched(m, use)); if (m.id === now?.id || !(m.levels ?? []).length) onClose?.() }
   const step = by => shown.length && setMark((Math.max(at, by > 0 ? -1 : 0) + by + shown.length) % shown.length)
+  useEffect(() => () => { setWords(''); setMark(-1) }, [])
   useKey('up', () => step(-1))
   useKey('down', () => step(1))
   useKey(['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(d => 'mod+' + d), k => pick(shown[Number(k.slice(4)) - 1]))
