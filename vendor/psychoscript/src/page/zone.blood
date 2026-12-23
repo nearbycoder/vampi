@@ -66,7 +66,8 @@ priv fn page_utc(vm: Vm, local: f64) -> f64 {
 }
 
 /// `Date.parse`: what names no zone is local, but for a date alone in the ISO form.
-priv fn page_parse_date(vm: Vm, s: str) -> f64 {
+priv fn page_parse_date(mut vm: Vm, s: str) -> f64 {
+    vm.heap.work += s.len() * 2u64
     let t: f64 = bi_date_parse_text(s)
     if std.f64.is_nan(t) { return if vm.page.on { page_date_words(vm, s) } else { t } }
     if vm.page.zone.len() == 0u64 { return t }
@@ -96,9 +97,10 @@ priv fn page_zone_words(ahead: f64) -> str {
     " GMT$sign$hour$rest"
 }
 
-/// What a word in a date means: 1 to 12 a month, 20 a weekday, 21 and 22 am and pm, 100 and more a zone (its minutes
-/// plus 2000), 0 nothing.
+/// What a word in a date means: 1 to 12 a month, 21 and 22 am and pm, 100 and more a zone (its minutes plus 2000), 0
+/// nothing.
 priv fn page_date_word(w: str) -> i64 {
+    if w.len() < 2u64 && w != "z" { return 0i64 }
     let zones: Vec<(str, i64)> = [("z", 0i64), ("ut", 0i64), ("utc", 0i64), ("gmt", 0i64), ("est", -300i64), ("edt", -240i64), ("cst", -360i64), ("cdt", -300i64), ("mst", -420i64), ("mdt", -360i64), ("pst", -480i64), ("pdt", -420i64)]
     for (name, minutes) in zones { if w == name { return 2000i64 + minutes } }
     if w == "am" { return 21i64 }
@@ -108,12 +110,29 @@ priv fn page_date_word(w: str) -> i64 {
     head.push(w[0u64..3u64])
     let months: Vec<str> = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
     for i in 0u64..12u64 { if head == months[i] { return i.to_i64() + 1i64 } }
-    for day in ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] { if head == day { return 20i64 } }
     0i64
 }
 
-/// Dates as people write them, the way browsers read them: `Dec 25, 1995`, `25 December 1995 10:00 PM`, `12/25/1995`,
-/// `1995/12/25 10:00`. Without a zone they are local.
+@inline
+priv fn page_date_letter(b: u8) -> bool { b >= 'A' }
+
+/// The number at `i` and where it ends. After nine digits the rest is passed over.
+priv fn page_date_number(s: str, from: u64) -> (i64, u64) {
+    let i: u64 = from
+    while i < s.len() && s.byte(i) == '0' { i += 1u64 }
+    let v: i64 = 0i64
+    let kept: u64 = 0u64
+    while i < s.len() && bi_date_is_digit(s.byte(i)) {
+        if kept < 9u64 { v = v * 10i64 + (s.byte(i) - '0').to_i64() }
+        kept += 1u64
+        i += 1u64
+    }
+    (v, i)
+}
+
+/// Dates as people write them, by the rules of V8: `Dec 25, 1995`, `25 December 1995 10:00 PM`, `12/25/1995`,
+/// `1995/12/25 10:00`. Words before the first number are passed over, so `Room 5` is a date too: the first of May 2001.
+/// Without a zone they are local.
 priv fn page_date_words(vm: Vm, s: str) -> f64 {
     let n: u64 = s.len()
     let i: u64 = 0u64
@@ -121,98 +140,156 @@ priv fn page_date_words(vm: Vm, s: str) -> f64 {
     let time: Vec<i64> = []
     let month: i64 = 0i64
     let half: i64 = 0i64
-    let zone: Option<i64> = .None
-    let after_colon: bool = false
-    let bad: bool = false
-    while i < n && !bad {
-        let c: u8 = s.byte(i)
-        if c == '(' {
-            while i < n && s.byte(i) != ')' { i += 1u64 }
+    // A zone as V8 has it: its sign, hours and minutes, each unknown at first.
+    let sign: i64 = 0i64
+    let ahead: Option<i64> = .None
+    let past: Option<i64> = .None
+    // A year of four digits, and a month and a day after it, are read as in the ISO form.
+    let year_at: (u64, i64, u64) = bi_date_scan_int(s, 0u64, 5u64)
+    if year_at.2 == 4u64 {
+        date.push(year_at.1)
+        i = 4u64
+        for most in [12i64, 31i64] {
+            if i >= n || s.byte(i) != '-' { break }
             i += 1u64
-            continue
+            let two: (u64, i64, u64) = bi_date_scan_int(s, i, 3u64)
+            if two.2 != 2u64 || two.1 < 1i64 || two.1 > most { break }
+            date.push(two.1)
+            i = two.0
         }
+    }
+    let number: bool = date.len() > 0u64
+    while i < n {
+        let c: u8 = s.byte(i)
         if bi_date_is_digit(c) {
-            let from: u64 = i
-            let v: i64 = 0i64
-            while i < n && bi_date_is_digit(s.byte(i)) && i - from < 9u64 {
-                v = v * 10i64 + (s.byte(i) - '0').to_i64()
+            number = true
+            let (v, end) = page_date_number(s, i)
+            i = end
+            let next: u8 = if i < n { s.byte(i) } else { 0u8 }
+            let part: bool = (time.len() == 1u64 || time.len() == 2u64) && v < 60i64 || time.len() == 3u64 && v < 1000i64
+            if next == ':' {
                 i += 1u64
-            }
-            if after_colon || (i < n && s.byte(i) == ':' && time.len() == 0u64) { time.push(v) } else { date.push(v) }
-            after_colon = i < n && s.byte(i) == ':'
-            if after_colon { i += 1u64 }
-            // Parts of a second.
-            if time.len() == 3u64 && i < n && s.byte(i) == '.' {
-                let scale: i64 = 100i64
-                let ms: i64 = 0i64
-                i += 1u64
-                while i < n && bi_date_is_digit(s.byte(i)) {
-                    ms += (s.byte(i) - '0').to_i64() * scale
-                    scale = scale / 10i64
+                if i < n && s.byte(i) == ':' {
+                    if time.len() > 0u64 { return std.f64.NAN }
                     i += 1u64
+                    time.push(v)
+                    time.push(0i64)
+                } else {
+                    if time.len() >= 4u64 { return std.f64.NAN }
+                    time.push(v)
+                    if i < n && s.byte(i) == '.' { i += 1u64 }
                 }
-                time.push(ms)
+                continue
+            }
+            if next == '.' {
+                i += 1u64
+                if part {
+                    time.push(v)
+                    if i >= n || !bi_date_is_digit(s.byte(i)) { return std.f64.NAN }
+                    let ms: i64 = 0i64
+                    let scale: i64 = 100i64
+                    while i < n && bi_date_is_digit(s.byte(i)) {
+                        ms += (s.byte(i) - '0').to_i64() * scale
+                        scale = scale / 10i64
+                        i += 1u64
+                    }
+                    if time.len() < 4u64 { time.push(ms) }
+                    while time.len() < 4u64 { time.push(0i64) }
+                    continue
+                }
+            }
+            if ahead is .Some(_) && past is .None && v < 60i64 { past = .Some(v) } else if part {
+                time.push(v)
+                while time.len() < 4u64 { time.push(0i64) }
+                let after: u8 = if i < n { s.byte(i) } else { ' ' }
+                let zulu: bool = (after == 'Z' || after == 'z') && !(i + 1u64 < n && page_date_letter(s.byte(i + 1u64)))
+                if !(after == ' ' || after >= 9u8 && after <= 13u8 || after == '+' || after == '-' || zulu) { return std.f64.NAN }
+            } else {
+                if date.len() >= 3u64 { return std.f64.NAN }
+                date.push(v)
+                if i < n && s.byte(i) == '-' { i += 1u64 }
             }
             continue
         }
-        if bi_date_is_alpha(c) {
+        if page_date_letter(c) {
             let w: str = ""
-            while i < n && bi_date_is_alpha(s.byte(i)) {
+            while i < n && page_date_letter(s.byte(i)) {
                 let b: u8 = s.byte(i)
-                w.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+                w.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else if b < 128u8 { b } else { '?' })
                 i += 1u64
             }
             let means: i64 = page_date_word(w)
-            if means >= 100i64 { zone = .Some(means - 2000i64) }
-            else if means == 21i64 || means == 22i64 { half = means }
-            else if means >= 1i64 && means <= 12i64 { month = means }
-            else if means == 0i64 && date.len() > 0u64 && w != "t" { bad = true }
+            if (means == 21i64 || means == 22i64) && time.len() > 0u64 { half = means }
+            else if means >= 1i64 && means <= 12i64 {
+                month = means
+                if i < n && s.byte(i) == '-' { i += 1u64 }
+            } else if means >= 100i64 && number {
+                let m: i64 = means - 2000i64
+                sign = if m < 0i64 { -1i64 } else { 1i64 }
+                ahead = .Some(m * sign / 60i64)
+                past = .Some(0i64)
+            } else if number || i < n && bi_date_is_digit(s.byte(i)) { return std.f64.NAN }
             continue
         }
-        if (c == '+' || c == '-') && (time.len() > 0u64 || zone is .Some(_)) {
+        let utc: bool = ahead is .Some(h) && h == 0i64 && past is .Some(m) && m == 0i64
+        if (c == '+' || c == '-') && (utc || time.len() > 0u64) {
             // `+0200`, `+02:00`, `-5`.
-            let sign: i64 = if c == '-' { -1i64 } else { 1i64 }
-            let digits: Vec<i64> = []
+            sign = if c == '-' { -1i64 } else { 1i64 }
             i += 1u64
-            while i < n && (bi_date_is_digit(s.byte(i)) || s.byte(i) == ':') {
-                if s.byte(i) != ':' { digits.push((s.byte(i) - '0').to_i64()) }
-                i += 1u64
-            }
-            let v: i64 = 0i64
-            for d in digits { v = v * 10i64 + d }
-            zone = .Some(sign * (if digits.len() <= 2u64 { v * 60i64 } else { v / 100i64 * 60i64 + v % 100i64 }))
+            let (v, end) = page_date_number(s, i)
+            let digits: u64 = end - i
+            i = end
+            number = true
+            if i < n && s.byte(i) == ':' {
+                ahead = .Some(v)
+                past = .None
+            } else if digits == 1u64 || digits == 2u64 {
+                ahead = .Some(v)
+                past = .Some(0i64)
+            } else if digits == 3u64 || digits == 4u64 {
+                ahead = .Some(v / 100i64)
+                past = .Some(v % 100i64)
+            } else { return std.f64.NAN }
             continue
         }
-        if c >= 128u8 { bad = true }
+        if (c == '+' || c == '-' || c == ')') && number { return std.f64.NAN }
+        if c == '(' {
+            let deep: i64 = 0i64
+            while i < n {
+                if s.byte(i) == '(' { deep += 1i64 } else if s.byte(i) == ')' { deep -= 1i64 }
+                i += 1u64
+                if deep == 0i64 { break }
+            }
+            continue
+        }
         i += 1u64
     }
-    if bad || date.len() == 0u64 || date.len() > 3u64 || time.len() == 1u64 { return std.f64.NAN }
-    let year: i64 = 2001i64
-    let day: i64 = 1i64
+    if date.len() == 0u64 { return std.f64.NAN }
+    while date.len() < 3u64 { date.push(1i64) }
+    let first: bool = date[0] >= 1i64 && date[0] <= 31i64
+    let year: i64 = 0i64
+    let day: i64 = 0i64
     if month > 0i64 {
-        if date.len() > 2u64 { return std.f64.NAN }
-        day = date[0]
-        if date.len() == 2u64 { year = date[1] }
-        if day > 31i64 { std.mem.swap(mut day, mut year); if date.len() == 1u64 { day = 1i64 } }
-    } else if date.len() == 3u64 && date[0] > 31i64 {
+        if first { day = date[0]; year = date[1] } else { year = date[0]; day = date[1] }
+    } else if !first {
         year = date[0]
         month = date[1]
         day = date[2]
     } else {
-        if date.len() < 2u64 { return std.f64.NAN }
         month = date[0]
         day = date[1]
-        if date.len() == 3u64 { year = date[2] }
+        year = date[2]
     }
     if year < 50i64 { year += 2000i64 } else if year < 100i64 { year += 1900i64 }
     while time.len() < 4u64 { time.push(0i64) }
-    let hour: i64 = time[0u64]
+    let hour: i64 = time[0]
     if half != 0i64 {
-        if hour < 1i64 || hour > 12i64 { return std.f64.NAN }
+        if hour > 12i64 { return std.f64.NAN }
         hour = hour % 12i64 + (if half == 22i64 { 12i64 } else { 0i64 })
     }
-    if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 || hour > 24i64 || time[1u64] > 59i64 || time[2u64] > 59i64 { return std.f64.NAN }
-    let at: f64 = bi_date_make_date(bi_date_make_day(year.to_f64(), (month - 1i64).to_f64(), day.to_f64()), bi_date_make_time(hour.to_f64(), time[1u64].to_f64(), time[2u64].to_f64(), time[3u64].to_f64()))
-    if zone is .Some(m) { return bi_date_time_clip(at - (m * 60_000i64).to_f64()) }
+    if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 || time[1] > 59i64 || time[2] > 59i64 || time[3] > 999i64 { return std.f64.NAN }
+    if hour > 23i64 && (hour > 24i64 || time[1] + time[2] + time[3] > 0i64) { return std.f64.NAN }
+    let at: f64 = bi_date_make_date(bi_date_make_day(year.to_f64(), (month - 1i64).to_f64(), day.to_f64()), bi_date_make_time(hour.to_f64(), time[1].to_f64(), time[2].to_f64(), time[3].to_f64()))
+    if sign != 0i64 { return bi_date_time_clip(at - (sign * ((ahead ?? 0i64) * 60i64 + (past ?? 0i64)) * 60_000i64).to_f64()) }
     bi_date_time_clip(page_utc(vm, at))
 }

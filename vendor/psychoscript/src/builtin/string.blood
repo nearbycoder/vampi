@@ -895,6 +895,7 @@ priv fn bi_str_append_units(units: Vec<u16>, mut out: Vec<u16>) {
 /// Appends the replacement text for one match: a callback result, or the dollar-pattern expansion.
 priv fn bi_str_append_replacement(mut vm: Vm, mut out: Vec<u16>, repl: Slot, is_fn: bool, repl_id: u32, matched: u32, input: u32, pos: u64, caps: Vec<Slot>, groups: Slot) -> Option<bool> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     if is_fn {
+        vm.heap.work += 10u64
         let call_args: Vec<Slot> = Vec.new<Slot>()
         call_args.push(val_str(matched))
         for i: u64 in 0..caps.len() { call_args.push(caps[i]) }
@@ -1191,23 +1192,25 @@ priv fn bi_str_split_regex_fast(mut vm: Vm, hay_id: u32, re_id: u32, lim: u64, a
     if no_caps {
         let mode: u8 = BI_RE_MODE_FIND
         let est: u64 = std.u64.MAX
-        let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, false, mut mode, mut est) { .Some(v) => v, .None => return false }
-        let sc: regex.PcreScratch = m.scratch()
+        let m: ps_regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, false, mut mode, mut est) { .Some(v) => v, .None => return false }
+        let sc: ps_regex.PcreScratch = m.scratch_for(bi_re_most(vm))
         let p: u64 = 0u64
         let q: u64 = 0u64
         let iter: u64 = 0u64
         while q < n {
             if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, iter) { return false }
             iter = iter + 1u64
-            let hit_opt: Option<regex.Span> = try {
+            let hit_opt: Option<ps_regex.Span> = try {
                 m.try_find_at_scratch(hay_d, q, mut sc)?
             } catch {
-                regex.MatchLimitExceeded { .. } => {
+                ps_regex.MatchLimitExceeded { .. } => {
+                    bi_re_took(mut vm, mut sc)
                     vm_throw_range(mut vm, "Regular expression match limit exceeded.")
                     return false
                 },
             }
-            let sp: regex.Span = match hit_opt { .Some(v) => v, .None => break }
+            bi_re_took(mut vm, mut sc)
+            let sp: ps_regex.Span = match hit_opt { .Some(v) => v, .None => break }
             if sp.lo >= n { break }
             let e: u64 = if sp.hi > n { n } else { sp.hi }
             if e == p {
@@ -1225,29 +1228,24 @@ priv fn bi_str_split_regex_fast(mut vm: Vm, hay_id: u32, re_id: u32, lim: u64, a
     }
     let mode: u8 = BI_RE_MODE_CAP
     let est: u64 = std.u64.MAX
-    let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) { .Some(v) => v, .None => return false }
+    let m: ps_regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) { .Some(v) => v, .None => return false }
+    let sc: ps_regex.PcreScratch = m.scratch_for(bi_re_most(vm))
     let p: u64 = 0u64
     let q: u64 = 0u64
     let iter: u64 = 0u64
     while q < n {
         if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, iter) { return false }
         iter = iter + 1u64
-        let caps: Vec<Option<regex.Span>> = match m.captures_at(hay_d, q) {
-            .Some(v) => v,
-            .None => {
-                let _: Option<regex.Span> = try {
-                    m.try_find_at(hay_d, q)?
-                } catch {
-                    regex.MatchLimitExceeded { .. } => {
-                        vm_throw_range(mut vm, "Regular expression match limit exceeded.")
-                        return false
-                    },
-                }
-                break
-            },
+        let caps_opt: Option<Vec<Option<ps_regex.Span>>> = m.captures_at_scratch(hay_d, q, mut sc)
+        let gave_up: bool = sc.budget_exceeded()
+        bi_re_took(mut vm, mut sc)
+        if gave_up {
+            vm_throw_range(mut vm, "Regular expression match limit exceeded.")
+            return false
         }
+        let caps: Vec<Option<ps_regex.Span>> = match caps_opt { .Some(v) => v, .None => break }
         if caps.len() == 0u64 { break }
-        let first: regex.Span = match caps[0] { .Some(sp) => sp, .None => break }
+        let first: ps_regex.Span = match caps[0] { .Some(sp) => sp, .None => break }
         if first.lo >= n { break }
         let e: u64 = if first.hi > n { n } else { first.hi }
         if e == p {
@@ -1421,6 +1419,7 @@ priv fn bi_str_replace_string(mut vm: Vm, hay: u32, search: u32, repl: Slot, is_
     let p: u64 = 0u64
     let going: bool = true
     while going {
+        vm.heap.work += 4u64
         if !vm_check_limits(mut vm, 1u64) { return .None }
         let at: i64 = str_index_of(vm.strs, hay, search, p)
         if at < 0i64 { break }
@@ -1517,11 +1516,11 @@ priv fn bi_str_replace_regex_inner(mut vm: Vm, hay: u32, re_id: u32, repl: Slot,
                 }
                 let mode: u8 = BI_RE_MODE_FIND
                 let est: u64 = std.u64.MAX
-                let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, source.contains("("), mut mode, mut est) {
+                let m: ps_regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, source.contains("("), mut mode, mut est) {
                     .Some(v) => v,
                     .None => return .None,
                 }
-                let sc: regex.PcreScratch = m.scratch()
+                let sc: ps_regex.PcreScratch = m.scratch_for(bi_re_most(vm))
                 let last_b: u64 = 0u64
                 let scan_b: u64 = 0u64
                 let it: u64 = 0u64
@@ -1529,15 +1528,17 @@ priv fn bi_str_replace_regex_inner(mut vm: Vm, hay: u32, re_id: u32, repl: Slot,
                 while scan_b <= hn {
                     if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, it) { return .None }
                     it = it + 1u64
-                    let hit_opt: Option<regex.Span> = try {
+                    let hit_opt: Option<ps_regex.Span> = try {
                         m.try_find_at_scratch(hay_d, scan_b, mut sc)?
                     } catch {
-                        regex.MatchLimitExceeded { .. } => {
+                        ps_regex.MatchLimitExceeded { .. } => {
+                            bi_re_took(mut vm, mut sc)
                             vm_throw_range(mut vm, "Regular expression match limit exceeded.")
                             return .None
                         },
                     }
-                    let sp: regex.Span = match hit_opt { .Some(v) => v, .None => break }
+                    bi_re_took(mut vm, mut sc)
+                    let sp: ps_regex.Span = match hit_opt { .Some(v) => v, .None => break }
                     let se: u64 = if sp.hi > hn { hn } else { sp.hi }
                     let sl: u64 = if sp.lo > se { se } else { sp.lo }
                     changed = true
@@ -1685,14 +1686,14 @@ priv fn bi_str_m_match(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot need
         let source: str = str_get_utf8(vm.strs, pat_id)
         let mode: u8 = BI_RE_MODE_FIND
         let est: u64 = std.u64.MAX
-        let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, source.contains("("), mut mode, mut est) {
+        let m: ps_regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, source.contains("("), mut mode, mut est) {
             .Some(v) => v,
             .None => {
                 vm.stack.truncate(root_mark)
                 return SLOT_UNDEF
             },
         }
-        let sc: regex.PcreScratch = m.scratch()
+        let sc: ps_regex.PcreScratch = m.scratch_for(bi_re_most(vm))
         let hay_s: str = str_get_utf8(vm.strs, this_id)
         let hay_d: [u8] = hay_s
         let hn: u64 = hay_s.len()
@@ -1701,16 +1702,18 @@ priv fn bi_str_m_match(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot need
         while scan_b <= hn {
             if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, miter_f) { vm.stack.truncate(root_mark); return SLOT_UNDEF }
             miter_f = miter_f + 1u64
-            let hit_opt: Option<regex.Span> = try {
+            let hit_opt: Option<ps_regex.Span> = try {
                 m.try_find_at_scratch(hay_d, scan_b, mut sc)?
             } catch {
-                regex.MatchLimitExceeded { .. } => {
+                ps_regex.MatchLimitExceeded { .. } => {
+                    bi_re_took(mut vm, mut sc)
                     vm.stack.truncate(root_mark)
                     vm_throw_range(mut vm, "Regular expression match limit exceeded.")
                     return SLOT_UNDEF
                 },
             }
-            let sp: regex.Span = match hit_opt { .Some(v) => v, .None => break }
+            bi_re_took(mut vm, mut sc)
+            let sp: ps_regex.Span = match hit_opt { .Some(v) => v, .None => break }
             let se: u64 = if sp.hi > hn { hn } else { sp.hi }
             let sl: u64 = if sp.lo > se { se } else { sp.lo }
             if !bi_str_push_slice(mut vm, arr, hay_d, sl, se) { vm.stack.truncate(root_mark); return SLOT_UNDEF }
