@@ -3,7 +3,7 @@
 export const page = { title: 'Program', icon: 'code', about: 'What a program called, got back and asked' }
 
 export const took = ms => ms === undefined || ms === null ? '' : ms < 950 ? '0.' + Math.max(1, Math.round(ms / 100)) + 's' : ms < 59500 ? Math.round(ms / 1000) + 's'
-  : ms < 3570000 ? Math.floor(ms / 60000) + 'm ' + Math.floor(ms % 60000 / 1000) + 's' : Math.floor(ms / 3600000) + 'h ' + Math.floor(ms % 3600000 / 60000) + 'm'
+  : ms < 3570000 ? Math.floor(ms / 60000) + 'm' + (ms % 60000 < 1000 ? '' : ' ' + Math.floor(ms % 60000 / 1000) + 's') : Math.floor(ms / 3600000) + 'h ' + Math.floor(ms % 3600000 / 60000) + 'm'
 export const many = (n, one, more) => n + ' ' + (n === 1 ? one : more ?? one + 's')
 const plain = v => typeof v === 'string' ? v : typeof v === 'object' ? JSON.stringify(v) : String(v)
 const parsed = text => { try { return JSON.parse(text) } catch (e) { return undefined } }
@@ -138,7 +138,7 @@ export function AskChoose({ ask }) {
       {(ask.other || ask.many) && (
         <Row w="fill" gap={8}>
           {ask.other ? <Input grow value={words} onChange={setWords} onEnter={() => ready && answer(picks, words.trim())} placeholder="Something else" /> : <Space />}
-          <Button kind="primary" off={!ready} onPress={() => answer(picks, words.trim())}>Answer</Button>
+          <Button kind={ready ? 'primary' : 'plain'} off={!ready} onPress={() => answer(picks, words.trim())}>Answer</Button>
         </Row>
       )}
     </>

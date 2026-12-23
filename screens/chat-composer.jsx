@@ -71,18 +71,18 @@ export function LimitNotice({ agent }) {
 export function SendButton({ busy, stopping, ready, onSend, onStop }) {
   const h = screen.narrow ? 40 : 30
   if (busy && !ready) return <Button kind="plain" h={h} minW={h} icon="stop" off={stopping} label="Stop" tip="Stop" onPress={onStop} />
-  return <Button kind="primary" h={h} minW={h} icon="arrow-up" off={!ready} label={busy ? 'Add to the queue' : 'Send'} tip={busy ? 'Add to the queue' : 'Send'} onPress={onSend} />
+  return <Button kind={ready ? 'primary' : 'plain'} h={h} minW={h} icon="arrow-up" off={!ready} label={busy ? 'Add to the queue' : 'Send'} tip={busy ? 'Add to the queue' : 'Send'} onPress={onSend} />
 }
 
-// `chat` is its record, or nothing for a new one. `use` is who answers. `choosing` says whether the choice of a model is open.
-export function Composer({ chat, use, onUse, onSend, docked, about, choosing, onChoose, focus }) {
+// `chat` is its record, or nothing for a new one. `use` is who answers, `off` that nobody can yet. `choosing` says whether the choice of a model is open.
+export function Composer({ chat, use, onUse, onSend, docked, about, choosing, onChoose, off, focus }) {
   const s = useStyle(), queue = useRecords('messages', { where: { chat: chat?.id ?? '', status: 'queued' }, sort: 'n' }), asks = useRecords('asks', { where: { chat: chat?.id ?? '', status: 'pending' } })
   const agent = useRecord('agents', use.agent), chats = useRecords('chats', { where: { id: chat?.id ?? '' } })
   const [text, setText] = useState('')
   const [aboutOff, setAboutOff] = useState('')
   const busy = !!chat && chat.status !== 'idle', picked = app.picked ?? [], picking = !!app.picking, tight = docked || screen.narrow
-  const on = about && about.id !== aboutOff ? about : null, ready = text.trim() !== ''
-  const send = words => { if (!words.trim()) return; onSend(words.trim(), on); setText(''); onChoose(false) }
+  const on = about && about.id !== aboutOff ? about : null, ready = !off && text.trim() !== ''
+  const send = words => { if (off || !words.trim()) return; onSend(words.trim(), on); setText(''); onChoose(false) }
   useKey('escape', () => { if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
   useKey('mod+.', () => { if (busy) chats.put(chat.id, { status: 'stopping' }) })
   const picker = <ModelPicker use={use} onUse={onUse} running={busy} flat={tight} onClose={() => onChoose(false)} h={screen.narrow ? Math.min(420, screen.height * 0.55) : tight ? 300 : 380} />
@@ -96,15 +96,15 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
           {(picked.length > 0 || picking) && <Selected picked={picked} picking={picking} />}
           <Row w="fill" pad={[8, 6]}>
             <Entry grow lines={linesOf(text, docked ? 330 : Math.min(screen.width, 760) - 40)} value={text} onChange={setText} onEnter={v => send(v)} focus={focus && !screen.narrow} label="Message"
-              placeholder={busy ? 'Add to the queue' : picked.length ? 'What should change here?' : chat ? 'Ask for another change' : 'Ask for a change'} />
+              placeholder={off ? 'Set up an agent first' : busy ? 'Add to the queue' : picked.length ? 'What should change here?' : chat ? 'Ask for another change' : 'Ask for a change'} />
           </Row>
           <Row w="fill" gap={4}>
-            <Stack w="hug">
+            {!off && <Stack w="hug">
               <ModelChip use={use} open={choosing} short={tight} onPress={() => onChoose(!choosing)} />
               {choosing && (screen.narrow
                 ? <Layer dim place="bottom" onClose={() => onChoose(false)}><Col w={screen.width} bg="surface" radius={[s.radius.card, s.radius.card, 0, 0]} border="line" borderW={s.line} borders="t" clip enter="rise">{picker}</Col></Layer>
                 : <Layer place="under" onClose={() => onChoose(false)}><Col w={docked ? 372 : 600} bg="surface" radius="card" border="line" borderW={s.line} shadow="pop" clip enter="fade">{picker}</Col></Layer>)}
-            </Stack>
+            </Stack>}
             {on && !picked.length && (
               <Row h={screen.narrow ? 40 : 28} pad={[6, 0]} gap={6} label={'About ' + on.title + '. Press to leave it out'} tip="Press to leave this page out" onPress={() => setAboutOff(on.id)}>
                 <Icon name="file" size={13} color="muted" /><Text size="sm" color="muted" lines={1}>{on.title}</Text>
