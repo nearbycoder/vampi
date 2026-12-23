@@ -29,7 +29,7 @@ async function walk(shape) {
   await p.goto(`${s.url}?design=blueprint&depth=4`, { waitUntil: 'load' }); await p.waitForSelector('.make .drop'); await wait(500)
 
   // The letters, with keys.
-  const list = p.locator('.make .drop'), was = (await state()).head; await list.scrollIntoViewIfNeeded(); await list.focus(); await key('ArrowDown'); await wait(200); let t = await state()
+  const list = p.locator('.make .drop[aria-label=Letters]'), was = (await state()).head; await list.scrollIntoViewIfNeeded(); await list.focus(); await key('ArrowDown'); await wait(200); let t = await state()
   is('a list opens with the arrow, in the top layer', t.open && t.over && t.expanded === 1); is('it lies within the window', t.inside); is('the one that is worn is pointed at and marked, once', t.at === 'As they are' && t.chosen === 1); is('a screen reader is told which', t.told && t.role === 'combobox')
   await key('End'); await wait(700); t = await state(); is('End goes to the last, which is in view', t.at === 'Screen' && t.seen); is('what is pointed at is tried on the page', t.head.includes('m-terminal'))
   await key('Home'); is('Home goes to the first', (await state()).at === 'As they are'); await key('PageDown'); is('a page down goes on by more than one', !['As they are', 'Plain'].includes((await state()).at)); await key('Escape'); await wait(250); t = await state()
@@ -41,6 +41,11 @@ async function walk(shape) {
   if (phone) { is('it comes from below, with rows for a finger', t.bottom && t.high >= 44) } else { await p.locator('.row', { has: p.locator('svg[aria-label=Code]') }).hover(); await wait(600); t = await state(); is('a mouse over one tries it', t.at === 'Code' && t.head.includes('m-mono')); const y = t.y; await p.mouse.move(8, 400); await p.mouse.wheel(0, 500); await wait(150); is('the page behind stays', (await state()).y === y) }
   if (phone) { const q = await p.locator('.panel .says').boundingBox(); await drag(q.x + 150, q.y + 20, [q.x + 150, q.y + 220]); await wait(300); is('pushed down it goes', !(await state()).open); await press(list); await wait(250) }
   if (phone) await p.touchscreen.tap(200, 30); else await p.mouse.click(8, 400); await wait(300); t = await state(); is('a press beside it closes it and changes nothing', !t.open && t.head.includes('m-slab') && t.y >= 0)
+
+  // A short one has no field: typing goes to what starts with it, and one further than the last is the first.
+  await p.evaluate(async () => { const { drop } = await import(new URL('pick.js' + new URL(document.querySelector('script[type=module][src]').src).search, document.baseURI)), d = drop({ label: 'Short', value: 'Two', list: ['One', 'Two', 'Three', 'Four', 'Forty'].map(t => ({ value: t, title: t })) }); d.id = 'short'; document.querySelector('.make .set').append(d) })
+  const short = p.locator('#short'); await short.focus(); await key('Enter'); await wait(250); t = await state(); is('a short list has no field', t.open && t.focus === 'drop' && t.at === 'Two'); await key('ArrowUp', 'ArrowUp'); is('up from the first is the last', (await state()).at === 'Forty'); await key('ArrowDown'); is('down from the last is the first', (await state()).at === 'One')
+  await key('f'); is('a letter finds', (await state()).at === 'Four'); await key('f'); is('the same again finds the next', (await state()).at === 'Forty'); await wait(750); await key('t', 'h'); is('two letters find', (await state()).at === 'Three'); await key(' '); await wait(750); await key('Escape'); await wait(200)
 
   // A colour.
   const any = p.locator('.make .any').first(), old = (await state()).accent; await press(any); await wait(300); t = await state(); is('the colour opens', t.open && t.inside && t.expanded === 1)
@@ -65,7 +70,7 @@ async function read(some) {
     // On a ground of the design, with nothing else beside it.
     await p.evaluate(async () => {
       const { drop } = await import(new URL('pick.js' + new URL(document.querySelector('script[type=module][src]').src).search, document.baseURI)), l = ['One', 'Two', 'Three', 'Four'].map((t, i) => ({ value: t, title: t, colors: ['#111111', '#eeeeee', '#c61b36'], group: i ? 'All designs' : 'Used last' }))
-      const at = document.createElement('div'), d = drop({ label: 'Test', search: 'Find a design', list: l, value: 'Two' }); at.className = 'make'; at.style.cssText = 'display:block;position:fixed;inset:0;z-index:50;margin:0;padding:60px;background:var(--ground)'; at.append(d); document.body.append(at)
+      const at = document.createElement('div'), d = drop({ label: 'Test', search: true, list: l, value: 'Two' }); at.className = 'make'; at.style.cssText = 'display:block;position:fixed;inset:0;z-index:50;margin:0;padding:60px;background:var(--ground)'; at.append(d); document.body.append(at)
       await d.known; await Promise.race([document.fonts.ready, new Promise(f => setTimeout(f, 2000))]); d.click(); await new Promise(f => setTimeout(f, 90)); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
       const field = document.querySelector('.asked'), says = document.createElement('p'); says.textContent = field.placeholder; says.style.color = getComputedStyle(field, '::placeholder').color; says.className = 'asked'; says.style.lineHeight = '36px'; field.after(says)
     })

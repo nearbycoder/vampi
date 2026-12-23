@@ -27,7 +27,7 @@ const loading = host => { const b = host.appendChild(Object.assign(document.crea
 // Any design to see an app in. The ones used last stand first.
 const LAST = 'vampi-designs', used = () => { try { return JSON.parse(localStorage[LAST] ?? '[]') } catch { return [] } }, use = id => { if (id) try { localStorage[LAST] = JSON.stringify([id, ...used().filter(o => o !== id)].slice(0, 5)) } catch {} }
 const chooser = (value, choose) => drop({
-  label: 'The design it is shown in', search: 'Find a design', value, choose: v => { use(v); choose(v) },
+  label: 'The design it is shown in', value, choose: v => { use(v); choose(v) },
   list: designs.then(l => [{ value: '', title: 'As it was made' }, ...l.map(([id, title, about, c]) => ({ value: id, title, said: `In ${title}`, about, colors: c.match(/.{6}/g).map(h => '#' + h) }))]),
   order: ([own, ...l]) => { const had = used().map(id => l.find(o => o.value === id)).filter(Boolean); return [own, ...had.map(o => ({ ...o, group: 'Used last' })), ...l.filter(o => !had.includes(o)).map(o => ({ ...o, group: 'All designs' }))] },
 })

@@ -25,7 +25,7 @@ const CSS = `
 .panel .asked::placeholder { color: var(--muted); opacity: 1 }
 .low .panel { left: 0; right: 0; bottom: 0; max-width: none; max-height: calc(100% - 16px); padding: 0 8px calc(8px + env(safe-area-inset-bottom)); border-width: max(1px, var(--stroke)) 0 0; border-radius: min(var(--card), 18px) min(var(--card), 18px) 0 0; font-size: 17px; touch-action: none }
 .low .panel .says { flex: none; display: block; position: relative; padding: 23px 12px 11px; font: var(--heavy) 21px/1.1 var(--display) } .low .panel .says::before { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 4px; margin-left: -20px; border-radius: 4px; background: color-mix(in srgb, var(--text) 32%, transparent) }
-.low.dim .panel { height: 660px; max-height: min(100% - 16px, 660px) } .low.tries .panel:not(.shade) { max-height: 58% } .low .rows { touch-action: pan-y } .low .row { height: 48px; padding-inline: 12px 44px } .low .row > svg { height: 32px } .low .panel .asked { height: 46px; margin-bottom: 8px; font-size: 17px } .low .three { width: 42px; height: 20px }
+.low.dim .panel { height: 660px; max-height: min(100% - 16px, 660px) } .low.tries .panel:not(.shade) { height: 600px; max-height: max(58%, min(100% - 16px, 340px)) } .low .rows { touch-action: pan-y } .low .row { height: 48px; padding-inline: 12px 44px } .low .row > svg { height: 32px } .low .panel .asked { height: 46px; margin-bottom: 8px; font-size: 17px } .low .three { width: 42px; height: 20px }
 .shade { width: 264px; padding: 12px; gap: 12px }
 .shade .plane { position: relative; height: 168px; border-radius: min(var(--corner), 9px); background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent), hsl(var(--h) 100% 50%); cursor: crosshair; touch-action: none }
 .shade .hue { position: relative; height: 18px; border-radius: min(var(--corner), 9px); background: linear-gradient(to right, #f00, #ff0 16.67%, #0f0 33.33%, #0ff 50%, #00f 66.67%, #f0f 83.33%, #f00); cursor: ew-resize; touch-action: none }
@@ -105,7 +105,8 @@ function float(button, panel, { label, keys, shut, dim, still }) {
 // ---- a list
 
 // `list`: { value, title, said, colors, about, group }, or a promise of them. `said` is what the closed button says, `colors` three
-// colours. `art` fetches drawings by value that stand in the place of the words, once somebody is near it. With `search` there is a field above. `test` is told what is pointed at, and
+// colours. `art` fetches drawings by value that stand in the place of the words, once somebody is near it. Ten or more can be searched, as in
+// the app (kit/controls.jsx, which this follows: the same keys, the same mark, from below on a phone). `test` is told what is pointed at, and
 // `null` when nothing of it was wanted.
 export function drop({ label, value = '', list, art, search, order = l => l, choose, test }) {
   const id = `drop${++count}`, b = el('button', 'drop', { type: 'button', role: 'combobox', 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-label': label }), says = b.appendChild(document.createElement('span'))
@@ -119,10 +120,10 @@ export function drop({ label, value = '', list, art, search, order = l => l, cho
     if (opening || over?.button === b) return
     // The button turns at once. The rows are made first, and shown a moment later, so that neither takes long.
     opening = true; b.setAttribute('aria-expanded', 'true'); await b.known; await Promise.race([come(), new Promise(f => setTimeout(f, 60))])
-    const panel = el('div', 'panel'), rows = el('div', 'rows', { role: 'listbox', id, 'aria-label': label }), field = search && el('input', 'asked', { type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': id, 'aria-autocomplete': 'list', 'aria-label': search, placeholder: search, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'done' })
+    const panel = el('div', 'panel'), rows = el('div', 'rows', { role: 'listbox', id, 'aria-label': label }), field = (search ?? all.length > 9) && el('input', 'asked', { type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': id, 'aria-autocomplete': 'list', 'aria-label': `Search: ${label}`, placeholder: 'Search', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'done' })
     const sorted = order(all), groups = []; for (const o of sorted) { const g = groups.at(-1); if (g && g.name === o.group) g.l.push(o); else groups.push({ name: o.group, l: [o] }) }
     let n = 0; const word = o => drawn[o.value] ? `<svg viewBox="${drawn[o.value][0]}" role="img" aria-label="${esc(o.title)}"><path d="${drawn[o.value][1]}"/></svg>` : `<span>${esc(o.title)}</span>`, row = o => `<div class="row" role="option" id="${id}-${n}" data-n="${n++}" aria-selected="${o.value === at}">${o.colors ? `<i class="three" style="--a:${o.colors[0]};--b:${o.colors[1]};--c:${o.colors[2]}"></i>` : ''}${word(o)}</div>`
-    rows.innerHTML = groups.map(g => g.name ? `<div role="group" aria-label="${g.name}"><p class="kind" aria-hidden="true">${g.name}</p>${g.l.map(row).join('')}</div>` : g.l.map(row).join('')).join('') + '<p class="none" hidden>Nothing by that name</p>'
+    rows.innerHTML = groups.map(g => g.name ? `<div role="group" aria-label="${g.name}"><p class="kind" aria-hidden="true">${g.name}</p>${g.l.map(row).join('')}</div>` : g.l.map(row).join('')).join('') + '<p class="none" hidden>Nothing has that in its name.</p>'
     if (field) panel.append(field); panel.append(rows)
     const lines = $$('.row', rows), names = sorted.map(o => o.title.toLowerCase()), whole = sorted.map(o => `${o.title} ${o.about ?? ''}`.toLowerCase()); let shown = lines, active, tried = at, wait, typed = '', typing
     const of = l => sorted[+l.dataset.n]
@@ -140,7 +141,8 @@ export function drop({ label, value = '', list, art, search, order = l => l, cho
       const same = [...typed].every(x => x === typed[0]), word = same ? typed[0] : typed, i = shown.indexOf(active), from = typed.length === 1 || same ? i + 1 : Math.max(0, i)
       point([...shown.slice(from), ...shown.slice(0, from)].find(l => names[+l.dataset.n].startsWith(word)), 'key')
     }
-    const by = n => { const i = shown.indexOf(active); point(shown[Math.max(0, Math.min(shown.length - 1, i + n))], 'key') }
+    // One further than the last is the first.
+    const by = n => { const i = shown.indexOf(active), all = shown.length; point(shown[Math.abs(n) === 1 ? (i + n + all) % all : Math.max(0, Math.min(all - 1, i + n))], 'key') }
     const keys = e => {
       const page = Math.max(1, Math.floor(rows.clientHeight / (lines[0]?.offsetHeight || 36)) - 1)
       if (e.key === 'Tab') return me.close(false, true), false
@@ -164,7 +166,7 @@ export function drop({ label, value = '', list, art, search, order = l => l, cho
         shown = lines.filter((l, i) => !(l.hidden = !words.every(w => whole[i].includes(w)))); const any = !!words[0]
         // What starts with it is meant first.
         for (const k of $$('.kind', rows)) k.hidden = any; $('.none', rows).hidden = !!shown.length; rows.scrollTop = 0
-        if (!shown.length) { active?.classList.remove('at'); active = null; field.removeAttribute('aria-activedescendant') } else { const l = any ? shown.find(l => names[+l.dataset.n].startsWith(words[0])) ?? shown[0] : mine; active?.classList.remove('at'); active = null; point(l) }
+        if (!shown.length) { active?.classList.remove('at'); active = null; field.removeAttribute('aria-activedescendant') } else { const l = any ? shown.find(l => names[+l.dataset.n].startsWith(words[0])) ?? shown[0] : mine; active?.classList.remove('at'); active = null; point(l, any && 'key') }
       })
       if (!me.low) field.focus({ preventScroll: true })
       if (key && field) { field.value = key; field.dispatchEvent(new Event('input')) }
