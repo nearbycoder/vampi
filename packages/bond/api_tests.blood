@@ -1,0 +1,106 @@
+/// Against `fake_api.py`, which needs `python3`.
+namespace bond
+
+priv fn is_ok(base: str, path: str, query: str = "null") -> str {
+    address(base, path, std.json.Value.parse(query) ?? .Null) catch { No { .. } => "no" }
+}
+
+test "a path stays under the base address" {
+    let b = "https://a.b/rest/v1/"
+    assert is_ok(b, "/items/12") == "https://a.b/rest/v1/items/12"
+    assert is_ok(b, "items?x=1", "{\"q\":\"a&b c\",\"n\":[1,2],\"none\":null}") == "https://a.b/rest/v1/items?x=1&q=a%26b%20c&n=1&n=2"
+    assert is_ok(b, "https://a.b/rest/v1/items") == "https://a.b/rest/v1/items"
+    assert is_ok(b, "") == "https://a.b/rest/v1"
+    assert is_ok(b, "/a b/é/x%2Fy") == "https://a.b/rest/v1/a%20b/%C3%A9/x%2Fy"
+    for bad in ["../v2", "/../v2", "/a/../../v2", "/%2e%2e/v2", "/%252e%252e/v2", "/a/..%2f..%2fv2", "/..\\v2", "//evil.com/x", "https://evil.com/x", "https://a.b/rest/v2", "/x#y", "/x\nurl = evil", "/..;/v2", "/./x"] {
+        assert is_ok(b, bad) == "no"
+    }
+    assert is_ok("https://a.b", "@evil.com/x") == "https://a.b/@evil.com/x"
+    assert !is_below("https://a.b/v1", "https://a.b/v12") && !is_below("https://a.b/v1", "https://a.b:8/v1/x") && !is_below("https://a.b/v1", "http://a.b/v1/x")
+    assert !is_below("https://a.b/v1", "https://k@a.b/v1/x")
+}
+
+priv fn pinned(url: str) -> str needs { std.sys.Dns } {
+    pin(std.url.parse(url) catch { _ => return "no url" }) catch { No { why } => why }
+}
+
+test "only public addresses over https, and this machine" {
+    provide { std.sys.Host } {
+        for bad in ["https://10.0.0.1/", "https://192.168.1.1/", "https://169.254.169.254/", "https://0.0.0.0/", "https://[fd00::1]/", "https://[::ffff:10.0.0.1]/"] { assert pinned(bad).contains("private") }
+        assert pinned("http://93.184.216.34/").contains("https://")
+        assert pinned("http://127.0.0.1:80/") == "" && pinned("http://[::1]/") == ""
+        assert pinned("http://localhost:81/") == "localhost:81:127.0.0.1,[::1]"
+    }
+}
+
+test "only a query reads" {
+    for yes in ["{ a }", "query { a }", "query A($$x: I = {a: \"}\"}) @d(b: [1]) { a(x: $$x) { b } } # mutation\nfragment F on T { c }", "# hi\r{ a(t: \"\"\"it \\\"\"\" } mutation { x\"\"\") }", "query A { a }, query B { b }"] {
+        assert only_queries(yes)
+    }
+    for no in ["", "mutation { a }", "query { a } mutation { b }", "# x\rmutation { b }", "{ a(t: \"\\\\\") } mutation { b }", "subscription { a }", "{ a", "{ a } }", "\"doc\" mutation { a }", "{ a(t: \"x\ny\") }", "query", "query_x { a }", "\u{feff}mutation { a }"] {
+        assert !only_queries(no)
+    }
+}
+
+priv fn said_to(e: Errand) -> str needs { std.sys.Process, std.sys.Dns } { std.text.join([told(r) for r in do_api(e)], " / ") }
+
+priv fn get_it(d: Door, path: str) -> str needs { std.sys.Process, std.sys.Dns } { said_to(call(d, "c", "read", "{\"path\":\"$path\"}")) }
+
+priv fn change(d: Door, method: str, path: str, body: str) -> str needs { std.sys.Process, std.sys.Dns } {
+    said_to(call(d, "c", "change", "{\"method\":\"$method\",\"path\":\"$path\",\"body\":$body}"))
+}
+
+test "an API behind a key" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("python3")
+        cmd.args = ["${std.sys.Env.var("PWD") ?? "."}/packages/bond/fake_api.py"]
+        let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let line = std.bytes.Bytes.new()
+        let _ = io.read_stdout_within(mut line, 10 * SECOND) ?? 0
+        let host = "127.0.0.1:${(line.to_str() ?? "").trim()}"
+        let root = "http://$host"
+        let d = Door { id: "t", via: "api", url: "$root/v1", headers: [("X-Key", "key-123456")], check: "/items" }
+        let bad = Door { id: "t", via: "api", url: "$root/v1", headers: [("X-Key", "nope-nope")], check: "/items" }
+
+        assert said_to(open(d)) == "t opened $host read,change!"
+        assert said_to(open(bad)) == "t sign in at "
+        assert said_to(open(Door { id: "t", via: "api", url: "http://127.0.0.1:1/v1" })).starts_with("t failed: ")
+
+        let r = do_api(call(d, "c", "read", "{\"path\":\"/items\",\"query\":{\"a\":\"b c\"}}"))[0]
+        assert r is .Answered { data, .. } && text(items(field(data, "items"))[0], "title") == "Fix the lock"
+        assert change(d, "PATCH", "/items/1", "{\"state\":\"done\"}").contains("\"done\"")
+        // Some models write the body as text.
+        assert change(d, "post", "/items", "\"{\\\"title\\\":\\\"New\\\"}\"").contains("\"New\"")
+        assert change(d, "DELETE", "/items/4", "null") == "c yes: Done. It answered 204 and nothing more."
+        assert change(d, "GET", "/items", "null").contains("c no: `method`")
+
+        // One closed place is not a bad key.
+        assert get_it(d, "/closed").starts_with("c no: $host did not accept the key for this") && !get_it(d, "/closed").contains("sign in")
+        assert said_to(call(bad, "c", "read", "{\"path\":\"/items\"}")).contains(" / t sign in at ")
+        assert get_it(d, "/nothing") == "c no: $host has nothing at this path: {\"message\": \"no such thing\"}"
+        assert get_it(d, "/slow-down").contains("asks to slow down")
+        assert get_it(d, "/leak") == "c yes: {\"key\": \"•••\", \"•••\": [\"•••\"]}"
+        assert get_it(d, "/big").contains("Ask for less") && get_it(d, "/picture") == "c yes: [image/png, which is not text]"
+
+        assert get_it(d, "/moved").contains("Fix the lock")
+        assert get_it(d, "/out").contains("moved this elsewhere") && get_it(d, "/away").contains("moved this elsewhere")
+        assert get_it(d, "/../admin").contains("c no: `path`")
+
+        assert said_to(call(d, "c", "read", "{\"path\":\"/graphql\",\"graphql\":\"{ items { id } }\"}")).contains("Fix the lock")
+        assert said_to(call(d, "c", "read", "{\"path\":\"/graphql\",\"graphql\":\"{ nope }\"}")) == "c no: It did not work: [{\"message\":\"no field nope\"}]"
+        for refused in ["{\"path\":\"/graphql\",\"graphql\":\"mutation { a }\"}", "{\"path\":\"/items\",\"graphql\":\"{ a }\"}", "{\"path\":\"/graphql\",\"query\":{\"query\":\"mutation { a }\"}}"] {
+            assert said_to(call(d, "c", "read", refused)).starts_with("c no: ")
+        }
+
+        // Nothing left the base address, and the key went nowhere else.
+        let look = std.sys.command("curl")
+        look.args = ["-q", "-s", "--noproxy", "*", "$root/seen"]
+        let heard = items(std.json.Value.parse(try { std.sys.Process.run_status(look)?.stdout } catch { _ => "" }) ?? .Null)
+        for x in heard {
+            assert text(x, "path").starts_with("/v1")
+            assert !field(x, "body").encode().contains("mutation")
+        }
+        assert text(heard[0], "key") == "key-123456"
+        std.sys.IoChild.abort(move io)
+    }
+}

@@ -3,6 +3,9 @@ namespace lair
 
 priv const PAIR: str = r##"{"id":"claude","name":"Claude Code","status":"ready","account":"in","models":[{"id":"big","name":"Big","about":"Slow","efforts":["low","xhigh"],"effort":"low"},{"id":"small","name":"Small","efforts":[]}]}"##
 
+/// What the server makes of those agents, and of one that is signed out.
+priv const OFFERS: str = r##"[{"id":"claude/","agent":"claude","agent_name":"Claude Code","model":"","name":"Default","title":"Claude Code default","levels":[{"id":"low","name":"Low","usual":true},{"id":"xhigh","name":"Extra high","usual":false}],"star":false},{"id":"claude/big","agent":"claude","agent_name":"Claude Code","model":"big","name":"Big","title":"Big","levels":[{"id":"low","name":"Low","usual":true},{"id":"xhigh","name":"Extra high","usual":false}],"star":false},{"id":"claude/small","agent":"claude","agent_name":"Claude Code","model":"small","name":"Small","title":"Small","levels":[],"star":true},{"id":"codex/gpt","agent":"codex","agent_name":"Codex","model":"gpt","name":"GPT","title":"GPT","levels":[],"star":false}]"##
+
 /// The chat beside a page or alone, with `kinds` as the records, written as fields of an object.
 priv fn talk(width: u64, state: str, kinds: str, chat: str = IDLE_CHAT, id: str = "chat", more: str = "{}") -> str {
     let s = glamour.Scope.new()
@@ -19,7 +22,7 @@ priv fn talk(width: u64, state: str, kinds: str, chat: str = IDLE_CHAT, id: str 
 }
 
 /// `agents` and the messages of the open chat.
-priv fn said(messages: str, agents: str = PAIR) -> str { "\"agents\":[$agents],\"messages\":[$messages]" }
+priv fn said(messages: str, agents: str = PAIR) -> str { "\"agents\":[$agents],\"models\":$OFFERS,\"messages\":[$messages]" }
 
 priv fn step(n: u64, of: u64, more: str = "") -> str {
     "{\"id\":\"c1.$n\",\"chat\":\"c1\",\"role\":\"tool\",\"status\":\"done\",\"text\":\"Step $n.\",\"run\":\"c1.0\",\"steps\":$of,\"left\":${of - 1 - n}$more}"
@@ -98,20 +101,38 @@ test "a question shows the vendor's options, and Vampi's own apart and last" {
     }
 }
 
-test "only models an agent listed can be chosen, for this chat, and never while it works" {
+test "a model and its reasoning are chosen for this chat, and never while it works" {
     let out_agent = r##"{"id":"codex","name":"Codex","status":"ready","account":"out","models":[{"id":"gpt","name":"GPT"}]},{"id":"opencode","name":"OpenCode","status":"missing"}"##
     let kinds = said(ASKED, "$PAIR,$out_agent")
-    let state = r##"{"over":"model"}"##
-    let out = talk(390, state, kinds, r##"{"id":"c1","agent":"claude","model":"big","status":"idle"}"##)
-    assert out.contains(r##"{"agent":"claude","model":"small","effort":""}"##) && out.contains(r##"{"agent":"claude","effort":"xhigh"}"##) && out.contains("Extra high")
-    assert !out.contains(r##""for":"new""##) && !out.contains("GPT")
-    assert out.contains(r##""section":"agents","open":"opencode""##)
-    // One that is signed out leads to signing in, not to its models.
-    let other = talk(390, r##"{"over":"model","tab":"codex"}"##, kinds)
-    assert other.contains(r##""section":"agents","open":"codex""##) && !other.contains(r##""model":"gpt""##) && !other.contains("Effort")
-    assert !talk(390, state, kinds, BUSY_CHAT).contains(r##"{"agent":"##)
-    let gone = talk(1440, "{}", kinds, r##"{"id":"c1","agent":"claude","model":"old","status":"idle"}"##)
-    assert gone.contains("Model no longer offered")
+    let on_big = r##"{"id":"c1","agent":"claude","model":"big","status":"idle"}"##
+    for width in WIDTHS {
+        let out = talk(width, r##"{"over":"model","tab":"claude"}"##, kinds, on_big)
+        assert out.contains(r##"{"agent":"claude","model":"small"}"##) && out.contains(r##"{"agent":"claude","effort":"xhigh"}"##) && out.contains("Extra high")
+        assert !out.contains(r##""for":"new""##) && !out.contains("GPT") && out.contains(r##"{"star":"claude/big"}"##)
+        // One that is not installed leads to where it can be.
+        assert out.contains(r##""section":"agents","open":"opencode""##) && out.contains("Install OpenCode")
+        // One that is signed out leads to signing in, not to its models.
+        let other = talk(width, r##"{"over":"model","tab":"codex"}"##, kinds, on_big)
+        assert other.contains(r##""section":"agents","open":"codex""##) && !other.contains(r##""model":"gpt""##)
+        let busy = talk(width, r##"{"over":"model"}"##, kinds, BUSY_CHAT)
+        assert !busy.contains(r##"{"agent":"##) && busy.contains("This chat is working.")
+    }
+}
+
+test "the picker starts with the favourites, and a search looks through every agent" {
+    let out = talk(1440, r##"{"over":"model"}"##, said(ASKED), r##"{"id":"c1","agent":"claude","model":"big","status":"idle"}"##)
+    assert out.contains(r##""model":"small""##) && !out.contains(r##"{"agent":"claude","model":"big"}"##)
+    let found = talk(1440, r##"{"over":"model","tab":"claude","model_q":"gp"}"##, said(ASKED))
+    assert found.contains(r##"{"agent":"codex","model":"gpt"}"##) && !found.contains(r##"{"agent":"claude","model":"small"}"##)
+}
+
+test "the composer always names the model and how hard it thinks" {
+    for row in [("", "", "Claude Code", "Low"), ("big", "", "Big", "Low"), ("big", "xhigh", "Big", "Extra high"), ("small", "", "Small", ""), ("old", "", "Model no longer offered", "")] {
+        let out = talk(1440, "{}", said(ASKED), "{\"id\":\"c1\",\"agent\":\"claude\",\"model\":\"${row.0}\",\"effort\":\"${row.1}\",\"status\":\"idle\"}")
+        assert out.contains("\"text\":\"${row.2}\"") && (row.3.len() == 0 || out.contains("\"text\":\"${row.3}\""))
+        for l in ["Low", "Extra high"] { assert l == row.3 || !out.contains("\"text\":\"$l\"") }
+        assert !out.contains("{now") && !out.contains("{agent")
+    }
 }
 
 test "what is selected can be dropped one at a time, and selecting starts on the page" {

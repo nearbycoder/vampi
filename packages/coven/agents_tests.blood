@@ -191,3 +191,45 @@ test "an agent never sees the page or code of a sign-in" {
         assert screen(me())?.contains("WXYZ-1234")
     }
 }
+
+priv fn levels_for(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    for m in models()? {
+        if glamour.str_at(m, "id") == id { return std.text.join([glamour.str_at(l, "name") for l in listed(glamour.at(m, "levels"))], ",") }
+    }
+    "not offered"
+}
+
+priv fn starred() -> str needs { sql.Db } fails { sql.Error } {
+    let out = ""
+    for m in models()? { if glamour.show(glamour.at(m, "star")) == "true" { out = "$out${glamour.str_at(m, "id")}," } }
+    out
+}
+
+test "every agent's models are one list, with levels by name and the person's favourites" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        found()?
+        on_news("claude", json(r#"{"models":[{"id":"big","name":"Big","efforts":["low","high","max"]},{"id":"mid","name":"Mid","efforts":["low","high"]},{"id":"small","name":"Small"}]}"#))?
+        on_news("codex", json(r#"{"status":"ready","models":[{"id":"gpt","name":"GPT","efforts":["high","xhigh"],"effort":"high"}]}"#))?
+        on_news("opencode", json(r#"{"status":"missing","models":[{"id":"x","name":"X"}]}"#))?
+        // The vendor's own default is marked. Where it is not known, "Default" is a choice.
+        assert levels_for("codex/gpt")? == "High,Extra high" && levels_for("claude/big")? == "Default,Low,High,Max"
+        // An agent's own choice could be any of its models, so only what all of them take is offered.
+        assert levels_for("claude/")? == "Default,Low,High" && levels_for("claude/small")? == ""
+        assert levels_for("opencode/x")? == "not offered"
+        assert press(r#"{"star":"claude/big"}"#)? == "" && starred()? == "claude/big,"
+        assert press(r#"{"star":"claude/big"}"#)? == "" && starred()? == ""
+        assert press(r#"{"star":"nonsense"}"#)?.starts_with("no: ")
+    }
+}
+
+test "another model keeps the level of reasoning where it has it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        found()?
+        on_news("claude", json(r#"{"models":[{"id":"big","name":"Big","efforts":["low","high"]},{"id":"mid","name":"Mid","efforts":["high"]},{"id":"small","name":"Small"}]}"#))?
+        for row in [("big", "high", "mid", "high"), ("big", "low", "mid", ""), ("mid", "high", "small", ""), ("mid", "high", "", "high")] {
+            let _ = press("{\"agent\":\"claude\",\"model\":\"${row.0}\",\"effort\":\"${row.1}\",\"for\":\"new\"}")?
+            let _ = press("{\"agent\":\"claude\",\"model\":\"${row.2}\",\"for\":\"new\"}")?
+            assert known("claude", "model")? == row.2 && known("claude", "effort")? == row.3
+        }
+    }
+}

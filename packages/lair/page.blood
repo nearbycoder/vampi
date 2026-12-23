@@ -6,12 +6,13 @@ namespace lair
 ///   happen without leaving. It stands below the page instead of over it, so it never covers what
 ///   someone wants to select. `state.asked` is what was asked here, and `asked_on` the page it was
 ///   about, so the answer stays in view until the next question. `state.undone` is set after Undo.
+///   It names the model that answers, unless a chat on the screen already does.
 /// - `menu`, under the page's name while `state.page_menu` says which part of it is open: `main`,
 ///   `rename`, `icon`, `history` or `delete`.
 priv fn page() -> str {
     let listed = r##"{"not": {"any": [{"eq": ["{view.id}", "chat"]}, {"eq": ["{view.id}", "settings"]}]}}"##
     let set = r##"{"set": {"page_menu": ""}}"##
-    PAGE.replace("@ITEMS@", std.text.join([
+    PAGE.replace("@MARK@", mark("chat.agent", 14)).replace("@ITEMS@", std.text.join([
         page_item("rename", "edit", "\"Rename\"", "true", r##"[{"set": {"page_menu": "rename", "page_name": "{view.title}"}}]"##),
         page_item("icon", "{me.icon|file}", "\"Change the icon\"", "true", r##"[{"set": {"page_menu": "icon"}}]"##),
         page_item("copy", "copy", "\"Duplicate\"", "true", "[$set, {\"page\": \"{view.id}\", \"task\": \"copy\"}]"),
@@ -37,6 +38,14 @@ priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "ro
     "busy": {"when": {"eq": ["{chat.status}", "running"]}, "then": "yes", "else": ""},
     "some": {"count": "{picked}"},
     "docked": {"when": {"all": [{"gt": ["{screen.width}", 1099]}, {"not": "{state.panel}"}, {"ne": ["{view.id}", "chat"]}]}, "then": "yes", "else": ""},
+    "alone": {"when": {"not": {"any": ["{docked}", "{drawer}", {"eq": ["{view.id}", "chat"]}]}}, "then": "yes", "else": ""},
+    "agent": {"first": "agents", "where": {"id": "{chat.agent}"}},
+    "now": {"first": "models", "where": {"agent": "{chat.agent}", "model": "{chat.model}"}},
+    "gone": {"when": {"all": ["{chat.model}", "{agent.models}", {"not": "{now}"}]}, "then": "yes", "else": ""},
+    "level": {"first": "{now.levels}", "where": {"id": {"when": "{chat.effort}", "then": "{chat.effort}", "else": ""}}},
+    "usual": {"first": "{now.levels}", "where": {"usual": true}},
+    "thinks": {"when": "{level}", "then": "{level.name}", "else": {"when": "{usual}", "then": "{usual.name}", "else": "Default"}},
+    "choosing": {"when": {"eq": ["{state.over}", "model"]}, "then": "yes", "else": ""},
     "tool": {"first": "messages", "where": {"chat": "{chat.id}", "role": "tool", "status": "running"}, "sort": "-id"},
     "last": {"first": "messages", "where": {"chat": "{chat.id}", "role": ["agent", "note"]}, "sort": "-id"},
     "question": {"first": "asks", "where": {"chat": "{chat.id}", "status": "pending"}},
@@ -82,7 +91,7 @@ priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "ro
 
     {"type": "col", "key": "picks", "if": {"any": ["{picking}", "{some}"]}, "w": "fill", "gap": 6, "pad": [8, 2], "children": [
       {"type": "text", "key": "hint", "if": {"not": "{some}"}, "size": "sm", "color": "muted", "text": {"when": "{screen.narrow}", "then": "Tap what you want to change.", "else": "Click what you want to change. Click it again to take in more."}},
-      {"type": "scroll", "key": "chips", "if": "{some}", "w": "fill", "max_h": 92, "gap": 0, "children": [
+      {"type": "scroll", "key": "chips", "if": "{some}", "w": "fill", "max_h": {"when": "{screen.narrow}", "then": 124, "else": 92}, "gap": 0, "children": [
         {"type": "row", "w": "fill", "gap": 6, "wrap": true, "children": [
           {"type": "each", "from": "{picked}", "as": "p", "child":
             {"type": "row", "w": "hug", "max_w": 260, "h": 28, "pad": [10, 0], "gap": 6, "radius": 14, "align": "center", "wrap": false, "bg": "accent/12", "border": "accent/50", "label": "Let go of {p.words}", "do": [{"unpick": "{p.id}"}], "children": [
@@ -108,6 +117,15 @@ priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "ro
       {"type": "input", "key": "change", "name": "change", "lines": 5, "w": "fill", "focus": {"when": "{picking}", "then": false, "else": true}, "label": "Change this page",
        "placeholder": {"when": "{busy}", "then": "Say what comes next", "else": {"when": "{some}", "then": "What should change about it?", "else": "Change this page"}},
        "enter": [{"ask": "{form.change}", "about": "{view.id}"}, {"set": {"page": "open", "asked": "{form.change}", "asked_on": "{view.title}", "undone": ""}}]},
+      {"type": "row", "key": "model", "if": "{alone}", "h": {"when": "{screen.narrow}", "then": 44, "else": 36}, "pad": [8, 0], "gap": 6, "radius": 6, "align": "center", "wrap": false, "bg": {"when": "{choosing}", "then": "raised", "else": "surface"},
+       "label": "Model: {now.title|unknown}. Reasoning: {thinks}", "tip": "{now.title|Model}, {thinks}", "do": [{"set": {"tab": "", "model_q": "", "over": {"when": "{choosing}", "then": "", "else": "model"}}}], "children": [
+        @MARK@,
+        {"type": "text", "key": "name", "if": {"not": "{screen.narrow}"}, "lines": 1, "size": "sm", "text": {"when": "{gone}", "then": "Model no longer offered", "else": {"when": "{chat.model}", "then": {"when": "{now}", "then": "{now.name}", "else": "{chat.model}"}, "else": "{agent.name|Choose an agent}"}}, "color": {"when": "{gone}", "then": "warn", "else": "text"}},
+        {"type": "text", "key": "level", "if": {"all": ["{now.levels}", {"not": "{gone}"}, {"not": "{screen.narrow}"}]}, "text": "{thinks}", "size": "sm", "color": "muted"},
+        {"type": "layer", "key": "choice", "if": "{choosing}", "place": {"when": "{screen.narrow}", "then": "bottom", "else": "under"}, "w": {"when": "{screen.narrow}", "then": "fill", "else": 580}, "pad": 0, "gap": 0, "label": "Choose a model", "away": [{"set": {"over": ""}}], "children": [
+          {"type": "use", "key": "picker", "view": "model-picker"}
+        ]}
+      ]},
       {"type": "button", "key": "send", "kind": "primary", "h": {"when": "{screen.narrow}", "then": 44, "else": 36}, "icon": "arrow-up", "text": "", "label": "Send",
        "do": [{"ask": "{form.change}", "about": "{view.id}"}, {"set": {"page": "open", "asked": "{form.change}", "asked_on": "{view.title}", "undone": ""}}]}
     ]}

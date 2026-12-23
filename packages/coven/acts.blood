@@ -38,10 +38,14 @@ pub fn write(kind: str, id: str, fields: std.json.Value, author: str, chat: str 
         let next = crypt.merge(crypt.get(kind, id)? ?? empty(), fields)
         let bad = view_problems(id, next)
         hand_problems(id, next, mut bad)?
+        call_view_problems(id, next, mut bad)?
         if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     }
     if is_tide(kind) {
-        let bad = tide_problems(kind, crypt.merge(crypt.get(kind, id)? ?? empty(), fields))
+        let old = crypt.get(kind, id)? ?? empty()
+        let next = crypt.merge(old, fields)
+        let bad = tide_problems(kind, next)
+        if bad.len() == 0 { bond_tide_problems(kind, old, next, author != "you", mut bad)? }
         if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     }
     let name = crypt.patch(kind, id, without_id(fields), author)?
@@ -150,6 +154,8 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
         let id = glamour.str_at(a, "chat")
         if crypt.get("chats", id)? is .None { fail Refused { why: "that chat is gone" } }
         set_seat(who, "chat", text(id))?
+    } else if has(a, "star") {
+        star(glamour.str_at(a, "star"))?
     } else if has(a, "trust") {
         // On comes only from answering a real question, so no button can slip it in.
         if glamour.truthy(glamour.at(a, "on")) { fail Refused { why: "an agent is trusted from its own question, not from a button" } }
@@ -172,6 +178,8 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
         unpick(who, glamour.at(a, "unpick"))?
     } else if has(a, "bond") {
         bond_task(who, a, mut fx)?
+    } else if has(a, "call") {
+        press_call(who, raw, a, mut fx)?
     } else if has(a, "undo") {
         if glamour.str_at(a, "undo") == "turn" { undo_turn(who)? } else { undo_what(glamour.at(a, "undo"))? }
     } else if has(a, "tide") {
@@ -185,7 +193,8 @@ priv fn act_one(who: Who, raw: std.json.Value, a: std.json.Value, mut fx: Vec<Ef
     } else if has(a, "backup") {
         fx.push(.Copy)
     } else if has(a, "answer") {
-        answer(glamour.str_at(a, "answer"), glamour.str_at(a, "option"), mut fx)?
+        let id = glamour.str_at(a, "answer")
+        if is_press(id)? { answer_press(who, id, glamour.str_at(a, "option"), mut fx)? } else { answer(id, glamour.str_at(a, "option"), mut fx)? }
     } else if has(a, "invite") {
         set_state(who, one("invite", text(invite()?)))?
     } else if has(a, "refresh") {
