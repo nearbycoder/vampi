@@ -86,19 +86,21 @@ priv fn pair(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys
     json(200, o.finish().encode())
 }
 
-priv fn mcp(req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    // Browsers always send Origin and agents never do.
-    if req.header("origin") is .Some(_) { return problem(403, "not for browsers") }
+/// The run an agent proves it belongs to, from its token.
+priv fn run_of(req: http.Request, h: Hall) -> Option<coven.Run> {
     let token = req.bearer() ?? ""
-    let run = std.sync.Mutex.with(h.den) { mut d =>
+    std.sync.Mutex.with(h.den) { mut d =>
         let found: Option<coven.Run> = .None
         for r in d.runs { if std.crypto.ct_eq(std.bytes.of_str(r.token), std.bytes.of_str(token)) { found = .Some(r.run.clone()) } }
         found
     }
-    let .Some(r) = run else { return problem(401, "this run has ended") }
-    let reply = coven.mcp(r, std.bytes.to_str(req.body_bytes()) ?? "")?
-    mark(h)
-    if reply.status == 202 { .Reply(http.Response.empty(202)) } else { json(reply.status, reply.body) }
+}
+
+priv fn mcp(meta: http.RequestMeta, req: http.Request, h: Hall) -> http.Outcome needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
+    // Browsers always send Origin and agents never do.
+    if req.header("origin") is .Some(_) { return problem(403, "not for browsers") }
+    let .Some(r) = run_of(req, h) else { return problem(401, "this run has ended") }
+    mcp_answer(r, meta.conn_id, std.bytes.to_str(req.body_bytes()) ?? "", h)?
 }
 
 /// A delivery for a hook feed. Its signature is the only proof accepted, and a wrong one says
@@ -152,7 +154,7 @@ priv layer Desk(h: Hall): http.Exchange
                 PAIR => pair(req, h)?,
                 LIVE => live(meta, req, h)?,
                 ACT => act(req, h)?,
-                MCP => mcp(req, h)?,
+                MCP => mcp(meta, req, h)?,
                 HOOK => hook(req, h)?,
                 PAGE => file("index.html", h.nest.web),
                 FILE => file(req.param(0) ?? "", h.nest.web),
@@ -171,7 +173,12 @@ priv layer Desk(h: Hall): http.Exchange
         let _ = try head.headers.set("Referrer-Policy", "no-referrer")
     }
 
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { pull_held(flight.raw(), mut out, h) }
+
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id == MCP {
+            mcp_closed(meta.conn_id, h) catch { e => std.sys.Stdio.eprintln("vampi: the database failed: ${std.text.show(e)}") }
+        }
         if meta.route_id == LIVE { std.sync.Mutex.with(h.den) { mut d => d.seats.retain { s => s.conn != meta.conn_id } } }
     }
 }
