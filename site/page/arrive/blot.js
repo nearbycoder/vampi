@@ -1,9 +1,8 @@
-// Ink runs from the hand into the paper, with fingers ahead of its edge.
-import { ease, noise } from '../arrive.js'
-export default { ms: 740, go({ w, h, x, y }) {
-  const far = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)) * 1.35, n = 72, dir = i => [Math.cos(i / n * Math.PI * 2), Math.sin(i / n * Math.PI * 2)]
-  const blob = (cx, cy, r, a, b, s) => { const v = Array.from({ length: n }, (_, i) => .76 + .1 * Math.sin(i / n * 44 + s) + .06 * Math.sin(i / n * 82 + s * 3) + .14 * noise(i + s) ** 3); return { from: v.map(() => [cx, cy]), to: v.map((k, i) => [cx + dir(i)[0] * r * k, cy + dir(i)[1] * r * k]), a, b, by: ease } }
-  const drops = Array.from({ length: 6 }, (_, i) => { const a = noise(i + 3) * 6.28, d = far * (.12 + .4 * noise(i + 9)); return blob(x + Math.cos(a) * d, y + Math.sin(a) * d, far * (.05 + .1 * noise(i + 5)), .1 + d / far * .5, .55 + d / far * .4, i) })
-  const main = blob(x, y, far * 1.5, 0, 1, 1)
-  return { cells: [main, ...drops], over: [main], travel: [.1, .8] }
+// Ink runs from the hand into the paper, drops ahead of its edge, and dries away.
+import { noise } from '../arrive.js'
+export default { in: 380, out: 420, go({ w, h, x, y, small, piece }) {
+  const far = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)), skin = i => { const v = k => (42 + noise(i * 7 + k) * 22).toFixed(0), [a, b, c, d] = [0, 1, 2, 3].map(v); return `border-radius:${a}% ${100 - a}% ${b}% ${100 - b}%/${c}% ${d}% ${100 - d}% ${100 - c}%` }
+  const drop = (cx, cy, r, i, a, b) => piece({ at: [cx - r, cy - r, r * 2, r * 2], css: `background:var(--ink1);${skin(i)}`, soft: i ? 1 : 5, from: [{ transform: `rotate(${i * 40}deg) scale(0)` }, { transform: `rotate(${i * 40 + 25}deg)` }], to: [{ transform: `rotate(${i * 40 + 25}deg)`, opacity: 1 }, { transform: `rotate(${i * 40 + 40}deg) scale(${i ? .3 : 1.08})`, opacity: 0 }], a, b, c: i ? 0 : .15, d: i ? .6 : 1, by: 'cubic-bezier(.2,.6,.3,1)', off: 'ease-in-out' })
+  drop(x, y, far * 1.42, 0, .08, 1)
+  for (let i = 1; i < (small ? 6 : 9); i++) { const a = noise(i + 3) * 6.28, d = far * (.14 + .55 * noise(i + 9)); drop(x + Math.cos(a) * d, y + Math.sin(a) * d, far * (.05 + .13 * noise(i + 5)), i, d / far * .35, .4 + d / far * .5) }
 } }

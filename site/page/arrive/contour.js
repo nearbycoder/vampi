@@ -1,7 +1,6 @@
-// Lines of height spread from the hand, uneven as a coast.
-import { add, ease, noise, play } from '../arrive.js'
-export default { ms: 760, veil: true, go({ w, h, x, y, look, veil, ms }) {
-  const far = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)) * 1.25, n = 40, ring = s => Array.from({ length: n }, (_, i) => { const a = i / n * Math.PI * 2; return 1 + .13 * Math.sin(a * 3 + s) + .07 * Math.sin(a * 5 + s * 2.3) + .03 * Math.sin(a * 9 + s) }), at = (r, k) => r.map((v, i) => [x + Math.cos(i / n * Math.PI * 2) * v * k, y + Math.sin(i / n * Math.PI * 2) * v * k]), one = ring(1)
-  add(veil, 'inset:0;overflow:visible', `<svg width="${w}" height="${h}" style="overflow:visible" fill="none" stroke="${look.tint}" stroke-width="1.5">${[.06, .11, .17, .24].map((g, i) => `<path vector-effect="non-scaling-stroke" style="transform-origin:${x}px ${y}px" ${i % 2 ? '' : 'stroke-dasharray="7 5"'} d="M${at(ring(1 + i * .16), far).map(p => p.map(v => v.toFixed(0)).join(' ')).join('L')}Z"/>`).join('')}</svg>`).querySelectorAll('path').forEach((p, i) => play(p, [{ transform: 'scale(0)', opacity: 1 }, { opacity: 1, offset: .6 }, { transform: 'scale(1)', opacity: 0 }], { duration: ms, delay: i * 38, easing: 'cubic-bezier(.33,1,.68,1)' }))
-  return { cells: [{ from: at(one, 0), to: at(one, far), by: ease }], travel: [.1, .8] }
+// Lines of height spread from the hand, uneven as a coast, and the land sinks again the way it came.
+export default { in: 380, out: 420, go({ w, h, x, y, piece }) {
+  const far = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)) * 1.24, n = 4
+  for (let i = 0; i < n; i++) { const r = far * (1 - i * .2), k = i / n * .4, skin = `${46 + i * 3}% ${54 - i * 3}% ${43 + i * 2}% ${57 - i * 2}%/${55 - i * 2}% ${46 + i}% ${54 - i}% ${45 + i * 2}%`
+    piece({ at: [x - r, y - r, r * 2, r * 2], css: `background:color-mix(in srgb,var(--tint) ${i * 5}%,var(--ground));border:.5px solid var(--tint);border-radius:${skin}`, soft: 5, from: 'scale(0)', to: 'scale(0)', a: k, b: k + .6, c: (n - 1 - i) / n * .4, d: (n - 1 - i) / n * .4 + .6, by: 'cubic-bezier(.3,.5,.3,1)', off: 'cubic-bezier(.6,0,.7,.6)' }) }
 } }

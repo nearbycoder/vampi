@@ -1,8 +1,7 @@
-// The ground first, then window after window opens where it stands.
-import { box, ease } from '../arrive.js'
-export default { ms: 760, fresh: ['.orn', '.first .lead', '.first .acts', '.choose', '.told', '.dock:not([hidden])'], go({ w, h, x, y }) {
-  return {
-    cells: [{ from: Array.from({ length: 4 }, () => [x, y]), to: box(0, 0, w, h), a: 0, b: .5, by: ease }], travel: [.1, .8],
-    come: i => ({ in: [{ opacity: 0, transform: 'scale(.86) translateY(26px)' }, { opacity: 1, offset: .35 }, { opacity: 1, transform: 'none' }], at: { duration: 330, delay: 110 + i * 70, easing: 'cubic-bezier(.2,1.2,.35,1)' } }),
-  }
+// Windows open over one another until nothing is left of the desk, and are put away one by one.
+export default { letters: true, in: 380, out: 380, go({ w, h, small, piece, name }) {
+  const all = small ? [[-.02, -.02, 1.04, .38], [-.02, .3, .8, .4], [.3, .34, .72, .38], [-.02, .64, 1.04, .4]] : [[-.01, -.02, .56, .6], [.48, -.02, .54, .5], [-.01, .5, .42, .54], [.34, .42, .4, .62], [.66, .4, .36, .64]], bar = 30
+  all.forEach(([l, t, W, H], i) => { const k = i / all.length * .5
+    piece({ at: [l * w, t * h, W * w, H * h], css: `background:linear-gradient(var(--accent) ${bar}px,transparent ${bar}px),var(--ground);box-shadow:inset 0 0 0 1.5px var(--text);border-radius:6px;transform-origin:50% 100%;color:var(--on);font:600 14px/${bar}px var(--body);padding-left:14px;white-space:nowrap;overflow:hidden`, html: i % 2 ? '' : name,
+      from: [{ transform: 'translateY(40px) scale(.7)', opacity: 0 }, { opacity: 1, offset: .35 }, { transform: 'none', opacity: 1 }], to: [{ transform: 'none', opacity: 1 }, { opacity: 1, offset: .6 }, { transform: `translateY(${h * .3}px) scale(.1)`, opacity: 0 }], a: k, b: k + .5, c: .5 - k, d: 1 - k, off: 'cubic-bezier(.6,0,.8,.5)' }) })
 } }

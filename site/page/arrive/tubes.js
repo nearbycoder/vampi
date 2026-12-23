@@ -1,14 +1,10 @@
-// Tubes light up across the page, and the new one opens from the light of each.
-import { add, box, play, smooth } from '../arrive.js'
-export default { ms: 760, veil: true, go({ w, h, x, veil, ms }) {
-  const n = w < 700 ? 6 : 5, d = h / n, C = ['#ff5fb4', '#59d3ff', '#7dffbf', '#ffd66b', '#b48cff', '#ff5fb4']
-  return { travel: [.2, .85], cells: Array.from({ length: n }, (_, i) => {
-    const c = (i + .5) * d, a = i * .055
-    for (const s of [-1, 1]) {
-      const e = add(veil, `left:0;top:${c - 26}px;width:${w}px;height:52px;background:linear-gradient(transparent,${C[i]}22 24%,${C[i]}88 44%,#fff 48%,#fff 52%,${C[i]}88 56%,${C[i]}22 76%,transparent);transform-origin:${x}px 50%`)
-      play(e, [{ transform: 'scaleX(0)', easing: 'cubic-bezier(.3,.6,.2,1)' }, { transform: 'scaleX(1)', offset: .42 }, ...Array.from({ length: 8 }, (_, k) => ({ transform: `translateY(${(s * d / 2 * smooth((k + 1) / 8)).toFixed(1)}px)`, offset: .42 + .58 * (k + 1) / 8 }))], { duration: ms * .72, delay: a * ms })
-      play(e, [{ opacity: 1 }, { opacity: 1, offset: .7 }, { opacity: 0 }], { duration: ms * .78, delay: a * ms })
-    }
-    return { from: box(0, c, w, 0), to: box(0, c - d / 2 - .5, w, d + 1), a: a + .72 * .42, b: a + .72, by: smooth }
-  }) }
+// Tubes strike one after another in the dark, and the wall they hang on parts between them.
+export default { in: 360, out: 400, go({ w, h, small, piece }) {
+  const n = small ? 7 : 6, H = h / n, C = ['#ff3d81', '#2ce6ff', '#ffd23f', '#8b5cff']
+  for (let i = 0; i < n; i++) {
+    const c = C[i % 4], k = Math.abs(i - (n - 1) / 2) / n, s = i < n / 2 ? -1 : 1, side = i % 2 ? 1 : -1
+    const wall = piece({ at: [0, i * H - .5, w, H + 1], css: 'background:var(--ground)', from: `translateX(${side * 101}%)`, to: `translateY(${s * (h / 2 + H)}px)`, a: k * .3, b: k * .3 + .5, c: (.5 - k) * .3, d: (.5 - k) * .3 + .7, off: 'cubic-bezier(.6,0,.4,1)' })
+    piece({ into: wall, at: ['7%', H / 2 - 14, '86%', 28], css: `background:linear-gradient(transparent 11px,${c} 11px 12px,#fff 12px 16px,${c} 16px 17px,transparent 17px),radial-gradient(closest-side,color-mix(in srgb,${c} 60%,transparent),transparent);border-radius:14px`,
+      from: [{ opacity: 0 }, { opacity: .9, offset: .2 }, { opacity: .1, offset: .4 }, { opacity: 1, offset: .55 }, { opacity: .4, offset: .7 }, { opacity: 1 }], to: [{ opacity: 1 }, { opacity: 1 }], a: k * .3 + .3, b: k * .3 + .75, by: 'steps(6)' })
+  }
 } }

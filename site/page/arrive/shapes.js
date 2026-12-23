@@ -1,11 +1,10 @@
-// A circle, a square and a triangle go across; behind them is the new page.
-import { add, box, play } from '../arrive.js'
-export default { ms: 800, veil: true, go({ w, h, look, veil, ms }) {
-  const s = Math.max(h * .62, w * .3), move = 'cubic-bezier(.55,.05,.3,1)', third = h / 3, bz = t => t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2
-  const all = [['border-radius:50%;background:#d42a17', 0, 0], ['background:#1c4a9c', 1, .1], ['clip-path:polygon(50% 0,100% 100%,0 100%);background:#f0b40f', 2, .2]]
-  return { cells: all.map(([css, i, a]) => {
-    const e = add(veil, `left:0;top:${i * third + third / 2 - s / 2}px;width:${s}px;height:${s}px;${css}`)
-    play(e, [{ transform: `translateX(${-s}px) rotate(${i === 1 ? -90 : i ? -40 : 0}deg)` }, { transform: `translateX(${w}px) rotate(0)` }], { duration: ms * .8, delay: a * ms, easing: 'ease-in-out' })
-    return { from: box(-s / 2, i * third - 1, 0, third + 2), to: box(-s / 2, i * third - 1, w + s, third + 2), a, b: a + .8, by: bz }
-  }) }
+// A circle, a square and a triangle carry the colours in, and carry them off again.
+export default { in: 400, out: 420, go({ w, h, small, piece }) {
+  const n = 3, H = h / n, C = ['#d42a17', '#1c4a9c', '#f0b40f'], by = 'cubic-bezier(.5,.05,.25,1)', off = 'cubic-bezier(.7,0,.5,1)'
+  for (let i = 0; i < n; i++) { const s = i % 2 ? -1 : 1, k = i * .14, r = H * .78, inner = C[(i + 1) % 3]
+    // A band, with the shape that pulls it at its head and another that pushes at its end.
+    const form = `background:${inner};${['border-radius:50%', '', 'clip-path:polygon(50% 0,100% 100%,0 100%)'][i]}`
+    piece({ at: [-H, i * H - .5, w + H * 2, H + 1], css: `background:${C[i]};border-radius:${i === 1 ? 0 : `${H / 2}px`}`, from: `translateX(${-s * 101}%)`, to: `translateX(${s * 101}%)`, a: k, b: k + .7, c: k, d: k + .7, by, off })
+    piece({ at: [w * [.68, .16, .44][i] - r / 2, i * H + (H - r) / 2, r, r], css: form, from: [{ transform: `translateX(${-s * w}px) rotate(${-s * 220}deg)` }, { transform: 'none' }], to: [{ transform: 'none' }, { transform: `translateX(${s * w * 1.1}px) rotate(${s * 220}deg)` }], a: k + .06, b: k + .72, c: k, d: k + .66, by, off })
+  }
 } }
