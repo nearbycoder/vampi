@@ -129,9 +129,11 @@ Messages are JSON objects with `t`.
 
 | Shell to core | |
 |---|---|
-| `boot` `{platform, environments:[ENV], here?:url, code?}` | First message. `here` is the address the web page came from |
+| `boot` `{platform, environments:[ENV], here?:url, code?, touch?, acted?}` | First message. `here` is the address the web page came from. `touch` when fingers are the usual way in. `acted: true` when this shell reports how each `act` went |
 | `screen` `{env, screen}`, `frame` `{env, frame}` | One SSE event of that name |
 | `link` `{env, state, why?}` | `connecting`, `online`, `offline` or `denied` |
+| `acted` `{env, turn, ok}` | How the `act` with that `turn` went. What a person typed is forgotten only when the server took it |
+| `pasted` `{field, text}` | The clipboard, after `paste` |
 | `paired` `{url, token, environment}` / `pair_failed` `{why}` | |
 
 | Core to shell | |
@@ -139,11 +141,17 @@ Messages are JSON objects with `t`.
 | `connect` `{env, url, token, client, width, height}` | Hold one SSE connection, retry with backoff, report `link` |
 | `disconnect` `{env}` | |
 | `pair` `{url, code, device}` | |
-| `act` `{env, url, token, body}` | POST `body` to `/api/act` |
+| `act` `{env, url, token, body, turn}` | POST `body` to `/api/act` |
+| `copy` `{text}` | Put it on the clipboard |
+| `paste` `{field}` | Read the clipboard, and answer `pasted` |
 | `save` `{environments:[ENV]}` | Persist. Use the platform's secret store where there is one |
 | `open` `{url}` | Open a link outside |
 
-`ENV` is `{id, name, url, token, client}`.
+`ENV` is `{id, name, url, token, client}`. A server may not name an event `acted` or `pasted`.
+
+Text fields that a shell draws itself (`packages/client/field.blood`): U+E00A stands for a new line
+inside a field, U+E00B marks the label of a secret one, and U+E00C parts its hint from its spoken name.
+A shell calls `measured` and `measured_mono` with the widths of its real fonts.
 
 ## Harness
 
