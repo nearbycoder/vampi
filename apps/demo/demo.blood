@@ -30,14 +30,14 @@ priv layer PageRandom(from: u64): std.sys.Random {
 }
 
 /// Everything a server has, between two calls.
-priv struct Core { pairs: u64, mind: u64, pack: coven.Pack, room: coven.Room }
+priv struct Core { pairs: u64, mind: u64, compiled: u64, pack: coven.Pack, room: coven.Room }
 
 /// Makes a server from the bytes of a pack. 0 when it is none.
 @export("open_demo")
 pub fn open_demo(now_ms: f64, pack: [u8]) -> u64 {
     let read = try coven.Pack.read(std.text.from_utf8_lossy(pack), true)
     match read {
-        .Ok(p) => std.hot.box_new<Core>(Core { pairs: std.hot.box_new<crypt.Pairs>(crypt.Pairs.new()), mind: std.hot.box_new<crypt.Mind>(crypt.Mind.new()), pack: p, room: coven.Room.new(now_ms.to_i64()) }),
+        .Ok(p) => std.hot.box_new<Core>(Core { pairs: std.hot.box_new<crypt.Pairs>(crypt.Pairs.new()), mind: std.hot.box_new<crypt.Mind>(crypt.Mind.new()), compiled: std.hot.box_new<coven.Compiled>(coven.Compiled.new()), pack: p, room: coven.Room.new(now_ms.to_i64()) }),
         .Err(_) => 0,
     }
 }
@@ -45,18 +45,18 @@ pub fn open_demo(now_ms: f64, pack: [u8]) -> u64 {
 @export("open_said")
 pub fn open_said() -> u64 { std.hot.box_new<Said>(Said { out: [] }) }
 
-priv fn within(pairs: u64, mind: u64, pack: coven.Pack, now_ms: f64, random: u64, m: std.json.Value, mut room: coven.Room) -> str {
-    provide { PageClock(now_ms), PageRandom(random), crypt.InBox(pairs), crypt.IndexedIn(mind), coven.HeldBy(pack), coven.Glance } { hear(m, mut room) }
+priv fn within(pairs: u64, mind: u64, compiled: u64, pack: coven.Pack, now_ms: f64, random: u64, m: std.json.Value, mut room: coven.Room) -> str {
+    provide { PageClock(now_ms), PageRandom(random), crypt.InBox(pairs), crypt.IndexedIn(mind), coven.HeldBy(pack), coven.StagedIn(compiled, now_ms) } { hear(m, mut room) }
 }
 
 /// Does what the message asks, puts the answer into `said` and tells how long it is. See [[answer]].
 @export("tell_demo")
 pub fn tell_demo(handle: u64, said: u64, now_ms: f64, random: u64, data: [u8]) -> u32 {
     let .Some(core) = std.hot.try_box_take<Core>(handle) else { return 0u32 }
-    let Core { pairs, mind, pack, room } = move core
+    let Core { pairs, mind, compiled, pack, room } = move core
     let m = std.json.Value.parse(std.text.from_utf8_lossy(data)) ?? .Null
-    let out = within(pairs, mind, pack, now_ms, random, m, mut room)
-    std.hot.box_put<Core>(handle, Core { pairs, mind, pack, room })
+    let out = within(pairs, mind, compiled, pack, now_ms, random, m, mut room)
+    std.hot.box_put<Core>(handle, Core { pairs, mind, compiled, pack, room })
     let .Some(s) = std.hot.try_box_take<Said>(said) else { return 0u32 }
     defer { std.hot.box_put<Said>(said, move s) }
     s.out = std.bytes.of_str(out)

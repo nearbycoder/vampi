@@ -46,6 +46,10 @@ priv linear struct Hall {
     asks: std.sync.Channel<bond.Errand>
     replies: std.sync.Channel<bond.Reply>
     signs: std.sync.Channel<bond.Step>
+    /// What takes computing: modules to try and programs. What came of either is in `labored`.
+    trials: std.sync.Channel<coven.Labor>
+    programs: std.sync.Channel<coven.Labor>
+    labored: std.sync.Channel<coven.Labored>
     control: harness.Control
     nest: Nest
     zone: time.TimeZone
@@ -64,6 +68,9 @@ fn Hall.new(move nest: Nest, move zone: time.TimeZone) -> Hall needs { std.sys.E
         asks: std.sync.Channel.unbounded()
         replies: std.sync.Channel.unbounded()
         signs: std.sync.Channel.unbounded()
+        trials: std.sync.Channel.unbounded()
+        programs: std.sync.Channel.unbounded()
+        labored: std.sync.Channel.unbounded()
         control: harness.Control.new()
         nest, zone
     }
@@ -80,11 +87,13 @@ priv fn dismiss(h: Hall) {
     h.errands.close()
     h.asks.close()
     h.signs.close()
+    h.trials.close()
+    h.programs.close()
     h.reads.close()
 }
 
 priv fn release(move h: Hall) needs { std.sys.Process } {
-    let Hall { den, jobs, events, chores, news, reads, got, errands, asks, replies, signs, control, .. } = move h
+    let Hall { den, jobs, events, chores, news, reads, got, errands, asks, replies, signs, trials, programs, labored, control, .. } = move h
     let _ = std.sync.Mutex.into_inner(move den)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move events)
@@ -96,6 +105,9 @@ priv fn release(move h: Hall) needs { std.sys.Process } {
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move replies)
     std.sync.Channel.release(move signs)
+    std.sync.Channel.release(move trials)
+    std.sync.Channel.release(move programs)
+    std.sync.Channel.release(move labored)
     harness.Control.release(move control)
 }
 
@@ -103,7 +115,7 @@ priv fn mark(h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.dirty = true } }
 
 /// Does the host's part of what an action asked for.
 priv fn perform(fx: Vec<coven.Effect>, h: Hall)
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     for e in coven.cast_all(fx)? {
         match e {
@@ -132,11 +144,47 @@ priv fn perform(fx: Vec<coven.Effect>, h: Hall)
             .Bond { errand } => send_errand(errand, h),
             .Sign { step } => { let _ = h.signs.try_send(step.clone()) }
             .Say { call, body } => answer_held(call, body, h),
+            .Tell { who, words } => tell(who, words, h),
             .Copy => copy_all(h.nest.work)?,
             .Stop { chat } => h.control.stop(chat),
             .Answer { ask, option } => { let _ = h.control.answer(ask, option) }
         }
     }
+    hand_out(h)
+}
+
+/// Gives what takes computing to the threads that do it.
+priv fn hand_out(h: Hall) needs { coven.Outbox } {
+    for l in coven.Outbox.labors() { let _ = if l is .Try { .. } { h.trials.try_send(l.clone()) } else { h.programs.try_send(l.clone()) } }
+}
+
+/// Takes in what those threads computed.
+priv fn hear_labor(h: Hall) needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
+    let any = false
+    // What comes back may lead to more at once, so others get their turn in between.
+    for _i in 0..8 {
+        let l = match h.labored.try_recv() { .Ok(x) => move x, .Err(_) => break }
+        any = true
+        let fx: Vec<coven.Effect> = []
+        coven.on_labored(move l, mut fx)?
+        perform(fx, h)?
+    }
+    if any { mark(h) }
+}
+
+/// The server looks here each time it was woken, and so also when [[laborer]] rang. It offers no worker of its own.
+priv layer Bell(h: Hall): http.WorkerLane needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+    fn is_active() -> bool { false }
+    fn is_closed() -> bool { false }
+    fn max_response_bytes() -> u64 { http.DEFAULT_WORKER_MAX_RESPONSE_BYTES }
+    fn claim_reactor(_reactor_id: u64, move wake: http.OffloadWake) -> bool { wake.release(); true }
+    fn release_reactor(_reactor_id: u64) {}
+    fn try_submit(_reactor_id: u64, _conn: http.ConnId, _meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> { .Err((http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .None }, move req)) }
+    fn drain_into(_reactor_id: u64, mut _out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        hear_labor(h) catch { crypt.Broken { why } => std.sys.Stdio.eprintln("vampi: the database failed: $why") }
+        0
+    }
+    fn in_flight() -> u64 { 0 }
 }
 
 /// Words that arrived for one chat and are not stored yet. Agents send a few letters at a time, so
@@ -151,7 +199,7 @@ priv fn flush(mut said: Said) needs { crypt.Crypt, std.sys.Clock } fails { crypt
 
 /// Stores what agents did since the last tick. `true` when there was anything.
 priv fn hear(h: Hall) -> bool
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let any = false
     let said: Vec<Said> = []
@@ -205,7 +253,7 @@ priv fn agent_of(h: Hall, chat: str) -> str {
 }
 
 priv fn end(chat: str, trouble: str, h: Hall)
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
     let agent = agent_of(h, chat)
     if agent.len() > 0 {
@@ -224,7 +272,7 @@ priv fn ping(h: Hall) needs { http.SseHub } {
 }
 
 /// Takes in what feeds read, and starts whatever is due. `true` when a screen may have changed.
-priv fn flow(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
+priv fn flow(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let fx: Vec<coven.Effect> = []
     let any = false
     loop {
@@ -238,11 +286,12 @@ priv fn flow(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, coven.En
 }
 
 /// The server's heartbeat, on the same thread as every request.
-priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
+priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs, http.SseHub, std.sys.Stdio } {
     let beats: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
         try {
+            hear_labor(h)?
             if hear(h)? { mark(h) }
             if hear_chores(h)? { mark(h) }
             if hear_bonds(h)? { mark(h) }

@@ -113,30 +113,63 @@ priv fn told(faults: Vec<Fault>) -> str {
     std.text.join(["line ${f.line}: ${f.why}${if f.hint.len() > 0 { ". ${f.hint}" } else { "" }}" for f in faults], "\n")
 }
 
-/// Every module `source` could need, with sources.
-priv fn around(path: str, source: str) -> Vec<(str, str)> needs { crypt.Crypt, Shelf, Engine } fails { crypt.Broken } {
-    let roots = Engine.imports(source)
-    for p in basis()? { if p.starts_with("kit/") || p == "styles/night" { roots.push(p.clone()) } }
-    let out: Vec<(str, str)> = []
-    for m in closure(roots)? { if m.path != path && source_of(m)? is .Some(s) { out.push((m.path.clone(), s)) } }
+/// The screens a style or a part of the kit is tried with, because everyone sees them.
+priv const MAIN: [str; 4] = ["screens/home", "screens/library", "screens/settings", "screens/chat"]
+/// How many pages a change of a part is tried with. Those opened last come first.
+priv const USERS: u64 = 6
+
+/// The pages and screens that `path` is tried with when it changes: those that take something from it, directly or through others.
+priv fn users_of(path: str) -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let kind = split_path(path).0
+    if kind == "pages" { return [] }
+    let opened: Vec<(i64, str)> = []
+    for o in crypt.all("opens")? { opened.push((0 - int_at(o, "at_ms"), veins.str_at(o, "id"))) }
+    opened.sort()
+    let roots: Vec<str> = if kind == "styles" || kind == "kit" { [m.clone() for m in MAIN] } else { [] }
+    if kind == "styles" { return roots }
+    for o in opened { let p = path_of(o.1)?; if !roots.contains(p) { roots.push(p) } }
+    if kind != "kit" {
+        for p in crypt.all("pages")? { let page = "pages/${veins.str_at(p, "id")}"; if !roots.contains(page) { roots.push(page) } }
+        for id in SHIPPED { let page = "screens/$id"; if !roots.contains(page) { roots.push(page) } }
+    }
+    let out: Vec<str> = []
+    for r in roots {
+        if out.len() >= USERS { break }
+        if r == path || module(r)? is .None { continue }
+        // Every page can use the whole kit without importing it.
+        if kind == "kit" || closure([r.clone()])?.any({ m => m.path == path }) { out.push(r.clone()) }
+    }
     out
 }
 
+/// `source` at `path` with everything it would really have around it.
+priv fn trial(path: str, source: str) -> Trial needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let pages = users_of(path)?
+    let style = style_now()?
+    let roots = paths_in(source)
+    for p in basis()? { if p.starts_with("kit/") || p == "styles/night" { roots.push(p.clone()) } }
+    roots.push("styles/$style")
+    for p in pages { roots.push(p.clone()) }
+    let modules: Vec<Piece> = []
+    for m in closure(roots)? { if m.path != path && source_of(m)? is .Some(s) { modules.push(Piece { path: m.path.clone(), hash: m.hash.clone(), source: s }) } }
+    let old = match module(path)? { .Some(m) => source_of(m)? ?? "", .None => "" }
+    Trial { path: path.clone(), source: source.clone(), modules, pages, old, style }
+}
+
 /// Tries `source` out as `path`.
-priv fn tried(path: str, source: str) -> Tried needs { crypt.Crypt, Shelf, Engine } fails { crypt.Broken, Refused } {
+priv fn tried(path: str, source: str) -> Tried needs { crypt.Crypt, Shelf, Engine } fails { crypt.Broken, Refused, Later } {
     check_path(path)?
     if source.len() > SOURCE_BYTES { fail Refused { why: "that is ${source.len() / 1000} KB, and a module may have ${SOURCE_BYTES / 1000}. Move some of it to parts/" } }
-    Engine.check(path, source, around(path, source)?)
+    Engine.check(trial(path, source)?)?
 }
 
 /// Checks `source` and saves it as `path`, or as a draft of it when the person wants to see changes first. A broken one is
 /// refused with its lines and reasons, and nothing changes. `asked` is what somebody wanted, in their words.
-pub fn save(path: str, source: str, who: crypt.By, asked: str) -> Saved needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused } {
+pub fn save(path: str, source: str, who: crypt.By, asked: str) -> Saved needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let t = tried(path, source)?
     if t.faults.len() > 0 { fail Refused { why: "nothing was changed:\n${told(t.faults)}" } }
     let (kind, id) = split_path(path)
-    let imports = Engine.imports(source)
-    let meta = crypt.set_field(t.meta, "imports", texts(imports))
+    let meta = crypt.set_field(t.meta, "imports", texts(t.imports))
     let hash = hash_of(source)
     if module(path)? is .Some(m) && m.hash == hash {
         drop_draft(path)?
@@ -226,7 +259,7 @@ priv fn draft_module(path: str) -> Option<Mod> needs { crypt.Crypt, Shelf } fail
 }
 
 /// Puts a draft live, as its writer's change.
-priv fn publish(path: str) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn publish(path: str) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let d = draft_of(path)? ?? fail Refused { why: "there is no draft of that any more" }
     let source = crypt.source(veins.str_at(d, "hash"))? ?? fail Refused { why: "the draft is gone" }
     // What it needs may have changed since.

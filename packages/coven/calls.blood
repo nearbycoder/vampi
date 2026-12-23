@@ -159,7 +159,25 @@ pub fn mcp(run: Run, body: str, mut fx: Vec<Effect>) -> Reply needs { crypt.Cryp
     let name = veins.str_at(params, "name")
     let args = veins.at(params, "arguments")
     let ours = name == "run" || name == "suggest_bond" || name.contains("__")
-    if !ours { return rpc(id, "result", own_tool(run, name, args)?) }
+    if !ours {
+        let said = try { own_tool(run, name, args)? } catch {
+            Later { key } => {
+                let call = "c${crypt.next_seq()?}"
+                let o = std.json.object()
+                o.push("chat", text(run.chat))
+                o.push("agent", text(run.agent))
+                o.push("device", text(run.who.device))
+                o.push("client", text(run.who.client))
+                o.push("rpc", id)
+                o.push("tool", text(name))
+                o.push("args", args)
+                hold_for(key, call, o.finish(), 0)?
+                return Reply { status: 200, body: "", held: call, token: progress_token(params) }
+            }
+            _ => ?
+        }
+        return rpc(id, "result", said)
+    }
     let r = try {
         if name == "suggest_bond" { Reply { status: 200, body: result_body(id, suggest(run, args)?, false) } }
         else if name == "run" { run_program(run, id, args, mut fx)? }
@@ -168,11 +186,66 @@ pub fn mcp(run: Run, body: str, mut fx: Vec<Effect>) -> Reply needs { crypt.Cryp
         Refused { why } => Reply { status: 200, body: result_body(id, why, true) },
         _ => ?
     }
-    if r.held.len() > 0 {
-        let token = veins.at(veins.at(params, "_meta"), "progressToken")
-        r.token = if token.is_null() { "" } else { token.encode() }
-    }
+    if r.held.len() > 0 { r.token = progress_token(params) }
     r
+}
+
+priv fn progress_token(params: std.json.Value) -> str {
+    let token = veins.at(veins.at(params, "_meta"), "progressToken")
+    if token.is_null() { "" } else { token.encode() }
+}
+
+// --- What waits for a trial ---
+
+/// How often something may wait for one more trial, because what it depends on changed during the last one.
+priv const TRIALS: i64 = 5
+priv const TOO_BUSY: str = "nothing was changed: what this depends on changed again and again while it was tried out. Try once more"
+
+/// Keeps `call` until the outcome of trial `key` is there. Then all of it is done again from its start, so whatever changed in the
+/// meantime is seen, and nothing goes live that was not tried exactly as it is.
+priv fn hold_for(key: str, id: str, call: std.json.Value, tries: i64) needs { crypt.Crypt } fails { crypt.Broken } {
+    let o = std.json.object()
+    o.push("state", text("trying"))
+    o.push("key", text(key))
+    o.push("tries", num(tries + 1))
+    note_call(id, crypt.merge(call, o.finish()))?
+}
+
+/// Does what waited for trial `key`.
+priv fn go_on_after(key: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    for id in call_ids()? {
+        let call = veins.at(calls()?, id)
+        if veins.str_at(call, "state") != "trying" || veins.str_at(call, "key") != key { continue }
+        drop_call(id)?
+        let tries = int_at(call, "tries")
+        if has(call, "spell") {
+            let name = veins.str_at(call, "spell")
+            let s = crypt.get("spells", name)? ?? continue
+            if is_over(s) { continue }
+            let run = (spell.run_of(crypt.meta("spell:$name")? ?? "")).ok() ?? continue
+            let x = spell.Send { call: int_at(call, "n").to_u64(), service: "vampi", tool: veins.str_at(call, "tool"), args: veins.at(call, "args") }
+            if own_news(name, s, run, x, tries, mut fx)? is .Some(n) { tell_run(name, s, [n], mut fx)? }
+            continue
+        }
+        let who = Who { device: veins.str_at(call, "device"), client: veins.str_at(call, "client") }
+        if has(call, "publish") {
+            let words = try { publish(veins.str_at(call, "publish"))?; "" } catch {
+                Refused { why } => why,
+                Later { key } => { if tries > TRIALS { TOO_BUSY.clone() } else { hold_for(key, id, call, tries)?; "" } }
+                _ => ?
+            }
+            if words.len() > 0 { fx.push(.Tell { who, words }) }
+            continue
+        }
+        // An agent that gave up waiting was told that nothing happened.
+        if veins.truthy(veins.at(call, "gone")) { continue }
+        let run = Run { chat: veins.str_at(call, "chat"), agent: veins.str_at(call, "agent"), who }
+        let said = try { own_tool(run, veins.str_at(call, "tool"), veins.at(call, "args"))? } catch {
+            Later { key } => { if tries > TRIALS { result(TOO_BUSY, true) } else { hold_for(key, id, call, tries)?; continue } }
+            _ => ?
+        }
+        fx.push(.Say { call: id.clone(), body: rpc(veins.at(call, "rpc"), "result", said).body })
+    }
 }
 
 priv fn call_bond(run: Run, rpc_id: std.json.Value, name: str, args: std.json.Value, mut fx: Vec<Effect>) -> Reply needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {

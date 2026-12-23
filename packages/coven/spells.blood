@@ -3,8 +3,11 @@
 /// sent, sends the calls and hands back the answers.
 ///
 /// `spells/<id>` is a run as Vampi keeps it: `chat` and `rpc`, or `automation`, then `state`, `question`, `record`, `source`,
-/// `told` and times. Its bytes are in the meta `spell:<id>`, which no record tool reaches: they hold what services said. What screens
-/// show of it is the kind `runs`.
+/// `told` and times. What it did so far is in the meta `spell:<id>` and the program where it waits in `spell-held:<id>`, which no
+/// record tool reaches: they hold what services said. What screens show of it is the kind `runs`.
+///
+/// Programs compute in the [[Engine]], which may be another thread. So a run goes round: [[compute]] hands it over with news, and
+/// [[advance]] takes what came of it, stores it, sends what it wants sent and answers what Vampi itself is asked.
 namespace coven
 
 /// The person's answer to a run's question comes back under this, then the run and the question.
@@ -263,9 +266,7 @@ priv fn launch(under: str, code: str, about: std.json.Value, p: spell.Program, m
     let call = veins.str_at(about, "call")
     if call.len() > 0 { update("messages", call, one("run", text(id)))? }
     forget_runs(under, if has(about, "automation") { RUNS_OF_TIDE } else { RUNS_OF_CHAT })?
-    let made = spell.begin(book(has(about, "automation"))?, p)
-    let run = made.0
-    advance(id, mut run, move made.1, mut fx)?
+    compute(id, spell.Job { program: .Some(p.clone()), book: book(has(about, "automation"))? }, mut fx)?
     id
 }
 
@@ -285,26 +286,58 @@ pub fn cast(step: Step, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine,
     let id = match step { .Answered { run, .. } | .Decided { run, .. } | .Wake { run } | .Stop { run, .. } => run.clone(), .Begin { .. } => "" }
     let .Some(s) = crypt.get("spells", id)? else { return }
     if is_over(s) { return }
-    let alone = has(s, "automation")
-    let raw = std.enc.base64_decode_vec(std.bytes.of_str(crypt.meta("spell:$id")? ?? ""), .Standard) ?? []
-    let run = match spell.load(raw) {
+    let run = match spell.run_of(crypt.meta("spell:$id")? ?? "") {
         .Ok(r) => r,
-        // It was cut off before its first step was kept, so nothing was sent.
-        .Err(why) => return end_spell(id, s, "stopped", "The program was stopped. $why", [], mut fx)?,
-    }
-    let b = book(alone)?
-    let t: spell.Turn = match step {
-        .Answered { call, words, data, failed, .. } => run.answered(b, call, spell.Answer { words: words.clone(), data: data.clone(), failed }),
-        .Decided { question, choice, .. } => run.decided(b, question, choice),
-        .Wake { .. } => {
-            let t = run.recover(b)
-            // The agent that waited for it is gone, and would start over. Its unsure calls are in the record.
-            if alone { t } else { run.stop("Vampi restarted while it ran.") }
+        .Err(why) => {
+            // It is computing its first step. A stop does not wait for that, and nothing was sent yet.
+            if step is .Stop { why: said, .. } { return end_spell(id, s, "stopped", "The program was stopped. $said", [], mut fx)? }
+            if step is .Wake { .. } { return end_spell(id, s, "stopped", "The program was stopped. $why", [], mut fx)? }
+            return
         }
-        .Stop { why, .. } => run.stop(why),
-        .Begin { .. } => return,
     }
-    advance(id, mut run, move t, mut fx)?
+    let end: Option<spell.Turn> = match step {
+        .Stop { why, .. } => .Some(run.stop(why)),
+        // The agent that waited for it is gone, and would start over. Its unsure calls are in the record.
+        .Wake { .. } => if has(s, "automation") { .None } else { .Some(run.lose("Vampi restarted while it ran.")) }
+        _ => .None,
+    }
+    if end is .Some(t) { let _ = advance(id, spell.Done { run, turn: t, held: .Some("") }, [], mut fx)?; return }
+    let news: spell.News = match step {
+        .Answered { call, words, data, failed, .. } => .Answered { call, answer: spell.Answer { words: words.clone(), data: data.clone(), failed } },
+        .Decided { question, choice, .. } => .Decided { question: question.clone(), choice: choice.clone() },
+        _ => .Woke,
+    }
+    tell_run(id, s, [news], mut fx)?
+}
+
+/// Goes on with a run that waits, as it was stored.
+priv fn tell_run(id: str, s: std.json.Value, news: Vec<spell.News>, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    let run = (spell.run_of(crypt.meta("spell:$id")? ?? "")).ok() ?? return
+    compute(id, spell.Job { run: .Some(run), held: crypt.meta("spell-held:$id")? ?? "", news: news.clone(), book: book(has(s, "automation"))? }, mut fx)?
+}
+
+/// Lets the engine take a run on, for as long as it does that here.
+priv fn compute(id: str, move job: spell.Job, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    let next: Option<spell.Job> = .Some(move job)
+    loop {
+        let j = next.take() ?? return
+        let done = Engine.compute(id, move j) ?? return
+        next = advance(id, move done, [], mut fx)?
+    }
+}
+
+/// Something that [[coven.Aside]] handed out is done.
+pub fn on_labored(move l: Labored, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    match move l {
+        .Tried { key, tried } => { Engine.settled(key, tried); go_on_after(key, mut fx)? }
+        .Ran { id, done } => {
+            let waits = Engine.computed(id)
+            // It may have been stopped in the meantime.
+            let .Some(s) = crypt.get("spells", id)? else { return }
+            if is_over(s) { return }
+            if advance(id, move done, waits, mut fx)? is .Some(job) { compute(id, job, mut fx)? }
+        }
+    }
 }
 
 /// `fx` with every [[Effect.Cast]] done, so that only what the host itself does is left, in order.
@@ -320,54 +353,67 @@ pub fn cast_all(fx: Vec<Effect>) -> Vec<Effect> needs { crypt.Crypt, Shelf, Engi
     out
 }
 
-/// Stores what a step came to, then sends what it wants sent. Vampi's own tools answer at once, so it goes on until the run waits for
-/// somebody else or is over.
-priv fn advance(id: str, mut run: spell.Run, move first: spell.Turn, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
-    let s = crypt.get("spells", id)? ?? return
-    let alone = has(s, "automation")
-    let me = runner(s)
-    let t = first
-    let own: Vec<spell.Send> = []
-    let kept = false
-    loop {
-        for g in t.allow { allow_flow(g)? }
-        let b = book(alone)?
-        let outside = false
-        for x in t.send { if x.service == "vampi" { own.push(x.clone()) } else { outside = true } }
-        // Before anything leaves, the bytes say that it did. What only reads in here is done again without harm.
-        let quiet = !t.done && !outside && t.ask is .None && own.all({ x => for y in b.tools { if y.service == "vampi" && y.name == x.tool { break y.reads } } else { false } })
-        if !quiet { keep_run(id, mut run, t, b)? }
-        kept = !quiet
-        for c in t.cancel { cancel_spell_call(id, c, mut fx)? }
-        if t.done { return end_spell(id, s, state_word(run.state()), run.told(b), run.output_from(), mut fx)? }
-        for x in t.send { if x.service != "vampi" { send_spell_call(id, x, mut fx)? } }
-        if own.len() == 0 { break }
-        let x = own[0].clone()
-        own = own.slice(1, own.len())
-        let from: Vec<str> = []
-        for c in run.calls() { if c.id == x.call { from = [f.clone() for f in c.from if f != "vampi"] } }
-        let a = own_answer(me, x, from, mut fx)?
-        t = run.answered(b, x.call, a)
+/// Stores what a step came to, then sends what it wants sent. Vampi's own tools answer at once, so there may be more to compute with their
+/// answers and with `waits`, news that came while it computed.
+priv fn advance(id: str, move done: spell.Done, waits: Vec<spell.News>, mut fx: Vec<Effect>) -> Option<spell.Job> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    let spell.Done { run, turn: t, held } = move done
+    let s = crypt.get("spells", id)? ?? return .None
+    for g in t.allow { allow_flow(g)? }
+    let b = book(has(s, "automation"))?
+    // Before anything leaves, what is stored says that it did.
+    if held is .Some(program) { keep_run(id, run, t, program.clone(), b)? }
+    for c in t.cancel { cancel_spell_call(id, c, mut fx)? }
+    if t.done { end_spell(id, s, state_word(run.state()), run.told(b), run.output_from(), mut fx)?; return .None }
+    for x in t.send { if x.service != "vampi" { send_spell_call(id, x, mut fx)? } }
+    let news = waits.clone()
+    for x in t.send { if x.service == "vampi" && own_news(id, s, run, x, 0, mut fx)? is .Some(n) { news.push(n) } }
+    if news.len() == 0 {
+        if held is .None { keep_run(id, run, t, run.asleep(), b)? }
+        show_question(id, s, t.ask)?
+        return .None
     }
-    if !kept { keep_run(id, mut run, t, book(alone)?)? }
-    show_question(id, s, t.ask)?
+    .Some(spell.Job { run: .Some(run), news, book: b })
+}
+
+/// Vampi's own answer to a call of a run, or nothing when a trial has to come first. `tries` are those it waited for already.
+priv fn own_news(id: str, s: std.json.Value, run: spell.Run, x: spell.Send, tries: i64, mut fx: Vec<Effect>) -> Option<spell.News> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    let from: Vec<str> = []
+    for c in run.calls() { if c.id == x.call { from = [f.clone() for f in c.from if f != "vampi"] } }
+    let a = try { own_answer(runner(s), x, from, mut fx)? } catch {
+        Later { key } => {
+            if tries > TRIALS { spell.Answer { words: TOO_BUSY.clone(), failed: true } } else {
+                let o = std.json.object()
+                o.push("spell", text(id))
+                o.push("n", num(x.call.to_i64()))
+                // No chat has such a name, so the end of a turn never ends this by itself: it stops the run.
+                o.push("chat", text("@spell"))
+                o.push("tool", text(x.tool))
+                o.push("args", x.args)
+                hold_for(key, "c${crypt.next_seq()?}", o.finish(), tries)?
+                return .None
+            }
+        }
+        _ => ?
+    }
+    .Some(.Answered { call: x.call, answer: a })
 }
 
 priv fn state_word(s: spell.State) -> str { match s { .Working => "working", .Asking => "asking", .Done => "done", .Failed => "failed", .Stopped => "stopped" } }
 
-/// The run, its record and its question, all at once.
-priv fn keep_run(id: str, mut run: spell.Run, t: spell.Turn, b: spell.Book) needs { crypt.Crypt } fails { crypt.Broken } {
+/// The run, the program where it waits, its record and its question, all at once.
+priv fn keep_run(id: str, run: spell.Run, t: spell.Turn, move program: str, b: spell.Book) needs { crypt.Crypt } fails { crypt.Broken } {
     let o = std.json.object()
     o.push("state", text(state_word(run.state())))
     o.push("record", run.record(b))
     o.push("question", match t.ask { .Some(q) => std.json.Value.parse(std.json.encode(q)) ?? .Null, .None => .Null })
-    let bytes: Option<str> = if t.done { .None } else { .Some(std.enc.base64_str(run.save(), .Standard)) }
     let was = crypt.get("spells", id)? ?? return
-    crypt.pour_with("spells", id, .Some(crypt.merge(was, o.finish())), [("spell:$id", bytes)])?
+    let (words, held): (Option<str>, Option<str>) = if t.done { (.None, .None) } else { (.Some(run.words()), .Some(program)) }
+    crypt.pour_with("spells", id, .Some(crypt.merge(was, o.finish())), [("spell:$id", words), ("spell-held:$id", held)])?
 }
 
 priv fn end_spell(id: str, s: std.json.Value, state: str, told: str, from: Vec<str>, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     crypt.drop_meta("spell:$id")?
+    crypt.drop_meta("spell-held:$id")?
     show_question(id, s, .None)?
     let now = crypt.get("spells", id)? ?? return
     let o = std.json.object()
@@ -436,12 +482,12 @@ priv fn cancel_spell_call(id: str, n: u64, mut fx: Vec<Effect>) needs { crypt.Cr
         let call = veins.at(calls()?, c)
         if veins.str_at(call, "spell") != id || int_at(call, "n") != n.to_i64() { continue }
         drop_call(c)?
-        fx.push(.Bond { errand: .Cancel { call: c.clone() } })
+        if has(call, "bond") { fx.push(.Bond { errand: .Cancel { call: c.clone() } }) }
     }
 }
 
 /// One of Vampi's own tools, for a program. `from` are the services whose data is in what it is given, or decided that it is called.
-priv fn own_answer(run: Run, x: spell.Send, from: Vec<str>, mut fx: Vec<Effect>) -> spell.Answer needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+priv fn own_answer(run: Run, x: spell.Send, from: Vec<str>, mut fx: Vec<Effect>) -> spell.Answer needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Later } {
     let before = crypt.last_rev()?
     let a = try {
         match x.tool {
@@ -575,7 +621,7 @@ priv fn drop_runs(under: str, mut fx: Vec<Effect>) needs { crypt.Crypt, std.sys.
             show_question(id, s, .None)?
             if !has(s, "automation") && !veins.truthy(veins.at(s, "gone")) { fx.push(.Say { call: id.clone(), body: "" }) }
         }
-        crypt.pour_with("spells", id, .None, [("spell:$id", .None)])?
+        crypt.pour_with("spells", id, .None, [("spell:$id", .None), ("spell-held:$id", .None)])?
     }
 }
 

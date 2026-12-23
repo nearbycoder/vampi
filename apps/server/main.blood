@@ -10,6 +10,9 @@ priv const RUNNERS: u64 = 8
 priv const DRAIN_MS: u64 = 500
 /// How many feeds can be read at once.
 priv const READERS: u64 = 3
+/// How many programs can compute at once, and how many modules can be tried at once. None of them ever runs on the thread that answers.
+priv const CASTERS: u64 = 4
+priv const TRIERS: u64 = 2
 /// How many steps of sign-ins can wait for a server at once.
 priv const SIGNERS: u64 = 3
 
@@ -77,7 +80,7 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
     let dir = data_dir(args)?
     try {
         provide {
-            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql, crypt.Indexed, coven.OnDisk(args.pack), coven.Glance, http.SseHub.Memory(http.SseHubConfig {})
+            sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}), crypt.OnSql, crypt.Indexed, coven.OnDisk(args.pack), coven.Aside, http.SseHub.Memory(http.SseHubConfig {})
         } {
             coven.open()?
             if args.name is .Some(n) { coven.name_at_start(n)? }
@@ -94,7 +97,7 @@ priv fn run(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
             let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone())
             send_chore("", "look", "", hall)
-            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, std.sys.Env.snapshot())
+            serve(move server, hall, signals, hall.chores, hall.news, hall.jobs, hall.events, hall.control, hall.reads, hall.got, hall.errands, hall.asks, hall.replies, hall.signs, hall.trials, hall.programs, hall.labored, handle, std.sys.Env.snapshot())
             release(move hall)
         }
     } catch {
@@ -140,9 +143,10 @@ priv fn serve(
     move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher, chores: std.sync.Channel<harness.Chore>, news: std.sync.Channel<harness.News>,
     jobs: std.sync.Channel<harness.Job>, events: std.sync.Channel<(str, harness.Event)>, control: harness.Control,
     reads: std.sync.Channel<veins.Fetch>, got: std.sync.Channel<(str, veins.Got)>,
-    errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>, env: std.sys.EnvMap,
+    errands: std.sync.Channel<bond.Errand>, asks: std.sync.Channel<bond.Errand>, replies: std.sync.Channel<bond.Reply>, signs: std.sync.Channel<bond.Step>,
+    trials: std.sync.Channel<coven.Labor>, programs: std.sync.Channel<coven.Labor>, labored: std.sync.Channel<coven.Labored>, handle: http.ServerHandle, env: std.sys.EnvMap,
 )
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
 {
     scope {
         let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -153,6 +157,8 @@ priv fn serve(
         for _i in 0..SIGNERS { threads.push_linear(fork { signer(signs, replies) }) }
         for _i in 0..READERS { threads.push_linear(fork { reader(reads, got) }) }
         for _i in 0..READERS { threads.push_linear(fork { bond.work_api(asks, replies) }) }
+        for _i in 0..CASTERS { threads.push_linear(fork { laborer(programs, labored, handle) }) }
+        for _i in 0..TRIERS { threads.push_linear(fork { laborer(trials, labored, handle) }) }
         attend(move server, hall, signals)
         dismiss(hall)
         Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
@@ -161,14 +167,26 @@ priv fn serve(
 
 /// Answers requests until a signal asks it to stop.
 priv fn attend(move server: http.BoundServer, hall: Hall, signals: std.sys.SignalWatcher)
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals }
 {
-    provide { Desk(hall), Pulse(hall), http.WorkerLane.None, http.PipeLane.None } {
+    provide { Desk(hall), Pulse(hall), Bell(hall), http.PipeLane.None } {
         server.run_on_signals(signals) catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vampi: the server stopped: $kind")
             e => std.sys.Stdio.eprintln("vampi: two routes conflict: ${std.text.show(e)}")
         }
     }
+}
+
+/// Tries modules, or computes for programs, one after another until the server stops, and rings when something is done.
+priv fn laborer(work: std.sync.Channel<coven.Labor>, done: std.sync.Channel<coven.Labored>, handle: http.ServerHandle) needs { std.sys.Clock } {
+    let compiled = coven.Compiled.new()
+    let bell = handle.share()
+    loop {
+        let l = work.recv() catch { _ => break }
+        let _ = done.try_send(coven.labor(move l, mut compiled))
+        bell.wake()
+    }
+    http.ServerHandle.release(move bell)
 }
 
 /// Runs queued agent jobs one after another until the server stops.
