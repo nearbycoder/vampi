@@ -1,0 +1,246 @@
+/// What goes over the wire, and nothing about when: JSON-RPC messages, the settings handed to
+/// `curl`, and reading HTTP answers and event streams piece by piece. No I/O.
+namespace bond
+
+/// The newest revision with a handshake. A server may answer with an older one.
+priv const HANDSHAKE: str = "2025-06-18"
+/// The revision without one: every message says who sends it.
+priv const STATELESS: str = "2026-07-28"
+priv const META: str = "io.modelcontextprotocol"
+
+priv fn obj(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for f in fields { o.push(f.0, f.1) }
+    o.finish()
+}
+
+priv fn s(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+priv fn text(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match v.get_view(key) { .Some(x) => items(x), .None => [] }
+}
+
+priv fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { .. } { for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+
+/// A request, or a notification when `id` is 0. `stateless` adds who we are.
+priv fn message(id: i64, method: str, move params: Vec<(str, std.json.Value)>, stateless: bool) -> str {
+    if stateless {
+        params.push(("_meta", obj([
+            ("$META/protocolVersion", s(STATELESS)), ("$META/clientInfo", who()), ("$META/clientCapabilities", obj([])),
+        ])))
+    }
+    let all: Vec<(str, std.json.Value)> = [("jsonrpc", s("2.0"))]
+    if id != 0 { all.push(("id", std.json.Value.from_i64(id))) }
+    all.push(("method", s(method)))
+    if params.len() > 0 { all.push(("params", obj(params))) }
+    obj(all).encode()
+}
+
+priv fn who() -> std.json.Value { obj([("name", s("vampi")), ("title", s("Vampi")), ("version", s(VERSION))]) }
+
+/// Our answer to something the server asked. We offer nothing, so only `ping` gets a yes.
+priv fn reply_to(ask: std.json.Value) -> str {
+    let end = if text(ask, "method") == "ping" { ("result", obj([])) } else {
+        ("error", obj([("code", std.json.Value.from_i64(-32601)), ("message", s("Method not found"))]))
+    }
+    obj([("jsonrpc", s("2.0")), ("id", field(ask, "id")), end]).encode()
+}
+
+/// `true` for the errors with which a server that knows no handshake turns one down.
+priv fn wants_stateless(error: std.json.Value) -> bool {
+    let code = field(error, "code").as_i64() ?? 0
+    code == -32601 || code == -32602 || (code >= -32099 && code <= -32020)
+}
+
+/// One request for `curl`. `body` blank reads, and `seconds` 0 may last forever.
+priv struct Post { url: str, method: str, headers: Vec<(str, str)>, body: str = "", seconds: u64 = 0 }
+
+/// The settings `curl` reads from stdin, where other users of this machine cannot see them. It
+/// follows nothing by itself: a redirect comes back here and is checked first.
+priv fn curl_settings(p: Post) -> str {
+    let out = "silent\ninclude\nno-buffer\ngloboff\nproto = \"=http,https\"\nnoproxy = \"*\"\nconnect-timeout = 15\nuser-agent = \"vampi\"\nheader = \"Expect:\"\n"
+    if p.seconds > 0 { out.push("max-time = ${p.seconds}\n") }
+    setting(mut out, "url", p.url)
+    setting(mut out, "request", p.method)
+    for h in p.headers { setting(mut out, "header", "${h.0}: ${h.1}") }
+    if p.body != "" { setting(mut out, "data-raw", p.body) }
+    out
+}
+
+priv fn setting(mut out: str, name: str, value: str) {
+    out.push("$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
+}
+
+/// The headers of ours a person's may not replace.
+priv fn is_ours(name: str) -> bool {
+    for n in ["accept", "content-type", "content-length", "transfer-encoding", "expect", "mcp-session-id", "mcp-protocol-version", "mcp-method", "mcp-name"] {
+        if std.text.eq_ignore_ascii_case(n, name) { return true }
+    }
+    false
+}
+
+/// `true` for text that can stand in a header without starting another.
+priv fn is_plain(value: str) -> bool {
+    for i in 0..value.len() { if value.byte(i) < 0x20 || value.byte(i) == 0x7f { return false } }
+    true
+}
+
+priv fn is_token(name: str) -> bool {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !letter && b != '-' && b != '_' && b != '.' { return false }
+    }
+    name.len() > 0
+}
+
+/// Why nobody could be reached through `d`, or blank.
+priv fn door_trouble(d: Door) -> str {
+    match d.via {
+        "http" => {
+            let u = std.url.parse(d.url) catch { _ => return "`${d.url[0..d.url.floor_char_boundary(std.num.min(d.url.len(), 60))]}` is not a web address" }
+            if (u.scheme != "https" && u.scheme != "http") || u.host == "" { return "The address has to start with https:// or http://" }
+            for h in d.headers { if !is_token(h.0) || !is_plain(h.1) { return "The header `${if is_plain(h.0) { h.0.clone() } else { "" }}` cannot be sent. Check it for line breaks" } }
+        }
+        "stdio" => {
+            if d.command.trim() == "" { return "There is no command to run" }
+            if d.command.starts_with("-") || d.command.contains("=") { return "`${d.command}` is not the name of a program" }
+            for e in d.env { if e.0 == "" || e.0.contains("=") || e.0.contains("\0") || e.1.contains("\0") { return "One of its variables has a name or a value that cannot be passed on" } }
+            for a in d.args { if a.contains("\0") { return "One of its arguments cannot be passed on" } }
+        }
+        via => return "Vampi cannot connect by `$via`",
+    }
+    ""
+}
+
+/// Where `d` leads, in a word a person knows. Never the whole address: it may hold a key.
+priv fn place(d: Door) -> str {
+    if d.via != "http" { return "`${d.command}`" }
+    let u = std.url.parse(d.url) catch { _ => return "The server" }
+    spot(u)
+}
+
+priv fn spot(u: std.url.Url) -> str { match u.port { .Some(p) => "${u.host}:$p", .None => u.host.clone() } }
+
+/// The address a redirect leads to, if it is the same server or its https side. Keys and what an
+/// agent sends go nowhere else.
+priv fn follow(from: str, to: str) -> Option<str> {
+    let a = std.url.parse(from) catch { _ => return .None }
+    let b = std.url.resolve(from, to) catch { _ => return .None }
+    let safer = a.scheme == "http" && b.scheme == "https" && a.host == b.host && a.port is .None && b.port is .None
+    if a.origin() == b.origin() || safer { .Some(b.text.clone()) } else { .None }
+}
+
+/// The head of an HTTP answer.
+priv struct Head { status: i64 = 0, lines: Vec<str> = [] }
+
+/// Every header called `name`.
+priv fn headers(h: Head, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in h.lines {
+        let colon = l.find(":") ?? 0
+        if colon > 0 && std.text.eq_ignore_ascii_case(l[0..colon], name) { out.push(l[colon + 1..l.len()].trim()) }
+    }
+    out
+}
+
+priv fn header(h: Head, name: str) -> str { headers(h, name).get(0) ?? "" }
+
+/// The metadata address in a `WWW-Authenticate: Bearer resource_metadata="https://…"`, or blank.
+priv fn sign_in_at(h: Head) -> str {
+    for v in headers(h, "www-authenticate") {
+        let at = std.text.ascii_lower_str(v).find("resource_metadata") ?? continue
+        let rest = v[at + 17..v.len()].trim()
+        if !rest.starts_with("=") { continue }
+        rest = rest[1..rest.len()].trim()
+        let end = if rest.starts_with("\"") { rest = rest[1..rest.len()].clone(); rest.find("\"") ?? rest.len() } else {
+            std.num.min(rest.find(",") ?? rest.len(), rest.find(" ") ?? rest.len())
+        }
+        let u = std.url.parse(rest[0..end]) catch { _ => continue }
+        if u.scheme == "https" || u.scheme == "http" { return u.text.clone() }
+    }
+    ""
+}
+
+/// One event of a stream. `name` is `message` unless it says otherwise.
+priv struct Heard { name: str, data: str }
+
+/// An answer as it arrives.
+priv struct Inbox {
+    /// Programs write bare lines. `curl` writes a head first.
+    bare: bool
+    head: Head = Head {}
+    /// The head is complete.
+    begun: bool = false
+    /// The unfinished line, or the body so far of an answer that is no stream.
+    rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    name: str = ""
+    data: Vec<str> = []
+}
+
+priv fn is_stream(b: Inbox) -> bool { b.bare || !b.begun || std.text.ascii_lower_str(header(b.head, "content-type")).contains("text/event-stream") }
+
+/// Adds what arrived and returns what it completes. The body of a plain answer stays in `rest`.
+priv fn feed(mut b: Inbox, chunk: [u8]) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    let from: u64 = 0
+    for i in 0..chunk.len() {
+        if !is_line_end(chunk[i]) { continue }
+        if !is_stream(b) { break }
+        b.rest.push_bytes(chunk[from..i])
+        from = i + 1
+        let line = std.sys.decode_utf8_lossy(b.rest.view_of().to_vec())
+        b.rest.clear()
+        if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+        if b.bare {
+            // Programs also print notes for people here. Only what looks like a message is one.
+            let l = line.trim()
+            if l.starts_with("{") || l.starts_with("[") { out.push(Heard { name: "message", data: l.clone() }) }
+        } else if !b.begun { head_line(mut b, line) } else { stream_line(mut b, line, mut out) }
+    }
+    b.rest.push_bytes(chunk[from..chunk.len()])
+    out
+}
+
+priv fn is_line_end(b: u8) -> bool { b == '\n' }
+
+priv fn head_line(mut b: Inbox, line: str) {
+    if line.starts_with("HTTP/") {
+        let words = std.text.split_whitespace(line)
+        b.head = Head { status: if words.len() > 1 { std.num.parse_i64(words[1]) ?? 0 } else { 0 } }
+    } else if line != "" { b.head.lines.push(line.clone()) }
+    // An interim answer, such as 100 or 103, comes before the real one.
+    else { b.begun = b.head.status >= 200 }
+}
+
+priv fn stream_line(mut b: Inbox, line: str, mut out: Vec<Heard>) {
+    if line == "" {
+        if b.data.len() > 0 { out.push(Heard { name: if b.name == "" { "message" } else { b.name.clone() }, data: std.text.join(b.data, "\n") }) }
+        b.name = ""
+        b.data.clear()
+        return
+    }
+    let colon = line.find(":") ?? line.len()
+    let value = if colon == line.len() { "" } else { line[colon + 1..line.len()].clone() }
+    if value.starts_with(" ") { value = value[1..value.len()].clone() }
+    match line[0..colon] {
+        "event" => b.name = value
+        "data" => b.data.push(value)
+        _ => {}
+    }
+}
+
+/// The body of an answer that is no stream.
+priv fn body(b: Inbox) -> str { if is_stream(b) { "" } else { std.sys.decode_utf8_lossy(b.rest.view_of().to_vec()) } }
