@@ -4,7 +4,7 @@ export const page = { title: 'Dome night', icon: 'telescope', about: 'Plan which
 // Right ascension in hours, declination in degrees.
 const SKY = [['Andromeda galaxy', 0.712, 41.27], ['Double Cluster', 2.33, 57.13], ['Pleiades', 3.79, 24.12], ['Orion nebula', 5.588, -5.39], ['Crab nebula', 5.575, 22.01], ['Beehive', 8.67, 19.67], ['Leo triplet', 11.31, 13.1], ['Whirlpool', 13.5, 47.2], ['Hercules cluster', 16.695, 36.46]]
 const RAD = Math.PI / 180, LAT = 45, FROM = 17, HOURS = 14, turn = (v, m) => ((v % m) + m) % m
-const DAY = Math.floor(now() / 864e5), J = DAY - 10957.5 // days since J2000 at midnight of today
+const DAY = Date.parse(today()) / 864e5, J = DAY - 10957.5 // days since J2000 at midnight of today
 // Sidereal time at an hour of local mean time, on the zero meridian.
 const lst = h => turn(6.697374558 + 0.06570982441908 * (J + 0.5) + 1.00273790935 * h, 24)
 const place = (ra, dec, h) => { const H = (lst(h) - ra) * 15 * RAD, d = dec * RAD, p = LAT * RAD, alt = Math.asin(Math.sin(d) * Math.sin(p) + Math.cos(d) * Math.cos(p) * Math.cos(H)), az = Math.atan2(-Math.cos(d) * Math.sin(H), Math.sin(d) * Math.cos(p) - Math.cos(d) * Math.sin(p) * Math.cos(H)); return { alt: alt / RAD, az: turn(az / RAD, 360) } }

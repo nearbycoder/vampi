@@ -9,6 +9,7 @@ const TANKS = [
   ['River bank', 95, '#6f8a4e', '#2b3a22', [[22, 25], [0, 1], [6.4, 7.2], [0, 0.25]], [['#e4d9a8', 15, 8]]],
   ['Jellies', 60, '#3b4fa8', '#141c52', [[12, 16], [31, 34], [7.9, 8.2], [0, 0.1]], [['#e8d8ff', 14, 9]]],
   ['Cold reef', 240, '#3d7f9f', '#0c2f49', [[4, 8], [32, 35], [7.8, 8.2], [0, 0.2]], [['#d8e6ea', 18, 7], ['#ef8d7a', 11, 8]]]]
+const HM = d => [d.getHours(), d.getMinutes()].map(v => String(v).padStart(2, '0')).join(':')
 const KINDS = [['Warmth', '°C', 2, 1], ['Salt', 'g/l', 3, 1], ['Acidity', 'pH', 0.4, 2], ['Ammonia', 'mg/l', 0.25, 2]]
 const FIRST = { k: 0, log: ['08:10  Fed Kelp hall'], w: [[11.2, 33.6, 8.1, 0.12], [27.3, 34.9, 8.22, 0.06], [23.8, 0.4, 6.9, 0.19], [13.9, 33.2, 8.05, 0.04], [6.1, 33.8, 8.0, 0.24]], fed: [2, 5, 1, 4, 7] }
 const rnd = n => { const x = Math.sin(n * 57.3) * 43758.5; return x - Math.floor(x) }
@@ -21,7 +22,7 @@ export default function Aquarium() {
   const [pick, setPick] = useState(1)
   useInterval(() => setS(step), 100)
   const [name, size, , , bands] = TANKS[pick], w = s.w[pick], off = out(pick, w)
-  const act = (words, f) => setS(q => ({ ...q, w: q.w.map((r, i) => i === pick ? f(r) : r), log: [`${new Date(now()).toISOString().slice(11, 16)}  ${words} ${name}`, ...q.log].slice(0, 5) }))
+  const act = (words, f) => setS(q => ({ ...q, w: q.w.map((r, i) => i === pick ? f(r) : r), log: [`${HM(new Date(now()))}  ${words} ${name}`, ...q.log].slice(0, 5) }))
   const glass = ({ w: W, h }) => {
     const gap = n ? 5 : 8, sum = TANKS.reduce((a, t) => a + Math.sqrt(t[1]), 0), room = (n ? h : W) - gap * 4; let p = 0
     return (<>{TANKS.map(([title, , top, deep, , fish], i) => {

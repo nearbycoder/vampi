@@ -2,7 +2,7 @@ export const page = { title: 'Soap and lye', icon: 'drop', about: 'The lye and w
   dark: false, colors: { bg: '#f8d9dc', surface: '#fff4f3', raised: '#f0c3c9', line: '#dca3ac', text: '#4a1426', muted: '#8a4a5c', accent: '#4a1426', onAccent: '#fff4f3', bad: '#b01637' },
   fonts: { body: 'rounded', title: 'rounded' }, radius: { control: 24, card: 24 } } }
 // Grams of sodium hydroxide that turn one gram of each oil to soap; and what it brings: hardness, cleaning, care, from 0 to 100.
-const OILS = { 'Olive': [.1353, '#c9cc7a', 17, 0, 82], 'Coconut': [.1783, '#fff8ea', 79, 67, 10], 'Palm': [.142, '#f2b066', 50, 1, 49], 'Shea butter': [.1283, '#efe0b9', 45, 0, 54], 'Castor': [.1286, '#e6e2c4', 0, 0, 98], 'Sunflower': [.1358, '#f3d768', 11, 0, 87], 'Rapeseed': [.1328, '#e9cb52', 6, 0, 91], 'Cocoa butter': [.1378, '#d9b98a', 61, 0, 38], 'Sweet almond': [.1391, '#eed9a8', 7, 0, 89], 'Lard': [.141, '#f7efe6', 42, 1, 52] }
+const OILS = { 'Olive': [.1353, '#c9cc7a', 17, 0, 82], 'Coconut': [.183, '#fff8ea', 79, 67, 10], 'Palm': [.142, '#f2b066', 50, 1, 49], 'Shea butter': [.1283, '#efe0b9', 45, 0, 54], 'Castor': [.1286, '#e6e2c4', 0, 0, 98], 'Sunflower': [.1358, '#f3d768', 11, 0, 87], 'Rapeseed': [.1328, '#e9cb52', 6, 0, 91], 'Cocoa butter': [.1378, '#d9b98a', 61, 0, 38], 'Sweet almond': [.1391, '#eed9a8', 7, 0, 89], 'Lard': [.141, '#f7efe6', 42, 1, 52] }
 export const samples = { './mix': [{ oil: 'Olive', g: 400 }, { oil: 'Coconut', g: 250 }, { oil: 'Shea butter', g: 100 }, { oil: 'Castor', g: 50 }] }
 function Num({ value, onChange, label }) {
   const [t, setT] = useState('')
@@ -48,7 +48,7 @@ export default function SoapLye() {
             <Stepper value={strong} min={25} max={40} onChange={setStrong} /></Row>
           <Row w="fill"><Text grow>Liquid soap, with potash</Text>
             <Switch checked={liquid} onChange={setLiquid} label="Liquid soap, with potash" /></Row><Row w="fill"><Text grow>Makes</Text>
-            <Text weight={800}>{Math.round(all)} g{liquid ? ' of paste' : `, ${bars} bars`}</Text></Row>
+            <Text weight={800}>{Math.round(all)} g{liquid ? ' of paste' : `, ${bars} bar${bars === 1 ? '' : 's'}`}</Text></Row>
         </Grid>
         <Row w="fill" gap={n ? 14 : 24}>{words.map(([l, v, a, b]) => <Col key={l} grow gap={5}><Text size={14} weight={600}>{l}</Text>
           <Draw w="fill" h={12}>{({ w }) => <><Rect x={0} y={4} w={w} h={4} r={2} fill="surface" />
