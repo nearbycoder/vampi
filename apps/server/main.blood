@@ -98,7 +98,7 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
             coven.open()?
             if args.name is .Some(n) { coven.name_at_start(n)? }
             let config = http.ServerConfig { addr: ip.bits(), port: args.port, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS, config: http.Config { idle_ms: 120_000 } }
-            let code = if args.pair || crypt.all("devices")?.len() == 0 { coven.invite()? } else { "" }
+            let code: Option<coven.Invite> = if args.pair || crypt.all("devices")?.len() == 0 { .Some(coven.invite()?) } else { .None }
             let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
             defer { signals.close() ?? () }
             let (server, handle) = http.BoundServer.bind(config)?
@@ -107,7 +107,7 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
             coven.at_address(args.url ?? "http://${reach(args.listen)}:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen), handle.port()) ?? ()
             // Agents run on this machine, so they come in at whatever address we took.
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
-            let nest = Nest { work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
+            let nest = Nest { host: if args.url is .Some(u) { host_in(u) } else { "" }, work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
             let hall = Hall.new(move nest, local_zone(), writes.sink())
             std.sync.Mutex.with(hall.den) { mut d => for _i in 0..TRIERS { d.clocks.push(coven.clock()) } }
             send_chore("", "look", "", hall)
@@ -123,13 +123,18 @@ priv fn run(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails {
     }
 }
 
-priv fn greet(args: Args, port: u16, code: str) needs { std.sys.Stdio } {
+priv fn greet(args: Args, port: u16, code: Option<coven.Invite>) needs { std.sys.Stdio } {
     let url = args.url ?? "http://${if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }}:$port"
     say("Vampi is running at $url")
-    if code.len() > 0 {
+    if !is_loopback(args.listen) && !url.starts_with("https://") {
+        say("\nOther devices can reach it, and nothing between them is encrypted: whoever can read along on the network sees")
+        say("what you see, and can take over a device. Use it only on a network you trust, through a tunnel such as Tailscale")
+        say("or WireGuard, or behind a proxy with TLS. docs/ARCHITECTURE.md says how.")
+    }
+    if code is .Some(c) {
         say("\nPair a device within ten minutes:")
-        say("  open   $url/#pair=$code")
-        say("  or enter the code $code in a Vampi app")
+        say("  open   $url/#pair=${c.long}")
+        say("  or enter the code ${c.typed} in a Vampi app")
         if args.url is .None && args.listen == "0.0.0.0" { say("  From another device, use this machine's own address in place of 127.0.0.1.") }
     }
 }

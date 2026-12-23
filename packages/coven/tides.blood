@@ -7,6 +7,7 @@ namespace coven
 
 /// How often a feed may start agents, however often its data changes.
 priv const THEN_MS: i64 = 300_000
+priv const HOUR_MS: i64 = 3_600_000
 /// The person's answer to one of Vampi's own questions starts with this, unlike a vendor's.
 priv const OWN_ASK: str = "vampi:"
 
@@ -224,6 +225,10 @@ priv fn automation(kind: str, v: std.json.Value) -> std.json.Value needs { crypt
     let when = if hook { "hook" } else { veins.str_at(v, if kind == "feeds" { "every" } else { "when" }) }
     o.push("when", text(when))
     o.push("words", text(if hook { "When something is sent" } else { veins.when_words(when) }))
+    if hook {
+        o.push("address", text(hook_address(id)?))
+        o.push("secret", text(if veins.str_at(t, "secret").len() == 0 { "none" } else if veins.truthy(veins.at(t, "secret_new")) { "new" } else { "set" }))
+    }
     o.push("next", veins.at(t, "next_run"))
     o.push("last", veins.at(t, "last_run"))
     o.push("next_ms", list_of(if state == "on" { next_times(when, int_at(t, "due"))? } else { [] }))
@@ -333,6 +338,7 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { crypt.Cryp
     let now = crypt.now_ms()
     let any = wake_runs(mut fx)?
     if tick_bonds(mut fx)? { any = true }
+    if (std.num.parse_i64(crypt.meta("tidied")? ?? "0") ?? 0) + HOUR_MS < now { crypt.set_meta("tidied", "$now")?; forget_sent()? }
     for f in crypt.all("feeds")? {
         let id = veins.str_at(f, "id")
         let t = tide("feeds", id)?
@@ -409,12 +415,13 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
             o.push("last_run", text(moment(now, zone)))
             o.push("why", .Null)
             o.push("failures", .Null)
-            // The first fill is not news.
-            if changed && int_at(t, "last") > 0 && has(f, "code") {
+            // The first fill is not news, but what a service sends by itself always is.
+            let first = int_at(t, "last") == 0 && !veins.is_hook(veins.at(f, "source"))
+            if changed && !first && has(f, "code") {
                 let trouble = start_code("feeds", f, news, [source_label(veins.at(f, "source"))], mut fx)?
                 if trouble.len() > 0 { o.push("then_why", text(trouble)) }
             }
-            if changed && int_at(t, "last") > 0 && has(f, "then") && int_at(t, "then_due") <= now {
+            if changed && !first && has(f, "then") && int_at(t, "then_due") <= now {
                 o.push("then_due", num(now + THEN_MS))
                 let _ = run_unattended("feeds-$feed", veins.str_at(f, "title"), veins.at(f, "then"), joined(labels_of(f), [source_label(veins.at(f, "source"))]), mut fx)?
             }
@@ -469,14 +476,19 @@ priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.V
     (changes.len() > 0, o.finish())
 }
 
-/// Takes a signed delivery for a hook feed. `false` when it is not one this feed accepts.
-pub fn on_hook(feed: str, body: [u8], signature: str, zone: time.TimeZone, mut fx: Vec<Effect>) -> bool
+/// Takes a delivery for a hook feed. `headers` are those of [[veins.HOOK_HEADERS]] that came with it. `false` when it is not one this feed
+/// accepts. One that came before is accepted and does nothing, so that its sender does not go on trying.
+pub fn on_hook(feed: str, body: [u8], headers: Vec<(str, str)>, zone: time.TimeZone, mut fx: Vec<Effect>) -> bool
     needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken }
 {
     let .Some(f) = crypt.get("feeds", feed)? else { return false }
     let t = tide("feeds", feed)?
-    if !has(veins.at(f, "source"), "hook") || !is_allowed("feeds", f, t) { return false }
-    if !veins.check_hook(veins.str_at(t, "secret"), body, signature) { return false }
+    let source = veins.at(f, "source")
+    if !has(source, "hook") || is_paused(f) || !is_allowed("feeds", f, t) { return false }
+    let now = crypt.now_ms()
+    let .Some(d) = veins.check_hook(source, veins.str_at(t, "secret"), body, headers, now) else { return false }
+    let names = ["sent:$feed/${digest(x)}" for x in d.once]
+    for n in names { if crypt.meta(n)? is .Some(_) { return true } }
     let v = std.json.Value.parse_bytes(body) ?? return false
     let items: Vec<std.json.Value> = []
     match v {
@@ -484,16 +496,48 @@ pub fn on_hook(feed: str, body: [u8], signature: str, zone: time.TimeZone, mut f
         _ => items.push(v.clone()),
     }
     on_got(feed, .Items { items, state: "", wait_ms: 0 }, zone, mut fx)?
+    // Only now, so that one the server did not finish is taken when it is sent again.
+    for n in names { crypt.set_meta(n, "${now + if d.timed { 2 * veins.HOOK_SECONDS * 1000 } else { SENT_MS }}")? }
     true
 }
 
-/// The secret a sender signs with, made the first time a person asks for it.
-priv fn hook_secret(feed: str) -> str needs { crypt.Crypt, std.sys.Random } fails { crypt.Broken, Refused } {
-    let now = veins.str_at(tide("feeds", feed)?, "secret")
-    if now.len() > 0 { return now }
-    let made = std.enc.hex_str(random(24)?)
-    set_tide("feeds", feed, one("secret", text(made)))?
-    made
+/// How long a delivery without a time of its own is known, and how many of them for each feed.
+priv const SENT_MS: i64 = 7_776_000_000
+priv const SENT: u64 = 20_000
+
+/// Forgets deliveries that would be too old by now. The host calls this now and then, through [[tick]].
+priv fn forget_sent() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let now = crypt.now_ms()
+    let feed = ""
+    let left: Vec<(str, i64)> = []
+    for m in crypt.metas("sent:")? {
+        let of = m.0[0..m.0.find("/") ?? 0].clone()
+        if of != feed { forget_most(left)?; left = []; feed = of }
+        let until = std.num.parse_i64(m.1) ?? 0
+        if until <= now || !crypt.has("feeds", feed)? { crypt.drop_meta("sent:${m.0}")? } else { left.push((m.0.clone(), until)) }
+    }
+    forget_most(left)?
+}
+
+priv fn forget_most(left: Vec<(str, i64)>) needs { crypt.Crypt } fails { crypt.Broken } {
+    if left.len() <= SENT { return }
+    let all = left.clone()
+    all.sort_by { a, b => a.1.cmp(b.1) }
+    for i in 0..all.len() - SENT { crypt.drop_meta("sent:${all[i].0}")? }
+}
+
+/// Where a service sends what a hook feed takes.
+priv fn hook_address(feed: str) -> str needs { crypt.Crypt } fails { crypt.Broken } { "${crypt.meta("address")? ?? ""}/hook/$feed" }
+
+/// Sets what a hook feed's deliveries are signed with: what the person was given by the service, or with a blank `given` a new one, which they
+/// are shown once (`secret_new`). The one before is worth nothing from then on.
+priv fn set_hook_secret(feed: str, given: str) needs { crypt.Crypt, std.sys.Random } fails { crypt.Broken, Refused } {
+    let own = given.trim().clone()
+    if own.len() > 0 && (own.len() < 16 || own.len() > 500) { fail Refused { why: "a signing secret has 16 to 500 letters" } }
+    let o = std.json.object()
+    o.push("secret", text(if own.len() > 0 { own } else { "whsec_${std.enc.base64_str(random(32)?, .Standard)}" }))
+    o.push("secret_new", if given.trim().len() > 0 { .Null } else { flag(true) })
+    set_tide("feeds", feed, o.finish())?
 }
 
 /// Checks a feed again now.
@@ -507,8 +551,8 @@ priv fn recover_tides() needs { crypt.Crypt } fails { crypt.Broken } {
 }
 
 /// `{"automation":"crons/brief","task":"run"}`: also `resume`, `when` with `when`, and `allow`
-/// or `refuse` with the `terms` that were on screen. A press on Vampi's own button.
-priv fn tide_task(at: str, a: std.json.Value) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+/// or `refuse` with the `terms` that were on screen, and for a feed that takes deliveries `secret` and `show_secret`. A press on Vampi's own button.
+priv fn tide_task(at: str, a: std.json.Value, given: std.json.Value) needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     let (kind, id) = split_path(at)
     if !is_tide(kind) { fail Refused { why: "`$at` is not an automation" } }
     let v = crypt.get(kind, id)? ?? fail Refused { why: "that automation is gone" }
@@ -534,6 +578,8 @@ priv fn tide_task(at: str, a: std.json.Value) needs { crypt.Crypt, Shelf, std.sy
             settle("$OWN_ASK$kind/$id/$now", if veins.str_at(a, "task") == "allow" { "once" } else { "no" })?
             close_own_asks(kind, id)?
         }
+        "secret" => set_hook_secret(id, veins.str_at(given, "secret"))?,
+        "show_secret" => set_tide(kind, id, one("secret_new", .Null))?,
         _ => fail Refused { why: "there is nothing called `${veins.str_at(a, "task")}` to do with an automation" },
     }
 }

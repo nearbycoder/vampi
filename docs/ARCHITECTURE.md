@@ -157,6 +157,11 @@ records, so a page over a feed's records is live without knowing about the feed.
 - `do` and `then` are lists of plain actions. There, only tools that never ask may be used.
 - GitHub is read through the person's own signed-in `gh`. Vampi never sees that login. It polls, 30 seconds at the fastest, and slows down when GitHub asks.
 - Web feeds are HTTPS only and never reach private addresses.
+- **Hooks.** A service delivers to `/hook/FEED`. The feed says who signs with `"source":{"hook":NAME}`: `standard` (Standard Webhooks, which `true` also means), `github`, `stripe`, `slack` or `linear`. `packages/veins/hook.blood`
+  checks the signature over the bytes as they came and compares in constant time. The secret is made by Vampi and shown once, in the client's own dialog, or is one the service gave and the person enters there. No page, agent or record
+  ever has it, and a new one replaces the old at once. Without a secret nothing is taken.
+- **A delivery counts once.** Those that carry a time are refused when it is more than five minutes off; all are remembered, over a restart too: by a signed id, else by what they say. A repeated one is answered
+  with 200, so that the service stops sending it, and does nothing. GitHub signs no time and Stripe sends an event again under a new one, so theirs are remembered for 90 days, the last 20,000 of each feed.
 - A feed over a bond (`{"bond","tool","args","items"}`) may only use a tool that reads and whose mode is `auto`. While the service is away the feed waits, says so in `why`, and goes on by itself. An agent has to call the tool with the same
   arguments before it may write such a feed, and the feed is checked against that answer.
 - What a feed writes stays out of undo, which is for what people and agents did.
@@ -180,7 +185,26 @@ We follow the line T3 Code draws, so accounts stay in good standing.
 
 ## The server
 
-[WIRE.md](WIRE.md) has the routes. `/api/*` answers any origin, because it trusts only bearer tokens, never cookies. The default address is `127.0.0.1:1897`.
+[WIRE.md](WIRE.md) has the routes. The default address is `127.0.0.1:1897`, which only this machine reaches.
+
+**What a stranger gets.** `/api/*` may be called from any origin, because clients on phones and other pages of the person need it and it trusts only bearer tokens, never cookies. Without one it says its id and
+nothing else; a website that does not know the id is not even told that. The name of the machine is for paired devices. A request that names a public host which is not that of `--url` is
+turned away (421), so a website cannot point its own name at this server and read what it says (DNS rebinding). Addresses, names without a dot and `.local`, `.lan`, `.internal`, `.ts.net` and the like
+are taken. No page may put Vampi in a frame, and a window that opened it cannot reach into it. `/hook/…` is open to any host, because every delivery is signed.
+
+**Pairing** is in [WIRE.md](WIRE.md#pairing). A link cannot be guessed (130 bits). A typed code has 32⁸ values, counts only while somebody looks at it, and 50 tries a second for ten minutes find it once in 36 million
+invitations. Somebody who sends wrong codes all the time can keep typed codes from working and never the link or the QR code. The limit is one for all, since the server is not told a caller's address and
+behind a proxy they would all have the same one.
+
+**Encryption.** Vampi speaks plain HTTP. On `127.0.0.1` nobody else can listen. With `--host 0.0.0.0` everything crosses the network as it is: **whoever can listen on it, for example on a
+shared Wi-Fi, can read records, chats and tokens, and use a token as that device.** The server says so when it starts that way. A home network you trust with that is your choice; for all others use one of these:
+
+- **A private network between your devices**, for example [Tailscale](https://tailscale.com) or WireGuard. Recommended: it encrypts everything, works away from home and opens nothing to the internet. Start Vampi with
+  `--host` and this machine's address in that network, and pair with that address.
+- **A proxy with a certificate** in front, for example Caddy, nginx or `tailscale serve`. Leave Vampi on `127.0.0.1` and start it with `--url https://your.name`. The proxy must pass `Host` on and must not
+  hold back `/api/live`.
+
+Never open the plain port to the internet. Vampi makes no certificates of its own.
 
 `packages/coven` runs on one thread and does no I/O of its own: what it wants done outside comes back as a list of `Effect`s, which `apps/server` does and `apps/demo` hands to the page. Agents, services, feeds and sign-ins have
 threads of their own and send news back.

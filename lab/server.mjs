@@ -1,7 +1,7 @@
 // The real server in a folder of its own, with agents that only pretend. Nothing of the person who runs it is seen or touched:
 // PATH holds the pretend agents alone, and HOME is the folder.
 //
-//   const s = await serve({ library: 50000 }); … s.url, s.code; await s.pair(); await s.stop(); await s.start(); s.end()
+//   const s = await serve({ library: 50000 }); … s.url, s.code (of a link), s.typed; await s.pair(); await s.stop(); await s.start(); s.end()
 import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -57,18 +57,18 @@ process.stdin.on('data', d => { rest += d; for (let k; (k = rest.indexOf('\\n'))
 process.stdin.on('end', () => process.exit(0))
 `
 
-export async function serve({ library = 0, web = join(ROOT, 'dist/web'), bin = join(ROOT, 'dist/bin/vampi'), agent = CLAUDE } = {}) {
+export async function serve({ library = 0, web = join(ROOT, 'dist/web'), bin = process.env.VAMPI_BIN ?? join(ROOT, 'dist/bin/vampi'), agent = CLAUDE } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vampi-lab-')), data = join(dir, 'data'), pack = join(dir, 'vampi.pack'), port = await free(), url = `http://127.0.0.1:${port}`
   mkdirSync(join(dir, 'bin'))
   for (const [name, code] of [['claude', agent], ['opencode', OPENCODE]]) { writeFileSync(join(dir, 'bin', name), code); chmodSync(join(dir, 'bin', name), 0o755) }
   execFileSync(process.execPath, [join(ROOT, 'scripts/pack.mjs'), ...(library ? ['--copies', String(library)] : []), '--out', pack], { stdio: ['ignore', 'ignore', 'inherit'] })
-  const s = { url, port, dir, data, child: null, code: '', said: '', token: '',
+  const s = { url, port, dir, data, child: null, code: '', typed: '', said: '', token: '',
     async start(...more) {
       const from = s.said.length
       s.child = spawn(bin, ['--port', String(port), '--data', data, '--web', web, '--pack', pack, ...more], { env: { PATH: join(dir, 'bin'), HOME: dir }, stdio: ['ignore', 'pipe', 'inherit'] })
       s.child.stdout.on('data', d => s.said += d)
       for (let i = 0; ; i++) { try { await fetch(url + '/api/environment'); break } catch { if (i > 1500 || s.child.exitCode !== null) throw Error('the server did not start: ' + s.said); await sleep(20) } }
-      if (more.includes('--pair')) for (let i = 0; i < 250; i++) { const m = s.said.slice(from).match(/pair=([A-Z0-9-]+)/); if (m) { s.code = m[1]; break } await sleep(20) }
+      if (more.includes('--pair')) for (let i = 0; i < 250; i++) { const m = s.said.slice(from).match(/pair=([A-Z0-9-]+)/); if (m) { s.code = m[1]; s.typed = s.said.slice(from).match(/enter the code ([A-Z0-9-]+)/)?.[1] ?? ''; break } await sleep(20) }
       return s
     },
     stop: () => new Promise(done => { if (!s.child || s.child.exitCode !== null) return done(); s.child.once('exit', done); s.child.kill('SIGTERM'); setTimeout(() => s.child.kill('SIGKILL'), 4000).unref() }),

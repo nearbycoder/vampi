@@ -1,0 +1,44 @@
+namespace veins
+
+priv fn takes(source: str, secret: str, body: str, headers: Vec<(str, str)>, now_s: i64) -> bool { check_hook(json(source), secret, std.bytes.of_str(body), headers, now_s * 1000) is .Some(_) }
+
+/// `headers` with the first `old` in a value made `new`.
+priv fn bent(headers: Vec<(str, str)>, old: str, new: str) -> Vec<(str, str)> { [(h.0.clone(), h.1.replace(old, new)) for h in headers] }
+
+test "signatures are those the services publish as examples" {
+    let any = r#"{"hook":true}"#
+    // GitHub, "Validating webhook deliveries".
+    let github: Vec<(str, str)> = [("x-hub-signature-256", "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17")]
+    let ours = "It's a Secret to Everybody"
+    assert takes(any, ours, "Hello, World!", github, 5) && takes(r#"{"hook":"github"}"#, ours, "Hello, World!", github, 5)
+    assert !takes(any, ours, "Hello, World?", github, 5) && !takes(any, "another secret", "Hello, World!", github, 5) && !takes(any, "", "Hello, World!", github, 5)
+    for (old, new) in [("sha256=", "sha1="), ("sha256=", ""), ("7571", "7572"), ("7571", "zz71"), ("e17", "e1700"), ("e17", "")] { assert !takes(any, ours, "Hello, World!", bent(github, old, new), 5) }
+    // Standard Webhooks, from the tests of its libraries.
+    let (secret, body) = ("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", r#"{"test": 2432232314}"#)
+    let standard: Vec<(str, str)> = [("webhook-id", "msg_p5jXN8AQM9LWM0D4loKWxJek"), ("webhook-timestamp", "1614265330"), ("webhook-signature", "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=")]
+    let at = 1614265330i64
+    assert takes(any, secret, body, standard, at) && takes(any, secret, body, standard, at + 300) && takes(any, secret, body, standard, at - 300)
+    assert !takes(any, secret, body, standard, at + 301) && !takes(any, secret, body, standard, at - 301)
+    // Svix is where it comes from, and names the headers its own way. Another signature may stand beside it while a secret is replaced.
+    assert takes(any, secret, body, [("svix-${h.0[8..h.0.len()]}", if h.0.ends_with("signature") { "v1a,xx v1,AAAA ${h.1}" } else { h.1.clone() }) for h in standard], at)
+    for (old, new) in [("msg_p5", "msg_p6"), ("1614265330", "1614265331"), ("v1,", "v2,"), ("g0hM", "g0hN")] { assert !takes(any, secret, body, bent(standard, old, new), at) }
+    // Slack, "Verifying requests from Slack".
+    let form = "token=xyzz0WbapA4vBCDEFasx0q6G&team_id=T1DC2JH3J&team_domain=testteamnow&channel_id=G8PSS9T3V&channel_name=foobar&user_id=U2CERLKJA&user_name=roadrunner&command=%2Fwebhook-collect&text=&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1DC2JH3J%2F397700885554%2F96rGlfmibIGlgcZRskXaIFfN&trigger_id=398738663015.47445629121.803a0bc887a14d10d2c447fce8b6703c"
+    let slack: Vec<(str, str)> = [("x-slack-request-timestamp", "1531420618"), ("x-slack-signature", "v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503")]
+    assert takes(any, "8f742231b10e8888abcd99yyyzzz85a5", form, slack, 1531420618) && !takes(any, "8f742231b10e8888abcd99yyyzzz85a5", form, slack, 1531421618)
+    assert !takes(any, "8f742231b10e8888abcd99yyyzzz85a5", form, bent(slack, "1531420618", "1531420619"), 1531420618)
+}
+
+test "Stripe and Linear sign the time their own ways" {
+    let secret = "whsec_test_secret"
+    let body = r#"{"id":"evt_1"}"#
+    let stripe = "t=1700000000,v1=${"00".repeat(32)},v1=${std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str("1700000000.$body")))},v0=ff"
+    assert takes(r#"{"hook":"stripe"}"#, secret, body, [("stripe-signature", stripe.clone())], 1700000100)
+    assert !takes(r#"{"hook":"stripe"}"#, secret, body, [("stripe-signature", stripe.clone())], 1700000400) && !takes(r#"{"hook":"stripe"}"#, secret, body, [("stripe-signature", stripe.replace("t=1700000000", "t=1700000100"))], 1700000100)
+    let said = r#"{"action":"create","webhookTimestamp":1700000000123}"#
+    let linear: Vec<(str, str)> = [("linear-signature", std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(said)))), ("linear-delivery", "d1")]
+    assert takes(r#"{"hook":"linear"}"#, secret, said, linear, 1700000001) && !takes(r#"{"hook":"linear"}"#, secret, said, linear, 1700000400)
+    // A feed that says how its service signs takes nothing that is signed another way.
+    assert !takes(r#"{"hook":"github"}"#, secret, said, linear, 1700000001) && !takes(r#"{"hook":"slack"}"#, secret, body, [("stripe-signature", stripe)], 1700000100)
+    assert source_problems(json(r#"{"hook":"stripe"}"#)).len() == 0 && source_problems(json(r#"{"hook":"paypal"}"#)).len() == 1 && source_problems(json(r#"{"hook":false}"#)).len() == 1
+}
