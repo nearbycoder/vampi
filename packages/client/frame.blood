@@ -173,27 +173,29 @@ pub fn poke(mut s: Model, x: f32, y: f32, now_ns: u64) -> bool {
 }
 
 /// Finishes a draw. It keeps the focus where it was when boxes appear around a field, and keeps a
-/// scroll with `"stick":"end"` at its end while things arrive, unless the person has moved up.
-/// Call it after each draw. True means something moved, so draw once more.
+/// scroll with `"stick":"end"` at its end while things arrive, unless the person has moved up. A
+/// scroll that lost part of what was in it moves back to where there is something to see. Call it after each draw. True means something moved, so draw once more.
 pub fn settle(mut s: Model, mut w: ui.Scene<Msg>) -> bool {
     let moved = hold(mut s, mut w)
     if moved { w.invalidate() }
     if s.pairing() { return moved }
     let next: Vec<End> = []
     for n in s.sessions[s.now].screen.nodes {
-        if !n.stick { continue }
+        if !(n.kind is .Scroll) { continue }
         let id = anchor_id(n.anchor)
-        let .Some(box) = w.rect_of(id) else { continue }
-        let .Some(range) = w.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0) else { continue }
-        if range.key != id.bits { continue }
+        let most = -1.0f32
+        for r in w.routing.displayed.scrolls { if r.key == id.bits { most = r.most } }
+        if most < 0.0 { continue }
         let at = w.scroll_of(id)
+        if at > most + 0.5 && w.eph.scroll_by(id, most - at, most, w.now_ns) { moved = true }
+        if !n.stick { continue }
         let was = -1.0f32
         for e in s.ends { if e.id == id { was = e.most } }
         // New here, or at the end as it was then.
-        if (was < 0.0 || at >= was - 2.0) && range.most > at + 0.5 {
-            if w.eph.scroll_by(id, range.most - at, range.most, w.now_ns) { moved = true }
+        if (was < 0.0 || at >= was - 2.0) && most > at + 0.5 {
+            if w.eph.scroll_by(id, most - at, most, w.now_ns) { moved = true }
         }
-        next.push(End { id, most: range.most })
+        next.push(End { id, most })
     }
     s.ends = move next
     if moved { w.invalidate() }

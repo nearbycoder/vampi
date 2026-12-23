@@ -2,7 +2,7 @@
 // the on-screen keyboard. What anything means is decided in packages/client.
 import { start } from './host.js'
 import { EV } from './abi.js'
-import { drawLines } from './render.js'
+import { drawLines } from './paint.js'
 
 const KEY = 'vampi.environments'
 const encoder = new TextEncoder(), decoder = new TextDecoder()
@@ -252,7 +252,12 @@ window.addEventListener('pointerdown', ev => {
   if (!surface.contains(ev.target)) return
   cancelAnimationFrame(glide)
   const [x, y] = point(ev.clientX, ev.clientY)
-  if (guard(() => e.poke_client(handle, x, y, BigInt(Math.round(performance.now() * 1e6))))) host.send()
+  if (guard(() => e.poke_client(handle, x, y, BigInt(Math.round(performance.now() * 1e6))))) {
+    // The view this press was meant for is gone.
+    ev.stopPropagation()
+    host.send()
+    return
+  }
   if (ev.pointerType !== 'touch' || !ev.isPrimary) return
   const field = ev.target.closest?.('input')
   finger = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, lx: ev.clientX, ly: ev.clientY, at: ev.timeStamp, vx: 0, vy: 0, axis: '', field }

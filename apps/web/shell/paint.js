@@ -1,11 +1,21 @@
-// Draws the lines and triangles of a frame. `ui.web` 0.0.19 hands them over and paints only boxes
-// and text, so icons and charts would be missing. Dashes and partly drawn curves are not handled,
-// because the client draws none.
+// Paints what the host of `ui.web` 0.0.19 does not: texts of several lines, and lines and triangles.
 import { STRIDE, NO_CLIP } from './abi.js'
 import { decodeHalf, linToSrgbByte, readClipSlot } from './render.js'
 
 const OVERLAY = 4, ROUND = 1, BEZIER = 1, ARC = 2
 
+// `drawLines.of` breaks a text into lines, and this draws them where the core left room for them.
+export function drawLines(ink, r, scale) {
+  const lines = drawLines.of?.(r.text, r.face, r.size, r.w) ?? [r.text]
+  const high = r.size * (r.size >= 20 ? 1.25 : 1.5), top = r.y + (r.h - high * lines.length) / 2
+  // Where the page puts the text of a field too, so that a field and a button beside it agree.
+  ink.textBaseline = 'alphabetic'
+  const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = ink.measureText('x')
+  lines.forEach((l, i) => ink.fillText(l, r.x + (r.align & 3) * r.w / 2, Math.round((top + high * (i + 0.5) + (up - down) / 2) * scale) / scale))
+}
+
+// Icons, the logo and charts, as runs that go through the host's layers and clips beside its texts.
+// Dashes and partly drawn curves are not handled, because the client draws none.
 export function readMarks(tris, triCount, strokes, strokeCount, clips, clipCount) {
   const marks = []
   let open = null // neighbours that look the same become one path, so overlaps and joints do not show

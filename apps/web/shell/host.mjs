@@ -26,17 +26,17 @@ const changes = {
   ],
   'window.js': [
     ['    get dead() { return dead },\n', '    get dead() { return dead },\n    raw: { e, handle, guard, alloc },\n'],
-    ["import { readRuns } from './render.js'\n", "import { readRuns } from './render.js'\nimport { readMarks } from './marks.js'\n"],
+    ["import { readRuns } from './render.js'\n", "import { readRuns } from './render.js'\nimport { readMarks } from './paint.js'\n"],
     // Lines and triangles go through the same layers, bands and clips as text, and below it.
     ['        const runs = readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc)\n',
       '        const runs = readMarks(viewBytes(planes.tris, nt), nt, viewBytes(planes.strokes, ns), ns, clips, nc)\n          .concat(readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc))\n'],
   ],
   'editor.js': [["  b.autocomplete = 'off'\n", "  b.autocomplete = 'off'\n  b.enterKeyHint = 'go'\n"]],
   'render.js': [
+    ["import {\n  STRIDE, QUAD,", "import { drawLines } from './paint.js'\nimport {\n  STRIDE, QUAD,"],
     ['function readClipSlot(', 'export function readClipSlot('],
     ['function linToSrgbByte(', 'export function linToSrgbByte('],
     ['    clip(ink, bounds, radii)\n    ink.font', '    clip(ink, bounds, radii)\n    if (r.mark) { r.mark(ink); return }\n    ink.font'],
-    ['function paintRun(ink, r, scale) {', '// `drawLines.of` breaks a text into lines, and `drawLines` draws them where the core left room.\nexport function drawLines(ink, r, scale) {\n  const lines = drawLines.of?.(r.text, r.face, r.size, r.w) ?? [r.text]\n  const high = r.size * (r.size >= 20 ? 1.25 : 1.5), top = r.y + (r.h - high * lines.length) / 2\n  lines.forEach((l, i) => ink.fillText(l, r.x + (r.align & 3) * r.w / 2, Math.round((top + high * (i + 0.5)) * scale) / scale))\n}\n\nfunction paintRun(ink, r, scale) {'],
     ['    ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2) * scale) / scale, w)\n', "    ink.textRendering = 'geometricPrecision'\n    ink.letterSpacing = size >= 20 ? `${-0.018 * size}px` : '0px'\n    drawLines(ink, r, scale)\n"],
   ],
 }

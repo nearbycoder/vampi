@@ -70,7 +70,10 @@ priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
         }
         .Badge => k.text_w(n[i].text, k.sizes[0], ui.FACE_MEDIUM) + 18.0
         .Link => k.text_w(n[i].text, k.pt(n[i].size), ui.FACE_MEDIUM)
-        .Check => k.text_w(n[i].text, k.pt(n[i].size), n[i].face) + 28.0
+        .Check => {
+            let words = k.text_w(n[i].text, k.pt(n[i].size), n[i].face)
+            (if n[i].w is .Some(.Fill) { std.num.min<f32>(words, 130.0) } else { words }) + 28.0
+        }
         .Input => 140.0
         .Progress => 60.0
         .Chart => 140.0
@@ -120,7 +123,7 @@ priv fn natural_w(n: Vec<Node>, i: u64, place: Place) -> ui.Sizing {
 }
 
 /// Opens a box, clickable when the node has actions.
-priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w: ui.Sizing, over: bool, mut v: ui.View<Msg>) -> ui.Group {
+priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w: ui.Sizing, place: Place, mut v: ui.View<Msg>) -> ui.Group {
     let card = node.kind is .Card
     let live = node.act.len() > 0
     let fill: Option<ui.Color> = if node.bg is .Some(c) { .Some(c) } else if card { k.card.bg } else { .None }
@@ -139,8 +142,10 @@ priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w:
         opacity: node.opacity
         clip_children: node.across
     })
+    // Sections that share a scroll are as tall as what is in them, whatever they ask for.
+    let high: ui.Sizing = if place.flat && node.h is .Some(.Fill) { .Hug } else { node.h ?? (if tall { .Fill } else { .Hug }) }
     let b = ui.Box {
-        style, w, h: node.h ?? (if tall { .Fill } else { .Hug }), min_w: node.min_w, max_w: node.max_w
+        style, w, h: high, min_w: node.min_w, max_w: node.max_w
         gap: node.gap ?? k.gap, max_h: node.max_h
         align: align_of(node.align, if node.kind is .Row && !node.tall { .Center } else { .Start }), justify: justify_of(node.justify)
         pad: if node.pad.specified { node.pad } else if card { ui.Insets.xy(k.card.pad, k.card.pad_y) } else { ui.Insets.zero() }
@@ -152,7 +157,7 @@ priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w:
         else { v.open_col(node.key, b) }
     if !scrolls {
         press(node, keep, mut v)
-        if over && card && !live { v.on_click(.Nop) }
+        if place.over && card && !live { v.on_click(.Nop) }
     }
     g
 }
@@ -208,7 +213,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let gaps = if count > 1 { (count - 1).to_f32() * gap } else { 0.0 }
     let fits = need + gaps <= room + 1.0
     if fits || count < 2 || n[i].wrap is .Some(false) || (boxes >= 2 && !k.narrow && n[i].wrap is .None) {
-        let g = open_box(k, n[i], keep, false, n[i].tall && !place.flat, w, place.over, mut v)
+        let g = open_box(k, n[i], keep, false, n[i].tall && !place.flat, w, place, mut v)
         name_box(n, i, mut v)
         let share = if shares > 0 { ui.nonneg_f32(room - fixed - gaps) / shares.to_f32() } else { room }
         loop (j: u64 = i + 1) {
@@ -223,7 +228,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     if boxes >= 2 && k.narrow && !(n[i].wrap is .Some(true)) {
         // Columns side by side become one scroll of sections, so a thumb never meets a scroll in a scroll.
         let scrolls = n[i].tall && !place.flat
-        let g = open_box(k, Node { kind: .Col, h: .None, gap: .Some(std.num.max<f32>(gap, 12.0)), ..n[i] }, keep, scrolls, scrolls, .Fill, place.over, mut v)
+        let g = open_box(k, Node { kind: .Col, h: .None, gap: .Some(std.num.max<f32>(gap, 12.0)), ..n[i] }, keep, scrolls, scrolls, .Fill, place, mut v)
         if scrolls { pin(mut v, n[i].anchor) } else { name_box(n, i, mut v) }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
@@ -233,7 +238,7 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         v.end(move g)
         return
     }
-    let g = open_box(k, Node { kind: .Col, justify: "", ..n[i] }, keep, false, false, .Fill, place.over, mut v)
+    let g = open_box(k, Node { kind: .Col, justify: "", ..n[i] }, keep, false, false, .Fill, place, mut v)
     name_box(n, i, mut v)
     let j: u64 = i + 1
     let line: u64 = 0
@@ -272,7 +277,7 @@ priv fn across(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.S
     let most = ui.nonneg_f32(whole - room)
     let at = std.num.min<f32>(keep.slide(n[i].anchor), most)
     let tall: ui.Sizing = if n[i].h is .Some(h) { h } else { .Hug }
-    let g = open_box(k, Node { kind: .Row, justify: "end", gap: .Some(0.0), ..n[i] }, keep, false, false, w, place.over, mut v)
+    let g = open_box(k, Node { kind: .Row, justify: "end", gap: .Some(0.0), ..n[i] }, keep, false, false, w, place, mut v)
     pin(mut v, n[i].anchor)
     // A row that is too wide keeps its end in place. A child wider by `at` thus moves left by `at`.
     let c = v.open_col("slide", ui.Box { w: .Fixed { pt: room + at }, h: tall })
@@ -304,7 +309,7 @@ priv fn node(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: ui
             if n[i].across && !place.flat { across(k, n, keep, i, place, w, mut v); return }
             let scrolls = n[i].kind is .Scroll && !place.flat
             let tall = n[i].tall && !place.flat
-            let g = open_box(k, n[i], keep, scrolls, tall, w, place.over, mut v)
+            let g = open_box(k, n[i], keep, scrolls, tall, w, place, mut v)
             if scrolls { pin(mut v, n[i].anchor) } else { name_box(n, i, mut v) }
             let inside = Place { row: false, room: inner(k, n[i], place.room), flat: place.flat, over: place.over }
             if scrolls && !(align_of(n[i].align, .Start) is .Start) {
@@ -509,7 +514,7 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
 priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) {
     let g = v.open_row(n.key, ui.Box {
         w, gap: 10.0, align: .Center, min_h: k.tall()
-        style: v.style(ui.Style { radius: k.plain.radius, opacity: n.opacity })
+        style: v.style(ui.Style { radius: k.plain.radius, opacity: n.opacity }), pad: k.middle(0.0, k.tall(), k.pt(n.size))
     })
     press(n, keep, mut v)
     let mark = v.style(ui.Style {
@@ -527,7 +532,7 @@ priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) 
     v.end(move m)
     if n.text.len() > 0 {
         let ink = n.color ?? (if n.on { k.p.muted } else { k.p.text })
-        v.text_box("text", n.text, .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(k.pt(n.size), n.face), color: .Some(ink) }))
+        v.text_box("text", n.text, if w is .Hug { .Hug } else { .Fill }, .Hug, v.style(ui.Style { font: ui.Font.sized(k.pt(n.size), n.face), color: .Some(ink) }))
     }
     v.end(move g)
 }

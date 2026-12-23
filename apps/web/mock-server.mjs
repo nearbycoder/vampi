@@ -3,6 +3,7 @@
 //   node apps/web/mock-server.mjs [PORT] [WEB_DIR]      then open the link it prints
 //
 // GET /mock/filters?on=1 adds a row of filters above what you are typing, for every client.
+// GET /mock/owners?on=1 adds a row of names that scrolls sideways.
 // GET /mock/drop?ms=4000 closes every line and answers nothing for that long.
 // GET /mock/event?name=NAME sends an event of that name with the body `{"mock":true}`.
 // GET /mock/log lists the actions received.
@@ -17,7 +18,7 @@ const theme = { bg: '#0c0b0b', surface: '#131110', raised: '#1b1918', line: '#2a
 const lanes = [['now', 'In progress'], ['next', 'Next'], ['done', 'Done']]
 const cards = Array.from({ length: 36 }, (_, i) => ({ id: `c${i}`, title: `${['Write the launch notes', 'Check the import', 'Ask for the logo files', 'Plan the first week'][i % 4]} ${i + 1}`, lane: lanes[i % 3][0] }))
 const tokens = new Set(), live = new Map(), state = new Map(), log = []
-let filters = false, downUntil = 0
+let filters = false, owners = false, downUntil = 0
 
 const text = (key, words, more) => ({ type: 'text', key, text: words, ...more })
 function screen(client) {
@@ -33,6 +34,7 @@ function screen(client) {
           { type: 'button', key: 'notes', kind: 'quiet', text: 'Notes', do: [{ set: { q: 'notes' } }] },
           { type: 'input', key: 'q', bind: 'q', value: s.q ?? '', placeholder: 'Filter by title', w: 220 },
         ] }] : []),
+        ...(owners ? [{ type: 'scroll', key: 'owners', dir: 'x', gap: 8, children: ['Mina', 'Priya', 'Tom', 'Elena', 'Marcus', 'Unassigned', 'Everyone else'].map(n => ({ type: 'button', key: n, text: n, w: 120, do: [{ set: { owner: n } }] })) }] : []),
         { type: 'row', key: 'add', gap: 8, children: [
           { type: 'input', key: 'new', name: 'title', placeholder: 'New card', enter: [{ add: 'cards', fields: { title: '{form.title}', lane: 'now' } }] },
           { type: 'button', key: 'go', kind: 'primary', text: 'Add', do: [{ add: 'cards', fields: { title: '{form.title}', lane: 'now' } }] },
@@ -72,6 +74,7 @@ createServer(async (q, r) => {
   for await (const part of q) body += part
   if (path.startsWith('/mock/')) {
     if (path === '/mock/filters') { filters = url.searchParams.get('on') !== '0'; all() }
+    if (path === '/mock/owners') { owners = url.searchParams.get('on') !== '0'; all() }
     if (path === '/mock/event') for (const c of live.keys()) send(c, url.searchParams.get('name'), { mock: true })
     if (path === '/mock/drop') {
       downUntil = Date.now() + Number(url.searchParams.get('ms') ?? 4000)
