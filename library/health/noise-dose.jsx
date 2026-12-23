@@ -13,7 +13,7 @@ function Meter({ w, h, share }) {
   return <>
     <Arc cx={cx} cy={cy} r={R} from={at(0)} to={at(1)} stroke="text" strokeW={2} cap="butt" /><Arc cx={cx} cy={cy} r={R} from={at(1)} to={at(1.5)} stroke="bad" strokeW={9} cap="butt" />
     {Array.from({ length: 31 }, (_, i) => i / 20).map(v => { const [a, b] = p(v, R), [c, d] = p(v, R + 9); return <Line key={v} x1={a} y1={b} x2={c} y2={d} stroke={v > 1 ? 'bad' : 'text'} strokeW={1} /> })}
-    {marks.map(v => { const [a, b] = p(v, R), [c, d] = p(v, R + 18), [x, y] = p(v, R + 34); return <Fragment key={v}><Line x1={a} y1={b} x2={c} y2={d} stroke={v > 1 ? 'bad' : 'text'} strokeW={2.4} /><Label x={x} y={y} anchor="center" base="middle" size={w < 500 ? 11 : 14} color={v > 1 ? 'bad' : 'text'}>{Math.round(v * 100)}</Label></Fragment> })}
+    {marks.map(v => { const [a, b] = p(v, R), [c, d] = p(v, R + 18), [x, y] = p(v, R + 34); return <Fragment key={v}><Line x1={a} y1={b} x2={c} y2={d} stroke={v > 1 ? 'bad' : 'text'} strokeW={2.4} /><Label x={Math.max(12, Math.min(w - 12, x))} y={y} anchor="center" base="middle" size={w < 500 ? 11 : 14} color={v > 1 ? 'bad' : 'text'}>{Math.round(v * 100)}</Label></Fragment> })}
     <Line x1={cx} y1={cy} x2={nx} y2={ny} stroke="accent" strokeW={3} motion="smooth" />
     <Rect x={0} y={h - 6} w={w} h={6} fill="line" />
   </>

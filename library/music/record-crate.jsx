@@ -2,12 +2,12 @@ export const page = { title: 'Record crate', icon: 'archive', about: 'Flip throu
   dark: false, colors: { bg: '#ece8df', surface: '#f6f3ec', raised: '#dedacf', line: '#c9c3b5', text: '#111417', muted: '#62635f', accent: '#0d4f9e', onAccent: '#f5f2ea' },
   fonts: { body: 'grotesk', title: 'black' }, radius: { control: 0, card: 0 } } }
 export const samples = { './records': [
-  { title: 'Blue Train', artist: 'John Coltrane', label: 'Blue Note', year: 1957, grade: 'VG+', paid: 38, art: 0, ink: '#0d4f9e', paper: '#e9e3d2', played: '2026-12-20' },
-  { title: 'Moanin\'', artist: 'Art Blakey', label: 'Blue Note', year: 1958, grade: 'VG', paid: 24, art: 3, ink: '#d8411f', paper: '#f2e7cf', played: '2026-11-02' },
-  { title: 'Time Out', artist: 'Dave Brubeck Quartet', label: 'Columbia', year: 1959, grade: 'NM', paid: 30, art: 2, ink: '#e6a91c', paper: '#1c2b2a', played: '2026-12-14' },
-  { title: 'Kind of Blue', artist: 'Miles Davis', label: 'Columbia', year: 1959, grade: 'VG+', paid: 27, art: 4, ink: '#6fb0c9', paper: '#10212f', played: '2026-12-22' },
+  { title: 'Blue Train', artist: 'John Coltrane', label: 'Blue Note', year: 1957, grade: 'VG+', paid: 38, art: 0, ink: '#0d4f9e', paper: '#e9e3d2', played: today(-3) },
+  { title: 'Moanin\'', artist: 'Art Blakey', label: 'Blue Note', year: 1958, grade: 'VG', paid: 24, art: 3, ink: '#d8411f', paper: '#f2e7cf', played: today(-51) },
+  { title: 'Time Out', artist: 'Dave Brubeck Quartet', label: 'Columbia', year: 1959, grade: 'NM', paid: 30, art: 2, ink: '#e6a91c', paper: '#1c2b2a', played: today(-9) },
+  { title: 'Kind of Blue', artist: 'Miles Davis', label: 'Columbia', year: 1959, grade: 'VG+', paid: 27, art: 4, ink: '#6fb0c9', paper: '#10212f', played: today(-1) },
   { title: 'Mingus Ah Um', artist: 'Charles Mingus', label: 'Columbia', year: 1959, grade: 'VG', paid: 22, art: 1, ink: '#b8322a', paper: '#efe2c4' },
-  { title: 'Out to Lunch', artist: 'Eric Dolphy', label: 'Blue Note', year: 1964, grade: 'NM', paid: 45, art: 5, ink: '#1f6b54', paper: '#dfe3d3', played: '2026-10-11' } ] }
+  { title: 'Out to Lunch', artist: 'Eric Dolphy', label: 'Blue Note', year: 1964, grade: 'NM', paid: 45, art: 5, ink: '#1f6b54', paper: '#dfe3d3', played: today(-73) } ] }
 const INKS = [['#0d4f9e', '#e9e3d2'], ['#d8411f', '#f2e7cf'], ['#e6a91c', '#1c2b2a'], ['#1f6b54', '#dfe3d3'], ['#6fb0c9', '#10212f']], GRADES = ['NM', 'VG+', 'VG', 'G']
 
 // Six sleeves a printer of 1960 could have set: two inks, plain shapes, big letters.
@@ -51,7 +51,7 @@ export default function RecordCrate() {
           <Row w="fill"><Text grow color="muted">{i + 1} of {list.length}</Text><Button kind="quiet" icon="chevron-left" label="Back" off={i === 0} onPress={() => flip(-1)} /><Button kind="quiet" icon="chevron-right" label="Next" off={i === list.length - 1} onPress={() => flip(1)} /></Row>
           <Col gap={6}><Text font="title" size={n ? 32 : 46} leading={1.02}>{r.title}</Text><Text size={n ? 18 : 22}>{r.artist}</Text></Col>
           <Col w="fill" gap={0}>
-            {[['Pressing', `${r.label ? r.label + ', ' : ''}${r.year}`], ['Paid', `$${r.paid}`], ['Last played', ago === null ? 'Never' : ago === 0 ? 'Today' : `${ago} days ago`]].map(([k, v]) => <Row key={k} w="fill" h={38} border="text" borders="t"><Text grow color="muted">{k}</Text><Text weight={600}>{v}</Text></Row>)}
+            {[['Pressing', `${r.label ? r.label + ', ' : ''}${r.year}`], ['Paid', `$${r.paid}`], ['Last played', ago === null ? 'Never' : ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : `${ago} days ago`]].map(([k, v]) => <Row key={k} w="fill" h={38} border="text" borders="t"><Text grow color="muted">{k}</Text><Text weight={600}>{v}</Text></Row>)}
             <Row w="fill" h={48} border="text" borders="tb"><Text grow color="muted">Condition</Text>{GRADES.map(g => <Row key={g} h={30} pad={[9, 0]} bg={g === r.grade ? 'text' : undefined} onPress={() => all.put(r.id, { grade: g })}><Text weight={600} color={g === r.grade ? 'bg' : 'muted'}>{g}</Text></Row>)}</Row>
           </Col>
           <Row gap={8}><Button kind="primary" size="lg" icon="play" onPress={() => all.put(r.id, { played: today() })}>{ago === 0 ? 'Played today' : 'Play it now'}</Button><Button size="lg" icon="trash" label="Remove this record" onPress={() => all.remove(r.id)} /></Row>

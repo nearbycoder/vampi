@@ -58,7 +58,7 @@ export default function ThirstyPlants() {
       {one && (
         <Sheet title={one.name} onClose={() => setOpen(null)}>
           <Col w="fill" bg="raised" radius={12} align="center" pad={12}><Plant p={one} /></Col>
-          <Text color="muted">{one.where || 'Somewhere'}. Last watered {daysSince(one.last) ? `${daysSince(one.last)} days ago` : 'today'}.</Text>
+          <Text color="muted">{one.where || 'Somewhere'}. Last watered {daysSince(one.last) ? `${daysSince(one.last)} ${daysSince(one.last) === 1 ? 'day' : 'days'} ago` : 'today'}.</Text>
           <Row w="fill"><Text grow>Water every</Text><Stepper value={one.every} min={1} max={60} onChange={v => plants.put(one.id, { every: v })} /><Text color="muted">days</Text></Row>
           <Button wide kind="primary" icon="drop" onPress={() => water(one)}>Watered today</Button>
           {one.was && one.last === today() && <Button wide icon="undo" onPress={() => plants.put(one.id, { last: one.was, was: null })}>I did not, undo</Button>}

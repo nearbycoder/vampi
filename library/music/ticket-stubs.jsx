@@ -2,8 +2,8 @@ export const page = { title: 'Ticket stubs', icon: 'star', about: 'Every concert
   dark: true, colors: { bg: '#2b1838', surface: '#3a2249', raised: '#4a2e5c', line: '#65467a', text: '#f8eedd', muted: '#c0a6cc', accent: '#f6b73c', onAccent: '#2b1838' },
   fonts: { body: 'slab', title: 'slab' }, sizes: { md: 16, sm: 14 }, radius: { control: 4, card: 0 } } }
 export const samples = { './stubs': [
-  ['Dora Quist', 'Harbour Hall', '2026-11-28', 'Balcony', 'C 14', 34, 5, 'Second encore alone at the piano.'], ['The Lanterns', 'Molotow', '2026-10-09', 'Floor', '', 16, 4, 'Ears rang until Sunday.'], ['City Philharmonic, Mahler 5', 'Concert House', '2026-06-13', 'Stalls', 'K 7', 58, 5, ''],
-  ['Marlow', 'Open air, east meadow', '2026-07-25', 'Field', '', 45, 3, 'Rain from the third song on.'], ['Okapi', 'The Boiler Room', '2025-12-05', 'Floor', '', 12, 4, ''], ['Low Tide Club', 'Lido', '2025-04-19', 'Floor', '', 19, 4, 'Went with Sam.'], ['Ines Falk', 'Cafe Orchid', '2025-02-08', 'Table', '6', 10, 5, 'Forty people, no microphone.'] ].map(([act, room, day, part, seat, paid, stars, note]) => ({ act, room, day, part, seat, paid, stars, note })) }
+  ['Dora Quist', 'Harbour Hall', '2026-11-28', 'Balcony', 'C 14', 34, 5, 'Second encore alone at the piano.'], ['The Lanterns', 'Hafenkeller', '2026-10-09', 'Floor', '', 16, 4, 'Ears rang until Sunday.'], ['City Philharmonic, Mahler 5', 'Concert House', '2026-06-13', 'Stalls', 'K 7', 58, 5, ''],
+  ['Marlow', 'Open air, east meadow', '2026-07-25', 'Field', '', 45, 3, 'Rain from the third song on.'], ['Okapi', 'The Boiler House', '2025-12-05', 'Floor', '', 12, 4, ''], ['Low Tide Club', 'Saal Nord', '2025-04-19', 'Floor', '', 19, 4, 'Went with Sam.'], ['Ines Falk', 'Cafe Orchid', '2025-02-08', 'Table', '6', 10, 5, 'Forty people, no microphone.'] ].map(([act, room, day, part, seat, paid, stars, note]) => ({ act, room, day, part, seat, paid, stars, note })) }
 const TINTS = ['#f6b73c', '#f3a78f', '#a9d3c3', '#f3e3c0', '#b9c6f0'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 function Stub({ s, n, onPress, on, no }) {

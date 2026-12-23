@@ -11,7 +11,7 @@ function Cylinder({ V, T, list, high, onDrag }) {
   return (
     <Draw w="fill" h={high} label="Drag the piston" cursor="grab" onDrag={onDrag}>
       {({ w, h }) => {
-        const wall = 16, wide = Math.min(320, w - 60), x = (w - wide) / 2, foot = h - 46, room = h - 150, top = foot - room * V / HIGH
+        const wall = 16, wide = Math.min(320, w - 100), x = (w - wide) / 2, foot = h - 46, room = h - 150, top = foot - room * V / HIGH
         const hot = Math.max(0, Math.min(1, (T - 100) / 800)), ink = `#${[40 + 200 * hot, 110 - 40 * hot, 190 - 175 * hot].map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
         return (
           <>

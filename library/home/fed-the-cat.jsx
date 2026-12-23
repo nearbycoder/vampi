@@ -24,7 +24,7 @@ export default function FedTheCat() {
   const t = useNow(30000), hour = new Date(t).getHours(), meal = hour < 14 ? 0 : 1, word = ['breakfast', 'dinner'], day = today()
   const get = (on, m) => meals.find(x => x.on === on && x.meal === m), done = get(day, meal), colors = done ? page.style.colors : NO
   const feed = who => { if (!done) meals.add({ on: day, meal, who, at: t }) }, latest = [...meals].sort((a, b) => b.at - a.at)[0], hours = latest ? Math.floor((t - latest.at) / 36e5) : null
-  const week = Array.from({ length: 7 }, (_, i) => today(i - 6)), eaten = meals.length * cat.grams, tins = Math.ceil(cat.grams * 14 / cat.tin)
+  const week = Array.from({ length: 7 }, (_, i) => today(i - 6)), eaten = meals.length * cat.grams, tins = Math.ceil(cat.grams * 28 / cat.tin)
   const Flow = screen.narrow ? Col : Row
   return (
     <Styled with={{ colors }}>
@@ -33,7 +33,7 @@ export default function FedTheCat() {
         <Flow w="fill" grow={1} gap={24} align={screen.narrow ? 'start' : 'center'}>
           <Col grow={!screen.narrow} gap={screen.narrow ? 14 : 20}>
             <Text font="black" size={screen.narrow ? 76 : 168} leading={0.9} track={screen.narrow ? -3 : -7}>{done ? 'Fed.' : 'Not yet.'}</Text>
-            <Text size={screen.narrow ? 19 : 26} maxW={560} leading={1.3}>{done ? `${done.who} gave ${cat.grams} g at ${clock(done.at)}. ${meal ? 'Nothing more until morning.' : 'Dinner is next.'}` : hours === null ? 'No meal on record.' : `Last meal ${hours} hours ago, from ${latest.who}. Who is doing it?`}</Text>
+            <Text size={screen.narrow ? 19 : 26} maxW={560} leading={1.3}>{done ? `${done.who} gave ${cat.grams} g at ${clock(done.at)}. ${meal ? 'Nothing more until morning.' : 'Dinner is next.'}` : hours === null ? 'No meal on record.' : `Last meal ${hours} ${hours === 1 ? 'hour' : 'hours'} ago, from ${latest.who}. Who is doing it?`}</Text>
             <Row wrap gap={10}>{done ? <Button size="lg" icon="undo" onPress={() => meals.remove(done.id)}>That was a mistake</Button> : people.map(p => <Button key={p} size="lg" h={56} pad={[28, 0]} kind="primary" onPress={() => feed(p)}>{p} fed</Button>)}</Row>
           </Col>
           <Cat full={!!done} w={screen.narrow ? 300 : 400} />
@@ -42,7 +42,7 @@ export default function FedTheCat() {
           {week.map(d => (
             <Col key={d} grow gap={6}>
               <Text weight={d === day ? 700 : 400}>{DAYS[new Date(d).getUTCDay()]}</Text>
-              {[0, 1].map(m => { const x = get(d, m), later = d === day && m > meal; return <Text key={m} size={screen.narrow ? 14 : 17} lines={1} color={x ? 'text' : 'muted'}>{x ? x.who : later ? 'later' : 'missed'}</Text> })}
+              {[0, 1].map(m => { const x = get(d, m), later = d === day && m >= meal; return <Text key={m} size={screen.narrow ? 14 : 17} lines={1} color={x ? 'text' : 'muted'}>{x ? x.who : later ? m > meal ? 'later' : 'now' : 'missed'}</Text> })}
             </Col>
           ))}
         </Row>

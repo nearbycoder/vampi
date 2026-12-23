@@ -27,7 +27,7 @@ export default function BeeFrames() {
   }
   if (!h) return <Page><Empty icon="flower" title="No hives yet" action={<Button kind="primary" onPress={add}>Add a hive</Button>} /></Page>
   // A cell here stands for a patch of about 60 real cells on both sides; a full frame of honey is 2.2 kg.
-  const count = k => frames.join('').split(String(k)).length - 1, honey = count(1) / (COLS * ROWS) * 2.2, brood = (count(3) + count(4)) / (COLS * ROWS), winter = 14
+  const count = k => frames.join('').split(String(k)).length - 1, honey = count(1) / (COLS * ROWS) * 2.2, brood = (count(3) + count(4)) / (COLS * ROWS), winter = 18
   const say = !h.queen && !count(4) ? 'No queen and no eggs' : !h.queen ? 'Eggs, but no queen seen' : brood > frames.length * 0.45 ? 'Short of room, may swarm' : honey < 3 ? 'Little honey, feed them' : 'A sound colony'
   const FW = screen.narrow ? screen.width - 28 : Math.min(720, screen.width - 470), Flow = screen.narrow ? Col : Row
   return (

@@ -40,7 +40,7 @@ export default function BoatHire() {
                   {first <= 0 && first + days > 0 && <Rect x={c * -first} y={0} w={c} h={rh} fill="surface" opacity={0.45} />}
                   {hires.where({ boat: b.id }).map(h => { const x = (at(h.from) - first) * c, ww = h.days * c; if (x + ww <= 0 || x >= w) return null; const light = b.ink === '#f2b61d', name = h.who.length * 7.4 < ww - 44 ? h.who : h.who.split(' ').at(-1); return (
                     <Fragment key={h.id}><Path d={hull(x + 3, mid - hh / 2, ww - 6, hh)} fill={b.ink} motion="smooth" />{ww > c * 1.5 && <Path d={hull(x + 14, mid - hh / 2 + 6, ww - 28, hh - 12)} stroke="#ffffff" strokeW={1.2} opacity={0.5} />}
-                      {name.length * 7 < ww - 20 && <Label x={Math.max(ww / 2 + x, Math.min(40, x + ww - 30))} y={mid} anchor="center" base="middle" size={13} weight={600} color={light ? '#0b3340' : '#ffffff'} font="geo">{name}</Label>}</Fragment>) })}
+                      {name.length * 7.4 < Math.min(x + ww, w) - Math.max(x, 0) - 20 && <Label x={(Math.max(x, 0) + Math.min(x + ww, w)) / 2} y={mid} anchor="center" base="middle" size={13} weight={600} color={light ? '#0b3340' : '#ffffff'} font="geo">{name}</Label>}</Fragment>) })}
                 </>) }}
             </Draw>
           </Row>

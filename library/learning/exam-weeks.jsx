@@ -39,7 +39,7 @@ export default function ExamWeeks() {
         <Button kind="primary" icon="plus" onPress={() => setAdding(true)}>Exam</Button>
       </Row>
       <Col w="fill" gap={0}>
-        <Draw w="fill" h={34}>{({ w }) => Array.from({ length: shown }, (_, i) => { const d = new Date(t + i * DAY), k = w / shown, sun = d.getUTCDay() === 1 || i === 0; return <Fragment key={i}><Label x={(i + 0.5) * k} y={30} anchor="center" size={11} weight={i === 0 ? 700 : 400}>{WD[d.getUTCDay()]}</Label>{sun && <Label x={(i + 0.5) * k - 5} y={12} size={12} weight={700}>{i === 0 ? 'Today' : `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`}</Label>}</Fragment> })}</Draw>
+        <Draw w="fill" h={34}>{({ w }) => Array.from({ length: shown }, (_, i) => { const d = new Date(t + i * DAY), k = w / shown, sun = d.getUTCDay() === 1 || i === 0; return <Fragment key={i}><Label x={(i + 0.5) * k} y={30} anchor="center" size={11} weight={i === 0 ? 700 : 400}>{WD[d.getUTCDay()]}</Label>{sun && <Label x={Math.min((i + 0.5) * k - 5, w - 38)} y={12} size={12} weight={700}>{i === 0 ? 'Today' : `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`}</Label>}</Fragment> })}</Draw>
         {plans.map(({ e, p }) => {
           const most = Math.max(1, ...p)
           return (

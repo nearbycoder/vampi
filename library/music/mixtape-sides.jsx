@@ -54,7 +54,7 @@ export default function MixtapeSides() {
             <Row w="fill" h={8} gap={2}>{list.map((x, i) => <Col key={x.id} grow={x.secs} h={8} bg={STRIPES[i % 3]} />)}{rest > 0 && <Col grow={rest} h={8} bg="raised" />}</Row>
             {list.map((x, i) => (
               <Col key={x.id} w="fill" gap={0} border="line" borders="b">
-                <Row w="fill" gap={8} h={n ? 42 : 44} onPress={() => { setSide(s); setOpen(open === x.id ? null : x.id) }} label={x.title}><Text grow lines={1} font="hand" size={23} weight={600} leading={1.1}>{i + 1}. {x.title}  <Text weight={400} color="muted" size={19}>{x.by}</Text></Text><Text font="hand" size={20}>{time(x.secs)}</Text></Row>
+                <Row w="fill" gap={8} h={n ? 42 : 44} onPress={() => { setSide(s); setOpen(open === x.id ? null : x.id) }} label={x.title}><Text grow lines={1} font="hand" size={n ? 23 : 21} weight={600} leading={1.1}>{i + 1}. {x.title}  <Text weight={400} color="muted" size={n ? 19 : 16}>{x.by}</Text></Text><Text font="hand" size={20}>{time(x.secs)}</Text></Row>
                 {open === x.id && <Row w="fill" gap={4} pad={[0, 0, 8, 0]} enter="fade"><Button size="sm" onPress={() => songs.put(x.id, { side: s === 'A' ? 'B' : 'A' })}>To side {s === 'A' ? 'B' : 'A'}</Button><Space /><Button size="sm" icon="chevron-up" label="Earlier" onPress={() => move(list, i, -1)} /><Button size="sm" icon="chevron-down" label="Later" onPress={() => move(list, i, 1)} /><Button size="sm" icon="trash" label="Remove song" onPress={() => songs.remove(x.id)} /></Row>}
               </Col>
             ))}

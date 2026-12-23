@@ -3,7 +3,7 @@ export const page = { title: 'Lot list', icon: 'home', about: 'Everything worth 
   fonts: { body: 'serif', title: 'didone' }, radius: { control: 0, card: 0 }, sizes: { sm: 14, md: 16, lg: 19 } } }
 const lot = (name, room, paid, year, keeps, note, proof) => ({ name, room, paid, year, keeps, note, proof })
 export const samples = { './lots': [
-  lot('Upright piano, Bechstein', 'Living room', 4200, 2011, 'holds', 'Serial 148 220, restrung 2019', true), lot('Road bicycle, steel', 'Hall', 1850, 2021, 'wears', 'Frame no. on the bottom bracket', true), lot('Laptop, 14 inch', 'Study', 2100, 2024, 'fades', 'Bought for work, own money', true),
+  lot('Upright piano, walnut', 'Living room', 4200, 2011, 'holds', 'Serial 148 220, restrung 2019', true), lot('Road bicycle, steel', 'Hall', 1850, 2021, 'wears', 'Frame no. on the bottom bracket', true), lot('Laptop, 14 inch', 'Study', 2100, 2024, 'fades', 'Bought for work, own money', true),
   lot('Grandmother’s ring', 'Bedroom', 1600, 1998, 'grows', 'Sapphire, two small diamonds', false), lot('Oak dining table, eight chairs', 'Kitchen', 3100, 2016, 'wears', '', true), lot('Camera and three lenses', 'Study', 2750, 2020, 'fades', '35, 50 and 85 mm', false), lot('Washing machine', 'Cellar', 780, 2022, 'fades', '', true), lot('Etching, harbour at dusk', 'Living room', 650, 2008, 'grows', 'Numbered 14 of 60, signed', false)] }
 // What a year does to the value: the way insurers count, roughly.
 const KEEPS = { fades: ['Loses value fast', 0.8], wears: ['Wears slowly', 0.93], holds: ['Keeps its value', 1], grows: ['Gains value', 1.03] }

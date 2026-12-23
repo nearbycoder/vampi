@@ -2,8 +2,8 @@ export const page = { title: 'Scale keyboard', icon: 'keyboard', about: 'Every m
   dark: true, colors: { bg: '#0e0d0f', surface: '#17161a', raised: '#232127', line: '#343139', text: '#f4efe4', muted: '#9b948a', accent: '#d2a856', onAccent: '#1b1408' },
   fonts: { body: 'geo', title: 'geo' }, radius: { control: 999, card: 0 } } }
 export const samples = { './played': [
-  { root: 0, mode: 0, day: '2026-12-22' }, { root: 7, mode: 0, day: '2026-12-22' }, { root: 2, mode: 1, day: '2026-12-21' }, { root: 9, mode: 5, day: '2026-12-21' }, { root: 5, mode: 0, day: '2026-12-19' },
-  { root: 7, mode: 4, day: '2026-12-17' }, { root: 4, mode: 5, day: '2026-12-12' }, { root: 10, mode: 0, day: '2026-12-09' }, { root: 2, mode: 0, day: '2026-12-02' }, { root: 9, mode: 1, day: '2026-11-28' } ] }
+  { root: 0, mode: 0, day: today(-1) }, { root: 7, mode: 0, day: today(-1) }, { root: 2, mode: 1, day: today(-2) }, { root: 9, mode: 5, day: today(-2) }, { root: 5, mode: 0, day: today(-4) },
+  { root: 7, mode: 4, day: today(-6) }, { root: 4, mode: 5, day: today(-11) }, { root: 10, mode: 0, day: today(-14) }, { root: 2, mode: 0, day: today(-21) }, { root: 9, mode: 1, day: today(-25) } ] }
 const MODES = [['Major', '0 2 4 5 7 9 11'], ['Dorian', '0 2 3 5 7 9 10'], ['Phrygian', '0 1 3 5 7 8 10'], ['Lydian', '0 2 4 6 7 9 11'], ['Mixolydian', '0 2 4 5 7 9 10'], ['Minor', '0 2 3 5 7 8 10'], ['Harmonic minor', '0 2 3 5 7 8 11'], ['Blues', '0 3 5 6 7 10']].map(([name, s]) => ({ name, steps: s.split(' ').map(Number) }))
 const ROOTS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'], WHITE = [0, 2, 4, 5, 7, 9, 11], LETTERS = 'CDEFGAB'
 // Seven-note scales take one letter for each step, so that F# major has an E# and not an F.

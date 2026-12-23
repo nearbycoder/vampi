@@ -5,7 +5,7 @@ export const samples = { './moves': [
   { kid: 'Ella', jar: 'save', sum: 34.5, on: today(-40), why: 'Birthday from Grandpa' }, { kid: 'Ella', jar: 'spend', sum: 6, on: today(-40), why: 'Pocket money' }, { kid: 'Ella', jar: 'give', sum: 4.5, on: today(-40), why: 'Pocket money' }, { kid: 'Ella', jar: 'spend', sum: -2.8, on: today(-12), why: 'Stickers' }, { kid: 'Ella', jar: 'save', sum: 7.5, on: today(-9), why: 'Pocket money' },
   { kid: 'Jonas', jar: 'save', sum: 11, on: today(-30), why: 'Pocket money' }, { kid: 'Jonas', jar: 'spend', sum: 9.4, on: today(-30), why: 'Pocket money' }, { kid: 'Jonas', jar: 'give', sum: 2, on: today(-30), why: 'Pocket money' }] }
 const JARS = { save: ['Save', '#2f7ec2', '#8cc3ef'], spend: ['Spend', '#e2542f', '#f6a58c'], give: ['Give', '#2f8f5b', '#8fd0a9'] }
-const KIDS = { Ella: { week: 5, split: [50, 40, 10], goal: 'Roller skates', cost: 59 }, Jonas: { week: 3, split: [40, 50, 10], goal: 'Lego fire boat', cost: 35 } }
+const KIDS = { Ella: { week: 5, split: [50, 40, 10], goal: 'Roller skates', cost: 59 }, Jonas: { week: 3, split: [40, 50, 10], goal: 'Model fire boat', cost: 35 } }
 const money = n => (n < 0 ? '−' : '') + '€' + Math.abs(n).toFixed(2)
 
 // A jar filled with coins up to the goal, or up to twenty when there is none.

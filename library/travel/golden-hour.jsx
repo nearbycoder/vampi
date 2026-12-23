@@ -36,7 +36,7 @@ export default function Golden() {
           {alt > -4 && <Circle cx={x(hour)} cy={y(alt)} r={small ? 54 : 84} fill="#fff1c4" opacity={0.28} />}
             <Circle cx={x(hour)} cy={y(alt)} r={small ? 26 : 38} fill={alt < 8 ? '#ff7a2f' : '#fff3b8'} />
           <Path d={`M0 ${base}` + Array.from({ length: 13 }, (_, j) => `Q${(j + .5) * W / 13} ${base - 14 - (j * 37 % 23)} ${(j + 1) * W / 13} ${base - (j * 13 % 9)}`).join('') + `V${H}H0Z`} fill={night ? '#0e1128' : '#4a2417'} />
-          {[0, 1, 2, 3, 4, 5, 6, 7].map(j => { const h = Math.ceil(from / 3) * 3 + j * 3; return <Label key={j} x={x(h)} y={H - 16} anchor="center" size={13} color="#ffe2c2">{hm(h)}</Label> })}
+          {[0, 1, 2, 3, 4, 5, 6, 7].map(j => { const h = Math.ceil(from / 3) * 3 + j * 3; return x(h) > 20 && x(h) < W - 20 && <Label key={j} x={x(h)} y={H - 16} anchor="center" size={13} color="#ffe2c2">{hm(h)}</Label> })}
         </Draw>
         <Col x={small ? 20 : 56} y={small ? 22 : 40} w={small ? W - 40 : 620} gap={2}><Text font="title" size={small ? 44 : 76} weight={500} leading={1} color={ink}>{say}</Text>
           <Text size={18} color={ink}>{hm(hour)} in {p.name} at UTC {p.zone < 0 ? '−' : '+'}{Math.abs(p.zone)}, sun {Math.round(Math.abs(alt))}° {alt < 0 ? 'below the horizon' : 'high'}</Text></Col>
