@@ -1,0 +1,201 @@
+/// Arguments against a tool's JSON schema, before anything is sent. What is wrong is said in one line,
+/// with what would be right.
+namespace spell
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+priv fn word_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+priv fn list_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    out
+}
+
+priv fn items_at(v: std.json.Value, key: str) -> Vec<std.json.Value> { list_of(field(v, key)) }
+
+priv fn texts_at(v: std.json.Value, key: str) -> Vec<str> { [x.as_str() ?? "" for x in items_at(v, key)] }
+
+priv fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out
+}
+
+/// `type`, which may be one word or several.
+priv fn types_of(s: std.json.Value) -> Vec<str> {
+    let t = field(s, "type")
+    let out = if t is .Str { value } { [value.clone()] } else { [x.as_str() ?? "" for x in list_of(t)] }
+    if out.len() > 0 && !out.contains("null") && (s.get_view("nullable") is .Some(n)) { if n.as_bool() ?? false { out.push("null") } }
+    out
+}
+
+/// `#/$defs/x` inside `root`. Schemas elsewhere are never fetched.
+priv fn follow_ref(root: std.json.Value, ref: str) -> Option<std.json.Value> {
+    if ref == "#" { return .Some(root.clone()) }
+    if !ref.starts_with("#/") { return .None }
+    let at = root.clone()
+    let path: str = ref[2..ref.len()].clone()
+    for part in path.split("/") {
+        let key = part.replace("~1", "/").replace("~0", "~")
+        let next = if at.get_view(key) is .Some(x) { x.to_owned() } else { return .None }
+        at = next
+    }
+    .Some(at)
+}
+
+/// How deep a schema is followed. One that refers to itself is as deep as the value it describes.
+priv const DEEP: u64 = 40
+
+/// What is wrong with `v`, or blank. `path` is where it is, such as `labels[0]`.
+priv fn check(v: std.json.Value, s: std.json.Value, root: std.json.Value, path: str, deep: u64) -> str {
+    if deep > DEEP { return "" }
+    if s is .Bool { value } { return if value { "" } else { "$path is not taken" } }
+    let ref = word_at(s, "$$ref")
+    if ref.len() > 0 {
+        if follow_ref(root, ref) is .Some(to) { let bad = check(v, to, root, path, deep + 1); if bad.len() > 0 { return bad } }
+    }
+    let choices = items_at(s, "enum")
+    if choices.len() > 0 {
+        let code = v.encode()
+        let ok = for c in choices { if c.encode() == code { break true } } else { false }
+        if !ok {
+            let near = if v is .Str { value } { nearest(value, [c.as_str() ?? "" for c in choices]) } else { "" }
+            let shown = [c.encode() for c in choices]
+            if shown.len() > 30 { shown.truncate(30); shown.push("…") }
+            return "$path must be one of ${std.text.join(shown, ", ")}, not ${brief_value(v)}${if near.len() > 0 { ". Did you mean \"$near\"?" } else { "" }}"
+        }
+    }
+    if s.get_view("const") is .Some(c) { if c.encode() != v.encode() { return "$path must be ${c.encode()}, not ${brief_value(v)}" } }
+    let kinds = types_of(s)
+    if kinds.len() > 0 && !fits(v, kinds) { return "$path must be ${std.text.join([kind_word(k) for k in kinds], " or ")}, not ${brief_value(v)}${hint(v, kinds)}" }
+    for k in ["anyOf", "oneOf"] {
+        let any = items_at(s, k)
+        if any.len() == 0 { continue }
+        let first = ""
+        let ok = for a in any {
+            let bad = check(v, a, root, path, deep + 1)
+            if bad.len() == 0 { break true }
+            // The most telling answer is from the choice that got furthest into the value.
+            if first.len() == 0 || (bad.contains(".") && !first.contains(".")) { first = bad }
+        } else { false }
+        if !ok { return if any.len() == 1 { first } else { "$path fits none of ${ts_type(s, root, 1)}: $first" } }
+    }
+    for a in items_at(s, "allOf") { let bad = check(v, a, root, path, deep + 1); if bad.len() > 0 { return bad } }
+    match v {
+        .Str { value } => {
+            let n = letters(value)
+            if limit(s, "minLength") is .Some(m) { if n.to_f64() < m { return if n == 0 { "$path must not be blank" } else { "$path must have at least ${number_text(m)} letters and has $n" } } }
+            if limit(s, "maxLength") is .Some(m) { if n.to_f64() > m { return "$path may have at most ${number_text(m)} letters and has $n" } }
+        }
+        .Number { .. } => {
+            let n = v.as_f64() ?? 0.0
+            if limit(s, "minimum") is .Some(m) { if n < m { return "$path must be at least ${number_text(m)}, not ${v.encode()}" } }
+            if limit(s, "maximum") is .Some(m) { if n > m { return "$path may be at most ${number_text(m)}, not ${v.encode()}" } }
+            if limit(s, "exclusiveMinimum") is .Some(m) { if n <= m { return "$path must be more than ${number_text(m)}, not ${v.encode()}" } }
+            if limit(s, "exclusiveMaximum") is .Some(m) { if n >= m { return "$path must be less than ${number_text(m)}, not ${v.encode()}" } }
+        }
+        .List { items } => {
+            if limit(s, "minItems") is .Some(m) { if items.len().to_f64() < m { return "$path needs at least ${number_text(m)} ${if m == 1.0 { "item" } else { "items" }}" } }
+            if limit(s, "maxItems") is .Some(m) { if items.len().to_f64() > m { return "$path may have at most ${number_text(m)} items and has ${items.len()}" } }
+            if s.get_view("items") is .Some(of) {
+                for i in 0..items.len() { let bad = check(items.get(i), of, root, nth(path, i), deep + 1); if bad.len() > 0 { return bad } }
+            }
+        }
+        .Object { keys, values } => {
+            let props = field(s, "properties")
+            for n in texts_at(s, "required") { if v.get_view(n) is .None { return "${inside(path, n)} is missing (${ts_type(field(props, n), root, 1)})" } }
+            let open = s.get_view("additionalProperties")
+            let known = keys_of(props)
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                if props.get_view(k) is .Some(p) {
+                    let bad = check(values.get(i), p, root, inside(path, k), deep + 1)
+                    if bad.len() > 0 { return bad }
+                    continue
+                }
+                if open is .Some(more) {
+                    if more is .Object { .. } { let bad = check(values.get(i), more, root, inside(path, k), deep + 1); if bad.len() > 0 { return bad }; continue }
+                    if more.as_bool() ?? true { continue }
+                }
+                // A name nobody declared does nothing over there, so it is most likely a slip. Schemas that
+                // say nothing about the inside of a value, or put it together from parts, are left alone.
+                if known.len() == 0 || s.get_view("patternProperties").is_some() || s.get_view("allOf").is_some() || s.get_view("anyOf").is_some() || s.get_view("oneOf").is_some() { continue }
+                let near = nearest(k, known)
+                return "there is no ${inside(path, k)}${if near.len() > 0 { ". Did you mean `$near`?" } else { ", only ${std.text.join(["`$n`" for n in known], ", ")}" }}"
+            }
+        }
+        _ => {}
+    }
+    ""
+}
+
+/// The place of `key` within `path`, both as they are shown: `` `a` `` and `b` as `` `a.b` ``.
+priv fn inside(path: str, key: str) -> str {
+    if path == "the arguments" { return "`$key`" }
+    let bare = if path.starts_with("`") && path.ends_with("`") { path[1..path.len() - 1].clone() } else { path.replace("`", "") }
+    "`$bare.$key`"
+}
+
+priv fn nth(path: str, i: u64) -> str { if path.ends_with("`") { "${path[0..path.len() - 1]}[$i]`" } else { "${path}[$i]" } }
+
+priv fn limit(s: std.json.Value, key: str) -> Option<f64> { if s.get_view(key) is .Some(x) { x.as_f64() } else { .None } }
+
+priv fn number_text(n: f64) -> str { if n < 9.0e15 && n > -9.0e15 && n == n.to_i64().to_f64() { "${n.to_i64()}" } else { "$n" } }
+
+priv fn letters(s: str) -> u64 { let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+priv fn fits(v: std.json.Value, kinds: Vec<str>) -> bool {
+    for k in kinds {
+        let ok = match v {
+            .Null => k == "null",
+            .Bool { .. } => k == "boolean",
+            .Number { .. } => k == "number" || (k == "integer" && whole(v)),
+            .Str { .. } => k == "string",
+            .List { .. } => k == "array",
+            .Object { .. } => k == "object",
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn whole(v: std.json.Value) -> bool {
+    let n = v.as_f64() ?? 0.5
+    n > 9.0e15 || n < -9.0e15 || n == n.to_i64().to_f64()
+}
+
+priv fn kind_word(k: str) -> str {
+    match k {
+        "string" => "text",
+        "integer" => "a whole number",
+        "number" => "a number",
+        "boolean" => "true or false",
+        "array" => "a list",
+        "object" => "an object",
+        _ => k.clone(),
+    }
+}
+
+/// A value short enough for an error.
+priv fn brief_value(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, .. } => if keys.len() == 0 { "an empty object" } else { "an object" },
+        .List { items } => "a list of ${items.len()}",
+        _ => { let code = v.encode(); if code.len() > 60 { "${code[0..code.floor_char_boundary(60)]}…" } else { code } }
+    }
+}
+
+priv fn hint(v: std.json.Value, kinds: Vec<str>) -> str {
+    match v {
+        .Object { keys, .. } => if keys.len() == 0 { ". If it is a promise, `await` it first; a date goes as `.toISOString()`" } else { "" },
+        .Str { .. } => if kinds.contains("number") || kinds.contains("integer") { ". Use `Number(…)`" } else if kinds.contains("array") { ". Put it in `[…]`" } else { "" },
+        .Number { .. } => if kinds.contains("string") { ". Use `String(…)`" } else { "" },
+        _ => "",
+    }
+}

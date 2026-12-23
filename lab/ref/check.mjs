@@ -11,7 +11,7 @@ import { files as all, ROOT } from './files.mjs'
 import { open, parse, walk } from './runtime.mjs'
 import { pageHtml, body, ICON, FACES } from './html.mjs'
 import { trust } from './trusted.mjs'
-// --deep opens every dialog and menu and looks at those as well.
+// --deep opens every dialog and menu, and what unfolds in the page, and looks at those as well.
 import { PRIMS, SHAPES, HOOKS, NAMES, METHODS, SYNTAX } from './words.mjs'
 
 export const read = (src, id, kit) => {
@@ -79,6 +79,10 @@ const LOOK = () => {
   const lines = [], tree = document.createTreeWalker(document.querySelector('#v'), 4), range = document.createRange()
   for (let t; t = tree.nextNode();) { const el = t.parentElement; if (!t.data.trim() || el.closest('[data-still], .md, pre, textarea, option')) continue; let o = 1; for (let e = el; e; e = e.parentElement) o *= +getComputedStyle(e).opacity; if (o < .4) continue
     for (const m of t.data.matchAll(/[\p{L}\p{N}]{2,16}/gu)) { range.setStart(t, m.index); range.setEnd(t, m.index + m[0].length); if (/\S{24}/.test(t.data.slice(Math.max(0, m.index - 24), m.index + 24))) continue; const r = [...range.getClientRects()].filter(r => r.width > 1); if (r.length > 1 && Math.abs(r[0].top - r[r.length - 1].top) > 4 && r[0].bottom > 0 && r[0].top < innerHeight) { say(`breaks the word "${m[0]}"`, el); break } }
+    // Words cut by the edge of a drawing or by a box that clips; what scrolls or ends in dots is meant to be, and so are the digits of a counter that rolls.
+    range.selectNodeContents(t); if (t.data.trim().length > 1 && getComputedStyle(el).textOverflow !== 'ellipsis' && !getComputedStyle(el).webkitLineClamp.match(/\d/)) for (const r of range.getClientRects()) { if (r.width < 4 || r.height < 6) continue
+      for (let e = el.parentElement, was = el; e && e.id !== 'v'; was = e, e = e.parentElement) { const s = getComputedStyle(e); if (/auto|scroll/.test(s.overflowY + s.overflowX)) break; if (s.overflowX !== 'hidden' && s.overflowX !== 'clip') continue
+        const b = e.getBoundingClientRect(); if (r.bottom <= b.top || r.top >= b.bottom || r.right <= b.left || r.left >= b.right) break; if (r.bottom - b.bottom > r.height * .4 || b.top - r.top > r.height * .4 || r.right - b.right > 5 || b.left - r.left > 5) say('is cut by the edge of its box', el); break } }
     range.selectNodeContents(t); for (const r of range.getClientRects()) if (r.width > 4 && r.height > 6 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= W) lines.push({ el, x: r.left + 1, X: r.right - 1, y: r.top + r.height * .3, Y: r.bottom - r.height * .3 }) }
   for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) { const a = lines[i], b = lines[j]; if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue
     const w = Math.min(a.X, b.X) - Math.max(a.x, b.x), h = Math.min(a.Y, b.Y) - Math.max(a.y, b.y); if (w < 3 || h < 1 || w * h < .15 * Math.min((a.X - a.x) * (a.Y - a.y), (b.X - b.x) * (b.Y - b.y))) continue
@@ -129,7 +133,7 @@ if (process.argv[1] === import.meta.filename) {
         bad.push(...trust(e))
         // --deep: what opens over the page is looked at too, each from a fresh start.
         if (b && deep) { const l = [], has = e => { let y = false; each(e.tree.kids, n => { if (n.t === 'layer') y = true }); return y }, first = make(); if (!has(first)) each(first.tree.kids, n => n.on?.press !== undefined && l.length < 60 && l.push(n))
-          for (const { k, label, t } of l) { const e = make(); let m; each(e.tree.kids, x => { if (x.k === k) m ??= x }); try { e.fire(m.on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() } catch { continue } if (!has(e)) continue
+          for (const { k, label, t } of l) { const e = make(), count = () => { let c = 0; each(e.tree.kids, () => c++); return c }, before = count(); let m; each(e.tree.kids, x => { if (x.k === k) m ??= x }); try { e.fire(m.on.press, { x: 5, y: 5, w: 40, h: 40 }); e.draw() } catch { continue } if (!has(e) && count() < before + 4) continue // nothing opened or unfolded
             const p = await b.newPage({ viewport: { width, height } }); await paint(e, p); const found = await p.evaluate(LOOK); bad.push(...found.map(f => `${name}, after pressing ${label ?? t}: ${f}`)); if (found.length) await p.screenshot({ path: `${ROOT}/lab/out/${id.replaceAll('/', '-')}--deep-${name}.png` }); await p.close() } }
         const S = e.exportsOf(id)?.states ?? {}
         // A few at a time: most of it is waiting for Chrome.

@@ -179,6 +179,12 @@ priv struct LabelState {
     mode_acc: u32
     mode_carry: u32
     crossed: u32
+    /// Labels of values that were used up where their label could not follow, such as text turned into
+    /// a typed array's bytes. The host hears of them in [[lbl_flush_spilled]].
+    spilled: u32
+    /// The union of every label in the run, and how many sets there were when it was made.
+    every: u32
+    every_at: u64
     has_aborted: bool
     aborted: Diagnostic
     sites: Map<u64, u64>
@@ -245,6 +251,9 @@ priv fn lbl_state_new() -> LabelState {
         mode_acc: 0u32
         mode_carry: 0u32
         crossed: 0u32
+        spilled: 0u32
+        every: 0u32
+        every_at: 0u64
         has_aborted: false
         aborted: diag_new(DIAG_EXECUTION_FAILURE, "")
         sites: Map.new<u64, u64>()
@@ -1195,31 +1204,107 @@ priv fn lbl_slot_to_host_json(vm: Vm, s: Slot, depth: u32, max_depth: u32, mut o
     true
 }
 
-/// Checks whether a value (or anything nested in it) holds any `TAG_LBL` slot.
+/// How many values a walk over a tree looks at. Shared parts are met once for each way to them, so a
+/// small program can write a tree that has more of them than anyone can count.
+priv const LBL_WALK: u64 = 200000u64
+
+/// Whether a value, or anything nested in it, holds a labeled one. A tree too large to walk counts as
+/// one that does.
 priv fn lbl_tree_has_labels(vm: Vm, s: Slot, depth: u32) -> bool {
-    if depth > vm.limits.max_value_depth { return false }
+    let left: u64 = LBL_WALK
+    lbl_tree_scan(vm, s, depth, mut left)
+}
+
+priv fn lbl_tree_scan(vm: Vm, s: Slot, depth: u32, mut left: u64) -> bool {
     if val_is_lbl(s) { return true }
-    if !val_is_obj(s) { return false }
+    if !val_is_obj(s) || depth > vm.limits.max_value_depth { return false }
+    if left == 0u64 { return true }
+    left -= 1u64
     let oid: u64 = val_as_id(s).to_u64()
     if oid >= vm.heap.objs.len() { return false }
-    let kind: u8 = vm.heap.objs[oid].kind
-    if kind == KIND_ARRAY {
+    if vm.heap.objs[oid].kind == KIND_ARRAY {
         let p: u64 = vm.heap.objs[oid].payload.to_u64()
         if p < vm.heap.arrays.len() {
             for i in 0..vm.heap.arrays[p].len() {
-                if lbl_tree_has_labels(vm, vm.heap.arrays[p][i], depth + 1u32) { return true }
+                if lbl_tree_scan(vm, vm.heap.arrays[p][i], depth + 1u32, mut left) { return true }
             }
         }
         return false
     }
-    let props_n: u64 = vm.heap.objs[oid].props.len()
-    for i in 0..props_n {
+    for i in 0..vm.heap.objs[oid].props.len() {
         let pr: Prop = vm.heap.objs[oid].props[i]
         if (pr.flags & PROP_ENUM) != 0u8 && (pr.flags & PROP_ACCESSOR) == 0u8 && !pr.is_sym {
-            if lbl_tree_has_labels(vm, pr.val, depth + 1u32) { return true }
+            if lbl_tree_scan(vm, pr.val, depth + 1u32, mut left) { return true }
         }
     }
     false
+}
+
+/// The union of every label `s` and what is nested in it carry, or of all there are when the tree is
+/// too large to walk.
+priv fn lbl_tree_set(mut vm: Vm, s: Slot) -> u32 {
+    let sets: Vec<u32> = []
+    let left: u64 = LBL_WALK
+    lbl_tree_sets(vm, s, 0u32, mut left, mut sets)
+    if left == 0u64 {
+        lbl_spill_all(mut vm)
+        return vm.labels.every
+    }
+    let out: u32 = 0u32
+    for i in 0..sets.len() { out = lbl_union(mut vm, out, sets[i]) }
+    out
+}
+
+priv fn lbl_tree_sets(vm: Vm, s: Slot, depth: u32, mut left: u64, mut sets: Vec<u32>) {
+    let pair: (Slot, u32) = if val_is_lbl(s) { lbl_unlabel(vm, s) } else { (s, 0u32) }
+    if pair.1 != 0u32 && !sets.contains(pair.1) { sets.push(pair.1) }
+    if !val_is_obj(pair.0) || left == 0u64 || depth > vm.limits.max_value_depth { return }
+    left -= 1u64
+    let oid: u64 = val_as_id(pair.0).to_u64()
+    if oid >= vm.heap.objs.len() { return }
+    if vm.heap.objs[oid].kind == KIND_ARRAY {
+        let p: u64 = vm.heap.objs[oid].payload.to_u64()
+        if p >= vm.heap.arrays.len() { return }
+        for i in 0..vm.heap.arrays[p].len() { lbl_tree_sets(vm, vm.heap.arrays[p][i], depth + 1u32, mut left, mut sets) }
+        return
+    }
+    for i in 0..vm.heap.objs[oid].props.len() {
+        let pr: Prop = vm.heap.objs[oid].props[i]
+        if (pr.flags & PROP_ACCESSOR) == 0u8 { lbl_tree_sets(vm, pr.val, depth + 1u32, mut left, mut sets) }
+    }
+}
+
+/// Notes that a value with `set` was used where its label ends.
+priv fn lbl_spill(mut vm: Vm, set: u32) {
+    if set != 0u32 && vm.labels.cfg.enabled { vm.labels.spilled = lbl_union(mut vm, vm.labels.spilled, set) }
+}
+
+/// Notes that something happened that may have depended on any labeled value there is, such as an
+/// error of the engine's own that the program can catch.
+priv fn lbl_spill_all(mut vm: Vm) {
+    if !vm.labels.live { return }
+    let n: u64 = vm.labels.table.sets.len()
+    if vm.labels.every_at != n {
+        let names: Vec<str> = []
+        for i in 0..n {
+            if vm.labels.table.sets[i].kind != LBL_SET_FLAT { continue }
+            for j in 0..vm.labels.table.sets[i].labels.len() {
+                if !names.contains(vm.labels.table.sets[i].labels[j]) { names.push(vm.labels.table.sets[i].labels[j].clone()) }
+            }
+        }
+        vm.labels.every = lbl_intern(mut vm, names)
+        vm.labels.every_at = vm.labels.table.sets.len()
+    }
+    lbl_spill(mut vm, vm.labels.every)
+}
+
+/// Tells the host about labels that ended inside the program, as one decision. Called before anything
+/// leaves the program and before it stops, so that no value gets out without them.
+priv fn lbl_flush_spilled(mut vm: Vm) needs { ps.Host, ps.OsAbi } {
+    let set: u32 = vm.labels.spilled
+    if set == 0u32 { return }
+    vm.labels.spilled = 0u32
+    let _ = lbl_decide(mut vm, DEC_BUILTIN, set, "conversion")
 }
 
 /// Converts a parsed JS object tree into labeled slots wherever `{"__ps_labeled":true,"value":...,"labels":[...]}`
@@ -1306,43 +1391,48 @@ priv fn lbl_host_json_to_slot(mut vm: Vm, json_text: str, origin_label: str) -> 
     }
 }
 
-/// Non-mutating clone for JSON.stringify / console.log: accumulates all labels into
-/// vm.labels.crossed and returns a plain copy whenever a container holds labels, leaving the
-/// program's own objects/arrays untouched.
+/// A copy of `s` without labels, which go to `vm.labels.crossed`. What holds none is not copied, and
+/// what is shared in `s` is shared in the copy, so the copy is never larger than the original.
 priv fn lbl_clone_plain_and_collect(mut vm: Vm, s: Slot, depth: u32) -> Slot {
+    if !val_is_lbl(s) && !lbl_tree_has_labels(vm, s, depth) { return s }
+    let made: Map<u32, Slot> = Map.new<u32, Slot>()
+    lbl_clone_plain(mut vm, s, depth, mut made)
+}
+
+priv fn lbl_clone_plain(mut vm: Vm, s: Slot, depth: u32, mut made: Map<u32, Slot>) -> Slot {
     if depth > vm.limits.max_value_depth { return s }
     if val_is_lbl(s) {
         let pair: (Slot, u32) = lbl_unlabel(vm, s)
         vm.labels.crossed = lbl_union(mut vm, vm.labels.crossed, pair.1)
-        return lbl_clone_plain_and_collect(mut vm, pair.0, depth)
+        return lbl_clone_plain(mut vm, pair.0, depth, mut made)
     }
     if !val_is_obj(s) { return s }
-    if !lbl_tree_has_labels(vm, s, depth) { return s }
     let oid: u32 = val_as_id(s)
     if oid.to_u64() >= vm.heap.objs.len() { return s }
+    if made.lookup(oid) is .Some(done) { return done }
     let kind: u8 = vm.heap.objs[oid.to_u64()].kind
     if kind == KIND_ARRAY {
         let p: u64 = vm.heap.objs[oid.to_u64()].payload.to_u64()
-        if p >= vm.heap.arrays.len() { return s }
+        if p >= vm.heap.arrays.len() || (vm.heap.objs[oid.to_u64()].flags & OBJ_SPARSE) != 0u8 { return s }
         let n: u64 = vm.heap.arrays[p].len()
         let copy_id: u32 = heap_alloc_array(mut vm.heap, vm.protos.array_proto.to_i32())
+        made.insert(oid, val_obj(copy_id))
         let cp: u64 = vm.heap.objs[copy_id.to_u64()].payload.to_u64()
         for i in 0..n {
             let it: Slot = vm.heap.arrays[p][i]
-            let clean: Slot = lbl_clone_plain_and_collect(mut vm, it, depth + 1u32)
+            let clean: Slot = lbl_clone_plain(mut vm, it, depth + 1u32, mut made)
             vm.heap.arrays[cp].push(clean)
         }
         return val_obj(copy_id)
     }
     if kind == KIND_ORDINARY {
-        let copy_id: u32 = heap_alloc_obj(mut vm.heap, KIND_ORDINARY, vm.protos.object_proto.to_i32(), 0u32)
+        let copy_id: u32 = heap_alloc_obj(mut vm.heap, KIND_ORDINARY, vm.heap.objs[oid.to_u64()].proto, 0u32)
+        made.insert(oid, val_obj(copy_id))
         let props_n: u64 = vm.heap.objs[oid.to_u64()].props.len()
         for i in 0..props_n {
             let pr: Prop = vm.heap.objs[oid.to_u64()].props[i]
-            if (pr.flags & PROP_ACCESSOR) == 0u8 {
-                let clean: Slot = lbl_clone_plain_and_collect(mut vm, pr.val, depth + 1u32)
-                obj_define_prop(mut vm.heap, copy_id, pr.key, pr.is_sym, clean, pr.flags)
-            }
+            let clean: Slot = if (pr.flags & PROP_ACCESSOR) == 0u8 { lbl_clone_plain(mut vm, pr.val, depth + 1u32, mut made) } else { pr.val }
+            obj_define_prop(mut vm.heap, copy_id, pr.key, pr.is_sym, clean, pr.flags)
         }
         return val_obj(copy_id)
     }
@@ -1352,15 +1442,21 @@ priv fn lbl_clone_plain_and_collect(mut vm: Vm, s: Slot, depth: u32) -> Slot {
 /// Walks a program result value before crossing to the host: accumulates all labels into
 /// `vm.labels.crossed` and returns a plain (unlabeled) copy/view of the slot.
 priv fn lbl_strip_and_collect(mut vm: Vm, s: Slot, depth: u32) -> Slot {
+    let met: Set<u32> = Set.new<u32>()
+    lbl_strip(mut vm, s, depth, mut met)
+}
+
+/// `met` keeps a part that is shared from being walked once for every way to it.
+priv fn lbl_strip(mut vm: Vm, s: Slot, depth: u32, mut met: Set<u32>) -> Slot {
     if depth > vm.limits.max_value_depth { return s }
     if val_is_lbl(s) {
         let pair: (Slot, u32) = lbl_unlabel(vm, s)
         vm.labels.crossed = lbl_union(mut vm, vm.labels.crossed, pair.1)
-        return lbl_strip_and_collect(mut vm, pair.0, depth)
+        return lbl_strip(mut vm, pair.0, depth, mut met)
     }
     if !val_is_obj(s) { return s }
     let oid: u32 = val_as_id(s)
-    if oid.to_u64() >= vm.heap.objs.len() { return s }
+    if oid.to_u64() >= vm.heap.objs.len() || !met.insert(oid) { return s }
     let kind: u8 = vm.heap.objs[oid.to_u64()].kind
     if kind == KIND_ARRAY {
         let p: u64 = vm.heap.objs[oid.to_u64()].payload.to_u64()
@@ -1369,7 +1465,7 @@ priv fn lbl_strip_and_collect(mut vm: Vm, s: Slot, depth: u32) -> Slot {
             for i in 0..n {
                 let it: Slot = vm.heap.arrays[p][i]
                 if val_is_lbl(it) || val_is_obj(it) {
-                    let clean: Slot = lbl_strip_and_collect(mut vm, it, depth + 1u32)
+                    let clean: Slot = lbl_strip(mut vm, it, depth + 1u32, mut met)
                     vm.heap.arrays[p][i] = clean
                 }
             }
@@ -1381,7 +1477,7 @@ priv fn lbl_strip_and_collect(mut vm: Vm, s: Slot, depth: u32) -> Slot {
         let pr: Prop = vm.heap.objs[oid.to_u64()].props[i]
         if (pr.flags & PROP_ACCESSOR) == 0u8 && !pr.is_sym {
             if val_is_lbl(pr.val) || val_is_obj(pr.val) {
-                let clean: Slot = lbl_strip_and_collect(mut vm, pr.val, depth + 1u32)
+                let clean: Slot = lbl_strip(mut vm, pr.val, depth + 1u32, mut met)
                 vm.heap.objs[oid.to_u64()].props[i].val = clean
             }
         }
@@ -2267,6 +2363,36 @@ priv fn lbl_dispatch_native(
         return vm_dispatch_native(mut vm, native_id, data, this_val, args, is_ctor)
     }
 
+    if cls == LBL_CLASS_PURE && !op_name.starts_with("Array.") && !op_name.starts_with("Object.") {
+        // These read a container whole, as `encodeURIComponent([labeled])` does, so they get it plain
+        // and what they answer carries every label that was in it.
+        let nested: u32 = 0u32
+        let whole: Vec<Slot> = []
+        for i in 0..args.len() {
+            let inner: Slot = lbl_see_through(vm, args[i])
+            if val_is_obj(inner) && lbl_tree_has_labels(vm, inner, 0u32) {
+                let kept: u32 = vm.labels.crossed
+                let clean: Slot = lbl_clone_plain_and_collect(mut vm, inner, 0u32)
+                vm.labels.crossed = kept
+                // Other kinds, such as an error with fields, stay as they are.
+                let stays: bool = lbl_tree_has_labels(vm, clean, 0u32)
+                if !stays {
+                    let own: u32 = lbl_tree_set(mut vm, args[i])
+                    nested = lbl_union(mut vm, nested, own)
+                }
+                whole.push(if stays { args[i] } else { clean })
+            } else {
+                whole.push(args[i])
+            }
+        }
+        if nested != 0u32 {
+            let answer: Slot = lbl_dispatch_native(mut vm, callee_oid, native_id, data, this_val, whole, is_ctor)
+            if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
+            if val_is_undef(answer) { lbl_spill(mut vm, nested) }
+            return lbl_relabel(mut vm, answer, nested)
+        }
+    }
+
     let direct_labeled: bool = lbl_has_any_labeled(this_val, args)
     let deep_check: bool = cls == LBL_CLASS_LOG || cls == LBL_CLASS_PURE_NO_CB || cls == LBL_CLASS_JOIN
         || cls == LBL_CLASS_SORT || cls == LBL_CLASS_ASSIGN || cls == LBL_CLASS_HOOK
@@ -2282,7 +2408,17 @@ priv fn lbl_dispatch_native(
             }
         }
         if !nested_found {
-            return vm_dispatch_native(mut vm, native_id, data, this_val, args, is_ctor)
+            let plain_out: Slot = vm_dispatch_native(mut vm, native_id, data, this_val, args, is_ctor)
+            // `[labeled].includes(x)`: what a container holds decided a plain answer.
+            if cls == LBL_CLASS_PURE && !val_is_obj(plain_out) && !val_is_lbl(plain_out) && !val_is_undef(plain_out) && !vm.has_exception {
+                let held: u32 = lbl_tree_set(mut vm, this_val)
+                for i in 0..args.len() {
+                    let more: u32 = lbl_tree_set(mut vm, args[i])
+                    held = lbl_union(mut vm, held, more)
+                }
+                return lbl_relabel(mut vm, plain_out, held)
+            }
+            return plain_out
         }
     }
 
@@ -2320,12 +2456,20 @@ priv fn lbl_dispatch_native(
     if cls == LBL_CLASS_HOOK {
         let prev_c: u32 = vm.labels.crossed
         vm.labels.crossed = carry
-        for i in 0..plain_args.len() { let _ = lbl_clone_plain_and_collect(mut vm, plain_args[i], 0u32) }
+        let bare_args: Vec<Slot> = []
+        for i in 0..plain_args.len() { bare_args.push(lbl_clone_plain_and_collect(mut vm, plain_args[i], 0u32)) }
         let set_all: u32 = vm.labels.crossed
         vm.labels.crossed = prev_c
         let _ = lbl_decide(mut vm, DEC_BUILTIN, set_all, op_name)
         if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
-        return vm_dispatch_native(mut vm, native_id, data, plain_this, plain_args, is_ctor)
+        // What is read out of `new Set(titles)` is as labeled as the titles.
+        let gathers: bool = op_name == "new Set" || op_name == "new Map"
+        let hooked: Slot = vm_dispatch_native(mut vm, native_id, data, plain_this, if gathers { bare_args } else { plain_args }, is_ctor)
+        if gathers {
+            if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
+            return lbl_relabel(mut vm, hooked, set_all)
+        }
+        return hooked
     }
 
     if cls == LBL_CLASS_MAP_KEY {
@@ -2334,6 +2478,8 @@ priv fn lbl_dispatch_native(
             let _ = lbl_decide(mut vm, DEC_MAP_KEY, key_set, op_name)
             if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
         }
+        // Only the key had to be plain: what is stored under it keeps its labels.
+        for i in 1..args.len() { plain_args[i] = args[i] }
         let out: Slot = vm_dispatch_native(mut vm, native_id, data, plain_this, plain_args, is_ctor)
         if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
         return lbl_relabel(mut vm, out, recv_pair.1)
@@ -2394,7 +2540,19 @@ priv fn lbl_dispatch_native(
     }
 
     if cls == LBL_CLASS_STORE {
-        let out: Slot = vm_dispatch_native(mut vm, native_id, data, plain_this, args, is_ctor)
+        // Positions are used as numbers, and where the array changed tells what they were.
+        let first_pos: u64 = if op_name == "Array.prototype.fill" { 1u64 } else { 0u64 }
+        let last_pos: u64 = if op_name == "Array.prototype.splice" { 2u64 } else if op_name == "Array.prototype.fill" || op_name == "Array.prototype.copyWithin" { 3u64 } else { 0u64 }
+        let store_args: Vec<Slot> = []
+        for i in 0..args.len() {
+            if i >= first_pos && i < last_pos {
+                lbl_spill(mut vm, lbl_set_of(vm, args[i]))
+                store_args.push(plain_args[i])
+            } else {
+                store_args.push(args[i])
+            }
+        }
+        let out: Slot = vm_dispatch_native(mut vm, native_id, data, plain_this, store_args, is_ctor)
         if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
         return lbl_relabel(mut vm, out, recv_pair.1)
     }
@@ -2465,9 +2623,7 @@ priv fn lbl_dispatch_native(
         vm.labels.crossed = carry
         let run_args: Vec<Slot> = []
         if op_name == "JSON.stringify" && plain_args.len() > 0u64 {
-            let stripped: Slot = lbl_clone_plain_and_collect(mut vm, plain_args[0u64], 0u32)
-            run_args.push(stripped)
-            for i in 1..plain_args.len() { run_args.push(plain_args[i]) }
+            for i in 0..plain_args.len() { run_args.push(lbl_clone_plain_and_collect(mut vm, plain_args[i], 0u32)) }
         } else {
             for i in 0..plain_args.len() { run_args.push(plain_args[i]) }
         }
@@ -2488,11 +2644,15 @@ priv fn lbl_dispatch_native(
         return lbl_derived(mut vm, op_name, orig_inputs, out, total_set)
     }
 
+    // `lastIndex` of the expression now tells where the text matched.
+    if cls == LBL_CLASS_REGEXP { lbl_spill(mut vm, carry) }
     let prev_depth: u32 = vm.labels.in_mode_depth
     vm.labels.in_mode_depth = prev_depth + 1u32
     let out: Slot = vm_dispatch_native(mut vm, native_id, data, plain_this, plain_args, is_ctor)
     vm.labels.in_mode_depth = prev_depth
     if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
+    // `params.append(k, labeled)`, `headers.set(...)`, `view.setUint8(...)`: the receiver took it in.
+    if val_is_obj(plain_this) && (val_is_undef(out) || out.raw == plain_this.raw) { lbl_spill(mut vm, carry) }
     if prev_depth > 0u32 {
         return lbl_relabel(mut vm, out, carry)
     }

@@ -32,7 +32,7 @@ Every component looks right with nothing set. Set a property only to differ.
 | | |
 |---|---|
 | `const [x, setX] = useState(first)` | State of this device. It survives edits of the page and is kept by its name |
-| `const [x, setX] = useSaved('key', first)` | The same, on every device of this person |
+| `const [x, setX] = useSaved('key', first)` | The same, on every device of this person. A first value that is random or slow to make is given as a function, `() => deal()`: it is made once |
 | `const cards = useRecords('cards', { where, sort, limit })` | Live records shared by everything that uses that kind. `'./cards'` belongs to this page alone. It is a list with `.get`, `.where` and `.by` besides; what `.filter` and `.map` give is a plain list |
 | `const card = useRecord('cards', id)` | One of them, or `undefined` |
 | `useMemo(f, [deps])`, `useRef(first)`, `useEffect(f, [deps])` | As in React |
@@ -61,10 +61,11 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
   `grow` takes what is left. Say `w="hug"` for a box that should be no wider than its content. The page scrolls by itself.
 - `w h minW maxW minH maxH`: points, `"fill"`, `"hug"` or `"50%"`. `gap`: `12`, or `[x, y]`. `pad`: `16`, `[x, y]` or `[top, right, bottom, left]`.
 - A `Row` with `wrap` moves a child to the next line when it does not fit: give what grows or fills a `minW`, or it shrinks instead.
+- `grow` shares out the room that is there. In a `Col` that has only a `minH` there may be none, so give what grows a `minH` of its own.
 - `align` (across) and `justify` (along): `start center end between stretch`. In a `Stack`, `align` is left to right and `justify`
   top to bottom, and a child with `x` and `y` stands exactly there.
 - `bg color border borderW borders` (`"b"`, `"tl"`: only those sides) `radius shadow opacity frost` (blurs what is behind) `clip`.
-- `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y e.dx e.dy e.phase`: `start move end`; with both, a press
+- `onPress={e => …}` makes it a button (`e.x e.y e.w e.h`), `onDrag={e => …}` (`e.x e.y`, `e.dx e.dy` since the start, `e.phase`: `start move end`; with both, a press
   that moves less than 4 points is a press, more is a drag), `hover={{ bg: 'raised' }}`,
   `label` for screen readers, `tip`.
 - `motion="smooth"` or `"spring"` moves it to its new place, size and colour. `enter="fade"`, `"rise"`, `"slide"` or `"pop"` as it appears.
@@ -76,7 +77,7 @@ thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over t
 Fonts: `sans serif mono grotesk geo rounded didone slab display black condensed type hand script pixel terminal`.
 
 `Draw` is a canvas of shapes: `Path d`, `Circle cx cy r`, `Rect x y w h r`, `Line x1 y1 x2 y2`, `Arc cx cy r from to` (degrees, 0 is right, clockwise),
-`Poly points closed`, `Label x y size anchor base` with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
+`Poly points closed`, `Label x y size color anchor base` (`anchor` `start center end`; `base` `middle` or `top`, else it stands on `y`) with `fill stroke strokeW cap dash opacity`. Give it `w` and `h`, or `view={[100, 60]}` for your own units, or a
 function that gets its real size: `<Draw w="fill" h={120}>{({ w, h }) => <Rect x={0} y={0} w={w} h={h} fill="raised" />}</Draw>`. It takes `onPress` and `onDrag`; where they happened is
 in points, or in the units of `view`.
 
@@ -105,3 +106,18 @@ export const page = { title: 'Tape', icon: 'music', about: 'Mixtapes', style: {
 
 `styles/night.jsx` lists all that a style has. A style file may also replace parts: a style that exports `Button` draws every button
 in Vampi its way, and one that exports `Shell` replaces the whole frame around the pages. `<Styled with={{ colors: { … } }}>` changes a part of a page.
+
+## Icons
+
+activity alarm alert anchor antigravity apple archive arrow-down arrow-left arrow-right arrow-up atom at-sign baby bag ban bank basket bath battery 
+bed bell bike board bolt book bookmark box brain bread brush bug building bus cake calendar camera car carrot cart chart chat check chess 
+chevron-down chevron-left chevron-right chevron-up claude clipboard clock close cloud code codex coffee coins collapse columns compass copy cpu 
+credit-card crown cup database dice dollar door download drop dumbbell edit egg expand external eye eye-off feather file film filter fish flag flame 
+flask flower folder frown gamepad gear ghost gift git-merge git-pull-request glasses globe graduation grid hammer hash headphones heart heart-pulse 
+help history home hourglass house image inbox info kanban key keyboard key-round lamp laptop layers layout leaf lightbulb link list lock login logout 
+magnet mail map maximize medal meh menu message mic microscope minimize minus monitor moon more mountain mouse move music mute navigation newspaper 
+note opencode package palette paperclip pause paw pen percent phone phone-call pie pill pin pizza plane planet play plug plus pot power printer 
+puzzle quote radio rain receipt redo refresh repeat rocket rows ruler run satellite save school scissors search send server settings share shield 
+ship shirt shuffle sidebar skip-back skip-forward sliders smile snow sofa sparkles spinner sprout star stethoscope stop store storm sun syringe table 
+tablet tag target telescope tent terminal thermometer thumbs-down thumbs-up timer toggle tool tooth train trash tree trending-down trending-up trophy 
+truck tv umbrella undo unlock upload user users utensils video voicemail volume walk wallet wand watch wave wifi wind wine wrench 

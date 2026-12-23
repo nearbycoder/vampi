@@ -21,7 +21,7 @@ const SHAPES = new Map(Object.entries({
   Poly: INK + ' points closed', Label: 'x y size weight font color anchor base opacity italic track',
 }).map(([k, v]) => [k, set(v)]))
 const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen')
-const WORDS = set('Text Entry Markdown'), own = '$own'
+const WORDS = set('Text Entry Markdown Label'), own = '$own'
 function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2 }) {
   const size = { width: 1200, height: 800, ...given }
   let clock = now, acts = [], uid = 0
@@ -74,7 +74,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const state = { dirty: false }
   const hooks = {
     useState: hook((name, first) => { const k = slot(name); if (!slots.has(k)) slots.set(k, typeof first === 'function' ? first() : first); return [slots.get(k), v => { slots.set(k, typeof v === 'function' ? v(slots.get(k)) : v); state.dirty = true }] }),
-    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; state.dirty = true }] }),
+    useSaved: hook((_, key, first) => { const k = mine(key.startsWith('./') ? key : './' + key); if (typeof first === 'function') { const f = `first ${k}`; if (!slots.has(f)) slots.set(f, first()); first = slots.get(f) } return [k in saved ? saved[k] : first, v => { saved[k] = typeof v === 'function' ? v(k in saved ? saved[k] : first) : v; state.dirty = true }] }),
     useRef: hook((name, first) => { const k = slot(name); if (!kept.has(k)) kept.set(k, { current: first }); return kept.get(k) }),
     useMemo: hook((name, f, deps) => { const k = slot(name), had = kept.get(k); if (had && deps && had.deps.length === deps.length && had.deps.every((d, i) => Object.is(d, deps[i]))) return had.value; const value = f(); kept.set(k, { value, deps }); return value }),
     useEffect: hook((name, f, deps) => { effects.set(slot(name), { f, deps }) }),
@@ -130,7 +130,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const base = found ? scopes.base : over
     const { default: _, ...rest } = parts
     // A style named by its id starts afresh; an object only changes what is around it.
-    return { style: merge(base.style, st), parts: found ? { ...rest } : over.parts }
+    // A page that turns light or dark and names no colours for good and bad gets ones that can be read there.
+    const turned = typeof st.dark === 'boolean' && st.dark !== base.style.dark && base.style.colors
+    const own = turned ? { ...st, colors: { ...(st.dark ? { good: '#7fb394', warn: '#d6a65a', bad: '#ee7f76' } : { good: '#2f6b47', warn: '#855a0a', bad: '#b3261e' }), ...st.colors } } : st
+    return { style: merge(base.style, own), parts: found ? { ...rest } : over.parts }
   }
   const scopes = { base: { style: {}, parts: {} } }
   let root = scopes.base
@@ -210,6 +213,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (name === 'Outlet') return [outletNode(n, props, path)]
     if (name === 'Preview') return [previewNode(n, props, path, kids, scope, h)]
     if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'], off: ['muted/15', 'muted'] }[n.off ? 'off' : n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return [n] }
+    if (name === 'Label') { if (n.anchor === 'middle') n.anchor = 'center'; if (n.base === 'center') n.base = 'middle' }
     if (name === 'Label' || name === 'Markdown' || name === 'Code') {
       if (kids.length) n.text = inside(kids, path, scope, 0, h, 'text').map(b => { if (!b.bare) throw Error(`${where} holds words only`); return b.text }).join('')
       return [n]

@@ -1,0 +1,169 @@
+/// Restarts at every point, limits, and how large a sleeping program is.
+namespace spell
+
+priv fn wake_up(mut w: World) needs { std.sys.Clock } {
+    let bytes = w.run.save()
+    match load(bytes) { .Ok(r) => { w.run = r }, .Err(why) => { let _ = dbg(why); assert false } }
+    w.sent = []
+    let t = w.run.recover(w.book)
+    w.take(t)
+}
+
+test "a question is still open after a restart, and its answer goes on with the program" {
+    provide { std.sys.Clock.Fixed } {
+        let w = world("const seen = new Map(); for (const i of await linear.list_issues()) { seen.set(i.id, i); await slack.slack_send_message('#a', i.title) } return [...seen.keys()].join()")
+        let t = w.run.answered(w.book, w.sent[0].call, reply(w.sent[0]))
+        w.take(t)
+        assert w.asked.len() == 1
+        wake_up(mut w)
+        assert w.sent.len() == 0 && w.asked.len() == 1 && w.turn.ask.is_some()
+        w.live()
+        assert w.sent.len() == 3 && w.asked.len() == 1
+        assert has_all(w.told(), ["L1,L2,L3"])
+    }
+}
+
+test "a restart sends again what only reads or is safe to repeat, and asks about everything else" {
+    provide { std.sys.Clock.Fixed } {
+        let reads = world("return (await linear.list_issues()).length")
+        wake_up(mut reads)
+        assert same(reads.tools(), "list_issues")
+        reads.live()
+        assert has_all(reads.told(), ["3"])
+        assert reads.run.calls()[0].again == 1
+
+        let safe = world("await slack.set_topic('#a', 'x'); return 'set'")
+        let t = safe.run.decided(safe.book, "q1", "once")
+        safe.take(t)
+        wake_up(mut safe)
+        assert same(safe.tools(), "set_topic")
+
+        // Leaving it does not ask again, and the program may go on.
+        let on = world("for (const c of ['#a', '#b']) { try { await slack.slack_send_message(c, 'x') } catch (e) {} }\nreturn 'end'")
+        on.take(on.run.decided(on.book, "q1", "once"))
+        wake_up(mut on)
+        on.answers = ["skip"]
+        on.live()
+        assert same("${on.told()} ${on.asked.len()} ${on.tools()}", "end 2 slack_send_message")
+
+        for say in ["again", "skip"] {
+            let w = world("try { await slack.slack_send_message('#a', 'x') } catch (e) { return e.message }\nawait slack.slack_send_message('#b', 'y'); return 'both'")
+            let t = w.run.decided(w.book, "q1", "once")
+            w.take(t)
+            assert w.sent.len() == 1
+            wake_up(mut w)
+            assert w.sent.len() == 0
+            assert same(w.title(), "Vampi stopped before Slack answered, so this may have happened already: send a message to #a in Slack. Do it again?")
+            // Restarting while that question is open neither sends nor asks twice.
+            wake_up(mut w)
+            assert w.sent.len() == 0 && w.asked.len() == 2
+            w.answers = [say.clone()]
+            w.live()
+            if say == "again" { assert w.sent.len() == 2 && w.told() == "both" } else {
+                assert w.sent.len() == 0
+                assert has_all(w.told(), ["it may have happened"])
+                assert has_all(w.run.record(w.book).encode(), ["\"state\":\"may have happened\"", "May have happened: send a message to #a in Slack."])
+            }
+        }
+    }
+}
+
+test "bytes that are not a run, are cut off, or come from another engine never start anything" {
+    provide { std.sys.Clock.Fixed } {
+        let w = world("await slack.slack_send_message('#a', 'x'); return 1")
+        let bytes = w.run.save()
+        assert load([]) is .Err(_)
+        assert load(bytes.slice(0, 60)) is .Err(_)
+        // The program's part is damaged: what was done can still be read, and nothing more is sent.
+        for cut in [1u64, 3000] {
+            match load(bytes.slice(0, bytes.len() - cut)) {
+                .Err(_) => { assert false }
+                .Ok(half) => {
+                    assert half.recover(w.book).ask.is_some()
+                    let t = half.decided(w.book, "q1", "once")
+                    assert t.send.len() == 1
+                    let end = half.answered(w.book, t.send[0].call, Answer { words: "ok" })
+                    assert end.done && half.state() == .Failed
+                    assert has_all(half.told(w.book), ["Vampi changed while this program waited", "Did: send a message to #a in Slack."])
+                }
+            }
+        }
+    }
+}
+
+test "programs that never end or grow without end are stopped, inside the engine's own functions too" {
+    provide { std.sys.Clock.Live } {
+        for code in [
+            r#"while (true) {}"#,
+            r#"for (let i = 0; i < 1e4; i++) {} while (true) 'x'.repeat(4e6)"#,
+            r#"for (let i = 0; i < 1e4; i++) {} const s = 'ab'.repeat(2e6); while (true) s.toUpperCase()"#,
+            r#"for (let i = 0; i < 1e4; i++) {} const s = 'ab'.repeat(2e6); while (true) s.indexOf('c')"#,
+            r#"for (let i = 0; i < 1e4; i++) {} const s = 'ab'.repeat(4e6), t = 'ab'.repeat(4e6); let n = 0; while (true) n += (s + t).length"#,
+            r#"const a = []; while (true) a.push('x'.repeat(1000) + a.length)"#,
+            r#"const f = () => f(); f()"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; return a"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; await vampi.put('k', a)"#,
+            r#"let s = 'x'; while (true) s += s"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = { x: a, y: a }; return JSON.stringify(a).length"#,
+            r#"let a = {}; for (let i = 0; i < 40; i++) a = [a, a]; return String(a).length"#,
+            r#"let a = [1]; for (let i = 0; i < 40; i++) a = [a, a]; return a.flat(Infinity).length"#,
+            r#"return /(a+)+$$/.test('a'.repeat(40) + 'b')"#,
+            r#"return 'x'.repeat(2 ** 29).length"#,
+            r#"return new Array(2 ** 31).fill(0).length"#,
+            r#"return (2n ** 100000000n).toString().length"#,
+            r#"return [...'x'.repeat(1e7)].sort().length"#,
+            r#"return Array.from({ length: 1e9 }).length"#,
+            r#"const s = 'ab'.repeat(4e6); return s.split('').length"#,
+            r#"const s = 'ab'.repeat(4e6); return s.replaceAll('a', 'bbbb').length"#,
+            r#"return JSON.parse('['.repeat(1e6))"#,
+            r#"const m = new Map(); let i = 0; while (true) m.set(i++, {})"#,
+            r#"let p = Promise.resolve(); const f = () => p.then(f); return await f()"#,
+            r#"return 'x'.padEnd(1e9).length"#,
+            r#"return (12345678901234567890n ** 20000n).toString().length"#,
+            r#"for (let i = 0; i < 1e4; i++) {} const s = '1'.repeat(1e5); while (true) BigInt(s)"#,
+        ] {
+            let began = std.sys.Clock.now()
+            let w = world_of(Program { code: code.clone(), limits: Limits { cpu_ms: 300, ..Limits {} } })
+            w.live()
+            let ms = (std.sys.Clock.now() - began) / 1_000_000
+            if w.run.state() != .Failed || ms > 8000 { let _ = dbg("$ms ms $code -> ${shown(w.told(), 200)}") }
+            assert w.run.state() == .Failed
+            // Far more than it needs, since tests share the machine.
+            assert ms < 8000
+        }
+    }
+}
+
+test "a program makes only so many calls and gives back only so much" {
+    provide { std.sys.Clock.Fixed } {
+        let w = world_of(Program { code: "await Promise.all(Array.from({ length: 500 }, (_, i) => vampi.records('k' + i)))", limits: Limits { calls: 50, ..Limits {} } })
+        w.live()
+        assert has_all(w.told(), ["This program may make 50 calls and made them all."])
+        assert w.sent.len() <= 50
+        for loops in ["await find('issue')", "try { await linear.nope() } catch (e) {}"] {
+            let busy = world("while (true) { $loops }")
+            assert has_all(busy.told(), ["more than 1000 look-ups"])
+        }
+        let long = world("return 'x'.repeat(100000)")
+        assert has_all(long.told(), ["(cut here; 100000 bytes in all, so return less)"])
+        assert long.told().len() < 21_000
+        let printed = world("for (let i = 0; i < 20000; i++) console.log('line ' + i); return 1")
+        assert printed.told().len() < 21_000
+        let much = world_of(Program { code: "return (await linear.list_issues()).length", limits: Limits { answer_bytes: 100, ..Limits {} } })
+        much.live()
+        assert has_all(much.told(), ["a program can take 100. Ask for less"])
+    }
+}
+
+test "reads go out together, changes in one service one after another" {
+    provide { std.sys.Clock.Fixed } {
+        let w = world("await Promise.all(Array.from({ length: 9 }, (_, i) => vampi.records('k' + i)))")
+        assert w.sent.len() == 6
+        let m = world("await Promise.all([slack.slack_send_message('#a', '1'), slack.slack_send_message('#a', '2'), linear.create_issue('x')])")
+        let t = m.run.decided(m.book, "q1", "once")
+        assert t.send.len() == 2 && t.send[0].service != t.send[1].service
+        let stop = m.run.stop("You stopped it.")
+        assert stop.cancel.len() == 2 && stop.done
+        assert m.run.answered(m.book, t.send[0].call, Answer { words: "ok" }).send.len() == 0
+    }
+}
