@@ -13,13 +13,26 @@ priv const SAFE_SHELL: str = r##"{"type":"col","w":"fill","h":"fill","bg":"bg","
   {"type":"input","name":"prompt","placeholder":"Ask an agent to fix it","w":"fill","enter":[{"ask":"{form.prompt}"}]},
   {"type":"button","text":"Send","kind":"primary","do":[{"ask":"{form.prompt}"}]}]}]}"##
 
-/// Records as views see them. Messages and questions are those of the current chat, so a long
-/// history costs nothing.
+/// Records as views see them. Messages are those of the current chat, so a long history costs nothing.
 priv layer coven.Stored(chat: str): glamour.Records needs { sql.Db } {
     fn all(kind: str) -> Vec<std.json.Value> {
-        if kind == "messages" || kind == "asks" { crypt.under(kind, chat, HISTORY) ?? [] }
+        if kind == "messages" { crypt.under(kind, chat, HISTORY) ?? [] }
+        else if kind == "asks" { questions(chat) ?? [] }
         else if is_tide(kind) { tides(kind) ?? [] } else { crypt.all(kind) ?? [] }
     }
+}
+
+/// The questions of the current chat, and those nobody would otherwise see: Vampi's own, and what an
+/// agent asks while it runs on a schedule. These appear in whichever chat is open.
+priv fn questions(chat: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<std.json.Value> = []
+    for a in crypt.all("asks")? {
+        let from = glamour.str_at(a, "chat")
+        if from == chat { out.push(a.clone()); continue }
+        let nobody = glamour.str_at(crypt.get("chats", from)? ?? empty(), "who").starts_with("vampi/")
+        if nobody || glamour.str_at(a, "ask").starts_with(OWN_ASK) { out.push(crypt.merge(a, one("chat", text(chat)))) }
+    }
+    out
 }
 
 priv fn tides(kind: str) -> Vec<std.json.Value> needs { sql.Db } fails { sql.Error } {
@@ -62,7 +75,10 @@ priv fn scope_for(seat: std.json.Value, view: std.json.Value) -> glamour.Scope n
     size.push("height", glamour.at(seat, "height"))
     size.push("narrow", flag(width < 720.0))
     s.bind("screen", size.finish())
-    s.bind("env", one("name", text(env_name()?)))
+    let env = std.json.object()
+    env.push("name", text(env_name()?))
+    env.push("looking", flag((crypt.meta("looking")? ?? "").len() > 0))
+    s.bind("env", env.finish())
     let none = std.json.object()
     none.push("id", text(""))
     none.push("agent", text(default_agent()?))

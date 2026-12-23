@@ -1,0 +1,392 @@
+/// The connections: for each environment one SSE stream and one queue of acts, plus pairing.
+/// Everything here runs on background tasks and reaches the window through two channels.
+namespace vampi_desktop
+
+/// Wakes the window's thread, which sleeps in the platform's event queue.
+pub shareable service Wake { fn wake() }
+
+pub const PROTOCOL: u64 = 1
+/// A silent stream may be a dead one: the laptop slept, or a router forgot us. After this long with
+/// no bytes the shell opens a new one, which costs one screen.
+priv const SILENT_MS: u64 = 90_000
+priv const FIRST_RETRY_NS: u64 = 500_000_000
+priv const LAST_RETRY_NS: u64 = 30_000_000_000
+/// A stream that lasted this long was a good one, so the next failure starts the backoff over.
+priv const STEADY_NS: u64 = 5_000_000_000
+
+/// Why something did not work, in words for a person. `denied` is a server refusing this device.
+pub struct Trouble { pub why: str, pub denied: bool = false }
+
+/// How the dispatcher reaches the tasks of one environment.
+struct Lane { env: str, stop: std.sync.WaitFlag, acts: std.sync.Channel<Act> }
+
+/// What the tasks of one environment share.
+struct Standing { state: str = "", why: str = "", width: u64, height: u64 }
+
+/// Work for a new task. A task may not take over its parent's values, only what comes by channel.
+enum Job { Hold { link: Link, lane: std.sync.Shared<Lane> }, Pair { url: str, code: str, device: str }, Open { url: str } }
+
+/// Carries out the core's orders until `orders` closes, then stops everything. `device` names this
+/// machine when the core does not.
+pub fn run_network(orders: std.sync.Channel<Order>, inbox: std.sync.Channel<str>, device: str)
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    scope {
+        let lanes = Vec.new_linear<std.sync.Shared<Lane>>()
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            let next = try { Option<Order>.Some(orders.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+            let .Some(order) = move next else { break }
+            let job: Option<Job> = match move order {
+                .Connect(link) => {
+                    end_lane(mut lanes, link.env)
+                    let lane = std.sync.Shared.new<Lane>(Lane {
+                        env: link.env.clone(), stop: std.sync.WaitFlag.new(), acts: std.sync.Channel.unbounded<Act>()
+                    })
+                    lanes.push_linear(lane.share())
+                    .Some(.Hold { link, lane: move lane })
+                }
+                .Disconnect { env } => {
+                    end_lane(mut lanes, env)
+                    .None
+                }
+                .Act(act) => {
+                    if !hand_over(lanes, act) { say(inbox, link_message(act.env, "offline", "Not connected.")) }
+                    .None
+                }
+                .Pair { url, code, device: name } => .Some(.Pair { url, code, device: if name.is_empty() { device.clone() } else { name } })
+                .Open { url } => .Some(.Open { url })
+                .Save { .. } => .None // the window's thread owns the file
+            }
+            if move job is .Some(work) {
+                start_job(jobs, move work)
+                tasks.push_linear(fork { run_job(jobs, inbox) })
+            }
+        }
+        std.tasks.scope_token().cancel()
+        for lane in move lanes { stop_lane(move lane) }
+        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
+    }
+    jobs.close_drain({ move job => drop_job(move job) })
+}
+
+priv fn start_job(jobs: std.sync.Channel<Job>, move job: Job) {
+    match move jobs.send(move job) {
+        .Ok(()) => {}
+        .Err(e) => match move e { .Full { item } => drop_job(move item), .Closed { item } => drop_job(move item) }
+    }
+}
+
+priv fn drop_job(move job: Job) {
+    match move job {
+        .Hold { lane, .. } => release_lane(move lane)
+        .Pair { .. } => {}
+        .Open { .. } => {}
+    }
+}
+
+priv fn run_job(jobs: std.sync.Channel<Job>, inbox: std.sync.Channel<str>)
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let next = try { Option<Job>.Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+    let .Some(job) = move next else { return }
+    match move job {
+        .Hold { link, lane } => hold(link, move lane, inbox)
+        .Pair { url, code, device } => scope { pair(url, code, device, inbox, std.tasks.scope_token()) }
+        .Open { url } => open_with_desktop(url)
+    }
+}
+
+priv fn say(inbox: std.sync.Channel<str>, move message: str) needs { Wake } {
+    let _ = inbox.try_send(move message)
+    Wake.wake()
+}
+
+priv fn stop_lane(move lane: std.sync.Shared<Lane>) {
+    std.sync.Shared.with<Lane, ()>(lane, { l =>
+        l.stop.notify_all()
+        l.acts.close()
+    })
+    release_lane(move lane)
+}
+
+priv fn release_lane(move lane: std.sync.Shared<Lane>) {
+    std.sync.Shared.release_with<Lane>(move lane, { move l =>
+        let Lane { stop, acts, .. } = move l
+        stop.close()
+        acts.release()
+    })
+}
+
+priv fn end_lane(mut lanes: Vec<std.sync.Shared<Lane>>, env: str) {
+    let at = lane_of(lanes, env) ?? return
+    let gone = try { Option<std.sync.Shared<Lane>>.Some(lanes.swap_remove(at)?) } catch { std.NotFound => .None }
+    if move gone is .Some(lane) { stop_lane(move lane) }
+}
+
+priv fn hand_over(lanes: Vec<std.sync.Shared<Lane>>, act: Act) -> bool {
+    let at = lane_of(lanes, act.env) ?? return false
+    std.sync.Shared.with<Lane, bool>(lanes.view_linear()[at], { l => l.acts.try_send(act.clone()).is_ok() })
+}
+
+priv fn lane_of(lanes: Vec<std.sync.Shared<Lane>>, env: str) -> Option<u64> {
+    let held = lanes.view_linear()
+    for i in 0..held.len() {
+        if std.sync.Shared.with<Lane, bool>(held[i], { l => l.env == env }) { return .Some(i) }
+    }
+    .None
+}
+
+/// Holds one environment's connection until its lane is stopped.
+priv fn hold(link: Link, move lane: std.sync.Shared<Lane>, inbox: std.sync.Channel<str>)
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let standing = std.sync.Mutex.new(Standing { width: link.width, height: link.height })
+    std.sync.Shared.with<Lane, ()>(lane, { l => run_lane(link, l, standing, inbox) })
+    let _ = standing.into_inner()
+    release_lane(move lane)
+}
+
+priv fn run_lane(link: Link, lane: Lane, standing: std.sync.Mutex<Standing>, inbox: std.sync.Channel<str>)
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        // A token of this scope wakes a blocked socket read at once; a foreign one is only polled.
+        let cut = std.tasks.scope_token()
+        let watcher = fork {
+            let _ = lane.stop.wait_cancel(.None)
+            cut.cancel()
+        }
+        let sender = fork { send_acts(lane.acts, standing, inbox, cut) }
+        keep_stream(link, standing, inbox, cut)
+        std.tasks.Task.join_ok<()>(move watcher)
+        std.tasks.Task.join_ok<()>(move sender)
+    }
+}
+
+/// Tells the core about a change in the connection, once per change.
+priv fn report(env: str, standing: std.sync.Mutex<Standing>, inbox: std.sync.Channel<str>, cut: std.tasks.CancelToken, state: str, why: str)
+    needs { Wake, std.tasks.Tasks } {
+    if cut.is_cancelled() { return }
+    let news = standing.with { mut s =>
+        let changed = s.state != state || s.why != why
+        s.state = state.clone()
+        s.why = why.clone()
+        changed
+    }
+    if news { say(inbox, link_message(env, state, why)) }
+}
+
+priv enum Ending { Silent, Failed(Trouble) }
+
+priv fn keep_stream(link: Link, standing: std.sync.Mutex<Standing>, inbox: std.sync.Channel<str>, cut: std.tasks.CancelToken)
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let pause = FIRST_RETRY_NS
+    report(link.env, standing, inbox, cut, "connecting", "")
+    loop {
+        let began = std.sys.Clock.now()
+        let ending = try { read_events(link, standing, inbox, cut)? } catch { t => Ending.Failed(t) }
+        if cut.is_cancelled() { return }
+        let .Failed(trouble) = ending else { continue }
+        if trouble.denied {
+            // Asking again cannot help. The core connects anew once the person has paired again.
+            report(link.env, standing, inbox, cut, "denied", trouble.why)
+            cut.wait()
+            return
+        }
+        let was_online = standing.with { mut s => s.state == "online" }
+        if std.sys.Clock.now() - began > STEADY_NS { pause = FIRST_RETRY_NS }
+        report(link.env, standing, inbox, cut, if was_online { "connecting" } else { "offline" }, trouble.why)
+        // The spread keeps many windows from returning to a restarted server in one instant.
+        if cut.wait_timeout(pause + std.sys.Clock.now() % (pause / 4)) { return }
+        pause = std.num.min(pause * 2, LAST_RETRY_NS)
+    }
+}
+
+/// Opens one stream and passes its events on until it ends.
+priv fn read_events(link: Link, standing: std.sync.Mutex<Standing>, inbox: std.sync.Channel<str>, cut: std.tasks.CancelToken) -> Ending
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    check_identity(link.url, link.env, cut)?
+    let (width, height) = standing.with { mut s => (s.width, s.height) }
+    let at = "${link.url}/api/live?width=$width&height=$height&"
+    std.url.push_query(mut at, "client", link.client)
+    let patience = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: 0, idle_ms: SILENT_MS }
+    let req = bearer(http.ClientRequest.get(at).with_timeout(patience), link.token)?
+    let stream = dial(req, cut)?
+    defer http.HttpStream.close(move stream)
+    if !stream.is_ok() {
+        let status = stream.status()
+        fail refusal(status, read_all(mut stream, cut)?)
+    }
+    report(link.env, standing, inbox, cut, "online", "")
+    let parser = http.SseParser.new()
+    loop {
+        let next = try { stream.next_sse_with_cancel(mut parser, cut)? } catch {
+            http.ClientError.Request { kind: .Timeout { phase: .Idle }, .. } => return .Silent
+            e => fail explain(e)
+        }
+        let .Some(ev) = next else { return .Failed(Trouble { why: "The server closed the connection." }) }
+        if event_message(link.env, ev.event, ev.data) is .Some(message) && !cut.is_cancelled() { say(inbox, message) }
+    }
+}
+
+/// Sends one environment's acts in the order they were made. An act that fails is not sent again:
+/// a click that lands a minute late surprises more than one that is lost.
+priv fn send_acts(acts: std.sync.Channel<Act>, standing: std.sync.Mutex<Standing>, inbox: std.sync.Channel<str>, cut: std.tasks.CancelToken)
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let next = try { Option<Act>.Some(acts.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(act) = next else { return }
+        // Kept even if the act fails, so that a reconnect asks for the window's real size.
+        if screen_size(act.body) is .Some((w, h)) {
+            standing.with { mut s =>
+                s.width = w
+                s.height = h
+            }
+        }
+        let trouble = try {
+            check_identity(act.url, act.env, cut)?
+            let _ = post("${act.url}/api/act", act.token, act.body, cut)?
+            Option<Trouble>.None
+        } catch { t => .Some(t) }
+        let .Some(t) = trouble else { continue }
+        let state = if t.denied { "denied" } else { standing.with { mut s => s.state.clone() } }
+        if !cut.is_cancelled() { say(inbox, link_message(act.env, state, t.why)) }
+    }
+}
+
+/// Trades a pairing code for a token.
+priv fn pair(url: str, code: str, device: str, inbox: std.sync.Channel<str>, cut: std.tasks.CancelToken)
+    needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let answer = try {
+        let _ = about(url, cut)?
+        let reply = parse(post("$url/api/pair", "", "{\"code\":${quote(code)},\"device\":${quote(device)}}", cut)?)
+        let token = field(reply, "token")
+        let environment = match reply.get_view("environment") { .Some(e) => e.encode(), .None => "" }
+        if token.is_empty() || environment.is_empty() { fail Trouble { why: "That is not a Vampi server." } }
+        paired_message(url, token, environment)
+    } catch { t => pair_failed_message(t.why) }
+    if !cut.is_cancelled() { say(inbox, move answer) }
+}
+
+/// Fails unless the server at `url` is environment `env`, so its token never reaches another
+/// machine that has taken over the address. Runs before every request that carries a token.
+priv fn check_identity(url: str, env: str, cut: std.tasks.CancelToken)
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    if env.is_empty() || field(about(url, cut)?, "id") != env {
+        fail Trouble { why: "Another server answers at this address, so nothing was sent to it." }
+    }
+}
+
+/// What a server says about itself. Sends nothing secret.
+priv fn about(url: str, cut: std.tasks.CancelToken) -> std.json.Value
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    if url.is_empty() { fail Trouble { why: "Enter the server's address." } }
+    let found = parse(answer(http.ClientRequest.get("$url/api/environment"), cut)?)
+    let protocol = match found.get_view("protocol") { .Some(p) => p.as_u64() ?? 0, .None => 0 }
+    if protocol == 0 { fail Trouble { why: "That is not a Vampi server." } }
+    if protocol > PROTOCOL { fail Trouble { why: "That server is newer than this app. Update the app." } }
+    found
+}
+
+priv fn post(url: str, token: str, body: str, cut: std.tasks.CancelToken) -> str
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    let req = http.ClientRequest.post(url).with_json_body(body)
+    if !token.is_empty() { req = bearer(move req, token)? }
+    answer(req, cut)?
+}
+
+priv fn answer(req: http.ClientRequest, cut: std.tasks.CancelToken) -> str
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    let patience = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: 30_000, idle_ms: 15_000 }
+    let stream = dial(req.clone().with_timeout(patience), cut)?
+    defer http.HttpStream.close(move stream)
+    let status = stream.status()
+    let text = read_all(mut stream, cut)?
+    if status < 200 || status > 299 { fail refusal(status, text) }
+    text
+}
+
+priv fn read_all(mut stream: http.HttpStream, cut: std.tasks.CancelToken) -> str
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    try { stream.read_all_text_with_cancel(cut)? } catch { e => fail explain(e) }
+}
+
+/// Dials `req`. Plain http is allowed only to this network, where servers often have no
+/// certificate: across the internet it would show the token to everyone on the way.
+priv fn dial(req: http.ClientRequest, cut: std.tasks.CancelToken) -> http.HttpStream from {}
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    let plain = req.url.starts_with("http://")
+    let config = http.StreamConfig { allow_http: plain, allow_private_ips: true }
+    try {
+        if plain {
+            provide { LocalLookup } { http.HttpStream.open_with_cancel(req, config, cut)? }
+        } else {
+            http.HttpStream.open_with_cancel(req, config, cut)?
+        }
+    } catch { e => fail explain(e) }
+}
+
+/// Refuses a name with any address outside this network. It sits under the dialler, so the
+/// addresses it approves are the ones dialled.
+priv layer LocalLookup: http.HostLookup needs { http.HostLookup } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let found = http.HostLookup.resolve(host)?
+        for addr in found {
+            if !is_local(addr) { fail http.FetchError.Insecure { url: host.clone() } }
+        }
+        found
+    }
+}
+
+/// Whether `addr` is this machine, a home or office network, or a Tailscale peer.
+pub fn is_local(addr: str) -> bool {
+    let end = addr.find("%") ?? addr.len() // an interface name, as in fe80::1%eth0
+    let .Some(ip) = http.parse_ip(addr[0..end]) else { return false }
+    match ip {
+        .V4 { addr: a } => {
+            let (top, second) = (a >> 24, (a >> 16) & 255)
+            top == 127 || top == 10
+                || (top == 192 && second == 168)
+                || (top == 172 && second >= 16 && second <= 31)
+                || (top == 169 && second == 254)
+                || (top == 100 && second >= 64 && second <= 127)
+        }
+        .V6 { hi, lo } => (hi == 0 && lo == 1) || (hi >> 57) == 126 || (hi >> 54) == 1018
+    }
+}
+
+priv fn bearer(move req: http.ClientRequest, token: str) -> http.ClientRequest fails { Trouble } {
+    try { req.with_bearer(token)? } catch { _ => fail Trouble { why: "The saved token is damaged. Pair again.", denied: true } }
+}
+
+/// A server's refusal, in its own words when it gave some.
+priv fn refusal(status: u16, body: str) -> Trouble {
+    let words = field(parse(body), "error")
+    let denied = status == 401 || status == 403
+    if !words.is_empty() { return Trouble { why: words, denied } }
+    Trouble { why: if denied { "This device is no longer paired." } else { "The server answered with error $status." }, denied }
+}
+
+priv fn explain(e: http.ClientError) -> Trouble {
+    let why = match e {
+        .Response { .. } => "The server's answer made no sense."
+        .Request { kind, .. } => match kind {
+            .InvalidUrl { .. } => "That address is not valid."
+            .Insecure => "Plain http works only on your own network. Use https for this address."
+            .Dns { host, .. } => "No machine is called $host."
+            .Connect { .. } => "The server is not reachable."
+            .Timeout { .. } => "The server took too long to answer."
+            .Tls { .. } => "The server's certificate was not accepted."
+            _ => "The connection broke."
+        }
+    }
+    Trouble { why }
+}
+
+/// Opens a link where `ui.desktop` cannot, which is Linux. The address passed its check first, so
+/// it is a web or mail link and never reads as an option.
+priv fn open_with_desktop(url: str) needs { std.sys.Process } {
+    ui.desktop.validate_open_url(url) catch { _ => return }
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, url)
+    std.sys.timeout(mut cmd, 20_000_000_000)
+    let _ = try std.sys.Process.run_status(cmd)
+}

@@ -1,0 +1,129 @@
+/// Vampi on the desktop.
+namespace vampi_desktop
+
+/// The one host call that is safe off the window's thread. `ui.WindowHost` is not shareable, so the
+/// background tasks cannot use it.
+priv shareable extern service WindowInbox {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// An event kind `ui` does not know and so ignores. It only ends the wait for events.
+priv const WAKE_EVENT: u64 = 0x5641
+/// The longest sleep with nothing to do. A wake or an input ends it at once.
+priv const IDLE_MS: u64 = 2_000
+priv const FRAME_MS: u64 = 16
+
+priv layer WindowWake(window: u64): Wake needs { WindowInbox } {
+    fn wake() { let _ = WindowInbox.post_event(window, WAKE_EVENT, 0, 0, 0) }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live
+        ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.KeychainSys, WindowInbox
+        std.tasks.Tasks = std.tasks.PoolTasks
+    } {
+        provide { http.DnsLookup, http.tls.Live, ui.desktop.Host.Live, ui.desktop.CredentialHost.Live } {
+            std.sys.Process.ignore_sigpipe()
+            open_window()
+        }
+    }
+}
+
+priv fn open_window() -> u8
+    needs { WindowInbox, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, http.Tls, http.HostLookup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let .Some(dir) = config_dir(std.os.target()) else {
+        std.sys.Stdio.eprintln("vampi: no home folder to keep the environments in. Set VAMPI_CONFIG_DIR.")
+        return 2
+    }
+    let environments = try { load(dir)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("vampi: cannot read the saved environments: ${e.kind.message()}: ${e.path}")
+            return 1
+        }
+    }
+    let window = ui.Window.open(1040.0, 720.0, "Vampi", .Dark, ui.SurfaceMode.Standard { min_w_pt: 360.0, min_h_pt: 320.0 })
+    if !window.is_open() {
+        std.sys.Stdio.eprintln(no_window_help(std.os.target()))
+        return 2
+    }
+    let model = vampi_client.Model.new()
+    vampi_client.receive(mut model, boot_message(platform_name(std.os.target()), environments))
+    let device = std.sys.Env.hostname() ?? "Desktop"
+    let orders = std.sync.Channel.unbounded<Order>()
+    let inbox = std.sync.Channel.unbounded<str>()
+    provide { WindowWake(window.host_handle()) } {
+        scope {
+            let net = fork { run_network(orders, inbox, device) }
+            run_window(mut window, mut model, dir, orders, inbox)
+            window.close()
+            orders.close()
+            // A connection attempt cannot be interrupted, and nobody is left to wait for one.
+            std.sys.Process.exit(0)
+            std.tasks.Task.join_ok<()>(move net)
+        }
+    }
+    orders.release()
+    inbox.release()
+    0
+}
+
+/// Draws and routes input until the window closes.
+priv fn run_window(mut window: ui.Window, mut model: vampi_client.Model, dir: str, orders: std.sync.Channel<Order>, inbox: std.sync.Channel<str>)
+    needs { ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio } {
+    let scene = ui.Scene.new<vampi_client.Msg>(1040.0, 720.0)
+    let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    loop {
+        while inbox.try_recv() is .Ok(message) {
+            vampi_client.receive(mut model, message)
+            scene.invalidate()
+        }
+        for message in move vampi_client.take(mut model) { carry_out(message, dir, orders) }
+        let kind = scene.step_host_with(model, mut window, vampi_client.draw)
+        let active = scene.wants_frame()
+        if !(kind is .Idle) || window.has_pending_submit() || window.needs_active_disarm(active) {
+            let _ = window.present(mut scene, kind, active)
+        }
+        let wait = if scene.wants_frame_now() { FRAME_MS } else { until_deadline(scene) }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        if !window.poll_inputs_with(wait, mut into, mut scene, mut model, ui.OutlineText {}, vampi_client.draw, vampi_client.on) { return }
+    }
+}
+
+priv fn until_deadline(scene: ui.Scene<vampi_client.Msg>) -> u64 {
+    let .Some(at) = scene.next_deadline_ns() else { return IDLE_MS }
+    ui.Wakeup.wait_ms(.At { deadline_ns: at }, scene.now_ns, IDLE_MS)
+}
+
+/// Does what the core asks: storage and links on this thread, the network on its tasks.
+priv fn carry_out(message: str, dir: str, orders: std.sync.Channel<Order>)
+    needs { ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio } {
+    let .Some(order) = read_order(message) else { return }
+    if order is .Save { environments } {
+        save(dir, environments) catch {
+            e => std.sys.Stdio.eprintln("vampi: cannot save the environments: ${e.kind.message()}: ${e.path}")
+        }
+        return
+    }
+    if order is .Open { url } {
+        let opened = try { ui.desktop.open_url(url)?; true } catch {
+            ui.desktop.Error.Unsupported => false
+            _ => {
+                std.sys.Stdio.eprintln("vampi: could not open the link")
+                true
+            }
+        }
+        if opened { return }
+    }
+    let _ = orders.try_send(move order)
+}
+
+priv fn platform_name(os: std.os.Os) -> str {
+    match os { .MacOs => "macos", .Windows => "windows", _ => "linux" }
+}
+
+priv fn no_window_help(os: std.os.Os) -> str {
+    if !(os is .Linux) { return "vampi: the window could not be opened." }
+    "vampi: the window could not be opened. It needs a Wayland or X11 session, a Vulkan driver and a build made by scripts/desktop.sh."
+}
