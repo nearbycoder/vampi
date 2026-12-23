@@ -200,7 +200,7 @@ export function LevelPick({ levels, value, onChange }) {
       <Row gap={4} grow={screen.narrow}>
         {levels.map((l, i) => (
           <Col key={l.id} w={screen.narrow ? undefined : 30} grow={screen.narrow} h={screen.narrow ? s.control.touch : 28} justify="center" onPress={() => onChange(l.id)} label={`Reasoning: ${l.name}${l.usual ? ', usual' : ''}`} tip={l.usual ? `${l.name}, usual` : l.name}>
-            <Col w="fill" h={6} radius={Math.min(3, s.radius.control)} bg={i <= at ? 'text' : 'line'} motion="smooth" />
+            <Col w="fill" h={6} radius={Math.min(3, s.radius.control)} bg={i <= at ? 'text' : 'text/15'} motion="smooth" />
           </Col>
         ))}
       </Row>

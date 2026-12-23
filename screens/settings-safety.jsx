@@ -51,6 +51,7 @@ export function ServiceRights({ connections, onOpen, onAdd }) {
   )
 }
 
+// `mixed` when its tools differ; no mode is chosen then.
 export function ServiceRight({ connection: c, onOpen }) {
   const rows = useRecords('connections'), tools = useRecords('tools'), [loose, setLoose] = useState('')
   const put = (all, mode) => { tools.where({ connection: c.id, writes: all === 'writes' }).forEach(t => tools.put(t.id, { mode })); rows.put(c.id, { [all]: mode }); setLoose('') }
@@ -66,7 +67,7 @@ export function ServiceRight({ connection: c, onOpen }) {
 }
 
 export function RightPick({ words, ...rest }) {
-  return <Col gap={5}><Text size="xs" color="muted">{words}</Text><ModePick {...rest} /></Col>
+  return <Col gap={5}><Text size="xs" color="muted">{rest.mode === 'mixed' ? `${words}, varies by tool` : words}</Text><ModePick {...rest} /></Col>
 }
 
 export function DataFlows({ flows }) {
@@ -173,7 +174,7 @@ export const samples = {
   chats: [{ id: 'c2', title: 'Launch checklist' }],
   connections: [
     { id: 'linear', title: 'Linear', icon: 'layers', status: 'ready', reads: 'auto', writes: 'mixed', used: '4 minutes ago' }, { id: 'gmail', title: 'Gmail', icon: 'mail', status: 'ready', reads: 'ask', writes: 'ask', used: 'yesterday' },
-    { id: 'slack', title: 'Slack', icon: 'hash', status: 'ready', reads: 'auto', writes: 'ask', used: '2 minutes ago' }, { id: 'postgres', title: 'Postgres', icon: 'database', status: 'failed', reads: 'auto', writes: 'off' },
+    { id: 'slack', title: 'Slack', icon: 'hash', status: 'ready', tools: 12, reads: 'auto', writes: 'ask', used: '2 minutes ago' }, { id: 'postgres', title: 'Postgres', icon: 'database', status: 'failed', reads: 'auto', writes: 'off' },
   ],
   tools: [{ id: 'linear/create_issue', connection: 'linear', name: 'create_issue', writes: true, mode: 'auto' }],
   flows: [{ id: 'f1', from: 'linear', from_title: 'Linear', to: 'slack', to_title: 'Slack', mode: 'auto', since: '2 December', uses: 14 }, { id: 'f2', from: 'gmail', from_title: 'Gmail', to: 'linear', to_title: 'Linear', mode: 'ask', since: '', uses: 3 }],

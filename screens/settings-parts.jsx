@@ -19,7 +19,7 @@ const flat = x => Array.isArray(x) ? x.flatMap(flat) : x === null || x === undef
 export function SettingsColumn({ title, about, mark, actions, back, onBack, children }) {
   const s = useStyle()
   return (
-    <Col w="fill" align="center" pad={screen.narrow ? [20, 16, 48, 16] : [40, 32, 72, 32]}>
+    <Col w="fill" align="center" pad={screen.narrow ? [back ? 0 : 20, 16, 48, 16] : [40, 32, 72, 32]}>
       <Col w="fill" maxW={720} gap={screen.narrow ? 28 : 36}>
         <Col w="fill" gap={screen.narrow ? 12 : 16}>
           {back && <SettingsBack onPress={onBack}>{back}</SettingsBack>}
@@ -188,7 +188,7 @@ export function ModePick({ mode, onChange, onLoosen, loosening, label = 'Permiss
       {MODES.map(m => {
         const on = m.value === mode, asked = loosening && m.value === 'auto'
         return (
-          <Row key={m.value} h="fill" minW={40} pad={[8, 0]} justify="center" radius={Math.max(0, s.radius.control - 2)} bg={on ? 'line' : undefined} border={asked ? 'accent' : undefined} motion="smooth"
+          <Row key={m.value} h="fill" minW={40} pad={[8, 0]} justify="center" radius={Math.max(0, s.radius.control - 2)} bg={on ? 'text/15' : undefined} border={asked ? 'accent' : undefined} motion="smooth"
             hover={on ? undefined : { bg: 'raised' }} label={`${label}: ${m.say}`} onPress={() => { if (!on) (m.value === 'auto' ? onLoosen : onChange)?.(m.value) }}>
             <Text size="xs" weight={600} color={on || asked ? 'text' : 'muted'}>{m.label}</Text>
           </Row>

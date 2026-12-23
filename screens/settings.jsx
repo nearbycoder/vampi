@@ -55,7 +55,6 @@ export function SettingsRail({ now, place, news }) {
   const { go } = place, s = useStyle(), [find, setFind] = useState('')
   return (
     <Col w={232} h="fill" gap={14} pad={[12, 20]} border="line" borders="r" borderW={Math.max(1, s.line)}>
-      <Row w="fill" pad={[10, 0]}><Text size="lg" font="title" weight={s.weights.title}>Settings</Text></Row>
       <Input icon="search" value={find} onChange={setFind} placeholder="Find a setting" />
       {find.trim() ? <SettingsFound find={find} onOpen={id => { setFind(''); go(id) }} /> : (
         <Col w="fill" gap={2}>{SECTIONS.map(x => <SettingsLink key={x.id} section={x} on={x.id === now} needs={news[x.id].needs} onPress={() => go(x.id)} />)}</Col>
@@ -95,7 +94,7 @@ export function SettingsFound({ find, onOpen }) {
 // Without room for a rail: the way back above a section.
 export function SettingsBar({ onBack }) {
   const s = useStyle()
-  return <Row w="fill" h={s.control.touch} gap={6} pad={[12, 0]} onPress={onBack} label="Back to Settings"><Icon name="chevron-left" size={18} color="muted" /><Text size="sm" color="muted">Settings</Text></Row>
+  return <Row w="fill" h={s.control.touch} gap={6} pad={[16, 0]} onPress={onBack} label="Back to Settings"><Icon name="chevron-left" size={16} color="muted" /><Text size="sm" color="muted">Settings</Text></Row>
 }
 
 // And the list of sections, each with how it is doing.
