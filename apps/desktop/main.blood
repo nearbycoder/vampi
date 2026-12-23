@@ -53,6 +53,8 @@ priv fn open_window() -> u8
     let model = vampi_client.Model.new()
     vampi_client.receive(mut model, size_message(WIDTH, HEIGHT))
     vampi_client.receive(mut model, boot_message(platform_name(std.os.target()), environments))
+    vampi_client.measured(mut model, font_widths(window.host_handle()), false)
+    if window.font_metrics(13.0, ui.FACE_MONO) is .Some(m) { vampi_client.measured_mono(mut model, m.line_h() / 13.0) }
     let device = std.sys.Env.hostname() ?? "Desktop"
     let orders = std.sync.Channel.unbounded<Order>()
     let inbox = std.sync.Channel.unbounded<str>()
@@ -72,6 +74,25 @@ priv fn open_window() -> u8
     0
 }
 
+/// How wide the core should take each character to be. See [[vampi_client.measured]].
+priv fn font_widths(host: u64) -> Vec<f32> needs { ui.WindowHost } {
+    // Large, so that rounding to pixels does not show.
+    let size: f32 = 96.0
+    let family: [u8; 0] = []
+    let out: Vec<f32> = []
+    for face in [ui.FACE_REGULAR, ui.FACE_MEDIUM, ui.FACE_SEMIBOLD, ui.FACE_BOLD, ui.FACE_MONO] {
+        for ch in 32u8..127u8 { let one: [u8; 1] = [ch]; out.push(ui.WindowHost.measure_text(host, one, size, face.to_u64(), family) / size) }
+    }
+    out
+}
+
+/// Gives the core a message.
+priv fn hear(mut model: vampi_client.Model, mut scene: ui.Scene<vampi_client.Msg>, message: str) {
+    vampi_client.receive(mut model, message)
+    ui.dispatch_with(mut scene, mut model, vampi_client.woke(), vampi_client.draw, vampi_client.on)
+    scene.invalidate()
+}
+
 /// Draws and routes input until the window closes.
 priv fn run_window(mut window: ui.Window, mut model: vampi_client.Model, dir: str, orders: std.sync.Channel<Order>, inbox: std.sync.Channel<str>)
     needs { ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio } {
@@ -79,11 +100,11 @@ priv fn run_window(mut window: ui.Window, mut model: vampi_client.Model, dir: st
     let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     loop {
         while inbox.try_recv() is .Ok(message) {
-            vampi_client.receive(mut model, message)
-            ui.dispatch_with(mut scene, mut model, vampi_client.woke(), vampi_client.draw, vampi_client.on)
-            scene.invalidate()
+            hear(mut model, mut scene, message)
         }
-        for message in move vampi_client.take(mut model) { carry_out(message, dir, orders) }
+        for message in move vampi_client.take(mut model) {
+            if carry_out(message, dir, window.host_handle(), orders) is .Some(answer) { hear(mut model, mut scene, answer) }
+        }
         let kind = scene.step_host_with(model, mut window, vampi_client.draw)
         if vampi_client.settle(mut model, mut scene) {
             let again = scene.step_host_with(model, mut window, vampi_client.draw)
@@ -114,15 +135,24 @@ priv fn until_deadline(scene: ui.Scene<vampi_client.Msg>) -> u64 {
     ui.Wakeup.wait_ms(.At { deadline_ns: at }, scene.now_ns, IDLE_MS)
 }
 
-/// Does what the core asks: storage and links on this thread, the network on its tasks.
-priv fn carry_out(message: str, dir: str, orders: std.sync.Channel<Order>)
-    needs { ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio } {
-    let .Some(order) = read_order(message) else { return }
+/// Does what the core asks: storage, links and the clipboard on this thread, the network on its
+/// tasks. The result is an answer for the core that is ready at once.
+priv fn carry_out(message: str, dir: str, host: u64, orders: std.sync.Channel<Order>) -> Option<str>
+    needs { ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio } {
+    let .Some(order) = read_order(message) else { return .None }
+    if order is .Copy { text } {
+        if !ui.engine.host_clipboard_write(host, text) { std.sys.Stdio.eprintln("vampi: could not copy") }
+        return .None
+    }
+    if order is .Paste { field } {
+        let .Some(text) = ui.engine.host_clipboard_read(host) else { return .None }
+        return .Some(pasted_message(field, text))
+    }
     if order is .Save { environments } {
         save(dir, environments) catch {
             e => std.sys.Stdio.eprintln("vampi: cannot save the environments: ${e.kind.message()}: ${e.path}")
         }
-        return
+        return .None
     }
     if order is .Open { url } {
         let opened = try { ui.desktop.open_url(url)?; true } catch {
@@ -132,9 +162,10 @@ priv fn carry_out(message: str, dir: str, orders: std.sync.Channel<Order>)
                 true
             }
         }
-        if opened { return }
+        if opened { return .None }
     }
     let _ = orders.try_send(move order)
+    .None
 }
 
 priv fn platform_name(os: std.os.Os) -> str {

@@ -1,99 +1,94 @@
 namespace lair
 
-/// The conversation, alone as a view or in the shell's side panel, which passes `docked`.
-/// `state.over` is `agents` or `chats` while the person picks one of those instead.
+/// The conversation, alone as a view or beside the page, where the shell passes `docked`. It has four
+/// parts, each a view of its own so that one can be changed without reading the others: this frame,
+/// `chat-messages`, `chat-composer` and `chat-list`.
+///
+/// What a screen has open is in its state, one thing of each kind at a time: `over` is `chats` for
+/// the list of chats or `model` for the choice of agent and model, `step` the step whose details
+/// show, `run` the run of steps that is unfolded, and `edit` the prompt being reworded.
 priv const CHAT: str = r##"{"title": "Chat", "icon": "chat", "root": {
-  "type": "col", "w": "fill", "h": "fill", "gap": 0, "align": "center",
+  "type": "col", "w": "fill", "h": "fill", "gap": 0,
   "let": {
     "found": {"count": "agents", "where": {"status": "ready"}},
-    "said": {"count": "messages", "where": {"chat": "{chat.id}"}},
     "agent": {"first": "agents", "where": {"id": "{chat.agent}"}},
-    "busy": {"when": {"eq": ["{chat.status}", "running"]}, "then": "yes", "else": ""}
+    "said": {"list": "messages", "where": {"chat": "{chat.id}"}},
+    "busy": {"when": {"eq": ["{chat.status}", "running"]}, "then": "yes", "else": ""},
+    "listing": {"when": {"eq": ["{state.over}", "chats"]}, "then": "yes", "else": ""},
+    "signed_out": {"when": {"eq": ["{agent.account}", "out"]}, "then": "yes", "else": ""},
+    "on_page": {"when": {"all": ["{about.id}", {"not": {"any": [{"eq": ["{about.id}", "home"]}, {"eq": ["{about.id}", "settings"]}]}}]}, "then": "yes", "else": ""}
   },
   "children": [
-    {"type": "row", "key": "head", "w": "fill", "h": 56, "pad": [16, 0], "gap": 4, "align": "center", "children": [
-      {"type": "text", "w": "fill", "text": "{chat.title|New chat}", "weight": "medium"},
-      {"type": "button", "key": "past", "kind": "quiet", "icon": "clock", "text": "", "label": "Earlier chats", "do": [{"set": {"over": {"when": {"eq": ["{state.over}", "chats"]}, "then": "", "else": "chats"}}}]},
-      {"type": "button", "key": "new", "if": "{screen.narrow}", "kind": "quiet", "icon": "plus", "text": "", "label": "New chat", "do": [{"new_chat": true}, {"set": {"over": ""}}]},
-      {"type": "button", "key": "hide", "if": "{docked}", "kind": "quiet", "icon": "close", "text": "", "label": "Hide chat", "do": [{"set": {"panel": "off"}}]}
+    {"type": "row", "key": "head", "w": "fill", "h": 48, "pad": [{"when": "{screen.narrow}", "then": 8, "else": 12}, 0], "gap": 2, "align": "center", "wrap": false, "children": [
+      {"type": "text", "w": "fill", "lines": 1, "pad": [{"when": "{screen.narrow}", "then": 8, "else": 4}, 0], "text": {"when": "{listing}", "then": "Chats", "else": "{chat.title|New chat}"}, "weight": "medium"},
+      {"type": "button", "key": "past", "kind": "quiet", "h": {"when": "{screen.narrow}", "then": 44, "else": 28}, "icon": {"when": "{listing}", "then": "arrow-left", "else": "list"}, "text": "",
+       "label": {"when": "{listing}", "then": "Back to the chat", "else": "All chats"}, "tip": {"when": "{listing}", "then": "Back to the chat", "else": "All chats"},
+       "do": [{"set": {"over": {"when": "{listing}", "then": "", "else": "chats"}, "chat_q": "", "chat_open": ""}}]},
+      {"type": "button", "key": "new", "kind": "quiet", "h": {"when": "{screen.narrow}", "then": 44, "else": 28}, "icon": "plus", "text": "", "label": "New chat", "tip": "New chat", "do": [{"new_chat": true}, {"set": {"over": "", "edit": ""}}]},
+      {"type": "button", "key": "hide", "if": "{docked}", "kind": "quiet", "h": 28, "icon": "close", "text": "", "label": "Hide chat", "tip": "Hide chat",
+       "do": [{"set": {"when": {"gt": ["{screen.width}", 1099]}, "then": {"panel": "off"}, "else": {"drawer": ""}}}]}
     ]},
     {"type": "divider"},
 
-    {"type": "scroll", "key": "chats", "if": {"eq": ["{state.over}", "chats"]}, "w": "fill", "h": "fill", "max_w": 720, "pad": [16, 16], "gap": 0, "children": [
-      {"type": "text", "text": "Earlier chats", "size": "sm", "color": "muted"},
-      {"type": "space", "h": 8},
-      {"type": "each", "from": "chats", "as": "h", "limit": -30, "children": [
-        {"type": "row", "w": "fill", "h": 44, "gap": 12, "radius": 0, "align": "center", "do": [{"chat": "{h.id}"}, {"set": {"over": ""}}], "children": [
-          {"type": "text", "w": "fill", "text": "{h.title|Untitled}"},
-          {"type": "icon", "key": "on", "name": "check", "size": 14, "color": "text", "if": {"eq": ["{h.id}", "{chat.id}"]}}
-        ]},
-        {"type": "divider"}
-      ], "empty": {"type": "text", "text": "No chats yet.", "color": "muted"}}
-    ]},
+    {"type": "use", "key": "list", "if": "{listing}", "view": "chat-list"},
 
-    {"type": "scroll", "key": "agents", "if": {"eq": ["{state.over}", "agents"]}, "w": "fill", "h": "fill", "max_w": 720, "pad": [16, 16], "gap": 0, "children": [
-      {"type": "text", "text": "Agent for this chat", "size": "sm", "color": "muted"},
-      {"type": "space", "h": 8},
-      {"type": "each", "from": "agents", "as": "g", "where": {"status": "ready"}, "children": [
-        {"type": "row", "w": "fill", "h": 52, "gap": 12, "radius": 0, "align": "center", "do": [{"agent": "{g.id}"}, {"set": {"over": ""}}], "children": [
-          {"type": "text", "text": "{g.name}"},
-          {"type": "text", "w": "fill", "text": "{g.version}", "size": "sm", "color": "muted"},
-          {"type": "text", "key": "status", "text": "{g.status}", "size": "sm", "color": "muted", "if": {"ne": ["{g.status}", "ready"]}},
-          {"type": "icon", "key": "on", "name": "check", "size": 14, "color": "text", "if": {"eq": ["{g.id}", "{chat.agent}"]}}
-        ]},
-        {"type": "divider"}
+    {"type": "scroll", "key": "empty", "if": {"not": {"any": ["{listing}", "{said}"]}}, "w": "fill", "h": "fill", "align": "center",
+     "pad": [{"when": {"any": ["{docked}", "{screen.narrow}"]}, "then": 16, "else": 32}, {"when": {"any": ["{docked}", "{screen.narrow}"]}, "then": 24, "else": 72}],
+     "let": {
+      "ideas": {"when": "{on_page}", "then": [
+        {"id": "find", "icon": "search", "title": "Add a search box", "ask": "Add a search box to this page that filters what it shows as I type."},
+        {"id": "first", "icon": "filter", "title": "Put what needs attention first", "ask": "Show what needs attention first on this page, and set it apart from the rest."},
+        {"id": "phone", "icon": "check", "title": "Check this page on a phone", "ask": "Look at how this page draws on a phone and fix whatever is cramped or hard to press."}
+      ], "else": [
+        {"id": "pulls", "icon": "git-pull-request", "title": "Track my open pull requests", "ask": "Build a live dashboard of my open pull requests: title, repository, review state and checks, with the ones waiting on me first."},
+        {"id": "metrics", "icon": "chart", "title": "Chart a number every week", "ask": "Create a weekly metrics page. I enter sign-ups, active users and revenue once a week, and it charts each of them over time."},
+        {"id": "calendar", "icon": "calendar", "title": "Plan a launch with dates and owners", "ask": "Create a launch calendar: dated milestones grouped by week, each with an owner and a status, and a form to add one."}
       ]}
-    ]},
-
-    {"type": "scroll", "key": "talk", "if": {"not": "{state.over}"}, "stick": "end", "w": "fill", "h": "fill", "max_w": 720, "pad": [16, 20], "gap": 16, "children": [
-      {"type": "col", "key": "setup", "if": {"not": "{found}"}, "w": "fill", "gap": 6, "children": [
-        {"type": "text", "text": {"when": "{env.looking}", "then": "Looking for agents", "else": "No agent found"}, "weight": "medium"},
-        {"type": "text", "if": {"not": "{env.looking}"}, "text": "An agent makes the changes you ask for. {env.name} has none yet.", "color": "muted"},
-        {"type": "space", "h": 6},
-        {"type": "button", "key": "set-up", "if": {"not": "{env.looking}"}, "text": "Set up an agent", "do": [{"set": {"section": "agents"}}, {"go": "settings"}]}
-      ]},
-      {"type": "text", "key": "hint", "if": {"all": ["{found}", {"not": "{said}"}]}, "w": "fill", "color": "muted", "text": "Describe a change to this software. It appears on screen as the agent makes it, and you can undo it."},
-      {"type": "each", "key": "messages", "from": "messages", "as": "m", "where": {"chat": "{chat.id}"}, "limit": -100, "children": [
-        {"type": "row", "key": "you", "if": {"eq": ["{m.role}", "user"]}, "w": "fill", "gap": 8, "align": "center", "justify": "end", "children": [
-          {"type": "text", "key": "queued", "if": {"eq": ["{m.status}", "queued"]}, "text": "Queued", "size": "xs", "color": "muted"},
-          {"type": "col", "max_w": 300, "pad": [14, 10], "radius": 12, "bg": "raised", "children": [{"type": "text", "text": "{m.text}"}]}
+     },
+     "children": [
+      {"type": "col", "w": "fill", "max_w": 560, "gap": 20, "children": [
+        {"type": "row", "key": "looking", "if": {"all": [{"not": "{found}"}, "{env.looking}"]}, "gap": 12, "align": "center", "children": [
+          {"type": "progress", "w": "hug", "label": "Looking for agents"},
+          {"type": "text", "text": "Looking for agents on {env.name}", "color": "muted"}
         ]},
-        {"type": "row", "key": "tool", "if": {"eq": ["{m.role}", "tool"]}, "w": "fill", "gap": 10, "align": "center", "children": [
-          {"type": "icon", "size": 14, "name": {"when": {"eq": ["{m.status}", "failed"]}, "then": "close", "else": {"when": {"eq": ["{m.status}", "running"]}, "then": "more", "else": "check"}},
-           "color": {"when": {"eq": ["{m.status}", "failed"]}, "then": "bad", "else": "muted"}},
-          {"type": "text", "text": "{m.text}", "size": "sm", "color": "muted"}
+        {"type": "col", "key": "setup", "if": {"not": {"any": ["{found}", "{env.looking}"]}}, "w": "fill", "gap": 16, "children": [
+          {"type": "col", "w": "fill", "gap": 6, "children": [
+            {"type": "text", "text": "No agent found", "size": "lg", "weight": "medium"},
+            {"type": "text", "w": "fill", "text": "An agent makes the changes you ask for. {env.name} has none yet.", "color": "muted"}
+          ]},
+          {"type": "button", "kind": "primary", "text": "Set up an agent", "do": [{"set": {"section": "agents"}}, {"go": "settings"}]}
         ]},
-        {"type": "text", "key": "agent", "if": {"eq": ["{m.role}", "agent"]}, "w": "fill", "md": true, "text": "{m.text}"},
-        {"type": "text", "key": "note", "if": {"eq": ["{m.role}", "note"]}, "w": "fill", "size": "sm", "text": "{m.text}", "color": {"when": {"eq": ["{m.status}", "failed"]}, "then": "bad", "else": "muted"}}
-      ]},
-      {"type": "row", "key": "busy", "if": "{busy}", "w": "fill", "gap": 10, "align": "center", "children": [
-        {"type": "col", "w": 14, "h": 14, "align": "center", "justify": "center", "children": [{"type": "col", "w": 6, "h": 6, "radius": 3, "bg": "accent"}]},
-        {"type": "text", "text": "{chat.activity|Working}", "size": "sm"}
-      ]}
-    ]},
-
-    {"type": "each", "key": "asks", "from": "asks", "as": "a", "where": {"chat": "{chat.id}", "status": "pending"}, "children": [
-      {"type": "divider"},
-      {"type": "col", "w": "fill", "max_w": 720, "pad": [16, 16], "gap": 12, "children": [
-        {"type": "text", "text": "Permission needed", "size": "sm", "color": "warn"},
-        {"type": "text", "text": "{a.title}"},
-        {"type": "row", "w": "fill", "gap": 8, "children": [
-          {"type": "each", "from": "{a.options}", "as": "o", "child": {"type": "button", "text": "{o.name}", "do": [{"answer": "{a.id}", "option": "{o.id}"}]}}
+        {"type": "col", "key": "sign-in", "if": {"all": ["{found}", "{signed_out}"]}, "w": "fill", "gap": 16, "children": [
+          {"type": "col", "w": "fill", "gap": 6, "children": [
+            {"type": "text", "text": "{agent.name} is not signed in", "size": "lg", "weight": "medium"},
+            {"type": "text", "w": "fill", "text": "Sign in once on {env.name}, and every chat can use it.", "color": "muted"}
+          ]},
+          {"type": "row", "w": "fill", "gap": 8, "wrap": true, "children": [
+            {"type": "button", "kind": "primary", "text": "Sign in", "do": [{"set": {"section": "agents", "open": "{agent.id}"}}, {"go": "settings"}]},
+            {"type": "button", "key": "other", "if": {"gt": ["{found}", 1]}, "text": "Use another agent", "do": [{"set": {"over": "model", "tab": ""}}]}
+          ]}
+        ]},
+        {"type": "col", "key": "start", "if": {"all": ["{found}", {"not": "{signed_out}"}]}, "w": "fill", "gap": 24, "children": [
+          {"type": "col", "w": "fill", "gap": 6, "children": [
+            {"type": "text", "w": "fill", "text": {"when": "{on_page}", "then": "Change {about.title}", "else": "Ask for a change"}, "size": "lg", "weight": "medium"},
+            {"type": "text", "w": "fill", "text": "Say what you want in your own words. It changes on screen as {agent.name|the agent} works, and you can undo it.", "color": "muted"}
+          ]},
+          {"type": "col", "w": "fill", "gap": 0, "children": [
+            {"type": "each", "from": "{ideas}", "as": "i", "children": [
+              {"type": "divider"},
+              {"type": "row", "w": "fill", "pad": [0, {"when": "{screen.narrow}", "then": 13, "else": 10}], "gap": 12, "radius": 0, "align": "center", "wrap": false, "do": [{"ask": "{i.ask}"}], "children": [
+                {"type": "icon", "name": "{i.icon}", "size": 16, "color": "muted"},
+                {"type": "text", "w": "fill", "text": "{i.title}"},
+                {"type": "icon", "key": "go", "name": "arrow-right", "size": 14, "color": "muted"}
+              ]}
+            ]},
+            {"type": "divider"}
+          ]}
         ]}
       ]}
     ]},
 
-    {"type": "divider"},
-    {"type": "col", "key": "composer", "w": "fill", "max_w": 720, "pad": [16, 12], "gap": 8, "children": [
-      {"type": "input", "name": "prompt", "w": "fill", "h": 44, "label": "Message", "placeholder": {"when": "{busy}", "then": "Add to the queue", "else": "Ask for a change"}, "enter": [{"ask": "{form.prompt}"}]},
-      {"type": "row", "w": "fill", "gap": 8, "align": "center", "children": [
-        {"type": "row", "key": "agent", "if": "{found}", "h": 32, "gap": 8, "radius": 6, "align": "center", "label": "Choose an agent", "do": [{"set": {"over": {"when": {"eq": ["{state.over}", "agents"]}, "then": "", "else": "agents"}}}], "children": [
-          {"type": "text", "text": "{agent.name|Choose an agent}", "size": "sm", "color": "muted"}
-        ]},
-        {"type": "space"},
-        {"type": "button", "key": "stop", "if": "{busy}", "icon": "stop", "text": "Stop", "do": [{"stop": true}]},
-        {"type": "button", "key": "send", "if": {"not": "{busy}"}, "kind": "primary", "icon": "arrow-up", "text": "", "label": "Send", "do": [{"ask": "{form.prompt}"}, {"set": {"over": ""}}]}
-      ]}
-    ]}
+    {"type": "use", "key": "talk", "if": {"all": ["{said}", {"not": "{listing}"}]}, "view": "chat-messages"},
+    {"type": "use", "key": "composer", "if": {"not": "{listing}"}, "view": "chat-composer"}
   ]
 }}"##

@@ -1,0 +1,78 @@
+namespace lair
+
+/// Home, Automations and General, in the states that differ from the first one.
+priv const DAY: str = r##"{
+  "agents": [{"id":"claude","name":"Claude Code","status":"ready","account":"in"}],
+  "chats": [{"id":"c1","title":"Older","status":"idle","started_ms":1},{"id":"c2","title":"Newer","status":"idle","started_ms":2},{"id":"c3","title":"At work","status":"running","activity":"Drawing"},{"id":"c4","title":"Held up","status":"running"},{"id":"c5","title":"Put away","status":"idle","archived":true}],
+  "open_asks": [{"id":"q1","chat":"c4","from":"Held up","title":"Let it read the web?","options":[{"id":"yes","name":"Allow"}]}],
+  "crons": [
+    {"id":"brief","title":"Briefing","status":"trouble","why":"The agent is signed out","words":"Weekdays at 08:00","last_run":"Tue 22 Dec, 08:00","next_run":"Wed 23 Dec, 08:00","about":"Ask an agent: brief me"},
+    {"id":"sweep","title":"Sweep","status":"on","words":"Every hour","view":"board","view_title":"Board"}
+  ],
+  "feeds": [{"id":"prs","title":"Pulls","status":"needs permission","words":"Every minute","terms":"abc","request":"Turn on Pulls?","source":{"github":"my_prs"}}],
+  "machine": [{"id":"machine","version":"0.1.0","address":"http://10.0.0.2:1897","open":"yes","inviting":true,"records":13,"views":17,"chats":2}],
+  "devices": [{"id":"d1","name":"Laptop","here":true},{"id":"d2","name":"Phone","seen":"Mon 21 Dec, 09:00"}],
+  "changes?6": [{"id":7,"title":"Board","of":"screens","did":"changed","who":"You","when":"now","clear":true},{"id":5,"title":"Tasks","of":"screens","did":"changed","who":"You","when":"now","clear":false}],
+  "originals": [{"id":"views/board","title":"Board","gone":false}]
+}"##
+
+priv fn part(section: str, state: str) -> str needs { glamour.Records } {
+    let s = glamour.Scope.new()
+    s.bind("state", json(state))
+    s.bind("env", json(r##"{"name":"Studio","device":"d1"}"##))
+    s.bind("screen", json(r##"{"width":1440,"height":800,"narrow":false}"##))
+    glamour.resolve(mut s, glamour.at(view("settings-$section"), "root"), .Null).encode()
+}
+
+test "Home puts what waits and what runs first, and suggests only while there is little else" {
+    provide { glamour.Records.Fixed(records(DAY)) } {
+        let out = screen("home", 390, "{}", "{}")
+        assert out.contains(r##"{"answer":"q1","option":"yes"}"##) && out.contains("Briefing is failing")
+        // A chat that waits is not also listed as working: its name is there once to read and once as a label.
+        assert times(out, "Held up") == 2 && out.contains("Drawing")
+        assert (out.find("Newer") ?? 0) < (out.find("Older") ?? 0) && !out.contains("Put away")
+        assert !out.contains("Suggestions") && !out.contains("Set up an agent")
+    }
+    provide { glamour.Records.Fixed(records("{}")) } {
+        let out = screen("home", 390, "{}", "{}")
+        assert out.contains("Set up an agent") && !out.contains("What to build") && !out.contains("\"Now\"")
+        assert out.contains(r##""section":"agents""##)
+    }
+}
+
+test "an automation offers what fits its state" {
+    provide { glamour.Records.Fixed(records(DAY)) } {
+        let shut = part("tides", "{}")
+        assert shut.contains(r##"{"tide":"crons/brief","task":"run"}"##) && !shut.contains(r##"{"tide":"feeds/prs","task":"run"}"##)
+        assert shut.contains("The agent is signed out") && !shut.contains(r##""task":"allow""##)
+        assert part("tides", r##"{"open":"feeds/prs"}"##).contains(r##"{"tide":"feeds/prs","task":"allow","terms":"abc"}"##)
+        let open = part("tides", r##"{"open":"crons/sweep"}"##)
+        assert open.contains(r##"{"go":"board"}"##) && !open.contains(r##"{"del":"crons/sweep"}"##)
+        assert part("tides", r##"{"open":"crons/sweep:delete"}"##).contains(r##"{"del":"crons/sweep"}"##)
+    }
+    provide { glamour.Records.Fixed(json("{}")) } { assert part("tides", "{}").contains("Nothing runs on its own yet") }
+}
+
+test "General asks before it removes or restores, and cannot remove the device it is on" {
+    provide { glamour.Records.Fixed(records(DAY)) } {
+        let shut = part("you", "{}")
+        assert !shut.contains("\"del\"") && !shut.contains("\"original\"") && !shut.contains("#code=")
+        assert !shut.contains("device:d1") && shut.contains("device:d2")
+        assert shut.contains(r##"{"undo":7}"##) && !shut.contains(r##"{"undo":5}"##)
+        assert part("you", r##"{"open":"device:d2"}"##).contains(r##"{"del":"devices/d2"}"##)
+        assert part("you", r##"{"open":"views/board"}"##).contains(r##"{"original":"views/board"}"##)
+        assert part("you", r##"{"invite":"ABCD-EFGH"}"##).contains("http://10.0.0.2:1897/#code=ABCD-EFGH")
+    }
+}
+
+test "every theme names all colours, and its words are easy to read" {
+    let all = json(themes())
+    assert all.len() == 5
+    let light: u64 = 0
+    for i in 0..all.len() {
+        let t = match all.at_view(i) { .Some(x) => glamour.at(x.to_owned(), "colors"), .None => std.json.Value.Null }
+        readable(t)
+        if luminance(glamour.str_at(t, "bg")) > 0.5 { light += 1 }
+    }
+    assert light == 2
+}

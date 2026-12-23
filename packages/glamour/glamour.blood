@@ -22,7 +22,7 @@ pub const MAX_DEPTH: u64 = 48
 /// The most nodes one screen may hold. It bounds a runaway `each`, not normal apps.
 pub const MAX_NODES: u64 = 4000
 
-priv const KINDS: [str; 22] = ["col", "row", "card", "scroll", "stack", "layer", "text", "button", "input", "each", "group", "use", "outlet", "badge", "divider", "space", "progress", "logo", "icon", "chart", "check", "link"]
+priv const KINDS: [str; 23] = ["col", "row", "card", "scroll", "stack", "layer", "text", "code", "button", "input", "each", "group", "use", "outlet", "badge", "divider", "space", "progress", "logo", "icon", "chart", "check", "link"]
 
 /// Names in reach of a template, innermost last.
 pub struct Scope { names: Vec<str>, vals: Vec<std.json.Value> }
@@ -618,16 +618,22 @@ priv fn check_node(v: std.json.Value, path: str, depth: u64, mut out: Vec<Proble
         for k in KINDS { all.push(k.clone()) }
         out.push(Problem { path: path.clone(), message: "unknown type `$kind`; use one of ${std.text.join(all, ", ")}" })
     }
-    if kind == "text" || kind == "badge" { need(v, "text", kind, path, mut out) }
+    if kind == "text" || kind == "badge" || kind == "code" { need(v, "text", kind, path, mut out) }
     if kind == "button" { need(v, "text", kind, path, mut out); need(v, "do", kind, path, mut out) }
     if kind == "input" && v.get_view("name") is .None && v.get_view("bind") is .None {
         out.push(Problem { path: path.clone(), message: "`input` needs `name` (a draft) or `bind` (a live state name)" })
+    }
+    if kind == "input" && v.get_view("secret") is .Some(_) && v.get_view("name") is .None {
+        out.push(Problem { path: path.clone(), message: "a `secret` input needs `name`; live state would be stored" })
+    }
+    if v.get_view("lines") is .Some(l) && l.as_str() is .None && !l.is_object() && !((l.as_f64() ?? 0.0) >= 1.0) {
+        out.push(Problem { path: path.clone(), message: "`lines` must be a number from 1 up" })
     }
     if kind == "each" { need(v, "from", kind, path, mut out) }
     if kind == "icon" { need(v, "name", kind, path, mut out) }
     if kind == "use" { need(v, "view", kind, path, mut out) }
     for field in ["do", "away"] {
-        if v.get_view(field) is .Some(d) && !d.is_array() && !(d.as_str() ?? "").starts_with("{") { out.push(Problem { path: path.clone(), message: "`$field` must be a list of actions" }) }
+        if v.get_view(field) is .Some(d) && !d.is_array() { out.push(Problem { path: path.clone(), message: "`$field` must be a list of actions" }) }
     }
     if kind == "layer" {
         let place = str_at(v, "place")

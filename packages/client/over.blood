@@ -222,7 +222,7 @@ priv fn clipped(words: str, most: u64) -> str {
 priv fn kind_word(kind: Kind) -> str {
     match kind {
         .Col | .Row | .Stack => "Group", .Scroll => "List", .Card => "Card", .Text => "Text", .Badge => "Label", .Divider => "Line", .Space => "Space"
-        .Button => "Button", .Input => "Field", .Check => "Check", .Link => "Link", .Progress => "Progress", .Chart => "Chart", .Logo => "Logo", .Icon => "Icon", .Layer => "Panel"
+        .Button => "Button", .Input => "Field", .Check => "Check", .Link => "Link", .Progress => "Progress", .Chart => "Chart", .Logo => "Logo", .Icon => "Icon", .Code => "Code", .Layer => "Panel"
     }
 }
 
@@ -636,15 +636,32 @@ priv fn note(k: Look, key: str, first: str, then: str, at: ui.Rect, above: bool,
     v.end(move g)
 }
 
-/// The words of a covered field.
+/// The words of a covered field. One of several lines shows those around the caret, which is where the
+/// page's own field was unless it was scrolled by hand.
 priv fn still(k: Look, s: Model, n: Node, at: ui.Rect, mut v: ui.View<Msg>) {
     let keep = s.sessions[s.now].keep
-    let value = if n.bind.len() > 0 { keep.live_text(n.bind) } else { keep.draft(n.name) }
+    let value = if n.secret { dots(text_in(n, keep)) } else { held_in(n, keep) }
     let ink = if value.len() > 0 { k.input.color } else { k.p.muted }
+    if value.len() == 0 { value = n.text.clone() }
+    let font = ui.Font.sized(k.field_pt(), ui.FACE_REGULAR)
     let g = open_at("still ${n.tag}", at.x, at.y, mut v)
-    let style = v.style(ui.Style { font: ui.Font.sized(k.field_pt(), ui.FACE_REGULAR), color: .Some(ink), pad: k.middle(k.input.pad + 1.0, at.h, k.field_pt()) })
     let c = v.open_col("in", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: v.style(ui.Style { clip_children: true }) })
-    v.text_box("words", if value.len() > 0 { value } else { n.text }, .Fill, .Fill, style)
+    let side = k.input.pad + 1.0
+    if n.lines > 1 && !n.secret {
+        let line = k.field_line()
+        let air = k.field_tall() - line
+        let lines = wrap(k, value, k.field_pt(), at.w - side * 2.0)
+        let rows = std.num.clamp<f32>(std.f32.round((at.h - air) / line), 1.0, lines.len().to_f32()).to_u64()
+        let first = std.num.min<u64>(keep.typing(n.anchor).top, lines.len() - rows)
+        let style = v.style(ui.Style { font, color: .Some(ink) })
+        let p = v.open_col("lines", ui.Box { pad: ui.Insets { left: side, top: air / 2.0, right: 0.0, bottom: 0.0, specified: true } })
+        for i in first..first + rows {
+            let r = v.open_row_ix(i, ui.Box { h: .Fixed { pt: line }, align: .Center })
+            v.text("words", value[lines[i].0..lines[i].1], style)
+            v.end(move r)
+        }
+        v.end(move p)
+    } else { v.text_box("words", value, .Fill, .Fill, v.style(ui.Style { font, color: .Some(ink), pad: k.middle(side, at.h, k.field_pt()) })) }
     v.end(move c)
     v.end(move g)
 }

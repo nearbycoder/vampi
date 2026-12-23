@@ -8,6 +8,26 @@ namespace lair
 ///   about, so the answer stays in view until the next question. `state.undone` is set after Undo.
 /// - `menu`, under the page's name while `state.page_menu` says which part of it is open: `main`,
 ///   `rename`, `icon`, `history` or `delete`.
+priv fn page() -> str {
+    let listed = r##"{"not": {"any": [{"eq": ["{view.id}", "chat"]}, {"eq": ["{view.id}", "settings"]}]}}"##
+    let set = r##"{"set": {"page_menu": ""}}"##
+    PAGE.replace("@ITEMS@", std.text.join([
+        page_item("rename", "edit", "\"Rename\"", "true", r##"[{"set": {"page_menu": "rename", "page_name": "{view.title}"}}]"##),
+        page_item("icon", "{me.icon|file}", "\"Change the icon\"", "true", r##"[{"set": {"page_menu": "icon"}}]"##),
+        page_item("copy", "copy", "\"Duplicate\"", "true", "[$set, {\"page\": \"{view.id}\", \"task\": \"copy\"}]"),
+        page_item("up", "arrow-up", "\"Move up\"", listed, r##"[{"page": "{view.id}", "task": "up"}]"##),
+        page_item("down", "arrow-down", "\"Move down\"", listed, r##"[{"page": "{view.id}", "task": "down"}]"##),
+        page_item("hide", "eye", r##"{"when": "{me.hidden}", "then": "Show in navigation", "else": "Hide from navigation"}"##, listed,
+            "[{\"put\": \"views/{view.id}\", \"fields\": {\"hidden\": {\"when\": \"{me.hidden}\", \"then\": null, \"else\": true}}}, $set]"),
+        page_item("history", "clock", "\"History\"", "true", r##"[{"set": {"page_menu": "history"}}]"##),
+    ], ",\n      "))
+}
+
+/// A line of the page menu. Its action is written out, because a view may not take one from data.
+priv fn page_item(key: str, icon: str, title: str, when: str, todo: str) -> str {
+    "{\"type\": \"row\", \"key\": \"$key\", \"if\": $when, \"w\": \"fill\", \"h\": \"{tall}\", \"pad\": [10, 0], \"gap\": 10, \"radius\": 6, \"align\": \"center\", \"do\": $todo, \"children\": [{\"type\": \"icon\", \"name\": \"$icon\", \"size\": 16, \"color\": \"muted\"}, {\"type\": \"text\", \"text\": $title}]}"
+}
+
 priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "root": {"type": "group", "children": [
  {"type": "col", "key": "bar", "if": {"all": [{"eq": ["{part}", "bar"]}, {"any": ["{state.page}", "{picking}"]}]}, "w": "fill", "align": "center", "gap": 0,
   "pad": {"when": "{screen.narrow}", "then": 8, "else": [16, 14]},
@@ -82,10 +102,10 @@ priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "ro
       {"type": "text", "w": "fill", "size": "sm", "text": "No agent can answer yet."},
       {"type": "button", "text": "Set up an agent", "do": [{"set": {"page": "", "section": "agents"}}, {"go": "settings"}]}
     ]},
-    {"type": "row", "key": "ask", "if": {"not": "{none}"}, "w": "fill", "gap": 6, "align": "center", "wrap": false, "children": [
+    {"type": "row", "key": "ask", "if": {"not": "{none}"}, "w": "fill", "gap": 6, "align": "end", "wrap": false, "children": [
       {"type": "button", "key": "select", "h": 36, "kind": {"when": "{picking}", "then": "plain", "else": "quiet"}, "text": {"when": "{picking}", "then": "Done", "else": "Select"}, "label": {"when": "{picking}", "then": "Done selecting", "else": "Select things on this page"},
        "tip": {"when": "{picking}", "then": "Done selecting", "else": "Select things on this page"}, "do": [{"pick": {"when": "{picking}", "then": false, "else": true}}, {"set": {"page": "open"}}]},
-      {"type": "input", "key": "change", "name": "change", "w": "fill", "h": 36, "focus": {"when": "{picking}", "then": false, "else": true}, "label": "Change this page",
+      {"type": "input", "key": "change", "name": "change", "lines": 5, "w": "fill", "focus": {"when": "{picking}", "then": false, "else": true}, "label": "Change this page",
        "placeholder": {"when": "{busy}", "then": "Say what comes next", "else": {"when": "{some}", "then": "What should change about it?", "else": "Change this page"}},
        "enter": [{"ask": "{form.change}", "about": "{view.id}"}, {"set": {"page": "open", "asked": "{form.change}", "asked_on": "{view.title}", "undone": ""}}]},
       {"type": "button", "key": "send", "kind": "primary", "h": 36, "icon": "arrow-up", "text": "", "label": "Send",
@@ -104,21 +124,8 @@ priv const PAGE: str = r##"{"title": "Page", "icon": "edit", "hidden": true, "ro
     "icons": ["home", "board", "check", "list", "grid", "calendar", "clock", "chart", "book", "file", "folder", "tag", "star", "heart", "bell", "bolt", "user", "users", "globe", "link", "code", "git-pull-request", "git-merge", "chat", "search", "filter", "edit", "send"]
   },
   "children": [
-   {"type": "group", "key": "main", "if": {"eq": ["{at}", "main"]}, "let": {"rows": [
-      {"id": "rename", "icon": "edit", "title": "Rename", "do": [{"set": {"page_menu": "rename", "page_name": "{view.title}"}}]},
-      {"id": "icon", "icon": "{me.icon|file}", "title": "Change the icon", "do": [{"set": {"page_menu": "icon"}}]},
-      {"id": "copy", "icon": "plus", "title": "Duplicate", "do": [{"set": {"page_menu": ""}}, {"page": "{view.id}", "task": "copy"}]},
-      {"id": "up", "nav": true, "icon": "arrow-up", "title": "Move up", "do": [{"page": "{view.id}", "task": "up"}]},
-      {"id": "down", "nav": true, "icon": "arrow-down", "title": "Move down", "do": [{"page": "{view.id}", "task": "down"}]},
-      {"id": "hide", "nav": true, "icon": "eye", "title": {"when": "{me.hidden}", "then": "Show in navigation", "else": "Hide from navigation"}, "do": [{"put": "views/{view.id}", "fields": {"hidden": {"when": "{me.hidden}", "then": null, "else": true}}}, {"set": {"page_menu": ""}}]},
-      {"id": "history", "icon": "clock", "title": "History", "do": [{"set": {"page_menu": "history"}}]}
-     ]}, "children": [
-      {"type": "each", "from": "{rows}", "as": "r", "child":
-        {"type": "row", "if": {"not": {"all": ["{r.nav}", {"any": [{"eq": ["{view.id}", "chat"]}, {"eq": ["{view.id}", "settings"]}]}]}}, "w": "fill", "h": "{tall}", "pad": [10, 0], "gap": 10, "radius": 6, "align": "center", "do": "{r.do}", "children": [
-          {"type": "icon", "name": "{r.icon}", "size": 16, "color": "muted"},
-          {"type": "text", "text": "{r.title}"}
-        ]}
-      },
+   {"type": "group", "key": "main", "if": {"eq": ["{at}", "main"]}, "children": [
+      @ITEMS@,
       {"type": "group", "if": {"not": "{page.fixed}"}, "children": [
         {"type": "divider"},
         {"type": "row", "key": "delete", "w": "fill", "h": "{tall}", "pad": [10, 0], "gap": 10, "radius": 6, "align": "center", "do": [{"set": {"page_menu": "delete"}}], "children": [

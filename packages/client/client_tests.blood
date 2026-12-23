@@ -467,13 +467,92 @@ test "Markdown shows its paragraphs, lists, bold and code" {
     assert b.len() == 7
     assert b[0].spans.len() == 3 && b[0].spans[1].bold && b[0].spans[1].text == "two"
     assert b[1].mark == "•" && b[1].spans[1].code && b[1].spans[1].text == "views/board"
-    assert b[2].spans[0].text == "5 * 3 stays" && b[3].mark == "1." && b[4].spans[0].text == "a = 1\n  b"
-    assert b[5].spans[0].bold && b[6].spans[0].text == "last line"
+    assert b[2].spans[0].text == "5 * 3 stays" && b[3].mark == "1." && b[4].code == "a = 1\n  b"
+    assert b[5].level == 1 && b[6].spans[0].text == "last line"
     assert md.spans("a ** b").len() == 1 && md.spans("`open").len() == 1 && md.spans("****").len() == 1
 
     let r = Rig.board(390.0, r#"{"type":"text","key":"t","md":true,"text":"A long line of words with **something bold** in the middle, so that it has to break somewhere.\n- one `thing`"}"#)
     assert r.sees("something bold") && r.sees("thing") && r.sees("•")
     for i in 0..r.w.slab.v.decl.len() { let at = r.w.slab.shown.presented[i]; assert at.x + at.w <= 391.0 }
+}
+
+priv fn answer(text: str) -> str { std.json.encode<str>(text) }
+
+test "a link opens, code copies whole, and a button says what it copied" {
+    let r = Rig.board(700.0, "{\"type\":\"col\",\"key\":\"c\",\"children\":[{\"type\":\"text\",\"key\":\"t\",\"md\":true,\"text\":${answer("See [the docs](https://a.b/c) now.\n```js\nlet a\n\tb\n```")}},{\"type\":\"button\",\"key\":\"b\",\"text\":\"Copy answer\",\"do\":[{\"copy\":\"a {form.title} b\"}]},$NEW_CARD]}")
+    r.type_in(field_id(r.anchor_of(.Input)), "typed")
+    r.press("the docs")
+    assert sent(mut r) == r#"{"t":"open","url":"https://a.b/c"}"#
+    r.press("Copy")
+    assert sent(mut r) == r#"{"t":"copy","text":"let a\n\tb"}"# && r.sees("Copied") && r.sees("js")
+    r.wait(1500)
+    assert !r.sees("Copied")
+    r.press("Copy answer")
+    // Words to copy are not filled in, use up no draft, and never reach the server.
+    assert sent(mut r) == r#"{"t":"copy","text":"a {form.title} b"}"# && r.sees("Copied")
+    assert r.m.sessions[0].keep.draft("title") == "typed"
+}
+
+/// The middle of the first bar of a sideways scroll.
+priv fn Rig.bar_y(r: Rig) -> f32 {
+    for i in 0..r.w.slab.v.decl.len() { let at = r.w.slab.shown.presented[i]; if at.h == 10.0 && at.w > 600.0 { return at.y + 5.0 } }
+    -1.0
+}
+
+test "a table and code that are too wide slide, by wheel and by their bar, and keep their place as an answer grows" {
+    let row: str = ""
+    for i in 0..8 { row.push("| column number $i ") }
+    let table = "$row|\n${"|---".repeat(8)}|\n$row|\n"
+    let long = "```\n${"0123456789".repeat(20)}\nend\n```\n"
+    let node = "{\"type\":\"text\",\"key\":\"t\",\"md\":true,\"text\":"
+    let r = Rig.board(800.0, "$node${answer("$table\n${long}tail")}}")
+    let first = r.x_of("column number 0")
+    r.input(.Wheel { x: 200.0, y: r.bar_y() - 20.0, dy: 0.0, dx: 120.0 })
+    assert r.x_of("column number 0") == first - 120.0
+    r.show("$node${answer("$table\n${long}tail and more")}}")
+    assert r.x_of("column number 0") == first - 120.0 && r.sees("tail and more")
+    // A mouse takes the bar by its middle, which was under the table, and lets go of it far away.
+    let y = r.bar_y()
+    r.input(.Move { x: 300.0, y })
+    assert r.x_of("column number 0") == first - 120.0
+    r.input(.Down { x: 300.0, y })
+    r.input(.Move { x: 0.0, y })
+    assert r.x_of("column number 0") == first
+    r.input(.Move { x: 700.0, y: 300.0 })
+    r.input(.Up { x: 700.0, y: 300.0 })
+    let end = r.x_of("column number 0")
+    r.input(.Move { x: 20.0, y })
+    assert end < first - 120.0 && r.x_of("column number 0") == end
+}
+
+test "code keeps its lines, shows as many as asked, and stays at its end when told" {
+    let body: str = ""
+    for i in 0..200 { body.push("line $i\n") }
+    let r = Rig.board(700.0, "{\"type\":\"code\",\"key\":\"k\",\"text\":${answer(body)},\"lang\":\"log\",\"lines\":10,\"stick\":\"end\"}")
+    let id = anchor_id(r.anchor_of(.Code))
+    let at = r.w.scroll_of(id)
+    assert at > 1000.0 && r.sees("log")
+    r.show("{\"type\":\"code\",\"key\":\"k\",\"text\":${answer("${body}more\nmore\nmore")},\"lang\":\"log\",\"lines\":10,\"stick\":\"end\"}")
+    assert anchor_id(r.anchor_of(.Code)) == id && r.w.scroll_of(id) > at
+    let (rows, cols) = md.extent("a\tb\n héé\n")
+    assert rows == 3 && cols == 5 && md.untab("a\tb\n\tc") == "a   b\n    c"
+}
+
+test "columns share what room there is, and none gets too thin" {
+    let w: Vec<f32> = [50.0, 400.0, 300.0]
+    assert fit(mut w, 450.0, 100.0) == 450.0 && w[0] == 50.0 && w[1] == 200.0 && w[2] == 200.0
+    let w: Vec<f32> = [50.0, 100.0]
+    assert fit(mut w, 450.0, 100.0) == 150.0
+    let w: Vec<f32> = [200.0, 200.0, 200.0]
+    assert fit(mut w, 300.0, 140.0) == 420.0
+}
+
+test "a line breaks at spaces only, whatever changes style, and a word longer than a line breaks inside" {
+    let k = Model.new().wide.clone()
+    let spans = md.spans("one (`two`) **thr**ee ${"x".repeat(60)}")
+    let said: Vec<str> = []
+    for l in lay(k, spans, 10.0, 0, 60.0) { let s: str = ""; for r in l { s.push(spans[r.span].text[r.from..r.to]) }; said.push(move s) }
+    assert said[0] == "one (two) " && said[1] == "three " && said.len() > 6
 }
 
 priv fn wall() -> str {
@@ -566,4 +645,153 @@ test "a list that gets shorter shows what is left of it" {
     assert r.w.scroll_of(id) > 100.0
     r.show(listed(2))
     assert r.w.scroll_of(id) == 0.0
+}
+
+priv fn field(more: str) -> str { "{\"type\":\"col\",\"key\":\"root\",\"children\":[{\"type\":\"input\",\"key\":\"f\",\"name\":\"ask\",\"placeholder\":\"Ask\",\"enter\":[{\"add\":\"asks\",\"fields\":{\"text\":\"{form.ask}\"}}]$more}]}" }
+
+priv fn Rig.stroke(mut r: Rig, key: ui.KeyIn, shift: bool) { r.input(.Key { key, mods: ui.Mods { shift } }) }
+
+/// Opens a desktop window, where the core draws such fields itself.
+priv fn Rig.desk(root: str) -> Rig {
+    let r = Rig.open(600.0, 700.0)
+    r.tell("{\"t\":\"size\",\"width\":600,\"height\":700}")
+    r.tell("{\"t\":\"boot\",\"platform\":\"linux\",\"environments\":[$ENV]}")
+    r.show(root)
+    let _ = take(mut r.m)
+    r
+}
+
+test "a field of several lines grows, sends on Enter, and keeps new lines, caret and text through new screens" {
+    let r = Rig.desk(field(",\"lines\":4"))
+    let id = field_id(r.anchor_of(.Input))
+    let anchor = r.anchor_of(.Input)
+    assert r.sees("Ask")
+    r.type_in(id, "one")
+    r.stroke(.Enter, true)
+    r.type_in(id, "two")
+    assert r.m.sessions[0].keep.draft("ask") == "one\ntwo" && r.sees("one") && r.sees("two") && !r.sees("Ask")
+    // Up goes to the same place on the line above, and typing goes in there.
+    r.stroke(.Up, false)
+    r.type_in(id, "!")
+    assert r.m.sessions[0].keep.draft("ask") == "one!\ntwo"
+    r.stroke(.Home, false)
+    r.stroke(.Down, true)
+    let t = r.m.sessions[0].keep.typing(anchor)
+    assert t.on && t.from == 0 && t.at == 7
+    r.show(board(FILTER_ROW).replace(NEW_CARD, "{\"type\":\"input\",\"key\":\"moved\",\"name\":\"ask\",\"lines\":4}"))
+    let t = r.m.sessions[0].keep.typing(anchor)
+    assert r.w.focused() == id && t.from == 0 && t.at == 7 && r.m.sessions[0].keep.draft("ask") == "one!\ntwo"
+    r.show(field(",\"lines\":4"))
+    let _ = sent(mut r)
+    // The clipboard has the new lines a person sees.
+    r.input(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } })
+    assert sent(mut r) == r#"{"t":"copy","text":"one!\n"}"#
+    r.input(.Key { key: .Char { ch: 'v' }, mods: ui.Mods { ctrl: true } })
+    assert sent(mut r).contains("\"t\":\"paste\"")
+    r.tell("{\"t\":\"pasted\",\"field\":${answer(anchor)},\"text\":\"a\\r\\n\\tb\\n\"}")
+    assert r.m.sessions[0].keep.draft("ask") == "a\n    b\ntwo"
+    r.input(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert r.m.sessions[0].keep.draft("ask") == "one!\ntwo"
+    r.stroke(.Enter, false)
+    let out = sent(mut r)
+    assert out.contains(r#""form":{"ask":"one!\ntwo"}"#) && r.m.sessions[0].keep.draft("ask") == "" && r.sees("Ask")
+}
+
+test "a long text in a field scrolls with the caret, and a press puts the caret under it" {
+    let r = Rig.desk(field(",\"lines\":3"))
+    let id = field_id(r.anchor_of(.Input))
+    let anchor = r.anchor_of(.Input)
+    let long: str = ""
+    for i in 0..40 { long.push("line $i\n") }
+    r.type_in(id, "x")
+    r.tell("{\"t\":\"pasted\",\"field\":${answer(anchor)},\"text\":${answer(long)}}")
+    assert r.sees("line 39") && !r.sees("line 36")
+    let y = 0.0f32
+    for i in 0..r.w.slab.v.decl.len() { if r.text_of(i) == "line 38" { y = r.w.slab.shown.presented[i].y } }
+    r.input(.Move { x: 16.0, y: y + 5.0 })
+    r.input(.Down { x: 16.0, y: y + 5.0 })
+    r.input(.Up { x: 16.0, y: y + 5.0 })
+    let t = r.m.sessions[0].keep.typing(anchor)
+    assert r.w.focused() == id && t.from == t.at && r.m.sessions[0].keep.draft("ask").replace("\n", BREAK)[t.at..t.at + 7] == "line 38"
+    r.input(.Wheel { x: 100.0, y, dy: -400.0 })
+    assert !r.sees("line 38") && r.m.sessions[0].keep.typing(anchor).at == t.at
+    let k = Model.new().wide.clone()
+    assert wrap(k, "aaa bbb${BREAK}${BREAK}c", 10.0, 30.0).len() == 4 && wrap(k, "", 10.0, 30.0).len() == 1 && wrap(k, "a".repeat(9), 10.0, 20.0).len() == 3
+}
+
+test "with a finger Enter starts a new line, and a button sends" {
+    let r = Rig.open(390.0, 700.0)
+    r.tell("{\"t\":\"boot\",\"platform\":\"ios\",\"environments\":[$ENV]}")
+    r.show(field(",\"lines\":4"))
+    let id = field_id(r.anchor_of(.Input))
+    r.type_in(id, "a")
+    let _ = sent(mut r)
+    r.stroke(.Enter, false)
+    assert r.m.sessions[0].keep.draft("ask") == "a\n" && !sent(mut r).contains("act")
+    r.show(field(""))
+    r.stroke(.Enter, false)
+    assert sent(mut r).contains("act")
+}
+
+test "a secret shows as dots, goes only where it is asked for, and does not stay" {
+    let r = Rig.desk(field(",\"secret\":true,\"value\":\"from the server\""))
+    let id = field_id(r.anchor_of(.Input))
+    assert !r.sees("from the server")
+    r.type_in(id, "kéy")
+    assert r.sees("•••") && r.m.sessions[0].keep.draft("ask") == "kéy"
+    let _ = sent(mut r)
+    r.input(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    r.input(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } })
+    assert sent(mut r) == ""
+    r.m.act(std.json.Value.parse("[{\"go\":\"x\"}]") ?? std.json.Value.Null)
+    assert !sent(mut r).contains("kéy")
+    r.stroke(.Enter, false)
+    assert sent(mut r).contains("\"ask\":\"kéy\"") && r.m.sessions[0].keep.draft("ask") == ""
+    r.type_in(id, "again")
+    r.show(board(""))
+    assert r.m.sessions[0].keep.draft("ask") == ""
+}
+
+/// The `turn` of the last act among `out`.
+priv fn turn_in(out: str) -> str { let p = out.split("\"turn\":\""); if p.len() < 2 { "" } else { p[p.len() - 1].split("\"")[0].clone() } }
+
+test "what was typed comes back when the server refuses the act, unless something new was typed" {
+    let r = Rig.desk(field(",\"lines\":4,\"secret\":true"))
+    r.m.tells = true
+    let id = field_id(r.anchor_of(.Input))
+    r.type_in(id, "a bad address")
+    r.stroke(.Enter, false)
+    let first = turn_in(sent(mut r))
+    assert first.len() > 0 && r.m.sessions[0].keep.draft("ask") == ""
+    r.tell("{\"t\":\"acted\",\"env\":\"home\",\"turn\":\"$first\",\"ok\":false}")
+    assert r.m.sessions[0].keep.draft("ask") == "a bad address" && r.m.sessions[0].keep.drafts[0].secret
+    r.stroke(.Enter, false)
+    let second = turn_in(sent(mut r))
+    assert second != first
+    r.type_in(id, "new")
+    r.tell("{\"t\":\"acted\",\"env\":\"home\",\"turn\":\"$second\",\"ok\":false}")
+    assert r.m.sessions[0].keep.draft("ask") == "new"
+    r.stroke(.Enter, false)
+    r.tell("{\"t\":\"acted\",\"env\":\"home\",\"turn\":\"${turn_in(sent(mut r))}\",\"ok\":true}")
+    assert r.m.sessions[0].keep.draft("ask") == "" && r.m.sessions[0].keep.lent.len() == 0
+}
+
+priv fn talk_of(text: str) -> str { "{\"type\":\"scroll\",\"key\":\"talk\",\"stick\":\"end\",\"children\":[{\"type\":\"text\",\"key\":\"t\",\"md\":true,\"text\":${answer(text)}}]}" }
+
+test "a long answer declares only what is near, keeps its height, and shows each part when it is reached" {
+    let whole = ""
+    for i in 0..300 { whole.push("## Part $i\n\nSome **bold** words about it.\n\n") }
+    let r = Rig.board(700.0, talk_of(whole))
+    r.wait(16)
+    let id = anchor_id(r.anchor_of(.Scroll))
+    let end = r.w.scroll_of(id)
+    assert r.w.slab.v.decl.len() < 700 && r.sees("Part 299") && !r.sees("Part 3") && end > 10000.0
+    for _ in 0..40 { r.input(.Wheel { x: 300.0, y: 300.0, dy: -end / 40.0 }); r.wait(16) }
+    assert r.sees("Part 0") && !r.sees("Part 299") && r.w.scroll_of(id) == 0.0
+    // Away from the end, growth changes nothing in sight.
+    r.show(talk_of("$whole and more"))
+    assert r.w.scroll_of(id) == 0.0
+    r.input(.Wheel { x: 300.0, y: 300.0, dy: 90000.0 })
+    r.wait(16)
+    assert std.f32.abs(r.w.scroll_of(id) - end) < 60.0 && r.sees("Part 299")
 }

@@ -1,0 +1,94 @@
+namespace lair
+
+/// Every chat, drawn by `chat` in place of the conversation: pinned ones first, then by latest use,
+/// with those put away behind a line at the end. Typing looks in what was said too, and shows where.
+///
+/// `state.chat_open` is `<id>:menu`, `<id>:rename` or `<id>:delete` while a chat's row does that.
+priv const CHAT_LIST: str = r##"{"title": "Chat: all chats", "icon": "list", "hidden": true, "root": {
+  "type": "scroll", "w": "fill", "h": "fill", "align": "center", "pad": [{"when": "{screen.narrow}", "then": 8, "else": 12}, 12],
+  "let": {
+    "found": {"list": "chats?{state.chat_q}", "sort": "-started_ms"},
+    "parts": {"when": "{state.chat_q}", "then": [
+      {"id": "found", "title": "Found", "pinned": {"is": ""}, "archived": {"is": ""}}
+    ], "else": [
+      {"id": "pinned", "title": "Pinned", "pinned": true, "archived": {"not": true}},
+      {"id": "recent", "title": "Recent", "pinned": {"not": true}, "archived": {"not": true}},
+      {"id": "archived", "title": "Archived", "pinned": {"is": ""}, "archived": true}
+    ]}
+  },
+  "children": [
+    {"type": "col", "w": "fill", "max_w": 640, "gap": 0, "children": [
+      {"type": "input", "key": "find", "bind": "chat_q", "value": "{state.chat_q}", "w": "fill", "label": "Search chats", "placeholder": "Search titles and messages"},
+      {"type": "space", "h": 8},
+      {"type": "text", "key": "none", "if": {"not": "{found}"}, "w": "fill", "pad": [8, 12], "color": "muted", "text": {"when": "{state.chat_q}", "then": "No chat holds all of those words.", "else": "No chats yet."}},
+      {"type": "each", "key": "parts", "from": "{parts}", "as": "g", "children": [
+        {"type": "col", "let": {
+          "here": {"list": "{found}", "where": {"pinned": "{g.pinned}", "archived": "{g.archived}"}},
+          "n": {"count": "{here}"},
+          "away": {"when": {"eq": ["{g.id}", "archived"]}, "then": "yes", "else": ""}
+         }, "if": "{n}", "w": "fill", "gap": 1, "children": [
+          {"type": "text", "key": "title", "if": {"not": "{away}"}, "text": "{g.title}", "size": "sm", "color": "muted", "pad": [8, 8]},
+          {"type": "row", "key": "archived", "if": "{away}", "w": "fill", "h": 36, "pad": [8, 0], "gap": 8, "radius": 8, "align": "center", "wrap": false, "do": [{"set": {"archived": {"when": "{state.archived}", "then": "", "else": "yes"}}}], "children": [
+            {"type": "icon", "name": "folder", "size": 14, "color": "muted"},
+            {"type": "text", "w": "fill", "text": {"when": "{state.archived}", "then": "Hide archived", "else": "Archived"}, "size": "sm", "color": "muted"},
+            {"type": "text", "text": "{n}", "size": "sm", "color": "muted"}
+          ]},
+          {"type": "each", "from": "{here}", "as": "c", "if": {"any": [{"not": "{away}"}, "{state.archived}"]}, "limit": {"when": "{state.all_chats}", "then": 0, "else": 50}, "child": @CHAT@}
+        ]}
+      ]},
+      {"type": "row", "key": "rest", "let": {"all": {"count": "{found}"}}, "if": {"all": [{"gt": ["{all}", 50]}, {"not": "{state.all_chats}"}]}, "w": "fill", "pad": [0, 8], "justify": "center", "children": [
+        {"type": "button", "kind": "quiet", "text": "Show all {all} chats", "do": [{"set": {"all_chats": "yes"}}]}
+      ]}
+    ]}
+  ]
+}}"##
+
+/// One chat. Renaming and deleting happen in its own row, so nothing covers the others.
+priv const CHAT_ROW: str = r##"{"type": "group", "let": {
+            "menu": {"when": {"eq": ["{state.chat_open}", "{c.id}:menu"]}, "then": "yes", "else": ""},
+            "naming": {"when": {"eq": ["{state.chat_open}", "{c.id}:rename"]}, "then": "yes", "else": ""},
+            "leaving": {"when": {"eq": ["{state.chat_open}", "{c.id}:delete"]}, "then": "yes", "else": ""},
+            "current": {"when": {"eq": ["{c.id}", "{chat.id}"]}, "then": "yes", "else": ""}
+           }, "children": [
+            {"type": "row", "key": "naming", "if": "{naming}", "w": "fill", "pad": [4, 4], "gap": 6, "align": "center", "wrap": false, "children": [
+              {"type": "input", "bind": "chat_title", "value": "{state.chat_title}", "focus": true, "w": "fill", "label": "New title", "placeholder": "Title", "enter": [{"rename": "{c.id}", "title": "{form.chat_title}"}, {"set": {"chat_open": "", "chat_title": ""}}]},
+              {"type": "button", "key": "save", "text": "Save", "do": [{"rename": "{c.id}", "title": "{form.chat_title}"}, {"set": {"chat_open": "", "chat_title": ""}}]},
+              {"type": "button", "key": "cancel", "kind": "quiet", "icon": "close", "text": "", "label": "Cancel", "do": [{"set": {"chat_open": "", "chat_title": ""}}]}
+            ]},
+            {"type": "row", "key": "leaving", "if": "{leaving}", "w": "fill", "pad": [8, 6], "gap": 6, "radius": 8, "bg": "surface", "align": "center", "wrap": false, "children": [
+              {"type": "col", "w": "fill", "gap": 1, "children": [
+                {"type": "text", "w": "fill", "lines": 1, "text": "Delete {c.title|this chat}?"},
+                {"type": "text", "w": "fill", "text": "This cannot be undone.", "size": "sm", "color": "muted"}
+              ]},
+              {"type": "button", "key": "keep", "kind": "quiet", "text": "Keep", "do": [{"set": {"chat_open": ""}}]},
+              {"type": "button", "key": "delete", "kind": "danger", "text": "Delete", "border": "bad/40", "do": [{"del": "chats/{c.id}"}, {"set": {"chat_open": ""}}]}
+            ]},
+            {"type": "row", "key": "chat", "if": {"not": {"any": ["{naming}", "{leaving}"]}}, "w": "fill", "min_h": {"when": "{screen.narrow}", "then": 48, "else": 36}, "pad": [8, 4], "gap": 8, "radius": 8, "align": "center", "wrap": false, "bg": {"when": "{current}", "then": "raised", "else": "bg"},
+             "do": [{"chat": "{c.id}"}, {"set": {"over": "", "chat_q": "", "chat_open": "", "edit": "", "all_said": ""}}], "children": [
+              {"type": "col", "w": "fill", "gap": 1, "children": [
+                {"type": "text", "w": "fill", "lines": 1, "text": "{c.title|Untitled}"},
+                {"type": "text", "key": "match", "if": "{c.match}", "w": "fill", "lines": 1, "text": "{c.match}", "size": "sm", "color": "muted"}
+              ]},
+              {"type": "text", "key": "waits", "if": "{c.waits}", "text": "Answer", "size": "sm", "color": "warn"},
+              {"type": "col", "key": "live", "if": {"all": [{"eq": ["{c.status}", "running"]}, {"not": "{c.waits}"}]}, "w": 6, "h": 6, "radius": 3, "bg": "accent", "label": "Working"},
+              {"type": "text", "key": "put-away", "if": {"all": ["{c.archived}", "{state.chat_q}"]}, "text": "Archived", "size": "sm", "color": "muted"},
+              {"type": "text", "key": "when", "if": {"all": ["{c.when}", {"ne": ["{c.status}", "running"]}]}, "text": "{c.when}", "size": "sm", "color": "muted"},
+              {"type": "button", "key": "more", "kind": "quiet", "h": {"when": "{screen.narrow}", "then": 44, "else": 28}, "icon": "more", "text": "", "label": "More for {c.title|this chat}", "do": [{"set": {"chat_open": {"when": "{menu}", "then": "", "else": "{c.id}:menu"}}}], "children": [
+                {"type": "layer", "key": "menu", "if": "{menu}", "place": {"when": "{screen.narrow}", "then": "bottom", "else": "under"}, "align": "end", "w": {"when": "{screen.narrow}", "then": "fill", "else": 180}, "label": "{c.title|Untitled}", "away": [{"set": {"chat_open": ""}}], "children": [
+                  {"type": "each", "from": [
+                    {"id": "pin", "icon": "star", "text": {"when": "{c.pinned}", "then": "Unpin", "else": "Pin"}, "do": {"pin": "{c.id}"}, "then_open": ""},
+                    {"id": "rename", "icon": "edit", "text": "Rename", "do": {"set": {"chat_title": "{c.title}"}}, "then_open": "{c.id}:rename"},
+                    {"id": "archive", "icon": "folder", "text": {"when": "{c.archived}", "then": "Bring back", "else": "Archive"}, "do": {"archive": "{c.id}"}, "then_open": ""},
+                    {"id": "delete", "icon": "trash", "text": "Delete", "do": {"set": {"chat_title": ""}}, "then_open": "{c.id}:delete"}
+                  ], "as": "t", "child":
+                    {"type": "row", "w": "fill", "h": {"when": "{screen.narrow}", "then": 48, "else": 32}, "pad": [10, 0], "gap": 10, "radius": 6, "bg": "surface", "align": "center", "wrap": false, "do": ["{t.do}", {"set": {"chat_open": "{t.then_open}"}}], "children": [
+                      {"type": "icon", "name": "{t.icon}", "size": 14, "color": {"when": {"eq": ["{t.id}", "delete"]}, "then": "bad", "else": "muted"}},
+                      {"type": "text", "w": "fill", "text": "{t.text}", "color": {"when": {"eq": ["{t.id}", "delete"]}, "then": "bad", "else": "text"}}
+                    ]}
+                  }
+                ]}
+              ]}
+            ]}
+          ]}"##
+
+priv fn chat_list() -> str { CHAT_LIST.replace("@CHAT@", CHAT_ROW) }
