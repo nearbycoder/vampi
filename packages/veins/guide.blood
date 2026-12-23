@@ -21,6 +21,8 @@ FEED FIELDS
   keep     true leaves records in place when their item is gone. Without it they are removed
   then     optional actions to run when something changed, at most every 5 minutes, such as
            [{"ask":"A pull request changed. Update the summary on Home."}]. Approved together with `source`
+  code     instead of `then`, a program as for your tool `run`, with `input.added`, `input.changed` and `input.removed`: the
+           records that did. For anything with connected services
   paused   true stops it until it is false again
 
 Each record also gets "feed":"<feed id>". A feed only touches records that carry its id, and only the
@@ -50,8 +52,8 @@ SOURCES. All are read only.
   items: the JSON objects as they are, so "{item.user.name}" works. Without `items`, the whole answer
          is the list, or one item if it is an object. Only public https addresses, up to 2 MB
 {"bond":"linear","tool":"list_issues","args":{"team":"ENG"},"items":"issues"}   a connected service (kind `bonds`), through
-         a tool that only reads. You have the same tool as linear__list_issues. Call it yourself first with exactly the
-         same args, look at the answer, then write the feed: `items` is the path to its list, left out when the answer is
+         a tool that only reads. Call it yourself first, `return (await linear.list_issues({ team: 'ENG' })).issues[0]` in `run`,
+         with exactly the same args, look at the answer, then write the feed: `items` is the path to its list, left out when the answer is
          the list. `every` at least 60s; 5m suits most. It pauses by itself while the service is not connected
   items: the objects as that service gives them, so "{item.state.name}" works
 {"hook":true}                   other programs POST items to the server; needs no `every`
@@ -67,6 +69,10 @@ CRONS run actions at set times. Save one as record crons/<id>:
   do     up to 10 of {"put":"<kind>","id":"<id>","fields":{}}, {"add":"<kind>","fields":{}}, {"del":"<kind>","id":"<id>"},
          {"ask":"words"}, {"refresh":"<feed id>"} and {"call":"<service>/<tool>","args":{}}. The person approves a cron
          that has an `ask` or a `call` before it first runs. A `call` works here only for a tool they set to Always allow
+  code   instead of `do`, a program as for your tool `run`, for everything with steps, conditions or connected services:
+         {"title":"Late work","when":"0 9 * * 1-5","code":"const late = (await linear.list_issues({ team: 'ENG' })).issues.filter(i => i.late)\nif (late.length) await slack.send_message({ channel: '#eng', text: `${late.length} late issues` })"}
+         Try it with `run` first. The person sees all of it and allows it once; what asks today still asks them, and it waits.
+         `vampi.ask({ words })` starts you. Its runs are the kind `runs`, with `automation` "crons/<id>"
   paused true stops it until it is false again
 Each cron and feed keeps its own chat for its asks. One that came due while Vampi was off runs once at start.
 Use a feed, not a cron, to keep data fresh.
@@ -77,7 +83,7 @@ STATUS. Feeds and crons are records of the kinds "feeds" and "crons" that a page
 records, so nobody takes a partial list for all of it. People run, pause, move and allow them in Settings.
 
 WHOLE EXAMPLE: "show my Linear issues on a board and let me close one from there"
-1. Call linear__list_issues with {"assignee":"me"}. It answers {"issues":[{"id":"ENG-7","title":..,"state":{"name":"Todo"},"url":..}]}
+1. In `run`: return (await linear.list_issues({ assignee: 'me' })).issues.slice(0, 1). The tool answers {"issues":[{"id":"ENG-7","title":..,"state":{"name":"Todo"},"url":..}]}
 2. feeds/linear-issues
 {"title":"Linear issues","source":{"bond":"linear","tool":"list_issues","args":{"assignee":"me"},"items":"issues"},"into":"issues","every":"5m",
  "key":"{item.id}","fields":{"issue":"{item.id}","title":"{item.title}","state":"{item.state.name}","url":"{item.url}"}}

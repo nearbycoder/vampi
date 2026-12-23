@@ -148,7 +148,7 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
             "Done."
         }
         "records" => read_records(run, a)?,
-        "put_records" => put_records(run, given_list(veins.at(a, "records")))?,
+        "put_records" => put_records(run, given_list(veins.at(a, "records")), seen_in(run.chat)?)?,
         "remove" => {
             let (kind, id) = (veins.str_at(a, "kind"), veins.str_at(a, "id"))
             if id.len() == 0 { fail Refused { why: "name the record with `id`" } }
@@ -237,6 +237,7 @@ priv fn read_modules(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Sh
         }
         if out.len() + source.len() > RESULT_BYTES - 1000 { fail Refused { why: "that is ${source.len() / 1000} KB. Read fewer at once, or some lines with `from` and `to`" } }
         out.push("--- $path\n$source\n")
+        note_seen(run.chat, labels_at(path)?)?
         learnt(run.chat, run.agent, path, m.hash)?
     }
     out
@@ -286,6 +287,7 @@ priv fn read_records(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Sh
     if !is_readable(kind) { fail Refused { why: "`$kind` is not for agents. Pages, styles and parts are read with `read`" } }
     let q = if has(a, "limit") { a.clone() } else { crypt.set_field(a, "limit", num(50)) }
     let (rows, count) = answer_once(run.who, q)?
+    note_seen(run.chat, if rows.len() > 0 { labels_among(kind, rows)? } else { [] })?
     let out = "$count in `$kind`${if rows.len() < count { "; ${rows.len()} of them" } else { "" }}"
     for r in rows { out.push("\n${for_agents(r).encode()}") }
     out
@@ -296,14 +298,15 @@ priv fn tide_note(kind: str, id: str) -> str needs { crypt.Crypt } fails { crypt
     if is_allowed(kind, v, tide(kind, id)?) { " It is on." } else { " It starts once the person allows it; they have been asked." }
 }
 
-priv fn put_records(run: Run, records: Vec<std.json.Value>) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+/// `from` are the services that a program had the records from. What an agent writes itself may repeat anything it has read.
+priv fn put_records(run: Run, records: Vec<std.json.Value>, from: Vec<str>) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     if records.len() == 0 || records.len() > BATCH { fail Refused { why: "`records` must be a list of 1 to $BATCH records" } }
     let who = author(run)?
     let saved: Vec<str> = []
     let notes = ""
     for i in 0..records.len() {
         let kind = veins.str_at(records[i], "kind")
-        let id = try { write(kind, veins.str_at(records[i], "id"), veins.at(records[i], "fields"), who, run.chat)? } catch {
+        let id = try { write(kind, veins.str_at(records[i], "id"), veins.at(records[i], "fields"), who, run.chat, from)? } catch {
             Refused { why } => {
                 let before = if saved.len() > 0 { "Saved ${std.text.join(saved, ", ")}, then stopped. " } else { "" }
                 fail Refused { why: "${before}records[$i] was not saved: $why" }

@@ -1,0 +1,243 @@
+namespace coven
+
+/// Linear and Notion, each with a tool that reads and one that writes.
+priv fn two_services() needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    with_issues()?
+    let _ = press_bond(r#"[{"connection":"notion","task":"add"}]"#)?
+    let fx: Vec<Effect> = []
+    on_reply(.Opened { id: "notion", name: "Notion", tools: [
+        bond.Tool { name: "search", about: "Finds pages", input: json(r#"{"type":"object","properties":{"query":{"type":"string"}}}"#), writes: false },
+        bond.Tool { name: "create_page", about: "Creates a page", input: json(r#"{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}"#), writes: true },
+    ] }, mut fx)?
+}
+
+/// Runs a program for the agent of `r1`. What the host has to do comes back with the reply.
+priv fn program(id: u64, code: str) -> (Reply, Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    let r = rpc_call(id, "run", one("code", text(code)).encode(), mut fx)?
+    (r, cast_all(fx)?)
+}
+
+priv fn says(call: str, data: str) -> Vec<Effect> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    answered(call, data, mut fx)?
+    cast_all(fx)?
+}
+
+priv fn picks(option: str) -> Vec<Effect> needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    let fx: Vec<Effect> = []
+    reply(option, mut fx)?
+    cast_all(fx)?
+}
+
+/// What the agent is told in `fx`.
+priv fn heard(fx: Vec<Effect>) -> str {
+    for e in fx { if e is .Say { body, .. } { return veins.str_at(veins.at(veins.at(json(body), "result"), "content").at(0) ?? .Null, "text") } }
+    ""
+}
+
+priv fn runs_now(where: str) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } { asked("{\"kind\":\"runs\",\"where\":$where}")? }
+
+test "a program reads records and services, and only what it returns comes back" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        crypt.pour("notes", "a", .Some(json(r#"{"title":"One"}"#)))?
+        let (r, _) = program(1, "return (await vampi.records('notes')).map(n => n.title)")?
+        assert r.held == "" && r.body.contains("One")
+        let (held, out) = program(2, "const all = (await linear.list_issues({ team: 'ENG' })).issues; await vampi.put_records([{ kind: 'notes', id: 'b', fields: { title: all[0].title } }]); return all.length")?
+        assert held.held != "" && sent(out).1 == r#"{"team":"ENG"}"#
+        // It is kept before anything is sent.
+        assert crypt.meta("spell:${held.held}")? is .Some(_)
+        let done = says(sent(out).0, ANSWER)?
+        assert heard(done).contains("2") && !heard(done).contains("One")
+        assert crypt.meta("spell:${held.held}")? is .None && call_ids()?.len() == 0
+        // Where the title came from stays with it, and no screen or agent sees the note about it.
+        assert labels_of(crypt.get("notes", "b")? ?? empty()) == ["linear"] && labels_of(crypt.get("notes", "a")? ?? empty()).len() == 0
+        assert !asked(r#"{"kind":"notes"}"#)?.contains("_from")
+        let shown = runs_now(r#"{"chat":"r1"}"#)?
+        assert shown.contains("\"status\":\"done\"") && shown.contains("\"service\":\"Linear\"")
+    }
+}
+
+test "what changes something waits for the person, who sees all of it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        let (r, out) = program(1, "const made = await Promise.all(['A', 'B'].map(title => linear.create_issue({ title }))); return made.map(m => m.id)")?
+        assert r.held != "" && sent(out).0 == ""
+        let q = question()?
+        assert veins.str_at(q, "run") == r.held && veins.str_at(q, "service") == "Linear" && question_words()?.contains("A") && question_words()?.contains("B")
+        assert runs_now(r#"{"chat":"r1"}"#)?.contains("\"status\":\"waiting\"")
+        // A page cannot answer in the person's place.
+        assert is_refused("[{\"put\":\"asks\",\"id\":\"${veins.str_at(q, "id")}\",\"fields\":{\"answer\":{\"picks\":[\"once\"]}}}]").contains("only a press")
+        let go = picks("once")?
+        // One after the other, so that nothing more happens once one of them fails.
+        assert call_ids()?.len() == 1 && sent(go).1.contains("A") && question()?.is_null()
+        let next = says(sent(go).0, r#"{"id":"ENG-1"}"#)?
+        assert heard(next) == "" && sent(next).1.contains("B")
+        assert heard(says(sent(next).0, r#"{"id":"ENG-2"}"#)?).contains("ENG-2")
+        // No means no.
+        let _ = program(2, "return await linear.create_issue({ title: 'C' })")?
+        assert heard(picks("no")?).len() > 0 && call_ids()?.len() == 0 && question()?.is_null()
+    }
+}
+
+test "what one service said goes to another only when the person says so, also by way of a record or the agent" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        // Reading alone asks nobody.
+        let (_, free) = program(1, "return await notion.search({ query: 'plan' })")?
+        assert sent(free).0 != "" && question()?.is_null()
+        let _ = says(sent(free).0, "{}")?
+        let _ = crypt.patch("chats", "r2", json(r#"{"title":"Other","agent":"claude","status":"running"}"#), by("vampi"))?
+        crypt.pour("notes", "x", .Some(json(r#"{"title":"Secret","_from":["linear"]}"#)))?
+        label("notes", ["linear"])?
+        let fx: Vec<Effect> = []
+        let other = Run { chat: "r2", agent: "claude", who: me() }
+        let code = "const [n] = await vampi.records('notes'); return await notion.search({ query: n.title })"
+        let _ = mcp(other, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":${one("code", text(code)).encode()}}}", mut fx)?
+        assert sent(cast_all(fx)?).0 == "" && veins.at(question()?, "from").encode() == r#"["Linear","Vampi"]"#
+        let _ = picks("no")?
+        // The agent read Linear itself, and a page cannot wash that off its own words.
+        let direct: Vec<Effect> = []
+        let _ = rpc_call(3, "linear__list_issues", r#"{"team":"ENG"}"#, mut direct)?
+        answered(sent(direct).0, ANSWER, mut direct)?
+        assert seen_in("r1")?.contains("linear")
+        assert tool("put_records", r#"{"records":[{"kind":"notes","id":"y","fields":{"title":"One","_from":[]}}]}"#)? != ""
+        assert labels_of(crypt.get("notes", "y")? ?? empty()).contains("linear")
+    }
+}
+
+test "a run outlives a restart: an automation goes on, and what may have happened is asked about" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        let cron = r#"{"title":"Nightly","when":"every 5m","code":"const m = await linear.create_issue({ title: 'Report' }); return m.id"}"#
+        keep_row("crons", "n", cron)?
+        let early: Vec<Effect> = []
+        // All of the program is there to read before it may run.
+        assert question_words()?.contains("linear.create_issue({ title: 'Report' })") && question_words()?.contains("Linear: Create issue")
+        let _ = picks("once")?
+        assert question()?.is_null()
+        let _ = tick(utc(), mut early)?
+        std.sys.Clock.Test.advance(std.time.millis(301_000))
+        let fx: Vec<Effect> = []
+        let _ = tick(utc(), mut fx)?
+        assert sent(cast_all(fx)?).0 == ""
+        let q = question()?
+        assert veins.str_at(q, "about") == "Nightly" && question_words()?.contains("Report")
+        // The question is still there after a restart, and its answer still counts.
+        open()?
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut fx)?
+        let woken: Vec<Effect> = []
+        let _ = tick(utc(), mut woken)?
+        let _ = cast_all(woken)?
+        assert veins.str_at(question()?, "id") == veins.str_at(q, "id")
+        assert sent(picks("once")?).1.contains("Report")
+        // It goes down while the call is on its way. Nobody knows whether it happened, so it is not done twice unasked.
+        open()?
+        on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut fx)?
+        let again: Vec<Effect> = []
+        let _ = tick(utc(), mut again)?
+        assert sent(cast_all(again)?).0 == "" && !question()?.is_null()
+        assert runs_now(r#"{"automation":"crons/n"}"#)?.contains("\"unsure\":true")
+        let _ = picks("no")?
+        assert question()?.is_null() && runs_now(r#"{"automation":"crons/n"}"#)?.contains("\"automation\":\"crons/n\"")
+    }
+}
+
+test "a program that was changed asks again, and removing its automation stops it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        let bad = try { keep_row("crons", "n", r#"{"title":"N","when":"every 5m","code":"return (("}"#)?; "" } catch { Refused { why } => why, _ => ? }
+        assert bad.contains("`code`")
+        keep_row("crons", "n", r#"{"title":"N","when":"every 5m","code":"return 1"}"#)?
+        let early: Vec<Effect> = []
+        let _ = picks("once")?
+        keep_row("crons", "n", r#"{"code":"return await linear.create_issue({ title: 'x' })"}"#)?
+        assert !question()?.is_null()
+        let _ = picks("once")?
+        let _ = tick(utc(), mut early)?
+        std.sys.Clock.Test.advance(std.time.millis(301_000))
+        let fx: Vec<Effect> = []
+        let _ = tick(utc(), mut fx)?
+        let _ = cast_all(fx)?
+        assert question_words()?.contains("x")
+        let gone: Vec<Effect> = []
+        tap(r#"[{"del":"crons","id":"n"}]"#, mut gone)?
+        let _ = tick(utc(), mut gone)?
+        let _ = cast_all(gone)?
+        assert question()?.is_null() && runs_now(r#"{"automation":"crons/n"}"#)? == "0: "
+    }
+}
+
+test "a feed hands its program what changed, with where it came from" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        keep_row("feeds", "issues", crypt.merge(json(ISSUES), one("code", text("for (const i of input.added) await notion.search({ query: i.title }); return input.added.length"))).encode())?
+        let _ = picks("once")?
+        let fx: Vec<Effect> = []
+        // What is there the first time is no news.
+        answered(next_read()?, ANSWER, mut fx)?
+        assert cast_all(fx)?.len() == 0 && question()?.is_null()
+        std.sys.Clock.Test.advance(std.time.millis(301_000))
+        let more: Vec<Effect> = []
+        answered(next_read()?, ANSWER.replace("\"E-2\"", "\"E-3\""), mut more)?
+        assert sent(cast_all(more)?).0 == ""
+        assert veins.at(question()?, "from").encode() == r#"["Linear"]"# && question_words()?.contains("Two")
+        assert sent(picks("once")?).1.contains("Two")
+    }
+}
+
+test "a turn that ends, or an integration that goes, stops what waits for it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        let (r, _) = program(1, "return await linear.create_issue({ title: 'x' })")?
+        let fx: Vec<Effect> = []
+        on_end("r1", "", mut fx)?
+        let _ = cast_all(fx)?
+        assert question()?.is_null() && veins.str_at(crypt.get("spells", r.held)? ?? empty(), "state") == "stopped"
+        let _ = crypt.patch("chats", "r1", json(r#"{"status":"running"}"#), by("vampi"))?
+        let _ = program(2, "return await linear.create_issue({ title: 'y' })")?
+        let (why, away) = press_bond(r#"[{"connection":"linear","task":"remove"}]"#)?
+        assert why == "" && heard(cast_all(away)?).len() > 0 && question()?.is_null()
+        // Vampi's own names are not for services.
+        assert is_refused(r#"[{"connection":"vampi","task":"add"}]"#) != ""
+    }
+}
+
+test "a tool that does not say what it takes asks the person, unless they chose otherwise" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_linear()?
+        let fx: Vec<Effect> = []
+        on_reply(.Opened { id: "linear", name: "Linear", tools: [bond.Tool { name: "look", about: "Looks", input: json(r#"{"type":"object"}"#), writes: false }] }, mut fx)?
+        let (_, out) = program(1, "return await linear.look({ at: 'x' })")?
+        assert sent(out).0 == "" && question_words()?.contains("x")
+        assert sent(picks("once")?).1 == r#"{"at":"x"}"#
+        let _ = press_bond(r#"[{"connection":"linear","task":"mode","tool":"look","mode":"auto"}]"#)?
+        let (_, now) = program(2, "return await linear.look({ at: 'y' })")?
+        assert sent(now).0 != ""
+        assert says_enough(json(r#"{"type":"object","additionalProperties":false}"#)) && !says_enough(json(r##"{"properties":{"a":{"$ref":"#/$defs/a"}}}"##))
+    }
+}
+
+test "an agent that gave up waiting picks its program up with the same words" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        let code = "return (await linear.list_issues({ team: 'ENG' })).issues.length"
+        let (r, out) = program(1, code)?
+        on_hung_up(r.held)?
+        assert heard(says(sent(out).0, ANSWER)?) == ""
+        let (again, none) = program(2, code)?
+        assert again.held == "" && again.body.contains("2") && none.len() == 0
+        // The next time it is a new run.
+        assert program(3, code)?.0.held != ""
+    }
+}

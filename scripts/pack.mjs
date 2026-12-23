@@ -70,7 +70,7 @@ const text = f => fs.readFileSync(path.join(ROOT, f), 'utf8')
 styles = new Map(read('styles').map(([n, f]) => [`styles/${n}`, literal(text(f), 'style', f)]))
 night = styles.get('styles/night')
 
-const all = [['docs/PAGES.md', '', text('docs/PAGES.md'), {}, '']]
+const all = [['docs/PAGES.md', '', text('docs/PAGES.md'), {}, ''], ['docs/PROGRAMS.md', '', text('packages/spell/guide.md'), {}, '']]
 for (const dir of ['kit', 'styles', 'screens']) for (const [name, file] of read(dir)) {
   const source = text(file), at = `${dir}/${name}`, { meta } = describe(at, source, file)
   all.push([at, '', source, meta, ''])

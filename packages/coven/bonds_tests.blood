@@ -85,7 +85,7 @@ test "a service from the catalog connects, lists its tools and is let go" {
         on_reply(.Opened { id: "linear", name: "Linear", tools: linear_tools() }, mut more)?
         assert status_of("linear")? == "ready"
         let (_, asked) = press_bond(r#"[{"ask":"What is open?"}]"#)?
-        assert asked[0] is .Start { prompt, .. } && prompt.contains("the person's own accounts: Linear.")
+        assert asked[0] is .Start { prompt, .. } && prompt.contains("(Linear, 2 tools)") && prompt.contains("the person's own accounts")
         let modes = [veins.str_at(t, "mode") for t in listed(veins.at(bond_now("linear")?, "tools"))]
         assert std.text.join(modes, " ") == "auto ask"
         assert press_bond(r#"[{"connection":"linear","task":"add"}]"#)?.0 == "Linear is already here"
@@ -175,29 +175,27 @@ test "one's own server is checked before it is added" {
 
 
 
-test "agents see the tools of connected services, less those turned off" {
+test "the list of tools is the same for a thousand connected ones, and programs find those" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
         wait(5000)
-        with_linear()?
+        open()?
         let fx: Vec<Effect> = []
         let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
-        let before = tools_rev()?
-        let all = mcp(run(), list, mut fx)?.body
-        assert all.contains("\"linear__create_issue\"") && all.contains("[Linear] Creates an issue") && all.contains("\"put_records\"") && !all.contains("find_tools")
+        let before = mcp(run(), list, mut fx)?.body
+        assert before.contains("\"run\"") && before.contains("\"put_records\"") && before.contains("\"suggest_bond\"")
+        with_linear()?
+        let find = r#"{"code":"return (await find('create issue')).map(t => t.call)"}"#
+        assert rpc_call(2, "run", find, mut fx)?.body.contains("linear.create_issue(")
         let _ = press_bond(r#"[{"put":"tools","id":"linear/create_issue","fields":{"mode":"off"}}]"#)?
-        assert tools_rev()? != before
-        assert !mcp(run(), list, mut fx)?.body.contains("linear__create_issue")
-        assert rpc_call(2, "linear__create_issue", "{}", mut fx)?.body.contains("turned this tool off")
+        assert !rpc_call(3, "run", find, mut fx)?.body.contains("linear.create_issue(")
+        assert rpc_call(4, "linear__create_issue", "{}", mut fx)?.body.contains("turned this tool off")
         // The person's choice outlives a reconnect.
         on_reply(.Opened { id: "linear", name: "", tools: linear_tools() }, mut fx)?
         assert veins.str_at(listed(veins.at(bond_now("linear")?, "tools"))[1], "mode") == "off"
-        // A great many tools become two.
-        let many = [bond.Tool { name: "tool_$i", about: if i == 7 { "Counts sheep" } else { "Something" }, input: empty(), writes: false } for i in 0..60]
+        let many = [bond.Tool { name: "tool_$i", about: if i == 7 { "Counts sheep" } else { "Something" }, input: empty(), writes: false } for i in 0..900]
         on_reply(.Opened { id: "linear", name: "", tools: many }, mut fx)?
-        let few = mcp(run(), list, mut fx)?.body
-        assert few.contains("find_tools") && few.contains("use_tool") && !few.contains("linear__tool_7")
-        assert rpc_call(3, "find_tools", r#"{"query":"sheep"}"#, mut fx)?.body.contains("linear__tool_7")
-        assert rpc_call(4, "use_tool", r#"{"name":"linear__tool_7","arguments":{}}"#, mut fx)?.held.len() > 0
+        assert mcp(run(), list, mut fx)?.body == before
+        assert rpc_call(5, "run", r#"{"code":"return await find('sheep')"}"#, mut fx)?.body.contains("linear.tool_7")
         assert shown_name("x", "a.very.long.name.that.goes.on.for.much.longer.than.vendors.take").len() == NAME_BYTES
     }
 }

@@ -15,8 +15,8 @@ priv fn check_name(kind: str, id: str) fails { Refused } {
 }
 
 /// Lays `fields` over a record a person or agent may write, and returns its id. `chat` is where a
-/// question about it would be asked.
-pub fn write(kind: str, id: str, fields: std.json.Value, who: crypt.By, chat: str = "") -> str
+/// question about it would be asked, and `from` the services that `fields` came from.
+pub fn write(kind: str, id: str, fields: std.json.Value, who: crypt.By, chat: str = "", from: Vec<str> = []) -> str
     needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused }
 {
     check_name(kind, id)?
@@ -31,7 +31,7 @@ pub fn write(kind: str, id: str, fields: std.json.Value, who: crypt.By, chat: st
         if bad.len() == 0 { bond_tide_problems(kind, old, next, who.who != "you", mut bad)? }
         if bad.len() > 0 { fail Refused { why: "nothing was changed:\n${std.text.join(bad, "\n")}" } }
     }
-    let name = make(kind, id, without_id(fields), who)?
+    let name = make(kind, id, labelled(kind, id, without_id(fields), from)?, who)?
     if is_tide(kind) { propose(kind, name, chat)?; touched("tides") }
     name
 }
@@ -47,6 +47,7 @@ pub fn remove(kind: str, id: str, who: crypt.By) needs { crypt.Crypt, Shelf, std
         o.push("allowed", .Null)
         o.push("asked", .Null)
         set_tide(kind, id, o.finish())?
+        note_gone(kind, id)?
     }
     crypt.delete(kind, id, who)?
 }
@@ -79,7 +80,6 @@ priv fn split_ref(at: str) -> (str, str) fails { Refused } {
 /// Runs the actions of a feed or cron. `name` is `crons-brief`, and its chat has the same, so that its agent remembers
 /// earlier runs.
 priv fn act_alone(name: str, title: str, actions: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
-    let who = Who { device: "vampi", client: name.clone() }
     for a in listed(actions) {
         if !is_quiet(a) { fail Refused { why: "only a person at a screen can do that" } }
         if has(a, "add") { let _ = write(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), by(name))? }
@@ -92,14 +92,17 @@ priv fn act_alone(name: str, title: str, actions: std.json.Value, mut fx: Vec<Ef
         }
         else if has(a, "refresh") { refresh(veins.str_at(a, "refresh"))? }
         else if has(a, "call") { call_alone(name, a, mut fx)? }
-        else {
-            let o = std.json.object()
-            o.push("chat", text(name))
-            o.push("page", veins.at(a, "page"))
-            if !crypt.has("chats", name)? { let _ = new_chat(name, clip(title, 48), empty())? }
-            let _ = ask(who, veins.str_at(a, "ask"), o.finish(), mut fx)?
-        }
+        else { ask_alone(name, title, veins.str_at(a, "ask"), veins.at(a, "page"), mut fx)? }
     }
+}
+
+/// Starts an agent with nobody at a screen, in the chat of the feed or cron `name`.
+priv fn ask_alone(name: str, title: str, words: str, page: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let o = std.json.object()
+    o.push("chat", text(name))
+    o.push("page", page)
+    if !crypt.has("chats", name)? { let _ = new_chat(name, clip(title, 48), empty())? }
+    let _ = ask(Who { device: "vampi", client: name.clone() }, words, o.finish(), mut fx)?
 }
 
 // --- At a screen ---
