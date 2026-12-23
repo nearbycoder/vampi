@@ -1,4 +1,286 @@
 namespace stage
 
-/// x
-pub struct Tint { r: u8 }
+// What a page draws, as a client gets it: a tree of nodes in one list. Every colour, size and font is worked out.
+// `lab/ref/html.mjs` shows what each property means.
+
+/// What a node is. `Page` is the root, `Run` a part of a `Text` with a look of its own.
+@derive(Copy, Eq)
+pub enum stage.Kind {
+    Page
+    Col
+    Row
+    Grid
+    Stack
+    Scroll
+    List
+    Layer
+    Text
+    Entry
+    Icon
+    Image
+    Draw
+    Markdown
+    Code
+    Space
+    Outlet
+    Preview
+    Trusted
+    Path
+    Circle
+    Rect
+    Line
+    Arc
+    Poly
+    Label
+    Run
+}
+
+/// The name of a property, as pages write it with a capital: `minW` is `MinW`.
+@derive(Copy, Eq)
+pub enum stage.Name {
+    W
+    H
+    MinW
+    MaxW
+    MinH
+    MaxH
+    Grow
+    Gap
+    Pad
+    Align
+    Justify
+    Bg
+    Color
+    Border
+    BorderW
+    Borders
+    Radius
+    Shadow
+    Opacity
+    Frost
+    Clip
+    X
+    Y
+    Hover
+    Press
+    Motion
+    Enter
+    Label
+    Tip
+    Cursor
+    Wrap
+    Cols
+    MinCol
+    Dir
+    Stick
+    ItemH
+    Place
+    Dim
+    Size
+    Weight
+    Font
+    Italic
+    Underline
+    Strike
+    Upper
+    Lines
+    Leading
+    Track
+    Select
+    Mono
+    Value
+    Placeholder
+    Type
+    Focus
+    Off
+    Name
+    Stroke
+    Spin
+    Src
+    Fit
+    View
+    Text
+    Lang
+    Page
+    Params
+    Do
+    Kind
+    Icon
+    Fill
+    StrokeW
+    Cap
+    Dash
+    D
+    Cx
+    Cy
+    R
+    X1
+    Y1
+    X2
+    Y2
+    From
+    To
+    Points
+    Closed
+    Anchor
+    Base
+    Accent
+    Count
+    Skin
+    Was
+    Sized
+    Still
+    Line
+}
+
+/// What a node can answer to. Pass it to `fire`.
+@derive(Copy, Eq)
+pub enum stage.Event {
+    Press
+    Drag
+    Hover
+    Change
+    Enter
+    Close
+    Size
+}
+
+/// A colour that changes along a line. `angle` is in degrees, as in CSS: 180 is from top to bottom.
+@derive(Copy)
+pub struct stage.Blend {
+    from: u32
+    via: Option<u32>
+    to: u32
+    angle: f64
+}
+
+/// The shadow under a node. Colours are `0xrrggbbaa`.
+@derive(Copy)
+pub struct stage.Shadow {
+    x: f64
+    y: f64
+    blur: f64
+    spread: f64
+    color: u32
+}
+
+/// The value of a property.
+pub enum stage.Value {
+    Num(f64)
+    Flag(bool)
+    Word(str)
+    /// A colour, `0xrrggbbaa`.
+    Ink(u32)
+    Blend(stage.Blend)
+    Shadow(stage.Shadow)
+    /// `pad={[8, 4]}`, `points={[[0, 0], [4, 8]]}`.
+    List(Vec<stage.Value>)
+    /// `hover={{ bg: 'raised' }}`: what changes while the pointer is there.
+    Look(Vec<stage.Prop>)
+    /// Any other object: what a `Trusted` does, `params`.
+    Fields(Vec<stage.Field>)
+}
+
+pub struct stage.Prop {
+    name: stage.Name
+    value: stage.Value
+}
+
+pub struct stage.Field {
+    name: str
+    value: stage.Value
+}
+
+/// One node. Its number (its place in the page's list) stays the same from one draw to the next for as long as the
+/// node stays, and so do its handlers: keep what you made for it by that number.
+pub struct stage.Node {
+    kind: stage.Kind
+    /// The same in the next tree for the same node; 0 for a run.
+    key: u64
+    /// The words of a `Text`, `Label`, `Markdown` or `Code`.
+    text: str
+    props: Vec<stage.Prop>
+    /// The numbers of the nodes in it, in order. For a `Text` they are its runs, and `text` is empty.
+    kids: Vec<u32>
+    /// Which events it answers to: see `answers`.
+    on: u32
+    /// The draw that last changed the node itself: its words, properties, events, or which nodes are in it.
+    changed: u64
+    /// The draw that last changed it or anything in it. When it is not the one just drawn, leave all of it as it is.
+    touched: u64
+}
+
+/// The property, when the node has it.
+pub fn stage.Node.prop(n: stage.Node, name: stage.Name) -> Option<view stage.Value> {
+    for i in 0u64..n.props.len() { if n.props[i].name == name { return .Some(n.props[i].value) } }
+    .None
+}
+
+/// The property as a number, when it is one.
+pub fn stage.Node.num(n: stage.Node, name: stage.Name) -> Option<f64> {
+    let .Some(v) = n.prop(name) else { return .None }
+    if v is .Num(x) { .Some(x) } else { .None }
+}
+
+/// The property as words, or `""`.
+pub fn stage.Node.word(n: stage.Node, name: stage.Name) -> str {
+    let .Some(v) = n.prop(name) else { return "" }
+    if v is .Word(x) { x.clone() } else { "" }
+}
+
+/// Whether the property is there and neither `false` nor 0 nor `""`.
+pub fn stage.Node.has(n: stage.Node, name: stage.Name) -> bool {
+    let .Some(v) = n.prop(name) else { return false }
+    match v {
+        .Flag(b) => b,
+        .Num(x) => x != 0.0,
+        .Word(w) => w.len() > 0u64,
+        _ => true,
+    }
+}
+
+/// The property as a colour, `0xrrggbbaa`. A blend gives its first one.
+pub fn stage.Node.ink(n: stage.Node, name: stage.Name) -> Option<u32> {
+    let .Some(v) = n.prop(name) else { return .None }
+    match v {
+        .Ink(x) => .Some(x),
+        .Blend(b) => .Some(b.from),
+        _ => .None,
+    }
+}
+
+/// Whether the node answers to `event`.
+pub fn stage.Node.answers(n: stage.Node, event: stage.Event) -> bool { (n.on & stage.event_bit(event)) != 0u32 }
+
+pub fn stage.event_bit(e: stage.Event) -> u32 {
+    match e {
+        .Press => 1u32,
+        .Drag => 2u32,
+        .Hover => 4u32,
+        .Change => 8u32,
+        .Enter => 16u32,
+        .Close => 32u32,
+        .Size => 64u32,
+    }
+}
+
+/// The names of the events as the stage has them.
+pub fn stage.event_word(e: stage.Event) -> str {
+    match e {
+        .Press => "press",
+        .Drag => "drag",
+        .Hover => "hover",
+        .Change => "change",
+        .Enter => "enter",
+        .Close => "close",
+        .Size => "size",
+    }
+}
+
+pub fn stage.name_table() -> Vec<(str, stage.Name)> {
+    [("w", stage.Name.W), ("h", stage.Name.H), ("minW", stage.Name.MinW), ("maxW", stage.Name.MaxW), ("minH", stage.Name.MinH), ("maxH", stage.Name.MaxH), ("grow", stage.Name.Grow), ("gap", stage.Name.Gap), ("pad", stage.Name.Pad), ("align", stage.Name.Align), ("justify", stage.Name.Justify), ("bg", stage.Name.Bg), ("color", stage.Name.Color), ("border", stage.Name.Border), ("borderW", stage.Name.BorderW), ("borders", stage.Name.Borders), ("radius", stage.Name.Radius), ("shadow", stage.Name.Shadow), ("opacity", stage.Name.Opacity), ("frost", stage.Name.Frost), ("clip", stage.Name.Clip), ("x", stage.Name.X), ("y", stage.Name.Y), ("hover", stage.Name.Hover), ("press", stage.Name.Press), ("motion", stage.Name.Motion), ("enter", stage.Name.Enter), ("label", stage.Name.Label), ("tip", stage.Name.Tip), ("cursor", stage.Name.Cursor), ("wrap", stage.Name.Wrap), ("cols", stage.Name.Cols), ("minCol", stage.Name.MinCol), ("dir", stage.Name.Dir), ("stick", stage.Name.Stick), ("itemH", stage.Name.ItemH), ("place", stage.Name.Place), ("dim", stage.Name.Dim), ("size", stage.Name.Size), ("weight", stage.Name.Weight), ("font", stage.Name.Font), ("italic", stage.Name.Italic), ("underline", stage.Name.Underline), ("strike", stage.Name.Strike), ("upper", stage.Name.Upper), ("lines", stage.Name.Lines), ("leading", stage.Name.Leading), ("track", stage.Name.Track), ("select", stage.Name.Select), ("mono", stage.Name.Mono), ("value", stage.Name.Value), ("placeholder", stage.Name.Placeholder), ("type", stage.Name.Type), ("focus", stage.Name.Focus), ("off", stage.Name.Off), ("name", stage.Name.Name), ("stroke", stage.Name.Stroke), ("spin", stage.Name.Spin), ("src", stage.Name.Src), ("fit", stage.Name.Fit), ("view", stage.Name.View), ("text", stage.Name.Text), ("lang", stage.Name.Lang), ("page", stage.Name.Page), ("params", stage.Name.Params), ("do", stage.Name.Do), ("kind", stage.Name.Kind), ("icon", stage.Name.Icon), ("fill", stage.Name.Fill), ("strokeW", stage.Name.StrokeW), ("cap", stage.Name.Cap), ("dash", stage.Name.Dash), ("d", stage.Name.D), ("cx", stage.Name.Cx), ("cy", stage.Name.Cy), ("r", stage.Name.R), ("x1", stage.Name.X1), ("y1", stage.Name.Y1), ("x2", stage.Name.X2), ("y2", stage.Name.Y2), ("from", stage.Name.From), ("to", stage.Name.To), ("points", stage.Name.Points), ("closed", stage.Name.Closed), ("anchor", stage.Name.Anchor), ("base", stage.Name.Base), ("accent", stage.Name.Accent), ("count", stage.Name.Count), ("skin", stage.Name.Skin), ("was", stage.Name.Was), ("sized", stage.Name.Sized), ("still", stage.Name.Still), ("line", stage.Name.Line)]
+}
+
+pub fn stage.kind_table() -> Vec<(str, stage.Kind)> {
+    [("page", stage.Kind.Page), ("col", stage.Kind.Col), ("row", stage.Kind.Row), ("grid", stage.Kind.Grid), ("stack", stage.Kind.Stack), ("scroll", stage.Kind.Scroll), ("list", stage.Kind.List), ("layer", stage.Kind.Layer), ("text", stage.Kind.Text), ("entry", stage.Kind.Entry), ("icon", stage.Kind.Icon), ("image", stage.Kind.Image), ("draw", stage.Kind.Draw), ("markdown", stage.Kind.Markdown), ("code", stage.Kind.Code), ("space", stage.Kind.Space), ("outlet", stage.Kind.Outlet), ("preview", stage.Kind.Preview), ("trusted", stage.Kind.Trusted), ("path", stage.Kind.Path), ("circle", stage.Kind.Circle), ("rect", stage.Kind.Rect), ("line", stage.Kind.Line), ("arc", stage.Kind.Arc), ("poly", stage.Kind.Poly), ("label", stage.Kind.Label), ("run", stage.Kind.Run)]
+}
