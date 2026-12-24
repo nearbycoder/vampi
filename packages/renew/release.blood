@@ -1,0 +1,56 @@
+/// What the newest version is. Each release has a small file, `vampi-update.txt`, which scripts/update-note.mjs writes: a signature on
+/// its first line, and after it the version with the SHA-256 and the size of each download. The app has the other half of the key, so
+/// nothing else about a release has to be trusted: not GitHub, not who can change its files, and not the network.
+namespace renew
+
+/// The version of all of Vampi. A release has the same one in its tag, which the build looks at.
+pub const VERSION: str = "0.2.0"
+
+/// Where releases are. `key` is the public half of what they are signed with, `proto` what curl may speak.
+pub struct Source { from: str, key: str, proto: str = "=https" }
+priv const FROM: str = "https://github.com/nearbycoder/vampi/releases"
+priv const KEY: str = "f7eb05028fe465c6957e68679f659f10f12c5491e47a4240b216ced56e0c05aa"
+priv const PROTO: str = "=https"
+pub fn ours() -> Source { Source { from: FROM.clone(), key: KEY.clone(), proto: PROTO.clone() } }
+
+/// One version, as it is for this system.
+pub struct Release { version: str, file: str, sha256: str, bytes: u64 }
+/// Why a note is not taken.
+pub struct Bad { why: str }
+
+/// The page of a version, for people.
+pub fn page_of(version: str) -> str { "$FROM/tag/v$version" }
+
+/// What such a file says for `kind`, one of `mac`, `windows` and `linux-x86_64`. Nothing in it is read before the signature holds.
+pub fn read_note(said: str, key: str, kind: str) -> Release fails { Bad } {
+    let end = said.find("\n") ?? fail Bad { why: "it has no signature" }
+    let sign = std.enc.base64_decode_vec(std.bytes.of_str(said[0..end].trim()), .Standard) catch { _ => fail Bad { why: "its signature cannot be read" } }
+    let half: [u8; 32] = [0; 32]
+    let n = std.enc.hex_decode(key, mut half) catch { _ => fail Bad { why: "the key cannot be read" } }
+    let text = said[end + 1..said.len()]
+    if n != 32 || sign.len() != 64 || !(std.crypto.ed25519_verify_bytes(half, std.bytes.of_str(text), sign.view_of()) is .Valid) { fail Bad { why: "its signature is not ours" } }
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let version = word(v, "version")
+    if parts(version).len() != 3 { fail Bad { why: "it names no version" } }
+    let one = under(under(v, "files"), kind)
+    let (file, sha256, bytes) = (word(one, "name"), word(one, "sha256"), (under(one, "bytes").as_i64() ?? 0).to_u64())
+    // It becomes a part of an address and of a path.
+    if file.len() == 0 || file.contains("/") || file.contains("\\") || file.contains("..") || sha256.len() != 64 || bytes == 0 { fail Bad { why: "it has nothing for this system" } }
+    Release { version, file, sha256, bytes }
+}
+priv fn under(v: std.json.Value, name: str) -> std.json.Value { let .Some(x) = v.get_view(name) else { return std.json.Value.Null }; x.to_owned() }
+priv fn word(v: std.json.Value, name: str) -> str { let x = under(v, name); if x is .Str { value } { value.clone() } else { "" } }
+
+/// `0.12.3` is `[0, 12, 3]`. Empty when it is not a version.
+priv fn parts(version: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in version.split(".") { out.push(std.num.parse_u64(p) catch { _ => return [] }) }
+    out
+}
+/// Whether `a` comes after `b`. Nothing comes after what is not a version.
+pub fn is_newer(a: str, b: str) -> bool {
+    let (x, y) = (parts(a), parts(b))
+    if x.len() != 3 || y.len() != 3 { return false }
+    for i in 0..3u64 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}

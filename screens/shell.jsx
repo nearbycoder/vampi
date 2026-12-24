@@ -192,6 +192,7 @@ export function Sidebar({ frame, w, lead }) {
         <SidebarPages frame={frame} />
         {!frame.listed && <SidebarChats frame={frame} />}
       </Scroll>
+      <UpdateReady frame={frame} />
       <SidebarFoot frame={frame} />
     </Col>
   )
@@ -301,6 +302,12 @@ export function ChatState({ chat }) {
   if (chat.waits) return <Text size="xs" weight={500} color="warn">Needs you</Text>
   if (chat.status === 'running' || chat.status === 'stopping') return <Spinner size={13} />
   return chat.unread ? <Dot label="New answer" /> : null
+}
+
+// A new version waits for a new start of the app.
+export function UpdateReady({ frame }) {
+  const own = useRecord('session', 'this')?.app
+  return own?.ready ? <SidebarRow icon="download" title="Update ready" label={`Version ${own.latest} is ready`} end={<Text size="xs" color="muted">{own.latest}</Text>} onPress={() => frame.go('settings', { section: 'about' })} /> : null
 }
 
 export function SidebarFoot({ frame }) {
@@ -446,4 +453,7 @@ export function BrowseRow({ page, on, onPress }) {
 }
 
 // A further picture for the lab.
-export const states = { 'nothing yet': { records: { pages: [], chats: [], asks: [] } } }
+export const states = {
+  'nothing yet': { records: { pages: [], chats: [], asks: [] } },
+  'an update is ready': { records: { session: [{ ...samples.session[0], app: { version: '0.6.2', latest: '0.7.0', ready: true, auto: true, can: true } }] } },
+}

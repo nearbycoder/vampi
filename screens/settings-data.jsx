@@ -132,7 +132,7 @@ export function Copies({ copies, machine }) {
       <SettingRow icon="repeat" title="By itself" under about={now.every === 'never' ? 'Only when you make one' : `At night. The newest ${now.keep} stay, and all you made`} end={<Choice size="sm" wide={screen.narrow} value={now.every} options={[{ value: 'day', label: 'Every day' }, { value: 'week', label: 'Every week' }, { value: 'never', label: 'Never' }]} onChange={every => settings.put('copies', { every })} />} />
       {screen.narrow && <Row w="fill" pad={16}><Trusted do={{ copy: true }} w="fill" /></Row>}
       {copies.filter(c => !c.why).slice(0, 40).map(c => (
-        <SettingRow key={c.id} icon="archive" title={c.when} label={`Copy of ${c.when}`} about={c.auto ? 'Made by itself' : c.before ? 'Made before a copy was put back' : 'Made by you'} end={sizeWords(c.bytes)} open={open === c.id} onPress={() => setOpen(open === c.id ? '' : c.id)}>
+        <SettingRow key={c.id} icon="archive" title={c.when} label={`Copy of ${c.when}`} about={c.auto ? 'Made by itself' : c.update ? 'Made before an update' : c.before ? 'Made before a copy was put back' : 'Made by you'} end={sizeWords(c.bytes)} open={open === c.id} onPress={() => setOpen(open === c.id ? '' : c.id)}>
           <SettingLine>{c.path}</SettingLine>
           <Text size="sm" color="muted">{`Putting it back replaces everything on ${machine.name}. What there is now is copied first, so you can return to it.`}</Text>
           <SettingActs><Trusted do={{ restore: `copies/${c.id}` }} kind="danger" /></SettingActs>

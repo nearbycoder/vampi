@@ -1,0 +1,98 @@
+# Lets the real app update itself on a real Mac and a real PC, from version 0.2.0 to 9.9.9, both made here with a key of this run. By hand.
+# lab/updates.sh and lab/updates.mjs do the same on Linux, and more.
+name: update look
+on:
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  parts:
+    name: What the PC needs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Write the IR of two versions
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang lld
+          scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
+          export PATH="$RUNNER_TEMP/blood:$PATH"
+          lab/ref/native/update-here.sh key "$RUNNER_TEMP/key.pem"
+          for v in 0.2.0 9.9.9; do
+            lab/ref/native/update-here.sh version $v
+            scripts/desktop-windows-ir.sh "dist/look/ir-$v"
+          done
+          # Of this run alone: it opens nothing.
+          cp "$RUNNER_TEMP/key.pem" dist/look/
+          # The web client of the last release: nothing here looks at it.
+          curl -fsSL -o "$RUNNER_TEMP/w.zip" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Vampi-windows-x86_64.zip"
+          unzip -q "$RUNNER_TEMP/w.zip" 'web/*' -d dist/look
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: parts, path: dist/look, retention-days: 1, if-no-files-found: error }
+
+  windows:
+    needs: parts
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: parts, path: look }
+      - shell: pwsh
+        run: |
+          foreach ($v in '0.2.0', '9.9.9') {
+            ./scripts/desktop-windows.ps1 "look/ir-$v" look/web
+            New-Item -ItemType Directory "out-$v" | Out-Null
+            Move-Item Vampi-windows-x86_64.zip "out-$v"
+          }
+          Expand-Archive out-0.2.0/Vampi-windows-x86_64.zip app
+      - run: |
+          lab/ref/native/update-here.sh version 9.9.9 look/key.pem
+          for other in Vampi-macos.dmg Vampi-linux-x86_64.tar.gz; do echo none > "out-9.9.9/$other"; done
+          VAMPI_UPDATE_KEY=$(cat look/key.pem) node scripts/update-note.mjs out-9.9.9
+          node lab/ref/native/update-here.mjs app out-9.9.9 9.9.9
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood and an SVG renderer for the icon
+        run: |
+          brew install --quiet librsvg
+          scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Fetch the web client
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/w.zip" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Vampi-windows-x86_64.zip"
+          mkdir -p dist && unzip -q "$RUNNER_TEMP/w.zip" 'web/*' -d dist
+      - run: scripts/desktop.sh dmg-tool
+      # An app takes only a new version of the same maker, so both are signed. Neither is sent to Apple.
+      - env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ''
+        run: scripts/mac-certificate.sh
+      - run: |
+          lab/ref/native/update-here.sh key "$RUNNER_TEMP/key.pem"
+          for v in 0.2.0 9.9.9; do
+            lab/ref/native/update-here.sh version $v
+            KEEP_WEB=1 ONE_KIND=1 scripts/desktop.sh bundle
+            mkdir -p "out-$v" && mv dist/Vampi-macos.dmg "out-$v/"
+            [ $v = 9.9.9 ] || { mkdir -p "$HOME/Applications" && ditto dist/Vampi.app "$HOME/Applications/Vampi.app"; }
+          done
+          for other in Vampi-windows-x86_64.zip Vampi-linux-x86_64.tar.gz; do echo none > "out-9.9.9/$other"; done
+          VAMPI_UPDATE_KEY=$(cat "$RUNNER_TEMP/key.pem") node scripts/update-note.mjs out-9.9.9
+          rm -rf dist/Vampi.app
+      - run: node lab/ref/native/update-here.mjs "$HOME/Applications/Vampi.app" out-9.9.9 9.9.9
+        timeout-minutes: 6
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: mac, path: out-9.9.9/*.png }
+      - name: Remove the certificate
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/sign.p12"
+          security delete-keychain "$RUNNER_TEMP/sign.keychain-db" 2>/dev/null || true

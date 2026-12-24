@@ -7,11 +7,13 @@ priv const COPY_SETTINGS: str = r#"{"id":"copies","every":"day","keep":7}"#
 /// At three in the night, or as soon after that as Vampi runs.
 priv const COPY_AT_MS: i64 = 3 * HOUR_MS
 priv const DAY_MS: i64 = 24 * HOUR_MS
+/// How many of the copies made before an update stay.
+priv const UPDATES_KEPT: u64 = 2
 
 /// A copy as it is in its folder. The name of the file says how it came about.
 pub struct CopyFile { path: str, bytes: u64, at_ms: i64, sort: CopySort }
 @derive(Copy, Eq)
-pub enum CopySort { Asked, Alone, Before }
+pub enum CopySort { Asked, Alone, Before, Update }
 
 /// `settings/copies`.
 priv fn copies_row() -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
@@ -24,6 +26,23 @@ priv fn next_night(at: i64, zone: time.TimeZone) -> i64 {
     let here = at + off
     let night = here - here % DAY_MS + COPY_AT_MS
     (if night > here { night } else { night + DAY_MS }) - off
+}
+
+/// Asks to drop the oldest of one `sort`, when there are more than `keep`.
+priv fn drop_old(files: Vec<CopyFile>, sort: CopySort, keep: u64, mut fx: Vec<Effect>) {
+    let own = [f.clone() for f in files if f.sort == sort]
+    own.sort_by({ (a: CopyFile, b: CopyFile) -> std.Ordering => b.at_ms.cmp(a.at_ms) })
+    for i in keep..std.num.max<u64>(own.len(), keep) { fx.push(.DropCopy { path: own[i].path.clone() }) }
+}
+
+/// Whether another version ran here before this one. What there was is copied then, first of all.
+pub fn is_another() -> bool needs { crypt.Crypt } fails { crypt.Broken } {
+    let was = crypt.meta("version")? ?? ""
+    if was == VERSION { return false }
+    // Versions before 0.2.0 did not say which they are, but they did say since when they make copies.
+    let had = was.len() > 0 || crypt.meta("copies_from")? is .Some(_)
+    crypt.set_meta("version", VERSION)?
+    had
 }
 
 /// Asks for a copy when one is due.
@@ -59,6 +78,7 @@ pub fn on_copies(files: Vec<CopyFile>) needs { crypt.Crypt, std.sys.Clock } fail
         o.push("bytes", std.json.Value.from_u64(f.bytes))
         if f.sort == .Alone { o.push("auto", flag(true)) }
         if f.sort == .Before { o.push("before", flag(true)) }
+        if f.sort == .Update { o.push("update", flag(true)) }
         let _ = make("copies", "", o.finish(), by("vampi"))?
     }
     touched("copies")
@@ -71,10 +91,8 @@ pub fn on_copy(why: str, files: Vec<CopyFile>, mut fx: Vec<Effect>) needs { cryp
     for c in crypt.all("copies")? { if has(c, "why") { crypt.pour("copies", veins.str_at(c, "id"), .None)? } }
     on_copies(files)?
     if why.len() > 0 { return copy_trouble(why)? }
-    let alone = [f.clone() for f in files if f.sort == .Alone]
-    alone.sort_by({ (a: CopyFile, b: CopyFile) -> std.Ordering => b.at_ms.cmp(a.at_ms) })
-    let keep = std.num.max<i64>(int_at(copies_row()?, "keep"), 1).to_u64()
-    for i in keep..std.num.max<u64>(alone.len(), keep) { fx.push(.DropCopy { path: alone[i].path.clone() }) }
+    drop_old(files, .Alone, std.num.max<i64>(int_at(copies_row()?, "keep"), 1).to_u64(), mut fx)
+    drop_old(files, .Update, UPDATES_KEPT, mut fx)
 }
 
 /// Why there is no new copy, or with `back` why nothing was put back, for Settings.

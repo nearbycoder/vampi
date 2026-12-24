@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # A release that says another version than its tag would be fetched by every app, again and again.
+      - run: node scripts/update-note.mjs --check ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       - run: |
           # LLVM 23, as in pages.yml.
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --yes -o /usr/share/keyrings/apt-llvm.gpg
@@ -69,6 +71,8 @@ jobs:
         run: |
           timeout 60 dist/desktop/bin/vampi --headless-render "$PWD/dist/linux.png"
           test -s dist/linux.png
+      # An update asks both before it takes them.
+      - run: for p in vampi vampi-server; do [ "$(dist/desktop/Vampi-linux-x86_64/bin/$p --version | head -1 | awk '{ print $NF }')" = "$(node scripts/update-note.mjs --check)" ]; done
       - name: Start the server that comes with it
         run: node scripts/try-server.mjs dist/desktop/Vampi-linux-x86_64/bin/vampi-server
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -104,27 +108,7 @@ jobs:
           NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
           NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
-        run: |
-          if [ -z "$CERTIFICATE" ]; then echo "::notice::No certificate, so the app is signed ad hoc"; exit 0; fi
-          chain="$RUNNER_TEMP/sign.keychain-db" lock=$(uuidgen)
-          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/sign.p12"
-          security create-keychain -p "$lock" "$chain"
-          security set-keychain-settings -lut 3600 "$chain"
-          security unlock-keychain -p "$lock" "$chain"
-          security import "$RUNNER_TEMP/sign.p12" -k "$chain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/sign.p12"
-          # Apple's certificate between its root and the owner's, which an export can leave out.
-          curl -fsS --retry 3 -o "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
-          security import "$RUNNER_TEMP/g2.cer" -k "$chain" || true
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$chain" >/dev/null
-          security list-keychains -d user -s "$chain" login.keychain-db
-          id=$(security find-identity -v -p codesigning "$chain" | awk '/Developer ID Application/ { print $2; exit }')
-          [ -n "$id" ] || { echo "::error::The certificate is not a Developer ID Application one"; exit 1; }
-          echo "VAMPI_SIGN_ID=$id" >> "$GITHUB_ENV"
-          if [ -n "$NOTARY_KEY" ]; then
-            (umask 077; printf %s "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8")
-            { echo "VAMPI_NOTARY_KEY=$RUNNER_TEMP/notary.p8"; echo "VAMPI_NOTARY_KEY_ID=$NOTARY_KEY_ID"; echo "VAMPI_NOTARY_ISSUER=$NOTARY_ISSUER"; } >> "$GITHUB_ENV"
-          fi
+        run: scripts/mac-certificate.sh
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: web, path: dist/web }
       - run: KEEP_WEB=1 scripts/desktop.sh bundle
@@ -135,6 +119,7 @@ jobs:
           codesign --verify --strict "$at/Vampi.app"
           codesign --verify --strict "$at/Vampi.app/Contents/MacOS/vampi-server"
           lipo -archs "$at/Vampi.app/Contents/MacOS/vampi"
+          for p in vampi vampi-server; do [ "$("$at/Vampi.app/Contents/MacOS/$p" --version | head -1 | awk '{ print $NF }')" = "$(node scripts/update-note.mjs --check)" ]; done
           for arch in arm64 x86_64; do
             arch -$arch "$at/Vampi.app/Contents/MacOS/vampi" --headless-render "$PWD/dist/macos-$arch.png" --frames 20 &
             app=$!
@@ -170,16 +155,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -yqq --no-install-recommends clang lld
           scripts/desktop-blood.sh "$RUNNER_TEMP/blood"
-          "$RUNNER_TEMP/blood/blood" pkg fetch
-          "$RUNNER_TEMP/blood/blood" build vampi_desktop.main --emit-ir --target x86_64-pc-windows-msvc -o dist/ir-win
-          # The window has room for as many shapes as the pages need: the same numbers as in scripts/desktop-cc.sh.
-          sed -i -E 's/^(#define MAX_TRIS +)[0-9]+u/\165536u/; s/^(#define MAX_(QUADS|STROKES) +)[0-9]+u/\116384u/' dist/ir-win/native/*/win/d3d12_win.c
-          [ "$(grep -cE '^#define MAX_(TRIS +65536u|(QUADS|STROKES) +16384u)' dist/ir-win/native/*/win/d3d12_win.c)" = 3 ]
-          # The fonts of pages go beside the program.
-          "$RUNNER_TEMP/blood/blood" build vampi.main --emit-ir --target x86_64-pc-windows-msvc -o dist/ir-win/server
-          node scripts/pack.mjs --out dist/ir-win/vampi.pack
-          cp -r assets/fonts/native dist/ir-win/fonts
-          awk 1 third-party/lucide-LICENSE third-party/fonts/*-LICENSE > dist/ir-win/fonts/LICENSES.txt
+          PATH="$RUNNER_TEMP/blood:$PATH" scripts/desktop-windows-ir.sh dist/ir-win
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-ir
@@ -203,34 +179,21 @@ jobs:
         with: { path: source, sparse-checkout: scripts }
       - name: Build and pack
         shell: pwsh
-        env:
-          # lld-link reads LINK. The script names only the C runtime's libraries, so these are the
-          # ones the `ui` and `ui.desktop` manifests list, and no console opens beside the window.
-          LINK: >-
-            /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup d3d12.lib dxgi.lib dwrite.lib dcomp.lib dwmapi.lib imm32.lib
-            ole32.lib oleaut32.lib dxguid.lib user32.lib gdi32.lib shell32.lib advapi32.lib uuid.lib
-        run: |
-          ./ir-win/bootstrap.ps1
-          # The script leaves the shell in its own folder.
-          Set-Location $env:GITHUB_WORKSPACE
-          Move-Item ir-win/blood0.exe Vampi.exe
-          ./ir-win/server/bootstrap.ps1
-          Set-Location $env:GITHUB_WORKSPACE
-          Move-Item ir-win/server/blood0.exe vampi-server.exe
-          Move-Item ir-win/vampi.pack vampi.pack
-          Move-Item ir-win/fonts fonts
-          # Both programs need this file of the C runtime, and a PC without developer tools may not have it.
-          # Microsoft allows it to be shipped beside a program.
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-          $runtime = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" | Select-Object -Last 1
-          if (-not $runtime) { throw 'No vcruntime140.dll to ship' }
-          Copy-Item $runtime.FullName .
-          Compress-Archive Vampi.exe, vampi-server.exe, vcruntime140.dll, vampi.pack, web, fonts Vampi-windows-x86_64.zip
+        run: ./source/scripts/desktop-windows.ps1 ir-win web
       - name: Start the server that comes with it, from the packed files
         shell: pwsh
         run: |
           Expand-Archive Vampi-windows-x86_64.zip unpacked
           node source/scripts/try-server.mjs ./unpacked/vampi-server.exe
+      # An update asks both before it takes them.
+      - name: Both programs say the same version
+        shell: pwsh
+        run: |
+          $said = foreach ($p in 'Vampi', 'vampi-server') {
+            Start-Process "./unpacked/$p.exe" -ArgumentList '--version' -RedirectStandardOutput "$p.txt" -Wait
+            (Get-Content "$p.txt" -TotalCount 1).Split(' ')[-1]
+          }
+          if ($said[0] -notmatch '^\d+\.\d+\.\d+$' -or $said[0] -ne $said[1]) { throw "They say $said" }
       # WARP is the software renderer, as this machine has no graphics card.
       - name: Draw one picture
         shell: pwsh
@@ -255,13 +218,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: source, sparse-checkout: "scripts\npackages" }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: vampi-*
           merge-multiple: true
+          path: files
+      # What the app looks at to find this version, signed.
+      - env:
+          VAMPI_UPDATE_KEY: ${{ secrets.VAMPI_UPDATE_KEY }}
+        run: node source/scripts/update-note.mjs files
       - env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: files
         run: |
-          files=$(find . -name 'Vampi*.dmg' -o -name 'Vampi*.tar.gz' -o -name 'Vampi*.zip')
-          sha256sum $files | sed 's|\./||' > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Vampi $GITHUB_REF_NAME" $files SHA256SUMS.txt
+          sha256sum Vampi*.dmg Vampi*.tar.gz Vampi*.zip > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Vampi $GITHUB_REF_NAME" Vampi*.dmg Vampi*.tar.gz Vampi*.zip SHA256SUMS.txt vampi-update.txt

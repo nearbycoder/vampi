@@ -1,0 +1,210 @@
+/// Puts a version that is ready in the place of this one, and takes it back when it does not start.
+///
+/// This happens while the app starts or ends, never under a running window. What there was goes aside and stays until the new version
+/// ran for a while. `dir` is a folder of the app's own, with these in it: `new`, what was unpacked; `ready`, its version, once it was
+/// looked over; `trying`, a version that was put in place and has not proven itself; `bad`, one that did not start here, and why; `by-hand`,
+/// when the person wants to be asked.
+namespace renew
+
+pub enum Kind { Linux, Mac, Windows }
+/// An app that was downloaded. `root` is `Vampi.app`, or the folder that has everything. `why` says why it cannot be replaced.
+pub struct Place { kind: Kind, root: str, app: str, server: str, why: str = "" }
+
+/// How many starts a new version has. Only those that end before it ran for a while count.
+priv const TRIES: u64 = 3
+
+/// The app that has this `server` in it, or `.None` when it is not one that was downloaded.
+pub fn place_of(server: str) -> Option<Place> needs { std.sys.Fs } {
+    if server.ends_with(".app/Contents/MacOS/vampi-server") {
+        let root = server[0..server.len() - 28].clone()
+        let why = if root.starts_with("/Volumes/") || root.contains("/AppTranslocation/") { "Drag Vampi into Applications and open it there. From then on it can update itself." } else { may_write(up(root)) }
+        return .Some(Place { kind: .Mac, app: "$root/Contents/MacOS/vampi", root, server: server.clone(), why })
+    }
+    if server.ends_with("vampi-server.exe") {
+        let root = up(server)
+        let app = "$root/Vampi.exe"
+        return if there(app) { .Some(Place { kind: .Windows, why: may_write(root), root, app, server: server.clone() }) } else { .None }
+    }
+    if !server.ends_with("/bin/vampi-server") { return .None }
+    let root = up(up(server))
+    let app = "$root/bin/vampi"
+    if there(app) && there("$root/lib/libwgpu_native.so") && there("$root/share/vampi/vampi.pack") { .Some(Place { kind: .Linux, why: may_write(root), root, app, server: server.clone() }) } else { .None }
+}
+priv fn may_write(dir: str) -> str needs { std.sys.Fs } {
+    let probe = "$dir/.vampi-try"
+    let ok = try { gone(probe); std.sys.Fs.create_dir_mode(probe, 0o700)?; true } catch { std.sys.IoError { .. } => false }
+    gone(probe)
+    if ok { "" } else { "This account may not change $dir, where Vampi is." }
+}
+/// What downloads are called for: `mac`, `windows`, `linux-x86_64`.
+pub fn kind_name(p: Place) -> str needs { std.sys.Env } {
+    match p.kind { .Mac => "mac", .Windows => "windows", .Linux => if std.os.host_arch() == .Some(.X86_64) { "linux-x86_64" } else { "linux-arm64" } }
+}
+
+/// Where what was unpacked has what goes into [[Place.root]].
+priv fn tree_of(dir: str, p: Place) -> str { match p.kind { .Mac => "$dir/new/Vampi.app", .Windows => "$dir/new", .Linux => "$dir/new/Vampi-linux-x86_64" } }
+/// The same place in what was unpacked.
+priv fn inside(dir: str, p: Place, path: str) -> str { "${tree_of(dir, p)}${path[p.root.len()..path.len()]}" }
+
+/// The version that is ready to take the place of this one, or blank.
+pub fn ready(dir: str) -> str needs { std.sys.Fs } { said_in("$dir/ready") }
+/// The version that is not taken again by itself, or blank, and what was wrong with it.
+pub fn bad(dir: str) -> str needs { std.sys.Fs } { said_in("$dir/bad").split(" ")[0].clone() }
+pub fn bad_why(dir: str) -> str needs { std.sys.Fs } { let s = said_in("$dir/bad"); let at = s.find(" ") ?? return ""; s[at + 1..s.len()].clone() }
+/// The person wants it all the same.
+pub fn forgive(dir: str) needs { std.sys.Fs } { gone("$dir/bad") }
+/// Whether new versions come by themselves.
+pub fn by_itself(dir: str) -> bool needs { std.sys.Fs } { !there("$dir/by-hand") }
+pub fn set_by_itself(dir: str, on: bool) needs { std.sys.Fs } { if on { gone("$dir/by-hand") } else { let _ = try { make_dirs(dir)?; say_in("$dir/by-hand", "1")? } } }
+
+pub enum Applied { Nothing, Done { version: str }, Failed { why: str } }
+
+/// Puts the version that is ready in place, if one is. `own` is the version that runs. When it fails everything is as before.
+pub fn apply(dir: str, p: Place, own: str) -> Applied needs { std.sys.Fs, std.sys.Process } {
+    let version = ready(dir)
+    if version.len() == 0 { return .Nothing }
+    if !is_newer(version, own) || version == bad(dir) || p.why.len() > 0 { drop_ready(dir); return .Nothing }
+    let why = try {
+        // Whoever starts next has to know, also when the machine stops right after.
+        say_in("$dir/trying", "$version 0")?
+        if p.kind is .Mac { swap_app(tree_of(dir, p), p)? } else {
+            say_in("$dir/moving", version)?
+            swap_files(tree_of(dir, p), p)?
+        }
+        ""
+    } catch { std.sys.IoError { kind, path } => "${kind.message()}: $path" }
+    gone("$dir/moving")
+    drop_ready(dir)
+    if why.len() == 0 { return .Done { version } }
+    gone("$dir/trying")
+    let _ = try say_in("$dir/bad", "$version Version $version could not be put in place. $why")
+    .Failed { why }
+}
+priv fn drop_ready(dir: str) needs { std.sys.Fs } { gone("$dir/ready"); gone("$dir/new") }
+
+/// Once at each start. `true` when this version did not start three times and the one before it is back: that one has to be started.
+pub fn settle(dir: str, p: Place, own: str) -> bool needs { std.sys.Fs } {
+    if there("$dir/moving") {
+        // The machine stopped half way. The program goes last, so this is the one before. All of it comes back, and is started again.
+        let (old, was) = (aside(p), Vec.new<str>())
+        let _ = try files_in(old, "", mut was)
+        for f in was { take_back(p, old, f) }
+        gone("$dir/trying")
+        gone("$dir/moving")
+        return was.len() > 0
+    }
+    let words = said_in("$dir/trying").split(" ")
+    if words.len() != 2 { return false }
+    // Somebody put another one here by hand.
+    if words[0] != own { gone("$dir/trying"); return false }
+    let tries = std.num.parse_u64(words[1]) ?? 0
+    if tries < TRIES { let _ = try say_in("$dir/trying", "$own ${tries + 1}"); return false }
+    let back = try { if p.kind is .Mac { back_app(p)? } else { back_files(p)? }; true } catch { std.sys.IoError { .. } => false }
+    gone("$dir/trying")
+    if back { let _ = try say_in("$dir/bad", "$own Version $own did not start on this computer, so the one before it is back.") }
+    back
+}
+/// This version runs well, so the one before it can go.
+pub fn fine(dir: str, p: Place) needs { std.sys.Fs } {
+    gone("$dir/trying")
+    for old in [aside(p), coming(p)] { gone(old) }
+}
+
+/// Where this version goes, and where the new one waits: beside the place, for only within one disk is a move done at once.
+priv fn aside(p: Place) -> str { if p.kind is .Mac { "${up(p.root)}/.Vampi-before.app" } else { "${p.root}/.vampi-before" } }
+priv fn coming(p: Place) -> str { if p.kind is .Mac { "${up(p.root)}/.Vampi-next.app" } else { "${p.root}/.vampi-next" } }
+
+priv fn swap_app(tree: str, p: Place) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let (old, new) = (aside(p), coming(p))
+    gone(old)
+    gone(new)
+    // It keeps what the signature is about: links and permissions.
+    let cmd = std.sys.command("/usr/bin/ditto")
+    cmd.args = [tree.clone(), new.clone()]
+    if !(std.sys.Process.run_status(cmd)?.status is .Code { code: 0 }) { gone(new); fail std.sys.io(.Denied, new) }
+    std.sys.Fs.rename(p.root, old)?
+    std.sys.Fs.rename(new, p.root) catch { e => { let _ = try std.sys.Fs.rename(old, p.root); gone(new); fail e } }
+}
+priv fn back_app(p: Place) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (old, new) = (aside(p), coming(p))
+    let _ = std.sys.Fs.stat(old)?
+    gone(new)
+    std.sys.Fs.rename(p.root, new)?
+    std.sys.Fs.rename(old, p.root) catch { e => { let _ = try std.sys.Fs.rename(new, p.root); fail e } }
+}
+
+/// File by file, for the folder may be one that has other programs too, such as `~/.local`. A program that runs can be moved, on
+/// Windows as well, but not written to.
+priv fn swap_files(tree: str, p: Place) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (old, new) = (aside(p), coming(p))
+    gone(old)
+    gone(new)
+    let all: Vec<str> = []
+    files_in(tree, "", mut all)?
+    // See [[settle]].
+    let last = p.app[p.root.len() + 1..p.app.len()]
+    all.retain(|f| f != last)
+    all.push(last.clone())
+    try { for f in all { make_dirs(up("$new/$f"))?; let _ = std.sys.Fs.copy_file_with("$tree/$f", "$new/$f", std.sys.CopyOptions {})? } } catch { e => { gone(new); fail e } }
+    let done: u64 = 0
+    try {
+        for f in all { put("$new/$f", "${p.root}/$f", "$old/$f")?; done += 1 }
+    } catch { e => {
+        for i in 0..done { take_back(p, old, all[i]) }
+        gone(new)
+        gone(old)
+        fail e
+    } }
+    gone(new)
+}
+/// Moves `from` to `to`, and what is there to `old`. Both or neither.
+priv fn put(from: str, to: str, old: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_dirs(up(to))?
+    let had = std.sys.Fs.exists(to)?
+    if had { make_dirs(up(old))?; std.sys.Fs.rename(to, old)? }
+    std.sys.Fs.rename(from, to) catch { e => { if had { let _ = try std.sys.Fs.rename(old, to) }; fail e } }
+}
+priv fn take_back(p: Place, old: str, f: str) needs { std.sys.Fs } {
+    gone("${p.root}/$f")
+    if there("$old/$f") { let _ = try std.sys.Fs.rename("$old/$f", "${p.root}/$f") }
+}
+/// What the version before did not have stays. Nothing reads it.
+priv fn back_files(p: Place) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (old, new) = (aside(p), coming(p))
+    gone(new)
+    let all: Vec<str> = []
+    files_in(old, "", mut all)?
+    if !all.contains("bin/vampi") && !all.contains("Vampi.exe") { fail std.sys.io(.NotFound, old) }
+    for f in all { put("$old/$f", "${p.root}/$f", "$new/$f")? }
+}
+/// The files under `dir`, by their way from there.
+priv fn files_in(dir: str, way: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(if way.len() == 0 { dir } else { "$dir/$way" })? {
+        let at = if way.len() == 0 { e.name.clone() } else { "$way/${e.name}" }
+        match e.kind { .Dir => files_in(dir, at, mut out)?, .File => out.push(at), _ => fail std.sys.io(.Invalid, at) }
+    }
+}
+
+// Files
+
+/// The folder something is in. On Windows either sign parts them.
+priv fn up(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != '/' && path.byte(end - 1) != '\\' { end -= 1 }
+    if end <= 1 { "/" } else { path[0..end - 1].clone() }
+}
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+/// Lets go of a file, or a folder with all in it.
+priv fn gone(path: str) needs { std.sys.Fs } {
+    let s = std.sys.Fs.lstat(path) catch { _ => return }
+    let _ = if s.kind is .Dir { try std.sys.Fs.remove_tree(path) } else { try std.sys.Fs.remove(path) }
+}
+priv fn said_in(path: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(path) ?? "").trim().clone() }
+priv fn say_in(path: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_durable(path, std.bytes.of_str("$words\n"), .Stable)? }
+/// `make_dir_all` stops at a folder that is there when the Intel half of the program runs on a Mac.
+priv fn make_dirs(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.len() == 0 || std.sys.Fs.exists(path)? { return }
+    let above = up(path)
+    if above != path { make_dirs(above)? }
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 0o755)? }
+}

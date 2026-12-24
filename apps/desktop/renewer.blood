@@ -1,0 +1,79 @@
+/// New versions of the app: looks for one soon after the start and every few hours, brings it here and says so. It is put in place when
+/// the app starts next, or when the person presses for a new start. `packages/renew` does the work.
+namespace vampi_desktop
+
+/// Not at once: a start has better things to do.
+priv const FIRST_LOOK_NS: u64 = 8_000_000_000
+priv const NEXT_LOOK_NS: u64 = 14_400_000_000_000
+/// A version that ran this long is one that works.
+priv const PROVEN_NS: u64 = 20_000_000_000
+
+/// The app this server came with, if it was downloaded.
+priv fn own_place(server: str) -> Option<renew.Place> needs { std.sys.Fs } { if server.len() == 0 { .None } else { renew.place_of(server) } }
+
+/// Puts a version that waits in place, or brings back the one before when this one did not start. `true` when another program has to be started now.
+priv fn renewed(updates: str, p: renew.Place) -> bool needs { std.sys.Fs, std.sys.Process } { renew.settle(updates, p, renew.VERSION) || renew.apply(updates, p, renew.VERSION) is .Done { version: _ } }
+
+/// Starts the program that is in `p` now, which goes on without this one.
+priv fn start_again(p: renew.Place, word: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let mac = p.kind is .Mac
+    let cmd = std.sys.command(if mac { "/usr/bin/open" } else { p.app })
+    if mac {
+        cmd.args = ["-n"]
+        // `open` hands on nothing of what is around this program, and with another folder it would be another Vampi.
+        for name in ["VAMPI_CONFIG_DIR", "VAMPI_LAB", "XDG_DATA_HOME"] { if std.sys.Env.var_non_empty(name) is .Some(v) { cmd.args.push("--env"); cmd.args.push("$name=$v") } }
+        cmd.args.push(p.root.clone())
+    } else if word.len() > 0 { cmd.args = [word.clone()] }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    let child = std.sys.spawn_io(cmd, options) catch { _ => return false }
+    match move child.detach() {
+        .Ok(_) => true
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); false }
+    }
+}
+
+/// Until the app ends. `ends` breaks off a download.
+fn run_renewer(src: renew.Source, own: str, updates: str, p: renew.Place, wishes: std.sync.Channel<vampi_client.core.RenewalWish>, news: std.sync.Channel<News>, ends: std.sync.WaitFlag, first: u64 = FIRST_LOOK_NS)
+    needs { Wake, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let r = vampi_client.core.Renewal { version: own.clone(), can: p.why.len() == 0, why: if p.why.len() > 0 { p.why.clone() } else { renew.bad_why(updates) }, auto: renew.by_itself(updates) }
+    tell(news, .Renewed { state: r.clone() })
+    let wait = first
+    loop {
+        let wish = match move wishes.recv_timeout(wait) { .Ok(w) => Option<vampi_client.core.RenewalWish>.Some(w), .Err(.Timeout) => Option<vampi_client.core.RenewalWish>.None, .Err(_) => return }
+        wait = NEXT_LOOK_NS
+        let now = wish == .Some(.Now)
+        if wish is .Some(.Auto { on }) {
+            renew.set_by_itself(updates, on)
+            r.auto = on
+            tell(news, .Renewed { state: r.clone() })
+            if !on { continue }
+        }
+        if now && r.ready { tell(news, .Renew); continue }
+        // Only who asked is told that nothing was found, and why.
+        let asked = wish is .Some(_)
+        if asked { r.step = "Looking"; r.why = p.why.clone(); tell(news, .Renewed { state: r.clone() }) }
+        let found = try { Option<renew.Release>.Some(renew.newest(src, renew.kind_name(p))?) } catch { renew.Bad { why } => { if asked && why.len() > 0 { r.why = "Vampi could not look for a new version: $why." }; if why.len() == 0 && r.latest.len() == 0 { r.latest = own.clone() }; .None } }
+        r.step = ""
+        if found is .Some(one) {
+            let newer = renew.is_newer(one.version, own)
+            if one.version != r.latest { r.ready = false }
+            r.latest = if newer { one.version.clone() } else { own.clone() }
+            r.notes = if newer { renew.page_of(one.version) } else { "" }
+            if now { renew.forgive(updates) }
+            if newer && r.can && !r.ready && (now || (r.auto && renew.bad(updates) != one.version)) {
+                r.why = renew.get(src, one, updates, p, { step => tell(news, .Renewed { state: vampi_client.core.Renewal { step: step.clone(), ..r.clone() } }) }, { || ends.is_set() })
+                r.ready = renew.ready(updates) == one.version
+            }
+        }
+        if ends.is_set() { return }
+        tell(news, .Renewed { state: r.clone() })
+        if now && r.ready { tell(news, .Renew) }
+    }
+}
+
+/// Lets go of the version before this one, once this one ran for a while.
+fn prove(updates: str, p: renew.Place, ends: std.sync.WaitFlag, after: u64 = PROVEN_NS) needs { std.sys.Fs } { if !ends.wait_timeout(after) { renew.fine(updates, p) } }

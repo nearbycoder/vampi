@@ -20,12 +20,12 @@ const SECTIONS = [
   { id: 'look', title: 'Look', icon: 'palette', Body: SettingsLook, group: true, find: ['Style and theme', 'Dark or light', 'Colours', 'Text size', 'Fonts', 'Density', 'Corners'] },
   { id: 'devices', title: 'Devices', icon: 'phone', Body: SettingsDevices, find: ['Pair a phone or computer', 'QR code', 'Remove a device', 'Name of this machine', 'Address'] },
   { id: 'data', title: 'Data', icon: 'database', Body: SettingsData, find: ['Activity', 'Undo a change', 'Earlier versions', 'Copies and restoring', 'Space used'] },
-  { id: 'about', title: 'About', icon: 'info', Body: SettingsAbout, find: ['Version', 'Update Vampi', 'Source code', 'Report a fault'] },
+  { id: 'about', title: 'About', icon: 'info', Body: SettingsAbout, find: ['Version', 'Update Vampi', 'Update by itself', 'Source code', 'Report a fault'] },
 ]
 
 // How each section is doing: a few words, and `needs` when it waits for the person.
 export const useSettingsNews = () => {
-  const agents = useRecords('agents'), connections = useRecords('connections'), automations = useRecords('automations'), asks = useRecords('asks', { where: { status: 'pending', kind: 'allow' } }), drafts = useRecords('drafts'), settings = useRecords('settings'), styles = useRecords('styles'), devices = useRecords('devices'), copies = useRecords('copies', { sort: '-at_ms' }), machine = useRecord('machine', 'here') ?? {}
+  const agents = useRecords('agents'), connections = useRecords('connections'), automations = useRecords('automations'), asks = useRecords('asks', { where: { status: 'pending', kind: 'allow' } }), drafts = useRecords('drafts'), settings = useRecords('settings'), styles = useRecords('styles'), devices = useRecords('devices'), copies = useRecords('copies', { sort: '-at_ms' }), machine = useRecord('machine', 'here') ?? {}, own = useRecord('session', 'this')?.app
   const n = (k, one, many = one) => k === 1 ? one : `${k} ${many}`, ready = agents.filter(a => a.status === 'ready' && a.account !== 'out'), out = agents.filter(a => a.status === 'ready' && a.account === 'out')
   const broken = connections.filter(c => ['refused', 'failed', 'sign_in', 'key'].includes(c.status)), waits = automations.filter(a => a.status === 'waiting'), fails = automations.filter(a => a.status === 'failing'), here = devices.filter(d => d.this || d.here)
   const look = settings.get('look') ?? {}
@@ -37,7 +37,7 @@ export const useSettingsNews = () => {
     look: { words: styles.find(s => s.id === look.style)?.title ?? 'Style, colours, type' },
     devices: { words: devices.length ? `${here.length} of ${devices.length} connected` : 'Pair a phone or computer' },
     data: { words: copies[0]?.why ? 'The last copy failed' : copies[0] ? `Last copy ${copies[0].when[0].toLowerCase()}${copies[0].when.slice(1)}` : 'Activity, versions, copies', needs: copies[0]?.why ? 1 : 0 },
-    about: { words: machine.latest && machine.latest !== machine.version ? `Version ${machine.latest} is out` : machine.version ? `Version ${machine.version}` : 'Version and licence' },
+    about: { words: own?.ready ? `Version ${own.latest} is ready` : own?.latest && own.latest !== own.version ? `Version ${own.latest} is out` : own ?? machine.version ? `Version ${own?.version ?? machine.version}` : 'Version and licence' },
   }
 }
 

@@ -25,15 +25,22 @@ pub fn main() -> u8 {
 
 priv fn open_window() -> u8
     needs { WindowInbox, OsHost, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, http.Tls, http.HostLookup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    let word = std.sys.Env.arg(0) ?? ""
+    // Also how a version that was just fetched shows that it starts here: everything it is linked to is there then.
+    if word == "--version" { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("vampi ${renew.VERSION}\n")); return 0 }
     let .Some(dir) = config_dir(std.os.target()) else {
         std.sys.Stdio.eprintln("vampi: no home folder to keep things in. Set VAMPI_CONFIG_DIR.")
         return 2
     }
     make_place(dir) catch { e => { std.sys.Stdio.eprintln("vampi: cannot make ${e.path}: ${e.kind.message()}"); return 1 } }
-    let word = std.sys.Env.arg(0) ?? ""
     let token = std.sys.Env.var_non_empty("XDG_ACTIVATION_TOKEN") ?? "-"
     // The toolkit draws one picture without a window then.
     if !word.starts_with("--headless") && hand_over(dir, "$token $word") { return 0 }
+    let server = server_file()
+    let updates = std.path.join(dir, "update")
+    let place = own_place(server)
+    let own = place.clone()
+    if !word.starts_with("--headless") && place is .Some(p) { if renewed(updates, p) && start_again(p, word) { return 0 } }
     // Asked before there is a window: without them the app would show nothing, and what it kept then would take their place.
     let _ = read_kept(dir, ["homes"]) catch { e => { std.sys.Stdio.eprintln("vampi: cannot read the environments: ${e.kind.message()}: ${e.path}"); return 1 } }
     let (seed, one, two) = random_numbers() catch { _ => { std.sys.Stdio.eprintln("vampi: the system gives no random numbers"); return 1 } }
@@ -45,7 +52,6 @@ priv fn open_window() -> u8
         return 2
     }
     let mac = std.os.target() is .MacOs
-    let server = server_file()
     if frame.placed { let _ = window.set_panel_origin(frame.x, frame.y) }
     let _ = OsHost.start(window.host_handle())
     load_wide_font(mut window)
@@ -71,16 +77,22 @@ priv fn open_window() -> u8
     let asks = std.sync.Channel.unbounded<str>()
     let says = std.sync.Channel.unbounded<str>()
     let wishes = std.sync.Channel.unbounded<bool>()
+    let renewals = std.sync.Channel.unbounded<vampi_client.core.RenewalWish>()
+    let ends = std.sync.WaitFlag.new()
+    let still = std.sync.WaitFlag.new()
     if server.len() > 0 && hosts_here(dir) { let _ = wishes.try_send(false) }
     provide { WindowWake(window.host_handle()) } {
         scope {
             let net = fork { run_network(jobs, news) }
             let keeper = fork { run_keeper(dir, kept) }
-            let host = fork { if server.len() > 0 { run_host(dir, server, wishes, news) } }
+            let host = fork { if server.len() > 0 { run_host(dir, server, wishes, news, ends) }; still.notify_all() }
+            // The system's own environment is for one thread.
+            let renewer = fork { if own is .Some(p) { provide { std.sys.Env.Snapshot } { run_renewer(renew.ours(), renew.VERSION, updates, p, renewals, news, ends) } } }
+            let proof = fork { if own is .Some(p) { prove(updates, p, ends) } }
             let open = fork { if door is .Some(fd) { run_door(fd, secret, news) } }
             let beats = fork { beat(clock, over) }
             let asked = fork { if lab.len() > 0 { run_lab(lab, asks, says) } }
-            run_window(mut s, mut window, wish, jobs, news, kept, asks, says, wishes)
+            run_window(mut s, mut window, wish, jobs, news, kept, asks, says, wishes, renewals)
             // What is kept is on the disk before the program ends. A connection that is being made cannot be broken off, and
             // nobody is left to wait for one.
             kept.close()
@@ -88,10 +100,25 @@ priv fn open_window() -> u8
             try { write_private(std.path.join(dir, "window.json"), s.frame.text())? } catch { _ => () }
             try { std.sys.Fs.remove(std.path.join(dir, "running"))? } catch { _ => () }
             window.close()
+            ends.notify_all()
+            wishes.close()
+            renewals.close()
+            // It ran until somebody closed it.
+            if place is .Some(p) {
+                renew.fine(updates, p)
+                if s.renew {
+                    // Two servers never have the same data open.
+                    let _ = still.wait_timeout(LAST_NS + 1_000_000_000)
+                    let _ = renewed(updates, p)
+                    let _ = start_again(p, "")
+                    std.sys.Process.exit(0)
+                }
+            }
             std.sys.Process.exit(0)
             jobs.close()
-            wishes.close()
             std.tasks.Task.join_ok<()>(move host)
+            std.tasks.Task.join_ok<()>(move renewer)
+            std.tasks.Task.join_ok<()>(move proof)
             std.tasks.Task.join_ok<()>(move net)
             std.tasks.Task.join_ok<()>(move open)
             std.tasks.Task.join_ok<()>(move asked)
@@ -103,6 +130,9 @@ priv fn open_window() -> u8
     jobs.release()
     news.release()
     wishes.release()
+    renewals.release()
+    ends.close()
+    still.close()
     kept.release()
     asks.release()
     says.release()
@@ -121,7 +151,7 @@ fn beat(clock: u64, over: std.sync.WaitFlag, every: u64 = BEAT_MS) {
 const BEAT_MS: u64 = 250
 
 /// Until the window closes.
-priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, kept: std.sync.Channel<Kept>, asks: std.sync.Channel<str>, says: std.sync.Channel<str>, wishes: std.sync.Channel<bool>)
+priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, kept: std.sync.Channel<Kept>, asks: std.sync.Channel<str>, says: std.sync.Channel<str>, wishes: std.sync.Channel<bool>, renewals: std.sync.Channel<vampi_client.core.RenewalWish>)
     needs { OsHost, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let scene = ui.Scene.new<Msg>(s.frame.w, s.frame.h)
     let events = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
@@ -131,6 +161,7 @@ priv fn run_window(mut s: Shell, mut window: ui.Window, wish: Wish, jobs: std.sy
         while news.try_recv() is .Ok(word) { s.hear(mut window, move word) }
         s.watch_clock()
         if s.core.hosting() { let _ = wishes.try_send(true) }
+        for w in s.core.renewing() { let _ = renewals.try_send(w.clone()) }
         s.obey(mut window, jobs, kept)
         if s.due >= 0.0 && s.wait() == 0 {
             // What a person did while the last picture was on its way is on this one already.

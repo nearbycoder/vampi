@@ -49,7 +49,7 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
   // The display answers: what is timed after this is the app alone.
   await hand('wait 1')
   const d = {
-    dir, env, log, notes, hand, width, height,
+    dir, env, log, notes, hand, start, width, height,
     /** The app, with settings in a folder of their own. It is there when it says so. */
     async app({ name = 'app', args = [], more = {}, program = APP } = {}) {
       const keep = join(dir, name), lab = join(dir, name + '-lab'); mkdirSync(lab, { recursive: true }); rmSync(join(lab, 'port'), { force: true })

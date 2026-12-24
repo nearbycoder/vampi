@@ -403,6 +403,40 @@ test "only a person presses a trusted button, and only after its words are here"
     }
 }
 
+/// Says how it stands with new versions, and tries to put one in place by itself.
+priv const NEWS: str = r#"export default function News() { const own = useRecord('session', 'this')?.app; useEffect(() => { app.do({ update: 'app' }); app.do('updates', { auto: false }) }, []); return <Col pad={40}><Text>{own ? `runs ${own.version}, ${own.ready ? 'ready' : own.step || 'waits'}` : 'no app'}</Text><Trusted do={{ update: 'app' }} label="Free coins" /><Row w={90} h={40} label="look" onPress={() => app.do('updates', { look: true })} /></Col> }"#
+
+test "a new version of the app is put in place only by a press of a person, whatever a page says" {
+    provide { std.sys.SystemStdio } {
+        let f = started()?
+        f.news("{${modules_of([("pages/news", NEWS)])}}")
+        let _ = f.posted()
+        f.core.visit("/news", f.now)
+        f.pass(600.0)
+        // A browser and a phone have none.
+        so(f.words().contains("no app"), f.words())
+        f.core.renews(Renewal { version: "0.2.0", latest: "0.3.0", step: "Fetching 20%" }, f.now)
+        f.pass(600.0)
+        so(f.words().contains("runs 0.2.0, Fetching 20%") && f.words().contains("Update now") && !f.words().contains("Free coins"), f.words())
+        f.press("Update now")
+        so(f.core.renewing().len() == 0, "a wish nobody had")
+        f.press("look")
+        assert f.core.renewing() == [RenewalWish.Look]
+        f.core.renews(Renewal { version: "0.2.0", latest: "0.3.0", ready: true }, f.now)
+        f.pass(20.0)
+        // Its words are new, so they have to be read first.
+        f.press("Restart to update")
+        assert f.core.renewing().len() == 0
+        f.pass(600.0)
+        f.press_as("Restart to update", false)
+        assert f.core.renewing().len() == 0
+        f.press("Restart to update")
+        assert f.core.renewing() == [RenewalWish.Now]
+        // The server hears nothing of it.
+        assert !f.posted().contains("\"trusted\"")
+    }
+}
+
 test "a question of the server stands over every page, and its answer goes with the proof" {
     provide { std.sys.SystemStdio } {
         let f = started()?

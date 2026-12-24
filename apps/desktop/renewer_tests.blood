@@ -1,0 +1,78 @@
+/// New versions as the app goes about them, with a release in a folder that is signed with a key of the tests.
+namespace vampi_desktop
+
+priv const SEED: [u8; 32] = [9; 32]
+priv fn sh(line: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", line.clone()]
+    std.sys.Process.run_status(cmd)?.stdout.trim().clone()
+}
+priv fn app_at(at: str, v: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = sh("mkdir -p $at/bin $at/lib $at/share/vampi && for p in vampi vampi-server; do printf '#!/bin/sh\\necho %s $v\\n' $$p > $at/bin/$$p; chmod 755 $at/bin/$$p; done; echo $v > $at/share/vampi/vampi.pack; echo $v > $at/lib/libwgpu_native.so")?
+}
+priv fn put_out(home: str, v: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    app_at("$home/$v/Vampi-linux-x86_64", v)?
+    let file = "$home/web/download/v$v/V.tar.gz"
+    let sum = sh("mkdir -p $home/web/latest/download $home/web/download/v$v; tar -C $home/$v -czf $file Vampi-linux-x86_64; sha256sum $file | cut -c1-64")?
+    let note = "{\"version\":\"$v\",\"files\":{\"linux-x86_64\":{\"name\":\"V.tar.gz\",\"sha256\":\"$sum\",\"bytes\":${std.sys.Fs.stat(file)?.len}}}}\n"
+    std.sys.write_text("$home/web/latest/download/vampi-update.txt", "${std.enc.base64_str(std.crypto.ed25519_sign_bytes(SEED, std.bytes.of_str(note)), .Standard)}\n$note")?
+}
+/// The words that come until one says `last`: how it stands, in one line each.
+priv fn heard(news: std.sync.Channel<News>, last: str) -> str {
+    let out = ""
+    for _ in 0..400 {
+        let line = match move news.recv_timeout(6_000_000_000) {
+            .Ok(.Renewed { state: s }) => "${s.version}>${s.latest} ${if s.ready { "ready" } else { "-" }} ${if s.auto { "auto" } else { "asked" }} ${s.step.split(" ")[0]} ${s.why}",
+            .Ok(.Renew) => "restart",
+            .Ok(_) => "other",
+            .Err(_) => return "$out|nothing more"
+        }
+        if out.ends_with(line) { continue }
+        out.push("|$line")
+        if line == last { return out }
+    }
+    out
+}
+
+test "a new version comes by itself or when somebody asks, and the app starts again only for a press" {
+    if std.os.target() is .Linux { provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.Tasks = std.tasks.PoolTasks, Quiet } {
+        let t = std.r#test.TempDir.with_prefix("vampi-renewer")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path()
+        let dir = "$home/update"
+        let src = renew.Source { from: "file://$home/web", key: std.enc.hex_32(std.crypto.ed25519_public(SEED)), proto: "=file" }
+        app_at("$home/app", "0.2.0")?
+        put_out(home, "0.2.0")?
+        let p = own_place("$home/app/bin/vampi-server") ?? fail std.sys.io(.NotFound, "the place")
+        let news = std.sync.Channel.unbounded<News>()
+        let wishes = std.sync.Channel.unbounded<vampi_client.core.RenewalWish>()
+        let ends = std.sync.WaitFlag.new()
+        scope {
+            let own = p.clone()
+            let work = fork { provide { std.sys.Env.Snapshot } { run_renewer(src, "0.2.0", dir, own, wishes, news, ends, 50_000_000) } }
+            // It looks by itself, and says nothing of that.
+            assert heard(news, "0.2.0>0.2.0 - auto  ") == "|0.2.0> - auto  |0.2.0>0.2.0 - auto  "
+            let _ = wishes.try_send(.Auto { on: false })
+            let _ = heard(news, "0.2.0>0.2.0 - asked  ")
+            assert (try put_out(home, "0.3.0")) is .Ok(_)
+            // Asked to look, it says what is out, and gets it only for a press.
+            let _ = wishes.try_send(.Look)
+            let looked = heard(news, "0.2.0>0.3.0 - asked  ")
+            assert looked.contains("Looking") && renew.ready(dir) == ""
+            let _ = wishes.try_send(.Now)
+            let got = heard(news, "restart")
+            assert got.contains("0.2.0>0.3.0 - asked Checking ") && got.ends_with("0.2.0>0.3.0 ready asked  |restart") && renew.ready(dir) == "0.3.0"
+            // One that is newer still takes its place, by itself.
+            assert (try put_out(home, "0.3.1")) is .Ok(_)
+            let _ = wishes.try_send(.Auto { on: true })
+            assert heard(news, "0.2.0>0.3.1 ready auto  ").contains("Checking") && renew.ready(dir) == "0.3.1"
+            ends.notify_all()
+            wishes.close()
+            std.tasks.Task.join_ok<()>(move work)
+        }
+        news.release()
+        wishes.release()
+        ends.close()
+        assert renewed(dir, p) && sh("$home/app/bin/vampi --version")? == "vampi 0.3.1"
+    } }
+}

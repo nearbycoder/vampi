@@ -56,7 +56,7 @@ Files: `screens/shell`, `home`, `styles`, `paste`, `pictures`, `search`, `page-b
 
 | Kind or function | Fields |
 |---|---|
-| `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `hosts` (Vampi came with this app and can run here: `<Trusted do={{ host: true }} />`), `host_why` (why it could not), `safe` (safe mode) |
+| `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `hosts` (Vampi came with this app and can run here: `<Trusted do={{ host: true }} />`), `host_why` (why it could not), `safe` (safe mode), `app` (only in an app that was downloaded: `version`, `latest` (blank until it looked), `notes` (link), `step` (what it does about it now, words), `why` (what went wrong), `ready` (a new start is all that is missing), `auto` (it comes by itself), `can` (it can replace itself)) |
 | `environments` (device) | `id`, `name`, `url`, `link`, `current`, `asks` (how many questions wait there) |
 | `notices` (device) | `id`, `text`, `tone` `bad` `good` or blank, `at_ms`, `undo` (id of a change that can be taken back). `.remove` dismisses. Refused actions and `app.notify` make them |
 | `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `hash` (of its source; not of a built-in screen), `app` (on the website: the mini app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |
@@ -68,6 +68,7 @@ Files: `screens/shell`, `home`, `styles`, `paste`, `pictures`, `search`, `page-b
 | `found` (made), asked with `{ find, limit }` | `id`, `title`, `icon`, `kind` (`Chat` `Record` `Setting`), `detail`, `page`, `params`: what to open. Best first, under 50 ms. Pages and commands are found on the device |
 | `app.ask(words, { chat, page, quiet })` | As under Chat. Without `chat` it starts a new one. It gives the chat's id. `quiet: true` stays on the page |
 | `app.do('undo', { change })`, the same as `app.do({ undo: change })` | Takes back one change, or without `change` the last one |
+| `app.do('updates', { look: true })`, `app.do('updates', { auto: false })` | Looks for a new version of this app; whether new ones come by themselves. Only where `session` has `app` |
 | `app.do('paste')` | Reads the clipboard and shows what is in it. Only within a press or a key of the person |
 | `app.do('close_paste')` | Lets go of what was pasted |
 | `app.do('copy_out', { page, style })` | Puts the source of a page, a style or both on the clipboard, with the parts they import and without a record: docs/COPY.md |
@@ -162,7 +163,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 
 | Kind or function | Fields |
 |---|---|
-| `machine`, one record `here` | `name`, `version`, `latest`, `notes` (link), `system` (`Linux, x86-64`), `address`, `open` (other devices reach it), `looking` (searches for agents now), `back` (the address a sign-in returns to, for an app of the person's own), `inviting_ms` (when the pairing code ends, 0 without one), `records`, `chats`, `pages`, `space`: `[{ name, bytes }]`. May put: `name` |
+| `machine`, one record `here` | `name`, `version`, `system` (`Linux on x86-64`), `address`, `open` (other devices reach it), `looking` (searches for agents now), `back` (the address a sign-in returns to, for an app of the person's own), `inviting_ms` (when the pairing code ends, 0 without one), `records`, `chats`, `pages`, `space`: `[{ name, bytes }]`. May put: `name` |
 | `agents` | `name`, `by`, `about`, `icon`, `site`, `version`, `latest`, `status` (`looking ready missing`), `account` (`in out unknown`), `plan`, `limits`: `[{ name, used, resets }]` (percent, words), `limited` (words, while the maker refuses because of a limit), `methods`: `[{ id, name, about }]`, `how` (the maker's install command), `task` (blank, `install update sign_in sign_out models`), `step`, `link`, `code`, `wants_code` (a sign-in under way), `trouble`, `trusted` (may use Vampi's own tools unasked), `model`, `effort` (what the last chat with it used; it is offered when new chats go to it), `short` (`Claude`, for narrow places). May put: `trusted: false` |
 | `models` | `id` (`claude/opus`), `agent`, `model`, `name`, `about`, `star`, `levels`: `[{ id, name, usual }]`. A blank `model` is what the agent chooses itself. Only agents that are ready. May put: `star` |
 | `settings/chat` | As under Chat: the one place that says what a new chat starts with. Going to another agent writes its `model` and `effort` along |
@@ -183,7 +184,7 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `changes` | As under Chat, but here all of them, also those a person made: `of` (kind in words, `Tasks`), `who`, `sort` (`you agent automation`), `when`, `day` (`Today`), `at_ms`, `clear` (can be undone alone). For a record `title` is its name and `text` is blank. Newest 200 |
 | `modules` | Pages, screens and styles with a history: `id` (`screens/home`), `title`, `sort` (`page screen style`), `ships` (came with Vampi), `differs` (from how it came), `gone`, `count`, `when` |
 | `versions` | `of` (`screens/home`), `n`, `who`, `when`, `about` (what was asked), `more`, `less` (lines), `now`. Newest 30 of each |
-| `copies` | `when`, `at_ms`, `bytes`, `path`, `auto` (made at night), `before` (made before another was put back), `why` (it failed; with `back` it was not put back) |
+| `copies` | `when`, `at_ms`, `bytes`, `path`, `auto` (made at night), `before` (made before another was put back), `update` (made when a new version of Vampi started here first), `why` (it failed; with `back` it was not put back) |
 | `settings/limits` | What there is room for and how often things may happen: `kind_mb`, `page_mb`, `all_mb`, `history_mb`, `asks_hour`, `runs_hour`, `calls_minute`. May put: a lower number |
 | `settings/copies` | `every` (`day week never`, at first `day`), `keep` (at first 7). May put |
 | `app.open(id, { version: 12 })`, `app.open(id, { draft: true })` | The page as it was in a version, or as a waiting draft would make it, to look at only |
@@ -224,7 +225,7 @@ something, the client asks for it itself after the press, so page code never see
 | `{ restore: 'screens/home', version }` (`version: 0` is how it came) | Put Home back to version 12 | |
 | `{ copy: true }`, `{ restore: 'copies/ID' }` | Make a copy, Put everything back to Tuesday 03:00 | |
 | `{ limit: 'page_mb', to: 1024 }` | Allow 1 GB for each page | |
-| `{ update: 'vampi' }` | Update to 0.7 | |
+| `{ update: 'app' }` | Update now, or when a version is ready: Restart to update. About this app, so no server hears of it | |
 
 Two sizes of screen matter: from 860 points there is a rail beside the section; below, the list and the section are a page each.
 Each file also exports `states`: `{ 'a name': { records, params, press } }`, laid over `samples`, which the lab draws as further pictures.

@@ -13,6 +13,7 @@ start client scripts/test-client.sh
 [ "$(uname)" = Linux ] && command -v bwrap >/dev/null && start phones scripts/test-client.sh apps/android/shell
 start desktop scripts/desktop.sh test
 command -v wasm-ld >/dev/null && start wasm sh packages/stage_lab/build.sh
+start version node scripts/update-note.mjs --check
 start pack node scripts/pack.mjs --out "$logs/vampi.pack"
 wait
 # It takes times, so nothing else of ours runs beside it.

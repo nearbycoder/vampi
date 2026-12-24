@@ -37,6 +37,7 @@ every connected device runs the new version. Nothing is compiled or restarted, a
 | `packages/stage` | Runs pages and gives what they draw as nodes | nothing |
 | `packages/client` | Client state, drawing, environment list | nothing |
 | `packages/lair` | The mark and the icons | nothing |
+| `packages/renew` | New versions of the desktop app: finds one, proves that it is ours, puts it in place or back | files, processes, the environment |
 | `apps/server` | HTTP, SSE and threads around `coven` | everything the machine offers |
 | `apps/demo` | `coven` as WebAssembly, for the public site | nothing: the page hands in time, chance and the pack |
 
@@ -114,13 +115,30 @@ Each night at three, or as soon after that as Vampi runs, all of it is copied to
 so only their owner can read them. They are on the same disk: they help when something was changed or broken, not when the disk is lost. Copy that folder elsewhere for that.
 
 - **A copy counts only once it was opened and read through.** Until then its name ends in `.part`. One that failed is tried again after an hour, and Settings says why it failed.
-- **Old ones go only after a new one was made and looked over**, and only those made by themselves, when there are more than `keep`. So a full disk or a damaged database never costs a good copy.
+- **Old ones go only after a new one was made and looked over**, and only those made by themselves, when there are more than `keep`. When another version of Vampi starts, it makes a copy first of all (`…-update.db`), and the last two of those stay. So a full disk or a damaged database never costs a good copy.
 - **Putting one back** is a trusted step. Vampi stops, copies what there is first (`…-before.db`), and starts again with the copy in place, in the same process. Until the last step, which gives one file another name, everything is as it
   was; when the machine stops before that, it is done again at the next start. If the copy or the copying does not work, nothing changes and Settings says why.
 - **Who may come in is not put back**: devices and their tokens stay as they are now. A phone that was removed since stays out, and the device that is used for this stays in. All else is as it was then, also what was allowed and connected.
 - When the database does not open any more, stop Vampi and start it once with `--from FILE`. What there was is set aside as `damaged-…`.
 
 `packages/coven/copies.blood` decides, `apps/server/copy.blood` does it, and `node lab/copies.mjs` tries it on the real server.
+
+## New versions
+
+The desktop app brings itself up to date, and the server that comes with it. A server started by hand, browsers and phones do not; About shows which version each has.
+
+- **Finding one.** Eight seconds after a start and then every four hours the app reads `vampi-update.txt` of the latest release on GitHub, with the system's `curl`. It says nothing about the person or the computer. Settings, About has a button that looks now.
+- **What counts is a signature, not GitHub.** The first line of that file signs the rest (Ed25519), which has the version and the SHA-256 and size of each download. The app has the public half of the key. The private half is a secret of the repository, used by the one
+  job that drafts a release. So neither who can change a release nor who sits on the network can hand anybody a program, and an older version is never taken.
+- **Before it is ready** the download has the signed size and hash, on a Mac it is signed by the same maker as the app that runs, and both of its programs were started once and said the right version.
+- **It never restarts by itself.** A version that is ready takes its place when the app starts next, or on "Restart to update", a trusted button: no page has a say in its words or can press it. The server stores what it has and ends first.
+- **It goes back by itself.** The version before stays beside the new one until that ran for twenty seconds or was closed by a person. When it ends early three times, the next start brings the old one back, and that version is not taken again unless somebody presses for it.
+- The first start of another version copies all data first: see Copies.
+- Where the app may not write to its own place, such as a disk image or a folder of the system, it only says that a version is out.
+
+What it needs is in `update` in the app's own folder of settings. `packages/renew` does the work, `apps/desktop/renewer.blood` says when.
+
+**Making a release:** set the version in `packages/renew/release.blood` and `packages/coven/you.blood`, and push the tag `v` with that version. The build stops when they differ. It drafts the release; publishing it as the latest is what makes apps take it.
 
 ## Limits
 

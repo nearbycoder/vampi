@@ -1,0 +1,148 @@
+/// With releases in a folder, signed with a key of the tests, and an app made of scripts. Nothing here reaches the network.
+namespace renew
+
+priv const SEED: [u8; 32] = [7; 32]
+priv fn key() -> str { std.enc.hex_32(std.crypto.ed25519_public(SEED)) }
+priv fn signed(text: str) -> str { "${std.enc.base64_str(std.crypto.ed25519_sign_bytes(SEED, std.bytes.of_str(text)), .Standard)}\n$text" }
+priv fn note(version: str, sha256: str, bytes: u64) -> str { "{\"version\":\"$version\",\"files\":{\"linux-x86_64\":{\"name\":\"V.tar.gz\",\"sha256\":\"$sha256\",\"bytes\":$bytes}}}\n" }
+priv fn why_of(said: str) -> str { try { let _ = read_note(said, key(), "linux-x86_64")?; "" } catch { Bad { why } => why } }
+
+test "a note is read only when it is signed with the key of the app" {
+    let sum = "ab".repeat(32)
+    let good = signed(note("1.2.3", sum, 9))
+    let r = read_note(good, key(), "linux-x86_64")?
+    assert r.version == "1.2.3" && r.file == "V.tar.gz" && r.sha256 == sum && r.bytes == 9
+    assert why_of(good.replace("1.2.3", "9.9.9")) == "its signature is not ours"
+    assert why_of(note("1.2.3", sum, 9)).len() > 0 && why_of("").len() > 0 && why_of("AAAA\n${note("1.2.3", sum, 9)}").len() > 0
+    // The real key does not take it either.
+    assert (try read_note(good, ours().key, "linux-x86_64")) is .Err(_)
+    assert (try read_note(good, key(), "mac")) is .Err(_)
+    for bad in [note("1.2", sum, 9), note("1.2.x", sum, 9), note("1.2.3", "ab", 9), note("1.2.3", sum, 0), note("1.2.3", sum, 9).replace("V.tar", "../V.tar"), "[]", "x"] { assert why_of(signed(bad)).len() > 0 }
+}
+
+test "versions are compared by their numbers" {
+    for (a, b) in [("0.2.1", "0.2.0"), ("0.10.0", "0.9.9"), ("1.0.0", "0.99.99")] { assert is_newer(a, b) && !is_newer(b, a) }
+    for (a, b) in [("0.2.0", "0.2.0"), ("", "0.2.0"), ("0.3", "0.2.0"), ("0.3.0-beta", "0.2.0"), ("v0.3.0", "0.2.0"), ("0.3.0", "dev")] { assert !is_newer(a, b) }
+    assert parts(VERSION).len() == 3
+}
+
+test "what codesign says is read" {
+    assert rule_in("Executable=/a\ndesignated => identifier \"dev.vampi.desktop\" and certificate leaf[subject.OU] = X\n") == "identifier \"dev.vampi.desktop\" and certificate leaf[subject.OU] = X"
+    assert rule_in("nothing") == ""
+}
+
+priv fn sh(line: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", line.clone()]
+    let o = std.sys.Process.run_status(cmd)?
+    "${o.stdout}${o.stderr}".trim().clone()
+}
+/// An app of version `v` in `at`, whose programs say it as the real ones do, with one file of its own.
+priv fn app_at(at: str, v: str, own: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = sh("mkdir -p $at/bin $at/lib $at/share/vampi/web && printf '#!/bin/sh\\necho vampi $v\\n' > $at/bin/vampi; printf '#!/bin/sh\\necho $v\\n' > $at/bin/vampi-server; chmod 755 $at/bin/*; echo $v > $at/share/vampi/vampi.pack; echo $v > $at/lib/libwgpu_native.so; echo $v > $at/share/vampi/web/$own")?
+}
+/// Puts version `v` out in `$home/web`, as a release is, made in the folder `make`. `break_it` is a line of shell that runs in the app before it is packed.
+priv fn put_out(home: str, make: str, v: str, break_it: str = "true") needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    app_at("$home/$make/Vampi-linux-x86_64", v, "new.txt")?
+    let _ = sh("cd $home/$make/Vampi-linux-x86_64 && $break_it; mkdir -p $home/web/latest/download $home/web/download/v$v; tar -C $home/$make -czf $home/web/download/v$v/V.tar.gz Vampi-linux-x86_64")?
+    let file = "$home/web/download/v$v/V.tar.gz"
+    std.sys.write_text("$home/web/latest/download/vampi-update.txt", signed(note(v, sum_of(file)?, std.sys.Fs.stat(file)?.len)))?
+}
+/// What there is: the versions of the parts, the files that are there, and what was left lying about.
+priv fn seen(home: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh("cd $home/app; echo $$(bin/vampi) $$(bin/vampi-server) $$(cat lib/* share/vampi/vampi.pack) $$(ls share/vampi/web) $$(cat bin/other) $$(ls -A | grep vampi-)")?
+}
+
+test "a new version is fetched, looked over, put in place, and taken back when it does not start" {
+    if std.os.target() is .Linux { provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("vampi-renew")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path()
+        let dir = "$home/update"
+        let src = Source { from: "file://$home/web", key: key(), proto: "=file" }
+        app_at("$home/app", "0.2.0", "old.txt")?
+        // The folder may be one that others use too.
+        let _ = sh("echo mine > $home/app/bin/other")?
+        let p = place_of("$home/app/bin/vampi-server") ?? fail std.sys.io(.NotFound, "the place")
+        assert p.why == "" && kind_name(p).starts_with("linux-") && place_of("$home/bin/vampi-server") is .None && place_of("vampi-server") is .None
+        let before = "vampi 0.2.0 0.2.0 0.2.0 0.2.0 old.txt mine"
+        assert seen(home)? == before
+        // Nothing is out yet, and nothing is ready.
+        assert (try newest(src, "linux-x86_64")) is .Err(_)
+        assert apply(dir, p, "0.2.0") is .Nothing && !settle(dir, p, "0.2.0")
+
+        put_out(home, "a", "0.3.0")?
+        let r = newest(src, "linux-x86_64")?
+        assert r.version == "0.3.0"
+        assert get(src, r, dir, p, { _w => () }, { || true }) == "" && ready(dir) == ""
+        assert get(src, r, dir, p, { _w => () }, { || false }) == ""
+        assert ready(dir) == "0.3.0" && seen(home)? == before
+        let came = match apply(dir, p, "0.2.0") { .Done { version } => version, .Failed { why } => why, .Nothing => "nothing" }
+        assert came == "0.3.0" && ready(dir) == ""
+        let after = "vampi 0.3.0 0.3.0 0.3.0 0.3.0 new.txt old.txt mine"
+        assert seen(home)? == "$after .vampi-before"
+        // Three starts that end early, and at the next the one before is back and this one is not taken again.
+        for _ in 0..3 { assert !settle(dir, p, "0.3.0") }
+        assert settle(dir, p, "0.3.0") && bad(dir) == "0.3.0" && bad_why(dir).starts_with("Version 0.3.0 did not start")
+        assert seen(home)?.starts_with("vampi 0.2.0 0.2.0 0.2.0 0.2.0 ")
+        fine(dir, p)
+        assert !seen(home)?.contains(".vampi-") && !settle(dir, p, "0.2.0")
+        assert get(src, r, dir, p, { _w => () }, { || false }) == "" && apply(dir, p, "0.2.0") is .Nothing
+
+        // The next one starts, and is kept. One that is not newer than what runs is not put in place.
+        put_out(home, "b", "0.3.1")?
+        let next = newest(src, "linux-x86_64")?
+        assert get(src, next, dir, p, { _w => () }, { || false }) == "" && apply(dir, p, "0.3.1") is .Nothing && ready(dir) == ""
+        assert get(src, next, dir, p, { _w => () }, { || false }) == "" && apply(dir, p, "0.2.0") is .Done { version: _ } && !settle(dir, p, "0.3.1")
+        // The machine stopped while the files went in place: the rest of the old ones is still there.
+        fine(dir, p)
+        for _ in 0..5 { assert !settle(dir, p, "0.3.1") }
+        let _ = sh("cd $home/app && mkdir -p .vampi-before/share/vampi && mv share/vampi/vampi.pack .vampi-before/share/vampi/ && echo 0.4.0 > share/vampi/vampi.pack && echo 0.4.0 > $dir/moving && echo 0.4.0 0 > $dir/trying")?
+        assert settle(dir, p, "0.3.1") && !settle(dir, p, "0.3.1") && !there("$dir/trying")
+        fine(dir, p)
+        assert seen(home)? == after.replace("0.3.0", "0.3.1")
+    } }
+}
+
+test "a download that is not what was signed, or does not start, changes nothing" {
+    if std.os.target() is .Linux { provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("vampi-renew")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path()
+        let dir = "$home/update"
+        let file = "$home/web/download/v0.3.0/V.tar.gz"
+        let src = Source { from: "file://$home/web", key: key(), proto: "=file" }
+        app_at("$home/app", "0.2.0", "old.txt")?
+        let p = place_of("$home/app/bin/vampi-server") ?? fail std.sys.io(.NotFound, "the place")
+        let before = seen(home)?
+        put_out(home, "a", "0.3.0")?
+        let r = newest(src, "linux-x86_64")?
+        // As long, and one byte is another.
+        let _ = sh("printf X | dd of=$file bs=1 seek=200 conv=notrunc")?
+        assert get(src, r, dir, p, { _w => () }, { || false }).contains("not what was signed")
+        let _ = sh("echo more >> $file")?
+        assert get(src, r, dir, p, { _w => () }, { || false }).len() > 0
+        let _ = sh("mv $file $file.away")?
+        assert get(src, r, dir, p, { _w => () }, { || false }).contains("broke off")
+        // One that does not start, and one that says it is another.
+        put_out(home, "b", "0.3.0", "printf '#!/bin/sh\\nexit 127\\n' > bin/vampi")?
+        assert get(src, newest(src, "linux-x86_64")?, dir, p, { _w => () }, { || false }) == "Version 0.3.0 does not start on this computer."
+        put_out(home, "c", "0.3.0", "printf '#!/bin/sh\\necho 0.1.0\\n' > bin/vampi-server")?
+        assert get(src, newest(src, "linux-x86_64")?, dir, p, { _w => () }, { || false }) == "Version 0.3.0 does not start on this computer."
+        assert ready(dir) == "" && apply(dir, p, "0.2.0") is .Nothing && seen(home)? == before
+        assert sh("ls $dir")? == ""
+        // A folder that takes nothing more half way: what was moved is moved back.
+        put_out(home, "d", "0.3.0")?
+        assert get(src, newest(src, "linux-x86_64")?, dir, p, { _w => () }, { || false }) == ""
+        let _ = sh("chmod 555 $home/app/share/vampi/web")?
+        assert apply(dir, p, "0.2.0") is .Failed { why: _ }
+        let _ = sh("chmod 755 $home/app/share/vampi/web")?
+        assert seen(home)? == before && !settle(dir, p, "0.2.0") && bad(dir) == "0.3.0" && bad_why(dir).contains("could not be put in place")
+        forgive(dir)
+        assert bad(dir) == "" && by_itself(dir)
+        set_by_itself(dir, false)
+        assert !by_itself(dir)
+        set_by_itself(dir, true)
+        assert by_itself(dir)
+    } }
+}

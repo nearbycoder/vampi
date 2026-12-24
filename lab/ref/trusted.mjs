@@ -34,7 +34,7 @@ export const wordsOf = (d, db) => {
   if (d.restore) return `Put ${name('modules', d.restore)} back to ${d.version ? 'version ' + d.version : 'how it came'}`
   if (d.limit) { const n = d.to % 1024 ? `${d.to} MB` : `${d.to / 1024} GB`; return `Allow ${{ kind_mb: `${n} for each kind of records`, page_mb: `${n} for each page`, all_mb: `${n} for everything together`, history_mb: `${n} of changes to records that can be undone`, asks_hour: `${d.to} prompts an hour from each device`, runs_hour: `${d.to} runs an hour of each automation`, calls_minute: `${d.to} tool calls a minute of each agent` }[d.limit]}` }
   if (d.copy) return 'Make a copy'
-  if (d.update) return `Update to ${db.machine?.[0]?.latest}`
+  if (d.update) return db.session?.[0]?.app?.ready ? 'Restart to update' : 'Update now'
 }
 // Fills in every Trusted of a drawn tree, and says which have no words.
 export const trust = e => {

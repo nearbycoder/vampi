@@ -1,0 +1,147 @@
+/// Looks for a new version, brings it here and looks it over. Nothing that is in use is touched: [[apply]] does that, later.
+namespace renew
+
+/// How long the small file may take, and a download.
+priv const NOTE_NS: u64 = 25_000_000_000
+priv const TURN_NS: u64 = 250_000_000
+/// A first start on a Mac is slow, for the system looks at the program.
+priv const PROBE_NS: u64 = 90_000_000_000
+priv const TOOL_NS: u64 = 300_000_000_000
+
+/// The newest version for `kind`. The request says nothing about the person: no cookies, no settings of theirs, and `vampi` as its name.
+pub fn newest(src: Source, kind: str) -> Release needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Bad } {
+    let cmd = asking(src, "${src.from}/latest/download/vampi-update.txt")
+    for x in ["--max-time", "20", "--max-filesize", "100000"] { cmd.args.push(x.clone()) }
+    cmd.timeout_ns = NOTE_NS
+    let said = std.sys.Process.run_status(cmd) catch { _ => fail Bad { why: "GitHub could not be asked" } }
+    match said.status {
+        .Code { code: 0 } => {}
+        // Releases from before there was such a file.
+        .Code { code: 22 } => fail Bad { why: "" }
+        _ => fail Bad { why: "GitHub did not answer" }
+    }
+    read_note(said.stdout, src.key, kind)?
+}
+priv fn asking(src: Source, url: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let cmd = std.sys.command(tool("curl"))
+    cmd.args = ["-q", "-fsSL", "--proto", src.proto.clone(), "--connect-timeout", "15", "-A", "vampi", url.clone()]
+    cmd
+}
+/// The system's own program, wherever `PATH` leads.
+priv fn tool(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = if std.os.windows() { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\$name.exe" } else { "/usr/bin/$name" }
+    if there(own) { return own }
+    if std.sys.which(name, .BinaryOnly) is .Some(p) { p } else { name.clone() }
+}
+
+/// Brings `r` into `dir` and makes it ready. Gives why that did not work, or blank. `say` hears how far it is, and it ends when `over`.
+pub fn get(src: Source, r: Release, dir: str, p: Place, say: |str| -> (), over: || -> bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if p.why.len() > 0 { return p.why.clone() }
+    if ready(dir) == r.version { return "" }
+    let part = "$dir/part"
+    let why = try {
+        make_dirs(dir)?
+        drop_ready(dir)
+        gone(part)
+        let trouble = download(src, r, part, say, over)?
+        if trouble.len() == 0 && !over() {
+            say("Checking")
+            trouble = if sum_of(part)? != r.sha256 { "The download is not what was signed, so it was thrown away." } else { unpack(part, dir, p)? }
+            if trouble.len() == 0 { trouble = looked_over(r.version, dir, p)? }
+        }
+        trouble
+    } catch { std.sys.IoError { kind, path } => "${kind.message()}: $path" }
+    gone(part)
+    if over() { drop_ready(dir); return "" }
+    if why.len() == 0 { if (try say_in("$dir/ready", r.version)) is .Ok(_) { return "" } }
+    drop_ready(dir)
+    if why.len() > 0 { why } else { "$dir cannot be written to." }
+}
+
+priv fn download(src: Source, r: Release, to: str, say: |str| -> (), over: || -> bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = asking(src, "${src.from}/download/v${r.version}/${r.file}")
+    // It is given up only when nothing comes any more.
+    for x in ["--speed-limit", "1000", "--speed-time", "60", "--retry", "2", "--max-filesize", "${r.bytes}", "-o", to.clone()] { cmd.args.push(x.clone()) }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Null
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    child.close_stdin()
+    let (told, good) = (101u64, false)
+    loop {
+        if over() { break }
+        let ended = try { child.wait_within(TURN_NS)? } catch { std.sys.IoError { .. } => break }
+        if ended is .Some(exit) { good = exit is .Code { code: 0 }; break }
+        let got = match (try std.sys.Fs.stat(to)) { .Ok(s) => s.len * 100 / r.bytes, .Err(_) => 0 }
+        if got != told { told = got; say("Downloading, $got%") }
+    }
+    std.sys.IoChild.abort(move child)
+    if over() { return "" }
+    if !good { return "The download broke off. Vampi tries again later." }
+    if std.sys.Fs.stat(to)?.len != r.bytes { return "The download is not what was signed, so it was thrown away." }
+    ""
+}
+priv fn sum_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.crypto.Sha256.new()
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let some = std.bytes.Bytes.new()
+    loop {
+        some.clear()
+        if std.sys.Fs.read_some(fd, mut some)? == 0 { break }
+        h.update(some.view_of())
+    }
+    std.enc.hex_32(h.finish())
+}
+
+/// Runs a program of the system. Blank when it went well, else what it said.
+priv fn ran(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = TOOL_NS
+    let said = std.sys.Process.run_status(cmd)?
+    if said.status is .Code { code: 0 } { return "" }
+    let lines = [l.trim().clone() for l in "${said.stdout}\n${said.stderr}".split("\n") if l.trim().len() > 0]
+    if lines.len() == 0 { "$program failed" } else { lines[lines.len() - 1].clone() }
+}
+
+priv fn unpack(part: str, dir: str, p: Place) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    make_dirs("$dir/new")?
+    if !(p.kind is .Mac) { return ran(tool("tar"), ["-xf", part.clone(), "-C", "$dir/new"])? }
+    let at = "$dir/image"
+    make_dirs(at)?
+    let why = ran("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", at.clone(), part.clone()])?
+    if why.len() > 0 { return why }
+    let why = try { ran("/usr/bin/ditto", ["$at/Vampi.app", "$dir/new/Vampi.app"])? } catch { std.sys.IoError { kind, .. } => kind.message() }
+    if ran("/usr/bin/hdiutil", ["detach", "-quiet", at.clone()])?.len() > 0 { let _ = ran("/usr/bin/hdiutil", ["detach", "-quiet", "-force", at.clone()])? }
+    let _ = try std.sys.Fs.remove(at)
+    why
+}
+
+/// Whether it is whole, from the same maker, and starts here. Both programs of it say their version, which needs all they are linked to.
+priv fn looked_over(version: str, dir: str, p: Place) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if p.kind is .Mac {
+        // What the system knows this very app by. It names its maker, unless it was only built for tests.
+        let cmd = std.sys.command("/usr/bin/codesign")
+        cmd.args = ["-d", "-r-", p.root.clone()]
+        let rule = rule_in(std.sys.Process.run_status(cmd)?.stdout)
+        if !rule.contains("certificate leaf") { return "This Vampi is not signed by its maker, so it cannot tell whether a new one is." }
+        let why = ran("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", "=$rule", tree_of(dir, p)])?
+        if why.len() > 0 { return "The new version is not signed by the maker of this one, so it was thrown away." }
+    }
+    for program in [p.server.clone(), p.app.clone()] {
+        let cmd = std.sys.command(inside(dir, p, program))
+        cmd.args = ["--version"]
+        cmd.timeout_ns = PROBE_NS
+        let said = std.sys.Process.run_status(cmd) catch { _ => return "Version $version does not start on this computer." }
+        let words = said.stdout.split("\n")[0].trim().split(" ")
+        if !(said.status is .Code { code: 0 }) || words[words.len() - 1] != version { return "Version $version does not start on this computer." }
+    }
+    ""
+}
+/// `designated => identifier …` in what `codesign` prints.
+priv fn rule_in(said: str) -> str {
+    let at = said.find("designated => ") ?? return ""
+    let rest = said[at + 14..said.len()]
+    rest[0..rest.find("\n") ?? rest.len()].trim().clone()
+}

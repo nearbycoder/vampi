@@ -109,6 +109,7 @@ priv fn Core.does(mut c: Core, name: str, v: std.json.Value) -> bool {
         "paste" => c.ask_paste()
         "close_paste" => { c.unpaste(); if c.passed.len() > 0 && vampi_client.at(v, "for_good") is .Bool { value: _ } { c.passed = "" } }
         "copy_out" => c.copy_out(v)
+        "updates" => if vampi_client.at(v, "auto") is .Bool { value } { c.renewal_wishes.push(.Auto { on: value }) } else { c.renewal_wishes.push(.Look) }
         "cancel_pairing" => { c.linking = false; c.pairing = false; c.pair_why = "" }
         _ => return false
     }
@@ -237,6 +238,9 @@ fn Core.tell(mut c: Core) {
     if c.device.hosts { env.push(",\"hosts\":true") }
     if c.host_why.len() > 0 { env.push(",\"host_why\":${q(c.host_why)}") }
     if c.safe { env.push(",\"safe\":true") }
+    if c.renewal is .Some(r) {
+        env.push(",\"app\":{\"version\":${q(r.version)},\"latest\":${q(r.latest)},\"notes\":${q(r.notes)},\"step\":${q(r.step)},\"why\":${q(r.why)},\"ready\":${r.ready},\"auto\":${r.auto},\"can\":${r.can}}")
+    }
     c.tell_rows("session", "[{\"id\":\"this\",$env}]")
     let rows: Vec<str> = []
     for i in 0..c.lines.len() { let l: view Line = c.lines[i]; rows.push("{\"id\":${q(l.home.id)},\"name\":${q(l.home.name)},\"url\":${q(host_of(l.home.url))},\"link\":\"${l.link.word()}\",\"current\":${i == c.front},\"asks\":${l.asked}}") }
@@ -299,6 +303,24 @@ pub fn Core.not_hosted(mut c: Core, why: str, now: f64) {
     if c.pairing && c.pair_url.len() == 0 { c.pairing = false }
     c.host_why = why.clone()
 }
+/// The shell says how it stands with new versions. What a person wants done comes back from [[Core.renewing]].
+pub fn Core.renews(mut c: Core, r: Renewal, now: f64) {
+    c.at(now)
+    c.renewal = .Some(r.clone())
+    c.renewal_words()
+}
+pub fn Core.renewing(mut c: Core) -> Vec<RenewalWish> { std.mem.replace(mut c.renewal_wishes, []) }
+/// The button says what a press does now. It starts the app again, so no page has a say in its words, and none may press it.
+fn Core.renewal_words(mut c: Core) {
+    let words = match c.renewal {
+        .None => off("Update Vampi", "This is updated where it was started")
+        .Some(r) => if r.ready { "Restart to update" } else if r.step.len() > 0 { off("Update now", r.step) } else if !r.can { off("Update now", if r.why.len() > 0 { r.why.clone() } else { "This Vampi cannot replace itself" }) } else if r.latest.len() == 0 || r.latest == r.version { off("Update now", "This is the newest version") } else { "Update now" }
+    }
+    c.sheet.trust(RENEW_ACT, words)
+}
+priv fn off(button: str, why: str) -> str { "{\"button\":${q(button)},\"off\":${q(why)}}" }
+/// As pages write it: `<Trusted do={{ update: 'app' }}/>`.
+const RENEW_ACT: str = "{\"update\":\"app\"}"
 /// A link the app was given asks to pair with the machine at `url`. Anybody can make a link, so the person is asked first, by
 /// a dialog of the client's own.
 pub fn Core.meet(mut c: Core, url: str, code: str, now: f64) {
@@ -337,6 +359,10 @@ fn Core.trusted(mut c: Core, act: str, proof: str, given: str) {
     if vampi_client.at(v, "pair") is .Str { value } { c.pair(value, text_in(v, "code")); return }
     if field_in(act, "host") == "true" {
         if c.device.hosts && !c.pairing { c.host_wish = true; c.pairing = true; c.pair_at = c.desk.now; c.pair_url = ""; c.pair_why = ""; c.host_why = "" }
+        return
+    }
+    if act == RENEW_ACT {
+        if c.renewal is .Some(r) { if r.ready || (r.can && r.step.len() == 0 && r.latest.len() > 0 && r.latest != r.version) { c.renewal_wishes.push(.Now) } }
         return
     }
     if text_in(v, "forget").len() > 0 && vampi_client.at(v, "connection") is .Null { c.forget(text_in(v, "forget")); return }
