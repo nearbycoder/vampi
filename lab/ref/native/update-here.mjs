@@ -21,7 +21,7 @@ const log = [], until = async (test, what, ms) => { for (const end = Date.now() 
 const start = () => { const c = spawn(program, [], { env, stdio: ['ignore', 'pipe', 'pipe'] }); for (const s of [c.stdout, c.stderr]) s.on('data', t => log.push(String(t))); c.on('exit', code => { c.over = code ?? 'killed' }); return c }
 const run = (cmd, args) => { try { return execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }).toString() } catch (e) { return `${e.stdout ?? ''}${e.stderr ?? ''}` } }
 /** Our programs, by their path. */
-const running = () => mac ? run('/bin/ps', ['-axo', 'pid=,args=']).split('\n').filter(l => l.includes(app)) : run('powershell', ['-NoProfile', '-Command', 'Get-Process vampi* | ForEach-Object { "$($_.Id) $($_.Path)" }']).split('\n').filter(l => l.toLowerCase().includes('vampi'))
+const running = () => mac ? run('/bin/ps', ['-axo', 'pid=,args=']).split('\n').filter(l => l.includes(app + '/Contents/')) : run('powershell', ['-NoProfile', '-Command', 'Get-Process vampi* | ForEach-Object { "$($_.Id) $($_.Path)" }']).split('\n').filter(l => l.toLowerCase().includes('vampi'))
 /** As a person closes it. */
 function quit() { if (mac) run('/usr/bin/osascript', ['-e', `tell application "${app}" to quit`]); else run('taskkill', ['/IM', 'Vampi.exe']) }
 const says = p => run(p, ['--version']).split('\n')[0].trim().split(' ').at(-1), picture = name => mac && run('/usr/sbin/screencapture', ['-x', join(folder, name)])
