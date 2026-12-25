@@ -1,0 +1,381 @@
+/// Local speech-to-text (STT) bridge supporting `whisper-cli` / `whisper.cpp` on uploaded
+/// WAV/WebM audio, with clean fallback reporting to client-side Web Speech API / OS dictation.
+namespace vampi_audio
+
+priv const STT_TIMEOUT_NS: u64 = 60_000_000_000
+
+@derive(Copy, Eq)
+pub enum SttEngineStatus {
+    Ready
+    MissingRuntime
+    MissingModel
+}
+
+pub fn SttEngineStatus.as_str(s: SttEngineStatus) -> str {
+    match s {
+        .Ready => "ready"
+        .MissingRuntime => "missing_runtime"
+        .MissingModel => "missing_model"
+    }
+}
+
+/// Readiness report for local speech-to-text.
+pub struct SttStatus {
+    pub status: SttEngineStatus
+    pub runtime_cmd: str
+    pub runtime_kind: str
+    pub model_path: str
+    pub ffmpeg_available: bool
+    pub fallback: str
+    pub message: str
+}
+
+/// One timestamped segment in a transcription result.
+pub struct TranscriptSegment {
+    pub start_ms: u64
+    pub end_ms: u64
+    pub text: str
+}
+
+/// Result of transcribing audio via local whisper.cpp or falling back to browser dictation.
+pub struct TranscribeResult {
+    pub ok: bool
+    pub text: str
+    pub language: str
+    pub engine: str
+    pub status: str
+    pub fallback: str
+    pub message: str
+    pub segments: Vec<TranscriptSegment>
+}
+
+/// Directory searched for local whisper.cpp GGML models (`<models_parent>/whisper`).
+pub fn whisper_models_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("VAMPI_WHISPER_DIR") is .Some(d) {
+        let t = d.trim()
+        if !t.is_empty() { return t }
+    }
+    let parent = std.path.parent(models_dir()) ?? models_dir()
+    std.path.join(parent, "whisper")
+}
+
+/// Detects an installed local whisper binary (`VAMPI_WHISPER_CMD`, `whisper-cli`, `whisper-cpp`, `whisper`).
+pub fn detect_whisper_runtime() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("VAMPI_WHISPER_CMD") is .Some(custom) {
+        let c = custom.trim()
+        if !c.is_empty() {
+            if std.sys.Fs.exists(c) ?? false { return (c, "custom") }
+            if std.sys.which(c, .BinaryOnly) is .Some(p) { return (p, "custom") }
+        }
+    }
+    for (bin, kind) in [("whisper-cli", "whisper-cli"), ("whisper-cpp", "whisper.cpp"), ("whisper", "whisper")] {
+        if std.sys.which(bin, .BinaryOnly) is .Some(p) { return (p, kind.clone()) }
+    }
+    ("", "")
+}
+
+/// Locates a local whisper GGML model file (`VAMPI_WHISPER_MODEL` or `ggml-*.bin` under `whisper_models_dir()`).
+pub fn find_whisper_model() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("VAMPI_WHISPER_MODEL") is .Some(m) {
+        let t = m.trim()
+        if !t.is_empty() && (std.sys.Fs.exists(t) ?? false) { return t }
+    }
+    let dir = whisper_models_dir()
+    for name in ["ggml-base.en.bin", "ggml-base.bin", "ggml-small.en.bin", "ggml-small.bin", "ggml-tiny.en.bin", "ggml-tiny.bin"] {
+        let p = std.path.join(dir, name)
+        if std.sys.Fs.exists(p) ?? false { return p }
+    }
+    if (try std.sys.Fs.list(dir)).ok() is .Some(entries) {
+        for e in entries {
+            let low = ascii_lower(e.name)
+            if low.ends_with(".bin") && low.contains("ggml") {
+                return std.path.join(dir, e.name)
+            }
+        }
+    }
+    ""
+}
+
+/// Evaluates local STT readiness and fallback mode.
+pub fn stt_status() -> SttStatus needs { std.sys.Env, std.sys.Fs } {
+    let (runtime_cmd, runtime_kind) = detect_whisper_runtime()
+    let model_path = find_whisper_model()
+    let ffmpeg_available = std.sys.which("ffmpeg", .BinaryOnly) is .Some(_)
+    let status = if runtime_cmd.is_empty() {
+        SttEngineStatus.MissingRuntime
+    } else if model_path.is_empty() {
+        SttEngineStatus.MissingModel
+    } else {
+        SttEngineStatus.Ready
+    }
+    let message = match status {
+        .Ready => "Local STT ready ($runtime_kind with $model_path)"
+        .MissingRuntime => "whisper-cli / whisper.cpp not installed; clients fall back to Web Speech API or OS dictation"
+        .MissingModel => "whisper runtime found ($runtime_cmd), but no ggml model found in ${whisper_models_dir()} (set VAMPI_WHISPER_MODEL); falling back to Web Speech API"
+    }
+    SttStatus {
+        status,
+        runtime_cmd,
+        runtime_kind,
+        model_path,
+        ffmpeg_available,
+        fallback: "web_speech_api",
+        message,
+    }
+}
+
+/// Maps a MIME type to a file extension for temporary upload storage.
+pub fn extension_for_mime(mime: str) -> str {
+    let m = ascii_lower(mime.trim())
+    if m.contains("webm") { return ".webm" }
+    if m.contains("ogg") || m.contains("opus") { return ".ogg" }
+    if m.contains("mpeg") || m.contains("mp3") { return ".mp3" }
+    if m.contains("mp4") || m.contains("m4a") { return ".m4a" }
+    ".wav"
+}
+
+/// Transcribes uploaded WAV/WebM/Ogg audio via local `whisper-cli` / `whisper.cpp`.
+/// When local whisper is not installed, returns a clean structured fallback status for client-side Web Speech API.
+pub fn transcribe(audio_bytes: [u8], mime_type: str, language: str = "en") -> TranscribeResult needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if audio_bytes.len() == 0 {
+        return TranscribeResult {
+            ok: false, text: "", language: language.clone(), engine: "none", status: "empty_audio",
+            fallback: "web_speech_api", message: "uploaded audio payload is empty", segments: [],
+        }
+    }
+    let st = stt_status()
+    if st.status != .Ready {
+        return TranscribeResult {
+            ok: false, text: "", language: language.clone(), engine: "client_fallback", status: st.status.as_str(),
+            fallback: st.fallback, message: st.message, segments: [],
+        }
+    }
+    let dir = whisper_models_dir()
+    let _ = try ensure_dirs(dir)
+    let stamp = std.sys.Clock.wall().ns
+    let ext = extension_for_mime(mime_type)
+    let raw_path = std.path.join(dir, ".tmp-stt-$stamp$ext")
+    let wav_path = std.path.join(dir, ".tmp-stt-$stamp.16k.wav")
+    let out_prefix = std.path.join(dir, ".tmp-stt-$stamp.out")
+    let json_path = "$out_prefix.json"
+    defer {
+        let _ = try std.sys.Fs.remove(raw_path)
+        let _ = try std.sys.Fs.remove(wav_path)
+        let _ = try std.sys.Fs.remove(json_path)
+    }
+    std.sys.Fs.write_atomic(raw_path, audio_bytes) catch {
+        _ => return TranscribeResult {
+            ok: false, text: "", language: language.clone(), engine: st.runtime_kind, status: "io_error",
+            fallback: "web_speech_api", message: "could not stage temporary audio file", segments: [],
+        }
+    }
+    let input_path = raw_path.clone()
+    if ext != ".wav" && st.ffmpeg_available {
+        if convert_to_wav16k(raw_path, wav_path) {
+            input_path = wav_path.clone()
+        }
+    }
+    let cmd = std.sys.command(st.runtime_cmd)
+    cmd.args.push("-m")
+    cmd.args.push(st.model_path.clone())
+    cmd.args.push("-f")
+    cmd.args.push(input_path)
+    let lang = if language.trim().is_empty() { "auto" } else { language.trim() }
+    cmd.args.push("-l")
+    cmd.args.push(lang.clone())
+    cmd.args.push("-oj")
+    cmd.args.push("-of")
+    cmd.args.push(out_prefix)
+    std.sys.timeout(mut cmd, STT_TIMEOUT_NS)
+    let ran = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => return TranscribeResult {
+            ok: false, text: "", language: lang, engine: st.runtime_kind, status: "runtime_error",
+            fallback: "web_speech_api", message: "could not start STT runtime: $kind", segments: [],
+        }
+    }
+    if ran.timed_out {
+        return TranscribeResult {
+            ok: false, text: "", language: lang, engine: st.runtime_kind, status: "timeout",
+            fallback: "web_speech_api", message: "local transcription timed out", segments: [],
+        }
+    }
+    let code = match ran.status { .Code { code } => code.to_i64(), _ => -1 }
+    if code != 0 {
+        let why = first_non_empty_line(ran.stderr)
+        return TranscribeResult {
+            ok: false, text: "", language: lang, engine: st.runtime_kind, status: "runtime_error",
+            fallback: "web_speech_api",
+            message: "whisper exited with code $code${if why.is_empty() { "" } else { ": $why" }}",
+            segments: [],
+        }
+    }
+    if (try std.sys.Fs.read_text(json_path)).ok() is .Some(raw_json) {
+        let parsed = parse_whisper_json(raw_json)
+        if !parsed.text.is_empty() || parsed.segments.len() > 0 {
+            return TranscribeResult {
+                ok: true,
+                text: parsed.text,
+                language: if parsed.language.is_empty() { lang } else { parsed.language },
+                engine: st.runtime_kind,
+                status: "ok",
+                fallback: "",
+                message: "",
+                segments: parsed.segments,
+            }
+        }
+    }
+    let parsed_stdout = parse_whisper_stdout(ran.stdout)
+    TranscribeResult {
+        ok: true,
+        text: parsed_stdout.text,
+        language: lang,
+        engine: st.runtime_kind,
+        status: "ok",
+        fallback: "",
+        message: "",
+        segments: parsed_stdout.segments,
+    }
+}
+
+priv fn convert_to_wav16k(src: str, dst: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = ["-y", "-i", src.clone(), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", dst.clone()]
+    std.sys.timeout(mut cmd, 20_000_000_000)
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => !o.timed_out && (o.status is .Code { code: 0 })
+        .Err(_) => false
+    }
+}
+
+/// Parsed whisper output (pure, testable without spawning a process).
+pub struct ParsedTranscript {
+    pub text: str
+    pub language: str
+    pub segments: Vec<TranscriptSegment>
+}
+
+/// Parses whisper.cpp `-oj` JSON output:
+/// `{ "result": { "language": "en" }, "transcription": [ { "offsets": { "from": 0, "to": 1400 }, "text": " Hello" } ] }`
+/// or `{ "text": "...", "segments": [ { "start_ms": 0, "end_ms": 1400, "text": "..." } ] }`.
+pub fn parse_whisper_json(raw: str) -> ParsedTranscript {
+    let v = std.json.Value.parse(raw.trim()) ?? return ParsedTranscript { text: "", language: "", segments: [] }
+    let language = match v.get_view("result") {
+        .Some(r) => json_str(r.to_owned(), "language")
+        .None => json_str(v, "language")
+    }
+    let segments: Vec<TranscriptSegment> = []
+    let parts: Vec<str> = []
+    if v.get_view("transcription") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(item) = list.at_view(i) else { continue }
+            let o = item.to_owned()
+            let t = json_str(o, "text").trim()
+            if t.is_empty() { continue }
+            let (from_ms, to_ms) = match o.get_view("offsets") {
+                .Some(off) => {
+                    let ov = off.to_owned()
+                    (json_u64(ov, "from", 0), json_u64(ov, "to", 0))
+                }
+                .None => (json_u64(o, "start_ms", 0), json_u64(o, "end_ms", 0))
+            }
+            segments.push(TranscriptSegment { start_ms: from_ms, end_ms: std.num.max<u64>(from_ms, to_ms), text: t.clone() })
+            parts.push(t)
+        }
+    } else if v.get_view("segments") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(item) = list.at_view(i) else { continue }
+            let o = item.to_owned()
+            let t = json_str(o, "text").trim()
+            if t.is_empty() { continue }
+            let from_ms = if o.get_view("start_ms") is .Some(_) { json_u64(o, "start_ms", 0) } else { std.f64.round(json_f64(o, "start", 0.0) * 1000.0).to_u64() }
+            let to_ms = if o.get_view("end_ms") is .Some(_) { json_u64(o, "end_ms", from_ms) } else { std.f64.round(json_f64(o, "end", from_ms.to_f64() / 1000.0) * 1000.0).to_u64() }
+            segments.push(TranscriptSegment { start_ms: from_ms, end_ms: std.num.max<u64>(from_ms, to_ms), text: t.clone() })
+            parts.push(t)
+        }
+    }
+    let joined = if parts.len() > 0 { std.text.join(parts, " ") } else { json_str(v, "text").trim() }
+    ParsedTranscript { text: joined, language, segments }
+}
+
+/// Parses whisper.cpp stdout lines such as `[00:00:00.000 --> 00:00:02.400]   Hello Vampi`.
+pub fn parse_whisper_stdout(raw: str) -> ParsedTranscript {
+    let segments: Vec<TranscriptSegment> = []
+    let parts: Vec<str> = []
+    for line in raw.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if t.starts_with("[") {
+            if (try t.find("]")).ok() is .Some(close) {
+                let header = t[1..close]
+                let body = t[close + 1..t.len()].trim()
+                if body.is_empty() { continue }
+                let (start_ms, end_ms) = parse_timestamp_span(header)
+                segments.push(TranscriptSegment { start_ms, end_ms, text: body.clone() })
+                parts.push(body)
+                continue
+            }
+        }
+        parts.push(t)
+    }
+    ParsedTranscript { text: std.text.join(parts, " "), language: "", segments }
+}
+
+priv fn parse_timestamp_span(span: str) -> (u64, u64) {
+    let arrow = (try span.find("-->")).ok() ?? return (0, 0)
+    let a = parse_hms_ms(span[0..arrow].trim())
+    let b = parse_hms_ms(span[arrow + 3..span.len()].trim())
+    (a, std.num.max<u64>(a, b))
+}
+
+/// Parses `HH:MM:SS.mmm` or `MM:SS.mmm` into milliseconds.
+priv fn parse_hms_ms(ts: str) -> u64 {
+    let dot = (try ts.find(".")).ok() ?? ((try ts.find(",")).ok() ?? ts.len())
+    let ms = if dot < ts.len() {
+        let frac = ts[dot + 1..ts.len()]
+        let v = (try std.num.parse_u64(frac)).ok() ?? 0
+        if frac.len() == 1 { v * 100 } else if frac.len() == 2 { v * 10 } else { v }
+    } else {
+        0
+    }
+    let parts = ts[0..dot].clone().split(":")
+    let secs: u64 = 0
+    for p in parts {
+        let n = (try std.num.parse_u64(p.trim())).ok() ?? 0
+        secs = secs * 60 + n
+    }
+    secs * 1000 + ms
+}
+
+pub fn stt_status_to_json(s: SttStatus) -> std.json.Value {
+    let o = std.json.object()
+    o.push("status", j_str(s.status.as_str()))
+    o.push("ready", j_bool(s.status == .Ready))
+    o.push("runtime", j_str(s.runtime_kind))
+    o.push("runtime_cmd", j_str(s.runtime_cmd))
+    o.push("model_path", j_str(s.model_path))
+    o.push("ffmpeg", j_bool(s.ffmpeg_available))
+    o.push("fallback", j_str(s.fallback))
+    o.push("message", j_str(s.message))
+    o.finish()
+}
+
+pub fn transcribe_result_to_json(r: TranscribeResult) -> std.json.Value {
+    let segs: Vec<std.json.Value> = []
+    for s in r.segments {
+        let so = std.json.object()
+        so.push("start_ms", j_u64(s.start_ms))
+        so.push("end_ms", j_u64(s.end_ms))
+        so.push("text", j_str(s.text))
+        segs.push(so.finish())
+    }
+    let o = std.json.object()
+    o.push("ok", j_bool(r.ok))
+    o.push("text", j_str(r.text))
+    o.push("language", j_str(r.language))
+    o.push("engine", j_str(r.engine))
+    o.push("status", j_str(r.status))
+    o.push("fallback", j_str(r.fallback))
+    if !r.message.is_empty() { o.push("message", j_str(r.message)) }
+    o.push("segments", j_arr(segs))
+    o.finish()
+}

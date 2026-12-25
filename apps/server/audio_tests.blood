@@ -1,0 +1,89 @@
+/// Unit tests for server audio HTTP/SSE endpoint handlers.
+namespace vampi
+
+test "server audio synth handler returns valid audio/wav and rejects invalid presets" {
+    let ok_body = std.json.Value.parse("{\"preset\":\"chime\"}") ?? std.json.Value.Null
+    let res = audio_synth_reply(ok_body)
+    let .Reply(r) = res else { assert false; return }
+    assert r.status == 200
+    assert vampi_audio.parse_wav_info(r.body.as_bytes()) is .Some(_)
+
+    let bad_body = std.json.Value.parse("{\"preset\":\"does-not-exist\"}") ?? std.json.Value.Null
+    let bad = audio_synth_reply(bad_body)
+    let .Reply(br) = bad else { assert false; return }
+    assert br.status == 400
+}
+
+test "server audio status, voices, speak SSE, and transcribe handlers work end-to-end" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi-srv-audio-")?
+        defer { let _ = try tmp.close() }
+        let base = tmp.path()
+        let model_dir = std.path.join(base, "neutts-mini-1")
+        std.sys.Fs.make_dir_all(model_dir)?
+        std.sys.Fs.write_atomic(std.path.join(model_dir, vampi_audio.NEUTTS_MODEL_FILE), b"GGUF\x03\x00\x00\x00fake")?
+
+        let sample = vampi_audio.render_preset("bell", 24_000) ?? vampi_audio.render_tone(vampi_audio.ToneSpec {}, 24_000)
+        let fixture_wav = std.path.join(base, "out.wav")
+        std.sys.Fs.write_atomic(fixture_wav, sample.wav.view_of())?
+        let runner = std.path.join(base, "neutts-fake.sh")
+        let script = """
+#!/bin/sh
+out=""
+timings=""
+while [ $$# -gt 0 ]; do
+  case "$$1" in
+    --output) out="$$2"; shift 2 ;;
+    --timings-json) timings="$$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cp "$fixture_wav" "$$out"
+printf '{"words":[{"word":"Ready","start_ms":0,"end_ms":300}]}\n' > "$$timings"
+"""
+        std.sys.write_text(runner, script)?
+        let chmod_cmd = std.sys.command("/bin/chmod")
+        chmod_cmd.args = ["+x", runner.clone()]
+        let _ = std.sys.Process.run_status(chmod_cmd)?
+
+        let env = std.sys.EnvMap.from([
+            ("VAMPI_MODELS_DIR", base.clone()),
+            ("VAMPI_NEUTTS_CMD", runner.clone()),
+            ("PATH", "/usr/bin:/bin"),
+        ]) ?? std.sys.EnvMap.empty()
+
+        provide { std.sys.Env.Fixed(env) } {
+            // Status payload
+            let status_str = audio_status_payload().encode()
+            assert status_str.contains("neuphonic/neutts-mini-1")
+            assert status_str.contains("\"presets\"")
+            assert status_str.contains("\"stt\"")
+
+            // Voice registration
+            let ref_wav = vampi_audio.render_tone(vampi_audio.ToneSpec { freq: 260.0, duration_ms: 350 }, 24_000)
+            let v_res = audio_voices_reply("studio", "Studio Voice", "Hello from Vampi", "en", ref_wav.wav.view_of(), 12345)
+            let .Reply(vr) = v_res else { assert false; return }
+            assert vr.status == 201
+            assert (std.bytes.to_str(vr.body.as_bytes()) ?? "").contains("\"studio\"")
+
+            // Speak WAV
+            let wav_res = audio_speak_reply(vampi_audio.SpeakRequest { text: "Ready", voice: "studio", language: "en", stream: false })
+            let .Reply(wr) = wav_res else { assert false; return }
+            assert wr.status == 200
+            assert vampi_audio.parse_wav_info(wr.body.as_bytes()) is .Some(_)
+
+            // Speak SSE
+            let sse_res = audio_speak_reply(vampi_audio.SpeakRequest { text: "Ready", voice: "studio", language: "en", stream: true })
+            let .Reply(sr) = sse_res else { assert false; return }
+            assert sr.status == 200
+            let sse_text = std.bytes.to_str(sr.body.as_bytes()) ?? ""
+            assert sse_text.contains("event: words\n") && sse_text.contains("event: chunk\n")
+
+            // Transcribe fallback (no whisper installed in isolated PATH)
+            let tr_res = audio_transcribe_reply(ref_wav.wav.view_of(), "audio/wav", "en")
+            let .Reply(tr) = tr_res else { assert false; return }
+            assert tr.status == 200
+            assert (std.bytes.to_str(tr.body.as_bytes()) ?? "").contains("web_speech_api")
+        }
+    }
+}

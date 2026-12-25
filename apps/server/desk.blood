@@ -219,13 +219,18 @@ priv fn preflight() -> http.Outcome {
 }
 
 priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
-    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+    needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
 {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/environment", ENVIRONMENT)?
         b.add_with_plan(.Post, "/api/pair", PAIR, .Buffer { max_bytes: .Some(4096) })?
         b.add_stream(.Get, "/api/live", LIVE)?
         b.add_with_plan(.Post, "/api/act", ACT, .Buffer { max_bytes: .Some(1_048_576) })?
+        b.add(.Get, "/api/audio/status", AUDIO_STATUS)?
+        b.add_with_plan(.Post, "/api/audio/speak", AUDIO_SPEAK, .Buffer { max_bytes: .Some(65_536) })?
+        b.add_with_plan(.Post, "/api/audio/voices", AUDIO_VOICES, .Buffer { max_bytes: .Some(AUDIO_MAX_UPLOAD_BYTES) })?
+        b.add_with_plan(.Post, "/api/audio/synth", AUDIO_SYNTH, .Buffer { max_bytes: .Some(262_144) })?
+        b.add_with_plan(.Post, "/api/audio/transcribe", AUDIO_TRANSCRIBE, .Buffer { max_bytes: .Some(AUDIO_MAX_UPLOAD_BYTES) })?
         b.add_with_plan(.Post, "/mcp", MCP, .Buffer { max_bytes: .Some(1_048_576) })?
         b.add_with_plan(.Post, "/hook/{feed}", HOOK, .Buffer { max_bytes: .Some(1_048_576) })?
         b.add(.Get, "/bond/back", BACK)?
@@ -242,6 +247,11 @@ priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
                 PAIR => pair(req, h)?,
                 LIVE => live(meta, req, h)?,
                 ACT => act(req, h, handle)?,
+                AUDIO_STATUS => audio_status(req)?,
+                AUDIO_SPEAK => audio_speak(req)?,
+                AUDIO_VOICES => audio_voices(req)?,
+                AUDIO_SYNTH => audio_synth(req)?,
+                AUDIO_TRANSCRIBE => audio_transcribe(req)?,
                 MCP => mcp(meta, req, h)?,
                 HOOK => hook(req, h)?,
                 BACK => back(req, h)?,
@@ -257,7 +267,7 @@ priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
         // A client may come from another Vampi server, or none. What it may do is up to its token, which no browser sends by itself.
-        if meta.route_id == ENVIRONMENT || meta.route_id == PAIR || meta.route_id == LIVE || meta.route_id == ACT || meta.route_id == http.NO_ROUTE { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
+        if meta.route_id == ENVIRONMENT || meta.route_id == PAIR || meta.route_id == LIVE || meta.route_id == ACT || is_audio_route(meta.route_id) || meta.route_id == http.NO_ROUTE { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
         let _ = try head.headers.set("Content-Security-Policy", if meta.route_id == BACK { BARE_POLICY } else { POLICY })
         let _ = try head.headers.set("X-Content-Type-Options", "nosniff")
         let _ = try head.headers.set("X-Frame-Options", "DENY")

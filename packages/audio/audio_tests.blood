@@ -1,0 +1,267 @@
+/// Unit tests for pure Blood PCM/WAV synthesis, NeuTTS Mini 1 local TTS bridge, and local STT bridge.
+namespace vampi_audio
+
+priv fn peak_pcm16(wav: [u8]) -> i64 {
+    let peak: i64 = 0
+    let i: u64 = 44
+    while i + 1 < wav.len() {
+        let raw = wav[i].to_u16() | (wav[i + 1].to_u16() << 8)
+        let s = raw.to_i16().to_i64()
+        let mag = if s < 0 { -s } else { s }
+        if mag > peak { peak = mag }
+        i += 2
+    }
+    peak
+}
+
+test "musical note parser converts named notes accurately" {
+    let a4 = parse_note("A4") ?? 0.0
+    assert std.f64.abs(a4 - 440.0) < 0.01
+    let a3 = parse_note("A3") ?? 0.0
+    assert std.f64.abs(a3 - 220.0) < 0.01
+    let c4 = parse_note("C4") ?? 0.0
+    assert std.f64.abs(c4 - 261.6255) < 0.05
+    let cs4 = parse_note("C#4") ?? 0.0
+    let db4 = parse_note("Db4") ?? 0.0
+    assert std.f64.abs(cs4 - db4) < 0.001
+    assert parse_note("H4") is .None
+    assert parse_note("") is .None
+    assert parse_note("A99") is .None
+}
+
+test "ADSR envelope shapes attack, sustain, and release" {
+    let env = Adsr { attack_ms: 20.0, decay_ms: 30.0, sustain: 0.5, release_ms: 40.0 }
+    assert std.f64.abs(adsr_gain(env, 0.0, 200.0) - 0.0) < 0.001
+    assert std.f64.abs(adsr_gain(env, 10.0, 200.0) - 0.5) < 0.001
+    assert std.f64.abs(adsr_gain(env, 20.0, 200.0) - 1.0) < 0.001
+    assert std.f64.abs(adsr_gain(env, 80.0, 200.0) - 0.5) < 0.001
+    assert adsr_gain(env, 195.0, 200.0) < 0.1
+    assert adsr_gain(env, 200.0, 200.0) == 0.0
+}
+
+test "all waveforms generate valid 16-bit mono PCM WAV headers and signal" {
+    for wave in [Wave.Sine, Wave.Square, Wave.Triangle, Wave.Sawtooth, Wave.Noise] {
+        let r = render_tone(ToneSpec { freq: 440.0, duration_ms: 100, wave, gain: 0.6 }, 24_000)
+        assert r.sample_rate == 24_000
+        assert r.num_samples == 2400
+        assert r.duration_ms == 100
+        assert r.wav.len() == 44 + 2400 * 2
+        let .Some(info) = parse_wav_info(r.wav.view_of()) else { assert false; return }
+        assert info.channels == 1 && info.sample_rate == 24_000 && info.bits_per_sample == 16
+        assert info.num_samples == 2400 && info.duration_ms == 100
+        assert peak_pcm16(r.wav.view_of()) > 5000
+    }
+}
+
+test "all 9 built-in synth presets render non-silent valid WAVs" {
+    let names = preset_names()
+    assert names.len() == 9
+    for name in names {
+        let .Some(r) = render_preset(name, 24_000) else { assert false; return }
+        let .Some(info) = parse_wav_info(r.wav.view_of()) else { assert false; return }
+        assert info.channels == 1 && info.bits_per_sample == 16 && info.sample_rate == 24_000
+        assert info.duration_ms >= 15
+        assert peak_pcm16(r.wav.view_of()) > 1000
+    }
+    assert render_preset("nonexistent-preset") is .None
+}
+
+test "multi-step sequence and JSON synth specs render expected durations" {
+    let seq_json = std.json.Value.parse("""
+    {
+        "sample_rate": 16000,
+        "sequence": [
+            { "note": "C4", "wave": "sine", "duration_ms": 100 },
+            { "note": "E4", "wave": "triangle", "duration_ms": 100 },
+            { "note": "G4", "wave": "sine", "duration_ms": 150 },
+            { "preset": "tick", "at_ms": 350 }
+        ]
+    }
+    """) ?? std.json.Value.Null
+    let .Ok(r) = render_json(seq_json) else { assert false; return }
+    assert r.sample_rate == 16_000
+    assert r.duration_ms >= 370 && r.duration_ms <= 400
+    assert peak_pcm16(r.wav.view_of()) > 2000
+
+    let preset_json = std.json.Value.parse("{\"preset\":\"chime\"}") ?? std.json.Value.Null
+    assert render_json(preset_json) is .Ok(_)
+
+    let bad_json = std.json.Value.parse("{\"note\":\"Z9\"}") ?? std.json.Value.Null
+    assert render_json(bad_json) is .Err(_)
+}
+
+test "NeuTTS Mini 1 model catalog covers 9 languages, Q8_0 GGUF, and NeuTTS Open License 1.1" {
+    let spec = neutts_model_spec()
+    assert spec.repo == "neuphonic/neutts-mini-1"
+    assert spec.file == "neutts-mini-1-q8_0.gguf"
+    assert spec.quant == "Q8_0"
+    assert spec.size_mb == 80
+    assert spec.sample_rate == 24_000
+    assert spec.license == "NeuTTS Open License 1.1"
+    assert spec.supports_streaming && spec.supports_word_timings && spec.supports_voice_cloning
+    assert spec.languages.len() == 9
+    for code in ["en", "fr", "de", "es", "pt", "it", "ko", "zh", "ja"] {
+        assert is_supported_language(code)
+    }
+    assert normalize_language("en-US") == .Some("en")
+    assert normalize_language("JA_jp") == .Some("ja")
+    assert !is_supported_language("xx")
+}
+
+test "NeuTTS status transitions, download script, voice cloning, and local runtime bridge" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    let tmp = std.r#test.TempDir.with_prefix("vampi-audio-neutts-")?
+    defer { let _ = try tmp.close() }
+    let base = tmp.path()
+    let model_dir = std.path.join(base, "neutts-mini-1")
+    std.sys.Fs.make_dir_all(model_dir)?
+
+    // 1) Missing model + no HF_TOKEN -> license_required
+    let env1 = std.sys.EnvMap.from([("VAMPI_MODELS_DIR", base.clone())]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(env1) } {
+        let st = neutts_status()
+        assert st.status == .LicenseRequired
+        assert st.models_dir == model_dir
+        assert st.download_command.contains("HF_TOKEN")
+        assert download_script(model_dir).contains("NeuTTS Open License 1.1")
+        let err = speak(SpeakRequest { text: "Hello Vampi" })
+        assert err is .Err(_)
+    }
+
+    // 2) HF_TOKEN set, still missing model -> missing_model
+    let env2 = std.sys.EnvMap.from([("VAMPI_MODELS_DIR", base.clone()), ("HF_TOKEN", "hf_test_token")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(env2.clone()) } {
+        assert neutts_status().status == .MissingModel
+    }
+
+    // 3) Valid GGUF present, no runtime -> missing_runtime
+    let gguf_path = std.path.join(model_dir, NEUTTS_MODEL_FILE)
+    std.sys.Fs.write_atomic(gguf_path, b"GGUF\x03\x00\x00\x00test-model-bytes")?
+    provide { std.sys.Env.Fixed(env2.clone()) } {
+        let st = neutts_status()
+        assert st.model_present
+        assert st.status == .MissingRuntime || st.status == .Ready
+    }
+
+    // 4) Register a cloned reference voice WAV + transcript
+    let ref_wav = render_tone(ToneSpec { freq: 220.0, duration_ms: 400, wave: .Sine }, 24_000)
+    provide { std.sys.Env.Fixed(env2) } {
+        let .Ok(voice) = register_voice("alice", "Alice Studio", "The quick brown fox jumps over the lazy dog.", "en", ref_wav.wav.view_of(), 1_700_000_000_000) else { assert false; return }
+        assert voice.id == "alice" && !voice.builtin && voice.duration_ms == 400
+        assert get_voice("alice") is .Some(_)
+        assert list_voices().len() == 5
+        // Reject overwriting builtin
+        assert register_voice("default", "Bad", "hi", "en", ref_wav.wav.view_of(), 0) is .Err(_)
+        // Reject missing transcript
+        assert register_voice("bob", "Bob", "", "en", ref_wav.wav.view_of(), 0) is .Err(_)
+    }
+
+    // 5) Fake local NeuTTS runtime executable produces real WAV + word timings JSON
+    let sample_wav = render_preset("chime", 24_000) ?? render_tone(ToneSpec {}, 24_000)
+    let fixture_wav = std.path.join(base, "fixture.wav")
+    std.sys.Fs.write_atomic(fixture_wav, sample_wav.wav.view_of())?
+    let runner = std.path.join(base, "fake-neutts.sh")
+    let script = """
+#!/bin/sh
+out=""
+timings=""
+ref=""
+while [ $$# -gt 0 ]; do
+  case "$$1" in
+    --output) out="$$2"; shift 2 ;;
+    --timings-json) timings="$$2"; shift 2 ;;
+    --ref-audio) ref="$$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cp "$fixture_wav" "$$out"
+printf '{"words":[{"word":"Hello","start_ms":0,"end_ms":180},{"word":"Vampi","start_ms":180,"end_ms":420}]}\n' > "$$timings"
+if [ -n "$$ref" ] && [ ! -f "$$ref" ]; then exit 2; fi
+"""
+    std.sys.write_text(runner, script)?
+    let chmod_cmd = std.sys.command("/bin/chmod")
+    chmod_cmd.args = ["+x", runner.clone()]
+    let _ = std.sys.Process.run_status(chmod_cmd)?
+
+    let env3 = std.sys.EnvMap.from([("VAMPI_MODELS_DIR", base.clone()), ("VAMPI_NEUTTS_CMD", runner.clone()), ("PATH", "/usr/bin:/bin")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(env3) } {
+        let st = neutts_status()
+        assert st.status == .Ready
+        let status_json = neutts_status_to_json(st).encode()
+        assert status_json.contains("neuphonic/neutts-mini-1") && status_json.contains("alice")
+
+        let .Ok(out) = speak(SpeakRequest { text: "Hello Vampi", voice: "alice", language: "en", speed: 1.0, stream: true }) else { assert false; return }
+        assert out.engine == "neutts-mini-1" && out.voice == "alice" && out.language == "en"
+        assert out.words.len() == 2 && out.words[0].word == "Hello" && out.words[1].end_ms == 420
+        assert parse_wav_info(out.wav.view_of()) is .Some(_)
+
+        let sse = format_speak_sse(out, 2048)
+        assert sse.contains("event: meta\n")
+        assert sse.contains("event: words\n")
+        assert sse.contains("event: chunk\n")
+        assert sse.contains("event: done\n")
+    }
+    }
+}
+
+test "word timing parser and proportional estimator handle both JSON and fallback" {
+    let parsed = parse_word_timings_json("[{\"word\":\"One\",\"start\":0.0,\"end\":0.25},{\"word\":\"Two\",\"start\":0.25,\"end\":0.6}]")
+    assert parsed.len() == 2 && parsed[0].end_ms == 250 && parsed[1].end_ms == 600
+
+    let est = estimate_word_timings("Build a timer app", 1000)
+    assert est.len() == 4 && est[0].start_ms == 0 && est[3].end_ms == 1000
+}
+
+test "STT bridge parses whisper.cpp JSON/stdout and executes local whisper runtime" {
+    let raw_json = """
+    {
+      "result": { "language": "en" },
+      "transcription": [
+        { "offsets": { "from": 0, "to": 1200 }, "text": " Add a dark mode toggle" },
+        { "offsets": { "from": 1200, "to": 2500 }, "text": " to this page." }
+      ]
+    }
+    """
+    let pj = parse_whisper_json(raw_json)
+    assert pj.language == "en"
+    assert pj.text == "Add a dark mode toggle to this page."
+    assert pj.segments.len() == 2 && pj.segments[1].end_ms == 2500
+
+    let ps = parse_whisper_stdout("[00:00:00.000 --> 00:00:01.500]  Open settings\n[00:00:01.500 --> 00:00:03.250]  please\n")
+    assert ps.text == "Open settings please"
+    assert ps.segments.len() == 2 && ps.segments[1].end_ms == 3250
+
+    // Test fake whisper-cli execution end-to-end
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    let tmp = std.r#test.TempDir.with_prefix("vampi-audio-stt-")?
+    defer { let _ = try tmp.close() }
+    let base = tmp.path()
+    let model = std.path.join(base, "ggml-base.en.bin")
+    std.sys.Fs.write_atomic(model, b"ggml-fake")?
+    let runner = std.path.join(base, "fake-whisper.sh")
+    let script = """
+#!/bin/sh
+prefix=""
+while [ $$# -gt 0 ]; do
+  case "$$1" in
+    -of) prefix="$$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"result":{"language":"en"},"transcription":[{"offsets":{"from":0,"to":900},"text":" Voice to Vampi"}]}\n' > "$${prefix}.json"
+"""
+    std.sys.write_text(runner, script)?
+    let chmod_cmd = std.sys.command("/bin/chmod")
+    chmod_cmd.args = ["+x", runner.clone()]
+    let _ = std.sys.Process.run_status(chmod_cmd)?
+
+    let env = std.sys.EnvMap.from([("VAMPI_WHISPER_DIR", base.clone()), ("VAMPI_WHISPER_CMD", runner.clone()), ("VAMPI_WHISPER_MODEL", model.clone()), ("PATH", "/usr/bin:/bin")]) ?? std.sys.EnvMap.empty()
+    let tone = render_tone(ToneSpec { freq: 300.0, duration_ms: 120 }, 16_000)
+    provide { std.sys.Env.Fixed(env) } {
+        assert stt_status().status == .Ready
+        let res = transcribe(tone.wav.view_of(), "audio/wav", "en")
+        assert res.ok && res.text == "Voice to Vampi" && res.language == "en"
+        assert res.segments.len() == 1 && res.segments[0].end_ms == 900
+    }
+    }
+}

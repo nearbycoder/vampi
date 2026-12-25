@@ -77,16 +77,38 @@ export function SendButton({ busy, stopping, ready, onSend, onStop }) {
 // `chat` is its record, or nothing for a new one. `use` is who answers, `off` that nobody can yet. `choosing` says whether the choice of a model is open.
 export function Composer({ chat, use, onUse, onSend, docked, about, choosing, onChoose, off, focus }) {
   const s = useStyle(), queue = useRecords('messages', { where: { chat: chat?.id ?? '', status: 'queued' }, sort: 'n' }), asks = useRecords('asks', { where: { chat: chat?.id ?? '', status: 'pending' } })
+  const replies = useRecords('messages', { where: { chat: chat?.id ?? '', role: 'assistant' }, sort: '-n', limit: 1 })
   const agent = useRecord('agents', use.agent), chats = useRecords('chats', { where: { id: chat?.id ?? '' } })
+  const audio = useAudio()
   const [text, setText] = useState('')
   const [aboutOff, setAboutOff] = useState('')
+  const [listening, setListening] = useState(false)
+  const [readAloud, setReadAloud] = useSaved('read_aloud', false)
+  const spoken = useRef('')
   const busy = !!chat && chat.status !== 'idle', picked = app.picked ?? [], picking = !!app.picking, tight = docked || screen.narrow
   const on = about && about.id !== aboutOff ? about : null, ready = !off && text.trim() !== ''
+  const latest = replies[0]
+  const latestDone = !!(latest && latest.text && latest.status !== 'streaming' && latest.status !== 'running' && latest.status !== 'waiting')
+  useEffect(() => {
+    if (!latestDone) return
+    if (!readAloud || !spoken.current) { spoken.current = latest.id; return }
+    if (spoken.current !== latest.id) { spoken.current = latest.id; audio.speak(latest.text, { language: 'en' }) }
+  }, [readAloud, latest?.id, latest?.status])
+  const startVoice = mode => { if (listening) return; setListening(true); audio.playSound('tick'); audio.listen({ target: 'composer', mode }) }
+  const stopVoice = () => { if (!listening) return; setListening(false); audio.stopListening(); audio.playSound('click') }
+  const toggleVoice = () => { if (listening) stopVoice(); else startVoice('toggle') }
+  const toggleReadAloud = () => {
+    const next = !readAloud
+    setReadAloud(next)
+    if (next) audio.playSound('tick')
+    else audio.stop()
+  }
   // A key that bounces sends once: the second press comes before the field is drawn empty.
   const sent = useRef({ words: '', at: 0 })
-  const send = words => { if (off || !words.trim() || (sent.current.words === words && now() - sent.current.at < 400)) return; sent.current = { words, at: now() }; onSend(words.trim(), on); setText(''); onChoose(false) }
-  useKey('escape', () => { if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
+  const send = words => { if (off || !words.trim() || (sent.current.words === words && now() - sent.current.at < 400)) return; sent.current = { words, at: now() }; if (listening) stopVoice(); onSend(words.trim(), on); setText(''); onChoose(false) }
+  useKey('escape', () => { if (listening) stopVoice(); else if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
   useKey('mod+.', () => { if (busy) chats.put(chat.id, { status: 'stopping' }) })
+  useKey('mod+shift+m', () => startVoice('hold'), () => stopVoice())
   const picker = <ModelPicker use={use} onUse={onUse} running={busy} flat={tight} onClose={() => onChoose(false)} h={screen.narrow ? Math.min(420, screen.height * 0.55) : tight ? 300 : 380} />
   return (
     <Row w="fill" justify="center" pad={[0, 16, tight ? 12 : 16, 16]}>
@@ -116,6 +138,12 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
             {busy && chat.started_ms && !chat.waits && <Row pad={[4, 0]}><Elapsed since={chat.started_ms} size="sm" /></Row>}
             {about && <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon="target" color={picking ? 'text' : 'muted'} bg={picking ? 'raised' : undefined} label={picking ? 'Stop selecting' : 'Select things on the page'} tip={picking ? 'Stop selecting' : 'Select things on the page'}
               onPress={() => app.do('pick', { on: !picking })} />}
+            <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon={readAloud ? 'volume' : 'mute'} color={readAloud ? 'accent' : 'muted'} bg={readAloud ? 'raised' : undefined} label={readAloud ? 'Stop reading replies aloud (NeuTTS Mini 1)' : 'Read replies aloud (NeuTTS Mini 1)'} tip={readAloud ? 'Read replies aloud: on (NeuTTS Mini 1)' : 'Read replies aloud (NeuTTS Mini 1)'}
+              onPress={toggleReadAloud} />
+            <Row w="hug" onDrag={e => { if (e.phase === 'start') startVoice('hold'); else if (e.phase === 'end') stopVoice() }}>
+              <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon="mic" color={listening ? 'bad' : 'muted'} bg={listening ? 'bad/15' : undefined} label={listening ? 'Stop voice dictation' : 'Hold or press to dictate (Voice-to-Vampi)'} tip={listening ? 'Listening… press to stop' : 'Voice-to-Vampi (press or hold Cmd/Ctrl+Shift+M)'}
+                onPress={toggleVoice} />
+            </Row>
             {busy && ready && <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon="stop" label="Stop" tip="Stop" off={chat.status === 'stopping'} onPress={() => chats.put(chat.id, { status: 'stopping' })} />}
             <SendButton busy={busy} stopping={chat?.status === 'stopping'} ready={ready} onSend={() => send(text)} onStop={() => chats.put(chat.id, { status: 'stopping' })} />
           </Row>

@@ -18,7 +18,7 @@ export const SHAPES = new Map(Object.entries({
   Path: INK + ' d evenodd', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
   Poly: INK + ' points closed evenodd', Label: 'x y size weight font color anchor base opacity italic track turn', Group: 'x y turn clip',
 }).map(([k, v]) => [k, set(v)]))
-export const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen useWindowButtons')
+export const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen useWindowButtons useAudio')
 export const NAMES = set('Math JSON Object Array String Number Boolean Date Map Set RegExp Error parseInt parseFloat isNaN isFinite NaN Infinity undefined console app screen today now Fragment Styled')
 // What values can do. A page that uses another method is refused with these to choose from.
 export const METHODS = set(`length map filter find findIndex findLast findLastIndex some every reduce reduceRight forEach includes indexOf lastIndexOf slice splice push pop shift unshift concat
@@ -29,7 +29,7 @@ export const METHODS = set(`length map filter find findIndex findLast findLastIn
  setTime setFullYear setMonth setDate setHours setMinutes setSeconds setMilliseconds setUTCFullYear setUTCMonth setUTCDate setUTCHours setUTCMinutes setUTCSeconds setUTCMilliseconds toISOString toJSON toDateString
  abs acos asin atan atan2 cbrt ceil cos cosh exp floor hypot log log10 log2 max min pow random round sign sin sinh sqrt tan tanh trunc PI E SQRT2 LN2 LN10
  parse stringify assign freeze fromEntries hasOwn isArray from of isInteger isFinite isNaN isSafeInteger parseInt parseFloat MAX_SAFE_INTEGER MIN_SAFE_INTEGER EPSILON POSITIVE_INFINITY NEGATIVE_INFINITY MAX_VALUE
- fromCharCode fromCodePoint UTC now groupBy message stack name current global index groups lastIndex source flags`)
+ fromCharCode fromCodePoint UTC now groupBy message stack name current global index groups lastIndex source flags playSound speak stop listen stopListening`)
 export const SYNTAX = set(`Program ImportDeclaration ImportSpecifier ImportDefaultSpecifier ExportNamedDeclaration ExportDefaultDeclaration ExportSpecifier FunctionDeclaration FunctionExpression ArrowFunctionExpression
  VariableDeclaration VariableDeclarator ExpressionStatement ReturnStatement IfStatement ForStatement ForOfStatement ForInStatement WhileStatement DoWhileStatement BreakStatement ContinueStatement SwitchStatement SwitchCase
  BlockStatement ThrowStatement TryStatement CatchClause EmptyStatement LabeledStatement Identifier Literal TemplateLiteral TemplateElement ArrayExpression ObjectExpression Property SpreadElement RestElement ArrayPattern ObjectPattern AssignmentPattern

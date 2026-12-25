@@ -24,7 +24,7 @@ const SHAPES = new Map(Object.entries({
   Path: INK + ' d evenodd', Circle: INK + ' cx cy r', Rect: INK + ' x y w h r', Line: INK + ' x1 y1 x2 y2', Arc: INK + ' cx cy r from to',
   Poly: INK + ' points closed evenodd', Label: 'x y size weight font color anchor base opacity italic track turn', Group: 'x y turn clip',
 }).map(([k, v]) => [k, set(v)]))
-const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen useWindowButtons')
+const HOOKS = set('useState useSaved useRef useMemo useEffect useInterval useNow useKey useRecords useRecord useStyle useScreen useWindowButtons useAudio')
 const WORDS = set('Text Entry Markdown Label'), own = '$own'
 function stage({ load: source, kits, page, style = 'night', records = {}, size: given = {}, saved = {}, now = 0, app = {}, previews = 2, fast = null, hosted = false }) {
   const size = { width: 1200, height: 800, ...given }
@@ -146,9 +146,16 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     // The room that the buttons of the window take at the top left, for a frame that leaves it: `share` is how much of that this component
     // does, and together they have to come to 1. Else everything stands under a strip for the buttons, and this is 0.
     useWindowButtons: hook((_, share = 1) => { need(); if (!share || still || place || !engine.shell) return NONE; leads.set(frame, share); return buttons }),
+    useAudio: hook(() => { need(); return shut({
+      playSound: presetOrSpec => act('do', 'audio_play', typeof presetOrSpec === 'string' ? { preset: presetOrSpec } : (presetOrSpec ?? {})),
+      speak: (text, opts) => act('do', 'audio_speak', { text: String(text ?? ''), ...(opts ?? {}) }),
+      stop: () => act('do', 'audio_stop', {}),
+      listen: opts => act('do', 'voice_start', opts ?? {}),
+      stopListening: () => act('do', 'voice_stop', {}),
+    }) }),
   }
   const act = (name, ...args) => { acts.push({ app: name, args }); state.dirty = true }
-  const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => { if (!wired) return act('ask', text, o); const chat = o?.chat ?? fresh(); act('ask', text, { ...o, chat }); prompted(String(text), chat, o ?? {}); return chat }, copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => engine.hosted && a[0] && typeof a[0] === 'object' ? act('do', '', a[0]) : act('do', ...a), setStyle: s => act('setStyle', s), ...app }
+  const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => { if (!wired) return act('ask', text, o); const chat = o?.chat ?? fresh(); act('ask', text, { ...o, chat }); prompted(String(text), chat, o ?? {}); return chat }, copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), playSound: presetOrSpec => act('do', 'audio_play', typeof presetOrSpec === 'string' ? { preset: presetOrSpec } : (presetOrSpec ?? {})), speak: (text, opts) => act('do', 'audio_speak', { text: String(text ?? ''), ...(opts ?? {}) }), do: (...a) => engine.hosted && a[0] && typeof a[0] === 'object' ? act('do', '', a[0]) : act('do', ...a), setStyle: s => act('setStyle', s), ...app }
   const pad = n => String(n).padStart(2, '0'), dayOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   // Dates are as in JavaScript: `getHours` and `today` are in the person's own time zone.
   const box = {

@@ -1,0 +1,705 @@
+/// Local TTS integration for `neuphonic/neutts-mini-1` (~80MB Q8_0 GGUF, 9 languages,
+/// streaming chunked audio with word-level timestamps, and instant local voice cloning from
+/// a short reference WAV + transcript).
+namespace vampi_audio
+
+pub const NEUTTS_REPO: str = "neuphonic/neutts-mini-1"
+pub const NEUTTS_MODEL_FILE: str = "neutts-mini-1-q8_0.gguf"
+pub const NEUTTS_QUANT: str = "Q8_0"
+pub const NEUTTS_SIZE_MB: u64 = 80
+pub const NEUTTS_SAMPLE_RATE: u32 = 24_000
+pub const NEUTTS_LICENSE: str = "NeuTTS Open License 1.1"
+pub const NEUTTS_LICENSE_URL: str = "https://huggingface.co/neuphonic/neutts-mini-1"
+pub const NEUTTS_DOWNLOAD_URL: str = "https://huggingface.co/neuphonic/neutts-mini-1/resolve/main/neutts-mini-1-q8_0.gguf"
+priv const NEUTTS_TIMEOUT_NS: u64 = 60_000_000_000
+
+/// Supported languages for `neuphonic/neutts-mini-1` (9 languages).
+pub struct LanguageInfo {
+    pub code: str
+    pub name: str
+}
+
+/// Static catalog entry describing `neuphonic/neutts-mini-1`.
+pub struct NeuTtsModelSpec {
+    pub repo: str
+    pub file: str
+    pub quant: str
+    pub size_mb: u64
+    pub sample_rate: u32
+    pub license: str
+    pub license_url: str
+    pub download_url: str
+    pub supports_streaming: bool
+    pub supports_word_timings: bool
+    pub supports_voice_cloning: bool
+    pub languages: Vec<LanguageInfo>
+}
+
+/// Readiness state of the local NeuTTS Mini 1 engine.
+@derive(Copy, Eq)
+pub enum EngineStatus {
+    Ready
+    MissingModel
+    MissingRuntime
+    LicenseRequired
+}
+
+pub fn EngineStatus.as_str(s: EngineStatus) -> str {
+    match s {
+        .Ready => "ready"
+        .MissingModel => "missing_model"
+        .MissingRuntime => "missing_runtime"
+        .LicenseRequired => "license_required"
+    }
+}
+
+/// A built-in preset or user-cloned voice profile.
+pub struct VoiceProfile {
+    pub id: str
+    pub name: str
+    pub language: str
+    pub transcript: str
+    pub wav_path: str
+    pub duration_ms: u64
+    pub created_ms: i64
+    pub builtin: bool
+}
+
+/// Word-level timing emitted by NeuTTS Mini 1 (or derived from audio duration).
+pub struct WordTiming {
+    pub word: str
+    pub start_ms: u64
+    pub end_ms: u64
+}
+
+/// Synthesis request for `neuphonic/neutts-mini-1`.
+pub struct SpeakRequest {
+    pub text: str
+    pub voice: str = "default"
+    pub language: str = "en"
+    pub speed: f64 = 1.0
+    pub stream: bool = false
+}
+
+/// Successful synthesis output containing WAV audio and word timestamps.
+pub struct SpeakOutput {
+    pub wav: Vec<u8>
+    pub sample_rate: u32
+    pub duration_ms: u64
+    pub words: Vec<WordTiming>
+    pub engine: str
+    pub model: str
+    pub voice: str
+    pub language: str
+}
+
+/// Structured synthesis error with actionable installation / licensing guidance.
+pub struct SpeakError {
+    pub status: str
+    pub message: str
+    pub download_command: str = ""
+    pub license_url: str = ""
+    pub fallback: str = "web_speech_synthesis"
+}
+
+/// Full readiness snapshot returned by `GET /api/audio/status`.
+pub struct NeuTtsStatus {
+    pub status: EngineStatus
+    pub model: NeuTtsModelSpec
+    pub models_dir: str
+    pub model_path: str
+    pub model_present: bool
+    pub runtime_cmd: str
+    pub runtime_kind: str
+    pub license_accepted: bool
+    pub hf_token_set: bool
+    pub download_command: str
+    pub voices: Vec<VoiceProfile>
+    pub message: str
+}
+
+/// The 9 languages supported by `neuphonic/neutts-mini-1`.
+pub fn supported_languages() -> Vec<LanguageInfo> {
+    [
+        LanguageInfo { code: "en", name: "English" },
+        LanguageInfo { code: "fr", name: "French" },
+        LanguageInfo { code: "de", name: "German" },
+        LanguageInfo { code: "es", name: "Spanish" },
+        LanguageInfo { code: "pt", name: "Portuguese" },
+        LanguageInfo { code: "it", name: "Italian" },
+        LanguageInfo { code: "ko", name: "Korean" },
+        LanguageInfo { code: "zh", name: "Chinese" },
+        LanguageInfo { code: "ja", name: "Japanese" },
+    ]
+}
+
+/// Checks whether a language code (or BCP-47 tag like `en-US`) is supported by NeuTTS Mini 1.
+pub fn normalize_language(lang: str) -> Option<str> {
+    let trimmed = ascii_lower(lang.trim())
+    if trimmed.is_empty() { return .Some("en") }
+    let base = match (try trimmed.find("-")).ok() {
+        .Some(i) => trimmed[0..i].clone()
+        .None => match (try trimmed.find("_")).ok() {
+            .Some(i) => trimmed[0..i].clone()
+            .None => trimmed
+        }
+    }
+    for l in supported_languages() {
+        if l.code == base { return .Some(l.code.clone()) }
+    }
+    .None
+}
+
+pub fn is_supported_language(lang: str) -> bool { normalize_language(lang) is .Some(_) }
+
+/// Returns the static catalog specification for `neuphonic/neutts-mini-1`.
+pub fn neutts_model_spec() -> NeuTtsModelSpec {
+    NeuTtsModelSpec {
+        repo: NEUTTS_REPO,
+        file: NEUTTS_MODEL_FILE,
+        quant: NEUTTS_QUANT,
+        size_mb: NEUTTS_SIZE_MB,
+        sample_rate: NEUTTS_SAMPLE_RATE,
+        license: NEUTTS_LICENSE,
+        license_url: NEUTTS_LICENSE_URL,
+        download_url: NEUTTS_DOWNLOAD_URL,
+        supports_streaming: true,
+        supports_word_timings: true,
+        supports_voice_cloning: true,
+        languages: supported_languages(),
+    }
+}
+
+/// Resolves the NeuTTS Mini 1 models directory (`VAMPI_MODELS_DIR` or `~/.local/share/vampi/models/neutts-mini-1`).
+pub fn models_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("VAMPI_MODELS_DIR") is .Some(dir) {
+        let t = dir.trim()
+        if !t.is_empty() {
+            return if t.ends_with("neutts-mini-1") { t } else { std.path.join(t, "neutts-mini-1") }
+        }
+    }
+    if std.os.windows() {
+        let own = std.sys.Env.var("LOCALAPPDATA") ?? "."
+        return std.path.join(std.path.join(std.path.join(own, "Vampi"), "models"), "neutts-mini-1")
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    let base = std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"
+    std.path.join(std.path.join(std.path.join(base, "vampi"), "models"), "neutts-mini-1")
+}
+
+/// Directory storing cloned reference voice WAVs and metadata JSON.
+pub fn voices_dir() -> str needs { std.sys.Env } { std.path.join(models_dir(), "voices") }
+
+/// Locates the GGUF model file inside `models_dir()`.
+pub fn find_model_file(dir: str) -> str needs { std.sys.Fs } {
+    let exact = std.path.join(dir, NEUTTS_MODEL_FILE)
+    if std.sys.Fs.exists(exact) ?? false { return exact }
+    if (try std.sys.Fs.list(dir)).ok() is .Some(entries) {
+        for e in entries {
+            let low = ascii_lower(e.name)
+            if low.ends_with(".gguf") && low.contains("neutts") {
+                return std.path.join(dir, e.name)
+            }
+        }
+    }
+    exact
+}
+
+/// Verifies that a file exists, is non-empty, and starts with the 4-byte `GGUF` magic header.
+pub fn is_valid_gguf(path: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return false }
+    bytes.len() >= 4 && bytes[0] == 'G' && bytes[1] == 'G' && bytes[2] == 'U' && bytes[3] == 'F'
+}
+
+/// Detects an installed local NeuTTS runtime binary.
+/// Returns `(command_path, kind)` or `("", "")` if none is installed.
+pub fn detect_neutts_runtime() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("VAMPI_NEUTTS_CMD") is .Some(custom) {
+        let c = custom.trim()
+        if !c.is_empty() {
+            if std.sys.Fs.exists(c) ?? false { return (c, "custom") }
+            if std.sys.which(c, .BinaryOnly) is .Some(p) { return (p, "custom") }
+        }
+    }
+    for (bin, kind) in [("neutts", "neutts"), ("neutts-cli", "neutts-cli"), ("llama-tts", "llama-tts")] {
+        if std.sys.which(bin, .BinaryOnly) is .Some(p) { return (p, kind.clone()) }
+    }
+    if std.sys.Env.var("VAMPI_NEUTTS_PYTHON") is .Some(py) {
+        let p = py.trim()
+        if !p.is_empty() { return (p, "python") }
+    }
+    ("", "")
+}
+
+/// Builds a copy-pasteable download command using `HF_TOKEN` (required for the gated NeuTTS Open License 1.1).
+pub fn download_command(dir: str) -> str {
+    let dest = std.path.join(dir, NEUTTS_MODEL_FILE)
+    "mkdir -p \"$dir\" && curl -fL -H \"Authorization: Bearer $$HF_TOKEN\" \"$NEUTTS_DOWNLOAD_URL\" -o \"$dest\""
+}
+
+/// Generates a full shell helper script that verifies `HF_TOKEN`, downloads the Q8_0 GGUF model,
+/// checks its GGUF header, and records license acceptance.
+pub fn download_script(dir: str) -> str {
+    let dest = std.path.join(dir, NEUTTS_MODEL_FILE)
+    let stamp = std.path.join(dir, "license_accepted")
+    """
+#!/bin/sh
+# Downloads neuphonic/neutts-mini-1 (~80MB Q8_0 GGUF) for local Vampi TTS.
+# Accept NeuTTS Open License 1.1 first at: $NEUTTS_LICENSE_URL
+set -eu
+if [ -z "$${HF_TOKEN:-}" ]; then
+  echo "Set HF_TOKEN after accepting $NEUTTS_LICENSE at $NEUTTS_LICENSE_URL" >&2
+  exit 1
+fi
+mkdir -p "$dir"
+curl -fL -H "Authorization: Bearer $$HF_TOKEN" "$NEUTTS_DOWNLOAD_URL" -o "$dest.part"
+mv "$dest.part" "$dest"
+printf '%s\n' "$NEUTTS_LICENSE" > "$stamp"
+echo "Installed $dest"
+"""
+}
+
+/// Built-in voice presets available out of the box.
+pub fn builtin_voices() -> Vec<VoiceProfile> {
+    [
+        VoiceProfile { id: "default", name: "Vampi Default", language: "en", transcript: "", wav_path: "", duration_ms: 0, created_ms: 0, builtin: true },
+        VoiceProfile { id: "warm", name: "Warm Narrator", language: "en", transcript: "", wav_path: "", duration_ms: 0, created_ms: 0, builtin: true },
+        VoiceProfile { id: "crisp", name: "Crisp Assistant", language: "en", transcript: "", wav_path: "", duration_ms: 0, created_ms: 0, builtin: true },
+        VoiceProfile { id: "calm", name: "Calm Studio", language: "en", transcript: "", wav_path: "", duration_ms: 0, created_ms: 0, builtin: true },
+    ]
+}
+
+/// Checks whether a voice ID is safe for filenames (`[a-z0-9_-]`, 1..=48 chars).
+pub fn is_valid_voice_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 48 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Lists built-in voice presets plus all user-cloned reference voices stored on disk.
+pub fn list_voices() -> Vec<VoiceProfile> needs { std.sys.Env, std.sys.Fs } {
+    let out = builtin_voices()
+    let dir = voices_dir()
+    let entries = std.sys.Fs.list(dir) catch { _ => return out }
+    for e in entries {
+        if !e.name.ends_with(".json") { continue }
+        let path = std.path.join(dir, e.name)
+        let raw = std.sys.Fs.read_text(path) catch { _ => continue }
+        let v = std.json.Value.parse(raw) ?? continue
+        let id = json_str(v, "id")
+        if !is_valid_voice_id(id) { continue }
+        let wav_path = std.path.join(dir, "$id.wav")
+        if !(std.sys.Fs.exists(wav_path) ?? false) { continue }
+        out.push(VoiceProfile {
+            id,
+            name: { let n = json_str(v, "name"); if n.is_empty() { json_str(v, "id") } else { n } },
+            language: normalize_language(json_str(v, "language")) ?? "en",
+            transcript: json_str(v, "transcript"),
+            wav_path,
+            duration_ms: json_u64(v, "duration_ms", 0),
+            created_ms: json_u64(v, "created_ms", 0).to_i64(),
+            builtin: false,
+        })
+    }
+    out
+}
+
+/// Looks up a voice profile by ID (built-in or user-cloned).
+pub fn get_voice(id: str) -> Option<VoiceProfile> needs { std.sys.Env, std.sys.Fs } {
+    let target = if id.trim().is_empty() { "default" } else { ascii_lower(id.trim()) }
+    for v in list_voices() {
+        if v.id == target { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// Registers a user-cloned reference voice (WAV + transcript) inside `<models_dir>/voices/`.
+pub fn register_voice(id: str, name: str, transcript: str, language: str, wav_bytes: [u8], now_ms: i64) -> Result<VoiceProfile, str> needs { std.sys.Env, std.sys.Fs } {
+    let clean_id = ascii_lower(id.trim())
+    if !is_valid_voice_id(clean_id) {
+        return .Err("voice id must be 1-48 lowercase letters, digits, '-' or '_'")
+    }
+    for b in builtin_voices() {
+        if b.id == clean_id { return .Err("cannot overwrite built-in voice '$clean_id'") }
+    }
+    let clean_transcript = transcript.trim()
+    if clean_transcript.is_empty() {
+        return .Err("reference transcript is required for NeuTTS voice cloning")
+    }
+    let .Some(lang) = normalize_language(language) else {
+        return .Err("unsupported language '$language'; supported: en, fr, de, es, pt, it, ko, zh, ja")
+    }
+    let .Some(info) = parse_wav_info(wav_bytes) else {
+        return .Err("reference audio must be a valid RIFF/WAVE PCM file")
+    }
+    if info.duration_ms < 200 || info.duration_ms > 60_000 {
+        return .Err("reference WAV duration must be between 0.2s and 60s (got ${info.duration_ms} ms)")
+    }
+    let dir = voices_dir()
+    ensure_dirs(dir) catch { _ => return .Err("could not create voices directory $dir") }
+    let wav_path = std.path.join(dir, "$clean_id.wav")
+    let meta_path = std.path.join(dir, "$clean_id.json")
+    std.sys.Fs.write_atomic(wav_path, wav_bytes) catch { _ => return .Err("could not write reference WAV $wav_path") }
+    let display_name = if name.trim().is_empty() { clean_id.clone() } else { name.trim() }
+    let profile = VoiceProfile {
+        id: clean_id.clone(),
+        name: display_name,
+        language: lang,
+        transcript: clean_transcript,
+        wav_path,
+        duration_ms: info.duration_ms,
+        created_ms: now_ms,
+        builtin: false,
+    }
+    std.sys.write_text(meta_path, voice_to_json(profile).encode()) catch { _ => return .Err("could not write voice metadata $meta_path") }
+    .Ok(profile)
+}
+
+/// Evaluates full NeuTTS Mini 1 readiness status on this machine.
+pub fn neutts_status() -> NeuTtsStatus needs { std.sys.Env, std.sys.Fs } {
+    let dir = models_dir()
+    let model_path = find_model_file(dir)
+    let model_present = is_valid_gguf(model_path)
+    let (runtime_cmd, runtime_kind) = detect_neutts_runtime()
+    let runtime_present = !runtime_cmd.is_empty()
+    let hf_token_set = match std.sys.Env.var("HF_TOKEN") { .Some(t) => !t.trim().is_empty(), .None => false }
+    let license_marker = std.sys.Fs.exists(std.path.join(dir, "license_accepted")) ?? false
+    let license_accepted = model_present || license_marker || hf_token_set
+    let status = if model_present && runtime_present {
+        EngineStatus.Ready
+    } else if model_present && !runtime_present {
+        EngineStatus.MissingRuntime
+    } else if !license_accepted {
+        EngineStatus.LicenseRequired
+    } else {
+        EngineStatus.MissingModel
+    }
+    let message = match status {
+        .Ready => "NeuTTS Mini 1 is ready ($runtime_kind at $runtime_cmd)"
+        .MissingRuntime => "Model found at $model_path, but no local runtime (neutts / neutts-cli / llama-tts) was found in PATH"
+        .LicenseRequired => "Accept $NEUTTS_LICENSE at $NEUTTS_LICENSE_URL and set HF_TOKEN to download $NEUTTS_MODEL_FILE (~80MB)"
+        .MissingModel => "Download $NEUTTS_MODEL_FILE (~80MB Q8_0 GGUF) into $dir"
+    }
+    NeuTtsStatus {
+        status,
+        model: neutts_model_spec(),
+        models_dir: dir.clone(),
+        model_path,
+        model_present,
+        runtime_cmd,
+        runtime_kind,
+        license_accepted,
+        hf_token_set,
+        download_command: download_command(dir),
+        voices: list_voices(),
+        message,
+    }
+}
+
+/// Synthesizes speech using local `neuphonic/neutts-mini-1` runtime when installed.
+/// Returns WAV bytes + word-level timestamps, or a structured `SpeakError` with download/setup instructions.
+pub fn speak(req: SpeakRequest) -> Result<SpeakOutput, SpeakError> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let text = req.text.trim()
+    if text.is_empty() {
+        return .Err(SpeakError { status: "invalid_request", message: "text to speak cannot be empty" })
+    }
+    let .Some(lang) = normalize_language(req.language) else {
+        return .Err(SpeakError { status: "invalid_language", message: "unsupported language '${req.language}'; NeuTTS Mini 1 supports en, fr, de, es, pt, it, ko, zh, ja" })
+    }
+    let st = neutts_status()
+    if st.status != .Ready {
+        return .Err(SpeakError {
+            status: st.status.as_str(),
+            message: st.message,
+            download_command: st.download_command,
+            license_url: NEUTTS_LICENSE_URL,
+            fallback: "web_speech_synthesis",
+        })
+    }
+    let voice = get_voice(req.voice) ?? builtin_voices()[0].clone()
+    let speed = std.f64.clamp(if req.speed <= 0.0 { 1.0 } else { req.speed }, 0.5, 2.0)
+    let tmp_base = std.path.join(st.models_dir, ".tmp-speak-${std.sys.Clock.wall().ns}")
+    let out_wav = "$tmp_base.wav"
+    let out_timings = "$tmp_base.timings.json"
+    defer {
+        let _ = try std.sys.Fs.remove(out_wav)
+        let _ = try std.sys.Fs.remove(out_timings)
+    }
+    let cmd = build_neutts_command(st.runtime_cmd, st.runtime_kind, st.model_path, text, lang, speed, voice, out_wav, out_timings)
+    std.sys.timeout(mut cmd, NEUTTS_TIMEOUT_NS)
+    let ran = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => return .Err(SpeakError {
+            status: "runtime_error",
+            message: "failed to start NeuTTS runtime (${st.runtime_cmd}): $kind",
+            download_command: st.download_command,
+            license_url: NEUTTS_LICENSE_URL,
+        })
+    }
+    if ran.timed_out {
+        return .Err(SpeakError { status: "timeout", message: "NeuTTS Mini 1 timed out after 60s" })
+    }
+    let exit_code = match ran.status { .Code { code } => code.to_i64(), _ => -1 }
+    if exit_code != 0 {
+        let detail = first_non_empty_line(ran.stderr)
+        let why = if detail.is_empty() { first_non_empty_line(ran.stdout) } else { detail }
+        return .Err(SpeakError {
+            status: "runtime_error",
+            message: "NeuTTS runtime exited with code $exit_code${if why.is_empty() { "" } else { ": $why" }}",
+        })
+    }
+    let wav = std.sys.Fs.read(out_wav) catch {
+        _ => return .Err(SpeakError { status: "runtime_error", message: "NeuTTS runtime finished without writing $out_wav" })
+    }
+    let .Some(info) = parse_wav_info(wav.view_of()) else {
+        return .Err(SpeakError { status: "runtime_error", message: "NeuTTS runtime produced an invalid WAV file" })
+    }
+    let words: Vec<WordTiming> = []
+    if (try std.sys.Fs.read_text(out_timings)).ok() is .Some(raw_timings) {
+        words = parse_word_timings_json(raw_timings)
+    }
+    if words.len() == 0 && !ran.stdout.trim().is_empty() {
+        words = parse_word_timings_json(ran.stdout)
+    }
+    if words.len() == 0 {
+        words = estimate_word_timings(text, info.duration_ms)
+    }
+    .Ok(SpeakOutput {
+        wav,
+        sample_rate: info.sample_rate,
+        duration_ms: info.duration_ms,
+        words,
+        engine: "neutts-mini-1",
+        model: NEUTTS_REPO,
+        voice: voice.id,
+        language: lang,
+    })
+}
+
+/// Builds the CLI invocation for local `neutts` / `neutts-cli` / `llama-tts` / python runner.
+pub fn build_neutts_command(
+    runtime_cmd: str,
+    runtime_kind: str,
+    model_path: str,
+    text: str,
+    language: str,
+    speed: f64,
+    voice: VoiceProfile,
+    out_wav: str,
+    out_timings: str,
+) -> std.sys.Command {
+    let cmd = std.sys.command(runtime_cmd)
+    if runtime_kind == "python" {
+        cmd.args.push("-m")
+        cmd.args.push("neutts")
+    }
+    cmd.args.push("--model")
+    cmd.args.push(model_path.clone())
+    cmd.args.push("--text")
+    cmd.args.push(text.clone())
+    cmd.args.push("--language")
+    cmd.args.push(language.clone())
+    cmd.args.push("--speed")
+    cmd.args.push("$speed")
+    cmd.args.push("--output")
+    cmd.args.push(out_wav.clone())
+    cmd.args.push("--timings-json")
+    cmd.args.push(out_timings.clone())
+    if !voice.builtin && !voice.wav_path.is_empty() {
+        cmd.args.push("--ref-audio")
+        cmd.args.push(voice.wav_path.clone())
+        if !voice.transcript.is_empty() {
+            cmd.args.push("--ref-text")
+            cmd.args.push(voice.transcript.clone())
+        }
+    } else {
+        cmd.args.push("--voice")
+        cmd.args.push(voice.id.clone())
+    }
+    cmd
+}
+
+/// Parses word-level timing JSON emitted by NeuTTS runtimes:
+/// accepts either `[ { "word": "...", "start_ms": 0, "end_ms": 120 }, ... ]`
+/// or `{ "words": [ ... ] }` (with `start_ms`/`end_ms` or seconds `start`/`end`).
+pub fn parse_word_timings_json(raw: str) -> Vec<WordTiming> {
+    let out: Vec<WordTiming> = []
+    let v = std.json.Value.parse(raw.trim()) ?? return out
+    let list = match v.get_view("words") {
+        .Some(w) => w.to_owned()
+        .None => v
+    }
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { continue }
+        let o = item.to_owned()
+        let word = json_str(o, "word")
+        let word = if word.is_empty() { json_str(o, "text") } else { word }
+        if word.is_empty() { continue }
+        let start_ms = if o.get_view("start_ms") is .Some(_) {
+            json_u64(o, "start_ms", 0)
+        } else {
+            std.f64.round(std.f64.max(0.0, json_f64(o, "start", 0.0) * 1000.0)).to_u64()
+        }
+        let end_ms = if o.get_view("end_ms") is .Some(_) {
+            json_u64(o, "end_ms", start_ms)
+        } else {
+            std.f64.round(std.f64.max(0.0, json_f64(o, "end", start_ms.to_f64() / 1000.0) * 1000.0)).to_u64()
+        }
+        out.push(WordTiming { word, start_ms, end_ms: std.num.max<u64>(start_ms, end_ms) })
+    }
+    out
+}
+
+/// Estimates word-level timestamps proportionally across `duration_ms` when a runtime omits them.
+pub fn estimate_word_timings(text: str, duration_ms: u64) -> Vec<WordTiming> {
+    let tokens = std.text.split_whitespace(text)
+    let out: Vec<WordTiming> = []
+    if tokens.len() == 0 { return out }
+    let total_weight: u64 = 0
+    for w in tokens { total_weight += std.num.max<u64>(1, w.len()) }
+    let acc: u64 = 0
+    let idx: u64 = 0
+    for w in tokens {
+        idx += 1
+        let start_ms = (acc * duration_ms) / total_weight
+        acc += std.num.max<u64>(1, w.len())
+        let end_ms = if idx == tokens.len() { duration_ms } else { (acc * duration_ms) / total_weight }
+        out.push(WordTiming { word: w.clone(), start_ms, end_ms: std.num.max<u64>(start_ms, end_ms) })
+    }
+    out
+}
+
+/// Formats a `SpeakOutput` into an SSE (`text/event-stream`) payload carrying metadata,
+/// word-level timestamps, chunked base64 WAV/PCM frames, and a final `done` event.
+pub fn format_speak_sse(res: SpeakOutput, chunk_bytes: u64 = 16_384) -> str {
+    let step = std.num.max<u64>(1024, chunk_bytes)
+    let out = ""
+    let meta = std.json.object()
+    meta.push("engine", j_str(res.engine))
+    meta.push("model", j_str(res.model))
+    meta.push("voice", j_str(res.voice))
+    meta.push("language", j_str(res.language))
+    meta.push("sample_rate", j_u64(res.sample_rate.to_u64()))
+    meta.push("duration_ms", j_u64(res.duration_ms))
+    meta.push("bytes", j_u64(res.wav.len()))
+    out.push("event: meta\ndata: ${meta.finish().encode()}\n\n")
+
+    let wlist = std.json.object()
+    wlist.push("words", words_to_json(res.words))
+    out.push("event: words\ndata: ${wlist.finish().encode()}\n\n")
+
+    let offset: u64 = 0
+    let seq: u64 = 0
+    while offset < res.wav.len() {
+        let end = std.num.min<u64>(offset + step, res.wav.len())
+        let slice = res.wav.slice(offset, end)
+        let ch = std.json.object()
+        ch.push("seq", j_u64(seq))
+        ch.push("offset", j_u64(offset))
+        ch.push("bytes", j_u64(slice.len()))
+        ch.push("data_base64", j_str(std.enc.base64_str(slice, .Standard)))
+        out.push("event: chunk\ndata: ${ch.finish().encode()}\n\n")
+        offset = end
+        seq += 1
+    }
+
+    let done = std.json.object()
+    done.push("chunks", j_u64(seq))
+    done.push("duration_ms", j_u64(res.duration_ms))
+    out.push("event: done\ndata: ${done.finish().encode()}\n\n")
+    out
+}
+
+/// JSON serializers for HTTP responses and metadata persistence.
+pub fn voice_to_json(v: VoiceProfile) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", j_str(v.id))
+    o.push("name", j_str(v.name))
+    o.push("language", j_str(v.language))
+    o.push("transcript", j_str(v.transcript))
+    o.push("duration_ms", j_u64(v.duration_ms))
+    o.push("created_ms", j_u64(if v.created_ms > 0 { v.created_ms.to_u64() } else { 0 }))
+    o.push("builtin", j_bool(v.builtin))
+    o.finish()
+}
+
+pub fn words_to_json(words: Vec<WordTiming>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for w in words {
+        let o = std.json.object()
+        o.push("word", j_str(w.word))
+        o.push("start_ms", j_u64(w.start_ms))
+        o.push("end_ms", j_u64(w.end_ms))
+        items.push(o.finish())
+    }
+    j_arr(items)
+}
+
+pub fn neutts_status_to_json(s: NeuTtsStatus) -> std.json.Value {
+    let langs: Vec<std.json.Value> = []
+    for l in s.model.languages {
+        let lo = std.json.object()
+        lo.push("code", j_str(l.code))
+        lo.push("name", j_str(l.name))
+        langs.push(lo.finish())
+    }
+    let model = std.json.object()
+    model.push("repo", j_str(s.model.repo))
+    model.push("file", j_str(s.model.file))
+    model.push("quant", j_str(s.model.quant))
+    model.push("size_mb", j_u64(s.model.size_mb))
+    model.push("sample_rate", j_u64(s.model.sample_rate.to_u64()))
+    model.push("license", j_str(s.model.license))
+    model.push("license_url", j_str(s.model.license_url))
+    model.push("download_url", j_str(s.model.download_url))
+    model.push("streaming", j_bool(s.model.supports_streaming))
+    model.push("word_timings", j_bool(s.model.supports_word_timings))
+    model.push("voice_cloning", j_bool(s.model.supports_voice_cloning))
+    model.push("languages", j_arr(langs))
+
+    let voices: Vec<std.json.Value> = [voice_to_json(v) for v in s.voices]
+
+    let o = std.json.object()
+    o.push("status", j_str(s.status.as_str()))
+    o.push("ready", j_bool(s.status == .Ready))
+    o.push("model", model.finish())
+    o.push("models_dir", j_str(s.models_dir))
+    o.push("model_path", j_str(s.model_path))
+    o.push("model_present", j_bool(s.model_present))
+    o.push("runtime", j_str(s.runtime_kind))
+    o.push("runtime_cmd", j_str(s.runtime_cmd))
+    o.push("license_accepted", j_bool(s.license_accepted))
+    o.push("hf_token_set", j_bool(s.hf_token_set))
+    o.push("download_command", j_str(s.download_command))
+    o.push("voices", j_arr(voices))
+    o.push("message", j_str(s.message))
+    o.finish()
+}
+
+pub fn speak_error_to_json(e: SpeakError) -> std.json.Value {
+    let o = std.json.object()
+    o.push("error", j_str(e.message))
+    o.push("status", j_str(e.status))
+    o.push("fallback", j_str(e.fallback))
+    if !e.download_command.is_empty() { o.push("download_command", j_str(e.download_command)) }
+    if !e.license_url.is_empty() { o.push("license_url", j_str(e.license_url)) }
+    o.finish()
+}
+
+priv fn ensure_dirs(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || std.sys.Fs.exists(path)? { return }
+    let up = std.path.parent(path) ?? ""
+    if up != path && !up.is_empty() { ensure_dirs(up)? }
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 0o755)? }
+}
+
+priv fn first_non_empty_line(s: str) -> str {
+    for l in s.lines() {
+        let t = l.trim()
+        if !t.is_empty() { return t }
+    }
+    ""
+}
