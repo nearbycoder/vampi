@@ -11,7 +11,7 @@ priv const HOUR_MS: i64 = 3_600_000
 /// The person's answer to one of Vampi's own questions starts with this, unlike a vendor's.
 priv const OWN_ASK: str = "vampi:"
 
-priv fn is_tide(kind: str) -> bool { kind == "feeds" || kind == "crons" }
+priv fn is_tide(kind: str) -> bool { kind == "feeds" || kind == "crons" || kind == "triggers" }
 
 /// What the server knows about a feed or cron, kept out of the record so nobody can edit it:
 /// `allowed`, `refused`, `asked`, `state`, `due`, `now`, `busy`, `failures`, `why`, `note`, `last`,
@@ -66,6 +66,7 @@ priv fn action_problems(list: std.json.Value, field: str, mut out: Vec<str>) {
 }
 
 priv fn tide_problems(kind: str, v: std.json.Value) -> Vec<str> {
+    if kind == "triggers" { return trigger_problems(v) }
     if kind == "feeds" {
         let out = veins.check(v)
         if has(v, "then") { action_problems(veins.at(v, "then"), "then", mut out) }
@@ -96,6 +97,7 @@ priv fn is_paused(v: std.json.Value) -> bool { veins.truthy(veins.at(v, "paused"
 
 /// Identifies exactly what a person allows. Titles and layout are not part of it.
 priv fn terms(kind: str, v: std.json.Value) -> str {
+    if kind == "triggers" { return trigger_terms(v) }
     let o = std.json.object()
     if kind == "feeds" {
         o.push("source", veins.at(v, "source"))
@@ -109,13 +111,14 @@ priv fn terms(kind: str, v: std.json.Value) -> str {
 }
 
 /// A cron that only changes records needs no permission: whoever wrote it could do that already.
-priv fn needs_leave(kind: str, v: std.json.Value) -> bool { kind == "feeds" || has(v, "code") || asks_in(veins.at(v, "do")).len() > 0 || uses_in(veins.at(v, "do")).len() > 0 }
+priv fn needs_leave(kind: str, v: std.json.Value) -> bool { if kind == "triggers" { return trigger_needs_leave(v) }; kind == "feeds" || has(v, "code") || asks_in(veins.at(v, "do")).len() > 0 || uses_in(veins.at(v, "do")).len() > 0 }
 
 priv fn is_allowed(kind: str, v: std.json.Value, t: std.json.Value) -> bool {
     !needs_leave(kind, v) || veins.str_at(t, "allowed") == terms(kind, v)
 }
 
 priv fn request_words(kind: str, v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    if kind == "triggers" { return trigger_request_words(v)? }
     // One short line, so that it cannot pass for the rest of the question.
     let title = clip(veins.str_at(v, "title").replace("\n", " ").trim(), 80)
     let uses = uses_in(veins.at(v, if kind == "crons" { "do" } else { "then" }))
@@ -193,7 +196,7 @@ priv fn settle(ask: str, option: str) needs { crypt.Crypt } fails { crypt.Broken
 /// An agent that a feed or cron started has finished. `who` is the screen it ran for, and `trouble`
 /// what went wrong, if anything.
 priv fn on_unattended_end(who: str, trouble: str) needs { crypt.Crypt } fails { crypt.Broken } {
-    for kind in ["feeds", "crons"] {
+    for kind in ["feeds", "crons", "triggers"] {
         let lead = "vampi/$kind-"
         if who.starts_with(lead) { set_tide(kind, who[lead.len()..who.len()].clone(), one("then_why", if trouble.len() > 0 { text(trouble) } else { .Null }))? }
     }
@@ -202,7 +205,7 @@ priv fn on_unattended_end(who: str, trouble: str) needs { crypt.Crypt } fails { 
 /// The kind `automations`: every feed and cron with how it is doing.
 priv fn automations() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let out: Vec<std.json.Value> = []
-    for kind in ["crons", "feeds"] { for v in crypt.all(kind)? { out.push(automation(kind, v)?) } }
+    for kind in ["crons", "feeds", "triggers"] { for v in crypt.all(kind)? { out.push(automation(kind, v)?) } }
     out
 }
 
@@ -218,20 +221,20 @@ priv fn automation(kind: str, v: std.json.Value) -> std.json.Value needs { crypt
     o.push("id", text("$kind/$id"))
     o.push("title", veins.at(v, "title"))
     o.push("about", text(tide_words(kind, v)?))
-    o.push("icon", text(if veins.str_at(v, "icon").len() > 0 { veins.str_at(v, "icon") } else if kind == "feeds" { "rss" } else { "clock" }))
+    o.push("icon", text(if veins.str_at(v, "icon").len() > 0 { veins.str_at(v, "icon") } else if kind == "feeds" { "rss" } else if kind == "triggers" { "bolt" } else { "clock" }))
     for e in crypt.versions(kind, id, 1)? { o.push("who", text(who_words(e.author)?)) }
     o.push("status", text(state))
     o.push("why", text(sentence(why)))
-    let when = if hook { "hook" } else { veins.str_at(v, if kind == "feeds" { "every" } else { "when" }) }
+    let when = if kind == "triggers" { "trigger" } else if hook { "hook" } else { veins.str_at(v, if kind == "feeds" { "every" } else { "when" }) }
     o.push("when", text(when))
-    o.push("words", text(if hook { "When something is sent" } else { veins.when_words(when) }))
+    o.push("words", text(if kind == "triggers" { veins.trigger_words(v) } else if hook { "When something is sent" } else { veins.when_words(when) }))
     if hook {
         o.push("address", text(hook_address(id)?))
         o.push("secret", text(if veins.str_at(t, "secret").len() == 0 { "none" } else if veins.truthy(veins.at(t, "secret_new")) { "new" } else { "set" }))
     }
     o.push("next", veins.at(t, "next_run"))
     o.push("last", veins.at(t, "last_run"))
-    o.push("next_ms", list_of(if state == "on" { next_times(when, int_at(t, "due"))? } else { [] }))
+    o.push("next_ms", list_of(if state == "on" && kind != "triggers" { next_times(when, int_at(t, "due"))? } else { [] }))
     o.push("may", list_of(may_of(kind, v)?))
     o.push("code", text(if has(v, "code") { veins.str_at(v, "code") } else { std.json.format_pretty(without_id(v).encode()) ?? "" }))
     o.push("terms", text(now))
@@ -290,6 +293,7 @@ priv fn may_of(kind: str, v: std.json.Value) -> Vec<std.json.Value> needs { cryp
 priv fn page_with(kind: str, v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
     let kinds: Vec<str> = []
     if kind == "feeds" { kinds.push(veins.str_at(v, "into")) } else {
+        if kind == "triggers" { kinds.push(veins.str_at(v, "kind")) }
         for a in listed(veins.at(v, "do")) { for verb in ["add", "put", "toggle"] { if has(a, verb) { kinds.push(veins.str_at(a, verb)) } } }
     }
     let code = veins.str_at(v, "code")
@@ -300,6 +304,7 @@ priv fn page_with(kind: str, v: std.json.Value) -> str needs { crypt.Crypt } fai
 
 /// What a feed reads or a cron does, in plain words.
 priv fn tide_words(kind: str, v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    if kind == "triggers" { return trigger_about(v)? }
     if kind == "feeds" {
         let then = asks_in(veins.at(v, "then"))
         return "${source_words(veins.at(v, "source"))?.0}.${if has(v, "code") { " When it changes, ${code_words(v)?}." } else if then.len() > 0 { " When it changes, ask an agent: $then" } else { "" }}"
@@ -412,7 +417,7 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
     match got {
         .Items { items, state, wait_ms, note } => {
             o.push("note", text(note))
-            let (changed, news, full) = pour(f, items)?
+            let (changed, news, full) = pour_fx(f, items, mut fx)?
             o.push("state", text(state))
             o.push("due", num(std.num.max(every, now + wait_ms)))
             o.push("last", num(now))
@@ -450,9 +455,14 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
     set_tide("feeds", feed, crypt.set_field(news, "next_run", next))?
 }
 
-/// Writes a feed's items into its records. `true` when any record changed, with what did for a program: `added`, `changed`, `removed`. These writes stay out
-/// of the undo history, which is for what people and agents did.
-priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.Value, str) needs { crypt.Crypt } fails { crypt.Broken } {
+/// Writes a feed's items into its records (used by tests that do not need trigger effects).
+priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.Value, str) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let fx: Vec<Effect> = []
+    pour_fx(f, items, mut fx)?
+}
+
+/// Writes a feed's items into its records and fires matching triggers.
+priv fn pour_fx(f: std.json.Value, items: Vec<std.json.Value>, mut fx: Vec<Effect>) -> (bool, std.json.Value, str) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     let into = veins.str_at(f, "into")
     if is_kept(into) || is_tide(into) { return (false, .Null, "") }
     let full = ""
@@ -468,11 +478,14 @@ priv fn pour(f: std.json.Value, items: Vec<std.json.Value>) -> (bool, std.json.V
                 if trouble.len() > 0 { full = trouble; continue }
                 crypt.pour(into, id, .Some(now.clone()))?
                 let row = outward(crypt.set_field(now, "id", text(id)))
-                if was is .Some(_) { changed.push(row) } else { added.push(row) }
+                let op = if was is .Some(_) { changed.push(row); "put" } else { added.push(row); "add" }
+                trigger_on_mutation(into, id, op, was ?? empty(), now, from, mut fx, 1, [])?
             }
             .Drop { id } => {
-                if crypt.get(into, id)? is .Some(was) { removed.push(outward(was)) }
+                let was = crypt.get(into, id)?
+                if was is .Some(w) { removed.push(outward(w)) }
                 crypt.pour(into, id, .None)?
+                if was is .Some(w) { trigger_on_mutation(into, id, "remove", w, empty(), from, mut fx, 1, [])? }
             }
         }
     }
@@ -572,12 +585,14 @@ priv fn tide_task(at: str, a: std.json.Value, given: std.json.Value) needs { cry
     let v = crypt.get(kind, id)? ?? fail Refused { why: "that automation is gone" }
     match veins.str_at(a, "task") {
         "run" => {
+            if kind == "triggers" { fail Refused { why: "a trigger runs automatically when matching records change" } }
             if !is_allowed(kind, v, tide(kind, id)?) { fail Refused { why: "allow \"${veins.str_at(v, "title")}\" first" } }
             set_tide(kind, id, one("now", flag(true)))?
         }
         // Writing it starts its waiting over, so it does not catch up on what it missed.
         "resume" => { let _ = write(kind, id, one("paused", .Null), by("you"))? }
         "when" => {
+            if kind == "triggers" { fail Refused { why: "a trigger runs on record changes, not a schedule" } }
             // The person chose this themselves, so it needs no second answer.
             let was = is_allowed(kind, v, tide(kind, id)?)
             let next = crypt.merge(v, one(if kind == "feeds" { "every" } else { "when" }, veins.at(a, "when")))

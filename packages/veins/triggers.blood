@@ -1,0 +1,289 @@
+/// Reactive record triggers: watch a record kind for `add`, `put`, or `remove` mutations,
+/// optionally narrowed by a `where` field matcher. Pure validation, matching, templating, and
+/// description live here; `coven` fires them with cycle guards, rate limits, and approvals.
+namespace veins
+
+/// The record mutation operations a trigger may watch.
+pub const TRIGGER_OPS: [str; 3] = ["add", "put", "remove"]
+
+/// Supported matcher operators inside a `where` field object.
+priv const MATCH_OPS: [str; 11] = [
+    "$$eq", "$$ne", "$$in", "$$nin", "$$gt", "$$gte", "$$lt", "$$lte", "$$exists", "$$contains", "$$changed",
+]
+
+priv const MAX_WHERE_FIELDS: u64 = 12
+priv const MAX_IN_VALUES: u64 = 20
+
+/// Whether `s` is a valid user record kind (`tasks` or `board/cards`), never one of Vampi's own.
+priv fn is_watchable_kind(s: str) -> bool {
+    if s.len() == 0 || s.len() > 160 { return false }
+    if contains(OWN_KINDS, s) || s == "copies" || s == "grants" || s == "flows" || s == "rules" || s == "models" || s == "machine" || s == "versions" || s == "modules" || s == "found" || s == "pairing" {
+        return false
+    }
+    let parts = s.split("/")
+    if parts.len() == 1 { return is_name(parts[0]) }
+    if parts.len() == 2 { return is_name(parts[0]) && is_name(parts[1]) && !contains(OWN_KINDS, parts[0]) }
+    false
+}
+
+/// Everything wrong with a trigger record (excluding `do`/`code` action checks, which `coven` does).
+/// Empty means it can be saved.
+pub fn check_trigger(trigger: std.json.Value) -> Vec<str> {
+    if !trigger.is_object() { return ["a trigger must be an object"] }
+    let out: Vec<str> = []
+    if str_at(trigger, "title").trim() == "" { out.push("the trigger needs a `title`") }
+    let kind = str_at(trigger, "kind")
+    if kind.trim() == "" { out.push("the trigger needs a `kind` to watch, such as \"tasks\"") }
+    else if !is_watchable_kind(kind) { out.push("`kind` cannot be `${clean_text(kind, 60)}`; choose a user record kind such as \"tasks\" or \"board/cards\"") }
+    let ops = at(trigger, "ops")
+    if !ops.is_array() || ops.len() == 0 || ops.len() > 3 {
+        out.push("`ops` must be a list of 1 to 3 operations from add, put, remove")
+    } else {
+        let seen: Vec<str> = []
+        for op_val in items(ops) {
+            let op = op_val.as_str() ?? ""
+            if !contains(TRIGGER_OPS, op) {
+                out.push("`ops` has unknown operation `${clean_text(show(op_val), 40)}`; use add, put, or remove")
+            } else if seen.contains(op) {
+                out.push("`ops` lists `$op` more than once")
+            } else {
+                seen.push(op.clone())
+            }
+        }
+    }
+    let w = at(trigger, "where")
+    if !w.is_null() {
+        check_where(w, mut out)
+    }
+    out
+}
+
+priv fn check_where(w: std.json.Value, mut out: Vec<str>) {
+    let .Object { keys, values } = w else {
+        out.push("`where` must be an object mapping field names to expected values or matchers")
+        return
+    }
+    if keys.len() > MAX_WHERE_FIELDS {
+        out.push("`where` may match at most $MAX_WHERE_FIELDS fields")
+        return
+    }
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        if name.starts_with("_") {
+            out.push("`where` cannot match internal field `${clean_text(name, 40)}`")
+            continue
+        }
+        if !is_name(name) {
+            out.push("`where` has invalid field name `${clean_text(name, 40)}`")
+            continue
+        }
+        let cond = values.get(i)
+        match cond {
+            .List { items: list } => {
+                if list.len() == 0 || list.len() > MAX_IN_VALUES {
+                    out.push("`where.$name` list must have 1 to $MAX_IN_VALUES values")
+                } else {
+                    for j in 0..list.len() {
+                        let elem = list.get(j)
+                        if elem.is_object() || elem.is_array() {
+                            out.push("`where.$name` list entries must be text, numbers, booleans or null")
+                            break
+                        }
+                    }
+                }
+            }
+            .Object { keys: ok, values: ov } => {
+                if ok.len() == 0 {
+                    out.push("`where.$name` matcher object cannot be empty")
+                }
+                for j in 0..ok.len() {
+                    let op = ok.get(j)
+                    let val = ov.get(j)
+                    if !contains(MATCH_OPS, op) {
+                        out.push("`where.$name` has unknown matcher `${clean_text(op, 40)}`")
+                    } else if op == "$$in" || op == "$$nin" {
+                        if !val.is_array() || val.len() == 0 || val.len() > MAX_IN_VALUES {
+                            out.push("`where.$name.$op` must be a list of 1 to $MAX_IN_VALUES values")
+                        }
+                    } else if op == "$$exists" || op == "$$changed" {
+                        if !val.is_bool() {
+                            out.push("`where.$name.$op` must be true or false")
+                        }
+                    } else if op == "$$contains" {
+                        if val.as_str() is .None {
+                            out.push("`where.$name.$$contains` must be text")
+                        }
+                    } else if op == "$$gt" || op == "$$gte" || op == "$$lt" || op == "$$lte" {
+                        if val.as_f64() is .None && val.as_str() is .None {
+                            out.push("`where.$name.$op` must be a number or text")
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `trigger` matches a mutation of `kind` with operation `op` (`"add"`, `"put"`, `"remove"`),
+/// given the record state `before` (null on add) and `after` (null on remove).
+pub fn trigger_matches(trigger: std.json.Value, kind: str, op: str, before: std.json.Value, after: std.json.Value) -> bool {
+    if str_at(trigger, "kind") != kind { return false }
+    let ops = items(at(trigger, "ops"))
+    if !ops.any({ x => (x.as_str() ?? "") == op }) { return false }
+    let w = at(trigger, "where")
+    if w.is_null() { return true }
+    let .Object { keys, values } = w else { return false }
+    let subject = if op == "remove" { before.clone() } else { after.clone() }
+    for i in 0..keys.len() {
+        let field = keys.get(i)
+        let cond = values.get(i)
+        let cur = at(subject, field)
+        let prev = at(before, field)
+        let next = at(after, field)
+        if !match_field(cond, cur, prev, next) { return false }
+    }
+    true
+}
+
+priv fn match_field(cond: std.json.Value, cur: std.json.Value, prev: std.json.Value, next: std.json.Value) -> bool {
+    match cond {
+        .List { items: list } => {
+            for i in 0..list.len() {
+                if values_eq(cur, list.get(i)) { return true }
+            }
+            false
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let op = keys.get(i)
+                let want = values.get(i)
+                let ok = match op {
+                    "$$eq" => values_eq(cur, want),
+                    "$$ne" => !values_eq(cur, want),
+                    "$$in" => items(want).any({ x => values_eq(cur, x) }),
+                    "$$nin" => !items(want).any({ x => values_eq(cur, x) }),
+                    "$$exists" => !cur.is_null() == (want.as_bool() ?? true),
+                    "$$changed" => !values_eq(prev, next) == (want.as_bool() ?? true),
+                    "$$contains" => {
+                        let needle = want.as_str() ?? ""
+                        match cur {
+                            .Str { value } => value.contains(needle),
+                            .List { .. } => items(cur).any({ x => show(x) == needle }),
+                            _ => false,
+                        }
+                    }
+                    "$$gt" => cmp_scalar(cur, want) == .Some(1),
+                    "$$gte" => match cmp_scalar(cur, want) { .Some(c) => c >= 0, .None => false },
+                    "$$lt" => cmp_scalar(cur, want) == .Some(-1),
+                    "$$lte" => match cmp_scalar(cur, want) { .Some(c) => c <= 0, .None => false },
+                    _ => false,
+                }
+                if !ok { return false }
+            }
+            true
+        }
+        _ => values_eq(cur, cond),
+    }
+}
+
+/// Numeric-aware equality so `1` and `1.0` match while distinct types do not.
+priv fn values_eq(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_null() && b.is_null() { return true }
+    if a.as_f64() is .Some(x) && b.as_f64() is .Some(y) { return x == y }
+    a == b
+}
+
+/// Compares two numbers or two strings. Returns -1, 0, 1, or .None if incomparable.
+priv fn cmp_scalar(a: std.json.Value, b: std.json.Value) -> Option<i32> {
+    if a.as_f64() is .Some(x) && b.as_f64() is .Some(y) {
+        return .Some(if x < y { -1 } else if x > y { 1 } else { 0 })
+    }
+    if a.as_str() is .Some(x) && b.as_str() is .Some(y) {
+        return .Some(match std.bytes.cmp(x, y) { .Less => -1, .Equal => 0, .Greater => 1 })
+    }
+    .None
+}
+
+/// Builds the structured event payload delivered to a trigger's `spell` code or `do` action templates.
+pub fn trigger_event(kind: str, id: str, op: str, before: std.json.Value, after: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("kind", text(kind))
+    o.push("id", text(id))
+    o.push("op", text(op))
+    o.push("before", before.clone())
+    o.push("after", after.clone())
+    o.push("record", if op == "remove" { before.clone() } else { after.clone() })
+    o.finish()
+}
+
+/// Interpolates `{record.*}`, `{before.*}`, `{after.*}`, and `{event.*}` inside a `do` action.
+pub fn fill_trigger_action(action: std.json.Value, event: std.json.Value) -> std.json.Value {
+    let s = Scope.new()
+    s.bind("event", event.clone())
+    s.bind("record", at(event, "record"))
+    s.bind("before", at(event, "before"))
+    s.bind("after", at(event, "after"))
+    fill_value(s, action, 0)
+}
+
+priv fn fill_value(s: Scope, v: std.json.Value, depth: u64) -> std.json.Value {
+    if depth >= MAX_NEST { return v.clone() }
+    match v {
+        .Str { value } => fill(s, value),
+        .List { items: list } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..list.len() { out.push(fill_value(s, list.get(i), depth + 1)) }
+            .List { items: move out }
+        }
+        .Object { keys, values } => {
+            let o = std.json.object()
+            for i in 0..keys.len() {
+                o.push(keys.get(i), fill_value(s, values.get(i), depth + 1))
+            }
+            o.finish()
+        }
+        _ => v.clone(),
+    }
+}
+
+/// Canonical SHA-256 of the fields that determine what a trigger watches and does.
+/// Approval is bound to this fingerprint, so editing `kind`, `ops`, `where`, `do`, or `code` asks again.
+pub fn trigger_fingerprint(trigger: std.json.Value) -> str {
+    let o = std.json.object()
+    o.push("kind", at(trigger, "kind"))
+    o.push("ops", at(trigger, "ops"))
+    if trigger.get_view("where") is .Some(_) { o.push("where", at(trigger, "where")) }
+    if trigger.get_view("do") is .Some(_) { o.push("do", at(trigger, "do")) }
+    if trigger.get_view("code") is .Some(_) { o.push("code", at(trigger, "code")) }
+    fingerprint(o.finish())
+}
+
+/// Plain-English description of when a trigger runs, for approval prompts and Settings.
+pub fn trigger_words(trigger: std.json.Value) -> str {
+    let kind = str_at(trigger, "kind")
+    let ops = items(at(trigger, "ops"))
+    let verbs: Vec<str> = []
+    for x in ops {
+        let word = match x.as_str() ?? "" {
+            "add" => "added",
+            "put" => "changed",
+            "remove" => "removed",
+            _ => continue,
+        }
+        verbs.push(word.clone())
+    }
+    let op_str = if verbs.len() == 0 { "changed" }
+        else if verbs.len() == 1 { verbs[0].clone() }
+        else if verbs.len() == 2 { "${verbs[0]} or ${verbs[1]}" }
+        else { "${verbs[0]}, ${verbs[1]} or ${verbs[2]}" }
+    let w = at(trigger, "where")
+    if w is .Object { keys, values } && keys.len() > 0 {
+        let parts: Vec<str> = []
+        for i in 0..keys.len() {
+            parts.push("${keys.get(i)} = ${show(values.get(i))}")
+        }
+        return "When a record in $kind is $op_str (where ${std.text.join(parts, ", ")})"
+    }
+    "When a record in $kind is $op_str"
+}

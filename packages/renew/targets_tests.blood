@@ -1,0 +1,111 @@
+namespace renew
+
+test "signed multi-target manifest parses desktop, standalone server, and Android APK targets" {
+    let sum_desk = "11".repeat(32)
+    let sum_srv = "22".repeat(32)
+    let sum_apk = "33".repeat(32)
+    let cert_hash = "44".repeat(32)
+    let payload = "{\"version\":\"0.4.0\",\"files\":{"
+    payload.push("\"linux-x86_64\":{\"name\":\"Vampi-linux-x86_64.tar.gz\",\"sha256\":\"$sum_desk\",\"bytes\":1000},")
+    payload.push("\"server-linux-x86_64\":{\"name\":\"vampi-server-linux-x86_64.tar.gz\",\"sha256\":\"$sum_srv\",\"bytes\":500},")
+    payload.push("\"android-arm64\":{\"name\":\"Vampi-android-arm64.apk\",\"sha256\":\"$sum_apk\",\"bytes\":2000,\"min_sdk\":29,\"signing_cert_sha256\":\"$cert_hash\"}")
+    payload.push("}}\n")
+    let signed_manifest = signed(payload)
+
+    let m = read_manifest(signed_manifest, key())?
+    assert m.version == "0.4.0" && m.targets.len() == 3
+
+    let srv = read_target(signed_manifest, key(), "server-linux-x86_64")?
+    assert srv.target_kind == .Server && srv.file == "vampi-server-linux-x86_64.tar.gz" && srv.sha256 == sum_srv
+
+    let apk = read_target(signed_manifest, key(), "android-arm64")?
+    assert apk.target_kind == .Android && apk.min_sdk == 29 && apk.signing_cert_sha256 == cert_hash
+
+    // Tampered manifest is rejected before JSON parsing
+    assert (try read_manifest(signed_manifest.replace("0.4.0", "0.9.9"), key())) is .Err(_)
+    // Path traversal in artifact filename is rejected even if signed
+    assert (try read_manifest(signed(payload.replace("Vampi-android-arm64.apk", "../evil.apk")), key())) is .Err(_)
+    // Unknown target returns error
+    assert (try read_target(signed_manifest, key(), "android-mips")) is .Err(_)
+}
+
+test "verify_android_apk checks size, SHA-256, ZIP magic, AndroidManifest.xml, and signature block" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let t = std.r#test.TempDir.with_prefix("vampi-apk")?
+        defer std.r#test.TempDir.close(move t)?
+        let apk_path = "${t.path()}/Vampi-android-arm64.apk"
+
+        // Minimal synthetic ZIP/APK bytes with local file header + AndroidManifest.xml + APK Sig Block 42
+        let b = std.bytes.Bytes.new()
+        b.push_bytes([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00])
+        b.push_str("AndroidManifest.xml")
+        b.push_bytes([0x00, 0x01, 0x02, 0x03])
+        b.push_str("APK Sig Block 42")
+        b.push_bytes([0x50, 0x4b, 0x05, 0x06, 0x00, 0x00])
+        std.sys.Fs.write_durable(apk_path, b.view_of(), .Stable)?
+
+        let sha = sum_of(apk_path)?
+        let rel = TargetRelease {
+            kind: "android-arm64",
+            target_kind: .Android,
+            version: "0.4.0",
+            file: "Vampi-android-arm64.apk",
+            sha256: sha.clone(),
+            bytes: b.len(),
+            min_sdk: 29,
+        }
+        assert verify_android_apk(apk_path, rel) == ""
+
+        // Wrong SHA-256 rejected
+        let bad_sha = TargetRelease { sha256: "00".repeat(32), ..rel.clone() }
+        assert verify_android_apk(apk_path, bad_sha).contains("SHA-256")
+
+        // Missing AndroidManifest.xml rejected
+        let no_manifest = "${t.path()}/bad.apk"
+        let b2 = std.bytes.Bytes.new()
+        b2.push_bytes([0x50, 0x4b, 0x03, 0x04])
+        b2.push_str("META-INF/CERT.RSA____________________")
+        std.sys.Fs.write_durable(no_manifest, b2.view_of(), .Stable)?
+        let rel2 = TargetRelease { sha256: sum_of(no_manifest)?, bytes: b2.len(), ..rel.clone() }
+        assert verify_android_apk(no_manifest, rel2).contains("AndroidManifest.xml")
+
+        // Non-ZIP rejected
+        let not_zip = "${t.path()}/notzip.apk"
+        std.sys.Fs.write_durable(not_zip, std.bytes.of_str("NOT_A_ZIP_AndroidManifest.xml_META-INF/"), .Stable)?
+        let rel3 = TargetRelease { sha256: sum_of(not_zip)?, bytes: 39, ..rel.clone() }
+        assert verify_android_apk(not_zip, rel3).contains("ZIP/APK")
+    }
+}
+
+test "self_update_server verifies signed manifest, probes version, and atomically swaps binary" {
+    if std.os.target() is .Linux { provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let t = std.r#test.TempDir.with_prefix("vampi-srv-update")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path()
+        let bin = "$home/bin/vampi-server"
+        let _ = sh("mkdir -p $home/bin $home/stage $home/web/latest/download $home/web/download/v0.5.0")?
+        let _ = sh("printf '#!/bin/sh\\necho vampi 0.2.0\\n' > $bin && chmod 755 $bin")?
+        let _ = sh("printf '#!/bin/sh\\necho vampi 0.5.0\\n' > $home/stage/vampi-server && chmod 755 $home/stage/vampi-server")?
+        let _ = sh("tar -C $home/stage -czf $home/web/download/v0.5.0/vampi-server-linux-x86_64.tar.gz vampi-server")?
+        let archive = "$home/web/download/v0.5.0/vampi-server-linux-x86_64.tar.gz"
+        let sha = sum_of(archive)?
+        let bytes = std.sys.Fs.stat(archive)?.len
+        let manifest_text = "{\"version\":\"0.5.0\",\"files\":{\"server-linux-x86_64\":{\"name\":\"vampi-server-linux-x86_64.tar.gz\",\"sha256\":\"$sha\",\"bytes\":$bytes}}}\n"
+        std.sys.write_text("$home/web/latest/download/vampi-update.txt", signed(manifest_text))?
+
+        let src = Source { from: "file://$home/web", key: key(), proto: "=file" }
+
+        // Already up to date
+        assert self_update_server(src, bin, "$home/work", "0.5.0", "server-linux-x86_64") is .UpToDate { .. }
+
+        // Dry run reports Ready without touching binary
+        assert self_update_server(src, bin, "$home/work", "0.2.0", "server-linux-x86_64", true) is .Ready { version: "0.5.0" }
+        assert sh("$bin --version")? == "vampi 0.2.0"
+
+        // Real update swaps atomically and leaves .before backup
+        let res = self_update_server(src, bin, "$home/work", "0.2.0", "server-linux-x86_64", false)
+        assert res is .Updated { from: "0.2.0", to: "0.5.0", .. }
+        assert sh("$bin --version")? == "vampi 0.5.0"
+        assert sh("$bin.before --version")? == "vampi 0.2.0"
+    } }
+}

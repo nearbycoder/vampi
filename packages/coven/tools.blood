@@ -89,10 +89,10 @@ priv fn author(run: Run) -> crypt.By needs { crypt.Crypt } fails { crypt.Broken 
 }
 
 /// Runs one of Vampi's own tools. A refusal is told to the agent, which can do better.
-priv fn own_tool(run: Run, name: str, a: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Later } {
+priv fn own_tool(run: Run, name: str, a: std.json.Value, mut fx: Vec<Effect>) -> std.json.Value needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Later } {
     let bad = false
     let before = crypt.last_rev()?
-    let said = try { call(run, name, a)? } catch {
+    let said = try { call(run, name, a, mut fx)? } catch {
         Refused { why } => { bad = true; why }
         _ => ?
     }
@@ -107,7 +107,7 @@ priv fn module_at(path: str) -> (Mod, str) needs { crypt.Crypt, Shelf } fails { 
     (m.clone(), source_of(m)? ?? fail Refused { why: "the source of `$path` is gone" })
 }
 
-priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
+priv fn call(run: Run, name: str, a: std.json.Value, mut fx: Vec<Effect>) -> str needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later } {
     let path = veins.str_at(a, "path")
     match name {
         "edit" => {
@@ -150,13 +150,16 @@ priv fn call(run: Run, name: str, a: std.json.Value) -> str needs { crypt.Crypt,
             "Done."
         }
         "records" => read_records(run, a)?,
-        "put_records" => put_records(run, given_list(veins.at(a, "records")), seen_in(run.chat)?)?,
+        "put_records" => put_records(run, given_list(veins.at(a, "records")), seen_in(run.chat)?, mut fx)?,
         "remove" => {
             let (kind, id) = (veins.str_at(a, "kind"), veins.str_at(a, "id"))
             if id.len() == 0 { fail Refused { why: "name the record with `id`" } }
-            if !crypt.has(kind, id)? { fail Refused { why: "there is no $kind/$id" } }
+            let before = crypt.get(kind, id)? ?? fail Refused { why: "there is no $kind/$id" }
             remove(kind, id, author(run)?)?
-            label(kind, seen_in(run.chat)?)?
+            let from = seen_in(run.chat)?
+            label(kind, from)?
+            let (depth, active) = spell_trigger_context(run.chat)?
+            trigger_on_mutation(kind, id, "remove", before, empty(), from, mut fx, depth, active)?
             "Deleted $kind/$id. `undo` brings it back."
         }
         "history" => {
@@ -329,14 +332,17 @@ priv fn tide_note(kind: str, id: str) -> str needs { crypt.Crypt } fails { crypt
 }
 
 /// `from` are the services that a program had the records from. What an agent writes itself may repeat anything it has read.
-priv fn put_records(run: Run, records: Vec<std.json.Value>, from: Vec<str>) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn put_records(run: Run, records: Vec<std.json.Value>, from: Vec<str>, mut fx: Vec<Effect>) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     if records.len() == 0 || records.len() > BATCH { fail Refused { why: "`records` must be a list of 1 to $BATCH records" } }
     let who = author(run)?
     let saved: Vec<str> = []
     let notes = ""
+    let (depth, active) = spell_trigger_context(run.chat)?
     for i in 0..records.len() {
         let kind = veins.str_at(records[i], "kind")
-        let id = try { write(kind, veins.str_at(records[i], "id"), veins.at(records[i], "fields"), who, run.chat, from)? } catch {
+        let req_id = veins.str_at(records[i], "id")
+        let before: Option<std.json.Value> = if req_id.len() > 0 && crypt.is_kind(kind) && crypt.is_id(req_id) { crypt.get(kind, req_id)? } else { .None }
+        let id = try { write(kind, req_id, veins.at(records[i], "fields"), who, run.chat, from)? } catch {
             Refused { why } => {
                 let before = if saved.len() > 0 { "Saved ${std.text.join(saved, ", ")}, then stopped. " } else { "" }
                 fail Refused { why: "${before}records[$i] was not saved: $why" }
@@ -345,6 +351,10 @@ priv fn put_records(run: Run, records: Vec<std.json.Value>, from: Vec<str>) -> s
         }
         saved.push("$kind/$id")
         if is_tide(kind) { notes.push(" $kind/$id:${tide_note(kind, id)?}") }
+        else {
+            let after = crypt.get(kind, id)? ?? empty()
+            trigger_on_mutation(kind, id, if before is .Some(_) { "put" } else { "add" }, before ?? empty(), after, from, mut fx, depth, active)?
+        }
     }
     "Saved ${std.text.join(saved, ", ")}.$notes"
 }

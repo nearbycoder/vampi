@@ -1,0 +1,81 @@
+namespace vampi
+
+priv const SAMPLE_TS_STATUS: str = r#"{
+  "BackendState": "Running",
+  "MagicDNSSuffix": "tail12345.ts.net",
+  "CurrentTailnet": { "Name": "alice.github" },
+  "Self": {
+    "DNSName": "studio-mac.tail12345.ts.net.",
+    "TailscaleIPs": ["100.88.12.34", "fd7a:115c:a1e0::1"]
+  }
+}"#
+
+priv const SAMPLE_TS_SERVE: str = r#"{
+  "Web": {
+    "studio-mac.tail12345.ts.net:443": {
+      "Handlers": {
+        "/": { "Proxy": "http://127.0.0.1:1897" }
+      }
+    }
+  }
+}"#
+
+test "parse_tailscale_status and parse_tailscale_serve extract IPv4, MagicDNS HTTPS URL, and serve state" {
+    let st = parse_tailscale_status(SAMPLE_TS_STATUS, "/usr/bin/tailscale")
+    assert st.installed && st.running && st.logged_in
+    assert st.ipv4 == "100.88.12.34"
+    assert st.dns_name == "studio-mac.tail12345.ts.net"
+    assert st.tailnet == "alice.github"
+    assert st.https_url == "https://studio-mac.tail12345.ts.net"
+
+    let served = parse_tailscale_serve(SAMPLE_TS_SERVE, 1897)
+    assert served == .Some("https://studio-mac.tail12345.ts.net")
+    assert parse_tailscale_serve(SAMPLE_TS_SERVE, 9999) is .None
+
+    // Logged out / stopped state
+    let stopped = parse_tailscale_status(r#"{"BackendState":"NeedsLogin","Self":{"DNSName":"","TailscaleIPs":[]}}"#)
+    assert stopped.installed && !stopped.running && !stopped.logged_in
+}
+
+test "pairing URL and QR generation work for Tailscale HTTPS URLs" {
+    let p = build_remote_pairing("tailscale", "https://studio-mac.tail12345.ts.net/", "ABCDEFGHIJKLMN1234567890AB")
+    assert p.pair_url == "https://studio-mac.tail12345.ts.net/#pair=ABCDEFGHIJKLMN1234567890AB"
+    assert p.qr_rows.len() >= 21
+    assert p.qr_rows.len() == p.qr_rows[0].len()
+    assert p.qr_ascii.contains("█") || p.qr_ascii.contains("▀") || p.qr_ascii.contains("▄")
+
+    let st = parse_tailscale_status(SAMPLE_TS_STATUS)
+    let j = remote_status_json(st, "CODE123")
+    assert veins.str_at(j, "pair_url") == "https://studio-mac.tail12345.ts.net/#pair=CODE123"
+    assert veins.truthy(veins.at(j, "running"))
+}
+
+test "create_relay_ticket provisions X25519 keypair, PSK ticket URI, and end-to-end encrypted tunnel" {
+    provide { std.sys.Random.Live } {
+        let .Ok((srv_kp, ticket)) = create_relay_ticket("wss://relay.vampi.dev/v1", "studio-room") else {
+            assert false
+            return
+        }
+        let uri = ticket.to_uri()
+        let parsed = bond.RelayTicket.from_uri(uri)?
+        assert parsed.server_fingerprint == srv_kp.fingerprint()
+        assert parsed.room_id == "studio-room"
+
+        // Round-trip E2E tunnel handshake using the provisioned ticket
+        let psk: [u8; 32] = [0; 32]
+        let n = std.enc.hex_decode(parsed.psk_hex, mut psk)?
+        assert n == 32
+        let cli_kp = bond.RelayKeyPair.from_secret([0x77; 32])
+        let ch = bond.encode_client_hello(bond.ClientHello {
+            client_pub: cli_kp.public,
+            client_nonce: [0x12; 16],
+            room_id: parsed.room_id.clone(),
+        })?
+        let (sh, srv_sess) = bond.server_accept(srv_kp, [0x34; 16], psk, ch)?
+        let cli_sess = bond.client_finish(cli_kp, ch, psk, bond.encode_server_hello(sh))?
+
+        let sealed = cli_sess.seal_frame(bond.FRAME_DATA, std.bytes.of_str("hello over relay"))?
+        let opened = srv_sess.open_frame(sealed)?
+        assert (std.bytes.to_str(opened.payload) ?? "") == "hello over relay"
+    }
+}

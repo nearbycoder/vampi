@@ -87,20 +87,7 @@ priv fn split_ref(at: str) -> (str, str) fails { Refused } {
 /// Runs the actions of a feed or cron. `name` is `crons-brief`, and its chat has the same, so that its agent remembers
 /// earlier runs. `from` are the services that what they say came from.
 priv fn act_alone(name: str, title: str, actions: std.json.Value, mut fx: Vec<Effect>, from: Vec<str> = []) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
-    for a in listed(actions) {
-        if !is_quiet(a) { fail Refused { why: "only a person at a screen can do that" } }
-        if has(a, "add") { let _ = write(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), by(name), "", from)? }
-        else if has(a, "put") { let (kind, id) = split_ref(veins.str_at(a, "put"))?; let _ = write(kind, id, veins.at(a, "fields"), by(name), "", from)? }
-        else if has(a, "del") { let (kind, id) = split_ref(veins.str_at(a, "del"))?; remove(kind, id, by(name))? }
-        else if has(a, "toggle") {
-            let (kind, id) = split_ref(veins.str_at(a, "toggle"))?
-            let field = veins.str_at(a, "field")
-            let _ = write(kind, id, one(field, flag(!veins.truthy(veins.at(crypt.get(kind, id)? ?? empty(), field)))), by(name))?
-        }
-        else if has(a, "refresh") { refresh(veins.str_at(a, "refresh"))? }
-        else if has(a, "call") { call_alone(name, a, mut fx)? }
-        else { ask_alone(name, title, veins.str_at(a, "ask"), veins.at(a, "page"), mut fx, from)? }
-    }
+    act_alone_at(name, title, actions, mut fx, from, 1, [])?
 }
 
 /// Starts an agent with nobody at a screen, in the chat of the feed or cron `name`.
@@ -144,7 +131,7 @@ priv fn act_one(who: Who, a: std.json.Value, mut read: Read, mut fx: Vec<Effect>
     match verb {
         "add" => {
             if veins.str_at(a, "add") == "pages" { read.copied += 1; if read.copied > COPIES { fail Refused { why: "copy a few pages at a time" } } }
-            add_row(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), read.labels)?
+            add_row(veins.str_at(a, "add"), veins.str_at(a, "id"), veins.at(a, "fields"), read.labels, mut fx)?
         }
         "put" => put_row(who, veins.str_at(a, "put"), veins.str_at(a, "id"), veins.at(a, "fields"), read.labels, mut fx)?,
         "del" => {
@@ -223,7 +210,7 @@ priv fn act_named(who: Who, name: str, a: std.json.Value, mut read: Read, mut fx
 }
 
 /// `.add` of a page.
-priv fn add_row(kind: str, id: str, fields: std.json.Value, from: Vec<str>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn add_row(kind: str, id: str, fields: std.json.Value, from: Vec<str>, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     if kind == "pages" { let _ = copy_page(veins.str_at(fields, "copy"), id)?; return }
     if kind == "chats" {
         if !crypt.is_name(id) || id.contains(".") || crypt.has("chats", id)? { fail Refused { why: "that chat is here already" } }
@@ -231,7 +218,9 @@ priv fn add_row(kind: str, id: str, fields: std.json.Value, from: Vec<str>) need
         return
     }
     if id.len() > 0 && crypt.has(kind, id)? { fail Refused { why: "there is a record `$id` already" } }
-    let _ = write(kind, id, fields, by("you"), "", from)?
+    let rid = write(kind, id, fields, by("you"), "", from)?
+    let after = crypt.get(kind, rid)? ?? empty()
+    trigger_on_mutation(kind, rid, "add", empty(), after, from, mut fx)?
 }
 
 /// `.put` of a page: on a kind of the server's own only the fields docs/SCREENS.md gives to pages.
@@ -286,7 +275,12 @@ priv fn put_row(who: Who, kind: str, id: str, fields: std.json.Value, from: Vec<
             close_flow(id)?
         }
         "rules" => fail Refused { why: "there is no such rule" },
-        _ => { let _ = write(kind, id, fields, by("you"), "", from)? }
+        _ => {
+            let before = crypt.get(kind, id)?
+            let rid = write(kind, id, fields, by("you"), "", from)?
+            let after = crypt.get(kind, rid)? ?? empty()
+            trigger_on_mutation(kind, rid, if before is .Some(_) { "put" } else { "add" }, before ?? empty(), after, from, mut fx)?
+        }
     }
     // Words that a page may leave on what is the server's own.
     if from.len() > 0 && (kind == "machine" || kind == "devices" || (kind == "settings" && (id == "copies" || has(fields, "over")))) { label(kind, from)? }
@@ -311,7 +305,11 @@ priv fn del_row(kind: str, id: str, mut fx: Vec<Effect>) needs { crypt.Crypt, Sh
             crypt.delete("styles", id, by("you"))?
             if style_now()? == id { set_style("night")? }
         }
-        _ => remove(kind, id, by("you"))?,
+        _ => {
+            let before = crypt.get(kind, id)?
+            remove(kind, id, by("you"))?
+            if before is .Some(b) { trigger_on_mutation(kind, id, "remove", b, empty(), [], mut fx)? }
+        },
     }
 }
 

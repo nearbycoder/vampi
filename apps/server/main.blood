@@ -30,6 +30,8 @@ priv struct Args {
     @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
     @cli.Command(help: "stop when standard input ends, as it does with the program that started Vampi") attached: bool,
     @cli.Command(last_wins: true, value_name: "FILE", help: "put this copy in the place of everything first; what there was is copied, or set aside if it is damaged") from: Option<str>,
+    @cli.Command(help: "check for and apply a signed vampi-server update") update: bool,
+    @cli.Command(last_wins: true, value_name: "ACTION", help: "manage background daemon mode: enable, disable, or status") daemon: Option<str>,
 }
 
 /// Of the thread that asks when `which` and `who` are 0. Linux only: elsewhere it would be the whole program.
@@ -42,6 +44,8 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
         let args: Args = try { cli.try_parse_env_as<Args>("vampi", VERSION)? } catch { u => return cli.report(u) }
         try {
+            if args.update { return run_server_update(args) }
+            if args.daemon is .Some(action) { return run_daemon_cli(action, args) }
             let web = shipped(args.web, "web")
             let pack = shipped(args.pack, "vampi.pack")
             let args = Args { web, pack, ..args }
@@ -60,6 +64,49 @@ pub fn main() -> u8 {
 priv fn again_and_again(args: Args) needs { Threads, std.sys.Host, std.tasks.Tasks } fails { Stop } {
     let from = args.from ?? ""
     while run(args, from)? { from = "" }
+}
+
+/// Standalone `vampi-server --update` CLI handler.
+priv fn run_server_update(args: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let self_bin = std.sys.Process.self_path() ?? ""
+    if self_bin.len() == 0 { std.sys.Stdio.eprintln("vampi: could not determine path to vampi-server"); return 1 }
+    let work = try { std.path.join(data_dir(args)?, "update") } catch { _ => "/tmp/vampi-update" }
+    match renew.self_update_server(renew.ours(), self_bin, work, VERSION) {
+        .UpToDate { current } => { say("vampi-server $current is already up to date."); 0 }
+        .Ready { version } => { say("vampi-server $version is available."); 0 }
+        .Updated { from, to, backup } => { say("Updated vampi-server from $from to $to (previous binary saved at $backup)."); 0 }
+        .Failed { why } => { std.sys.Stdio.eprintln("vampi: update failed: $why"); 1 }
+    }
+}
+
+/// One-click background daemon mode CLI handler (`--daemon enable|disable|status`).
+priv fn run_daemon_cli(action: str, args: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match action {
+        "enable" => {
+            let bin = std.sys.Process.self_path() ?? "vampi-server"
+            let spec = renew.DaemonSpec {
+                binary: bin,
+                data_dir: (args.data ?? "").clone(),
+                listen: args.listen.clone(),
+                port: args.port,
+                url: (args.url ?? "").clone(),
+                name: (args.name ?? "").clone(),
+            }
+            let err = renew.enable_daemon(spec)
+            if err.len() == 0 { say("Vampi background daemon enabled."); 0 } else { std.sys.Stdio.eprintln("vampi: $err"); 1 }
+        }
+        "disable" => {
+            let err = renew.disable_daemon()
+            if err.len() == 0 { say("Vampi background daemon disabled."); 0 } else { std.sys.Stdio.eprintln("vampi: $err"); 1 }
+        }
+        "status" => {
+            let st = renew.daemon_status()
+            let state = match st.state { .Running { pid } => if pid > 0 { "running (pid $pid)" } else { "running" }, .Stopped => "stopped", .NotInstalled => "not installed" }
+            say("Daemon: $state (${st.unit_path})")
+            0
+        }
+        _ => { std.sys.Stdio.eprintln("vampi: --daemon expects enable, disable, or status"); 1 }
+    }
 }
 
 /// Runs until the program that started this one ends, however it does. The thread that notices cannot be woken, so the program ends with it.

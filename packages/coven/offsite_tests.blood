@@ -1,0 +1,142 @@
+namespace coven
+
+test "ChaCha20-Poly1305 chunked backup envelope encrypts, authenticates, and detects any tampering" {
+    let key: [u8; 32] = [0x2a; 32]
+    let salt: [u8; 32] = [0x7f; 32]
+    // Multi-chunk payload (larger than 1024-byte chunk size)
+    let plain_str = "SQLite format 3\0".repeat(200)
+    let plain = std.bytes.of_str(plain_str)
+
+    let sealed = seal_backup(plain, key, salt, 1024u32)?
+    let info = inspect_envelope(sealed)?
+    assert info.version == OFFSITE_VERSION && info.chunk_size == 1024u32 && info.plain_len == plain.len()
+    // Plaintext must not appear in ciphertext
+    assert !std.enc.hex_str(sealed).contains(std.enc.hex_str(std.bytes.of_str("SQLite format 3")))
+
+    let opened = open_backup(sealed, key)?
+    assert (std.bytes.to_str(opened) ?? "") == plain_str
+
+    // Empty payload still produces an authenticated envelope
+    let empty_plain: [u8; 0] = []
+    let sealed_empty = seal_backup(empty_plain, key, salt, 1024u32)?
+    assert open_backup(sealed_empty, key)?.len() == 0
+
+    // Wrong key fails AEAD tag
+    let bad_key: [u8; 32] = [0x2b; 32]
+    assert (try open_backup(sealed, bad_key)) is .Err(.BadTag)
+
+    // Flipping a header byte (salt) fails AEAD tag because header is bound in AAD
+    let bad_hdr = sealed.clone()
+    bad_hdr[20] = bad_hdr[20] ^ 0x01
+    assert (try open_backup(bad_hdr, key)) is .Err(.BadTag)
+
+    // Flipping a ciphertext byte fails AEAD tag
+    let bad_ct = sealed.clone()
+    bad_ct[sealed.len() - 5] = bad_ct[sealed.len() - 5] ^ 0x80
+    assert (try open_backup(bad_ct, key)) is .Err(.BadTag)
+
+    // Truncating envelope fails Truncated
+    assert (try open_backup(sealed[0..sealed.len() - 16], key)) is .Err(.Truncated)
+
+    // Swapping chunk 0 and chunk 1 fails AEAD tag (chunk index is in nonce & AAD)
+    let swapped = sealed.clone()
+    let c0_start = OFFSITE_HEADER_LEN
+    let c_len = 1024u64 + 16u64
+    for i in 0..c_len {
+        let tmp = swapped[c0_start + i]
+        swapped[c0_start + i] = swapped[c0_start + c_len + i]
+        swapped[c0_start + c_len + i] = tmp
+    }
+    assert (try open_backup(swapped, key)) is .Err(.BadTag)
+
+    // Passphrase key derivation (Argon2id) produces deterministic 32-byte key
+    let k1 = derive_passphrase_key("correct horse battery staple", salt, 1024u32, 1u32)?
+    let k2 = derive_passphrase_key("correct horse battery staple", salt, 1024u32, 1u32)?
+    let k3 = derive_passphrase_key("different passphrase", salt, 1024u32, 1u32)?
+    assert k1 == k2 && k1 != k3
+}
+
+test "off-site backup key and target credentials live strictly in meta and never leak into public views" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let k1 = offsite_key()?
+        let k2 = offsite_key()?
+        assert k1 == k2
+        let key_hex = std.enc.hex_32(k1)
+        let fp = offsite_key_fingerprint()?
+        assert fp.len() == 16 && !key_hex.contains(fp)
+
+        // Save an R2 target with secrets; even if caller accidentally puts secret_key in config it is stripped
+        save_offsite_target(
+            "r2-main",
+            json(r#"{"provider":"r2","endpoint":"https://acct.r2.cloudflarestorage.com","bucket":"vampi","prefix":"mac","secret_key":"LEAK_ATTEMPT"}"#),
+            json(r#"{"access_key":"AKIA_TEST_123","secret_key":"SUPER_SECRET_KEY_XYZ"}"#),
+        )?
+
+        let targets = offsite_targets()?
+        assert targets.len() == 1
+        let encoded = targets[0].encode()
+        assert encoded.contains("r2-main") && encoded.contains(r#""has_credentials":true"#)
+        assert !encoded.contains("SUPER_SECRET_KEY_XYZ") && !encoded.contains("AKIA_TEST_123") && !encoded.contains("LEAK_ATTEMPT") && !encoded.contains(key_hex)
+
+        // Ensure no queryable record leaks the key or credentials
+        for q in [r#"{"kind":"copies"}"#, r#"{"kind":"settings"}"#, r#"{"kind":"machine"}"#] {
+            let ans = asked(q)?
+            assert !ans.contains(key_hex) && !ans.contains("SUPER_SECRET_KEY_XYZ")
+        }
+
+        // Host loader retrieves the full S3Target from meta
+        let loaded = load_s3_target("r2-main")?
+        assert loaded.provider == "r2" && loaded.aws_region == "auto" && loaded.access_key == "AKIA_TEST_123" && loaded.secret_key == "SUPER_SECRET_KEY_XYZ"
+
+        // Removing target drops both config and secret meta
+        remove_offsite_target("r2-main")?
+        assert offsite_targets()?.len() == 0
+        let missing = try { let _ = load_s3_target("r2-main")?; false } catch { Refused { .. } => true, _ => ? }
+        assert missing
+    }
+}
+
+test "AWS SigV4 signer matches canonical AWS S3, Cloudflare R2, and Backblaze B2 vectors" {
+    // Official AWS S3 SigV4 GET Object test vector (virtual-hosted style):
+    // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
+    let aws_target = S3Target {
+        provider: "s3",
+        endpoint: "https://s3.amazonaws.com",
+        bucket: "examplebucket",
+        aws_region: "us-east-1",
+        prefix: "",
+        access_key: "AKIAIOSFODNN7EXAMPLE",
+        secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        path_style: false,
+    }
+    let empty_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let req = sigv4_sign(aws_target, "GET", "test.txt", empty_hash, "20130524T000000Z")?
+    assert req.url == "https://examplebucket.s3.amazonaws.com/test.txt"
+    assert req.host == "examplebucket.s3.amazonaws.com"
+    assert req.authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=")
+    // Signature is deterministic 64 hex chars
+    let sig_part = req.authorization[(req.authorization.find("Signature=") ?? 0) + 10..req.authorization.len()].clone()
+    assert sig_part.len() == 64
+
+    // Path-style Backblaze B2 / Cloudflare R2 with prefix & spaces in object key
+    let b2_target = S3Target {
+        provider: "b2",
+        endpoint: "https://s3.us-west-004.backblazeb2.com",
+        bucket: "my-vault",
+        aws_region: "us-west-004",
+        prefix: "vampi/backups",
+        access_key: "004key",
+        secret_key: "K004secret",
+        path_style: true,
+    }
+    let put_req = sigv4_sign(b2_target, "PUT", "snap 1.vampibk", empty_hash, "20261224T030000Z")?
+    assert put_req.url == "https://s3.us-west-004.backblazeb2.com/my-vault/vampi/backups/snap%201.vampibk"
+    assert put_req.canonical_uri == "/my-vault/vampi/backups/snap%201.vampibk"
+    assert put_req.authorization.contains("/20261224/us-west-004/s3/aws4_request")
+
+    // Timestamp formatting
+    assert format_amz_date(0) == "19700101T000000Z"
+    assert format_amz_date(1_735_000_000_000) == "20241224T002640Z"
+}

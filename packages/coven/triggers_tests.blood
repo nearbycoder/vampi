@@ -1,0 +1,152 @@
+namespace coven
+
+test "a record-only trigger fires immediately on add, put, and remove with where matching" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        keep_row("triggers", "done_log", r#"{"title":"Log completed tasks","kind":"tasks","ops":["put"],"where":{"status":"done"},"do":[{"add":"audit","fields":{"task":"{event.id}","title":"{record.title}","prev":"{before.status}"}}]}"#)?
+        // Record-only trigger requires no approval question
+        assert question()?.is_null()
+        let auto = automation("triggers", crypt.get("triggers", "done_log")? ?? empty())?
+        assert veins.str_at(auto, "status") == "on" && veins.str_at(auto, "icon") == "bolt" && veins.str_at(auto, "when") == "trigger"
+
+        // Add an open task -> does not match op "put" or status "done"
+        tap(r#"[{"add":"tasks","id":"t1","fields":{"title":"Ship","status":"open"}}]"#, mut fx)?
+        assert crypt.all("audit")?.len() == 0
+
+        // Put with status still open -> does not match where
+        tap(r#"[{"put":"tasks","id":"t1","fields":{"status":"in_progress"}}]"#, mut fx)?
+        assert crypt.all("audit")?.len() == 0
+
+        // Put with status done -> fires immediately!
+        tap(r#"[{"put":"tasks","id":"t1","fields":{"status":"done"}}]"#, mut fx)?
+        let logs = crypt.all("audit")?
+        assert logs.len() == 1
+        assert veins.str_at(logs[0], "task") == "t1"
+        assert veins.str_at(logs[0], "title") == "Ship"
+        assert veins.str_at(logs[0], "prev") == "in_progress"
+
+        // Trigger watching remove
+        keep_row("triggers", "rm_log", r#"{"title":"Log removed tasks","kind":"tasks","ops":["remove"],"do":[{"add":"trash","fields":{"was":"{before.title}"}}]}"#)?
+        tap(r#"[{"del":"tasks","id":"t1"}]"#, mut fx)?
+        let trash = crypt.all("trash")?
+        assert trash.len() == 1 && veins.str_at(trash[0], "was") == "Ship"
+    }
+}
+
+test "a trigger with ask or spell code requires Trusted approval and asks again when changed" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        keep_row("triggers", "escalate", r#"{"title":"Escalate urgent","kind":"tickets","ops":["add"],"where":{"priority":"urgent"},"do":[{"ask":"Triage ticket {record.title}"}]}"#)?
+        assert veins.str_at(question()?, "title").contains("Escalate urgent")
+        let auto = automation("triggers", crypt.get("triggers", "escalate")? ?? empty())?
+        assert veins.str_at(auto, "status") == "waiting"
+
+        // Mutate before approval -> does NOT fire
+        tap(r#"[{"add":"tickets","id":"k1","fields":{"title":"Outage","priority":"urgent"}}]"#, mut fx)?
+        assert started(fx).1 == 0
+
+        // Approve via Trusted button
+        let terms_hash = veins.str_at(auto, "terms")
+        press("{\"automation\":\"triggers/escalate\",\"task\":\"allow\",\"terms\":\"$terms_hash\"}", "{}", mut fx)?
+        assert question()?.is_null()
+
+        // Mutate after approval -> fires immediately!
+        tap(r#"[{"add":"tickets","id":"k2","fields":{"title":"DB down","priority":"urgent"}}]"#, mut fx)?
+        assert started(fx).1 == 1
+
+        // Editing `where` invalidates approval and asks again
+        keep_row("triggers", "escalate", r#"{"where":{"priority":"high"}}"#)?
+        assert !question()?.is_null()
+        tap(r#"[{"add":"tickets","id":"k3","fields":{"title":"Slow","priority":"high"}}]"#, mut fx)?
+        assert started(fx).1 == 1
+
+        // Trigger with spell `code` also requires approval and fires Effect.Cast once approved
+        keep_row("triggers", "script", r#"{"title":"Scripted","kind":"orders","ops":["add"],"code":"await vampi.put_records([{ kind: 'receipts', id: input.id, fields: { total: input.record.total } }]); return 'ok'"}"#)?
+        let script_auto = automation("triggers", crypt.get("triggers", "script")? ?? empty())?
+        assert veins.str_at(script_auto, "status") == "waiting"
+        let fx2: Vec<Effect> = []
+        tap(r#"[{"add":"orders","id":"o1","fields":{"total":42}}]"#, mut fx2)?
+        assert fx2.len() == 0
+
+        let st = veins.str_at(script_auto, "terms")
+        press("{\"automation\":\"triggers/script\",\"task\":\"allow\",\"terms\":\"$st\"}", "{}", mut fx2)?
+        fx2.clear()
+        tap(r#"[{"add":"orders","id":"o2","fields":{"total":99}}]"#, mut fx2)?
+        let _ = cast_all(fx2)?
+        assert crypt.get("receipts", "o2")? is .Some(_)
+        assert int_at(crypt.get("receipts", "o2")? ?? empty(), "total") == 99
+    }
+}
+
+test "cycle detection, re-entrancy depth guard, per-hour rate limit, and taint propagation hold" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        // Direct self-cycle: A writes to `ping`, watched by A
+        keep_row("triggers", "self_loop", r#"{"title":"Self loop","kind":"ping","ops":["add"],"do":[{"add":"ping","fields":{"from":"loop"}}]}"#)?
+        tap(r#"[{"add":"ping","id":"p0","fields":{"from":"you"}}]"#, mut fx)?
+        // Original + 1 triggered write, then cycle guard stops self_loop from re-entering itself
+        assert crypt.all("ping")?.len() == 2
+
+        // Mutual cycle: A (k1 -> k2) and B (k2 -> k1)
+        keep_row("triggers", "a_to_b", r#"{"title":"A to B","kind":"k1","ops":["add"],"do":[{"add":"k2","fields":{"step":"b"}}]}"#)?
+        keep_row("triggers", "b_to_a", r#"{"title":"B to A","kind":"k2","ops":["add"],"do":[{"add":"k1","fields":{"step":"a"}}]}"#)?
+        tap(r#"[{"add":"k1","id":"start","fields":{"step":"init"}}]"#, mut fx)?
+        // start(k1) -> a_to_b writes k2 -> b_to_a writes k1 -> a_to_b is already in `active`, stops!
+        assert crypt.all("k1")?.len() == 2 && crypt.all("k2")?.len() == 1
+
+        // Linear chain exceeding MAX_TRIGGER_DEPTH (4): c0 -> c1 -> c2 -> c3 -> c4 -> c5
+        keep_row("triggers", "c01", r#"{"title":"0->1","kind":"c0","ops":["add"],"do":[{"add":"c1","fields":{"v":1}}]}"#)?
+        keep_row("triggers", "c12", r#"{"title":"1->2","kind":"c1","ops":["add"],"do":[{"add":"c2","fields":{"v":2}}]}"#)?
+        keep_row("triggers", "c23", r#"{"title":"2->3","kind":"c2","ops":["add"],"do":[{"add":"c3","fields":{"v":3}}]}"#)?
+        keep_row("triggers", "c34", r#"{"title":"3->4","kind":"c3","ops":["add"],"do":[{"add":"c4","fields":{"v":4}}]}"#)?
+        keep_row("triggers", "c45", r#"{"title":"4->5","kind":"c4","ops":["add"],"do":[{"add":"c5","fields":{"v":5}}]}"#)?
+        tap(r#"[{"add":"c0","id":"seed","fields":{"v":0}}]"#, mut fx)?
+        assert crypt.all("c1")?.len() == 1
+        assert crypt.all("c4")?.len() == 1
+        // Depth 4 reached before c45 can run
+        assert crypt.all("c5")?.len() == 0
+
+        // Per-hour rate limit (`runs_hour`)
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"runs_hour":2}}]"#) == ""
+        keep_row("triggers", "limited", r#"{"title":"Limited","kind":"clicks","ops":["add"],"do":[{"add":"counted","fields":{"x":1}}]}"#)?
+        for i in 0..5 {
+            tap("[{\"add\":\"clicks\",\"id\":\"cl$i\",\"fields\":{\"n\":$i}}]", mut fx)?
+        }
+        assert crypt.all("counted")?.len() == 2
+        assert veins.str_at(tide("triggers", "limited")?, "why").contains("limit")
+
+        // Taint propagation: a record from a feed ("github") triggers a copy that carries "_from": ["github"]
+        keep_row("triggers", "mirror_pr", r#"{"title":"Mirror PR","kind":"prs","ops":["add"],"do":[{"add":"mirror","fields":{"title":"{record.title}"}}]}"#)?
+        keep_row("feeds", "prs", r#"{"title":"PRs","source":{"github":"my_prs"},"into":"prs","every":"2m","key":"{item.id}","fields":{"title":"{item.title}"}}"#)?
+        reply("once", mut fx)?
+        on_got("prs", .Items { items: [item("10", "Fix auth")], state: "s", wait_ms: 0 }, utc(), mut fx)?
+        let mirrored = crypt.all("mirror")?
+        assert mirrored.len() == 1
+        assert labels_of(mirrored[0]).contains("github")
+    }
+}
+
+test "an agent can write a trigger but never allow it or watch internal kinds" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let c = std.json.object()
+        c.push("title", text("Triggers"))
+        crypt.patch("chats", "r1", c.finish(), by("vampi"))?
+        let said = tool("put_records", r#"{"records":[{"kind":"triggers","id":"watch_tasks","fields":{"title":"Watch tasks","kind":"tasks","ops":["add"],"do":[{"ask":"Review new task"}]}}]}"#)?
+        assert !said.starts_with("refused") && said.contains("allows it")
+        assert !question()?.is_null()
+        // Cannot watch internal kinds
+        let bad = tool("put_records", r#"{"records":[{"kind":"triggers","id":"bad","fields":{"title":"Bad","kind":"asks","ops":["add"],"do":[{"add":"log","fields":{"x":1}}]}}]}"#)?
+        assert bad.starts_with("refused")
+        // Paused trigger cannot be resumed by agent
+        keep_row("triggers", "p1", r#"{"title":"P1","kind":"tasks","ops":["add"],"paused":true,"do":[{"add":"log","fields":{"x":1}}]}"#)?
+        assert tool("put_records", r#"{"records":[{"kind":"triggers","id":"p1","fields":{"paused":false}}]}"#)?.starts_with("refused")
+    }
+}

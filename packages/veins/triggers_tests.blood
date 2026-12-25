@@ -1,0 +1,73 @@
+namespace veins
+
+priv fn j(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+test "check_trigger accepts valid triggers and rejects invalid kinds, ops, and matchers" {
+    let good = j(r#"{"title":"Done tasks","kind":"tasks","ops":["add","put"],"where":{"status":"done","priority":{"$gte":2}}}"#)
+    assert check_trigger(good).len() == 0
+
+    let page_kind = j(r#"{"title":"Board cards","kind":"board/cards","ops":["put"]}"#)
+    assert check_trigger(page_kind).len() == 0
+
+    // Missing title / kind / ops
+    assert check_trigger(j(r#"{"kind":"tasks","ops":["add"]}"#)).len() > 0
+    assert check_trigger(j(r#"{"title":"X","ops":["add"]}"#)).len() > 0
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":[]}"#)).len() > 0
+    // Duplicate and unknown ops
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":["add","add"]}"#)).len() > 0
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":["delete"]}"#)).len() > 0
+    // Internal Vampi kinds cannot be watched
+    for forbidden in ["pages", "feeds", "crons", "triggers", "asks", "devices", "bonds", "settings", "copies", "pages/sub"] {
+        assert check_trigger(j("{\"title\":\"Bad\",\"kind\":\"$forbidden\",\"ops\":[\"add\"]}")).len() > 0
+    }
+    // Invalid where matchers
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":["put"],"where":"nope"}"#)).len() > 0
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":["put"],"where":{"_from":"github"}}"#)).len() > 0
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":["put"],"where":{"status":{"$bogus":1}}}"#)).len() > 0
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":["put"],"where":{"status":{"$changed":"yes"}}}"#)).len() > 0
+    assert check_trigger(j(r#"{"title":"X","kind":"tasks","ops":["put"],"where":{"status":{"$in":[]}}}"#)).len() > 0
+}
+
+test "trigger_matches evaluates kind, ops, scalar where, list where, and operators" {
+    let tr = j(r#"{"title":"Done","kind":"tasks","ops":["put"],"where":{"status":"done","priority":{"$gte":2},"status_prev":{"$exists":false}}}"#)
+    let before = j(r#"{"id":"t1","status":"open","priority":2}"#)
+    let after = j(r#"{"id":"t1","status":"done","priority":3}"#)
+    assert trigger_matches(tr, "tasks", "put", before, after)
+    assert !trigger_matches(tr, "notes", "put", before, after)
+    assert !trigger_matches(tr, "tasks", "add", .Null, after)
+    assert !trigger_matches(tr, "tasks", "put", before, j(r#"{"id":"t1","status":"done","priority":1}"#))
+
+    // List OR matcher and $changed
+    let tr2 = j(r#"{"title":"Status moved","kind":"tasks","ops":["put"],"where":{"status":["done","blocked"],"status":{"$changed":true}}}"#)
+    let tr_changed = j(r#"{"title":"Moved","kind":"tasks","ops":["put"],"where":{"status":{"$in":["done","blocked"],"$changed":true}}}"#)
+    assert trigger_matches(tr_changed, "tasks", "put", j(r#"{"status":"open"}"#), j(r#"{"status":"done"}"#))
+    assert !trigger_matches(tr_changed, "tasks", "put", j(r#"{"status":"done"}"#), j(r#"{"status":"done"}"#))
+    let _ = tr2
+
+    // Remove matches against `before`
+    let tr_rm = j(r#"{"title":"Removed urgent","kind":"tasks","ops":["remove"],"where":{"tag":{"$contains":"urgent"}}}"#)
+    assert trigger_matches(tr_rm, "tasks", "remove", j(r#"{"id":"t1","tag":"very-urgent"}"#), .Null)
+    assert !trigger_matches(tr_rm, "tasks", "remove", j(r#"{"id":"t1","tag":"low"}"#), .Null)
+
+    // $ne, $nin, $lt, $lte, $gt
+    let tr_cmp = j(r#"{"title":"Score","kind":"scores","ops":["add"],"where":{"score":{"$gt":10,"$lte":20},"kind":{"$ne":"test","$nin":["draft","skip"]}}}"#)
+    assert trigger_matches(tr_cmp, "scores", "add", .Null, j(r#"{"score":15,"kind":"prod"}"#))
+    assert trigger_matches(tr_cmp, "scores", "add", .Null, j(r#"{"score":20,"kind":"prod"}"#))
+    assert !trigger_matches(tr_cmp, "scores", "add", .Null, j(r#"{"score":10,"kind":"prod"}"#))
+    assert !trigger_matches(tr_cmp, "scores", "add", .Null, j(r#"{"score":15,"kind":"test"}"#))
+    assert !trigger_matches(tr_cmp, "scores", "add", .Null, j(r#"{"score":15,"kind":"draft"}"#))
+}
+
+test "trigger_event, fill_trigger_action, trigger_words, and trigger_fingerprint" {
+    let ev = trigger_event("tasks", "t1", "put", j(r#"{"id":"t1","status":"open","title":"Ship"}"#), j(r#"{"id":"t1","status":"done","title":"Ship"}"#))
+    let action = j(r#"{"add":"log","fields":{"msg":"{record.title} moved from {before.status} to {after.status} ({event.op} {event.kind}/{event.id})"}}"#)
+    let filled = fill_trigger_action(action, ev)
+    assert str_at(at(filled, "fields"), "msg") == "Ship moved from open to done (put tasks/t1)"
+
+    let t1 = j(r#"{"title":"A","kind":"tasks","ops":["add","put"],"where":{"status":"done"},"do":[{"add":"log"}]}"#)
+    let t2 = j(r#"{"title":"Renamed","kind":"tasks","ops":["add","put"],"where":{"status":"done"},"do":[{"add":"log"}]}"#)
+    let t3 = j(r#"{"title":"A","kind":"tasks","ops":["add","put"],"where":{"status":"open"},"do":[{"add":"log"}]}"#)
+    assert trigger_fingerprint(t1) == trigger_fingerprint(t2)
+    assert trigger_fingerprint(t1) != trigger_fingerprint(t3)
+    assert trigger_words(t1).contains("tasks") && trigger_words(t1).contains("added or changed") && trigger_words(t1).contains("status = done")
+}
