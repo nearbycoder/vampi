@@ -1,0 +1,73 @@
+namespace vampi_desktop
+
+priv fn sample_ask_note() -> DesktopNote {
+    DesktopNote {
+        id: "ntf1"
+        title: "Studio"
+        text: "Send a message to #launch & <team>?"
+        kind: "ask"
+        ask_id: "ask-42"
+        page: "/chat?chat=c2"
+        actions: [
+            ActionSpec { id: "once", label: "Allow once" }
+            ActionSpec { id: "no", label: "Deny" }
+        ]
+    }
+}
+
+test "ask_deep_link and open_deep_link produce safe protocol URIs" {
+    assert ask_deep_link("ask-42", "once") == "vampi://ask/ask-42/once"
+    assert ask_deep_link("a 1", "allow/once") == "vampi://ask/a%201/allow%2Fonce"
+    assert open_deep_link("/chat?chat=c2") == "vampi:/chat?chat=c2"
+    assert open_deep_link("questions") == "vampi:/questions"
+    assert open_deep_link("") == "vampi:/home"
+}
+
+test "Linux notify-send and gdbus builders emit freedesktop actionable notifications" {
+    let note = sample_ask_note()
+    let args = linux_notify_send_args(note)
+    assert args.contains("--app-name=Vampi")
+    assert args.contains("--wait")
+    assert args.contains("--urgency=critical")
+    assert args.contains("--action=once=Allow once")
+    assert args.contains("--action=no=Deny")
+    assert args[args.len() - 1] == "Send a message to #launch &amp; &lt;team&gt;?"
+
+    let gdbus = linux_gdbus_args(note)
+    assert gdbus.contains("org.freedesktop.Notifications.Notify")
+    assert gdbus.any({ a => a.contains("'once', 'Allow once'") && a.contains("'no', 'Deny'") })
+
+    assert parse_notify_send_output("once\n", note) == .Some("once")
+    assert parse_notify_send_output("default\n", note) == .Some("open")
+    assert parse_notify_send_output("unknown\n", note) is .None
+    assert parse_notify_send_output("", note) is .None
+    assert encode_actions_wire(note.actions) == "once\tAllow once\nno\tDeny"
+}
+
+test "macOS osascript bridge script includes displayNotification and vampi://ask protocol routing" {
+    let note = sample_ask_note()
+    let args = macos_osascript_args(note)
+    assert args.len() == 4 && args[0] == "-l" && args[1] == "JavaScript" && args[2] == "-e"
+    let script = args[3].clone()
+    assert script.contains("displayNotification")
+    assert script.contains("vampi://ask/ask-42/once")
+    assert script.contains("vampi://ask/ask-42/no")
+
+    let done = DesktopNote { id: "ntf2", title: "Studio · Build", text: "Background agent run finished.", kind: "agent_done", page: "/chat?chat=c1", actions: [ActionSpec { id: "open", label: "Open chat" }] }
+    let done_script = macos_notification_script(done)
+    assert done_script.contains("displayNotification") && !done_script.contains("displayAlert")
+}
+
+test "Windows Toast XML and PowerShell script escape XML and bind vampi://ask protocol actions" {
+    let note = sample_ask_note()
+    let xml = windows_toast_xml(note)
+    assert xml.contains("activationType=\"protocol\"")
+    assert xml.contains("launch=\"vampi:/chat?chat=c2\"")
+    assert xml.contains("<text>Send a message to #launch &amp; &lt;team&gt;?</text>")
+    assert xml.contains("content=\"Allow once\" activationType=\"protocol\" arguments=\"vampi://ask/ask-42/once\"")
+    assert xml.contains("content=\"Deny\" activationType=\"protocol\" arguments=\"vampi://ask/ask-42/no\"")
+
+    let ps = windows_powershell_script(note)
+    assert ps.contains("ToastNotificationManager")
+    assert ps.contains("CreateToastNotifier('Vampi')")
+}

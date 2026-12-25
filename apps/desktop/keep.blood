@@ -146,3 +146,46 @@ pub fn read_frame(dir: str) -> Frame needs { std.sys.Fs } {
 }
 priv fn size_at(v: std.json.Value, name: str) -> f32 { (match v.get_view(name) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 }).to_f32() }
 pub fn Frame.text(f: Frame) -> str { "{\"w\":${f.w},\"h\":${f.h}${if f.placed { ",\"x\":${f.x},\"y\":${f.y}" } else { "" }}}" }
+
+/// Sanitizes a floating window key (`page` id or `"quick-capture"`) for safe persistence in `floating_windows.json`.
+pub fn floating_key(raw: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+            out.push(c)
+        } else if c == '/' {
+            out.push('_')
+        }
+        if out.len() >= 80 { break }
+    }
+    let s = std.text.from_utf8_lossy(out)
+    if s.len() > 0 { s } else { "floating" }
+}
+
+/// Reads persisted bounds for floating window `id` from `dir/floating_windows.json`, falling back to `(default_w, default_h)`.
+pub fn read_floating_frame(dir: str, id: str, default_w: f32, default_h: f32) -> Frame needs { std.sys.Fs } {
+    let key = floating_key(id)
+    let f = Frame { w: default_w, h: default_h }
+    let v = std.json.Value.parse(read_or_none(std.path.join(dir, "floating_windows.json")) ?? "") ?? return f
+    let .Some(entry) = v.get_view(key) else { return f }
+    let (w, h) = (size_at(entry, "w"), size_at(entry, "h"))
+    if w >= 280.0 && h >= 220.0 && w <= 16000.0 && h <= 16000.0 { f.w = w; f.h = h }
+    if entry.get_view("x") is .Some(_) { f.x = size_at(entry, "x"); f.y = size_at(entry, "y"); f.placed = true }
+    f
+}
+
+/// Persists bounds for floating window `id` into `dir/floating_windows.json` while preserving other windows' entries.
+pub fn write_floating_frame(dir: str, id: str, frame: Frame) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key = floating_key(id)
+    let path = std.path.join(dir, "floating_windows.json")
+    let existing = std.json.Value.parse(read_or_none(path) ?? "") ?? std.json.Value.Null
+    let entries: Vec<str> = []
+    if existing is .Object { keys, values } {
+        for idx in 0..keys.len() {
+            if keys[idx] != key { entries.push("${quoted(keys[idx])}:${values[idx].encode()}") }
+        }
+    }
+    entries.push("${quoted(key)}:${frame.text()}")
+    write_private(path, "{${std.text.join(entries, ",")}}")?
+}

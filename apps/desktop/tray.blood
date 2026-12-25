@@ -1,0 +1,245 @@
+/// Cross-platform menu bar / system tray popover specification, global Quick-Capture hotkey (`Cmd+Shift+V` on macOS,
+/// `Ctrl+Shift+V` on Linux/Windows), platform integration helper scripts (macOS `NSStatusItem`, Linux StatusNotifier /
+/// AppIndicator, Windows `Shell_NotifyIcon`), and persisted tray settings.
+namespace vampi_desktop
+
+pub const QUICK_CAPTURE_WIDTH: f32 = 420.0
+pub const QUICK_CAPTURE_HEIGHT: f32 = 520.0
+pub const HOTKEY_MACOS: str = "Cmd+Shift+V"
+pub const HOTKEY_OTHER: str = "Ctrl+Shift+V"
+
+/// One entry in the native menu bar / system tray popup menu.
+@derive(Eq)
+pub struct TrayMenuItem {
+    id: str
+    label: str
+    shortcut: str = ""
+    command: str = ""
+    separator: bool = false
+}
+
+/// Parsed global shortcut chord (`Cmd+Shift+V` / `Ctrl+Shift+V`).
+@derive(Eq)
+pub struct HotkeyBinding {
+    cmd: bool = false
+    ctrl: bool = false
+    shift: bool = false
+    alt: bool = false
+    key: str = ""
+}
+
+/// Full configuration for Vampi's menu bar / system tray popover and global hotkey.
+pub struct TrayConfig {
+    enabled: bool = true
+    tooltip: str = "Vampi"
+    icon_name: str = "vampi"
+    hotkey: str = HOTKEY_OTHER
+    popover_width: u32 = 420
+    popover_height: u32 = 520
+    items: Vec<TrayMenuItem> = []
+}
+
+/// Returns the default global Quick-Capture shortcut for `os`.
+pub fn hotkey_for(os: std.os.Os) -> str {
+    if os is .MacOs { HOTKEY_MACOS.clone() } else { HOTKEY_OTHER.clone() }
+}
+
+/// Builds the default tray menu & popover config for `os`.
+pub fn default_tray_config(os: std.os.Os) -> TrayConfig {
+    let hk = hotkey_for(os)
+    TrayConfig {
+        enabled: true
+        tooltip: "Vampi — Quick Capture ($hk)"
+        icon_name: "vampi"
+        hotkey: hk.clone()
+        popover_width: 420
+        popover_height: 520
+        items: [
+            TrayMenuItem { id: "quick_capture", label: "Quick Capture", shortcut: hk, command: "--quick-capture" }
+            TrayMenuItem { id: "open", label: "Open Vampi", command: "vampi:/home" }
+            TrayMenuItem { id: "sep1", label: "", separator: true }
+            TrayMenuItem { id: "questions", label: "Waiting for you", command: "vampi:/questions" }
+            TrayMenuItem { id: "new_chat", label: "New Chat", command: "vampi:/chat?chat=new" }
+            TrayMenuItem { id: "sep2", label: "", separator: true }
+            TrayMenuItem { id: "settings", label: "Settings", command: "vampi:/settings" }
+            TrayMenuItem { id: "safe", label: "Safe Mode", command: "--safe" }
+            TrayMenuItem { id: "quit", label: "Quit Vampi", command: "--quit" }
+        ]
+    }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn ascii_upper(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push(if c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Parses a shortcut string such as `"Cmd+Shift+V"` or `"Ctrl+Shift+V"`.
+pub fn parse_hotkey(spec: str) -> Option<HotkeyBinding> {
+    let s = spec.trim().clone()
+    if s.len() == 0 { return .None }
+    let b = HotkeyBinding {}
+    for raw in s.split("+") {
+        let tok = ascii_lower(raw.trim().clone())
+        if tok.len() == 0 { return .None }
+        match tok {
+            "cmd" | "command" | "meta" | "super" => b.cmd = true
+            "ctrl" | "control" => b.ctrl = true
+            "shift" => b.shift = true
+            "alt" | "opt" | "option" => b.alt = true
+            other => {
+                if b.key.len() > 0 { return .None }
+                b.key = other
+            }
+        }
+    }
+    if b.key.len() == 0 || !(b.cmd || b.ctrl || b.alt) { return .None }
+    .Some(b)
+}
+
+/// Formats a [[HotkeyBinding]] back into canonical display form.
+pub fn HotkeyBinding.label(b: HotkeyBinding) -> str {
+    let parts: Vec<str> = []
+    if b.cmd { parts.push("Cmd") }
+    if b.ctrl { parts.push("Ctrl") }
+    if b.shift { parts.push("Shift") }
+    if b.alt { parts.push("Alt") }
+    parts.push(if b.key.len() == 1 { ascii_upper(b.key) } else { b.key.clone() })
+    std.text.join(parts, "+")
+}
+
+/// True when a key press matches this binding.
+pub fn HotkeyBinding.matches(b: HotkeyBinding, key: str, cmd: bool, ctrl: bool, shift: bool, alt: bool) -> bool {
+    let k = ascii_lower(key.trim().clone())
+    b.key == k && b.cmd == cmd && b.ctrl == ctrl && b.shift == shift && b.alt == alt
+}
+
+/// True when the in-app key event matches the platform's global Quick-Capture shortcut (`Cmd+Shift+V` / `Ctrl+Shift+V`).
+pub fn is_quick_capture_key(os: std.os.Os, key_name: str, cmd: bool, ctrl: bool, shift: bool, alt: bool) -> bool {
+    let .Some(b) = parse_hotkey(hotkey_for(os)) else { return false }
+    // On Linux/Windows the toolkit exposes Control on `cmd` in `mac_mods`, so check either `ctrl` or `cmd` for non-Mac.
+    if os is .MacOs { b.matches(key_name, cmd, ctrl, shift, alt) }
+    else { b.matches(key_name, false, ctrl || cmd, shift, alt) }
+}
+
+// ---- Platform tray & global shortcut helper scripts/configs
+
+/// macOS `NSStatusItem` + global `Cmd+Shift+V` hotkey bridge script (JXA / ObjC AppKit).
+pub fn macos_tray_script(cfg: TrayConfig, bin: str) -> str {
+    let exe = bin.replace("\\", "\\\\").replace("\"", "\\\"")
+    let out = "ObjC.import('Cocoa');\n"
+    out.push("const bar = $$.NSStatusBar.systemStatusBar;\n")
+    out.push("const item = bar.statusItemWithLength($$.NSVariableStatusItemLength);\n")
+    out.push("item.button.title = 'V';\n")
+    out.push("item.button.toolTip = '${cfg.tooltip.replace("'", "\\'")}';\n")
+    out.push("const menu = $$.NSMenu.alloc.init;\n")
+    for m in cfg.items {
+        if m.separator {
+            out.push("menu.addItem($$.NSMenuItem.separatorItem);\n")
+        } else {
+            let lbl = m.label.replace("'", "\\'")
+            let cmd = m.command.replace("'", "\\'")
+            out.push("// action: $exe $cmd\n")
+            out.push("menu.addItemWithTitleActionKeyEquivalent('$lbl', 'vampiTrayAct:', '${if m.id == "quick_capture" { "V" } else { "" }}');\n")
+        }
+    }
+    out.push("item.menu = menu;\n")
+    out.push("// Global hotkey ${cfg.hotkey}: NSEvent.addGlobalMonitorForEventsMatchingMask -> spawn \"$exe\" --quick-capture\n")
+    out
+}
+
+/// Linux StatusNotifierItem / AppIndicator3 tray helper script with menu items launching `bin`.
+pub fn linux_tray_script(cfg: TrayConfig, bin: str) -> str {
+    let exe = bin.replace("\\", "\\\\").replace("'", "\\'")
+    let out = "#!/usr/bin/env python3\n"
+    out.push("# Vampi system tray (StatusNotifierItem / AyatanaAppIndicator3)\n")
+    out.push("import subprocess, gi\n")
+    out.push("gi.require_version('Gtk', '3.0')\n")
+    out.push("from gi.repository import Gtk\n")
+    out.push("try:\n    gi.require_version('AyatanaAppIndicator3', '0.1')\n    from gi.repository import AyatanaAppIndicator3 as AppIndicator3\nexcept Exception:\n    gi.require_version('AppIndicator3', '0.1')\n    from gi.repository import AppIndicator3\n")
+    out.push("ind = AppIndicator3.Indicator.new('vampi', '${cfg.icon_name}', AppIndicator3.IndicatorCategory.APPLICATION_STATUS)\n")
+    out.push("ind.set_status(AppIndicator3.IndicatorStatus.ACTIVE)\n")
+    out.push("menu = Gtk.Menu()\n")
+    for m in cfg.items {
+        if m.separator {
+            out.push("menu.append(Gtk.SeparatorMenuItem())\n")
+        } else if m.id == "quit" {
+            out.push("mi = Gtk.MenuItem(label='${m.label.replace("'", "\\'")}'); mi.connect('activate', lambda *_: Gtk.main_quit()); menu.append(mi)\n")
+        } else {
+            let lbl = if m.shortcut.len() > 0 { "${m.label} (${m.shortcut})" } else { m.label.clone() }
+            out.push("mi = Gtk.MenuItem(label='${lbl.replace("'", "\\'")}'); mi.connect('activate', lambda *_: subprocess.Popen(['$exe', '${m.command.replace("'", "\\'")}'])); menu.append(mi)\n")
+        }
+    }
+    out.push("menu.show_all(); ind.set_menu(menu); Gtk.main()\n")
+    out
+}
+
+/// Linux desktop action & XDG GlobalShortcuts binding snippet for `Ctrl+Shift+V` -> `vampi --quick-capture`.
+pub fn linux_quick_capture_desktop(bin: str) -> str {
+    "[Desktop Entry]\nType=Application\nName=Vampi Quick Capture\nComment=Jot a note, ask an agent, or glance at a pinned mini-app\nExec=$bin --quick-capture\nIcon=vampi\nCategories=Utility;\nNoDisplay=true\nX-KDE-GlobalAccel-CommandShortcut=true\nX-Vampi-Shortcut=Ctrl+Shift+V\n"
+}
+
+/// Windows PowerShell `Shell_NotifyIcon` (`System.Windows.Forms.NotifyIcon`) + global `RegisterHotKey` (`Ctrl+Shift+V`) script.
+pub fn windows_tray_script(cfg: TrayConfig, bin: str) -> str {
+    let exe = bin.replace("'", "''")
+    let out = "Add-Type -AssemblyName System.Windows.Forms\n"
+    out.push("Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);' -Name VampiWin32 -Namespace Vampi\n")
+    out.push("# RegisterHotKey MOD_CONTROL (0x0002) | MOD_SHIFT (0x0004), VK_V (0x56) -> ${cfg.hotkey}\n")
+    out.push("$$tray = New-Object System.Windows.Forms.NotifyIcon\n")
+    out.push("$$tray.Text = '${cfg.tooltip.replace("'", "''")}'\n")
+    out.push("$$tray.Visible = $$true\n")
+    out.push("$$menu = New-Object System.Windows.Forms.ContextMenuStrip\n")
+    for m in cfg.items {
+        if m.separator {
+            out.push("[void]$$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))\n")
+        } else if m.id == "quit" {
+            out.push("[void]$$menu.Items.Add('${m.label.replace("'", "''")}', $$null, { $$tray.Visible = $$false; [System.Windows.Forms.Application]::Exit() })\n")
+        } else {
+            let lbl = m.label.replace("'", "''")
+            let cmd = m.command.replace("'", "''")
+            out.push("[void]$$menu.Items.Add('$lbl', $$null, { Start-Process -FilePath '$exe' -ArgumentList '$cmd' })\n")
+        }
+    }
+    out.push("$$tray.ContextMenuStrip = $$menu\n")
+    out.push("$$tray.Add_DoubleClick({ Start-Process -FilePath '$exe' -ArgumentList '--quick-capture' })\n")
+    out.push("[System.Windows.Forms.Application]::Run()\n")
+    out
+}
+
+/// Serializes `TrayConfig` to JSON for persistence in `tray.json`.
+pub fn TrayConfig.json(cfg: TrayConfig) -> str {
+    "{\"enabled\":${cfg.enabled},\"hotkey\":${quoted(cfg.hotkey)},\"popover_width\":${cfg.popover_width},\"popover_height\":${cfg.popover_height}}"
+}
+
+/// Reads persisted tray configuration from `dir/tray.json`, falling back to OS defaults.
+pub fn read_tray_config(dir: str, os: std.os.Os) -> TrayConfig needs { std.sys.Fs } {
+    let cfg = default_tray_config(os)
+    let raw = read_or_none(std.path.join(dir, "tray.json")) ?? ""
+    if raw.len() == 0 { return cfg }
+    let v = std.json.Value.parse(raw) ?? return cfg
+    if v.get_view("enabled") is .Some(e) { if e is .Bool { value } { cfg.enabled = value } }
+    let hk = word_at(v, "hotkey")
+    if hk.len() > 0 && parse_hotkey(hk) is .Some(b) { cfg.hotkey = b.label() }
+    let pw = size_at(v, "popover_width")
+    let ph = size_at(v, "popover_height")
+    if pw >= 300.0 && pw <= 1200.0 { cfg.popover_width = pw.to_u32() }
+    if ph >= 300.0 && ph <= 1200.0 { cfg.popover_height = ph.to_u32() }
+    cfg
+}
+
+/// Writes `TrayConfig` atomically to `dir/tray.json`.
+pub fn write_tray_config(dir: str, cfg: TrayConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_private(std.path.join(dir, "tray.json"), cfg.json())?
+}

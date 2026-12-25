@@ -40,6 +40,8 @@ static struct {
 static void *bus;
 static uint64_t window;
 static atomic_uint look;
+static pthread_mutex_t note_mu = PTHREAD_MUTEX_INITIALIZER;
+static char last_note_action[256];
 
 static bool load(void) {
     void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
@@ -108,6 +110,7 @@ static void ask(const char *space, const char *key) {
 static void *watch(void *none) {
     (void)none;
     d.bus_add_match(bus, "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'", NULL);
+    d.bus_add_match(bus, "type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'", NULL);
     ask("org.freedesktop.appearance", "color-scheme");
     ask("org.gnome.desktop.interface", "enable-animations");
     ask("org.kde.kdeglobals.KDE", "AnimationDurationFactor");
@@ -120,6 +123,22 @@ static void *watch(void *none) {
                 const char *space = "", *key = "";
                 d.basic(&in, &space);
                 if (d.next(&in) && d.type(&in) == 's') { d.basic(&in, &key); if (d.next(&in)) heard(space, key, &in); }
+            } else if (d.is_signal(m, "org.freedesktop.Notifications", "ActionInvoked") && d.init(m, &in) && d.type(&in) == 'u') {
+                uint32_t nid = 0;
+                d.basic(&in, &nid);
+                if (d.next(&in) && d.type(&in) == 's') {
+                    const char *act = "";
+                    d.basic(&in, &act);
+                    if (act && act[0]) {
+                        pthread_mutex_lock(&note_mu);
+                        size_t n = strlen(act);
+                        if (n >= sizeof last_note_action) n = sizeof last_note_action - 1;
+                        memcpy(last_note_action, act, n);
+                        last_note_action[n] = 0;
+                        pthread_mutex_unlock(&note_mu);
+                        (void)blood_ui_post_event(window, EVENT_NOTE, 0, (int64_t)nid, 0);
+                    }
+                }
             }
             d.unref(m);
         }
@@ -181,10 +200,10 @@ static void *tell(void *m) {
     d.unref(m);
     return NULL;
 }
-uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len) {
+uint64_t vampi_os_notify_action(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len, const uint8_t *actions, uint64_t actions_len) {
     if (!bus) return 0;
     void *m = d.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify");
-    char *head = text_of(title, title_len), *body = text_of(text, text_len);
+    char *head = text_of(title, title_len), *body = text_of(text, text_len), *acts = text_of(actions, actions_len);
     if (m && head && body) {
         const char *app = "Vampi", *icon = "vampi", *hint = "desktop-entry", *entry = "vampi";
         uint32_t old = 0;
@@ -197,6 +216,22 @@ uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t
         d.append(&in, 's', &head);
         d.append(&in, 's', &body);
         d.open(&in, 'a', "s", &list);
+        if (acts && acts[0]) {
+            char *p = acts;
+            while (*p) {
+                char *nl = strchr(p, '\n');
+                if (nl) *nl = 0;
+                char *tab = strchr(p, '\t');
+                if (tab && tab > p && tab[1]) {
+                    *tab = 0;
+                    const char *id = p, *label = tab + 1;
+                    d.append(&list, 's', &id);
+                    d.append(&list, 's', &label);
+                }
+                if (!nl) break;
+                p = nl + 1;
+            }
+        }
         d.close(&in, &list);
         d.open(&in, 'a', "{sv}", &list);
         d.open(&list, 'e', NULL, &pair);
@@ -213,7 +248,22 @@ uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t
     if (m) d.unref(m);
     free(head);
     free(body);
+    free(acts);
     return 1;
+}
+uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len) {
+    return vampi_os_notify_action(title, title_len, text, text_len, (const uint8_t *)"", 0);
+}
+uint64_t vampi_os_note_action(uint8_t *out, uint64_t cap) {
+    char buf[256];
+    pthread_mutex_lock(&note_mu);
+    size_t n = strlen(last_note_action);
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, last_note_action, n);
+    buf[n] = 0;
+    last_note_action[0] = 0;
+    pthread_mutex_unlock(&note_mu);
+    return n ? give(out, cap, buf) : 0;
 }
 // A link comes with the start here, or from a second one by way of the first.
 uint64_t vampi_os_given(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0; }

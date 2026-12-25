@@ -1,0 +1,262 @@
+/// Platform actionable native OS notification builders and background dispatcher for Linux (`notify-send --action` / `gdbus`),
+/// macOS (`osascript` / UserNotifications bridge), and Windows (PowerShell Toast XML with `vampi://ask/<id>/<answer>` protocol).
+namespace vampi_desktop
+
+/// One interactive button on a native desktop notification.
+@derive(Eq)
+pub struct ActionSpec { id: str, label: str }
+
+/// Complete desktop notification payload mirrored from [[vampi_client.core.Order.NotifyAction]].
+pub struct DesktopNote {
+    id: str
+    title: str
+    text: str
+    kind: str = "notice"
+    ask_id: str = ""
+    page: str = ""
+    actions: Vec<ActionSpec> = []
+}
+
+/// Deep-link URL for answering a permission ask from an OS notification action (`vampi://ask/<id>/<answer>`).
+pub fn ask_deep_link(ask_id: str, action_id: str) -> str {
+    "vampi://ask/${url_part(ask_id)}/${url_part(action_id)}"
+}
+
+/// Deep-link URL for opening a Vampi page from an OS notification body (`vampi:/...`).
+pub fn open_deep_link(page: str) -> str {
+    let p = page.trim().clone()
+    if p.len() == 0 { return "vampi:/home" }
+    if p.starts_with("vampi:") { return p }
+    if p.starts_with("/") { "vampi:$p" } else { "vampi:/$p" }
+}
+
+/// Deep-link URL for a specific action on `note`.
+pub fn action_deep_link(note: DesktopNote, action_id: str) -> str {
+    if note.kind == "ask" && note.ask_id.len() > 0 && action_id != "open" && action_id != "dismiss" {
+        return ask_deep_link(note.ask_id, action_id)
+    }
+    open_deep_link(note.page)
+}
+
+priv fn url_part(s: str) -> str {
+    let out: Vec<u8> = []
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' {
+            out.push(b)
+        } else {
+            out.push('%')
+            out.push(hex.byte((b >> 4).to_u64()))
+            out.push(hex.byte((b & 15).to_u64()))
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Escapes Pango/HTML markup characters for Linux notification bodies.
+pub fn escape_linux_markup(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+/// Escapes XML text and attribute values for Windows Toast XML.
+pub fn escape_xml(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+}
+
+/// Escapes a single-quoted GVariant string literal for `gdbus`.
+priv fn escape_gvariant(s: str) -> str {
+    s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+}
+
+/// Escapes a double-quoted JS string literal for macOS JXA `osascript`.
+priv fn escape_js_str(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "")
+}
+
+/// Encodes actions as `id\tlabel\n` lines for the native D-Bus C helper (`OsHost.notify_action`).
+pub fn encode_actions_wire(actions: Vec<ActionSpec>) -> str {
+    let lines: Vec<str> = []
+    for a in actions {
+        let id = a.id.replace("\t", " ").replace("\n", " ")
+        let label = a.label.replace("\t", " ").replace("\n", " ")
+        if id.len() > 0 && label.len() > 0 { lines.push("$id\t$label") }
+    }
+    std.text.join(lines, "\n")
+}
+
+// ---- Linux: notify-send --action & gdbus
+
+/// Builds `notify-send` command arguments supporting freedesktop actionable buttons (`--action=id=label --wait`).
+pub fn linux_notify_send_args(note: DesktopNote) -> Vec<str> {
+    let args: Vec<str> = [
+        "--app-name=Vampi"
+        "--icon=vampi"
+        "--hint=string:desktop-entry:vampi"
+    ]
+    if note.kind == "ask" { args.push("--urgency=critical") }
+    if note.actions.len() > 0 {
+        args.push("--wait")
+        args.push("--action=default=Open")
+        for a in note.actions {
+            let id = a.id.replace("=", "_").replace("\n", "")
+            let label = a.label.replace("\n", " ")
+            if id.len() > 0 && label.len() > 0 { args.push("--action=$id=$label") }
+        }
+    }
+    args.push("--")
+    args.push(if note.title.len() > 0 { note.title.clone() } else { "Vampi" })
+    args.push(escape_linux_markup(note.text))
+    args
+}
+
+/// Builds `gdbus call` arguments for `org.freedesktop.Notifications.Notify` with action pairs and desktop-entry hint.
+pub fn linux_gdbus_args(note: DesktopNote) -> Vec<str> {
+    let action_items: Vec<str> = []
+    if note.actions.len() > 0 {
+        action_items.push("'default'")
+        action_items.push("'Open'")
+        for a in note.actions {
+            action_items.push("'${escape_gvariant(a.id)}'")
+            action_items.push("'${escape_gvariant(a.label)}'")
+        }
+    }
+    let actions_arg = if action_items.len() > 0 { "[${std.text.join(action_items, ", ")}]" } else { "@as []" }
+    let urgency = if note.kind == "ask" { "2" } else { "1" }
+    let hints = "{'desktop-entry': <'vampi'>, 'urgency': <byte $urgency>}"
+    [
+        "call", "--session"
+        "--dest", "org.freedesktop.Notifications"
+        "--object-path", "/org/freedesktop/Notifications"
+        "--method", "org.freedesktop.Notifications.Notify"
+        "Vampi", "0", "vampi"
+        if note.title.len() > 0 { note.title.clone() } else { "Vampi" }
+        escape_linux_markup(note.text)
+        actions_arg
+        hints
+        "-1"
+    ]
+}
+
+/// Parses stdout from `notify-send --wait --action=...` into a recognized action id (`default` -> `open`).
+pub fn parse_notify_send_output(stdout: str, note: DesktopNote) -> Option<str> {
+    let chosen = stdout.trim().clone()
+    if chosen.len() == 0 { return .None }
+    if chosen == "default" { return .Some("open") }
+    for a in note.actions { if a.id == chosen { return .Some(chosen) } }
+    .None
+}
+
+// ---- macOS: osascript / UserNotifications bridge
+
+/// Builds a macOS JXA (`osascript -l JavaScript`) notification bridge script.
+/// Displays a notification via StandardAdditions / NSUserNotification and, for actionable permission asks with
+/// actions, surfaces interactive confirmation buttons and routes chosen actions to `vampi://ask/<id>/<answer>`.
+pub fn macos_notification_script(note: DesktopNote) -> str {
+    let title = escape_js_str(if note.title.len() > 0 { note.title.clone() } else { "Vampi" })
+    let body = escape_js_str(note.text)
+    let subtitle = escape_js_str(match note.kind { "ask" => "Permission needed", "agent_done" => "Agent finished", "automation" => "Automation", _ => "Vampi" })
+    if note.kind == "ask" && note.actions.len() > 0 {
+        let primary = note.actions[0].clone()
+        let secondary = if note.actions.len() > 1 { note.actions[1].clone() } else { ActionSpec { id: "no", label: "Deny" } }
+        let p_url = escape_js_str(action_deep_link(note, primary.id))
+        let s_url = escape_js_str(action_deep_link(note, secondary.id))
+        let out = "ObjC.import('Foundation'); ObjC.import('AppKit'); "
+        out.push("const app = Application.currentApplication(); app.includeStandardAdditions = true; ")
+        out.push("app.displayNotification(\"$body\", { withTitle: \"$title\", subtitle: \"$subtitle\", soundName: \"default\" }); ")
+        out.push("const res = app.displayAlert(\"$title\", { message: \"$body\", buttons: [\"${escape_js_str(secondary.label)}\", \"${escape_js_str(primary.label)}\"], defaultButton: \"${escape_js_str(primary.label)}\", cancelButton: \"${escape_js_str(secondary.label)}\", givingUpAfter: 30 }); ")
+        out.push("if (!res.gaveUp) { const url = res.buttonReturned === \"${escape_js_str(primary.label)}\" ? \"$p_url\" : \"$s_url\"; $$.NSWorkspace.sharedWorkspace.openURL($$.NSURL.URLWithString(url)); }")
+        return out
+    }
+    let out = "const app = Application.currentApplication(); app.includeStandardAdditions = true; "
+    out.push("app.displayNotification(\"$body\", { withTitle: \"$title\", subtitle: \"$subtitle\", soundName: \"default\" });")
+    out
+}
+
+pub fn macos_osascript_args(note: DesktopNote) -> Vec<str> {
+    ["-l", "JavaScript", "-e", macos_notification_script(note)]
+}
+
+// ---- Windows: PowerShell Toast XML with `vampi://ask/<id>/<answer>` protocol
+
+/// Builds Windows Toast XML with protocol-activated action buttons (`vampi://ask/<id>/<answer>`).
+pub fn windows_toast_xml(note: DesktopNote) -> str {
+    let launch = escape_xml(open_deep_link(note.page))
+    let title = escape_xml(if note.title.len() > 0 { note.title.clone() } else { "Vampi" })
+    let body = escape_xml(note.text)
+    let xml = "<toast activationType=\"protocol\" launch=\"$launch\">"
+    xml.push("<visual><binding template=\"ToastGeneric\">")
+    xml.push("<text>$title</text>")
+    xml.push("<text>$body</text>")
+    xml.push("</binding></visual>")
+    if note.actions.len() > 0 {
+        xml.push("<actions>")
+        for a in note.actions {
+            if a.id == "dismiss" {
+                xml.push("<action content=\"${escape_xml(a.label)}\" activationType=\"system\" arguments=\"dismiss\" />")
+            } else {
+                let target = escape_xml(action_deep_link(note, a.id))
+                xml.push("<action content=\"${escape_xml(a.label)}\" activationType=\"protocol\" arguments=\"$target\" />")
+            }
+        }
+        xml.push("</actions>")
+    }
+    xml.push("</toast>")
+    xml
+}
+
+/// Builds a PowerShell command that displays [[windows_toast_xml]] via WinRT `ToastNotificationManager`.
+pub fn windows_powershell_script(note: DesktopNote) -> str {
+    let xml = windows_toast_xml(note).replace("'", "''")
+    let out = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; "
+    out.push("[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; ")
+    out.push("$$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; ")
+    out.push("$$xml.LoadXml('$xml'); ")
+    out.push("$$toast = New-Object Windows.UI.Notifications.ToastNotification $$xml; ")
+    out.push("[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Vampi').Show($$toast)")
+    out
+}
+
+pub fn windows_powershell_args(note: DesktopNote) -> Vec<str> {
+    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", windows_powershell_script(note)]
+}
+
+// ---- Background execution
+
+/// Dispatches an actionable OS notification on a background worker thread and posts [[News.NoteAction]] back when an action is chosen.
+pub fn dispatch_desktop_note(note: DesktopNote, os: std.os.Os, news: std.sync.Channel<News>) needs { Wake, std.sys.Process } {
+    match os {
+        .Linux => {
+            if run_linux_notify_send(note, news) { return }
+            let cmd = std.sys.command("gdbus")
+            cmd.args = linux_gdbus_args(note)
+            std.sys.timeout(mut cmd, 15_000_000_000)
+            let _ = try std.sys.Process.run_status(cmd)
+        }
+        .MacOs => {
+            let cmd = std.sys.command("/usr/bin/osascript")
+            cmd.args = macos_osascript_args(note)
+            std.sys.timeout(mut cmd, 35_000_000_000)
+            let _ = try std.sys.Process.run_status(cmd)
+        }
+        .Windows => {
+            let cmd = std.sys.command("powershell.exe")
+            cmd.args = windows_powershell_args(note)
+            std.sys.timeout(mut cmd, 15_000_000_000)
+            let _ = try std.sys.Process.run_status(cmd)
+        }
+        _ => {}
+    }
+}
+
+priv fn run_linux_notify_send(note: DesktopNote, news: std.sync.Channel<News>) -> bool needs { Wake, std.sys.Process } {
+    let cmd = std.sys.command("notify-send")
+    cmd.args = linux_notify_send_args(note)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { _ => return false }
+    if !(out.status is .Code { code: 0 }) { return false }
+    if parse_notify_send_output(out.stdout, note) is .Some(action) {
+        tell(news, .NoteAction { id: note.id.clone(), action })
+    }
+    true
+}

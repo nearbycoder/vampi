@@ -50,12 +50,16 @@ export function useFrame() {
   const [bar, setBar] = useState(false)
   const [menu, setMenu] = useState('')
   const [browse, setBrowse] = useState(false)
+  const [split, setSplit] = useState('')
+  const [splitMenu, setSplitMenu] = useState(false)
   const here = useRecord('session', 'this'), broken = useRecord('pages', idOf(app.page.id))?.broken
+  const allPages = useRecords('pages', { sort: 'order' }).filter(p => !p.hidden && !p.ships)
   const phone = screen.narrow, roomy = screen.width >= 1100, at = idOf(app.page.id)
   const alone = at === 'chat'
-  const go = (id, params) => { setBrowse(false); setOver(''); setMenu(''); app.open(id, params) }
+  const go = (id, params) => { setBrowse(false); setOver(''); setMenu(''); setSplitMenu(false); app.open(id, params) }
+  const defaultSplit = () => allPages.find(p => p.id !== at)?.id ?? (at === 'home' ? 'chat' : 'home')
   return {
-    phone, roomy, at, bar, menu, over, chat, browse,
+    phone, roomy, at, bar, menu, over, chat, browse, split, splitMenu,
     // How high the page is: `h`, or what is left while a line about the page or the server stands over it, or the page bar under it.
     room: h => (bar || broken || here?.trying || (here && !['online', 'connecting'].includes(here.link)) ? 'fill' : h),
     // What stands at the left and at the right of the page, for what is laid over the middle of it. A frame says so in `edges`.
@@ -63,13 +67,18 @@ export function useFrame() {
     // The chat has its own list beside it when there is room, so the sidebar leaves it out then.
     listed: alone && screen.width - 244 >= 1000,
     title: app.page.title || 'Untitled', slim: side === 'slim' || (!side && screen.width < 900), docked: dock && !alone && !phone,
-    go, setMenu, setOver, setBrowse, setChat, setDock,
+    go, setMenu, setOver, setBrowse, setChat, setDock, setSplit, setSplitMenu,
     setBar: on => { setBar(on); setMenu(''); if (!on) app.do('pick', { on: false }) },
     fold: slim => setSide(slim ? 'slim' : 'open'),
     // A chat opens beside the page when that is where chats are, and alone otherwise.
     openChat: id => { if (dock && !alone && !phone) { setChat(id); setBrowse(false) } else go('chat', { chat: id }) },
     newChat: () => { if (dock && !alone && !phone) setChat('new'); else go('chat', { chat: 'new' }) },
     toggleChat: () => (phone || alone ? go(alone ? 'home' : 'chat', {}) : setDock(!dock)),
+    toggleSplit: () => { if (phone) return; setSplitMenu(false); setSplit(split ? '' : defaultSplit()) },
+    openSplit: id => { if (phone) return; setSplitMenu(false); setSplit(id || defaultSplit()) },
+    closeSplit: () => { setSplit(''); setSplitMenu(false) },
+    swapSplit: () => { if (!split) return; const other = split; setSplitMenu(false); setSplit(at); app.open(other) },
+    popout: (id = at, alwaysOnTop = true) => app.do('popout', { page: id, alwaysOnTop }),
     select: () => { setBar(true); app.do('pick', { on: !app.picking }) },
   }
 }
@@ -83,7 +92,7 @@ export function useCommands(frame, list) {
 }
 
 // Where there is to go, and what waits, for frames that are not this one.
-const OWN = ['home', 'styles', 'style-studio', 'settings', 'chat', 'questions', 'environments', 'run', 'notices']
+const OWN = ['home', 'styles', 'style-studio', 'settings', 'chat', 'questions', 'environments', 'run', 'notices', 'quick-capture']
 export function usePlaces() {
   const all = useRecords('pages', { sort: 'order' }), chats = useRecords('chats', { sort: '-at_ms' }).filter(c => !c.archived)
   return {
@@ -97,6 +106,7 @@ export default function Shell() {
   useKey('mod+k', () => frame.setOver(frame.over === 'search' ? '' : 'search'))
   useKey('mod+e', () => frame.setBar(!frame.bar))
   useKey('mod+j', frame.toggleChat)
+  useKey('mod+\\', frame.toggleSplit)
   useKey('mod+b', () => frame.fold(!frame.slim))
   useKey('mod+,', () => frame.go('settings'))
   useKey('mod+shift+o', frame.newChat)
@@ -118,6 +128,9 @@ export function WideFrame({ frame }) {
   // `lead`: this part leaves room for the buttons of a window that has them in the page, as on a Mac.
   const side = frame.slim ? 56 : 236, dock = frame.docked && frame.roomy ? 400 : 0
   const wide = screen.width - side - dock - 8
+  const splitOn = !!frame.split && wide >= 560
+  const leftW = splitOn ? Math.floor((wide - 8) / 2) : wide
+  const rightW = splitOn ? wide - 8 - leftW : 0
   frame.edges = [side, dock]
   return (
     <Row w="fill" h="fill" gap={0} align="stretch">
@@ -128,7 +141,12 @@ export function WideFrame({ frame }) {
         <Row w="fill" grow gap={0} align="stretch">
           <Col grow h="fill" gap={0}>
             <PageTrouble page={frame.at} />
-            <PageSheet w={wide} h={screen.height - 52} />
+            <Row w="fill" grow gap={splitOn ? 8 : 0} align="stretch">
+              <Col w={splitOn ? leftW : 'fill'} grow={!splitOn} h="fill" gap={0}>
+                <PageSheet w={leftW} h={screen.height - 52} />
+              </Col>
+              {splitOn && <SplitPane frame={frame} w={rightW} h={screen.height - 52} />}
+            </Row>
             <TryBar />
             {frame.bar && <PageBar frame={frame} onClose={() => frame.setBar(false)} />}
           </Col>
@@ -147,6 +165,57 @@ export function WideFrame({ frame }) {
 // The page itself, on its own sheet: a page with its own colours ends where the sheet does.
 export function PageSheet({ w, h }) { return <Outlet w={w} h="fill" radius="card" border="line" borderW={useStyle().line} /> }
 
+// Secondary live `<Outlet>` pane in split-pane mode with page switcher, swap, popout, and close controls.
+export function SplitPane({ frame, w, h }) {
+  const s = useStyle()
+  const { pages, pathOf } = usePlaces()
+  const current = pages.find(p => p.id === frame.split)
+  const title = current?.title ?? ({ home: 'Home', chat: 'Chat', settings: 'Settings', styles: 'Styles', questions: 'Waiting for you', 'quick-capture': 'Quick Capture' }[frame.split] ?? frame.split)
+  const icon = current?.icon ?? (frame.split === 'chat' ? 'chat' : frame.split === 'home' ? 'home' : 'file')
+  const path = pathOf(frame.split)
+  const choices = [
+    ...pages.map(p => ({ id: p.id, title: p.title, icon: p.icon ?? 'file' })),
+    { id: 'home', title: 'Home', icon: 'home' },
+    { id: 'chat', title: 'Chat', icon: 'chat' },
+    { id: 'quick-capture', title: 'Quick Capture', icon: 'bolt' },
+  ]
+  return (
+    <Col w={w} h="fill" gap={0} radius="card" border="line" borderW={s.line} bg="bg" clip>
+      <Row w="fill" h={36} gap={4} pad={[0, 6, 0, 8]} bg="surface" border="line" borders="b">
+        <Stack w="hug">
+          <Row h={26} gap={6} pad={[6, 0]} radius="control" hover={{ bg: 'raised' }} label={`Split pane page: ${title}`} onPress={() => frame.setSplitMenu(!frame.splitMenu)}>
+            <Icon name={icon} size={14} color="muted" />
+            <Text size="xs" weight={s.weights.title} lines={1}>{title}</Text>
+            <Icon name="chevron-down" size={12} color="muted" />
+          </Row>
+          {frame.splitMenu && (
+            <Layer place="under" onClose={() => frame.setSplitMenu(false)}>
+              <Col w={240} maxH={320} gap={1} pad={5} bg="raised" border="line" borderW={s.line} radius="card" shadow="pop" frost={28} enter="fade">
+                <Scroll w="fill" maxH={300} gap={1}>
+                  {choices.map(c => (
+                    <Row key={c.id} w="fill" h={30} gap={8} pad={[8, 0]} radius="control" bg={c.id === frame.split ? 'line' : undefined} hover={{ bg: 'line' }} label={c.title} onPress={() => frame.openSplit(c.id)}>
+                      <Icon name={c.icon} size={14} color={c.id === frame.split ? 'text' : 'muted'} />
+                      <Text size="xs" grow lines={1}>{c.title}</Text>
+                      {c.id === frame.split && <Icon name="check" size={12} color="accent" />}
+                    </Row>
+                  ))}
+                </Scroll>
+              </Col>
+            </Layer>
+          )}
+        </Stack>
+        <Space />
+        <Button kind="quiet" size="sm" icon="arrow-left" label="Swap panes" tip="Swap left and right panes" onPress={frame.swapSplit} />
+        <Button kind="quiet" size="sm" icon="external" label="Pop out floating window" tip="Pop out as floating window" onPress={() => frame.popout(frame.split, true)} />
+        <Button kind="quiet" size="sm" icon="close" label="Close split pane" tip="Close split pane (mod+\)" onPress={frame.closeSplit} />
+      </Row>
+      <Outlet page={path} w={w} h="fill" keys={false}>
+        <Stack w="fill" h="fill" align="center" justify="center"><Spinner /></Stack>
+      </Outlet>
+    </Col>
+  )
+}
+
 export function ChatPanel({ frame, w }) {
   return (
     <Col w={w} h="fill" pad={[0, 0, 0, 8]}>
@@ -164,6 +233,8 @@ export function TopBar({ frame, lead }) {
       {buttons.w > 56 && <Space w={buttons.w - 56} />}
       <PageTitle frame={frame} />
       <Space />
+      <Button kind="quiet" size="sm" icon="columns" color={frame.split ? 'text' : 'muted'} bg={frame.split ? 'raised' : undefined} label={frame.split ? 'Close split pane' : 'Split pane'} tip="Split pane (mod+\)" onPress={frame.toggleSplit} />
+      <Button kind="quiet" size="sm" icon="external" color="muted" label="Pop out floating window" tip="Pop out as floating window" onPress={() => frame.popout(frame.at, true)} />
       <Button kind="quiet" size="sm" icon="edit" color={frame.bar ? 'text' : 'muted'} bg={frame.bar ? 'raised' : undefined} tip="Change this page (mod+e)" onPress={() => frame.setBar(!frame.bar)}>Change</Button>
       {frame.at !== 'chat' && <Button kind="quiet" size="sm" icon="chat" color={frame.docked ? 'text' : 'muted'} bg={frame.docked ? 'raised' : undefined} label={frame.docked ? 'Hide the chat' : 'Show the chat'} tip="Chat beside the page (mod+j)" onPress={frame.toggleChat} />}
     </Row>

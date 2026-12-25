@@ -12,6 +12,10 @@ priv extern service OsHost {
     fn look() -> u64 = "vampi_os_look"
     /// 1 when it is done.
     fn notify(title: [u8], text: [u8]) -> u64 = "vampi_os_notify"
+    /// Actionable notification with `id\tlabel\n` action lines. 1 when sent natively.
+    fn notify_action(title: [u8], text: [u8], actions: [u8]) -> u64 = "vampi_os_notify_action"
+    /// Last invoked notification action key (e.g. from Linux D-Bus `ActionInvoked`).
+    fn note_action(mut out: [u8]) -> u64 = "vampi_os_note_action"
     /// To the front. `token` is what the desktop gave the start that asks for it.
     fn raise(host: u64, token: [u8]) -> u64 = "vampi_os_raise"
     /// Waits until the last picture is on the screen, where the system does not do that by itself. 1 if it had to.
@@ -33,6 +37,7 @@ priv const LOOK_STILL: u64 = 4
 priv const LEFT_EVENT: u32 = 0x5642
 priv const LOOK_EVENT: u32 = 0x5644
 priv const GIVEN_EVENT: u32 = 0x5645
+priv const NOTE_EVENT: u32 = 0x5646
 
 /// How many pixels a point has in a window `w` points wide.
 fn os_scale(window: ui.Window, w: f32) -> f32 needs { OsHost, ui.WindowHost } {
@@ -51,11 +56,24 @@ priv fn os_given() -> str needs { OsHost } {
     let n = OsHost.given(mut std.buf.slice_mut<u8>(mut b, 0, 4096))
     std.text.from_utf8_lossy(std.buf.slice<u8>(b, 0, std.num.min<u64>(n, 4096)))
 }
+priv fn os_note_action() -> str needs { OsHost } {
+    let b = std.buf.filled<u8>(256, 0)
+    let n = OsHost.note_action(mut std.buf.slice_mut<u8>(mut b, 0, 256))
+    std.text.from_utf8_lossy(std.buf.slice<u8>(b, 0, std.num.min<u64>(n, 256)))
+}
 priv fn os_notify(title: str, text: str) needs { OsHost, ui.desktop.Host } {
     // Linux takes some markup in the text.
-    let plain = if std.os.target() is .Linux { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") } else { text.clone() }
+    let plain = if std.os.target() is .Linux { escape_linux_markup(text) } else { text.clone() }
     if OsHost.notify(title, plain) == 1 { return }
     ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: text.clone() }) catch { _ => () }
+}
+priv fn os_notify_action(note: DesktopNote, jobs: std.sync.Channel<Job>) needs { OsHost, ui.desktop.Host } {
+    if note.actions.len() == 0 { os_notify(note.title, note.text); return }
+    // Dispatch platform actionable notification asynchronously so interactive wait/script execution never blocks the UI thread.
+    if jobs.try_send(.NotifyAction { note: note.clone() }) is .Ok(_) { return }
+    let plain = if std.os.target() is .Linux { escape_linux_markup(note.text) } else { note.text.clone() }
+    if OsHost.notify_action(note.title, plain, encode_actions_wire(note.actions)) == 1 { return }
+    os_notify(note.title, note.text)
 }
 
 priv const DAY: i64 = 86_400_000

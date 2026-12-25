@@ -53,6 +53,7 @@ export function PageBar({ frame, onClose, chat: first = '' }) {
         {canWork(agents) ? (
           <Row w="fill" gap={4} pad={6} align="end">
             <Button kind="quiet" h={36} icon="target" bg={picking ? 'accent/20' : undefined} color={picking ? 'text' : 'muted'} label={picking ? 'Done selecting' : 'Select things on the page'} tip="Select things on the page (mod+shift+e)" onPress={() => app.do('pick', { on: !picking })} />
+            {!frame.phone && frame.toggleSplit && <Button kind="quiet" h={36} icon="columns" bg={frame.split ? 'raised' : undefined} color={frame.split ? 'text' : 'muted'} label={frame.split ? 'Close split pane' : 'Split pane'} tip="Split pane (mod+\)" onPress={frame.toggleSplit} />}
             <Entry grow focus={!picking} lines={words.length > 80 || words.includes('\n') ? 3 : 1} pad={[6, 8]} label="Change this page" value={words} onChange={setWords} onEnter={send}
               placeholder={chat?.status === 'running' ? 'Say what comes next' : picked.length ? 'What should change about it?' : frame.phone ? 'What should change?' : `What should change on ${frame.title}?`} />
             <Button kind="quiet" h={36} icon="columns" label="Request A/B design variations" tip="Request A/B design variations" onPress={askVariants} />
@@ -160,6 +161,8 @@ export function PageMenuMain({ frame, page, pages, onClose }) {
     <>
       <MenuRow icon="edit" title="Change this page" end={!frame.phone && <Kbd plain>mod E</Kbd>} onPress={do_(() => frame.setBar(true))} />
       <MenuRow icon="columns" title="A/B variations" onPress={() => frame.setMenu('variants')} />
+      {!frame.phone && frame.toggleSplit && <MenuRow icon="columns" title={frame.split ? 'Close split pane' : 'Open split pane'} end={<Kbd plain>mod \</Kbd>} onPress={do_(frame.toggleSplit)} />}
+      {!frame.phone && <MenuRow icon="external" title="Pop out as floating window" onPress={do_(() => app.do('popout', { page: page.id, alwaysOnTop: true }))} />}
       <MenuRow icon="history" title="Versions" onPress={() => frame.setMenu('versions')} />
       <MenuRow icon="terminal" title="Inspect page" end={!frame.phone && <Kbd plain>mod shift I</Kbd>} onPress={do_(() => frame.setOver?.(frame.over === 'devtools' ? '' : 'devtools'))} />
       {!page.ships && <MenuRow icon="copy" title="Copy page" onPress={do_(() => app.do('copy_out', { page: page.id }))} />}

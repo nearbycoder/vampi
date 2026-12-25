@@ -25,53 +25,63 @@ pub fn main() -> u8 {
 
 priv fn open_window() -> u8
     needs { WindowInbox, OsHost, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, http.Tls, http.HostLookup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
-    let word = std.sys.Env.arg(0) ?? ""
+    let spec = parse_launch_args(collect_args())
+    let word = spec.word.clone()
     // Also how a version that was just fetched shows that it starts here: everything it is linked to is there then.
-    if word == "--version" { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("vampi ${renew.VERSION}\n")); return 0 }
+    if spec.role is .Version { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("vampi ${renew.VERSION}\n")); return 0 }
     let .Some(dir) = config_dir(std.os.target()) else {
         std.sys.Stdio.eprintln("vampi: no home folder to keep things in. Set VAMPI_CONFIG_DIR.")
         return 2
     }
     make_place(dir) catch { e => { std.sys.Stdio.eprintln("vampi: cannot make ${e.path}: ${e.kind.message()}"); return 1 } }
+    let secondary = spec.is_secondary()
     let token = std.sys.Env.var_non_empty("XDG_ACTIVATION_TOKEN") ?? "-"
-    // The toolkit draws one picture without a window then.
-    if !word.starts_with("--headless") && hand_over(dir, "$token $word") { return 0 }
-    let server = server_file()
+    // The toolkit draws one picture without a window then. Secondary floating/quick-capture windows open independently.
+    if !secondary && !spec.headless && hand_over(dir, "$token $word") { return 0 }
+    let server = if secondary { "" } else { server_file() }
     let updates = std.path.join(dir, "update")
-    // A picture without a window neither looks for a new version nor shows that this one works.
-    let place = if word.starts_with("--headless") { Option<renew.Place>.None } else { own_place(server) }
+    // A picture without a window or a secondary thin window neither looks for a new version nor shows that this one works.
+    let place = if spec.headless || secondary { Option<renew.Place>.None } else { own_place(server) }
     let own = place.clone()
     if place is .Some(p) { if renewed(updates, p) && start_again(p, word) { return 0 } }
     // Asked before there is a window: without them the app would show nothing, and what it kept then would take their place.
     let _ = read_kept(dir, ["homes"]) catch { e => { std.sys.Stdio.eprintln("vampi: cannot read the environments: ${e.kind.message()}: ${e.path}"); return 1 } }
     let (seed, one, two) = random_numbers() catch { _ => { std.sys.Stdio.eprintln("vampi: the system gives no random numbers"); return 1 } }
     let secret = "${one}x${two}"
-    let frame = read_frame(dir)
-    let window = ui.Window.open(frame.w, frame.h, "Vampi", .Dark, ui.SurfaceMode.Standard { min_w_pt: 360.0, min_h_pt: 320.0 })
+    let frame = load_launch_frame(dir, spec)
+    let surface = if spec.always_on_top {
+        ui.SurfaceMode.FloatingPanel { focus: ui.PanelFocus.Activating, min_w_pt: 280.0, min_h_pt: 220.0 }
+    } else {
+        ui.SurfaceMode.Standard { min_w_pt: 360.0, min_h_pt: 320.0 }
+    }
+    let window = ui.Window.open(frame.w, frame.h, spec.window_title(), .Dark, surface)
     if !window.is_open() {
         std.sys.Stdio.eprintln(no_window_help(std.os.target()))
         return 2
     }
+    if spec.always_on_top { let _ = window.set_window_level(.Floating) }
     let mac = std.os.target() is .MacOs
     if frame.placed { let _ = window.set_panel_origin(frame.x, frame.y) }
     let _ = OsHost.start(window.host_handle())
     load_wide_font(mut window)
     let scale = os_scale(window, frame.w)
     let (now, wall) = (Shell.now(), wall_ms())
-    let made = vampi_client.core.Core.new(vampi_client.core.Device { seed, name: device_name(), mac, px: scale, hosts: server.len() > 0 && !hosts_here(dir) }, now, wall)
+    let seat = if secondary { make_window_seat(seed) } else { "" }
+    let made = vampi_client.core.Core.new(vampi_client.core.Device { seed, name: device_name(), mac, seat, px: scale, hosts: server.len() > 0 && !hosts_here(dir) }, now, wall)
     let core = match move made { .Ok(c) => move c, .Err(t) => { std.sys.Stdio.eprintln("vampi: the pages cannot run: ${t.why}"); return 1 } }
     core.place(os_zone(), os_place())
     let clock = std.hot.box_new_shared<u64>(0)
     let over = std.sync.WaitFlag.new()
     core.within(clock)
-    let s = Shell { core: move core, dir: dir.clone(), fonts: font_folder(), frame, offset: wall - now }
+    let s = Shell { core: move core, dir: dir.clone(), fonts: font_folder(), frame, spec: spec.clone(), offset: wall - now }
     s.measure(window, frame.w, frame.h)
     s.look()
-    let wish = wish_of(word)
+    let wish = if secondary { Wish.None } else { wish_of(word) }
     let lab = std.sys.Env.var_non_empty("VAMPI_LAB") ?? ""
     s.lab.on = lab.len() > 0
-    s.core.start(if wish is .Go { address } { address.clone() } else { "" })
-    let door = stand(dir, secret)
+    let start_addr = if secondary { spec.start_address() } else if wish is .Go { address } { address.clone() } else { "" }
+    s.core.start(start_addr)
+    let door = if secondary { Option<std.os.Fd>.None } else { stand(dir, secret) }
     let jobs = std.sync.Channel.unbounded<Job>()
     let news = std.sync.Channel.unbounded<News>()
     let kept = std.sync.Channel.unbounded<Kept>()
@@ -98,8 +108,8 @@ priv fn open_window() -> u8
             // nobody is left to wait for one.
             kept.close()
             std.tasks.Task.join_ok<()>(move keeper)
-            try { write_private(std.path.join(dir, "window.json"), s.frame.text())? } catch { _ => () }
-            try { std.sys.Fs.remove(std.path.join(dir, "running"))? } catch { _ => () }
+            try { save_launch_frame(dir, spec, s.frame)? } catch { _ => () }
+            if !secondary { try { std.sys.Fs.remove(std.path.join(dir, "running"))? } catch { _ => () } }
             window.close()
             ends.notify_all()
             wishes.close()

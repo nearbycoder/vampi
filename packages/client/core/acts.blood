@@ -148,11 +148,32 @@ priv fn Core.does(mut c: Core, name: str, v: std.json.Value) -> bool {
         }
         "remove_attachment" => c.remove_attachment(text_in(v, "id"))
         "clear_attachments" => c.remove_attachment("")
+        "popout" => c.ask_popout(v)
         "resolve_conflict" => c.resolve_conflict(text_in(v, "id"), text_in(v, "choice"))
         "sync_now" => if c.front != NOWHERE && c.lines[c.front].phase is .Open && c.lines[c.front].sure { c.replay_outbox(c.front, true) }
         _ => return false
     }
     true
+}
+
+/// Emits [[Order.Popout]] only after a real user press so pages cannot open floating windows unasked.
+priv fn Core.ask_popout(mut c: Core, v: std.json.Value) {
+    if !(c.hand_at > 0.0 && c.desk.now - c.hand_at < 120.0) {
+        c.notify("Opening a floating window needs a press.", "bad", "")
+        return
+    }
+    let page = or(text_in(v, "page"), c.view.id).trim().clone()
+    if page.len() == 0 { return }
+    let params = match v.get_view("params") { .Some(p) => if p is .Object { .. } { p.encode() } else { "{}" }, .None => "{}" }
+    let always_on_top = match vampi_client.at(v, "alwaysOnTop") {
+        .Bool { value } => value
+        _ => match vampi_client.at(v, "always_on_top") { .Bool { value } => value, _ => true }
+    }
+    let raw_w = int_in(v, "width")
+    let raw_h = int_in(v, "height")
+    let width = if raw_w > 0 { std.num.clamp<u64>(raw_w, 280, 2400).to_u32() } else { 460u32 }
+    let height = if raw_h > 0 { std.num.clamp<u64>(raw_h, 220, 1800).to_u32() } else { 560u32 }
+    c.desk.out.push(Order.Popout { page, params, always_on_top, width, height })
 }
 
 // Going about
@@ -241,6 +262,7 @@ fn spot_at(address: str) -> Spot {
 pub fn Core.visit(mut c: Core, address: str, now: f64) {
     c.at(now)
     if address.starts_with("pair=") { if c.device.from.len() > 0 { c.linking = true; c.pair(c.device.from, address[5..address.len()]) }; return }
+    if parse_ask_link(address) is .Some((ask_id, answer)) { let _ = c.notification_action(ask_id, answer, now); return }
     let to = spot_at(address)
     if to.id.len() == 0 || to.is(c.want) || c.front == NOWHERE { return }
     if c.trail.len() > 0 && c.trail[c.trail.len() - 1].is(to) { let _ = c.go_back() } else { c.go(to.id, to.params, false) }
