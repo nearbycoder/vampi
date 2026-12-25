@@ -25,11 +25,46 @@ pub struct ExportResult {
 
 priv fn str_find(s: str, needle: str) -> Option<u64> { (try s.find(needle)).ok() }
 
-priv fn strip_bom(s: str) -> str {
-    if s.len() >= 3 && s.byte(0) == 0xef && s.byte(1) == 0xbb && s.byte(2) == 0xbf { s[3..s.len()].clone() } else { s.clone() }
+priv fn bom_offset(s: str) -> u64 {
+    if s.len() >= 3 && s.byte(0) == 0xef && s.byte(1) == 0xbb && s.byte(2) == 0xbf { 3 } else { 0 }
+}
+
+priv fn find_byte_in(s: str, from: u64, to: u64, target: u8) -> Option<u64> {
+    let i = from
+    while i < to {
+        if s.byte(i) == target { return .Some(i) }
+        i += 1
+    }
+    .None
 }
 
 priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn ascii_upper_byte(b: u8) -> u8 { if b >= 'a' && b <= 'z' { b - 32 } else { b } }
+
+priv fn ascii_eq_upper(s: str, upper: str) -> bool {
+    if s.len() != upper.len() { return false }
+    for i in 0..s.len() {
+        if ascii_upper_byte(s.byte(i)) != upper.byte(i) { return false }
+    }
+    true
+}
+
+priv fn ascii_contains_upper(s: str, upper: str) -> bool {
+    let n = s.len()
+    let m = upper.len()
+    if m == 0 { return true }
+    if m > n { return false }
+    let limit = n - m + 1
+    for i in 0..limit {
+        let ok = true
+        for j in 0..m {
+            if ascii_upper_byte(s.byte(i + j)) != upper.byte(j) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
 
 /// Parses an unquoted scalar string into bool, i64, f64, or string.
 priv fn parse_scalar(s: str) -> std.json.Value {
@@ -37,7 +72,12 @@ priv fn parse_scalar(s: str) -> std.json.Value {
     if s == "false" { return .Bool { value: false } }
     if s == "null" { return .Null }
     if looks_numeric(s) {
-        if !s.contains(".") && !s.contains("e") && !s.contains("E") {
+        let has_float = false
+        for i in 0..s.len() {
+            let b = s.byte(i)
+            if b == '.' || b == 'e' || b == 'E' { has_float = true; break }
+        }
+        if !has_float {
             let parsed_i: Option<i64> = try std.num.parse_i64(s)
             if parsed_i is .Some(n) { return std.json.Value.from_i64(n) }
         }
@@ -73,102 +113,233 @@ priv fn looks_numeric(s: str) -> bool {
 
 // --- RFC-4180 CSV ---
 
-priv struct CsvCell { text: str, quoted: bool }
+/// Reads one quoted CSV field starting at `input.byte(i) == '"'`.
+/// Returns `(decoded_text, next_index, had_escaped_quotes)`. Fast-paths unescaped quoted fields with span slicing.
+priv fn read_csv_quoted(input: str, start_quote: u64, n: u64) -> (str, u64) fails { IoFormatError } {
+    let i = start_quote + 1
+    let span_start = i
+    // Fast path: scan to first quote without allocating a byte buffer.
+    while i < n && input.byte(i) != '"' { i += 1 }
+    if i >= n { fail IoFormatError { why: "unterminated quoted CSV field" } }
+    if !(i + 1 < n && input.byte(i + 1) == '"') {
+        return (input[span_start..i].clone(), i + 1)
+    }
+    // Escaped `""` found: copy clean prefix span and continue unescaping into a Bytes buffer.
+    let buf = std.bytes.Bytes.with_capacity((i - span_start) + 16)
+    if i > span_start { buf.push_str(input[span_start..i]) }
+    buf.push_byte('"')
+    i += 2
+    let seg_start = i
+    let closed = false
+    while i < n {
+        if input.byte(i) == '"' {
+            if i > seg_start { buf.push_str(input[seg_start..i]) }
+            if i + 1 < n && input.byte(i + 1) == '"' {
+                buf.push_byte('"')
+                i += 2
+                seg_start = i
+            } else {
+                i += 1
+                closed = true
+                break
+            }
+        } else {
+            i += 1
+        }
+    }
+    if !closed { fail IoFormatError { why: "unterminated quoted CSV field" } }
+    (buf.to_str() ?? "", i)
+}
 
-/// Parses RFC-4180 CSV text (with header row) into JSON objects.
+/// Pushes an unquoted CSV cell directly into `o` using byte-index span `[start..end)` on `input`.
+/// Zero string allocations for booleans, nulls, and numeric scalars; single clone only for string values.
+priv fn push_csv_unquoted(mut o: std.json.ObjectBuilder, key: str, input: str, start: u64, end: u64) {
+    if start >= end || key.len() == 0 { return }
+    let slice = input[start..end]
+    if key == "id" {
+        o.push(key, .Str { value: slice.clone() })
+        return
+    }
+    if slice == "true" { o.push(key, .Bool { value: true }); return }
+    if slice == "false" { o.push(key, .Bool { value: false }); return }
+    if slice == "null" { o.push(key, .Null); return }
+    if looks_numeric(slice) {
+        let has_float = false
+        for idx in start..end {
+            let b = input.byte(idx)
+            if b == '.' || b == 'e' || b == 'E' { has_float = true; break }
+        }
+        if !has_float {
+            let parsed_i: Option<i64> = try std.num.parse_i64(slice)
+            if parsed_i is .Some(num) { o.push(key, std.json.Value.from_i64(num)); return }
+        }
+        let parsed_f: Option<f64> = try std.num.parse_f64(slice)
+        if parsed_f is .Some(flt) { o.push(key, std.json.Value.from_f64(flt)); return }
+    }
+    o.push(key, .Str { value: slice.clone() })
+}
+
+/// Parses RFC-4180 CSV text (with header row) into JSON objects using byte-index span slicing.
 pub fn parse_csv(input: str) -> Vec<std.json.Value> fails { IoFormatError } {
-    let raw = strip_bom(input)
-    if raw.trim().len() == 0 { return [] }
-    let rows: Vec<Vec<CsvCell>> = []
-    let row: Vec<CsvCell> = []
-    let i: u64 = 0
-    let n = raw.len()
+    let i = bom_offset(input)
+    let n = input.len()
+    // Quick check for blank input without cloning.
+    let check = i
+    while check < n {
+        let b = input.byte(check)
+        if b != ' ' && b != '\t' && b != '\r' && b != '\n' { break }
+        check += 1
+    }
+    if check >= n { return [] }
+
+    // 1) Parse header row first into `headers: Vec<str>`.
+    let headers: Vec<str> = []
+    let saw_header = false
+    while i < n && !saw_header {
+        if input.byte(i) == '"' {
+            let (text, next_i) = read_csv_quoted(input, i, n)?
+            i = next_i
+            headers.push(text.trim().clone())
+            while i < n && input.byte(i) == ' ' { i += 1 }
+            if i < n {
+                let delim = input.byte(i)
+                if delim == ',' {
+                    i += 1
+                    if i == n { headers.push(""); saw_header = true }
+                } else if delim == '\r' {
+                    i += if i + 1 < n && input.byte(i + 1) == '\n' { 2 } else { 1 }
+                    saw_header = true
+                } else if delim == '\n' {
+                    i += 1
+                    saw_header = true
+                } else {
+                    fail IoFormatError { why: "unexpected character after closing quote in CSV" }
+                }
+            } else {
+                saw_header = true
+            }
+        } else {
+            let start = i
+            while i < n {
+                let b = input.byte(i)
+                if b == ',' || b == '\r' || b == '\n' { break }
+                i += 1
+            }
+            let slice = input[start..i]
+            if i < n && input.byte(i) == ',' {
+                headers.push(slice.trim().clone())
+                i += 1
+                if i == n { headers.push(""); saw_header = true }
+            } else if i < n && (input.byte(i) == '\r' || input.byte(i) == '\n') {
+                if !(headers.len() == 0 && slice.len() == 0) { headers.push(slice.trim().clone()) }
+                i += if input.byte(i) == '\r' && i + 1 < n && input.byte(i + 1) == '\n' { 2 } else { 1 }
+                if headers.len() > 0 { saw_header = true }
+            } else {
+                if !(headers.len() == 0 && slice.len() == 0) { headers.push(slice.trim().clone()) }
+                saw_header = true
+            }
+        }
+    }
+    if headers.len() == 0 { return [] }
+
+    // 2) Stream data rows directly into JSON objects with zero intermediate CsvCell arrays.
+    let out: Vec<std.json.Value> = []
+    let hlen = headers.len()
+    let col: u64 = 0
+    let o = std.json.object()
+    let row_has_fields = false
+    let row_non_blank = false
 
     while i < n {
-        if raw.byte(i) == '"' {
-            // Quoted field
-            i += 1
-            let buf = std.bytes.Bytes.new()
-            let closed = false
-            while i < n {
-                let b = raw.byte(i)
-                if b == '"' {
-                    if i + 1 < n && raw.byte(i + 1) == '"' {
-                        buf.push_byte('"')
-                        i += 2
-                    } else {
-                        i += 1
-                        closed = true
-                        break
-                    }
-                } else {
-                    buf.push_byte(b)
-                    i += 1
-                }
+        if input.byte(i) == '"' {
+            let (text, next_i) = read_csv_quoted(input, i, n)?
+            i = next_i
+            row_has_fields = true
+            row_non_blank = true
+            if col < hlen {
+                let key = headers[col]
+                if key.len() > 0 { o.push(key, .Str { value: text }) }
             }
-            if !closed { fail IoFormatError { why: "unterminated quoted CSV field" } }
-            row.push(CsvCell { text: buf.to_str() ?? "", quoted: true })
-            // Consume trailing spaces before delimiter if any
-            while i < n && raw.byte(i) == ' ' { i += 1 }
+            col += 1
+            while i < n && input.byte(i) == ' ' { i += 1 }
             if i < n {
-                if raw.byte(i) == ',' {
+                let delim = input.byte(i)
+                if delim == ',' {
                     i += 1
-                    if i == n { row.push(CsvCell { text: "", quoted: false }) }
-                } else if raw.byte(i) == '\r' {
-                    i += 1
-                    if i < n && raw.byte(i) == '\n' { i += 1 }
-                    rows.push(std.mem.take(mut row))
-                } else if raw.byte(i) == '\n' {
-                    i += 1
-                    rows.push(std.mem.take(mut row))
+                    if i == n {
+                        // Trailing empty unquoted cell at EOF; finishes current row.
+                        if row_non_blank { out.push(o.finish()) }
+                        o = std.json.object()
+                        col = 0
+                        row_has_fields = false
+                        row_non_blank = false
+                    }
+                } else if delim == '\r' || delim == '\n' {
+                    i += if delim == '\r' && i + 1 < n && input.byte(i + 1) == '\n' { 2 } else { 1 }
+                    if row_non_blank { out.push(o.finish()) }
+                    o = std.json.object()
+                    col = 0
+                    row_has_fields = false
+                    row_non_blank = false
                 } else {
                     fail IoFormatError { why: "unexpected character after closing quote in CSV" }
                 }
             }
         } else {
-            // Unquoted field
             let start = i
             while i < n {
-                let b = raw.byte(i)
+                let b = input.byte(i)
                 if b == ',' || b == '\r' || b == '\n' { break }
                 i += 1
             }
-            let text = raw[start..i].clone()
-            if i < n && raw.byte(i) == ',' {
-                row.push(CsvCell { text, quoted: false })
+            let end = i
+            if i < n && input.byte(i) == ',' {
+                row_has_fields = true
+                row_non_blank = true
+                if col < hlen && end > start {
+                    push_csv_unquoted(mut o, headers[col], input, start, end)
+                }
+                col += 1
                 i += 1
-                if i == n { row.push(CsvCell { text: "", quoted: false }) }
-            } else if i < n && (raw.byte(i) == '\r' || raw.byte(i) == '\n') {
-                if !(row.len() == 0 && text.len() == 0) { row.push(CsvCell { text, quoted: false }) }
-                if raw.byte(i) == '\r' && i + 1 < n && raw.byte(i + 1) == '\n' { i += 2 } else { i += 1 }
-                if row.len() > 0 { rows.push(std.mem.take(mut row)) }
+                if i == n {
+                    // Trailing empty unquoted cell after comma at EOF.
+                    if row_non_blank { out.push(o.finish()) }
+                    o = std.json.object()
+                    col = 0
+                    row_has_fields = false
+                    row_non_blank = false
+                }
+            } else if i < n && (input.byte(i) == '\r' || input.byte(i) == '\n') {
+                let is_only_empty = col == 0 && end == start
+                if !is_only_empty {
+                    let trimmed_non_empty = col > 0 || input[start..end].trim().len() > 0
+                    if trimmed_non_empty {
+                        row_has_fields = true
+                        row_non_blank = true
+                        if col < hlen && end > start {
+                            push_csv_unquoted(mut o, headers[col], input, start, end)
+                        }
+                    }
+                }
+                i += if input.byte(i) == '\r' && i + 1 < n && input.byte(i + 1) == '\n' { 2 } else { 1 }
+                if row_non_blank { out.push(o.finish()) }
+                o = std.json.object()
+                col = 0
+                row_has_fields = false
+                row_non_blank = false
             } else {
-                if !(row.len() == 0 && text.len() == 0) { row.push(CsvCell { text, quoted: false }) }
+                // Reached EOF on an unquoted cell.
+                if !(col == 0 && input[start..end].trim().len() == 0) {
+                    row_has_fields = true
+                    row_non_blank = true
+                    if col < hlen && end > start {
+                        push_csv_unquoted(mut o, headers[col], input, start, end)
+                    }
+                }
             }
         }
     }
-    if row.len() > 0 { rows.push(row) }
-    if rows.len() == 0 { return [] }
-
-    let headers: Vec<str> = [c.text.trim().clone() for c in rows[0]]
-    let out: Vec<std.json.Value> = []
-    for r in 1..rows.len() {
-        let cells = rows[r]
-        if cells.len() == 1 && !cells[0].quoted && cells[0].text.trim().len() == 0 { continue }
-        let o = std.json.object()
-        for c in 0..std.num.min<u64>(headers.len(), cells.len()) {
-            let key = headers[c]
-            if key.len() == 0 { continue }
-            let cell = cells[c]
-            if !cell.quoted && cell.text.len() == 0 { continue }
-            if cell.quoted || key == "id" {
-                o.push(key, .Str { value: cell.text.clone() })
-            } else {
-                o.push(key, parse_scalar(cell.text))
-            }
-        }
-        out.push(o.finish())
-    }
+    if row_has_fields && row_non_blank { out.push(o.finish()) }
     out
 }
 
@@ -176,56 +347,95 @@ pub fn parse_csv(input: str) -> Vec<std.json.Value> fails { IoFormatError } {
 priv fn collect_columns(rows: Vec<std.json.Value>, columns: Vec<str>) -> Vec<str> {
     if columns.len() > 0 { return columns.clone() }
     let cols: Vec<str> = []
+    let seen = Set.new<str>()
     let has_id = false
     for r in rows {
         if r is .Object { keys, .. } {
             for i in 0..keys.len() {
                 let k = keys.get(i)
                 if k == "id" { has_id = true }
-                else if !cols.contains(k) { cols.push(k.clone()) }
+                else if !seen.contains(k) {
+                    seen.insert(k.clone())
+                    cols.push(k.clone())
+                }
             }
         }
     }
     if has_id {
-        let out: Vec<str> = ["id"]
+        let out = Vec.with_capacity<str>(cols.len() + 1)
+        out.push("id")
         for c in cols { out.push(c.clone()) }
         out
     } else { cols }
 }
 
-priv fn csv_quote_str(s: str) -> str {
-    let needs_quote = s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")
-        || s == "true" || s == "false" || s == "null" || looks_numeric(s)
-        || (s.len() > 0 && (s.byte(0) == ' ' || s.byte(s.len() - 1) == ' '))
-    if !needs_quote { return s.clone() }
-    "\"${s.replace("\"", "\"\"")}\""
+priv fn push_csv_str(mut out: std.bytes.Bytes, s: str, quote_scalars: bool) {
+    let n = s.len()
+    let needs_quote = false
+    let has_dquote = false
+    if n > 0 && (s.byte(0) == ' ' || s.byte(n - 1) == ' ') { needs_quote = true }
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '"' { needs_quote = true; has_dquote = true }
+        else if b == ',' || b == '\n' || b == '\r' { needs_quote = true }
+    }
+    if !needs_quote && quote_scalars {
+        if s == "true" || s == "false" || s == "null" || looks_numeric(s) { needs_quote = true }
+    }
+    if !needs_quote {
+        out.push_str(s)
+        return
+    }
+    out.push_byte('"')
+    if !has_dquote {
+        out.push_str(s)
+    } else {
+        let seg: u64 = 0
+        for i in 0..n {
+            if s.byte(i) == '"' {
+                if i > seg { out.push_str(s[seg..i]) }
+                out.push_str("\"\"")
+                seg = i + 1
+            }
+        }
+        if seg < n { out.push_str(s[seg..n]) }
+    }
+    out.push_byte('"')
 }
 
-priv fn csv_cell(v: std.json.Value, is_id_col: bool) -> str {
+priv fn push_csv_cell(mut out: std.bytes.Bytes, v: std.json.Value, is_id_col: bool) {
     match v {
-        .Null => "",
-        .Bool { value } => if value { "true" } else { "false" },
-        .Str { value } => if is_id_col && !value.contains(",") && !value.contains("\"") && !value.contains("\n") && !value.contains("\r") { value.clone() } else { csv_quote_str(value) },
-        .List { .. } | .Object { .. } => csv_quote_str(v.encode()),
-        _ => v.encode(),
+        .Null => {}
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Str { value } => push_csv_str(mut out, value, !is_id_col),
+        .List { .. } | .Object { .. } => push_csv_str(mut out, v.encode(), true),
+        _ => out.push_str(v.encode()),
     }
 }
 
-/// Writes `rows` as RFC-4180 CSV with CRLF line endings.
+/// Writes `rows` as RFC-4180 CSV with CRLF line endings using a single pre-sized byte buffer.
 pub fn export_csv(rows: Vec<std.json.Value>, columns: Vec<str> = []) -> str {
     let cols = collect_columns(rows, columns)
     if cols.len() == 0 { return "" }
-    let lines: Vec<str> = []
-    lines.push(std.text.join([csv_quote_str(c) for c in cols], ","))
-    for r in rows {
-        let cells: Vec<str> = []
-        for c in cols {
-            let v = match r.get_view(c) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
-            cells.push(csv_cell(v, c == "id"))
-        }
-        lines.push(std.text.join(cells, ","))
+    let est = (rows.len() + 1) * cols.len() * 16 + 64
+    let out = std.bytes.Bytes.with_capacity(est)
+    for c in 0..cols.len() {
+        if c > 0 { out.push_byte(',') }
+        push_csv_str(mut out, cols[c], true)
     }
-    "${std.text.join(lines, "\r\n")}\r\n"
+    out.push_str("\r\n")
+    for r in rows {
+        for c in 0..cols.len() {
+            if c > 0 { out.push_byte(',') }
+            let col = cols[c]
+            match r.get_view(col) {
+                .Some(x) => push_csv_cell(mut out, x.to_owned(), col == "id")
+                .None => {}
+            }
+        }
+        out.push_str("\r\n")
+    }
+    out.to_str() ?? ""
 }
 
 // --- JSON ---
@@ -233,12 +443,13 @@ pub fn export_csv(rows: Vec<std.json.Value>, columns: Vec<str> = []) -> str {
 /// Parses a JSON array of objects, a single JSON object, a `{ records|items|data: [...] }` wrapper,
 /// or newline-delimited JSON objects (NDJSON).
 pub fn parse_json_records(input: str) -> Vec<std.json.Value> fails { IoFormatError } {
-    let raw = strip_bom(input).trim().clone()
+    let start = bom_offset(input)
+    let raw = input[start..input.len()].trim()
     if raw.len() == 0 { return [] }
     if (try std.json.Value.parse(raw)) is .Ok(v) {
         match v {
             .List { items } => {
-                let out: Vec<std.json.Value> = []
+                let out = Vec.with_capacity<std.json.Value>(items.len())
                 for i in 0..items.len() {
                     let item = items.get(i).clone()
                     if !item.is_object() { fail IoFormatError { why: "JSON array item $i must be an object" } }
@@ -261,8 +472,12 @@ pub fn parse_json_records(input: str) -> Vec<std.json.Value> fails { IoFormatErr
     }
     // Fallback: NDJSON (one JSON object per non-empty line)
     let out: Vec<std.json.Value> = []
-    for line in raw.split("\n") {
-        let t = line.trim()
+    let pos: u64 = 0
+    let n = raw.len()
+    while pos < n {
+        let nl = find_byte_in(raw, pos, n, '\n') ?? n
+        let t = raw[pos..nl].trim()
+        pos = if nl < n { nl + 1 } else { n }
         if t.len() == 0 { continue }
         let obj = std.json.Value.parse(t) catch { _ => fail IoFormatError { why: "invalid JSON payload" } }
         if !obj.is_object() { fail IoFormatError { why: "each NDJSON line must be a JSON object" } }
@@ -271,52 +486,85 @@ pub fn parse_json_records(input: str) -> Vec<std.json.Value> fails { IoFormatErr
     out
 }
 
-priv fn push_indent(mut out: str, depth: u64) {
-    for _i in 0..depth { out.push("  ") }
+priv fn push_indent_buf(mut out: std.bytes.Bytes, depth: u64) {
+    if depth == 0 { return }
+    if depth == 1 { out.push_str("  "); return }
+    if depth == 2 { out.push_str("    "); return }
+    if depth == 3 { out.push_str("      "); return }
+    for _i in 0..depth { out.push_str("  ") }
 }
 
-priv fn format_json(v: std.json.Value, depth: u64, mut out: str) {
+priv fn push_json_escaped(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let needs_esc = false
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '"' || b == '\\' || b < 0x20 { needs_esc = true; break }
+    }
+    if !needs_esc {
+        out.push_byte('"')
+        out.push_str(s)
+        out.push_byte('"')
+        return
+    }
+    out.push_str(std.json.Value.Str { value: s.clone() }.encode())
+}
+
+priv fn format_json_buf(v: std.json.Value, depth: u64, mut out: std.bytes.Bytes) {
     match v {
         .List { items } => {
-            if items.len() == 0 { out.push("[]"); return }
-            out.push("[\n")
+            if items.len() == 0 { out.push_str("[]"); return }
+            out.push_str("[\n")
             for i in 0..items.len() {
-                push_indent(mut out, depth + 1)
-                format_json(items.get(i).clone(), depth + 1, mut out)
-                if i + 1 < items.len() { out.push(",") }
-                out.push("\n")
+                push_indent_buf(mut out, depth + 1)
+                format_json_buf(items.get(i).clone(), depth + 1, mut out)
+                if i + 1 < items.len() { out.push_str(",\n") } else { out.push_byte('\n') }
             }
-            push_indent(mut out, depth)
-            out.push("]")
+            push_indent_buf(mut out, depth)
+            out.push_byte(']')
         }
         .Object { keys, values } => {
-            if keys.len() == 0 { out.push("{}"); return }
-            out.push("{\n")
+            if keys.len() == 0 { out.push_str("{}"); return }
+            out.push_str("{\n")
             for i in 0..keys.len() {
-                push_indent(mut out, depth + 1)
-                out.push(std.json.Value.Str { value: keys.get(i).clone() }.encode())
-                out.push(": ")
-                format_json(values.get(i).clone(), depth + 1, mut out)
-                if i + 1 < keys.len() { out.push(",") }
-                out.push("\n")
+                push_indent_buf(mut out, depth + 1)
+                push_json_escaped(mut out, keys.get(i))
+                out.push_str(": ")
+                format_json_buf(values.get(i).clone(), depth + 1, mut out)
+                if i + 1 < keys.len() { out.push_str(",\n") } else { out.push_byte('\n') }
             }
-            push_indent(mut out, depth)
-            out.push("}")
+            push_indent_buf(mut out, depth)
+            out.push_byte('}')
         }
-        _ => out.push(v.encode()),
+        .Str { value } => push_json_escaped(mut out, value),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Null => out.push_str("null"),
+        _ => out.push_str(v.encode()),
     }
 }
 
-/// Exports `rows` as a JSON array (pretty-printed by default).
+/// Exports `rows` as a JSON array (pretty-printed by default) using a single pre-sized byte buffer.
 pub fn export_json(rows: Vec<std.json.Value>, pretty: bool = true) -> str {
-    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
-    for r in rows { items.push(r.clone()) }
-    let list = std.json.Value.List { items: move items }
-    if !pretty { return list.encode() }
-    let out = ""
-    format_json(list, 0, mut out)
-    out.push("\n")
-    out
+    let est = rows.len() * 128 + 32
+    let out = std.bytes.Bytes.with_capacity(est)
+    if !pretty {
+        out.push_byte('[')
+        for i in 0..rows.len() {
+            if i > 0 { out.push_byte(',') }
+            out.push_str(rows[i].encode())
+        }
+        out.push_byte(']')
+        return out.to_str() ?? "[]"
+    }
+    if rows.len() == 0 { return "[]\n" }
+    out.push_str("[\n")
+    for i in 0..rows.len() {
+        push_indent_buf(mut out, 1)
+        format_json_buf(rows[i].clone(), 1, mut out)
+        if i + 1 < rows.len() { out.push_str(",\n") } else { out.push_byte('\n') }
+    }
+    out.push_str("]\n")
+    out.to_str() ?? "[]\n"
 }
 
 // --- Markdown frontmatter + body (Obsidian-compatible) ---
@@ -326,14 +574,41 @@ priv const MD_SEP: str = "<!-- vampi:record -->"
 /// Parses Obsidian-compatible Markdown with YAML frontmatter (`--- ... ---`) and body text.
 /// Multiple records may be separated by `<!-- vampi:record -->`.
 pub fn parse_markdown(input: str) -> Vec<std.json.Value> fails { IoFormatError } {
-    let raw = strip_bom(input).replace("\r\n", "\n")
+    let start = bom_offset(input)
+    let has_cr = find_byte_in(input, start, input.len(), '\r') is .Some(_)
+    if has_cr {
+        let owned = input[start..input.len()].clone()
+        let cleaned = owned.replace("\r\n", "\n")
+        return parse_markdown_body(cleaned)?
+    }
+    parse_markdown_body(input[start..input.len()])?
+}
+
+priv fn parse_markdown_body(raw: str) -> Vec<std.json.Value> fails { IoFormatError } {
     if raw.trim().len() == 0 { return [] }
-    let docs: Vec<str> = if raw.contains(MD_SEP) { raw.split(MD_SEP) } else { [raw.clone()] }
     let out: Vec<std.json.Value> = []
-    for doc in docs {
-        let t = doc.trim()
-        if t.len() == 0 { continue }
-        out.push(parse_markdown_one(t)?)
+    if !raw.contains(MD_SEP) {
+        let t = raw.trim()
+        if t.len() > 0 { out.push(parse_markdown_one(t)?) }
+        return out
+    }
+    let sep_len = MD_SEP.len()
+    let pos: u64 = 0
+    let n = raw.len()
+    while pos <= n {
+        let tail = raw[pos..n]
+        match str_find(tail, MD_SEP) {
+            .Some(rel) => {
+                let t = tail[0..rel].trim()
+                if t.len() > 0 { out.push(parse_markdown_one(t)?) }
+                pos = pos + rel + sep_len
+            }
+            .None => {
+                let t = tail.trim()
+                if t.len() > 0 { out.push(parse_markdown_one(t)?) }
+                break
+            }
+        }
     }
     out
 }
@@ -359,91 +634,120 @@ priv fn parse_yaml_scalar(raw: str) -> std.json.Value {
 }
 
 priv fn parse_markdown_one(doc: str) -> std.json.Value fails { IoFormatError } {
-    let lines = doc.split("\n")
     let o = std.json.object()
     let has_title = false
-    let body_start: u64 = 0
+    let n = doc.len()
+    let pos: u64 = 0
 
-    if lines.len() > 0 && lines[0].trim() == "---" {
-        let end_fm: u64 = 0
-        for i in 1..lines.len() {
-            if lines[i].trim() == "---" { end_fm = i; break }
-        }
-        if end_fm == 0 { fail IoFormatError { why: "unterminated YAML frontmatter (missing closing `---`)" } }
-        let i: u64 = 1
-        while i < end_fm {
-            let line = lines[i]
+    let first_nl = find_byte_in(doc, 0, n, '\n') ?? n
+    let first_line = doc[0..first_nl].trim()
+    if first_line == "---" {
+        pos = if first_nl < n { first_nl + 1 } else { n }
+        let closed = false
+        while pos < n {
+            let nl = find_byte_in(doc, pos, n, '\n') ?? n
+            let line = doc[pos..nl]
+            let next_pos = if nl < n { nl + 1 } else { n }
             let trimmed = line.trim()
-            if trimmed.len() == 0 || trimmed.starts_with("#") { i += 1; continue }
-            let .Some(colon) = str_find(line, ":") else { i += 1; continue }
-            let key = line[0..colon].trim().clone()
-            let rest = line[colon + 1..line.len()].trim().clone()
+            if trimmed == "---" {
+                pos = next_pos
+                closed = true
+                break
+            }
+            if trimmed.len() == 0 || trimmed.byte(0) == '#' { pos = next_pos; continue }
+            let .Some(colon) = find_byte_in(line, 0, line.len(), ':') else { pos = next_pos; continue }
+            let key = line[0..colon].trim()
+            let rest = line[colon + 1..line.len()].trim()
             if key == "title" { has_title = true }
             if rest.len() == 0 {
                 // Collect YAML block list (`  - item`) if present
                 let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
-                let j = i + 1
-                while j < end_fm {
-                    let sub = lines[j].trim()
+                let cur = next_pos
+                let got_list = false
+                while cur < n {
+                    let snl = find_byte_in(doc, cur, n, '\n') ?? n
+                    let sub = doc[cur..snl].trim()
+                    if sub == "---" { break }
                     if sub.starts_with("- ") {
                         items.push(parse_yaml_scalar(sub[2..sub.len()]))
-                        j += 1
+                        cur = if snl < n { snl + 1 } else { n }
+                        got_list = true
                     } else if sub == "-" {
                         items.push(.Str { value: "" })
-                        j += 1
+                        cur = if snl < n { snl + 1 } else { n }
+                        got_list = true
                     } else { break }
                 }
-                if j > i + 1 {
-                    o.push(key, .List { items: move items })
-                    i = j
+                if got_list {
+                    o.push(key.clone(), .List { items: move items })
+                    pos = cur
                     continue
                 }
-                o.push(key, .Str { value: "" })
+                o.push(key.clone(), .Str { value: "" })
             } else if key == "id" {
                 let v = parse_yaml_scalar(rest)
                 let id_s = match v { .Str { value } => value, _ => rest.clone() }
                 o.push("id", .Str { value: id_s })
             } else {
-                o.push(key, parse_yaml_scalar(rest))
+                o.push(key.clone(), parse_yaml_scalar(rest))
             }
-            i += 1
+            pos = next_pos
         }
-        body_start = end_fm + 1
+        if !closed { fail IoFormatError { why: "unterminated YAML frontmatter (missing closing `---`)" } }
     }
 
-    let body_lines: Vec<str> = []
-    for i in body_start..lines.len() { body_lines.push(lines[i].clone()) }
-    let body = std.text.join(body_lines, "\n").trim().clone()
+    let body = doc[pos..n].trim()
     if !has_title && body.starts_with("# ") {
-        let nl = str_find(body, "\n") ?? body.len()
-        let heading = body[2..nl].trim().clone()
-        if heading.len() > 0 { o.push("title", .Str { value: heading }) }
+        let nl = find_byte_in(body, 0, body.len(), '\n') ?? body.len()
+        let heading = body[2..nl].trim()
+        if heading.len() > 0 { o.push("title", .Str { value: heading.clone() }) }
     }
-    if body.len() > 0 { o.push("body", .Str { value: body }) }
+    if body.len() > 0 { o.push("body", .Str { value: body.clone() }) }
     o.finish()
 }
 
-priv fn yaml_scalar(v: std.json.Value) -> str {
+priv fn push_yaml_scalar(mut out: std.bytes.Bytes, v: std.json.Value) {
     match v {
-        .Null => "null",
-        .Bool { value } => if value { "true" } else { "false" },
+        .Null => out.push_str("null"),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
         .Str { value } => {
-            let needs_q = value.len() == 0 || value.contains(":") || value.contains("#") || value.contains("\n")
-                || value.contains("\"") || value.contains("'") || value.starts_with("[") || value.starts_with("{")
-                || value.starts_with("-") || value == "true" || value == "false" || value == "null" || looks_numeric(value)
-                || value.byte(0) == ' ' || value.byte(value.len() - 1) == ' '
-            if needs_q { v.encode() } else { value.clone() }
+            let n = value.len()
+            let needs_q = n == 0
+            if !needs_q {
+                let b0 = value.byte(0)
+                let b_last = value.byte(n - 1)
+                if b0 == '[' || b0 == '{' || b0 == '-' || b0 == ' ' || b_last == ' ' {
+                    needs_q = true
+                } else {
+                    for i in 0..n {
+                        let b = value.byte(i)
+                        if b == ':' || b == '#' || b == '\n' || b == '"' || b == '\'' { needs_q = true; break }
+                    }
+                }
+                if !needs_q && (value == "true" || value == "false" || value == "null" || looks_numeric(value)) {
+                    needs_q = true
+                }
+            }
+            if needs_q { push_json_escaped(mut out, value) } else { out.push_str(value) }
         }
-        _ => v.encode(),
+        _ => out.push_str(v.encode()),
     }
 }
 
-/// Exports `rows` as Obsidian-compatible Markdown documents with YAML frontmatter and body.
+/// Exports `rows` as Obsidian-compatible Markdown documents with YAML frontmatter and body
+/// using a single pre-sized byte buffer.
 pub fn export_markdown(rows: Vec<std.json.Value>) -> str {
-    let docs: Vec<str> = []
-    for r in rows {
-        let out = "---\n"
+    if rows.len() == 0 { return "" }
+    let out = std.bytes.Bytes.with_capacity(rows.len() * 160 + 32)
+    for idx in 0..rows.len() {
+        if idx > 0 {
+            out.push_str("\n\n")
+            out.push_str(MD_SEP)
+            out.push_str("\n\n")
+        }
+        out.push_str("---\n")
         let body = ""
+        let r = rows[idx]
         if r is .Object { keys, values } {
             for i in 0..keys.len() {
                 let k = keys.get(i)
@@ -454,49 +758,63 @@ pub fn export_markdown(rows: Vec<std.json.Value>) -> str {
                 }
                 match v {
                     .List { items } => {
+                        out.push_str(k)
                         if items.len() == 0 {
-                            out.push("$k: []\n")
+                            out.push_str(": []\n")
                         } else {
-                            out.push("$k:\n")
+                            out.push_str(":\n")
                             for j in 0..items.len() {
-                                out.push("  - ${yaml_scalar(items.get(j).clone())}\n")
+                                out.push_str("  - ")
+                                push_yaml_scalar(mut out, items.get(j).clone())
+                                out.push_byte('\n')
                             }
                         }
                     }
-                    _ => out.push("$k: ${yaml_scalar(v.clone())}\n"),
+                    _ => {
+                        out.push_str(k)
+                        out.push_str(": ")
+                        push_yaml_scalar(mut out, v.clone())
+                        out.push_byte('\n')
+                    }
                 }
             }
         }
-        out.push("---")
-        if body.len() > 0 { out.push("\n\n$body") }
-        docs.push(out)
+        out.push_str("---")
+        if body.len() > 0 {
+            out.push_str("\n\n")
+            out.push_str(body)
+        }
     }
-    if docs.len() == 0 { "" } else { "${std.text.join(docs, "\n\n$MD_SEP\n\n")}\n" }
+    out.push_byte('\n')
+    out.to_str() ?? ""
 }
 
 // --- iCalendar (.ics VEVENT) ---
 
-priv fn ics_unescape(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+priv fn push_ics_escaped(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let seg: u64 = 0
     let i: u64 = 0
-    while i < s.len() {
+    while i < n {
         let b = s.byte(i)
-        if b == '\\' && i + 1 < s.len() {
-            let next = s.byte(i + 1)
-            if next == 'n' || next == 'N' { out.push_byte('\n') }
-            else if next == ',' || next == ';' || next == '\\' { out.push_byte(next) }
-            else { out.push_byte('\\'); out.push_byte(next) }
-            i += 2
+        if b == '\\' || b == ',' || b == ';' || b == '\n' || b == '\r' {
+            if i > seg { out.push_str(s[seg..i]) }
+            if b == '\r' {
+                if i + 1 < n && s.byte(i + 1) == '\n' { i += 1 }
+                out.push_str("\\n")
+            } else if b == '\n' {
+                out.push_str("\\n")
+            } else {
+                out.push_byte('\\')
+                out.push_byte(b)
+            }
+            i += 1
+            seg = i
         } else {
-            out.push_byte(b)
             i += 1
         }
     }
-    out.to_str() ?? ""
-}
-
-priv fn ics_escape(s: str) -> str {
-    s.replace("\\", "\\\\").replace("\r\n", "\\n").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
+    if seg < n { out.push_str(s[seg..n]) }
 }
 
 /// Converts RFC-5545 date/datetime (`20260501` or `20260501T143000Z`) to ISO-8601 (`2026-05-01` or `2026-05-01T14:30:00Z`).
@@ -532,84 +850,168 @@ priv fn all_digits(s: str) -> bool {
     true
 }
 
-/// Folds an iCalendar line at 75 octets per RFC-5545 Section 3.1.
-priv fn fold_ics_line(line: str) -> str {
-    if line.len() <= 75 { return line.clone() }
-    let out = ""
+/// Writes an iCalendar line folded at 75 octets per RFC-5545 Section 3.1 directly into `out`,
+/// followed by `\r\n`.
+priv fn push_folded_ics_line(mut out: std.bytes.Bytes, line: str) {
+    let n = line.len()
+    if n <= 75 {
+        out.push_str(line)
+        out.push_str("\r\n")
+        return
+    }
     let at: u64 = 0
     let first = true
-    while at < line.len() {
+    while at < n {
         let limit: u64 = if first { 75 } else { 74 }
-        let take = std.num.min<u64>(at + limit, line.len())
-        let end = if take < line.len() { line.floor_char_boundary(take) } else { line.len() }
+        let take = std.num.min<u64>(at + limit, n)
+        let end = if take < n { line.floor_char_boundary(take) } else { n }
         if end <= at { end = take }
-        if !first { out.push("\r\n ") }
-        out.push(line[at..end])
+        if !first { out.push_str("\r\n ") }
+        out.push_str(line[at..end])
         at = end
         first = false
     }
-    out
+    out.push_str("\r\n")
 }
 
-/// Parses RFC-5545 iCalendar (`.ics`) `VEVENT` components into JSON records.
+priv fn unescape_ics_span(s: str, from: u64, to: u64) -> str {
+    let .Some(first_bs) = find_byte_in(s, from, to, '\\') else { return s[from..to].clone() }
+    let out = std.bytes.Bytes.with_capacity(to - from)
+    if first_bs > from { out.push_str(s[from..first_bs]) }
+    let i = first_bs
+    let seg = i
+    while i < to {
+        if s.byte(i) == '\\' && i + 1 < to {
+            if i > seg { out.push_str(s[seg..i]) }
+            let next = s.byte(i + 1)
+            if next == 'n' || next == 'N' { out.push_byte('\n') }
+            else if next == ',' || next == ';' || next == '\\' { out.push_byte(next) }
+            else { out.push_byte('\\'); out.push_byte(next) }
+            i += 2
+            seg = i
+        } else {
+            i += 1
+        }
+    }
+    if seg < to { out.push_str(s[seg..to]) }
+    out.to_str() ?? ""
+}
+
+priv fn trim_span(s: str, from: u64, to: u64) -> (u64, u64) {
+    let a = from
+    let b = to
+    while a < b {
+        let ch = s.byte(a)
+        if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' { a += 1 } else { break }
+    }
+    while b > a {
+        let ch = s.byte(b - 1)
+        if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' { b -= 1 } else { break }
+    }
+    (a, b)
+}
+
+priv fn parse_ics_line(line: str, mut in_event: bool, mut cur: std.json.ObjectBuilder, mut out: Vec<std.json.Value>) {
+    let (ts, te) = trim_span(line, 0, line.len())
+    if ts >= te { return }
+    let t = line[ts..te]
+
+    if te - ts == 12 && ascii_eq_upper(t, "BEGIN:VEVENT") {
+        in_event = true
+        cur = std.json.object()
+        return
+    }
+    if te - ts == 10 && ascii_eq_upper(t, "END:VEVENT") {
+        if in_event { out.push(cur.finish()); cur = std.json.object(); in_event = false }
+        return
+    }
+    if !in_event { return }
+    let .Some(colon) = find_byte_in(line, 0, line.len(), ':') else { return }
+    let semi = find_byte_in(line, 0, colon, ';') ?? colon
+    let (ps, pe) = trim_span(line, 0, semi)
+    let prop = line[ps..pe]
+    let has_value_date = semi < colon && ascii_contains_upper(line[semi + 1..colon], "VALUE=DATE")
+    let val_start = colon + 1
+    let val_end = line.len()
+
+    if ascii_eq_upper(prop, "UID") {
+        let (us, ue) = trim_span(line, val_start, val_end)
+        let uid = unescape_ics_span(line, us, ue)
+        if is_id(uid) { cur.push("id", .Str { value: uid }) } else { cur.push("uid", .Str { value: uid }) }
+    } else if ascii_eq_upper(prop, "SUMMARY") {
+        cur.push("title", .Str { value: unescape_ics_span(line, val_start, val_end) })
+    } else if ascii_eq_upper(prop, "DESCRIPTION") {
+        cur.push("description", .Str { value: unescape_ics_span(line, val_start, val_end) })
+    } else if ascii_eq_upper(prop, "LOCATION") {
+        cur.push("location", .Str { value: unescape_ics_span(line, val_start, val_end) })
+    } else if ascii_eq_upper(prop, "DTSTART") {
+        let (ds, de) = trim_span(line, val_start, val_end)
+        let (iso, is_date) = ics_date_to_iso(line[ds..de])
+        cur.push("start", .Str { value: iso })
+        if is_date || has_value_date { cur.push("all_day", .Bool { value: true }) }
+    } else if ascii_eq_upper(prop, "DTEND") {
+        let (ds, de) = trim_span(line, val_start, val_end)
+        let (iso, _) = ics_date_to_iso(line[ds..de])
+        cur.push("end", .Str { value: iso })
+    } else if ascii_eq_upper(prop, "STATUS") {
+        let (ss, se) = trim_span(line, val_start, val_end)
+        cur.push("status", .Str { value: lower(line[ss..se].clone()) })
+    } else if ascii_eq_upper(prop, "CATEGORIES") {
+        let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        let cpos = val_start
+        while cpos <= val_end {
+            let comma = find_byte_in(line, cpos, val_end, ',') ?? val_end
+            let (cs, ce) = trim_span(line, cpos, comma)
+            if cs < ce {
+                let item = unescape_ics_span(line, cs, ce)
+                if item.len() > 0 { items.push(.Str { value: item }) }
+            }
+            if comma == val_end { break }
+            cpos = comma + 1
+        }
+        cur.push("categories", .List { items: move items })
+    } else if ascii_eq_upper(prop, "RRULE") {
+        let (rs, re) = trim_span(line, val_start, val_end)
+        cur.push("rrule", .Str { value: line[rs..re].clone() })
+    } else if ascii_eq_upper(prop, "URL") {
+        let (us, ue) = trim_span(line, val_start, val_end)
+        cur.push("url", .Str { value: line[us..ue].clone() })
+    }
+}
+
+/// Parses RFC-5545 iCalendar (`.ics`) `VEVENT` components into JSON records using byte-index span slicing
+/// and on-the-fly line unfolding (zero full-file copies or line-splitting arrays).
 pub fn parse_ics(input: str) -> Vec<std.json.Value> fails { IoFormatError } {
-    let raw = strip_bom(input).replace("\r\n", "\n")
-    // Unfold RFC-5545 continuation lines
-    let unfolded = raw.replace("\n ", "").replace("\n\t", "")
-    let lines = unfolded.split("\n")
+    let i = bom_offset(input)
+    let n = input.len()
     let out: Vec<std.json.Value> = []
     let in_event = false
     let cur = std.json.object()
 
-    for line in lines {
-        let t = line.trim()
-        if t.len() == 0 { continue }
-        let upper_line = upper_ascii(t)
-        if upper_line == "BEGIN:VEVENT" {
-            in_event = true
-            cur = std.json.object()
-            continue
-        }
-        if upper_line == "END:VEVENT" {
-            if in_event { out.push(cur.finish()); cur = std.json.object(); in_event = false }
-            continue
-        }
-        if !in_event { continue }
-        let .Some(colon) = str_find(line, ":") else { continue }
-        let head = line[0..colon]
-        let val = line[colon + 1..line.len()].clone()
-        let semi = str_find(head, ";") ?? head.len()
-        let prop = upper_ascii(head[0..semi].trim())
-        let params = if semi < head.len() { upper_ascii(head[semi + 1..head.len()]) } else { "" }
-        match prop {
-            "UID" => {
-                let uid = ics_unescape(val.trim())
-                if is_id(uid) { cur.push("id", .Str { value: uid }) } else { cur.push("uid", .Str { value: uid }) }
+    while i < n {
+        // Read physical line span `[line_start..line_end)` without trailing CR/LF.
+        let line_start = i
+        while i < n && input.byte(i) != '\n' { i += 1 }
+        let line_end = i
+        if line_end > line_start && input.byte(line_end - 1) == '\r' { line_end -= 1 }
+        if i < n { i += 1 } // consume '\n'
+
+        // Check for RFC-5545 folded continuation lines (next line begins with ' ' or '\t').
+        if i < n && (input.byte(i) == ' ' || input.byte(i) == '\t') {
+            let fold_buf = std.bytes.Bytes.with_capacity((line_end - line_start) + 96)
+            fold_buf.push_str(input[line_start..line_end])
+            while i < n && (input.byte(i) == ' ' || input.byte(i) == '\t') {
+                let c_start = i + 1
+                while i < n && input.byte(i) != '\n' { i += 1 }
+                let c_end = i
+                if c_end > c_start && input.byte(c_end - 1) == '\r' { c_end -= 1 }
+                if i < n { i += 1 }
+                if c_end > c_start { fold_buf.push_str(input[c_start..c_end]) }
             }
-            "SUMMARY" => cur.push("title", .Str { value: ics_unescape(val) }),
-            "DESCRIPTION" => cur.push("description", .Str { value: ics_unescape(val) }),
-            "LOCATION" => cur.push("location", .Str { value: ics_unescape(val) }),
-            "DTSTART" => {
-                let (iso, is_date) = ics_date_to_iso(val)
-                cur.push("start", .Str { value: iso })
-                if is_date || params.contains("VALUE=DATE") { cur.push("all_day", .Bool { value: true }) }
-            }
-            "DTEND" => {
-                let (iso, _) = ics_date_to_iso(val)
-                cur.push("end", .Str { value: iso })
-            }
-            "STATUS" => cur.push("status", .Str { value: lower(val.trim()) }),
-            "CATEGORIES" => {
-                let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
-                for c in val.split(",") {
-                    let item = ics_unescape(c.trim())
-                    if item.len() > 0 { items.push(.Str { value: item }) }
-                }
-                cur.push("categories", .List { items: move items })
-            }
-            "RRULE" => cur.push("rrule", .Str { value: val.trim().clone() }),
-            "URL" => cur.push("url", .Str { value: val.trim().clone() }),
-            _ => {}
+            let unfolded = fold_buf.to_str() ?? ""
+            parse_ics_line(unfolded, mut in_event, mut cur, mut out)
+        } else {
+            parse_ics_line(input[line_start..line_end], mut in_event, mut cur, mut out)
         }
     }
     if in_event { fail IoFormatError { why: "unterminated VEVENT in iCalendar data" } }
@@ -631,15 +1033,18 @@ priv fn first_text(v: std.json.Value, names: [str]) -> str {
     ""
 }
 
-/// Generates a valid RFC-5545 iCalendar (`.ics`) document from `rows`.
+priv fn push_ics_prop_escaped(mut out: std.bytes.Bytes, prefix: str, value: str) {
+    let line = std.bytes.Bytes.with_capacity(prefix.len() + value.len() + 8)
+    line.push_str(prefix)
+    push_ics_escaped(mut line, value)
+    push_folded_ics_line(mut out, line.to_str() ?? "")
+}
+
+/// Generates a valid RFC-5545 iCalendar (`.ics`) document from `rows` using a single pre-sized byte buffer.
 pub fn export_ics(rows: Vec<std.json.Value>, cal_name: str = "Vampi") -> str {
-    let lines: Vec<str> = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//Vampi//Crypt//EN",
-        "CALSCALE:GREGORIAN",
-        fold_ics_line("X-WR-CALNAME:${ics_escape(cal_name)}"),
-    ]
+    let out = std.bytes.Bytes.with_capacity(rows.len() * 256 + 160)
+    out.push_str("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Vampi//Crypt//EN\r\nCALSCALE:GREGORIAN\r\n")
+    push_ics_prop_escaped(mut out, "X-WR-CALNAME:", cal_name)
     for i in 0..rows.len() {
         let r = rows[i]
         let uid = first_text(r, ["id", "uid"])
@@ -653,98 +1058,118 @@ pub fn export_ics(rows: Vec<std.json.Value>, cal_name: str = "Vampi") -> str {
         let rrule = first_text(r, ["rrule"])
         let url = first_text(r, ["url"])
 
-        lines.push("BEGIN:VEVENT")
-        lines.push(fold_ics_line("UID:${ics_escape(uid)}"))
-        if title.len() > 0 { lines.push(fold_ics_line("SUMMARY:${ics_escape(title)}")) }
+        out.push_str("BEGIN:VEVENT\r\n")
+        push_ics_prop_escaped(mut out, "UID:", uid)
+        if title.len() > 0 { push_ics_prop_escaped(mut out, "SUMMARY:", title) }
         if start.len() > 0 {
             let (p, val) = iso_to_ics_date(start)
-            lines.push(fold_ics_line("DTSTART$p:$val"))
+            push_folded_ics_line(mut out, "DTSTART$p:$val")
         }
         if end.len() > 0 {
             let (p, val) = iso_to_ics_date(end)
-            lines.push(fold_ics_line("DTEND$p:$val"))
+            push_folded_ics_line(mut out, "DTEND$p:$val")
         }
-        if desc.len() > 0 { lines.push(fold_ics_line("DESCRIPTION:${ics_escape(desc)}")) }
-        if loc.len() > 0 { lines.push(fold_ics_line("LOCATION:${ics_escape(loc)}")) }
-        if status.len() > 0 { lines.push(fold_ics_line("STATUS:${upper_ascii(status)}")) }
+        if desc.len() > 0 { push_ics_prop_escaped(mut out, "DESCRIPTION:", desc) }
+        if loc.len() > 0 { push_ics_prop_escaped(mut out, "LOCATION:", loc) }
+        if status.len() > 0 { push_folded_ics_line(mut out, "STATUS:${upper_ascii(status)}") }
         if r.get_view("categories") is .Some(cats) && cats.is_array() {
-            let parts: Vec<str> = []
+            let line = std.bytes.Bytes.with_capacity(48)
+            line.push_str("CATEGORIES:")
+            let count: u64 = 0
             for j in 0..cats.len() {
-                if cats.at_view(j) is .Some(c) && c.as_str() is .Some(cs) { parts.push(ics_escape(cs)) }
+                if cats.at_view(j) is .Some(c) && c.as_str() is .Some(cs) {
+                    if count > 0 { line.push_byte(',') }
+                    push_ics_escaped(mut line, cs)
+                    count += 1
+                }
             }
-            if parts.len() > 0 { lines.push(fold_ics_line("CATEGORIES:${std.text.join(parts, ",")}")) }
+            if count > 0 { push_folded_ics_line(mut out, line.to_str() ?? "") }
         }
-        if rrule.len() > 0 { lines.push(fold_ics_line("RRULE:$rrule")) }
-        if url.len() > 0 { lines.push(fold_ics_line("URL:$url")) }
-        lines.push("END:VEVENT")
+        if rrule.len() > 0 { push_folded_ics_line(mut out, "RRULE:$rrule") }
+        if url.len() > 0 { push_folded_ics_line(mut out, "URL:$url") }
+        out.push_str("END:VEVENT\r\n")
     }
-    lines.push("END:VCALENDAR")
-    "${std.text.join(lines, "\r\n")}\r\n"
+    out.push_str("END:VCALENDAR\r\n")
+    out.to_str() ?? ""
 }
 
 // --- Print-ready HTML report (for browser/desktop Print-to-PDF) ---
 
-priv fn escape_html(s: str) -> str {
-    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+priv fn push_escaped_html(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let seg: u64 = 0
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' {
+            if i > seg { out.push_str(s[seg..i]) }
+            match b {
+                '&' => out.push_str("&amp;")
+                '<' => out.push_str("&lt;")
+                '>' => out.push_str("&gt;")
+                '"' => out.push_str("&quot;")
+                _ => out.push_str("&#39;")
+            }
+            seg = i + 1
+        }
+    }
+    if seg < n { out.push_str(s[seg..n]) }
 }
 
-priv fn cell_display(v: std.json.Value) -> str {
+priv fn push_cell_display_html(mut out: std.bytes.Bytes, v: std.json.Value) {
     match v {
-        .Null => "",
-        .Bool { value } => if value { "true" } else { "false" },
-        .Str { value } => value.clone(),
+        .Null => {}
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Str { value } => push_escaped_html(mut out, value),
         .List { items } => {
-            let parts: Vec<str> = []
-            for i in 0..items.len() { parts.push(cell_display(items.get(i).clone())) }
-            std.text.join(parts, ", ")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(", ") }
+                push_cell_display_html(mut out, items.get(i).clone())
+            }
         }
-        _ => v.encode(),
+        _ => push_escaped_html(mut out, v.encode()),
     }
 }
 
-/// Generates a clean, self-contained print-ready HTML5 report suitable for Print-to-PDF.
+/// Generates a clean, self-contained print-ready HTML5 report suitable for Print-to-PDF
+/// using a single pre-sized byte buffer.
 pub fn export_html(kind: str, rows: Vec<std.json.Value>, title: str = "") -> str {
     let heading = if title.trim().len() > 0 { title.trim().clone() } else { kind.clone() }
     let cols = collect_columns(rows, [])
-    let out = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
-    out.push("<title>${escape_html(heading)} — Vampi Report</title>\n")
-    out.push("<style>\n")
-    out.push("@page{margin:16mm;size:auto}\n")
-    out.push("*{box-sizing:border-box}\n")
-    out.push("body{margin:0;padding:24px 32px;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#18181b;background:#fff}\n")
-    out.push("header{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #18181b;padding-bottom:10px;margin-bottom:18px}\n")
-    out.push("h1{margin:0;font-size:20px;font-weight:700}\n")
-    out.push(".meta{color:#52525b;font-size:12px}\n")
-    out.push(".print-btn{padding:6px 12px;border:1px solid #d4d4d8;border-radius:6px;background:#fafafa;cursor:pointer;font-size:12px}\n")
-    out.push("table{width:100%;border-collapse:collapse;font-size:13px}\n")
-    out.push("thead{display:table-header-group}\n")
-    out.push("th{text-align:left;padding:8px 10px;border-bottom:2px solid #d4d4d8;background:#f4f4f5;font-weight:600;white-space:nowrap}\n")
-    out.push("td{padding:7px 10px;border-bottom:1px solid #e4e4e7;vertical-align:top;overflow-wrap:anywhere}\n")
-    out.push("tbody tr:nth-child(even){background:#fafafa}\n")
-    out.push("tr{page-break-inside:avoid;break-inside:avoid}\n")
-    out.push(".empty{padding:32px 0;color:#71717a;text-align:center}\n")
-    out.push("@media print{body{padding:0}.no-print{display:none!important}th{background:#f4f4f5!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}\n")
-    out.push("</style>\n</head>\n<body>\n")
-    out.push("<header><div><h1>${escape_html(heading)}</h1><div class=\"meta\">${escape_html(kind)} &middot; ${rows.len()} ${if rows.len() == 1 { "record" } else { "records" }}</div></div>")
-    out.push("<button class=\"print-btn no-print\" onclick=\"window.print()\">Print / Save PDF</button></header>\n")
+    let est = 2048 + rows.len() * (cols.len() * 32 + 16)
+    let out = std.bytes.Bytes.with_capacity(est)
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>")
+    push_escaped_html(mut out, heading)
+    out.push_str(" — Vampi Report</title>\n<style>\n@page{margin:16mm;size:auto}\n*{box-sizing:border-box}\nbody{margin:0;padding:24px 32px;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#18181b;background:#fff}\nheader{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #18181b;padding-bottom:10px;margin-bottom:18px}\nh1{margin:0;font-size:20px;font-weight:700}\n.meta{color:#52525b;font-size:12px}\n.print-btn{padding:6px 12px;border:1px solid #d4d4d8;border-radius:6px;background:#fafafa;cursor:pointer;font-size:12px}\ntable{width:100%;border-collapse:collapse;font-size:13px}\nthead{display:table-header-group}\nth{text-align:left;padding:8px 10px;border-bottom:2px solid #d4d4d8;background:#f4f4f5;font-weight:600;white-space:nowrap}\ntd{padding:7px 10px;border-bottom:1px solid #e4e4e7;vertical-align:top;overflow-wrap:anywhere}\ntbody tr:nth-child(even){background:#fafafa}\ntr{page-break-inside:avoid;break-inside:avoid}\n.empty{padding:32px 0;color:#71717a;text-align:center}\n@media print{body{padding:0}.no-print{display:none!important}th{background:#f4f4f5!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}\n</style>\n</head>\n<body>\n<header><div><h1>")
+    push_escaped_html(mut out, heading)
+    out.push_str("</h1><div class=\"meta\">")
+    push_escaped_html(mut out, kind)
+    out.push_str(" &middot; ${rows.len()} ${if rows.len() == 1 { "record" } else { "records" }}</div></div><button class=\"print-btn no-print\" onclick=\"window.print()\">Print / Save PDF</button></header>\n")
     if rows.len() == 0 || cols.len() == 0 {
-        out.push("<p class=\"empty\">No records to display.</p>\n")
+        out.push_str("<p class=\"empty\">No records to display.</p>\n")
     } else {
-        out.push("<table>\n<thead><tr>")
-        for c in cols { out.push("<th>${escape_html(c)}</th>") }
-        out.push("</tr></thead>\n<tbody>\n")
-        for r in rows {
-            out.push("<tr>")
-            for c in cols {
-                let v = match r.get_view(c) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
-                out.push("<td>${escape_html(cell_display(v))}</td>")
-            }
-            out.push("</tr>\n")
+        out.push_str("<table>\n<thead><tr>")
+        for c in cols {
+            out.push_str("<th>")
+            push_escaped_html(mut out, c)
+            out.push_str("</th>")
         }
-        out.push("</tbody>\n</table>\n")
+        out.push_str("</tr></thead>\n<tbody>\n")
+        for r in rows {
+            out.push_str("<tr>")
+            for c in cols {
+                out.push_str("<td>")
+                match r.get_view(c) {
+                    .Some(x) => push_cell_display_html(mut out, x.to_owned())
+                    .None => {}
+                }
+                out.push_str("</td>")
+            }
+            out.push_str("</tr>\n")
+        }
+        out.push_str("</tbody>\n</table>\n")
     }
-    out.push("</body>\n</html>\n")
-    out
+    out.push_str("</body>\n</html>\n")
+    out.to_str() ?? ""
 }
 
 // --- Crypt-integrated import & export ---
@@ -763,7 +1188,7 @@ pub fn import_records(kind: str, format: str, data: str, by: By, max_records: u6
         _ => fail IoFormatError { why: "unsupported import format `$format` (expected csv, json, markdown, or ics)" },
     }
     if rows.len() > max_records { fail IoFormatError { why: "import has ${rows.len()} records, which exceeds the limit of $max_records" } }
-    let ids: Vec<str> = []
+    let ids = Vec.with_capacity<str>(rows.len())
     for r in rows {
         let raw_id = text(r, "id") ?? ""
         let id = if is_id(raw_id) { raw_id } else { "r${next_seq()?}" }

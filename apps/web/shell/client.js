@@ -38,9 +38,14 @@ const Store = {
   },
 }
 
+const BLOB_IMAGE_CACHE_MAX = 128
+
 class Client extends View {
   begin(address) {
     this.lines = new Map(); this.json = true; this.auth = { origin: location.origin, token: '' }; this.voiceBase = null
+    this.blobImages = new Map()
+    this.baseImage = this.painter.image.bind(this.painter)
+    this.painter.image = src => this.image(src)
     this.audio = new AudioEngine({ getAuth: () => this.auth })
     this.voice = new VoiceInput({
       getAuth: () => this.auth,
@@ -49,24 +54,60 @@ class Client extends View {
     })
     this.core.start(address); this.hear(); this.soon()
   }
+  close() {
+    this.clearBlobImages()
+    super.close()
+  }
+  revokeBlobImage(entry) {
+    if (entry?.objectUrl) {
+      try { URL.revokeObjectURL(entry.objectUrl) } catch {}
+      entry.objectUrl = null
+    }
+  }
+  clearBlobImages() {
+    if (!this.blobImages) return
+    for (const entry of this.blobImages.values()) this.revokeBlobImage(entry)
+    this.blobImages.clear()
+  }
   rememberAuth(url, token) {
     if (!url || !token) return
     try { this.auth = { origin: new URL(url, location.href).origin, token } } catch {}
   }
   image(src) {
-    if (typeof src !== 'string' || !src.startsWith('/api/blobs/') || !this.auth?.token) return super.image(src)
-    let i = this.images.get(src)
-    if (!i) {
-      if (this.images.size > 300) this.images.clear()
-      this.images.set(src, i = new Image())
-      i.decoding = 'async'
-      i.onload = () => { i.ready = true; this.repaint() }
-      fetch(`${this.auth.origin}${src}`, { headers: { Authorization: `Bearer ${this.auth.token}` }, cache: 'force-cache' })
-        .then(r => r.ok ? r.blob() : null)
-        .then(b => { if (!b) return; const fr = new FileReader(); fr.onload = () => { i.src = fr.result }; fr.readAsDataURL(b) })
-        .catch(() => {})
+    if (typeof src !== 'string' || !src.startsWith('/api/blobs/') || !this.auth?.token) {
+      return this.baseImage ? this.baseImage(src) : this.painter.image(src)
     }
-    return i
+    const cache = this.blobImages ??= new Map()
+    let entry = cache.get(src)
+    if (entry) {
+      // Refresh LRU recency on hit
+      cache.delete(src)
+      cache.set(src, entry)
+      return entry.img
+    }
+    while (cache.size >= BLOB_IMAGE_CACHE_MAX) {
+      const oldestKey = cache.keys().next().value
+      const oldest = cache.get(oldestKey)
+      cache.delete(oldestKey)
+      this.revokeBlobImage(oldest)
+    }
+    const img = new Image()
+    entry = { img, objectUrl: null }
+    cache.set(src, entry)
+    img.decoding = 'async'
+    img.onload = () => { img.ready = true; this.soon() }
+    fetch(`${this.auth.origin}${src}`, { headers: { Authorization: `Bearer ${this.auth.token}` }, cache: 'force-cache' })
+      .then(r => r.ok ? r.blob() : null)
+      .then(b => {
+        if (!b) return
+        const url = URL.createObjectURL(b)
+        // If evicted or cleared while fetch was in flight, revoke immediately to prevent leaks.
+        if (cache.get(src) !== entry) { URL.revokeObjectURL(url); return }
+        entry.objectUrl = url
+        img.src = url
+      })
+      .catch(() => {})
+    return img
   }
   async uploadBlobFile(file) {
     if (!file) return
@@ -333,7 +374,8 @@ const start = async () => {
   addEventListener('popstate', () => { core.visit(location.hash.slice(1)); view.after() })
   addEventListener('online', () => { core.online(); view.fonts.again(); view.after() })
   document.addEventListener('visibilitychange', () => { core.clock(); core.asleep(document.hidden); view.hear(); if (document.hidden) Store.flush(); view.stop(); view.soon() })
-  addEventListener('pagehide', () => { core.asleep(true); view.hear(); Store.flush() })
+  addEventListener('pagehide', () => { view.clearBlobImages(); core.asleep(true); view.hear(); Store.flush() })
+  addEventListener('unload', () => { view.clearBlobImages() })
   setInterval(() => core.clock(), 60000)
   // Two fingers held still open safe mode, whatever is on the screen.
   const fingers = new Map(); let hold = 0

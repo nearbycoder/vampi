@@ -478,3 +478,86 @@ test "attach_file emits Order.Attach, surfaces uploaded blobs in attachments kin
         off_so(f.words().contains("atts none"), f.words())
     }
 }
+
+test "500-mutation offline coalescing via O(1) index, restart serialize/deserialize, and ordered FIFO replay" {
+    let ob = Outbox {}
+
+    // Seed 50 known server records so every offline Put captures its original base snapshot.
+    for r in 0u64..50u64 {
+        ob.remember_row("e1", "cards", "c$r", "{\"id\":\"c$r\",\"title\":\"Base $r\",\"rev\":0,\"notes\":\"init\"}")
+    }
+
+    // Enqueue 500 offline mutations:
+    // - 450 repeated .Put edits across 50 records (9 coalesced edits per record)
+    // - 30 newly added records (.Add) followed by 10 .Put edits on the first 10 new records
+    // - 5 .Remove cancellations on the last 5 new records + 5 queued .Ask prompts = 500 total mutations!
+    for round in 1u64..10u64 {
+        for r in 0u64..50u64 {
+            let _ = ob.enqueue_change(
+                "e1", .Put, "cards", "c$r",
+                "{\"title\":\"Edit $r-$round\",\"rev\":$round}",
+                true, (round * 100 + r).to_f64()
+            )
+        }
+    }
+    for a in 0u64..30u64 {
+        let _ = ob.enqueue_change("e1", .Add, "cards", "new$a", "{\"title\":\"New $a\",\"n\":$a}", true, 2000.0 + a.to_f64())
+    }
+    for a in 0u64..10u64 {
+        let _ = ob.enqueue_change("e1", .Put, "cards", "new$a", "{\"tagged\":true}", true, 2100.0 + a.to_f64())
+    }
+    for a in 25u64..30u64 {
+        let _ = ob.enqueue_change("e1", .Remove, "cards", "new$a", "{}", true, 2200.0 + a.to_f64())
+    }
+    for p in 0u64..5u64 {
+        let _ = ob.enqueue_ask("e1", "Offline question #$p", "{\"chat\":\"ch$p\"}", "", true, 2300.0 + p.to_f64())
+    }
+
+    // Expected compacted outbox: 50 coalesced Puts + 25 surviving Adds (5 canceled) + 5 Asks = 80 items!
+    assert ob.items.len() == 80
+    assert ob.pending_count("e1") == 80
+    assert field_in(ob.items[0].fields, "title") == "\"Edit 0-9\""
+    assert field_in(ob.items[0].fields, "rev") == "9"
+    assert field_in(ob.items[0].base, "title") == "\"Base 0\""
+    assert ob.items[50].op is .Add && field_in(ob.items[50].fields, "tagged") == "true"
+
+    // Serialize to disk and restore into a brand-new Outbox (simulating restart).
+    let serialized = ob.serialize("e1")
+    assert serialized.len() > 0
+    let restored = Outbox {}
+    for r in 0u64..50u64 {
+        restored.remember_row("e1", "cards", "c$r", "{\"id\":\"c$r\",\"title\":\"Base $r\",\"rev\":0,\"notes\":\"init\"}")
+    }
+    restored.deserialize("e1", serialized)
+    assert restored.items.len() == 80
+    assert !restored.index_valid
+
+    // Additional offline edit after restart lazily rebuilds O(1) index and coalesces cleanly!
+    let coal_id = restored.enqueue_change("e1", .Put, "cards", "c49", "{\"title\":\"Post-restart 49\",\"rev\":10}", true, 3000.0)
+    assert restored.index_valid
+    assert restored.items.len() == 80
+    assert coal_id == restored.items[49].id
+    assert field_in(restored.items[49].fields, "title") == "\"Post-restart 49\""
+    assert field_in(restored.items[49].base, "title") == "\"Base 49\""
+
+    // Evaluate ordered FIFO replay: all 80 items ready in exact original insertion order with zero conflicts.
+    let (ready, nconf) = restored.evaluate_replay("e1", 4000.0, true)
+    assert nconf == 0
+    assert ready.len() == 80
+    for idx in 0u64..80u64 {
+        assert ready[idx] == idx
+    }
+    // Verify FIFO ordering across Puts -> Adds -> Asks and valid wire JSON formatting.
+    let first_wire = Outbox.item_action_json(restored.items[ready[0]])
+    let put49_wire = Outbox.item_action_json(restored.items[ready[49]])
+    let add0_wire = Outbox.item_action_json(restored.items[ready[50]])
+    let last_wire = Outbox.item_action_json(restored.items[ready[79]])
+    assert first_wire.contains("\"put\":\"cards\"") && first_wire.contains("\"Edit 0-9\"")
+    assert put49_wire.contains("\"Post-restart 49\"")
+    assert add0_wire.contains("\"add\":\"cards\"") && add0_wire.contains("\"tagged\":true")
+    assert last_wire.contains("\"ask\":\"Offline question #4\"")
+
+    // Verify optimistic overlay JSON builds cleanly for all 80 restored items.
+    let overlay = restored.optimistic_overlay_json("e1")
+    assert overlay.contains("Post-restart 49") && overlay.contains("Offline question #4")
+}

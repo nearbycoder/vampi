@@ -506,3 +506,106 @@ test "Embed guards against direct self-embedding, indirect cycles and max-depth 
     assert depthOut.contains("d0") && depthOut.contains("d1") && depthOut.contains("d2") && depthOut.contains("d3")
     assert !depthOut.contains("d4-should-not-render") && depthOut.contains("max embed depth (3)")
 }
+
+test "local groupBy, agg, and include memoize across unrelated renders and invalidate on primary or joined mutations" {
+    let src = r#"
+    export default function P() {
+        const [tick, setTick] = useState(0)
+        const g = useRecords('tasks', { groupBy: 'stage', agg: { total: ['sum', 'points'], n: ['count'] }, sort: '-total' })
+        const j = useRecords('tasks', { include: { owner: 'people' }, sort: 'title' })
+        const prevG = useRef(null)
+        const prevJ = useRef(null)
+        const gHit = prevG.current !== null && g[0] === prevG.current
+        const jHit = prevJ.current !== null && j[0] === prevJ.current
+        prevG.current = g[0] ?? null
+        prevJ.current = j[0] ?? null
+        return (
+            <Col>
+                <Text>{`tick:${tick} gHit:${gHit} jHit:${jHit}`}</Text>
+                <Text>{g.map(r => `${r.stage}:${r.total}/${r.n}`).join(',')}</Text>
+                <Text>{j.map(r => `${r.title}@${r.owner ? r.owner.name : 'none'}`).join(',')}</Text>
+                <Button onPress={() => setTick(t => t + 1)}>Tick</Button>
+            </Col>
+        )
+    }
+    "#
+    let w = begun(src)?
+    assert w.set_rows("people", r#"[{"id":"p1","name":"Ada"},{"id":"p2","name":"Linus"}]"#) is .Ok(_)
+    assert w.set_rows("tasks", r#"[{"id":"t1","title":"Build","stage":"todo","points":5,"owner_id":"p1"},{"id":"t2","title":"Ship","stage":"todo","points":3,"owner_id":"p2"},{"id":"t3","title":"Plan","stage":"done","points":2,"owner_id":"p1"}]"#) is .Ok(_)
+
+    // First draw: cache miss computes both aggregation and join.
+    let first = seen(mut w)
+    assert first.contains("tick:0 gHit:false jHit:false")
+    assert first.contains("todo:8/2,done:2/1")
+    assert first.contains("Build@Ada,Plan@Ada,Ship@Linus")
+
+    // Unrelated render (e.g. hover/typing/tick): BOTH groupBy/agg and include hit cache (identical object refs!).
+    let hit1 = pressed(mut w, "Tick")
+    assert hit1.contains("tick:1 gHit:true jHit:true")
+    let hit2 = pressed(mut w, "Tick")
+    assert hit2.contains("tick:2 gHit:true jHit:true")
+
+    // Mutate joined kind (`people`): include invalidates immediately while groupBy/agg stays cached!
+    assert w.set_row("people", "p1", r#"{"id":"p1","name":"Grace"}"#) is .Ok(_)
+    let afterJoinMut = seen(mut w)
+    assert afterJoinMut.contains("tick:2 gHit:true jHit:false")
+    assert afterJoinMut.contains("Build@Grace,Plan@Grace,Ship@Linus")
+
+    // Next unrelated tick hits both caches again.
+    let hit3 = pressed(mut w, "Tick")
+    assert hit3.contains("tick:3 gHit:true jHit:true")
+
+    // Mutate primary kind (`tasks`): BOTH groupBy/agg and include invalidate immediately!
+    assert w.set_row("tasks", "t3", r#"{"id":"t3","title":"Plan","stage":"done","points":10,"owner_id":"p2"}"#) is .Ok(_)
+    let afterPrimaryMut = seen(mut w)
+    assert afterPrimaryMut.contains("tick:3 gHit:false jHit:false")
+    assert afterPrimaryMut.contains("done:10/1,todo:8/2")
+    assert afterPrimaryMut.contains("Plan@Linus")
+}
+
+test "Embed reuses child scope on unrelated host renders and invalidates on params or shared record updates" {
+    let w = begun(r#"
+    export default function Host() {
+        const [n, setN] = useState(0)
+        const [tag, setTag] = useState('alpha')
+        const shared = useRecords('shared')
+        return (
+            <Col>
+                <Text>{`host:${n}`}</Text>
+                <Button onPress={() => setN(x => x + 1)}>HostTick</Button>
+                <Button onPress={() => setTag('beta')}>ChangeTag</Button>
+                <Button onPress={() => shared.add({ title: 'row' + shared.length })}>AddShared</Button>
+                <Embed page="pages/sub" params={{ tag }} w={400} h={200} />
+            </Col>
+        )
+    }
+    "#)?
+    w.put("pages/sub", stage.compile("pages/sub", r#"
+    export const page = { title: 'Sub', icon: 'star', about: 'Reusable embed' }
+    export default function Sub() {
+        const shared = useRecords('shared')
+        return <Col><Text>{`sub:${app.params.tag}:${shared.length}`}</Text></Col>
+    }
+    "#)?)
+    let out0 = seen(mut w)
+    assert out0.contains("host:0") && out0.contains("sub:alpha:0")
+
+    // Capture the touched generation of the text node inside <Embed>.
+    let sub_id = 0u32
+    for (id, label) in w.reached() { if label == "sub:alpha:0" { sub_id = id } }
+    assert sub_id != 0u32
+    let touched0 = w.node(sub_id).touched
+
+    // Unrelated host re-render reuses the embedded scope without re-rendering Sub!
+    let out1 = pressed(mut w, "HostTick")
+    assert out1.contains("host:1") && out1.contains("sub:alpha:0")
+    assert w.node(sub_id).touched == touched0
+
+    // Changing params invalidates the reusable embed scope immediately.
+    let out2 = pressed(mut w, "ChangeTag")
+    assert out2.contains("sub:beta:0")
+
+    // Mutating a kind watched by the embedded page invalidates immediately.
+    let out3 = pressed(mut w, "AddShared")
+    assert out3.contains("sub:beta:1")
+}
