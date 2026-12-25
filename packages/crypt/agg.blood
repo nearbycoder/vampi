@@ -1,0 +1,461 @@
+/// Server-side cross-kind joins (`include`) and reactive query aggregations (`groupBy`, `agg`)
+/// operating over Crypt records.
+namespace crypt
+
+/// Why an aggregation or join specification was rejected.
+pub struct AggError { pub why: str }
+
+/// Supported aggregation operations.
+pub enum AggOp {
+    Count { field: str = "" }
+    Sum { field: str }
+    Min { field: str }
+    Max { field: str }
+    Avg { field: str }
+}
+
+/// One named output column produced by an aggregation.
+pub struct AggSpec {
+    pub name: str
+    pub op: AggOp
+}
+
+/// One cross-kind join to attach to each record under `alias`.
+pub struct JoinSpec {
+    pub alias: str
+    pub kind: str
+    pub field: str
+    pub target: str = "id"
+    pub many: bool = false
+}
+
+/// Extended query options for joins and grouped aggregations.
+pub struct QueryExt {
+    pub group_by: Vec<str> = []
+    pub agg: Vec<AggSpec> = []
+    pub include: Vec<JoinSpec> = []
+}
+
+pub fn QueryExt.is_active(e: QueryExt) -> bool { e.group_by.len() > 0 || e.agg.len() > 0 || e.include.len() > 0 }
+pub fn QueryExt.is_grouped(e: QueryExt) -> bool { e.group_by.len() > 0 || e.agg.len() > 0 }
+
+/// `true` for a valid field name or dotted field path (e.g. `stage` or `owner.team`).
+priv fn is_field_path(s: str) -> bool {
+    if s.len() == 0 || s.len() > 160 || s.starts_with(".") || s.ends_with(".") || s.contains("..") { return false }
+    let parts = s.split(".")
+    parts.len() <= 4 && parts.all { p => is_name(p) }
+}
+
+/// Parses `groupBy` from either a string `"stage"` or a list `["stage", "priority"]`.
+pub fn parse_group_by(v: std.json.Value) -> Vec<str> fails { AggError } {
+    if v.is_null() { return [] }
+    match v {
+        .Str { value } => {
+            if value.len() == 0 { return [] }
+            if !is_field_path(value) { fail AggError { why: "`$value` is not a valid groupBy field" } }
+            [value.clone()]
+        }
+        .List { items } => {
+            if items.len() > 8 { fail AggError { why: "`groupBy` accepts at most 8 fields" } }
+            let out: Vec<str> = []
+            for i in 0..items.len() {
+                let .Some(f) = items.get(i).as_str() else { fail AggError { why: "`groupBy` entries must be field names" } }
+                if !is_field_path(f) { fail AggError { why: "`$f` is not a valid groupBy field" } }
+                if !out.contains(f) { out.push(f.clone()) }
+            }
+            out
+        }
+        _ => fail AggError { why: "`groupBy` must be a field name or list of field names" },
+    }
+}
+
+/// Parses `agg` from an object such as `{ total: ["sum", "points"], n: ["count"] }`.
+pub fn parse_agg(v: std.json.Value) -> Vec<AggSpec> fails { AggError } {
+    if v.is_null() { return [] }
+    let .Object { keys, values } = v else { fail AggError { why: "`agg` must be an object mapping output names to [op, field]" } }
+    if keys.len() > 32 { fail AggError { why: "`agg` accepts at most 32 aggregations" } }
+    let out: Vec<AggSpec> = []
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        if !is_name(name) { fail AggError { why: "`$name` is not a valid aggregation output name" } }
+        let spec = values.get(i)
+        let (op_name, field): (str, str) = match spec {
+            .Str { value } => (lower(value), ""),
+            .List { items } => {
+                if items.len() == 0 || items.len() > 2 { fail AggError { why: "agg `$name` must be [op] or [op, field]" } }
+                let .Some(op_s) = items.get(0).as_str() else { fail AggError { why: "agg `$name` op must be a string" } }
+                let f = if items.len() == 2 { items.get(1).as_str() ?? "" } else { "" }
+                (lower(op_s), f)
+            }
+            .Object { .. } => {
+                let op_s = match spec.get_view("op") { .Some(x) => x.as_str() ?? "", .None => "" }
+                let f = match spec.get_view("field") { .Some(x) => x.as_str() ?? "", .None => "" }
+                (lower(op_s), f)
+            }
+            _ => fail AggError { why: "agg `$name` must be [op, field]" },
+        }
+        let op: AggOp = match op_name {
+            "count" => {
+                if field.len() > 0 && !is_field_path(field) { fail AggError { why: "agg `$name`: `$field` is not a valid field" } }
+                .Count { field }
+            }
+            "sum" => {
+                if !is_field_path(field) { fail AggError { why: "agg `$name`: `sum` requires a valid field" } }
+                .Sum { field }
+            }
+            "min" => {
+                if !is_field_path(field) { fail AggError { why: "agg `$name`: `min` requires a valid field" } }
+                .Min { field }
+            }
+            "max" => {
+                if !is_field_path(field) { fail AggError { why: "agg `$name`: `max` requires a valid field" } }
+                .Max { field }
+            }
+            "avg" => {
+                if !is_field_path(field) { fail AggError { why: "agg `$name`: `avg` requires a valid field" } }
+                .Avg { field }
+            }
+            _ => fail AggError { why: "agg `$name`: unknown op `$op_name` (expected count, sum, min, max, or avg)" },
+        }
+        out.push(AggSpec { name: name.clone(), op })
+    }
+    out
+}
+
+/// Parses `include` from an object such as `{ owner: "people" }` or `{ owner: { kind: "people", field: "owner_id" } }`.
+pub fn parse_include(v: std.json.Value) -> Vec<JoinSpec> fails { AggError } {
+    if v.is_null() { return [] }
+    let .Object { keys, values } = v else { fail AggError { why: "`include` must be an object" } }
+    if keys.len() > 12 { fail AggError { why: "`include` accepts at most 12 joins" } }
+    let out: Vec<JoinSpec> = []
+    for i in 0..keys.len() {
+        let alias = keys.get(i)
+        if !is_name(alias) { fail AggError { why: "`$alias` is not a valid include alias" } }
+        let spec = values.get(i)
+        match spec {
+            .Str { value } => {
+                if !is_kind(value) { fail AggError { why: "include `$alias`: `$value` is not a valid kind" } }
+                out.push(JoinSpec { alias: alias.clone(), kind: value.clone(), field: "${alias}_id" })
+            }
+            .Object { .. } => {
+                let kind = match spec.get_view("kind") { .Some(x) => x.as_str() ?? "", .None => "" }
+                if !is_kind(kind) { fail AggError { why: "include `$alias`: `$kind` is not a valid kind" } }
+                let field = match spec.get_view("field") { .Some(x) => x.as_str() ?? "", .None => "" }
+                if field.len() == 0 { field = "${alias}_id" }
+                if !is_field_path(field) { fail AggError { why: "include `$alias`: `$field` is not a valid field" } }
+                let target = match spec.get_view("target") { .Some(x) => x.as_str() ?? "id", .None => "id" }
+                if !is_field_path(target) { fail AggError { why: "include `$alias`: `$target` is not a valid target field" } }
+                let many = match spec.get_view("many") { .Some(x) => x.as_bool() ?? false, .None => false }
+                out.push(JoinSpec { alias: alias.clone(), kind, field, target, many })
+            }
+            _ => fail AggError { why: "include `$alias` must be a kind name or `{ kind, field }`" },
+        }
+    }
+    out
+}
+
+/// Parses `groupBy`, `agg`, and `include` from a query JSON object.
+pub fn parse_query_ext(raw: std.json.Value) -> QueryExt fails { AggError } {
+    let gb_raw = match raw.get_view("groupBy") {
+        .Some(v) => v.to_owned(),
+        .None => match raw.get_view("group_by") { .Some(v) => v.to_owned(), .None => std.json.Value.Null },
+    }
+    let agg_raw = match raw.get_view("agg") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    let inc_raw = match raw.get_view("include") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    QueryExt {
+        group_by: parse_group_by(gb_raw)?,
+        agg: parse_agg(agg_raw)?,
+        include: parse_include(inc_raw)?,
+    }
+}
+
+/// Reads a field or dotted path (e.g. `owner.name`) from a JSON object.
+pub fn get_path(v: std.json.Value, path: str) -> std.json.Value {
+    if v.get_view(path) is .Some(x) { return x.to_owned() }
+    if !path.contains(".") { return .Null }
+    let cur = v.clone()
+    for part in path.split(".") {
+        cur = match cur.get_view(part) { .Some(x) => x.to_owned(), .None => return .Null }
+    }
+    cur
+}
+
+/// Strips `_`-prefixed internal fields from a JSON object when `strip_private` is set.
+priv fn clean_joined(v: std.json.Value, strip_private: bool) -> std.json.Value {
+    if !strip_private { return v.clone() }
+    let .Object { keys, values } = v else { return v.clone() }
+    let hidden = false
+    for i in 0..keys.len() { if keys.get(i).starts_with("_") { hidden = true } }
+    if !hidden { return v.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() { if !keys.get(i).starts_with("_") { o.push(keys.get(i), values.get(i).clone()) } }
+    o.finish()
+}
+
+/// String representation of a JSON scalar used as a join/group lookup key.
+priv fn key_token(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Str { value } => value.clone(),
+        _ => v.encode(),
+    }
+}
+
+/// Resolves `includes` cross-kind joins onto `rows`.
+pub fn join_rows(rows: Vec<std.json.Value>, includes: Vec<JoinSpec>, strip_private: bool = false) -> Vec<std.json.Value>
+    needs { Store } fails { Broken }
+{
+    if includes.len() == 0 || rows.len() == 0 { return rows.clone() }
+    let out = rows.clone()
+    for spec in includes {
+        if spec.target == "id" && !spec.many {
+            let cache: Map<str, Option<std.json.Value>> = Map.new()
+            for i in 0..out.len() {
+                let fk = get_path(out[i], spec.field)
+                // Shorthand `{ owner: "people" }` defaults to `owner_id`, falling back to `owner` if absent.
+                if fk.is_null() && spec.field == "${spec.alias}_id" {
+                    let alt = get_path(out[i], spec.alias)
+                    if alt is .Str { .. } || alt is .List { .. } { fk = alt }
+                }
+                let attached: std.json.Value = match fk {
+                    .Str { value } => lookup_cached(spec.kind, value, strip_private, mut cache)? ?? std.json.Value.Null,
+                    .List { items } => {
+                        let resolved: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                        for j in 0..items.len() {
+                            if items.get(j).as_str() is .Some(fid) {
+                                if lookup_cached(spec.kind, fid, strip_private, mut cache)? is .Some(found) { resolved.push(found) }
+                            }
+                        }
+                        std.json.Value.List { items: move resolved }
+                    }
+                    _ => std.json.Value.Null,
+                }
+                out[i] = set_field(out[i], spec.alias, attached)
+            }
+        } else {
+            // Non-id target or one-to-many join: index foreign kind once.
+            let foreign = all(spec.kind)?
+            let by_target: Map<str, Vec<std.json.Value>> = Map.new()
+            for f in foreign {
+                let cleaned = clean_joined(f, strip_private)
+                let tv = get_path(cleaned, spec.target)
+                if tv.is_null() { continue }
+                match tv {
+                    .List { items } => {
+                        for j in 0..items.len() {
+                            let k = key_token(items.get(j).clone())
+                            let bucket = by_target.lookup(k) ?? []
+                            bucket.push(cleaned.clone())
+                            by_target.insert(k, bucket)
+                        }
+                    }
+                    _ => {
+                        let k = key_token(tv)
+                        let bucket = by_target.lookup(k) ?? []
+                        bucket.push(cleaned)
+                        by_target.insert(k, bucket)
+                    }
+                }
+            }
+            for i in 0..out.len() {
+                let fk = get_path(out[i], spec.field)
+                if fk.is_null() && spec.field == "${spec.alias}_id" {
+                    let alt = get_path(out[i], spec.alias)
+                    if !alt.is_null() { fk = alt }
+                }
+                let attached: std.json.Value = if fk.is_null() {
+                    if spec.many { std.json.Value.List { items: std.buf.new<std.json.Value>() } } else { std.json.Value.Null }
+                } else {
+                    let hits = by_target.lookup(key_token(fk)) ?? []
+                    if spec.many {
+                        let resolved: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                        for h in hits { resolved.push(h.clone()) }
+                        std.json.Value.List { items: move resolved }
+                    } else if hits.len() > 0 {
+                        hits[0].clone()
+                    } else {
+                        std.json.Value.Null
+                    }
+                }
+                out[i] = set_field(out[i], spec.alias, attached)
+            }
+        }
+    }
+    out
+}
+
+priv fn lookup_cached(kind: str, id: str, strip_private: bool, mut cache: Map<str, Option<std.json.Value>>) -> Option<std.json.Value>
+    needs { Store } fails { Broken }
+{
+    if cache.lookup(id) is .Some(hit) { return hit }
+    let found = match get(kind, id)? { .Some(v) => .Some(clean_joined(v, strip_private)), .None => .None }
+    cache.insert(id.clone(), found.clone())
+    found
+}
+
+priv struct Bucket {
+    id: str
+    group_vals: Vec<std.json.Value>
+    rows: Vec<std.json.Value>
+}
+
+/// Groups `rows` by `group_by` and evaluates `aggs` (`count`, `sum`, `min`, `max`, `avg`).
+pub fn aggregate_rows(rows: Vec<std.json.Value>, group_by: Vec<str>, aggs: Vec<AggSpec>) -> Vec<std.json.Value> {
+    if group_by.len() == 0 && aggs.len() == 0 { return rows.clone() }
+    let buckets: Vec<Bucket> = []
+    let index: Map<str, u64> = Map.new()
+
+    if group_by.len() == 0 {
+        buckets.push(Bucket { id: "all", group_vals: [], rows: rows.clone() })
+    } else {
+        for r in rows {
+            let vals: Vec<std.json.Value> = []
+            let key_parts: Vec<str> = []
+            let id_parts: Vec<str> = []
+            for f in group_by {
+                let v = get_path(r, f)
+                key_parts.push(v.encode())
+                id_parts.push(key_token(v))
+                vals.push(v)
+            }
+            let key = std.text.join(key_parts, "\u{1f}")
+            match index.lookup(key) {
+                .Some(at) => buckets[at].rows.push(r.clone()),
+                .None => {
+                    let at = buckets.len()
+                    index.insert(key, at)
+                    let id = std.text.join(id_parts, "|")
+                    buckets.push(Bucket { id, group_vals: vals, rows: [r.clone()] })
+                }
+            }
+        }
+    }
+
+    let out: Vec<std.json.Value> = Vec.with_capacity(buckets.len())
+    for b in buckets {
+        let o = std.json.object()
+        o.push("id", .Str { value: b.id.clone() })
+        for i in 0..group_by.len() {
+            o.push(group_by[i], b.group_vals[i].clone())
+        }
+        if aggs.len() == 0 {
+            o.push("count", std.json.Value.from_u64(b.rows.len()))
+        } else {
+            for spec in aggs {
+                o.push(spec.name, eval_agg(spec.op, b.rows))
+            }
+        }
+        out.push(o.finish())
+    }
+    out
+}
+
+priv fn eval_agg(op: AggOp, rows: Vec<std.json.Value>) -> std.json.Value {
+    match op {
+        .Count { field } => {
+            if field.len() == 0 { return std.json.Value.from_u64(rows.len()) }
+            let n: u64 = 0
+            for r in rows { if !get_path(r, field).is_null() { n += 1 } }
+            std.json.Value.from_u64(n)
+        }
+        .Sum { field } => {
+            let sum_i: i64 = 0
+            let sum_f: f64 = 0.0
+            let all_int = true
+            for r in rows {
+                let v = get_path(r, field)
+                if v.as_i64() is .Some(n) {
+                    sum_i += n
+                    sum_f += n.to_f64()
+                } else if v.as_f64() is .Some(f) {
+                    all_int = false
+                    sum_f += f
+                }
+            }
+            if all_int { std.json.Value.from_i64(sum_i) } else { std.json.Value.from_f64(sum_f) }
+        }
+        .Avg { field } => {
+            let sum: f64 = 0.0
+            let n: u64 = 0
+            for r in rows {
+                if get_path(r, field).as_f64() is .Some(f) { sum += f; n += 1 }
+            }
+            if n == 0 { .Null } else { std.json.Value.from_f64(sum / n.to_f64()) }
+        }
+        .Min { field } => extremum(rows, field, false),
+        .Max { field } => extremum(rows, field, true),
+    }
+}
+
+priv fn extremum(rows: Vec<std.json.Value>, field: str, want_max: bool) -> std.json.Value {
+    let best: Option<std.json.Value> = .None
+    for r in rows {
+        let v = get_path(r, field)
+        if v.is_null() { continue }
+        match best {
+            .None => best = .Some(v),
+            .Some(cur) => {
+                let cmp = cmp_json(v, cur)
+                if (want_max && cmp is .Greater) || (!want_max && cmp is .Less) { best = .Some(v) }
+            }
+        }
+    }
+    best ?? .Null
+}
+
+priv fn cmp_json(a: std.json.Value, b: std.json.Value) -> std.Ordering {
+    if a.as_f64() is .Some(x) && b.as_f64() is .Some(y) {
+        return if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    }
+    if a.as_str() is .Some(x) && b.as_str() is .Some(y) {
+        return std.bytes.cmp(std.bytes.of_str(x), std.bytes.of_str(y))
+    }
+    std.bytes.cmp(std.bytes.of_str(a.encode()), std.bytes.of_str(b.encode()))
+}
+
+/// Executes a query with optional joins (`include`) and aggregations (`groupBy`/`agg`), then applies
+/// `sort`, `down`, and `limit` to the final rows. Returns `(rows, total_count)`.
+pub fn ask_ext(q: Query, ext: QueryExt, strip_private: bool = false) -> (Vec<std.json.Value>, u64)
+    needs { Crypt } fails { Broken, Growing }
+{
+    let base_q = Query { kind: q.kind.clone(), where: q.where.clone(), find: q.find.clone(), sort: if ext.is_grouped() { "" } else { q.sort.clone() }, down: if ext.is_grouped() { false } else { q.down }, limit: if ext.is_grouped() { 0 } else { q.limit } }
+    let fetch_limit = if ext.is_grouped() || q.limit == 0 { ALL } else { (if q.limit < 0 { 0 - q.limit } else { q.limit }).to_u64() }
+    let picked = ask(base_q, fetch_limit)? ?? Picked { spots: [], count: 0 }
+    let spots = picked.spots
+    if !ext.is_grouped() && q.limit < 0 { spots.reverse() }
+    let rows: Vec<std.json.Value> = []
+    for s in spots {
+        if get(q.kind, s.id)? is .Some(b) { rows.push(clean_joined(b, strip_private)) }
+    }
+    if ext.include.len() > 0 { rows = join_rows(rows, ext.include, strip_private)? }
+    if ext.is_grouped() {
+        rows = aggregate_rows(rows, ext.group_by, ext.agg)
+        if q.sort.len() > 0 {
+            let field = q.sort.clone()
+            let down = q.down
+            rows.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering => {
+                let c = cmp_json(get_path(a, field), get_path(b, field))
+                if down { match c { .Less => .Greater, .Greater => .Less, .Equal => .Equal } } else { c }
+            } })
+        }
+        let total = rows.len()
+        if q.limit > 0 { rows.truncate(q.limit.to_u64()) }
+        else if q.limit < 0 {
+            let take = (0 - q.limit).to_u64()
+            if rows.len() > take { rows = rows.slice(rows.len() - take, rows.len()) }
+        }
+        return (rows, total)
+    }
+    (rows, picked.count)
+}
+
+/// Blocking variant of [[ask_ext]] that drives index growth to completion.
+pub fn ask_ext_now(q: Query, ext: QueryExt, strip_private: bool = false) -> (Vec<std.json.Value>, u64)
+    needs { Crypt } fails { Broken }
+{
+    loop {
+        let key = try { return ask_ext(q, ext, strip_private)? } catch { Growing { key } => key, _ => ? }
+        while Index.wants().any({ w => w.name() == key }) { let _ = grow()? }
+    }
+}

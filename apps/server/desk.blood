@@ -10,6 +10,12 @@ priv const PAGE: u32 = 6
 priv const FILE: u32 = 7
 priv const HOOK: u32 = 8
 priv const BACK: u32 = 9
+priv const BLOBS_POST: u32 = 10
+priv const BLOBS_LIST: u32 = 11
+priv const BLOBS_GET: u32 = 12
+priv const BLOBS_DELETE: u32 = 13
+priv const IMPORT: u32 = 14
+priv const EXPORT: u32 = 15
 
 /// A page may only run its own code, and can talk to any Vampi server the person adds.
 priv const POLICY: str = "default-src 'self'; connect-src *; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
@@ -213,8 +219,8 @@ priv fn file(name: str, web: str) -> http.Outcome needs { std.sys.Fs } {
 /// Browsers ask first before sending a token to another address.
 priv fn preflight() -> http.Outcome {
     .Reply(http.Response.no_content()
-        .with_header("Access-Control-Allow-Methods", "GET, POST")
-        .with_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        .with_header("Access-Control-Allow-Methods", "GET, POST, DELETE")
+        .with_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blob-Name, X-Blob-Kind, X-Blob-Ref-Id")
         .with_header("Access-Control-Max-Age", "86400"))
 }
 
@@ -226,6 +232,12 @@ priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
         b.add_with_plan(.Post, "/api/pair", PAIR, .Buffer { max_bytes: .Some(4096) })?
         b.add_stream(.Get, "/api/live", LIVE)?
         b.add_with_plan(.Post, "/api/act", ACT, .Buffer { max_bytes: .Some(1_048_576) })?
+        b.add_with_plan(.Post, "/api/blobs", BLOBS_POST, .Buffer { max_bytes: .Some(crypt.MAX_BLOB_BYTES) })?
+        b.add(.Get, "/api/blobs", BLOBS_LIST)?
+        b.add(.Get, "/api/blobs/{hash}", BLOBS_GET)?
+        b.add(.Delete, "/api/blobs/{hash}", BLOBS_DELETE)?
+        b.add_with_plan(.Post, "/api/import", IMPORT, .Buffer { max_bytes: .Some(16_777_216) })?
+        b.add(.Get, "/api/export/*kind", EXPORT)?
         b.add_with_plan(.Post, "/mcp", MCP, .Buffer { max_bytes: .Some(1_048_576) })?
         b.add_with_plan(.Post, "/hook/{feed}", HOOK, .Buffer { max_bytes: .Some(1_048_576) })?
         b.add(.Get, "/bond/back", BACK)?
@@ -242,6 +254,12 @@ priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
                 PAIR => pair(req, h)?,
                 LIVE => live(meta, req, h)?,
                 ACT => act(req, h, handle)?,
+                BLOBS_POST => blob_upload(req, h)?,
+                BLOBS_LIST => blob_list(req, h)?,
+                BLOBS_GET => blob_get(req, h)?,
+                BLOBS_DELETE => blob_delete(req, h)?,
+                IMPORT => data_import(req, h)?,
+                EXPORT => data_export(req, h)?,
                 MCP => mcp(meta, req, h)?,
                 HOOK => hook(req, h)?,
                 BACK => back(req, h)?,
@@ -257,8 +275,11 @@ priv layer Desk(h: Hall, handle: http.ServerHandle): http.Exchange
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
         // A client may come from another Vampi server, or none. What it may do is up to its token, which no browser sends by itself.
-        if meta.route_id == ENVIRONMENT || meta.route_id == PAIR || meta.route_id == LIVE || meta.route_id == ACT || meta.route_id == http.NO_ROUTE { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
-        let _ = try head.headers.set("Content-Security-Policy", if meta.route_id == BACK { BARE_POLICY } else { POLICY })
+        if meta.route_id == ENVIRONMENT || meta.route_id == PAIR || meta.route_id == LIVE || meta.route_id == ACT
+            || meta.route_id == BLOBS_POST || meta.route_id == BLOBS_LIST || meta.route_id == BLOBS_GET || meta.route_id == BLOBS_DELETE
+            || meta.route_id == IMPORT || meta.route_id == EXPORT || meta.route_id == http.NO_ROUTE
+        { let _ = try head.headers.set("Access-Control-Allow-Origin", "*") }
+        let _ = try head.headers.set("Content-Security-Policy", if meta.route_id == BACK { BARE_POLICY } else if meta.route_id == EXPORT { REPORT_POLICY } else { POLICY })
         let _ = try head.headers.set("X-Content-Type-Options", "nosniff")
         let _ = try head.headers.set("X-Frame-Options", "DENY")
         let _ = try head.headers.set("Cross-Origin-Opener-Policy", "same-origin")

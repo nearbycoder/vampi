@@ -6,6 +6,12 @@ namespace coven
 /// as answered; people change some of their fields, each in its own way.
 priv fn is_kept(kind: str) -> bool { !crypt.is_journaled(kind) || is_code(kind) || is_made(kind) || kind == "settings" }
 
+/// Whether external import may write records into `kind`.
+pub fn can_import(kind: str) -> bool { crypt.is_kind(kind) && !is_kept(kind) && !is_tide(kind) }
+
+/// Whether external export may read records from `kind`.
+pub fn can_export(kind: str) -> bool { crypt.is_kind(kind) && !HIDDEN.any({ h => h == kind }) }
+
 /// The most one record may hold.
 priv const RECORD_BYTES: u64 = 512_000
 
@@ -206,6 +212,11 @@ priv fn act_named(who: Who, name: str, a: std.json.Value, mut read: Read, mut fx
             o.push("agent", veins.at(a, "agent"))
             o.push("task", text("models"))
             agent_task(o.finish(), mut fx)?
+        }
+        "import" => {
+            let kind = veins.str_at(a, "kind")
+            if !can_import(kind) { fail Refused { why: "`$kind` cannot be imported into directly" } }
+            let _ = try { crypt.import_records(kind, veins.str_at(a, "format"), veins.str_at(a, "data"), by("you"))? } catch { crypt.IoFormatError { why } => fail Refused { why }, _ => ? }
         }
         _ => fail Refused { why: "there is nothing called `$name` to do" },
     }

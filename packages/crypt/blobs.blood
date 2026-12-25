@@ -1,0 +1,532 @@
+/// Content-addressed binary blob and media store for the crypt.
+///
+/// Metadata lives in the SQLite `blobs` table (`hash`, `mime`, `name`, `bytes`, `width`, `height`,
+/// `created_ms`, `kind`, `ref_id`). The raw bytes are held by a [[BlobFiles]] layer: [[BlobsInMemory]]
+/// for `:memory:` databases and tests, or owner-only files on disk provided by the host (see
+/// `apps/server/blobs_io.blood`).
+namespace crypt
+
+/// Default maximum size of one uploaded blob (50 MiB).
+pub const MAX_BLOB_BYTES: u64 = 52_428_800
+
+/// Why a blob operation was refused (size limit, bad hash, invalid payload).
+pub struct BlobRefused { pub why: str }
+
+/// Stored metadata for one content-addressed blob.
+pub struct BlobMeta {
+    pub hash: str
+    pub mime: str
+    pub name: str
+    pub bytes: u64
+    pub width: i64 = 0
+    pub height: i64 = 0
+    pub created_ms: i64 = 0
+    pub kind: str = ""
+    pub ref_id: str = ""
+}
+
+/// Caller-supplied metadata when storing a new blob.
+pub struct BlobPut {
+    pub mime: str = ""
+    pub name: str = ""
+    pub width: i64 = 0
+    pub height: i64 = 0
+    pub kind: str = ""
+    pub ref_id: str = ""
+}
+
+/// Where raw blob bytes live, keyed by their 64-char lowercase SHA-256 hex hash.
+pub service BlobFiles {
+    fn put(hash: str, data: [u8]) fails { Broken }
+    fn get(hash: str) -> Option<Vec<u8>> fails { Broken }
+    fn drop(hash: str) fails { Broken }
+    fn has(hash: str) -> bool fails { Broken }
+}
+
+/// In-memory blob storage for `:memory:` databases and tests.
+pub layer crypt.BlobsInMemory: BlobFiles {
+    let store: std.sync.Mutex<Map<str, Vec<u8>>> = std.sync.Mutex.new(Map.new())
+
+    fn put(hash: str, data: [u8]) fails { Broken } {
+        let copy = std.bytes.Bytes.with_capacity(data.len())
+        copy.push_bytes(data)
+        std.sync.Mutex.with(store) { mut m => m.insert(hash.clone(), copy.into_vec()) }
+    }
+
+    fn get(hash: str) -> Option<Vec<u8>> fails { Broken } {
+        std.sync.Mutex.with(store) { mut m => m.lookup(hash) }
+    }
+
+    fn drop(hash: str) fails { Broken } {
+        std.sync.Mutex.with(store) { mut m => { let _ = m.remove(hash) } }
+    }
+
+    fn has(hash: str) -> bool fails { Broken } {
+        std.sync.Mutex.with(store) { mut m => m.contains(hash) }
+    }
+}
+
+priv const BLOB_SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS blobs(
+    hash TEXT PRIMARY KEY,
+    mime TEXT NOT NULL,
+    name TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    created_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS blobs_ref ON blobs(kind, ref_id);
+CREATE INDEX IF NOT EXISTS blobs_created ON blobs(created_ms DESC);
+"""
+
+@derive(sql.Row)
+priv struct BlobRow {
+    hash: str
+    mime: str
+    name: str
+    bytes: i64
+    width: i64
+    height: i64
+    created_ms: i64
+    kind: str
+    ref_id: str
+}
+
+priv fn BlobRow.into_meta(r: BlobRow) -> BlobMeta {
+    BlobMeta {
+        hash: r.hash.clone(),
+        mime: r.mime.clone(),
+        name: r.name.clone(),
+        bytes: std.num.max<i64>(r.bytes, 0).to_u64(),
+        width: r.width,
+        height: r.height,
+        created_ms: r.created_ms,
+        kind: r.kind.clone(),
+        ref_id: r.ref_id.clone(),
+    }
+}
+
+/// Ensures the SQLite `blobs` metadata table exists.
+pub fn init_blobs() needs { sql.Db } fails { Broken } {
+    sql.exec_script(BLOB_SCHEMA) catch { e => fail broken(e) }
+}
+
+/// `true` iff `s` is a valid 64-character lowercase SHA-256 hex digest.
+pub fn is_blob_hash(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64u64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Lowercase SHA-256 hex digest of `data`.
+pub fn blob_sha256(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+/// Cleans a filename for storage in metadata (strips path components and control bytes).
+pub fn clean_blob_name(name: str) -> str {
+    let leaf = name.clone()
+    let cut: u64 = 0
+    for i in 0..leaf.len() {
+        let b = leaf.byte(i)
+        if b == '/' || b == '\\' { cut = i + 1 }
+    }
+    let raw = leaf[cut..leaf.len()]
+    let out = std.bytes.Bytes.with_capacity(std.num.min<u64>(raw.len(), 200))
+    for i in 0..raw.len() {
+        if out.len() >= 200 { break }
+        let b = raw.byte(i)
+        if b >= 32 && b != 127 && b != '"' && b != ';' { out.push_byte(b) }
+    }
+    (out.to_str() ?? "").trim().clone()
+}
+
+/// Stores `data` content-addressed by its SHA-256 hash. Deduplicates identical payloads, enforces
+/// `max_bytes`, sniffs MIME type when omitted, and probes image dimensions when omitted.
+pub fn put_blob(data: [u8], info: BlobPut, max_bytes: u64 = MAX_BLOB_BYTES) -> BlobMeta
+    needs { sql.Db, BlobFiles, std.sys.Clock } fails { Broken, BlobRefused }
+{
+    if data.len() > max_bytes { fail BlobRefused { why: "blob is ${data.len()} bytes, which exceeds the limit of $max_bytes bytes" } }
+    if info.kind.len() > 0 && !is_kind(info.kind) { fail BlobRefused { why: "`${info.kind}` is not a valid kind" } }
+    if info.ref_id.len() > 0 && !is_id(info.ref_id) { fail BlobRefused { why: "`${info.ref_id}` is not a valid ref_id" } }
+    init_blobs()?
+    let hash = blob_sha256(data)
+    let name = clean_blob_name(info.name)
+    let mime = info.mime.trim().clone()
+    if mime.len() == 0 { mime = sniff_mime(data, name) }
+    let (width, height) = if info.width > 0 || info.height > 0 { (info.width, info.height) } else { probe_dimensions(data, mime) }
+
+    // Deduplicate: if this hash is already stored, reuse existing bytes and metadata.
+    if get_blob_meta(hash)? is .Some(existing) {
+        if !BlobFiles.has(hash)? { BlobFiles.put(hash, data)? }
+        if (existing.kind.len() == 0 && info.kind.len() > 0) || (existing.name.len() == 0 && name.len() > 0) {
+            let next_kind = if existing.kind.len() > 0 { existing.kind.clone() } else { info.kind.clone() }
+            let next_ref = if existing.ref_id.len() > 0 { existing.ref_id.clone() } else { info.ref_id.clone() }
+            let next_name = if existing.name.len() > 0 { existing.name.clone() } else { name.clone() }
+            try {
+                sql.tx_write { mut t =>
+                    let _ = t.exec(sql"UPDATE blobs SET kind = $next_kind, ref_id = $next_ref, name = $next_name WHERE hash = $hash")?
+                }?
+            } catch { e => fail broken(e) }
+            return BlobMeta { kind: next_kind, ref_id: next_ref, name: next_name, ..existing }
+        }
+        return existing
+    }
+
+    BlobFiles.put(hash, data)?
+    let created_ms = now_ms()
+    let bytes_i64 = data.len().to_i64()
+    let kind = info.kind.clone()
+    let ref_id = info.ref_id.clone()
+    try {
+        sql.tx_write { mut t =>
+            let _ = t.exec(sql"INSERT INTO blobs(hash, mime, name, bytes, width, height, created_ms, kind, ref_id) VALUES($hash, $mime, $name, $bytes_i64, $width, $height, $created_ms, $kind, $ref_id)")?
+        }?
+    } catch { e => { let _ = try BlobFiles.drop(hash); fail broken(e) } }
+    BlobMeta { hash, mime, name, bytes: data.len(), width, height, created_ms, kind, ref_id }
+}
+
+/// Metadata for blob `hash`, or `.None`.
+pub fn get_blob_meta(hash: str) -> Option<BlobMeta> needs { sql.Db } fails { Broken } {
+    if !is_blob_hash(hash) { return .None }
+    init_blobs()?
+    let rows: Vec<BlobRow> = try {
+        sql"SELECT hash, mime, name, bytes, width, height, created_ms, kind, ref_id FROM blobs WHERE hash = $hash".query_as<BlobRow>()?
+    } catch { e => fail broken(e) }
+    if rows.len() == 0 { .None } else { .Some(rows[0].into_meta()) }
+}
+
+/// Metadata and raw bytes for blob `hash`, or `.None` if missing.
+pub fn get_blob(hash: str) -> Option<(BlobMeta, Vec<u8>)> needs { sql.Db, BlobFiles } fails { Broken } {
+    let .Some(meta) = get_blob_meta(hash)? else { return .None }
+    let .Some(bytes) = BlobFiles.get(hash)? else { return .None }
+    .Some((meta, move bytes))
+}
+
+/// Lists blob metadata, newest first. Filters by `kind` and/or `ref_id` when non-empty.
+pub fn list_blobs(kind: str = "", ref_id: str = "", limit: u64 = 500, offset: u64 = 0) -> Vec<BlobMeta> needs { sql.Db } fails { Broken } {
+    init_blobs()?
+    let lim = std.num.min<u64>(if limit == 0 { 500 } else { limit }, 5000).to_i64()
+    let off = offset.to_i64()
+    let rows: Vec<BlobRow> = try {
+        if kind.len() > 0 && ref_id.len() > 0 {
+            sql"SELECT hash, mime, name, bytes, width, height, created_ms, kind, ref_id FROM blobs WHERE kind = $kind AND ref_id = $ref_id ORDER BY created_ms DESC, hash ASC LIMIT $lim OFFSET $off".query_as<BlobRow>()?
+        } else if kind.len() > 0 {
+            sql"SELECT hash, mime, name, bytes, width, height, created_ms, kind, ref_id FROM blobs WHERE kind = $kind ORDER BY created_ms DESC, hash ASC LIMIT $lim OFFSET $off".query_as<BlobRow>()?
+        } else {
+            sql"SELECT hash, mime, name, bytes, width, height, created_ms, kind, ref_id FROM blobs ORDER BY created_ms DESC, hash ASC LIMIT $lim OFFSET $off".query_as<BlobRow>()?
+        }
+    } catch { e => fail broken(e) }
+    [r.into_meta() for r in rows]
+}
+
+/// Total stored blob count and total bytes.
+pub fn blob_stats() -> (u64, u64) needs { sql.Db } fails { Broken } {
+    init_blobs()?
+    let n = try { sql"SELECT COUNT(*) FROM blobs".scalar_opt<i64>()? ?? 0 } catch { e => fail broken(e) }
+    let total = try { sql"SELECT COALESCE(SUM(bytes), 0) FROM blobs".scalar_opt<i64>()? ?? 0 } catch { e => fail broken(e) }
+    (std.num.max<i64>(n, 0).to_u64(), std.num.max<i64>(total, 0).to_u64())
+}
+
+/// Updates the `kind` and `ref_id` association of an existing blob.
+pub fn attach_blob(hash: str, kind: str, ref_id: str) -> bool needs { sql.Db } fails { Broken, BlobRefused } {
+    if !is_blob_hash(hash) { return false }
+    if kind.len() > 0 && !is_kind(kind) { fail BlobRefused { why: "`$kind` is not a valid kind" } }
+    if ref_id.len() > 0 && !is_id(ref_id) { fail BlobRefused { why: "`$ref_id` is not a valid ref_id" } }
+    init_blobs()?
+    if get_blob_meta(hash)? is .None { return false }
+    try {
+        sql.tx_write { mut t =>
+            let _ = t.exec(sql"UPDATE blobs SET kind = $kind, ref_id = $ref_id WHERE hash = $hash")?
+        }?
+    } catch { e => fail broken(e) }
+    true
+}
+
+/// Deletes a blob's metadata and raw bytes. Returns `true` when it existed.
+pub fn delete_blob(hash: str) -> bool needs { sql.Db, BlobFiles } fails { Broken } {
+    if !is_blob_hash(hash) { return false }
+    init_blobs()?
+    if get_blob_meta(hash)? is .None { return false }
+    try {
+        sql.tx_write { mut t =>
+            let _ = t.exec(sql"DELETE FROM blobs WHERE hash = $hash")?
+        }?
+    } catch { e => fail broken(e) }
+    BlobFiles.drop(hash)?
+    true
+}
+
+/// Deletes every blob whose hash is not in `keep`. Returns how many blobs were removed.
+pub fn gc_blobs(keep: Set<str>) -> u64 needs { sql.Db, BlobFiles } fails { Broken } {
+    init_blobs()?
+    let all = list_blobs("", "", 5000, 0)?
+    let removed: u64 = 0
+    for b in all {
+        if keep.contains(b.hash) { continue }
+        if delete_blob(b.hash)? { removed += 1 }
+    }
+    removed
+}
+
+/// Garbage-collects blobs that are no longer referenced by any crypt record.
+///
+/// A blob is kept when:
+/// - its `(kind, ref_id)` points to an existing record (`crypt.has(kind, ref_id)`), OR
+/// - its hash appears in any stored record or setting value in [[Store]].
+pub fn gc_unreferenced_blobs() -> u64 needs { sql.Db, Store, BlobFiles } fails { Broken } {
+    init_blobs()?
+    let all = list_blobs("", "", 5000, 0)?
+    if all.len() == 0 { return 0 }
+    let keep: Set<str> = Set.new()
+    let check_scan: Vec<str> = []
+    for b in all {
+        if b.kind.len() > 0 && b.ref_id.len() > 0 {
+            if has(b.kind, b.ref_id)? { keep.insert(b.hash.clone()) }
+            else { check_scan.push(b.hash.clone()) }
+        } else {
+            check_scan.push(b.hash.clone())
+        }
+    }
+    if check_scan.len() > 0 {
+        for prefix in ["d\t", "m\t"] {
+            let last = prefix.clone()
+            let end = after(prefix)
+            loop {
+                let page = Store.scan(last, end, 250, false, "")?
+                for p in page {
+                    for h in check_scan {
+                        if !keep.contains(h) && p.value.contains(h) { keep.insert(h.clone()) }
+                    }
+                    last = "${p.key}\u{1}"
+                }
+                if page.len() < 250 || keep.len() == all.len() { break }
+            }
+            if keep.len() == all.len() { break }
+        }
+    }
+    gc_blobs(keep)?
+}
+
+// --- Decoding, MIME sniffing, image dimension probing, and thumbnail helpers ---
+
+/// Decodes a base64 string or `data:<mime>;base64,<payload>` URI into `(bytes, mime)`.
+pub fn decode_base64_blob(input: str) -> (Vec<u8>, str) fails { BlobRefused } {
+    let trimmed = input.trim()
+    let mime = ""
+    let b64 = trimmed.clone()
+    if trimmed.starts_with("data:") {
+        let .Some(comma) = (try trimmed.find(",")).ok() else { fail BlobRefused { why: "malformed data URI" } }
+        let head = trimmed[5..comma]
+        if (try head.find(";")).ok() is .Some(semi) {
+            mime = head[0..semi].trim().clone()
+        } else {
+            mime = head.trim().clone()
+        }
+        b64 = trimmed[comma + 1..trimmed.len()].clone()
+    }
+    // Strip ASCII whitespace inside base64 payload.
+    let clean = std.bytes.Bytes.with_capacity(b64.len())
+    for i in 0..b64.len() {
+        let c = b64.byte(i)
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' { clean.push_byte(c) }
+    }
+    if clean.len() == 0 { return ([], mime) }
+    let bytes = std.enc.base64_decode_vec(clean.view_of(), .Standard) catch {
+        _ => std.enc.base64_decode_vec(clean.view_of(), .StandardNoPad) catch {
+            _ => std.enc.base64_decode_vec(clean.view_of(), .UrlNoPad) catch {
+                _ => fail BlobRefused { why: "invalid base64 payload" }
+            }
+        }
+    }
+    (move bytes, mime)
+}
+
+/// Sniffs a MIME type from magic bytes, falling back to `name`'s extension or UTF-8 text detection.
+pub fn sniff_mime(data: [u8], name: str = "") -> str {
+    if data.len() >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4e && data[3] == 0x47 && data[4] == 0x0d && data[5] == 0x0a && data[6] == 0x1a && data[7] == 0x0a { return "image/png" }
+    if data.len() >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff { return "image/jpeg" }
+    if data.len() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' && (data[4] == '7' || data[4] == '9') && data[5] == 'a' { return "image/gif" }
+    if data.len() >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P' { return "image/webp" }
+    if data.len() >= 2 && data[0] == 'B' && data[1] == 'M' { return "image/bmp" }
+    if data.len() >= 5 && data[0] == '%' && data[1] == 'P' && data[2] == 'D' && data[3] == 'F' && data[4] == '-' { return "application/pdf" }
+    if data.len() >= 4 && data[0] == 0x50 && data[1] == 0x4b && (data[2] == 0x03 || data[2] == 0x05) && (data[3] == 0x04 || data[3] == 0x06) { return "application/zip" }
+    if data.len() >= 2 && data[0] == 0x1f && data[1] == 0x8b { return "application/gzip" }
+    if data.len() >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' && data[8] == 'W' && data[9] == 'A' && data[10] == 'V' && data[11] == 'E' { return "audio/wav" }
+    if data.len() >= 4 && data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S' { return "audio/ogg" }
+    if data.len() >= 4 && data[0] == 'f' && data[1] == 'L' && data[2] == 'a' && data[3] == 'C' { return "audio/flac" }
+    if data.len() >= 3 && data[0] == 'I' && data[1] == 'D' && data[2] == '3' { return "audio/mpeg" }
+    if data.len() >= 12 && data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p' { return "video/mp4" }
+    if name.len() > 0 {
+        let parts = name.split(".")
+        if parts.len() > 1 {
+            let ext = lower(parts[parts.len() - 1])
+            if std.mime.from_extension(ext) is .Some(m) { return m.clone() }
+        }
+    }
+    if data.len() > 0 {
+        let sample = data[0..std.num.min<u64>(data.len(), 512)]
+        if (try std.text.from_utf8_slice(sample)) is .Ok(s) {
+            let t = s.trim()
+            if t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg")) { return "image/svg+xml" }
+            if t.starts_with("<!doctype html") || t.starts_with("<!DOCTYPE html") || t.starts_with("<html") { return "text/html" }
+            if (t.starts_with("{") || t.starts_with("[")) && (try std.json.Value.parse_bytes(data)) is .Ok(_) { return "application/json" }
+            return "text/plain; charset=utf-8"
+        }
+    }
+    "application/octet-stream"
+}
+
+priv fn be_u16(d: [u8], at: u64) -> i64 { ((d[at].to_u64() << 8) | d[at + 1].to_u64()).to_i64() }
+priv fn le_u16(d: [u8], at: u64) -> i64 { (d[at].to_u64() | (d[at + 1].to_u64() << 8)).to_i64() }
+priv fn be_u32(d: [u8], at: u64) -> i64 {
+    ((d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64()).to_i64()
+}
+priv fn le_u32(d: [u8], at: u64) -> i64 {
+    (d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)).to_i64()
+}
+
+/// Extracts `(width, height)` from PNG, GIF, BMP, WebP, JPEG, or SVG image headers, or `(0, 0)`.
+pub fn probe_dimensions(data: [u8], mime: str = "") -> (i64, i64) {
+    // PNG: 8-byte signature + length(4) + "IHDR"(4) + width(4) + height(4)
+    if data.len() >= 24 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4e && data[3] == 0x47
+        && data[12] == 'I' && data[13] == 'H' && data[14] == 'D' && data[15] == 'R'
+    {
+        return (be_u32(data, 16), be_u32(data, 20))
+    }
+    // GIF87a / GIF89a
+    if data.len() >= 10 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' {
+        return (le_u16(data, 6), le_u16(data, 8))
+    }
+    // BMP
+    if data.len() >= 26 && data[0] == 'B' && data[1] == 'M' {
+        let w = le_u32(data, 18)
+        let h_raw = le_u32(data, 22)
+        // Signed 32-bit height in BMP may be negative for top-down DIBs.
+        let h = if h_raw > 2_147_483_647 { 4_294_967_296 - h_raw } else { h_raw }
+        return (w, h)
+    }
+    // WebP (VP8, VP8L, VP8X)
+    if data.len() >= 30 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+        && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P'
+    {
+        if data[12] == 'V' && data[13] == 'P' && data[14] == '8' && data[15] == ' ' && data[23] == 0x9d && data[24] == 0x01 && data[25] == 0x2a {
+            return (le_u16(data, 26) & 0x3fff, le_u16(data, 28) & 0x3fff)
+        }
+        if data[12] == 'V' && data[13] == 'P' && data[14] == '8' && data[15] == 'L' && data[20] == 0x2f {
+            let bits = le_u32(data, 21)
+            return ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+        }
+        if data[12] == 'V' && data[13] == 'P' && data[14] == '8' && data[15] == 'X' {
+            let w = (data[24].to_u64() | (data[25].to_u64() << 8) | (data[26].to_u64() << 16)).to_i64() + 1
+            let h = (data[27].to_u64() | (data[28].to_u64() << 8) | (data[29].to_u64() << 16)).to_i64() + 1
+            return (w, h)
+        }
+    }
+    // JPEG: walk markers until SOF0..SOF15 (excluding DHT 0xC4, JPG 0xC8, DAC 0xCC)
+    if data.len() >= 4 && data[0] == 0xff && data[1] == 0xd8 {
+        let at: u64 = 2
+        while at + 4 < data.len() {
+            if data[at] != 0xff { at += 1; continue }
+            while at < data.len() && data[at] == 0xff { at += 1 }
+            if at >= data.len() { break }
+            let marker = data[at]
+            at += 1
+            if marker == 0xd9 || marker == 0xda { break }
+            if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8) { continue }
+            if at + 2 > data.len() { break }
+            let seg_len = be_u16(data, at).to_u64()
+            if seg_len < 2 || at + seg_len > data.len() { break }
+            let is_sof = marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
+            if is_sof && seg_len >= 7 && at + 7 <= data.len() {
+                let h = be_u16(data, at + 3)
+                let w = be_u16(data, at + 5)
+                return (w, h)
+            }
+            at += seg_len
+        }
+    }
+    // SVG: parse width/height or viewBox attributes on <svg ...>
+    if mime == "image/svg+xml" || (data.len() >= 4 && data[0] == '<') {
+        if (try std.text.from_utf8_slice(data[0..std.num.min<u64>(data.len(), 2048)])) is .Ok(s) {
+            if (try s.find("<svg")).ok() is .Some(pos) {
+                let rest = s[pos..s.len()]
+                let end = rest.find(">") ?? rest.len()
+                let tag = rest[0..end].clone()
+                let w = parse_svg_dim(tag, "width=")
+                let h = parse_svg_dim(tag, "height=")
+                if w > 0 && h > 0 { return (w, h) }
+                if svg_attr(tag, "viewBox=") is .Some(vb) {
+                    let parts = [p.clone() for p in vb.replace(",", " ").split(" ") if p.len() > 0]
+                    if parts.len() == 4 {
+                        let vw = (std.num.parse_f64(parts[2]) ?? 0.0).to_i64()
+                        let vh = (std.num.parse_f64(parts[3]) ?? 0.0).to_i64()
+                        if vw > 0 && vh > 0 { return (vw, vh) }
+                    }
+                }
+            }
+        }
+    }
+    (0, 0)
+}
+
+priv fn svg_attr(tag: str, prefix: str) -> Option<str> {
+    let .Some(at) = (try tag.find(prefix)).ok() else { return .None }
+    let from = at + prefix.len()
+    if from >= tag.len() { return .None }
+    let q = tag.byte(from)
+    if q != '"' && q != '\'' { return .None }
+    let rest = tag[from + 1..tag.len()]
+    let .Some(end) = (try rest.find(if q == '"' { "\"" } else { "'" })).ok() else { return .None }
+    .Some(rest[0..end].clone())
+}
+
+priv fn parse_svg_dim(tag: str, prefix: str) -> i64 {
+    let .Some(raw) = svg_attr(tag, prefix) else { return 0 }
+    let digits = ""
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if (b >= '0' && b <= '9') || b == '.' { digits.push(raw[i..i + 1]) } else { break }
+    }
+    (std.num.parse_f64(digits) ?? 0.0).to_i64()
+}
+
+/// Computes aspect-ratio-preserving thumbnail dimensions fitting within `max_edge x max_edge`.
+pub fn thumbnail_dims(width: i64, height: i64, max_edge: i64 = 256) -> (i64, i64) {
+    if width <= 0 || height <= 0 || max_edge <= 0 { return (0, 0) }
+    if width <= max_edge && height <= max_edge { return (width, height) }
+    if width >= height {
+        let h = std.num.max<i64>(1, (height * max_edge + width / 2) / width)
+        (max_edge, h)
+    } else {
+        let w = std.num.max<i64>(1, (width * max_edge + height / 2) / height)
+        (w, max_edge)
+    }
+}
+
+/// Serializes [[BlobMeta]] into the API JSON shape `{ hash, url, mime, bytes, name, width, height, created_ms, kind, ref_id }`.
+pub fn blob_meta_json(meta: BlobMeta, url_prefix: str = "/api/blobs/") -> std.json.Value {
+    let o = std.json.object()
+    o.push("hash", .Str { value: meta.hash.clone() })
+    o.push("url", .Str { value: "$url_prefix${meta.hash}" })
+    o.push("mime", .Str { value: meta.mime.clone() })
+    o.push("name", .Str { value: meta.name.clone() })
+    o.push("bytes", std.json.Value.from_u64(meta.bytes))
+    o.push("width", std.json.Value.from_i64(meta.width))
+    o.push("height", std.json.Value.from_i64(meta.height))
+    o.push("created_ms", std.json.Value.from_i64(meta.created_ms))
+    if meta.kind.len() > 0 { o.push("kind", .Str { value: meta.kind.clone() }) }
+    if meta.ref_id.len() > 0 { o.push("ref_id", .Str { value: meta.ref_id.clone() }) }
+    if meta.width > 0 && meta.height > 0 {
+        let (tw, th) = thumbnail_dims(meta.width, meta.height, 256)
+        let t = std.json.object()
+        t.push("width", std.json.Value.from_i64(tw))
+        t.push("height", std.json.Value.from_i64(th))
+        o.push("thumb", t.finish())
+    }
+    o.finish()
+}

@@ -1,0 +1,117 @@
+namespace vampi
+
+priv fn mk_req(method: http.Method, target: str, headers: Vec<(str, str)>, body: [u8]) -> http.Request fails { crypt.Broken } {
+    let mname = match method {
+        .Get => "GET",
+        .Post => "POST",
+        .Delete => "DELETE",
+        .Put => "PUT",
+        .Options => "OPTIONS",
+        _ => "GET",
+    }
+    let rx = std.bytes.Bytes.with_capacity(body.len() + 256)
+    rx.push_str("$mname $target HTTP/1.1\r\nHost: localhost\r\n")
+    for kv in headers { rx.push_str("${kv.0}: ${kv.1}\r\n") }
+    if body.len() > 0 { rx.push_str("Content-Length: ${body.len()}\r\n") }
+    rx.push_str("\r\n")
+    rx.push_bytes(body)
+    let scan: u64 = 0
+    match http.next_request(rx.view_of(), mut scan, rx.len()) {
+        .Whole { req: wire } => http.Request.from_wire(wire, move rx),
+        _ => fail crypt.Broken { why: "bad test request" },
+    }
+}
+
+priv fn body_str(b: http.Body) -> str { std.text.from_utf8_lossy(b.as_bytes()) }
+
+test "server blobs_io stores owner-only blob files and serves ETag/immutable/delete" {
+    provide { std.sys.Host } {
+        let temp = std.fs_ops.TempFile.create("vampi-blobs")?
+        defer temp.remove()
+        let dir = "${temp.path()}-dir"
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        std.sys.Fs.create_dir(dir)?
+
+        // Raw binary PNG upload
+        let png = std.bytes.Bytes.new()
+        for x in [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13] { png.push_byte(x) }
+        png.push_str("IHDR")
+        for x in [0u8, 0, 0, 80, 0, 0, 0, 40, 8, 6, 0, 0, 0, 0, 0, 0, 0] { png.push_byte(x) }
+        let png_bytes = png.into_vec()
+
+        let upload = blob_upload_in(dir, mk_req(.Post, "/api/blobs?name=logo.png&kind=cards&ref_id=c1", [("content-type", "image/png")], png_bytes)?)?
+        let .Reply(up_res) = upload else { assert false; return }
+        assert up_res.status == 201
+        let up_body = std.json.Value.parse(body_str(up_res.body)) ?? .Null
+        let hash = veins.str_at(up_body, "hash")
+        assert crypt.is_blob_hash(hash) && veins.str_at(up_body, "url") == "/api/blobs/$hash"
+        assert veins.int_at(up_body, "width") == 80 && veins.int_at(up_body, "height") == 40
+
+        // Blob file exists on disk under `<dir>/blobs/<prefix>/<hash>`.
+        assert std.sys.Fs.exists(blob_disk_path(dir, hash))?
+
+        // JSON base64 upload
+        let b64_json = r#"{"data":"data:text/plain;base64,SGVsbG8gVmFtcGk=","name":"note.txt"}"#
+        let up2 = blob_upload_in(dir, mk_req(.Post, "/api/blobs", [("content-type", "application/json")], std.bytes.of_str(b64_json))?)?
+        let .Reply(up2_res) = up2 else { assert false; return }
+        assert up2_res.status == 201
+        let hash2 = veins.str_at(std.json.Value.parse(body_str(up2_res.body)) ?? .Null, "hash")
+        assert crypt.is_blob_hash(hash2) && hash2 != hash
+
+        // GET /api/blobs/:hash returns content-type, Cache-Control: immutable, and ETag.
+        let got = blob_get_in(dir, hash, mk_req(.Get, "/api/blobs/$hash", [], [])?)?
+        let .Reply(g_res) = got else { assert false; return }
+        assert g_res.status == 200 && g_res.content_type == "image/png"
+        assert (g_res.header("cache-control") ?? "").contains("immutable")
+        assert g_res.header("etag") == .Some("\"$hash\"")
+
+        // Conditional GET with matching If-None-Match returns 304 Not Modified.
+        let not_mod = blob_get_in(dir, hash, mk_req(.Get, "/api/blobs/$hash", [("if-none-match", "\"$hash\"")], [])?)?
+        let .Reply(nm_res) = not_mod else { assert false; return }
+        assert nm_res.status == 304
+
+        // GET /api/blobs lists both blobs.
+        let listed = blob_list_in(dir, mk_req(.Get, "/api/blobs", [], [])?)?
+        let .Reply(l_res) = listed else { assert false; return }
+        assert l_res.status == 200 && veins.int_at(std.json.Value.parse(body_str(l_res.body)) ?? .Null, "count") == 2
+
+        // DELETE /api/blobs/:hash removes file & metadata.
+        let del = blob_delete_in(dir, hash)?
+        let .Reply(d_res) = del else { assert false; return }
+        assert d_res.status == 200 && !std.sys.Fs.exists(blob_disk_path(dir, hash))?
+        let gone = blob_get_in(dir, hash, mk_req(.Get, "/api/blobs/$hash", [], [])?)?
+        let .Reply(g404) = gone else { assert false; return }
+        assert g404.status == 404
+    }
+}
+
+test "server import and export endpoints round-trip CSV, JSON, Markdown, ICS, and HTML" {
+    provide { std.sys.Clock.Fixed, crypt.InMemory, crypt.Indexed } {
+        let imp_body = r#"{"format":"csv","kind":"tasks","data":"id,title,points,start\nt1,Alpha,5,2026-06-01\nt2,Beta,8,2026-06-02\n"}"#
+        let imp = data_import_now(mk_req(.Post, "/api/import", [("content-type", "application/json")], std.bytes.of_str(imp_body))?)?
+        let .Reply(imp_res) = imp else { assert false; return }
+        assert imp_res.status == 200
+        assert veins.int_at(std.json.Value.parse(body_str(imp_res.body)) ?? .Null, "imported") == 2
+
+        // Hidden/system kinds are refused on import & export.
+        let bad_imp = data_import_now(mk_req(.Post, "/api/import", [("content-type", "application/json")], std.bytes.of_str(r#"{"format":"json","kind":"devices","data":"[{}]"}"#))?)?
+        let .Reply(bad_res) = bad_imp else { assert false; return }
+        assert bad_res.status == 403
+
+        let bad_exp = data_export_now("bonds", mk_req(.Get, "/api/export/bonds?format=json", [], [])?)?
+        let .Reply(bad_exp_res) = bad_exp else { assert false; return }
+        assert bad_exp_res.status == 403
+
+        for (fmt, ct_part, needle) in [
+            ("csv", "text/csv", "Alpha"),
+            ("json", "application/json", "\"Alpha\""),
+            ("markdown", "text/markdown", "title: Alpha"),
+            ("ics", "text/calendar", "SUMMARY:Alpha"),
+            ("html", "text/html", "@media print"),
+        ] {
+            let exp = data_export_now("tasks", mk_req(.Get, "/api/export/tasks?format=$fmt", [], [])?)?
+            let .Reply(r) = exp else { assert false; return }
+            assert r.status == 200 && r.content_type.contains(ct_part) && body_str(r.body).contains(needle)
+        }
+    }
+}

@@ -223,3 +223,49 @@ test "a long answer comes in parts and changes in place" {
         assert o.data.len() < 400
     }
 }
+
+test "live queries stream reactive aggregations and cross-kind joins" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Phone"}"#)))?
+        crypt.put("people", "p1", json(r#"{"name":"Ada","_secret":"x"}"#), by("you"))?
+        crypt.put("tasks", "t1", json(r#"{"title":"Build","stage":"todo","points":5,"owner_id":"p1"}"#), by("you"))?
+        crypt.put("tasks", "t2", json(r#"{"title":"Ship","stage":"todo","points":3,"owner_id":"p1"}"#), by("you"))?
+        let r = Room.new(5000)
+        let c = screen("abcdefabcdef")
+        r.join(c.who, [], 0)?
+        let qs: Vec<(str, str)> = [
+            ("agg", r#"{"kind":"tasks","groupBy":"stage","agg":{"total":["sum","points"],"n":["count"]}}"#),
+            ("joined", r#"{"kind":"tasks","include":{"owner":"people"},"sort":"title"}"#),
+        ]
+        assert post(mut r, c.who, wants(qs))? == r#"{"refused":[]}"#
+        flow_to(mut r, mut c)?
+        let agg_rows = listed(c.rows.lookup("agg") ?? .Null)
+        assert agg_rows.len() == 1 && int_at(agg_rows[0], "total") == 8 && int_at(agg_rows[0], "n") == 2
+        let join_rows = listed(c.rows.lookup("joined") ?? .Null)
+        assert join_rows.len() == 2 && veins.str_at(veins.at(join_rows[0], "owner"), "name") == "Ada"
+        assert !has(veins.at(join_rows[0], "owner"), "_secret")
+
+        // Mutating the joined `people` record reactively refreshes the `tasks` view!
+        crypt.patch("people", "p1", one("name", text("Grace")), by("you"))?
+        wait(1100)
+        flow_to(mut r, mut c)?
+        let after_join = listed(c.rows.lookup("joined") ?? .Null)
+        assert veins.str_at(veins.at(after_join[0], "owner"), "name") == "Grace"
+
+        // Mutating a task reactively updates the aggregation view!
+        crypt.patch("tasks", "t2", one("points", num(7)), by("you"))?
+        wait(1100)
+        flow_to(mut r, mut c)?
+        let after_agg = listed(c.rows.lookup("agg") ?? .Null)
+        assert int_at(after_agg[0], "total") == 12 && int_at(after_agg[0], "n") == 2
+
+        // `do: "import"` action imports CSV into a user kind and refuses hidden/kept kinds.
+        let imp = r#"{"steps":[{"n":1,"press":true,"do":[{"do":"import","kind":"tasks","format":"csv","data":"id,title,stage,points\nt3,Launch,done,4\n"}]}]}"#
+        assert post(mut r, c.who, imp)? == r#"{"refused":[]}"#
+        assert crypt.count("tasks")? == 3
+        let bad_imp = r#"{"steps":[{"n":2,"press":true,"do":[{"do":"import","kind":"devices","format":"csv","data":"id,name\nx,evil\n"}]}]}"#
+        assert post(mut r, c.who, bad_imp)?.contains("cannot be imported")
+    }
+}
