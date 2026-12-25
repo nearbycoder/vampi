@@ -125,23 +125,196 @@ priv fn validate_bundle_modules(modules: Vec<GalleryModule>) fails { Refused } {
 
 // --- Catalog manifest & made kinds (`gallery_apps`, `gallery_styles`, `gallery_published`) ---
 
-priv fn gallery_doc() -> std.json.Value needs { Shelf } {
-    let .Some(raw) = Shelf.source("docs/GALLERY.json") else { return empty() }
-    std.json.Value.parse(raw) ?? empty()
+priv const GALLERY_CACHE_META: str = "cache:gallery"
+
+/// Pre-parsed gallery app entry with pre-normalized lowercase tag set and search words.
+priv struct GalleryAppEntry {
+    id: str,
+    title: str,
+    about: str,
+    icon: str,
+    topic: str,
+    tags_json: std.json.Value,
+    tags_lower: Set<str>,
+    words: str,
+    dark: bool,
+    hash: str,
+    look: Option<std.json.Value>,
+    url: str,
+    raw: std.json.Value,
 }
 
-priv fn matches_tags(row_tags: Vec<str>, wanted: Vec<str>) -> bool {
-    if wanted.len() == 0 { return true }
-    let low_tags = [lower_case(t) for t in row_tags]
-    for w in wanted {
-        if low_tags.contains(lower_case(w)) { return true }
+/// Pre-parsed gallery style entry with pre-normalized lowercase tag set and search words.
+priv struct GalleryStyleEntry {
+    id: str,
+    title: str,
+    about: str,
+    topic: str,
+    tags_json: std.json.Value,
+    tags_lower: Set<str>,
+    words: str,
+    dark: bool,
+    hash: str,
+    style: Option<std.json.Value>,
+    url: str,
+    raw: std.json.Value,
+}
+
+/// Cached parsed gallery catalog keyed by `docs/GALLERY.json` pack hash with O(1) id indices.
+priv struct GalleryCatalog {
+    key: str,
+    apps: Vec<GalleryAppEntry> = [],
+    styles: Vec<GalleryStyleEntry> = [],
+    app_index: Map<str, u64> = Map.new(),
+    style_index: Map<str, u64> = Map.new(),
+    parse_count: u64 = 1,
+}
+
+priv fn gallery_cache_key() -> str needs { Shelf } {
+    match Shelf.item("docs/GALLERY.json") {
+        .Some(it) => "${Shelf.mark()}:${it.hash}",
+        .None => "${Shelf.mark()}:none",
+    }
+}
+
+priv fn parse_gallery_catalog(key: str) -> GalleryCatalog needs { Shelf } {
+    let raw = Shelf.source("docs/GALLERY.json") ?? ""
+    if raw.len() == 0 { return GalleryCatalog { key: key.clone() } }
+    let doc = std.json.Value.parse(raw) ?? empty()
+
+    let app_vals = listed(veins.at(doc, "apps"))
+    let apps: Vec<GalleryAppEntry> = Vec.with_capacity(app_vals.len())
+    let app_index: Map<str, u64> = Map.new()
+    for e in app_vals {
+        let id = veins.str_at(e, "id")
+        if id.len() == 0 { continue }
+        let title = or_words(veins.str_at(e, "title"), sentence(spaced(id)))
+        let about = veins.str_at(e, "about")
+        let icon = or_words(veins.str_at(e, "icon"), "file")
+        let topic = or_words(veins.str_at(e, "topic"), "other")
+        let tags = words_in(veins.at(e, "tags"))
+        let tags_lower: Set<str> = Set.new()
+        for t in tags { tags_lower.insert(lower_case(t)) }
+        let words = one_line("$id $title $about $topic ${std.text.join(tags, " ")}")
+        let look: Option<std.json.Value> = if has(e, "look") && !veins.at(e, "look").is_null() { .Some(veins.at(e, "look")) } else { .None }
+        let idx = apps.len()
+        if !app_index.contains(id) { app_index.insert(id.clone(), idx) }
+        apps.push(GalleryAppEntry {
+            id,
+            title,
+            about,
+            icon,
+            topic,
+            tags_json: texts(tags),
+            tags_lower,
+            words,
+            dark: veins.truthy(veins.at(e, "dark")),
+            hash: veins.str_at(e, "hash"),
+            look,
+            url: veins.str_at(e, "url"),
+            raw: e.clone(),
+        })
+    }
+
+    let style_vals = listed(veins.at(doc, "styles"))
+    let styles: Vec<GalleryStyleEntry> = Vec.with_capacity(style_vals.len())
+    let style_index: Map<str, u64> = Map.new()
+    for e in style_vals {
+        let id = veins.str_at(e, "id")
+        if id.len() == 0 || style_index.contains(id) { continue }
+        let title = or_words(veins.str_at(e, "title"), sentence(spaced(id)))
+        let about = veins.str_at(e, "about")
+        let dark = veins.truthy(veins.at(e, "dark"))
+        let topic = or_words(veins.str_at(e, "topic"), if dark { "dark" } else { "light" })
+        let tags = words_in(veins.at(e, "tags"))
+        let tags_lower: Set<str> = Set.new()
+        for t in tags { tags_lower.insert(lower_case(t)) }
+        let words = one_line("$id $title $about $topic ${std.text.join(tags, " ")}")
+        let style: Option<std.json.Value> = if has(e, "style") && !veins.at(e, "style").is_null() { .Some(veins.at(e, "style")) } else { .None }
+        let idx = styles.len()
+        style_index.insert(id.clone(), idx)
+        styles.push(GalleryStyleEntry {
+            id,
+            title,
+            about,
+            topic,
+            tags_json: texts(tags),
+            tags_lower,
+            words,
+            dark,
+            hash: veins.str_at(e, "hash"),
+            style,
+            url: veins.str_at(e, "url"),
+            raw: e.clone(),
+        })
+    }
+
+    GalleryCatalog { key: key.clone(), apps, styles, app_index, style_index, parse_count: 1 }
+}
+
+/// Runs `f` against the cached [[GalleryCatalog]] for the active pack hash, parsing once per pack hash.
+priv fn with_gallery_catalog<R>(f: |GalleryCatalog| -> R from { f }) -> R needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let want_key = gallery_cache_key()
+    let raw_h = crypt.meta(GALLERY_CACHE_META)? ?? ""
+    let h = std.num.parse_u64(raw_h) ?? 0u64
+    if h != 0u64 {
+        match std.hot.try_box_claim<GalleryCatalog>(h) {
+            .Claimed { value } => {
+                let cat = move value
+                if cat.key != want_key {
+                    let next_parses = cat.parse_count + 1
+                    cat = parse_gallery_catalog(want_key)
+                    cat.parse_count = next_parses
+                }
+                let res = f(cat)
+                std.hot.box_put<GalleryCatalog>(h, move cat)
+                return res
+            }
+            .Busy => return f(parse_gallery_catalog(want_key)),
+            .Invalid => {}
+        }
+    }
+    let fresh = parse_gallery_catalog(want_key)
+    let res = f(fresh)
+    if std.hot.try_box_new_shared<GalleryCatalog>(move fresh) is .Ok(new_h) {
+        crypt.set_meta(GALLERY_CACHE_META, "$new_h")?
+    }
+    res
+}
+
+/// Returns how many times `docs/GALLERY.json` has been parsed into the active gallery cache (for tests).
+priv fn gallery_cache_parses() -> u64 needs { crypt.Crypt } fails { crypt.Broken } {
+    let h = std.num.parse_u64(crypt.meta(GALLERY_CACHE_META)? ?? "") ?? 0u64
+    if h == 0u64 { return 0 }
+    std.hot.try_with_box<GalleryCatalog, u64>(h) { cat => cat.parse_count } ?? 0
+}
+
+priv fn matches_tags_set(tags_lower: Set<str>, want_low: Vec<str>) -> bool {
+    if want_low.len() == 0 { return true }
+    for w in want_low {
+        if tags_lower.contains(w) { return true }
     }
     false
 }
 
-priv fn tag_filters(q: crypt.Query) -> Vec<str> {
-    let out = values_of(q, "tag")
-    for t in values_of(q, "tags") { if !out.contains(t) { out.push(t.clone()) } }
+priv fn matches_tags(row_tags: Vec<str>, want_low: Vec<str>) -> bool {
+    if want_low.len() == 0 { return true }
+    for t in row_tags {
+        if want_low.contains(lower_case(t)) { return true }
+    }
+    false
+}
+
+priv fn tag_filters_lower(q: crypt.Query) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in values_of(q, "tag") {
+        let low = lower_case(t)
+        if !out.contains(low) { out.push(low) }
+    }
+    for t in values_of(q, "tags") {
+        let low = lower_case(t)
+        if !out.contains(low) { out.push(low) }
+    }
     out
 }
 
@@ -152,26 +325,39 @@ priv fn gallery_narrow_query(q: crypt.Query) -> crypt.Query {
     out
 }
 
-priv fn gallery_app_row(entry: std.json.Value, installed: bool, in_pack: bool) -> std.json.Value {
-    let id = veins.str_at(entry, "id")
-    let title = or_words(veins.str_at(entry, "title"), sentence(spaced(id)))
-    let about = veins.str_at(entry, "about")
-    let topic = or_words(veins.str_at(entry, "topic"), "other")
-    let tags = words_in(veins.at(entry, "tags"))
-    let words = one_line("$id $title $about $topic ${std.text.join(tags, " ")}")
+priv fn gallery_app_row_cached(e: GalleryAppEntry, installed: bool, in_pack: bool) -> std.json.Value {
     let o = std.json.object()
-    o.push("id", text(id))
-    o.push("path", text("apps/$id"))
-    o.push("title", text(title))
-    o.push("about", text(about))
-    o.push("icon", text(or_words(veins.str_at(entry, "icon"), "file")))
-    o.push("topic", text(topic))
-    o.push("tags", texts(tags))
-    o.push("words", text(words))
-    o.push("dark", flag(veins.truthy(veins.at(entry, "dark"))))
-    o.push("hash", text(veins.str_at(entry, "hash")))
-    if has(entry, "look") && !veins.at(entry, "look").is_null() { o.push("look", veins.at(entry, "look")) }
-    if veins.str_at(entry, "url").len() > 0 { o.push("url", veins.at(entry, "url")) }
+    o.push("id", text(e.id))
+    o.push("path", text("apps/${e.id}"))
+    o.push("title", text(e.title))
+    o.push("about", text(e.about))
+    o.push("icon", text(e.icon))
+    o.push("topic", text(e.topic))
+    o.push("tags", e.tags_json)
+    o.push("words", text(e.words))
+    o.push("dark", flag(e.dark))
+    o.push("hash", text(e.hash))
+    if e.look is .Some(lk) { o.push("look", lk) }
+    if e.url.len() > 0 { o.push("url", text(e.url)) }
+    o.push("installed", flag(installed))
+    o.push("in_pack", flag(in_pack))
+    o.finish()
+}
+
+priv fn gallery_style_row_cached(e: GalleryStyleEntry, installed: bool, in_pack: bool) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(e.id))
+    o.push("path", text("styles/${e.id}"))
+    o.push("title", text(e.title))
+    o.push("about", text(e.about))
+    o.push("icon", text("palette"))
+    o.push("topic", text(e.topic))
+    o.push("tags", e.tags_json)
+    o.push("words", text(e.words))
+    o.push("dark", flag(e.dark))
+    o.push("hash", text(e.hash))
+    if e.style is .Some(st) { o.push("style", st) }
+    if e.url.len() > 0 { o.push("url", text(e.url)) }
     o.push("installed", flag(installed))
     o.push("in_pack", flag(in_pack))
     o.finish()
@@ -205,41 +391,68 @@ priv fn gallery_style_row(entry: std.json.Value, installed: bool, in_pack: bool)
 
 /// The made kind `gallery_apps`: searchable catalog of all mini apps with instant tag/topic filtering.
 priv fn gallery_apps(q: crypt.Query) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    let want_tags = tag_filters(q)
+    let want_tags = tag_filters_lower(q)
+    let want_ids = values_of(q, "id")
+    let want_topics = values_of(q, "topic")
     let installed: Set<str> = Set.new()
     for p in crypt.all("pages")? {
         if !veins.truthy(veins.at(p, "hidden")) { installed.insert(veins.str_at(p, "id")) }
     }
-    let doc = gallery_doc()
-    let entries = listed(veins.at(doc, "apps"))
-    let out: Vec<std.json.Value> = []
-    for e in entries {
-        let id = veins.str_at(e, "id")
-        if id.len() == 0 { continue }
-        if !matches_tags(words_in(veins.at(e, "tags")), want_tags) { continue }
-        out.push(gallery_app_row(e, installed.contains(id), Shelf.item("apps/$id") is .Some(_)))
-    }
-    out
+    with_gallery_catalog { cat =>
+        let out: Vec<std.json.Value> = []
+        if want_ids.len() > 0 {
+            let seen_ids: Set<str> = Set.new()
+            for id in want_ids {
+                if !seen_ids.insert(id.clone()) { continue }
+                if cat.app_index.lookup(id) is .Some(idx) {
+                    let e = cat.apps[idx].clone()
+                    if want_topics.len() > 0 && !want_topics.contains(e.topic) { continue }
+                    if !matches_tags_set(e.tags_lower, want_tags) { continue }
+                    out.push(gallery_app_row_cached(e, installed.contains(e.id), Shelf.item("apps/${e.id}") is .Some(_)))
+                }
+            }
+            return out
+        }
+        for e in cat.apps {
+            if want_topics.len() > 0 && !want_topics.contains(e.topic) { continue }
+            if !matches_tags_set(e.tags_lower, want_tags) { continue }
+            out.push(gallery_app_row_cached(e, installed.contains(e.id), Shelf.item("apps/${e.id}") is .Some(_)))
+        }
+        out
+    }?
 }
 
 /// The made kind `gallery_styles`: searchable catalog of all styles with instant tag/dark filtering.
 priv fn gallery_styles(q: crypt.Query) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    let want_tags = tag_filters(q)
+    let want_tags = tag_filters_lower(q)
+    let want_ids = values_of(q, "id")
     let installed: Set<str> = Set.new()
     for it in Shelf.under("styles/") { let sid = split_path(it.path).1; installed.insert(sid) }
     for r in crypt.all("styles")? { installed.insert(veins.str_at(r, "id")) }
-    let doc = gallery_doc()
-    let entries = listed(veins.at(doc, "styles"))
-    let seen: Set<str> = Set.new()
-    let out: Vec<std.json.Value> = []
-    for e in entries {
-        let id = veins.str_at(e, "id")
-        if id.len() == 0 || !seen.insert(id.clone()) { continue }
-        if !matches_tags(words_in(veins.at(e, "tags")), want_tags) { continue }
-        out.push(gallery_style_row(e, installed.contains(id), Shelf.item("styles/$id") is .Some(_)))
-    }
+    let (out, catalog_empty) = with_gallery_catalog { cat =>
+        if cat.styles.len() == 0 { return (Vec.new<std.json.Value>(), true) }
+        let rows: Vec<std.json.Value> = []
+        if want_ids.len() > 0 {
+            let seen_ids: Set<str> = Set.new()
+            for id in want_ids {
+                if !seen_ids.insert(id.clone()) { continue }
+                if cat.style_index.lookup(id) is .Some(idx) {
+                    let e = cat.styles[idx].clone()
+                    if !matches_tags_set(e.tags_lower, want_tags) { continue }
+                    rows.push(gallery_style_row_cached(e, installed.contains(e.id), Shelf.item("styles/${e.id}") is .Some(_)))
+                }
+            }
+            return (rows, false)
+        }
+        for e in cat.styles {
+            if !matches_tags_set(e.tags_lower, want_tags) { continue }
+            rows.push(gallery_style_row_cached(e, installed.contains(e.id), Shelf.item("styles/${e.id}") is .Some(_)))
+        }
+        (rows, false)
+    }?
     // Fallback for test packs without `docs/GALLERY.json`.
-    if entries.len() == 0 {
+    if catalog_empty {
+        let seen: Set<str> = Set.new()
         for it in Shelf.under("styles/") {
             let id = split_path(it.path).1
             if !seen.insert(id.clone()) { continue }
@@ -268,12 +481,16 @@ priv fn gallery_published() -> Vec<std.json.Value> needs { crypt.Crypt } fails {
     all
 }
 
-priv fn catalog_entry(section: str, id: str) -> Option<std.json.Value> needs { Shelf } {
-    let doc = gallery_doc()
-    for e in listed(veins.at(doc, section)) {
-        if veins.str_at(e, "id") == id { return .Some(e.clone()) }
-    }
-    .None
+priv fn catalog_entry(section: str, id: str) -> Option<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    with_gallery_catalog { cat =>
+        if section == "apps" {
+            match cat.app_index.lookup(id) { .Some(idx) => .Some(cat.apps[idx].raw.clone()), .None => .None }
+        } else if section == "styles" {
+            match cat.style_index.lookup(id) { .Some(idx) => .Some(cat.styles[idx].raw.clone()), .None => .None }
+        } else {
+            .None
+        }
+    }?
 }
 
 // --- One-Click Install (`gallery_install`) ---
@@ -301,7 +518,7 @@ priv fn resolve_gallery_modules(a: std.json.Value) -> Vec<GalleryModule> needs {
     let is_style = kind == "style"
     let shelf_path = if is_style { "styles/$id" } else { "apps/$id" }
     let section = if is_style { "styles" } else { "apps" }
-    let entry = catalog_entry(section, id)
+    let entry = catalog_entry(section, id)?
     let want_hash = match entry { .Some(e) => veins.str_at(e, "hash"), .None => "" }
     let url = match entry { .Some(e) => veins.str_at(e, "url"), .None => "" }
 

@@ -83,3 +83,50 @@ test "WCAG contrast_ratio computes accurate black/white and low-contrast ratios"
     assert contrast_ratio(0xFFFFFFFFu32, 0x000000FFu32) > 20.5
     assert contrast_ratio(0x101014FFu32, 0x18181CFFu32) < 1.5
 }
+
+test "screenshot memoizes estimate_size for linear-time evaluation on deeply nested branching trees (depth 20)" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(shot_pack([])), coven.Staged } {
+        open()?
+        // Depth-20 alternating <Col>/<Row> tree with sibling branches & leaf <Grid>:
+        // without memoization, recursive estimate_size is O(3^depth) (> 10^9 calls); with memoization it is O(N).
+        let deep_src = """
+export const page = { title: 'Deep Tree', icon: 'layers', about: 'Nested layout stress test' }
+function Branch({ depth }) {
+  if (depth <= 0) {
+    return <Grid cols={2} gap={4}>
+      <Row h={36} pad={6} bg="raised" onPress={() => {}}><Text>Leaf A</Text></Row>
+      <Row h={36} pad={6} bg="raised"><Text>Leaf B</Text></Row>
+    </Grid>
+  }
+  return <Col w="fill" pad={2} gap={2}>
+    <Row w="fill" gap={4} wrap>
+      <Text>L{depth}</Text>
+      <Branch depth={depth - 1} />
+    </Row>
+  </Col>
+}
+export default function DeepTree() {
+  return <Col w="fill" pad={8} gap={4}>
+    <Text size="xl" weight="bold">Deep Nested Layout</Text>
+    <Branch depth={20} />
+  </Col>
+}
+"""
+        let t0 = std.sys.Clock.now()
+        let report = screenshot_module("pages/deep-tree", deep_src, "", false, "")?
+        let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert report.ok && report.issue_count == 0
+        assert report.viewports.len() == 2
+        // 20 nested levels * (Col + Row + Text) + leaf Grid/Rows/Texts + root > 60 nodes on each viewport.
+        assert report.viewports[0].node_count > 60 && report.viewports[0].content_count >= 23 && report.viewports[0].interactive_count == 1
+        assert report.viewports[1].node_count == report.viewports[0].node_count
+        assert report.viewports[0].outline.contains("Leaf A") && report.viewports[0].outline.contains("L20")
+        assert elapsed_ms < 5_000
+
+        // Deeply nested overflow inside depth-18 tree is still accurately detected on phone viewport.
+        let deep_overflow = deep_src.replace("<Row h={36} pad={6} bg=\"raised\"><Text>Leaf B</Text></Row>", "<Row w={500} h={36} pad={6} bg=\"raised\"><Text>Wide Leaf</Text></Row>")
+        let r_ov = screenshot_module("pages/deep-ov", deep_overflow, "", false, "")?
+        assert !r_ov.ok && r_ov.viewports[0].issues.len() == 0
+        assert r_ov.viewports[1].issues.any({ i => i.kind == "overflow" })
+    }
+}

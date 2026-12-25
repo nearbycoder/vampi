@@ -74,3 +74,61 @@ test "inspect returns records, module closure, provenance X-Ray, spell replay, c
         assert is_refused(r#"[{"del":"inspect","id":"board"}]"#).contains("cannot be deleted")
     }
 }
+
+test "zero-secret fast-path preserves exact sanitization and secret redaction stays airtight" {
+    let no_secrets: Vec<str> = []
+    let sample = json(r#"{"title":"Visible","nested":{"ok":1,"_hidden":"nope","user_token":"t123","api_key":"k456","items":[{"label":"keep","password":"pw","custom_secret":"shh"}]}}"#)
+
+    // Zero-secret fast-path strips `_`-prefixed and SECRET_KEYS fields identically to sanitize_inspect_value.
+    let fast = redact_value(sample, no_secrets)
+    let baseline = sanitize_inspect_value(sample)
+    assert fast.encode() == baseline.encode()
+    let enc = fast.encode()
+    assert enc.contains("Visible") && enc.contains("keep")
+    assert !enc.contains("_hidden") && !enc.contains("t123") && !enc.contains("k456") && !enc.contains("pw") && !enc.contains("shh")
+
+    // Clean flat objects without secret keys pass through with exact content.
+    let clean = json(r#"{"id":"c1","title":"Hello world","count":42,"ok":true}"#)
+    assert redact_value(clean, no_secrets).encode() == clean.encode()
+    assert redact_text("plain text value", no_secrets) == "plain text value"
+
+    // Non-empty bond secrets redact inline occurrences in nested strings & lists while still stripping secret keys.
+    let secrets: Vec<str> = ["ghp_secretToken999", "sk-live-secret-42"]
+    let leaky = json(r#"{"note":"used ghp_secretToken999 and sk-live-secret-42","arr":["ok","bearer sk-live-secret-42"],"authorization":"raw-auth","_from":["github"]}"#)
+    let redacted = redact_value(leaky, secrets)
+    let renc = redacted.encode()
+    assert !renc.contains("ghp_secretToken999") && !renc.contains("sk-live-secret-42")
+    assert !renc.contains("raw-auth") && !renc.contains("_from")
+    assert renc.contains("[redacted]") && renc.contains("\"ok\"")
+}
+
+test "inspect view debounces high-frequency bursts via quiet rest window without starving SSE frames" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        tap(r#"[{"open":"board"}]"#, mut fx)?
+        let v = view_of("inspect-test", me(), json(r#"{"kind":"inspect"}"#))?
+        // Initial refresh runs immediately and sets quiet rest window (`not_before`).
+        assert v.refresh(crypt.now_ms())?
+        assert v.ver == 1
+        assert v.not_before >= crypt.now_ms() + INSPECT_REST_MS
+
+        // Burst of high-frequency writes within the rest window marks stale, but `refresh` yields `false`
+        // immediately without recomputing `inspect_page`.
+        for i in 0i64..25i64 {
+            wait(5)
+            v.touch("changes", "c$i")
+            assert !v.refresh(crypt.now_ms())?
+            assert v.ver == 1
+        }
+
+        // Once the quiet rest window elapses, a single recomputation coalesces all intermediate writes.
+        wait(INSPECT_REST_MS)
+        let _ = save("pages/board", (Shelf.source("apps/board") ?? "").replace("title: 'Board'", "title: 'Board Burst'"), by("you"), "")?
+        v.touch("pages", "board")
+        assert v.refresh(crypt.now_ms())?
+        assert v.ver == 2
+        assert v.rows.len() == 1 && v.rows[0].encode().contains("Board Burst")
+    }
+}

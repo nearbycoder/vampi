@@ -89,3 +89,87 @@ test "variant sets validate sources, resolve @variant previews, apply with undo,
         assert (variant_set_of(set3.id)? ?? set3).status == "dismissed"
     }
 }
+
+test "unified_diff linear-space LCS matches exact parity and diffs 1,000-line files quickly" {
+    provide { std.sys.Clock.Live } {
+        // Edge cases: empty-to-text, text-to-empty, repeated lines, CRLF normalization.
+        let ins = unified_diff("", "alpha\nbeta", 2)
+        assert ins.added == 2 && ins.removed == 0 && ins.unchanged == 0 && ins.hunks.len() == 1
+        assert ins.hunks[0].header == "@@ -1,0 +1,2 @@"
+
+        let del = unified_diff("alpha\nbeta", "", 2)
+        assert del.added == 0 && del.removed == 2 && del.unchanged == 0 && del.hunks.len() == 1
+        assert del.hunks[0].header == "@@ -1,2 +1,0 @@"
+
+        let rep = unified_diff("a\nx\na\ny\na", "a\nx\nb\na\ny\na", 1)
+        assert rep.added == 1 && rep.removed == 0 && rep.unchanged == 5 && rep.hunks.len() == 1
+        assert rep.text.contains("+b")
+
+        let crlf = unified_diff("one\r\ntwo\r\nthree", "one\ntwo\nthree", 3)
+        assert crlf.added == 0 && crlf.removed == 0 && crlf.unchanged == 3 && crlf.hunks.len() == 0
+
+        // 1,000-line file with scattered edits near start, middle, and end (1,000x1,000 window > old 250k DP cap!).
+        let before = ""
+        let after = ""
+        for i in 1u64..=1000u64 {
+            let line = "const row_$i = { id: $i, label: 'item-$i', active: ${if i % 2 == 0 { "true" } else { "false" }} }"
+            if i > 1 { before.push("\n"); after.push("\n") }
+            before.push(line)
+            if i == 15 || i == 500 || i == 985 {
+                after.push("const row_$i = { id: $i, label: 'updated-$i', active: true }")
+            } else if i == 250 {
+                after.push(line)
+                after.push("\nconst extra_after_250 = true")
+            } else {
+                after.push(line)
+            }
+        }
+        let t0 = std.sys.Clock.now()
+        let d = unified_diff(before, after, 3)
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert d.added == 4 && d.removed == 3 && d.unchanged == 997
+        assert d.hunks.len() == 4
+        assert d.text.contains("+const row_15 = { id: 15, label: 'updated-15', active: true }")
+        assert d.text.contains("+const extra_after_250 = true")
+        assert d.text.contains("+const row_500 = { id: 500, label: 'updated-500', active: true }")
+        assert d.text.contains("+const row_985 = { id: 985, label: 'updated-985', active: true }")
+        assert ms < 3_000
+    }
+}
+
+test "variants_rows caches computed (live_hash, variant_hash) diffs and invalidates on live page change" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let orig = Shelf.source("apps/board") ?? ""
+        let var_a = orig.replace("title: 'Board'", "title: 'Board One'")
+        let var_b = orig.replace("title: 'Board'", "title: 'Board Two'")
+        let _ = create_variant_set("board", "Compare titles", [
+            VariantInput { slot: "a", label: "One", source: var_a.clone() },
+            VariantInput { slot: "b", label: "Two", source: var_b.clone() },
+        ])?
+
+        // First `variants_rows` computes and caches 2 diffs (0 hits, 2 misses).
+        let (r1, c1) = answer_now(me(), json(r#"{"kind":"variants"}"#))?
+        assert c1 == 1 && r1.len() == 1
+        let (h1, m1) = variant_diff_cache_stats()?
+        assert h1 == 0 && m1 == 2
+
+        // 10 repeated queries hit the cache every time (20 hits, still 2 misses).
+        for _ in 0u64..10u64 {
+            let (rn, cn) = answer_now(me(), json(r#"{"kind":"variants"}"#))?
+            assert cn == 1 && listed(veins.at(rn[0], "variants")).len() == 2
+        }
+        let (h2, m2) = variant_diff_cache_stats()?
+        assert h2 == 20 && m2 == 2
+
+        // Updating live page source changes `live_hash`, causing fresh diffs (and 0-diff when matching `var_a`).
+        let _ = save("pages/board", var_a.clone(), by("you"), "")?
+        let (r3, _) = answer_now(me(), json(r#"{"kind":"variants"}"#))?
+        let opts3 = listed(veins.at(r3[0], "variants"))
+        assert veins.int_at(opts3[0], "added") == 0 && veins.int_at(opts3[0], "removed") == 0
+        assert veins.int_at(opts3[1], "added") == 1 && veins.int_at(opts3[1], "removed") == 1
+        let (h3, m3) = variant_diff_cache_stats()?
+        assert h3 == 20 && m3 == 4
+    }
+}

@@ -189,3 +189,65 @@ test "OnDisk lean pack resolves un-packed gallery app source from disk and verif
         }
     }
 }
+
+priv fn large_gallery_pack(n_apps: u64, n_styles: u64, tag_suffix: str = "v1") -> str {
+    let apps_json = ""
+    for i in 0..n_apps {
+        if i > 0 { apps_json.push(",") }
+        let topic = if i % 4 == 0 { "health" } else if i % 4 == 1 { "music" } else if i % 4 == 2 { "arcade" } else { "work" }
+        let rare = if i == n_apps - 1 { ",\"RareTag\"" } else { "" }
+        apps_json.push("{\"id\":\"app-$i\",\"title\":\"App $i\",\"about\":\"Mini app $i for $topic\",\"icon\":\"star\",\"topic\":\"$topic\",\"tags\":[\"$topic\",\"$tag_suffix\"$rare],\"dark\":false,\"hash\":\"0123456789abcdef\"}")
+    }
+    let styles_json = ""
+    for i in 0..n_styles {
+        if i > 0 { styles_json.push(",") }
+        let dark = i % 2 == 0
+        styles_json.push("{\"id\":\"style-$i\",\"title\":\"Style $i\",\"about\":\"Theme $i\",\"icon\":\"palette\",\"topic\":\"${if dark { "dark" } else { "light" }}\",\"tags\":[\"${if dark { "Dark" } else { "Light" }}\",\"$tag_suffix\"],\"dark\":${if dark { "true" } else { "false" }},\"hash\":\"fedcba9876543210\"}")
+    }
+    let manifest = "{\"version\":1,\"base_url\":\"https://example.invalid/code\",\"apps\":[$apps_json],\"styles\":[$styles_json]}"
+    real_pack([("docs/GALLERY.json", manifest)])
+}
+
+test "gallery catalog cache avoids reparsing, serves O(1) lookups & tag filters fast, and invalidates on pack hash change" {
+    let pack_v1 = large_gallery_pack(1002, 101, "v1")
+    let pack_v2 = large_gallery_pack(1002, 101, "v2")
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Glance } {
+        provide { coven.Held(pack_v1) } {
+            open()?
+            // Cold query parses `docs/GALLERY.json` once.
+            let t_cold = std.sys.Clock.now()
+            let (first_apps, n_first) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"tag":"raretag"}}"#))?
+            let cold_ms = (std.sys.Clock.now() - t_cold) / 1_000_000
+            assert n_first == 1 && first_apps.len() == 1 && veins.str_at(first_apps[0], "id") == "app-1001"
+            assert gallery_cache_parses()? == 1
+
+            // 50 repeated O(1) id lookups, catalog_entry lookups, and tag/topic filters reuse the cached catalog without reparsing.
+            let t_warm = std.sys.Clock.now()
+            for _ in 0u64..50u64 {
+                let .Some(ce) = catalog_entry("apps", "app-1001")? else { assert false; return }
+                assert veins.str_at(ce, "title") == "App 1001"
+                let .Some(se) = catalog_entry("styles", "style-100")? else { assert false; return }
+                assert veins.str_at(se, "title") == "Style 100"
+                let (by_id, nid) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"id":"app-999"}}"#))?
+                assert nid == 1 && veins.str_at(by_id[0], "id") == "app-999"
+                let (by_tag, ntag) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"tag":"RARETAG"}}"#))?
+                assert ntag == 1 && veins.str_at(by_tag[0], "id") == "app-1001"
+                let (st_by_id, nst) = answer_now(me(), json(r#"{"kind":"gallery_styles","where":{"id":"style-50"}}"#))?
+                assert nst == 1 && veins.str_at(st_by_id[0], "id") == "style-50"
+            }
+            let warm_ms = (std.sys.Clock.now() - t_warm) / 1_000_000
+            assert gallery_cache_parses()? == 1
+            // Warm loop across 250 cached operations over 1,002 apps + 101 styles completes quickly.
+            assert warm_ms < 5_000 && cold_ms < 5_000
+        }
+
+        // Switching to a pack with a different `docs/GALLERY.json` hash invalidates the cache immediately!
+        provide { coven.Held(pack_v2) } {
+            let (v2_rows, n_v2) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"tag":"v2","id":"app-0"}}"#))?
+            assert n_v2 == 1 && v2_rows.len() == 1 && veins.str_at(v2_rows[0], "id") == "app-0"
+            let (v1_rows, n_v1) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"tag":"v1"}}"#))?
+            assert n_v1 == 0 && v1_rows.len() == 0
+            assert gallery_cache_parses()? == 2
+        }
+    }
+}
