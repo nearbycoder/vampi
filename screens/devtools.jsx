@@ -7,6 +7,37 @@ export const page = { title: 'DevTools', icon: 'terminal', about: 'Inspect recor
 const plain = v => v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
 const fmtBytes = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : (b ?? 0) + ' B'
 
+const csvCell = v => {
+  const s = plain(v)
+  return /[",\r\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s
+}
+
+export function recordsToCsv(rows, fields) {
+  const list = rows ?? []
+  const keys = fields?.length ? fields : [...new Set(list.flatMap(r => Object.keys(r ?? {})))]
+  if (!keys.length) return ''
+  return [keys.map(csvCell).join(','), ...list.map(r => keys.map(k => csvCell(r?.[k])).join(','))].join('\n')
+}
+
+export function exportKindUrl(sessionUrl, kind, format) {
+  const host = String(sessionUrl || 'localhost:1897').trim().replace(/\/+$/, '')
+  const base = /^https?:\/\//i.test(host) ? host : 'http://' + host
+  const safeKind = String(kind ?? '').replace(/[^a-zA-Z0-9/._-]/g, '')
+  const safeFmt = format === 'csv' ? 'csv' : 'json'
+  return `${base}/api/export/${safeKind}?format=${safeFmt}`
+}
+
+const matchesRecordFilter = (row, rawQuery) => {
+  const needle = rawQuery.trim().toLowerCase()
+  if (!needle) return true
+  const colon = needle.indexOf(':')
+  if (colon > 0 && colon < needle.length - 1 && !needle.slice(0, colon).includes(' ')) {
+    const field = needle.slice(0, colon), term = needle.slice(colon + 1)
+    if (field in (row ?? {})) return plain(row[field]).toLowerCase().includes(term)
+  }
+  return JSON.stringify(row).toLowerCase().includes(needle)
+}
+
 function TaintBadges({ labels, cleanText = 'Local only' }) {
   const list = labels ?? []
   if (!list.length) return <Badge tone="good" icon="check">{cleanText}</Badge>
@@ -17,21 +48,33 @@ function TaintBadges({ labels, cleanText = 'Local only' }) {
   )
 }
 
-function RecordsTab({ info }) {
+function RecordsTab({ info, sessionUrl }) {
   const s = useStyle()
   const kinds = info?.records ?? []
   const [picked, setPicked] = useState('')
   const [view, setView] = useState('table')
   const [q, setQ] = useState('')
+  const [copiedFmt, setCopiedFmt] = useState('')
   const active = kinds.find(k => k.kind === picked) ?? kinds[0] ?? null
   const rows = active?.samples ?? []
-  const needle = q.trim().toLowerCase()
-  const shown = needle ? rows.filter(r => JSON.stringify(r).toLowerCase().includes(needle)) : rows
-  const fields = (active?.fields ?? []).slice(0, screen.narrow ? 3 : 6)
+  const shown = q.trim() ? rows.filter(r => matchesRecordFilter(r, q)) : rows
+  const allFields = active?.fields?.length ? active.fields : [...new Set(rows.flatMap(r => Object.keys(r ?? {})))]
+  const fields = allFields.slice(0, screen.narrow ? 3 : 6)
   const cols = (fields.length ? fields : ['id']).map(f => ({
     key: f, title: f, w: f === 'id' ? 96 : 1,
     show: r => <Text size="xs" mono={f === 'id'} lines={1}>{plain(r[f])}</Text>,
   }))
+  const copyExport = fmt => {
+    if (!active) return
+    const payload = fmt === 'csv' ? recordsToCsv(shown, allFields) : JSON.stringify(shown, null, 2)
+    app.copy(payload)
+    app.notify(`Copied ${shown.length} ${active.kind} record${shown.length === 1 ? '' : 's'} as ${fmt.toUpperCase()}`)
+    setCopiedFmt(fmt)
+  }
+  const downloadExport = fmt => {
+    if (!active) return
+    app.link(exportKindUrl(sessionUrl, active.kind, fmt))
+  }
   if (!kinds.length) return <Empty icon="database" title="No record kinds for this page">This page does not read any user record kinds yet.</Empty>
   return (
     <Col w="fill" gap={10}>
@@ -39,7 +82,7 @@ function RecordsTab({ info }) {
         {kinds.map(k => {
           const on = active?.kind === k.kind
           return (
-            <Row key={k.kind} w="hug" h={28} pad={[10, 0]} gap={6} radius="pill" bg={on ? 'accent/18' : 'surface'} border={on ? 'accent/60' : 'line'} borderW={s.line} onPress={() => setPicked(k.kind)}>
+            <Row key={k.kind} w="hug" h={28} pad={[10, 0]} gap={6} radius="pill" bg={on ? 'accent/18' : 'surface'} border={on ? 'accent/60' : 'line'} borderW={s.line} onPress={() => { setPicked(k.kind); setCopiedFmt('') }}>
               <Text size="xs" mono weight={on ? 600 : 400}>{k.kind}</Text>
               <Text size="xs" color="muted">{String(k.count ?? 0)}</Text>
               {(k.taint ?? []).length > 0 && <Dot tone="warn" label="Tainted" />}
@@ -50,13 +93,18 @@ function RecordsTab({ info }) {
       {active && (
         <Col w="fill" gap={8}>
           <Row w="fill" gap={8} wrap>
-            <Input grow icon="search" placeholder={`Filter ${active.kind}…`} value={q} onChange={setQ} />
+            <Input grow icon="search" label={`Filter ${active.kind} records`} placeholder={`Filter ${active.kind} (text or field:value)…`} value={q} onChange={v => { setQ(v); setCopiedFmt('') }} />
+            {q.trim().length > 0 && <Button size="sm" kind="quiet" icon="close" label="Clear filter" onPress={() => setQ('')}>Clear</Button>}
             <Choice size="sm" value={view} options={[{ value: 'table', label: 'Table', icon: 'table' }, { value: 'json', label: 'JSON', icon: 'code' }]} onChange={setView} />
           </Row>
-          <Row w="fill" gap={8} wrap>
+          <Row w="fill" gap={6} wrap>
             <Text size="xs" color="muted">{`${shown.length} of ${active.count ?? rows.length} records shown`}</Text>
-            <Space />
             <TaintBadges labels={active.taint} cleanText="No external taint" />
+            <Space />
+            <Button size="sm" kind="quiet" icon={copiedFmt === 'csv' ? 'check' : 'copy'} label={`Copy ${active.kind} as CSV`} onPress={() => copyExport('csv')}>{copiedFmt === 'csv' ? 'Copied CSV' : 'Copy CSV'}</Button>
+            <Button size="sm" kind="quiet" icon={copiedFmt === 'json' ? 'check' : 'copy'} label={`Copy ${active.kind} as JSON`} onPress={() => copyExport('json')}>{copiedFmt === 'json' ? 'Copied JSON' : 'Copy JSON'}</Button>
+            <Button size="sm" kind="quiet" icon="download" label={`Download ${active.kind} CSV`} onPress={() => downloadExport('csv')}>CSV</Button>
+            <Button size="sm" kind="quiet" icon="download" label={`Download ${active.kind} JSON`} onPress={() => downloadExport('json')}>JSON</Button>
           </Row>
           {view === 'table' ? (
             <Col w="fill" bg="surface" border="line" borderW={s.line} radius="control" clip>
@@ -295,8 +343,16 @@ export function DevToolsPanel({ pageId, onClose }) {
   const inspected = useRecords('inspect', { where: { id: target } })
   const runsLive = useRecords('runs')
   const flowsLive = useRecords('flows')
+  const session = useRecord('session', 'this')
   const [tab, setTab] = useState('records')
+  const [copiedJson, setCopiedJson] = useState(false)
   const info = inspected[0] ?? null
+  const copyInspection = () => {
+    const payload = info ?? { id: target, path: target, records: [], modules: [], provenance: {}, runs: runsLive, flows: flowsLive, checks: {} }
+    app.copy(JSON.stringify(payload, null, 2))
+    app.notify(`Copied inspection JSON for ${info?.title || target}`)
+    setCopiedJson(true)
+  }
 
   return (
     <Col w="fill" h="fill" gap={0} bg="bg">
@@ -306,7 +362,8 @@ export function DevToolsPanel({ pageId, onClose }) {
           <Text size="sm" weight={s.weights.title} lines={1}>{`Vampi DevTools · ${info?.title || target}`}</Text>
           <Text size="xs" mono color="muted" lines={1}>{info?.path || target}</Text>
         </Col>
-        <Badge tone="good" icon="lock">Read-only</Badge>
+        <Button kind="quiet" size="sm" icon={copiedJson ? 'check' : 'copy'} label="Copy inspection JSON" tip="Copy inspection JSON" onPress={copyInspection}>{screen.narrow ? undefined : (copiedJson ? 'Copied JSON' : 'Copy JSON')}</Button>
+        {!screen.narrow && <Badge tone="good" icon="lock">Read-only</Badge>}
         {onClose && <Button kind="quiet" size="sm" icon="close" label="Close DevTools" tip="Close (esc or mod+shift+i)" onPress={onClose} />}
       </Row>
       <Row w="fill" pad={[12, 8]} border="line" borderW={s.line} borders="b">
@@ -318,7 +375,7 @@ export function DevToolsPanel({ pageId, onClose }) {
         ]} onChange={setTab} />
       </Row>
       <Scroll w="fill" grow pad={14} gap={12}>
-        {tab === 'records' && <RecordsTab info={info} />}
+        {tab === 'records' && <RecordsTab info={info} sessionUrl={session?.url} />}
         {tab === 'state' && <StateTimingTab info={info} />}
         {tab === 'provenance' && <ProvenanceTab info={info} flowsLive={flowsLive} />}
         {tab === 'replay' && <SpellReplayTab info={info} runsLive={runsLive} />}
@@ -345,6 +402,7 @@ export default function DevToolsPage() {
 }
 
 export const samples = {
+  session: [{ id: 'this', env_name: 'Studio', url: 'studio.local:1897', link: 'online' }],
   inspect: [{
     id: 'board', path: 'pages/board', title: 'Launch board', hash: 'a1b2c3d4e5f60718', ours: true, style: 'night',
     seat: { page: 'board', params: { filter: 'blocked' }, width: 1200, height: 800, back_depth: 2 },

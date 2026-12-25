@@ -19,26 +19,33 @@ export const samples = {
   ],
 }
 
-const SHIPS = ['home', 'styles', 'settings', 'chat', 'search', 'questions', 'environments', 'run', 'notices', 'quick-capture']
+const SHIPS = ['home', 'styles', 'style-studio', 'gallery', 'share', 'devtools', 'settings', 'chat', 'search', 'questions', 'environments', 'run', 'notices', 'quick-capture']
 // What can be done from anywhere. `also` are other words to find it by, `keys` how it is done without searching.
 const common = frame => [
-  { id: 'change', title: 'Change this page', icon: 'edit', keys: 'mod E', also: 'edit ask prompt', run: () => frame.setBar(true) },
-  { id: 'select', title: 'Select things on this page', icon: 'target', keys: 'mod shift E', also: 'pick point', run: frame.select },
-  { id: 'new-chat', title: 'New chat', icon: 'plus', keys: 'mod shift O', also: 'conversation agent', run: frame.newChat },
-  { id: 'undo', title: 'Undo the last change', icon: 'undo', also: 'revert back', run: () => app.do('undo') },
-  { id: 'versions', title: 'Versions of this page', icon: 'history', also: 'history restore put back', run: () => frame.setMenu('versions') },
-  { id: 'home', title: 'Home', icon: 'home', also: 'start', run: () => frame.go('home') },
-  { id: 'styles', title: 'Styles', icon: 'palette', also: 'theme look colours colors font dark light', run: () => frame.go('styles') },
-  { id: 'paste', title: 'Paste a page or a style', icon: 'clipboard', also: 'add copied import', run: () => app.do('paste') },
-  !SHIPS.includes(frame.at) && { id: 'copy', title: 'Copy this page', icon: 'copy', also: 'share pass on export', run: () => app.do('copy_out', { page: frame.at }) },
-  { id: 'website', title: 'Find pages and styles on the website', icon: 'external', also: 'library apps templates browse gallery catalog more', run: () => app.link(SITE) },
-  { id: 'settings', title: 'Settings', icon: 'settings', keys: 'mod ,', also: 'preferences agents integrations automations devices', run: () => frame.go('settings') },
-  !frame.phone && { id: 'chat', title: frame.docked ? 'Hide the chat' : 'Show the chat beside the page', icon: 'chat', keys: 'mod J', also: 'toggle panel', run: frame.toggleChat },
-  !frame.phone && frame.toggleSplit && { id: 'split', title: frame.split ? 'Close split pane' : 'Split pane beside this page', icon: 'columns', keys: 'mod \\', also: 'dual outlet side by side two pages', run: frame.toggleSplit },
-  !frame.phone && { id: 'popout', title: 'Pop out as floating window', icon: 'external', also: 'mini app always on top float multi window', run: () => app.do('popout', { page: frame.at, alwaysOnTop: true }) },
-  { id: 'quick-capture', title: 'Quick capture', icon: 'bolt', also: 'jot note popover tray', run: () => frame.go('quick-capture') },
-  !frame.phone && { id: 'side', title: frame.slim ? 'Show the sidebar' : 'Hide the sidebar', icon: 'sidebar', keys: 'mod B', also: 'toggle navigation', run: () => frame.fold(!frame.slim) },
-  !frame.phone && { id: 'keys', title: 'Keyboard shortcuts', icon: 'keyboard', keys: '?', also: 'help', run: () => frame.setOver('keys') },
+  { id: 'change', title: 'Change this page', icon: 'edit', keys: 'mod E', group: 'Page', also: 'edit ask prompt', run: () => frame.setBar(true) },
+  { id: 'select', title: 'Select things on this page', icon: 'target', keys: 'mod shift E', group: 'Page', also: 'pick point', run: frame.select },
+  !SHIPS.includes(frame.at) && { id: 'variants', title: 'A/B variations', icon: 'columns', group: 'Page', also: 'compare layouts variants design options', run: () => frame.setMenu('variants') },
+  !SHIPS.includes(frame.at) && { id: 'share', title: 'Share this page', icon: 'users', group: 'Page', also: 'collaborate live multiplayer invite link', run: () => frame.go('share', { page: frame.at }) },
+  { id: 'new-chat', title: 'New chat', icon: 'plus', keys: 'mod shift O', group: 'Navigation', also: 'conversation agent', run: frame.newChat },
+  { id: 'undo', title: 'Undo the last change', icon: 'undo', group: 'Page', also: 'revert back', run: () => app.do('undo') },
+  { id: 'versions', title: 'Versions of this page', icon: 'history', group: 'Page', also: 'history restore put back', run: () => frame.setMenu('versions') },
+  { id: 'home', title: 'Home', icon: 'home', group: 'Navigation', also: 'start', run: () => frame.go('home') },
+  { id: 'gallery', title: 'App & Style Gallery', icon: 'grid', group: 'Navigation', also: 'library store templates browse install remix', run: () => frame.go('gallery') },
+  { id: 'styles', title: 'Styles', icon: 'palette', group: 'Navigation', also: 'theme look colours colors font dark light', run: () => frame.go('styles') },
+  { id: 'style-studio', title: 'Style Studio', icon: 'sliders', group: 'Navigation', also: 'theme editor palette extract colors', run: () => frame.go('style-studio') },
+  { id: 'paste', title: 'Paste a page or a style', icon: 'clipboard', group: 'Page', also: 'add copied import', run: () => app.do('paste') },
+  !SHIPS.includes(frame.at) && { id: 'copy', title: 'Copy this page', icon: 'copy', group: 'Page', also: 'share pass on export', run: () => app.do('copy_out', { page: frame.at }) },
+  { id: 'devtools', title: 'Inspect page (DevTools)', icon: 'terminal', keys: 'mod shift I', group: 'Workspace', also: 'xray records provenance taint replay', run: () => frame.setOver(frame.over === 'devtools' ? '' : 'devtools') },
+  { id: 'voice', title: 'Voice dictation', icon: 'mic', keys: 'mod shift M', group: 'Workspace', also: 'mic speak talk', run: () => app.do('voice_start', { target: 'composer', mode: 'toggle' }) },
+  { id: 'audio-settings', title: 'Audio & Voice settings', icon: 'volume', group: 'Navigation', also: 'sound tts neutts speech voice mic', run: () => frame.go('settings', { section: 'audio' }) },
+  { id: 'website', title: 'Find pages and styles on the website', icon: 'external', group: 'Navigation', also: 'library apps templates browse gallery catalog more', run: () => app.link(SITE) },
+  { id: 'settings', title: 'Settings', icon: 'settings', keys: 'mod ,', group: 'Navigation', also: 'preferences agents integrations automations devices', run: () => frame.go('settings') },
+  !frame.phone && { id: 'chat', title: frame.docked ? 'Hide the chat' : 'Show the chat beside the page', icon: 'chat', keys: 'mod J', group: 'Workspace', also: 'toggle panel', run: frame.toggleChat },
+  !frame.phone && frame.toggleSplit && { id: 'split', title: frame.split ? 'Close split pane' : 'Split pane beside this page', icon: 'columns', keys: 'mod \\', group: 'Workspace', also: 'dual outlet side by side two pages', run: frame.toggleSplit },
+  !frame.phone && { id: 'popout', title: 'Pop out as floating window', icon: 'external', group: 'Workspace', also: 'mini app always on top float multi window', run: () => app.do('popout', { page: frame.at, alwaysOnTop: true }) },
+  { id: 'quick-capture', title: 'Quick capture', icon: 'bolt', group: 'Navigation', also: 'jot note popover tray', run: () => frame.go('quick-capture') },
+  !frame.phone && { id: 'side', title: frame.slim ? 'Show the sidebar' : 'Hide the sidebar', icon: 'sidebar', keys: 'mod B', group: 'Workspace', also: 'toggle navigation', run: () => frame.fold(!frame.slim) },
+  !frame.phone && { id: 'keys', title: 'Keyboard shortcuts', icon: 'keyboard', keys: '?', group: 'General', also: 'help', run: () => frame.setOver('keys') },
 ].filter(Boolean)
 // `mod+shift+e` as `Kbd` writes it.
 const written = keys => keys?.split('+').map(k => (k.length === 1 ? k.toUpperCase() : k)).join(' ')
@@ -135,11 +142,33 @@ export function SearchRow({ row, on, onPress }) {
   )
 }
 
-export function ShortcutsLayer({ onClose, frame = { phone: false, go: () => {} } }) {
-  const rows = [{ title: 'Search', keys: 'mod K' }, ...commandsOf(frame).filter(c => c.keys && c.id !== 'keys').map(c => ({ title: c.id === 'chat' ? 'Show or hide the chat' : / the sidebar$/.test(c.title) ? 'Show or hide the sidebar' : c.title, keys: c.keys })), { title: 'Close what is on top', keys: 'esc' }, { title: 'Safe mode, if the screen breaks', keys: 'esc esc esc' }]
+const SHORTCUT_GROUPS = ['Navigation', 'Page', 'Workspace', 'General']
+export function ShortcutsLayer({ onClose, frame = { phone: false, go: () => {}, toggleSplit: () => {} } }) {
+  const full = { toggleSplit: () => {}, ...frame }
+  const labelOf = c => (c.id === 'chat' ? 'Show or hide the chat' : c.id === 'split' ? 'Split pane beside this page' : / the sidebar$/.test(c.title) ? 'Show or hide the sidebar' : c.title)
+  const items = [
+    { group: 'Navigation', title: 'Search & command palette', keys: 'mod K' },
+    ...commandsOf(full).filter(c => c.keys && c.id !== 'keys').map(c => ({ group: c.group ?? 'General', title: labelOf(c), keys: c.keys })),
+    { group: 'General', title: 'Keyboard shortcuts', keys: '?' },
+    { group: 'General', title: 'Close what is on top', keys: 'esc' },
+    { group: 'General', title: 'Safe mode, if the screen breaks', keys: 'esc esc esc' },
+  ]
+  const sections = SHORTCUT_GROUPS.map(name => ({ name, rows: items.filter(r => r.group === name) })).filter(g => g.rows.length > 0)
   return (
     <Dialog title="Keyboard shortcuts" onClose={onClose}>
-      <Col w="fill" gap={0}>{rows.map(r => <Row key={r.title} w="fill" h={36} border="line" borders="b"><Text size="sm" grow>{r.title}</Text><Kbd>{r.keys}</Kbd></Row>)}</Col>
+      <Scroll w="fill" maxH={Math.min(460, screen.height - 180)} gap={12}>
+        {sections.map(sec => (
+          <Col key={sec.name} w="fill" gap={0}>
+            <Row w="fill" h={24}><Text size="xs" weight={600} color="muted" upper track={0.5}>{sec.name}</Text></Row>
+            {sec.rows.map((r, i) => (
+              <Row key={r.title + r.keys} w="fill" h={34} border="line" borders={i === sec.rows.length - 1 ? undefined : 'b'}>
+                <Text size="sm" grow lines={1}>{r.title}</Text>
+                <Kbd>{r.keys}</Kbd>
+              </Row>
+            ))}
+          </Col>
+        ))}
+      </Scroll>
     </Dialog>
   )
 }
@@ -147,7 +176,7 @@ export function ShortcutsLayer({ onClose, frame = { phone: false, go: () => {} }
 // The same as a page, for those who want it open.
 export default function Search() {
   const none = () => {}
-  const frame = { at: idOf(app.page.id), title: 'this page', phone: screen.narrow, go: app.open, openChat: id => app.open('chat', { chat: id }), newChat: () => app.open('chat', { chat: 'new' }), setBar: none, setMenu: none, setOver: none, select: none, toggleChat: none, fold: none }
+  const frame = { at: idOf(app.page.id), title: 'this page', phone: screen.narrow, go: app.open, openChat: id => app.open('chat', { chat: id }), newChat: () => app.open('chat', { chat: 'new' }), setBar: none, setMenu: none, setOver: none, select: none, toggleChat: none, toggleSplit: none, fold: none }
   return (
     <Col w="fill" h={screen.height} align="center" pad={screen.narrow ? 0 : [24, 40]}>
       <Col w="fill" maxW={680} h="fill" gap={0}><SearchPanel frame={frame} /></Col>

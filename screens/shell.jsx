@@ -92,7 +92,7 @@ export function useCommands(frame, list) {
 }
 
 // Where there is to go, and what waits, for frames that are not this one.
-const OWN = ['home', 'styles', 'style-studio', 'gallery', 'share', 'settings', 'chat', 'questions', 'environments', 'run', 'notices', 'quick-capture']
+const OWN = ['home', 'styles', 'style-studio', 'gallery', 'share', 'devtools', 'settings', 'chat', 'questions', 'environments', 'run', 'notices', 'quick-capture']
 export function usePlaces() {
   const all = useRecords('pages', { sort: 'order' }), chats = useRecords('chats', { sort: '-at_ms' }).filter(c => !c.archived)
   return {
@@ -112,7 +112,7 @@ export default function Shell() {
   useKey('mod+shift+o', frame.newChat)
   useKey('mod+shift+e', frame.select)
   useKey('mod+shift+i', () => frame.setOver(frame.over === 'devtools' ? '' : 'devtools'))
-  useKey('?', () => frame.setOver('keys'))
+  useKey('?', () => frame.setOver(frame.over === 'keys' ? '' : 'keys'))
   return (
     <Stack w="fill" h={screen.height} bg="bg">
       {frame.phone ? <PhoneFrame frame={frame} /> : <WideFrame frame={frame} />}
@@ -170,8 +170,8 @@ export function SplitPane({ frame, w, h }) {
   const s = useStyle()
   const { pages, pathOf } = usePlaces()
   const current = pages.find(p => p.id === frame.split)
-  const title = current?.title ?? ({ home: 'Home', chat: 'Chat', settings: 'Settings', styles: 'Styles', questions: 'Waiting for you', 'quick-capture': 'Quick Capture' }[frame.split] ?? frame.split)
-  const icon = current?.icon ?? (frame.split === 'chat' ? 'chat' : frame.split === 'home' ? 'home' : 'file')
+  const title = current?.title ?? ({ home: 'Home', chat: 'Chat', settings: 'Settings', styles: 'Styles', 'style-studio': 'Style Studio', gallery: 'Gallery', share: 'Share', devtools: 'DevTools', questions: 'Waiting for you', 'quick-capture': 'Quick Capture' }[frame.split] ?? frame.split)
+  const icon = current?.icon ?? ({ chat: 'chat', home: 'home', gallery: 'grid', styles: 'palette', 'style-studio': 'sliders', devtools: 'terminal', share: 'users', settings: 'settings', 'quick-capture': 'bolt' }[frame.split] ?? 'file')
   const path = pathOf(frame.split)
   const choices = [
     ...pages.map(p => ({ id: p.id, title: p.title, icon: p.icon ?? 'file' })),
