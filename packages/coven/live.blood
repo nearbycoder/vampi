@@ -26,6 +26,8 @@ priv enum Way {
     Recent
     /// What a trusted button says.
     Words { action: std.json.Value }
+    /// Ephemeral live collaborator presence held in memory by [[Room]].
+    Presence
 }
 
 /// What became different at `ver`. `count` is how many match since.
@@ -52,13 +54,17 @@ pub struct View {
 }
 
 /// Makes the view that `raw` asks for.
-priv fn view_of(name: str, who: Who, raw: std.json.Value) -> View fails { Refused } {
+priv fn view_of(name: str, who: Who, raw: std.json.Value) -> View needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    check_guest_query(who, raw)?
     let me = Who { device: who.device.clone(), client: who.client.clone() }
     if is_code_shown(raw) { return View { name: name.clone(), who: me, query: crypt.Query { kind: "pairing" }, way: .Made, from: sources("pairing") ?? [] } }
     if has(raw, "words") {
-        return View { name: name.clone(), who: me, query: crypt.Query { kind: "words" }, way: .Words { action: veins.at(raw, "words") }, from: ["agents", "bonds", "feeds", "crons", "triggers", "tides", "asks", "devices", "pages", "styles", "screens", "kit", "parts", "drafts", "settings", "machine"] }
+        return View { name: name.clone(), who: me, query: crypt.Query { kind: "words" }, way: .Words { action: veins.at(raw, "words") }, from: ["agents", "bonds", "feeds", "crons", "triggers", "tides", "asks", "devices", "pages", "styles", "screens", "kit", "parts", "drafts", "settings", "machine", "shares"] }
     }
     let q = query_of(raw)?
+    if q.kind == "presence" {
+        return View { name: name.clone(), who: me, query: q, way: .Presence, from: ["presence"], stale: false }
+    }
     let ext = try { crypt.parse_query_ext(raw)? } catch { crypt.AggError { why } => fail Refused { why } }
     for j in ext.include {
         if HIDDEN.any({ h => h == j.kind }) { fail Refused { why: "there is no kind `${j.kind}` to include" } }
@@ -92,7 +98,7 @@ pub fn Room.shows_code(r: Room) -> bool { r.views.any({ v => v.query.kind == "pa
 /// The name under which clients share a view.
 priv fn view_name(who: Who, raw: std.json.Value) -> str {
     let kind = veins.str_at(raw, "kind")
-    let whose = if kind == "devices" { who.device.clone() } else if kind == "inspect" || is_code_shown(raw) { "${who.device}/${who.client}" } else { "" }
+    let whose = if is_guest(who) { "guest:${guest_share_id(who)}" } else if kind == "devices" { who.device.clone() } else if kind == "inspect" || is_code_shown(raw) || kind == "share_invite" { "${who.device}/${who.client}" } else { "" }
     "$whose ${raw.encode()}"
 }
 
@@ -146,6 +152,7 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
             let q = v.query.clone()
             let all = made(v.who, q)?
             if found { q.find = [] }
+            if v.query.kind == "gallery_apps" || v.query.kind == "gallery_styles" { q = gallery_narrow_query(q) }
             let (rows, count) = narrowed(all, q)
             v.long = rows.len() > LONG
             v.rows = rows
@@ -176,6 +183,7 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
             }
         }
         .Words { action } => { v.rows = [words_row(action)?]; v.count = 1 }
+        .Presence => {}
     }
     if first || was_long || v.long {
         // A long answer that was made anew is told from its start.
@@ -370,6 +378,21 @@ pub fn View.touch(mut v: View, kind: str, id: str) {
     if !v.stirs.contains(id) { v.stirs.push(id.clone()) }
 }
 
+/// Updates an in-memory `.Presence` view from [[Room]]'s active collaborator list.
+pub fn View.apply_presence(mut v: View, list: Vec<PresenceEntry>) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let first = v.ver == 0
+    let was = std.mem.take(mut v.rows)
+    let all = presence_rows(list, v.who)?
+    let (rows, count) = narrowed(all, v.query)
+    v.rows = rows
+    v.count = count
+    v.long = false
+    v.stale = false
+    v.stirs = []
+    if first { v.turned([], true); return }
+    v.turned(pulse.diff(was, v.rows), false)
+}
+
 /// The rows from place `from` to `to`.
 pub fn View.piece(v: View, from: u64, to: u64) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     if v.rows.len() > 0 { return v.rows.slice(std.num.min(from, v.rows.len()), std.num.min(to, v.rows.len())) }
@@ -380,7 +403,7 @@ pub fn View.piece(v: View, from: u64, to: u64) -> Vec<std.json.Value> needs { cr
 pub fn View.entry(v: View, q: str, at: i64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let name = text(q).encode()
     let part = if v.partial { ",\"partial\":true" } else { "" }
-    if v.trouble.len() > 0 { return r#"{"q":$name,"error":${text(v.trouble).encode()}}"# }
+    if v.trouble.len() > 0 { return "{\"q\":$name,\"error\":${text(v.trouble).encode()}}" }
     if at < v.base {
         let rows = v.piece(0, if v.long { PART } else { v.count + LONG })?
         let all = std.text.join([r.encode() for r in rows], ",")

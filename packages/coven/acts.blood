@@ -113,6 +113,7 @@ priv const ASKS: u64 = 3
 priv fn is_free(verb: str, a: std.json.Value) -> bool {
     match verb {
         "add" | "put" | "del" => { let kind = veins.str_at(a, verb); !is_kept(kind) && !is_tide(kind) }
+        "do" => veins.str_at(a, "do") == "presence",
         "seed" | "keep" | "open" | "back" | "failed" => true
         _ => false
     }
@@ -127,6 +128,7 @@ pub fn act(who: Who, actions: std.json.Value, mut fx: Vec<Effect>, mut read: Rea
 
 priv fn act_one(who: Who, a: std.json.Value, mut read: Read, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
     let verb = match a { .Object { keys, .. } => if keys.len() > 0 { keys.get(0).clone() } else { "" }, _ => "" }
+    check_guest_action(who, verb, a)?
     if !read.pressed && !is_free(verb, a) { fail Refused { why: "a page can only do that when somebody presses something" } }
     match verb {
         "add" => {
@@ -238,6 +240,10 @@ priv fn act_named(who: Who, name: str, a: std.json.Value, mut read: Read, mut fx
             }
         }
         "dismiss_variant" => dismiss_variant(veins.str_at(a, "set"), veins.str_at(a, "slot"))?,
+        "gallery_install" => do_gallery_install(who, a, mut fx)?,
+        "gallery_remix" => do_gallery_remix(who, a, mut read, mut fx)?,
+        "gallery_publish" => { let _ = gallery_publish(who, a, mut fx)?; }
+        "presence" => read.presence.push(build_presence(who, a)?),
         _ => fail Refused { why: "there is nothing called `$name` to do" },
     }
 }
@@ -307,6 +313,7 @@ priv fn put_row(who: Who, kind: str, id: str, fields: std.json.Value, from: Vec<
             if veins.str_at(fields, "mode") != "ask" { fail Refused { why: "a flow can only be made to ask again here; to stop a service altogether, turn off its tools" } }
             close_flow(id)?
         }
+        "shares" => put_share(who, id, fields)?,
         "rules" => fail Refused { why: "there is no such rule" },
         _ => {
             let before = crypt.get(kind, id)?

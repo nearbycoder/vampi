@@ -56,7 +56,12 @@ pub struct Room {
     priv last: i64 = 0
     /// When it last settled, and whose turn it is in [[Room.next]].
     priv now: i64 = 0, turn: u64 = 0
+    /// Ephemeral in-memory live presence entries across shared pages.
+    priv presence: Vec<PresenceEntry> = [], priv presence_dirty: bool = false
 }
+
+/// Whether any in-memory presence entry has exceeded the 30s inactivity TTL.
+pub fn Room.needs_presence_prune(r: Room, now: i64) -> bool { r.presence.any({ e => now - e.at_ms > PRESENCE_TTL_MS }) }
 
 /// A room for a server that starts `now`.
 pub fn Room.new(now: i64) -> Room { Room { last: now } }
@@ -87,9 +92,20 @@ pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt
         r.forget(i)
     }
     if last == 0 { let_go(who)? }
+    let guest = guest_grant(who)?
+    if guest is .Some(g) {
+        let pin = std.json.object()
+        pin.push("page", text(g.page))
+        pin.push("params", empty())
+        pin.push("chat", .Null)
+        pin.push("back", list_of([]))
+        set_seat(who, pin.finish())?
+    }
     let s = Seat { who: Who { device: who.device.clone(), client: who.client.clone() }, done: int_at(seat(who)?, "n"), seen: r.last + 1 }
     for h in have { if s.has.len() < 400 { s.has.insert(h.clone()) } }
-    for p in pages()? { if s.ahead.len() < AHEAD && !veins.truthy(veins.at(p, "hidden")) { s.ahead.push(veins.str_at(p, "path")) } }
+    if !is_guest(who) {
+        for p in pages()? { if s.ahead.len() < AHEAD && !veins.truthy(veins.at(p, "hidden")) { s.ahead.push(veins.str_at(p, "path")) } }
+    }
     let hello = environment(VERSION)?
     let o = std.json.object()
     let env = std.json.object()
@@ -97,6 +113,14 @@ pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt
     o.push("env", env.finish())
     o.push("device", text(who.device))
     o.push("fresh", flag(true))
+    if guest is .Some(g) {
+        let sh = std.json.object()
+        sh.push("id", text(g.id))
+        sh.push("page", text(g.page))
+        sh.push("mode", text(g.mode))
+        sh.push("label", text(g.label))
+        o.push("share", sh.finish())
+    }
     r.last += 1
     post_out(mut s, "hello", r.last, crypt.now_ms(), o.finish().encode())
     r.seats.push(s)
@@ -125,11 +149,14 @@ priv fn see(mut s: Seat, id: i64, now: i64) {
 /// The connection of a client is gone. Its place is kept for a while.
 pub fn Room.leave(mut r: Room, who: Who) needs { std.sys.Clock } {
     if r.find(who) is .Some(i) { r.seats[i].here = false; r.seats[i].left_ms = crypt.now_ms() }
+    if drop_presence(mut r.presence, who) { r.presence_dirty = true }
 }
 
 priv fn Room.forget(mut r: Room, i: u64) {
+    let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
     for w in r.seats[i].wants { r.leave_view(w.view) }
     let _ = try r.seats.remove(i)
+    if drop_presence(mut r.presence, who) { r.presence_dirty = true }
     r.sweep()
 }
 
@@ -144,7 +171,7 @@ priv fn Room.sweep(mut r: Room) {
 }
 
 /// Makes `raw` the query `q` of a client.
-priv fn Room.want(mut r: Room, i: u64, q: str, raw: std.json.Value) {
+priv fn Room.want(mut r: Room, i: u64, q: str, raw: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     r.drop(i, q)
     let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
     let w = Want { q: q.clone(), view: "" }
@@ -154,7 +181,7 @@ priv fn Room.want(mut r: Room, i: u64, q: str, raw: std.json.Value) {
         match r.places.lookup(name) {
             .Some(at) => r.views[at].users += 1,
             .None => {
-                let v = try { view_of(name, who, raw)? } catch { Refused { why } => View { name: name.clone(), who, query: crypt.Query { kind: "" }, way: .Made, from: [], stale: false, trouble: why } }
+                let v = try { view_of(name, who, raw)? } catch { Refused { why } => View { name: name.clone(), who, query: crypt.Query { kind: "" }, way: .Made, from: [], stale: false, trouble: why }, _ => ? }
                 v.users = 1
                 r.places.insert(name, r.views.len())
                 r.views.push(v)
@@ -204,10 +231,13 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
             }
         }
         let want = veins.at(body, "want")
-        for q in veins.keys(want) { r.want(i, q, veins.at(want, q)) }
+        for q in veins.keys(want) { r.want(i, q, veins.at(want, q))? }
         r.sweep()
         for path in words_in(veins.at(body, "unload")) { r.seats[i].loads = [p.clone() for p in r.seats[i].loads if p != path] }
-        for path in words_in(veins.at(body, "load")) { if r.seats[i].loads.len() < 200 && path.len() <= 200 && !r.seats[i].loads.contains(path) { r.seats[i].loads.push(path.clone()); r.seats[i].code_at = -1 } }
+        for path in words_in(veins.at(body, "load")) {
+            if is_guest(who) && !guest_may_load(who, path)? { continue }
+            if r.seats[i].loads.len() < 200 && path.len() <= 200 && !r.seats[i].loads.contains(path) { r.seats[i].loads.push(path.clone()); r.seats[i].code_at = -1 }
+        }
         for h in words_in(veins.at(body, "lack")) { if r.seats[i].lack.len() < 400 && h.len() == 16 { r.seats[i].lack.push(h.clone()) } }
     }
     let steps = listed(veins.at(body, "steps"))
@@ -233,6 +263,10 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
         o.push("why", text(trouble))
         refused.push(o.finish())
         if at is .Some(i) { r.seats[i].refused.push(Turndown { n, why: trouble }) }
+    }
+    if read.presence.len() > 0 {
+        for p in read.presence { upsert_presence(mut r.presence, p) }
+        r.presence_dirty = true
     }
     if done > before {
         // A step is not run twice, also not after a restart.
@@ -271,6 +305,11 @@ pub fn Room.settle(mut r: Room) -> bool needs { crypt.Crypt, Shelf, std.sys.Cloc
     }
     let waits = false
     for v in mut r.views { if !v.refresh(now)? { waits = true } }
+    if prune_presence(mut r.presence, now) { r.presence_dirty = true }
+    if r.presence_dirty || r.views.any({ v => v.way is .Presence && v.ver == 0 }) {
+        r.presence_dirty = false
+        for v in mut r.views { if v.way is .Presence { v.apply_presence(r.presence)? } }
+    }
     let i: u64 = 0
     while i < r.seats.len() {
         if !r.seats[i].here && r.seats[i].left_ms + AWAY_MS < now { r.forget(i) } else { i += 1 }
@@ -325,7 +364,7 @@ priv fn app_now(who: Who) -> std.json.Value needs { crypt.Crypt, Shelf } fails {
 }
 
 /// The next event for some client that is ready to take one, or `.None` when there is nothing to send now.
-pub fn Room.next(mut r: Room) -> Option<Out> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+pub fn Room.next(mut r: Room) -> Option<Out> needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     // It goes on where it was, so that all of them together are looked at once and not once for each event.
     for i in r.turn..r.seats.len() {
         r.turn = i
@@ -336,9 +375,9 @@ pub fn Room.next(mut r: Room) -> Option<Out> needs { crypt.Crypt, Shelf } fails 
 }
 
 /// The same for one client, for who did something should not wait until everyone else was told.
-pub fn Room.next_for(mut r: Room, who: Who) -> Option<Out> needs { crypt.Crypt, Shelf } fails { crypt.Broken } { match r.find(who) { .Some(i) => r.next_at(i)?, .None => .None } }
+pub fn Room.next_for(mut r: Room, who: Who) -> Option<Out> needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } { match r.find(who) { .Some(i) => r.next_at(i)?, .None => .None } }
 
-priv fn Room.next_at(mut r: Room, i: u64) -> Option<Out> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+priv fn Room.next_at(mut r: Room, i: u64) -> Option<Out> needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     if !r.seats[i].here { return .None }
     for o in mut r.seats[i].out {
         if !o.event.starts_with("+") { continue }
@@ -357,13 +396,13 @@ priv fn Room.next_at(mut r: Room, i: u64) -> Option<Out> needs { crypt.Crypt, Sh
 }
 
 /// Everything client `i` has not been told, as the inside of a JSON object. Blank when it knows all there is.
-priv fn Room.news(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+priv fn Room.news(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
     let parts: Vec<str> = []
     let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
     if r.seats[i].done != r.seats[i].done_told { r.seats[i].done_told = r.seats[i].done; parts.push("\"done\":${r.seats[i].done}") }
     if r.seats[i].app_stale {
         r.seats[i].app_stale = false
-        let now = app_now(who)?
+        let now = if is_guest(who) { guest_app_now(who)? } else { app_now(who)? }
         let o = std.json.object()
         let any = false
         for f in veins.keys(now) { if !same(veins.at(r.seats[i].app, f), veins.at(now, f)) { o.push(f, veins.at(now, f)); any = true } }
@@ -393,7 +432,7 @@ priv fn Room.news(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fails
         if w.need.len() > 0 { r.seats[i].wants[k].need = [] }
     }
     if rows.len() > 0 { parts.push("\"rows\":[${std.text.join(rows, ",")}]") }
-    if r.seats[i].asks_at != r.asks_at {
+    if !is_guest(who) && r.seats[i].asks_at != r.asks_at {
         if r.seats[i].asks_at >= 0 || r.asks != "[]" { parts.push("\"asks\":${r.asks}") }
         r.seats[i].asks_at = r.asks_at
     }
@@ -414,10 +453,13 @@ priv fn Room.news(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fails
 }
 
 /// The part `modules` of the news, or blank.
-priv fn Room.modules(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+priv fn Room.modules(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
+    let guest_mode = is_guest(who)
     let sources: Vec<str> = []
     for h in std.mem.take(mut r.seats[i].lack) {
-        let source = crypt.source(h)?
+        // Guests may only fetch hashes of modules already authorized and sent to them.
+        let source: Option<str> = if guest_mode { .None } else { crypt.source(h)? }
         if source is .None { for path in r.seats[i].told.keys() { if source is .None && r.seats[i].told.lookup(path) == .Some(h.clone()) && module(path)? is .Some(m) { source = source_of(m)? } } }
         if source is .Some(s) { sources.push("${text(h).encode()}:${text(s).encode()}"); r.seats[i].has.insert(h.clone()) }
     }
@@ -426,21 +468,35 @@ priv fn Room.modules(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fa
     let before = r.seats[i].code_at
     if before != r.code {
         r.seats[i].code_at = r.code
+        let guest: Option<ShareGrant> = if guest_mode { guest_grant(who)? } else { .None }
+        if guest_mode && guest is .None { return "" }
         if r.basis.len() == 0 { r.basis = basis()? }
         // Most changes are of nothing this client has.
         let some = before < r.since || before < 0
         let fresh: Vec<str> = []
         if !some { for root in r.needs.keys() { if r.needs.get_view(root) is .Some(n) && n.since > before { fresh.push(root.clone()) } } }
-        let roots = if some { r.basis.clone() } else { [p.clone() for p in r.basis if fresh.contains(p)] }
-        roots.push(veins.str_at(r.seats[i].app, "style"))
-        roots.push(veins.str_at(veins.at(r.seats[i].app, "page"), "path"))
-        for p in r.seats[i].loads { if some || fresh.contains(p) { roots.push(p.clone()) } }
-        for p in r.seats[i].sent_ahead { if some || fresh.contains(p) { roots.push(p.clone()) } }
+        let roots: Vec<str> = match guest {
+            .Some(g) => {
+                let gbasis = guest_module_roots(g)?
+                let out = if some { gbasis } else { [p.clone() for p in gbasis if fresh.contains(p)] }
+                for p in r.seats[i].loads { if some || fresh.contains(p) { out.push(p.clone()) } }
+                out
+            }
+            .None => {
+                let out = if some { r.basis.clone() } else { [p.clone() for p in r.basis if fresh.contains(p)] }
+                out.push(veins.str_at(r.seats[i].app, "style"))
+                out.push(veins.str_at(veins.at(r.seats[i].app, "page"), "path"))
+                for p in r.seats[i].loads { if some || fresh.contains(p) { out.push(p.clone()) } }
+                for p in r.seats[i].sent_ahead { if some || fresh.contains(p) { out.push(p.clone()) } }
+                out
+            }
+        }
         let known: Set<str> = Set.new()
         for root in roots {
             if r.needed(root)? <= before { continue }
             let .Some(n) = r.needs.lookup(root) else { continue }
             for m in n.mods {
+                if guest is .Some(g) && !guest_allows_module(g, m.path)? { continue }
                 if !known.insert(m.path.clone()) || r.seats[i].told.lookup(m.path) == .Some(m.hash.clone()) { continue }
                 r.seats[i].told.insert(m.path.clone(), m.hash.clone())
                 paths.push("${text(m.path).encode()}:${text(m.hash).encode()}")
@@ -457,13 +513,21 @@ priv fn Room.modules(mut r: Room, i: u64) -> str needs { crypt.Crypt, Shelf } fa
     if out.len() == 0 { "" } else { "{${std.text.join(out, ",")}}" }
 }
 
-/// The connected clients of devices that were removed. The host tells them `bye` and closes their connections.
-pub fn Room.removed(mut r: Room) -> Vec<Out> needs { crypt.Crypt } fails { crypt.Broken } {
+/// The connected clients of devices that were removed, or guests whose shares were revoked or expired.
+/// The host tells them `bye` and closes their connections.
+pub fn Room.removed(mut r: Room) -> Vec<Out> needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let out: Vec<Out> = []
     let i: u64 = 0
     while i < r.seats.len() {
-        if crypt.has("devices", r.seats[i].who.device)? { i += 1; continue }
         let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
+        if is_guest(who) {
+            if is_share_active(who)? { i += 1; continue }
+            r.last += 1
+            out.push(Out { client: who.client, device: who.device, event: "bye", id: r.last, data: one("why", text(share_farewell())).encode() })
+            r.forget(i)
+            continue
+        }
+        if crypt.has("devices", who.device)? { i += 1; continue }
         r.last += 1
         out.push(Out { client: who.client, device: who.device, event: "bye", id: r.last, data: one("why", text(farewell()?)).encode() })
         r.forget(i)
