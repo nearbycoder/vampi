@@ -11,16 +11,49 @@ const STATES = {
 const RUNS = { done: { words: 'Done', tone: 'good' }, failed: { words: 'Failed', tone: 'bad' }, running: { words: 'Running', busy: true }, waiting: { words: 'Waits for you', tone: 'warn' }, stopped: { words: 'Stopped', tone: 'muted' } }
 export const automationState = a => STATES[a.status] ?? STATES.on
 
+export const isTriggerAutomation = a => {
+  const w = String(a?.when ?? '').trim().toLowerCase()
+  return w.startsWith('on ') || w.startsWith('trigger') || String(a?.id ?? '').startsWith('triggers/')
+}
+export const isFeedAutomation = a => {
+  const w = String(a?.when ?? '').trim().toLowerCase()
+  return w === 'hook' || String(a?.id ?? '').startsWith('feeds/') || a?.icon === 'rss'
+}
+export const automationCategory = a => (isTriggerAutomation(a) ? 'triggers' : isFeedAutomation(a) ? 'feeds' : 'schedules')
+export const triggerConditionSummary = a => {
+  if (a?.words) return a.words
+  const w = String(a?.when ?? '').trim()
+  return w.replace(/^trigger:?\s*/i, '') || 'Runs when matching records change'
+}
+
+const FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'schedules', label: 'Schedules' },
+  { value: 'feeds', label: 'Feeds' },
+  { value: 'triggers', label: 'Triggers' },
+]
+
 export default function SettingsAutomations({ place }) {
   const own = useSettingsPlace(), { item, go } = place ?? own
   const all = useRecords('automations', { sort: 'title' }), runs = useRecords('runs', { sort: '-started_ms' }), one = all.get(item)
+  const [filter, setFilter] = useState('all')
   if (one) return <Automation automation={one} runs={runs.filter(r => r.automation === one.id)} onBack={() => go('automations')} />
   const asks = all.filter(a => a.status === 'waiting'), rest = all.filter(a => a.status !== 'waiting')
+  const shown = filter === 'all' ? rest : rest.filter(a => automationCategory(a) === filter)
   return (
-    <SettingsColumn title="Automations" about="Work that runs by itself: at a set time, or to keep a page up to date. Each starts only when you allow it, and does only what you allowed.">
+    <SettingsColumn title="Automations" about="Work that runs by itself: at a set time, from a feed, or when records change. Each starts only when you allow it, and does only what you allowed.">
       {asks.map(a => <AutomationAsk key={a.id} automation={a} onOpen={() => go('automations', a.id)} />)}
       {rest.length > 0 && <DayLine automations={rest} runs={runs} onOpen={id => go('automations', id)} />}
-      {rest.length > 0 && <SettingGroup>{rest.map(a => <AutomationRow key={a.id} automation={a} last={runs.find(r => r.automation === a.id)} onPress={() => go('automations', a.id)} />)}</SettingGroup>}
+      {rest.length > 0 && (
+        <Col w="fill" gap={12}>
+          <Row w="fill" gap={8} wrap>
+            <Choice size="sm" wide={screen.narrow} value={filter} options={FILTERS} onChange={setFilter} />
+          </Row>
+          {shown.length > 0
+            ? <SettingGroup>{shown.map(a => <AutomationRow key={a.id} automation={a} last={runs.find(r => r.automation === a.id)} onPress={() => go('automations', a.id)} />)}</SettingGroup>
+            : <SettingGroup><Empty icon={filter === 'triggers' ? 'bolt' : filter === 'feeds' ? 'radio' : 'clock'} title={`No ${filter} yet`}>Ask an agent below to create one.</Empty></SettingGroup>}
+        </Col>
+      )}
       <NewAutomation first={!all.length} />
     </SettingsColumn>
   )
@@ -64,11 +97,14 @@ export function DayLine({ automations, runs, onOpen }) {
 }
 
 export function AutomationRow({ automation: a, last, onPress }) {
-  const s = automationState(a), fine = a.status === 'on', words = a.status === 'failing' ? a.why : a.words
+  const s = automationState(a), fine = a.status === 'on', trigger = isTriggerAutomation(a)
+  const words = a.status === 'failing' ? a.why : trigger ? triggerConditionSummary(a) : a.words
+  const mark = <ServiceMark icon={trigger ? 'bolt' : a.icon} off={a.status === 'paused' || a.status === 'refused'} />
+  const title = trigger ? <Row gap={6} wrap><Text weight={500}>{a.title}</Text><Badge tone="accent">Trigger</Badge></Row> : a.title
   return (
-    <SettingRow icon={<ServiceMark icon={a.icon} off={a.status === 'paused' || a.status === 'refused'} />} title={a.title} label={`${a.title}, ${s.words}`} onPress={onPress}
+    <SettingRow icon={mark} title={title} label={`${a.title}, ${s.words}`} onPress={onPress}
       about={screen.narrow ? <Col gap={4}><Text size="sm" color="muted">{words}</Text>{!fine && <SettingStatus tone={s.tone} busy={s.busy}>{s.words}</SettingStatus>}</Col> : words}
-      end={!screen.narrow && <SettingStatus tone={s.tone} busy={s.busy}>{fine ? (a.next ? `Next ${a.next}` : a.last ? `Last ${a.last}` : 'On') : s.words}</SettingStatus>} />
+      end={!screen.narrow && <SettingStatus tone={s.tone} busy={s.busy}>{fine ? (a.next ? `Next ${a.next}` : a.last ? `Last ${a.last}` : trigger ? 'Watching' : 'On') : s.words}</SettingStatus>} />
   )
 }
 
@@ -134,23 +170,32 @@ export function DeliveryRow({ automation: a }) {
   )
 }
 
-export function Automation({ automation: a, runs, onBack }) {
-  const s = automationState(a), rows = useRecords('automations'), waits = a.status === 'waiting' || a.status === 'refused'
+export function TriggerRow({ automation: a }) {
   return (
-    <SettingsColumn back="Automations" onBack={onBack} title={a.title} mark={<ServiceMark icon={a.icon} size={44} off={a.status === 'paused'} />}
+    <SettingGroup title="Trigger condition">
+      <SettingRow icon="bolt" title={triggerConditionSummary(a)} about={[a.when && a.when !== 'trigger' && a.when, a.last && `Last fired ${a.last}`].filter(Boolean).join(' · ') || 'Fires automatically when matching records change'} end={<Badge tone="accent">Reactive</Badge>} />
+    </SettingGroup>
+  )
+}
+
+export function Automation({ automation: a, runs, onBack }) {
+  const s = automationState(a), rows = useRecords('automations'), waits = a.status === 'waiting' || a.status === 'refused', trigger = isTriggerAutomation(a)
+  return (
+    <SettingsColumn back="Automations" onBack={onBack} title={a.title} mark={<ServiceMark icon={trigger ? 'bolt' : a.icon} size={44} off={a.status === 'paused'} />}
       about={<SettingStatus size="md" tone={s.tone} busy={s.busy}>{[s.words, a.status === 'on' && a.next && `next ${a.next}`].filter(Boolean).join(', ')}</SettingStatus>}>
       {waits ? <AutomationAsk automation={a} /> : (
         <Col w="fill" gap={20}>
           {a.status === 'failing' && <SettingNote tone="bad" title={a.why}>It tries again at its next time. Pages show what they had.</SettingNote>}
           <Text>{a.about}</Text>
           <SettingActs>
-            {a.status !== 'running' && a.when !== 'hook' && <Trusted do={{ automation: a.id, task: 'run' }} />}
+            {a.status !== 'running' && a.when !== 'hook' && !trigger && <Trusted do={{ automation: a.id, task: 'run' }} />}
             {a.status === 'paused' ? <Trusted do={{ automation: a.id, task: 'resume' }} kind="primary" /> : <Button icon="pause" onPress={() => rows.put(a.id, { paused: true, status: 'paused' })}>Pause</Button>}
             {a.page && <Button kind="quiet" iconEnd="arrow-right" onPress={() => app.open(a.page)}>{`Open ${a.page_title}`}</Button>}
           </SettingActs>
         </Col>
       )}
-      {a.when !== 'hook' && !waits && <ScheduleRow automation={a} />}
+      {trigger && !waits && <TriggerRow automation={a} />}
+      {!trigger && a.when !== 'hook' && !waits && <ScheduleRow automation={a} />}
       {a.when === 'hook' && !waits && <DeliveryRow automation={a} />}
       {!waits && <SettingGroup title="What it may do"><Col w="fill" pad={16}><AutomationMay may={a.may} /></Col></SettingGroup>}
       {!waits && <RunList runs={runs} />}
@@ -311,6 +356,7 @@ export const samples = {
     { id: 'pulls', title: 'Pull requests', about: 'Keeps Pull requests up to date from GitHub.', icon: 'git-pull-request', who: 'Claude Code', status: 'failing', why: 'GitHub did not accept the key', when: 'every 5m', words: 'Every 5 minutes', next: 'in 3 minutes', last: '2 minutes ago', next_ms: PER(5, 48), page: 'pulls', page_title: 'Pull requests', may: [{ service: 'GitHub', icon: 'git-merge', does: 'List pull requests', mode: 'auto' }, { service: 'GitHub', icon: 'git-merge', does: 'Read reviews and checks', mode: 'auto' }], code: "const pulls = github.list_pull_requests({ involves: 'me', state: 'open' })\nrecords('pulls').replace(pulls)" },
     { id: 'inbox', title: 'Draft replies', about: 'Finds mail that waits for an answer and drafts one for each. Nothing is sent.', icon: 'mail', who: 'Codex', status: 'on', when: 'every 3h', words: 'Every 3 hours', next: 'today at 12:00', last: 'today at 09:00', next_ms: [at(12), at(15), at(18), at(21)], may: [{ service: 'Gmail', icon: 'mail', does: 'Search mail', mode: 'auto' }, { service: 'Gmail', icon: 'mail', does: 'Create drafts', writes: true, mode: 'auto' }], code: "for (const t of gmail.search_threads({ q: 'is:unread to:me' }))\n  gmail.create_draft({ thread: t.id, body: agent.write('A short reply', t) })" },
     { id: 'deploys', title: 'Deploy log', about: 'Writes each deployment to Deploys when Vercel reports one.', icon: 'rocket', who: 'you', status: 'on', when: 'hook', words: 'When something is sent', address: 'https://studio.example.org/hook/deploys', secret: 'set', last: 'yesterday at 17:52', next_ms: [], may: [], page: 'deploys', page_title: 'Deploys' },
+    { id: 'triggers/urgent', title: 'Flag urgent tasks', about: 'Notifies you and logs an entry whenever a task priority becomes urgent.', icon: 'bolt', who: 'Claude Code', status: 'on', when: 'on tasks put (priority = "urgent")', words: 'When a record in tasks is changed (where priority = "urgent")', last: 'today at 09:12', next_ms: [], may: [], page: 'tasks', page_title: 'Tasks' },
     { id: 'water', title: 'Plants', about: 'Adds a task for each plant that needs water.', icon: 'leaf', who: 'Claude Code', status: 'paused', when: '0 9 * * 6', words: 'Saturdays at 09:00', last: 'on 12 December', next_ms: [], may: [] },
     { id: 'digest', title: 'Weekly digest', about: "Every Friday it reads the week's finished Linear issues, writes a summary and posts it to #team in Slack.", icon: 'send', who: 'Claude Code', status: 'waiting', when: '0 16 * * 5', words: 'Fridays at 16:00', terms: 3, was: 'It posts to #team, not to #product', next_ms: [], may: [{ service: 'Linear', icon: 'layers', does: 'List finished issues', mode: 'auto' }, { service: 'Slack', icon: 'hash', does: 'Post one message to #team', writes: true, mode: 'auto' }, { service: 'between services', icon: 'arrow-right', does: 'Send what it read in Linear to Slack', writes: true, mode: 'auto' }], code: "const done = linear.list_issues({ state: 'done', since: today(-7) })\nslack.post_message({ channel: '#team', text: agent.write('A summary of this week', done) })" },
   ],

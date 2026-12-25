@@ -88,6 +88,31 @@ export function computeBounds(nodes) {
   }
 }
 
+// Pure helper: arrange nodes into a clean evenly-spaced grid, optionally snapped to `grid`.
+export function autoArrangeGrid(nodes, { cols, gapX = 60, gapY = 56, startX = 40, startY = 40, grid = 20, snap = true } = {}) {
+  if (!Array.isArray(nodes) || nodes.length === 0) return []
+  const colCount = Math.max(1, cols ?? Math.ceil(Math.sqrt(nodes.length)))
+  let maxW = 180
+  let maxH = 74
+  for (const n of nodes) {
+    const nw = n.w ?? 180
+    const nh = n.h ?? 74
+    if (nw > maxW) maxW = nw
+    if (nh > maxH) maxH = nh
+  }
+  const stepX = maxW + gapX
+  const stepY = maxH + gapY
+  return nodes.map((n, i) => {
+    const col = i % colCount
+    const row = Math.floor(i / colCount)
+    const rawX = startX + col * stepX
+    const rawY = startY + row * stepY
+    const x = snap ? snapToGrid(rawX, grid) : Math.round(rawX)
+    const y = snap ? snapToGrid(rawY, grid) : Math.round(rawY)
+    return { ...n, x, y }
+  })
+}
+
 function buildGridPath(w, h, viewport, grid) {
   const step = Math.max(12, grid * viewport.zoom)
   if (step < 10) return ''
@@ -167,6 +192,7 @@ export function Canvas({
   onConnect,
   onEdgeRemove,
   onNodeRemove,
+  onDeleteNode,
   grid = 20,
   snap: initialSnap = true,
   w = 'fill',
@@ -190,6 +216,7 @@ export function Canvas({
     if (controlledSelected === undefined) setLocalSelected(id)
     onSelect?.(id)
   }
+  const deleteHandler = onDeleteNode ?? onNodeRemove
 
   const byId = new Map(nodes.map(n => [n.id, n]))
 
@@ -220,6 +247,30 @@ export function Canvas({
   const zoomStep = factor => {
     setViewport(v => zoomAtPoint(v, factor, sizeRef.current.w / 2, sizeRef.current.h / 2))
   }
+
+  const resetView = () => {
+    setViewport({ x: 40, y: 40, zoom: 1 })
+  }
+
+  const handleAutoArrange = () => {
+    if (!nodes.length) return
+    const arranged = autoArrangeGrid(nodes, { grid, snap: snapOn })
+    if (onNodesChange) {
+      onNodesChange(arranged)
+    } else if (onNodeMove) {
+      for (const n of arranged) onNodeMove(n.id, n.x, n.y)
+    }
+  }
+
+  useKey(['+', '='], () => zoomStep(1.25))
+  useKey(['-', '_'], () => zoomStep(0.8))
+  useKey('0', () => resetView())
+  useKey(['delete', 'backspace'], () => {
+    if (selectedId && deleteHandler) {
+      deleteHandler(selectedId)
+      setSelected(null)
+    }
+  })
 
   const fitView = () => {
     const bounds = computeBounds(nodes)
@@ -403,16 +454,19 @@ export function Canvas({
 
       {/* Floating top-left controls */}
       <Row x={12} y={12} w="hug" pad={4} gap={4} bg="surface/90" border="line" borderW={s.line} radius="control" shadow="card">
-        <Button size="sm" kind="quiet" icon="minus" label="Zoom out" onPress={() => zoomStep(0.8)} />
-        <Button size="sm" kind="quiet" label="Reset zoom" onPress={() => setViewport(v => ({ ...v, zoom: 1 }))}>
+        <Button size="sm" kind="quiet" icon="minus" label="Zoom out" tip="Zoom out (-)" onPress={() => zoomStep(0.8)} />
+        <Button size="sm" kind={Math.round(viewport.zoom * 100) === 100 ? 'quiet' : 'plain'} label="Reset zoom" tip="Reset zoom to 100% (0)" onPress={() => setViewport(v => ({ ...v, zoom: 1 }))}>
           {`${Math.round(viewport.zoom * 100)}%`}
         </Button>
-        <Button size="sm" kind="quiet" icon="plus" label="Zoom in" onPress={() => zoomStep(1.25)} />
+        <Button size="sm" kind="quiet" icon="plus" label="Zoom in" tip="Zoom in (+)" onPress={() => zoomStep(1.25)} />
         <Button size="sm" kind="quiet" icon="maximize" label="Fit view" tip="Fit all nodes" onPress={fitView} />
+        {(onNodesChange || onNodeMove) && (
+          <Button size="sm" kind="quiet" icon="layout" label="Auto-arrange grid" tip="Auto-arrange nodes in a grid" off={!nodes.length} onPress={handleAutoArrange} />
+        )}
         <Button size="sm" kind={snapOn ? 'plain' : 'quiet'} icon="grid" label="Toggle snap to grid" tip={snapOn ? 'Snap to grid: on' : 'Snap to grid: off'} onPress={() => setSnapOn(!snapOn)} />
         {onAddNode && <Button size="sm" kind="primary" icon="plus" onPress={handleAdd}>Node</Button>}
-        {selectedId && onNodeRemove && (
-          <Button size="sm" kind="danger" icon="trash" label="Remove selected node" onPress={() => { onNodeRemove(selectedId); setSelected(null) }} />
+        {selectedId && deleteHandler && (
+          <Button size="sm" kind="danger" icon="trash" label="Remove selected node" tip="Delete selected node (Del)" onPress={() => { deleteHandler(selectedId); setSelected(null) }} />
         )}
       </Row>
 

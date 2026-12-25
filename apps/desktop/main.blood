@@ -23,9 +23,43 @@ pub fn main() -> u8 {
     }
 }
 
+/// Returns true when the caller asked for CLI help (`-h` or `--help`).
+pub fn wants_help(args: Vec<str>) -> bool {
+    for a in args {
+        if a == "-h" || a == "--help" { return true }
+    }
+    false
+}
+
+/// Crisp `--help` usage summary for Vampi Desktop CLI flags.
+pub fn desktop_help_text() -> str {
+    """
+Vampi Desktop ${renew.VERSION} — software you change by asking
+
+Usage:
+  vampi [OPTIONS] [vampi:/page]
+
+Options:
+  --quick-capture          Open the always-on-top Quick Capture floating window
+  --page <id>              Open a page in an isolated secondary window
+  --float                  Keep the window always on top (floating panel)
+  --size WxH               Set initial window size in logical points (e.g. 420x520)
+  --params <json>          Pass JSON parameters to the target page (e.g. '{"tab":"today"}')
+  --window-id <key>        Persist floating window bounds under a custom key
+  --safe                   Start in safe mode
+  --version                Print the Vampi version and exit
+  -h, --help               Show this help message and exit
+"""
+}
+
 priv fn open_window() -> u8
     needs { WindowInbox, OsHost, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost, http.Tls, http.HostLookup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
-    let spec = parse_launch_args(collect_args())
+    let raw_args = collect_args()
+    if wants_help(raw_args) {
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str(desktop_help_text()))
+        return 0
+    }
+    let spec = parse_launch_args(raw_args)
     let word = spec.word.clone()
     // Also how a version that was just fetched shows that it starts here: everything it is linked to is there then.
     if spec.role is .Version { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("vampi ${renew.VERSION}\n")); return 0 }
@@ -221,4 +255,21 @@ priv fn device_name() -> str needs { std.sys.Env } {
 priv fn no_window_help(os: std.os.Os) -> str {
     if !(os is .Linux) { return "vampi: the window could not be opened." }
     "vampi: the window could not be opened. It needs a Wayland or X11 session, a Vulkan driver and a build made by scripts/desktop.sh."
+}
+
+test "desktop CLI --help detects flags and documents secondary window options" {
+    assert wants_help(["--help"])
+    assert wants_help(["-h"])
+    assert wants_help(["--page", "board", "--help"])
+    assert !wants_help(["--quick-capture"])
+    assert !wants_help(["--page", "board", "--float", "--size", "420x520", "--params", "{\"tab\":\"today\"}"])
+
+    let help = desktop_help_text()
+    assert help.contains("--quick-capture")
+    assert help.contains("--page <id>")
+    assert help.contains("--float")
+    assert help.contains("--size WxH")
+    assert help.contains("--params <json>")
+    assert help.contains("--version")
+    assert help.contains("--help")
 }

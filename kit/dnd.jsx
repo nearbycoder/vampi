@@ -63,6 +63,24 @@ export function computeDropTarget({
   return { zoneIndex: targetZoneIndex, index: targetIndex }
 }
 
+// Pure helper: build an accessible ARIA announcement string for an in-progress drag.
+export function dragAnnouncement(active, overZone, overIndex) {
+  if (!active) return ''
+  const item = active.label || active.id
+  const target = overZone ? `${overZone} #${(overIndex ?? 0) + 1}` : 'a drop zone'
+  return `Dragging ${item} — drop on ${target} or press Escape to cancel`
+}
+
+function DropIndicator() {
+  return (
+    <Row w="fill" gap={0} align="center" motion="smooth" enter="fade" label="Drop position">
+      <Col w={6} h={6} radius={3} bg="accent" />
+      <Col grow h={2} radius={2} bg="accent" />
+      <Col w={6} h={6} radius={3} bg="accent" />
+    </Row>
+  )
+}
+
 function makeStore(group) {
   const store = {
     group,
@@ -71,6 +89,7 @@ function makeStore(group) {
     overIndex: null,
     hoveredZone: null,
     selected: null,
+    cancelled: false,
     zones: [],
     onDrop: null,
     onReorder: null,
@@ -106,6 +125,7 @@ function makeStore(group) {
       store.notify()
     },
     startDrag(entry) {
+      store.cancelled = false
       store.active = { ...entry, dx: 0, dy: 0, x: 0, y: 0 }
       store.overZone = entry.zone
       store.overIndex = entry.index
@@ -158,6 +178,10 @@ function makeStore(group) {
       return true
     },
     endDrag() {
+      if (store.cancelled) {
+        store.cancelled = false
+        return
+      }
       if (!store.active) return
       const a = store.active
       const toZone = store.overZone ?? a.zone
@@ -184,6 +208,7 @@ function makeStore(group) {
     },
     cancelDrag() {
       if (!store.active) return
+      store.cancelled = true
       store.active = null
       store.overZone = null
       store.overIndex = null
@@ -280,14 +305,18 @@ export function DragProvider({ group = 'default', onDrop, onReorder, keyboard = 
   useKey('escape', () => { store.cancelDrag(); store.clearSelection() })
 
   const active = dnd.active
+  const announcement = dragAnnouncement(active, dnd.overZone, dnd.overIndex)
   return (
     <Col w="fill" gap={8} {...rest}>
       {showGhost && active && (
-        <Row w="fill" pad={[12, 8]} gap={10} bg="raised" border="accent" borderW={1.5} radius="control" shadow="card" enter="pop">
+        <Row w="fill" pad={[12, 8]} gap={10} bg="raised" border="accent" borderW={1.5} radius="control" shadow="card" enter="pop" label={announcement}>
           <Icon name="move" size={15} color="accent" />
-          <Text size="sm" weight={600} lines={1} grow>{`Moving "${active.label || active.id}"`}</Text>
+          <Col grow gap={1}>
+            <Text size="sm" weight={600} lines={1}>{`Moving "${active.label || active.id}"`}</Text>
+            <Text size="xs" color="muted" lines={1}>{announcement}</Text>
+          </Col>
           {dnd.overZone && <Badge tone="accent">{`-> ${dnd.overZone} #${(dnd.overIndex ?? 0) + 1}`}</Badge>}
-          <Button size="sm" kind="quiet" onPress={() => store.cancelDrag()}>Cancel</Button>
+          <Button size="sm" kind="quiet" label="Cancel drag" onPress={() => store.cancelDrag()}>Cancel</Button>
         </Row>
       )}
       {children}
@@ -330,7 +359,7 @@ export function DropZone({ id, group = 'default', order, count = 0, accepts, onD
       {...rest}
     >
       {children}
-      {showEndIndicator && <Col w="fill" h={3} radius={2} bg="accent" motion="smooth" />}
+      {showEndIndicator && <DropIndicator />}
       {count === 0 && (
         <Row w="fill" h={44} justify="center" radius="control" border="line" borderW={1} bg={isOver ? 'accent/15' : 'surface/50'}>
           <Text size="sm" color={isOver ? 'accent' : 'muted'}>{isOver ? `Drop into ${label || id}` : emptyLabel}</Text>
@@ -354,6 +383,7 @@ export function Draggable({ id, zone, index = 0, item, label, group = 'default',
     if (e.phase === 'start') {
       store.startDrag({ id, zone, index, item, label: label ?? String(id), itemH, colW })
     } else if (e.phase === 'move') {
+      if (store.cancelled) return
       if (!store.active) store.startDrag({ id, zone, index, item, label: label ?? String(id), itemH, colW })
       store.moveDrag(e.dx, e.dy, e.x, e.y, e.w, e.h)
     } else if (e.phase === 'end') {
@@ -361,9 +391,13 @@ export function Draggable({ id, zone, index = 0, item, label, group = 'default',
     }
   }
 
+  const dragLabel = isDragging
+    ? dragAnnouncement(dnd.active, dnd.overZone, dnd.overIndex)
+    : (label ? `Drag ${label}` : `Drag ${id}`)
+
   return (
     <Col w="fill" gap={4}>
-      {isDropBefore && <Col w="fill" h={3} radius={2} bg="accent" motion="smooth" />}
+      {isDropBefore && <DropIndicator />}
       <Row
         w="fill"
         gap={8}
@@ -374,7 +408,7 @@ export function Draggable({ id, zone, index = 0, item, label, group = 'default',
         borderW={isDragging || isSelected ? Math.max(1.5, s.line) : undefined}
         opacity={isDragging ? 0.45 : disabled ? 0.5 : 1}
         cursor={disabled ? undefined : 'grab'}
-        label={label ? `Drag ${label}` : `Drag ${id}`}
+        label={dragLabel}
         motion="smooth"
         onDrag={disabled ? undefined : handleDrag}
         onPress={disabled ? undefined : () => {
