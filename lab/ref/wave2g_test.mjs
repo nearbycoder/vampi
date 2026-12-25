@@ -40,7 +40,7 @@ function openWasm(F, page, { screen = { width: 1200, height: 800 }, style = 'nig
     return raw ? JSON.parse(raw) : undefined
   }
   const draw = () => {
-    for (let turn = 0; turn < 20; turn++) {
+    for (let turn = 0; turn < 40; turn++) {
       let err
       try { lab.do(3) } catch (e) { err = e }
       const want = call('wanted') ?? []
