@@ -1,0 +1,260 @@
+/// Multi-window and always-on-top floating mini-app window manager for Vampi Desktop.
+///
+/// Parses secondary window CLI flags (`--quick-capture`, `--page <id>`, `--params <json>`, `--float`, `--size WxH`,
+/// `--window-id <key>`), spawns isolated thin desktop windows connected to the same Vampi server with unique client
+/// seats, and manages persisted floating window bounds via [[keep.blood]].
+namespace vampi_desktop
+
+/// Launch mode of this desktop process.
+@derive(Copy, Eq)
+pub enum WindowRole { Main, QuickCapture, Popout, Version }
+
+/// Fully parsed CLI launch specification for a desktop window.
+pub struct LaunchSpec {
+    role: WindowRole = .Main
+    /// Deep-link or `--safe` positional argument for the main window.
+    word: str = ""
+    /// Target page id for `Popout` or `QuickCapture` (e.g. `"board"`, `"quick-capture"`).
+    page: str = ""
+    /// JSON params for the target page.
+    params: str = "{}"
+    /// Open as an always-on-top floating panel (`ui.SurfaceMode.FloatingPanel` + `WindowLevel.Floating`).
+    always_on_top: bool = false
+    /// Requested width/height in logical points (0.0 means use saved/default bounds).
+    width: f32 = 0.0
+    height: f32 = 0.0
+    /// True when `--size WxH` was explicitly provided on the CLI.
+    explicit_size: bool = false
+    /// Persistence key under `floating_windows.json`.
+    window_id: str = ""
+    /// True when invoked with `--headless...`.
+    headless: bool = false
+    safe: bool = false
+}
+
+/// Request to spawn a secondary desktop window (from `Order.Popout` or Quick-Capture hotkey).
+pub struct PopoutRequest {
+    page: str
+    params: str = "{}"
+    always_on_top: bool = true
+    width: u32 = 460
+    height: u32 = 560
+    quick_capture: bool = false
+}
+
+/// Record of a secondary window launched from the primary desktop shell.
+pub struct SecondaryWindow {
+    id: str
+    page: str
+    params: str
+    always_on_top: bool
+    width: u32
+    height: u32
+}
+
+/// Tracks secondary floating mini-app windows spawned by the primary window.
+pub struct WindowManager {
+    next_seq: u64 = 0
+    windows: Vec<SecondaryWindow> = []
+}
+
+/// Parses a `WxH` size token (e.g. `"420x520"`), enforcing safe desktop bounds (`280..4000` x `220..4000`).
+pub fn parse_size_spec(spec: str) -> Option<(f32, f32)> {
+    let s = ascii_lower(spec.trim().clone())
+    let at = s.find("x") ?? return .None
+    let w = std.num.parse_u64(s[0..at].clone()) ?? return .None
+    let h = std.num.parse_u64(s[at + 1..s.len()].clone()) ?? return .None
+    if w < 280 || h < 220 || w > 4000 || h > 4000 { return .None }
+    .Some((w.to_f32(), h.to_f32()))
+}
+
+/// Reads all command-line arguments from `std.sys.Env.arg(0..)` into a `Vec<str>`.
+pub fn collect_args() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < 64 {
+        let .Some(a) = std.sys.Env.arg(i) else { break }
+        out.push(a)
+        i += 1
+    }
+    out
+}
+
+/// Parses desktop CLI arguments into a [[LaunchSpec]].
+pub fn parse_launch_args(args: Vec<str>) -> LaunchSpec {
+    let spec = LaunchSpec {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--version" { spec.role = .Version; return spec }
+        else if a == "--safe" { spec.safe = true; if spec.word.len() == 0 { spec.word = a } }
+        else if a == "--quick-capture" {
+            spec.role = .QuickCapture
+            spec.page = "quick-capture"
+            spec.always_on_top = true
+            if !spec.explicit_size { spec.width = QUICK_CAPTURE_WIDTH; spec.height = QUICK_CAPTURE_HEIGHT }
+            if spec.window_id.len() == 0 { spec.window_id = "quick-capture" }
+        }
+        else if a == "--float" || a == "--always-on-top" { spec.always_on_top = true }
+        else if a == "--page" && i + 1 < args.len() {
+            i += 1
+            let p = args[i].trim().clone()
+            if p.len() > 0 {
+                spec.page = if p.starts_with("/") { p[1..p.len()].clone() } else { p }
+                if spec.role is .Main { spec.role = .Popout }
+            }
+        }
+        else if a.starts_with("--page=") {
+            let p = a[7..a.len()].trim().clone()
+            if p.len() > 0 {
+                spec.page = if p.starts_with("/") { p[1..p.len()].clone() } else { p }
+                if spec.role is .Main { spec.role = .Popout }
+            }
+        }
+        else if a == "--params" && i + 1 < args.len() {
+            i += 1
+            let p = args[i].trim().clone()
+            if p.starts_with("{") { spec.params = p }
+        }
+        else if a == "--size" && i + 1 < args.len() {
+            i += 1
+            if parse_size_spec(args[i]) is .Some((w, h)) { spec.width = w; spec.height = h; spec.explicit_size = true }
+        }
+        else if a.starts_with("--size=") {
+            if parse_size_spec(a[7..a.len()].clone()) is .Some((w, h)) { spec.width = w; spec.height = h; spec.explicit_size = true }
+        }
+        else if a == "--window-id" && i + 1 < args.len() {
+            i += 1
+            spec.window_id = floating_key(args[i])
+        }
+        else if a.starts_with("--headless") {
+            spec.headless = true
+            if spec.word.len() == 0 { spec.word = a }
+        }
+        else if !a.starts_with("-") && spec.word.len() == 0 {
+            spec.word = a
+        }
+        i += 1
+    }
+    if !(spec.role is .Main | .Version) {
+        if spec.width <= 0.0 { spec.width = 460.0 }
+        if spec.height <= 0.0 { spec.height = 560.0 }
+        if spec.window_id.len() == 0 { spec.window_id = floating_key(if spec.page.len() > 0 { spec.page.clone() } else { "popout" }) }
+    }
+    spec
+}
+
+/// True when this process runs as an isolated secondary window (`QuickCapture` or `Popout`) rather than the primary window.
+pub fn LaunchSpec.is_secondary(spec: LaunchSpec) -> bool { spec.role is .QuickCapture | .Popout }
+
+/// Initial page address (`/<page>` or `/<page>?...`) to pass to `Core.start` for a secondary window.
+pub fn LaunchSpec.start_address(spec: LaunchSpec) -> str {
+    if spec.page.len() == 0 { return "" }
+    let base = if spec.page.starts_with("/") { spec.page.clone() } else { "/${spec.page}" }
+    if spec.params.len() > 2 && spec.params.starts_with("{") {
+        // Encode simple top-level string/number params into query string so Core.boot opens with params intact.
+        let v = std.json.Value.parse(spec.params) ?? return base
+        if v is .Object { keys, values } {
+            let parts: Vec<str> = []
+            for idx in 0..keys.len() {
+                let val = match values[idx] {
+                    .Str { value } => value.clone()
+                    other => other.encode()
+                }
+                parts.push("${url_part(keys[idx])}=${url_part(val)}")
+            }
+            if parts.len() > 0 { return "$base?${std.text.join(parts, "&")}" }
+        }
+    }
+    base
+}
+
+/// Initial window title for this launch specification.
+pub fn LaunchSpec.window_title(spec: LaunchSpec) -> str {
+    match spec.role {
+        .QuickCapture => "Vampi Quick Capture"
+        .Popout => if spec.page.len() > 0 { "Vampi · ${spec.page}" } else { "Vampi" }
+        _ => "Vampi"
+    }
+}
+
+/// Loads initial frame bounds for `spec` from `dir` (using `floating_windows.json` for secondary windows, `window.json` for main).
+pub fn load_launch_frame(dir: str, spec: LaunchSpec) -> Frame needs { std.sys.Fs } {
+    if !spec.is_secondary() { return read_frame(dir) }
+    let f = read_floating_frame(dir, spec.window_id, spec.width, spec.height)
+    if spec.explicit_size {
+        f.w = spec.width
+        f.h = spec.height
+    }
+    f
+}
+
+/// Saves frame bounds for `spec` to `dir`.
+pub fn save_launch_frame(dir: str, spec: LaunchSpec, frame: Frame) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if spec.is_secondary() {
+        write_floating_frame(dir, spec.window_id, frame)?
+    } else {
+        write_private(std.path.join(dir, "window.json"), frame.text())?
+    }
+}
+
+/// Builds the CLI arguments for spawning a secondary window process from `req`.
+pub fn popout_args(req: PopoutRequest) -> Vec<str> {
+    if req.quick_capture {
+        return ["--quick-capture", "--size", "${req.width}x${req.height}"]
+    }
+    let args: Vec<str> = ["--page", req.page.clone(), "--size", "${req.width}x${req.height}"]
+    if req.always_on_top { args.push("--float") }
+    if req.params.len() > 2 && req.params.starts_with("{") {
+        args.push("--params")
+        args.push(req.params.clone())
+    }
+    args
+}
+
+/// Generates a valid unique client `seat` (`[a-z0-9]`, 12 chars) for an isolated secondary window sharing the same Vampi server.
+pub fn make_window_seat(seed: u64) -> str {
+    let chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let state = std.hash.mix64(seed ^ 0x51A7BEEF12345678)
+    let out: Vec<u8> = []
+    while out.len() < 12 {
+        state = std.hash.mix64(state.wrapping_add(0x9E3779B97F4A7C15))
+        out.push(chars.byte(state % 36))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Registers a secondary window entry and caps tracked history.
+pub fn WindowManager.register(mut wm: WindowManager, req: PopoutRequest) -> SecondaryWindow {
+    wm.next_seq += 1
+    let id = "win${wm.next_seq}"
+    let entry = SecondaryWindow {
+        id: id.clone()
+        page: if req.quick_capture { "quick-capture" } else { req.page.clone() }
+        params: req.params.clone()
+        always_on_top: req.always_on_top || req.quick_capture
+        width: req.width
+        height: req.height
+    }
+    wm.windows.push(entry.clone())
+    if wm.windows.len() > 32 { wm.windows = wm.windows.slice(wm.windows.len() - 32, wm.windows.len()) }
+    entry
+}
+
+/// Spawns an isolated thin secondary desktop window connected to the same Vampi server.
+pub fn spawn_popout_window(req: PopoutRequest) -> bool needs { std.sys.Process } {
+    let exe = try { std.sys.Process.self_path()? } catch { _ => return false }
+    if exe.len() == 0 { return false }
+    let cmd = std.sys.command(exe)
+    cmd.args = popout_args(req)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    let child = std.sys.spawn_io(cmd, options) catch { _ => return false }
+    match move child.detach() {
+        .Ok(_) => true
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); false }
+    }
+}

@@ -37,6 +37,9 @@ pub struct Shell {
     force: bool = true
     shown: Vec<u32> = []
     frame: Frame
+    spec: LaunchSpec = LaunchSpec {}
+    windows: WindowManager = WindowManager {}
+    last_note_id: str = ""
     scale: f32 = 0.0
     /// How high the bar is that moves the window, and whether the page leaves room for the buttons in it.
     bar: f32 = 0.0
@@ -90,6 +93,17 @@ fn Shell.obey(mut s: Shell, mut window: ui.Window, jobs: std.sync.Channel<Job>, 
                 .Paste => { if s.core.pasted(window.clipboard_read() ?? "", Shell.now()) { s.due = 0.0 } }
                 .Browse { url } => { if !opened_here(url) { let _ = jobs.try_send(.Browse { url: url.clone() }) } }
                 .Notify { title, text } => os_notify(title, text)
+                .NotifyAction { id, title, text, kind, ask_id, page, actions } => {
+                    s.last_note_id = id.clone()
+                    let specs = [ActionSpec { id: a.id.clone(), label: a.label.clone() } for a in actions]
+                    let note = DesktopNote { id: id.clone(), title: title.clone(), text: text.clone(), kind: kind.clone(), ask_id: ask_id.clone(), page: page.clone(), actions: specs }
+                    os_notify_action(note, jobs)
+                }
+                .Popout { page, params, always_on_top, width, height } => {
+                    let req = PopoutRequest { page: page.clone(), params: params.clone(), always_on_top, width, height }
+                    let _ = s.windows.register(req.clone())
+                    let _ = jobs.try_send(.Popout { req })
+                }
                 .Address { title, .. } => { if title != s.title { s.title = title.clone(); let _ = window.set_title(if title.len() > 0 { title.clone() } else { "Vampi" }) } }
                 .Scan { mode } => { s.core.scanned("{\"mode\":${stage.quoted(mode)},\"error\":\"Camera scanning is not available on desktop.\"}", Shell.now()); s.due = 0.0 }
                 .Focus { .. } | .Audio { .. } => {}
@@ -121,6 +135,10 @@ fn Shell.hear(mut s: Shell, mut window: ui.Window, move word: News) needs { ui.W
             let _ = OsHost.raise(window.host_handle(), words[0..at])
             if at < words.len() { s.wish(wish_of(words[at + 1..words.len()].clone())) }
         }
+        .NoteAction { id, action } => {
+            let _ = OsHost.raise(window.host_handle(), "")
+            let _ = s.core.notification_action(id, action, now)
+        }
     }
     s.due = 0.0
 }
@@ -132,6 +150,7 @@ fn Shell.wish(mut s: Shell, w: Wish) needs { ui.WindowHost } {
         .Safe => s.core.help()
         .Go { address } => s.core.visit(address, Shell.now())
         .Pair { url, code } => s.core.meet(url, code, Shell.now())
+        .AskAction { ask_id, action } => { let _ = s.core.notification_action(ask_id, action, Shell.now()) }
     }
     s.due = 0.0
 }
@@ -206,7 +225,7 @@ fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs
     else if ev.kind == ui.engine.EV_UP { s.x = x; s.y = y; changed = s.core.hears(s.event(.Up { button: .Left }, ev, now), false, now) }
     else if ev.kind == LEFT_EVENT { changed = s.core.point(.Leave, 0.0, 0.0, false, true, now) }
     else if ev.kind == ui.engine.EV_SCROLL { changed = s.wheel(ev, now) }
-    else if ev.kind == ui.engine.EV_KEY && ev.a > 0 { changed = s.key(ui.engine.mac_key(ev.a), ev.mods, now); real = changed }
+    else if ev.kind == ui.engine.EV_KEY && ev.a > 0 { changed = s.key(ui.engine.mac_key(ev.a), ev.mods, now, jobs); real = changed }
     else if ev.kind == ui.engine.EV_KEY_UP && ev.a > 0 { changed = s.core.released(vampi_client.sheet.key_name(ui.engine.mac_key(ev.a)), now) }
     else if ev.kind == ui.engine.EV_TEXT && ev.b > 0 { changed = s.letter(ev.b.to_u32(), ev.mods, now) }
     else if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
@@ -228,6 +247,11 @@ fn Shell.take(mut s: Shell, mut window: ui.Window, ev: ui.engine.HostEvent, jobs
     else if ev.kind == ui.engine.EV_QUIT { s.quit = true; return }
     else if ev.kind == LOOK_EVENT { s.look(); s.measure(window, s.frame.w, s.frame.h); return }
     else if ev.kind == GIVEN_EVENT { s.wish(if ev.mods == 1 { .Safe } else { wish_of(os_given()) }); return }
+    else if ev.kind == NOTE_EVENT {
+        let act = os_note_action()
+        if act.len() > 0 && s.last_note_id.len() > 0 { let _ = s.core.notification_action(s.last_note_id.clone(), act, now); s.due = 0.0 }
+        return
+    }
     else { return }
     if s.lab.on && (ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_KEY) { s.lab.did = now }
     if changed { s.due = 0.0; if real && s.touched == 0.0 { s.touched = now } }
@@ -268,11 +292,21 @@ priv fn Shell.wheel(mut s: Shell, ev: ui.engine.HostEvent, now: f64) -> bool {
 priv const NOTCH: f32 = 100.0 / 24.0
 
 /// A key with a name, or one with Control or Command held.
-priv fn Shell.key(mut s: Shell, key: ui.KeyIn, bits: u32, now: f64) -> bool {
+priv fn Shell.key(mut s: Shell, key: ui.KeyIn, bits: u32, now: f64, jobs: std.sync.Channel<Job>) -> bool {
     if key is .F { n } { if n == 1 { s.core.help(); return true }; return false }
     let name = vampi_client.sheet.key_name(key)
     if name.len() == 0 { return false }
     let m = ui.engine.mac_mods(bits)
+    // Global Quick-Capture shortcut (`Cmd+Shift+V` on macOS, `Ctrl+Shift+V` on Linux/Windows).
+    if is_quick_capture_key(std.os.target(), name, m.cmd, m.ctrl, m.shift, m.opt) {
+        if s.spec.role is .QuickCapture { s.quit = true }
+        else {
+            let req = PopoutRequest { page: "quick-capture", always_on_top: true, width: QUICK_CAPTURE_WIDTH.to_u32(), height: QUICK_CAPTURE_HEIGHT.to_u32(), quick_capture: true }
+            let _ = s.windows.register(req.clone())
+            let _ = jobs.try_send(.Popout { req })
+        }
+        return true
+    }
     // It comes as a key only, and in a field it is a letter like any other.
     if key is .Space && s.core.sheet.edit.key != 0 && !m.cmd && !m.ctrl { return s.letter(' ', bits, now) }
     // Words go by Option on a Mac and by Control elsewhere, where the toolkit gives Control as Command.

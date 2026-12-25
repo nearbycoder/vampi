@@ -1,0 +1,266 @@
+/// Tests for Feature #18 (Actionable Native OS Notifications) and Feature #20 (`Order.Popout` press-gated dispatch) on `Core`.
+namespace vampi_client.core
+
+priv fn ntf_so(yes: bool, what: str) needs { std.sys.Stdio } { if !yes { std.sys.Stdio.eprintln("instead: $what") }; assert yes }
+
+priv const NTF_WALL: f64 = 1_790_000_000_000.0
+priv const NTF_FRAME: str = r#"export default function Shell() { const n = useRecords('notices'); return <Col w="fill" h="fill"><Text>{`frame ${app.page.id} ${n.map(x => x.text).join(',')}`}</Text><Outlet /></Col> }"#
+
+priv struct CapturedNote { id: str, title: str, text: str, kind: str, ask_id: str, page: str, actions: Vec<NotifyButton> }
+priv struct CapturedPopout { page: str, params: str, always_on_top: bool, width: u32, height: u32 }
+
+priv struct NtfFake {
+    core: Core
+    now: f64 = 1000.0
+    kept: Map<str, str> = Map.new<str, str>()
+    line: u64 = 0
+    posts: Vec<(u64, str)> = []
+    gets: Vec<(u64, str)> = []
+    pairs: Vec<(u64, str)> = []
+    notes: Vec<CapturedNote> = []
+    popouts: Vec<CapturedPopout> = []
+    address: str = ""
+    event: u64 = 200
+}
+
+priv fn ntf_fake() -> Result<NtfFake, stage.Trouble> {
+    let c = Core.new(Device { seed: 109, name: "NotifyTest", from: "http://home.test:1897", fields: true }, 1000.0, NTF_WALL)?
+    c.size(1000.0, 700.0, 1.0, [0.0, 0.0, 0.0, 0.0])
+    .Ok(NtfFake { core: move c })
+}
+
+priv fn NtfFake.obey(mut f: NtfFake) {
+    for _ in 0..6 {
+        let all = f.core.orders()
+        if all.len() == 0 { return }
+        for o in all {
+            match o {
+                .Keep { name, text, secret: _ } => { if text.len() == 0 { let _ = f.kept.remove(name) } else { f.kept.insert(name.clone(), text.clone()) } }
+                .Read { names } => { let l: Vec<(str, str)> = []; for n in names { if f.kept.lookup(n) is .Some(t) { l.push((n.clone(), t)) } }; f.core.came(l) }
+                .Listen { line, url: _, token: _ } => { f.line = line }
+                .Hush { line } => if line == f.line { f.line = 0 }
+                .Send { n, url, token: _, body } => {
+                    if url.ends_with("/api/pair") { f.pairs.push((n, body.clone())) }
+                    else if body.len() == 0 { f.gets.push((n, url.clone())) }
+                    else if !body.contains("\"seen\"") { f.posts.push((n, body.clone())) }
+                }
+                .NotifyAction { id, title, text, kind, ask_id, page, actions } => {
+                    f.notes.push(CapturedNote { id: id.clone(), title: title.clone(), text: text.clone(), kind: kind.clone(), ask_id: ask_id.clone(), page: page.clone(), actions: actions.clone() })
+                }
+                .Popout { page, params, always_on_top, width, height } => {
+                    f.popouts.push(CapturedPopout { page: page.clone(), params: params.clone(), always_on_top, width, height })
+                }
+                .Address { path, .. } => f.address = path.clone()
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn NtfFake.pass(mut f: NtfFake, ms: f64) {
+    let end = f.now + ms
+    for _ in 0..200 {
+        f.obey()
+        let wait = f.core.paint(f.now, { w => w.len().to_f32() * 0.6 })
+        f.obey()
+        if f.now >= end { return }
+        f.now = if wait >= 0.0 { std.num.min<f64>(f.now + std.num.max<f64>(wait, 16.0), end) } else { end }
+    }
+}
+
+priv fn NtfFake.news(mut f: NtfFake, data: str) {
+    f.event += 1
+    let text = "event: news\nid: ${f.event}\ndata: $data\n\n"
+    f.core.heard(f.line, std.bytes.of_str(text).view_of(), f.now)
+    f.pass(0.0)
+}
+
+priv fn NtfFake.posted(mut f: NtfFake) -> str {
+    let out = ""
+    for _ in 0..5 {
+        let l = std.mem.replace(mut f.posts, [])
+        if l.len() == 0 { break }
+        for (n, body) in l { out.push(body); out.push("\n"); f.core.answered(n, 200, "{\"refused\":[]}", f.now) }
+        f.pass(0.0)
+    }
+    out
+}
+
+priv fn NtfFake.press(mut f: NtfFake, label: str) needs { std.sys.Stdio } {
+    for i in 0..f.core.sheet.tree.nodes.len() {
+        let n = f.core.sheet.tree.nodes[i]
+        if std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.label)) == label || std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.text)) == label {
+            let b = f.core.sheet.where_is(i)
+            let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0)
+            let _ = f.core.point(.Down, x, y, false, true, f.now)
+            f.now += 20.0
+            let _ = f.core.point(.Up, x, y, false, true, f.now)
+            f.pass(0.0)
+            return
+        }
+    }
+    ntf_so(false, "button `$label` not found")
+}
+
+priv fn ntf_words(ff: NtfFake) -> str {
+    let out = ""
+    for i in 0..ff.core.sheet.tree.nodes.len() {
+        let node = ff.core.sheet.tree.nodes[i]
+        if node.kind is .Text { out.push(std.text.from_utf8_lossy(ff.core.sheet.tree.text_of(node.text))); out.push("|") }
+    }
+    out
+}
+
+priv fn ntf_started(page_src: str) -> Result<NtfFake, stage.Trouble> {
+    let f = ntf_fake()?
+    f.core.start("pair=ABCD-EFGH")
+    f.pass(0.0)
+    let (n, _) = f.pairs[0].clone()
+    f.core.answered(n, 200, r#"{"token":"tok","environment":{"id":"e1","name":"Studio"}}"#, f.now)
+    f.pass(0.0)
+    let gets = std.mem.replace(mut f.gets, [])
+    for (gn, _) in gets { f.core.answered(gn, 200, r#"{"id":"e1","name":"Studio","version":"1","protocol":2}"#, f.now) }
+    f.pass(0.0)
+    f.core.opened(f.line, f.now)
+    f.event += 1
+    let hello = "event: hello\nid: ${f.event}\ndata: {\"env\":{\"id\":\"e1\",\"name\":\"Studio\"}}\n\n"
+    f.core.heard(f.line, std.bytes.of_str(hello).view_of(), f.now)
+    f.news("{\"done\":0,${modules_of([("screens/shell", NTF_FRAME), ("pages/home", page_src.clone())])},\"app\":{\"page\":{\"id\":\"home\",\"path\":\"pages/home\",\"params\":{}},\"style\":\"night\"}}")
+    .Ok(move f)
+}
+
+test "parse_ask_link parses vampi://ask deep links and rejects malformed ones" {
+    assert parse_ask_link("vampi://ask/a1/once") == .Some(("a1", "once"))
+    assert parse_ask_link("vampi:/ask/a2/no") == .Some(("a2", "no"))
+    assert parse_ask_link("#ask/ask_9/always") == .Some(("ask_9", "always"))
+    assert parse_ask_link("/ask/id%201/allow%20once?x=1") == .Some(("id 1", "allow once"))
+    assert parse_ask_link("vampi://board") is .None
+    assert parse_ask_link("vampi://ask/only_id") is .None
+    assert parse_ask_link("vampi://ask//once") is .None
+    assert parse_ask_link("vampi://ask/a1/b/c") is .None
+}
+
+test "permission ask dispatches Order.NotifyAction while away and notification_action replies with proof" {
+    provide { std.sys.SystemStdio } {
+        let f = ntf_started(r#"export default function Home() { return <Text>home</Text> }"#)?
+        f.core.away(true)
+        f.news(r#"{"asks":[{"id":"a1","chat":"c2","kind":"allow","title":"Send message to #launch in Slack","detail":"Launch review is Friday","options":[{"id":"once","name":"Allow once","proof":"pf_once"},{"id":"no","name":"Deny","proof":"pf_no"}]}]}"#)
+        ntf_so(f.notes.len() == 1, "expected 1 NotifyAction, got ${f.notes.len()}")
+        let note = f.notes[0].clone()
+        ntf_so(note.kind == "ask" && note.ask_id == "a1", "kind=${note.kind} ask=${note.ask_id}")
+        ntf_so(note.title == "Studio" && note.text.contains("Send message to #launch"), note.text)
+        ntf_so(note.page == "/chat?chat=c2", note.page)
+        ntf_so(note.actions.len() == 2 && note.actions[0].id == "once" && note.actions[1].id == "no", "actions=${note.actions.len()}")
+        // Triggering `Allow once` sends a trusted step carrying the server's proof.
+        let handled = f.core.notification_action(note.id, "once", f.now)
+        ntf_so(handled, "notification_action returned false")
+        ntf_so(f.core.pending_notifications() == 0, "pending=${f.core.pending_notifications()}")
+        f.pass(0.0)
+        let posts = f.posted()
+        ntf_so(posts.contains("\"trusted\":{\"ask\":\"a1\",\"answer\":\"once\"}") && posts.contains("\"proof\":\"pf_once\""), posts)
+    }
+}
+
+test "vampi://ask/<id>/<answer> deep link resolves ask via Core.visit with deny alias" {
+    provide { std.sys.SystemStdio } {
+        let f = ntf_started(r#"export default function Home() { return <Text>home</Text> }"#)?
+        f.core.away(true)
+        f.news(r#"{"asks":[{"id":"a9","kind":"allow","title":"Delete staging DB?","options":[{"id":"once","name":"Allow once","proof":"p1"},{"id":"no","name":"Do not allow","proof":"p2"}]}]}"#)
+        ntf_so(f.notes.len() == 1, "expected 1 note")
+        f.core.visit("vampi://ask/a9/deny", f.now)
+        f.pass(0.0)
+        let posts = f.posted()
+        ntf_so(posts.contains("\"trusted\":{\"ask\":\"a9\",\"answer\":\"no\"}") && posts.contains("\"proof\":\"p2\""), posts)
+    }
+}
+
+test "background agent run finish and automation trigger emit Order.NotifyAction while away" {
+    provide { std.sys.SystemStdio } {
+        let page = r#"export default function Home() { const chats = useRecords('chats'); const autos = useRecords('automations'); return <Text>{`${chats.length} ${autos.length}`}</Text> }"#
+        let f = ntf_started(page)?
+        // Find query names registered for `chats` and `automations`.
+        let q_chats = ""
+        let q_autos = ""
+        for k in f.core.outbox.queries.keys() {
+            let kind = f.core.outbox.queries.lookup(k) ?? ""
+            if kind == "chats" { q_chats = k.clone() }
+            if kind == "automations" { q_autos = k.clone() }
+        }
+        ntf_so(q_chats.len() > 0 && q_autos.len() > 0, "queries missing: chats=$q_chats autos=$q_autos")
+        // Initial snapshots prime state: chat c1 is running.
+        f.news("{\"rows\":[{\"q\":${q(q_chats)},\"rows\":[{\"id\":\"c1\",\"title\":\"Fix CI\",\"status\":\"running\"}]},{\"q\":${q(q_autos)},\"rows\":[{\"id\":\"au1\",\"title\":\"Nightly sync\",\"status\":\"idle\",\"at_ms\":100}]}]}")
+        ntf_so(f.notes.len() == 0, "should not notify on initial snapshot")
+        // Go away, then chat finishes and automation fires.
+        f.core.away(true)
+        f.news("{\"rows\":[{\"q\":${q(q_chats)},\"ops\":[{\"put\":{\"id\":\"c1\",\"title\":\"Fix CI\",\"status\":\"idle\"}}]},{\"q\":${q(q_autos)},\"ops\":[{\"put\":{\"id\":\"au1\",\"title\":\"Nightly sync\",\"status\":\"done\",\"at_ms\":200}}]}]}")
+        ntf_so(f.notes.len() == 2, "expected 2 notes, got ${f.notes.len()}")
+        ntf_so(f.notes[0].kind == "agent_done" && f.notes[0].title.contains("Fix CI") && f.notes[0].page == "/chat?chat=c1", f.notes[0].title)
+        ntf_so(f.notes[1].kind == "automation" && f.notes[1].title.contains("Nightly sync"), f.notes[1].title)
+        // Clicking "open" focuses the notification's destination page.
+        let ok = f.core.notification_action(f.notes[0].id, "open", f.now)
+        ntf_so(ok, "open action failed")
+        ntf_so(f.core.want.id == "chat", "want=${f.core.want.id}")
+    }
+}
+
+test "Order.Popout requires a real user press and serializes cleanly" {
+    provide { std.sys.SystemStdio } {
+        let page = r#"export default function Home() {
+            useEffect(() => { app.do('popout', { page: 'board', alwaysOnTop: true }) }, [])
+            return <Col>
+                <Row w={200} h={40} label="popout-btn" onPress={() => app.do('popout', { page: 'board', alwaysOnTop: true, width: 420, height: 540 })}><Text>Pop out</Text></Row>
+            </Col>
+        }"#
+        let f = ntf_started(page)?
+        // Effect-triggered popout without a press must be rejected.
+        ntf_so(f.popouts.len() == 0, "effect should not popout: ${f.popouts.len()}")
+        // Pressing the button emits Order.Popout with bounds and always_on_top.
+        f.press("popout-btn")
+        ntf_so(f.popouts.len() == 1, "expected 1 popout, got ${f.popouts.len()}")
+        let p = f.popouts[0].clone()
+        ntf_so(p.page == "board" && p.always_on_top && p.width == 420 && p.height == 540, "popout=${p.page} ${p.width}x${p.height}")
+        let j = (Order.Popout { page: "board", params: "{}", always_on_top: true, width: 420, height: 540 }).json()
+        ntf_so(j.contains("\"do\":\"popout\"") && j.contains("\"always_on_top\":true") && j.contains("\"width\":420"), j)
+    }
+}
+
+test "split-pane dual Outlet toggles with mod+backslash and renders both pages live side by side" {
+    provide { std.sys.SystemStdio } {
+        let split_shell = r#"export default function Shell() {
+            const [split, setSplit] = useState('')
+            useKey('mod+\\', () => setSplit(split ? '' : 'pages/second'))
+            return <Row w="fill" h={screen.height}>
+                <Col w={split ? 500 : 1000} h="fill"><Outlet w={split ? 500 : 1000} h="fill" /></Col>
+                {split && <Col w={500} h="fill"><Outlet page={split} w={500} h="fill" keys={false} /></Col>}
+            </Row>
+        }"#
+        let f = ntf_fake()?
+        f.core.start("pair=ABCD-EFGH")
+        f.pass(0.0)
+        let (n, _) = f.pairs[0].clone()
+        f.core.answered(n, 200, r#"{"token":"tok","environment":{"id":"e1","name":"Studio"}}"#, f.now)
+        f.pass(0.0)
+        let gets = std.mem.replace(mut f.gets, [])
+        for (gn, _) in gets { f.core.answered(gn, 200, r#"{"id":"e1","name":"Studio","version":"1","protocol":2}"#, f.now) }
+        f.pass(0.0)
+        f.core.opened(f.line, f.now)
+        f.event += 1
+        let hello = "event: hello\nid: ${f.event}\ndata: {\"env\":{\"id\":\"e1\",\"name\":\"Studio\"}}\n\n"
+        f.core.heard(f.line, std.bytes.of_str(hello).view_of(), f.now)
+        f.news("{${modules_of([("screens/shell", split_shell), ("pages/home", r#"export default function Home() { return <Text>Primary Pane</Text> }"#), ("pages/second", r#"export default function Second() { return <Text>Secondary Live Pane</Text> }"#)])},\"app\":{\"page\":{\"id\":\"home\",\"path\":\"pages/home\",\"params\":{}},\"style\":\"night\"}}")
+        let before = ntf_words(f)
+        ntf_so(before.contains("Primary Pane") && !before.contains("Secondary Live Pane"), before)
+        // Press `mod+\` to open the secondary live `<Outlet>` beside the main page.
+        let took = f.core.key("\\", false, false, true, true, f.now)
+        ntf_so(took, "mod+\\ was not taken")
+        f.pass(50.0)
+        let after = ntf_words(f)
+        ntf_so(after.contains("Primary Pane") && after.contains("Secondary Live Pane"), after)
+        // Press `mod+\` again to close the split pane.
+        let took2 = f.core.key("\\", false, false, true, true, f.now)
+        ntf_so(took2, "second mod+\\ was not taken")
+        f.pass(50.0)
+        let closed = ntf_words(f)
+        ntf_so(closed.contains("Primary Pane") && !closed.contains("Secondary Live Pane"), closed)
+    }
+}

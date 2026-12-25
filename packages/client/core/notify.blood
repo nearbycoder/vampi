@@ -1,0 +1,303 @@
+/// Actionable native OS notifications on `Core`: dispatches rich [[Order.NotifyAction]] events when permission asks
+/// wait, background agent runs finish, or automations/triggers fire, and handles user action callbacks via
+/// [[Core.notification_action]] (including `vampi://ask/<id>/<answer>` deep-links).
+namespace vampi_client.core
+
+/// An outstanding actionable OS notification remembered by `Core` until answered or dismissed.
+pub struct PendingNotification {
+    id: str
+    env_id: str
+    /// `"ask"`, `"agent_done"`, `"automation"`, or `"notice"`.
+    kind: str
+    title: str
+    text: str
+    ask_id: str = ""
+    ask_kind: str = ""
+    page: str = ""
+    actions: Vec<NotifyButton> = []
+    /// `(option_id, proof)` pairs from the server's `ask` payload so Allow/Deny replies carry valid proofs.
+    proofs: Vec<(str, str)> = []
+}
+
+/// Ledger of dispatched actionable notifications and observed background states.
+struct NotifyBook {
+    seq: u64 = 0
+    pending: Vec<PendingNotification> = []
+    /// Tracks last observed chat status by `"env_id:chat_id"` so `running -> idle/done/failed` fires once.
+    chat_status: Map<str, str> = Map.new<str, str>()
+    chat_titles: Map<str, str> = Map.new<str, str>()
+    /// Deduplicates already-notified permission asks by `"env_id:ask_id"`.
+    seen_asks: Set<str> = Set.new<str>()
+    /// Deduplicates already-notified automation/trigger runs by `"env_id:key"`.
+    seen_runs: Set<str> = Set.new<str>()
+}
+
+priv fn NotifyBook.next_id(mut b: NotifyBook) -> str { b.seq += 1; "ntf${b.seq}" }
+
+priv fn NotifyBook.remember(mut b: NotifyBook, n: PendingNotification) {
+    b.pending = b.pending.filter({ x => x.id != n.id })
+    b.pending.push(n.clone())
+    if b.pending.len() > 64 { b.pending = b.pending.slice(b.pending.len() - 64, b.pending.len()) }
+}
+
+/// Parses a permission-answer deep link such as `vampi://ask/<id>/<answer>`, `vampi:/ask/<id>/<answer>`,
+/// `#ask/<id>/<answer>`, or `/ask/<id>/<answer>`.
+pub fn parse_ask_link(raw: str) -> Option<(str, str)> {
+    let s = raw.trim().clone()
+    if s.starts_with("vampi://") { s = s[8..s.len()].clone() }
+    else if s.starts_with("vampi:") { s = s[6..s.len()].clone() }
+    while s.starts_with("/") || s.starts_with("#") { s = s[1..s.len()].clone() }
+    if !s.starts_with("ask/") { return .None }
+    let rest = s[4..s.len()].clone()
+    let cut = rest.find("?") ?? rest.len()
+    rest = rest[0..cut].clone()
+    let slash = rest.find("/") ?? return .None
+    let ask_id = plainly(rest[0..slash].clone())
+    let answer = plainly(rest[slash + 1..rest.len()].clone())
+    if ask_id.len() == 0 || answer.len() == 0 || answer.contains("/") { return .None }
+    .Some((ask_id, answer))
+}
+
+/// Extracts `(actions, proofs)` from an `ask` JSON object, defaulting to Allow once / Deny when options are absent.
+priv fn ask_actions_of(v: std.json.Value) -> (Vec<NotifyButton>, Vec<(str, str)>) {
+    let actions: Vec<NotifyButton> = []
+    let proofs: Vec<(str, str)> = []
+    for opt in list_in(v, "options") {
+        let oid = text_in(opt, "id")
+        let label = or(text_in(opt, "name"), oid)
+        if oid.len() == 0 { continue }
+        let proof = text_in(opt, "proof")
+        proofs.push((oid.clone(), proof))
+        // Keep the OS notification action bar compact (up to 3 buttons, prioritizing once / no).
+        if actions.len() < 3 { actions.push(NotifyButton { id: oid, label }) }
+    }
+    if actions.len() == 0 {
+        actions.push(NotifyButton { id: "once", label: "Allow once" })
+        actions.push(NotifyButton { id: "no", label: "Deny" })
+    }
+    (actions, proofs)
+}
+
+/// Dispatches an actionable OS notification for a waiting permission `ask` on environment `i`.
+fn Core.dispatch_ask_notification(mut c: Core, i: u64, ask_json: str) {
+    if i >= c.lines.len() { return }
+    let v = parsed(ask_json)
+    let ask_id = text_in(v, "id")
+    let env_id = c.lines[i].home.id.clone()
+    let env_name = c.lines[i].home.name.clone()
+    if ask_id.len() > 0 {
+        let key = "$env_id:$ask_id"
+        if c.notify_book.seen_asks.contains(key) { return }
+        c.notify_book.seen_asks.insert(key)
+    }
+    let text = or(text_in(v, "title"), "Something waits for your answer.")
+    let detail = text_in(v, "detail")
+    let body = if detail.len() > 0 { "$text — ${brief(detail)}" } else { text }
+    let chat = text_in(v, "chat")
+    let page = if chat.len() > 0 { "/chat?chat=$chat" } else { "/questions" }
+    let ask_kind = or(text_in(v, "kind"), "allow")
+    let (actions, proofs) = ask_actions_of(v)
+    let id = c.notify_book.next_id()
+    c.notify_book.remember(PendingNotification {
+        id: id.clone(), env_id, kind: "ask", title: env_name.clone(), text: body.clone()
+        ask_id: ask_id.clone(), ask_kind, page: page.clone(), actions: actions.clone(), proofs
+    })
+    c.desk.out.push(Order.NotifyAction { id, title: env_name, text: body, kind: "ask", ask_id, page, actions })
+}
+
+/// Dispatches an actionable OS notification when a background agent run finishes.
+pub fn Core.notify_agent_done(mut c: Core, i: u64, chat_id: str, chat_title: str, status: str) {
+    if i >= c.lines.len() { return }
+    let env_id = c.lines[i].home.id.clone()
+    let env_name = c.lines[i].home.name.clone()
+    let label = if chat_title.len() > 0 { chat_title.clone() } else { "Agent run" }
+    let title = "$env_name · $label"
+    let text = if status == "failed" { "Background agent run failed." } else { "Background agent run finished." }
+    let page = if chat_id.len() > 0 { "/chat?chat=$chat_id" } else { "/chat" }
+    let actions: Vec<NotifyButton> = [
+        NotifyButton { id: "open", label: "Open chat" }
+        NotifyButton { id: "dismiss", label: "Dismiss" }
+    ]
+    let id = c.notify_book.next_id()
+    c.notify_book.remember(PendingNotification {
+        id: id.clone(), env_id, kind: "agent_done", title: title.clone(), text: text.clone()
+        ask_id: "", ask_kind: "", page: page.clone(), actions: actions.clone(), proofs: []
+    })
+    c.desk.out.push(Order.NotifyAction { id, title, text, kind: "agent_done", ask_id: "", page, actions })
+}
+
+/// Dispatches an actionable OS notification when an automation or trigger fires.
+pub fn Core.notify_automation(mut c: Core, i: u64, auto_id: str, auto_title: str, summary: str, page: str = "/settings?section=automations") {
+    if i >= c.lines.len() { return }
+    let env_id = c.lines[i].home.id.clone()
+    let env_name = c.lines[i].home.name.clone()
+    let title = if auto_title.len() > 0 { "$env_name · $auto_title" } else { "$env_name · Automation" }
+    let text = if summary.len() > 0 { summary.clone() } else { "Automation triggered." }
+    let dest = if page.len() > 0 { page.clone() } else { "/settings?section=automations" }
+    let actions: Vec<NotifyButton> = [
+        NotifyButton { id: "open", label: "View" }
+        NotifyButton { id: "dismiss", label: "Dismiss" }
+    ]
+    let id = c.notify_book.next_id()
+    c.notify_book.remember(PendingNotification {
+        id: id.clone(), env_id, kind: "automation", title: title.clone(), text: text.clone()
+        ask_id: auto_id.clone(), ask_kind: "", page: dest.clone(), actions: actions.clone(), proofs: []
+    })
+    c.desk.out.push(Order.NotifyAction { id, title, text, kind: "automation", ask_id: "", page: dest, actions })
+}
+
+/// Observes live `rows` entries from `news` to detect finished background agent runs and fired automations/triggers.
+fn Core.observe_row_notifications(mut c: Core, i: u64, row_entry: str) {
+    if i >= c.lines.len() { return }
+    let qname = text_in(parsed(row_entry), "q")
+    let kind = c.outbox.queries.lookup(qname) ?? ""
+    if kind != "chats" && kind != "automations" && kind != "runs" { return }
+    let away = c.desk.asleep || c.desk.away
+    let env_id = c.lines[i].home.id.clone()
+    let list = field_in(row_entry, "rows")
+    if list.len() > 2 {
+        for cut in items_of(list) { c.observe_one_row(i, env_id, kind, list[cut.from..cut.to].clone(), away, false) }
+    }
+    let ops = field_in(row_entry, "ops")
+    if ops.len() > 2 {
+        for cut in items_of(ops) {
+            let op = ops[cut.from..cut.to].clone()
+            let put = field_in(op, "put")
+            if put.len() > 2 { c.observe_one_row(i, env_id, kind, put, away, true) }
+            let add = field_in(op, "add")
+            if add.len() > 2 { c.observe_one_row(i, env_id, kind, add, away, true) }
+        }
+    }
+}
+
+priv fn Core.observe_one_row(mut c: Core, i: u64, env_id: str, kind: str, row_json: str, away: bool, is_delta: bool) {
+    let v = parsed(row_json)
+    let rid = text_in(v, "id")
+    if rid.len() == 0 { return }
+    if kind == "chats" {
+        let key = "$env_id:$rid"
+        let status = text_in(v, "status")
+        let title = text_in(v, "title")
+        if title.len() > 0 { c.notify_book.chat_titles.insert(key.clone(), title.clone()) }
+        let prev = c.notify_book.chat_status.lookup(key) ?? ""
+        if status.len() > 0 { c.notify_book.chat_status.insert(key.clone(), status.clone()) }
+        if away && (prev == "running" || prev == "stopping") && (status == "idle" || status == "done" || status == "failed") {
+            let shown = c.notify_book.chat_titles.lookup(key) ?? title
+            c.notify_agent_done(i, rid, shown, status)
+        }
+        return
+    }
+    if kind == "automations" || kind == "runs" {
+        let status = text_in(v, "status")
+        let at_ms = field_in(row_json, "at_ms")
+        let dedup = "$env_id:$kind:$rid:$status:$at_ms"
+        if c.notify_book.seen_runs.contains(dedup) { return }
+        c.notify_book.seen_runs.insert(dedup)
+        // Initial snapshots prime seen_runs; live deltas or newly failed/completed runs while away dispatch notifications.
+        if !away || !is_delta { return }
+        if status == "done" || status == "ok" || status == "failed" || status == "failing" || status == "triggered" || status == "ran" {
+            let title = or(text_in(v, "title"), text_in(v, "name"))
+            let why = text_in(v, "why")
+            let summary = if why.len() > 0 { why } else if status == "failed" || status == "failing" { "Automation failed." } else { "Automation finished." }
+            let target = text_in(v, "page")
+            let dest = if target.len() > 0 { if target.starts_with("/") { target } else { "/$target" } } else { "/settings?section=automations" }
+            c.notify_automation(i, rid, title, summary, dest)
+        }
+    }
+}
+
+/// Handles a user response to a native OS notification action button (or deep link `vampi://ask/<id>/<answer>`).
+/// `id` may be either the `Order.NotifyAction.id` or an `ask_id`. Returns `true` if handled.
+pub fn Core.notification_action(mut c: Core, id: str, action: str, now: f64) -> bool {
+    c.at(now)
+    let want_id = id.trim().clone()
+    let act = action.trim().clone()
+    if want_id.len() == 0 { return false }
+
+    // Look up a pending notification matching either notification `id` or `ask_id`.
+    let found_idx = c.notify_book.pending.len()
+    for idx in 0..c.notify_book.pending.len() {
+        let p = c.notify_book.pending[idx]
+        if p.id == want_id || (p.ask_id.len() > 0 && p.ask_id == want_id) { found_idx = idx; break }
+    }
+
+    if found_idx < c.notify_book.pending.len() {
+        let note = c.notify_book.pending[found_idx].clone()
+        c.notify_book.pending = c.notify_book.pending.filter({ x => x.id != note.id })
+        if act == "dismiss" || act == "close" { return true }
+        if act == "" || act == "default" || act == "open" || act == "focus" {
+            c.focus_notification(note.env_id, note.page, now)
+            return true
+        }
+        if note.kind == "ask" && note.ask_id.len() > 0 {
+            return c.reply_to_ask(note.env_id, note.ask_id, note.ask_kind, act, note.proofs, note.actions)
+        }
+        c.focus_notification(note.env_id, note.page, now)
+        return true
+    }
+
+    // Fallback: deep link for an active ask in any environment even if it arrived before going away.
+    for i in 0..c.lines.len() {
+        let all = c.lines[i].asks.clone()
+        for cut in items_of(all) {
+            let row = all[cut.from..cut.to].clone()
+            let v = parsed(row)
+            if text_in(v, "id") == want_id {
+                let (actions, proofs) = ask_actions_of(v)
+                let ask_kind = or(text_in(v, "kind"), "allow")
+                if act == "" || act == "default" || act == "open" || act == "focus" {
+                    let chat = text_in(v, "chat")
+                    c.focus_notification(c.lines[i].home.id.clone(), if chat.len() > 0 { "/chat?chat=$chat" } else { "/questions" }, now)
+                    return true
+                }
+                return c.reply_to_ask(c.lines[i].home.id.clone(), want_id, ask_kind, act, proofs, actions)
+            }
+        }
+    }
+    false
+}
+
+priv fn Core.focus_notification(mut c: Core, env_id: str, page: str, now: f64) {
+    if env_id.len() > 0 {
+        for i in 0..c.lines.len() {
+            if c.lines[i].home.id == env_id && i != c.front {
+                c.commit()
+                c.enter(i)
+                break
+            }
+        }
+    }
+    if page.len() > 0 { c.visit(page, now) }
+}
+
+priv fn Core.reply_to_ask(mut c: Core, env_id: str, ask_id: str, ask_kind: str, raw_action: str, proofs: Vec<(str, str)>, actions: Vec<NotifyButton>) -> bool {
+    let target = c.lines.len()
+    for i in 0..c.lines.len() { if c.lines[i].home.id == env_id { target = i; break } }
+    if target == c.lines.len() { if c.front != NOWHERE { target = c.front } else { return false } }
+
+    // Normalize common alias ("deny" -> "no" when the server option id is "no").
+    let answer = raw_action.clone()
+    let has_exact = actions.any({ a => a.id == answer })
+    if !has_exact && answer == "deny" && actions.any({ a => a.id == "no" }) { answer = "no" }
+    else if !has_exact && answer == "allow" && actions.any({ a => a.id == "once" }) { answer = "once" }
+
+    let label = answer.clone()
+    for a in actions { if a.id == answer { label = a.label.clone(); break } }
+
+    if ask_kind == "choose" {
+        let body = "{\"put\":\"asks\",\"id\":${q(ask_id)},\"fields\":{\"status\":\"answered\",\"answer\":{\"picks\":[${q(answer)}],\"words\":\"\"}}}"
+        let _ = c.lines[target].step("\"press\":true,\"do\":[$body]")
+    } else {
+        let proof = ""
+        for (oid, p) in proofs { if oid == answer { proof = p.clone(); break } }
+        let whole = "{\"ask\":${q(ask_id)},\"answer\":${q(answer)}}"
+        let _ = c.lines[target].step("\"trusted\":$whole,\"proof\":${q(proof)},\"given\":{}")
+    }
+    c.lines[target].flush(mut c.desk)
+    c.notify("Answered: $label", "good", "")
+    c.desk.links = true
+    true
+}
+
+/// Number of pending actionable OS notifications currently tracked by `Core`.
+pub fn Core.pending_notifications(c: Core) -> u64 { c.notify_book.pending.len() }

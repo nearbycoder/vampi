@@ -19,7 +19,7 @@ export const samples = {
   ],
 }
 
-const SHIPS = ['home', 'styles', 'settings', 'chat', 'search', 'questions', 'environments', 'run', 'notices']
+const SHIPS = ['home', 'styles', 'settings', 'chat', 'search', 'questions', 'environments', 'run', 'notices', 'quick-capture']
 // What can be done from anywhere. `also` are other words to find it by, `keys` how it is done without searching.
 const common = frame => [
   { id: 'change', title: 'Change this page', icon: 'edit', keys: 'mod E', also: 'edit ask prompt', run: () => frame.setBar(true) },
@@ -34,6 +34,9 @@ const common = frame => [
   { id: 'website', title: 'Find pages and styles on the website', icon: 'external', also: 'library apps templates browse gallery catalog more', run: () => app.link(SITE) },
   { id: 'settings', title: 'Settings', icon: 'settings', keys: 'mod ,', also: 'preferences agents integrations automations devices', run: () => frame.go('settings') },
   !frame.phone && { id: 'chat', title: frame.docked ? 'Hide the chat' : 'Show the chat beside the page', icon: 'chat', keys: 'mod J', also: 'toggle panel', run: frame.toggleChat },
+  !frame.phone && frame.toggleSplit && { id: 'split', title: frame.split ? 'Close split pane' : 'Split pane beside this page', icon: 'columns', keys: 'mod \\', also: 'dual outlet side by side two pages', run: frame.toggleSplit },
+  !frame.phone && { id: 'popout', title: 'Pop out as floating window', icon: 'external', also: 'mini app always on top float multi window', run: () => app.do('popout', { page: frame.at, alwaysOnTop: true }) },
+  { id: 'quick-capture', title: 'Quick capture', icon: 'bolt', also: 'jot note popover tray', run: () => frame.go('quick-capture') },
   !frame.phone && { id: 'side', title: frame.slim ? 'Show the sidebar' : 'Hide the sidebar', icon: 'sidebar', keys: 'mod B', also: 'toggle navigation', run: () => frame.fold(!frame.slim) },
   !frame.phone && { id: 'keys', title: 'Keyboard shortcuts', icon: 'keyboard', keys: '?', also: 'help', run: () => frame.setOver('keys') },
 ].filter(Boolean)

@@ -90,6 +90,20 @@ class Client extends View {
   }
   // Something came from outside: the core may have orders, and the screen may change.
   after() { this.hear(); this.soon() }
+  handleNoteFocus(id, askId, page, action = 'open') {
+    window.focus()
+    if (this.core.notificationAction(id || askId, action)) { this.after(); return }
+    if (page) { this.core.visit(page); this.after() }
+  }
+  handleAskDeepLink(raw) {
+    const m = /^(?:vampi:\/?\/?|#|\/)?ask\/([^/?#]+)\/([^/?#]+)/.exec((raw ?? '').trim())
+    if (!m) return false
+    const askId = decodeURIComponent(m[1]), answer = decodeURIComponent(m[2])
+    window.focus()
+    this.core.notificationAction(askId, answer)
+    this.after()
+    return true
+  }
 
   does = {
     keep(o) { Store.write(o.name, o.text) },
@@ -132,6 +146,26 @@ class Client extends View {
     },
     browse({ url }) { window.open(url, '_blank', 'noopener,noreferrer') },
     notify({ title, text }) { if (self.Notification?.permission === 'granted') { const n = new Notification(title, { body: text, icon: 'icon-192.png', tag: 'vampi' }); n.onclick = () => { window.focus(); n.close() } } },
+    notify_action({ id, title, text, kind, ask_id, page, actions = [] }) {
+      if (self.Notification?.permission !== 'granted') return
+      const swActions = actions.slice(0, 2).map(a => ({ action: a.id, title: a.label }))
+      const opts = { body: text, icon: 'icon-192.png', tag: id || 'vampi', data: { id, ask_id, page, kind } }
+      if (navigator.serviceWorker?.ready && swActions.length > 0) {
+        navigator.serviceWorker.ready.then(reg => reg.showNotification(title, { ...opts, actions: swActions })).catch(() => {
+          const n = new Notification(title, opts)
+          n.onclick = () => { window.focus(); n.close(); this.handleNoteFocus(id, ask_id, page, 'open') }
+        })
+        return
+      }
+      const n = new Notification(title, opts)
+      n.onclick = () => { window.focus(); n.close(); this.handleNoteFocus(id, ask_id, page, 'open') }
+    },
+    popout({ page, params = {}, always_on_top, width = 460, height = 560 }) {
+      const qs = Object.entries(params ?? {}).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(typeof v === 'string' ? v : JSON.stringify(v))}`).join('&')
+      const hash = `#/${encodeURIComponent(page)}${qs ? '?' + qs : ''}`
+      const feats = `popup=yes,width=${Math.max(280, Math.min(2400, width))},height=${Math.max(220, Math.min(1800, height))}`
+      window.open(`${location.pathname}${location.search}${hash}`, `vampi-popout-${page}`, feats)
+    },
     address({ path, title, way }) {
       document.title = title
       const to = '#' + path, i = history.state?.i ?? 0
@@ -219,9 +253,20 @@ const start = async () => {
   const view = new Client(el, core, new Map(icons.trim().split('\n').map(l => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)])), { base: './', whole: true, fonts })
   core.place(zone(), navigator.language ?? 'en')
   const first = location.hash.slice(1)
-  // A pairing code is used once, and does not stay in the history.
-  if (first.startsWith('pair=')) history.replaceState(null, '', location.pathname)
+  // A pairing code or notification ask action is used once, and does not stay in the history.
+  if (first.startsWith('pair=') || first.startsWith('ask/') || first.startsWith('/ask/')) history.replaceState(null, '', location.pathname)
   view.begin(first)
+
+  // Deep-link focus handling for actionable OS/Web notifications (`#ask/<id>/<answer>` or SW postMessage).
+  navigator.serviceWorker?.addEventListener('message', e => {
+    const d = e.data
+    if (!d || d.type !== 'vampi-notification-action') return
+    view.handleNoteFocus(d.id || d.ask_id || '', d.ask_id || '', d.page || '', d.action || 'open')
+  })
+  addEventListener('hashchange', () => {
+    const h = location.hash.slice(1)
+    if (view.handleAskDeepLink(h)) history.replaceState(null, '', location.pathname)
+  })
 
   // Pasted with the keys, with the menu of the browser or of a phone: in a field it goes on as text when the core has no use for it.
   addEventListener('paste', e => {

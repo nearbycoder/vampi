@@ -1,0 +1,85 @@
+namespace vampi_desktop
+
+test "parse_launch_args handles --quick-capture, --page, --float, --size, and --params" {
+    let qc = parse_launch_args(["--quick-capture"])
+    assert qc.role == .QuickCapture && qc.is_secondary()
+    assert qc.page == "quick-capture" && qc.always_on_top
+    assert qc.width == 420.0 && qc.height == 520.0
+    assert qc.start_address() == "/quick-capture"
+    assert qc.window_title() == "Vampi Quick Capture"
+
+    let pop = parse_launch_args(["--page", "metronome", "--float", "--size", "380x440", "--params", "{\"bpm\":120}"])
+    assert pop.role == .Popout && pop.is_secondary()
+    assert pop.page == "metronome" && pop.always_on_top && pop.explicit_size
+    assert pop.width == 380.0 && pop.height == 440.0
+    assert pop.start_address() == "/metronome?bpm=120"
+    assert pop.window_id == "metronome"
+
+    let main_link = parse_launch_args(["vampi:/board?day=3"])
+    assert main_link.role == .Main && !main_link.is_secondary()
+    assert main_link.word == "vampi:/board?day=3"
+
+    let ver = parse_launch_args(["--version"])
+    assert ver.role == .Version
+}
+
+test "parse_size_spec rejects invalid or out-of-range sizes" {
+    assert parse_size_spec("420x520") == .Some((420.0, 520.0))
+    assert parse_size_spec("640X480") == .Some((640.0, 480.0))
+    assert parse_size_spec("100x100") is .None
+    assert parse_size_spec("9000x500") is .None
+    assert parse_size_spec("bad") is .None
+}
+
+test "popout_args and WindowManager format secondary window launches cleanly" {
+    let req = PopoutRequest { page: "board", params: "{\"day\":3}", always_on_top: true, width: 480, height: 600 }
+    let args = popout_args(req)
+    assert args == ["--page", "board", "--size", "480x600", "--float", "--params", "{\"day\":3}"]
+
+    let qc_args = popout_args(PopoutRequest { page: "quick-capture", width: 420, height: 520, quick_capture: true })
+    assert qc_args == ["--quick-capture", "--size", "420x520"]
+
+    let wm = WindowManager {}
+    let entry = wm.register(req)
+    assert entry.id == "win1" && entry.page == "board" && entry.always_on_top && wm.windows.len() == 1
+}
+
+test "make_window_seat generates distinct lowercase alphanumeric client seats" {
+    let s1 = make_window_seat(12345)
+    let s2 = make_window_seat(67890)
+    assert s1.len() == 12 && s2.len() == 12 && s1 != s2
+    for i in 0..s1.len() {
+        let c = s1.byte(i)
+        assert (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+    }
+}
+
+test "floating window bounds persist independently per window id in keep.blood" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi-win")?
+        defer tmp.close_quiet()
+
+        let qc_spec = parse_launch_args(["--quick-capture"])
+        let board_spec = parse_launch_args(["--page", "board", "--float"])
+
+        // Defaults before anything is saved.
+        let f0 = load_launch_frame(tmp.path(), qc_spec)
+        assert f0.w == 420.0 && f0.h == 520.0 && !f0.placed
+
+        // Save bounds for two distinct floating windows.
+        save_launch_frame(tmp.path(), qc_spec, Frame { w: 450.0, h: 560.0, x: 900.0, y: 80.0, placed: true })?
+        save_launch_frame(tmp.path(), board_spec, Frame { w: 520.0, h: 640.0, x: 120.0, y: 140.0, placed: true })?
+
+        // Both reload independently without overwriting each other.
+        let qc_loaded = load_launch_frame(tmp.path(), qc_spec)
+        assert qc_loaded.w == 450.0 && qc_loaded.h == 560.0 && qc_loaded.placed && qc_loaded.x == 900.0 && qc_loaded.y == 80.0
+
+        let board_loaded = load_launch_frame(tmp.path(), board_spec)
+        assert board_loaded.w == 520.0 && board_loaded.h == 640.0 && board_loaded.placed && board_loaded.x == 120.0 && board_loaded.y == 140.0
+
+        // Explicit --size overrides saved dimensions while preserving saved position.
+        let override_spec = parse_launch_args(["--page", "board", "--float", "--size", "400x360"])
+        let board_override = load_launch_frame(tmp.path(), override_spec)
+        assert board_override.w == 400.0 && board_override.h == 360.0 && board_override.placed && board_override.x == 120.0
+    }
+}

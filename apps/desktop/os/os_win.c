@@ -57,6 +57,11 @@ uint64_t vampi_os_notify(const uint8_t *title, uint64_t title_len, const uint8_t
     (void)Shell_NotifyIconW(NIM_DELETE, &n);
     return Shell_NotifyIconW(NIM_ADD, &n) ? 1 : 0;
 }
+uint64_t vampi_os_notify_action(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len, const uint8_t *actions, uint64_t actions_len) {
+    (void)title; (void)title_len; (void)text; (void)text_len; (void)actions; (void)actions_len;
+    return 0;
+}
+uint64_t vampi_os_note_action(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0; }
 static BOOL CALLBACK front(HWND w, LPARAM none) {
     (void)none;
     if (w == hidden || !IsWindowVisible(w)) return TRUE;

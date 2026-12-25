@@ -1,0 +1,68 @@
+namespace vampi_desktop
+
+test "default_tray_config and hotkey_for select platform-idiomatic Quick-Capture shortcuts" {
+    assert hotkey_for(.MacOs) == "Cmd+Shift+V"
+    assert hotkey_for(.Linux) == "Ctrl+Shift+V"
+    assert hotkey_for(.Windows) == "Ctrl+Shift+V"
+
+    let mac_cfg = default_tray_config(.MacOs)
+    assert mac_cfg.hotkey == "Cmd+Shift+V"
+    assert mac_cfg.popover_width == 420 && mac_cfg.popover_height == 520
+    assert mac_cfg.items.any({ m => m.id == "quick_capture" && m.command == "--quick-capture" && m.shortcut == "Cmd+Shift+V" })
+    assert mac_cfg.items.any({ m => m.id == "questions" && m.command == "vampi:/questions" })
+}
+
+test "parse_hotkey validates chords and matches key presses across platforms" {
+    let .Some(mac_hk) = parse_hotkey("Cmd+Shift+V") else { assert false; return }
+    assert mac_hk.cmd && mac_hk.shift && !mac_hk.ctrl && mac_hk.key == "v"
+    assert mac_hk.label() == "Cmd+Shift+V"
+    assert mac_hk.matches("v", true, false, true, false)
+    assert !mac_hk.matches("v", true, false, false, false)
+
+    let .Some(lin_hk) = parse_hotkey("ctrl + shift + v") else { assert false; return }
+    assert lin_hk.ctrl && lin_hk.shift && lin_hk.key == "v"
+    assert lin_hk.label() == "Ctrl+Shift+V"
+
+    assert is_quick_capture_key(.MacOs, "v", true, false, true, false)
+    assert !is_quick_capture_key(.MacOs, "v", false, true, true, false)
+    assert is_quick_capture_key(.Linux, "v", false, true, true, false)
+    assert is_quick_capture_key(.Linux, "v", true, false, true, false)
+    assert parse_hotkey("") is .None
+    assert parse_hotkey("v") is .None
+    assert parse_hotkey("Ctrl+Shift+") is .None
+    assert parse_hotkey("Ctrl+A+B") is .None
+}
+
+test "platform tray helper scripts generate valid macOS, Linux, and Windows integrations" {
+    let mac = macos_tray_script(default_tray_config(.MacOs), "/Applications/Vampi.app/Contents/MacOS/vampi")
+    assert mac.contains("NSStatusBar.systemStatusBar")
+    assert mac.contains("--quick-capture")
+    assert mac.contains("Cmd+Shift+V")
+
+    let lin = linux_tray_script(default_tray_config(.Linux), "/usr/local/bin/vampi")
+    assert lin.contains("AppIndicator3")
+    assert lin.contains("--quick-capture")
+    assert lin.contains("Quick Capture (Ctrl+Shift+V)")
+
+    let desk = linux_quick_capture_desktop("/usr/local/bin/vampi")
+    assert desk.contains("Exec=/usr/local/bin/vampi --quick-capture")
+    assert desk.contains("X-Vampi-Shortcut=Ctrl+Shift+V")
+
+    let win = windows_tray_script(default_tray_config(.Windows), "C:\\Program Files\\Vampi\\vampi.exe")
+    assert win.contains("System.Windows.Forms.NotifyIcon")
+    assert win.contains("RegisterHotKey")
+    assert win.contains("--quick-capture")
+}
+
+test "tray configuration persists cleanly in config_dir" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi-tray")?
+        defer tmp.close_quiet()
+        let initial = read_tray_config(tmp.path(), .Linux)
+        assert initial.enabled && initial.hotkey == "Ctrl+Shift+V" && initial.popover_width == 420
+        let custom = TrayConfig { enabled: false, hotkey: "Ctrl+Alt+V", popover_width: 460, popover_height: 580, ..initial }
+        write_tray_config(tmp.path(), custom)?
+        let loaded = read_tray_config(tmp.path(), .Linux)
+        assert !loaded.enabled && loaded.hotkey == "Ctrl+Alt+V" && loaded.popover_width == 460 && loaded.popover_height == 580
+    }
+}

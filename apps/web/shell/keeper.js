@@ -25,6 +25,21 @@ addEventListener('activate', e => e.waitUntil((async () => {
   for (const name of await caches.keys()) if (name !== BUILD) await caches.delete(name)
   await clients.claim()
 })()))
+addEventListener('notificationclick', e => {
+  e.notification.close()
+  const data = e.notification.data ?? {}, action = e.action || 'open'
+  e.waitUntil((async () => {
+    const all = await clients.matchAll({ type: 'window', includeUncontrolled: true })
+    const win = all.find(c => c.url.startsWith(base)) ?? all[0]
+    if (win) {
+      await win.focus().catch(() => {})
+      win.postMessage({ type: 'vampi-notification-action', id: data.id ?? '', ask_id: data.ask_id ?? '', page: data.page ?? '', action })
+    } else if (clients.openWindow) {
+      const hash = data.ask_id && action !== 'open' && action !== 'dismiss' ? `#ask/${encodeURIComponent(data.ask_id)}/${encodeURIComponent(action)}` : data.page ? `#${data.page}` : ''
+      await clients.openWindow(base + hash)
+    }
+  })())
+})
 addEventListener('fetch', e => {
   const { request } = e, url = request.url.split(/[?#]/)[0]
   if (request.method !== 'GET' || !url.startsWith(base)) return
