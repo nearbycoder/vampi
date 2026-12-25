@@ -1,0 +1,1445 @@
+/// Crash-safe persistent copy-on-write filesystem (`VAMPIFS1`) over `kernel.blk.BlockDevice`,
+/// implementing `std.sys.Fs` so `sql.sqlite` (`bsqlite`) and `packages/crypt` persist unchanged
+/// across microVM reboots.
+///
+/// On-disk layout (4096-byte blocks, 8 sectors per block):
+///   Block 0: Superblock A (even generations: 2, 4, ...)
+///   Block 1: Superblock B (odd generations: 1, 3, ...)
+///   Blocks 2..N-1: Data blocks and serialized metadata tables.
+///
+/// Atomic commit protocol:
+///   1. Never overwrite any block in `committed_blocks` (still referenced by the previous valid
+///      superblock).
+///   2. Write all dirty file blocks to freshly allocated free blocks.
+///   3. Serialize the metadata table + CRC32 into freshly allocated contiguous blocks.
+///   4. `BlockDevice.flush()` so data and metadata are durable before the superblock changes.
+///   5. Write the new superblock (with `generation + 1` and header CRC32) to block `new_gen % 2`.
+///   6. `BlockDevice.flush()` so the new generation is durable, then release superseded blocks.
+namespace kernel.diskfs
+
+pub const BLOCK_SIZE: u64 = 4096
+pub const SECTORS_PER_BLOCK: u64 = 8
+pub const SUPER_MAGIC: u64 = 0x5641_4D50_4946_5331 // "VAMPIFS1"
+pub const SUPER_VERSION: u32 = 1
+pub const FIRST_DATA_BLOCK: u64 = 2
+
+const KIND_FILE: u8 = 0
+const KIND_DIR: u8 = 1
+const KIND_SYMLINK: u8 = 2
+
+priv fn io_err(kind: std.sys.IoKind, path: str) -> std.sys.IoError {
+    std.sys.IoError { kind, path: path.clone() }
+}
+
+priv fn blk_io_err(path: str) -> std.sys.IoError {
+    std.sys.IoError { kind: .Other { code: 5 }, path: path.clone() } // EIO
+}
+
+/// Standard IEEE 802.3 CRC32.
+pub fn crc32(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFF_FFFF
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u32()
+        for _b in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+priv fn read_u16_le(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+priv fn read_u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32()
+        | (b[at + 1].to_u32() << 8)
+        | (b[at + 2].to_u32() << 16)
+        | (b[at + 3].to_u32() << 24)
+}
+
+priv fn read_u64_le(b: [u8], at: u64) -> u64 {
+    let lo = read_u32_le(b, at).to_u64()
+    let hi = read_u32_le(b, at + 4).to_u64()
+    lo | (hi << 32)
+}
+
+/// Canonicalizes a POSIX path to start with `/` with no trailing `/` (except `"/"`), collapsing
+/// duplicate slashes, `.`, and `..`.
+pub fn normalize_path(raw: str) -> str {
+    let parts: Vec<str> = []
+    for seg in raw.split("/") {
+        if seg.len() == 0 || seg == "." { continue }
+        if seg == ".." {
+            if parts.len() > 0 { let _ = try parts.pop() }
+            continue
+        }
+        parts.push(seg.clone())
+    }
+    if parts.len() == 0 { return "/" }
+    let out = std.bytes.Bytes.new()
+    for p in parts {
+        out.push_byte('/')
+        out.push_str(p)
+    }
+    out.to_str() ?? "/"
+}
+
+priv fn parent_of(norm: str) -> str {
+    if norm == "/" { return "/" }
+    let last_slash: u64 = 0
+    for i in 0..norm.len() {
+        if norm.byte(i) == '/' { last_slash = i }
+    }
+    if last_slash == 0 { "/" } else { norm[0..last_slash].clone() }
+}
+
+priv fn base_of(norm: str) -> str {
+    if norm == "/" { return "/" }
+    let last_slash: u64 = 0
+    for i in 0..norm.len() {
+        if norm.byte(i) == '/' { last_slash = i }
+    }
+    norm[last_slash + 1..].clone()
+}
+
+priv struct FsNode {
+    inode: u64
+    kind: u8
+    mode: u16
+    mtime_ns: i64
+    len: u64
+    link_target: str
+    blocks: Vec<u64>
+}
+
+priv struct OpenFd {
+    path: str
+    inode: u64
+    pos: u64
+    readable: bool
+    writable: bool
+    append: bool
+}
+
+priv struct Superblock {
+    total_blocks: u64
+    generation: u64
+    meta_start_block: u64
+    meta_byte_len: u64
+    meta_crc32: u32
+}
+
+pub struct DiskFsStats {
+    pub total_blocks: u64
+    pub used_blocks: u64
+    pub generation: u64
+    pub file_count: u64
+    pub commits: u64
+}
+
+pub struct DiskFsState {
+    pub total_blocks: u64
+    pub generation: u64
+    pub meta_start: u64
+    pub meta_blocks: u64
+    pub next_inode: u64
+    priv entries: Map<str, FsNode>
+    priv cache: Map<u64, std.bytes.Bytes>
+    priv dirty_inodes: Set<u64>
+    priv committed_blocks: Set<u64>
+    pub dirty: bool
+    priv fds: Vec<Option<OpenFd>>
+    priv next_seed: u64
+    pub commits: u64
+}
+
+priv fn blocks_for_bytes(len: u64) -> u64 {
+    if len == 0 { 0 } else { (len + BLOCK_SIZE - 1) / BLOCK_SIZE }
+}
+
+priv fn read_block(block_idx: u64) -> Vec<u8> needs { kernel.blk.BlockDevice } fails { kernel.blk.BlkError } {
+    kernel.blk.BlockDevice.read_sectors(block_idx * SECTORS_PER_BLOCK, SECTORS_PER_BLOCK)?
+}
+
+priv fn write_block(block_idx: u64, data: [u8]) needs { kernel.blk.BlockDevice } fails { kernel.blk.BlkError } {
+    if data.len() == BLOCK_SIZE {
+        kernel.blk.BlockDevice.write_sectors(block_idx * SECTORS_PER_BLOCK, data)?
+    } else {
+        let padded = std.bytes.Bytes.zeroed(BLOCK_SIZE)
+        let n = if data.len() > BLOCK_SIZE { BLOCK_SIZE } else { data.len() }
+        padded.copy_from_slice(0, data, 0, n)
+        kernel.blk.BlockDevice.write_sectors(block_idx * SECTORS_PER_BLOCK, padded.view_of())?
+    }
+}
+
+priv fn parse_superblock(raw: [u8], disk_blocks: u64) -> Option<Superblock> {
+    if raw.len() < 56 { return .None }
+    let magic = read_u64_le(raw, 0)
+    if magic != SUPER_MAGIC { return .None }
+    let ver = read_u32_le(raw, 8)
+    let bsz = read_u32_le(raw, 12)
+    if ver != SUPER_VERSION || bsz.to_u64() != BLOCK_SIZE { return .None }
+    let stored_crc = read_u32_le(raw, 52)
+    if crc32(raw[0..52]) != stored_crc { return .None }
+
+    let total_blocks = read_u64_le(raw, 16)
+    let generation = read_u64_le(raw, 24)
+    let meta_start_block = read_u64_le(raw, 32)
+    let meta_byte_len = read_u64_le(raw, 40)
+    let meta_crc32 = read_u32_le(raw, 48)
+    if generation == 0 || total_blocks < 4 || total_blocks > disk_blocks { return .None }
+    let meta_blks = blocks_for_bytes(meta_byte_len)
+    if meta_start_block < FIRST_DATA_BLOCK || meta_start_block + meta_blks > total_blocks {
+        return .None
+    }
+    .Some(Superblock { total_blocks, generation, meta_start_block, meta_byte_len, meta_crc32 })
+}
+
+priv fn encode_superblock(sb: Superblock) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.zeroed(BLOCK_SIZE)
+    b.put_u64_le(0, SUPER_MAGIC)
+    b.put_u32_le(8, SUPER_VERSION)
+    b.put_u32_le(12, BLOCK_SIZE.to_u32())
+    b.put_u64_le(16, sb.total_blocks)
+    b.put_u64_le(24, sb.generation)
+    b.put_u64_le(32, sb.meta_start_block)
+    b.put_u64_le(40, sb.meta_byte_len)
+    b.put_u32_le(48, sb.meta_crc32)
+    let c = crc32(b.view_range(0, 52))
+    b.put_u32_le(52, c)
+    b
+}
+
+priv fn serialize_meta(st: DiskFsState) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(st.next_inode)
+    let keys = st.entries.keys()
+    keys.sort()
+    out.push_u32_le(keys.len().to_u32())
+    for path in keys {
+        if st.entries.get_view(path) is .Some(node) {
+            out.push_u64_le(node.inode)
+            out.push_byte(node.kind)
+            out.push_u16_le(node.mode)
+            out.push_u64_le(node.mtime_ns.to_u64())
+            out.push_u64_le(node.len)
+            out.push_u32_le(path.len().to_u32())
+            out.push_str(path)
+            out.push_u32_le(node.link_target.len().to_u32())
+            out.push_str(node.link_target)
+            out.push_u32_le(node.blocks.len().to_u32())
+            for blk in node.blocks {
+                out.push_u64_le(blk)
+            }
+        }
+    }
+    out
+}
+
+priv fn deserialize_meta(raw: [u8], total_blocks: u64) -> Option<(u64, Map<str, FsNode>)> {
+    if raw.len() < 12 { return .None }
+    let pos: u64 = 0
+    let next_inode = read_u64_le(raw, pos); pos += 8
+    let count = read_u32_le(raw, pos).to_u64(); pos += 4
+    let entries: Map<str, FsNode> = Map.new()
+    for _i in 0..count {
+        if pos + 27 > raw.len() { return .None }
+        let inode = read_u64_le(raw, pos); pos += 8
+        let kind = raw[pos]; pos += 1
+        let mode = read_u16_le(raw, pos); pos += 2
+        let mtime_ns = read_u64_le(raw, pos).to_i64(); pos += 8
+        let len = read_u64_le(raw, pos); pos += 8
+        if pos + 4 > raw.len() { return .None }
+        let path_len = read_u32_le(raw, pos).to_u64(); pos += 4
+        if pos + path_len > raw.len() { return .None }
+        let path_b = std.bytes.Bytes.with_capacity(path_len)
+        path_b.push_bytes(raw[pos..pos + path_len])
+        let path = path_b.to_str() catch { _ => return .None }
+        pos += path_len
+        if pos + 4 > raw.len() { return .None }
+        let link_len = read_u32_le(raw, pos).to_u64(); pos += 4
+        if pos + link_len > raw.len() { return .None }
+        let link_b = std.bytes.Bytes.with_capacity(link_len)
+        link_b.push_bytes(raw[pos..pos + link_len])
+        let link_target = link_b.to_str() catch { _ => return .None }
+        pos += link_len
+        if pos + 4 > raw.len() { return .None }
+        let blk_cnt = read_u32_le(raw, pos).to_u64(); pos += 4
+        if pos + blk_cnt * 8 > raw.len() { return .None }
+        let blocks: Vec<u64> = []
+        for _j in 0..blk_cnt {
+            let b = read_u64_le(raw, pos); pos += 8
+            if b < FIRST_DATA_BLOCK || b >= total_blocks { return .None }
+            blocks.push(b)
+        }
+        entries.insert(path, FsNode { inode, kind, mode, mtime_ns, len, link_target, blocks })
+    }
+    .Some((next_inode, entries))
+}
+
+priv fn load_meta_for_sb(sb: Superblock) -> Option<(u64, Map<str, FsNode>)> needs { kernel.blk.BlockDevice } {
+    let blks = blocks_for_bytes(sb.meta_byte_len)
+    let buf = std.bytes.Bytes.with_capacity(blks * BLOCK_SIZE)
+    for i in 0..blks {
+        let blk = read_block(sb.meta_start_block + i) catch { _ => return .None }
+        buf.push_bytes(blk)
+    }
+    let slice = buf.view_range(0, sb.meta_byte_len)
+    if crc32(slice) != sb.meta_crc32 { return .None }
+    deserialize_meta(slice, sb.total_blocks)
+}
+
+priv fn rebuild_committed_set(st: DiskFsState) -> Set<u64> {
+    let s: Set<u64> = Set.new()
+    for i in 0..st.meta_blocks {
+        s.insert(st.meta_start + i)
+    }
+    for path in st.entries.keys() {
+        if st.entries.get_view(path) is .Some(node) {
+            for b in node.blocks {
+                s.insert(b)
+            }
+        }
+    }
+    s
+}
+
+priv fn alloc_single_block(total_blocks: u64, mut in_use: Set<u64>) -> Option<u64> {
+    for b in FIRST_DATA_BLOCK..total_blocks {
+        if !in_use.contains(b) {
+            in_use.insert(b)
+            return .Some(b)
+        }
+    }
+    .None
+}
+
+priv fn alloc_contiguous(total_blocks: u64, count: u64, mut in_use: Set<u64>) -> Option<u64> {
+    if count == 0 { return .Some(FIRST_DATA_BLOCK) }
+    let run_start: u64 = FIRST_DATA_BLOCK
+    let run_len: u64 = 0
+    for b in FIRST_DATA_BLOCK..total_blocks {
+        if !in_use.contains(b) {
+            if run_len == 0 { run_start = b }
+            run_len += 1
+            if run_len == count {
+                for k in 0..count { in_use.insert(run_start + k) }
+                return .Some(run_start)
+            }
+        } else {
+            run_len = 0
+        }
+    }
+    .None
+}
+
+/// Commits all dirty files and metadata atomically to the inactive superblock slot.
+pub fn DiskFsState.commit(mut st: DiskFsState) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    // Reserve every block referenced by the current committed generation so a crash before
+    // superblock flip leaves the previous generation completely intact.
+    let in_use: Set<u64> = st.committed_blocks.clone()
+
+    let keys = st.entries.keys()
+    for path in keys {
+        let is_dirty = if st.entries.get_view(path) is .Some(n) {
+            n.kind == KIND_FILE && st.dirty_inodes.contains(n.inode)
+        } else {
+            false
+        }
+        if !is_dirty { continue }
+        let node = st.entries.get_cloned(path) ?? FsNode { inode: 0, kind: KIND_FILE, mode: 0o644, mtime_ns: 0, len: 0, link_target: "", blocks: [] }
+        let data = st.cache.get_cloned(node.inode) ?? std.bytes.Bytes.new()
+        let need_blks = blocks_for_bytes(data.len())
+        let new_blocks: Vec<u64> = []
+        for bi in 0..need_blks {
+            let blk_opt = alloc_single_block(st.total_blocks, mut in_use)
+            let .Some(blk_idx) = blk_opt else {
+                fail io_err(.Other { code: 28 }, path) // ENOSPC
+            }
+            let off = bi * BLOCK_SIZE
+            let end = if off + BLOCK_SIZE > data.len() { data.len() } else { off + BLOCK_SIZE }
+            write_block(blk_idx, data.view_range(off, end)) catch { _ => fail blk_io_err(path) }
+            new_blocks.push(blk_idx)
+        }
+        node.len = data.len()
+        node.blocks = new_blocks
+        st.entries.insert(path.clone(), node)
+    }
+
+    // Serialize metadata table and write to fresh contiguous blocks.
+    let meta = serialize_meta(st)
+    let meta_crc = crc32(meta.view_of())
+    let meta_blks = blocks_for_bytes(meta.len())
+    let meta_start_opt = alloc_contiguous(st.total_blocks, meta_blks, mut in_use)
+    let .Some(meta_start) = meta_start_opt else {
+        fail io_err(.Other { code: 28 }, "/") // ENOSPC
+    }
+    for i in 0..meta_blks {
+        let off = i * BLOCK_SIZE
+        let end = if off + BLOCK_SIZE > meta.len() { meta.len() } else { off + BLOCK_SIZE }
+        write_block(meta_start + i, meta.view_range(off, end)) catch { _ => fail blk_io_err("/") }
+    }
+
+    // Barrier 1: all new file data + metadata must reach stable storage before superblock update.
+    kernel.blk.BlockDevice.flush() catch { _ => fail blk_io_err("/") }
+
+    // Write new superblock to the inactive slot (gen % 2).
+    let new_gen = st.generation + 1
+    let sb = Superblock {
+        total_blocks: st.total_blocks,
+        generation: new_gen,
+        meta_start_block: meta_start,
+        meta_byte_len: meta.len(),
+        meta_crc32: meta_crc,
+    }
+    let sb_bytes = encode_superblock(sb)
+    let sb_slot = new_gen % 2
+    write_block(sb_slot, sb_bytes.view_of()) catch { _ => fail blk_io_err("/") }
+
+    // Barrier 2: superblock is now durable; old generation's replaced blocks may be reused next.
+    kernel.blk.BlockDevice.flush() catch { _ => fail blk_io_err("/") }
+
+    st.generation = new_gen
+    st.meta_start = meta_start
+    st.meta_blocks = meta_blks
+    st.dirty_inodes = Set.new()
+    st.dirty = false
+    st.commits += 1
+    st.committed_blocks = rebuild_committed_set(st)
+}
+
+/// Mounts an existing `VAMPIFS1` filesystem from `BlockDevice` (recovering from the highest valid
+/// superblock slot) or formats a blank disk at generation 1.
+pub fn DiskFsState.mount() -> DiskFsState needs { kernel.blk.BlockDevice, std.sys.Clock } fails { std.sys.IoError } {
+    let sectors = kernel.blk.BlockDevice.sector_count()
+    let total_blocks = sectors / SECTORS_PER_BLOCK
+    if total_blocks < 8 {
+        fail io_err(.Invalid, "/")
+    }
+
+    let raw0 = read_block(0) catch { _ => fail blk_io_err("/") }
+    let raw1 = read_block(1) catch { _ => fail blk_io_err("/") }
+    let sb0 = parse_superblock(raw0, total_blocks)
+    let sb1 = parse_superblock(raw1, total_blocks)
+
+    // Try candidate superblocks in descending generation order.
+    let cands: Vec<Superblock> = []
+    match (sb0, sb1) {
+        (.Some(a), .Some(b)) => {
+            if a.generation >= b.generation {
+                cands.push(a)
+                cands.push(b)
+            } else {
+                cands.push(b)
+                cands.push(a)
+            }
+        }
+        (.Some(a), .None) => cands.push(a),
+        (.None, .Some(b)) => cands.push(b),
+        (.None, .None) => (),
+    }
+
+    for sb in cands {
+        if load_meta_for_sb(sb) is .Some(loaded) {
+            let st = DiskFsState {
+                total_blocks,
+                generation: sb.generation,
+                meta_start: sb.meta_start_block,
+                meta_blocks: blocks_for_bytes(sb.meta_byte_len),
+                next_inode: loaded.0,
+                entries: loaded.1,
+                cache: Map.new(),
+                dirty_inodes: Set.new(),
+                committed_blocks: Set.new(),
+                dirty: false,
+                fds: [],
+                next_seed: 1,
+                commits: 0,
+            }
+            st.committed_blocks = rebuild_committed_set(st)
+            return st
+        }
+    }
+
+    // Blank/unformatted disk: initialize with root directory `/` and commit generation 1.
+    let now_ns = std.sys.Clock.wall().ns
+    let entries: Map<str, FsNode> = Map.new()
+    entries.insert("/", FsNode {
+        inode: 1,
+        kind: KIND_DIR,
+        mode: 0o755,
+        mtime_ns: now_ns,
+        len: 0,
+        link_target: "",
+        blocks: [],
+    })
+    let st = DiskFsState {
+        total_blocks,
+        generation: 0,
+        meta_start: FIRST_DATA_BLOCK,
+        meta_blocks: 0,
+        next_inode: 2,
+        entries,
+        cache: Map.new(),
+        dirty_inodes: Set.new(),
+        committed_blocks: Set.new(),
+        dirty: true,
+        fds: [],
+        next_seed: 1,
+        commits: 0,
+    }
+    st.commit()?
+    st
+}
+
+pub fn DiskFsState.stats(st: DiskFsState) -> DiskFsStats {
+    let files: u64 = 0
+    for k in st.entries.keys() {
+        if st.entries.get_view(k) is .Some(n) {
+            if n.kind == KIND_FILE { files += 1 }
+        }
+    }
+    DiskFsStats {
+        total_blocks: st.total_blocks,
+        used_blocks: st.committed_blocks.len() + 2,
+        generation: st.generation,
+        file_count: files,
+        commits: st.commits,
+    }
+}
+
+priv fn load_file_bytes(mut st: DiskFsState, path: str) -> std.bytes.Bytes needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let norm = normalize_path(path)
+    let node = st.entries.get_cloned(norm) ?? fail io_err(.NotFound, path)
+    if node.kind == KIND_DIR { fail io_err(.IsDir, path) }
+    if st.cache.get_cloned(node.inode) is .Some(cached) {
+        return cached
+    }
+    let out = std.bytes.Bytes.with_capacity(node.len)
+    let rem = node.len
+    for b in node.blocks {
+        let blk = read_block(b) catch { _ => fail blk_io_err(path) }
+        let take = if rem > BLOCK_SIZE { BLOCK_SIZE } else { rem }
+        out.push_bytes(blk[0..take])
+        rem -= take
+    }
+    st.cache.insert(node.inode, out.clone())
+    out
+}
+
+priv fn node_to_stat(node: FsNode) -> std.sys.Stat {
+    let kind: std.sys.FileKind = match node.kind {
+        0 => .File,
+        1 => .Dir,
+        2 => .Symlink,
+        _ => .Other,
+    }
+    let ts = std.time.Timestamp { ns: node.mtime_ns }
+    std.sys.Stat {
+        kind,
+        len: node.len,
+        modified: ts,
+        inode: node.inode,
+        inode_hi: 0,
+        mode: node.mode,
+        dev: 1,
+        changed: ts,
+    }
+}
+
+priv fn ensure_parent_exists(st: DiskFsState, norm: str, orig: str) fails { std.sys.IoError } {
+    let p = parent_of(norm)
+    if st.entries.get_view(p) is .Some(n) {
+        if n.kind != KIND_DIR { fail io_err(.NotDir, orig) }
+    } else {
+        fail io_err(.NotFound, orig)
+    }
+}
+
+priv fn alloc_fd(mut st: DiskFsState, entry: OpenFd) -> i32 {
+    for i in 0..st.fds.len() {
+        if st.fds[i] is .None {
+            st.fds[i] = .Some(entry.clone())
+            return (i + 100).to_i32()
+        }
+    }
+    let id = (st.fds.len() + 100).to_i32()
+    st.fds.push(.Some(entry.clone()))
+    id
+}
+
+priv fn fd_slot(raw: i32) -> Option<u64> {
+    if raw < 100 { .None } else { .Some((raw - 100).to_u64()) }
+}
+
+priv fn get_fd(st: DiskFsState, fd: std.os.Fd) -> OpenFd fails { std.sys.IoError } {
+    let raw = fd.borrow().raw_fd()
+    let .Some(slot) = fd_slot(raw) else { fail io_err(.Invalid, "") }
+    if slot >= st.fds.len() { fail io_err(.Invalid, "") }
+    let .Some(entry) = st.fds[slot].clone() else { fail io_err(.Invalid, "") }
+    entry
+}
+
+priv fn find_path_by_inode(st: DiskFsState, ino: u64) -> Option<str> {
+    for k in st.entries.keys() {
+        if st.entries.get_view(k) is .Some(n) {
+            if n.inode == ino { return .Some(k.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn os_path_to_str(p: std.path.OsPath) -> str fails { std.sys.IoError } {
+    p.to_str() catch { _ => fail io_err(.Invalid, p.to_str_lossy()) }
+}
+
+priv fn fs_open_impl(mut st: DiskFsState, path: str, how: std.sys.OpenHow, mode: u32, now_ns: i64) -> i32 needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let norm = normalize_path(path)
+    let want_create = match how {
+        .ReadWriteCreate | .ReadWriteCreateNoFollow | .ReadCreate | .Truncate | .Append | .CreateNew | .ReadWriteCreateNew | .ReadWriteCreateTrunc => true,
+        _ => false,
+    }
+    let want_excl = match how {
+        .CreateNew | .ReadWriteCreateNew => true,
+        _ => false,
+    }
+    let want_trunc = match how {
+        .Truncate | .ReadWriteCreateTrunc => true,
+        _ => false,
+    }
+    let readable = match how {
+        .WriteOnly | .WriteOnlyNoFollow => false,
+        _ => true,
+    }
+    let writable = match how {
+        .Read | .ReadNonBlock | .ReadNonBlockNoFollow | .ReadCreate => false,
+        _ => true,
+    }
+    let append = how is .Append
+
+    if st.entries.get_cloned(norm) is .Some(existing) {
+        if want_excl { fail io_err(.Exists, path) }
+        if existing.kind == KIND_DIR {
+            if writable || want_trunc { fail io_err(.IsDir, path) }
+            return alloc_fd(mut st, OpenFd { path: norm, inode: existing.inode, pos: 0, readable: true, writable: false, append: false })
+        }
+        if want_trunc {
+            st.cache.insert(existing.inode, std.bytes.Bytes.new())
+            st.dirty_inodes.insert(existing.inode)
+            st.dirty = true
+            existing.len = 0
+            existing.mtime_ns = now_ns
+            st.entries.insert(norm.clone(), existing.clone())
+        }
+        let start_pos = if append { existing.len } else { 0 }
+        return alloc_fd(mut st, OpenFd { path: norm, inode: existing.inode, pos: start_pos, readable, writable, append })
+    }
+
+    if !want_create {
+        fail io_err(.NotFound, path)
+    }
+    ensure_parent_exists(st, norm, path)?
+    let ino = st.next_inode
+    st.next_inode += 1
+    let node = FsNode {
+        inode: ino,
+        kind: KIND_FILE,
+        mode: (mode & 0o7777).to_u16(),
+        mtime_ns: now_ns,
+        len: 0,
+        link_target: "",
+        blocks: [],
+    }
+    st.entries.insert(norm.clone(), node)
+    st.cache.insert(ino, std.bytes.Bytes.new())
+    st.dirty_inodes.insert(ino)
+    st.dirty = true
+    alloc_fd(mut st, OpenFd { path: norm, inode: ino, pos: 0, readable, writable, append })
+}
+
+priv fn fs_write_file_impl(mut st: DiskFsState, path: str, bytes: [u8], now_ns: i64) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let norm = normalize_path(path)
+    ensure_parent_exists(st, norm, path)?
+    let buf = std.bytes.Bytes.with_capacity(bytes.len())
+    buf.push_bytes(bytes)
+    if st.entries.get_cloned(norm) is .Some(existing) {
+        if existing.kind == KIND_DIR { fail io_err(.IsDir, path) }
+        existing.len = bytes.len()
+        existing.mtime_ns = now_ns
+        st.cache.insert(existing.inode, move buf)
+        st.dirty_inodes.insert(existing.inode)
+        st.entries.insert(norm, existing)
+    } else {
+        let ino = st.next_inode
+        st.next_inode += 1
+        st.cache.insert(ino, move buf)
+        st.dirty_inodes.insert(ino)
+        st.entries.insert(norm, FsNode {
+            inode: ino,
+            kind: KIND_FILE,
+            mode: 0o644,
+            mtime_ns: now_ns,
+            len: bytes.len(),
+            link_target: "",
+            blocks: [],
+        })
+    }
+    st.dirty = true
+    st.commit()?
+}
+
+priv fn fs_list_impl(st: DiskFsState, dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+    let norm = normalize_path(dir)
+    let node = st.entries.get_cloned(norm) ?? fail io_err(.NotFound, dir)
+    if node.kind != KIND_DIR { fail io_err(.NotDir, dir) }
+    let out: Vec<std.sys.DirEntry> = []
+    for k in st.entries.keys() {
+        if k == norm { continue }
+        if parent_of(k) == norm {
+            if st.entries.get_view(k) is .Some(child) {
+                let name = base_of(k)
+                let kind: std.sys.FileKind = match child.kind {
+                    0 => .File,
+                    1 => .Dir,
+                    2 => .Symlink,
+                    _ => .Other,
+                }
+                let hidden = name.len() > 0 && name.byte(0) == '.'
+                out.push(std.sys.DirEntry { name, kind, hidden })
+            }
+        }
+    }
+    out
+}
+
+priv fn fs_remove_impl(mut st: DiskFsState, path: str) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let norm = normalize_path(path)
+    if norm == "/" { fail io_err(.Denied, path) }
+    let node = st.entries.get_cloned(norm) ?? fail io_err(.NotFound, path)
+    if node.kind == KIND_DIR {
+        let kids = fs_list_impl(st, norm)?
+        if kids.len() > 0 { fail io_err(.NotEmpty, path) }
+    }
+    let _ = st.entries.remove(norm)
+    let _ = st.cache.remove(node.inode)
+    let _ = st.dirty_inodes.remove(node.inode)
+    st.dirty = true
+    st.commit()?
+}
+
+priv fn fs_rename_impl(mut st: DiskFsState, from: str, to: str) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let nf = normalize_path(from)
+    let nt = normalize_path(to)
+    let node = st.entries.get_cloned(nf) ?? fail io_err(.NotFound, from)
+    ensure_parent_exists(st, nt, to)?
+    if nf == nt { return }
+    let _ = st.entries.remove(nf)
+    st.entries.insert(nt.clone(), node)
+    // Update open fds that pointed to `nf`.
+    for i in 0..st.fds.len() {
+        if st.fds[i] is .Some(f) {
+            if f.path == nf {
+                st.fds[i] = .Some(OpenFd { path: nt.clone(), ..f })
+            }
+        }
+    }
+    st.dirty = true
+    st.commit()?
+}
+
+priv fn fs_mkdir_impl(mut st: DiskFsState, path: str, mode: u32, now_ns: i64) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let norm = normalize_path(path)
+    if st.entries.contains(norm) { fail io_err(.Exists, path) }
+    ensure_parent_exists(st, norm, path)?
+    let ino = st.next_inode
+    st.next_inode += 1
+    st.entries.insert(norm, FsNode {
+        inode: ino,
+        kind: KIND_DIR,
+        mode: (mode & 0o7777).to_u16(),
+        mtime_ns: now_ns,
+        len: 0,
+        link_target: "",
+        blocks: [],
+    })
+    st.dirty = true
+    st.commit()?
+}
+
+priv fn fs_mkdir_all_impl(mut st: DiskFsState, path: str, now_ns: i64) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let norm = normalize_path(path)
+    if norm == "/" { return }
+    let cur = std.bytes.Bytes.new()
+    let created = false
+    for seg in norm.split("/") {
+        if seg.len() == 0 { continue }
+        cur.push_byte('/')
+        cur.push_str(seg)
+        let sub = cur.to_str() ?? "/"
+        if st.entries.get_view(sub) is .Some(n) {
+            if n.kind != KIND_DIR { fail io_err(.NotDir, path) }
+        } else {
+            let ino = st.next_inode
+            st.next_inode += 1
+            st.entries.insert(sub, FsNode {
+                inode: ino,
+                kind: KIND_DIR,
+                mode: 0o755,
+                mtime_ns: now_ns,
+                len: 0,
+                link_target: "",
+                blocks: [],
+            })
+            created = true
+        }
+    }
+    if created {
+        st.dirty = true
+        st.commit()?
+    }
+}
+
+priv fn fs_write_at_impl(mut st: DiskFsState, fd: std.os.Fd, at: u64, bytes: [u8], now_ns: i64) -> u64 needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let entry = get_fd(st, fd)?
+    if !entry.writable { fail io_err(.Invalid, entry.path) }
+    let path = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+    let node = st.entries.get_cloned(path) ?? fail io_err(.NotFound, path)
+    if node.kind == KIND_DIR { fail io_err(.IsDir, path) }
+    let data = load_file_bytes(mut st, path)?
+    let end = at + bytes.len()
+    if end > data.len() {
+        data.resize(end, 0)
+    }
+    if bytes.len() > 0 {
+        data.copy_from_slice(at, bytes, 0, bytes.len())
+    }
+    node.len = data.len()
+    node.mtime_ns = now_ns
+    st.cache.insert(node.inode, move data)
+    st.dirty_inodes.insert(node.inode)
+    st.entries.insert(path, node)
+    st.dirty = true
+    bytes.len()
+}
+
+/// Persistent `std.sys.Fs` layer backed by a boxed `DiskFsState` over `kernel.blk.BlockDevice`.
+pub layer DiskFs(fs_box: u64): std.sys.Fs needs { kernel.blk.BlockDevice, std.sys.Clock } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let b = load_file_bytes(mut st, path)?
+            b.into_vec()
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let b = load_file_bytes(mut st, path)?
+            b.into_vec()
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => into.push_bytes(v), .Err(e) => fail e }
+    }
+
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try load_file_bytes(mut st, path)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        let b = match move res { .Ok(v) => v, .Err(e) => fail e }
+        b.to_str()?
+    }
+
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_write_file_impl(mut st, path, bytes, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_list_impl(st, dir)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_list_impl(st, dir)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res {
+            .Ok(entries) => std.os.DirListing { entries, invalid: [] },
+            .Err(e) => fail e,
+        }
+    }
+
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let norm = normalize_path(path)
+        let res: Result<std.sys.Stat, std.sys.IoError> = if st.entries.get_cloned(norm) is .Some(n) {
+            .Ok(node_to_stat(n))
+        } else {
+            .Err(io_err(.NotFound, path))
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            let node = st.entries.get_cloned(p) ?? fail io_err(.NotFound, p)
+            node_to_stat(node)
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn remove(path: str) fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_remove_impl(mut st, path)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_rename_impl(mut st, from, to)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_mkdir_impl(mut st, path, mode, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn read_link(path: str) -> str fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let norm = normalize_path(path)
+        let res: Result<str, std.sys.IoError> = if st.entries.get_cloned(norm) is .Some(n) {
+            if n.kind == KIND_SYMLINK { .Ok(n.link_target) } else { .Err(io_err(.Invalid, path)) }
+        } else {
+            .Err(io_err(.NotFound, path))
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let norm = normalize_path(path)
+        let res: Result<str, std.sys.IoError> = if st.entries.contains(norm) { .Ok(norm) } else { .Err(io_err(.NotFound, path)) }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let yes = st.entries.contains(normalize_path(path))
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        yes
+    }
+
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_mkdir_all_impl(mut st, path, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let norm = normalize_path(path)
+            if norm == "/" { fail io_err(.Denied, path) }
+            let prefix = "$norm/"
+            let to_del: Vec<str> = []
+            for k in st.entries.keys() {
+                if k == norm || k.starts_with(prefix) {
+                    to_del.push(k.clone())
+                }
+            }
+            for k in to_del {
+                if st.entries.remove(k) is .Some(n) {
+                    let _ = st.cache.remove(n.inode)
+                    let _ = st.dirty_inodes.remove(n.inode)
+                }
+            }
+            st.dirty = true
+            st.commit()?
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_open_impl(mut st, path, how, 0o644, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(raw) => std.os.from_raw(raw), .Err(e) => fail e }
+    }
+
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            if !entry.readable { fail io_err(.Invalid, entry.path) }
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            let data = load_file_bytes(mut st, p)?
+            let out = std.bytes.Bytes.new()
+            if entry.pos < data.len() {
+                out.push_bytes(data.view_range(entry.pos, data.len()))
+                let raw = fd.borrow().raw_fd()
+                if fd_slot(raw) is .Some(slot) {
+                    st.fds[slot] = .Some(OpenFd { pos: data.len(), ..entry })
+                }
+            }
+            out.into_vec()
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res {
+            .Ok(v) => {
+                let n = v.len()
+                into.push_bytes(v)
+                n
+            }
+            .Err(e) => fail e,
+        }
+    }
+
+    fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            if !entry.readable { fail io_err(.Invalid, entry.path) }
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            let data = load_file_bytes(mut st, p)?
+            let out = std.bytes.Bytes.new()
+            if entry.pos < data.len() && max_bytes > 0 {
+                let avail = data.len() - entry.pos
+                let take = if avail > max_bytes { max_bytes } else { avail }
+                out.push_bytes(data.view_range(entry.pos, entry.pos + take))
+                let raw = fd.borrow().raw_fd()
+                if fd_slot(raw) is .Some(slot) {
+                    st.fds[slot] = .Some(OpenFd { pos: entry.pos + take, ..entry })
+                }
+            }
+            out.into_vec()
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res {
+            .Ok(v) => {
+                let n = v.len()
+                into.push_bytes(v)
+                n
+            }
+            .Err(e) => fail e,
+        }
+    }
+
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            if !entry.writable { fail io_err(.Invalid, entry.path) }
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            let node = st.entries.get_cloned(p) ?? fail io_err(.NotFound, p)
+            if node.kind == KIND_DIR { fail io_err(.IsDir, p) }
+            let at = if entry.append { node.len } else { entry.pos }
+            let wrote = fs_write_at_impl(mut st, fd, at, bytes, now_ns)?
+            let raw = fd.borrow().raw_fd()
+            if fd_slot(raw) is .Some(slot) {
+                st.fds[slot] = .Some(OpenFd { pos: at + wrote, ..entry })
+            }
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn sync(fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let _ = get_fd(st, fd)?
+            if st.dirty { st.commit()? }
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn lock(fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try { let _ = get_fd(st, fd)? }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            let node = st.entries.get_cloned(p) ?? fail io_err(.NotFound, p)
+            node.len
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            if !entry.readable { fail io_err(.Invalid, entry.path) }
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            let data = load_file_bytes(mut st, p)?
+            let out = std.bytes.Bytes.new()
+            if at < data.len() && len > 0 {
+                let avail = data.len() - at
+                let take = if avail > len { len } else { avail }
+                out.push_bytes(data.view_range(at, at + take))
+            }
+            out.into_vec()
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res {
+            .Ok(v) => {
+                let n = v.len()
+                into.push_bytes(v)
+                n
+            }
+            .Err(e) => fail e,
+        }
+    }
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_write_at_impl(mut st, fd, at, bytes, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(n) => n, .Err(e) => fail e }
+    }
+
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            if !entry.writable { fail io_err(.Invalid, entry.path) }
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            let node = st.entries.get_cloned(p) ?? fail io_err(.NotFound, p)
+            if node.kind == KIND_DIR { fail io_err(.IsDir, p) }
+            let data = load_file_bytes(mut st, p)?
+            if len < data.len() {
+                data.truncate(len)
+            } else if len > data.len() {
+                data.resize(len, 0)
+            }
+            node.len = len
+            node.mtime_ns = now_ns
+            st.cache.insert(node.inode, move data)
+            st.dirty_inodes.insert(node.inode)
+            st.entries.insert(p, node)
+            st.dirty = true
+            st.commit()?
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn temp_seed(_leaf: str) -> (i32, u64) {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let s = st.next_seed
+        st.next_seed += 1
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        (1, s)
+    }
+
+    fn copy_file_with(from: str, to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let data = load_file_bytes(mut st, from)?
+            let n = data.len()
+            fs_write_file_impl(mut st, to, data.view_of(), now_ns)?
+            n
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(n) => n, .Err(e) => fail e }
+    }
+
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+
+    fn allow_native_child_mutations(_dir: std.os.Fd) -> bool { false }
+
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let raw = std.os.into_raw(move fd)
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let .Some(slot) = fd_slot(raw) else { fail io_err(.Invalid, "") }
+            if slot >= st.fds.len() || st.fds[slot] is .None { fail io_err(.Invalid, "") }
+            st.fds[slot] = .None
+            if st.dirty { st.commit()? }
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_open_impl(mut st, p, how, mode, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(raw) => std.os.from_raw(raw), .Err(e) => fail e }
+    }
+
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let b = load_file_bytes(mut st, p)?
+            b.into_vec()
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => into.push_bytes(v), .Err(e) => fail e }
+    }
+
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_write_file_impl(mut st, p, bytes, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let norm = normalize_path(p)
+        let res: Result<std.sys.Stat, std.sys.IoError> = if st.entries.get_cloned(norm) is .Some(n) { .Ok(node_to_stat(n)) } else { .Err(io_err(.NotFound, p)) }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let norm = normalize_path(p)
+        let res: Result<std.sys.Stat, std.sys.IoError> = if st.entries.get_cloned(norm) is .Some(n) { .Ok(node_to_stat(n)) } else { .Err(io_err(.NotFound, p)) }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let yes = st.entries.contains(normalize_path(p))
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        yes
+    }
+
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_remove_impl(mut st, p)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let f = os_path_to_str(from)?
+        let t = os_path_to_str(to)?
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_rename_impl(mut st, f, t)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let f = os_path_to_str(from)?
+        let t = os_path_to_str(to)?
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let data = load_file_bytes(mut st, f)?
+            fs_write_file_impl(mut st, t, data.view_of(), now_ns)?
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn symlink(target: str, link: str) fails { std.sys.IoError } {
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let norm = normalize_path(link)
+            if st.entries.contains(norm) { fail io_err(.Exists, link) }
+            ensure_parent_exists(st, norm, link)?
+            let ino = st.next_inode
+            st.next_inode += 1
+            st.entries.insert(norm, FsNode {
+                inode: ino,
+                kind: KIND_SYMLINK,
+                mode: 0o777,
+                mtime_ns: now_ns,
+                len: target.len(),
+                link_target: target.clone(),
+                blocks: [],
+            })
+            st.dirty = true
+            st.commit()?
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let now_ns = std.sys.Clock.wall().ns
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try fs_mkdir_impl(mut st, p, mode, now_ns)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try { if st.dirty { st.commit()? } }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+
+    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } {
+        let p = os_path_to_str(path)?
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try load_file_bytes(mut st, p)
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(b) => std.ReadMap.from_bytes(move b), .Err(e) => fail e }
+    }
+
+    fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            load_file_bytes(mut st, p)?
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(b) => std.ReadMap.from_bytes(move b), .Err(e) => fail e }
+    }
+
+    fn mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } {
+        let st = std.hot.box_take<DiskFsState>(fs_box)
+        let res = try {
+            let entry = get_fd(st, fd)?
+            let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
+            load_file_bytes(mut st, p)?
+        }
+        std.hot.box_put<DiskFsState>(fs_box, move st)
+        match move res { .Ok(b) => std.SharedReadMap.from_bytes(move b), .Err(e) => fail e }
+    }
+}
+
+// ---- Unit tests --------------------------------------------------------------------------------
+
+test "DiskFs persists files across fresh remount and survives torn superblock crash" {
+    // 2 MiB in-memory block device (4096 sectors = 512 blocks of 4 KiB).
+    let mem_box = std.hot.box_new<kernel.blk.MemBlockState>(kernel.blk.MemBlockState.new(4096))
+    defer std.hot.box_drop<kernel.blk.MemBlockState>(mem_box)
+
+    provide { kernel.blk.MemBlock(mem_box), std.sys.Clock.Fixed } {
+        // Boot 1: format and write two versions.
+        let fs1_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs1_box) } {
+            std.sys.Fs.write("/hello.txt", b"generation-one")?
+            std.sys.Fs.make_dir_all("/data/sub")?
+            std.sys.Fs.write("/data/sub/note.txt", b"v2-payload")?
+        }
+        let gen_after_boot1 = std.hot.with_box<DiskFsState, u64>(fs1_box) { s => s.generation }
+        assert gen_after_boot1 >= 3
+        std.hot.box_drop<DiskFsState>(fs1_box)
+
+        // Boot 2: fresh mount from the same raw sectors reads back everything.
+        let fs2_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs2_box) } {
+            assert std.sys.Fs.read_text("/hello.txt")? == "generation-one"
+            assert std.sys.Fs.read_text("/data/sub/note.txt")? == "v2-payload"
+            // Overwrite `/hello.txt` -> advances generation to the opposite superblock slot.
+            std.sys.Fs.write("/hello.txt", b"generation-two")?
+        }
+        let latest_gen = std.hot.with_box<DiskFsState, u64>(fs2_box) { s => s.generation }
+        assert latest_gen == gen_after_boot1 + 1
+        std.hot.box_drop<DiskFsState>(fs2_box)
+
+        // Simulate a torn write corrupting the latest superblock slot (`latest_gen % 2`).
+        let torn_slot = latest_gen % 2
+        let corrupt = std.bytes.Bytes.zeroed(512)
+        corrupt.put_u64_le(0, SUPER_MAGIC)
+        corrupt.put_u32_le(52, 0xDEAD_BEEF) // bad CRC32
+        kernel.blk.BlockDevice.write_sectors(torn_slot * SECTORS_PER_BLOCK, corrupt.view_of())?
+
+        // Boot 3: recovery transparently falls back to the intact previous generation!
+        let fs3_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs3_box) } {
+            assert std.sys.Fs.read_text("/hello.txt")? == "generation-one"
+            assert std.sys.Fs.read_text("/data/sub/note.txt")? == "v2-payload"
+        }
+        let recovered_gen = std.hot.with_box<DiskFsState, u64>(fs3_box) { s => s.generation }
+        assert recovered_gen == gen_after_boot1
+        std.hot.box_drop<DiskFsState>(fs3_box)
+    }
+}
+
+test "DiskFs runs packages/crypt on SQLite and persists crypt.db across two boots" {
+    let mem_box = std.hot.box_new<kernel.blk.MemBlockState>(kernel.blk.MemBlockState.new(4096))
+    defer std.hot.box_drop<kernel.blk.MemBlockState>(mem_box)
+
+    provide { kernel.blk.MemBlock(mem_box), std.sys.Clock.Fixed } {
+        // Boot 1: open `/crypt.db`, create a card, patch it, close.
+        let fs1_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs1_box) } {
+            let m1 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m1)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m1) } {
+                let _ = crypt.patch("cards", "c1", std.json.Value.parse(r#"{"title":"Boot1","col":"todo"}"#) ?? std.json.Value.Null, crypt.By { who: "me" })?
+                let _ = crypt.patch("cards", "c1", std.json.Value.parse(r#"{"col":"done"}"#) ?? std.json.Value.Null, crypt.By { who: "agent" })?
+            }
+        }
+        std.hot.box_drop<DiskFsState>(fs1_box)
+
+        // Boot 2: fresh DiskFs mount + fresh SQLite + fresh crypt Mind reads persisted state!
+        let fs2_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs2_box) } {
+            let m2 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m2)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m2) } {
+                let all = crypt.all("cards")?
+                assert all.len() == 1
+                let got = (crypt.get("cards", "c1")? ?? std.json.Value.Null).encode()
+                assert got.contains("Boot1")
+                assert got.contains("done")
+                assert crypt.history(10)?.len() == 2
+            }
+        }
+        std.hot.box_drop<DiskFsState>(fs2_box)
+    }
+}

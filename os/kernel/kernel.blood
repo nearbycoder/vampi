@@ -2,8 +2,9 @@
 /// still runs.
 namespace kernel
 
-/// What Blood cannot say itself: port I/O, control registers and the time stamp counter.
-shareable extern service Cpu {
+/// What Blood cannot say itself: port I/O, control registers, volatile MMIO, memory barriers,
+/// DMA allocation, RDRAND, PVH cmdline, and the time stamp counter.
+pub shareable extern service Cpu {
     fn out(port: u16, value: u8) = "vampi_port_out"
     fn in_(port: u16) -> u8 = "vampi_port_in"
     fn page_root() -> u64 = "vampi_page_root"
@@ -11,6 +12,26 @@ shareable extern service Cpu {
     fn mono_ns() -> u64 = "vampi_mono_ns"
     fn wall_ns() -> i64 = "vampi_wall_ns"
     fn mmio_write(at: u64, value: u32) = "vampi_mmio_write"
+    fn mmio_read8(at: u64) -> u8 = "vampi_mmio_read8"
+    fn mmio_write8(at: u64, value: u8) = "vampi_mmio_write8"
+    fn mmio_read16(at: u64) -> u16 = "vampi_mmio_read16"
+    fn mmio_write16(at: u64, value: u16) = "vampi_mmio_write16"
+    fn mmio_read32(at: u64) -> u32 = "vampi_mmio_read32"
+    fn mmio_write32(at: u64, value: u32) = "vampi_mmio_write32"
+    fn mmio_read64(at: u64) -> u64 = "vampi_mmio_read64"
+    fn mmio_write64(at: u64, value: u64) = "vampi_mmio_write64"
+    fn mb() = "vampi_mb"
+    fn rmb() = "vampi_rmb"
+    fn wmb() = "vampi_wmb"
+    fn pause() = "vampi_cpu_pause"
+    fn dma_alloc(size: u64, align: u64) -> u64 = "vampi_dma_alloc"
+    fn has_rdrand() -> u8 = "vampi_has_rdrand"
+    fn rdrand_pull() -> u8 = "vampi_rdrand_pull"
+    fn rdrand_val() -> u64 = "vampi_rdrand_val"
+    fn cmdline_ptr() -> u64 = "vampi_cmdline_ptr"
+    fn cmdline_len() -> u64 = "vampi_cmdline_len"
+    fn state_get() -> u64 = "vampi_state_get"
+    fn state_set(v: u64) = "vampi_state_set"
     fn interrupts(on: bool) = "vampi_interrupts"
     fn ticks() -> u64 = "vampi_ticks"
     @c_symbol("vampi_on_tick") fn tick_handler() -> std.ffi.CFn<(u64) -> u64>
@@ -38,6 +59,34 @@ layer KernelClock: std.sys.Clock needs { Cpu } {
         while Cpu.mono_ns() < end {}
     }
 }
+
+/// Hardware volatile MMIO transport backed by C/asm shims in `os/shims.c`.
+layer HardwareMmio: kernel.virtio.Mmio needs { Cpu } {
+    fn read8(addr: u64) -> u8 { Cpu.mmio_read8(addr) }
+    fn write8(addr: u64, val: u8) { Cpu.mmio_write8(addr, val) }
+    fn read16(addr: u64) -> u16 { Cpu.mmio_read16(addr) }
+    fn write16(addr: u64, val: u16) { Cpu.mmio_write16(addr, val) }
+    fn read32(addr: u64) -> u32 { Cpu.mmio_read32(addr) }
+    fn write32(addr: u64, val: u32) { Cpu.mmio_write32(addr, val) }
+    fn read64(addr: u64) -> u64 { Cpu.mmio_read64(addr) }
+    fn write64(addr: u64, val: u64) { Cpu.mmio_write64(addr, val) }
+    fn mb() { Cpu.mb() }
+    fn rmb() { Cpu.rmb() }
+    fn wmb() { Cpu.wmb() }
+    fn pause() { Cpu.pause() }
+    fn dma_alloc(size: u64, align: u64) -> u64 { Cpu.dma_alloc(size, align) }
+}
+
+/// Hardware RDRAND + monotonic clock entropy fallback.
+layer HardwareEntropy: kernel.rng.EntropyHardware needs { Cpu } {
+    fn has_rdrand() -> bool { Cpu.has_rdrand() != 0 }
+    fn rdrand_u64() -> Option<u64> {
+        if Cpu.rdrand_pull() != 0 { .Some(Cpu.rdrand_val()) } else { .None }
+    }
+    fn mono_ns() -> u64 { Cpu.mono_ns() }
+}
+
+// ---- Stage 0 steps (unchanged behavior) --------------------------------------------------------
 
 @export("vampi_step_hello") pub fn hello() { provide { Cpu } { say("Vampi wakes") } }
 
@@ -167,4 +216,340 @@ const HUGE: u64 = 0x80
 @export("vampi_step_trap") pub fn trap(n: u64) -> u64 {
     let xs: Vec<u64> = [1, 2, 3]
     xs[n]
+}
+
+// ---- Stage 1 steps: VirtIO discovery, RNG, persistent DiskFs + crypt, VirtIO-Net + HTTP --------
+
+priv struct KernelState {
+    cmdline: str
+    devices_found: u64
+    blk_base: Option<u64>
+    rng_base: Option<u64>
+    net_base: Option<u64>
+    blk_sectors: u64
+    fs_generation: u64
+    fs_files: u64
+    rng_source: str
+    pairing_code: str
+    cards: u64
+    history: u64
+}
+
+priv fn ensure_state() -> u64 needs { Cpu } {
+    let existing = Cpu.state_get()
+    if existing != 0 { return existing }
+    let st = KernelState {
+        cmdline: "",
+        devices_found: 0,
+        blk_base: .None,
+        rng_base: .None,
+        net_base: .None,
+        blk_sectors: 0,
+        fs_generation: 0,
+        fs_files: 0,
+        rng_source: "none",
+        pairing_code: "",
+        cards: 0,
+        history: 0,
+    }
+    let id = std.hot.box_new<KernelState>(move st)
+    Cpu.state_set(id)
+    id
+}
+
+priv fn read_cmdline() -> str needs { Cpu } {
+    let ptr = Cpu.cmdline_ptr()
+    let len = Cpu.cmdline_len()
+    if ptr == 0 || len == 0 { return "" }
+    let b = std.bytes.Bytes.with_capacity(len)
+    for i in 0..len {
+        b.push_byte(Cpu.mmio_read8(ptr + i))
+    }
+    b.to_str() ?? ""
+}
+
+priv fn format_hex(v: u64) -> str {
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(18)
+    out.push_str("0x")
+    let started = false
+    for k in 0..16 {
+        let shift = (15 - k) * 4
+        let nib = (v >> shift) & 0xF
+        if nib != 0 || started || k == 15 {
+            started = true
+            out.push_byte(hex.byte(nib))
+        }
+    }
+    out.to_str() ?? "0x0"
+}
+
+priv fn cmdline_u64(cmdline: str, key: str) -> Option<u64> {
+    for tok in cmdline.split(" ") {
+        if tok.starts_with(key) {
+            let owned = tok.clone()
+            let val = owned[key.len()..].clone()
+            return kernel.virtio.parse_dec(val)
+        }
+    }
+    .None
+}
+
+/// Discovers VirtIO-MMIO v2 devices from the PVH boot command line (or default MMIO window).
+@export("vampi_step_virtio") pub fn step_virtio() {
+    provide { Cpu, HardwareMmio } {
+        let state_box = ensure_state()
+        let cmdline = read_cmdline()
+        let devs = kernel.virtio.discover(cmdline)
+
+        let summary = std.bytes.Bytes.new()
+        let blk_base: Option<u64> = .None
+        let rng_base: Option<u64> = .None
+        let net_base: Option<u64> = .None
+        for i in 0..devs.len() {
+            let d = devs[i]
+            if i > 0 { summary.push_str(", ") }
+            summary.push_str(kernel.virtio.device_name(d.device_id))
+            summary.push_byte('@')
+            summary.push_str(format_hex(d.base))
+            if d.device_id == kernel.virtio.DEV_BLK && blk_base is .None { blk_base = .Some(d.base) }
+            if d.device_id == kernel.virtio.DEV_RNG && rng_base is .None { rng_base = .Some(d.base) }
+            if d.device_id == kernel.virtio.DEV_NET && net_base is .None { net_base = .Some(d.base) }
+        }
+
+        let count = devs.len()
+        std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
+            st.cmdline = cmdline.clone()
+            st.devices_found = count
+            st.blk_base = blk_base
+            st.rng_base = rng_base
+            st.net_base = net_base
+        }
+        let names = summary.to_str() ?? ""
+        say("virtio: discovered $count device(s): $names")
+    }
+}
+
+/// Initializes VirtIO-RNG (with RDRAND fallback) and proves `std.sys.Random` for pairing codes
+/// and bearer tokens.
+@export("vampi_step_rng") pub fn step_rng() {
+    provide { Cpu, HardwareMmio, HardwareEntropy } {
+        let state_box = ensure_state()
+        let rng_base = std.hot.with_box<KernelState, Option<u64>>(state_box) { st => st.rng_base }
+        let rng_state = kernel.rng.KernelRngState.init(rng_base)
+        let src = rng_state.source.clone()
+        let rng_box = std.hot.box_new<kernel.rng.KernelRngState>(move rng_state)
+        defer std.hot.box_drop<kernel.rng.KernelRngState>(rng_box)
+
+        provide { kernel.rng.KernelRandom(rng_box) } {
+            try {
+                let code = kernel.rng.pairing_code()?
+                let tok1 = kernel.rng.bearer_token(32)?
+                let tok2 = kernel.rng.bearer_token(32)?
+                let unique = tok1 != tok2
+                std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
+                    st.rng_source = src.clone()
+                    st.pairing_code = code.clone()
+                }
+                say("rng: source=$src pairing=$code token_len=${tok1.len()} unique=$unique")
+            } catch { _ => say("rng: failed") }
+        }
+    }
+}
+
+/// Mounts the crash-safe `DiskFs` over VirtIO-Blk and runs `packages/crypt` on `/crypt.db`.
+/// On boot 1 (fresh disk), writes a card and flushes; on boot 2+, reopens and verifies persistence!
+@export("vampi_step_disk") pub fn step_disk() {
+    provide { Cpu, KernelClock, HardwareMmio } {
+        let state_box = ensure_state()
+        let blk_opt = std.hot.with_box<KernelState, Option<u64>>(state_box) { st => st.blk_base }
+        let .Some(base) = blk_opt else {
+            say("disk: skipped (no virtio-blk device)")
+            return
+        }
+
+        let dev = kernel.blk.VirtioBlk.init(base) catch {
+            e => { say("disk: init failed: ${e.msg}"); return }
+        }
+        let sectors = dev.sectors
+        let dev_box = std.hot.box_new<kernel.blk.VirtioBlk>(move dev)
+        defer std.hot.box_drop<kernel.blk.VirtioBlk>(dev_box)
+
+        provide { kernel.blk.VirtioBlock(dev_box) } {
+            let fs_state = kernel.diskfs.DiskFsState.mount() catch {
+                e => { say("disk: mount failed (${e.path})"); return }
+            }
+            let fs_box = std.hot.box_new<kernel.diskfs.DiskFsState>(move fs_state)
+            defer std.hot.box_drop<kernel.diskfs.DiskFsState>(fs_box)
+
+            provide { kernel.diskfs.DiskFs(fs_box) } {
+                try {
+                    let m = mind()
+                    provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m) } {
+                        let existing = crypt.all("cards")?
+                        if existing.len() == 0 {
+                            let _ = crypt.patch("cards", "persist-1", std.json.Value.parse(r#"{"title":"Survived reboot","col":"todo"}"#) ?? std.json.Value.Null, crypt.By { who: "me" })?
+                            let _ = crypt.patch("cards", "persist-1", std.json.Value.parse(r#"{"col":"done"}"#) ?? std.json.Value.Null, crypt.By { who: "agent" })?
+                            let cards = crypt.all("cards")?.len()
+                            let hist = crypt.history(10)?.len()
+                            let st_now = std.hot.with_box<kernel.diskfs.DiskFsState, kernel.diskfs.DiskFsStats>(fs_box) { s => s.stats() }
+                            std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
+                                st.blk_sectors = sectors
+                                st.fs_generation = st_now.generation
+                                st.fs_files = st_now.file_count
+                                st.cards = cards
+                                st.history = hist
+                            }
+                            say("disk: boot 1 wrote /crypt.db: $cards card, $hist changes, fs_gen=${st_now.generation}, sectors=$sectors")
+                        } else {
+                            let card_json = (crypt.get("cards", "persist-1")? ?? std.json.Value.Null).encode()
+                            let cards = existing.len()
+                            let hist = crypt.history(10)?.len()
+                            let st_now = std.hot.with_box<kernel.diskfs.DiskFsState, kernel.diskfs.DiskFsStats>(fs_box) { s => s.stats() }
+                            std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
+                                st.blk_sectors = sectors
+                                st.fs_generation = st_now.generation
+                                st.fs_files = st_now.file_count
+                                st.cards = cards
+                                st.history = hist
+                            }
+                            say("disk: boot 2 reopened /crypt.db: $cards card, $hist changes, card=$card_json, fs_gen=${st_now.generation}, sectors=$sectors")
+                        }
+                    }
+                } catch {
+                    crypt.Broken { why } => say("disk: crypt failed: $why"),
+                    _ => say("disk: crypt failed"),
+                }
+            }
+        }
+    }
+}
+
+priv fn current_status(state_box: u64) -> kernel.net.ApplianceStatus needs { Cpu } {
+    let uptime_ms = Cpu.mono_ns() / 1_000_000
+    std.hot.with_box<KernelState, kernel.net.ApplianceStatus>(state_box) { st =>
+        kernel.net.ApplianceStatus {
+            uptime_ms,
+            devices_found: st.devices_found,
+            blk_sectors: st.blk_sectors,
+            fs_generation: st.fs_generation,
+            fs_files: st.fs_files,
+            rng_source: st.rng_source.clone(),
+            pairing_code: st.pairing_code.clone(),
+            cards: st.cards,
+            history: st.history,
+        }
+    }
+}
+
+priv fn self_check_http(status: kernel.net.ApplianceStatus, mac: [u8; 6], ip: [u8; 4]) -> str {
+    let cli_mac: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]
+    let cli_ip: [u8; 4] = [172, 16, 0, 1]
+    let stack = kernel.net.NetStack.new(mac, ip, 8080)
+
+    // Craft SYN -> ACK -> GET /api/hello directly into NetStack to prove in-kernel HTTP stack.
+    let syn = make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 100, 0, kernel.net.TCP_SYN, b"")
+    let r1 = stack.on_frame(syn, status)
+    if r1.len() != 1 { return "syn failed" }
+    let srv_isn = ((r1[0][38].to_u32() << 24) | (r1[0][39].to_u32() << 16) | (r1[0][40].to_u32() << 8) | r1[0][41].to_u32())
+    let _ = stack.on_frame(make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 101, srv_isn + 1, kernel.net.TCP_ACK, b""), status)
+    let req = b"GET /api/hello HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
+    let r3 = stack.on_frame(make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 101, srv_isn + 1, kernel.net.TCP_PSH | kernel.net.TCP_ACK, req), status)
+    if r3.len() < 1 || r3[0].len() <= 54 { return "http failed" }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(r3[0][54..])
+    let full = b.to_str() ?? ""
+    // Extract JSON body after `\r\n\r\n`.
+    let parts = full.split("\r\n\r\n")
+    if parts.len() >= 2 { parts[1].clone() } else { full }
+}
+
+priv fn make_tcp_pkt(
+    src_mac: [u8; 6], dst_mac: [u8; 6],
+    src_ip: [u8; 4], dst_ip: [u8; 4],
+    sport: u16, dport: u16,
+    seq: u32, ack: u32, flags: u8, payload: [u8],
+) -> Vec<u8> {
+    let tcp = std.bytes.Bytes.new()
+    tcp.push_u16_be(sport)
+    tcp.push_u16_be(dport)
+    tcp.push_u32_be(seq)
+    tcp.push_u32_be(ack)
+    tcp.push_byte(0x50)
+    tcp.push_byte(flags)
+    tcp.push_u16_be(16384)
+    tcp.push_u16_be(0)
+    tcp.push_u16_be(0)
+    tcp.push_bytes(payload)
+    let tc = kernel.net.tcp_checksum(src_ip, dst_ip, tcp.view_of())
+    tcp.put_u16_be(16, tc)
+
+    let ip_len = (20 + tcp.len()).to_u16()
+    let out = std.bytes.Bytes.with_capacity(14 + ip_len.to_u64())
+    out.push_bytes(dst_mac)
+    out.push_bytes(src_mac)
+    out.push_u16_be(kernel.net.ETH_TYPE_IPV4)
+    out.push_byte(0x45)
+    out.push_byte(0)
+    out.push_u16_be(ip_len)
+    out.push_u16_be(1)
+    out.push_u16_be(0x4000)
+    out.push_byte(64)
+    out.push_byte(kernel.net.IP_PROTO_TCP)
+    out.push_u16_be(0)
+    out.push_bytes(src_ip)
+    out.push_bytes(dst_ip)
+    let ic = kernel.net.inet_checksum(out.view_range(14, 34))
+    out.put_u16_be(24, ic)
+    out.push_bytes(tcp.view_of())
+    out.into_vec()
+}
+
+/// Initializes VirtIO-Net, verifies the ARP/IPv4/ICMP/TCP/HTTP stack in-kernel, and when
+/// `vampi.serve=N` is present on the PVH command line, serves live HTTP traffic on 172.16.0.2:8080.
+@export("vampi_step_net") pub fn step_net() {
+    provide { Cpu, HardwareMmio } {
+        let state_box = ensure_state()
+        let net_opt = std.hot.with_box<KernelState, Option<u64>>(state_box) { st => st.net_base }
+        let cmdline = std.hot.with_box<KernelState, str>(state_box) { st => st.cmdline.clone() }
+        let ip: [u8; 4] = [172, 16, 0, 2]
+        let default_mac: [u8; 6] = [0x02, 0x56, 0x41, 0x4D, 0x50, 0x49]
+
+        if net_opt is .Some(base) {
+            let vnet = kernel.net.VirtioNet.init(base) catch {
+                e => { say("net: virtio-net init failed: ${e.msg}"); return }
+            }
+            let mac_s = kernel.net.format_mac(vnet.mac)
+            let hello_json = self_check_http(current_status(state_box), vnet.mac, ip)
+            say("net: virtio-net ready mac=$mac_s ip=172.16.0.2:8080 /api/hello=$hello_json")
+
+            let serve_target = cmdline_u64(cmdline, "vampi.serve=") ?? 0
+            if serve_target > 0 {
+                let stack = kernel.net.NetStack.new(vnet.mac, ip, 8080)
+                let garp = kernel.net.build_gratuitous_arp(vnet.mac, ip)
+                let _ = try vnet.send_frame(garp)
+                say("net: serving http://172.16.0.2:8080 (target=$serve_target, features=${format_hex(vnet.features)}, garp_tx=${vnet.tx_packets})")
+                let deadline = Cpu.mono_ns() + 8_000_000_000
+                let drain_until: u64 = 0
+                while Cpu.mono_ns() < deadline {
+                    if drain_until != 0 && Cpu.mono_ns() >= drain_until { break }
+                    if vnet.poll_rx() is .Some(frame) {
+                        let replies = stack.on_frame(frame, current_status(state_box))
+                        for rep in replies {
+                            let _ = try vnet.send_frame(rep)
+                        }
+                        if stack.http_requests >= serve_target && drain_until == 0 {
+                            drain_until = Cpu.mono_ns() + 200_000_000
+                        }
+                    } else {
+                        Cpu.pause()
+                    }
+                }
+                say("net: served ${stack.http_requests} http, ${stack.arp_replies} arp, ${stack.icmp_replies} icmp (rx=${vnet.rx_packets}, tx=${vnet.tx_packets})")
+            }
+        } else {
+            let hello_json = self_check_http(current_status(state_box), default_mac, ip)
+            say("net: loopback self-check /api/hello=$hello_json (no virtio-net device)")
+        }
+    }
 }

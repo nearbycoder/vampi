@@ -1,0 +1,233 @@
+/// VirtIO-RNG hardware entropy driver with x86 RDRAND fallback, implementing `std.sys.Random`
+/// for pairing codes and bearer tokens inside Vampi OS.
+namespace kernel.rng
+
+pub const RNG_BUF_SIZE: u64 = 256
+
+/// CPU entropy fallback abstraction (`RDRAND` + monotonic timer).
+pub shareable service EntropyHardware {
+    fn has_rdrand() -> bool
+    fn rdrand_u64() -> Option<u64>
+    fn mono_ns() -> u64
+}
+
+/// VirtIO-RNG device (VirtIO 1.1 §5.4, device ID 4).
+pub struct VirtioRng {
+    pub base: u64
+    pub queue: kernel.virtio.VirtQueue
+    pub buf_dma: u64
+    pub bytes_served: u64
+}
+
+pub fn VirtioRng.init(base: u64) -> VirtioRng needs { kernel.virtio.Mmio } fails { kernel.virtio.VirtioError } {
+    let _ = kernel.virtio.negotiate(base, 0)?
+    let queue = kernel.virtio.VirtQueue.setup(base, 0, 16)?
+    let buf_dma = kernel.virtio.Mmio.dma_alloc(RNG_BUF_SIZE, 64)
+    if buf_dma == 0 {
+        fail kernel.virtio.VirtioError { msg: "virtio-rng dma alloc failed" }
+    }
+    kernel.virtio.set_driver_ok(base)
+    VirtioRng { base, queue, buf_dma, bytes_served: 0 }
+}
+
+pub fn VirtioRng.fill(mut dev: VirtioRng, n: u64) -> Vec<u8> needs { kernel.virtio.Mmio } fails { kernel.virtio.VirtioError } {
+    if n == 0 { return [] }
+    let out = std.bytes.Bytes.with_capacity(n)
+    while out.len() < n {
+        let rem = n - out.len()
+        let want = if rem > RNG_BUF_SIZE { RNG_BUF_SIZE } else { rem }
+        let head = dev.queue.submit([
+            kernel.virtio.DescBuf { addr: dev.buf_dma, len: want.to_u32(), writable: true },
+        ])?
+        let done = dev.queue.wait_used(20_000_000) catch {
+            e => {
+                dev.queue.free_chain(head)
+                fail e
+            }
+        }
+        dev.queue.free_chain(done.0)
+        kernel.virtio.Mmio.rmb()
+        let got = done.1.to_u64()
+        let take = if got > want { want } else { got }
+        if take == 0 {
+            fail kernel.virtio.VirtioError { msg: "virtio-rng returned 0 bytes" }
+        }
+        kernel.virtio.dma_read_bytes(dev.buf_dma, take, mut out)
+        dev.bytes_served += take
+    }
+    out.into_vec()
+}
+
+pub struct KernelRngState {
+    pub virtio: Option<VirtioRng>
+    pub source: str
+    priv fallback_state: u64
+    pub total_bytes: u64
+}
+
+pub fn KernelRngState.init(virtio_base: Option<u64>) -> KernelRngState needs { kernel.virtio.Mmio, EntropyHardware } {
+    let seed = EntropyHardware.mono_ns() ^ 0x9E37_79B9_7F4A_7C15
+    if virtio_base is .Some(base) {
+        let vr = try VirtioRng.init(base)
+        if vr is .Ok(dev) {
+            return KernelRngState {
+                virtio: .Some(dev),
+                source: "virtio-rng",
+                fallback_state: seed,
+                total_bytes: 0,
+            }
+        }
+    }
+    if EntropyHardware.has_rdrand() {
+        return KernelRngState {
+            virtio: .None,
+            source: "rdrand",
+            fallback_state: seed,
+            total_bytes: 0,
+        }
+    }
+    KernelRngState {
+        virtio: .None,
+        source: "tsc-mix",
+        fallback_state: seed,
+        total_bytes: 0,
+    }
+}
+
+priv fn push_u64_bytes(mut out: std.bytes.Bytes, v: u64, limit: u64) {
+    let rem = limit - out.len()
+    let take = if rem > 8 { 8 } else { rem }
+    for i in 0..take {
+        out.push_byte(((v >> (i * 8)) & 0xFF).to_u8())
+    }
+}
+
+@overflow(wrap)
+priv fn mix_next(mut st: KernelRngState) -> u64 needs { EntropyHardware } {
+    st.fallback_state = st.fallback_state + 0x9E37_79B9_7F4A_7C15 + EntropyHardware.mono_ns()
+    std.rand.splitmix_mix(st.fallback_state)
+}
+
+pub fn KernelRngState.next_bytes(mut st: KernelRngState, n: u64) -> Vec<u8> needs { kernel.virtio.Mmio, EntropyHardware } {
+    if n == 0 { return [] }
+    let vr_opt = st.virtio.clone()
+    if vr_opt is .Some(dev) {
+        let got = try dev.fill(n)
+        st.virtio = .Some(dev)
+        if got is .Ok(v) {
+            st.total_bytes += v.len()
+            return v
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    while out.len() < n {
+        if EntropyHardware.rdrand_u64() is .Some(word) {
+            push_u64_bytes(mut out, word, n)
+        } else {
+            let word = mix_next(mut st)
+            push_u64_bytes(mut out, word, n)
+        }
+    }
+    st.total_bytes += out.len()
+    out.into_vec()
+}
+
+/// Real `std.sys.Random` layer backed by VirtIO-RNG (with RDRAND fallback).
+pub layer KernelRandom(rng_box: u64): std.sys.Random needs { kernel.virtio.Mmio, EntropyHardware } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.hot.with_box_mut<KernelRngState, Vec<u8>>(rng_box) { mut st =>
+            st.next_bytes(n)
+        }
+    }
+}
+
+const PAIR_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+const HEX_CHARS: str = "0123456789abcdef"
+
+/// Generates a 6-character unambiguous pairing code from `std.sys.Random`.
+pub fn pairing_code() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(6)?
+    let out = std.bytes.Bytes.with_capacity(6)
+    for b in raw {
+        let idx = (b & 31).to_u64()
+        out.push_byte(PAIR_ALPHABET.byte(idx))
+    }
+    out.to_str() ?? "AAAAAA"
+}
+
+/// Generates a lowercase hex bearer token of `num_bytes` random bytes (`2 * num_bytes` hex chars).
+pub fn bearer_token(num_bytes: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(num_bytes)?
+    let out = std.bytes.Bytes.with_capacity(num_bytes * 2)
+    for b in raw {
+        out.push_byte(HEX_CHARS.byte((b >> 4).to_u64()))
+        out.push_byte(HEX_CHARS.byte((b & 0x0F).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+// ---- Unit tests --------------------------------------------------------------------------------
+
+priv struct MockEntropyState {
+    has_hw: bool
+    counter: u64
+}
+
+priv layer MockEntropy(box_id: u64): EntropyHardware {
+    fn has_rdrand() -> bool {
+        std.hot.with_box<MockEntropyState, bool>(box_id) { s => s.has_hw }
+    }
+    fn rdrand_u64() -> Option<u64> {
+        std.hot.with_box_mut<MockEntropyState, Option<u64>>(box_id) { mut s =>
+            if !s.has_hw { return .None }
+            s.counter += 1
+            .Some(std.rand.splitmix_mix(s.counter ^ 0x517C_C1B7_2722_0A95))
+        }
+    }
+    fn mono_ns() -> u64 {
+        std.hot.with_box_mut<MockEntropyState, u64>(box_id) { mut s =>
+            s.counter += 1
+            s.counter * 1000
+        }
+    }
+}
+
+priv layer DummyMmio: kernel.virtio.Mmio {
+    fn read8(_a: u64) -> u8 { 0 }
+    fn write8(_a: u64, _v: u8) {}
+    fn read16(_a: u64) -> u16 { 0 }
+    fn write16(_a: u64, _v: u16) {}
+    fn read32(_a: u64) -> u32 { 0 }
+    fn write32(_a: u64, _v: u32) {}
+    fn read64(_a: u64) -> u64 { 0 }
+    fn write64(_a: u64, _v: u64) {}
+    fn mb() {}
+    fn rmb() {}
+    fn wmb() {}
+    fn pause() {}
+    fn dma_alloc(_s: u64, _al: u64) -> u64 { 0 }
+}
+
+test "KernelRandom supplies std.sys.Random over RDRAND fallback for pairing codes and bearer tokens" {
+    let hw_box = std.hot.box_new<MockEntropyState>(MockEntropyState { has_hw: true, counter: 7 })
+    defer std.hot.box_drop<MockEntropyState>(hw_box)
+
+    provide { DummyMmio, MockEntropy(hw_box) } {
+        let rng_box = std.hot.box_new<KernelRngState>(KernelRngState.init(.None))
+        defer std.hot.box_drop<KernelRngState>(rng_box)
+        let src = std.hot.with_box<KernelRngState, str>(rng_box) { s => s.source.clone() }
+        assert src == "rdrand"
+
+        provide { KernelRandom(rng_box) } {
+            let p1 = pairing_code()?
+            let p2 = pairing_code()?
+            assert p1.len() == 6 && p2.len() == 6
+            assert p1 != p2
+
+            let t1 = bearer_token(16)?
+            let t2 = bearer_token(16)?
+            assert t1.len() == 32 && t2.len() == 32
+            assert t1 != t2
+        }
+    }
+}

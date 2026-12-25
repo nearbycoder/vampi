@@ -3,14 +3,68 @@
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long u64;
 #define asm __asm__ volatile
 
-// ---- CPU ------------------------------------------------------------------------------------
+// ---- CPU & volatile MMIO --------------------------------------------------------------------
 void vampi_port_out(u16 p, u8 v) { asm("outb %0, %1" :: "a"(v), "Nd"(p)); }
 u8 vampi_port_in(u16 p) { u8 v; asm("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
 u64 vampi_page_root(void) { u64 v; asm("mov %%cr3, %0" : "=r"(v)); return v; }
 void vampi_flush_page(u64 at) { asm("invlpg (%0)" :: "r"(at) : "memory"); }
+u8 vampi_mmio_read8(u64 at) { return *(volatile u8 *)at; }
+void vampi_mmio_write8(u64 at, u8 v) { *(volatile u8 *)at = v; }
+u16 vampi_mmio_read16(u64 at) { return *(volatile u16 *)at; }
+void vampi_mmio_write16(u64 at, u16 v) { *(volatile u16 *)at = v; }
+u32 vampi_mmio_read32(u64 at) { return *(volatile u32 *)at; }
+void vampi_mmio_write32(u64 at, u32 v) { *(volatile u32 *)at = v; }
+u64 vampi_mmio_read64(u64 at) { return *(volatile u64 *)at; }
+void vampi_mmio_write64(u64 at, u64 v) { *(volatile u64 *)at = v; }
 void vampi_mmio_write(u64 at, u32 v) { *(volatile u32 *)at = v; }
+void vampi_mb(void) { asm("mfence" ::: "memory"); }
+void vampi_rmb(void) { asm("lfence" ::: "memory"); }
+void vampi_wmb(void) { asm("sfence" ::: "memory"); }
+void vampi_cpu_pause(void) { asm("pause" ::: "memory"); }
 static void wrmsr(u32 msr, u64 v) { asm("wrmsr" :: "c"(msr), "a"((u32)v), "d"((u32)(v >> 32))); }
 static u64 rdtsc(void) { u32 a, d; asm("lfence; rdtsc" : "=a"(a), "=d"(d)); return (u64)d << 32 | a; }
+
+// Hardware RDRAND fallback for entropy when VirtIO-RNG is absent.
+static u64 last_rdrand_val;
+u8 vampi_has_rdrand(void) {
+    u32 a = 1, b = 0, c = 0, d = 0;
+    asm("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    return (c >> 30) & 1;
+}
+u8 vampi_rdrand_pull(void) {
+    if (!vampi_has_rdrand()) return 0;
+    for (int i = 0; i < 16; i++) {
+        u64 val = 0;
+        u8 ok = 0;
+        asm("rdrand %0; setc %1" : "=r"(val), "=qm"(ok) :: "cc");
+        if (ok) { last_rdrand_val = val; return 1; }
+        asm("pause");
+    }
+    return 0;
+}
+u64 vampi_rdrand_val(void) { return last_rdrand_val; }
+
+// Shared opaque box handle passed across `@export` kernel steps.
+static u64 kernel_state_box;
+u64 vampi_state_get(void) { return kernel_state_box; }
+void vampi_state_set(u64 v) { kernel_state_box = v; }
+
+// PVH hvm_start_info: magic == 0x336ec578 ("xEn3"), cmdline_paddr at offset 24.
+extern u64 pvh_start_info;
+u64 vampi_cmdline_ptr(void) {
+    if (!pvh_start_info) return 0;
+    u32 magic = *(volatile u32 *)pvh_start_info;
+    if (magic != 0x336ec578u) return 0;
+    return *(volatile u64 *)(pvh_start_info + 24);
+}
+u64 vampi_cmdline_len(void) {
+    u64 p = vampi_cmdline_ptr();
+    if (!p) return 0;
+    const char *s = (const char *)p;
+    u64 n = 0;
+    while (n < 4096 && s[n]) n++;
+    return n;
+}
 
 // KVM's clock. Without KVM, time is raw TSC ticks and the wall clock reads 1970.
 static volatile struct { u32 ver, pad; u64 tsc, ns; u32 mul; signed char shift; u8 flags[3]; } sys __attribute__((aligned(64)));
@@ -76,6 +130,12 @@ static u64 grab(u64 n, u64 align) {
     u64 p = (brk_at + align - 1) & -align;
     if (p + n > HEAP_END) return 0;
     brk_at = p + n;
+    return p;
+}
+u64 vampi_dma_alloc(u64 n, u64 align) {
+    if (align < 16) align = 16;
+    u64 p = grab(n, align);
+    if (p) memset((void *)p, 0, n);
     return p;
 }
 int posix_memalign(void **out, u64 align, u64 n) {

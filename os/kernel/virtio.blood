@@ -1,0 +1,623 @@
+/// VirtIO-MMIO v2 transport discovery, feature negotiation, and split virtqueue ring management.
+namespace kernel.virtio
+
+/// Low-level volatile MMIO, memory barriers, and DMA allocation.
+/// Backed by C/asm shims on bare metal (`os/shims.c`) and by an in-memory mock in host unit tests.
+pub shareable service Mmio {
+    fn read8(addr: u64) -> u8
+    fn write8(addr: u64, val: u8)
+    fn read16(addr: u64) -> u16
+    fn write16(addr: u64, val: u16)
+    fn read32(addr: u64) -> u32
+    fn write32(addr: u64, val: u32)
+    fn read64(addr: u64) -> u64
+    fn write64(addr: u64, val: u64)
+    fn mb()
+    fn rmb()
+    fn wmb()
+    fn pause()
+    fn dma_alloc(size: u64, align: u64) -> u64
+}
+
+// VirtIO-MMIO v2 register offsets (OASIS VirtIO 1.1 §4.2.2).
+pub const REG_MAGIC: u64 = 0x000
+pub const REG_VERSION: u64 = 0x004
+pub const REG_DEVICE_ID: u64 = 0x008
+pub const REG_VENDOR_ID: u64 = 0x00C
+pub const REG_DEVICE_FEATURES: u64 = 0x010
+pub const REG_DEVICE_FEATURES_SEL: u64 = 0x014
+pub const REG_DRIVER_FEATURES: u64 = 0x020
+pub const REG_DRIVER_FEATURES_SEL: u64 = 0x024
+pub const REG_QUEUE_SEL: u64 = 0x030
+pub const REG_QUEUE_NUM_MAX: u64 = 0x034
+pub const REG_QUEUE_NUM: u64 = 0x038
+pub const REG_QUEUE_READY: u64 = 0x044
+pub const REG_QUEUE_NOTIFY: u64 = 0x050
+pub const REG_INTERRUPT_STATUS: u64 = 0x060
+pub const REG_INTERRUPT_ACK: u64 = 0x064
+pub const REG_STATUS: u64 = 0x070
+pub const REG_QUEUE_DESC_LOW: u64 = 0x080
+pub const REG_QUEUE_DESC_HIGH: u64 = 0x084
+pub const REG_QUEUE_AVAIL_LOW: u64 = 0x090
+pub const REG_QUEUE_AVAIL_HIGH: u64 = 0x094
+pub const REG_QUEUE_USED_LOW: u64 = 0x0A0
+pub const REG_QUEUE_USED_HIGH: u64 = 0x0A4
+pub const REG_CONFIG_GEN: u64 = 0x0FC
+pub const REG_CONFIG: u64 = 0x100
+
+pub const VIRTIO_MAGIC: u32 = 0x7472_6976 // "virt"
+pub const VIRTIO_VERSION_MODERN: u32 = 2
+
+pub const DEV_NET: u32 = 1
+pub const DEV_BLK: u32 = 2
+pub const DEV_RNG: u32 = 4
+
+pub const STATUS_ACK: u32 = 1
+pub const STATUS_DRIVER: u32 = 2
+pub const STATUS_DRIVER_OK: u32 = 4
+pub const STATUS_FEATURES_OK: u32 = 8
+pub const STATUS_FAILED: u32 = 128
+
+pub const FEATURE_VERSION_1: u64 = 1 << 32
+
+pub const DESC_F_NEXT: u16 = 1
+pub const DESC_F_WRITE: u16 = 2
+
+/// Default Firecracker x86-64 VirtIO-MMIO scan range when PVH cmdline lists no devices.
+pub const DEFAULT_MMIO_BASE: u64 = 0xD000_0000
+pub const DEFAULT_MMIO_STRIDE: u64 = 0x1000
+pub const DEFAULT_MMIO_SLOTS: u64 = 16
+
+pub struct VirtioError {
+    pub msg: str
+}
+
+@derive(Copy, Eq)
+pub struct DeviceInfo {
+    pub base: u64
+    pub device_id: u32
+    pub vendor_id: u32
+    pub version: u32
+    pub irq: u32
+}
+
+pub fn device_name(device_id: u32) -> str {
+    match device_id {
+        1 => "virtio-net",
+        2 => "virtio-blk",
+        4 => "virtio-rng",
+        _ => "virtio-other",
+    }
+}
+
+/// Parses an unsigned hex string (with optional `0x` / `0X` prefix).
+pub fn parse_hex(s: str) -> Option<u64> {
+    let start: u64 = if s.len() >= 2 && s.byte(0) == '0' && (s.byte(1) == 'x' || s.byte(1) == 'X') { 2 } else { 0 }
+    if start >= s.len() { return .None }
+    let acc: u64 = 0
+    for i in start..s.len() {
+        let c = s.byte(i)
+        let d: u64 = if c >= '0' && c <= '9' {
+            (c - '0').to_u64()
+        } else if c >= 'a' && c <= 'f' {
+            (c - 'a' + 10).to_u64()
+        } else if c >= 'A' && c <= 'F' {
+            (c - 'A' + 10).to_u64()
+        } else {
+            return .None
+        }
+        acc = (acc << 4) | d
+    }
+    .Some(acc)
+}
+
+/// Parses an unsigned decimal string.
+pub fn parse_dec(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        acc = acc * 10 + (c - '0').to_u64()
+    }
+    .Some(acc)
+}
+
+/// Extracts `(mmio_base, irq)` pairs from Linux/Firecracker `virtio_mmio.device=<size>@<addr>:<irq>`
+/// kernel command-line arguments.
+pub fn parse_cmdline_mmio(cmdline: str) -> Vec<(u64, u32)> {
+    let out: Vec<(u64, u32)> = []
+    let prefix = "virtio_mmio.device="
+    for tok in cmdline.split(" ") {
+        if !tok.starts_with(prefix) { continue }
+        let owned = tok.clone()
+        let rest = owned[prefix.len()..].clone()
+        let at_parts = rest.split("@")
+        if at_parts.len() != 2 { continue }
+        let right = at_parts[1].clone()
+        let addr_irq = right.split(":")
+        if addr_irq.len() < 1 { continue }
+        let addr_opt = parse_hex(addr_irq[0])
+        if addr_opt is .Some(addr) {
+            let irq: u32 = if addr_irq.len() >= 2 {
+                (parse_dec(addr_irq[1]) ?? 0).to_u32()
+            } else {
+                0
+            }
+            out.push((addr, irq))
+        }
+    }
+    out
+}
+
+/// Probes a single VirtIO-MMIO base address.
+pub fn probe_mmio(base: u64, irq: u32) -> Option<DeviceInfo> needs { Mmio } {
+    let magic = Mmio.read32(base + REG_MAGIC)
+    if magic != VIRTIO_MAGIC { return .None }
+    let version = Mmio.read32(base + REG_VERSION)
+    let device_id = Mmio.read32(base + REG_DEVICE_ID)
+    if device_id == 0 { return .None }
+    let vendor_id = Mmio.read32(base + REG_VENDOR_ID)
+    .Some(DeviceInfo { base, device_id, vendor_id, version, irq })
+}
+
+/// Discovers VirtIO-MMIO v2 devices using PVH cmdline hints, falling back to probing the default
+/// Firecracker MMIO window when cmdline carries no `virtio_mmio.device=` entries.
+pub fn discover(cmdline: str) -> Vec<DeviceInfo> needs { Mmio } {
+    let found: Vec<DeviceInfo> = []
+    let hints = parse_cmdline_mmio(cmdline)
+    if hints.len() > 0 {
+        for h in hints {
+            if probe_mmio(h.0, h.1) is .Some(info) {
+                if info.version == VIRTIO_VERSION_MODERN {
+                    found.push(info)
+                }
+            }
+        }
+        return found
+    }
+    for i in 0..DEFAULT_MMIO_SLOTS {
+        let base = DEFAULT_MMIO_BASE + i * DEFAULT_MMIO_STRIDE
+        if probe_mmio(base, 0) is .Some(info) {
+            if info.version == VIRTIO_VERSION_MODERN {
+                found.push(info)
+            }
+        }
+    }
+    found
+}
+
+/// Resets a VirtIO-MMIO v2 device and negotiates `wanted_features | FEATURE_VERSION_1`.
+/// Returns the negotiated 64-bit feature mask.
+pub fn negotiate(base: u64, wanted_features: u64) -> u64 needs { Mmio } fails { VirtioError } {
+    let magic = Mmio.read32(base + REG_MAGIC)
+    if magic != VIRTIO_MAGIC { fail VirtioError { msg: "bad virtio magic" } }
+    let version = Mmio.read32(base + REG_VERSION)
+    if version != VIRTIO_VERSION_MODERN { fail VirtioError { msg: "unsupported virtio version" } }
+
+    // 1. Reset device.
+    Mmio.write32(base + REG_STATUS, 0)
+    Mmio.mb()
+
+    // 2. Acknowledge and Driver status bits.
+    let status: u32 = STATUS_ACK
+    Mmio.write32(base + REG_STATUS, status)
+    status = status | STATUS_DRIVER
+    Mmio.write32(base + REG_STATUS, status)
+    Mmio.mb()
+
+    // 3. Read 64-bit device features.
+    Mmio.write32(base + REG_DEVICE_FEATURES_SEL, 0)
+    Mmio.mb()
+    let f_lo = Mmio.read32(base + REG_DEVICE_FEATURES).to_u64()
+    Mmio.write32(base + REG_DEVICE_FEATURES_SEL, 1)
+    Mmio.mb()
+    let f_hi = Mmio.read32(base + REG_DEVICE_FEATURES).to_u64()
+    let dev_features = f_lo | (f_hi << 32)
+
+    if (dev_features & FEATURE_VERSION_1) == 0 {
+        Mmio.write32(base + REG_STATUS, STATUS_FAILED)
+        fail VirtioError { msg: "device lacks VIRTIO_F_VERSION_1" }
+    }
+
+    let agreed = dev_features & (wanted_features | FEATURE_VERSION_1)
+    Mmio.write32(base + REG_DRIVER_FEATURES_SEL, 0)
+    Mmio.write32(base + REG_DRIVER_FEATURES, (agreed & 0xFFFF_FFFF).to_u32())
+    Mmio.write32(base + REG_DRIVER_FEATURES_SEL, 1)
+    Mmio.write32(base + REG_DRIVER_FEATURES, ((agreed >> 32) & 0xFFFF_FFFF).to_u32())
+    Mmio.mb()
+
+    // 4. Commit features and verify FEATURES_OK stuck.
+    status = status | STATUS_FEATURES_OK
+    Mmio.write32(base + REG_STATUS, status)
+    Mmio.mb()
+    let confirmed = Mmio.read32(base + REG_STATUS)
+    if (confirmed & STATUS_FEATURES_OK) == 0 {
+        Mmio.write32(base + REG_STATUS, STATUS_FAILED)
+        fail VirtioError { msg: "device rejected negotiated features" }
+    }
+    agreed
+}
+
+/// Marks the device live (`DRIVER_OK`) after all queues are configured.
+pub fn set_driver_ok(base: u64) needs { Mmio } {
+    let status = STATUS_ACK | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK
+    Mmio.mb()
+    Mmio.write32(base + REG_STATUS, status)
+    Mmio.mb()
+}
+
+/// Acknowledges any pending device interrupt bits and returns the raw interrupt status.
+pub fn ack_interrupt(base: u64) -> u32 needs { Mmio } {
+    let isr = Mmio.read32(base + REG_INTERRUPT_STATUS)
+    if isr != 0 {
+        Mmio.write32(base + REG_INTERRUPT_ACK, isr)
+    }
+    isr
+}
+
+/// One buffer segment in a VirtIO descriptor chain.
+@derive(Copy, Eq)
+pub struct DescBuf {
+    pub addr: u64
+    pub len: u32
+    pub writable: bool
+}
+
+/// Split virtqueue (VirtIO 1.1 §2.6).
+pub struct VirtQueue {
+    pub base: u64
+    pub queue_idx: u32
+    pub size: u16
+    pub desc_addr: u64
+    pub avail_addr: u64
+    pub used_addr: u64
+    pub avail_idx: u16
+    pub last_used_idx: u16
+    pub free_head: u16
+    pub num_free: u16
+    pub free_next: Vec<u16>
+}
+
+priv fn u16_wrap_inc(v: u16) -> u16 {
+    ((v.to_u32() + 1) & 0xFFFF).to_u16()
+}
+
+priv fn align_up(n: u64, align: u64) -> u64 {
+    (n + align - 1) & ~(align - 1)
+}
+
+/// Configures and enables a split virtqueue on `base` at index `queue_idx`.
+pub fn VirtQueue.setup(base: u64, queue_idx: u32, desired_size: u16) -> VirtQueue needs { Mmio } fails { VirtioError } {
+    Mmio.write32(base + REG_QUEUE_SEL, queue_idx)
+    Mmio.mb()
+    if Mmio.read32(base + REG_QUEUE_READY) != 0 {
+        fail VirtioError { msg: "virtqueue already ready" }
+    }
+    let qmax = Mmio.read32(base + REG_QUEUE_NUM_MAX)
+    if qmax == 0 {
+        fail VirtioError { msg: "virtqueue unavailable (max=0)" }
+    }
+    let qsize_u32 = if desired_size.to_u32() < qmax { desired_size.to_u32() } else { qmax }
+    let size = qsize_u32.to_u16()
+    let n = size.to_u64()
+
+    // Allocate DMA rings: desc (16*N, align 16), avail (6+2*N, align 2), used (6+8*N, align 4).
+    // Page-aligning each ring ensures clean separation and satisfies all VirtIO alignment rules.
+    let desc_bytes = align_up(n * 16, 4096)
+    let avail_bytes = align_up(6 + n * 2, 4096)
+    let used_bytes = align_up(6 + n * 8, 4096)
+
+    let desc_addr = Mmio.dma_alloc(desc_bytes, 4096)
+    let avail_addr = Mmio.dma_alloc(avail_bytes, 4096)
+    let used_addr = Mmio.dma_alloc(used_bytes, 4096)
+    if desc_addr == 0 || avail_addr == 0 || used_addr == 0 {
+        fail VirtioError { msg: "dma allocation failed for virtqueue" }
+    }
+
+    Mmio.write32(base + REG_QUEUE_NUM, qsize_u32)
+    Mmio.write32(base + REG_QUEUE_DESC_LOW, (desc_addr & 0xFFFF_FFFF).to_u32())
+    Mmio.write32(base + REG_QUEUE_DESC_HIGH, ((desc_addr >> 32) & 0xFFFF_FFFF).to_u32())
+    Mmio.write32(base + REG_QUEUE_AVAIL_LOW, (avail_addr & 0xFFFF_FFFF).to_u32())
+    Mmio.write32(base + REG_QUEUE_AVAIL_HIGH, ((avail_addr >> 32) & 0xFFFF_FFFF).to_u32())
+    Mmio.write32(base + REG_QUEUE_USED_LOW, (used_addr & 0xFFFF_FFFF).to_u32())
+    Mmio.write32(base + REG_QUEUE_USED_HIGH, ((used_addr >> 32) & 0xFFFF_FFFF).to_u32())
+    Mmio.mb()
+    Mmio.write32(base + REG_QUEUE_READY, 1)
+    Mmio.mb()
+
+    let free_next: Vec<u16> = []
+    for i in 0..n {
+        let next_id: u16 = if i + 1 < n { (i + 1).to_u16() } else { 0xFFFF }
+        free_next.push(next_id)
+    }
+
+    VirtQueue {
+        base,
+        queue_idx,
+        size,
+        desc_addr,
+        avail_addr,
+        used_addr,
+        avail_idx: 0,
+        last_used_idx: 0,
+        free_head: 0,
+        num_free: size,
+        free_next,
+    }
+}
+
+pub fn VirtQueue.alloc_desc(mut q: VirtQueue) -> u16 fails { VirtioError } {
+    if q.num_free == 0 { fail VirtioError { msg: "virtqueue descriptor table full" } }
+    let id = q.free_head
+    q.free_head = q.free_next[id.to_u64()]
+    q.num_free -= 1
+    id
+}
+
+pub fn VirtQueue.free_desc(mut q: VirtQueue, id: u16) {
+    q.free_next[id.to_u64()] = q.free_head
+    q.free_head = id
+    q.num_free += 1
+}
+
+/// Frees an entire descriptor chain starting at `head`.
+pub fn VirtQueue.free_chain(mut q: VirtQueue, head: u16) needs { Mmio } {
+    let cur = head
+    let steps: u64 = 0
+    while steps < q.size.to_u64() {
+        let entry = q.desc_addr + cur.to_u64() * 16
+        let flags = Mmio.read16(entry + 12)
+        let next = Mmio.read16(entry + 14)
+        q.free_desc(cur)
+        if (flags & DESC_F_NEXT) == 0 { break }
+        cur = next
+        steps += 1
+    }
+}
+
+/// Submits a chain of descriptors to the available ring and notifies the device.
+/// Returns the head descriptor index.
+pub fn VirtQueue.submit(mut q: VirtQueue, bufs: [DescBuf]) -> u16 needs { Mmio } fails { VirtioError } {
+    if bufs.len() == 0 { fail VirtioError { msg: "empty descriptor chain" } }
+    if bufs.len() > q.num_free.to_u64() { fail VirtioError { msg: "not enough free descriptors" } }
+
+    let ids: Vec<u16> = []
+    for _i in 0..bufs.len() {
+        ids.push(q.alloc_desc()?)
+    }
+
+    for i in 0..bufs.len() {
+        let id = ids[i]
+        let b = bufs[i]
+        let has_next = i + 1 < bufs.len()
+        let flags: u16 = (if b.writable { DESC_F_WRITE } else { 0 }) | (if has_next { DESC_F_NEXT } else { 0 })
+        let next_id: u16 = if has_next { ids[i + 1] } else { 0 }
+        let entry = q.desc_addr + id.to_u64() * 16
+        Mmio.write64(entry + 0, b.addr)
+        Mmio.write32(entry + 8, b.len)
+        Mmio.write16(entry + 12, flags)
+        Mmio.write16(entry + 14, next_id)
+    }
+
+    let head = ids[0]
+    let slot = (q.avail_idx % q.size).to_u64()
+    Mmio.write16(q.avail_addr + 4 + slot * 2, head)
+    Mmio.wmb()
+    q.avail_idx = u16_wrap_inc(q.avail_idx)
+    Mmio.write16(q.avail_addr + 2, q.avail_idx)
+    Mmio.mb()
+    Mmio.write32(q.base + REG_QUEUE_NOTIFY, q.queue_idx)
+    head
+}
+
+/// Non-blocking poll for one completed entry in the used ring: returns `(head_id, bytes_written)`.
+pub fn VirtQueue.poll_used(mut q: VirtQueue) -> Option<(u16, u32)> needs { Mmio } {
+    Mmio.rmb()
+    let used_idx = Mmio.read16(q.used_addr + 2)
+    if used_idx == q.last_used_idx { return .None }
+    Mmio.rmb()
+    let slot = (q.last_used_idx % q.size).to_u64()
+    let entry = q.used_addr + 4 + slot * 8
+    let id = Mmio.read32(entry + 0).to_u16()
+    let len = Mmio.read32(entry + 4)
+    q.last_used_idx = u16_wrap_inc(q.last_used_idx)
+    let _ = ack_interrupt(q.base)
+    .Some((id, len))
+}
+
+/// Polls until one used-ring entry arrives or `max_spins` iterations elapse.
+pub fn VirtQueue.wait_used(mut q: VirtQueue, max_spins: u64) -> (u16, u32) needs { Mmio } fails { VirtioError } {
+    let spins: u64 = 0
+    while spins < max_spins {
+        if q.poll_used() is .Some(pair) { return pair }
+        Mmio.pause()
+        spins += 1
+    }
+    fail VirtioError { msg: "virtqueue completion timeout" }
+}
+
+/// Copies bytes into a DMA buffer using volatile writes.
+pub fn dma_write_bytes(addr: u64, data: [u8]) needs { Mmio } {
+    for i in 0..data.len() {
+        Mmio.write8(addr + i, data[i])
+    }
+}
+
+/// Appends `len` bytes from a DMA buffer into `out` using volatile reads.
+pub fn dma_read_bytes(addr: u64, len: u64, mut out: std.bytes.Bytes) needs { Mmio } {
+    for i in 0..len {
+        out.push_byte(Mmio.read8(addr + i))
+    }
+}
+
+/// Reads `len` bytes from a DMA buffer into a fresh `Vec<u8>`.
+pub fn dma_read_vec(addr: u64, len: u64) -> Vec<u8> needs { Mmio } {
+    let b = std.bytes.Bytes.with_capacity(len)
+    dma_read_bytes(addr, len, mut b)
+    b.into_vec()
+}
+
+// ---- Unit tests --------------------------------------------------------------------------------
+
+test "parse_cmdline_mmio extracts Firecracker virtio-mmio slots" {
+    let cmd = "console=ttyS0 reboot=k panic=1 pci=off virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0001000:6 virtio_mmio.device=4K@0xd0002000:7"
+    let devs = parse_cmdline_mmio(cmd)
+    assert devs.len() == 3
+    assert devs[0].0 == 0xD000_0000 && devs[0].1 == 5
+    assert devs[1].0 == 0xD000_1000 && devs[1].1 == 6
+    assert devs[2].0 == 0xD000_2000 && devs[2].1 == 7
+}
+
+test "parse_hex and parse_dec handle edge cases" {
+    assert (parse_hex("0xd0001000") ?? 0) == 0xD000_1000
+    assert (parse_hex("FF") ?? 0) == 255
+    assert parse_hex("0x") is .None
+    assert parse_hex("xyz") is .None
+    assert (parse_dec("42") ?? 0) == 42
+    assert parse_dec("") is .None
+}
+
+priv struct MockMmioState {
+    mem: Map<u64, u8>
+    next_dma: u64
+    notifies: Vec<(u64, u32)>
+    dev_features: u64
+    feat_sel: u32
+}
+
+priv fn mock_read8(box_id: u64, addr: u64) -> u8 {
+    std.hot.with_box<MockMmioState, u8>(box_id) { s => s.mem.get_cloned(addr) ?? 0 }
+}
+
+priv fn mock_write8(box_id: u64, addr: u64, val: u8) {
+    std.hot.with_box_mut<MockMmioState, ()>(box_id) { mut s => s.mem.insert(addr, val) }
+}
+
+priv fn mock_read32(box_id: u64, addr: u64) -> u32 {
+    std.hot.with_box<MockMmioState, u32>(box_id) { s =>
+        if (addr & 0xFFF) == REG_DEVICE_FEATURES {
+            if s.feat_sel == 0 {
+                (s.dev_features & 0xFFFF_FFFF).to_u32()
+            } else {
+                ((s.dev_features >> 32) & 0xFFFF_FFFF).to_u32()
+            }
+        } else {
+            let v: u32 = 0
+            for i in 0..4 {
+                v = v | ((s.mem.get_cloned(addr + i) ?? 0).to_u32() << (i * 8).to_u32())
+            }
+            v
+        }
+    }
+}
+
+priv fn mock_write32(box_id: u64, addr: u64, val: u32) {
+    std.hot.with_box_mut<MockMmioState, ()>(box_id) { mut s =>
+        let off = addr & 0xFFF
+        if off == REG_DEVICE_FEATURES_SEL {
+            s.feat_sel = val
+        } else if off == REG_QUEUE_NOTIFY {
+            s.notifies.push((addr - REG_QUEUE_NOTIFY, val))
+        }
+        for i in 0..4 {
+            s.mem.insert(addr + i, ((val >> (i * 8).to_u32()) & 0xFF).to_u8())
+        }
+    }
+}
+
+priv layer MockMmio(box_id: u64): Mmio {
+    fn read8(addr: u64) -> u8 { mock_read8(box_id, addr) }
+    fn write8(addr: u64, val: u8) { mock_write8(box_id, addr, val) }
+    fn read16(addr: u64) -> u16 {
+        let b0 = mock_read8(box_id, addr).to_u16()
+        let b1 = mock_read8(box_id, addr + 1).to_u16()
+        b0 | (b1 << 8)
+    }
+    fn write16(addr: u64, val: u16) {
+        mock_write8(box_id, addr, (val & 0xFF).to_u8())
+        mock_write8(box_id, addr + 1, ((val >> 8) & 0xFF).to_u8())
+    }
+    fn read32(addr: u64) -> u32 { mock_read32(box_id, addr) }
+    fn write32(addr: u64, val: u32) { mock_write32(box_id, addr, val) }
+    fn read64(addr: u64) -> u64 {
+        let lo = mock_read32(box_id, addr).to_u64()
+        let hi = mock_read32(box_id, addr + 4).to_u64()
+        lo | (hi << 32)
+    }
+    fn write64(addr: u64, val: u64) {
+        mock_write32(box_id, addr, (val & 0xFFFF_FFFF).to_u32())
+        mock_write32(box_id, addr + 4, ((val >> 32) & 0xFFFF_FFFF).to_u32())
+    }
+    fn mb() {}
+    fn rmb() {}
+    fn wmb() {}
+    fn pause() {}
+    fn dma_alloc(size: u64, align: u64) -> u64 {
+        std.hot.with_box_mut<MockMmioState, u64>(box_id) { mut s =>
+            let p = align_up(s.next_dma, if align < 16 { 16 } else { align })
+            s.next_dma = p + size
+            p
+        }
+    }
+}
+
+test "virtio discovery, negotiation, and split virtqueue ring lifecycle" {
+    let base: u64 = 0xD000_0000
+    let st = MockMmioState {
+        mem: Map.new(),
+        next_dma: 0x0010_0000,
+        notifies: [],
+        dev_features: FEATURE_VERSION_1 | (1 << 9),
+        feat_sel: 0,
+    }
+    let box_id = std.hot.box_new<MockMmioState>(move st)
+    defer std.hot.box_drop<MockMmioState>(box_id)
+
+    provide { MockMmio(box_id) } {
+        // Seed mock VirtIO-Blk v2 registers.
+        Mmio.write32(base + REG_MAGIC, VIRTIO_MAGIC)
+        Mmio.write32(base + REG_VERSION, VIRTIO_VERSION_MODERN)
+        Mmio.write32(base + REG_DEVICE_ID, DEV_BLK)
+        Mmio.write32(base + REG_VENDOR_ID, 0x554D_4551)
+        Mmio.write32(base + REG_QUEUE_NUM_MAX, 64)
+
+        let devs = discover("virtio_mmio.device=4K@0xd0000000:5")
+        assert devs.len() == 1
+        assert devs[0].device_id == DEV_BLK
+        assert devs[0].irq == 5
+
+        let agreed = negotiate(base, 1 << 9)?
+        assert (agreed & FEATURE_VERSION_1) != 0
+        assert (agreed & (1 << 9)) != 0
+
+        let q = VirtQueue.setup(base, 0, 16)?
+        assert q.size == 16
+        assert q.num_free == 16
+        set_driver_ok(base)
+        assert (Mmio.read32(base + REG_STATUS) & STATUS_DRIVER_OK) != 0
+
+        // Submit a 2-descriptor chain.
+        let head = q.submit([
+            DescBuf { addr: 0x2000_0000, len: 16, writable: false },
+            DescBuf { addr: 0x2000_1000, len: 512, writable: true },
+        ])?
+        assert q.num_free == 14
+        assert Mmio.read16(q.avail_addr + 2) == 1
+        assert Mmio.read16(q.avail_addr + 4) == head
+        assert q.poll_used() is .None
+
+        // Simulate device completion in used ring.
+        Mmio.write32(q.used_addr + 4, head.to_u32())
+        Mmio.write32(q.used_addr + 8, 512)
+        Mmio.write16(q.used_addr + 2, 1)
+
+        let got = q.poll_used()
+        assert got is .Some(_)
+        if got is .Some(pair) {
+            assert pair.0 == head && pair.1 == 512
+            q.free_chain(pair.0)
+        }
+        assert q.num_free == 16
+    }
+}

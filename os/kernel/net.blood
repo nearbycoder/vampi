@@ -1,0 +1,876 @@
+/// VirtIO-Net RX/TX driver + minimal Ethernet / ARP / IPv4 / ICMP / TCP / HTTP/1.1 appliance
+/// stack for serving Vampi's `/api/hello` and `/api/status` endpoints inside the microVM.
+namespace kernel.net
+
+pub const FEATURE_MAC: u64 = 1 << 5
+pub const FEATURE_STATUS: u64 = 1 << 16
+
+/// Modern VirtIO 1.0+ `virtio_net_hdr_v1` is always 12 bytes when `VIRTIO_F_VERSION_1` is negotiated.
+pub const VIRTIO_NET_HDR_LEN: u64 = 12
+/// VirtIO 1.1 §5.1.6.3.1: 65562+ byte RX buffers satisfy single-descriptor RX without MRG_RXBUF.
+pub const RX_BUF_SIZE: u64 = 65600
+pub const TX_BUF_SIZE: u64 = 2048
+pub const RX_RING_SIZE: u16 = 16
+pub const TX_RING_SIZE: u16 = 16
+
+pub const ETH_HEADER_LEN: u64 = 14
+pub const ETH_TYPE_IPV4: u16 = 0x0800
+pub const ETH_TYPE_ARP: u16 = 0x0806
+
+pub const IP_PROTO_ICMP: u8 = 1
+pub const IP_PROTO_TCP: u8 = 6
+
+pub const TCP_FIN: u8 = 0x01
+pub const TCP_SYN: u8 = 0x02
+pub const TCP_RST: u8 = 0x04
+pub const TCP_PSH: u8 = 0x08
+pub const TCP_ACK: u8 = 0x10
+
+const TCP_STATE_CLOSED: u8 = 0
+const TCP_STATE_SYN_RECV: u8 = 1
+const TCP_STATE_ESTABLISHED: u8 = 2
+const TCP_STATE_FIN_WAIT1: u8 = 3
+const TCP_STATE_LAST_ACK: u8 = 4
+
+const TCP_MSS: u64 = 1400
+const MAX_CONNS: u64 = 8
+
+pub struct NetError {
+    pub msg: str
+}
+
+/// VirtIO-Net hardware device (VirtIO 1.1 §5.1, device ID 1).
+pub struct VirtioNet {
+    pub base: u64
+    pub mac: [u8; 6]
+    pub features: u64
+    pub rxq: kernel.virtio.VirtQueue
+    pub txq: kernel.virtio.VirtQueue
+    pub rx_dma_base: u64
+    pub tx_dma: u64
+    pub rx_desc_addrs: Vec<u64>
+    pub rx_packets: u64
+    pub tx_packets: u64
+}
+
+pub fn VirtioNet.init(base: u64) -> VirtioNet needs { kernel.virtio.Mmio } fails { NetError } {
+    let agreed = kernel.virtio.negotiate(base, FEATURE_MAC | FEATURE_STATUS) catch {
+        e => fail NetError { msg: "virtio-net negotiate: ${e.msg}" }
+    }
+    let mac: [u8; 6] = [0x02, 0x56, 0x41, 0x4D, 0x50, 0x49]
+    if (agreed & FEATURE_MAC) != 0 {
+        for i in 0..6 {
+            mac[i] = kernel.virtio.Mmio.read8(base + kernel.virtio.REG_CONFIG + i)
+        }
+    }
+
+    let rxq = kernel.virtio.VirtQueue.setup(base, 0, RX_RING_SIZE) catch {
+        e => fail NetError { msg: "virtio-net rxq: ${e.msg}" }
+    }
+    let txq = kernel.virtio.VirtQueue.setup(base, 1, TX_RING_SIZE) catch {
+        e => fail NetError { msg: "virtio-net txq: ${e.msg}" }
+    }
+
+    let rx_slots = rxq.size.to_u64()
+    let rx_post = if rx_slots > 1 { rx_slots - 1 } else { rx_slots }
+    let rx_dma_base = kernel.virtio.Mmio.dma_alloc(rx_slots * RX_BUF_SIZE, 4096)
+    let tx_dma = kernel.virtio.Mmio.dma_alloc(TX_BUF_SIZE, 4096)
+    if rx_dma_base == 0 || tx_dma == 0 {
+        fail NetError { msg: "virtio-net dma alloc failed" }
+    }
+
+    let rx_desc_addrs: Vec<u64> = []
+    for _i in 0..rx_slots { rx_desc_addrs.push(0) }
+
+    // Pre-post RX buffers before setting DRIVER_OK (VirtIO 1.1 §3.1.1), then notify RX queue.
+    for i in 0..rx_post {
+        let buf_addr = rx_dma_base + i * RX_BUF_SIZE
+        let head = rxq.submit([
+            kernel.virtio.DescBuf { addr: buf_addr, len: RX_BUF_SIZE.to_u32(), writable: true },
+        ]) catch { e => fail NetError { msg: "virtio-net rx post: ${e.msg}" } }
+        rx_desc_addrs[head.to_u64()] = buf_addr
+    }
+
+    kernel.virtio.set_driver_ok(base)
+    kernel.virtio.Mmio.write32(base + kernel.virtio.REG_QUEUE_NOTIFY, 0)
+
+    VirtioNet {
+        base,
+        mac,
+        features: agreed,
+        rxq,
+        txq,
+        rx_dma_base,
+        tx_dma,
+        rx_desc_addrs,
+        rx_packets: 0,
+        tx_packets: 0,
+    }
+}
+
+/// Polls for one incoming Ethernet frame (stripping the 12-byte VirtIO net header) and
+/// immediately re-posts the RX buffer.
+pub fn VirtioNet.poll_rx(mut dev: VirtioNet) -> Option<Vec<u8>> needs { kernel.virtio.Mmio } {
+    let used = dev.rxq.poll_used()
+    let .Some(pair) = used else { return .None }
+    let head = pair.0
+    let total_len = pair.1.to_u64()
+    let buf_addr = dev.rx_desc_addrs[head.to_u64()]
+    kernel.virtio.Mmio.rmb()
+
+    let frame: Option<Vec<u8>> = if total_len > VIRTIO_NET_HDR_LEN && total_len <= RX_BUF_SIZE {
+        let eth_len = total_len - VIRTIO_NET_HDR_LEN
+        dev.rx_packets += 1
+        .Some(kernel.virtio.dma_read_vec(buf_addr + VIRTIO_NET_HDR_LEN, eth_len))
+    } else {
+        .None
+    }
+
+    dev.rxq.free_chain(head)
+    let repost = try dev.rxq.submit([
+        kernel.virtio.DescBuf { addr: buf_addr, len: RX_BUF_SIZE.to_u32(), writable: true },
+    ])
+    if repost is .Ok(new_head) {
+        dev.rx_desc_addrs[new_head.to_u64()] = buf_addr
+    }
+    frame
+}
+
+/// Transmits one Ethernet frame (prepending a zeroed 12-byte `virtio_net_hdr_v1`).
+pub fn VirtioNet.send_frame(mut dev: VirtioNet, frame: [u8]) needs { kernel.virtio.Mmio } fails { NetError } {
+    if frame.len() + VIRTIO_NET_HDR_LEN > TX_BUF_SIZE {
+        fail NetError { msg: "virtio-net frame exceeds TX buffer" }
+    }
+    for i in 0..VIRTIO_NET_HDR_LEN {
+        kernel.virtio.Mmio.write8(dev.tx_dma + i, 0)
+    }
+    kernel.virtio.dma_write_bytes(dev.tx_dma + VIRTIO_NET_HDR_LEN, frame)
+    kernel.virtio.Mmio.wmb()
+    let total = (VIRTIO_NET_HDR_LEN + frame.len()).to_u32()
+    let head = dev.txq.submit([
+        kernel.virtio.DescBuf { addr: dev.tx_dma, len: total, writable: false },
+    ]) catch { e => fail NetError { msg: "virtio-net tx submit: ${e.msg}" } }
+    let done = dev.txq.wait_used(20_000_000) catch {
+        e => {
+            dev.txq.free_chain(head)
+            fail NetError { msg: "virtio-net tx wait: ${e.msg}" }
+        }
+    }
+    dev.txq.free_chain(done.0)
+    dev.tx_packets += 1
+}
+
+// ---- Big-endian & checksum utilities -----------------------------------------------------------
+
+priv fn read_be16(b: [u8], at: u64) -> u16 {
+    (b[at].to_u16() << 8) | b[at + 1].to_u16()
+}
+
+priv fn read_be32(b: [u8], at: u64) -> u32 {
+    (b[at].to_u32() << 24)
+        | (b[at + 1].to_u32() << 16)
+        | (b[at + 2].to_u32() << 8)
+        | b[at + 3].to_u32()
+}
+
+@overflow(wrap)
+priv fn u32_wrap_add(a: u32, b: u32) -> u32 { a + b }
+
+/// RFC 1071 16-bit one's complement Internet checksum.
+pub fn inet_checksum(data: [u8]) -> u16 {
+    let sum: u32 = 0
+    let i: u64 = 0
+    while i + 1 < data.len() {
+        let word = (data[i].to_u32() << 8) | data[i + 1].to_u32()
+        sum += word
+        i += 2
+    }
+    if i < data.len() {
+        sum += data[i].to_u32() << 8
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    }
+    (~sum & 0xFFFF).to_u16()
+}
+
+/// Computes TCP checksum over IPv4 pseudo-header + TCP segment (with checksum field zeroed).
+pub fn tcp_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], tcp: [u8]) -> u16 {
+    let sum: u32 = 0
+    sum += (src_ip[0].to_u32() << 8) | src_ip[1].to_u32()
+    sum += (src_ip[2].to_u32() << 8) | src_ip[3].to_u32()
+    sum += (dst_ip[0].to_u32() << 8) | dst_ip[1].to_u32()
+    sum += (dst_ip[2].to_u32() << 8) | dst_ip[3].to_u32()
+    sum += IP_PROTO_TCP.to_u32()
+    sum += tcp.len().to_u32()
+    let i: u64 = 0
+    while i + 1 < tcp.len() {
+        let word = (tcp[i].to_u32() << 8) | tcp[i + 1].to_u32()
+        sum += word
+        i += 2
+    }
+    if i < tcp.len() {
+        sum += tcp[i].to_u32() << 8
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    }
+    (~sum & 0xFFFF).to_u16()
+}
+
+pub fn format_ip(ip: [u8; 4]) -> str {
+    "${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}"
+}
+
+pub fn format_mac(mac: [u8; 6]) -> str {
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(17)
+    for i in 0..6 {
+        if i > 0 { out.push_byte(':') }
+        out.push_byte(hex.byte((mac[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((mac[i] & 0x0F).to_u64()))
+    }
+    out.to_str() ?? "00:00:00:00:00:00"
+}
+
+priv fn ip_eq(a: [u8; 4], b: [u8; 4]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+priv fn read_ip(b: [u8], at: u64) -> [u8; 4] {
+    [b[at], b[at + 1], b[at + 2], b[at + 3]]
+}
+
+priv fn read_mac(b: [u8], at: u64) -> [u8; 6] {
+    [b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5]]
+}
+
+// ---- Appliance status + HTTP responder ---------------------------------------------------------
+
+pub struct ApplianceStatus {
+    pub uptime_ms: u64
+    pub devices_found: u64
+    pub blk_sectors: u64
+    pub fs_generation: u64
+    pub fs_files: u64
+    pub rng_source: str
+    pub pairing_code: str
+    pub cards: u64
+    pub history: u64
+}
+
+priv struct HttpReq {
+    method: str
+    path: str
+}
+
+priv fn parse_http_request(raw: [u8]) -> Option<HttpReq> {
+    // Find end of first line `\r\n` (or `\n`).
+    let eol: u64 = raw.len()
+    for i in 0..raw.len() {
+        if raw[i] == '\r' || raw[i] == '\n' {
+            eol = i
+            break
+        }
+    }
+    if eol == 0 { return .None }
+    let line_b = std.bytes.Bytes.with_capacity(eol)
+    line_b.push_bytes(raw[0..eol])
+    let line = line_b.to_str() catch { _ => return .None }
+    let parts = line.split(" ")
+    if parts.len() < 2 { return .None }
+    let method = parts[0].clone()
+    let full_path = parts[1].clone()
+    let q_parts = full_path.split("?")
+    let path = q_parts[0].clone()
+    .Some(HttpReq { method, path })
+}
+
+priv fn has_http_header_end(buf: [u8]) -> bool {
+    if buf.len() < 4 { return false }
+    for i in 0..(buf.len() - 3) {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn build_http_response(code: u32, reason: str, content_type: str, body: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $code $reason\r\n")
+    out.push_str("Content-Type: $content_type\r\n")
+    out.push_str("Content-Length: ${body.len()}\r\n")
+    out.push_str("Connection: close\r\n")
+    out.push_str("Access-Control-Allow-Origin: *\r\n")
+    out.push_str("\r\n")
+    out.push_str(body)
+    out.into_vec()
+}
+
+priv fn route_http(
+    raw: [u8],
+    st: ApplianceStatus,
+    ip_str: str,
+    mac_str: str,
+    rx_pkts: u64,
+    tx_pkts: u64,
+    http_reqs: u64,
+) -> Vec<u8> {
+    let .Some(req) = parse_http_request(raw) else {
+        return build_http_response(400, "Bad Request", "application/json", r#"{"ok":false,"error":"bad request"}"#)
+    }
+    if req.method != "GET" && req.method != "HEAD" {
+        return build_http_response(405, "Method Not Allowed", "application/json", r#"{"ok":false,"error":"method not allowed"}"#)
+    }
+    let body = if req.path == "/api/hello" {
+        "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"arch\":\"x86_64\",\"uptime_ms\":${st.uptime_ms},\"ip\":\"$ip_str\",\"mac\":\"$mac_str\",\"rng\":\"${st.rng_source}\",\"cards\":${st.cards},\"fs_gen\":${st.fs_generation}}"
+    } else if req.path == "/api/status" || req.path == "/api/environment" || req.path == "/health" {
+        "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"uptime_ms\":${st.uptime_ms},\"devices\":${st.devices_found},\"blk_sectors\":${st.blk_sectors},\"fs_gen\":${st.fs_generation},\"fs_files\":${st.fs_files},\"rng\":\"${st.rng_source}\",\"pairing_code\":\"${st.pairing_code}\",\"cards\":${st.cards},\"history\":${st.history},\"net\":{\"ip\":\"$ip_str\",\"mac\":\"$mac_str\",\"rx_packets\":$rx_pkts,\"tx_packets\":$tx_pkts,\"http_requests\":$http_reqs}}"
+    } else if req.path == "/" {
+        "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"endpoints\":[\"/api/hello\",\"/api/status\",\"/api/environment\",\"/health\"]}"
+    } else {
+        return build_http_response(404, "Not Found", "application/json", r#"{"ok":false,"error":"not found"}"#)
+    }
+    if req.method == "HEAD" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+        return out.into_vec()
+    }
+    build_http_response(200, "OK", "application/json", body)
+}
+
+// ---- TCP/IP/ARP/ICMP stack ---------------------------------------------------------------------
+
+priv struct TcpConn {
+    active: bool
+    state: u8
+    peer_mac: [u8; 6]
+    peer_ip: [u8; 4]
+    peer_port: u16
+    local_port: u16
+    rcv_nxt: u32
+    snd_nxt: u32
+    rx_buf: std.bytes.Bytes
+    responded: bool
+}
+
+priv fn empty_conn() -> TcpConn {
+    TcpConn {
+        active: false,
+        state: TCP_STATE_CLOSED,
+        peer_mac: [0; 6],
+        peer_ip: [0; 4],
+        peer_port: 0,
+        local_port: 0,
+        rcv_nxt: 0,
+        snd_nxt: 0,
+        rx_buf: std.bytes.Bytes.new(),
+        responded: false,
+    }
+}
+
+pub struct NetStack {
+    pub mac: [u8; 6]
+    pub ip: [u8; 4]
+    pub listen_port: u16
+    pub ip_id: u16
+    pub isn_seq: u32
+    pub rx_frames: u64
+    pub tx_frames: u64
+    pub arp_replies: u64
+    pub icmp_replies: u64
+    pub http_requests: u64
+    priv conns: Vec<TcpConn>
+}
+
+pub fn NetStack.new(mac: [u8; 6], ip: [u8; 4], listen_port: u16) -> NetStack {
+    let conns: Vec<TcpConn> = []
+    for _i in 0..MAX_CONNS { conns.push(empty_conn()) }
+    NetStack {
+        mac,
+        ip,
+        listen_port,
+        ip_id: 1,
+        isn_seq: 0x1020_3040,
+        rx_frames: 0,
+        tx_frames: 0,
+        arp_replies: 0,
+        icmp_replies: 0,
+        http_requests: 0,
+        conns,
+    }
+}
+
+priv fn build_eth_ipv4(
+    src_mac: [u8; 6],
+    dst_mac: [u8; 6],
+    src_ip: [u8; 4],
+    dst_ip: [u8; 4],
+    proto: u8,
+    ip_id: u16,
+    payload: [u8],
+) -> Vec<u8> {
+    let total_ip = (20 + payload.len()).to_u16()
+    let out = std.bytes.Bytes.with_capacity(ETH_HEADER_LEN + total_ip.to_u64())
+    // Ethernet II header (14 bytes).
+    out.push_bytes(dst_mac)
+    out.push_bytes(src_mac)
+    out.push_u16_be(ETH_TYPE_IPV4)
+    // IPv4 header (20 bytes).
+    let ip_start = out.len()
+    out.push_byte(0x45) // version 4, IHL 5
+    out.push_byte(0)    // DSCP/ECN
+    out.push_u16_be(total_ip)
+    out.push_u16_be(ip_id)
+    out.push_u16_be(0x4000) // Don't Fragment
+    out.push_byte(64)       // TTL
+    out.push_byte(proto)
+    out.push_u16_be(0)      // checksum placeholder
+    out.push_bytes(src_ip)
+    out.push_bytes(dst_ip)
+    let csum = inet_checksum(out.view_range(ip_start, ip_start + 20))
+    out.put_u16_be(ip_start + 10, csum)
+    out.push_bytes(payload)
+    out.into_vec()
+}
+
+priv fn build_tcp_frame(
+    mut stack: NetStack,
+    dst_mac: [u8; 6],
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: [u8],
+) -> Vec<u8> {
+    let tcp = std.bytes.Bytes.with_capacity(20 + payload.len())
+    tcp.push_u16_be(src_port)
+    tcp.push_u16_be(dst_port)
+    tcp.push_u32_be(seq)
+    tcp.push_u32_be(ack)
+    tcp.push_byte(0x50) // data offset = 5 (20 bytes)
+    tcp.push_byte(flags)
+    tcp.push_u16_be(16384) // window size
+    tcp.push_u16_be(0)     // checksum placeholder
+    tcp.push_u16_be(0)     // urgent pointer
+    tcp.push_bytes(payload)
+    let csum = tcp_checksum(stack.ip, dst_ip, tcp.view_of())
+    tcp.put_u16_be(16, csum)
+
+    let id = stack.ip_id
+    stack.ip_id = ((stack.ip_id.to_u32() + 1) & 0xFFFF).to_u16()
+    stack.tx_frames += 1
+    build_eth_ipv4(stack.mac, dst_mac, stack.ip, dst_ip, IP_PROTO_TCP, id, tcp.view_of())
+}
+
+priv fn handle_arp(mut stack: NetStack, frame: [u8]) -> Option<Vec<u8>> {
+    if frame.len() < ETH_HEADER_LEN + 28 { return .None }
+    let a = ETH_HEADER_LEN
+    let htype = read_be16(frame, a + 0)
+    let ptype = read_be16(frame, a + 2)
+    let hlen = frame[a + 4]
+    let plen = frame[a + 5]
+    let oper = read_be16(frame, a + 6)
+    if htype != 1 || ptype != ETH_TYPE_IPV4 || hlen != 6 || plen != 4 || oper != 1 {
+        return .None
+    }
+    let sha = read_mac(frame, a + 8)
+    let spa = read_ip(frame, a + 14)
+    let tpa = read_ip(frame, a + 24)
+    if !ip_eq(tpa, stack.ip) { return .None }
+
+    let out = std.bytes.Bytes.with_capacity(42)
+    out.push_bytes(sha)
+    out.push_bytes(stack.mac)
+    out.push_u16_be(ETH_TYPE_ARP)
+    out.push_u16_be(1)
+    out.push_u16_be(ETH_TYPE_IPV4)
+    out.push_byte(6)
+    out.push_byte(4)
+    out.push_u16_be(2) // ARP Reply
+    out.push_bytes(stack.mac)
+    out.push_bytes(stack.ip)
+    out.push_bytes(sha)
+    out.push_bytes(spa)
+    stack.arp_replies += 1
+    stack.tx_frames += 1
+    .Some(out.into_vec())
+}
+
+priv fn handle_icmp(mut stack: NetStack, src_mac: [u8; 6], src_ip: [u8; 4], icmp: [u8]) -> Option<Vec<u8>> {
+    if icmp.len() < 8 { return .None }
+    if icmp[0] != 8 || icmp[1] != 0 { return .None } // only Echo Request
+    let reply = std.bytes.Bytes.with_capacity(icmp.len())
+    reply.push_byte(0) // Echo Reply
+    reply.push_byte(0)
+    reply.push_u16_be(0) // checksum placeholder
+    reply.push_bytes(icmp[4..])
+    let csum = inet_checksum(reply.view_of())
+    reply.put_u16_be(2, csum)
+
+    let id = stack.ip_id
+    stack.ip_id = ((stack.ip_id.to_u32() + 1) & 0xFFFF).to_u16()
+    stack.icmp_replies += 1
+    stack.tx_frames += 1
+    .Some(build_eth_ipv4(stack.mac, src_mac, stack.ip, src_ip, IP_PROTO_ICMP, id, reply.view_of()))
+}
+
+priv fn find_conn(stack: NetStack, peer_ip: [u8; 4], peer_port: u16, local_port: u16) -> Option<u64> {
+    for i in 0..stack.conns.len() {
+        let c = stack.conns[i]
+        if c.active && ip_eq(c.peer_ip, peer_ip) && c.peer_port == peer_port && c.local_port == local_port {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn alloc_conn(stack: NetStack) -> u64 {
+    for i in 0..stack.conns.len() {
+        if !stack.conns[i].active { return i }
+    }
+    // Reclaim oldest slot if all 8 are busy.
+    0
+}
+
+priv fn handle_tcp(
+    mut stack: NetStack,
+    src_mac: [u8; 6],
+    src_ip: [u8; 4],
+    tcp: [u8],
+    status: ApplianceStatus,
+) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if tcp.len() < 20 { return out }
+    let src_port = read_be16(tcp, 0)
+    let dst_port = read_be16(tcp, 2)
+    let seq = read_be32(tcp, 4)
+    let ack = read_be32(tcp, 8)
+    let data_off = ((tcp[12] >> 4).to_u64()) * 4
+    let flags = tcp[13]
+    if data_off < 20 || data_off > tcp.len() { return out }
+    let payload = tcp[data_off..]
+
+    if dst_port != stack.listen_port {
+        if (flags & TCP_RST) == 0 {
+            let rst_ack = u32_wrap_add(seq, if (flags & (TCP_SYN | TCP_FIN)) != 0 { 1 } else { payload.len().to_u32() })
+            out.push(build_tcp_frame(mut stack, src_mac, src_ip, dst_port, src_port, ack, rst_ack, TCP_RST | TCP_ACK, b""))
+        }
+        return out
+    }
+
+    let is_syn = (flags & TCP_SYN) != 0
+    let is_ack = (flags & TCP_ACK) != 0
+    let is_fin = (flags & TCP_FIN) != 0
+    let is_rst = (flags & TCP_RST) != 0
+
+    let existing = find_conn(stack, src_ip, src_port, dst_port)
+
+    if is_rst {
+        if existing is .Some(idx) { stack.conns[idx] = empty_conn() }
+        return out
+    }
+
+    // 1. New connection SYN handshake.
+    if is_syn && !is_ack {
+        let idx = existing ?? alloc_conn(stack)
+        let isn = stack.isn_seq
+        stack.isn_seq = u32_wrap_add(stack.isn_seq, 64_000)
+        let rcv_nxt = u32_wrap_add(seq, 1)
+        let snd_nxt = u32_wrap_add(isn, 1)
+        stack.conns[idx] = TcpConn {
+            active: true,
+            state: TCP_STATE_SYN_RECV,
+            peer_mac: src_mac,
+            peer_ip: src_ip,
+            peer_port: src_port,
+            local_port: dst_port,
+            rcv_nxt,
+            snd_nxt,
+            rx_buf: std.bytes.Bytes.new(),
+            responded: false,
+        }
+        out.push(build_tcp_frame(mut stack, src_mac, src_ip, dst_port, src_port, isn, rcv_nxt, TCP_SYN | TCP_ACK, b""))
+        return out
+    }
+
+    let .Some(idx) = existing else {
+        let rst_ack = u32_wrap_add(seq, payload.len().to_u32())
+        out.push(build_tcp_frame(mut stack, src_mac, src_ip, dst_port, src_port, ack, rst_ack, TCP_RST | TCP_ACK, b""))
+        return out
+    }
+
+    let c = stack.conns[idx].clone()
+    if c.state == TCP_STATE_SYN_RECV && is_ack {
+        c.state = TCP_STATE_ESTABLISHED
+    }
+
+    // 2. Accept in-order payload bytes.
+    if payload.len() > 0 && seq == c.rcv_nxt && c.state == TCP_STATE_ESTABLISHED {
+        c.rx_buf.push_bytes(payload)
+        c.rcv_nxt = u32_wrap_add(c.rcv_nxt, payload.len().to_u32())
+
+        if !c.responded && has_http_header_end(c.rx_buf.view_of()) {
+            stack.http_requests += 1
+            let ip_s = format_ip(stack.ip)
+            let mac_s = format_mac(stack.mac)
+            let resp = route_http(c.rx_buf.view_of(), status, ip_s, mac_s, stack.rx_frames, stack.tx_frames, stack.http_requests)
+
+            // Segment response into MSS chunks.
+            let sent: u64 = 0
+            while sent < resp.len() {
+                let rem = resp.len() - sent
+                let chunk_len = if rem > TCP_MSS { TCP_MSS } else { rem }
+                let is_last = sent + chunk_len >= resp.len()
+                let seg_flags = TCP_ACK | (if is_last { TCP_PSH } else { 0 })
+                let seg_seq = c.snd_nxt
+                c.snd_nxt = u32_wrap_add(c.snd_nxt, chunk_len.to_u32())
+                out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, seg_seq, c.rcv_nxt, seg_flags, resp[sent..sent + chunk_len]))
+                sent += chunk_len
+            }
+
+            // Close cleanly with FIN+ACK (`Connection: close`).
+            let fin_seq = c.snd_nxt
+            c.snd_nxt = u32_wrap_add(c.snd_nxt, 1)
+            out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, fin_seq, c.rcv_nxt, TCP_FIN | TCP_ACK, b""))
+            c.responded = true
+            c.state = TCP_STATE_FIN_WAIT1
+        } else {
+            // Pure ACK for partial request bytes.
+            out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, b""))
+        }
+    }
+
+    // 3. Peer FIN teardown.
+    if is_fin {
+        let fin_at = u32_wrap_add(seq, payload.len().to_u32())
+        if fin_at == c.rcv_nxt {
+            c.rcv_nxt = u32_wrap_add(c.rcv_nxt, 1)
+        }
+        if c.state == TCP_STATE_FIN_WAIT1 {
+            out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, b""))
+            stack.conns[idx] = empty_conn()
+            return out
+        } else {
+            let fin_seq = c.snd_nxt
+            c.snd_nxt = u32_wrap_add(c.snd_nxt, 1)
+            out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, fin_seq, c.rcv_nxt, TCP_FIN | TCP_ACK, b""))
+            c.state = TCP_STATE_LAST_ACK
+        }
+    } else if c.state == TCP_STATE_LAST_ACK && is_ack {
+        stack.conns[idx] = empty_conn()
+        return out
+    }
+
+    stack.conns[idx] = c
+    out
+}
+
+/// Builds a Gratuitous ARP announcement frame for `ip` / `mac`.
+pub fn build_gratuitous_arp(mac: [u8; 6], ip: [u8; 4]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(42)
+    out.push_bytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+    out.push_bytes(mac)
+    out.push_u16_be(ETH_TYPE_ARP)
+    out.push_u16_be(1)
+    out.push_u16_be(ETH_TYPE_IPV4)
+    out.push_byte(6)
+    out.push_byte(4)
+    out.push_u16_be(1)
+    out.push_bytes(mac)
+    out.push_bytes(ip)
+    out.push_bytes([0, 0, 0, 0, 0, 0])
+    out.push_bytes(ip)
+    out.into_vec()
+}
+
+/// Processes one incoming Ethernet frame and returns any outgoing reply Ethernet frames.
+pub fn NetStack.on_frame(mut stack: NetStack, frame: [u8], status: ApplianceStatus) -> Vec<Vec<u8>> {
+    stack.rx_frames += 1
+    let replies: Vec<Vec<u8>> = []
+    if frame.len() < ETH_HEADER_LEN { return replies }
+
+    let src_mac = read_mac(frame, 6)
+    let ethertype = read_be16(frame, 12)
+
+    if ethertype == ETH_TYPE_ARP {
+        if handle_arp(mut stack, frame) is .Some(r) { replies.push(r) }
+        return replies
+    }
+
+    if ethertype != ETH_TYPE_IPV4 { return replies }
+    if frame.len() < ETH_HEADER_LEN + 20 { return replies }
+
+    let ip_off = ETH_HEADER_LEN
+    let ver_ihl = frame[ip_off]
+    if (ver_ihl >> 4) != 4 { return replies }
+    let ihl = (ver_ihl & 0x0F).to_u64() * 4
+    if ihl < 20 || ip_off + ihl > frame.len() { return replies }
+
+    let total_len = read_be16(frame, ip_off + 2).to_u64()
+    if total_len < ihl || ip_off + total_len > frame.len() { return replies }
+
+    let proto = frame[ip_off + 9]
+    let src_ip = read_ip(frame, ip_off + 12)
+    let dst_ip = read_ip(frame, ip_off + 16)
+    if !ip_eq(dst_ip, stack.ip) { return replies }
+
+    let l4 = frame[ip_off + ihl..ip_off + total_len]
+    if proto == IP_PROTO_ICMP {
+        if handle_icmp(mut stack, src_mac, src_ip, l4) is .Some(r) { replies.push(r) }
+    } else if proto == IP_PROTO_TCP {
+        return handle_tcp(mut stack, src_mac, src_ip, l4, status)
+    }
+    replies
+}
+
+// ---- Unit tests --------------------------------------------------------------------------------
+
+priv fn test_status() -> ApplianceStatus {
+    ApplianceStatus {
+        uptime_ms: 420,
+        devices_found: 3,
+        blk_sectors: 8192,
+        fs_generation: 5,
+        fs_files: 2,
+        rng_source: "virtio-rng",
+        pairing_code: "VAMP92",
+        cards: 1,
+        history: 2,
+    }
+}
+
+priv fn craft_client_tcp(
+    client_mac: [u8; 6],
+    server_mac: [u8; 6],
+    client_ip: [u8; 4],
+    server_ip: [u8; 4],
+    client_port: u16,
+    server_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: [u8],
+) -> Vec<u8> {
+    let tcp = std.bytes.Bytes.new()
+    tcp.push_u16_be(client_port)
+    tcp.push_u16_be(server_port)
+    tcp.push_u32_be(seq)
+    tcp.push_u32_be(ack)
+    tcp.push_byte(0x50)
+    tcp.push_byte(flags)
+    tcp.push_u16_be(16384)
+    tcp.push_u16_be(0)
+    tcp.push_u16_be(0)
+    tcp.push_bytes(payload)
+    let csum = tcp_checksum(client_ip, server_ip, tcp.view_of())
+    tcp.put_u16_be(16, csum)
+    build_eth_ipv4(client_mac, server_mac, client_ip, server_ip, IP_PROTO_TCP, 1, tcp.view_of())
+}
+
+test "NetStack answers ARP requests and ICMP echo pings with valid checksums" {
+    let srv_mac: [u8; 6] = [0x02, 0x56, 0x41, 0x4D, 0x50, 0x49]
+    let srv_ip: [u8; 4] = [172, 16, 0, 2]
+    let cli_mac: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]
+    let cli_ip: [u8; 4] = [172, 16, 0, 1]
+    let stack = NetStack.new(srv_mac, srv_ip, 8080)
+    let st = test_status()
+
+    // 1. Craft ARP who-has 172.16.0.2 tell 172.16.0.1.
+    let arp = std.bytes.Bytes.new()
+    arp.push_bytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+    arp.push_bytes(cli_mac)
+    arp.push_u16_be(ETH_TYPE_ARP)
+    arp.push_u16_be(1)
+    arp.push_u16_be(ETH_TYPE_IPV4)
+    arp.push_byte(6)
+    arp.push_byte(4)
+    arp.push_u16_be(1) // request
+    arp.push_bytes(cli_mac)
+    arp.push_bytes(cli_ip)
+    arp.push_bytes([0, 0, 0, 0, 0, 0])
+    arp.push_bytes(srv_ip)
+
+    let arp_out = stack.on_frame(arp.view_of(), st)
+    assert arp_out.len() == 1
+    assert read_be16(arp_out[0], 12) == ETH_TYPE_ARP
+    assert read_be16(arp_out[0], 20) == 2 // ARP reply
+    assert arp_out[0][22] == 0x02 && arp_out[0][27] == 0x49
+    assert stack.arp_replies == 1
+
+    // 2. Craft ICMP Echo Request.
+    let icmp = std.bytes.Bytes.new()
+    icmp.push_byte(8)
+    icmp.push_byte(0)
+    icmp.push_u16_be(0)
+    icmp.push_u16_be(0x1234)
+    icmp.push_u16_be(1)
+    icmp.push_str("vampi-ping")
+    let c = inet_checksum(icmp.view_of())
+    icmp.put_u16_be(2, c)
+    let ping_frame = build_eth_ipv4(cli_mac, srv_mac, cli_ip, srv_ip, IP_PROTO_ICMP, 7, icmp.view_of())
+
+    let ping_out = stack.on_frame(ping_frame, st)
+    assert ping_out.len() == 1
+    let ip_off = ETH_HEADER_LEN
+    assert inet_checksum(ping_out[0][ip_off..ip_off + 20]) == 0
+    assert ping_out[0][ip_off + 20] == 0 // Echo Reply
+    assert inet_checksum(ping_out[0][ip_off + 20..]) == 0
+    assert stack.icmp_replies == 1
+}
+
+test "NetStack completes TCP 3-way handshake and serves /api/hello and /api/status" {
+    let srv_mac: [u8; 6] = [0x02, 0x56, 0x41, 0x4D, 0x50, 0x49]
+    let srv_ip: [u8; 4] = [172, 16, 0, 2]
+    let cli_mac: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]
+    let cli_ip: [u8; 4] = [172, 16, 0, 1]
+    let stack = NetStack.new(srv_mac, srv_ip, 8080)
+    let st = test_status()
+
+    // SYN
+    let syn = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1000, 0, TCP_SYN, b"")
+    let r1 = stack.on_frame(syn, st)
+    assert r1.len() == 1
+    let synack_tcp = r1[0][34..]
+    assert (synack_tcp[13] & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)
+    assert read_be32(synack_tcp, 8) == 1001
+    let srv_isn = read_be32(synack_tcp, 4)
+
+    // ACK completing 3-way handshake
+    let ack = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1001, srv_isn + 1, TCP_ACK, b"")
+    let r2 = stack.on_frame(ack, st)
+    assert r2.len() == 0
+
+    // HTTP GET /api/hello
+    let req = b"GET /api/hello HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
+    let psh = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1001, srv_isn + 1, TCP_PSH | TCP_ACK, req)
+    let r3 = stack.on_frame(psh, st)
+    assert r3.len() == 2 // HTTP response segment + FIN+ACK
+    let resp_tcp = r3[0][34..]
+    assert tcp_checksum(srv_ip, cli_ip, resp_tcp) == 0
+    let body_b = std.bytes.Bytes.new()
+    body_b.push_bytes(resp_tcp[20..])
+    let resp_text = body_b.to_str()?
+    assert resp_text.contains("HTTP/1.1 200 OK")
+    assert resp_text.contains("\"name\":\"vampi-os\"")
+    assert resp_text.contains("\"stage\":1")
+    assert resp_text.contains("\"rng\":\"virtio-rng\"")
+
+    // Second connection: GET /api/status
+    let syn2 = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50001, 8080, 2000, 0, TCP_SYN, b"")
+    let s1 = stack.on_frame(syn2, st)
+    let srv_isn2 = read_be32(s1[0][34..], 4)
+    let _ = stack.on_frame(craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50001, 8080, 2001, srv_isn2 + 1, TCP_ACK, b""), st)
+    let req2 = b"GET /api/status HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
+    let s3 = stack.on_frame(craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50001, 8080, 2001, srv_isn2 + 1, TCP_PSH | TCP_ACK, req2), st)
+    assert s3.len() == 2
+    let st_b = std.bytes.Bytes.new()
+    st_b.push_bytes(s3[0][54..])
+    let st_text = st_b.to_str()?
+    assert st_text.contains("HTTP/1.1 200 OK")
+    assert st_text.contains("\"pairing_code\":\"VAMP92\"")
+    assert st_text.contains("\"blk_sectors\":8192")
+}

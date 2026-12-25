@@ -11,6 +11,7 @@
 _start:
     cli
     cld
+    movl %ebx, pvh_start_info           # PVH passes struct hvm_start_info * in %ebx
     movl $stack_top, %esp
     movl $pdpt + 3, pml4                # page tables: 4 x 512 pages of 2 MiB
     movl $pd + 3, %eax
@@ -114,7 +115,8 @@ tick_stub:
 
     .data
     .balign 8
-    .globl gdt
+    .globl gdt, pvh_start_info
+pvh_start_info: .quad 0
 gdt: .quad 0, 0x00AF9A000000FFFF, 0x00CF92000000FFFF, 0, 0      # null, code, data, TSS
 gdt_ptr: .word 39
     .long gdt

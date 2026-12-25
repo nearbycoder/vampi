@@ -1,0 +1,267 @@
+/// VirtIO-Blk block device driver over VirtIO-MMIO v2, plus a `BlockDevice` service with both
+/// VirtIO hardware and in-memory test layers.
+namespace kernel.blk
+
+pub const SECTOR_SIZE: u64 = 512
+
+pub const FEATURE_RO: u64 = 1 << 5
+pub const FEATURE_FLUSH: u64 = 1 << 9
+
+pub const REQ_IN: u32 = 0
+pub const REQ_OUT: u32 = 1
+pub const REQ_FLUSH: u32 = 4
+
+pub const STATUS_OK: u8 = 0
+pub const STATUS_IOERR: u8 = 1
+pub const STATUS_UNSUPP: u8 = 2
+
+/// Maximum sectors per DMA transfer (64 * 512 = 32 KiB). Larger transfers loop automatically.
+pub const MAX_CHUNK_SECTORS: u64 = 64
+
+pub struct BlkError {
+    pub msg: str
+}
+
+/// Abstract 512-byte sector block device.
+pub shareable service BlockDevice {
+    fn sector_count() -> u64
+    fn read_sectors(start_sector: u64, count: u64) -> Vec<u8> fails { BlkError }
+    fn write_sectors(start_sector: u64, data: [u8]) fails { BlkError }
+    fn flush() fails { BlkError }
+}
+
+/// VirtIO-Blk device state backed by a VirtIO-MMIO v2 transport.
+pub struct VirtioBlk {
+    pub base: u64
+    pub sectors: u64
+    pub features: u64
+    pub read_only: bool
+    pub has_flush: bool
+    pub queue: kernel.virtio.VirtQueue
+    pub hdr_dma: u64
+    pub data_dma: u64
+    pub status_dma: u64
+    pub reads: u64
+    pub writes: u64
+    pub flushes: u64
+}
+
+pub fn VirtioBlk.init(base: u64) -> VirtioBlk needs { kernel.virtio.Mmio } fails { BlkError } {
+    let agreed = kernel.virtio.negotiate(base, FEATURE_FLUSH) catch {
+        e => fail BlkError { msg: "virtio-blk negotiate: ${e.msg}" }
+    }
+    let cap_lo = kernel.virtio.Mmio.read32(base + kernel.virtio.REG_CONFIG + 0).to_u64()
+    let cap_hi = kernel.virtio.Mmio.read32(base + kernel.virtio.REG_CONFIG + 4).to_u64()
+    let sectors = cap_lo | (cap_hi << 32)
+    let queue = kernel.virtio.VirtQueue.setup(base, 0, 64) catch {
+        e => fail BlkError { msg: "virtio-blk queue: ${e.msg}" }
+    }
+    let hdr_dma = kernel.virtio.Mmio.dma_alloc(64, 64)
+    let data_dma = kernel.virtio.Mmio.dma_alloc(MAX_CHUNK_SECTORS * SECTOR_SIZE, 4096)
+    let status_dma = kernel.virtio.Mmio.dma_alloc(64, 64)
+    if hdr_dma == 0 || data_dma == 0 || status_dma == 0 {
+        fail BlkError { msg: "virtio-blk dma alloc failed" }
+    }
+    kernel.virtio.set_driver_ok(base)
+    VirtioBlk {
+        base,
+        sectors,
+        features: agreed,
+        read_only: (agreed & FEATURE_RO) != 0,
+        has_flush: (agreed & FEATURE_FLUSH) != 0,
+        queue,
+        hdr_dma,
+        data_dma,
+        status_dma,
+        reads: 0,
+        writes: 0,
+        flushes: 0,
+    }
+}
+
+priv fn submit_req(mut dev: VirtioBlk, req_type: u32, sector: u64, byte_len: u32, writable_data: bool) needs { kernel.virtio.Mmio } fails { BlkError } {
+    // struct virtio_blk_req { u32 type; u32 reserved; u64 sector; }
+    kernel.virtio.Mmio.write32(dev.hdr_dma + 0, req_type)
+    kernel.virtio.Mmio.write32(dev.hdr_dma + 4, 0)
+    kernel.virtio.Mmio.write64(dev.hdr_dma + 8, sector)
+    kernel.virtio.Mmio.write8(dev.status_dma, 0xFF)
+    kernel.virtio.Mmio.wmb()
+
+    let head = if byte_len > 0 {
+        dev.queue.submit([
+            kernel.virtio.DescBuf { addr: dev.hdr_dma, len: 16, writable: false },
+            kernel.virtio.DescBuf { addr: dev.data_dma, len: byte_len, writable: writable_data },
+            kernel.virtio.DescBuf { addr: dev.status_dma, len: 1, writable: true },
+        ]) catch { e => fail BlkError { msg: "virtio-blk submit: ${e.msg}" } }
+    } else {
+        dev.queue.submit([
+            kernel.virtio.DescBuf { addr: dev.hdr_dma, len: 16, writable: false },
+            kernel.virtio.DescBuf { addr: dev.status_dma, len: 1, writable: true },
+        ]) catch { e => fail BlkError { msg: "virtio-blk flush submit: ${e.msg}" } }
+    }
+
+    let done = dev.queue.wait_used(50_000_000) catch {
+        e => {
+            dev.queue.free_chain(head)
+            fail BlkError { msg: "virtio-blk wait: ${e.msg}" }
+        }
+    }
+    dev.queue.free_chain(done.0)
+    kernel.virtio.Mmio.rmb()
+    let st = kernel.virtio.Mmio.read8(dev.status_dma)
+    if st != STATUS_OK {
+        fail BlkError { msg: "virtio-blk io status $st at sector $sector" }
+    }
+}
+
+pub fn VirtioBlk.read_sectors(mut dev: VirtioBlk, start_sector: u64, count: u64) -> Vec<u8> needs { kernel.virtio.Mmio } fails { BlkError } {
+    if count == 0 { return [] }
+    if start_sector > dev.sectors || count > dev.sectors - start_sector {
+        fail BlkError { msg: "virtio-blk read out of bounds" }
+    }
+    let out = std.bytes.Bytes.with_capacity(count * SECTOR_SIZE)
+    let done: u64 = 0
+    while done < count {
+        let rem = count - done
+        let chunk = if rem > MAX_CHUNK_SECTORS { MAX_CHUNK_SECTORS } else { rem }
+        let bytes = chunk * SECTOR_SIZE
+        submit_req(mut dev, REQ_IN, start_sector + done, bytes.to_u32(), true)?
+        kernel.virtio.dma_read_bytes(dev.data_dma, bytes, mut out)
+        done += chunk
+        dev.reads += 1
+    }
+    out.into_vec()
+}
+
+pub fn VirtioBlk.write_sectors(mut dev: VirtioBlk, start_sector: u64, data: [u8]) needs { kernel.virtio.Mmio } fails { BlkError } {
+    if dev.read_only { fail BlkError { msg: "virtio-blk device is read-only" } }
+    if data.len() == 0 { return }
+    if data.len() % SECTOR_SIZE != 0 { fail BlkError { msg: "virtio-blk write must be sector-aligned" } }
+    let count = data.len() / SECTOR_SIZE
+    if start_sector > dev.sectors || count > dev.sectors - start_sector {
+        fail BlkError { msg: "virtio-blk write out of bounds" }
+    }
+    let done: u64 = 0
+    while done < count {
+        let rem = count - done
+        let chunk = if rem > MAX_CHUNK_SECTORS { MAX_CHUNK_SECTORS } else { rem }
+        let byte_off = done * SECTOR_SIZE
+        let bytes = chunk * SECTOR_SIZE
+        kernel.virtio.dma_write_bytes(dev.data_dma, data[byte_off..byte_off + bytes])
+        submit_req(mut dev, REQ_OUT, start_sector + done, bytes.to_u32(), false)?
+        done += chunk
+        dev.writes += 1
+    }
+}
+
+pub fn VirtioBlk.flush(mut dev: VirtioBlk) needs { kernel.virtio.Mmio } fails { BlkError } {
+    if !dev.has_flush {
+        dev.flushes += 1
+        return
+    }
+    submit_req(mut dev, REQ_FLUSH, 0, 0, false)?
+    dev.flushes += 1
+}
+
+/// Hardware `BlockDevice` layer wrapping a boxed `VirtioBlk`.
+pub layer VirtioBlock(dev_box: u64): BlockDevice needs { kernel.virtio.Mmio } {
+    fn sector_count() -> u64 {
+        std.hot.with_box<VirtioBlk, u64>(dev_box) { d => d.sectors }
+    }
+    fn read_sectors(start_sector: u64, count: u64) -> Vec<u8> fails { BlkError } {
+        let res = std.hot.with_box_mut<VirtioBlk, Result<Vec<u8>, BlkError>>(dev_box) { mut d =>
+            try d.read_sectors(start_sector, count)
+        }
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+    fn write_sectors(start_sector: u64, data: [u8]) fails { BlkError } {
+        let res = std.hot.with_box_mut<VirtioBlk, Result<(), BlkError>>(dev_box) { mut d =>
+            try d.write_sectors(start_sector, data)
+        }
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+    fn flush() fails { BlkError } {
+        let res = std.hot.with_box_mut<VirtioBlk, Result<(), BlkError>>(dev_box) { mut d =>
+            try d.flush()
+        }
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+}
+
+/// In-memory sector disk for host unit testing (persists across `DiskFs` remounts and supports
+/// simulated power-cut / torn-write injection).
+pub struct MemBlockState {
+    pub data: std.bytes.Bytes
+    pub sectors: u64
+    pub reads: u64
+    pub writes: u64
+    pub flushes: u64
+}
+
+pub fn MemBlockState.new(sectors: u64) -> MemBlockState {
+    MemBlockState {
+        data: std.bytes.Bytes.zeroed(sectors * SECTOR_SIZE),
+        sectors,
+        reads: 0,
+        writes: 0,
+        flushes: 0,
+    }
+}
+
+pub layer MemBlock(mem_box: u64): BlockDevice {
+    fn sector_count() -> u64 {
+        std.hot.with_box<MemBlockState, u64>(mem_box) { m => m.sectors }
+    }
+    fn read_sectors(start_sector: u64, count: u64) -> Vec<u8> fails { BlkError } {
+        let res = std.hot.with_box_mut<MemBlockState, Result<Vec<u8>, BlkError>>(mem_box) { mut m =>
+            if start_sector > m.sectors || count > m.sectors - start_sector {
+                .Err(BlkError { msg: "memblock read out of bounds" })
+            } else {
+                let off = start_sector * SECTOR_SIZE
+                let len = count * SECTOR_SIZE
+                let out = std.bytes.Bytes.with_capacity(len)
+                out.push_bytes(m.data.view_range(off, off + len))
+                m.reads += 1
+                .Ok(out.into_vec())
+            }
+        }
+        match move res { .Ok(v) => v, .Err(e) => fail e }
+    }
+    fn write_sectors(start_sector: u64, data: [u8]) fails { BlkError } {
+        let res = std.hot.with_box_mut<MemBlockState, Result<(), BlkError>>(mem_box) { mut m =>
+            if data.len() % SECTOR_SIZE != 0 {
+                .Err(BlkError { msg: "memblock write not sector-aligned" })
+            } else {
+                let count = data.len() / SECTOR_SIZE
+                if start_sector > m.sectors || count > m.sectors - start_sector {
+                    .Err(BlkError { msg: "memblock write out of bounds" })
+                } else {
+                    m.data.copy_from_slice(start_sector * SECTOR_SIZE, data, 0, data.len())
+                    m.writes += 1
+                    .Ok(())
+                }
+            }
+        }
+        match move res { .Ok(_) => (), .Err(e) => fail e }
+    }
+    fn flush() fails { BlkError } {
+        std.hot.with_box_mut<MemBlockState, ()>(mem_box) { mut m => m.flushes += 1 }
+    }
+}
+
+test "MemBlock reads, writes, flushes, and rejects unaligned or OOB I/O" {
+    let box_id = std.hot.box_new<MemBlockState>(MemBlockState.new(16))
+    defer std.hot.box_drop<MemBlockState>(box_id)
+    provide { MemBlock(box_id) } {
+        assert BlockDevice.sector_count() == 16
+        let sec = std.bytes.Bytes.zeroed(SECTOR_SIZE)
+        sec.put_u64_le(0, 0xCAFE_BABE_1234_5678)
+        BlockDevice.write_sectors(3, sec.view_of())?
+        BlockDevice.flush()?
+        let got = BlockDevice.read_sectors(3, 1)?
+        assert got.len() == SECTOR_SIZE
+        assert got[0] == 0x78 && got[7] == 0xCA
+        assert (try BlockDevice.write_sectors(0, b"short")) is .Err(_)
+        assert (try BlockDevice.read_sectors(15, 2)) is .Err(_)
+    }
+}
