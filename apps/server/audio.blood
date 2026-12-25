@@ -1,0 +1,187 @@
+/// HTTP and SSE endpoints for audio synthesis, NeuTTS Mini 1 local TTS, voice cloning, and local STT.
+namespace vampi
+
+priv const AUDIO_STATUS: u32 = 20
+priv const AUDIO_SPEAK: u32 = 21
+priv const AUDIO_VOICES: u32 = 22
+priv const AUDIO_SYNTH: u32 = 23
+priv const AUDIO_TRANSCRIBE: u32 = 24
+
+priv const AUDIO_MAX_UPLOAD_BYTES: u64 = 16_777_216
+
+priv fn is_audio_route(route_id: u32) -> bool {
+    route_id == AUDIO_STATUS || route_id == AUDIO_SPEAK || route_id == AUDIO_VOICES || route_id == AUDIO_SYNTH || route_id == AUDIO_TRANSCRIBE
+}
+
+/// Builds the JSON payload for `GET /api/audio/status`.
+priv fn audio_status_payload() -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    let presets_buf = std.buf.new<std.json.Value>()
+    for p in vampi_audio.preset_names() { presets_buf.push(coven.text(p)) }
+    let synth = std.json.object()
+    synth.push("presets", .List { items: move presets_buf })
+    synth.push("default_sample_rate", std.json.Value.from_u64(vampi_audio.DEFAULT_SAMPLE_RATE.to_u64()))
+    synth.push("max_duration_ms", std.json.Value.from_u64(vampi_audio.MAX_DURATION_MS))
+
+    let o = std.json.object()
+    o.push("neutts", vampi_audio.neutts_status_to_json(vampi_audio.neutts_status()))
+    o.push("stt", vampi_audio.stt_status_to_json(vampi_audio.stt_status()))
+    o.push("synth", synth.finish())
+    o.finish()
+}
+
+/// `GET /api/audio/status` — NeuTTS Mini 1 & STT readiness, supported languages, voices, and synth presets.
+priv fn audio_status(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.sys.Env, std.sys.Fs } fails { crypt.Broken } {
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    json(200, audio_status_payload().encode())
+}
+
+/// `POST /api/audio/synth` — renders pure Blood synth preset/note/sequence spec to `audio/wav`.
+priv fn audio_synth(req: http.Request) -> http.Outcome needs { crypt.Crypt } fails { crypt.Broken } {
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    let body = body_of(req)
+    audio_synth_reply(body)
+}
+
+priv fn audio_synth_reply(body: std.json.Value) -> http.Outcome {
+    match vampi_audio.render_json(body) {
+        .Ok(r) => .Reply(
+            http.Response.bytes(200, move r.wav)
+                .with_content_type("audio/wav")
+                .with_header("Cache-Control", "no-store")
+                .with_header("X-Audio-Sample-Rate", "${r.sample_rate}")
+                .with_header("X-Audio-Duration-Ms", "${r.duration_ms}")
+        )
+        .Err(why) => problem(400, why)
+    }
+}
+
+/// `POST /api/audio/speak` — synthesizes speech via NeuTTS Mini 1 as `audio/wav` or `text/event-stream` (SSE + word timings).
+priv fn audio_speak(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { crypt.Broken } {
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    let body = body_of(req)
+    let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
+    let accept = req.header("accept") ?? ""
+    let q_stream = asked(pairs, "stream")
+    let stream_flag = match body.get_view("stream") { .Some(x) => x.as_bool() ?? false, .None => false }
+    let want_stream = stream_flag || accept.contains("text/event-stream") || q_stream == "1" || q_stream == "true"
+    let speed = match body.get_view("speed") {
+        .Some(x) => x.as_f64() ?? 1.0
+        .None => 1.0
+    }
+    let req_spec = vampi_audio.SpeakRequest {
+        text: veins.str_at(body, "text"),
+        voice: { let v = veins.str_at(body, "voice"); if v.is_empty() { "default" } else { v } },
+        language: { let l = veins.str_at(body, "language"); if l.is_empty() { "en" } else { l } },
+        speed,
+        stream: want_stream,
+    }
+    audio_speak_reply(req_spec)
+}
+
+priv fn audio_speak_reply(spec: vampi_audio.SpeakRequest) -> http.Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match vampi_audio.speak(spec) {
+        .Ok(out) => {
+            if spec.stream {
+                let sse = vampi_audio.format_speak_sse(out, 16_384)
+                .Reply(
+                    http.Response.text(200, sse)
+                        .with_content_type("text/event-stream; charset=utf-8")
+                        .with_header("Cache-Control", "no-cache")
+                )
+            } else {
+                let timings_json = vampi_audio.words_to_json(out.words).encode()
+                .Reply(
+                    http.Response.bytes(200, move out.wav)
+                        .with_content_type("audio/wav")
+                        .with_header("Cache-Control", "no-store")
+                        .with_header("X-Audio-Engine", out.engine)
+                        .with_header("X-Audio-Sample-Rate", "${out.sample_rate}")
+                        .with_header("X-Audio-Duration-Ms", "${out.duration_ms}")
+                        .with_header("X-Audio-Timings", timings_json)
+                )
+            }
+        }
+        .Err(err) => {
+            let status: u16 = if err.status == "invalid_request" || err.status == "invalid_language" { 400 } else { 503 }
+            json(status, vampi_audio.speak_error_to_json(err).encode())
+        }
+    }
+}
+
+/// `POST /api/audio/voices` — registers a cloned reference voice WAV + transcript.
+/// Accepts JSON `{ id, name?, transcript, language?, wav_base64 }` or raw `audio/wav` with query params.
+priv fn audio_voices(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { crypt.Broken } {
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    let ct = req.header("content-type") ?? ""
+    let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
+    let id = asked(pairs, "id")
+    let name = asked(pairs, "name")
+    let transcript = asked(pairs, "transcript")
+    let language = asked(pairs, "language")
+    let wav_bytes: Vec<u8> = []
+    if ct.contains("application/json") || (ct.is_empty() && req.body_bytes().len() > 0 && req.body_bytes()[0] == '{') {
+        let body = body_of(req)
+        if id.is_empty() { id = veins.str_at(body, "id") }
+        if name.is_empty() { name = veins.str_at(body, "name") }
+        if transcript.is_empty() { transcript = veins.str_at(body, "transcript") }
+        if language.is_empty() { language = veins.str_at(body, "language") }
+        let b64 = veins.str_at(body, "wav_base64")
+        if b64.is_empty() { return problem(400, "wav_base64 is required") }
+        wav_bytes = decode_audio_base64(b64) ?? return problem(400, "wav_base64 is not valid base64")
+    } else {
+        wav_bytes = req.body_bytes().to_vec()
+    }
+    if language.is_empty() { language = "en" }
+    audio_voices_reply(id, name, transcript, language, wav_bytes.view_of(), crypt.now_ms())
+}
+
+priv fn audio_voices_reply(id: str, name: str, transcript: str, language: str, wav_bytes: [u8], now_ms: i64) -> http.Outcome needs { std.sys.Env, std.sys.Fs } {
+    match vampi_audio.register_voice(id, name, transcript, language, wav_bytes, now_ms) {
+        .Ok(voice) => {
+            let o = std.json.object()
+            o.push("voice", vampi_audio.voice_to_json(voice))
+            json(201, o.finish().encode())
+        }
+        .Err(why) => problem(400, why)
+    }
+}
+
+/// `POST /api/audio/transcribe` — transcribes uploaded audio via local whisper.cpp or reports client fallback.
+priv fn audio_transcribe(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { crypt.Broken } {
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    let ct = req.header("content-type") ?? "audio/wav"
+    let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
+    let language = asked(pairs, "language")
+    let mime = ct.clone()
+    let bytes: Vec<u8> = []
+    if ct.contains("application/json") || (req.body_bytes().len() > 0 && req.body_bytes()[0] == '{') {
+        let body = body_of(req)
+        if language.is_empty() { language = veins.str_at(body, "language") }
+        let m = veins.str_at(body, "mime_type")
+        if !m.is_empty() { mime = m }
+        let b64 = veins.str_at(body, "audio_base64")
+        if b64.is_empty() { return problem(400, "audio_base64 is required") }
+        bytes = decode_audio_base64(b64) ?? return problem(400, "audio_base64 is not valid base64")
+    } else {
+        bytes = req.body_bytes().to_vec()
+    }
+    if bytes.len() == 0 { return problem(400, "audio body is empty") }
+    if language.is_empty() { language = "en" }
+    audio_transcribe_reply(bytes.view_of(), mime, language)
+}
+
+priv fn audio_transcribe_reply(bytes: [u8], mime: str, language: str) -> http.Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let res = vampi_audio.transcribe(bytes, mime, language)
+    json(200, vampi_audio.transcribe_result_to_json(res).encode())
+}
+
+priv fn decode_audio_base64(raw: str) -> Option<Vec<u8>> {
+    // Strip optional data URL prefix (`data:audio/wav;base64,...`).
+    let clean = match (try raw.find(",")).ok() {
+        .Some(i) if raw[0..i].contains("base64") => raw[i + 1..raw.len()].trim()
+        _ => raw.trim()
+    }
+    let d = std.bytes.of_str(clean)
+    if (try std.enc.base64_decode_vec(d, .Standard)).ok() is .Some(v) { return .Some(v) }
+    (try std.enc.base64_decode_vec(d, .StandardNoPad)).ok()
+}

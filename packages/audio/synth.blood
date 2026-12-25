@@ -1,0 +1,550 @@
+/// Pure Blood PCM/WAV audio synthesizer: oscillators, ADSR envelopes, musical notes, built-in
+/// UI/percussion presets, and multi-step sequences with zero external dependencies.
+namespace vampi_audio
+
+pub const DEFAULT_SAMPLE_RATE: u32 = 24_000
+pub const MAX_SAMPLE_RATE: u32 = 48_000
+pub const MIN_SAMPLE_RATE: u32 = 8_000
+pub const MAX_DURATION_MS: u64 = 15_000
+
+/// Supported oscillator waveforms.
+@derive(Copy, Eq)
+pub enum Wave {
+    Sine
+    Square
+    Triangle
+    Sawtooth
+    Noise
+}
+
+/// ADSR amplitude envelope in milliseconds (`sustain` is 0.0..=1.0).
+@derive(Copy)
+pub struct Adsr {
+    pub attack_ms: f64 = 5.0
+    pub decay_ms: f64 = 40.0
+    pub sustain: f64 = 0.7
+    pub release_ms: f64 = 60.0
+}
+
+/// Parameters for a single synthesized tone. If `freq_end > 0.0`, frequency glides exponentially
+/// from `freq` to `freq_end` over the duration (used for kicks and expressive UI cues).
+@derive(Copy)
+pub struct ToneSpec {
+    pub freq: f64 = 440.0
+    pub freq_end: f64 = 0.0
+    pub duration_ms: u64 = 200
+    pub wave: Wave = .Sine
+    pub gain: f64 = 0.5
+    pub adsr: Adsr = Adsr {}
+}
+
+/// One step in a multi-step sequence. Either `preset` is non-empty, or `tone` is rendered.
+pub struct SequenceStep {
+    pub at_ms: u64 = 0
+    pub preset: str = ""
+    pub tone: ToneSpec = ToneSpec {}
+}
+
+/// A rendered 16-bit mono PCM WAV buffer plus its metadata.
+pub struct RenderedWav {
+    pub wav: Vec<u8>
+    pub sample_rate: u32
+    pub num_samples: u64
+    pub duration_ms: u64
+}
+
+/// Parsed WAV header metadata for validation and testing.
+@derive(Copy, Eq)
+pub struct WavInfo {
+    pub channels: u16
+    pub sample_rate: u32
+    pub bits_per_sample: u16
+    pub data_bytes: u32
+    pub num_samples: u64
+    pub duration_ms: u64
+}
+
+/// Built-in UI and percussion presets.
+pub fn preset_names() -> Vec<str> {
+    ["tick", "chime", "bell", "click", "success", "warn", "kick", "snare", "hihat"]
+}
+
+/// Parses a waveform name (`sine`, `square`, `triangle`, `sawtooth`/`saw`, `noise`).
+pub fn parse_wave(name: str) -> Option<Wave> {
+    let low = ascii_lower(name.trim())
+    match low {
+        "sine" => .Some(.Sine)
+        "square" => .Some(.Square)
+        "triangle" | "tri" => .Some(.Triangle)
+        "sawtooth" | "saw" => .Some(.Sawtooth)
+        "noise" | "white" => .Some(.Noise)
+        _ => .None
+    }
+}
+
+/// Parses a musical note name such as `A4`, `C4`, `C#4`, `Db4`, `F#3`, `Bb5` into Hz.
+/// Standard equal temperament with A4 = 440.0 Hz (MIDI 69).
+pub fn parse_note(note: str) -> Option<f64> {
+    let s = note.trim()
+    if s.len() < 2 || s.len() > 4 { return .None }
+    let letter = ascii_upper_byte(s.byte(0))
+    let semitone: i64 = match letter {
+        'C' => 0
+        'D' => 2
+        'E' => 4
+        'F' => 5
+        'G' => 7
+        'A' => 9
+        'B' => 11
+        _ => return .None
+    }
+    let idx: u64 = 1
+    if idx < s.len() {
+        let acc = s.byte(idx)
+        if acc == '#' {
+            semitone += 1
+            idx += 1
+        } else if acc == 'b' || acc == 'B' {
+            semitone -= 1
+            idx += 1
+        }
+    }
+    if idx >= s.len() { return .None }
+    let oct_str = s[idx..s.len()]
+    let octave = (try std.num.parse_i64(oct_str)).ok() ?? return .None
+    if octave < -1 || octave > 9 { return .None }
+    let midi = (octave + 1) * 12 + semitone
+    if midi < 0 || midi > 127 { return .None }
+    .Some(440.0 * std.f64.pow(2.0, (midi - 69).to_f64() / 12.0))
+}
+
+/// Clamps sample rate to safe bounds.
+pub fn clamp_sample_rate(sr: u32) -> u32 {
+    if sr == 0 { return DEFAULT_SAMPLE_RATE }
+    std.num.clamp<u32>(sr, MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
+}
+
+/// Encodes signed 16-bit mono PCM samples into a canonical 44-byte header RIFF/WAVE buffer.
+pub fn encode_wav_pcm16(samples: [i16], sample_rate: u32) -> Vec<u8> {
+    let sr = clamp_sample_rate(sample_rate)
+    let data_len: u32 = (samples.len() * 2).to_u32()
+    let byte_rate: u32 = sr * 2
+    let riff_size: u32 = 36 + data_len
+    let b = std.bytes.Bytes.with_capacity(44 + data_len.to_u64())
+    b.push_str("RIFF")
+    b.push_u32_le(riff_size)
+    b.push_str("WAVE")
+    b.push_str("fmt ")
+    b.push_u32_le(16u32)        // PCM fmt chunk size
+    b.push_u16_le(1u16)         // PCM format = 1
+    b.push_u16_le(1u16)         // channels = 1 (mono)
+    b.push_u32_le(sr)           // sample rate
+    b.push_u32_le(byte_rate)    // byte rate = sr * channels * bits/8
+    b.push_u16_le(2u16)         // block align = channels * bits/8
+    b.push_u16_le(16u16)        // bits per sample = 16
+    b.push_str("data")
+    b.push_u32_le(data_len)
+    for s in samples {
+        b.push_u16_le(s.to_u16())
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Parses a RIFF/WAVE header and returns basic audio properties.
+pub fn parse_wav_info(wav: [u8]) -> Option<WavInfo> {
+    if wav.len() < 44 { return .None }
+    if wav[0] != 'R' || wav[1] != 'I' || wav[2] != 'F' || wav[3] != 'F' { return .None }
+    if wav[8] != 'W' || wav[9] != 'A' || wav[10] != 'V' || wav[11] != 'E' { return .None }
+    let pos: u64 = 12
+    let channels: u16 = 0
+    let sample_rate: u32 = 0
+    let bits: u16 = 0
+    let data_bytes: u32 = 0
+    let got_fmt = false
+    let got_data = false
+    while pos + 8 <= wav.len() {
+        let c0 = wav[pos]
+        let c1 = wav[pos + 1]
+        let c2 = wav[pos + 2]
+        let c3 = wav[pos + 3]
+        let size = read_u32_le(wav, pos + 4)
+        let body = pos + 8
+        if c0 == 'f' && c1 == 'm' && c2 == 't' && c3 == ' ' && size >= 16 && body + 16 <= wav.len() {
+            channels = read_u16_le(wav, body + 2)
+            sample_rate = read_u32_le(wav, body + 4)
+            bits = read_u16_le(wav, body + 14)
+            got_fmt = true
+        } else if c0 == 'd' && c1 == 'a' && c2 == 't' && c3 == 'a' {
+            let avail = if body <= wav.len() { (wav.len() - body).to_u32() } else { 0u32 }
+            data_bytes = std.num.min<u32>(size, avail)
+            got_data = true
+            break
+        }
+        let step = size.to_u64() + (size.to_u64() & 1u64)
+        if body + step <= pos { break }
+        pos = body + step
+    }
+    if !got_fmt || !got_data || channels == 0 || sample_rate == 0 || bits == 0 { return .None }
+    let bytes_per_frame = channels.to_u64() * (bits.to_u64() / 8)
+    if bytes_per_frame == 0 { return .None }
+    let num_samples = data_bytes.to_u64() / bytes_per_frame
+    let duration_ms = (num_samples * 1000) / sample_rate.to_u64()
+    .Some(WavInfo { channels, sample_rate, bits_per_sample: bits, data_bytes, num_samples, duration_ms })
+}
+
+/// Evaluates an ADSR envelope at `t_ms` within a note of length `total_ms`.
+pub fn adsr_gain(env: Adsr, t_ms: f64, total_ms: f64) -> f64 {
+    if total_ms <= 0.0 || t_ms < 0.0 || t_ms >= total_ms { return 0.0 }
+    let sustain = std.f64.clamp(env.sustain, 0.0, 1.0)
+    let a = std.f64.max(0.0, env.attack_ms)
+    let d = std.f64.max(0.0, env.decay_ms)
+    let r = std.f64.max(0.0, env.release_ms)
+    // Fit release inside total duration so short percussive hits decay cleanly to zero.
+    let rel = std.f64.min(r, total_ms * 0.6)
+    let rel_start = std.f64.max(0.0, total_ms - rel)
+    let base = if a > 0.0 && t_ms < a {
+        t_ms / a
+    } else if d > 0.0 && t_ms < a + d {
+        let p = (t_ms - a) / d
+        1.0 - (1.0 - sustain) * p
+    } else {
+        sustain
+    }
+    if rel > 0.0 && t_ms >= rel_start {
+        let rp = (t_ms - rel_start) / rel
+        base * std.f64.max(0.0, 1.0 - rp)
+    } else {
+        base
+    }
+}
+
+/// Deterministic xorshift64* PRNG for repeatable white noise synthesis.
+@overflow(wrap)
+priv fn next_noise(mut state: u64) -> f64 {
+    let x = state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    state = x
+    let mixed = x * 2685821657736338717u64
+    let top = (mixed >> 40).to_f64() / 16777216.0
+    top * 2.0 - 1.0
+}
+
+/// Evaluates one oscillator sample for phase in `[0.0, 1.0)`.
+priv fn osc_sample(wave: Wave, phase: f64, mut rng: u64) -> f64 {
+    let p = phase - std.f64.floor(phase)
+    match wave {
+        .Sine => std.f64.sin(p * std.f64.TAU)
+        .Square => if p < 0.5 { 1.0 } else { -1.0 }
+        .Triangle => if p < 0.25 { p * 4.0 } else if p < 0.75 { 2.0 - p * 4.0 } else { p * 4.0 - 4.0 }
+        .Sawtooth => 2.0 * p - 1.0
+        .Noise => next_noise(mut rng)
+    }
+}
+
+/// Mixes a single `ToneSpec` into `mix` starting at sample offset `start_sample`.
+priv fn mix_tone(mut mix: Vec<f64>, start_sample: u64, spec: ToneSpec, sample_rate: u32, seed: u64) {
+    let dur_ms = std.num.clamp<u64>(spec.duration_ms, 1, MAX_DURATION_MS)
+    let count = (dur_ms * sample_rate.to_u64()) / 1000
+    if count == 0 { return }
+    let end = start_sample + count
+    while mix.len() < end { mix.push(0.0) }
+    let sr_f = sample_rate.to_f64()
+    let total_ms = dur_ms.to_f64()
+    let f0 = std.f64.clamp(spec.freq, 20.0, sr_f * 0.45)
+    let f1 = if spec.freq_end > 0.0 { std.f64.clamp(spec.freq_end, 20.0, sr_f * 0.45) } else { f0 }
+    let gain = std.f64.clamp(spec.gain, 0.0, 1.5)
+    let phase = 0.0
+    let rng = if seed == 0 { 0x9e37_79b9_7f4a_7c15u64 } else { seed }
+    let prev_noise = 0.0
+    for i in 0..count {
+        let t_ms = (i.to_f64() * 1000.0) / sr_f
+        let progress = i.to_f64() / count.to_f64()
+        let freq = if f1 == f0 { f0 } else { f0 * std.f64.pow(f1 / f0, progress) }
+        let raw = osc_sample(spec.wave, phase, mut rng)
+        // Simple one-pole high-pass flavor when noise is paired with high frequency (>3kHz, e.g. hihat).
+        let sample = if spec.wave == .Noise && f0 >= 3000.0 {
+            let hp = raw - prev_noise * 0.75
+            prev_noise = raw
+            hp * 0.7
+        } else {
+            raw
+        }
+        let env = adsr_gain(spec.adsr, t_ms, total_ms)
+        mix[start_sample + i] += sample * env * gain
+        phase += freq / sr_f
+        if phase >= 1.0 { phase -= std.f64.floor(phase) }
+    }
+}
+
+/// Converts a floating-point mix buffer into clamped 16-bit PCM samples.
+priv fn mix_to_pcm16(mix: [f64]) -> Vec<i16> {
+    let out = Vec.with_capacity<i16>(mix.len())
+    for v in mix {
+        // Gentle soft-clip past +/-0.95 to avoid harsh digital clipping on chords/sequences.
+        let shaped = if v > 0.95 { 0.95 + (v - 0.95) * 0.1 } else if v < -0.95 { -0.95 + (v + 0.95) * 0.1 } else { v }
+        let clamped = std.f64.clamp(shaped, -1.0, 1.0)
+        out.push(std.f64.round(clamped * 32767.0).to_i64().to_i16())
+    }
+    out
+}
+
+/// Returns the layered steps that make up a built-in preset, or `.None` if unknown.
+pub fn preset_steps(name: str) -> Option<Vec<SequenceStep>> {
+    let key = ascii_lower(name.trim())
+    match key {
+        "tick" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 1480.0, freq_end: 820.0, duration_ms: 28, wave: .Triangle, gain: 0.55, adsr: Adsr { attack_ms: 1.0, decay_ms: 12.0, sustain: 0.15, release_ms: 15.0 } } }
+        ])
+        "click" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 2400.0, freq_end: 600.0, duration_ms: 18, wave: .Square, gain: 0.4, adsr: Adsr { attack_ms: 0.5, decay_ms: 8.0, sustain: 0.1, release_ms: 9.0 } } },
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 4200.0, duration_ms: 12, wave: .Noise, gain: 0.25, adsr: Adsr { attack_ms: 0.5, decay_ms: 5.0, sustain: 0.05, release_ms: 6.0 } } }
+        ])
+        "chime" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 523.25, duration_ms: 340, wave: .Sine, gain: 0.45, adsr: Adsr { attack_ms: 6.0, decay_ms: 90.0, sustain: 0.35, release_ms: 180.0 } } },
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 1046.5, duration_ms: 280, wave: .Triangle, gain: 0.18, adsr: Adsr { attack_ms: 4.0, decay_ms: 70.0, sustain: 0.2, release_ms: 150.0 } } },
+            SequenceStep { at_ms: 70, tone: ToneSpec { freq: 659.25, duration_ms: 380, wave: .Sine, gain: 0.42, adsr: Adsr { attack_ms: 6.0, decay_ms: 100.0, sustain: 0.3, release_ms: 200.0 } } }
+        ])
+        "bell" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 880.0, duration_ms: 620, wave: .Sine, gain: 0.45, adsr: Adsr { attack_ms: 2.0, decay_ms: 180.0, sustain: 0.25, release_ms: 360.0 } } },
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 2112.0, duration_ms: 420, wave: .Sine, gain: 0.22, adsr: Adsr { attack_ms: 1.5, decay_ms: 120.0, sustain: 0.12, release_ms: 240.0 } } },
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 3520.0, duration_ms: 260, wave: .Sine, gain: 0.12, adsr: Adsr { attack_ms: 1.0, decay_ms: 80.0, sustain: 0.08, release_ms: 140.0 } } }
+        ])
+        "success" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 523.25, duration_ms: 160, wave: .Sine, gain: 0.45, adsr: Adsr { attack_ms: 5.0, decay_ms: 40.0, sustain: 0.5, release_ms: 70.0 } } },
+            SequenceStep { at_ms: 110, tone: ToneSpec { freq: 659.25, duration_ms: 180, wave: .Sine, gain: 0.45, adsr: Adsr { attack_ms: 5.0, decay_ms: 45.0, sustain: 0.5, release_ms: 80.0 } } },
+            SequenceStep { at_ms: 220, tone: ToneSpec { freq: 783.99, duration_ms: 320, wave: .Sine, gain: 0.5, adsr: Adsr { attack_ms: 6.0, decay_ms: 80.0, sustain: 0.4, release_ms: 180.0 } } }
+        ])
+        "warn" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 440.0, duration_ms: 150, wave: .Sawtooth, gain: 0.38, adsr: Adsr { attack_ms: 4.0, decay_ms: 35.0, sustain: 0.55, release_ms: 55.0 } } },
+            SequenceStep { at_ms: 170, tone: ToneSpec { freq: 329.63, duration_ms: 220, wave: .Sawtooth, gain: 0.42, adsr: Adsr { attack_ms: 4.0, decay_ms: 45.0, sustain: 0.5, release_ms: 90.0 } } }
+        ])
+        "kick" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 155.0, freq_end: 42.0, duration_ms: 190, wave: .Sine, gain: 0.85, adsr: Adsr { attack_ms: 2.0, decay_ms: 75.0, sustain: 0.25, release_ms: 90.0 } } },
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 320.0, freq_end: 70.0, duration_ms: 24, wave: .Triangle, gain: 0.35, adsr: Adsr { attack_ms: 1.0, decay_ms: 10.0, sustain: 0.1, release_ms: 12.0 } } }
+        ])
+        "snare" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 210.0, freq_end: 120.0, duration_ms: 110, wave: .Triangle, gain: 0.5, adsr: Adsr { attack_ms: 1.0, decay_ms: 40.0, sustain: 0.15, release_ms: 60.0 } } },
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 1800.0, duration_ms: 150, wave: .Noise, gain: 0.55, adsr: Adsr { attack_ms: 1.0, decay_ms: 65.0, sustain: 0.1, release_ms: 75.0 } } }
+        ])
+        "hihat" => .Some([
+            SequenceStep { at_ms: 0, tone: ToneSpec { freq: 6500.0, duration_ms: 55, wave: .Noise, gain: 0.55, adsr: Adsr { attack_ms: 0.5, decay_ms: 25.0, sustain: 0.08, release_ms: 25.0 } } }
+        ])
+        _ => .None
+    }
+}
+
+/// Renders a single tone to a 16-bit mono PCM WAV buffer.
+pub fn render_tone(spec: ToneSpec, sample_rate: u32 = DEFAULT_SAMPLE_RATE) -> RenderedWav {
+    let sr = clamp_sample_rate(sample_rate)
+    let mix: Vec<f64> = []
+    mix_tone(mut mix, 0, spec, sr, 0x51a7_c0de_1234_5678u64)
+    let pcm = mix_to_pcm16(mix.view_of())
+    let n = pcm.len()
+    RenderedWav {
+        wav: encode_wav_pcm16(pcm.view_of(), sr),
+        sample_rate: sr,
+        num_samples: n,
+        duration_ms: (n * 1000) / sr.to_u64(),
+    }
+}
+
+/// Renders a named preset (`tick`, `chime`, `bell`, `click`, `success`, `warn`, `kick`, `snare`, `hihat`).
+pub fn render_preset(name: str, sample_rate: u32 = DEFAULT_SAMPLE_RATE) -> Option<RenderedWav> {
+    let .Some(steps) = preset_steps(name) else { return .None }
+    .Some(render_sequence(steps, sample_rate))
+}
+
+/// Renders a multi-step sequence of tones and/or nested presets into a single mixed WAV buffer.
+pub fn render_sequence(steps: Vec<SequenceStep>, sample_rate: u32 = DEFAULT_SAMPLE_RATE) -> RenderedWav {
+    let sr = clamp_sample_rate(sample_rate)
+    let mix: Vec<f64> = []
+    let idx: u64 = 0
+    for step in steps {
+        idx += 1
+        let start_ms = std.num.min<u64>(step.at_ms, MAX_DURATION_MS)
+        let start_sample = (start_ms * sr.to_u64()) / 1000
+        if !step.preset.is_empty() {
+            if preset_steps(step.preset) is .Some(sub) {
+                let sub_i: u64 = 0
+                for s in sub {
+                    sub_i += 1
+                    let off = ((start_ms + s.at_ms) * sr.to_u64()) / 1000
+                    let t = s.tone
+                    if step.tone.gain > 0.0 && step.tone.gain != 0.5 {
+                        t.gain = t.gain * (step.tone.gain / 0.5)
+                    }
+                    mix_tone(mut mix, off, t, sr, idx * 1009u64 + sub_i * 7919u64)
+                }
+            }
+        } else {
+            mix_tone(mut mix, start_sample, step.tone, sr, idx * 65537u64)
+        }
+    }
+    if mix.len() == 0 { mix.push(0.0) }
+    let pcm = mix_to_pcm16(mix.view_of())
+    let n = pcm.len()
+    RenderedWav {
+        wav: encode_wav_pcm16(pcm.view_of(), sr),
+        sample_rate: sr,
+        num_samples: n,
+        duration_ms: (n * 1000) / sr.to_u64(),
+    }
+}
+
+/// Renders a JSON synth request:
+/// - `{ "preset": "chime", "sample_rate": 24000 }`
+/// - `{ "note": "A4", "wave": "sine", "duration_ms": 250, "gain": 0.5, "adsr": { ... } }`
+/// - `{ "freq": 440, ... }`
+/// - `{ "sequence": [ { "note": "C4", "at_ms": 0, "duration_ms": 150 }, ... ] }`
+pub fn render_json(v: std.json.Value) -> Result<RenderedWav, str> {
+    let sr = json_u64(v, "sample_rate", DEFAULT_SAMPLE_RATE.to_u64()).to_u32()
+    if v.get_view("sequence") is .Some(seq) {
+        let steps: Vec<SequenceStep> = []
+        let cursor_ms: u64 = 0
+        for i in 0..seq.len() {
+            let .Some(item) = seq.at_view(i) else { continue }
+            let owned = item.to_owned()
+            let has_at = owned.get_view("at_ms") is .Some(_) || owned.get_view("delay_ms") is .Some(_)
+            let at_ms = if owned.get_view("at_ms") is .Some(_) {
+                json_u64(owned, "at_ms", cursor_ms)
+            } else if owned.get_view("delay_ms") is .Some(_) {
+                cursor_ms + json_u64(owned, "delay_ms", 0)
+            } else {
+                cursor_ms
+            }
+            let preset = json_str(owned, "preset")
+            if !preset.is_empty() {
+                if preset_steps(preset) is .None { return .Err("unknown synth preset: $preset") }
+                let gain = json_f64(owned, "gain", 0.5)
+                steps.push(SequenceStep { at_ms, preset, tone: ToneSpec { gain } })
+                if !has_at { cursor_ms = at_ms + 160 }
+            } else {
+                let tone = parse_tone_json(owned)?
+                steps.push(SequenceStep { at_ms, tone })
+                if !has_at { cursor_ms = at_ms + tone.duration_ms }
+            }
+        }
+        if steps.len() == 0 { return .Err("sequence must contain at least one step") }
+        return .Ok(render_sequence(steps, sr))
+    }
+    let preset = json_str(v, "preset")
+    if !preset.is_empty() {
+        return match render_preset(preset, sr) {
+            .Some(r) => .Ok(move r)
+            .None => .Err("unknown synth preset: $preset")
+        }
+    }
+    let tone = parse_tone_json(v)?
+    .Ok(render_tone(tone, sr))
+}
+
+priv fn parse_tone_json(v: std.json.Value) -> Result<ToneSpec, str> {
+    let note = json_str(v, "note")
+    let freq = if !note.is_empty() {
+        match parse_note(note) {
+            .Some(f) => f
+            .None => return .Err("invalid note: $note")
+        }
+    } else {
+        json_f64(v, "freq", 440.0)
+    }
+    if freq < 20.0 || freq > 20_000.0 { return .Err("frequency must be between 20 and 20000 Hz") }
+    let wave_str = json_str(v, "wave")
+    let wave = if wave_str.is_empty() {
+        Wave.Sine
+    } else {
+        match parse_wave(wave_str) {
+            .Some(w) => w
+            .None => return .Err("unknown waveform: $wave_str")
+        }
+    }
+    let freq_end = json_f64(v, "freq_end", 0.0)
+    let duration_ms = std.num.clamp<u64>(json_u64(v, "duration_ms", 200), 1, MAX_DURATION_MS)
+    let gain = std.f64.clamp(json_f64(v, "gain", 0.5), 0.0, 1.5)
+    let adsr = match v.get_view("adsr") {
+        .Some(a) => {
+            let av = a.to_owned()
+            Adsr {
+                attack_ms: json_f64(av, "attack_ms", 5.0),
+                decay_ms: json_f64(av, "decay_ms", 40.0),
+                sustain: json_f64(av, "sustain", 0.7),
+                release_ms: json_f64(av, "release_ms", 60.0),
+            }
+        }
+        .None => Adsr {
+            attack_ms: json_f64(v, "attack_ms", 5.0),
+            decay_ms: json_f64(v, "decay_ms", 40.0),
+            sustain: json_f64(v, "sustain", 0.7),
+            release_ms: json_f64(v, "release_ms", 60.0),
+        }
+    }
+    .Ok(ToneSpec { freq, freq_end, duration_ms, wave, gain, adsr })
+}
+
+// ---- small helpers shared inside vampi_audio
+
+priv fn ascii_lower(s: str) -> str {
+    let out = Vec.with_capacity<u8>(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn ascii_upper_byte(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32 } else { b }
+}
+
+priv fn read_u16_le(d: [u8], i: u64) -> u16 {
+    d[i].to_u16() | (d[i + 1].to_u16() << 8)
+}
+
+priv fn read_u32_le(d: [u8], i: u64) -> u32 {
+    d[i].to_u32() | (d[i + 1].to_u32() << 8) | (d[i + 2].to_u32() << 16) | (d[i + 3].to_u32() << 24)
+}
+
+priv fn json_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn json_u64(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    match v.get_view(key) {
+        .Some(x) => match x.as_u64() {
+            .Some(n) => n
+            .None => match x.as_f64() {
+                .Some(f) if f >= 0.0 => f.to_u64()
+                _ => fallback
+            }
+        }
+        .None => fallback
+    }
+}
+
+priv fn json_f64(v: std.json.Value, key: str, fallback: f64) -> f64 {
+    match v.get_view(key) {
+        .Some(x) => match x.as_f64() {
+            .Some(f) => f
+            .None => match x.as_i64() {
+                .Some(n) => n.to_f64()
+                .None => fallback
+            }
+        }
+        .None => fallback
+    }
+}
+
+priv fn json_bool(v: std.json.Value, key: str, fallback: bool) -> bool {
+    match v.get_view(key) { .Some(x) => x.as_bool() ?? fallback, .None => fallback }
+}
+
+priv fn j_str(s: str) -> std.json.Value { .Str { value: s.clone() } }
+priv fn j_u64(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+priv fn j_bool(b: bool) -> std.json.Value { .Bool { value: b } }
+priv fn j_arr(items: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for x in items { b.push(x.clone()) }
+    .List { items: move b }
+}

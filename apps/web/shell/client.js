@@ -2,6 +2,8 @@
 // the address, the clipboard, and the picture on the screen, which is view.js. What anything means is decided in the core.
 import { Core } from './core.js'
 import { View } from './view.js'
+import { AudioEngine } from './audio.js'
+import { VoiceInput } from './voice.js'
 
 // Keeping. IndexedDB, or this page alone where a browser forbids it, or where the page around it brought `kept` itself.
 const Store = {
@@ -36,7 +38,37 @@ const Store = {
 }
 
 class Client extends View {
-  begin(address) { this.lines = new Map(); this.json = true; this.core.start(address); this.hear(); this.soon() }
+  begin(address) {
+    this.lines = new Map(); this.json = true; this.auth = { origin: location.origin, token: '' }; this.voiceBase = null
+    this.audio = new AudioEngine({ getAuth: () => this.auth })
+    this.voice = new VoiceInput({
+      getAuth: () => this.auth,
+      onInterim: text => this.insertVoiceText(text, false),
+      onTranscript: text => this.insertVoiceText(text, true),
+    })
+    this.core.start(address); this.hear(); this.soon()
+  }
+  rememberAuth(url, token) {
+    if (!url || !token) return
+    try { this.auth = { origin: new URL(url, location.href).origin, token } } catch {}
+  }
+  composerField() {
+    const active = this.of(document.activeElement)
+    if (active) return active
+    for (const k of this.fields.values()) if (k.el.getAttribute('aria-label') === 'Message') return k
+    for (const k of this.fields.values()) return k
+    return null
+  }
+  insertVoiceText(text, isFinal) {
+    const k = this.composerField()
+    if (!k) return
+    if (this.voiceBase === null) this.voiceBase = k.el.value
+    const prefix = this.voiceBase.trim()
+    k.el.value = prefix ? `${prefix} ${text}` : text
+    this.typed(k)
+    if (isFinal) this.voiceBase = null
+    this.after()
+  }
   // A window that nobody sees gets no frames, and still has to answer the server.
   soon() {
     if (this.raf) return
@@ -62,6 +94,7 @@ class Client extends View {
     keep(o) { Store.write(o.name, o.text) },
     read(o) { Promise.resolve(Store.read(o.names)).then(l => { this.core.came(l); this.after() }) },
     async listen({ line, url, token }) {
+      this.rememberAuth(url, token)
       const stop = new AbortController(); this.lines.set(line, stop)
       let status = 0
       try {
@@ -79,6 +112,7 @@ class Client extends View {
     },
     hush({ line }) { const l = this.lines.get(line); this.lines.delete(line); l?.abort() },
     async send({ n, url, token, body }) {
+      this.rememberAuth(url, token)
       let status = 0, text = ''
       try {
         const r = await fetch(url, { method: body ? 'POST' : 'GET', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body || undefined, signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error', keepalive: body.length < 60000 })
@@ -106,6 +140,13 @@ class Client extends View {
       else history.replaceState({ i }, '', to)
     },
     focus({ node }) { this.ring = true; this.readFields(); this.placeFields(); this.focusOn(node); this.ring = false },
+    audio({ kind, payload }) {
+      if (kind === 'play') this.audio.playSound(payload)
+      else if (kind === 'speak') this.audio.speak(payload?.text ?? '', payload ?? {})
+      else if (kind === 'stop') this.audio.stop()
+      else if (kind === 'voice_start') { const k = this.composerField(); this.voiceBase = k ? k.el.value : ''; this.voice.start(payload ?? {}) }
+      else if (kind === 'voice_stop') this.voice.stop()
+    },
   }
 }
 
