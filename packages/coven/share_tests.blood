@@ -1,0 +1,340 @@
+namespace coven
+
+priv const SHARED_PAGE: str = "import { Chip } from 'parts/chip'\nexport const page = { title: 'Sprint Board', icon: 'board', about: 'Shared sprint tasks' }\nexport default () => <Col><Chip /><Text>{useRecords('./cards').length}</Text></Col>\n"
+priv const SECRET_PAGE: str = "import { Vault } from 'parts/vault'\nexport const page = { title: 'Private Vault', icon: 'lock', about: 'Owner secrets' }\nexport default () => <Col><Vault /><Text>Top Secret</Text></Col>\n"
+priv const CHIP_PART: str = "export function Chip() { return <Text>chip</Text> }\n"
+priv const VAULT_PART: str = "export function Vault() { return <Text>vault-secret</Text> }\n"
+
+/// Creates a share via Trusted step and returns `(share_id, token, link)`.
+priv fn make_share(page: str, label: str, mode: str, expires_ms: i64 = 0) -> (str, str, str)
+    needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused }
+{
+    let exp = if expires_ms > 0 { ",\"expires_ms\":$expires_ms" } else { "" }
+    let action = "{\"share\":\"$page\",\"label\":\"$label\",\"mode\":\"$mode\"$exp}"
+    let fx: Vec<Effect> = []
+    press(action, "{}", mut fx)?
+    for f in fx {
+        if f is .Tell { words, .. } && veins.str_at(words, "share") == "created" {
+            return (veins.str_at(words, "id"), veins.str_at(words, "token"), veins.str_at(words, "link"))
+        }
+    }
+    ("", "", "")
+}
+
+priv fn take_out(mut c: Screen, o: Out) {
+    c.last = o.id
+    c.events += 1
+    c.bytes += o.data.len()
+    let d = json(o.data)
+    if o.event == "hello" { c.hellos += 1; c.rows = Map.new(); c.app = empty(); return }
+    if has(d, "done") { c.done = int_at(d, "done") }
+    c.app = crypt.merge(c.app, veins.at(d, "app"))
+    let m = veins.at(d, "modules")
+    for p in veins.keys(veins.at(m, "paths")) { c.paths.insert(p.clone(), veins.str_at(veins.at(m, "paths"), p)) }
+    for h in veins.keys(veins.at(m, "sources")) { c.sources.insert(h.clone(), veins.str_at(veins.at(m, "sources"), h)) }
+    for p in words_in(veins.at(m, "gone")) { c.gone.push(p.clone()) }
+    if has(d, "asks") { c.asks = veins.at(d, "asks").encode() }
+    if has(d, "refused") { c.refused = veins.at(d, "refused").encode() }
+    for e in listed(veins.at(d, "rows")) {
+        let q = veins.str_at(e, "q")
+        if has(e, "error") { c.troubles.push("$q: ${veins.str_at(e, "error")}"); continue }
+        if has(e, "count") { c.counts.insert(q.clone(), int_at(e, "count")) }
+        if has(e, "rows") && int_at(e, "from") == 0 { c.rows.insert(q, veins.at(e, "rows")); continue }
+        if has(e, "rows") { continue }
+        let rows = listed(c.rows.lookup(q) ?? .Null)
+        if (try pulse.apply(mut rows, veins.at(e, "ops"))) is .Err(_) { c.troubles.push("$q: ops mismatch") }
+        c.rows.insert(q, list_of(rows))
+    }
+}
+
+priv fn flow_one(mut r: Room, mut a: Screen) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let _ = r.settle()?
+    let fx: Vec<Effect> = []
+    while grow(mut fx)?.0 {}
+    let _ = r.settle()?
+    for _i in 0..300 {
+        let o = r.next()? ?? return
+        if a.who.device == o.device && a.who.client == o.client {
+            take_out(mut a, o.clone())
+            let _ = post(mut r, a.who, "{\"seen\":${o.id}}")?
+        }
+    }
+}
+
+priv fn flow_two(mut r: Room, mut a: Screen, mut b: Screen) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
+    let _ = r.settle()?
+    let fx: Vec<Effect> = []
+    while grow(mut fx)?.0 {}
+    let _ = r.settle()?
+    for _i in 0..300 {
+        let o = r.next()? ?? return
+        if a.who.device == o.device && a.who.client == o.client {
+            take_out(mut a, o.clone())
+            let _ = post(mut r, a.who, "{\"seen\":${o.id}}")?
+        } else if b.who.device == o.device && b.who.client == o.client {
+            take_out(mut b, o.clone())
+            let _ = post(mut r, b.who, "{\"seen\":${o.id}}")?
+        }
+    }
+}
+
+test "shares store 130-bit tokens only hashed in meta, never in public records, and revoke cleanly" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(10_000)
+        open()?
+        at_address("http://192.168.1.5:1897", true)?
+        let (id, token, link) = make_share("board", "Alex", "edit", 60_000)?
+        assert id.starts_with("sh-")
+        assert token.starts_with("vs_") && token.len() == 29 // 3 prefix + 26 base32 chars = 130 bits
+        assert link.contains("#share=$token&page=board")
+
+        // Token MUST NEVER appear in the public `shares` record or made kind!
+        let raw_rec = (crypt.get("shares", id)? ?? empty()).encode()
+        assert !raw_rec.contains(token) && !raw_rec.contains(digest(token))
+        let (rows, _) = answer_now(me(), json(r#"{"kind":"shares"}"#))?
+        assert rows.len() == 1 && veins.str_at(rows[0], "label") == "Alex" && veins.str_at(rows[0], "mode") == "edit"
+        assert !rows[0].encode().contains(token) && !rows[0].encode().contains(digest(token))
+
+        // Token resolves via `share_of` and NEVER via `device_of` (owner device auth).
+        assert device_of(token)? is .None
+        let .Some(grant) = share_of(token)? else { assert false; return }
+        assert grant.id == id && grant.page == "board" && grant.mode == "edit" && grant.label == "Alex"
+        assert share_of("vs_AAAAAAAAAAAAAAAAAAAAAAAAAA")? is .None
+
+        // `share_invite` is ONLY visible to the creating owner seat, never to other devices or guests.
+        let (inv_owner, _) = answer_now(me(), json(r#"{"kind":"share_invite"}"#))?
+        assert inv_owner.len() == 1 && veins.str_at(inv_owner[0], "link") == link && listed(veins.at(inv_owner[0], "qr")).len() > 0
+        let (inv_other, _) = answer_now(Who { device: "d2", client: "otherclient12" }, json(r#"{"kind":"share_invite"}"#))?
+        assert inv_other.len() == 0
+
+        // Expiry invalidates the token automatically.
+        let (exp_id, exp_token, _) = make_share("board", "Temp", "read", 20_000)?
+        assert share_of(exp_token)? is .Some(_)
+        wait(15_000) // now = 25_000 > 20_000
+        assert share_of(exp_token)? is .None
+        assert share_of(token)? is .Some(_) // 60_000 still valid
+        let _ = exp_id
+
+        // Trusted revocation deletes both public record and hashed meta token immediately.
+        let fx: Vec<Effect> = []
+        press("{\"revoke_share\":\"$id\"}", "{}", mut fx)?
+        assert share_of(token)? is .None
+        assert crypt.get("shares", id)? is .None
+        let mut_found = false
+        for m in crypt.metas("share_token:")? { if m.1 == id { mut_found = true } }
+        assert !mut_found
+    }
+}
+
+test "guest tokens are strictly isolated to one shared page, its parts, active style, and page/* records" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(10_000)
+        open()?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Laptop"}"#)))?
+        let _ = save("parts/chip", CHIP_PART, by("you"), "")?
+        let _ = save("parts/vault", VAULT_PART, by("you"), "")?
+        let _ = save("pages/sprint", SHARED_PAGE, by("you"), "")?
+        let _ = save("pages/secret", SECRET_PAGE, by("you"), "")?
+        crypt.put("sprint/cards", "c1", json(r#"{"title":"Ship v2"}"#), by("you"))?
+        crypt.put("sprint/tags", "t1", json(r#"{"name":"urgent"}"#), by("you"))?
+        crypt.put("sprint2/cards", "s1", json(r#"{"title":"Prefix trap"}"#), by("you"))?
+        crypt.put("secret/notes", "n1", json(r#"{"title":"API key 123"}"#), by("you"))?
+        crypt.put("cards", "top1", json(r#"{"title":"Global card"}"#), by("you"))?
+        let _ = new_chat("chat1", "Private chat", empty())?
+        crypt.pour("asks", "a1", .Some(json(r#"{"kind":"allow","title":"Approve secret transfer"}"#)))?
+
+        let (ro_id, ro_token, _) = make_share("sprint", "Viewer", "read")?
+        let (ed_id, ed_token, _) = make_share("sprint", "Editor", "edit")?
+        let _ = (ro_token, ed_token)
+        let ro_who = Who { device: guest_device(ro_id), client: "guestviewer123" }
+        let ed_who = Who { device: guest_device(ed_id), client: "guesteditor123" }
+
+        // 1. Allowed reads: ONLY `sprint/*` (including joins within `sprint/*`) and `presence` for `sprint`.
+        let (cards, _) = answer_now(ro_who, json(r#"{"kind":"sprint/cards"}"#))?
+        assert cards.len() == 1 && veins.str_at(cards[0], "title") == "Ship v2"
+        let (tags, _) = answer_now(ro_who, json(r#"{"kind":"sprint/tags"}"#))?
+        assert tags.len() == 1
+
+        // 2. Refused reads: every other kind, prefix trap `sprint2/*`, joins to forbidden kinds, `words`, `pairing`, other-page presence.
+        let forbidden_queries: Vec<str> = [
+            r#"{"kind":"secret/notes"}"#,
+            r#"{"kind":"sprint2/cards"}"#,
+            r#"{"kind":"cards"}"#,
+            r#"{"kind":"pages"}"#,
+            r#"{"kind":"chats"}"#,
+            r#"{"kind":"messages"}"#,
+            r#"{"kind":"agents"}"#,
+            r#"{"kind":"settings"}"#,
+            r#"{"kind":"bonds"}"#,
+            r#"{"kind":"connections"}"#,
+            r#"{"kind":"tools"}"#,
+            r#"{"kind":"catalog"}"#,
+            r#"{"kind":"automations"}"#,
+            r#"{"kind":"feeds"}"#,
+            r#"{"kind":"crons"}"#,
+            r#"{"kind":"asks"}"#,
+            r#"{"kind":"grants"}"#,
+            r#"{"kind":"devices"}"#,
+            r#"{"kind":"machine"}"#,
+            r#"{"kind":"shares"}"#,
+            r#"{"kind":"share_invite"}"#,
+            r#"{"kind":"found","find":"secret"}"#,
+            r#"{"kind":"changes"}"#,
+            r#"{"kind":"versions","where":{"of":"pages/secret"}}"#,
+            r#"{"kind":"modules"}"#,
+            r#"{"kind":"kept"}"#,
+            r#"{"kind":"gallery_apps"}"#,
+            r#"{"kind":"presence","where":{"page":"secret"}}"#,
+            r#"{"kind":"sprint/cards","include":{"leak":"devices"}}"#,
+            r#"{"kind":"sprint/cards","include":{"leak":"secret/notes"}}"#,
+            r#"{"words":{"show":"pairing"}}"#,
+            r#"{"words":{"device":"d1","task":"remove"}}"#,
+        ]
+        for q in forbidden_queries {
+            let refused = try { let _ = answer_now(ro_who, json(q))?; false } catch { Refused { .. } => true, _ => ? }
+            assert "query $q must be refused: $refused" == "query $q must be refused: true"
+        }
+
+        // 3. Module isolation over SSE: guest gets ONLY `pages/sprint`, `parts/chip`, `kit/*`, `styles/night` (active style).
+        // Never `screens/*`, `pages/secret`, `parts/vault`, `apps/water`, or owner `asks`.
+        let r = Room.new(10_000)
+        let ro_screen = Screen { who: ro_who.clone() }
+        r.join(ro_who, [], 0)?
+        let _ = post(mut r, ro_who, r#"{"want":{"c":{"kind":"sprint/cards"},"bad":{"kind":"chats"}}}"#)?
+        // Attempt to explicitly `load` unauthorized modules and `lack` the exact hash of `pages/secret`!
+        let secret_hash = (module("pages/secret")? ?? Mod { path: "", hash: "", meta: .Null, ours: false }).hash
+        let _ = post(mut r, ro_who, "{\"load\":[\"pages/secret\",\"parts/vault\",\"screens/settings\",\"apps/water\"],\"lack\":[\"$secret_hash\"]}")?
+        flow_one(mut r, mut ro_screen)?
+        let got = ro_screen.clone()
+        assert got.paths.contains("pages/sprint")
+        assert got.paths.contains("parts/chip")
+        assert got.paths.contains("kit/controls")
+        assert got.paths.contains("styles/night")
+        assert !got.paths.contains("pages/secret")
+        assert !got.paths.contains("parts/vault")
+        assert !got.paths.contains("screens/home")
+        assert !got.paths.contains("screens/settings")
+        assert !got.paths.contains("screens/shell")
+        assert !got.paths.contains("apps/water")
+        assert !got.sources.contains(secret_hash)
+        assert got.asks == "" // Owner asks NEVER sent to guest!
+        assert veins.str_at(veins.at(got.app, "page"), "id") == "sprint"
+        assert got.troubles.any({ t => t.starts_with("bad:") })
+
+        // 4. Write isolation: read-only guest cannot write even `sprint/cards`; edit guest can write ONLY `sprint/*`.
+        let ro_write = post(mut r, ro_who, r#"{"steps":[{"n":1,"press":true,"do":[{"add":"sprint/cards","id":"c2","fields":{"title":"Blocked"}}]}]}"#)?
+        assert ro_write.contains("read-only") && !crypt.has("sprint/cards", "c2")?
+
+        r.join(ed_who, [], 0)?
+        assert post(mut r, ed_who, r#"{"steps":[{"n":1,"press":true,"do":[{"add":"sprint/cards","id":"c2","fields":{"title":"Edited by guest"}},{"put":"sprint/cards","id":"c2","fields":{"done":true}}]}]}"#)? == r#"{"refused":[]}"#
+        assert crypt.has("sprint/cards", "c2")? && veins.truthy(veins.at(crypt.get("sprint/cards", "c2")? ?? empty(), "done"))
+        assert post(mut r, ed_who, r#"{"steps":[{"n":2,"press":true,"do":[{"del":"sprint/cards","id":"c2"}]}]}"#)? == r#"{"refused":[]}"#
+        assert !crypt.has("sprint/cards", "c2")?
+
+        // Edit guest MUST be refused from every other kind, navigation, agents, styles, undo, and trusted steps.
+        let forbidden_actions: Vec<str> = [
+            r#"{"add":"secret/notes","id":"x","fields":{"title":"pwn"}}"#,
+            r#"{"add":"sprint2/cards","id":"x","fields":{"title":"pwn"}}"#,
+            r#"{"add":"cards","id":"x","fields":{"title":"pwn"}}"#,
+            r#"{"put":"pages","id":"sprint","fields":{"title":"Hacked"}}"#,
+            r#"{"put":"settings","id":"look","fields":{"style":"paper"}}"#,
+            r#"{"put":"shares","id":"sh-1","fields":{"mode":"edit"}}"#,
+            r#"{"open":"home"}"#,
+            r#"{"open":"secret"}"#,
+            r#"{"back":true}"#,
+            r#"{"style":"paper"}"#,
+            r#"{"ask":"Steal secrets","chat":"chat1"}"#,
+            r#"{"undo":""}"#,
+            r#"{"keep":"sprint","set":{"k":1}}"#,
+            r#"{"seed":"sprint","records":{"sprint/cards":[{"id":"s"}]}}"#,
+            r#"{"do":"gallery_install","id":"water"}"#,
+            r#"{"do":"gallery_publish","page":"sprint"}"#,
+            r#"{"do":"import","kind":"sprint/cards","format":"csv","data":"id\nx\n"}"#,
+            r#"{"do":"presence","page":"secret","x":1,"y":2}"#,
+        ]
+        let step_n: i64 = 10
+        for act_json in forbidden_actions {
+            step_n += 1
+            let res = post(mut r, ed_who, "{\"steps\":[{\"n\":$step_n,\"press\":true,\"do\":[$act_json]}]}")?
+            assert "action $act_json must be refused, got $res" == "action $act_json must be refused, got $res" && res.contains("\"why\"")
+        }
+        // Trusted step by guest MUST be refused.
+        let tfx: Vec<Effect> = []
+        let trusted_refused = try {
+            let row = words_row(json(r#"{"share":"sprint","label":"Evil","mode":"edit"}"#))?
+            agree(ed_who, json(r#"{"share":"sprint","label":"Evil","mode":"edit"}"#), veins.str_at(row, "proof"), .Null, mut tfx)?
+            false
+        } catch { Refused { .. } => true, _ => ? }
+        assert trusted_refused
+
+        // 5. Revoking share immediately kicks guest via `Room.removed()` with `bye` event.
+        let rfx: Vec<Effect> = []
+        press("{\"revoke_share\":\"$ed_id\"}", "{}", mut rfx)?
+        let kicked = r.removed()?
+        assert kicked.len() == 1 && kicked[0].device == guest_device(ed_id) && kicked[0].event == "bye"
+    }
+}
+
+test "live presence broadcasts cursors over SSE, isolates by page, and auto-prunes after 30s inactivity" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(10_000)
+        open()?
+        crypt.pour("devices", "d1", .Some(json(r#"{"name":"Owner Mac"}"#)))?
+        let _ = save("parts/chip", CHIP_PART, by("you"), "")?
+        let _ = save("parts/vault", VAULT_PART, by("you"), "")?
+        let _ = save("pages/sprint", SHARED_PAGE, by("you"), "")?
+        let _ = save("pages/secret", SECRET_PAGE, by("you"), "")?
+
+        let (sh_id, _, _) = make_share("sprint", "Alex", "read")?
+        let owner_who = Who { device: "d1", client: "ownerclient123" }
+        let guest_who = Who { device: guest_device(sh_id), client: "guestclient123" }
+
+        let r = Room.new(10_000)
+        r.join(owner_who, [], 0)?
+        r.join(guest_who, [], 0)?
+        let _ = post(mut r, owner_who, r#"{"want":{"p":{"kind":"presence","where":{"page":"sprint"}}}}"#)?
+        let _ = post(mut r, guest_who, r#"{"want":{"p":{"kind":"presence","where":{"page":"sprint"}}}}"#)?
+
+        let owner_screen = Screen { who: owner_who.clone() }
+        let guest_screen = Screen { who: guest_who.clone() }
+        flow_two(mut r, mut owner_screen, mut guest_screen)?
+
+        // Owner broadcasts presence on `sprint` and a second owner client on `secret` (which guest must NOT see).
+        // Notice `press` is omitted (cursor move is allowed without button press via `is_free`).
+        assert post(mut r, owner_who, r#"{"steps":[{"n":1,"do":[{"do":"presence","page":"sprint","x":120,"y":80,"selection":"card-1"}]}]}"#)? == r#"{"refused":[]}"#
+        // Read-only guest broadcasts its cursor on `sprint`.
+        assert post(mut r, guest_who, r#"{"steps":[{"n":1,"do":[{"do":"presence","page":"sprint","x":340,"y":210,"selection":"card-2"}]}]}"#)? == r#"{"refused":[]}"#
+
+        flow_two(mut r, mut owner_screen, mut guest_screen)?
+        let owner_seen = listed(owner_screen.rows.lookup("p") ?? .Null)
+        let guest_seen = listed(guest_screen.rows.lookup("p") ?? .Null)
+        assert owner_seen.len() == 2 && guest_seen.len() == 2
+        assert guest_seen.any({ row => veins.str_at(row, "name") == "Owner Mac" && veins.str_at(row, "selection") == "card-1" && veins.str_at(row, "color").starts_with("#") })
+        assert owner_seen.any({ row => veins.str_at(row, "name") == "Alex" && veins.str_at(row, "selection") == "card-2" && veins.at(row, "x").as_f64() == .Some(340.0) })
+
+        // Owner moves to `secret` page — guest on `sprint` no longer sees owner's presence!
+        assert post(mut r, owner_who, r#"{"steps":[{"n":2,"do":[{"do":"presence","page":"secret","x":10,"y":10}]}]}"#)? == r#"{"refused":[]}"#
+        flow_two(mut r, mut owner_screen, mut guest_screen)?
+        let guest_after_move = listed(guest_screen.rows.lookup("p") ?? .Null)
+        assert guest_after_move.len() == 1 && veins.str_at(guest_after_move[0], "name") == "Alex"
+
+        // Wait 20s and refresh only owner on `sprint`; Alex stays stale until > 30s.
+        wait(20_000)
+        assert post(mut r, owner_who, r#"{"steps":[{"n":3,"do":[{"do":"presence","page":"sprint","x":50,"y":50}]}]}"#)? == r#"{"refused":[]}"#
+        flow_two(mut r, mut owner_screen, mut guest_screen)?
+        assert listed(owner_screen.rows.lookup("p") ?? .Null).len() == 2
+
+        // Advance another 15s (Alex is now 35s inactive > 30s TTL; Owner is 15s active <= 30s TTL).
+        wait(15_000)
+        assert r.needs_presence_prune(crypt.now_ms())
+        flow_two(mut r, mut owner_screen, mut guest_screen)?
+        let after_prune = listed(owner_screen.rows.lookup("p") ?? .Null)
+        assert after_prune.len() == 1 && veins.str_at(after_prune[0], "name") == "Owner Mac"
+
+        // Disconnecting removes presence immediately.
+        r.leave(owner_who)
+        let _ = r.settle()?
+        flow_two(mut r, mut owner_screen, mut guest_screen)?
+        assert listed(guest_screen.rows.lookup("p") ?? .Null).len() == 0
+    }
+}

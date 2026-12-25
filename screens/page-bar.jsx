@@ -152,6 +152,7 @@ export function PageMenuMain({ frame, page, pages, onClose }) {
       <MenuRow icon="edit" title="Change this page" end={!frame.phone && <Kbd plain>mod E</Kbd>} onPress={do_(() => frame.setBar(true))} />
       <MenuRow icon="history" title="Versions" onPress={() => frame.setMenu('versions')} />
       {!page.ships && <MenuRow icon="copy" title="Copy page" onPress={do_(() => app.do('copy_out', { page: page.id }))} />}
+      {!page.ships && <MenuRow icon="users" title="Share" onPress={do_(() => frame.go('share', { page: page.id }))} />}
       <MenuRow icon="layers" title="Duplicate" onPress={do_(() => pages.add({ copy: page.id, title: `${page.title} copy`, icon: page.icon, order: (page.order ?? 0) + 0.5 }))} />
       {!page.ships && (
         <>

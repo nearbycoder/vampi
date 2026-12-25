@@ -86,13 +86,52 @@ pub layer coven.HeldBy(p: Pack): Shelf {
 }
 
 /// The index in memory, and each source read from the file `path` when it is asked for.
+/// For gallery apps/styles omitted from a lean pack, falls back to verified disk lookup via `docs/GALLERY.json`.
 pub layer coven.OnDisk(path: str): Shelf needs { std.sys.Fs } fails { BadPack } {
     let p: Pack = pack_at(path)?
 
     fn mark() -> str { p.mark.clone() }
     fn item(name: str) -> Option<Item> { p.item(name) }
-    fn source(name: str) -> Option<str> { match p.places.lookup(name) { .Some(i) => piece(path, p.start + p.items[i].at, p.items[i].len), .None => .None } }
+    fn source(name: str) -> Option<str> {
+        match p.places.lookup(name) {
+            .Some(i) => piece(path, p.start + p.items[i].at, p.items[i].len),
+            .None => gallery_source_on_disk(path, p, name),
+        }
+    }
     fn under(start: str) -> Vec<Item> { p.under(start) }
+}
+
+/// Resolves an un-packed gallery app or style from disk beside the pack or working directory,
+/// verifying its SHA-256 hash against the embedded `docs/GALLERY.json` catalog.
+priv fn gallery_source_on_disk(pack_path: str, p: Pack, name: str) -> Option<str> needs { std.sys.Fs } {
+    let section = if name.starts_with("apps/") { "apps" } else if name.starts_with("styles/") { "styles" } else { return .None }
+    let id = split_path(name).1
+    if id.len() == 0 { return .None }
+    let idx = p.places.lookup("docs/GALLERY.json") ?? return .None
+    let raw = piece(pack_path, p.start + p.items[idx].at, p.items[idx].len) ?? return .None
+    let doc = std.json.Value.parse(raw) ?? return .None
+    let (rel, want_hash) = ("", "")
+    for entry in listed(veins.at(doc, section)) {
+        if veins.str_at(entry, "id") == id {
+            rel = veins.str_at(entry, "file")
+            want_hash = veins.str_at(entry, "hash")
+            break
+        }
+    }
+    if rel.len() == 0 || rel.starts_with("/") || rel.contains("..") || (!rel.starts_with("library/") && !rel.starts_with("styles/")) { return .None }
+    let roots: Vec<str> = ["."]
+    if (try std.path.parent(pack_path)).ok() is .Some(dir) {
+        roots.push(dir.clone())
+        if (try std.path.parent(dir)).ok() is .Some(up) { roots.push(up.clone()) }
+    }
+    for root in roots {
+        let full = if root == "." { rel.clone() } else { std.path.join(root, rel) }
+        let bytes = try { std.sys.Fs.read(full)? } catch { _ => continue }
+        let text = (try bytes.to_str()).ok() ?? continue
+        if want_hash.len() == 16 && hash_of(text) != want_hash { continue }
+        return .Some(text)
+    }
+    .None
 }
 
 /// `len` bytes of the file from `at` on, or nothing when it cannot be read.

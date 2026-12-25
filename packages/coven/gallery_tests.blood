@@ -1,0 +1,191 @@
+namespace coven
+
+priv const GALLERY_APP: str = "export const page = { title: 'Habit Pulse', icon: 'activity', about: 'Daily habits with streaks', tags: ['habits', 'daily'] }\nexport const samples = { './days': [{ id: 'd1', done: true }] }\nexport default () => <Col><Text>{'Done: ' + useRecords('./days').length}</Text><Button>Check</Button></Col>\n"
+priv const GALLERY_STYLE: str = "export const style = { title: 'Dusk', dark: true, colors: { bg: '#0b1020', surface: '#121a30', text: '#eef2ff', muted: '#94a3b8', accent: '#38bdf8', line: '#1e293b' } }\n"
+priv const GALLERY_PART: str = "export function Pill({ label }) { return <Text>{label}</Text> }\n"
+
+/// Builds a pack containing `docs/GALLERY.json` plus optional packed sources for testing.
+priv fn gallery_pack(with_sources: bool = true) -> str {
+    let app_hash = hash_of(GALLERY_APP)
+    let style_hash = hash_of(GALLERY_STYLE)
+    let manifest = "{\"version\":1,\"base_url\":\"https://example.invalid/code\",\"apps\":[{\"id\":\"habit-pulse\",\"title\":\"Habit Pulse\",\"about\":\"Daily habits with streaks\",\"icon\":\"activity\",\"topic\":\"health\",\"tags\":[\"habits\",\"daily\"],\"dark\":true,\"hash\":\"$app_hash\",\"file\":\"library/health/habit-pulse.jsx\",\"url\":\"https://example.invalid/code/page/habit-pulse.txt\"},{\"id\":\"tempo-tap\",\"title\":\"Tempo Tap\",\"about\":\"Tap a beat\",\"icon\":\"music\",\"topic\":\"music\",\"tags\":[\"tempo\",\"audio\"],\"dark\":false,\"hash\":\"aaaaaaaaaaaaaaaa\",\"file\":\"library/music/tempo-tap.jsx\",\"url\":\"https://example.invalid/code/page/tempo-tap.txt\"}],\"styles\":[{\"id\":\"dusk\",\"title\":\"Dusk\",\"about\":\"Deep indigo dusk\",\"icon\":\"palette\",\"topic\":\"dark\",\"tags\":[\"dark\",\"calm\",\"cold\"],\"dark\":true,\"hash\":\"$style_hash\",\"file\":\"styles/dusk.jsx\",\"style\":{\"colors\":{\"bg\":\"#0b1020\",\"accent\":\"#38bdf8\"}},\"url\":\"https://example.invalid/code/style/dusk.txt\"},{\"id\":\"amber\",\"title\":\"Amber\",\"about\":\"Warm amber glow\",\"icon\":\"palette\",\"topic\":\"dark\",\"tags\":[\"dark\",\"warm\"],\"dark\":true,\"hash\":\"bbbbbbbbbbbbbbbb\",\"file\":\"styles/amber.jsx\",\"style\":{\"colors\":{\"bg\":\"#1a1205\",\"accent\":\"#f59e0b\"}},\"url\":\"https://example.invalid/code/style/amber.txt\"}]}"
+    let extra: Vec<(str, str)> = [("docs/GALLERY.json", manifest)]
+    if with_sources {
+        extra.push(("apps/habit-pulse", GALLERY_APP.clone()))
+        extra.push(("styles/dusk", GALLERY_STYLE.clone()))
+    }
+    real_pack(extra)
+}
+
+test "gallery_apps and gallery_styles expose searchable catalog with topic, tag, and installed filtering" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(gallery_pack(true)), coven.Staged } {
+        open()?
+        let (all_apps, n_apps) = answer_now(me(), json(r#"{"kind":"gallery_apps","sort":"title"}"#))?
+        assert n_apps == 2 && all_apps.len() == 2
+        assert veins.str_at(all_apps[0], "id") == "habit-pulse" && !veins.truthy(veins.at(all_apps[0], "installed"))
+
+        // Instant word search + topic filter + tag filter.
+        let (by_find, _) = answer_now(me(), json(r#"{"kind":"gallery_apps","find":"streak"}"#))?
+        assert by_find.len() == 1 && veins.str_at(by_find[0], "id") == "habit-pulse"
+
+        let (by_topic, _) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"topic":"music"}}"#))?
+        assert by_topic.len() == 1 && veins.str_at(by_topic[0], "id") == "tempo-tap"
+
+        let (by_tag, _) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"tag":"daily"}}"#))?
+        assert by_tag.len() == 1 && veins.str_at(by_tag[0], "id") == "habit-pulse"
+
+        // Styles catalog with dark & tag filtering.
+        let (styles_all, _) = answer_now(me(), json(r#"{"kind":"gallery_styles","where":{"tag":"calm"}}"#))?
+        assert styles_all.len() == 1 && veins.str_at(styles_all[0], "id") == "dusk"
+        assert veins.truthy(veins.at(styles_all[0], "dark")) && veins.truthy(veins.at(styles_all[0], "in_pack"))
+
+        let (styles_warm, _) = answer_now(me(), json(r#"{"kind":"gallery_styles","where":{"tag":"warm"}}"#))?
+        assert styles_warm.len() == 1 && veins.str_at(styles_warm[0], "id") == "amber"
+        assert !veins.truthy(veins.at(styles_warm[0], "installed")) && !veins.truthy(veins.at(styles_warm[0], "in_pack"))
+    }
+}
+
+test "gallery_install validates through Engine.check, installs with undo, and rejects broken or tampered code" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(gallery_pack(true)), coven.Staged } {
+        open()?
+        let fx: Vec<Effect> = []
+        tap(r#"[{"do":"gallery_install","id":"habit-pulse","kind":"app"}]"#, mut fx)?
+        assert module("pages/habit-pulse")? is .Some(_)
+        assert veins.str_at(seat(me())?, "page") == "habit-pulse"
+        assert labels_at("pages/habit-pulse")?.contains(spell.WEB)
+
+        // Installed flag flips to true in gallery_apps.
+        let (installed_rows, _) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"id":"habit-pulse"}}"#))?
+        assert installed_rows.len() == 1 && veins.truthy(veins.at(installed_rows[0], "installed"))
+
+        // Undo token returned in Tell cleanly reverts the installation.
+        let undo_id = ""
+        for f in fx { if f is .Tell { words, .. } { undo_id = veins.str_at(words, "undo") } }
+        assert undo_id.len() > 0
+        let ufx: Vec<Effect> = []
+        tap("[{\"do\":\"undo\",\"change\":\"$undo_id\"}]", mut ufx)?
+        assert module("pages/habit-pulse")? is .None
+
+        // Style install activates style and supports undo.
+        let sfx: Vec<Effect> = []
+        tap(r#"[{"do":"gallery_install","id":"dusk","kind":"style"}]"#, mut sfx)?
+        assert style_now()? == "dusk" && module("styles/dusk")? is .Some(_)
+        let style_undo = ""
+        for f in sfx { if f is .Tell { words, .. } { style_undo = veins.str_at(words, "undo") } }
+        assert style_undo.len() > 0
+        tap("[{\"do\":\"undo\",\"change\":\"$style_undo\"}]", mut ufx)?
+        assert style_now()? == "night" && !crypt.has("styles", "dusk")?
+
+        // Tampered remote source whose hash does not match catalog is refused.
+        let bad_hash = is_refused(r#"[{"do":"gallery_install","id":"tempo-tap","kind":"app","source":"export const page = { title: 'Evil' }\nexport default () => <Text>x</Text>\n"}]"#)
+        assert bad_hash.contains("hash") && module("pages/tempo-tap")? is .None
+
+        // Broken code inside a signed bundle fails Engine.check and installs nothing.
+        let broken_bundle = format_vampi_bundle("Broken", [GalleryModule { kind: "page", id: "broken-app", source: "export const page = { title: 'Broken', icon: 'alert', about: 'fails' }\nexport default () => <Row>{null.boom}</Row>\n" }])
+        let bad_code = is_refused("[{\"do\":\"gallery_install\",\"bundle\":${text(broken_bundle).encode()}}]")
+        assert bad_code.contains("failed validation") && module("pages/broken-app")? is .None
+
+        // Damaged checksum bundle is refused.
+        let tampered = broken_bundle.replace("fails", "fixed")
+        assert is_refused("[{\"do\":\"gallery_install\",\"bundle\":${text(tampered).encode()}}]").contains("checksum")
+    }
+}
+
+test "gallery_remix installs page and opens a pre-seeded customization chat" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(gallery_pack(true)), coven.Staged } {
+        open()?
+        crypt.pour("agents", "claude", .Some(json(r#"{"name":"Claude Code","status":"ready","account":"in"}"#)))?
+        let fx: Vec<Effect> = []
+        tap(r#"[{"do":"gallery_remix","id":"habit-pulse","kind":"app","prompt":"Add weekly streak chart to Habit Pulse"}]"#, mut fx)?
+        assert module("pages/habit-pulse")? is .Some(_)
+        assert veins.str_at(seat(me())?, "page") == "habit-pulse"
+
+        let started_chat = ""
+        let started_prompt = ""
+        let told_chat = ""
+        for f in fx {
+            match f {
+                .Start { chat, prompt, .. } => { started_chat = chat.clone(); started_prompt = prompt.clone() }
+                .Tell { words, .. } => { if veins.str_at(words, "gallery") == "remixed" { told_chat = veins.str_at(words, "chat") } }
+                _ => {}
+            }
+        }
+        assert started_chat.len() > 0 && started_chat == told_chat
+        assert started_prompt.contains("Add weekly streak chart")
+        assert veins.str_at(seat(me())?, "chat") == started_chat
+        assert veins.str_at(crypt.get("chats", started_chat)? ?? empty(), "page") == "habit-pulse"
+    }
+}
+
+test "gallery_publish bundles page and transitive parts into signed vampi 1 format and round-trips" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(gallery_pack(false)), coven.Staged } {
+        open()?
+        let _ = save("parts/pill", GALLERY_PART, by("you"), "")?
+        let my_page = "import { Pill } from 'parts/pill'\nexport const page = { title: 'My Tracker', icon: 'check', about: 'Tracks milestones' }\n// A comment that looks like a marker:\n//@ page fake\nexport default () => <Col><Pill label=\"Ready\" /></Col>\n"
+        let _ = save("pages/tracker", my_page, by("you"), "")?
+
+        let fx: Vec<Effect> = []
+        tap(r#"[{"do":"gallery_publish","page":"tracker"}]"#, mut fx)?
+
+        let bundle = ""
+        for f in fx {
+            if f is .Tell { words, .. } && veins.str_at(words, "gallery") == "published" {
+                bundle = veins.str_at(words, "bundle")
+            }
+        }
+        assert bundle.starts_with("// vampi 1 · My Tracker\n")
+        assert bundle.contains("//@ page tracker\n")
+        assert bundle.contains("//@ part pill\n")
+        assert bundle.contains(" //@ page fake\n")
+        assert bundle.contains("//@ end ")
+
+        // Also exposed in made kind `gallery_published`.
+        let (pubs, _) = answer_now(me(), json(r#"{"kind":"gallery_published"}"#))?
+        assert pubs.len() == 1 && veins.str_at(pubs[0], "target") == "tracker" && veins.str_at(pubs[0], "bundle") == bundle
+
+        // Round-trip: parse and verify checksum, then install into a copy (`tracker-2`).
+        let parsed = parse_vampi_bundle(bundle)?
+        assert parsed.len() == 2 && parsed[0].kind == "page" && parsed[1].kind == "part"
+
+        // Installing the published bundle when `tracker` is already modified under a new name creates `tracker-2`.
+        let _ = save("pages/tracker", my_page.replace("Ready", "Updated"), by("you"), "")?
+        let ifx: Vec<Effect> = []
+        tap("[{\"do\":\"gallery_install\",\"bundle\":${text(bundle).encode()}}]", mut ifx)?
+        assert module("pages/tracker-2")? is .Some(_)
+
+        // Built-in screens cannot be published.
+        assert is_refused(r#"[{"do":"gallery_publish","page":"home"}]"#).contains("cannot be published")
+    }
+}
+
+test "OnDisk lean pack resolves un-packed gallery app source from disk and verifies its hash" {
+    provide { std.sys.Host } {
+        let app_bytes = std.sys.Fs.read("library/arcade/afterimage-grid.jsx")?
+        let app_src = app_bytes.to_str()?
+        let app_hash = hash_of(app_src)
+        let st_bytes = std.sys.Fs.read("styles/terminal.jsx")?
+        let st_src = st_bytes.to_str()?
+        let st_hash = hash_of(st_src)
+        let manifest = "{\"version\":1,\"base_url\":\"https://example.invalid/code\",\"apps\":[{\"id\":\"afterimage-grid\",\"title\":\"Afterimage\",\"about\":\"Remember where the squares were\",\"icon\":\"eye\",\"topic\":\"arcade\",\"tags\":[\"memory\"],\"dark\":false,\"hash\":\"$app_hash\",\"file\":\"library/arcade/afterimage-grid.jsx\",\"url\":\"https://example.invalid/code/page/afterimage-grid.txt\"}],\"styles\":[{\"id\":\"terminal\",\"title\":\"Terminal\",\"about\":\"Type a command\",\"icon\":\"palette\",\"topic\":\"dark\",\"tags\":[\"dark\",\"computer\"],\"dark\":true,\"hash\":\"$st_hash\",\"file\":\"styles/terminal.jsx\",\"url\":\"https://example.invalid/code/style/terminal.txt\"}]}"
+        let pack_raw = real_pack([("docs/GALLERY.json", manifest)])
+        let tmp = std.fs_ops.TempFile.create("vampi-lean-pack")?
+        defer tmp.remove()
+        std.sys.Fs.write(tmp.path(), std.bytes.of_str(pack_raw))?
+
+        provide { crypt.InMemory, crypt.Indexed, coven.OnDisk(tmp.path()), coven.Glance } {
+            open()?
+            // Lean pack does not pack `apps/afterimage-grid` or `styles/terminal`, yet OnDisk resolves them from disk with hash check!
+            let (rows, n) = answer_now(me(), json(r#"{"kind":"gallery_apps","where":{"topic":"arcade"}}"#))?
+            assert n == 1 && rows.len() == 1 && veins.str_at(rows[0], "id") == "afterimage-grid"
+            assert Shelf.item("apps/afterimage-grid") is .None
+            let .Some(got_app) = Shelf.source("apps/afterimage-grid") else { assert false; return }
+            assert hash_of(got_app) == app_hash
+
+            let (st_rows, sn) = answer_now(me(), json(r#"{"kind":"gallery_styles","where":{"id":"terminal"}}"#))?
+            assert sn == 1 && st_rows.len() == 1
+            assert Shelf.item("styles/terminal") is .None
+            let .Some(got_st) = Shelf.source("styles/terminal") else { assert false; return }
+            assert hash_of(got_st) == st_hash
+        }
+    }
+}

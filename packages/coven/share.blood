@@ -1,0 +1,523 @@
+/// Scoped Single-Page Multiplayer & Sharing with Live Presence:
+/// - `shares` kind + `meta`-stored 130-bit random guest tokens (NEVER stored in public records),
+///   strictly bound to ONE `page` id + its `<page>/*` record kinds, with `mode: "read" | "edit"`,
+///   optional `expires_ms`, and collaborator `label`.
+/// - Strict guest scoping enforced for reads/queries, module delivery, actions, and trusted steps.
+/// - Ephemeral in-memory `presence` made kind per shared page, auto-pruned after 30s inactivity,
+///   updated via `app.do('presence', { page, x, y, selection })` and fanned out over SSE.
+/// - Creating (`{ share, label, mode, expires_ms? }`) and revoking (`{ revoke_share }`) shares
+///   are `Trusted` steps.
+namespace coven
+
+pub const PRESENCE_TTL_MS: i64 = 30_000
+priv const SHARE_PREFIX: str = "share:"
+priv const SHARE_TOKEN_PREFIX: str = "vs_"
+priv const PRESENCE_COLORS: [str; 8] = ["#e05d44", "#2e90fa", "#12b76a", "#f79009", "#7a5af8", "#ee46bc", "#06aed4", "#84cc16"]
+
+/// A validated active guest share grant.
+pub struct ShareGrant {
+    pub id: str,
+    pub page: str,
+    pub mode: str,
+    pub label: str,
+    pub expires_ms: i64,
+}
+
+/// One ephemeral collaborator presence entry held in memory inside [[Room]].
+pub struct PresenceEntry {
+    pub page: str,
+    pub device: str,
+    pub client: str,
+    pub name: str,
+    pub color: str,
+    pub x: f64,
+    pub y: f64,
+    pub selection: str,
+    pub at_ms: i64,
+}
+
+/// The synthetic device identifier used for a guest session of share `id`.
+pub fn guest_device(share_id: str) -> str { "$SHARE_PREFIX$share_id" }
+
+/// Whether `who` is a scoped guest session rather than a paired owner device.
+pub fn is_guest(who: Who) -> bool { who.device.starts_with(SHARE_PREFIX) }
+
+/// The share id of a guest `who`, or blank for an owner device.
+pub fn guest_share_id(who: Who) -> str {
+    if who.device.starts_with(SHARE_PREFIX) { who.device[SHARE_PREFIX.len()..who.device.len()].clone() } else { "" }
+}
+
+/// Looks up an active (non-revoked, non-expired) share grant by its share id.
+pub fn share_grant(id: str) -> Option<ShareGrant> needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    if id.len() == 0 { return .None }
+    let .Some(r) = crypt.get("shares", id)? else { return .None }
+    let expires_ms = int_at(r, "expires_ms")
+    if expires_ms > 0 && crypt.now_ms() > expires_ms { return .None }
+    let page = veins.str_at(r, "page")
+    let mode = veins.str_at(r, "mode")
+    if page.len() == 0 || (mode != "read" && mode != "edit") { return .None }
+    .Some(ShareGrant {
+        id: id.clone(),
+        page,
+        mode,
+        label: or_words(veins.str_at(r, "label"), "Guest"),
+        expires_ms,
+    })
+}
+
+/// Resolves a bearer guest token (`vs_<26 base32 chars>`, 130 bits of entropy) from `meta`
+/// to its active [[ShareGrant]]. Never reads tokens from public records.
+pub fn share_of(token: str) -> Option<ShareGrant> needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    if !token.starts_with(SHARE_TOKEN_PREFIX) || token.len() != SHARE_TOKEN_PREFIX.len() + 26 { return .None }
+    let .Some(id) = crypt.meta("share_token:${digest(token)}")? else { return .None }
+    share_grant(id)?
+}
+
+/// The active [[ShareGrant]] for `who`, or `.None` if `who` is not a guest or the share expired/was revoked.
+pub fn guest_grant(who: Who) -> Option<ShareGrant> needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    if !is_guest(who) { return .None }
+    share_grant(guest_share_id(who))?
+}
+
+/// Whether a guest session's share is still active (exists and not expired).
+pub fn is_share_active(who: Who) -> bool needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    guest_grant(who)? is .Some(_)
+}
+
+/// Scoped environment metadata returned by `/api/environment` for a valid guest token.
+pub fn guest_environment(grant: ShareGrant, version: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    let o = std.json.object()
+    o.push("id", text(crypt.meta("env_id")? ?? ""))
+    o.push("name", text(env_name()?))
+    o.push("version", text(version))
+    o.push("protocol", std.json.Value.from_u64(2))
+    let sh = std.json.object()
+    sh.push("id", text(grant.id))
+    sh.push("page", text(grant.page))
+    sh.push("mode", text(grant.mode))
+    sh.push("label", text(grant.label))
+    if grant.expires_ms > 0 { sh.push("expires_ms", num(grant.expires_ms)) }
+    o.push("share", sh.finish())
+    o.finish()
+}
+
+/// The words sent on `bye` when a share is revoked or expires.
+pub fn share_farewell() -> str { "This share link was revoked or has expired." }
+
+// --- Strict guest scoping invariants ---
+
+priv fn require_guest(who: Who) -> ShareGrant needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    guest_grant(who)? ?? fail Refused { why: "this share link has expired or been revoked" }
+}
+
+/// Whether `kind` is strictly a record kind belonging to `page` (`<page>/*`), and writable/readable by page code.
+priv fn is_page_record_kind(page: str, kind: str) -> bool {
+    if page.len() == 0 || !kind.starts_with("$page/") { return false }
+    crypt.is_kind(kind) && !is_kept(kind) && !is_tide(kind)
+}
+
+/// Enforces strict read/subscription scoping for guest tokens in `live.blood` (`view_of`).
+priv fn check_guest_query(who: Who, raw: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    if !is_guest(who) { return }
+    let g = require_guest(who)?
+    if has(raw, "words") { fail Refused { why: "guest tokens cannot access trusted actions or pairing codes" } }
+    let kind = veins.str_at(raw, "kind")
+    if kind == "presence" {
+        if has(raw, "include") || has(raw, "groupBy") || has(raw, "agg") {
+            fail Refused { why: "presence queries do not support joins or aggregations" }
+        }
+        let where = veins.at(raw, "where")
+        if has(where, "page") {
+            let v = veins.at(where, "page")
+            let vals: Vec<str> = if v is .List { .. } { [veins.show(x) for x in listed(v)] } else { [veins.show(v)] }
+            for p in vals {
+                if p != g.page { fail Refused { why: "guest tokens may only read presence for `${g.page}`" } }
+            }
+        }
+        return
+    }
+    if !is_page_record_kind(g.page, kind) {
+        fail Refused { why: "guest tokens may only read `${g.page}/*` records" }
+    }
+    // Every joined kind in `include` must also stay strictly inside `<page>/*`.
+    let inc = veins.at(raw, "include")
+    if inc.is_object() {
+        for alias in veins.keys(inc) {
+            let spec = veins.at(inc, alias)
+            let jkind = match spec { .Str { value } => value.clone(), .Object { .. } => veins.str_at(spec, "kind"), _ => "" }
+            if !is_page_record_kind(g.page, jkind) {
+                fail Refused { why: "guest tokens cannot join kind `$jkind`; only `${g.page}/*` is permitted" }
+            }
+        }
+    }
+}
+
+/// Enforces strict action/write scoping for guest tokens in `acts.blood` (`act_one`).
+priv fn check_guest_action(who: Who, verb: str, a: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    if !is_guest(who) { return }
+    let g = require_guest(who)?
+    match verb {
+        "do" => {
+            if veins.str_at(a, "do") != "presence" {
+                fail Refused { why: "guest tokens may only update presence on `${g.page}`" }
+            }
+            let page = veins.str_at(a, "page")
+            if page.len() > 0 && page != g.page {
+                fail Refused { why: "guest tokens may only broadcast presence on `${g.page}`" }
+            }
+        }
+        "add" | "put" | "del" => {
+            if g.mode != "edit" { fail Refused { why: "this share link is read-only" } }
+            let kind = veins.str_at(a, verb)
+            if !is_page_record_kind(g.page, kind) {
+                fail Refused { why: "guest tokens may only write `${g.page}/*` records" }
+            }
+        }
+        _ => fail Refused { why: "guest tokens are strictly restricted to shared page `${g.page}`" },
+    }
+}
+
+/// The root modules a guest for `g` may receive: `kit/*`, `styles/night`, active style, and its one shared page
+/// (plus any `parts/*` transitively imported by those). NEVER includes `screens/*` or any other page.
+priv fn guest_module_roots(g: ShareGrant) -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let out: Vec<str> = [it.path.clone() for it in Shelf.under("kit/")]
+    for r in crypt.all("kit")? {
+        let p = "kit/${veins.str_at(r, "id")}"
+        if !out.contains(p) { out.push(p) }
+    }
+    out.push("styles/night")
+    let style = "styles/${style_now()?}"
+    if !out.contains(style) { out.push(style) }
+    let page_path = path_of(g.page)?
+    if !page_path.starts_with("screens/") && !out.contains(page_path) { out.push(page_path) }
+    out
+}
+
+/// Whether `path` is permitted to be sent to a guest with grant `g`.
+priv fn guest_allows_module(g: ShareGrant, path: str) -> bool needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if path.starts_with("kit/") || path.starts_with("parts/") || path == "styles/night" { return true }
+    let style = "styles/${style_now()?}"
+    if path == style { return true }
+    let page_path = path_of(g.page)?
+    !page_path.starts_with("screens/") && path == page_path
+}
+
+/// Whether a guest may request `path` via `"load"` in `Room.post`.
+priv fn guest_may_load(who: Who, path: str) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let .Some(g) = guest_grant(who)? else { return false }
+    if !guest_allows_module(g, path)? { return false }
+    // Ensure a requested `parts/*` is actually reachable from the shared page, kit, or active style.
+    if path.starts_with("parts/") {
+        return closure(guest_module_roots(g)?)?.any({ m => m.path == path })
+    }
+    true
+}
+
+/// The `app` state sent to a guest: strictly pinned to its shared page, with no chat or navigation history.
+priv fn guest_app_now(who: Who) -> std.json.Value needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let .Some(g) = guest_grant(who)? else { return empty() }
+    let path = path_of(g.page)?
+    let p = std.json.object()
+    p.push("id", text(g.page))
+    p.push("path", text(path))
+    p.push("params", empty())
+    p.push("seeded", flag(true))
+    let o = std.json.object()
+    o.push("page", p.finish())
+    o.push("back", std.json.Value.from_u64(0))
+    o.push("chat", .Null)
+    let look = crypt.get("settings", "look")? ?? empty()
+    o.push("style", text("styles/${style_now()?}"))
+    o.push("look", if veins.at(look, "over").len() > 0 { veins.at(look, "over") } else { .Null })
+    o.push("name", text(env_name()?))
+    o.push("back_url", text(""))
+    let sh = std.json.object()
+    sh.push("id", text(g.id))
+    sh.push("page", text(g.page))
+    sh.push("mode", text(g.mode))
+    sh.push("label", text(g.label))
+    if g.expires_ms > 0 { sh.push("expires_ms", num(g.expires_ms)) }
+    o.push("share", sh.finish())
+    o.finish()
+}
+
+// --- Creating, updating & revoking shares (Trusted steps) ---
+
+priv fn share_mode_of(a: std.json.Value) -> str fails { Refused } {
+    let mode = veins.str_at(a, "mode")
+    if mode.len() == 0 { return "read" }
+    if mode != "read" && mode != "edit" { fail Refused { why: "share `mode` must be `read` or `edit`" } }
+    mode
+}
+
+priv fn share_label_of(a: std.json.Value) -> str {
+    let label = clip(one_line(veins.str_at(a, "label")), 60)
+    if label.len() > 0 { label } else { "Guest" }
+}
+
+priv fn check_shareable_page(page: str) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
+    if page.len() == 0 || !crypt.is_name(page) { fail Refused { why: "name a page to share" } }
+    let path = path_of(page)?
+    if path.starts_with("screens/") { fail Refused { why: "built-in screens cannot be shared" } }
+    if module(path)? is .None { fail Refused { why: "there is no page `$page` to share" } }
+    path
+}
+
+priv fn share_words(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
+    let page = veins.str_at(a, "share")
+    let path = check_shareable_page(page)?
+    let mode = share_mode_of(a)?
+    let label = share_label_of(a)
+    let title = clip(one_line(title_at(path)?), 60)
+    let lines: Vec<(str, str)> = [
+        ("Page", title.clone()),
+        ("Collaborator", label.clone()),
+        ("Access", if mode == "edit" { "Can view and edit $page/* records" } else { "Read-only on $page/* records" }),
+    ]
+    let expires_ms = int_at(a, "expires_ms")
+    if expires_ms > 0 { lines.push(("Expires", local(expires_ms)?)) }
+    Words {
+        button: "Share $title",
+        title: "Create a scoped share link for $label?",
+        lines,
+    }
+}
+
+priv fn revoke_share_words(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
+    let id = veins.str_at(a, "revoke_share")
+    let r = crypt.get("shares", id)? ?? fail Refused { why: "that share link is already gone" }
+    let label = or_words(veins.str_at(r, "label"), "Guest")
+    let page = veins.str_at(r, "page")
+    let title = title_at(path_of(page)?)?
+    Words {
+        button: "Revoke access",
+        title: "Revoke $label's access to $title?",
+        lines: [("Collaborator", label), ("Page", title)],
+        tone: "bad",
+    }
+}
+
+/// Creates a scoped single-page share link with a 130-bit random token stored ONLY in `meta`
+/// (hashed). Never writes tokens into the public `shares` record.
+priv fn create_share(who: Who, a: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
+    if is_guest(who) { fail Refused { why: "guest tokens cannot create shares" } }
+    let page = veins.str_at(a, "share")
+    let path = check_shareable_page(page)?
+    let mode = share_mode_of(a)?
+    let label = share_label_of(a)
+    let now = crypt.now_ms()
+    let expires_ms = int_at(a, "expires_ms")
+    if expires_ms > 0 && expires_ms <= now { fail Refused { why: "expiry time must be in the future" } }
+
+    // 26 base-32 chars = 130 bits of cryptographic entropy.
+    let token = "$SHARE_TOKEN_PREFIX${letters(26)?}"
+    let id = "sh-${crypt.next_seq()?}"
+
+    // Store ONLY the hashed token -> share id mapping in private `meta`.
+    crypt.set_meta("share_token:${digest(token)}", id)?
+
+    // Store public collaborator metadata in `shares` — strictly NO token or hash.
+    let pub_rec = std.json.object()
+    pub_rec.push("page", text(page))
+    pub_rec.push("label", text(label))
+    pub_rec.push("mode", text(mode))
+    pub_rec.push("created_ms", num(now))
+    if expires_ms > 0 { pub_rec.push("expires_ms", num(expires_ms)) }
+    crypt.pour("shares", id, .Some(pub_rec.finish()))?
+
+    let base = crypt.meta("address")? ?? ""
+    let link = "$base/#share=$token&page=$page"
+    let invite = std.json.object()
+    invite.push("id", text(id))
+    invite.push("share", text("created"))
+    invite.push("page", text(page))
+    invite.push("title", text(title_at(path)?))
+    invite.push("label", text(label))
+    invite.push("mode", text(mode))
+    invite.push("link", text(link))
+    invite.push("token", text(token))
+    invite.push("qr", qr_rows(link))
+    invite.push("created_ms", num(now))
+    if expires_ms > 0 { invite.push("expires_ms", num(expires_ms)) }
+    invite.push("text", text("Share link created for $label"))
+    let row = invite.finish()
+
+    // Keep the one-time link strictly on the creating owner's seat meta (never in public records).
+    set_seat(who, one("share_invite", row.clone()))?
+    touched("shares")
+    touched("share_invite")
+    fx.push(.Tell { who: Who { device: who.device.clone(), client: who.client.clone() }, words: row })
+}
+
+/// Revokes a share link immediately: drops its public record, deletes its hashed token from `meta`,
+/// and clears any guest seat state. Connected guests are kicked on the next `Room.removed()`.
+priv fn revoke_share(who: Who, id: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    if is_guest(who) { fail Refused { why: "guest tokens cannot revoke shares" } }
+    if !crypt.has("shares", id)? { fail Refused { why: "that share link is already gone" } }
+    crypt.pour("shares", id, .None)?
+    for m in crypt.metas("share_token:")? {
+        if m.1 == id { crypt.drop_meta("share_token:${m.0}")? }
+    }
+    let gdev = guest_device(id)
+    for m in crypt.metas("client:$gdev:")? {
+        crypt.drop_meta("client:$gdev:${m.0}")?
+    }
+    let cur = veins.at(seat(who)?, "share_invite")
+    if veins.str_at(cur, "id") == id { set_seat(who, one("share_invite", .Null))? }
+    touched("shares")
+    touched("share_invite")
+}
+
+/// Owner updates an existing share's `mode` (`read` | `edit`) or `label`.
+priv fn put_share(who: Who, id: str, fields: std.json.Value) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    if is_guest(who) { fail Refused { why: "guest tokens cannot modify shares" } }
+    let cur = crypt.get("shares", id)? ?? fail Refused { why: "that share link is gone" }
+    let o = std.json.object()
+    for f in veins.keys(fields) {
+        match f {
+            "mode" => {
+                let m = veins.str_at(fields, "mode")
+                if m != "read" && m != "edit" { fail Refused { why: "share `mode` must be `read` or `edit`" } }
+                o.push("mode", text(m))
+            }
+            "label" => {
+                let l = clip(one_line(veins.str_at(fields, "label")), 60)
+                if l.len() > 0 { o.push("label", text(l)) }
+            }
+            "expires_ms" => {
+                let exp = int_at(fields, "expires_ms")
+                o.push("expires_ms", if exp > 0 { num(exp) } else { .Null })
+            }
+            "id" => {}
+            _ => fail Refused { why: "`$f` of a share cannot be written" },
+        }
+    }
+    let next = crypt.merge(cur, o.finish())
+    crypt.pour("shares", id, .Some(without_id(next)))?
+    touched("shares")
+}
+
+/// Made kind `shares`: active share links for owner management (NEVER includes tokens or hashes).
+priv fn shares_rows() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let now = crypt.now_ms()
+    let out: Vec<std.json.Value> = []
+    for r in crypt.all("shares")? {
+        let page = veins.str_at(r, "page")
+        let expires_ms = int_at(r, "expires_ms")
+        let expired = expires_ms > 0 && now > expires_ms
+        let o = std.json.object()
+        o.push("id", veins.at(r, "id"))
+        o.push("page", text(page))
+        o.push("page_title", text(title_at(path_of(page)?)?))
+        o.push("label", text(or_words(veins.str_at(r, "label"), "Guest")))
+        o.push("mode", veins.at(r, "mode"))
+        o.push("created_ms", veins.at(r, "created_ms"))
+        if expires_ms > 0 { o.push("expires_ms", num(expires_ms)) }
+        o.push("expired", flag(expired))
+        out.push(o.finish())
+    }
+    out.reverse()
+    out
+}
+
+/// Made kind `share_invite`: returns the most recently created share link + QR ONLY to the
+/// creating owner seat (`who`), never to guests or other devices.
+priv fn share_invite_rows(who: Who) -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
+    if is_guest(who) { return [] }
+    let inv = veins.at(seat(who)?, "share_invite")
+    let id = veins.str_at(inv, "id")
+    if id.len() == 0 || !crypt.has("shares", id)? { return [] }
+    [inv]
+}
+
+// --- Live Presence & Cursor Broadcast (ephemeral, in-memory inside Room) ---
+
+priv fn presence_color(device: str, client: str) -> str {
+    let h = digest("$device:$client")
+    let b = if h.len() > 0 { h.byte(0).to_u64() } else { 0 }
+    PRESENCE_COLORS[b % 8].clone()
+}
+
+/// Builds a validated [[PresenceEntry]] from `app.do('presence', { page, x, y, selection })`.
+priv fn build_presence(who: Who, a: std.json.Value) -> PresenceEntry needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let page = veins.str_at(a, "page")
+    let name = ""
+    if is_guest(who) {
+        let g = require_guest(who)?
+        if page.len() > 0 && page != g.page {
+            fail Refused { why: "guest tokens may only broadcast presence on `${g.page}`" }
+        }
+        page = g.page.clone()
+        name = g.label.clone()
+    } else {
+        if page.len() == 0 { page = veins.str_at(seat(who)?, "page") }
+        if page.len() == 0 { fail Refused { why: "name a `page` for presence" } }
+        let dev = crypt.get("devices", who.device)? ?? empty()
+        let given_name = clip(one_line(veins.str_at(a, "name")), 60)
+        name = if given_name.len() > 0 { given_name } else { or_words(veins.str_at(dev, "name"), "You") }
+    }
+    let given_color = veins.str_at(a, "color").trim()
+    let color = if given_color.starts_with("#") && (given_color.len() == 4 || given_color.len() == 7) { given_color } else { presence_color(who.device, who.client) }
+    let x = veins.at(a, "x").as_f64() ?? 0.0
+    let y = veins.at(a, "y").as_f64() ?? 0.0
+    let selection = clip(one_line(veins.str_at(a, "selection")), 120)
+    PresenceEntry {
+        page,
+        device: who.device.clone(),
+        client: who.client.clone(),
+        name,
+        color,
+        x,
+        y,
+        selection,
+        at_ms: crypt.now_ms(),
+    }
+}
+
+/// Inserts or updates a collaborator's presence entry in memory.
+priv fn upsert_presence(mut list: Vec<PresenceEntry>, entry: PresenceEntry) {
+    for e in mut list {
+        if e.device == entry.device && e.client == entry.client {
+            e = entry.clone()
+            return
+        }
+    }
+    list.push(entry.clone())
+}
+
+/// Removes presence entries inactive for more than 30 seconds (`PRESENCE_TTL_MS`).
+priv fn prune_presence(mut list: Vec<PresenceEntry>, now: i64) -> bool {
+    let before = list.len()
+    list.retain { e => now - e.at_ms <= PRESENCE_TTL_MS }
+    list.len() != before
+}
+
+/// Removes presence entries for a client that disconnected or was revoked.
+priv fn drop_presence(mut list: Vec<PresenceEntry>, who: Who) -> bool {
+    let before = list.len()
+    list.retain { e => !(e.device == who.device && e.client == who.client) }
+    list.len() != before
+}
+
+/// Formats active presence entries visible to `who` (strictly scoped to `grant.page` for guests).
+priv fn presence_rows(list: Vec<PresenceEntry>, who: Who) -> Vec<std.json.Value> needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let scope_page = if is_guest(who) {
+        match guest_grant(who)? { .Some(g) => g.page, .None => return [] }
+    } else { "" }
+    let out: Vec<std.json.Value> = []
+    for e in list {
+        if scope_page.len() > 0 && e.page != scope_page { continue }
+        let o = std.json.object()
+        o.push("id", text("${e.device}:${e.client}"))
+        o.push("page", text(e.page))
+        o.push("device", text(e.device))
+        o.push("name", text(e.name))
+        o.push("color", text(e.color))
+        o.push("x", std.json.Value.from_f64(e.x))
+        o.push("y", std.json.Value.from_f64(e.y))
+        o.push("selection", text(e.selection))
+        o.push("at_ms", num(e.at_ms))
+        out.push(o.finish())
+    }
+    out
+}
