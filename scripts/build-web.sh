@@ -12,7 +12,7 @@ if [ "${1:-}" != shell ]; then
     blood build vampi_core --emit cdylib --target wasm32-unknown-unknown ${OPT:+--opt "$OPT"} -o "$out/core.wasm"
     gzip -9 -k -f -n "$out/core.wasm"
 fi
-for f in index.html manifest.json shell.css client.js core.js view.js sheet.js faces.js audio.js voice.js; do cp "apps/web/shell/$f" "$out/$f"; done
+for f in index.html manifest.json shell.css client.js core.js camera.js view.js sheet.js faces.js audio.js voice.js; do cp "apps/web/shell/$f" "$out/$f"; done
 cp assets/icon.svg assets/icon-192.png assets/icon-512.png "$out/"
 cp packages/lair/icons.txt "$out/icons.txt"
 cp assets/fonts/web/*.woff2 "$out/fonts/"

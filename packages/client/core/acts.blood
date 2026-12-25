@@ -43,7 +43,15 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
     match a {
         .Change(x) => {
             if x.kind == "notices" { if x.what is .Remove { c.notices = c.notices.filter({ n => n.id != x.id }) }; return }
-            if x.kind == "session" || x.kind == "environments" || x.kind == "pasted" { return }
+            if x.kind == "scans" { if x.what is .Remove { c.scans = c.scans.filter({ s => s.id != x.id }); c.desk.links = true }; return }
+            if x.kind == "session" || x.kind == "environments" || x.kind == "pasted" || x.kind == "conflicts" { return }
+            if c.is_offline() {
+                let env = c.lines[c.front].home.id.clone()
+                let _ = c.outbox.enqueue_change(env, x.what, x.kind, x.id, x.fields, true, c.wall())
+                c.desk.links = true
+                c.save_soon()
+                return
+            }
             let word = match x.what { .Add => "add", .Put => "put", .Remove => "del" }
             c.todo.push("{\"$word\":${q(x.kind)},\"id\":${q(x.id)}${if x.what is .Remove { "" } else { ",\"fields\":${or(x.fields, "{}")}" }}}")
         }
@@ -55,6 +63,15 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
         .Open { page, params } => c.go(page, if params.starts_with("{") { params.clone() } else { "{}" }, false)
         .Back => { let _ = c.go_back() }
         .Ask { words, more } => {
+            if c.is_offline() {
+                let env = c.lines[c.front].home.id.clone()
+                let picked = if c.picks.len() > 0 { let p = "[${joined([x.all.clone() for x in c.picks])}]"; c.picks = []; p } else { "" }
+                let _ = c.outbox.enqueue_ask(env, words, more, picked, true, c.wall())
+                c.desk.links = true
+                c.save_soon()
+                c.notify("Queued prompt for when back online", "", "")
+                return
+            }
             let b = "{\"ask\":${q(words)}"
             for (name, cut) in fields_of(more) { if name != "ask" && name != "picked" { b.push(",${q(name)}:${more[cut.from..cut.to]}") } }
             if c.picks.len() > 0 { b.push(",\"picked\":[${joined([p.all.clone() for p in c.picks])}]"); c.picks = [] }
@@ -119,6 +136,9 @@ priv fn Core.does(mut c: Core, name: str, v: std.json.Value) -> bool {
         "audio_stop" => c.desk.out.push(Order.Audio { kind: "stop", payload: v.encode() })
         "voice_start" => c.desk.out.push(Order.Audio { kind: "voice_start", payload: v.encode() })
         "voice_stop" => c.desk.out.push(Order.Audio { kind: "voice_stop", payload: v.encode() })
+        "scan" => c.ask_scan(text_in(v, "mode"))
+        "resolve_conflict" => c.resolve_conflict(text_in(v, "id"), text_in(v, "choice"))
+        "sync_now" => if c.front != NOWHERE && c.lines[c.front].phase is .Open && c.lines[c.front].sure { c.replay_outbox(c.front, true) }
         _ => return false
     }
     true
@@ -237,8 +257,13 @@ fn Core.tell(mut c: Core) {
     let env = "\"first\":${c.lines.len() == 0}"
     if c.front != NOWHERE {
         let l: view Line = c.lines[c.front]
-        env.push(",\"env\":${q(l.home.id)},\"env_name\":${q(l.home.name)},\"url\":${q(host_of(l.home.url))},\"link\":\"${l.link.word()}\",\"since\":${std.f64.round(l.since + c.offset)}")
+        let env_id = l.home.id.clone()
+        env.push(",\"env\":${q(env_id)},\"env_name\":${q(l.home.name)},\"url\":${q(host_of(l.home.url))},\"link\":\"${l.link.word()}\",\"since\":${std.f64.round(l.since + c.offset)}")
         if l.why.len() > 0 && !(l.link is .Online) { env.push(",\"why\":${q(l.why)}") }
+        let pending = c.outbox.pending_count(env_id)
+        let conflicts = c.outbox.conflict_count(env_id)
+        if pending > 0 { env.push(",\"pending\":$pending") }
+        if conflicts > 0 { env.push(",\"conflicts\":$conflicts") }
     } else { env.push(",\"env_name\":\"Vampi\",\"link\":\"offline\",\"url\":${q(host_of(c.device.from))}") }
     if c.trying.len() > 0 { env.push(",\"trying\":${q(c.trying[7..c.trying.len()])}") }
     if c.pairing { env.push(",\"pairing\":true") }
@@ -256,6 +281,10 @@ fn Core.tell(mut c: Core) {
     c.tell_rows("notices", "[${joined([{ "{\"id\":${q(n.id)},\"text\":${q(n.text)},\"at_ms\":${n.at}${if n.tone.len() > 0 { ",\"tone\":${q(n.tone)}" } else { "" }}${if n.undo.len() > 0 { ",\"undo\":${q(n.undo)}" } else { "" }}}" } for n in c.notices])}]")
     let pasted = c.pasted_rows()
     c.tell_rows("pasted", pasted)
+    let conflicts = if c.front != NOWHERE { c.outbox.conflicts_json(c.lines[c.front].home.id) } else { "[]" }
+    c.tell_rows("conflicts", conflicts)
+    let scans = c.scans_rows()
+    c.tell_rows("scans", scans)
     let facts = "{\"mac\":${c.device.mac},\"picking\":${c.picking},\"picked\":[${joined([{ "{\"id\":${q(p.id)},\"words\":${q(p.words)},\"rec\":${q(p.rec)},\"page\":${q(p.page)}}" } for p in c.picks])}]}"
     if (c.told.lookup("about") ?? "") != facts { let _ = c.world.about(facts); c.told.insert("about", facts) }
 }
@@ -352,6 +381,8 @@ fn Core.forget(mut c: Core, id: str) {
     c.lines = move left
     c.keep("env.$id", "")
     c.keep("steps.$id", "")
+    c.keep("outbox.$id", "")
+    c.outbox.forget(id)
     c.keep("state.$id", "", false)
     if at == c.front {
         c.front = NOWHERE

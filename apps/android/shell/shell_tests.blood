@@ -128,3 +128,34 @@ test "two requests at once get two jobs, also when one is idle, and never more t
     assert std.sync.Shared.with_mutex(mail, |mut m: Mail| -> u64 { m.senders }) == SENDERS
     std.sync.Shared.release_mutex(move mail)
 }
+
+test "pinch-zoom tracks midpoint smoothly and resets cleanly when a finger lifts" {
+    let f = Fingers {}
+    assert felt(mut f, .Down, 10, 100.0, 200.0, 1000.0) == "down"
+    assert felt(mut f, .Down, 11, 200.0, 200.0, 1005.0) == "leave"
+    // Spread past deadzone -> starts zooming smoothly without jump.
+    assert felt(mut f, .Move, 11, 220.0, 200.0, 1010.0) == "nothing"
+    let z = f.feel(.Move, 11, 280.0, 200.0, 1020.0)
+    assert z == .Zoom { x: 190.0, y: 200.0, by: 1.5 }
+    // Lift second finger -> remaining finger does not fire spurious pointer events.
+    assert felt(mut f, .Up, 11, 280.0, 200.0, 1030.0) == "nothing"
+    assert felt(mut f, .Move, 10, 140.0, 220.0, 1040.0) == "nothing"
+    assert felt(mut f, .Up, 10, 140.0, 220.0, 1050.0) == "nothing"
+    // Next single-finger gesture works immediately.
+    assert felt(mut f, .Down, 12, 50.0, 60.0, 1100.0) == "down"
+    assert felt(mut f, .Move, 12, 55.0, 90.0, 1110.0) == "move"
+    assert felt(mut f, .Up, 12, 55.0, 90.0, 1120.0) == "up"
+}
+
+test "iOS and Android host constants and link parsing stay in sync" {
+    // Field kind bitmask flags used by VampiField.m and Field.java.
+    assert MANY == 1 && SECRET == 2 && SENDS == 4 && NUMBER == 8
+    assert EMAIL == 16 && LINK == 32 && PHONE == 64 && SEARCH == 128
+    // Tell event codes shared between shell.blood, Vampi.h, and Host.java.
+    assert TELL_AWAKE == 1 && TELL_BACK == 4 && TELL_PASTED == 6 && TELL_PICKED == 7
+    assert TELL_AWAY == 17 && TELL_UP == 18 && TELL_UNREAD == 19
+    assert TELL_SCANNED == 20 && TELL_SHARE == 21
+    // HTTPS pairing links with encoded paths work cleanly.
+    let .Some((url, code)) = pair_link("vampi://pair?url=https%3A%2F%2Fvampi.example.com&code=ABCD-EFGH") else { assert false; return }
+    assert url == "https://vampi.example.com" && code == "ABCD-EFGH"
+}

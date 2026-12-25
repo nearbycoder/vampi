@@ -64,6 +64,7 @@ void vampi_host_photo(uint32_t n, uint32_t most, const uint8_t *u, size_t len) {
 void vampi_host_photo_drop(uint32_t n) { (void)n; }
 uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) { (void)face; (void)out; (void)cap; return 0; }
 void vampi_host_knock(void) {}
+void vampi_host_scan(const uint8_t *t, size_t n) { (void)t; (void)n; }
 int32_t vampi_host_loaded(uint64_t vm) { (void)vm; return 0; }
 
 float phone_measure_text(uint64_t h, const uint8_t *t, uint64_t n, float size, uint64_t face, const uint8_t *f, uint64_t fn) {

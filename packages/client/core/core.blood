@@ -72,6 +72,11 @@ fn View.is(a: View, b: View) -> bool { a.path == b.path && a.id == b.id && a.par
 struct Notice { id: str, text: str, tone: str, at: f64, undo: str }
 /// A thing a person selected: what the server is told of it, as JSON, and its words.
 struct Pick { id: str, key: u64, words: str, rec: str, page: str, all: str }
+/// Result from a device camera, barcode, document scan, or share handoff.
+struct ScanResult {
+    id: str, seq: u64, mode: str, value: str = "", format: str = "", data_url: str = "", mime: str = ""
+    width: u32 = 0, height: u32 = 0, error: str = "", cancelled: bool = false, at_ms: f64 = 0.0
+}
 
 const NOWHERE: u64 = 0xFFFFFFFF
 const NIGHT: str = "styles/night"
@@ -190,6 +195,11 @@ pub struct Core {
     round: u32 = 0
     save_at: f64 = 0.0
     kept: Map<str, str> = Map.new<str, str>()
+    /// Persistent local outbox and 3-way conflict tracker for offline-first edits.
+    outbox: Outbox = Outbox {}
+    /// Recent camera/barcode/document scan results surfaced in the `scans` device kind.
+    scans: Vec<ScanResult> = []
+    scan_seq: u64 = 0
 
     // Drawing.
     todo: Vec<str> = []
@@ -310,7 +320,7 @@ pub fn Core.came(mut c: Core, kept: Vec<(str, str)>) {
                     if home.id == text_in(v, "front") { c.front = c.lines.len() }
                     names.push("env.${home.id}")
                     names.push("state.${home.id}")
-                    if c.device.seat.len() == 0 { names.push("steps.${home.id}") }
+                    if c.device.seat.len() == 0 { names.push("steps.${home.id}"); names.push("outbox.${home.id}") }
                     c.lines.push(Line.of(home, false))
                 }
             } else if name == "sources" { for cut in items_of(text) { names.push("s.${bare(text, cut)}") } }
@@ -323,7 +333,8 @@ pub fn Core.came(mut c: Core, kept: Vec<(str, str)>) {
             else if name.starts_with("env.") { for l in mut c.lines { if name == "env.${l.home.id}" { l.site.read(text) } } }
             else if text.len() > 0 {
                 c.kept.insert(name.clone(), text.clone())
-                for l in mut c.lines { if name == "steps.${l.home.id}" { l.wait_again(text) } }
+                if name.starts_with("outbox.") { c.outbox.deserialize(name[7..name.len()].clone(), text) }
+                else { for l in mut c.lines { if name == "steps.${l.home.id}" { l.wait_again(text) } } }
             }
         }
     }
@@ -380,10 +391,12 @@ fn Core.enter(mut c: Core, i: u64) {
     }
     c.names = Set.new<str>()
     c.loads = []
+    c.outbox.clear_queries()
     c.front = i
     c.lines[i].front = true
     c.fresh_world()
     if c.kept.lookup("state.${c.lines[i].home.id}") is .Some(state) { let _ = c.world.restore(state) }
+    c.apply_outbox(c.lines[i].home.id)
     c.trail = []
     c.want = c.lines[i].site.page.clone()
     c.way = .Replace
@@ -404,9 +417,11 @@ fn Core.renew(mut c: Core, state: bool) {
     for n in c.names.items_view().to_vec() { c.lines[f].drop(n) }
     for (n, _) in c.words { c.lines[f].drop(n) }
     c.names = Set.new<str>()
+    c.outbox.clear_queries()
     c.fresh_world()
     c.stock.trim()
     if state && c.kept.lookup("state.$id") is .Some(s) { let _ = c.world.restore(s) }
+    c.apply_outbox(id)
     c.want = want
     c.trail = trail
     c.trying = trying
@@ -474,7 +489,13 @@ fn Core.keep_steps(mut c: Core, i: u64) {
     if c.device.seat.len() > 0 { return }
     let text = c.lines[i].waiting()
     c.keep("steps.${c.lines[i].home.id}", text)
+    c.keep("outbox.${c.lines[i].home.id}", c.outbox.serialize(c.lines[i].home.id))
 }
+fn Core.apply_outbox(mut c: Core, env: str) {
+    let overlay = c.outbox.optimistic_overlay_json(env)
+    if overlay.len() > 2 { let _ = c.world.overlay(overlay) }
+}
+fn Core.is_offline(c: Core) -> bool { c.front != NOWHERE && (c.lines[c.front].link is .Offline | .Reconnecting) }
 /// A while from now what changed is kept.
 fn Core.save_soon(mut c: Core) { if c.save_at == 0.0 { c.save_at = c.desk.now + 1500.0 } }
 /// Keeps now what there is to keep. A shell calls it when it may be ended without another word.

@@ -154,7 +154,21 @@ void vampi_host_tint(uint32_t rgb) {
     UIColor *ground = [UIColor colorWithRed:(rgb >> 16 & 255) / 255.0 green:(rgb >> 8 & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1];
     after(^{ front().ground = ground; });
 }
-void vampi_host_knock(void) { after(^{ [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred]; }); }
+void vampi_host_knock(void) {
+    after(^{
+        static UIImpactFeedbackGenerator *knock;
+        if (!knock) knock = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        [knock prepare];
+        [knock impactOccurred];
+    });
+}
+void vampi_host_scan(const uint8_t *mode, size_t len) {
+    NSString *what = vampiText(mode, len);
+    after(^{
+        UIViewController *scanner = vampiScanner(what);
+        if (scanner) show(scanner);
+    });
+}
 
 void vampi_host_edit(const uint8_t *bytes, size_t len, uint32_t from, uint32_t to, uint32_t kind) {
     NSString *all = vampiText(bytes, len);
@@ -202,6 +216,16 @@ uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) {
 }
 - (UIStatusBarStyle)preferredStatusBarStyle {
     return self.view.window.overrideUserInterfaceStyle == UIUserInterfaceStyleLight ? UIStatusBarStyleDarkContent : UIStatusBarStyleLightContent;
+}
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        (void)ctx;
+        [screen fit];
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        (void)ctx;
+        [screen fit];
+    }];
 }
 @end
 
@@ -275,13 +299,23 @@ uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) {
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     (void)scene;
+    vampiTell(TELL_AWAY, @"");
     [screen fit]; // Motion may have been turned off in the settings meanwhile.
     seen();
+    vampiConsumeSharedInbox();
     [self rest];
 }
 - (void)sceneWillResignActive:(UIScene *)scene {
     (void)scene;
+    [screen releaseKeys];
+    vampiTell(TELL_AWAY, @"yes");
     vampiTell(TELL_KEEP, nil);
+}
+- (void)windowScene:(UIWindowScene *)windowScene didUpdateCoordinateSpace:(id<UICoordinateSpace>)previousCoordinateSpace
+    interfaceOrientation:(UIInterfaceOrientation)previousInterfaceOrientation traitCollection:(UITraitCollection *)previousTraitCollection {
+    (void)windowScene; (void)previousCoordinateSpace; (void)previousInterfaceOrientation; (void)previousTraitCollection;
+    // Handles iPad Split View, Slide Over, Stage Manager, and external display resizes dynamically.
+    [screen fit];
 }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
     (void)scene;
@@ -297,12 +331,45 @@ uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) {
     if (was != UIBackgroundTaskInvalid) [UIApplication.sharedApplication endBackgroundTask:was];
 }
 
-// --- Links ---
+// --- Links and Share Extension handoff ---
+
+void vampiConsumeSharedInbox(void) {
+    NSURL *groupDir = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:@"group.dev.vampi.app"];
+    if (!groupDir) return;
+    NSURL *inbox = [groupDir URLByAppendingPathComponent:@"shared-inbox.json"];
+    NSData *data = [NSData dataWithContentsOfURL:inbox];
+    if (!data.length) return;
+    [NSFileManager.defaultManager removeItemAtURL:inbox error:nil];
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (json.length) after(^{ vampiTell(TELL_SHARE, json); });
+}
+
+static NSString *sharePayloadFromURL(NSURL *url) {
+    if (![url.scheme isEqualToString:@"vampi"] || ![url.host isEqualToString:@"share"]) return nil;
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    BOOL inbox = NO;
+    for (NSURLQueryItem *q in parts.queryItems) {
+        if ([q.name isEqualToString:@"inbox"] && [q.value isEqualToString:@"1"]) inbox = YES;
+        else if (q.value.length && [@[@"type", @"url", @"text", @"mime", @"name"] containsObject:q.name]) out[q.name] = q.value;
+    }
+    if (inbox) { vampiConsumeSharedInbox(); return @""; }
+    if (!out.count) return nil;
+    if (!out[@"type"]) out[@"type"] = out[@"url"] ? @"url" : @"text";
+    NSData *json = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+    return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
+}
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
     (void)scene;
     if (!contexts.count) return;
-    NSString *link = contexts.anyObject.URL.absoluteString;
+    NSURL *url = contexts.anyObject.URL;
+    NSString *shared = sharePayloadFromURL(url);
+    if (shared != nil) {
+        if (shared.length) after(^{ vampiTell(TELL_SHARE, shared); });
+        return;
+    }
+    NSString *link = url.absoluteString;
     after(^{ vampiTell(TELL_LINK, link); });
 }
 @end

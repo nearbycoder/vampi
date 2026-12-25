@@ -1,0 +1,131 @@
+/// Camera, barcode, document scanner and share-sheet handoff contract on `Core`.
+///
+/// Pages invoke `app.scan(mode)` (or render `<Camera mode="photo" | "barcode" | "document" onScan={...} />`) after a real
+/// user press. `Core` validates the press, emits [[Order.Scan]], and delivers results into the local `scans` device kind
+/// (with `id: "last"` pointing at the most recent capture) when the shell calls [[Core.scanned]].
+namespace vampi_client.core
+
+/// Normalizes a scan mode to `"photo"`, `"barcode"`, or `"document"`.
+pub fn scan_mode_of(raw: str) -> str {
+    match raw.trim() {
+        "barcode" | "qr" => "barcode"
+        "document" | "doc" => "document"
+        _ => "photo"
+    }
+}
+
+/// Emits [[Order.Scan]] only after a real user press.
+fn Core.ask_scan(mut c: Core, raw_mode: str) {
+    if !(c.hand_at > 0.0 && c.desk.now - c.hand_at < 120.0) {
+        c.notify("Opening the camera needs a press.", "bad", "")
+        return
+    }
+    c.desk.out.push(Order.Scan { mode: scan_mode_of(raw_mode) })
+}
+
+/// Delivers a scan result JSON from the shell into the local `scans` device kind.
+/// Expected JSON fields: `mode`, `value`, `format`, `dataUrl`, `mime`, `width`, `height`, `error`, `cancelled`.
+pub fn Core.scanned(mut c: Core, payload: str, now: f64) {
+    c.at(now)
+    let v = parsed(payload)
+    let mode = or(text_in(v, "mode"), "photo")
+    let value = text_in(v, "value")
+    let format = text_in(v, "format")
+    let data_url = text_in(v, "dataUrl")
+    let mime = text_in(v, "mime")
+    let width = int_in(v, "width").to_u32()
+    let height = int_in(v, "height").to_u32()
+    let error = text_in(v, "error")
+    let cancelled = field_in(payload, "cancelled") == "true"
+    if cancelled { return }
+    if error.len() > 0 && value.len() == 0 && data_url.len() == 0 {
+        c.notify(error, "bad", "")
+    }
+    c.scan_seq += 1
+    let seq = c.scan_seq
+    c.scans.push(ScanResult {
+        id: "s$seq", seq, mode, value, format, data_url, mime, width, height, error, cancelled: false, at_ms: c.wall()
+    })
+    if c.scans.len() > 20 { c.scans = c.scans.slice(c.scans.len() - 20, c.scans.len()) }
+    c.desk.links = true
+    let _ = c.after(true)
+}
+
+/// Delivers shared content from a native Share Extension (iOS) or share intent (Android).
+/// Payload JSON: `{"type":"url"|"text"|"image","url":"...","text":"...","dataUrl":"...","mime":"...","name":"..."}`.
+pub fn Core.shared(mut c: Core, payload: str, now: f64) {
+    c.at(now)
+    let v = parsed(payload)
+    let kind = or(text_in(v, "type"), "text")
+    let url = text_in(v, "url")
+    let text = text_in(v, "text")
+    let data_url = text_in(v, "dataUrl")
+    let mime = text_in(v, "mime")
+    // If a Vampi pairing or page link was shared directly, follow it.
+    if url.starts_with("vampi://") {
+        let rest = url[8..url.len()].clone()
+        if rest.starts_with("pair?") {
+            let pair_url = ""
+            let pair_code = ""
+            for part in rest[5..rest.len()].clone().split("&") {
+                let at = part.find("=") ?? continue
+                let val = scan_plainly(part[at + 1..part.len()])
+                if part[0..at] == "url" { pair_url = val } else if part[0..at] == "code" { pair_code = val }
+            }
+            if pair_url.len() > 0 && pair_code.len() > 0 { c.meet(pair_url, pair_code, now); return }
+        } else if rest.starts_with("/") {
+            c.visit(rest, now)
+            return
+        }
+    }
+    // If copied Vampi page/style text was shared, offer it through the paste sheet.
+    if text.len() > 0 && c.pasted(text, now) { return }
+    let value = if url.len() > 0 { url.clone() } else { text.clone() }
+    if value.len() == 0 && data_url.len() == 0 { return }
+    let has_img = data_url.len() > 0
+    c.scan_seq += 1
+    let seq = c.scan_seq
+    c.scans.push(ScanResult {
+        id: "s$seq", seq, mode: "share", value: value.clone(), format: kind, data_url, mime, at_ms: c.wall()
+    })
+    if c.scans.len() > 20 { c.scans = c.scans.slice(c.scans.len() - 20, c.scans.len()) }
+    c.notify(if url.len() > 0 { "Shared link received" } else if has_img { "Shared image received" } else { "Shared text received" }, "", "")
+    c.desk.links = true
+    let _ = c.after(true)
+}
+
+priv fn scan_hex_of(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 99 } }
+priv fn scan_plainly(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() { let (x, y) = (scan_hex_of(s.byte(i + 1)), scan_hex_of(s.byte(i + 2))); if x < 16 && y < 16 { out.push(x * 16 + y); i += 3; continue } }
+        out.push(if b == '+' { ' ' } else { b })
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn scan_row_json(id: str, s: ScanResult) -> str {
+    let b = "{\"id\":${q(id)},\"seq\":${s.seq},\"mode\":${q(s.mode)},\"at_ms\":${s.at_ms}"
+    if s.value.len() > 0 { b.push(",\"value\":${q(s.value)}") }
+    if s.format.len() > 0 { b.push(",\"format\":${q(s.format)}") }
+    if s.data_url.len() > 0 { b.push(",\"dataUrl\":${q(s.data_url)}") }
+    if s.mime.len() > 0 { b.push(",\"mime\":${q(s.mime)}") }
+    if s.width > 0 { b.push(",\"width\":${s.width}") }
+    if s.height > 0 { b.push(",\"height\":${s.height}") }
+    if s.error.len() > 0 { b.push(",\"error\":${q(s.error)}") }
+    b.push("}")
+    b
+}
+
+/// Rows JSON for the local `scans` device kind: `last` plus recent captures.
+fn Core.scans_rows(c: Core) -> str {
+    if c.scans.len() == 0 { return "[]" }
+    let rows: Vec<str> = []
+    let latest = c.scans[c.scans.len() - 1].clone()
+    rows.push(scan_row_json("last", latest))
+    for s in c.scans { rows.push(scan_row_json(s.id, s)) }
+    "[${joined(rows)}]"
+}

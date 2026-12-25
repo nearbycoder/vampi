@@ -49,7 +49,7 @@ const char *blood_last_trap_msg(void);
 static JavaVM *vm;
 static jclass host; // Host.java
 static struct {
-    jmethodID soon, secretSave, secretLoad, browse, copy, paste, notify, edit, editEnd, menu, pick, tint, names, photo, photoDrop, knock, typeface;
+    jmethodID soon, secretSave, secretLoad, browse, copy, paste, notify, edit, editEnd, menu, pick, tint, names, photo, photoDrop, knock, scan, typeface;
 } say;
 static int wake_fd = -1;
 static AAssetManager *assets;
@@ -215,6 +215,7 @@ void vampi_host_edit_end(void) { call(say.editEnd); }
 void vampi_host_pick(const uint8_t *sort, size_t n, const uint8_t *value, size_t len) { send_two(say.pick, sort, n, value, len); }
 void vampi_host_names(const uint8_t *marks, size_t len) { send(say.names, marks, len); }
 void vampi_host_knock(void) { call(say.knock); }
+void vampi_host_scan(const uint8_t *mode, size_t len) { send(say.scan, mode, len); }
 
 void vampi_host_edit(const uint8_t *text, size_t len, uint32_t from, uint32_t to, uint32_t kind) {
     JNIEnv *env = jni();
@@ -522,7 +523,7 @@ jint vampi_host_loaded(JavaVM *from) {
         {&say.browse, "browse", "([B)V"}, {&say.copy, "copy", "([B)V"}, {&say.paste, "paste", "()V"}, {&say.notify, "notify", "([B[B)V"},
         {&say.edit, "edit", "([BIII)V"}, {&say.editEnd, "editEnd", "()V"}, {&say.menu, "menu", "(DD)V"}, {&say.pick, "pick", "([B[B)V"},
         {&say.tint, "tint", "(I)V"}, {&say.names, "names", "([B)V"}, {&say.photo, "photo", "(II[B)V"}, {&say.photoDrop, "photoDrop", "(I)V"},
-        {&say.knock, "knock", "()V"}, {&say.typeface, "typeface", "(I)Landroid/graphics/Typeface;"},
+        {&say.knock, "knock", "()V"}, {&say.scan, "scan", "([B)V"}, {&say.typeface, "typeface", "(I)Landroid/graphics/Typeface;"},
     };
     for (size_t i = 0; i < sizeof methods / sizeof *methods; i++) {
         *methods[i].to = (*env)->GetStaticMethodID(env, host, methods[i].name, methods[i].type);

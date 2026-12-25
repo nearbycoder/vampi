@@ -1,0 +1,693 @@
+/// Offline-first outbox and 3-way conflict resolution for record mutations and queued chat prompts.
+///
+/// While an environment is `offline` or `reconnecting`, record mutations (`.add`, `.put`, `.remove`) and chat prompts
+/// (`app.ask`) are queued here with the last-known `base` snapshot of each record. Optimistic updates apply immediately
+/// to the local record view (and are re-applied across restarts via `stage.World.overlay`). On reconnect, queued entries
+/// replay in strict FIFO order; when a record was modified both locally and on the server since `base`, 3-way field
+/// conflict detection (`base` vs `remote` vs `local`) surfaces an unresolved conflict in the local `conflicts` device
+/// kind so the person can choose Keep Mine, Keep Server, or Merge.
+namespace vampi_client.core
+
+/// What kind of offline action is waiting in the outbox.
+@derive(Copy, Eq)
+pub enum OutboxOp { Add, Put, Remove, Ask }
+
+pub fn OutboxOp.word(o: OutboxOp) -> str {
+    match o { .Add => "add", .Put => "put", .Remove => "del", .Ask => "ask" }
+}
+priv fn outbox_op_of(word: str) -> OutboxOp {
+    match word { "add" => .Add, "put" => .Put, "del" | "remove" => .Remove, _ => .Ask }
+}
+
+/// One queued offline mutation or chat prompt.
+pub struct OutboxItem {
+    id: str
+    env: str
+    op: OutboxOp
+    /// Record kind (e.g. `cards`), or `ask` for a queued chat prompt.
+    kind: str
+    /// Record id, or chat id for `Ask`.
+    rec_id: str
+    /// JSON object of local mutated fields (or `more` options for `Ask`).
+    fields: str
+    /// JSON snapshot of the record before offline editing (`{}` when new or unseen).
+    base: str
+    /// Prompt text for `Ask`.
+    prompt: str = ""
+    /// Serialized `picked` array JSON for `Ask`, if any.
+    picked: str = ""
+    /// Whether this action originated from a real press.
+    pressed: bool = true
+    /// Assigned wire step number once replaying, or 0 while waiting.
+    step: u64 = 0
+    /// Wall-clock timestamp in milliseconds when queued.
+    at_ms: f64 = 0.0
+    /// `queued`, `replaying`, or `conflict`.
+    state: str = "queued"
+}
+
+/// An unresolved 3-way conflict (`base` vs `remote` vs `local`) surfaced in the `conflicts` device kind.
+pub struct Conflict {
+    id: str
+    env: str
+    kind: str
+    rec_id: str
+    op: str
+    /// JSON object of the record before offline editing.
+    base: str
+    /// JSON object of the local fields edited offline.
+    local: str
+    /// JSON object of the current server record (`null` if deleted on server).
+    remote: str
+    /// JSON object combining non-conflicting server fields with local edits.
+    merged: str
+    /// Field names where `remote != base`, `local != base`, and `local != remote`.
+    fields: Vec<str> = []
+    at_ms: f64 = 0.0
+}
+
+/// Result of 3-way conflict detection for one outbox mutation.
+pub struct MergeCheck {
+    conflict: bool = false
+    /// Conflicting field names (empty when `conflict` is false).
+    fields: Vec<str> = []
+    /// Non-conflicting merged fields to send on replay or Merge choice.
+    merged: str = "{}"
+}
+
+/// Persistent offline outbox, local record snapshot cache, and unresolved conflicts across environments.
+pub struct Outbox {
+    items: Vec<OutboxItem> = []
+    conflicts: Vec<Conflict> = []
+    /// Last-known server row JSON by `env/kind` -> `rec_id -> row_json`.
+    known: Map<str, Map<str, str>> = Map.new<str, Map<str, str>>()
+    /// Active query names (`q1` -> `kind`) for the front environment so `rows` news updates `known`.
+    queries: Map<str, str> = Map.new<str, str>()
+    /// Kinds that have received fresh server rows on the current connection (by `env/kind`).
+    fresh: Set<str> = Set.new<str>()
+    seq: u64 = 0
+}
+
+priv fn bucket_key(env: str, kind: str) -> str { "$env/$kind" }
+priv fn outbox_real_in(v: std.json.Value, name: str) -> f64 { match v.get_view(name) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 } }
+priv fn outbox_brief(words: str) -> str {
+    let s = words.trim().replace("\n", " ")
+    if s.len() <= 80 { return s.clone() }
+    let n: u64 = 80
+    while n < s.len() && (s.byte(n) & 0xc0) == 0x80 { n += 1 }
+    "${s[0..n]}…"
+}
+
+/// Parses a JSON object into a map of field name -> raw JSON value string.
+priv fn obj_map(json: str) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for (name, cut) in fields_of(json) { out.insert(name.clone(), json[cut.from..cut.to].clone()) }
+    out
+}
+
+/// Serializes a map of field name -> raw JSON value string back into a JSON object.
+priv fn map_obj(m: Map<str, str>) -> str {
+    let keys = m.keys()
+    keys.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let parts: Vec<str> = []
+    for k in keys {
+        if m.lookup(k) is .Some(v) { parts.push("${q(k)}:$v") }
+    }
+    "{${joined(parts)}}"
+}
+
+/// Merges patch JSON object `over` on top of `base` JSON object.
+pub fn merge_json_fields(base: str, over: str) -> str {
+    let m = obj_map(base)
+    for (k, cut) in fields_of(over) { m.insert(k.clone(), over[cut.from..cut.to].clone()) }
+    map_obj(m)
+}
+
+/// True when two raw JSON field values are semantically equal (ignoring insignificant whitespace).
+priv fn json_val_eq(a: str, b: str) -> bool {
+    let x = a.trim()
+    let y = b.trim()
+    if x == y { return true }
+    if x.len() == 0 || y.len() == 0 { return false }
+    // Compare objects ignoring key order.
+    if x.starts_with("{") && y.starts_with("{") {
+        let ma = obj_map(x)
+        let mb = obj_map(y)
+        if ma.len() != mb.len() { return false }
+        for k in ma.keys() {
+            let va = ma.lookup(k) ?? ""
+            let .Some(vb) = mb.lookup(k) else { return false }
+            if !json_val_eq(va, vb) { return false }
+        }
+        return true
+    }
+    false
+}
+
+/// Performs 3-way conflict detection (`base` vs `remote` vs `local`) for an offline mutation.
+///
+/// - For `Put`: every field in `local` is checked against `base` and `remote`. If the server modified a field
+///   differently from `base` AND differently from `local`, that field conflicts. Non-conflicting fields from
+///   `remote` and `local` are combined in `merged`. If the record was deleted on the server (`remote` empty or
+///   `null`) while `base` existed, a conflict on `"_deleted"` is raised.
+/// - For `Remove`: if `remote` still exists and differs from `base` on any field, those fields conflict. If
+///   `remote` is already absent or matches `base`, no conflict.
+/// - For `Add`: if a server record already exists with the same id and differs from `local`, conflicts are reported.
+pub fn detect_conflict(base_json: str, remote_json: str, local_json: str, op: OutboxOp) -> MergeCheck {
+    let base_m = obj_map(base_json)
+    let has_remote = remote_json.trim().len() > 0 && remote_json.trim() != "null" && remote_json.trim().starts_with("{")
+    let remote_m = if has_remote { obj_map(remote_json) } else { Map.new<str, str>() }
+    let local_m = obj_map(local_json)
+
+    match op {
+        .Ask => MergeCheck { conflict: false, fields: [], merged: local_json.clone() }
+        .Add => {
+            if !has_remote { return MergeCheck { conflict: false, fields: [], merged: local_json.clone() } }
+            let bad: Vec<str> = []
+            let merged_m = obj_map(remote_json)
+            for k in local_m.keys() {
+                if k == "id" { continue }
+                let lv = local_m.lookup(k) ?? "null"
+                let rv = remote_m.lookup(k) ?? ""
+                if rv.len() > 0 && !json_val_eq(lv, rv) { bad.push(k.clone()) }
+                merged_m.insert(k.clone(), lv)
+            }
+            let _ = merged_m.remove("id")
+            MergeCheck { conflict: bad.len() > 0, fields: bad, merged: map_obj(merged_m) }
+        }
+        .Remove => {
+            if !has_remote { return MergeCheck { conflict: false, fields: [], merged: "{}" } }
+            if base_m.len() == 0 { return MergeCheck { conflict: false, fields: [], merged: "{}" } }
+            let bad: Vec<str> = []
+            for k in remote_m.keys() {
+                if k == "id" { continue }
+                let rv = remote_m.lookup(k) ?? ""
+                let bv = base_m.lookup(k) ?? ""
+                if !json_val_eq(rv, bv) { bad.push(k.clone()) }
+            }
+            for k in base_m.keys() {
+                if k == "id" || remote_m.contains(k) { continue }
+                bad.push(k.clone())
+            }
+            bad.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+            MergeCheck { conflict: bad.len() > 0, fields: bad, merged: remote_json.clone() }
+        }
+        .Put => {
+            if !has_remote {
+                // Record was deleted on the server while edited offline.
+                if base_m.len() > 0 {
+                    let bad: Vec<str> = ["_deleted"]
+                    let merged_m = obj_map(base_json)
+                    for k in local_m.keys() { merged_m.insert(k.clone(), local_m.lookup(k) ?? "null") }
+                    let _ = merged_m.remove("id")
+                    return MergeCheck { conflict: true, fields: bad, merged: map_obj(merged_m) }
+                }
+                return MergeCheck { conflict: false, fields: [], merged: local_json.clone() }
+            }
+            let bad: Vec<str> = []
+            // Start merged with remote's non-id fields so server-side changes to other fields are preserved.
+            let merged_m = obj_map(remote_json)
+            let _ = merged_m.remove("id")
+            for k in local_m.keys() {
+                if k == "id" { continue }
+                let lv = local_m.lookup(k) ?? "null"
+                let bv = base_m.lookup(k) ?? ""
+                let rv = remote_m.lookup(k) ?? ""
+                let remote_changed = !json_val_eq(rv, bv)
+                let local_changed = !json_val_eq(lv, bv)
+                if remote_changed && local_changed && !json_val_eq(lv, rv) {
+                    bad.push(k.clone())
+                }
+                merged_m.insert(k.clone(), lv)
+            }
+            bad.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+            MergeCheck { conflict: bad.len() > 0, fields: bad, merged: map_obj(merged_m) }
+        }
+    }
+}
+
+priv fn Outbox.next_id(mut o: Outbox) -> str { o.seq += 1; "ob${o.seq}" }
+
+/// Records the `kind` of a live query `name` so incoming `rows` news can update the local snapshot cache.
+pub fn Outbox.watch_query(mut o: Outbox, name: str, query_json: str) {
+    let kind = text_in(parsed(query_json), "kind")
+    if kind.len() > 0 { o.queries.insert(name.clone(), kind) }
+}
+pub fn Outbox.drop_query(mut o: Outbox, name: str) { let _ = o.queries.remove(name) }
+pub fn Outbox.clear_queries(mut o: Outbox) { o.queries = Map.new<str, str>() }
+
+/// Marks all kinds for `env` as needing fresh server rows after a reconnect.
+pub fn Outbox.reset_fresh(mut o: Outbox, env: str) {
+    let prefix = "$env/"
+    let keep = Set.new<str>()
+    for k in o.fresh.items_view().to_vec() { if !k.starts_with(prefix) { keep.insert(k.clone()) } }
+    o.fresh = keep
+}
+
+/// True if `env` has received server rows for `kind` on the current connection.
+pub fn Outbox.is_fresh(o: Outbox, env: str, kind: str) -> bool { o.fresh.contains(bucket_key(env, kind)) }
+
+/// True if any active query is watching `kind`.
+pub fn Outbox.watching_kind(o: Outbox, kind: str) -> bool {
+    for q in o.queries.keys() { if (o.queries.lookup(q) ?? "") == kind { return true } }
+    false
+}
+
+/// Stores a single authoritative server row in the snapshot cache.
+pub fn Outbox.remember_row(mut o: Outbox, env: str, kind: str, id: str, row_json: str) {
+    if env.len() == 0 || kind.len() == 0 || id.len() == 0 { return }
+    let bk = bucket_key(env, kind)
+    let tbl = o.known.lookup(bk) ?? Map.new<str, str>()
+    if row_json.len() == 0 || row_json == "null" { let _ = tbl.remove(id) } else { tbl.insert(id.clone(), row_json.clone()) }
+    o.known.insert(bk, tbl)
+}
+
+/// Looks up the last-known server row JSON for `(env, kind, id)`.
+pub fn Outbox.known_row(o: Outbox, env: str, kind: str, id: str) -> str {
+    let bk = bucket_key(env, kind)
+    match o.known.lookup(bk) {
+        .Some(tbl) => tbl.lookup(id) ?? ""
+        .None => ""
+    }
+}
+
+/// Observes one entry from a server `news.rows` array (`{q, rows, ops}`) and updates `known` and `fresh`.
+pub fn Outbox.observe_news_row(mut o: Outbox, env: str, entry: str) {
+    let qname = text_in(parsed(entry), "q")
+    let .Some(kind) = o.queries.lookup(qname) else { return }
+    let bk = bucket_key(env, kind)
+    let tbl = o.known.lookup(bk) ?? Map.new<str, str>()
+    let rows = field_in(entry, "rows")
+    if rows.starts_with("[") {
+        o.fresh.insert(bk.clone())
+        for cut in items_of(rows) {
+            let row = rows[cut.from..cut.to].clone()
+            let id = text_in(parsed(row), "id")
+            if id.len() > 0 { tbl.insert(id, row) }
+        }
+    }
+    let ops = field_in(entry, "ops")
+    if ops.starts_with("[") {
+        o.fresh.insert(bk.clone())
+        for cut in items_of(ops) {
+            let op = ops[cut.from..cut.to].clone()
+            let del_id = text_in(parsed(op), "del")
+            if del_id.len() > 0 { let _ = tbl.remove(del_id); continue }
+            let put_row = field_in(op, "put")
+            if put_row.starts_with("{") {
+                let id = text_in(parsed(put_row), "id")
+                if id.len() > 0 { tbl.insert(id, put_row) }
+                continue
+            }
+            let id = text_in(parsed(op), "id")
+            if id.len() > 0 {
+                let cur = tbl.lookup(id) ?? "{\"id\":${q(id)}}"
+                let set_f = field_in(op, "set")
+                if set_f.starts_with("{") { cur = merge_json_fields(cur, set_f) }
+                let cut_f = field_in(op, "cut")
+                if cut_f.starts_with("[") {
+                    let m = obj_map(cur)
+                    for fc in items_of(cut_f) { let _ = m.remove(bare(cut_f, fc)) }
+                    cur = map_obj(m)
+                }
+                tbl.insert(id, cur)
+            }
+        }
+    }
+    o.known.insert(bk, tbl)
+}
+
+/// Enqueues an offline record mutation (`.Add`, `.Put`, `.Remove`), coalescing queued mutations on the same record
+/// while preserving the original `base` snapshot.
+pub fn Outbox.enqueue_change(mut o: Outbox, env: str, what: stage.What, kind: str, rec_id: str, fields: str, pressed: bool, at_ms: f64) -> str {
+    let op: OutboxOp = match what { .Add => .Add, .Put => .Put, .Remove => .Remove }
+    let clean_fields = if op is .Remove { "{}" } else { or(fields, "{}") }
+    // Coalesce with any queued (not yet replaying/conflicted) entry for the same record.
+    for i in 0..o.items.len() {
+        if o.items[i].env != env || o.items[i].kind != kind || o.items[i].rec_id != rec_id || o.items[i].state != "queued" { continue }
+        match (o.items[i].op, op) {
+            (.Add, .Put) => {
+                o.items[i].fields = merge_json_fields(o.items[i].fields, clean_fields)
+                o.items[i].at_ms = at_ms
+                return o.items[i].id.clone()
+            }
+            (.Add, .Remove) => {
+                let gone = o.items[i].id.clone()
+                o.items.retain(|it| it.id != gone)
+                return gone
+            }
+            (.Put, .Put) => {
+                o.items[i].fields = merge_json_fields(o.items[i].fields, clean_fields)
+                o.items[i].at_ms = at_ms
+                return o.items[i].id.clone()
+            }
+            (.Put, .Remove) => {
+                o.items[i].op = .Remove
+                o.items[i].fields = "{}"
+                o.items[i].at_ms = at_ms
+                return o.items[i].id.clone()
+            }
+            (.Remove, .Add) | (.Remove, .Put) => {
+                o.items[i].op = .Put
+                o.items[i].fields = clean_fields
+                o.items[i].at_ms = at_ms
+                return o.items[i].id.clone()
+            }
+            _ => {}
+        }
+    }
+    let id = o.next_id()
+    let base = if op is .Add { "{}" } else { or(o.known_row(env, kind, rec_id), "{}") }
+    o.items.push(OutboxItem {
+        id: id.clone(), env: env.clone(), op, kind: kind.clone(), rec_id: rec_id.clone()
+        fields: clean_fields, base, pressed, at_ms, state: "queued"
+    })
+    id
+}
+
+/// Enqueues a chat prompt made while offline or reconnecting.
+pub fn Outbox.enqueue_ask(mut o: Outbox, env: str, words: str, more: str, picked: str, pressed: bool, at_ms: f64) -> str {
+    let id = o.next_id()
+    let chat = text_in(parsed(more), "chat")
+    o.items.push(OutboxItem {
+        id: id.clone(), env: env.clone(), op: .Ask, kind: "ask", rec_id: chat
+        fields: or(more, "{}"), base: "{}", prompt: words.clone(), picked: picked.clone()
+        pressed, at_ms, state: "queued"
+    })
+    id
+}
+
+/// Number of queued or replaying items for `env`.
+pub fn Outbox.pending_count(o: Outbox, env: str) -> u64 {
+    let n: u64 = 0
+    for it in o.items { if it.env == env && it.state != "conflict" { n += 1 } }
+    n
+}
+
+/// Number of unresolved conflicts for `env`.
+pub fn Outbox.conflict_count(o: Outbox, env: str) -> u64 {
+    let n: u64 = 0
+    for c in o.conflicts { if c.env == env { n += 1 } }
+    n
+}
+
+/// True if any item remains for `(env, kind, rec_id)`.
+pub fn Outbox.has_record(o: Outbox, env: str, kind: str, rec_id: str) -> bool {
+    for it in o.items { if it.env == env && it.kind == kind && it.rec_id == rec_id { return true } }
+    false
+}
+
+/// Builds the `stage.World.overlay` JSON list to restore optimistic local mutations after restart.
+pub fn Outbox.optimistic_overlay_json(o: Outbox, env: str) -> str {
+    let parts: Vec<str> = []
+    for it in o.items {
+        if it.env != env { continue }
+        match it.op {
+            .Add | .Put | .Remove => {
+                parts.push("{\"step\":${it.step},\"what\":${q(it.op.word())},\"kind\":${q(it.kind)},\"id\":${q(it.rec_id)},\"fields\":${or(it.fields, "{}")}}")
+            }
+            .Ask => {
+                if it.rec_id.len() > 0 {
+                    let title = outbox_brief(it.prompt)
+                    parts.push("{\"step\":${it.step},\"what\":\"put\",\"kind\":\"chats\",\"id\":${q(it.rec_id)},\"fields\":{\"title\":${q(title)},\"status\":\"running\",\"at_ms\":${it.at_ms}}}")
+                    parts.push("{\"step\":${it.step},\"what\":\"add\",\"kind\":\"messages\",\"id\":${q("msg_${it.id}")},\"fields\":{\"chat\":${q(it.rec_id)},\"role\":\"user\",\"status\":\"queued\",\"text\":${q(it.prompt)},\"at_ms\":${it.at_ms}}}")
+                }
+            }
+        }
+    }
+    "[${joined(parts)}]"
+}
+
+/// Formats the wire step JSON action for an outbox item (the inner entry of `"do":[...]`).
+pub fn Outbox.item_action_json(it: OutboxItem) -> str {
+    match it.op {
+        .Add => "{\"add\":${q(it.kind)},\"id\":${q(it.rec_id)},\"fields\":${or(it.fields, "{}")}}"
+        .Put => "{\"put\":${q(it.kind)},\"id\":${q(it.rec_id)},\"fields\":${or(it.fields, "{}")}}"
+        .Remove => "{\"del\":${q(it.kind)},\"id\":${q(it.rec_id)}}"
+        .Ask => {
+            let b = "{\"ask\":${q(it.prompt)}"
+            for (name, cut) in fields_of(it.fields) {
+                if name != "ask" && name != "picked" { b.push(",${q(name)}:${it.fields[cut.from..cut.to]}") }
+            }
+            if it.picked.len() > 2 { b.push(",\"picked\":${it.picked}") }
+            b.push("}")
+            b
+        }
+    }
+}
+
+/// Checks whether a queued item for `env` can replay now, or has a 3-way conflict with `remote`.
+/// Returns `(ready_to_replay_indices, newly_conflicted_count)`.
+pub fn Outbox.evaluate_replay(mut o: Outbox, env: str, now_wall: f64, force: bool = false) -> (Vec<u64>, u64) {
+    let ready: Vec<u64> = []
+    let new_conflicts: u64 = 0
+    for i in 0..o.items.len() {
+        if o.items[i].env != env || o.items[i].state != "queued" { continue }
+        let it = o.items[i].clone()
+        match it.op {
+            .Ask => ready.push(i)
+            .Add => {
+                let remote = o.known_row(env, it.kind, it.rec_id)
+                let chk = detect_conflict(it.base, remote, it.fields, .Add)
+                if chk.conflict {
+                    o.items[i].state = "conflict"
+                    o.record_conflict(it, remote, chk, now_wall)
+                    new_conflicts += 1
+                } else {
+                    ready.push(i)
+                }
+            }
+            .Put | .Remove => {
+                // Wait until fresh server rows arrive if this kind is actively watched (unless forced),
+                // preserving strict FIFO order for subsequent queued items.
+                if !force && o.watching_kind(it.kind) && !o.is_fresh(env, it.kind) { break }
+                let remote = o.known_row(env, it.kind, it.rec_id)
+                let chk = detect_conflict(it.base, remote, it.fields, it.op)
+                if chk.conflict {
+                    o.items[i].state = "conflict"
+                    o.record_conflict(it, remote, chk, now_wall)
+                    new_conflicts += 1
+                } else {
+                    ready.push(i)
+                }
+            }
+        }
+    }
+    (ready, new_conflicts)
+}
+
+priv fn Outbox.record_conflict(mut o: Outbox, it: OutboxItem, remote: str, chk: MergeCheck, at_ms: f64) {
+    o.conflicts.retain(|c| c.id != it.id)
+    let rem = if remote.trim().len() > 0 { remote.clone() } else { "null" }
+    o.conflicts.push(Conflict {
+        id: it.id.clone(), env: it.env.clone(), kind: it.kind.clone(), rec_id: it.rec_id.clone()
+        op: it.op.word(), base: it.base.clone(), local: it.fields.clone(), remote: rem
+        merged: chk.merged.clone(), fields: chk.fields.clone(), at_ms
+    })
+}
+
+/// Marks outbox items settled up to `done` (or refused steps) and returns the `(kind, rec_id)` pairs that completed.
+pub fn Outbox.settled(mut o: Outbox, env: str, done: u64, refused: Vec<u64>) -> Vec<(str, str)> {
+    let finished: Vec<(str, str)> = []
+    let left: Vec<OutboxItem> = []
+    for it in o.items {
+        if it.env == env && it.state == "replaying" && it.step > 0 && (it.step <= done || refused.contains(it.step)) {
+            finished.push((it.kind.clone(), it.rec_id.clone()))
+        } else {
+            left.push(it.clone())
+        }
+    }
+    o.items = left
+    finished
+}
+
+/// Shifts in-flight replaying step numbers when the server reports `Later { by }`.
+pub fn Outbox.shift_steps(mut o: Outbox, env: str, by: u64) {
+    for it in mut o.items { if it.env == env && it.step > 0 { it.step += by } }
+}
+
+/// Resets any `replaying` items back to `queued` on disconnect so they replay cleanly on the next reconnect.
+pub fn Outbox.reset_replaying(mut o: Outbox, env: str) {
+    for it in mut o.items { if it.env == env && it.state == "replaying" { it.state = "queued"; it.step = 0 } }
+}
+
+/// Resolves a conflict by id with choice `"mine"`, `"server"`, or `"merge"` (optional custom `fields_override`).
+/// Returns `Option<(kind, rec_id, wire_action_json)>` where `wire_action_json` is empty for `"server"`.
+pub fn Outbox.resolve(mut o: Outbox, env: str, conflict_id: str, choice: str, fields_override: str = "") -> Option<(str, str, str)> {
+    let found: Option<Conflict> = .None
+    for c in o.conflicts { if c.env == env && c.id == conflict_id { found = .Some(c.clone()); break } }
+    let .Some(c) = found else { return .None }
+    o.conflicts.retain(|x| !(x.env == env && x.id == conflict_id))
+    o.items.retain(|it| !(it.env == env && it.id == conflict_id))
+    match choice {
+        "server" => .Some((c.kind, c.rec_id, ""))
+        "mine" => {
+            let action = if c.op == "del" {
+                "{\"del\":${q(c.kind)},\"id\":${q(c.rec_id)}}"
+            } else if c.op == "add" {
+                "{\"add\":${q(c.kind)},\"id\":${q(c.rec_id)},\"fields\":${or(c.local, "{}")}}"
+            } else {
+                "{\"put\":${q(c.kind)},\"id\":${q(c.rec_id)},\"fields\":${or(c.local, "{}")}}"
+            }
+            .Some((c.kind, c.rec_id, action))
+        }
+        "merge" => {
+            let fields = if fields_override.starts_with("{") { fields_override.clone() } else { or(c.merged, "{}") }
+            let action = "{\"put\":${q(c.kind)},\"id\":${q(c.rec_id)},\"fields\":$fields}"
+            .Some((c.kind, c.rec_id, action))
+        }
+        _ => .None
+    }
+}
+
+/// Removes all outbox state for an environment (e.g. when forgotten).
+pub fn Outbox.forget(mut o: Outbox, env: str) {
+    o.items.retain(|it| it.env != env)
+    o.conflicts.retain(|c| c.env != env)
+    o.reset_fresh(env)
+    let prefix = "$env/"
+    for k in o.known.keys() { if k.starts_with(prefix) { let _ = o.known.remove(k) } }
+}
+
+/// Rows JSON for the dedicated local device kind `conflicts`, rendered in `screens/offline.jsx`.
+pub fn Outbox.conflicts_json(o: Outbox, env: str) -> str {
+    let rows: Vec<str> = []
+    for c in o.conflicts {
+        if c.env != env { continue }
+        let fl = "[${joined([q(f) for f in c.fields])}]"
+        rows.push("{\"id\":${q(c.id)},\"kind\":${q(c.kind)},\"rec_id\":${q(c.rec_id)},\"op\":${q(c.op)},\"base\":${or(c.base, "{}")},\"local\":${or(c.local, "{}")},\"remote\":${or(c.remote, "null")},\"merged\":${or(c.merged, "{}")},\"fields\":$fl,\"at_ms\":${c.at_ms}}")
+    }
+    "[${joined(rows)}]"
+}
+
+/// Serializes queued items and unresolved conflicts for `env` so they survive app restarts. Blank when empty.
+pub fn Outbox.serialize(o: Outbox, env: str) -> str {
+    let items: Vec<str> = []
+    for it in o.items {
+        if it.env != env { continue }
+        let st = if it.state == "replaying" { "queued" } else { it.state.clone() }
+        items.push("{\"id\":${q(it.id)},\"op\":${q(it.op.word())},\"kind\":${q(it.kind)},\"rec_id\":${q(it.rec_id)},\"fields\":${or(it.fields, "{}")},\"base\":${or(it.base, "{}")},\"prompt\":${q(it.prompt)},\"picked\":${q(it.picked)},\"pressed\":${it.pressed},\"at_ms\":${it.at_ms},\"state\":${q(st)}}")
+    }
+    let conflicts: Vec<str> = []
+    for c in o.conflicts {
+        if c.env != env { continue }
+        let fl = "[${joined([q(f) for f in c.fields])}]"
+        conflicts.push("{\"id\":${q(c.id)},\"kind\":${q(c.kind)},\"rec_id\":${q(c.rec_id)},\"op\":${q(c.op)},\"base\":${or(c.base, "{}")},\"local\":${or(c.local, "{}")},\"remote\":${or(c.remote, "null")},\"merged\":${or(c.merged, "{}")},\"fields\":$fl,\"at_ms\":${c.at_ms}}")
+    }
+    if items.len() == 0 && conflicts.len() == 0 { return "" }
+    "{\"seq\":${o.seq},\"items\":[${joined(items)}],\"conflicts\":[${joined(conflicts)}]}"
+}
+
+/// Restores queued items and unresolved conflicts for `env` from serialized JSON.
+pub fn Outbox.deserialize(mut o: Outbox, env: str, text: str) {
+    if text.trim().len() == 0 { return }
+    let v = parsed(text)
+    let saved_seq = int_in(v, "seq")
+    if saved_seq > o.seq { o.seq = saved_seq }
+    o.items.retain(|it| it.env != env)
+    o.conflicts.retain(|c| c.env != env)
+
+    let items_raw = field_in(text, "items")
+    for cut in items_of(items_raw) {
+        let one = items_raw[cut.from..cut.to].clone()
+        let iv = parsed(one)
+        let id = text_in(iv, "id")
+        if id.len() == 0 { continue }
+        let op = outbox_op_of(text_in(iv, "op"))
+        let st = or(text_in(iv, "state"), "queued")
+        o.items.push(OutboxItem {
+            id, env: env.clone(), op, kind: text_in(iv, "kind"), rec_id: text_in(iv, "rec_id")
+            fields: or(field_in(one, "fields"), "{}"), base: or(field_in(one, "base"), "{}")
+            prompt: text_in(iv, "prompt"), picked: text_in(iv, "picked")
+            pressed: field_in(one, "pressed") != "false", step: 0, at_ms: outbox_real_in(iv, "at_ms"), state: st
+        })
+    }
+    let conf_raw = field_in(text, "conflicts")
+    for cut in items_of(conf_raw) {
+        let one = conf_raw[cut.from..cut.to].clone()
+        let cv = parsed(one)
+        let id = text_in(cv, "id")
+        if id.len() == 0 { continue }
+        let fl: Vec<str> = []
+        let fl_raw = field_in(one, "fields")
+        for fc in items_of(fl_raw) { fl.push(bare(fl_raw, fc)) }
+        o.conflicts.push(Conflict {
+            id, env: env.clone(), kind: text_in(cv, "kind"), rec_id: text_in(cv, "rec_id")
+            op: or(text_in(cv, "op"), "put"), base: or(field_in(one, "base"), "{}")
+            local: or(field_in(one, "local"), "{}"), remote: or(field_in(one, "remote"), "null")
+            merged: or(field_in(one, "merged"), "{}"), fields: fl, at_ms: outbox_real_in(cv, "at_ms")
+        })
+    }
+}
+
+// --- Core integration for offline replay & conflict resolution ---
+
+/// Replays queued offline mutations and prompts in FIFO order once `line` is connected and sure.
+fn Core.replay_outbox(mut c: Core, i: u64, force: bool) {
+    if i >= c.lines.len() { return }
+    let env = c.lines[i].home.id.clone()
+    let (ready, new_conflicts) = c.outbox.evaluate_replay(env, c.wall(), force)
+    if new_conflicts > 0 {
+        c.desk.links = true
+        c.save_soon()
+        c.notify("${new_conflicts} offline edit${if new_conflicts == 1 { "" } else { "s" }} conflicted with server changes.", "bad", "")
+    }
+    if ready.len() == 0 { return }
+    for idx in ready {
+        if idx >= c.outbox.items.len() { continue }
+        let it = c.outbox.items[idx].clone()
+        let action = Outbox.item_action_json(it)
+        let body = "${if it.pressed { "\"press\":true," } else { "" }}\"do\":[$action]"
+        let step = c.lines[i].step(body)
+        c.outbox.items[idx].step = step
+        c.outbox.items[idx].state = "replaying"
+        if i == c.front {
+            if it.op is .Ask {
+                if it.rec_id.len() > 0 { let _ = c.world.claim("chats", it.rec_id, step) }
+            } else {
+                let _ = c.world.claim(it.kind, it.rec_id, step)
+            }
+        }
+    }
+    c.desk.links = true
+    c.save_soon()
+}
+
+/// Retires settled or refused outbox entries and clears any remaining unstepped optimistic layers.
+fn Core.settle_outbox(mut c: Core, i: u64, done: u64, refused: Vec<u64>) {
+    if i >= c.lines.len() { return }
+    let env = c.lines[i].home.id.clone()
+    let finished = c.outbox.settled(env, done, refused)
+    if finished.len() == 0 { return }
+    if i == c.front {
+        for (kind, rec_id) in finished {
+            if kind != "ask" && !c.outbox.has_record(env, kind, rec_id) {
+                let _ = c.world.unlayer(kind, rec_id)
+            }
+        }
+    }
+    c.desk.links = true
+    c.save_soon()
+}
+
+/// Resolves an unresolved sync conflict (`mine`, `server`, or `merge`).
+fn Core.resolve_conflict(mut c: Core, id: str, choice: str) {
+    if c.front == NOWHERE || id.len() == 0 { return }
+    let env = c.lines[c.front].home.id.clone()
+    let .Some((kind, rec_id, action)) = c.outbox.resolve(env, id, choice) else { return }
+    if choice == "server" {
+        let _ = c.world.unlayer(kind, rec_id)
+        c.notify("Kept server version", "", "")
+    } else if action.len() > 0 {
+        let _ = c.world.unlayer(kind, rec_id)
+        let step = c.lines[c.front].step("\"press\":true,\"do\":[$action]")
+        if choice == "mine" { c.notify("Kept your changes", "", "") }
+        else { c.notify("Merged changes", "", "") }
+        // Keep optimistic layer visible until server confirms step.
+        let what = if action.contains("\"del\"") { "del" } else if action.contains("\"add\"") { "add" } else { "put" }
+        let fields = or(field_in(action, "fields"), "{}")
+        let _ = c.world.overlay("[{\"step\":$step,\"what\":${q(what)},\"kind\":${q(kind)},\"id\":${q(rec_id)},\"fields\":$fields}]")
+    }
+    c.desk.links = true
+    c.save_soon()
+}

@@ -15,7 +15,16 @@ pub fn Core.heard(mut c: Core, line: u64, bytes: [u8], now: f64) {
     }
 }
 /// It ended, or could not be opened: `status` is that of the answer, 0 when there was none.
-pub fn Core.dropped(mut c: Core, line: u64, status: u32, now: f64) { c.at(now); for l in mut c.lines { if l.number == line { l.dropped(mut c.desk, status) } } }
+pub fn Core.dropped(mut c: Core, line: u64, status: u32, now: f64) {
+    c.at(now)
+    for l in mut c.lines {
+        if l.number == line {
+            l.dropped(mut c.desk, status)
+            c.outbox.reset_fresh(l.home.id)
+            c.outbox.reset_replaying(l.home.id)
+        }
+    }
+}
 
 /// The answer to [[Order.Send]] `n`; with `status` 0 there was none.
 pub fn Core.answered(mut c: Core, n: u64, status: u32, body: str, now: f64) {
@@ -34,10 +43,19 @@ pub fn Core.answered(mut c: Core, n: u64, status: u32, body: str, now: f64) {
 fn Core.tell_all(mut c: Core, i: u64, told: Vec<Told>) {
     for t in told {
         match t {
-            .Fresh => { c.lines[i].site.loosen(c.loads); if i == c.front { c.again() } }
+            .Fresh => {
+                c.lines[i].site.loosen(c.loads)
+                c.outbox.reset_fresh(c.lines[i].home.id)
+                c.outbox.reset_replaying(c.lines[i].home.id)
+                if i == c.front { c.again() }
+            }
             .News { body } => c.news(i, body)
             .Refused { list } => c.refused(i, list)
-            .Later { by } => { c.keep_steps(i); if i == c.front { let _ = c.world.later(by); if c.went > 0 { c.went += by }; if c.styled > 0 { c.styled += by } } }
+            .Later { by } => {
+                c.outbox.shift_steps(c.lines[i].home.id, by)
+                c.keep_steps(i)
+                if i == c.front { let _ = c.world.later(by); if c.went > 0 { c.went += by }; if c.styled > 0 { c.styled += by } }
+            }
             .Renamed => { c.desk.links = true; c.save_homes() }
         }
     }
@@ -52,7 +70,15 @@ priv fn Site.loosen(mut s: Site, loads: Vec<str>) {
 /// The server forgot what this client wants: all of it once more.
 priv fn Core.again(mut c: Core) {
     let f = c.front
-    if c.world.again() is .Ok(all) { for (name, cut) in fields_of(all) { c.lines[f].want(name, all[cut.from..cut.to].clone()); c.names.insert(name.clone()) } }
+    c.outbox.clear_queries()
+    if c.world.again() is .Ok(all) {
+        for (name, cut) in fields_of(all) {
+            let qjson = all[cut.from..cut.to].clone()
+            c.lines[f].want(name, qjson.clone())
+            c.outbox.watch_query(name, qjson)
+            c.names.insert(name.clone())
+        }
+    }
     for (name, act) in c.words { if c.query_of(act) is .Some(query) { c.lines[f].want(name, query) } }
     for p in c.loads { c.lines[f].load(p) }
 }
@@ -60,16 +86,19 @@ priv fn Core.again(mut c: Core) {
 /// Steps that were turned down: what they changed is taken back, and the person is told why.
 priv fn Core.refused(mut c: Core, i: u64, list: str) {
     let ns: Vec<str> = []
+    let refused_n: Vec<u64> = []
     for cut in items_of(list) {
         let v = parsed(list[cut.from..cut.to])
         let n = int_in(v, "n")
         ns.push("$n")
+        refused_n.push(n)
         if i != c.front { continue }
         if c.paste is .Some(p) && p.step == n { c.added(or(text_in(v, "why"), "That was refused.")); continue }
         c.notify(or(text_in(v, "why"), "That was refused."), "bad", "")
         if n == c.went { c.went = 0; c.want = c.lines[i].site.page.clone(); c.way = .Replace }
         if n == c.styled { c.styled = 0 }
     }
+    if refused_n.len() > 0 { c.settle_outbox(i, 0, refused_n) }
     if i == c.front && ns.len() > 0 { let _ = c.world.news("[]", 0, "[${joined(ns)}]") }
 }
 
@@ -87,7 +116,8 @@ priv fn Core.news(mut c: Core, i: u64, body: str) {
             "rows" => {
                 if !mine { continue }
                 let list = body[cut.from..cut.to].clone()
-                for x in items_of(list) { let row = list[x.from..x.to].clone(); if !c.words_came(row) { rows.push(row) } }
+                let env_id = c.lines[i].home.id.clone()
+                for x in items_of(list) { let row = list[x.from..x.to].clone(); if !c.words_came(row) { c.outbox.observe_news_row(env_id, row); rows.push(row) } }
             }
             "asks" => asks = true
             "say" => if mine { for x in items_of(body[cut.from..cut.to]) { let list = body[cut.from..cut.to].clone(); let v = parsed(list[x.from..x.to]); if v is .Str { value } { c.notify(value, "", "") } else { c.said_more(v) } } }
@@ -97,10 +127,15 @@ priv fn Core.news(mut c: Core, i: u64, body: str) {
     }
     if asks { c.desk.links = true; if mine { c.asked() } else if c.desk.asleep || c.desk.away { c.call_for(i) } }
     if mine {
-        if done > 0 { if c.went > 0 && done >= c.went { c.went = 0 }; if c.styled > 0 && done >= c.styled { c.styled = 0 } }
+        if done > 0 {
+            if c.went > 0 && done >= c.went { c.went = 0 }
+            if c.styled > 0 && done >= c.styled { c.styled = 0 }
+            c.settle_outbox(i, done, [])
+        }
         if rows.len() > 0 || done > 0 { if c.world.news("[${joined(rows)}]", done, "[]") is .Err(t) { c.hurt(t) } }
     }
     if app.len() > 0 { c.app(i, app) }
+    if c.lines[i].phase is .Open && c.lines[i].sure { c.replay_outbox(i, false) }
     // Asked to open what is open already, the server has nothing to say but that it is done.
     if mine && c.went == 0 && c.want.path.len() == 0 && c.lines[i].site.page.path.len() > 0 { let to = c.lines[i].site.page.clone(); c.led(to) }
 }

@@ -4,6 +4,7 @@ import { Core } from './core.js'
 import { View } from './view.js'
 import { AudioEngine } from './audio.js'
 import { VoiceInput } from './voice.js'
+import { openScanner } from './camera.js'
 
 // Keeping. IndexedDB, or this page alone where a browser forbids it, or where the page around it brought `kept` itself.
 const Store = {
@@ -147,6 +148,7 @@ class Client extends View {
       else if (kind === 'voice_start') { const k = this.composerField(); this.voiceBase = k ? k.el.value : ''; this.voice.start(payload ?? {}) }
       else if (kind === 'voice_stop') this.voice.stop()
     },
+    scan({ mode }) { openScanner(mode).then(res => { this.core.scanned(res); this.after() }) },
   }
 }
 
