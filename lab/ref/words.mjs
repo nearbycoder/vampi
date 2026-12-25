@@ -11,7 +11,7 @@ export const PRIMS = new Map(Object.entries({
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
   Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover onWheel cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
-  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style frame radius border borderW label x y', Trusted: 'do kind w label size icon off',
+  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Embed: 'page params w h minW maxW minH maxH grow radius border borderW shadow bg pad label keys', Preview: 'page w h view style frame radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
 const INK = 'fill stroke strokeW cap dash opacity motion turn onPress'
 export const SHAPES = new Map(Object.entries({
@@ -29,7 +29,7 @@ export const METHODS = set(`length map filter find findIndex findLast findLastIn
  setTime setFullYear setMonth setDate setHours setMinutes setSeconds setMilliseconds setUTCFullYear setUTCMonth setUTCDate setUTCHours setUTCMinutes setUTCSeconds setUTCMilliseconds toISOString toJSON toDateString
  abs acos asin atan atan2 cbrt ceil cos cosh exp floor hypot log log10 log2 max min pow random round sign sin sinh sqrt tan tanh trunc PI E SQRT2 LN2 LN10
  parse stringify assign freeze fromEntries hasOwn isArray from of isInteger isFinite isNaN isSafeInteger parseInt parseFloat MAX_SAFE_INTEGER MIN_SAFE_INTEGER EPSILON POSITIVE_INFINITY NEGATIVE_INFINITY MAX_VALUE
- fromCharCode fromCodePoint UTC now groupBy message stack name current global index groups lastIndex source flags playSound speak stop listen stopListening`)
+ fromCharCode fromCodePoint UTC now groupBy message stack name current global index groups lastIndex source flags playSound speak stop listen stopListening select clearSelection startDrag moveDrag endDrag cancelDrag setOver moveByKey`)
 export const SYNTAX = set(`Program ImportDeclaration ImportSpecifier ImportDefaultSpecifier ExportNamedDeclaration ExportDefaultDeclaration ExportSpecifier FunctionDeclaration FunctionExpression ArrowFunctionExpression
  VariableDeclaration VariableDeclarator ExpressionStatement ReturnStatement IfStatement ForStatement ForOfStatement ForInStatement WhileStatement DoWhileStatement BreakStatement ContinueStatement SwitchStatement SwitchCase
  BlockStatement ThrowStatement TryStatement CatchClause EmptyStatement LabeledStatement Identifier Literal TemplateLiteral TemplateElement ArrayExpression ObjectExpression Property SpreadElement RestElement ArrayPattern ObjectPattern AssignmentPattern

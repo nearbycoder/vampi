@@ -17,7 +17,7 @@ const PRIMS = new Map(Object.entries({
   Image: 'src w h minW maxW grow radius fit label opacity x y onPress',
   Draw: 'w h minW maxW minH maxH grow view label opacity x y bg radius onPress onDrag onHover onWheel cursor clip',
   Markdown: 'text w maxW grow size font color', Code: 'text lang lines w maxW grow size bg radius stick',
-  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Preview: 'page w h view style frame radius border borderW label x y', Trusted: 'do kind w label size icon off',
+  Space: 'w h', Outlet: 'w h page params keys radius border borderW shadow label', Embed: 'page params w h minW maxW minH maxH grow radius border borderW shadow bg pad label keys', Preview: 'page w h view style frame radius border borderW label x y', Trusted: 'do kind w label size icon off',
 }).map(([k, v]) => [k, set(v)]))
 const INK = 'fill stroke strokeW cap dash opacity motion turn onPress'
 const SHAPES = new Map(Object.entries({
@@ -418,6 +418,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (st !== root.style && up !== 'text' && WORDS.has(name)) { n.font ??= st.fonts.body; n.size ??= st.sizes.md }
     if (name === 'Text') { const bits = inside(kids, path, scope, h, 'text'); if (bits.every(b => b.bare)) n.text = bits.map(b => b.text).join(''); else n.runs = bits.flatMap(b => b.bare ? { text: b.text } : b.runs ? b.runs.map(({ ...r }) => { const { runs, t, k, ...look } = b; return { ...look, ...r, on: r.on ?? b.on } }) : b); return n }
     if (name === 'Outlet') return outletNode(n, props, path, kids, scope, h)
+    if (name === 'Embed') return embedNode(n, props, path, kids, scope, h)
     if (name === 'Preview') return previewNode(n, props, path, kids, scope, h)
     if (name === 'Trusted') { const [bg, ink, line] = { primary: ['accent', 'onAccent'], danger: ['bad/15', 'bad'], quiet: [null, 'muted'], outline: [null, 'text', 'line'], off: ['muted/15', 'muted'] }[n.off ? 'off' : n.kind] ?? ['raised', 'text', 'line']; n.skin = { bg: inkOf(bg, st, where) ?? 'transparent', color: inkOf(ink, st, where), border: inkOf(line ?? bg, st, where) ?? 'transparent', line: st.line, radius: st.radius.control, h: (screen.narrow ? 40 : st.control.h) - (props.size === 'sm' ? 6 : 0), pad: st.control.pad, size: st.sizes.sm, weight: st.weights.label }; delete n.size; return n }
     if (name === 'Label') { if (n.anchor === 'middle') n.anchor = 'center'; if (n.base === 'center') n.base = 'middle' }
@@ -449,6 +450,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     return n
   }
   let outlet = null
+  const MAX_EMBED_DEPTH = 3
+  let embedStack = []
+  const seededEmbeds = new Set()
 
   // ---- pages inside other things
   // What a page sees as `screen` is the room it has, not the window.
@@ -457,6 +461,49 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const inRoom = (w, h, f) => { const was = { ...screen }; return within(() => { changed(screen, was); roomed() }, () => { changed(screen, { width: w, height: h, narrow: w < 720 }); roomed(); return f() }) }
   const inPage = (page, params, f) => { const was = { page: appApi.page, params: appApi.params }, there = place; return within(() => { changed(appApi, was); place = there; roomed() }, () => { changed(appApi, { page, params }); place = JSON.stringify([page.id, params]); roomed(); return f() }) }
   const pageOf = (path, over) => { const m = load(path), f = m.exports.default, meta = m.exports.page ?? {}, use = instead(f, scopeOf(over, meta.style)); return { ...use, home: homeOf(f, path), page: { id: path, title: meta.title ?? '' }, samples: m.exports.samples } }
+  const tryInk = (names, st) => { for (const c of names) if (st.colors?.[c]) return inkOf(c, st, 'embed'); return undefined }
+  const embedError = (n, path, st, msg, target) => ({
+    w: 'fill', ...n, t: 'col', params: undefined, keys: undefined, page: target || undefined, clip: true,
+    pad: n.pad ?? 12, bg: n.bg ?? tryInk(['surface', 'raised', 'bg'], st), border: n.border ?? tryInk(['line'], st),
+    borderW: n.borderW ?? st.line ?? 1, radius: n.radius ?? st.radius?.card ?? 12,
+    kids: [{ t: 'text', k: path + '/embed-error', text: msg, size: st.sizes.sm, color: tryInk(['warn', 'bad', 'muted', 'text'], st) }],
+  })
+  const embedNode = (n, props, path, kids, scope, h) => {
+    const st = scope.style, target = typeof props.page === 'string' ? props.page.trim() : ''
+    if (!target) return embedError(n, path, st, 'Embed requires a page path', '')
+    const chain = embedStack.length ? embedStack : [appApi.page.id]
+    if (chain.includes(target)) return embedError(n, path, st, `Cannot embed "${target}": circular page reference`, target)
+    if (chain.length > MAX_EMBED_DEPTH) return embedError(n, path, st, `Cannot embed "${target}": max embed depth (${MAX_EMBED_DEPTH}) reached`, target)
+    let o
+    try { o = pageOf(target, root) } catch (e) {
+      if (owner) owner.stills = true
+      const fallback = inside(kids, path, scope, h).filter(b => !b.bare)
+      return fallback.length
+        ? { w: 'fill', ...n, t: 'col', params: undefined, keys: undefined, page: target, clip: true, kids: fallback }
+        : embedError(n, path, st, `Page "${target}" is not available`, target)
+    }
+    if (!engine.hosted && !still && o.samples && !seededEmbeds.has(o.page.id)) { seededEmbeds.add(o.page.id); seed(o.samples, o.home) }
+    sized.set(path, (still?.owner ?? owner)?.at)
+    const real = sizes.get(path), ost = o.scope.style
+    const ew = real?.w ?? (typeof props.w === 'number' ? props.w : screen.width)
+    const eh = real?.h ?? (typeof props.h === 'number' ? props.h : typeof props.maxH === 'number' ? props.maxH : screen.height)
+    const draw = () => component(o.f, {}, `${path}/${o.page.id}`, o.scope, o.home)
+    const from = (owner ?? top).kids.length, wasStack = embedStack
+    const inIt = () => within(() => { embedStack = wasStack }, () => {
+      embedStack = [...chain, target]
+      return inRoom(ew, eh, () => inPage(o.page, props.params ?? {}, draw))
+    })
+    let made
+    try { made = inIt() } catch (e) {
+      made = [{ t: 'text', k: path + '/failed', text: e.message, size: ost.sizes.sm, color: tryInk(['bad', 'text'], ost) }]
+    }
+    for (const k of (owner ?? top).kids.slice(from)) { k.page = true; if (props.keys !== true) k.deaf = true }
+    const children = made.map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b)
+    const out = { w: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: o.page.id, clip: true, bg: n.bg ?? inkOf('bg', ost, 'page'), color: inkOf('text', ost, 'page'), kids: children }
+    if (out.border && out.borderW === undefined) out.borderW = ost.line ?? st.line ?? 1
+    if (typeof props.w !== 'number' || (typeof props.h !== 'number' && typeof props.maxH !== 'number')) out.sized = true
+    return out
+  }
   const outletNode = (n, props, path, kids, scope, h) => {
     let o = outlet
     // A page whose code is not here yet shows what stands inside the Outlet until it is.
@@ -681,7 +728,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     for (const id of fast.moved()) stale(byId.get(id))
   }
   const once = () => {
-    handlers = []; made = 0; count = 0; depth = 0; run = null; draws++; drawn = []; gone = []; state.dirty = false
+    handlers = []; made = 0; count = 0; depth = 0; run = null; embedStack = []; draws++; drawn = []; gone = []; state.dirty = false
     const m = load(page), P = m.exports.default; engine.meta = m.exports.page ?? {}
     if (typeof P !== 'function') throw Error(`${page}: export default a component`)
     if (!engine.seeded) { engine.seeded = true; if (!engine.hosted) { seed(m.exports.samples, homeOf(P, page)); if (engine.shell) seed(load('screens/shell').exports.samples, 'shell') } }
@@ -711,7 +758,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   }
   // A limit stops the engine at once: no `finally` runs. What was under way is put right before the next call.
   let going = false
-  const righted = () => { while (undo.length) undo.pop()(); frame = owner = run = null; depth = nested = again = 0; going = false; whole = true }
+  const righted = () => { while (undo.length) undo.pop()(); frame = owner = run = null; embedStack = []; depth = nested = again = 0; going = false; whole = true }
   // What was run only for a picture has done its work: its code is run again should the page be opened or change, and the state it
   // had is no one's.
   const letGo = was => {
@@ -745,7 +792,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
-    begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); noStills(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopeOf(scopes.base, style), look); return engine },
+    begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); seededEmbeds.clear(); noStills(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopeOf(scopes.base, style), look); return engine },
     // Modules that were missing have come. One that was there before needs `begin`.
     arrived() { for (const [k, p] of stills) if (p.failed && !p.stuck) putStill(k); for (const c of busy) if (c.stills) stale(c); state.dirty = true },
     wanted() { const l = [...wanted]; wanted.clear(); return l },

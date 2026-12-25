@@ -42,7 +42,7 @@ let night, styles
 
 // What the index says about one module.
 function describe(at, source, file) {
-  const imports = [...source.matchAll(/^import\s[^;]*?\sfrom\s+['"]([^'"]+)['"]/gm)].map(m => m[1])
+  const imports = [...source.matchAll(/^(?:import|export)\s[^;]*?\sfrom\s+['"]([^'"]+)['"]/gm)].map(m => m[1])
   const parts = [...source.matchAll(/^export (?:default )?(?:function|const) ([A-Z]\w*)/gm)].map(m => m[1])
   const meta = {}
   if (at.startsWith('styles/')) {

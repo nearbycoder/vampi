@@ -82,7 +82,7 @@ export function useCommands(frame, list) {
 }
 
 // Where there is to go, and what waits, for frames that are not this one.
-const OWN = ['home', 'styles', 'settings', 'chat', 'questions', 'environments', 'run', 'notices']
+const OWN = ['home', 'styles', 'style-studio', 'settings', 'chat', 'questions', 'environments', 'run', 'notices']
 export function usePlaces() {
   const all = useRecords('pages', { sort: 'order' }), chats = useRecords('chats', { sort: '-at_ms' }).filter(c => !c.archived)
   return {
