@@ -90,6 +90,76 @@ test "multi-step sequence and JSON synth specs render expected durations" {
     assert render_json(bad_json) is .Err(_)
 }
 
+priv fn peak_pcm16_range(wav: [u8], start_sample: u64, end_sample: u64) -> i64 {
+    let peak: i64 = 0
+    let lo = 44 + start_sample * 2
+    let hi = std.num.min<u64>(wav.len(), 44 + end_sample * 2)
+    let i = lo
+    while i + 1 < hi {
+        let raw = wav[i].to_u16() | (wav[i + 1].to_u16() << 8)
+        let s = raw.to_i16().to_i64()
+        let mag = if s < 0 { -s } else { s }
+        if mag > peak { peak = mag }
+        i += 2
+    }
+    peak
+}
+
+test "multi-step 5-second synth sequence renders with exact length, fidelity, and high throughput" {
+    provide { std.sys.Clock.Live } {
+        let steps: Vec<SequenceStep> = Vec.with_capacity<SequenceStep>(48)
+        let freqs: Vec<f64> = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25]
+        let waves: Vec<Wave> = [Wave.Sine, Wave.Triangle, Wave.Sawtooth, Wave.Square]
+        // Build a dense 5-second polyphonic musical + percussion sequence (40 steps across 0..5000ms).
+        for i in 0u64..20u64 {
+            let at = i * 250u64
+            let f = freqs[(i % 8u64)]
+            let w = waves[(i % 4u64)]
+            steps.push(SequenceStep {
+                at_ms: at,
+                tone: ToneSpec {
+                    freq: f,
+                    freq_end: if i % 5u64 == 0u64 { f * 1.12 } else { 0.0 },
+                    duration_ms: 250u64,
+                    wave: w,
+                    gain: 0.35,
+                    adsr: Adsr { attack_ms: 8.0, decay_ms: 50.0, sustain: 0.6, release_ms: 60.0 },
+                },
+            })
+            if i % 4u64 == 0u64 {
+                steps.push(SequenceStep { at_ms: at, preset: "kick" })
+            } else if i % 4u64 == 2u64 {
+                steps.push(SequenceStep { at_ms: at, preset: "snare" })
+            } else {
+                steps.push(SequenceStep { at_ms: at, preset: "hihat" })
+            }
+        }
+        let t0 = std.sys.Clock.wall().ns
+        let rendered = render_sequence(steps, 24_000)
+        let elapsed_ms = (std.sys.Clock.wall().ns - t0) / 1_000_000
+
+        // Exact 5 seconds at 24 kHz = 120,000 mono 16-bit samples -> 240,044 WAV bytes.
+        assert rendered.sample_rate == 24_000
+        assert rendered.num_samples == 120_000
+        assert rendered.duration_ms == 5_000
+        assert rendered.wav.len() == 44 + 120_000 * 2
+        let .Some(info) = parse_wav_info(rendered.wav.view_of()) else { assert false; return }
+        assert info.channels == 1 && info.bits_per_sample == 16 && info.sample_rate == 24_000
+        assert info.num_samples == 120_000 && info.duration_ms == 5_000
+
+        // Verify audio fidelity across all five 1-second windows (no silence gaps, no hard saturation).
+        for sec in 0u64..5u64 {
+            let p = peak_pcm16_range(rendered.wav.view_of(), sec * 24_000, (sec + 1) * 24_000)
+            assert p > 4000 && p <= 32767
+        }
+        // Soft-clipping keeps even layered peaks cleanly bounded; tail fades smoothly to near zero.
+        let tail_peak = peak_pcm16_range(rendered.wav.view_of(), 119_980, 120_000)
+        assert tail_peak < 1500
+        // Generous upper bound for CI while verifying fast pre-allocated synthesis (< 3s).
+        assert elapsed_ms < 3_000
+    }
+}
+
 test "NeuTTS Mini 1 model catalog covers 9 languages, Q8_0 GGUF, and NeuTTS Open License 1.1" {
     let spec = neutts_model_spec()
     assert spec.repo == "neuphonic/neutts-mini-1"

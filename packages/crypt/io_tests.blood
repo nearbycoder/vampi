@@ -107,3 +107,70 @@ test "print-ready HTML report escapes content and Crypt import/export works end-
         assert ics_out.extension == "ics" && ics_out.body.contains("SUMMARY:Launch")
     }
 }
+
+test "3000-row CSV, JSON, Markdown, ICS, and HTML round-trips preserve all data linearly" {
+    provide { std.sys.Clock.Live } {
+        let count: u64 = 3_000
+        let rows = Vec.with_capacity<std.json.Value>(count)
+        for i in 0u64..count {
+            let o = std.json.object()
+            o.push("id", .Str { value: "rec-$i" })
+            o.push("title", .Str { value: if i % 10u64 == 0u64 { "Task, \"quoted\" #$i" } else { "Task #$i" } })
+            o.push("points", std.json.Value.from_i64((i % 100u64).to_i64()))
+            o.push("done", .Bool { value: i % 2u64 == 0u64 })
+            o.push("start", .Str { value: "2026-05-15T14:00:00Z" })
+            o.push("body", .Str { value: "Notes for item $i" })
+            rows.push(o.finish())
+        }
+
+        let t0 = std.sys.Clock.wall().ns
+
+        // 1) CSV round-trip
+        let csv = export_csv(rows.clone())
+        let csv_back = parse_csv(csv)?
+        assert csv_back.len() == count
+        assert text(csv_back[0], "id") == .Some("rec-0")
+        assert text(csv_back[0], "title") == .Some("Task, \"quoted\" #0")
+        assert get_path(csv_back[0], "done").as_bool() == .Some(true)
+        assert text(csv_back[1500], "id") == .Some("rec-1500")
+        assert text(csv_back[1500], "title") == .Some("Task, \"quoted\" #1500")
+        assert get_path(csv_back[2999], "points").as_i64() == .Some(99)
+        assert get_path(csv_back[2999], "done").as_bool() == .Some(false)
+
+        // 2) JSON round-trip (pretty)
+        let js = export_json(rows.clone(), true)
+        let js_back = parse_json_records(js)?
+        assert js_back.len() == count
+        assert text(js_back[0], "title") == .Some("Task, \"quoted\" #0")
+        assert text(js_back[2999], "id") == .Some("rec-2999")
+        assert get_path(js_back[2999], "points").as_i64() == .Some(99)
+
+        // 3) Markdown round-trip
+        let md = export_markdown(rows.clone())
+        let md_back = parse_markdown(md)?
+        assert md_back.len() == count
+        assert text(md_back[0], "id") == .Some("rec-0")
+        assert text(md_back[0], "title") == .Some("Task, \"quoted\" #0")
+        assert text(md_back[2999], "id") == .Some("rec-2999")
+        assert text(md_back[2999], "body") == .Some("Notes for item 2999")
+
+        // 4) ICS round-trip
+        let ics = export_ics(rows.clone(), "Bulk Cal")
+        let ics_back = parse_ics(ics)?
+        assert ics_back.len() == count
+        assert text(ics_back[0], "id") == .Some("rec-0")
+        assert text(ics_back[0], "title") == .Some("Task, \"quoted\" #0")
+        assert text(ics_back[0], "start") == .Some("2026-05-15T14:00:00Z")
+        assert text(ics_back[2999], "id") == .Some("rec-2999")
+        assert text(ics_back[2999], "description") == .Some("Notes for item 2999")
+
+        // 5) Print-ready HTML report export
+        let html = export_html("tasks", rows, "Bulk Tasks")
+        assert html.contains("3000 records")
+        assert html.contains("Task, &quot;quoted&quot; #0")
+        assert html.contains("rec-2999")
+
+        let elapsed_ms = (std.sys.Clock.wall().ns - t0) / 1_000_000
+        assert elapsed_ms < 10_000
+    }
+}

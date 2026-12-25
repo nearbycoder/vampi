@@ -81,21 +81,32 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const rowsOf = kind => db[kind] ??= []
   // Rows are never changed in place, so what a question gave stays right until its kind changes.
   let changes = 0
-  const versions = new Map(), asked = new Map(), bump = kind => { changes++; versions.set(kind, (versions.get(kind) ?? 0) + 1) }
+  const versions = new Map(), asked = new Map(), foreignIdx = new Map()
+  const revOf = kind => versions.get(kind) ?? 0
+  const bump = kind => { changes++; versions.set(kind, (versions.get(kind) ?? 0) + 1) }
+  const EMPTY_PROPS = Object.freeze({}), EMPTY_PARAMS = Object.freeze({}), EMPTY_ARR = Object.freeze([])
   const holds = (r, words) => { const all = [r.title, r.name, r.about, r.words, r.text].filter(Boolean).join(' ').toLowerCase(); return words.every(w => all.includes(w)) }
   const getPath = (r, path) => { if (!r || !path) return undefined; if (path in r) return r[path]; if (!path.includes('.')) return undefined; let cur = r; for (const p of path.split('.')) { if (cur == null || typeof cur !== 'object') return undefined; cur = cur[p] } return cur }
+  const foreignIndexOf = (kind, target) => {
+    const foreign = rowsOf(kind), rev = revOf(kind), k = `${kind}\0${target}`, had = foreignIdx.get(k)
+    if (had && had.rev === rev && had.from === foreign && had.n === foreign.length) return had.map
+    const byTarget = new Map()
+    for (const f of foreign) {
+      const tv = getPath(f, target); if (tv === undefined || tv === null) continue
+      const ks = Array.isArray(tv) ? tv.map(String) : [String(tv)]
+      for (const tk of ks) { let l = byTarget.get(tk); if (!l) byTarget.set(tk, l = []); l.push(f) }
+    }
+    if (foreignIdx.size >= 64) foreignIdx.delete(foreignIdx.keys().next().value)
+    foreignIdx.set(k, { rev, from: foreign, n: foreign.length, map: byTarget })
+    return byTarget
+  }
   const joinLocal = (rows, include) => {
     if (!include || !rows.length) return rows
     let out = rows
     for (const [alias, raw] of Object.entries(include)) {
       const spec = typeof raw === 'string' ? { kind: raw, field: `${alias}_id`, target: 'id', many: false } : { kind: raw?.kind, field: raw?.field || `${alias}_id`, target: raw?.target || 'id', many: !!raw?.many }
       if (!spec.kind) continue
-      const foreign = rowsOf(spec.kind), byTarget = new Map()
-      for (const f of foreign) {
-        const tv = getPath(f, spec.target); if (tv === undefined || tv === null) continue
-        const ks = Array.isArray(tv) ? tv.map(String) : [String(tv)]
-        for (const k of ks) { let l = byTarget.get(k); if (!l) byTarget.set(k, l = []); l.push(f) }
-      }
+      const byTarget = foreignIndexOf(spec.kind, spec.target)
       out = out.map(r => {
         let fk = getPath(r, spec.field)
         if ((fk === undefined || fk === null) && spec.field === `${alias}_id` && r[alias] !== undefined && r[alias] !== null) fk = r[alias]
@@ -144,12 +155,44 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       return o
     })
   }
+  const stableStr = v => {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v)
+    if (Array.isArray(v)) return '[' + v.map(stableStr).join(',') + ']'
+    const ks = Object.keys(v).sort()
+    let s = '{'
+    for (let i = 0; i < ks.length; i++) {
+      const k = ks[i], val = v[k]
+      if (val === undefined) continue
+      if (s.length > 1) s += ','
+      s += JSON.stringify(k) + ':' + stableStr(val)
+    }
+    return s + '}'
+  }
+  const querySig = (kind, q) => {
+    if (!q || (q.where === undefined && q.find === undefined && q.sort === undefined && q.limit === undefined && q.groupBy === undefined && q.agg === undefined && q.include === undefined)) return kind
+    return `${kind}\0${stableStr(q)}`
+  }
+  const watchedKindsOf = (kind, include) => {
+    if (!include) return [kind]
+    const list = [kind]
+    for (const s of Object.values(include)) {
+      const ik = typeof s === 'string' ? s : s?.kind
+      if (ik && !list.includes(ik)) list.push(ik)
+    }
+    return list
+  }
   const answer = (kind, q) => {
     if (wired && !LOCAL.has(kind)) return shown(question(kind, q))
-    const incKinds = q.include ? Object.values(q.include).map(s => typeof s === 'string' ? s : s?.kind).filter(Boolean) : []
-    const ver = [versions.get(kind) ?? 0, ...incKinds.map(k => versions.get(k) ?? 0)].join(':')
-    const key = `${kind} ${JSON.stringify(q)}`, l = rowsOf(kind), had = asked.get(key)
-    if (had && had.from === l && had.n === l.length && had.version === ver) return had.rows
+    const key = querySig(kind, q), l = rowsOf(kind), had = asked.get(key)
+    if (had && had.from === l && had.n === l.length) {
+      let fresh = true
+      const ks = had.kinds, rs = had.revs
+      for (let i = 0; i < ks.length; i++) if (revOf(ks[i]) !== rs[i]) { fresh = false; break }
+      if (fresh) {
+        asked.delete(key); asked.set(key, had)
+        return had.rows
+      }
+    }
     const words = (q.find ?? '').toLowerCase().split(/\s+/).filter(Boolean)
     const grouped = !!(q.groupBy || q.agg)
     let rows = l
@@ -162,8 +205,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
       if (q.sort) rows = by(rows, q.sort)
       if (q.limit !== undefined) rows = q.limit < 0 ? rows.slice(q.limit) : rows.slice(0, q.limit)
     }
-    if (asked.size > 200) asked.clear()
-    asked.set(key, { from: l, n: l.length, version: ver, rows })
+    const kinds = watchedKindsOf(kind, q.include), revs = kinds.map(revOf)
+    if (asked.size >= 256) asked.delete(asked.keys().next().value)
+    asked.set(key, { from: l, n: l.length, kinds, revs, rows })
     return rows
   }
   // A long list is made once and handed out as it is, so a draw does not copy it. It cannot be sorted in place.
@@ -460,7 +504,42 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const undo = [], within = (back, f) => { undo.push(back); try { return f() } finally { undo.pop()() } }
   const inRoom = (w, h, f) => { const was = { ...screen }; return within(() => { changed(screen, was); roomed() }, () => { changed(screen, { width: w, height: h, narrow: w < 720 }); roomed(); return f() }) }
   const inPage = (page, params, f) => { const was = { page: appApi.page, params: appApi.params }, there = place; return within(() => { changed(appApi, was); place = there; roomed() }, () => { changed(appApi, { page, params }); place = JSON.stringify([page.id, params]); roomed(); return f() }) }
-  const pageOf = (path, over) => { const m = load(path), f = m.exports.default, meta = m.exports.page ?? {}, use = instead(f, scopeOf(over, meta.style)); return { ...use, home: homeOf(f, path), page: { id: path, title: meta.title ?? '' }, samples: m.exports.samples } }
+  const pageCache = new Map(), embedScopes = new Map()
+  const pageOf = (path, over) => {
+    if (!still) {
+      const hit = pageCache.get(over)?.get(path)
+      if (hit) return hit
+    }
+    const m = load(path), f = m.exports.default, meta = m.exports.page ?? {}, use = instead(f, scopeOf(over, meta.style))
+    const made = { ...use, home: homeOf(f, path), page: { id: path, title: meta.title ?? '' }, samples: m.exports.samples }
+    if (!still) {
+      let byPath = pageCache.get(over)
+      if (!byPath) { if (pageCache.size > 32) pageCache.clear(); pageCache.set(over, byPath = new Map()) }
+      byPath.set(path, made)
+    }
+    return made
+  }
+  const embedParamsKey = params => {
+    if (!params || params === EMPTY_PARAMS) return '{}'
+    const ks = Object.keys(params)
+    if (!ks.length) return '{}'
+    try { return stableStr(params) } catch { return null }
+  }
+  const embedWatched = c => {
+    const list = each(c, 'asked', [])
+    if (!list.length) return EMPTY_ARR
+    const out = []
+    for (const [k, q] of list) {
+      if (!out.includes(k)) out.push(k)
+      if (q && typeof q === 'object' && q.include) {
+        for (const raw of Object.values(q.include)) {
+          const ik = typeof raw === 'string' ? raw : raw?.kind
+          if (ik && !out.includes(ik)) out.push(ik)
+        }
+      }
+    }
+    return out
+  }
   const tryInk = (names, st) => { for (const c of names) if (st.colors?.[c]) return inkOf(c, st, 'embed'); return undefined }
   const embedError = (n, path, st, msg, target) => ({
     w: 'fill', ...n, t: 'col', params: undefined, keys: undefined, page: target || undefined, clip: true,
@@ -487,20 +566,50 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const real = sizes.get(path), ost = o.scope.style
     const ew = real?.w ?? (typeof props.w === 'number' ? props.w : screen.width)
     const eh = real?.h ?? (typeof props.h === 'number' ? props.h : typeof props.maxH === 'number' ? props.maxH : screen.height)
-    const draw = () => component(o.f, {}, `${path}/${o.page.id}`, o.scope, o.home)
-    const from = (owner ?? top).kids.length, wasStack = embedStack
+    const params = props.params ?? EMPTY_PARAMS, paramsKey = embedParamsKey(params), allowKeys = props.keys === true
+    const over = owner ?? top
+    const prev = !still ? embedScopes.get(path) : null
+    if (prev && paramsKey !== null && prev.target === target && prev.o === o && prev.ew === ew && prev.eh === eh && prev.paramsKey === paramsKey && prev.buttonsW === buttons.w) {
+      const c = prev.child
+      if (c && c.id && !whole && !c.stale && !c.always && c.seen !== draws && comps.get(c.at) === c) {
+        let sameKinds = true
+        for (let i = 0; i < prev.watched.length; i++) if (revOf(prev.watched[i]) !== prev.revs[i]) { sameKinds = false; break }
+        if (sameKinds) {
+          c.seen = draws; c.up = over; over.kids.push(c); count += c.count
+          c.page = true; c.deaf = !allowKeys
+          const out = { w: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: o.page.id, clip: true, bg: n.bg ?? prev.bg, color: prev.color, kids: prev.children }
+          if (out.border && out.borderW === undefined) out.borderW = prev.borderW
+          if (typeof props.w !== 'number' || (typeof props.h !== 'number' && typeof props.maxH !== 'number')) out.sized = true
+          return out
+        }
+      }
+    }
+    const useParams = prev && paramsKey !== null && prev.paramsKey === paramsKey ? prev.params : params
+    const childPath = prev && prev.target === target ? prev.childPath : `${path}/${o.page.id}`
+    const draw = () => component(o.f, EMPTY_PROPS, childPath, o.scope, o.home)
+    const from = over.kids.length, wasStack = embedStack
     const inIt = () => within(() => { embedStack = wasStack }, () => {
       embedStack = [...chain, target]
-      return inRoom(ew, eh, () => inPage(o.page, props.params ?? {}, draw))
+      return inRoom(ew, eh, () => inPage(o.page, useParams, draw))
     })
-    let made
+    let made, failed = false
     try { made = inIt() } catch (e) {
+      failed = true
       made = [{ t: 'text', k: path + '/failed', text: e.message, size: ost.sizes.sm, color: tryInk(['bad', 'text'], ost) }]
     }
-    for (const k of (owner ?? top).kids.slice(from)) { k.page = true; if (props.keys !== true) k.deaf = true }
-    const children = made.map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b)
-    const out = { w: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: o.page.id, clip: true, bg: n.bg ?? inkOf('bg', ost, 'page'), color: inkOf('text', ost, 'page'), kids: children }
-    if (out.border && out.borderW === undefined) out.borderW = ost.line ?? st.line ?? 1
+    const addedKids = over.kids.slice(from)
+    for (const k of addedKids) { k.page = true; if (!allowKeys) k.deaf = true }
+    const children = prev && prev.made === made ? prev.children : made.map(b => b.bare ? { t: 'text', k: path + '/words', text: b.text } : b)
+    const bg = prev && prev.ost === ost ? prev.bg : inkOf('bg', ost, 'page')
+    const color = prev && prev.ost === ost ? prev.color : inkOf('text', ost, 'page')
+    const borderW = ost.line ?? st.line ?? 1
+    if (!still && !failed && paramsKey !== null && addedKids.length === 1) {
+      const child = addedKids[0], watched = embedWatched(child), revs = watched.map(revOf)
+      if (embedScopes.size >= 128) embedScopes.delete(embedScopes.keys().next().value)
+      embedScopes.set(path, { target, o, ost, childPath, ew, eh, paramsKey, params: useParams, buttonsW: buttons.w, child, made, children, watched, revs, bg, color, borderW })
+    }
+    const out = { w: 'fill', ...n, t: 'scroll', params: undefined, keys: undefined, page: o.page.id, clip: true, bg: n.bg ?? bg, color, kids: children }
+    if (out.border && out.borderW === undefined) out.borderW = borderW
     if (typeof props.w !== 'number' || (typeof props.h !== 'number' && typeof props.maxH !== 'number')) out.sized = true
     return out
   }
@@ -735,7 +844,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const { f: Now, scope } = instead(P, scopeOf(root, engine.meta.style)), h0 = homeOf(P, page)
     changed(appApi, { page: { id: page, title: engine.meta.title ?? '', ...app.page } }); roomed()
     if (fast?.loosened()) whole = true
-    if (whole) { comps = new Map(); byId.clear(); ids = spare.length = 0; busy.clear(); leads.clear(); sized.clear(); fast?.clear(); checked = changes; top = null } else refresh()
+    if (whole) { comps = new Map(); byId.clear(); ids = spare.length = 0; busy.clear(); leads.clear(); sized.clear(); embedScopes.clear(); fast?.clear(); checked = changes; top = null } else refresh()
     const before = top?.kids ?? []
     frame = owner = null; always = false; top = record('', null)
     let tree
@@ -792,12 +901,12 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   const engine = {
     names: box, get db() { return db }, slots, saved, acts, sizes, page: null, meta: null,
     // Called once the names above are in reach of the modules, and again after an edit.
-    begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); seededEmbeds.clear(); noStills(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopeOf(scopes.base, style), look); return engine },
+    begin(s, files) { style = s ?? style; if (files) { kits = {}; for (const p of files) kits[p] = [] } whole = true; modules.clear(); home.clear(); part.clear(); pageCache.clear(); embedScopes.clear(); seededEmbeds.clear(); noStills(); loadKit(); scopes.base = scopeOf({ style: {}, parts: {} }, load('styles/night').exports.style); root = scopeOf(scopeOf(scopes.base, style), look); return engine },
     // Modules that were missing have come. One that was there before needs `begin`.
     arrived() { for (const [k, p] of stills) if (p.failed && !p.stuck) putStill(k); for (const c of busy) if (c.stills) stale(c); state.dirty = true },
     wanted() { const l = [...wanted]; wanted.clear(); return l },
     apart() { apart = true }, picture, pictured, pictures() { return todo.size > 0 },
-    forget(paths) { whole = true; noStills(); for (const p of paths) modules.delete(p) },
+    forget(paths) { whole = true; pageCache.clear(); embedScopes.clear(); noStills(); for (const p of paths) modules.delete(p) },
     draw() {
       if (going) righted()
       going = true

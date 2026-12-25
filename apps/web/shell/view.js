@@ -14,6 +14,7 @@ const nameOf = e => KEYS[e.key] ?? e.key.toLowerCase()
 const MOVED = 0, DOWN = 1, UP = 2, GONE = 3, RESTS = 4, SETTLES = 5
 const make = (tag, css, up) => { const e = document.createElement(tag); e.style.cssText = css; up?.append(e); return e }
 const OWN = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'file', 'range'])
+const MEASURE_CACHE_MAX = 8192
 const nothing = () => {}
 
 export class View {
@@ -34,15 +35,35 @@ export class View {
     this.edge = make('div', 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)', el)
     this.fonts = new Fonts(on.base + 'fonts/', () => {
       // A word was measured with another font than it is written with now.
-      if (this.guessed) { this.guessed = false; this.core.forget() }
+      if (this.guessed) { this.guessed = false; this.measureCache.clear(); this.core.forget() }
       this.soon()
     }, on.fonts)
     this.painter = new Painter(this.canvas, { fonts: this.fonts, icons, repaint: () => this.soon() })
     this.fields = new Map(); this.marks = new Map()
     this.next = null; this.raf = 0; this.later = 0; this.frames = 0
     this.probe = document.createElement('canvas').getContext('2d')
+    this.probeFont = ''
+    this.measureCache = new Map()
     this.guessed = false
-    this.measure = (face, word) => { if (!this.fonts.want(face, word)) this.guessed = true; this.probe.font = `100px ${family(face)}`; return this.probe.measureText(word).width / 100 }
+    this.measure = (face, word) => {
+      if (!this.fonts.want(face, word)) this.guessed = true
+      const key = `${face}\0${word}`
+      const cached = this.measureCache.get(key)
+      if (cached !== undefined) {
+        // Refresh LRU recency on hit
+        this.measureCache.delete(key)
+        this.measureCache.set(key, cached)
+        return cached
+      }
+      const font = `100px ${family(face)}`
+      if (this.probeFont !== font) { this.probeFont = font; this.probe.font = font }
+      const width = this.probe.measureText(word).width / 100
+      if (this.measureCache.size >= MEASURE_CACHE_MAX) {
+        this.measureCache.delete(this.measureCache.keys().next().value)
+      }
+      this.measureCache.set(key, width)
+      return width
+    }
     this.tick = () => { this.raf = 0; this.frame() }
     this.tree = 0; this.began = 0
     this.end = new AbortController()
@@ -54,7 +75,7 @@ export class View {
   show(tree) { this.next = typeof tree === 'string' ? tree : JSON.stringify(tree); this.soon() }
   trust(act, words) { this.core.trust(typeof act === 'string' ? act : JSON.stringify(act), words); this.fresh = true; this.soon() }
   ask(questions) { this.core.ask(questions); this.fresh = true; if (this.json && this.next === null) this.next = this.json; this.soon() }
-  close() { this.end.abort(); this.seen?.disconnect(); cancelAnimationFrame(this.raf); clearTimeout(this.later); clearTimeout(this.reading); this.el.replaceChildren() }
+  close() { this.end.abort(); this.seen?.disconnect(); cancelAnimationFrame(this.raf); clearTimeout(this.later); clearTimeout(this.reading); this.measureCache.clear(); this.el.replaceChildren() }
 
   soon() { if (!this.raf) this.raf = requestAnimationFrame(this.tick) }
   stop() { cancelAnimationFrame(this.raf); this.raf = 0 }
