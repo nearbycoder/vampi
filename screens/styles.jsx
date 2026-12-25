@@ -87,8 +87,8 @@ export function MoreStyles({ w }) {
   const s = useStyle()
   return (
     <Col w={w} h={Math.round(w * 0.56)} gap={12} pad={20} radius="card" border="line" borderW={s.line} bg="surface/50" justify="center">
-      <Col w="fill" gap={2}><Text weight={s.weights.title}>More styles</Text><Text size="sm" color="muted" lines={2}>Copy one on the website, and paste it here.</Text></Col>
-      <Row w="fill" gap={8}><PasteButton size="sm" /><Button size="sm" kind="quiet" iconEnd="external" label="Find styles on the website" onPress={() => app.link(SITE)}>Website</Button></Row>
+      <Col w="fill" gap={2}><Text weight={s.weights.title}>More styles</Text><Text size="sm" color="muted" lines={2}>Build your own in Style Studio, or paste one from the website.</Text></Col>
+      <Row w="fill" gap={8} wrap><Button size="sm" kind="primary" icon="sliders" onPress={() => app.open('screens/style-studio')}>Style Studio</Button><PasteButton size="sm" /><Button size="sm" kind="quiet" iconEnd="external" label="Find styles on the website" onPress={() => app.link(SITE)}>Website</Button></Row>
     </Col>
   )
 }
@@ -102,8 +102,8 @@ export default function Styles() {
   return (
     <Col w="fill" h={screen.height} gap={0}>
       <Col w="fill" gap={phone ? 14 : 18} pad={[phone ? 14 : 28, pad, 18, pad]}>
-        {!phone && <Row w="fill" gap={16}><Col grow gap={4}><Text size="title" font="title" weight={s.weights.title} leading={1.15}>Styles</Text><Text color="muted">Press one to put it on. Nothing is kept until you say so.</Text></Col><StyleAsk /></Row>}
-        {phone && <StyleAsk />}
+        {!phone && <Row w="fill" gap={16}><Col grow gap={4}><Text size="title" font="title" weight={s.weights.title} leading={1.15}>Styles</Text><Text color="muted">Press one to put it on. Nothing is kept until you say so.</Text></Col><Button kind="plain" icon="sliders" onPress={() => app.open('screens/style-studio')}>Style Studio</Button><StyleAsk /></Row>}
+        {phone && <Col w="fill" gap={10}><StyleAsk /><Button wide kind="plain" icon="sliders" onPress={() => app.open('screens/style-studio')}>Open Style Studio</Button></Col>}
         {have.length > 6 && <Row><Choice value={kind} onChange={setKind} options={KINDS.map(([value, label]) => ({ value, label }))} /></Row>}
       </Col>
       <Tiles key={kind} count={n} w={screen.width} pad={pad} minW={phone ? 300 : n < 5 ? 320 : 250} gap={24} itemH={w => Math.round(w * 0.56) + 56} item={(i, w) => {

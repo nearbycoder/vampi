@@ -1,4 +1,13 @@
 import { footRadius } from 'kit/layout'
+import { Draggable, DropZone, DragProvider, useDnd, reorderList, moveBetweenLists, computeDropTarget } from 'kit/dnd'
+import { Editor, markdownToBlocks, blocksToMarkdown, applyInlineFormat, filterSlashCommands } from 'kit/editor'
+import { Canvas, clampZoom, snapToGrid, screenToWorld, worldToScreen, zoomAtPoint, bezierEdgePath, computeBounds } from 'kit/canvas'
+
+export {
+  Draggable, DropZone, DragProvider, useDnd, reorderList, moveBetweenLists, computeDropTarget,
+  Editor, markdownToBlocks, blocksToMarkdown, applyInlineFormat, filterSlashCommands,
+  Canvas, clampZoom, snapToGrid, screenToWorld, worldToScreen, zoomAtPoint, bezierEdgePath, computeBounds,
+}
 // What a person presses, ticks, picks and types in.
 
 export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, off, wide, label, children, ...rest }) {

@@ -58,7 +58,8 @@ calls, not from `useEffect` or `useInterval`.
 
 `Col` stacks downwards, `Row` side by side, `Grid` in columns (`cols={3}`, `cols={[200, 'fill']}` or `minCol={220}` for as many as
 fit), `Stack` puts things over each other, `Scroll` scrolls (`dir="x"` sideways, `stick="end"` stays at the end), `List` shows
-thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over the page (`place` `center bottom top left right under`, `dim`, `onClose`).
+thousands of rows (`items`, `item={row => …}`, `itemH`), `Layer` floats over the page (`place` `center bottom top left right under`, `dim`, `onClose`),
+`Embed` renders another page live and interactively inside this one (`page="pages/..."`, `params`, `w`, `h`, `maxH`, `radius`, `border`; separate state scope, shared live `useRecords`, resize-aware `screen`, cycle and max-depth 3 protection).
 
 - In a `Col`, boxes are as wide as it is and other things as wide as they need. In a `Row` everything is as wide as it needs;
   `grow` takes what is left. Say `w="hug"` for a box that should be no wider than its content. The page scrolls by itself.
@@ -96,7 +97,8 @@ in points, or in the units of `view`.
 `Field label help error …` · `Check checked onChange` · `Switch checked onChange` · `Choice value options onChange` · `Tabs` · `Select` · `Menu items` ·
 `Slider value min max step onChange` · `Stepper` · `Stars` · `Dialog title onClose actions` · `Sheet title onClose` · `Badge tone` (`good warn bad accent`) · `Kbd` ·
 `Avatar name` · `Stat label value about trend` · `Progress value` · `Ring value` · `Spinner` · `Table columns rows onRow` ·
-`Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts` · `Dot tone` · `Logo size`
+`Chart kind values labels series` (`bar line area`) · `Spark values` · `Pie parts` · `Dot tone` · `Logo size` ·
+`DragProvider onDrop onReorder` · `DropZone id count onDrop` · `Draggable id zone index item` · `Editor value onChange blocks onChangeBlocks` · `Canvas nodes edges onNodeMove onAddNode onConnect`
 
 `onChange` gets the new value itself, not an event. `options` are words or `{ value, label, icon }`, for a `Select` also `about` (a second line) and
 `dot` (a colour). More than nine can be searched. `items` of a `Menu` are `{ label, icon, about, danger, on, off, onPress }`; what is false is left out.

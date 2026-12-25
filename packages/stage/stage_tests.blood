@@ -465,3 +465,44 @@ test "useRecords supports groupBy, agg, and include locally and on the wire" {
     let want = wired.wants()?
     assert want.contains("\"groupBy\":\"stage\"") && want.contains("\"agg\":") && want.contains("\"include\":{\"owner\":\"people\"}")
 }
+
+test "Embed renders another page live with isolated state, shared records, params and resize-aware screen" {
+    let w = begun("export default function Host() { const [n, setN] = useState(10); const shared = useRecords('shared'); return <Col><Text>{'host:' + n + ' rows:' + shared.length}</Text><Button onPress={() => setN(n + 1)}>HostInc</Button><Embed page=\"pages/child\" params={{ tag: 'alpha' }} w={420} h={240} maxH={320} radius=\"card\" border=\"line\" /></Col> }")?
+    w.put("pages/child", stage.compile("pages/child", "export const page = { title: 'Child', icon: 'star', about: 'Embedded' }\nexport default function Child() { const [n, setN] = useState(0); const shared = useRecords('shared'); const s = useScreen(); return <Col><Text>{'child:' + n + ' tag:' + app.params.tag + ' narrow:' + s.narrow + ' w:' + s.width}</Text><Button onPress={() => { setN(n + 1); shared.add({ title: 'item' + n }) }}>ChildInc</Button></Col> }")?)
+    let initial = seen(mut w)
+    assert initial.contains("host:10 rows:0")
+    assert initial.contains("child:0 tag:alpha narrow:true w:420")
+    // Clicking inside the embedded page updates child state and shared records live without touching host state.
+    let afterChild = pressed(mut w, "ChildInc")
+    assert afterChild.contains("host:10 rows:1")
+    assert afterChild.contains("child:1 tag:alpha narrow:true w:420")
+    // Clicking host button updates host state without resetting embedded child state.
+    let afterHost = pressed(mut w, "HostInc")
+    assert afterHost.contains("host:11 rows:1")
+    assert afterHost.contains("child:1 tag:alpha narrow:true w:420")
+    // Static reader accepts Embed with all its layout properties.
+    let probs = ps.page_read("pages/host", "export default function H() { return <Embed page=\"pages/child\" params={{ a: 1 }} w=\"fill\" h={300} maxH={400} radius=\"card\" border=\"line\" /> }", around())
+    assert probs.len() == 0u64
+}
+
+test "Embed guards against direct self-embedding, indirect cycles and max-depth 3" {
+    // Direct self-embed
+    let w = begun("export default function Self() { return <Col><Text>self-host</Text><Embed page=\"apps/test\" h={200} /></Col> }")?
+    let selfOut = seen(mut w)
+    assert selfOut.contains("self-host") && selfOut.contains("circular page reference")
+    // Indirect cycle: apps/test -> pages/a -> pages/b -> pages/a
+    let w2 = begun("export default function Root() { return <Col><Text>root</Text><Embed page=\"pages/a\" h={200} /></Col> }")?
+    w2.put("pages/a", stage.compile("pages/a", "export default function A() { return <Col><Text>in-a</Text><Embed page=\"pages/b\" h={160} /></Col> }")?)
+    w2.put("pages/b", stage.compile("pages/b", "export default function B() { return <Col><Text>in-b</Text><Embed page=\"pages/a\" h={120} /></Col> }")?)
+    let cycOut = seen(mut w2)
+    assert cycOut.contains("in-a") && cycOut.contains("in-b") && cycOut.contains("circular page reference")
+    // Max depth = 3: root -> d1 -> d2 -> d3 (allowed) -> d4 (blocked)
+    let w3 = begun("export default function Root() { return <Col><Text>d0</Text><Embed page=\"pages/d1\" h={300} /></Col> }")?
+    w3.put("pages/d1", stage.compile("pages/d1", "export default function D1() { return <Col><Text>d1</Text><Embed page=\"pages/d2\" h={260} /></Col> }")?)
+    w3.put("pages/d2", stage.compile("pages/d2", "export default function D2() { return <Col><Text>d2</Text><Embed page=\"pages/d3\" h={220} /></Col> }")?)
+    w3.put("pages/d3", stage.compile("pages/d3", "export default function D3() { return <Col><Text>d3</Text><Embed page=\"pages/d4\" h={180} /></Col> }")?)
+    w3.put("pages/d4", stage.compile("pages/d4", "export default function D4() { return <Text>d4-should-not-render</Text> }")?)
+    let depthOut = seen(mut w3)
+    assert depthOut.contains("d0") && depthOut.contains("d1") && depthOut.contains("d2") && depthOut.contains("d3")
+    assert !depthOut.contains("d4-should-not-render") && depthOut.contains("max embed depth (3)")
+}
