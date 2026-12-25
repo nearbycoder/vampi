@@ -1,0 +1,233 @@
+/// Persistent personal taste and per-page agent memory.
+/// - Global taste record: `settings/memory` (`units`, `density`, `visual`, `rules`).
+/// - Per-page memory records: `memory/<page_id>` (`notes`, `updated_ms`).
+/// Injected concisely into every agent turn in `prompt.blood`, editable from `screens/settings-agents.jsx`,
+/// and accessible to agents via the `remember` and `recall` MCP tools.
+namespace coven
+
+priv const MAX_RULES: u64 = 50
+priv const MAX_PAGE_NOTES: u64 = 30
+priv const MAX_NOTE_BYTES: u64 = 400
+priv const MAX_VISUAL_BYTES: u64 = 800
+priv const MEMORY_PROMPT_BYTES: u64 = 4_000
+
+/// Normalizes a page reference (`pages/board`, `pages/board@draft`, `board`) to its bare `page_id`.
+pub fn memory_page_id(raw: str) -> str {
+    let trimmed = raw.trim()
+    let cut = trimmed.find("@") ?? trimmed.len()
+    let base = trimmed[0..cut].clone()
+    if base.starts_with("pages/") || base.starts_with("screens/") || base.starts_with("apps/") {
+        split_path(base).1
+    } else {
+        base
+    }
+}
+
+/// The `settings/memory` row exposed in the `settings` made kind.
+pub fn memory_row() -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    let stored = crypt.get("settings", "memory")? ?? empty()
+    let o = std.json.object()
+    o.push("id", text("memory"))
+    o.push("units", text(veins.str_at(stored, "units")))
+    o.push("density", text(veins.str_at(stored, "density")))
+    o.push("visual", text(veins.str_at(stored, "visual")))
+    o.push("rules", texts(clean_notes(words_in(veins.at(stored, "rules")), MAX_RULES)))
+    o.finish()
+}
+
+/// Validates and updates `settings/memory` from Settings UI or `remember`.
+pub fn put_memory_settings(fields: std.json.Value, who: crypt.By) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let o = std.json.object()
+    for name in veins.keys(fields) {
+        match name {
+            "id" => {}
+            "units" => {
+                let u = clip(one_line(veins.str_at(fields, "units")), 60)
+                o.push("units", text(u))
+            }
+            "density" => {
+                let d = one_line(veins.str_at(fields, "density"))
+                if d.len() > 0 && d != "compact" && d != "comfortable" && d != "spacious" {
+                    fail Refused { why: "`density` must be compact, comfortable, spacious, or blank" }
+                }
+                o.push("density", text(d))
+            }
+            "visual" => {
+                let v = clip(one_line(veins.str_at(fields, "visual")), MAX_VISUAL_BYTES)
+                o.push("visual", text(v))
+            }
+            "rules" => {
+                let rules = clean_notes(words_in(veins.at(fields, "rules")), MAX_RULES)
+                o.push("rules", texts(rules))
+            }
+            _ => fail Refused { why: "there is no memory setting `$name`" },
+        }
+    }
+    let patch = o.finish()
+    if patch.len() > 0 {
+        crypt.patch("settings", "memory", patch, who)?
+        touched("settings")
+    }
+}
+
+priv fn clean_notes(raw: Vec<str>, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in raw {
+        let s = clip(one_line(item), MAX_NOTE_BYTES)
+        if s.len() == 0 || out.contains(s) { continue }
+        if out.len() >= limit { break }
+        out.push(s)
+    }
+    out
+}
+
+/// Updates a per-page memory record `memory/<page_id>` by adding or removing `note`.
+pub fn put_page_memory(page: str, note: str, forget: bool, who: crypt.By) -> str needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let id = memory_page_id(page)
+    if id.len() == 0 || !crypt.is_name(id) { fail Refused { why: "`$page` is not a valid page id for memory" } }
+    let clean = clip(one_line(note), MAX_NOTE_BYTES)
+    if clean.len() == 0 { fail Refused { why: "give a non-empty `note` to remember or forget" } }
+    let cur = crypt.get("memory", id)? ?? empty()
+    let notes = clean_notes(words_in(veins.at(cur, "notes")), MAX_PAGE_NOTES)
+    if forget {
+        let before = notes.len()
+        let low = lower_case(clean)
+        notes.retain { n => lower_case(n) != low && !lower_case(n).contains(low) }
+        if notes.len() == before { return "Nothing matching \"$clean\" was in memory/$id." }
+        if notes.len() == 0 {
+            crypt.delete("memory", id, who)?
+            return "Forgot \"$clean\" and cleared memory/$id."
+        }
+    } else {
+        if notes.contains(clean) { return "Already remembered for pages/$id: $clean" }
+        if notes.len() >= MAX_PAGE_NOTES { fail Refused { why: "memory/$id already has $MAX_PAGE_NOTES notes; forget an old one first" } }
+        notes.push(clean.clone())
+    }
+    let o = std.json.object()
+    o.push("notes", texts(notes))
+    o.push("updated_ms", num(crypt.now_ms()))
+    crypt.patch("memory", id, o.finish(), who)?
+    if forget { "Forgot \"$clean\" from memory/$id." } else { "Remembered for pages/$id: $clean" }
+}
+
+/// Concise memory block injected into every agent turn in `prompt.blood`.
+/// Returns `""` when no global preferences and no matching per-page memories exist.
+pub fn memory_note(page_ids: Vec<str>) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let mem = memory_row()?
+    let units = veins.str_at(mem, "units")
+    let density = veins.str_at(mem, "density")
+    let visual = veins.str_at(mem, "visual")
+    let rules = words_in(veins.at(mem, "rules"))
+
+    let lines: Vec<str> = []
+    let prefs: Vec<str> = []
+    if units.len() > 0 { prefs.push("Units: $units") }
+    if density.len() > 0 { prefs.push("Density: $density") }
+    if prefs.len() > 0 { lines.push("- ${std.text.join(prefs, " · ")}") }
+    if visual.len() > 0 { lines.push("- Visual: $visual") }
+    if rules.len() > 0 { lines.push("- Rules: ${std.text.join(rules, "; ")}") }
+
+    let seen_pages: Vec<str> = []
+    for raw in page_ids {
+        let pid = memory_page_id(raw)
+        if pid.len() == 0 || seen_pages.contains(pid) { continue }
+        seen_pages.push(pid.clone())
+        let .Some(rec) = crypt.get("memory", pid)? else { continue }
+        let notes = clean_notes(words_in(veins.at(rec, "notes")), MAX_PAGE_NOTES)
+        if notes.len() > 0 { lines.push("- For `pages/$pid`: ${std.text.join(notes, "; ")}") }
+    }
+
+    if lines.len() == 0 { return "" }
+    let body = "Personal taste & memory (follow unless the person asks otherwise):\n${std.text.join(lines, "\n")}"
+    clip(body, MEMORY_PROMPT_BYTES)
+}
+
+/// MCP `remember` tool: updates global taste (`settings/memory`) or per-page memory (`memory/<page_id>`).
+priv fn remember_tool(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let who = author(run)?
+    let page = veins.str_at(a, "page").trim()
+    let scope = veins.str_at(a, "scope").trim()
+    if scope.len() == 0 { scope = if page.len() > 0 { "page" } else { "global" } }
+    let note = veins.str_at(a, "note").trim()
+    let forget = veins.truthy(veins.at(a, "forget"))
+
+    if scope == "page" {
+        if page.len() == 0 { fail Refused { why: "name the page with `page` when `scope` is `page`" } }
+        return put_page_memory(page, note, forget, who)?
+    }
+    if scope != "global" { fail Refused { why: "`scope` must be `global` or `page`" } }
+
+    let cur = memory_row()?
+    let patch = std.json.object()
+    let changed: Vec<str> = []
+    if has(a, "units") { patch.push("units", veins.at(a, "units")); changed.push("units") }
+    if has(a, "density") { patch.push("density", veins.at(a, "density")); changed.push("density") }
+    if has(a, "visual") { patch.push("visual", veins.at(a, "visual")); changed.push("visual") }
+    if note.len() > 0 {
+        let clean = clip(one_line(note), MAX_NOTE_BYTES)
+        let rules = clean_notes(words_in(veins.at(cur, "rules")), MAX_RULES)
+        if forget {
+            let before = rules.len()
+            let low = lower_case(clean)
+            rules.retain { r => lower_case(r) != low && !lower_case(r).contains(low) }
+            if rules.len() == before && changed.len() == 0 { return "Nothing matching \"$clean\" was in global rules." }
+            changed.push("forgot rule")
+        } else if !rules.contains(clean) {
+            if rules.len() >= MAX_RULES { fail Refused { why: "global memory already has $MAX_RULES rules; forget an old one first" } }
+            rules.push(clean)
+            changed.push("added rule")
+        } else if changed.len() == 0 {
+            return "Already remembered globally: $clean"
+        }
+        patch.push("rules", texts(rules))
+    }
+    if changed.len() == 0 { fail Refused { why: "give `note`, `units`, `density`, or `visual` to remember" } }
+    put_memory_settings(patch.finish(), who)?
+    "Updated global memory (${std.text.join(changed, ", ")})."
+}
+
+/// MCP `recall` tool: reads global taste (`settings/memory`) and per-page memory (`memory/<page_id>`).
+priv fn recall_tool(a: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let page = veins.str_at(a, "page").trim()
+    let find = lower_case(veins.str_at(a, "find").trim())
+    let mem = memory_row()?
+    let out: Vec<str> = []
+
+    let units = veins.str_at(mem, "units")
+    let density = veins.str_at(mem, "density")
+    let visual = veins.str_at(mem, "visual")
+    let rules = words_in(veins.at(mem, "rules"))
+    if find.len() > 0 {
+        rules.retain { r => lower_case(r).contains(find) }
+    }
+    let global_parts: Vec<str> = []
+    if units.len() > 0 && (find.len() == 0 || lower_case(units).contains(find) || "units".contains(find)) { global_parts.push("units: $units") }
+    if density.len() > 0 && (find.len() == 0 || lower_case(density).contains(find) || "density".contains(find)) { global_parts.push("density: $density") }
+    if visual.len() > 0 && (find.len() == 0 || lower_case(visual).contains(find) || "visual".contains(find)) { global_parts.push("visual: $visual") }
+    for r in rules { global_parts.push("rule: $r") }
+    if global_parts.len() > 0 {
+        out.push("Global taste (settings/memory):\n- ${std.text.join(global_parts, "\n- ")}")
+    }
+
+    if page.len() > 0 {
+        let pid = memory_page_id(page)
+        if crypt.get("memory", pid)? is .Some(rec) {
+            let notes = words_in(veins.at(rec, "notes"))
+            if find.len() > 0 { notes.retain { n => lower_case(n).contains(find) } }
+            if notes.len() > 0 { out.push("Page memory (memory/$pid):\n- ${std.text.join(notes, "\n- ")}") }
+        }
+    } else {
+        for rec in crypt.all("memory")? {
+            let pid = veins.str_at(rec, "id")
+            let notes = words_in(veins.at(rec, "notes"))
+            if find.len() > 0 { notes.retain { n => lower_case(n).contains(find) || lower_case(pid).contains(find) } }
+            if notes.len() > 0 { out.push("Page memory (memory/$pid):\n- ${std.text.join(notes, "\n- ")}") }
+        }
+    }
+
+    if out.len() == 0 {
+        if find.len() > 0 { "No memories match \"$find\"." } else { "No preferences or memories saved yet." }
+    } else {
+        std.text.join(out, "\n\n")
+    }
+}

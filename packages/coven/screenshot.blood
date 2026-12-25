@@ -1,0 +1,749 @@
+/// Visual self-check for Vampi modules: renders any page, screen, or draft at desktop (1200x800)
+/// and phone (390x844) viewports via `stage`, evaluates layout boxes, detects visual & layout issues
+/// (overflow, zero-size interactive elements, text clipping, low contrast hints, empty screen),
+/// and produces a compact structured visual report plus optional rendered SVG artifact data.
+namespace coven
+
+/// One detected visual or layout issue on a viewport.
+pub struct VisualIssue {
+    kind: str,
+    severity: str,
+    viewport: str,
+    node: str,
+    detail: str,
+    hint: str,
+}
+
+/// Visual evaluation of one viewport (desktop or phone).
+pub struct ViewportShot {
+    name: str,
+    width: f64,
+    height: f64,
+    node_count: u64,
+    interactive_count: u64,
+    content_count: u64,
+    outline: str,
+    issues: Vec<VisualIssue>,
+    svg: str = "",
+    error: str = "",
+}
+
+/// Complete visual self-check report across viewports.
+pub struct VisualReport {
+    path: str,
+    style: str,
+    ok: bool,
+    issue_count: u64,
+    viewports: Vec<ViewportShot>,
+}
+
+/// Computed layout box for one `stage.Node`.
+priv struct LayoutBox {
+    id: u32,
+    kind: stage.Kind,
+    label: str,
+    text: str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    bg: Option<u32>,
+    effective_bg: u32,
+    fg: u32,
+    has_fg: bool,
+    border: Option<u32>,
+    radius: f64,
+    font_size: f64,
+    bold: bool,
+    lines_cap: i64,
+    clip: bool,
+    interactive: bool,
+    scrollable: bool,
+    has_explicit_w: bool,
+    has_explicit_h: bool,
+}
+
+priv struct EvalState {
+    boxes: Vec<LayoutBox> = [],
+    issues: Vec<VisualIssue> = [],
+    viewport: str,
+    vw: f64,
+    vh: f64,
+    node_count: u64 = 0,
+    interactive_count: u64 = 0,
+    content_count: u64 = 0,
+}
+
+/// MCP `screenshot` tool entrypoint.
+priv fn screenshot_tool(run: Run, a: std.json.Value) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    let raw_path = veins.str_at(a, "path").trim()
+    if raw_path.len() == 0 { fail Refused { why: "give `path` (such as `pages/board`, `screens/home`, or `pages/board@draft`)" } }
+    let path = if raw_path.contains("/") { raw_path } else { path_of(raw_path)? }
+    let source = if has(a, "source") { veins.str_at(a, "source") } else { "" }
+    let style = veins.str_at(a, "style")
+    let vp = veins.str_at(a, "viewport")
+    let fmt = veins.str_at(a, "format")
+    let want_svg = fmt == "svg" || veins.truthy(veins.at(a, "include_svg"))
+    let report = screenshot_module(path, source, style, want_svg, vp)?
+    let _ = run
+    visual_report_json(report).encode()
+}
+
+/// Renders `path` (or `source_override`) at desktop (1200x800) and phone (390x844) viewports,
+/// runs layout and visual checks, and returns a structured [[VisualReport]].
+pub fn screenshot_module(path: str, source_override: str = "", style_override: str = "", include_svg: bool = false, viewport_filter: str = "") -> VisualReport
+    needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused }
+{
+    let full_path = if path.contains("/") { path.clone() } else { path_of(path)? }
+    let base_path = full_path[0..full_path.find("@") ?? full_path.len()].clone()
+    let source = if source_override.len() > 0 { source_override.clone() } else { module_at(full_path)?.1 }
+    let style = if style_override.len() > 0 {
+        if style_override.starts_with("styles/") { split_path(style_override).1 } else { style_override.clone() }
+    } else { style_now()? }
+
+    let t = trial(base_path, source)?
+    let engine = match stage.engine() {
+        .Ok(e) => e,
+        .Err(err) => fail Refused { why: "the visual engine failed to start: ${err.why}" },
+    }
+    let around = Map.new<str, stage.Module>()
+    for m in t.modules {
+        if m.path != base_path {
+            if (stage.compile(m.path, m.source)).ok() is .Some(cm) { around.insert(m.path.clone(), cm) }
+        }
+    }
+    if style_override.len() > 0 && !around.contains("styles/$style") {
+        if module("styles/$style")? is .Some(sm) && source_of(sm)? is .Some(ss) {
+            if (stage.compile("styles/$style", ss)).ok() is .Some(cm) { around.insert("styles/$style", cm) }
+        }
+    }
+    let compiled = match stage.compile(base_path, source) {
+        .Ok(cm) => cm,
+        .Err(err) => {
+            let shot = ViewportShot {
+                name: "compile", width: 1200.0, height: 800.0, node_count: 0, interactive_count: 0, content_count: 0,
+                outline: "", issues: [VisualIssue {
+                    kind: "compile_error", severity: "error", viewport: "all", node: base_path.clone(),
+                    detail: "line ${err.line}: ${err.why}", hint: "Fix syntax or JSX errors before taking a screenshot.",
+                }],
+                error: err.why,
+            }
+            return VisualReport { path: full_path, style, ok: false, issue_count: 1, viewports: [shot] }
+        }
+    }
+
+    let targets: Vec<(str, f64, f64)> = match viewport_filter {
+        "desktop" => [("desktop", 1200.0, 800.0)],
+        "phone" | "mobile" => [("phone", 390.0, 844.0)],
+        _ => [("desktop", 1200.0, 800.0), ("phone", 390.0, 844.0)],
+    }
+
+    let now = std.sys.Clock.wall().ns.to_f64() / 1_000_000.0
+    let shots: Vec<ViewportShot> = []
+    let total_issues: u64 = 0
+    let any_error = false
+    for vp in targets {
+        let shot = evaluate_viewport(engine, base_path, compiled, around, style, now, vp.0, vp.1, vp.2, include_svg)?
+        total_issues += shot.issues.len()
+        if shot.error.len() > 0 || shot.issues.any({ i => i.severity == "error" }) { any_error = true }
+        shots.push(shot)
+    }
+    VisualReport { path: full_path, style, ok: !any_error && total_issues == 0, issue_count: total_issues, viewports: shots }
+}
+
+/// Renders one viewport in a fresh `stage.World`, populates records/samples, runs layout analysis and optional SVG rendering.
+priv fn evaluate_viewport(
+    engine: stage.Module, path: str, page: stage.Module, modules: Map<str, stage.Module>,
+    style: str, now: f64, vp_name: str, width: f64, height: f64, include_svg: bool
+) -> ViewportShot needs { crypt.Crypt } fails { crypt.Broken } {
+    let w = match stage.world(engine, 1u64) {
+        .Ok(w) => w,
+        .Err(err) => return failed_shot(vp_name, width, height, path, err.why),
+    }
+    for at in modules.keys_view() {
+        if at != path { if modules.get_view(at) is .Some(m) { w.put(at, m) } }
+    }
+    w.put(path, page)
+    if style.len() > 0 && modules.contains("styles/$style") { w.set_style(style) }
+    let _ = w.set_time(now)
+    let _ = w.resize(width, height)
+    if w.open(path, "{}", false) is .Err(err) { return failed_shot(vp_name, width, height, path, err.why) }
+    if settle_world(mut w, modules) is .Err(err) { return failed_shot(vp_name, width, height, path, err.why) }
+
+    // Seed real crypt rows when present, otherwise fall back to page's own `samples`.
+    let samples = match w.samples(path) { .Ok(raw) => std.json.Value.parse(raw) ?? empty(), .Err(_) => empty() }
+    let home = split_path(path).1
+    let fed = false
+    if w.asks() is .Ok(asks) {
+        let done_kinds: Vec<str> = []
+        for ask in asks {
+            if done_kinds.contains(ask.kind) { continue }
+            done_kinds.push(ask.kind.clone())
+            let rows: Vec<std.json.Value> = []
+            if crypt.is_kind(ask.kind) && is_readable(ask.kind) && !is_made(ask.kind) {
+                for r in crypt.some(ask.kind, "", 60)? { rows.push(outward(r.body)) }
+            }
+            if rows.len() == 0 {
+                let sample_key = if ask.kind.starts_with("$home/") { "./${ask.kind[home.len() + 1..ask.kind.len()]}" } else { ask.kind.clone() }
+                let srows = listed(veins.at(samples, sample_key))
+                if srows.len() == 0 { srows = listed(veins.at(samples, ask.kind)) }
+                for j in 0..srows.len() {
+                    let item = srows[j].clone()
+                    rows.push(if has(item, "id") { item } else { crypt.set_field(item, "id", text("s${j + 1}")) })
+                }
+            }
+            if rows.len() > 0 {
+                let _ = w.set_rows(ask.kind, list_of(rows).encode())
+                fed = true
+            }
+        }
+    }
+    if fed {
+        if settle_world(mut w, modules) is .Err(err) { return failed_shot(vp_name, width, height, path, err.why) }
+    }
+
+    let root = w.node(0u32)
+    let page_bg: u32 = root.ink(.Bg) ?? 0x101014FFu32
+    let page_fg: u32 = root.ink(.Color) ?? 0xEEEEEEFFu32
+    let st = EvalState { viewport: vp_name.clone(), vw: width, vh: height }
+    layout_subtree(w, 0u32, 0.0, 0.0, width, height, page_bg, page_fg, false, false, mut st)
+
+    if st.content_count == 0 {
+        st.issues.push(VisualIssue {
+            kind: "empty_screen",
+            severity: "error",
+            viewport: vp_name.clone(),
+            node: "page",
+            detail: "Rendered 0 visible content elements on ${vp_name} (${width.to_i64()}x${height.to_i64()})",
+            hint: "Ensure the page renders visible content or an <Empty> state when records are empty.",
+        })
+    }
+
+    let outline = w.outline(60u64).trim()
+    let svg = if include_svg { render_svg(width, height, page_bg, st.boxes) } else { "" }
+    ViewportShot {
+        name: vp_name.clone(),
+        width,
+        height,
+        node_count: st.node_count,
+        interactive_count: st.interactive_count,
+        content_count: st.content_count,
+        outline,
+        issues: st.issues,
+        svg,
+    }
+}
+
+priv fn failed_shot(vp: str, w: f64, h: f64, path: str, why: str) -> ViewportShot {
+    ViewportShot {
+        name: vp.clone(), width: w, height: h, node_count: 0, interactive_count: 0, content_count: 0,
+        outline: "", error: why.clone(),
+        issues: [VisualIssue {
+            kind: "render_error", severity: "error", viewport: vp.clone(), node: path.clone(), detail: why.clone(),
+            hint: "Fix the runtime error reported by stage.",
+        }],
+    }
+}
+
+priv fn settle_world(mut w: stage.World, modules: Map<str, stage.Module>) -> Result<bool, stage.Trouble> {
+    for _ in 0u64..12u64 {
+        let drawn = w.draw()
+        let more = false
+        for p in w.wanted()? {
+            if w.knows(p) { continue }
+            if modules.get_view(p) is .Some(m) { w.put(p, m); more = true }
+        }
+        if !more { drawn?; return .Ok(true) }
+    }
+    .Ok(true)
+}
+
+// --- Layout evaluation & visual issue detection ---
+
+priv fn is_interactive(n: stage.Node) -> bool {
+    n.kind == .Entry || n.kind == .Trusted || n.answers(.Press) || n.answers(.Drag) || n.answers(.Change) || n.answers(.Enter)
+}
+
+priv fn is_content(k: stage.Kind) -> bool {
+    match k {
+        .Text | .Entry | .Icon | .Image | .Draw | .Markdown | .Code | .Trusted | .Label => true,
+        _ => false,
+    }
+}
+
+priv fn node_text(w: stage.World, id: u32) -> str {
+    let n = w.node(id)
+    if n.text.len() > 0 { return n.text.clone() }
+    if n.kind == .Text {
+        let out = ""
+        for k in n.kids { out.push(w.node(k).text) }
+        return out
+    }
+    if n.kind == .Entry {
+        let v = n.word(.Value)
+        if v.len() > 0 { return v }
+        return n.word(.Placeholder)
+    }
+    if n.kind == .Trusted { return n.word(.Label) }
+    ""
+}
+
+priv fn node_label(w: stage.World, id: u32) -> str {
+    let n = w.node(id)
+    let lbl = n.word(.Label)
+    if lbl.len() > 0 { return lbl }
+    let t = node_text(w, id)
+    if t.len() > 0 { return clip(t, 40) }
+    if n.kind == .Icon { return "icon:${n.word(.Name)}" }
+    stage.kind_word(n.kind)
+}
+
+/// Extracts `[top, right, bottom, left]` padding from `stage.Name.Pad`.
+priv fn padding_of(n: stage.Node) -> (f64, f64, f64, f64) {
+    let .Some(p) = n.prop(.Pad) else { return (0.0, 0.0, 0.0, 0.0) }
+    match p {
+        .Num(v) => (v, v, v, v),
+        .List(items) => {
+            let nums: Vec<f64> = []
+            for it in items { if it is .Num(x) { nums.push(x) } }
+            if nums.len() == 1 { (nums[0], nums[0], nums[0], nums[0]) }
+            else if nums.len() == 2 { (nums[1], nums[0], nums[1], nums[0]) }
+            else if nums.len() >= 4 { (nums[0], nums[1], nums[2], nums[3]) }
+            else { (0.0, 0.0, 0.0, 0.0) }
+        }
+        _ => (0.0, 0.0, 0.0, 0.0),
+    }
+}
+
+priv fn gap_of(n: stage.Node) -> (f64, f64) {
+    let .Some(g) = n.prop(.Gap) else { return (0.0, 0.0) }
+    match g {
+        .Num(v) => (v, v),
+        .List(items) => {
+            let nums: Vec<f64> = []
+            for it in items { if it is .Num(x) { nums.push(x) } }
+            if nums.len() >= 2 { (nums[0], nums[1]) } else if nums.len() == 1 { (nums[0], nums[0]) } else { (0.0, 0.0) }
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+priv fn dim_explicit(n: stage.Node, prop: stage.Name) -> Option<f64> {
+    n.num(prop)
+}
+
+priv fn dim_is_fill(n: stage.Node, prop: stage.Name) -> bool {
+    n.word(prop) == "fill"
+}
+
+/// Estimates intrinsic (w, h) of a node within `avail_w`.
+priv fn estimate_size(w: stage.World, id: u32, avail_w: f64) -> (f64, f64) {
+    let n = w.node(id)
+    let ew = dim_explicit(n, .W)
+    let eh = dim_explicit(n, .H)
+    let (pt, pr, pb, pl) = padding_of(n)
+    let (gx, gy) = gap_of(n)
+    let (iw, ih) = match n.kind {
+        .Text | .Label | .Markdown | .Code => {
+            let txt = node_text(w, id)
+            let sz = n.num(.Size) ?? 14.0
+            let leading = n.num(.Leading) ?? 1.4
+            let char_w = sz * 0.56
+            let raw_w = txt.len().to_f64() * char_w + pl + pr
+            let box_w = ew ?? (if dim_is_fill(n, .W) { avail_w } else { std.num.min<f64>(raw_w, avail_w) })
+            let inner_w = std.num.max<f64>(box_w - pl - pr, sz)
+            let lines_est = if txt.len() == 0 { 1.0 } else { std.num.max<f64>(1.0, ((txt.len().to_f64() * char_w) / inner_w + 0.999).to_i64().to_f64()) }
+            let cap = n.num(.Lines)
+            let shown_lines = match cap { .Some(c) => if c > 0.0 { std.num.min<f64>(lines_est, c) } else { lines_est }, .None => lines_est }
+            let box_h = eh ?? (shown_lines * sz * leading + pt + pb)
+            (box_w, box_h)
+        }
+        .Icon => {
+            let sz = n.num(.Size) ?? 18.0
+            (ew ?? sz, eh ?? sz)
+        }
+        .Entry => {
+            let sz = n.num(.Size) ?? 14.0
+            let lines = n.num(.Lines) ?? 1.0
+            (ew ?? std.num.min<f64>(avail_w, 240.0), eh ?? std.num.max<f64>(34.0, lines * sz * 1.4 + 14.0))
+        }
+        .Trusted => (ew ?? 120.0, eh ?? 36.0),
+        .Image => (ew ?? std.num.min<f64>(avail_w, 200.0), eh ?? 120.0),
+        .Draw => (ew ?? 320.0, eh ?? 160.0),
+        .Space => (ew ?? 0.0, eh ?? 0.0),
+        .Row => {
+            let sum_w: f64 = 0.0
+            let max_h: f64 = 0.0
+            let inner = std.num.max<f64>(avail_w - pl - pr, 0.0)
+            for i in 0u64..n.kids.len() {
+                let (cw, ch) = estimate_size(w, n.kids[i], inner)
+                sum_w += cw
+                if i > 0u64 { sum_w += gx }
+                if ch > max_h { max_h = ch }
+            }
+            let rw = ew ?? (if dim_is_fill(n, .W) { avail_w } else { sum_w + pl + pr })
+            let rh = eh ?? (max_h + pt + pb)
+            (rw, rh)
+        }
+        .Col | .Page | .Scroll | .List | .Stack | .Layer => {
+            let max_w: f64 = 0.0
+            let sum_h: f64 = 0.0
+            let inner = std.num.max<f64>((ew ?? avail_w) - pl - pr, 0.0)
+            for i in 0u64..n.kids.len() {
+                let (cw, ch) = estimate_size(w, n.kids[i], inner)
+                if cw > max_w { max_w = cw }
+                if n.kind == .Stack {
+                    if ch > sum_h { sum_h = ch }
+                } else {
+                    sum_h += ch
+                    if i > 0u64 { sum_h += gy }
+                }
+            }
+            let default_fill = n.kind == .Page || n.kind == .Scroll || n.kind == .List || dim_is_fill(n, .W)
+            let rw = ew ?? (if default_fill { avail_w } else { max_w + pl + pr })
+            let rh = eh ?? (sum_h + pt + pb)
+            (rw, rh)
+        }
+        .Grid => {
+            let cols = (n.num(.Cols) ?? 0.0).to_i64()
+            let inner = std.num.max<f64>((ew ?? avail_w) - pl - pr, 0.0)
+            let col_count = if cols > 0 { cols } else {
+                let mc = n.num(.MinCol) ?? 200.0
+                std.num.max<i64>(1, ((inner + gx) / std.num.max<f64>(mc + gx, 1.0)).to_i64())
+            }
+            let cell_w = (inner - gx * (col_count - 1).to_f64()) / col_count.to_f64()
+            let rows_n = if n.kids.len() == 0u64 { 0 } else { (n.kids.len().to_i64() + col_count - 1) / col_count }
+            let row_h = 44.0
+            for k in n.kids { let (_, ch) = estimate_size(w, k, cell_w); if ch > row_h { row_h = ch } }
+            (ew ?? avail_w, eh ?? (rows_n.to_f64() * row_h + std.num.max<i64>(0, rows_n - 1).to_f64() * gy + pt + pb))
+        }
+        _ => (ew ?? 0.0, eh ?? 0.0),
+    }
+    let final_w = match n.num(.MinW) { .Some(mw) => std.num.max<f64>(iw, mw), .None => iw }
+    final_w = match n.num(.MaxW) { .Some(mw) => std.num.min<f64>(final_w, mw), .None => final_w }
+    let final_h = match n.num(.MinH) { .Some(mh) => std.num.max<f64>(ih, mh), .None => ih }
+    final_h = match n.num(.MaxH) { .Some(mh) => std.num.min<f64>(final_h, mh), .None => final_h }
+    (final_w, final_h)
+}
+
+priv fn layout_subtree(
+    w: stage.World, id: u32, ox: f64, oy: f64, avail_w: f64, avail_h: f64,
+    parent_bg: u32, parent_fg: u32, in_scroll_x: bool, in_clip: bool, mut st: EvalState
+) {
+    let n = w.node(id)
+    if n.kind == .Run { return }
+    st.node_count += 1
+    let (est_w, est_h) = estimate_size(w, id, avail_w)
+    let bx = match n.num(.X) { .Some(px) => ox + px, .None => ox }
+    let by = match n.num(.Y) { .Some(py) => oy + py, .None => oy }
+    let bw = if n.kind == .Page { avail_w } else { est_w }
+    let bh = if n.kind == .Page { avail_h } else { est_h }
+    let own_bg = n.ink(.Bg)
+    let eff_bg = match own_bg { .Some(ink) => alpha_over(ink, parent_bg), .None => parent_bg }
+    let own_fg = n.ink(.Color)
+    let eff_fg = own_fg ?? parent_fg
+    let txt = node_text(w, id)
+    let lbl = node_label(w, id)
+    let inter = is_interactive(n)
+    let font_size = n.num(.Size) ?? 14.0
+    let bold = (n.num(.Weight) ?? 400.0) >= 600.0
+    let lines_cap = (n.num(.Lines) ?? 0.0).to_i64()
+    let clip = n.has(.Clip)
+    let scrollable = n.kind == .Scroll || n.kind == .List
+    let scroll_x = in_scroll_x || (n.kind == .Scroll && (n.word(.Dir) == "x" || n.word(.Dir) == "both"))
+    if inter { st.interactive_count += 1 }
+    if is_content(n.kind) && (txt.len() > 0 || n.kind != .Text) { st.content_count += 1 }
+
+    let box = LayoutBox {
+        id, kind: n.kind, label: lbl.clone(), text: txt.clone(),
+        x: bx, y: by, w: bw, h: bh, bg: own_bg, effective_bg: eff_bg,
+        fg: eff_fg, has_fg: own_fg is .Some(_) || n.kind == .Text || n.kind == .Label || n.kind == .Entry,
+        border: n.ink(.Border), radius: n.num(.Radius) ?? 0.0,
+        font_size, bold, lines_cap, clip: clip || in_clip, interactive: inter,
+        scrollable, has_explicit_w: dim_explicit(n, .W) is .Some(_), has_explicit_h: dim_explicit(n, .H) is .Some(_),
+    }
+
+    check_node_issues(n, box, avail_h, scroll_x, in_clip, mut st)
+    if st.boxes.len() < 800 { st.boxes.push(box) }
+
+    if n.kind == .Text || n.kind == .Draw { return }
+    let (pt, pr, pb, pl) = padding_of(n)
+    let (gx, gy) = gap_of(n)
+    let inner_x = bx + pl
+    let inner_y = by + pt
+    let inner_w = std.num.max<f64>(bw - pl - pr, 0.0)
+    let inner_h = std.num.max<f64>(bh - pt - pb, 0.0)
+    let next_clip = in_clip || clip
+
+    if n.kind == .Row {
+        let wrap = n.has(.Wrap)
+        let cx = inner_x
+        let cy = inner_y
+        let row_h = 0.0
+        let total_w = 0.0
+        let grow_count: u64 = 0
+        for k in n.kids { if w.node(k).has(.Grow) { grow_count += 1 } }
+        let fixed_w = 0.0
+        for i in 0u64..n.kids.len() {
+            let kn = w.node(n.kids[i])
+            if !kn.has(.Grow) { fixed_w += estimate_size(w, n.kids[i], inner_w).0 }
+            if i > 0u64 { fixed_w += gx }
+        }
+        let grow_w = if grow_count > 0u64 && inner_w > fixed_w { (inner_w - fixed_w) / grow_count.to_f64() } else { 0.0 }
+
+        for i in 0u64..n.kids.len() {
+            let kid = n.kids[i]
+            let kn = w.node(kid)
+            let (kw, kh) = estimate_size(w, kid, if kn.has(.Grow) && grow_w > 0.0 { grow_w } else { inner_w })
+            let use_w = if kn.has(.Grow) && grow_w > 0.0 { grow_w } else { kw }
+            if wrap && cx > inner_x && cx + use_w > inner_x + inner_w + 1.0 {
+                cx = inner_x
+                cy += row_h + gy
+                row_h = 0.0
+            }
+            layout_subtree(w, kid, cx, cy, use_w, inner_h, eff_bg, eff_fg, scroll_x, next_clip, mut st)
+            cx += use_w + gx
+            total_w = cx - inner_x - gx
+            if kh > row_h { row_h = kh }
+        }
+        if !wrap && !scroll_x && n.kids.len() > 1u64 && total_w > st.vw + 1.0 {
+            add_issue(mut st.issues, VisualIssue {
+                kind: "overflow",
+                severity: "error",
+                viewport: st.viewport.clone(),
+                node: lbl,
+                detail: "Row children width (${total_w.to_i64()}pt) exceeds ${st.viewport} viewport (${st.vw.to_i64()}pt) without wrap or horizontal Scroll",
+                hint: "Add `wrap` to the <Row>, switch to <Col> when `screen.narrow`, or wrap in <Scroll dir=\"x\">.",
+            })
+        }
+    } else if n.kind == .Grid {
+        let cols = (n.num(.Cols) ?? 0.0).to_i64()
+        let col_count = if cols > 0 { cols } else {
+            let mc = n.num(.MinCol) ?? 200.0
+            std.num.max<i64>(1, ((inner_w + gx) / std.num.max<f64>(mc + gx, 1.0)).to_i64())
+        }
+        let cell_w = (inner_w - gx * (col_count - 1).to_f64()) / col_count.to_f64()
+        for i in 0u64..n.kids.len() {
+            let c = i.to_i64() % col_count
+            let r = i.to_i64() / col_count
+            let cx = inner_x + c.to_f64() * (cell_w + gx)
+            let cy = inner_y + r.to_f64() * (56.0 + gy)
+            layout_subtree(w, n.kids[i], cx, cy, cell_w, inner_h, eff_bg, eff_fg, scroll_x, next_clip, mut st)
+        }
+    } else if n.kind == .Stack {
+        for kid in n.kids {
+            layout_subtree(w, kid, inner_x, inner_y, inner_w, inner_h, eff_bg, eff_fg, scroll_x, next_clip, mut st)
+        }
+    } else {
+        let cy = inner_y
+        for i in 0u64..n.kids.len() {
+            let kid = n.kids[i]
+            let (_, kh) = estimate_size(w, kid, inner_w)
+            layout_subtree(w, kid, inner_x, cy, inner_w, inner_h, eff_bg, eff_fg, scroll_x, next_clip, mut st)
+            cy += kh + gy
+        }
+    }
+}
+
+priv fn check_node_issues(n: stage.Node, b: LayoutBox, avail_h: f64, scroll_x: bool, in_clip: bool, mut st: EvalState) {
+    // 1. Overflow: element extends past horizontal viewport without horizontal scroll.
+    if n.kind != .Page && !scroll_x && (b.x + b.w > st.vw + 1.0 || (b.has_explicit_w && b.w > st.vw + 1.0)) {
+        add_issue(mut st.issues, VisualIssue {
+            kind: "overflow",
+            severity: "error",
+            viewport: st.viewport.clone(),
+            node: b.label.clone(),
+            detail: "${stage.kind_word(b.kind)} extends to x=${(b.x + b.w).to_i64()}pt (width ${b.w.to_i64()}pt), overflowing ${st.vw.to_i64()}pt viewport",
+            hint: "Use `w=\"fill\"`, responsive width for `screen.narrow`, or `maxW` instead of a fixed width wider than the screen.",
+        })
+    }
+
+    // 2. Zero-size interactive elements (and tiny touch targets on phone).
+    if b.interactive {
+        if b.w <= 0.5 || b.h <= 0.5 {
+            add_issue(mut st.issues, VisualIssue {
+                kind: "zero_size_interactive",
+                severity: "error",
+                viewport: st.viewport.clone(),
+                node: b.label.clone(),
+                detail: "Interactive ${stage.kind_word(b.kind)} has zero size (${b.w.to_i64()}x${b.h.to_i64()}pt) and cannot be tapped",
+                hint: "Give the interactive element visible content, padding, or explicit `w`/`h`.",
+            })
+        } else if st.viewport == "phone" && (b.w < 24.0 || b.h < 24.0) {
+            add_issue(mut st.issues, VisualIssue {
+                kind: "zero_size_interactive",
+                severity: "warn",
+                viewport: st.viewport.clone(),
+                node: b.label.clone(),
+                detail: "Interactive ${stage.kind_word(b.kind)} is very small on phone (${b.w.to_i64()}x${b.h.to_i64()}pt)",
+                hint: "Increase touch target size to at least 36-40pt on narrow screens.",
+            })
+        }
+    }
+
+    // 3. Text clipping: clipped box or strict lines limit truncating significant text, or height smaller than font size.
+    if (b.kind == .Text || b.kind == .Label) && b.text.len() > 0 {
+        let char_w = b.font_size * 0.56
+        let chars_per_line = std.num.max<f64>(1.0, b.w / std.num.max<f64>(char_w, 1.0))
+        let est_lines = b.text.len().to_f64() / chars_per_line
+        if (b.has_explicit_h && b.h < b.font_size * 0.9) || (in_clip && avail_h > 0.0 && avail_h < b.font_size * 0.9) {
+            let eff_h = if b.has_explicit_h { b.h } else { avail_h }
+            add_issue(mut st.issues, VisualIssue {
+                kind: "text_clipping",
+                severity: "warn",
+                viewport: st.viewport.clone(),
+                node: b.label.clone(),
+                detail: "Text height (${eff_h.to_i64()}pt) is smaller than its font size (${b.font_size.to_i64()}pt)",
+                hint: "Remove the fixed `h` or increase it to fit at least one line of text.",
+            })
+        } else if (b.lines_cap > 0 && est_lines > b.lines_cap.to_f64() * 1.8) || (in_clip && b.has_explicit_w && est_lines > 2.0 && b.h < est_lines * b.font_size * 1.2) {
+            add_issue(mut st.issues, VisualIssue {
+                kind: "text_clipping",
+                severity: "warn",
+                viewport: st.viewport.clone(),
+                node: b.label.clone(),
+                detail: "Text \"${clip(b.text, 36)}\" likely clips in ${b.w.to_i64()}x${b.h.to_i64()}pt${if b.lines_cap > 0 { " (lines=${b.lines_cap})" } else { "" }}",
+                hint: "Widen the container, allow more lines, or shorten the label.",
+            })
+        }
+    }
+
+    // 4. Low contrast hints (WCAG 2.1 contrast ratio).
+    if (b.kind == .Text || b.kind == .Label || b.kind == .Entry) && b.text.len() > 0 {
+        let blended_fg = alpha_over(b.fg, b.effective_bg)
+        let ratio = contrast_ratio(blended_fg, b.effective_bg)
+        let large = b.font_size >= 18.0 || (b.bold && b.font_size >= 14.0)
+        let need: f32 = if large { 3.0 } else { 4.5 }
+        if ratio < need {
+            let tenths = (ratio * 10.0 + 0.5).to_i64()
+            add_issue(mut st.issues, VisualIssue {
+                kind: "low_contrast",
+                severity: "warn",
+                viewport: st.viewport.clone(),
+                node: b.label.clone(),
+                detail: "Low contrast ${tenths / 10}.${tenths % 10}:1 (need >= ${if large { "3.0" } else { "4.5" }}:1) for ${hex_rgb(blended_fg)} on ${hex_rgb(b.effective_bg)}",
+                hint: "Use higher-contrast style tokens (such as `text` or `onAccent`) against this background.",
+            })
+        }
+    }
+}
+
+priv fn add_issue(mut out: Vec<VisualIssue>, issue: VisualIssue) {
+    if out.len() >= 30 { return }
+    for x in out { if x.kind == issue.kind && x.viewport == issue.viewport && x.node == issue.node && x.detail == issue.detail { return } }
+    out.push(issue.clone())
+}
+
+// --- Color & WCAG 2.1 contrast math ---
+
+priv fn chan(ink: u32, shift: u32) -> f32 { ((ink >> shift) & 0xFFu32).to_f32() / 255.0 }
+
+/// Alpha-composites foreground `fg` (`0xrrggbbaa`) over opaque background `bg` (`0xrrggbbaa`).
+priv fn alpha_over(fg: u32, bg: u32) -> u32 {
+    let a = chan(fg, 0u32)
+    if a >= 0.999 { return fg | 0xFFu32 }
+    let r = (chan(fg, 24u32) * a + chan(bg, 24u32) * (1.0 - a)) * 255.0 + 0.5
+    let g = (chan(fg, 16u32) * a + chan(bg, 16u32) * (1.0 - a)) * 255.0 + 0.5
+    let b = (chan(fg, 8u32) * a + chan(bg, 8u32) * (1.0 - a)) * 255.0 + 0.5
+    ((r.to_u32() & 0xFFu32) << 24u32) | ((g.to_u32() & 0xFFu32) << 16u32) | ((b.to_u32() & 0xFFu32) << 8u32) | 0xFFu32
+}
+
+priv fn linearize(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv fn rel_luminance(ink: u32) -> f32 {
+    0.2126 * linearize(chan(ink, 24u32)) + 0.7152 * linearize(chan(ink, 16u32)) + 0.0722 * linearize(chan(ink, 8u32))
+}
+
+/// WCAG 2.1 contrast ratio between two opaque `0xrrggbbaa` colors.
+pub fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let la = rel_luminance(a)
+    let lb = rel_luminance(b)
+    let hi = if la > lb { la } else { lb }
+    let lo = if la > lb { lb } else { la }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+priv fn hex_rgb(ink: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for shift in [28u32, 24u32, 20u32, 16u32, 12u32, 8u32] {
+        let nib = ((ink >> shift) & 0xFu32).to_u64()
+        out.push(digits[nib..nib + 1])
+    }
+    out
+}
+
+// --- Deterministic SVG artifact renderer ---
+
+priv fn svg_escape(raw: str) -> str {
+    raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn render_svg(width: f64, height: f64, page_bg: u32, boxes: Vec<LayoutBox>) -> str {
+    let w_i = width.to_i64()
+    let h_i = height.to_i64()
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$w_i\" height=\"$h_i\" viewBox=\"0 0 $w_i $h_i\">"
+    out.push("<rect x=\"0\" y=\"0\" width=\"$w_i\" height=\"$h_i\" fill=\"${hex_rgb(page_bg)}\"/>")
+    for b in boxes {
+        if b.kind == .Page || b.w <= 0.0 || b.h <= 0.0 { continue }
+        let x = b.x.to_i64()
+        let y = b.y.to_i64()
+        let bw = b.w.to_i64()
+        let bh = b.h.to_i64()
+        let rx = b.radius.to_i64()
+        if b.bg is .Some(_) || b.border is .Some(_) {
+            let fill = match b.bg { .Some(ink) => hex_rgb(alpha_over(ink, b.effective_bg)), .None => "none" }
+            let stroke = match b.border { .Some(ink) => " stroke=\"${hex_rgb(ink)}\" stroke-width=\"1\"", .None => "" }
+            out.push("<rect x=\"$x\" y=\"$y\" width=\"$bw\" height=\"$bh\" rx=\"$rx\" fill=\"$fill\"$stroke/>")
+        }
+        if (b.kind == .Text || b.kind == .Label || b.kind == .Entry || b.kind == .Trusted) && b.text.len() > 0 {
+            let fs = b.font_size.to_i64()
+            let ty = y + fs + 2
+            let fill = hex_rgb(alpha_over(b.fg, b.effective_bg))
+            let weight = if b.bold { " font-weight=\"600\"" } else { "" }
+            out.push("<text x=\"${x + 2}\" y=\"$ty\" font-size=\"$fs\" font-family=\"sans-serif\" fill=\"$fill\"$weight>${svg_escape(clip(b.text, 80))}</text>")
+        }
+    }
+    out.push("</svg>")
+    out
+}
+
+// --- Structured JSON encoding ---
+
+priv fn visual_report_json(r: VisualReport) -> std.json.Value {
+    let o = std.json.object()
+    o.push("path", text(r.path))
+    o.push("style", text(r.style))
+    o.push("ok", flag(r.ok))
+    o.push("issue_count", std.json.Value.from_u64(r.issue_count))
+    let vps: Vec<std.json.Value> = []
+    for vp in r.viewports {
+        let vo = std.json.object()
+        vo.push("name", text(vp.name))
+        vo.push("width", num(vp.width.to_i64()))
+        vo.push("height", num(vp.height.to_i64()))
+        vo.push("node_count", std.json.Value.from_u64(vp.node_count))
+        vo.push("interactive_count", std.json.Value.from_u64(vp.interactive_count))
+        vo.push("content_count", std.json.Value.from_u64(vp.content_count))
+        if vp.error.len() > 0 { vo.push("error", text(vp.error)) }
+        if vp.outline.len() > 0 { vo.push("outline", text(clip(vp.outline, 4000))) }
+        let iss: Vec<std.json.Value> = []
+        for i in vp.issues {
+            let io = std.json.object()
+            io.push("kind", text(i.kind))
+            io.push("severity", text(i.severity))
+            io.push("viewport", text(i.viewport))
+            io.push("node", text(i.node))
+            io.push("detail", text(i.detail))
+            io.push("hint", text(i.hint))
+            iss.push(io.finish())
+        }
+        vo.push("issues", list_of(iss))
+        if vp.svg.len() > 0 { vo.push("svg", text(clip(vp.svg, 20_000))) }
+        vps.push(vo.finish())
+    }
+    o.push("viewports", list_of(vps))
+    o.finish()
+}

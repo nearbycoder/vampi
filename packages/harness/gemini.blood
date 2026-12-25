@@ -1,0 +1,165 @@
+/// Gemini CLI (`gemini`): Google's documented headless CLI (`--output-format stream-json`).
+/// Follows provider boundaries: runs the person's installed `gemini` binary, never touches
+/// credentials, passes Vampi's MCP token via `$VAMPI_MCP_TOKEN` in `.gemini/settings.json`
+/// rather than argv, and confines tools to Vampi's MCP server.
+namespace harness
+
+priv struct Gemini {
+    turn: Turn = Turn {},
+    out: Vec<str> = [],
+    closed_input: bool = false,
+}
+
+/// Command-line arguments for Gemini CLI headless streaming mode. Holds no secrets.
+priv fn gemini_arguments(job: Job) -> Vec<str> {
+    let out: Vec<str> = ["--output-format", "stream-json"]
+    if !job.model.is_empty() { out.push("--model"); out.push(job.model.clone()) }
+    if !job.session.is_empty() { out.push("--resume"); out.push(job.session.clone()) }
+    let full = if job.system.is_empty() { job.prompt.clone() } else { "${job.system}\n\n${job.prompt}" }
+    out.push("-p")
+    out.push(full)
+    out
+}
+
+/// Writes `.gemini/settings.json` in `cwd` so Gemini CLI only connects to Vampi's MCP server
+/// and resolves `$VAMPI_MCP_TOKEN` from the process environment (never on argv).
+priv fn gemini_settings_json(mcp_url: str) -> str {
+    let server = obj([
+        ("httpUrl", s(mcp_url)),
+        ("headers", obj([("Authorization", s("Bearer $${VAMPI_MCP_TOKEN}"))])),
+        ("trust", yes()),
+    ])
+    let cfg = obj([
+        ("_vampi_note", s("Written by Vampi: agents here may use only Vampi's tools.")),
+        ("tools", obj([("core", array([]))])),
+        ("mcpServers", obj([("vampi", server)])),
+    ])
+    cfg.encode()
+}
+
+priv fn gemini_start(job: Job) -> Gemini {
+    let _ = job
+    Gemini {}
+}
+
+/// Parses one NDJSON line from `gemini --output-format stream-json`.
+priv fn gemini_line(mut g: Gemini, line: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    if g.turn.end is .Some(_) { return out }
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return out }
+    let v = std.json.Value.parse(trimmed) ?? std.json.Value.Null
+    if !v.is_object() { return out }
+    match text(v, "type") {
+        "init" => {
+            let sid = text(v, "session_id")
+            if !sid.is_empty() { out.push(.Session { id: sid }) }
+        }
+        "thought" | "thinking" => {
+            let delta = text(v, "content")
+            if delta.is_empty() { delta = text(v, "delta") }
+            think(delta, mut out)
+        }
+        "message" => {
+            let role = text(v, "role")
+            if role == "assistant" || role == "model" {
+                let content = text(v, "content")
+                if !content.is_empty() { say(mut g.turn, content, mut out) }
+            }
+        }
+        "tool_use" => {
+            let id = text(v, "tool_id")
+            if id.is_empty() { id = text(v, "id") }
+            let name = text(v, "tool_name")
+            if name.is_empty() { name = text(v, "name") }
+            let params = field(v, "parameters")
+            let input = if params.is_null() { field(v, "input").encode() } else { params.encode() }
+            if input == "null" { input = "{}" }
+            tool(mut g.turn, id, tool_name(name), "running", input, "", mut out)
+        }
+        "tool_result" => {
+            let id = text(v, "tool_id")
+            if id.is_empty() { id = text(v, "id") }
+            let st = lower(text(v, "status"))
+            let failed = st == "error" || st == "failed" || truth(v, "is_error")
+            let output = tool_text(field(v, "output"))
+            if output.is_empty() { output = tool_text(field(v, "content")) }
+            if output.is_empty() { output = text(field(v, "error"), "message") }
+            tool(mut g.turn, id, "", if failed { "failed" } else { "done" }, "", output, mut out)
+        }
+        "error" => {
+            let msg = text(v, "message")
+            if msg.is_empty() { msg = words(trimmed) }
+            if !msg.is_empty() { g.turn.error = msg.clone() }
+            if lower(text(v, "severity")) != "warning" {
+                g.turn.end = .Some(.Failed { message: if msg.is_empty() { "Gemini CLI error" } else { msg } })
+            }
+        }
+        "result" => {
+            let st = lower(text(v, "status"))
+            if st == "success" || (st.is_empty() && field(v, "error").is_null()) {
+                g.turn.end = .Some(.Done)
+            } else {
+                let msg = text(field(v, "error"), "message")
+                if msg.is_empty() { msg = text(v, "message") }
+                if msg.is_empty() { msg = g.turn.error.clone() }
+                if msg.is_empty() { msg = "Gemini CLI failed" }
+                g.turn.end = .Some(.Failed { message: msg })
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Models offered by Gemini CLI. Parses `--list-models` output if available, otherwise returns
+/// the documented Gemini CLI model catalog.
+priv fn gemini_models(over: || -> bool) -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if over() { return [] }
+    let parsed = gemini_parse_models(printed("gemini", ["--list-models"]))
+    if !parsed.is_empty() { return parsed }
+    gemini_default_models()
+}
+
+/// Parses model lines from `gemini --list-models` (either JSON array/object or line-per-model text).
+priv fn gemini_parse_models(raw: str) -> Vec<Model> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return [] }
+    if trimmed.starts_with("{") || trimmed.starts_with("[") {
+        let v = std.json.Value.parse(trimmed) ?? std.json.Value.Null
+        let items = if v.is_array() {
+            let arr: Vec<std.json.Value> = []
+            for i in 0..v.len() { if v.at_view(i) is .Some(x) { arr.push(x.to_owned()) } }
+            arr
+        } else { list(v, "models") }
+        let out: Vec<Model> = []
+        for m in items {
+            let id = text(m, "id")
+            if id.is_empty() { id = text(m, "name") }
+            if id.starts_with("models/") { id = id[7..id.len()].clone() }
+            if id.is_empty() { continue }
+            let name = text(m, "displayName")
+            if name.is_empty() { name = id.clone() }
+            out.push(Model { id, name, about: text(m, "description"), efforts: [], effort: "" })
+        }
+        return out
+    }
+    let out: Vec<Model> = []
+    for line in trimmed.lines() {
+        let l = line.trim()
+        if !l.starts_with("gemini-") { continue }
+        let parts = l.split("\t")
+        let id = parts[0].split(" ")[0].trim()
+        let name = if parts.len() >= 2 && !parts[1].trim().is_empty() { parts[1].trim() } else { id.clone() }
+        out.push(Model { id, name, about: "Gemini CLI model", efforts: [], effort: "" })
+    }
+    out
+}
+
+priv fn gemini_default_models() -> Vec<Model> {
+    [
+        Model { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", about: "Most capable Gemini reasoning and coding model", efforts: [], effort: "" },
+        Model { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", about: "Fast everyday Gemini model", efforts: [], effort: "" },
+        Model { id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite", about: "Lightest and fastest Gemini model", efforts: [], effort: "" },
+    ]
+}

@@ -1,0 +1,200 @@
+/// LM Studio: local OpenAI-compatible model server (`http://127.0.0.1:1234`).
+/// Passive health check uses `GET /v1/models`; turns stream `/v1/chat/completions`
+/// SSE events with incremental tool call reassembly and execute tools via Vampi's MCP server.
+namespace harness
+
+priv const LMSTUDIO_DEFAULT_HOST: str = "http://127.0.0.1:1234"
+
+/// An incremental streamed OpenAI tool call accumulated across SSE delta chunks.
+priv struct StreamTool { index: i64, id: str = "", name: str = "", args: str = "" }
+
+/// Streaming state for one LM Studio `/v1/chat/completions` SSE response.
+priv struct LmStudio {
+    job: Job,
+    turn: Turn = Turn {},
+    out: Vec<str> = [],
+    text_buf: str = "",
+    stream_tools: Vec<StreamTool> = [],
+    pending_tools: Vec<PendingCall> = [],
+    done: bool = false,
+}
+
+/// Base URL of the local LM Studio server, from `LMSTUDIO_HOST` or `http://127.0.0.1:1234`.
+priv fn lmstudio_host() -> str needs { std.sys.Env } {
+    let raw = (std.sys.Env.var("LMSTUDIO_HOST") ?? "").trim()
+    normalize_local_url(raw, LMSTUDIO_DEFAULT_HOST)
+}
+
+/// Passive `GET /v1/models` check against LM Studio's local server.
+priv fn lmstudio_probe_http() -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    local_http_get("${lmstudio_host()}/v1/models", "3")
+}
+
+/// Models discovered from LM Studio's `GET /v1/models`.
+priv fn lmstudio_models(over: || -> bool) -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if over() { return [] }
+    let (ok, body) = local_http_get("${lmstudio_host()}/v1/models", "5")
+    if !ok { return [] }
+    lmstudio_parse_models(body)
+}
+
+/// Parses OpenAI-compatible `GET /v1/models` JSON into `Vec<Model>`.
+priv fn lmstudio_parse_models(raw: str) -> Vec<Model> {
+    let v = std.json.Value.parse(raw) ?? std.json.Value.Null
+    let out: Vec<Model> = []
+    for m in list(v, "data") {
+        let id = text(m, "id")
+        if id.is_empty() { continue }
+        let owner = text(m, "owned_by")
+        let about = if owner.is_empty() || owner == "organization_owner" { "Local LM Studio model" } else { owner }
+        out.push(Model { id: id.clone(), name: id, about, efforts: [], effort: "" })
+    }
+    out
+}
+
+priv fn lmstudio_start(job: Job) -> LmStudio {
+    let l = LmStudio { job: job.clone() }
+    let msgs = local_initial_messages(job.system, job.prompt)
+    l.out.push(lmstudio_request_body(job.model, msgs, []))
+    l
+}
+
+priv fn lmstudio_arguments() -> Vec<str> needs { std.sys.Env } {
+    ["-q", "-N", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "-H", "User-Agent: vampi", "${lmstudio_host()}/v1/chat/completions", "--data-binary", "@-"]
+}
+
+/// Builds an OpenAI-compatible `/v1/chat/completions` streaming request payload.
+priv fn lmstudio_request_body(model: str, messages: Vec<std.json.Value>, tools: Vec<std.json.Value>) -> str {
+    let fields: Vec<(str, std.json.Value)> = [
+        ("model", s(model)),
+        ("messages", array(messages)),
+        ("stream", yes()),
+    ]
+    if !tools.is_empty() { fields.push(("tools", array(tools))) }
+    obj(fields).encode()
+}
+
+/// Parses one SSE line (`data: {...}` or `data: [DONE]`) or raw error JSON from LM Studio.
+priv fn lmstudio_line(mut l: LmStudio, line: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    if l.turn.end is .Some(_) { return out }
+    let trimmed = line.trim()
+    if trimmed.is_empty() || trimmed.starts_with(":") { return out }
+    let payload = if trimmed.starts_with("data:") { trimmed[5..trimmed.len()].trim() } else { trimmed.clone() }
+    if payload == "[DONE]" {
+        lmstudio_finalize_tools(mut l, mut out)
+        l.done = true
+        if l.pending_tools.is_empty() { l.turn.end = .Some(.Done) }
+        return out
+    }
+    let v = std.json.Value.parse(payload) ?? std.json.Value.Null
+    if !v.is_object() { return out }
+    let err = field(v, "error")
+    if !err.is_null() {
+        let msg = words(payload)
+        l.turn.error = msg.clone()
+        l.turn.end = .Some(.Failed { message: msg })
+        return out
+    }
+    for choice in list(v, "choices") {
+        let delta = field(choice, "delta")
+        let reasoning = text(delta, "reasoning_content")
+        if reasoning.is_empty() { reasoning = text(delta, "reasoning") }
+        if !reasoning.is_empty() { think(reasoning, mut out) }
+        let content = text(delta, "content")
+        if !content.is_empty() {
+            l.text_buf.push(content)
+            say(mut l.turn, content, mut out)
+        }
+        for tc in list(delta, "tool_calls") {
+            let idx = field(tc, "index").as_i64() ?? l.stream_tools.len().to_i64()
+            let at = l.stream_tools.len()
+            for i in 0..l.stream_tools.len() { if l.stream_tools[i].index == idx { at = i } }
+            if at == l.stream_tools.len() { l.stream_tools.push(StreamTool { index: idx }) }
+            let id = text(tc, "id")
+            if !id.is_empty() { l.stream_tools[at].id = id }
+            let f = field(tc, "function")
+            let name = text(f, "name")
+            if !name.is_empty() { l.stream_tools[at].name.push(name) }
+            let args = text(f, "arguments")
+            if !args.is_empty() { l.stream_tools[at].args.push(args) }
+            if !l.stream_tools[at].name.is_empty() {
+                let tid = if l.stream_tools[at].id.is_empty() { "lms-tc-$idx" } else { l.stream_tools[at].id.clone() }
+                tool(mut l.turn, tid, tool_name(l.stream_tools[at].name), "running", "", "", mut out)
+            }
+        }
+        let finish = text(choice, "finish_reason")
+        if finish == "tool_calls" {
+            lmstudio_finalize_tools(mut l, mut out)
+            l.done = true
+        } else if finish == "stop" || finish == "length" {
+            lmstudio_finalize_tools(mut l, mut out)
+            l.done = true
+            if l.pending_tools.is_empty() { l.turn.end = .Some(.Done) }
+        }
+    }
+    out
+}
+
+/// Moves reassembled streamed tool calls into `pending_tools` and emits their full input JSON.
+priv fn lmstudio_finalize_tools(mut l: LmStudio, mut out: Vec<Event>) {
+    if l.stream_tools.is_empty() { return }
+    for st in l.stream_tools {
+        if st.name.is_empty() { continue }
+        let id = if st.id.is_empty() { "lms-tc-${st.index}" } else { st.id.clone() }
+        let args = if st.args.trim().is_empty() { "{}" } else { st.args.clone() }
+        l.pending_tools.push(PendingCall { id: id.clone(), name: st.name.clone(), args: args.clone() })
+        tool(mut l.turn, id, tool_name(st.name), "running", args, "", mut out)
+    }
+    l.stream_tools.clear()
+}
+
+/// Drives a complete LM Studio turn with streaming SSE and multi-round MCP tool execution.
+priv fn lmstudio_drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Control) -> Event needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(curl) = std.sys.which("curl", .BinaryOnly) else { return .Failed { message: "LM Studio needs `curl` on this machine" } }
+    let model = job.model.clone()
+    if model.is_empty() {
+        let found = lmstudio_models({ || is_stopped(control, job.chat) })
+        if found.is_empty() { return .Failed { message: "LM Studio is not running or has no loaded models at ${lmstudio_host()}." } }
+        model = found[0].id.clone()
+    }
+    let session = if job.session.is_empty() { "lmstudio-${job.chat}" } else { job.session.clone() }
+    let _ = events.send((job.chat.clone(), .Session { id: session }))
+    let tools = mcp_fetch_tools(curl, job)
+    let messages = local_initial_messages(job.system, job.prompt)
+    let url = "${lmstudio_host()}/v1/chat/completions"
+    for _round in 0..MAX_LOCAL_ROUNDS {
+        if is_stopped(control, job.chat) { return .Done }
+        let body = lmstudio_request_body(model, messages.clone(), tools.clone())
+        let state = LmStudio { job: job.clone() }
+        let err = stream_http_post(curl, url, body, job.chat, control, { line =>
+            let evs = lmstudio_line(mut state, line)
+            for e in evs { let _ = events.send((job.chat.clone(), e.clone())) }
+            state.turn.end is .Some(_)
+        })
+        if is_stopped(control, job.chat) { return .Done }
+        if !err.is_empty() { return .Failed { message: err } }
+        if state.turn.end is .Some(end) { return end.clone() }
+        if !state.stream_tools.is_empty() {
+            let extra: Vec<Event> = []
+            lmstudio_finalize_tools(mut state, mut extra)
+            for e in extra { let _ = events.send((job.chat.clone(), e.clone())) }
+        }
+        if state.pending_tools.is_empty() { return .Done }
+        let tc_json: Vec<std.json.Value> = []
+        for pc in state.pending_tools {
+            tc_json.push(obj([("id", s(pc.id)), ("type", s("function")), ("function", obj([("name", s(pc.name)), ("arguments", s(pc.args))]))]))
+        }
+        messages.push(obj([("role", s("assistant")), ("content", s(state.text_buf)), ("tool_calls", array(tc_json))]))
+        for pc in state.pending_tools {
+            if is_stopped(control, job.chat) { return .Done }
+            let (ok, output) = mcp_call_tool(curl, job, pc.name, pc.args)
+            let _ = events.send((job.chat.clone(), .Tool {
+                id: pc.id.clone(), name: tool_name(pc.name), status: if ok { "done" } else { "failed" },
+                input: clip(pc.args), output: clip(output),
+            }))
+            messages.push(obj([("role", s("tool")), ("tool_call_id", s(pc.id)), ("name", s(pc.name)), ("content", s(output))]))
+        }
+    }
+    .Done
+}

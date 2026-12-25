@@ -56,12 +56,14 @@ pub fn run(job: Job, events: std.sync.Sink<(str, Event)>, control: Control) need
 priv fn speaks_acp(agent: str) -> bool { agent == "antigravity" || agent == "opencode" }
 
 priv fn drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Control, mut asks: Vec<str>) -> Event needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if job.agent == "ollama" { return ollama_drive(job, events, control) }
+    if job.agent == "lmstudio" { return lmstudio_drive(job, events, control) }
     let program = ""
     let name = job.agent.clone()
     for a in agents() { if a.0 == job.agent { program = a.1.clone(); name = a.2.clone() } }
     if program.is_empty() { return .Failed { message: "There is no agent named ${job.agent}" } }
     let .Some(path) = locate(program) else { return .Failed { message: "$name is not installed on this machine" } }
-    if !confine(job.agent, job.cwd)? {
+    if !confine_job(job)? {
         return .Failed { message: "${job.cwd} already holds $name settings that are not Vampi's" }
     }
     let fit = fit_of(job, path)
@@ -82,6 +84,7 @@ priv fn drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Control, m
     let round = round_now(control)
     let voice = begin(job, "ask${std.sys.Clock.wall().ns}")
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    if job.agent == "gemini" { child.close_stdin() }
     let (end, _) = turn(Open { child: move child, voice: move voice, chat: job.chat.clone(), fit, round, session: job.session.clone() }, job, events, control, mut asks)
     end
 }
@@ -108,6 +111,9 @@ priv fn arguments(job: Job) -> Vec<str> {
     match job.agent {
         "claude" => claude_arguments(job),
         "codex" => codex_arguments(),
+        "gemini" => gemini_arguments(job),
+        "ollama" => ["-q", "-N", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "-H", "User-Agent: vampi", "$OLLAMA_DEFAULT_HOST/api/chat", "--data-binary", "@-"],
+        "lmstudio" => ["-q", "-N", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "-H", "User-Agent: vampi", "$LMSTUDIO_DEFAULT_HOST/v1/chat/completions", "--data-binary", "@-"],
         // The agent is the one [[limits]] writes. `--sandbox` is a second fence: a name `agy`
         // cannot find falls back to its default agent without an error.
         "antigravity" => ["acp", "--sandbox", "--agent", "vampi"],
@@ -144,13 +150,22 @@ You work in Vampi, software people change by asking. Your tools are those of the
 /// Writes the settings file. `false` when a file of someone else's is in its place.
 priv fn confine(agent: str, cwd: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(file) = limits(agent) else { return true }
-    let path = std.path.join(cwd, file.0)
+    write_confined(cwd, file.0, file.1)?
+}
+
+priv fn confine_job(job: Job) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if job.agent == "gemini" { return write_confined(job.cwd, ".gemini/settings.json", gemini_settings_json(job.mcp_url))? }
+    confine(job.agent, job.cwd)?
+}
+
+priv fn write_confined(cwd: str, rel: str, content: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(cwd, rel)
     if std.sys.Fs.exists(path)? {
         let now = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => "", _ => ? }
         if !now.contains("Written by Vampi") { return false }
     }
     make_dirs(std.path.parent(path) ?? cwd.clone())?
-    std.sys.write_text(path, file.1)?
+    std.sys.write_text(path, content)?
     true
 }
 

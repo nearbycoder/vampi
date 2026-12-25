@@ -23,7 +23,11 @@ priv const FIRST_ANSWER_NS: u64 = 30_000_000_000
 
 /// Agent id, its program and its name.
 priv fn agents() -> Vec<(str, str, str)> {
-    [("claude", "claude", "Claude Code"), ("codex", "codex", "Codex"), ("antigravity", "agy", "Antigravity"), ("opencode", "opencode", "OpenCode")]
+    [
+        ("claude", "claude", "Claude Code"), ("codex", "codex", "Codex"),
+        ("antigravity", "agy", "Antigravity"), ("opencode", "opencode", "OpenCode"),
+        ("ollama", "ollama", "Ollama"), ("lmstudio", "lms", "LM Studio"), ("gemini", "gemini", "Gemini CLI"),
+    ]
 }
 
 pub fn agent_ids() -> Vec<str> { [a.0.clone() for a in agents()] }
@@ -96,13 +100,30 @@ priv fn see(only: str, limit_ns: u64) -> Vec<Probed> needs { std.sys.Process, st
     let _ = std.sys.run_batch_each(asks, 4, mut said, mut progress, |_p: std.sys.BatchProgress, _o: std.sys.Output| -> bool { true })
     let at: u64 = 0
     for x in mut out {
-        if x.path.is_empty() || at >= said.len() { continue }
-        // One that is only slow is there: a busy machine must not make agents disappear.
-        if said[at].status is .Code { code: 0 } { x.version = version_in(said[at].stdout) } else if !said[at].timed_out {
-            let why = reason_in("${said[at].stdout}\n${said[at].stderr}")
-            x.trouble = "${x.name} is at ${x.path} but does not start${if why.is_empty() { "." } else { ": $why" }}"
+        if !x.path.is_empty() && at < said.len() {
+            // One that is only slow is there: a busy machine must not make agents disappear.
+            if said[at].status is .Code { code: 0 } { x.version = version_in(said[at].stdout) } else if !said[at].timed_out {
+                let why = reason_in("${said[at].stdout}\n${said[at].stderr}")
+                x.trouble = "${x.name} is at ${x.path} but does not start${if why.is_empty() { "." } else { ": $why" }}"
+            }
+            at += 1
         }
-        at += 1
+        if x.agent == "ollama" && (x.path.is_empty() || !x.trouble.is_empty()) {
+            let (ok, body) = ollama_probe_http()
+            if ok && (std.json.Value.parse(body) ?? std.json.Value.Null).is_object() {
+                x.path = ollama_host()
+                if x.version.is_empty() { x.version = "local" }
+                x.trouble = ""
+            }
+        } else if x.agent == "lmstudio" {
+            let (ok, body) = lmstudio_probe_http()
+            let v = std.json.Value.parse(body) ?? std.json.Value.Null
+            if ok && v.get_view("data") is .Some(_) {
+                x.path = lmstudio_host()
+                if x.version.is_empty() { x.version = "local" }
+                x.trouble = ""
+            }
+        }
     }
     out
 }
@@ -170,5 +191,12 @@ priv fn model_json(m: Model) -> std.json.Value {
 
 /// Best first. Empty when the agent would not say.
 priv fn models_of(agent: str, control: Control) -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    match agent { "claude" => claude_models({ || control.is_closed() }), "codex" => codex_models({ || control.is_closed() }), _ => acp_models(agent, control) }
+    match agent {
+        "claude" => claude_models({ || control.is_closed() }),
+        "codex" => codex_models({ || control.is_closed() }),
+        "ollama" => ollama_models({ || control.is_closed() }),
+        "lmstudio" => lmstudio_models({ || control.is_closed() }),
+        "gemini" => gemini_models({ || control.is_closed() }),
+        _ => acp_models(agent, control),
+    }
 }

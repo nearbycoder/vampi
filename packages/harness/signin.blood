@@ -51,6 +51,8 @@ priv fn ways(agent: str) -> Vec<Way> {
             // OpenCode takes keys only in a real terminal.
             Way { id: "terminal", name: "Another provider", about: "Run `opencode auth login` in a terminal" },
         ],
+        "gemini" => [Way { id: "terminal", name: "Google account", about: "Run `gemini` in a terminal to sign in" }],
+        "ollama" | "lmstudio" => [],
         _ => [],
     }
 }
@@ -59,6 +61,19 @@ priv fn ways(agent: str) -> Vec<Way> {
 /// task's last fields, with a blank `task` for the last two. An empty object says nothing. The code a
 /// person types arrives through [[Control]] under [[chore_name]].
 priv fn signin(c: Chore, news: std.sync.Sink<News>, control: Control) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if c.agent == "ollama" || c.agent == "lmstudio" {
+        if !is_big(c.task) {
+            if c.task == "usage" { return obj([]) }
+            let now = Standing { account: "in", plan: "Local" }
+            tell(news, c.agent, obj(account_fields(c.agent, now)))
+            return obj([])
+        }
+        let label = if c.agent == "ollama" { "Ollama" } else { "LM Studio" }
+        let last = over_with("$label runs locally and does not need a sign-in.")
+        for k in ["link", "code", "wants_code"] { last.push((k.clone(), .Null)) }
+        for x in account_fields(c.agent, Standing { account: "in", plan: "Local" }) { last.push(x.clone()) }
+        return obj(last)
+    }
     let program = ""
     let name = c.agent.clone()
     for a in agents() { if a.0 == c.agent { program = a.1.clone(); name = a.2.clone() } }
@@ -108,6 +123,11 @@ priv fn account_fields(agent: str, now: Standing) -> Vec<(str, std.json.Value)> 
 /// Asks the vendor's own status command. Its answer also names the person; only the plan is kept.
 priv fn standing(agent: str, path: str) -> Standing needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let unknown = Standing { account: "unknown" }
+    if agent == "ollama" || agent == "lmstudio" { return Standing { account: "in", plan: "Local" } }
+    if agent == "gemini" {
+        let has_key = !(std.sys.Env.var("GEMINI_API_KEY") ?? "").is_empty() || !(std.sys.Env.var("GOOGLE_API_KEY") ?? "").is_empty()
+        return if has_key { Standing { account: "in", plan: "Gemini API key" } } else { unknown }
+    }
     if agent == "codex" {
         let reply = codex_ask("account/read", obj([]), { || false })
         if reply.is_null() { return Standing { account: "" } }
@@ -282,7 +302,10 @@ priv fn sign_in(flow: Flow, method: str, news: std.sync.Sink<News>, control: Con
         for w in all { if w.id == method { way = w.clone(); known = true } }
         if !known { return "${f.name} has no way to sign in called `$method`." }
     }
-    if way.id == "terminal" { return "OpenCode takes other providers' keys only in a terminal. On the machine Vampi runs on, run `opencode auth login`, then come back." }
+    if way.id == "terminal" {
+        if f.agent == "gemini" { return "Gemini CLI signs in interactively. On the machine Vampi runs on, run `gemini` in a terminal to sign in, then come back." }
+        return "OpenCode takes other providers' keys only in a terminal. On the machine Vampi runs on, run `opencode auth login`, then come back."
+    }
     tell(news, f.agent, obj([("step", s("Starting"))]))
     // Someone who is signed in may want another account, and OpenCode has many at once. Then only the
     // program can say when it is done.
@@ -564,6 +587,7 @@ priv fn codex_refusal(why: str) -> str {
 priv fn sign_out(f: Flow, which: str, news: std.sync.Sink<News>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     tell(news, f.agent, obj([("step", s("Signing out"))]))
     let done = match f.agent {
+        "gemini" => return "Sign out of Gemini CLI in a terminal or unset GEMINI_API_KEY.",
         "codex" => {
             let reply = codex_ask("account/logout", .Null, { || false })
             reply.is_object() && field(reply, "error").is_null()
