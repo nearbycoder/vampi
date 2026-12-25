@@ -38,6 +38,24 @@ priv fn recipe_for(agent: str) -> Recipe {
             // The list its install script reads.
             newest: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${if std.os.macos() { "darwin_arm64" } else if windows { "windows_amd64" } else { "linux_amd64" }}.json",
         },
+        "ollama" => Recipe {
+            how: if windows { "winget install Ollama.Ollama" } else { "curl -fsSL https://ollama.com/install.sh | sh" },
+            site: "https://ollama.com",
+            update: [],
+            newest: "",
+        },
+        "lmstudio" => Recipe {
+            how: "Download LM Studio from https://lmstudio.ai and start the local server",
+            site: "https://lmstudio.ai",
+            update: [],
+            newest: "",
+        },
+        "gemini" => Recipe {
+            how: "npm install -g @google/gemini-cli",
+            site: "https://github.com/google-gemini/gemini-cli",
+            update: [],
+            newest: "https://registry.npmjs.org/@google/gemini-cli/latest",
+        },
         _ => Recipe {
             how: if windows { "npm install -g @opencode/cli" } else { "curl -fsSL https://opencode.ai/v2/install | bash" },
             site: "https://opencode.ai/docs",
@@ -261,12 +279,17 @@ priv fn short(line: str) -> str { if line.len() <= 240 { line.clone() } else { "
 priv fn newest_versions(seen: Vec<Probed>) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let .Some(curl) = std.sys.which("curl", .BinaryOnly) else { return [] }
     let asks: Vec<std.sys.Command> = []
+    let asked: Vec<Probed> = []
     for x in seen {
+        let url = recipe_for(x.agent).newest
+        if url.is_empty() { continue }
         let cmd = std.sys.command(curl)
-        cmd.args = ["-q", "-fsSL", "--proto", "=https", "--max-time", "8", "--max-filesize", "1000000", "-A", "vampi", recipe_for(x.agent).newest]
+        cmd.args = ["-q", "-fsSL", "--proto", "=https", "--max-time", "8", "--max-filesize", "1000000", "-A", "vampi", url]
         cmd.timeout_ns = ANSWER_NS
         asks.push(cmd)
+        asked.push(x.clone())
     }
+    if asks.is_empty() { return [] }
     let said: Vec<std.sys.Output> = []
     let progress = std.sys.batch_progress()
     let _ = std.sys.run_batch_each(asks, 4, mut said, mut progress, |_p: std.sys.BatchProgress, _o: std.sys.Output| -> bool { true })
@@ -276,7 +299,7 @@ priv fn newest_versions(seen: Vec<Probed>) -> Vec<(str, str)> needs { std.sys.Pr
         let newest = newest_in(said[i].stdout)
         if newest.is_empty() { continue }
         // Someone on an early version is ahead of the newest one, and has nothing to update to.
-        out.push((seen[i].agent.clone(), if is_older(newest, seen[i].version) { seen[i].version.clone() } else { newest }))
+        out.push((asked[i].agent.clone(), if is_older(newest, asked[i].version) { asked[i].version.clone() } else { newest }))
     }
     out
 }

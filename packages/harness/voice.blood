@@ -5,14 +5,23 @@
 namespace harness
 
 /// Only the field of `agent` is used.
-priv struct Voice { agent: str, claude: Claude = Claude {}, codex: Codex, acp: Acp }
+priv struct Voice { agent: str, claude: Claude = Claude {}, codex: Codex, acp: Acp, ollama: Ollama, lmstudio: LmStudio, gemini: Gemini = Gemini {} }
 
 /// The start of a talk with a program that was just started for `job`. `tag` begins every question id.
 priv fn begin(job: Job, tag: str) -> Voice {
-    let v = Voice { agent: job.agent.clone(), codex: Codex { job: job.clone(), tag: tag.clone() }, acp: Acp { job: job.clone(), tag: tag.clone() } }
+    let v = Voice {
+        agent: job.agent.clone(),
+        codex: Codex { job: job.clone(), tag: tag.clone() },
+        acp: Acp { job: job.clone(), tag: tag.clone() },
+        ollama: Ollama { job: job.clone() },
+        lmstudio: LmStudio { job: job.clone() },
+    }
     match job.agent {
         "claude" => claude_prompt(mut v.claude, job),
         "codex" => v.codex = codex_start(job, tag),
+        "ollama" => v.ollama = ollama_start(job),
+        "lmstudio" => v.lmstudio = lmstudio_start(job),
+        "gemini" => v.gemini = gemini_start(job),
         _ => v.acp = acp_start(job, tag),
     }
     v
@@ -23,6 +32,7 @@ priv fn again(mut v: Voice, job: Job) -> bool {
     match v.agent {
         "claude" => { claude_prompt(mut v.claude, job); true },
         "codex" => { codex_again(mut v.codex, job); true },
+        "ollama" | "lmstudio" | "gemini" => false,
         _ => {
             if !acp_ready(v.acp) { return false }
             acp_next(mut v.acp, job)
@@ -36,6 +46,9 @@ priv fn hear(mut v: Voice, line: str) -> Vec<Event> {
     match v.agent {
         "claude" => claude_line(mut v.claude, line),
         "codex" => codex_line(mut v.codex, line),
+        "ollama" => ollama_line(mut v.ollama, line),
+        "lmstudio" => lmstudio_line(mut v.lmstudio, line),
+        "gemini" => gemini_line(mut v.gemini, line),
         _ => acp_line(mut v.acp, line),
     }
 }
@@ -45,12 +58,22 @@ priv fn outbox(mut v: Voice) -> Vec<str> {
     match v.agent {
         "claude" => std.mem.take(mut v.claude.out),
         "codex" => std.mem.take(mut v.codex.out),
+        "ollama" => std.mem.take(mut v.ollama.out),
+        "lmstudio" => std.mem.take(mut v.lmstudio.out),
+        "gemini" => std.mem.take(mut v.gemini.out),
         _ => std.mem.take(mut v.acp.out),
     }
 }
 
 priv fn turn_of(v: Voice) -> view Turn {
-    match v.agent { "claude" => v.claude.turn, "codex" => v.codex.turn, _ => v.acp.turn }
+    match v.agent {
+        "claude" => v.claude.turn,
+        "codex" => v.codex.turn,
+        "ollama" => v.ollama.turn,
+        "lmstudio" => v.lmstudio.turn,
+        "gemini" => v.gemini.turn,
+        _ => v.acp.turn,
+    }
 }
 
 /// Asks the program to end its turn. `false` when it has no words for that, so it must be ended.
@@ -58,6 +81,7 @@ priv fn hush(mut v: Voice) -> bool {
     match v.agent {
         "claude" => { claude_stop(mut v.claude); true },
         "codex" => codex_cancel(mut v.codex),
+        "ollama" | "lmstudio" | "gemini" => false,
         _ => acp_cancel(mut v.acp),
     }
 }
@@ -65,7 +89,7 @@ priv fn hush(mut v: Voice) -> bool {
 /// The questions a person has not answered yet.
 priv fn open_asks(v: Voice) -> Vec<str> {
     match v.agent {
-        "claude" => [],
+        "claude" | "ollama" | "lmstudio" | "gemini" => [],
         "codex" => [x.id.clone() for x in v.codex.asked],
         _ => [x.id.clone() for x in v.acp.asked],
     }
@@ -73,7 +97,7 @@ priv fn open_asks(v: Voice) -> Vec<str> {
 
 priv fn reply_to(mut v: Voice, ask: str, option: str) {
     match v.agent {
-        "claude" => {},
+        "claude" | "ollama" | "lmstudio" | "gemini" => {},
         "codex" => codex_answer(mut v.codex, ask, option),
         _ => acp_answer(mut v.acp, ask, option),
     }

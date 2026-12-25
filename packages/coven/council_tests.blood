@@ -1,0 +1,123 @@
+/// Tests for Feature #13: Multi-Agent Council / Parallel Runs (`compare` and `review` modes,
+/// stream/tool/change tracking, and one-click winner/apply action).
+namespace coven
+
+priv fn three_agents() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    on_news("claude", json(r#"{"name":"Claude Code","status":"ready","model":"opus"}"#))?
+    on_news("codex", json(r#"{"name":"Codex","status":"ready","model":"gpt-5"}"#))?
+    on_news("ollama", json(r#"{"name":"Ollama","status":"ready","model":"qwen2.5-coder:14b"}"#))?
+}
+
+test "compare mode runs 2+ agents in parallel, tracks streams/tools/changes, and applies winner cleanly" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        three_agents()?
+
+        let fx: Vec<Effect> = []
+        let cid = start_council(me(), "Redesign the board page", json(r#"{"mode":"compare","page":"board","agents":["claude","codex"]}"#), mut fx)?
+
+        // Both agents started in parallel!
+        let started: Vec<str> = []
+        for e in fx { if e is .Start { agent, .. } { started.push(agent.clone()) } }
+        assert started == ["claude", "codex"]
+
+        let .Some(c0) = council_of(cid)? else { assert false; return }
+        assert c0.mode == "compare" && c0.status == "running" && c0.seats.len() == 2
+        let chat1 = c0.seats[0].chat.clone()
+        let chat2 = c0.seats[1].chat.clone()
+
+        // Stream thoughts, text, tool calls, and actual edits on each contestant independently.
+        on_thought(chat1, "Claude thinking...")?
+        on_tool(chat1, "t1", "mcp__vampi__put_records", "running", "", "")?
+        let none: Vec<Effect> = []
+        assert mcp(Run { chat: chat1.clone(), agent: "claude", who: me() }, r#"{"id":1,"method":"tools/call","params":{"name":"put_records","arguments":{"records":[{"kind":"cards","id":"from-claude","fields":{"title":"Claude card"}}]}}}"#, mut none)?.body.contains("Saved")
+        on_tool(chat1, "t1", "", "done", "", "Saved")?
+        on_text(chat1, "Claude proposal ready.")?
+        on_end(chat1, "", mut fx)?
+
+        on_text(chat2, "Codex proposal ready.")?
+        assert mcp(Run { chat: chat2.clone(), agent: "codex", who: me() }, r#"{"id":2,"method":"tools/call","params":{"name":"put_records","arguments":{"records":[{"kind":"cards","id":"from-codex","fields":{"title":"Codex card"}}]}}}"#, mut none)?.body.contains("Saved")
+        on_end(chat2, "", mut fx)?
+
+        let .Some(c1) = council_of(cid)? else { assert false; return }
+        assert c1.status == "ready"
+        assert c1.seats[0].status == "done" && c1.seats[0].text == "Claude proposal ready." && c1.seats[0].thought == "Claude thinking..."
+        assert c1.seats[0].tools.len() == 1 && c1.seats[0].tools[0].status == "done"
+        assert c1.seats[0].changes.len() == 1 && c1.seats[1].changes.len() == 1
+
+        // Both records exist before applying winner.
+        assert crypt.has("cards", "from-claude")? && crypt.has("cards", "from-codex")?
+
+        // One-click winner selection via chat action: pick s1 (Claude); Codex's changes are undone!
+        let winner_fx: Vec<Effect> = []
+        tap("[{\"do\":\"council_winner\",\"council\":\"$cid\",\"seat\":\"s1\"}]", mut winner_fx)?
+
+        let .Some(c2) = council_of(cid)? else { assert false; return }
+        assert c2.status == "applied" && c2.winner == "s1"
+        assert c2.seats[0].status == "won" && c2.seats[1].status == "discarded"
+        assert crypt.has("cards", "from-claude")? && !crypt.has("cards", "from-codex")?
+        assert veins.str_at(seat(me())?, "chat") == chat1
+    }
+}
+
+test "review mode runs Builder first, then dispatches Reviewer with builder summary and verdict" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        three_agents()?
+
+        let fx: Vec<Effect> = []
+        let cid = start_council(me(), "Add priority badges", json(r#"{"mode":"review","agents":["claude","codex"]}"#), mut fx)?
+
+        // Only Builder starts immediately; Reviewer waits.
+        assert fx.len() == 1
+        let .Some(c0) = council_of(cid)? else { assert false; return }
+        assert c0.seats[0].role == "builder" && c0.seats[0].status == "running"
+        assert c0.seats[1].role == "reviewer" && c0.seats[1].status == "waiting_builder"
+
+        // Builder completes its work; council automatically triggers Reviewer!
+        let builder_chat = c0.seats[0].chat.clone()
+        let reviewer_chat = c0.seats[1].chat.clone()
+        on_text(builder_chat, "Added priority badges to each card.")?
+        let review_fx: Vec<Effect> = []
+        on_end(builder_chat, "", mut review_fx)?
+
+        assert review_fx.len() == 1
+        assert review_fx[0] is .Start { chat, agent, prompt, .. } && chat == reviewer_chat && agent == "codex" && prompt.contains("Added priority badges to each card.")
+
+        let .Some(c1) = council_of(cid)? else { assert false; return }
+        assert c1.status == "reviewing" && c1.seats[0].status == "done" && c1.seats[1].status == "running"
+
+        // Reviewer inspects and approves.
+        on_text(reviewer_chat, "APPROVED: Checked layout and code, looks great.")?
+        let end_fx: Vec<Effect> = []
+        on_end(reviewer_chat, "", mut end_fx)?
+
+        let .Some(c2) = council_of(cid)? else { assert false; return }
+        assert c2.status == "ready" && c2.seats[1].status == "done" && c2.seats[1].verdict == "approved"
+    }
+}
+
+test "council validates inputs and supports stop/cancel cleanly" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        three_agents()?
+
+        assert is_refused(r#"[{"do":"council","prompt":"Hi","agents":["claude"]}]"#).contains("at least 2")
+        assert is_refused(r#"[{"do":"council","prompt":"Hi","mode":"bogus","agents":["claude","codex"]}]"#).contains("compare")
+
+        let fx: Vec<Effect> = []
+        let cid = start_council(me(), "Try two ideas", json(r#"{"mode":"compare","agents":["claude","codex"]}"#), mut fx)?
+        let stop_fx: Vec<Effect> = []
+        tap("[{\"do\":\"council_stop\",\"council\":\"$cid\"}]", mut stop_fx)?
+        assert stop_fx.len() == 2
+        let .Some(c) = council_of(cid)? else { assert false; return }
+        assert c.status == "cancelled" && c.seats[0].status == "stopped" && c.seats[1].status == "stopped"
+
+        // Councils are queryable via the `councils` made kind.
+        let (rows, n) = answer_now(me(), json(r#"{"kind":"councils"}"#))?
+        assert n == 1 && veins.str_at(rows[0], "id") == cid
+    }
+}

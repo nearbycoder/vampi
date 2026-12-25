@@ -6,7 +6,7 @@ if [ -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then export PATH="$HOME/.bloo
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 start() { name=$1; shift; { "$@" >"$logs/$name" 2>&1; echo $? >"$logs/$name.code"; } & }
-start core blood test apps/server packages/crypt packages/pulse packages/veins packages/spell packages/tap packages/harness packages/bond
+start core blood test apps/server packages/crypt packages/audio packages/pulse packages/veins packages/spell packages/tap packages/harness packages/bond packages/renew
 start coven blood test packages/coven
 start stage blood test packages/stage
 start client scripts/test-client.sh

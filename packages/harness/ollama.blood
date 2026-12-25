@@ -1,0 +1,341 @@
+/// Ollama: local model server (`ollama --version` / `http://127.0.0.1:11434`).
+/// Passive health checks use `--version` and `GET /api/tags`; turns stream `/api/chat`
+/// NDJSON and bridge tool calls to Vampi's own MCP server without exposing tokens on argv.
+namespace harness
+
+priv const OLLAMA_DEFAULT_HOST: str = "http://127.0.0.1:11434"
+priv const MAX_LOCAL_ROUNDS: u64 = 16
+
+/// A tool call emitted by a local model that needs execution via Vampi's MCP server.
+priv struct PendingCall { id: str, name: str, args: str }
+
+/// Streaming state for one Ollama `/api/chat` response.
+priv struct Ollama {
+    job: Job,
+    turn: Turn = Turn {},
+    out: Vec<str> = [],
+    text_buf: str = "",
+    pending_tools: Vec<PendingCall> = [],
+    tool_seq: u64 = 0,
+    done: bool = false,
+}
+
+/// Base URL of the local Ollama server, from `OLLAMA_HOST` or `http://127.0.0.1:11434`.
+priv fn ollama_host() -> str needs { std.sys.Env } {
+    let raw = (std.sys.Env.var("OLLAMA_HOST") ?? "").trim()
+    normalize_local_url(raw, OLLAMA_DEFAULT_HOST)
+}
+
+/// Normalizes a configured host value (`127.0.0.1:11434` -> `http://127.0.0.1:11434`, trims trailing `/`).
+priv fn normalize_local_url(raw: str, fallback: str) -> str {
+    let u = if raw.is_empty() { fallback.clone() } else { raw.clone() }
+    if !u.starts_with("http://") && !u.starts_with("https://") { u = "http://$u" }
+    while u.ends_with("/") { u = u[0..u.len() - 1].clone() }
+    u
+}
+
+/// Passive `GET /api/tags` check against the local Ollama daemon.
+priv fn ollama_probe_http() -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    local_http_get("${ollama_host()}/api/tags", "3")
+}
+
+/// Models discovered from Ollama's `GET /api/tags`.
+priv fn ollama_models(over: || -> bool) -> Vec<Model> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if over() { return [] }
+    let (ok, body) = local_http_get("${ollama_host()}/api/tags", "5")
+    if !ok { return [] }
+    ollama_parse_models(body)
+}
+
+/// Parses Ollama's `GET /api/tags` JSON body into `Vec<Model>`.
+priv fn ollama_parse_models(raw: str) -> Vec<Model> {
+    let v = std.json.Value.parse(raw) ?? std.json.Value.Null
+    let out: Vec<Model> = []
+    for m in list(v, "models") {
+        let id = text(m, "name")
+        if id.is_empty() { id = text(m, "model") }
+        if id.is_empty() { continue }
+        let details = field(m, "details")
+        let parts: Vec<str> = []
+        let size = text(details, "parameter_size")
+        let quant = text(details, "quantization_level")
+        let family = text(details, "family")
+        if !size.is_empty() { parts.push(size) }
+        if !quant.is_empty() { parts.push(quant) }
+        if !family.is_empty() { parts.push(family) }
+        let about = if parts.is_empty() { "Local Ollama model" } else { std.text.join(parts, " · ") }
+        out.push(Model { id: id.clone(), name: id, about, efforts: [], effort: "" })
+    }
+    out
+}
+
+priv fn ollama_start(job: Job) -> Ollama {
+    let o = Ollama { job: job.clone() }
+    let msgs = local_initial_messages(job.system, job.prompt)
+    o.out.push(ollama_request_body(job.model, msgs, []))
+    o
+}
+
+priv fn ollama_arguments() -> Vec<str> needs { std.sys.Env } {
+    ["-q", "-N", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "-H", "User-Agent: vampi", "${ollama_host()}/api/chat", "--data-binary", "@-"]
+}
+
+/// Builds an Ollama `/api/chat` JSON request payload.
+priv fn ollama_request_body(model: str, messages: Vec<std.json.Value>, tools: Vec<std.json.Value>) -> str {
+    let fields: Vec<(str, std.json.Value)> = [
+        ("model", s(model)),
+        ("messages", array(messages)),
+        ("stream", yes()),
+    ]
+    if !tools.is_empty() { fields.push(("tools", array(tools))) }
+    obj(fields).encode()
+}
+
+/// Parses one NDJSON line from Ollama's `/api/chat` stream.
+priv fn ollama_line(mut o: Ollama, line: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    if o.turn.end is .Some(_) { return out }
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return out }
+    let v = std.json.Value.parse(trimmed) ?? std.json.Value.Null
+    if !v.is_object() { return out }
+    let err = text(v, "error")
+    if !err.is_empty() {
+        o.turn.error = err.clone()
+        o.turn.end = .Some(.Failed { message: err })
+        return out
+    }
+    let msg = field(v, "message")
+    let thinking = text(msg, "thinking")
+    if !thinking.is_empty() { think(thinking, mut out) }
+    let content = text(msg, "content")
+    if !content.is_empty() {
+        o.text_buf.push(content)
+        say(mut o.turn, content, mut out)
+    }
+    for tc in list(msg, "tool_calls") {
+        let f = field(tc, "function")
+        let name = text(f, "name")
+        if name.is_empty() { continue }
+        o.tool_seq += 1
+        let id = text(tc, "id")
+        if id.is_empty() { id = "ollama-tc-${o.tool_seq}" }
+        let args_val = field(f, "arguments")
+        let args_str = match args_val {
+            .Str { value } => value.clone(),
+            .Null => "{}",
+            _ => args_val.encode(),
+        }
+        o.pending_tools.push(PendingCall { id: id.clone(), name: name.clone(), args: args_str.clone() })
+        tool(mut o.turn, id, tool_name(name), "running", args_str, "", mut out)
+    }
+    if truth(v, "done") {
+        o.done = true
+        if o.pending_tools.is_empty() { o.turn.end = .Some(.Done) }
+    }
+    out
+}
+
+/// Drives a complete Ollama turn with streaming text and multi-round MCP tool execution.
+priv fn ollama_drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Control) -> Event needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(curl) = std.sys.which("curl", .BinaryOnly) else { return .Failed { message: "Ollama needs `curl` on this machine" } }
+    let model = job.model.clone()
+    if model.is_empty() {
+        let found = ollama_models({ || is_stopped(control, job.chat) })
+        if found.is_empty() { return .Failed { message: "Ollama has no local models available. Pull a model with `ollama pull` first." } }
+        model = found[0].id.clone()
+    }
+    let session = if job.session.is_empty() { "ollama-${job.chat}" } else { job.session.clone() }
+    let _ = events.send((job.chat.clone(), .Session { id: session }))
+    let tools = mcp_fetch_tools(curl, job)
+    let messages = local_initial_messages(job.system, job.prompt)
+    let url = "${ollama_host()}/api/chat"
+    for _round in 0..MAX_LOCAL_ROUNDS {
+        if is_stopped(control, job.chat) { return .Done }
+        let body = ollama_request_body(model, messages.clone(), tools.clone())
+        let state = Ollama { job: job.clone() }
+        let err = stream_http_post(curl, url, body, job.chat, control, { line =>
+            let evs = ollama_line(mut state, line)
+            for e in evs { let _ = events.send((job.chat.clone(), e.clone())) }
+            state.turn.end is .Some(_)
+        })
+        if is_stopped(control, job.chat) { return .Done }
+        if !err.is_empty() { return .Failed { message: err } }
+        if state.turn.end is .Some(end) { return end.clone() }
+        if state.pending_tools.is_empty() { return .Done }
+        // Record assistant turn with its tool calls, execute each via Vampi MCP, then continue.
+        let tc_json: Vec<std.json.Value> = []
+        for pc in state.pending_tools {
+            let parsed_args = std.json.Value.parse(pc.args) ?? obj([])
+            tc_json.push(obj([("id", s(pc.id)), ("type", s("function")), ("function", obj([("name", s(pc.name)), ("arguments", parsed_args)]))]))
+        }
+        messages.push(obj([("role", s("assistant")), ("content", s(state.text_buf)), ("tool_calls", array(tc_json))]))
+        for pc in state.pending_tools {
+            if is_stopped(control, job.chat) { return .Done }
+            let (ok, output) = mcp_call_tool(curl, job, pc.name, pc.args)
+            let _ = events.send((job.chat.clone(), .Tool {
+                id: pc.id.clone(), name: tool_name(pc.name), status: if ok { "done" } else { "failed" },
+                input: clip(pc.args), output: clip(output),
+            }))
+            messages.push(obj([("role", s("tool")), ("tool_call_id", s(pc.id)), ("name", s(pc.name)), ("content", s(output))]))
+        }
+    }
+    .Done
+}
+
+// --- Shared local HTTP & MCP bridge helpers ---
+
+priv fn local_initial_messages(system: str, prompt: str) -> Vec<std.json.Value> {
+    let msgs: Vec<std.json.Value> = []
+    if !system.is_empty() { msgs.push(obj([("role", s("system")), ("content", s(system))])) }
+    msgs.push(obj([("role", s("user")), ("content", s(prompt))]))
+    msgs
+}
+
+/// Passive HTTP GET with short timeout and `User-Agent: vampi`.
+priv fn local_http_get(url: str, max_secs: str) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(curl) = std.sys.which("curl", .BinaryOnly) else { return (false, "") }
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q", "-fsS", "--max-time", max_secs.clone(), "-A", "vampi", url.clone()]
+    cmd.env = .Some(own_env())
+    cmd.timeout_ns = ANSWER_NS
+    let said = std.sys.Process.run_status(cmd) catch { _ => return (false, "") }
+    (said.status is .Code { code: 0 }, said.stdout)
+}
+
+/// Streams a POST request via `curl -N --data-binary @-`, calling `on_line` for each completed line.
+/// Returns an error message on failure, or blank on success.
+priv fn stream_http_post(curl: str, url: str, body: str, chat: str, control: Control, on_line: |str| -> bool) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q", "-N", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "-H", "User-Agent: vampi", url.clone(), "--data-binary", "@-"]
+    cmd.env = .Some(own_env())
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => return "Could not reach $url: ${std.text.show(e)}" }
+    let _ = try child.write_all(std.bytes.of_str(body).view_of())
+    child.close_stdin()
+    let rest = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let complaints = std.bytes.Bytes.new()
+    let done = false
+    let err = ""
+    loop {
+        if is_stopped(control, chat) {
+            let _ = try std.sys.Process.kill(child.pid().to_u64(), SIGTERM)
+            break
+        }
+        chunk.clear()
+        let quiet = false
+        let got = try { child.read_stdout_within(mut chunk, TICK_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { quiet = true; 0 },
+            _ => 0,
+        }
+        if complaints.len() < 16384 { let _ = try child.read_stderr_within(mut complaints, 0) }
+        for line in lines_in(mut rest, chunk.view_of()) {
+            if on_line(line) { done = true }
+        }
+        if done { break }
+        let over = !quiet && got == 0
+        if quiet && (child.try_wait() ?? .None) is .Some(_) { over = true }
+        if over {
+            // Flush any trailing line without a newline.
+            let tail = (rest.to_str() ?? "").trim()
+            if !tail.is_empty() { let _ = on_line(tail) }
+            let exit = child.wait_within(GRACE_NS) ?? .None
+            if exit is .Some(st) && !(st is .Code { code: 0 }) {
+                let why = std.sys.decode_utf8_lossy(complaints.view_of().to_vec()).trim()
+                err = if why.is_empty() { "Local model server at $url returned an error" } else { why }
+            }
+            break
+        }
+    }
+    let _ = child.wait_within(GRACE_NS) ?? .None
+    std.sys.IoChild.abort(move child)
+    err
+}
+
+/// Converts MCP `tools/list` definitions into OpenAI/Ollama function-calling tool schemas.
+priv fn mcp_tools_to_openai(tools_json: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for t in list(tools_json, "tools") {
+        let name = text(t, "name")
+        if name.is_empty() { continue }
+        let schema = field(t, "inputSchema")
+        let params = if schema.is_object() { schema } else { obj([("type", s("object")), ("properties", obj([]))]) }
+        out.push(obj([
+            ("type", s("function")),
+            ("function", obj([("name", s(name)), ("description", s(text(t, "description"))), ("parameters", params)])),
+        ]))
+    }
+    out
+}
+
+/// Calls Vampi's MCP endpoint via `curl -K -`, keeping the bearer token strictly on stdin (never argv).
+priv fn mcp_rpc(curl: str, job: Job, payload: str) -> Result<std.json.Value, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if job.mcp_url.is_empty() { return .Err("No MCP URL configured") }
+    let req_dir = if job.cwd.is_empty() { "/tmp" } else { job.cwd.clone() }
+    let req_file = std.path.join(req_dir, ".vampi-mcp-req.json")
+    try {
+        make_dirs(req_dir)?
+        std.sys.write_text(req_file, payload)?
+    } catch { e => return .Err("Could not prepare MCP request: ${std.text.show(e)}") }
+    defer { let _ = try std.sys.Fs.remove(req_file) }
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q", "-sS", "--max-time", "60", "-X", "POST", "-K", "-", "-A", "vampi", "--data-binary", "@$req_file", job.mcp_url.clone()]
+    cmd.env = .Some(own_env())
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => return .Err("Could not call MCP server: ${std.text.show(e)}") }
+    let cfg = "header = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n"
+    if !job.mcp_token.is_empty() { cfg.push("header = \"Authorization: Bearer ${job.mcp_token}\"\n") }
+    let _ = try child.write_all(std.bytes.of_str(cfg).view_of())
+    child.close_stdin()
+    let out_bytes = std.bytes.Bytes.new()
+    let err_bytes = std.bytes.Bytes.new()
+    loop {
+        let got = try { child.read_stdout_within(mut out_bytes, 1_000_000_000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { if (child.try_wait() ?? .None) is .Some(_) { break }; continue },
+            _ => 0,
+        }
+        if err_bytes.len() < 8192 { let _ = try child.read_stderr_within(mut err_bytes, 0) }
+        if got == 0 { break }
+    }
+    let exit = child.wait_within(GRACE_NS) ?? .None
+    std.sys.IoChild.abort(move child)
+    if exit is .Some(st) && !(st is .Code { code: 0 }) {
+        let why = std.sys.decode_utf8_lossy(err_bytes.view_of().to_vec()).trim()
+        return .Err(if why.is_empty() { "MCP call failed" } else { why })
+    }
+    let body = std.sys.decode_utf8_lossy(out_bytes.view_of().to_vec()).trim()
+    match (try std.json.Value.parse(body)).ok() {
+        .Some(v) => .Ok(v),
+        .None => .Err("MCP server returned invalid JSON"),
+    }
+}
+
+/// Fetches Vampi's MCP tools list for a local model run.
+priv fn mcp_fetch_tools(curl: str, job: Job) -> Vec<std.json.Value> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if job.mcp_url.is_empty() { return [] }
+    let req = obj([("jsonrpc", s("2.0")), ("id", std.json.Value.from_i64(1)), ("method", s("tools/list")), ("params", obj([]))]).encode()
+    match mcp_rpc(curl, job, req) {
+        .Ok(v) => mcp_tools_to_openai(field(v, "result")),
+        .Err(_) => [],
+    }
+}
+
+/// Executes one tool call against Vampi's MCP server and returns `(ok, output_text)`.
+priv fn mcp_call_tool(curl: str, job: Job, name: str, args_json: str) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let args = std.json.Value.parse(args_json) ?? obj([])
+    let req = obj([
+        ("jsonrpc", s("2.0")),
+        ("id", std.json.Value.from_i64(2)),
+        ("method", s("tools/call")),
+        ("params", obj([("name", s(tool_name(name))), ("arguments", args)])),
+    ]).encode()
+    match mcp_rpc(curl, job, req) {
+        .Ok(v) => {
+            let err = field(v, "error")
+            if !err.is_null() { return (false, text(err, "message")) }
+            let res = field(v, "result")
+            let is_err = truth(res, "isError")
+            (!is_err, tool_text(field(res, "content")))
+        }
+        .Err(why) => (false, why),
+    }
+}

@@ -1,0 +1,83 @@
+/// Tests for Feature #15: Persistent personal taste (`settings/memory`), per-page memory
+/// (`memory/<page_id>`), concise prompt injection, and `remember`/`recall` MCP tools.
+namespace coven
+
+test "settings/memory stores and validates global taste preferences" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        // Exposed in the `settings` made kind with clean defaults.
+        let (rows, _) = answer_now(me(), json(r#"{"kind":"settings","where":{"id":"memory"}}"#))?
+        assert rows.len() == 1 && veins.str_at(rows[0], "units") == "" && listed(veins.at(rows[0], "rules")).len() == 0
+
+        // Updated from Settings UI via `put` on `settings/memory`.
+        let fx: Vec<Effect> = []
+        tap(r#"[{"put":"settings","id":"memory","fields":{"units":"metric","density":"compact","visual":"Warm minimal, tabular numbers","rules":["Use YYYY-MM-DD dates","Use YYYY-MM-DD dates","Keep actions top-right"]}}]"#, mut fx)?
+
+        let (rows2, _) = answer_now(me(), json(r#"{"kind":"settings","where":{"id":"memory"}}"#))?
+        assert veins.str_at(rows2[0], "units") == "metric"
+        assert veins.str_at(rows2[0], "density") == "compact"
+        assert veins.str_at(rows2[0], "visual") == "Warm minimal, tabular numbers"
+        // Deduplicated automatically.
+        assert words_in(veins.at(rows2[0], "rules")) == ["Use YYYY-MM-DD dates", "Keep actions top-right"]
+
+        // Invalid density is refused.
+        assert is_refused(r#"[{"put":"settings","id":"memory","fields":{"density":"gigantic"}}]"#).contains("compact")
+    }
+}
+
+test "remember and recall MCP tools manage global and per-page memory" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+
+        assert tool("recall", "{}")?.contains("No preferences or memories")
+        assert tool("remember", r#"{"scope":"global","units":"metric","density":"comfortable","visual":"High contrast","note":"Prefer concise labels"}"#)?.contains("Updated global memory")
+        assert tool("remember", r#"{"page":"pages/board","note":"Default sort is priority descending"}"#)?.contains("Remembered for pages/board")
+        assert tool("remember", r#"{"page":"board","note":"Never auto-archive overdue cards"}"#)?.contains("Remembered for pages/board")
+
+        let all = tool("recall", "{}")?
+        assert all.contains("units: metric") && all.contains("density: comfortable") && all.contains("High contrast")
+        assert all.contains("Prefer concise labels") && all.contains("memory/board") && all.contains("Default sort is priority descending")
+
+        // Filtered recall by keyword and by page.
+        let filtered = tool("recall", r#"{"page":"pages/board","find":"overdue"}"#)?
+        assert filtered.contains("Never auto-archive overdue cards") && !filtered.contains("Default sort")
+
+        // Forget removes matching notes cleanly.
+        assert tool("remember", r#"{"page":"board","note":"overdue","forget":true}"#)?.contains("Forgot")
+        assert !tool("recall", r#"{"page":"board"}"#)?.contains("overdue")
+        assert tool("remember", r#"{"scope":"global","note":"concise labels","forget":true}"#)?.contains("Updated global memory")
+        assert !tool("recall", "{}")?.contains("Prefer concise labels")
+    }
+}
+
+test "global taste and per-page memory are injected concisely into every agent turn" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        two_agents()?
+
+        assert tool("remember", r#"{"scope":"global","units":"metric","density":"compact","visual":"Crisp dark theme","note":"Use ISO dates"}"#)?.contains("Updated")
+        assert tool("remember", r#"{"page":"pages/board","note":"Show assignee avatar on every card"}"#)?.contains("Remembered")
+        assert tool("remember", r#"{"page":"pages/water","note":"Goal is 2.5L daily"}"#)?.contains("Remembered")
+
+        // Turn 1 on `board`: includes global taste + `board` memory, NOT unrelated `water` memory.
+        let fx1 = does_all(r#"[{"open":"board"},{"ask":"Tighten spacing","chat":"memchat1","page":"board"}]"#)?
+        let p1 = prompt_in(fx1)
+        assert p1.contains("Personal taste & memory")
+        assert p1.contains("Units: metric · Density: compact")
+        assert p1.contains("Visual: Crisp dark theme")
+        assert p1.contains("Rules: Use ISO dates")
+        assert p1.contains("For `pages/board`: Show assignee avatar on every card")
+        assert !p1.contains("Goal is 2.5L daily")
+
+        // Turn 2 on same resumed chat still receives concise taste & memory!
+        let none: Vec<Effect> = []
+        on_session("memchat1", "claude", "ses1")?
+        on_end("memchat1", "", mut none)?
+        let fx2 = does_all(r#"[{"ask":"Make titles bold","chat":"memchat1","page":"board"}]"#)?
+        let p2 = prompt_in(fx2)
+        assert p2.contains("Units: metric · Density: compact") && p2.contains("Show assignee avatar on every card")
+    }
+}

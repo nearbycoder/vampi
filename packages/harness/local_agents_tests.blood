@@ -1,0 +1,265 @@
+/// Tests for Ollama, LM Studio, and Gemini CLI harnesses: passive health checks,
+/// model discovery, streaming text & thinking, MCP tool execution, and provider boundaries.
+namespace harness
+
+priv const OLLAMA_STREAM: str = r#"
+{"model":"qwen2.5-coder:14b","message":{"role":"assistant","thinking":"Checking board."},"done":false}
+{"model":"qwen2.5-coder:14b","message":{"role":"assistant","content":"Hello "},"done":false}
+{"model":"qwen2.5-coder:14b","message":{"role":"assistant","content":"world"},"done":false}
+{"model":"qwen2.5-coder:14b","message":{"role":"assistant","content":""},"done":true}
+"#
+
+priv const OLLAMA_TOOL_STREAM: str = r#"
+{"model":"qwen2.5-coder:14b","message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","function":{"name":"read","arguments":{"paths":["pages/board"]}}}]},"done":false}
+{"model":"qwen2.5-coder:14b","message":{"role":"assistant","content":""},"done":true}
+"#
+
+priv const LMSTUDIO_STREAM: str = r#"
+: keep-alive
+data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Inspecting."},"finish_reason":null}]}
+data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"content":"Hi "},"finish_reason":null}]}
+data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"content":"there"},"finish_reason":"stop"}]}
+data: [DONE]
+"#
+
+priv const LMSTUDIO_TOOL_STREAM: str = r#"
+data: {"id":"cmpl-2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"tc_9","type":"function","function":{"name":"mcp__vampi__edit","arguments":"{\"path\":\"pages/"}}]},"finish_reason":null}]}
+data: {"id":"cmpl-2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"board\",\"edits\":[]}"}}]},"finish_reason":null}]}
+data: {"id":"cmpl-2","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+data: [DONE]
+"#
+
+priv const GEMINI_STREAM: str = r#"
+{"type":"init","session_id":"gem-ses-1","model":"gemini-2.5-pro"}
+{"type":"thought","content":"Reading the board."}
+{"type":"tool_use","tool_id":"t1","tool_name":"vampi_read","parameters":{"paths":["pages/board"]}}
+{"type":"tool_result","tool_id":"t1","status":"success","output":"export default () => <Page />"}
+{"type":"message","role":"assistant","content":"Updated ","delta":true}
+{"type":"message","role":"assistant","content":"the page.","delta":true}
+{"type":"result","status":"success"}
+"#
+
+priv const GEMINI_ERROR_STREAM: str = r#"
+{"type":"init","session_id":"gem-ses-2"}
+{"type":"error","severity":"error","message":"Quota exceeded for model gemini-2.5-pro"}
+{"type":"result","status":"error","error":{"message":"Quota exceeded for model gemini-2.5-pro"}}
+"#
+
+test "local and additional agents are registered alongside existing harnesses" {
+    let ids = agent_ids()
+    for id in ["claude", "codex", "antigravity", "opencode", "ollama", "lmstudio", "gemini"] {
+        assert ids.contains(id)
+    }
+}
+
+test "Ollama model discovery parses /api/tags metadata cleanly" {
+    let raw = r#"{"models":[
+        {"name":"qwen2.5-coder:14b","details":{"parameter_size":"14B","quantization_level":"Q4_K_M","family":"qwen2"}},
+        {"model":"llama3.2:latest","details":{}}
+    ]}"#
+    let models = ollama_parse_models(raw)
+    assert models.len() == 2
+    assert models[0].id == "qwen2.5-coder:14b" && models[0].about == "14B · Q4_K_M · qwen2"
+    assert models[1].id == "llama3.2:latest" && models[1].about == "Local Ollama model"
+}
+
+test "LM Studio model discovery parses /v1/models cleanly" {
+    let raw = r#"{"object":"list","data":[
+        {"id":"deepseek-r1-distill-qwen-14b","object":"model","owned_by":"organization_owner"},
+        {"id":"mistral-small-3.1","object":"model","owned_by":"mistral"}
+    ]}"#
+    let models = lmstudio_parse_models(raw)
+    assert models.len() == 2
+    assert models[0].id == "deepseek-r1-distill-qwen-14b" && models[0].about == "Local LM Studio model"
+    assert models[1].id == "mistral-small-3.1" && models[1].about == "mistral"
+}
+
+test "Gemini CLI model discovery parses JSON, plain lines, and falls back to defaults" {
+    let from_json = gemini_parse_models(r#"{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","description":"Pro model"}]}"#)
+    assert from_json.len() == 1 && from_json[0].id == "gemini-2.5-pro" && from_json[0].name == "Gemini 2.5 Pro"
+    let from_text = gemini_parse_models("gemini-2.5-pro\tGemini 2.5 Pro\ngemini-2.5-flash\tGemini 2.5 Flash\n")
+    assert from_text.len() == 2 && from_text[1].id == "gemini-2.5-flash"
+    assert gemini_default_models().len() >= 3
+}
+
+test "Ollama streams thinking, text, tool calls, and errors via Voice" {
+    assert heard("ollama", OLLAMA_STREAM) == "thinking Checking board.;text Hello ;text world;done;"
+    let v = begin(job("ollama"), "ask")
+    let all: Vec<Event> = []
+    for line in OLLAMA_TOOL_STREAM.lines() { for e in hear(mut v, line) { all.push(e.clone()) } }
+    assert told(all) == r#"tool read running {"paths":["pages/board"]};"#
+    assert v.ollama.pending_tools.len() == 1 && v.ollama.pending_tools[0].name == "read"
+    assert heard("ollama", r#"{"error":"model 'nope' not found"}"#) == "failed model 'nope' not found;"
+}
+
+test "LM Studio streams reasoning, text, incremental tool calls, and errors via Voice" {
+    assert heard("lmstudio", LMSTUDIO_STREAM) == "thinking Inspecting.;text Hi ;text there;done;"
+    let v = begin(job("lmstudio"), "ask")
+    let all: Vec<Event> = []
+    for line in LMSTUDIO_TOOL_STREAM.lines() { for e in hear(mut v, line) { all.push(e.clone()) } }
+    let s = told(all)
+    assert s.contains("tool edit running;") && s.contains(r#"tool edit running {"path":"pages/board","edits":[]};"#)
+    assert v.lmstudio.pending_tools.len() == 1 && v.lmstudio.pending_tools[0].id == "tc_9"
+    assert heard("lmstudio", r#"{"error":{"message":"No model loaded"}}"#) == "failed No model loaded;"
+}
+
+test "Gemini CLI streams session, thinking, tool calls, text, and errors via Voice" {
+    assert heard("gemini", GEMINI_STREAM) == "session gem-ses-1;thinking Reading the board.;tool read running {\"paths\":[\"pages/board\"]};tool read done {\"paths\":[\"pages/board\"]} = export default () => <Page />;text Updated ;text the page.;done;"
+    let err = heard("gemini", GEMINI_ERROR_STREAM)
+    assert err.contains("session gem-ses-2;") && err.ends_with("failed Quota exceeded for model gemini-2.5-pro;")
+}
+
+test "provider boundaries: no token in command-line args and Gemini settings file confined" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vampi-local-bounds")?
+        defer std.r#test.TempDir.close(move dir)?
+        for name in ["ollama", "lmstudio", "gemini"] {
+            let j = job(name)
+            j.cwd = dir.path()
+            j.model = "test-model"
+            let line = std.text.join(arguments(j), "\u{1f}")
+            assert !line.contains("secret")
+        }
+        let gj = job("gemini")
+        gj.cwd = dir.path()
+        assert confine_job(gj)?
+        let written = std.sys.Fs.read_text("${dir.path()}/.gemini/settings.json")?
+        assert written.contains("Written by Vampi") && written.contains("VAMPI_MCP_TOKEN") && !written.contains("secret")
+        // Foreign settings file is never overwritten.
+        std.sys.write_text("${dir.path()}/.gemini/settings.json", r#"{"user":"custom"}"#)?
+        assert !confine_job(gj)?
+    }
+}
+
+priv const FAKE_LOCAL_CURL: str = r#"#!/bin/sh
+url=""
+req=""
+for a in "$@"; do
+  case "$a" in
+    http://*|https://*) url="$a" ;;
+    @*) req="${a#@}" ;;
+  esac
+done
+case "$url" in
+  */api/tags)
+    echo '{"models":[{"name":"qwen2.5-coder:7b","details":{"parameter_size":"7B","family":"qwen2"}}]}'
+    ;;
+  */v1/models)
+    echo '{"object":"list","data":[{"id":"qwen2.5-coder-7b","owned_by":"local"}]}'
+    ;;
+  */mcp)
+    cfg=$(cat)
+    case "$cfg" in *"Authorization: Bearer secret"*) ;; *) echo "missing auth" >&2; exit 22 ;; esac
+    body=$(cat "$req")
+    case "$body" in
+      *tools/list*) echo '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"read","description":"Read module","inputSchema":{"type":"object","properties":{"paths":{"type":"array"}}}}]}}' ;;
+      *tools/call*) echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"board-source"}],"isError":false}}' ;;
+    esac
+    ;;
+  */api/chat)
+    body=$(cat)
+    case "$body" in
+      *"board-source"*)
+        echo '{"message":{"role":"assistant","content":"Done reading."},"done":false}'
+        echo '{"message":{"role":"assistant","content":""},"done":true}'
+        ;;
+      *)
+        echo '{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"paths":["pages/board"]}}}]},"done":false}'
+        echo '{"message":{"role":"assistant","content":""},"done":true}'
+        ;;
+    esac
+    ;;
+  */v1/chat/completions)
+    body=$(cat)
+    case "$body" in
+      *"board-source"*)
+        echo 'data: {"choices":[{"delta":{"content":"LM Studio done."},"finish_reason":"stop"}]}'
+        echo 'data: [DONE]'
+        ;;
+      *)
+        echo 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc1","type":"function","function":{"name":"read","arguments":"{\"paths\":[\"pages/board\"]}"}}]},"finish_reason":"tool_calls"}]}'
+        echo 'data: [DONE]'
+        ;;
+    esac
+    ;;
+  *)
+    exit 22
+    ;;
+esac
+"#
+
+priv const FAKE_GEMINI: str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "gemini-cli 0.4.2"; exit 0 ;;
+  --list-models) printf "gemini-2.5-pro\tGemini 2.5 Pro\n"; exit 0 ;;
+  *)
+    echo '{"type":"init","session_id":"g1"}'
+    echo '{"type":"message","role":"assistant","content":"Hi from Gemini","delta":true}'
+    echo '{"type":"result","status":"success"}'
+    ;;
+esac
+"#
+
+priv const FAKE_OLLAMA: str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "ollama version is 0.6.5"; exit 0 ;;
+  *) exit 1 ;;
+esac
+"#
+
+test "end-to-end passive look, model discovery, account standing, and streaming MCP tool runs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vampi-local-e2e")?
+        defer std.r#test.TempDir.close(move dir)?
+        let home = dir.path()
+        program("$home/bin", "curl", FAKE_LOCAL_CURL)?
+        program("$home/bin", "ollama", FAKE_OLLAMA)?
+        program("$home/bin", "gemini", FAKE_GEMINI)?
+        for agent in ["ollama", "lmstudio", "gemini"] { make_dirs("$home/work-$agent")? }
+        let env = std.sys.EnvMap.from([("PATH", "$home/bin:/usr/bin:/bin"), ("HOME", home.clone())]) ?? std.sys.EnvMap.empty()
+        let control = provide { std.sys.Env.Fixed(env) } { Control.new() }
+
+        // Passive look detects Ollama (--version), LM Studio (GET /v1/models), and Gemini CLI (--version).
+        for agent in ["ollama", "lmstudio", "gemini"] {
+            let ch: std.sync.Channel<News> = std.sync.Channel.unbounded()
+            let sink = ch.sink()
+            chore(Chore { agent: agent.clone(), task: "look" }, sink, control)
+            std.sync.Sink.release(move sink)
+            let news = std.text.join([n.fields.encode() for n in std.sync.Channel.into_vec(move ch)], "\n")
+            assert news.contains(r#""status":"ready""#)
+            if agent == "ollama" { assert news.contains(r#""version":"0.6.5""#) }
+            if agent == "gemini" { assert news.contains(r#""version":"0.4.2""#) }
+        }
+
+        // Model discovery and account standing.
+        for (agent, want_model) in [("ollama", "qwen2.5-coder:7b"), ("lmstudio", "qwen2.5-coder-7b"), ("gemini", "gemini-2.5-pro")] {
+            let ch: std.sync.Channel<News> = std.sync.Channel.unbounded()
+            let sink = ch.sink()
+            chore(Chore { agent: agent.clone(), task: "models" }, sink, control)
+            std.sync.Sink.release(move sink)
+            let news = std.text.join([n.fields.encode() for n in std.sync.Channel.into_vec(move ch)], "\n")
+            assert news.contains(want_model)
+        }
+        let acc_ch: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        let acc_sink = acc_ch.sink()
+        chore(Chore { agent: "ollama", task: "account" }, acc_sink, control)
+        std.sync.Sink.release(move acc_sink)
+        assert std.text.join([n.fields.encode() for n in std.sync.Channel.into_vec(move acc_ch)], "\n").contains(r#""plan":"Local""#)
+
+        // End-to-end streaming + MCP tool execution for Ollama, LM Studio, and Gemini CLI.
+        for (agent, expect_text) in [("ollama", "text Done reading."), ("lmstudio", "text LM Studio done."), ("gemini", "text Hi from Gemini")] {
+            let ev_ch: std.sync.Channel<(str, Event)> = std.sync.Channel.unbounded()
+            let ev_sink = ev_ch.sink()
+            let j = job(agent)
+            j.cwd = "$home/work-$agent"
+            run(j, ev_sink, control)
+            std.sync.Sink.release(move ev_sink)
+            let summary = told([x.1.clone() for x in std.sync.Channel.into_vec(move ev_ch)])
+            assert summary.contains(expect_text) && summary.ends_with("done;")
+            if agent == "ollama" || agent == "lmstudio" {
+                assert summary.contains("tool read done") && summary.contains("board-source")
+            }
+        }
+        Control.release(move control)
+    }
+}

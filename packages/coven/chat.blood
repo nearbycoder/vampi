@@ -315,10 +315,16 @@ pub fn on_activity(chat: str, words: str) needs { crypt.Crypt, std.sys.Clock } f
 }
 
 /// More of what the agent is thinking.
-pub fn on_thought(chat: str, delta: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } { write_on(chat, "thought", delta)? }
+pub fn on_thought(chat: str, delta: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    write_on(chat, "thought", delta)?
+    council_on_thought(chat, delta)?
+}
 
 /// More of the agent's answer.
-pub fn on_text(chat: str, delta: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } { write_on(chat, "agent", delta)? }
+pub fn on_text(chat: str, delta: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    write_on(chat, "agent", delta)?
+    council_on_text(chat, delta)?
+}
 
 /// Adds to the message being written, or starts one when it is of another `role`.
 priv fn write_on(chat: str, role: str, delta: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
@@ -412,9 +418,10 @@ pub fn on_tool(chat: str, tool: str, name: str, status: str, input: str, output:
     }
     if fresh { t.tools[at].at = add_message(chat, o.finish())? } else { update("messages", u.at, o.finish())? }
     if input.len() > 0 || u.doing.len() == 0 { t.tools[at].doing = tool_activity(u.name, input, service) }
-    t.tools[at].status = state
+    t.tools[at].status = state.clone()
     keep_turn(chat, t)?
     on_activity(chat, doing(t))?
+    council_on_tool(chat, tool, u.name, state)?
 }
 
 // --- Questions ---
@@ -609,8 +616,10 @@ pub fn on_end(chat: str, trouble: str, mut fx: Vec<Effect>) needs { crypt.Crypt,
         // A session the vendor lost would fail for ever.
         if reason == "session" { update_chat(chat, one("_sessions", crypt.merge(veins.at(c, "_sessions"), one(agent, .Null))))? }
     }
+    let was_stopped = t.stopped
     on_unattended_end(veins.str_at(c, "_who"), trouble)?
     rest(chat)?
+    council_on_end(chat, trouble, was_stopped, mut fx)?
     if next.len() == 0 { return update_chat(chat, one("unread", flag(true)))? }
     if trouble.len() == 0 { return start(chat, next, "", mut fx)? }
     let all = asked_last(chat)?
@@ -679,4 +688,11 @@ priv fn recover() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
         let _ = say(chat, "note", "Vampi restarted while this was running. Try again to continue.", "failed")?
         rest(chat)?
     }
+}
+
+/// One-click winner selection for a council run, wired from chat actions.
+pub fn choose_council_winner(who: Who, council_id: str, seat_id: str, mut fx: Vec<Effect>) -> str
+    needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused }
+{
+    apply_council_winner(who, council_id, seat_id, mut fx)?
 }

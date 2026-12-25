@@ -1,0 +1,85 @@
+/// Tests for Feature #11: Agent visual self-check (`screenshot` MCP tool).
+namespace coven
+
+priv fn shot_pack(more: Vec<(str, str)>) -> str { real_pack(more) }
+
+test "screenshot renders desktop and phone viewports with outline and optional SVG" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(shot_pack([])), coven.Staged } {
+        open()?
+        let clean = """
+export const page = { title: 'Notes', icon: 'book', about: 'Quick notes' }
+export const samples = { './items': [{ id: 'a', title: 'Buy milk' }] }
+export default function Notes() {
+  const items = useRecords('./items')
+  return <Col w="fill" pad={16} gap={12}>
+    <Text size="xl" weight="bold">Notes</Text>
+    {items.map(i => <Row key={i.id} pad={10} bg="raised" radius="card"><Text>{i.title}</Text></Row>)}
+    <Row h={40} pad={[12, 8]} bg="raised" radius="card" onPress={() => items.add({ title: 'New' })}><Text>Add note</Text></Row>
+  </Col>
+}
+"""
+        assert tool("write", "{\"path\":\"pages/notes\",\"source\":${text(clean).encode()}}")?.contains("live")
+        let raw = tool("screenshot", r#"{"path":"pages/notes","format":"svg"}"#)?
+        let r = json(raw)
+        assert veins.truthy(veins.at(r, "ok")) && int_at(r, "issue_count") == 0
+        let vps = listed(veins.at(r, "viewports"))
+        assert vps.len() == 2
+        assert veins.str_at(vps[0], "name") == "desktop" && int_at(vps[0], "width") == 1200 && int_at(vps[0], "height") == 800
+        assert veins.str_at(vps[1], "name") == "phone" && int_at(vps[1], "width") == 390 && int_at(vps[1], "height") == 844
+        assert veins.str_at(vps[0], "outline").contains("Buy milk")
+        assert veins.str_at(vps[0], "svg").starts_with("<svg ") && veins.str_at(vps[0], "svg").contains("Buy milk")
+    }
+}
+
+test "screenshot detects overflow, zero-size interactive elements, text clipping, low contrast, and empty screens" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(shot_pack([])), coven.Staged } {
+        open()?
+        // 1. Empty screen
+        let empty_src = "export const page = { title: 'Blank', icon: 'star', about: 'Empty' }\nexport default () => <Col />"
+        let r_empty = json(tool("screenshot", "{\"path\":\"pages/blank\",\"source\":${text(empty_src).encode()},\"viewport\":\"desktop\"}")?)
+        assert !veins.truthy(veins.at(r_empty, "ok"))
+        assert r_empty.encode().contains("empty_screen")
+
+        // 2. Overflow on phone (fixed 600pt width overflows 390pt phone viewport)
+        let wide_src = "export const page = { title: 'Wide', icon: 'star', about: 'Wide box' }\nexport default () => <Row w={600} pad={8} bg=\"raised\"><Text>Too wide for phone</Text></Row>"
+        let r_wide = json(tool("screenshot", "{\"path\":\"pages/wide\",\"source\":${text(wide_src).encode()}}")?)
+        let vps = listed(veins.at(r_wide, "viewports"))
+        assert listed(veins.at(vps[0], "issues")).len() == 0
+        assert vps[1].encode().contains("overflow")
+
+        // 3. Zero-size interactive element
+        let zero_src = "export const page = { title: 'Zero', icon: 'star', about: 'Tiny button' }\nexport default () => <Col><Text>Hello</Text><Row w={0} h={0} onPress={() => {}} label=\"Hidden tap\" /></Col>"
+        let r_zero = json(tool("screenshot", "{\"path\":\"pages/zero\",\"source\":${text(zero_src).encode()},\"viewport\":\"desktop\"}")?)
+        assert r_zero.encode().contains("zero_size_interactive")
+
+        // 4. Low contrast text (#202024 on #101014)
+        let dim_src = "export const page = { title: 'Dim', icon: 'star', about: 'Low contrast' }\nexport default () => <Col bg=\"#101014\" pad={16}><Text color=\"#222228\">Hard to read</Text></Col>"
+        let r_dim = json(tool("screenshot", "{\"path\":\"pages/dim\",\"source\":${text(dim_src).encode()},\"viewport\":\"desktop\"}")?)
+        assert r_dim.encode().contains("low_contrast")
+
+        // 5. Text clipping (short clipped container smaller than font size)
+        let clip_src = "export const page = { title: 'Clip', icon: 'star', about: 'Clipped text' }\nexport default () => <Col pad={8}><Row h={8} clip><Text size={18}>Clipped heading</Text></Row></Col>"
+        let r_clip = json(tool("screenshot", "{\"path\":\"pages/clip\",\"source\":${text(clip_src).encode()},\"viewport\":\"desktop\"}")?)
+        assert r_clip.encode().contains("text_clipping")
+    }
+}
+
+test "screenshot supports drafts and screens directly" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(shot_pack([])), coven.Staged } {
+        open()?
+        // Built-in screen works directly.
+        let scr = json(tool("screenshot", r#"{"path":"screens/home","viewport":"desktop"}"#)?)
+        assert veins.str_at(scr, "path") == "screens/home" && listed(veins.at(scr, "viewports")).len() == 1
+        // Draft mode: agent edits a page, screenshot reads the draft automatically.
+        crypt.set_meta("draft:pages", "yes")?
+        let draft_src = "export const page = { title: 'Drafty', icon: 'star', about: 'In draft' }\nexport default () => <Col pad={12}><Text>Draft preview text</Text></Col>"
+        assert tool("write", "{\"path\":\"pages/drafty\",\"source\":${text(draft_src).encode()}}")?.contains("draft")
+        let dshot = json(tool("screenshot", r#"{"path":"pages/drafty@draft","viewport":"desktop"}"#)?)
+        assert dshot.encode().contains("Draft preview text") && veins.truthy(veins.at(dshot, "ok"))
+    }
+}
+
+test "WCAG contrast_ratio computes accurate black/white and low-contrast ratios" {
+    assert contrast_ratio(0xFFFFFFFFu32, 0x000000FFu32) > 20.5
+    assert contrast_ratio(0x101014FFu32, 0x18181CFFu32) < 1.5
+}

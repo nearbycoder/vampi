@@ -28,6 +28,7 @@ export default function SettingsAgents({ place }) {
       <AgentList agents={agents} machine={machine} first={item} />
       {here.length > 0 && <NewChats agents={here} />}
       {here.length > 0 && <FavouriteModels agents={here} />}
+      <AgentMemory />
     </SettingsColumn>
   )
 }
@@ -41,7 +42,7 @@ export function AgentList({ agents, machine, first = '' }) {
   if (!agents.length) return (
     <SettingGroup>
       <Empty icon="terminal" title={machine.looking ? `Looking for agents on ${machine.name}` : 'No agents found yet'} action={!machine.looking && <Button onPress={() => app.do({ agent: '', task: 'look' })}>Look now</Button>}>
-        Claude Code, Codex, Antigravity and OpenCode can be installed from here.
+        Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, Ollama and LM Studio work here.
       </Empty>
     </SettingGroup>
   )
@@ -268,6 +269,96 @@ export function FavouriteModels({ agents }) {
   )
 }
 
+// ---- persistent personal taste and per-page memory
+
+const UNIT_OPTIONS = [{ value: '', label: 'Auto' }, { value: 'metric', label: 'Metric' }, { value: 'imperial', label: 'Imperial' }]
+const DENSITY_OPTIONS = [{ value: '', label: 'Auto' }, { value: 'compact', label: 'Compact' }, { value: 'comfortable', label: 'Comfortable' }, { value: 'spacious', label: 'Spacious' }]
+
+export function AgentMemory() {
+  const settings = useRecords('settings'), memories = useRecords('memory'), pages = useRecords('pages')
+  const mem = settings.get('memory') ?? { units: '', density: '', visual: '', rules: [] }
+  const rules = mem.rules ?? []
+  const [visual, setVisual] = useState(mem.visual ?? '')
+  const [newRule, setNewRule] = useState('')
+  const [pagePick, setPagePick] = useState('')
+  const [pageNote, setPageNote] = useState('')
+  useEffect(() => { setVisual(mem.visual ?? '') }, [mem.visual])
+
+  const putMem = fields => settings.put('memory', fields)
+  const addRule = () => {
+    const clean = newRule.trim()
+    if (!clean || rules.includes(clean)) return
+    putMem({ rules: [...rules, clean] })
+    setNewRule('')
+  }
+  const dropRule = idx => putMem({ rules: rules.filter((_, i) => i !== idx) })
+
+  const activePage = pagePick || pages[0]?.id || memories[0]?.id || ''
+  const addPageNote = () => {
+    const clean = pageNote.trim()
+    if (!activePage || !clean) return
+    const cur = memories.get(activePage)?.notes ?? []
+    if (!cur.includes(clean)) memories.put(activePage, { notes: [...cur, clean] })
+    setPageNote('')
+  }
+  const dropPageNote = (pageId, idx) => {
+    const next = (memories.get(pageId)?.notes ?? []).filter((_, i) => i !== idx)
+    if (next.length) memories.put(pageId, { notes: next })
+    else memories.remove(pageId)
+  }
+
+  return (
+    <SettingGroup title="Taste and memory" about="Shared with agents on every turn so pages match how you like them.">
+      <SettingRow title="Units" about="Preferred measurements and formats" under end={<Choice value={mem.units ?? ''} options={UNIT_OPTIONS} onChange={v => putMem({ units: v })} />} />
+      <SettingRow title="Layout density" about="Spacing and information density" under end={<Choice value={mem.density ?? ''} options={DENSITY_OPTIONS} onChange={v => putMem({ density: v })} />} />
+      <SettingRow title="Visual preferences" about="Typography, contrast, or aesthetic guidance" open>
+        <Col w="fill" gap={8}>
+          <Row w="fill" gap={8}>
+            <Input grow value={visual} onChange={setVisual} placeholder="e.g. Warm minimal, tabular numbers, clear hierarchy" onEnter={() => putMem({ visual: visual.trim() })} />
+            <Button size="sm" onPress={() => putMem({ visual: visual.trim() })}>Save</Button>
+          </Row>
+        </Col>
+      </SettingRow>
+      <SettingRow title="Global rules" about={rules.length ? `${rules.length} ${rules.length === 1 ? 'rule' : 'rules'} remembered` : 'Standing instructions for every page'} open>
+        <Col w="fill" gap={8}>
+          {rules.map((r, i) => (
+            <Row key={r} w="fill" gap={8} align="center">
+              <Text size="sm" grow>{r}</Text>
+              <Button kind="quiet" size="sm" icon="close" label={`Remove rule ${r}`} onPress={() => dropRule(i)} />
+            </Row>
+          ))}
+          <Row w="fill" gap={8}>
+            <Input grow value={newRule} onChange={setNewRule} placeholder="Add a rule (e.g. Always use YYYY-MM-DD dates)" onEnter={addRule} />
+            <Button size="sm" icon="plus" onPress={addRule}>Add</Button>
+          </Row>
+        </Col>
+      </SettingRow>
+      <SettingRow title="Per-page memory" about={memories.length ? `${memories.length} ${memories.length === 1 ? 'page' : 'pages'} with notes` : 'Notes kept for specific pages'} open={memories.length > 0 || pages.length > 0}>
+        <Col w="fill" gap={10}>
+          {memories.map(m => (
+            <Col key={m.id} w="fill" gap={4} pad={[8, 10]} bg="raised" radius="control">
+              <Text size="sm" weight={600}>{`pages/${m.id}`}</Text>
+              {(m.notes ?? []).map((n, i) => (
+                <Row key={`${m.id}-${i}`} w="fill" gap={8} align="center">
+                  <Text size="sm" color="muted" grow>{n}</Text>
+                  <Button kind="quiet" size="sm" icon="close" label={`Remove note for ${m.id}`} onPress={() => dropPageNote(m.id, i)} />
+                </Row>
+              ))}
+            </Col>
+          ))}
+          {(pages.length > 0 || memories.length > 0) && (
+            <Row w="fill" gap={8} wrap={screen.narrow}>
+              {pages.length > 0 && <Select value={activePage} options={pages.map(p => ({ value: p.id, label: p.title || p.id }))} onChange={setPagePick} label="Page" />}
+              <Input grow value={pageNote} onChange={setPageNote} placeholder="Add a note for this page" onEnter={addPageNote} />
+              <Button size="sm" icon="plus" onPress={addPageNote}>Save</Button>
+            </Row>
+          )}
+        </Col>
+      </SettingRow>
+    </SettingGroup>
+  )
+}
+
 const LEVELS = (...ids) => ids.map(id => ({ id, name: { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }[id], usual: id === 'medium' }))
 const OPEN = ['Kimi K3', 'GLM 5.2', 'DeepSeek V4', 'Qwen 4 Coder', 'MiniMax M3', 'Mistral Large 4', 'Llama 5 Maverick', 'Grok 5', 'Devstral 3', 'Command B', 'Nemotron Ultra', 'Gemma 4']
 export const samples = {
@@ -279,7 +370,16 @@ export const samples = {
     { id: 'antigravity', name: 'Antigravity', by: 'Google', about: "Google's coding agent", icon: 'antigravity', site: 'https://antigravity.google', version: '1.12.3', latest: '1.12.3', status: 'ready', account: 'out', methods: [{ id: 'google', name: 'Google account', about: 'With your Google account, in the browser' }, { id: 'key', name: 'API key', about: 'With a Gemini API key, paid by use' }] },
     { id: 'opencode', name: 'OpenCode', by: 'OpenCode', about: 'Open source, works with many model makers', icon: 'opencode', site: 'https://opencode.ai', status: 'missing', how: 'curl -fsSL https://opencode.ai/install | bash' },
   ],
-  settings: [{ id: 'chat', agent: 'claude', model: 'opus', effort: 'high' }],
+  settings: [
+    { id: 'chat', agent: 'claude', model: 'opus', effort: 'high' },
+    { id: 'memory', units: 'metric', density: 'comfortable', visual: 'Warm minimal, tabular numbers', rules: ['Always use YYYY-MM-DD dates'] },
+  ],
+  memory: [
+    { id: 'board', notes: ['Default sort is priority descending'] },
+  ],
+  pages: [
+    { id: 'board', title: 'Board' },
+  ],
   models: [
     { id: 'claude/', agent: 'claude', model: '', name: 'Its own choice', about: 'Whatever Claude Code uses by itself', levels: LEVELS('low', 'medium', 'high') },
     { id: 'claude/opus', agent: 'claude', model: 'opus', name: 'Opus 5.6', about: 'The most capable for long work', star: true, levels: LEVELS('low', 'medium', 'high', 'xhigh', 'max') },
