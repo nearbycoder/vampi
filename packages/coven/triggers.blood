@@ -1,0 +1,200 @@
+/// Reactive record triggers: `triggers/<id>` automation records that watch a user record kind
+/// for `add`, `put`, and `remove` mutations (with optional `where` field matchers) and fire
+/// immediately when matching records change.
+///
+/// Security model matches `feeds` and `crons`:
+/// - Agents may write triggers, never allow them; triggers with `code`, `ask`, or `call` wait
+///   for a person's `<Trusted>` approval keyed to `veins.trigger_fingerprint`.
+/// - Re-entrancy depth guard (`MAX_TRIGGER_DEPTH`) and active-trigger cycle detection stop
+///   direct (`A -> A`) and indirect (`A -> B -> A`) loops immediately.
+/// - Per-hour rate limit (`runs_hour` via `count_run`) bounds runaway triggers.
+/// - Taint labels (`_from`) propagate from both the trigger record and the mutated record into
+///   any written records, started agents, or `spell` code runs.
+namespace coven
+
+/// Maximum nested trigger firing depth for a single mutation chain.
+pub const MAX_TRIGGER_DEPTH: u64 = 4
+/// Maximum distinct triggers fired by a single mutation.
+pub const MAX_TRIGGERS_PER_MUTATION: u64 = 16
+
+/// Everything wrong with a `triggers/<id>` record.
+priv fn trigger_problems(v: std.json.Value) -> Vec<str> {
+    let out = veins.check_trigger(v)
+    if has(v, "code") { code_problems(v, "do", mut out) } else { action_problems(veins.at(v, "do"), "do", mut out) }
+    out
+}
+
+/// Identifies exactly what a person approves for a trigger.
+priv fn trigger_terms(v: std.json.Value) -> str { veins.trigger_fingerprint(v) }
+
+/// A trigger that only modifies ordinary Vampi records needs no external leave; one that runs
+/// `code`, starts an agent (`ask`), or calls a connected service (`call`) must be approved first.
+priv fn trigger_needs_leave(v: std.json.Value) -> bool {
+    has(v, "code") || asks_in(veins.at(v, "do")).len() > 0 || uses_in(veins.at(v, "do")).len() > 0
+}
+
+/// Approval prompt shown to the person for a trigger.
+priv fn trigger_request_words(v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let title = clip(veins.str_at(v, "title").replace("\n", " ").trim(), 80)
+    let when = veins.trigger_words(v)
+    let uses = uses_in(veins.at(v, "do"))
+    let code = veins.str_at(v, "code")
+    if code.len() > 0 {
+        let named = named_in(code)?
+        uses = "${if named.len() > 0 { "\nIt names ${std.text.join(named, ", ")}." } else { "" }}\nIt asks before anything that asks today. The program:\n$code"
+        return "Let \"$title\" run a program on its own? $when.$uses"
+    }
+    let asks = asks_in(veins.at(v, "do"))
+    if asks.len() == 0 { return "Let \"$title\" run on its own? $when.$uses" }
+    "Let \"$title\" ask an agent on its own? $when: $asks$uses"
+}
+
+/// Plain-English summary for the `automations` view.
+priv fn trigger_about(v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let when = veins.trigger_words(v)
+    if has(v, "code") { return "$when, ${code_words(v)?}." }
+    let list = veins.at(v, "do")
+    let asks = asks_in(list)
+    if asks.len() > 0 { return "$when: ask an agent: $asks" }
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let a = match list.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+        let words = if has(a, "add") { "add to ${veins.str_at(a, "add")}" }
+            else if has(a, "del") { "remove ${veins.str_at(a, "del")}" }
+            else if has(a, "call") { "use ${veins.str_at(a, "call")}" }
+            else if has(a, "refresh") { "read ${veins.str_at(a, "refresh")} again" }
+            else { "change ${veins.str_at(a, if has(a, "put") { "put" } else { "toggle" })}" }
+        if !out.contains(words) { out.push(words) }
+    }
+    if out.len() == 0 { return "$when." }
+    "$when: ${std.text.join(out, ", ")}."
+}
+
+/// Depth and active trigger ID derived from an executing spell run's chat name (`triggers-<id>`).
+priv fn spell_trigger_context(chat: str) -> (u64, Vec<str>) needs { crypt.Crypt } fails { crypt.Broken } {
+    if !chat.starts_with("triggers-") { return (0, []) }
+    let tid = chat[9..chat.len()].clone()
+    let d = std.num.parse_u64(crypt.meta("trigger-depth:$chat")? ?? "1") ?? 1
+    (d, [tid])
+}
+
+/// Fires all matching, approved, unpaused triggers immediately after a record mutation.
+///
+/// `kind` is the mutated record kind, `id` its record id, `op` is `"add"`, `"put"`, or `"remove"`.
+/// `before` and `after` are the stored record states (may include `_from` taint labels).
+/// `depth` and `active` enforce bounded re-entrancy and cycle breaking.
+pub fn trigger_on_mutation(
+    kind: str,
+    id: str,
+    op: str,
+    before: std.json.Value,
+    after: std.json.Value,
+    from: Vec<str>,
+    mut fx: Vec<Effect>,
+    depth: u64 = 0,
+    active: Vec<str> = [],
+) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    if is_kept(kind) || is_tide(kind) || depth >= MAX_TRIGGER_DEPTH { return }
+    let triggers = crypt.all("triggers")?
+    if triggers.len() == 0 { return }
+    let clean_before = outward(before)
+    let clean_after = outward(after)
+    let record_from = joined(joined(from, labels_of(before)), labels_of(after))
+    let event = veins.trigger_event(kind, id, op, clean_before, clean_after)
+    let now = crypt.now_ms()
+    let fired: u64 = 0
+    for tr in triggers {
+        if fired >= MAX_TRIGGERS_PER_MUTATION { break }
+        let tid = veins.str_at(tr, "id")
+        if active.contains(tid) { continue }
+        if is_paused(tr) { continue }
+        let t = tide("triggers", tid)?
+        if !is_allowed("triggers", tr, t) { continue }
+        if !veins.trigger_matches(tr, kind, op, clean_before, clean_after) { continue }
+        fired += 1
+        let merged_from = joined(labels_of(tr), record_from)
+        let next_active = active.clone()
+        next_active.push(tid.clone())
+        let o = std.json.object()
+        o.push("last", num(now))
+        o.push("last_run", text(local(now)?))
+        o.push("fired", num(int_at(t, "fired") + 1))
+        let trouble = if has(tr, "code") {
+            crypt.set_meta("trigger-depth:triggers-$tid", "${depth + 1}")?
+            start_code("triggers", tr, event, merged_from, mut fx)?
+        } else {
+            run_trigger_actions(tid, veins.str_at(tr, "title"), veins.at(tr, "do"), event, merged_from, mut fx, depth + 1, next_active)?
+        }
+        o.push("why", if trouble.len() > 0 { text(trouble) } else { .Null })
+        set_tide("triggers", tid, o.finish())?
+    }
+}
+
+/// Runs a trigger's `do` actions with rate limiting, template interpolation, and re-entrancy tracking.
+priv fn run_trigger_actions(
+    tid: str,
+    title: str,
+    actions: std.json.Value,
+    event: std.json.Value,
+    from: Vec<str>,
+    mut fx: Vec<Effect>,
+    depth: u64,
+    active: Vec<str>,
+) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let name = "triggers-$tid"
+    let often = count_run(name)?
+    if often.len() > 0 { return often }
+    let filled: Vec<std.json.Value> = [veins.fill_trigger_action(a, event) for a in listed(actions)]
+    try {
+        act_alone_at(name, title, list_of(filled), mut fx, from, depth, active)?
+        ""
+    } catch {
+        Refused { why } => why
+        _ => ?
+    }
+}
+
+/// Executes quiet automation actions while propagating trigger re-entrancy depth and active set.
+priv fn act_alone_at(
+    name: str,
+    title: str,
+    actions: std.json.Value,
+    mut fx: Vec<Effect>,
+    from: Vec<str>,
+    depth: u64,
+    active: Vec<str>,
+) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+    for a in listed(actions) {
+        if !is_quiet(a) { fail Refused { why: "only a person at a screen can do that" } }
+        if has(a, "add") {
+            let kind = veins.str_at(a, "add")
+            let rid = write(kind, veins.str_at(a, "id"), veins.at(a, "fields"), by(name), "", from)?
+            let after = crypt.get(kind, rid)? ?? empty()
+            trigger_on_mutation(kind, rid, "add", empty(), after, from, mut fx, depth, active)?
+        } else if has(a, "put") {
+            let (kind, id) = split_ref(veins.str_at(a, "put"))?
+            let before = crypt.get(kind, id)?
+            let rid = write(kind, id, veins.at(a, "fields"), by(name), "", from)?
+            let after = crypt.get(kind, rid)? ?? empty()
+            trigger_on_mutation(kind, rid, if before is .Some(_) { "put" } else { "add" }, before ?? empty(), after, from, mut fx, depth, active)?
+        } else if has(a, "del") {
+            let (kind, id) = split_ref(veins.str_at(a, "del"))?
+            let before = crypt.get(kind, id)?
+            remove(kind, id, by(name))?
+            if before is .Some(b) { trigger_on_mutation(kind, id, "remove", b, empty(), from, mut fx, depth, active)? }
+        } else if has(a, "toggle") {
+            let (kind, id) = split_ref(veins.str_at(a, "toggle"))?
+            let before = crypt.get(kind, id)?
+            let field = veins.str_at(a, "field")
+            let rid = write(kind, id, one(field, flag(!veins.truthy(veins.at(before ?? empty(), field)))), by(name), "", from)?
+            let after = crypt.get(kind, rid)? ?? empty()
+            trigger_on_mutation(kind, rid, if before is .Some(_) { "put" } else { "add" }, before ?? empty(), after, from, mut fx, depth, active)?
+        } else if has(a, "refresh") {
+            refresh(veins.str_at(a, "refresh"))?
+        } else if has(a, "call") {
+            call_alone(name, a, mut fx)?
+        } else {
+            ask_alone(name, title, veins.str_at(a, "ask"), veins.at(a, "page"), mut fx, from)?
+        }
+    }
+}

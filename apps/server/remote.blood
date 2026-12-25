@@ -1,0 +1,258 @@
+/// Zero-config encrypted remote access for Vampi:
+/// 1. Automatic Tailscale CLI detection (`tailscale status --json`, `tailscale ip -4`),
+///    one-click `tailscale serve` HTTPS URL provisioning, and QR pairing URL generation.
+/// 2. E2E-encrypted relay ticket & keypair provisioning backed by `bond`'s X25519 +
+///    ChaCha20-Poly1305 tunnel protocol (`packages/bond/relay.blood`).
+namespace vampi
+
+/// Detected state of the local Tailscale daemon and CLI.
+pub struct TailscaleStatus {
+    installed: bool
+    running: bool
+    logged_in: bool
+    cli_path: str = ""
+    backend_state: str = ""
+    ipv4: str = ""
+    dns_name: str = ""
+    tailnet: str = ""
+    https_url: str = ""
+    serve_active: bool = false
+    serve_url: str = ""
+    error: str = ""
+}
+
+/// Result of provisioning remote access (either Tailscale Serve HTTPS or E2E Relay).
+pub struct RemotePairing {
+    mode: str
+    url: str
+    pair_url: str
+    qr_rows: Vec<Vec<bool>>
+    qr_ascii: str
+}
+
+/// Finds the `tailscale` CLI binary on Linux, macOS (including App Store / standalone app bundle), or Windows.
+pub fn find_tailscale_cli() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which("tailscale", .BinaryOnly) is .Some(p) { return .Some(p) }
+    let candidates: Vec<str> = if std.os.target() is .MacOs {
+        [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+        ]
+    } else if std.os.windows() {
+        [
+            "C:\\Program Files\\Tailscale\\tailscale.exe",
+            "C:\\Program Files\\Tailscale IPN\\tailscale.exe",
+        ]
+    } else {
+        ["/usr/bin/tailscale", "/usr/local/bin/tailscale"]
+    }
+    for c in candidates {
+        if std.sys.Fs.exists(c) ?? false { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Parses the JSON output of `tailscale status --json`.
+pub fn parse_tailscale_status(json_text: str, cli_path: str = "tailscale") -> TailscaleStatus {
+    let v = std.json.Value.parse(json_text) ?? return TailscaleStatus {
+        installed: true,
+        running: false,
+        logged_in: false,
+        cli_path: cli_path.clone(),
+        error: "Could not parse `tailscale status --json` output.",
+    }
+    let state = veins.str_at(v, "BackendState")
+    let running = state == "Running"
+    let logged_in = running || state == "Starting"
+    let self_node = veins.at(v, "Self")
+    let raw_dns = veins.str_at(self_node, "DNSName")
+    let dns_name = trim_trailing_dot(raw_dns)
+    let tailnet = veins.str_at(veins.at(v, "CurrentTailnet"), "Name")
+    if tailnet.len() == 0 { tailnet = veins.str_at(v, "MagicDNSSuffix") }
+    let ipv4 = ""
+    for ip_val in veins.items(veins.at(self_node, "TailscaleIPs")) {
+        let ip = ip_val.as_str() ?? ""
+        if !ip.contains(":") && ip.contains(".") { ipv4 = ip.clone(); break }
+    }
+    let https_url = if dns_name.len() > 0 { "https://$dns_name" } else { "" }
+    TailscaleStatus {
+        installed: true,
+        running,
+        logged_in,
+        cli_path: cli_path.clone(),
+        backend_state: state,
+        ipv4,
+        dns_name,
+        tailnet,
+        https_url,
+    }
+}
+
+/// Parses `tailscale serve status --json` to detect whether an HTTPS reverse proxy to `port` is active.
+pub fn parse_tailscale_serve(json_text: str, port: u16) -> Option<str> {
+    let v = std.json.Value.parse(json_text) ?? return .None
+    let web = veins.at(v, "Web")
+    let .Object { keys, values } = web else { return .None }
+    let target_local = "127.0.0.1:$port"
+    let target_lh = "localhost:$port"
+    for i in 0..keys.len() {
+        let host_port = keys.get(i)
+        let handlers = veins.at(values.get(i), "Handlers")
+        if handlers is .Object { values: hvals, .. } {
+            for j in 0..hvals.len() {
+                let proxy = veins.str_at(hvals.get(j), "Proxy")
+                if proxy.contains(target_local) || proxy.contains(target_lh) {
+                    let host = if host_port.ends_with(":443") {
+                        host_port[0..host_port.len() - 4].clone()
+                    } else {
+                        host_port.clone()
+                    }
+                    return .Some("https://$host")
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn trim_trailing_dot(s: str) -> str {
+    let t = s.trim()
+    if t.ends_with(".") { t[0..t.len() - 1].clone() } else { t.clone() }
+}
+
+/// Runs a Tailscale CLI command with a short timeout and returns stdout (or `.Err` with stderr/reason).
+priv fn run_tailscale(cli: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command(cli)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 15_000_000_000
+    let out = std.sys.Process.run_status(cmd) catch { _ => return .Err("Failed to run $cli") }
+    if out.status is .Code { code: 0 } { return .Ok(out.stdout) }
+    let msg = out.stderr.trim()
+    .Err(if msg.len() > 0 { msg.clone() } else { "$cli exited with error" })
+}
+
+/// Automatically detects Tailscale CLI, backend state, IPv4, MagicDNS name, and active `tailscale serve` URL.
+pub fn detect_tailscale(port: u16 = 1897) -> TailscaleStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(cli) = find_tailscale_cli() else {
+        return TailscaleStatus { installed: false, running: false, logged_in: false, error: "Tailscale CLI not found." }
+    }
+    let status_json = match run_tailscale(cli, ["status", "--json"]) {
+        .Ok(s) => s,
+        .Err(e) => return TailscaleStatus { installed: true, running: false, logged_in: false, cli_path: cli, error: e },
+    }
+    let st = parse_tailscale_status(status_json, cli)
+    if st.ipv4.len() == 0 && st.running {
+        if run_tailscale(cli, ["ip", "-4"]) is .Ok(ip_out) {
+            let line = ip_out.split("\n")[0].trim().clone()
+            if line.contains(".") { st.ipv4 = line }
+        }
+    }
+    if st.running {
+        if run_tailscale(cli, ["serve", "status", "--json"]) is .Ok(serve_json) {
+            if parse_tailscale_serve(serve_json, port) is .Some(url) {
+                st.serve_active = true
+                st.serve_url = url
+            }
+        }
+    }
+    st
+}
+
+/// One-click `tailscale serve` HTTPS URL provisioning for `http://127.0.0.1:<port>`.
+/// Returns the live HTTPS URL (`https://<node>.<tailnet>.ts.net`) on success.
+pub fn provision_tailscale_serve(port: u16) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let st = detect_tailscale(port)
+    if !st.installed { return .Err("Tailscale is not installed on this machine.") }
+    if !st.running { return .Err("Tailscale is installed but not running (state: ${st.backend_state}). Sign in to Tailscale first.") }
+    if st.dns_name.len() == 0 { return .Err("MagicDNS is not enabled on this tailnet; enable MagicDNS and HTTPS certificates in the Tailscale admin console.") }
+    let _ = match run_tailscale(st.cli_path, ["serve", "--bg", "http://127.0.0.1:$port"]) {
+        .Ok(s) => s,
+        .Err(e) => return .Err("Could not enable tailscale serve: $e"),
+    }
+    .Ok("https://${st.dns_name}")
+}
+
+/// Stops `tailscale serve` HTTPS forwarding.
+pub fn stop_tailscale_serve() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(cli) = find_tailscale_cli() else { return "Tailscale is not installed." }
+    match run_tailscale(cli, ["serve", "--https=443", "off"]) {
+        .Ok(_) => "",
+        .Err(e) => e,
+    }
+}
+
+/// Builds a Vampi pairing URL for a remote HTTPS base URL and pairing `long_code`.
+pub fn pairing_url(base_url: str, long_code: str) -> str {
+    let clean = base_url.trim()
+    while clean.ends_with("/") && clean.len() > 1 { clean = clean[0..clean.len() - 1].clone() }
+    "$clean/#pair=$long_code"
+}
+
+/// Builds a complete remote pairing bundle (URL + ISO 18004 QR matrix + terminal ASCII QR).
+pub fn build_remote_pairing(mode: str, base_url: str, long_code: str) -> RemotePairing {
+    let url = pairing_url(base_url, long_code)
+    let rows = coven.qr_matrix(url) ?? []
+    let ascii = render_qr_ascii(rows)
+    RemotePairing { mode: mode.clone(), url: base_url.clone(), pair_url: url, qr_rows: rows, qr_ascii: ascii }
+}
+
+/// Renders a QR matrix using compact UTF-8 half-block characters for terminal display.
+pub fn render_qr_ascii(rows: Vec<Vec<bool>>) -> str {
+    if rows.len() == 0 { return "" }
+    let out = ""
+    let y: u64 = 0
+    while y < rows.len() {
+        let top = rows[y]
+        let has_bot = y + 1 < rows.len()
+        for x in 0..top.len() {
+            let t = top[x]
+            let b = if has_bot && x < rows[y + 1].len() { rows[y + 1][x] } else { false }
+            let ch = if t && b { "█" } else if t { "▀" } else if b { "▄" } else { " " }
+            out.push(ch)
+        }
+        out.push("\n")
+        y += 2
+    }
+    out
+}
+
+/// Generates a fresh server X25519 key pair and E2E relay pairing ticket using OS randomness.
+pub fn create_relay_ticket(relay_url: str, room_id: str) -> Result<(bond.RelayKeyPair, bond.RelayTicket), str> needs { std.sys.Random } {
+    let sk_vec = std.sys.Random.bytes(32) catch { _ => return .Err("Could not generate random keypair.") }
+    let psk_vec = std.sys.Random.bytes(32) catch { _ => return .Err("Could not generate random PSK.") }
+    let sk: [u8; 32] = [0; 32]
+    let psk: [u8; 32] = [0; 32]
+    for i in 0..32u64 {
+        sk[i] = sk_vec[i]
+        psk[i] = psk_vec[i]
+    }
+    let kp = bond.RelayKeyPair.from_secret(sk)
+    let ticket = bond.RelayTicket {
+        relay_url: relay_url.clone(),
+        room_id: room_id.clone(),
+        server_fingerprint: kp.fingerprint(),
+        psk_hex: std.enc.hex_32(psk),
+    }
+    .Ok((kp, ticket))
+}
+
+/// Summarizes Tailscale remote access status as JSON (safe to expose to UI; holds no secrets).
+pub fn remote_status_json(st: TailscaleStatus, long_code: str = "") -> std.json.Value {
+    let o = std.json.object()
+    o.push("installed", .Bool { value: st.installed })
+    o.push("running", .Bool { value: st.running })
+    o.push("logged_in", .Bool { value: st.logged_in })
+    o.push("ipv4", coven.text(st.ipv4))
+    o.push("dns_name", coven.text(st.dns_name))
+    o.push("tailnet", coven.text(st.tailnet))
+    o.push("https_url", coven.text(st.https_url))
+    o.push("serve_active", .Bool { value: st.serve_active })
+    o.push("serve_url", coven.text(st.serve_url))
+    if st.error.len() > 0 { o.push("error", coven.text(st.error)) }
+    let best = if st.serve_url.len() > 0 { st.serve_url.clone() } else { st.https_url.clone() }
+    if best.len() > 0 && long_code.len() > 0 {
+        o.push("pair_url", coven.text(pairing_url(best, long_code)))
+    }
+    o.finish()
+}

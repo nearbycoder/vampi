@@ -1,0 +1,517 @@
+/// Encrypted off-site backups: client-side authenticated encryption of SQLite backup files
+/// (versioned ChaCha20-Poly1305 chunked AEAD envelope + HKDF-SHA256 / Argon2id key derivation),
+/// key & target credential storage kept strictly in `crypt.meta` (never in public records), and
+/// AWS Signature Version 4 (SigV4) request signing for S3, Cloudflare R2, and Backblaze B2.
+namespace coven
+
+/// 8-byte file magic: "VAMPIBK1"
+pub const OFFSITE_MAGIC: [u8; 8] = [0x56, 0x41, 0x4d, 0x50, 0x49, 0x42, 0x4b, 0x31]
+pub const OFFSITE_VERSION: u8 = 1
+pub const OFFSITE_HEADER_LEN: u64 = 88
+pub const OFFSITE_KDF_KEY: u8 = 0
+pub const OFFSITE_KDF_PASSPHRASE: u8 = 1
+pub const OFFSITE_DEFAULT_CHUNK: u32 = 65_536
+pub const OFFSITE_MIN_CHUNK: u32 = 1024
+pub const OFFSITE_MAX_CHUNK: u32 = 16_777_216
+
+@derive(Copy, Eq)
+pub enum OffsiteError {
+    BadMagic
+    UnsupportedVersion
+    BadHeader
+    Truncated
+    BadTag
+    ChecksumMismatch
+    KdfFailed
+    InvalidTarget
+    IoFailed
+}
+
+pub fn offsite_error_words(e: OffsiteError) -> str {
+    match e {
+        .BadMagic => "not a Vampi encrypted backup file",
+        .UnsupportedVersion => "unsupported encrypted backup version",
+        .BadHeader => "corrupt encrypted backup header",
+        .Truncated => "encrypted backup is truncated or incomplete",
+        .BadTag => "wrong encryption key or backup was tampered with",
+        .ChecksumMismatch => "decrypted backup failed SHA-256 verification",
+        .KdfFailed => "could not derive backup encryption key",
+        .InvalidTarget => "invalid off-site backup target configuration",
+        .IoFailed => "could not read or write backup file",
+    }
+}
+
+/// Parsed metadata from an encrypted backup's 88-byte authenticated header.
+pub struct EnvelopeInfo {
+    version: u8
+    kdf_mode: u8
+    chunk_size: u32
+    salt: [u8; 32]
+    plain_len: u64
+    plain_sha256: [u8; 32]
+}
+
+/// Derives a unique per-backup 32-byte ChaCha20-Poly1305 key and 12-byte base nonce
+/// from a 32-byte master key and 32-byte random salt via HKDF-SHA256.
+pub fn derive_backup_key(master_key: [u8; 32], salt: [u8; 32]) -> ([u8; 32], [u8; 12]) {
+    let prk = std.crypto.hkdf_sha256_extract(salt, master_key)
+    let key: [u8; 32] = [0; 32]
+    let nonce: [u8; 12] = [0; 12]
+    let _ = try std.crypto.hkdf_sha256_expand_into(prk, std.bytes.of_str("vampi-offsite-v1-key"), mut key)
+    let _ = try std.crypto.hkdf_sha256_expand_into(prk, std.bytes.of_str("vampi-offsite-v1-nonce"), mut nonce)
+    (key, nonce)
+}
+
+/// Derives a 32-byte master key from a user passphrase and 32-byte salt via Argon2id.
+pub fn derive_passphrase_key(passphrase: str, salt: [u8; 32], mem_kib: u32 = 16_384, iterations: u32 = 2) -> [u8; 32] fails { OffsiteError } {
+    if passphrase.len() == 0 { fail .KdfFailed }
+    let out: [u8; 32] = [0; 32]
+    std.crypto.argon2id_into(std.bytes.of_str(passphrase), salt, mem_kib, iterations, 1u32, mut out) catch { _ => fail .KdfFailed }
+    out
+}
+
+/// Seals `plain` into a versioned ChaCha20-Poly1305 chunked AEAD envelope.
+/// Every chunk authenticates the full 88-byte header + chunk index + final-chunk flag as AAD,
+/// preventing header tampering, chunk reordering, truncation, or cross-backup splicing.
+pub fn seal_backup(
+    plain: [u8],
+    master_key: [u8; 32],
+    salt: [u8; 32],
+    chunk_size: u32 = OFFSITE_DEFAULT_CHUNK,
+    kdf_mode: u8 = OFFSITE_KDF_KEY,
+) -> Vec<u8> fails { OffsiteError } {
+    if chunk_size < OFFSITE_MIN_CHUNK || chunk_size > OFFSITE_MAX_CHUNK { fail .BadHeader }
+    let plain_sha = std.crypto.sha256(plain)
+    let header = encode_header(kdf_mode, chunk_size, salt, plain.len, plain_sha)
+    let (key, base_nonce) = derive_backup_key(master_key, salt)
+    let step = chunk_size.to_u64()
+    let chunks: u64 = if plain.len == 0 { 1 } else { (plain.len + step - 1) / step }
+    let out = std.bytes.Bytes.with_capacity(OFFSITE_HEADER_LEN + plain.len + chunks * std.crypto.AEAD_TAG_LEN)
+    out.push_bytes(header)
+    let sealed_chunk = std.bytes.Bytes.new()
+    for idx in 0..chunks {
+        let start = idx * step
+        let end = std.num.min<u64>(start + step, plain.len)
+        let is_last: u8 = if idx + 1 == chunks { 1 } else { 0 }
+        let nonce = chunk_nonce(base_nonce, idx.to_u32(), is_last)
+        let aad = chunk_aad(header, idx.to_u32(), is_last)
+        sealed_chunk.clear()
+        std.crypto.chacha20_poly1305_seal(key, nonce, aad, plain[start..end], mut sealed_chunk) catch { _ => fail .BadHeader }
+        out.push_bytes(sealed_chunk.view_of())
+    }
+    out.into_vec()
+}
+
+/// Inspects the 88-byte header of an encrypted backup without requiring the decryption key.
+pub fn inspect_envelope(envelope: [u8]) -> EnvelopeInfo fails { OffsiteError } {
+    if envelope.len < OFFSITE_HEADER_LEN { fail .Truncated }
+    for i in 0..8u64 { if envelope[i] != OFFSITE_MAGIC[i] { fail .BadMagic } }
+    let version = envelope[8]
+    if version != OFFSITE_VERSION { fail .UnsupportedVersion }
+    let kdf_mode = envelope[9]
+    if kdf_mode != OFFSITE_KDF_KEY && kdf_mode != OFFSITE_KDF_PASSPHRASE { fail .BadHeader }
+    let chunk_size = be_u32(envelope, 12)
+    if chunk_size < OFFSITE_MIN_CHUNK || chunk_size > OFFSITE_MAX_CHUNK { fail .BadHeader }
+    let salt = take32(envelope, 16)
+    let plain_len = be_u64(envelope, 48)
+    let plain_sha256 = take32(envelope, 56)
+    EnvelopeInfo { version, kdf_mode, chunk_size, salt, plain_len, plain_sha256 }
+}
+
+/// Authenticates and decrypts a backup envelope, verifying every chunk's Poly1305 tag and
+/// the full plaintext SHA-256 digest in constant time.
+pub fn open_backup(envelope: [u8], master_key: [u8; 32]) -> Vec<u8> fails { OffsiteError } {
+    let info = inspect_envelope(envelope)?
+    let step = info.chunk_size.to_u64()
+    let chunks: u64 = if info.plain_len == 0 { 1 } else { (info.plain_len + step - 1) / step }
+    let expected_len = OFFSITE_HEADER_LEN + info.plain_len + chunks * std.crypto.AEAD_TAG_LEN
+    if envelope.len != expected_len { fail .Truncated }
+    let header = take88(envelope)
+    let (key, base_nonce) = derive_backup_key(master_key, info.salt)
+    let plain = std.bytes.Bytes.with_capacity(info.plain_len)
+    let chunk_plain = std.bytes.Bytes.new()
+    let pos = OFFSITE_HEADER_LEN
+    for idx in 0..chunks {
+        let rem = info.plain_len - idx * step
+        let pt_len = if info.plain_len == 0 { 0u64 } else { std.num.min<u64>(rem, step) }
+        let ct_len = pt_len + std.crypto.AEAD_TAG_LEN
+        let is_last: u8 = if idx + 1 == chunks { 1 } else { 0 }
+        let nonce = chunk_nonce(base_nonce, idx.to_u32(), is_last)
+        let aad = chunk_aad(header, idx.to_u32(), is_last)
+        chunk_plain.clear()
+        std.crypto.chacha20_poly1305_open(key, nonce, aad, envelope[pos..pos + ct_len], mut chunk_plain) catch { _ => fail .BadTag }
+        plain.push_bytes(chunk_plain.view_of())
+        pos += ct_len
+    }
+    let got_sha = std.crypto.sha256(plain.view_of())
+    if !std.crypto.ct_eq(got_sha, info.plain_sha256) { fail .ChecksumMismatch }
+    plain.into_vec()
+}
+
+/// Encrypts `src_path` into `dst_path` atomically (`.part` write + mode 0o600 + rename).
+pub fn seal_backup_file(src_path: str, dst_path: str, master_key: [u8; 32]) -> EnvelopeInfo
+    needs { std.sys.Fs, std.sys.Random } fails { OffsiteError }
+{
+    let plain = std.sys.Fs.read(src_path) catch { _ => fail .IoFailed }
+    let salt_vec = std.sys.Random.bytes(32) catch { _ => fail .KdfFailed }
+    let salt: [u8; 32] = [0; 32]
+    for i in 0..32u64 { salt[i] = salt_vec[i] }
+    let sealed = seal_backup(plain, master_key, salt)?
+    let info = inspect_envelope(sealed)?
+    write_atomic_private(dst_path, sealed)?
+    info
+}
+
+/// Decrypts and verifies `src_path` into `dst_path` atomically (`.part` write + mode 0o600 + rename).
+pub fn open_backup_file(src_path: str, dst_path: str, master_key: [u8; 32]) -> EnvelopeInfo
+    needs { std.sys.Fs } fails { OffsiteError }
+{
+    let sealed = std.sys.Fs.read(src_path) catch { _ => fail .IoFailed }
+    let info = inspect_envelope(sealed)?
+    let plain = open_backup(sealed, master_key)?
+    write_atomic_private(dst_path, plain)?
+    info
+}
+
+priv fn write_atomic_private(dst_path: str, data: [u8]) needs { std.sys.Fs } fails { OffsiteError } {
+    let part = "$dst_path.part"
+    let _ = try std.sys.Fs.remove(part)
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .ReadWriteCreate, 0o600)?
+        let wrote = try {
+            std.sys.Fs.write_at(fd, 0, data)?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.close(move fd)?
+        if wrote is .Err(e) { fail e }
+        std.sys.Fs.rename(part, dst_path)?
+    } catch { _ => { let _ = try std.sys.Fs.remove(part); fail .IoFailed } }
+}
+
+// --- Encryption key & target credentials in `crypt.meta` (never in public records) ---
+
+/// Returns this Vampi's 32-byte off-site backup master key from `crypt.meta("offsite:key")`,
+/// generating and persisting one on first use. Never exposed in any queryable record.
+pub fn offsite_key() -> [u8; 32] needs { crypt.Crypt, std.sys.Random } fails { crypt.Broken, Refused } {
+    if crypt.meta("offsite:key")? is .Some(hex) {
+        let key: [u8; 32] = [0; 32]
+        let n = std.enc.hex_decode(hex.trim(), mut key) catch { _ => 0 }
+        if n == 32 { return key }
+    }
+    let raw = random(32)?
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = raw[i] }
+    crypt.set_meta("offsite:key", std.enc.hex_32(key))?
+    key
+}
+
+/// Replaces the off-site backup master key (64 hex characters = 32 bytes) in `crypt.meta`.
+pub fn set_offsite_key(key_hex: str) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
+    let clean = key_hex.trim()
+    let key: [u8; 32] = [0; 32]
+    let n = std.enc.hex_decode(clean, mut key) catch { _ => fail Refused { why: "the backup key must be 64 hexadecimal characters (32 bytes)" } }
+    if n != 32 { fail Refused { why: "the backup key must be 64 hexadecimal characters (32 bytes)" } }
+    crypt.set_meta("offsite:key", std.enc.hex_32(key))?
+}
+
+/// Safe public fingerprint of the backup key (never reveals the key itself).
+pub fn offsite_key_fingerprint() -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let .Some(hex) = crypt.meta("offsite:key")? else { return "" }
+    digest("vampi-offsite-fp:$hex")[0..16].clone()
+}
+
+priv const OFFSITE_PROVIDERS: [str; 5] = ["s3", "r2", "b2", "folder", "git"]
+priv const SECRET_FIELDS: [str; 5] = ["access_key", "secret_key", "token", "password", "key"]
+
+/// Validates and stores an off-site backup target.
+/// Non-secret config goes in `offsite:target:<id>`; credentials go ONLY in `offsite:secret:<id>`.
+pub fn save_offsite_target(id: str, config: std.json.Value, secrets: std.json.Value)
+    needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused }
+{
+    if !crypt.is_id(id) { fail Refused { why: "`$id` is not a usable backup target id" } }
+    let provider = veins.str_at(config, "provider")
+    if !OFFSITE_PROVIDERS.any({ p => p == provider }) {
+        fail Refused { why: "`provider` must be s3, r2, b2, folder, or git" }
+    }
+    if provider == "s3" || provider == "r2" || provider == "b2" {
+        let ep = veins.str_at(config, "endpoint")
+        if !ep.starts_with("https://") && !ep.starts_with("http://") {
+            fail Refused { why: "S3/R2/B2 target needs an `endpoint` URL" }
+        }
+        if veins.str_at(config, "bucket").trim().len() == 0 {
+            fail Refused { why: "S3/R2/B2 target needs a `bucket` name" }
+        }
+    } else if provider == "folder" {
+        let dir = veins.str_at(config, "path")
+        if dir.trim().len() == 0 || dir.contains("..") {
+            fail Refused { why: "folder target needs a valid directory `path` without `..`" }
+        }
+    } else if provider == "git" {
+        if veins.str_at(config, "remote").trim().len() == 0 {
+            fail Refused { why: "git target needs a `remote` URL or path" }
+        }
+    }
+    // Strip any secret fields from the public config object.
+    let clean = std.json.object()
+    clean.push("id", text(id))
+    for k in veins.keys(config) {
+        if k == "id" || SECRET_FIELDS.any({ s => s == k }) { continue }
+        clean.push(k, veins.at(config, k))
+    }
+    clean.push("updated_ms", num(crypt.now_ms()))
+    crypt.set_meta("offsite:target:$id", clean.finish().encode())?
+
+    // Store secrets exclusively in `offsite:secret:<id>` metadata.
+    if secrets.is_object() && secrets.len() > 0 {
+        let prev = std.json.Value.parse(crypt.meta("offsite:secret:$id")? ?? "{}") ?? empty()
+        crypt.set_meta("offsite:secret:$id", crypt.merge(prev, secrets).encode())?
+    }
+}
+
+/// Removes an off-site backup target and its stored credentials.
+pub fn remove_offsite_target(id: str) needs { crypt.Crypt } fails { crypt.Broken } {
+    crypt.drop_meta("offsite:target:$id")?
+    crypt.drop_meta("offsite:secret:$id")?
+}
+
+/// Lists all configured off-site targets with secrets redacted (safe for UI display).
+pub fn offsite_targets() -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<std.json.Value> = []
+    let fp = offsite_key_fingerprint()?
+    for (id, raw) in crypt.metas("offsite:target:")? {
+        let v = std.json.Value.parse(raw) ?? continue
+        let has_creds = match crypt.meta("offsite:secret:$id")? {
+            .Some(s) => (std.json.Value.parse(s) ?? empty()).len() > 0,
+            .None => false,
+        }
+        let row = crypt.set_field(v, "has_credentials", flag(has_creds))
+        let row = crypt.set_field(row, "key_fingerprint", text(fp))
+        out.push(row)
+    }
+    out
+}
+
+/// Loads full S3/R2/B2 target configuration + credentials from `crypt.meta` for host-side transfer.
+pub fn load_s3_target(id: str) -> S3Target needs { crypt.Crypt } fails { crypt.Broken, Refused } {
+    let raw = crypt.meta("offsite:target:$id")? ?? fail Refused { why: "backup target `$id` does not exist" }
+    let cfg = std.json.Value.parse(raw) ?? empty()
+    let provider = veins.str_at(cfg, "provider")
+    if provider != "s3" && provider != "r2" && provider != "b2" {
+        fail Refused { why: "backup target `$id` is not an S3-compatible target" }
+    }
+    let sec = std.json.Value.parse(crypt.meta("offsite:secret:$id")? ?? "{}") ?? empty()
+    let ak = veins.str_at(sec, "access_key")
+    let sk = veins.str_at(sec, "secret_key")
+    if ak.len() == 0 || sk.len() == 0 {
+        fail Refused { why: "backup target `$id` has no stored S3 credentials" }
+    }
+    let aws_region = veins.str_at(cfg, "region")
+    if aws_region.len() == 0 { aws_region = if provider == "r2" { "auto" } else { "us-east-1" } }
+    S3Target {
+        provider,
+        endpoint: veins.str_at(cfg, "endpoint"),
+        bucket: veins.str_at(cfg, "bucket"),
+        aws_region,
+        prefix: veins.str_at(cfg, "prefix"),
+        access_key: ak,
+        secret_key: sk,
+        path_style: !has(cfg, "path_style") || veins.truthy(veins.at(cfg, "path_style")),
+    }
+}
+
+// --- AWS Signature Version 4 (S3, Cloudflare R2, Backblaze B2) ---
+
+pub struct S3Target {
+    provider: str = "s3"
+    endpoint: str
+    bucket: str
+    aws_region: str = "us-east-1"
+    prefix: str = ""
+    access_key: str
+    secret_key: str
+    path_style: bool = true
+}
+
+pub struct SignedS3Request {
+    url: str
+    method: str
+    host: str
+    canonical_uri: str
+    amz_date: str
+    payload_sha256: str
+    authorization: str
+    headers: Vec<(str, str)>
+}
+
+/// Formats epoch milliseconds as AWS `YYYYMMDDTHHMMSSZ` UTC timestamp.
+pub fn format_amz_date(ms: i64) -> str {
+    let secs = std.i64.div_floor(ms, 1000)
+    let days = std.i64.div_floor(secs, 86_400)
+    let rem = (secs - days * 86_400).to_u64()
+    let d = std.time.civil_from_days(days)
+    let hh = rem / 3600
+    let mm = (rem % 3600) / 60
+    let ss = rem % 60
+    "${pad_num(d.year.to_u64(), 4)}${pad_num(d.month.to_u64(), 2)}${pad_num(d.day.to_u64(), 2)}T${pad_num(hh, 2)}${pad_num(mm, 2)}${pad_num(ss, 2)}Z"
+}
+
+priv fn pad_num(n: u64, width: u64) -> str {
+    let s = "$n"
+    while s.len() < width { s = "0$s" }
+    s
+}
+
+/// Signs an S3 / Cloudflare R2 / Backblaze B2 HTTP request using AWS Signature Version 4.
+pub fn sigv4_sign(
+    target: S3Target,
+    method: str,
+    object_key: str,
+    payload_sha256: str,
+    amz_date: str,
+) -> SignedS3Request fails { OffsiteError } {
+    if target.endpoint.trim().len() == 0 || target.bucket.trim().len() == 0 || target.access_key.len() == 0 || target.secret_key.len() == 0 {
+        fail .InvalidTarget
+    }
+    if amz_date.len() != 16 || !amz_date.ends_with("Z") { fail .InvalidTarget }
+    let ep = target.endpoint.trim()
+    let scheme_end = ep.find("://") ?? fail .InvalidTarget
+    let scheme = ep[0..scheme_end].clone()
+    let rest = ep[scheme_end + 3..ep.len()].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let host_raw = rest[0..slash].clone()
+    if host_raw.len() == 0 { fail .InvalidTarget }
+
+    let full_key = join_object_key(target.prefix, object_key)
+    let host = if target.path_style { host_raw } else { "${target.bucket}.$host_raw" }
+    let raw_path = if target.path_style { "/${target.bucket}/$full_key" } else { "/$full_key" }
+    let canonical_uri = encode_s3_path(raw_path)
+    let url = "$scheme://$host$canonical_uri"
+
+    let date_stamp = amz_date[0..8].clone()
+    let aws_region = if target.aws_region.len() > 0 { target.aws_region.clone() } else { "us-east-1" }
+    let scope = "$date_stamp/$aws_region/s3/aws4_request"
+    let signed_headers = "host;x-amz-content-sha256;x-amz-date"
+
+    let canonical_headers = "host:$host\nx-amz-content-sha256:$payload_sha256\nx-amz-date:$amz_date\n"
+    let canonical_req = "$method\n$canonical_uri\n\n$canonical_headers\n$signed_headers\n$payload_sha256"
+    let canonical_hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(canonical_req)))
+
+    let string_to_sign = "AWS4-HMAC-SHA256\n$amz_date\n$scope\n$canonical_hash"
+    let k_date = std.crypto.hmac_sha256(std.bytes.of_str("AWS4${target.secret_key}"), std.bytes.of_str(date_stamp))
+    let k_region = std.crypto.hmac_sha256(k_date, std.bytes.of_str(aws_region))
+    let k_service = std.crypto.hmac_sha256(k_region, std.bytes.of_str("s3"))
+    let k_signing = std.crypto.hmac_sha256(k_service, std.bytes.of_str("aws4_request"))
+    let signature = std.enc.hex_32(std.crypto.hmac_sha256(k_signing, std.bytes.of_str(string_to_sign)))
+
+    let auth = "AWS4-HMAC-SHA256 Credential=${target.access_key}/$scope, SignedHeaders=$signed_headers, Signature=$signature"
+    let headers: Vec<(str, str)> = [
+        ("Host", host.clone()),
+        ("x-amz-content-sha256", payload_sha256.clone()),
+        ("x-amz-date", amz_date.clone()),
+        ("Authorization", auth.clone()),
+    ]
+    SignedS3Request {
+        url,
+        method: method.clone(),
+        host,
+        canonical_uri,
+        amz_date: amz_date.clone(),
+        payload_sha256: payload_sha256.clone(),
+        authorization: auth,
+        headers,
+    }
+}
+
+priv fn join_object_key(prefix: str, key: str) -> str {
+    let p = trim_slashes(prefix)
+    let k = trim_slashes(key)
+    if p.len() == 0 { k } else if k.len() == 0 { p } else { "$p/$k" }
+}
+
+priv fn trim_slashes(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end && s.byte(start) == '/' { start += 1 }
+    while end > start && s.byte(end - 1) == '/' { end -= 1 }
+    s[start..end].clone()
+}
+
+/// URI-encodes an S3 canonical path per AWS SigV4 (unreserved RFC 3986 chars + `/` stay literal).
+priv fn encode_s3_path(path: str) -> str {
+    let out = ""
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' || b == '/'
+        if unreserved {
+            out.push(path[i..i + 1])
+        } else {
+            let hi = std.enc.hex_digit_upper((b >> 4).to_u64())
+            let lo = std.enc.hex_digit_upper((b & 0x0f).to_u64())
+            let buf_b = std.bytes.Bytes.with_capacity(3)
+            buf_b.push_byte('%')
+            buf_b.push_byte(hi)
+            buf_b.push_byte(lo)
+            out.push(buf_b.to_str() ?? "")
+        }
+    }
+    out
+}
+
+// --- Binary helpers ---
+
+priv fn encode_header(kdf_mode: u8, chunk_size: u32, salt: [u8; 32], plain_len: u64, plain_sha: [u8; 32]) -> [u8; 88] {
+    let b = std.bytes.Bytes.with_capacity(OFFSITE_HEADER_LEN)
+    b.push_bytes(OFFSITE_MAGIC)
+    b.push_byte(OFFSITE_VERSION)
+    b.push_byte(kdf_mode)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_u32_be(chunk_size)
+    b.push_bytes(salt)
+    b.push_u64_be(plain_len)
+    b.push_bytes(plain_sha)
+    take88(b.view_of())
+}
+
+priv fn chunk_nonce(base_nonce: [u8; 12], idx: u32, is_last: u8) -> [u8; 12] {
+    let out = base_nonce
+    out[7] = out[7] ^ is_last
+    out[8] = out[8] ^ ((idx >> 24u32) & 0xffu32).to_u8()
+    out[9] = out[9] ^ ((idx >> 16u32) & 0xffu32).to_u8()
+    out[10] = out[10] ^ ((idx >> 8u32) & 0xffu32).to_u8()
+    out[11] = out[11] ^ (idx & 0xffu32).to_u8()
+    out
+}
+
+priv fn chunk_aad(header: [u8; 88], idx: u32, is_last: u8) -> [u8; 93] {
+    let out: [u8; 93] = [0; 93]
+    for i in 0..88u64 { out[i] = header[i] }
+    out[88] = ((idx >> 24u32) & 0xffu32).to_u8()
+    out[89] = ((idx >> 16u32) & 0xffu32).to_u8()
+    out[90] = ((idx >> 8u32) & 0xffu32).to_u8()
+    out[91] = (idx & 0xffu32).to_u8()
+    out[92] = is_last
+    out
+}
+
+priv fn be_u32(b: [u8], at: u64) -> u32 {
+    ((b[at].to_u32()) << 24) | ((b[at + 1].to_u32()) << 16) | ((b[at + 2].to_u32()) << 8) | b[at + 3].to_u32()
+}
+
+priv fn be_u64(b: [u8], at: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..8u64 { x = (x << 8) | b[at + i].to_u64() }
+    x
+}
+
+priv fn take32(b: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = b[at + i] }
+    out
+}
+
+priv fn take88(b: [u8]) -> [u8; 88] {
+    let out: [u8; 88] = [0; 88]
+    for i in 0..88u64 { out[i] = b[i] }
+    out
+}

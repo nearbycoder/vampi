@@ -1,0 +1,390 @@
+/// Cross-platform user background daemon mode for `vampi-server`:
+/// generates, installs, enables, disables, and inspects background services for:
+/// - macOS: LaunchAgent (`~/Library/LaunchAgents/dev.vampi.server.plist`)
+/// - Linux: systemd user unit (`~/.config/systemd/user/vampi.service`)
+/// - Windows: Startup VBScript hidden launcher + PowerShell ScheduledTask runner
+namespace renew
+
+@derive(Copy, Eq)
+pub enum Platform { MacOs, Linux, Windows }
+
+/// How `vampi-server` should be launched as a background service.
+pub struct DaemonSpec {
+    binary: str
+    data_dir: str = ""
+    listen: str = "127.0.0.1"
+    port: u16 = 1897
+    url: str = ""
+    name: str = ""
+    log_dir: str = ""
+    home: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum DaemonState {
+    Running { pid: u64 = 0 }
+    Stopped
+    NotInstalled
+}
+
+pub struct DaemonStatus {
+    installed: bool
+    enabled: bool
+    state: DaemonState
+    unit_path: str
+    detail: str = ""
+}
+
+pub const LAUNCHD_LABEL: str = "dev.vampi.server"
+pub const SYSTEMD_UNIT: str = "vampi.service"
+pub const WINDOWS_TASK: str = "VampiServer"
+
+/// Detects the current host platform.
+pub fn host_platform() -> Platform {
+    if std.os.windows() { .Windows }
+    else if std.os.target() is .MacOs { .MacOs }
+    else { .Linux }
+}
+
+/// Resolves the user's home directory from `spec_home` or environment variables.
+pub fn resolve_home(spec_home: str = "") -> str needs { std.sys.Env } {
+    if spec_home.trim().len() > 0 { return spec_home.trim().clone() }
+    if std.os.windows() {
+        std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? ""
+    } else {
+        std.sys.Env.var("HOME") ?? ""
+    }
+}
+
+/// Where the user service definition lives on `platform`.
+pub fn unit_path(platform: Platform, home: str) -> str {
+    let base = trim_trailing_sep(home)
+    match platform {
+        .MacOs => "$base/Library/LaunchAgents/$LAUNCHD_LABEL.plist",
+        .Linux => "$base/.config/systemd/user/$SYSTEMD_UNIT",
+        .Windows => "$base\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Vampi.vbs",
+    }
+}
+
+/// Companion PowerShell scheduled-task helper script path on Windows.
+pub fn windows_task_script_path(home: str) -> str {
+    let base = trim_trailing_sep(home)
+    "$base\\AppData\\Local\\Vampi\\vampi-daemon.ps1"
+}
+
+priv fn trim_trailing_sep(path: str) -> str {
+    let end = path.len()
+    while end > 1 && (path.byte(end - 1) == '/' || path.byte(end - 1) == '\\') { end -= 1 }
+    path[0..end].clone()
+}
+
+/// CLI arguments passed to `vampi-server` for `spec`.
+pub fn daemon_args(spec: DaemonSpec) -> Vec<str> {
+    let args: Vec<str> = ["--listen", if spec.listen.len() > 0 { spec.listen.clone() } else { "127.0.0.1" }, "--port", "${spec.port}"]
+    if spec.data_dir.len() > 0 { args.push("--data"); args.push(spec.data_dir.clone()) }
+    if spec.url.len() > 0 { args.push("--url"); args.push(spec.url.clone()) }
+    if spec.name.len() > 0 { args.push("--name"); args.push(spec.name.clone()) }
+    args
+}
+
+priv fn xml_escape(s: str) -> str {
+    s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+}
+
+/// Quotes one argument for systemd `ExecStart=`.
+priv fn systemd_quote(s: str) -> str {
+    let safe = s.len() > 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 0x20 || b == '"' || b == '\'' || b == '\\' || b == '%' || b == '$' || b == ';' { safe = false }
+    }
+    if safe { return s.clone() }
+    let escaped = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%")
+    "\"$escaped\""
+}
+
+priv fn vbs_escape(s: str) -> str { s.replace("\"", "\"\"") }
+
+priv fn ps_escape(s: str) -> str { s.replace("'", "''") }
+
+/// Generates a macOS LaunchAgent property list (`~/Library/LaunchAgents/dev.vampi.server.plist`).
+pub fn launchd_plist(spec: DaemonSpec) -> str {
+    let logs = if spec.log_dir.len() > 0 { trim_trailing_sep(spec.log_dir) }
+        else if spec.home.len() > 0 { "${trim_trailing_sep(spec.home)}/Library/Logs/Vampi" }
+        else { "/tmp/vampi" }
+    let prog_args = "    <string>${xml_escape(spec.binary)}</string>\n"
+    for a in daemon_args(spec) {
+        prog_args.push("    <string>${xml_escape(a)}</string>\n")
+    }
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    out.push("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
+    out.push("<plist version=\"1.0\">\n")
+    out.push("<dict>\n")
+    out.push("  <key>Label</key>\n")
+    out.push("  <string>$LAUNCHD_LABEL</string>\n")
+    out.push("  <key>ProgramArguments</key>\n")
+    out.push("  <array>\n")
+    out.push(prog_args)
+    out.push("  </array>\n")
+    out.push("  <key>RunAtLoad</key>\n")
+    out.push("  <true/>\n")
+    out.push("  <key>KeepAlive</key>\n")
+    out.push("  <dict>\n")
+    out.push("    <key>SuccessfulExit</key>\n")
+    out.push("    <false/>\n")
+    out.push("  </dict>\n")
+    out.push("  <key>ProcessType</key>\n")
+    out.push("  <string>Background</string>\n")
+    out.push("  <key>StandardOutPath</key>\n")
+    out.push("  <string>${xml_escape("$logs/vampi-server.log")}</string>\n")
+    out.push("  <key>StandardErrorPath</key>\n")
+    out.push("  <string>${xml_escape("$logs/vampi-server.err.log")}</string>\n")
+    out.push("</dict>\n")
+    out.push("</plist>\n")
+    out
+}
+
+/// Generates a Linux `systemd --user` service unit (`~/.config/systemd/user/vampi.service`).
+pub fn systemd_unit(spec: DaemonSpec) -> str {
+    let parts: Vec<str> = [systemd_quote(spec.binary)]
+    for a in daemon_args(spec) { parts.push(systemd_quote(a)) }
+    let exec_start = std.text.join(parts, " ")
+    let out = "[Unit]\n"
+    out.push("Description=Vampi personal server\n")
+    out.push("After=network-online.target\n")
+    out.push("Wants=network-online.target\n\n")
+    out.push("[Service]\n")
+    out.push("Type=simple\n")
+    out.push("ExecStart=$exec_start\n")
+    out.push("Restart=on-failure\n")
+    out.push("RestartSec=3\n")
+    if spec.home.len() > 0 {
+        out.push("Environment=${systemd_quote("HOME=${spec.home}")}\n")
+    }
+    if spec.log_dir.len() > 0 {
+        let dir = trim_trailing_sep(spec.log_dir)
+        out.push("StandardOutput=append:$dir/vampi-server.log\n")
+        out.push("StandardError=append:$dir/vampi-server.err.log\n")
+    }
+    out.push("\n[Install]\nWantedBy=default.target\n")
+    out
+}
+
+/// Generates a Windows hidden startup VBScript runner (no console window flash on login).
+pub fn windows_launcher_vbs(spec: DaemonSpec) -> str {
+    let cmd = "\"${spec.binary}\""
+    for a in daemon_args(spec) {
+        if a.contains(" ") { cmd.push(" \"$a\"") } else { cmd.push(" $a") }
+    }
+    let out = "' Vampi background server launcher (runs hidden without a console window)\n"
+    out.push("Set WshShell = CreateObject(\"WScript.Shell\")\n")
+    out.push("WshShell.Run \"${vbs_escape(cmd)}\", 0, False\n")
+    out
+}
+
+/// Generates a Windows PowerShell script to register, start, or remove the `VampiServer` ScheduledTask.
+pub fn windows_task_script(spec: DaemonSpec) -> str {
+    let arg_parts: Vec<str> = []
+    for a in daemon_args(spec) {
+        if a.contains(" ") { arg_parts.push("\"$a\"") } else { arg_parts.push(a.clone()) }
+    }
+    let arg_str = std.text.join(arg_parts, " ")
+    let out = "param([ValidateSet('enable','disable','status')][string]$$Action = 'status')\n"
+    out.push("$$TaskName = '$WINDOWS_TASK'\n")
+    out.push("if ($$Action -eq 'enable') {\n")
+    out.push("  $$Act = New-ScheduledTaskAction -Execute '${ps_escape(spec.binary)}' -Argument '${ps_escape(arg_str)}'\n")
+    out.push("  $$Trig = New-ScheduledTaskTrigger -AtLogOn\n")
+    out.push("  $$Set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)\n")
+    out.push("  Register-ScheduledTask -TaskName $$TaskName -Action $$Act -Trigger $$Trig -Settings $$Set -Force | Out-Null\n")
+    out.push("  Start-ScheduledTask -TaskName $$TaskName\n")
+    out.push("} elseif ($$Action -eq 'disable') {\n")
+    out.push("  Stop-ScheduledTask -TaskName $$TaskName -ErrorAction SilentlyContinue\n")
+    out.push("  Unregister-ScheduledTask -TaskName $$TaskName -Confirm:$$false -ErrorAction SilentlyContinue\n")
+    out.push("} else {\n")
+    out.push("  $$t = Get-ScheduledTask -TaskName $$TaskName -ErrorAction SilentlyContinue\n")
+    out.push("  if ($$null -eq $$t) { Write-Output 'NotInstalled' } else { Write-Output $$t.State }\n")
+    out.push("}\n")
+    out
+}
+
+/// Returns the platform-appropriate service unit contents for `spec`.
+pub fn unit_contents(platform: Platform, spec: DaemonSpec) -> str {
+    match platform {
+        .MacOs => launchd_plist(spec),
+        .Linux => systemd_unit(spec),
+        .Windows => windows_launcher_vbs(spec),
+    }
+}
+
+/// Writes the background service unit file(s) to disk without invoking the OS service manager.
+/// Returns the written unit path.
+pub fn install_unit(platform: Platform, spec: DaemonSpec) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if spec.binary.trim().len() == 0 { fail std.sys.io(.Invalid, "binary path is empty") }
+    if spec.home.trim().len() == 0 { fail std.sys.io(.Invalid, "home directory is empty") }
+    let path = unit_path(platform, spec.home)
+    make_dirs(up(path))?
+    if spec.log_dir.len() > 0 { make_dirs(spec.log_dir)? }
+    else if platform is .MacOs { make_dirs("${trim_trailing_sep(spec.home)}/Library/Logs/Vampi")? }
+    std.sys.Fs.write_durable(path, std.bytes.of_str(unit_contents(platform, spec)), .Stable)?
+    if platform is .Windows {
+        let ps = windows_task_script_path(spec.home)
+        make_dirs(up(ps))?
+        std.sys.Fs.write_durable(ps, std.bytes.of_str(windows_task_script(spec)), .Stable)?
+    }
+    path
+}
+
+/// Removes the installed service unit file(s) from disk.
+pub fn remove_unit(platform: Platform, home: str) needs { std.sys.Fs } {
+    if home.trim().len() == 0 { return }
+    gone(unit_path(platform, home))
+    if platform is .Windows { gone(windows_task_script_path(home)) }
+}
+
+/// Parses `systemctl --user is-active`, `is-enabled`, and `show -p MainPID` output.
+pub fn parse_systemd_status(active_out: str, enabled_out: str, show_out: str, installed: bool, path: str) -> DaemonStatus {
+    let active = active_out.trim()
+    let enabled = enabled_out.trim() == "enabled"
+    let pid: u64 = 0
+    for line in show_out.lines() {
+        let t = line.trim()
+        if t.starts_with("MainPID=") {
+            pid = std.num.parse_u64(t[8..t.len()].trim()) ?? 0
+        }
+    }
+    let state: DaemonState = if !installed && active != "active" { .NotInstalled }
+        else if active == "active" { .Running { pid } }
+        else { .Stopped }
+    DaemonStatus { installed, enabled, state, unit_path: path.clone(), detail: active.clone() }
+}
+
+/// Parses `launchctl list dev.vampi.server` (or `launchctl list`) output.
+pub fn parse_launchd_status(list_out: str, installed: bool, path: str) -> DaemonStatus {
+    if !installed && list_out.trim().len() == 0 {
+        return DaemonStatus { installed: false, enabled: false, state: .NotInstalled, unit_path: path.clone() }
+    }
+    let pid: u64 = 0
+    let found = false
+    for line in list_out.lines() {
+        let t = line.trim()
+        // Dict format from `launchctl list dev.vampi.server`: `"PID" = 12345;`
+        if t.starts_with("\"PID\"") && t.contains("=") {
+            let raw = t[(t.find("=") ?? 0) + 1..t.len()].clone()
+            let cleaned = raw.replace(";", "")
+            let rhs = cleaned.trim().clone()
+            pid = std.num.parse_u64(rhs) ?? 0
+            found = true
+        } else if t.contains(LAUNCHD_LABEL) {
+            // Table format: `<pid|->\t<status>\tdev.vampi.server`
+            found = true
+            let cols = t.split("\t")
+            if cols.len() >= 1 { pid = std.num.parse_u64(cols[0].trim()) ?? 0 }
+        }
+    }
+    let state: DaemonState = if !installed && !found { .NotInstalled }
+        else if pid > 0 { .Running { pid } }
+        else { .Stopped }
+    DaemonStatus { installed, enabled: installed || found, state, unit_path: path.clone(), detail: if pid > 0 { "PID $pid" } else if found { "loaded" } else { "" } }
+}
+
+/// Parses Windows `Get-ScheduledTask` state output (`Running`, `Ready`, `Disabled`, `NotInstalled`).
+pub fn parse_windows_status(task_out: str, installed: bool, path: str) -> DaemonStatus {
+    let s = task_out.trim()
+    if s == "Running" {
+        return DaemonStatus { installed: true, enabled: true, state: .Running { pid: 0 }, unit_path: path.clone(), detail: s.clone() }
+    }
+    if s == "Ready" {
+        return DaemonStatus { installed: true, enabled: true, state: .Stopped, unit_path: path.clone(), detail: s.clone() }
+    }
+    if s == "Disabled" {
+        return DaemonStatus { installed, enabled: false, state: .Stopped, unit_path: path.clone(), detail: s.clone() }
+    }
+    DaemonStatus { installed, enabled: installed, state: if installed { .Stopped } else { .NotInstalled }, unit_path: path.clone(), detail: s.clone() }
+}
+
+/// Installs and enables the background daemon on the current host. Returns `""` on success or an error message.
+pub fn enable_daemon(spec: DaemonSpec) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let platform = host_platform()
+    let home = resolve_home(spec.home)
+    if home.len() == 0 { return "Could not determine home directory for daemon installation." }
+    let full = DaemonSpec { home: home.clone(), ..spec.clone() }
+    let path = try { install_unit(platform, full)? } catch { std.sys.IoError { kind, path: p } => return "Could not write service file $p: ${kind.message()}" }
+    match platform {
+        .MacOs => {
+            let _ = try ran("/bin/launchctl", ["unload", "-w", path.clone()])
+            try { ran("/bin/launchctl", ["load", "-w", path])? } catch { std.sys.IoError { kind, .. } => kind.message() }
+        }
+        .Linux => {
+            let sc = tool("systemctl")
+            let w1 = try { ran(sc, ["--user", "daemon-reload"])? } catch { std.sys.IoError { kind, .. } => kind.message() }
+            if w1.len() > 0 { return w1 }
+            try { ran(sc, ["--user", "enable", "--now", SYSTEMD_UNIT.clone()])? } catch { std.sys.IoError { kind, .. } => kind.message() }
+        }
+        .Windows => {
+            let ps = windows_task_script_path(home)
+            try { ran(tool("powershell"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, "-Action", "enable"])? } catch { std.sys.IoError { kind, .. } => kind.message() }
+        }
+    }
+}
+
+/// Stops, disables, and removes the background daemon on the current host. Returns `""` on success or an error message.
+pub fn disable_daemon(home_override: str = "") -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let platform = host_platform()
+    let home = resolve_home(home_override)
+    if home.len() == 0 { return "Could not determine home directory." }
+    let path = unit_path(platform, home)
+    let why = match platform {
+        .MacOs => if there(path) { try { ran("/bin/launchctl", ["unload", "-w", path.clone()])? } catch { std.sys.IoError { kind, .. } => kind.message() } } else { "" },
+        .Linux => {
+            let sc = tool("systemctl")
+            let _ = try ran(sc, ["--user", "disable", "--now", SYSTEMD_UNIT.clone()])
+            let _ = try ran(sc, ["--user", "daemon-reload"])
+            ""
+        }
+        .Windows => {
+            let ps = windows_task_script_path(home)
+            if there(ps) { try { ran(tool("powershell"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, "-Action", "disable"])? } catch { std.sys.IoError { kind, .. } => kind.message() } } else { "" }
+        }
+    }
+    remove_unit(platform, home)
+    why
+}
+
+/// Checks the current host's background daemon installation and runtime status.
+pub fn daemon_status(home_override: str = "") -> DaemonStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let platform = host_platform()
+    let home = resolve_home(home_override)
+    let path = unit_path(platform, home)
+    let installed = home.len() > 0 && there(path)
+    match platform {
+        .MacOs => {
+            let cmd = std.sys.command("/bin/launchctl")
+            cmd.args = ["list", LAUNCHD_LABEL.clone()]
+            let out = match (try std.sys.Process.run_status(cmd)) { .Ok(s) => s.stdout, .Err(_) => "" }
+            parse_launchd_status(out, installed, path)
+        }
+        .Linux => {
+            let sc = tool("systemctl")
+            let active = run_capture(sc, ["--user", "is-active", SYSTEMD_UNIT.clone()])
+            let enabled = run_capture(sc, ["--user", "is-enabled", SYSTEMD_UNIT.clone()])
+            let show = run_capture(sc, ["--user", "show", "-p", "MainPID", SYSTEMD_UNIT.clone()])
+            parse_systemd_status(active, enabled, show, installed, path)
+        }
+        .Windows => {
+            let ps = windows_task_script_path(home)
+            let out = if there(ps) { run_capture(tool("powershell"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, "-Action", "status"]) } else { "NotInstalled" }
+            parse_windows_status(out, installed, path)
+        }
+    }
+}
+
+priv fn run_capture(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 10_000_000_000
+    match (try std.sys.Process.run_status(cmd)) { .Ok(s) => s.stdout, .Err(_) => "" }
+}

@@ -1,0 +1,83 @@
+namespace renew
+
+test "launchd plist, systemd unit, and Windows scripts render cleanly with escaping" {
+    let spec = DaemonSpec {
+        binary: "/Users/alice/Applications/Vampi.app/Contents/MacOS/vampi-server",
+        data_dir: "/Users/alice/My Data/vampi",
+        listen: "0.0.0.0",
+        port: 1897,
+        url: "https://alice.tailnet.ts.net",
+        name: "Alice's Mac & Studio",
+        home: "/Users/alice",
+    }
+
+    let plist = launchd_plist(spec)
+    assert plist.contains("<string>dev.vampi.server</string>")
+    assert plist.contains("<key>RunAtLoad</key>")
+    assert plist.contains("<key>KeepAlive</key>")
+    assert plist.contains("<string>--port</string>")
+    assert plist.contains("<string>1897</string>")
+    assert plist.contains("Alice&apos;s Mac &amp; Studio")
+    assert plist.contains("/Users/alice/Library/Logs/Vampi/vampi-server.log")
+    assert unit_path(.MacOs, "/Users/alice") == "/Users/alice/Library/LaunchAgents/dev.vampi.server.plist"
+
+    let unit = systemd_unit(DaemonSpec { binary: "/usr/local/bin/vampi-server", data_dir: "/home/bob/my data", port: 2020, home: "/home/bob", log_dir: "/home/bob/.local/state/vampi" })
+    assert unit.contains("[Unit]")
+    assert unit.contains("ExecStart=/usr/local/bin/vampi-server --listen 127.0.0.1 --port 2020 --data \"/home/bob/my data\"")
+    assert unit.contains("Restart=on-failure")
+    assert unit.contains("WantedBy=default.target")
+    assert unit.contains("StandardOutput=append:/home/bob/.local/state/vampi/vampi-server.log")
+    assert unit_path(.Linux, "/home/bob/") == "/home/bob/.config/systemd/user/vampi.service"
+
+    let win_spec = DaemonSpec { binary: "C:\\Program Files\\Vampi\\vampi-server.exe", data_dir: "C:\\Users\\Ada\\AppData\\Local\\Vampi", port: 1897, home: "C:\\Users\\Ada" }
+    let vbs = windows_launcher_vbs(win_spec)
+    assert vbs.contains("CreateObject(\"WScript.Shell\")")
+    assert vbs.contains("vampi-server.exe")
+    assert vbs.contains(", 0, False")
+    let ps = windows_task_script(win_spec)
+    assert ps.contains("Register-ScheduledTask")
+    assert ps.contains("Unregister-ScheduledTask")
+    assert ps.contains("Get-ScheduledTask")
+    assert unit_path(.Windows, "C:\\Users\\Ada").ends_with("\\Startup\\Vampi.vbs")
+}
+
+test "install_unit and remove_unit manage service files on disk for all platforms" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let t = std.r#test.TempDir.with_prefix("vampi-daemon")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path()
+
+        let mac_path = install_unit(.MacOs, DaemonSpec { binary: "/usr/local/bin/vampi-server", home: home.clone() })?
+        assert there(mac_path) && (std.sys.Fs.read_text(mac_path) ?? "").contains("dev.vampi.server")
+        remove_unit(.MacOs, home)
+        assert !there(mac_path)
+
+        let linux_path = install_unit(.Linux, DaemonSpec { binary: "/usr/local/bin/vampi-server", port: 1999, home: home.clone() })?
+        assert there(linux_path) && (std.sys.Fs.read_text(linux_path) ?? "").contains("--port 1999")
+        remove_unit(.Linux, home)
+        assert !there(linux_path)
+    }
+}
+
+test "status parsers handle running, stopped, and not-installed states for systemd, launchd, and Windows" {
+    let s1 = parse_systemd_status("active\n", "enabled\n", "MainPID=4242\n", true, "/h/.config/systemd/user/vampi.service")
+    assert s1.installed && s1.enabled && s1.state == .Running { pid: 4242 }
+    let s2 = parse_systemd_status("inactive\n", "disabled\n", "MainPID=0\n", true, "/h/.config/systemd/user/vampi.service")
+    assert s2.installed && !s2.enabled && s2.state == .Stopped
+    let s3 = parse_systemd_status("inactive\n", "", "", false, "/h/.config/systemd/user/vampi.service")
+    assert !s3.installed && s3.state == .NotInstalled
+
+    let m1 = parse_launchd_status("{\n\t\"Label\" = \"dev.vampi.server\";\n\t\"PID\" = 9001;\n};\n", true, "/h/Library/LaunchAgents/dev.vampi.server.plist")
+    assert m1.installed && m1.enabled && m1.state == .Running { pid: 9001 }
+    let m2 = parse_launchd_status("-\t0\tdev.vampi.server\n", true, "/h/Library/LaunchAgents/dev.vampi.server.plist")
+    assert m2.installed && m2.state == .Stopped
+    let m3 = parse_launchd_status("", false, "/h/Library/LaunchAgents/dev.vampi.server.plist")
+    assert !m3.installed && m3.state == .NotInstalled
+
+    let w1 = parse_windows_status("Running\r\n", true, "C:\\Vampi.vbs")
+    assert w1.installed && w1.enabled && w1.state == .Running { pid: 0 }
+    let w2 = parse_windows_status("Ready\r\n", true, "C:\\Vampi.vbs")
+    assert w2.installed && w2.enabled && w2.state == .Stopped
+    let w3 = parse_windows_status("NotInstalled\r\n", false, "C:\\Vampi.vbs")
+    assert !w3.installed && w3.state == .NotInstalled
+}

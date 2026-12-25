@@ -1,0 +1,119 @@
+namespace bond
+
+priv fn test_pair() -> (RelaySession, RelaySession) fails { RelayError } {
+    let client_kp = RelayKeyPair.from_secret([0x11; 32])
+    let server_kp = RelayKeyPair.from_secret([0x22; 32])
+    let psk: [u8; 32] = [0xab; 32]
+    let ch = ClientHello { client_pub: client_kp.public, client_nonce: [0x33; 16], room_id: "room-42" }
+    let ch_bytes = encode_client_hello(ch)?
+    let (sh, srv_sess) = server_accept(server_kp, [0x44; 16], psk, ch_bytes)?
+    let sh_bytes = encode_server_hello(sh)
+    let cli_sess = client_finish(client_kp, ch_bytes, psk, sh_bytes)?
+    (cli_sess, srv_sess)
+}
+
+test "X25519 + ChaCha20-Poly1305 relay handshake and bidirectional framing round-trip" {
+    let (cli, srv) = test_pair()?
+    // Client -> Server
+    let f1 = cli.seal_frame(FRAME_DATA, std.bytes.of_str("GET /api/environment HTTP/1.1"))?
+    let f2 = cli.seal_frame(FRAME_PING, std.bytes.of_str("ping-1"))?
+    // Ciphertext must not contain plaintext
+    assert !std.enc.hex_str(f1).contains(std.enc.hex_str(std.bytes.of_str("environment")))
+    let r1 = srv.open_frame(f1)?
+    assert r1.frame_type == FRAME_DATA && r1.seq == 0 && (std.bytes.to_str(r1.payload) ?? "") == "GET /api/environment HTTP/1.1"
+    let r2 = srv.open_frame(f2)?
+    assert r2.frame_type == FRAME_PING && r2.seq == 1 && (std.bytes.to_str(r2.payload) ?? "") == "ping-1"
+
+    // Server -> Client (independent directional keys & sequence numbers)
+    let s1 = srv.seal_frame(FRAME_PONG, std.bytes.of_str("pong-1"))?
+    let sr1 = cli.open_frame(s1)?
+    assert sr1.frame_type == FRAME_PONG && sr1.seq == 0 && (std.bytes.to_str(sr1.payload) ?? "") == "pong-1"
+}
+
+test "relay rejects tampered ciphertext, tampered header AAD, replayed frames, wrong PSK, and low-order keys" {
+    let (cli, srv) = test_pair()?
+    let f0 = cli.seal_frame(FRAME_DATA, std.bytes.of_str("secret payload"))?
+    let f1 = cli.seal_frame(FRAME_DATA, std.bytes.of_str("second payload"))?
+
+    // Tampered ciphertext byte fails AEAD tag
+    let bad_ct = f0.clone()
+    bad_ct[bad_ct.len() - 1] = bad_ct[bad_ct.len() - 1] ^ 0x01
+    assert (try srv.open_frame(bad_ct)) is .Err(.BadTag)
+
+    // Tampered frame type in AAD header fails AEAD tag
+    let bad_hdr = f0.clone()
+    bad_hdr[0] = FRAME_CLOSE
+    assert (try srv.open_frame(bad_hdr)) is .Err(.BadTag)
+
+    // Out-of-order frame (f1 before f0) rejected without advancing state
+    assert (try srv.open_frame(f1)) is .Err(.ReplayOrOutOfOrder)
+
+    // Valid f0 succeeds, then replaying f0 fails
+    let _ = srv.open_frame(f0)?
+    assert (try srv.open_frame(f0)) is .Err(.ReplayOrOutOfOrder)
+    // Now f1 succeeds in order
+    let _ = srv.open_frame(f1)?
+
+    // Wrong PSK fails key confirmation immediately during handshake
+    let client_kp = RelayKeyPair.from_secret([0x11; 32])
+    let server_kp = RelayKeyPair.from_secret([0x22; 32])
+    let ch = encode_client_hello(ClientHello { client_pub: client_kp.public, client_nonce: [0x33; 16], room_id: "r1" })?
+    let (sh, _) = server_accept(server_kp, [0x44; 16], [0xaau8; 32], ch)?
+    assert (try client_finish(client_kp, ch, [0xbbu8; 32], encode_server_hello(sh))) is .Err(.BadKeyConfirm)
+
+    // Low-order X25519 public key (all zeros) is rejected
+    let zero_ch = encode_client_hello(ClientHello { client_pub: [0; 32], client_nonce: [0x33; 16], room_id: "r1" })?
+    let empty_psk: [u8; 0] = []
+    assert (try server_accept(server_kp, [0x44; 16], empty_psk, zero_ch)) is .Err(.LowOrderKey)
+}
+
+test "relay supports forward-secret rekeying and chunked FrameBuffer reassembly" {
+    let (cli, srv) = test_pair()?
+    let f0 = cli.seal_frame(FRAME_DATA, std.bytes.of_str("before rekey"))?
+    let rk = cli.seal_frame(FRAME_REKEY, [])?
+    let f1 = cli.seal_frame(FRAME_DATA, std.bytes.of_str("after rekey"))?
+    assert cli.epoch == 1
+
+    // Feed all 3 frames in tiny 5-byte chunks into FrameBuffer
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(f0)
+    wire.push_bytes(rk)
+    wire.push_bytes(f1)
+    let all = wire.into_vec()
+
+    let fb = FrameBuffer.new()
+    let got: Vec<RelayFrame> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let end = std.num.min<u64>(at + 5, all.len())
+        fb.push(all[at..end])
+        at = end
+        loop {
+            match fb.next_frame()? {
+                .Some(raw) => got.push(srv.open_frame(raw)?),
+                .None => break,
+            }
+        }
+    }
+    assert fb.pending_len() == 0 && got.len() == 3
+    assert (std.bytes.to_str(got[0].payload) ?? "") == "before rekey" && got[0].seq == 0
+    assert got[1].frame_type == FRAME_REKEY && got[1].seq == 1
+    assert (std.bytes.to_str(got[2].payload) ?? "") == "after rekey" && got[2].seq == 0
+}
+
+test "RelayTicket URI round-trip and validation" {
+    let kp = RelayKeyPair.from_secret([0x55; 32])
+    let psk = std.enc.hex_32([0x9a; 32])
+    let ticket = RelayTicket {
+        relay_url: "wss://relay.vampi.dev/v1",
+        room_id: "home-mac-42",
+        server_fingerprint: kp.fingerprint(),
+        psk_hex: psk.clone(),
+    }
+    let uri = ticket.to_uri()
+    assert uri.starts_with("vampi+relay://connect?")
+    let parsed = RelayTicket.from_uri(uri)?
+    assert parsed.relay_url == ticket.relay_url && parsed.room_id == ticket.room_id && parsed.server_fingerprint == ticket.server_fingerprint && parsed.psk_hex == psk
+    assert (try RelayTicket.from_uri("https://example.com")) is .Err(.InvalidTicket)
+    assert (try RelayTicket.from_uri("vampi+relay://connect?url=wss://r&room=x&fp=short&psk=$psk")) is .Err(.InvalidTicket)
+}

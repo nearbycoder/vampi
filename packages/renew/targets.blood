@@ -1,0 +1,282 @@
+/// Multi-target signed release manifest verification and standalone server / Android APK updates.
+/// Extends `vampi-update.txt` (Ed25519-signed JSON) beyond desktop bundles to cover:
+/// - Standalone `vampi-server` binaries (`server-linux-x86_64`, `server-linux-arm64`,
+///   `server-macos-arm64`, `server-macos-x86_64`, `server-windows-x86_64`) via `--update`
+/// - Android APK releases (`android-arm64`, `android-universal`) with integrity & APK structure checks
+namespace renew
+
+@derive(Copy, Eq)
+pub enum TargetKind { Desktop, Server, Android }
+
+/// A single signed release artifact in `vampi-update.txt`.
+pub struct TargetRelease {
+    kind: str
+    target_kind: TargetKind
+    version: str
+    file: str
+    sha256: str
+    bytes: u64
+    min_sdk: u32 = 0
+    signing_cert_sha256: str = ""
+}
+
+/// All verified release targets declared in one signed `vampi-update.txt` manifest.
+pub struct Manifest {
+    version: str
+    targets: Vec<TargetRelease>
+}
+
+pub enum ServerUpdateStatus {
+    UpToDate { current: str }
+    Ready { version: str }
+    Updated { from: str, to: str, backup: str }
+    Failed { why: str }
+}
+
+/// Classifies a target key in `vampi-update.txt`'s `files` map.
+pub fn classify_target(kind: str) -> Option<TargetKind> {
+    match kind {
+        "mac" | "windows" | "linux-x86_64" | "linux-arm64" => .Some(.Desktop),
+        "server-linux-x86_64" | "server-linux-arm64" | "server-macos-arm64" | "server-macos-x86_64" | "server-windows-x86_64" => .Some(.Server),
+        "android-arm64" | "android-universal" => .Some(.Android),
+        _ => .None,
+    }
+}
+
+/// Target key for standalone `vampi-server` on the current host.
+pub fn server_kind() -> str needs { std.sys.Env } {
+    let arch = if std.os.host_arch() == .Some(.Aarch64) { "arm64" } else { "x86_64" }
+    if std.os.windows() { "server-windows-x86_64" }
+    else if std.os.target() is .MacOs { "server-macos-$arch" }
+    else { "server-linux-$arch" }
+}
+
+/// Verifies the Ed25519 signature of `vampi-update.txt` and parses every known release target.
+/// Nothing is parsed until the signature holds.
+pub fn read_manifest(said: str, key: str) -> Manifest fails { Bad } {
+    let end = said.find("\n") ?? fail Bad { why: "it has no signature" }
+    let sign = std.enc.base64_decode_vec(std.bytes.of_str(said[0..end].trim()), .Standard) catch { _ => fail Bad { why: "its signature cannot be read" } }
+    let half: [u8; 32] = [0; 32]
+    let n = std.enc.hex_decode(key, mut half) catch { _ => fail Bad { why: "the key cannot be read" } }
+    let text = said[end + 1..said.len()]
+    if n != 32 || sign.len() != 64 || !(std.crypto.ed25519_verify_bytes(half, std.bytes.of_str(text), sign.view_of()) is .Valid) {
+        fail Bad { why: "its signature is not ours" }
+    }
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let version = word(v, "version")
+    if parts(version).len() != 3 { fail Bad { why: "it names no version" } }
+    let files = under(v, "files")
+    let .Object { keys, values } = files else { fail Bad { why: "it lists no files" } }
+    let targets: Vec<TargetRelease> = []
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        let .Some(tk) = classify_target(k) else { continue }
+        let one = values.get(i)
+        let file = word(one, "name")
+        let sha256 = word(one, "sha256")
+        let bytes = (under(one, "bytes").as_i64() ?? 0).to_u64()
+        if file.len() == 0 || file.contains("/") || file.contains("\\") || file.contains("..") || !is_hex64(sha256) || bytes == 0 {
+            fail Bad { why: "invalid artifact metadata for `$k`" }
+        }
+        let min_sdk = (under(one, "min_sdk").as_i64() ?? 0).to_u32()
+        let cert = word(one, "signing_cert_sha256")
+        if cert.len() > 0 && !is_hex64(cert) {
+            fail Bad { why: "invalid signing_cert_sha256 for `$k`" }
+        }
+        targets.push(TargetRelease {
+            kind: k.clone(),
+            target_kind: tk,
+            version: version.clone(),
+            file,
+            sha256,
+            bytes,
+            min_sdk,
+            signing_cert_sha256: cert,
+        })
+    }
+    if targets.len() == 0 { fail Bad { why: "it has no supported targets" } }
+    Manifest { version, targets }
+}
+
+priv fn is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64u64 {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+/// Reads and verifies a single target (desktop, standalone server, or Android APK) from a signed manifest.
+pub fn read_target(said: str, key: str, kind: str) -> TargetRelease fails { Bad } {
+    let m = read_manifest(said, key)?
+    for t in m.targets {
+        if t.kind == kind { return t.clone() }
+    }
+    fail Bad { why: "it has nothing for `$kind`" }
+}
+
+/// Fetches and verifies the newest manifest from `src`, returning the requested `kind`.
+pub fn newest_target(src: Source, kind: str) -> TargetRelease needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Bad } {
+    let cmd = asking(src, "${src.from}/latest/download/vampi-update.txt")
+    for x in ["--max-time", "20", "--max-filesize", "100000"] { cmd.args.push(x.clone()) }
+    cmd.timeout_ns = NOTE_NS
+    let said = std.sys.Process.run_status(cmd) catch { _ => fail Bad { why: "Release server could not be asked" } }
+    match said.status {
+        .Code { code: 0 } => {}
+        .Code { code: 22 } => fail Bad { why: "" }
+        _ => fail Bad { why: "Release server did not answer" }
+    }
+    read_target(said.stdout, src.key, kind)?
+}
+
+/// Verifies an Android APK artifact on disk against its signed `TargetRelease`:
+/// 1. Target must be `.Android` and `.apk`
+/// 2. Exact file size & SHA-256 must match the Ed25519-signed manifest
+/// 3. Must begin with ZIP local header (`PK\x03\x04`) and contain `AndroidManifest.xml`
+///    and an APK Signing Block (`APK Sig Block 42`) or JAR signature directory (`META-INF/`)
+/// Returns `""` when valid, or an error description.
+pub fn verify_android_apk(path: str, rel: TargetRelease) -> str needs { std.sys.Fs } {
+    if !(rel.target_kind is .Android) { return "Release target `${rel.kind}` is not an Android APK." }
+    if !rel.file.ends_with(".apk") { return "Android release file `${rel.file}` does not end in .apk." }
+    let stat = std.sys.Fs.stat(path) catch { _ => return "APK file is missing at $path." }
+    if stat.len != rel.bytes { return "APK size (${stat.len}) does not match signed manifest (${rel.bytes})." }
+    let sum = sum_of(path) catch { _ => return "Could not read APK file at $path." }
+    if !std.text.eq_ignore_ascii_case(sum, rel.sha256) {
+        return "APK SHA-256 does not match the signed release manifest."
+    }
+    let data = std.sys.Fs.read(path) catch { _ => return "Could not read APK bytes at $path." }
+    if data.len() < 30 || data[0] != 0x50 || data[1] != 0x4b || data[2] != 0x03 || data[3] != 0x04 {
+        return "APK is not a valid ZIP/APK archive."
+    }
+    if !bytes_contain(data, std.bytes.of_str("AndroidManifest.xml")) {
+        return "APK archive is missing AndroidManifest.xml."
+    }
+    let has_sig = bytes_contain(data, std.bytes.of_str("APK Sig Block 42")) || bytes_contain(data, std.bytes.of_str("META-INF/"))
+    if !has_sig {
+        return "APK archive is missing signature metadata."
+    }
+    ""
+}
+
+priv fn bytes_contain(haystack: [u8], needle: [u8]) -> bool {
+    if needle.len == 0 { return true }
+    if needle.len > haystack.len { return false }
+    let limit = haystack.len - needle.len
+    for i in 0..limit + 1 {
+        let matched = true
+        for j in 0..needle.len {
+            if haystack[i + j] != needle[j] { matched = false; break }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+/// Standalone `vampi-server --update` self-update flow:
+/// checks signed manifest for `target_kind` (defaulting to [[server_kind]]), verifies SHA-256,
+/// unpacks and probes `--version`, and atomically swaps `server_bin` (saving `.before` backup
+/// and rolling back on failure).
+pub fn self_update_server(
+    src: Source,
+    server_bin: str,
+    work_dir: str,
+    own_version: str,
+    target_kind: str = "",
+    dry_run: bool = false,
+) -> ServerUpdateStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let kind = if target_kind.len() > 0 { target_kind.clone() } else { server_kind() }
+    let rel = try { newest_target(src, kind)? } catch { Bad { why } => return .Failed { why } }
+    if !is_newer(rel.version, own_version) {
+        return .UpToDate { current: own_version.clone() }
+    }
+    if dry_run {
+        return .Ready { version: rel.version }
+    }
+    let r = Release { version: rel.version.clone(), file: rel.file.clone(), sha256: rel.sha256.clone(), bytes: rel.bytes }
+    let part = "$work_dir/server-part"
+    let stage = "$work_dir/server-new"
+    let why = try {
+        make_dirs(work_dir)?
+        gone(part)
+        gone(stage)
+        let dl_err = download(src, r, part, { _s => () }, { || false })?
+        if dl_err.len() > 0 { return .Failed { why: dl_err } }
+        let sum = sum_of(part)?
+        if !std.text.eq_ignore_ascii_case(sum, rel.sha256) {
+            gone(part)
+            return .Failed { why: "The downloaded server binary does not match the signed SHA-256." }
+        }
+        make_dirs(stage)?
+        let candidate = extract_server_binary(part, stage, rel.file)?
+        let probe_err = probe_server_version(candidate, rel.version)
+        if probe_err.len() > 0 {
+            gone(part)
+            gone(stage)
+            return .Failed { why: probe_err }
+        }
+        let backup = "$server_bin.before"
+        let next = "$server_bin.next"
+        gone(next)
+        let _ = std.sys.Fs.copy_file_with(candidate, next, std.sys.CopyOptions {})?
+        if !(std.os.windows()) {
+            let _ = try ran("/bin/chmod", ["755", next.clone()])
+        }
+        let had = there(server_bin)
+        if had {
+            gone(backup)
+            std.sys.Fs.rename(server_bin, backup)?
+        }
+        std.sys.Fs.rename(next, server_bin) catch {
+            e => {
+                if had { let _ = try std.sys.Fs.rename(backup, server_bin) }
+                gone(next)
+                fail e
+            }
+        }
+        gone(part)
+        gone(stage)
+        return .Updated { from: own_version.clone(), to: rel.version, backup }
+    } catch { std.sys.IoError { kind: k, path } => "${k.message()}: $path" }
+    gone(part)
+    gone(stage)
+    .Failed { why }
+}
+
+priv fn extract_server_binary(part: str, stage: str, file_name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if file_name.ends_with(".tar.gz") || file_name.ends_with(".tgz") || file_name.ends_with(".zip") {
+        let why = ran(tool("tar"), ["-xf", part.clone(), "-C", stage.clone()])?
+        if why.len() > 0 { fail std.sys.io(.Invalid, why) }
+        let found = find_server_in(stage)
+        if found.len() == 0 { fail std.sys.io(.NotFound, "vampi-server not found in archive") }
+        return found
+    }
+    let out = "$stage/vampi-server"
+    let _ = std.sys.Fs.copy_file_with(part, out, std.sys.CopyOptions {})?
+    if !std.os.windows() { let _ = try ran("/bin/chmod", ["755", out.clone()]) }
+    out
+}
+
+priv fn find_server_in(dir: str) -> str needs { std.sys.Fs } {
+    let all: Vec<str> = []
+    let _ = try files_in(dir, "", mut all)
+    for f in all {
+        if f == "vampi-server" || f.ends_with("/vampi-server") || f == "vampi-server.exe" || f.ends_with("/vampi-server.exe") {
+            return "$dir/$f"
+        }
+    }
+    ""
+}
+
+priv fn probe_server_version(bin: str, expected: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(bin)
+    cmd.args = ["--version"]
+    cmd.timeout_ns = PROBE_NS
+    let said = std.sys.Process.run_status(cmd) catch { _ => return "Server version $expected does not start on this computer." }
+    let words = said.stdout.split("\n")[0].trim().split(" ")
+    if !(said.status is .Code { code: 0 }) || words[words.len() - 1] != expected {
+        return "Server binary reported unexpected version instead of $expected."
+    }
+    ""
+}

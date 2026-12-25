@@ -1,0 +1,217 @@
+/// Host-side encrypted off-site backup transports and restore verification:
+/// - Cloud-synced folder target (iCloud, Dropbox, Nextcloud, Syncthing) via atomic `.part` rename
+/// - S3 / Cloudflare R2 / Backblaze B2 SigV4 PUT & GET via `curl --config -` (secrets on stdin, never argv)
+/// - Git remote snapshot push & pull target
+/// - End-to-end decrypt + SQLite `PRAGMA integrity_check` restore verification
+namespace vampi
+
+priv const OFFSITE_TIMEOUT_NS: u64 = 180_000_000_000
+priv const EMPTY_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+/// Computes lowercase hex SHA-256 of a file on disk.
+priv fn sha256_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.crypto.Sha256.new()
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        if std.sys.Fs.read_some(fd, mut chunk)? == 0 { break }
+        h.update(chunk.view_of())
+    }
+    std.enc.hex_32(h.finish())
+}
+
+/// Validates a plain snapshot file name (no directory separators or `..`).
+priv fn is_safe_snapshot_name(name: str) -> bool {
+    name.len() > 0 && name.len() <= 200 && !name.contains("/") && !name.contains("\\") && !name.contains("..") && !name.starts_with(".")
+}
+
+/// Copies an encrypted backup file into a cloud-synced folder (iCloud Drive, Dropbox, Nextcloud)
+/// using a temporary `.part` file + `fsync` + atomic rename so sync daemons never observe a partial file.
+pub fn offsite_push_folder(encrypted_path: str, dest_dir: str, file_name: str) -> str needs { std.sys.Fs } {
+    if !is_safe_snapshot_name(file_name) { return "Invalid backup file name `$file_name`." }
+    let part = std.path.join(dest_dir, "$file_name.part")
+    let final_path = std.path.join(dest_dir, file_name)
+    let why = try {
+        harness.make_dirs(dest_dir)?
+        drop_file(part)
+        let _ = std.sys.Fs.copy_file_with(encrypted_path, part, std.sys.CopyOptions {})?
+        sync_file(part)?
+        std.sys.Fs.rename(part, final_path)?
+        let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dest_dir))
+        ""
+    } catch { std.sys.IoError { kind, path } => "Folder backup failed ($path): ${kind.message()}" }
+    if why.len() > 0 { drop_file(part) }
+    why
+}
+
+/// Pulls an encrypted backup file from a cloud-synced folder atomically to `dest_path`.
+pub fn offsite_pull_folder(src_dir: str, file_name: str, dest_path: str) -> str needs { std.sys.Fs } {
+    if !is_safe_snapshot_name(file_name) { return "Invalid backup file name `$file_name`." }
+    let src = std.path.join(src_dir, file_name)
+    let part = "$dest_path.part"
+    let why = try {
+        if (try std.path.parent(dest_path)).ok() is .Some(dir) { harness.make_dirs(dir)? }
+        drop_file(part)
+        let _ = std.sys.Fs.copy_file_with(src, part, std.sys.CopyOptions {})?
+        sync_file(part)?
+        std.sys.Fs.rename(part, dest_path)?
+        ""
+    } catch { std.sys.IoError { kind, path } => "Folder restore fetch failed ($path): ${kind.message()}" }
+    if why.len() > 0 { drop_file(part) }
+    why
+}
+
+/// Formats curl config lines on stdin so SigV4 Authorization headers never appear in process argv.
+priv fn s3_curl_config(req: coven.SignedS3Request, upload_file: str = "", out_file: str = "") -> str {
+    let cfg = "silent\nshow-error\nfail\ngloboff\nconnect-timeout = 15\nmax-time = 180\nuser-agent = \"vampi\"\n"
+    cfg.push("request = \"${req.method}\"\n")
+    cfg.push("url = \"${curl_escape(req.url)}\"\n")
+    for h in req.headers {
+        cfg.push("header = \"${curl_escape("${h.0}: ${h.1}")}\"\n")
+    }
+    if upload_file.len() > 0 {
+        cfg.push("upload-file = \"${curl_escape(upload_file)}\"\n")
+    }
+    if out_file.len() > 0 {
+        cfg.push("output = \"${curl_escape(out_file)}\"\n")
+    }
+    cfg
+}
+
+priv fn curl_escape(s: str) -> str { s.replace("\\", "\\\\").replace("\"", "\\\"") }
+
+priv fn curl_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = if std.os.windows() { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\curl.exe" } else { "/usr/bin/curl" }
+    if std.sys.Fs.exists(own) ?? false { return own }
+    std.sys.which("curl", .BinaryOnly) ?? "curl"
+}
+
+/// Runs curl with its configuration piped on stdin (credentials never touch argv or disk).
+priv fn run_curl_stdin(config: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command(curl_bin())
+    cmd.args = ["-q", "--config", "-"]
+    cmd.timeout_ns = OFFSITE_TIMEOUT_NS
+    let opts = std.sys.SpawnOptions.piped()
+    let child = std.sys.spawn_io(cmd, opts) catch { _ => return "Could not start curl." }
+    let write_err = try { child.write_all(std.bytes.of_str(config))?; "" } catch { std.sys.IoError { kind, .. } => kind.message() }
+    if write_err.len() > 0 {
+        std.sys.IoChild.abort(move child)
+        return "Could not pass configuration to curl: $write_err"
+    }
+    let out = std.sys.IoChild.close(move child) catch { _ => return "curl failed while transferring backup." }
+    if out.status is .Code { code: 0 } { return "" }
+    let msg = out.stderr.trim()
+    if msg.len() > 0 { msg.clone() } else { "S3 transfer failed." }
+}
+
+/// Uploads an encrypted backup file to S3 / Cloudflare R2 / Backblaze B2 using AWS SigV4 PUT.
+pub fn offsite_push_s3(target: coven.S3Target, object_key: str, encrypted_path: str, now_ms: i64) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let payload_hash = sha256_file(encrypted_path) catch { _ => return "Could not read encrypted backup at $encrypted_path." }
+    let amz_date = coven.format_amz_date(now_ms)
+    let req = coven.sigv4_sign(target, "PUT", object_key, payload_hash, amz_date) catch {
+        e => return "Could not sign S3 PUT request: ${coven.offsite_error_words(e)}"
+    }
+    run_curl_stdin(s3_curl_config(req, encrypted_path, ""))
+}
+
+/// Downloads an encrypted backup file from S3 / R2 / Backblaze B2 using AWS SigV4 GET,
+/// writing atomically via `.part` + rename.
+pub fn offsite_pull_s3(target: coven.S3Target, object_key: str, dest_path: str, now_ms: i64) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let amz_date = coven.format_amz_date(now_ms)
+    let req = coven.sigv4_sign(target, "GET", object_key, EMPTY_SHA256, amz_date) catch {
+        e => return "Could not sign S3 GET request: ${coven.offsite_error_words(e)}"
+    }
+    let part = "$dest_path.part"
+    if (try std.path.parent(dest_path)).ok() is .Some(dir) {
+        let _ = try harness.make_dirs(dir)
+    }
+    drop_file(part)
+    let err = run_curl_stdin(s3_curl_config(req, "", part))
+    if err.len() > 0 { drop_file(part); return err }
+    try {
+        sync_file(part)?
+        std.sys.Fs.rename(part, dest_path)?
+        ""
+    } catch { std.sys.IoError { kind, path } => { drop_file(part); "Could not finalize downloaded backup ($path): ${kind.message()}" } }
+}
+
+priv fn run_git(cwd: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = args.clone()
+    if cwd.len() > 0 { cmd.cwd = cwd.clone() }
+    cmd.timeout_ns = OFFSITE_TIMEOUT_NS
+    let out = std.sys.Process.run_status(cmd) catch { _ => return "Could not run git." }
+    if out.status is .Code { code: 0 } { return "" }
+    let msg = "${out.stderr}\n${out.stdout}".trim().clone()
+    if msg.len() > 0 { msg } else { "git command failed." }
+}
+
+/// Commits and pushes an encrypted backup snapshot to a Git remote branch.
+pub fn offsite_push_git(repo_dir: str, remote_url: str, branch: str, encrypted_path: str, file_name: str) -> str
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !is_safe_snapshot_name(file_name) { return "Invalid snapshot file name `$file_name`." }
+    if remote_url.trim().len() == 0 { return "Git remote URL is required." }
+    let target_branch = if branch.trim().len() > 0 { branch.trim().clone() } else { "main" }
+    try { harness.make_dirs(repo_dir)? } catch { std.sys.IoError { kind, .. } => return "Could not prepare git backup repo: ${kind.message()}" }
+    if !(std.sys.Fs.exists(std.path.join(repo_dir, ".git")) ?? false) {
+        let err = run_git(repo_dir, ["init", "-b", target_branch.clone()])
+        if err.len() > 0 {
+            let err2 = run_git(repo_dir, ["init"])
+            if err2.len() > 0 { return err2 }
+        }
+        let _ = run_git(repo_dir, ["config", "user.name", "Vampi Backup"])
+        let _ = run_git(repo_dir, ["config", "user.email", "backup@vampi.local"])
+    }
+    let copy_err = offsite_push_folder(encrypted_path, repo_dir, file_name)
+    if copy_err.len() > 0 { return copy_err }
+    let add_err = run_git(repo_dir, ["add", "--", file_name.clone()])
+    if add_err.len() > 0 { return add_err }
+    let commit_err = run_git(repo_dir, ["commit", "-m", "Encrypted Vampi backup $file_name"])
+    if commit_err.len() > 0 && !commit_err.contains("nothing to commit") { return commit_err }
+    run_git(repo_dir, ["push", remote_url.clone(), "HEAD:refs/heads/$target_branch"])
+}
+
+/// Fetches an encrypted backup snapshot from a Git remote branch into `dest_path`.
+pub fn offsite_pull_git(remote_url: str, branch: str, file_name: str, work_dir: str, dest_path: str) -> str
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !is_safe_snapshot_name(file_name) { return "Invalid snapshot file name `$file_name`." }
+    let target_branch = if branch.trim().len() > 0 { branch.trim().clone() } else { "main" }
+    let clone_dir = std.path.join(work_dir, "git-pull")
+    let _ = try std.sys.Fs.remove_tree(clone_dir)
+    try { harness.make_dirs(work_dir)? } catch { std.sys.IoError { kind, .. } => return kind.message() }
+    let err = run_git("", ["clone", "--depth", "1", "--branch", target_branch, remote_url.clone(), clone_dir.clone()])
+    if err.len() > 0 { return err }
+    let pull_err = offsite_pull_folder(clone_dir, file_name, dest_path)
+    let _ = try std.sys.Fs.remove_tree(clone_dir)
+    pull_err
+}
+
+/// Verifies an encrypted off-site backup end-to-end:
+/// decrypts the ChaCha20-Poly1305 envelope, checks plaintext SHA-256, and runs `looked_over`
+/// (SQLite `PRAGMA integrity_check` + Vampi metadata check) on the restored database file.
+/// Returns `""` when restore-verified, or an error description.
+pub fn offsite_verify_restore(encrypted_path: str, work_dir: str, master_key: [u8; 32]) -> str needs { std.sys.Fs } {
+    try { harness.make_dirs(work_dir)? } catch { std.sys.IoError { kind, .. } => return kind.message() }
+    let check_db = std.path.join(work_dir, "restore-verify.db")
+    drop_file(check_db)
+    let open_err = try {
+        let _ = coven.open_backup_file(encrypted_path, check_db, master_key)?
+        ""
+    } catch { e => coven.offsite_error_words(e) }
+    if open_err.len() > 0 {
+        drop_file(check_db)
+        return "Decryption failed: $open_err"
+    }
+    let db_err = looked_over(check_db)
+    drop_file(check_db)
+    if db_err.len() > 0 { return "Restored database failed integrity check: $db_err" }
+    ""
+}

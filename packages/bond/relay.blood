@@ -1,0 +1,415 @@
+/// End-to-end encrypted relay tunnel protocol for zero-config remote access.
+///
+/// The relay server forwards opaque bytes between a room's two peers (Vampi server and remote client)
+/// without ever holding plaintext or session keys:
+/// - Key agreement: ephemeral X25519 Diffie-Hellman bound to an optional pre-shared pairing secret (PSK)
+///   and the full handshake transcript hash via HKDF-SHA256.
+/// - Mutual key confirmation: ServerHello includes an HMAC-SHA256 confirmation tag over the transcript.
+/// - Record layer: directional ChaCha20-Poly1305 AEAD frames with unique per-frame nonces
+///   (`base_iv XOR seq_be`), authenticated headers (`type || seq || ct_len` as AAD), strict monotonic
+///   sequence checking (anti-replay / anti-reorder), and HKDF forward-secret key ratcheting (`rekey`).
+namespace bond
+
+pub const RELAY_MAGIC: [u8; 4] = [0x56, 0x52, 0x4c, 0x59] // "VRLY"
+pub const RELAY_VERSION: u8 = 1
+pub const MAX_FRAME_BYTES: u32 = 1_048_576
+pub const FRAME_HEADER_LEN: u64 = 13
+
+pub const HELLO_CLIENT: u8 = 0x01
+pub const HELLO_SERVER: u8 = 0x02
+
+pub const FRAME_DATA: u8 = 0x10
+pub const FRAME_PING: u8 = 0x11
+pub const FRAME_PONG: u8 = 0x12
+pub const FRAME_CLOSE: u8 = 0x13
+pub const FRAME_REKEY: u8 = 0x14
+
+@derive(Copy, Eq)
+pub enum RelayError {
+    BadMagic
+    UnsupportedVersion
+    BadHandshake
+    BadKeyConfirm
+    LowOrderKey
+    FrameTooLarge
+    Truncated
+    BadTag
+    ReplayOrOutOfOrder
+    InvalidTicket
+}
+
+/// An X25519 key pair for a relay tunnel handshake.
+pub struct RelayKeyPair {
+    secret: [u8; 32]
+    public: [u8; 32]
+}
+
+pub fn RelayKeyPair.from_secret(secret: [u8; 32]) -> RelayKeyPair {
+    RelayKeyPair { secret, public: std.crypto.x25519_public(secret) }
+}
+
+/// Short hex fingerprint of the public key (first 16 hex chars of SHA-256).
+pub fn RelayKeyPair.fingerprint(kp: RelayKeyPair) -> str {
+    std.enc.hex_32(std.crypto.sha256(kp.public))[0..16].clone()
+}
+
+/// Client's opening handshake message.
+pub struct ClientHello {
+    client_pub: [u8; 32]
+    client_nonce: [u8; 16]
+    room_id: str
+}
+
+/// Server's handshake reply with key confirmation tag.
+pub struct ServerHello {
+    server_pub: [u8; 32]
+    server_nonce: [u8; 16]
+    confirm_mac: [u8; 32]
+}
+
+/// A decrypted and authenticated relay frame.
+pub struct RelayFrame {
+    frame_type: u8
+    seq: u64
+    payload: Vec<u8>
+}
+
+/// Established E2E-encrypted bidirectional relay session.
+pub struct RelaySession {
+    send_key: [u8; 32]
+    send_iv: [u8; 12]
+    send_seq: u64
+    recv_key: [u8; 32]
+    recv_iv: [u8; 12]
+    recv_seq: u64
+    epoch: u32
+    is_client: bool
+}
+
+/// Encodes a `ClientHello` into its wire representation:
+/// `magic(4) || version(1) || type(1) || client_pub(32) || client_nonce(16) || room_len(2) || room_id`
+pub fn encode_client_hello(h: ClientHello) -> Vec<u8> fails { RelayError } {
+    if h.room_id.len() == 0 || h.room_id.len() > 256 { fail .BadHandshake }
+    let out = std.bytes.Bytes.with_capacity(56 + h.room_id.len())
+    out.push_bytes(RELAY_MAGIC)
+    out.push_byte(RELAY_VERSION)
+    out.push_byte(HELLO_CLIENT)
+    out.push_bytes(h.client_pub)
+    out.push_bytes(h.client_nonce)
+    out.push_u16_be(h.room_id.len().to_u16())
+    out.push_str(h.room_id)
+    out.into_vec()
+}
+
+pub fn decode_client_hello(bytes: [u8]) -> ClientHello fails { RelayError } {
+    if bytes.len < 56 { fail .Truncated }
+    check_magic(bytes)?
+    if bytes[4] != RELAY_VERSION { fail .UnsupportedVersion }
+    if bytes[5] != HELLO_CLIENT { fail .BadHandshake }
+    let room_len = read_u16_be(bytes, 54).to_u64()
+    if room_len == 0 || room_len > 256 || bytes.len != 56 + room_len { fail .BadHandshake }
+    let pub_key = slice32(bytes, 6)
+    let nonce = slice16(bytes, 38)
+    let room_id = std.bytes.to_str(bytes[56..56 + room_len]) catch { _ => fail .BadHandshake }
+    ClientHello { client_pub: pub_key, client_nonce: nonce, room_id }
+}
+
+/// Encodes a `ServerHello`:
+/// `magic(4) || version(1) || type(1) || server_pub(32) || server_nonce(16) || confirm_mac(32)` = 86 bytes.
+pub fn encode_server_hello(h: ServerHello) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(86)
+    out.push_bytes(RELAY_MAGIC)
+    out.push_byte(RELAY_VERSION)
+    out.push_byte(HELLO_SERVER)
+    out.push_bytes(h.server_pub)
+    out.push_bytes(h.server_nonce)
+    out.push_bytes(h.confirm_mac)
+    out.into_vec()
+}
+
+pub fn decode_server_hello(bytes: [u8]) -> ServerHello fails { RelayError } {
+    if bytes.len < 86 { fail .Truncated }
+    if bytes.len != 86 { fail .BadHandshake }
+    check_magic(bytes)?
+    if bytes[4] != RELAY_VERSION { fail .UnsupportedVersion }
+    if bytes[5] != HELLO_SERVER { fail .BadHandshake }
+    ServerHello {
+        server_pub: slice32(bytes, 6),
+        server_nonce: slice16(bytes, 38),
+        confirm_mac: slice32(bytes, 54),
+    }
+}
+
+/// Server side of the handshake: consumes `client_hello_bytes`, computes X25519 shared secret +
+/// HKDF-SHA256 directional session keys, and returns `(ServerHello, RelaySession)`.
+pub fn server_accept(
+    server_kp: RelayKeyPair,
+    server_nonce: [u8; 16],
+    psk: [u8],
+    client_hello_bytes: [u8],
+) -> (ServerHello, RelaySession) fails { RelayError } {
+    let ch = decode_client_hello(client_hello_bytes)?
+    let shared = std.crypto.x25519_shared(server_kp.secret, ch.client_pub) catch { _ => fail .LowOrderKey }
+    let th = transcript_hash(client_hello_bytes, server_kp.public, server_nonce)
+    let keys = derive_session_keys(shared, th, psk)
+    let confirm_mac = std.crypto.hmac_sha256(keys.confirm_key, th)
+    let sh = ServerHello { server_pub: server_kp.public, server_nonce, confirm_mac }
+    let session = RelaySession {
+        send_key: keys.s2c_key,
+        send_iv: keys.s2c_iv,
+        send_seq: 0,
+        recv_key: keys.c2s_key,
+        recv_iv: keys.c2s_iv,
+        recv_seq: 0,
+        epoch: 0,
+        is_client: false,
+    }
+    (sh, session)
+}
+
+/// Client side of the handshake: validates `server_hello_bytes` and its HMAC key confirmation tag,
+/// then returns the established `RelaySession`.
+pub fn client_finish(
+    client_kp: RelayKeyPair,
+    client_hello_bytes: [u8],
+    psk: [u8],
+    server_hello_bytes: [u8],
+) -> RelaySession fails { RelayError } {
+    let _ = decode_client_hello(client_hello_bytes)?
+    let sh = decode_server_hello(server_hello_bytes)?
+    let shared = std.crypto.x25519_shared(client_kp.secret, sh.server_pub) catch { _ => fail .LowOrderKey }
+    let th = transcript_hash(client_hello_bytes, sh.server_pub, sh.server_nonce)
+    let keys = derive_session_keys(shared, th, psk)
+    if !std.crypto.hmac_sha256_verify(keys.confirm_key, th, sh.confirm_mac) {
+        fail .BadKeyConfirm
+    }
+    RelaySession {
+        send_key: keys.c2s_key,
+        send_iv: keys.c2s_iv,
+        send_seq: 0,
+        recv_key: keys.s2c_key,
+        recv_iv: keys.s2c_iv,
+        recv_seq: 0,
+        epoch: 0,
+        is_client: true,
+    }
+}
+
+priv struct DerivedKeys {
+    c2s_key: [u8; 32]
+    s2c_key: [u8; 32]
+    c2s_iv: [u8; 12]
+    s2c_iv: [u8; 12]
+    confirm_key: [u8; 32]
+}
+
+priv fn transcript_hash(client_hello_bytes: [u8], server_pub: [u8; 32], server_nonce: [u8; 16]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str("vampi-relay-v1-transcript"))
+    h.update(client_hello_bytes)
+    h.update(server_pub)
+    h.update(server_nonce)
+    h.finish()
+}
+
+priv fn derive_session_keys(shared: [u8; 32], th: [u8; 32], psk: [u8]) -> DerivedKeys {
+    let ikm = std.bytes.Bytes.with_capacity(64)
+    ikm.push_bytes(shared)
+    ikm.push_bytes(th)
+    let prk = std.crypto.hkdf_sha256_extract(psk, ikm.view_of())
+    DerivedKeys {
+        c2s_key: hkdf32(prk, "vampi-relay-v1-c2s-key"),
+        s2c_key: hkdf32(prk, "vampi-relay-v1-s2c-key"),
+        c2s_iv: hkdf12(prk, "vampi-relay-v1-c2s-iv"),
+        s2c_iv: hkdf12(prk, "vampi-relay-v1-s2c-iv"),
+        confirm_key: hkdf32(prk, "vampi-relay-v1-confirm"),
+    }
+}
+
+priv fn hkdf32(prk: [u8; 32], info: str) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let _ = try std.crypto.hkdf_sha256_expand_into(prk, std.bytes.of_str(info), mut out)
+    out
+}
+
+priv fn hkdf12(prk: [u8; 32], info: str) -> [u8; 12] {
+    let out: [u8; 12] = [0; 12]
+    let _ = try std.crypto.hkdf_sha256_expand_into(prk, std.bytes.of_str(info), mut out)
+    out
+}
+
+/// Seals a single authenticated frame with ChaCha20-Poly1305.
+/// Header `[frame_type(1) || seq(8 BE) || ct_len(4 BE)]` is bound as AEAD associated data.
+pub fn RelaySession.seal_frame(mut s: RelaySession, frame_type: u8, payload: [u8]) -> Vec<u8> fails { RelayError } {
+    if payload.len > MAX_FRAME_BYTES.to_u64() { fail .FrameTooLarge }
+    let seq = s.send_seq
+    let ct_len = (payload.len + std.crypto.AEAD_TAG_LEN).to_u32()
+    let header = make_frame_header(frame_type, seq, ct_len)
+    let nonce = derive_nonce(s.send_iv, seq)
+    let ct = std.bytes.Bytes.with_capacity(ct_len.to_u64())
+    std.crypto.chacha20_poly1305_seal(s.send_key, nonce, header, payload, mut ct) catch { _ => fail .FrameTooLarge }
+    s.send_seq += 1
+    let frame = std.bytes.Bytes.with_capacity(FRAME_HEADER_LEN + ct.len())
+    frame.push_bytes(header)
+    frame.push_bytes(ct.view_of())
+    if frame_type == FRAME_REKEY { s.rekey_send() }
+    frame.into_vec()
+}
+
+/// Opens and authenticates a single wire frame, enforcing strict monotonic sequence order.
+pub fn RelaySession.open_frame(mut s: RelaySession, frame: [u8]) -> RelayFrame fails { RelayError } {
+    if frame.len < FRAME_HEADER_LEN + std.crypto.AEAD_TAG_LEN { fail .Truncated }
+    let frame_type = frame[0]
+    let seq = read_u64_be(frame, 1)
+    let ct_len = read_u32_be(frame, 9).to_u64()
+    if ct_len < std.crypto.AEAD_TAG_LEN || ct_len > MAX_FRAME_BYTES.to_u64() + std.crypto.AEAD_TAG_LEN {
+        fail .FrameTooLarge
+    }
+    if frame.len != FRAME_HEADER_LEN + ct_len { fail .Truncated }
+    if seq != s.recv_seq { fail .ReplayOrOutOfOrder }
+    let header = frame[0..FRAME_HEADER_LEN]
+    let sealed = frame[FRAME_HEADER_LEN..frame.len]
+    let nonce = derive_nonce(s.recv_iv, seq)
+    let plain = std.bytes.Bytes.with_capacity(ct_len - std.crypto.AEAD_TAG_LEN)
+    std.crypto.chacha20_poly1305_open(s.recv_key, nonce, header, sealed, mut plain) catch { _ => fail .BadTag }
+    s.recv_seq += 1
+    if frame_type == FRAME_REKEY { s.rekey_recv() }
+    RelayFrame { frame_type, seq, payload: plain.into_vec() }
+}
+
+/// Advances the send direction to the next forward-secret key epoch.
+pub fn RelaySession.rekey_send(mut s: RelaySession) {
+    let prk = std.crypto.hkdf_sha256_extract(s.send_iv, s.send_key)
+    s.send_key = hkdf32(prk, "vampi-relay-v1-rekey-key")
+    s.send_iv = hkdf12(prk, "vampi-relay-v1-rekey-iv")
+    s.send_seq = 0
+    s.epoch += 1
+}
+
+/// Advances the receive direction to the next forward-secret key epoch.
+pub fn RelaySession.rekey_recv(mut s: RelaySession) {
+    let prk = std.crypto.hkdf_sha256_extract(s.recv_iv, s.recv_key)
+    s.recv_key = hkdf32(prk, "vampi-relay-v1-rekey-key")
+    s.recv_iv = hkdf12(prk, "vampi-relay-v1-rekey-iv")
+    s.recv_seq = 0
+}
+
+/// Incremental stream decoder that reassembles complete wire frames across arbitrary TCP/WS reads.
+pub struct FrameBuffer {
+    buf: std.bytes.Bytes
+}
+
+pub fn FrameBuffer.new() -> FrameBuffer { FrameBuffer { buf: std.bytes.Bytes.new() } }
+
+pub fn FrameBuffer.push(mut fb: FrameBuffer, chunk: [u8]) { fb.buf.push_bytes(chunk) }
+
+pub fn FrameBuffer.pending_len(fb: FrameBuffer) -> u64 { fb.buf.len() }
+
+/// Returns the next complete wire frame if buffered, or `.None` if more bytes are needed.
+pub fn FrameBuffer.next_frame(mut fb: FrameBuffer) -> Option<Vec<u8>> fails { RelayError } {
+    if fb.buf.len() < FRAME_HEADER_LEN { return .None }
+    let v = fb.buf.view_of()
+    let ct_len = read_u32_be(v, 9).to_u64()
+    if ct_len < std.crypto.AEAD_TAG_LEN || ct_len > MAX_FRAME_BYTES.to_u64() + std.crypto.AEAD_TAG_LEN {
+        fail .FrameTooLarge
+    }
+    let total = FRAME_HEADER_LEN + ct_len
+    if fb.buf.len() < total { return .None }
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_bytes(v[0..total])
+    fb.buf.consume(total)
+    .Some(out.into_vec())
+}
+
+/// Zero-config pairing ticket for connecting to a Vampi server via an E2E relay.
+pub struct RelayTicket {
+    relay_url: str
+    room_id: str
+    server_fingerprint: str
+    psk_hex: str
+}
+
+/// Encodes a relay ticket into a compact pairing URI: `vampi+relay://<room>@<host-url>?fp=<fp>&psk=<hex>`.
+pub fn RelayTicket.to_uri(t: RelayTicket) -> str {
+    let encoded_url = ""
+    std.enc.push_percent(mut encoded_url, t.relay_url, .Query)
+    let encoded_room = ""
+    std.enc.push_percent(mut encoded_room, t.room_id, .Query)
+    "vampi+relay://connect?url=$encoded_url&room=$encoded_room&fp=${t.server_fingerprint}&psk=${t.psk_hex}"
+}
+
+/// Parses a `vampi+relay://connect?...` pairing URI.
+pub fn RelayTicket.from_uri(uri: str) -> RelayTicket fails { RelayError } {
+    let prefix = "vampi+relay://connect?"
+    if !uri.starts_with(prefix) { fail .InvalidTicket }
+    let query = uri[prefix.len()..uri.len()].clone()
+    let (relay_url, room_id, fp, psk_hex) = ("", "", "", "")
+    for pair in query.split("&") {
+        let eq = pair.find("=") ?? continue
+        let k = pair[0..eq]
+        let raw_v = pair[eq + 1..pair.len()]
+        let v = ""
+        std.enc.push_percent_decode(mut v, raw_v) catch { _ => fail .InvalidTicket }
+        match k {
+            "url" => relay_url = v,
+            "room" => room_id = v,
+            "fp" => fp = v,
+            "psk" => psk_hex = v,
+            _ => {}
+        }
+    }
+    if relay_url.len() == 0 || room_id.len() == 0 || fp.len() != 16 || psk_hex.len() != 64 {
+        fail .InvalidTicket
+    }
+    let tmp: [u8; 32] = [0; 32]
+    let n = std.enc.hex_decode(psk_hex, mut tmp) catch { _ => fail .InvalidTicket }
+    if n != 32 { fail .InvalidTicket }
+    RelayTicket { relay_url, room_id, server_fingerprint: fp, psk_hex }
+}
+
+// --- Binary helpers ---
+
+priv fn check_magic(bytes: [u8]) fails { RelayError } {
+    if bytes.len < 4 { fail .Truncated }
+    for i in 0..4u64 { if bytes[i] != RELAY_MAGIC[i] { fail .BadMagic } }
+}
+
+priv fn make_frame_header(frame_type: u8, seq: u64, ct_len: u32) -> [u8; 13] {
+    let out: [u8; 13] = [0; 13]
+    out[0] = frame_type
+    for i in 0..8u64 { out[1 + i] = ((seq >> (56 - i * 8)) & 0xff).to_u8() }
+    for i in 0..4u64 { out[9 + i] = ((ct_len >> (24u32 - (i * 8).to_u32())) & 0xffu32).to_u8() }
+    out
+}
+
+priv fn derive_nonce(base_iv: [u8; 12], seq: u64) -> [u8; 12] {
+    let out = base_iv
+    for i in 0..8u64 {
+        out[4 + i] = out[4 + i] ^ ((seq >> (56 - i * 8)) & 0xff).to_u8()
+    }
+    out
+}
+
+priv fn read_u16_be(b: [u8], at: u64) -> u16 { ((b[at].to_u16()) << 8) | b[at + 1].to_u16() }
+
+priv fn read_u32_be(b: [u8], at: u64) -> u32 {
+    ((b[at].to_u32()) << 24) | ((b[at + 1].to_u32()) << 16) | ((b[at + 2].to_u32()) << 8) | b[at + 3].to_u32()
+}
+
+priv fn read_u64_be(b: [u8], at: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..8u64 { x = (x << 8) | b[at + i].to_u64() }
+    x
+}
+
+priv fn slice16(b: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = b[at + i] }
+    out
+}
+
+priv fn slice32(b: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = b[at + i] }
+    out
+}

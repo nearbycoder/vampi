@@ -1,0 +1,137 @@
+namespace vampi
+
+priv fn make_sample_vampi_db(path: str) needs { std.sys.Fs, std.sys.Clock } fails { crypt.Broken, sql.Error } {
+    provide { sql.sqlite.Open(path, .{}), crypt.OnSql, crypt.Indexed } {
+        crypt.set_meta("env_id", "test-env-001")?
+        crypt.set_meta("env_name", "Backup Test Box")?
+        crypt.patch("notes", "n1", coven.text("ignored"), crypt.By { who: "you" }) catch { _ => {} }
+        let o = std.json.object()
+        o.push("title", coven.text("Important note"))
+        crypt.patch("notes", "n1", o.finish(), crypt.By { who: "you" })?
+        let _ = is_folded()
+    }
+}
+
+test "encrypted off-site backup round-trip via cloud folder and Git remote with SQLite restore verification" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("vampi-offsite")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path()
+        let db = std.path.join(home, "crypt.db")
+        let enc = std.path.join(home, "vampi-snap.vampibk")
+        let cloud_dir = std.path.join(home, "cloud-drive")
+        let fetched_folder = std.path.join(home, "from-folder.vampibk")
+        let verify_dir = std.path.join(home, "verify")
+        let key: [u8; 32] = [0x42; 32]
+
+        // 1. Create a real Vampi SQLite database and encrypt it client-side
+        make_sample_vampi_db(db)?
+        assert looked_over(db) == ""
+        let info = coven.seal_backup_file(db, enc, key)?
+        assert info.version == coven.OFFSITE_VERSION && info.plain_len > 0
+
+        // Ciphertext file must NOT contain SQLite magic header or plaintext strings
+        let enc_bytes = std.sys.Fs.read(enc)?
+        assert !(enc_bytes.len() >= 15 && (std.bytes.to_str(enc_bytes[0..15]) ?? "") == "SQLite format 3")
+        assert !std.enc.hex_str(enc_bytes).contains(std.enc.hex_str(std.bytes.of_str("Important note")))
+
+        // 2. Cloud-synced folder target (atomic .part -> rename) + restore verification
+        assert offsite_push_folder(enc, cloud_dir, "vampi-snap.vampibk") == ""
+        assert !(std.sys.Fs.exists(std.path.join(cloud_dir, "vampi-snap.vampibk.part")) ?? true)
+        assert offsite_pull_folder(cloud_dir, "vampi-snap.vampibk", fetched_folder) == ""
+        assert offsite_verify_restore(fetched_folder, verify_dir, key) == ""
+
+        // Wrong key must fail restore verification
+        let wrong_key: [u8; 32] = [0x99; 32]
+        assert offsite_verify_restore(fetched_folder, verify_dir, wrong_key).contains("Decryption failed")
+
+        // 3. Git remote snapshot push + pull + restore verification against a local bare git remote
+        let bare = std.path.join(home, "remote.git")
+        let work_repo = std.path.join(home, "git-backup-work")
+        let fetched_git = std.path.join(home, "from-git.vampibk")
+        assert run_git("", ["init", "--bare", bare.clone()]) == ""
+        assert offsite_push_git(work_repo, bare, "backups", enc, "vampi-snap.vampibk") == ""
+        assert offsite_pull_git(bare, "backups", "vampi-snap.vampibk", std.path.join(home, "git-pull-work"), fetched_git) == ""
+        assert offsite_verify_restore(fetched_git, verify_dir, key) == ""
+    }
+}
+
+test "S3 SigV4 PUT and GET upload, download, and restore-verify against a local mock S3 server" {
+    if std.os.target() is .Linux { provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("vampi-s3")?
+        defer std.r#test.TempDir.close(move t)?
+        let home = t.path()
+        let db = std.path.join(home, "crypt.db")
+        let enc = std.path.join(home, "snap.vampibk")
+        let dl = std.path.join(home, "downloaded.vampibk")
+        let key: [u8; 32] = [0x5a; 32]
+
+        make_sample_vampi_db(db)?
+        let _ = coven.seal_backup_file(db, enc, key)?
+
+        // Tiny Python mock S3 server that verifies AWS4-HMAC-SHA256 Authorization & x-amz-content-sha256
+        let script = std.path.join(home, "mock_s3.py")
+        let store_dir = std.path.join(home, "s3-store")
+        let port_file = std.path.join(home, "s3.port")
+        harness.make_dirs(store_dir)?
+        let py = "import http.server, os, sys, hashlib\n"
+        py.push("store = sys.argv[1]\n")
+        py.push("port_file = sys.argv[2]\n")
+        py.push("class H(http.server.BaseHTTPRequestHandler):\n")
+        py.push("    def log_message(self, *a): pass\n")
+        py.push("    def _ok_auth(self):\n")
+        py.push("        auth = self.headers.get('Authorization', '')\n")
+        py.push("        return auth.startswith('AWS4-HMAC-SHA256 Credential=AKIAVAMPI/') and 'Signature=' in auth and bool(self.headers.get('x-amz-date'))\n")
+        py.push("    def do_PUT(self):\n")
+        py.push("        if not self._ok_auth(): self.send_response(403); self.end_headers(); return\n")
+        py.push("        n = int(self.headers.get('Content-Length', '0'))\n")
+        py.push("        data = self.rfile.read(n)\n")
+        py.push("        if hashlib.sha256(data).hexdigest() != self.headers.get('x-amz-content-sha256'):\n")
+        py.push("            self.send_response(400); self.end_headers(); return\n")
+        py.push("        p = os.path.join(store, self.path.lstrip('/').replace('/', '_'))\n")
+        py.push("        with open(p, 'wb') as f: f.write(data)\n")
+        py.push("        self.send_response(200); self.end_headers()\n")
+        py.push("    def do_GET(self):\n")
+        py.push("        if not self._ok_auth(): self.send_response(403); self.end_headers(); return\n")
+        py.push("        p = os.path.join(store, self.path.lstrip('/').replace('/', '_'))\n")
+        py.push("        if not os.path.exists(p): self.send_response(404); self.end_headers(); return\n")
+        py.push("        with open(p, 'rb') as f: data = f.read()\n")
+        py.push("        self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)\n")
+        py.push("srv = http.server.HTTPServer(('127.0.0.1', 0), H)\n")
+        py.push("with open(port_file, 'w') as f: f.write(str(srv.server_address[1]))\n")
+        py.push("srv.handle_request()\n")
+        py.push("srv.handle_request()\n")
+        std.sys.Fs.write_durable(script, std.bytes.of_str(py), .Stable)?
+
+        let cmd = std.sys.command("python3")
+        cmd.args = [script, store_dir, port_file.clone()]
+        let opts = std.sys.SpawnOptions.piped()
+        opts.stdout = .Null
+        opts.stderr = .Null
+        let child = std.sys.spawn_io(cmd, opts)?
+        child.close_stdin()
+        let port = ""
+        for _ in 0..50 {
+            let s = (std.sys.Fs.read_text(port_file) ?? "").trim().clone()
+            if s.len() > 0 { port = s; break }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        assert port.len() > 0
+
+        let target = coven.S3Target {
+            provider: "r2",
+            endpoint: "http://127.0.0.1:$port",
+            bucket: "vampi-backups",
+            aws_region: "auto",
+            prefix: "studio",
+            access_key: "AKIAVAMPI",
+            secret_key: "super-secret-r2-key",
+            path_style: true,
+        }
+        let now_ms: i64 = 1_735_000_000_000
+        assert offsite_push_s3(target, "snap.vampibk", enc, now_ms) == ""
+        assert offsite_pull_s3(target, "snap.vampibk", dl, now_ms) == ""
+        assert offsite_verify_restore(dl, std.path.join(home, "verify"), key) == ""
+        std.sys.IoChild.abort(move child)
+    } }
+}

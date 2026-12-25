@@ -3,12 +3,22 @@
 //   node scripts/update-note.mjs FOLDER        for the downloads in FOLDER; VAMPI_UPDATE_KEY has the private key, as PEM
 //   node scripts/update-note.mjs --check [TAG] every part says the same version, and the tag too
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const FILES = { mac: 'Vampi-macos.dmg', windows: 'Vampi-windows-x86_64.zip', 'linux-x86_64': 'Vampi-linux-x86_64.tar.gz' }
+const OPTIONAL_FILES = {
+  'linux-arm64': 'Vampi-linux-arm64.tar.gz',
+  'server-linux-x86_64': 'vampi-server-linux-x86_64.tar.gz',
+  'server-linux-arm64': 'vampi-server-linux-arm64.tar.gz',
+  'server-macos-arm64': 'vampi-server-macos-arm64.tar.gz',
+  'server-macos-x86_64': 'vampi-server-macos-x86_64.tar.gz',
+  'server-windows-x86_64': 'vampi-server-windows-x86_64.zip',
+  'android-arm64': 'Vampi-android-arm64.apk',
+  'android-universal': 'Vampi-android-universal.apk',
+}
 const said = (file, name) => readFileSync(join(root, file), 'utf8').match(new RegExp(`const ${name}: str = "([^"]+)"`))?.[1]
 const stop = why => { console.error(`update-note: ${why}`); process.exit(1) }
 
@@ -27,10 +37,14 @@ if (first === '--check') {
   const half = createPublicKey(key)
   const known = said('packages/renew/release.blood', 'KEY')
   if (half.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex') !== known) stop('this key is not the one the app knows')
-  const files = Object.fromEntries(Object.entries(FILES).map(([kind, name]) => {
+  const entry = name => {
     const bytes = readFileSync(join(first, name))
-    return [kind, { name, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length }]
-  }))
+    return { name, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length }
+  }
+  const files = Object.fromEntries(Object.entries(FILES).map(([kind, name]) => [kind, entry(name)]))
+  for (const [kind, name] of Object.entries(OPTIONAL_FILES)) {
+    if (existsSync(join(first, name))) files[kind] = entry(name)
+  }
   const text = JSON.stringify({ version, files }) + '\n'
   const signed = sign(null, Buffer.from(text), key)
   if (!verify(null, Buffer.from(text), half, signed)) stop('the signature does not hold')
