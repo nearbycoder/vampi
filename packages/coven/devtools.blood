@@ -1,0 +1,285 @@
+/// Built-In Vampi DevTools & Provenance X-Ray (`inspect` made read-only kind).
+///
+/// Exposes safe, zero-secret diagnostics for the active page:
+/// - record counts & sanitized sample rows per kind used by the page,
+/// - module dependency closure with hashes, sizes, line counts, and draft/fault flags,
+/// - `_from` taint provenance badges per kind, module, and active screen seat + allowed `flows`,
+/// - recent `runs` with step-by-step `calls` timeline for Spell Replay,
+/// - server-side health & check metrics.
+namespace coven
+
+priv const INSPECT_MAX_KINDS: u64 = 20
+priv const INSPECT_SAMPLE_LIMIT: u64 = 25
+priv const INSPECT_MAX_RUNS: u64 = 15
+
+/// Keys that must never surface in DevTools inspection output, even if present in params or state.
+priv const SECRET_KEYS: [str; 12] = [
+    "token", "secret", "password", "passwd", "api_key", "apikey",
+    "authorization", "private_key", "access_token", "refresh_token", "cookie", "pairing",
+]
+
+priv fn is_secret_key(key: str) -> bool {
+    if key.starts_with("_") { return true }
+    let low = lower_case(key)
+    for bad in SECRET_KEYS { if low == bad || low.ends_with("_$bad") { return true } }
+    false
+}
+
+/// Recursively removes `_`-prefixed internal fields and secret-named fields from any JSON value.
+pub fn sanitize_inspect_value(v: std.json.Value, depth: u64 = 0) -> std.json.Value {
+    if depth > 10 { return .Null }
+    match v {
+        .Object { keys, values } => {
+            let o = std.json.object()
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                if is_secret_key(k) { continue }
+                o.push(k, sanitize_inspect_value(values.get(i), depth + 1))
+            }
+            o.finish()
+        }
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(sanitize_inspect_value(items.get(i), depth + 1)) }
+            list_of(out)
+        }
+        _ => v.clone(),
+    }
+}
+
+/// Collects all known bond secrets so DevTools can redact any accidental match in run outputs.
+priv fn all_bond_secrets() -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<str> = []
+    for r in crypt.all("bonds")? {
+        let id = veins.str_at(r, "id")
+        let notes = bond_notes(id)?
+        for s in secrets_of(id, notes) {
+            if s.len() >= 6 && !out.contains(s) { out.push(s.clone()) }
+        }
+    }
+    out
+}
+
+priv fn redact_text(raw: str, secrets: Vec<str>) -> str {
+    let out = raw.clone()
+    for s in secrets {
+        if s.len() >= 6 && out.contains(s) { out = out.replace(s, "[redacted]") }
+    }
+    out
+}
+
+priv fn redact_value(v: std.json.Value, secrets: Vec<str>, depth: u64 = 0) -> std.json.Value {
+    if depth > 10 { return .Null }
+    match v {
+        .Str { value } => text(redact_text(value, secrets)),
+        .Object { keys, values } => {
+            let o = std.json.object()
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                if is_secret_key(k) { continue }
+                o.push(k, redact_value(values.get(i), secrets, depth + 1))
+            }
+            o.finish()
+        }
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(redact_value(items.get(i), secrets, depth + 1)) }
+            list_of(out)
+        }
+        _ => v.clone(),
+    }
+}
+
+priv fn line_count(s: str) -> u64 {
+    if s.len() == 0 { return 0 }
+    let n: u64 = 0
+    for _ in s.lines() { n += 1 }
+    n
+}
+
+priv fn safe_inspect_kind(kind: str) -> bool {
+    crypt.is_kind(kind) && is_readable(kind) && !is_made(kind) && !HIDDEN.any({ h => h == kind }) && kind != "chats" && kind != "messages"
+}
+
+/// Builds the safe, read-only DevTools inspection snapshot for `requested_page` (or `who`'s active page).
+pub fn inspect_page(who: Who, requested_page: str = "") -> std.json.Value
+    needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken }
+{
+    let s = seat(who)?
+    let active_page = veins.str_at(s, "page")
+    if active_page.len() == 0 { active_page = "home" }
+    let page_id = if requested_page.trim().len() > 0 { id_of_path(requested_page.trim()) } else { active_page.clone() }
+    let path = path_of(page_id)?
+    let base_path = path[0..path.find("@") ?? path.len()].clone()
+    let style = style_now()?
+    let secrets = all_bond_secrets()?
+
+    let cur_mod = module(base_path)?
+    let cur_hash = match cur_mod { .Some(m) => m.hash.clone(), .None => "" }
+    let cur_ours = match cur_mod { .Some(m) => m.ours, .None => false }
+    let cur_src = match cur_mod { .Some(m) => source_of(m)? ?? "", .None => "" }
+
+    // 1. Module dependency closure & hashes.
+    let roots: Vec<str> = [base_path.clone(), "styles/$style"]
+    let closed = closure(roots)?
+    let mod_rows: Vec<std.json.Value> = []
+    let mod_taints: Vec<std.json.Value> = []
+    let total_source_bytes: u64 = 0
+    for m in closed {
+        let mp = m.path[0..m.path.find("@") ?? m.path.len()].clone()
+        let src = source_of(m)? ?? ""
+        total_source_bytes += src.len()
+        let taint = labels_at(mp)?
+        let fault = fault_of(mp, m.hash)?
+        let has_draft = draft_of(mp)? is .Some(_)
+        let mo = std.json.object()
+        mo.push("path", text(mp))
+        mo.push("hash", text(m.hash))
+        mo.push("ours", flag(m.ours))
+        mo.push("bytes", std.json.Value.from_u64(src.len()))
+        mo.push("lines", std.json.Value.from_u64(line_count(src)))
+        mo.push("imports", texts(words_in(veins.at(m.meta, "imports"))))
+        mo.push("taint", texts(taint.clone()))
+        mo.push("fault", text(fault))
+        mo.push("has_draft", flag(has_draft))
+        mod_rows.push(mo.finish())
+
+        let mt = std.json.object()
+        mt.push("path", text(mp))
+        mt.push("labels", texts(taint))
+        mod_taints.push(mt.finish())
+    }
+
+    // 2. Record kinds & sanitized sample rows for this page.
+    let kinds: Vec<str> = []
+    if !base_path.starts_with("screens/") { reads(split_path(base_path).1, cur_src, mut kinds) }
+    let home_prefix = "$page_id/"
+    for kc in crypt.counts()? {
+        if kinds.len() >= INSPECT_MAX_KINDS { break }
+        if kc.0.starts_with(home_prefix) && safe_inspect_kind(kc.0) && !kinds.contains(kc.0) {
+            kinds.push(kc.0.clone())
+        }
+    }
+    if kinds.len() == 0 {
+        for kc in crypt.counts()? {
+            if kinds.len() >= 12 { break }
+            if safe_inspect_kind(kc.0) && !kinds.contains(kc.0) { kinds.push(kc.0.clone()) }
+        }
+    }
+
+    let rec_rows: Vec<std.json.Value> = []
+    let kind_taints: Vec<std.json.Value> = []
+    let total_records: u64 = 0
+    for kind in kinds {
+        if !safe_inspect_kind(kind) { continue }
+        let count = crypt.count(kind)?
+        total_records += count
+        let sampled = crypt.some(kind, "", INSPECT_SAMPLE_LIMIT)?
+        let fields: Vec<str> = []
+        let clean_samples: Vec<std.json.Value> = []
+        for r in sampled {
+            let safe_row = redact_value(for_agents(outward(r.body)), secrets)
+            for fk in veins.keys(safe_row) {
+                if crypt.is_name(fk) && !is_secret_key(fk) && fields.len() < 40 && !fields.contains(fk) {
+                    fields.push(fk.clone())
+                }
+            }
+            clean_samples.push(safe_row)
+        }
+        let taint = labels_at(kind)?
+        let ko = std.json.object()
+        ko.push("kind", text(kind))
+        ko.push("count", std.json.Value.from_u64(count))
+        ko.push("sample_count", std.json.Value.from_u64(clean_samples.len()))
+        ko.push("fields", texts(fields))
+        ko.push("taint", texts(taint.clone()))
+        ko.push("samples", list_of(clean_samples))
+        rec_rows.push(ko.finish())
+
+        let kt = std.json.object()
+        kt.push("kind", text(kind))
+        kt.push("labels", texts(taint))
+        kind_taints.push(kt.finish())
+    }
+
+    // 3. Safe seat state & persisted `useSaved` state (zero secrets).
+    let seat_obj = std.json.object()
+    seat_obj.push("page", text(active_page))
+    seat_obj.push("params", redact_value(sanitize_inspect_value(veins.at(s, "params")), secrets))
+    seat_obj.push("width", veins.at(s, "width"))
+    seat_obj.push("height", veins.at(s, "height"))
+    seat_obj.push("back_depth", std.json.Value.from_u64(listed(veins.at(s, "back")).len()))
+
+    let saved_raw = crypt.get("kept", page_id)? ?? empty()
+    let saved_clean = redact_value(sanitize_inspect_value(outward(saved_raw)), secrets)
+
+    // 4. Provenance X-Ray (`_from` taint badges + allowed `flows`).
+    let held_list: Vec<std.json.Value> = []
+    let held_raw = veins.at(s, "held")
+    if held_raw is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let lbls = words_in(values.get(i))
+            if lbls.len() > 0 {
+                let ho = std.json.object()
+                ho.push("path", text(keys.get(i)))
+                ho.push("labels", texts(lbls))
+                held_list.push(ho.finish())
+            }
+        }
+    }
+    let prov = std.json.object()
+    prov.push("page_labels", texts(labels_in_page(page_id)?))
+    prov.push("seat_read", texts(words_in(veins.at(s, "read"))))
+    prov.push("seat_held", list_of(held_list))
+    prov.push("kinds", list_of(kind_taints))
+    prov.push("modules", list_of(mod_taints))
+    prov.push("flows", list_of(flows()?))
+
+    // 5. Recent `runs` with step-by-step `calls` timeline for Spell Replay (redacted of any secrets).
+    let all_runs = runs(crypt.Query { kind: "runs" })?
+    all_runs.reverse()
+    let replay_runs: Vec<std.json.Value> = []
+    for i in 0..std.num.min<u64>(all_runs.len(), INSPECT_MAX_RUNS) {
+        replay_runs.push(redact_value(all_runs[i], secrets))
+    }
+
+    // 6. Server-side check metrics.
+    let fault = if cur_hash.len() > 0 { fault_of(base_path, cur_hash)? } else { "" }
+    let draft_pending = draft_of(base_path)? is .Some(_)
+    let checks = std.json.object()
+    checks.push("ok", flag(fault.len() == 0 && cur_mod is .Some(_)))
+    checks.push("fault", text(fault))
+    checks.push("draft_pending", flag(draft_pending))
+    checks.push("version_count", num(count_of(base_path)?))
+    checks.push("module_count", std.json.Value.from_u64(mod_rows.len()))
+    checks.push("record_kind_count", std.json.Value.from_u64(rec_rows.len()))
+    checks.push("total_records", std.json.Value.from_u64(total_records))
+    checks.push("total_source_bytes", std.json.Value.from_u64(total_source_bytes))
+    checks.push("generated_at_ms", num(crypt.now_ms()))
+
+    let out = std.json.object()
+    out.push("id", text(page_id))
+    out.push("path", text(base_path))
+    out.push("title", text(title_at(base_path)?))
+    out.push("hash", text(cur_hash))
+    out.push("ours", flag(cur_ours))
+    out.push("style", text(style))
+    out.push("seat", seat_obj.finish())
+    out.push("saved", saved_clean)
+    out.push("records", list_of(rec_rows))
+    out.push("modules", list_of(mod_rows))
+    out.push("provenance", prov.finish())
+    out.push("runs", list_of(replay_runs))
+    out.push("checks", checks.finish())
+    out.finish()
+}
+
+/// The made read-only kind `inspect`. Accepts optional `where: { id: "<page>" }` or defaults to the active page.
+priv fn inspect_rows(who: Who, q: crypt.Query) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
+    let want = values_of(q, "id")
+    if want.len() == 0 { want = values_of(q, "page") }
+    if want.len() == 0 { return [inspect_page(who, "")?] }
+    let out: Vec<std.json.Value> = []
+    for p in want { out.push(inspect_page(who, p)?) }
+    out
+}

@@ -56,6 +56,41 @@ priv fn blob_disk_path(dir: str, hash: str) -> str {
     std.path.join(std.path.join(std.path.join(dir, "blobs"), hash[0..2].clone()), hash)
 }
 
+/// Materializes chat message attachments from the blob store into `<cwd>/.attachments/<hash12>-<name>`
+/// so agent harnesses with local filesystem access can inspect attached images or data files directly.
+/// Returns the list of relative paths materialized.
+priv fn materialize_chat_attachments(nest_dir: str, cwd: str, attachments: Vec<coven.Attachment>) -> Vec<str>
+    needs { std.sys.Fs } fails { crypt.Broken }
+{
+    let out: Vec<str> = []
+    if attachments.len() == 0 { return out }
+    let target_dir = std.path.join(cwd, ".attachments")
+    try {
+        if !std.sys.Fs.exists(target_dir)? { std.sys.Fs.create_dir_mode(target_dir, 0o700)? }
+    } catch { std.sys.IoError { kind, .. } => fail crypt.Broken { why: "could not create .attachments dir: $kind" } }
+    for a in attachments {
+        if !crypt.is_blob_hash(a.hash) { continue }
+        let src = blob_disk_path(nest_dir, a.hash)
+        let rel = coven.attachment_local_path(a.hash, a.name)
+        let dst = std.path.join(cwd, rel)
+        try {
+            if !std.sys.Fs.exists(src)? { continue }
+            if !std.sys.Fs.exists(dst)? {
+                let data = std.sys.Fs.read(src)?
+                let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dst), .ReadWriteCreate, 0o600)?
+                let wrote = try {
+                    std.sys.Fs.truncate(f, 0)?
+                    std.sys.Fs.write_at(f, 0, data.view_of())?
+                }
+                std.sys.Fs.close(move f)?
+                if wrote is .Err(_) { let _ = try std.sys.Fs.remove(dst); continue }
+            }
+            out.push(rel)
+        } catch { std.sys.IoError { .. } => {} }
+    }
+    out
+}
+
 /// Ensures `<dir>/blobs.db` exists with owner-only permissions (`0o600`).
 priv fn blobs_db_path(dir: str) -> str needs { std.sys.Fs } fails { crypt.Broken } {
     let path = std.path.join(dir, "blobs.db")

@@ -44,6 +44,7 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
         .Change(x) => {
             if x.kind == "notices" { if x.what is .Remove { c.notices = c.notices.filter({ n => n.id != x.id }) }; return }
             if x.kind == "scans" { if x.what is .Remove { c.scans = c.scans.filter({ s => s.id != x.id }); c.desk.links = true }; return }
+            if x.kind == "attachments" { if x.what is .Remove { c.remove_attachment(x.id) }; return }
             if x.kind == "session" || x.kind == "environments" || x.kind == "pasted" || x.kind == "conflicts" { return }
             if c.is_offline() {
                 let env = c.lines[c.front].home.id.clone()
@@ -63,10 +64,13 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
         .Open { page, params } => c.go(page, if params.starts_with("{") { params.clone() } else { "{}" }, false)
         .Back => { let _ = c.go_back() }
         .Ask { words, more } => {
+            let has_explicit_att = field_in(more, "attachments").len() > 0
+            let pending_att = if has_explicit_att { c.remove_attachment(""); "" } else { c.take_attachments_json() }
             if c.is_offline() {
                 let env = c.lines[c.front].home.id.clone()
                 let picked = if c.picks.len() > 0 { let p = "[${joined([x.all.clone() for x in c.picks])}]"; c.picks = []; p } else { "" }
-                let _ = c.outbox.enqueue_ask(env, words, more, picked, true, c.wall())
+                let offline_more = if pending_att.len() > 0 { merge_json_fields(or(more, "{}"), "{\"attachments\":$pending_att}") } else { more.clone() }
+                let _ = c.outbox.enqueue_ask(env, words, offline_more, picked, true, c.wall())
                 c.desk.links = true
                 c.save_soon()
                 c.notify("Queued prompt for when back online", "", "")
@@ -75,6 +79,7 @@ priv fn Core.act(mut c: Core, a: stage.Act) {
             let b = "{\"ask\":${q(words)}"
             for (name, cut) in fields_of(more) { if name != "ask" && name != "picked" { b.push(",${q(name)}:${more[cut.from..cut.to]}") } }
             if c.picks.len() > 0 { b.push(",\"picked\":[${joined([p.all.clone() for p in c.picks])}]"); c.picks = [] }
+            if pending_att.len() > 0 { b.push(",\"attachments\":$pending_att") }
             b.push("}")
             c.todo.push(b)
             // The chat is not opened, so it is said here, unless a screen of Vampi asked, which shows it itself. A style may be a stranger's.
@@ -137,6 +142,12 @@ priv fn Core.does(mut c: Core, name: str, v: std.json.Value) -> bool {
         "voice_start" => c.desk.out.push(Order.Audio { kind: "voice_start", payload: v.encode() })
         "voice_stop" => c.desk.out.push(Order.Audio { kind: "voice_stop", payload: v.encode() })
         "scan" => c.ask_scan(text_in(v, "mode"))
+        "attach_file" | "attach" => {
+            let mult = !(vampi_client.at(v, "multiple") is .Bool { value: false })
+            c.ask_attach(text_in(v, "accept"), mult)
+        }
+        "remove_attachment" => c.remove_attachment(text_in(v, "id"))
+        "clear_attachments" => c.remove_attachment("")
         "resolve_conflict" => c.resolve_conflict(text_in(v, "id"), text_in(v, "choice"))
         "sync_now" => if c.front != NOWHERE && c.lines[c.front].phase is .Open && c.lines[c.front].sure { c.replay_outbox(c.front, true) }
         _ => return false
@@ -285,6 +296,8 @@ fn Core.tell(mut c: Core) {
     c.tell_rows("conflicts", conflicts)
     let scans = c.scans_rows()
     c.tell_rows("scans", scans)
+    let attachments = c.attachments_rows()
+    c.tell_rows("attachments", attachments)
     let facts = "{\"mac\":${c.device.mac},\"picking\":${c.picking},\"picked\":[${joined([{ "{\"id\":${q(p.id)},\"words\":${q(p.words)},\"rec\":${q(p.rec)},\"page\":${q(p.page)}}" } for p in c.picks])}]}"
     if (c.told.lookup("about") ?? "") != facts { let _ = c.world.about(facts); c.told.insert("about", facts) }
 }

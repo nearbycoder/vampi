@@ -1,0 +1,608 @@
+/// A/B/C design variations and unified line-by-line diff engine.
+///
+/// - [[unified_diff]] computes exact LCS-based unified diff hunks with 1-based old/new line numbers,
+///   `+`/`-`/` ` line markers, summary counts, and standard unified diff text.
+/// - Design variant sets are stored under the `variants` kind (exposed as a read-only made kind
+///   enriched with live preview paths `@variant:<set>:<slot>` and computed diffs against the page's
+///   live source).
+/// - [[apply_variant]] applies a chosen variant cleanly through [[save]] (integrating with `drafts`
+///   and full journal undo history), and [[dismiss_variant]] dismisses one option or an entire set.
+namespace coven
+
+priv const MAX_VARIANTS: u64 = 3
+priv const DIFF_DP_CELL_LIMIT: u64 = 250_000
+
+/// One line inside a unified diff hunk (`kind` is `"+"`, `"-"`, or `" "`).
+pub struct DiffLine {
+    pub kind: str,
+    pub old_line: i64,
+    pub new_line: i64,
+    pub text: str,
+}
+
+/// One unified diff hunk with 1-based ranges and header (`@@ -a,b +c,d @@`).
+pub struct DiffHunk {
+    pub old_start: i64,
+    pub old_count: i64,
+    pub new_start: i64,
+    pub new_count: i64,
+    pub header: str,
+    pub lines: Vec<DiffLine> = [],
+}
+
+/// Result of computing a unified line-by-line diff between two texts.
+pub struct UnifiedDiff {
+    pub added: u64 = 0,
+    pub removed: u64 = 0,
+    pub unchanged: u64 = 0,
+    pub hunks: Vec<DiffHunk> = [],
+    pub text: str = "",
+}
+
+/// One variant option (`a`, `b`, or `c`) inside a [[VariantSet]].
+pub struct VariantOption {
+    pub slot: str,
+    pub label: str = "",
+    pub summary: str = "",
+    pub hash: str = "",
+    pub status: str = "ready",
+    pub added: u64 = 0,
+    pub removed: u64 = 0,
+}
+
+/// A set of A/B/C design variations for one page.
+pub struct VariantSet {
+    pub id: str,
+    pub page: str,
+    pub path: str,
+    pub title: str = "",
+    pub prompt: str = "",
+    pub chat: str = "",
+    pub status: str = "ready",
+    pub winner: str = "",
+    pub at_ms: i64 = 0,
+    pub applied_ms: i64 = 0,
+    pub variants: Vec<VariantOption> = [],
+}
+
+/// Caller-supplied source and description for one candidate variant.
+pub struct VariantInput {
+    pub slot: str = "",
+    pub label: str = "",
+    pub summary: str = "",
+    pub source: str = "",
+}
+
+// --- Unified Line-by-Line Diff Engine ---
+
+priv fn split_diff_lines(s: str) -> Vec<str> {
+    if s.len() == 0 { return [] }
+    let out: Vec<str> = []
+    for l in s.lines() {
+        let clean = if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }
+        out.push(clean)
+    }
+    out
+}
+
+/// Computes a unified line-by-line diff between `before` and `after`, returning hunks with 1-based
+/// line numbers, `+`/`-`/` ` stats, and standard unified diff text.
+pub fn unified_diff(before: str, after: str, context: u64 = 3) -> UnifiedDiff {
+    let a = split_diff_lines(before)
+    let b = split_diff_lines(after)
+    let na = a.len()
+    let nb = b.len()
+
+    // Trim matching prefix and suffix so unchanged heads/tails are O(n).
+    let prefix: u64 = 0
+    while prefix < na && prefix < nb && a[prefix] == b[prefix] { prefix += 1 }
+    let suffix: u64 = 0
+    while suffix < (na - prefix) && suffix < (nb - prefix) && a[na - 1 - suffix] == b[nb - 1 - suffix] { suffix += 1 }
+
+    let mid_a = na - prefix - suffix
+    let mid_b = nb - prefix - suffix
+
+    let ops: Vec<DiffLine> = []
+    let added: u64 = 0
+    let removed: u64 = 0
+    let unchanged: u64 = 0
+
+    for i in 0..prefix {
+        unchanged += 1
+        ops.push(DiffLine { kind: " ", old_line: (i + 1).to_i64(), new_line: (i + 1).to_i64(), text: a[i].clone() })
+    }
+
+    if mid_a == 0 {
+        for j in 0..mid_b {
+            added += 1
+            ops.push(DiffLine { kind: "+", old_line: 0, new_line: (prefix + j + 1).to_i64(), text: b[prefix + j].clone() })
+        }
+    } else if mid_b == 0 {
+        for i in 0..mid_a {
+            removed += 1
+            ops.push(DiffLine { kind: "-", old_line: (prefix + i + 1).to_i64(), new_line: 0, text: a[prefix + i].clone() })
+        }
+    } else if mid_a * mid_b <= DIFF_DP_CELL_LIMIT {
+        // Classic bottom-up LCS DP on the changed window.
+        let cols = mid_b + 1
+        let dp: Vec<u32> = []
+        let total = (mid_a + 1) * cols
+        for _ in 0..total { dp.push(0u32) }
+        let i = mid_a
+        while i > 0 {
+            i -= 1
+            let j = mid_b
+            while j > 0 {
+                j -= 1
+                let idx = i * cols + j
+                if a[prefix + i] == b[prefix + j] {
+                    dp[idx] = dp[(i + 1) * cols + (j + 1)] + 1u32
+                } else {
+                    let down = dp[(i + 1) * cols + j]
+                    let right = dp[i * cols + (j + 1)]
+                    dp[idx] = if down >= right { down } else { right }
+                }
+            }
+        }
+        let ai: u64 = 0
+        let bi: u64 = 0
+        while ai < mid_a || bi < mid_b {
+            if ai < mid_a && bi < mid_b && a[prefix + ai] == b[prefix + bi] {
+                unchanged += 1
+                ops.push(DiffLine { kind: " ", old_line: (prefix + ai + 1).to_i64(), new_line: (prefix + bi + 1).to_i64(), text: a[prefix + ai].clone() })
+                ai += 1
+                bi += 1
+            } else if ai < mid_a && (bi == mid_b || dp[(ai + 1) * cols + bi] >= dp[ai * cols + (bi + 1)]) {
+                removed += 1
+                ops.push(DiffLine { kind: "-", old_line: (prefix + ai + 1).to_i64(), new_line: 0, text: a[prefix + ai].clone() })
+                ai += 1
+            } else {
+                added += 1
+                ops.push(DiffLine { kind: "+", old_line: 0, new_line: (prefix + bi + 1).to_i64(), text: b[prefix + bi].clone() })
+                bi += 1
+            }
+        }
+    } else {
+        // Bounded fallback for very large diffs.
+        for i in 0..mid_a {
+            removed += 1
+            ops.push(DiffLine { kind: "-", old_line: (prefix + i + 1).to_i64(), new_line: 0, text: a[prefix + i].clone() })
+        }
+        for j in 0..mid_b {
+            added += 1
+            ops.push(DiffLine { kind: "+", old_line: 0, new_line: (prefix + j + 1).to_i64(), text: b[prefix + j].clone() })
+        }
+    }
+
+    for k in 0..suffix {
+        let oa = na - suffix + k
+        let ob = nb - suffix + k
+        unchanged += 1
+        ops.push(DiffLine { kind: " ", old_line: (oa + 1).to_i64(), new_line: (ob + 1).to_i64(), text: a[oa].clone() })
+    }
+
+    // Group changed indices into unified hunks with `context` lines around each change.
+    let changed_idx: Vec<u64> = []
+    for i in 0..ops.len() { if ops[i].kind != " " { changed_idx.push(i) } }
+    if changed_idx.len() == 0 {
+        return UnifiedDiff { added: 0, removed: 0, unchanged, hunks: [], text: "" }
+    }
+
+    let ranges: Vec<(u64, u64)> = []
+    for ci in changed_idx {
+        let lo = if ci > context { ci - context } else { 0 }
+        let hi = std.num.min<u64>(ops.len(), ci + context + 1)
+        if ranges.len() > 0 && lo <= ranges[ranges.len() - 1].1 {
+            ranges[ranges.len() - 1].1 = std.num.max<u64>(ranges[ranges.len() - 1].1, hi)
+        } else {
+            ranges.push((lo, hi))
+        }
+    }
+
+    let hunks: Vec<DiffHunk> = []
+    let out_text = ""
+    for r in ranges {
+        let hlines: Vec<DiffLine> = []
+        let old_start: i64 = 0
+        let new_start: i64 = 0
+        let old_count: i64 = 0
+        let new_count: i64 = 0
+        for idx in r.0..r.1 {
+            let line = ops[idx].clone()
+            if line.old_line > 0 {
+                if old_start == 0 { old_start = line.old_line }
+                old_count += 1
+            }
+            if line.new_line > 0 {
+                if new_start == 0 { new_start = line.new_line }
+                new_count += 1
+            }
+            hlines.push(line)
+        }
+        if old_start == 0 { old_start = 1 }
+        if new_start == 0 { new_start = 1 }
+        let header = "@@ -$old_start,$old_count +$new_start,$new_count @@"
+        if out_text.len() > 0 { out_text.push("\n") }
+        out_text.push("$header\n")
+        for l in hlines {
+            out_text.push("${l.kind}${l.text}\n")
+        }
+        hunks.push(DiffHunk { old_start, old_count, new_start, new_count, header, lines: hlines })
+    }
+
+    UnifiedDiff { added, removed, unchanged, hunks, text: out_text.trim_end().clone() }
+}
+
+/// Encodes a [[UnifiedDiff]] as a `std.json.Value`.
+pub fn diff_json(d: UnifiedDiff) -> std.json.Value {
+    let o = std.json.object()
+    o.push("added", std.json.Value.from_u64(d.added))
+    o.push("removed", std.json.Value.from_u64(d.removed))
+    o.push("unchanged", std.json.Value.from_u64(d.unchanged))
+    let hunks: Vec<std.json.Value> = []
+    for h in d.hunks {
+        let ho = std.json.object()
+        ho.push("old_start", num(h.old_start))
+        ho.push("old_count", num(h.old_count))
+        ho.push("new_start", num(h.new_start))
+        ho.push("new_count", num(h.new_count))
+        ho.push("header", text(h.header))
+        let lines: Vec<std.json.Value> = []
+        for l in h.lines {
+            let lo = std.json.object()
+            lo.push("kind", text(l.kind))
+            lo.push("old_line", num(l.old_line))
+            lo.push("new_line", num(l.new_line))
+            lo.push("text", text(l.text))
+            lines.push(lo.finish())
+        }
+        ho.push("lines", list_of(lines))
+        hunks.push(ho.finish())
+    }
+    o.push("hunks", list_of(hunks))
+    o.push("text", text(d.text))
+    o.finish()
+}
+
+// --- A/B/C Design Variant Sets ---
+
+priv fn variant_set_to_json(s: VariantSet) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", text(s.id))
+    o.push("page", text(s.page))
+    o.push("path", text(s.path))
+    o.push("title", text(s.title))
+    o.push("prompt", text(s.prompt))
+    o.push("chat", text(s.chat))
+    o.push("status", text(s.status))
+    o.push("winner", text(s.winner))
+    o.push("at_ms", num(s.at_ms))
+    o.push("applied_ms", num(s.applied_ms))
+    let opts: Vec<std.json.Value> = []
+    for v in s.variants {
+        let vo = std.json.object()
+        vo.push("slot", text(v.slot))
+        vo.push("label", text(v.label))
+        vo.push("summary", text(v.summary))
+        vo.push("hash", text(v.hash))
+        vo.push("status", text(v.status))
+        vo.push("added", std.json.Value.from_u64(v.added))
+        vo.push("removed", std.json.Value.from_u64(v.removed))
+        opts.push(vo.finish())
+    }
+    o.push("variants", list_of(opts))
+    o.finish()
+}
+
+priv fn variant_set_from_json(v: std.json.Value) -> Option<VariantSet> {
+    let id = veins.str_at(v, "id")
+    if id.len() == 0 { return .None }
+    let opts: Vec<VariantOption> = []
+    for item in listed(veins.at(v, "variants")) {
+        opts.push(VariantOption {
+            slot: veins.str_at(item, "slot"),
+            label: veins.str_at(item, "label"),
+            summary: veins.str_at(item, "summary"),
+            hash: veins.str_at(item, "hash"),
+            status: veins.str_at(item, "status"),
+            added: std.num.max<i64>(int_at(item, "added"), 0).to_u64(),
+            removed: std.num.max<i64>(int_at(item, "removed"), 0).to_u64(),
+        })
+    }
+    .Some(VariantSet {
+        id,
+        page: veins.str_at(v, "page"),
+        path: veins.str_at(v, "path"),
+        title: veins.str_at(v, "title"),
+        prompt: veins.str_at(v, "prompt"),
+        chat: veins.str_at(v, "chat"),
+        status: veins.str_at(v, "status"),
+        winner: veins.str_at(v, "winner"),
+        at_ms: int_at(v, "at_ms"),
+        applied_ms: int_at(v, "applied_ms"),
+        variants: opts,
+    })
+}
+
+/// Reads a variant set record by id.
+pub fn variant_set_of(id: str) -> Option<VariantSet> needs { crypt.Crypt } fails { crypt.Broken } {
+    let .Some(v) = crypt.get("variants", id)? else { return .None }
+    variant_set_from_json(v)
+}
+
+priv fn save_variant_set(s: VariantSet) needs { crypt.Crypt } fails { crypt.Broken } {
+    crypt.pour("variants", s.id, .Some(variant_set_to_json(s)))?
+    touched("variants")
+}
+
+priv fn slot_upper(slot: str) -> str {
+    if slot == "a" { "A" } else if slot == "b" { "B" } else if slot == "c" { "C" } else { slot.clone() }
+}
+
+priv fn slot_name(raw: str, idx: u64) -> str fails { Refused } {
+    let s = lower_case(raw.trim())
+    if s.len() == 0 {
+        return if idx == 0 { "a" } else if idx == 1 { "b" } else { "c" }
+    }
+    if s != "a" && s != "b" && s != "c" {
+        fail Refused { why: "variant slot must be `a`, `b`, or `c` (got `$raw`)" }
+    }
+    s
+}
+
+/// Target writable module path for `page` (maps `apps/foo` -> `pages/foo`).
+priv fn variant_target_path(page: str) -> (str, str) needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
+    let raw = page.trim()
+    if raw.len() == 0 { fail Refused { why: "name the page to create variations for" } }
+    let resolved = path_of(raw)?
+    let base = resolved[0..resolved.find("@") ?? resolved.len()].clone()
+    let target = if base.starts_with("apps/") { "pages/${split_path(base).1}" } else { base.clone() }
+    check_path(target)?
+    (id_of_path(target), target)
+}
+
+/// Resolves a preview path suffix `@variant:<set_id>:<slot>` into a [[Mod]] for live `<Preview>`.
+priv fn variant_module(base_path: str, tag: str) -> Option<Mod> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if !tag.starts_with("variant:") { return .None }
+    let rest = tag[8..tag.len()]
+    let cut = rest.find(":") ?? return .None
+    let set_id = rest[0..cut].clone()
+    let slot = lower_case(rest[cut + 1..rest.len()].clone())
+    let .Some(set) = variant_set_of(set_id)? else { return .None }
+    let base_clean = if base_path.starts_with("apps/") { "pages/${split_path(base_path).1}" } else { base_path.clone() }
+    if set.path != base_clean && set.path != base_path { return .None }
+    for v in set.variants {
+        if v.slot == slot && v.hash.len() > 0 {
+            let meta = std.json.Value.parse(crypt.meta("vmeta:${v.hash}")? ?? "{}") ?? empty()
+            return .Some(Mod { path: "$base_path@$tag", hash: v.hash.clone(), meta, ours: true })
+        }
+    }
+    .None
+}
+
+/// Creates a validated A/B/C design variant set for `page`. Each candidate source is checked via
+/// [[tried]] and stored content-addressed in crypt so it can be live-previewed via `@variant:<id>:<slot>`.
+pub fn create_variant_set(page: str, prompt: str, options: Vec<VariantInput>, chat: str = "") -> VariantSet
+    needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later }
+{
+    if options.len() == 0 || options.len() > MAX_VARIANTS {
+        fail Refused { why: "a variant set requires between 1 and $MAX_VARIANTS variations" }
+    }
+    let (page_id, target_path) = variant_target_path(page)?
+    let live_src = match module(path_of(page)?)? { .Some(m) => source_of(m)? ?? "", .None => "" }
+    let title = title_at(path_of(page)?)?
+    let built: Vec<VariantOption> = []
+    let used: Set<str> = Set.new()
+
+    for i in 0..options.len() {
+        let opt = options[i].clone()
+        let slot = slot_name(opt.slot, i)?
+        if !used.insert(slot.clone()) { fail Refused { why: "duplicate variant slot `$slot`" } }
+        let t = tried(target_path, opt.source)?
+        if t.faults.len() > 0 { fail Refused { why: "variant `$slot` is invalid:\n${told(t.faults)}" } }
+        let hash = hash_of(opt.source)
+        let meta = crypt.set_field(t.meta, "imports", texts(t.imports))
+        room_in_all(opt.source.len())?
+        crypt.keep_source(hash, opt.source)?
+        crypt.set_meta("vmeta:$hash", meta.encode())?
+        let d = unified_diff(live_src, opt.source, 3)
+        let label = clip(one_line(opt.label), 60)
+        if label.len() == 0 { label = "Variant ${slot_upper(slot)}" }
+        built.push(VariantOption {
+            slot,
+            label,
+            summary: clip(one_line(opt.summary), 180),
+            hash,
+            status: "ready",
+            added: d.added,
+            removed: d.removed,
+        })
+    }
+
+    let id = "var-${crypt.next_seq()?}"
+    let set = VariantSet {
+        id,
+        page: page_id,
+        path: target_path,
+        title,
+        prompt: clip(one_line(prompt), 240),
+        chat: chat.clone(),
+        status: "ready",
+        at_ms: crypt.now_ms(),
+        variants: built,
+    }
+    save_variant_set(set.clone())?
+    set
+}
+
+/// Adds or replaces one validated variant option (`a`, `b`, or `c`) inside an existing [[VariantSet]].
+pub fn save_variant_option(set_id: str, input: VariantInput) -> VariantSet
+    needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later }
+{
+    let .Some(set) = variant_set_of(set_id)? else { fail Refused { why: "there is no variant set `$set_id`" } }
+    if set.status == "applied" || set.status == "dismissed" {
+        fail Refused { why: "variant set `$set_id` is already ${set.status}" }
+    }
+    let slot = slot_name(input.slot, set.variants.len())?
+    let t = tried(set.path, input.source)?
+    if t.faults.len() > 0 { fail Refused { why: "variant `$slot` is invalid:\n${told(t.faults)}" } }
+    let hash = hash_of(input.source)
+    let meta = crypt.set_field(t.meta, "imports", texts(t.imports))
+    room_in_all(input.source.len())?
+    crypt.keep_source(hash, input.source)?
+    crypt.set_meta("vmeta:$hash", meta.encode())?
+    let live_src = match module(set.path)? { .Some(m) => source_of(m)? ?? "", .None => "" }
+    let d = unified_diff(live_src, input.source, 3)
+    let label = clip(one_line(input.label), 60)
+    if label.len() == 0 { label = "Variant ${slot_upper(slot)}" }
+    let next_opt = VariantOption {
+        slot: slot.clone(),
+        label,
+        summary: clip(one_line(input.summary), 180),
+        hash,
+        status: "ready",
+        added: d.added,
+        removed: d.removed,
+    }
+    let replaced = false
+    for i in 0..set.variants.len() {
+        if set.variants[i].slot == slot { set.variants[i] = next_opt.clone(); replaced = true }
+    }
+    if !replaced {
+        if set.variants.len() >= MAX_VARIANTS { fail Refused { why: "a variant set may hold at most $MAX_VARIANTS options" } }
+        set.variants.push(next_opt)
+    }
+    set.status = "ready"
+    save_variant_set(set.clone())?
+    set
+}
+
+/// Starts a user-initiated A/B(/C) design variation request for `page` and forwards it to the agent.
+pub fn request_variants(who: Who, page: str, prompt: str, count: i64, chat: str, mut fx: Vec<Effect>) -> str
+    needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused }
+{
+    let (page_id, target_path) = variant_target_path(page)?
+    let n = std.num.min<i64>(std.num.max<i64>(count, 2), 3)
+    let goal = clip(one_line(prompt), 240)
+    if goal.len() == 0 { goal = "Propose $n distinct design variations for ${title_at(path_of(page)?)?}" }
+    let id = "var-${crypt.next_seq()?}"
+
+    let ask_args = std.json.object()
+    if chat.len() > 0 { ask_args.push("chat", text(chat)) }
+    ask_args.push("page", text(page_id))
+    ask_args.push("quiet", flag(true))
+    let agent_prompt = "Design variation request ($id) for `$target_path`: create $n distinct visual design options (A/B${if n == 3 { "/C" } else { "" }}). Goal: $goal"
+    let used_chat = ask(who, agent_prompt, ask_args.finish(), mut fx)?
+
+    let set = VariantSet {
+        id: id.clone(),
+        page: page_id,
+        path: target_path,
+        title: title_at(path_of(page)?)?,
+        prompt: goal,
+        chat: used_chat,
+        status: "generating",
+        at_ms: crypt.now_ms(),
+        variants: [],
+    }
+    save_variant_set(set)?
+    id
+}
+
+/// One-click apply of variant `slot` (`a`, `b`, or `c`) in `set_id`.
+/// Integrates cleanly with [[save]] (full undo journal history when live, or `drafts` when `as_draft` is true).
+pub fn apply_variant(who: Who, set_id: str, slot: str, as_draft: bool = false) -> Saved
+    needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused, Later }
+{
+    let .Some(set) = variant_set_of(set_id)? else { fail Refused { why: "there is no variant set `$set_id`" } }
+    if set.status == "applied" { fail Refused { why: "a variant has already been applied for `$set_id`" } }
+    if set.status == "dismissed" { fail Refused { why: "variant set `$set_id` was dismissed" } }
+    let want = lower_case(slot.trim())
+    let chosen: Option<VariantOption> = .None
+    for v in set.variants {
+        if v.slot == want { chosen = .Some(v.clone()) }
+    }
+    let .Some(pick) = chosen else { fail Refused { why: "there is no variant `$slot` in `$set_id`" } }
+    if pick.status == "dismissed" { fail Refused { why: "variant `$want` was already dismissed" } }
+    let source = crypt.source(pick.hash)? ?? fail Refused { why: "the source of variant `$want` is gone" }
+
+    let writer = if as_draft { by("variant") } else { by("you") }
+    let asked = "Applied ${pick.label}${if set.prompt.len() > 0 { " — ${set.prompt}" } else { "" }}"
+    let saved_res = save(set.path, source, writer, asked)?
+
+    for v in mut set.variants {
+        v.status = if v.slot == want { "applied" } else { "dismissed" }
+    }
+    set.status = "applied"
+    set.winner = want
+    set.applied_ms = crypt.now_ms()
+    save_variant_set(set)?
+    let _ = who
+    saved_res
+}
+
+/// Dismisses one variant slot (when `slot` is non-empty) or an entire variant set (when `slot` is blank).
+pub fn dismiss_variant(set_id: str, slot: str = "") needs { crypt.Crypt } fails { crypt.Broken, Refused } {
+    let .Some(set) = variant_set_of(set_id)? else { fail Refused { why: "there is no variant set `$set_id`" } }
+    let want = lower_case(slot.trim())
+    if want.len() == 0 {
+        for v in mut set.variants { if v.status != "applied" { v.status = "dismissed" } }
+        set.status = "dismissed"
+        save_variant_set(set)?
+        return
+    }
+    let found = false
+    for v in mut set.variants {
+        if v.slot == want {
+            v.status = "dismissed"
+            found = true
+        }
+    }
+    if !found { fail Refused { why: "there is no variant `$slot` in `$set_id`" } }
+    if !set.variants.any({ v => v.status != "dismissed" }) { set.status = "dismissed" }
+    save_variant_set(set)?
+}
+
+/// The made kind `variants`, newest first, enriched with live preview paths and unified diffs.
+priv fn variants_rows() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let all = crypt.all("variants")?
+    all.reverse()
+    let out: Vec<std.json.Value> = []
+    for raw in all {
+        let .Some(set) = variant_set_from_json(raw) else { continue }
+        let live_src = match module(set.path)? {
+            .Some(m) => source_of(m)? ?? "",
+            .None => match module(path_of(set.page)?)? { .Some(m) => source_of(m)? ?? "", .None => "" },
+        }
+        let vlist: Vec<std.json.Value> = []
+        for v in set.variants {
+            let vsrc = if v.hash.len() > 0 { crypt.source(v.hash)? ?? "" } else { "" }
+            let d = unified_diff(live_src, vsrc, 3)
+            let vo = std.json.object()
+            vo.push("slot", text(v.slot))
+            vo.push("label", text(v.label))
+            vo.push("summary", text(v.summary))
+            vo.push("hash", text(v.hash))
+            vo.push("status", text(v.status))
+            vo.push("preview_path", text("${set.path}@variant:${set.id}:${v.slot}"))
+            vo.push("added", std.json.Value.from_u64(d.added))
+            vo.push("removed", std.json.Value.from_u64(d.removed))
+            vo.push("diff", diff_json(d))
+            vlist.push(vo.finish())
+        }
+        let o = std.json.object()
+        o.push("id", text(set.id))
+        o.push("page", text(set.page))
+        o.push("path", text(set.path))
+        o.push("title", text(if set.title.len() > 0 { set.title } else { title_at(set.path)? }))
+        o.push("prompt", text(set.prompt))
+        o.push("chat", text(set.chat))
+        o.push("status", text(set.status))
+        o.push("winner", text(set.winner))
+        o.push("at_ms", num(set.at_ms))
+        if set.applied_ms > 0 { o.push("applied_ms", num(set.applied_ms)) }
+        o.push("variants", list_of(vlist))
+        out.push(o.finish())
+    }
+    out
+}

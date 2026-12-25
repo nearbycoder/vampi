@@ -1,6 +1,7 @@
 // Safety: what agents and services may do, what always asks, whether changes go live, and what was allowed when.
 import { ago } from 'kit/words'
 import { AskAllow } from 'screens/run'
+import { VisualCompare } from 'screens/diff-view'
 import { useSettingsPlace, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingMore, ServiceMark, ModePick, count } from 'screens/settings-parts'
 
 export const page = { title: 'Safety', icon: 'shield', about: 'What may happen without asking you' }
@@ -110,8 +111,10 @@ export function ChangeRights({ drafts }) {
 
 export function DraftRow({ draft: d }) {
   const rows = useRecords('drafts'), [open, setOpen] = useState(false)
+  const diffStats = d.diff && (d.diff.added > 0 || d.diff.removed > 0) ? ` (+${d.diff.added} / -${d.diff.removed})` : ''
   return (
-    <SettingRow icon="clock" title={`Draft of ${d.title}`} about={`${d.about}. ${d.who}, ${d.when}`} open={open} onPress={() => setOpen(!open)}>
+    <SettingRow icon="clock" title={`Draft of ${d.title}`} about={`${d.about}. ${d.who}, ${d.when}${diffStats}`} open={open} onPress={() => setOpen(!open)}>
+      {open && <VisualCompare beforePath={d.id} afterPath={d.id + '@draft'} beforeLabel="Live" afterLabel="Draft" diff={d.diff} />}
       <SettingActs>
         <Trusted do={{ publish: d.id }} kind="primary" />
         <Button icon="eye" onPress={() => app.open(d.id.split('/')[1], { draft: true })}>Look at it</Button>

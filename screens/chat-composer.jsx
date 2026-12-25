@@ -75,9 +75,25 @@ export function SendButton({ busy, stopping, ready, onSend, onStop }) {
 }
 
 // `chat` is its record, or nothing for a new one. `use` is who answers, `off` that nobody can yet. `choosing` says whether the choice of a model is open.
+export function AttachmentChip({ item, onDrop }) {
+  const s = useStyle(), isImg = (item.mime ?? '').startsWith('image/')
+  const size = item.bytes >= 1048576 ? (item.bytes / 1048576).toFixed(1) + ' MB' : item.bytes >= 1024 ? Math.round(item.bytes / 1024) + ' KB' : (item.bytes ?? 0) + ' B'
+  return (
+    <Row w="hug" h={screen.narrow ? 40 : 32} maxW={260} pad={[0, 6, 0, isImg ? 4 : 8]} gap={6} radius={Math.max(0, s.radius.control - 2)} bg="raised" border="line" borderW={s.line} label={'Remove attachment ' + item.name} tip="Remove attachment" hover={{ border: 'muted' }} onPress={onDrop}>
+      {isImg ? <Image src={item.url || '/api/blobs/' + item.hash} w={24} h={24} radius={4} fit="cover" /> : <Icon name="paperclip" size={12} color="muted" />}
+      <Col w="hug" maxW={170} gap={0}>
+        <Text size="xs" lines={1}>{item.name}</Text>
+        <Text size="xs" color="muted" lines={1}>{item.width > 0 && item.height > 0 ? `${item.width}x${item.height} · ${size}` : size}</Text>
+      </Col>
+      <Icon name="close" size={12} color="muted" />
+    </Row>
+  )
+}
+
 export function Composer({ chat, use, onUse, onSend, docked, about, choosing, onChoose, off, focus }) {
   const s = useStyle(), queue = useRecords('messages', { where: { chat: chat?.id ?? '', status: 'queued' }, sort: 'n' }), asks = useRecords('asks', { where: { chat: chat?.id ?? '', status: 'pending' } })
   const replies = useRecords('messages', { where: { chat: chat?.id ?? '', role: 'assistant' }, sort: '-n', limit: 1 })
+  const attachments = useRecords('attachments')
   const agent = useRecord('agents', use.agent), chats = useRecords('chats', { where: { id: chat?.id ?? '' } })
   const audio = useAudio()
   const [text, setText] = useState('')
@@ -86,7 +102,7 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
   const [readAloud, setReadAloud] = useSaved('read_aloud', false)
   const spoken = useRef('')
   const busy = !!chat && chat.status !== 'idle', picked = app.picked ?? [], picking = !!app.picking, tight = docked || screen.narrow
-  const on = about && about.id !== aboutOff ? about : null, ready = !off && text.trim() !== ''
+  const on = about && about.id !== aboutOff ? about : null, ready = !off && (text.trim() !== '' || attachments.length > 0)
   const latest = replies[0]
   const latestDone = !!(latest && latest.text && latest.status !== 'streaming' && latest.status !== 'running' && latest.status !== 'waiting')
   useEffect(() => {
@@ -105,7 +121,15 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
   }
   // A key that bounces sends once: the second press comes before the field is drawn empty.
   const sent = useRef({ words: '', at: 0 })
-  const send = words => { if (off || !words.trim() || (sent.current.words === words && now() - sent.current.at < 400)) return; sent.current = { words, at: now() }; if (listening) stopVoice(); onSend(words.trim(), on); setText(''); onChoose(false) }
+  const send = words => {
+    const clean = words.trim()
+    if (off || (!clean && !attachments.length) || (clean && sent.current.words === words && now() - sent.current.at < 400)) return
+    sent.current = { words, at: now() }
+    if (listening) stopVoice()
+    onSend(clean, on)
+    setText('')
+    onChoose(false)
+  }
   useKey('escape', () => { if (listening) stopVoice(); else if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
   useKey('mod+.', () => { if (busy) chats.put(chat.id, { status: 'stopping' }) })
   useKey('mod+shift+m', () => startVoice('hold'), () => stopVoice())
@@ -118,6 +142,11 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
         {queue.length > 0 && <Queue list={queue} onDrop={m => queue.remove(m.id)} onEdit={m => { setText(text.trim() ? text + '\n' + m.text : m.text); queue.remove(m.id) }} onNow={m => { queue.remove(m.id); app.ask(m.text, { chat: chat.id, now: true }) }} />}
         <Col w="fill" gap={4} pad={7} bg="surface" border="line" borderW={s.line} radius="card">
           {(picked.length > 0 || picking) && <Selected picked={picked} picking={picking} />}
+          {attachments.length > 0 && (
+            <Row w="fill" gap={6} pad={[6, 4]} wrap>
+              {attachments.map(a => <AttachmentChip key={a.id} item={a} onDrop={() => attachments.remove(a.id)} />)}
+            </Row>
+          )}
           <Row w="fill" pad={[7, 5]}>
             <Entry grow lines={linesOf(text, docked ? 330 : Math.min(screen.width - 32, CHAT_WIDE) - 36)} value={text} onChange={setText} onEnter={v => send(v)} focus={focus && !screen.narrow} label="Message"
               placeholder={off ? 'Set up an agent first' : busy ? 'Add to the queue' : picked.length ? 'What should change here?' : chat ? 'Ask for another change' : 'Ask for a change'} />
@@ -136,6 +165,8 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
             )}
             <Space />
             {busy && chat.started_ms && !chat.waits && <Row pad={[4, 0]}><Elapsed since={chat.started_ms} size="sm" /></Row>}
+            {!off && <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon="paperclip" color={attachments.length ? 'accent' : 'muted'} bg={attachments.length ? 'raised' : undefined} label="Attach image or file" tip="Attach image or file (or drag & drop / paste)"
+              onPress={() => app.do('attach_file', { accept: 'image/*,.txt,.md,.csv,.json,.js,.jsx,.ts,.tsx,.pdf', multiple: true })} />}
             {about && <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon="target" color={picking ? 'text' : 'muted'} bg={picking ? 'raised' : undefined} label={picking ? 'Stop selecting' : 'Select things on the page'} tip={picking ? 'Stop selecting' : 'Select things on the page'}
               onPress={() => app.do('pick', { on: !picking })} />}
             <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 28} minW={screen.narrow ? 40 : 28} icon={readAloud ? 'volume' : 'mute'} color={readAloud ? 'accent' : 'muted'} bg={readAloud ? 'raised' : undefined} label={readAloud ? 'Stop reading replies aloud (NeuTTS Mini 1)' : 'Read replies aloud (NeuTTS Mini 1)'} tip={readAloud ? 'Read replies aloud: on (NeuTTS Mini 1)' : 'Read replies aloud (NeuTTS Mini 1)'}

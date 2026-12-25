@@ -9,6 +9,110 @@ priv const RECAP_BYTES: u64 = 12_000
 priv const TAIL_BYTES: u64 = 4096
 /// How many finished tools of a turn are remembered, for news that comes after the end.
 priv const TOOLS_KEPT: u64 = 16
+/// Maximum attachments allowed on a single user message.
+priv const MAX_ATTACHMENTS: u64 = 12
+/// Maximum bytes kept in a single attachment's text excerpt.
+priv const MAX_ATTACHMENT_EXCERPT: u64 = 8_000
+
+/// Validated metadata for a file or image attached to a user chat message.
+pub struct Attachment {
+    pub hash: str,
+    pub name: str,
+    pub mime: str,
+    pub bytes: u64 = 0,
+    pub width: i64 = 0,
+    pub height: i64 = 0,
+    pub excerpt: str = "",
+}
+
+/// Safe relative path where an attachment is materialized inside a chat's working directory.
+pub fn attachment_local_path(hash: str, name: str) -> str {
+    let prefix = if hash.len() >= 12 { hash[0..12].clone() } else { hash.clone() }
+    let clean = crypt.clean_blob_name(name)
+    let out = std.bytes.Bytes.with_capacity(std.num.min<u64>(clean.len(), 80))
+    for i in 0..clean.len() {
+        if out.len() >= 80 { break }
+        let b = clean.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' { out.push_byte(b) }
+        else if b == ' ' { out.push_byte('_') }
+    }
+    let leaf = (out.to_str() ?? "").trim().clone()
+    while leaf.starts_with(".") { leaf = leaf[1..leaf.len()].clone() }
+    if leaf.len() == 0 { leaf = "file" }
+    ".attachments/$prefix-$leaf"
+}
+
+priv fn clean_excerpt(raw: str) -> str {
+    if raw.len() == 0 { return "" }
+    let out = std.bytes.Bytes.with_capacity(std.num.min<u64>(raw.len(), MAX_ATTACHMENT_EXCERPT))
+    for i in 0..raw.len() {
+        if out.len() >= MAX_ATTACHMENT_EXCERPT { break }
+        let b = raw.byte(i)
+        if b != 0 { out.push_byte(b) }
+    }
+    clip((out.to_str() ?? raw.clone()).trim(), MAX_ATTACHMENT_EXCERPT)
+}
+
+/// Validates and normalizes `attachments: [{ hash, name, mime, bytes, width, height, excerpt }]`.
+pub fn validate_attachments(raw: std.json.Value) -> Vec<std.json.Value> fails { Refused } {
+    if raw.is_null() { return [] }
+    let items = listed(raw)
+    if items.len() > MAX_ATTACHMENTS {
+        fail Refused { why: "a message may have at most $MAX_ATTACHMENTS attachments" }
+    }
+    let out: Vec<std.json.Value> = []
+    let seen: Set<str> = Set.new()
+    for item in items {
+        if !item.is_object() { fail Refused { why: "each attachment must be an object with `hash`" } }
+        let hash = veins.str_at(item, "hash").trim()
+        if !crypt.is_blob_hash(hash) { fail Refused { why: "`$hash` is not a valid blob hash" } }
+        if !seen.insert(hash.clone()) { continue }
+        let name = crypt.clean_blob_name(veins.str_at(item, "name"))
+        if name.len() == 0 { name = "file-${hash[0..12]}" }
+        let mime = clip(one_line(veins.str_at(item, "mime")), 120)
+        if mime.len() == 0 { mime = "application/octet-stream" }
+        let bytes_i = int_at(item, "bytes")
+        if bytes_i < 0 || bytes_i.to_u64() > crypt.MAX_BLOB_BYTES {
+            fail Refused { why: "attachment `$name` has an invalid size" }
+        }
+        let width = std.num.max<i64>(int_at(item, "width"), 0)
+        let height = std.num.max<i64>(int_at(item, "height"), 0)
+        let excerpt = clean_excerpt(veins.str_at(item, "excerpt"))
+        let o = std.json.object()
+        o.push("hash", text(hash))
+        o.push("name", text(name))
+        o.push("mime", text(mime))
+        o.push("bytes", std.json.Value.from_i64(bytes_i))
+        o.push("width", num(width))
+        o.push("height", num(height))
+        o.push("excerpt", text(excerpt))
+        out.push(o.finish())
+    }
+    out
+}
+
+/// Returns all validated attachments referenced by the active turn's user messages in `chat`.
+pub fn turn_attachments(chat: str) -> Vec<Attachment> needs { crypt.Crypt } fails { crypt.Broken } {
+    let out: Vec<Attachment> = []
+    let seen: Set<str> = Set.new()
+    for s in asked_last(chat)? {
+        let .Some(m) = crypt.get("messages", s.id)? else { continue }
+        for a in listed(veins.at(m, "attachments")) {
+            let hash = veins.str_at(a, "hash")
+            if !crypt.is_blob_hash(hash) || !seen.insert(hash.clone()) { continue }
+            out.push(Attachment {
+                hash,
+                name: veins.str_at(a, "name"),
+                mime: veins.str_at(a, "mime"),
+                bytes: std.num.max<i64>(int_at(a, "bytes"), 0).to_u64(),
+                width: int_at(a, "width"),
+                height: int_at(a, "height"),
+                excerpt: veins.str_at(a, "excerpt"),
+            })
+        }
+    }
+    out
+}
 
 /// A tool used in this turn. `at` is its message, `doing` what the chat says while it runs.
 @derive(std.Json)
@@ -112,14 +216,16 @@ priv fn new_chat(id: str, title: str, fields: std.json.Value) -> str needs { cry
 /// agent works waits its turn. Gives the chat.
 pub fn ask(who: Who, words: str, a: std.json.Value, mut fx: Vec<Effect>) -> str needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
     let said = words.trim()
-    if said.len() == 0 { fail Refused { why: "there are no words to send" } }
+    let attachments = validate_attachments(veins.at(a, "attachments"))?
+    if said.len() == 0 && attachments.len() == 0 { fail Refused { why: "there are no words to send" } }
+    let title_seed = if said.len() > 0 { said.clone() } else { "Attachment: ${veins.str_at(attachments[0], "name")}" }
     let chat = veins.str_at(a, "chat")
     if chat.len() > 0 && !(crypt.is_name(chat) && !chat.contains(".")) { fail Refused { why: "`$chat` cannot be the id of a chat" } }
     let here: Option<std.json.Value> = if chat.len() > 0 { crypt.get("chats", chat)? } else { .None }
     check_free(match here { .Some(c) => veins.str_at(c, "agent"), .None => default_agent()? })?
     match here {
-        .None => chat = new_chat(chat, chat_title(said), empty())?,
-        .Some(c) => if int_at(c, "count") == 0 && veins.str_at(c, "title") == "New chat" { update("chats", chat, one("title", text(chat_title(said))))? },
+        .None => chat = new_chat(chat, chat_title(title_seed), empty())?,
+        .Some(c) => if int_at(c, "count") == 0 && veins.str_at(c, "title") == "New chat" { update("chats", chat, one("title", text(chat_title(title_seed))))? },
     }
     let busy = chat_field(chat, "status")? != "idle"
     let instead = veins.str_at(a, "instead")
@@ -127,7 +233,7 @@ pub fn ask(who: Who, words: str, a: std.json.Value, mut fx: Vec<Effect>) -> str 
     let earlier: Vec<Said> = []
     if instead.len() > 0 {
         if busy { fail Refused { why: "wait for the agent to finish, or stop it first" } }
-        lead = rewind(chat, instead, said)?
+        lead = rewind(chat, instead, title_seed)?
         for s in asked_last(chat)? { if std.bytes.cmp(s.id, instead) is .Less { earlier.push(s.clone()) } }
     }
     let o = message(chat, "user", said, if busy { "queued" } else { "sent" })
@@ -140,6 +246,7 @@ pub fn ask(who: Who, words: str, a: std.json.Value, mut fx: Vec<Effect>) -> str 
     }
     let picks = listed(veins.at(a, "picked"))
     if picks.len() > 0 { o.push("about", list_of(picks.slice(0, std.num.min(picks.len(), 20)))) }
+    if attachments.len() > 0 { o.push("attachments", list_of(attachments)) }
     earlier.push(Said { id: add_message(chat, o.finish(), busy)?, words: said.clone(), who: "${who.device}/${who.client}" })
     let c = std.json.object()
     c.push("at_ms", num(crypt.now_ms()))

@@ -176,7 +176,7 @@ priv fn act_one(who: Who, a: std.json.Value, mut read: Read, mut fx: Vec<Effect>
 priv fn count_ask(mut read: Read) fails { Refused } { read.asked += 1; if read.asked > ASKS { fail Refused { why: "one press starts at most $ASKS agents" } } }
 
 /// `app.do('name', { … })`.
-priv fn act_named(who: Who, name: str, a: std.json.Value, mut read: Read, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken, Refused } {
+priv fn act_named(who: Who, name: str, a: std.json.Value, mut read: Read, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } fails { crypt.Broken, Refused } {
     match name {
         "undo" => { undo(veins.show(veins.at(a, "change")))?; leave_gone(who)? }
         "keep" => {
@@ -214,6 +214,30 @@ priv fn act_named(who: Who, name: str, a: std.json.Value, mut read: Read, mut fx
             let _ = choose_council_winner(who, veins.str_at(a, "council"), veins.str_at(a, "seat"), mut fx)?
         }
         "council_stop" => stop_council(veins.str_at(a, "council"), mut fx)?,
+        "request_variants" => {
+            count_ask(mut read)?
+            count_prompt(who.device)?
+            let _ = request_variants(who, veins.str_at(a, "page"), veins.str_at(a, "prompt"), int_at(a, "count"), veins.str_at(a, "chat"), mut fx)?
+        }
+        "save_variant" => {
+            let input = VariantInput {
+                slot: veins.str_at(a, "slot"),
+                label: veins.str_at(a, "label"),
+                summary: veins.str_at(a, "summary"),
+                source: veins.str_at(a, "source"),
+            }
+            let _ = try { save_variant_option(veins.str_at(a, "set"), input)? } catch {
+                Later { .. } => fail Refused { why: "checking this variant; try again in a moment" },
+                _ => ?,
+            }
+        }
+        "apply_variant" => {
+            let _ = try { apply_variant(who, veins.str_at(a, "set"), veins.str_at(a, "slot"), veins.truthy(veins.at(a, "as_draft")))? } catch {
+                Later { .. } => fail Refused { why: "checking this variant; try again in a moment" },
+                _ => ?,
+            }
+        }
+        "dismiss_variant" => dismiss_variant(veins.str_at(a, "set"), veins.str_at(a, "slot"))?,
         _ => fail Refused { why: "there is nothing called `$name` to do" },
     }
 }
